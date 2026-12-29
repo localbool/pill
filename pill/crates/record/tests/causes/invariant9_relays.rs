@@ -572,6 +572,50 @@ fn hm9_r2_a_members_wake_on_an_item_held_for_nobody_tells_hive_as_nobodys_run() 
     assert!(sets_off(&mut w, &watcher, filed_event(&filed)), "nobody's turn sets routines off");
 }
 
+/// An item held by someone outside is told to Hive as whose doing its wake
+/// is, as one held for nobody: a routine's wake as the run's, though the
+/// item is the member's; the member's wake as nobody's; and the member's
+/// `item.resume` of an item the run's wake once marked as the run's still.
+#[test]
+fn a_wake_on_an_item_held_outside_tells_hive_as_whose_doing_it_is() {
+    for (routines, resumed) in [(true, false), (false, false), (true, true)] {
+        let case = format!("the routine's: {routines}, then resumed by hand: {resumed}");
+        let mut w = World::new();
+        let ops = w.project("Ops");
+        let outcome = w.outcome(&ops, "Triage");
+        let hive = w.hive(&ops);
+        let mut file = item_under(&outcome, "Look again later");
+        file.holder = Some(Holder::Outside { who: "The printer".into() });
+        let item = filed_item(&w.ok(w.member(), Command::ItemFile(file)));
+        let maker = if routines {
+            let maker = hive_on_a_routines_turn(&mut w, &ops, &hive);
+            wake_in_an_hour(&mut w, World::agent(&hive), &item);
+            turn_over(&mut w, &hive);
+            Some(maker)
+        } else {
+            let member = w.member();
+            wake_in_an_hour(&mut w, member, &item);
+            None
+        };
+        drain(&mut w, &ops);
+
+        w.pass(HOUR + MINUTE);
+        let mut events = w.tick();
+        assert_eq!(w.item(&item).from_routine, maker, "{case}: woken on whose behalf");
+        if resumed {
+            drain(&mut w, &ops);
+            let until = Some(w.now + DAY);
+            w.ok(w.member(), Command::ItemPark(ItemPark { item: item.clone(), until, event: None, epoch: None }));
+            events = w.ok(w.member(), Command::ItemResume(OnItem { item: item.clone() })).events;
+        }
+        let (told, message) = told_with(&w, &events, "Woken: Look again later");
+        assert_eq!(message.from_routine, maker, "{case}: {message:?}");
+        assert!(matches!(w.item(&item).holder, Holder::Outside { .. }), "{case}");
+        its_turn(&mut w, &told);
+        assert_eq!(thread_row(&w, &told).turn_routine, maker, "{case}: Hive's turn on it");
+    }
+}
+
 /// A role of the project that refuses every claim on an item closed by
 /// hand: the hub can never start one there.
 fn picky(w: &mut World, project: &ProjectId) -> RoleId {

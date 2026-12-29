@@ -478,6 +478,54 @@ async fn a_hub_with_cards_off_offers_makes_and_takes_no_approval_link() {
     assert_eq!(given(&off, &ask).await, None);
 }
 
+/// #84908 P2-2: a link to a share that is over is let go as it is looked at,
+/// but never while a hub's move copies `keys.db`, nor on the copy the move
+/// left behind: nothing answers it there either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_is_over_is_not_let_go_as_the_hub_moves() {
+    let s = start("card-form-moving").await;
+    let owner = Actor::Member { member: s.owner.clone() };
+    // Home work: a project's setup turn never ends here, and a move waits for it.
+    let home = thread(&s, None, "Home worker").await;
+    let ask = asked(&s, &home, "card_create", stat("Plan")).await;
+    let used = link(&s, by(&home), &ask).await.unwrap();
+    let db = keys_db(&s);
+    let kept = |token: &str| db.query_row("SELECT COUNT(*) FROM secret_intake_token WHERE digest = ?1", [pill_hub::keys::digest(token)], |row| row.get::<_, i64>(0)).unwrap() == 1;
+    answer(&s, &ask, "decline").await;
+    for _ in 0..500 {
+        if !kept(&used) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!kept(&used), "the premise: the answer spent every link there was");
+
+    // One more to it, as one the answer came too late to spend.
+    let token = format!("sit_{}", "cd".repeat(32));
+    let ticket = json!({ "title": "", "what": "", "requester": "", "name": "card-share", "kind": "generic", "ask": ask, "mode": "card_approve" });
+    let late = || {
+        db.execute("INSERT INTO secret_intake_token (digest, spec, made_at, expires_at, minter) VALUES (?1, ?2, ?3, ?4, '')", rusqlite::params![pill_hub::keys::digest(&token), ticket.to_string(), T0, T0 + 900_000]).unwrap();
+    };
+    let form = intake(&s);
+    late();
+    s.hub.record.freeze(true).await;
+    assert_eq!(look(&form, &token).await.error.as_deref(), Some(HANDLED));
+    assert_eq!(send(&form, &token, choice("allow_once")).await.error.as_deref(), Some(HANDLED));
+    assert!(kept(&token), "nothing is written as the hub is copied");
+    s.hub.record.freeze(false).await;
+    assert_eq!(look(&form, &token).await.error.as_deref(), Some(HANDLED));
+    assert!(!kept(&token), "let go once the copy is called off");
+
+    late();
+    s.hub.way.send(owner.clone(), None, "workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+    let to = s.hub.config.data.parent().unwrap().join("snapshot");
+    pill_hub::mobility::export(&s.hub.record, &s.hub.keys, None, &s.hub.config.data, &to, &owner, std::time::Duration::from_secs(5)).await.unwrap();
+    assert_eq!(look(&form, &token).await.error.as_deref(), Some(HANDLED));
+    assert_eq!(send(&form, &token, choice("allow_once")).await.error.as_deref(), Some(HANDLED));
+    assert!(kept(&token), "nor on the copy left behind");
+    assert_eq!(given(&s, &ask).await.map(|(options, ..)| options), Some(vec!["decline".to_owned()]));
+}
+
 /// What the agent, and the owner's Assistant, are told of a share that
 /// waits: the form for a channel, and never to answer it for him.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

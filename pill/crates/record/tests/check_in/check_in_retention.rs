@@ -13,7 +13,7 @@ use common::*;
 use pill_proto::command::*;
 use pill_proto::reads::ThreadsIndexArgs;
 use pill_proto::*;
-use pill_record::{CheckInRetention, SqliteStore, CHECK_INS_KEPT_FOR, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, TOLD};
+use pill_record::{CheckInRetention, CuratedReach, RecordStore, SqliteStore, CHECK_INS_KEPT_FOR, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, TOLD};
 
 /// A world whose tick sweeps the hub's hidden workers every time, kept as
 /// `keep` says.
@@ -211,7 +211,7 @@ fn heavy_provider(w: &mut World) {
 
 /// A check-in starts a job of its own in a sandbox, as an agent does.
 fn starts_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
-    let start = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None });
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None });
     made(&w.ok(World::agent(thread), start))
 }
 
@@ -1028,4 +1028,343 @@ fn what_the_local_keys_doing_told_a_worker_keeps_its_mark_as_it_is_told_on() {
             assert_eq!(marks(&w, &project, "The venue cancelled"), [false]);
         }
     }
+}
+
+// ------------------------------------------------ what a swept one left
+
+fn command(name: &str, args: serde_json::Value) -> Command {
+    serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// What a thread left behind: an answered ask, a page with a note, and
+/// three notices.
+struct Left {
+    ask: AskId,
+    page: PageId,
+    note: NoteId,
+    notices: [NoticeId; 3],
+}
+
+/// `thread` asks, writes a page and notes it, and posts three notices; the
+/// member answers.
+fn leaves(w: &mut World, thread: &ThreadId) -> Left {
+    let ask = raise(w, thread, "Book the bigger venue?");
+    let blob = format!("sha256:{}", "a".repeat(64));
+    let page: PageId = made(&w.ok(World::agent(thread), command("page.create", serde_json::json!({ "title": "What it found", "kind": "markdown", "blob": blob }))));
+    let note = made(&w.ok(World::agent(thread), noted(&page, "Check the count.")));
+    let notices = ["The venue is booked", "The chairs are counted", "The band is late"].map(|text| made(&w.ok(World::agent(thread), posted(text, &[]))));
+    w.ok(w.member(), yes(&ask));
+    Left { ask, page, note, notices }
+}
+
+fn noted(page: &PageId, body: &str) -> Command {
+    command("note.add", serde_json::json!({ "page": page, "kind": "text", "body": body }))
+}
+
+fn posted(text: &str, supersedes: &[&NoticeId]) -> Command {
+    command("notice.post", serde_json::json!({ "text": text, "supersedes": supersedes }))
+}
+
+fn withdrawn(notice: &NoticeId) -> Command {
+    command("notice.withdraw", serde_json::json!({ "notice": notice, "note": "Stale" }))
+}
+
+fn past(w: &World, notice: &NoticeId) -> bool {
+    w.store.find::<Notice>(notice.as_str()).unwrap().unwrap().past
+}
+
+/// A message to `to` that refers to one row.
+fn attached(to: &ThreadId, kind: &str, id: &str) -> Command {
+    command("thread.send_attached", serde_json::json!({ "thread": to, "text": "Look at this", "refs": [{ "kind": kind, "id": id }] }))
+}
+
+/// What a thread left that a message may refer to: its kind, as a reference
+/// and as a row, and its id.
+fn references(left: &Left) -> [(&'static str, RowKind, String); 3] {
+    [("ask", RowKind::Ask, left.ask.to_string()), ("page", RowKind::Page, left.page.to_string()), ("notice", RowKind::Notice, left.notices[2].to_string())]
+}
+
+/// The next version of a page, each of its own words.
+fn version(page: &PageId, fill: &str) -> Command {
+    command("page.add_version", serde_json::json!({ "page": page, "blob": format!("sha256:{}", fill.repeat(64)) }))
+}
+
+/// A check-in of `project` that left what [`leaves`] says, archived by the
+/// member (no turn is run: a sealed project has no place for one here).
+fn left_by_check_in(w: &mut World, project: &ProjectId) -> (ThreadId, Left) {
+    let worker = next_check_in(w, project);
+    w.ok(w.member(), set_check_in(project, Some(0)));
+    let left = leaves(w, &worker);
+    drain(w, project);
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: worker.clone() }));
+    (worker, left)
+}
+
+/// Every archived check-in ages out, as the hub's sweep has it.
+fn swept(w: &mut World, workers: &[&ThreadId]) {
+    w.pass(CHECK_INS_KEPT_FOR);
+    let mut gone = removed(&w.tick());
+    gone.extend(removed(&w.tick()));
+    for worker in workers {
+        assert!(gone.contains(&worker.to_string()), "{worker} aged out: {gone:?}");
+        assert!(thread_row(w, worker).is_none());
+        assert!(w.store.find_any_thread(worker.as_str()).unwrap().is_some(), "its row is kept");
+    }
+}
+
+/// The pages Memory finds of `project` for `viewer` (`curated::pages`).
+fn recalled_pages(w: &World, viewer: &ThreadId, project: &ProjectId) -> Vec<PageId> {
+    let reach = CuratedReach { viewer_thread: Some(viewer.clone()), projects: vec![(project.clone(), 0)], ..CuratedReach::default() };
+    w.store.recall_pages_meta(&reach, None, None, 50).unwrap().into_iter().map(|page| page.id).collect()
+}
+
+/// What Memory says of a thread asked for by its id, the id itself put as
+/// `<id>`: so two refusals alike but for the id read the same.
+fn gate(w: &World, who: &Actor, thread: &ThreadId) -> String {
+    w.store.recall_gate(who, thread).expect_err("no transcript is read").to_string().replace(thread.as_str(), "<id>")
+}
+
+const GHOST: &str = "thr_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+const NO_THREAD: &str = "thread <id> does not exist";
+const AGED_OUT: &str = "was an archived hidden check-in worker whose transcript was removed after aging out; its asks, pages, notices, and decisions can still be read directly";
+
+/// What an aged-out check-in left outlives it: its project's threads note
+/// its page, address the notes on it and give it a version, Memory finds it,
+/// the project's digest names its ask and its Hive may track it. Work across
+/// a sealed wall is told no such page, either way, and a thread of another
+/// open project reads it but writes nothing on it, as while the check-in was
+/// there.
+#[test]
+fn what_an_aged_out_check_in_left_is_its_projects_still() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let (vault, _) = busy(&mut w, "Vault");
+    let (fair, _) = busy(&mut w, "Book fair");
+    let wall: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "Vault", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall })));
+    let (hive, inside, elsewhere) = (w.hive(&launch), w.hive(&vault), w.hive(&fair));
+    let (worker, left) = left_by_check_in(&mut w, &launch);
+    let (walled, behind) = left_by_check_in(&mut w, &vault);
+    w.ok(w.member(), set_check_in(&fair, Some(0)));
+    let since = w.store.revision();
+    let digest = |w: &World, since: u64| w.store.check_in_digest_since(&launch, Some(Revision(since)), w.now).unwrap().delta.expect("a delta");
+    let answered = digest(&w, 1).asks_answered_count;
+    assert!(answered > 0, "the premise: its ask was answered");
+    swept(&mut w, &[&worker, &walled]);
+
+    // Noted, given a version and its notes addressed, by its project.
+    let more: NoteId = made(&w.ok(World::agent(&hive), noted(&left.page, "And the tables.")));
+    w.ok(World::agent(&hive), version(&left.page, "b"));
+    for note in [&left.note, &more] {
+        w.ok(World::agent(&hive), command("note.address", serde_json::json!({ "note": note, "how": "Counted." })));
+        assert_eq!(w.store.find::<Note>(note.as_str()).unwrap().unwrap().state, NoteState::Addressed);
+    }
+    // Read, but never written on, from another open project.
+    for on in [noted(&left.page, "From elsewhere"), version(&left.page, "c")] {
+        assert!(matches!(w.refused(World::agent(&elsewhere), on), Rejected::NotAllowed { .. }));
+    }
+    // No page at all across the wall, either way.
+    for (who, page) in [(&inside, &left.page), (&hive, &behind.page), (&elsewhere, &behind.page)] {
+        for on in [noted(page, "Across the wall"), version(page, "c")] {
+            let refused = w.refused(World::agent(who), on);
+            assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Page, page.to_string())), "{who}");
+        }
+    }
+    w.ok(World::agent(&inside), noted(&behind.page, "From inside"));
+    // Nor is one ever made in a thread that is gone.
+    let made_there = serde_json::json!({ "thread": worker, "title": "Later", "kind": "markdown", "blob": format!("sha256:{}", "d".repeat(64)) });
+    assert_eq!(w.refused(World::agent(&hive), command("page.create", made_there)), Rejected::not_found(RowRef::new(RowKind::Thread, worker.to_string())));
+
+    // Memory finds it, on its side of the wall.
+    assert_eq!(recalled_pages(&w, &hive, &launch), std::slice::from_ref(&left.page));
+    assert_eq!(recalled_pages(&w, &elsewhere, &launch), std::slice::from_ref(&left.page));
+    assert_eq!(recalled_pages(&w, &inside, &vault), std::slice::from_ref(&behind.page));
+    assert!(recalled_pages(&w, &inside, &launch).is_empty() && recalled_pages(&w, &hive, &vault).is_empty());
+
+    // The digest names its ask as before, and its Hive may track it.
+    assert_eq!(digest(&w, 1).asks_answered_count, answered);
+    assert!(digest(&w, since.0).asks_answered.is_empty(), "nothing was answered since");
+    let track = |project: &ProjectId, ask: &AskId| command("project.set_check_in_ledger", serde_json::json!({ "project": project, "pending_asks": [{ "ask": ask, "note": "the venue" }] }));
+    w.ok(World::agent(&hive), track(&launch, &left.ask));
+    let refused = w.refused(World::agent(&hive), track(&launch, &behind.ask));
+    assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Ask, behind.ask.to_string())));
+    // Read for a caller, only where the caller sees what it left.
+    let tracked = |w: &World, sees: &dyn Fn(&ThreadId) -> bool| {
+        let (digest, _) = w.store.check_in_digest(&launch, w.now, Some(sees), Some(&pill_record::ReadGate::open())).unwrap();
+        digest.ledger.pending_asks.len()
+    };
+    assert_eq!((tracked(&w, &|_| true), tracked(&w, &|thread| thread != &worker)), (1, 0));
+}
+
+/// A member's removed thread is no swept check-in: its page and its ask are
+/// the member's alone, as they always were, and its id names no thread.
+#[test]
+fn what_a_removed_thread_left_is_still_the_members_alone() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let hive = w.hive(&launch);
+    // A discussion's ask is the member's to answer, as a check-in's is.
+    let plain = w.discussion(&launch, "Old notes");
+    let left = leaves(&mut w, &plain);
+    drain(&mut w, &launch);
+    assert_eq!(recalled_pages(&w, &hive, &launch), std::slice::from_ref(&left.page), "the premise: found while it is there");
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: plain.clone() }.into()));
+    assert!(!w.store.find_any_thread(plain.as_str()).unwrap().expect("its row is kept").origin.is_hidden_hub());
+
+    for on in [noted(&left.page, "Again"), version(&left.page, "b")] {
+        assert_eq!(w.refused(World::agent(&hive), on), Rejected::not_found(RowRef::new(RowKind::Page, left.page.to_string())));
+    }
+    let address = command("note.address", serde_json::json!({ "note": left.note, "how": "Counted." }));
+    assert_eq!(w.refused(World::agent(&hive), address), Rejected::not_found(RowRef::new(RowKind::Note, left.note.to_string())));
+    assert!(recalled_pages(&w, &hive, &launch).is_empty());
+    let track = command("project.set_check_in_ledger", serde_json::json!({ "project": launch, "pending_asks": [{ "ask": left.ask, "note": "the venue" }] }));
+    assert_eq!(w.refused(World::agent(&hive), track), Rejected::not_found(RowRef::new(RowKind::Ask, left.ask.to_string())));
+    for who in [World::agent(&hive), w.member()] {
+        assert_eq!(gate(&w, &who, &plain), NO_THREAD, "{who:?}");
+    }
+    let [notice, ..] = &left.notices;
+    for on in [withdrawn(notice), posted("The venue is off", &[notice])] {
+        assert_eq!(w.refused(World::agent(&hive), on), Rejected::not_found(RowRef::new(RowKind::Notice, notice.to_string())));
+    }
+    assert!(!past(&w, notice));
+    for (kind, row, id) in references(&left) {
+        for by in [w.member(), World::agent(&hive)] {
+            let peer = w.discussion(&launch, "Planning");
+            assert_eq!(w.refused(by, attached(&peer, kind, &id)), Rejected::not_found(RowRef::new(row, id.clone())), "{kind}");
+        }
+    }
+}
+
+/// A notice an aged-out check-in posted is put away as while it was there:
+/// withdrawn, or superseded by a new one, by its project's Hive that writes,
+/// never by a worker of the project nor a Hive that only reads; and across a
+/// sealed wall, either way, it is no notice at all.
+#[test]
+fn an_aged_out_check_ins_notice_is_its_projects_hives_to_put_away() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let (vault, _) = busy(&mut w, "Vault");
+    let wall: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "Vault", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall })));
+    let (hive, inside) = (w.hive(&launch), w.hive(&vault));
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let worker = w.thread_in(&launch, &workhorse, "Book the hall");
+    let (open, left) = left_by_check_in(&mut w, &launch);
+    let (walled, behind) = left_by_check_in(&mut w, &vault);
+    swept(&mut w, &[&open, &walled]);
+
+    let [first, second, third] = &left.notices;
+    let hive_role = w.project_role(&launch, ProjectRole::Hive);
+    let only_reads = |w: &mut World, on: bool| w.ok(w.member(), command("role.update", serde_json::json!({ "role": hive_role, "reads_only": on })));
+    only_reads(&mut w, true);
+    for who in [&worker, &hive] {
+        for on in [withdrawn(first), posted("The venue is off", &[first])] {
+            let refused = w.refused(World::agent(who), on);
+            assert!(matches!(refused, Rejected::NotAllowed { .. }), "{who}: {refused}");
+        }
+    }
+    only_reads(&mut w, false);
+    for (who, notice) in [(&inside, first), (&hive, &behind.notices[0]), (&worker, &behind.notices[0])] {
+        for on in [withdrawn(notice), posted("Across the wall", &[notice])] {
+            assert_eq!(w.refused(World::agent(who), on), Rejected::not_found(RowRef::new(RowKind::Notice, notice.to_string())), "{who}");
+        }
+    }
+    assert!(left.notices.iter().chain(&behind.notices).all(|notice| !past(&w, notice)), "none is put away by a refusal");
+
+    w.ok(World::agent(&hive), withdrawn(first));
+    w.ok(World::agent(&hive), posted("The chairs are short", &[second]));
+    w.ok(World::agent(&inside), withdrawn(&behind.notices[0]));
+    assert_eq!([first, second, third].map(|notice| past(&w, notice)), [true, true, false]);
+    assert!(past(&w, &behind.notices[0]));
+}
+
+/// A message may refer to an ask, a page or a notice an aged-out check-in
+/// left, sent by the member or by a thread of its project to another, and
+/// is refused whole as no such row where the receiver is across a sealed
+/// wall from it. The check-in itself is no thread to refer to.
+#[test]
+fn a_message_may_refer_to_what_an_aged_out_check_in_left() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let (vault, _) = busy(&mut w, "Vault");
+    let wall: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "Vault", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall })));
+    let (hive, inside) = (w.hive(&launch), w.hive(&vault));
+    let peer = w.discussion(&launch, "Planning");
+    let (open, left) = left_by_check_in(&mut w, &launch);
+    let (walled, behind) = left_by_check_in(&mut w, &vault);
+    swept(&mut w, &[&open, &walled]);
+
+    let queued = |w: &World, id: &str| thread_row(w, &peer).unwrap().queued.iter().filter(|message| message.text.contains(id)).count();
+    for (kind, _, id) in references(&left) {
+        w.ok(w.member(), attached(&peer, kind, &id));
+        w.ok(World::agent(&hive), attached(&peer, kind, &id));
+        assert!(queued(&w, &id) > 0, "{kind}: the message says which it is");
+    }
+    for (kind, _, id) in references(&behind) {
+        w.ok(w.member(), attached(&inside, kind, &id));
+    }
+    for (to, from) in [(&inside, &left), (&peer, &behind)] {
+        for (kind, row, id) in references(from) {
+            assert_eq!(w.refused(w.member(), attached(to, kind, &id)), Rejected::not_found(RowRef::new(row, id.clone())), "{kind}, across the wall");
+        }
+    }
+    for (kind, row, id) in references(&behind) {
+        assert_eq!(w.refused(World::agent(&hive), attached(&peer, kind, &id)), Rejected::not_found(RowRef::new(row, id.clone())), "{kind}, from a thread that does not see it");
+    }
+    assert_eq!(w.refused(w.member(), attached(&peer, "thread", open.as_str())), Rejected::not_found(RowRef::new(RowKind::Thread, open.to_string())));
+}
+
+/// Memory asked for an aged-out check-in by its id says what became of it to
+/// whoever may read what it left, that its project keeps no memory where it
+/// keeps none, and to everyone else, word for word, that there is no such
+/// thread.
+#[test]
+fn memory_says_what_became_of_an_aged_out_check_in_only_to_who_sees_it() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let (vault, _) = busy(&mut w, "Vault");
+    let (quiet, _) = busy(&mut w, "Quiet");
+    let wall: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "Vault", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall })));
+    let (hive, inside, hushed) = (w.hive(&launch), w.hive(&vault), w.hive(&quiet));
+    let home = w.thread(None, "Errands");
+    let (open, _) = left_by_check_in(&mut w, &launch);
+    let (walled, _) = left_by_check_in(&mut w, &vault);
+    let (forgotten, _) = left_by_check_in(&mut w, &quiet);
+    assert!(w.store.recall_gate(&World::agent(&hive), &open).is_ok(), "the premise: read while it is there");
+    let asked = w.ok(w.member(), command("project.set_memory", serde_json::json!({ "project": quiet, "on": false })));
+    if let Output::Raised { ask } = &asked.output {
+        w.ok(w.member(), yes(&ask.id));
+    }
+    swept(&mut w, &[&open, &walled, &forgotten]);
+
+    let ghost: ThreadId = GHOST.parse().unwrap();
+    let (aged_out, no_memory) = (format!("thread <id> {AGED_OUT}"), "memory is off for the project of <id>: its sessions are not found");
+    let (hive, inside, home, member) = (World::agent(&hive), World::agent(&inside), World::agent(&home), w.member());
+    for (who, thread, said) in [
+        (&hive, &open, aged_out.as_str()),
+        (&home, &open, aged_out.as_str()),
+        (&member, &open, aged_out.as_str()),
+        (&inside, &walled, aged_out.as_str()),
+        (&member, &walled, aged_out.as_str()),
+        (&Actor::Hub, &walled, aged_out.as_str()),
+        (&hive, &forgotten, no_memory),
+        (&member, &forgotten, no_memory),
+        (&hive, &walled, NO_THREAD),
+        (&home, &walled, NO_THREAD),
+        (&inside, &open, NO_THREAD),
+        (&inside, &forgotten, NO_THREAD),
+        (&hive, &ghost, NO_THREAD),
+        (&member, &ghost, NO_THREAD),
+    ] {
+        assert!(gate(&w, who, thread).contains(said), "{who:?} asking of {thread}: {}", gate(&w, who, thread));
+    }
+    assert_eq!(gate(&w, &hive, &walled), gate(&w, &hive, &ghost), "never told from an id that names nothing");
+    // Its own project keeping no memory, a thread is told only that.
+    let refused = gate(&w, &World::agent(&hushed), &open);
+    assert!(refused.contains("memory is off for the thread's project"), "{refused}");
+    // It is no hit of Memory's either way, nor listed.
+    let index = w.store.threads_index(&member, &ThreadsIndexArgs { all_projects: true, limit: 200, ..ThreadsIndexArgs::default() }, w.now).unwrap();
+    assert!(index.threads.iter().all(|entry| entry.thread != open && entry.thread != walled));
 }

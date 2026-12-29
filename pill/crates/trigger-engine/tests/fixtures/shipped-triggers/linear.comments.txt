@@ -1,0 +1,14 @@
+issue:
+ identifier: ENG-1
+ title: Fix the login
+pagination:
+ total: 1
+ skip: 0
+ limit: 100
+ hasMore: false
+timeline:
+ -
+  at: 2026-12-26T10:00:00.123Z
+  type: comment
+  actor: <user id="00000000-0000-4000-8000-0000000000b1" label="Example Person" />
+  description: We hit the rate limit, retry after 86400

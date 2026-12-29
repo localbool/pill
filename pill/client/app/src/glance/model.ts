@@ -4,6 +4,9 @@
 import type { Row } from "@pill/sync";
 import type { Stand } from "../outcome/stand";
 import { hubCheckIn } from "../thread/messageable";
+import "../i18n/catalogs/en/home";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -28,7 +31,7 @@ export function tally(open: readonly Row[], stand: (item: Row) => Stand): Tally 
 }
 
 /** What an outcome's row flags: tasks that are stuck, else those on the member. Nothing else is worth a look from here. */
-export const flag = (t: Tally): string => (t.stuck ? `${t.stuck} stuck` : t.you ? `${t.you} on you` : "");
+export const flag = (of: Tally): string => (of.stuck ? t("home.glance.stuck", { n: String(of.stuck) }) : of.you ? t("home.glance.onYou", { n: String(of.you) }) : "");
 
 /** How far a capsule is filled, in hundredths: the share of what is open that is active. Any at all shows at least 8. */
 export const fill = (t: Tally): number => (t.active ? Math.max(8, Math.round((t.active / t.open) * 100)) : 0);
@@ -58,7 +61,7 @@ export function doing(thread: Row): string {
   return whole && /^["'“‘]?[\p{Lu}\p{N}]/u.test(line) && /\s\S/.test(line) && !/[{}[\]<>=;]|[(:]$/.test(line) ? line : "";
 }
 
-/** The day, as a page's title says it: "Tuesday 22 December", in the reader's own language and time. */
-export function today(at: number, locale?: string): string {
+/** The day, as a page's title says it: "Tuesday 22 December", in the reader's own language and time: the app's, where it speaks Chinese. */
+export function today(at: number, locale: string | undefined = localeNow() === "en" ? undefined : localeNow()): string {
   return new Date(at).toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" }).replace(",", "");
 }

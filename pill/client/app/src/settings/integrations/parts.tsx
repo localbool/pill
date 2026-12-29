@@ -7,6 +7,8 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Chip } from "../../kit";
 import { Ic } from "../../ui";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 import { LRow } from "../DetailParts";
 import { entryOf, TIER_WORD, tierChip, toolSays } from "./catalog";
 import { INTEGRATION_ICONS } from "./icons.gen";
@@ -193,10 +195,10 @@ export function WhyDetails(props: { details?: string; whole?: boolean }): JSX.El
       {(d) => (
         <details class="um-int-why">
           <summary class="um-int-why-t">
-            <span>Details</span>
+            <span>{t("settingsInline.dictation.details")}</span>
             <Ic i="i-chev" class="ic s um-int-why-i" />
           </summary>
-          <pre class="um-int-why-raw" tabindex={props.whole ? undefined : 0} aria-label="What it said">
+          <pre class="um-int-why-raw" tabindex={props.whole ? undefined : 0} aria-label={t("settingsInline.parts.whatItSaid")}>
             {d()}
           </pre>
         </details>

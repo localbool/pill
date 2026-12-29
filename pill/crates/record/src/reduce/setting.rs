@@ -224,10 +224,11 @@ pub(crate) fn hive_may_start(ctx: &Ctx, ask: &Ask, hive: &ThreadId, job: &JobSta
         return Ok(false);
     };
     // A Hive moved into an Isolated VM (its own target, or its role's)
-    // since it was asked starts nothing that touches a machine: its start
-    // would be refused (`job::check`). A cloud sandbox job touching no
-    // machine it still starts.
-    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::in_isolated_vm(ctx, &hive_row)? {
+    // since it was asked, or whose last turn was left in one, or that helps a
+    // thread in one, starts nothing
+    // that touches a machine: its start would be refused (`job::check`). A
+    // cloud sandbox job touching no machine it still starts.
+    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::caller_in_vm(ctx, &hive_row)? {
         return Ok(false);
     }
     // Nor does one kept in a cloud sandbox say yes for a machine it may not
@@ -1046,6 +1047,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ThreadQueuedEdit(_)
         | Command::ThreadQueuedMove(_)
         | Command::ThreadQueuedCancel(_)
+        | Command::ThreadQueuedClear(_)
         | Command::ThreadArchive(_)
         | Command::ThreadUnarchive(_)
         | Command::ThreadRemove(_)
@@ -1200,6 +1202,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubDevicePush(_)
         | Command::NotificationsTest(_)
         | Command::DeviceRename(_)
+        | Command::DeviceSetNode(_)
         | Command::DeviceRevoke(_)
         | Command::DevicePairLink(_)
         | Command::DeviceApprovePairing(_)
@@ -1241,6 +1244,8 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubPairingRequested(_)
         | Command::HubReviewPairing(_)
         | Command::HubPairingEnded(_)
+        | Command::HubDeviceSeen(_)
+        | Command::HubNodeSeen(_)
         | Command::HubConnectionFound(_)
         | Command::HubNodeReported(_)
         | Command::HubNodeVmReported(_)
@@ -1357,6 +1362,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::IntegrationRevokeOnce(_)
         | Command::HubAskSpendStatus(_)
         | Command::HubAskSecretLeaseStatus(_)
+        | Command::HubAskUnlockKind(_)
         | Command::IntegrationResolveAccessRequest(_)
         | Command::IntegrationInstall(_)
         | Command::IntegrationProfileSecretSet(_)
@@ -2308,7 +2314,8 @@ impl Viewer {
     /// Whether the viewer sees a page, as `page.read` decides: a calling
     /// thread as [`super::page::sees_page_on`] has it; a routine's run a
     /// page of a thread it sees ([`Viewer::sees_other`]; a removed thread's
-    /// page is the member's alone), then of a project it sees, that project
+    /// page is the member's alone, but for a hidden check-in the hub swept,
+    /// `swept::sees_swept_hidden_worker`), then of a project it sees, that project
     /// still there; a page of neither is the workspace's
     /// ([`Viewer::sees_unowned`]). Each fails closed: an owning thread or a
     /// project that is gone is no page.
@@ -2317,10 +2324,11 @@ impl Viewer {
             return super::page::sees_page_on(ctx.conn, &asker.id, page);
         }
         if let Some(of) = &page.thread {
-            let Some(other) = ctx.get::<Thread>(of.as_str())? else {
-                return Ok(false);
+            let seen = match ctx.get::<Thread>(of.as_str())? {
+                Some(other) => self.sees_other(ctx, &other)?,
+                None => super::swept::sees_swept_hidden_worker(ctx.conn, None, &self.mine, of)?.is_some(),
             };
-            if !self.sees_other(ctx, &other)? {
+            if !seen {
                 return Ok(false);
             }
         }
@@ -3338,7 +3346,9 @@ pub(crate) fn parts_named(ctx: &Ctx, ask: &Ask) -> R<AskNamed> {
 /// its own project's included ([`straddles`]). A thread it is about or that
 /// posted it that is gone (removed by the member, its work no longer known)
 /// counts as sealed from every thread, as the hub's reads hold such a
-/// notice to the member. False for a notice that is not there (refused so
+/// notice to the member; but for a hidden check-in the hub has swept, whose
+/// kept row tells its work: sealed only from work that may not read what it
+/// left (`swept::sees_swept_hidden_worker`), as those reads have it. False for a notice that is not there (refused so
 /// by the command itself).
 pub(crate) fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     let Some(notice) = ctx.get::<Notice>(notice.as_str())? else { return Ok(false) };
@@ -3369,8 +3379,11 @@ fn notice_sealed(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, home: Option
         if Some(thread) == me {
             continue;
         }
-        let Some(other) = ctx.get::<Thread>(thread.as_str())? else { return Ok(true) };
-        works.push(super::reach::reaching(ctx, &other)?);
+        match ctx.get::<Thread>(thread.as_str())? {
+            Some(other) => works.push(super::reach::reaching(ctx, &other)?),
+            None if super::swept::sees_swept_hidden_worker(ctx.conn, me, mine, thread)?.is_some() => {}
+            None => return Ok(true),
+        }
     }
     // One of no project, about no thread and posted by no thread is the
     // workspace's: seen from open work only. One in the caller's own
@@ -4024,6 +4037,12 @@ pub(crate) fn caller_sees_project(ctx: &Ctx, project: &ProjectId) -> R<bool> {
     let Actor::Thread { thread } = &ctx.actor else {
         return Ok(true);
     };
+    thread_sees_project(ctx, thread, project)
+}
+
+/// [`caller_sees_project`], of a thread that is not the caller: the one that
+/// asked, as its ask is answered.
+fn thread_sees_project(ctx: &Ctx, thread: &ThreadId, project: &ProjectId) -> R<bool> {
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(false);
     };
@@ -4248,6 +4267,18 @@ fn themes_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
     let note = "Your custom themes are not as they were when this was asked, so the change was not made. The thread will propose it again if it still applies.";
     let told = "Your change to how the member's screens look was not made: it would have deleted or replaced a custom theme your request did not say. If your change still applies, propose it anew with member_set_ui_prefs, from the custom themes as they are now.".to_owned();
     lapsed(ctx, ask, at, note, told, "themes-lapsed")
+}
+
+/// A setting's title with where it is after it ("Add a rule in The office
+/// move"): its project by name, or the workspace.
+fn title_in(ctx: &Ctx, title: String, project: Option<&ProjectId>) -> R<String> {
+    let Some(project) = project else {
+        return Ok(format!("{title} in {}", super::plain::WORKSPACE_WORD));
+    };
+    Ok(match ctx.get::<Project>(project.as_str())? {
+        Some(project) if !project.name.trim().is_empty() => format!("{title} in {}", project.name.trim()),
+        _ => title,
+    })
 }
 
 /// Whether a setting's ask title names the project it is in already
@@ -4546,13 +4577,13 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
         | Command::ProjectSetVmNetwork(_)
         | Command::ThreadSetVmNetwork(_)
         | Command::NodeVmConfigure(_)
-        | Command::NodeVmStop(_) => Ok(super::containment::kept(ctx, row)?.is_none()),
+        | Command::NodeVmStop(_) => Ok(super::containment::kept_for_caller(ctx, row)?.is_none()),
         // Any role's target is where threads run too
         // (`targets::effective_target` falls back to it), its own or ones
         // that carry its word: never set nor emptied on the word from a
         // thread that runs isolated.
         Command::RoleUpdate(a) if a.target.is_some() || a.clear.contains(&RoleField::Target) => {
-            Ok(super::containment::kept(ctx, row)?.is_none())
+            Ok(super::containment::kept_for_caller(ctx, row)?.is_none())
         }
         // Turning "Other machines and sandboxes" back on (setting
         // `proxy_allowed: true`, or clearing it back to default-on) over an
@@ -5343,7 +5374,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }
         _ => command,
     };
-    let (title, part) = asked_part(ctx, &row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), job_why.as_deref())?;
+    let (title, part) = asked_part(ctx, &row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), job_why.as_deref(), false)?;
     let mut parts = vec![part];
     if let Some(spec) = key_part.clone() {
         parts.push(NewPart {
@@ -5430,17 +5461,19 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
 /// bundles it. `project` is the project the setting is in
 /// (`project_in`); `role_change` a role's change as it is and would be
 /// (`setup::role_update_checked`); `job_why` why a job is asked first, shown
-/// beside its command. Checks nothing it has not been given: the caller ran
+/// beside its command. `placed`: its title says where it is even in the
+/// thread's own project or the workspace, as every part of a bundle that
+/// spans several does. Checks nothing it has not been given: the caller ran
 /// every check first.
-pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project: Option<&ProjectId>, role_change: Option<(&Role, &Role)>, job_why: Option<&str>) -> R<(String, NewPart)> {
+pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project: Option<&ProjectId>, role_change: Option<(&Role, &Role)>, job_why: Option<&str>, placed: bool) -> R<(String, NewPart)> {
     // A role's change, field by field: what each is now and what it would
     // be, rows by their names.
     // The role's fields kept apart too, for the blocks that show them.
     let mut role_rows = None;
     // A sandbox job's lines under its command, kept for the blocks too.
     let mut job_lines: Vec<String> = Vec::new();
-    let (title, before, after) = if let Some((was, will)) = role_change {
-        let (title, before, after, rows) = super::plain::role_words(ctx, was, will)?;
+    let (title, before, mut after) = if let Some((was, will)) = role_change {
+        let (title, before, after, rows) = super::plain::role_words(ctx, was, will, placed)?;
         role_rows = Some(rows);
         (title, before, after)
     } else {
@@ -5789,13 +5822,8 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
     // `title_names_project`) is kept, and a role's change names it itself
     // (`plain::role_words`). Decided by the command, never by the words: a
     // row whose name holds the project's ("KOVA ops" in KOVA) still names it.
-    let title = match project.filter(|p| row.project.as_ref() != Some(*p) && role_change.is_none() && !title_names_project(command)) {
-        Some(other) => match ctx.get::<Project>(other.as_str())? {
-            Some(other) if !other.name.trim().is_empty() => format!("{title} in {}", other.name.trim()),
-            _ => title,
-        },
-        None => title,
-    };
+    let elsewhere = project.is_some() && project != row.project.as_ref();
+    let title = if (placed || elsewhere) && role_change.is_none() && !title_names_project(command) { title_in(ctx, title, project)? } else { title };
     // Shown to be read: each field with what it was, long text as a diff,
     // a command and the code a connection runs as they are.
     let sandbox = match command {
@@ -5868,8 +5896,13 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
         super::routine::programs_ask_blocks(ctx, command)?
     } else if let Some((_, facts)) = super::plain::plugin_facts(ctx, command)? {
         // What a plugin runs, long lists as they are, never cut as a fact's
-        // value is.
-        super::native_ask_blocks::plugin_ask(&facts)
+        // value is. What is too much for an ask's blocks is whole in its
+        // words.
+        let blocks = super::native_ask_blocks::plugin_ask(&facts);
+        if super::native_ask_blocks::facts_cut(&blocks) {
+            after = super::plain::plugin_whole(facts);
+        }
+        blocks
     } else {
         super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref(), job_why)
     };
@@ -6296,16 +6329,33 @@ pub(crate) fn answered(ctx: &mut Ctx, ask: &mut Ask, part: &str, _value: &Answer
             return lapsed(ctx, ask, at, &note, told, "bundle-lapsed");
         }
     }
+    // A bundle's part the record refused as it was made (what it names
+    // changed in a way the check before could not see): nothing of the
+    // bundle is kept, the whole step is refused, and the member answers
+    // again or says no to that part, which the refusal names by its id
+    // (`Rejected::AskPart`).
+    let stopped = |ask: &Ask, at: usize, why: &str| {
+        no(Rejected::ask_part(
+            ask.parts[at].id.clone(),
+            format!("{} Nothing in this ask was changed: say no to that part, or ask the thread to propose it anew.", why.trim()),
+        ))
+    };
+    let member = ctx.actor.member().is_some();
     for at in targets {
-        answered_one(ctx, ask, at, bundle)?;
-        // A bundle's part the record refused as it was made (what it names
-        // changed in a way the check before could not see): nothing of the
-        // bundle is kept, the whole step is refused, and the member answers
-        // again or says no to that part.
+        match answered_one(ctx, ask, at, bundle) {
+            Ok(()) => {}
+            // Refused outright, by a setting with no lapse of its own: said
+            // of its part all the same, to the member who answered.
+            Err(Stop::No(why)) if bundle && member => {
+                let what = bundled_what(&ask.parts[at].blocks).unwrap_or_else(|| "A change in this ask".to_owned());
+                return stopped(ask, at, &format!("\u{201c}{what}\u{201d} could not be made ({why})."));
+            }
+            Err(other) => return Err(other),
+        }
         if ask.state == AskState::Withdrawn {
             if bundle {
                 let why = ask.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
-                return ctx::conflict(format!("{why} Nothing in this ask was changed: say no to that part, or ask the thread to propose it anew."));
+                return stopped(ask, at, &why);
             }
             break;
         }
@@ -6376,7 +6426,13 @@ fn bundle_yeses(ask: &Ask) -> usize {
 /// raised, so the bundle is no longer what the member read: a role changed
 /// or removed, as a role's change alone lapses (`role_update_lapsed`), or
 /// dictation no longer as its part showed it (`dictation_lapsed`). With the
-/// note for the member and the words for the thread that asked.
+/// note for the member and the words for the thread that asked. A project's
+/// role is said with its project, as a bundle may change one of the same
+/// name in each of several, and the workspace's as the workspace's where the
+/// bundle spans places. One the thread that asked no longer sees
+/// ([`Viewer::sees_role`]: a project's sealed away, the workspace's once the
+/// thread is behind a wall or straddles one, any once the thread is gone) is
+/// said as one removed is, naming neither.
 fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, String, String)>> {
     // A role is read again and proposed anew with `settings_propose`;
     // dictation's settings (plural) with `dictation_status`, never
@@ -6387,7 +6443,23 @@ fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, Str
         let Some(command) = change(&ask.parts[*at].spec) else { continue };
         let (gone, what, anew) = match command {
             Command::RoleUpdate(update) => match ctx.get::<Role>(update.role.as_str())? {
-                Some(role) if role.rev > ask.created_rev => (false, format!("the role {}", role.name), ROLE_ANEW),
+                Some(role) if role.rev > ask.created_rev => {
+                    let seen = match asking_thread(ask) {
+                        Some(asker) => match ctx.get::<Thread>(asker.as_str())? {
+                            Some(row) => Viewer::thread(ctx, &row)?.sees_role(ctx, &role)?,
+                            None => false,
+                        },
+                        // Nobody asked for it: nobody is told of it.
+                        None => true,
+                    };
+                    let what = format!("the role {}", role.name);
+                    match &role.scope {
+                        _ if !seen => (true, "a role".to_owned(), ROLE_ANEW),
+                        Scope::Project { project } => (false, title_in(ctx, what, Some(project))?, ROLE_ANEW),
+                        Scope::Workspace if spans_places(ctx, ask)? => (false, title_in(ctx, what, None)?, ROLE_ANEW),
+                        Scope::Workspace => (false, what, ROLE_ANEW),
+                    }
+                }
                 Some(_) => continue,
                 None => (true, "a role".to_owned(), ROLE_ANEW),
             },
@@ -6397,9 +6469,12 @@ fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, Str
         let how = if gone { "was removed" } else { "changed" };
         let mut said = what.chars();
         let what_cap: String = said.next().map(|first| first.to_uppercase().chain(said).collect()).unwrap_or_default();
+        // Of one gone, what is true of one sealed away from the asker too: the
+        // asker reads this as well.
+        let since = if gone { format!("{what_cap} can no longer be changed as asked") } else { format!("{what_cap} {how} after this was asked") };
         return Ok(Some((
             *at,
-            format!("{what_cap} {how} after this was asked, so none of these changes were made. The thread will propose them again if they still apply."),
+            format!("{since}, so none of these changes were made. The thread will propose them again if they still apply."),
             format!("Your changes were not made, none of them: {what} {how} after you proposed them. {anew}"),
         )));
     }
@@ -6563,7 +6638,10 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     // changed since.
     if let (Command::RoleUpdate(update), false) = (&command, prechecked) {
         match ctx.get::<Role>(update.role.as_str())? {
-            Some(role) if role.rev > ask.created_rev => return role_update_lapsed(ctx, ask, at, Some(&role.name)),
+            Some(role) if role.rev > ask.created_rev => {
+                let place = role_place(ctx, ask, &role)?;
+                return role_update_lapsed(ctx, ask, at, Some((&role.name, &place)));
+            }
             None => return role_update_lapsed(ctx, ask, at, None),
             Some(_) => {}
         }
@@ -6684,8 +6762,11 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
                     }
                     None => None,
                 };
-                let name = ctx.get::<Role>(update.role.as_str())?.map(|r| r.name);
-                return role_update_refused(ctx, ask, at, name.as_deref(), why.as_deref());
+                let named = match ctx.get::<Role>(update.role.as_str())? {
+                    Some(role) => Some((role_place(ctx, ask, &role)?, role.name)),
+                    None => None,
+                };
+                return role_update_refused(ctx, ask, at, named.as_ref().map(|(place, name)| (name.as_str(), place.as_str())), why.as_deref());
             }
             Err(other) => return Err(other),
         }
@@ -6695,7 +6776,7 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
             // none.
             Ok(Some(made)) => crate::hub::queue_told(ctx, &asker, &format!("The thread you asked for was started, as `{}`.", made.id))?,
             Ok(None) => {}
-            Err(why) => return setting_refused(ctx, ask, at, &command, &why.to_string()),
+            Err(why) => return setting_refused(ctx, ask, at, &command, None, &why.to_string()),
         }
     } else if let Command::ProjectCreate(create) = &command {
         // Made with a team that runs, its setup discussion opened on whose
@@ -6776,14 +6857,32 @@ fn wiki_move_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, move_of: &WikiMove,
     lapsed(ctx, ask, at, &note, told, "wiki-move-lapsed")
 }
 
+/// Where a role is, after its name (" in The office move"), for an ask whose
+/// changes are in several places: empty for any other, and for one whose
+/// project has no name.
+fn role_place(ctx: &Ctx, ask: &Ask, role: &Role) -> R<String> {
+    if !spans_places(ctx, ask)? {
+        return Ok(String::new());
+    }
+    title_in(
+        ctx,
+        String::new(),
+        match &role.scope {
+            Scope::Project { project } => Some(project),
+            Scope::Workspace => None,
+        },
+    )
+}
+
 /// A role's change whose yes came after the role changed or was removed:
 /// not made. The member is told why; the thread that asked is told to
-/// read the role again and propose its change anew.
-fn role_update_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str>) -> R<()> {
-    let (note, told) = match name {
-        Some(name) => (
-            format!("The role {name} changed after this was asked, so the change was not made. The thread will propose it again if it still applies."),
-            format!("Your change to the role \"{name}\" was not made: the role changed after you proposed it. Read the role again and, if your change still applies, propose it anew with role_update."),
+/// read the role again and propose its change anew. `named`: the role's name
+/// and where it is ([`role_place`]).
+fn role_update_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, named: Option<(&str, &str)>) -> R<()> {
+    let (note, told) = match named {
+        Some((name, place)) => (
+            format!("The role {name}{place} changed after this was asked, so the change was not made. The thread will propose it again if it still applies."),
+            format!("Your change to the role \"{name}\"{place} was not made: the role changed after you proposed it. Read the role again and, if your change still applies, propose it anew with role_update."),
         ),
         None => (
             // Said alike for a role removed and one sealed away from the
@@ -6800,12 +6899,12 @@ fn role_update_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str
 /// model's efforts). Not made; the member is told so in plain words, and
 /// the thread that asked is told why (`why`, as it may read it) and to
 /// read the role again and propose its change anew.
-fn role_update_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str>, why: Option<&str>) -> R<()> {
+fn role_update_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, named: Option<(&str, &str)>, why: Option<&str>) -> R<()> {
     let why = why.map(|why| format!(" ({why})")).unwrap_or_default();
-    let (note, told) = match name {
-        Some(name) => (
-            format!("The change to the role {name} can no longer be made as asked, so it was not made. The thread will propose it again if it still applies."),
-            format!("Your change to the role \"{name}\" was not made: it could no longer be made as you proposed it{why}. Read the role again and, if your change still applies, propose it anew with role_update."),
+    let (note, told) = match named {
+        Some((name, place)) => (
+            format!("The change to the role {name}{place} can no longer be made as asked, so it was not made. The thread will propose it again if it still applies."),
+            format!("Your change to the role \"{name}\"{place} was not made: it could no longer be made as you proposed it{why}. Read the role again and, if your change still applies, propose it anew with role_update."),
         ),
         None => (
             "The change to the role can no longer be made as asked, so it was not made.".to_owned(),
@@ -6986,7 +7085,24 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
             Rejected::NotFound { row } if row.kind == RowKind::Role && row.id == update.role.as_str() => role_update_lapsed(ctx, ask, at, None),
             _ => role_update_refused(ctx, ask, at, None, Some(&why.to_string())),
         },
-        _ => setting_refused(ctx, ask, at, command, &why.to_string()),
+        _ => {
+            // Named only while the thread that asked still sees what it is
+            // about: it reads the note too.
+            let named = match (why, asking_thread(ask)) {
+                (Rejected::NotFound { .. }, _) | (_, None) => None,
+                (_, Some(asker)) => {
+                    let seen = match project_in(ctx, command)? {
+                        Some(project) => thread_sees_project(ctx, &asker, &project)?,
+                        None => match ctx.get::<Thread>(asker.as_str())? {
+                            Some(row) => Viewer::thread(ctx, &row)?.sees_unowned(ctx)?,
+                            None => false,
+                        },
+                    };
+                    if seen { bundled_what(&ask.parts[at].blocks) } else { None }
+                }
+            };
+            setting_refused(ctx, ask, at, command, named.as_deref(), &why.to_string())
+        }
     }
 }
 
@@ -6997,9 +7113,12 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
 /// told why (`why`, as it reads it), by the command it sent, never by a
 /// row's name, in the words the hub uses for a yes it could not do
 /// (`ask::answer_used`). A job is told it did not start, so its thread
-/// never waits on the id it was told.
-fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, why: &str) -> R<()> {
-    let note = "This can no longer be done as it was asked, so it was not done. The thread will ask again if it still applies.";
+/// never waits on the id it was told. `named`: which change of a bundle it
+/// is ([`bundled_what`]), where the thread may still be told, so the member
+/// is not left to guess which of many it was.
+fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, named: Option<&str>, why: &str) -> R<()> {
+    let what = named.map_or_else(|| "This".to_owned(), |what| format!("\u{201c}{what}\u{201d}"));
+    let note = format!("{what} can no longer be done as it was asked, so it was not done. The thread will ask again if it still applies.");
     let told = match command {
         Command::JobStart(job) => format!(
             "The job you asked for (`{}`) did not start: it could no longer be run as you asked it ({why}). Do not wait on its output; call `job_start` again once you have fixed what stopped it.",
@@ -7010,7 +7129,7 @@ fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, w
             command.name()
         ),
     };
-    lapsed(ctx, ask, at, note, told, "setting-refused")
+    lapsed(ctx, ask, at, &note, told, "setting-refused")
 }
 
 /// The routine's name as the thread that asked may read it: a new
@@ -7231,6 +7350,8 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
@@ -7243,11 +7364,13 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
 /// `settings.propose`: up to [`BUNDLED_CHANGES_MOST`] settings a thread
 /// proposes in one ask, a part each with why, every one checked as
 /// `by_thread` checks a setting it asks (what it names seen, the yes's own
-/// refusals now), all in one project or all outside projects. Always
+/// refusals now), in any projects it sees, the workspace, or both. Always
 /// asked, even on the member's own turn: it is a proposal. Each setting is
 /// asked as its own `change` part (a routine, an outcome and a memory
-/// switch as their own commands ask them); together (the default), the
-/// yeses are made at once or not at all ([`answered`]).
+/// switch as their own commands ask them), and where they are not all in
+/// the thread's own project, or in one other, every part's header says where
+/// it is; together (the default),
+/// the yeses are made at once or not at all ([`answered`]).
 pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> {
     let Actor::Thread { thread } = ctx.actor.clone() else {
         return not_allowed("settings are proposed by an agent, in its thread; the member changes them in Settings");
@@ -7272,8 +7395,8 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
     }
     // Every change is weighed as the thread's own call would be first, so
     // a row it may not see reads as one not there before anything else is
-    // said of the bundle; then they must all be in one place.
-    let mut scope: Option<Option<ProjectId>> = None;
+    // said of the bundle; then so is every project they are in.
+    let mut places: Vec<Option<ProjectId>> = Vec::new();
     for change in &a.changes {
         let command = change.change.command();
         // Never reached by the type: a bundle holds only what the record
@@ -7286,33 +7409,43 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
             ProposedChange::OutcomePropose(o) => Some(o.project.clone()),
             _ => project_in(ctx, &command)?,
         };
-        match &scope {
-            None => scope = Some(project),
-            Some(seen) if *seen != project => {
-                return invalid("every change in one proposal is in the same project, or all outside projects: propose the others in an ask of their own");
-            }
-            Some(_) => {}
+        if !places.contains(&project) {
+            places.push(project);
         }
     }
-    if let Some(Some(project)) = &scope {
+    for project in places.iter().flatten() {
         if ctx.get::<Project>(project.as_str())?.is_none() || !caller_sees_project(ctx, project)? {
             return no(Rejected::NotFound { row: RowRef::new(RowKind::Project, project.to_string()) });
         }
     }
+    // The workspace's changes asked from a project's thread are elsewhere
+    // too, though all in that one place: each says so (`spans_places`).
+    let placed = places.len() > 1 || (row.project.is_some() && places.contains(&None));
     let mine = super::reach::reaching(ctx, &row)?;
     let mut parts = Vec::with_capacity(a.changes.len());
     let mut settings = Vec::new();
     for (index, change) in a.changes.iter().enumerate() {
         let (title, mut part) = match &change.change {
-            ProposedChange::RoutinePropose(routine) => super::routine::proposal_part(ctx, routine, None)?,
-            ProposedChange::OutcomePropose(outcome) => outcome_part(ctx, &row, outcome)?,
+            ProposedChange::RoutinePropose(routine) => {
+                let (title, part) = super::routine::proposal_part(ctx, routine, None)?;
+                let project = match &routine.scope {
+                    Scope::Project { project } => Some(project),
+                    Scope::Workspace => None,
+                };
+                (if placed { title_in(ctx, title, project)? } else { title }, part)
+            }
+            ProposedChange::OutcomePropose(outcome) => {
+                let (title, part) = outcome_part(ctx, &row, outcome)?;
+                (if placed { title_in(ctx, title, Some(&outcome.project))? } else { title }, part)
+            }
+            // Its title names its project already.
             ProposedChange::ProjectSetMemory(memory) => memory_part(ctx, &row, memory)?,
             other => {
                 let command = other.command();
                 let role_change = bundle_checked(ctx, &row, &mine, &command)?;
                 let command = role_change.as_ref().map_or(command.clone(), |(_, _, only)| only.clone());
                 let project = project_in(ctx, &command)?;
-                let asked = asked_part(ctx, &row, &command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None)?;
+                let asked = asked_part(ctx, &row, &command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None, placed)?;
                 settings.push(command.name());
                 asked
             }
@@ -7496,7 +7629,7 @@ fn outcome_part(ctx: &Ctx, row: &Thread, a: &BundledOutcome) -> R<(String, NewPa
     }
     let after = if a.statement.trim().is_empty() { a.title.clone() } else { a.statement.clone() };
     Ok((
-        format!("A new outcome: {}", a.title.trim()),
+        outcome_title(&a.title),
         NewPart {
             id: None,
             spec: PartSpec::Change {
@@ -7511,6 +7644,69 @@ fn outcome_part(ctx: &Ctx, row: &Thread, a: &BundledOutcome) -> R<(String, NewPa
             when: None,
         },
     ))
+}
+
+/// What a proposed outcome's part is called.
+pub(crate) fn outcome_title(title: &str) -> String {
+    format!("A new outcome: {}", title.trim())
+}
+
+/// Whether an ask's changes are in more than one place (projects, or one and
+/// the workspace), so each part's header says where it is
+/// ([`settings_propose`]): so too where a bundle asked from a project's
+/// thread changes the workspace alone, which is not that project's. A row no
+/// longer there counts as a place of its own: a header then says more, never
+/// less, than it must.
+fn spans_places(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    let mut places: Vec<Option<ProjectId>> = Vec::new();
+    let mut gone = false;
+    for part in &ask.parts {
+        let PartSpec::Change { of: Some(of), .. } = &part.spec else { continue };
+        let place = match of {
+            ChangeOf::Setting { command } => {
+                if named_row(ctx, command)?.is_some_and(|named| !named.found) {
+                    gone = true;
+                    continue;
+                }
+                project_in(ctx, command)?
+            }
+            ChangeOf::Routine { routine } => match &routine.scope {
+                Scope::Project { project } => Some(project.clone()),
+                Scope::Workspace => None,
+            },
+            ChangeOf::Memory { project, .. } => Some(project.clone()),
+            // Only ever proposed in its asking thread's own project.
+            ChangeOf::Outcome { .. } => match asking_thread(ask) {
+                Some(asker) => ctx.get::<Thread>(asker.as_str())?.and_then(|row| row.project),
+                None => None,
+            },
+            _ => continue,
+        };
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    if places.len() + usize::from(gone) > 1 {
+        return Ok(true);
+    }
+    if !places.contains(&None) || !ask.parts.iter().any(|part| header_why(&part.blocks).is_some()) {
+        return Ok(false);
+    }
+    Ok(match asking_thread(ask) {
+        Some(asker) => ctx.get::<Thread>(asker.as_str())?.is_some_and(|row| row.project.is_some()),
+        None => false,
+    })
+}
+
+/// An edited part's blocks anew, under the header its bundle gave it: its new
+/// title, where it is when the bundle spans several places, and its reason.
+/// One with no header (asked on its own) is its blocks alone.
+pub(crate) fn header_kept(ctx: &Ctx, ask: &Ask, at: usize, title: String, project: Option<&ProjectId>, blocks: Vec<ReviewBlock>) -> R<Vec<ReviewBlock>> {
+    let Some(why) = ask.parts.get(at).and_then(|part| header_why(&part.blocks)) else {
+        return Ok(blocks);
+    };
+    let title = if spans_places(ctx, ask)? { title_in(ctx, title, project)? } else { title };
+    Ok(with_header(&title, &why, blocks))
 }
 
 /// A project's memory switched in a bundle: by its Hive, asked as
@@ -7530,7 +7726,8 @@ fn memory_part(ctx: &Ctx, row: &Thread, a: &ProjectSetMemory) -> R<(String, NewP
 /// `command`: checked again as the thread that asked would be (what it may
 /// see, what the yes would refuse, as [`settings_propose`] and
 /// [`by_thread`] check it), and its words and blocks made anew, as
-/// `(before, after, blocks)`. A bundled part keeps its header and why.
+/// `(before, after, blocks)`. A bundled part keeps its header and why, and
+/// where it is, when its bundle spans several places.
 pub(crate) fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, command: &Command) -> R<(String, String, Vec<ReviewBlock>)> {
     let Some(part) = ask.parts.get(at) else {
         return invalid("the ask has no such part");
@@ -7547,8 +7744,9 @@ pub(crate) fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, command: &Command) ->
     let Some(row) = ctx.get::<Thread>(asker.as_str())? else {
         return no(Rejected::NotFound { row: RowRef::new(RowKind::Thread, asker.as_str()) });
     };
+    let placed = header_why(&part.blocks).is_some() && spans_places(ctx, ask)?;
     let by = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: asker });
-    let shown = reshown_as(ctx, &row, command);
+    let shown = reshown_as(ctx, &row, command, placed);
     ctx.actor = by;
     let (title, part) = shown?;
     let PartSpec::Change { before, after, .. } = part.spec else {
@@ -7564,7 +7762,7 @@ pub(crate) fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, command: &Command) ->
 /// [`reshown`]'s checks and words, as the thread that asked. Never a job's,
 /// whose ask no edit rewrites (`ask::setting_edited`): so with no reason it
 /// is asked for.
-fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command) -> R<(String, NewPart)> {
+fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command, placed: bool) -> R<(String, NewPart)> {
     // A new project's models are the member's alone to choose: set in his
     // edit, they were checked as his (`ask::edit`), so the thread's checks
     // weigh the rest of the command without them. The thread's own
@@ -7578,7 +7776,7 @@ fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command) -> R<(String, NewP
     let role_change = bundle_checked(ctx, row, &mine, &weighed)?;
     let command = role_change.as_ref().map_or(command, |(_, _, only)| only);
     let project = project_in(ctx, command)?;
-    asked_part(ctx, row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None)
+    asked_part(ctx, row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None, placed)
 }
 
 #[cfg(test)]
@@ -8369,7 +8567,7 @@ mod tests {
         "channel.pair_finish", "channel.pair_cancel", "compartment.create", "compartment.update", "compartment.remove", "contact.add",
         "contact.update", "contact.remove", "contact_channel.style_set", "contact_channel.voice_set", "contact_channel.cards_set",
         "git_account.remove",
-        "source.remove", "device.pair_link", "device.rename", "device.revoke", "node.join_token", "token.revoke", "agent_node.attach",
+        "source.remove", "device.pair_link", "device.rename", "device.set_node", "device.revoke", "node.join_token", "token.revoke", "agent_node.attach",
         "thread.cua_stop", "sandbox_provider.add", "sandbox_provider.update", "sandbox_provider.reorder", "sandbox_provider.remove", "sandbox.stop",
         "sandbox.wake", "thread.unarchive", "threads.settle_idle", "thread.remove", "thread.integration_choose", "workspace.set_read_aloud",
         "board.grant_set", "usage.set_settings", "workspace.rename", "workspace.name_assistant", "workspace.set_assistant_picture",

@@ -66,6 +66,7 @@ async fn dial(address: &str, node: &NodeId, says: impl FnOnce(&mut Hello)) -> Re
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,
@@ -111,6 +112,19 @@ async fn threads_dir_said(client: &mut Client, node: &NodeId, wanted: Option<&st
     }
 }
 
+/// Waits until the node's row says `wanted` of its home folder.
+async fn home_said(client: &mut Client, node: &NodeId, wanted: Option<&str>) {
+    let deadline = tokio::time::Instant::now() + QUICK;
+    loop {
+        let row = client.get("row", json!({ "kind": "node", "id": node }))["row"].clone();
+        if row["id"] == json!(node) && row["home"].as_str() == wanted {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "its home never became {wanted:?}: {row}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Where a node keeps its threads' folders is what its last hello said: one
 /// that comes back saying nothing of its machine, or a folder not taken,
 /// has none, and what else its row says stays.
@@ -131,6 +145,44 @@ async fn a_node_back_with_no_threads_folder_no_longer_has_the_one_it_said() {
     }
 }
 
+/// A node's home folder goes on its row as its last hello said it, and is
+/// told with what the machine has (`memory.detect`): a folder under it is
+/// one source, from `~/` or written whole. One that comes back saying none,
+/// as an older node does, has none, and its sources are told by their paths.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_nodes_home_is_what_it_last_said_and_its_folders_are_told_by_it() {
+    let scratch = Scratch::new("places-home");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().expect("the token").to_owned();
+    let node = join(&hub.address(), &token, "Studio", "macOS 27").await.expect("it joins");
+    let detected = |client: &mut Client| {
+        let answer = client.ask(json!({ "do": "read", "name": "memory.detect", "args": {} }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        answer["result"]["machines"][0].clone()
+    };
+    let add = |path: &str| json!({ "node": node, "path": path, "name": "Sessions", "format": { "kind": "open" } });
+    home_said(&mut client, &node, None).await;
+    assert!(detected(&mut client).get("home").is_none());
+
+    dial(&hub.address(), &node, |hello| hello.home = Some("/Users/ana/".into())).await.expect("welcomed");
+    home_said(&mut client, &node, Some("/Users/ana")).await;
+    assert_eq!(detected(&mut client)["home"], "/Users/ana");
+    client.done("source.add", add("~/sessions"));
+    let refused = client.cmd("source.add", add("/Users/ana/sessions")).expect_err("it is there already");
+    assert!(refused.to_string().contains("exists"), "{refused}");
+    client.done("source.add", add("/Users/sam/sessions"));
+
+    // One not taken, and none at all.
+    for none in [Some("/"), None] {
+        dial(&hub.address(), &node, |hello| hello.home = none.map(str::to_owned)).await.expect("welcomed");
+        home_said(&mut client, &node, None).await;
+        assert!(detected(&mut client).get("home").is_none());
+        dial(&hub.address(), &node, |hello| hello.home = Some("/Users/ana".into())).await.expect("welcomed");
+        home_said(&mut client, &node, Some("/Users/ana")).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_joins_with_a_token_once_and_a_multi_machine_token_until_it_is_revoked() {
     let scratch = Scratch::new("places-join");
@@ -147,7 +199,7 @@ async fn a_machine_joins_with_a_token_once_and_a_multi_machine_token_until_it_is
     let join_line = out["join"].as_str().unwrap();
     assert!(join_line.starts_with(&format!("printf '%s' '{token}' | pill-node join --join-stdin --hub ws://studio.tail1234.ts.net:")), "{join_line}");
     let install = out["install"].as_str().unwrap();
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{made}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{made}");
     let lasts = out["expires_at"].as_i64().unwrap() - now_ms();
     assert!((14 * 60_000..=15 * 60_000).contains(&lasts), "{lasts}");
     // The record keeps the digest, never the token.
@@ -516,6 +568,130 @@ async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
     assert_eq!(ws["connection"]["relay"]["hub_key"].as_str().map(str::len), Some(43), "{ws}");
     let off = client.cmd("device.pair_link", json!({ "via": "relay" })).expect_err("the relay is off");
     assert!(refusal(&off).contains("relay is off"), "{off}");
+}
+
+/// A stand-in `tailscale` in `dir`, signed out and serving nothing: its
+/// folder, and a PATH with it first. It says what `status.json` and
+/// `serve.json` there hold, once it has run the shell lines in `broken`, if
+/// any, as `$1` is asked.
+#[cfg(unix)]
+fn stand_in_tailscale(dir: &std::path::Path) -> (std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "NeedsLogin" }).to_string()).unwrap();
+    std::fs::write(bin.join("serve.json"), "{}").unwrap();
+    let program = bin.join("tailscale");
+    let script = format!("#!/bin/sh\n[ ! -f '{0}/broken' ] || . '{0}/broken'\ncase \"$1\" in\n  status) cat '{0}/status.json' ;;\n  serve) cat '{0}/serve.json' ;;\nesac\n", bin.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    (bin, path)
+}
+
+/// A Tailscale that hangs or fails says nothing of how it is: the refresh is
+/// refused, and the address that worked is kept, with the links made over
+/// it. One that answers that it is not running is believed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tailscale_that_does_not_answer_never_drops_the_address_that_worked() {
+    let scratch = Scratch::new("places-refresh-silent");
+    let (bin, path) = stand_in_tailscale(&scratch.dir);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PATH", &path)]);
+    let mut client = hub.client();
+    let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
+    let proxy = format!("http://{address}");
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "Running", "Self": { "DNSName": "studio.tail1234.ts.net." } }).to_string()).unwrap();
+    std::fs::write(bin.join("serve.json"), json!({ "TCP": { "443": { "HTTPS": true } }, "Web": { "studio.tail1234.ts.net:443": { "Handlers": { "/": { "Proxy": proxy } } } } }).to_string()).unwrap();
+    let good = client.get("connection_refresh", json!({}))["connection"].clone();
+    assert_eq!(good["tailscale"]["found"], TAILNET, "{good}");
+    let revision = client.get("status", json!({}))["revision"].clone();
+
+    for broken in ["[ \"$1\" != status ] || exit 1", "[ \"$1\" != serve ] || exit 1", "[ \"$1\" != status ] || exec sleep 60", "[ \"$1\" != serve ] || exec sleep 60"] {
+        std::fs::write(bin.join("broken"), format!("{broken}\n")).unwrap();
+        let refused = client.try_get("connection_refresh", json!({})).expect_err(broken);
+        assert!(refused["error"].as_str().unwrap().contains("did not answer"), "{broken}: {refused}");
+        assert_eq!(workspace(&mut client)["connection"], good, "{broken}");
+        assert_eq!(client.get("status", json!({}))["revision"], revision, "{broken}: something was written");
+        let said = hub.cli(&["refresh-connection"]);
+        assert_eq!(said["ok"], false, "{broken}: {said}");
+    }
+    let link = client.done("device.pair_link", json!({ "via": "tailscale" }))["output"].clone();
+    assert!(link["url"].as_str().unwrap().starts_with(TAILNET), "{link}");
+
+    // Answering again; then it says it was stopped.
+    std::fs::remove_file(bin.join("broken")).unwrap();
+    assert_eq!(client.get("connection_refresh", json!({}))["connection"], good);
+    std::fs::write(bin.join("status.json"), json!({ "BackendState": "Stopped" }).to_string()).unwrap();
+    let stopped = client.get("connection_refresh", json!({}));
+    assert!(stopped["connection"]["tailscale"]["found"].is_null(), "{stopped}");
+}
+
+/// Tailscale set up while the hub runs is found when it is asked to look
+/// again, with no restart: by the socket's `connection_refresh` and by
+/// `pill-hub refresh-connection`. It is a member's to ask, and one that
+/// finds nothing new writes nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tailnet_set_up_while_the_hub_runs_is_found_with_no_restart() {
+    let scratch = Scratch::new("places-refresh");
+    let (bin, path) = stand_in_tailscale(&scratch.dir);
+    let says = |file: &str, what: &Value| std::fs::write(bin.join(file), what.to_string()).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PATH", &path)]);
+    let mut client = hub.client();
+    let status = client.get("status", json!({}));
+    let address = status["clients_address"].as_str().unwrap().to_owned();
+    let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
+    let host = workspace(&mut client)["hub_host"].clone();
+
+    // Signed out: nothing to use and no line to run.
+    let looked = client.get("connection_refresh", json!({}));
+    assert_eq!(looked["clients_address"], address.as_str(), "{looked}");
+    assert_eq!(looked["relay"], status["relay"], "{looked}");
+    assert_eq!(looked["relay"]["state"], "off", "{looked}");
+    assert_eq!(looked["connection"], workspace(&mut client)["connection"], "{looked}");
+    let tailscale = &looked["connection"]["tailscale"];
+    assert!(tailscale["found"].is_null() && tailscale["setup"].is_null(), "{looked}");
+
+    // Signed in, and serving nothing: the line that serves the hub.
+    says("status.json", &json!({ "BackendState": "Running", "Self": { "DNSName": "studio.tail1234.ts.net." } }));
+    assert!(workspace(&mut client)["connection"]["tailscale"]["setup"].is_null(), "not known until it is asked to look");
+    let looked = client.get("connection_refresh", json!({}));
+    assert_eq!(looked["connection"]["tailscale"]["setup"], format!("tailscale serve --bg http://127.0.0.1:{port}"), "{looked}");
+
+    // Served: its address, from the command line this time, and the next
+    // link goes over it.
+    says("serve.json", &json!({ "TCP": { "443": { "HTTPS": true } }, "Web": { "studio.tail1234.ts.net:443": { "Handlers": { "/": { "Proxy": format!("http://127.0.0.1:{port}") } } } } }));
+    let looked = hub.cli(&["refresh-connection"]);
+    assert_eq!(looked["ok"], true, "{looked}");
+    let tailscale = &looked["result"]["connection"]["tailscale"];
+    assert!(tailscale["found"] == TAILNET && tailscale["setup"].is_null(), "{looked}");
+    let link = client.done("device.pair_link", json!({}))["output"].clone();
+    assert!(link["url"].as_str().unwrap().starts_with(TAILNET), "{link}");
+
+    // Nothing new, several at once: nothing written, the machine as it was.
+    let revision = client.get("status", json!({}))["revision"].clone();
+    let asked: Vec<_> = (0..4)
+        .map(|_| {
+            let mut client = hub.client();
+            std::thread::spawn(move || client.get("connection_refresh", json!({})))
+        })
+        .collect();
+    for one in asked {
+        assert_eq!(one.join().unwrap()["connection"]["tailscale"]["found"], TAILNET);
+    }
+    assert_eq!(client.get("status", json!({}))["revision"], revision);
+    assert_eq!(workspace(&mut client)["hub_host"], host);
+
+    // No longer served: said so.
+    says("serve.json", &json!({}));
+    assert!(client.get("connection_refresh", json!({}))["connection"]["tailscale"]["found"].is_null());
+
+    // A member's alone.
+    let key = std::fs::read_to_string(hub.data.join("local.key")).unwrap();
+    let mut outside = Client::connect(&hub.socket(), json!({ "kind": "outside", "name": "A script", "key": key.trim() }));
+    let refused = outside.try_get("connection_refresh", json!({})).expect_err("an outside caller");
+    assert!(refused["error"].as_str().unwrap().contains("a member's to do"), "{refused}");
 }
 
 /// A plain `GET` on the clients' address: its head (lower case) and body.
@@ -1188,6 +1364,7 @@ async fn join_and_hold(address: &str, token: &str, machine: &str) -> tokio_tungs
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,
@@ -1520,6 +1697,20 @@ fn a_moved_hub_whose_start_fails_later_leaves_no_gateway_and_keeps_its_token() {
     assert!(!data.join("gateway.pid").exists(), "a gateway's process id was kept for a hub that does not start");
     assert!(data.join("move.json").exists(), "the move's token was spent by a start that failed");
 
+    // Nor is it spent on an address this machine does not have.
+    let missing = HubProcess::run_briefly(&data, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_GATEWAY", "off"), ("PILL_HUB_NODES", "192.0.2.1:7421")], Duration::from_secs(30));
+    let (ok, said) = missing.expect("the hub stops at its start");
+    assert!(!ok && said.contains("192.0.2.1:7421"), "{said}");
+    assert!(data.join("move.json").exists(), "the move's token was spent where no node reaches the hub");
+
+    // Nor by a hub that finishes a move by its address, with no token.
+    let mut hub = HubProcess::start(&scratch.dir.join("by-address"), &[("PILL_HUB_LOCAL_NODE", "off")]);
+    hub.client().done("workspace.move_hub", json!({ "to": "https://pill.example.com" }));
+    hub.stop();
+    let by_address = HubProcess::run_briefly(&hub.data, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_GATEWAY", "off"), ("PILL_HUB_ADDRESS", "https://pill.example.com"), ("PILL_HUB_NODES", "192.0.2.1:7421")], Duration::from_secs(30));
+    let (ok, said) = by_address.expect("the hub stops at its start");
+    assert!(!ok && said.contains("192.0.2.1:7421"), "{said}");
+
     // The port is free again: the same token moves the hub in.
     drop(taken);
     let mut moved = HubProcess::start_on(&there, data.clone(), &[("PILL_HUB_LOCAL_NODE", "off")]);
@@ -1529,6 +1720,53 @@ fn a_moved_hub_whose_start_fails_later_leaves_no_gateway_and_keeps_its_token() {
     assert_eq!(ws["hub_state"], "running", "{ws}");
     assert!(!data.join("move.json").exists());
     moved.stop();
+}
+
+/// The hub's nodes' address is a tailnet's, and Tailscale is signed out as
+/// the machine starts: the hub is up all the same, its screens and its own
+/// socket served, and says what nodes wait for.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_whose_nodes_address_is_missing_starts_and_says_so() {
+    let scratch = Scratch::new("places-nodes-missing");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_NODES", "192.0.2.1:7421")]);
+    let mut client = hub.client();
+    let status = client.get("status", json!({}));
+    assert_eq!(status["nodes_address"], "192.0.2.1:7421", "{status}");
+    assert!(status["nodes_waiting"].as_str().is_some_and(|why| why.starts_with("192.0.2.1:7421: ")), "{status}");
+    let clients = status["clients_address"].as_str().unwrap().to_owned();
+    tokio_tungstenite::connect_async(format!("ws://{clients}")).await.expect("screens are let in");
+    // An address of the hub's own is no move: it starts the same.
+    let own = Scratch::new("places-nodes-missing-own");
+    let there = HubProcess::start(&own.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_ADDRESS", "https://pill.example.com"), ("PILL_HUB_NODES", "192.0.2.1:7421")]);
+    assert!(there.client().get("status", json!({}))["nodes_waiting"].is_string());
+    // A join line names the address machines will reach, not another.
+    let join = client.done("node.join_token", json!({}))["output"]["join"].as_str().unwrap().to_owned();
+    assert!(join.ends_with("--hub ws://192.0.2.1:7421"), "{join}");
+}
+
+/// And takes them once the address is this machine's, with no restart: the
+/// address put on the loopback for real, which only root may do.
+/// `cargo test -p pill-hub --test nodes -- --ignored places::nodes_join`
+#[cfg(target_os = "linux")]
+#[ignore = "gives this machine an address: run as root, on a machine to throw away"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nodes_join_once_the_missing_address_is_this_machines() {
+    let ip = |verb: &str| std::process::Command::new("ip").args(["addr", verb, "100.101.102.77/32", "dev", "lo"]).status().is_ok_and(|status| status.success());
+    let scratch = Scratch::new("places-nodes-back");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_NODES", "100.101.102.77:7421")]);
+    let mut client = hub.client();
+    assert!(client.get("status", json!({}))["nodes_waiting"].is_string());
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().unwrap().to_owned();
+    assert!(ip("add"), "root, and iproute2");
+    let within = std::time::Instant::now() + QUICK;
+    while !client.get("status", json!({}))["nodes_waiting"].is_null() {
+        assert!(std::time::Instant::now() < within, "it never noticed the address");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let joined = join("ws://100.101.102.77:7421", &token, "Studio", "Ubuntu 24.04").await;
+    ip("del");
+    joined.expect("a machine joins at it");
 }
 
 /// A thread's token never runs a plugin or stops a sandbox, a member's
@@ -2169,12 +2407,12 @@ fn a_hub_the_watchdog_runs_still_hands_out_the_install_command() {
 
     let joining = client.done("node.join_token", json!({}))["output"].clone();
     let install = joining["install"].as_str().expect("the install command");
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{joining}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{joining}");
     assert!(!install.contains(folder), "{joining}");
 
     let moving = client.done("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } }))["output"].clone();
     let install = moving["install"].as_str().expect("the install command");
-    assert!(install.contains("pill.dev/install.sh") && install.contains("| bash") && !install.contains("--verify") && !install.contains("| sh"), "{moving}");
+    assert!(install.contains("pill.dev/install.sh") && install.ends_with("| bash -s -- --cli-only") && !install.contains("--verify") && !install.contains("| sh"), "{moving}");
     assert!(!install.contains(folder), "{moving}");
 }
 

@@ -6,6 +6,8 @@
 import { fontStackCss } from "./docModel";
 import { EMU_PER_INCH, EMU_PER_PT, hexColor, imageFitEmu, isRtlText, shapeById, shapeColor, shapeStyleOps, shapeTextOps, type EmuBounds } from "./officeOps";
 import type { FieldSpan, OfficePatch, ParagraphAlignment, RunFormat, ShapePreset, ShapeSelector, ShapeStyle, ShapeSummary, SlideSummary, ZOrder } from "./officeTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** A slide's size when the deck does not say (16:9, in EMUs). */
 export const DEFAULT_SLIDE_W = 12_192_000;
@@ -419,17 +421,17 @@ export function geometryWords(b: EmuBounds): string {
 export function shapeWord(shape: Pick<ShapeSummary, "kind" | "has_text_frame">): string {
   switch (shape.kind) {
     case "shape":
-      return shape.has_text_frame ? "Text" : "Shape";
+      return shape.has_text_frame ? t("deliverables.ed.text") : t("deliverables.ed.shape");
     case "picture":
-      return "Picture";
+      return t("deliverables.image.picture");
     case "connector":
-      return "Line";
+      return t("deliverables.ed.line");
     case "group":
-      return "Group";
+      return t("deliverables.ed.group");
     case "graphic_frame":
-      return "Chart or table";
+      return t("deliverables.ed.chartOrTable");
     default:
-      return "Object";
+      return t("deliverables.ed.object");
   }
 }
 
@@ -726,7 +728,7 @@ export function zoomWidthPx(zoom: Zoom, size: SlideSize): number | null {
   return Math.round((size.w / EMU_PER_INCH) * 96 * (zoom / 100));
 }
 
-export const zoomWord = (zoom: Zoom) => (zoom === "fit" ? "Fit" : `${zoom}%`);
+export const zoomWord = (zoom: Zoom) => (zoom === "fit" ? t("deliverables.ed.fit") : `${zoom}%`);
 
 /** Zoom in or out one preset from `zoom`; from Fit, from the preset nearest the fitted size (`fitPct`). */
 export function zoomStep(zoom: Zoom, by: -1 | 1, fitPct = 100): Zoom {
@@ -786,7 +788,7 @@ export function presentStep(at: number, count: number, by: -1 | 1): number | nul
 
 /** The counter a slideshow shows: `3 / 6`; the end card says it is the end. */
 export function presentCounter(at: number, count: number): string {
-  return at >= count ? "End" : `${at + 1} / ${count}`;
+  return at >= count ? t("deliverables.ed.end") : `${at + 1} / ${count}`;
 }
 
 // ------------------------------------------------------------------------------------------------- shortcuts
@@ -826,10 +828,10 @@ export function textBoxAtOps(slideIndex: number, slideId: number, box: EmuBounds
 
 /** A paragraph alignment as Format › Align text says it (`label`), and the toolbar's tool for it: its glyph and its tip. */
 export const TEXT_ALIGNMENTS: readonly { id: ParagraphAlignment; label: string; tool: string; icon: string }[] = [
-  { id: "left", label: "Left", tool: "Left align", icon: "i-al-l" },
-  { id: "center", label: "Center", tool: "Center align", icon: "i-al-c" },
-  { id: "right", label: "Right", tool: "Right align", icon: "i-al-r" },
-  { id: "justify", label: "Justified", tool: "Justify", icon: "i-al-j" },
+  { id: "left", get label() { return t("deliverables.ed.left"); }, get tool() { return t("deliverables.ed.leftAlign"); }, icon: "i-al-l" },
+  { id: "center", get label() { return t("deliverables.ed.center"); }, get tool() { return t("deliverables.ed.centerAlign"); }, icon: "i-al-c" },
+  { id: "right", get label() { return t("deliverables.ed.right"); }, get tool() { return t("deliverables.ed.rightAlign"); }, icon: "i-al-r" },
+  { id: "justify", get label() { return t("deliverables.ed.justified"); }, get tool() { return t("deliverables.ed.justify"); }, icon: "i-al-j" },
 ];
 
 /**
@@ -840,11 +842,11 @@ export const SLIDE_FONTS: readonly string[] = ["Aptos", "Aptos Display", "Arial"
 
 /** The shapes Insert › Shape offers, in the engine's presets: each one's name, and its preset as the deck reads it back. */
 export const SHAPE_PRESETS: readonly { id: ShapePreset; label: string; drawn: string }[] = [
-  { id: "rect", label: "Rectangle", drawn: "rect" },
-  { id: "round_rect", label: "Rounded rectangle", drawn: "roundRect" },
-  { id: "ellipse", label: "Ellipse", drawn: "ellipse" },
-  { id: "line", label: "Line", drawn: "line" },
-  { id: "right_arrow", label: "Arrow", drawn: "rightArrow" },
+  { id: "rect", get label() { return t("deliverables.ed.rectangle"); }, drawn: "rect" },
+  { id: "round_rect", get label() { return t("deliverables.ed.roundedRectangle"); }, drawn: "roundRect" },
+  { id: "ellipse", get label() { return t("deliverables.ed.ellipse"); }, drawn: "ellipse" },
+  { id: "line", get label() { return t("deliverables.ed.line"); }, drawn: "line" },
+  { id: "right_arrow", get label() { return t("deliverables.ed.arrow"); }, drawn: "rightArrow" },
 ];
 
 /**
@@ -902,10 +904,10 @@ export function reorderedIndex(index: number, count: number, order: ZOrder): num
 
 /** Arrange › Order, as Google Slides says it, with its keys. */
 export const Z_ORDERS: readonly { id: ZOrder; label: string; keys: string }[] = [
-  { id: "front", label: "Bring to front", keys: "mod+shift+ArrowUp" },
-  { id: "forward", label: "Bring forward", keys: "mod+ArrowUp" },
-  { id: "backward", label: "Send backward", keys: "mod+ArrowDown" },
-  { id: "back", label: "Send to back", keys: "mod+shift+ArrowDown" },
+  { id: "front", get label() { return t("deliverables.ed.bringToFront"); }, keys: "mod+shift+ArrowUp" },
+  { id: "forward", get label() { return t("deliverables.ed.bringForward"); }, keys: "mod+ArrowUp" },
+  { id: "backward", get label() { return t("deliverables.ed.sendBackward"); }, keys: "mod+ArrowDown" },
+  { id: "back", get label() { return t("deliverables.ed.sendToBack"); }, keys: "mod+shift+ArrowDown" },
 ];
 
 /**
@@ -1251,11 +1253,11 @@ export type SlideLayout = "blank" | "title" | "title-body" | "two-columns" | "se
 
 /** Slide › New slide and the filmstrip's New slide menu, as Google Slides names them; `+` alone makes the first one marked. */
 export const SLIDE_LAYOUTS: readonly { id: SlideLayout; label: string }[] = [
-  { id: "title-body", label: "Title and body" },
-  { id: "title", label: "Title slide" },
-  { id: "section", label: "Section header" },
-  { id: "two-columns", label: "Two columns" },
-  { id: "blank", label: "Blank" },
+  { id: "title-body", get label() { return t("deliverables.ed.titleAndBody"); } },
+  { id: "title", get label() { return t("deliverables.ed.titleSlide"); } },
+  { id: "section", get label() { return t("deliverables.ed.sectionHeader"); } },
+  { id: "two-columns", get label() { return t("deliverables.ed.twoColumns"); } },
+  { id: "blank", get label() { return t("deliverables.ed.blank"); } },
 ];
 export const DEFAULT_LAYOUT: SlideLayout = "title-body";
 export const isSlideLayout = (v: unknown): v is SlideLayout => SLIDE_LAYOUTS.some((l) => l.id === v);
@@ -1330,8 +1332,7 @@ export function layoutSlideOps(position: number, layout: SlideLayout, size: Slid
  * on an edit in flight), or a file not editable here at all, which the surface's trail already says for every tool.
  * In the surface's voice (`refusalWords.ts`), never the engine's.
  */
-export type NewSlideOff = "Can't add here";
-export function newSlideOff(mayEdit: boolean, operations: readonly string[] | undefined): NewSlideOff | null {
+export function newSlideOff(mayEdit: boolean, operations: readonly string[] | undefined): string | null {
   if (!mayEdit) return null;
-  return operations?.includes("pptx_add_slide") ? null : "Can't add here";
+  return operations?.includes("pptx_add_slide") ? null : t("deliverables.ed.cantAddHere");
 }

@@ -13,6 +13,7 @@ import { makeCharts } from "./charts";
 import { defineIcons, ICON_BOXES, ICONS } from "./icons";
 import { tendSwitches } from "./switches";
 import { makeUi } from "./ui";
+import type { FrameWords } from "./frameWords";
 import type { Frame, Mode, Pointer } from "./types";
 
 export interface BootConfig {
@@ -25,6 +26,8 @@ export interface BootConfig {
   scrollY: number;
   /** The member's own `window.localStorage` for this View, as `[key, value]` pairs (sandbox.ts `lsSnapshot`). */
   ls?: [string, string][];
+  /** What the kit says in the frame, in the app's language (`frameWords.ts`); left out in English, which it has itself. */
+  words?: FrameWords;
 }
 
 /** JSON that cannot end the script it sits in. */
@@ -38,8 +41,8 @@ export function inScript(value: unknown): string {
 
 export function bootFrame(
   cfg: BootConfig,
-  charts: () => unknown,
-  ui: () => unknown,
+  charts: (internals: false, words?: FrameWords["charts"]) => unknown,
+  ui: (words?: FrameWords["ui"]) => unknown,
   icons: (set: Record<string, string>, win?: typeof globalThis, boxes?: Record<string, string>) => void,
   iconSet: Record<string, string>,
   iconBoxes: Record<string, string>,
@@ -815,8 +818,8 @@ export function bootFrame(
     toast: (message: unknown, action?: unknown) => call("toast", action === undefined ? [String(message)] : [String(message), action]),
     badge: freeze({ set: (badge: unknown) => call("badge.set", [badge]), clear: () => call("badge.clear", []) }),
     discuss: (brief: unknown) => call("discuss", [brief]),
-    charts: charts(),
-    ui: ui(),
+    charts: charts(false, cfg.words && cfg.words.charts),
+    ui: ui(cfg.words && cfg.words.ui),
     icons: freeze(keys(iconSet)),
   });
   define(win, "pill", { value: pill, writable: false, configurable: false, enumerable: true });

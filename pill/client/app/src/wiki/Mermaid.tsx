@@ -2,15 +2,15 @@
 // drawn in a hidden frame of its own (`diagramFrame.ts`): the app's sandbox host page (`shell/sandboxFrame.ts`), served
 // with a policy of its own (`sandbox allow-scripts allow-forms`), and the frame itself `sandbox="allow-scripts"` with no
 // same-origin and no forms (a frame gets only the flags both say), so an opaque origin with no reach into the app; the host writes the diagram page it is handed, whose own
-// policy blocks every load but its own two scripts (by a nonce of its own), inline style and `data:` pictures. Mermaid itself may still try to load
-// what a diagram names (a picture shape, a participant's icon, a stylesheet's `url(…)`): in the frame the browser
-// blocks it before anything leaves the device, whatever policy the page around it has (a desktop hub serves the app
-// with none). Mermaid's bundle is loaded as text only when a page has a diagram, and the frame is made once, then
+// policy blocks every load but its own two scripts (by a nonce of its own), inline style and `data:` pictures. Mermaid 13 draws
+// without the page (it writes an SVG as text, and fetches nothing), and should anything it is given ever try to load, in
+// the frame the browser blocks it before it leaves the device, whatever policy the page around it has (a desktop hub
+// serves the app with none). Mermaid's bundle is loaded as text only when a page has a diagram, and the frame is made once, then
 // reused; diagrams go to it only over the port its own page handed over. One that does not answer a diagram in time,
 // or leaves its own page, is taken down and made again for the next; one that never starts is not made again.
 // Before that a diagram is still read for the plainest ways to reach elsewhere (`refusal`, `diagram.ts`) and, holding
-// any, shown as its source; it is drawn with `securityLevel: "strict"`, labels as plain SVG text, and the settings a
-// diagram could change for itself locked (`SECURE`). The SVG the frame sends back is cleaned once more (`cleanSvg`)
+// any, shown as its source; it is drawn with `securityLevel: "stricter"` (no address but a relative one) and no pictures
+// in labels, labels as SVG text, and the settings a diagram could change for itself locked (`SECURE`). The SVG the frame sends back is cleaned once more (`cleanSvg`)
 // and shown as a picture (`<img>` from a `data:` address), never put into the page as markup, so nothing in it can run
 // or load. Drawn in the app's own colours, again when Dark or Light changes; held still under reduced motion. A
 // diagram that does not draw shows its source, said plainly; a tap opens it in Review to zoom.
@@ -22,13 +22,16 @@ import { svgUrl } from "../md/imageRef";
 import { blobOfDataUrl, openDeliverableOverlay } from "../deliverables/overlayStore";
 import { focusScroller } from "../md/Words";
 import { Ic } from "../ui";
-import { DIAGRAM_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
+import { DIAGRAM_MOST, EDGES_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
+import { LAYOUT, finish, themeFor } from "./diagramLook";
 import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
 import { watchLoads } from "../shell/frameGuard";
 import { paletteKey } from "../appearance/active";
 import { lessMotion, onMotion } from "../appearance/motion";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /**
  * How long a diagram may take to draw, and the frame to start once its page is set (not counting Mermaid's own bundle
@@ -80,7 +83,7 @@ function openFrame(): Frame {
   el.setAttribute("sandbox", "allow-scripts");
   el.setAttribute("aria-hidden", "true");
   el.setAttribute("tabindex", "-1");
-  el.setAttribute("title", "Diagram drawing");
+  el.setAttribute("title", t("wiki.dia.drawing"));
   el.setAttribute("style", FRAME_STYLE);
   el.className = "wk-mmd-frame";
   const waiting: Frame["waiting"] = new Map();
@@ -242,44 +245,23 @@ function palette(at: HTMLElement, dark: boolean) {
   const surf = read("--wk-dia-surf, var(--u-panel, var(--panel))", dark ? "#1d1e1b" : "#e7e7e2");
   const fill = read("--wk-dia-fill, var(--u-control, var(--control))", dark ? "#2a2b27" : "#deded9");
   const line = read("--line", dark ? "#3a3b37" : "#d9d8d2");
+  // A chart's series, in the app's own order (`design/canvas.css`): Mermaid's are creams that hardly show on the panel.
+  const series = (dark ? ["#3987e5", "#ec4c22", "#1baf7a", "#bb7f00", "#7d6ae6", "#d2648f"] : ["#2a78d6", "#e0461a", "#14966a", "#a87200", "#6250d6", "#c05289"]).map((hex, i) => read(`--s${i}`, hex));
   probe.remove();
-  return {
-    background: surf,
-    primaryColor: fill,
-    primaryTextColor: text,
-    primaryBorderColor: text2,
-    secondaryColor: fill,
-    tertiaryColor: surf,
-    lineColor: text2,
-    textColor: text,
-    mainBkg: fill,
-    nodeBorder: text2,
-    clusterBkg: surf,
-    clusterBorder: line,
-    edgeLabelBackground: surf,
-    noteBkgColor: fill,
-    noteTextColor: text,
-    noteBorderColor: line,
-    actorBkg: fill,
-    actorBorder: text2,
-    actorTextColor: text,
-    signalColor: text,
-    signalTextColor: text,
-    labelBoxBkgColor: fill,
-    labelTextColor: text,
-    darkMode: dark,
-  };
+  return themeFor({ surf, fill, text, text2, line, series }, dark);
 }
 
 /**
  * The drawing as a picture of its own size (its `viewBox`'s, so it scales down to the page and never past itself),
- * cleaned of anything that could load, run or link elsewhere, and held still under `reduced` motion.
+ * cleaned of anything that could load, run or link elsewhere, finished as the app draws one (`diagramLook.ts`), and held
+ * still under `reduced` motion.
  */
 function sized(svg: string, reduced: boolean): string {
   const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
   if (root.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) throw new Error("Not a drawing");
   cleanSvg(root, reduced);
+  finish(root);
   const vb = (root.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
   if (vb.length === 4 && vb.every(Number.isFinite) && vb[2]! > 0 && vb[3]! > 0) {
     root.setAttribute("width", String(Math.ceil(vb[2]!)));
@@ -290,20 +272,25 @@ function sized(svg: string, reduced: boolean): string {
   return new XMLSerializer().serializeToString(root);
 }
 
-/** The settings every diagram is drawn with: the app's colours, plain SVG labels, and what a diagram may not change. */
+/**
+ * The settings every diagram is drawn with: the app's colours, and what a diagram may not change. `output.cssVariables`
+ * off writes each colour as itself: Mermaid's own way is variables in the drawing's root `style`, which `sized` takes
+ * off. `maxEdges` is said because Mermaid 13's own is ten times 12's: a phone lays the diagram out too.
+ */
 function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
   return {
     startOnLoad: false,
-    securityLevel: "strict",
+    securityLevel: "stricter",
+    imageLabels: false,
     secure: [...SECURE],
     maxTextSize: DIAGRAM_MOST,
+    maxEdges: EDGES_MOST,
     theme: "base",
     darkMode: dark,
     themeVariables: palette(at, dark),
     fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
-    htmlLabels: false,
-    flowchart: { htmlLabels: false },
-    deterministicIds: true,
+    ...LAYOUT,
+    output: { cssVariables: false },
     suppressErrorRendering: true,
   };
 }
@@ -365,12 +352,12 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
     // The drawn diagram's own SVG, held as a file on this device: the overlay draws it from a `data:` address of its
     // checked bytes, zoomed and panned as any picture.
     const blob = blobOfDataUrl(s.url);
-    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || "Diagram"}.svg` }, context: "page", backLabel: "Back", title: title() || "Diagram" });
+    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || t("wiki.dia.name")}.svg` }, context: "page", title: title() || t("wiki.dia.name") });
   };
   // The frame scrolls sideways when the diagram is wider than the column, and only then takes a tab stop, named, so a
   // keyboard can read it (as a table's box does, `md/Words.tsx`).
   let scroller: HTMLDivElement | undefined;
-  const reach = () => scroller && focusScroller(scroller, `${title()}. Scrolls sideways.`);
+  const reach = () => scroller && focusScroller(scroller, t("wiki.dia.scrolls", { title: title() }));
   let sizes: ResizeObserver | undefined;
   onCleanup(() => sizes?.disconnect());
   const watch = (el: HTMLDivElement) => {
@@ -385,7 +372,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
         when={state().s !== "no"}
         fallback={
           <div class="wk-blk-x">
-            <p class="wk-blk-why">This diagram couldn’t be drawn</p>
+            <p class="wk-blk-why">{t("wiki.dia.couldnt")}</p>
             <pre class="wk-blk-src">
               <code>{props.source}</code>
             </pre>
@@ -400,7 +387,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
               </div>
               <figcaption class="wk-cap">
                 <span class="wk-cap-t">{title()}</span>
-                <button type="button" class="u-ib wk-zoom" aria-label="Open the diagram larger" title="Open the diagram larger" onClick={open}>
+                <button type="button" class="u-ib wk-zoom" aria-label={t("wiki.dia.larger")} title={t("wiki.dia.larger")} onClick={open}>
                   <Ic i="i-full" class="ic" />
                 </button>
               </figcaption>

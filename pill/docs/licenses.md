@@ -19,7 +19,7 @@ on 2026-12-21. Re-check this page when a lock file gains a crate or package unde
 | `pill/crates/node/vm/krun/Cargo.lock` | `pill-vm-krun` | 12 crates |
 | `pill/crates/pdf-wasm/Cargo.lock` | `pill-pdf-wasm`, the web client's PDF engine (WebAssembly) | 149 crates linked into the WebAssembly (188 for the native tests) (audited 2026-12-18, below) |
 | `pill/desktop/Cargo.lock` | The desktop app (Tauri) | 444 crates |
-| `pill/client/app/package-lock.json` | The web client | 136 packages, 65 shipped (2026-12-07), + `libheif-js` (2026-12-15) |
+| `pill/client/app/package-lock.json` | The web client | 136 packages, 65 shipped (2026-12-07), + `libheif-js` (2026-12-15), + `qr` (2026-12-27) |
 | `pill/client/sync/package-lock.json` | The client's sync engine (tests only) | 4 packages, all dev-only |
 | `pill/crates/node/vm/net/go.sum` | `pill-vm-net` | 18 Go modules linked, plus the standard library |
 
@@ -36,8 +36,8 @@ The ones that need a note:
 
 | Crate | Declared license | Reached through | Note |
 | --- | --- | --- | --- |
-| `libgit2-sys` 0.18.8+1.9.7 | MIT OR Apache-2.0 (the bindings) | `crates/engine` → `fff-search` 0.11.0 → `git2` 0.21 with `vendored-libgit2`, so in the engine workspace and every `pill-node` | Compiles the bundled **libgit2 1.9.7** into the binary. libgit2 is under **GPL-2.0-only with the libgit2 linking exception**, which lets it be linked into a program under any license, MIT included. Its `deps/xdiff` (**LibXDiff**) is always compiled in and is under **LGPL-2.1-or-later**. It also bundles PCRE2 (BSD-3-Clause), SHA1DC (MIT) and llhttp (MIT). The crate's own license field covers none of this, so license tools need a clarification for it. libgit2's whole `COPYING` (the GPL-2.0 text, the linking exception, the LGPL-2.1 text and the licenses of the rest) is in `THIRD_PARTY_NOTICES.md`. |
-| `im` 15.1.0, `sized-chunks` 0.6.5, `bitmaps` 2.1.0 | MPL-2.0 | `loro` → `zeron-doc` (engine, node) | Unmodified |
+| `libgit2-sys` 0.18.8+1.9.7 | MIT OR Apache-2.0 (the bindings) | `crates/engine` → `fff-search` 0.12.1 → `git2` 0.21 with `vendored-libgit2`, so in the engine workspace and every `pill-node` | Compiles the bundled **libgit2 1.9.7** into the binary. libgit2 is under **GPL-2.0-only with the libgit2 linking exception**, which lets it be linked into a program under any license, MIT included. Its `deps/xdiff` (**LibXDiff**) is always compiled in and is under **LGPL-2.1-or-later**. It also bundles PCRE2 (BSD-3-Clause), SHA1DC (MIT) and llhttp (MIT). The crate's own license field covers none of this, so license tools need a clarification for it. libgit2's whole `COPYING` (the GPL-2.0 text, the linking exception, the LGPL-2.1 text and the licenses of the rest) is in `THIRD_PARTY_NOTICES.md`. |
+| `imbl` 7.1.0, `imbl-sized-chunks` 0.2.0 | MPL-2.0-or-later | `loro` → `zeron-doc` (engine, node) | Unmodified |
 | `option-ext` 0.2.0 | MPL-2.0 | `dirs` → `fff-search` (engine, node); also the desktop app | Unmodified |
 | `cssparser` 0.38.0, `cssparser-macros` 0.7.1, `selectors` 0.41.0, `dtoa-short` 0.3.5 | MPL-2.0 | `tauri-utils` (desktop app) | Unmodified |
 | `r-efi` 5.3.0, 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | `getrandom` | Used under MIT or Apache-2.0 |
@@ -55,24 +55,23 @@ inside libgit2.
 
 `pill-pdf-wasm` is a workspace of its own (excluded from `pill/Cargo.toml`), so Darkline's patched
 crates never reach the hub's lock. It links Darkline's `reader-ops`, `reader-core` and `reader-3d`
-at commit `4f4f23da47df2237f3922386529af3288b98d0f4` (`MIT OR Apache-2.0`, declared in Darkline's
-`Cargo.toml`; the repository has no license file of its own at that commit) and Darkline's patched
-`hayro-*` and `zune-jpeg` (`[patch.crates-io]`, same commit). Built without Darkline's default
-features: no threads, no system fonts, no SVG, and nothing of its desktop app, `rune` or the GPU
+at commit `735171a1166b1afcaf605198f13c81bdb2358478` (v1.7.9, `MIT OR Apache-2.0`, Copyright (c)
+2026 Anomaly) and Darkline's patched `hayro-*`, `zune-jpeg`, `vello_common` and `vello_cpu`
+(`[patch.crates-io]`, same commit). Built without Darkline's default features: no threads, no system
+fonts, no SVG, no HTTP form submission, no JPEG encoder, and nothing of its desktop app, `rune` or the GPU
 renderer. `pill/crates/pdf-wasm/scripts/license-check.sh` lists every crate it links, for the host
 and for `wasm32-unknown-unknown`, and fails on any license that is the GPL, the AGPL, the LGPL or
-the SSPL alone. The 2026-12-18 audit:
+the SSPL alone. The 2026-12-28 audit:
 
 | Target | Crates | Result |
 | --- | --- | --- |
-| `wasm32-unknown-unknown` (what ships) | 149 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
-| Host (native tests only) | 188 | Every crate permissive |
+| `wasm32-unknown-unknown` (what ships) | 147 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
+| Host (native tests only) | 154 | Every crate permissive |
 
 The ones that need a note:
 
 | Crate | Declared license | Note |
 | --- | --- | --- |
-| `jpeg-encoder` 0.6.1 | (MIT OR Apache-2.0) AND IJG | Through `reader-ops` (compressing saves). The IJG terms ask for "this software is based in part on the work of the Independent JPEG Group" in the documentation: in `THIRD_PARTY_NOTICES.md` |
 | `self_cell` 1.3.0 | Apache-2.0 OR GPL-2.0-only | Used under Apache-2.0 |
 | `r-efi` 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | Host only, never in the WebAssembly; used under MIT or Apache-2.0 |
 
@@ -90,9 +89,11 @@ the build and CI fail on any other.
 ## npm packages
 
 - **`pill/client/app`.** At the 2026-12-07 audit it shipped 65 packages in the built client, under
-  MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) was added. That
+  MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) and
+  `qr` 0.7.2 (`MIT OR Apache-2.0`, used under MIT) were added. That
   audit did not name `mermaid`'s dependency `elkjs` (`EPL-2.0 OR GPL-3.0-or-later`), built into the
-  Mermaid bundle the client ships and used under EPL-2.0, whose text ships as `licenses/EPL-2.0.txt`.
+  Mermaid 12 bundle the client then shipped; Mermaid 13 has no third-party dependency, so `elkjs` and
+  the EPL-2.0 text that went with it are gone.
   Nor did it name the Unicode-3.0 parts of two WebAssembly packages: the ICU4X crates in
   `@f-office/core`, and the CLDR locale data in `@ironcalc/wasm-xlsx`. That text ships as
   `licenses/LICENSE-Unicode-3.0.txt`, and IronCalc's own copy of the notice is in
@@ -135,9 +136,9 @@ the build and CI fail on any other.
       which the client can be rebuilt against a modified libheif.
 - **Office, PDF and Deliverables engines in `pill/client/app`** (credited in `README.md`'s
   "Deliverables, Office & PDF"): `pdfjs-dist` 6.5.438 (Apache-2.0), `textglide` 0.1.1 (MIT), `@ironcalc/wasm-xlsx` 0.9.1
-  (`MIT OR Apache-2.0`), `@f-office/core` 0.9.1 (MIT) with the OFL-1.1 Office page fonts,
+  (`MIT OR Apache-2.0`), `@f-office/core` 0.14.0 (MIT) with the OFL-1.1 Office page fonts,
   `@p10node/office-engine` 0.22.0 (MIT), the `@pierre/*` packages above (Apache-2.0), `three`
-  0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 12.3.0 (MIT). The prebuilt
+  0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 13.0.0 (MIT). The prebuilt
   `pill-pdf-wasm` files in `src/deliverables/pdf/wasm/` are the crate above (MIT, with the notices
   of what it links).
 - **`pill/client/sync`.** It has 4 dev-only packages (MIT, Apache-2.0) and ships nothing.
@@ -159,7 +160,7 @@ and license text, and releases ship that file beside the binary.
 | Liberation Sans 2.1.5 and Vazirmatn 33.003 Regular, unmodified (form fields' words, embedded in `pill-pdf-wasm`) | `pill/crates/pdf-wasm/assets/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt` and `LICENSE-Vazirmatn.txt` beside them |
 | Liberation Sans, Serif and Mono 2.1.5, Carlito and Caladea, unmodified (the PDF editor's stamps) | `pill/crates/pdf-wasm/assets/stamp-fonts/`, copied to `pill/client/app/src/deliverables/pdf/wasm/fonts/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt`, `LICENSE-Carlito.txt` and `LICENSE-Caladea.txt` beside them |
 | `keepass` 0.18.9 (KeePassXC databases) | `pill/vendor/keepass/`, with one fix of ours (`PILL.md` there) | MIT, `LICENSE` beside it |
-| pill.link relay crates | `pill/vendor/pill-link/` (`crates/crypto` at `5922668`, the rest at `c04d06e` with later parts; see its `README.md`) | MIT, pill.dev's own |
+| pill.link relay crates | `pill/vendor/pill-link/` (at `e4f3b34`, without its MCP parts; see its `README.md`) | MIT, pill.dev's own |
 | Most built-in integration icons (rescaled and recoloured from Simple Icons `16.41.0`); the rest, among them every icon Simple Icons licenses separately, are pill.dev's own | `pill/plugins/integrations/*/icon.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Brand marks for a View's icon (rescaled from Simple Icons `16.41.0`); LinkedIn, Rust and Twilio are pill.dev's own, and OpenAI's is the app's own copy of its mark | `pill/client/app/brand-icons/*.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Theme palettes and other engine data | `crates/` | See `THIRD_PARTY_NOTICES.md` |
@@ -172,19 +173,30 @@ What ships with each release:
 
 | Where | Licences and notices |
 | --- | --- |
-| Release tarballs | `LICENSE`; `LICENSES-pill-vm-net.txt`; `lib/LICENSE-libkrun` and `lib/NOTICE-libkrun` where libkrun ships; Cua Driver's in `cua/` |
+| Release tarballs | `LICENSE`; `LICENSES-pill-vm-net.txt`; `lib/LICENSE-libkrun` and `lib/NOTICE-libkrun` where libkrun ships; Cua Driver's in `cua/`; `WRITTEN_OFFER.txt`, the offer of source for the GPL and LGPL parts, in the Windows one |
 | The macOS app (`Pill.app/Contents/Resources`) | `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-pill-vm-net.txt`, `LICENSE-libkrun`, `NOTICE-libkrun`, `LICENSE-cua-driver`, `THIRD_PARTY_NOTICES-cua-driver.md` |
 | The Linux packages (`/usr/share/doc/pill`, in the .deb, .rpm and .AppImage) | The same files as the macOS app |
+| The Windows installer (`notices\` beside `Pill.exe`; private pre-releases alone) | The same files as the macOS app, and `WRITTEN_OFFER.txt` |
 
 Every client (the web app, the desktop app, and the iOS and Android apps, `play` and `foss`) also
 carries `licenses/`, from `pill/client/app/public/licenses/`: `THIRD_PARTY_NOTICES.md`, `NOTICE`
 (also as `NOTICE.txt`, since Capacitor serves no path without an extension), the license text of
-every font and of the PDF engine's data files, and the Apache-2.0, EPL-2.0, GPL-3.0, LGPL-3.0 and
+every font and of the PDF engine's data files, and the Apache-2.0, GPL-3.0, LGPL-3.0 and
 Unicode-3.0 texts. They are copies: change the original, then run `node pill/scripts/client-licenses.mjs`. Its `--check` runs in
 CI and fails on a copy that is missing, empty, changed or of no known source.
 Settings, General, About, Open Source Licenses lists every text in that folder and opens each in the
 app, from its own files; a text added there is listed at the next build. A font's text is listed by where
 the app uses the font (App, Office or PDF), which `pill/client/app/src/settings/licenses/catalog.ts` says.
+
+The Android app's `play` build also carries, whole, the open-source notices inside Google's libraries
+(`third_party_licenses.txt` in an `.aar`). The Google Play services ones are proprietary, and the Android SDK License (3.5 and
+3.8) leaves the notices in them in force; Firebase and what it brings in (`com.google.android.datatransport`) are Apache-2.0.
+`GoogleNotices` in `pill/mobile/android/app/build.gradle.kts` looks in every library the build resolved, by no list of names,
+and gathers each text once under every name that has it, into the app's own assets
+(`play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt`). The app reads that out to the page (`buildNotices`, from app
+1.0.5), so Open Source Licenses lists it under Notices whether the screens are the app's own or an in-app UI update's. It is
+in no other build and never in the repository: not `foss` (`pill/mobile/scripts/check-foss-apk.sh` refuses it), iOS, the
+desktop app, the web app or a UI update's bundle. `pill/mobile/scripts/check-play-notices.sh` fails a `play` build without it.
 
 The desktop app's files are listed in `pill/desktop/tauri.macos.conf.json` and
 `pill/desktop/tauri.linux.conf.json`. `pill/e2e/test/desktop-licenses.test.mjs` checks that every
@@ -200,7 +212,6 @@ Still to do:
    `cargo about generate`), with clarifications for `libgit2-sys` and `lmdb-master-sys`, whose
    license fields don't name the C code they bundle.
 2. The license texts of the web client's other npm packages (MIT, ISC and BSD-3-Clause ones not in
-   `THIRD_PARTY_NOTICES.md`), of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
-   package's `THIRD-PARTY-NOTICES.md`), and of the Android app's other libraries, among its bundled
-   licenses.
+   `THIRD_PARTY_NOTICES.md`), and of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
+   package's `THIRD-PARTY-NOTICES.md`), among its bundled licenses.
 3. `cargo deny check licenses` in CI, so a crate under an unlisted license fails the build.

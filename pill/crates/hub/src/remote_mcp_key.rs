@@ -84,6 +84,7 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
         signed_in_scopes: Vec::new(),
         issuer: String::new(),
         token_endpoint: String::new(),
+        revocation_endpoint: None,
         client_id: String::new(),
         client_secret: None,
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
@@ -160,6 +161,8 @@ pub async fn setup(way: &WayIn, _actor: &Actor, name: &str, args: &Value) -> Res
             let url = target.entry.remote_mcp_url(target.row.provider.as_deref(), &target.entry.kept_fields(Some(&target.row))).map_err(Rejected::invalid)?;
             let kept = kept_key(&value, &url).map_err(Rejected::invalid)?;
             let key = sign_in_key(&target);
+            // Until its profile is known to be there still.
+            let _writing = way.vault_writing().await?;
             store(way).save(&key, &kept, way.clock.now()).map_err(|why| Rejected::Failed { error: scrub_text(&why, std::slice::from_ref(&value)) })?;
             // Its profile removed meanwhile (a sheet's cancel, a remove from
             // another screen): let go again, so no key outlives its profile

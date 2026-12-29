@@ -4,12 +4,17 @@
 //     message handler before the page loads, and the guard asks `BridgeFrameGuard.allows` (main frame, app origin)
 //     before passing anything on. The installed `@capacitor/ios` must still register that handler once, under
 //     "bridge", on the delegation handler's content controller, and expose the handler publicly: if a later Capacitor
-//     registers it anywhere else, the guard would no longer stand in front of it, and this test fails.
+//     registers it anywhere else, the guard would no longer stand in front of it, and this test fails. Capacitor's own
+//     check behind it (9.2.0, GHSA-7h4g-wwcm-g79w) must be there too, and its replies must quote what the page sent.
 //   - iOS permissions (A11, B2): no speech recognition, local networking only (never arbitrary loads), and the usage
 //     strings App Review reads.
+//   - iOS version: the app, its extensions and PillCore all start at iOS 17.4, the first whose WebKit has the web client's
+//     CSS `@scope`; below it the app is drawn without styles.
 //   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
 //     pages through the preprocessing script, Pill offering the waiting share when it comes to the front; the
 //     relay's anonymous analytics in the privacy manifest; standard encryption only.
+//   - Android's half of GHSA-7h4g-wwcm-g79w, which Pill has no guard of its own for: the installed `@capacitor/android`
+//     sets no cookie for a frame while its cookie plugin is off, and gives camera and microphone to the app's origin only.
 //   - Android (A1, A12, B4): the advertising id stripped, the optional hardware features declared, R8 keep rules for
 //     the classes the manifest and Capacitor reach by name, and the build script's App Bundle and 16 KB checks.
 //   - Android's play and foss flavors: Firebase in play alone, no dependency list or Git commit in a build, the version a
@@ -23,7 +28,7 @@
 //     and that a build without the App Group on all four bundles is never uploaded or kept. Android's version
 //     overrides are read from the Gradle file.
 //
-// Swift is read with comments and string text blanked out (`swiftCode`), so a commented-out line never passes.
+// Swift is read with comments and string text blanked out (`swiftCode`), Kotlin and Java too (`kotlinCode`), so a commented-out line never passes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -32,6 +37,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { missingNotices, shippedLibraries } from "./gradle-libraries.mjs";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 import { OTA_ROOTS } from "./sync-web.mjs";
 import { atsProblems } from "./transport-rules.mjs";
@@ -43,6 +50,7 @@ const STAMP = '{"commit":null,"dirty":null,"app_version":"1.0.1-redpill.4+012345
 /** A release channel's root, as a play build's code holds it. */
 const otaRoot = (channel) => readFileSync(OTA_ROOTS[channel], "utf8");
 const CAPACITOR_IOS = join(MOBILE, "node_modules/@capacitor/ios");
+const CAPACITOR_ANDROID = join(MOBILE, "node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor");
 
 /** The `{ … }` body after the first match of `decl` in blanked code (from just after `{` to its `}`), or null. */
 export function bodyAfter(code, decl) {
@@ -222,6 +230,165 @@ test("@capacitor/ios still registers its one bridge handler where the guard repl
   assert.deepEqual(capacitorHandlerProblems(capacitorSources()), []);
 });
 
+/** What is wrong with Capacitor's own fix for GHSA-7h4g-wwcm-g79w: empty when its handler drops a message from any frame but
+ *  a trusted main one before it reads it, and no reply puts what the page sent between quotes of its own. */
+export function capacitorBridgeFixProblems(files) {
+  const problems = [];
+  const source = (name) => files.find((f) => f.name === name)?.src ?? "";
+  const receive = bodyAfter(swiftCode(source("WebViewDelegationHandler.swift")), /\bfunc\s+userContentController\s*\([^)]*didReceive\b[^)]*\)/);
+  const check = receive?.search(/\bguard\s+message\s*\.\s*frameInfo\s*\.\s*isMainFrame\s*,\s*isTrusted\s*\(\s*message\s*\.\s*frameInfo\s*\.\s*securityOrigin\s*\)\s*else\s*\{[^}]*\breturn\b/) ?? -1;
+  const body = receive?.search(/\bmessage\s*\.\s*body\b/) ?? -1;
+  if (check === -1) problems.push("Capacitor's handler does not check the frame and its origin");
+  else if (body !== -1 && body < check) problems.push("Capacitor's handler reads the message before it checks the frame");
+  const replies = source("CapacitorBridge.swift").match(/\b(?:callbackId|pluginId|methodName): [^\n,]+/g) ?? [];
+  const sent = replies.filter((r) => /\\\(/.test(r));
+  if (sent.length < 6) problems.push(`expected the two replies' six fields, found ${sent.length}`);
+  for (const r of sent) if (!/: \\\(Self\.jsStringLiteral\(/.test(r)) problems.push(`a reply quotes a value itself: ${r}`);
+  return problems;
+}
+
+test("@capacitor/ios holds the fix for GHSA-7h4g-wwcm-g79w behind Pill's own guard", () => {
+  assert.deepEqual(capacitorBridgeFixProblems(capacitorSources()), []);
+  // As 9.1.1 had it: no check, and the values between quotes.
+  const old = [
+    { name: "WebViewDelegationHandler.swift", src: "func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {\n    let body = message.body\n}" },
+    { name: "CapacitorBridge.swift", src: "callbackId: '\\(r.callbackID)',\npluginId: '\\(r.pluginID)',\nmethodName: '\\(r.methodName)',\n".repeat(2) },
+  ];
+  const problems = capacitorBridgeFixProblems(old);
+  assert.match(problems[0], /does not check the frame/);
+  assert.equal(problems.length, 7, problems.join("\n"));
+});
+
+/** What is wrong with the Android half of the same fix: empty when `setCookie`, which every frame can call, does nothing
+ *  while the cookie plugin is off, and an origin that is not the app's is denied before camera or microphone is asked for. */
+export function capacitorAndroidFixProblems({ cookies, chrome }) {
+  const problems = [];
+  const setCookie = bodyAfter(kotlinCode(cookies), /@JavascriptInterface\s+public\s+void\s+setCookie\s*\([^)]*\)/) ?? "";
+  if (!/^\s*if\s*\(\s*!\s*isEnabled\s*\(\s*\)\s*\)\s*\{\s*return\s*;\s*\}/.test(setCookie)) problems.push("setCookie does not ask isEnabled() first");
+  const asked = bodyAfter(kotlinCode(chrome), /\bvoid\s+onPermissionRequest\s*\([^)]*\)/) ?? "";
+  const check = asked.search(/\bif\s*\(\s*!\s*bridge\s*\.\s*isTrustedOrigin\s*\(\s*request\s*\.\s*getOrigin\s*\(\s*\)\s*\)\s*\)\s*\{\s*request\s*\.\s*deny\s*\(\s*\)\s*;\s*return\s*;\s*\}/);
+  const grant = asked.search(/\brequest\s*\.\s*grant\s*\(|\bpermissionLauncher\s*\.\s*launch\s*\(/);
+  if (check === -1) problems.push("onPermissionRequest does not deny an untrusted origin");
+  else if (grant === -1 || grant < check) problems.push("onPermissionRequest grants before it checks the origin");
+  return problems;
+}
+
+test("@capacitor/android holds its half of the fix for GHSA-7h4g-wwcm-g79w", () => {
+  const java = (path) => readFileSync(join(CAPACITOR_ANDROID, path), "utf8");
+  const now = { cookies: java("plugin/CapacitorCookies.java"), chrome: java("BridgeWebChromeClient.java") };
+  assert.deepEqual(capacitorAndroidFixProblems(now), []);
+  // The cookie plugin is off unless a config turns it on, and Pill's does not.
+  assert.match(now.cookies, /getPluginConfiguration\("CapacitorCookies"\);\s*return pluginConfig\.getBoolean\("enabled", false\);/);
+  assert.doesNotMatch(read("capacitor.config.ts"), /CapacitorCookies/);
+  // As 9.1.1 had them, and with the check left in a comment.
+  const old = {
+    cookies: "@JavascriptInterface\npublic void setCookie(String domain, String action) {\n    // if (!isEnabled()) { return; }\n    cookieManager.setCookie(domain, action);\n}",
+    chrome: "public void onPermissionRequest(final PermissionRequest request) {\n    if (!permissionList.isEmpty()) {\n        permissionLauncher.launch(permissions);\n    } else {\n        request.grant(request.getResources());\n    }\n}",
+  };
+  assert.deepEqual(capacitorAndroidFixProblems(old), ["setCookie does not ask isEnabled() first", "onPermissionRequest does not deny an untrusted origin"]);
+  const late = old.chrome.replace("public void onPermissionRequest(final PermissionRequest request) {", "$&\n    request.grant(all);\n    if (!bridge.isTrustedOrigin(request.getOrigin())) { request.deny(); return; }");
+  assert.deepEqual(capacitorAndroidFixProblems({ ...now, chrome: late }), ["onPermissionRequest grants before it checks the origin"]);
+});
+
+test("Capacitor's fold polyfill stays off in both apps", () => {
+  // On (its default), it adds a JavaScript interface to every frame on Android and a script to every frame on iOS.
+  const off = (config) => JSON.parse(config).displayFeatures?.polyfill === false;
+  assert.match(read("capacitor.config.ts").replace(/^\s*\/\/.*$/gm, ""), /^ {2}displayFeatures: \{ polyfill: false \},$/m);
+  for (const path of ["ios/App/App/capacitor.config.json", "android/app/src/main/assets/capacitor.config.json"]) {
+    if (existsSync(join(MOBILE, path))) assert.ok(off(read(path)), path);
+  }
+  // Each still reads that key, and makes the polyfill only when it is on.
+  const ios = (name) => capacitorSources().find((f) => f.name === name)?.src ?? "";
+  assert.match(ios("CAPInstanceDescriptor.swift"), /config\[keyPath: "displayFeatures\.polyfill"\] as\? Bool/);
+  assert.match(ios("CapacitorBridge.swift"), /if configuration\.displayFeaturesPolyfillEnabled, /);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "CapConfig.java"), "utf8"), /getBoolean\(configJSON, "displayFeatures\.polyfill", /);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /if \(config\.isDisplayFeaturesPolyfillEnabled\(\)\) \{\s*installDisplayFeatures\(/);
+});
+
+test("every library the installed @capacitor/android brings into the app has its notice", () => {
+  const gradle = readFileSync(join(MOBILE, "node_modules/@capacitor/android/capacitor/build.gradle"), "utf8");
+  const names = shippedLibraries(gradle).map((l) => l.name);
+  for (const name of ["androidx.webkit:webkit", "androidx.window:window", "androidx.window:window-java"]) assert.ok(names.includes(name), name);
+  assert.deepEqual(missingNotices(read("../../THIRD_PARTY_NOTICES.md"), gradle, read("android/variables.gradle")), []);
+});
+
+/** What is wrong with how MainActivity puts Pill's theme back on the bars after Capacitor's SystemBars: empty when both
+ *  repaints are posted after `super`, where SystemBars posts its own, and do nothing once the activity is going away. */
+export function chromeRepaintProblems(src) {
+  const code = kotlinCode(src);
+  const problems = [];
+  const after = (fn, sup, post, where) => {
+    const body = bodyAfter(code, fn) ?? "";
+    const from = body.search(sup);
+    if (from === -1 || body.search(post) < from) problems.push(`${where} does not post the repaint after super`);
+  };
+  after(/\boverride\s+fun\s+onCreate\s*\([^)]*\)/, /\bsuper\s*\.\s*onCreate\s*\(/, /\bHandler\s*\(\s*Looper\s*\.\s*getMainLooper\s*\(\s*\)\s*\)\s*\.\s*post\s*\{\s*repaintChrome\s*\(\s*\)\s*\}/, "onCreate");
+  after(/\boverride\s+fun\s+onConfigurationChanged\s*\([^)]*\)/, /\bsuper\s*\.\s*onConfigurationChanged\s*\(/, /\bwindow\s*\.\s*decorView\s*\.\s*post\s*\{\s*repaintChrome\s*\(\s*\)\s*\}/, "onConfigurationChanged");
+  const repaint = bodyAfter(code, /\bfun\s+repaintChrome\s*\(\s*\)/) ?? "";
+  if (!/^\s*if\s*\(\s*isDestroyed\s*\|\|\s*isFinishing\s*\)\s*return\b/.test(repaint)) problems.push("repaintChrome paints an activity that is going away");
+  if (!/\bpaintChrome\s*\(\s*this\s*,[^\n]*\bsavedAppearanceIsLight\s*\(\s*\)\s*\)/.test(repaint)) problems.push("repaintChrome does not paint the theme kept");
+  return problems;
+}
+
+test("Android puts Pill's theme back on the bars after Capacitor's SystemBars dresses them, at launch and on a configuration change", () => {
+  const src = read("android/app/src/main/java/dev/pill/app/MainActivity.kt");
+  assert.deepEqual(chromeRepaintProblems(src), []);
+  const without = (line) => {
+    assert.ok(src.includes(line), line);
+    return chromeRepaintProblems(src.replace(line, `// ${line}`));
+  };
+  assert.deepEqual(without("Handler(Looper.getMainLooper()).post { repaintChrome() }"), ["onCreate does not post the repaint after super"]);
+  assert.deepEqual(without("window.decorView.post { repaintChrome() }"), ["onConfigurationChanged does not post the repaint after super"]);
+  assert.deepEqual(without("if (isDestroyed || isFinishing) return"), ["repaintChrome paints an activity that is going away"]);
+  // SystemBars posts inside super each time, on the main looper as it loads and on the decor view after a change: tasks
+  // posted in one place run in the order they were posted.
+  const bars = readFileSync(join(CAPACITOR_ANDROID, "plugin/SystemBars.java"), "utf8");
+  assert.match(bodyAfter(bars, /\bvoid initSystemBars\(\)/), /getBridge\(\)\.executeOnMainThread\(\(\) -> \{\s*setStyle\(/);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /void executeOnMainThread\(Runnable runnable\) \{\s*Handler mainHandler = new Handler\(context\.getMainLooper\(\)\);\s*mainHandler\.post\(runnable\);/);
+  assert.match(bars, /void handleOnConfigurationChanged\(Configuration newConfig\) \{\s*super\.handleOnConfigurationChanged\(newConfig\);\s*getActivity\(\)\s*\.getWindow\(\)\s*\.getDecorView\(\)\s*\.post\(\(\) -> \{\s*setStyle\(/);
+});
+
+/** What is wrong with `setAppearance`: empty when it paints no activity that is going away (Capacitor's `getActivity()`
+ *  still answers with one), and resolves whether it painted or not, so the page's promise never hangs. */
+export function setAppearanceProblems(src) {
+  const body = bodyAfter(kotlinCode(src), /\bfun\s+setAppearance\s*\([^)]*\)/) ?? "";
+  const posted = bodyAfter(body, /\bbridge\s*\.\s*executeOnMainThread\b/) ?? "";
+  const problems = [];
+  const guarded = /\bif\s*\(\s*act\s*!=\s*null\s*&&\s*!\s*act\s*\.\s*isDestroyed\s*&&\s*!\s*act\s*\.\s*isFinishing\s*\)\s*\{\s*paintChrome\s*\(\s*act\s*,[^{}]*\}/;
+  if (!guarded.test(posted) || /\bpaintChrome\b/.test(body.replace(guarded, ""))) problems.push("setAppearance paints an activity that is going away");
+  // What runs whichever way the guard goes: without what any parentheses or braces hold.
+  let always = posted.replace(guarded, ";");
+  for (const [held, left] of [[/\([^()]*\)/g, ""], [/\{[^{}]*\}/g, ";"]]) while (always.search(held) !== -1) always = always.replace(held, left);
+  if (/\breturn\b/.test(posted) || !/(?:^|[\n;])\s*(?<!\b(?:else|if)\s*)call\s*\.\s*resolve\b/.test(always)) problems.push("setAppearance does not always resolve");
+  return problems;
+}
+
+test("setAppearance paints no activity that is going away, and resolves all the same", () => {
+  const src = read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt");
+  assert.deepEqual(setAppearanceProblems(src), []);
+  const guard = "if (act != null && !act.isDestroyed && !act.isFinishing) {";
+  const as = (line) => {
+    assert.ok(src.includes(guard));
+    return setAppearanceProblems(src.replace(guard, line));
+  };
+  for (const line of ["if (act != null) {", "if (act != null && !act.isDestroyed) {", "if (act != null && !act.isFinishing) {", "if (act != null) { // && !act.isDestroyed && !act.isFinishing"]) assert.deepEqual(as(line), ["setAppearance paints an activity that is going away"], line);
+  assert.deepEqual(as(`if (act == null || act.isDestroyed) return@executeOnMainThread\n            ${guard}`), ["setAppearance does not always resolve"]);
+  // Only when it did not paint, only when it did, or only on some other condition.
+  const end = "\n            }\n            call.resolve(JSObject())\n";
+  const at = src.indexOf(end, src.indexOf(guard));
+  assert.equal(at, src.indexOf("\n            }\n", src.indexOf(guard)), "the resolve comes right after the guard");
+  for (const tail of [
+    "\n            } else {\n                call.resolve(JSObject())\n            }\n",
+    "\n            } else call.resolve(JSObject())\n",
+    "\n            } else\n                call.resolve(JSObject())\n",
+    "\n                call.resolve(JSObject())\n            }\n",
+    "\n            }\n            if (act == null)\n                call.resolve(JSObject())\n",
+    "\n            }\n            if (act == null) {\n                call.resolve(JSObject())\n            }\n",
+  ]) assert.deepEqual(setAppearanceProblems(src.slice(0, at) + tail + src.slice(at + end.length)), ["setAppearance does not always resolve"], tail);
+  // An `else` of its own takes nothing from a resolve after it.
+  assert.deepEqual(setAppearanceProblems(src.replace(guard + src.slice(src.indexOf(guard) + guard.length, at) + end, (whole) => whole.replace(end, `\n            } else {\n                skipped()\n            }${end.slice(end.indexOf("}") + 1)}`))), []);
+});
+
 test("iOS asks for no speech recognition and dictates through the microphone only", () => {
   const plist = read("ios/App/App/Info.plist");
   assert.equal(plistValue(plist, "NSSpeechRecognitionUsageDescription"), undefined);
@@ -247,6 +414,91 @@ test("iOS allows local networking and plain http to the tailnet only, never arbi
   assert.equal(plistValue(plist, "NSCameraUsageDescription"), "Pill uses the camera to scan pairing codes and attach photos.");
 });
 
+/** YAML without its comments: a `#` that starts a line or follows a space, outside quotes. */
+const yamlCode = (yml) => yml.replace(/("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(?<=^|[ \t])#.*$/gm, (_, quoted) => quoted ?? "").replace(/[ \t]+$/gm, "");
+/** Every iOS version an XcodeGen spec sets, for the project or a target, comments aside. */
+const iosTargets = (yml) =>
+  [...yamlCode(yml).matchAll(/\b(?:deploymentTarget|iOS|IPHONEOS_DEPLOYMENT_TARGET(?:\[[^\]]*\])?)["']?\s*:\s*["']?(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
+/** Whether an iOS version is 17.4 or later. */
+const from17_4 = (version) => {
+  const [major, minor = 0] = version.split(".").map(Number);
+  return major > 17 || (major === 17 && minor >= 4);
+};
+
+/** The iOS version `options.deploymentTarget` sets, whatever platforms are named beside it. */
+const projectTarget = (yml) => /^options:\n(?:(?: .*)?\n)*?  deploymentTarget:\n(?:(?:    .*)?\n)*?    iOS: "([\d.]+)"$/m.exec(yamlCode(yml))?.[1];
+/** The iOS version `settings.base` sets. */
+const baseTarget = (yml) => /^settings:\n  base:\n(?:(?:    .*)?\n)*?    IPHONEOS_DEPLOYMENT_TARGET: "([\d.]+)"$/m.exec(yamlCode(yml))?.[1];
+/** The iOS version a Package.swift starts at, written `.iOS("17.4")` or `.iOS(.v18)`, comments aside. */
+const packageTarget = (src) => {
+  // Found in the code alone, then read from the source: `swiftCode` blanks the text of a string and keeps its place.
+  const at = /\bplatforms:\s*\[[^\]]*?\.iOS\(/d.exec(swiftCode(src))?.indices[0][1];
+  const [, text, major, minor] = (at !== undefined && /^\s*(?:"([\d.]+)"|\.v(\d+)(?:_(\d+))?)\s*\)/.exec(src.slice(at))) || [];
+  return text ?? (major && `${major}.${minor ?? 0}`);
+};
+
+test("the app, its extensions and PillCore start at iOS 17.4, and no target below it", () => {
+  const yml = read("ios/project.yml");
+  const project = projectTarget(yml);
+  const base = baseTarget(yml);
+  assert.ok(project && from17_4(project), `options.deploymentTarget.iOS: ${project}`);
+  assert.ok(base && from17_4(base), `settings.base.IPHONEOS_DEPLOYMENT_TARGET: ${base}`);
+  assert.deepEqual(iosTargets(yml).filter((v) => !from17_4(v)), []);
+  // A target that sets a lower one of its own is caught, whichever way it is written.
+  for (const [line, lower] of [
+    ['    deploymentTarget: "17.0"', "17.0"],
+    ["    deploymentTarget: { iOS: 16.4 }", "16.4"],
+    ['    settings:\n      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "17"', "17"],
+  ]) assert.deepEqual(iosTargets(yml.replace("  PillWidgets:\n", (at) => `${at}${line}\n`)).filter((v) => !from17_4(v)), [lower], line);
+  const core = packageTarget(read("ios/PillCore/Package.swift"));
+  assert.ok(core && from17_4(core), `PillCore: ${core}`);
+  // Capacitor's CLI writes the project's major version alone (`cap sync`).
+  assert.equal(packageTarget(read("ios/App/CapApp-SPM/Package.swift")), `${project.split(".")[0]}.0`, "CapApp-SPM");
+});
+
+test("the iOS floor is read past comments, other platforms and a later version, and a lower one is still caught", () => {
+  const options = (lines) => `options:\n  bundleIdPrefix: dev.pill\n  deploymentTarget:\n${lines}\n  developmentLanguage: en\n`;
+  const settings = (line) => `settings:\n  base:\n    SWIFT_VERSION: "5.0"\n    ${line}\n`;
+  for (const [yml, project, all] of [
+    // An older version in a trailing comment is not one the project sets.
+    [options('    iOS: "17.4" # was iOS: 16.0'), "17.4", ["17.4"]],
+    [options('    # iOS: "16.0"\n    iOS: "17.4"'), "17.4", ["17.4"]],
+    // Another platform before it, or after.
+    [options('    macOS: "13.0"\n    iOS: "17.4"'), "17.4", ["17.4"]],
+    [options('    tvOS: "16.0" # iOS: 15\n\n    iOS: "18.0"\n    macOS: "13.0"'), "18.0", ["18.0"]],
+    // Lower ones, still.
+    [options('    iOS: "16.0" # iOS: "17.4"'), "16.0", ["16.0"]],
+    [options('    macOS: "14.0"\n    iOS: "17.3"'), "17.3", ["17.3"]],
+    // None: another platform's is not taken for it, nor one outside the block.
+    [options('    macOS: "17.4"'), undefined, []],
+    [`${options('    macOS: "17.4"')}targets:\n  App:\n    iOS: "17.4"\n`, undefined, ["17.4"]],
+  ]) {
+    assert.equal(projectTarget(yml), project, yml);
+    assert.deepEqual(iosTargets(yml), all, yml);
+  }
+  assert.equal(baseTarget(settings('IPHONEOS_DEPLOYMENT_TARGET: "17.4" # 16.0 until the app needed @scope')), "17.4");
+  assert.equal(baseTarget(settings('IPHONEOS_DEPLOYMENT_TARGET: "16.0" # not "17.4"')), "16.0");
+  assert.equal(baseTarget(settings('# IPHONEOS_DEPLOYMENT_TARGET: "17.4"')), undefined);
+  // A `#` inside quotes, or inside a word, starts no comment.
+  assert.deepEqual(iosTargets('a: "x # y"\nb: c#d\ndeploymentTarget: { note: "#", iOS: "16.4" }\n'), ["16.4"]);
+
+  const core = (platforms) => `let package = Package(\n    name: "PillCore",\n    platforms: ${platforms},\n    products: [])\n`;
+  for (const [platforms, version, ok] of [
+    ['[.iOS("17.4"), .macOS(.v13)]', "17.4", true],
+    ["[.macOS(.v13), .iOS(.v18)]", "18.0", true],
+    ["[.iOS(.v26)]", "26.0", true],
+    ['[.iOS("17.4") /* was .iOS(.v16) */]', "17.4", true],
+    ['[\n        // .iOS(.v18)\n        .iOS("16.0"),\n    ]', "16.0", false],
+    // `.v17` is 17.0.
+    ["[.iOS(.v17)]", "17.0", false],
+    ["[.iOS(.v16)] /* .iOS(.v18) */", "16.0", false],
+  ]) {
+    assert.equal(packageTarget(core(platforms)), version, platforms);
+    assert.equal(from17_4(version), ok, platforms);
+  }
+  assert.equal(packageTarget(core("[.macOS(.v13)]")), undefined);
+});
+
 test("the QR scanner keeps its preview upright in every orientation", () => {
   const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
   const scanner = bodyAfter(plugin, /\bclass\s+QRScannerViewController\b/);
@@ -255,7 +507,6 @@ test("the QR scanner keeps its preview upright in every orientation", () => {
   // The angle the coordinator starts at is applied too, not only later changes.
   assert.match(scanner, /observe\s*\(\s*\\\.videoRotationAngleForHorizonLevelPreview\s*,\s*options\s*:\s*\[\s*\.initial\s*,\s*\.new\s*\]/);
   assert.match(scanner, /\.videoRotationAngle\s*=/);
-  assert.match(scanner, /\.videoOrientation\s*=/);
   assert.match(bodyAfter(scanner, /\bfunc\s+viewDidLayoutSubviews\s*\(\s*\)/) ?? "", /\bapplyRotation\s*\(\s*\)/);
   assert.match(bodyAfter(scanner, /\bfunc\s+viewWillTransition\s*\(/) ?? "", /\bapplyRotation\s*\(\s*\)/);
 });
@@ -374,13 +625,13 @@ test("Android takes shares in its own sheet, reads only content another app gran
   for (const mime of ["text/plain", "image/*", "application/pdf", "audio/*"]) assert.ok(share.includes(`android:mimeType="${mime}"`), mime);
   // The staged files are never something the app's FileProvider hands out.
   assert.doesNotMatch(read("android/app/src/main/res/xml/file_paths.xml"), /pill-share-inbox/);
-  const activity = swiftCode(read("android/app/src/main/java/dev/pill/app/share/ShareTargetActivity.kt"));
+  const activity = kotlinCode(read("android/app/src/main/java/dev/pill/app/share/ShareTargetActivity.kt"));
   const readable = bodyAfter(activity, /\bprivate\s+fun\s+readable\s*\(/) ?? "";
   assert.match(readable, /\buri\s*\.\s*scheme\s*!=\s*ContentResolver\s*\.\s*SCHEME_CONTENT\b/, "content:// only, never file://");
   assert.match(readable, /\bresolveContentProvider\s*\(/, "never one of Pill's own providers");
   // Pill opens on pill://share; the extras another app sends are read one at a time.
   assert.match(activity, /\bFLAG_ACTIVITY_NEW_TASK\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_CLEAR_TOP\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_SINGLE_TOP\b/);
-  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const m of ["getPendingShare", "shareFileReadChunk", "shareFileRelease", "syncShareTargets", "getPendingIntent"]) {
     assert.match(plugin, new RegExp(String.raw`@PluginMethod\s+fun\s+${m}\s*\(`), m);
   }
@@ -391,7 +642,7 @@ test("Android takes shares in its own sheet, reads only content another app gran
 });
 
 test("Android keeps Capacitor's main-frame, origin-checked bridge (no legacy JavaScript interface)", () => {
-  // Capacitor Android 9.1.1 gates androidBridge on isMainFrame and the allowed origins through addWebMessageListener;
+  // Capacitor Android 9.2.1 gates androidBridge on isMainFrame and the allowed origins through addWebMessageListener;
   // useLegacyBridge falls back to addJavascriptInterface, which every frame (a sandboxed HtmlView too) can call.
   const config = read("capacitor.config.ts")
     .split("\n")
@@ -415,6 +666,43 @@ test("iOS declares its standard encryption and the relay's anonymous analytics",
     assert.match(rest, /<key>NSPrivacyCollectedDataTypePurposes<\/key>\s*<array>\s*<string>NSPrivacyCollectedDataTypePurposeAnalytics<\/string>\s*<\/array>/);
   }
 });
+
+/**
+ * What both build scripts read the apps' versions from, in the copy at `root`, and what they hold an app that ships to: the
+ * guard itself, over the registries copied there and this checkout's own sources, which are linked and never written to.
+ */
+function nativeVersions(root) {
+  for (const dir of ["pill/mobile/scripts", "pill/mobile/android/app", "pill/scripts"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const name of ["scripts/native-version.sh", ...REGISTRIES]) copyFileSync(join(MOBILE, name), join(root, "pill/mobile", name));
+  // As it is once the version the apps are at may ship: this checkout may only have begun it.
+  writeFileSync(join(root, "pill/mobile/native-shells.json"), JSON.stringify({ ...SHELLS, shells: { ...SHELLS.shells, [NOW]: SHELLS.shells[NOW] ?? bridge() } }));
+  for (const path of ["pill/scripts/check-mobile-ota-compat.mjs", "pill/mobile/ios", "pill/mobile/android/app/src", "pill/mobile/capacitor.config.ts", "pill/mobile/package.json"]) symlinkSync(join(MOBILE, "../..", path), join(root, path));
+}
+const REGISTRIES = ["ota-compat.json", "bridge-contract.json", "native-shells.json"];
+const [COMPAT, CONTRACT, SHELLS] = REGISTRIES.map((name) => JSON.parse(read(name)));
+const NOW = COMPAT.current_native_version;
+/** `ota-compat.json` with an oldest app newer than a build that says no version. */
+const RAISED = JSON.stringify({ ...COMPAT, min_native_version: NOW });
+/** The version after the one the apps are at, and the registries once it is begun: with its bridge written down as `entry` makes it, or not. */
+const NEXT = NOW.replace(/\d+$/, (n) => Number(n) + 1);
+const begun = (entry = null) => ({
+  "pill/mobile/ota-compat.json": JSON.stringify({ ...COMPAT, current_native_version: NEXT }),
+  "pill/mobile/native-shells.json": JSON.stringify({ ...SHELLS, shells: { ...SHELLS.shells, ...(entry && { [NEXT]: entry }) } }),
+});
+/** The bridge `bridge-contract.json` gives each app, as `native-shells.json` keeps one; `change` alters it. */
+const bridge = (change = () => {}) => {
+  const names = (kind, platform) => Object.entries(CONTRACT[kind]).filter(([, e]) => e.platforms.includes(platform)).map(([n]) => n);
+  const kept = { commit: "ab".repeat(20), ...Object.fromEntries(["ios", "android"].map((p) => [p, { methods: names("methods", p), events: names("events", p) }])) };
+  change(kept);
+  return kept;
+};
+/** Why a build of NEXT stops, by what of its registries was not brought up to it. */
+const UNKEPT = [
+  [{}, new RegExp(`version ${NEXT} is not ${NOW}, the version an app that ships is of \\(current_native_version in ota-compat\\.json\\)`.replace(/(\d)\.(?=\d)/g, "$1\\."))],
+  [begun(), /native-shells\.json: no \d+\.\d+\.\d+, the app being built: add its bridge/],
+  [begun(bridge((b) => b.ios.methods.splice(b.ios.methods.indexOf("shareOut"), 1))), /\.ios\.methods lacks shareOut, which the app being built has/],
+  [begun(bridge((b) => b.android.events.push("oldEvent"))), /\.android\.events has oldEvent, which the app being built does not/],
+];
 
 /** A stand-in for the brand icon gate in the copy at `root`: says it ran, and fails when `STUB_ICONS` is `off`. */
 function brandIconGate(root) {
@@ -452,7 +740,7 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   const root = mkdtempSync(join(tmpdir(), "pill-ios-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
-  for (const dir of ["pill/mobile/scripts", "pill/mobile/ios", "bin", "calls", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const dir of ["pill/mobile/scripts", "bin", "calls", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
   if (!bare) {
     for (const dir of ["pill/mobile/node_modules/@capacitor/ios", "pill/client/app/dist"]) mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
@@ -463,6 +751,7 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   writeFileSync(join(root, "key.p8"), "KEY-CONTENTS");
   copyFileSync(join(MOBILE, "scripts/build-ios-ipa.sh"), join(mobile, "scripts/build-ios-ipa.sh"));
   brandIconGate(root);
+  nativeVersions(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(join(root, rel, ".."), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -471,8 +760,9 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   tool("uname", "echo Darwin");
   // The app and its extensions, as folders in $1, with the update channel xcodebuild was given and the root npm's sync put there.
   tool("bundles", `mkdir -p "$1/App.app/PlugIns/"{PillNotificationService,PillShareExtension,PillWidgets}.appex
+version="$(cat "$HOME/said-version" 2>/dev/null || echo 1.0)" build="$(cat "$HOME/said-build" 2>/dev/null || echo 1)"
 said="$(cat "$HOME/said-channel" 2>/dev/null || echo stable)" root="$(cat "$HOME/synced-channel" 2>/dev/null || true)"
-printf '<plist version="1.0"><dict><key>PillOtaEnabled</key><%s/><key>PillOtaReleasesBase</key><string>%s</string><key>PillOtaChannel</key><string>%s</string></dict></plist>' "\${STUB_OTA_ENABLED:-true}" "\${STUB_OTA_BASE:-https://releases.pill.dev}" "\${STUB_SAID_CHANNEL:-$said}" >"$1/App.app/Info.plist"
+printf '<plist version="1.0"><dict><key>PillOtaEnabled</key><%s/><key>PillOtaReleasesBase</key><string>%s</string><key>PillOtaChannel</key><string>%s</string><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>%s</string></dict></plist>' "\${STUB_OTA_ENABLED:-true}" "\${STUB_OTA_BASE:-https://releases.pill.dev}" "\${STUB_SAID_CHANNEL:-$said}" "$version" "$build" >"$1/App.app/Info.plist"
 [[ "\${STUB_ROOT:-$root}" == redpill ]] && root=redpill-root || root=root
 cp "$HOME/pill/crates/release/keys/$root.json" "$1/App.app/pill-ota-root.json"
 [[ -z "\${STUB_MISSING:-}" ]] || find "$1" -depth -name "$STUB_MISSING" -exec rm -r {} \\;`);
@@ -500,7 +790,13 @@ bundles "$4/Payload"`);
     // Records its arguments, then does as an archive does, or an export: writes App.ipa, or nothing for an upload.
     tool("xcodebuild", `printf '%s\\0' "$@" >"$STUB_CALLS/$(ls "$STUB_CALLS" | wc -l | tr -d ' ')"
 if [[ "$1" == archive ]]; then
-  for arg in "$@"; do [[ "$arg" != PILL_OTA_CHANNEL=* ]] || printf %s "\${arg#*=}" >"$HOME/said-channel"; done
+  for arg in "$@"; do
+    case "$arg" in
+      PILL_OTA_CHANNEL=*) printf %s "\${arg#*=}" >"$HOME/said-channel" ;;
+      MARKETING_VERSION=*) printf %s "\${arg#*=}" >"$HOME/said-version" ;;
+      CURRENT_PROJECT_VERSION=*) printf %s "\${arg#*=}" >"$HOME/said-build" ;;
+    esac
+  done
   while [[ "$1" != -archivePath ]]; do shift; done
   exec bundles "$2/Products/Applications"
 fi
@@ -541,7 +837,7 @@ test("the iOS build is ad hoc by default, exactly as before the App Store option
   assert.equal(b.status, 0, b.output);
   const out = join(b.mobile, "build/ios");
   assert.deepEqual(b.calls, [
-    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app", "PILL_OTA_CHANNEL=stable"],
+    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app", "PILL_OTA_CHANNEL=stable", `MARKETING_VERSION=${NOW}`],
     ["-exportArchive", "-archivePath", join(out, "Pill.xcarchive"), "-exportPath", join(out, "export"), "-exportOptionsPlist", join(out, "ExportOptions-release-testing.plist"), "-allowProvisioningUpdates"],
   ]);
   assert.deepEqual(b.plists, {
@@ -593,14 +889,11 @@ test("a dogfood build takes its in-app updates from redpill under its root alone
 
 test("a build that ships says its web client's version, or it could never take an update", (t) => {
   const store = { PILL_IOS_BUILD_NUMBER: "42" };
-  for (const how of [{ args: ["--ota-channel", "redpill"] }, { args: ["--app-store"] }, { args: ["--app-store", "--upload"], env: store }, { env: { ...store, PILL_IOS_EXPORT_METHOD: "app-store-connect", PILL_IOS_UPLOAD: "1" } }]) {
+  for (const how of [{}, { args: ["--ota-channel", "redpill"] }, { args: ["--app-store"] }, { args: ["--app-store", "--upload"], env: store }, { env: { ...store, PILL_IOS_EXPORT_METHOD: "app-store-connect", PILL_IOS_UPLOAD: "1" } }]) {
     const b = iosBuild(t, { ...how, files: UNVERSIONED });
     assert.deepEqual([b.status, b.calls.length], [1, 0], JSON.stringify(how));
     assert.match(b.output, /build pill\/client\/app with PILL_APP_VERSION set/);
   }
-  const adHoc = iosBuild(t, { files: UNVERSIONED });
-  assert.equal(adHoc.status, 0, adHoc.output);
-  assert.match(adHoc.output, /warning: the web build does not say its version/);
 
   for (const [args, env] of [[["--bundle"], {}], [["--aab"], {}], [[], { PILL_ANDROID_FORMAT: "aab" }], [["--ota-channel", "redpill"], {}], [[], KEYSTORE]]) {
     const b = androidBuild(t, args, { ...env, STUB_UNVERSIONED: "1" });
@@ -685,10 +978,166 @@ test("--app-store exports for App Store Connect, and --upload sends it", (t) => 
 });
 
 test("the iOS version and build number reach the archive when set", (t) => {
-  const b = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: "1.2.0", PILL_IOS_BUILD_NUMBER: "42" } });
+  const b = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: NOW, PILL_IOS_BUILD_NUMBER: "42" } });
   assert.equal(b.status, 0, b.output);
-  assert.ok(b.calls[0].includes("MARKETING_VERSION=1.2.0"));
+  assert.ok(b.calls[0].includes(`MARKETING_VERSION=${NOW}`));
   assert.ok(b.calls[0].includes("CURRENT_PROJECT_VERSION=42"));
+});
+
+test("a dogfood iOS build is of a version updates are offered to, each with a build number above the last", (t) => {
+  const redpill = (env = {}) => iosBuild(t, { args: ["--ota-channel", "redpill"], env });
+  const setting = (b, name) => b.calls[0].filter((a) => a.startsWith(`${name}=`)).map((a) => a.slice(name.length + 1));
+  const stamp = () => Number(new Date().toISOString().replace(/\D/g, "").slice(0, 12));
+  const from = stamp();
+  const b = redpill();
+  assert.equal(b.status, 0, b.output);
+  assert.deepEqual(setting(b, "MARKETING_VERSION"), [NOW]);
+  const [number, ...more] = setting(b, "CURRENT_PROJECT_VERSION");
+  assert.deepEqual(more, []);
+  assert.match(number, /^\d{12}$/);
+  assert.ok(from <= Number(number) && Number(number) <= stamp(), `${number} is the time in UTC`);
+  // Read back from the .ipa, for the install page.
+  assert.ok(b.output.includes(`==> Version ${NOW} (${number})\n`), b.output);
+  assert.ok(b.output.includes(`manifest.plist bundle-version: ${number}\n`));
+
+  const given = redpill({ PILL_IOS_MARKETING_VERSION: NOW, PILL_IOS_BUILD_NUMBER: "42" });
+  assert.deepEqual([setting(given, "MARKETING_VERSION"), setting(given, "CURRENT_PROJECT_VERSION")], [[NOW], ["42"]]);
+  assert.ok(given.output.includes(`==> Version ${NOW} (42)\n`), given.output);
+
+  for (const [env, why] of [
+    // As iOS reads one: each of these is 1, or less.
+    ...["0", "01", "1", "1.0", "1.0.0", "0.9", "0.0.5"].map((n) => [{ PILL_IOS_BUILD_NUMBER: n }, new RegExp(`needs a build number above the last one's, not ${n.replaceAll(".", "\\.")}:`)]),
+    ...["0", "0.9", "1.0", "9.1"].map((v) => [{ PILL_IOS_MARKETING_VERSION: v }, new RegExp(`version ${v} is not ${NOW}, the version an app that ships is of`)]),
+  ]) {
+    const no = redpill(env);
+    assert.deepEqual([no.status, no.calls.length], [1, 0], JSON.stringify(env));
+    assert.match(no.output, why);
+  }
+  for (const n of ["2", "1.1", "1.0.1"]) assert.equal(redpill({ PILL_IOS_BUILD_NUMBER: n }).status, 0, n);
+  // A store build is of the same version, with the build number it is given.
+  const store = iosBuild(t, { args: ["--app-store"] });
+  assert.equal(store.status, 0, store.output);
+  assert.deepEqual([setting(store, "MARKETING_VERSION"), setting(store, "CURRENT_PROJECT_VERSION")], [[NOW], []]);
+  assert.ok(store.output.includes(`==> Version ${NOW} (1)\n`), store.output);
+  // So is an ad hoc one of stable: it is signed, and goes to phones as well.
+  const adHoc = iosBuild(t);
+  assert.deepEqual([adHoc.status, setting(adHoc, "MARKETING_VERSION"), setting(adHoc, "CURRENT_PROJECT_VERSION")], [0, [NOW], []], adHoc.output);
+  assert.match(adHoc.output, /==> Checking that the bridge of app \S+ is written down/);
+  for (const v of ["1.0", "9.1.0", "1.2-beta"]) {
+    const no = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: v } });
+    assert.deepEqual([no.status, no.calls.length], [1, 0], v);
+    assert.ok(no.output.includes(`version ${v} is not ${NOW}, the version an app that ships is of`), no.output);
+  }
+  for (const compat of ["{}", '{"min_native_version":"1.0.0","current_native_version":"1.0"}']) {
+    const no = iosBuild(t, { files: { "pill/mobile/ota-compat.json": compat } });
+    assert.deepEqual([no.status, no.calls.length], [1, 0]);
+    assert.match(no.output, /ota-compat\.json does not say current_native_version/);
+  }
+});
+
+test("an app for phones is built only when its version's bridge is written down as it is built", (t) => {
+  const ios = (args, env = {}) => (files) => {
+    const b = iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42", PILL_IOS_MARKETING_VERSION: NEXT, ...env } });
+    return { ...b, made: b.calls.length > 0 };
+  };
+  const android = (args, env = {}, channel = "stable") => (files) => {
+    const b = androidBuild(t, args, { PILL_ANDROID_VERSION_NAME: NEXT, PILL_ANDROID_VERSION_CODE: "42", ...env }, realZip({ "classes.dex": otaRoot(channel) }), files);
+    return { ...b, made: b.gradle !== undefined };
+  };
+  for (const [name, build] of Object.entries({
+    "iOS ad hoc": ios([]),
+    "iOS redpill": ios(["--ota-channel", "redpill"]),
+    "App Store": ios(["--app-store"]),
+    "App Store, sent": ios(["--app-store", "--upload"]),
+    "App Store, by the variable": ios([], { PILL_IOS_EXPORT_METHOD: "app-store-connect" }),
+    "Android redpill": android(["--ota-channel", "redpill"], {}, "redpill"),
+    "App Bundle": android(["--bundle"]),
+    "App Bundle, signed": android(["--aab"], KEYSTORE),
+    "signed APK": android([], KEYSTORE),
+    "signed APK, by its tag": android(["--tag", `v${NEXT}`], { ...KEYSTORE, PILL_ANDROID_VERSION_NAME: "" }),
+  })) {
+    for (const [files, why] of UNKEPT) {
+      const no = build(files);
+      assert.deepEqual([no.status, no.made], [1, false], `${name}\n${no.output}`);
+      assert.match(no.output, why, name);
+      assert.doesNotMatch(no.output, /==> Syncing/, name);
+    }
+    const good = build(begun(bridge()));
+    assert.deepEqual([good.status, good.made], [0, true], `${name}\n${good.output}`);
+  }
+  // The bridge is the native code's own, not only what the registries say of it to each other.
+  const added = JSON.stringify({ ...CONTRACT, methods: { ...CONTRACT.methods, newThing: { platforms: ["ios"], introduced_in: NEXT, fallback_safe: true, required_args: [] } } });
+  const said = { ...begun(bridge((b) => b.ios.methods.push("newThing"))), "pill/mobile/bridge-contract.json": added };
+  assert.match(ios(["--app-store"])(said).output, /PillNativePlugin\.swift: no method newThing/);
+  // foss takes no updates, and a build that goes nowhere holds no one to anything.
+  for (const [args, env] of [[["--flavor", "foss"], KEYSTORE], [["--flavor", "foss", "--bundle"], {}], [[], {}], [["--release"], {}]]) {
+    for (const [files] of UNKEPT) {
+      const b = android(args, env)(files);
+      assert.equal(b.status, 0, `${args.join(" ")}\n${b.output}`);
+      assert.doesNotMatch(b.output, /is written down/);
+    }
+  }
+});
+
+test("a dogfood Android build is of a version updates are offered to", (t) => {
+  const redpill = (args = [], env = {}) => androidBuild(t, ["--ota-channel", "redpill", ...args], env, realZip({ "classes.dex": otaRoot("redpill") }));
+  const version = (b) => b.gradle?.split(" ").slice(-2);
+  // The code is the time, whichever way the version is said: a rebuild of one version is newer than the last.
+  const minutes = () => Math.floor(Date.now() / 60_000);
+  for (const [name, args, env] of [[NOW, [], {}], [NOW, ["--tag", `v${NOW}`], {}], [NOW, [], { PILL_ANDROID_VERSION_NAME: NOW }]]) {
+    const from = minutes();
+    const b = redpill(args, env);
+    assert.equal(b.status, 0, b.output);
+    const [said, code] = version(b);
+    assert.equal(said, name);
+    assert.ok(from <= Number(code) && Number(code) <= minutes(), `${code} is the minutes since 1970`);
+    assert.ok(b.output.includes(`==> Version ${name} (${code})\n`), b.output);
+  }
+  // Above every code a dogfood build has had: v1.0.2's.
+  assert.ok(minutes() > 10_002_900);
+  assert.deepEqual(version(redpill([], { PILL_ANDROID_VERSION_CODE: "7" })), [NOW, "7"]);
+  for (const code of ["0", "1", "01", "-5", "1.5", "x"]) {
+    const no = redpill([], { PILL_ANDROID_VERSION_CODE: code });
+    assert.deepEqual([no.status, no.gradle], [1, undefined], code);
+    assert.ok(no.output.includes(`needs a version code above the last one's, not ${code}:`), no.output);
+  }
+  // A pre-release is another version: the apps read it as the release, whose bridge may not be done.
+  for (const [args, env, said] of [[["--tag", "v0.9.9"], {}, "0.9.9"], [["--tag", `v${NOW}-rc.1`], {}, `${NOW}-rc.1`], [[], { PILL_ANDROID_VERSION_NAME: "1.0" }, "1.0"], [[], { PILL_ANDROID_VERSION_NAME: "9.1.0" }, "9.1.0"]]) {
+    const no = redpill(args, env);
+    assert.deepEqual([no.status, no.gradle], [1, undefined]);
+    assert.ok(no.output.includes(`version ${said} is not ${NOW}, the version an app that ships is of`), no.output);
+  }
+  // So is any other that ships, with that version's own code. A local one keeps its own, and foss takes no updates.
+  const apk = realZip({ "classes.dex": otaRoot("stable") });
+  const local = androidBuild(t);
+  assert.deepEqual([local.status, version(local)], [0, ["-", "-"]]);
+  assert.doesNotMatch(local.output, /is below/);
+  for (const [args, env] of [[["--bundle"], {}], [[], KEYSTORE]]) {
+    const b = androidBuild(t, args, env);
+    const code = String(androidVersion(`v${NOW}`).code);
+    assert.deepEqual([b.status, version(b)], [0, [NOW, code]], b.output);
+    assert.ok(b.output.includes(`==> Version ${NOW} (${code})\n`), "from no tag it was told of");
+    assert.equal(androidBuild(t, args, { ...env, PILL_ANDROID_VERSION_NAME: `${NOW}-rc.1` }).status, 1);
+    // Its name alone leaves the code at Gradle's 1: said, or taken from the tag, or refused.
+    const named = { ...env, PILL_ANDROID_VERSION_NAME: NOW };
+    const no = androidBuild(t, args, named);
+    assert.deepEqual([no.status, no.gradle], [1, undefined], no.output);
+    assert.ok(no.output.includes(`PILL_ANDROID_VERSION_NAME says ${NOW} and nothing says its version code, which would be 1`), no.output);
+    assert.deepEqual(version(androidBuild(t, args, { ...named, PILL_ANDROID_VERSION_CODE: "42" })), [NOW, "42"]);
+    assert.deepEqual(version(androidBuild(t, [...args, "--tag", `v${NOW}`], named)), [NOW, code]);
+  }
+  const raised = { "pill/mobile/ota-compat.json": RAISED };
+  const old = androidBuild(t, [], {}, apk, raised);
+  assert.equal(old.status, 0, old.output);
+  assert.ok(old.output.includes(`warning: version 1.0 is below ${NOW}`), old.output);
+  assert.doesNotMatch(androidBuild(t, ["--flavor", "foss", "--bundle"], {}, apk, raised).output, /is below/);
+});
+
+test("the build scripts compare versions as the apps do", () => {
+  const below = (a, b) => spawnSync("bash", ["-euc", 'source "$1"; if version_below "$2" "$3"; then echo below; else echo not; fi', "_", join(MOBILE, "scripts/native-version.sh"), a, b], { encoding: "utf8" }).stdout.trim();
+  for (const [a, b, want] of [["1.0", "1.0.2", "below"], ["1", "1.0.0", "not"], ["1.0.2", "1.0.2", "not"], ["1.0.10", "1.0.9", "not"], ["1.0.9", "1.0.10", "below"], ["2.0", "1.9.9", "not"], ["1.0.2-rc.1", "1.0.2", "not"], ["1.0.1+5", "1.0.2", "below"], ["1.08.0", "1.9.0", "below"]]) {
+    assert.equal(below(a, b), want, `${a} ${b}`);
+  }
 });
 
 test("an App Store Connect API key signs in the archive and the export, whole or not at all", (t) => {
@@ -782,7 +1231,6 @@ test("the iOS build refuses options that do not go together before it builds any
     [{ args: ["--app-store"], env: { PILL_IOS_UPLOAD: "1", PILL_IOS_BUILD_NUMBER: "" } }, /--upload needs PILL_IOS_BUILD_NUMBER/],
     [{ args: ["--app-store", "--upload"], env: { PILL_IOS_OUT: "x.ipa" } }, /PILL_IOS_OUT has no use/],
     [{ env: { PILL_IOS_OUT: "cuts/" } }, /must be a path ending in \.ipa/],
-    [{ env: { PILL_IOS_MARKETING_VERSION: "1.2-beta" } }, /PILL_IOS_MARKETING_VERSION must be/],
     [{ env: { PILL_IOS_BUILD_NUMBER: "1.2.3.4" } }, /PILL_IOS_BUILD_NUMBER must be/],
     [{ env: { ...ASC, PILL_ASC_API_KEY_PATH: "gone.p8" } }, /PILL_ASC_API_KEY_PATH is not a file/],
     [{ args: ["--verify-ipa"] }, /--verify-ipa needs the path/],
@@ -1100,7 +1548,7 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   ]) assert.match(play, new RegExp(`<meta-data\\s+android:name="${name.replaceAll(".", "\\.")}"\\s+android:${value}`), name);
   // Both flavors answer the same interface, and the plugin goes through it.
   for (const flavor of ["play", "foss"]) assert.match(read(`android/app/src/${flavor}/java/dev/pill/app/FlavorPush.kt`), /internal object FlavorPush : PushBridge \{/);
-  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const call of ["available", "register", "unregister"]) assert.match(plugin, new RegExp(`\\bFlavorPush\\.${call}\\b`), call);
 });
 
@@ -1144,6 +1592,64 @@ sys.stdout.buffer.write(out.getvalue())`, name, first, second]);
   return zip.stdout;
 }
 
+/** The first line of the notices inside Google's libraries, as Pill Legal gave it. */
+const NOTICES_FROM = "Upstream third-party open-source notices extracted verbatim from Google Play services and Firebase SDK archives bundled in the Google Play build of Pill.";
+
+test("the notices inside Google's libraries are gathered for play alone, outside the web client, and none is in the repository", () => {
+  const gradle = noComments(read("android/app/build.gradle.kts"));
+  assert.ok(gradle.includes(`"${NOTICES_FROM}\\n"`), "the first line, word for word");
+  const wired = bodyAfter(gradle, /^androidComponents \{/m);
+  assert.match(gradle, /^    onVariants\(selector\(\)\.withFlavor\("store" to "play"\)\) \{ variant ->/m);
+  assert.equal(gradle.match(/register<GoogleNotices>/g).length, 1);
+  assert.match(wired, /register<GoogleNotices>/);
+  assert.match(wired, /variant\.sources\.assets!!\.addGeneratedSourceDirectory\(notices, GoogleNotices::assets\)/);
+  // Every library that has notices, by no list of names: Firebase brings in one that is neither its own nor Play services'.
+  assert.match(wired, /componentFilter \{ it is ModuleComponentIdentifier \}/);
+  assert.match(gradle, /file\("play-licenses\/THIRD_PARTY_NOTICES-google-play-services\.txt"\)/);
+  assert.match(read("android/app/src/play/java/dev/pill/app/BuildNotices.kt"), /const val FILE = "THIRD_PARTY_NOTICES-google-play-services\.txt"/);
+  assert.match(noComments(read("android/app/src/foss/java/dev/pill/app/BuildNotices.kt")), /List<BuildNotice> = emptyList\(\)/);
+  // The web client is one for every app, and an in-app UI update is that alone: it has neither the file nor its name.
+  const app = join(MOBILE, "../client/app");
+  for (const name of readdirSync(join(app, "public/licenses"))) {
+    assert.doesNotMatch(name, /google|\bplay\b/i);
+    assert.ok(!readFileSync(join(app, "public/licenses", name), "utf8").includes(NOTICES_FROM), name);
+  }
+  for (const f of ["settings/licenses/catalog.ts", "settings/licenses/notices.ts", "settings/licenses/Licenses.tsx", "platform/native.ts"]) assert.doesNotMatch(readFileSync(join(app, "src", f), "utf8"), /google-play-services|play-licenses/, f);
+});
+
+test("the play check wants the notices of Google's libraries whole, once, and the same in two builds", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-play-notices-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = (...files) => {
+    const paths = files.map((bytes, i) => (writeFileSync(join(dir, `Pill-${i}`), bytes), join(dir, `Pill-${i}`)));
+    const r = spawnSync("bash", [join(MOBILE, "scripts/check-play-notices.sh"), ...paths], { encoding: "utf8" });
+    return { status: r.status, output: r.stdout + r.stderr };
+  };
+  const rule = "=".repeat(80);
+  const at = "assets/play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt";
+  const titles = [["Animal Sniffer"], ["Checker Framework Annotations"], ["Dagger"], ["Dagger", "Guava JDK5"], ["J2ObjC"], ["JSR 305"], ["Kotlin"], ["Kotlin"], ["Protocol Buffers for Java"]];
+  const text = (list = titles) => `${NOTICES_FROM}\n${list.map((names) => `\n${rule}\n${names.join("\n")}\n${rule}\n\n${names.join() === "Dagger" ? "Copyright 2012 The Dagger Authors" : "Words."}\n`).join("")}`;
+  const good = realZip({ [at]: text() });
+  assert.match(check(good).output, /^check-play-notices: \d+ bytes, sha256 [0-9a-f]{64}\n$/);
+  assert.equal(check(realZip({ [`base/${at}`]: text() })).status, 0, "a bundle");
+  assert.match(check(good, realZip({ [at]: text(), "classes.dex": "x" })).output, /the same in both/);
+  for (const [what, files, why] of [
+    ["none", [realZip({ "classes.dex": "" })], /should be there once, and there is: none/],
+    ["the web client's", [realZip({ "assets/public/licenses/THIRD_PARTY_NOTICES-google-play-services.txt": text() })], /should be there once, and there is: assets\/public/],
+    ["another beside it", [realZip({ [at]: text(), "assets/public/licenses/THIRD_PARTY_NOTICES-google-play-services.txt": text() })], /should be there once/],
+    ["no first line", [realZip({ [at]: text().slice(1) })], /does not say where it is from/],
+    ["CRLF", [realZip({ [at]: text().replaceAll("\n", "\r\n") })], /do not all end in LF/],
+    ["one missing", [realZip({ [at]: text(titles.filter(([n]) => n !== "J2ObjC")) })], /no notice of J2ObjC$/m],
+    ["Dagger's own missing, its name there", [realZip({ [at]: text(titles.filter((names) => names.join() !== "Dagger")) })], /no "Copyright 2012 The Dagger Authors"$/m],
+    ["two that differ", [good, realZip({ [at]: `${text()}\n` })], /do not have the same notices/],
+  ]) {
+    const r = check(...files);
+    assert.equal(r.status, 1, `${what}\n${r.output}`);
+    assert.match(r.output, why, what);
+  }
+  assert.equal(check("no zip").status, 1);
+});
+
 test("the foss check refuses Google classes and build metadata, in an APK and a bundle", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pill-foss-check-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1167,6 +1673,8 @@ test("the foss check refuses Google classes and build metadata, in an APK and a 
     ["ML Kit", realZip({ "classes.dex": "Lcom/google/mlkit/vision/barcode/BarcodeScanner;" }), /com\/google\/mlkit\/vision\/barcode\/BarcodeScanner/],
     ["a Firebase library's file", realZip({ "classes.dex": dex, "firebase-messaging.properties": "" }), /a Google library's file: firebase-messaging\.properties/],
     ["a Play services library's file, in a bundle", realZip({ "base/dex/classes.dex": dex, "base/root/play-services-tasks.properties": "" }), /a Google library's file: base\/root\/play-services-tasks\.properties/],
+    ["the notices of Google's libraries", realZip({ "classes.dex": dex, "assets/play-licenses/x.txt": "" }), /the notices of Google's libraries: assets\/play-licenses\/x\.txt/],
+    ["their words under another name", realZip({ "classes.dex": dex, "assets/public/licenses/a.txt": `${NOTICES_FROM}\n` }), /the notices of Google's libraries: assets\/public\/licenses\/a\.txt/],
     ["a bundle's dex", realZip({ "base/dex/classes.dex": "Lcom/google/android/datatransport/Event;" }), /base\/dex\/classes\.dex names/],
     ["the signing block's list", withSigningBlock(good, [0x7109871a, 0x504b4453]), /DependencyInfoBlock, 0x504b4453/],
     ["a bundle's list", realZip({ "base/dex/classes.dex": dex, "BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb": "" }), /build metadata: .*dependencies\.pb/],
@@ -1251,18 +1759,20 @@ test("HEAD reads the tag on the commit, a mobile-v one first, and never guesses"
 });
 
 /** Runs `build-android.sh` in a copy of its folders, with stand-ins for npm, java and Gradle, which writes the file its
- *  task would and records its arguments and version. `apk` is what that file holds. */
-function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") })) {
+ *  task would and records its arguments and version. `apk` is what that file holds; `files` are written there first, by path. */
+function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") }), files = {}) {
   const root = mkdtempSync(join(tmpdir(), "pill-android-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
-  for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/android", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
   cpSync(join(MOBILE, "../crates/release/keys"), join(root, "pill/crates/release/keys"), { recursive: true });
   for (const name of ["build-android.sh", "android-version.sh", "check-foss-apk.sh", "check-ota-channel.sh"]) {
     copyFileSync(join(MOBILE, "scripts", name), join(mobile, "scripts", name));
     chmodSync(join(mobile, "scripts", name), 0o755);
   }
   brandIconGate(root);
+  nativeVersions(root);
+  for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
   writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
   if (!env.STUB_UNVERSIONED) writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   writeFileSync(join(root, "release.jks"), "");
@@ -1271,6 +1781,7 @@ function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": ota
   tool("bin/npm", "exit 0");
   tool("bin/java", "exit 0");
   tool("pill/mobile/scripts/check-elf-alignment.sh", 'echo "elf $(basename "$1")"');
+  tool("pill/mobile/scripts/check-play-notices.sh", 'echo "notices $(basename "$1")"');
   tool("pill/mobile/android/gradlew", `echo "gradle $* \${PILL_ANDROID_VERSION_NAME:--} \${PILL_ANDROID_VERSION_CODE:--}"
 out() { mkdir -p "app/build/outputs/$(dirname "$1")" && cp "${root}/built" "app/build/outputs/$1"; }
 [[ -n "\${PILL_ANDROID_KEYSTORE:-}" ]] && unsigned="" || unsigned=-unsigned
@@ -1311,10 +1822,12 @@ test("the Android build is play unless asked, under the names it always had; fos
     const what = `${args.join(" ")} ${JSON.stringify(env)}`;
     const b = androidBuild(t, args, env);
     assert.equal(b.status, 0, `${what}\n${b.output}`);
-    assert.equal(b.gradle, `--no-daemon ${task} - -`, what);
+    const ships = file.startsWith("Pill.") && (file.endsWith(".aab") || env === KEYSTORE);
+    assert.equal(b.gradle, `--no-daemon ${task} ${ships ? `${NOW} ${androidVersion(`v${NOW}`).code}` : "- -"}`, what);
     assert.deepEqual(b.built, [file], what);
     assert.ok(b.output.includes(`elf ${file}`), "16 KB pages are checked for every build");
     assert.equal(/check-foss-apk: 1 dex/.test(b.output), file.startsWith("Pill-foss"), `${what}: foss alone is checked for Google code`);
+    assert.equal(b.output.includes(`notices ${file}`), !file.startsWith("Pill-foss"), `${what}: play alone is checked for the notices of Google's libraries`);
   }
   const google = androidBuild(t, ["--flavor", "foss"], {}, realZip({ "classes.dex": "Lcom/google/firebase/FirebaseApp;" }));
   assert.equal(google.status, 1);

@@ -47,7 +47,7 @@ const REFUSED: &str = "Authentication failed — sign in to Claude again.";
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -242,7 +242,7 @@ const SILENT: &str = "Antigravity didn't respond for 10 min, so the turn was end
 
 /// A [`SILENT`] end, its prompt written into its harness's session or not.
 fn silent(prompt_persisted: bool) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(SILENT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(SILENT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted, turn_id: None }
 }
 
 /// A message in the thread's list, as the node puts a turn's opener or a
@@ -754,6 +754,11 @@ async fn a_refused_history_runs_again_at_once_each_time_and_ends_well() {
 /// its Antigravity lease was moved off, as agy streams it.
 const ROTATED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
 
+/// Told to carry on after its node's lease moved, blaming no provider.
+fn carries_on_after_rotation(turn: &StartTurn) -> bool {
+    turn.message.text.contains("Antigravity lease moved to another account") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
 /// A turn whose node's lease moved to another account under it runs again at
 /// once, never after the hub's least wait: a fresh process reads the lease
 /// held now. A long turn may meet one rotation after another; each run that
@@ -772,7 +777,7 @@ async fn a_turn_on_a_rotated_out_lease_runs_again_at_once_however_often_it_works
         seq += 3;
         turn = a_turn(&mut node).await;
         assert!(rotated.elapsed() < Duration::from_secs(5), "rotation {}: {:?}", n + 1, rotated.elapsed());
-        assert!(carries_on(&turn), "rotation {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "rotation {}: {:?}", n + 1, turn.message.text);
     }
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
@@ -797,7 +802,7 @@ async fn a_rotated_out_lease_met_again_with_nothing_written_is_bounded() {
     let mut seq = 4;
     for n in 0..MOST {
         let turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "run again {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "run again {}: {:?}", n + 1, turn.message.text);
         node.applied(&turn.id).await;
         shown(&mut node, &tid, seq, failed(ROTATED)).await;
         seq += 2;
@@ -824,7 +829,7 @@ async fn a_streamed_refusal_of_a_rotated_out_lease_is_bounded_whatever_wraps_it(
     let mut seq = 4;
     for n in 0..MOST {
         let turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "run again {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on_after_rotation(&turn), "run again {}: {:?}", n + 1, turn.message.text);
         node.applied(&turn.id).await;
         node.send(&NodeFrame::Entry(mark_piece(&tid, seq, started()))).await;
         node.send(&NodeFrame::Entry(text_piece(&tid, seq + 1, seq, false, SAID))).await;
@@ -851,7 +856,8 @@ async fn a_rotation_leaves_the_budget_of_provider_faults_as_it_was() {
         shown_writing(&mut node, &tid, seq, failed(error)).await;
         seq += 3;
         turn = a_turn(&mut node).await;
-        assert!(carries_on(&turn), "after {error} at {seq}: {:?}", turn.message.text);
+        let told = if error == ROTATED { carries_on_after_rotation(&turn) } else { carries_on(&turn) };
+        assert!(told, "after {error} at {seq}: {:?}", turn.message.text);
     }
     node.applied(&turn.id).await;
     shown_writing(&mut node, &tid, seq, failed("502 Bad Gateway")).await;
@@ -1746,6 +1752,11 @@ async fn shown_streaming(node: &mut StandIn, thread: &ThreadId, seq: u64, said: 
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
 }
 
+/// Told to carry on after an MCP server failed to start, blaming no provider.
+fn carries_on_after_mcp(turn: &StartTurn) -> bool {
+    turn.message.text.contains("MCP server failed to start") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
 /// An MCP server cut off as its harness started, before it did anything:
 /// the turn runs again with the message it was handed, as it came, never
 /// told to carry on with what it never read. For each passing cause.
@@ -1803,7 +1814,7 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, "Let me read the logs."))).await;
     let action = pill_proto::wire::EntryFrame {
-        entry: Some(EntryBody::Action { label: "Read the logs".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Read the logs".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 3, false, "")
     };
     node.send(&NodeFrame::Entry(action)).await;
@@ -1811,7 +1822,13 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 5, failed(&streamed(&said))))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 5)).await;
     let again = a_turn(&mut node).await;
-    assert!(carries_on(&again), "{:?}", again.message.text);
+    assert!(carries_on_after_mcp(&again), "{:?}", again.message.text);
+    // Why is said on the turn that was cut: the server's, whose own words
+    // follow, never its provider's.
+    let events = client.events();
+    let ends = events_of(&events, "thread.turn_ended", &thread);
+    assert!(ends.iter().any(|end| end.to_string().contains("an MCP server failed to start (") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(!ends.iter().any(|end| end.to_string().contains("its model's provider")), "no provider blamed: {ends:?}");
     node.applied(&again.id).await;
     shown(&mut node, &tid, 6, ended(TurnOutcome::Completed)).await;
     let row = at_rest(&mut client, &thread);
@@ -1828,7 +1845,7 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 11, failed(&streamed(&said))))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 11)).await;
     let again = a_turn(&mut node).await;
-    assert!(carries_on(&again), "{:?}", again.message.text);
+    assert!(carries_on_after_mcp(&again), "{:?}", again.message.text);
 }
 
 /// An MCP server that is not there, cannot be read or refuses the sign-in
@@ -1929,7 +1946,7 @@ async fn an_entity_not_found_after_a_tool_call_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, "Let me read the file."))).await;
     let action = pill_proto::wire::EntryFrame {
-        entry: Some(EntryBody::Action { label: "Read the file".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Read the file".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 3, false, "")
     };
     node.send(&NodeFrame::Entry(action)).await;
@@ -2848,7 +2865,7 @@ async fn a_cut_turns_carry_on_names_the_jobs_its_thread_still_has_going() {
     let running = job_of(&mut client, &mut node, &thread, "cd app &&\n  cargo test --locked", true).await;
     let queued = job_of(&mut client, &mut node, &thread, "make docs", false).await;
 
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Working on it"))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, cut))).await;
     node.until("the cut, acknowledged", |frame| acked(frame, &tid, 3)).await;

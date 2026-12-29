@@ -288,17 +288,28 @@ once: once in Tier 1, once in each cell and phase of Tier 2. A gap is a
 `harness_crash`, never waived, whatever a tier's own exit says. Tier 2's report
 says how long each challenge took to show; a `challenge-missing` names every
 opening that missed, cell by cell, with a picture of it. Sign-in options that do
-not load are tried again from the sheet, as a person would, at least 3 times and
-for at least 30 s (an `options-retried` note); ones that never do are an
-`options-not-loaded`, a P1, and that built-in's remaining refusal checks are
-skipped in that cell (a `refusals-skipped` note). A finding with several reasons
-has a line for each, with the cells it holds in.
+not load are tried again from the sheet, as a person would, until they do: the
+retries stop as soon as they load (an `options-retried` note). They are given up
+on only once both 3 tries and 30 s are spent: an `options-not-loaded`, a P1, and
+that built-in's remaining refusal checks are skipped in that cell (a
+`refusals-skipped` note). Options still loading after 15 s, with no fault to try
+again from, are neither: the sheet is read as it stands (`optionsLate` in the
+JSON). A page that draws its Connect late, or first says no machine is
+connected, is a `connect-late` note; one that never draws it is a `no-connect`,
+a P1 (after a close, a `page-after-close`, a P2). A finding with several reasons
+has a line for each, with the cells it holds in; a layout fault, whose reason is
+a measurement that differs by cell, has one line for them all (a
+`content-overflow`, one for each element first to stick out). A failed gate
+prints why beside every new Tier 1 breach (a redirect's HTTP status and
+`Location`), so the job's own log says it when `gate.json` is gone with its
+sandbox.
 
 When every change is inside built-ins' own folders (or is a document the
 programs never read), only those are tried, with any that sign in with them or
-that they sign in with (`requires_integrations`: Uber and Web Browser). Anything
-else tries them all: shared code beside a manifest, a built-in removed or held
-back, a manifest that cannot be read, `--force`, `--force-full`.
+that they sign in with (`requires_integrations`: Uber and Web Browser), or that
+share their sheet (`UNIFIED_UNDER`: Dia and Your Browser). Anything else tries
+them all: shared code beside a manifest, a built-in removed or held back, a
+manifest that cannot be read, `--force`, `--force-full`.
 
 Both use an ephemeral hub (throwaway data, `PILL_HUB_RELEASE_CHECK_MS=0`).
 Before anything else, the build included, the gate drops
@@ -355,8 +366,8 @@ call (exit 2). The release baseline is
 group commented with the item that fixes it; a change to it triggers the gate.
 A crashed tier or a cell that could not run is never waived, and neither is a
 breach that says a check did not run (`harness_crash`,
-`profile_row_unreadable`, `harness`, `rows-unreadable`): a waiver file naming
-one is a bad call (exit 2). Tier 2's `phantom-row-end` is one breach per
+`profile_row_unreadable`, `harness`, `rows-unreadable`, `what-runs-missing`,
+`browser-choice-missing`): a waiver file naming one is a bad call (exit 2). Tier 2's `phantom-row-end` is one breach per
 integration left connected after a sweep. What blocks: every non-systemic P1 (a harness
 crash on a manifest, an unreadable hub read and a synthetic secret echoed back
 included), every install failure and phantom Connected, and Tier 2's

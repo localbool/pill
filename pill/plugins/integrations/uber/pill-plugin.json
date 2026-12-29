@@ -104,7 +104,10 @@
       "auth",
       "status",
       "--json"
-    ]
+    ],
+    "test_json_match": {
+      "result.signedIn": true
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

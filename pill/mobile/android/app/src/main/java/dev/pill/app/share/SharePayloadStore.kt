@@ -92,8 +92,31 @@ object SharePayloadStore {
         return text.substring(0, end)
     }
 
-    /** What kind of thing a tile shows (its glyph, and how it is read out); never shown as a word in capitals. */
-    enum class Kind(val spoken: String) { PHOTO("Photo"), FILE("File"), AUDIO("Audio"), LINK("Link"), TEXT("Text") }
+    /** What kind of thing a tile shows: its glyph, and how it is read out ([KindWords]). */
+    enum class Kind { PHOTO, FILE, AUDIO, LINK, TEXT }
+
+    /** The kinds as words, never in capitals, in the phone's language (`strings.xml`); the defaults are the English table's. */
+    data class KindWords(
+        val photo: String = "Photo",
+        val file: String = "File",
+        val audio: String = "Audio",
+        val link: String = "Link",
+        val text: String = "Text",
+        /** Between a tile's parts as it is read out. */
+        val separator: String = ", ",
+    ) {
+        fun of(kind: Kind): String = when (kind) {
+            Kind.PHOTO -> photo
+            Kind.FILE -> file
+            Kind.AUDIO -> audio
+            Kind.LINK -> link
+            Kind.TEXT -> text
+        }
+
+        companion object {
+            val ENGLISH = KindWords()
+        }
+    }
 
     /** A shared file's kind, from its MIME type. */
     fun kindOf(mime: String?): Kind {
@@ -106,28 +129,28 @@ object SharePayloadStore {
     }
 
     /** One tile of what came in: its kind, its name, and one fact under it. Sentence case, no mid-dots. */
-    data class Tile(val kind: Kind, val name: String, val fact: String) {
+    data class Tile(val kind: Kind, val name: String, val fact: String, private val words: KindWords = KindWords.ENGLISH) {
         /** Read out as one element: `Photo, IMG_2041.HEIC, 2.4 MB`. */
-        val spoken: String get() = "${kind.spoken}, $name, $fact"
+        val spoken: String get() = listOf(words.of(kind), name, fact).joinToString(words.separator)
     }
 
     /** A file's tile: its name, then its size (`1.2 MB`), or `File` when its provider gave none. */
-    fun fileTile(mime: String?, name: String, size: Long?): Tile {
+    fun fileTile(mime: String?, name: String, size: Long?, words: KindWords = KindWords.ENGLISH): Tile {
         val kind = kindOf(mime)
-        return Tile(kind, name, size?.let { formatSize(it) } ?: kind.spoken)
+        return Tile(kind, name, size?.let { formatSize(it) } ?: words.of(kind), words)
     }
 
     /** A link's tile: the page's title, then its host; with no title, the host, then `Link`. */
-    fun linkTile(url: String, title: String?): Tile {
+    fun linkTile(url: String, title: String?, words: KindWords = KindWords.ENGLISH): Tile {
         val host = hostOf(url)
         val t = title?.trim()?.takeIf { it.isNotEmpty() }
-        return if (t != null) Tile(Kind.LINK, t, host) else Tile(Kind.LINK, host, "Link")
+        return if (t != null) Tile(Kind.LINK, t, host, words) else Tile(Kind.LINK, host, words.link, words)
     }
 
     /** Words' tile: their first line that is not blank (held to 200 characters), then `Text`. */
-    fun textTile(text: String): Tile {
+    fun textTile(text: String, words: KindWords = KindWords.ENGLISH): Tile {
         val first = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: text.trim()
-        return Tile(Kind.TEXT, cap(first, 200), "Text")
+        return Tile(Kind.TEXT, cap(first, 200), words.text, words)
     }
 
     /** A link's host without `www.`, or the link itself cut short. */

@@ -26,6 +26,9 @@ import { entryOf } from "./integrations/catalog";
 import { TRANSPORT_WORDS, activeWords, capacityParts, catalogSlug, disconnectSays, disconnectedToast, lifecycleWord, managedGroupsOf, pauseAction, serverStateWord } from "./agentManaged";
 import type { ManagedGroup, ManagedServer } from "./agentManaged";
 import "../design/agent-managed.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 // ------------------------------------------------------------------------------------------------ the one book
 
@@ -105,7 +108,7 @@ function usePoll(): void {
 /** A group's page title: its integration's name, kept once its last server is disconnected; else the chip's word. */
 export function managedTitle(integration: string): string {
   const g = managedGroups().find((x) => x.integrationId === integration);
-  return g?.integrationName ?? seenNames.get(integration) ?? "Agent Managed";
+  return g?.integrationName ?? seenNames.get(integration) ?? t("settings.agentManagedSandboxes.agentManaged");
 }
 
 /** What Settings' search finds here: each integration with servers attached now. */
@@ -117,7 +120,7 @@ export function managedIndex(): Array<{ words: string; name: string; path: strin
 
 /** The `Agent Managed` chip: the one word that sets these apart from the providers. */
 export function ManagedChip(): JSX.Element {
-  return <span class="amn-chip">Agent Managed</span>;
+  return <span class="amn-chip">{t("settings.agentManagedSandboxes.agentManaged")}</span>;
 }
 
 /** An integration's icon on its tile: its catalog's own, else the cloud mark (a member's own plugin). */
@@ -169,7 +172,7 @@ export function ManagedRows(props: { go: GoTo }): JSX.Element {
           name={g().integrationName}
           line={<ManagedChip />}
           value={activeWords(g().active)}
-          label={`${g().integrationName}, Agent Managed, ${activeWords(g().active)}`}
+          label={t("settings.agentManagedSandboxes.agentManaged2", { integrationName: g().integrationName, activeWords: activeWords(g().active) })}
           onOpen={() => toManaged(props.go, g().integrationId)}
         />
       )}
@@ -193,12 +196,12 @@ export function ManagedPage(props: { integration: string; go: GoTo }): JSX.Eleme
       <Show
         when={group()}
         fallback={
-          <LSection name="Servers">
+          <LSection find="Servers" name={t("settings.agentManagedSandboxes.servers")}>
             <Show
               when={!book().failed}
-              fallback={<LEmpty text="Couldn't load servers" action={{ label: "Retry", onPress: () => void loadManaged() }} />}
+              fallback={<LEmpty text={t("settings.agentManagedSandboxes.couldntLoadServers")} action={{ label: t("settings.updates.retry"), onPress: () => void loadManaged() }} />}
             >
-              <LEmpty text={book().loaded ? "None attached" : "Loading servers"} action={book().loaded ? { label: "Back to Cloud sandboxes", onPress: () => props.go("places", ["sandboxes"]) } : undefined} />
+              <LEmpty text={book().loaded ? t("settings.agentManagedSandboxes.noneAttached") : t("settings.agentManagedSandboxes.loadingServers")} action={book().loaded ? { label: t("settings.agentManagedSandboxes.backCloudSandboxes"), onPress: () => props.go("places", ["sandboxes"]) } : undefined} />
             </Show>
           </LSection>
         }
@@ -242,7 +245,7 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
       }
       return { ok: true, output: ((a as { output?: unknown }).output ?? {}) as Record<string, unknown> };
     } catch {
-      const reason = "Couldn't reach your hub. Try again.";
+      const reason = t("settingsInline.settings.couldntReachHubTryAgain");
       setWhy(reason);
       return { ok: false, reason };
     } finally {
@@ -251,12 +254,12 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
   };
   const pause = async () => {
     const p = pauseAction(s());
-    const r = await act(p.command, { node: s().id }, p.word === "Pause" ? "Not paused" : "Not resumed");
+    const r = await act(p.command, { node: s().id }, p.word === t("settingsInline.projectPage.pause2") ? t("settings.updates.notPaused") : t("settings.updates.notResumed"));
     if (r.ok) void loadManaged();
     else toast({ text: r.reason, tone: "fault" });
   };
   const disconnect = async () => {
-    const r = await act("node.detach_agent_managed", { node: s().id }, "Not disconnected");
+    const r = await act("node.detach_agent_managed", { node: s().id }, t("settingsInline.agentManagedSandboxes.notDisconnected"));
     if (!r.ok) return;
     setAsking(false);
     toast({ text: disconnectedToast(s(), props.integrationName) });
@@ -275,51 +278,51 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
         <h2 class="amn-srv-n" id={`amn-${s().id}`} title={s().label}>
           {s().label}
         </h2>
-        <StatePill word={word()} ok={word() === "Running"} bad={word() === "Offline"} />
+        <StatePill word={word()} ok={word() === t("settingsInline.projectPage.running")} bad={word() === t("settings.deviceConnections.offline")} />
       </div>
-      <LRows label={`${s().label} facts`}>
-        <LRow name="Kind" value={<Parts parts={[lifecycleWord(s()), TRANSPORT_WORDS[s().transport]]} />} />
+      <LRows label={t("settings.agentManagedSandboxes.facts", { label: s().label })}>
+        <LRow find="Kind" name={t("settings.places.kind")} value={<Parts parts={[lifecycleWord(s()), TRANSPORT_WORDS[s().transport]]} />} />
         <Show when={s().externalId}>
-          <LRow name="Server ID" value={<span class="amn-id">{s().externalId}</span>} />
+          <LRow find="Server ID" name={t("settings.agentManagedSandboxes.serverId")} value={<span class="amn-id">{s().externalId}</span>} />
         </Show>
         <Show when={s().host}>
-          <LRow name="Address" value={<span class="amn-id">{s().host}</span>} />
+          <LRow find="Address" name={t("settingsInline.devices.address")} value={<span class="amn-id">{s().host}</span>} />
         </Show>
         <Show when={s().os}>
-          <LRow name="System" value={s().os} />
+          <LRow find="System" name={t("settings.devices.system")} value={s().os} />
         </Show>
         <Show when={capacityParts(s()).length}>
-          <LRow name="Capacity" value={<Parts parts={capacityParts(s())} />} />
+          <LRow find="Capacity" name={t("settings.agentManagedSandboxes.capacity")} value={<Parts parts={capacityParts(s())} />} />
         </Show>
-        <Show when={project()}>{(p) => <LRow name="Project" value={str(p().name)} />}</Show>
+        <Show when={project()}>{(p) => <LRow find="Project" name={t("settings.sandboxes.project2")} value={str(p().name)} />}</Show>
         <Show when={s().ownerThread}>
-          <LRow name="Thread" end={<ThreadName id={s().ownerThread} project={s().ownerProject} class="sbxt" />} />
+          <LRow find="Thread" name={t("settingsInline.sandboxes.thread")} end={<ThreadName id={s().ownerThread} project={s().ownerProject} class="sbxt" />} />
         </Show>
-        <LRow name="Sessions" value={<span class="amn-num">{String(s().sessions)}</span>} />
+        <LRow find="Sessions" name={t("settings.agentManagedSandboxes.sessions")} value={<span class="amn-num">{String(s().sessions)}</span>} />
         <Show when={up()}>
-          <LRow name="Attached" value={up()} />
+          <LRow find="Attached" name={t("settings.agentManagedSandboxes.attached")} value={up()} />
         </Show>
         <Show when={!s().up && s().lastSeen}>
-          <LRow name="Last seen" value={since(s().lastSeen, now())} />
+          <LRow find="Last seen" name={t("settingsInline.devices.lastSeen")} value={since(s().lastSeen, now())} />
         </Show>
       </LRows>
       <LActs>
         <Show when={s().ownerThread}>
           <button type="button" class="u-btn" onClick={openThread}>
-            Open thread
+            {t("settingsInline.agentManagedSandboxes.openThread")}
           </button>
         </Show>
         {/* A shell on the server in the standalone Terminal, while it is up. */}
         <Show when={s().up && terminalOffered()}>
-          <button type="button" class="u-btn" aria-label={`Open ${s().label} in Terminal`} onClick={() => (leaveSettings(), goApp({ project: null, screen: { kind: "terminal", node: s().id } }))}>
-            Terminal
+          <button type="button" class="u-btn" aria-label={t("settings.agentManagedSandboxes.openTerminal", { label: s().label })} onClick={() => (leaveSettings(), goApp({ project: null, screen: { kind: "terminal", node: s().id } }))}>
+            {t("settings.places.terminal")}
           </button>
         </Show>
         <button type="button" class="u-btn" disabled={busy()} aria-label={`${pauseAction(s()).word} ${s().label}`} onClick={() => void pause()}>
           {pauseAction(s()).word}
         </button>
-        <button type="button" class="u-btn danger" disabled={busy()} aria-label={`Disconnect ${s().label}`} onClick={() => (setWhy(""), setAsking(true))}>
-          Disconnect
+        <button type="button" class="u-btn danger" disabled={busy()} aria-label={t("settings.agentManagedSandboxes.disconnect", { label: s().label })} onClick={() => (setWhy(""), setAsking(true))}>
+          {t("settingsInline.agentManagedSandboxes.disconnect2")}
         </button>
       </LActs>
       <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} strong busy={busy()} why={why()} onOk={() => void disconnect()} onCancel={() => (setAsking(false), setWhy(""))} />

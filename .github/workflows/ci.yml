@@ -92,7 +92,7 @@ env:
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
   # The toolchain and Node release.yml builds with.
-  RUSTUP_TOOLCHAIN: "1.100.1"
+  RUSTUP_TOOLCHAIN: "1.101.0"
   NODE_VERSION: "24.22.3"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
@@ -416,6 +416,15 @@ jobs:
       # clock one at a time; it fails when it finds none, or cannot tell.
       - name: Web app unit tests (no browser)
         run: npm --prefix pill/client/app run test:unit
+      # The web app in an iOS or Android app older than it, over
+      # pill/mobile/bridge-contract.json. In src/, where test:unit does not look.
+      - name: Web app in an older mobile app
+        working-directory: pill/client/app
+        run: |
+          set -euo pipefail
+          # node --test skips a missing path in silence when others exist.
+          for f in src/platform/platform.test.mjs src/platform/otaCompat.test.mjs; do [ -f "$f" ] || { echo "missing test file: $f" >&2; exit 1; }; done
+          node --test --test-reporter=spec src/platform/platform.test.mjs src/platform/otaCompat.test.mjs
       # Where @p10node/office-engine draws a deck's placeholders against the
       # boxes the prebuilt Office WASM gives the canvas (render_copy's draw
       # copy, the files as they come, the transform and style ops), so an
@@ -501,6 +510,14 @@ jobs:
           npm --prefix pill/mobile ci --ignore-scripts --no-audit --no-fund
           npm --prefix pill/mobile test
           npm --prefix pill/mobile run test:vectors
+      # The native bridge as both apps and the web app have it, against the
+      # oldest app a release's web UI is offered to; and what of a release's
+      # changes needs a new app.
+      - name: The mobile web UI and the apps it is offered to
+        run: |
+          set -euo pipefail
+          node pill/scripts/check-mobile-ota-compat.mjs
+          node --test --test-reporter=spec pill/scripts/tests/classify-mobile-release.test.mjs
       # Every workflow, with .github/actionlint.yaml's runner labels. The
       # shellcheck and pyflakes passes are off by name, so the result does
       # not change with what the runner happens to have installed.

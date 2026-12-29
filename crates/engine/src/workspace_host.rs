@@ -1087,6 +1087,13 @@ impl WorkspaceHost {
         }
     }
 
+    /// Take back what [`Self::note_message`] kept of a chat's last message:
+    /// the preview, never when it was said. For a chat whose conversation is
+    /// dropped while its row stays. A chat with no row gains none (`false`).
+    pub fn forget_message_preview(&self, chat_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.clear_chat_last_message_preview(chat_id))?)
+    }
+
     /// Resume continuity: stamp the chat row with the harness-native session id
     /// of its latest run and the cwd it was created under. An empty `session_id`
     /// tombstones the row ("do not resume" after a rejected resume). Best-effort:

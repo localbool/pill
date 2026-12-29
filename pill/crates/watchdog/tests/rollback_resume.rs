@@ -589,3 +589,24 @@ fn a_rollback_whose_marker_cannot_be_written_says_so_in_last_json() {
     .unwrap();
     assert!(!pill_watchdog::rollback_said(&pending, &last), "an unmarked rollback passes for a clean one: {last}");
 }
+
+/// A rollback deletes the old failed runs' folders itself, with no swap
+/// after it, and leaves its own and the snapshot it put back.
+#[test]
+fn a_finished_rollback_deletes_old_failed_runs_and_keeps_its_own() {
+    let mut lane = Lane::new("prune", "stall");
+    lane.marked(false, false, false);
+    let backups = lane.data.join("backups");
+    let old: Vec<PathBuf> = (1..=5).map(|n| backups.join(format!("failed-0.2.0-{}", 1_700_000_000_000i64 + n))).collect();
+    for dir in &old {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("record.db"), "old").unwrap();
+    }
+    lane.spawn();
+    lane.assert_rolled_back();
+    let own = PathBuf::from(lane.json("upgrade/last.json").unwrap()["kept"].as_str().unwrap());
+    let want = vec![old[3].clone(), old[4].clone(), own.clone()];
+    lane.until("the old failed runs' folders deleted", |lane| lane.failed_folders() == want);
+    assert_eq!(std::fs::read_to_string(own.join("record.db")).unwrap(), "half-migrated by 0.2.0");
+    assert_eq!(std::fs::read_to_string(lane.snapshot().join("record.db")).unwrap(), "v1 record");
+}

@@ -28,7 +28,7 @@ No telemetry and no update notifier in `playwright`/`playwright-core` (no such d
 
 Servers, each of which serves browser or test-runner control (code execution) on a port:
 
-- `run-server`, `launch-server`, `show-report`, `show-trace`
+- `run-server`, `launch-server`, `show-report`, `show-trace`, `trace snapshot`
 - `mcp` (playwright-core `decorateMCPCommand`: `--port`, `--host`)
 - `run-test-mcp-server` and `test-server` (`lib/program.js`)
 - `cli`: the playwright-core passthrough `lib/program.js` registers through `decorateProgram`. Its `open` starts a detached browser-session daemon (`spawn(..., {detached: true})`) that outlives the run, `show` serves a dashboard on `--host`/`--port` (detached and `unref()`'d without `--port`), and `install --skills --global` writes `~/.claude/skills`.
@@ -62,3 +62,17 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--ui-host` under `test`
 - `--ui-port` under `test`
 - `--with-deps` under `install`
+
+## No Read-only level (2026-12-27)
+
+`runtime.capability_tiers` is Standard alone; Read-only is gone. Before this, a profile kept at Read-only ran tests, screenshots and browser installs. Every command the pinned 1.66.0 registers was looked at (`lib/program.js`, `playwright-core/lib/coreBundle.js`), and no list of them makes a useful level that only reads:
+
+- **`test` runs the project's code, `--list` too.** `test --list` ran a `playwright.config.js` that wrote a file. `clear-cache` and `init-agents` load the config as well, and so does `merge-reports` with `-c`.
+- **`open`, `codegen`, `cr`, `ff`, `wk`, `screenshot` and `pdf`** start a browser on any address, and the last two write a file.
+- **`install`, `uninstall`, `clear-cache`, `init-agents` and `init-skills`** change browsers, caches or the project's files. `install --dry-run` and `install --list` only print, but a list goes by the subcommand, and `install` alone installs.
+- **`trace`** reads a trace only after `trace open` has unpacked it into the working folder, over the one before. What it then prints can hold a test's sign-in: request headers and cookies.
+- **What is left is too little to call a level**: `--version` and `help`. 1.66.0 has no `print-api-json`.
+
+`trace snapshot` is blocked at every level now. With `--serve` it serves a page on localhost until it is stopped, and without it it starts the same server and a browser, and runs any command of the blocked `cli` on it.
+
+A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page. A project granted Read-only needs its access set to Standard.

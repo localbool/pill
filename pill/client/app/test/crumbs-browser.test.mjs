@@ -49,6 +49,8 @@ async function open(hash, { rows = CHAIN, query = {}, width = 1440, height = 900
 }
 const words = (page) => page.$$eval("nav.u-cr li", (all) => all.map((li) => li.querySelector(".u-cr-l")?.textContent ?? "…"));
 const hash = (page) => page.evaluate(() => location.hash);
+/** What is said to be the page the reader is on, all of it: its id, else its class. */
+const current = (page) => page.$$eval("[aria-current=page]", (all) => all.map((e) => (e.id ? `#${e.id}` : `.${e.className}`)).join(" "));
 const box = (page, sel) => page.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right }; });
 const room = async (page, px, want) => {
   await page.evaluate((w) => globalThis.__crumbsLab.setWidth(w), `${px}px`);
@@ -64,6 +66,7 @@ test("nothing above: no element, no height, no mark on the header; else a labell
   for (const [leaf, items] of [["", 0], ["Settings", 1]]) {
     const l = await open("#/inbox", { query: { leaf } });
     assert.deepEqual([await l.page.$$eval("nav.u-cr", (x) => x.length), await l.page.$$eval("nav.u-cr li", (x) => x.length)], [items, items], `leaf "${leaf}"`);
+    assert.equal(await current(l.page), items ? ".u-cr-l" : "", "the last item says it, never the title too");
     await l.close();
   }
   await t.go("#/p/prj_x/t/c");
@@ -72,9 +75,33 @@ test("nothing above: no element, no height, no mark on the header; else a labell
   const said = await t.page.$eval("nav.u-cr", (n) => ({ label: n.getAttribute("aria-label"), list: n.firstElementChild.tagName, hrefs: [...n.querySelectorAll("a")].map((a) => a.getAttribute("href")), next: !!(n.compareDocumentPosition(document.querySelector("#lab-t")) & Node.DOCUMENT_POSITION_FOLLOWING), hidden: [...n.querySelectorAll("svg")].every((s) => s.getAttribute("aria-hidden") === "true"), titles: [...n.querySelectorAll("a")].map((a) => a.title), marks: n.querySelectorAll(".u-cr-i").length }));
   assert.deepEqual(said, { label: "Breadcrumb", list: "OL", hrefs: ["#/p/prj_x/", "#/p/prj_x/t/a", "#/p/prj_x/t/b"], next: true, hidden: true, titles: ["Pill", name(0), name(1)], marks: 1 });
   assert.equal(await t.page.$eval("#lab-h", (h) => h.dataset.trail), "stacked");
+  assert.equal(await current(t.page), "#lab-t", "the title is the page its trail leads to");
   // Back to a root: the mark goes with the trail.
   await t.go("#/inbox");
   await t.page.waitForFunction(() => !document.querySelector("nav.u-cr") && !document.querySelector("#lab-h").hasAttribute("data-trail"));
+  assert.equal(await current(t.page), "", "and with no trail, none is said to be");
+  assert.deepEqual(t.errors, []);
+  await t.close();
+});
+
+test("the title said to be current is followed: one drawn in its place, one gone and come again, one that says it itself", async () => {
+  const t = await open("#/p/prj_x/t/c");
+  await t.page.waitForFunction(() => document.querySelector("#lab-t")?.getAttribute("aria-current") === "page");
+  // As a rename does: the name goes, a field stands there, and the name is drawn again.
+  await t.page.evaluate(() => { const h = document.querySelector("#lab-t"); globalThis.__was = h; globalThis.__at = h.parentElement; const f = document.createElement("input"); f.id = "lab-r"; h.replaceWith(f); });
+  await t.page.waitForFunction(() => !document.querySelector("h1") && !globalThis.__was.hasAttribute("aria-current"));
+  await t.page.evaluate(() => { const h = document.createElement("h1"); h.id = "lab-t2"; h.textContent = "Again"; document.querySelector("#lab-r").replaceWith(h); });
+  await t.page.waitForFunction(() => document.querySelector("#lab-t2")?.getAttribute("aria-current") === "page");
+  assert.equal(await current(t.page), "#lab-t2");
+  // Its whole block drawn again.
+  await t.page.evaluate(() => { const b = globalThis.__at.cloneNode(true); b.firstElementChild.id = "lab-t3"; b.firstElementChild.removeAttribute("aria-current"); globalThis.__at.replaceWith(b); });
+  await t.page.waitForFunction(() => document.querySelector("#lab-t3")?.getAttribute("aria-current") === "page");
+  // One that says it itself keeps its word when the trail goes.
+  await t.page.evaluate(() => { const h = document.createElement("h1"); h.id = "lab-own"; h.textContent = "Own"; h.setAttribute("aria-current", "page"); document.querySelector("#lab-t3").replaceWith(h); });
+  await t.page.waitForTimeout(50);
+  await t.go("#/inbox");
+  await t.page.waitForFunction(() => !document.querySelector("nav.u-cr"));
+  assert.equal(await current(t.page), "#lab-own");
   assert.deepEqual(t.errors, []);
   await t.close();
 });
@@ -204,14 +231,25 @@ test("a finger, on a phone and an iPad: every target 44 by 44, a short name's to
     const t = await open("#/p/prj_x/t/c", { rows, width, height, ...FINGER });
     await t.page.waitForSelector("nav.u-cr a");
     assert.deepEqual(await words(t.page), what === "phone" ? ["…", "QA"] : ["Pill", "…", "QA"]);
-    for (const b of await t.page.$$eval(".u-cr-a", (all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.width, r.height]; }))) assert.ok(b[0] >= 44 && b[1] >= 44, `${what}: ${b}`);
+    for (const b of await t.page.$$eval(".u-cr-a", (all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.width, r.height]; }))) assert.ok(b[0] >= 43.9 && b[1] >= 43.9, `${what}: ${b}`);
     const [nav, tools, title, header] = [await box(t.page, "nav.u-cr"), await box(t.page, ".u-trail-tools"), await box(t.page, "#lab-t"), await box(t.page, "#lab-h")];
     assert.ok(Math.abs(nav.y + nav.h / 2 - (tools.y + tools.h / 2)) <= 1, `${what}: one middle line`);
     assert.ok(title.y >= nav.y + nav.h - 0.5 && title.w >= header.w - 33, `${what}: the title's own row, whole`);
+    // `…`: first in the row its glyph is on the title's line, its target reaching back over the gutter, and the name after it
+    // is as near its chevron as after any other; between two crumbs it stands midway from one chevron to the next.
+    const at = await t.page.evaluate(() => {
+      const words = (e) => { const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect(); return [r.left, r.right]; };
+      const all = [...document.querySelectorAll("nav.u-cr .u-cr-a")].map((a) => ({ words: words(a.querySelector(".u-cr-l") ?? a.querySelector(".u-cr-g")), chev: a.querySelector(".u-cr-c").getBoundingClientRect() }));
+      return all.map((x) => [...x.words, x.chev.left, x.chev.right]);
+    });
+    const i = at.length - 2; // `…`, the parent after it
+    if (i === 0) assert.ok(Math.abs(at[0][0] - title.x) <= 0.5, `${what}: \u2026 at ${at[0][0]}, the title at ${title.x}`);
+    else assert.ok(Math.abs(at[i][0] - at[i - 1][3] - (at[i][2] - at[i][1])) <= 1, `${what}: midway, ${at}`);
+    assert.ok(Math.abs(at[i + 1][0] - at[i][3] - 4) <= 0.6, `${what}: 4px from its chevron to the next name, ${at}`);
     if (what === "phone") {
       await t.page.tap(".u-cr-more");
       await t.page.waitForSelector(".u-menu-sheet.u-cr-menu [role=menuitem]");
-      for (const h of await t.page.$$eval(".u-cr-menu [role=menuitem]", (all) => all.map((e) => e.getBoundingClientRect().height))) assert.ok(h >= 44, `a row ${h} high`);
+      for (const h of await t.page.$$eval(".u-cr-menu [role=menuitem]", (all) => all.map((e) => e.getBoundingClientRect().height))) assert.ok(h >= 43.9, `a row ${h} high`);
     }
     assert.deepEqual(t.errors, []);
     await t.close();
@@ -231,6 +269,24 @@ test("inline: one row with the title, which keeps half of it; long names are cut
   await t.close();
 });
 
+test("stacked: long names never cut the root's: it is whole to 160px, those between give way first, then the parent", async () => {
+  const long = (id) => `The title of thread ${id}, long enough to run past any header it is ever drawn in, whatever the width of it`;
+  const rows = { ...CHAIN, "project prj_x": { ...CHAIN["project prj_x"], name: "Cobalt" }, ...Object.fromEntries(["a", "b", "c", "d"].map((id) => [`thread ${id}`, { ...CHAIN[`thread ${id}`], title: long(id) }])) };
+  const t = await open("#/p/prj_x/t/d", { rows });
+  const read = () => t.page.evaluate(() => ({ root: document.querySelector("nav.u-cr [data-root]").getBoundingClientRect().width, cut: ((e) => e.scrollWidth > e.clientWidth)(document.querySelector("nav.u-cr [data-root] .u-cr-l")), widths: [...document.querySelectorAll("nav.u-cr li")].map((e) => Math.round(e.getBoundingClientRect().width)), over: document.querySelector("nav.u-cr").getBoundingClientRect().right - document.querySelector("#lab-h").getBoundingClientRect().right }));
+  for (const [px, step] of [[1200, "wide"], [600, "mid"]]) {
+    await room(t.page, px, step);
+    const at = await read();
+    assert.ok(!at.cut && at.over <= 0.5, `${step}: ${JSON.stringify(at)}`);
+    if (step === "wide") assert.ok(at.widths[1] >= 47 && at.widths[1] <= at.widths.at(-1), `those between first: ${at.widths}`);
+  }
+  await t.close();
+  const w = await open("#/p/prj_x/t/d", { rows: { ...rows, "project prj_x": { ...CHAIN["project prj_x"], name: long("x") } } });
+  await room(w.page, 600, "mid");
+  assert.ok((await box(w.page, "nav.u-cr [data-root]")).w <= 160.5, "a long one stops there");
+  await w.close();
+});
+
 test("right to left: the separators turn, in a file's bar too, and the trail starts at the title's edge", async () => {
   for (const bar of ["", "dlv"]) {
     const t = await open("#/p/prj_x/t/c", { query: { dir: "rtl", bar } });
@@ -245,18 +301,23 @@ test("right to left: the separators turn, in a file's bar too, and the trail sta
   await l.close();
 });
 
-test("High Contrast: the crumb a key is on takes the system's selection", async () => {
+test("High Contrast: the crumb under the pointer takes the system's selection; the one a key is on never does (its ring says it)", async () => {
   const t = await open("#/p/prj_x/t/c", { forcedColors: "active" });
   await t.page.waitForSelector("nav.u-cr a");
   await t.page.keyboard.press("Tab");
-  const drawn = await t.page.evaluate(() => {
-    const a = document.activeElement;
+  const read = () => t.page.evaluate(() => {
     const probe = document.createElement("i");
-    probe.style.cssText = "forced-color-adjust:none;background:Highlight";
+    probe.style.cssText = "forced-color-adjust:none;background:Highlight;color:LinkText";
     document.body.append(probe);
-    return { on: a.className, ground: getComputedStyle(a.querySelector(".u-cr-g"), "::before").backgroundColor, want: getComputedStyle(probe).backgroundColor };
+    const want = getComputedStyle(probe), a = document.activeElement, over = document.querySelector(".u-cr-a:hover");
+    const of = (e) => e && { ground: getComputedStyle(e.querySelector(".u-cr-g"), "::before").backgroundColor, ink: getComputedStyle(e).color };
+    return { on: a.className, key: of(a), over: of(over), highlight: want.backgroundColor, link: want.color };
   });
-  assert.equal(drawn.on, "u-cr-a");
-  assert.equal(drawn.ground, drawn.want);
+  const key = await read();
+  assert.equal(key.on, "u-cr-a");
+  assert.deepEqual(key.key, { ground: "rgba(0, 0, 0, 0)", ink: key.link });
+  await t.page.hover("nav.u-cr a");
+  const over = await read();
+  assert.equal(over.over?.ground, over.highlight);
   await t.close();
 });

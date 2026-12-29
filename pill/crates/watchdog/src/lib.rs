@@ -14,7 +14,8 @@
 //!   no deadline for a start: a hub that keeps saying it is advancing is
 //!   given all the time it needs. It is stopped only when it says nothing
 //!   for the stall window (`PILL_WATCHDOG_STALL_MS`, 2 minutes), exits
-//!   before it is healthy, or fails `/healthz` at the end of its probation.
+//!   before it is healthy, or keeps failing `/healthz` at the end of its
+//!   probation (for 10 s more, or as long as the probation if shorter).
 //!   A hub that crashes `PILL_WATCHDOG_MAX_CRASHES` (5) times in a row
 //!   without ever being healthy makes the watchdog give up (exit 3), but
 //!   only a build never seen healthy: one that was healthy in this run, or
@@ -50,6 +51,8 @@
 //!   old hub started again; a stop half way through that is rolled back
 //!   again at the next start (`pending.json` says `rolling_back` before
 //!   anything moves), never taken for the new hub still on probation.
+//!   Where that went wrong, the copied databases are kept until an update
+//!   goes through (`snapshots` in `last.json`).
 //!   What happened is written to `<data>/upgrade/last.json` for the hub to
 //!   report, always with `from` and `to`; a swap that is through says how
 //!   long each phase took (`timings`: `stop_ms`, `snapshot_ms`, `start_ms`,
@@ -74,7 +77,9 @@
 //!   Such a hub says on `/healthz` where that replacement is
 //!   (`gateway_upgrade`: `none`, `waiting`, `draining`, `starting`, `ready`
 //!   or `degraded`). A probation is then in two stages. The hub's own: it
-//!   has been healthy for the probation and `/healthz` says so. If the
+//!   has been healthy for the probation and `/healthz` says so (one that
+//!   fails then is asked again for up to 10 s, or as long as the probation
+//!   if shorter, or until it does not answer three times in a row). If the
 //!   gateway has nothing to replace (`none`, `ready`, or a hub that does
 //!   not say), the update is through, as before. If it has, `pending.json`
 //!   moves to `stage` `gateway` (the hub's sign to replace it, the update
@@ -84,16 +89,20 @@
 //!   healthy (a SIGHUP sent to it straight drains it) is not judged: it
 //!   exits 75 for a reload as in the hub's stage. It is rolled
 //!   back, binaries and databases, when the hub says the new gateway is in
-//!   trouble (`degraded`), the hub stops or `/healthz` fails, or the old
-//!   gateway takes longer than `PILL_WATCHDOG_GATEWAY_DRAIN_MS` (190 s) to
-//!   make way or the new one longer than `PILL_WATCHDOG_GATEWAY_START_MS`
-//!   (60 s) to say hello; a new gateway already started is stopped then,
-//!   so the old hub starts its own old one, and one that takes no SIGTERM
-//!   is killed. Every start on probation (after a reload, or a watchdog
+//!   trouble (`degraded`), the hub stops, `/healthz` fails for 10 s on end
+//!   (a shorter stall is no failed update) or does not answer three times
+//!   in a row, or the old gateway takes longer than
+//!   `PILL_WATCHDOG_GATEWAY_DRAIN_MS` (190 s) to make way or the new one
+//!   longer than `PILL_WATCHDOG_GATEWAY_START_MS` (60 s) to say hello; a
+//!   new gateway already started is stopped then, so the old hub starts its
+//!   own old one, and one that takes no SIGTERM is killed. Every start on probation (after a reload, or a watchdog
 //!   started again) begins with the hub's stage again, `pending.json`
-//!   keeping that the gateway's was entered (`gateway_entered`): the hub
+//!   keeping that the gateway's was entered, or a new gateway started
+//!   before it was (`gateway_entered`): the hub
 //!   then watches a gateway it finds on the new program, or starts fresh,
-//!   until it says hello, and a rollback stops it.
+//!   until it says hello, and a rollback stops it. A new gateway started so
+//!   early that the watchdog never heard of it is known to the next hub by
+//!   the hub's own note of it (`gateway.program`).
 //!
 //!   One that listens elsewhere than the hub now has it listen is stopped
 //!   and started again at once, on probation or not.
@@ -129,9 +138,15 @@
 //!   or a stop, rather than exit 4 into a service manager that would start
 //!   it again on the same build. That build is written down
 //!   (`<data>/upgrade/held.json`): a watchdog started again while the same
-//!   `pill-hub` is still on disk holds too, until a reload. Only the
-//!   newest 3 `backups/pre-*` are kept. A SIGHUP the watchdog was started
-//!   ignoring (`nohup`) stays ignored.
+//!   `pill-hub` is still on disk holds too, until a reload. A SIGHUP the
+//!   watchdog was started ignoring (`nohup`) stays ignored.
+//! - Only the newest 3 `backups/pre-*` and the newest 3 `backups/failed-*`
+//!   are kept, and fewer while their disk has no room for two more copies
+//!   of the databases (what a swap and its rollback write where the disk
+//!   makes no clones): the oldest go first, down to the newest of each and
+//!   those a probation or a rollback still needs. Old ones are deleted once
+//!   a swap or a rollback is through; ahead of a copy only where it would
+//!   not fit otherwise.
 //! - It holds `<data>/watchdog.lock` while it runs, so a second one for the
 //!   same folder refuses to start, and says where it is in
 //!   `<data>/watchdog.json`.
@@ -415,12 +430,18 @@ pub fn stop_gateway_at(hub: &Path, data: &Path) {
 /// `PILL_HUB_DRAIN_GRACE_MS` (2 s) plus the tail of `Hub::stop`.
 pub const DEFAULT_STOP_GRACE_MS: u64 = 60_000;
 /// How many `backups/pre-*` snapshots are kept: the newest, and always the
-/// one a probation names.
+/// one a probation names, and any `last.json` still does
+/// ([`rollback_last`]).
 pub const KEEP_SNAPSHOTS: usize = 3;
 /// How many `backups/failed-*` folders are kept (what a failed run left,
 /// put aside by a rollback): the newest, and always one a rollback under
-/// way names.
+/// way names, or the last one finished.
 pub const KEEP_FAILED: usize = 3;
+/// How many more copies of the hub's databases the backups' disk is to have
+/// room for: the snapshot the next swap makes, and the one its rollback
+/// copies back. With less free, fewer than [`KEEP_SNAPSHOTS`] and
+/// [`KEEP_FAILED`] are kept ([`make_room`]).
+pub const ROOM_COPIES: u64 = 2;
 /// How long a hub is healthy before it is passed a reload's SIGHUP. pill-hub
 /// handles SIGHUP from before it starts; the settle stays for older builds,
 /// which say `healthy` and only then install their handler.
@@ -443,11 +464,22 @@ pub const DEFAULT_GATEWAY_START_MS: u64 = 60_000;
 /// the gateway's stage is through: one that says hello and then falls over
 /// at once (on its first request, say) is caught here.
 pub const DEFAULT_GATEWAY_SETTLE_MS: u64 = 3_000;
-/// How often the gateway's stage asks `/healthz`.
+/// How often the gateway's stage asks `/healthz`, and the end of the hub's
+/// own while it fails.
 const GATEWAY_POLL: Duration = Duration::from_millis(250);
-/// `/healthz` not answering this many times in a row during the gateway's
-/// stage fails it: one a busy box drops is not.
+/// `/healthz` not answering this many times in a row fails either stage of a
+/// probation: one a busy box drops is not.
 const GATEWAY_UNANSWERED: u32 = 3;
+/// How long a hub whose `/healthz` gave no answer is given to be seen to have
+/// exited: a process that dies closes its sockets a moment before it can be
+/// waited for.
+const EXIT_SEEN: Duration = Duration::from_millis(100);
+/// How long `/healthz` may fail (not 200, or not `ok`) without a break
+/// during the gateway's stage before it fails the stage. A hub whose runner
+/// is just past its stall limit says 503 for a poll or two and moves again:
+/// a rollback for that costs the restore of every database. The end of the
+/// hub's own stage waits as long, or its probation if shorter ([`HubProbe`]).
+pub const GATEWAY_UNHEALTHY_GRACE: Duration = Duration::from_secs(10);
 
 /// The programs a swap puts in the install folder. Anything else in a
 /// release's folder (`LICENSE`, `README.md`) is left out.
@@ -456,7 +488,7 @@ pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway",
 /// plugins go where `PILL_HUB_APP` and `PILL_HUB_PLUGINS` say, when set
 /// ([`OVERRIDES`]), else where the hub would look for them first
 /// ([`default_place`]); else to `../share/pill/`, where `install.sh` puts
-/// them. `cua` is Cua Driver (`cua-driver`, `cua-cursor-theme`, its licence
+/// them. `cua` is Cua Driver (`cua-driver`, its licence
 /// and notices), bundled for computer use: a folder of Pill's own, swapped
 /// and rolled back whole with the rest, never a program on `PATH` beside a
 /// person's own `cua-driver`.
@@ -727,7 +759,8 @@ pub struct Pending {
     /// does not know, is the hub's.
     #[serde(default, deserialize_with = "stage_or_hub")]
     pub stage: Stage,
-    /// The gateway's stage was entered, in this run of the hub or one
+    /// The gateway's stage was entered, or the hub said in its own that it
+    /// had started a new gateway already, in this run of the hub or one
     /// before a reload or a restart of the watchdog: a gateway from the
     /// new program may be running, and a rollback stops it. Kept when the
     /// stage goes back to the hub's.
@@ -773,14 +806,113 @@ pub fn rollback_marker(pending: &Pending, why: &str, folder: &Path, new_id: impl
     Pending { rolling_back: Some(pending.rolling_back.clone().unwrap_or_else(|| why.to_owned())), rollback_id: Some(id), kept, ..pending.clone() }
 }
 
+/// The folders of `marked` (a [`rollback_marker`]) that were made, oldest
+/// first: a stop before one was leaves it named and nothing moved to it. The
+/// hub takes one it is told of and cannot find for one taken away since.
+fn folders_made(marked: &Pending) -> Vec<&PathBuf> {
+    marked.kept.iter().filter(|dir| dir.is_dir()).collect()
+}
+
 /// The `last.json` a rollback ends with, for `marked` (its
 /// [`rollback_marker`]): rolled back, why, what went wrong (`problems`),
 /// its name (`rollback_id`), and where the failed run's databases are:
 /// `kept_folders`, each folder of the marker that was made, oldest first,
-/// and `kept`, the first of them (where the move began).
+/// and `kept`, the first of them (where the move began). One that went wrong
+/// also names the snapshot it put back (`snapshots`): it may be the only
+/// whole copy of the databases from before the update, so it is never
+/// deleted while `last.json` names it ([`backups_in`]).
 pub fn rollback_last(marked: &Pending, why: &str, problems: &[String], at: i64) -> Value {
-    let kept: Vec<&PathBuf> = marked.kept.iter().filter(|dir| dir.is_dir()).collect();
-    json!({ "result": "rolled_back", "from": marked.from, "to": marked.to, "reason": why, "problems": problems, "kept": kept.first(), "kept_folders": kept, "rollback_id": marked.rollback_id, "at": at })
+    let kept = folders_made(marked);
+    let mut last = json!({ "result": "rolled_back", "from": marked.from, "to": marked.to, "reason": why, "problems": problems, "kept": kept.first(), "kept_folders": kept, "rollback_id": marked.rollback_id, "at": at });
+    if !problems.is_empty() {
+        last["snapshots"] = json!([marked.snapshot]);
+    }
+    last
+}
+
+/// The reason of a swap the watchdog was stopped in the middle of.
+const SWAP_INTERRUPTED: &str = "the watchdog stopped in the middle of the swap";
+
+/// How the reason of a swap that was not made begins; what follows may be an
+/// OS error or a path.
+const SWAP_NOT_MADE: &str = "the swap was not made: ";
+
+/// Every reason a rollback is made for ([`Ended::why`], and a swap cut
+/// short) in the watchdog's own fixed words, but for a `/healthz` body:
+/// `{n}` a number, `{w}` a code word ([`fits`]).
+const ROLLBACK_REASONS: &[&str] = &[
+    SWAP_INTERRUPTED,
+    "it exited ({n})",
+    "it exited ({n}) before it was healthy",
+    "it exited ({n}) during the gateway's probation",
+    "it was killed (signal {n}) before it was healthy",
+    "it was killed (signal {n}) during the gateway's probation",
+    "it said nothing for too long while {w}",
+    "it said nothing for too long while {w}:{w}",
+    "/healthz said nothing",
+    "/healthz said nothing {n} times in a row while the gateway was {w}",
+    "/healthz said failures on and off for longer than {n} s once the gateway was ready",
+    "/healthz said gateway_upgrade starting for longer than {n} s: the new pill-gateway did not say hello on the hub's link",
+    "/healthz said gateway_upgrade {w} for longer than {n} s: the gateway the update replaces did not make way",
+    "/healthz said gateway_upgrade degraded: the new pill-gateway did not come up (it never said hello on the hub's link, or kept exiting)",
+];
+
+/// What may follow a `/healthz` body in a reason: nothing (the hub's own
+/// stage), or where the gateway's was (the first, from a watchdog that
+/// waited out no failure).
+const ROLLBACK_BODY_ENDS: &[&str] = &["", " while the gateway was {w}", " for {n} s while the gateway was {w}"];
+
+/// The words and the numbers of a `/healthz` body a rollback's reason is
+/// said with.
+const ROLLBACK_BODY_SAYS: &[&str] = &["status", "phase", "part", "gateway_upgrade", "runner", "runner_lag_ms", "runner_rev_lag"];
+
+/// A code word (`migrating_schema`): short, and never a path, a name or a
+/// sentence.
+fn is_code_word(word: &str) -> bool {
+    (1..=40).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Whether `text` is `template` with a number for each `{n}` (no longer than
+/// an `i64` is written) and a code word for each `{w}`, and nothing else.
+fn fits(template: &str, text: &str) -> bool {
+    let Some(at) = template.find('{') else { return template == text };
+    let (Some(rest), after) = (text.strip_prefix(&template[..at]), &template[at + 3..]) else { return false };
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+    let (hole, rest) = rest.split_at(end);
+    let filled = if template[at..].starts_with("{n}") { hole.len() <= 20 && hole.parse::<i64>().is_ok() } else { is_code_word(hole) };
+    filled && fits(after, rest)
+}
+
+/// Why `last` (a `last.json`) says an update was rolled back, fit to be
+/// shown: the watchdog's own words, a `/healthz` body cut to its state words
+/// and numbers, and of a swap that was not made only that. One reader beside
+/// the writer ([`Ended::why`]), and of the reason alone, so one an older
+/// watchdog wrote reads too. None for any other result, and for a reason in words that are not the watchdog's (an
+/// OS error, a path), which stays in the log.
+pub fn rollback_detail(last: &Value) -> Option<String> {
+    let reason = last["reason"].as_str().filter(|_| last["result"] == "rolled_back")?;
+    if ROLLBACK_REASONS.iter().any(|template| fits(template, reason)) {
+        return Some(reason.to_owned());
+    }
+    if reason.starts_with(SWAP_NOT_MADE) {
+        return Some("the swap could not be made".to_owned());
+    }
+    let body = reason.strip_prefix("/healthz said ").filter(|said| said.starts_with('{'))?;
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+    let health = values.next()?.ok()?;
+    let end = &body[values.byte_offset()..];
+    if !ROLLBACK_BODY_ENDS.iter().any(|template| fits(template, end)) {
+        return None;
+    }
+    let says: Vec<String> = ROLLBACK_BODY_SAYS
+        .iter()
+        .filter_map(|key| match &health[*key] {
+            Value::String(word) if is_code_word(word) => Some(format!("{key} {word}")),
+            Value::Number(number) if number.is_u64() => Some(format!("{key} {number}")),
+            _ => None,
+        })
+        .collect();
+    (!says.is_empty()).then(|| format!("/healthz said {}{end}", says.join(", ")))
 }
 
 /// Where a restore of the databases is said to the hub
@@ -788,19 +920,43 @@ pub fn rollback_last(marked: &Pending, why: &str, problems: &[String], at: i64) 
 /// as it starts and names it in node welcomes while it is recent (within
 /// `HUB_RESTORE_RECENT_MS`, a day), so a node that finds
 /// the hub holds less of a thread than it acknowledged knows whether a
-/// restore is why. Only a restore writes it, and the next overwrites it:
-/// never a database file, so no restore puts an older one back.
+/// restore is why. Only a restore writes it, and the next writes it again,
+/// naming those before it too ([`restored_marker`]): never a database file,
+/// so no restore puts an older one back.
 pub fn restored_path(data: &Path) -> PathBuf {
     upgrade_dir(data).join("restored.json")
 }
 
 /// What [`restored_path`] says of `marked`'s restore (its
 /// [`rollback_marker`]), done at `at`: its name (`rollback_id`), the two
-/// versions, when (`at`), and when the copy put back was made (`copy_at`,
-/// the swap's `pending.at`: the snapshot is made just before it).
-pub fn restored_marker(marked: &Pending, at: i64) -> Value {
-    json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at })
+/// versions, when (`at`), when the copy put back was made (`copy_at`,
+/// the swap's `pending.at`: the snapshot is made just before it), and where
+/// the failed run's databases are (`kept_folders`, as [`rollback_last`] says
+/// them: `last.json` names the last rollback's alone). `before`
+/// is what the file said until now: its restore, and those it named, are
+/// kept as `earlier`, the oldest first and at most
+/// [`EARLIER_RESTORES_MOST`], so one the hub never started whole after is
+/// not lost to the next. A rollback resumed is never named as its own
+/// earlier one.
+pub fn restored_marker(marked: &Pending, at: i64, before: Option<&Value>) -> Value {
+    let mut said = json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at, "kept_folders": folders_made(marked) });
+    let mut earlier: Vec<Value> = before.and_then(|before| before["earlier"].as_array().cloned()).unwrap_or_default();
+    earlier.extend(before.cloned().map(|mut last| {
+        if let Some(last) = last.as_object_mut() {
+            last.remove("earlier");
+        }
+        last
+    }));
+    earlier.retain(|one| parse_restored(one).is_some_and(|one| Some(&one.rollback_id) != marked.rollback_id.as_ref()));
+    earlier.drain(..earlier.len().saturating_sub(EARLIER_RESTORES_MOST));
+    if !earlier.is_empty() {
+        said["earlier"] = Value::Array(earlier);
+    }
+    said
 }
+
+/// How many restores before the last [`restored_marker`] names.
+pub const EARLIER_RESTORES_MOST: usize = 8;
 
 /// A restore as [`restored_marker`] says it, read back (the hub's, as it
 /// starts): one reader beside the one writer, so the two never drift.
@@ -812,13 +968,25 @@ pub struct Restored {
     pub at: i64,
     /// When the copy put back was made (ms since the epoch); 0 when not said.
     pub copy_at: i64,
+    /// The folders the failed run's databases were moved to, oldest first;
+    /// none when not said (a watchdog from before it was).
+    pub kept_folders: Vec<PathBuf>,
 }
 
 /// What [`restored_marker`] wrote, read back: None for one that names no
 /// rollback.
 pub fn parse_restored(said: &Value) -> Option<Restored> {
     let rollback_id = said["rollback_id"].as_str().map(str::trim).filter(|id| !id.is_empty())?.to_owned();
-    Some(Restored { rollback_id, at: said["at"].as_i64().unwrap_or(0), copy_at: said["copy_at"].as_i64().unwrap_or(0) })
+    let kept_folders = said["kept_folders"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    Some(Restored { rollback_id, at: said["at"].as_i64().unwrap_or(0), copy_at: said["copy_at"].as_i64().unwrap_or(0), kept_folders })
+}
+
+/// Every restore [`restored_marker`] named, the oldest first and the one it
+/// was written for last: none where that names no rollback.
+pub fn parse_restores(said: &Value) -> Vec<Restored> {
+    let Some(last) = parse_restored(said) else { return Vec::new() };
+    let earlier = said["earlier"].as_array().into_iter().flatten().filter_map(parse_restored).filter(|one| one.rollback_id != last.rollback_id);
+    earlier.chain([last.clone()]).collect()
 }
 
 /// Whether `last` (`last.json`) already says `pending`'s rollback is done,
@@ -912,6 +1080,49 @@ fn degraded_said() -> String {
     "gateway_upgrade degraded: the new pill-gateway did not come up (it never said hello on the hub's link, or kept exiting)".into()
 }
 
+/// The end of the hub's own stage of a probation: `/healthz` asked once the
+/// hub has been healthy for all of it ([`through_probation`]), and again
+/// while it fails. The first healthy answer ends it. Judged by the
+/// [`Instant`]s it is given, as [`GatewayProbe`].
+pub struct HubProbe {
+    /// How long `/healthz` may fail: [`GATEWAY_UNHEALTHY_GRACE`], never
+    /// longer than the probation itself.
+    grace: Duration,
+    /// Since when it has failed, or not answered.
+    failing_since: Option<Instant>,
+    unanswered: u32,
+    next: Instant,
+}
+
+impl HubProbe {
+    /// Begun at `now`, for a hub through its whole `probation`.
+    pub fn new_at(probation: Duration, now: Instant) -> HubProbe {
+        HubProbe { grace: GATEWAY_UNHEALTHY_GRACE.min(probation), failing_since: None, unanswered: 0, next: now }
+    }
+
+    /// Takes what `/healthz` said (none: it did not answer) at `now`:
+    /// `Some(Ok)` with where the gateway's replacement is once the hub is
+    /// healthy, or at once when that is `degraded`, healthy or not;
+    /// `Some(Err)` with what it said once it has failed for the whole grace,
+    /// or not answered [`GATEWAY_UNANSWERED`] times in a row; None while it
+    /// is asked again. What failed is said with no more words than before
+    /// there was a grace: the hub that reads it ([`rollback_detail`]) is the
+    /// older one put back.
+    pub fn hear(&mut self, health: Option<&Value>, now: Instant) -> Option<Result<GatewayUpgrade, String>> {
+        if let Some(h) = health {
+            self.unanswered = 0;
+            let gateway = GatewayUpgrade::of(h);
+            if h["status"] == 200 && h["ok"] == true || gateway == GatewayUpgrade::Degraded {
+                return Some(Ok(gateway));
+            }
+        } else {
+            self.unanswered += 1;
+        }
+        let failing = now.saturating_duration_since(*self.failing_since.get_or_insert(now));
+        (failing >= self.grace || self.unanswered >= GATEWAY_UNANSWERED).then(|| Err(health.map_or_else(|| "nothing".into(), Value::to_string)))
+    }
+}
+
 /// The waits of the gateway's stage ([`Options`]).
 #[derive(Clone, Copy, Debug)]
 pub struct GatewayBudgets {
@@ -937,6 +1148,11 @@ pub struct GatewayProbe {
     starting: Option<Instant>,
     /// Since when it has been said `ready` without a break.
     ready_since: Option<Instant>,
+    /// When it was first said `ready` since it was last said anything else,
+    /// failures between or not.
+    first_ready: Option<Instant>,
+    /// Since when `/healthz` has failed without a healthy answer between.
+    unhealthy_since: Option<Instant>,
     last: GatewayUpgrade,
     next: Instant,
     unanswered: u32,
@@ -949,13 +1165,15 @@ impl GatewayProbe {
 
     /// The stage begun at `now`, the gateway said `said`.
     pub fn new_at(said: GatewayUpgrade, now: Instant) -> GatewayProbe {
-        GatewayProbe { since: now, starting: (said == GatewayUpgrade::Starting).then_some(now), ready_since: None, last: said, next: now + GATEWAY_POLL, unanswered: 0 }
+        GatewayProbe { since: now, starting: (said == GatewayUpgrade::Starting).then_some(now), ready_since: None, first_ready: None, unhealthy_since: None, last: said, next: now + GATEWAY_POLL, unanswered: 0 }
     }
 
     /// Takes what `/healthz` said (none: it did not answer) at `now`:
     /// `Some(Ok)` when the gateway is through (`ready` for the whole
     /// settle), `Some(Err)` with why when the stage failed, None while it
-    /// goes on.
+    /// goes on. An answer that is not healthy fails it only once they have
+    /// gone on for [`GATEWAY_UNHEALTHY_GRACE`]; one that says the gateway is
+    /// `degraded` does at once, healthy or not.
     pub fn hear(&mut self, health: Option<Value>, now: Instant, budgets: GatewayBudgets) -> Option<Result<(), String>> {
         let GatewayBudgets { drain, start, settle } = budgets;
         match health {
@@ -965,29 +1183,57 @@ impl GatewayProbe {
                     return Some(Err(format!("nothing {} times in a row while the gateway was {}", self.unanswered, self.last.word())));
                 }
             }
-            Some(h) if h["status"] != 200 || h["ok"] != true => return Some(Err(format!("{h} while the gateway was {}", self.last.word()))),
             Some(h) => {
                 self.unanswered = 0;
-                self.last = GatewayUpgrade::of(&h);
+                let healthy = h["status"] == 200 && h["ok"] == true;
+                // One that fails and names no stage says nothing of it,
+                // rather than that it is ready.
+                if healthy || h["gateway_upgrade"].is_string() {
+                    self.last = GatewayUpgrade::of(&h);
+                }
                 match self.last {
-                    GatewayUpgrade::Settled => {
-                        let since = *self.ready_since.get_or_insert(now);
-                        if now.saturating_duration_since(since) >= settle {
-                            return Some(Ok(()));
-                        }
-                        // Ready, not yet for long enough: no budget runs out
-                        // while it is.
-                        return None;
-                    }
                     GatewayUpgrade::Degraded => return Some(Err(degraded_said())),
+                    GatewayUpgrade::Settled => {
+                        self.first_ready.get_or_insert(now);
+                    }
                     GatewayUpgrade::Starting => {
-                        // Ready, then started again: it fell over.
+                        // Ready, then started again: it fell over. The start's
+                        // budget, from the first start, bounds how often.
                         self.ready_since = None;
+                        self.first_ready = None;
                         self.starting.get_or_insert(now);
                     }
-                    GatewayUpgrade::Waiting | GatewayUpgrade::Draining => self.ready_since = None,
+                    GatewayUpgrade::Waiting | GatewayUpgrade::Draining => {
+                        self.ready_since = None;
+                        self.first_ready = None;
+                    }
+                }
+                if healthy {
+                    self.unhealthy_since = None;
+                    if self.last == GatewayUpgrade::Settled && now.saturating_duration_since(*self.ready_since.get_or_insert(now)) >= settle {
+                        return Some(Ok(()));
+                    }
+                } else {
+                    // Not `ready` without a break: the settle begins again.
+                    self.ready_since = None;
+                    let failing = now.saturating_duration_since(*self.unhealthy_since.get_or_insert(now));
+                    if failing >= GATEWAY_UNHEALTHY_GRACE {
+                        return Some(Err(format!("{h} for {} s while the gateway was {}", failing.as_secs(), self.last.word())));
+                    }
                 }
             }
+        }
+        if self.last == GatewayUpgrade::Settled {
+            // Ready, not yet for long enough: neither budget runs out while
+            // it is. A hub that keeps failing in between, never for the
+            // whole grace, is not waited for without end.
+            let most = start.saturating_add(settle);
+            return match self.first_ready {
+                Some(at) if self.unhealthy_since.is_some() && now.saturating_duration_since(at) > most => {
+                    Some(Err(format!("failures on and off for longer than {} s once the gateway was ready", most.as_secs())))
+                }
+                _ => None,
+            };
         }
         match self.starting {
             Some(at) if now.saturating_duration_since(at) > start => {
@@ -1183,6 +1429,22 @@ fn upgrade_dir(data: &Path) -> PathBuf {
     data.join("upgrade")
 }
 
+/// What `upgrade/<name>` says: null where there is none, and an error where
+/// one is there that cannot be read, which is never taken for none.
+fn said_in(data: &Path, name: &str) -> Result<Value, String> {
+    let path = upgrade_dir(data).join(name);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// The folders a list in one of those files names.
+fn folders_in(list: &Value) -> Vec<PathBuf> {
+    list.as_array().into_iter().flatten().filter_map(|dir| dir.as_str().map(PathBuf::from)).collect()
+}
+
 /// Writes a JSON file whole, flushed to disk with its folder, so a power
 /// cut leaves the old one or the new one.
 fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
@@ -1215,6 +1477,12 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
 /// belongs to, it is played back on it; left behind beside a restored
 /// database, it would be played back onto that one, bringing back the
 /// failed run's pages.
+///
+/// Never the hub's notes of its sandboxes and their jobs
+/// (`sandbox-*.json`), left out on purpose: they name what runs, and bills,
+/// at a provider now, whatever the databases are put back to. An older copy
+/// of them would forget a sandbox made since, and nothing would destroy it.
+/// The hub weighs them against a restore ([`restored_path`]) as it starts.
 pub fn database_files(data: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = fs::read_dir(data)
         .into_iter()
@@ -1238,14 +1506,15 @@ pub fn database_files(data: &Path) -> Vec<PathBuf> {
 /// ([`copy_file_cow_or_regular`]), else a plain copy.
 pub fn snapshot(data: &Path, version: &str) -> std::io::Result<PathBuf> {
     let made = snapshot_with(data, version, None, reflink_allowed())?;
-    prune_snapshots(data, &made.dir, SystemTime::now());
+    prune_snapshots(data, std::slice::from_ref(&made.dir), SystemTime::now(), &free_bytes);
     Ok(made.dir)
 }
 
 /// What a snapshot made, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotReport {
-    /// `<data>/backups/pre-<version>`.
+    /// `<data>/backups/pre-<version>`, or `pre-<version>_<n>` beside one
+    /// that is still needed.
     pub dir: PathBuf,
     /// `reflink` (every file a copy-on-write clone), `warm_pinned` (the
     /// hub's warm copy of every database it pinned was whole), `warm_delta`
@@ -1262,7 +1531,8 @@ pub struct SnapshotReport {
 /// still up (`warm`, from `request.json`; one that is not a warm folder of
 /// `<data>/backups` for this version is passed over, never failing the
 /// swap), and without deleting old snapshots, which
-/// [`prune_in_background`] does once `pending.json` protects this one.
+/// [`prune_in_background`] does once `pending.json` protects this one: but
+/// for those whose room the copy needs ([`room_for_copy`]).
 pub fn snapshot_for_swap(data: &Path, version: &str, warm: Option<&Path>) -> std::io::Result<SnapshotReport> {
     snapshot_with(data, version, warm, reflink_allowed())
 }
@@ -1270,16 +1540,18 @@ pub fn snapshot_for_swap(data: &Path, version: &str, warm: Option<&Path>) -> std
 /// [`snapshot_for_swap`], with copy-on-write clones tried only if
 /// `allow_reflink`.
 pub fn snapshot_with(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool) -> std::io::Result<SnapshotReport> {
-    snapshot_using(data, version, warm, allow_reflink, &copy_file_with)
+    snapshot_using(data, version, warm, allow_reflink, &copy_file_with, &free_bytes)
 }
 
 /// [`snapshot_with`], each database not taken from the warm copy copied
-/// with `copy` ([`copy_file_with`] but in tests, which make it fail).
-fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool, copy: &dyn Fn(&Path, &Path, bool) -> std::io::Result<bool>) -> std::io::Result<SnapshotReport> {
+/// with `copy` ([`copy_file_with`] but in tests, which make it fail), on a
+/// disk with `free` bytes free ([`free_bytes`] but in tests).
+fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool, copy: &dyn Fn(&Path, &Path, bool) -> std::io::Result<bool>, free: &dyn Fn(&Path) -> Option<u64>) -> std::io::Result<SnapshotReport> {
     let version = version.trim_start_matches('v');
     let backups = data.join("backups");
     private::make_dir(&backups)?;
-    let dir = backups.join(format!("pre-{version}"));
+    let dir = snapshot_folder(data, version);
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     // Never taken for an old one by a prune running beside it.
     let _building = Building::enter(&dir);
     let warm = warm.and_then(|warm| match validate_warm(data, warm, version) {
@@ -1291,19 +1563,41 @@ fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink
     });
     // One of the same version from before goes aside in one rename, and
     // is deleted with the old ones, never while the hub is down.
-    if fs::symlink_metadata(&dir).is_ok() && fs::rename(&dir, trash_path(&backups, &format!("pre-{version}"))).is_err() {
+    if fs::symlink_metadata(&dir).is_ok() && fs::rename(&dir, trash_path(&backups, &name)).is_err() {
         remove_any(&dir)?;
     }
+    let copying = Copying::Snapshot { warm: warm.as_ref().map(|(warm, _)| warm.as_path()) };
+    room_for_copy(data, &[], copying, bytes_to_copy(data, warm.as_ref()), allow_reflink, free);
     match build_snapshot(data, &dir, warm, allow_reflink, copy) {
         Ok(made) => Ok(made),
         Err(err) => {
             // A folder cut off halfway is never left to be taken for a
             // snapshot, nor for the warm copy it may have been: it goes
             // while `_building` still keeps a prune off it.
-            discard_partial(&backups, &dir, &format!("pre-{version}"));
+            discard_partial(&backups, &dir, &name);
             Err(err)
         }
     }
+}
+
+/// Where the snapshot before `version` is made: `backups/pre-<version>`, in
+/// place of one there from before. But never of one `last.json` names
+/// ([`rollback_last`]), maybe the only whole copy there is: that one stays
+/// under its name, and the new one is `pre-<version>_2`, `_3`, … (no version
+/// has a `_`). Where `last.json` cannot be read, of none there at all.
+fn snapshot_folder(data: &Path, version: &str) -> PathBuf {
+    let needed = said_in(data, "last.json").map(|last| folders_in(&last["snapshots"]));
+    let base = format!("pre-{version}");
+    let mut dir = data.join("backups").join(&base);
+    let mut n = 1;
+    while match &needed {
+        Ok(needed) => needed.iter().any(|need| need.file_name() == dir.file_name()),
+        Err(_) => fs::symlink_metadata(&dir).is_ok(),
+    } {
+        n += 1;
+        dir.set_file_name(format!("{base}_{n}"));
+    }
+    dir
 }
 
 /// Fills `dir` (`backups/pre-<version>`) for [`snapshot_with`]: from the
@@ -1432,8 +1726,17 @@ impl Drop for Building {
 /// (gigabytes) never adds to the time the hub is down. Called once
 /// `pending.json` names `kept`. Prunes run one at a time.
 pub fn prune_in_background(data: &Path, kept: &Path) -> std::thread::JoinHandle<()> {
-    let (data, kept, started) = (data.to_path_buf(), kept.to_path_buf(), SystemTime::now());
-    std::thread::spawn(move || prune_snapshots(&data, &kept, started))
+    prune_keeping(data, vec![kept.to_path_buf()], Arc::new(free_bytes))
+}
+
+/// [`free_bytes`], but in tests, which say what a disk has free.
+type Free = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
+/// [`prune_in_background`], never deleting any of `kept`, on a disk with
+/// `free` bytes free.
+fn prune_keeping(data: &Path, kept: Vec<PathBuf>, free: Free) -> std::thread::JoinHandle<()> {
+    let (data, started) = (data.to_path_buf(), SystemTime::now());
+    std::thread::spawn(move || prune_snapshots(&data, &kept, started, &*free))
 }
 
 /// Deletes a snapshot folder cut off halfway (`dir`, named `name` in
@@ -1471,90 +1774,237 @@ fn is_warm_name(name: &str) -> bool {
     name.len() > ".pre-.warm".len() && name.starts_with(".pre-") && name.ends_with(".warm")
 }
 
-/// Deletes the `backups/pre-*` snapshots beyond the newest
-/// [`KEEP_SNAPSHOTS`] (by the `at` of their `snapshot.json`; one without it
-/// was cut off before it was whole, and counts as the oldest), never `kept`
-/// (the one just made), the one `upgrade/pending.json` names, nor one being
-/// made now. Every reload into a new build makes one. Each goes aside in
-/// one rename first (`.trash-*`), so one cut short is never taken for a
-/// snapshot. The `.trash-*` left by any before go too, and the hub's warm
-/// snapshots (`.pre-*.warm`) older than `started`: a swap made since has
-/// renamed its own into place. Each is deleted as [`remove_folder_aside`]
-/// says: a mount point, or a folder holding `data`, is left as it is.
-fn prune_snapshots(data: &Path, kept: &Path, started: SystemTime) {
-    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let backups = data.join("backups");
-    let named = |path: &Path| path.file_name().map(|n| n.to_owned());
-    let pending_json: Value = fs::read(upgrade_dir(data).join("pending.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let pending: Option<PathBuf> = pending_json["snapshot"].as_str().map(PathBuf::from);
-    let protected = |dir: &Path| named(dir) == named(kept) || pending.as_deref().is_some_and(|p| named(p) == named(dir));
-    let mut all: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("pre-")))
-        .map(|dir| {
-            let at = fs::read(dir.join("snapshot.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                .and_then(|v| v["at"].as_i64())
-                .unwrap_or(0);
-            (at, dir)
-        })
-        .collect();
-    // Newest first; the protected ones count toward what is kept.
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut room = KEEP_SNAPSHOTS.saturating_sub(all.iter().filter(|(_, d)| protected(d)).count());
-    for (_, dir) in all {
-        if protected(&dir) {
-            continue;
+/// A `pre-*` or `failed-*` folder of `backups`, as a prune found it.
+struct Backup {
+    dir: PathBuf,
+    /// When it was made; the oldest (0) where it does not say.
+    at: i64,
+    /// What a failed run left (`failed-*`), not a snapshot.
+    failed: bool,
+    /// Never deleted, whatever the count or the room.
+    protected: bool,
+}
+
+/// The `at` of a snapshot's `snapshot.json`; the oldest (0) for one without
+/// it, cut off before it was whole.
+fn snapshot_at(dir: &Path) -> i64 {
+    fs::read(dir.join("snapshot.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["at"].as_i64()).unwrap_or(0)
+}
+
+/// What room is made for on the backups' disk while no hub runs
+/// ([`room_for_copy`]).
+#[derive(Clone, Copy)]
+enum Copying<'a> {
+    /// A swap's snapshot, made from this warm copy if any.
+    Snapshot { warm: Option<&'a Path> },
+    /// The databases a rollback copies back. It moves the failed run's aside
+    /// and writes `last.json` anew, so what an earlier rollback left is not
+    /// the newest any more. A hub that never put that one right still looks
+    /// for it (`restored.json`), and takes what it held for lost once it is
+    /// gone.
+    Restore,
+}
+
+/// The snapshots and the failed runs' folders in `backups`, each newest
+/// first. Protected, each by its name: `kept`; the snapshot
+/// `upgrade/pending.json` would put back, and the folders the rollback it
+/// says is under way moves the databases to; the snapshots `last.json` says
+/// are needed still ([`rollback_last`]); and, but for a rollback about to
+/// write it anew (`superseded`), those the last rollback moved them to
+/// (`kept_folders`), which the hub reads as it starts again, at a later start
+/// where it could not at the first. None, said, where one of the two files
+/// is there and cannot be read: what is needed is not known then.
+fn backups_in(data: &Path, kept: &[PathBuf], superseded: bool) -> Option<(Vec<Backup>, Vec<Backup>)> {
+    // In this order: a rollback names its folder in `pending.json` before it
+    // makes it, and in `last.json` before `pending.json` goes, so one found
+    // here is named in what is read after.
+    let entries: Vec<fs::DirEntry> = fs::read_dir(data.join("backups")).into_iter().flatten().flatten().collect();
+    let said = said_in(data, "pending.json").and_then(|pending| said_in(data, "last.json").map(|last| (pending, last)));
+    let (pending, last) = match said {
+        Ok(said) => said,
+        Err(err) => {
+            eprintln!("pill-watchdog: no old backup is deleted, as what is needed is not known: {err}");
+            return None;
         }
-        if room > 0 {
-            room -= 1;
-            continue;
-        }
-        let aside = {
-            let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if building.iter().any(|b| named(b) == named(&dir)) {
-                continue;
-            }
-            let trash = trash_path(&backups, &dir.file_name().unwrap_or_default().to_string_lossy());
-            fs::rename(&dir, &trash).map(|()| trash)
-        };
-        match aside.and_then(|trash| delete_aside(&trash, &[data])) {
-            Ok(()) => eprintln!("pill-watchdog: deleted the old snapshot {}", dir.display()),
-            Err(err) => eprintln!("pill-watchdog: the old snapshot {}: {err}", dir.display()),
+    };
+    let mut needed = kept.to_vec();
+    needed.extend(pending["snapshot"].as_str().map(PathBuf::from));
+    needed.extend(folders_in(&pending["kept"]));
+    needed.extend(folders_in(&last["snapshots"]));
+    if last["result"] == "rolled_back" && !superseded {
+        needed.extend(folders_in(&last["kept_folders"]));
+        // As a watchdog before `kept_folders` said it.
+        needed.extend(last["kept"].as_str().map(PathBuf::from));
+    }
+    let (mut snapshots, mut left) = (Vec::new(), Vec::new());
+    for entry in entries {
+        let (dir, name) = (entry.path(), entry.file_name());
+        let protected = needed.iter().any(|need| need.file_name() == Some(name.as_os_str()));
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("pre-") && dir.is_dir() {
+            snapshots.push(Backup { at: snapshot_at(&dir), dir, failed: false, protected });
+        } else if let Some(at) = failed_at(name).filter(|_| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+            left.push(Backup { dir, at, failed: true, protected });
         }
     }
-    // What failed runs left, the newest [`KEEP_FAILED`] of them, and any a
-    // rollback under way has put aside.
-    let rolling: Vec<PathBuf> = pending_json["kept"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(PathBuf::from)).collect();
-    let mut left: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|e| Some((failed_at(e.file_name().to_str()?)?, e.path())))
-        .collect();
-    left.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (_, dir) in left.into_iter().skip(KEEP_FAILED).filter(|(_, dir)| !rolling.iter().any(|kept| named(kept) == named(dir))) {
-        match remove_folder_aside(&dir, &[data]) {
-            Ok(()) => eprintln!("pill-watchdog: deleted what an old failed run left, {}", dir.display()),
-            Err(err) => eprintln!("pill-watchdog: {err}"),
-        }
+    for list in [&mut snapshots, &mut left] {
+        list.sort_by_key(|backup| std::cmp::Reverse(backup.at));
     }
-    for entry in fs::read_dir(&backups).into_iter().flatten().flatten() {
+    Some((snapshots, left))
+}
+
+/// Deletes an old backup the one way a folder there is
+/// ([`remove_folder_aside`]): put aside in one rename first, so one cut
+/// short is never taken for a snapshot. Never a snapshot being made now, nor
+/// one made anew under that name since it was found.
+fn discard(data: &Path, old: &Backup) {
+    let aside = {
+        let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !old.failed && (building.contains(&old.dir) || snapshot_at(&old.dir) != old.at) {
+            return;
+        }
+        put_aside(&old.dir, &[data], |from, to| fs::rename(from, to))
+    };
+    let what = if old.failed { "what an old failed run left," } else { "the old snapshot" };
+    match aside.and_then(|at| at.map_or(Ok(()), |at| delete_aside(&at, &[data]))) {
+        Ok(()) => eprintln!("pill-watchdog: deleted {what} {}", old.dir.display()),
+        Err(err) => eprintln!("pill-watchdog: {what} {}: {err}", old.dir.display()),
+    }
+}
+
+/// Deletes the `.trash-*` left in `backups`, and the hub's warm snapshots
+/// (`.pre-*.warm`) that are `stale`. Never through a mount, nor where one
+/// cannot be renamed aside, nor a folder holding `data`
+/// ([`remove_folder_aside`]).
+fn sweep_aside(data: &Path, stale: impl Fn(&fs::DirEntry) -> bool) {
+    for entry in fs::read_dir(data.join("backups")).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let stale = name.starts_with(".trash-") || (is_warm_name(&name) && entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < started));
-        // Never deleted through a mount, nor where it cannot be renamed
-        // aside, nor a folder holding `data` ([`remove_folder_aside`]).
-        if stale {
+        if name.starts_with(".trash-") || (is_warm_name(&name) && stale(&entry)) {
             if let Err(err) = remove_folder_aside(&entry.path(), &[data]) {
                 eprintln!("pill-watchdog: {err}");
             }
         }
     }
+}
+
+/// Deletes old backups while the disk they are on has less than `want` bytes
+/// free (`free`; where that is not known, none), snapshots and failed runs'
+/// folders alike, the oldest first and no more than it takes. Always left:
+/// the newest of each, and the protected ones ([`backups_in`]); of the failed
+/// runs', the protected alone once a rollback is about to leave a newer
+/// (`superseded`). The caller holds [`PRUNING`].
+fn make_room(data: &Path, kept: &[PathBuf], superseded: bool, want: u64, free: &dyn Fn(&Path) -> Option<u64>) {
+    let backups = data.join("backups");
+    let short = || free(&backups).filter(|free| *free < want);
+    let Some(had) = short() else { return };
+    let Some((snapshots, left)) = backups_in(data, kept, superseded) else { return };
+    let mut old: Vec<Backup> = snapshots.into_iter().skip(1).chain(left.into_iter().skip(usize::from(!superseded))).filter(|backup| !backup.protected).collect();
+    old.sort_by_key(|backup| backup.at);
+    if !old.is_empty() {
+        eprintln!("pill-watchdog: {had} bytes free on the disk of {}, {want} wanted: deleting old backups", backups.display());
+    }
+    for backup in &old {
+        if short().is_none() {
+            return;
+        }
+        discard(data, backup);
+    }
+}
+
+/// Makes room, while no hub runs, for a copy of `bytes` bytes that would not
+/// fit (with a tenth of it to spare): what was put aside goes, with every
+/// warm snapshot but the one it is made from (no hub is there to be making
+/// one), then old backups ([`make_room`]), never one of `kept`. Nothing where
+/// it fits, or where the disk makes clones, so the hub is not kept down for
+/// it.
+fn room_for_copy(data: &Path, kept: &[PathBuf], copying: Copying, bytes: u64, allow_reflink: bool, free: &dyn Fn(&Path) -> Option<u64>) {
+    let want = bytes.saturating_add(bytes / 10);
+    if free(&data.join("backups")).is_none_or(|free| free >= want) || (allow_reflink && reflink_supported(data)) {
+        return;
+    }
+    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (used, superseded) = match copying {
+        Copying::Snapshot { warm } => (warm.and_then(Path::file_name), false),
+        Copying::Restore => (None, true),
+    };
+    sweep_aside(data, |warm| Some(warm.file_name().as_os_str()) != used);
+    make_room(data, kept, superseded, want, free);
+}
+
+/// The bytes a snapshot of `data` writes where the disk makes no clones: all
+/// its databases hold, less what the warm copy it is made from has already.
+fn bytes_to_copy(data: &Path, warm: Option<&(PathBuf, WarmManifest)>) -> u64 {
+    let len = |path: &Path| fs::metadata(path).map_or(0, |meta| meta.len());
+    let warmed = |file: &Path| -> u64 {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        warm.filter(|(_, manifest)| name.ends_with(".db") && manifest.files.contains_key(name)).map_or(0, |(dir, _)| len(&dir.join(name)))
+    };
+    database_files(data).iter().map(|file| len(file).saturating_sub(warmed(file))).fold(0, u64::saturating_add)
+}
+
+/// The bytes free to this user on the disk that holds `dir`. None where it
+/// does not say.
+#[cfg(unix)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    // `statfs` on macOS, whose `statvfs` counts blocks in 32 bits.
+    #[cfg(target_os = "macos")]
+    use libc::statfs as stat_disk;
+    #[cfg(not(target_os = "macos"))]
+    use libc::statvfs as stat_disk;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a zeroed one is a valid value to fill.
+    let mut stat: stat_disk = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path that outlives the call, and a value to
+    // fill.
+    if unsafe { stat_disk(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    // The unit the blocks are counted in; some disks (FUSE) leave it 0, and
+    // say the size of a block alone.
+    #[cfg(target_os = "macos")]
+    let unit = 0;
+    #[cfg(not(target_os = "macos"))]
+    let unit = stat.f_frsize;
+    #[allow(clippy::unnecessary_cast)]
+    bytes_of(stat.f_bavail as u64, unit as u64, stat.f_bsize as u64)
+}
+
+/// The bytes in `blocks` of `unit` bytes, or of `block` where that is 0; not
+/// known where both are.
+#[cfg(unix)]
+fn bytes_of(blocks: u64, unit: u64, block: u64) -> Option<u64> {
+    [unit, block].into_iter().find(|size| *size > 0).map(|size| blocks.saturating_mul(size))
+}
+
+#[cfg(windows)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    windows::free_bytes(dir)
+}
+
+/// Deletes the `backups/pre-*` snapshots beyond the newest
+/// [`KEEP_SNAPSHOTS`] and the `backups/failed-*` beyond the newest
+/// [`KEEP_FAILED`], never a protected one ([`backups_in`]: `kept`, and what
+/// a probation or a rollback needs) nor one being made now: every reload
+/// into a new build makes a snapshot. What was put aside before goes too, and
+/// warm snapshots older than `started` (a swap made since has renamed its own
+/// into place: [`sweep_aside`]); then, while the disk has no room
+/// for [`ROOM_COPIES`] more copies of the databases, more of the old ones
+/// ([`make_room`]).
+fn prune_snapshots(data: &Path, kept: &[PathBuf], started: SystemTime, free: &dyn Fn(&Path) -> Option<u64>) {
+    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((snapshots, left)) = backups_in(data, kept, false) {
+        // The protected ones count toward what is kept.
+        let room = KEEP_SNAPSHOTS.saturating_sub(snapshots.iter().filter(|backup| backup.protected).count());
+        for old in snapshots.iter().filter(|backup| !backup.protected).skip(room) {
+            discard(data, old);
+        }
+        for old in left.iter().skip(KEEP_FAILED).filter(|backup| !backup.protected) {
+            discard(data, old);
+        }
+    }
+    sweep_aside(data, |warm| warm.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < started));
+    make_room(data, kept, false, bytes_to_copy(data, None).saturating_mul(ROOM_COPIES), free);
 }
 
 /// When a [`failed_folder`] named `name` was made, from its name; the oldest
@@ -1570,7 +2020,8 @@ fn failed_at(name: &str) -> Option<i64> {
 /// databases it migrated, a `-wal`, `-shm` or hot `-journal` it left) is
 /// moved first to `<data>/backups/failed-<version>-<ms>/`: it is the only
 /// copy of anything written while the new hub was up, and is kept until
-/// [`KEEP_FAILED`] rollbacks after it have each left theirs.
+/// [`KEEP_FAILED`] rollbacks after it have each left theirs, or one has, or
+/// is about to, and the disk is short of room ([`make_room`]).
 /// Answers that folder.
 pub fn restore(data: &Path, snapshot: &Path, failed_version: &str) -> std::io::Result<PathBuf> {
     let kept = failed_folder(data, failed_version, now_ms());
@@ -1601,6 +2052,11 @@ pub fn failed_folder(data: &Path, failed_version: &str, stamp_ms: i64) -> PathBu
 /// where the disk makes them, else a plain copy: the snapshot itself is
 /// never touched, so a rollback cut short can be made again from it.
 pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Result<()> {
+    restore_with(data, snapshot, kept, reflink_allowed())
+}
+
+/// [`restore_into`], with copy-on-write clones tried only if `allow_reflink`.
+fn restore_with(data: &Path, snapshot: &Path, kept: &Path, allow_reflink: bool) -> std::io::Result<()> {
     let listed: Value = serde_json::from_slice(&fs::read(snapshot.join("snapshot.json"))?).map_err(std::io::Error::other)?;
     let held: Vec<String> = listed["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     // Nothing of the live ones moves for a snapshot that is not whole.
@@ -1615,16 +2071,39 @@ pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Resul
         let name = file.file_name().unwrap().to_owned();
         fs::rename(&file, kept.join(&name))?;
     }
-    let allow_reflink = reflink_allowed();
     for name in held {
-        let tmp = data.join(format!("{name}.restoring"));
-        copy_file_with(&snapshot.join(&name), &tmp, allow_reflink)?;
-        if let Ok(f) = fs::File::open(&tmp) {
-            let _ = f.sync_all();
+        let tmp = data.join(format!("{name}{RESTORING}"));
+        let put_back = copy_file_with(&snapshot.join(&name), &tmp, allow_reflink).and_then(|_| {
+            if let Ok(f) = fs::File::open(&tmp) {
+                let _ = f.sync_all();
+            }
+            fs::rename(&tmp, data.join(&name))
+        });
+        if let Err(err) = put_back {
+            // Half a database may have filled the disk, and `last.json`, which
+            // says the snapshot is needed still, is written next.
+            if let Err(err) = remove_any(&tmp) {
+                eprintln!("pill-watchdog: {} is not deleted: {err}", tmp.display());
+            }
+            return Err(err);
         }
-        fs::rename(&tmp, data.join(&name))?;
     }
     Ok(())
+}
+
+/// What a database's name ends with while [`restore_into`] copies it back.
+const RESTORING: &str = ".restoring";
+
+/// Deletes the half-copied databases a restore cut short left in `data`. The
+/// caller is the rollback about to copy them back anew.
+fn sweep_restoring(data: &Path) {
+    for entry in fs::read_dir(data).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().ends_with(RESTORING) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            if let Err(err) = fs::remove_file(entry.path()) {
+                eprintln!("pill-watchdog: {} is not deleted: {err}", entry.path().display());
+            }
+        }
+    }
 }
 
 // Fast snapshots. A swap's snapshot is made while no hub runs, so its time
@@ -2798,7 +3277,8 @@ pub struct Watchdog {
     reload_killed: AtomicBool,
     /// The hub running now said, on probation, that it started a new
     /// gateway in place of the one the update replaces: a rollback stops
-    /// it, so the old hub starts its own.
+    /// it, so the old hub starts its own, and the next hub on probation
+    /// watches it (kept as [`Pending::gateway_entered`]).
     gateway_replaced: AtomicBool,
     /// When the last run ended, and when it first said `updating` in it.
     last_exit: Mutex<Option<(Instant, Option<Instant>)>>,
@@ -3000,7 +3480,8 @@ impl Watchdog {
 
     /// Runs the hub until it ends. `on_passed` is called once, when the
     /// hub is healthy; on probation, only once it has been healthy for the
-    /// probation and `/healthz` agrees. With no `pending.json` to move on,
+    /// probation and `/healthz` agrees, asked again for a while if it does
+    /// not ([`HubProbe`]). With no `pending.json` to move on,
     /// a gateway the hub is still to replace is not waited for.
     pub fn run_once(&self, probation: bool, mut on_passed: impl FnMut()) -> Ended {
         self.run_once_for(probation, &program_id(&self.hub_program()), || false, |_| on_passed())
@@ -3054,6 +3535,9 @@ impl Watchdog {
             }
         });
         let mut passed = false;
+        // The end of the hub's own stage of the probation, once it has been
+        // healthy for all of it.
+        let mut hub: Option<HubProbe> = None;
         // The gateway's stage of the probation, once the hub is through its
         // own.
         let mut gate: Option<GatewayProbe> = None;
@@ -3134,10 +3618,7 @@ impl Watchdog {
                         let said = healthz(&self.address());
                         let heard = Instant::now();
                         probe.next = heard + GATEWAY_POLL;
-                        // `/healthz` may say it drains before its pipe does:
-                        // no verdict on that answer either.
-                        let draining = said.as_ref().is_some_and(|h| h["phase"] == "draining") || self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy";
-                        if draining {
+                        if self.not_judged(&mut child, said.as_ref()) {
                             std::thread::sleep(Duration::from_millis(20));
                             continue;
                         }
@@ -3164,44 +3645,72 @@ impl Watchdog {
                             }
                         }
                     }
-                } else if now.healthy_since.is_some() {
-                    if !probation {
+                } else if !probation {
+                    if now.healthy_since.is_some() {
                         passed = true;
                         on_passed(same);
-                    } else if through_probation(&now, Instant::now(), self.options.probation) {
-                        match healthz(&self.address()) {
-                            Some(h) if h["status"] == 200 && h["ok"] == true => match GatewayUpgrade::of(&h) {
-                                GatewayUpgrade::Settled => {
+                    }
+                } else if !through_probation(&now, Instant::now(), self.options.probation) {
+                    // Not healthy for all of it, or not any more: what
+                    // `/healthz` said before counts for nothing.
+                    hub = None;
+                } else {
+                    let probe = hub.get_or_insert_with(|| HubProbe::new_at(self.options.probation, Instant::now()));
+                    // A hub told to stop is not judged, as in the gateway's
+                    // stage.
+                    if !stopping() && Instant::now() >= probe.next {
+                        let said = healthz(&self.address());
+                        let heard = Instant::now();
+                        probe.next = heard + GATEWAY_POLL;
+                        if self.not_judged(&mut child, said.as_ref()) {
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                        // A replacement started before the hub was through
+                        // (the old gateway exited while it was held, none ran,
+                        // or it was stopped for listening elsewhere than it
+                        // now must): from this answer on, a rollback stops it,
+                        // and the hub a reload starts watches it. A hub that
+                        // ends before it is asked here leaves it unknown here:
+                        // a reload's hub knows that gateway by what the one
+                        // before wrote down (`gateway.program`) and says
+                        // `starting` until it says hello, and after a rollback
+                        // the old hub finds it on another program file, and
+                        // replaces it itself.
+                        if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
+                            self.gateway_replaced.store(true, Ordering::SeqCst);
+                        }
+                        let first = probe.failing_since.is_none();
+                        match probe.hear(said.as_ref(), heard) {
+                            None => {
+                                if first {
+                                    eprintln!("pill-watchdog: the hub is healthy on its pipe, but not on /healthz at the end of its probation; asking again for up to {} ms", probe.grace.as_millis());
+                                }
+                            }
+                            Some(Ok(GatewayUpgrade::Settled)) => {
+                                passed = true;
+                                on_passed(same);
+                            }
+                            Some(Ok(GatewayUpgrade::Degraded)) => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break Ended::Unhealthy { said: degraded_said() };
+                            }
+                            Some(Ok(waiting)) => {
+                                if to_gateway() {
+                                    eprintln!("pill-watchdog: the hub is through its probation; its gateway is {}, and is replaced on probation now", waiting.word());
+                                    gate = Some(GatewayProbe::new(waiting));
+                                } else {
+                                    eprintln!("pill-watchdog: the hub is through its probation; its gateway ({}) is replaced with no probation of its own", waiting.word());
                                     passed = true;
                                     on_passed(same);
                                 }
-                                GatewayUpgrade::Degraded => {
-                                    // A replacement started before the hub
-                                    // was through (no `pending.json` stage
-                                    // held it) and is in trouble.
-                                    self.gateway_replaced.store(true, Ordering::SeqCst);
-                                    let _ = child.kill();
-                                    let _ = child.wait();
-                                    break Ended::Unhealthy { said: degraded_said() };
-                                }
-                                waiting => {
-                                    if to_gateway() {
-                                        eprintln!("pill-watchdog: the hub is through its probation; its gateway is {}, and is replaced on probation now", waiting.word());
-                                        if waiting == GatewayUpgrade::Starting {
-                                            self.gateway_replaced.store(true, Ordering::SeqCst);
-                                        }
-                                        gate = Some(GatewayProbe::new(waiting));
-                                    } else {
-                                        eprintln!("pill-watchdog: the hub is through its probation; its gateway ({}) is replaced with no probation of its own", waiting.word());
-                                        passed = true;
-                                        on_passed(same);
-                                    }
-                                }
-                            },
-                            other => {
+                            }
+                            Some(Err(said)) => {
+                                eprintln!("pill-watchdog: the hub's probation failed: /healthz said {said}");
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                break Ended::Unhealthy { said: other.map(|h| h.to_string()).unwrap_or_else(|| "nothing".into()) };
+                                break Ended::Unhealthy { said };
                             }
                         }
                     }
@@ -3222,6 +3731,25 @@ impl Watchdog {
         self.serving.store(true, Ordering::SeqCst);
         let _ = reader.join();
         ended
+    }
+
+    /// Whether what `/healthz` just said (`health`) is no verdict on the hub,
+    /// in either stage of a probation: while it was asked, which may take
+    /// seconds, the hub ended (how it did is the verdict, and an exit 75 a
+    /// reload), was told to stop, or began to drain. `/healthz` may say it
+    /// drains before its pipe does, and give no answer before the hub's exit
+    /// can be seen: that is waited for a moment ([`EXIT_SEEN`]).
+    fn not_judged(&self, child: &mut Child, health: Option<&Value>) -> bool {
+        let until = Instant::now() + EXIT_SEEN;
+        let mut exited = matches!(child.try_wait(), Ok(Some(_)));
+        while !exited && health.is_none() && !stopping() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+            exited = matches!(child.try_wait(), Ok(Some(_)));
+        }
+        exited
+            || stopping()
+            || health.is_some_and(|h| h["phase"] == "draining")
+            || self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy"
     }
 
     /// The hub of the swap under way said `healthy` (first at `since`):
@@ -3278,11 +3806,18 @@ impl Watchdog {
     /// Before a start on probation: one left in the gateway's stage (a
     /// reload, or a watchdog started again, while it was in it) begins with
     /// the hub's again, so the hub now starting holds the gateway as it is
-    /// until it is through. What would be put back is kept as it was.
+    /// until it is through. What would be put back is kept as it was. One
+    /// that does not say a new gateway was started (`gateway_entered`),
+    /// where this watchdog knows it was, is written again too: writing that
+    /// down failed as the last run ended, and the hub now starting reads it.
     fn hub_stage_again(&self, pending: &Pending) {
         let on_disk: Option<Pending> = fs::read(self.pending_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        if on_disk.is_some_and(|p| p.stage == Stage::Gateway) {
+        let Some(on_disk) = on_disk else { return };
+        let in_gateways = on_disk.stage == Stage::Gateway;
+        if in_gateways {
             eprintln!("pill-watchdog: {} was on its gateway's probation; it starts again with the hub's", pending.to);
+        }
+        if in_gateways || (pending.gateway_entered && !on_disk.gateway_entered) {
             self.keep_pending(&Pending { stage: Stage::Hub, ..pending.clone() });
         }
     }
@@ -3343,7 +3878,23 @@ impl Watchdog {
         None
     }
 
-    fn last(&self, value: Value) {
+    /// Writes `last.json`. The snapshots the one before it said are needed
+    /// ([`rollback_last`]) are named on, until an update went through: one
+    /// not made, or rolled back, leaves the databases as they were, still
+    /// without what a restore before it failed to put back. But for
+    /// `put_back`, the one a rollback has now put back whole.
+    fn last(&self, mut value: Value, put_back: Option<&Path>) {
+        if value["result"] != "done" {
+            let mut needed = folders_in(&value["snapshots"]);
+            for before in said_in(&self.options.data, "last.json").map(|last| folders_in(&last["snapshots"])).unwrap_or_default() {
+                if put_back != Some(before.as_path()) && !needed.contains(&before) {
+                    needed.push(before);
+                }
+            }
+            if !needed.is_empty() {
+                value["snapshots"] = json!(needed);
+            }
+        }
         if let Err(err) = write_json(&upgrade_dir(&self.options.data).join("last.json"), &value) {
             eprintln!("pill-watchdog: last.json: {err}");
         }
@@ -3403,7 +3954,7 @@ impl Watchdog {
         }
         let _ = fs::remove_file(self.intent_path());
         eprintln!("pill-watchdog: it stopped in the middle of the swap to {to}; the old binaries are back");
-        self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": "the watchdog stopped in the middle of the swap", "problems": problems, "at": now_ms() }));
+        self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": SWAP_INTERRUPTED, "problems": problems, "at": now_ms() }), None);
     }
 
     /// A rollback the watchdog was stopped in the middle of (`pending.json`
@@ -3429,8 +3980,9 @@ impl Watchdog {
             self.roll_back(&pending, &why);
         }
         if pending.gateway_entered {
-            // As after any rollback that entered the gateway's stage: the
-            // old hub starts its own old gateway.
+            // As after any rollback that entered the gateway's stage, or
+            // whose hub had started a new gateway in its own: the old hub
+            // starts its own old gateway.
             self.stop_gateway();
         }
         (pending.bundled && !pending.reloaded).then_some(EXIT_ROLLED_BACK)
@@ -3451,7 +4003,7 @@ impl Watchdog {
             Ok(pending) => Some(pending),
             Err((result, reason)) => {
                 eprintln!("pill-watchdog: the swap was not made: {reason}");
-                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("the swap was not made: {reason}"), "problems": [], "at": now_ms() }));
+                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("{SWAP_NOT_MADE}{reason}"), "problems": [], "at": now_ms() }), None);
                 None
             }
         }
@@ -3565,17 +4117,33 @@ impl Watchdog {
     }
 
     fn roll_back(&self, pending: &Pending, why: &str) {
+        drop(self.roll_back_on(pending, why, reflink_allowed(), Arc::new(free_bytes)));
+    }
+
+    /// [`Watchdog::roll_back`], room made for the databases it copies back
+    /// unless clones are made of them (`allow_reflink`), on a disk with `free`
+    /// bytes free. Answers the prune it leaves running, if any.
+    fn roll_back_on(&self, pending: &Pending, why: &str, allow_reflink: bool, free: Free) -> Option<std::thread::JoinHandle<()>> {
         eprintln!("pill-watchdog: {} did not come up ({why}); putting {} back", pending.to, pending.from);
         *self.swap_clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // A rollback resumed keeps the name it was given, and adds the
+        // folder this run of it moves the databases aside to.
+        let folder = failed_folder(&self.options.data, &pending.to, now_ms());
+        let marked = rollback_marker(pending, why, &folder, || new_rollback_id(&pending.to));
+        // What this rollback puts back, and what it and any run of it cut
+        // short before moved aside: never deleted for room.
+        let mut kept = marked.kept.clone();
+        kept.push(pending.snapshot.clone());
+        // Before the marker is written: a full disk, maybe why the new build
+        // did not come up, would not take that either. What a run cut short
+        // had half copied goes first, before any backup.
+        sweep_restoring(&self.options.data);
+        room_for_copy(&self.options.data, &kept, Copying::Restore, bytes_to_copy(&pending.snapshot, None), allow_reflink, &*free);
         // Written down before anything moves: a stop from here on (the old
         // binaries back, the databases moved aside and not all copied
         // back) is rolled back again at the next start
         // ([`Watchdog::finish_interrupted_rollback`]), never taken for the
         // new build still on probation.
-        // A rollback resumed keeps the name it was given, and adds the
-        // folder this run of it moves the databases aside to.
-        let folder = failed_folder(&self.options.data, &pending.to, now_ms());
-        let marked = rollback_marker(pending, why, &folder, || new_rollback_id(&pending.to));
         let mut problems = Vec::new();
         // A marker that did not land leaves a stop from here on looking like
         // the new build on probation, and this run's folder unlisted: said
@@ -3588,11 +4156,13 @@ impl Watchdog {
         if let Err(err) = unswap(&self.options.install, &pending.swapped, &pending.added) {
             problems.push(format!("the binaries: {err}"));
         }
-        match restore_into(&self.options.data, &pending.snapshot, &folder) {
+        match restore_with(&self.options.data, &pending.snapshot, &folder, allow_reflink) {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
             Ok(()) => {
-                if let Err(err) = write_json(&restored_path(&self.options.data), &restored_marker(&marked, now_ms())) {
+                let said = restored_path(&self.options.data);
+                let before = fs::read(&said).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if let Err(err) = write_json(&said, &restored_marker(&marked, now_ms(), before.as_ref())) {
                     eprintln!("pill-watchdog: restored.json: {err}");
                 }
             }
@@ -3602,8 +4172,12 @@ impl Watchdog {
         // that will not go) leaves a marker the next start sees is finished
         // ([`rollback_said`]), never one it restores again over what the
         // old hub has written since.
-        self.last(rollback_last(&marked, why, &problems, now_ms()));
+        self.last(rollback_last(&marked, why, &problems, now_ms()), problems.is_empty().then_some(pending.snapshot.as_path()));
         let _ = fs::remove_file(self.pending_path());
+        // This one left a whole copy of the databases aside: the old ones go
+        // now, not at the next swap, which may never have room to be made.
+        // After one that went wrong, nothing is deleted: any may be needed.
+        problems.is_empty().then(|| prune_keeping(&self.options.data, kept, free))
     }
 
     /// [`rollback_said`] of the `last.json` on disk.
@@ -3675,9 +4249,10 @@ impl Watchdog {
 
     /// No hub runs: the clients' address answers the holding page (phase
     /// `rolled_back`) until a reload (true) or a stop (false). The gateway
-    /// stays up as it was, unless the rollback was in the gateway's stage:
-    /// then the one from the new program was stopped, and none runs until
-    /// a hub starts one. `why` is said once that is so.
+    /// stays up as it was, unless the rolled back update had started a new
+    /// one (`gateway_entered`: in the gateway's stage, or already in the
+    /// hub's own): then that one was stopped, and none runs until a hub
+    /// starts one. `why` is said once that is so.
     fn hold_until_reload(&self, why: &str) -> bool {
         self.serving.store(true, Ordering::SeqCst);
         {
@@ -3848,18 +4423,27 @@ impl Watchdog {
                     if let Some(timings) = self.swap_timings(&p.to) {
                         done["timings"] = timings;
                     }
-                    self.last(done);
+                    self.last(done, None);
                 }
                 *self.crashes.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Crashes { known_good: true, ..Crashes::default() };
             });
-            if entered.get() {
-                // Kept through a reload or a rollback from here on: the
+            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
+            if let Some(p) = pending.as_mut() {
+                // A gateway the hub started from the new program before it
+                // was through (`starting` or `degraded` in the hub's own
+                // stage) counts as one the gateway's stage started. Kept
+                // through a reload, a stop or a rollback from here on: the
                 // stage goes back to the hub's, never this.
-                if let Some(p) = pending.as_mut() {
-                    p.gateway_entered = true;
+                let replaced = self.gateway_replaced.load(Ordering::SeqCst);
+                let on_disk = p.gateway_entered || entered.get();
+                p.gateway_entered = on_disk || replaced;
+                if replaced && !on_disk && !passed {
+                    // Written before anything else starts: the next hub
+                    // reads it there, and watches that gateway rather than
+                    // take it as it is.
+                    self.keep_pending(p);
                 }
             }
-            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
             if passed {
                 healthy_file = Some(file.clone());
                 crashes = 0;
@@ -3867,7 +4451,7 @@ impl Watchdog {
             let reloaded = self.reloaded(&ended);
             // Passed a reload, however the run then ended.
             let forwarded = self.reloading.load(Ordering::SeqCst);
-            if let Some(mut p) = pending.take() {
+            if let Some(p) = pending.take() {
                 if !passed && !stopping() && reloaded {
                     // Reloaded before its probation was through: not a
                     // failure. It runs on probation again.
@@ -3884,12 +4468,9 @@ impl Watchdog {
                         // what the next start holds on.
                         self.keep_held(&p.to, file.as_ref());
                     }
-                    // A gateway the hub started from the new program before
-                    // it was through (`degraded` on the hub's own stage)
-                    // counts as one the gateway's stage started: the
-                    // rollback's marker keeps it, so a rollback a stop cuts
-                    // short and the next start finishes stops it too.
-                    p.gateway_entered |= self.gateway_replaced.load(Ordering::SeqCst);
+                    // The rollback's marker keeps `gateway_entered`, so a
+                    // rollback a stop cuts short and the next start finishes
+                    // stops that gateway too.
                     self.roll_back(&p, &ended.why());
                     if p.gateway_entered {
                         // The gateway the failed hub started from the new
@@ -3897,8 +4478,11 @@ impl Watchdog {
                         // one started between two looks, or before a
                         // reload or a restart, too): stopped, so the hub
                         // that starts next starts its own, from the program
-                        // put back. Never on a failure in the hub's own
-                        // stage, which leaves the gateway as it was.
+                        // put back. On a failure in the hub's own stage,
+                        // only where `/healthz` said `starting` or `degraded`
+                        // there, in this run or one before a reload or a
+                        // restart, or the gateway's stage was entered before
+                        // one; else it is left as it was.
                         eprintln!("pill-watchdog: stopping the gateway started on probation");
                         self.stop_gateway();
                     }
@@ -4316,7 +4900,9 @@ mod tests {
     #[cfg(unix)]
     /// Cua Driver's folder is installed, upgraded and rolled back whole,
     /// where pill-node looks for it: `../share/pill/cua/`, or `cua/` beside
-    /// the programs when an install keeps it there.
+    /// the programs when an install keeps it there. A driver before 0.87.0
+    /// has `cua-cursor-theme` beside it, a later one does not: it goes with
+    /// the old folder, and is back with it.
     #[test]
     fn cua_driver_is_installed_upgraded_and_rolled_back_with_the_release() {
         use std::os::unix::fs::PermissionsExt;
@@ -4324,7 +4910,8 @@ mod tests {
         let (install, staged) = staged_release(&dir);
         let stage_cua = |staged: &Path, version: &str| {
             fs::create_dir_all(staged.join("cua")).unwrap();
-            for name in ["cua-driver", "cua-cursor-theme"] {
+            let names: &[&str] = if version == "0.87.0" { &["cua-driver"] } else { &["cua-driver", "cua-cursor-theme"] };
+            for name in names {
                 fs::write(staged.join("cua").join(name), format!("{name} {version}")).unwrap();
                 fs::set_permissions(staged.join("cua").join(name), fs::Permissions::from_mode(0o755)).unwrap();
             }
@@ -4353,12 +4940,13 @@ mod tests {
         let next = install.join(".staging-3");
         fs::create_dir_all(&next).unwrap();
         fs::write(next.join("pill-hub"), "newer hub").unwrap();
-        stage_cua(&next, "0.74.0");
+        stage_cua(&next, "0.87.0");
         let planned = plan_with_overrides(&install, &next, None, None, None).unwrap();
         assert!(planned.contains(&("cua".to_owned(), "../share/pill/cua".to_owned())), "where it is now: {planned:?}");
         let (swapped, added) = swap_planned(&install, &next, planned, |_, _| Ok(())).unwrap();
-        assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.74.0");
-        assert_eq!(fs::read_to_string(dir.join("share/pill/cua/cua-cursor-theme")).unwrap(), "cua-cursor-theme 0.74.0", "the pair moves together");
+        assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.87.0");
+        assert!(!dir.join("share/pill/cua/cua-cursor-theme").exists(), "nothing of the old driver's is left beside the new one");
+        assert_eq!(fs::read_to_string(dir.join("share/pill/cua.prev/cua-cursor-theme")).unwrap(), "cua-cursor-theme 0.73.7", "kept with it");
         assert_eq!(fs::read_to_string(dir.join("share/pill/cua.prev/cua-driver")).unwrap(), "cua-driver 0.73.7", "the old one kept for a rollback");
         unswap(&install, &swapped, &added).unwrap();
         assert_eq!(fs::read_to_string(&driver).unwrap(), "cua-driver 0.73.7", "rolled back whole");
@@ -4369,7 +4957,7 @@ mod tests {
         let (install, staged) = staged_release(&flat);
         fs::create_dir_all(install.join("cua")).unwrap();
         fs::write(install.join("cua/cua-driver"), "old").unwrap();
-        stage_cua(&staged, "0.74.0");
+        stage_cua(&staged, "0.87.0");
         let planned = plan_with_overrides(&install, &staged, None, None, None).unwrap();
         assert!(planned.contains(&("cua".to_owned(), "cua".to_owned())), "{planned:?}");
         let _ = fs::remove_dir_all(&dir);
@@ -4963,9 +5551,8 @@ mod tests {
 
     /// The gateway's stage: a slow drain is waited for up to its own budget
     /// and never failed for the hub's probation being over; the start has
-    /// its own budget from when the new gateway is started; trouble, a
-    /// `/healthz` that fails, or one that does not answer three times in a
-    /// row fails it.
+    /// its own budget from when the new gateway is started; trouble, or a
+    /// `/healthz` that does not answer three times in a row fails it.
     #[test]
     fn the_gateways_stage_waits_out_a_slow_drain_and_fails_a_new_gateway_in_trouble() {
         let budgets = GatewayBudgets { drain: Duration::from_secs(190), start: Duration::from_secs(60), settle: Duration::from_secs(3) };
@@ -5003,10 +5590,8 @@ mod tests {
         let failed = probe.hear(said("degraded"), Instant::now(), budgets).unwrap().unwrap_err();
         assert!(failed.contains("degraded"), "{failed}");
 
-        // `/healthz` fails, or does not answer three times in a row (two
-        // are forgiven once it answers again).
-        let mut probe = GatewayProbe::new(GatewayUpgrade::Draining);
-        assert!(probe.hear(Some(json!({ "status": 503, "ok": false })), Instant::now(), budgets).unwrap().is_err());
+        // `/healthz` does not answer three times in a row (two are forgiven
+        // once it answers again).
         let mut probe = GatewayProbe::new(GatewayUpgrade::Draining);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
@@ -5014,6 +5599,279 @@ mod tests {
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert!(probe.hear(None, Instant::now(), budgets).unwrap().unwrap_err().contains("3 times in a row"));
+    }
+
+    const PROBE_BUDGETS: GatewayBudgets = GatewayBudgets { drain: Duration::from_secs(190), start: Duration::from_secs(60), settle: Duration::from_secs(3) };
+
+    /// `/healthz` of a hub whose gateway is `word`: healthy, or its runner
+    /// stalled.
+    fn runner_said(runner: &str, word: &str) -> Option<Value> {
+        let ok = runner != "stalled";
+        Some(json!({ "status": if ok { 200 } else { 503 }, "ok": ok, "phase": "healthy", "version": "0.2.0", "gateway_upgrade": word, "runner": runner, "runner_lag_ms": if ok { 12 } else { 60_186 }, "runner_rev_lag": 4 }))
+    }
+
+    /// A hub that fails `/healthz` for less than the grace is no failed
+    /// update, however often, as long as it is healthy in between; one that
+    /// fails it for the whole grace is, and says what `/healthz` said.
+    #[test]
+    fn a_healthz_that_fails_for_a_moment_is_waited_out_and_one_that_keeps_failing_is_not() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let hear = |probe: &mut GatewayProbe, runner: &str, word: &str, ms: u64| probe.hear(runner_said(runner, word), at(ms), PROBE_BUDGETS);
+
+        // One poll of it, then again for just under the grace.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 250), None, "one poll");
+        assert_eq!(hear(&mut probe, "healthy", "draining", 1_250), None);
+        assert_eq!(probe.unhealthy_since, None);
+        for ms in (2_000..12_000).step_by(250) {
+            assert_eq!(hear(&mut probe, "stalled", "draining", ms), None, "{ms} ms");
+        }
+        assert_eq!(hear(&mut probe, "healthy", "starting", 12_000), None, "healthy again: the streak is over");
+        assert_eq!(hear(&mut probe, "stalled", "starting", 12_250), None, "a new streak");
+        assert_eq!(hear(&mut probe, "healthy", "ready", 13_000), None);
+        assert_eq!(hear(&mut probe, "healthy", "ready", 16_000), Some(Ok(())));
+
+        // The whole grace; a poll with no answer in it ends no streak.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 1_000), None);
+        assert_eq!(probe.hear(None, at(5_000), PROBE_BUDGETS), None);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 10_999), None);
+        let failed = hear(&mut probe, "stalled", "draining", 11_000).unwrap().unwrap_err();
+        assert!(failed.contains("60186") && failed.ends_with(" for 10 s while the gateway was draining"), "{failed}");
+
+        // 200 with `ok` false is no better.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let not_ok = || Some(json!({ "status": 200, "ok": false }));
+        assert_eq!(probe.hear(not_ok(), at(0), PROBE_BUDGETS), None);
+        assert_eq!(probe.last, GatewayUpgrade::Starting, "it named no stage: not taken for ready");
+        assert!(probe.hear(not_ok(), at(10_000), PROBE_BUDGETS).unwrap().is_err());
+    }
+
+    /// At the end of the hub's own stage too: a `/healthz` that fails for a
+    /// moment is asked again, and the first healthy answer ends it; one that
+    /// fails for the whole grace fails the stage, and never later than that.
+    #[test]
+    fn a_healthz_that_fails_for_a_moment_at_the_end_of_the_hubs_stage_is_asked_again() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let probation = Duration::from_millis(DEFAULT_PROBATION_MS);
+        let stalled = |word| runner_said("stalled", word).unwrap();
+        let healthy = |word| runner_said("healthy", word).unwrap();
+
+        // Healthy at once, wherever its gateway is.
+        for (word, gateway) in [("none", GatewayUpgrade::Settled), ("ready", GatewayUpgrade::Settled), ("waiting", GatewayUpgrade::Waiting), ("starting", GatewayUpgrade::Starting)] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&healthy(word)), t0), Some(Ok(gateway)), "{word}");
+        }
+
+        // Failing for just under the grace, then healthy.
+        let mut probe = HubProbe::new_at(probation, t0);
+        for ms in (0..10_000).step_by(250) {
+            assert_eq!(probe.hear(Some(&stalled("waiting")), at(ms)), None, "{ms} ms");
+        }
+        assert_eq!(probe.hear(Some(&healthy("waiting")), at(9_999)), Some(Ok(GatewayUpgrade::Waiting)));
+
+        // The whole grace: failed, with what it said and nothing added.
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(500)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(10_499)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(10_500)), Some(Err(stalled("waiting").to_string())));
+
+        // 200 with `ok` false, or a failure that names no gateway, is no
+        // healthy hub.
+        for said in [json!({ "status": 200, "ok": false }), json!({ "status": 503, "ok": true })] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&said), t0), None, "{said}");
+        }
+
+        // Not answering: three times in a row, and no answer in between
+        // makes the grace longer.
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(None, at(0)), None);
+        assert_eq!(probe.hear(None, at(250)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(500)), None, "it answered: counted anew");
+        assert_eq!(probe.hear(None, at(750)), None);
+        assert_eq!(probe.hear(None, at(1_000)), None);
+        assert_eq!(probe.hear(None, at(1_250)), Some(Err("nothing".into())));
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(None, at(0)), None);
+        assert_eq!(probe.hear(None, at(10_000)), Some(Err("nothing".into())));
+
+        // A gateway in trouble is not waited for, healthy or not.
+        for said in [stalled("degraded"), healthy("degraded")] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&said), t0), Some(Ok(GatewayUpgrade::Degraded)));
+        }
+
+        // Never longer than the probation itself: none, for one of 0.
+        let mut probe = HubProbe::new_at(Duration::from_millis(600), t0);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(0)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(599)), None);
+        assert!(probe.hear(Some(&stalled("waiting")), at(600)).unwrap().is_err());
+        assert!(HubProbe::new_at(Duration::ZERO, t0).hear(Some(&stalled("waiting")), t0).unwrap().is_err());
+    }
+
+    /// What does not wait for the grace: a gateway said to be in trouble,
+    /// and the budgets, which run on through failures.
+    #[test]
+    fn a_failing_healthz_still_fails_at_once_on_a_degraded_gateway_or_a_spent_budget() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "degraded"), at(1), PROBE_BUDGETS), Some(Err(degraded_said())));
+        assert_eq!(probe.last, GatewayUpgrade::Degraded);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(probe.hear(runner_said("healthy", "draining"), at(189), PROBE_BUDGETS), None);
+        let failed = probe.hear(runner_said("stalled", "draining"), at(191), PROBE_BUDGETS).unwrap().unwrap_err();
+        assert!(failed.contains("draining for longer than 190 s"), "{failed}");
+
+        // A new gateway first said started by an answer that failed: its
+        // budget runs from there.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "starting"), at(5), PROBE_BUDGETS), None);
+        assert_eq!(probe.starting, Some(at(5)));
+        assert_eq!(probe.hear(runner_said("healthy", "starting"), at(65), PROBE_BUDGETS), None);
+        assert!(probe.hear(runner_said("healthy", "starting"), at(66), PROBE_BUDGETS).unwrap().unwrap_err().contains("did not say hello"));
+    }
+
+    /// A failure breaks the settle, which begins again; past the start's
+    /// budget too, where no failure to say hello is made of it. A hub that
+    /// goes on failing now and then is not waited for without end.
+    #[test]
+    fn a_failing_healthz_begins_the_settle_again_but_not_for_ever() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(58), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(runner_said("stalled", "ready"), at(60), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(None, at(61), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(62), PROBE_BUDGETS), None, "4 s since the first ready, not without a break");
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(65), PROBE_BUDGETS), Some(Ok(())));
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let ended = (1..200).find_map(|s| probe.hear(runner_said(if s % 2 == 0 { "stalled" } else { "healthy" }, "ready"), at(s), PROBE_BUDGETS).map(|verdict| (s, verdict)));
+        let (s, verdict) = ended.expect("it ends");
+        assert_eq!(s, 66, "past the start's budget and a settle, from the first ready at 1 s");
+        assert!(verdict.unwrap_err().contains("on and off"));
+    }
+
+    /// A gateway that was ready, fell over and is ready again has the whole
+    /// grace for a failure after that: the time since it was first ready,
+    /// before it fell over, does not cut it short.
+    #[test]
+    fn a_gateway_ready_again_after_a_restart_has_the_whole_grace() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        for fell_to in ["starting", "waiting", "draining"] {
+            let ready_again = || {
+                let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+                assert_eq!(probe.hear(runner_said("healthy", "ready"), at(2_000), PROBE_BUDGETS), None);
+                assert_eq!(probe.hear(runner_said("healthy", fell_to), at(3_000), PROBE_BUDGETS), None);
+                assert_eq!(probe.first_ready, None, "{fell_to}");
+                assert_eq!(probe.hear(runner_said("healthy", "ready"), at(59_500), PROBE_BUDGETS), None);
+                for ms in (62_000..72_000).step_by(250) {
+                    assert_eq!(probe.hear(runner_said("stalled", "ready"), at(ms), PROBE_BUDGETS), None, "{fell_to}: {ms} ms");
+                }
+                probe
+            };
+            // Healthy again just inside the grace: through, a settle later.
+            let mut probe = ready_again();
+            assert_eq!(probe.hear(runner_said("healthy", "ready"), at(71_999), PROBE_BUDGETS), None);
+            assert_eq!(probe.hear(runner_said("healthy", "ready"), at(74_999), PROBE_BUDGETS), Some(Ok(())), "{fell_to}");
+            // Not healthy by its end: failed for that, not for "on and off".
+            let failed = ready_again().hear(runner_said("stalled", "ready"), at(72_000), PROBE_BUDGETS).unwrap().unwrap_err();
+            assert!(failed.ends_with(" for 10 s while the gateway was ready"), "{fell_to}: {failed}");
+        }
+
+        // Falling over again and again is still bounded, by the start's
+        // budget from the first start.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let ended = (1..200).find_map(|s| probe.hear(runner_said("healthy", if s % 2 == 0 { "starting" } else { "ready" }), at(s * 1_000), PROBE_BUDGETS).map(|verdict| (s, verdict)));
+        let (s, verdict) = ended.expect("it ends");
+        assert_eq!(s, 62);
+        assert!(verdict.unwrap_err().contains("did not say hello"));
+
+        // Budgets as long as can be add up to no overflow.
+        let longest = GatewayBudgets { drain: Duration::MAX, start: Duration::MAX, settle: Duration::MAX };
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "ready"), at(1_000), longest), None);
+    }
+
+    /// Every reason the watchdog rolls back for reads back as one that can
+    /// be shown, so the reader never drifts from the writers.
+    #[test]
+    fn every_rollback_reason_the_watchdog_writes_can_be_shown() {
+        let detail = |reason: &str| rollback_detail(&json!({ "result": "rolled_back", "reason": reason }));
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut unhealthy = vec!["nothing".to_owned(), degraded_said()];
+        let mut fail = |from: GatewayUpgrade, heard: &[(Option<Value>, u64)]| {
+            let mut probe = GatewayProbe::new_at(from, t0);
+            let said = heard.iter().find_map(|(said, s)| probe.hear(said.clone(), at(*s), PROBE_BUDGETS)).expect("a verdict").unwrap_err();
+            unhealthy.push(said);
+        };
+        fail(GatewayUpgrade::Draining, &[(None, 1), (None, 2), (None, 3)]);
+        fail(GatewayUpgrade::Draining, &[(runner_said("healthy", "draining"), 191)]);
+        fail(GatewayUpgrade::Starting, &[(runner_said("healthy", "starting"), 61)]);
+        fail(GatewayUpgrade::Starting, &[(runner_said("healthy", "ready"), 1), (runner_said("stalled", "ready"), 65)]);
+        let exited = |code, signal, healthy, during_gateway| Ended::Exited { code, signal, healthy, during_gateway };
+        let mut ends: Vec<Ended> = unhealthy.into_iter().map(|said| Ended::Unhealthy { said }).collect();
+        ends.extend([
+            exited(Some(3), None, false, false),
+            exited(Some(3), None, false, true),
+            exited(None, Some(9), false, false),
+            exited(None, Some(9), false, true),
+            exited(None, None, false, false),
+            Ended::Stalled { phase: "booting".into(), part: Some("clients".into()) },
+            Ended::Stalled { phase: "binding".into(), part: None },
+        ]);
+        for ended in ends {
+            assert_eq!(detail(&ended.why()), Some(ended.why()));
+        }
+
+        // A swap cut short is said as it is; one not made, without why.
+        assert_eq!(detail(SWAP_INTERRUPTED).as_deref(), Some("the watchdog stopped in the middle of the swap"));
+        for why in ["the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)", "pending.json: No space left on device (os error 28)", ""] {
+            assert_eq!(detail(&format!("{SWAP_NOT_MADE}{why}")).as_deref(), Some("the swap could not be made"), "{why}");
+        }
+
+        // A body is cut to its state words and numbers, whichever stage it
+        // failed and whichever watchdog wrote it.
+        let body = runner_said("stalled", "draining").unwrap();
+        let shown = "/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186, runner_rev_lag 4";
+        for end in ["", " while the gateway was draining", " for 10 s while the gateway was draining"] {
+            assert_eq!(detail(&format!("/healthz said {body}{end}")), Some(format!("{shown}{end}")));
+        }
+    }
+
+    /// Words that are not the watchdog's own are never shown: an OS error, a
+    /// path, or what a `/healthz` body holds beside its state.
+    #[test]
+    fn a_rollback_reason_never_shows_a_path_an_error_or_a_secret() {
+        let detail = |reason: &str| rollback_detail(&json!({ "result": "rolled_back", "reason": reason }));
+        for reason in [
+            "",
+            "not healthy",
+            "the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)",
+            "pending.json: No space left on device (os error 28)",
+            "it exited (3) before it was healthy: token=abc",
+            "it exited (three) before it was healthy",
+            "it exited (000000000000000000003) before it was healthy",
+            "the watchdog stopped in the middle of the swap: /home/ada",
+            "it said nothing for too long while booting:/home/ada",
+            "/healthz said {\"status\":503",
+            "/healthz said {} while the gateway was draining",
+            "/healthz said {\"status\":503} and /home/ada",
+        ] {
+            assert_eq!(detail(reason), None, "{reason}");
+        }
+        let long = "a".repeat(41);
+        let body = json!({ "status": 503, "phase": "/home/ada", "runner": "Bearer abc", "part": long, "runner_lag_ms": -1, "error": "secret", "gateway_upgrade": { "token": "abc" } });
+        assert_eq!(detail(&format!("/healthz said {body}")).as_deref(), Some("/healthz said status 503"));
+        for result in ["done", "refused"] {
+            assert_eq!(rollback_detail(&json!({ "result": result, "reason": "it exited (3) before it was healthy" })), None);
+        }
     }
 
     /// A new gateway that says hello and falls over at once (`ready`, then
@@ -5165,6 +6023,564 @@ mod tests {
         assert_eq!(left().len(), KEEP_FAILED);
         assert!(!left().contains(&of(1)));
         assert_eq!((failed_at("failed-x-1"), failed_at("failed-x"), failed_at("pre-x")), (Some(1), Some(0), None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes of a database, and so of each copy of it, on [`disk`].
+    const DB: u64 = 1_000;
+
+    /// A disk of `size` bytes that `data` alone is on, as [`free_bytes`]
+    /// would say it: what its databases, live and in `backups`, leave free.
+    fn disk(data: &Path, size: u64) -> impl Fn(&Path) -> Option<u64> {
+        fn held(dir: &Path) -> u64 {
+            let of = |path: PathBuf| match path.is_dir() {
+                true => held(&path),
+                false if path.extension().is_some_and(|end| end == "db") => fs::metadata(&path).map_or(0, |meta| meta.len()),
+                false => 0,
+            };
+            fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| of(entry.path())).sum()
+        }
+        let data = data.to_path_buf();
+        move |_| Some(size.saturating_sub(held(&data)))
+    }
+
+    /// The name of a failed run's folder made at `n`, on one clock with
+    /// [`backups_of`]'s snapshots.
+    fn failed_of(n: i64) -> String {
+        format!("failed-0.2.0-{}", 1_790_000_000_000 + n)
+    }
+
+    /// `data` with a database and a copy of it in each of its backups:
+    /// `pre-<n>` for each of `snapshots` and [`failed_of`] each of `failed`,
+    /// each made at its `n`.
+    fn backups_of(name: &str, snapshots: &[i64], failed: &[i64]) -> PathBuf {
+        let data = scratch(name);
+        fs::write(data.join("record.db"), vec![1; DB as usize]).unwrap();
+        let copy = |name: String| {
+            let dir = data.join("backups").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("record.db"), vec![0; DB as usize]).unwrap();
+            dir
+        };
+        for n in snapshots {
+            fs::write(copy(format!("pre-{n}")).join("snapshot.json"), json!({ "files": ["record.db"], "at": 1_790_000_000_000 + n }).to_string()).unwrap();
+        }
+        for n in failed {
+            copy(failed_of(*n));
+        }
+        data
+    }
+
+    #[test]
+    fn with_room_on_the_disk_or_none_known_the_count_alone_decides() {
+        for (name, size) in [("room-ample", Some(1_000 * DB)), ("room-unknown", None)] {
+            let dir = backups_of(name, &[1, 3, 5, 7, 9], &[2, 4, 6, 8, 10]);
+            let ample = size.map(|size| disk(&dir, size));
+            prune_snapshots(&dir, &[dir.join("backups/pre-9")], SystemTime::now(), &|at| ample.as_ref().and_then(|free| free(at)));
+            assert_eq!(names_in(&dir.join("backups")), [failed_of(6).as_str(), failed_of(8).as_str(), failed_of(10).as_str(), "pre-5", "pre-7", "pre-9"], "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn short_of_room_the_oldest_backups_go_first_and_no_more_than_it_takes() {
+        // Live and six copies: 7 of the disk's. Room for two more copies
+        // is wanted.
+        for (size, gone) in [(9, 0), (8, 1), (7, 2), (6, 3), (5, 4), (4, 4), (0, 4)] {
+            let dir = backups_of(&format!("room-short-{size}"), &[2, 3, 6], &[1, 4, 5]);
+            prune_snapshots(&dir, &[dir.join("backups/pre-6")], SystemTime::now(), &disk(&dir, size * DB));
+            let mut left: Vec<String> = [failed_of(1), "pre-2".into(), "pre-3".into(), failed_of(4), failed_of(5), "pre-6".into()].into_iter().skip(gone).collect();
+            left.sort();
+            assert_eq!(names_in(&dir.join("backups")), left, "a disk of {size} copies");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn short_of_room_nothing_a_probation_or_a_rollback_needs_is_deleted() {
+        let full = |_: &Path| Some(0);
+        let prune = |dir: &Path, kept: &str| prune_snapshots(dir, &[dir.join("backups").join(kept)], SystemTime::now(), &full);
+        // On probation: the oldest snapshot would be put back, and the
+        // rollback under way began to fill the oldest folder.
+        let dir = backups_of("room-pending", &[1, 3, 5], &[2, 4, 6]);
+        let backups = dir.join("backups");
+        write_json(&upgrade_dir(&dir).join("pending.json"), &json!({ "snapshot": backups.join("pre-1"), "kept": [backups.join(failed_of(2))] })).unwrap();
+        prune(&dir, "pre-5");
+        assert_eq!(names_in(&backups), [failed_of(2).as_str(), failed_of(6).as_str(), "pre-1", "pre-5"]);
+        let _ = fs::remove_dir_all(&dir);
+
+        // One being made, with no `snapshot.json` yet, beside one kept that
+        // is not the newest.
+        let dir = backups_of("room-building", &[1, 3, 5], &[]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(backups.join("pre-room-building")).unwrap();
+        let held = Building::enter(&backups.join("pre-room-building"));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), ["pre-1", "pre-5", "pre-room-building"]);
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+
+        // One of the same name being made in another hub's folder keeps none
+        // here.
+        let dir = backups_of("room-building-elsewhere", &[1, 3], &[]);
+        let held = Building::enter(&dir.join("elsewhere/backups/pre-1"));
+        prune(&dir, "pre-3");
+        assert_eq!(names_in(&dir.join("backups")), ["pre-3"]);
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+
+        // The last rollback, resumed, split the failed run's databases over
+        // more folders than are kept: the hub has them all to read yet.
+        let dir = backups_of("room-split", &[1], &[2, 3, 4, 5, 6, 7]);
+        let backups = dir.join("backups");
+        let said = |result: &str, key: &str, value: Value| write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": result, key: value })).unwrap();
+        said("rolled_back", "kept_folders", json!([backups.join(failed_of(3)), backups.join(failed_of(4)), backups.join(failed_of(5)), backups.join(failed_of(6))]));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(3).as_str(), failed_of(4).as_str(), failed_of(5).as_str(), failed_of(6).as_str(), failed_of(7).as_str(), "pre-1"]);
+        // As an older watchdog said it.
+        said("rolled_back", "kept", json!(backups.join(failed_of(4))));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(4).as_str(), failed_of(7).as_str(), "pre-1"]);
+        // The next update went through: the newest alone.
+        said("done", "kept_folders", json!([backups.join(failed_of(4))]));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(7).as_str(), "pre-1"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_made_anew_since_a_prune_found_the_old_one_is_not_deleted() {
+        let dir = backups_of("room-anew", &[1, 2], &[]);
+        let (snapshots, _) = backups_in(&dir, &[], false).unwrap();
+        let old = snapshots.last().unwrap();
+        assert!(old.dir.ends_with("pre-1"), "the premise");
+        fs::write(old.dir.join("snapshot.json"), json!({ "files": ["record.db"], "at": now_ms() }).to_string()).unwrap();
+        discard(&dir, old);
+        assert_eq!(names_in(&dir.join("backups")), ["pre-1", "pre-2"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// As [`stale_warm_sweeps_never_delete_through_a_folder_holding_data`],
+    /// for old backups deleted by count and for room.
+    #[cfg(unix)]
+    #[test]
+    fn old_backups_are_never_deleted_through_a_folder_holding_data_or_a_link() {
+        for (n, holds) in ["pre-0", "failed-0"].into_iter().enumerate() {
+            let root = scratch(&format!("room-holds-data-{n}"));
+            let outer = root.join("outer");
+            let data = outer.join(holds).join("data");
+            fs::create_dir_all(&data).unwrap();
+            fs::write(data.join("record.db"), "live").unwrap();
+            std::os::unix::fs::symlink(&outer, data.join("backups")).unwrap();
+            for old in ["pre-a", "pre-b", "pre-c", "pre-d", "failed-1", "failed-2", "failed-3", "failed-4"] {
+                fs::create_dir_all(outer.join(old)).unwrap();
+                fs::write(outer.join(old).join("snapshot.json"), json!({ "files": [], "at": 1 + old.as_bytes()[old.len() - 1] as i64 }).to_string()).unwrap();
+            }
+            let elsewhere = root.join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::write(elsewhere.join("keep"), "kept").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, outer.join("pre-link")).unwrap();
+
+            prune_snapshots(&data, &[], SystemTime::now(), &|_| Some(0));
+            assert_eq!(fs::read_to_string(data.join("record.db")).unwrap(), "live", "{holds}");
+            let mut left = vec!["failed-4", "pre-d", holds];
+            left.sort();
+            assert_eq!(names_in(&outer), left, "the folder holding data is left under its own name");
+            assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "kept", "a link goes, not what it names");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Copies as [`copy_file_with`] does, failing as a full disk would, and
+    /// notes what `backups` held as the first copy began.
+    fn copy_onto<'a>(data: &'a Path, free: &'a dyn Fn(&Path) -> Option<u64>, before: &'a std::cell::RefCell<Vec<String>>) -> impl Fn(&Path, &Path, bool) -> std::io::Result<bool> + 'a {
+        move |src, dst, allow| {
+            if before.borrow().is_empty() {
+                *before.borrow_mut() = names_in(&data.join("backups"));
+            }
+            if free(data).unwrap() < fs::metadata(src)?.len() {
+                return Err(std::io::Error::other("no space left (injected)"));
+            }
+            copy_file_with(src, dst, allow)
+        }
+    }
+
+    #[test]
+    fn a_snapshot_that_would_not_fit_has_old_backups_deleted_first() {
+        // Live and six copies fill the disk but for half a copy.
+        for (name, version, gone) in [
+            ("fit-new", "0.3.0", vec![failed_of(1)]),
+            // One of the same version from before is put aside, and goes
+            // before any other.
+            ("fit-again", "6", vec!["pre-6".to_owned()]),
+        ] {
+            let dir = backups_of(name, &[2, 3, 6], &[1, 4, 5]);
+            let backups = dir.join("backups");
+            let (free, before) = (disk(&dir, 7 * DB + DB / 2), std::cell::RefCell::new(Vec::new()));
+            let had = names_in(&backups);
+            let made = snapshot_using(&dir, version, None, false, &copy_onto(&dir, &free, &before), &free).unwrap();
+            assert_eq!(fs::read(made.dir.join("record.db")).unwrap(), vec![1; DB as usize], "{name}: whole");
+            let mut left: Vec<String> = had.into_iter().filter(|n| !gone.contains(n)).chain([format!("pre-{version}")]).collect();
+            left.sort();
+            assert_eq!(before.into_inner(), left, "{name}: only what it took, before the copy");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // Where nothing old can make it fit, the newest of each are left,
+        // and the copy says what is wrong.
+        let dir = backups_of("fit-never", &[2, 3], &[1, 4]);
+        let (free, before) = (disk(&dir, 3 * DB + DB / 2), std::cell::RefCell::new(Vec::new()));
+        let err = snapshot_using(&dir, "0.3.0", None, false, &copy_onto(&dir, &free, &before), &free).unwrap_err();
+        assert_eq!(err.to_string(), "no space left (injected)");
+        assert_eq!(names_in(&dir.join("backups")), [failed_of(4).as_str(), "pre-3"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_that_fits_or_is_made_from_the_warm_copy_deletes_nothing() {
+        // Live and four copies, and either the room for one more and a tenth
+        // of it to spare, or the warm copy and no room at all.
+        for (name, warm, size) in [("fits", false, 6 * DB + DB / 10), ("fits-warm", true, 6 * DB)] {
+            let dir = backups_of(name, &[2, 3], &[1, 4]);
+            let warm = warm.then(|| warm_for(&dir, "0.3.0", &["record.db"], true));
+            let (free, before) = (disk(&dir, size), std::cell::RefCell::new(Vec::new()));
+            let made = snapshot_using(&dir, "0.3.0", warm.as_deref(), false, &copy_onto(&dir, &free, &before), &free).unwrap();
+            assert_eq!(made.method, if warm.is_some() { "warm_pinned" } else { "copy" });
+            assert_eq!(names_in(&dir.join("backups")), [failed_of(1).as_str(), failed_of(4).as_str(), "pre-0.3.0", "pre-2", "pre-3"], "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn after_a_rollback_old_failed_runs_go_and_never_what_it_left() {
+        let dir = backups_of("room-rolled-back", &[1, 3], &[2, 4]);
+        let backups = dir.join("backups");
+        let snap = backups.join("pre-3");
+        let left = restore(&dir, &snap, "0.2.0").unwrap();
+        // The clock gone back since: what this rollback left is by its name
+        // the oldest, and nothing on disk says it is needed.
+        let folder = backups.join("failed-0.2.0-1");
+        fs::rename(&left, &folder).unwrap();
+        prune_snapshots(&dir, &[folder.clone(), snap.clone()], SystemTime::now(), &|_| Some(0));
+        assert_eq!(names_in(&backups), ["failed-0.2.0-1", failed_of(4).as_str(), "pre-3"]);
+        assert_eq!(fs::read(folder.join("record.db")).unwrap(), vec![1; DB as usize], "the failed run's, whole");
+        assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A watchdog for `data`, its install folder beside the backups.
+    fn watchdog_on(data: &Path) -> Watchdog {
+        let mut options = Options::from_env(data.to_path_buf(), "127.0.0.1:0".into());
+        options.install = data.join("bin");
+        fs::create_dir_all(&options.install).unwrap();
+        Watchdog::bind(options).unwrap()
+    }
+
+    /// The update to `to` on probation, `pre-<to>` its snapshot, said in
+    /// `pending.json` as a swap leaves it.
+    fn on_probation(data: &Path, to: &str) -> Pending {
+        let pending = Pending { to: to.into(), snapshot: data.join("backups").join(format!("pre-{to}")), ..pending_for(data) };
+        write_json(&upgrade_dir(data).join("pending.json"), &serde_json::to_value(&pending).unwrap()).unwrap();
+        pending
+    }
+
+    /// What a disk has free while a rollback makes room, by `disk`; not
+    /// known from its marker on, so its prune goes by the count alone.
+    fn until_marked(data: &Path, disk: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static) -> Free {
+        let pending = upgrade_dir(data).join("pending.json");
+        Arc::new(move |at| {
+            let marked = fs::read(&pending).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_none_or(|said| !said["rolling_back"].is_null());
+            if marked {
+                None
+            } else {
+                disk(at)
+            }
+        })
+    }
+
+    /// Has the copy back of `snapshot` fail with the databases moved aside
+    /// and none back yet: it lists first a file of a folder `data` has not.
+    fn fail_the_copy_back(snapshot: &Path) {
+        fs::create_dir_all(snapshot.join("sub")).unwrap();
+        fs::write(snapshot.join("sub/first"), "").unwrap();
+        fs::write(snapshot.join("snapshot.json"), json!({ "files": ["sub/first", "record.db"], "at": snapshot_at(snapshot) }).to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_rollback_makes_room_before_its_marker_and_the_databases() {
+        for fails in [false, true] {
+            // Live and six copies, and room for half of one more.
+            let dir = backups_of(&format!("back-room-{fails}"), &[1, 3, 5], &[2, 4, 6]);
+            let backups = dir.join("backups");
+            // A warm copy no hub is there to be making.
+            fs::create_dir_all(backups.join(".pre-9.warm")).unwrap();
+            if fails {
+                fail_the_copy_back(&backups.join("pre-5"));
+            }
+            let watchdog = watchdog_on(&dir);
+            let pending = on_probation(&dir, "5");
+            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 7 * DB + DB / 2)));
+            assert_eq!(prune.is_none(), fails, "one that went wrong deletes nothing after");
+            let last = said_in(&dir, "last.json").unwrap();
+            assert_eq!(last["problems"].as_array().unwrap().is_empty(), !fails, "{last}");
+            let own = PathBuf::from(last["kept"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned();
+            // The oldest went for room, which the count would have left; then,
+            // after one that went well, by the count, the oldest failed run's.
+            let mut left = vec![failed_of(4), failed_of(6), own, "pre-3".into(), "pre-5".into()];
+            if let Some(prune) = prune {
+                prune.join().unwrap();
+                assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
+            } else {
+                left.push(failed_of(2));
+            }
+            left.sort();
+            assert_eq!(names_in(&backups), left, "fails={fails}");
+            drop(watchdog);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_rollback_short_of_room_deletes_what_an_earlier_one_left_and_never_its_own() {
+        // The one snapshot, and what the rollback before this one left,
+        // named by `last.json` or, an update having gone through since, not.
+        for result in ["rolled_back", "done"] {
+            let dir = backups_of(&format!("back-earlier-{result}"), &[2], &[1]);
+            let backups = dir.join("backups");
+            write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": result, "kept_folders": [backups.join(failed_of(1))] })).unwrap();
+            // Neither a swap's snapshot nor a prune may take it.
+            snapshot_using(&dir, "3", None, false, &copy_file_with, &|_| Some(0)).unwrap();
+            prune_snapshots(&dir, &[backups.join("pre-2"), backups.join("pre-3")], SystemTime::now(), &|_| Some(0));
+            assert_eq!(names_in(&backups), [failed_of(1).as_str(), "pre-2", "pre-3"], "{result}");
+            fs::remove_dir_all(backups.join("pre-3")).unwrap();
+
+            let watchdog = watchdog_on(&dir);
+            let pending = on_probation(&dir, "2");
+            let prune = watchdog.roll_back_on(&pending, "it did not come up", false, until_marked(&dir, disk(&dir, 3 * DB + DB / 2)));
+            prune.expect("a whole rollback prunes").join().unwrap();
+            let own = PathBuf::from(said_in(&dir, "last.json").unwrap()["kept"].as_str().unwrap());
+            assert!(!backups.join(failed_of(1)).exists() && backups.join("pre-2").exists(), "{result}: {:?}", names_in(&backups));
+            assert_eq!(fs::read(own.join("record.db")).unwrap(), vec![1; DB as usize], "{result}: the failed run's, whole");
+            drop(watchdog);
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        // Resumed, with nothing free whatever goes: the folders its earlier
+        // runs moved the databases to stay, as do the newest snapshot, the one
+        // put back, and the one a restore that failed left needed.
+        let dir = backups_of("back-resumed", &[1, 2, 3, 6], &[4, 5, 7]);
+        let backups = dir.join("backups");
+        write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": "rolled_back", "kept_folders": [backups.join(failed_of(7))], "snapshots": [backups.join("pre-1")] })).unwrap();
+        let watchdog = watchdog_on(&dir);
+        let pending = Pending { rolling_back: Some("it did not come up".into()), rollback_id: Some("r1".into()), kept: vec![backups.join(failed_of(4)), backups.join(failed_of(5))], ..on_probation(&dir, "3") };
+        write_json(&watchdog.pending_path(), &serde_json::to_value(&pending).unwrap()).unwrap();
+        watchdog.roll_back_on(&pending, "", false, Arc::new(|_| Some(0))).expect("a whole rollback prunes").join().unwrap();
+        let last = said_in(&dir, "last.json").unwrap();
+        let own = folders_in(&last["kept_folders"]).pop().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let mut left = vec![failed_of(4), failed_of(5), own, "pre-1".into(), "pre-3".into(), "pre-6".into()];
+        left.sort();
+        assert_eq!(names_in(&backups), left);
+        assert_eq!(last["snapshots"], json!([backups.join("pre-1")]), "still not put back: {last}");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `data` after a rollback of `0.2.0` whose copy back of the record
+    /// failed: `pre-0.2.0` is the only whole copy of the databases.
+    fn after_a_failed_restore(name: &str) -> (PathBuf, Watchdog) {
+        let dir = backups_of(name, &[1, 2, 3, 4], &[1, 2, 3, 4, 5]);
+        let clean = dir.join("backups/pre-0.2.0");
+        fs::rename(dir.join("backups/pre-1"), &clean).unwrap();
+        fail_the_copy_back(&clean);
+        let watchdog = watchdog_on(&dir);
+        let had = names_in(&dir.join("backups"));
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None));
+        assert!(prune.is_none(), "after a restore that failed, nothing is deleted");
+        let last = said_in(&dir, "last.json").unwrap();
+        assert!(last["problems"][0].as_str().unwrap().starts_with("the databases: "), "the premise: {last}");
+        assert!(!dir.join("record.db").exists() && !watchdog.pending_path().exists(), "the premise");
+        assert_eq!(last["snapshots"], json!([clean]), "{last}");
+        let now = names_in(&dir.join("backups"));
+        assert!(had.iter().all(|name| now.contains(name)) && now.len() == had.len() + 1, "{had:?}, then {now:?}");
+        // The old hub starts on what is there, and what failed it is gone.
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("record.db"), vec![2; DB as usize]).unwrap();
+        (dir, watchdog)
+    }
+
+    #[test]
+    fn the_snapshot_a_failed_restore_did_not_put_back_stays_until_an_update_goes_through() {
+        let (dir, watchdog) = after_a_failed_restore("needed-other");
+        let backups = dir.join("backups");
+        let clean = backups.join("pre-0.2.0");
+        let whole = || fs::read(clean.join("record.db")).is_ok_and(|bytes| bytes == vec![0; DB as usize]);
+        let full = |_: &Path| Some(0);
+        // A swap to another version, and its prune, with nothing free.
+        let made = snapshot_using(&dir, "0.3.0", None, false, &copy_file_with, &full).unwrap();
+        prune_snapshots(&dir, std::slice::from_ref(&made.dir), SystemTime::now(), &full);
+        assert!(whole(), "{:?}", names_in(&backups));
+        // Rolled back whole, the databases are as before that swap: still
+        // without what the first restore failed to put back.
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.3.0"), "it did not come up", false, Arc::new(|_| Some(0)));
+        prune.expect("a whole rollback prunes").join().unwrap();
+        assert_eq!(said_in(&dir, "last.json").unwrap()["snapshots"], json!([clean]));
+        assert!(whole(), "{:?}", names_in(&backups));
+        // An update went through: it goes as any old one does.
+        watchdog.last(json!({ "result": "done" }), None);
+        prune_snapshots(&dir, &[made.dir], SystemTime::now(), &full);
+        assert!(!clean.exists());
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_update_tried_again_never_takes_the_snapshot_a_failed_restore_left() {
+        let (dir, watchdog) = after_a_failed_restore("needed-again");
+        let backups = dir.join("backups");
+        let clean = backups.join("pre-0.2.0");
+        let whole = || fs::read(clean.join("record.db")).is_ok_and(|bytes| bytes == vec![0; DB as usize]);
+        let full = |_: &Path| Some(0);
+        // Its copy fails, twice: each says so in `last.json`, as a swap that
+        // was not made does.
+        for _ in 0..2 {
+            let before = std::cell::RefCell::new(Vec::new());
+            snapshot_using(&dir, "0.2.0", None, false, &copy_onto(&dir, &full, &before), &full).unwrap_err();
+            assert!(before.into_inner().contains(&"pre-0.2.0".to_owned()), "there under its name all along");
+            watchdog.last(json!({ "result": "refused", "to": "0.2.0", "problems": [] }), None);
+            prune_snapshots(&dir, &[], SystemTime::now(), &full);
+            assert!(whole(), "{:?}", names_in(&backups));
+        }
+        // Made at last, beside it; and the next one in place of that.
+        for _ in 0..2 {
+            let made = snapshot_using(&dir, "0.2.0", None, false, &copy_file_with, &full).unwrap();
+            assert_eq!(made.dir, backups.join("pre-0.2.0_2"));
+            assert_eq!(fs::read(made.dir.join("record.db")).unwrap(), vec![2; DB as usize]);
+            assert!(whole(), "{:?}", names_in(&backups));
+        }
+        // Put back from it whole after all, it is needed no more.
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None));
+        prune.expect("a whole rollback prunes").join().unwrap();
+        assert_eq!(said_in(&dir, "last.json").unwrap()["snapshots"], Value::Null);
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A copy back that fails with its file begun, as on a disk that fills
+    /// up: a folder is opened as a file is, and cannot be read as one.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_back_that_fails_leaves_nothing_half_copied() {
+        let dir = backups_of("back-half", &[1, 2], &[]);
+        let snap = dir.join("backups/pre-2");
+        fs::remove_file(snap.join("record.db")).unwrap();
+        fs::create_dir_all(snap.join("record.db")).unwrap();
+        copy_file_with(&snap.join("record.db"), &dir.join("begun"), false).unwrap_err();
+        assert!(dir.join("begun").exists(), "the premise: it fails with its file begun");
+        let watchdog = watchdog_on(&dir);
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None));
+        assert!(prune.is_none(), "the premise: it failed");
+        assert!(!names_in(&dir).iter().any(|name| name.ends_with(RESTORING)), "{:?}", names_in(&dir));
+        let last = said_in(&dir, "last.json").unwrap();
+        assert!(last["problems"][0].as_str().unwrap().starts_with("the databases: "), "what failed is what is said: {last}");
+        assert_eq!(last["snapshots"], json!([snap]), "{last}");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_rollback_cut_short_had_half_copied_goes_before_any_backup() {
+        let dir = backups_of("back-cut-short", &[1, 2, 3], &[]);
+        let half = dir.join(format!("record.db{RESTORING}"));
+        fs::write(&half, vec![0; DB as usize / 2]).unwrap();
+        let watchdog = watchdog_on(&dir);
+        // No room while it is there, and all there is once it is gone.
+        let at = half.clone();
+        let free = until_marked(&dir, move |_| Some(if at.exists() { 0 } else { 100 * DB }));
+        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, free).expect("a whole rollback prunes").join().unwrap();
+        let left: Vec<String> = names_in(&dir.join("backups")).into_iter().filter(|name| name.starts_with("pre-")).collect();
+        assert_eq!(left, ["pre-1", "pre-2", "pre-3"]);
+        assert!(!half.exists());
+        assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_old_is_deleted_while_what_is_needed_cannot_be_read() {
+        for (n, name) in ["pending.json", "last.json"].into_iter().enumerate() {
+            for folder in [false, true] {
+                let dir = backups_of(&format!("needed-unread-{n}-{folder}"), &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+                let backups = dir.join("backups");
+                let had = names_in(&backups);
+                let path = upgrade_dir(&dir).join(name);
+                fs::create_dir_all(if folder { path.as_path() } else { path.parent().unwrap() }).unwrap();
+                if !folder {
+                    fs::write(&path, "{\"snapshot\": ").unwrap();
+                }
+                prune_snapshots(&dir, &[], SystemTime::now(), &|_| Some(0));
+                assert_eq!(names_in(&backups), had, "{name}");
+                snapshot_using(&dir, "6", None, false, &copy_file_with, &|_| Some(0)).unwrap();
+                assert!(had.iter().all(|name| backups.join(name).exists()), "{name}");
+                // Nor is one of the same version, which it may name.
+                if name == "last.json" {
+                    let made = snapshot_using(&dir, "5", None, false, &copy_file_with, &|_| Some(0)).unwrap();
+                    assert_eq!(made.dir, backups.join("pre-5_2"));
+                    assert_eq!(fs::read(backups.join("pre-5/record.db")).unwrap(), vec![0; DB as usize]);
+                }
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    #[test]
+    fn a_warm_copy_left_over_goes_before_any_backup_and_never_the_one_in_use() {
+        let dir = backups_of("room-warm", &[1], &[2]);
+        fs::write(dir.join("keys.db"), vec![3; DB as usize]).unwrap();
+        let orphan = warm_for(&dir, "0.1.0", &["record.db"], true);
+        let used = warm_for(&dir, "0.3.0", &["record.db"], true);
+        // Two live, two backups, two warm, and room for half of keys.db.
+        let (free, before) = (disk(&dir, 6 * DB + DB / 2), std::cell::RefCell::new(Vec::new()));
+        let made = snapshot_using(&dir, "0.3.0", Some(&used), false, &copy_onto(&dir, &free, &before), &free).unwrap();
+        assert_eq!(made.method, "warm_pinned", "the one in use was taken");
+        assert!(!orphan.exists());
+        assert_eq!(names_in(&dir.join("backups")), [failed_of(2).as_str(), "pre-0.3.0", "pre-1"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A rollback that begins while a prune looks at what there is: held
+    /// at its read of `pending.json`, a pipe here.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_while_a_prune_reads_what_is_needed_is_never_taken_for_an_old_one() {
+        let dir = backups_of("room-race", &[], &[1, 2]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(upgrade_dir(&dir)).unwrap();
+        let pending = upgrade_dir(&dir).join("pending.json");
+        mkfifo_at(&pending);
+        let data = dir.clone();
+        let found = std::thread::spawn(move || backups_in(&data, &[], false).unwrap().1);
+        // Open once it is read from.
+        let mut held = fs::OpenOptions::new().write(true).open(&pending).unwrap();
+        // The clock gone back: by its name, older than the others.
+        fs::create_dir_all(backups.join("failed-0.2.0-1")).unwrap();
+        write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": "rolled_back", "kept_folders": [backups.join(failed_of(1))] })).unwrap();
+        held.write_all(b"{}").unwrap();
+        drop(held);
+        let found: Vec<(String, bool)> = found.join().unwrap().into_iter().map(|old| (old.dir.file_name().unwrap().to_string_lossy().into_owned(), old.protected)).collect();
+        assert_eq!(found, [(failed_of(2), false), (failed_of(1), true)], "listed first, and last.json read last");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_leaves_its_unit_out_is_counted_in_blocks() {
+        assert_eq!((bytes_of(3, 512, 4096), bytes_of(3, 0, 4096), bytes_of(3, 0, 0), bytes_of(0, 512, 0)), (Some(1536), Some(12288), None, Some(0)));
+    }
+
+    #[test]
+    fn the_free_room_of_a_disk_is_read_and_unknown_where_there_is_none() {
+        let dir = scratch("free");
+        assert!(free_bytes(&dir).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(&dir.join("gone")), None);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -5325,11 +6741,66 @@ mod tests {
     #[test]
     fn a_restore_marker_reads_back_as_it_was_written() {
         let dir = scratch("restored-marker");
-        let marked = Pending { rollback_id: Some("r7".into()), at: 1_000, ..pending_for(&dir) };
-        assert_eq!(parse_restored(&restored_marker(&marked, 2_000)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000 }));
-        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000)), None, "no rollback named");
+        let marked = Pending { rollback_id: Some("r7".into()), at: 1_000, kept: vec![dir.join("a"), dir.join("never made"), dir.join("b")], ..pending_for(&dir) };
+        for made in ["a", "b"] {
+            fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        assert_eq!(parse_restored(&restored_marker(&marked, 2_000, None)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000, kept_folders: vec![dir.join("a"), dir.join("b")] }));
+        assert_eq!(parse_restored(&json!({ "rollback_id": "r7" })), Some(Restored { rollback_id: "r7".into(), at: 0, copy_at: 0, kept_folders: Vec::new() }), "an older watchdog's, or one cut");
+        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000, None)), None, "no rollback named");
         assert_eq!(parse_restored(&json!({ "rollback_id": " ", "at": 2_000 })), None, "an empty name");
         assert_eq!(restored_path(&dir), dir.join("upgrade/restored.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore after another names both, in order, however many came
+    /// before, to a bound; one resumed is never its own earlier one, and
+    /// what cannot be read of the last file is passed over.
+    #[test]
+    fn a_restore_marker_names_the_restores_before_it() {
+        let dir = scratch("restored-earlier");
+        let marked = |id: &str, at: i64| Pending { rollback_id: Some(id.into()), at, kept: vec![dir.join(id)], ..pending_for(&dir) };
+        let ids = |said: &Value| parse_restores(said).into_iter().map(|one| one.rollback_id).collect::<Vec<_>>();
+        for made in ["r1", "r2"] {
+            fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        let first = restored_marker(&marked("r1", 1_000), 2_000, None);
+        assert_eq!((ids(&first), first.get("earlier")), (vec!["r1".to_owned()], None));
+        let second = restored_marker(&marked("r2", 3_000), 4_000, Some(&first));
+        assert_eq!(parse_restores(&second), [Restored { rollback_id: "r1".into(), at: 2_000, copy_at: 1_000, kept_folders: vec![dir.join("r1")] }, Restored { rollback_id: "r2".into(), at: 4_000, copy_at: 3_000, kept_folders: vec![dir.join("r2")] }]);
+        assert_eq!(parse_restored(&second).map(|last| last.rollback_id).as_deref(), Some("r2"), "read as the last by one that knows no other");
+        assert_eq!(ids(&restored_marker(&marked("r2", 3_000), 5_000, Some(&second))), ["r1", "r2"], "resumed");
+        let mut said = second;
+        for n in 3..=20 {
+            said = restored_marker(&marked(&format!("r{n}"), n * 1_000), n * 1_000 + 1, Some(&said));
+        }
+        assert_eq!(ids(&said), (12..=20).map(|n| format!("r{n}")).collect::<Vec<_>>());
+        assert!(said["earlier"].as_array().unwrap().iter().all(|one| one.get("earlier").is_none()), "{said}");
+        for before in [json!(null), json!([1]), json!({ "at": 1 }), json!({ "rollback_id": " ", "earlier": "r0" })] {
+            assert_eq!(ids(&restored_marker(&marked("r1", 1_000), 2_000, Some(&before))), ["r1"], "{before}");
+        }
+        assert!(parse_restores(&json!({ "earlier": [{ "rollback_id": "r1" }] })).is_empty(), "its own names none");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore puts the databases back and leaves the hub's notes of its
+    /// sandboxes and their jobs as the failed run left them: a sandbox made
+    /// since the copy is there still, and bills, whatever the record says.
+    #[test]
+    fn a_restore_leaves_the_notes_of_sandboxes_as_they_are() {
+        let dir = scratch("restore-sandbox-notes");
+        let notes = ["sandbox-active-jobs.json", "sandbox-creating-jobs.json", "sandbox-job-journal.json", "sandbox-jobs.json"];
+        fs::write(dir.join("record.db"), "before").unwrap();
+        notes.iter().for_each(|name| fs::write(dir.join(name), "before").unwrap());
+        let snap = snapshot(&dir, "0.2.0").unwrap();
+        fs::write(dir.join("record.db"), "since").unwrap();
+        notes.iter().for_each(|name| fs::write(dir.join(name), "since").unwrap());
+        restore(&dir, &snap, "0.2.0").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("record.db")).unwrap(), "before");
+        for name in notes {
+            assert!(!snap.join(name).exists(), "{name}");
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "since", "{name}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -6135,7 +7606,7 @@ mod tests {
             fs::write(dir.join("record.db"), bytes(DELTA_CHUNK + 7, 15)).unwrap();
             fs::write(dir.join("record.db-wal"), "wal").unwrap();
             let warm_path = warm.then(|| warm_for(&dir, "0.2.0", &["record.db"], true));
-            let err = snapshot_using(&dir, "0.2.0", warm_path.as_deref(), false, &failing).unwrap_err();
+            let err = snapshot_using(&dir, "0.2.0", warm_path.as_deref(), false, &failing, &|_| None).unwrap_err();
             assert_eq!(err.to_string(), "no space left (injected)", "warm={warm}: the error that cut it off, as it was");
             assert!(calls.get() >= 2, "warm={warm}: cut off in the middle, not before");
             let backups = dir.join("backups");

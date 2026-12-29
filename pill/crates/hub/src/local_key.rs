@@ -34,9 +34,7 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("ask.answer", DeviceOnly),
     ("ask.answer_many", DeviceOnly),
     ("channel.check", DeviceOnly),
-    ("device.approve_pairing", DeviceOnly),
     ("device.pair", DeviceOnly),
-    ("device.pair_link", DeviceOnly),
     ("device.revoke", DeviceOnly),
     ("dictation.set_transcription", DeviceOnly),
     ("git_account.remove", DeviceOnly),
@@ -100,7 +98,6 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("vault.source_update", DeviceOnly),
     ("vault.unlock_for_ask", DeviceOnly),
     ("wait.remove", DeviceOnly),
-    ("workspace.set_connection", DeviceOnly),
 ];
 
 /// Reads held: some run a program, make a link or send what they find.
@@ -147,7 +144,10 @@ const COMMANDS_OPEN: &[&str] = &[
     "contact_channel.cards_set", "contact_channel.style_set", "contact_channel.voice_set",
     "decision.record", "decision.retract",
     "deliverable.answer_review", "deliverable.archive", "deliverable.commit_revision", "deliverable.note_add", "deliverable.note_discard", "deliverable.note_send_batch", "deliverable.note_update", "deliverable.pin", "deliverable.promote", "deliverable.register", "deliverable.resolve_proposal",
-    "device.deny_pairing", "device.rename", "device.set_push_meta",
+    // Pairing by a link: `pill`, at the hub's machine, does it with a device
+    // paired, by the owner's decision (the socket's own words say what that
+    // lets in). A device's token put in by hand is held (`device.pair`).
+    "device.approve_pairing", "device.deny_pairing", "device.pair_link", "device.rename", "device.set_node", "device.set_push_meta",
     "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
     "discussion.create",
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
@@ -188,7 +188,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "snippet.remove",
     "source.remove",
     "thing.link", "thing.report", "thing.unlink", "thing.upsert",
-    "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
+    "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_clear", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
     "threads.settle_idle",
     "token.revoke",
     "usage.set_settings",
@@ -196,7 +196,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "wait.add",
     "wake.cancel", "wake.set",
     "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
-    "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
+    "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_connection", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
 ];
 
 /// The hub's own commands that no record command's name says, open to the
@@ -230,13 +230,14 @@ const READS_OPEN: &[&str] = &[
     "harness.versions",
     "hub.move_preflight", "hub.reset_plan", "hub.status",
     "inbox.history",
-    "integration.catalog", "integration.profile_secrets_status",
+    "integration.catalog", "integration.profile_secrets_status", "integration.wallet_list",
     "items.closed",
     "job.find_verified", "job.output",
     "lifecycle.preflight",
     "media_renders.get", "media_renders.list",
     "node.capacity",
     "memory.import_sessions",
+    "models.search",
     "outward.list",
     "page.read",
     "pill_router.probe",
@@ -256,7 +257,7 @@ const READS_OPEN: &[&str] = &[
     "settings.defaults", "settings.list",
     "sidebar_page.call", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "sidebar_page.dataset_get", "sidebar_page.diagnostics", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.store_get",
     "skill.get_file",
-    "thread.find", "thread.member_messages",
+    "thread.find", "thread.member_messages", "thread.queued_list",
     "threads.index", "threads.search",
     "usage.dashboard", "usage.settings", "usage.thread",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
@@ -280,6 +281,9 @@ const VERBS: &[(&str, Verb)] = &[
     ("command", Verb::ByName),
     ("commands", Verb::Open),
     ("changes", Verb::Open),
+    // Looks again at how screens reach the hub, as its start does: nothing a
+    // caller names is dialled, or turned on.
+    ("connection_refresh", Verb::Open),
     ("continue", Verb::Open),
     ("devices", Verb::Open),
     ("events", Verb::Open),
@@ -350,6 +354,7 @@ const NAMES_A_SECRET: &[(&str, &[&str], Named)] = &[
     ("integration.profile_add", &["secret_ref"], Named::Held),
     ("integration.profile_secret_set", &["secret_ref"], Named::Held),
     ("integration.profile_update", &["secret_ref"], Named::Held),
+    ("integration.remote_mcp_oauth_start", &["secrets"], Named::Held),
     ("job.start", &["secrets"], Named::Held),
     ("mcp_server.add", &["secret_ref", "secrets"], Named::Held),
     ("mcp_server.update", &["secret_ref", "secrets"], Named::Held),
@@ -379,22 +384,30 @@ const SHORTENED: &[(&str, WholeSchema)] = &[
     ("ask.raise", reads::schema_of::<NewPart>),
     ("ask.update", reads::schema_of::<NewPart>),
     ("assistant.routine.upsert", reads::schema_of::<RoutineWhen>),
+    ("integration.remote_mcp_oauth_start", members_sign_in),
     ("sidebar_page.upsert", reads::schema_of::<SidebarPageAction>),
 ];
 
+/// What the member's `integration.remote_mcp_oauth_start` takes and a
+/// thread's tool of that name neither says nor accepts: an OAuth client's
+/// secret, as its sender typed it, never a kept one's name (left empty, the
+/// one that very sign-in kept is used again, for the same client at the same
+/// server alone).
+fn members_sign_in() -> Value {
+    json!({ "properties": { "secrets": { "type": "object" } } })
+}
+
 /// Those whose arguments have no schema to walk: none takes a kept secret's
-/// name, by a reading of what each takes. Two take a value under a word of
+/// name, by a reading of what each takes. One takes a value under a word of
 /// [`SECRET_FIELDS`], as its sender typed it: a vault's password
-/// (`integration.secret_lease_unlock`'s `credential`, held by its name) and
-/// an OAuth client's secret (`integration.remote_mcp_oauth_start`'s
-/// `secrets`, held by its name too; left empty, the one that very sign-in kept
-/// is used again, for the same client at the same server alone). One added here is read so too.
+/// (`integration.secret_lease_unlock`'s `credential`, held by its name). One
+/// added here is read so too.
 #[rustfmt::skip]
 const NO_SCHEMA: &[&str] = &[
     "cards.action", "cards.approval", "cards.approve", "cards.get", "cards.list", "cards.revoke", "cards.share",
     "deliverables.provider_link", "deliverables.provider_purge", "deliverables.provider_status", "deliverables.provider_sync", "deliverables.signature_status",
     "files.stream_ticket", "files.upload_ticket",
-    "integration.local_signin_detect", "integration.open_privacy_pane", "integration.plugin_update", "integration.pr_action", "integration.profile_import", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel", "integration.profile_secret_import", "integration.remote_mcp_oauth_cancel", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_start", "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.secret_lease_unlock", "integration.spend_check", "integration.wallet_update", "integration.web_deploy_promote_ask", "integration.web_deploy_rollback",
+    "integration.local_signin_detect", "integration.open_privacy_pane", "integration.plugin_update", "integration.pr_action", "integration.profile_import", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel", "integration.profile_secret_import", "integration.remote_mcp_oauth_finish", "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.secret_lease_unlock", "integration.spend_check", "integration.wallet_list", "integration.wallet_update", "integration.web_deploy_promote_ask", "integration.web_deploy_rollback",
     "media_render.approve", "media_render.upsert",
     "media_renders.get", "media_renders.list",
     "secret.history",

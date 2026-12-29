@@ -105,11 +105,12 @@ test("the divider's separator is its rule alone, holding nothing focusable; the 
   // One separator, on a self-closed rule: it can hold no child, so none focusable.
   const seps = body.match(/<[a-z]+[^>]*role="separator"[^>]*>/g) ?? [];
   assert.equal(seps.length, 1, body);
-  assert.match(seps[0], /^<span class="tdiv-r" role="separator" aria-label=\{props\.turn\.label\} \/>$/);
+  assert.match(seps[0], /^<span class="tdiv-r" role="separator" aria-label=\{label\(\)\} \/>$/);
+  assert.match(body, /const label = \(\) => dividerSaid\(props\.turn\.label\);/);
   assert.doesNotMatch(seps[0], /tabindex/);
   // The time is the tab stop, outside the separator, its spoken label the label and the full time; its drawn words hidden.
   assert.match(body, /<time\s+class="tdiv-l num"\s+tabindex="0"/);
-  assert.match(body, /aria-label=\{at\(\) > 0 \? `\$\{props\.turn\.label\}, \$\{fullTime\(at\(\)\)\}` : props\.turn\.label\}/);
+  assert.match(body, /aria-label=\{at\(\) > 0 \? pair\(label\(\), fullTime\(at\(\)\)\) : label\(\)\}/);
   assert.match(body, /<span class="tdiv-a" aria-hidden="true">/);
   assert.match(body, /<span class="tdiv-c" aria-hidden="true">/);
   assert.doesNotMatch(body, /<div class="tdiv"[^>]*role=/, "the wrapper has no role of its own");

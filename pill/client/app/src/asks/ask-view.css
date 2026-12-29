@@ -4,13 +4,7 @@
 /* The screen alone (`.main`): the Assistant's setting rows are an `.akv` too (assistant.css), and took this gap and foot. */
 .bd .akv:where(.main){grid-template-columns:minmax(0,1fr);gap:16px;padding-bottom:48px}
 .bd .akv-nav{display:flex;align-items:center;min-height:32px}
-.bd .akv-nav .akv-bk{margin-left:-2px;color:var(--u-text-2);min-width:0;max-width:min(320px,50%)}
-/* Back names where it lands (a thread's title can be long): one line, cut with an ellipsis. */
-.bd .akv-nav .akv-bkw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bd .akv-nav .akv-bk:hover{color:var(--u-text)}
-.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:var(--u-r-pill)}
-
-/* A narrow pop-out's title with no Back before it starts where the words under it do, never at the window's edge. */
+/* A narrow pop-out's title with no trail over it starts where the words under it do, never at the window's edge. */
 .bd .app.r27.popout.phn>.main.akv>.pgh>.akv-t:first-child{margin-inline-start:var(--pgx)}
 
 /* The ask's gap, one number: the phone's foot spacer gives it back (asks-focus.css, `--_akv-gap`). */
@@ -125,6 +119,9 @@
 .bd .akv-o b{overflow-wrap:anywhere}
 .bd .akv-o>.q{margin:0}
 .bd .akv-o[data-chosen]{background:var(--step)}
+/* Each reads its own way, as on the open ask (`.aop-c`, asks-fixes.css). Never a to-do, whose room beside its box WebKit
+   would swap (structured-content.css). */
+.bd .akv-o>.ol>b,.bd .akv-o>.akm :is(p,li):not(.md-todo){unicode-bidi:plaintext;text-align:-webkit-match-parent;text-align:match-parent}
 .bd .akv-o:not([data-chosen]) b{font:var(--u-t-ui)}
 .bd .akv-o[data-chosen] .akv-ck{flex:none;color:var(--u-text)}
 
@@ -177,22 +174,27 @@
 .bd .akv-err{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px 10px 16px;border-radius:var(--u-r-panel);background:var(--u-panel)}
 .bd .akv-err>p{flex:1 1 200px;margin:0;font:var(--u-t-ui);color:var(--u-text)}
 
-/* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; gone under 560px of
-   column (a 592px pane, its rows 16px in from each side) and on the phone ---- */
+/* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; only for a mouse that
+   hovers on a column over 560px (a 592px pane, its rows 16px in from each side), never a finger or the phone ---- */
 .bd .main.akv{container:akv-pane/inline-size}
 /* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
    specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
 .bd .app.r27>.main.akv{container-name:pane mn main akv-pane}
-.bd .akv-nav>.akv-end{display:flex;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
-/* An ask opened on its own, or in Quick review (no keys), leaves the end empty: gone, so it takes no gap, and what
-   stands last (the sessions' pill, or the sync's words) keeps the column's end rather than 16px short of it. */
-.bd .akv-nav>.akv-end:empty{display:none}
-.bd .akv-nav>.scp-at:has(+.akv-end:empty)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end:empty){margin-inline-end:0}
-.bd .akv-kh{display:flex;align-items:center;gap:16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.bd .akv-nav>.akv-end{display:none;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
+/* With no keys drawn in it (a finger, a narrow pane, an ask opened on its own or in Quick review) the end is gone, so it
+   takes no gap, and what stands last (the sessions' pill, or the sync's words) keeps the column's end rather than 16px
+   short of it. */
+.bd .akv-nav>.scp-at:has(+.akv-end)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end){margin-inline-end:0}
+.bd .akv-kh{display:none;align-items:center;gap:16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .bd .akv-kh>span{display:inline-flex;align-items:center;gap:6px}
 .bd .akv-kh kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
-@container akv-pane (max-width:592px){.bd .akv-kh{display:none}}
+@media (hover:hover) and (pointer:fine){
+  @container akv-pane (min-width:593px){
+    .bd .akv-kh,.bd .akv-nav>.akv-end:not(:empty){display:flex}
+    .bd .akv-nav>.scp-at:has(+.akv-end:not(:empty))>.scp,.bd .akv-nav>.sy-st:has(+.akv-end:not(:empty)){margin-inline-end:8px}
+  }
+}
 
 /* ---- The answer bar: the open ask's foot, never cut (N3). The field grows to 240px at most, and never past what the
    pane can show under the ask's head ---- */
@@ -486,6 +488,8 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
 .bd .main.akv[data-ask]{--akv-lead:calc(12px + 32px + 16px)}
 @media (any-hover:none),(pointer:coarse){.bd .main.akv[data-ask]{--akv-lead:calc(12px + 44px + 16px)}}
 html[data-u-at="phone"] .bd .main.akv[data-ask]{--akv-lead:calc(50px + 16px)}
+/* A trail over the title (trail-heads.css) makes that bar 78px: the trail's 44 and the title's, 10 of it under the words. */
+html[data-u-at="phone"] .bd .main.akv[data-ask]>.pgh[data-trail=stacked]~:is(.akv-a,.akv-ld,.akv-nf){--akv-lead:calc(78px + 16px)}
 /* No row over the ask on a desktop or an iPad (its nav is empty beside the sidebar's own Back, asks-focus.css, or an
    access request draws none): the pane's 12px alone. A pop-out has no nav ever, and its own bar over the pane. */
 .bd .app.r27:not(.phn,.popout)>.main.akv[data-ask]:not(:has(>.akv-nav>:not(.akv-end),>.akv-nav>.akv-end>*,>.akv-nav+.sy-off)){--akv-lead:12px}

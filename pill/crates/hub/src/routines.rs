@@ -83,7 +83,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::connections::{self, Serving};
-use crate::files::{IntegrationCallError, ProfileOnNode};
+use crate::files::{IntegrationCallError, ProfileOnNode, Starts};
 use crate::integrations::runs_in_hub;
 use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscriptions, Taken, Told};
 use crate::keys::Keys;
@@ -100,6 +100,9 @@ const TELL_AGAIN_MS: Millis = 5_000;
 const WIPE_AGAIN: Duration = Duration::from_secs(30);
 /// Said of a trigger that waits for that.
 const NOT_WIPED: &str = "a removed profile's sign-in is still on its machine, under this profile's name: it starts once that is cleared";
+/// Why a trigger waits whose profile went as it was worked out: it is again as
+/// that is told.
+const NOT_THERE: &str = "its profile was removed, or moved to another machine";
 /// How long past its own timeout a node may take to answer a gate or a
 /// script before its run fails.
 pub const ANSWER_GRACE_MS: Millis = 30_000;
@@ -432,6 +435,10 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     }
     if run.needs_isolate_home_feature() && !pill_proto::integrations_exec::home_is_the_profiles(os) && !says(pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' own home folders: update it");
+    }
+    // It would run signed out, or open a sign-in of its own there.
+    if run.needs_home_secret_files_feature() && !(pill_proto::integrations_exec::keeps_home_secret_files(os) && says(pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE)) {
+        return Some("the machine that keeps its integration cannot keep its sign-in in a home folder of its own: update it, or choose a Mac or a Linux machine");
     }
     if run.needs_egress_cidrs_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations could reach a service by its addresses: update it");
@@ -2089,7 +2096,7 @@ impl Worker {
                     self.said_broken.remove(&routine.id);
                     continue;
                 }
-                let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).and_then(Option::as_ref), &rows, &connected);
+                let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).and_then(Option::as_ref), &rows, &connected).await;
                 match placed {
                     TriggerPlaced::Sent(wanted) => {
                         self.said_waiting.remove(&routine.id);
@@ -2327,8 +2334,10 @@ impl Worker {
                             let key = watch_key(&host, &run, used.profile.as_ref());
                             let os = rows.nodes.iter().find(|n| n.id == host).map_or("", |n| n.os.as_str());
                             let mut stands = host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true, self.tools.is_some());
-                            if matches!(stands, HostState::Ready) && self.waits_for_wipe(&host, &run) {
-                                stands = HostState::Unable(NOT_WIPED.into());
+                            if matches!(stands, HostState::Ready) {
+                                if let Some(why) = self.waits_for_wipe(&host, &run, used.profile.as_ref()).await {
+                                    stands = HostState::Unable(why.into());
+                                }
                             }
                             match stands {
                                 HostState::Ready => {
@@ -2540,7 +2549,7 @@ impl Worker {
                     }
                 }
                 let os = machine.map_or("", |(hosting, _)| hosting.os.as_str());
-                if !matches!(host_state(&host, machine.map(|(_, node_now)| node_now), os, &run, false, self.tools.is_some()), HostState::Ready) || self.waits_for_wipe(&host, &run) {
+                if !matches!(host_state(&host, machine.map(|(_, node_now)| node_now), os, &run, false, self.tools.is_some()), HostState::Ready) || self.waits_for_wipe(&host, &run, used.profile.as_ref()).await.is_some() {
                     continue;
                 }
                 let spec = RoutineWatchSpec {
@@ -3176,7 +3185,7 @@ impl Worker {
     /// that keeps its profile, as the catalog's manifest and its place's
     /// access plan it, while that node is here and runs triggers held in
     /// its own sandbox.
-    fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+    async fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
         let Some(used) = used else { return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()) };
         // The built-ins and the owner's approved plugins: a routine is never
         // set off one in test.
@@ -3199,8 +3208,8 @@ impl Worker {
             HostState::Ready => {}
             HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
         }
-        if self.waits_for_wipe(&host, &run) {
-            return TriggerPlaced::Wait(NOT_WIPED.into(), Some(host), key);
+        if let Some(why) = self.waits_for_wipe(&host, &run, used.profile.as_ref()).await {
+            return TriggerPlaced::Wait(why.into(), Some(host), key);
         }
         let fingerprint = trigger_fingerprint(trigger, &run);
         let spec = RoutineWatchSpec {
@@ -3225,32 +3234,39 @@ impl Worker {
         }))
     }
 
-    /// Whether a trigger is to wait, its machine here and able to run it, for
+    /// Why a trigger is to wait, its machine here and able to run it: for
     /// what a removed profile left there under its profile's slug: a poll of
     /// the new one's would go under the old one's sign-in (its own files, or
-    /// credentials minted from them). As an agent's call does
-    /// ([`crate::files::Files::ensure_profile_clean`]), it has that wiped
-    /// first, now where it was not yet; then triggers are worked out again.
-    fn waits_for_wipe(&mut self, host: &NodeId, run: &IntegrationTriggerRun) -> bool {
+    /// credentials minted from them). As an agent's call does, it has that
+    /// wiped first, now where it was not yet ([`crate::files::Files::may_start`]);
+    /// then triggers are worked out again. None where it may go: its machine is
+    /// noted as one its `profile` is used on then
+    /// ([`crate::files::Files::starts`]).
+    async fn waits_for_wipe(&mut self, host: &NodeId, run: &IntegrationTriggerRun, profile: Option<&pill_proto::IntegrationProfileRow>) -> Option<&'static str> {
         // A hosted server's sign-in is this hub's own.
         if runs_in_hub(host) {
-            return false;
+            return None;
         }
         let key: ProfileOnNode = (host.clone(), run.run.integration_id.clone(), run.run.profile.clone());
+        let profile = profile.map(|profile| profile.id.clone());
         let files = self.nodes.files();
-        if !files.wipe_pending(&key) {
-            return false;
+        let of = [(key.clone(), profile.clone())];
+        match crate::reads::built_on_heap(|| files.starts(&of)).await.map(|mut starts| starts.pop()) {
+            Ok(Some(Starts::Clean)) => return None,
+            Ok(Some(Starts::Gone) | None) => return Some(NOT_THERE),
+            Ok(Some(Starts::Owed(_))) => {}
+            Err(err) => eprintln!("pill-hub: routines: whether a removed profile's sign-in is still on {host} could not be read: {err}"),
         }
         if let Some(tx) = self.tx.clone().filter(|_| self.wiping.insert(key.clone())) {
             tokio::spawn(async move {
-                if let Err(why) = files.ensure_profile_clean(&key).await {
+                if let Err(why) = crate::reads::built_on_heap(|| files.may_start(&key, profile.as_ref())).await {
                     eprintln!("pill-hub: routines: {}'s triggers on profile {} wait: {}", key.1, key.2, why.into_message());
                     tokio::time::sleep(WIPE_AGAIN).await;
                 }
                 let _ = tx.send(Msg::ProfileWiped(key));
             });
         }
-        true
+        Some(NOT_WIPED)
     }
 
     // ------------------------------------------- a gate's integration call
@@ -3263,9 +3279,14 @@ impl Worker {
         let (scope, now) = (routine.scope.clone(), self.clock.now());
         let (integration, profile) = (poll.integration_id.clone(), poll.profile_id.clone());
         let at = pill_proto::EffectiveRuntime::Node { node: gate_node.clone() };
-        let read = self.record.read(move |store| crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)).await;
-        let used = match read {
-            Ok(Some(used)) => used,
+        let read = self.record.read(move |store| {
+            let Some(used) = crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)? else { return Ok(None) };
+            let connection = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
+            let planned = crate::integrations::Planned::of(used.profile.as_ref(), connection.as_ref());
+            Ok(Some((used, planned)))
+        });
+        let (used, planned) = match read.await {
+            Ok(Some(found)) => found,
             Ok(None) => {
                 let why = format!("its integration call may not run: {}", crate::integrations::ROUTINE_NOT_GIVEN);
                 return self.fail(&run, RunStage::Gate, GateMode::Output, why, None, 0, false).await;
@@ -3301,11 +3322,10 @@ impl Worker {
         self.polling.insert(run.clone(), self.clock.now());
         let integration = RoutineScriptIntegration { integration_id: poll.integration_id.clone(), profile_id: poll.profile_id.clone() };
         let files = self.nodes.files();
-        let profile = used.profile.as_ref().map(|row| row.id.clone());
         tokio::spawn(async move {
             let began = std::time::Instant::now();
-            let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-            let answer = files.integration_checked_for_profile(&host, profile.as_ref(), op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
+            let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+            let answer = files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
             let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = tx.send(Msg::PollDone(run, PollEnd { host, gate_node, integration, ms, result: poll_result(answer) }));
         });
@@ -3416,7 +3436,9 @@ pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), n
             return Err(hub_own(name));
         }
         // A vaulted card, password, TOTP key or custom secret (VC-1) is
-        // never a variable: it is used through the vault alone.
+        // never a variable: it is used through the vault alone, which gives
+        // a job a login's password itself
+        // (`WayIn::vault_password_for_job`), and a routine none.
         if let Some(why) = keys.typed_refusal(name) {
             return Err(why);
         }
@@ -3705,8 +3727,9 @@ mod tests {
     }
 
     /// VC-1 Review 1 P1-1: a vaulted card, password, TOTP key or custom
-    /// secret is never a job's or a routine's variable, whatever reaches
-    /// it; a plain one (`generic`, `api_key`) is given as before.
+    /// secret is never a variable here, a routine's or a job's, whatever
+    /// reaches it (a job's login password is the vault's own to give); a
+    /// plain one (`generic`, `api_key`) is given as before.
     #[test]
     fn a_vaulted_typed_secret_is_never_a_variable() {
         use crate::keys::Typed;
@@ -3718,17 +3741,23 @@ mod tests {
         let typed = |kind| Typed { kind, label: None, meta: None };
         keys.put_typed_secret("CARD", r#"{"v":1,"kind":"card","number":"4242424242424242","cvv":"987"}"#, 1, None, &typed(SecretKind::Card), false).unwrap();
         keys.put_typed_secret("OTP", r#"{"v":1,"kind":"totp","secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}"#, 1, None, &typed(SecretKind::Totp), false).unwrap();
+        keys.put_typed_secret("LOGIN", r#"{"v":2,"kind":"password","username":"me","password":"hunter2-correct"}"#, 1, None, &typed(SecretKind::Password), false).unwrap();
         keys.put_typed_secret("API", "sk-plain-0123456789", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         keys.put_secret("OLD", "old-plain-0123456789", 1).unwrap();
         let reached = (HashMap::new(), true);
-        for name in ["CARD", "OTP"] {
+        for (name, through) in [("CARD", "secret_card_fill"), ("OTP", "secret_card_fill"), ("LOGIN", "secret_login_fill")] {
             let refused = secret_env(&keys, &reached, &[name.to_owned()], &BTreeMap::new(), None).unwrap_err();
-            assert!(refused.contains("vaulted") && refused.contains("secret_card_fill") && !refused.contains("4242") && !refused.contains("GEZDG"), "{refused}");
+            assert!(refused.contains("vaulted") && refused.contains(through) && !refused.contains("hunter2") && !refused.contains("4242") && !refused.contains("GEZDG"), "{refused}");
             let aliased = BTreeMap::from([("C".to_owned(), name.to_owned())]);
             assert!(secret_env(&keys, &reached, &[], &aliased, None).is_err(), "{name} under another variable");
             assert!(keys.try_secret(name).is_err() && keys.secret(name).is_none(), "{name} is no consumer's value");
             assert!(keys.try_secret_raw(name).unwrap().is_some(), "the vault still reads {name}");
         }
+        // A job is named for a login alone, and only where one is given it.
+        let said = |name: &str| secret_env(&keys, &reached, &[name.to_owned()], &BTreeMap::new(), None).unwrap_err();
+        assert!(!said("LOGIN").contains("job_start"), "{}", said("LOGIN"));
+        keys.give_logins_anywhere(true);
+        assert!(said("LOGIN").contains("job_start") && !said("CARD").contains("job_start"), "{}", said("LOGIN"));
         let env = secret_env(&keys, &reached, &["API".to_owned(), "OLD".to_owned()], &BTreeMap::new(), None).unwrap();
         assert_eq!(env.get("API").map(String::as_str), Some("sk-plain-0123456789"));
         assert_eq!(env.get("OLD").map(String::as_str), Some("old-plain-0123456789"));
@@ -3841,6 +3870,18 @@ mod tests {
         assert_eq!(trigger_update_wait(&homed, "Ubuntu 24.04", saying(&[])), None, "an older Linux machine gives every run one");
         assert!(trigger_update_wait(&homed, "", saying(&[])).is_some(), "a machine of unknown system is never taken to");
         assert_eq!(trigger_update_wait(&plain, "macOS 27", saying(&[])), None, "a run that asks for none waits for nothing new");
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a trigger whose program reads its
+    /// sign-in from the profile's own home waits for a machine that keeps one.
+    #[test]
+    fn trigger_update_wait_holds_a_home_secret_file_for_a_machine_that_keeps_one() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_HOME_SECRET_FILES_FEATURE as HOMED};
+        let run = IntegrationRunSpec { integration_id: "whoop".into(), profile: "default".into(), program: "whoop-ai-mcp".into(), secret_envs: vec!["WHOOP_TOKENS".into()], home_secret_files: [("WHOOP_TOKENS".to_owned(), ".whoop-mcp/tokens.json".to_owned())].into(), ..IntegrationRunSpec::default() };
+        assert_eq!(trigger_update_wait(&run, "Ubuntu 24.04", |said| said == HOMED), None, "placed");
+        assert!(trigger_update_wait(&run, "Ubuntu 24.04", |_| false).is_some(), "an older one");
+        assert_eq!(trigger_update_wait(&run, "macOS 27", |said| said == HOMED), None, "a Mac that keeps one");
+        assert!(trigger_update_wait(&run, "Windows 11", |said| said == HOMED).is_some(), "its program would not find it there");
     }
 
     /// A held trigger whose run names address ranges waits for a machine that
@@ -4904,6 +4945,12 @@ mod tests {
         for why in ["Studio is away", "the machine went away", "the machine did not answer"] {
             let failed = poll_result(Err(IntegrationCallError::Transport(why.into()))).unwrap_err();
             assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {why}"), infra: true });
+        }
+        // Nor one never sent, for its machine was away as what a removed
+        // profile left was to be wiped first; refused by it, it is not.
+        for transport in [true, false] {
+            let failed = poll_result(Err(IntegrationCallError::NotSent { why: "Studio is away".into(), transport })).unwrap_err();
+            assert_eq!(failed, PollFailed { why: "its integration call did not run: Studio is away".into(), infra: transport });
         }
         let older = "Studio runs a pill.dev from before integrations run for other machines: update this machine's pill.dev, then retry";
         let failed = poll_result(Err(IntegrationCallError::Other(older.into()))).unwrap_err();

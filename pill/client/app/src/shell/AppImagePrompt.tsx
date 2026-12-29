@@ -15,6 +15,8 @@ import { Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { lessMotion } from "../appearance/motion";
 import { guideDecided } from "../onboarding/host";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { place } from "../route";
 import { Confirm } from "../settings/Overlay";
 import type { Stops } from "../settings/Overlay";
@@ -33,8 +35,11 @@ import { desktopUpdate, holdNow, updateCardUp } from "./Update";
 import { whatsNewHeld } from "./WhatsNew";
 import { desktopMode } from "./workspace";
 
-/** What stops while Pill restarts: the threads this app's own hub runs, which resume after. */
-export const restartStops = (titles: string[]): Stops => ({ groups: [{ name: "Running threads", items: titles, n: titles.length, note: "Resume after the restart" }] });
+/**
+ * What stops while Pill restarts: the threads this app's own hub runs, which resume after. Until they are `read`, still
+ * being looked up: never "Nothing else stops." of threads not known yet.
+ */
+export const restartStops = (titles: string[], read: boolean): Stops => ({ groups: [{ name: t("panels.appImage.running"), items: titles, n: titles.length, note: t("panels.appImage.resume") }], busy: !read });
 
 export interface AppImageSteps {
   add: () => void;
@@ -63,7 +68,7 @@ export function useAppImageSteps(): AppImageSteps {
     setSent(true);
     const s = await askAppImage(ask);
     setSent(false);
-    if (!s) toast({ text: "Something went wrong", tone: "fault" });
+    if (!s) toast({ text: t("panels.appImage.why.other"), tone: "fault" });
     return s;
   };
   /** The add asked for here: `asked` until the shell has begun it. */
@@ -110,11 +115,10 @@ export function useAppImageSteps(): AppImageSteps {
     confirm: () => (
       <Confirm
         open={asking()}
-        title="Restart Pill?"
-        lead="Pill closes and opens again."
-        ok="Restart"
-        // Never "Nothing else stops." of threads not read yet.
-        stops={{ ...restartStops(running.rows().map((t) => str(t.title) || "Untitled")), busy: !running.loaded() }}
+        title={t("panels.appImage.restartTitle")}
+        lead={t("panels.appImage.restartLead")}
+        ok={t("panels.appImage.restart")}
+        stops={restartStops(running.rows().map((r) => str(r.title) || t("panels.appImage.untitled")), running.loaded())}
         busy={sent()}
         onOk={() => void go()}
         onCancel={() => setAsking(false)}
@@ -195,7 +199,7 @@ function Card(props: { leaving: boolean; compact?: boolean }): JSX.Element {
   const state = () => s().state;
   const moving = () => state() === "adding" || state() === "restarting";
   const failed = () => state() === "error";
-  const line = () => (failed() ? reasonWords(s()) : state() === "restart_pending" ? "Restart to finish" : state() === "restarting" ? "" : promptLine(s(), steps.interrupts()));
+  const line = () => (failed() ? reasonWords(s()) : state() === "restart_pending" ? t("panels.appImage.restartToFinish") : state() === "restarting" ? "" : promptLine(s(), steps.interrupts()));
   const pct = () => (state() === "adding" ? addingPct(s()) : null);
   let card: HTMLElement | undefined;
   const close = (mode: "later" | "never") => {
@@ -212,7 +216,7 @@ function Card(props: { leaving: boolean; compact?: boolean }): JSX.Element {
   let had = false;
   createEffect(state, (now, before) => {
     if (before === undefined || now === before) return;
-    if (now === "restart_pending" || now === "error") announce(cardTitle(now) + (now === "error" ? `. ${untrack(line)}` : ""));
+    if (now === "restart_pending" || now === "error") announce(now === "error" ? t("panels.appImage.said", { title: cardTitle(now), why: untrack(line) }) : cardTitle(now));
     if (!had) return;
     requestAnimationFrame(() => {
       const at = document.activeElement;
@@ -259,23 +263,23 @@ function Card(props: { leaving: boolean; compact?: boolean }): JSX.Element {
                   when={state() === "restart_pending"}
                   fallback={
                     <button type="button" class="u-btn pri" disabled={steps.waits()} onClick={() => steps.add()}>
-                      {failed() ? "Retry" : "Add to Applications"}
+                      {t(failed() ? "panels.appImage.retry" : "panels.appImage.add")}
                     </button>
                   }
                 >
                   <button type="button" class="u-btn pri" disabled={steps.waits()} onClick={() => steps.restart()}>
-                    Restart
+                    {t("panels.appImage.restart")}
                   </button>
                 </Show>
                 <Show when={state() === "not_added"}>
                   <button type="button" class="u-btn quiet" onClick={() => close("never")}>
-                    Don't ask again
+                    {t("panels.appImage.dontAsk")}
                   </button>
                 </Show>
               </div>
             </Show>
             <Show when={state() !== "restarting"}>
-              <button type="button" class="u-ib aip-x" aria-label="Close" title="Close" onClick={() => close("later")}>
+              <button type="button" class="u-ib aip-x" aria-label={t("common.close")} title={t("common.close")} onClick={() => close("later")}>
                 <Ic i="i-x" class="u-ic" />
               </button>
             </Show>

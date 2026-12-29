@@ -16,13 +16,16 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { drawer, phone, place } from "../route";
 import { mode } from "../theme";
 import { LOCKUP } from "../ui";
 import { retryLine, showSyncState, useSync } from "./hub";
 import type { SyncState } from "./hub";
-import { hubIsThisComputer, lineNote, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
+import { hubIsThisComputer, lineNote, linkWordSaid, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
 import { getPlatform } from "../platform";
+import { inTerminal } from "../kit/terminalRows";
 import { DisconnectOther } from "./DisconnectOther";
 import { otherKnown, otherNow } from "./OtherName";
 import { desktopMode } from "./workspace";
@@ -89,16 +92,16 @@ export function InitialSyncGate(props: { sync: Accessor<SyncState> }): JSX.Eleme
             fallback={
               <div class="isgb">
                 <button type="button" class="btn pri" onClick={() => retryLine()}>
-                  Try again
+                  {t("common.tryAgain")}
                 </button>
                 <Show when={web()}>
                   <button type="button" class="btn" onClick={() => void signInAgain(undefined, undefined, getPlatform())}>
-                    Sign in again
+                    {t("shell.health.signInAgain")}
                   </button>
                 </Show>
                 <Show when={chooses()}>
                   <button type="button" class="btn" onClick={() => setLeaving(true)}>
-                    Choose again
+                    {t("shell.sync.chooseAgain")}
                   </button>
                 </Show>
               </div>
@@ -367,7 +370,7 @@ export function SyncChromeHost(props: { sync: Accessor<SyncState> }): JSX.Elemen
     };
     watch();
     const frameEl = document.querySelector(".scr.app");
-    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver(() => (watch(), soon()));
+    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver((records) => void (records.every(inTerminal) || (watch(), soon())));
     if (frameEl) mo?.observe(frameEl, { childList: true, subtree: true });
     const vv = window.visualViewport;
     window.addEventListener("resize", soon);
@@ -427,10 +430,10 @@ function OfflineWords(): JSX.Element {
   return (
     <>
       <span class="sy-offw" role="status" aria-live="polite">
-        Offline
+        {t("common.offline")}
       </span>
       <button type="button" class="btn sy-offb" onClick={() => retryLine()}>
-        Try again
+        {t("common.tryAgain")}
       </button>
     </>
   );
@@ -445,7 +448,7 @@ function StatusSlot(props: { at: SyncChromeAt; sync: Accessor<SyncState> }): JSX
     <span ref={(e: HTMLSpanElement) => (el = e)} class="sy-st num" data-sync={props.sync().word.toLowerCase()} hidden={!mine()}>
       {/* Only the word is a live region: how far it is changes many times a second, and is read when asked. */}
       <span role="status" aria-live="polite">
-        {props.sync().word}
+        {linkWordSaid(props.sync().word)}
       </span>
       <Show when={pct() !== null}>{` ${pct()}%`}</Show>
     </span>

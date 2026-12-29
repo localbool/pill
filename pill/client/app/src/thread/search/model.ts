@@ -3,6 +3,10 @@
 // tested with no page; `useThreadSearch.ts` and the Find bar draw it.
 
 import { findKeyLabel as platformKeyLabel, isPlatformFindKey, onMac as platformMac } from "../../kit/findInDoc";
+import { localeNow } from "../../i18n/current";
+import { dayWords, timeWords } from "../../i18n/timeWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
 
 /** How a searched thread is linked to the origin (`ThreadFindRelation`, crates/proto/src/reads.rs). */
 export type FindRelation = "origin" | "parent" | "child" | "handoff" | "past_claim" | "stitched" | "sibling";
@@ -363,11 +367,11 @@ export function countLabel(i: { at: number | null; loaded: number; total: number
 
 /** The Side Panel's groups, in their order (wiki §1.2): how a thread is linked, in the member's words. */
 export const GROUPS = [
-  { id: "self", label: "This thread", relations: ["origin"] },
-  { id: "parent", label: "Parent", relations: ["parent"] },
-  { id: "child", label: "Child / Helper", relations: ["child", "sibling"] },
-  { id: "handoff", label: "Handoff", relations: ["handoff"] },
-  { id: "past", label: "Past thread", relations: ["past_claim", "stitched"] },
+  { id: "self", get label() { return t("thread.search.group.self"); }, relations: ["origin"] },
+  { id: "parent", get label() { return t("thread.search.group.parent"); }, relations: ["parent"] },
+  { id: "child", get label() { return t("thread.search.group.child"); }, relations: ["child", "sibling"] },
+  { id: "handoff", get label() { return t("thread.search.group.handoff"); }, relations: ["handoff"] },
+  { id: "past", get label() { return t("thread.search.group.past"); }, relations: ["past_claim", "stitched"] },
 ] as const satisfies ReadonlyArray<{ id: string; label: string; relations: readonly FindRelation[] }>;
 
 export type GroupId = (typeof GROUPS)[number]["id"];
@@ -558,5 +562,7 @@ export function viewingDate(at: number, now = Date.now()): string {
   if (!Number.isFinite(at) || at <= 0) return "";
   const d = new Date(at);
   const same = d.getFullYear() === new Date(now).getFullYear();
+  const say = timeWords(localeNow());
+  if (say) return dayWords(say, d, !same);
   return d.toLocaleDateString(undefined, same ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }

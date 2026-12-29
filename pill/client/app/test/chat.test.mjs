@@ -93,11 +93,10 @@ test("a contact's conversation on a channel: from the Assistant, the sheet, Full
     assert.ok(await app.until(clickText(".asx .adp .btn", "Open chat")));
     await app.until(`document.querySelector('.s10k #cc-t')?.textContent === 'Noor'`);
     assert.match(await app.run(`location.hash`), /^#\/c\/iMessage\//);
-    // The bar (section 7.8): her name, "On iMessage" under it; the transcript is the one log. Opened from her page with
-    // the sidebar beside it, its Back is the sidebar's (`.sh-back`), never a second one in the bar (#38479).
+    // The bar (section 7.8): her name, "On iMessage" under it; the transcript is the one log. Her page stands
+    // above it, by its kind, as it is called what the chat is.
     assert.deepEqual(await app.run(text(".s10k .ccbar .sub span")), ["On iMessage"]);
-    assert.equal(await app.run(`document.querySelectorAll(".s10k .ccbar .ccback").length`), 0);
-    assert.match(await app.run(`document.querySelector(".app.r27 > .sh > .sh-back")?.getAttribute("aria-label") ?? ""`), /^Back to /);
+    assert.deepEqual(await app.run(text(".s10k .ccbar nav.u-cr .u-cr-l")), ["Assistant", "Contact"]);
     assert.equal(await app.run(`document.querySelector(".s10k .trx")?.getAttribute("role")`), "log");
     assert.equal(await app.run(`document.querySelectorAll(".s10k :is(textarea, input[type=text])").length`), 0, "no field to write in");
     // Noor writes on the channel (channel.received), and what the thread sent her with channel.send (channel.sent) is her one message.
@@ -360,9 +359,8 @@ test("a contact's conversation on a phone: the transcript is the screen, Full th
     assert.deepEqual(await renameHasRoom(app, "Noor", "Noor at 390"), ["Find", "Rename", "About this contact"]);
     // Nothing wider than the window.
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth`), true);
-    // Back goes up to her page in Approved, and says so.
-    assert.equal(await app.run(`document.querySelector(".s10k .ccbar .ccback")?.getAttribute("aria-label")`), "Back to Noor");
-    await app.run(click(".s10k .ccbar .ccback"));
+    // Its trail goes up to her page in Approved.
+    await app.run(click(".s10k .ccbar nav.u-cr .u-cr-it[data-parent]>.u-cr-a"));
     await app.until(`location.hash === ${JSON.stringify(`#/assistant/approved/${encodeURIComponent(noor.id)}`)}`);
     // Her chat in the Assistant: Open chat and Full thread, each 44px to the touch.
     await app.run(`__pill.go({ project: null, screen: { kind: "assistant", tab: "approved", sel: ${JSON.stringify(noor.id)} } })`);

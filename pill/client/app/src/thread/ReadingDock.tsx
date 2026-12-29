@@ -9,6 +9,8 @@
 
 import { Show, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /** How far past the line a finger's tap still counts (px): 44 tall in all, as its `::after` reaches. */
 const REACH = 4;
@@ -59,7 +61,7 @@ export function ReadingDock(props: { question: string | null; gutter: number; sc
       <div class="rdk-in">
         <Show when={props.question}>
           {(q) => (
-            <button type="button" ref={(el) => (pill = el)} class="rdk-q" aria-label={`Answering: ${q().replace(/[.?!…]+$/, "")}. Go to the question`} title={q()} onWheel={wheel} onClick={() => props.onQuestion()}>
+            <button type="button" ref={(el) => (pill = el)} class="rdk-q" aria-label={t("thread.scrub.answering", { question: q().replace(/[.?!…]+$/, "") })} title={q()} onWheel={wheel} onClick={() => props.onQuestion()}>
               <span class="rdk-t">{q()}</span>
             </button>
           )}

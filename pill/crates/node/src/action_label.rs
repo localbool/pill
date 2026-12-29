@@ -3367,7 +3367,7 @@ fn doubles(base: &str) -> bool {
         return false;
     };
     let groups = chars.iter().enumerate().filter(|(at, c)| is_vowel(**c) && (*at == 0 || !is_vowel(chars[at - 1]))).count();
-    !is_vowel(*last) && !matches!(*last, 'w' | 'x' | 'y') && is_vowel(*vowel) && !is_vowel(*before) && groups == 1
+    !is_vowel(*last) && !matches!(*last, 'w'..='y') && is_vowel(*vowel) && !is_vowel(*before) && groups == 1
 }
 
 /// The `-ing` form of a base.

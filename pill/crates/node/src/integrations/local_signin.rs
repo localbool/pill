@@ -799,6 +799,10 @@ async fn tailscale(runner: &Runner) -> Result<Option<String>, LocalSigninFault> 
     };
     let mut command = tokio::process::Command::new(program);
     command.args(["status", "--json", "--peers=false"]).env_clear().env("PATH", &runner.path).env("HOME", crate::harness_tools::real_home()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    // Windows' own, as a run of it inherits: where the system is.
+    if cfg!(windows) {
+        command.envs(pill_proto::integrations_exec::WINDOWS_PASSTHROUGH_ENV.iter().filter_map(|name| std::env::var_os(name).map(|value| (name, value))));
+    }
     if let Some(root) = runner.data.ancestors().last() {
         command.current_dir(root);
     }
@@ -1579,7 +1583,7 @@ fn restore(runner: &Runner, at: &Path, record: &mut Record) -> Result<(), String
 /// Removes an adoption's copy, then its folder: the record last of all.
 fn clear(runner: &Runner, at: &Path, record: Option<&Record>) -> Result<(), String> {
     if let Some(record) = record {
-        runner.profile_wipe(&record.integration, &record.copy)?;
+        runner.profile_wipe_whole(&record.integration, &record.copy)?;
     }
     for left in [BEFORE, AFTER] {
         let left = at.join(left);
@@ -1666,7 +1670,8 @@ pub(super) fn sweep(data: &Path) -> usize {
 /// first ([`bar`]), and then goes too. An error where that could not be
 /// said, or what there is could not be listed: the profile is then not to be
 /// touched, for a later start might bring it back. Else why part of it could
-/// not be removed, or may not have been, if any.
+/// not be removed, or may not have been, if any: the profile is gone all the
+/// same, and that part is under no profile's name.
 pub(super) fn forget(runner: &Runner, integration: &str, profile: &str) -> Result<Option<String>, String> {
     if !adoptable(integration) {
         return Ok(None);
@@ -1684,13 +1689,13 @@ pub(super) fn forget(runner: &Runner, integration: &str, profile: &str) -> Resul
     for (at, record) in ours {
         let said = match &record {
             // Slugs of the kind made here alone are ever removed.
-            Ok(Some(record)) if is_staging(&record.copy) => clear(runner, &at, Some(record)).err().map(|why| format!("could not be: it is never used again, and is removed as the node starts: {why}")),
-            Ok(_) => Some("could not be: it is never used again, and is removed as the node starts: its record names no copy of ours".to_owned()),
+            Ok(Some(record)) if is_staging(&record.copy) => clear(runner, &at, Some(record)).err().map(|why| format!("could not be removed: it is never used again, and is removed as the node starts: {why}")),
+            Ok(_) => Some("could not be removed: it is never used again, and is removed as the node starts: its record names no copy of ours".to_owned()),
             // Another profile's, perhaps, so never cleared for this one's sake.
             Err(why) => Some(format!("may be left on this machine: it is never used again: {why}")),
         };
         if let Some(why) = said {
-            left = Some(runner.redact(&format!("the profile was removed, but part of an earlier sign-in of it {why}")));
+            left = Some(runner.redact(&format!("part of an earlier sign-in of it {why}")));
         }
     }
     Ok(left)
@@ -1780,13 +1785,13 @@ pub(super) fn sign_out_shared(runner: &Runner, integration: &str, profile: &str)
             _ => {}
         }
     }
-    runner.profile_wipe(integration, profile)?;
+    runner.profile_wipe_whole(integration, profile)?;
     Ok(Some(SHARED_REMOVED))
 }
 
 /// The mark of a sign-in shared with this machine ([`SHARED`]) as one of the
 /// profile's own starts: what may be let go of once that has passed
-/// ([`signed_in_anew`]).
+/// ([`settle_signed_in_anew`]).
 pub(super) struct Shared(String);
 
 /// What a profile shares with this machine as `step` starts, under the
@@ -1810,7 +1815,10 @@ pub(super) fn shared_before(runner: &Runner, integration: &str, profile: &str, s
 ///
 /// Under the profile's lock. A profile removed, signed out or adopted for
 /// again meanwhile has another mark or none, and is left alone.
-pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
+///
+/// Blocks, for as long as [`LOG_EMPTIED_WITHIN`]: never on an async thread
+/// ([`settle_signed_in_anew`]).
+fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
     let let_go = || -> Result<(), String> {
         let dir = runner.profile_dir(integration, profile)?;
         if shared_mark(&dir)?.as_ref() != Some(mark) {
@@ -1826,9 +1834,15 @@ pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, 
         conn.pragma_update(None, "secure_delete", true).map_err(|err| err.to_string())?;
         conn.execute("DELETE FROM credentials WHERE account_id = ?1 COLLATE NOCASE", [account]).map_err(|err| err.to_string())?;
         // Where gcloud keeps a log beside it, what was there is in the log
-        // too: emptied where it can be.
-        if conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).is_ok_and(|mode| mode.eq_ignore_ascii_case("wal")) {
-            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        // too: emptied. It says it is busy in its answer, never as an error,
+        // while another program reads the database: the mark then stays, and
+        // the next sign-in of the profile's own tries again.
+        if conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).map_err(|err| err.to_string())?.eq_ignore_ascii_case("wal") {
+            conn.busy_timeout(LOG_EMPTIED_WITHIN).map_err(|err| err.to_string())?;
+            let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).map_err(|err| err.to_string())?;
+            if busy != 0 {
+                return Err("another program is reading gcloud's database, so its log could not be emptied of the shared sign-in".into());
+            }
         }
         drop(conn);
         std::fs::remove_file(dir.join(SHARED)).map_err(|err| err.to_string())
@@ -1837,6 +1851,26 @@ pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, 
         tracing::warn!(integration, profile, "a profile signed in anew is still held to share this machine's own sign-in, so signing it out revokes nothing: {}", runner.redact(&why));
     }
 }
+
+/// [`signed_in_anew`], off the async threads: it waits for whatever else reads
+/// the database. `turn`, the profile's lock, goes with it: held until it is
+/// done, though nobody waits for this any more.
+pub(super) async fn settle_signed_in_anew(runner: &Runner, integration: &str, profile: &str, shared: Shared, turn: tokio::sync::OwnedMutexGuard<()>) {
+    let settled = tokio::task::spawn_blocking({
+        let (runner, integration, profile) = (runner.clone(), integration.to_owned(), profile.to_owned());
+        move || {
+            let _turn = turn;
+            signed_in_anew(&runner, &integration, &profile, &shared);
+        }
+    });
+    if let Err(err) = settled.await {
+        tracing::warn!(integration, profile, "whether a profile signed in anew still shares this machine's own sign-in could not be settled: {err}");
+    }
+}
+
+/// How long another program that reads gcloud's database is waited for before
+/// its log is left as it is.
+const LOG_EMPTIED_WITHIN: Duration = Duration::from_secs(2);
 
 /// gcloud's credential database in a profile's folder.
 fn credentials(dir: &Path, how: rusqlite::OpenFlags) -> rusqlite::Result<rusqlite::Connection> {

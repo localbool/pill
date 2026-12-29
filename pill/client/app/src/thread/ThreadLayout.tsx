@@ -27,6 +27,8 @@ import type { PanelMode } from "./lineage";
 import { composing } from "../shell/inlineRename";
 import { typingIn } from "../shell/typing";
 import { paneOwnsKey } from "./paneScope";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./thread-lineage.css";
 
 const store = (): Storage | null => {
@@ -441,7 +443,7 @@ export function FileFrame(props: {
             class="dlp-grip"
             role="separator"
             aria-orientation="vertical"
-            aria-label="Panel width"
+            aria-label={t("thread.assets.panelWidth")}
             aria-valuemin={FILE_PANEL.least}
             aria-valuemax={panelWidth(FILE_PANEL.most, props.host())}
             aria-valuenow={width()}
@@ -505,7 +507,7 @@ export function SearchFrame(props: { host: Accessor<number>; phone: boolean; onC
       <Show when={m() !== "beside"}>
         <div class="lnp-scrim tf-scrim" aria-hidden="true" onClick={() => props.onClose()} />
       </Show>
-      <div class="lnp tf-frame" ref={(el) => (box = el)} data-mode={m()} role="complementary" aria-label="Linked results" style={m() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
+      <div class="lnp tf-frame" ref={(el) => (box = el)} data-mode={m()} role="complementary" aria-label={t("thread.assets.linkedResults")} style={m() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
         {props.children}
       </div>
     </>
@@ -539,7 +541,7 @@ export function AssetsFrame(props: { host: Accessor<number>; phone: boolean; onC
       <Show when={m() !== "beside"}>
         <div class="lnp-scrim te-scrim" aria-hidden="true" onClick={() => props.onClose()} />
       </Show>
-      <div class="lnp te-assets" id={props.id} data-mode={m()} role="complementary" aria-label="Deliverables and files" style={m() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
+      <div class="lnp te-assets" id={props.id} data-mode={m()} role="complementary" aria-label={t("thread.assets.title")} style={m() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
         {props.children}
       </div>
     </>

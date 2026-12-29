@@ -7,7 +7,10 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { Btn } from "../kit";
 import { Empty } from "../kit/States";
-import { bytes, readError, readerTrouble, tooLargeHere } from "./explorer";
+import { bytes, readFault, readerTrouble, tooLargeHere } from "./explorer";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t as tr } from "../i18n/t";
 
 let made = 0;
 
@@ -31,7 +34,7 @@ export interface TroubleFile {
 export function ReaderTrouble(props: { why: string; machine?: string | null; reason?: string | null; file?: TroubleFile | null; onRetry?: () => void; back?: { label: string; run: () => void } }): JSX.Element {
   const t = () => {
     const said = readerTrouble(props.why, props.machine, props.file);
-    return props.reason && !said.gone && readError(props.why, props.machine) === "Can't read this here" ? { ...said, text: props.reason } : said;
+    return props.reason && !said.gone && readFault(props.why) === "unknown" ? { ...said, text: props.reason } : said;
   };
   const retry = () => (t().gone || whole() ? undefined : props.onRetry);
   const save = () => (t().gone ? undefined : props.file?.onDownload);
@@ -68,11 +71,11 @@ export function ReaderTrouble(props: { why: string; machine?: string | null; rea
           retry() || save() || props.back ? (
           <>
             <Show when={retry()}>
-              <Btn onClick={() => retry()?.()}>Try again</Btn>
+              <Btn onClick={() => retry()?.()}>{tr("filesScreen.native.tryAgain")}</Btn>
             </Show>
             <Show when={save()}>
               <Btn kind={retry() ? "" : "pri"} icon="i-dl" aria-disabled={props.file?.busy ? "true" : undefined} onClick={() => save()?.()}>
-                Download
+                {tr("files.save.download")}
               </Btn>
             </Show>
             <Show when={props.back}>

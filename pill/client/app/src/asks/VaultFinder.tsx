@@ -18,17 +18,19 @@ import type { VaultEntry, VaultTab } from "@pill/sync";
 import { Ic } from "../ui";
 import { watchStripBoxes } from "../kit/stripBoxes";
 import { phone } from "../route";
-import { composing } from "../shell/inlineRename";
+import { isImeComposing } from "../kit/ime";
 import { VaultItem } from "../settings/vaultItem";
 import { nearest, suggest, vaultIndex } from "../settings/vaultFind";
 import type { Wanted } from "../settings/vaultFind";
 import { SAY } from "./secretWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
-const KINDS: ReadonlyArray<{ id: VaultTab; name: string }> = [
-  { id: "all", name: "All" },
-  { id: "passwords", name: "Passwords" },
-  { id: "keys", name: "Keys" },
-  { id: "cards", name: "Cards" },
+const KINDS = (): ReadonlyArray<{ id: VaultTab; name: string }> => [
+  { id: "all", name: t("asks.find.all") },
+  { id: "passwords", name: t("asks.find.passwords") },
+  { id: "keys", name: t("asks.find.keys") },
+  { id: "cards", name: t("asks.find.cards") },
 ];
 /** Rows drawn with the letter typed, a few more than the list is tall; then as many again on nearing its end. */
 const FIRST = 16;
@@ -64,7 +66,7 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
     for (const e of said()) (n.all++, n[e.kind === "password" ? "passwords" : e.kind === "card" ? "cards" : "keys"]++);
     return n;
   });
-  const kinds = createMemo(() => KINDS.filter((k) => k.id === "all" || props.entries.some((e) => entryInTab(e, k.id))));
+  const kinds = createMemo(() => KINDS().filter((k) => k.id === "all" || props.entries.some((e) => entryInTab(e, k.id))));
   const found = createMemo(() => said().filter((e) => entryInTab(e, kind())));
   const likely = createMemo(() => (query().trim() || kind() !== "all" ? [] : suggest(index().map((x) => x.e), props.ask)));
   const others = createMemo(() => found().filter((e) => !likely().some((s) => s.e.name === e.name)));
@@ -108,7 +110,7 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
     setRest(false);
   };
   const keys = (e: KeyboardEvent) => {
-    if (composing(e)) return;
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setLit((i) => Math.max(0, Math.min(rows().length - 1, i + (e.key === "ArrowDown" ? 1 : -1))));
@@ -142,8 +144,8 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
             aria-expanded="true"
             aria-controls={`${props.id}-l`}
             aria-activedescendant={lit() >= 0 && rows()[lit()] ? `${props.id}-o${lit()}` : undefined}
-            aria-label="Search vault"
-            placeholder={`Search ${props.entries.length} ${props.entries.length === 1 ? "item" : "items"}`}
+            aria-label={t("asks.find.search")}
+            placeholder={props.entries.length === 1 ? t("asks.find.search1") : t("asks.find.searchN", { n: props.entries.length })}
             value={query()}
             disabled={props.busy}
             autocomplete="off"
@@ -159,12 +161,13 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
           </Show>
         </label>
         <Show when={!props.inline && kinds().length > 2}>
-          <div class="vfd-k" role="group" aria-label="Kind">
-            <For each={kinds()}>
+          <div class="vfd-k" role="group" aria-label={t("asks.fact.kind")}>
+            {/* By its kind: the entries may change under the button in use, which keeps its place and the focus. */}
+            <For each={kinds()} keyed={(k) => k.id}>
               {(k) => (
-                <button type="button" class="vfd-kb" aria-pressed={kind() === k.id ? "true" : "false"} onClick={() => setKind(k.id)}>
-                  <span>{k.name}</span>
-                  <span class="num">{counts()[k.id]}</span>
+                <button type="button" class="vfd-kb" aria-pressed={kind() === k().id ? "true" : "false"} onClick={() => setKind(k().id)}>
+                  <span>{k().name}</span>
+                  <span class="num">{counts()[k().id]}</span>
                 </button>
               )}
             </For>
@@ -175,7 +178,7 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
         class="vfd-l"
         id={`${props.id}-l`}
         role="listbox"
-        aria-label="Vault"
+        aria-label={t("asks.w.vault")}
         ref={(el) => (list = el)}
         onScroll={(e) => {
           fade();
@@ -185,14 +188,14 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
       >
         <Show when={likely().length}>
           <p class="vfd-g" role="presentation">
-            Suggested
+            {t("asks.suggested")}
           </p>
           <For each={likely()} keyed={(s) => s.e.name}>
             {(s, i) => <Row e={s().e} i={i()} tag={s().why || undefined} />}
           </For>
           <Show when={more().length}>
             <p class="vfd-g" role="presentation">
-              {few() ? "Picked" : "All items"}
+              {few() ? t("asks.find.picked") : t("asks.find.allItems")}
             </p>
           </Show>
         </Show>
@@ -200,12 +203,12 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
           {(e, i) => <Row e={e()} i={likely().length + i()} />}
         </For>
         <Show when={!rows().length}>
-          <p class="vfd-0">{query().trim() ? `No matches for "${query().trim()}"` : "Nothing here"}</p>
+          <p class="vfd-0">{query().trim() ? t("asks.find.none", { query: query().trim() }) : t("asks.nothingHere")}</p>
         </Show>
       </div>
       <Show when={phone() && (rest() || found().length > rows().length)}>
         <button type="button" class="vfd-all" aria-expanded={rest() ? "true" : "false"} onClick={() => setRest(!rest())}>
-          <span>{rest() ? "Show fewer" : `Show all ${found().length}`}</span>
+          <span>{rest() ? t("asks.find.fewer") : t("asks.find.showAll", { n: found().length })}</span>
           <Ic i="i-down" class="u-ic" />
         </button>
       </Show>

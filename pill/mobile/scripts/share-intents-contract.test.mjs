@@ -7,18 +7,19 @@
 //     staging folder (`pill-share-inbox`) are the same numbers on all three sides.
 //   - The native-only keys (`share.pending`, `share.targets`, `share.intent`) never reach the web's vault.
 //   - iOS: a declarative activation rule (never TRUEPREDICATE), Safari's preprocessing kept, no `openURL` (or any way of
-//     opening Pill) from the extension, App Intents for iOS 16 with `\(.applicationName)` phrases, no Speech.
+//     opening Pill) from the extension, App Intents with `\(.applicationName)` phrases, no Speech.
 //   - Android: `ShareTargetActivity` takes SEND and SEND_MULTIPLE of the four kinds, `MainActivity` no longer does, R8
 //     keeps it, and it applies the orientation lock.
 //   - `pill://intent/*` and `pill://share` are never notification links, on any side.
 //
-// Swift and Kotlin are read with comments and string text blanked out (`swiftCode`) where code is checked, so a
-// commented-out line never passes; constants are read from the raw source.
+// Swift (`swiftCode`) and Kotlin (`kotlinCode`) are read with comments and string text blanked out where code is
+// checked, so a commented-out line never passes; constants are read from the raw source.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 import { ICONS, MARKS, glyphs, plan } from "./gen-share-assets.mjs";
 
@@ -46,7 +47,7 @@ function swiftUnder(rel) {
 test("the web calls each share and Shortcut method the apps register, under the same names", () => {
   const native = readApp("platform/native.ts");
   const swift = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
-  const kotlin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const kotlin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   const readme = read("README.md");
   for (const m of METHODS) {
     match(native, new RegExp(`"${m}"`), `native.ts calls ${m}`);
@@ -144,7 +145,7 @@ test("iOS: the share extension's activation rule is declarative and its sheet ne
   noMatch(sheet + design, /D8D8D1/i, "no border tone");
 });
 
-test("iOS: App Intents for iOS 16, opened in the app, with phrases naming the app; no Speech anywhere", () => {
+test("iOS: App Intents, opened in the app, with phrases naming the app; no Speech anywhere", () => {
   const dir = "ios/App/App/AppIntents";
   assert.ok(existsSync(join(MOBILE, dir)), dir);
   const src = swiftUnder(dir);
@@ -160,8 +161,7 @@ test("iOS: App Intents for iOS 16, opened in the app, with phrases naming the ap
   const phrases = [...src.matchAll(/"([^"\n]*\\\([^"\n]*)"/g)].map((m) => m[1]).filter((p) => /applicationName|\\\(\\\.\$/.test(p));
   assert.ok(phrases.length >= 3, "phrases");
   for (const p of phrases) match(p, /\\\(\.applicationName\)/, p);
-  // iOS 17-only API only behind #available (or not at all), and the prompt never in a link.
-  if (/shortcutTileColor/.test(code)) match(code, /#available\s*\(\s*iOS\s+17/);
+  // The prompt is never in a link.
   noMatch(src, /intent\/ask\?[^"]*prompt=/);
   match(code, /\bIntentHandoff\b/);
   // No speech recognition: not in the app's sources, not in its Info.plist.
@@ -188,7 +188,7 @@ test("Android: ShareTargetActivity alone takes shares, is kept by R8 and applies
   for (const mime of ["text/plain", "image/*", "application/pdf", "audio/*"]) match(share, new RegExp(`android:mimeType="${mime.replace("*", "\\*").replace("/", "\\/")}"`), mime);
   const rules = read("android/app/proguard-rules.pro").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   match(rules, /-keep[^\n]*\bdev\.pill\.app\.share\.ShareTargetActivity\b/);
-  const code = swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   match(code, /\boverride\s+fun\s+onCreate\s*\([^)]*\)\s*\{[\s\S]*?\bapplyOrientationLock\s*\(\s*\)/);
   // After super, on fresh resources; skipped on Android 8.0 alone, which refuses an orientation from a translucent window.
   match(code, /\boverride\s+fun\s+onConfigurationChanged\s*\(\s*\w+\s*:\s*Configuration\s*\)\s*\{\s*super\s*\.\s*onConfigurationChanged\s*\([^)]*\)\s*(if\s*\(\s*Build\s*\.\s*VERSION\s*\.\s*SDK_INT\s*!=\s*Build\s*\.\s*VERSION_CODES\s*\.\s*O\s*\)\s*)?applyOrientationLock\s*\(\s*\)/);
@@ -232,7 +232,7 @@ test("Android: getPendingIntent takes the widget's Dictate handoff (share.intent
   const vault = read(`${KOTLIN}/KeystoreVault.kt`);
   match(vault, /const val SHARE_INTENT = "share\.intent"/);
   match(vault, /NATIVE_PREFIXES = listOf\("push\.", "qa\.", "share\."\)/);
-  const plugin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const plugin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   match(plugin, /@PluginMethod\s+fun\s+getPendingIntent\s*\(\s*call\s*:\s*PluginCall\s*\)\s*\{[\s\S]{0,200}IntentHandoff\.take\(vault\)/);
   const raw = read(`${KOTLIN}/PillNativePlugin.kt`);
   match(raw, /if \(key == HUB_TOKEN_KEY\) \{[\s\S]{0,400}vault\.delete\(KeystoreVault\.SHARE_INTENT\)/, "signed out");
@@ -274,7 +274,7 @@ test("the share sheet's visual preview exists only in debug builds, and the page
   match(project, /Release:\s*\n\s*SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""/, "the app's Release defines no DEBUG");
   // Android: every reference behind `BuildConfig.DEBUG`.
   for (const f of ["MainActivity.kt", "share/ShareTargetActivity.kt"]) {
-    const code = swiftCode(read(`${KOTLIN}/${f}`));
+    const code = kotlinCode(read(`${KOTLIN}/${f}`));
     for (const m of code.matchAll(/\b(openDebugSharePreview|openDebugPreview|debugSharePreviewTheme|debugPreviewTheme)\s*\(/g)) {
       const before = code.slice(Math.max(0, m.index - 140), m.index);
       const isDecl = /\bfun\s+$/.test(before);
@@ -367,21 +367,20 @@ test("round 2: no SF Symbols, Material icons, borders, mid-dots, capitals for ki
   const sources = [...SHEET_SWIFT, ...SHEET_KOTLIN, "ios/PillCore/Sources/PillCore/ShareInbox.swift"].map((f) => [f, read(f)]);
   sources.push(["SceneDelegate.swift (preview)", previewSwift()]);
   for (const [f, src] of sources) {
-    const code = swiftCode(src);
+    const code = f.endsWith(".kt") ? kotlinCode(src) : swiftCode(src);
     noMatch(code, /systemName\s*:|Image\(systemName/, `${f}: an SF Symbol`);
     noMatch(src, /android\.R\.drawable|R\.drawable\.ic_|Icons\.(Filled|Outlined|Rounded)|material-icons/, `${f}: a Material icon`);
     noMatch(code, /\.stroke\(|\.strokeBorder\(|\.border\(|setStroke\(/, `${f}: a border`);
     noMatch(src, /\u00B7/, `${f}: a mid-dot`);
     noMatch(src, /"(IMAGE|PDF|AUDIO|FILE|URL|TEXT)"/, `${f}: a kind in capitals`);
     noMatch(src, /FF4019|FF5A33|F23A13|FF7A55|D2300B/i, `${f}: orange outside Glossy Buddy`);
-    noMatch(code, /UnevenRoundedRectangle/, `${f}: not on iOS 16.0`);
     noMatch(src, /✓/, `${f}: a tick`);
   }
 });
 
 test("round 2: the words: Save draft in, Draft saved in, and a line under each message, on both sides", () => {
   const ios = read("ios/PillCore/Sources/PillCore/ShareInbox.swift") + SHEET_SWIFT.map(read).join("\n");
-  const android = SHEET_KOTLIN.map(read).join("\n");
+  const android = SHEET_KOTLIN.map(read).join("\n") + read("android/app/src/main/res/values/strings.xml");
   for (const [side, src] of [["iOS", ios], ["Android", android]]) {
     noMatch(src, /"Save to |"Saved to |Save to \$|Saved to \$/, `${side}: retired words`);
     for (const words of ["Share to Pill", "Add a note", "Save draft", "Pair Pill first", "Sign in to Pill, then share again.", "Nothing to share", "Pill takes photos, files, audio, links and text.", "Files unavailable", "Share a link or text instead.", "Close", "Where to save", "Skipped"]) {
@@ -389,15 +388,16 @@ test("round 2: the words: Save draft in, Draft saved in, and a line under each m
     }
   }
   assert.ok(ios.includes("Draft saved") && ios.includes("Couldn't save") && ios.includes("Share it again."), "iOS: the Saved pill and a failed save");
-  assert.ok(android.includes("Couldn't save") && android.includes('"Saving"'), "Android: Saving while it copies, and a failed save as a token");
+  assert.ok(android.includes("Couldn\\'t save") && android.includes(">Saving<"), "Android: Saving while it copies, and a failed save as a token");
   // iPhone: Save keeps its look while the sheet slides off (`Saving` is Android's), and the content is one scroll view.
   const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
   noMatch(read("ios/PillShareExtension/ShareSheetView.swift"), /"Saving"/, "iOS: no Saving state");
   noMatch(sheet, /ViewThatFits/, "iOS: one scroll view, never a second note field");
   match(sheet, /\.frame\(maxHeight: contentHeight\)/);
   match(sheet, /DragGesture\(minimumDistance: 8, coordinateSpace: \.global\)/);
-  match(ios, /" in \\\(place\)"/, "iOS: the place half");
-  match(android, /"\$lead in \$place"/, "Android: the place half");
+  match(ios, /Say\.fill\(NSLocalizedString\(" in %@", comment: "[^"]*"\), place\)/, "iOS: the place half");
+  match(android, /<string name="share_save_place">" in %1\$s"<\/string>/, "Android: the place half");
+  match(android, /val whole = lead \+ Say\.fill\(getString\(R\.string\.share_save_place\), place\)/, "Android: the place half after Save draft");
 });
 
 test("round 2: Instrument Sans in the extension, read by the app's preview from the extension (no second copy)", () => {
@@ -453,9 +453,9 @@ test("round 2 (#43189): at most three rows, then All projects; recents are nativ
   match(read("ios/PillCore/Sources/PillCore/AppGroupKeychain.swift"), /public static let shareRecents = "share\.recents"/);
   match(read(`${KOTLIN}/KeystoreVault.kt`), /const val SHARE_RECENTS = "share\.recents"/);
   match(swiftCode(read("ios/PillShareExtension/ShareViewController.swift")), /try\? ShareRecents\.record\(destination, in: AppGroupKeychain\.shared\)/);
-  match(swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`)), /if \(chosen is SharePayloadStore\.Destination\.Project\) \{\s*runCatching \{ vault\.set\(KeystoreVault\.SHARE_RECENTS/);
+  match(kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`)), /if \(chosen is SharePayloadStore\.Destination\.Project\) \{\s*runCatching \{ vault\.set\(KeystoreVault\.SHARE_RECENTS/);
   match(swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift")), /ShareTargets\.clear\(from: store\)\s*try\? ShareRecents\.clear\(from: store\)/, "iOS sign-out");
-  const plugin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const plugin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   assert.equal((plugin.match(/vault\.delete\(KeystoreVault\.SHARE_RECENTS\)/g) ?? []).length, 2, "Android: both sign-out paths");
   noMatch(readApp("platform/native.ts") + readApp("shell/BridgeRuntime.tsx"), /share\.recents|recents/i, "the web never touches recents");
   // The glyph lists and drawings it needs.
@@ -468,10 +468,15 @@ test("round 2 (#43189): at most three rows, then All projects; recents are nativ
 test("round 2 (#43189): the All projects cell and the list, with the same words on both", () => {
   const ios = SHEET_SWIFT.map(read).join("\n");
   const android = read(`${KOTLIN}/share/ShareTargetActivity.kt`);
-  for (const [side, src] of [["iOS", ios], ["Android", android]]) {
-    for (const words of ["All projects", "Search projects", "No matches", "Back", "Clear"]) assert.ok(src.includes(`"${words}"`), `${side}: ${words}`);
-    match(src, /Search \\?\(?\$?\{?[a-zA-Z.]*count\)?\}? projects/, `${side}: the field names the real count`);
+  const table = read("android/app/src/main/res/values/strings.xml");
+  for (const words of ["All projects", "Search projects", "No matches", "Back", "Clear"]) {
+    assert.ok(ios.includes(`"${words}"`), `iOS: ${words}`);
+    const name = new RegExp(`<string name="(share_\\w+)">${words}</string>`).exec(table)?.[1];
+    assert.ok(name && android.includes(`R.string.${name}`), `Android: ${words}`);
   }
+  match(ios, /Say\.fill\(NSLocalizedString\("Search %@ projects", comment: ""\), "\\\(model\.projects\.count\)"\)/, "iOS: the field names the real count");
+  match(android, /Say\.fill\(getString\(R\.string\.share_search_count\), "\$count"\)/, "Android: the field names the real count");
+  match(table, /<string name="share_search_count">Search %1\$s projects<\/string>/);
   // iOS: one flag, the items tone on All projects, localized-insensitive matching, the Search key, the list never cancels.
   const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
   match(sheet, /@Published var showingList = false/);
@@ -482,7 +487,7 @@ test("round 2 (#43189): the All projects cell and the list, with the same words 
   match(sheet, /LazyVStack\(spacing: 0\)/);
   noMatch(sheet, /ViewThatFits/);
   // Android: a third state, Back and the scrim return to the sheet, actionSearch.
-  const code = swiftCode(android);
+  const code = kotlinCode(android);
   match(code, /object AllProjects : Shown\(\)/);
   match(code, /handleOnBackPressed\(\) = if \(shown == Shown\.AllProjects\) closeList\(\) else cancel\(\)/);
   match(code, /setOnClickListener \{ if \(shown == Shown\.AllProjects\) closeList\(\) else cancel\(\) \}/);
@@ -517,7 +522,7 @@ test("round 2 rev 4: the iPhone sheet takes the whole screen and draws Pill's sc
 });
 
 test("round 2: Android's bars, scrim and sheet as the spec draws them", () => {
-  const code = swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   const raw = read(`${KOTLIN}/share/ShareTargetActivity.kt`);
   match(raw, /0x99000000/, "Dark scrim, black 60%");
   match(raw, /0x66000000/, "Light scrim, black 40%");

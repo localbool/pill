@@ -189,7 +189,9 @@ async fn each_thread_is_offered_only_the_integrations_whose_scope_covers_it() {
 
     // A wait on the office's inbox from the launch's work: refused when the
     // thread sets it, and when the member does (the record's own check).
-    let filed = client.done("item.file", json!({ "project": launch, "title": "Answer the printer" }));
+    // The member holds the item, so no worker is opened to place it: a
+    // thread's wait is refused while one's turn runs (`check_placing`).
+    let filed = client.done("item.file", json!({ "project": launch, "title": "Answer the printer", "holder": { "kind": "member", "member": hub.owner } }));
     let item = filed["output"]["item"].as_str().unwrap().to_owned();
     let needing = |connection: &str| json!({ "waiter": { "kind": "item", "item": item }, "on": { "kind": "needs", "of": { "kind": "connection", "connection": connection } }, "why": "the replies come there" });
     let no = answer(&mut node, call("c4", &tid, "wait_add", needing(&home))).await;
@@ -466,8 +468,10 @@ async fn a_sealed_compartments_connection_is_not_found_and_never_named() {
     for name in ["connection_make", "connection_update", "connection_test"] {
         assert!(tools.tools.iter().any(|tool| tool.name == name), "the Hive is offered {name}");
     }
+    // Signing a connection in and removing one are the Hive's too since
+    // TP-4 (`hive_full_lazy`), each asked of the member by the record.
     for name in ["connection_sign_in", "connection_remove"] {
-        assert!(!tools.tools.iter().any(|tool| tool.name == name), "the Hive is offered {name}");
+        assert!(tools.tools.iter().any(|tool| tool.name == name), "the Hive is not offered {name}");
     }
     let make = tools.tools.iter().find(|tool| tool.name == "connection_make").unwrap();
     // A new connection's id is the record's to mint (#7648 m7): never

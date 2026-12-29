@@ -154,10 +154,21 @@ pub fn git(dir: &Path, args: &[&str]) -> Output {
     command.arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().unwrap()
 }
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/// [`git`] that must end well, with no upkeep after it: what it said.
 pub fn good(dir: &Path, args: &[&str]) -> String {
-    let out = git(dir, args);
+    let out = git(dir, &[&NO_UPKEEP[..], args].concat());
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// Writes a program (`/bin/sh` running `body`) at `at`, and the folder it is in.
+pub fn write_program(at: &Path, body: &str) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    script(at, body);
 }
 
 /// Written by a process of its own: one this process writes may be held open
@@ -203,8 +214,9 @@ pub fn name_a_pack_of(own: &Path, other: &Path, id: &str) {
     std::fs::write(own.join(".git/objects/pack/multi-pack-index"), file).unwrap();
 }
 
-/// Says a process of a test's own was started by [`with_a_planted_git`], or by
-/// [`with_planted_helpers`] in the folder it names.
+/// Says a process of a test's own was started by [`with_a_planted_git`], by
+/// [`with_planted_helpers`] in the folder it names, or by
+/// `with_a_planted_library` with what it says is left.
 const AGAIN: &str = "PILL_TEST_PLANTED_GIT";
 
 /// A repository with a program named `git` in it, that leaves a mark where it
@@ -267,6 +279,27 @@ pub fn with_a_planted_git(module: &str, test: &str, body: impl FnOnce(&Planted))
     }
     for ahead in ["", ".", "./"] {
         again(module, test, &format!("{ahead}:{}", std::env::var("PATH").unwrap()), |command| command.env(AGAIN, "1"));
+    }
+}
+
+/// Runs `body` with an `LD_LIBRARY_PATH` that has the folder a program is
+/// started in, said each way it may be, and a [`Planted`] repository with a
+/// `libz.so.1` in it that is none: a git that looks there does not start, as is
+/// first shown. `body` is told what a git should be given instead (`none`: no
+/// such variable). (The test is run again for each, as by
+/// [`with_a_planted_git`].)
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn with_a_planted_library(module: &str, test: &str, body: impl FnOnce(&Planted, &str)) {
+    if let Some(left) = std::env::var_os(AGAIN) {
+        let planted = Planted::make();
+        std::fs::write(planted.root.join("libz.so.1"), "junk").unwrap();
+        let plain = Command::new(crate::program()).arg("status").current_dir(&planted.root).output().unwrap();
+        assert!(!plain.status.success() && String::from_utf8_lossy(&plain.stderr).contains("libz.so.1"), "the planted library is not looked at as it is: {plain:?}");
+        body(&planted, left.to_str().unwrap());
+        return;
+    }
+    for (value, left) in [("/none:", "/none"), (":/none", "/none"), ("/none;", "/none"), (".", "none"), (":", "none")] {
+        again(module, test, &std::env::var("PATH").unwrap(), |command| command.env(AGAIN, left).env("LD_LIBRARY_PATH", value));
     }
 }
 

@@ -16,9 +16,12 @@
 // there is none, and with no harness's choice kept nothing is narrowed.
 
 import type { Row } from "@pill/sync";
-import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerLabel, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
+import { knownHarnessName } from "../harnessNames";
+import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
 import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -567,25 +570,11 @@ function runnable(model: Row, added: readonly string[], accounts: readonly Row[]
 /** The harnesses that run on whichever provider they are given: their rows say which. */
 export const PROVIDER_SHOWN: readonly string[] = ["opencode", "pi"];
 
-const NAMES: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  [CODEX_SECURITY]: "Codex Security",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  muse: "Muse Code",
-  "muse-code": "Muse Code",
-};
-
 /** A harness's name as a person reads it; one this client does not know, as it is named. */
-export const harnessLabel = (harness: string) => NAMES[harnessId(harness)] ?? harness;
+export const harnessLabel = (harness: string) => knownHarnessName(harnessId(harness)) ?? harness;
 
 /** What an OpenCode or Pi row on pill-router names as its provider. */
 export const PILL_ROUTER_PROVIDER = "pill-router";
-
-/** What a row on a harness's own account names as its source, beside its other sources. */
-export const ACCOUNT_SOURCE = "Account";
 
 /** What one picker row shows beside the model: the harness, and the provider for OpenCode and Pi (null for the rest). */
 export interface ModelRowFace {
@@ -594,17 +583,12 @@ export interface ModelRowFace {
   provider: string | null;
 }
 
-/** The label a custom provider gets when it is added with none: its name says more. */
-const CUSTOM_LABEL = "Custom provider";
-
 /**
- * A provider as a row names it: its label, or its name where the label is only the custom preset's. `among`: the
+ * A provider as a row names it, by its label (`providerLabel`). `among`: the
  * harness it is a source of, so two keys of one label are told apart as its picker does (`OpenRouter (Acme)`).
  */
 export function providerWords(account: Row, among?: NamedAmong): string {
-  const api = account.api as Row | undefined;
-  if (api && api.preset === "custom" && providerLabel(account) === CUSTOM_LABEL && str(account.name)) return str(account.name);
-  return among && api ? providerNameFor(account, among) : accountLabel(account);
+  return among && account.api ? providerNameFor(account, among) : accountLabel(account);
 }
 
 /**
@@ -671,7 +655,7 @@ export function nativeBound(harness: string, auth: Auth, models: readonly Row[],
 }
 
 /** The words for a source of a harness on several: Account, pill-router, or the API provider's own name. */
-export const wayWords = (auth: Auth, among?: NamedAmong): string => (auth.mode === "account" ? ACCOUNT_SOURCE : auth.mode === "pill_router" ? PILL_ROUTER_PROVIDER : auth.mode === "api" && auth.provider ? providerWords(auth.provider, among) : "");
+export const wayWords = (auth: Auth, among?: NamedAmong): string => (auth.mode === "account" ? t("composer.wait.account") : auth.mode === "pill_router" ? PILL_ROUTER_PROVIDER : auth.mode === "api" && auth.provider ? providerWords(auth.provider, among) : "");
 
 /** A model under a harness that runs it and, where the harness is on several sources, on one of them. */
 export interface RunRow {

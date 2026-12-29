@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -53,7 +54,7 @@ const CONTEXT = "The venue wrote back this morning and needs our answers before 
 
 // The source holds the wiring the browser test reads below; checked without Chrome too.
 test("the card in a thread wires Add a comment apart from Answer in words, before the trail", () => {
-  const src = readFileSync(resolve(HERE, "../src/asks/AskCard.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/asks/AskCard.tsx"), "utf8"));
   assert.match(src, /words=\{props\.inThread \? false : wordsTaken\(a\(\), p\(\)\)\}\s*note=\{wordsTaken\(a\(\), p\(\)\)\}/, "Part: no Answer in words in a thread, a comment wherever words are taken");
   assert.match(src, /asker=\{askerName\(thread\(\), role\(\)\)\}\s*note=\{wordsTaken\(a\(\), p\(\)\)\}/, "ScriptPart: the same comment");
   // Each row draws its toggle before its trail, so Dismiss stays the row's last button.
@@ -69,7 +70,7 @@ test("the card in a thread wires Add a comment apart from Answer in words, befor
   assert.match(src, /<NoteField ask=\{props\.ask\} part=\{props\.part\} \/>\s*<div class="acts akb-acts">/, "ScriptPart's field above its row");
   // No reading rule (#19888): the script's blocks are only shown, never watched to their end, so nothing measures what
   // the thread's sticky bar (comment field and all) covers, inside its scroller or out.
-  const blocks = readFileSync(resolve(HERE, "../src/asks/ReviewBlocks.tsx"), "utf8");
+  const blocks = asEnglish(readFileSync(resolve(HERE, "../src/asks/ReviewBlocks.tsx"), "utf8"));
   const program = blocks.slice(blocks.indexOf("function ProgramBlock("), blocks.indexOf("export function usePlaceNames("));
   assert.ok(program.length > 0, "ProgramBlock is there");
   for (const gone of ["IntersectionObserver", "MutationObserver", "ResizeObserver", "onRead", "const bar = ", "const article = ", "const root = ", "barHeight", "akv-prog-end"]) assert.ok(!program.includes(gone), `ProgramBlock: no ${gone}`);
@@ -80,7 +81,7 @@ test("the card in a thread wires Add a comment apart from Answer in words, befor
   // Nor on a short screen (a phone on its side): with its comment open the sticky bar grew taller than the scroller.
   assert.match(fixes, /@media \(max-height:560px\)\{\.bd \.ask-scp \.akb\{position:static;border-radius:var\(--u-r-panel\)\}\}/, "on a short screen the thread's script bar is not docked");
   // The hint names its asker inside a sentence: "The assistant" from a small letter.
-  assert.match(src, /Decline tells \{whoMid\(props\.asker\)\} no, and it is not offered in that thread again\./, "the script hint's asker mid-sentence");
+  assert.match(src, /Decline tells \$\{whoMid\(props\.asker\)\} no, and it is not offered in that thread again\./, "the script hint's asker mid-sentence");
 });
 
 const BROWSER = !!process.env.CHROME;

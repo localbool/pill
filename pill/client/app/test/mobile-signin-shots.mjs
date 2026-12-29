@@ -1,11 +1,12 @@
 // Pictures of the sign-in page and its pairing screens (home/SignIn.tsx) in the real app, Dark and Light: the phone app
 // (the iOS shell stood in: Capacitor's global and a `PillNative`), and a browser on a page with no hub behind it or one
-// the hub serves unpaired. On a phone upright and sideways, a tablet and a desktop. Each picture is measured too
+// the hub serves unpaired, its camera over it to scan a code (`home/WebQrScanner.tsx`, a drawn camera: scan-camera.mjs).
+// On a phone upright and sideways, a tablet and a desktop. Each picture is measured too
 // (notes.json): layout-lint's audit, anything past the window's sides, a target too small for a finger or
 // too near the legal links, a frame drawn at rest, and where the words, the capsule and the buttons stand, which stay put from one pairing state
 // to the next.
 //
-//   CHROME=… node test/mobile-signin-shots.mjs <folder> [--dist <built app>] [--only <words in a picture's name>]
+//   CHROME=… node test/mobile-signin-shots.mjs <folder> [--dist <built app>] [--only <words in a picture's name>] [--at <devices>]
 //
 // `--dist`: another build's pictures (the one before a change), taken the same way; a state it does not have is left out.
 
@@ -14,12 +15,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { AUDIT_EXPR } from "./layout-lint.mjs";
+import { camera } from "./scan-camera.mjs";
 import { J, KEY, SECURE, STANDINS, TAIL, gate, typeAndSubmit, wait } from "./tailnet-gate.mjs";
 
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : "");
 const dist = option("--dist");
 const only = option("--only").split(",").filter(Boolean);
+const where = option("--at").split(",").filter(Boolean);
 const out = resolve(args[0] ?? "shots/mobile-signin");
 mkdirSync(out, { recursive: true });
 
@@ -82,8 +85,12 @@ const relayLink = (relay) => {
 const press = (words) => `(() => { const b = [...document.querySelectorAll('.gate button')].find((b) => b.textContent.trim() === ${J(words)}); b?.click(); return !!b; })()`;
 const pairing = (state) => `document.querySelector('.gpw[data-pairing]')?.dataset.pairing === '${state}'`;
 const start = `!!document.querySelector('.gate form')`;
+/** The browser's camera opened over the page, and what it shows then; none in a build with no scan in a browser. */
+const scans = (then) => async (a) => (await a.run(press("Scan QR code"))) && (await a.until(then, 15_000), true);
+const LIVE = `!!document.querySelector('.scn-v[data-live] .scn-f')`;
+const CODES = camera({ pair: `https://pill.link/pair/abcdefghijklmnopqrstuvwxyz234567#k=${KEY}${KEY}&t=pd_demo`, other: "https://example.com/menu", near: `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo` });
 
-/** Each picture: the shell it is in, its address, what makes it, and where it is taken. A `make` that says false has no such state in this build. */
+/** Each picture: the shell it is in, its address, what makes it, and where it is taken; `fits`: it never scrolls. A `make` that says false has no such state in this build. */
 const ALL = ["phone", "landscape", "tablet", "desktop"];
 const STATES = [
   { name: "app-start", app: true, ready: start, on: ["phone", "small", "landscape", "tablet"] },
@@ -92,13 +99,26 @@ const STATES = [
   { name: "app-link-keys", app: true, ready: start, on: ["phone"], make: (a) => a.run(press("Use a pairing link")), last: `(() => { const r = document.documentElement; r.setAttribute("data-u-kb", ""); r.style.setProperty("--app-h", "508px"); return true; })()` },
   { name: "app-link-error", app: true, ready: start, on: ["phone"], make: async (a) => ((await a.run(press("Use a pairing link"))), await typeAndSubmit(a, ".gate input", "127.0.0.1:1"), a.until(`!!document.querySelector('#si-e')`)) },
   { name: "app-camera-denied", app: true, q: "scan=DENIED", ready: start, on: ["phone", "small", "landscape"], make: async (a) => ((await a.run(press("Scan QR code"))), a.until(`/use the camera/.test(document.querySelector('.gate').textContent)`)) },
+  // Refused from the link's own page: what was said is over its field, or under it in a short window.
+  { name: "app-link-denied", app: true, fits: true, q: "scan=DENIED", ready: start, on: ["phone", "small", "landscape"], make: async (a) => ((await a.run(press("Use a pairing link"))), await a.until(`!!document.querySelector('.gate input')`), await a.run(press("Scan QR code")), a.until(`/use the camera/.test(document.querySelector('.gate').textContent)`)) },
   { name: "app-no-camera", app: true, q: "scan=UNAVAILABLE", ready: start, on: ["phone"], make: async (a) => ((await a.run(press("Scan QR code"))), a.until(`/no camera/.test(document.querySelector('.gate').textContent)`)) },
   { name: "app-link-refused", app: true, ready: `document.querySelector('#si-e')?.textContent.includes('a different device')`, on: ["phone"], ...(() => { const a = relayLink("https://pill.link"); const b = relayLink("https://pill.link"); return { q: a.q, hash: b.hash }; })() },
   // A link that only works near the computer it came from: under the field, and as a heading where one was opened.
   { name: "app-link-near", app: true, ready: start, on: ["phone", "small", "tablet"], make: async (a) => ((await a.run(press("Use a pairing link"))), await typeAndSubmit(a, ".gate input", `http://127.0.0.1:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
   { name: "web-link-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
   { name: "web-pairing-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://127.0.0.1:1/#k=${KEY}&t=pd_demo`), a.until(`document.querySelector('.gpr #si-e')?.textContent === 'This link only works on the computer it came from'`)) },
-  { name: "web-start", ready: start, on: ALL },
+  { name: "web-start", ready: start, on: [...ALL, "small"] },
+  // `see=`: the code in the picture is seen and not read, or the page would be gone from under the camera.
+  { name: "web-scan", q: "cam=back&see=", ready: start, on: ["phone", "small", "landscape", "tablet"], make: scans(LIVE) },
+  { name: "web-scan", q: "cam=front&see=", ready: start, on: ["desktop"], make: scans(LIVE) },
+  { name: "web-scan-two", q: "cam=back&cams=2&see=", ready: start, on: ["phone", "tablet"], make: scans(`!!document.querySelector('.scn-x')`) },
+  { name: "web-scan-asking", q: "cam=late", ready: start, on: [...ALL, "small"], make: scans(`!!document.querySelector('.scn-q')`) },
+  { name: "web-scan-other", q: "cam=back&see=other", ready: start, on: ["phone", "small", "landscape", "tablet"], make: scans(`/isn't a pairing link/.test(document.querySelector('.scn-s').textContent)`) },
+  { name: "web-scan-other", q: "cam=front&see=other", ready: start, on: ["desktop"], make: scans(`/isn't a pairing link/.test(document.querySelector('.scn-s').textContent)`) },
+  { name: "web-scan-near", q: "cam=back&see=near", ready: start, on: ["phone", "small", "landscape", "tablet"], make: scans(`/only works on/.test(document.querySelector('.scn-s').textContent)`) },
+  { name: "web-scan-near", q: "cam=front&see=near", ready: start, on: ["desktop"], make: scans(`/only works on/.test(document.querySelector('.scn-s').textContent)`) },
+  { name: "web-camera-denied", fits: true, q: "cam=denied", ready: start, on: [...ALL, "small"], make: scans(`/use the camera/.test(document.querySelector('.gate .si-n')?.textContent ?? '')`) },
+  { name: "web-no-camera", fits: true, q: "cam=none", ready: start, on: ["phone", "small", "landscape", "desktop"], make: scans(`/no camera/.test(document.querySelector('.gate .si-n')?.textContent ?? '')`) },
   { name: "web-unpaired", q: "served=1", ready: `!!document.querySelector('#si-e')`, on: ["phone", "desktop"] },
   { name: "web-unreachable", ready: start, on: ["phone", "desktop"], make: async (a) => (await typeAndSubmit(a, ".gate input", "127.0.0.1:1"), a.until(`!!document.querySelector('#si-e')`)) },
   { name: "web-asking", ready: start, on: ["phone", "desktop"], make: async (a) => (await a.run(`(window.fetch = () => new Promise(() => {}), true)`), await typeAndSubmit(a, ".gate input", TAIL), a.until(`!!document.querySelector('.gate button[aria-busy=true]')`)) },
@@ -115,7 +135,7 @@ const STATES = [
 /** Where the parts stand, and what a finger or a narrow window would find wrong. */
 const MEASURE = `(() => {
   const box = (s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
-  const small = matchMedia("(pointer: coarse)").matches ? [...document.querySelectorAll(".gate button, .gate a, .gate .fld")].filter((e) => e.getClientRects().length).map((e) => [e.textContent.trim() || "field", Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44) : [];
+  const small = matchMedia("(pointer: coarse)").matches ? [...document.querySelectorAll(document.querySelector(".scn") ? ".scn button" : ".gate button, .gate a, .gate .fld")].filter((e) => e.getClientRects().length).map((e) => [e.textContent.trim() || "field", Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44) : [];
   const g = document.querySelector(".gate");
   const wide = [...document.querySelectorAll(".gate :is(h1, p, button, a, label, code, .fld)")].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < 0 || r.right > innerWidth + 0.5); }).map((e) => e.className || e.tagName);
   const last = [...document.querySelectorAll(".gate .gc button")].at(-1)?.getBoundingClientRect();
@@ -125,8 +145,13 @@ const MEASURE = `(() => {
   // From the last thing pressed to the first legal link's own target: a thumb's miss lands in between.
   const apart = last && legal?.getClientRects().length ? Math.round(Math.min(...[...legal.children].map((a) => a.getBoundingClientRect().top)) - last.bottom) : null;
   const words = document.querySelector(".gate .si-w")?.getBoundingClientRect();
-  const first = Math.min(...[...document.querySelectorAll(".gate .si-a > *")].map((e) => e.getBoundingClientRect().top));
-  return { words: box(".si-w"), capsule: box(".gcp"), actions: box(".si-a"), how: document.querySelector(".gcp")?.dataset.how, small, apart, wide, scrolls: g.scrollHeight - g.clientHeight, overFoot: last && foot ? Math.max(0, Math.round(last.bottom - foot.top)) : 0, overWords: words && Number.isFinite(first) ? Math.max(0, Math.round(words.bottom - first)) : 0, dots: /\\u00b7/.test(g.textContent) };
+  const first = Math.min(...[...document.querySelectorAll(".gate .si-a > *")].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().top));
+  // The camera over the page: its own parts, all of them on the screen at once, none over another.
+  const scn = document.querySelector(".scn");
+  const [cam, said, act] = [".scn-v", ".scn-w", ".scn .si-b"].map((s) => document.querySelector(s)?.getBoundingClientRect());
+  const over = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const scan = scn ? { camera: box(".scn-v"), words: box(".scn-w"), cancel: box(".scn .si-b"), scrolls: scn.scrollHeight - scn.clientHeight, wrong: [over(cam, said) && "words over the camera", over(cam, act) && "Cancel over the camera", over(said, act) && "words over Cancel", cam.height < 160 && "a camera too small to aim", act.bottom > innerHeight && "Cancel off the screen", scn.scrollHeight > scn.clientHeight + 1 && "it scrolls"].filter(Boolean) } : undefined;
+  return { scan, words: box(".si-w"), capsule: box(".gcp"), actions: box(".si-a"), how: document.querySelector(".gcp")?.dataset.how, small, apart, wide, scrolls: g.scrollHeight - g.clientHeight, overFoot: last && foot ? Math.max(0, Math.round(last.bottom - foot.top)) : 0, overWords: words && Number.isFinite(first) ? Math.max(0, Math.round(words.bottom - first)) : 0, dots: /\\u00b7/.test(g.textContent) };
 })()`;
 /** The hairline sweep half way across in every picture, never wherever it happened to be. */
 const MIDWAY = `(() => { for (const a of document.getAnimations()) if (a.animationName === 'sy-sweep') { a.pause(); a.currentTime = 800; } return true; })()`;
@@ -146,29 +171,31 @@ async function still(app, flat) {
     was = now;
   }
 }
-async function picture(app, name, { last, flat } = {}) {
+async function picture(app, name, { last, flat, fits } = {}) {
   await still(app, flat);
   if (last) await app.run(last).then(() => wait(150));
   await app.run(MIDWAY).then(() => wait(100));
   await app.shot(join(out, `${name}.png`));
   const m = await app.run(MEASURE);
   // At rest it asks for no frame: a phone left on this page spends nothing on it.
-  m.idleFrames = await app.run(`new Promise((r) => { const was = window.__frames ?? 0; setTimeout(() => r((window.__frames ?? 0) - was), 1000); })`);
+  // (Not the drawn camera's page, which is never at rest.)
+  m.idleFrames = m.scan ? 0 : await app.run(`new Promise((r) => { const was = window.__frames ?? 0; setTimeout(() => r((window.__frames ?? 0) - was), 1000); })`);
   const audit = await app.run(AUDIT_EXPR).catch((e) => [{ rule: "audit", detail: String(e).slice(0, 200) }]);
-  const bad = !!(m.small.length || m.wide.length || m.overFoot || m.overWords || m.dots || (!dist && m.apart !== null && m.apart < 12) || (!dist && m.idleFrames) || audit.length);
+  const bad = !!(m.scan?.wrong.length || m.small.length || m.wide.length || m.overFoot || m.overWords || m.dots || (!dist && m.apart !== null && m.apart < 12) || (!dist && fits && m.scrolls) || (!dist && m.idleFrames) || audit.length);
   if (bad) faults++;
   notes.push({ name, ...m, audit });
   console.log(bad ? "FAULT" : "ok   ", name, J({ ...m, audit: audit.slice(0, 6) }));
 }
 
 for (const [at, d] of Object.entries(DEVICES)) {
+  if (where.length && !where.includes(at)) continue;
   const states = STATES.filter((s) => s.on.includes(at)).flatMap((s) => ["ink", "paper"].map((mode) => ({ ...s, mode, file: `${s.name}-${at}-${mode === "ink" ? "dark" : "light"}` }))).filter((s) => !only.length || only.some((w) => s.file.includes(w)));
   for (const shell of [true, false]) {
     const mine = states.filter((s) => !!s.app === shell);
     if (!mine.length) continue;
     const app = await openApp({ width: d.width, height: d.height, gate: true, webgl: true, dist });
     try {
-      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${shell ? IOS : ""}${PAGE}${STANDINS}` });
+      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${shell ? IOS : ""}${PAGE}${STANDINS}${CODES}` });
       await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: at === "phone" });
       await app.send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
       if (d.touch) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] });
@@ -209,6 +236,7 @@ if (!dist) {
     { name: "flat-unreachable", on: ["phone"], q: "lost=1", hash: PAIR, make: (a) => a.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 20_000) },
   ];
   for (const at of ["phone", "desktop"]) {
+    if (where.length && !where.includes(at)) continue;
     const { width, height, touch, ua, safe } = DEVICES[at];
     const mine = FLAT.filter((s) => s.on.includes(at)).flatMap((s) => ["ink", "paper"].map((mode) => ({ ...s, mode, file: `${s.name}-${at}-${mode === "ink" ? "dark" : "light"}` }))).filter((s) => !only.length || only.some((w) => s.file.includes(w)));
     if (!mine.length) continue;

@@ -1,6 +1,8 @@
 // Draws capsules. One WebGL2 context for the page, however many stages: each stage is a plain 2D canvas the drawn
 // picture is copied to, so a stage costs nothing until it is asked to draw, and nothing again once it rests.
 
+import { activeLocale } from "../i18n/store";
+import { cjkTail } from "../viz/cjkFonts";
 import { FRAG, MAX_CAPS, VERT } from "./shader";
 import { axis, conj, intoLocal, lin, mul, rot } from "./math";
 import type { Q, V3 } from "./math";
@@ -26,6 +28,8 @@ export interface Cap {
   inked?: number;
   /** The print stands in the middle of the body, a name of several words on two lines: larger than on one. */
   mid?: boolean;
+  /** The print is a strength, `559 sessions`: in the middle too, the number near a name's size and what it counts under it. */
+  strength?: boolean;
 }
 export interface Scene {
   caps: readonly Cap[];
@@ -163,9 +167,14 @@ let pen: CanvasRenderingContext2D | null = null;
 /** Before a row's words: they stand in the middle (`Cap.mid`). And where that is on the panel, which ends under the cap. */
 const MID = "\u0001";
 const MID_X = 400;
+/** The same, before a strength's: its number's size and what it counts, and the line each stands on. No letter of the
+ *  word goes under its line, so the two of them have the panel's whole height. */
+const STRONG = "\u0002";
+const NUMBER = { size: 224, y: 170 };
+const COUNTS = { size: 146, y: 306 };
 /** The row a name is printed on: set in the page's own face, fitted to the panel, the first time it is asked for. */
-function printed(g: GL, print: string, mid = false): number {
-  const words = mid ? MID + print : print;
+function printed(g: GL, print: string, mid = false, strength = false): number {
+  const words = strength ? STRONG + print : mid ? MID + print : print;
   let row = g.words.indexOf(words);
   if (row < 0) {
     row = g.used.indexOf(Math.min(...g.used));
@@ -175,6 +184,14 @@ function printed(g: GL, print: string, mid = false): number {
   g.used[row] = turn;
   return row;
 }
+/** The page's own face, at this size. */
+function face(pen: CanvasRenderingContext2D, size: number): void {
+  const tail = cjkTail(activeLocale());
+  pen.font = `600 ${size}px "Instrument Sans", ${tail?.sans ?? "system-ui, sans-serif"}`;
+  try {
+    (pen as unknown as { letterSpacing: string }).letterSpacing = tail ? "0px" : `${-size * 0.02}px`;
+  } catch {}
+}
 function setRow(g: GL, row: number, words: string): void {
   if (!pen) {
     const c = document.createElement("canvas");
@@ -183,23 +200,29 @@ function setRow(g: GL, row: number, words: string): void {
     pen = c.getContext("2d", { willReadFrequently: true })!;
   }
   pen.clearRect(0, 0, PW, PH);
-  if (words) {
+  if (words.startsWith(STRONG)) {
+    const [, number = "", counts = ""] = /^(.*)\s(\S+)$/.exec(words.slice(1)) ?? [];
+    pen.fillStyle = "#fff";
+    pen.textBaseline = "alphabetic";
+    pen.textAlign = "center";
+    for (const [x, at] of [[number, NUMBER], [counts, COUNTS]] as const) {
+      face(pen, at.size);
+      const w = pen.measureText(x).width;
+      const most = 2 * (MID_X - 20);
+      if (w > most) face(pen, Math.floor((at.size * most) / w));
+      pen.fillText(x, MID_X, at.y);
+    }
+  } else if (words) {
     const mid = words.startsWith(MID);
     const lines = mid ? words.slice(1).replace(/\s+(?=\S+$)/, "\n").split("\n") : [words];
     let size = lines.length > 1 ? 150 : 236;
     pen.fillStyle = "#fff";
     pen.textBaseline = "middle";
-    const set = () => {
-      pen!.font = `600 ${size}px "Instrument Sans", system-ui, sans-serif`;
-      try {
-        (pen as unknown as { letterSpacing: string }).letterSpacing = `${-size * 0.02}px`;
-      } catch {}
-    };
-    set();
+    face(pen, size);
     const w = Math.max(...lines.map((x) => pen!.measureText(x).width));
     if (w > PW - 40) {
       size = Math.max(72, Math.floor((size * (PW - 40)) / w));
-      set();
+      face(pen, size);
     }
     const half = Math.min(w, PW - 40) / 2;
     pen.textAlign = mid ? "center" : "start";
@@ -332,7 +355,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
     f.ccol.set([...F.cap.rgb, F.cap.metal ? 1 : 0], i * 4);
     f.cmat.set([F.cap.rough, F.cap.flutes, F.cap.depth, F.cap.lathe], i * 4);
     f.bcol.set([...F.body.rgb, F.body.glass ? 1 : 0], i * 4);
-    f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print, c.mid) : 0], i * 4);
+    f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print, c.mid, c.strength) : 0], i * 4);
     f.ink.set(F.ink, i * 3);
   };
   const lens = ((cam.lens ?? 22) * Math.PI) / 180;

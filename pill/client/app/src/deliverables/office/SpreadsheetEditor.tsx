@@ -24,9 +24,10 @@
 // Unmerge, frozen panes (sticky rows and columns with a rule where they meet the rest), the font's family and size, and
 // Delete sheet (never the last one shown). Each is one undo step.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { supportsTopLayer } from "@ui-sdk/core";
 import { Toggle } from "@ui-sdk/solid/toggle";
-import { Menu, MenuCheckboxItem, MenuContent, MenuContextTrigger, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuShortcut, MenuTrigger } from "@ui-sdk/solid/menu";
+import { Menu, MenuCheckboxItem, MenuContent, MenuContextTrigger, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuShortcut, MenuTrigger, createMenuController } from "@ui-sdk/solid/menu";
 import { Menubar } from "@ui-sdk/solid/menubar";
 import { saveFileData } from "../../files/download";
 import { typingIn } from "../../shell/typing";
@@ -185,6 +186,8 @@ import {
 import { sharedOfficeWasm } from "./wasmClient";
 import { stepMatch } from "../findInFile";
 import { compareTarget, selectorKey } from "../compareMark";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 import "./css/sheet.css";
 import "./css/sheet-po2b.css";
 import "./sheets-parity.css";
@@ -205,34 +208,35 @@ const STATS_RUNS_MOST = 50;
 const MINMAX_MOST = 500;
 /** Rows read at most so a view filter knows what it hides; rows under the filter past them are never written. */
 const FILTER_ROWS_MOST = 5_000;
+const cellsWord = (n: number): string => tr(n === 1 ? "deliverables.sheet.cellOne" : "deliverables.sheet.cellMany", { n: n.toLocaleString("en-US") });
+const skippedWord = (n: number): string => tr("deliverables.sheet.skipped", { n: n.toLocaleString("en-US") });
 const SHEET_WORDS = {
-  hiddenRows: "Rows hidden by the filter · Clear filter to delete them",
-  busy: "Applying the last edit · Try again",
-  discardAsk: "Drop your unsaved edits?",
-  pasteKeys: (mac: boolean) => `Paste with ${mac ? "⌘V" : "Ctrl+V"}`,
-  copyFailed: "Couldn't reach the clipboard",
-  sortFiltered: "Clear filters to sort",
-  sortEmpty: "Select a cell in the data to sort",
-  sortMoreRows: "Show more rows to sort all of it",
-  limit: `Limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`,
-  hiddenTarget: "Rows hidden by the filter · Clear filters to write here",
-  decimalsKept: "Decimals · This cell's format is kept as it is",
-  sortFormats: "Rows formatted differently · Sort keeps formats in place, so it would split them",
-  fillMerged: "Merged cells in the way · Unmerge them to fill",
-  replacedNone: "Replace · nothing to change",
-  replaced: (n: number, skipped = 0) => `Replaced · ${n.toLocaleString("en-US")} ${n === 1 ? "cell" : "cells"}${skipped ? ` · ${skipped.toLocaleString("en-US")} skipped` : ""}`,
+  get hiddenRows() { return tr("deliverables.sheet.hiddenRows"); },
+  get busy() { return tr("deliverables.sheet.busy"); },
+  get discardAsk() { return tr("deliverables.save.dropYourUnsavedEdits"); },
+  pasteKeys: (mac: boolean) => tr("deliverables.sheet.pasteKeys", { keys: mac ? "⌘V" : "Ctrl+V" }),
+  get copyFailed() { return tr("deliverables.sheet.copyFailed"); },
+  get sortFiltered() { return tr("deliverables.sheet.sortFiltered"); },
+  get sortEmpty() { return tr("deliverables.sheet.sortEmpty"); },
+  get sortMoreRows() { return tr("deliverables.sheet.sortMoreRows"); },
+  get limit() { return tr("deliverables.sheet.limit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }); },
+  get hiddenTarget() { return tr("deliverables.sheet.hiddenTarget"); },
+  get decimalsKept() { return tr("deliverables.sheet.decimalsKept"); },
+  get sortFormats() { return tr("deliverables.sheet.sortFormats"); },
+  get fillMerged() { return tr("deliverables.sheet.fillMerged"); },
+  get replacedNone() { return tr("deliverables.sheet.replacedNone"); },
+  replaced: (n: number, skipped = 0): string => [tr("deliverables.sheet.replaced", { cells: cellsWord(n) }), ...(skipped ? [skippedWord(skipped)] : [])].join(" · "),
   // Each cause said once, in this order (Review 2 nit): what kept the cells is never guessed at as one.
-  replaceSkipped: (n: number, why: readonly SkipWhy[]) => `Replace · ${n.toLocaleString("en-US")} skipped · ${why.map((w) => SKIP_WHY[w]).join(" · ")}`,
+  replaceSkipped: (n: number, why: readonly SkipWhy[]): string => tr("deliverables.sheet.replaceKept", { skipped: skippedWord(n), why: why.map((w) => tr(`deliverables.sheet.why.${w}`)).join(" · ") }),
   // Replace all over a search that has not read every sheet (Review 1 M4a): what it did, and that the rest is still to do.
-  replacedPartial: (n: number, skipped = 0) => `Replaced · ${n.toLocaleString("en-US")} ${n === 1 ? "cell" : "cells"}${skipped ? ` · ${skipped.toLocaleString("en-US")} skipped` : ""} · Search unfinished · Replace all again`,
-  replaceUnfinished: "Replace · nothing found yet · Search unfinished · Try again",
+  replacedPartial: (n: number, skipped = 0): string => `${SHEET_WORDS.replaced(n, skipped)}${SHEET_WORDS.unfinishedTail}`,
+  get replaceUnfinished() { return tr("deliverables.sheet.replaceUnfinished"); },
   // A search that has not read every sheet, its matches all kept or unchanged (Wave 5C m3): the rest is still to do.
-  unfinishedTail: " · Search unfinished · Replace all again",
-  sortNumbers: "Some numbers can't be read for sorting",
+  get unfinishedTail(): string { return ` · ${tr("deliverables.sheet.unfinished")}`; },
+  get sortNumbers() { return tr("deliverables.sheet.sortNumbers"); },
 } as const;
 /** What keeps a found cell from Replace: a formatted number, a formula with Formulas off, a cell changed since it was found, one not read. */
 type SkipWhy = "formatted" | "formula" | "changed" | "unread";
-const SKIP_WHY: Readonly<Record<SkipWhy, string>> = { formatted: "formatted", formula: "formula", changed: "changed since found", unread: "unreadable" };
 const SKIP_ORDER: readonly SkipWhy[] = ["formatted", "formula", "changed", "unread"];
 /** The platform's modifier: the menus show ⌘ on a Mac and an iPad, Ctrl elsewhere. */
 const MAC = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent);
@@ -410,10 +414,27 @@ function showsClear(cell: HTMLElement | null, table: HTMLElement | null | undefi
   const on = sticksAlong(cell);
   return (on.across || (b.right > clear.left && b.left < clear.right)) && (on.down || (b.bottom > clear.top && b.top < clear.bottom));
 }
+/**
+ * The axes a browser's own scroll to `cell` leaves the grid where it stands on: those it sticks along, and, for a `still`
+ * one, those it is larger than its `clearRoom` on while any of it shows there. A browser brings such a cell's far end to the
+ * scroller's edge, its scroll margin past it, or in WebKit 18 its start.
+ */
+function holdsAlong(cell: HTMLElement, table: HTMLElement, frozen: { rows: number; cols: number }, still: boolean): { across: boolean; down: boolean } {
+  const on = sticksAlong(cell);
+  if (!still) return on;
+  const k = boxScale(table);
+  const clear = clearRoom(table, frozen, k);
+  if (!clear) return on;
+  const b = scaledBox(cell.getBoundingClientRect(), k);
+  const stays = (from: number, to: number, lo: number, hi: number) => hi > lo && to - from > hi - lo && to > lo && from < hi;
+  return { across: on.across || stays(b.left, b.right, clear.left, clear.right), down: on.down || stays(b.top, b.bottom, clear.top, clear.bottom) };
+}
+/** How far a cell's list hangs from its button, and stays in from the window's edges, px. */
+const [LIST_GAP, LIST_EDGE] = [4, 8];
 const VALIGNS = [
-  { id: "v-top", label: "Top", icon: "i-v-top" },
-  { id: "v-center", label: "Middle", icon: "i-v-center" },
-  { id: "v-bottom", label: "Bottom", icon: "i-v-bottom" },
+  { id: "v-top", get label() { return tr("deliverables.ed.top"); }, icon: "i-v-top" },
+  { id: "v-center", get label() { return tr("deliverables.ed.middle"); }, icon: "i-v-center" },
+  { id: "v-bottom", get label() { return tr("deliverables.ed.bottom"); }, icon: "i-v-bottom" },
 ] as const;
 
 /**
@@ -489,8 +510,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The view filter on the sheet in view: columns limited to some values. It hides rows; the file is never changed. */
   const [viewFilter, setViewFilter] = createSignal<ColumnFilter[]>([], { ownedWrite: true });
   const [filterDraft, setFilterDraft] = createSignal<FilterDraft | null>(null, { ownedWrite: true });
-  const [rule, setRule] = createSignal<ListRule | null>(null, { ownedWrite: true });
+  /** Read again at each redraw: the same list again never draws its items anew under the focus. */
+  const [rule, setRule] = createSignal<ListRule | null>(null, { ownedWrite: true, equals: sameData });
   const [ruleOpen, setRuleOpen] = createSignal(false, { ownedWrite: true });
+  /** Whether the cell whose list opened last is wider than the room the heads and panes leave (`listAnchor`). */
+  const [listWide, setListWide] = createSignal(false, { ownedWrite: true });
+  const listMenu = createMenuController();
   /** The cell whose entry a list rule refused last (`aria-invalid`). */
   const [invalid, setInvalid] = createSignal<{ r: number; c: number } | null>(null, { ownedWrite: true });
   const [fillPreview, setFillPreview] = createSignal<Sel | null>(null, { ownedWrite: true });
@@ -555,7 +580,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** True while Find moves to a match on another sheet: that sheet's load keeps the matches. */
   let finding = false;
   /** The latest request of each kind; an answer to an older one is dropped. */
-  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, notedLists: 0 };
+  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, notedLists: 0, filter: 0 };
 
   const sheet = () => sheets().find((s) => s.index === active()) ?? { index: active(), name: activeName() ?? "Sheet1" };
   const sheetLocked = () => props.api.locked().has(`sheet:${sheet().name}`);
@@ -638,7 +663,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       if (why) fail(new Error(why));
       return false;
     }
-    if (info.kind !== "xlsx" || !info.xlsx) throw new Error("This file isn't a workbook");
+    if (info.kind !== "xlsx" || !info.xlsx) throw new Error(tr("deliverables.sheet.notWorkbook"));
     const c = proj.client();
     if (c && !listening) {
       listening = true;
@@ -662,7 +687,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const want = untrack(activeName);
     const pick = shown.find((s) => s.name === want) ?? (firstOpen ? shown.find((s) => s.index === info.xlsx!.active) : undefined) ?? shown[0];
     firstOpen = false;
-    if (!pick) throw new Error("This workbook has no sheet to show");
+    if (!pick) throw new Error(tr("deliverables.sheet.noSheet"));
     setActiveName(pick.name);
     await loadSheet(pick.index);
     setPhase("ready");
@@ -675,7 +700,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (a && (!cd.heldKnown || (!cd.open && cd.text === cd.held))) void loadDraft(a.r, a.c, true);
     if (s) {
       void loadStats(s);
-      void loadList(s);
+      void loadList(s, false);
     }
     // Values may have changed under the filter: what it hides is read again.
     if (untrack(viewFilter).length > 0) void scanFilter();
@@ -917,7 +942,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
     setSel(next);
     setInvalid(null);
-    setRuleOpen(false);
+    closeList({ r: next.r0, c: next.c0 });
     void loadList(next);
     if (!props.compact) {
       const first = cellAt(Math.min(next.r0, next.r1), Math.min(next.c0, next.c1));
@@ -997,26 +1022,42 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     },
   );
 
-  /** The list rule of a single selected cell, for its dropdown; an answer for an older pick is dropped. */
-  async function loadList(s: Sel): Promise<void> {
+  /**
+   * The list rule of a single selected cell, for its dropdown; an answer for an older pick is dropped. `picked`: just now,
+   * not read again as the workbook is redrawn after an edit, which leaves the grid where it is.
+   */
+  async function loadList(s: Sel, picked = true): Promise<void> {
     const cl = proj.client();
     const token = ++latest.list;
     const r = ordered(s);
+    asking = null;
     if (!cl || !typable() || r.r0 !== r.r1 || r.c0 !== r.c1) {
+      closeList();
       setRule(null);
       return;
     }
+    asking = { r: r.r0, c: r.c0 };
     const got = await cl.call("xlsx.listValues", untrack(active), r.r0, r.c0).catch(() => null);
     if (token !== latest.list) return;
+    asking = null;
     const next = got && got.values.length > 0 ? { r: r.r0, c: r.c0, values: got.values, inputs: got.inputs } : null;
+    const was = untrack(rule);
+    const open = untrack(ruleOpen);
+    // Open on a cell left since, or on one with no list any more: closed, never carried over to another cell's.
+    if (open && !(next && was && next.r === was.r && next.c === was.c)) closeList();
+    const inIt = open && inList(document.activeElement);
     setRule(next);
     // Its dropdown shows whole: the cell is scrolled clear of the edge.
-    if (next) scrollToCell(next.r, next.c);
+    if (next && picked) scrollToCell(next.r, next.c);
+    if (inIt || awaited) flush();
+    // Fewer values than there were, the one with the focus gone: the focus stays in the list.
+    if (inIt && untrack(ruleOpen) && !inList(document.activeElement)) focusValue(document.querySelector<HTMLElement>(".dlv-list-menu"));
+    listRead(r.r0, r.c0, next);
   }
 
   /** What a list rule says of an entry it refuses: its own title and message, else a short summary. */
   const refusalText = (ref: { title?: string; message: string }) => {
-    const message = ref.message.trim() || "Not a value of this cell's list";
+    const message = ref.message.trim() || tr("deliverables.sheet.notInList");
     return ref.title?.trim() ? `${ref.title.trim()} · ${message}` : message;
   };
 
@@ -1133,13 +1174,166 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     return run;
   }
 
+  /**
+   * The cell's list opened by Alt+ArrowDown, the focus in it (`focusInList`): asked of the menu itself, as `ruleOpen` set
+   * alone opens it and leaves the focus on the cell. A wide cell of which any shows stays where it is across.
+   */
+  function openList(l: { r: number; c: number }) {
+    scrollToCell(l.r, l.c, showsClear(cellEl(l.r, l.c), grid, untrack(frozen)));
+    listKeyed = true;
+    void listMenu.open({ focus: "popup" });
+    // Not opened after all: no key waits for it.
+    setTimeout(() => {
+      if (listKeyed && !listMenu.isOpen()) dropAwaited();
+    });
+  }
+  /** Whether a key opened the list, its focus still to come. */
+  let listKeyed = false;
+  /** The cell whose list is being read (`loadList`). */
+  let asking: { r: number; c: number } | null = null;
+  /**
+   * The cell whose list Alt+ArrowDown asked for, until the focus is in it: a cell just moved to has its list read first,
+   * behind the edit before it. The keys pressed meanwhile (`holdKey`) are the list's, given to it in their order as the
+   * focus comes: left to the grid, they moved off the cell and wrote in others. As `opening`, a pick, another field taking
+   * the focus or Escape lets it go.
+   */
+  let awaited: { r: number; c: number; keys: KeyboardEvent[] } | null = null;
+  function dropAwaited() {
+    listKeyed = false;
+    awaited = null;
+  }
+  /** Alt+ArrowDown: the active cell's own list opened, now or as it is read. False where the cell is known to have none. */
+  function askList(): boolean {
+    const a = untrack(activeAt);
+    const l = untrack(rule);
+    if (!a) return false;
+    const here = !!l && l.r === a.r && l.c === a.c;
+    if (!here && !(asking?.r === a.r && asking.c === a.c)) return false;
+    awaited = { r: a.r, c: a.c, keys: [] };
+    if (here) openList(l);
+    return true;
+  }
+  /** A cell's list read: the one awaited opens; with none to open, Alt+ArrowDown moves down as it does on any other cell. */
+  function listRead(r: number, c: number, l: ListRule | null) {
+    if (!awaited || listKeyed) return;
+    const a = untrack(activeAt);
+    const { keys } = awaited;
+    const stays = awaited.r === r && awaited.c === c && a?.r === r && a.c === c && !cd.open && gridKeepsFocus();
+    if (stays && l) return openList(l);
+    dropAwaited();
+    if (!stays) return;
+    step(1, 0);
+    giveKeys(keys);
+  }
+  /** Whether a key pressed on the grid waits for the list. One with Ctrl or Cmd goes on to what it does. */
+  function holdKey(e: KeyboardEvent): boolean {
+    if (!awaited || e.metaKey || e.ctrlKey) return false;
+    if (e.key.length !== 1 && !/^(Arrow(Down|Up|Left|Right)|Home|End|PageUp|PageDown|Enter|Escape|Tab|Backspace|Delete|F2)$/.test(e.key)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    // Nothing chosen yet and the list not opening: it never does. Else in its turn, for what was chosen before it.
+    if (e.key === "Escape" && !listKeyed && !awaited.keys.some((k) => k.key === "Enter" || k.key === " ")) dropAwaited();
+    else awaited.keys.push(e);
+    return true;
+  }
+  /**
+   * Keys that waited, each pressed again where the focus is by then: in the list, then on the cells a value chosen leads
+   * to. Those after another Alt+ArrowDown wait for that cell's list in turn; an editor one of them opened takes the rest.
+   */
+  function giveKeys(keys: KeyboardEvent[]) {
+    for (let i = 0; i < keys.length; i++) {
+      flush();
+      if (awaited) return void awaited.keys.push(...keys.slice(i));
+      const { key, code, shiftKey, altKey } = keys[i]!;
+      if (cd.open) {
+        if (key.length === 1) typeDraft(cd.text + key);
+        else if (key === "Escape") cancelInline();
+        else if (key === "Enter" || key === "Tab") {
+          void commitInline();
+          const by = shiftKey ? -1 : 1;
+          step(key === "Enter" ? by : 0, key === "Enter" ? 0 : by);
+        }
+        continue;
+      }
+      const a = untrack(activeAt);
+      const on = document.activeElement;
+      const to = on && (inList(on) || grid?.contains(on)) ? on : focusLost() && a ? cellEl(a.r, a.c) : null;
+      // Another field has the focus: the keys were never its.
+      if (!to) return;
+      to.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey, altKey, bubbles: true, cancelable: true }));
+    }
+  }
+  /** The focus on the value the cell holds, else on the first. */
+  function focusValue(list: HTMLElement | null) {
+    const item = list?.querySelector<HTMLElement>(".mi.is-current") ?? list?.querySelector<HTMLElement>(".mi");
+    if (!list || !item) return;
+    item.focus({ preventScroll: true });
+    // The list alone scrolls to it, never the grid it is drawn in.
+    list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2;
+  }
+  /** The focus come to a list a key opened goes on to its value, and the keys that waited for it follow. */
+  function focusInList(e: FocusEvent & { currentTarget: HTMLElement }) {
+    const list = e.currentTarget;
+    if (!listKeyed || e.target !== list) return;
+    const keys = awaited?.keys;
+    dropAwaited();
+    focusValue(list);
+    // Once the menu is done giving the focus, and before any other key.
+    if (keys?.length) queueMicrotask(() => giveKeys(keys));
+  }
+  const inList = (el: Element | null) => !!el?.closest(".dlv-list-menu");
+  /** The focus is on nothing, or in a list closing. */
+  const focusLost = () => {
+    const el = document.activeElement;
+    return !el || el === document.body || inList(el);
+  };
+  function onListOpen(open: boolean, how?: { reason?: string; event?: Event }) {
+    if (!open) return closeList(undefined, how);
+    // Opened by its button: the keys go to it by themselves.
+    if (!listKeyed) awaited = null;
+    setListWide(listCellWide());
+    setRuleOpen(true);
+  }
+  /**
+   * The list closed, however it was. Its menu leaves the focus in it after a press elsewhere or a window left, and it went
+   * with the list: it goes back to the cell (`to`, else the active one), nothing scrolled, before the press gives it to
+   * what was pressed; and once more after, where that was nothing that takes it. A field pressed (the formula bar) has it
+   * at once, the caret at its end: the menu keeps a mouse's press from it. A window left may have gone to a frame in the
+   * page, which has the focus only a moment later.
+   */
+  function closeList(to?: { r: number; c: number }, how?: { reason?: string; event?: Event }) {
+    dropAwaited();
+    if (!untrack(ruleOpen)) return;
+    setRuleOpen(false);
+    const pressed = how?.reason === "outside-press" ? (how.event?.target as Element | null | undefined) : null;
+    const field = pressed?.closest?.<HTMLInputElement>("input, textarea, select, [contenteditable]");
+    if (field && field !== document.activeElement) {
+      // Before the focus, whose handler reads it. A field with no caret has null here.
+      if (typeof field.selectionStart === "number") field.setSelectionRange(field.value.length, field.value.length);
+      field.focus({ preventScroll: true });
+    }
+    const back = (at = untrack(activeAt)) => {
+      if (at && !cd.open && focusLost()) cellEl(at.r, at.c)?.focus({ preventScroll: true });
+    };
+    if (how?.reason !== "window-blur") back(to);
+    setTimeout(() => {
+      if (!untrack(ruleOpen)) back();
+    });
+  }
+
   /** A value chosen from the cell's list: committed as typed. */
   function chooseFromList(i: number) {
     const l = rule();
     const input = l?.inputs[i];
     if (!l || input === undefined || !typable()) return;
-    setRuleOpen(false);
-    void commitAt(l.r, l.c, input, true).then(() => focusGridCell(l.r, l.c));
+    closeList(l);
+    const index = active();
+    void commitAt(l.r, l.c, input, true).then(() => {
+      // Landed late, the next cell may be in hand, its list open, or this one's again: the focus is left to them.
+      const a = untrack(activeAt);
+      if (untrack(active) !== index || a?.r !== l.r || a.c !== l.c || cd.open || awaited || untrack(ruleOpen)) return;
+      if (focusLost() || cellEl(l.r, l.c)?.contains(document.activeElement)) refocusCell(l.r, l.c);
+    });
   }
 
   const commitBar = () => {
@@ -1336,7 +1530,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const f = untrack(frozen);
     return !canWatchReveal() || r < f.rows || c < f.cols;
   };
-  /** `still`: a cell larger than the room stays where it stands, as one pressed does. */
+  /** `still`: along an axis the cell is larger than the room on, the grid stays, as for one pressed. */
   const focusGridCell = (r: number, c: number, still = false) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
@@ -1345,19 +1539,23 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       el.focus({ preventScroll: true });
       watchReveal(el, "focus", undefined, still);
     });
-  const scrollToCell = (r: number, c: number) =>
+  /** The focus back in the grid after a menu: a cell of which any shows is `still`; one out of sight is revealed as ever. */
+  const refocusCell = (r: number, c: number) => focusGridCell(r, c, showsClear(cellEl(r, c), grid, untrack(frozen)));
+  /** `still`: as `focusGridCell`'s. */
+  const scrollToCell = (r: number, c: number, still = false) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
       if (!el) return;
-      if (asBefore(r, c)) return oldCall(el, () => el.scrollIntoView({ block: "nearest", inline: "nearest" }));
-      watchReveal(el, "nearest");
+      if (asBefore(r, c)) return oldCall(el, () => el.scrollIntoView({ block: "nearest", inline: "nearest" }), still);
+      watchReveal(el, "nearest", undefined, still);
     });
   /**
    * The cell a pointer pressed last (`r:c`, as `data-cell`), or let a fill go on, until a key is pressed anywhere or
-   * something else takes the grid to a cell (Find, or by `scrollJumpTo` a note, Compare or a zoom). Larger than the room
-   * the heads and panes leave, it stays where it was pressed: a press far along a wide cell never takes the grid from under
-   * the pointer. Any other cell, and an editor's, shows from its start: an arrow onto a wide cell would else leave its
-   * words under the frozen columns.
+   * something else takes the grid to a cell (Find, or by `scrollJumpTo` a note, Compare or a zoom). Along an axis it is
+   * larger than the room the heads and panes leave on, the grid stays where it is while any of it shows there (`holding`,
+   * `clearOfPanes`): a press far along a wide cell never takes the grid from under the pointer. Along the other it is
+   * brought into view as any cell is. Any other cell, and an editor's, shows from its start: an arrow onto a wide cell would
+   * else leave its words under the frozen columns.
    */
   let pressed: string | null = null;
   const press = (r: number, c: number) => (pressed = `${r}:${c}`);
@@ -1412,7 +1610,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The cells asked into view in one task, read from the frame drawn next: where each sits in the grid's scroller, and
    *  how much of it shows through every scroller and the window. `caret`: the cell (`r:c`) of an editor it came under.
    *  `still`: it was the cell pressed as it was asked for (a drag has pressed the next by the time the frame is read), or
-   *  one a menu's command gave the focus back to.
+   *  one a menu gave the focus back to (`refocusCell`).
    *  `before`: where the scrollers were last known to stand before `at`. */
   type RevealItem = { el: HTMLElement; how: RevealHow; still: boolean };
   type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: RevealItem[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean; unsure: boolean; before: Stand; at: Stand; caret: string | null };
@@ -1652,7 +1850,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         for (const [e, was] of b.at) e.scrollTo(was.left, was.top);
       }
       for (const { now, how, still } of due) {
-        revealNow(now, how);
+        revealNow(now, how, still);
         clearOfPanes(now, !still);
       }
     });
@@ -1690,12 +1888,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
   /**
    * `scroll`, a browser's own to `el` (a cell, or the input in one), run with the grid held along the axes its cell sticks
-   * on: it shows there already, and the browser would go to where it would sit unstuck, its scroll margins past it.
+   * on: it shows there already, and the browser would go to where it would sit unstuck, its scroll margins past it. A
+   * `still` cell's, along those it is larger than the room on too (`holdsAlong`).
    */
-  function holding(el: HTMLElement, scroll: () => void) {
+  function holding(el: HTMLElement, scroll: () => void, still = false) {
     const f = untrack(frozen);
-    const cell = f.rows > 0 || f.cols > 0 ? el.closest("td[data-cell]") : null;
-    const on = cell && sticksAlong(cell);
+    const cell = still || f.rows > 0 || f.cols > 0 ? el.closest<HTMLElement>("td[data-cell]") : null;
+    const on = cell && grid && holdsAlong(cell, grid, f, still);
     const wrap = grid?.parentElement;
     if (!wrap || !on || !(on.across || on.down)) return scroll();
     const [left, top] = [wrap.scrollLeft, wrap.scrollTop];
@@ -1705,14 +1904,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
   /** The old call for a cell of the grid, `scroll`, run at once: held where it sticks, then clear of what sticks over it. */
   function oldCall(el: HTMLElement, scroll: () => void, still = false) {
-    holding(el, scroll);
-    clearOfPanes(el, !still && el.dataset.cell !== pressed);
+    const stays = still || el.dataset.cell === pressed;
+    holding(el, scroll, stays);
+    clearOfPanes(el, !stays);
   }
   /** The scroll the old call made: `scrollIntoView` to the nearest edge (a focus's too, in Gecko), or a focus's own. */
-  function revealNow(el: HTMLElement, how: RevealHow) {
+  function revealNow(el: HTMLElement, how: RevealHow, still = false) {
     holding(el, () => {
       if (how === "nearest" || !scrollIfNeeded(el)) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    }, still);
     markOwnScroll();
   }
   /**
@@ -1749,7 +1949,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     markOwnScroll();
   }
   const onGridKey = (e: KeyboardEvent) => {
-    if (cd.open) return;
+    // A key in a cell's list is the list's alone: it is drawn in the grid, and lets its keys go on to it.
+    if (cd.open || (e.target instanceof Element && e.target.closest(".dlv-list-menu"))) return;
+    if (holdKey(e)) return;
     const mod = e.metaKey || e.ctrlKey;
     // Sheets' shortcuts: Cmd/Ctrl+B, I, U, Shift+X; Z, Shift+Z, Y; F; \ (clear formatting).
     // A key the grid acts on is the grid's alone (Review 1 P1-4): never also the Sidebar's Cmd/Ctrl+\, the surface's
@@ -1786,11 +1988,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       if (k) void runFill(k.source, k.target);
       return;
     }
-    if (e.altKey && e.key === "ArrowDown" && rule() && typable()) {
+    if (e.altKey && e.key === "ArrowDown" && typable() && askList()) {
       e.preventDefault();
-      const l = rule()!;
-      scrollToCell(l.r, l.c);
-      setRuleOpen(true);
       return;
     }
     if (e.key === "Escape" && opening) {
@@ -1868,7 +2067,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const total = (t.r1 - t.r0 + 1) * (t.c1 - t.c0 + 1) - srcCount;
     if (total <= 0) return;
     if (total > MAX_FILL_CELLS || srcCount > MAX_FILL_CELLS) {
-      props.api.say(`Fill limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`);
+      props.api.say(tr("deliverables.sheet.fillLimit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }));
       return;
     }
     const index = active();
@@ -1925,7 +2124,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (ops.length === 0) return;
     // Formats ride on the values: a formatted fill can pass the edit session's own cap (Review 1 M2c), named as a fill's.
     if (ops.length > SESSION_MOST_OPS) {
-      props.api.say(`Fill limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`);
+      props.api.say(tr("deliverables.sheet.fillLimit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }));
       return;
     }
     if (await stage(`Fill ${a1Of(t.r0, t.c0, t.r1, t.c1)}`, ops)) void pick(t);
@@ -2201,15 +2400,101 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** Opens a column's filter list: the values it shows, those kept now (all, until filtered). */
   async function openFilter(col: number) {
     const cl = proj.client();
+    const token = ++latest.filter;
     setFilterDraft(null);
     if (!cl || !Number.isInteger(col)) return;
     const got = await cl.call("xlsx.filterValues", untrack(active), col).catch(() => null);
-    if (!got) return;
+    // Another column's list asked for meanwhile, or this one closed.
+    if (!got || token !== latest.filter) return;
     const mine = untrack(viewFilter).find((f) => f.col === col);
     const f = untrack(sheetFilter);
     const head = f ? (cellAt(f.range.r0, col)?.[1] ?? "").trim() : "";
     setFilterDraft({ col, head, values: got.values, keep: new Set(mine ? [...mine.keep] : got.values), query: "", capped: got.capped === true });
   }
+
+  function closeFilter() {
+    latest.filter++;
+    setFilterDraft(null);
+  }
+
+  /**
+   * What a column's filter list hangs from in WebKit 18 and before, the grid zoomed: its button's box in the viewport's px,
+   * where the list is drawn (`boxOf`). Told over the zoom, it took the list up to 277px from the button. Undefined for the
+   * button itself, in every other browser and at 100%. The button is looked up each time: another column's, pressed with the
+   * list open, takes it over.
+   */
+  const filterAnchor = () => {
+    if (zoom() === 100 || boxScale(grid) === 1) return undefined;
+    const button = () => grid?.querySelector(`thead th[data-col="${filterPop.getPayload()}"] .dlv-filter-btn`);
+    const btn = button();
+    if (!btn) return undefined;
+    return {
+      getBoundingClientRect: () => {
+        const b = boxOf(button() ?? btn, grid);
+        return { x: b.left, y: b.top, width: b.width, height: b.height };
+      },
+    };
+  };
+  /**
+   * Whether the cell's list is drawn outside the grid, in the page's body, where its px are the viewport's: ui-sdk puts it
+   * there in a browser with no popover of its own (iOS 16). Known before it is drawn, too.
+   */
+  const listApart = () => !grid?.querySelector(".dlv-list-menu") && !supportsTopLayer();
+  /** Whether the cell with the list is wider than the room the heads and the panes leave. */
+  const listCellWide = () => {
+    const cell = grid?.querySelector(".dlv-list-btn")?.closest("td[data-cell]");
+    const clear = grid && cell && clearRoom(grid, untrack(frozen), boxScale(grid));
+    return !!clear && boxOf(cell, grid).width > clear.right - clear.left;
+  };
+  /**
+   * The list's button in the viewport's px. A `wide` cell's stands at an end that may be out of sight: while any of the cell
+   * shows, it counts as brought along it to where the cell still shows, `LIST_EDGE` in from the window's sides.
+   */
+  const listButtonBox = (btn: Element, wide: boolean): Edges => {
+    const b = boxOf(btn, grid);
+    const cell = wide ? btn.closest("td[data-cell]") : null;
+    const port = cell && clientBox(grid?.parentElement);
+    if (!port) return b;
+    const c = boxOf(cell, grid);
+    const [left, right] = [Math.max(port.left, LIST_EDGE), Math.min(port.right, window.innerWidth - LIST_EDGE)];
+    const { top, bottom } = b;
+    const { x } = c.right > left && c.left < right ? moveInto(b, { left, top, right, bottom }) : { x: 0 };
+    // Edge by edge: `b` may be the browser's own DOMRect, of which a spread copies nothing.
+    return { left: b.left - x, top, right: b.right - x, bottom };
+  };
+  /**
+   * And what a cell's own list hangs from: a wide cell's, from where the cell shows (`listButtonBox`); in WebKit 18 and
+   * before, the grid zoomed, from its button as told below; else from the button itself (undefined). Drawn in the grid
+   * there, the list is placed in the grid's own px; but the window is measured in the viewport's, so above 100% a list at
+   * the foot ran on past it unseen. With no room for it under the button it hangs from as far above as ends it there. From
+   * the button's end alone: held in from that window's side, it would slide along the button below 100%. Drawn outside the
+   * grid (`listApart`), it is placed in the viewport's px, as the filter's is: told in the grid's, it stood up to 276px off.
+   */
+  const listAnchor = () => {
+    const wide = listWide();
+    if (!wide && (zoom() === 100 || boxScale(grid) === 1)) return undefined;
+    const btn = grid?.querySelector(".dlv-list-btn");
+    if (!btn) return undefined;
+    return {
+      getBoundingClientRect: () => {
+        const b = listButtonBox(btn, wide);
+        const k = listApart() ? 1 : boxScale(grid);
+        if (k === 1) return { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top };
+        const [end, top, bottom] = [b.right / k, b.top / k, b.bottom / k];
+        const high = grid?.querySelector<HTMLElement>(".dlv-list-menu")?.offsetHeight ?? 0;
+        const above = k > 1 && bottom + LIST_GAP + high > window.innerHeight / k - LIST_EDGE;
+        return above ? { x: end, y: top - 2 * LIST_GAP - high, width: 0, height: 0 } : { x: end, y: top, width: 0, height: bottom - top };
+      },
+    };
+  };
+  /** The most of the window that list may take there, in the grid's own px: the room over its button or under it. */
+  const listRoom = () => {
+    const btn = zoom() === 100 ? null : grid?.querySelector(".dlv-list-btn");
+    const k = boxScale(grid);
+    if (!btn || k <= 1 || listApart()) return undefined;
+    const b = btn.getBoundingClientRect();
+    return { "--u-pop-room": `${Math.floor(Math.max(b.top, window.innerHeight / k - b.bottom) - LIST_GAP - LIST_EDGE)}px` };
+  };
 
   const editFilter = (fn: (d: FilterDraft) => FilterDraft) => {
     const d = filterDraft();
@@ -2540,7 +2825,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       props.api.say(SHEET_WORDS.hiddenTarget);
       return;
     }
-    const label = BORDER_PRESETS.find((b) => b.id === preset)?.label ?? "Borders";
+    const label = BORDER_PRESETS.find((b) => b.id === preset)?.label ?? tr("deliverables.sheet.borders");
     void stage(label, borderOps(sheet().name, r, preset, untrack(borderWeight)));
   }
 
@@ -2798,7 +3083,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         <button
           type="button"
           class={["dlv-marker", { "is-selected": props.selectedNoteId === n.id, "is-draft": n.batch_state === "draft" }]}
-          aria-label={`Note ${n.number}`}
+          aria-label={tr("deliverables.note.numbered", { n: String(n.number) })}
           onClick={(e) => {
             e.stopPropagation();
             props.onNoteSelect(n.id);
@@ -3698,7 +3983,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   );
   /** The hint, under the field it belongs to (over it near the foot of what is seen). */
   const hintList = () => (
-    <div ref={(el: HTMLDivElement) => (hintEl = el)} id={hintId} class="dlv-ss-hint" role="listbox" aria-label="Functions">
+    <div ref={(el: HTMLDivElement) => (hintEl = el)} id={hintId} class="dlv-ss-hint" role="listbox" aria-label={tr("deliverables.sheet.functions")}>
       <For each={hints()}>
         {(h, i) => (
           <div
@@ -3741,7 +4026,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const px = untrack(sizes).get(name)?.[kind === "col" ? "cols" : "rows"].get(i);
     if (px === undefined) return;
     const ops = kind === "col" ? colWidthOps(name, i, px) : rowHeightOps(name, i, px);
-    const label = kind === "col" ? `Column ${colName(i)} width` : `Row ${i + 1} height`;
+    const label = kind === "col" ? tr("deliverables.sheet.columnWidth", { name: colName(i) }) : tr("deliverables.sheet.rowHeight", { n: String(i + 1) });
     void stage(label, ops).then((ok) => {
       if (ok) setSize(kind, i, null, name);
     });
@@ -4061,9 +4346,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const a = activeAt();
     if (!a || id === "find" || id === "find-replace" || id === "sheet-rename") return;
     // A zoom has brought its cell into view itself: a scroll made since is someone's, and the focus leaves it. After any
-    // other, a cell larger than the room stays where it was scrolled to, while any of it shows.
+    // other, along an axis the cell is larger than the room on, the grid stays where it is while any of the cell shows.
     if (id.startsWith("zoom-")) requestAnimationFrame(() => cellEl(a.r, a.c)?.focus({ preventScroll: true }));
-    else requestAnimationFrame(() => focusGridCell(a.r, a.c, showsClear(cellEl(a.r, a.c), grid, untrack(frozen))));
+    else requestAnimationFrame(() => refocusCell(a.r, a.c));
   };
 
   // ------------------------------------------------------------------------------------------ the status bar
@@ -4219,16 +4504,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const readOnlyTools = () => (
     <>
       <Menu onAction={(v: string) => runFromMenu(v)} onCheckedChange={(_on: boolean, d: { value: string }) => runFromMenu(d.value)}>
-        <MenuTrigger class="dlv-tool dlv-sheet-viewmenu" aria-label="View" title="View">
-          <span>View</span>
+        <MenuTrigger class="dlv-tool dlv-sheet-viewmenu" aria-label={tr("deliverables.viewWord")} title={tr("deliverables.viewWord")}>
+          <span>{tr("deliverables.viewWord")}</span>
           <Ic i="i-down" />
         </MenuTrigger>
-        <MenuContent class="pop upop dlv-menu dlv-mb-pop" side={phone() ? "top" : "bottom"} align="start" sideOffset={4} collisionPadding={8} aria-label="View">
+        <MenuContent class="pop upop dlv-menu dlv-mb-pop" side={phone() ? "top" : "bottom"} align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.viewWord")}>
           {menuBody(SHEET_MENUS.find((m) => m.id === "view")?.items ?? [])}
         </MenuContent>
       </Menu>
       <ToolSep />
-      <IconTool icon="i-copy" label="Copy" keys="Meta+C Control+C" disabled={!sel()} onClick={() => run("copy")} />
+      <IconTool icon="i-copy" label={tr("deliverables.copy")} keys="Meta+C Control+C" disabled={!sel()} onClick={() => run("copy")} />
     </>
   );
 
@@ -4236,12 +4521,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     <div class="dlv-sheet dlv-office-sheet" data-kind="xlsx" data-editing={tooled() ? "on" : undefined} data-find-mobile={frOpen() && mobileFind() ? "true" : undefined}>
       <Show when={phase() === "error"}>
         <p class="dlv-state" role="alert">
-          {error() || "This file couldn't be opened"}
+          {error() || tr("deliverables.office.couldNotOpen")}
         </p>
       </Show>
       <Show when={phase() === "opening"}>
         <p class="dlv-state" role="status">
-          Opening
+          {tr("deliverables.bar.opening")}
         </p>
       </Show>
 
@@ -4254,7 +4539,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               keys between its menus (`Menubar`); on a narrow screen it folds into the toolbar's Menus button. */}
           <div class="dlv-sheet-chrome" data-readonly-chrome={chromeEdit() ? undefined : "true"}>
             <Show when={chromeEdit() && !phone()}>
-            <Menubar class="dlv-sheet-menubar" aria-label="Sheet menus">
+            <Menubar class="dlv-sheet-menubar" aria-label={tr("deliverables.sheet.menus")}>
               <For each={SHEET_MENUS}>
                 {(m) => (
                   <Menu onAction={(v: string) => runFromMenu(v)} onCheckedChange={(_on: boolean, d: { value: string }) => runFromMenu(d.value)}>
@@ -4268,13 +4553,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </Menubar>
             </Show>
           <StripHome foot={phone()}>
-          <div class="dlv-office-tools dlv-sheet-tools" role="toolbar" aria-label="Sheet tools" data-scroll-x data-strip="" ref={(el) => setStripEl(el)}>
+          <div class="dlv-office-tools dlv-sheet-tools" role="toolbar" aria-label={tr("deliverables.sheet.tools")} data-scroll-x data-strip="" ref={(el) => setStripEl(el)}>
             <Show when={chromeEdit()} fallback={readOnlyTools()}>
             {/* On a narrow screen the menu bar is one Menus button: its menus drill in place, one column at a time with
                 `‹ Menus` back, never a submenu hung past the screen's edge (Step 3 V1). */}
             <FoldedMenus
               menus={SHEET_MENUS}
-              label="Menus"
+              label={tr("deliverables.ed.menus")}
               triggerClass="dlv-tool is-icon dlv-mb-compact"
               glyph={<Ic i="i-menu" />}
               contentClass="pop upop dlv-menu dlv-mb-pop dlv-mb-drill"
@@ -4302,18 +4587,18 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep class="dlv-mb-compact-sep" />
             {/* Undo, Redo and Save (OfficeView's): this strip's lead, never a row of their own over it. */}
             {props.strip?.lead()}
-            <ToolGroup label="Number" class="dlv-wide-only">
+            <ToolGroup label={tr("deliverables.ed.number")} class="dlv-wide-only">
               {/* `$` and `%` are what every spreadsheet's toolbar shows for these two: the figures are the icon. */}
-              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label="Format as currency" title="Format as currency" disabled={off()} onClick={() => format({ number_format: CURRENCY_FORMAT }, "Currency")}>
+              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label={tr("deliverables.sheet.asCurrency")} title={tr("deliverables.sheet.asCurrency")} disabled={off()} onClick={() => format({ number_format: CURRENCY_FORMAT }, "Currency")}>
                 <span aria-hidden="true">$</span>
               </button>
-              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label="Format as percent" title="Format as percent" disabled={off()} onClick={() => format({ number_format: PERCENT_FORMAT }, "Percent")}>
+              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label={tr("deliverables.sheet.asPercent")} title={tr("deliverables.sheet.asPercent")} disabled={off()} onClick={() => format({ number_format: PERCENT_FORMAT }, "Percent")}>
                 <span aria-hidden="true">%</span>
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Decrease decimal places" title="Decrease decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.ed.decreaseDecimalPlaces")} title={tr("deliverables.ed.decreaseDecimalPlaces")} disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
                 <Ic i="i-dec-less" />
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Increase decimal places" title="Increase decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.ed.increaseDecimalPlaces")} title={tr("deliverables.ed.increaseDecimalPlaces")} disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
                 <Ic i="i-dec-more" />
               </button>
             </ToolGroup>
@@ -4324,11 +4609,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               }}
             >
               {/* "123" is how a sheet says number format everywhere: the one tool of the row that keeps its figures. */}
-              <MenuTrigger class="dlv-tool dlv-sheet-numfmt" aria-label="Number format" title="Number format" disabled={off()}>
+              <MenuTrigger class="dlv-tool dlv-sheet-numfmt" aria-label={tr("deliverables.sheet.numberFormat")} title={tr("deliverables.sheet.numberFormat")} disabled={off()}>
                 <span>123</span>
                 <Ic i="i-down" />
               </MenuTrigger>
-              <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Number format">
+              <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.numberFormat")}>
                 <MenuGroup class="dlv-mi-group">
                   <For each={FORMAT_CHOICES}>
                     {(f) => (
@@ -4355,13 +4640,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep />
             {/* Iter 2C: the font in force, read back from the file (the cell's own, else the workbook's default), and set
                 on the selection. Its name and size stay at every width: the two word tools after the number format. */}
-            <ToolGroup label="Font" class="dlv-sheet-fontgroup">
+            <ToolGroup label={tr("deliverables.ed.font")} class="dlv-sheet-fontgroup">
               <Menu>
-                <MenuTrigger class="dlv-tool dlv-sheet-font" aria-label={selFont().family ? `Font, ${selFont().family}` : "Font"} title="Font" disabled={off()}>
-                  <span class="dlv-sheet-font-w">{selFont().family ?? "Font"}</span>
+                <MenuTrigger class="dlv-tool dlv-sheet-font" aria-label={selFont().family ? tr("deliverables.ed.fontIs", { name: selFont().family! }) : tr("deliverables.ed.font")} title={tr("deliverables.ed.font")} disabled={off()}>
+                  <span class="dlv-sheet-font-w">{selFont().family ?? tr("deliverables.ed.font")}</span>
                   <Ic i="i-down" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.ed.font")}>
                   <MenuRadioGroup value={selFont().family ?? ""} onValueChange={(v: string) => !off() && setFontFamily(v)}>
                     <For each={OFFICE_FONT_CHOICES}>
                       {(f) => (
@@ -4381,11 +4666,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Menu>
-                <MenuTrigger class="dlv-tool dlv-sheet-size" aria-label={selFont().sizePt ? `Font size, ${selFont().sizePt}` : "Font size"} title="Font size" disabled={off()}>
+                <MenuTrigger class="dlv-tool dlv-sheet-size" aria-label={selFont().sizePt ? tr("deliverables.sheet.fontSizeIs", { size: String(selFont().sizePt) }) : tr("deliverables.ed.fontSize")} title={tr("deliverables.ed.fontSize")} disabled={off()}>
                   <span class="dlv-sheet-size-w">{selFont().sizePt ?? "–"}</span>
                   <Ic i="i-down" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-sheet-size-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font size">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-sheet-size-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.ed.fontSize")}>
                   <MenuRadioGroup value={selFont().sizePt === null ? "" : String(selFont().sizePt)} onValueChange={(v: string) => !off() && setFontSize(Number(v))}>
                     <For each={SHEET_FONT_SIZES}>
                       {(pt) => (
@@ -4402,37 +4687,37 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </MenuRadioGroup>
                 </MenuContent>
               </Menu>
-              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Decrease font size" title="Decrease font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
+              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.ed.decreaseFontSize")} title={tr("deliverables.ed.decreaseFontSize")} disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
                 <Ic i="i-font-less" />
               </button>
-              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Increase font size" title="Increase font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
+              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.ed.increaseFontSize")} title={tr("deliverables.ed.increaseFontSize")} disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
                 <Ic i="i-font-more" />
               </button>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Text">
-              <Toggle class="dlv-tool is-icon" aria-label="Bold" title="Bold" disabled={off()} pressed={isBold(selCss())} onPressedChange={(on: boolean) => format({ bold: on }, "Bold")}>
+            <ToolGroup label={tr("deliverables.ed.text")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.bold")} title={tr("deliverables.ed.bold")} disabled={off()} pressed={isBold(selCss())} onPressedChange={(on: boolean) => format({ bold: on }, "Bold")}>
                 <Ic i="i-bold" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Italic" title="Italic" disabled={off()} pressed={selCss()?.fontStyle === "italic"} onPressedChange={(on: boolean) => format({ italic: on }, "Italic")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.italic")} title={tr("deliverables.ed.italic")} disabled={off()} pressed={selCss()?.fontStyle === "italic"} onPressedChange={(on: boolean) => format({ italic: on }, "Italic")}>
                 <Ic i="i-italic" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Underline" title="Underline" disabled={off()} pressed={String(selCss()?.textDecoration ?? "").includes("underline")} onPressedChange={(on: boolean) => format({ underline: on }, "Underline")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.underline")} title={tr("deliverables.ed.underline")} disabled={off()} pressed={String(selCss()?.textDecoration ?? "").includes("underline")} onPressedChange={(on: boolean) => format({ underline: on }, "Underline")}>
                 <Ic i="i-underline" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Strikethrough" title="Strikethrough" disabled={off()} pressed={strikeOf(selCss())} onPressedChange={(on: boolean) => format({ strike: on }, "Strikethrough")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.strikethrough")} title={tr("deliverables.ed.strikethrough")} disabled={off()} pressed={strikeOf(selCss())} onPressedChange={(on: boolean) => format({ strike: on }, "Strikethrough")}>
                 <Ic i="i-strike" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
             {/* A colour tool is its glyph over a bar of the colour in force; a press on it opens the system's picker. */}
-            <ToolGroup label="Colour">
-              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title="Text colour">
+            <ToolGroup label={tr("deliverables.sheet.colour")}>
+              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title={tr("deliverables.sheet.textColour")}>
                 <Ic i="i-ink" />
                 <span class="dlv-color-bar" aria-hidden="true" style={{ background: colorInput(selCss()?.color, "#121311") }} />
                 <input
                   type="color"
-                  aria-label="Text colour"
+                  aria-label={tr("deliverables.sheet.textColour")}
                   disabled={off()}
                   value={colorInput(selCss()?.color, "#121311")}
                   onChange={(e) => {
@@ -4441,12 +4726,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }}
                 />
               </label>
-              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title="Fill colour">
+              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title={tr("deliverables.sheet.fillColour")}>
                 <Ic i="i-fill" />
                 <span class="dlv-color-bar" aria-hidden="true" style={{ background: fillOf(selCss()) ?? "#ffffff" }} />
                 <input
                   type="color"
-                  aria-label="Fill colour"
+                  aria-label={tr("deliverables.sheet.fillColour")}
                   disabled={off()}
                   value={fillOf(selCss()) ?? "#ffffff"}
                   onChange={(e) => {
@@ -4459,17 +4744,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep />
             {/* Iter 2C: the cells' borders (a preset at a line weight) and Merge, pressed while the selection meets a
                 merged range (a press then unmerges it). */}
-            <ToolGroup label="Cells">
+            <ToolGroup label={tr("deliverables.ed.cells")}>
               <Menu
                 onAction={(v: string) => {
                   if (v.startsWith("border-")) setBorders(v.slice(7) as BorderPreset);
                 }}
               >
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label="Borders" title="Borders" disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label={tr("deliverables.sheet.borders")} title={tr("deliverables.sheet.borders")} disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
                   <Ic i="i-border-all" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Borders">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.borders")}>
                   <MenuGroup class="dlv-mi-group">
                     <For each={BORDER_PRESETS}>
                       {(b) => (
@@ -4483,9 +4768,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </For>
                   </MenuGroup>
                   <MenuGroup class="dlv-mi-group">
-                    <MenuGroupLabel class="dlv-mi-label">Line</MenuGroupLabel>
+                    <MenuGroupLabel class="dlv-mi-label">{tr("deliverables.ed.line")}</MenuGroupLabel>
                     <MenuRadioGroup value={`w-${borderWeight()}`} onValueChange={(v: string) => setBorderWeight(v === "w-medium" ? "medium" : "thin")}>
-                      <For each={[{ id: "w-thin", label: "Thin" }, { id: "w-medium", label: "Medium" }] as const}>
+                      <For each={[{ id: "w-thin", label: tr("deliverables.sheet.thin") }, { id: "w-medium", label: tr("deliverables.sheet.medium") }] as const}>
                         {(w) => (
                           <MenuRadioItem class="mi dlv-mi" value={w.id} closeOnSelect={false}>
                             <span class="dlv-mi-ck" aria-hidden="true">
@@ -4502,13 +4787,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </MenuGroup>
                 </MenuContent>
               </Menu>
-              <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? "Unmerge cells" : "Merge cells"} title={mergedHere() ? "Unmerge cells" : "Merge cells"} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
+              <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? tr("deliverables.sheet.unmerge") : tr("deliverables.ed.mergeCells")} title={mergedHere() ? tr("deliverables.sheet.unmerge") : tr("deliverables.ed.mergeCells")} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
                 <Ic i="i-merge" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Alignment">
-              <For each={[{ id: "left", label: "Align left", icon: "i-al-l" }, { id: "center", label: "Center", icon: "i-al-c" }, { id: "right", label: "Align right", icon: "i-al-r" }] as const}>
+            <ToolGroup label={tr("deliverables.ed.alignment")}>
+              <For each={[{ id: "left", label: tr("deliverables.sheet.alignLeft"), icon: "i-al-l" }, { id: "center", label: tr("deliverables.ed.center"), icon: "i-al-c" }, { id: "right", label: tr("deliverables.sheet.alignRight"), icon: "i-al-r" }] as const}>
                 {(a) => (
                   <Toggle class="dlv-tool is-icon" aria-label={a.label} title={a.label} disabled={off()} pressed={align() === a.id} onPressedChange={(on: boolean) => format({ horizontal: on ? a.id : "general" }, a.label)}>
                     <Ic i={a.icon} />
@@ -4516,11 +4801,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 )}
               </For>
               <Menu onAction={(v: string) => runFromMenu(v)}>
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label="Vertical align" title="Vertical align" disabled={off()}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label={tr("deliverables.sheet.verticalAlign")} title={tr("deliverables.sheet.verticalAlign")} disabled={off()}>
                   <Ic i={VALIGNS.find((v) => v.id === `v-${valign()}`)?.icon ?? "i-v-bottom"} />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Vertical align">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.verticalAlign")}>
                   <For each={VALIGNS}>
                     {(v) => (
                       <MenuItem class="mi dlv-mi" value={v.id} aria-current={valign() === v.id.slice(2) ? "true" : undefined}>
@@ -4533,24 +4818,24 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </For>
                 </MenuContent>
               </Menu>
-              <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label="Wrap text" title="Wrap text" disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
+              <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.sheet.wrapText")} title={tr("deliverables.sheet.wrapText")} disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
                 <Ic i="i-wrap" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Data" class="dlv-wide-only">
-              <button type="button" class="dlv-tool is-icon" aria-label="Sort A to Z" title="Sort A → Z" disabled={off()} onClick={() => run("sort-asc")}>
+            <ToolGroup label={tr("deliverables.ed.data")} class="dlv-wide-only">
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.sortAToZ")} title={tr("deliverables.ed.sortAsc")} disabled={off()} onClick={() => run("sort-asc")}>
                 <Ic i="i-sort-asc" />
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Sort Z to A" title="Sort Z → A" disabled={off()} onClick={() => run("sort-desc")}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.sortZToA")} title={tr("deliverables.ed.sortDesc")} disabled={off()} onClick={() => run("sort-desc")}>
                 <Ic i="i-sort-desc" />
               </button>
               <Menu onAction={(fn: string) => quickFunction(fn as QuickFunction)}>
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label="Functions" title="Functions" disabled={off()}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label={tr("deliverables.sheet.functions")} title={tr("deliverables.sheet.functions")} disabled={off()}>
                   <Ic i="i-sigma" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Functions">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.functions")}>
                   <For each={QUICK_FUNCTIONS}>
                     {(fn) => (
                       <MenuItem class="mi dlv-mi dlv-mi-fn" value={fn}>
@@ -4566,10 +4851,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 if (!off()) structure(v as StructureAction);
               }}
             >
-              <MenuTrigger class="dlv-tool is-icon dlv-wide-only" aria-label="Rows and columns" title="Rows and columns">
+              <MenuTrigger class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.grid.rowsAndColumns")} title={tr("deliverables.grid.rowsAndColumns")}>
                 <Ic i="i-grid-add" />
               </MenuTrigger>
-              <MenuContent class="pop upop dlv-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Rows and columns">
+              <MenuContent class="pop upop dlv-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.grid.rowsAndColumns")}>
                 <For each={STRUCTURE_ACTIONS.filter((a) => structureAllowed(a.id, shape()))}>
                   {(a) => (
                     <MenuItem class="mi" value={a.id}>
@@ -4588,8 +4873,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 type="search"
                 autocorrect="off"
                 spellcheck="false"
-                aria-label="Find in sheet"
-                placeholder="Find"
+                aria-label={tr("deliverables.ed.findInSheet")}
+                placeholder={tr("deliverables.bar.find")}
                 enterkeyhint="search"
                 value={query()}
                 onInput={(e) => {
@@ -4617,7 +4902,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </div>
             {/* A proposal, an older revision or a file this person may only read: said once, as a quiet token. */}
             <Show when={!chromeEdit() && !props.strip?.viewOnlyWhy?.()}>
-              <span class="dlv-view-only">View only</span>
+              <span class="dlv-view-only">{tr("deliverables.grid.viewOnly")}</span>
             </Show>
             {props.strip?.trail()}
           </div>
@@ -4631,7 +4916,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </span>
             <input
               class="dlv-input"
-              aria-label="Cell contents"
+              aria-label={tr("deliverables.grid.cellContents")}
               value={draft()}
               disabled={!sel()}
               readonly={!typable()}
@@ -4682,7 +4967,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               findClass="dlv-ss-find"
               inputClass="dlv-ss-find-q"
               countClass="dlv-ss-find-n"
-              label="Find and replace"
+              label={tr("deliverables.ed.findAndReplace")}
               inputRef={(el) => (frInput = el)}
               query={query()}
               onQuery={(q) => {
@@ -4702,16 +4987,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               onNext={() => void runFind(1).catch(fail)}
               onClose={closeFindReplace}
               checks={[
-                { id: "case", label: "Match case", checked: frOpts().matchCase, set: (on) => (setFrOpts({ ...frOpts(), matchCase: on }), refind()) },
-                { id: "whole", label: "Entire cell", checked: frOpts().whole, set: (on) => (setFrOpts({ ...frOpts(), whole: on }), refind()) },
-                { id: "formulas", label: "Formulas", checked: frOpts().formulas, set: (on) => (setFrOpts({ ...frOpts(), formulas: on }), refind()) },
+                { id: "case", label: tr("deliverables.ed.matchCase"), checked: frOpts().matchCase, set: (on) => (setFrOpts({ ...frOpts(), matchCase: on }), refind()) },
+                { id: "whole", label: tr("deliverables.sheet.entireCell"), checked: frOpts().whole, set: (on) => (setFrOpts({ ...frOpts(), whole: on }), refind()) },
+                { id: "formulas", label: tr("deliverables.sheet.formulas"), checked: frOpts().formulas, set: (on) => (setFrOpts({ ...frOpts(), formulas: on }), refind()) },
               ]}
               radio={{
-                label: "Search in",
+                label: tr("deliverables.sheet.searchIn"),
                 value: frScope(),
                 items: [
-                  { id: "sheet", label: "This sheet" },
-                  { id: "all", label: "All sheets" },
+                  { id: "sheet", label: tr("deliverables.sheet.thisSheet") },
+                  { id: "all", label: tr("deliverables.sheet.allSheets") },
                 ],
                 set: (v) => {
                   if (v !== "sheet" && v !== "all") return;
@@ -4744,7 +5029,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         </Show>
         <Show when={frOpen() && ownsFindReplace() && !mobileFind()}>
           <div class="dlv-ss-find-anchor">
-            <div class="dlv-ss-find" role="dialog" aria-label="Find and replace" onKeyDown={(e: KeyboardEvent) => {
+            <div class="dlv-ss-find" role="dialog" aria-label={tr("deliverables.ed.findAndReplace")} onKeyDown={(e: KeyboardEvent) => {
               // An Escape that cancels an input method's word keeps the panel open (Review 2 R3).
               if (e.isComposing || e.keyCode === 229) return;
               if (findKeys(e)) return;
@@ -4762,8 +5047,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   autocomplete="off"
                   autocorrect="off"
                   spellcheck="false"
-                  aria-label="Find"
-                  placeholder="Find"
+                  aria-label={tr("deliverables.bar.find")}
+                  placeholder={tr("deliverables.bar.find")}
                   enterkeyhint="search"
                   value={query()}
                   onInput={(e) => {
@@ -4781,13 +5066,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 <span class="dlv-ss-find-n" role="status" aria-live="polite">
                   {frCount()}
                 </span>
-                <button type="button" class="dlv-tool is-icon" aria-label="Previous match" title="Previous match" disabled={!query().trim()} onClick={() => void runFind(-1).catch(fail)}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.bar.previousMatch")} title={tr("deliverables.bar.previousMatch")} disabled={!query().trim()} onClick={() => void runFind(-1).catch(fail)}>
                   <Ic i="i-upc" />
                 </button>
-                <button type="button" class="dlv-tool is-icon" aria-label="Next match" title="Next match" disabled={!query().trim()} onClick={() => void runFind(1).catch(fail)}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.bar.nextMatch")} title={tr("deliverables.bar.nextMatch")} disabled={!query().trim()} onClick={() => void runFind(1).catch(fail)}>
                   <Ic i="i-down" />
                 </button>
-                <button type="button" class="dlv-tool is-icon" aria-label="Close find and replace" title="Close" onClick={closeFindReplace}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.closeFind")} title={tr("deliverables.close")} onClick={closeFindReplace}>
                   <Ic i="i-x" />
                 </button>
               </div>
@@ -4798,8 +5083,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   autocomplete="off"
                   autocorrect="off"
                   spellcheck="false"
-                  aria-label="Replace with"
-                  placeholder="Replace with"
+                  aria-label={tr("deliverables.find.replaceWith")}
+                  placeholder={tr("deliverables.find.replaceWith")}
                   value={byText()}
                   readonly={!typable()}
                   onInput={(e) => setByText(e.currentTarget.value)}
@@ -4812,24 +5097,24 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }}
                 />
                 <button type="button" class="dlv-btn dlv-ss-find-act" disabled={!editable() || !query().trim()} onClick={() => void replaceOne()}>
-                  Replace
+                  {tr("deliverables.find.replace")}
                 </button>
                 <button type="button" class="dlv-btn dlv-ss-find-act" disabled={!editable() || !query().trim()} onClick={() => void replaceAll()}>
-                  Replace all
+                  {tr("deliverables.find.replaceAll")}
                 </button>
               </div>
-              <div class="dlv-ss-find-row dlv-ss-find-opts" role="group" aria-label="Find options">
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Match case" title="Match case" pressed={frOpts().matchCase} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), matchCase: on }), refind())}>
+              <div class="dlv-ss-find-row dlv-ss-find-opts" role="group" aria-label={tr("deliverables.find.findOptions")}>
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.ed.matchCase")} title={tr("deliverables.ed.matchCase")} pressed={frOpts().matchCase} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), matchCase: on }), refind())}>
                   <span aria-hidden="true">Aa</span>
                 </Toggle>
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Entire cell" pressed={frOpts().whole} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), whole: on }), refind())}>
-                  Entire cell
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.sheet.entireCell")} pressed={frOpts().whole} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), whole: on }), refind())}>
+                  {tr("deliverables.sheet.entireCell")}
                 </Toggle>
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Formulas" pressed={frOpts().formulas} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), formulas: on }), refind())}>
-                  Formulas
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.sheet.formulas")} pressed={frOpts().formulas} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), formulas: on }), refind())}>
+                  {tr("deliverables.sheet.formulas")}
                 </Toggle>
                 {/* A radio group's keys (Review 1 M7): one Tab stop, the arrows (Home, End) move the choice and the focus. */}
-                <span class="dlv-ss-find-scope" role="radiogroup" aria-label="Search in" onKeyDown={(e: KeyboardEvent) => {
+                <span class="dlv-ss-find-scope" role="radiogroup" aria-label={tr("deliverables.sheet.searchIn")} onKeyDown={(e: KeyboardEvent) => {
                   const ids = ["sheet", "all"] as const;
                   const at = ids.indexOf(frScope());
                   const to = e.key === "Home" ? 0 : e.key === "End" ? 1 : /^Arrow(Left|Up)$/.test(e.key) ? at - 1 : /^Arrow(Right|Down)$/.test(e.key) ? at + 1 : null;
@@ -4842,7 +5127,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }
                   (e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
                 }}>
-                  <For each={[{ id: "sheet", label: "This sheet" }, { id: "all", label: "All sheets" }] as const}>
+                  <For each={[{ id: "sheet", label: tr("deliverables.sheet.thisSheet") }, { id: "all", label: tr("deliverables.sheet.allSheets") }] as const}>
                     {(o) => (
                       <button type="button" role="radio" class="dlv-tool dlv-ss-opt" tabindex={frScope() === o.id ? 0 : -1} aria-checked={frScope() === o.id ? "true" : "false"} onClick={() => (setFrScope(o.id), refind())}>
                         {o.label}
@@ -4895,6 +5180,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             onFocusOut={(e) => {
               // Gone to another field: the editor Enter asked for and not open yet never opens over it.
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) opening = null;
+              // Nor the list asked for, unless that is what has the focus (in iOS 16 it is outside the grid).
+              if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget) && !inList(e.relatedTarget)) dropAwaited();
             }}
             onMouseUp={() => {
               dragFrom = null;
@@ -4908,7 +5195,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               <tr>
                 <th
                   class="dlv-corner"
-                  aria-label="Select all"
+                  aria-label={tr("deliverables.ed.selectAll")}
                   onMouseDown={(e) => {
                     if (e.button === 0) void pick({ r0: 0, c0: 0, r1: extent().rows - 1, c1: extent().cols - 1 }, null);
                   }}
@@ -4926,10 +5213,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     >
                       {colName(c)}
                       <Show when={!props.compact}>
-                        <span class="dlv-col-rs" aria-hidden="true" title="Drag to resize · double-click to fit" ref={(el: HTMLElement) => nativePress(el, (e) => startResize("col", c, e))} onDblClick={() => autoFit(c)} />
+                        <span class="dlv-col-rs" aria-hidden="true" title={tr("deliverables.sheet.dragFit")} ref={(el: HTMLElement) => nativePress(el, (e) => startResize("col", c, e))} onDblClick={() => autoFit(c)} />
                       </Show>
                       <Show when={filterable(c)}>
-                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
+                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} data-tip={tr("deliverables.grid.filter")} aria-label={tr("deliverables.sheet.filterColumn", { name: colName(c) })} aria-pressed={filteredCol(c) ? "true" : "false"}>
                           <Ic i="i-filter" />
                         </PopoverTrigger>
                       </Show>
@@ -4983,7 +5270,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       >
                         {r + 1}
                         <Show when={!props.compact}>
-                          <span class="dlv-row-rs" aria-hidden="true" title="Drag to resize" ref={(el: HTMLElement) => nativePress(el, (e) => startResize("row", r, e))} />
+                          <span class="dlv-row-rs" aria-hidden="true" title={tr("deliverables.sheet.dragSize")} ref={(el: HTMLElement) => nativePress(el, (e) => startResize("row", r, e))} />
                         </Show>
                       </th>
                       <For each={Array.from({ length: extent().cols }, (_, i) => i)}>
@@ -5069,7 +5356,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     size={1}
                                     data-blank={cell()?.[1] ? undefined : ""}
                                     dir={cell() && cell()![3] !== 1 ? "auto" : undefined}
-                                    aria-label={`Edit ${a1Of(r, c)}`}
+                                    aria-label={tr("deliverables.grid.editCell", { cell: a1Of(r, c) })}
                                     value={draft()}
                                     ref={(el) => queueMicrotask(() => focusEditor(el, r, c))}
                                     role="combobox"
@@ -5119,15 +5406,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 <Show when={editingHere() && fxWhere() === "cell" && hints().length > 0}>{hintList()}</Show>
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
-                                  <Menu open={ruleOpen()} onOpenChange={(o: boolean) => setRuleOpen(o)} onAction={(v: string) => chooseFromList(Number(v))}>
-                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
+                                  <Menu controller={listMenu} open={ruleOpen()} onOpenChange={onListOpen} onAction={(v: string) => chooseFromList(Number(v))}>
+                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} data-tip={tr("deliverables.sheet.chooseValue")} aria-label={tr("deliverables.sheet.chooseFor", { cell: a1Of(r, c) })} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
                                       <Ic i="i-down" />
                                     </MenuTrigger>
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={`Values for ${a1Of(r, c)}`}>
-                                      <For each={(rule()?.values ?? []).map((v, i) => ({ v, i }))}>
-                                        {(x) => (
-                                          <MenuItem class={x.v === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(x.i)} aria-current={x.v === (cell()?.[1] ?? "") ? "true" : undefined}>
-                                            {x.v === "" ? "(Blank)" : x.v}
+                                    {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
+                                      {/* By place: a list read again keeps its items, and the focus on one. */}
+                                      <For each={rule()?.values ?? []} keyed={false}>
+                                        {(v, i) => (
+                                          <MenuItem class={v() === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(i)} aria-current={v() === (cell()?.[1] ?? "") ? "true" : undefined}>
+                                            {v() === "" ? tr("deliverables.sheet.blankOne") : v()}
                                           </MenuItem>
                                         )}
                                       </For>
@@ -5135,7 +5424,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                   </Menu>
                                 </Show>
                                 <Show when={cornerHere()}>
-                                  <span class="dlv-fill-handle" aria-hidden="true" title="Drag to fill · double-click to fill down" ref={(el: HTMLElement) => nativePress(el, startFill)} onMouseDown={(e: MouseEvent) => {
+                                  <span class="dlv-fill-handle" aria-hidden="true" title={tr("deliverables.sheet.dragFill")} ref={(el: HTMLElement) => nativePress(el, startFill)} onMouseDown={(e: MouseEvent) => {
                                     e.preventDefault();
                                     e.stopPropagation();
                                   }} onDblClick={(e: MouseEvent) => {
@@ -5155,22 +5444,23 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </tbody>
           </table>
           </MenuContextTrigger>
-          <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-ctx-pop" collisionPadding={8} aria-label={shape() === "col" ? "Columns" : shape() === "row" ? "Rows" : "Cells"}>
+          <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-ctx-pop" collisionPadding={8} aria-label={shape() === "col" ? tr("deliverables.sheet.columns") : shape() === "row" ? tr("deliverables.sheet.rows") : tr("deliverables.ed.cells")}>
             {menuBody(contextMenu(shape(), range()))}
           </MenuContent>
         </Menu>
-        <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : setFilterDraft(null))}>
+        {/* Another column's button pressed with the list open hands it that column alone: no `onOpenChange` comes. */}
+        <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : closeFilter())} onPayloadChange={(c: unknown) => void (filterPop.isOpen() && openFilter(Number(c)))}>
           {/* On a phone the list is a sheet from the foot (the app's `pksh`), never a box hung from its column's edge. */}
-          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8}>
+          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} anchor={filterAnchor()}>
             <Show when={filterDraft()}>
               {(d) => (
                 <>
                   {/* What is filtered: the column's own head, its letter beside it; "Filter" is the glyph, and said to a screen reader. */}
                   <PopoverTitle class="dlv-filter-title">
                     <Ic i="i-filter" />
-                    <span class="dlv-vh">Filter </span>
+                    <span class="dlv-vh">{tr("deliverables.grid.filter")} </span>
                     <span class="dlv-filter-title-n" dir="auto">
-                      {d().head || `Column ${colName(d().col)}`}
+                      {d().head || tr("deliverables.sheet.columnNamed", { name: colName(d().col) })}
                     </span>
                     <Show when={d().head}>
                       <span class="dlv-filter-title-c">{colName(d().col)}</span>
@@ -5178,22 +5468,22 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </PopoverTitle>
                   <Show when={d().values.length > FILTER_SEARCH_FROM}>
                     <span class="dlv-filter-q">
-                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label={tr("deliverables.sheet.searchValues")} placeholder={tr("deliverables.sheet.search")} value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
                       <FieldClear />
                     </span>
                   </Show>
                   <div class="dlv-filter-bulk">
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set(x.values) }))}>
-                      Select all
+                      {tr("deliverables.ed.selectAll")}
                     </button>
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set() }))}>
-                      Clear
+                      {tr("deliverables.sheet.clear")}
                     </button>
                     <Show when={d().capped}>
-                      <span class="dlv-filter-capped">First {d().values.length.toLocaleString("en-US")} values</span>
+                      <span class="dlv-filter-capped">{tr("deliverables.sheet.firstValues", { n: d().values.length.toLocaleString("en-US") })}</span>
                     </Show>
                   </div>
-                  <div class="dlv-filter-list" role="group" aria-label={`Values in column ${colName(d().col)}`}>
+                  <div class="dlv-filter-list" role="group" aria-label={tr("deliverables.sheet.valuesIn", { name: colName(d().col) })}>
                     <For each={filterMatches(d().values, d().query)}>
                       {(v) => (
                         <label class="dlv-filter-item">
@@ -5217,10 +5507,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </div>
                   <div class="dlv-filter-actions">
                     <PopoverClose class="dlv-btn" onClick={resetFilter}>
-                      Reset
+                      {tr("deliverables.ed.reset")}
                     </PopoverClose>
                     <PopoverClose class="dlv-btn is-primary" disabled={d().keep.size === 0} onClick={() => void applyFilter()}>
-                      Apply
+                      {tr("deliverables.sheet.apply")}
                     </PopoverClose>
                   </div>
                 </>
@@ -5231,7 +5521,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
         <Show when={!props.compact}>
           <div class="dlv-sheet-foot">
-            <div class="dlv-tabs" role="tablist" aria-label="Sheets" ref={(el) => setTabsEl(el)}>
+            <div class="dlv-tabs" role="tablist" aria-label={tr("deliverables.sheet.sheets")} ref={(el) => setTabsEl(el)}>
               <For each={sheets()}>
                 {(s) => (
                   <Show
@@ -5242,7 +5532,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         role="tab"
                         class="dlv-tab"
                         aria-selected={s.index === active() ? "true" : "false"}
-                        title={tooled() ? "Double-click to rename" : undefined}
+                        title={tooled() ? tr("deliverables.sheet.renameHint") : undefined}
                         onClick={() => void loadSheet(s.index).catch(fail)}
                         onDblClick={() => {
                           if (editable()) setRenaming({ name: s.name, text: s.name });
@@ -5258,7 +5548,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </span>
                       <input
                         class="dlv-tab-input"
-                        aria-label="Sheet name"
+                        aria-label={tr("deliverables.sheet.name")}
                         value={renaming()?.text ?? s.name}
                         maxlength={31}
                         ref={(el) =>
@@ -5288,26 +5578,26 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 )}
               </For>
               <Show when={chromeEdit()}>
-                <button type="button" class="dlv-tab dlv-tab-add" aria-label="Add sheet" title="Add sheet" disabled={!editable()} onClick={addSheet}>
+                <button type="button" class="dlv-tab dlv-tab-add" aria-label={tr("deliverables.ed.addSheet")} title={tr("deliverables.ed.addSheet")} disabled={!editable()} onClick={addSheet}>
                   <Ic i="i-plus" />
                 </button>
                 {/* The sheet in view's own actions: Rename, and Delete (never the last sheet shown). */}
                 <Menu onAction={(v: string) => runFromMenu(v)}>
-                  <MenuTrigger class="dlv-tab dlv-tab-add dlv-tab-more" aria-label={`Sheet ${sheet().name}`} title="Sheet" disabled={!editable()}>
+                  <MenuTrigger class="dlv-tab dlv-tab-add dlv-tab-more" aria-label={tr("deliverables.sheet.sheetNamed", { name: sheet().name })} title={tr("deliverables.sheet.one")} disabled={!editable()}>
                     <Ic i="i-more" />
                   </MenuTrigger>
-                  <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={`Sheet ${sheet().name}`}>
+                  <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.sheetNamed", { name: sheet().name })}>
                     <MenuItem class="mi dlv-mi" value="sheet-rename" disabled={!enabledOf("sheet-rename")}>
                       <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
                         <Ic i="i-edit" class="ic" />
                       </span>
-                      <span class="dlv-mi-t">Rename</span>
+                      <span class="dlv-mi-t">{tr("deliverables.sheet.rename")}</span>
                     </MenuItem>
                     <MenuItem class="mi dlv-mi" value="sheet-delete" disabled={!enabledOf("sheet-delete")}>
                       <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
                         <Ic i="i-trash" class="ic" />
                       </span>
-                      <span class="dlv-mi-t">Delete</span>
+                      <span class="dlv-mi-t">{tr("deliverables.ed.delete")}</span>
                     </MenuItem>
                   </MenuContent>
                 </Menu>
@@ -5324,7 +5614,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       setScan({ rows: [], to: 0 });
                     }}
                   >
-                    Clear filter
+                    {tr("deliverables.sheet.clearFilter")}
                   </button>
                 </span>
               )}
@@ -5362,12 +5652,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </span>
                     {/* The lead figure and its menu, as Sheets' foot has it: on a narrow foot it is the one figure drawn. */}
                     <Menu onAction={(v: string) => setStatPick(v as StatKind)}>
-                      <MenuTrigger class="dlv-sheet-stat-pick" aria-label={`Selection figure: ${leadPart().name} ${leadPart().value}`} title="Choose the figure shown">
+                      <MenuTrigger class="dlv-sheet-stat-pick" aria-label={tr("deliverables.sheet.figureIs", { name: leadPart().name, value: leadPart().value })} title={tr("deliverables.sheet.chooseFigure")}>
                         <span class="dlv-sheet-stat-k">{leadPart().name}</span>
                         <span class="dlv-sheet-stat-v">{leadPart().value}</span>
                         <Ic i="i-down" />
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-stat-pop" side="top" align="end" sideOffset={4} collisionPadding={8} aria-label="Selection figures">
+                      <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-stat-pop" side="top" align="end" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.figuresOf")}>
                         <For each={all()}>
                           {(p) => (
                             <MenuItem class="mi dlv-mi" value={p.id} aria-current={p.id === lead() ? "true" : undefined}>
@@ -5389,7 +5679,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </Show>
             <Show when={extent().colsCut}>
               <span class="dlv-tool-word" role="note">
-                Showing the first {GRID_COLS_MOST} columns
+                {tr("deliverables.sheet.firstColumns", { n: String(GRID_COLS_MOST) })}
               </span>
             </Show>
             <Show when={extent().rows >= rowsMost()}>
@@ -5401,7 +5691,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   void loadSheet(active()).catch(fail);
                 }}
               >
-                Show more rows
+                {tr("deliverables.sheet.moreRows")}
               </button>
             </Show>
           </div>

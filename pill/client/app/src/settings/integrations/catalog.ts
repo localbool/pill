@@ -12,12 +12,18 @@
 import { apiOff, cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
 import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Fact, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
 import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
+import { ago as sayAgo } from "../../kit/say";
 import { checkFailureWords, endStop } from "../../shell/refusals";
 import { healthReachFallback, reachLine } from "./setupEnd";
 import { midSentence } from "../connections";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import type { ProductFeatureId } from "../../features";
 import type { ProfileAuthState } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t, tIn } from "../../i18n/t";
+import { andNames, manyOf } from "../listWords";
+import { colon, factComma, nameComma, sentences, semicolon } from "../commas";
+import { agoWithin } from "../since";
 
 export { STATUS_WORD } from "./types";
 export type { StatusWord } from "./types";
@@ -31,14 +37,14 @@ export const isGitForge = (id: string): boolean => GIT_FORGES.includes(id);
 // ------------------------------------------------------------------ categories (3.1, 6.7)
 
 export const CATEGORIES: readonly Category[] = [
-  { id: "everyday_personal", name: "Everyday & Personal", groups: [{ id: "mail_calendar", name: "Mail & Calendar" }, { id: "messaging", name: "Messaging" }, { id: "health_rides", name: "Health & Rides" }] },
-  { id: "files_documents", name: "Files, Notes & Documents", groups: [{ id: "docs_knowledge", name: "Docs & Knowledge" }, { id: "pdfs_conversion", name: "PDFs & Conversion" }] },
-  { id: "web_media_design", name: "Web, Media & Design", groups: [{ id: "web", name: "Web" }, { id: "video_audio_images", name: "Video, Audio & Images" }, { id: "design_3d", name: "Design & 3D" }] },
-  { id: "projects_tasks", name: "Projects & Tasks", groups: [] },
-  { id: "business_finance", name: "Business, Finance & Sales", groups: [{ id: "payments_shops", name: "Payments & Shops" }, { id: "accounting_finance", name: "Accounting & Finance" }, { id: "marketing_web_customers", name: "Marketing, Websites & Customers" }, { id: "people_hiring", name: "People & Hiring" }] },
-  { id: "security_privacy", name: "Security & Privacy", groups: [{ id: "vaults_network", name: "Password Vaults & Network" }, { id: "compliance_audits", name: "Compliance & Audits" }] },
-  { id: "research_data", name: "Research & Data", groups: [{ id: "papers_reports", name: "Papers & Reports" }, { id: "notebooks_data", name: "Notebooks, Data & Proofs" }] },
-  { id: "software_cloud", name: "Software & Cloud", groups: [{ id: "code", name: "Code" }, { id: "cloud_servers", name: "Cloud & Servers" }, { id: "app_hosting", name: "App Hosting" }, { id: "databases", name: "Databases" }, { id: "monitoring_testing", name: "Monitoring & Testing" }] },
+  { id: "everyday_personal", get name() { return t("settingsInline.catalog.everydayPersonal"); }, get en() { return tIn("en", "settingsInline.catalog.everydayPersonal"); }, groups: [{ id: "mail_calendar", get name() { return t("settingsInline.catalog.mailCalendar"); }, get en() { return tIn("en", "settingsInline.catalog.mailCalendar"); } }, { id: "messaging", get name() { return t("settingsInline.catalog.messaging"); }, get en() { return tIn("en", "settingsInline.catalog.messaging"); } }, { id: "health_rides", get name() { return t("settingsInline.catalog.healthRides"); }, get en() { return tIn("en", "settingsInline.catalog.healthRides"); } }] },
+  { id: "files_documents", get name() { return t("settingsInline.catalog.filesNotesDocuments"); }, get en() { return tIn("en", "settingsInline.catalog.filesNotesDocuments"); }, groups: [{ id: "docs_knowledge", get name() { return t("settingsInline.catalog.docsKnowledge"); }, get en() { return tIn("en", "settingsInline.catalog.docsKnowledge"); } }, { id: "pdfs_conversion", get name() { return t("settingsInline.catalog.pdfsConversion"); }, get en() { return tIn("en", "settingsInline.catalog.pdfsConversion"); } }] },
+  { id: "web_media_design", get name() { return t("settingsInline.catalog.webMediaDesign"); }, get en() { return tIn("en", "settingsInline.catalog.webMediaDesign"); }, groups: [{ id: "web", get name() { return t("settingsInline.catalog.web"); }, get en() { return tIn("en", "settingsInline.catalog.web"); } }, { id: "video_audio_images", get name() { return t("settingsInline.catalog.videoAudioImages"); }, get en() { return tIn("en", "settingsInline.catalog.videoAudioImages"); } }, { id: "design_3d", get name() { return t("settingsInline.catalog.design3d"); }, get en() { return tIn("en", "settingsInline.catalog.design3d"); } }] },
+  { id: "projects_tasks", get name() { return t("settingsInline.catalog.projectsTasks"); }, get en() { return tIn("en", "settingsInline.catalog.projectsTasks"); }, groups: [] },
+  { id: "business_finance", get name() { return t("settingsInline.catalog.businessFinanceSales"); }, get en() { return tIn("en", "settingsInline.catalog.businessFinanceSales"); }, groups: [{ id: "payments_shops", get name() { return t("settingsInline.catalog.paymentsShops"); }, get en() { return tIn("en", "settingsInline.catalog.paymentsShops"); } }, { id: "accounting_finance", get name() { return t("settingsInline.catalog.accountingFinance"); }, get en() { return tIn("en", "settingsInline.catalog.accountingFinance"); } }, { id: "marketing_web_customers", get name() { return t("settingsInline.catalog.marketingWebsitesCustomers"); }, get en() { return tIn("en", "settingsInline.catalog.marketingWebsitesCustomers"); } }, { id: "people_hiring", get name() { return t("settingsInline.catalog.peopleHiring"); }, get en() { return tIn("en", "settingsInline.catalog.peopleHiring"); } }] },
+  { id: "security_privacy", get name() { return t("settingsInline.catalog.securityPrivacy"); }, get en() { return tIn("en", "settingsInline.catalog.securityPrivacy"); }, groups: [{ id: "vaults_network", get name() { return t("settingsInline.catalog.passwordVaultsNetwork"); }, get en() { return tIn("en", "settingsInline.catalog.passwordVaultsNetwork"); } }, { id: "compliance_audits", get name() { return t("settingsInline.catalog.complianceAudits"); }, get en() { return tIn("en", "settingsInline.catalog.complianceAudits"); } }] },
+  { id: "research_data", get name() { return t("settingsInline.catalog.researchData"); }, get en() { return tIn("en", "settingsInline.catalog.researchData"); }, groups: [{ id: "papers_reports", get name() { return t("settingsInline.catalog.papersReports"); }, get en() { return tIn("en", "settingsInline.catalog.papersReports"); } }, { id: "notebooks_data", get name() { return t("settingsInline.catalog.notebooksDataProofs"); }, get en() { return tIn("en", "settingsInline.catalog.notebooksDataProofs"); } }] },
+  { id: "software_cloud", get name() { return t("settingsInline.catalog.softwareCloud"); }, get en() { return tIn("en", "settingsInline.catalog.softwareCloud"); }, groups: [{ id: "code", get name() { return t("settingsInline.nodeSpotlightModel.code"); }, get en() { return tIn("en", "settingsInline.nodeSpotlightModel.code"); } }, { id: "cloud_servers", get name() { return t("settingsInline.catalog.cloudServers"); }, get en() { return tIn("en", "settingsInline.catalog.cloudServers"); } }, { id: "app_hosting", get name() { return t("settingsInline.catalog.appHosting"); }, get en() { return tIn("en", "settingsInline.catalog.appHosting"); } }, { id: "databases", get name() { return t("settingsInline.catalog.databases"); }, get en() { return tIn("en", "settingsInline.catalog.databases"); } }, { id: "monitoring_testing", get name() { return t("settingsInline.catalog.monitoringTesting"); }, get en() { return tIn("en", "settingsInline.catalog.monitoringTesting"); } }] },
 ];
 export const CATEGORY_IDS: readonly CategoryId[] = CATEGORIES.map((c) => c.id);
 /** The category the catalog opens on (5.2): Everyday & Personal. */
@@ -62,8 +68,8 @@ export const hidden = (id: string): boolean => HIDDEN_CATALOG_IDS.has(id);
 
 /**
  * Built-ins drawn only where the hub says it offers each one's own feature (`feat:<feature>`): anywhere else (an older
- * hub, one on Stable, before the first welcome) held back as the ones above are, since that hub refuses to connect
- * them. The same ones, by the same features, as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
+ * hub, one told to leave it out, before the first welcome) held back as the ones above are, since that hub refuses to
+ * connect them. The same ones, by the same features, as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
  */
 export const STAGED_BUILT_INS: ReadonlyArray<readonly [id: string, feature: ProductFeatureId]> = [
   ["flyctl", "integration_dev_clis_native_login"],
@@ -105,16 +111,16 @@ export const ROSTER_ORDER: readonly string[] = [
 
 // ------------------------------------------------------------------ words (4)
 
-export const LEVEL_WORD: Readonly<Record<Level, string>> = { read_only: "Read-only", standard: "Standard", admin: "Admin" };
+export const LEVEL_WORD: Readonly<Record<Level, string>> = { get read_only() { return t("settingsInline.setupKinds.readOnly"); }, get standard() { return t("settingsInline.catalog.standard"); }, get admin() { return t("settingsInline.catalog.admin"); } };
 /** What a level lets agents do, where the manifest has no words of its own (`permissionsFor`). */
-export const CAN: Readonly<Record<Level, string>> = { read_only: "Reads only", standard: "Reads and makes changes", admin: "Full access" };
+export const CAN: Readonly<Record<Level, string>> = { get read_only() { return t("settingsInline.catalog.readsOnly"); }, get standard() { return t("settingsInline.catalog.readsMakesChanges"); }, get admin() { return t("settingsInline.catalog.fullAccess"); } };
 export const levelWord = (l: string | undefined): string => LEVEL_WORD[l as Level] ?? "";
 export const lowLevel = (l: string | undefined): string => levelWord(l).toLowerCase();
 export const rankOf = (l: string | undefined): number => LEVELS.indexOf(l as Level);
 /** The lower of two levels. */
 export const least = (a: Level, b: Level): Level => LEVELS[Math.min(rankOf(a), rankOf(b))] ?? "read_only";
 
-export const TIER_WORD = { remote: "Official Remote MCP", plugin: "Custom", open: "Open source" } as const;
+export const TIER_WORD = { get remote() { return t("settingsInline.catalog.officialRemoteMcp"); }, get plugin() { return t("settingsInline.settings.custom2"); }, get open() { return t("settingsInline.setupKinds.openSource"); } } as const;
 /**
  * The chip a row or a name carries: Custom (a plugin of the member's own, or a custom connection made before Wave B),
  * and nothing else. Open source and a vendor's hosted server carry none; "What runs" says who runs the server.
@@ -123,8 +129,8 @@ export const tierChip = (t: Tier): string => (t === "plugin" ? TIER_WORD.plugin 
 
 /** "Atlas", "Atlas and Northwind", then "3 projects" (`many`) or "Atlas, Northwind and 2 more". Never a mid-dot. */
 export function said(names: readonly string[], many = ""): string {
-  if (names.length < 3) return names.join(" and ");
-  return many ? `${names.length} ${many}` : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+  if (names.length < 3) return andNames(names);
+  return many ? manyOf(names.length, many) : t("settingsInline.detailParts.more", { names: names[0]!, names2: names[1]!, n: names.length - 2 });
 }
 export const count = (n: number, word: string, plural = `${word}s`): string => `${n} ${n === 1 ? word : plural}`;
 export const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
@@ -336,7 +342,7 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
  * The state of a connection whose built-in is held back from the catalog (`hidden`), made before it was: it still runs,
  * with nothing to fix here, and is never counted as connected.
  */
-export const UNLISTED: Health = { word: UNLISTED_WORD, fault: false, why: "", notYet: true };
+export const UNLISTED: Health = { get word() { return UNLISTED_WORD(); }, fault: false, why: "", notYet: true };
 /**
  * The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it.
  * `cat`: the catalog once the hub has said what it offers; one offered only where the hub says so (`STAGED_CATALOG_FEATURES`)
@@ -351,7 +357,7 @@ export const unlistedOf = (connections: readonly ConnectionRow[], cat?: readonly
 /** Every id the manifests of these lists go by: each one's catalog id and its own. */
 export const shippedIds = (...lists: ReadonlyArray<ReadonlyArray<Pick<RawManifest, "id" | "folder">>>): ReadonlySet<string> => new Set(lists.flatMap((l) => l.flatMap((m) => [m.id, catalogId(m)])));
 /** The state of a connection whose integration no catalog ships any more: nothing to fix, and never counted as connected. */
-export const REMOVED: Health = { word: RETIRED_WORD, fault: false, why: "", notYet: true };
+export const REMOVED: Health = { get word() { return RETIRED_WORD(); }, fault: false, why: "", notYet: true };
 /** Retired built-ins whose name is not their id's words capitalized, by catalog id. Add such a one in the commit that deletes its manifest. */
 const RETIRED_NAMES: ReadonlyMap<string, string> = new Map([["papis", "papis"]]);
 /** A retired integration's name: its own spelling where kept, else its id's words ("actual-budget" is "Actual Budget"). */
@@ -383,7 +389,7 @@ export function removedLead(profiles: readonly ProfileRow[], on: readonly string
   if (!profiles.length) return "";
   const one = profiles.length === 1;
   const at = on.length === 1 ? machines.find((m) => m.id === on[0])?.name : undefined;
-  return `The ${said(profiles.map((p) => p.name))} ${one ? "sign-in is" : "sign-ins are"} removed${at ? ` from ${at}` : ""}.`;
+  return t(one ? "settingsInline.catalog.signInsRemoved.yes" : "settingsInline.catalog.signInsRemoved.no", { said: said(profiles.map((p) => p.name)), v: at ? t("settingsInline.catalog.from", { at }) : "" });
 }
 /**
  * What its toast adds where a sign-in may be left behind: the hub's wipe does not reach a machine that is away, nor one
@@ -394,9 +400,9 @@ export function removedLeft(hosts: readonly string[], machines: readonly Machine
   const at = hosts.map((id) => machines.find((m) => m.id === id));
   const away = at.flatMap((m) => (m && m.heard !== false && !m.connected ? [m.name] : []));
   const gone = loaded && at.some((m) => !m);
-  if (!away.length) return gone ? ` A sign-in may still be on ${GONE_IN}.` : "";
-  const names = gone ? [...away, GONE_IN] : away;
-  return ` A sign-in may still be on ${said(names, "machines")}, which ${names.length === 1 ? "is" : "are"} not connected.`;
+  if (!away.length) return gone ? t("settingsInline.catalog.signMayStill", { goneIn: GONE_IN() }) : "";
+  const names = gone ? [...away, GONE_IN()] : away;
+  return t(names.length === 1 ? "settingsInline.catalog.signMayStillWhichNot.one" : "settingsInline.catalog.signMayStillWhichNot.many", { said: said(names, "machines") });
 }
 /** An integration's page in Settings, or its profile's; none (`[]`) for one held back, which has no page. */
 export const settingsPathOf = (e: Pick<Entry, "id"> | undefined, p?: Pick<ProfileRow, "id" | "slug">): string[] => (!e || hidden(e.id) || pageless.has(e) ? [] : p ? [e.id, p.slug || p.id] : [e.id]);
@@ -412,7 +418,7 @@ export const inCategory = (cat: readonly Entry[], id: string): Entry[] => cat.fi
 
 /** The count the catalog's section says: "82 built in, 2 of your own". Computed, never typed. */
 export function catalogNote(builtIns: number, plugins: number): string {
-  return plugins ? `${builtIns} built in, ${plugins} of your own` : `${builtIns} built in`;
+  return plugins ? t("settingsInline.catalog.builtOwn", { builtIns, plugins }) : t("settingsInline.catalog.built", { builtIns });
 }
 
 /** The names an entry answers to beside its own (5.1): the tool that runs, its program, what else people call it. */
@@ -446,8 +452,8 @@ export const vendorOf = (e: Pick<Entry, "id" | "name">): string => VENDORS.get(e
 
 /** "Open source, MIT"; a hosted server says where it runs, never who runs it. */
 export function licenseSays(e: Pick<Entry, "tier" | "runs" | "name">): string {
-  if (e.tier === "remote") return e.runs.customHost ? "Run on your own server" : "Run on a hosted server";
-  return e.runs.license ? `Open source, ${e.runs.license}` : "Open source";
+  if (e.tier === "remote") return e.runs.customHost ? t("settingsInline.catalog.runOwnServer") : t("settingsInline.catalog.runHostedServer");
+  return e.runs.license ? t("settingsInline.catalog.openSource", { license: e.runs.license }) : t("settingsInline.setupKinds.openSource");
 }
 
 /**
@@ -457,9 +463,9 @@ export function licenseSays(e: Pick<Entry, "tier" | "runs" | "name">): string {
  * plugin of the member's own never comes with Pill, whatever source it names.
  */
 export function versionSays(e: Pick<Entry, "plugin" | "runs">): { value: string; line?: string } {
-  if (e.runs.strategy === "system_binary") return { value: !e.plugin && e.runs.by === "Pill" ? "Comes with Pill" : "Your own install" };
-  if (e.runs.strategy === "brew_fallback") return { value: "Homebrew or your own install" };
-  return { value: "Pinned", line: "The download is checked before it runs." };
+  if (e.runs.strategy === "system_binary") return { value: !e.plugin && e.runs.by === "Pill" ? t("settingsInline.catalog.comesPill") : t("settingsInline.catalog.ownInstall") };
+  if (e.runs.strategy === "brew_fallback") return { value: t("settingsInline.catalog.homebrewOwnInstall") };
+  return { value: t("settingsInline.catalog.pinned"), line: t("settingsInline.catalog.downloadCheckedBeforeRuns") };
 }
 
 // ------------------------------------------------------------------ the search (5.1, B0.6 Rev 2)
@@ -468,9 +474,10 @@ export function versionSays(e: Pick<Entry, "plugin" | "runs">): { value: string;
 export const wordsOf = (text: string): string[] => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** The words of a text and the parts of its joined names: "GitHub" also answers to "hub"; "WP-CLI" to "wp", "cli". */
 export const partsOf = (text: string): string[] => [...wordsOf(text), ...(text.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []).map((t) => t.toLowerCase())];
+/** Whether a typed word begins one of the text's; one in Chinese, which has no spaces, stands anywhere in it. */
 const hasWord = (text: string) => {
   const p = partsOf(text);
-  return (w: string) => p.some((t) => t.startsWith(w));
+  return (w: string) => p.some((t) => t.startsWith(w) || (/\p{Script=Han}/u.test(w) && t.includes(w)));
 };
 
 /** One thing a search reads: an entry or a plugin, with what it is matched against. */
@@ -494,17 +501,21 @@ export interface Found {
   by: string;
 }
 
+/** A name of the app's own as a search reads it: as it is shown, and in English, which finds it in any language. */
+export const bothNames = (of: { name: string; en: string } | undefined): string => (!of ? "" : of.name === of.en ? of.name : `${of.name} ${of.en}`);
 const shelfName = (cat: string | undefined, group: string | undefined) => {
   const c = categoryOf(cat);
-  return `${c?.name ?? ""} ${c?.groups.find((g) => g.id === group)?.name ?? ""}`.trim();
+  return `${bothNames(c)} ${bothNames(c?.groups.find((g) => g.id === group))}`.trim();
 };
+/** What a tier is called, as `bothNames` says a name. */
+const tierNames = { remote: () => bothNames({ name: TIER_WORD.remote, en: tIn("en", "settingsInline.catalog.officialRemoteMcp") }), plugin: () => bothNames({ name: TIER_WORD.plugin, en: tIn("en", "settingsInline.settings.custom2") }) };
 
 export const findableEntry = (e: Entry): Findable => ({
   key: e.id,
   name: e.name,
   line: e.line,
   home: shelfName(e.cat, e.group),
-  near: `${shelfName(e.cat, e.group)} ${e.tags.join(" ")} ${e.tier === "remote" ? TIER_WORD.remote : ""}`,
+  near: `${shelfName(e.cat, e.group)} ${e.tags.join(" ")} ${e.tier === "remote" ? tierNames.remote() : ""}`,
   others: others(e),
 });
 
@@ -520,7 +531,7 @@ export const findablePlugin = (p: PluginRow): Findable => ({
   name: p.name,
   line: p.line,
   home: shelfName(p.cat, p.group),
-  near: `${shelfName(p.cat, p.group)} ${TIER_WORD.plugin}`,
+  near: `${shelfName(p.cat, p.group)} ${tierNames.plugin()}`,
   others: [p.program, ...(p.aliases ?? [])].filter((n): n is string => !!n && n.toLowerCase() !== p.name.toLowerCase()),
 });
 
@@ -557,7 +568,7 @@ export function search(items: readonly Findable[], query: string): Found[] {
 }
 
 /** What the search's status region says. */
-export const resultsSay = (n: number): string => (n ? count(n, "result") : "No results");
+export const resultsSay = (n: number): string => (n ? t(n === 1 ? "settingsInline.catalog.results.one" : "settingsInline.catalog.results.many", { n: String(n) }) : t("settingsInline.catalog.noResults"));
 
 // ------------------------------------------------------------------ addresses (2)
 
@@ -574,9 +585,9 @@ export function slug(name: string, used: readonly string[] = []): string {
 
 // ------------------------------------------------------------------ machines
 
-const KIND_OF: Record<string, string> = { macOS: "a Mac", Linux: "a Linux machine", Windows: "a Windows machine" };
+const KIND_OF: Record<string, string> = { get macOS() { return t("settingsInline.catalog.mac"); }, get Linux() { return t("settingsInline.catalog.linuxMachine"); }, get Windows() { return t("settingsInline.catalog.windowsMachine"); } };
 /** The machine it needs, in words, where it does not run on every system: "a Mac". */
-export const needs = (e: Pick<Entry, "os">): string => (e.os?.length ? e.os.map((o) => KIND_OF[o] ?? o).join(" or ") : "a machine");
+export const needs = (e: Pick<Entry, "os">): string => (e.os?.length ? e.os.map((o) => KIND_OF[o] ?? o).join(t("settingsInline.catalog.or")) : t("settingsInline.places.machine"));
 
 /** The words a distribution names itself by (`Ubuntu 24.04`, `Red Hat 9.4`, `Pop!_OS`): Linux. 1:1 with `proto::os_kind_of`. */
 const LINUX_WORDS: ReadonlySet<string> = new Set(
@@ -616,7 +627,7 @@ export function eligible(e: Pick<Entry, "os">, machines: readonly Machine[], opt
   return machines.map((n) => {
     const os = osWord(n.os);
     const off = !!e.os?.length && !!os && !e.os.includes(os);
-    const why = off ? (e.os!.length === 1 && e.os![0] === "macOS" ? "Needs a Mac" : `Not for ${os}`) : n.heard !== false && !n.connected ? "Not connected" : opts.screen && !n.screen ? "No screen" : "";
+    const why = off ? (e.os!.length === 1 && e.os![0] === "macOS" ? t("settingsInline.catalog.needsMac") : t("settingsInline.catalog.not", { os })) : n.heard !== false && !n.connected ? t("settingsInline.harnesses.notConnected") : opts.screen && !n.screen ? t("settingsInline.catalog.noScreen") : "";
     return { id: n.id, name: n.name, ok: !why, why };
   });
 }
@@ -628,17 +639,19 @@ export function firstHost(e: Pick<Entry, "os">, machines: readonly Machine[], op
 }
 
 /** What a machine that is no longer listed is called: on its own (a row's value), and inside a sentence. */
-export const GONE = "A machine that is gone";
-export const GONE_IN = "a machine that is gone";
+export const GONE = () => t("settingsInline.catalog.machineGone");
+export const GONE_IN = () => t("settingsInline.catalog.machineGone2");
 /** A machine's name, standing on its own (a row's value): "A machine that is gone" where it is no longer listed. */
-export const machineName = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE;
+export const machineName = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE();
 /**
  * Where a hosted MCP server's sign-in is kept (an OAuth sign-in or an API key alike): the hub's own key store, never a
  * paired machine. The hub's machine by name where it is listed, else "This hub".
  */
-export const hubName = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? "This hub";
+export const hubName = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? t("settingsInline.catalog.hub");
+/** The same inside a sentence: "Its sign-in is removed from this hub." */
+export const hubIn = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? t("settingsInline.catalog.hub2");
 /** A machine's name inside a sentence: "The sign-in never leaves a machine that is gone." */
-export const machineIn = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE_IN;
+export const machineIn = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE_IN();
 
 /**
  * The integrations whose every profile keeps a machine of its own (Rulings 8 and 43): Your Browser, Docker, Tailscale
@@ -653,23 +666,23 @@ export const eachMachine = (e: Pick<Entry, "id" | "perMachine"> & Partial<Pick<E
 export const profileMachine = (k: ConnectionRow | undefined, p: ProfileRow | undefined): string => p?.node_id || k?.default_node_id || "";
 
 /** Where a hosted server runs, where no address of its own can be said. */
-export const YOUR_SERVER = "Your server";
-export const HOSTED_SERVER = "Hosted server";
+export const YOUR_SERVER = () => t("settingsInline.catalog.server");
+export const HOSTED_SERVER = () => t("settingsInline.catalog.hostedServer");
 
 /**
  * Where a hosted server is, as the list says it: the address its profiles reach (a region's or a sandbox's is its own; the
  * way's default with none), "2 servers" where they reach several, "Hosted server" where no one address can be said.
  */
 export function serverOn(e: Pick<Entry, "runs" | "setup">, profiles: readonly Pick<ProfileRow, "fields">[] = []): string {
-  if (e.runs.customHost) return YOUR_SERVER;
+  if (e.runs.customHost) return YOUR_SERVER();
   const hosts = new Set((profiles.length ? profiles : [undefined]).map((p) => serverHost(e.runs.host, e.setup, p?.fields)).filter(Boolean));
-  return hosts.size > 1 ? `${hosts.size} servers` : ([...hosts][0] ?? HOSTED_SERVER);
+  return hosts.size > 1 ? t("settingsInline.catalog.servers", { n: hosts.size }) : ([...hosts][0] ?? HOSTED_SERVER());
 }
 
 /** The same on its page's own "Server" row, and whether it is an address: there "Hosted" alone, "Server" being said. */
 export function serverRow(e: Pick<Entry, "runs" | "setup">, profiles?: readonly Pick<ProfileRow, "fields">[]): { says: string; address: boolean } {
   const on = serverOn(e, profiles);
-  return { says: on === HOSTED_SERVER ? "Hosted" : on, address: on.includes(".") };
+  return { says: on === HOSTED_SERVER() ? t("settingsInline.catalog.hosted") : on, address: on.includes(".") };
 }
 
 /** Where it runs, in words: a hosted server's own (`serverOn`), the machines its profiles are on, or its one machine. */
@@ -683,31 +696,31 @@ export function runsOn(e: Entry, k: ConnectionRow | undefined, profiles: readonl
 
 const awayWhy = (machines: readonly Machine[], id: string, now: number): string => {
   const n = machines.find((m) => m.id === id);
-  if (!n) return id ? "Its machine is gone." : "";
+  if (!n) return id ? t("settingsInline.catalog.machineGone3") : "";
   // Connected, or not known yet (the health has not come): nothing to say.
   if (n.connected || n.heard === false) return "";
-  return n.seen ? `${n.name} is not connected. Last seen ${ago(n.seen, now)}.` : `${n.name} is not connected.`;
+  const seen = ago(n.seen, now);
+  return seen ? t("settingsInline.catalog.notConnectedLastSeen", { name: n.name, ago: seen }) : t("settingsInline.catalog.notConnected", { name: n.name });
+};
+
+/** When a machine was last seen, as a row of its own: none where that is not known. */
+export const seenFacts = (seen: number | null | undefined, now: number): Fact[] => {
+  const said = ago(seen, now);
+  return said ? [{ name: t("settingsInline.devices.lastSeen"), value: cap(said) }] : [];
 };
 
 /** The same as rows: the machine that is away, and when it was last seen where that is known. */
-const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[] => {
-  const seen = machines.find((m) => m.id === id)?.seen;
-  return [{ name: "Machine", value: machineName(machines, id) }, ...(seen ? [{ name: "Last seen", value: cap(ago(seen, now)) }] : [])];
-};
+const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[] => [
+  { name: t("settingsInline.projectPage.machine"), value: machineName(machines, id) },
+  ...seenFacts(machines.find((m) => m.id === id)?.seen, now),
+];
 
 /** The machines a state is about, as one row, named up to four: "Machine", or "Machines" for several. */
-const machinesRow = (hosts: readonly string[]): Fact => ({ name: hosts.length > 1 ? "Machines" : "Machine", value: nameAll(hosts, "machines") });
+const machinesRow = (hosts: readonly string[]): Fact => ({ name: hosts.length > 1 ? t("settingsInline.updates.machines3") : t("settingsInline.projectPage.machine"), value: nameAll(hosts, "machines") });
 
-/** "3 minutes ago", "2 hours ago", "yesterday". */
-export function ago(at: number, now: number): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${count(m, "minute")} ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${count(h, "hour")} ago`;
-  const d = Math.floor(h / 24);
-  return d === 1 ? "yesterday" : `${d} days ago`;
+/** How long ago as the kit says it, inside a sentence: "just now", "3 min ago", "2 h ago", "3 d ago", then the date. "" when not known. */
+export function ago(at: number | null | undefined, now: number): string {
+  return agoWithin(sayAgo(at, now));
 }
 
 // ------------------------------------------------------------------ a profile's health (IH-2)
@@ -724,13 +737,13 @@ export function authStateOf(p: Pick<ProfileRow, "auth_state">): ProfileAuthState
 
 /** Each state as one word, the same on every screen (a status is a word, never a sentence). */
 export const AUTH_STATE_WORD: Readonly<Record<ProfileAuthState, string>> = {
-  ok: "Signed in",
-  expired: "Signed out",
-  permission_revoked: "Not allowed",
-  missing_binary: "Not installed",
-  unreachable: "Unreachable",
-  locked: "Locked",
-  unchecked: "Unchecked",
+  get ok() { return t("settingsInline.devices.signed"); },
+  get expired() { return t("settingsInline.deviceConnections.signedOut"); },
+  get permission_revoked() { return t("settingsInline.catalog.notAllowed"); },
+  get missing_binary() { return t("settingsInline.harnesses.notInstalled"); },
+  get unreachable() { return t("settingsInline.deviceConnections.unreachable"); },
+  get locked() { return t("settingsInline.catalog.locked"); },
+  get unchecked() { return t("settingsInline.catalog.unchecked"); },
 };
 
 /** How a state reads: a fault the member fixes, quiet (still usable, or waiting on something else), or well. */
@@ -747,14 +760,14 @@ export const authUsable = (s: ProfileAuthState): boolean => s === "ok" || s === 
 /** When it was last checked: its own test or the last check that passed, whichever is newer; 0 when never. */
 export const checkedAt = (p: Pick<ProfileRow, "last_tested_at" | "health_last_ok_at">): number => Math.max(p.last_tested_at ?? 0, p.health_last_ok_at ?? 0);
 
-/** "Last checked"'s value: "4 minutes ago", or "Not yet". */
-export const checkedSays = (at: number, now = Date.now()): string => (at > 0 ? cap(ago(at, now)) : "Not yet");
+/** "Last checked"'s value: "4 min ago", or "Not yet". */
+export const checkedSays = (at: number, now = Date.now()): string => cap(ago(at, now)) || t("settingsInline.catalog.notYet");
 
 /** The most characters a check's error prints on a row: the row is scanned, the whole kept on the record. */
 export const HEALTH_ERROR_MOST = 140;
 
 /** "Last error"'s value where the check's own words are not plain (JSON, ids, code): the row still says it failed. */
-export const HEALTH_ERROR_FALLBACK = "Check did not pass";
+export const HEALTH_ERROR_FALLBACK = () => t("settingsInline.catalog.checkDidNotPass");
 
 /** An answer that is JSON alone: nothing plain to say on the row (its fallback), kept for Details. */
 const JSON_BODY = /^(?:\{|\[\s*[{"\]])/;
@@ -771,8 +784,8 @@ const JSON_BODY = /^(?:\{|\[\s*[{"\]])/;
 export function healthError(p: Pick<ProfileRow, "last_health_error">): string {
   const raw = redact(p.last_health_error).trim();
   if (!raw) return "";
-  const plain = apiOff(raw) || (noisy(raw) && !JSON_BODY.test(raw) ? failureCopy(raw, HEALTH_ERROR_FALLBACK).summary : checkFailureWords(raw.replace(/\s+/g, " "), HEALTH_ERROR_FALLBACK));
-  const said = plain === HEALTH_ERROR_FALLBACK ? endStop(healthReachFallback(raw)) || plain : reachLine(raw, plain);
+  const plain = apiOff(raw) || (noisy(raw) && !JSON_BODY.test(raw) ? failureCopy(raw, HEALTH_ERROR_FALLBACK()).summary : checkFailureWords(raw.replace(/\s+/g, " "), HEALTH_ERROR_FALLBACK()));
+  const said = plain === HEALTH_ERROR_FALLBACK() ? endStop(healthReachFallback(raw)) || plain : reachLine(raw, plain);
   const one = said.replace(/\s+/g, " ").trim();
   return one.length > HEALTH_ERROR_MOST ? `${one.slice(0, HEALTH_ERROR_MOST - 1).trimEnd()}\u2026` : one;
 }
@@ -871,19 +884,19 @@ export function autoReauthOf(rules: readonly RuleLike[], integration: string, sl
  * A vault's standing state (NI-W4), said once on a page, on its Vault row: `Locked` as a chip, and how it opens under
  * the row's name, `Unlocks per lease in Inbox`. Never a sentence, never a mid-dot.
  */
-export const VAULT_LOCKED = { word: "Locked", how: "Unlocks per lease in Inbox" } as const;
+export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.locked"); }, get how() { return t("settingsInline.catalog.unlocksPerLeaseInbox"); } } as const;
 
 /**
  * How a locked vault reads where the hub does not offer the unlock per lease (`vault_lease` in `features.ts`): as it did
  * before there was one, with no row, no fact and no field of it.
  */
-export const VAULT_CANNOT = "Pill cannot unlock it from here yet";
+export const VAULT_CANNOT = () => t("settingsInline.catalog.pillCannotUnlockHereYet");
 
 /** The same as one fact of the sign-in sheet, where there is no vault yet to call locked. */
-export const VAULT_UNLOCKS = { k: "Unlocks", v: "Per lease in Inbox" } as const;
+export const VAULT_UNLOCKS = { get k() { return t("settingsInline.catalog.unlocks"); }, get v() { return t("settingsInline.catalog.perLeaseInbox"); } } as const;
 
 /** The same row while a lease's unlock runs (NI-W4): the vault open for that one lease, and how long it still is. */
-export const VAULT_OPEN = { word: "Unlocked", left: "Vault locks in" } as const;
+export const VAULT_OPEN = { get word() { return t("settingsInline.catalog.unlocked"); }, get left() { return t("settingsInline.catalog.vaultLocks"); } } as const;
 
 /**
  * Until when a vault stands open now, read from the lease parts that show it so: the latest unlock still running of any
@@ -919,9 +932,9 @@ export const vaultAtRest = (e: Pick<Entry, "auth">, p: Pick<ProfileRow, "auth_st
  * signed in stands).
  */
 export function goneWord(auth: string): string {
-  if (auth === "local_permission") return "Not allowed";
-  if (auth === "extension_pair") return "Not paired";
-  return "Signed out";
+  if (auth === "local_permission") return t("settingsInline.catalog.notAllowed");
+  if (auth === "extension_pair") return t("settingsInline.catalog.notPaired");
+  return t("settingsInline.deviceConnections.signedOut");
 }
 
 /**
@@ -930,9 +943,9 @@ export function goneWord(auth: string): string {
  * "Connected": nothing has been checked.
  */
 export function notYetWords(auth: string): { word: string; fix: string } {
-  if (auth === "local_permission") return { word: "Not allowed", fix: "Allow" };
-  if (auth === "extension_pair") return { word: "Not paired", fix: "Pair" };
-  return { word: "Not signed in", fix: "Sign in" };
+  if (auth === "local_permission") return { word: t("settingsInline.catalog.notAllowed"), fix: t("settingsInline.places.allow3") };
+  if (auth === "extension_pair") return { word: t("settingsInline.catalog.notPaired"), fix: t("settingsInline.catalog.pair") };
+  return { word: t("settingsInline.harnesses.notSigned"), fix: t("settingsInline.harnesses.sign2") };
 }
 
 /**
@@ -946,6 +959,9 @@ export function signsIn(e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], 
   if (way) return (way.flow ?? "none") !== "none";
   return ways.length > 0 && ways.every((w) => (w.flow ?? "none") !== "none");
 }
+
+/** Whether one profile signs in to anything, by its own way in; one that names none, by its connection's. */
+export const profileSignsIn = (e: Parameters<typeof signsIn>[0], p: Pick<ProfileRow, "provider">, k?: Pick<ConnectionRow, "way">): boolean => signsIn(e, { way: p.provider || k?.way });
 
 /** The flow a connection signs in with: its way's, where it has several. */
 export const flowOf = (e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], "providers"> }, k?: Pick<ConnectionRow, "way">): string =>
@@ -965,8 +981,8 @@ export function autoReauthAdd(e: Pick<Entry, "id" | "name">): Record<string, unk
 }
 
 /** What a page says under Status where the word alone leaves the member asking: why, in one short line. */
-export const LOCKED_SAYS = `${VAULT_CANNOT}.`;
-export const MUTE_SAYS = "Closed, or its extension is off.";
+export const LOCKED_SAYS = () => t("settingsInline.catalog.lockedSays");
+export const MUTE_SAYS = () => t("settingsInline.catalog.closedExtensionOff");
 
 /** Whether a vault is shut: locked, or its time ran out. */
 export const vaultShut = (k: Pick<ConnectionRow, "vault_state"> | undefined, now = Date.now()): boolean => {
@@ -997,20 +1013,20 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   const pair = e.auth === "extension_pair";
   const hosts = eachMachine(e) && profiles.length ? [...new Set(profiles.map((p) => profileMachine(k, p)))] : k.default_node_id ? [k.default_node_id] : [];
   const lost = e.tier === "remote" ? undefined : hosts.find((id) => awayWhy(machines, id, now));
-  if (lost) return { word: STATUS_WORD.attention, fault: true, why: awayWhy(machines, lost, now), status: "Not answering", facts: awayFacts(machines, lost, now), hosts: [machineName(machines, lost)], ...((pair || isUnifiedChild(e.id)) && profiles.length ? { about: profiles.filter((p) => profileMachine(k, p) === lost).map((p) => p.name) } : {}) };
+  if (lost) return { word: STATUS_WORD.attention, fault: true, why: awayWhy(machines, lost, now), status: t("settingsInline.catalog.notAnswering"), facts: awayFacts(machines, lost, now), hosts: [machineName(machines, lost)], ...((pair || isUnifiedChild(e.id)) && profiles.length ? { about: profiles.filter((p) => profileMachine(k, p) === lost).map((p) => p.name) } : {}) };
   // Browsers are named, up to four of them, however many are connected: the member has to know which to open or pair.
   const names = (ps: readonly ProfileRow[], many: string) => (pair ? nameAll : said)(ps.map((p) => p.name), many);
   const many = pair ? "browsers" : "profiles";
   // Which of several profiles a state is about; with one, the page is about it already.
-  const affects = (ps: readonly ProfileRow[]): Pick<Health, "facts"> => (profiles.length > 1 ? { facts: [{ name: "Affects", value: names(ps, many) }] } : {});
+  const affects = (ps: readonly ProfileRow[]): Pick<Health, "facts"> => (profiles.length > 1 ? { facts: [{ name: t("settingsInline.catalog.affects"), value: names(ps, many) }] } : {});
   const out = profiles.filter((p) => p.auth_state === "expired");
   if (out.length)
     return {
       word: STATUS_WORD.attention,
       fault: true,
-      why: `${names(out, many)} ${out.length === 1 ? "is" : "are"} ${pair ? "no longer paired" : "signed out"}.`,
-      fix: pair ? "Pair again" : "Sign in again",
-      status: pair ? "Not paired" : "Signed out",
+      why: t(out.length === 1 ? (pair ? "settingsInline.catalog.noLongerPaired.oneYes" : "settingsInline.catalog.noLongerPaired.oneNo") : (pair ? "settingsInline.catalog.noLongerPaired.manyYes" : "settingsInline.catalog.noLongerPaired.manyNo"), { names: names(out, many) }),
+      fix: pair ? t("settingsInline.catalog.pairAgain") : t("settingsInline.deviceConnections.signAgain"),
+      status: pair ? t("settingsInline.catalog.notPaired") : t("settingsInline.deviceConnections.signedOut"),
       ...affects(out),
     };
   // A browser that did not answer, as the last poll or test here heard it: never a field of the row.
@@ -1018,17 +1034,17 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   if (mute.length) {
     const hosts = [...new Set(mute.map((p) => machineName(machines, profileMachine(k, p))))];
     const on = nameAll(hosts, "machines");
-    return { word: STATUS_WORD.attention, fault: true, why: `${names(mute, "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, line: MUTE_SAYS, facts: [...(affects(mute).facts ?? []), machinesRow(hosts)], fix: "Test connection", status: "Not answering", about: mute.map((p) => p.name), hosts };
+    return { word: STATUS_WORD.attention, fault: true, why: t(mute.length === 1 ? "settingsInline.catalog.didNotAnswerOpenThem.one" : "settingsInline.catalog.didNotAnswerOpenThem.many", { names: names(mute, "browsers"), on }), line: MUTE_SAYS(), facts: [...(affects(mute).facts ?? []), machinesRow(hosts)], fix: t("settingsInline.auth.testConnection"), status: t("settingsInline.catalog.notAnswering"), about: mute.map((p) => p.name), hosts };
   }
   const revoked = profiles.filter((p) => p.auth_state === "permission_revoked");
-  if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed", ...affects(revoked) };
+  if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: t("settingsInline.catalog.lostPermissionMachine", { said: said(revoked.map((p) => p.name), "profiles") }), fix: t("settingsInline.setupSheet.allowAgain2"), status: t("settingsInline.catalog.notAllowed"), ...affects(revoked) };
   // Its tool is gone from its machine (IH-1): a fault, never "Connected". Install it again, then test.
   const missing = profiles.filter((p) => authStateOf(p) === "missing_binary");
   if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: names(missing, many), status: AUTH_STATE_WORD.missing_binary, ...affects(missing) };
   const shut = profiles.some((p) => p.auth_state === "locked") || vaultShut(k, now);
   // Where the hub does not offer the unlock per lease, nothing here can unlock it: not usable, so never counted as ready.
   const rests = perLease && isLeaseVault(e);
-  if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: LOCKED_SAYS, status: VAULT_LOCKED.word, notYet: true };
+  if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: LOCKED_SAYS(), status: VAULT_LOCKED.word, notYet: true };
   // Two checks in a row did not reach it: still usable, so quiet, but never said to be connected and well.
   const away = profiles.filter((p) => authStateOf(p) === "unreachable");
   if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: names(away, many), status: AUTH_STATE_WORD.unreachable, ...affects(away) };
@@ -1050,10 +1066,10 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
 
 /** A plugin's state: failing its checks or away (Needs attention), waiting for approval while in test (Disconnected), else Connected. */
 export function pluginHealth(p: PluginRow, machines: readonly Machine[]): Health {
-  if (p.state === "error") return { word: STATUS_WORD.attention, fault: true, why: "Remove it, then add it again.", fix: "Remove", status: "Not working" };
+  if (p.state === "error") return { word: STATUS_WORD.attention, fault: true, why: t("settingsInline.catalog.removeThenAddAgain"), fix: t("settingsInline.settings.remove3"), status: t("settingsInline.catalog.notWorking") };
   const n = machines.find((m) => m.id === p.node);
-  if (p.node && n?.heard !== false && !n?.connected) return { word: STATUS_WORD.attention, fault: true, why: n ? `${n.name} is not connected.` : "Its machine is gone.", status: "Not answering" };
-  if (p.state === "test") return { word: STATUS_WORD.disconnected, fault: false, why: "", fix: "Approve", status: "Waiting for approval", notYet: true };
+  if (p.node && n?.heard !== false && !n?.connected) return { word: STATUS_WORD.attention, fault: true, why: n ? t("settingsInline.catalog.notConnected", { name: n.name }) : t("settingsInline.catalog.machineGone3"), status: t("settingsInline.catalog.notAnswering") };
+  if (p.state === "test") return { word: STATUS_WORD.disconnected, fault: false, why: "", fix: t("settingsInline.devices.approve"), status: t("settingsInline.nodeSignIn.waitingApproval"), notYet: true };
   return { word: STATUS_WORD.connected, fault: false, why: "" };
 }
 
@@ -1061,13 +1077,13 @@ export function pluginHealth(p: PluginRow, machines: readonly Machine[]): Health
  * A line with its reason after it, as plain text: "Work, on Mac Studio, signed out" (a name or an acronym keeps its
  * case); either alone, as it is, where the other is empty.
  */
-export const withReason = (line: string, reason: string | undefined): string => (line && reason ? `${line}, ${midSentence(reason)}` : line || reason || "");
+export const withReason = (line: string, reason: string | undefined): string => (line && reason ? `${line}${factComma()}${midSentence(reason)}` : line || reason || "");
 
 /** Statuses whose `why` is whose it is, the profiles' names: never read as a sentence, however a name ends ("Acme Inc."). */
-const WHY_NAMES: ReadonlySet<string> = new Set([AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
+const whyNames = (status: string): boolean => status === AUTH_STATE_WORD.missing_binary || status === AUTH_STATE_WORD.unreachable || status === AUTH_STATE_WORD.unchecked;
 
 /** A status and more of it: whose it is ("Unchecked: Work"), or a sentence after it ("Not working. Remove it, then add it again."). */
-export const statusWith = (status: string, more: string): string => (!status || !more ? status || more : WHY_NAMES.has(status) ? `${status}: ${more}` : `${status}. ${more}`);
+export const statusWith = (status: string, more: string): string => (!status || !more ? status || more : whyNames(status) ? `${status}${colon()}${more}` : sentences(status, more));
 
 /**
  * Why a row is not connected, short enough for its second line: "Signed out", "Waiting for approval", a custom
@@ -1076,7 +1092,7 @@ export const statusWith = (status: string, more: string): string => (!status || 
 export const statusShort = (h: Pick<Health, "word" | "status" | "why">): string => (h.word === STATUS_WORD.connected ? "" : h.status || h.why);
 
 /** Statuses whose `why` is a sentence that already says them ("Work is signed out."): the sentence stands alone. */
-const WHY_SAYS_IT: ReadonlySet<string> = new Set(["Signed out", "Not paired", "Not allowed", "Not answering"]);
+const WHY_SAYS_IT = (): ReadonlySet<string> => new Set([t("settingsInline.deviceConnections.signedOut"), t("settingsInline.catalog.notPaired"), t("settingsInline.catalog.notAllowed"), t("settingsInline.catalog.notAnswering")]);
 
 /**
  * Why it is not connected, in full (a table row's hover, a plugin's page): the reason, then whose it is or what to do
@@ -1085,7 +1101,7 @@ const WHY_SAYS_IT: ReadonlySet<string> = new Set(["Signed out", "Not paired", "N
 export function statusHint(h: Pick<Health, "word" | "status" | "why">): string {
   if (h.word === STATUS_WORD.connected) return "";
   if (!h.status || !h.why) return h.status || h.why;
-  return WHY_SAYS_IT.has(h.status) ? h.why : statusWith(h.status, h.why);
+  return WHY_SAYS_IT().has(h.status) ? h.why : statusWith(h.status, h.why);
 }
 
 /**
@@ -1106,17 +1122,17 @@ export const readyHealth = (h: Pick<Health, "notYet">): boolean => !h.notYet;
 export function areaSays(states: readonly Health[]): { waits: number; says: string } {
   const faults = states.filter((s) => s.fault);
   if (faults.length === 1) return { waits: 1, says: STATUS_WORD.attention };
-  if (faults.length > 1) return { waits: faults.length, says: `${faults.length} need attention` };
+  if (faults.length > 1) return { waits: faults.length, says: t("settingsInline.catalog.needAttention", { n: String(faults.length) }) };
   const ready = states.filter(readyHealth).length;
   const all = states.length;
-  return { waits: 0, says: !all ? "Nothing connected" : ready === all ? `${all} connected` : `${ready} of ${all} connected` };
+  return { waits: 0, says: !all ? t("settingsInline.catalog.nothingConnected") : ready === all ? t("settingsInline.catalog.connected", { all }) : t("settingsInline.catalog.connected2", { ready, all }) };
 }
 
 /** The profiles, as a table's cell says them: "Work and Personal", "3 profiles". */
 export const profilesSay = (profiles: readonly ProfileRow[]): string => said(profiles.map((p) => p.name), "profiles");
 
 /** How a trigger is watched: "Live", or "Checked every 30 seconds". Never an inbound address. */
-export const howSays = (t: Trigger): string => (t.how === "stream" ? "Live" : `Checked every ${t.every ?? 30} seconds`);
+export const howSays = (one: Trigger): string => (one.how === "stream" ? t("settingsInline.catalog.live") : t("settingsInline.catalog.checkedEverySeconds", { every: String(one.every ?? 30) }));
 
 /**
  * The trigger of `e` that sets a routine off, by its id: the routine's `when`, as the record keeps it (`{ kind:
@@ -1155,7 +1171,7 @@ export const liveRoutine = (routine: { state?: unknown; scope?: unknown }, place
 /** The triggers in use, as a table's cell says them: the one's name, or how many. */
 export function triggersSay(e: Entry, used: readonly string[]): string {
   const on = used.map((id) => e.triggers.find((t) => t.id === id)?.name).filter((n): n is string => !!n);
-  return on.length > 1 ? `${on.length} triggers` : (on[0] ?? "");
+  return on.length > 1 ? t("settingsInline.catalog.triggers", { n: on.length }) : (on[0] ?? "");
 }
 
 // ------------------------------------------------------------------ levels (#11966)
@@ -1181,7 +1197,7 @@ export const profileLevel = (e: Pick<Entry, "levels">, p: Pick<ProfileRow, "capa
 export function accessLevelSays(e: Pick<Entry, "levels">, profiles: readonly Pick<ProfileRow, "capability_tier">[]): string {
   if (!offeredLevels(e).length || !profiles.length) return "";
   const held = new Set(profiles.map((p) => profileLevel(e, p)));
-  return [...held].sort((a, b) => rankOf(a) - rankOf(b)).map(levelWord).join(", ");
+  return [...held].sort((a, b) => rankOf(a) - rankOf(b)).map(levelWord).join(nameComma());
 }
 
 /** The level a new profile starts at: the highest the entry offers (Admin of three, Standard of two), none offered: undefined. */
@@ -1241,15 +1257,18 @@ export function accessOf(policy: AccessPolicyRow | undefined, profiles: readonly
 
 /**
  * How a place may use it, in words: "Every profile, read-only", "Work and Personal, standard", "No access". `on`: a
- * profile's machine, by name, where two may share a name (`accessNames`).
+ * profile's machine, by name, where two may share a name (`accessNames`); profiles at different levels then each say
+ * their own (`byLevel`), as Your Browser's page does, where any other integration's are counted.
  */
 export function accessSays(policy: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], on?: (p: ProfileRow) => string): string {
-  if (!policy || (!policy.all_profiles && !(policy.profiles ?? []).length)) return "No access";
-  if (!profiles.length) return policy.all_profiles ? `Allowed, ${lowLevel(policy.max_capability_tier ?? "standard")}` : "No access";
-  if (policy.all_profiles) return `Every profile, ${lowLevel(policy.max_capability_tier ?? "standard")}`;
+  if (!policy || (!policy.all_profiles && !(policy.profiles ?? []).length)) return t("settingsInline.catalog.noAccess");
+  if (!profiles.length) return policy.all_profiles ? t("settingsInline.catalog.allowed", { lowLevel: lowLevel(policy.max_capability_tier ?? "standard") }) : t("settingsInline.catalog.noAccess");
+  if (policy.all_profiles) return t("settingsInline.catalog.everyProfile", { lowLevel: lowLevel(policy.max_capability_tier ?? "standard") });
   const a = accessOf(policy, profiles);
-  if (!a.length) return "No access";
-  return a.every((x) => x.level === a[0]!.level) ? `${said(on ? [...new Set(accessNames(a, profiles, on))] : a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
+  if (!a.length) return t("settingsInline.catalog.noAccess");
+  if (!on) return a.every((x) => x.level === a[0]!.level) ? `${said(a.map((x) => x.p.name), "profiles")}${factComma()}${lowLevel(a[0]!.level)}` : t(a.length === 1 ? "settingsInline.catalog.profiles.one" : "settingsInline.catalog.profiles.many", { n: a.length });
+  const names = accessNames(a, profiles, on);
+  return byLevel(a.map((x, i) => ({ name: names[i]!, level: x.level })));
 }
 
 /**
@@ -1402,24 +1421,60 @@ export const CLI_PASTE_REDIRECT = "http://127.0.0.1:51180/";
 /** Top-level names no vendor takes a web redirect to (`oauth_pkce::PRIVATE_TLDS`). */
 const PRIVATE_TLDS = ["tail", "local", "internal", "lan", "home", "corp", "intranet", "private", "localdomain", "localhost", "test", "invalid", "example", "arpa"];
 
+/** The address a program's own sign-in, or a client the member made, comes back to, and how (`connected_redirect`). */
+export interface ConnectedRoute {
+  mode: "hub" | "bounce" | "paste";
+  uri: string;
+}
+
+/** Where this screen is connected: `hub`, the hub's own address on a line straight to it; `bounce`, the origin of the app's own page where this screen can have its return. */
+export interface ConnectedBy {
+  hub?: string;
+  bounce?: string;
+  /** The hub is from before it went by any of this (`hubConnectsRedirects`): it sends a way's `fallback` alone, pinned. */
+  older?: boolean;
+}
+
 /**
- * The one address a program's own sign-in sends the vendor back to, as the hub works it out (`oauth_pkce::redirect_for`):
- * the loopback address pasted back where the way pins it (`loopback`, Google's Desktop clients) or the screen gives no
- * origin the hub's callback can sit on, else the hub's own callback, where its name is a public one.
+ * The one address a client the member made is to allow, as the hub works it out (`remote_mcp_oauth::connected_redirect`):
+ * the hub's own callback where a vendor takes its name, else the app's own page, else the loopback address pasted back
+ * (`fallback`, where the manifest names one). `fallback`'s host is what the vendor calls this machine, so the hub's
+ * callback on this machine is written with it too.
  */
-export function cliRedirect(w: RawWay | undefined, hubOrigin: string | undefined, callbackPath: string): string {
-  const pin = w?.oauth_redirect ?? w?.oauth?.redirect;
-  if (pin === "loopback" || !hubOrigin) return CLI_PASTE_REDIRECT;
-  if (hubOrigin.startsWith("http://")) return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(hubOrigin) ? `${hubOrigin}${callbackPath}` : CLI_PASTE_REDIRECT;
+export function connectedRoute(by: ConnectedBy, fallback: string | undefined, callbackPath: string): ConnectedRoute {
+  if (by.older && fallback) return { mode: "paste", uri: fallback };
+  const hub = hubCallback(by.hub, fallback, callbackPath);
+  if (hub) return { mode: "hub", uri: hub };
+  if (by.bounce) return { mode: "bounce", uri: `${by.bounce}/oauth/callback` };
+  return { mode: "paste", uri: fallback ?? CLI_PASTE_REDIRECT };
+}
+
+/** A program's own sign-in's (`oauth_pkce::redirect_for`): as above, but for a way that pins the loopback address (Google's Desktop clients). */
+export function cliRoute(w: RawWay | undefined, by: ConnectedBy, callbackPath: string): ConnectedRoute {
+  if ((w?.oauth_redirect ?? w?.oauth?.redirect) === "loopback") return { mode: "paste", uri: CLI_PASTE_REDIRECT };
+  return connectedRoute(by, w?.oauth_fallback ?? w?.oauth?.fallback_redirect_uri, callbackPath);
+}
+
+/** Whether `:port` is one an address may have (1 to 65535), as the hub takes it; so is none. */
+const isPort = (port: string | undefined): boolean => !port || (Number(port.slice(1)) >= 1 && Number(port.slice(1)) <= 65_535);
+
+/** The hub's own callback on `hubOrigin`, where a vendor takes it. */
+function hubCallback(hubOrigin: string | undefined, fallback: string | undefined, callbackPath: string): string | undefined {
+  if (!hubOrigin) return undefined;
+  if (hubOrigin.startsWith("http://")) {
+    const m = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.exec(hubOrigin);
+    const named = fallback && /^http:\/\/([^:/]+)/.exec(fallback)?.[1];
+    if (!m || !isPort(m[2]) || (named && m[1] === "[::1]")) return undefined;
+    return `http://${named || m[1]}${m[2] ?? ""}${callbackPath}`;
+  }
   // As the hub's `callback_redirect` takes an https origin: a DNS name alone (no user, path or trailing dot), each label
   // letters, digits and inner hyphens, its top-level label not all digits (never an IPv4 address).
   const m = /^https:\/\/([^/?#@:\s]+)(:\d{1,5})?$/.exec(hubOrigin);
-  if (!m) return CLI_PASTE_REDIRECT;
+  if (!m || !isPort(m[2])) return undefined;
   const labels = (m[1] ?? "").toLowerCase().split(".");
   const dns = labels.length >= 2 && labels.every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9-]+$/.test(l) && !l.startsWith("-") && !l.endsWith("-"));
   const tld = labels.at(-1) ?? "";
-  if (!dns || /^\d+$/.test(tld)) return CLI_PASTE_REDIRECT;
-  return PRIVATE_TLDS.includes(tld) ? CLI_PASTE_REDIRECT : `${hubOrigin}${callbackPath}`;
+  return !dns || /^\d+$/.test(tld) || PRIVATE_TLDS.includes(tld) ? undefined : `${hubOrigin}${callbackPath}`;
 }
 
 // ------------------------------------------------------------------ one entry, two backends (Your Browser and Dia)
@@ -1458,6 +1513,58 @@ export const shownProfileName = (integration: string, p: Pick<ProfileRow, "name"
 /** A backend's profiles, each by the name the unified page says it by: read once, so no sentence says "Default". */
 export const shownProfiles = <P extends Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>>(integration: string, ps: readonly P[]): P[] => ps.map((p) => ({ ...p, name: shownProfileName(integration, p) }));
 
+/**
+ * The label Pill saves on a profile that has no account: what it is, and its machine. English in every language: it is
+ * kept on the hub, and read back by its words (`machineWritten`, and Profile.tsx's `accountSays`) in whichever is chosen.
+ */
+export const savedLabel = (title: string, machine: string): string => [title, machine].join(" on ");
+
+/**
+ * The machine's name Pill wrote into a profile's account label as it was made, or "": "iMessage on Mac Studio" for what
+ * is a machine's own (it has no account), "Chrome on Mac Studio" for a paired browser; "Dia Browser on …" too, as Dia's
+ * older sheet wrote it, whichever name Dia goes by here. Any other label is an account, or the member's own words
+ * ("GitHub on Northfield", "Client work"), and names no machine.
+ */
+function machineWritten(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string {
+  const label = p.account_label ?? "";
+  // Your Browser runs on the member's machine too, but its labels are each browser's.
+  const titles = e.auth === "extension_pair" ? [p.fields?.browser_name, p.name] : e.local ? [e.name, backendName(e), ...(isUnifiedChild(e.id) ? [`${backendName(e)} Browser`] : [])] : [];
+  const title = titles.find((t) => t && label.startsWith(`${t} on `));
+  return title ? label.slice(title.length + 4) : "";
+}
+
+/**
+ * Profiles as their machines are called now. A rename (`node.rename`) changes the machine's row alone, so the label Pill
+ * wrote, and the name of a profile made under its machine's (iMessage's), keep the old one: each says the new one here.
+ * A name or a label the member gave stays, as does one whose machine is not listed. The same list where none changes.
+ */
+export function profilesNow<P extends Pick<ProfileRow, "name" | "node_id"> & Partial<Pick<ProfileRow, "account_label" | "fields">>>(
+  e: Pick<Entry, "id" | "name" | "local" | "auth">,
+  k: Pick<ConnectionRow, "default_node_id"> | undefined,
+  ps: readonly P[],
+  machines: readonly Pick<Machine, "id" | "name">[],
+): readonly P[] {
+  let changed = false;
+  const now = ps.map((p) => {
+    const was = machineWritten(e, p);
+    const name = was && machines.find((m) => m.id === (p.node_id || k?.default_node_id))?.name;
+    if (!name || name === was) return p;
+    changed = true;
+    return { ...p, account_label: `${p.account_label!.slice(0, -was.length)}${name}`, ...(p.name === was ? { name } : {}) };
+  });
+  return changed ? now : ps;
+}
+
+/**
+ * Whether a profile's label already says what `label` would: the same words, or the same machine in Pill's own ("Dia
+ * Browser on Mac Studio", from Dia's older sheet, for "Dia on Mac Studio"). Left as it is then: a profile named after that
+ * machine is known by its label, and one written without the other would be titled by the machine's old name.
+ */
+export function labelStands(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>, label: string): boolean {
+  const at = machineWritten(e, p);
+  return label === p.account_label || (!!at && at === machineWritten(e, { ...p, account_label: label }));
+}
+
 /** A backend's name as one browser among Your Browser's: "Dia", never "Dia Browser"; Your Browser is itself, never "Your". */
 export const backendName = (e: Pick<Entry, "id" | "name">): string => (isUnifiedChild(e.id) ? e.name.replace(/ Browser$/, "") : e.name);
 
@@ -1467,13 +1574,13 @@ export const backendName = (e: Pick<Entry, "id" | "name">): string => (isUnified
  */
 export function namedApart<P extends Pick<ProfileRow, "name">>(ps: readonly P[], on: (p: P) => string): P[] {
   const alike = (p: P) => ps.filter((x) => x.name === p.name).length > 1;
-  return ps.map((p) => (alike(p) && on(p) ? { ...p, name: `${p.name} on ${on(p)}` } : p));
+  return ps.map((p) => (alike(p) && on(p) ? { ...p, name: t("settingsInline.catalog.on", { name: p.name, on: on(p) }) } : p));
 }
 
 /** Your Browser with no browser paired yet, beside Dia: the browsers paired later, as its setup sheet calls them. */
-export const OTHER_BROWSERS = "Other browsers";
+export const OTHER_BROWSERS = () => t("settingsInline.catalog.otherBrowsers");
 /** A row's browsers inside a sentence: "other browsers"; any browser keeps its name. */
-export const browsersIn = (name: string): string => (name === OTHER_BROWSERS ? "other browsers" : name);
+export const browsersIn = (name: string): string => (name === OTHER_BROWSERS() ? t("settingsInline.catalog.otherBrowsers2") : name);
 
 /**
  * The profiles a place may use, as a sentence names them: two of one name (Dia on two Macs) are that name where the
@@ -1486,6 +1593,17 @@ function accessNames(may: ReadonlyArray<{ p: ProfileRow; level: Level }>, profil
 }
 
 /**
+ * Profiles by name, each level once: "Dia, standard"; at two levels which has which ("Brave and Chrome, standard; Dia,
+ * read-only"). More than two levels, or one name at two of them, would not say which is which: how many (Review 1 M3).
+ */
+function byLevel(may: ReadonlyArray<{ name: string; level: Level }>): string {
+  const levels = [...new Set(may.map((a) => a.level))];
+  const at = levels.map((lv) => [...new Set(may.filter((a) => a.level === lv).map((a) => a.name))]);
+  if (levels.length > 2 || new Set(at.flat()).size < at.flat().length) return t(may.length === 1 ? "settingsInline.catalog.profiles.one" : "settingsInline.catalog.profiles.many", { n: may.length });
+  return levels.map((lv, i) => `${said(at[i]!, "profiles")}${factComma()}${lowLevel(lv)}`).join(semicolon());
+}
+
+/**
  * A place's access across several backends, in `accessSays`'s own words: "Every profile, standard" only where every one
  * of them gives the whole of itself at that level; else the profiles it may use ("Chrome and Brave, standard"), or how
  * many where they differ. One with no profile row counts by its own name (a Dia from before profiles: "Dia"; Your
@@ -1494,26 +1612,24 @@ function accessNames(may: ReadonlyArray<{ p: ProfileRow; level: Level }>, profil
  */
 export function accessAcross(parts: ReadonlyArray<{ e: Pick<Entry, "id" | "name">; policy: AccessPolicyRow | undefined; profiles: readonly ProfileRow[]; on?: (p: ProfileRow) => string }>): string {
   const tier = (q: AccessPolicyRow | undefined) => (q?.max_capability_tier ?? "standard") as Level;
-  if (parts.length && parts.every((x) => x.policy?.all_profiles && tier(x.policy) === tier(parts[0]!.policy))) return `Every profile, ${lowLevel(tier(parts[0]!.policy))}`;
+  if (parts.length && parts.every((x) => x.policy?.all_profiles && tier(x.policy) === tier(parts[0]!.policy))) return t("settingsInline.catalog.everyProfile", { lowLevel: lowLevel(tier(parts[0]!.policy)) });
   const may = parts.flatMap((x) => {
-    if (!x.profiles.length) return x.policy?.all_profiles ? [{ name: isUnifiedChild(x.e.id) ? backendName(x.e) : browsersIn(OTHER_BROWSERS), level: tier(x.policy) }] : [];
+    if (!x.profiles.length) return x.policy?.all_profiles ? [{ name: isUnifiedChild(x.e.id) ? backendName(x.e) : browsersIn(OTHER_BROWSERS()), level: tier(x.policy) }] : [];
     const has = accessOf(x.policy, x.profiles);
     const names = accessNames(has, x.profiles, x.on ?? (() => ""));
     return has.map((a, i) => ({ name: names[i]!, level: a.level }));
   });
-  if (!may.length) return "No access";
-  const once = (names: readonly string[]) => [...new Set(names)];
+  if (!may.length) return t("settingsInline.catalog.noAccess");
+  const says = byLevel(may);
   // "other browsers" keeps its small letter but where it starts the words.
-  const start = (says: string) => (says.startsWith(browsersIn(OTHER_BROWSERS)) ? cap(says) : says);
-  if (may.every((a) => a.level === may[0]!.level)) return start(`${said(once(may.map((a) => a.name)), "profiles")}, ${lowLevel(may[0]!.level)}`);
-  // Browsers at different levels (Chrome at Standard, Dia at Read-only): which has which, each level once, its
-  // browsers named ("Brave and Chrome, standard; Dia, read-only"); more than two levels, how many (Review 1 M3).
-  const levels = [...new Set(may.map((a) => a.level))];
-  // One name at two levels (Dia on two Macs) would not say which is which: how many too.
-  const at = levels.map((lv) => once(may.filter((a) => a.level === lv).map((a) => a.name)));
-  if (levels.length > 2 || once(at.flat()).length < at.flat().length) return count(may.length, "profile");
-  return start(levels.map((lv, i) => `${said(at[i]!, "profiles")}, ${lowLevel(lv)}`).join("; "));
+  return says.startsWith(browsersIn(OTHER_BROWSERS())) ? cap(says) : says;
 }
+
+/**
+ * Access as a row says it: at the row's end, or under its name where it says two levels ("Dia on Mac Studio, standard;
+ * Dia on MacBook, read-only"). A row's end is one line, cut short on a phone and a tablet, which would hide the second.
+ */
+export const accessInRow = (says: string): { line?: string; value?: string } => (says.includes(semicolon()) ? { line: says } : { value: says });
 
 /**
  * What a place may do across several backends, as one value (`accessKey`): two places are alike only where they are on
@@ -1523,8 +1639,8 @@ export const accessKeyAcross = (parts: ReadonlyArray<{ policy: AccessPolicyRow |
 
 /** Every name, as a sentence lists them: "Dia", "Chrome and Dia", "Brave, Chrome and Dia"; past four, how many. */
 export function nameAll(names: readonly string[], many: string): string {
-  if (names.length > 4) return `${names.length} ${many}`;
-  return names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  if (names.length > 4) return manyOf(names.length, many);
+  return andNames(names);
 }
 
 /**
@@ -1538,14 +1654,14 @@ export function combinedHealth(states: readonly Health[]): Health {
 }
 
 /** The states whose words are the names of the profiles in them: each backend's names are said together. */
-const NAMED_STATES: ReadonlyArray<[string, (p: ProfileRow) => boolean]> = [
-  [AUTH_STATE_WORD.unchecked, (p) => authStateOf(p) === "unchecked"],
-  [AUTH_STATE_WORD.unreachable, (p) => authStateOf(p) === "unreachable"],
-  [AUTH_STATE_WORD.missing_binary, (p) => authStateOf(p) === "missing_binary"],
+const NAMED_STATES: ReadonlyArray<[() => string, (p: ProfileRow) => boolean]> = [
+  [() => AUTH_STATE_WORD.unchecked, (p) => authStateOf(p) === "unchecked"],
+  [() => AUTH_STATE_WORD.unreachable, (p) => authStateOf(p) === "unreachable"],
+  [() => AUTH_STATE_WORD.missing_binary, (p) => authStateOf(p) === "missing_binary"],
 ];
 
 /** The row that says which browsers a state is about; none where it is about no browser yet. */
-const affects = (names: string): Fact[] => (names ? [{ name: "Affects", value: names }] : []);
+const affects = (names: string): Fact[] => (names ? [{ name: t("settingsInline.catalog.affects"), value: names }] : []);
 
 /** One backend as `healthAcross` reads it: its state, and its profiles as a sentence names them (`namedApart`). */
 export interface HealthSide {
@@ -1563,7 +1679,7 @@ const browsersOf = (s: Pick<HealthSide, "e">, ps: readonly ProfileRow[]): string
   ps.length ? ps.map((p) => shownProfileName(s.e.id, p)) : s.e.auth === "extension_pair" ? [] : [backendName(s.e)];
 
 /** Whether a state is its machine's, which is away: it names that machine, and nothing of a browser. */
-const machineAway = (h: Health): boolean => !h.line && !!h.facts?.some((f) => f.name === "Machine");
+const machineAway = (h: Health): boolean => !h.line && !!h.facts?.some((f) => f.name === t("settingsInline.projectPage.machine"));
 
 /**
  * A backend's rows (`Health.facts`) as the page says them. Its one browser is named where the page lists others: the
@@ -1571,7 +1687,7 @@ const machineAway = (h: Health): boolean => !h.line && !!h.facts?.some((f) => f.
  */
 function factsOf(s: HealthSide, many: boolean): readonly Fact[] {
   const facts = s.h.facts ?? [];
-  if (!many || machineAway(s.h) || !s.h.word || s.h.word === STATUS_WORD.connected || facts.some((f) => f.name === "Affects")) return facts;
+  if (!many || machineAway(s.h) || !s.h.word || s.h.word === STATUS_WORD.connected || facts.some((f) => f.name === t("settingsInline.catalog.affects"))) return facts;
   return [...affects(nameAll(browsersOf(s, s.named ?? s.ps), "browsers")), ...facts];
 }
 
@@ -1589,7 +1705,7 @@ export function healthAcross(sides: readonly HealthSide[]): Health {
   const many = sides.reduce((n, s) => n + Math.max(1, s.ps.length), 0) > 1;
   if (!same.length) return worst;
   if (same.length < 2) return withFacts(worst, factsOf(same[0]!, many));
-  const named = NAMED_STATES.find(([w]) => w === worst.status)?.[1];
+  const named = NAMED_STATES.find(([w]) => w() === worst.status)?.[1];
   if (named) {
     const names = same.flatMap((s) => browsersOf(s, (s.named ?? s.ps).filter(named)));
     const why = nameAll([...new Set(names)], "browsers");
@@ -1605,7 +1721,7 @@ export function healthAcross(sides: readonly HealthSide[]): Health {
     const names = same.flatMap((s) => s.h.about ?? browsersOf(s, s.named ?? s.ps));
     const hosts = [...new Set(same.flatMap((s) => s.h.hosts ?? []))];
     // When the one away was last seen says which it is: the other is there.
-    const seen = same.flatMap((s) => (machineAway(s.h) ? (s.h.facts ?? []).filter((f) => f.name === "Last seen").map((f) => ({ ...f, line: s.h.facts?.find((m) => m.name === "Machine")?.value })) : []));
+    const seen = same.flatMap((s) => (machineAway(s.h) ? (s.h.facts ?? []).filter((f) => f.name === t("settingsInline.devices.lastSeen")).map((f) => ({ ...f, line: s.h.facts?.find((m) => m.name === t("settingsInline.projectPage.machine"))?.value })) : []));
     facts = [...affects(nameAll([...new Set(names)], "browsers")), machinesRow(hosts), ...seen];
   }
   // The line is one backend's own ("Closed, or its extension is off."): never said of another that did not say it.

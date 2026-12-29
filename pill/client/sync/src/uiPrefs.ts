@@ -4,8 +4,8 @@
 // order and folding, the models he starred, which Settled sections the
 // sidebar hides (Search always finds them), which of the sidebar's thread
 // sections (Working, Waiting, Snoozed) it shows, whether his threads are read
-// as their answers only, and how the app looks to him (theme, accent, fonts,
-// code and his own themes). Beside them, the shapes of `threads.search`,
+// as their answers only, how the app looks to him (theme, accent, fonts,
+// code and his own themes), and the language it speaks to him. Beside them, the shapes of `threads.search`,
 // Search's opt-in look through what was said in threads.
 
 import type { Row } from "./frames.js";
@@ -28,6 +28,18 @@ export const FAVORITE_MODELS_MAX = 100;
 export const DEFAULT_SEARCH_ORDER: readonly SearchCategory[] = Object.freeze(["discussions", "threads", "tasks", "outcomes"] as SearchCategory[]);
 /** The sidebar's sections when the member set no order: Outcomes on top. */
 export const DEFAULT_SIDEBAR_ORDER: readonly SidebarSection[] = Object.freeze(["outcomes", "discussions"] as SidebarSection[]);
+
+// ---- The app's language (`ui_prefs.locale`) --------------------------------------------------------------------------
+// Sent only to a hub that says `feat:i18n_chinese`; one from before leaves it out of what it keeps.
+
+/** The languages the app is written in, as the hub names them. None chosen is System: each device follows its own. */
+export const UI_LOCALES = ["en", "zh-CN", "zh-TW"] as const;
+export type UiLocale = (typeof UI_LOCALES)[number];
+/** System by name, as a patch may say it: `null` and this both go back to it, and neither is kept. */
+export const AUTO_LOCALE = "auto";
+
+/** Whether `v` is a language the app is written in. */
+export const isUiLocale = (v: unknown): v is UiLocale => typeof v === "string" && (UI_LOCALES as readonly string[]).includes(v);
 
 // ---- How the app looks (`ui_prefs.appearance`) ----------------------------------------------------------------------
 // Sent only to a hub that says `feat:appearance_customization`; one from before leaves it out of what it keeps.
@@ -138,6 +150,8 @@ export interface MemberUiPrefsWire {
   hide_snoozed_threads?: boolean;
   answers_only?: boolean;
   appearance?: AppearancePrefs;
+  /** Left out: System. */
+  locale?: UiLocale;
 }
 
 /** The preferences resolved: every order whole, every fold said, the starred models listed. */
@@ -163,13 +177,16 @@ export interface MemberUiPrefs {
   answersOnly: boolean;
   /** How the app looks to him, as the hub keeps it: `{}` when all is as Pill comes. */
   appearance: AppearancePrefs;
+  /** The language of the app's own words, or null for System: each device's own. */
+  locale: UiLocale | null;
 }
 
 /**
  * What `member.set_ui_prefs` takes: a patch. A field left out stays as it was; folding merges by key (`false`
  * unfolds); an order names each entry once, the rest following in the default order; `favorite_models` is the whole
  * list (`[]` clears it); a switch (`hide_settled_*`, `show_waiting_section`, `hide_working_section`,
- * `hide_snoozed_threads`, `answers_only`) is `true` or `false`; `appearance` is a patch of its own.
+ * `hide_snoozed_threads`, `answers_only`) is `true` or `false`; `appearance` is a patch of its own; `locale` is a
+ * language, or `null` (`auto`) for System.
  */
 export interface MemberUiPrefsPatch {
   search_order?: SearchCategory[];
@@ -185,11 +202,13 @@ export interface MemberUiPrefsPatch {
   hide_snoozed_threads?: boolean;
   answers_only?: boolean;
   appearance?: AppearancePrefsPatch;
+  locale?: UiLocale | typeof AUTO_LOCALE | null;
 }
 
 /**
  * Every default: Search's and the sidebar's default order, nothing folded, nothing starred, no Settled section hidden,
- * Working and Snoozed shown, Waiting not, a thread drawn with all of its work, the app as Pill comes.
+ * Working and Snoozed shown, Waiting not, a thread drawn with all of its work, the app as Pill comes, in each device's
+ * own language.
  */
 export const DEFAULT_MEMBER_UI_PREFS: Readonly<MemberUiPrefs> = Object.freeze({
   searchOrder: [...DEFAULT_SEARCH_ORDER],
@@ -205,6 +224,7 @@ export const DEFAULT_MEMBER_UI_PREFS: Readonly<MemberUiPrefs> = Object.freeze({
   hideSnoozedThreads: false,
   answersOnly: false,
   appearance: {},
+  locale: null,
 });
 
 /** Which threads `threads.search` looks in: a project's discussions as the app lists them, or every other thread. */
@@ -305,6 +325,7 @@ export function resolveMemberUiPrefs(memberOrPrefs?: Row | MemberUiPrefsWire | n
     hideSnoozedThreads: wire.hide_snoozed_threads === true,
     answersOnly: wire.answers_only === true,
     appearance: heldAppearance(wire.appearance) ?? {},
+    locale: isUiLocale(wire.locale) ? wire.locale : null,
   };
 }
 
@@ -319,6 +340,7 @@ export function mergeMemberUiPrefs(current: MemberUiPrefs, patch: MemberUiPrefsP
   const sidebarCollapsed = { ...current.sidebarCollapsed };
   for (const [key, folded] of Object.entries(patch.sidebar_collapsed ?? {})) if (SIDEBAR_SECTIONS.has(key)) sidebarCollapsed[key as SidebarSection] = folded === true;
   const looks = patch.appearance ? keptAppearance(current.appearance, patch.appearance) : REFUSED;
+  const locale = keptLocale(patch.locale);
   const trimmed = patch.favorite_models?.map((fav) => ({ harness: fav.harness.trim(), model: fav.model.trim() }));
   return {
     searchOrder: patch.search_order?.length ? orderOf(patch.search_order, DEFAULT_SEARCH_ORDER, SEARCH_CATEGORIES) : [...current.searchOrder],
@@ -334,7 +356,14 @@ export function mergeMemberUiPrefs(current: MemberUiPrefs, patch: MemberUiPrefsP
     hideSnoozedThreads: switchOf(patch.hide_snoozed_threads, current.hideSnoozedThreads),
     answersOnly: switchOf(patch.answers_only, current.answersOnly),
     appearance: looks === REFUSED ? current.appearance : (looks ?? {}),
+    locale: patch.locale === undefined || locale === REFUSED ? current.locale : (locale ?? null),
   };
+}
+
+/** A language given as the hub keeps it: none for System (`null` or `auto`), or refused. */
+function keptLocale(given: unknown): UiLocale | undefined | Refused {
+  if (given === null || given === AUTO_LOCALE) return undefined;
+  return isUiLocale(given) ? given : REFUSED;
 }
 
 /** A switch as a patch leaves it: a boolean given wins, anything else (left out) keeps what was. */
@@ -543,11 +572,12 @@ function heldPrefs(held: unknown): Record<string, unknown> | null {
     hide_snoozed_threads: held.hide_snoozed_threads === true || undefined,
     answers_only: held.answers_only === true || undefined,
     appearance: heldAppearance(held.appearance),
+    locale: isUiLocale(held.locale) ? held.locale : undefined,
   });
 }
 
 /** The fields the hub writes, in its order, each left out when unset (`false` switches too). */
-const FIELDS = ["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", ...SWITCHES, "appearance"] as const;
+const FIELDS = ["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", ...SWITCHES, "appearance", "locale"] as const;
 function canonical(fields: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of FIELDS) if (fields[key] !== undefined) out[key] = fields[key];
@@ -657,6 +687,12 @@ function applied(held: unknown, patch: unknown): MemberUiPrefsWire | null | Refu
     const looks = keptAppearance(out.appearance, patch.appearance);
     if (looks === REFUSED) return REFUSED;
     out.appearance = looks;
+  }
+  // Said as `null` it is a change (back to System), unlike the fields above.
+  if (patch.locale !== undefined) {
+    const locale = keptLocale(patch.locale);
+    if (locale === REFUSED) return REFUSED;
+    out.locale = locale;
   }
   const kept = canonical(out);
   return Object.keys(kept).length ? (kept as MemberUiPrefsWire) : null;

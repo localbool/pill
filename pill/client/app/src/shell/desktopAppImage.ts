@@ -7,6 +7,9 @@
 // No page imports: the unit tests (`desktopAppImage.test.mjs`) read it as it is.
 
 import { percent } from "../fleet/progress";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 import { appImageMoving } from "./appImageMoving";
 
 export { appImageMoving };
@@ -153,21 +156,21 @@ export function pathParts(path: string): { folder: string; name: string; end: st
 // ------------------------------------------------------------------ words
 
 /** Each code in words. `not_writable` names the folder that refused (`reasonWords`). */
-export const REASONS: Readonly<Record<AppImageFault, string>> = {
-  no_space: "Not enough free disk space",
-  not_writable: "Can't write to",
-  source_gone: "The AppImage was moved or deleted",
-  copy_failed: "The copy didn't match",
-  start_failed: "Pill couldn't open from",
-  other: "Something went wrong",
-};
+export const REASONS = {
+  no_space: "panels.appImage.why.noSpace",
+  not_writable: "panels.appImage.why.notWritable",
+  source_gone: "panels.appImage.why.sourceGone",
+  copy_failed: "panels.appImage.why.copyFailed",
+  start_failed: "panels.appImage.why.startFailed",
+  other: "panels.appImage.why.other",
+} as const satisfies Record<AppImageFault, Key>;
 
 /** Why a try did not go; a code this app does not know is said as plainly as can be. */
 export function reasonWords(s: Pick<AppImageState, "error_code" | "error_folder" | "canonical_path" | "home">): string {
   const code = typeof s.error_code === "string" && Object.hasOwn(REASONS, s.error_code) ? (s.error_code as AppImageFault) : "other";
   const place = tilde(folderOf(s.canonical_path), s.home);
-  if (code === "not_writable") return `${REASONS[code]} ${s.error_folder ? tilde(s.error_folder, s.home) : place}`;
-  return code === "start_failed" ? `${REASONS[code]} ${place}` : REASONS[code];
+  if (code === "not_writable") return t(REASONS[code], { folder: s.error_folder ? tilde(s.error_folder, s.home) : place });
+  return code === "start_failed" ? t(REASONS[code], { folder: place }) : t(REASONS[code]);
 }
 
 /**
@@ -176,16 +179,17 @@ export function reasonWords(s: Pick<AppImageState, "error_code" | "error_folder"
  */
 export function promptLine(s: Pick<AppImageState, "move_mode" | "canonical_path" | "home">, interrupts: boolean): string {
   if (s.move_mode === "in_place") return "";
-  const to = `${s.move_mode === "move" ? "Moves" : "Copies"} to ${tilde(folderOf(s.canonical_path), s.home)}`;
-  return interrupts ? to : `${to} and restarts Pill`;
+  const folder = tilde(folderOf(s.canonical_path), s.home);
+  if (s.move_mode === "move") return t(interrupts ? "panels.appImage.moves" : "panels.appImage.movesRestarts", { folder });
+  return t(interrupts ? "panels.appImage.copies" : "panels.appImage.copiesRestarts", { folder });
 }
 
 /** The card's title, by where the add stands. */
 export function cardTitle(state: AppImageStanding): string {
-  if (state === "adding") return "Adding to Applications";
-  if (state === "restarting") return "Restarting Pill";
-  if (state === "restart_pending") return "Added to Applications";
-  return state === "error" ? "Not added to Applications" : "Pill isn't in Applications";
+  if (state === "adding") return t("panels.appImage.adding");
+  if (state === "restarting") return t("panels.appImage.restarting");
+  if (state === "restart_pending") return t("panels.appImage.added");
+  return t(state === "error" ? "panels.appImage.failed" : "panels.appImage.notAdded");
 }
 
 /** How much of the copy is made, as a whole percent: 100 is the end's to say, not the last bytes'. None: not known. */
@@ -193,7 +197,7 @@ export const addingPct = (s: Pick<AppImageState, "bytes_done" | "bytes_total">):
 
 /** The toast after the restart, and its second line where the original could not be deleted. */
 export function addedToast(s: Pick<AppImageState, "original_kept" | "home">): { text: string; subtitle?: string } {
-  return { text: "Added to Applications", ...(s.original_kept ? { subtitle: `Original still in ${tilde(s.original_kept, s.home)}` } : {}) };
+  return { text: t("panels.appImage.added"), ...(s.original_kept ? { subtitle: t("panels.appImage.originalKept", { folder: tilde(s.original_kept, s.home) }) } : {}) };
 }
 
 // ------------------------------------------------------------------ when

@@ -8,8 +8,10 @@
 import { historyOfferedBy } from "./asks/historyOffered";
 import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
 import { noticeRefOfferedBy } from "./attach/noticeRef";
+import { viewRefOfferedBy } from "./attach/viewRef";
 import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
+import { chineseOfferedBy } from "./i18n/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -28,6 +30,7 @@ export const PRODUCT_FEATURE_IDS = [
   "macos_native_permissions",
   "sandbox_capacity_limits",
   "owner_sms_policy",
+  "preapproval_new_place",
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
@@ -39,12 +42,14 @@ export const PRODUCT_FEATURE_IDS = [
   "vault_lease",
   "vault_password",
   "agent_vault_writes",
+  "vault_login_anywhere",
   "disk_retention_ui",
   "spotlight_exclusions_ui",
   "role_context_window_ui",
   "token_efficiency_settings_ui",
   "multimodal_input_controls",
   "multi_source_harnesses",
+  "provider_model_picker",
   "git_forges_pr_card",
   "integration_code_sign_in",
   "integration_dev_clis_native_login",
@@ -84,6 +89,14 @@ export const PRODUCT_FEATURE_IDS = [
   "discussions_answers_only",
   "docx_track_changes_ui",
   "sidebar_view_badges",
+  "integration_remote_browser_calls",
+  "device_last_active",
+  "cross_project_settings_propose",
+  "i18n_chinese",
+  "view_references",
+  "cards_ux_v2",
+  "antigravity_verification",
+  "views_kit_3",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -107,6 +120,8 @@ outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
 archivesOfferedBy(() => hasFeature("deliverable_archive_browser"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
+// So does what sets a Chinese text in its own type: null until the hub has said what it offers.
+chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
@@ -114,3 +129,16 @@ terminalOfferedBy(() => hasFeature("terminal"));
 // And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
 export const NOTICE_REF_FEATURE = "notice_ref";
 noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);
+
+/**
+ * The hub takes a View (`spg_…`) as a reference: listed, as an inline chip and in `entities.resolve` (`view_ref`). A hub
+ * from before it refuses a message that names one, so there no View is offered or dragged as one (`attach/viewRef.ts`).
+ * That it can is not yet that it is offered: both this and the part itself (`view_references`) must be said.
+ */
+export const VIEW_REF_FEATURE = "view_ref";
+viewRefOfferedBy(() => status()?.features?.includes(VIEW_REF_FEATURE) === true && hasFeature("view_references"));
+
+// And whether a device may be linked to the machine it runs on (`device.set_node`): a feature of the frames, not a part of
+// the app (`@pill/sync` `DEVICE_NODE_LINK`), on a hub that shows when devices were last active, which is all the link is for.
+export const DEVICE_NODE_LINK_FEATURE = "device_node_link";
+export const deviceNodeOffered = (): boolean => hasFeature("device_last_active") && status()?.features?.includes(DEVICE_NODE_LINK_FEATURE) === true;

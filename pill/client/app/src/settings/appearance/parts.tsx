@@ -5,6 +5,7 @@
 import { For, Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../../kit/ime";
 import { loadFaces } from "../../appearance/faces";
 import type { Face } from "../../appearance/faces";
 import { ACCENTS, accentOn } from "../../appearance/palettes";
@@ -16,6 +17,10 @@ import { Ic } from "../../ui";
 import { LWords } from "../Form";
 import { LMore } from "../DetailParts";
 import { radioStep } from "./radio";
+import "../../i18n/catalogs/en/appearance";
+import "../../i18n/catalogs/en/fleet";
+import { t } from "../../i18n/t";
+import { factComma } from "../commas";
 
 /** Walks the radios of `box` on a key: the next takes the keyboard and is chosen. */
 function walkRadios(e: KeyboardEvent, box: HTMLElement, cols: number): void {
@@ -75,7 +80,7 @@ export interface Tile {
   /** A theme of the member's own: its id, and it has a More. */
   own?: string;
 }
-const spokenName = (t: Tile): string => (t.own || t.palette.id === "pill" ? t.palette.name : `${t.palette.name}, ${t.palette.variants.dark} and ${t.palette.variants.light}`);
+const spokenName = (one: Tile): string => (one.own || one.palette.id === "pill" ? one.palette.name : t("appearance.parts.and", { name: one.palette.name, dark: one.palette.variants.dark, light: one.palette.variants.light }));
 
 /** Every palette as a two-tone capsule and its name: Dark on the left, Light on the right, both always shown. */
 export function PaletteGrid(props: {
@@ -93,10 +98,10 @@ export function PaletteGrid(props: {
   const rest = tryOnMove<Palette>((p) => props.onTry(p));
   return (
     <div class="ap-tray">
-      <div class="ap-grid" role="radiogroup" aria-label="Palette" ref={(el) => (box = el)} onKeyDown={(e) => walkRadios(e, box!, colsOf(box!))} onPointerLeave={() => rest.leave()}>
+      <div class="ap-grid" role="radiogroup" aria-label={t("appearance.parts.palette")} ref={(el) => (box = el)} onKeyDown={(e) => walkRadios(e, box!, colsOf(box!))} onPointerLeave={() => rest.leave()}>
         <For each={props.tiles} keyed={(t) => t.palette.id}>
-          {(t) => {
-            const on = () => props.value === t().palette.id;
+          {(one) => {
+            const on = () => props.value === one().palette.id;
             return (
               <div class="ap-tile-w" role="none">
                 <button
@@ -104,33 +109,33 @@ export function PaletteGrid(props: {
                   class="ap-tile"
                   role="radio"
                   aria-checked={on() ? "true" : "false"}
-                  aria-label={spokenName(t())}
+                  aria-label={spokenName(one())}
                   tabindex={on() ? 0 : -1}
                   disabled={props.disabled}
-                  onPointerEnter={(e) => rest.enter(e, t().palette)}
-                  onClick={() => on() || props.onPick(t().palette.id)}
+                  onPointerEnter={(e) => rest.enter(e, one().palette)}
+                  onClick={() => on() || props.onPick(one().palette.id)}
                 >
                   <span class="ap-cap" aria-hidden="true">
-                    <Half p={t().palette} shade="dark" />
-                    <Half p={t().palette} shade="light" />
+                    <Half p={one().palette} shade="dark" />
+                    <Half p={one().palette} shade="light" />
                   </span>
                   <span class="ap-tile-n">
-                    <span class="ap-tile-t">{t().palette.name}</span>
+                    <span class="ap-tile-t">{one().palette.name}</span>
                     <Show when={on()}>
                       <Ic i="i-check" class="u-ic" />
                     </Show>
                   </span>
                 </button>
-                <Show when={t().own}>
+                <Show when={one().own}>
                   {(id) => (
                     <LMore
-                      label={`More for ${t().palette.name}`}
+                      label={t("appearance.parts.more", { name: one().palette.name })}
                       items={[
-                        { value: "edit", label: "Edit", icon: "i-edit" },
-                        { value: "duplicate", label: "Duplicate", icon: "i-copy", disabled: props.full || props.disabled },
-                        { value: "export", label: "Export", icon: "i-dl" },
+                        { value: "edit", label: t("appearance.parts.edit"), icon: "i-edit" },
+                        { value: "duplicate", label: t("appearance.builder.duplicate"), icon: "i-copy", disabled: props.full || props.disabled },
+                        { value: "export", label: t("appearance.builder.export"), icon: "i-dl" },
                         "-",
-                        { value: "delete", label: "Delete", danger: true, disabled: props.disabled },
+                        { value: "delete", label: t("appearance.builder.delete"), danger: true, disabled: props.disabled },
                       ]}
                       onSelect={(act) => props.onMore(id(), act)}
                     />
@@ -167,7 +172,7 @@ export function HexField(props: { label: string; value: Hex; onPick: (c: Hex) =>
       onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => take(e.currentTarget)}
       onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.isComposing) (e.preventDefault(), take(e.currentTarget));
+        if (e.key === "Enter" && !isImeComposing(e)) (e.preventDefault(), take(e.currentTarget));
         else if (e.key === "Escape" && e.currentTarget.value !== props.value) (e.preventDefault(), e.stopPropagation(), (e.currentTarget.value = props.value));
       }}
     />
@@ -189,9 +194,9 @@ export function ColorWell(props: { label: string; value: Hex; onDrag: (c: Hex) =
   );
 }
 
-const MODES: ReadonlyArray<readonly [Shade, string]> = [
-  ["dark", "Dark"],
-  ["light", "Light"],
+const MODES: ReadonlyArray<readonly [Shade, "fleet.palettes.dark" | "fleet.palettes.light"]> = [
+  ["dark", "fleet.palettes.dark"],
+  ["light", "fleet.palettes.light"],
 ];
 
 /** The member's own accent: the system's picker, a hex field, and the fill each mode draws. */
@@ -199,17 +204,17 @@ function CustomAccent(props: { value: Hex; palette: Palette; onDrag: (c: Hex) =>
   return (
     <div class="ap-cust">
       <div class="ap-cust-r">
-        <ColorWell label="Accent color" value={props.value} onDrag={props.onDrag} />
-        <HexField label="Accent hex" value={props.value} onPick={props.onPick} />
+        <ColorWell label={t("appearance.parts.accentColor")} value={props.value} onDrag={props.onDrag} />
+        <HexField label={t("appearance.parts.accentHex")} value={props.value} onPick={props.onPick} />
       </div>
       <For each={MODES}>
         {([shade, name]) => {
           const got = () => accentOn(props.value, props.palette[shade], shade);
           return (
             <div class="ap-cust-m">
-              <span>{name}</span>
+              <span>{t(name)}</span>
               <Show when={got()?.moved}>
-                <span class="u-chip">Adjusted</span>
+                <span class="u-chip">{t("appearance.themeFiles.adjusted2")}</span>
               </Show>
               <span class="ap-cust-f" style={{ background: got()?.fill ?? props.palette[shade].button, color: got()?.on ?? props.palette[shade].on_button }}>
                 {got()?.fill ?? props.palette[shade].button}
@@ -234,14 +239,14 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
   const rest = tryOnMove<{ accent: string | null }>((v) => (held() ? undefined : props.onTry(v ? v.accent : undefined)));
   const custom = () => (props.value?.startsWith("#") ? props.value : null);
   const m = () => props.palette[props.shade];
-  const named = () => (custom() ? "Custom" : (ACCENTS.find((a) => a.id === props.value)?.name ?? "Default"));
+  const named = () => (custom() ? t("appearance.parts.custom") : (ACCENTS.find((a) => a.id === props.value)?.name ?? t("appearance.appearance.default")));
   // What the popover starts from: the member's own, else the accent in use, else Indigo.
   const from = (): Hex => custom() ?? ACCENTS.find((a) => a.id === (props.value ?? "indigo"))?.[props.shade].fill ?? ACCENTS[0]!.dark.fill;
   // Shown at once as the picker passes it, and taken once: when it rests, or as what holds the picker goes.
   let due: Hex | null = null;
-  let t: ReturnType<typeof setTimeout> | undefined;
+  let one: ReturnType<typeof setTimeout> | undefined;
   const settle = () => {
-    clearTimeout(t);
+    clearTimeout(one);
     const c = due;
     due = null;
     if (c !== null && c !== props.value) props.onPick(c);
@@ -258,8 +263,8 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
   };
   const drag = (c: Hex) => {
     due = c;
-    clearTimeout(t);
-    t = setTimeout(taken, TAKEN_MS);
+    clearTimeout(one);
+    one = setTimeout(taken, TAKEN_MS);
     setHeld(c);
     props.onTry(c);
   };
@@ -276,11 +281,11 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
       </span>
     );
   };
-  const words = () => ({ class: "ap-acc", "aria-label": custom() ? `Custom accent, ${custom()}, chosen` : "Custom accent", title: "Custom" });
+  const words = () => ({ class: "ap-acc", "aria-label": custom() ? t("appearance.parts.customAccentChosen", { custom: custom()! }) : t("appearance.parts.customAccent"), title: t("appearance.parts.custom") });
   return (
     <li>
       <div class="us-row ap-acc-h">
-        <LWords name="Accent" nameId="ap-acc-n" />
+        <LWords name={t("appearance.parts.accent")} nameId="ap-acc-n" />
         <span class="us-row-e">
           <span class="us-row-v">{named()}</span>
         </span>
@@ -298,8 +303,8 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
                   class="ap-acc"
                   role="radio"
                   aria-checked={on() ? "true" : "false"}
-                  aria-label={a?.name ?? "Default"}
-                  title={a?.name ?? "Default"}
+                  aria-label={a?.name ?? t("appearance.appearance.default")}
+                  title={a?.name ?? t("appearance.appearance.default")}
                   // With none of these chosen (the member's own is): the first takes the Tab key.
                   tabindex={on() || (id === null && !ACCENTS.some((x) => x.id === props.value)) ? 0 : -1}
                   disabled={props.disabled}
@@ -323,7 +328,7 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
               <button type="button" {...words()} aria-haspopup="dialog" disabled={props.disabled} onClick={() => show(true)}>
                 {cap()}
               </button>
-              <Sheet open={open()} title="Custom accent" class="ap-sheet" onClose={() => show(false)}>
+              <Sheet open={open()} title={t("appearance.parts.customAccent")} class="ap-sheet" onClose={() => show(false)}>
                 {body()}
               </Sheet>
             </>
@@ -331,7 +336,7 @@ export function AccentRow(props: { value: string | null; palette: Palette; shade
         >
           <Popover open={open()} onOpenChange={show}>
             <PopoverTrigger {...words()} disabled={props.disabled}>{cap()}</PopoverTrigger>
-            <PopoverContent class="u-menu u-kit u-on-float ap-pop" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label="Custom accent">
+            <PopoverContent class="u-menu u-kit u-on-float ap-pop" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={t("appearance.parts.customAccent")}>
               {body()}
             </PopoverContent>
           </Popover>
@@ -419,18 +424,18 @@ export function FacePicker<V extends string>(props: { name: string; value: V; fa
 /** A size over its own steps: smaller, the size now, larger. Each end turns its button off. `keys`: named on hover. */
 export function SizeStep(props: { name: string; value: number; steps: readonly number[]; onPick: (v: number) => void; keys?: { less: string; more: string } }): JSX.Element {
   const at = () => props.steps.indexOf(props.value);
-  const tip = (word: string, key?: string) => (key ? `${word}, ${key}` : word);
+  const tip = (word: string, key?: string) => (key ? `${word}${factComma()}${key}` : word);
   return (
     <li>
       <div class="us-row">
         <LWords name={props.name} nameId="ap-size-n" />
         <span class="us-row-e">
           <span class="us-step" role="group" aria-labelledby="ap-size-n">
-            <button type="button" class="u-ib" aria-label="Smaller" title={tip("Smaller", props.keys?.less)} disabled={at() <= 0} onClick={() => props.onPick(props.steps[at() - 1]!)}>
+            <button type="button" class="u-ib" aria-label={t("appearance.parts.smaller")} title={tip(t("appearance.parts.smaller"), props.keys?.less)} disabled={at() <= 0} onClick={() => props.onPick(props.steps[at() - 1]!)}>
               <Ic i="i-minus" class="u-ic" />
             </button>
             <output class="ap-step-n" aria-live="polite">{`${props.value}%`}</output>
-            <button type="button" class="u-ib" aria-label="Larger" title={tip("Larger", props.keys?.more)} disabled={at() >= props.steps.length - 1} onClick={() => props.onPick(props.steps[at() + 1]!)}>
+            <button type="button" class="u-ib" aria-label={t("appearance.parts.larger")} title={tip(t("appearance.parts.larger"), props.keys?.more)} disabled={at() >= props.steps.length - 1} onClick={() => props.onPick(props.steps[at() + 1]!)}>
               <Ic i="i-plus" class="u-ic" />
             </button>
           </span>

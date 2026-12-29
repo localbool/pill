@@ -10,7 +10,7 @@
 | Pinned | `0.77.0` via `github_release` |
 | Catalog | `development` / `security` · tier `open_source_cli` |
 | Sign-in | `none` |
-| Runs | `any_node` on macos, linux |
+| Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
@@ -54,3 +54,9 @@ OSV query for `Go:github.com/aquasecurity/trivy@0.77.0` on 2026-12-13: no known 
 ## Notes
 
 - CVE-2026-33634 (GHSA-69fq-xp46-6x23, published 2026-03-24, critical): Trivy's release pipeline was compromised. Affected: Trivy **= 0.69.4** only, plus `trivy-action` < 0.35.0 and `setup-trivy` < 0.2.6. v0.77.0 (2026-12-01) is an immutable GitHub release outside that range, and the SHA-256 pin keeps any re-tag out. OSV reports no advisory affecting 0.77.0.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [trivy_0.77.0_windows-64bit.zip](https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_windows-64bit.zip), SHA-256 `a9edb7f1fa8cc1617368dc9012a949448f37e0649f3995028bf15d0915115ceb`, computed over the download and equal to the one its publisher gives. The program is `trivy.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. It scanned the public `alpine:3.20` image for secrets (started by hand from Pill's install, with the environment Pill gives a run).

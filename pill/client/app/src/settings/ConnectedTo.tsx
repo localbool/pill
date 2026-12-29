@@ -12,6 +12,9 @@ import { DisconnectOther } from "../shell/DisconnectOther";
 import { otherNow } from "../shell/OtherName";
 import { capital, desktopWorkspace, thisWord } from "../shell/workspace";
 import { LRow } from "./DetailParts";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
 
 export const CONNECTED_TO = "Connected to";
 /** What a person might type for it in the search of Settings. */
@@ -27,16 +30,16 @@ export function ConnectedTo(props: { kit?: boolean }): JSX.Element {
   const value = () => (connected() ? otherNow() : capital(thisWord()));
   const change = () => (connected() ? setAsking(true) : openOnboarding("join"));
   const Change = () => (
-    <Btn class="sys-change" aria-label="Change device" onClick={change}>
-      Change
+    <Btn class="sys-change" aria-label={t("settings.connectedTo.changeDevice")} onClick={change}>
+      {t("settings.settings.change")}
     </Btn>
   );
   return (
     <Show when={connectedToDrawn()}>
-      <Show when={props.kit} fallback={<LRow name={CONNECTED_TO} value={value()} end={<Change />} data={{ "data-connected-to": "" }} />}>
+      <Show when={props.kit} fallback={<LRow find={CONNECTED_TO} name={said(CONNECTED_TO)} value={value()} end={<Change />} data={{ "data-connected-to": "" }} />}>
         <li data-connected-to="">
           <KitRow
-            name={CONNECTED_TO}
+            name={said(CONNECTED_TO)}
             trail={
               <>
                 <span class="u-set-v">{value()}</span>

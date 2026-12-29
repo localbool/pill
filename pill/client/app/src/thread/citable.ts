@@ -1,4 +1,4 @@
-// What the composer's @ list can cite beside a tag (`feat:composer_ux_v2`): a thread, an outcome or a task, put in the
+// What the composer's @ list can cite beside a tag (`feat:composer_ux_v2`): a thread, an outcome, a task or a View, put in the
 // words as the chip a drag makes. Offered as Attach reference offers them (`attach/Chips.tsx`): only what the hub lets the
 // thread written to carry (`refScope`), never itself, an archived thread, a hidden check-in, or what is settled.
 
@@ -6,7 +6,12 @@ import type { Row } from "@pill/sync";
 import type { PendingRef } from "../attach/format";
 import { refScope } from "../attach/refScope";
 import { outcomeWhere, pickableOutcomes } from "../outcome/pickable";
+import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
+import { citableViews, iconOf, titleOf, viewMark, viewWhere } from "../views/model";
+import type { ViewOwnIcon, ViewRow } from "../views/model";
 import { hubCheckIn } from "./messageable";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -22,10 +27,15 @@ export interface Cite {
   key: string;
   ref: PendingRef;
   icon: string;
+  /** A View's own icon, over that one. */
+  own?: ViewOwnIcon | null;
   /** Where it is, at the row's end. */
   where: string;
+  /** Said after it, never cut: a View still `Suggested`. */
+  mark?: string;
 }
 export interface CiteGroup {
+  /** Its kind in English, which the composer knows it by and says in the app's language. */
   label: string;
   items: Cite[];
 }
@@ -36,6 +46,8 @@ export interface CiteRows {
   outcomes: readonly Row[];
   /** Every open task read, the newest first. */
   items: readonly Row[];
+  /** Every View (`sidebar_page`) read; left out on a hub that takes no reference to one (`viewRef.ts`). */
+  views?: readonly Row[];
   projects: readonly Row[];
   compartments: readonly Row[];
   /** The owner's assistant thread (`workspace.assistant_thread`). */
@@ -52,12 +64,12 @@ export const isCiteKey = (key: string): boolean => key.startsWith("ref:");
 export function citeGroupsOf(to: { project: string | null; row: Row | null; self?: string | null }, rows: CiteRows): CiteGroup[] {
   const nameOf = new Map(rows.projects.map((p) => [s(p.id), s(p.name)]));
   const scope = refScope({ project: to.project, threadRow: to.row }, { projects: rows.projects, compartments: rows.compartments, threads: rows.threads, ownAssistant: rows.ownAssistant ?? null });
-  const near = (r: Row) => (s(r.project) === (to.project ?? "") ? 0 : 1);
+  const near = (r: Row | ViewRow) => (s(r.project) === (to.project ?? "") ? 0 : 1);
   const cite = (kind: PendingRef["kind"], r: Row, icon: string, where: string): Cite => ({ key: `ref:${kind}:${s(r.id)}`, ref: { kind, id: s(r.id), title: s(r.title) }, icon, where });
   // The most offered, counted last, of those that may be cited: this project's own before the rest, so sixty newer ones
   // elsewhere never leave a sealed compartment's thread, or a project's, with none of its own; and never all of them its
   // own while there are others, so a name from another project is found from a project with hundreds.
-  const offered = (list: readonly Row[]) => {
+  const offered = <T extends Row | ViewRow>(list: readonly T[]): T[] => {
     const own = list.filter((r) => near(r) === 0);
     const rest = list.filter((r) => near(r) === 1);
     return [...own.slice(0, Math.max(CITE_OWN, CITE_READ - rest.length)), ...rest].slice(0, CITE_READ);
@@ -65,10 +77,23 @@ export function citeGroupsOf(to: { project: string | null; row: Row | null; self
   const threads = offered(rows.threads.filter((t) => s(t.title) && s(t.id) !== (to.self ?? null) && s(t.state) !== "archived" && !hubCheckIn((t.origin as Row | undefined)?.hidden) && scope.thread(t)));
   const outcomes = offered(pickableOutcomes(rows.outcomes).filter((o) => s(o.title) && scope.outcome(o)));
   const items = offered(rows.items.filter((i) => s(i.title) && !["closed", "dropped"].includes(s(i.state)) && scope.item(i)));
+  // Pinned before suggested where they sit, never a pin nor one hidden.
+  const views = offered(citableViews(rows.views ?? [], to.project, scope.view));
   return [
     { label: "Threads", items: threads.map((t) => cite("thread", t, "i-bubble", scope.where(t, nameOf))) },
     { label: "Outcomes", items: outcomes.map((o) => cite("outcome", o, "i-flag", outcomeWhere(nameOf.get(s(o.project)) ?? "", o.state))) },
-    { label: "Tasks", items: items.map((i) => cite("item", i, "i-allow", nameOf.get(s(i.project)) ?? "Home")) },
+    { label: "Tasks", items: items.map((i) => cite("item", i, "i-allow", nameOf.get(s(i.project)) ?? t("threadBoot.attach.home"))) },
+    {
+      label: "Views",
+      items: views.map((v) => ({
+        key: `ref:view:${v.id}`,
+        ref: { kind: "view" as const, id: v.id, title: titleOf(v) },
+        icon: ICON_SYMBOLS[iconOf(v, ICON_NAMES)] ?? "i-layers",
+        own: v.own,
+        where: viewWhere(v, nameOf),
+        mark: viewMark(v),
+      })),
+    },
   ].filter((g) => g.items.length > 0);
 }
 

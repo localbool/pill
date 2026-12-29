@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { tr: "" });
 
 // One copy of each, shared: the picker's hold (thread/scrollHold.ts) is the one the pass-through reads.
 const [P, H, M] = await loadMany(["shell/scrollPassThrough", "thread/scrollHold", "shell/paneMotion"]);
@@ -434,7 +435,7 @@ test("the app mounts it once and the thread reads a wheel handed on as its own",
   const view = source("viz/HtmlView.tsx");
   // The wheel it forwards: the reader's own, once a frame (P2-2's own test above).
   assert.match(view, /if \(m\.t === "wheel"\) \{\n\s+if \(full\(\)\) return;/);
-  assert.match(view, /viewPage\(spec\(\), props\.persist === false \? null : loadState\(props\.thread, spec\(\)\.id\), key, dark\(\), !!props\.fit, !full\(\)\)/);
+  assert.match(view, /viewPage\(spec\(\), props\.persist === false \? null : loadState\(props\.thread, spec\(\)\.id\), key, dark\(\), !!props\.fit, !full\(\), htmlLang\(spec\(\)\.html\) \|\| undefined\)/);
 });
 
 // Layer A: inline boxes in a pane hand their vertical overscroll on; the panes, overlays and menus keep theirs.

@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pill_proto::wire::{CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
+use pill_proto::wire::{Applied, CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::command::{AskWithdraw, IntegrationChoose};
 use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, ThreadId};
 use serde_json::{json, Value};
@@ -622,15 +622,59 @@ pub const SKILLS_OMITTED: &[(&str, &[&str])] = &[("skill.create", &["access"])];
 /// only: a call that sends it is read as before ([`argument_schemas`]).
 pub const CARDS_SET_OMITTED: &[&str] = &["cards_app_installed"];
 
+/// What `item_file` and `item_hold` say of `holder`, in place of the whole
+/// union of who may hold an item: the words it is read by
+/// (`pill_proto::rows::HOLDER_WORDS`). Shown as a string or an object
+/// ([`said_in_words`]), as each is read either way. Display only
+/// ([`argument_schemas`]).
+pub const ITEM_HOLDER_WORDS: &str = "`rol_…`, `agent`, `none`, `mem_…`, `outside:who`, `time:ms`.";
+
 /// What `item_file`'s tool says of each of its `waits_on`, in place of the
 /// whole union of what a wait may be on (the shape `wait_add` shows in
-/// full). Display only: each wait is read as before ([`argument_schemas`]).
-pub const ITEM_FILE_OPAQUE_WAITS: &str = "A wait: `{on, stuck_after?, when?, on_skip?}` as `item_wait` takes it, e.g. `{\"on\": {\"kind\": \"item\", \"item\": \"itm_…\"}}`.";
+/// full): the words it is read by (`pill_proto::rows::WAIT_ON_WORDS`), or
+/// the object `item_wait` takes. Display only: each wait is read as before
+/// ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_WAITS: &str = "`itm_…`, `event:name`, `time:ms`, or as `item_wait` takes.";
 
 /// What `item_file`'s tool says of `closes_on`, in place of the union of
-/// what proves an item done (every variant tag and its keys). Display only:
-/// it is read as before ([`argument_schemas`]).
-pub const ITEM_FILE_OPAQUE_CLOSES_ON: &str = "What proves an item done. `{kind}`: `manual` (default), `answer {ask?}`, `event {pattern}` or `check {name, version?}`.";
+/// what proves an item done: the words it is read by
+/// (`pill_proto::rows::CLOSES_ON_WORDS`). Display only: the object is read
+/// as before ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_CLOSES_ON: &str = "`manual` (default), `answer`, `event:name` or `check:name`.";
+
+/// A field sent as words or as an object, as a tool shows it: both types,
+/// so neither is refused by a harness that checks a call against the shown
+/// schema (Pi's), and what it says.
+fn said_in_words(said: &str) -> Value {
+    json!({ "type": ["string", "object"], "description": said })
+}
+
+/// [`said_in_words`], for a field that may be left out: `null` is read as
+/// that, so it is shown too.
+fn said_in_words_or_null(said: &str) -> Value {
+    json!({ "type": ["string", "object", "null"], "description": said })
+}
+
+/// The fields of `item_hold` its thread's tool does not show:
+/// `clear_target` (a handed-on item's own place dropped, for its role's to
+/// apply), a field no hand-on needs, and `epoch` (a run that lost its claim
+/// is refused by its thread without it). Display only
+/// ([`argument_schemas`]).
+pub const ITEM_HOLD_OMITTED: &[&str] = &["clear_target", "epoch"];
+
+/// What `item_hold` says of `target`: its own words, without how a target is
+/// written (`places_targets` lists each as written). Display only.
+pub const ITEM_HOLD_TARGET_SAYS: &str = "Next run's place (`places_targets`).";
+
+/// The field of `item_hold` a worker is not shown ([`held_to`]): only the
+/// Hive or the member lets the hub start an item again, and a worker that
+/// sends `true` is told it was ignored ([`AUTO_DISPATCH_IGNORED_NOTE`]).
+pub const ITEM_HOLD_HIVES_ALONE: &[&str] = &["auto_dispatch"];
+
+/// The fields of `thread_register` its thread's tool does not show:
+/// `lineage_note` (the record works lineage out itself). Display only
+/// ([`argument_schemas`]).
+pub const THREAD_REGISTER_OMITTED: &[&str] = &["lineage_note"];
 
 /// What `item_file`'s tool says of each of its `things`, in place of the
 /// thing's whole shape. Display only: each is read as before
@@ -652,10 +696,15 @@ pub const THREADS_INDEX_ADVERTISED: &[&str] = &["query", "status", "project", "a
 /// what each word says.
 pub const THREADS_INDEX_FLATTENED: &[&str] = &["status", "relation"];
 
-/// What `threads_index`'s tool says to its model: the filters it shows
-/// ([`THREADS_INDEX_ADVERTISED`]) and no other, so a model never guesses a
-/// hidden one (a time, `stale_only`), which the read would let pass unread.
-pub const THREADS_INDEX_SAYS: &str = "List registered threads (title, description, paths, revisions, lineage, status). Read before overlapping work to know whom to ask (`thread_ask_peer`); to search messages inside threads, use threads_search. Filters: `query`, `status`, `project`, `all_projects`, `outcome`, `role`, `parent_thread`, `relation`, `paths`; `include_history` for revisions; paged by `limit`, `cursor`.";
+/// What `threads_index` says of `project`, shown as one name, a list of them
+/// or `null` rather than a union of each. Display only.
+pub const THREADS_INDEX_PROJECT_SAYS: &str = "Ids or names, `projectless` or `all`; else where Memory looks.";
+
+/// What `threads_index`'s tool says to its model: what it lists and when to
+/// read it. Its filters are said by its input alone
+/// ([`THREADS_INDEX_ADVERTISED`]), so no hidden one (a time, `stale_only`),
+/// which the read would let pass unread, is ever named.
+pub const THREADS_INDEX_SAYS: &str = "List registered threads (title, description, paths, lineage, status). Read before overlapping work to know whom to ask (`thread_ask_peer`); to search messages inside threads, use threads_search.";
 
 /// The settings `settings_propose` bundles, by command name: each change
 /// is `{name, args}`, `args` as that command's own tool takes them. Held to
@@ -767,7 +816,8 @@ pub fn said_in_a_line(tool: &str, input: &mut Value) {
 /// each wait, each thing, what closes it and its claim in a line
 /// ([`ITEM_FILE_OPAQUE_WAITS`], [`ITEM_FILE_OPAQUE_THINGS`],
 /// [`ITEM_FILE_OPAQUE_CLOSES_ON`], [`ITEM_FILE_OPAQUE_CLAIM`]); its
-/// `holder` is shown whole. Display only: what the record reads is
+/// `holder`, and `item_hold`'s, by the words it is read by
+/// ([`ITEM_HOLDER_WORDS`]). Display only: what the record reads is
 /// unchanged, a call being read by the command's own schema
 /// ([`argument_schemas`]).
 fn for_threads(command: &str, mut input: Value) -> Value {
@@ -776,19 +826,32 @@ fn for_threads(command: &str, mut input: Value) -> Value {
         "thread.create" => without_properties(&mut input, THREAD_CREATE_OMITTED),
         "item.file" => {
             without_properties(&mut input, ITEM_FILE_OMITTED);
-            for (list, said) in [("waits_on", ITEM_FILE_OPAQUE_WAITS), ("things", ITEM_FILE_OPAQUE_THINGS)] {
+            for (list, items) in [("waits_on", said_in_words_or_null(ITEM_FILE_OPAQUE_WAITS)), ("things", json!({ "type": "object", "description": ITEM_FILE_OPAQUE_THINGS }))] {
                 if let Some(field) = input.pointer_mut(&format!("/properties/{list}")).and_then(Value::as_object_mut) {
-                    field.insert("items".into(), json!({ "type": "object", "description": said }));
+                    field.insert("items".into(), items);
                 }
             }
-            if let Some(Value::Object(properties)) = input.get_mut("properties") {
-                for (field, said) in [("closes_on", ITEM_FILE_OPAQUE_CLOSES_ON), ("claim", ITEM_FILE_OPAQUE_CLAIM)] {
-                    if properties.contains_key(field) {
-                        properties.insert(field.into(), json!({ "type": "object", "description": said }));
-                    }
-                }
+            // `null` waits on nothing, as an item of the list says nothing.
+            if let Some(field) = input.pointer_mut("/properties/waits_on").and_then(Value::as_object_mut) {
+                field.insert("type".into(), json!(["array", "null"]));
+            }
+            for (field, shown) in [
+                ("holder", said_in_words_or_null(ITEM_HOLDER_WORDS)),
+                ("closes_on", said_in_words_or_null(ITEM_FILE_OPAQUE_CLOSES_ON)),
+                ("claim", json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLAIM })),
+            ] {
+                shown_as(&mut input, field, shown);
             }
         }
+        "item.hold" => {
+            without_properties(&mut input, ITEM_HOLD_OMITTED);
+            shown_as(&mut input, "holder", said_in_words(ITEM_HOLDER_WORDS));
+            shown_as(&mut input, "target", json!({ "type": ["string", "null"], "description": ITEM_HOLD_TARGET_SAYS }));
+            shown_as(&mut input, "note", json!({ "type": ["string", "null"] }));
+            shown_as(&mut input, "handoff", json!({ "type": ["object", "null"] }));
+            shown_as(&mut input, "handoff_post", json!({ "type": ["integer", "null"] }));
+        }
+        "thread.register" => without_properties(&mut input, THREAD_REGISTER_OMITTED),
         "contact_channel.cards_set" => without_properties(&mut input, CARDS_SET_OMITTED),
         "settings.propose" | "project.propose" | "ask.edit" => said_in_a_line(&tool_name(command), &mut input),
         _ => match SKILLS_OMITTED.iter().find(|(name, _)| *name == command) {
@@ -799,6 +862,13 @@ fn for_threads(command: &str, mut input: Value) -> Value {
     }
     // What only the fields taken out used is dropped.
     compact_schema(input)
+}
+
+/// `field` of an input shown as `shown`, where the input has it.
+fn shown_as(input: &mut Value, field: &str, shown: Value) {
+    if let Some(property) = input.pointer_mut("/properties").and_then(|properties| properties.get_mut(field)) {
+        *property = shown;
+    }
 }
 
 /// The field no thread's tool shows of a model pick: `speed` (a model's
@@ -856,8 +926,8 @@ fn read_description(read: &str, description: &str) -> String {
 
 /// A read's compacted input as its thread's tool shows it: `threads_index`
 /// shows its everyday filters alone ([`THREADS_INDEX_ADVERTISED`]), two of
-/// them as their words alone ([`THREADS_INDEX_FLATTENED`]). Display only:
-/// what the hub reads is unchanged, a call being read by the read's own
+/// them as their words alone ([`THREADS_INDEX_FLATTENED`]) and `project` in
+/// one line ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is unchanged, a call being read by the read's own
 /// schema ([`argument_schemas`]).
 fn for_read_threads(read: &str, mut input: Value) -> Value {
     if read != "threads.index" {
@@ -872,6 +942,7 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
             }
         }
     }
+    shown_as(&mut input, "project", json!({ "type": ["string", "array", "null"], "items": { "type": "string" }, "description": THREADS_INDEX_PROJECT_SAYS }));
     if let Some(Value::Array(required)) = input.get_mut("required") {
         required.retain(|name| name.as_str().is_some_and(|name| THREADS_INDEX_ADVERTISED.contains(&name)));
     }
@@ -1247,6 +1318,7 @@ const CURATED: &[(&str, &str)] = &[
     ("member_set_notification_prefs", "Change the member's notifications"),
     ("project_set_notifications", "Set whether a project notifies the member"),
     ("notifications_test", "Send a test notification"),
+    ("device_set_node", "Link a device to its machine"),
     ("device_set_push_meta", "Change a device's notifications"),
     ("member_seen", "Mark the member's lists read"),
     ("member_whats_new_seen", "Dismiss What's New"),
@@ -1269,6 +1341,8 @@ const CURATED: &[(&str, &str)] = &[
     ("thread_restore", "Restore a thread's changes"),
     ("thread_rewind", "Rewind a thread to a message"),
     ("thread_rewind_preview", "Preview a thread's rewind"),
+    ("thread_queued_clear", "Cancel several queued messages"),
+    ("thread_queued_list", "List a thread's queued messages"),
     ("thread_allow_paths", "Add folders a thread may use"),
     ("thread_wait_helpers", "Set how a thread waits on its helpers"),
     ("thread_integration_choose", "Choose a thread's integration"),
@@ -1359,6 +1433,7 @@ const CURATED: &[(&str, &str)] = &[
     ("memory_import_sessions", "Bring past sessions into Memory"),
     ("release_whats_new", "Read What's New"),
     ("pill_router_probe", "Look at a pill-router"),
+    (MODELS_SEARCH, "Search models.dev"),
     ("thread_member_messages", "Read the member's messages in a discussion thread"),
     ("wiki_index", "List Wiki docs"),
     ("wiki_read", "Read a Wiki doc"),
@@ -1841,6 +1916,17 @@ pub const JOB_NOT_WAITED: &str = "not waited on: the job is another thread's and
 /// thread may wait on the job could not be read just now (#25899 Minor 3).
 pub const JOB_NOT_CHECKED: &str = "not waited on: the record could not be read just now; wait for it with op_wait or read it with job_output";
 
+/// Why a `job_start` that asked to wait was not waited on, by whether this
+/// thread may wait on its job ([`crate::ops::HubOps::may_wait`]): a read
+/// that failed said as such, never as another thread's job.
+pub(crate) fn job_wait_error(waitable: &Result<bool, String>) -> &'static str {
+    if waitable.is_err() {
+        JOB_NOT_CHECKED
+    } else {
+        JOB_NOT_WAITED
+    }
+}
+
 /// The thread job `job` was started for, as the `job.asked` among a
 /// command's `events` says it: who may wait on it, no read needed.
 fn job_asked_for<'a>(events: &'a [pill_proto::Event], job: &str) -> Option<&'a str> {
@@ -1986,8 +2072,9 @@ pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     // record's, so no View or Sidebar Page writes a disk.
     tools.extend(crate::file_write::agent_write_specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, &tool.name.replacen('_', ".", 1)))));
     // A harness's own sign-in and its CLI on the member's machines, and his
-    // sign-ins for Views (`crate::sign_in_tools`): the owner's assistant's
-    // and Home's alone ([`allowed`]), none core, each found with
+    // sign-ins for Views (`crate::sign_in_tools`): the owner's assistant's,
+    // Home's and, lazily since TP-4, a project's Hive's ([`allowed`]), none
+    // core, each found with
     // `tool_find`; each the one entry for the setting it sends
     // (`pill_proto::SENT_THROUGH_HUB_TOOLS`).
     tools.extend(crate::sign_in_tools::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, crate::sign_in_tools::configured_name(&tool.name)))));
@@ -2299,12 +2386,13 @@ pub enum AssistantCaller {
     /// [`HOME_BOARD_TOOLS`]), as it has no project whose board to use.
     Work,
     /// A project's Hive, its coordinator: the worker's tools and the
-    /// project's orchestration ([`HIVE_TOOLS`], [`HIVE_PREFIXES`]), and
-    /// registering, updating and testing its project's connections; none
-    /// of the workspace's setup (nodes, accounts, providers, plugins,
-    /// dictation, devices, compartments, Git accounts, signing a
-    /// connection in or removing one, contacts), which stays the owner's
-    /// and Home's.
+    /// project's orchestration ([`HIVE_TOOLS`], [`HIVE_PREFIXES`]), and,
+    /// lazily (TP-4, `hive_full_lazy`), every workspace, integration,
+    /// skill, node, harness and settings tool Home has, each still asked
+    /// of the member or refused by the record as for any thread; never the
+    /// owner's own ([`OWNER_ONLY_TOOLS`]) nor its walls ([`HIVE_EXCLUDED`]:
+    /// compartments, folder access, contacts, one-time pairing secrets, what
+    /// would be done at once as the owner or unasked).
     Hive,
     /// A project's thread in a role that is not its Hive (a reader too):
     /// the tools focused work uses ([`WORKER_TOOLS`]); and, when its role
@@ -2490,7 +2578,8 @@ pub const CONTACT_HIVE_TOOLS: &[&str] = &["assistant_note_write", "assistant_not
 /// it stops, archives, steers, renames and links, reorders or empties the
 /// queue of, and wakes only itself and the threads it started
 /// (`run::may_manage_thread`, `run::manages`, `run::worker_reaches`;
-/// `thread.queued_cancel` also a message it sent itself), hands off only
+/// `thread.queued_cancel` and `thread.queued_clear` also a message it sent
+/// itself), hands off only
 /// those (`run::own_or_member`), and moves a thread only into its own
 /// project (`run::thread_move`); it wakes an item only of its own project,
 /// or one it owes or holds (`item::own_project`), and never one parked or
@@ -2658,6 +2747,8 @@ pub const WORKER_TOOLS: &[&str] = &[
     "thread_queued_edit",
     "thread_queued_move",
     "thread_queued_cancel",
+    "thread_queued_clear",
+    "thread_queued_list",
     "wake_set",
     "wake_cancel",
     // Another model's answer to a question (`consult.rs`), a consult
@@ -2746,14 +2837,15 @@ pub const WORKER_TOOLS: &[&str] = &[
     "deliverable_note_update",
     // And the record's own revision, proposal and note commands beside
     // the hub's (DL-3A): a revision added by its bytes' hash, a proposal
-    // accepted or rejected, a note left as a draft (and sent, or one of
-    // its own drafts discarded), and a deliverable archived or brought
-    // back. The record holds each to who may edit the deliverable; all
+    // accepted or rejected, a note left as a draft, its own drafts sent
+    // as one batch (TP-4) or one discarded, and a deliverable archived or
+    // brought back. The record holds each to who may edit the deliverable; all
     // held from a thread that only reads (`READS_ONLY_HELD`). Answering
     // an ask's review is the Hive's (`HIVE_TOOLS`).
     "deliverable_commit_revision",
     "deliverable_resolve_proposal",
     "deliverable_note_add",
+    "deliverable_note_send_batch",
     "deliverable_note_discard",
     "deliverable_archive",
     // And a cloud provider's documents (DL-4, `deliverable_providers`): a
@@ -2887,6 +2979,13 @@ pub const WORKER_TOOLS: &[&str] = &[
 /// in a sandbox its job kept.
 pub const SANDBOX_PREVIEW: &str = "sandbox_preview";
 
+/// The tool that searches models.dev, where the hub offers it
+/// ([`crate::models_dev::FEATURE`]): Home's and the owner's, who may set an
+/// account's models with what it finds, and a project's Hive's as all of
+/// Home's are (found, never in its core list). It reads a public catalog
+/// alone; a sealed thread is refused.
+pub const MODELS_SEARCH: &str = "models_search";
+
 /// The tool that ends the links [`SANDBOX_PREVIEW`] gave to a port early.
 pub const SANDBOX_PREVIEW_REVOKE: &str = "sandbox_preview_revoke";
 
@@ -2982,25 +3081,99 @@ pub const HIVE_TOOLS: &[&str] = &[
     "deliverable_answer_review",
 ];
 
-/// Under the Hive's prefixes, and still the owner's: which compartment a
-/// project is in, which folders its threads read and write on machines, and
-/// the usage settings. A wiki picture's bytes are the
-/// Hive's and a worker's (`wiki_asset_read`: the read keeps each to the
-/// wikis it may read). The member's past messages in a thread it sees are the Hive's
-/// (`thread_member_messages`: the read keeps a thread's sight, its sealed
-/// walls, a contact's conversation out and Memory's floor).
+/// What a project's Hive is never offered though Home is, since its
+/// caller-tier parity (TP-4, `architecture/mcp-tool-parity` §1.2,
+/// `hive_full_lazy`). A project's Hive runs on many turns no word of the
+/// member's starts (a routine's, a check-in's, a peer's or a worker's
+/// message, a reply it awaited coming back), so it has none of these:
+///
+/// - the walls between compartments, which a project's own coordinator
+///   never moves;
+/// - which folders threads read and write on machines ([`FOLDER_ACCESS_TOOLS`]),
+///   and the usage settings, the owner's (ask_01MAA0Z0XNARZZETKACVMH992Y);
+/// - the owner's own contacts, the Personal Assistant's (their tiers let
+///   people into the workspace);
+/// - what mints a one-time secret that lets a screen or a machine in;
+/// - what the hub runs at once as the owner on one of their machines, in
+///   their browser or on their screen, with no ask answered and no direct
+///   word of theirs weighed: a View's action too (refused through a View's
+///   bridge as well, `sidebar_page_bridge::THREADS_OWN_TOOLS`);
+/// - what fills the Memory every open project, Home and the owner's
+///   assistant recall from, unasked;
+/// - the member's own dictation: his words, their notes and his prompt;
+/// - the workspace's settings anyone may send (`Caller::Anyone`): the record
+///   asks the member only of another project's (`setting::routes_through`),
+///   so one of no project is applied at once, unasked. Held here by
+///   `nothing_the_hive_gained_is_applied_unasked`.
+///
+/// Every other workspace, integration, skill, node, harness and settings
+/// tool is the Hive's lazily (found with `tool_find`, in no core list),
+/// still asked of the member or refused by the record as for any thread, and
+/// applied at once only on the member's own direct word (`pill_record`'s
+/// `would_apply_directly`).
 pub const HIVE_EXCLUDED: &[&str] = &[
     "project_set_compartment",
+    "compartment_create",
+    "compartment_update",
+    "compartment_remove",
     "project_set_folder_access",
+    "node_set_folder_access",
+    "workspace_set_folder_access",
     "usage_set_settings",
-    // TP-3: the member's own marks, order and notifications, under the
-    // Hive's prefixes; a project's Hive is given them, if at all, with the
-    // rest of its lazy tools in Wave 4 (TP-4), never by a prefix's chance.
-    "thread_seen",
-    "thread_reorder",
-    "rule_mark",
-    "project_set_notifications",
+    "contact_add",
+    "contact_update",
+    "contact_remove",
+    "contact_channel_style_set",
+    "contact_channel_voice_set",
+    "contact_channel_cards_set",
+    "device_pair_link",
+    "node_join_token",
+    // Run at once as the owner on their machine (TP-4 Review 1 P1-2).
+    crate::integrations::PROFILE_TEST_TOOL,
+    crate::integrations::OWNER_STEP_TOOL,
+    crate::integrations::OWNER_STEP_START_TOOL,
+    crate::integrations::OWNER_STEP_POLL_TOOL,
+    crate::integrations::OWNER_STEP_CANCEL_TOOL,
+    crate::integrations::OWNER_STEP_INPUT_TOOL,
+    crate::integrations::EXTENSION_PAIR_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_START_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL,
+    // Reads a file on the owner's machine, by any path, held to no folder's
+    // access: `files_read_from_node` is.
+    crate::integrations::PLUGIN_CHECK_TOOL,
+    // Runs a View's approved script on its machine at once, Home's Views'
+    // too, with the secrets the hub gives it.
+    "sidebar_page_action_run",
+    // Written straight to the Memory all of the workspace's work recalls.
+    "memory_import_sessions",
+    // The member's own words and prompt, Home's and the owner's.
+    "dictation_status",
+    "dictation_vocab",
+    // Acts on the owner's own screen.
+    "files_reveal",
+    // Anyone's to send, of no project: applied at once, never asked.
+    "workspace_rename",
+    "workspace_name_assistant",
+    "workspace_set_assistant_picture",
+    "member_rename",
+    "model_add",
+    "model_update",
+    "model_remove",
+    "place_remove",
+    "provider_install",
 ];
+
+/// The integration setup tools (`integrations::SETUP_TOOLS`) a project's
+/// Hive may call, audited one by one (TP-4 Review 1 P1-2): none. Even a
+/// plugin's check reads a file on the owner's machine past its folder access.
+pub const HIVE_ALLOWED_SETUP_TOOLS: &[&str] = &[];
+
+/// Every integration setup tool, each either a project's Hive's
+/// ([`HIVE_ALLOWED_SETUP_TOOLS`]) or walled from it ([`HIVE_EXCLUDED`]): one
+/// added to `integrations::SETUP_TOOLS` in neither fails
+/// `every_setup_tool_is_classified_for_the_hive`.
+pub const HIVE_SETUP_TOOLS_CLASSIFIED: &[&[&str]] = &[HIVE_ALLOWED_SETUP_TOOLS, HIVE_EXCLUDED];
 
 /// What a worker whose role writes outside is offered beside its own:
 /// sending on a channel, and reading what was sent.
@@ -3068,13 +3241,16 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::integrations::git_forge::REFRESH_TOOL,
     // Nor does it send an approved email or invite.
     crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
-    // Nor does it add a deliverable's revision, settle a proposal, leave
-    // or discard a note, or archive one.
+    // Nor does it add a deliverable's revision, settle a proposal, leave,
+    // send or discard a note, archive one, or say what an answer to an ask
+    // showing them carried (a Hive that only reads).
     "deliverable_commit_revision",
     "deliverable_resolve_proposal",
     "deliverable_note_add",
+    "deliverable_note_send_batch",
     "deliverable_note_discard",
     "deliverable_archive",
+    "deliverable_answer_review",
     // Nor does it take a resource or give one back, nor pin or mute a
     // board channel: it reads who holds a lease (`board_leases`) alone.
     "resource_take",
@@ -3116,6 +3292,10 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // Nor rewinds a thread: that stops its turn and may put files back. It
     // reads what one would do (`thread_rewind_preview`) alone.
     "thread_rewind",
+    // Nor writes or removes its project's Kept-in-Pill rows: it lists them
+    // (`sidebar_page_contract_store_list`), and `view_contracts` refuses
+    // it too.
+    "sidebar_page_contract_store_upsert",
 ];
 
 /// What a thread in an Isolated VM (`file_write::runs_in_vm`) is never
@@ -3179,6 +3359,9 @@ pub const VM_HELD: &[&str] = &[
     crate::integrations::OWNER_STEP_CANCEL_TOOL,
     crate::integrations::OWNER_STEP_INPUT_TOOL,
     crate::integrations::EXTENSION_PAIR_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_START_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL,
     "integration_profile_secrets_status",
     "integration_install",
     "integration_profile_secret_set",
@@ -3233,6 +3416,10 @@ pub const FILES_WRITE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message
 /// Why a thread that only reads is refused `thread_rewind`.
 pub const REWIND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may read what a rewind would do (`thread_rewind_preview`), never rewind a thread; flag one that needs it to your own Hive (ask_raise or board_post)"}"#;
 
+/// Why a thread that only reads is refused
+/// `sidebar_page_contract_store_upsert`.
+pub const KEPT_ROWS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list its project's Kept-in-Pill rows (`sidebar_page_contract_store_list`), never write or remove one; flag a row that should change to your own Hive (ask_raise or board_post)"}"#;
+
 /// Why a thread that only reads is refused `integration_appdrop_publish`.
 pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list AppDrop links (`integration_appdrop_drops`) and read their crash reports (`integration_appdrop_crashes`), never publish"}"#;
 
@@ -3261,8 +3448,9 @@ pub const READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thre
 /// The tools of the skills the hub keeps (Slice 4 of
 /// `architecture/centralized-skills-and-mcp`): settings, each asked of the
 /// member and done as him once he says yes (`pill_proto::hub_finishes`),
-/// offered to the owner's assistant and Home's threads ([`allowed`]: never
-/// a project's Hive or worker, never a contact's conversation). Never to a
+/// offered to the owner's assistant, Home's threads and, lazily, a
+/// project's Hive ([`allowed`]: never a worker, never a contact's
+/// conversation). Never to a
 /// thread [`kept_from_skills`] holds back, which the hub refuses one
 /// too, however it calls (by name, through `tool_run`, or over the socket:
 /// `WayIn::apply`). The MCP servers the hub keeps have no tool here:
@@ -3306,11 +3494,23 @@ pub const VAULT_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// (`WayIn::apply`), as `record_rows` of `snippets` is (`crate::reads`).
 pub const SNIPPET_TOOLS: &[&str] = &["snippet_save", "snippet_remove"];
 
+/// `secret_login_fill` as a hub says it that fills a login on its own sites
+/// alone ([`Catalog::without_login_anywhere`]).
+const LOGIN_FILL_ON_ITS_SITES: &str = "Type one field of a vaulted login (username, password, or its current TOTP code) into a browser page on the owner's machine, only where the page's HTTPS origin is one of the login's own, as a blanket grant or an approved ask naming the login allows. Answers the login's name and field, never a value.";
+
 /// The tool that sets a View's badge, a thread's only on a hub that offers
 /// them ([`Catalog::without_view_badges`]).
 const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
 /// The tools that give a View its icon.
 const VIEW_ICON_TOOLS: [&str; 2] = ["sidebar_page_upsert", "sidebar_page_update_meta"];
+/// The most changes `settings_propose` says it takes, and where, on a hub
+/// that does not offer bundles across projects
+/// ([`Catalog::without_cross_project_settings`]).
+const SINGLE_PROJECT_CHANGES_MOST: usize = 12;
+/// What its description says of where a bundle's changes are: as offered,
+/// and where bundles across projects are not.
+const CROSS_PROJECT_SAID: &str = "1 to 32 changes, in one or more projects, the workspace, or both.";
+const SINGLE_PROJECT_SAID: &str = "All in one project, or all outside projects.";
 /// What both say of an icon of the View's own.
 const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
 
@@ -3375,6 +3575,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
+    } else if tool == "sidebar_page_contract_store_upsert" {
+        KEPT_ROWS_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
         SNIPPETS_READS_ONLY_REFUSED
     } else {
@@ -3405,11 +3607,15 @@ pub fn allowed(name: &str, caller: &AssistantCaller) -> bool {
         AssistantCaller::Owner => !HIVE_ONLY_TOOLS.contains(&name),
         AssistantCaller::Work => !OWNER_ONLY_TOOLS.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && (!name.starts_with("board_") || HOME_BOARD_TOOLS.contains(&name)) && (!name.starts_with("assistant_") || A2A_TOOLS.contains(&name)),
         // `ask_` is one of the Hive's prefixes: the owner's own ask tools
-        // are taken out first.
+        // are taken out first. Beside its orchestration, everything Home
+        // has (TP-4, `hive_full_lazy`) but its walls ([`HIVE_EXCLUDED`]).
         AssistantCaller::Hive => {
             !OWNER_ONLY_TOOLS.contains(&name)
                 && !HIVE_EXCLUDED.contains(&name)
-                && (WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+                && (WORKER_TOOLS.contains(&name)
+                    || HIVE_TOOLS.contains(&name)
+                    || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+                    || allowed(name, &AssistantCaller::Work))
         }
         AssistantCaller::Worker { drafts_outward } => WORKER_TOOLS.contains(&name) || (*drafts_outward && OUTWARD_TOOLS.contains(&name)),
         AssistantCaller::Contact(caps) => contact_may(name, caps),
@@ -3597,6 +3803,23 @@ pub const WIKI_REVIEW_UNREACHED: &[&str] = &[
 /// calls it.
 pub const WIKI_REVIEW_FILES_REFUSED: &str =
     "a wiki review only reads files on the owner's machines: it never writes, edits, moves, deletes or makes them. Keep the wiki true to them with the wiki tools, and say in your report what a file needs changed";
+
+/// Why a write of the owner's files is refused a thread whose row could not
+/// be read: it may be a wiki review, which changes none.
+const FILES_WRITE_SEAT_UNREAD: &str = "the hub could not check whether this thread may change files on the owner's machines, so nothing was changed: try again";
+
+/// Why [`Tools::dispatch`] refuses a thread `tool` for being a Hive Review
+/// of the wiki, or for perhaps being one: a write of the owner's files is
+/// refused where its `flags` could not be read too, never let through.
+fn wiki_review_refused(tool: &str, flags: Option<ThreadFlags>) -> Option<&'static str> {
+    let writes_files = crate::file_write::is_agent_write_tool(tool);
+    match flags {
+        Some(flags) if !flags.wiki_review => None,
+        Some(_) if writes_files => Some(WIKI_REVIEW_FILES_REFUSED),
+        Some(_) => WIKI_REVIEW_HELD.contains(&tool).then_some(WIKI_REVIEW_DELEGATION_REFUSED),
+        None => writes_files.then_some(FILES_WRITE_SEAT_UNREAD),
+    }
+}
 
 /// Why [`TOOL_RUN`] refuses a wiki review a tool of
 /// [`WIKI_REVIEW_UNREACHED`].
@@ -3914,9 +4137,12 @@ pub fn held_to_workspace_routine(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
 }
 
 /// A list held as a Hive Review of the wiki is: nothing of
-/// [`WIKI_REVIEW_HELD`].
+/// [`WIKI_REVIEW_HELD`], and no write of the owner's files
+/// (`file_write::AGENT_WRITE_TOOLS`), each refused it on either surface
+/// ([`Tools::dispatch`]): so none is listed whole on the full one, nor said
+/// as the nearest to a name it may not call.
 pub fn held_to_wiki_review(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
-    list.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
+    list.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()) && !crate::file_write::is_agent_write_tool(&tool.name));
     list
 }
 
@@ -4093,12 +4319,18 @@ pub const PROJECT_SAID: &[&str] = &["board_channel_pref", "board_grant_set", "bo
 /// record would allow; the record refuses the rest anyway. A project's
 /// Hive and workers are shown no `project` on a tool of
 /// [`OWN_PROJECT_ONLY`]: display only, so a call that names its own is
-/// read as before ([`argument_schemas`] keeps it).
+/// read as before ([`argument_schemas`] keeps it); nor a worker what only
+/// its Hive may say of an item it hands on ([`ITEM_HOLD_HIVES_ALONE`]).
 pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
     let mut held: Vec<ToolSpec> = list.into_iter().filter(|t| allowed(&t.name, caller)).collect();
     if matches!(caller, AssistantCaller::Hive | AssistantCaller::Worker { .. }) {
         for tool in held.iter_mut().filter(|tool| OWN_PROJECT_ONLY.contains(&tool.name.as_str())) {
             without_properties(&mut tool.input, &["project"]);
+        }
+    }
+    if matches!(caller, AssistantCaller::Worker { .. }) {
+        for tool in held.iter_mut().filter(|tool| tool.name == "item_hold") {
+            without_properties(&mut tool.input, ITEM_HOLD_HIVES_ALONE);
         }
     }
     held
@@ -4111,7 +4343,7 @@ pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
 /// name, as calling it would ([`TOOL_RUN`]): read as the node reads them
 /// ([`pill_proto::tool_run`]).
 pub use pill_proto::tool_run::{normalized_name, FIND_NAMES, RUN_DEPTH, RUN_NAMES, TOOL_FIND, TOOL_RUN};
-use pill_proto::tool_run::{run_shape, Shape};
+use pill_proto::tool_run::{reads_from_folder, run_shape, Shape};
 /// The two tools of the tiered surface, made here rather than from the
 /// record's commands and reads.
 pub const META_TOOLS: &[&str] = &[TOOL_FIND, TOOL_RUN];
@@ -4121,6 +4353,10 @@ pub const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 /// What `tool_find`'s own description (its index of the caller's other
 /// tools) may come to, in bytes.
 pub const FIND_INDEX_BYTES: usize = 1_536;
+/// [`FIND_INDEX_BYTES`] for a project's Hive (TP-4): it finds Home's tools
+/// besides its own, so its index says each family by name alone, and its core
+/// list is no larger than before it found them.
+pub const HIVE_FIND_INDEX_BYTES: usize = 1_000;
 /// The most tools one `tool_find` answers with.
 pub const FIND_MOST: usize = 8;
 /// The most tools one `tool_find` answers with when a `family` is named:
@@ -4265,7 +4501,7 @@ pub fn listed_for_with(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: c
     if surface == crate::config::ToolSurface::Full || tier_of(caller).is_none() {
         return held;
     }
-    advertised(split_with(held, caller, promoted))
+    advertised(split_with(held, caller, promoted), caller)
 }
 
 /// [`listed_for`], as `listing` lists it ([`split_as`]).
@@ -4273,7 +4509,7 @@ pub fn listed_for_as(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: cra
     if surface == crate::config::ToolSurface::Full || tier_of(caller).is_none() {
         return held;
     }
-    let mut list = advertised(split_as(held, caller, listing));
+    let mut list = advertised(split_as(held, caller, listing), caller);
     for tool in &mut list {
         without_properties(&mut tool.input, listing.hides(&tool.name));
     }
@@ -4283,7 +4519,7 @@ pub fn listed_for_as(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: cra
 /// A split list as it is advertised: [`TOOL_FIND`] and [`TOOL_RUN`] first,
 /// where anything is left to find, then the listed tools by name, each
 /// schema whole.
-fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>)) -> Vec<ToolSpec> {
+fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>), caller: &AssistantCaller) -> Vec<ToolSpec> {
     listed.sort_by(|a, b| a.name.cmp(&b.name));
     for tool in &mut listed {
         tool.input = without_refs(&tool.input);
@@ -4291,7 +4527,7 @@ fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>)) -> Vec<Too
     if unlisted.is_empty() {
         return listed;
     }
-    let mut out = vec![tool_find_spec(&unlisted), tool_run_spec()];
+    let mut out = vec![tool_find_spec(&unlisted, find_index_bytes(caller)), tool_run_spec()];
     out.extend(listed);
     out
 }
@@ -4367,15 +4603,16 @@ const FIND_SAYS: &str = "Find a tool you may call that is not listed here, by wh
 
 /// `tool_find`'s description: what it is for, and an index of the caller's
 /// unlisted tools, one line a family (`board (12): delete, edit, …`), the
-/// same for the same tools and never over [`FIND_INDEX_BYTES`]. Each line
-/// shows as many of its family's tools (the family's prefix left off) as
+/// same for the same tools and never over `most` bytes
+/// ([`find_index_bytes`]). Each line shows as many of its family's tools (the family's prefix left off) as
 /// its share of the room holds. Where every family's head with its count
-/// is more than the room (Home's and the owner's many families), each is
-/// said by its name alone, so every family is still said, `u`..`z` too.
-pub fn find_index(unlisted: &[ToolSpec]) -> String {
+/// is more than the room (Home's, the owner's and a Hive's many families),
+/// each is said by its name alone, so every family is still said, `u`..`z`
+/// too.
+pub fn find_index(unlisted: &[ToolSpec], most: usize) -> String {
     let families = families(unlisted);
     let mut heads: Vec<String> = families.iter().map(|(family, names)| format!("{family} ({})", names.len())).collect();
-    let mut room = FIND_INDEX_BYTES.saturating_sub(FIND_SAYS.len());
+    let mut room = most.saturating_sub(FIND_SAYS.len());
     let mut lines: Vec<String> = Vec::new();
     // Every family's head first, as many as fit, so none is left unsaid
     // while another lists its tools.
@@ -4421,11 +4658,20 @@ pub fn find_index(unlisted: &[ToolSpec]) -> String {
     said
 }
 
-/// `tool_find`, for a caller whose unlisted tools are `unlisted`.
-pub fn tool_find_spec(unlisted: &[ToolSpec]) -> ToolSpec {
+/// What `tool_find`'s description may come to for `caller`, in bytes.
+pub fn find_index_bytes(caller: &AssistantCaller) -> usize {
+    match caller {
+        AssistantCaller::Hive => HIVE_FIND_INDEX_BYTES,
+        _ => FIND_INDEX_BYTES,
+    }
+}
+
+/// `tool_find`, for a caller whose unlisted tools are `unlisted`, its index
+/// within `most` bytes.
+pub fn tool_find_spec(unlisted: &[ToolSpec], most: usize) -> ToolSpec {
     ToolSpec {
         name: TOOL_FIND.into(),
-        description: find_index(unlisted),
+        description: find_index(unlisted, most),
         input: json!({
             "type": "object",
             "properties": {
@@ -4775,12 +5021,13 @@ const ROW_NOT_READS: &[&str] = &["new", "create", "add", "file", "raise", "start
 
 /// What [`RECORD_ROWS`] scores over its words when a query reads rows:
 /// above any tool that only shares a collection's noun with it (an
-/// `item_*`, `ask_*`, `wake_*` or `job_*` tool, `items_closed`: 10 to 14),
+/// `item_*`, `ask_*`, `wake_*` or `job_*` tool, `items_closed`: 10 to 14) or
+/// also says `list` (`thread_queued_list` for `list jobs of my threads`),
 /// and at least the two words [`listed_matches`] holds a listed tool to.
 /// Never for a write, a job's log or a transcript ([`ROW_NOT_READS`]:
 /// `job_output` and `recall_read` read those), nor closed rows. What
 /// [`THREADS_INDEX`] scores over its words when a query reads threads, too.
-const ROWS_READ_SCORE: usize = 20;
+const ROWS_READ_SCORE: usize = 24;
 
 /// Whether `asked` (a query's words) reads open rows of the record: it
 /// names a collection ([`ROW_NOUNS`], or `in_rows`: `tool_find`'s family is
@@ -5764,6 +6011,43 @@ fn hive_notice_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) ->
     }
 }
 
+/// For a project's worker calling a built-in tool only its Hive is offered
+/// (`queue_run_next`): whose it is and what to do instead, the whole of its
+/// refusal, with no nearest tool offered in its place. None for anything
+/// else, refused as ever ([`not_one_of`]).
+///
+/// `built_in` is Pill's own catalog ([`Catalog`]), the same for every
+/// workspace: a name that is not in it (an integration's, an MCP server's,
+/// one made up under a Hive's prefix) is told nothing here, so this never
+/// says what the owner has connected. What is the owner's alone, or of his
+/// contacts, is told nothing either, looked at before anything is said of
+/// the Hive. Each kind of caller is named: a new one is decided on, never
+/// told a worker's words by chance.
+fn hive_only_hint(name: &str, built_in: &[ToolSpec], caller: &AssistantCaller) -> Option<String> {
+    match caller {
+        AssistantCaller::Worker { .. } => {}
+        AssistantCaller::Owner | AssistantCaller::Work | AssistantCaller::Hive | AssistantCaller::Contact(_) => return None,
+    }
+    let name = name.trim().to_lowercase().replace(['.', '-'], "_");
+    let name = name.as_str();
+    if OWNER_ONLY_TOOLS.contains(&name) || name.starts_with("assistant_") || name.starts_with("contact_") {
+        return None;
+    }
+    // The Hive's notices have words of their own ([`hive_notice_hint`]).
+    if matches!(name, "notice_post" | "notice_withdraw") {
+        return None;
+    }
+    let hives = !allowed(name, caller) && allowed(name, &AssistantCaller::Hive) && built_in.iter().any(|tool| tool.name == name);
+    hives.then(|| format!("`{name}` is a Hive-only tool: finish your task and say in your report if the Hive should run it"))
+}
+
+/// Why a thread may not call `name`: that it is its Hive's
+/// ([`hive_only_hint`]), else that it is none of its tools, with the
+/// nearest it may call ([`not_one_of`]).
+fn refused_tool(name: &str, among: &[ToolSpec], built_in: &[ToolSpec], caller: &AssistantCaller) -> String {
+    hive_only_hint(name, built_in, caller).unwrap_or_else(|| not_one_of(name, among, caller))
+}
+
 /// For a name a model reaches for to look rows up (`item_get`,
 /// `items_list`, `record_read`, `project_get_check_in_ledger`, `job_status`), the tool
 /// that reads them and how, said before the nearest names (which, read by
@@ -5886,7 +6170,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     match tool {
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
+        _ if SAVES_TO_FOLDER.contains(&tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
         crate::git_handoff::REMOTE_REFS => true,
@@ -6105,12 +6389,17 @@ pub fn read_deadline_for(tool_wait_ms: Option<u64>) -> std::time::Duration {
     }
 }
 
+/// The saves into a thread's own folder: a file of up to 64 MiB carried
+/// there a chunk at a time ([`crate::file_save`]).
+const SAVES_TO_FOLDER: [&str; 4] = [crate::file_save::ATTACHMENT_SAVE, crate::file_save::FILES_SAVE_FROM_NODE, crate::file_save::WIKI_ASSET_SAVE, crate::deliverables::SAVE];
+
 /// How many lines of the call log tests read back.
 const CALL_LOG_KEPT: usize = 64;
 
 /// Whether a call waits by design (a long poll): a `board_read` or a
 /// `board_task_claim` (of no one task) with a `wait`, `recall_ask`, a
-/// blocking `thread_ask_peer`, a blocking `consult_model` (the default).
+/// blocking `thread_ask_peer`, a blocking `consult_model` (the default), or
+/// a call whose file is read where the thread runs ([`reads_from_folder`]).
 /// As the node judges how long to wait for it (`node::tools::wait_for`).
 /// A `thread_ask_peer` with a `wait` and no `blocking` is admitted as one
 /// too: the hub reads it as blocking, and holds it no longer than a read
@@ -6141,15 +6430,48 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // An approved email or invite sent on the machine that keeps its
         // integration, as `integration_exec` runs there.
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        // A file of up to 64 MiB carried into the thread's folder a chunk
-        // at a time (`crate::file_save`) may take minutes.
-        crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
+        // A file carried into the thread's folder may take minutes.
+        _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        // A sign-in the hub runs, finished on its poll, waits for its trade.
+        crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
         "board_read" => asks_to_wait(arguments),
         "board_task_claim" => asks_to_wait(arguments) && arguments.get("seq").is_none_or(Value::is_null),
-        _ => false,
+        // A file read where the thread runs, a piece at a time (up to 20 s
+        // each), may take minutes.
+        _ => reads_from_folder(tool, arguments),
+    }
+}
+
+/// How a call is let in and judged slow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// A short call.
+    Short,
+    /// A call that waits by design ([`long_poll`]).
+    Waits,
+    /// A call let in as a long one for the file it carries to or from the
+    /// thread's folder ([`reads_from_folder`], [`SAVES_TO_FOLDER`]): its time
+    /// is work, not waiting.
+    CarriesFile,
+}
+
+impl Held {
+    pub fn of(tool: &str, arguments: &Value) -> Held {
+        if !long_poll(tool, arguments) {
+            Held::Short
+        } else if SAVES_TO_FOLDER.contains(&tool) || reads_from_folder(tool, arguments) {
+            Held::CarriesFile
+        } else {
+            Held::Waits
+        }
+    }
+
+    /// Whether it is let in with the long polls.
+    fn long(self) -> bool {
+        self != Held::Short
     }
 }
 
@@ -6255,22 +6577,24 @@ impl BusyLog {
 }
 
 /// The line logged for a call that took longer than `threshold_ms`: a
-/// short call by its whole time; a long poll, which waits by design and
-/// reads again on every wake, by its wait for a turn and its longest single
-/// read or write alone, never their sum over its wakes. None when it was
+/// short call, or one that carries a file, by its whole time; one that
+/// waits by design and reads again on every wake, by its wait for a turn
+/// and its longest single read or write alone, never their sum over its
+/// wakes. Its `long_poll` says which turns it took. None when it was
 /// not slow. `stalled`: the phase a call cut short stood in.
 #[allow(clippy::too_many_arguments)]
-pub fn slow_call_line(tool: &str, thread: &ThreadId, call: &str, long_poll: bool, times: &crate::record::CallTimes, response_bytes: usize, in_flight_now: usize, threshold_ms: u64, stalled: Option<crate::record::CallPhase>) -> Option<String> {
+pub fn slow_call_line(tool: &str, thread: &ThreadId, call: &str, held: Held, times: &crate::record::CallTimes, response_bytes: usize, in_flight_now: usize, threshold_ms: u64, stalled: Option<crate::record::CallPhase>) -> Option<String> {
     use crate::record::CallPhase;
-    let judged = if long_poll { times.admit_ms + times.worst_op_ms } else { times.total_ms };
+    let waits = held == Held::Waits;
+    let judged = if waits { times.admit_ms + times.worst_op_ms } else { times.total_ms };
     if judged <= threshold_ms {
         return None;
     }
     let long_phase = if times.admit_ms > 0 && times.admit_ms >= times.worst_op_ms { CallPhase::QueueWait } else { times.worst_op_phase };
-    let phase = stalled.unwrap_or(if long_poll { long_phase } else { times.dominant });
+    let phase = stalled.unwrap_or(if waits { long_phase } else { times.dominant });
     Some(format!(
-        "pill-hub: slow tool call tool={tool} thread={thread} call={call} phase={phase} total_ms={} queue_wait_ms={} handler_ms={} store_ms={} worst_op_ms={} reads={} writes={} in_flight={} in_flight_now={in_flight_now} response_bytes={response_bytes} long_poll={long_poll}",
-        times.total_ms, times.queue_wait_ms, times.handler_ms, times.store_ms, times.worst_op_ms, times.reads, times.writes, times.in_flight
+        "pill-hub: slow tool call tool={tool} thread={thread} call={call} phase={phase} total_ms={} queue_wait_ms={} handler_ms={} store_ms={} worst_op_ms={} reads={} writes={} in_flight={} in_flight_now={in_flight_now} response_bytes={response_bytes} long_poll={}",
+        times.total_ms, times.queue_wait_ms, times.handler_ms, times.store_ms, times.worst_op_ms, times.reads, times.writes, times.in_flight, held.long()
     ))
 }
 
@@ -6361,8 +6685,72 @@ pub fn command_id(thread: &ThreadId, call: &str, command: &str, key: Option<&str
 /// back. A thread reads an ask's count only through `record.rows`, over
 /// the waiters it sees. Nor with what a proposed project hands its setup
 /// discussion (`metadata`, up to 32 KiB): the thread sent it in this very
-/// call, and the ask's own words say it is included.
+/// call, and the ask's own words say it is included. Nor with its long
+/// texts whole ([`compact_raised`]).
 pub(crate) fn command_answer(applied: &pill_proto::Applied) -> Value {
+    let mut answer = whole_command_answer(applied);
+    if matches!(applied.output, pill_proto::Output::Raised { .. }) {
+        if let Some(bytes) = answer.pointer_mut("/output/ask").and_then(compact_raised) {
+            answer["compacted"] = json!(true);
+            answer["original_bytes"] = json!(bytes);
+        }
+    }
+    answer
+}
+
+/// What the ask in a thread's answer is brought down to where a long text
+/// in it is cut, in bytes of JSON: with what goes around it (its revision,
+/// a note), under 2 KB.
+const RAISED_ASK_BYTES: usize = 1_600;
+
+/// The most one cut text of a raised ask keeps, tried in turn until the
+/// ask fits [`RAISED_ASK_BYTES`]: a proposal says one text several times
+/// over (its words, the command it replays, its blocks).
+const RAISED_TEXT_KEEPS: [usize; 4] = [crate::projection::ENTRY_TEXT_BYTES, 256, 128, 64];
+
+/// Cuts every text of a raised ask longer than
+/// [`crate::projection::ENTRY_TEXT_BYTES`] as sent, on a character's
+/// boundary with `…` after: what the thread sent in this very call (a
+/// routine's whole prompt), or what the hub wrote for the member to read (a
+/// plugin's facts). The ask kept for the member is whole. Its title stays as
+/// it is, and so does every shorter text. Gives back the ask's size before,
+/// or None where nothing was cut and it is untouched.
+fn compact_raised(ask: &mut Value) -> Option<usize> {
+    use crate::projection::{json_bytes, truncate_json_bytes, ENTRY_TEXT_BYTES};
+    /// Cuts each long text under `value` to `keep`; whether any was.
+    fn cut(value: &mut Value, keep: usize) -> bool {
+        match value {
+            Value::String(text) => {
+                let long = truncate_json_bytes(text, ENTRY_TEXT_BYTES).1;
+                if long {
+                    *text = truncate_json_bytes(text, keep).0;
+                }
+                long
+            }
+            // Each looked at: none is skipped once one was cut.
+            Value::Array(items) => items.iter_mut().fold(false, |any, item| cut(item, keep) | any),
+            Value::Object(fields) => fields.values_mut().fold(false, |any, field| cut(field, keep) | any),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    let whole = ask.clone();
+    for keep in RAISED_TEXT_KEEPS {
+        let mut shorter = whole.clone();
+        let fields = shorter.as_object_mut()?;
+        if !fields.iter_mut().filter(|(name, _)| *name != "title").fold(false, |any, (_, field)| cut(field, keep) | any) {
+            return None;
+        }
+        *ask = shorter;
+        if json_bytes(ask) <= RAISED_ASK_BYTES {
+            break;
+        }
+    }
+    Some(json_bytes(&whole))
+}
+
+/// [`command_answer`] with each text of a raised ask whole: what a View's
+/// bridge answers the member viewing it, whose own command it was.
+pub(crate) fn whole_command_answer(applied: &pill_proto::Applied) -> Value {
     let mut answer = json!({ "output": applied.output, "revision": applied.revision });
     if matches!(applied.output, pill_proto::Output::Raised { .. }) {
         if let Some(ask) = answer["output"]["ask"].as_object_mut() {
@@ -6405,6 +6793,17 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
     }
 }
 
+/// What a worker is told of the `auto_dispatch: true` it handed an item on
+/// with: that is Hive's or the member's to say, so the record handed the
+/// item on as if it had been left out (`reduce::item::hold`).
+pub const AUTO_DISPATCH_IGNORED_NOTE: &str = "auto_dispatch ignored: Hive/member restarts";
+
+/// [`AUTO_DISPATCH_IGNORED_NOTE`], on an `item_hold` that asked for it.
+fn hold_note(tool: &str, applied: &pill_proto::Applied) -> Option<&'static str> {
+    let ignored = tool == "item_hold" && applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ItemHeld && event.detail["auto_dispatch_ignored"] == true);
+    ignored.then_some(AUTO_DISPATCH_IGNORED_NOTE)
+}
+
 /// The note a command's answer carries, and whether it is a retry: a call
 /// the record matched to what this thread made a moment ago
 /// ([`retry_note`], never one replayed by its key already) says so, and
@@ -6413,6 +6812,9 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
 pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<(String, bool)> {
     if let Some(note) = retry_note(tool, applied).filter(|_| !applied.replayed) {
         return Some((note, true));
+    }
+    if let Some(note) = hold_note(tool, applied) {
+        return Some((note.to_owned(), false));
     }
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
@@ -6655,9 +7057,8 @@ async fn begun(start: &CallStart) {
 /// Whether `tool` is one of the hub's own (none of the record's reads) that
 /// may be stopped where it stands ([`Tools::stoppable`]).
 fn stoppable_hub_tool(tool: &str) -> bool {
-    // An `op_wait` given up lets go of what it waited on, never stops it.
+    // `op_wait` is none of them: it writes as it answers.
     tool == TOOL_FIND
-        || tool == crate::ops::WAIT
         // The handoffs listed from the hub's own store, and origin's refs:
         // given up, the git asking origin is ended.
         || matches!(tool, crate::git_handoff::LIST | crate::git_handoff::REMOTE_REFS)
@@ -6817,6 +7218,15 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not search models.dev lists them
+    /// (`models_dev::FEATURE`): [`MODELS_SEARCH`] neither seen nor found. A
+    /// call of it is refused by the read itself.
+    pub fn without_models_search(mut self) -> Catalog {
+        self.list.retain(|tool| tool.name != MODELS_SEARCH);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer agents' vault writes (AVW-1):
     /// `secret_store` is neither listed, found with `tool_find`, nor run.
     pub fn without_agent_vault_writes(mut self) -> Catalog {
@@ -6865,6 +7275,22 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer bundles across projects
+    /// (`command::CROSS_PROJECT_SETTINGS_FEATURE`) lists them:
+    /// `settings_propose` says one project a bundle and at most
+    /// [`SINGLE_PROJECT_CHANGES_MOST`] changes. The record takes a wider one
+    /// all the same.
+    pub fn without_cross_project_settings(mut self) -> Catalog {
+        for tool in self.list.iter_mut().filter(|tool| tool.name == "settings_propose") {
+            tool.description = tool.description.replace(CROSS_PROJECT_SAID, SINGLE_PROJECT_SAID);
+            if let Some(most) = tool.input.pointer_mut("/properties/changes/maxItems") {
+                *most = json!(SINGLE_PROJECT_CHANGES_MOST);
+            }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog without these of the hub's own tools
     /// ([`hub_tools`], [`crate::Config::withheld_tools`]): in no list, found
     /// by no search, and refused when called anyway ([`Tools::dispatch`]).
@@ -6895,6 +7321,33 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that fills a login on its own sites alone
+    /// (`vault::LOGIN_ANYWHERE`) lists them: `secret_login_fill` into a
+    /// browser page and nothing else, and `job_start` with no `secret_ask`.
+    /// What a call's arguments are read against is as it was, so one naming
+    /// more is told why it is refused.
+    pub fn without_login_anywhere(mut self) -> Catalog {
+        for spec in &mut self.list {
+            match spec.name.as_str() {
+                "secret_login_fill" => {
+                    spec.description = LOGIN_FILL_ON_ITS_SITES.to_owned();
+                    without_properties(&mut spec.input, &["via", "pid", "window_id", "control", "focused", "delivery_mode"]);
+                    for (field, said) in [("target", "Required: the tab it fills, a `targetId` from `dia_tab_create`."), ("node", "The machine whose browser it fills; left out: the thread's own.")] {
+                        if let Some(told) = spec.input["properties"].get_mut(field).and_then(|field| field.get_mut("description")) {
+                            *told = json!(said);
+                        }
+                    }
+                }
+                "job_start" => without_properties(&mut spec.input, &["secret_ask"]),
+                _ => continue,
+            }
+            // The definitions it alone used go with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer the appearance settings
     /// (`ui_prefs::APPEARANCE_FEATURE`) lists them: `member_set_ui_prefs`
     /// says nothing of `appearance`, so no agent changes what no screen
@@ -6903,6 +7356,20 @@ impl Catalog {
         for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
             without_properties(&mut spec.input, &["appearance"]);
             // The definitions it alone used go with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer the app's languages
+    /// (`ui_prefs::I18N_CHINESE_FEATURE`) lists them: `member_set_ui_prefs`
+    /// says nothing of `locale`, so no agent sets what no screen speaks. What
+    /// a call's arguments are read against is as it was.
+    pub fn without_locale(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
+            without_properties(&mut spec.input, &["locale"]);
+            // The definition it alone used goes with it.
             spec.input = compact_schema(std::mem::take(&mut spec.input));
         }
         self.digest = digest_of(&self.list);
@@ -6925,6 +7392,16 @@ impl Catalog {
         }
         self.commands.remove(VIEW_BADGE_TOOL);
         self.schemas.remove(VIEW_BADGE_TOOL);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools of a hub that does not offer cards of blocks
+    /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
+    /// them, and is as it was before there were any. What a call's arguments
+    /// are read against is as it was.
+    pub fn without_card_blocks(mut self) -> Catalog {
+        self.list.iter_mut().for_each(crate::cards::blocks::unsaid);
         self.digest = digest_of(&self.list);
         self
     }
@@ -7148,6 +7625,7 @@ impl Tools {
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -7364,15 +7842,23 @@ impl Tools {
     /// read of its row. Unread: neither (the record still refuses what it
     /// may not send, and it finds what it is not listed).
     async fn thread_flags(&self, thread: &ThreadId) -> ThreadFlags {
+        self.thread_flags_read(thread).await.unwrap_or_default()
+    }
+
+    /// [`Tools::thread_flags`], or `None` where they could not be read or
+    /// the record has no such thread: for a check that must refuse then.
+    async fn thread_flags_read(&self, thread: &ThreadId) -> Option<ThreadFlags> {
         let id = thread.clone();
-        self.way.record.read_fast(move |store| thread_flags(store, &id)).await.unwrap_or_default()
+        let read = self.way.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())?.map(|row| thread_flags_of(store, &row)).transpose());
+        read.await.ok().flatten()
     }
 
     /// Every tool a thread may call: the hub's, held to its caller and to
     /// what its channels do, for a workspace routine's run (`flags.routine`,
     /// [`Tools::thread_flags`]) to no channel tool, its channels not
     /// read at all, and for a Hive Review of the wiki (`flags.wiki_review`)
-    /// to nothing of [`WIKI_REVIEW_HELD`]. What it is listed is this, or
+    /// to nothing of [`WIKI_REVIEW_HELD`] nor a write of the owner's files
+    /// ([`held_to_wiki_review`]). What it is listed is this, or
     /// under the tiered surface its advertised part ([`listed_for`]).
     async fn held_for(&self, thread: &ThreadId, caller: &AssistantCaller, flags: ThreadFlags) -> Vec<ToolSpec> {
         // What its row says of its list, in one read on the short readers
@@ -7413,7 +7899,7 @@ impl Tools {
     /// The hub's tools held to `caller` and to what its channels do
     /// (`actions`; none for a workspace routine's run, `flags.routine`,
     /// which is held to no channel tool), for a Hive Review of the wiki
-    /// (`flags.wiki_review`) to nothing of [`WIKI_REVIEW_HELD`], with a
+    /// (`flags.wiki_review`) to what [`held_to_wiki_review`] leaves, with a
     /// sandbox's own tools for any caller but a contact's:
     /// [`Tools::held_for`] before what only a thread's lineage says
     /// (whether it only reads, or is kept from skills).
@@ -7792,7 +8278,8 @@ impl Tools {
     /// it passes; a command is never cut short. A slow call is logged.
     async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &CallStart) -> Ran {
         let (_active, _) = Counted::enter(&self.active);
-        let long = long_poll(&frame.tool, &frame.arguments);
+        let held = Held::of(&frame.tool, &frame.arguments);
+        let long = held.long();
         let deadline = (self.stoppable(&frame.tool) && !long).then(|| self.read_deadline());
         let run = async {
             let turn = match self.admit(&frame.tool, long).await {
@@ -7836,7 +8323,7 @@ impl Tools {
         let (ran, stalled) = ran;
         let bytes = ran.content.len() + ran.error.as_ref().map_or(0, String::len);
         let threshold = self.slow_call_ms.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(line) = slow_call_line(&frame.tool, &frame.thread, &frame.call, long, &timing.times(), bytes, self.active_calls(), threshold, stalled) {
+        if let Some(line) = slow_call_line(&frame.tool, &frame.thread, &frame.call, held, &timing.times(), bytes, self.active_calls(), threshold, stalled) {
             self.log_call(line);
         }
         ran
@@ -7863,8 +8350,11 @@ impl Tools {
     /// `tool` is the tool a call runs: a `tool_run` call's is the tool it
     /// names ([`unwrapped`]), so cancelling one that runs a read stops it as
     /// a direct call of the read would be, and one that runs a command lets
-    /// it finish. The hub's own reads that change nothing ([`stoppable_hub_tool`])
-    /// may be stopped too.
+    /// it finish. The hub's own reads that change nothing
+    /// ([`stoppable_hub_tool`]) may be stopped too. `op_wait` is no such
+    /// read: it takes what it answers with, so once begun it is given up
+    /// ([`crate::ops::HubOps::give_up`]), never stopped midway, as
+    /// `op_cancel` and a `job_start` that waits are.
     fn stoppable(&self, tool: &str) -> bool {
         stoppable_hub_tool(tool) || self.catalog().reads.get(tool).is_some_and(|read| !pill_proto::reads::READS_THAT_WRITE.contains(read))
     }
@@ -7875,9 +8365,12 @@ impl Tools {
     /// job is stopped on the node running it (`asker`'s `CancelAsk`). So is
     /// any call that has not started its work ([`CallStart`]): a command
     /// still waiting for its turn or being checked is never sent. A command
-    /// that started is let finish as it would have, its answer kept (and
-    /// sent, for nobody to read). A cancel from a node that does not hold the
-    /// thread, or for a call answered already or never had, changes nothing.
+    /// that started (an `op_wait` too) is let finish as it would have, its
+    /// answer kept (and sent, for nobody to read). Of a call answered
+    /// already, whose answer is still on its way, nothing is let go
+    /// ([`crate::ops::HubOps::answer_dropped`]): its node stopped waiting
+    /// for it. A cancel from a node that does not hold the thread, or for a
+    /// call never had, changes nothing.
     pub fn cancel(&self, node: &NodeId, cancel: &CancelToolCall) {
         if !self.holds(node, &cancel.thread) {
             return;
@@ -7918,15 +8411,57 @@ impl Tools {
                 self.peer_waits.give_up(&cancel.thread, &cancel.call);
                 // A blocking consult stops, and is said as cancelled.
                 self.consults.give_up(&cancel.thread, &cancel.call);
-                // A `job_start` waiting on its job, or an `op_cancel`, stops
-                // waiting and commits nothing more: a job's end it would
-                // have answered is told to the thread as it would have been.
+                // An `op_wait`, an `op_cancel` or a `job_start` waiting on
+                // its job stops waiting, and its answer lets nothing go: a
+                // job's end or a peer's answer it would have answered is
+                // told to the thread as it would have been. A write of it
+                // still in the record's queue is skipped
+                // (`Record::hub_while`).
                 self.ops.give_up(&cancel.thread, &cancel.call);
                 drop(kept);
                 self.log_call(format!("pill-hub: thread {}'s call {} is no longer waited for by its node: a command, it is let finish ({stood})", cancel.thread, cancel.call));
             }
-            None => {}
+            None => drop(kept),
         }
+        // After the give-up, so an answer made meanwhile is either not held
+        // for the node's word at all or let go of here.
+        self.ops.answer_dropped(&cancel.thread, &cancel.call);
+    }
+
+    /// `node` says what became of a frame it was sent. Of a call's answer
+    /// ([`result_id`]): whether the call still waited for it as it came, so
+    /// what an `op_wait` answered is let go only where its thread has it
+    /// ([`crate::ops`]). A call whose harness stopped waiting in the moment
+    /// its answer was handed over is said to have it all the same. Any other
+    /// frame is not these tools'.
+    pub fn applied(&self, node: &NodeId, applied: &Applied) {
+        let Some((thread, call)) = answered_by(&applied.id) else { return };
+        if !self.holds(node, &thread) {
+            return;
+        }
+        if applied.ok {
+            self.ops.answer_taken(&thread, call);
+        } else {
+            self.ops.answer_dropped(&thread, call);
+        }
+    }
+
+    /// `thread`'s call `call` is answered by this hub itself, with no node
+    /// to say it has the answer: its thread has what it answered, unless it
+    /// was refused.
+    fn answered_here(&self, thread: &ThreadId, call: &str, answered: bool) {
+        if answered {
+            self.ops.answer_taken(thread, call);
+        } else {
+            self.ops.answer_dropped(thread, call);
+        }
+    }
+
+    /// The id of an answer to `frame` that says nothing of its call: one of
+    /// its own each time, so the node's word of it is never taken for its
+    /// word of the call's answer ([`answered_by`]).
+    pub(crate) fn transient_id(&self, frame: &ToolCallFrame) -> String {
+        format!("{}{TRANSIENT}{}", result_id(frame), self.way.fresh_ulid())
     }
 
     /// Whether `thread` lives on `node`.
@@ -8018,8 +8553,13 @@ impl Tools {
         // itm_01MAG1TKSCJ538VP4VX1DKNATX) would pass over the real answer to
         // the same call sent again. The thread stays the id's second part,
         // where a sandbox's link reads whose it is (`nodes::link_scope`).
-        let id = if transient { format!("{}:transient:{}", result_id(&frame), self.way.fresh_ulid()) } else { result_id(&frame) };
+        let id = if transient { self.transient_id(&frame) } else { result_id(&frame) };
         let (text, content, error, images) = bounded_result_with_id(&frame, id, content, error, images);
+        if error.is_some() {
+            // The node is sent an error (its answer was too large, say), not
+            // what the call answered: nothing of it is let go.
+            self.ops.answer_dropped(&frame.thread, &frame.call);
+        }
         {
             let mut kept = self.kept();
             if kept.in_flight.get(&key).is_some_and(|call| call.serial == serial) {
@@ -8033,6 +8573,9 @@ impl Tools {
                 kept.order.push_back(key);
                 while kept.order.len() > KEEP {
                     if let Some(oldest) = kept.order.pop_front() {
+                        // Never sent again: what it was to let go stays to
+                        // be told, and what it took goes back to the runner.
+                        self.ops.answer_dropped(&oldest.0, &oldest.1);
                         kept.answers.remove(&oldest);
                     }
                 }
@@ -8135,7 +8678,7 @@ impl Tools {
             let (listed_now, unlisted) = split_as(held.clone(), &caller, &listing);
             if !tiered || unlisted.is_empty() {
                 let name = if *via == Via::Direct { frame.tool.as_str() } else { TOOL_RUN };
-                return (String::new(), Some(not_one_of(name, &held, &caller)));
+                return (String::new(), Some(refused_tool(name, &held, &self.catalog().list, &caller)));
             }
             match via {
                 Via::BadToolRun(why) => return (String::new(), Some(refusal_for(&frame.arguments, &listed_now, &unlisted, why))),
@@ -8205,7 +8748,7 @@ impl Tools {
     /// Why `tool` is not a tool the thread may call, with the nearest it
     /// may: read from what it is allowed, never more.
     async fn refused(&self, thread: &ThreadId, caller: &AssistantCaller, tool: &str) -> String {
-        not_one_of(tool, &self.held_for(thread, caller, self.thread_flags(thread).await).await, caller)
+        refused_tool(tool, &self.held_for(thread, caller, self.thread_flags(thread).await).await, &self.catalog().list, caller)
     }
 
     /// [`Tools::dispatch`], its future built here and kept on the heap: a
@@ -8273,11 +8816,12 @@ impl Tools {
         }
         // A Hive Review of the wiki carries out its changes itself, however
         // it calls: it never hands them on as outcomes, items or threads,
-        // nor changes a file on the owner's machines.
-        let writes_files = crate::file_write::is_agent_write_tool(&frame.tool);
-        if (writes_files || WIKI_REVIEW_HELD.contains(&frame.tool.as_str())) && self.thread_flags(&frame.thread).await.wiki_review {
-            let why = if writes_files { WIKI_REVIEW_FILES_REFUSED } else { WIKI_REVIEW_DELEGATION_REFUSED };
-            return (String::new(), Some(why.to_owned()), ArgsWrong::None);
+        // nor changes a file on the owner's machines. Whether it is one
+        // unread: a write is refused.
+        if crate::file_write::is_agent_write_tool(&frame.tool) || WIKI_REVIEW_HELD.contains(&frame.tool.as_str()) {
+            if let Some(why) = wiki_review_refused(&frame.tool, self.thread_flags_read(&frame.thread).await) {
+                return (String::new(), Some(why.to_owned()), ArgsWrong::None);
+            }
         }
         // A thread that only reads writes no deliverable, however it calls
         // (by name, or through `tool_run`): held from its list, and refused
@@ -8531,6 +9075,10 @@ impl Tools {
         if !job_leases.is_empty() && !offers_leases {
             return (String::new(), Some(crate::integrations::vault_lease::NOT_OFFERED.into()), ArgsWrong::Refused);
         }
+        // Nor is a login's ask, where no job is given one.
+        if frame.tool == "job_start" && arguments.get("secret_ask").is_some_and(|ask| !ask.is_null()) && !self.way.offers_feature(crate::vault::LOGIN_ANYWHERE) {
+            return (String::new(), Some(crate::vault::LOGIN_ANYWHERE_OFF.into()), ArgsWrong::Refused);
+        }
         // An integration the thread is not offered is never borrowed, by a
         // command or by a read that names one.
         if read.is_none() || self.catalog().integration_reads.contains(&frame.tool) {
@@ -8710,7 +9258,7 @@ impl Tools {
                             }
                         }
                         pill_proto::Output::Created { .. } if frame.tool == "job_start" && job_wait.is_some() => {
-                            answer["wait_error"] = json!(if waitable.is_err() { JOB_NOT_CHECKED } else { JOB_NOT_WAITED });
+                            answer["wait_error"] = json!(job_wait_error(&waitable));
                         }
                         // A new project's setup discussion, said by its own
                         // `project.created`: where the member is handed.
@@ -8850,6 +9398,7 @@ impl Tools {
         self.kept().socket.insert(serial, SocketFlight { thread: thread.clone(), turn, since: std::time::Instant::now() });
         let _held = SocketCall { tools: self, serial };
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -9299,10 +9848,28 @@ pub const MAX_TOOL_RESULT_FRAME_BYTES: usize = 8 << 20;
 /// The most characters of a tool's name a replacement error says.
 const GUARD_TOOL_CHARS: usize = 64;
 
+/// How the id of a frame answering a call begins ([`result_id`]).
+const RESULT_ID: &str = "tool-result:";
+
+/// What follows the call's own id in that of an answer that says nothing of
+/// the call and is not kept ([`Ran::transient`]), before an id of its own.
+const TRANSIENT: &str = ":transient:";
+
 /// The id the answer to `frame` goes under: the call's own, the same
 /// however often it is sent.
 fn result_id(frame: &ToolCallFrame) -> String {
-    format!("tool-result:{}:{}", frame.thread, frame.call)
+    format!("{RESULT_ID}{}:{}", frame.thread, frame.call)
+}
+
+/// The thread and call a frame of id `id` answered, if it is one of
+/// [`result_id`]'s: none for an answer that says nothing of its call
+/// ([`TRANSIENT`]).
+fn answered_by(id: &str) -> Option<(ThreadId, &str)> {
+    let (thread, call) = id.strip_prefix(RESULT_ID)?.split_once(':')?;
+    if call.contains(TRANSIENT) {
+        return None;
+    }
+    Some((ThreadId::parse(thread).ok()?, call))
 }
 
 /// [`bounded_result_with_id`], under the call's own id ([`result_id`]).
@@ -9418,7 +9985,7 @@ fn split_images(tool: &str, content: &mut String) -> Vec<ToolResultImage> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A hub whose tool list is still being made (its first thread starts)
@@ -9524,6 +10091,34 @@ mod tests {
         assert_eq!(differ, [(crate::integrations::EXEC_TOOL, [true, false]), ("job_start", [false, true])]);
     }
 
+    /// A hub that fills a login on its own sites alone says nothing of any
+    /// other way: two tools differ, and what a call is read against never
+    /// does.
+    #[test]
+    fn a_login_goes_nowhere_new_in_any_tool_until_that_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_login_anywhere());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!(with.name, without.name);
+            if with != without {
+                let gone = |spec: &ToolSpec| spec.input["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+                let kept = gone(without);
+                differ.push((with.name.as_str(), gone(with).into_iter().filter(|field| !kept.contains(field)).collect::<Vec<_>>()));
+                let said = serde_json::to_string(without).unwrap();
+                assert!(!["`cua`", "native app", "secret_ask", "CuaDeliveryMode", "LoginFillVia"].iter().any(|word| said.contains(word)), "{said}");
+            }
+        }
+        differ.iter_mut().for_each(|(_, gone)| gone.sort_unstable());
+        differ.sort_unstable();
+        let gone = |fields: &[&str]| fields.iter().map(|field| (*field).to_owned()).collect::<Vec<_>>();
+        assert_eq!(differ, [("job_start", gone(&["secret_ask"])), ("secret_login_fill", gone(&["control", "delivery_mode", "focused", "pid", "via", "window_id"]))]);
+        let fill = off.list.iter().find(|tool| tool.name == "secret_login_fill").unwrap();
+        assert!(fill.description.contains("one of the login's own") && fill.input["properties"]["target"]["description"].as_str().unwrap().starts_with("Required"));
+    }
+
     /// A hub that does not offer a Mac's Spotlight page lists neither tool of
     /// it; no other tool differs, and what a call is read against never does.
     #[test]
@@ -9618,6 +10213,43 @@ mod tests {
         }
     }
 
+    /// As the appearance: a hub that does not offer the app's languages
+    /// lists `member_set_ui_prefs` with nothing of them, and no other tool
+    /// differs.
+    #[test]
+    fn a_locale_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_locale());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                let mut less = with.input.clone();
+                assert!(less["properties"].as_object_mut().unwrap().remove("locale").is_some());
+                assert_eq!(less["properties"], without.input["properties"], "{}", with.name);
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_ui_prefs"]);
+        let said = serde_json::to_string(off.list.iter().find(|tool| tool.name == "member_set_ui_prefs").unwrap()).unwrap();
+        for word in ["locale", "Locale", "zh-", "language"] {
+            assert!(!said.contains(word), "it says `{word}`: {said}");
+        }
+    }
+
+    /// `models_search` is offered only where the hub searches models.dev
+    /// ([`Catalog::without_models_search`]), and nothing else goes with it.
+    #[test]
+    fn a_hub_that_searches_no_models_dev_lists_no_tool_for_it() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_models_search());
+        let names = |c: &Catalog| c.list.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert!(names(&on).iter().any(|n| n == MODELS_SEARCH) && !HIVE_TOOLS.contains(&MODELS_SEARCH));
+        assert_eq!(names(&off), names(&on).into_iter().filter(|n| n != MODELS_SEARCH).collect::<Vec<_>>());
+        assert_ne!(on.digest, off.digest);
+    }
+
     /// Where Views' badges and icons are not offered no tool says a word of
     /// them; the rest of each tool is as it was.
     #[test]
@@ -9644,10 +10276,62 @@ mod tests {
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
     }
 
+    /// Where cards of blocks are not offered, `card_create` says nothing of
+    /// them and every other tool is as it was, as is what a call's arguments
+    /// are read against; where they are, a thread that looks the tool up is
+    /// told it whole, its worked examples too.
+    #[test]
+    fn card_create_says_blocks_only_where_they_are_offered_and_is_found_whole() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_card_blocks());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, [crate::cards::CREATE]);
+        let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == crate::cards::CREATE).cloned().unwrap();
+        let without = serde_json::to_string(&said(&off)).unwrap();
+        for word in ["blocks", "metrics", "examples", "goal"] {
+            assert!(!without.contains(word), "{word}: {without}");
+        }
+        // By name, as the cards rule has it named (`prompt::CARDS_RULE`).
+        let found = find(&on.list, &[], crate::cards::CREATE, None);
+        let hit = &found["matches"][0];
+        assert_eq!(hit["name"], crate::cards::CREATE, "{found}");
+        assert_eq!(hit["input_schema"], said(&on).input, "whole");
+        // By words, with others beside it, it is said how to have it whole.
+        let found = find(&on.list, &[], "make a card with a chart and key facts", None);
+        let hit = found["matches"].as_array().unwrap().iter().find(|hit| hit["name"] == crate::cards::CREATE).unwrap_or_else(|| panic!("{found}"));
+        assert!(hit.to_string().contains("tool_find card_create") || hit["input_schema"] == said(&on).input, "{hit}");
+    }
+
+    /// Where bundles across projects are not offered, `settings_propose` says
+    /// one project and twelve changes; every other tool is as it was, and so
+    /// is what a call's arguments are read against.
+    #[test]
+    fn settings_propose_says_one_project_until_bundles_across_several_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_cross_project_settings());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, ["settings_propose"]);
+        let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "settings_propose").cloned().unwrap();
+        let (with, without) = (said(&on), said(&off));
+        assert_eq!(with.input["properties"]["changes"]["maxItems"], json!(pill_proto::command::BUNDLED_CHANGES_MOST));
+        assert_eq!(pill_proto::command::BUNDLED_CHANGES_MOST, 32);
+        assert_eq!(without.input["properties"]["changes"]["maxItems"], json!(12));
+        assert!(with.description.contains(CROSS_PROJECT_SAID) && !with.description.contains(SINGLE_PROJECT_SAID), "{}", with.description);
+        assert!(without.description.contains(SINGLE_PROJECT_SAID) && !without.description.contains(CROSS_PROJECT_SAID), "{}", without.description);
+        let whole = serde_json::to_string(&without).unwrap();
+        assert!(!whole.contains("32") && !whole.contains("or more projects"), "{whole}");
+    }
+
     /// MCP tool parity Wave 1: every integration management tool, setup
     /// tool and read is offered once, never in any tier's core list (found
-    /// with `tool_find`), never to a project's Hive or worker yet; answering
-    /// a thread's request is the owner's assistant family's alone.
+    /// with `tool_find`), never to a project's worker; a project's Hive
+    /// lazily since TP-4, but the setup tools run as the owner on his
+    /// machine (`HIVE_EXCLUDED`); answering a thread's request is the
+    /// owner's assistant family's alone.
     #[test]
     fn integrations_wave_1_tools_are_lazy_and_held_to_their_callers() {
         let catalog = Catalog::build(None);
@@ -9675,15 +10359,20 @@ mod tests {
             "integration_resolve_access_request",
             "integration_profile_secrets_status",
         ];
-        let workers = [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }];
+        let workers = [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }];
         for name in managed.iter().copied().chain(crate::integrations::SETUP_TOOLS) {
             assert!(names.contains(&name), "{name} is offered");
             for caller in [AssistantCaller::Owner, AssistantCaller::Work, AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }] {
                 assert!(!listed(name, &caller), "{name} is in no core list");
             }
             for caller in &workers {
-                assert!(!allowed(name, caller), "{name} is not a project's Hive's or worker's yet");
+                assert!(!allowed(name, caller), "{name} is not a project's worker's");
             }
+            // A project's Hive finds them since TP-4 (`hive_full_lazy`), but
+            // the answer to an access request, the owner's own, and the
+            // setup tools run as the owner on his machine (`HIVE_EXCLUDED`).
+            let walled = name == "integration_resolve_access_request" || (crate::integrations::SETUP_TOOLS.contains(&name) && !HIVE_ALLOWED_SETUP_TOOLS.contains(&name));
+            assert_eq!(allowed(name, &AssistantCaller::Hive), !walled, "{name}");
         }
         assert!(allowed("integration_resolve_access_request", &AssistantCaller::Owner));
         assert!(!allowed("integration_resolve_access_request", &AssistantCaller::Work));
@@ -9845,6 +10534,21 @@ mod tests {
         assert_eq!(sent.error, None);
         let (_, _, failed, _) = bounded_result(&call, String::new(), Some("no such item".into()), Vec::new());
         assert_eq!(failed.as_deref(), Some("no such item"), "a small error is sent as it is");
+    }
+
+    /// The id of a call's answer names its call, whatever its harness named
+    /// it; that of an answer that says nothing of the call (the hub busy)
+    /// names no call's answer, so a node's word of it is of none.
+    #[test]
+    fn an_answer_that_says_nothing_of_its_call_is_never_taken_for_the_calls_answer() {
+        let mut call = result_call("op_wait");
+        assert_eq!(answered_by(&result_id(&call)), Some((call.thread.clone(), "c7")));
+        assert_eq!(answered_by(&format!("{}{TRANSIENT}01JD0000000000000000000099", result_id(&call))), None);
+        call.call = "toolu:01:x".into();
+        assert_eq!(answered_by(&result_id(&call)), Some((call.thread, "toolu:01:x")), "whatever its harness named it");
+        for other in ["", "tool-result:", "tool-result:c7", "tool-result:not-a-thread:c7", "tools:thr_01JD0000000000000000000012:d"] {
+            assert_eq!(answered_by(other), None, "{other}");
+        }
     }
 
     /// An answer over [`MAX_TOOL_RESULT_FRAME_BYTES`] (content or error) is
@@ -10090,6 +10794,112 @@ mod tests {
         assert_eq!(answer["output"]["ask"]["parts"][0]["spec"]["of"]["setup"], json!({ "name": "Books" }), "{answer}");
     }
 
+    /// Hill-Climb Wave 24C: a thread that proposed a routine is not read its
+    /// whole prompt back. Every long text of the ask is cut on a
+    /// character's boundary, the answer is under 2 KB however many times the
+    /// ask says it, and what tells the thread its ask waits stays whole. The
+    /// ask as the record made it is untouched, and read whole by a member.
+    #[test]
+    fn a_raised_asks_long_texts_are_cut_for_its_thread_alone() {
+        let prompt: String = "Read the \"news\" of today,\nthen sum it up — 日本語 — for the team.\n".chars().cycle().take(24 * 1024).collect();
+        let ask: pill_proto::Ask = serde_json::from_value(json!({
+            "id": "ask_01JD0000000000000000000001",
+            "thread": "thr_01JD0000000000000000000001",
+            "project": "prj_01JD0000000000000000000001",
+            "title": "Add the routine Morning news",
+            "state": "open",
+            "parts": [{
+                "id": "p1",
+                "required": true,
+                "spec": {
+                    "kind": "change",
+                    "before": prompt,
+                    "after": prompt,
+                    "of": { "kind": "routine", "routine": { "scope": { "kind": "workspace" }, "name": "Morning news", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": prompt } } }
+                },
+                "blocks": [{ "kind": "quote", "text": prompt }, { "kind": "quote", "text": prompt }]
+            }],
+            "raised": { "by": { "kind": "thread", "thread": "thr_01JD0000000000000000000001" }, "at": 1_900_000_000_000_u64 },
+            "rev": 7,
+            "created_rev": 7
+        }))
+        .expect("an ask");
+        let kept = serde_json::to_string(&ask).unwrap();
+        let applied = pill_proto::Applied { revision: pill_proto::Revision(7), events: Vec::new(), output: pill_proto::Output::Raised { ask: Box::new(ask.clone()) }, replayed: false };
+        let whole = whole_command_answer(&applied);
+        assert!(whole.to_string().len() > 5 * 24 * 1024, "the premise: {} B", whole.to_string().len());
+        assert_eq!(whole["output"]["ask"]["parts"], serde_json::to_value(&ask.parts).unwrap(), "a member's View reads it whole");
+        assert!(whole.get("compacted").is_none(), "{whole}");
+
+        let mut answer = command_answer(&applied);
+        let told = &answer["output"]["ask"];
+        assert_eq!(answer["output"]["kind"], "raised");
+        for kept in ["id", "thread", "project", "title", "state", "raised"] {
+            assert_eq!(told[kept], whole["output"]["ask"][kept], "{kept}");
+        }
+        assert_eq!(told["parts"][0]["id"], "p1");
+        assert_eq!(told["parts"][0]["spec"]["of"]["routine"]["name"], "Morning news");
+        let mut keep = 0;
+        for at in ["/spec/before", "/spec/after", "/spec/of/routine/does/text", "/blocks/0/text", "/blocks/1/text"] {
+            let said = told["parts"][0].pointer(at).and_then(Value::as_str).unwrap_or_else(|| panic!("{at}: {told}"));
+            let head = said.strip_suffix('…').unwrap_or_else(|| panic!("{at} is marked cut: {said}"));
+            assert!(prompt.starts_with(head) && !head.is_empty(), "{at}: {said}");
+            keep = json!(said).to_string().len() - 2;
+            assert!(keep <= crate::projection::ENTRY_TEXT_BYTES, "{at}: {keep} B");
+        }
+        assert!(keep >= 48, "some of it is still read: {keep} B");
+        assert_eq!(answer["compacted"], true);
+        assert_eq!(answer["original_bytes"], json!(whole["output"]["ask"].to_string().len()));
+        // With the longest note a raised ask's answer carries.
+        answer["note"] = json!(ASK_RAISED_NOTE);
+        assert!(answer.to_string().len() < 2_048, "{} B: {answer}", answer.to_string().len());
+        assert_eq!(serde_json::to_string(&ask).unwrap(), kept, "the ask itself is whole");
+        let pill_proto::Output::Raised { ask: made } = &applied.output else { unreachable!() };
+        assert_eq!(serde_json::to_string(made).unwrap(), kept);
+    }
+
+    /// An ask with no text past the limit is told exactly as before, one at
+    /// the limit too; one past it is cut within it, beside shorter texts
+    /// left as they are. A title is never cut.
+    #[test]
+    fn a_raised_ask_with_no_long_text_is_told_as_it_is() {
+        let most = crate::projection::ENTRY_TEXT_BYTES;
+        let answered = |title: &str, question: &str, beside: &str| {
+            let ask: pill_proto::Ask = serde_json::from_value(json!({
+                "id": "ask_01JD0000000000000000000001",
+                "title": title,
+                "state": "open",
+                "parts": [{ "id": "p1", "spec": { "kind": "text", "question": question } }, { "id": "p2", "spec": { "kind": "text", "question": beside } }],
+                "raised": { "by": { "kind": "hub" }, "at": 1_900_000_000_000_u64 },
+                "rev": 7,
+                "created_rev": 7
+            }))
+            .expect("an ask");
+            let applied = pill_proto::Applied { revision: pill_proto::Revision(7), events: Vec::new(), output: pill_proto::Output::Raised { ask: Box::new(ask) }, replayed: false };
+            (command_answer(&applied), whole_command_answer(&applied))
+        };
+        // Each a character of 1, 2 (escaped) and 3 bytes as sent.
+        for (question, over) in [("a".repeat(most), "a"), ("\n".repeat(most / 2), "\n"), (format!("{}aa", "日".repeat(most / 3)), "日")] {
+            assert_eq!(json!(question).to_string().len() - 2, most, "the premise: at the limit");
+            let (told, whole) = answered("Which paper?", &question, "Why?");
+            assert_eq!(told.to_string(), whole.to_string(), "at the limit: byte for byte");
+            let beside = "b".repeat(most);
+            let (told, whole) = answered(&"t".repeat(most + 1), &format!("{question}{over}"), &beside);
+            let parts = &told["output"]["ask"]["parts"];
+            let cut = parts[0]["spec"]["question"].as_str().unwrap();
+            assert!(cut.ends_with('…') && json!(cut).to_string().len() - 2 <= most, "{cut}");
+            assert_eq!(parts[1]["spec"]["question"], json!(beside), "a text within the limit is never cut");
+            assert_eq!(told["output"]["ask"]["title"], whole["output"]["ask"]["title"]);
+            assert_eq!((&told["compacted"], &told["original_bytes"]), (&json!(true), &json!(whole["output"]["ask"].to_string().len())));
+        }
+        // A long title alone cuts nothing, and says nothing was.
+        let (told, whole) = answered(&"t".repeat(most + 1), "Which?", "Why?");
+        assert_eq!(told.to_string(), whole.to_string());
+        // Nothing but a raised ask is touched.
+        let done = pill_proto::Applied { revision: pill_proto::Revision(8), events: Vec::new(), output: pill_proto::Output::Done, replayed: true };
+        assert_eq!(command_answer(&done), whole_command_answer(&done));
+    }
+
     /// AB-3C: a raised ask's answer tells its thread to point to Inbox and
     /// never restate the ask; no other tool or output carries the note.
     #[test]
@@ -10324,6 +11134,46 @@ mod tests {
         }
     }
 
+    /// A few calls whose file the hub reads where the thread runs, and calls
+    /// of the same tools that name none: the whole table is beside
+    /// `pill_proto::tool_run::reads_from_folder`, which judges them.
+    fn folder_reads() -> Vec<(&'static str, Value, bool)> {
+        let media = |src: &str| json!({ "kind": "media", "src": src });
+        vec![
+            ("wiki_asset_upload", json!({ "path": "shots/a.png" }), true),
+            ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png", "path": null }), false),
+            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": "/w/a.png" }] }), true),
+            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [] }), false),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("/w/a.png")] }), true),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00")] }), false),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("/w/a.png")] }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "add_parts": json!([{ "kind": "choice", "options": [{ "id": "a", "blocks": [media("/w/a.png")] }] }]).to_string() }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
+            ("deliverable_commit_revision", json!({}), true),
+            ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+        ]
+    }
+
+    /// A call whose file is read where the thread runs, a piece at a time,
+    /// is let in as a long poll, so slow reads never take the short calls'
+    /// turns; the same tool given its content inline, or a field that is
+    /// blank, `null` or empty, stays a short call. Through `tool_run` alike.
+    #[test]
+    fn an_upload_from_the_folder_is_let_in_as_a_long_poll() {
+        for (tool, args, reads) in folder_reads() {
+            assert_eq!(long_poll(tool, &args), reads, "{tool} {args}");
+            for sent in [args.clone(), json!(args.to_string())] {
+                let (inner, via) = unwrap_call(TOOL_RUN, json!({ "name": tool, "args": sent }));
+                assert_eq!((inner.tool.as_str(), via), (tool, Via::ToolRun), "{tool} {sent}");
+                assert_eq!(long_poll(&inner.tool, &inner.arguments), reads, "{tool} {sent} through tool_run");
+            }
+        }
+    }
+
     /// A View published over a cloud sandbox's link, or from the node whose
     /// Isolated VM its thread's turn was sent to, says so from the moment its
     /// call comes in; from the machine itself, and any other command, not.
@@ -10363,10 +11213,10 @@ mod tests {
             assert_eq!(stops_on_cancel(stoppable_hub_tool(tool), &started), reads, "{tool} started");
             assert_eq!(long_poll(tool, &json!({})), tool != git::LIST, "{tool}");
         }
-        for tool in [TOOL_FIND, crate::ops::WAIT, crate::deliverables::INSPECT, crate::deliverables::DIFF] {
+        for tool in [TOOL_FIND, crate::deliverables::INSPECT, crate::deliverables::DIFF] {
             assert!(stoppable_hub_tool(tool), "{tool}");
         }
-        for tool in ["consult_model", "render_image", "job_start", "no_such_tool"] {
+        for tool in [crate::ops::WAIT, crate::ops::CANCEL, "consult_model", "render_image", "job_start", "no_such_tool"] {
             assert!(!stoppable_hub_tool(tool), "{tool}");
         }
     }
@@ -10643,6 +11493,15 @@ mod tests {
         let deduped = applied(Output::Created { row: job.clone() }, Vec::new());
         assert!(!deduped.replayed && command_answer(&deduped).get("replayed").is_none(), "the record's answer is unchanged");
 
+        // Hill-Climb 5B: a worker's `auto_dispatch: true` was ignored, and
+        // it is told; any other hand-on, or another tool, says nothing.
+        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
+        let held = |detail: Value| applied(Output::Done, vec![Event { detail, ..event(EventKind::ItemHeld, item.clone()) }]);
+        let ignored = held(json!({ "auto_dispatch": null, "auto_dispatch_ignored": true }));
+        assert_eq!(command_note("item_hold", &ignored), Some((AUTO_DISPATCH_IGNORED_NOTE.to_owned(), false)));
+        assert_eq!(command_note("item_batch", &ignored), None);
+        assert_eq!(command_note("item_hold", &held(json!({ "auto_dispatch": true }))), None);
+
         // AB-3: a retried ask keeps the retry note; a raised one its
         // point-to-Inbox note; one replayed by its key neither's retry.
         let (note, retried) = command_note("ask_raise", &applied(raised(), Vec::new())).expect("a deduped ask");
@@ -10784,27 +11643,79 @@ mod tests {
             writes: 1,
             in_flight: 9,
         };
-        let line = slow_call_line("board_post", &thread, "c1", false, &times, 321, 12, SLOW_CALL_MS, None).expect("slow");
+        let line = slow_call_line("board_post", &thread, "c1", Held::Short, &times, 321, 12, SLOW_CALL_MS, None).expect("slow");
         for part in ["tool=board_post", "thread=thr_01JD0000000000000000000011", "call=c1", "phase=store_read_wait", "total_ms=6200", "queue_wait_ms=4000", "handler_ms=700", "store_ms=1500", "worst_op_ms=3900", "reads=3", "writes=1", "in_flight=9", "in_flight_now=12", "response_bytes=321", "long_poll=false"] {
             assert!(line.contains(part), "{part}: {line}");
         }
         let fast = CallTimes { total_ms: 4_999, ..times };
-        assert_eq!(slow_call_line("board_post", &thread, "c1", false, &fast, 0, 0, SLOW_CALL_MS, None), None);
+        assert_eq!(slow_call_line("board_post", &thread, "c1", Held::Short, &fast, 0, 0, SLOW_CALL_MS, None), None);
         // A long poll that woke 1,500 times over five minutes, each read
         // quick: its summed waits and reads pass the threshold, its longest
         // single one never does. Not slow.
         let parked = CallTimes { total_ms: 300_000, queue_wait_ms: 4_000, store_ms: 6_000, handler_ms: 290_000, dominant: CallPhase::Handler, admit_ms: 2, worst_op_ms: 40, worst_op_phase: CallPhase::StoreRead, reads: 1_500, ..times };
-        assert_eq!(slow_call_line("board_read", &thread, "c2", true, &parked, 10, 1, SLOW_CALL_MS, None), None);
+        assert_eq!(slow_call_line("board_read", &thread, "c2", Held::Waits, &parked, 10, 1, SLOW_CALL_MS, None), None);
         // One of its reads waited six seconds for a reader: slow, and where.
         let stuck = CallTimes { worst_op_ms: 6_000, worst_op_phase: CallPhase::StoreReadWait, ..parked };
-        let line = slow_call_line("board_read", &thread, "c3", true, &stuck, 10, 1, SLOW_CALL_MS, None).expect("one slow read");
+        let line = slow_call_line("board_read", &thread, "c3", Held::Waits, &stuck, 10, 1, SLOW_CALL_MS, None).expect("one slow read");
         assert!(line.contains("phase=store_read_wait") && line.contains("long_poll=true") && line.contains("queue_wait_ms=4000") && line.contains("store_ms=6000"), "{line}");
         // Or it waited for its turn longer than any read took.
         let turned = CallTimes { admit_ms: 5_200, ..parked };
-        let line = slow_call_line("board_read", &thread, "c4", true, &turned, 10, 1, SLOW_CALL_MS, None).expect("a long wait for a turn");
+        let line = slow_call_line("board_read", &thread, "c4", Held::Waits, &turned, 10, 1, SLOW_CALL_MS, None).expect("a long wait for a turn");
         assert!(line.contains("phase=queue_wait"), "{line}");
-        let late = slow_call_line("board_read", &thread, "c5", false, &times, 0, 0, SLOW_CALL_MS, Some(CallPhase::StoreRead)).unwrap();
+        let late = slow_call_line("board_read", &thread, "c5", Held::Short, &times, 0, 0, SLOW_CALL_MS, Some(CallPhase::StoreRead)).unwrap();
         assert!(late.contains("phase=store_read"), "a call cut short says where it stood: {late}");
+    }
+
+    /// A slow call that carries a file to or from the thread's folder is
+    /// logged by its whole time, though it is let in with the long polls and
+    /// no single read or write of the record was slow; one that waits by
+    /// design for as long is not.
+    #[test]
+    fn a_slow_file_carried_to_or_from_the_folder_is_logged() {
+        use crate::record::{CallPhase, CallTimes};
+        let thread = ThreadId::parse("thr_01JD0000000000000000000011").unwrap();
+        let times = CallTimes {
+            total_ms: 180_000,
+            queue_wait_ms: 3,
+            store_ms: 40,
+            handler_ms: 179_957,
+            phase: CallPhase::Handler,
+            dominant: CallPhase::Handler,
+            admit_ms: 2,
+            worst_op_ms: 30,
+            worst_op_phase: CallPhase::StoreWrite,
+            reads: 3,
+            writes: 1,
+            in_flight: 1,
+        };
+        let line = |tool: &str, args: &Value, times: &CallTimes, stalled| slow_call_line(tool, &thread, "c1", Held::of(tool, args), times, 10, 1, SLOW_CALL_MS, stalled);
+        let uploads = folder_reads().into_iter().filter_map(|(tool, args, reads)| reads.then_some((tool, args)));
+        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.map(|tool| (tool, json!({})))) {
+            assert_eq!(Held::of(tool, &args), Held::CarriesFile, "{tool} {args}");
+            assert!(long_poll(tool, &args), "{tool} {args}: let in with the long polls");
+            let slow = line(tool, &args, &times, None).expect("a slow transfer");
+            for part in [format!("tool={tool} "), "phase=handler ".into(), "total_ms=180000 ".into(), "long_poll=true".into()] {
+                assert!(slow.contains(&part), "{part}: {slow}");
+            }
+            assert!(line(tool, &args, &times, Some(CallPhase::StoreRead)).unwrap().contains("phase=store_read "), "{tool}: cut short, where it stood");
+            assert_eq!(line(tool, &args, &CallTimes { total_ms: SLOW_CALL_MS, ..times }, None), None, "{tool}: a quick one is not slow");
+        }
+        for (tool, args) in [
+            ("board_read", json!({ "channel": "a/", "wait": 300 })),
+            ("board_task_claim", json!({ "ready": "a/", "wait": 300 })),
+            ("thread_ask_peer", json!({ "blocking": true })),
+            (crate::consult::TOOL, json!({})),
+            (crate::ops::WAIT, json!({ "id": "cst_1" })),
+            ("job_start", json!({ "command": "make", "wait_ms": 180_000 })),
+            ("recall_ask", json!({ "question": "why" })),
+        ] {
+            assert_eq!(Held::of(tool, &args), Held::Waits, "{tool}");
+            assert_eq!(line(tool, &args, &times, None), None, "{tool} waited by design");
+        }
+        // The same tool given its content inline is a short call.
+        let inline = json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png" });
+        assert_eq!(Held::of("wiki_asset_upload", &inline), Held::Short);
+        assert!(line("wiki_asset_upload", &inline, &times, None).unwrap().contains("long_poll=false"));
     }
 
     /// Calls turned away busy are logged as a summary at most once every
@@ -11024,8 +11935,9 @@ mod tests {
 
     /// A harness's sign-in and updates on the member's machines and his
     /// sign-ins for Views (`crate::sign_in_tools`): the hub's own tools,
-    /// the owner's assistant's and Home's alone, in no tier's core list
-    /// (found with `tool_find`), never a project's thread's or a contact's,
+    /// the owner's assistant's, Home's and, lazily since TP-4, a project's
+    /// Hive's, in no tier's core list (found with `tool_find`), never a
+    /// project's worker's or a contact's,
     /// each the one entry for its setting (no command tool beside it), and
     /// `sidebar_page_auth` never takes a View's sign-in to connect.
     #[test]
@@ -11043,9 +11955,11 @@ mod tests {
                 assert!(allowed(name, &caller), "{name}: {caller:?}");
                 assert!(!listed(name, &caller), "{name} is core for {caller:?}");
             }
-            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, contact.clone()] {
+            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, contact.clone()] {
                 assert!(!allowed(name, &caller) && !listed(name, &caller), "{name} is offered to {caller:?}");
             }
+            // A project's Hive finds them (TP-4, `hive_full_lazy`), never listed.
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
             assert!(!WORKER_TOOLS.contains(&name) && !HIVE_TOOLS.contains(&name), "{name}");
             assert!(surface_specs().get(name).is_none_or(|(core, _)| core.is_none()), "{name} has a core tier");
         }
@@ -11231,7 +12145,7 @@ mod tests {
             .find(|(tool, _)| tool.name == "ask_raise")
             .expect("ask_raise is offered");
         let sent = tool.input.to_string();
-        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "reply_formats, ask_parts", "else `yes`/`no`", "text: words", "option `id` (set one)"] {
+        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "spend(vendor,item,amount,currency,how_often,card?)", "reply_formats, ask_parts", "else `yes`/`no`", "text: words", "option `id` (set one)"] {
             assert!(sent.contains(wanted), "ask_raise as sent lacks {wanted:?}: {sent}");
         }
         for never in ["\"oneOf\"", "\"$ref\"", "\"$defs\"", "\"additionalProperties\""] {
@@ -11239,6 +12153,8 @@ mod tests {
         }
         let kinds: Vec<&str> = pill_proto::ask::PartKind::ALL.iter().map(|kind| kind.as_str()).collect();
         assert_eq!(tool.input["properties"]["parts"]["items"]["properties"]["kind"]["enum"], json!(kinds));
+        // `secret_card_fill` fills only a card its approved spend names.
+        assert_eq!(tool.input["properties"]["parts"]["items"]["properties"]["card"], json!({ "type": "string", "description": "Vault card name; `secret_card_fill` needs it." }));
         // The same on the tiered surface, and compacting again changes nothing.
         assert_eq!(without_refs(&tool.input), tool.input);
         assert_eq!(compact_schema(tool.input.clone()), tool.input);
@@ -11323,7 +12239,8 @@ mod tests {
     }
 
     /// `files_reveal` acts on a machine's desktop, so it is the owner's and
-    /// Home's alone: never a project's worker, writer or Hive, nor a
+    /// Home's alone: never a project's worker, writer or Hive (TP-4 Review 1
+    /// P1-2: `HIVE_EXCLUDED`, it acts on his screen unasked), nor a
     /// contact's, whatever their access.
     #[test]
     fn files_reveal_is_the_owners_and_homes_alone() {
@@ -11373,7 +12290,7 @@ mod tests {
             .chain([named(crate::integrations::SECRETS_STATUS_READ)])
             .chain(pill_proto::INTEGRATION_SETUP_ASKED.iter().map(|command| named(command)))
             .collect();
-        assert_eq!(setup.len(), 15);
+        assert_eq!(setup.len(), 18);
         let kept = held_to_vm(all_registered());
         for tool in &setup {
             assert!(VM_HELD.contains(&tool.as_str()), "{tool} is not held");
@@ -11395,6 +12312,47 @@ mod tests {
         assert_eq!(held, ["harness_sign_in", "harness_updates"]);
         assert_eq!(stay, ["sidebar_page_auth"]);
         assert!(held.iter().all(|name| VM_HELD.contains(name)));
+    }
+
+    /// Every integration setup tool is classified for a project's Hive
+    /// (TP-4 Review 1 P1-2): in [`HIVE_ALLOWED_SETUP_TOOLS`] (audited: it
+    /// changes nothing and reads no more than any thread does) or walled in
+    /// [`HIVE_EXCLUDED`], never both, never neither; so a new setup tool
+    /// that acts as the owner on his machine never reaches an autonomous
+    /// Hive by chance. The owner-machine ones, the hosted server's sign-in
+    /// and `files_reveal` are refused to it, Home's still.
+    #[test]
+    fn every_setup_tool_is_classified_for_the_hive() {
+        for name in crate::integrations::SETUP_TOOLS {
+            let classes = HIVE_SETUP_TOOLS_CLASSIFIED.iter().filter(|class| class.contains(&name)).count();
+            assert_eq!(classes, 1, "`{name}` is a setup tool in {classes} of the Hive's classes: add it to `HIVE_ALLOWED_SETUP_TOOLS` (audited) or `HIVE_EXCLUDED`");
+            assert_eq!(allowed(name, &AssistantCaller::Hive), HIVE_ALLOWED_SETUP_TOOLS.contains(&name), "{name}");
+            assert!(allowed(name, &AssistantCaller::Work) && allowed(name, &AssistantCaller::Owner), "{name} stays Home's");
+        }
+        for name in HIVE_ALLOWED_SETUP_TOOLS {
+            assert!(crate::integrations::SETUP_TOOLS.contains(name), "{name} is no setup tool");
+        }
+        for name in [
+            "integration_owner_step",
+            "integration_owner_step_start",
+            "integration_owner_step_poll",
+            "integration_owner_step_cancel",
+            "integration_owner_step_input",
+            "integration_extension_pair",
+            "integration_profile_test",
+            "integration_remote_mcp_oauth_start",
+            "integration_remote_mcp_oauth_poll",
+            "integration_remote_mcp_oauth_cancel",
+            "integration_plugin_check",
+            "files_reveal",
+        ] {
+            assert!(HIVE_EXCLUDED.contains(&name) && !allowed(name, &AssistantCaller::Hive), "{name} is walled from the Hive");
+            assert!(allowed(name, &AssistantCaller::Work), "{name} stays Home's");
+        }
+        // The finish, whose return carries the vendor's code, is no tool.
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        assert!(all.iter().any(|tool| tool.name == "integration_remote_mcp_oauth_start"), "the start is a tool");
+        assert!(!all.iter().any(|tool| tool.name == "integration_remote_mcp_oauth_finish"), "the finish is no thread's tool");
     }
 
     /// `files_grep` is held as `files_read_from_node` is: every tier's,
@@ -11506,11 +12464,11 @@ mod tests {
             assert_eq!(review[2..], wanted, "in a sandbox: {in_sandbox}");
             assert!(!review.iter().any(|name| crate::file_write::is_agent_write_tool(name)), "in a sandbox: {in_sandbox}: {review:?}");
             // Whole on the full surface; on the tiered nothing held is lost
-            // but what speaks on a channel or writes the owner's files.
+            // but what speaks on a channel.
             assert_eq!(names(&listed_for_as(held.clone(), &hive, crate::config::ToolSurface::Full, &listing)), names(&held));
             let (listed_now, unlisted) = split_as(held.clone(), &hive, &listing);
             let unreached = held.iter().filter(|tool| WIKI_REVIEW_UNREACHED.contains(&tool.name.as_str())).count();
-            assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNREACHED.len(), held.len() - unreached));
+            assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNSPOKEN.len(), held.len() - unreached));
             for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths"] {
                 assert!(unlisted.iter().any(|tool| tool.name == name), "{name} is found");
                 let found = find(&unlisted, &listed_now, name, None);
@@ -11551,6 +12509,49 @@ mod tests {
         for caller in callers() {
             let held = held_to(every(), &caller);
             assert_eq!(listed_for_as(held.clone(), &caller, tiered, &Listing::default()), listed_for(held, &caller, tiered), "{caller:?}");
+        }
+    }
+
+    /// #67083: a Hive Review of the wiki is held no write of the owner's
+    /// files, and nothing else is lost with them; so a name near one's is
+    /// never answered with it, as any other Hive thread's is.
+    #[test]
+    fn a_wiki_review_is_held_no_write_of_the_owners_files_nor_told_one_is_near() {
+        use crate::file_write::{is_agent_write_tool, AGENT_WRITE_TOOLS};
+        let hive = AssistantCaller::Hive;
+        let theirs = held_to(every().into_iter().chain(hub_tools(None)).collect(), &hive);
+        let review = held_to_wiki_review(theirs.clone());
+        let lost: HashSet<&str> = theirs.iter().map(|tool| tool.name.as_str()).filter(|name| !review.iter().any(|tool| tool.name == *name)).collect();
+        assert_eq!(lost, WIKI_REVIEW_HELD.iter().copied().chain(AGENT_WRITE_TOOLS).collect());
+        for write in AGENT_WRITE_TOOLS {
+            let asked = write.trim_end_matches("_on_node");
+            let said = not_one_of(asked, &theirs, &hive);
+            assert!(said.contains(&format!("`{write}`")), "the premise: any other Hive thread is told it: {said}");
+            let said = not_one_of(asked, &review, &hive);
+            assert!(!AGENT_WRITE_TOOLS.iter().any(|write| said.contains(write)), "{asked}: {said}");
+        }
+        assert!(!review.iter().any(|tool| is_agent_write_tool(&tool.name)));
+    }
+
+    /// #67083: what a wiki review is refused, by its flags as read. Unread,
+    /// it may be one: a write of the owner's files is refused, and any other
+    /// tool goes on as before.
+    #[test]
+    fn a_write_of_the_owners_files_is_refused_where_the_seat_is_unread() {
+        let review = ThreadFlags { wiki_review: true, ..ThreadFlags::default() };
+        for write in crate::file_write::AGENT_WRITE_TOOLS {
+            assert_eq!(wiki_review_refused(write, Some(review)), Some(WIKI_REVIEW_FILES_REFUSED), "{write}");
+            assert_eq!(wiki_review_refused(write, None), Some(FILES_WRITE_SEAT_UNREAD), "{write}");
+            assert_eq!(wiki_review_refused(write, Some(ThreadFlags::default())), None, "{write}");
+        }
+        for held in WIKI_REVIEW_HELD {
+            assert_eq!(wiki_review_refused(held, Some(review)), Some(WIKI_REVIEW_DELEGATION_REFUSED), "{held}");
+            assert_eq!(wiki_review_refused(held, None), None, "{held}");
+            assert_eq!(wiki_review_refused(held, Some(ThreadFlags::default())), None, "{held}");
+        }
+        for free in ["files_read_from_node", "wiki_write"] {
+            assert_eq!(wiki_review_refused(free, Some(review)), None, "{free}");
+            assert_eq!(wiki_review_refused(free, None), None, "{free}");
         }
     }
 
@@ -11983,6 +12984,7 @@ mod tests {
                 "assistant_note_list",
                 "recall_ask",
                 "providers_list",
+                "models_search",
                 "dictation_status",
                 "dictation_vocab",
                 "project_check_in_state",
@@ -12018,7 +13020,8 @@ mod tests {
                 "job_find_verified",
                 "channel_in_app_feed",
                 "inbox_history",
-                "thread_rewind_preview"
+                "thread_rewind_preview",
+                "thread_queued_list"
             ]
         );
         for (tool, read) in &reads {
@@ -12215,8 +13218,9 @@ mod tests {
     }
 
     /// Slice 4: the skills the hub keeps are tools, each within the 2 KB
-    /// budget, offered to the owner's assistant and Home's threads alone
-    /// (never a project's Hive or worker, never a contact's conversation);
+    /// budget, offered to the owner's assistant, Home's threads and, lazily
+    /// since TP-4, a project's Hive (never a worker, never a contact's
+    /// conversation; the hub keeps them from a sealed or read-only thread);
     /// none takes a secret's value. Its MCP servers are no thread's tools
     /// (`unify_clean`): Integrations manages them.
     #[test]
@@ -12228,7 +13232,10 @@ mod tests {
             secret_fields(&tool.input, &mut fields);
             assert!(fields.is_empty() && !tool.input.to_string().contains("\"value\""), "{name} takes a secret's value: {}", tool.input);
             assert!(allowed(name, &AssistantCaller::Owner) && allowed(name, &AssistantCaller::Work), "{name}");
-            for caller in [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Contact(ContactCaller::default())] {
+            // A project's Hive finds them (TP-4); the hub still keeps them
+            // from a sealed or read-only thread (`kept_from_skills`).
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
+            for caller in [AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Contact(ContactCaller::default())] {
                 assert!(!allowed(name, &caller), "{name} is offered to {caller:?}");
             }
         }
@@ -13089,10 +14096,26 @@ mod tests {
         assert!(CARDS_READS_ONLY_REFUSED.contains("\"read_only\"") && CARDS_READS_ONLY_REFUSED.contains("`card_list`"));
     }
 
+    /// A project's Kept-in-Pill rows (Foundations F2): a worker lists and
+    /// writes them, a thread that only reads lists them alone, and is told
+    /// so in their own words. `view_contracts` refused its write already;
+    /// now it is never offered one either.
+    #[test]
+    fn a_reader_lists_kept_in_pill_rows_and_is_never_offered_their_write() {
+        const LIST: &str = "sidebar_page_contract_store_list";
+        const UPSERT: &str = "sidebar_page_contract_store_upsert";
+        assert!(WORKER_TOOLS.contains(&LIST) && WORKER_TOOLS.contains(&UPSERT));
+        assert!(!held_from_reader(LIST) && held_from_reader(UPSERT) && READS_ONLY_HELD.contains(&UPSERT));
+        let said = reads_only_refused(UPSERT);
+        assert_eq!(said, KEPT_ROWS_READS_ONLY_REFUSED);
+        assert!(said.contains("\"read_only\"") && said.contains(LIST) && said.contains("(ask_raise or board_post)"), "{said}");
+        assert!(serde_json::from_str::<Value>(said).is_ok());
+    }
+
     #[test]
     fn a_worker_is_offered_what_the_record_lets_it_do_and_a_reader_none_of_its_writes() {
         let reads = ["board_leases", "attachment_file", "attachment_picture"];
-        let writes = ["resource_take", "resource_give_back", "board_channel_pref", "deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_discard", "deliverable_archive"];
+        let writes = ["resource_take", "resource_give_back", "board_channel_pref", "deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_send_batch", "deliverable_note_discard", "deliverable_archive"];
         let named: HashSet<String> = offered(None).into_iter().chain(read_tools(None)).map(|(tool, _)| tool.name).collect();
         let writer = AssistantCaller::Worker { drafts_outward: true };
         for name in reads.iter().chain(&writes) {
@@ -13151,7 +14174,7 @@ mod tests {
         for name in ["plugins_available", "channels_catalog"] {
             assert!(HIVE_TOOLS.contains(&name) && !allowed(name, &WORKER), "{name} is the Hive's, never a worker's");
         }
-        for name in ["sidebar_page_delete", "sidebar_page_call", "sidebar_page_dataset_get", "skill_create", "source_add", "deliverable_note_send_batch", "ask_escalate", "picture_upload", "notice_post"] {
+        for name in ["sidebar_page_delete", "sidebar_page_call", "sidebar_page_dataset_get", "skill_create", "source_add", "ask_escalate", "picture_upload", "notice_post"] {
             assert!(!allowed(name, &WORKER) && !allowed(name, &writer), "{name} is no worker's");
         }
         for name in OWNER_ONLY_TOOLS {
@@ -13469,8 +14492,8 @@ mod tests {
     }
 
     /// The tiers of a project's threads: a worker's allowlist, every name
-    /// in it a tool; the Hive's a superset with orchestration and none of
-    /// the workspace's setup.
+    /// in it a tool; the Hive's a superset with orchestration and, lazily,
+    /// the workspace's setup but its walls.
     #[test]
     fn a_projects_threads_have_the_tools_of_their_tier() {
         let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
@@ -13505,7 +14528,17 @@ mod tests {
             assert!(allowed(wanted, &WORKER) && allowed(wanted, &AssistantCaller::Worker { drafts_outward: true }), "{wanted} is a worker's");
             assert!(allowed(wanted, &AssistantCaller::Hive), "{wanted} stays the Hive's too");
         }
-        for never in ["node_pair", "workspace_rename", "account_add", "api_provider_set_model", "dictation_set_cleanup", "device_revoke", "provider_add", "plugin_install", "compartment_create", "git_account_add", "connection_sign_in", "connection_remove", "contact_add", "harness_set", "model_add", "assistant_contact_approve"] {
+        // The workspace's setup is the Hive's lazily since TP-4
+        // (`hive_full_lazy`): found with `tool_find`, never in its core
+        // list, still asked of the member by the record.
+        for lazy in ["node_pair", "workspace_set_timezone", "account_add", "api_provider_set_model", "dictation_set_cleanup", "device_revoke", "provider_add", "plugin_install", "git_account_add", "connection_sign_in", "connection_remove", "harness_set", "harness_set_sources", "skill_create", "integration_install", "node_gc_run", "workspace_set_idle_compact"] {
+            assert!(allowed(lazy, &AssistantCaller::Hive) && !listed(lazy, &AssistantCaller::Hive), "{lazy} is the Hive's, lazily");
+            assert!(allowed(lazy, &AssistantCaller::Work), "{lazy} stays Home's");
+        }
+        // Never its walls: compartments, folder access, the owner's contacts,
+        // his assistant's management, a one-time pairing secret, a workspace
+        // setting applied unasked.
+        for never in ["compartment_create", "project_set_compartment", "node_set_folder_access", "workspace_set_folder_access", "usage_set_settings", "contact_add", "contact_channel_cards_set", "assistant_contact_approve", "device_pair_link", "node_join_token", "workspace_rename", "model_add"] {
             assert!(!allowed(never, &AssistantCaller::Hive), "{never} is not the Hive's");
             assert!(allowed(never, &AssistantCaller::Work) || never.starts_with("assistant_"), "{never} stays Home's");
         }
@@ -13545,7 +14578,7 @@ mod tests {
                 assert!(!allowed(name, &caller) && !listed(name, &caller), "{name} is offered to {caller:?}");
             }
         }
-        // Under the Hive's prefixes, still the owner's.
+        // The Hive's walls, Home's and the owner's still.
         for name in HIVE_EXCLUDED {
             assert!(names.contains(name), "`{name}` is no tool");
             assert!(!allowed(name, &AssistantCaller::Hive), "{name} is not the Hive's");
@@ -13561,6 +14594,189 @@ mod tests {
         // a worker reads them and uses them, and registers none.
         for name in ["connection_make", "connection_update", "connection_test"] {
             assert!(allowed(name, &AssistantCaller::Hive) && !allowed(name, &WORKER), "{name}");
+        }
+    }
+
+    /// TP-4 (`architecture/mcp-tool-parity` §1.2): the seven deliverable
+    /// commands of the record are threads' tools, deferred (in no tier's core
+    /// list) and held from a thread that only reads: six every project
+    /// thread's, an answer's review the Hive's (`reduce::deliverable`).
+    #[test]
+    fn the_records_deliverable_commands_are_a_project_threads_lazily() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).collect();
+        let review = "deliverable_answer_review";
+        for name in ["deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_send_batch", "deliverable_note_discard", "deliverable_archive", review] {
+            assert!(all.iter().any(|tool| tool.name == name), "`{name}` is a tool");
+            assert!(READS_ONLY_HELD.contains(&name), "`{name}` writes");
+            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+                let wanted = name != review || !matches!(caller, AssistantCaller::Worker { .. });
+                assert_eq!(allowed(name, &caller), wanted, "`{name}`: {caller:?}");
+                assert!(!listed(name, &caller), "`{name}` is deferred: {caller:?}");
+            }
+            assert!(!allowed(name, &AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into())), "{name}");
+        }
+    }
+
+    /// TP-4 (`hive_full_lazy`): a project's Hive is offered everything Home
+    /// is but its walls ([`HIVE_EXCLUDED`]), the owner's own
+    /// ([`OWNER_ONLY_TOOLS`]) never; and nothing it gained is in its core
+    /// list, so no unrelated turn of its grows.
+    #[test]
+    fn the_hive_reaches_all_home_reaches_but_its_walls_and_lists_none_of_it() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        let before = |name: &str| WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        let mut gained = 0;
+        for tool in &all {
+            let name = tool.name.as_str();
+            if allowed(name, &AssistantCaller::Work) && !HIVE_EXCLUDED.contains(&name) {
+                assert!(allowed(name, &AssistantCaller::Hive), "the Hive is not offered `{name}`, which Home is");
+            }
+            if allowed(name, &AssistantCaller::Hive) {
+                assert!(!OWNER_ONLY_TOOLS.contains(&name), "`{name}` is the owner's");
+                assert!(name.starts_with("board_") || HIVE_ONLY_TOOLS.contains(&name) || allowed(name, &AssistantCaller::Work), "the Hive is offered `{name}`, which Home is not");
+                if !before(name) {
+                    gained += 1;
+                    assert!(!listed(name, &AssistantCaller::Hive), "`{name}` came to the Hive with TP-4 and is in its core list");
+                }
+            }
+        }
+        assert!(gained > 100, "{gained} tools came to the Hive lazily");
+        // Each wall is a tool Home has: a real wall, not a name.
+        for name in HIVE_EXCLUDED {
+            assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
+            assert!(allowed(name, &AssistantCaller::Work) && !allowed(name, &AssistantCaller::Hive), "{name}");
+        }
+        // What TP-2 and TP-3 held for this wave is the Hive's now.
+        for name in ["wiki_asset_read", "thread_member_messages", "thread_seen", "thread_reorder", "rule_mark", "project_set_notifications"] {
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
+        }
+        // Folder access is walled whole.
+        for name in FOLDER_ACCESS_TOOLS {
+            assert!(HIVE_EXCLUDED.contains(&name), "{name}");
+        }
+    }
+
+    /// Each command the Hive gained with TP-4 is one the record asks the
+    /// member about (`Caller::Member`, `setting::by_thread`). One anyone may
+    /// send (`Caller::Anyone`) that names no project is applied at once,
+    /// from a turn no word of theirs started too: a new one that is Home's is
+    /// walled ([`HIVE_EXCLUDED`]), or this fails.
+    #[test]
+    fn nothing_the_hive_gained_is_applied_unasked() {
+        // Walled until TP-4 though one of the Hive's own prefixes names them:
+        // gained all the same, and held to the same.
+        const UNWALLED: [&str; 4] = ["thread_seen", "thread_reorder", "rule_mark", "project_set_notifications"];
+        let before = |name: &str| !UNWALLED.contains(&name) && (WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)));
+        let mut unwalled = 0;
+        let mut gained = 0;
+        for spec in registry() {
+            let name = tool_name(spec.name);
+            if !pill_proto::offered_to_threads(spec.name, spec.caller) || before(&name) || !allowed(&name, &AssistantCaller::Hive) {
+                continue;
+            }
+            gained += 1;
+            unwalled += usize::from(UNWALLED.contains(&name.as_str()));
+            assert_eq!(spec.caller, pill_proto::Caller::Member, "`{name}` is applied with nobody asked: wall it from the Hive (`HIVE_EXCLUDED`)");
+            assert!(pill_proto::thread_may_send(spec.name), "`{name}` is a setting the member is asked about");
+        }
+        assert!(gained > 100, "{gained} commands came to the Hive");
+        assert_eq!(unwalled, UNWALLED.len(), "each is a command the Hive has now");
+        // What the hub does itself, none of it a command: each weighed by
+        // hand. A sign-in or an update goes to the record as the thread's
+        // own command, asked of the member.
+        let commands: HashSet<String> = registry().into_iter().map(|spec| tool_name(spec.name)).collect();
+        let mut acts: Vec<String> = hub_tools(None).into_iter().map(|tool| tool.name).filter(|name| !META_TOOLS.contains(&name.as_str()) && !commands.contains(name) && !before(name) && allowed(name, &AssistantCaller::Hive)).collect();
+        acts.sort_unstable();
+        assert_eq!(acts, [crate::sign_in_tools::HARNESS_UPDATES, crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
+        // And the reads it gained that change something, each held to the
+        // thread that calls (`board::read`).
+        let mut writes: Vec<&str> = pill_proto::reads::READS_THAT_WRITE.iter().copied().filter(|name| !before(&tool_name(name)) && allowed(&tool_name(name), &AssistantCaller::Hive)).collect();
+        writes.sort_unstable();
+        assert_eq!(writes, ["sandbox.destroy", "sandbox.preview_revoke", "sidebar_page.call"]);
+        // And what `sidebar_page.call` carries for a View is no way round a
+        // wall: nothing walled from the Hive, nor the owner's own.
+        for name in pill_proto::COMMAND_NAMES.iter().copied().chain(crate::sidebar_page_bridge::READS.iter().map(|(read, _)| *read)) {
+            let tool = tool_name(name);
+            if HIVE_EXCLUDED.contains(&tool.as_str()) || OWNER_ONLY_TOOLS.contains(&tool.as_str()) {
+                assert!(!crate::sidebar_page_bridge::carried_for_a_thread(name), "`{name}` is walled from the Hive and a View's bridge carries it for one");
+            }
+        }
+    }
+
+    /// The reads that came to a project's Hive with TP-4, none a tool of its
+    /// before, in order: each held to its caller by its own handler
+    /// (`reads::held_from_threads`).
+    pub(crate) fn reads_the_hive_gained() -> Vec<&'static str> {
+        let before = |name: &str| WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        let mut reads: Vec<&str> = pill_proto::read_names().into_iter().chain(pill_proto::reads::PARITY_READS.iter().copied()).filter(|name| !before(&tool_name(name)) && allowed(&tool_name(name), &AssistantCaller::Hive)).collect();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
+    }
+
+    /// Step 4 F1, F2, F3 and F4: what a Hive would have run on the owner's
+    /// machine, read of the member's own or written to the Memory of all the
+    /// workspace's work, on a turn nobody asked for, is Home's and the
+    /// owner's alone.
+    #[test]
+    fn what_a_hive_would_do_or_read_of_the_owners_unasked_is_homes_alone() {
+        for name in ["sidebar_page_action_run", "integration_plugin_check", "memory_import_sessions", "dictation_status", "dictation_vocab"] {
+            assert!(HIVE_EXCLUDED.contains(&name) && !allowed(name, &AssistantCaller::Hive), "{name}");
+            assert!(allowed(name, &AssistantCaller::Work) && allowed(name, &AssistantCaller::Owner), "{name} stays Home's");
+        }
+        assert_eq!(HIVE_ALLOWED_SETUP_TOOLS.len(), 0, "no setup tool is the Hive's");
+    }
+
+    /// The permanent parity ratchet's hub side (TP-4,
+    /// `architecture/mcp-tool-parity` §1.3): every tool the parity tables
+    /// name (`pill_proto::parity`) is one the hub offers, and every tool it
+    /// offers (but the meta tools and the retired ones, [`RETIRED_TOOLS`])
+    /// is `allowed` to at least one of two callers: the owner's assistant
+    /// ([`AssistantCaller::Owner`]) or a project's Hive
+    /// ([`AssistantCaller::Hive`]), whose own tools the owner's is not. It
+    /// checks reachability by tier only; what each tier below them may
+    /// call, and the record's member gates, are held by their own tests. A
+    /// command, read, frame or row added without a tool fails
+    /// `pill-proto`'s half; a tool named there that is gone, or one no
+    /// thread reaches, fails here.
+    #[test]
+    fn every_parity_reach_names_a_tool_a_thread_reaches() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(sandbox_read_tools().into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        let names: HashSet<&str> = all.iter().map(|t| t.name.as_str()).collect();
+        let reached = |name: &str| allowed(name, &AssistantCaller::Owner) || allowed(name, &AssistantCaller::Hive);
+        for tool in pill_proto::parity::named_tools() {
+            assert!(names.contains(tool), "`{tool}` is named by the parity tables and is no tool the hub offers");
+            assert!(reached(tool), "`{tool}` is named by the parity tables and no thread reaches it");
+        }
+        for name in &names {
+            if META_TOOLS.contains(name) || RETIRED_TOOLS.contains(name) {
+                continue;
+            }
+            assert!(reached(name), "`{name}` is offered and no thread of work reaches it");
+        }
+        // Every command a thread is offered is a tool by its own name, or
+        // sent through the hub tool named for it. A retired tool's command
+        // (a legacy playbook row's) is reached through the wiki's
+        // `playbooks/` pages instead (`wiki_write`, `wiki_read`).
+        assert!(RETIRED_TOOLS.iter().all(|name| name.starts_with("playbook_")) && reached("wiki_write") && reached("wiki_read"));
+        for spec in registry() {
+            if spec.caller == pill_proto::Caller::Hub {
+                continue;
+            }
+            if pill_proto::offered_to_threads(spec.name, spec.caller) {
+                assert!(names.contains(tool_name(spec.name).as_str()), "`{}` is offered and is no tool", spec.name);
+            }
+        }
+        for (command, tool) in pill_proto::SENT_THROUGH_HUB_TOOLS {
+            assert!(names.contains(tool), "`{command}` goes through `{tool}`, which is no tool");
+        }
+        // Every read is a tool: the hub's read tools, a sandbox's, or a hub
+        // tool of the same name.
+        for spec in pill_proto::reads() {
+            if pill_proto::reads::MEMBER_ONLY_READS.contains(&spec.name) {
+                continue;
+            }
+            assert!(names.contains(tool_name(spec.name).as_str()), "the read `{}` is no tool", spec.name);
         }
     }
 
@@ -13814,7 +15030,12 @@ mod tests {
             for tool in &held {
                 let whole = all.iter().find(|one| one.name == tool.name).unwrap();
                 if !OWN_PROJECT_ONLY.contains(&tool.name.as_str()) {
-                    assert_eq!(tool, whole, "{caller:?}: `{}` is as it was", tool.name);
+                    let mut whole = whole.clone();
+                    // But what only a Hive may say of an item it hands on.
+                    if tool.name == "item_hold" && caller != AssistantCaller::Hive {
+                        without_properties(&mut whole.input, ITEM_HOLD_HIVES_ALONE);
+                    }
+                    assert_eq!(*tool, whole, "{caller:?}: `{}` is as it was", tool.name);
                     continue;
                 }
                 assert!(!project(tool) && !required(tool), "{caller:?}: `{}` shows `project`", tool.name);
@@ -14745,37 +15966,47 @@ mod tests {
         let whole = argument_schemas(&offered, &read_list, &[]);
         let shown = |name: &str| offered.iter().chain(read_list.iter()).find(|(tool, _)| tool.name == name).map(|(tool, _)| tool.clone()).unwrap_or_else(|| panic!("{name}"));
         let properties = |schema: &Value| -> HashSet<String> { schema.get("properties").and_then(Value::as_object).map(|map| map.keys().cloned().collect()).unwrap_or_default() };
-        for (name, hidden) in [("thread_create", THREAD_CREATE_OMITTED), ("item_file", ITEM_FILE_OMITTED)] {
+        for (name, hidden) in [("thread_create", THREAD_CREATE_OMITTED), ("item_file", ITEM_FILE_OMITTED), ("item_hold", ITEM_HOLD_OMITTED), ("thread_register", THREAD_REGISTER_OMITTED)] {
             let tool = shown(name);
             for field in hidden {
                 assert!(!properties(&tool.input).contains(*field), "{name} shows `{field}`");
                 assert!(properties(&whole[name]).contains(*field), "{name} reads `{field}`");
             }
         }
-        let waits = shown("item_file").input.pointer("/properties/waits_on/items/description").and_then(Value::as_str).map(str::to_owned);
-        assert_eq!(waits.as_deref(), Some(ITEM_FILE_OPAQUE_WAITS));
-        // Each thing, what closes it and its claim in a line too, every
-        // variant tag and key named; read whole; `holder` shown whole.
+        // Each wait, what closes it and who holds it by the words each is
+        // read by, a string or an object alike (or `null`, where it may be
+        // left out); each thing and its claim in a line; all read whole.
         let file = shown("item_file").input;
+        let words = |said: &str| json!({ "type": ["string", "object"], "description": said });
+        let or_null = |said: &str| json!({ "type": ["string", "object", "null"], "description": said });
+        assert_eq!(file.pointer("/properties/waits_on/items"), Some(&or_null(ITEM_FILE_OPAQUE_WAITS)));
+        assert_eq!(file.pointer("/properties/closes_on"), Some(&or_null(ITEM_FILE_OPAQUE_CLOSES_ON)));
+        assert_eq!(file.pointer("/properties/holder"), Some(&or_null(ITEM_HOLDER_WORDS)));
+        assert_eq!(shown("item_hold").input.pointer("/properties/holder"), Some(&words(ITEM_HOLDER_WORDS)));
         assert_eq!(file.pointer("/properties/things/items"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_THINGS })));
-        assert_eq!(file.pointer("/properties/closes_on"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLOSES_ON })));
         assert_eq!(file.pointer("/properties/claim"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLAIM })));
         for (said, names, at_most) in [
-            (ITEM_FILE_OPAQUE_CLOSES_ON, &["manual", "answer", "event", "check", "kind", "ask", "pattern", "name", "version"][..], 180),
             (ITEM_FILE_OPAQUE_THINGS, &["key", "kind", "relation", "source", "title", "url"][..], 140),
             (ITEM_FILE_OPAQUE_CLAIM, &["thread", "lease"][..], 120),
+            (ITEM_FILE_OPAQUE_WAITS, &["itm_", "event:", "time:", "item_wait"][..], 70),
+            (ITEM_FILE_OPAQUE_CLOSES_ON, &["manual", "answer", "event:", "check:"][..], 70),
+            (ITEM_HOLDER_WORDS, &["rol_", "agent", "none", "mem_", "outside:", "time:"][..], 70),
         ] {
             assert!(said.len() <= at_most && said.chars().count() <= FIELD_DESCRIPTION_CHARS, "{said}");
             for name in names {
                 assert!(said.contains(name), "`{name}` is not named in {said}");
             }
         }
+        for said in [ITEM_FILE_OPAQUE_WAITS, ITEM_FILE_OPAQUE_CLOSES_ON, ITEM_HOLDER_WORDS] {
+            assert!(said.chars().count() <= 60, "{} characters: {said}", said.chars().count());
+        }
         // Their own words first, whole, as a model read them before.
         assert!(ITEM_FILE_OPAQUE_CLAIM.starts_with("File and claim in one step. "), "{ITEM_FILE_OPAQUE_CLAIM}");
-        assert!(ITEM_FILE_OPAQUE_CLOSES_ON.starts_with("What proves an item done. "), "{ITEM_FILE_OPAQUE_CLOSES_ON}");
-        let holder = file.pointer("/properties/holder").unwrap().to_string();
-        for kind in ["member", "outside", "agent", "system", "time", "none"] {
-            assert!(holder.contains(&format!("\"const\":\"{kind}\"")), "`holder` shows `{kind}`: {holder}");
+        for name in ["item_file", "item_hold"] {
+            let holder = whole[name].to_string();
+            for kind in ["member", "outside", "agent", "system", "time", "none"] {
+                assert!(holder.contains(&format!("\"const\":\"{kind}\"")), "`{name}` reads a `{kind}` holder: {holder}");
+            }
         }
         let read = whole["item_file"].to_string();
         for kind in ["\"answer\"", "\"event\"", "\"check\"", "\"manual\"", "\"relation\"", "\"lease\""] {
@@ -14822,9 +16053,9 @@ mod tests {
     fn the_index_is_held_to_its_bytes_and_says_every_family() {
         for caller in callers().into_iter().filter(|caller| tier_of(caller).is_some()) {
             let (_, unlisted) = split(held_to(every(), &caller), &caller);
-            let said = find_index(&unlisted);
-            assert!(said.len() <= FIND_INDEX_BYTES, "{caller:?}: {} bytes", said.len());
-            assert_eq!(said, find_index(&unlisted), "the same, every time");
+            let said = find_index(&unlisted, find_index_bytes(&caller));
+            assert!(said.len() <= find_index_bytes(&caller), "{caller:?}: {} bytes", said.len());
+            assert_eq!(said, find_index(&unlisted, find_index_bytes(&caller)), "the same, every time");
             assert!(said.starts_with(FIND_SAYS));
             for tool in &unlisted {
                 assert!(says_family(&said, family_of(&tool.name)), "{caller:?}: {} unsaid in {said}", tool.name);
@@ -14832,9 +16063,9 @@ mod tests {
         }
         // Many families with long names: every head that fits, still within.
         let many: Vec<ToolSpec> = (0..400).map(|n| ToolSpec { name: format!("family{}_a_rather_long_tool_name_{n}", n % 90), ..ToolSpec::default() }).collect();
-        assert!(find_index(&many).len() <= FIND_INDEX_BYTES);
+        assert!(find_index(&many, FIND_INDEX_BYTES).len() <= FIND_INDEX_BYTES);
         let few = vec![ToolSpec { name: "board_edit".into(), ..ToolSpec::default() }, ToolSpec { name: "board_delete".into(), ..ToolSpec::default() }];
-        assert!(find_index(&few).ends_with("\nboard (2): delete, edit"), "{}", find_index(&few));
+        assert!(find_index(&few, FIND_INDEX_BYTES).ends_with("\nboard (2): delete, edit"), "{}", find_index(&few, FIND_INDEX_BYTES));
     }
 
     /// Whether `tool_find`'s index says a family: its head with its count
@@ -14852,8 +16083,8 @@ mod tests {
     fn a_long_index_says_every_family_by_name_within_its_bytes() {
         for caller in [AssistantCaller::Work, AssistantCaller::Owner, AssistantCaller::Hive, WORKER] {
             let (_, unlisted) = split(held_to(every(), &caller), &caller);
-            let said = find_index(&unlisted);
-            assert!(said.len() <= FIND_INDEX_BYTES, "{caller:?}: {} bytes", said.len());
+            let said = find_index(&unlisted, find_index_bytes(&caller));
+            assert!(said.len() <= find_index_bytes(&caller), "{caller:?}: {} bytes", said.len());
             let families = families(&unlisted);
             let late: Vec<&&str> = families.keys().filter(|family| family.starts_with(['u', 'v', 'w', 'x', 'y', 'z'])).collect();
             for family in families.keys() {
@@ -14862,7 +16093,7 @@ mod tests {
         }
         // More families than their heads with counts fit: each by name.
         let many: Vec<ToolSpec> = (0..140).map(|n| ToolSpec { name: format!("fam{n:03}_tool"), ..ToolSpec::default() }).collect();
-        let said = find_index(&many);
+        let said = find_index(&many, FIND_INDEX_BYTES);
         assert!(said.len() <= FIND_INDEX_BYTES, "{} bytes", said.len());
         for n in 0..140 {
             assert!(says_family(&said, &format!("fam{n:03}")), "fam{n:03}: {said}");
@@ -15266,6 +16497,87 @@ mod tests {
         }
     }
 
+    /// Hill-Climb Wave 24C: who is told a tool is its Hive's, caller by
+    /// caller and kind of tool by kind. A worker alone, of a built-in tool
+    /// its Hive alone is offered, and with no nearest tool; a notice in the
+    /// words it had; and everything else, and everyone else, refused word
+    /// for word as before, so nothing is said of what is the owner's, of his
+    /// contacts, or of what he has connected.
+    #[test]
+    fn wave_24c_a_worker_alone_is_told_a_built_in_tool_is_its_hives() {
+        let built_in = all_registered();
+        let workers = [WORKER, AssistantCaller::Worker { drafts_outward: true }];
+        let others = [
+            AssistantCaller::Hive,
+            AssistantCaller::Work,
+            AssistantCaller::Owner,
+            AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into()),
+            AssistantCaller::Contact(ContactCaller::default()),
+        ];
+        let told = |name: &str| format!("`{name}` is a Hive-only tool: finish your task and say in your report if the Hive should run it");
+        let notices = [
+            ("notice_post", "`notice_post` is not one of this thread's tools: only the project's Hive posts Inbox notices: hand finished work or deliverables back to your Hive"),
+            ("notice_withdraw", "`notice_withdraw` is not one of this thread's tools: only the project's Hive withdraws Inbox notices: ask your Hive to withdraw a stale notice"),
+        ];
+        // Never built in: an integration's, an MCP server's, one a server
+        // names under a Hive's prefix, and none at all.
+        let not_built_in = ["linear_create_issue", "mcp__linear__create_issue", "queue_linear_sync", "project_acme__deploy", "thread_no_such_tool", "no_such_tool", ""];
+        for name in not_built_in {
+            assert!(!built_in.iter().any(|tool| tool.name == name), "the premise: {name}");
+        }
+        assert!(allowed("queue_linear_sync", &AssistantCaller::Hive), "the premise: a prefix alone would let the Hive have it");
+        // A contact's: held by the owner's assistant alone.
+        let contacts: Vec<&str> = built_in.iter().map(|tool| tool.name.as_str()).filter(|name| name.starts_with("assistant_contact_") || name.starts_with("assistant_request_")).collect();
+        assert!(contacts.len() > 3, "{contacts:?}");
+
+        for caller in &workers {
+            let held = held_to(built_in.clone(), caller);
+            for (asked, name) in [("queue_run_next", "queue_run_next"), ("queue.run_next", "queue_run_next"), (" Queue-Run-Next ", "queue_run_next"), ("hub_status", "hub_status"), ("project_rename", "project_rename")] {
+                let said = refused_tool(asked, &held, &built_in, caller);
+                assert_eq!(said, told(name), "{caller:?}");
+                assert!(!said.contains("nearest"), "{said}");
+            }
+            for (name, said) in notices {
+                assert_eq!(refused_tool(name, &held, &built_in, caller), said, "{caller:?}");
+            }
+            for name in OWNER_ONLY_TOOLS.iter().chain(&contacts).chain(&not_built_in).chain(HIVE_EXCLUDED).chain(RETIRED_TOOLS) {
+                let said = refused_tool(name, &held, &built_in, caller);
+                assert!(!said.contains("Hive-only"), "{caller:?}: {said}");
+                assert_eq!(said, not_one_of(name, &held, caller), "{caller:?}");
+            }
+            // A command no thread is offered is no built-in tool, whatever
+            // its prefix would allow.
+            let unoffered: Vec<String> = registry().iter().map(|spec| tool_name(spec.name)).filter(|name| !built_in.iter().any(|tool| tool.name == *name)).collect();
+            assert!(unoffered.iter().any(|name| allowed(name, &AssistantCaller::Hive)), "the premise");
+            for name in &unoffered {
+                assert_eq!(hive_only_hint(name, &built_in, caller), None, "{name}");
+            }
+            // Every built-in tool, one way or the other; and none that is
+            // told so had a better answer (a tool of its own that reads it).
+            for tool in &built_in {
+                let name = tool.name.as_str();
+                let hives = !allowed(name, caller) && allowed(name, &AssistantCaller::Hive) && !name.starts_with("notice_");
+                assert_eq!(hive_only_hint(name, &built_in, caller), hives.then(|| told(name)), "{caller:?}");
+                if hives {
+                    // But one: what models there are, a worker reads as rows.
+                    let rows = (name == MODELS_SEARCH).then(|| "use `record_rows` with `collection: \"models\"`".to_owned());
+                    assert_eq!(lookup_hint(name, &held, caller), rows, "{name}");
+                }
+            }
+            // One this hub does not offer is not said to be the Hive's.
+            let without: Vec<ToolSpec> = built_in.iter().filter(|tool| tool.name != "queue_run_next").cloned().collect();
+            assert_eq!(refused_tool("queue_run_next", &held, &without, caller), not_one_of("queue_run_next", &held, caller));
+        }
+        for caller in &others {
+            let held = held_to(built_in.clone(), caller);
+            let names = ["queue_run_next", "queue.run_next", "hub_status", "notice_post", "notice_withdraw"];
+            for name in names.iter().chain(OWNER_ONLY_TOOLS).chain(&contacts).chain(&not_built_in) {
+                assert_eq!(hive_only_hint(name, &built_in, caller), None, "{caller:?}: {name}");
+                assert_eq!(refused_tool(name, &held, &built_in, caller), not_one_of(name, &held, caller), "{caller:?}: {name}");
+            }
+        }
+    }
+
     /// Wave 22B: `record_rows` asked for what a tool of its own reads names
     /// that tool in place of every collection, only to a caller that holds
     /// it, and only where the arguments could not be read.
@@ -15612,9 +16924,10 @@ mod tests {
     }
 
     /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the thirteen
-    /// `sidebar_page_*` tools every tier is offered, and the four Home's and
-    /// the owner's alone beside them (a View's bridge call, dataset and
-    /// action run, lazy reads since TP-2, and `sidebar_page_auth`), stay
+    /// `sidebar_page_*` tools every tier is offered, and those of Home, the
+    /// owner and a project's Hive beside them (a View's bridge call and
+    /// dataset, lazy reads since TP-2, `sidebar_page_auth` and the delete;
+    /// its action run Home's and the owner's alone), stay
     /// unlisted under the tiered surface, and `tool_find` surfaces the two
     /// a thread starts from, the guide and the publish, within its five on
     /// the words a thread uses for a View. "Pin a deliverable" finds `deliverable_pin`
@@ -15646,10 +16959,15 @@ mod tests {
                 "sidebar_page_contract_store_list",
                 "sidebar_page_contract_store_upsert",
             ];
-            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner) {
-                wanted.extend(["sidebar_page_call", "sidebar_page_dataset_get", "sidebar_page_action_run", crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
+            // Home's, the owner's and, lazily since TP-4, a project's Hive's.
+            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner | AssistantCaller::Hive) {
+                wanted.extend(["sidebar_page_call", "sidebar_page_dataset_get", crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
                 // A View deleted for good, always asked of the member (TP-3).
                 wanted.push("sidebar_page_delete");
+            }
+            // Run at once as the owner: never the Hive's (`HIVE_EXCLUDED`).
+            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner) {
+                wanted.push("sidebar_page_action_run");
             }
             wanted.sort_unstable();
             assert_eq!(views, wanted, "{caller:?}");
@@ -15815,7 +17133,7 @@ mod tests {
                 let first = answer["matches"].as_array().and_then(|all| all.first()).and_then(|one| one["name"].as_str()).map(str::to_owned);
                 assert_eq!(first.as_deref(), Some(name), "{caller:?} `{query}`: {answer}");
             }
-            assert!(find_index(&unlisted).len() <= FIND_INDEX_BYTES);
+            assert!(find_index(&unlisted, find_index_bytes(&caller)).len() <= find_index_bytes(&caller));
         }
         let trusted = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
         let open = pill_proto::Capabilities { auto_reply: true, run_tools: true, a2a_enabled: true, ..trusted };
@@ -15939,6 +17257,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A hub with a thread at rest in it, and, for each question of
+    /// `questions`, what came back for it taken from the runner for the
+    /// next `op_wait` on it.
+    async fn hub_with_answers(name: &str, questions: &[(&str, &str)]) -> (crate::Hub, ThreadId, std::path::PathBuf) {
+        use crate::peer_waits::{PeerFallback, PeerOutcome};
+        use pill_proto::{Command, Envelope, Output};
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": "Asker" })).unwrap());
+        let thread = match hub.record.apply(Envelope::new("the-asker", Actor::Member { member: owner }, create)).await.unwrap().output {
+            Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        for (question, text) in questions {
+            let by = "thr_01JD0000000000000000000042".to_owned();
+            let fallback = PeerFallback { asker: thread.clone(), question: (*question).into(), by: by.clone(), answered: true, text: (*text).into(), seq: 1, at: 5, turn: None, routine: None };
+            let waits = hub.tools.peer_waits();
+            // Kept for the wait to come: this watch never goes.
+            std::mem::forget(waits.watch_op(&thread, question));
+            assert!(waits.settle_op(&thread, question, PeerOutcome::Answered { by, text: (*text).into() }, Some(fallback)), "taken from the runner");
+        }
+        (hub, thread, dir)
+    }
+
+    /// Runs `call` of `tool` and answers it, as a node's frame is.
+    async fn answered_call(hub: &crate::Hub, thread: &ThreadId, call: &str, tool: &str, arguments: Value) {
+        let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1 };
+        Box::pin(hub.tools.answer(node, frame, Via::Direct, false, Arc::new(crate::record::CallTiming::new()), Arc::new(CallStart::default()), 1)).await;
+    }
+
+    /// An `op_wait`'s answer too large to send is replaced by an error: the
+    /// node has that, never what the call answered, so nothing of it is held
+    /// for the node's word, which is of the error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_replaced_by_an_error_is_not_its_threads() {
+        let large = "z".repeat(MAX_TOOL_RESULT_FRAME_BYTES);
+        let (hub, thread, dir) = hub_with_answers("answer-replaced", &[("q1", "8443"), ("q2", &large)]).await;
+        answered_call(&hub, &thread, "small", crate::ops::WAIT, json!({ "id": "pa_q1" })).await;
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 1, "the premise: one that is sent is held until the node has it");
+        answered_call(&hub, &thread, "large", crate::ops::WAIT, json!({ "id": "pa_q2" })).await;
+        let said = hub.tools.kept().answers.get(&(thread.clone(), "large".to_owned())).and_then(|(_, error, _)| error.clone());
+        assert!(said.is_some_and(|said| said.contains("transport limit")), "the premise: replaced");
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 1, "the small one's alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An answer let go past the most kept is never sent again: what it held
+    /// for its node's word is held no longer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_no_longer_kept_is_waited_on_no_longer() {
+        let (hub, thread, dir) = hub_with_answers("answer-evicted", &[("q1", "8443")]).await;
+        answered_call(&hub, &thread, "oldest", crate::ops::WAIT, json!({ "id": "pa_q1" })).await;
+        {
+            let mut kept = hub.tools.kept();
+            assert_eq!(kept.order.len(), 1);
+            kept.order.extend((2..KEEP).map(|n| (thread.clone(), format!("filler-{n}"))));
+        }
+        answered_call(&hub, &thread, "last-kept", "reply_formats", json!({})).await;
+        assert_eq!((hub.tools.kept().order.len(), hub.tools.ops.answers_on_their_way()), (KEEP, 1), "kept still");
+        answered_call(&hub, &thread, "one-more", "reply_formats", json!({})).await;
+        assert!(!hub.tools.kept().answers.contains_key(&(thread.clone(), "oldest".to_owned())));
+        assert_eq!(hub.tools.ops.answers_on_their_way(), 0);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Invariant 9: a routine's answer the record will not let go (its asker
     /// at rest, nothing of it running to carry the run's mark) is never
     /// answered to a wait or a cancel: each says the question as it stands,
@@ -15989,7 +17380,9 @@ mod tests {
             let (said, error) = hub.tools.ops.call(&asker, tool, tool, &AssistantCaller::Work, &json!({ "id": asked["op"] })).await;
             assert_eq!(error, None, "{tool}");
             assert!(!said.contains("8443"), "{tool}: {said}");
-            assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["status"], status, "{tool}: {said}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(said["status"], status, "{tool}: {said}");
+            assert!(said["note"].as_str().is_some_and(|note| note.contains("by itself")), "{tool}: it says it comes, and not to wait on it: {said}");
         }
         let of = asker.clone();
         let row = hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap();
@@ -16099,7 +17492,7 @@ mod tests {
             let (listed_before, unlisted_before) = split(held_to(without(all_registered()), &caller), &caller);
             assert_eq!(names(&listed_now), names(&listed_before), "{caller:?}: its core list is as it was");
             assert_eq!(families(&unlisted).keys().collect::<Vec<_>>(), families(&unlisted_before).keys().collect::<Vec<_>>(), "{caller:?}: no new family in `tool_find`'s index");
-            assert!(find_index(&unlisted).len() <= FIND_INDEX_BYTES);
+            assert!(find_index(&unlisted, find_index_bytes(&caller)).len() <= find_index_bytes(&caller));
         }
         let trusted = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
         let open = pill_proto::Capabilities { auto_reply: true, run_tools: true, a2a_enabled: true, ..trusted };
@@ -16215,6 +17608,39 @@ mod tests {
         (content, error)
     }
 
+    /// #67083: a write of the owner's files is refused, its seat unread,
+    /// when the thread's row cannot be read or is not there, whatever was
+    /// read of it as the call came in; a thread whose row reads as no wiki
+    /// review is not refused so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_write_is_refused_when_its_threads_row_cannot_be_read() {
+        let (hub, dir, thread, _roots) = a_hub_with_a_wiki_and_a_board("seat-unread").await;
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        let writes = async |thread: &ThreadId| {
+            let mut said = Vec::new();
+            for tool in crate::file_write::AGENT_WRITE_TOOLS {
+                let frame = ToolCallFrame { call: format!("w-{tool}"), thread: thread.clone(), tool: tool.into(), arguments: json!({ "node": "nod_01M97EWDP5QCEZDEZM20FGYDE9", "path": "/tmp/guide.md" }), at: 1_900_000_000_000 };
+                let (_, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Hive, &CallStart::default()).await;
+                said.push(error.unwrap_or_else(|| panic!("{tool}: no such machine")));
+            }
+            said
+        };
+        for why in writes(&thread).await {
+            assert_ne!(why, FILES_WRITE_SEAT_UNREAD, "the premise: its row reads");
+        }
+        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; 5], "no such thread");
+        {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.origin', 7) WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
+        }
+        let id = thread.clone();
+        assert!(hub.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.is_err(), "the premise: its row no longer reads");
+        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; 5], "its row unread");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #52771 (the Crpko burst): with every shared reader held by a long
     /// read and more waiting behind them, a thread's `tool_find`, its
     /// `wiki_read` of a page (and of a missing one, with its folder's
@@ -16297,5 +17723,35 @@ mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #35748 Minor 3: the thread a job was started for is read from its
+    /// own `job.asked` alone: that job's, never another job's, nor any
+    /// other event's, nor one that names no thread.
+    #[test]
+    fn job_asked_for_reads_the_jobs_own_asked_event() {
+        use pill_proto::{Event, EventKind, Revision, RowKind, RowRef};
+        let (job, other, thread) = ("job_01ARZ3NDEKTSV4RRFFQ69G5FA1", "job_01ARZ3NDEKTSV4RRFFQ69G5FA2", "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1");
+        let event = |kind: EventKind, row: &str, detail: Value| Event { seq: 1, rev: Revision(1), at: 1, actor: pill_proto::Actor::Hub, cause: pill_proto::Cause::Tick, kind, row: RowRef::new(RowKind::Job, row), detail };
+        let asked = event(EventKind::JobAsked, job, json!({ "thread": thread }));
+        assert_eq!(job_asked_for(std::slice::from_ref(&asked), job), Some(thread), "its own");
+        assert_eq!(job_asked_for(std::slice::from_ref(&asked), other), None, "another job's");
+        assert_eq!(job_asked_for(&[], job), None, "no events");
+        assert_eq!(job_asked_for(&[event(EventKind::JobEnded, job, json!({ "thread": thread }))], job), None, "not a `job.asked`");
+        assert_eq!(job_asked_for(&[event(EventKind::JobAsked, job, json!({}))], job), None, "names no thread");
+        assert_eq!(job_asked_for(&[event(EventKind::JobAsked, job, Value::Null)], job), None);
+        // Among others, its own is found.
+        let many = [event(EventKind::JobEnded, job, json!({ "thread": "thr_x" })), event(EventKind::JobAsked, other, json!({ "thread": "thr_y" })), asked];
+        assert_eq!(job_asked_for(&many, job), Some(thread));
+    }
+
+    /// #35748 Minor 3: a `job_start` that asked to wait and was not waited
+    /// on says why: a record that could not be read (`Err`) as such, never
+    /// as another thread's job (`Ok(false)`).
+    #[test]
+    fn a_job_not_waited_on_says_whether_the_record_could_be_read() {
+        assert_eq!(job_wait_error(&Err("the record has stopped".into())), JOB_NOT_CHECKED);
+        assert_eq!(job_wait_error(&Ok(false)), JOB_NOT_WAITED);
+        assert_ne!(JOB_NOT_CHECKED, JOB_NOT_WAITED);
     }
 }

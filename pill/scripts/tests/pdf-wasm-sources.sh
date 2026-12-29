@@ -30,11 +30,14 @@ same() { # <name> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$2', not '$3'"; fi
 }
 
+# sha256sum where it is (Linux), else shasum -a 256 (macOS): the same output.
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
 crate=pill/crates/pdf-wasm
 dest=pill/client/app/src/deliverables/pdf/wasm
 script=crates/pdf-wasm/scripts/client-wasm-sources.sh
 pristine="$tmp/pristine"
-mkdir -p "$pristine/$crate/src/data" "$pristine/$crate/assets/stamp-fonts" "$pristine/$crate/tests" "$pristine/$crate/scripts" "$pristine/$dest/fonts"
+mkdir -p "$pristine/$crate/src/data" "$pristine/$crate/assets/stamp-fonts" "$pristine/$crate/tests" "$pristine/$crate/scripts" "$pristine/$crate/symbols" "$pristine/$dest/fonts"
 cp "$here/$script" "$pristine/$crate/scripts/"
 (
   cd "$pristine" || exit 1
@@ -59,6 +62,11 @@ cp "$here/$script" "$pristine/$crate/scripts/"
     echo "$f" >"$f"
   done
   files="pill_pdf_wasm.js pill_pdf_wasm.d.ts pill_pdf_wasm_bg.wasm $(echo fonts/*)"
+  # shellcheck disable=SC2086 # one word per file
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum $files; else shasum -a 256 $files; fi >SHA256SUMS
+  cd "$pristine/$crate/symbols" || exit 1
+  echo 'names' >pill_pdf_wasm.symbols.txt.xz
+  files="pill_pdf_wasm.symbols.txt.xz ../../../client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm"
   # shellcheck disable=SC2086 # one word per file
   if command -v sha256sum >/dev/null 2>&1; then sha256sum $files; else shasum -a 256 $files; fi >SHA256SUMS
 ) || exit 1
@@ -166,6 +174,38 @@ reset
 printf '%064d\n' 0 >"$work/$dest/SOURCES"
 fails "a wrong SOURCES" "changed since"
 
+# The map of function names: the one made with the module that is there.
+map="$crate/symbols/pill_pdf_wasm.symbols.txt.xz"
+reset
+append "$map"
+fails "a hand-edited map of names" "is not the map of"
+reset
+rm "$work/$map"
+fails "a missing map of names" "is not the map of"
+reset
+rm "$work/$crate/symbols/SHA256SUMS"
+fails "a map of names with no SHA256SUMS" "is not the map of"
+for line in 1 2; do
+  reset
+  sed "${line}d" "$work/$crate/symbols/SHA256SUMS" >"$tmp/line"
+  cp "$tmp/line" "$work/$crate/symbols/SHA256SUMS"
+  fails "a map's SHA256SUMS without line $line" "is not the map of"
+done
+reset
+append "$dest/pill_pdf_wasm_bg.wasm"
+(cd "$work/$dest" && files="$(sed 's/^[0-9a-f]*  //' SHA256SUMS)" && if command -v sha256sum >/dev/null 2>&1; then sha256sum $files; else shasum -a 256 $files; fi >"$tmp/line" && cp "$tmp/line" SHA256SUMS)
+fails "a new module beside the old map" "is not the map of"
+# The module's hash one digit short is a line sha256sum -c skips, so a changed
+# map with its own line restamped would pass.
+reset
+append "$map"
+(cd "$work/$crate/symbols" && { sha pill_pdf_wasm.symbols.txt.xz && sed -n '2s/^.//p' SHA256SUMS; } >"$tmp/line" && cp "$tmp/line" SHA256SUMS)
+fails "a changed map, the module's line malformed" "is not the map of"
+reset
+sed -n 2p "$work/$crate/symbols/SHA256SUMS" >"$tmp/line"
+cat "$tmp/line" >>"$work/$crate/symbols/SHA256SUMS"
+fails "a map's SHA256SUMS with a third line" "is not the map of"
+
 # SHA256SUMS lists exactly the prebuilt files: a dropped line fails even when
 # every line left is right, and so do a doubled one, a malformed one (which
 # sha256sum -c skips) and a file of another name, listed or not.
@@ -225,7 +265,7 @@ same "an unknown flag exits 2" "$?" 2
 reset
 bin="$tmp/bin"
 mkdir -p "$bin"
-for t in bash dirname find sort cut cat grep; do
+for t in bash dirname find sort cut cat grep sed; do
   real="$(command -v "$t")" || { bad "no $t on PATH"; continue; }
   ln -sf "$real" "$bin/$t"
 done

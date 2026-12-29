@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import ts from "typescript";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -505,7 +506,7 @@ describe("three-slot top bar and revision words", () => {
     assert.deepEqual(surface.nameParts("Launch film.mp4"), { stem: "Launch film", ext: ".mp4" });
     assert.deepEqual(surface.nameParts("backup.7z"), { stem: "backup", ext: ".7z" });
     // The two parts read as the name whole, and only the stem is cut.
-    const view = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const view = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(view, /<h2 class="dlv-title" dir="auto" title=\{props\.deliverable\.name\} tabindex=\{-1\}>\s*<span class="dlv-title-stem">\{title\(\)\.stem\}<\/span>\s*<Show when=\{title\(\)\.ext\}>\s*<span class="dlv-title-ext">\{title\(\)\.ext\}<\/span>/);
     const css = readFileSync(resolve(APP, "src/deliverables/deliverables.css"), "utf8");
     assert.match(css, /\.dlv-title:has\(>\.dlv-title-stem\)\{display:flex\}/);
@@ -559,7 +560,7 @@ describe("three-slot top bar and revision words", () => {
   });
 
   test("short and wide, as the surface reads it: one observer, one bar, any Find in it", () => {
-    const code = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const code = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(code, /const shortWide = createMemo\(\(\) => props\.placement !== "inline" && isShortWide\(surfaceWidth\(\), surfaceHeight\(\)\)\);/, "a card is never one");
     assert.match(code, /const chrome = createMemo\(\(\) => barModel\(props\.placement, shortWide\(\)\)\);/);
     assert.match(code, /const narrow = \(\) => underBar\(\) && !\(props\.placement === "mobile" && shortWide\(\)\);/, "a phone on its side draws no row of tools at any width");
@@ -646,7 +647,7 @@ describe("the view's reads (DL-3B-QA-Fixes Step 4, #17877)", () => {
   });
 
   test("the view orders its reads, starts over on reset, bounds the save's read and reads nothing once gone", () => {
-    const view = readFileSync(resolve(APP, "src/deliverables/DeliverableView.tsx"), "utf8");
+    const view = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableView.tsx"), "utf8"), { tr: "" });
     assert.match(view, /const reads = readOrder\(\);/);
     assert.match(view, /const reset = \(\) => \{\n\s*reads\.reset\(\);/);
     assert.equal((view.match(/if \(stale\(\)\) return;\n\s*reads\.applied\(turn\);/g) ?? []).length, 2, "both kinds of read land in order");
@@ -769,14 +770,14 @@ describe("Tier 1 engine worker", () => {
   });
 
   test("worker source is an ES module wrapping the engine's prebuilt worker", () => {
-    const src = readFileSync(resolve(APP, "src/deliverables/office/engine.worker.ts"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/office/engine.worker.ts"), "utf8"), { tr: "" });
     // The package lists no side effects for its prebuilt worker, so bundling it as a module drops the engine: it is
     // emitted as a file (`?url`) and imported at run time.
     assert.match(src, /import engineUrl from "@p10node\/office-engine\/worker\?url";/);
     assert.match(src, /import\(\/\* @vite-ignore \*\/ engineUrl\)/);
     assert.doesNotMatch(src, /^import "@p10node/m);
     assert.match(src, /startGuardedEngine/);
-    const client = readFileSync(resolve(APP, "src/deliverables/office/engineClient.ts"), "utf8");
+    const client = asEnglish(readFileSync(resolve(APP, "src/deliverables/office/engineClient.ts"), "utf8"), { tr: "" });
     assert.match(client, /new Worker\(new URL\("\.\/engine\.worker\.ts", import\.meta\.url\), \{ type: "module"/);
     const pkg = JSON.parse(readFileSync(resolve(APP, "package.json"), "utf8"));
     assert.equal(pkg.dependencies["@p10node/office-engine"], "0.22.0");
@@ -857,9 +858,9 @@ describe("Notes overlay and Pending Tray", () => {
   });
 
   test("the tray's one line", () => {
-    assert.equal(notes.traySummary(3, 2, "cell edit"), "3 notes, 2 cell edits");
+    assert.equal(notes.traySummary(3, 2, "cellEdit"), "3 notes, 2 cell edits");
     assert.equal(notes.traySummary(1, 0), "1 note");
-    assert.equal(notes.traySummary(0, 1, "slide edit"), "1 slide edit");
+    assert.equal(notes.traySummary(0, 1, "slideEdit"), "1 slide edit");
     assert.equal(notes.traySummary(0, 0), "");
   });
 
@@ -948,7 +949,7 @@ describe("Notes overlay and Pending Tray", () => {
 
 describe("Step 4: contract, mounts, guards and minors (#10613)", () => {
   test("the DL-2B2 contract check is compiled by typecheck, with no casts", () => {
-    const src = readFileSync(resolve(APP, "src/deliverables/contractCompat.ts"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/contractCompat.ts"), "utf8"), { tr: "" });
     // DL-2C: DL-2B2's own types are imported, never copied (a copy cannot catch later drift).
     assert.match(src, /from "\.\/adapters\/types"/);
     for (const name of ["B2DeliverableAdapterProps", "B2DeliverableAdapter", "B2DeliverableCapabilities", "B2OutlineItem"]) assert.match(src, new RegExp(`as ${name}\\b`));
@@ -973,7 +974,7 @@ describe("Step 4: contract, mounts, guards and minors (#10613)", () => {
     // Unsaved, saving or in conflict: a new revision waits rather than dropping the edits.
     for (const state of ["unsaved", "saving", "conflict"]) assert.equal(surface.mountStep("office|del_1|rev_3", "office|del_1|rev_4", state), "hold");
     for (const state of ["saved", "readonly", "proposed"]) assert.equal(surface.isDirty(state), false);
-    const src = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     // The main canvas is rendered once, outside the Compare branch.
     assert.equal((src.match(/\{mainCanvas\(\)\}/g) ?? []).length, 1);
     assert.doesNotMatch(src, /fallback=\{[^}]*mainCanvas/);
@@ -989,9 +990,9 @@ describe("Step 4: contract, mounts, guards and minors (#10613)", () => {
     assert.equal(surface.trayEdits("saved", 0), 0);
     assert.equal(surface.trayEdits("conflict", 1), 0);
     assert.equal(surface.trayEdits("conflict", 3), 0);
-    assert.equal(notes.traySummary(0, surface.trayEdits("conflict", 1), "cell edit", 0), "");
+    assert.equal(notes.traySummary(0, surface.trayEdits("conflict", 1), "cellEdit", 0), "");
     assert.equal(surface.composerChips, undefined, "no composer chip of its own: the Steer field is gone (#38561)");
-    const src = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     // Instant auto-save (#43660): the tray counts edits only once a save failed.
     assert.match(src, /const pendingEdits = \(\) => trayEdits\(saveState\(\), save\(\)\?\.detail\?\.pendingEdits \?\? 0, failed\(\)\);/);
     assert.match(src, /traySummary\(parts\(\)\.drafts\.length, pendingEdits\(\), editNoun\(\), replies\(\)\.size\)/);
@@ -1133,7 +1134,7 @@ describe("the Office adapter takes modern OOXML files only", () => {
     } finally {
       undo();
     }
-    const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+    const read = (f) => asEnglish(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8"), { tr: "" });
     // Its one row, as a provider's file never pulled has; a live Google file is drawn by its own adapter, whatever its type.
     assert.match(read("thread/DeliverableCard.tsx"), /const drawn = \(\) => previewable\(props\.deliverable\.name, props\.deliverable\.media_type, props\.deliverable\.source\);/);
     assert.match(read("thread/DeliverableCard.tsx"), /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
@@ -1184,18 +1185,18 @@ describe("Fix Round 2: sends, saves, tier switches (#10801, #10807)", () => {
     assert.equal(notes.withNumbers(notes.visibleNotes(p, "open"), notes.markerNumbers(p)).length, 2);
     // A discarded draft never comes back (note_discard deletes it).
     assert.deepEqual(notes.liveNotes([{ ...d1, batch_state: "sent" }], new Set([d1.id]), new Set()), []);
-    const src = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(src, /liveNotes\(props\.notes, gone\(\), sent\(\)\)/);
     // DL-2C: one send sends every draft and reply (`planSendUpdates`); the drafts sent leave the tray at once.
     assert.match(src, /setSent\(\(s\) => new Set\(\[\.\.\.s, \.\.\.drafts\.map\(\(d\) => d\.id\)\]\)\)/);
   });
 
   test("P2-13: dropped edits reset the word, never say Saved", () => {
-    const office = readFileSync(resolve(APP, "src/deliverables/office/OfficeView.tsx"), "utf8");
+    const office = asEnglish(readFileSync(resolve(APP, "src/deliverables/office/OfficeView.tsx"), "utf8"), { tr: "" });
     // Never "saved" without a save: dropped edits reset the word instead.
     assert.match(office, /report\(props\.readOnly \? "readonly" : "saved", \{ reset: true \}\)/);
     assert.doesNotMatch(office, /message: "Edits discarded"/);
-    const surfaceSrc = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const surfaceSrc = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(surfaceSrc, /setSave\(detail\?\.reset \? null : \{ state, detail \}\)/);
   });
 
@@ -1204,14 +1205,14 @@ describe("Fix Round 2: sends, saves, tier switches (#10801, #10807)", () => {
     const nums = new Map([[moved.id, 1]]);
     assert.equal(notes.noteRow(moved, nums, "rev_4").place, "Q3!B7");
     assert.equal(notes.noteRow(moved, nums, "rev_3").place, "Q3!A1");
-    const surfaceSrc = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const surfaceSrc = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(surfaceSrc, /if \(!current\(\)\) return;/);
     // Instant auto-save (#43660): the host's sink, wrapped so each save's revision is this mount's own from the moment the
     // hub commits it; still none without the host's (`ownSink` is null then).
     assert.match(surfaceSrc, /get saveSink\(\) \{\n\s*return ownSink\(\);/);
     assert.match(surfaceSrc, /const ownSink = createMemo\(\(\): DeliverableSaveSink \| null => \{\s*const sink = props\.saveSink;\s*if \(!sink\) return null;/);
     assert.match(surfaceSrc, /<DeliverableHostContext value=\{host\}>/);
-    const index = readFileSync(resolve(APP, "src/deliverables/index.ts"), "utf8");
+    const index = asEnglish(readFileSync(resolve(APP, "src/deliverables/index.ts"), "utf8"), { tr: "" });
     for (const name of ["DeliverableSaveConflict", "isSaveConflict", "type DeliverableSaveInfo", "type ConfirmDiscard"]) assert.ok(index.includes(name), name);
   });
 });
@@ -1330,13 +1331,21 @@ export function render(props: any) {
     const full = barOf(render({ placement: "fullpage", onPlacementChange() {}, onClose() {}, canShowBeside: true }));
     assert.match(full, /<button[^>]*class="dlv-icon-btn dlv-beside"[^>]*aria-label="Show beside the thread"[^>]*title="Show beside the thread"[^>]*>[\s\S]{0,80}?<svg class="ic"[^>]*>[\s\S]{0,40}?<use href="#i-beside"/);
     assert.doesNotMatch(full, />\s*Show beside the thread\s*</);
-    assert.match(full, /class="dlv-icon-btn dlv-back"[^>]*>[\s\S]{0,80}?<svg class="ic"[^>]*>[\s\S]{0,40}?<use href="#i-back"/);
+    // Its start is the host's trail, given the room the bar has; none is drawn where the host gives none.
+    assert.doesNotMatch(full, /#i-back|u-cr/);
+    const rooms = [];
+    const trailed = barOf(render({ placement: "fullpage", onPlacementChange() {}, onClose() {}, trail: (room) => (rooms.push(room()), "TRAIL") }));
+    assert.match(trailed, /data-slot="left"[\s\S]*TRAIL[\s\S]*class="dlv-title"/);
+    assert.deepEqual(rooms, ["tight"]);
+    // A phone's has room for `…` alone where more than one stands above: a parent named there was cut to three letters.
+    barOf(render({ placement: "mobile", onPlacementChange() {}, onClose() {}, trail: (room) => (rooms.push(room()), "TRAIL") }));
+    assert.deepEqual(rooms, ["tight", "one"]);
   });
 
   test("Find in file opens its field on a phone too: a row of its own under the bar, the tools staying in the bottom bar", () => {
     // A phone's tools stand in the bottom bar and the tool row is not drawn, so Find in file (More, or its keys) once
     // opened nothing there.
-    const code = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const code = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     // One element upright (a line under the bar's) and on its side (the bar), so a turn keeps the field and its keys.
     assert.match(code, /<Show when=\{finding\(\) && \(props\.placement === "mobile" \|\| barFind\(\)\)\}>\s*<div class=\{barFind\(\) \? "dlv-bar-find" : "dlv-find-row"\}>\{findBar\(\)\}<\/div>\s*<\/Show>/);
     const css = readFileSync(resolve(APP, "src/deliverables/deliverables.css"), "utf8");
@@ -1353,11 +1362,11 @@ export function render(props: any) {
     // Empty is what it shows: an adapter's portaled toolbar with no tool in it draws nothing either (#18388 M1).
     assert.match(css, /\.dlv-bar-slot\[data-slot=center\]:not\(:has\(\.dlv-tools>\*,\.dlv-find,\.dlv-stepper,\.dlv-cmpview\)\)\{display:none\}/);
     assert.doesNotMatch(css, /\.dlv-bar-slot\[data-slot=center\]:empty/);
-    // The end of the row keeps the gutter alone; Back's arrow stands on it, a finger's 44px Back too (#18388 M4).
+    // The end of the row keeps the gutter alone; the trail starts on the other (#18388 M4).
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]>\.dlv-btn:last-child\{margin-inline-end:0\}/);
-    assert.match(css, /\.dlv-back\{margin-inline-start:calc\(\(16px - var\(--u-tap\)\) \/ 2\)\}/);
-    // Under a finger the bar's glyphs are 18px in 44px targets: (18 - 44) / 2.
-    assert.match(css, /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-bar \.ic,:is\(\.dlv-tool,\.dlv-btn,\.dlv-icon-btn,\.dlv-tab\)>\.ic\{width:18px;height:18px\}[\s\S]*?\.dlv-back\{margin-inline-start:-13px\}/);
+    assert.match(css, /\.dlv-bar \.u-cr\{flex:0 1000 auto;max-width:50%;margin-inline-end:-4px\}/);
+    // Under a finger the bar's glyphs are 18px in 44px targets.
+    assert.match(css, /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-bar \.ic,:is\(\.dlv-tool,\.dlv-btn,\.dlv-icon-btn,\.dlv-tab\)>\.ic\{width:18px;height:18px\}/);
     // Notes is its icon at every count (Iter 1.5): as quiet as the bar's other icons, never a pill's or a circle's face.
     assert.match(css, /\.dlv-notes-btn\{flex:none;width:auto;min-width:var\(--u-tap\);padding:0 6px;gap:3px;background-color:transparent;color:var\(--u-text-2\)\}/);
     assert.doesNotMatch(css, /\.dlv-notes-btn\[data-count="0"\]/);
@@ -1367,11 +1376,11 @@ export function render(props: any) {
     assert.match(css, /\.dlv-tool\.is-icon\.is-primary,\.dlv-tool\.is-icon\.is-primary:hover:not\(:disabled\)\{background-color:var\(--u-button\);color:var\(--u-on-button\)\}/);
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]\{[^}]*flex:none;[^}]*margin-inline-start:auto\}/);
     // Only beside a strip in a phone's bar on its side is the name held, so the strip has room: 112px at the least, and
-    // 96px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
+    // 90px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
     // (`max-content` is no limit: a signed file's name in a narrow bar, no wider than its words, so either way it reads it starts at the start.)
     const held = [...css.matchAll(/([^{}]*\.dlv-title)\{[^}]*max-width:([^;}]*)/g)].map((m) => [m[1].trim(), m[2]]).filter(([, most]) => most !== "max-content");
     const strip = ".dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]";
-    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,20cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "96px"]], "the name takes what the actions leave it");
+    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,18cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "90px"]], "the name takes what the actions leave it");
     assert.doesNotMatch(css, /\.dlv\[data-placement=mobile\] \.dlv-title\{[^}]*max-width/);
     assert.match(css, /@media \(pointer:coarse\)\{\s*\.dlv-bar\{min-height:calc\(50px \+ 1px\);padding-block:3px\}/);
     assert.match(css, /\.dlv\[data-placement=mobile\]\{[^}]*padding-top:var\(--u-safe-t\)/);
@@ -1383,19 +1392,19 @@ export function render(props: any) {
   });
 
   test("a file opening or that did not load: a host's way out in the bar, Try again at its own size (waves/active #18129)", () => {
-    const view = readFileSync(resolve(APP, "src/deliverables/DeliverableView.tsx"), "utf8");
+    const view = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableView.tsx"), "utf8"), { tr: "" });
     assert.match(view, /import \{ ReaderTrouble, type TroubleFile \} from "\.\.\/files\/ReaderTrouble";/);
     assert.match(view, /: props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>/);
     assert.match(view, /<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>\s*<\/div>/, "a card's crop is inert: its words, no Retry it could never press");
     // The machine by name: a file on one (Files), or a deliverable whose source is one (#18388 M2).
     assert.match(view, /return machineName\(nodeTarget\(\)\?\.node \?\? \(src\?\.kind === "node" \? src\.node : null\)\) \|\| null;/);
     // A gone file with no Back to describe it is an alert, announced on insertion (#18388 M3, Step 3 Minor #2).
-    const rt = readFileSync(resolve(APP, "src/files/ReaderTrouble.tsx"), "utf8");
+    const rt = asEnglish(readFileSync(resolve(APP, "src/files/ReaderTrouble.tsx"), "utf8"), { tr: "" });
     assert.match(rt, /const role = \(\) => \(t\(\)\.gone && props\.back \? undefined : "alert"\);/);
     assert.match(rt, /<div class="u-col" role=\{role\(\)\} data-reader-trouble="">/);
-    // Opening and failed alike, outside a card, a host that closes the file gets the surface's bar: Back, or Close beside a thread.
-    assert.match(view, /<Show when=\{props\.placement !== "inline" && props\.onClose && \(!props\.fallback \|\| comingIn\(\)\)\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
-    assert.match(view, /class="dlv-icon-btn dlv-back" aria-label=\{props\.backLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-back" \/>/);
+    // Opening and failed alike, outside a card, a host that closes the file gets the surface's bar: its trail, or Close beside a thread.
+    assert.match(view, /<Show when=\{props\.placement !== "inline" && \(props\.onClose \|\| \(props\.trail && props\.placement !== "panel"\)\) && \(!props\.fallback \|\| comingIn\(\)\)\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
+    assert.match(view, /<Show when=\{props\.placement !== "panel"\}>\{fileTrail\(props, \(\) => fileTrailRoom\(props\.placement\)\)\}<\/Show>/);
     assert.match(view, /<Show when=\{props\.placement === "panel"\}>\s*<button type="button" class="dlv-icon-btn" aria-label=\{props\.closeLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-x" \/>/);
     const css = readFileSync(resolve(APP, "src/deliverables/deliverables.css"), "utf8");
     // One .dlv-state rule (#18388 M6).
@@ -1480,7 +1489,7 @@ export function render(props: any) {
  * its own `claim`, `release` and `current`, and the two nodes its host's refs would give it (`box`, `park`).
  */
 async function sharedSurfaceModule({ render = false } = {}) {
-  let text = readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8");
+  let text = asEnglish(readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8"), { tr: "" });
   const stub = (re, code) => {
     assert.match(text, re);
     text = text.replace(re, code);
@@ -1588,7 +1597,7 @@ describe("Review 1 Minor 4: SharedSurfaceHost relays saveCheck as it relays clos
   });
 
   test("in the source: hand and release carry saveCheck beside closeCheck, and the view's own is relayed", () => {
-    const src = readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8"), { tr: "" });
     assert.match(src, /untrack\(\(\) => c\.props\(\)\.closeCheck\?\.\(check\)\);\s*untrack\(\(\) => c\.props\(\)\.saveCheck\?\.\(save\)\);/);
     assert.match(src, /untrack\(\(\) => c\.props\(\)\.closeCheck\?\.\(null\)\);\s*untrack\(\(\) => c\.props\(\)\.saveCheck\?\.\(null\)\);/);
     assert.match(src, /saveCheck=\{\(c\) => \{\s*save = c;\s*untrack\(\(\) => current\(\) && p\(\)\.saveCheck\?\.\(c\)\);\s*\}\}/);
@@ -1766,7 +1775,7 @@ describe("P2-5: a workbook's scroll survives Expanded → Panel → Expanded (#2
   });
 
   test("hand reads the offsets before it sets the host; toPark reads them before it parks; a newer move's frame replaces an older one's", () => {
-    const src = readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/sharedSurface.tsx"), "utf8"), { tr: "" });
     const hand = src.slice(src.indexOf("function hand(c: Claim)"), src.indexOf("function claim("));
     const kept = hand.indexOf("const kept = box && box.parentElement === park && parkedScrolls ? parkedScrolls : box ? scrolls(box) : [];");
     assert.ok(kept > 0 && kept < hand.indexOf("setCurrent(") && hand.indexOf("setCurrent(") < hand.indexOf("moveInto(c.slot, kept);"), "offsets, then the host, then the move");

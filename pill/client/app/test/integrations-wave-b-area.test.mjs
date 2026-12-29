@@ -12,9 +12,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable (`const [a, b] = createSignal()` at a module's top). */
 const stub = new Proxy(function () {}, {
@@ -72,6 +73,35 @@ const shown = (src) => {
 
 // ------------------------------------------------------------------ the first page (5.1)
 
+const plugin = { id: "plg_1", name: "Forgejo", line: "Pull requests on your own forge", cat: "software_cloud", group: "code", type: "cli", program: "fj", state: "test", node: "nod_a" };
+// The real Area's pure parts (its Git accounts' states and which are left), for what the list says of the area.
+const AREA = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str } });
+const I = await loadTsx("settings/Integrations", {
+  "../ui": { str },
+  "./integrations/Area": AREA,
+  "./connections": { connHealth: (c) => c.health, backendLabel: () => "CLI" },
+  "./integrations/catalog": C,
+  "./integrations/api": {
+    useCatalog: () => () => CAT,
+    usePlugins: () => () => [plugin],
+    integrationRows: () => ({
+      profiles: () => [
+        { id: "p1", integration_id: "github", name: "Work", slug: "work" },
+        { id: "p2", integration_id: "imessage", name: "Mac Studio", slug: "mac-studio", account_label: "iMessage on Mac Studio" },
+      ],
+      connections: () => [{ id: "k2", integration_id: "imessage", default_node_id: "nod_a" }],
+      loaded: () => true,
+    }),
+    connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
+    useMachines: () => () => [{ id: "nod_a", name: "Northfield" }],
+    profileBySlug: (rows, integration, slug) => rows.find((p) => p.integration_id === integration && (p.slug === slug || p.id === slug)),
+  },
+  "./areaPage": { shared: (make) => () => make(), titleOf: (rows, loaded, id, loading, name) => rows.find((r) => r.id === id) ? name(rows.find((r) => r.id === id)) : loaded ? "Not found" : loading },
+  "./tabs": TABS,
+  "./Git": { gitTitle: (p) => (p.length ? "Git account" : "Integrations"), gitWide: () => false },
+  "../sync": { useRowsLoaded: () => ({ rows: () => [{ id: "con_1", name: "Deploy tool" }], loaded: () => true }) },
+});
+
 test("the first page (Direction C): wide, the search and Add custom plugin side by side, its live region, what it finds, then the tabs and their panel", () => {
   for (const w of ['label="Search integrations"', 'placeholder="Search integrations"', 'class="um-int-top"', 'class="u-sr" role="status"', 'class="um-int-found"', "resultsSay(found().length)"]) assert.ok(area.includes(w), w);
   // A wide, cardless ledger: the wide column, the 1040 root inside it.
@@ -79,7 +109,7 @@ test("the first page (Direction C): wide, the search and Add custom plugin side 
   // The search and Add custom plugin side by side in the toolbar.
   assert.match(area, /<div class="um-int-top">\s*<Search [^>]*\/>\s*<Btn icon="i-plus" onClick=\{add\}>\s*Add custom plugin\s*<\/Btn>\s*<\/div>/);
   // No results: the sentence, then the way on.
-  assert.ok(area.includes('`No integration matches "${typed()}". You can add your own.`'));
+  assert.ok(area.includes('No integration matches "{typed()}". You can add your own.'));
   // While a query is on the tabs and their panel are not drawn at all; emptied, they come back. On a cold load neither
   // is drawn until what is connected is read (or the member chose a tab), so the default tab never swaps under a finger.
   assert.match(area, /<Show when=\{!typed\(\)\}>\s*<Show when=\{ready\(\) \|\| userPicked\(\)\} fallback=\{<div class="um-int-browse" aria-busy="true" \/>\}>\s*<Browse /);
@@ -151,7 +181,7 @@ test("the tabs: Connected first while anything is connected (else not there), th
     'class="um-int-tab-n"',
     'class="um-int-shelf" role="tabpanel" id="um-int-shelf" data-tab={active()}',
     "aria-labelledby={`um-int-tab-${active()}`}",
-    "id={`um-int-tab-${t().id}`}",
+    "id={`um-int-tab-${one().id}`}",
     'class="um-int-parts"',
     'class="um-int-part"',
     'class="um-int-part-h"',
@@ -175,10 +205,10 @@ test("the tabs: Connected first while anything is connected (else not there), th
   assert.doesNotMatch(area, /GitWayIn|um-int-foot/);
   assert.ok(!area.includes('open(["git", "add"])') && !area.includes("Add a Git account"), "no Add a Git account");
   // A roving tabindex; the arrow keys, Home and End; each tab named with what it holds; the one moved to in sight.
-  assert.match(area, /tabindex=\{active\(\) === t\(\)\.id \? 0 : -1\}/);
+  assert.match(area, /tabindex=\{active\(\) === one\(\)\.id \? 0 : -1\}/);
   for (const k of ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", '"Home"', '"End"']) assert.ok(area.includes(k), k);
   assert.ok(area.includes('scrollIntoView({ inline: "nearest", block: "nearest" })'));
-  assert.ok(area.includes('aria-label={`${t().name}, ${count(t().n, "integration")}`}'));
+  assert.ok(area.includes('aria-label={one().n === 1 ? `${one().name}, ${one().n} integration` : `${one().name}, ${one().n} integrations`}'));
   // A press brings the shelf's first 120px into sight where it starts under the fold.
   assert.match(area, /if \(room < 120\)/);
   // The two columns are a grid from 480px of the root's width: a tablet's column has two, a phone's (358) one.
@@ -358,13 +388,13 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     'class="um-int-add-out">',
     // m-b: Add reads the file its machine checked; a file changed since is checked again, never added unseen.
     "file: o.file || file,",
-    "if (!a.ok && addRefused(a.reason) === CHANGED_SAYS) {",
+    "if (!a.ok && addRefused(a.reason) === CHANGED_SAYS()) {",
     "pluginCheck(file, node)",
     // M1: Add is pinned to the hash the check answered; N1: what it runs, folded under what it adds.
     "pluginAdd(d.file, d.node, d.hash || undefined)",
     "hash: o.manifest_sha256 ?? \"\",",
     "runs: readRuns(o.execution),",
-    '<TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS} />',
+    '<TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS()} />',
     "if (!a.ok) return void setWhy(addRefused(a.reason));",
     // The answer's `kind` is its own tag (`integration_plugin_checked`): an MCP server is said as one by `plugin_kind`.
     'kind: (o.plugin_kind ?? o.kind) === "mcp" ? "MCP server" : "Command-line tool"',
@@ -379,22 +409,22 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   assert.match(add, /kind=\{written\(\) \? "" : "pri"\}/);
   const P = await loadTsx("settings/integrations/AddPlugin", { "./api": { PLUGINS_NOT_HERE: "plugins-not-here" }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
   // A hub without the plugin commands is said as that, never as a fault of the file or its path (P2-11).
-  assert.equal(P.checkRefused("plugins-not-here", "Mac mini"), P.PLUGINS_NOT_HERE_SAYS);
+  assert.equal(P.checkRefused("plugins-not-here", "Mac mini"), P.PLUGINS_NOT_HERE_SAYS());
   // M1: a file changed between Check and Add is said as that, with what to do.
-  assert.equal(P.addRefused("/home/sam/w/pill-plugin.json changed since it was checked: check it again, then add it"), P.CHANGED_SAYS);
-  assert.equal(P.CHANGED_SAYS, "The file changed after it was checked. Check it again, then add it.");
+  assert.equal(P.addRefused("/home/sam/w/pill-plugin.json changed since it was checked: check it again, then add it"), P.CHANGED_SAYS());
+  assert.equal(P.CHANGED_SAYS(), "The file changed after it was checked. Check it again, then add it.");
   assert.equal(P.addRefused("com.example.w is already added"), "com.example.w is already added");
-  assert.equal(P.PIN_SAYS, "Adding it refuses the file if it changes after this check.");
+  assert.equal(P.PIN_SAYS(), "Adding it refuses the file if it changes after this check.");
   assert.equal(P.checkedSays("Weatherdesk"), "Weatherdesk passed the check. What it adds is below.");
-  assert.match(add, /addRefused\(a\.reason\) === CHANGED_SAYS\) \{\s*\/\/[^\n]*\n\s*setDone\(null\);\s*setError\(CHANGED_SAYS\);/);
-  assert.match(P.PLUGINS_NOT_HERE_SAYS, /This hub cannot add your own plugins yet/);
+  assert.match(add, /addRefused\(a\.reason\) === CHANGED_SAYS\(\)\) \{\s*\/\/[^\n]*\n\s*setDone\(null\);\s*setError\(CHANGED_SAYS\(\)\);/);
+  assert.match(P.PLUGINS_NOT_HERE_SAYS(), /This hub cannot add your own plugins yet/);
   assert.equal(P.checkRefused("No such file or directory", "Mac mini"), "No file at that path on Mac mini.");
   assert.equal(P.checkRefused("", "Mac mini"), "This file did not pass the check.");
   // A manifest's own check that says a field is missing is the file's check, never a missing file.
   assert.equal(P.checkRefused("the plugin does not pass its checks: install is missing", "Mac mini"), "the plugin does not pass its checks: install is missing");
   // No Check or Add button that can only fail: a hub whose catalog lists no plugins, or that refuses the commands by
   // name, gets the sentence in their place.
-  assert.ok(add.includes("<Show when={lists() !== false && !refused()} fallback={<p class=\"us-none um-int-add-no\">{PLUGINS_NOT_HERE_SAYS}</p>}>"));
+  assert.ok(add.includes("<Show when={lists() !== false && !refused()} fallback={<p class=\"us-none um-int-add-no\">{PLUGINS_NOT_HERE_SAYS()}</p>}>"));
   assert.ok(add.includes("if (!a.ok && a.reason === PLUGINS_NOT_HERE) return props.notHere();"));
   // Nor "Ask an agent" there: its brief ends "approve it in Settings", which that hub cannot do.
   assert.match(add, /<Show when=\{lists\(\) !== false\}>\s*<Seg\s+label="How to add it"/);
@@ -419,26 +449,6 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
 });
 
 // ------------------------------------------------------------------ the area's addresses, names, finds and sentence (2)
-
-const plugin = { id: "plg_1", name: "Forgejo", line: "Pull requests on your own forge", cat: "software_cloud", group: "code", type: "cli", program: "fj", state: "test", node: "nod_a" };
-// The real Area's pure parts (its Git accounts' states and which are left), for what the list says of the area.
-const AREA = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str } });
-const I = await loadTsx("settings/Integrations", {
-  "../ui": { str },
-  "./integrations/Area": AREA,
-  "./connections": { connHealth: (c) => c.health, backendLabel: () => "CLI" },
-  "./integrations/catalog": C,
-  "./integrations/api": {
-    useCatalog: () => () => CAT,
-    usePlugins: () => () => [plugin],
-    integrationRows: () => ({ profiles: () => [{ id: "p1", integration_id: "github", name: "Work", slug: "work" }], loaded: () => true }),
-    profileBySlug: (rows, integration, slug) => rows.find((p) => p.integration_id === integration && (p.slug === slug || p.id === slug)),
-  },
-  "./areaPage": { shared: (make) => () => make(), titleOf: (rows, loaded, id, loading, name) => rows.find((r) => r.id === id) ? name(rows.find((r) => r.id === id)) : loaded ? "Not found" : loading },
-  "./tabs": TABS,
-  "./Git": { gitTitle: (p) => (p.length ? "Git account" : "Integrations"), gitWide: () => false },
-  "../sync": { useRowsLoaded: () => ({ rows: () => [{ id: "con_1", name: "Deploy tool" }], loaded: () => true }) },
-});
 
 test("the area's routes: the first page, a category's address, Add custom plugin, a plugin, an integration and its profile, legacy pages, the sheet once", () => {
   for (const w of [
@@ -471,6 +481,7 @@ test("the pages' names: the area, a category's address, Add custom plugin, a plu
   assert.equal(t(["github"]), "GitHub");
   assert.equal(t(["dev.pill.github"]), "GitHub", "by its manifest id too");
   assert.equal(t(["github", "work"]), "Work");
+  assert.equal(t(["imessage", "mac-studio"]), "Northfield", "a profile named after its Mac, by what the Mac is called now");
   assert.equal(t(["github", "nobody"]), "Not found");
   assert.equal(t(["github", "work", "x"]), "Not found");
   assert.equal(t(["con_1"]), "Deploy tool");
@@ -692,7 +703,7 @@ test("where a retired connection's sign-ins are: a machine is said only where a 
   assert.deepEqual(says("nod_b", [profile("Finance", "nod_a")]), ["Studio server", "The Finance sign-in is removed from Studio server.", ""], "its own, never the default");
   assert.deepEqual(says("nod_a", [profile("Finance", "nod_b")]), ["Home server", "The Finance sign-in is removed from Home server.", " A sign-in may still be on Home server, which is not connected."]);
   assert.deepEqual(says("", [profile("Finance", "nod_c")]), ["Attic", "The Finance sign-in is removed from Attic.", ""]);
-  assert.deepEqual(says("", [profile("Finance", "nod_x")]), [C.GONE, "The Finance sign-in is removed.", " A sign-in may still be on a machine that is gone."]);
+  assert.deepEqual(says("", [profile("Finance", "nod_x")]), [C.GONE(), "The Finance sign-in is removed.", " A sign-in may still be on a machine that is gone."]);
   assert.equal(says("", [profile("Finance", "nod_x")], false)[2], "");
   // Several: each by name, no machine; every one that may keep a sign-in is told once.
   const two = [profile("Legal"), profile("Finance", "nod_b")];

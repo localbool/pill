@@ -134,9 +134,9 @@ async fn a_first_turn_waits_for_the_install_under_way() {
     let ordered = machine.hub.wait("the order's answer", SOON, |seen| seen.applied.get(&id).cloned()).await;
     assert!(ordered.ok, "{:?}", ordered.error);
     assert_eq!(machine.installs(), 1, "the turn waited for the order's install");
-    let notes = machine.told(&thread, "Installed Codex on this machine.").await;
-    let begun = notes.iter().find(|(_, _, text)| text == "Installing Codex on this machine…").expect("told while it waits");
-    let ended = notes.iter().find(|(_, _, text)| text == "Installed Codex on this machine.").unwrap();
+    let notes = machine.told(&thread, "Installed ChatGPT on this machine.").await;
+    let begun = notes.iter().find(|(_, _, text)| text == "Installing ChatGPT on this machine…").expect("told while it waits");
+    let ended = notes.iter().find(|(_, _, text)| text == "Installed ChatGPT on this machine.").unwrap();
     assert!(begun.1 && !ended.1 && begun.0 == ended.0, "said over in one place: {notes:?}");
     machine.end();
 }
@@ -162,6 +162,31 @@ async fn order_behind_a_turns_install(name: &str, install: &str) -> (Machine, Ap
         assert!(seen.found.contains_key(&id), "{name}");
     });
     (machine, turn)
+}
+
+/// Versions of one harness ordered one behind another are installed in that
+/// order: the one ordered last is the one left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn versions_ordered_one_behind_another_are_installed_in_that_order() {
+    let mut settings = settings("exit 9", None);
+    let plan = settings.harnesses[0].setup.as_mut().unwrap().install.as_mut().unwrap();
+    // The first holds the rest up, so all of them wait in line at once.
+    plan.run_version = Some(format!(r#"echo {{version}} >> "$HOME/installs"; if [ {{version}} = 0.200.0 ]; then sleep 2; fi; {}"#, puts_codex("{version}")));
+    let machine = Machine::with("fresh-versions", settings).await;
+    let versions: Vec<String> = (0..12).map(|n| format!("0.200.{n}")).collect();
+    let id = |version: &str| format!("harness:codex:{version}");
+    for version in &versions {
+        let order = HarnessOrder { id: id(version), harness: "codex".into(), version: Some(version.clone()), source: None };
+        assert!(machine.hub.send(&HubFrame::Harness(order)));
+    }
+    for version in &versions {
+        let ordered = machine.hub.wait(&format!("{version}'s answer"), SOON, |seen| seen.applied.get(&id(version)).cloned()).await;
+        assert!(ordered.ok, "{version}: {:?}\n{}", ordered.error, machine.node.log_tail());
+    }
+    let ran = std::fs::read_to_string(machine.home.join("installs")).unwrap();
+    assert_eq!(ran.lines().collect::<Vec<_>>(), versions);
+    assert!(std::fs::read_to_string(machine.codex()).unwrap().contains("0.200.11"));
+    machine.end();
 }
 
 /// `after`, but the first time the installer runs `then`, which ends it.
@@ -235,7 +260,7 @@ async fn a_turn_installs_a_missing_harness_itself() {
     let machine = Machine::with("fresh-missing", settings(&noted(&puts_codex("0.200.0")), None)).await;
     let (thread, turn) = machine.first_turn().await;
     assert!(turn.ok, "{:?}\n{}", turn.error, machine.node.log_tail());
-    machine.told(&thread, "Installed Codex on this machine.").await;
+    machine.told(&thread, "Installed ChatGPT on this machine.").await;
     let states: Vec<InstallState> = machine.hub.seen(|seen| seen.installing.iter().map(|frame| frame.state).collect());
     assert_eq!((states.first(), states.last()), (Some(&InstallState::Running), Some(&InstallState::Installed)), "Settings is told too");
     let carried = machine.hub.seen(|seen| seen.carries.last().cloned()).expect("the hub hears what it carries now");
@@ -243,7 +268,7 @@ async fn a_turn_installs_a_missing_harness_itself() {
     let (thread, turn) = machine.first_turn().await;
     assert!(turn.ok, "{:?}", turn.error);
     assert_eq!(machine.installs(), 1);
-    assert!(!machine.hub.seen(|seen| seen.list(&thread).iter().any(|piece| matches!(&piece.entry, Some(EntryBody::Note { text, .. }) if text.contains("Codex on this machine")))), "nothing said for one already there");
+    assert!(!machine.hub.seen(|seen| seen.list(&thread).iter().any(|piece| matches!(&piece.entry, Some(EntryBody::Note { text, .. }) if text.contains("ChatGPT on this machine")))), "nothing said for one already there");
     machine.end();
 }
 
@@ -388,21 +413,21 @@ async fn a_failed_install_is_said_and_a_stop_ends_the_wait() {
     let machine = Machine::with("fresh-fails", settings("echo the download failed >&2; exit 3", None)).await;
     let (thread, turn) = machine.first_turn().await;
     let why = turn.error.unwrap_or_default();
-    assert!(!turn.ok && why.contains("Codex could not be installed on this machine") && why.contains("the download failed"), "{why}");
+    assert!(!turn.ok && why.contains("ChatGPT could not be installed on this machine") && why.contains("the download failed"), "{why}");
     assert!(!why.contains("binary not found"), "{why}");
-    machine.told(&thread, "Couldn't install Codex on this machine.").await;
+    machine.told(&thread, "Couldn't install ChatGPT on this machine.").await;
 
     let slow = Settings { id: "settings-codex-2".into(), ..settings(&noted(&format!("sleep 4 && {}", puts_codex("0.200.0"))), None) };
     assert!(machine.hub.order("settings-codex-2", &HubFrame::Settings(slow)).await.ok);
     let thread = machine.hub.create("Stopped as it installs", "codex").await;
     let (id, frame) = machine.hub.turn_frame(&thread, "hello", None);
     assert!(machine.hub.send(&frame));
-    machine.told(&thread, "Installing Codex on this machine…").await;
+    machine.told(&thread, "Installing ChatGPT on this machine…").await;
     machine.hub.interrupt(&thread).await;
     let turn = machine.hub.wait("the stopped turn's answer", SOON, |seen| seen.applied.get(&id).cloned()).await;
     assert!(!turn.ok && turn.stopped, "{turn:?}");
     assert!(!machine.codex().exists(), "the wait ended before the install");
-    machine.told(&thread, "Installed Codex on this machine.").await;
+    machine.told(&thread, "Installed ChatGPT on this machine.").await;
     assert!(machine.codex().is_file());
     machine.end();
 }

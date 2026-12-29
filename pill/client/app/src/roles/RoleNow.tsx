@@ -11,6 +11,8 @@ import { useRows, useRowsOf } from "../sync";
 import { dur, now, str } from "../ui";
 import { fill, longestFirst, takesRoom, waitingIn } from "./capacity";
 import type { RoleLoad } from "./capacity";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
 
 /** Threads named before the rest are a count: the list says what is going on, the count how much. */
 const NAMED = 8;
@@ -26,15 +28,15 @@ export function RoleNow(props: { role: Row; project: string; load: RoleLoad }): 
   const since = (t: Row) => (typeof t.running_since === "number" && t.running_since > 0 ? dur(Math.max(0, now() - t.running_since)) || "now" : "");
   return (
     <aside class="rp-now" aria-labelledby="rp-now" data-full={props.load.full ? "" : undefined}>
-      <h2 id="rp-now">Now</h2>
+      <h2 id="rp-now">{t("roles.now")}</h2>
       <p class="rp-fig num">
         {/* One run, read left to right on every page: apart, right to left puts its first number last. */}
         <span class="rp-of" dir="ltr">
           <b>{props.load.used}</b>
-          <span>{props.load.atOnce === null ? "active" : `of ${props.load.atOnce} active`}</span>
+          <span>{props.load.atOnce === null ? t("roles.countActive") : t("roles.ofActive", { n: props.load.atOnce })}</span>
         </span>
         <Show when={props.load.waiting > 0}>
-          <span class="rx-wait">{props.load.waiting} waiting</span>
+          <span class="rx-wait">{t("roles.nWaiting", { n: props.load.waiting })}</span>
         </Show>
       </p>
       <Show when={fill(props.load) !== null}>
@@ -42,8 +44,8 @@ export function RoleNow(props: { role: Row; project: string; load: RoleLoad }): 
           <span class="rx-in" style={{ display: "block", width: `${(fill(props.load) ?? 0) * 100}%` }} />
         </span>
       </Show>
-      <Threads name="Active" rows={atWork} end={since} project={props.project} />
-      <Threads name="Waiting" rows={waiting} project={props.project} />
+      <Threads name={t("roles.active")} rows={atWork} end={since} project={props.project} />
+      <Threads name={t("roles.w.waiting")} rows={waiting} project={props.project} />
     </aside>
   );
 }
@@ -53,20 +55,20 @@ function Threads(props: { name: string; rows: Accessor<Row[]>; end?: (t: Row) =>
   return (
     <Show when={props.rows().length > 0}>
       <h3>{props.name}</h3>
-      <ul aria-label={`${props.name} threads`}>
+      <ul aria-label={t("roles.threadsOf", { role: props.name })}>
         <For each={props.rows().slice(0, NAMED)} keyed={(t) => str(t.id)}>
-          {(t) => (
+          {(x) => (
             <li>
-              <a href={hashOf({ project: props.project, screen: { kind: "thread", id: str(t().id) } })}>
-                <span class="rp-th">{str(t().title) || "Untitled"}</span>
-                <Show when={props.end?.(t())}>{(w) => <span class="rp-te num">{w()}</span>}</Show>
+              <a href={hashOf({ project: props.project, screen: { kind: "thread", id: str(x().id) } })}>
+                <span class="rp-th">{str(x().title) || t("roles.w.untitled")}</span>
+                <Show when={props.end?.(x())}>{(w) => <span class="rp-te num">{w()}</span>}</Show>
               </a>
             </li>
           )}
         </For>
       </ul>
       <Show when={props.rows().length > NAMED}>
-        <p class="rp-rest num">{props.rows().length - NAMED} more</p>
+        <p class="rp-rest num">{t("roles.nMore", { n: props.rows().length - NAMED })}</p>
       </Show>
     </Show>
   );

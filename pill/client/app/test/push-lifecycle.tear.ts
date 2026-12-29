@@ -250,6 +250,7 @@ const pushHost = host<App, Act, null, Snap>({
       voice: { requestPermission: async () => "denied" },
       links: { launch: async () => null, onOpen: () => () => {} },
       onResume: resume.on,
+      onBackground: () => () => {},
     };
     app.runtime = R.startBridgeRuntime({
       platform: platform as unknown as Parameters<RuntimeMod["startBridgeRuntime"]>[0]["platform"],

@@ -4,6 +4,7 @@
 
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import type { Key } from "../i18n/types";
 import { Ic, iso } from "../ui";
 import { Btn } from "../kit/Button";
 import { Seg } from "../kit/Field";
@@ -12,6 +13,11 @@ import { WEEKDAYS } from "./target";
 import type { Draft } from "./target";
 import { INTERVALS, PRESET_DAYS, daysOn, hhmm, intervalOf, nextSaid, nextTime, overLimit, presetOf, pressDay, runsADay, timeFields, timesText, typedTime } from "./schedule";
 import type { DaysPreset } from "./schedule";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
+
+/** The seven's own short names, a pill each. */
+const DAY = { mon: "jobs.screen.day.mon", tue: "jobs.screen.day.tue", wed: "jobs.screen.day.wed", thu: "jobs.screen.day.thu", fri: "jobs.screen.day.fri", sat: "jobs.screen.day.sat", sun: "jobs.screen.day.sun" } as const satisfies Record<(typeof WEEKDAYS)[number], Key>;
 
 /** The times of day, a pill each. A time is read as it is left ("9" is 09:00, "9pm" 21:00); the arrows move it by a quarter of an hour. */
 export function Times(props: { id: string; value: string; onInput: (v: string) => void; invalid?: boolean; describedby?: string }): JSX.Element {
@@ -57,7 +63,7 @@ export function Times(props: { id: string; value: string; onInput: (v: string) =
               type="text"
               value={f()}
               placeholder="09:00"
-              aria-label={i === 0 ? undefined : `Time ${i + 1}`}
+              aria-label={i === 0 ? undefined : t("jobs.screen.timeN", { n: i + 1 })}
               aria-invalid={props.invalid && typedTime(f()) === null ? "true" : undefined}
               aria-describedby={props.describedby}
               autocomplete="off"
@@ -68,7 +74,7 @@ export function Times(props: { id: string; value: string; onInput: (v: string) =
               onKeyDown={(e) => key(e, i)}
             />
             <Show when={fields().length > 1}>
-              <button type="button" class="rt-time-x" aria-label={`Remove ${f() || "time"}`} title="Remove" onClick={() => remove(i)}>
+              <button type="button" class="rt-time-x" aria-label={f() ? t("jobs.screen.removeNamed", { time: f() }) : t("jobs.screen.removeTime")} title={t("jobs.screen.remove")} onClick={() => remove(i)}>
                 <Ic i="i-x" class="u-ic" />
               </button>
             </Show>
@@ -77,7 +83,7 @@ export function Times(props: { id: string; value: string; onInput: (v: string) =
       </For>
       <Show when={nextTime(fields()) !== null}>
         <Btn icon="i-plus" onClick={add}>
-          Add time
+          {t("jobs.screen.addTime")}
         </Btn>
       </Show>
     </div>
@@ -87,15 +93,15 @@ export function Times(props: { id: string; value: string; onInput: (v: string) =
 /** The days: three presets, and the seven, every one that it runs on pressed. */
 export function Days(props: { value: string[]; onChange: (v: string[]) => void }): JSX.Element {
   const preset = () => presetOf(props.value);
-  const options: ReadonlyArray<{ value: DaysPreset; name: string }> = [{ value: "every", name: "Every day" }, { value: "weekdays", name: "Weekdays" }, { value: "weekends", name: "Weekends" }];
+  const options = (): ReadonlyArray<{ value: DaysPreset; name: string }> => [{ value: "every", name: t("jobs.screen.everyDay") }, { value: "weekdays", name: t("jobs.screen.weekdays") }, { value: "weekends", name: t("jobs.screen.weekends") }];
   return (
     <div class="rt-dayset">
-      <Seg label="Days" value={preset()} options={options} onChange={(v) => v !== "custom" && props.onChange(PRESET_DAYS[v])} />
+      <Seg label={t("jobs.screen.days")} value={preset()} options={options()} onChange={(v) => v !== "custom" && props.onChange(PRESET_DAYS[v])} />
       <div class="rt-days">
         <For each={[...WEEKDAYS]}>
           {(day) => (
             <button type="button" aria-pressed={daysOn(props.value).includes(day) ? "true" : "false"} aria-label={DAYS[day]} onClick={() => props.onChange(pressDay(props.value, day))}>
-              {DAYS[day]!.slice(0, 3)}
+              {t(DAY[day])}
             </button>
           )}
         </For>
@@ -121,7 +127,7 @@ export function Interval(props: { id: string; value: string; onInput: (v: string
         aria-describedby={props.describedby}
         onInput={(e) => props.onInput(e.currentTarget.value)}
       />
-      <Seg label="Usual intervals" value={intervalOf(props.value)} options={INTERVALS.map(([value, name]) => ({ value, name }))} onChange={(v) => props.onInput(v)} />
+      <Seg label={t("jobs.screen.usualIntervals")} value={intervalOf(props.value)} options={INTERVALS.map(([value, name]) => ({ value, name }))} onChange={(v) => props.onInput(v)} />
     </div>
   );
 }
@@ -136,7 +142,7 @@ export function Preview(props: { draft: Draft; zone: string; setLimit: (n: strin
       <div class="rt-prev">
         <dl>
           <div>
-            <dt>Next runs</dt>
+            <dt>{t("jobs.screen.nextRuns")}</dt>
             <dd class="rt-prev-n num">
               <For each={next()}>{(at) => <span>{iso(at)}</span>}</For>
             </dd>
@@ -145,7 +151,7 @@ export function Preview(props: { draft: Draft; zone: string; setLimit: (n: strin
           <Show when={!over() && a()}>
             {(n) => (
               <div>
-                <dt>Runs a day</dt>
+                <dt>{t("jobs.screen.runsADay")}</dt>
                 <dd class="num">{n()}</dd>
               </div>
             )}
@@ -155,8 +161,8 @@ export function Preview(props: { draft: Draft; zone: string; setLimit: (n: strin
           {(o) => (
             <div class="rt-prev-o" role="status">
               <Ic i="i-warn" class="u-ic" />
-              <span class="num">{iso(`${o().runs} runs a day \u00b7 Limit ${o().limit}`)}</span>
-              <Btn onClick={() => props.setLimit(String(o().runs))}>Raise limit to {o().runs}</Btn>
+              <span class="num">{iso(t("jobs.screen.overLimit", { runs: String(o().runs), limit: String(o().limit) }))}</span>
+              <Btn onClick={() => props.setLimit(String(o().runs))}>{t("jobs.screen.raiseLimit", { n: String(o().runs) })}</Btn>
             </div>
           )}
         </Show>

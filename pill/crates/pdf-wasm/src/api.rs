@@ -8,7 +8,8 @@ use reader_core::compare;
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::stamps::{Border, Look};
 use reader_ops::edit::{
-    self, AssembleOptions, EditDoc, FontSpec, Op, OpResult, PageGeom, forms, redact, sign,
+    self, AssembleOptions, EditDoc, FontSpec, Op, OpResult, PageGeom, StandardFont, forms, redact,
+    sign,
 };
 use reader_ops::inspect::Inspector;
 use reader_ops::pdf::{Data, Obj, Ref, SaveOptions, StreamObj};
@@ -758,6 +759,37 @@ fn win_ansi_swap(text: &str) -> Option<(String, Vec<(u8, u8)>)> {
     Some((out, pairs))
 }
 
+/// The text box `op` draws, new or drawn again, and the standard font its words
+/// are set in. None for any other operation, or a box in a font file or a
+/// system font (which a browser never has).
+fn text_box(op: &Op) -> Option<(StandardFont, &Markup)> {
+    let (Op::AddMarkup { markup, .. } | Op::EditMarkup { markup, .. }) = op else {
+        return None;
+    };
+    let Shape::FreeText { font, .. } = &markup.shape else {
+        return None;
+    };
+    match font {
+        None => Some((StandardFont::Helvetica, markup)),
+        Some(FontSpec::Standard(f)) => Some((*f, markup)),
+        Some(_) => None,
+    }
+}
+
+/// The first letter of the text box `op` draws that its font lacks. Asked
+/// before Darkline draws any (`run`), not left to it: it would also take the
+/// letter from its bundled faces, which the browser has only once something was
+/// stamped, and what a text box takes must not turn on that. A box saved with
+/// such a letter couldn't be moved or edited once opened again, and unsaved
+/// edits holding one couldn't be put back (pdfEditSession.ts, `open`).
+fn text_box_lacks(op: &Op) -> Option<char> {
+    let (font, m) = text_box(op)?;
+    m.contents
+        .as_deref()?
+        .chars()
+        .find(|&c| c != '\n' && !crate::fields::standard_has(font, c))
+}
+
 /// A swapped text box operation: what Darkline runs, the real words, and the
 /// (stand-in, real) codes to put back.
 type Swapped = (Op, String, Vec<(u8, u8)>);
@@ -767,19 +799,8 @@ type Swapped = (Op, String, Vec<(u8, u8)>);
 /// for any other operation, a text box in its own font (an embedded or
 /// system face, Symbol, ZapfDingbats) or words with nothing to swap.
 fn text_box_swap(op: &Op) -> Option<Swapped> {
-    let m = match op {
-        Op::AddMarkup { markup, .. } | Op::EditMarkup { markup, .. } => markup,
-        _ => return None,
-    };
-    let Shape::FreeText { font, .. } = &m.shape else {
-        return None;
-    };
-    let win_ansi = match font {
-        None => true,
-        Some(FontSpec::Standard(f)) => !f.own_encoding(),
-        Some(_) => false,
-    };
-    if !win_ansi {
+    let (font, m) = text_box(op)?;
+    if font.own_encoding() {
         return None;
     }
     let text = m.contents.clone()?;
@@ -1050,7 +1071,19 @@ fn run(
     let date = cx.date.clone();
     let author = cx.author.clone();
     let mut apply = |d: &mut EditDoc, op: Op| -> Result<(), String> {
-        match text_box_swap(&op) {
+        let swap = text_box_swap(&op);
+        // Asked of the words Darkline is handed: with stand-ins where there are any.
+        if let Some(c) = text_box_lacks(swap.as_ref().map_or(&op, |(swapped, ..)| swapped)) {
+            return Err(refuse(
+                "op_failed",
+                Some(i),
+                format!(
+                    "no font on this system has {c:?} (U+{:04X}) for a text box",
+                    u32::from(c)
+                ),
+            ));
+        }
+        match swap {
             None => {
                 d.apply(op.clone()).map_err(|e| failed(i, e))?;
             }
@@ -1278,6 +1311,8 @@ fn run(
                 border_color: None,
                 fill_color: None,
                 font: None,
+                // Drawn at the size asked for, never smaller to fit the box.
+                fit: false,
             };
             let m = markup_on(
                 shape,

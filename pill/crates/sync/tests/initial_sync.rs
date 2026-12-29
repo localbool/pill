@@ -168,7 +168,7 @@ async fn a_phone_that_takes_nothing_for_three_seconds_is_not_behind() {
     // socket takes nothing for a few seconds: what waits is within the
     // queue's bounds and goes when it reads again, with no catch-up.
     let stall = Config::default().stall;
-    assert_eq!(stall, Duration::from_secs(6));
+    assert_eq!(stall, Duration::from_secs(12));
     assert_eq!((Config::default().queue_frames, Config::default().queue_bytes, Config::default().dead), (1_024, 8 * 1024 * 1024, Duration::from_secs(60)));
     let config = Config { stall, ..quick() };
     let built = world_of(300, 20, 5, 5, true);

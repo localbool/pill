@@ -99,7 +99,7 @@ fn card(n: u8, payload: CardPayload) -> Card {
 }
 
 fn structured(title: &str) -> CardPayload {
-    CardPayload::Structured { template: CardTemplate::Stat, title: title.into(), subtitle: None, summary: Some("Down a little".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2 }), accent: None }
+    CardPayload::Structured { template: CardTemplate::Stat, title: title.into(), subtitle: None, summary: Some("Down a little".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2 }), accent: None, action_schema: None, actions: Vec::new() }
 }
 
 fn interactive(title: &str) -> CardPayload {

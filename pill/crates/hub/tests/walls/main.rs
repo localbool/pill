@@ -27,6 +27,7 @@ mod sealed_reads_parity;
 mod sealed_swept_helper_reach;
 mod sealed_thread_changes_pr_notes;
 mod socket_thread_parity;
+mod swept_check_in_artifacts;
 mod thread_machine_reads;
 mod thread_routine_redaction;
 mod thread_rows_redaction;

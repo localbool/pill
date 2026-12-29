@@ -7,11 +7,12 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
+import { load, loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
-const search = read("search/Search.tsx");
+const search = asEnglish(read("search/Search.tsx"));
 const css = read("search/search.css");
 const commandsSrc = read("search/commands.ts");
 
@@ -768,7 +769,7 @@ test("Search.tsx wiring: frecency kept out of Search's own file, visits recorded
   // P2-3: an answer after the member moved on opens nothing and says nothing.
   assert.match(search, /\(l\) => \{\s*if \(!still\(\)\) return;/);
   assert.match(search, /\(\) => void \(still\(\) && toast\(/);
-  assert.match(search, /<Fixed name="Recent" hits=\{recent\(\)\} \/>[\s\S]*<Actions list=\{actions\(\)\} \/>[\s\S]*<Fixed name="Go to" hits=\{goTo\(\)\} \/>[\s\S]*<Category g=\{g\(\)\} \/>[\s\S]*<Fixed name="Views" hits=\{views\(\)\} \/>[\s\S]*<Fixed name=\{f\(\)\[0\]\} hits=\{f\(\)\[1\]\} \/>/, "Recent, Actions, Go to, the categories, Views, then Rules and Routines");
+  assert.match(search, /<Fixed name="Recent" hits=\{recent\(\)\} \/>[\s\S]*<Actions list=\{actions\(\)\} \/>[\s\S]*<Fixed name="Go to" hits=\{goTo\(\)\} \/>[\s\S]*<Category g=\{g\(\)\} \/>[\s\S]*<Fixed name="Views" hits=\{views\(\)\} \/>[\s\S]*<Fixed name=\{t\(f\(\)\[0\]\)\} hits=\{f\(\)\[1\]\} \/>/, "Recent, Actions, Go to, the categories, Views, then Rules and Routines");
   assert.match(search, /if \(!open\(\) \|\| sub\(\) \|\| kind\(\) !== "all" \|\| query\(\)\.trim\(\)\) return \[\];/, "Recent only on an empty open of every kind");
   assert.match(search, /if \(!open\(\) \|\| sub\(\) \|\| kind\(\) !== "all"\) return \[\];/, "Actions only while every kind shows");
   assert.match(search, /frecencyKey\(x\) !== hereKey/, "never the place shown now");
@@ -780,7 +781,7 @@ test("Search.tsx wiring: Open Settings and Go to's Settings of the place shown a
   assert.match(search, /const opensHere = actions\(\)\.some\(\(c\) => c\.id === "settings"\);/);
   assert.match(search, /const here = `settings-page:\$\{place\(\)\.project \?\? "home"\}`;/);
   assert.match(search, /return \[\.\.\.hits\.goTo\(\)\.filter\(\(h\) => !\(opensHere && h\.kind === "screen" && h\.id === here\)\), \.\.\.hits\.openTerminals\(\)\];/);
-  assert.match(search, /\(\{ key: screenKey\(screen\), name, screen \}\)/, "Go to's ids start with the screen's key");
+  assert.match(search, /\(\{ key: screenKey\(screen\), name: t\(name\), english: englishName\(name\), screen \}\)/, "Go to's ids start with the screen's key");
   assert.deepEqual(goTo("sett", { here: PILL.id }).map((h) => h.id), [`settings-page:${PILL.id}`, "settings-page:home"], "Go to's ids, as the filter spells them");
   assert.match(search, /const screenKey = \(screen: Screen\): string => \(screen\.kind === "needs" && screen\.history \? "needs-history" : screen\.kind\);/, "Settings' key is its kind, as the filter spells it");
   // The Open Settings action and Go to's project Settings go to the same page.
@@ -833,7 +834,7 @@ test("Search.tsx wiring: Move thread to… inside the palette; Escape and the ph
   assert.match(search, /moveThreadSaid\(\{ thread: t\.id, to: r, from, backTo: from \? from\.id : t\.project, title: t\.title \|\| undefined, follow: sc\.kind === "thread" && sc\.id === t\.id \}\);/);
   const moveTo = read("thread/MoveTo.tsx");
   assert.match(moveTo, /export function moveThreadSaid\(/);
-  assert.match(moveTo, /if \(from\) actions\.push\(\{ label: "Undo", undo: true, run: \(\) => \(\(undone = true\), o\.onUndo\?\.\(\), moveBack\(thread, from, title, moved, to\.id\)\) \}\);/, "Undo moves it back, an Open where the screen went elsewhere");
+  assert.match(moveTo, /if \(from\) actions\.push\(\{ label: t\("composer\.box\.undo"\), undo: true, run: \(\) => \(\(undone = true\), o\.onUndo\?\.\(\), moveBack\(thread, from, title, moved, to\.id\)\) \}\);/, "Undo moves it back, an Open where the screen went elsewhere");
   assert.match(moveTo, /const title = o\.title && !RAW_ID\.test\(o\.title\) \? o\.title : undefined;/, "never an id in the toast");
   assert.match(moveTo, /if \(showingThread\(to\.id, thread\)\) go\(threadIn\(o\.backTo, thread\), \{ replace: true \}\);/);
   assert.match(search, /const fx: PaletteEffects = \{ \.\.\.EFFECTS, moveThread: enterMove \};/);
@@ -862,7 +863,7 @@ test("search.css: the pick's, the kinds' and the chip's states and the phone's s
 // ---- a project's screens carry its name (itm_01MAGW6SQFPFTK58T8QP0K4P76) --------------------------------------------
 
 // Search.tsx's own list of screens and their keys, read from its source; where each is offered is `order.offered`.
-const SCREENS = [...search.match(/const SCREENS: Array<\[string, Screen\]> = \[([\s\S]*?)\n\];/)[1].matchAll(/\["([^"]+)", \{ kind: "([^"]+)"(, history: true)? \}\]/g)].map(([, name, kind, history]) => ({ key: history ? `${kind}-history` : kind, name, screen: { kind, ...(history ? { history: true } : {}) } }));
+const SCREENS = [...search.match(/const SCREENS: Array<\[ScreenName, Screen\]> = \[([\s\S]*?)\n\];/)[1].matchAll(/\["([^"]+)", \{ kind: "([^"]+)"(, history: true)? \}\]/g)].map(([, name, kind, history]) => ({ key: history ? `${kind}-history` : kind, name: englishWords().get(name), screen: { kind, ...(history ? { history: true } : {}) } }));
 
 const PILL = { id: "prj_01PILL", name: "pill", archived: false };
 const LINK = { id: "prj_01LINK", name: "Pill Link", archived: false };
@@ -951,7 +952,7 @@ test("a row short of room cuts the project's name, never the screen's; Home's sc
 });
 
 test("Search.tsx wiring: Recent and Go to name a screen through screenDisplayName, on one line", () => {
-  assert.match(search, /const projectName = e\.project \? str\(projects\(\)\.get\(e\.project\)\?\.name\) : "";\s*return \{ \.\.\.base, name: screenDisplayName\(baseName, projectName\), lead: projectName\.trim\(\) \|\| undefined, second: undefined, project: e\.project, screen: true, go: openScreen\(screen, e\.project\) \};/, "read live, so a rename shows");
+  assert.match(search, /const projectName = e\.project \? str\(projects\(\)\.get\(e\.project\)\?\.name\) : "";\s*return \{ \.\.\.base, name: screenDisplayName\(t\(baseName\), projectName\), lead: projectName\.trim\(\) \|\| undefined, second: undefined, project: e\.project, screen: true, go: openScreen\(screen, e\.project\) \};/, "read live, so a rename shows");
   assert.match(search, /const goTo = createMemo<Hit\[\]>\(\(\) => \{\s*if \(!q\(\)\) return \[\];\s*return goToMatches\(q\(\), \{[\s\S]*?here: place\(\)\.project,[\s\S]*?archived: p\.state === "archived"[\s\S]*?within,\s*offered,\s*\}\)\.map\(\(\{ id, name, lead, project, screen \}\) => \(\{ kind: "screen", id, name, lead, second: undefined, project, screen: true, go: openScreen\(screen, project\) \}\)\)/);
   assert.match(search, /<CommandItem [^>]*label=\{h\(\)\.name\}>/, "the row's label is the name shown");
   assert.match(search, /<Show when=\{h\(\)\.project && !h\(\)\.screen && h\(\)\.kind !== "start"\}>/, "a reader never hears the project twice");
@@ -966,3 +967,51 @@ test("a capsule project's icon, an empty span named .cap, is never hidden for be
     assert.doesNotMatch(sheet, /(?<!\.pic)\.cap(?![\w-])/, `${name} styles .cap: say .pic.cap for a capsule, and name anything else otherwise`);
   }
 });
+
+// ---- in Chinese --------------------------------------------------------------------------------------------------
+
+/** The palette's rules as they are in `locale`, its words those of the catalogs as written. */
+async function inChinese(locale) {
+  const words = {};
+  for (const ns of ["common", "search", "panels"]) words[ns] = (await load(`i18n/catalogs/${locale}/${ns}`))[ns];
+  const [commands, rules, starts, current] = await loadMany(["search/commands", "search/order", "search/starts", "i18n/current"], {
+    "@pill/sync": 'import { THREADS_PAGE_QUERY_MAX } from "../../../sync/src/frames";',
+    "./catalogs": `const wordsOf = (at, namespace) => (at === "en" ? undefined : (${JSON.stringify(words)})[namespace]);`,
+    "../platform/shareHandoff": "const giveSharedWords = () => false;",
+    "../deliverables/threadBrief": "const seedNewDraft = () => {};",
+  });
+  current.localeReadBy(() => locale);
+  return { words, commands, rules, starts };
+}
+
+for (const [locale, said] of [
+  ["zh-CN", { settings: "设置", open: "打开设置", settle: ["归档", "归档空闲会话"], inbox: "收件", home: "官网" }],
+  ["zh-TW", { settings: "設定", open: "開啟設定", settle: ["封存", "封存閒置的對話串"], inbox: "收件", home: "官網" }],
+]) {
+  test(`${locale}: a command is found by its name and words in the language shown, and by the English ones all the same`, async () => {
+    const { commands: Z } = await inChinese(locale);
+    const list = Z.paletteCommands(ctxOf());
+    assert.equal(byId(list).get("settings").title, said.open);
+    for (const q of [said.settings, said.open, "settings", "Open Settings", "sett", "preferences"]) assert.equal(Z.matchCommands(list, q)[0]?.id, "settings", q);
+    for (const q of ["theme", "dark"]) assert.ok(Z.matchCommands(list, q).some((c) => c.id === "theme.dark"), q);
+    // A bulk one by a word that asks for it, whole, in either; never by the start of one, nor by its name.
+    for (const q of ["settle", "idle", said.settle[0]]) assert.ok(Z.matchCommands(list, q).some((c) => c.id === "threads.settle-idle"), q);
+    for (const q of ["settl", said.settle[0][0], said.settle[1]]) assert.ok(!Z.matchCommands(list, q).some((c) => c.id === "threads.settle-idle"), q);
+    // The English order is what it is in English, whatever is shown.
+    for (const q of ["new", "open", "theme", "back", "thread", "deliverable", "ask"]) assert.equal(Z.matchCommands(list, q)[0]?.id, C.matchCommands(C.paletteCommands(ctxOf()), q)[0]?.id, q);
+  });
+
+  test(`${locale}: Go to finds a screen by either name, and a project's with no space before a Chinese one`, async () => {
+    const { words, rules: R } = await inChinese(locale);
+    const chinese = Object.fromEntries([...englishWords()].flatMap(([key, english]) => (key.startsWith("common.") || key === "panels.search.inboxHistory" ? [[english, words[key.split(".")[0]][key.slice(key.indexOf(".") + 1)]]] : [])));
+    const screens = SCREENS.map((s) => ({ ...s, name: chinese[s.name], english: s.name }));
+    const site = { id: "prj_01SITE", name: said.home, archived: false };
+    const to = (q, here = null) => R.goToMatches(q, { screens, here, projects: [PILL, site], within: () => true, offered: R.offered });
+    for (const q of [said.settings, "settings", "Sett"]) assert.deepEqual(to(q).map((h) => [h.id, h.name]), [["settings-page:home", said.settings]], q);
+    assert.deepEqual(to(`pill ${said.inbox}`).map((h) => h.id), [`needs:${PILL.id}`, `needs-history:${PILL.id}`]);
+    assert.equal(to(`pill${said.inbox}`)[0].name, `pill ${words.common.inbox}`, "a space beside a Latin name");
+    for (const q of [`${said.home}${said.inbox}`, `${said.home} ${said.inbox}`, `${said.home} inbox`]) assert.equal(to(q)[0]?.name, `${said.home}${words.common.inbox}`, `${q}: none beside a Chinese one`);
+    assert.deepEqual(to(said.home), [], "its name alone lists none");
+  });
+}
+

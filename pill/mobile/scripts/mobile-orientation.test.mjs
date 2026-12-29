@@ -13,13 +13,14 @@
 //     and `onConfigurationChanged`. The manifest never pins `android:screenOrientation`, and keeps the QR scanner's
 //     orientation and size changes in place; its camera callback does nothing once the scanner is finishing or gone.
 //
-// Swift and Kotlin are read with comments and string text blanked out (`swiftCode` covers both for these checks), so a
-// commented-out line never passes.
+// Swift (`swiftCode`) and Kotlin (`kotlinCode`) are read with comments and string text blanked out, so a commented-out
+// line never passes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
@@ -73,7 +74,7 @@ export function appDelegateOrientationProblems(src) {
 
 /** What is wrong with an activity's use of the lock: empty when `onCreate` and `onConfigurationChanged` both apply it. */
 export function activityLockProblems(src) {
-  const c = swiftCode(src);
+  const c = kotlinCode(src);
   const problems = [];
   const onCreate = bodyAfter(c, /\boverride\s+fun\s+onCreate\s*\(/);
   if (onCreate === null || !/\bapplyOrientationLock\s*\(\s*\)/.test(onCreate)) problems.push("onCreate does not apply the lock");
@@ -163,7 +164,7 @@ test("Android: the manifest never pins an orientation and MainActivity keeps siz
 
 /** What is wrong with `applyOrientationLock()` and its display check, as source: empty when it is right. */
 export function orientationLockProblems(src) {
-  const c = swiftCode(src);
+  const c = kotlinCode(src);
   const problems = [];
   if (/\bR\s*\.\s*bool\s*\.\s*is_tablet\b/.test(c)) problems.push("still reads R.bool.is_tablet, which shrinks in split screen");
   const lock = bodyAfter(c, /\bfun\s+Activity\s*\.\s*applyOrientationLock\s*\(\s*\)/);
@@ -196,7 +197,7 @@ export function orientationLockProblems(src) {
 
 /** What is wrong with the QR scanner's camera callback: empty when a finishing or destroyed scanner does nothing. */
 export function qrScanLifecycleProblems(src) {
-  const c = swiftCode(src);
+  const c = kotlinCode(src);
   const listener = bodyAfter(c, /\.\s*addListener\s*\(/);
   if (listener === null) return ["no camera provider listener"];
   const problems = [];
@@ -271,7 +272,7 @@ test("Android: the share sheet keeps turns in place and never asks Android 8.0 t
   const changes = (/android:configChanges="([^"]*)"/.exec(share)?.[1] ?? "").split("|");
   for (const c of ["orientation", "screenSize", "smallestScreenSize", "screenLayout", "uiMode"]) assert.ok(changes.includes(c), `ShareTargetActivity configChanges has ${c}`);
   // Translucent (it stands over the app shared from), so every lock it asks for skips Android 8.0 (API 26), which throws.
-  const code = swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   const locks = [...code.matchAll(/(.{0,80})\bapplyOrientationLock\s*\(\s*\)/g)].map((m) => m[1]);
   assert.ok(locks.length >= 2);
   for (const before of locks) assert.match(before, /if\s*\(\s*Build\s*\.\s*VERSION\s*\.\s*SDK_INT\s*!=\s*Build\s*\.\s*VERSION_CODES\s*\.\s*O\s*\)\s*$/);

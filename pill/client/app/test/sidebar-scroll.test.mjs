@@ -103,6 +103,7 @@ function standIn(data) {
     status: { line: "open", caughtUp: true },
     onStatus() {},
     onLineOpen() {},
+    watchOtherItemCounts() {},
     onCaughtUp() {},
     // The engine's raw status edges (`watchReady`): never ready here, so nothing is read by page or by id.
     until() {
@@ -437,7 +438,7 @@ test("desktop (1280x800): Home's threads picked, then a settled one with its fol
 });
 
 /**
- * On a phone: presses a row in view (the drawer goes, the screen opens), then Back. The column comes back exactly where
+ * On a phone: presses a row in view (the drawer goes, the screen opens), then up by the thread's trail. The column comes back exactly where
  * it was, from its first frame on screen; so does the rail.
  */
 async function backKeeps(app, rowsSel, nth, what, list = null, target = null) {
@@ -446,10 +447,10 @@ async function backKeeps(app, rowsSel, nth, what, list = null, target = null) {
   const at = await app.run(`__s.inView(${J(rowsSel)}, ${nth})`);
   assert.ok(at && !at.none, `${what}: a row in view: ${J(at)}`);
   await press(app, at);
-  await app.until(`__s.col().clientHeight === 0 && !!document.querySelector('.th button.bk') && document.querySelector('.th button.bk').offsetParent !== null`, 10_000);
+  await app.until(`__s.col().clientHeight === 0 && !!document.querySelector('.th .thh .u-cr-it[data-parent]>.u-cr-a')`, 10_000);
   await sleep(300);
   await app.run(`__s.watch(${J(rowsSel)}, ${J(list)})`);
-  await press(app, await app.run(`__s.center(document.querySelector('.th button.bk'))`));
+  await press(app, await app.run(`__s.center(document.querySelector('.th .thh .u-cr-it[data-parent]>.u-cr-a'))`));
   await app.until(`__s.col().clientHeight > 0`, 10_000);
   await sleep(700);
   await app.until(`window.__samp.tops.length >= ${FRAMES}`, 15_000).catch(() => null);

@@ -16,6 +16,11 @@
 //!   window forward and says `OK`, or says `EXITING` while it stops (the hub
 //!   drains for up to 30 s), and the second waits for the lock and starts in
 //!   its place. Anything else on the port is closed unanswered.
+//! - On Windows the helper that puts an update in holds the lock while it does
+//!   (`win_swap`): the copy that ends hands it over without ever letting it go
+//!   ([`Guard::lend`]), so no copy opened meanwhile starts on half an app. One
+//!   that is opened asks the helper, as it would a running copy, and Pill
+//!   opens once the update is in.
 //! - A lock that cannot be taken for any reason but another copy holding it
 //!   (a read-only or exotic file system) lets the shell start anyway.
 //!
@@ -122,6 +127,15 @@ impl Guard {
         self.release_inner();
     }
 
+    /// The same lock, held by the process `to` as well: it stays taken until
+    /// both have let it go. Answers the handle's value there.
+    #[cfg(windows)]
+    pub fn lend(&self, to: &std::process::Child) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        let inner = self.inner.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        crate::win_os::duplicate_into(inner.lock.as_raw_handle(), to.as_raw_handle())
+    }
+
     fn release_inner(&mut self) {
         let Some(mut inner) = self.inner.take() else { return };
         if let Some(listener) = inner.listener.as_mut() {
@@ -210,6 +224,29 @@ pub fn acquire_with(data: &Path, options: Options, on_activate: impl Fn() + Send
             return Outcome::Secondary { activated: false };
         }
         std::thread::sleep(BACKOFF);
+    }
+}
+
+/// Holds the lock another process [lent](Guard::lend) this one as the one
+/// copy does: `on_activate` runs when a copy is opened meanwhile.
+#[cfg(windows)]
+pub fn take_over(data: &Path, lock: File, on_activate: impl Fn() + Send + Sync + 'static) -> Guard {
+    become_primary(lock, data.join(META_FILE), Arc::new(on_activate))
+}
+
+/// Takes the lock if no copy holds it `within` that long, asking none to show
+/// itself. None when one does; an error when it cannot be locked at all,
+/// which is how a copy starts without it ([`Outcome::Unavailable`]).
+#[cfg(windows)]
+pub fn take_quietly(data: &Path, within: Duration, on_activate: impl Fn() + Send + Sync + 'static) -> io::Result<Option<Guard>> {
+    let until = Instant::now() + within;
+    loop {
+        match try_lock(&data.join(LOCK_FILE)) {
+            TryLock::Acquired(lock) => return Ok(Some(take_over(data, lock, on_activate))),
+            TryLock::Held if Instant::now() < until => std::thread::sleep(BACKOFF),
+            TryLock::Held => return Ok(None),
+            TryLock::Failed(err) => return Err(err),
+        }
     }
 }
 
@@ -503,6 +540,36 @@ fn try_lock(_path: &Path) -> TryLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock goes over to another process with no moment when it is free, and a copy opened while that one holds it is
+    /// heard by whoever took it over.
+    #[cfg(windows)]
+    #[test]
+    fn a_lent_lock_is_held_until_both_let_it_go() {
+        let dir = std::env::temp_dir().join(format!("pill-lent-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = || matches!(try_lock(&dir.join(LOCK_FILE)), TryLock::Held);
+        let guard = take_quietly(&dir, Duration::ZERO, || {}).unwrap().unwrap();
+        assert!(held() && take_quietly(&dir, Duration::from_millis(60), || {}).unwrap().is_none());
+        let mut other = std::process::Command::new("cmd.exe").args(["/c", "ping -n 60 127.0.0.1 >nul"]).spawn().unwrap();
+        assert_ne!(guard.lend(&other).unwrap(), 0);
+        guard.release();
+        assert!(held(), "the other process holds it");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let TryLock::Acquired(lock) = try_lock(&dir.join(LOCK_FILE)) else { panic!("free once it ended") };
+        let asked = Arc::new(AtomicBool::new(false));
+        let guard = {
+            let asked = asked.clone();
+            take_over(&dir, lock, move || asked.store(true, Ordering::SeqCst))
+        };
+        assert!(matches!(acquire(&dir, || {}), Outcome::Secondary { activated: true }));
+        assert!(asked.load(Ordering::SeqCst));
+        drop(guard);
+        assert!(!held());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::sync::atomic::AtomicUsize;
 
     /// The same test binary, run again as another copy of the shell (`child`).
@@ -1027,6 +1094,18 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.contains(":(")).map(|line| line.trim().to_owned()).collect()
     }
 
+    /// [`dir`], and what is made in it inherits an entry, whatever the
+    /// temporary folder's own list hands down (on some machines nothing):
+    /// everyone signed in may do anything with it.
+    #[cfg(windows)]
+    fn shared_dir(name: &str) -> PathBuf {
+        let d = dir(name);
+        // By its number: the group's name is in Windows' own language.
+        let shared = std::process::Command::new("icacls").arg(&d).args(["/grant", "*S-1-5-11:(OI)(CI)F"]).output().unwrap();
+        assert!(shared.status.success(), "{shared:?}");
+        d
+    }
+
     /// Private, with one entry (this user's) and nothing inherited.
     #[cfg(windows)]
     fn assert_owner_only(path: &Path) {
@@ -1056,11 +1135,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_an_older_builds_lock_is_made_owner_only_as_it_is_taken() {
-        let d = dir("windows-lock-old");
+        let d = shared_dir("windows-lock-old");
         let path = d.join(LOCK_FILE);
         // As an older build left it: its folder's list, inherited.
         std::fs::write(&path, b"").unwrap();
-        assert!(access_entries(&path).iter().any(|entry| entry.contains("(I)")), "inherited before");
+        let entries = access_entries(&path);
+        assert!(entries.iter().any(|entry| entry.contains("(I)")), "inherited before: {entries:?}");
         let lock = lock_soon(&path).expect("the lock is free");
         assert_owner_only(&path);
         assert!(matches!(try_lock(&path), TryLock::Held), "still held once its list is changed");
@@ -1080,7 +1160,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_a_lock_deleted_before_it_is_opened_is_still_owner_only() {
-        let d = dir("windows-lock-deleted");
+        let d = shared_dir("windows-lock-deleted");
         let path = d.join(LOCK_FILE);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {

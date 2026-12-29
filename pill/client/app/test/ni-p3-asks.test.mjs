@@ -12,16 +12,18 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
 const O = await load("asks/outwardDraft");
 const OL = await load("asks/outwardDraftLegacy");
 const P = await load("asks/preflightApproval");
+const PW = await load("asks/preflightRow");
 const L = await load("asks/secretLease");
 const Q = await load("asks/quick");
 const R = await load("asks/rowAnswer");
@@ -174,11 +176,11 @@ test("a ledger balances when its debits equal its credits, and says by how much 
 });
 
 test("a pre-flight row names what is reviewed, and a settled one what was decided", () => {
-  assert.equal(P.preflightRowWords({ category: "signature" }), "Review to sign");
-  assert.equal(P.preflightRowWords({ category: "finance" }), "Review payment");
-  assert.equal(P.preflightRowWords({ category: "deploy" }), "Review deploy");
-  assert.equal(P.preflightRowWords({ category: "pull_request" }), "Review pull request");
-  assert.equal(P.preflightRowWords({}), "Review change");
+  assert.equal(PW.preflightRowWords({ category: "signature" }), "Review to sign");
+  assert.equal(PW.preflightRowWords({ category: "finance" }), "Review payment");
+  assert.equal(PW.preflightRowWords({ category: "deploy" }), "Review deploy");
+  assert.equal(PW.preflightRowWords({ category: "pull_request" }), "Review pull request");
+  assert.equal(PW.preflightRowWords({}), "Review change");
   assert.deepEqual(P.preflightDone({ answer: { value: { kind: "no" } } }, { category: "finance" }), { word: "Declined", no: true });
   assert.deepEqual(P.preflightDone({ answer: { value: { kind: "yes" } } }, { category: "signature" }), { word: "Approved to sign", no: false });
 });
@@ -269,7 +271,7 @@ test("a lease's length and its unlock read short, naming how this device proves 
 });
 
 test("NI-W4: the vault is unlocked per lease with its own credential, named by the vault, and locks again after", () => {
-  assert.equal(L.NOT_OFFERED, "Cannot unlock yet");
+  assert.equal(L.NOT_OFFERED(), "Cannot unlock yet");
   assert.equal(L.credentialWord("bitwarden"), "Master password");
   assert.deepEqual(["bitwarden", "OPENBAO", "keeper"].map(L.vaultName), ["Bitwarden", "OpenBao", "keeper"], "a vault by its own name");
   assert.equal(L.credentialWord("Bitwarden"), "Master password");
@@ -280,7 +282,7 @@ test("NI-W4: the vault is unlocked per lease with its own credential, named by t
   assert.ok(L.credentialReady(" a b "));
   assert.ok(!L.credentialReady(""));
   assert.ok(!L.credentialReady("x".repeat(L.CREDENTIAL_MAX + 1)));
-  assert.equal(L.AUTO_LOCK, "Auto-locks after approval");
+  assert.equal(L.AUTO_LOCK(), "Auto-locks after approval");
   assert.equal(L.verifierChip({ via: "biometric", name: "Face ID" }), "Face ID");
   assert.equal(L.verifierChip({ via: "passcode" }), "Passcode");
   for (const via of ["session", "checking", "none"]) assert.equal(L.verifierChip({ via }), "", via);
@@ -310,7 +312,7 @@ test("NI-W4: the credential lives in the part's memory alone and goes in the unl
   // The field: a password, never offered for saving, Enter unlocks, Show and Unlock inside the one container.
   assert.match(c, /type=\{reveal\(\) \? "text" : "password"\}/);
   assert.match(c, /autocomplete="off"/);
-  assert.match(c, /if \(e\.key !== "Enter" \|\| e\.isComposing\) return;/);
+  assert.match(c, /if \(e\.key !== "Enter" \|\| isImeComposing\(e\)\) return;/);
   assert.match(c, /disabled=\{[^}]*!credentialReady\(cred\(\)\)\}/, "Unlock waits while the field is empty");
   // The api: the credential beside the ask and part, in the one command, which is never kept in the outbox.
   const api = source("settings/integrations/api.ts");
@@ -497,7 +499,7 @@ test("P2-2: removals name the hub's own places, and an edit over a list that mov
   const moved = O.readOutwardDraft({ ...EMAIL, attachments: [{ name: "c.csv", attachment: "att_c" }] });
   assert.ok(!O.baseHolds(base, moved, { removed: [2] }), "the list moved: refused");
   assert.ok(O.baseHolds(base, moved, { removed: [] }), "no removal: nothing to refuse");
-  assert.equal(O.DRAFT_CHANGED, "Draft changed");
+  assert.equal(O.DRAFT_CHANGED(), "Draft changed");
   // Refused even where the moved list no longer has that place at all (the patch would drop the removal, and the
   // draft would go with the attachment the member took off).
   assert.deepEqual(O.saveStep({ draft: moved, edit: { ...O.editOf(d), removed: [2] }, saved: null, base }), { kind: "refuse", why: "Draft changed" });
@@ -650,7 +652,7 @@ test("N1, N2: Unlock is the owner's alone, and the device is read only where the
   assert.match(c, /const asking = \(\) => props\.live && unlockable\(\) && !tooLate\(\) && owner\(\) && verifier\(\)\.via !== "none" && offered\(\);/);
   // Sent where the hub offers it alone, asked again at the press and before the device's prompt.
   assert.match(c, /const offered = \(\) => hasFeature\("vault_lease"\);/);
-  assert.match(c, /if \(!hasFeatureIn\(untrack\(status\), "vault_lease"\)\) \{\s*forget\(\);\s*return void setWhy\(NOT_OFFERED\);/);
+  assert.match(c, /if \(!hasFeatureIn\(untrack\(status\), "vault_lease"\)\) \{\s*forget\(\);\s*return void setWhy\(NOT_OFFERED\(\)\);/);
   assert.ok(c.indexOf("hasFeatureIn(untrack(status)") < c.indexOf("promptOwner((r)") && c.indexOf("hasFeatureIn(untrack(status)") < c.indexOf("await secretLeaseUnlock("), "checked first");
   assert.match(c, /<Show when=\{asking\(\)\}>\s*<div class="nip-cred"/);
   // Too late to unlock (the ask answered already): no field, no Approve, and what was typed goes with the field.

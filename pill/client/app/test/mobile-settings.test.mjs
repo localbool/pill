@@ -14,10 +14,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const J = JSON.stringify;
 const flat = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
 
@@ -174,7 +175,7 @@ test("a finger's select: its own words unpainted, a 36px pill in a 44px box, the
 
 test("Select draws the choice's words beside its native select, hidden from a screen reader", () => {
   const tsx = read("Select.tsx");
-  assert.match(tsx, /<span class="sel-v" aria-hidden="true" data-disabled=\{props\.disabled \? "" : undefined\}>\s*\{selectedLabel\(props\)\}\s*<\/span>/);
+  assert.match(tsx, /<span class="sel-v" lang=\{shown\(\)\?\.lang\} aria-hidden="true" data-disabled=\{props\.disabled \? "" : undefined\}>\s*\{selectedLabel\(props\)\}\s*<\/span>/);
   // Dimmed words say they wait, as the select does by :disabled, so a contrast check reads them as a disabled control's.
   assert.match(read("settings/Form.tsx"), /<span class="us-row-e" data-disabled=\{props\.disabled \? "" : undefined\}>/, "LChoice's row end");
   assert.match(read("settings/Updates.tsx"), /<span class="us-row-e" data-disabled=\{live\(rollout\(\)\) \? "" : undefined\}>/, "Release track's row end");
@@ -230,7 +231,7 @@ test("Where new runs start on the phone: one ledger row, the choice on the groun
   // Its chevron on the row's end by the words' own direction, so right to left (a `dir` attribute or a CSS `direction`)
   // it sits at the start-side end, in the 28px the select and `.sel-v` leave it, never over the choice (#28179).
   const ic = rule(PLACES, `${P} .pdefs .sel.pd-sel.pd-sel.pd-sel>.ic`);
-  assert.deepEqual(ic, { "inset-inline": "auto 0" }, "its chevron on the row's end, logical");
+  assert.deepEqual(ic, { "inset-inline": "auto -3.1px" }, "its chevron's ink on the row's end, logical");
   assert.doesNotMatch(PLACES, /\.pdefs[^{]*:dir\(rtl\)>\.ic\{/, "no :dir-only physical flip left on the row's chevron");
   assert.equal(s["padding-inline"], "0 28px", "the select leaves the chevron's 28px at its end");
   assert.equal(rule(PLACES, `${P} .pdefs .sel.pd-sel.pd-sel.pd-sel>.sel-v`)["padding-inline"], "0 28px", "and so do its words");
@@ -281,9 +282,10 @@ test("a row's actions on the phone are behind a quiet More; the desktop keeps it
   assert.doesNotMatch(acts, /class="btn/);
   assert.equal((acts.match(/class="u-btn( pri)?"/g) ?? []).length, 6);
   const dev = read("settings/Devices.tsx");
-  assert.match(dev, /phone\(\) && d\.mine\(x\) && x\.id !== d\.self\(\)/, "only this member's other devices");
+  assert.match(dev, /const signsOut = \(x: Row\) => d\.mine\(x\) && x\.id !== d\.self\(\);/, "only this member's other devices");
+  assert.match(dev, /phone\(\) && signsOut\(x\)\s*\?/);
   assert.match(dev, /\{ value: "out", label: "Sign out", danger: true \}/);
-  assert.match(dev, /title=\{`Sign out \$\{str\(asking\(\)\?\.name\)\}\?`\}/, "through a confirm, as the device's page");
+  assert.match(dev, /<SignOutConfirm d=\{asked\(\)\} open=\{!!asking\(\)\}/, "through a confirm, as the device's page");
   const sbx = read("settings/Sandboxes.tsx");
   assert.match(sbx, /s\.can_wake === true && state === "sleeping" \? \[\{ value: "wake", label: "Wake" \}\]/);
   assert.match(sbx, /if \(stopAsks\(s, resumes\(\)\)\) return void setStopping\(\{ s, name \}\);/);

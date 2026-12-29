@@ -2538,9 +2538,12 @@ pub struct WikiHistoryArgs {
     /// 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// With each revision its whole body (the default).
-    #[serde(default = "yes")]
-    pub bodies: bool,
+    // Left out, the hub answers for its caller: off for a thread, on for
+    // everyone else. Sent as a plain boolean (`null` is read as left out).
+    /// Include each revision's body (off by default for threads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub bodies: Option<bool>,
 }
 
 /// The arguments of `wiki.asset_list`.

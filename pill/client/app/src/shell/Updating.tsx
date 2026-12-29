@@ -16,6 +16,8 @@
 
 import { Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { status } from "../sync";
 import { elapsed } from "../fleet/progress";
 import { plainVersion } from "../fleet/words";
@@ -37,17 +39,23 @@ export function showUpdating(to: string | null): void {
 /** The hub is swapping its binary and has not welcomed this screen again: nothing is sent meanwhile. */
 export const hubUpdating = (): boolean => shown() !== null || !!status()?.updating;
 
+/**
+ * The card stands over the phone's dock, and the page keeps room for it: said on the app's frame (`uph-on`), never read off
+ * it with `:has()`, which the browser would ask again at every change in the app from then on, a terminal's rows included.
+ */
+export const updatingOverDock = (): boolean => hubUpdating() && dockSettled();
+
 /** The release the hub said it updates to, as released ("0.3.0"); empty when it named none. */
 export const updatingTo = (): string => plainVersion(shown() ?? status()?.updating?.to ?? "");
 
 /** The overlay's title: the version when the hub named one. */
-export const updatingTitle = (to: string): string => (to ? `Updating the hub to ${to}…` : "Updating the hub…");
+export const updatingTitle = (to: string): string => (to ? t("shell.update.hubTo", { version: to }) : t("shell.update.hub"));
 
 /**
  * The phase beside the title, by how long the hub has been away: restarting at first, then waiting on it to answer
  * again (a schema migration or a slow machine), so a long wait never reads as stuck on the first word.
  */
-export const updatingPhase = (ms: number): string => (ms < 5_000 ? "Restarting" : "Waiting for the hub");
+export const updatingPhase = (ms: number): string => t(ms < 5_000 ? "shell.update.restarting" : "shell.update.waitingForHub");
 
 export function UpdatingHub(): JSX.Element {
   // How long the hub has been away: counted from when the overlay went up, a tick a second only while it is up.

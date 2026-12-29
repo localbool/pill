@@ -47,7 +47,7 @@ fn project(w: &mut World, name: &str) -> (ProjectId, ThreadId) {
 }
 
 fn start(thread: &ThreadId, command: &str, sandbox: Option<JobSandbox>, notify_on_end: Option<bool>) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox, notify_on_end, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox, notify_on_end, node: None, folder: None })
 }
 
 /// A job a thread's agent starts itself in a new sandbox: unasked.
@@ -115,7 +115,7 @@ fn wake(w: &World, id: &WakeId) -> Wake {
 }
 
 fn observe(w: &mut World, job: &JobId, thread: &ThreadId) -> Applied {
-    w.hub(Command::HubJobObserved(JobObserved { job: job.clone(), thread: thread.clone() })).unwrap()
+    w.hub(Command::HubJobObserved(JobObserved { job: job.clone(), thread: thread.clone(), turn: None })).unwrap()
 }
 
 fn invalid_reason(r: &Rejected) -> String {
@@ -1755,4 +1755,98 @@ fn a_reasons_cap_never_leaves_part_of_a_key() {
     ends(&mut w, &id, JobState::Failed, None, Some(&reason), 0, None);
     let log = job(&w, &id).log.unwrap();
     assert!(!log.contains("pa55") && log.chars().count() <= 500, "{log}");
+}
+
+// ------------------------------------------- read by a wait in a turn
+
+fn observe_in(w: &mut World, job: &JobId, thread: &ThreadId, turn: &TurnId) -> Applied {
+    w.hub(Command::HubJobObserved(JobObserved { job: job.clone(), thread: thread.clone(), turn: Some(turn.clone()) })).unwrap()
+}
+
+/// A turn of `thread` runs, the hub having said what it handed it (the head
+/// of its queue, if any: until then that head may be the turn's own): its
+/// id.
+fn turn_runs(w: &mut World, thread: &ThreadId) -> TurnId {
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let row = thread_row(w, thread);
+    assert_eq!(row.state, ThreadState::Running, "the premise: a turn runs");
+    let turn = row.turn.expect("a turn runs");
+    let message = row.queued.first().map(|m| m.id.clone());
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+    turn
+}
+
+fn turn_ends(w: &mut World, thread: &ThreadId, turn: &TurnId) {
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn.clone()), how: HowEnded::Completed, reason: None })).unwrap();
+}
+
+/// A worker whose own job ended while its turn T1 ran: its end waits for
+/// it as a `job-ended:` message.
+fn ended_in_t1() -> (World, ThreadId, JobId, TurnId) {
+    let mut w = World::new();
+    let (_, worker) = project(&mut w, "Web");
+    let t1 = turn_runs(&mut w, &worker);
+    let own = own_job(&mut w, &worker, None);
+    ends(&mut w, &own, JobState::Done, Some(0), None, 4, None);
+    assert_eq!(told_jobs(&w, &worker), vec![own.clone()], "the premise: its end waits for it");
+    (w, worker, own, t1)
+}
+
+/// Review 2 #36273 m1: `hub.job_observed` naming the calling turn (an
+/// `op_wait` made in T1) counts the end told only while T1 still runs.
+/// Once T1 ended (at rest, holding work between turns, or with T2 running
+/// in its place) it is skipped before anything is touched: the job's
+/// `notified_threads`, the thread's wakes and its `job-ended:` message are
+/// left as they were, so the end still reaches the thread.
+#[test]
+fn a_wait_counts_a_jobs_end_told_only_while_its_turn_still_runs() {
+    let no_longer = |applied: &Applied| matches!(&applied.output, Output::Skipped { reason } if reason == "calling turn is no longer running");
+    let pending_wakes = |w: &World| w.store.all::<Wake>().unwrap().into_iter().filter(|wk| wk.state == WakeState::Pending).count();
+
+    // T1 still runs: told.
+    let (mut w, worker, own, t1) = ended_in_t1();
+    let told = observe_in(&mut w, &own, &worker, &t1);
+    assert!(matches!(told.output, Output::Done), "{:?}", told.output);
+    assert!(job(&w, &own).notified_threads.contains(&worker));
+    assert!(told_jobs(&w, &worker).is_empty(), "taken out of its message");
+
+    // T1 ended: at rest; holding work between turns; T2 running.
+    for after in ["at rest", "holds work", "T2 runs"] {
+        let (mut w, worker, own, t1) = ended_in_t1();
+        turn_ends(&mut w, &worker, &t1);
+        match after {
+            "holds work" => {
+                w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+                assert!(thread_row(&w, &worker).holds_work);
+            }
+            "T2 runs" => assert_ne!(turn_runs(&mut w, &worker), t1),
+            _ => {}
+        }
+        let (notified, queued, wakes) = (job(&w, &own).notified_threads, thread_row(&w, &worker).queued, pending_wakes(&w));
+        assert_eq!(told_jobs(&w, &worker), vec![own.clone()], "{after}: the premise: its end still waits");
+        let late = observe_in(&mut w, &own, &worker, &t1);
+        assert!(no_longer(&late), "{after}: {:?}", late.output);
+        assert!(events_of(&late.events, EventKind::ThreadQueuedCancelled).is_empty(), "{after}: nothing let go");
+        assert_eq!(job(&w, &own).notified_threads, notified, "{after}: untouched");
+        assert_eq!(thread_row(&w, &worker).queued, queued, "{after}: its `job-ended:` message untouched");
+        assert_eq!(pending_wakes(&w), wakes, "{after}: its wakes untouched");
+    }
+
+    // An end not told yet (its project paused: one pending wake stands for
+    // it), T1 over: not counted told, the wake kept, and it is told once
+    // the project resumes.
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let t1 = turn_runs(&mut w, &worker);
+    let own = own_job(&mut w, &worker, None);
+    turn_ends(&mut w, &worker, &t1);
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: p.clone(), reason: "On hold".into(), keep: Keep::default() }));
+    ends(&mut w, &own, JobState::Done, Some(0), None, 4, None);
+    assert_eq!((job(&w, &own).notified_threads.len(), pending_wakes(&w)), (0, 1), "the premise: held, not told");
+    let late = observe_in(&mut w, &own, &worker, &t1);
+    assert!(no_longer(&late), "{:?}", late.output);
+    assert_eq!((job(&w, &own).notified_threads.len(), pending_wakes(&w)), (0, 1), "not counted told, its wake kept");
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: p }));
+    w.tick();
+    assert_eq!(told_jobs(&w, &worker), vec![own], "told once it may be");
 }

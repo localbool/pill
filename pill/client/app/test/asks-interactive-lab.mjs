@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { appSheetImports } from "./app-sheets.mjs";
+import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -24,6 +25,7 @@ const STUBS = {
     export const read = () => Promise.reject(new Error("no hub"));
     export const asked = () => Promise.reject(new Error("no hub"));
     export const status = () => ({ member: "mem_lab", line: "open" });
+    export const hubSaidFeatures = () => true;
     export const link = () => null;
     export const useHealth = () => () => null;
     export const useRow = (kind, key) => () => { const k = typeof key === "function" ? key() : key; return k ? (w().rows[kind]?.[k] ?? null) : null; };
@@ -113,6 +115,8 @@ export function labStubs() {
 export async function labServer({ port = 0 } = {}) {
   return createServer({
     configFile: false,
+    // `@pill/sync` itself is stood in; a module of it named by its path (the language store reads `uiPrefs`) is the real one.
+    resolve: { alias: [SYNC_ALIAS[0]] },
     root: APP,
     logLevel: "error",
     appType: "spa",

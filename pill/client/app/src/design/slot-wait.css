@@ -19,7 +19,3 @@
 
 /* The sidebar's mark for a thread waiting for a slot: an outline clock, quieter than a running turn. */
 .mk.mk-wait{color:var(--text-2)}
-
-/* A task's header crumbs on a phone (first audited with a queued task open): a short role's name ("E2E") is still a
-   finger's width, its words kept at the start so the trail reads as before. */
-.phn .lin .lk{min-width:44px;justify-content:flex-start}

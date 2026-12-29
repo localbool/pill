@@ -203,7 +203,7 @@ test("Composer: every explicit refusal rolls back to the draft, whole, and a thr
   assert.match(branch, /\(c\) => void \(c\.ok && rollBack\(why, true, \{ pending: shown, cmd: sent\.id \}\)\),\n\s+\(\) => rollBack\(why, true, \{ pending: shown, cmd: sent\.id \}\),/);
   assert.doesNotMatch(branch, /notSetUp\(s\)/, "not_set_up answers a Home thread.create only");
   // thread.create refused: its bubble goes, nothing to remove; not_set_up asks the hub again.
-  assert.match(branch, /if \(a\.ok\) return;\n\s+droppedHere\(sent\.id\);\n\s+unsent\(shown\);\n\s+if \(notSetUp\(a\)\) \{\n\s+hub\.refresh\(\);\n\s+return rollBack\("", false\);\n\s+\}\n\s+rollBack\(plainReason\(\(a as \{ reason\?: unknown \}\)\.reason, "Not sent"\), false\);/);
+  assert.match(branch, /if \(a\.ok\) return;\n\s+droppedHere\(sent\.id\);\n\s+unsent\(shown\);\n\s+if \(notSetUp\(a\)\) \{\n\s+hub\.refresh\(\);\n\s+return rollBack\("", false\);\n\s+\}\n\s+rollBack\(plainReason\(\(a as \{ reason\?: unknown \}\)\.reason, t\("composer\.box\.notSent"\)\), false\);/);
   // A page's own error never removes the thread.
   assert.match(branch, /\.catch\(\(err\) => console\.error\("new thread: its first message", err\)\);/);
   // rollBack: the words, citations, tags, comments and references back; the screen back; the made thread removed.
@@ -268,7 +268,7 @@ test("Composer: the project is read once, at Send; nothing answered later reads 
 test("Composer: the wait for a Home thread keeps its watch; the plain path is untouched", () => {
   assert.equal(composer.match(/const slow = watchSend\(\);/g)?.length, 2);
   assert.match(composer, /const shown = sentNow\(id, body, tagged as unknown as Row\[\]\);/);
-  assert.match(composer, /import \{ attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeOf, plainReason, previewAttached, readAttached, sendArgs \} from "\.\.\/attach\/format";/);
+  assert.match(composer, /import \{ attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeShown, plainReason, previewAttached, readAttached, sendArgs \} from "\.\.\/attach\/format";/);
 });
 
 test("Thread: a bubble drawn as sent shows what it carries from the start", () => {

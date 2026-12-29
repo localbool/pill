@@ -10,12 +10,22 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const T = await load("outcome/title");
 const I = await load("md/inlineText");
 const M = await load("thread/modelWords");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
+/** A sheet without its `@media (forced-colors:active)` blocks: Windows' High Contrast has system colours and edges of its own, held by high-contrast-forced-colors.test.mjs. */
+const usual = (css) => {
+  for (let at; (at = css.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
+    let end = css.indexOf("{", at) + 1;
+    for (let deep = 1; deep > 0 && end < css.length; end++) deep += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    css = css.slice(0, at) + css.slice(end);
+  }
+  return css;
+};
 
 test("parseTaskTitle: a short bracketed tag is the code, the words after it the title", () => {
   assert.deepEqual(T.parseTaskTitle("[DUR-4] Fix the reconnect stall"), { code: "DUR-4", title: "Fix the reconnect stall" });
@@ -172,7 +182,7 @@ test("the screens: the lane strip, the lane order, the phone's Find, the code ba
   assert.match(oc, /aria-controls=\{findOpen\(\) \? "oc-srch" : undefined\}/);
   assert.match(oc, /const closeFind = \(\) => \{\s*setFind\(""\);\s*setSearching\(false\);\s*findButton\?\.focus\(\);/);
   // P2-5: the phone's held bar keeps the whole title as its tooltip.
-  assert.match(oc, /<h1 class="tt who" tabindex="-1" title=\{title\(\)\}>/);
+  assert.match(oc, /<h1 class="tt who u-trail-who" tabindex="-1" title=\{title\(\)\}>/);
   // P2-1, M10, M11: a picked lane with nothing to list says so; Closed picked has no open pager; the lane is declared
   // before the effect that resets it.
   assert.match(oc, /<Show when=\{lane\(\) && !laneRows\(\)\}>\s*<p class="nil">No matching tasks<\/p>/);
@@ -185,7 +195,7 @@ test("the screens: the lane strip, the lane order, the phone's Find, the code ba
 test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow, the phone's bar sticky", () => {
   const main = source("main.tsx");
   assert.ok(main.indexOf('import "./design/outcome-ledger.css";') === main.indexOf('import "./design/r5a-work.css";') + 'import "./design/r5a-work.css";\n'.length, "right after r5a-work.css");
-  const css = source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = usual(source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, ""));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|(?<![\w-])(black|white|orange)(?![\w-])/i, "no literal colour");
   assert.doesNotMatch(css, /box-shadow/, "no shadow");
   assert.match(css, /\.bd \.app\.r27\.phn>\.main\.s10e>\.pgh\.wrh\{position:sticky;top:0;z-index:4;background:var\(--u-ground,var\(--ground\)\);border-bottom:1px solid var\(--u-rule,var\(--line\)\)\}/);
@@ -193,8 +203,8 @@ test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow
   assert.match(css, /mask-image:linear-gradient\(to bottom,currentColor calc\(100% - 18px\),transparent\)/, "an 18px fade");
   // P2-5: two lines of title at most in the held bar, no padding under them for a cut line to show in.
   assert.match(css, /\.bd \.app\.r27\.phn>\.main\.s10e>\.pgh\.wrh>h1\.tt\.who\{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-block:0 9px;padding-block:9px 0\}/);
-  // V1: under 600px of pane the strip and "Part of" go with the list.
-  assert.match(css, /@container mn \(max-width:599\.98px\)\{\.s10e\.tko>\.mh\.lh>:is\(\.cnt\.oc-strip,\.pto\)\{display:none\}\}/);
+  // V1: under 600px of pane the strip goes with the list.
+  assert.match(css, /@container mn \(max-width:599\.98px\)\{\.s10e\.tko>\.mh\.lh>\.cnt\.oc-strip\{display:none\}\}/);
   // M1: an empty facts list keeps r5a-work.css's hide (no hairline drawn for nothing).
   assert.match(css, /\.s10e \.tkd>\.tkf:has\(>\*\)\{display:block;/);
   assert.doesNotMatch(css, /\.tkd>\.tkf\{display:block/);

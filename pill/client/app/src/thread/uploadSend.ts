@@ -10,7 +10,7 @@
 //   kept (its `dispatch`, made by the composer at Send, reading nothing of the screen after), and what Edit gives back.
 
 import { createSignal } from "solid-js";
-import { lineTakesBytes, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { plainReason } from "../attach/format";
 import type { InlineCarried, PendingNote, PendingRef } from "../attach/format";
@@ -23,6 +23,8 @@ import type { Chip, Value } from "./composerModel";
 import type { Citation } from "../dictation/cite";
 import type { DictationHandle } from "../dictation/session";
 import type { Brief } from "../route";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 /** The largest picture drawn small in its chip: a larger one shows its icon, never decoded whole for a thumbnail. */
 export const THUMB_MOST = 32 * 1024 * 1024;
@@ -242,11 +244,11 @@ export class UploadHandle {
   private run(file: File): Promise<Resolved> {
     this.set.state("uploading");
     const mime = file.type || "application/octet-stream";
-    // Any size: whole up to 4 MiB (512 KiB through a relay), else a piece at a time (`transfer.ts`), at most three
+    // Any size: whole up to 4 MiB (512 KiB through a relay, 128 KiB on a slow line), else a piece at a time (`transfer.ts`), at most three
     // uploads at once, the rest waiting. A large one says how far it is. Whether it crosses a relay is asked again before
     // each piece (`relay: mayCrossRelay`), so a line that moves is followed.
     const relay = mayCrossRelay();
-    const pieces = file.size > pieceBytes(relay);
+    const pieces = file.size > pieceBytes(relay, false, isSlowRelay());
     const direct = directUpload();
     // Straight to the hub whole (`putWhole`) tells nothing until it is kept: no measure until a piece is answered.
     const whole = !relay && file.size > DIRECT_UPLOAD_MIN && !!(typeof direct.origin === "function" ? direct.origin() : direct.origin);
@@ -254,13 +256,14 @@ export class UploadHandle {
     const stopped = () => this.aborted || (this.owner === "editor" && this.editorStopped());
     return inTurn(() =>
       uploadFile((name, args) => send(name, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name, mime, {
-        fail: (reason) => plainReason(reason, `Couldn't upload ${file.name}`),
+        fail: (reason) => plainReason(reason, t("composer.upload.notOne", { name: file.name })),
         stopped,
         relay: mayCrossRelay,
         binary: lineTakesBytes,
         direct,
         pipelined: hubPipelinesUploads,
         fragment: relayFragment,
+        slow: isSlowRelay,
         onProgress: pieces ? (sent) => !this.aborted && this.set.pct(Math.min(99, Math.floor((sent / file.size) * 100))) : undefined,
       }),
     ).then(
@@ -281,7 +284,7 @@ export class UploadHandle {
           if (this.state() !== "cancelled") this.finish("cancelled");
           throw e instanceof UploadStopped ? e : new UploadStopped(file.name);
         }
-        this.set.error(e instanceof Error && e.message ? e.message : `Couldn't upload ${file.name}`);
+        this.set.error(e instanceof Error && e.message ? e.message : t("composer.upload.notOne", { name: file.name }));
         this.finish("error");
         throw e;
       },
@@ -420,6 +423,16 @@ export interface OutgoingInput {
    * message leaves its bubble or strip row, so what draws it next takes its place with no frame between them.
    */
   dispatch: (text: string, inline: InlineCarried, gone: (run: () => void) => void) => Promise<string | null>;
+  /**
+   * What it waits on besides its files: its thread's handoff on its way (`handingOff.ts`), null for none. Asked as Send is
+   * pressed, so one answered before the message could go is still heard, and again as it would go, for one picked since.
+   * Why it was refused: the message is not sent, and says so, until Retry, Edit or Cancel. It waits as on a file.
+   */
+  waitsFor?: () => Promise<string | null> | null;
+  /** Keeps its words (`text` as `dispatch` is given it) on the device from when it first waits so until it goes or is let
+   *  go (`waitingWords.ts`): the page may be closed before the handoff is answered. `dictated`: whether they are spoken,
+   *  as typed or by its dictation written down since. */
+  kept?: { put: (text: string, dictated: boolean) => void; drop: () => void };
 }
 
 export interface OutgoingSend extends OutgoingInput {
@@ -440,6 +453,10 @@ interface Inner {
   release: (() => void) | null;
   /** Its dictation came back as spoken: said once. */
   warned: boolean;
+  /** The handoff it waits on now (`waitsFor`). */
+  gate: Promise<string | null> | null;
+  /** Its words are kept on the device (`kept`): it waited on a handoff. */
+  safe: boolean;
 }
 
 let seq = 0;
@@ -502,14 +519,51 @@ export function sendWhenUploaded(input: OutgoingInput): OutgoingSend {
   const sendFailed = cell(false);
   for (const h of input.handles) h.owner = "outgoing";
   const item: OutgoingSend = { ...input, id: `ups_${++seq}`, at: Date.now(), phase: phase.get, error: error.get, sendFailed: sendFailed.get };
-  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(heldAs(item)), warned: false };
+  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(heldAs(item)), warned: false, gate: null, safe: false };
   st.unlisten = input.handles.map((h) => h.listen(() => settleUploads(item.id)));
   if (input.dictation) st.unlisten.push(input.dictation.handle.listen(() => settleUploads(item.id)));
   inner.set(item.id, st);
   setItems((all) => [...all, item]);
+  waits(st);
   // Files already kept (or none at all: a message sent behind another): ready at once, in turn.
   queueMicrotask(() => settleUploads(item.id));
   return item;
+}
+
+/** Whether it waits on a handoff: the one it took before, or one on its way now, taken here. */
+function waits(st: Inner): boolean {
+  if (st.gate) return true;
+  const on = st.item.waitsFor?.() ?? null;
+  if (!on) return false;
+  st.gate = on;
+  st.safe = true;
+  keepWords(st);
+  const answered = (why: string | null) => {
+    const { id } = st.item;
+    if (st.gate !== on || inner.get(id) !== st) return;
+    st.gate = null;
+    if (why === null) return settleUploads(id);
+    if (st.item.phase() === "uploading") return fail(id, why, true);
+    // Failed already on a file or its dictation: why it was refused is said over that, so Retry is never pressed unaware.
+    st.setError(why);
+    st.setSendFailed(true);
+  };
+  on.then(answered, () => answered(t("composer.box.notSent")));
+  return true;
+}
+
+/** Its words kept on the device as they are now: a file not kept by the hub yet is left out, its bytes being only here. */
+function keepWords(st: Inner): void {
+  if (!st.safe || !st.item.kept) return;
+  const by = new Map(st.item.handles.map((h) => [h.id, h]));
+  const now = spokenValue(st.item).flatMap((seg): Value => {
+    if (!isChip(seg) || seg.status !== "pending") return [seg];
+    const r = by.get(seg.value)?.resolved();
+    return r ? [attChip(r.id, r.name, r.mime)] : [];
+  });
+  // Spoken where its dictation wrote some of them while it waited, as they are sent (`editOutgoing`).
+  const d = st.item.dictation?.handle;
+  st.item.kept.put(serialize(now).text, st.item.dictated || (d?.state() === "done" && !!d.text()));
 }
 
 /** Its hold on a reload, its listeners and its place in the store let go. */
@@ -517,6 +571,7 @@ function drop(id: string): void {
   const st = inner.get(id);
   if (!st) return;
   inner.delete(id);
+  if (st.safe) st.item.kept?.drop();
   for (const u of st.unlisten) u();
   st.release?.();
   st.release = null;
@@ -527,8 +582,8 @@ function drop(id: string): void {
 function dictationFailed(item: OutgoingInput): string | null {
   const d = item.dictation?.handle;
   if (!d) return null;
-  if (d.state() === "error") return d.error() ?? "Not written down";
-  if (d.state() === "cancelled") return "Dictation stopped";
+  if (d.state() === "error") return d.error() ?? t("composer.upload.notWritten");
+  if (d.state() === "cancelled") return t("composer.upload.dictStopped");
   return null;
 }
 
@@ -547,13 +602,14 @@ function settleUploads(id: string): void {
   const st = inner.get(id);
   if (!st) return;
   const { item } = st;
+  keepWords(st);
   const spoke = dictationFailed(item);
   if (spoke && item.phase() === "uploading") {
     st.setError(spoke);
     st.setSendFailed(false);
     // Still held against a reload: what was typed with it is only here until Retry, Edit or Cancel (`drop`).
     st.setPhase("error");
-    announce(`Not sent. ${spoke}`);
+    announce(t("composer.box.notSentWhy", { why: spoke }));
     item.tell?.(spoke, true);
     return;
   }
@@ -561,18 +617,18 @@ function settleUploads(id: string): void {
   const d = item.dictation?.handle;
   if (d?.state() === "done" && d.cleanupWarning() && !st.warned) {
     st.warned = true;
-    item.tell?.("Kept as spoken", false);
+    item.tell?.(t("composer.upload.asSpoken"), false);
   }
   const failed = item.handles.filter((h) => h.state() === "error");
   // Already failed on its files: another failing says how many now, and nothing more.
-  if (item.phase() === "error" && !item.sendFailed() && failed.length) return void st.setError(failed.length > 1 ? `${failed.length} uploads failed` : (failed[0]!.error() ?? "Upload failed"));
+  if (item.phase() === "error" && !item.sendFailed() && failed.length) return void st.setError(failed.length > 1 ? t("composer.upload.failedMany", { n: String(failed.length) }) : (failed[0]!.error() ?? t("composer.upload.failed")));
   if (item.phase() !== "uploading") return;
   if (failed.length) {
-    st.setError(failed.length > 1 ? `${failed.length} uploads failed` : (failed[0]!.error() ?? "Upload failed"));
+    st.setError(failed.length > 1 ? t("composer.upload.failedMany", { n: String(failed.length) }) : (failed[0]!.error() ?? t("composer.upload.failed")));
     st.setSendFailed(false);
     // Still held against a reload: what it carries is only here until Retry, Edit or Cancel (`drop`).
     st.setPhase("error");
-    announce("Upload failed");
+    announce(t("composer.upload.failed"));
     return;
   }
   pump(laneOf(item));
@@ -589,7 +645,10 @@ function pump(lane: string): void {
   if (item.handles.some((h) => h.active()) || transcribing(item)) return;
   if (item.dictation && item.dictation.handle.state() !== "done") return;
   // A file stopped elsewhere (not by this message): nothing to send it with.
-  if (item.handles.some((h) => h.state() === "cancelled" && !h.empty)) return fail(item.id, "Upload stopped", false);
+  if (item.handles.some((h) => h.state() === "cancelled" && !h.empty)) return fail(item.id, t("composer.upload.stopped"), false);
+  // Its thread is on its way to what was picked: it goes once that is answered, never on what the thread ran before.
+  const st = inner.get(item.id);
+  if (st && waits(st)) return;
   void dispatchNow(item.id);
 }
 
@@ -600,7 +659,8 @@ function fail(id: string, why: string, atSend: boolean): void {
   st.setSendFailed(atSend);
   // Still held against a reload until Retry, Edit or Cancel (`drop`).
   st.setPhase("error");
-  announce(atSend ? "Not sent" : "Upload failed");
+  keepWords(st);
+  announce(t(atSend ? "composer.box.notSent" : "composer.upload.failed"));
 }
 
 async function dispatchNow(id: string): Promise<void> {
@@ -624,17 +684,20 @@ async function dispatchNow(id: string): Promise<void> {
   let why: string | null;
   const then: Array<() => void> = [];
   try {
-    why = await item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files }, (run) => void then.push(run));
+    const going = item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files }, (run) => void then.push(run));
+    // Sent: the device's outbox has it from here on, and would send it again beside words given back.
+    if (st.safe) item.kept?.drop();
+    why = await going;
   } catch (err) {
     console.error("a message sent while its files uploaded", err);
-    why = "Not sent";
+    why = t("composer.box.notSent");
   }
   // One task with what follows (the bubble gone, or failed): drawn together.
   for (const run of then) run();
   // Gone while it went: nothing more of it.
   if (!inner.has(id)) return pump(laneOf(item));
   if (why !== null) return fail(id, why, true);
-  announce(item.how === "queue" ? "Queued" : "Sent");
+  announce(t(item.how === "queue" ? "composer.box.queued" : "composer.box.sent"));
   // Its files are the hub's now: their bytes and thumbnails here are let go with the bubble.
   for (const h of item.handles) h.release();
   drop(id);
@@ -669,7 +732,7 @@ export function cancelOutgoing(id: string): void {
   drop(id);
   for (const h of st.item.handles) h.cancel();
   st.item.dictation?.handle.cancel();
-  announce("Send cancelled");
+  announce(t("composer.upload.cancelled"));
   pump(laneOf(st.item));
 }
 

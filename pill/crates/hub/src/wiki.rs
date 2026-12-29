@@ -25,6 +25,8 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     let mut page_view: Option<ReadView> = None;
     // One heading's section of a page, as `wiki.read` asks it (WB-3C).
     let mut page_section: Option<String> = None;
+    // Whether a history's bodies were left out by a thread's default alone.
+    let mut bodies_defaulted_off = false;
     let answer = match name {
         "wiki.index" => {
             let asked: WikiIndexArgs = crate::tool_args::from_args(args).map_err(shape)?;
@@ -51,7 +53,10 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
             record.read(move |store| Ok((store.revision(), store.wiki_search(&who, &asked, now)))).await
         }
         "wiki.history" => {
-            let asked: WikiHistoryArgs = crate::tool_args::from_args(args).map_err(shape)?;
+            let mut asked: WikiHistoryArgs = crate::tool_args::from_args(args).map_err(shape)?;
+            // Said once, here: the record is always told which.
+            bodies_defaulted_off = agent && asked.bodies.is_none();
+            asked.bodies = Some(asked.bodies.unwrap_or(!agent));
             record.read(move |store| Ok((store.revision(), store.wiki_history(&who, &asked)))).await
         }
         "wiki.asset_list" => {
@@ -85,6 +90,7 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     match name {
         "wiki.search" if agent => search_for_a_thread(&mut answer),
         "wiki.asset_list" if agent => assets_for_a_thread(&mut answer),
+        "wiki.history" if agent => history_for_a_thread(&mut answer, bodies_defaulted_off),
         _ => {}
     }
     Ok(answer)
@@ -144,6 +150,29 @@ fn assets_for_a_thread(answer: &mut Value) {
     if projection::hold_list(answer, "assets", projection::Keep::First, NEXT_BEFORE_BYTES, ASSETS_CUT_NOTE) > 0 {
         answer["next_before"] = answer["assets"].as_array().and_then(|kept| kept.last()).map_or(Value::Null, |last| last["id"].clone());
     }
+}
+
+/// What a thread's history says when it left `bodies` out.
+const BODIES_OMITTED_NOTE: &str = "bodies omitted; pass `bodies: true`";
+/// What a thread's cut history says: the way to a version left off it.
+const HISTORY_CUT_NOTE: &str = "Older ones left off to stay near 4 KB: read one with `wiki_read` and its `version`.";
+
+/// `wiki.history` as a thread reads it (Hill-Climb Wave 23C): a note when
+/// its bodies were left out by default (`defaulted_off`), and its revisions
+/// held to [`crate::projection::AGENT_READ_BYTE_CAP`], newest first, each
+/// one kept whole: a body cut short would be compared or restored as the
+/// page's own words. So the newest alone may be over the cap.
+fn history_for_a_thread(answer: &mut Value, defaulted_off: bool) {
+    use crate::projection;
+    if defaulted_off {
+        answer["note"] = json!(BODIES_OMITTED_NOTE);
+    }
+    // One revision is never cut, so it never says it was.
+    if answer["revisions"].as_array().is_none_or(|revisions| revisions.len() < 2) {
+        return;
+    }
+    let cut = if defaulted_off { format!("{BODIES_OMITTED_NOTE}. {HISTORY_CUT_NOTE}") } else { HISTORY_CUT_NOTE.to_owned() };
+    projection::hold_list(answer, "revisions", projection::Keep::First, 0, &cut);
 }
 
 /// A wiki read's answer at the record's revision, or why it was not read.
@@ -589,6 +618,112 @@ mod tests {
         let mut answer = json!({ "query": "word", "pages": [entry], "rev": 1 });
         search_for_a_thread(&mut answer);
         assert_eq!(answer, json!({ "query": "word", "pages": [{ "slug": "about", "title": "About", "summary": "Who they are", "version": 1, "freshness": "fresh", "body_bytes": 9, "contact": "ctc_1", "name": "Ana", "snippet": "a **word**" }], "rev": 1 }));
+    }
+
+    /// Wave 23C: a member's `wiki.history` is byte for byte the record's own
+    /// answer, with its bodies unless `bodies: false`, however long.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_members_history_is_whole_whatever_bodies_says() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        let body = format!("# Guide\n{}", "A line of it.\n".repeat(1_000));
+        let (record, me, project, now, _transcripts) = a_wiki("history-member", &body).await;
+        for (asked, bodies) in [(json!({}), true), (json!({ "bodies": null }), true), (json!({ "bodies": true }), true), (json!({ "bodies": false }), false)] {
+            let mut args = json!({ "project": project, "slug": "guide" });
+            args.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+            let got = read(&record, &me, "wiki.history", args, now).await.unwrap();
+            let (who, args) = (me.clone(), WikiHistoryArgs { project: Some(project.clone()), slug: "guide".into(), bodies: Some(bodies), ..Default::default() });
+            let mut golden = record.read(move |store| Ok(store.wiki_history(&who, &args))).await.unwrap().unwrap();
+            golden["rev"] = got["rev"].clone();
+            assert_eq!(got.to_string(), golden.to_string(), "{asked}");
+            // And what that answer is, said here and not by the record.
+            let mut keys: Vec<&str> = got.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["project", "rev", "revisions", "slug", "version"], "{asked}");
+            let said: Vec<(Value, Value)> = got["revisions"].as_array().unwrap().iter().map(|one| (one["version"].clone(), one["body"].clone())).collect();
+            let kept = |text: String| if bodies { json!(text.trim_end()) } else { json!("") };
+            assert_eq!(said, [(json!(2), kept(format!("{body}\n## Later\nAdded.\n"))), (json!(1), kept(body.clone()))], "{asked}");
+            assert!(!bodies || json_bytes(&got) > 2 * AGENT_READ_BYTE_CAP, "{asked}: the premise");
+        }
+    }
+
+    /// Wave 23C: a thread's `wiki.history` leaves its bodies out unless
+    /// asked, saying so only when it was not asked either way; it is held to
+    /// the cap by whole revisions, newest first, never by a part of one, and
+    /// says it was cut only when one was left off.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_history_leaves_bodies_out_and_is_cut_by_whole_revisions() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        let (record, me, project, now, _transcripts) = a_wiki("history-thread", "# Guide\nShort.\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let history = |who: &Actor, more: Value| {
+            let mut args = json!({ "project": project, "slug": "guide" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let (record, who) = (&record, who.clone());
+            async move { read(record, &who, "wiki.history", args, now).await.unwrap() }
+        };
+        let revisions = |answer: &Value| answer["revisions"].as_array().unwrap().clone();
+        let bodiless = |answer: &Value| revisions(answer).iter().all(|one| one["body"] == "" && one["change_summary"] == "Written");
+
+        // Short: nothing cut, and only the default is spoken of.
+        for left_out in [json!({}), json!({ "bodies": null })] {
+            let short = history(&agent, left_out).await;
+            assert_eq!(short["note"], json!("bodies omitted; pass `bodies: true`"));
+            assert!(short.get("truncated").is_none() && short.get("remaining").is_none(), "{short}");
+            assert!(revisions(&short).len() == 2 && bodiless(&short), "{short}");
+        }
+        for bodies in [false, true] {
+            let asked = history(&agent, json!({ "bodies": bodies })).await;
+            assert!(uncut(&asked), "{asked}");
+            assert_eq!(asked, history(&me, json!({ "bodies": bodies })).await);
+        }
+
+        // Long: twenty versions, a kilobyte each.
+        let write = |version: u32, body: String| {
+            let args = json!({ "project": project, "slug": "guide", "body": body, "expected_version": version - 1, "change_summary": "Written" });
+            let (record, me) = (&record, &me);
+            async move { done(record, format!("v{version}"), me, "wiki.write", args).await }
+        };
+        for version in 3..=20 {
+            write(version, format!("# Guide {version}\n{}", "é \"quoted\"\n".repeat(80))).await;
+        }
+        for (asked, note) in [(json!({}), format!("{BODIES_OMITTED_NOTE}. {HISTORY_CUT_NOTE}")), (json!({ "bodies": false }), HISTORY_CUT_NOTE.to_owned()), (json!({ "bodies": true }), HISTORY_CUT_NOTE.to_owned())] {
+            let cut = history(&agent, asked.clone()).await;
+            let kept = revisions(&cut);
+            assert!(json_bytes(&cut) <= AGENT_READ_BYTE_CAP && kept.len() > 1, "{asked}: {} B, {} kept", json_bytes(&cut), kept.len());
+            assert_eq!((&cut["truncated"], &cut["remaining"], &cut["note"]), (&json!(true), &json!(20 - kept.len()), &json!(note)), "{asked}");
+            let whole = revisions(&history(&me, json!({ "bodies": asked["bodies"] == true })).await);
+            assert_eq!(kept, whole[..kept.len()], "{asked}: the newest, each as the member reads it");
+            // The first one left off, read as the note says to.
+            let next = 20 - kept.len();
+            let older = read(&record, &agent, "wiki.read", json!({ "slug": "guide", "version": next }), now).await.unwrap();
+            assert_eq!((older["revision"]["version"].clone(), older["revision"]["body"].as_str().is_some_and(|body| !body.is_empty())), (json!(next), true));
+        }
+
+        // The newest alone over the cap: whole all the same, and said to be
+        // cut only where others were left off.
+        let giant = "é".repeat(3 * AGENT_READ_BYTE_CAP);
+        write(21, giant.clone()).await;
+        let one = history(&agent, json!({ "bodies": true })).await;
+        assert_eq!((revisions(&one).len(), &one["revisions"][0]["body"]), (1, &json!(giant)));
+        assert_eq!((&one["truncated"], &one["remaining"], &one["note"]), (&json!(true), &json!(19), &json!(HISTORY_CUT_NOTE)));
+        let alone = history(&agent, json!({ "bodies": true, "limit": 1 })).await;
+        assert_eq!((revisions(&alone).len(), &alone["revisions"][0]["body"], uncut(&alone)), (1, &json!(giant), true));
+    }
+
+    /// `wiki_history` as sent before Wave 23C: its name, description and
+    /// input.
+    const HISTORY_SENT_BEFORE: usize = 710;
+
+    /// Wave 23C: `bodies` left out is said in no more bytes than before, as
+    /// a plain boolean.
+    #[test]
+    fn wiki_history_is_sent_in_no_more_bytes_than_before() {
+        let tools = crate::tools::read_tools(None);
+        let (tool, _) = tools.iter().find(|(tool, _)| tool.name == "wiki_history").expect("`wiki_history` is a tool");
+        let sent = crate::projection::json_bytes(&json!({ "name": tool.name, "description": tool.description, "input": tool.input }));
+        assert!(sent <= HISTORY_SENT_BEFORE, "{sent} B, over the {HISTORY_SENT_BEFORE} B it was: {}", tool.input);
+        assert_eq!(tool.input["properties"]["bodies"], json!({ "description": "Include each revision's body (off by default for threads).", "type": "boolean" }));
+        assert_eq!(tool.input["required"], json!(["slug"]));
     }
 
     /// Wave 23B: a member's `wiki.asset_list` is byte for byte the record's

@@ -769,18 +769,25 @@ enum Shut {
     Elsewhere,
     /// Each use it has left is under way.
     Busy,
+    /// Its window is over, and each of its uses may yet be given back: good
+    /// again if they all are, used up if one is not.
+    Held,
 }
 
-/// Whether an approval used for `kept` so far, `in_flight` of it under way in
-/// this hub, may be used once more, in `place` where it names a tab: within
-/// [`SPEND_CHECKOUT_MS`] of the first, in the first's tab, and fewer than
-/// [`SPEND_FILLS_MOST`] times. With nothing counted, nothing is begun.
-fn open(kept: &ApprovedUse, in_flight: u32, place: Option<&Place>, now: i64) -> Result<(), Shut> {
+/// Whether an approval used for `kept` so far, `undecided` of it such as may
+/// yet be given back ([`UnderWay::undecided`]), may be used once more, in
+/// `place` where it names a tab: within [`SPEND_CHECKOUT_MS`] of the first, in
+/// the first's tab, and fewer than [`SPEND_FILLS_MOST`] times. With nothing
+/// counted, nothing is begun.
+fn open(kept: &ApprovedUse, undecided: u32, place: Option<&Place>, now: i64) -> Result<(), Shut> {
     if kept.count == 0 {
         return Ok(());
     }
     let full = kept.count >= SPEND_FILLS_MOST;
-    if now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS || (full && in_flight == 0) {
+    if now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS {
+        return Err(if kept.count <= undecided { Shut::Held } else { Shut::Used });
+    }
+    if full && undecided == 0 {
         return Err(Shut::Used);
     }
     if place.is_some_and(|place| kept.place.as_ref().is_some_and(|its| !its.is(place))) {
@@ -814,7 +821,7 @@ impl UseGuard<'_> {
     /// It ended so: whether it is counted.
     fn settle(mut self, ended: Ended) -> bool {
         self.settled = true;
-        self.uses.ended(&self.of, ended)
+        self.uses.ended(&self.of, ended, None)
     }
 }
 
@@ -823,9 +830,27 @@ impl Drop for UseGuard<'_> {
         if self.settled {
             return;
         }
-        if self.uses.ended(&self.of, if self.sent { Ended::Made } else { Ended::Unsent }) && self.sent {
+        if self.uses.ended(&self.of, if self.sent { Ended::Made } else { Ended::Unsent }, None) && self.sent {
             eprintln!("pill-hub: a fill for ask {} part {:?} was let go once sent, counted as filled", self.of.1, self.of.2);
         }
+    }
+}
+
+/// The uses of one approval under way in this hub.
+#[derive(Default)]
+struct UnderWay {
+    uses: u32,
+    /// Of those, the ones held for a job ([`JobApproval`]): for each, what is
+    /// set as its command is handed over.
+    jobs: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl UnderWay {
+    /// How many may yet be given back. One a job was handed never is, though
+    /// it stays under way as long as the job runs in its sandbox.
+    fn undecided(&self) -> u32 {
+        let handed_over = self.jobs.iter().filter(|job| job.load(std::sync::atomic::Ordering::Acquire)).count();
+        self.uses.saturating_sub(u32::try_from(handed_over).unwrap_or(u32::MAX))
     }
 }
 
@@ -841,10 +866,10 @@ pub(crate) struct ApprovedUses {
     keys: std::sync::Arc<Keys>,
     /// Since when they are kept there.
     since: i64,
-    /// How many uses of each are under way in this hub, each held by its
-    /// [`UseGuard`] and counted there already: only tells one that is used up
-    /// from one whose last uses may yet be given back.
-    in_flight: std::sync::Mutex<std::collections::HashMap<Approval, u32>>,
+    /// The uses of each under way in this hub, each held by its [`UseGuard`]
+    /// or [`JobApproval`] and counted there already: only tells one that is
+    /// used up from one whose last uses may yet be given back.
+    in_flight: std::sync::Mutex<std::collections::HashMap<Approval, UnderWay>>,
 }
 
 impl ApprovedUses {
@@ -864,15 +889,17 @@ impl ApprovedUses {
     }
 
     /// The uses under way. Taken before `keys.db`'s own lock, never after.
-    fn under_way(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Approval, u32>> {
+    fn under_way(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Approval, UnderWay>> {
         self.in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether an approval may be used once more ([`open`]), or why not.
     fn may_use(&self, of: &Approval, place: Option<&Place>, shut: fn(Shut) -> String, now: i64) -> Result<(), String> {
-        let in_flight = self.under_way().get(of).copied().unwrap_or(0);
+        // Held until `keys.db` is read, so no use ends between the two.
+        let under_way = self.under_way();
+        let undecided = under_way.get(of).map_or(0, UnderWay::undecided);
         self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| match kept {
-            Some(kept) => open(&kept, in_flight, place, now).map(|()| None).map_err(shut),
+            Some(kept) => open(&kept, undecided, place, now).map(|()| None).map_err(shut),
             None => Ok(None),
         })
     }
@@ -882,12 +909,12 @@ impl ApprovedUses {
     /// past its lapse, four hours from its yes or its own `expires_at`.
     fn reserved(&self, of: Approval, place: Option<&Place>, expires_at: Option<i64>, shut: fn(Shut) -> String, now: i64) -> Result<UseGuard<'_>, String> {
         let mut under_way = self.under_way();
-        let in_flight = under_way.get(&of).copied().unwrap_or(0);
+        let undecided = under_way.get(&of).map_or(0, UnderWay::undecided);
         let retain_until = now.saturating_add(SPEND_FILL_WINDOW_MS).max(expires_at.unwrap_or(0));
         self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| {
             let kept = match kept {
                 Some(kept) => {
-                    open(&kept, in_flight, place, now).map_err(shut)?;
+                    open(&kept, undecided, place, now).map_err(shut)?;
                     kept
                 }
                 None => ApprovedUse { first_at: now, count: 0, refusals: 0, place: None, retain_until },
@@ -901,7 +928,7 @@ impl ApprovedUses {
                 retain_until: retain_until.max(kept.retain_until),
             }))
         })?;
-        *under_way.entry(of.clone()).or_default() += 1;
+        under_way.entry(of.clone()).or_default().uses += 1;
         drop(under_way);
         Ok(UseGuard { uses: self, of, sent: false, settled: false })
     }
@@ -911,12 +938,16 @@ impl ApprovedUses {
     /// anything of the value reached a page, the first
     /// [`SPEND_PRE_ENTRY_REFUSALS_MOST`] times. The last given back leaves the
     /// approval in no tab, its window not begun. One that cannot be given
-    /// back in `keys.db` stays counted.
-    fn ended(&self, of: &Approval, ended: Ended) -> bool {
+    /// back in `keys.db` (as a move copies it, and after) stays counted. `job`: what is set as the command of
+    /// the job it was held for is handed over.
+    fn ended(&self, of: &Approval, ended: Ended, job: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
         let mut under_way = self.under_way();
-        if let Some(uses) = under_way.get_mut(of) {
-            *uses = uses.saturating_sub(1);
-            if *uses == 0 {
+        if let Some(its) = under_way.get_mut(of) {
+            its.uses = its.uses.saturating_sub(1);
+            if let Some(at) = job.and_then(|job| its.jobs.iter().position(|one| std::sync::Arc::ptr_eq(one, job))) {
+                its.jobs.swap_remove(at);
+            }
+            if its.uses == 0 {
                 under_way.remove(of);
             }
         }
@@ -982,6 +1013,52 @@ impl ApprovedUses {
     /// [`ApprovedUses::login_open`] refuses.
     fn login_reserved(&self, ask: &AskId, now: i64) -> Result<UseGuard<'_>, String> {
         self.reserved(Self::login(ask), None, None, login_shut, now)
+    }
+
+    /// Holds one use of an approved ask's `login` for one job, which sets
+    /// `handed_over` as its command is handed over. Refused as
+    /// [`ApprovedUses::login_open`] refuses.
+    fn login_held_for_job(self: &std::sync::Arc<Self>, ask: AskId, login: &str, handed_over: &std::sync::Arc<std::sync::atomic::AtomicBool>, now: i64) -> Result<JobApproval, String> {
+        let mut held = self.login_reserved(&ask, now)?;
+        // From here on the job's own, which gives it back or counts it.
+        held.settled = true;
+        let of = held.of.clone();
+        self.under_way().entry(of.clone()).or_default().jobs.push(handed_over.clone());
+        Ok(JobApproval { uses: self.clone(), of, login: login.to_owned(), ask, handed_over: handed_over.clone() })
+    }
+
+    /// Whether the window of `of`, a use of which is held already, is open
+    /// still: that use is counted, so how many are left says nothing of it.
+    /// Counts nothing. One no longer kept here has lapsed. Over with each use
+    /// of it such as may yet be given back, it is as good as new once they are.
+    fn login_held_open(&self, of: &Approval, now: i64) -> Result<(), String> {
+        let under_way = self.under_way();
+        let undecided = under_way.get(of).map_or(0, UnderWay::undecided);
+        self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| match kept {
+            Some(kept) if kept.count > 0 && now.saturating_sub(kept.first_at) <= SPEND_CHECKOUT_MS => Ok(None),
+            Some(kept) if kept.count <= undecided => Err(login_waited_too_long()),
+            _ => Err(login_shut(Shut::Used)),
+        })
+    }
+}
+
+/// One use of an approved ask, held for the one job its login's password is
+/// given to: from when the job is taken until its command is handed over.
+/// Dropped before that (its machine away, its sandbox never made, stopped
+/// while it waited), it goes back as if never asked; after, it is counted.
+pub(crate) struct JobApproval {
+    uses: std::sync::Arc<ApprovedUses>,
+    of: Approval,
+    pub(crate) login: String,
+    pub(crate) ask: AskId,
+    /// Set as the job's command is handed over: one for all the job is given.
+    handed_over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for JobApproval {
+    fn drop(&mut self) {
+        let made = self.handed_over.load(std::sync::atomic::Ordering::Acquire);
+        self.uses.ended(&self.of, if made { Ended::Made } else { Ended::Unsent }, Some(&self.handed_over));
     }
 }
 
@@ -1079,6 +1156,19 @@ fn fill_ended(held: FillHeld<'_>, answer: Result<(bool, Option<String>), FillUna
 const CANNOT_FILL_CARD: &str = "that machine is away, or its node cannot fill a card yet: update it";
 /// The same, for a login.
 const CANNOT_FILL_LOGIN: &str = "that machine is away, or its node cannot fill a login yet: update it";
+/// The product feature (`pill_proto::features`) that lets a login go anywhere
+/// its owner allows it: into any secure page, into an app by computer use, to
+/// a job as a variable. Where the hub does not offer it, a login is filled on
+/// its own https sites alone, as ever. What a machine's node can do is asked
+/// apart from it ([`v::VAULT_LOGIN_ANYWHERE_FEATURE`]).
+pub(crate) const LOGIN_ANYWHERE: &str = "vault_login_anywhere";
+/// What a fill by computer use, or a job naming an ask for its logins, is
+/// refused with where [`LOGIN_ANYWHERE`] is not offered.
+pub(crate) const LOGIN_ANYWHERE_OFF: &str = "this hub fills a login into a browser page alone (`secret_login_fill` with `target`): it types none into an app, and gives no job one";
+
+/// Why a login for computer use is refused by a machine whose node types
+/// none that way ([`v::VAULT_LOGIN_ANYWHERE_FEATURE`]).
+const CANNOT_TYPE_LOGIN: &str = "that machine is away, or its Pill desktop app cannot type a login into an app yet: update it";
 
 /// Refused as a fill naming a frame is by a machine whose node would pass
 /// the name over ([`v::VAULT_FILL_FRAME_HOST_FEATURE`]), and might fill
@@ -1094,7 +1184,8 @@ fn spend_filled_already() -> String {
 
 fn spend_shut(why: Shut) -> String {
     match why {
-        Shut::Used => spend_filled_already(),
+        // A fill is held for seconds alone, never past its window.
+        Shut::Used | Shut::Held => spend_filled_already(),
         Shut::Elsewhere => SPEND_ELSEWHERE.into(),
         Shut::Busy => "this spend's card is being filled now, try again".into(),
     }
@@ -1105,11 +1196,18 @@ fn login_shut(why: Shut) -> String {
         // It is held to no one tab.
         Shut::Used | Shut::Elsewhere => login_used_already(),
         Shut::Busy => "this ask's login is being filled now, try again".into(),
+        Shut::Held => "this ask's login is held for another job that has not started yet: try again on the same ask once that job has started or ended".into(),
     }
 }
 
 fn login_used_already() -> String {
     format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST)
+}
+
+/// Why a job that waited past its ask's window is not given its login,
+/// where nothing used the ask.
+fn login_waited_too_long() -> String {
+    format!("the job waited more than {} minutes to start, so it was not given this ask's login; the ask was not used: start the job again on the same ask", SPEND_CHECKOUT_MS / 60_000)
 }
 
 /// Whether two currency codes are the same, case aside.
@@ -1320,9 +1418,10 @@ pub(crate) fn is_jit(sealed: &str) -> bool {
     })
 }
 
-/// The https origins a login may be filled on: its urls (a v1 login's one
-/// `url` when it keeps no `urls`), each `https://` one's origin, those
-/// outside `allow` (when any are named) left out.
+/// The https origins a machine from before [`v::VAULT_LOGIN_ANYWHERE_FEATURE`]
+/// may fill a login on, which fills one on its own sites alone: its urls (a
+/// v1 login's one `url` when it keeps no `urls`), each `https://` one's
+/// origin, those outside `allow` (when any are named) left out.
 pub(crate) fn login_origins(meta: Option<&Value>, allow: &[String]) -> Vec<String> {
     let meta: v::LoginMeta = meta.cloned().and_then(|meta| serde_json::from_value(meta).ok()).unwrap_or_default();
     let urls: Vec<String> = if meta.urls.is_empty() { Some(meta.url.clone()).filter(|url| !url.is_empty()).into_iter().collect() } else { meta.urls };
@@ -1337,6 +1436,72 @@ pub(crate) fn login_origins(meta: Option<&Value>, allow: &[String]) -> Vec<Strin
         }
     }
     origins
+}
+
+/// How a login's field is typed, as its fill says it.
+#[derive(Clone, Debug, PartialEq)]
+enum FillWay {
+    /// Into a tab of the machine's browser.
+    Browser,
+    /// By computer use, into what this names.
+    Cua(v::VaultLoginCuaTarget),
+}
+
+impl FillWay {
+    /// Which of the two `fill` is for: as `via` says, else as what it names
+    /// tells. Refused where that is neither, or both.
+    fn of(fill: &v::SecretLoginFill) -> Result<FillWay, String> {
+        let given = |text: &Option<String>| text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        let target = v::VaultLoginCuaTarget { pid: fill.pid, window_id: fill.window_id, control: given(&fill.control), focused: fill.focused, delivery_mode: fill.delivery_mode };
+        // A field named by nothing but spaces is still one meant.
+        let for_cua = target != v::VaultLoginCuaTarget::default() || fill.control.is_some();
+        let for_browser = [&fill.target, &fill.selector, &fill.frame].into_iter().any(|text| given(text).is_some());
+        if for_browser && (for_cua || fill.via == Some(v::LoginFillVia::Cua)) || for_cua && fill.via == Some(v::LoginFillVia::Browser) {
+            return Err("a fill is for a browser tab (`target`, `selector`, `frame`) or for computer use (`pid`, `window_id`, `control`, `focused`, `delivery_mode`), never both".into());
+        }
+        match fill.via {
+            Some(v::LoginFillVia::Unknown) => return Err("`via` is `browser` or `cua`".into()),
+            Some(v::LoginFillVia::Cua) => {}
+            _ if for_cua => {}
+            _ if given(&fill.target).is_some() => return Ok(FillWay::Browser),
+            Some(v::LoginFillVia::Browser) => return Err("name the tab it fills (`target`, a `targetId` from `dia_tab_create`)".into()),
+            // A tab named by nothing but spaces is still a tab meant.
+            None if for_browser || fill.target.is_some() => return Err("name the tab it fills (`target`, a `targetId` from `dia_tab_create`)".into()),
+            None => return Err("say where it goes: a browser tab (`target`, a `targetId` from `dia_tab_create`), or `via: \"cua\"` for a native app or a system prompt (the `pid`, `window_id` and `control` you name, or `focused`)".into()),
+        }
+        if fill.control.is_some() && target.control.is_none() {
+            return Err("name the field (`control`) as `computer` shows it, or leave it out".into());
+        }
+        if target.focused && target.control.is_some() {
+            return Err("name the field (`control`) or type where the focus is (`focused`), never both".into());
+        }
+        if target.focused && target.delivery_mode == Some(v::CuaDeliveryMode::Background) {
+            return Err("`focused` types with real keys, in front: leave out `delivery_mode`".into());
+        }
+        if target.control.is_some() && target.window_id.is_none() {
+            return Err("name the window the `control` is in (`pid` and `window_id`)".into());
+        }
+        if target.window_id.is_some() && target.pid.is_none() {
+            return Err("name the `pid` of the app whose `window_id` it is".into());
+        }
+        // Never what has the focus unless that is said: it may show it.
+        if fill.field == v::LoginField::Password && target.window_id.is_none() && !target.focused {
+            return Err("name the window the password goes into (`pid` and `window_id`): its password field is found there. For a terminal or a system prompt, which show none, say `focused: true` once it has the focus".into());
+        }
+        Ok(FillWay::Cua(target))
+    }
+
+    /// What it fills, as a checkout or a sign-in is held to it ([`Place`]).
+    /// An app's window, its app, or the desktop: never which field, so a
+    /// username and a password typed into one dialog are one sign-in.
+    fn place<'a>(&self, tab: Option<&'a str>) -> Option<std::borrow::Cow<'a, str>> {
+        match self {
+            FillWay::Browser => tab.map(Into::into),
+            FillWay::Cua(v::VaultLoginCuaTarget { pid: Some(pid), window_id: Some(window), .. }) => Some(format!("cua:win:{pid}:{window}").into()),
+            FillWay::Cua(v::VaultLoginCuaTarget { pid: Some(pid), .. }) => Some(format!("cua:pid:{pid}").into()),
+            FillWay::Cua(_) => Some("cua:desktop".into()),
+        }
+    }
 }
 
 impl WayIn {
@@ -1434,16 +1599,22 @@ impl WayIn {
 
     /// The cards an ask's raise or change names in its `spend` parts,
     /// checked ([`WayIn::check_spend_cards`]) on the heap, built here
-    /// rather than in the frame of `WayIn::apply`, which awaits it.
-    pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
+    /// rather than in the frame of `WayIn::apply`, which awaits it; and its
+    /// `vault_unlock` parts, each stamped with its item's kind
+    /// ([`WayIn::check_vault_unlock_parts`]); and a raise's `secret_lease`
+    /// parts, each one its target could take
+    /// ([`crate::integrations::vault_lease::check_targets`]): a change is
+    /// given none, which the record says itself.
+    pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a mut Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
         Box::pin(async move {
-            match &envelope.command {
+            match &mut envelope.command {
                 Command::AskRaise(raise) => {
                     self.check_spend_cards(&envelope.actor, &raise.parts).await?;
-                    self.check_vault_unlock_parts(&envelope.actor, &raise.parts).await
+                    self.check_vault_unlock_parts(&envelope.actor, &mut raise.parts).await?;
+                    crate::integrations::vault_lease::check_targets(self, &raise.parts)
                 }
                 Command::AskUpdate(update) => {
-                    for parts in [&update.add_parts, &update.replace_parts] {
+                    for parts in [&mut update.add_parts, &mut update.replace_parts] {
                         self.check_spend_cards(&envelope.actor, parts).await?;
                         self.check_vault_unlock_parts(&envelope.actor, parts).await?;
                     }
@@ -1569,10 +1740,15 @@ impl WayIn {
         // A login's notes and TOTP key are never shown to the owner's client:
         // left out (or blank), the kept ones stay, as a synced login's do
         // (VS-1R4). Only a login's: another kind's fields are none of them.
-        if let Some(prior) = prior.as_deref().filter(|_| changes_login && self.keys.secret_typed(&name).is_some_and(|typed| typed.kind == SecretKind::Password)) {
-            if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
-                parsed.value = value;
-                parsed.typed.meta = Some(meta);
+        if let Some(prior) = prior.as_deref().filter(|_| changes_login) {
+            // One whose kind could not be read is not one that is no login:
+            // nothing is written, or what is kept of it would be lost.
+            let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?;
+            if typed.is_some_and(|typed| typed.kind == SecretKind::Password) {
+                if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
+                    parsed.value = value;
+                    parsed.typed.meta = Some(meta);
+                }
             }
         }
         drop(prior);
@@ -1598,11 +1774,22 @@ impl WayIn {
         if crate::way_in::hub_keeps_name(&self.keys, &name) || self.hub_keeps(&name) {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself: it goes with what it was kept for")));
         }
-        // A synced item (VS-1): owed to its two-way source as a delete,
-        // refused on a pull-only one.
-        if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
-            return done.map(|output| self.vault_done(output));
-        }
+        let _names = loop {
+            // A synced item (VS-1): owed to its two-way source as a delete,
+            // refused on a pull-only one.
+            if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
+                return done.map(|output| self.vault_done(output));
+            }
+            // One a source let go of, under a name a pull may take again:
+            // held until its policy is gone too, so a new item is never kept
+            // with what was granted of this one.
+            let Some(provider) = v::VaultProvider::of_name(&name) else { break Vec::new() };
+            let names = crate::vault_sync::names_held(&self.keys, [provider].into()).await;
+            if !self.is_a_sources_item(&name).await? {
+                break names;
+            }
+            // Taken by a pull as this waited: a synced item after all.
+        };
         let gone = {
             let _writing = self.vault_writing().await?;
             self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?
@@ -1665,11 +1852,14 @@ impl WayIn {
     /// among them: said to it as one not kept. Never one its own project's
     /// agents made for it alone (AVW-1).
     pub(crate) fn kept_from(&self, caller: &VaultCaller, name: &str, policy: Option<&v::VaultPolicy>) -> bool {
-        if caller.thread.is_none() || caller.assistant || policy.is_none_or(|p| p.allow_projects_list) {
-            return false;
-        }
+        caller.thread.is_some() && !caller.assistant && self.kept_from_project(caller.works.project(), name, policy)
+    }
+
+    /// [`WayIn::kept_from`], of `project`'s work whoever does it (none: work
+    /// in no project).
+    pub(crate) fn kept_from_project(&self, project: Option<&ProjectId>, name: &str, policy: Option<&v::VaultPolicy>) -> bool {
         // Not known to be its own, kept from it.
-        !self.projects_own_agents(name, caller.works.project()).unwrap_or(false)
+        policy.is_some_and(|p| !p.allow_projects_list) && !self.projects_own_agents(name, project).unwrap_or(false)
     }
 
     /// The unlock a use of `name` is on while a Vault password is on: none
@@ -2017,7 +2207,10 @@ impl WayIn {
         let lost = |refused: Rejected| if hidden { not_kept() } else { refused };
         // Held last, right before it goes to the machine: counted from here
         // on, and given back only if it ends as one that reached no page
-        // ([`fill_ended`]).
+        // ([`fill_ended`]). Not while a move copies the hub, nor once it has
+        // moved: a count kept here alone would let the same yes pay again
+        // there. Let go of before the machine is asked.
+        let writing = self.vault_writing().await?;
         let (mut value, mut held) = match &unlock {
             Some(unlock) => {
                 let (material, held) = self.vault_taken(&card, unlock, Some(place.as_ref())).map_err(lost)?;
@@ -2037,6 +2230,7 @@ impl WayIn {
                 (value, held)
             }
         };
+        drop(writing);
         // The order owns the one copy, wiped when it goes (`VaultCardFill`'s
         // `Drop`).
         let order = pill_proto::wire::VaultCardFill {
@@ -2090,21 +2284,28 @@ impl WayIn {
         }
         let refused = || {
             Rejected::not_allowed(format!(
-                "`{name}` is used only on a blanket grant or an approved ask naming it: raise one (`ask_raise`, kind `approve`, naming `{name}` in its `action`) and pass its id as `ask`"
+                "`{name}` is used only on a blanket grant or an approved ask naming it: raise one (`ask_raise`, kind `approve`, naming `{name}` in its `action`) and pass its id as `ask` (`job_start`: as `secret_ask`)"
             ))
         };
         let Some(ask) = ask else { return Err(refused()) };
-        let id = ask.clone();
-        let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-        let Some(row) = row.filter(|row| row.state != pill_proto::AskState::Withdrawn) else { return Err(refused()) };
-        if row.thread.as_ref() != Some(&thread.id) {
+        if !self.login_approved(&thread.id, name, ask).await? {
             return Err(refused());
         }
+        self.approved_uses.login_open(ask, self.clock.now()).map_err(Rejected::not_allowed)?;
+        Ok(UsedOn::Ask(ask.clone()))
+    }
+
+    /// Whether the owner's yes to `thread`'s own `ask` lets it use the login
+    /// `name` now, whatever it was used for already.
+    async fn login_approved(&self, thread: &ThreadId, name: &str, ask: &AskId) -> Result<bool, Rejected> {
+        let id = ask.clone();
+        let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        let Some(row) = row.filter(|row| row.state != pill_proto::AskState::Withdrawn && row.thread.as_ref() == Some(thread)) else { return Ok(false) };
         // Parts that go together: a yes to one unlocks nothing while another
         // required part may still be refused (as `vault_may_fill` and the
         // record's `answer_used` have it).
         if row.together && !row.all_required_answered() {
-            return Err(refused());
+            return Ok(false);
         }
         let now = self.clock.now();
         // Each part asked now is weighed on its own: another member's yes to
@@ -2113,11 +2314,125 @@ impl WayIn {
             let Some(by) = login_approval(part, name, now).filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
             let owner = self.record.read_fast(move |store| store.find::<Member>(by.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
             if owner.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner) {
-                self.approved_uses.login_open(ask, now).map_err(Rejected::not_allowed)?;
-                return Ok(UsedOn::Ask(ask.clone()));
+                return Ok(true);
             }
         }
-        Err(refused())
+        Ok(false)
+    }
+
+    /// The password of the login `name`, for one variable of a job of
+    /// `thread` (`job.start`'s `secrets`), and the use of the approved ask it
+    /// is given on, when it is on one. Held to what a fill of it is (the
+    /// thread's reach, its grant or its own approved `ask`, the owner's
+    /// unlock with a Vault password on), and to more: one its owner keeps to
+    /// named sites is given to no command, which is on none.
+    ///
+    /// `unlocks`: what the owner unlocked for this very job, with a Vault
+    /// password on. `start`: this is the job's one start, and what is set as
+    /// its command is handed over; none where the hub reads again what a job
+    /// that runs was given, to hide it. That is no use of its own: it is
+    /// refused (and what the job prints is not shown) wherever it would be
+    /// one, on an ask, an unlock or a live fetch.
+    ///
+    /// Why not, else, by its name alone. One the thread may not know of is
+    /// said as one not kept is (`routines::secret_env`).
+    pub(crate) async fn vault_password_for_job(&self, thread: &ThreadId, name: &str, ask: Option<&AskId>, unlocks: Option<&crate::vault_unlock::JobUnlocks>, start: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<(Zeroizing<String>, Option<JobApproval>), String> {
+        let said = |refused: Rejected| crate::secret_intake::said(&refused);
+        let not_kept = || format!("no secret `{name}` is kept");
+        let caller = self.vault_caller(&Actor::Thread { thread: thread.clone() }).await.map_err(said)?;
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
+        let (hidden, policy) = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
+        let prov = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty());
+        let told = |why: String| if hidden { not_kept() } else { why };
+        let locked = || told(vault_locked_err(name));
+        let (sealed, on) = match unlocks {
+            Some(_) if start.is_none() => return Err(locked()),
+            // Fetched live: what unlocked it may have ended meanwhile.
+            Some(unlocks) if unlocks.is_jit(name) => {
+                let prov = prov.as_ref().ok_or_else(not_kept)?;
+                let sealed = self.jit_sealed(&caller, prov).await.map_err(|refused| told(said(refused)))?;
+                unlocks.stand(&self.record, std::slice::from_ref(&name.to_owned())).await.map_err(told)?;
+                (sealed, None)
+            }
+            Some(unlocks) => (Zeroizing::new(unlocks.value(name).ok_or_else(locked)?.to_owned()), None),
+            None if self.keys.vault_lock_on() => return Err(locked()),
+            None if start.is_none() && (ask.is_some() || self.is_synced_jit(name, ws.as_ref())) => return Err(told(format!("`{name}` was given once, as the job started"))),
+            None => {
+                let on = self.vault_may_use_login(&caller, name, ask, policy).await.map_err(|refused| told(said(refused)))?;
+                let (sealed, _) = self.item_sealed(&caller, name, prov.as_ref(), None, None).await.map_err(|refused| told(said(refused)))?;
+                (sealed, Some(on))
+            }
+        };
+        let password = login_field(&sealed, v::LoginField::Password, self.clock.now()).map_err(told)?;
+        if password.is_empty() {
+            return Err(told(format!("the login `{name}` keeps no password")));
+        }
+        if password.contains('\0') {
+            return Err(told(format!("the secret `{name}` holds a NUL, which no environment can")));
+        }
+        // Held last, as a fill's is: counted from here on, and given back if
+        // the job is never handed it.
+        let held = match (on, start) {
+            (Some(UsedOn::Ask(ask)), Some(handed_over)) => {
+                let _writing = self.vault_writing().await.map_err(|refused| told(said(refused)))?;
+                Some(self.approved_uses.login_held_for_job(ask, name, handed_over, self.clock.now()).map_err(told)?)
+            }
+            _ => None,
+        };
+        Ok((password, held))
+    }
+
+    /// Whether the login `name` may still be given to a job of `thread` that
+    /// waited (for a provider, for its folder), right before it is handed it:
+    /// all [`WayIn::vault_password_for_job`] held it to, asked again of now.
+    /// The thread reaches it, it is kept, by its manager too, and to no named
+    /// sites; and what it was let out on stands. `held`: the owner's yes to an
+    /// ask, not taken back nor lapsed, its five minutes not over (the use held
+    /// is this job's own, so none is asked for anew). `unlocked`: his unlock,
+    /// which [`JobUnlocks::stand`] answers for. Else a grant, there still. The
+    /// last two on no hub locked since. Why not, else.
+    ///
+    /// [`JobUnlocks::stand`]: crate::vault_unlock::JobUnlocks::stand
+    pub(crate) async fn job_login_stands(&self, thread: &ThreadId, name: &str, held: Option<&JobApproval>, unlocked: bool) -> Result<(), String> {
+        let said = |refused: Rejected| crate::secret_intake::said(&refused);
+        let caller = self.vault_caller(&Actor::Thread { thread: thread.clone() }).await.map_err(said)?;
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
+        let (hidden, policy) = self.job_login_kept(&caller, thread, name, ws.as_ref()).await?;
+        let told = |why: String| if hidden { format!("no secret `{name}` is kept") } else { why };
+        if unlocked {
+            return Ok(());
+        }
+        if self.keys.vault_lock_on() {
+            return Err(told(vault_locked_err(name)));
+        }
+        let Some(held) = held else {
+            return self.vault_may_use_login(&caller, name, None, policy).await.map(drop).map_err(|refused| told(said(refused)));
+        };
+        if !self.login_approved(thread, name, &held.ask).await.map_err(said)? {
+            return Err(told(format!("the ask it was given `{name}` on no longer allows it: raise a new one")));
+        }
+        self.approved_uses.login_held_open(&held.of, self.clock.now()).map_err(told)
+    }
+
+    /// Whether a job of `thread` may be given the login `name` at all, whatever
+    /// lets it out: the thread reaches it, it is kept, by its manager too, and
+    /// its owner keeps it to no named sites. Whether it is kept from the
+    /// thread's sight, and its policy; else why not, told of one the thread may
+    /// not know of as of one not kept (`routines::secret_env`).
+    async fn job_login_kept<'a>(&self, caller: &VaultCaller, thread: &ThreadId, name: &str, ws: Option<&'a Workspace>) -> Result<(bool, Option<&'a v::VaultPolicy>), String> {
+        let not_kept = || format!("no secret `{name}` is kept");
+        if !self.vault_reaches(thread, name).await.map_err(|refused| crate::secret_intake::said(&refused))? || self.hub_keeps(name) || self.keys.secret_typed(name).is_none_or(|typed| typed.kind != SecretKind::Password) {
+            return Err(not_kept());
+        }
+        if self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
+            return Err(not_kept());
+        }
+        let policy = ws.and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == name));
+        let hidden = self.kept_from(caller, name, policy);
+        if policy.is_some_and(|policy| !policy.allow_domains.is_empty()) {
+            return Err(if hidden { not_kept() } else { kept_to_sites(name, "given to no command") });
+        }
+        Ok((hidden, policy))
     }
 
     /// Whether `caller` may use a login or a code now: with a Vault
@@ -2132,10 +2447,14 @@ impl WayIn {
 
     /// One use of a login or a code held on what lets it be, right before it
     /// is made: `unlocked` is what its unlock handed over with it, if one
-    /// did ([`WayIn::item_sealed`]).
-    fn login_held<'a>(&'a self, on: &UsedOn, unlocked: Option<FillLeaseGuard<'a>>) -> Result<FillHeld<'a>, Rejected> {
+    /// did ([`WayIn::item_sealed`]). One an ask counts is not made while a
+    /// move copies the hub, nor once it has moved.
+    async fn login_held<'a>(&'a self, on: &UsedOn, unlocked: Option<FillLeaseGuard<'a>>) -> Result<FillHeld<'a>, Rejected> {
         match on {
-            UsedOn::Ask(ask) => self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed),
+            UsedOn::Ask(ask) => {
+                let _writing = self.vault_writing().await?;
+                self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed)
+            }
             UsedOn::Grant | UsedOn::Unlock(_) => Ok(unlocked.map_or(FillHeld::Free, FillHeld::Unlock)),
         }
     }
@@ -2186,7 +2505,7 @@ impl WayIn {
         // hidden item than one refused then.
         let lost = |refused: Rejected| if hidden && matches!(refused, Rejected::NotAllowed { .. }) { not_kept() } else { refused };
         let (sealed, _) = self.item_sealed(caller, name, prov.as_ref(), on.unlock(), None).await.map_err(lost)?;
-        let held = self.login_held(&on, None).map_err(lost)?;
+        let held = self.login_held(&on, None).await.map_err(lost)?;
         let now = self.clock.now();
         let code = match typed.kind {
             SecretKind::Password => password_totp_code(&sealed, now),
@@ -2201,6 +2520,15 @@ impl WayIn {
         if fill.field == v::LoginField::Unknown {
             return Err(Rejected::invalid("`field` is one of username, password, totp"));
         }
+        let offered = self.offers_feature(LOGIN_ANYWHERE);
+        let way = FillWay::of(&fill);
+        let way = match way {
+            way if offered => way.map_err(Rejected::invalid)?,
+            // A tab not named is said below, as ever.
+            Ok(FillWay::Cua(_)) => return Err(Rejected::invalid(LOGIN_ANYWHERE_OFF)),
+            Err(_) if fill.via.is_some_and(|via| via != v::LoginFillVia::Browser) || fill.focused || fill.control.is_some() || fill.pid.is_some() || fill.window_id.is_some() || fill.delivery_mode.is_some() => return Err(Rejected::invalid(LOGIN_ANYWHERE_OFF)),
+            _ => FillWay::Browser,
+        };
         self.fills_from_outside_a_vm(actor).await?;
         let caller = self.vault_caller(actor).await?;
         let login = fill.login.trim().to_owned();
@@ -2226,24 +2554,29 @@ impl WayIn {
         if prov.as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
         }
-        let place = fill_place(&caller, fill.node.as_ref(), fill.target.as_deref());
+        // The only sites its owner lets it be filled on, when he names any;
+        // the node holds the live page to them. An app is on none: refused
+        // before its yes or its unlock is asked, so neither is used up.
+        let allow = policy.as_ref().map(|p| p.allow_domains.clone()).unwrap_or_default();
+        if matches!(way, FillWay::Cua(_)) && !allow.is_empty() {
+            return Err(if hidden { not_kept() } else { Rejected::not_allowed(kept_to_sites(&login, "typed into no app")) });
+        }
+        let tab = fill.target.as_deref();
+        let place = fill_place(&caller, fill.node.as_ref(), way.place(tab).as_deref());
         let on = match self.vault_may_use(&caller, &login, v::VaultUnlockAction::LoginFill, fill.ask.as_ref(), place.as_ref(), policy.as_ref()).await {
             Ok(on) => on,
             Err(_) if hidden => return Err(not_kept()),
             Err(refused) => return Err(refused),
         };
-        if fill.target.as_deref().is_none_or(|target| target.trim().is_empty()) {
+        if way == FillWay::Browser && tab.is_none_or(|tab| tab.trim().is_empty()) {
             return Err(Rejected::invalid("name the tab it fills (`target`, a `targetId` from `dia_tab_create`)"));
         }
-        // Where it may be filled: the login's own https sites (a v1 login's
-        // one `url` among them), narrowed by its policy's domains when it
-        // names any; the node holds the live page to both.
-        let allow = policy.as_ref().map(|p| p.allow_domains.clone()).unwrap_or_default();
-        let origins = login_origins(typed.meta.as_ref(), &allow);
-        if origins.is_empty() {
+        // Where a login goes nowhere but its own sites, one with none has
+        // nowhere to go, whatever the machine could do.
+        if !offered && login_origins(typed.meta.as_ref(), &allow).is_empty() {
             return Err(Rejected::invalid(format!("`{login}` names no https site it may be filled on")));
         }
-        let node = fill.node.clone().or_else(|| caller.thread.as_ref().and_then(|t| t.node.clone())).ok_or_else(|| Rejected::invalid("name the machine whose browser it fills (`node`)"))?;
+        let node = fill.node.clone().or_else(|| caller.thread.as_ref().and_then(|t| t.node.clone())).ok_or_else(|| Rejected::invalid("name the machine it is typed on (`node`)"))?;
         let nodes = self.places.nodes.get().ok_or_else(|| Rejected::Failed { error: "the hub has no machines yet".into() })?;
         // Only on a machine of the owner's, as a card (VC-4), and failing
         // closed on a node the record does not keep: asked before what it
@@ -2257,6 +2590,24 @@ impl WayIn {
         }
         if !self.owner_machine_says(&node, v::VAULT_LOGIN_FILL_FEATURE).await? {
             return Err(Rejected::invalid(CANNOT_FILL_LOGIN));
+        }
+        // A machine from before fills it on its own https sites alone, and
+        // through no computer use; as every one does where the hub offers no
+        // more.
+        let anywhere = offered && nodes.says(&node, v::VAULT_LOGIN_ANYWHERE_FEATURE);
+        let (origins, cannot) = match &way {
+            FillWay::Cua(_) if !anywhere => return Err(Rejected::invalid(CANNOT_TYPE_LOGIN)),
+            FillWay::Cua(_) => (Vec::new(), CANNOT_TYPE_LOGIN),
+            FillWay::Browser if anywhere => (Vec::new(), CANNOT_FILL_LOGIN),
+            FillWay::Browser => (login_origins(typed.meta.as_ref(), &allow), CANNOT_FILL_LOGIN),
+        };
+        if !anywhere && origins.is_empty() {
+            return Err(Rejected::invalid(format!("`{login}` names no https site it may be filled on, and that machine's Pill desktop app fills a login on its own sites alone: update it to fill it anywhere")));
+        }
+        // Typed on a desktop only where the thread's own computer use would
+        // be let act.
+        if let (FillWay::Cua(_), Some(thread)) = (&way, &caller.thread) {
+            nodes.may_type_on(&thread.id, &node).await.map_err(Rejected::not_allowed)?;
         }
         let frame_host = fill.frame.filter(|frame| !frame.trim().is_empty());
         if frame_host.is_some() && !nodes.says(&node, v::VAULT_FILL_FRAME_HOST_FEATURE) {
@@ -2272,7 +2623,7 @@ impl WayIn {
         let (sealed, unlocked) = self.item_sealed(&caller, &login, prov.as_ref(), on.unlock(), Some(place.as_ref())).await.map_err(lost)?;
         let mut value = login_field(&sealed, fill.field, self.clock.now()).map_err(Rejected::invalid)?;
         drop(sealed);
-        let mut held = self.login_held(&on, unlocked).map_err(lost)?;
+        let mut held = self.login_held(&on, unlocked).await.map_err(lost)?;
         let order = pill_proto::wire::VaultLoginFill {
             id: String::new(),
             login: login.clone(),
@@ -2284,6 +2635,10 @@ impl WayIn {
             target: fill.target,
             selector: fill.selector,
             frame_host,
+            cua: match way {
+                FillWay::Browser => None,
+                FillWay::Cua(target) => Some(target),
+            },
         };
         let on = match &on {
             UsedOn::Unlock(unlock) => format!(" for ask {} part {:?}", unlock.ask, unlock.part),
@@ -2294,7 +2649,7 @@ impl WayIn {
         let what = format!("the {} of login `{login}` on {node}{by}{on}", fill.field.as_str());
         held.sent();
         let answer = files.vault_login_fill(&node, order).await.map(|mut filled| (filled.ok, filled.error.take()));
-        fill_ended(held, answer, &what, CANNOT_FILL_LOGIN)?;
+        fill_ended(held, answer, &what, cannot)?;
         eprintln!("pill-hub: filled {what}");
         Ok(self.vault_done(Output::LoginFilled { ok: true, login, field: fill.field }))
     }
@@ -2337,6 +2692,19 @@ impl WayIn {
             (Some(prov), _) => prov,
             (None, None) => return Err(not_kept()),
         };
+        let fetched = self.jit_sealed(caller, prov).await?;
+        // Ended, or used by another, while it was fetched: what was fetched
+        // goes to nobody.
+        let held = match unlock {
+            Some(unlock) => self.vault_taken(name, unlock, filling)?.1,
+            None => None,
+        };
+        Ok((fetched, held))
+    }
+
+    /// The value of an item its source keeps ([`WayIn::item_sealed`]), as it
+    /// would be sealed here, fetched from its manager now.
+    async fn jit_sealed(&self, caller: &VaultCaller, prov: &crate::keys::synced::Provenance) -> Result<Zeroizing<String>, Rejected> {
         let source = self.vault_source(&prov.source_id).await?;
         self.fetches_from_outside_a_vm(caller.thread.as_ref().map(|thread| &thread.id), &source).await?;
         // Where the source syncs: on the hub, or on a machine of its pool
@@ -2345,14 +2713,7 @@ impl WayIn {
             Ok(item) => item,
             Err(refused) => return Err(Rejected::invalid(format!("it could not be fetched from {}: {}", source.provider.label(), refused.status_code()))),
         };
-        let normal = crate::vault_sync::normalize(&item).map_err(|_| Rejected::invalid("the fetched item could not be read"))?;
-        // Ended, or used by another, while it was fetched: what was fetched
-        // goes to nobody.
-        let held = match unlock {
-            Some(unlock) => self.vault_taken(name, unlock, filling)?.1,
-            None => None,
-        };
-        Ok((normal.sealed, held))
+        Ok(crate::vault_sync::normalize(&item).map_err(|_| Rejected::invalid("the fetched item could not be read"))?.sealed)
     }
 
     async fn secret_intake_link(&self, actor: &Actor, link: v::SecretIntakeLink) -> Result<Applied, Rejected> {
@@ -2390,11 +2751,15 @@ impl WayIn {
         // it: a placeholder is, and the link is made as it goes to him.
         if mode == SecretIntakeMode::CardApprove {
             let id = crate::cards::approve_link::new_id().map_err(|error| Rejected::Failed { error })?;
+            let _writing = self.vault_writing().await?;
             self.keys.put_intake_token(&crate::cards::approve_link::row_of(&id), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
             return Ok(self.vault_done(Output::SecretIntakeLink { url: crate::cards::approve_link::placeholder(&id), name: ticket.name, expires_at }));
         }
         let token = format!("{}{}", v::INTAKE_TOKEN_PREFIX, crate::keys::random_hex(32).map_err(|error| Rejected::Failed { error })?);
-        self.keys.put_intake_token(&crate::keys::digest(&token), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
+        {
+            let _writing = self.vault_writing().await?;
+            self.keys.put_intake_token(&crate::keys::digest(&token), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
+        }
         let url = self.intake_address(&token).await.map_err(|error| Rejected::Failed { error })?;
         Ok(self.vault_done(Output::SecretIntakeLink { url, name: ticket.name, expires_at }))
     }
@@ -2471,7 +2836,9 @@ impl WayIn {
     /// A link that takes the Vault password for one ask's part (VP-1): a
     /// `vault_unlock`, or a spend naming a card. The asking thread's own, or
     /// the owner's assistant's for any ask outside every sealed
-    /// compartment, only while the owner lets his channels unlock.
+    /// compartment, only while the owner lets his channels unlock, and
+    /// never of an item its holder may not be told of
+    /// ([`WayIn::vault_unlock_for_link`]).
     async fn ticket_for_unlock(&self, caller: &VaultCaller, actor: &Actor, ask: &AskId, part: &str, requester: String) -> Result<Ticket, Rejected> {
         let id = ask.clone();
         let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
@@ -2483,9 +2850,21 @@ impl WayIn {
         if others && crate::way_in::secret_ask_reach(&self.record, &row, None).await.map_err(|error| Rejected::Failed { error })?.sealed {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is made for it"));
         }
-        let target = self.vault_unlock_target(ask, part, None, false).await?;
+        // The link shows its item to whoever has it, its asker's own too:
+        // what was read of one its holder may not be told of, a refusal's
+        // words among it, goes unsaid.
+        let found = row.part(part);
+        let target = self.vault_unlock_target(ask, part, found.map(pill_proto::ask::Part::changed_rev), false).await;
+        let typed = match found.and_then(crate::vault_unlock::unlocks_item) {
+            Some((secret, _)) => {
+                // One that could not be read is not one that is not kept.
+                let typed = self.keys.try_secret_typed(secret).map_err(|error| Rejected::Failed { error })?;
+                self.vault_unlock_for_link(&row, part, secret, typed, caller.thread.is_none() || caller.assistant).await?
+            }
+            None => Typed::default(),
+        };
+        let target = target?;
         self.channels_may_unlock().await?;
-        let typed = self.keys.secret_typed(&target.secret).unwrap_or_default();
         Ok(Ticket {
             title: row.title.clone(),
             what: target.reason.clone(),
@@ -2505,6 +2884,54 @@ impl WayIn {
             card_label: card_label(&typed),
             ..Ticket::default()
         })
+    }
+
+    /// An unlock link's ticket brought up to its item as it is now: its
+    /// kind, label and card, and the use a yes would be of, all of one read.
+    /// Left as it was made once its part is answered, withdrawn or
+    /// rewritten. Refused, whatever is asked of the link: made by `minter`
+    /// for another thread's ask, once a sealed compartment holds that ask
+    /// ([`WayIn::ticket_for_unlock`] makes none for one either); and while
+    /// its item is not `minter`'s to be told of
+    /// ([`WayIn::vault_unlock_for_link`]). A refusal is read on the form, by
+    /// whoever has the link: it never names the item.
+    pub(crate) async fn unlock_ticket_shown(&self, ticket: &mut Ticket, minter: &str) -> Result<(), Rejected> {
+        let gone = || Rejected::invalid("no open ask by that id");
+        let (Some(ask), Some(part)) = (&ticket.ask, &ticket.part) else { return Err(gone()) };
+        let id = ask.clone();
+        let read = self.record.read_fast(move |store| Ok((store.find::<pill_proto::Ask>(id.as_str())?, store.find::<Workspace>(WORKSPACE_KEY)?)));
+        let (row, ws) = read.await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        let row = row.ok_or_else(gone)?;
+        // Read before any wall is looked at: what is shown is never of an
+        // item saved behind one put up meanwhile.
+        let typed = self.keys.try_secret_typed(&ticket.name);
+        // The member's own link, or the asking thread's: any other thread's
+        // is outside the ask's walls.
+        let members = pill_proto::MemberId::parse(minter).is_ok();
+        let own = members || row.thread.as_ref().is_some_and(|thread| thread.as_str() == minter);
+        if !own && crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
+            return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is taken for it"));
+        }
+        // Not read is not "not kept": asked for again, the link as good as it was.
+        let typed = typed.map_err(|error| Rejected::Failed { error })?;
+        // His assistant by the workspace's own word, as `vault_caller` reads
+        // it: any other thread outside projects is not.
+        let assistants = ws.as_ref().and_then(|ws| ws.assistant_thread.as_ref()).is_some_and(|thread| thread.as_str() == minter);
+        let typed = self.vault_unlock_for_link(&row, part, &ticket.name, typed, members || assistants).await.map_err(|rejected| match rejected {
+            unread @ Rejected::Failed { .. } => unread,
+            _ => Rejected::invalid("nothing is kept for this request"),
+        })?;
+        let waits = matches!(row.state, pill_proto::AskState::Open | pill_proto::AskState::Answered) && row.part_is_active(part);
+        let found = row.part(part).filter(|found| waits && found.answer.is_none() && ticket.part_rev == Some(found.changed_rev()));
+        let Some((_, action)) = found.and_then(crate::vault_unlock::unlocks_item) else { return Ok(()) };
+        // Of no use its kind has now: a yes is refused, and says so.
+        if let Ok(action) = self.vault_unlock_use(&ticket.name, &typed, action, ws.as_ref()) {
+            ticket.action = Some(action);
+        }
+        ticket.kind = typed.kind;
+        ticket.card_label = card_label(&typed);
+        ticket.label = typed.label;
+        Ok(())
     }
 
     /// A link that answers a card's share (PC-2 N3d): its approval ask, as
@@ -2618,9 +3045,15 @@ impl WayIn {
     }
 }
 
-/// The one tab on one machine a fill names: its own `node`, or its
-/// thread's. None where it names no tab, or no machine is known: such a
-/// fill is refused further on.
+/// Why a login its owner keeps to named sites is refused where there is no
+/// site to hold it to.
+pub(crate) fn kept_to_sites(login: &str, refused: &str) -> String {
+    format!("`{login}` is kept by its owner to the sites its policy names (`allow_domains`): it is {refused}, only filled into a browser page there")
+}
+
+/// The one tab on one machine a fill names (or what computer use types it
+/// into, [`FillWay::place`]): its own `node`, or its thread's. None where it
+/// names no tab, or no machine is known: such a fill is refused further on.
 fn fill_place(caller: &VaultCaller, node: Option<&pill_proto::NodeId>, target: Option<&str>) -> Option<Place> {
     let node = node.or_else(|| caller.thread.as_ref().and_then(|thread| thread.node.as_ref()))?;
     let target = target.map(str::trim).filter(|target| !target.is_empty())?;
@@ -2996,6 +3429,27 @@ mod tests {
         }
     }
 
+    /// While a move copies the hub no use is held, and one that ends as one
+    /// that would be given back stays counted: here as in the copy, never
+    /// good again there alone.
+    #[tokio::test]
+    async fn an_approval_is_neither_used_nor_given_back_as_a_move_copies_the_hub() {
+        let folder = Folder::new("moving");
+        let uses = folder.uses(NOW);
+        let unsent = uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap();
+        let turned_down = uses.login_reserved(&ask(1), NOW).unwrap();
+        uses.keys.closed_for_copy().await;
+        assert!(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).is_err());
+        assert!(uses.login_reserved(&ask(2), NOW).is_err());
+        drop(unsent);
+        assert!(turned_down.settle(Ended::Refused), "counted");
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(1, 0, Some("T1".into()))], vec![(1, 0, None)]));
+        // The copy called off: used on from there.
+        uses.keys.opened_after_copy();
+        SPENT(&uses, &ask(1), NOW).unwrap();
+        assert_eq!(folder.rows(SPEND_USE), [(2, 0, Some("T1".into()))]);
+    }
+
     /// A restart gives nothing back: neither the uses, nor the window, nor
     /// the tab, as long as the approval could still be good.
     #[test]
@@ -3069,6 +3523,103 @@ mod tests {
                 assert!(uses.login_open(&ask(n), NOW + 1_000).unwrap_err().contains("used already"));
             }
         }
+    }
+
+    /// A job that waits holds its use of an ask past the window: told to
+    /// start again on the same ask where every use was only held, which then
+    /// works; and that it was used where one was made, before a restart too.
+    #[test]
+    fn a_held_use_past_its_window_says_whether_the_ask_is_still_good() {
+        const LATER: i64 = NOW + SPEND_CHECKOUT_MS + 1;
+        let folder = Folder::new("held");
+        let uses = folder.uses(NOW);
+        let of = ApprovedUses::login(&ask(1));
+        let [first, second] = [NOW, NOW + 60_000].map(|at| uses.login_reserved(&ask(1), at).unwrap());
+        uses.login_held_open(&of, NOW + SPEND_CHECKOUT_MS).expect("its last moment");
+        let why = uses.login_held_open(&of, LATER).unwrap_err();
+        assert!(why.contains("more than 5 minutes") && why.contains("the same ask") && !why.contains("used already"), "{why}");
+        // Given back, both of them, it is as told.
+        drop((first, second));
+        let again = uses.login_reserved(&ask(1), LATER).expect("the same ask, again");
+        uses.login_held_open(&of, LATER).expect("a window of its own");
+        // One made beside the one held: used, whatever becomes of that.
+        assert!(uses.login_reserved(&ask(1), LATER).unwrap().settle(Ended::Made));
+        let over = LATER + SPEND_CHECKOUT_MS + 1;
+        assert!(uses.login_held_open(&of, over).unwrap_err().contains("used already"));
+        // Held as the hub stopped, it is counted: no longer only held.
+        std::mem::forget(again);
+        drop(uses);
+        assert!(folder.uses(over).login_held_open(&of, over).unwrap_err().contains("used already"));
+    }
+
+    /// Two jobs waiting on one ask past its window: the first, refused and
+    /// started again while the second holds its use still, is told to wait for
+    /// that one, not to ask anew. What it is told is true either way: the ask
+    /// is good again once the second comes to nothing, and used once it is
+    /// made.
+    #[test]
+    fn an_ask_another_waiting_job_holds_is_not_said_to_be_used() {
+        const LATER: i64 = NOW + SPEND_CHECKOUT_MS + 1;
+        for made in [false, true] {
+            let folder = Folder::new(if made { "both-made" } else { "both-held" });
+            let uses = folder.uses(NOW);
+            let [first, second] = [NOW, NOW + 60_000].map(|at| uses.login_reserved(&ask(1), at).unwrap());
+            assert!(uses.login_held_open(&ApprovedUses::login(&ask(1)), LATER).unwrap_err().contains("the same ask"));
+            drop(first);
+            for why in [uses.login_open(&ask(1), LATER).unwrap_err(), USED(&uses, &ask(1), LATER).unwrap_err()] {
+                assert!(why.contains("another job") && why.contains("the same ask") && !why.contains("used already") && !why.contains("new ask"), "{why}");
+            }
+            assert_eq!(second.settle(if made { Ended::Made } else { Ended::Unsent }), made);
+            let again = USED(&uses, &ask(1), LATER);
+            if made {
+                assert!(again.unwrap_err().contains("used already"));
+            } else {
+                again.expect("the same ask, again");
+            }
+        }
+        // Held as the hub stopped, it is counted: used, held by none.
+        let folder = Folder::new("held-stopped");
+        let uses = folder.uses(NOW);
+        std::mem::forget(uses.login_reserved(&ask(1), NOW).unwrap());
+        drop(uses);
+        assert!(folder.uses(LATER).login_open(&ask(1), LATER).unwrap_err().contains("used already"));
+    }
+
+    /// A job in a sandbox keeps its use as long as it runs. Handed over, that
+    /// is made: past the window neither a new job nor one that waited is told
+    /// that the ask is good still, and with none left none is told to wait.
+    #[test]
+    fn an_ask_a_running_job_was_given_is_said_to_be_used() {
+        const LATER: i64 = NOW + SPEND_CHECKOUT_MS + 1;
+        let folder = Folder::new("running");
+        let uses = std::sync::Arc::new(folder.uses(NOW));
+        let of = ApprovedUses::login(&ask(1));
+        let job = || {
+            let handed_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            (uses.login_held_for_job(ask(1), "GH_LOGIN", &handed_over, NOW).unwrap(), handed_over)
+        };
+        let told = |at: i64| [uses.login_open(&ask(1), at), USED(&uses, &ask(1), at)].map(Result::unwrap_err);
+        // Both wait; then one runs, and is running still.
+        let ((runs, handed_over), (waits, _)) = (job(), job());
+        assert!(told(LATER).iter().all(|why| why.contains("has not started yet")));
+        assert!(uses.login_held_open(&of, LATER).unwrap_err().contains("was not used"));
+        handed_over.store(true, std::sync::atomic::Ordering::Release);
+        assert!(told(LATER).iter().all(|why| why.contains("used already")));
+        assert!(uses.login_held_open(&of, LATER).unwrap_err().contains("used already"));
+        uses.login_held_open(&of, NOW + SPEND_CHECKOUT_MS).expect("its window open, the one that waits is given it");
+        // The one that waited gives its own back alone.
+        drop(waits);
+        assert_eq!(folder.rows(LOGIN_USE), [(1, 0, None)]);
+        assert!(told(LATER).iter().all(|why| why.contains("used already")));
+        // None left in the window: busy while one may come back, else used.
+        let mut more: Vec<_> = (1..SPEND_FILLS_MOST).map(|_| job()).collect();
+        assert!(told(NOW).iter().all(|why| why.contains("try again")));
+        more.iter().for_each(|(_, handed_over)| handed_over.store(true, std::sync::atomic::Ordering::Release));
+        assert!(told(NOW).iter().all(|why| why.contains("used already")));
+        more.clear();
+        drop(runs);
+        assert_eq!(folder.rows(LOGIN_USE), [(10, 0, None)]);
+        assert!(uses.under_way().is_empty());
     }
 
     /// A spend with a lapse of its own, days off, is remembered until then.

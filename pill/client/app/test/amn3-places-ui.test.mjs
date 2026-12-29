@@ -15,14 +15,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // The real `@pill/sync` targets (isMachine, allTargets, vmOf), in place of the package import the bundler resolves.
 const targetsJs = ts
-  .transpileModule(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
+  .transpileModule(asEnglish(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8")), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
   .outputText.replace(/^export /gm, "")
   .replace(/^import .*$/gm, "");
 const X = await load("thread/execLocation", { "@pill/sync": targetsJs });
@@ -403,10 +404,11 @@ test("FU: a thread's target the targets do not list is said: a pool of cloud san
   // The composer's picker: the chip says it, never Any place; the listbox keeps it as a row after the first choice.
   const src = source("thread/Picker.tsx");
   assert.match(src, /const unlisted = \(\) => \(waiting\(\) \? \(before\(\)\?\.unlisted \?\? null\) : hasTargets\(\) \? unlistedTarget\(targets\(\), props\.value\.target, m\.workspace\(\)\) : null\);/);
-  assert.match(src, /const placeName = \(\) => \(hasTargets\(\) \? \(unlisted\(\) \?\? \(targetName\(\) \|\| inheritedName\(\) \|\| "Any place"\)\)/, "the chip says it, never Any place");
-  assert.match(src, /<Show when=\{unlisted\(\)\}>\s*\{\(label\) => \(\s*<ListboxItem value=\{props\.value\.target!\}[^>]*>\s*<PlaceWords label=\{label\(\)\} /);
-  assert.ok(src.indexOf("<PlaceWords label={label()}") > src.indexOf('hint="Where new runs start"'), "after Anywhere with room");
-  assert.doesNotMatch(src, /"No longer available"|lostTarget/);
+  assert.match(src, /const placeName = \(\) => \(hasTargets\(\) \? targetSaid\(unlisted\(\) \?\? \(targetName\(\) \|\| inheritedName\(\)\)\) \|\| "Any place"/, "the chip says it, never Any place");
+  assert.match(src, /<Show when=\{unlisted\(\)\}>\s*\{\(label\) => \(\s*<ListboxItem value=\{props\.value\.target!\}[^>]*>\s*<PlaceWords label=\{targetSaid\(label\(\)\)\} /);
+  assert.ok(src.indexOf("<PlaceWords label={targetSaid(label())}") > src.indexOf('hint="Where new runs start"') && src.includes('hint="Where new runs start"'), "after Anywhere with room");
+  // As written: those words are the `LOST_TARGET` it is given, said once, never a phrase of the picker's own.
+  assert.doesNotMatch(readFileSync(resolve(SRC, "thread/Picker.tsx"), "utf8"), /"No longer available"|lostTarget/);
   // Settings' picker says it the same way.
   const ptp = source("settings/PlaceTargetPicker.tsx");
   assert.match(ptp, /import \{ unlistedTarget \} from "\.\.\/thread\/execLocation";/);
@@ -439,7 +441,9 @@ test("FU: targetWords names a saved node Places no longer offers by its name; un
   assert.equal(L.missingTarget(null, groups, [], [sbx]), undefined);
   // Where it runs, changed at once (`live`): the saved place is kept and said; elsewhere it still reads Choose.
   const parts = source("assistant/parts.tsx");
-  assert.match(parts, /const missing = \(\) => \(props\.live && state\(\) === "ready" \? missingTarget\(props\.value, props\.groups, props\.places, props\.nodes, props\.localNode\) : undefined\);/);
+  assert.match(parts, /const lost = \(\) => \(props\.live \? missingTarget\(props\.value, props\.groups, props\.places, props\.nodes, props\.localNode\) : undefined\);/);
+  assert.match(parts, /const missing = \(\) => \(state\(\) === "ready" \? lost\(\) : undefined\);/);
+  assert.match(parts, /props\.loading \|\| \(!!props\.unread && \(!props\.groups\.length \|\| !!lost\(\)\)\)/, "not said to be gone until the machines and places are read");
   assert.match(parts, /value=\{state\(\) === "loading" \|\| \(!known\(\) && !missing\(\)\) \? "" : props\.value!\}/);
   assert.match(parts, /missing=\{missing\(\)\}/);
   assert.match(parts, /missing=\{props\.missing\}/, "Sel hands it to the shared Select");

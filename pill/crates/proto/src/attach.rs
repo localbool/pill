@@ -204,11 +204,13 @@ pub enum RefKind {
     BoardPost,
     /// A notice of the Inbox, by its id.
     Notice,
+    /// A View (a Sidebar Page), by its id.
+    View,
 }
 
 impl RefKind {
     /// Every kind, in order.
-    pub const ALL: [RefKind; 10] = [
+    pub const ALL: [RefKind; 11] = [
         RefKind::Thread,
         RefKind::Project,
         RefKind::Outcome,
@@ -219,6 +221,7 @@ impl RefKind {
         RefKind::Wiki,
         RefKind::BoardPost,
         RefKind::Notice,
+        RefKind::View,
     ];
 
     /// Its word, as it is sent and as an inline chip and a `pill-ref://`
@@ -235,6 +238,7 @@ impl RefKind {
             RefKind::Wiki => "wiki",
             RefKind::BoardPost => "board_post",
             RefKind::Notice => "notice",
+            RefKind::View => "view",
         }
     }
 
@@ -261,6 +265,7 @@ impl RefKind {
             RefKind::Wiki => WikiPageId::parse(id).ok().map(|x| x.to_string()),
             RefKind::BoardPost => BoardPostId::parse(id).ok().map(|x| x.to_string()),
             RefKind::Notice => NoticeId::parse(id).ok().map(|x| x.to_string()),
+            RefKind::View => SidebarPageId::parse(id).ok().map(|x| x.to_string()),
         };
         parsed.unwrap_or_else(|| id.to_owned())
     }
@@ -279,6 +284,7 @@ impl RefKind {
             "wk" => RefKind::Wiki,
             "bpo" => RefKind::BoardPost,
             "ntc" => RefKind::Notice,
+            "spg" => RefKind::View,
             _ => return None,
         })
     }
@@ -689,14 +695,15 @@ enum RefWord {
     Wiki,
     BoardPost,
     Notice,
+    View,
 }
 
 /// A reference as the record resolved it, as the agent reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Resolved {
     /// `thread`, `discussion` (a thread in a project), `project`,
-    /// `outcome`, `task`, `ask`, `page`, `routine`, `wiki`, `board_post`
-    /// or `notice`.
+    /// `outcome`, `task`, `ask`, `page`, `routine`, `wiki`, `board_post`,
+    /// `notice` or `view`.
     pub kind: String,
     pub id: String,
     pub title: String,
@@ -704,7 +711,8 @@ pub struct Resolved {
     pub project: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
-    /// The tools that read it.
+    /// The tools that read it. None where its receiver is told what it is
+    /// and no more (a View of another project's).
     pub read_with: Vec<String>,
     /// Named by an inline chip in the words: the words show it where it
     /// stands, and the plain list does not repeat it.
@@ -1774,7 +1782,8 @@ pub fn render_with(text: &str, notes: &[Note], parts: &Parts<'_>, events: &[View
             _ => String::new(),
         };
         let tools = r.read_with.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(" or ");
-        out.push_str(&format!("- Reference to the {} \u{201C}{}\u{201D} ({}){}. Read it with {tools}.\n", r.kind, one_line(&r.title), r.id, one_line(&within)));
+        let reads = if tools.is_empty() { String::new() } else { format!(" Read it with {tools}.") };
+        out.push_str(&format!("- Reference to the {} \u{201C}{}\u{201D} ({}){}.{reads}\n", r.kind, one_line(&r.title), r.id, one_line(&within)));
     }
     for a in listed_attachments {
         let kind = if a.is_image() { "picture" } else { "file" };
@@ -2454,6 +2463,12 @@ mod tests {
         assert_eq!(RefKind::of_id("wk_01JD0000000000000000000001"), Some(RefKind::Wiki));
         assert_eq!(RefKind::of_id("ntc_01JD0000000000000000000001"), Some(RefKind::Notice));
         assert_eq!(RefKind::Notice.canonical(" ntc_01jd0000000000000000000001 "), "ntc_01JD0000000000000000000001");
+        assert_eq!(RefKind::of_id("spg_01JD0000000000000000000001"), Some(RefKind::View));
+        assert_eq!(RefKind::View.word(), "view");
+        assert_eq!(RefKind::View.canonical(" spg_01jd0000000000000000000001 "), "spg_01JD0000000000000000000001");
+        assert_eq!(RefKind::View.canonical("ntc_01JD0000000000000000000001"), "ntc_01JD0000000000000000000001", "another kind's id stays as given");
+        // A View's own rows (`spe_`, an entry of one) are no reference.
+        assert_eq!(RefKind::of_id("spe_01JD0000000000000000000001"), None);
         assert_eq!(RefKind::of_id("nod_x"), None);
         assert_eq!(RefKind::of_id("plain"), None);
     }

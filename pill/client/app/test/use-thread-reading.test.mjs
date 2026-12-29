@@ -32,6 +32,7 @@ function fakePill() {
     status: { line: "open", caughtUp: true },
     onStatus() {},
     onLineOpen() {},
+    watchOtherItemCounts() {},
     onCaughtUp() {},
     until() {
       return new Promise(() => {});

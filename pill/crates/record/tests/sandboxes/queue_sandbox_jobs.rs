@@ -66,6 +66,7 @@ fn provider(w: &mut World) {
 /// A job the thread's agent starts itself: in a sandbox, or on its machine.
 fn job(w: &mut World, thread: &ThreadId, sandbox: bool) -> JobId {
     let start = JobStart {
+        secret_ask: None,
         secrets: Default::default(),
         id: None,
         thread: thread.clone(),

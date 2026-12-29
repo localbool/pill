@@ -13,6 +13,8 @@ import { wordsAndFiles } from "./files";
 import { sameHandle, senderKey } from "./group";
 import { SOMEONE, isGroup, opaqueAddress } from "./names";
 import type { ChannelAddress, SenderLabel } from "./group";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 export type Side = "in" | "out";
 
@@ -94,7 +96,7 @@ export function sentHere(s: SentOnChannel, chat: ChatOf): boolean {
 }
 
 /** A file a send carried, as its bubble reads: its name, or, for one known only by id, that one was sent. */
-export const fileLabel = (name: string): string => (!name.trim() || name.trim() === "Attachment" ? "Sent attachment" : name.trim());
+export const fileLabel = (name: string): string => (!name.trim() || name.trim() === "Attachment" ? t("assistant.chat.sentFile") : name.trim());
 
 /**
  * The sheet's parts for one thread: each of the person's messages on the channel (its words, and the names of the files
@@ -344,13 +346,13 @@ export { GROUP_CHAT, chatTitle, isGroup, nameShown } from "./names";
 export { SOMEONE } from "./names";
 
 /** "1 person", "4 people". */
-export const peopleWords = (n: number): string => `${n} ${n === 1 ? "person" : "people"}`;
+export const peopleWords = (n: number): string => t(n === 1 ? "assistant.chat.person" : "assistant.chat.people", { n });
 
 /**
  * A group's words, wherever it is listed, on its page, in Requests and in the chat's bar: "iMessage group, 4 people";
  * "Telegram group" while no count is known or none is known yet, never "0 people".
  */
-export const groupLine = (channel: string, n?: number | null): string => (typeof n === "number" && n > 0 ? `${channel} group, ${peopleWords(n)}` : `${channel} group`);
+export const groupLine = (channel: string, n?: number | null): string => (typeof n === "number" && n > 0 ? t("assistant.chat.groupPeople", { channel, people: peopleWords(n) }) : t("assistant.chat.group", { channel }));
 
 /** One member of a group: the handle they write from, the name this group gives them, the name the channel sent. */
 export interface Member {
@@ -456,7 +458,7 @@ export function whoIs(handle: string, n: Naming, sent = ""): string {
   // A handle is one person's however it is written (`sameHandle`, as the hub matches one).
   const given = n.names.get(handle) ?? [...n.names].find(([h]) => sameHandle(h, handle))?.[1];
   if (given) return given;
-  if (handle && n.own.some((o) => sameHandle(o, handle))) return "You";
+  if (handle && n.own.some((o) => sameHandle(o, handle))) return t("assistant.w.you");
   const known = n.contacts.find((c) => !isGroup(c) && ((c.addresses as Row[] | undefined) ?? []).some((a) => sameHandle(str(a.address), handle)));
   const name = str(known?.name).trim();
   if (name) return name;
@@ -475,45 +477,45 @@ export function memberShown(handle: string, kind: string | null | undefined, n: 
   const as = whoIs(handle, n, sent);
   const known = as !== handle;
   const unnamed = whoIs(handle, { ...n, names: new Map() }, sent);
-  return { name: known || !opaque ? as : SOMEONE, known, handle: opaque ? "" : handle, hold: unnamed !== handle || !opaque ? unnamed : "" };
+  return { name: known || !opaque ? as : SOMEONE(), known, handle: opaque ? "" : handle, hold: unnamed !== handle || !opaque ? unnamed : "" };
 }
 
 // ------------------------------------------------------------------ the chat's words
 
 export const CHAT_WORDS = {
-  readOnly: "Read only. Your assistant answers here.",
-  fullThread: "Full thread",
-  about: "About this contact",
-  aboutGroup: "People in this group",
-  aboutYou: "About this chat",
-  rename: "Rename",
-  cancel: "Cancel",
-  noChat: "No chat to open",
-  goApproved: "Go to Approved",
-  failed: "This chat did not load. Check the connection and try again.",
-  showing: "Showing",
-  threads: "Threads",
-  people: "People",
-  peopleHint: "A name here only labels them in this group. It does not let them message your assistant one to one.",
-  name: "Name",
-  nameRefused: "The hub did not save this name. Try again.",
+  get readOnly() { return t("assistant.chat.readOnly"); },
+  get fullThread() { return t("assistant.chat.fullThread"); },
+  get about() { return t("assistant.chat.about"); },
+  get aboutGroup() { return t("assistant.chat.aboutGroup"); },
+  get aboutYou() { return t("assistant.chat.aboutYou"); },
+  get rename() { return t("assistant.w.rename"); },
+  get cancel() { return t("assistant.w.cancel"); },
+  get noChat() { return t("assistant.chat.none"); },
+  get goApproved() { return t("assistant.chat.goApproved"); },
+  get failed() { return t("assistant.chat.failed"); },
+  get showing() { return t("assistant.chat.showing"); },
+  get threads() { return t("assistant.w.threads"); },
+  get people() { return t("assistant.chat.members"); },
+  get peopleHint() { return t("assistant.chat.nameHint"); },
+  get name() { return t("assistant.w.name"); },
+  get nameRefused() { return t("assistant.chat.nameRefused"); },
 } as const;
 
 /** The bar's second line: "On iMessage", or for a group "iMessage group, 4 people". */
 export function chatSub(channel: string, group: boolean, members: number): string {
-  return group ? groupLine(channel, members) : `On ${channel}`;
+  return group ? groupLine(channel, members) : t("assistant.chat.on", { channel });
 }
 
 /** An empty chat is one line, where the first message will stand. */
 export function emptyLine(o: { group: boolean; owner: boolean; name: string; channel: string }): string {
-  if (o.group) return "Messages in this group will show here.";
-  if (o.owner) return `Your messages with your assistant on ${o.channel} will show here.`;
-  return `Messages with ${o.name} on ${o.channel} will show here.`;
+  if (o.group) return t("assistant.chat.emptyGroup");
+  if (o.owner) return t("assistant.chat.emptyOwner", { channel: o.channel });
+  return t("assistant.chat.empty", { name: o.name, channel: o.channel });
 }
 
 /** Why there is no chat to open: a blocked contact, or nobody here. */
 export function noChatText(name: string, blocked: boolean): string {
-  return blocked ? `${name} is blocked. Unblock them to open a chat.` : "This person or channel is not in Approved.";
+  return blocked ? t("assistant.chat.blocked", { name }) : t("assistant.chat.notApproved");
 }
 
 function merge(a: Part[], b: Part[]): Part[] {

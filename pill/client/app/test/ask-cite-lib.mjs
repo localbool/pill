@@ -95,9 +95,9 @@ export const BAR_ICON = `(() => { const i = document.querySelector('.pob .pob-pi
 /** What is wrong with it, if anything: 14px, 4 clear of its token, a letter's tile told from it. */
 export const barIconWrong = (i) => (!i ? "no project icon" : i.w !== 14 || i.h !== 14 || i.air < 3.5 ? `the project's icon crowds its token: ${J(i)}` : i.lost ? `a letter's tile is its token's own tone: ${J(i)}` : "");
 export const askView = (id) => `document.querySelector(${J(`.main.akv[data-ask="${id}"]`)})`;
-/** The Backs on screen with an ask open: the ask's own and the sidebar's. One alone (#38479): the ask's on a phone and in a pop-out, the sidebar's elsewhere. */
-export const backsOf = (id) => `[${askView(id)}?.querySelector('.akv-bk'), document.querySelector('.app.r27 > .sh > .sh-back')].filter((e) => e?.getClientRects().length)`;
-/** The one Back with an ask open. */
+/** The ways up on screen with an ask open: the screen right above it, by its trail. One alone, on every frame. */
+export const backsOf = (id) => `[...(${askView(id)}?.querySelectorAll('nav.u-cr .u-cr-it[data-parent]>.u-cr-a') ?? [])].filter((e) => e.getClientRects().length)`;
+/** That one. */
 export const backOf = (id) => `${backsOf(id)}[0]`;
 export const cardOf = (title) => `[...document.querySelectorAll('.th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${J(title)})`;
 

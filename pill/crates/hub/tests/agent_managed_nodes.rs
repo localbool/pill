@@ -77,6 +77,7 @@ fn hello(node: &NodeId, key: String, token: &str, machine: &str, os: &str) -> No
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,
@@ -351,14 +352,23 @@ async fn agent_managed_nodes_are_asked_first_kept_to_their_project_tunnelled_and
     let address = format!("http://127.0.0.1:{gateway_port}");
     let told = settings_told(&mut line, Duration::from_secs(10), |settings| settings.address.as_deref() == Some(address.as_str())).await;
     assert!(told, "the node is told to reach models through its tunnel ({address})");
+    assert!(!gone(&pid), "the tunnel opened before it joined still holds");
     // The hub's gateway goes: the node is told the hub's own address
-    // again; it comes back: the tunnel's again.
+    // again, and its tunnel is opened anew without the way to the gateway,
+    // whose port another program may take.
     hub.sandbox_links.set_tunnel(Err("the gateway stopped".into()));
     hub.places.agent_nodes.tick().await;
     let told = settings_told(&mut line, Duration::from_secs(10), |settings| settings.address.as_deref() != Some(address.as_str())).await;
     assert!(told, "the node is told to reach models by the hub's own address");
-    // Its tunnel drops meanwhile: opened again with no gateway to lead to.
-    assert!(!gone(&pid), "the tunnel opened before it joined still holds");
+    assert!(gone(&pid), "the tunnel still leads to the port of a gateway that is gone");
+    let pid = wait("the tunnel to be opened anew without the gateway", Duration::from_secs(10), || std::fs::read_to_string(&tunnel_pid).ok().map(|p| p.trim().to_owned()).filter(|p| *p != pid && !gone(p)));
+    let said = std::fs::read_to_string(&dialled).unwrap();
+    let tunnel_line = said.lines().rfind(|line| line.contains(" -N ")).unwrap().to_owned();
+    assert_eq!(tunnel_line.matches("-R ").count(), 1, "it leads to the hub alone: {tunnel_line}");
+    // So it stays, round after round.
+    hub.places.agent_nodes.tick().await;
+    assert!(!gone(&pid), "opened anew again for nothing");
+    // It drops meanwhile: opened again with no gateway to lead to.
     let _ = std::process::Command::new("kill").arg(&pid).status();
     wait("the dropped tunnel to end", Duration::from_secs(10), || gone(&pid).then_some(()));
     hub.places.agent_nodes.tick().await;
@@ -547,6 +557,57 @@ async fn agent_managed_nodes_are_asked_first_kept_to_their_project_tunnelled_and
     wait("the brief server to be tidied", Duration::from_secs(40), || (!start.exists()).then_some(()));
     wait("the brief server's host key to be forgotten", Duration::from_secs(40), || (!quick_known.exists()).then_some(()));
     assert!(hub.places.agent_nodes.kept().is_empty(), "no tunnel kept: {:?}", hub.places.agent_nodes.kept().keys().collect::<Vec<_>>());
+
+    // --- A gateway of the hub's own that is to come up and has not said it
+    // listens (another hub's, whose program never does, stands in).
+    let sleeping = tools.join("pill-gateway");
+    program(&sleeping, "#!/bin/sh\nexec sleep 300\n");
+    let mut starting = Config::at(scratch.dir.join("hub-starting"));
+    starting.gateway = Some(sleeping);
+    starting.models_listen = "127.0.0.1:0".into();
+    std::fs::create_dir_all(&starting.data).unwrap();
+    pill_hub::record::init(&starting.record_path(), "Another", "Its owner", clock.as_ref()).unwrap();
+    let starting = Hub::start(starting, clock.clone()).await.unwrap();
+    let kept_gateway = starting.gateway.as_ref().expect("it keeps a gateway");
+    let starting_at = kept_gateway.tunnel_address().expect("it is to listen on loopback");
+    hub.sandbox_links.set_kept_gateway(kept_gateway);
+    hub.sandbox_links.set_tunnel(Err("the gateway has not said it listens".into()));
+    assert!(hub.sandbox_links.gateway_expected());
+    // With no tunnel kept, a round does not wait for it.
+    let began = std::time::Instant::now();
+    hub.places.agent_nodes.tick().await;
+    assert!(began.elapsed() < Duration::from_secs(5), "a round with no tunnel to open waited {:?} for the gateway", began.elapsed());
+    // An attach waits for it: its tunnel leads there from the first.
+    std::fs::remove_file(&caught).unwrap();
+    let tunnels = |host: &str| -> Vec<String> { std::fs::read_to_string(&dialled).unwrap().lines().filter(|line| line.contains(" -N ") && line.contains(host)).map(str::to_owned).collect() };
+    let late = agent.done("agent_node.attach", json!({ "integration_id": CLOUD, "profile": "work", "label": "Late box", "ssh": { "host": "203.0.113.13" } }));
+    assert_eq!(late["output"]["kind"], "enrollment", "{late}");
+    wait("the attach to come to its tunnel", Duration::from_secs(90), || {
+        let listed = read(&mut agent, "agent_node.list", json!({})).unwrap();
+        listed["attaching"].as_array().unwrap().iter().any(|a| a["label"] == "Late box" && a["stage"] == "tunneling").then_some(())
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(tunnels("203.0.113.13"), Vec::<String>::new(), "its tunnel was opened before the gateway was up");
+    hub.sandbox_links.set_tunnel(Ok(format!("http://{starting_at}")));
+    let late_token = wait("the late server's node to be started", Duration::from_secs(90), || std::fs::read_to_string(&caught).ok().filter(|t| !t.trim().is_empty()));
+    // More than one where a port it asked for was taken by another program
+    // on this machine: each is asked to lead there.
+    let opened = tunnels("203.0.113.13");
+    assert!(!opened.is_empty() && opened.iter().all(|line| line.matches("-R ").count() == 2 && line.contains(&format!(":{starting_at} "))), "{opened:?}");
+    let (late, late_line) = join_and_hold(&nodes_at, late_token.trim(), "late-box", "Ubuntu 24.04").await;
+    hub.places.agent_nodes.tick().await;
+    assert_eq!(tunnels("203.0.113.13").len(), opened.len(), "it leads there already");
+    let late_pid = std::fs::read_to_string(&tunnel_pid).unwrap().trim().to_owned();
+    // It goes, and is not back in the time a round waits for it, though it
+    // is still to come: the tunnel leads there no more.
+    hub.sandbox_links.set_tunnel(Err("the gateway has not said it listens".into()));
+    hub.places.agent_nodes.tick().await;
+    assert!(gone(&late_pid), "the tunnel still leads to the port of a gateway that is not up");
+    let since = tunnels("203.0.113.13").split_off(opened.len());
+    assert!(since.len() == 1 && since[0].matches("-R ").count() == 1, "{since:?}");
+    agent.done("agent_node.detach", json!({ "node": late }));
+    drop(late_line);
+    starting.stop().await;
 
     for name in ["PILL_HUB_SSH", "PILL_HUB_SSH_KEYGEN", "PILL_SANDBOX_HOME", "PILL_SANDBOX_NO_LINK"] {
         std::env::remove_var(name);

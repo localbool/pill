@@ -539,12 +539,17 @@ async fn a_node_from_before_handoffs_is_told_to_update_and_asked_nothing() {
 /// The hub with seats, a model, a node that takes handoffs, and a project
 /// whose roles run on `claude-code`: (hub, member, node, project).
 async fn launch(scratch: &Scratch) -> (HubProcess, Client, StandIn, String) {
+    launch_on(scratch, &["thread_entry", GIT_HANDOFF_FEATURE]).await
+}
+
+/// [`launch`], its node one that says these features.
+async fn launch_on(scratch: &Scratch, features: &[&str]) -> (HubProcess, Client, StandIn, String) {
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_DEMO_SEATS", "1")]);
     let mut client = hub.client();
     client.harness("claude-code");
     client.done("account.add", json!({ "name": "Plain", "kind": "key", "provider": "custom", "format": "chat", "address": "https://models.example/v1", "credential": "plain-key", "models": {} }));
     client.done("model.add", json!({ "name": MODEL, "names": { "harnesses": [{ "harness": "claude-code", "name": MODEL }] }, "accounts": ["Plain"] }));
-    let stand = node_saying(&hub, "the laptop", &["thread_entry", GIT_HANDOFF_FEATURE]).await;
+    let stand = node_saying(&hub, "the laptop", features).await;
     let (project, _) = client.project_with("Launch", json!({ "harness": "claude-code" }));
     (hub, client, stand, project)
 }
@@ -747,6 +752,8 @@ async fn a_step_fours_thread_and_a_closed_items_follow_up_pass_the_push_gate_of_
             new: c1.clone(),
             at: 1,
             any_branch: Some(false),
+            pusher_seen: false,
+            item_seen: false,
         })
         .unwrap();
     let push = json!({ "handoff": handoff, "remote_branch": "wip/feat-x" });
@@ -1092,6 +1099,8 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
         new: c1.clone(),
         at: 1,
         any_branch: Some(any_branch),
+        pusher_seen: false,
+        item_seen: false,
     };
     ledger.record_push(&pushed("ghp_step1", &step1, "feat/pr-7", false)).unwrap();
     ledger.record_push(&pushed("ghp_hive", &hive, "feat/hive", true)).unwrap();
@@ -1156,6 +1165,321 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
     }
 }
 
+/// Through a real hub: the thread that holds an item, or pushed a branch
+/// last, is named in the refusal of a `branch_publish`, `branch_push` or
+/// `branch_delete` only while the caller sees it. Here it is a thread of
+/// the same project started from another project's, sealed midway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_names_the_thread_holding_an_item_or_a_branch_only_while_the_caller_sees_it() {
+    let scratch = Scratch::new("git-handoff-sight");
+    std::fs::create_dir_all(scratch.dir.join("acme")).unwrap();
+    let bare = scratch.dir.join("acme").join("site.git");
+    init_bare(&bare);
+    let dev = scratch.dir.join("dev");
+    let url = format!("file://{}", bare.display());
+    sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let worker_repo = scratch.dir.join("worker");
+    sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, worker_repo.to_str().unwrap()]);
+    sh(&worker_repo, &["checkout", "-q", "-b", "feat/x"]);
+    let c1 = commit(&worker_repo, "x.txt", "x\n", "C1");
+
+    let (hub, mut client, stand, project) = launch(&scratch).await;
+    let workhorse = role_of(&mut client, &project, "workhorse");
+    client.done("role.update", json!({ "role": workhorse, "harness": "claude-code" }));
+    let hive = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Hive", "harness": "claude-code" })));
+    let worker = thread_id(&seat(&hub, &hive).created("thread.create", json!({ "project": project, "title": "Worker", "role": workhorse, "harness": "claude-code" })));
+    let vault = client.created("project.create", json!({ "name": "Client A" }));
+    let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client A's Hive", "harness": "claude-code" }));
+    let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client A", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+    let node_dir = scratch.dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let repos: HashMap<ThreadId, PathBuf> = [(worker.clone(), worker_repo.clone())].into_iter().collect();
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+    node.turn(&mut client, &worker).await;
+
+    let filed = client.done("item.file", json!({ "project": project, "title": "Held from Client A", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": walled, "lease": 3_600_000 } }));
+    let item = filed["output"]["item"].as_str().unwrap().to_owned();
+    let published = ok(&node.call(&worker, "branch_publish", json!({})).await);
+    let handoff = published["handoff"].as_str().unwrap().to_owned();
+    // The project links its repository: a deletion names one of its own (its
+    // ledger read before origin is asked), a push the handoff's.
+    let account = client.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo" } }));
+    client.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let ledger = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+    for (id, repo) in [("ghp_walled_local", published["repo"].as_str().unwrap()), ("ghp_walled_linked", "https://github.com/acme/site")] {
+        let push = pill_hub::git_handoff::PushRecord {
+            id: id.into(),
+            project: project.clone(),
+            thread: walled.to_string(),
+            parent: None,
+            item: None,
+            handoff: handoff.clone(),
+            repo: repo.to_owned(),
+            remote_ref: "refs/heads/feat/theirs".into(),
+            old: None,
+            new: c1.clone(),
+            at: 1,
+            any_branch: Some(false),
+            pusher_seen: false,
+            item_seen: false,
+        };
+        ledger.record_push(&push).unwrap();
+    }
+    let calls = [
+        ("branch_publish", json!({ "item": item }), "held by "),
+        ("branch_push", json!({ "handoff": handoff, "remote_branch": "feat/theirs" }), "was pushed by thread "),
+        ("branch_delete", json!({ "remote_branch": "feat/theirs", "repo": "acme/site" }), "was pushed by thread "),
+    ];
+    for (tool, args, by) in &calls {
+        let why = refused(&node.call(&worker, tool, args.clone()).await);
+        assert!(why.contains(&format!("{by}{walled}")), "{tool}, seen: {why}");
+    }
+    let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    for (tool, args, _) in &calls {
+        let why = refused(&node.call(&worker, tool, args.clone()).await);
+        assert!(why.contains(" by another thread, ") && !why.contains("thr_"), "{tool}, sealed: {why}");
+    }
+}
+
+/// Through a real hub: `branch_list` and `branch_fetch` name the thread that
+/// published a handoff, and the item it is for, only while the caller sees
+/// them, else null; a list narrowed to one it does not see is empty, and a
+/// publish for such an item is refused as for one there is none of. Here a
+/// thread started from another project's, sealed midway (from either side),
+/// one removed since, and the owner's assistant's own conversation, each
+/// owing an item of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoffs_thread_and_item_are_named_only_while_the_caller_sees_them() {
+    let scratch = Scratch::new("git-handoff-source");
+    let bare = scratch.dir.join("origin.git");
+    init_bare(&bare);
+    let dev = scratch.dir.join("dev");
+    let url = format!("file://{}", bare.display());
+    sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+
+    let (hub, mut client, stand, project) = launch(&scratch).await;
+    client.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let assistant = client.get("row", json!({ "kind": "workspace", "id": "workspace" }))["row"]["assistant_thread"].as_str().expect("the owner's assistant thread").to_owned();
+    let worker = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Worker", "harness": "claude-code" })));
+    let leaver = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Short-lived", "harness": "claude-code" })));
+    let vault = client.created("project.create", json!({ "name": "Client A" }));
+    let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client A's Hive", "harness": "claude-code" }));
+    let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client A", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+    let node_dir = scratch.dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let mut repos = HashMap::new();
+    for (thread, name) in [(&worker, "worker"), (&leaver, "leaver"), (&walled, "walled")] {
+        let at = scratch.dir.join(name);
+        sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, at.to_str().unwrap()]);
+        sh(&at, &["checkout", "-q", "-b", &format!("feat/{name}")]);
+        commit(&at, &format!("{name}.txt"), "x\n", name);
+        repos.insert(thread.clone(), at);
+    }
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+    let mut made = HashMap::new();
+    let mut items = HashMap::new();
+    for thread in [&worker, &leaver, &walled] {
+        // An item of the project each owes itself, and holds.
+        let filed = client.done("item.file", json!({ "project": project, "thread": thread, "title": format!("Owed by {thread}"), "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": thread, "lease": 3_600_000 } }));
+        let item = filed["output"]["item"].as_str().unwrap().to_owned();
+        node.turn(&mut client, thread).await;
+        let published = ok(&node.call(thread, "branch_publish", json!({})).await);
+        assert_eq!(published["source_thread"].as_str(), Some(thread.as_str()), "its own, always");
+        assert_eq!(published["item"].as_str(), Some(item.as_str()), "and the item it holds");
+        items.insert(thread.to_string(), item);
+        made.insert(thread.to_string(), published["handoff"].as_str().unwrap().to_owned());
+    }
+    // One the owner's assistant published, as the store keeps it.
+    let store = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+    let own = pill_hub::git_handoff::resolve(&store, &project, Some(&made[worker.as_str()]), None, None, now_ms()).unwrap();
+    let bundle = scratch.dir.join("assistant.bundle");
+    std::fs::copy(store.bundle_path(&project, &own.id), &bundle).unwrap();
+    // For an item of no project, owed by that conversation.
+    let filed = client.done("item.file", json!({ "thread": assistant, "title": "Owed by the assistant", "auto_dispatch": false }));
+    items.insert(assistant.clone(), filed["output"]["item"].as_str().unwrap().to_owned());
+    let kept = pill_hub::git_handoff::Handoff { id: "gho_01JD00000000000000000000AS".into(), source_thread: assistant.clone(), item: Some(items[&assistant].clone()), ..own };
+    store.insert(&kept, &bundle).unwrap();
+    made.insert(assistant.clone(), kept.id);
+
+    // Whom `caller`'s list says published each, and the item it is for, by
+    // handoff.
+    async fn listed(node: &mut Node, caller: &ThreadId, args: Value) -> HashMap<String, (Value, Value)> {
+        let page = ok(&node.call(caller, "branch_list", args).await);
+        page["handoffs"].as_array().unwrap().iter().map(|row| (row["handoff"].as_str().unwrap().to_owned(), (row["source_thread"].clone(), row["item"].clone()))).collect()
+    }
+    // Each named where the thread is among `seen`, and its item where that
+    // is among `items_of`.
+    let expected = |seen: &[&ThreadId], items_of: &[&ThreadId]| -> HashMap<String, (Value, Value)> {
+        let among = |these: &[&ThreadId], by: &str, name: &str| if these.iter().any(|this| this.as_str() == by) { json!(name) } else { Value::Null };
+        made.iter().map(|(by, id)| (id.clone(), (among(seen, by, by), among(items_of, by, &items[by])))).collect()
+    };
+    // What a publish for an item says to a thread that does not hold it.
+    let unheld = async |node: &mut Node, item: &str| refused(&node.call(&worker, "branch_publish", json!({ "item": item })).await).replace(item, "<item>");
+
+    let open = [&worker, &leaver, &walled];
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&open, &open), "all but the assistant's");
+    for by in [&leaver, &walled] {
+        let row = HashMap::from([(made[by.as_str()].clone(), (json!(by), json!(items[by.as_str()])))]);
+        assert_eq!(listed(&mut node, &worker, json!({ "thread": by })).await, row);
+        assert_eq!(listed(&mut node, &worker, json!({ "item": items[by.as_str()] })).await, row);
+        let fetched = ok(&node.call(&worker, "branch_fetch", json!({ "handoff": made[by.as_str()] })).await);
+        assert_eq!((&fetched["source_thread"], &fetched["item"]), (&json!(by), &json!(items[by.as_str()])));
+    }
+    assert!(unheld(&mut node, &items[walled.as_str()]).await.contains(&format!("held by {walled}")), "seen, its holder is said");
+
+    client.done("thread.remove", json!({ "thread": leaver }));
+    let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    // An item whose thread is removed is its project's still: seen as every
+    // read of items has it.
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker], &[&worker, &leaver]), "nor one removed, or sealed from it");
+    let of_leaver = HashMap::from([(made[leaver.as_str()].clone(), (Value::Null, json!(items[leaver.as_str()])))]);
+    assert_eq!(listed(&mut node, &worker, json!({ "item": items[leaver.as_str()] })).await, of_leaver);
+    let across = listed(&mut node, &walled, json!({})).await;
+    // Its own item is the project's, which it no longer sees: not named to
+    // it either, nor a list narrowed to it.
+    assert_eq!(across[&made[walled.as_str()]], (json!(walled), Value::Null), "its own, for an item it does not see");
+    assert!(listed(&mut node, &walled, json!({ "item": items[walled.as_str()] })).await.is_empty(), "narrowed to its own item");
+    assert!(across.iter().all(|(id, (by, _))| *id == made[walled.as_str()] || by.is_null()), "nor from the other side: {across:?}");
+    assert_eq!(across[&made[worker.as_str()]].1, Value::Null, "nor the item of one it does not see");
+    let never = "itm_01JD0000000000000000000009";
+    let none = unheld(&mut node, never).await;
+    for item in [items[walled.as_str()].as_str(), items[&assistant].as_str(), never] {
+        assert!(listed(&mut node, &worker, json!({ "item": item })).await.is_empty(), "narrowed to {item}");
+        assert_eq!(unheld(&mut node, item).await, none, "said as an item there is none of");
+    }
+    for by in [walled.as_str(), assistant.as_str()] {
+        let fetched = node.call(&worker, "branch_fetch", json!({ "handoff": made[by] })).await;
+        assert!(!fetched.content.contains(&items[by]), "{}", fetched.content);
+        assert_eq!(ok(&fetched)["item"], Value::Null);
+    }
+    for by in [leaver.as_str(), walled.as_str(), assistant.as_str(), "thr_01JD0000000000000000000009"] {
+        assert!(listed(&mut node, &worker, json!({ "thread": by })).await.is_empty(), "narrowed to {by}");
+        if let Some(handoff) = made.get(by) {
+            let fetched = node.call(&worker, "branch_fetch", json!({ "handoff": handoff })).await;
+            assert!(!fetched.content.contains(by), "{}", fetched.content);
+            assert_eq!(ok(&fetched)["source_thread"], Value::Null);
+        }
+    }
+    assert_eq!(listed(&mut node, &worker, json!({ "thread": worker })).await.len(), 1, "its own");
+}
+
+/// Through a real hub: a thread names, in its `branch_publish`, an item the
+/// thread that started it holds only while it sees that item. One owed
+/// across a sealed wall is refused in the very words of one there is none
+/// of, before anything is said of its machine (one from before handoffs is
+/// told to update only for an item it sees); left out, it is linked and
+/// never said, unless the thread claims one of its own: that one, when it
+/// sees it, else none. One it sees is published for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publish_for_an_item_its_starter_holds_is_refused_as_for_none_unless_the_caller_sees_it() {
+    for (hands_over, features) in [(false, &["thread_entry"][..]), (true, &["thread_entry", GIT_HANDOFF_FEATURE][..])] {
+        let scratch = Scratch::new(if hands_over { "git-handoff-starter" } else { "git-handoff-starter-old" });
+        let bare = scratch.dir.join("origin.git");
+        init_bare(&bare);
+        let dev = scratch.dir.join("dev");
+        let url = format!("file://{}", bare.display());
+        sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+        sh(&dev, &["checkout", "-q", "-b", "main"]);
+        commit(&dev, "README.md", "hi\n", "B0");
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        let repo = scratch.dir.join("child");
+        sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, repo.to_str().unwrap()]);
+        sh(&repo, &["checkout", "-q", "-b", "feat/x"]);
+        commit(&repo, "x.txt", "x\n", "C1");
+
+        let (hub, mut client, stand, project) = launch_on(&scratch, features).await;
+        let starter = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Starter", "harness": "claude-code" })));
+        let child = thread_id(&seat(&hub, &starter).created("thread.create", json!({ "project": project, "title": "Child", "harness": "claude-code" })));
+        let vault = client.created("project.create", json!({ "name": "Client A" }));
+        let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client A's Hive", "harness": "claude-code" }));
+        let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client A", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+        let node_dir = scratch.dir.join("node");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        let repos = HashMap::from([(child.clone(), repo)]);
+        let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+        for thread in [&starter, &child] {
+            node.turn(&mut client, thread).await;
+        }
+        // Owed by the walled thread, its claim the starter's.
+        let filed = client.done("item.file", json!({ "project": project, "thread": walled, "title": "Owed from Client A", "holder": { "kind": "agent" }, "auto_dispatch": false }));
+        let hidden = filed["output"]["item"].as_str().unwrap().to_owned();
+        client.done("item.claim", json!({ "item": hidden, "thread": starter, "lease": 3_600_000 }));
+        let named = |item: &str| json!({ "item": item });
+
+        // Seen, its starter's is its to name: past the item, on to its machine.
+        let seen = node.call(&child, "branch_publish", named(&hidden)).await;
+        if hands_over {
+            assert_eq!(ok(&seen)["item"], json!(hidden));
+        } else {
+            assert!(refused(&seen).contains("update it"), "{:?}", seen.error);
+        }
+        let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+        client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+
+        let (never, before) = ("itm_01JD0000000000000000000009", node.orders.len());
+        let none = refused(&node.call(&child, "branch_publish", named(never)).await);
+        assert!(none.contains("is no item of this thread's project"), "{none}");
+        // To the starter too, which holds it and sees it no more than the
+        // child does.
+        for caller in [&child, &starter] {
+            let why = refused(&node.call(caller, "branch_publish", named(&hidden)).await);
+            assert_eq!(why, none.replace(never, &hidden), "{caller}, its machine hands over: {hands_over}");
+        }
+        assert_eq!(node.orders.len(), before, "no bundle asked for: {:?}", node.orders);
+        if !hands_over {
+            continue;
+        }
+
+        // Left out, the one its starter holds is linked, and never said.
+        let left_out = node.call(&child, "branch_publish", json!({})).await;
+        assert!(!left_out.content.contains("itm_"), "{}", left_out.content);
+        let left_out = ok(&left_out);
+        assert_eq!(left_out["item"], Value::Null, "{left_out}");
+        let store = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+        let kept_for = |published: &Value| pill_hub::git_handoff::resolve(&store, &project, published["handoff"].as_str(), None, None, now_ms()).unwrap().item;
+        assert_eq!(kept_for(&left_out).as_ref(), Some(&hidden), "kept for it");
+
+        // Its own claim, which it sees, comes before the one its starter
+        // holds, which is not said.
+        let filed = client.done("item.file", json!({ "project": project, "thread": child, "title": "Owed by the child", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": child, "lease": 3_600_000 } }));
+        let own = filed["output"]["item"].as_str().unwrap().to_owned();
+        let left_out = node.call(&child, "branch_publish", json!({})).await;
+        assert!(!left_out.content.contains(&hidden), "{}", left_out.content);
+        let left_out = ok(&left_out);
+        assert_eq!((&left_out["item"], kept_for(&left_out)), (&json!(own), Some(own.clone())), "{left_out}");
+
+        // Its one claim an item it sees no more, walled off since it claimed
+        // it: for none, its starter's no more than its own.
+        client.done("item.release", json!({ "item": own }));
+        let vault = client.created("project.create", json!({ "name": "Client B" }));
+        let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client B's Hive", "harness": "claude-code" }));
+        let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client B", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+        let filed = client.done("item.file", json!({ "project": project, "thread": walled, "title": "Owed from Client B", "holder": { "kind": "agent" }, "auto_dispatch": false }));
+        let unseen = filed["output"]["item"].as_str().unwrap().to_owned();
+        client.done("item.claim", json!({ "item": unseen, "thread": child, "lease": 3_600_000 }));
+        let compartment = client.created("compartment.create", json!({ "name": "Client B work", "sealed": true }));
+        client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+        let left_out = node.call(&child, "branch_publish", json!({})).await;
+        assert!(!left_out.content.contains("itm_"), "{}", left_out.content);
+        let left_out = ok(&left_out);
+        assert_eq!((&left_out["item"], kept_for(&left_out)), (&Value::Null, None), "{left_out}");
+
+        // Another its starter holds, on this side of the wall.
+        let filed = client.done("item.file", json!({ "project": project, "thread": starter, "title": "Owed by the starter", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": starter, "lease": 3_600_000 } }));
+        let ours = filed["output"]["item"].as_str().unwrap();
+        let published = ok(&node.call(&child, "branch_publish", named(ours)).await);
+        assert_eq!((&published["item"], &published["source_thread"]), (&json!(ours), &json!(child)), "{published}");
+    }
+}
+
 /// The production case (reporting#343): the Hive keeps Step 1's item open
 /// for its merge, no one's, waiting on the fix round's. The fix round ties
 /// its own item to the pull request and pushes at once. Each refusal on the
@@ -1214,6 +1538,8 @@ async fn a_fix_round_pushes_as_soon_as_it_ties_its_item_while_step_ones_stays_op
             new: c1.clone(),
             at: 1,
             any_branch: Some(false),
+            pusher_seen: false,
+            item_seen: false,
         };
         ledger.record_push(&push).unwrap();
     }

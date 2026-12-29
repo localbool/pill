@@ -8,9 +8,10 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODEL_STUBS, load } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const past = await load("outcome/past");
 const say = await load("kit/say");
@@ -109,9 +110,9 @@ test("Task 1 (Direction A): the task's order: title, chips, the live run when cl
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.match(task, /<span class="tkbn">Task<\/span>\s*<button type="button" class="ib xb" aria-label="Close task"/);
   assert.match(task, /<Show when=\{closesText\(x\(\)\)\}>\s*<Field name="Closes">/, "Closes only when it has a value");
-  assert.match(task, /const WORD[^\n]*you: "Waiting on you"/);
+  assert.match(task, /const WORD[^\n]*get you\(\) \{ return "Waiting on you"; \}/);
   // Kept from the shipped panel: Holder, Ask before, Runs on, behind, Reopen, the Task menu.
-  for (const kept of ['name="Holder"', 'name="Ask before"', 'name="Runs on"', "behind</span>", "Reopen", 'aria-label="Task menu"']) assert.ok(task.includes(kept), kept);
+  for (const kept of ['name="Holder"', 'name="Ask before"', 'name="Runs on"', " behind`}</span>", "Reopen", 'aria-label="Task menu"']) assert.ok(task.includes(kept), kept);
   // Working on it: one row, or Nobody yet; the state words of ruling 33.
   assert.match(task, /"Nobody yet"|>Nobody yet</);
   assert.match(task, /<ExecWhere thread=\{thread\(\)\} item=\{props\.i\} whole=\{whole\(\)\}>/, "the place is the shipped badge, drawn only where it tells something");
@@ -207,7 +208,7 @@ test("Task 1 (P2-4, M3): Nobody yet only when no thread has it; a closed task is
   // Closed: the hub clears the claim, so the newest finished past thread, and the time it ended.
   assert.match(w, /pastClaimsOf\(props\.i\)\.find\(\(c\) => c\.ended_how === "finished"\)/);
   assert.match(w, /props\.closed \? \(ended\(\)\?\.ended_at \?\? null\)/);
-  assert.match(w, /\$\{props\.closed \? "ended" : "started"\} \$\{a\}/);
+  assert.match(w, /props\.closed \? `ended \$\{a\}` : `started \$\{a\}`/);
   // Run as the panel runs it: newest first, so the thread that finished it is the newest finished one.
   const c = pastClaimsOf({ past_claims: [claim("thr_old", "finished", 100), claim("thr_gave", "handed_back", 300), claim("thr_new", "finished", 200)] });
   assert.equal(c.find((x) => x.ended_how === "finished")?.thread, "thr_new");
@@ -245,7 +246,7 @@ test("Task 1 (R15): the Outcome's More menu has no Add part, and nothing opens a
 
 test("Task 1: the eight shipped things stay", () => {
   const oc = source("outcome/Outcome.tsx");
-  // (1) the counts line, (2) Part of, (3) the find field, (4) the parts filter, (5) the groups and their defaults,
+  // (1) the counts line, (2) what it is part of, in its trail, (3) the find field, (4) the parts filter, (5) the groups and their defaults,
   // (6) the fallback words, (7) both grips, (8) what a row carries.
   for (const kept of [
     // Direction A: the counts line is the lane strip, Active, Queued, Waiting and Closed, each a filter; it stays while
@@ -254,7 +255,6 @@ test("Task 1: the eight shipped things stay", () => {
     '{ k: "moving", name: "In progress", n: tally().moving }',
     '{ k: "closed", name: "Closed", n: closed().length }',
     "openCount() === 0",
-    "Part of",
     // A project's "Other" (its tasks in no outcome) names itself; an outcome's find is as it was.
     'aria-label={isOther() ? "Find in Other" : "Find in outcome"}',
     "aria-label={`Part: ${partLabel()}`}",
@@ -267,7 +267,7 @@ test("Task 1: the eight shipped things stay", () => {
     'name="Closed" items={shownClosed()} s="next" open={false}',
     "CLOSED_STEP",
     '"No matching tasks" : "Nothing open"',
-    "behind</span>",
+    " behind`}</span>",
     "<ItemExecWhere item={props.i} compact />",
     "class=\"ptg\"",
     "class=\"trepo\"",
@@ -277,16 +277,20 @@ test("Task 1: the eight shipped things stay", () => {
   ])
     assert.ok(oc.includes(kept), kept);
   for (const [k, name] of [["stuck", "Stuck"], ["you", "On you"], ["item", "On another task"], ["project", "On another project"], ["capacity", "On a free place"], ["time", "On a date"], ["outside", "On something outside"], ["hold", "On hold"]])
-    assert.ok(oc.includes(`["${k}", "${name}"]`), name);
+    {
+    assert.ok(oc.includes(`["${k}", "outcomes.wait.${k}"]`), name);
+    assert.equal(englishWords().get(`outcomes.wait.${k}`), name);
+  }
   // Ruling 15: "Show N more", N being what the press adds.
-  assert.match(oc, /Show \{\(props\.items\.length - SHOWN\)\.toLocaleString\("en-US"\)\} more/);
-  assert.match(oc, /Show \{Math\.min\(props\.step!, left\(\)\)\.toLocaleString\("en-US"\)\} more/);
+  assert.match(oc, /<ScreenTrail shape="stacked" \/>/);
+  assert.match(oc, /`Show \$\{props\.items\.length - SHOWN\} more`/);
+  assert.match(oc, /`Show \$\{Math\.min\(props\.step!, left\(\)\)\} more`/);
 });
 
 // ------------------------------------------------------------------ Task 5: check-ins
 
 test("Task 5: the state words are Running, Queued, Settled, Failed, Idle", () => {
-  assert.deepEqual(["running", "queued", "done", "failed", "waiting"].map(hive.statusLabel), ["Running", "Queued", "Settled", "Failed", "Idle"]);
+  assert.deepEqual(["running", "queued", "done", "failed", "waiting"].map(hive.workerSaid), ["Running", "Queued", "Settled", "Failed", "Idle"]);
 });
 
 test("Task 5: with 0, 1, 5 and 8 check-ins: no fold; 1 check-in; five rows and no Show more; five rows and Show 3 more", () => {
@@ -322,7 +326,7 @@ test("Task 5: the fold replaces the page's last Hive activity, closed at first, 
   assert.match(ci, /All Agent Activity/);
   assert.match(ci, /label=\{`\$\{title\(\)\}\. \$\{second\(\)\}\. \$\{word\(\)\}\. Open this check-in`\}/);
   assert.match(ci, /go\(\{ project: props\.project, screen: \{ kind: "thread", id: str\(props\.row\.id\) \} \}\)/, "a row opens the thread; the sidebar does not change");
-  assert.match(ci, /word\(\) === "Failed" \? "tkw tkbad" : "tkw"/, "only Failed takes the fault colour");
+  assert.match(ci, /workerStatus\(props\.row\) === "failed" \? "tkw tkbad" : "tkw"/, "only Failed takes the fault colour");
 });
 
 test("Task 5: a search of the client finds no HiveActivity and no hva class", () => {

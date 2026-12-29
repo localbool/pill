@@ -3,10 +3,10 @@
 # (pill/packaging/cua-driver.json), and that macOS will ask for each thing a
 # node in it may need, in plain words:
 #
-#   Contents/Helpers/cua-driver, cua-cursor-theme      executable files
+#   Contents/Helpers/cua-driver                        an executable file
 #   Contents/Resources/LICENSE-cua-driver,             its MIT licence and the
 #     THIRD_PARTY_NOTICES-cua-driver.md                notices it carries
-#   Contents/MacOS                                     neither program, and
+#   Contents/MacOS                                     no cua-driver, and
 #                                                      nothing but Mach-O code
 #   Contents/Info.plist                                all twelve purposes
 #                                                      (PURPOSES below), none
@@ -26,6 +26,11 @@
 # asked on behalf of the node and every agent it starts. macOS refuses a
 # request with no purpose string outright, so both give every one: Automation,
 # the microphone, Calendars, Reminders, Contacts and the guarded folders.
+#
+# Pill.app's reasons are in Chinese too when PILL_I18N_CHINESE is 1, as the build
+# has it (pill/desktop/chinese/tauri.macos.json): all twelve in each of
+# Contents/Resources/{en,zh-Hans,zh-Hant}.lproj/InfoPlist.strings. English is one
+# of them, or macOS would ask an English Mac in Chinese. Otherwise none is there.
 #
 # PillNode.app (its Info.plist names dev.pill.node; pill/packaging/macos-node)
 # is also checked for what makes it the node's own app: its executable is
@@ -47,11 +52,9 @@ failed=0
 fail() { echo "FAIL $*" >&2; failed=1; }
 pass() { echo "ok   $*"; }
 
-for f in cua-driver cua-cursor-theme; do
-  p="$app/Contents/Helpers/$f"
-  if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/Helpers/$f is an executable file"; else fail "Contents/Helpers/$f is missing or not an executable file"; fi
-  if [ -e "$app/Contents/MacOS/$f" ] || [ -L "$app/Contents/MacOS/$f" ]; then fail "Contents/MacOS/$f exists: it belongs in Contents/Helpers"; else pass "Contents/MacOS has no $f"; fi
-done
+p="$app/Contents/Helpers/cua-driver"
+if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/Helpers/cua-driver is an executable file"; else fail "Contents/Helpers/cua-driver is missing or not an executable file"; fi
+if [ -e "$app/Contents/MacOS/cua-driver" ] || [ -L "$app/Contents/MacOS/cua-driver" ]; then fail "Contents/MacOS/cua-driver exists: it belongs in Contents/Helpers"; else pass "Contents/MacOS has no cua-driver"; fi
 for f in LICENSE-cua-driver THIRD_PARTY_NOTICES-cua-driver.md; do
   if [ -s "$app/Contents/Resources/$f" ]; then pass "Contents/Resources/$f"; else fail "Contents/Resources/$f is missing or empty"; fi
 done
@@ -116,6 +119,19 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
     p="$app/Contents/MacOS/$helper"
     if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/$helper is an executable file"; else fail "Contents/MacOS/$helper is missing or not an executable file"; fi
+  done
+else
+  for lang in en zh-Hans zh-Hant; do
+    in="Contents/Resources/$lang.lproj"
+    if [ "${PILL_I18N_CHINESE:-}" = 1 ]; then
+      unsaid=""
+      for key in $PURPOSES; do grep -q "^$key = \"[^\"]" "$app/$in/InfoPlist.strings" 2>/dev/null || unsaid="$unsaid $key"; done
+      if [ -z "$unsaid" ]; then pass "$in/InfoPlist.strings says why it asks"; else fail "$in/InfoPlist.strings is missing, or does not say:$unsaid"; fi
+    elif [ -e "$app/$in" ] || [ -L "$app/$in" ]; then
+      fail "$in is there: only a build with PILL_I18N_CHINESE=1 has it"
+    else
+      pass "no $in"
+    fi
   done
 fi
 

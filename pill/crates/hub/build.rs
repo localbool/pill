@@ -28,6 +28,7 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 include!("../build_version.rs");
+include!("../win_versioninfo.rs");
 
 /// A file's text as a Rust string literal, byte for byte what `include_str!`
 /// gives. Its text and no path: `include_str!` takes a file outside `src/` by
@@ -284,6 +285,7 @@ fn main() {
     embed_integrations();
     embed_stock_views();
     stamp_build_version();
+    embed_windows_version(&["pill-hub"]);
     // `PILL_GIT_SHA` given (empty too) names the commit instead of git: a
     // release built on several machines (one with git, one without) then
     // names the same one everywhere, as the web app built beside it does.

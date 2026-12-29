@@ -23,6 +23,8 @@ import { blobOf } from "../md/imageRef";
 import { HEIF, MEDIA, PICTURE, extOf } from "./fileLinks";
 import { BAR_DELAY_MS, isStop, readBody, throttled } from "./progress";
 import type { OnProgress, StreamProgress } from "./progress";
+import "../i18n/catalogs/en/files";
+import { t } from "../i18n/t";
 // Never `./stream` (nor `../sync` through it): a screen drawn on the server (the Deliverable Surface) imports this, and
 // the line's module reads the page as it loads. Saving by a ticket is `streamSave.ts`'s `saveStreamTarget`, which calls here.
 
@@ -317,7 +319,7 @@ function preparing(name: string): () => void {
     timer = null;
     shown = true;
     preparingShown++;
-    E().toast({ id: PREPARING_TOAST, text: `Preparing ${name}…`, loading: true, duration: 0 });
+    E().toast({ id: PREPARING_TOAST, text: t("files.save.preparing", { name }), loading: true, duration: 0 });
   }, PREPARING_DELAY_MS);
   return () => {
     if (timer !== null) e.clearTimeout(timer);
@@ -367,11 +369,11 @@ export function transfer(name: string): Transfer {
     shown = true;
     E().toast({
       id,
-      text: `Downloading ${name}`,
+      text: t("files.save.downloading", { name }),
       icon: "i-dl",
       duration: 0,
       progress: at,
-      actions: [{ label: "Cancel", run: cancel }],
+      actions: [{ label: t("files.save.cancel"), run: cancel }],
       onDismiss: () => {
         shown = false;
         away = true;
@@ -423,7 +425,7 @@ export function transfer(name: string): Transfer {
 }
 
 function failedToast(name: string): void {
-  E().toast({ text: `Couldn't save ${name}`, tone: "fault" });
+  E().toast({ text: t("files.save.couldntSave", { name }), tone: "fault" });
 }
 
 /**
@@ -446,7 +448,7 @@ function readyToast(name: string, label: string, run: () => void): void {
   };
   E().toast({
     id: READY_TOAST,
-    text: `${name} ready`,
+    text: t("files.save.ready", { name }),
     icon: "i-dl",
     duration: 0,
     actions: [
@@ -619,7 +621,7 @@ async function shareFile(file: File, name: string): Promise<SaveOutcome> {
     const why = errName(e);
     if (why === "AbortError") return "cancelled";
     if (why === "NotAllowedError") {
-      readyToast(name, "Save", () =>
+      readyToast(name, t("files.save.save"), () =>
         void nav.share?.({ files: [file], title: name }).catch((err) => {
           if (errName(err) !== "AbortError") failedToast(name);
         }),
@@ -654,7 +656,7 @@ function appleHandOff(url: string, name: string, started: number, remint?: () =>
   let at = url;
   let made = e.now();
   const offer = () =>
-    readyToast(name, "Download", () => {
+    readyToast(name, t("files.save.download"), () => {
       if (!remint || e.now() - made <= TICKET_FRESH_MS) return clickLink(at, name, true);
       // Too old to trust: made again, and offered again for a fresh tap.
       void remint().then(
@@ -693,7 +695,7 @@ async function viaNative(name: string, work: (onReady: () => void) => Promise<Fi
   } finally {
     done();
   }
-  if (r.outcome === "saved") E().toast({ text: `Saved ${name} to Downloads`, tone: "ok", icon: "i-check" });
+  if (r.outcome === "saved") E().toast({ text: t("files.save.savedToDownloads", { name }), tone: "ok", icon: "i-check" });
   return { outcome: r.outcome, busy: r.outcome === "failed" && r.busy === true };
 }
 

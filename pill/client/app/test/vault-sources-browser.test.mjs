@@ -17,6 +17,10 @@
 // - a change goes out in its turn though its page is left, and never carries one the hub refused; a Disconnect, Delete or
 //   Connect answered after its dialog or its page is gone is said, and takes the person nowhere;
 // - a mass removal the hub holds is said, and syncs only once the owner has read what goes;
+// - a card a project may always use stands on that project's Cards with "Available to projects" off, is set back and put right
+//   there with its limit, and goes, the heading with the last of them, once the page is left; never on another project's;
+//   a change of it the hub refuses is taken back on its row, with why;
+// - a card's limit is one pill on its choice's two edges at every width, under a finger and a mouse, its amount never cut;
 // - with password manager sync off on the hub, none of its commands can be reached, and the vault is as it was;
 // - Apple Passwords is offered nowhere, though a machine still says it is ready; a source of it kept from before opens and
 //   is disconnected as any other, and its logins still read;
@@ -346,7 +350,7 @@ test("an entry opens beside the table, the next is a press away, and Close leave
   await click('.vt-ins [aria-label="Next item"]');
   assert.deepEqual((await wentTo()).at(-1)[1], [names[2]]);
   await open({ path: "TRAVEL_CARD" });
-  for (const [sel, what] of [[".vt-head > .vt-mk, .vt-facts dt, .vt-ins .us-sec-h > h2, .vt-set-r:not([data-sub]) .vt-set-n", "names"], [".vt-fact-v", "values"], [".vt-fact-e > .u-btn", "presses"], [".vt-seg, .vt-cap-in", "a grant's controls"], [".vt-set-r[data-sub] .vt-set-n", "what is under a grant"]]) {
+  for (const [sel, what] of [[".vt-head > .vt-mk, .vt-facts dt, .vt-ins .us-sec-h > h2, .vt-set-r .vt-set-n", "names"], [".vt-fact-v", "values"], [".vt-fact-e > .u-btn", "presses"], [".vt-seg, .vt-cap-in", "a grant's controls"], [".vt-cap-n", "what is under a grant"]]) {
     const xs = await lefts(`.vt-ins :is(${sel})`);
     assert.equal(xs.length, 1, `the panel's ${what} start on one edge: ${xs}`);
   }
@@ -1438,6 +1442,211 @@ test("r5: a limit typed with the line down and never sent does not stay on show 
     await sleep(150);
     assert.equal(await shown(), before, `${path}: and the limit is what the hub keeps`);
     assert.equal((await sent("secret.set_policy")).at(-1).assistant.max_amount_minor ?? null, kept, `${path}: which is what was sent`);
+  }
+});
+
+test("a limit that is not an amount says so till the kept one is back in its place, and no longer", async () => {
+  const cap = "#vt-as-cap";
+  const field = () => run(`(() => { const e = document.querySelector(${J(cap)}); return [e.value, e.getAttribute("aria-invalid"), document.querySelector(${J(`${cap}-h`)})?.textContent.trim() ?? null]; })()`);
+  await open({ path: "TRAVEL_CARD" });
+  assert.ok(await until(`document.querySelector(${J(cap)})`));
+  const [kept] = await field();
+  assert.ok(kept, "a card with a limit");
+  await click(cap);
+  await run(`document.querySelector(${J(cap)}).select(), true`);
+  await type("abc");
+  await run(`document.querySelector(${J(cap)}).blur(), true`);
+  assert.ok(await until(`document.querySelector(${J(`${cap}-h`)})`));
+  assert.deepEqual(await field(), ["abc", "true", "Not an amount"]);
+  assert.equal(await run(policySent), 0, "and nothing is sent");
+  // Another choice of the same card puts the kept limit back: a good amount, never called a bad one.
+  await click(`${ACCESS} .u-switch[aria-labelledby="vt-ch-n"]`);
+  assert.ok(await until(`${policySent} === 1`));
+  assert.ok(await until(`document.querySelector(${J(cap)}).value === ${J(kept)}`), "the kept limit is back");
+  await sleep(150);
+  assert.deepEqual(await field(), [kept, null, null]);
+  assert.equal((await sent("secret.set_policy"))[0].assistant.max_amount_minor, 50000, "as it was");
+});
+
+test("a limit's name pressed while its amount is typed saves nothing; pressed from elsewhere it goes to the amount", async () => {
+  const cap = "#vt-as-cap";
+  const name = `${ACCESS} label[for="vt-as-cap"]`;
+  const value = () => run(`document.querySelector(${J(cap)}).value`);
+  await open({ path: "TRAVEL_CARD" });
+  assert.ok(await until(`document.querySelector(${J(cap)})`));
+  await click(name);
+  assert.ok(await focused(cap), "the name leads to its amount");
+  await run(`document.querySelector(${J(cap)}).select(), true`);
+  await type("5");
+  await click(name);
+  assert.ok(await focused(cap), "still in the amount");
+  assert.equal(await value(), "5");
+  // Emptied to be typed again: no more a No limit than the 5 was a limit.
+  await run(`document.querySelector(${J(cap)}).select(), true`);
+  await key("Backspace");
+  assert.equal(await value(), "");
+  await click(name);
+  await type("750");
+  await sleep(150);
+  assert.equal(await run(policySent), 0, "nothing saved itself half typed");
+  await enter();
+  assert.ok(await until(`${policySent} === 1`));
+  assert.equal((await sent("secret.set_policy"))[0].assistant.max_amount_minor, 75000);
+});
+
+test("with No limit the currency is quiet, the same under a mouse, and every one in the list it opens is in full ink", async () => {
+  const inks = () => run(`(() => { const a = document.querySelector("#vt-as-cap"), s = a.parentElement.querySelector(".vt-cur > select"), ink = (e) => getComputedStyle(e).color; return { amount: ink(a), currency: ink(s), name: ink(a.parentElement.querySelector(".vt-cap-n")), list: [...new Set([...s.options].map(ink))] }; })()`);
+  for (const mode of ["ink", "paper"]) {
+    await open({ path: "TRAVEL_CARD", mode });
+    assert.ok(await until(`document.querySelector("#vt-as-cap")`));
+    const kept = await inks();
+    assert.notEqual(kept.amount, kept.name, `${mode}: two inks to tell apart`);
+    assert.deepEqual([kept.currency, kept.list], [kept.amount, [kept.amount]], `${mode}: a limit`);
+    await run(`(() => { const a = document.querySelector("#vt-as-cap"); a.value = ""; a.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+    await sleep(50);
+    const none = await inks();
+    assert.deepEqual([none.currency, none.list], [kept.name, [kept.amount]], `${mode}: No limit`);
+    // Under a mouse its fill answers; its ink does not fade, as one that can't be picked would.
+    const cur = `document.querySelector("#vt-as-cap").parentElement.querySelector(".vt-cur > select")`;
+    const [x, y] = await run(`(() => { const s = ${cur}; s.scrollIntoView({ block: "center" }); const b = s.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    assert.ok(await until(`${cur}.matches(":hover")`), `${mode}: the mouse is on it`);
+    await sleep(300);
+    assert.deepEqual(await run(`(() => { const c = getComputedStyle(${cur}); return [c.opacity, c.color]; })()`), ["1", kept.name], `${mode}: No limit, under a mouse`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  }
+});
+
+// ---- A project's own page: its cards (AVW-2 follow-up) ----
+
+const PJ = ".vt-pj";
+const TRAVEL = `${PJ} [data-secret="TRAVEL_CARD"]`;
+const PJ_CAP = "#vt-pj-TRAVEL_CARD-cap";
+const cardsShown = () => run(`[...document.querySelectorAll("${PJ} [data-secret]")].map((r) => r.dataset.secret).sort()`);
+const turnTo = async (project) => {
+  await run(`void globalThis.__vaultProject(${J(project)})`);
+  await sleep(150);
+};
+
+test("a project's Cards: one always allowed stands with Available to projects off, and says when a Vault password holds it", async () => {
+  await open({ surface: "project" });
+  assert.deepEqual(await cardsShown(), ["OPS_AMEX", "TRAVEL_CARD"], "both, listed to projects");
+  await open({ surface: "project", unlisted: "1" });
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"], "the one always allowed, never the one that asks");
+  assert.equal(await words(`${TRAVEL} [aria-checked="true"]`), "Always allow");
+  assert.equal(await words(`${PJ} h2`), "Cards");
+  assert.ok(await has(PJ_CAP), "with its limit");
+  assert.ok(!(await has(`${PJ} [data-vault="paused"]`)), "nothing holds it");
+  await open({ surface: "project", unlisted: "1", lock: "1" });
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"]);
+  assert.match(await words(`${PJ} [data-vault="paused"]`), /Always allow paused/);
+  // Asked each time, nothing waits: the line goes, and the row stays.
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await gone(`${PJ} [data-vault="paused"]`));
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"]);
+});
+
+test("a project's Cards: one asked again keeps its row and its limit till the page is left; then it goes, and the heading with it", async () => {
+  await open({ surface: "project", unlisted: "1" });
+  const before = await run(`document.querySelector(${J(PJ_CAP)}).value`);
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await until(`globalThis.__vault.workspace.rev === 1`));
+  await sleep(150);
+  assert.equal(await words(`${TRAVEL} [aria-checked="true"]`), "Ask each time", "its row stands");
+  assert.ok(!(await has(PJ_CAP)), "its limit folded away");
+  assert.ok(await has("#pj-vc"));
+  await run("globalThis.__vaultAgain().then(() => true)");
+  await sleep(150);
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"], "the vault read again meanwhile takes nothing away");
+  assert.ok(await pressWords(TRAVEL, "Always allow"), "and it is put right there");
+  assert.ok(await until(`globalThis.__vault.workspace.rev === 2`));
+  assert.ok(await until(`document.querySelector(${J(PJ_CAP)})?.value === ${J(before)}`), "its limit as it was");
+  const wrote = await sent("secret.set_policy");
+  assert.deepEqual(wrote.map((p) => Object.values(p.projects).map((g) => [g.mode, g.max_amount_minor, g.currency])), [[["ask_each_time", 20000, "EUR"]], [["blanket", 20000, "EUR"]]]);
+  assert.deepEqual(wrote.map((p) => p.allow_projects_list), [false, false], "the switch is left as it was");
+  // Left as it is allowed, it is there again; left as it asks, it is not, and no heading stands over nothing.
+  await turnTo(null);
+  assert.ok(!(await has(PJ)));
+  await turnTo("pill");
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"]);
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await until(`globalThis.__vault.workspace.rev === 3`));
+  await sleep(150);
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"]);
+  await turnTo(null);
+  await turnTo("pill");
+  assert.deepEqual(await cardsShown(), []);
+  assert.ok(!(await has(PJ)) && !(await has("#pj-vc")), "neither the section nor its heading");
+});
+
+test("a project's Cards: a row kept in sight is that project's alone, though the page turns to another's", async () => {
+  await open({ surface: "project", unlisted: "1" });
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await until(`globalThis.__vault.workspace.rev === 1`));
+  await sleep(150);
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"]);
+  await turnTo("Accounting");
+  assert.ok(!(await has(PJ)), "never allowed there: not a row, nor the heading");
+  await turnTo("pill");
+  assert.ok(!(await has(PJ)), "and the page was left");
+});
+
+test("a project's Cards: a change the hub refuses is taken back on its row, which says why; a refused way back keeps the row", async () => {
+  const fault = `${TRAVEL} .vt-set-l.fault`;
+  const refuse = (why) => run(`(globalThis.__vault.refuse["secret.set_policy"] = ${J(why)}, true)`);
+  await open({ surface: "project", unlisted: "1" });
+  const before = await run(`document.querySelector(${J(PJ_CAP)}).value`);
+  await refuse("Not the owner");
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await until(`document.querySelector(${J(fault)})?.textContent.includes("Not the owner")`), "it says why, on the row");
+  assert.equal(await words(`${TRAVEL} [aria-checked="true"]`), "Always allow", "the grant the hub keeps stands");
+  assert.equal(await run(`document.querySelector(${J(PJ_CAP)})?.value`), before, "with its limit");
+  // Taken this time: asked each time, and the reason gone with it.
+  await refuse(null);
+  assert.ok(await pressWords(TRAVEL, "Ask each time"));
+  assert.ok(await until(`globalThis.__vault.workspace.rev === 1`));
+  assert.ok(await gone(fault));
+  assert.equal(await words(`${TRAVEL} [aria-checked="true"]`), "Ask each time");
+  // The way back refused: neither listed nor allowed now, its row stays in sight all the same.
+  await refuse("Not the owner");
+  assert.ok(await pressWords(TRAVEL, "Always allow"));
+  assert.ok(await until(`document.querySelector(${J(fault)})?.textContent.includes("Not the owner")`));
+  assert.deepEqual(await cardsShown(), ["TRAVEL_CARD"], "still there to be pressed again");
+  assert.equal(await words(`${TRAVEL} [aria-checked="true"]`), "Ask each time");
+  assert.ok(!(await has(PJ_CAP)), "and no limit for a grant it has not");
+  assert.deepEqual((await sent("secret.set_policy")).map((p) => Object.values(p.projects).map((g) => g.mode)), [["ask_each_time"], ["ask_each_time"], ["blanket"]]);
+});
+
+test("a card's limit is one pill on its choice's edges: 36 in 44 on a phone or under a finger, 32 on a desktop; no amount is cut", async () => {
+  // What is painted of a control: its box, less a border its fill is kept off.
+  const box = (sel) => run(`(() => { const e = document.querySelector(${J(sel)}); const r = e.getBoundingClientRect(); const s = getComputedStyle(e); const [t, b] = s.backgroundClip === "border-box" ? [0, 0] : [parseFloat(s.borderTopWidth), parseFloat(s.borderBottomWidth)]; return { target: r.height, top: r.top + t, painted: r.height - t - b }; })()`);
+  const pointer = async (finger) => {
+    await send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+    await send("Emulation.setEmulatedMedia", { features: finger ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) : [] });
+  };
+  try {
+    for (const [finger, width, height, target, painted] of [[false, 1440, 900, 32, 32], [false, 390, 844, 44, 36], [true, 834, 1194, 44, 36], [true, 390, 844, 44, 36]]) {
+      await pointer(finger);
+      for (const [query, id] of [[{ path: "TRAVEL_CARD" }, "vt-as"], [{ surface: "project" }, "vt-pj-TRAVEL_CARD"]]) {
+        const at = `${id} at ${width}, ${finger ? "a finger" : "a mouse"}`;
+        await open(query, width, height);
+        assert.equal(await run(`matchMedia("(pointer: coarse)").matches`), finger, at);
+        const pill = `.vt-cap-in:has(> #${id}-cap)`;
+        const { target: tall, painted: fill } = await box(pill);
+        assert.deepEqual([tall, fill], [target, painted], at);
+        for (const part of [".vt-cap-n", ".vt-amt", ".vt-cur > select"]) assert.equal((await box(`${pill} > ${part}`)).target, target, `${at}: ${part} is pressed over the pill's whole height`);
+        const [limit, choice] = await run(`(() => { const p = document.querySelector(${J(pill)}); return [p, p.closest("li").previousElementSibling.querySelector(".vt-seg")].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }); })()`);
+        assert.deepEqual(limit, choice, `${at}: on its choice's two edges`);
+        // The name gives its room to a long amount, a word at a time; the amount is whole.
+        const reads = () => run(`(() => { const n = document.querySelector(${J(`${pill} > .vt-cap-n`)}); const a = document.querySelector(${J(`#${id}-cap`)}); const first = n.getBoundingClientRect().top + n.clientHeight; return [n.firstElementChild.getBoundingClientRect().top < first ? "Limit per use" : "Limit", a.scrollWidth <= a.clientWidth]; })()`);
+        assert.deepEqual(await reads(), ["Limit per use", true], at);
+        await run(`(() => { const a = document.querySelector(${J(`#${id}-cap`)}); a.focus(); a.value = "1,000,000.00"; a.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+        await sleep(50);
+        assert.equal((await reads())[1], true, `${at}: a long amount is whole`);
+      }
+    }
+  } finally {
+    await pointer(false);
   }
 });
 

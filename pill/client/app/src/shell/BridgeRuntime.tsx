@@ -7,14 +7,17 @@
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
-import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
+import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
 import type { AppLockState, AskLike, BridgeRuntime as Runtime } from "../platform/bridgeRuntime";
+import { isForeground, onForegroundEvent } from "../platform/foreground";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, SharePayload, ShareTargets } from "../platform/types";
 import { replyCommandId, replyReadAt, replyRefusedForGood } from "../platform/quickReply";
 import { appendDraft, cancelPlaceWait, clearDictationStart, clearShareHandoffs, giveSharedWords, placeIntent, placeWhenKnown, queueInAppDraft, queueSharedFiles } from "../platform/shareHandoff";
 import type { DestinationReads, HandoffPlace } from "../platform/shareHandoff";
-import { back, backTarget, canGoBack, drawer, go, openThread, parseHash, phone, place } from "../route";
+import { type Place, back, backTarget, canGoBack, drawer, go, isOtherOutcome, openThread, parseHash, phone, place } from "../route";
 import { liveNames, placeLabel } from "./backLabel";
 import { send, status, the, useRow } from "../sync";
 import { setInAppInUse, useInAppOn, useInAppUnread, useInAppUnreadKnown } from "../chat/inAppData";
@@ -34,7 +37,7 @@ import { answering } from "../asks/askRow";
 import { blocks } from "../asks/focusQueue";
 import { sourceThread } from "../asks/lead";
 import { pageAttribution, viaWords, viewsOf } from "../views/model";
-import { humanError } from "../assistant/logic";
+import { humanError } from "../assistant/humanError";
 import { installSwipeBack, installSystemBack, swipeBackWanted, systemBack } from "./swipeBack";
 import { useWidgetSync } from "./widgetSync";
 import { linkRoute } from "./widgetLaunch";
@@ -218,7 +221,7 @@ function openShare(s: PendingShare): void {
   placeWhenKnown(s.destination, destinationReads, (to) => {
     handOff(to, shareDraft(s), s.files ?? []);
     // Files the share sheet staged that could not be read back: said once, never silently gone.
-    if ((s.missingFiles ?? 0) > 0) toast({ id: SHARE_MISSING_TOAST, text: "Some shared files couldn't be attached.", tone: "neutral" });
+    if ((s.missingFiles ?? 0) > 0) toast({ id: SHARE_MISSING_TOAST, text: t("shell.share.filesMissing"), tone: "neutral" });
   });
 }
 
@@ -314,10 +317,10 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
     // An ask the copy does not hold yet still goes once its ask is on screen (the Inbox), as its full toast would.
     if (id) {
       shownAsks.set(`push-ask-${id}`, { target: target!, thread: null });
-      toast({ id: `push-ask-${id}`, icon: "i-ask", text, subtitle: body, heard, actions: [{ label: "Answer", primary: true, run: () => openTarget(target!) }] });
+      toast({ id: `push-ask-${id}`, icon: "i-ask", text, subtitle: body, heard, actions: [{ label: t("common.answer"), primary: true, run: () => openTarget(target!) }] });
       return;
     }
-    toast({ text, subtitle: body, heard, actions: target ? [{ label: "Open", run: () => openTarget(target) }] : [] });
+    toast({ text, subtitle: body, heard, actions: target ? [{ label: t("common.open"), run: () => openTarget(target) }] : [] });
     return;
   }
   // Read once, as the push comes: the toast is said then and never again, so a thread or role the copy does not hold
@@ -334,8 +337,7 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
   const where = project ? str(p.row("project", project)?.name) : "";
   // The ask's own title in plain words, as the notification said it (`kit/plainMarkdown`).
   const title = plainMarkdownTitle(str(ask.title)) || text;
-  const lead = blocks(ask) ? "Blocking ask" : "Ask";
-  const subtitle = who || where ? `${lead}${via ? ` ${who}` : who ? ` from ${who}` : ""}${where ? ` in ${where}` : ""}` : body;
+  const subtitle = who || where ? askLine(blocks(ask), who, !!via, where) : body;
   const src = sourceThread(ask, thread);
   shownAsks.set(`push-ask-${id}`, { target, thread: str(ask.thread) || null });
   toast({
@@ -344,10 +346,18 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
     text: title,
     subtitle,
     actions: [
-      { label: "Answer", primary: true, run: () => openTarget(target) },
-      ...(src ? [{ label: "Open thread", phoneLabel: "Thread", quiet: true, run: () => openThread(src.id, src.project, { under: null }) }] : []),
+      { label: t("common.answer"), primary: true, run: () => openTarget(target) },
+      ...(src ? [{ label: t("shell.settle.openThread"), phoneLabel: t("common.thread"), quiet: true, run: () => openThread(src.id, src.project, { under: null }) }] : []),
     ],
   });
+}
+
+/** An ask's second line: whether it blocks, who asked (`via`: the words of the View it came through), and the project. */
+function askLine(blocking: boolean, who: string, via: boolean, where: string): string {
+  const lead = blocking ? "blocking" : "ask";
+  if (!who) return t(`shell.push.${lead}In`, { where });
+  if (via) return where ? t(`shell.push.${lead}ViaIn`, { via: who, where }) : t(`shell.push.${lead}Via`, { via: who });
+  return where ? t(`shell.push.${lead}FromIn`, { who, where }) : t(`shell.push.${lead}From`, { who });
 }
 
 const mobileKind = (k: string) => k === "ios" || k === "android";
@@ -361,6 +371,21 @@ export function peeksSide(side?: () => boolean): boolean {
   if (!phone() || side?.()) return false;
   const to = backTarget();
   return to?.screen.kind === "none" && to.project === place().project;
+}
+
+/**
+ * Whose row in the list a Back goes to is lit (`data-row-id`): the thread's or the outcome's it leaves; null for any other
+ * screen. Every project's Other has one id: from another project's, that list's own row is not the one left.
+ */
+export function leftRowOf(from: Place, to: Place): string | null {
+  const s = from.screen;
+  return s.kind === "thread" || (s.kind === "outcome" && (from.project === to.project || !isOtherOutcome(s.id))) ? s.id : null;
+}
+
+/** The row an edge swipe lights in the list under it (`shell/swipeBack.ts` `leftRow`). */
+export function swipeLeftRow(): string | null {
+  const to = backTarget();
+  return to ? leftRowOf(place(), to) : null;
 }
 
 /** What an edge swipe's mark says: where Back goes ("Inbox", the thread's title). */
@@ -404,10 +429,15 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
   let rt: Runtime | null = null;
   // The assistant's chat on screen (a phone's root list up over it is not, nor one behind the App lock): told to the hub
   // with the focus, so its messages are neither shown nor pushed to this device while it shows them itself.
-  // In use too (the screen in front, focused and visible, as the runtime tells the hub): only then is it read
+  // In use too (the app in front, `foreground.ts`, and focused, as the runtime tells the hub): only then is it read
   // (`member.mark_in_app_read`, which clears its notifications everywhere), and again each time it comes back into use.
+  // In front alone is not enough: an Android app before 1.0.4 never says it is put away, and there the focus holds it.
+  // An iOS app before 1.0.4 (1.0.0, 1.0.2, 1.0.3) says it only as its grace in the back ends (`graceSaveAt`, 22 s,
+  // `AppDelegate.swift`), and is believed over a hidden page from the start (`saysAway`, `bridgeRuntime.ts`): back in
+  // front over a page that still says hidden, then left with no `blur`, both hold for those 22 s, and a message that
+  // comes to the open chat meanwhile may be marked read unseen. The app's 1.0.4 ends it, saying so as it is put away.
   const [focused, setFocused] = createSignal(false, { ownedWrite: true });
-  const [visible, setVisible] = createSignal(typeof document === "undefined" || document.visibilityState === "visible", { ownedWrite: true });
+  const [visible, setVisible] = createSignal(isForeground(), { ownedWrite: true });
   const chatScreen = () => ({ screen: place().screen.kind, covered: phone() && drawer(), locked: lockState().locked, focused: focused(), visible: visible() });
   const chatShown = () => chatOnScreen(chatScreen());
   createEffect(chatShown, (on) => rt?.showing(on ? IN_APP_SURFACE : null));
@@ -460,15 +490,11 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     if (isPopoutWindow()) return () => {};
     const p = the();
     lock.start();
+    const offFront = onForegroundEvent((e) => void setVisible(e.kind !== "background"));
+    // Read again now it is heard: the app may have come back, or been put away, since `visible` was first read.
+    setVisible(isForeground());
     // Locked as the app goes to the back; asked again as it comes back.
-    const away = () => lock.background();
-    const look = () => {
-      setVisible(document.visibilityState === "visible");
-      return document.visibilityState === "hidden" ? lock.background() : lock.front();
-    };
-    document.addEventListener("visibilitychange", look);
-    window.addEventListener("pagehide", away);
-    const offResume = platform.onResume(() => lock.front());
+    const offLock = followAppLock(lock, { doc: document, win: window, platform });
     const runtime = startBridgeRuntime({
       platform,
       line: {
@@ -484,9 +510,9 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       open: openTarget,
       askHasPins,
       // One toast however many answers were held back: said again, it stands in for the last, never stacked.
-      onPinnedQuickAnswer: () => toast({ id: PINNED_QUICK_ANSWER_TOAST, text: "Review the pinned file before answering.", tone: "neutral", icon: "i-ask" }),
+      onPinnedQuickAnswer: () => toast({ id: PINNED_QUICK_ANSWER_TOAST, text: t("shell.push.reviewFile"), tone: "neutral", icon: "i-ask" }),
       reply: replyToAssistant,
-      onReplyRefused: (reason) => toast({ id: QUICK_REPLY_REFUSED_TOAST, text: "Reply not sent", subtitle: reason, tone: "fault" }),
+      onReplyRefused: (reason) => toast({ id: QUICK_REPLY_REFUSED_TOAST, text: t("shell.push.replyNotSent"), subtitle: reason, tone: "fault" }),
       // Prefilled, never sent: the composer (or the In-app chat) holds it until the person presses Send.
       openShare,
       // The lock's own state, never the signal (as `isLocked` below): a dictation asked for behind it never starts.
@@ -504,8 +530,12 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       // The device says the app is back in front: the line is checked at once, a quick reconnect kept off the screen
       // (only asked, when the app was never put away).
       wake: (info) => p.resumed(info),
+      // And that it was put away: the copy is saved at once, whatever the web view says.
+      backgrounded: () => p.backgrounded(),
       // This screen in use or not, as the hub is told: the In-app chat reads only while it is.
       onFocus: setFocused,
+      // As `visible` was just read again: put away or back since setup, the focus starts from the same truth.
+      isForeground,
       doc: document,
       win: window,
     });
@@ -529,7 +559,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     // Back: never from behind the lock (Android's system Back then puts the app in the back, as it does).
     const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
     const offSwipe = swipeBackWanted(platform.kind, navigator as Navigator & { standalone?: boolean }, coarse)
-      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek })
+      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek, leftRow: swipeLeftRow })
       : () => {};
     const offSystemBack = installSystemBack(window, () => !lock.state().locked && systemBack(document, back));
     return () => {
@@ -539,10 +569,9 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       offSwipe();
       offSystemBack();
       runtime.stop();
-      offResume();
+      offLock();
       offStatus();
-      document.removeEventListener("visibilitychange", look);
-      window.removeEventListener("pagehide", away);
+      offFront();
       for (const off of offRows.splice(0)) off();
     };
   });
@@ -550,15 +579,15 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     <Show when={lockState().locked}>
       <div class="pd alk" data-mode={mode()} role="dialog" aria-modal="true" aria-labelledby="alk-t">
         <span class="wmk alk-mk" role="img" aria-label="pill.dev" innerHTML={LOCK_LOCKUP} />
-        <h1 id="alk-t">Pill is locked</h1>
+        <h1 id="alk-t">{t("shell.lock.title")}</h1>
         <Show when={lockState().failed}>
           <p class="alk-why" role="status">
-            Couldn't verify it's you. Try again.
+            {t("shell.lock.failed")}
           </p>
         </Show>
         <button type="button" class="btn pri alk-go" disabled={lockState().busy} onClick={() => void lock.unlock()}>
           <Ic i="i-lock" />
-          {lockState().failed ? "Try again" : "Unlock"}
+          {t(lockState().failed ? "common.tryAgain" : "shell.lock.unlock")}
         </button>
       </div>
     </Show>

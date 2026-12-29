@@ -88,6 +88,9 @@ function relayHub() {
 /** Connect on the relay's question, pressed until it is taken: a press in its first half second is let go (SignIn.tsx, `UNREAD_MS`). */
 const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect')?.click(); return !q; })()`;
 
+/** The rules of the pages that may ask for no camera, microphone or location, each with a path it is served at. */
+const ASK_NOTHING = [...["/sandbox/frame.html", "/sandbox/frame", "/oauth/callback.html", "/oauth/callback", "/secret"].map((p) => [p, p]), ["/secret/*", "/secret/one"]];
+
 // Every CSP violation a document sees, kept where the test reads it.
 const WATCH = `window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.effectiveDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile || '') + ':' + e.lineNumber));`;
 
@@ -101,8 +104,15 @@ test("dist/ is what Pages needs: _headers with the security and cache headers, h
   // Other sites never frame the app; its own frames (a PDF's blob: one) are shown: a blob: document inherits this
   // policy's frame-ancestors, and WebKit (Safari, iOS, Tauri's WKWebView) left every PDF blank under 'none' / DENY.
   assert.equal(every["x-frame-options"], "SAMEORIGIN");
-  // Dictation records from the microphone: this page may ask for it, frames may not; camera and location never.
-  assert.equal(every["permissions-policy"], "camera=(), geolocation=(), microphone=(self)");
+  // Dictation records from the microphone and the sign-in page scans a pairing code: this origin's pages may ask for
+  // them, another's frames may not; location never.
+  assert.equal(every["permissions-policy"], "camera=(self), geolocation=(), microphone=(self)");
+  // What shows other people's pages, what a sign-in comes back to and the secret intake form, never: said over the
+  // app's, which is taken off.
+  for (const [rule, page] of ASK_NOTHING) {
+    assert.match(readFileSync(join(DIST, "_headers"), "utf8"), new RegExp(`^${rule.replace(/[./*]/g, "\\$&")}\\n(?:  .+\\n)*  ! Permissions-Policy\\n  Permissions-Policy: camera=\\(\\), geolocation=\\(\\), microphone=\\(\\)\\n`, "m"), page);
+    assert.equal(servedHeaders(parseHeaders(readFileSync(join(DIST, "_headers"), "utf8")), "app.pill.link", page)["permissions-policy"], "camera=(), geolocation=(), microphone=()", page);
+  }
   const csp = policy(every["content-security-policy"]);
   assert.deepEqual(csp["default-src"], ["'self'"]);
   assert.deepEqual(csp["object-src"], ["'none'"]);
@@ -176,6 +186,9 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
   const ok = spawnSync("python3", ["-I", DEPLOY, "--dist", DIST, "--check"], { encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr + ok.stdout);
   assert.match(ok.stdout, /is ready for Pages/);
+  // As a release's build is checked (deploy-app-pages.yml): against its own public/ folder, byte for byte.
+  const released = spawnSync("python3", ["-I", DEPLOY, "--dist", DIST, "--check", "--source", resolve(here, "../public")], { encoding: "utf8" });
+  assert.equal(released.status, 0, released.stderr);
   const copy = mkdtempSync(join(tmpdir(), "pill-pages-"));
   try {
     cpSync(DIST, copy, { recursive: true });
@@ -183,7 +196,7 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
     writeFileSync(
       join(copy, "_headers"),
       readFileSync(join(DIST, "_headers"), "utf8")
-        .replace("Permissions-Policy: camera=(), geolocation=(), microphone=(self)", "Permissions-Policy: camera=(), geolocation=(), microphone=()")
+        .replace("Permissions-Policy: camera=(self), geolocation=(), microphone=(self)", "Permissions-Policy: camera=(self), geolocation=(), microphone=()")
         .replace("frame-src 'self' blob:", "frame-src 'self'")
         .replace("; frame-ancestors 'self'", "; frame-ancestors 'none'")
         .replace("/index.html\n  Cache-Control: no-store, no-cache, must-revalidate", "/index.html\n  Cache-Control: public, max-age=0, must-revalidate"),
@@ -191,7 +204,7 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
     const bad = spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" });
     assert.notEqual(bad.status, 0);
     assert.match(bad.stderr, /404\.html: Pages would serve it/);
-    assert.match(bad.stderr, /microphone=\(self\)/);
+    assert.match(bad.stderr, /_headers \/: Permissions-Policy is 'camera=\(self\), geolocation=\(\), microphone=\(\)', not camera=\(self\).* and microphone=\(self\)/);
     assert.match(bad.stderr, /the CSP's frame-src lacks blob:/);
     assert.match(bad.stderr, /the CSP's frame-ancestors is "'none'", not exactly 'self'/);
     assert.match(bad.stderr, /_headers: \/index\.html may be stored/);
@@ -238,14 +251,30 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
       [headersFile.replace("/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: sandbox allow-scripts allow-forms; ", "/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: "), /_headers \/sandbox\/frame\.html: the CSP's sandbox is not exactly allow-scripts allow-forms/],
       // More than scripts and forms (its own origin back), or forms able to send what a View holds away.
       [headersFile.replace("/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: sandbox allow-scripts allow-forms; ", "/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: sandbox allow-scripts allow-forms allow-same-origin; "), /_headers \/sandbox\/frame\.html: the CSP's sandbox is not exactly allow-scripts allow-forms/],
-      [headersFile.replace("base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n", "base-uri 'none'; form-action *; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's form-action is not exactly 'none'/],
-      [headersFile.replace("connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n", "connect-src *; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors *\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's frame-ancestors is not exactly 'self'/],
+      [headersFile.replace("base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n  ! Permissions-Policy\n  Permissions-Policy: camera=(), geolocation=(), microphone=()\n/sandbox/frame\n", "base-uri 'none'; form-action *; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n  ! Permissions-Policy\n  Permissions-Policy: camera=(), geolocation=(), microphone=()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's form-action is not exactly 'none'/],
+      [headersFile.replace("connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n  ! Permissions-Policy\n  Permissions-Policy: camera=(), geolocation=(), microphone=()\n/sandbox/frame\n", "connect-src *; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors *\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n  ! Permissions-Policy\n  Permissions-Policy: camera=(), geolocation=(), microphone=()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's frame-ancestors is not exactly 'self'/],
       // The page a sign-in comes back to: its own rule at both addresses, its script pinned as it is, never stored.
       [headersFile.replace("\n/oauth/callback\n", "\n/oauth/elsewhere\n"), /_headers: no \/oauth\/callback rule with `! Content-Security-Policy`/],
       [headersFile.replace("/oauth/callback\n  ! Content-Security-Policy\n", "/oauth/callback\n"), /_headers: no \/oauth\/callback rule with `! Content-Security-Policy`/],
       [headersFile.replace(/(\/oauth\/callback\n  ! Content-Security-Policy\n.*script-src )'sha256-[^']+'/, "$1'unsafe-inline'"), /_headers \/oauth\/callback: the CSP is .*'unsafe-inline'/],
       [headersFile.replace(/(\/oauth\/callback\.html\n  ! Content-Security-Policy\n.*\n)  Cache-Control: [^\n]+\n/, "$1"), /_headers: \/oauth\/callback\.html may be stored/],
+      // The files that give that page's link to the phone apps: JSON, or no phone reads them.
+      [headersFile.replace("/.well-known/apple-app-site-association\n  Content-Type: application/json", "/.well-known/apple-app-site-association\n  X-Robots-Tag: noindex"), /_headers \/\.well-known\/apple-app-site-association: content-type is None, not 'application\/json'/],
       [headersFile.replace("\n/sandbox/frame\n", "\n/sandbox/elsewhere\n"), /_headers: no \/sandbox\/frame rule/],
+      // The camera: the app's own pages keep it (the sign-in page's scan), and nobody else's; the host page, the page a
+      // sign-in comes back to and the secret intake form have neither it nor the microphone, the app's own taken off first.
+      [headersFile.replace("Policy: camera=(self)", "Policy: camera=()"), /_headers \/: Permissions-Policy is 'camera=\(\), .*, not camera=\(self\)/],
+      [headersFile.replace("Policy: camera=(self)", "Policy: camera=*"), /_headers \/index\.html: Permissions-Policy is 'camera=\*, .*, not camera=\(self\)/],
+      [headersFile.replace("Policy: camera=(self)", "Policy: camera=(self), camera=*"), /_headers \/threads\/1: Permissions-Policy is .*, not camera=\(self\)/],
+      ...ASK_NOTHING.flatMap(([rule, page]) => {
+        const [before, after] = headersFile.split(`\n${rule}\n`);
+        const [named, said] = [rule, page].map((p) => p.replace(/[./*]/g, "\\$&"));
+        return [
+          [`${before}\n${rule}\n${after.replace("  ! Permissions-Policy\n", "")}`, new RegExp(`_headers: no ${named} rule with \`! Permissions-Policy\``)],
+          [`${before}\n${rule}\n${after.replace("camera=()", "camera=(self)")}`, new RegExp(`_headers ${said}: Permissions-Policy is 'camera=\\(self\\), geolocation=\\(\\), microphone=\\(\\)', not camera=\\(\\)`)],
+          [`${before}\n${rule}\n${after.replace("microphone=()", "microphone=(self)")}`, new RegExp(`_headers ${said}: Permissions-Policy is .*, not camera=\\(\\), geolocation=\\(\\) and microphone=\\(\\)`)],
+        ];
+      }),
       // A path named twice: Pages keeps only the last rule for it (at the first one's place, nothing merged), so a
       // second /* saying only X-Robots-Tag takes the CSP, HSTS and X-Frame-Options off every page.
       [`${headersFile}\n/*\n  X-Robots-Tag: noindex\n`, /_headers line \d+: \/\* is named again \(first at line \d+\): Pages keeps only its last rule/],
@@ -405,6 +434,45 @@ test("the static host (demo/run.mjs --pages) serves _headers as Pages does: a pa
   assert.equal(app(`# ${"x".repeat(3000)}\n/*\n  X-B: b\n`, "/")["x-b"], "b");
 });
 
+test("deploy-app-pages.py publishes the two files that give the sign-in page's link to Pill's own apps, exactly, and no other dotfile", () => {
+  const copy = mkdtempSync(join(tmpdir(), "pill-pages-links-"));
+  const check = () => spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" });
+  const at = (name) => join(copy, ".well-known", name);
+  try {
+    cpSync(DIST, copy, { recursive: true });
+    assert.equal(check().status, 0, "as built");
+    const [apple, android] = ["apple-app-site-association", "assetlinks.json"].map((name) => readFileSync(at(name), "utf8"));
+    for (const [name, text, said] of [
+      ["apple-app-site-association", apple.replace("/oauth/callback", "/*"), /does not give \/oauth\/callback, and it alone/],
+      ["apple-app-site-association", apple.replaceAll("dev.pill.app", "com.evil.app"), /does not give \/oauth\/callback, and it alone/],
+      ["apple-app-site-association", JSON.stringify({ applinks: JSON.parse(apple).applinks }), /applinks and webcredentials/],
+      ["apple-app-site-association", "<!doctype html>", /can't be read as JSON/],
+      ["assetlinks.json", android.replace("dev.pill.app", "com.evil.app"), /does not name dev\.pill\.app alone/],
+      ["assetlinks.json", android.replace("99:C3", "00:00"), /exactly the certificates it is signed with/],
+      ["assetlinks.json", JSON.stringify([...JSON.parse(android), ...JSON.parse(android)]), /does not name dev\.pill\.app alone/],
+      ["assetlinks.json", "[]", /does not name dev\.pill\.app alone/],
+    ]) {
+      const was = readFileSync(at(name), "utf8");
+      writeFileSync(at(name), text);
+      assert.match(check().stderr, said, `${name}: ${text.slice(0, 60)}`);
+      writeFileSync(at(name), was);
+    }
+    writeFileSync(at("security.txt"), "x");
+    assert.match(check().stderr, /not one of the two files published under \.well-known\//);
+    rmSync(at("security.txt"));
+    writeFileSync(join(copy, ".env"), "x");
+    assert.match(check().stderr, /\.env: a dotfile, refused/);
+    rmSync(join(copy, ".env"));
+    rmSync(at("assetlinks.json"));
+    assert.match(check().stderr, /assetlinks\.json is missing/);
+    writeFileSync(at("assetlinks.json"), android);
+    const sent = spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--dry-run"], { encoding: "utf8" });
+    for (const name of ["apple-app-site-association", "assetlinks.json"]) assert.ok(sent.stdout.includes(`/.well-known/${name}`), `${name} is sent`);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+});
+
 test("deploy-app-pages.py and pagesHeaders.mjs build each rule's regex as Pages' generateRuleRegExp does", () => {
   // [pattern, [address, whether Pages matches it]]: null where Pages' own regex fails to compile, so it never matches.
   const cases = [
@@ -548,6 +616,9 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       assert.equal(await bare.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-h");
       assert.equal(await bare.run(`localStorage.getItem('pill.hub')`), null);
       assert.deepEqual(await bare.run(`window.__csp`), []);
+      // The browser's own reading of the header: this page may ask for the camera, to scan a code, and says so.
+      assert.deepEqual(await bare.run(`['camera', 'microphone', 'geolocation'].map((f) => document.featurePolicy.allowsFeature(f))`), [true, true, false]);
+      assert.deepEqual(await bare.run(`[...document.querySelectorAll('.gate .gc button')].map((b) => b.textContent.trim())`), ["Continue", "Scan QR code"]);
 
       step("a pill.link link after its redirect through another relay, pasted: asked first, then the pairing screen");
       const { k, hub } = relayHub();
@@ -874,8 +945,20 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
         await alone.until(`document.readyState === 'complete'`, 10_000);
         const got = await alone.run(`(() => { let storage = 'open'; try { localStorage.getItem('pill.hub'); } catch (e) { storage = e.name; } let cookie = 'open'; try { document.cookie; } catch (e) { cookie = e.name; } return { origin: window.origin, storage, cookie, path: location.pathname, title: document.title }; })()`);
         assert.deepEqual(got, { origin: "null", storage: "SecurityError", cookie: "SecurityError", path: "/sandbox/frame", title: "Pill sandbox frame" });
+        assert.deepEqual(await alone.run(`['camera', 'microphone', 'geolocation'].map((f) => document.featurePolicy.allowsFeature(f))`), [false, false, false]);
       } finally {
         await alone.close();
+      }
+    }
+
+    step("the secret intake form's page: the browser gives it no camera and no microphone, unlike the app's own");
+    for (const path of ["/secret", "/secret/one"]) {
+      const form = await app.page(`http://localhost:${app.port}${path}`);
+      try {
+        await form.until(`document.readyState === 'complete' && location.pathname === ${JSON.stringify(path)}`, 10_000);
+        assert.deepEqual(await form.run(`['camera', 'microphone', 'geolocation'].map((f) => document.featurePolicy.allowsFeature(f))`), [false, false, false], path);
+      } finally {
+        await form.close();
       }
     }
 

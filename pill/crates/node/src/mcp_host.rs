@@ -2402,6 +2402,10 @@ impl McpHost {
             // its transport.
             (Some(run), _) => {
                 let data = self.data().ok_or_else(|| NO_DATA.to_owned())?;
+                // Nothing of it is prepared, no folder made, meanwhile.
+                if self.signing_out(&hosted.spec) {
+                    return Err(SIGNING_OUT.to_owned());
+                }
                 let (runner, prepared) = prepare_integration(run, &data, prepare_wait).await?;
                 // Asked for before its sign-out began, or by the host itself.
                 if self.signing_out(&hosted.spec) {
@@ -3273,17 +3277,17 @@ fn start_stdio(
 const PREPARE_WAIT: Duration = Duration::from_secs(10);
 
 /// An Integration's server prepared for one session
-/// (`crate::integrations::Runner::prepare_mcp`), off Tokio and waited on at
+/// (`crate::integrations::Runner::mcp_preparing`), off Tokio and waited on at
 /// most `wait` ([`crate::fs_probe`]): its reads of the disk (its program's
 /// first line, the folders it may run from) can be held by macOS behind a
 /// privacy prompt, and never hold a worker of the node's. One not prepared
 /// in time fails the session, saying why; what it prepares late is dropped,
-/// and cleaned up with it.
+/// and cleaned up with it, or, its profile removed since, never made.
 async fn prepare_integration(run: &pill_proto::integrations_exec::IntegrationRunSpec, data: &Path, wait: Duration) -> Result<(crate::integrations::Runner, crate::integrations::McpRun), String> {
     let runner = crate::integrations::Runner::of_data(data);
-    let (preparing, spec) = (runner.clone(), run.clone());
+    let preparing = runner.mcp_preparing(run).map_err(|why| runner.redact(&why))?;
     let key = std::path::PathBuf::from(format!("mcp-prepare/{}", run.integration_id));
-    match crate::fs_probe::probe_bounded_async(&key, wait, move || preparing.prepare_mcp(&spec)).await {
+    match crate::fs_probe::probe_bounded_async(&key, wait, preparing).await {
         Ok(Ok(prepared)) => Ok((runner, prepared)),
         Ok(Err(why)) => Err(runner.redact(&why)),
         Err(failed) => Err(format!("the integration's MCP server was not started: {}", crate::integrations::prepare_failed(&failed, wait))),
@@ -3292,12 +3296,13 @@ async fn prepare_integration(run: &pill_proto::integrations_exec::IntegrationRun
 
 /// An Integration's `stdio_mcp` server's process for one session
 /// (Bridge 1): prepared as the integration's own runs are
-/// (`crate::integrations::Runner::prepare_mcp`: its installed program, its
+/// (`crate::integrations::Runner::mcp_preparing`: its installed program, its
 /// profile, its secrets from this machine, the OS's sandbox and its proxy
 /// when `proxied`), started in its own process group, its proxy started
 /// with it (one that cannot start stops it). What was prepared is held by
 /// the task that holds the process, so it lives exactly as long as the
-/// session; its scrub is the session's before any line is read. It is told
+/// session, which its profile's removal ends, one no sign-out saw yet too; its
+/// scrub is the session's before any line is read. It is told
 /// `owner`, the thread whose session it is ([`THREAD_ID_ENV`]). The last
 /// of its stderr is kept ([`StderrTail`]), said only through the same scrub
 /// and this machine's folders. Every word of a failure is held to this
@@ -3349,11 +3354,18 @@ fn start_integration(
     // run's folder last of all.
     let held = (group, child, prepared);
     let writer = tokio::spawn(async move {
-        let _held = held;
-        while let Some(line) = lines.recv().await {
-            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-                break;
+        let held = held;
+        let writing = async {
+            while let Some(line) = lines.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
             }
+        };
+        tokio::select! {
+            biased;
+            () = held.2.removed() => {}
+            () = writing => {}
         }
         end_session(&session);
     });
@@ -3897,6 +3909,49 @@ done
             let _ = std::fs::remove_file(&pids);
             let _ = std::fs::remove_dir_all(data.parent().unwrap());
         }
+    }
+
+    /// An Integration's server no sign-out knows of yet (its session made as
+    /// its profile's removal looked for them) ends with that removal, before
+    /// the profile's folder goes; and none is prepared, no folder made, while
+    /// its profile is being signed out.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_integration_servers_session_ends_with_its_removed_profile() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
+        let pids = pid_file();
+        let script = format!("#!/bin/sh\ntrap '' TERM\nsleep 300 </dev/null >/dev/null 2>&1 &\necho \"$$ $!\" > '{0}.new'\nmv '{0}.new' '{0}'\nwhile IFS= read -r line; do :; done\nwait\n", pids.display());
+        let data = integration_data_with("ex-removed", "pplx-synthetic-key-0123456789", &script);
+        let spec = integration_spec("ex-removed", false);
+        let run = spec.integration.clone().expect("an integration's server");
+        let runner = crate::integrations::Runner::of_data(&data);
+        let folder = runner.profile_dir("example", "work").unwrap();
+
+        let host = McpHost::new();
+        host.set_data(data.clone());
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec.clone()] });
+        let signing_out = host.sign_change("example", "work", true).await;
+        let hosted = host.hosted(&spec.id).unwrap();
+        assert_eq!(host.spawn(&hosted, None, quiet(), false, PREPARE_WAIT).await.err().as_deref(), Some(SIGNING_OUT));
+        assert!(!folder.exists(), "a folder was made of a profile being signed out");
+        signing_out.finish().await;
+
+        let (runner_of, prepared) = prepare_integration(&run, &data, PREPARE_WAIT).await.unwrap();
+        let (to_server, lines) = mpsc::channel::<String>(TO_SERVER);
+        let session = Session::new(spec.id.clone(), String::new(), to_server, Weak::new(), false);
+        let _tasks = start_integration(&run, runner_of, prepared, None, lines, Arc::downgrade(&session), quiet()).unwrap();
+        until("its pids", || pids.exists()).await;
+        let said: Vec<i32> = std::fs::read_to_string(&pids).unwrap().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
+        assert!(folder.is_dir() && said.iter().all(|pid| !gone(*pid)));
+        let asked = Instant::now();
+        // By a runner that knows no host: nothing signs it out first.
+        let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
+        assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{wiped:?}");
+        assert!(asked.elapsed() < Duration::from_millis(2_500), "given up on after {:?}", asked.elapsed());
+        assert!(!session.alive() && !folder.exists());
+        until("its process and background child gone", || said.iter().all(|pid| gone(*pid))).await;
+        let _ = std::fs::remove_file(&pids);
+        let _ = std::fs::remove_dir_all(data.parent().unwrap());
     }
 
     /// An Integration's server whose session's tasks are aborted before
@@ -5740,6 +5795,70 @@ done
     #[cfg(unix)]
     fn tool_names(listed: &Value) -> Vec<String> {
         listed["result"]["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`: what an install order's answer does
+    /// to a live stdio MCP session on the node (`integrations::take`). A
+    /// built-in connected at v1, its pin bumped to v2: an install that
+    /// failed or was refused (its link still at v1) ends nothing, and v1
+    /// keeps answering; installed (the link turned to v2), its stale v1
+    /// sessions end and the next session runs v2 at once; the same answer
+    /// again (v2 reconciled on a new connection) ends nothing more.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_install_answered_for_a_bumped_pin_recycles_its_stale_sessions_only_once_installed() {
+        use pill_proto::integrations_exec::IntegrationResult;
+        let data = integration_data_with("ex-mcp", "synthetic-key-0123", "#!/bin/sh\nexit 1\n");
+        let bin = data.join(crate::integrations::DIR).join(crate::integrations::BIN);
+        std::fs::remove_file(bin.join("ex-mcp")).unwrap();
+        let v1 = install_version(&data, "ex-mcp", "v1");
+        let v2 = install_version(&data, "ex-mcp", "v2");
+        relink(&data, "ex-mcp", &v1);
+        let spec = integration_spec("ex-mcp", false);
+        let server = spec.id.clone();
+        let host = McpHost::new();
+        host.set_data(data.clone());
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec] });
+        let first: Key = (thread(), server.clone(), "s-1".into());
+        let opened = host.call(first.clone(), Some("c-1"), initialize(), quiet()).await.unwrap().unwrap();
+        assert_eq!(opened["result"]["serverInfo"]["version"], "v1");
+        // Listed and called, so its discovery's session and its own are both
+        // up before any is counted.
+        let listed = host.call(first.clone(), Some("c-2"), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), quiet()).await.unwrap().unwrap();
+        assert_eq!(tool_names(&listed), ["v1_tool"]);
+        let called = host.call(first.clone(), Some("c-3"), json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "v1_tool" } }), quiet()).await.unwrap().unwrap();
+        assert!(called.to_string().contains("from v1"), "{called}");
+        assert_eq!(host.live_sessions(), 2, "its discovery session and the harness's, live");
+
+        // Failed, refused, or not an install's answer at all: nothing ends.
+        let failed = IntegrationResult::Installed { installed: false, version: None, reason: Some("the download was not the bytes pinned".into()) };
+        let refused = IntegrationResult::Refused { reason: "unpinned version".into() };
+        for answer in [&failed, &refused] {
+            assert_eq!(crate::integrations::refresh_after_install(&host, &data, "ex-mcp", answer), (RefreshReport::default(), 0), "{answer:?}");
+        }
+        assert_eq!(host.live_sessions(), 2, "no session ended");
+        let still = host.call(first.clone(), Some("c-4"), json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "v1_tool" } }), quiet()).await.unwrap().unwrap();
+        assert!(still.to_string().contains("from v1"), "v1 keeps answering: {still}");
+
+        // Installed: the link is at v2, and v1's sessions end.
+        relink(&data, "ex-mcp", &v2);
+        let installed = IntegrationResult::Installed { installed: true, version: Some("v2".into()), reason: None };
+        let (refreshed, syncs) = crate::integrations::refresh_after_install(&host, &data, "ex-mcp", &installed);
+        assert_eq!(refreshed, RefreshReport { servers: 1, ended_sessions: 2 }, "v1's harness session and its discovery's ended");
+        assert_eq!(syncs, 0, "no WhatsApp sync runs it");
+        assert_eq!(host.live_sessions(), 0);
+        assert_eq!(host.call(first.clone(), None, json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" }), quiet()).await, Err(MCP_SESSION_GONE.to_owned()), "v1's session is gone");
+        let second: Key = (thread(), server.clone(), "s-2".into());
+        let opened = host.call(second.clone(), Some("c-5"), initialize(), quiet()).await.unwrap().unwrap();
+        assert_eq!(opened["result"]["serverInfo"]["version"], "v2", "the next session runs v2 at once");
+        let listed = host.call(second.clone(), Some("c-6"), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), quiet()).await.unwrap().unwrap();
+        assert_eq!(tool_names(&listed), ["v2_tool"]);
+
+        // v2 answered again (reconciled on a new connection): nothing ends.
+        let live = host.live_sessions();
+        assert_eq!(crate::integrations::refresh_after_install(&host, &data, "ex-mcp", &installed), (RefreshReport::default(), 0));
+        assert_eq!(host.live_sessions(), live);
+        let _ = std::fs::remove_dir_all(data.parent().unwrap());
     }
 
     /// `itm_01MA9M1BW7XP1QHZ25VQW80648`: an Integration's server whose

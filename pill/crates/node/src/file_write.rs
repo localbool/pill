@@ -12,7 +12,10 @@
 //! what it may read) and the lease a commit is fenced by. On top of that the
 //! node itself never writes a path [`write_path_refused`] names, nor one in
 //! its own state (its store, its keys, the history below) but a thread's own
-//! folder.
+//! folder, and in that one never what the node itself keeps there for the
+//! thread ([`kept_for_thread`]). Its state is held off by any name that
+//! reaches it (a bind mount, a Mac's second names for a folder:
+//! [`Whereabouts`]); a thread's own folder is written by its own name alone.
 //!
 //! What a save replaces is kept in the node's own history folder
 //! (`<data>/file-history`, only the node's user may enter it), outside every
@@ -36,14 +39,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
+use pill_files::Whereabouts;
 use pill_files::write::{self as fw, CommitRequest, EditRequest, RestoreRequest, StageStore, WriteError, WriteTarget};
 use pill_proto::node_files::{FileDeleteReply, FileEditReply, FileHistoryReply, FileMkdirReply, FileMoveReply, FileStageReply, FileStatReply, NODE_EDIT_MOST, OUTSIDE_ALLOWED};
 use pill_proto::wire::{
-    folder_move_refused, write_path_refused, FileAbortStages, FileCommitOrder, FileCommitResult, FileDeleteOrder, FileDeleteResult, FileEditOrder, FileEditResult, FileHistoryOrder, FileHistoryResult, FileMkdirOrder, FileMkdirResult,
+    folder_move_refused, write_folder_refused, write_path_refused, FileAbortStages, FileCommitOrder, FileCommitResult, FileDeleteOrder, FileDeleteResult, FileEditOrder, FileEditResult, FileHistoryOrder, FileHistoryResult, FileMkdirOrder, FileMkdirResult,
     FileMoveOrder, FileMoveResult, FileRestoreOrder, FileRestoreResult, FileStageOrder, FileStageResult, FileStagesAborted, FileStatOrder, FileStatResult, FileWriteErrorKind, FileWriteFailure, HubFrame, NodeFrame, WriteAuthority,
 };
 
 use crate::node::Node;
+use crate::vm::paths::below;
+
+/// The worktree the node makes for a thread, straight in its own folder.
+const WORKTREE: &str = "tree";
 
 /// The node's history folder, in its data folder.
 pub const HISTORY_FOLDER: &str = "file-history";
@@ -64,10 +72,43 @@ const STAGE_FOLDERS: &str = "stage-folders";
 /// The most folders it names (the newest).
 const STAGE_FOLDERS_MOST: usize = 512;
 
+/// Where Pill's own state is on this machine, as one order finds it: looked up
+/// once, with what is mounted, for every place the order is held to.
+struct Seen {
+    /// Where the threads' own folders are ([`FileWriteState::threads_dir`]).
+    threads: Whereabouts,
+    /// [`FileWriteState::data_roots`].
+    roots: Vec<PathBuf>,
+    /// [`threads_kept_unread`], once asked for.
+    kept_unread: std::cell::OnceCell<bool>,
+}
+
+impl Seen {
+    /// `path`, looked at beside them.
+    fn at(&self, path: &Path) -> Whereabouts {
+        self.threads.beside(path)
+    }
+
+    fn threads(&self) -> &Path {
+        self.threads.path()
+    }
+
+    /// Every folder of Pill's own state.
+    fn all(&self) -> impl Iterator<Item = &Path> {
+        self.roots.iter().map(PathBuf::as_path).chain([self.threads()])
+    }
+
+    fn threads_kept_unread(&self) -> bool {
+        *self.kept_unread.get_or_init(|| threads_kept_unread(&self.threads))
+    }
+}
+
 /// What the node keeps between saves: the saves being staged, its history
 /// folder and its budget, and the folders saves were staged in.
 pub struct FileWriteState {
     data: PathBuf,
+    /// `data` as the node was given it, its links not followed.
+    data_named: PathBuf,
     history: PathBuf,
     budget: u64,
     stages: StageStore,
@@ -93,6 +134,7 @@ impl FileWriteState {
 
     pub fn with_budget(data: &Path, budget: u64) -> std::io::Result<FileWriteState> {
         std::fs::create_dir_all(data)?;
+        let data_named = std::path::absolute(data)?;
         let data = std::fs::canonicalize(data)?;
         let history = data.join(HISTORY_FOLDER);
         private_dir(&history)?;
@@ -101,6 +143,7 @@ impl FileWriteState {
             .unwrap_or_default();
         Ok(FileWriteState {
             data,
+            data_named,
             history,
             budget,
             stages: StageStore::default(),
@@ -227,65 +270,251 @@ impl FileWriteState {
     /// the folder this node gave its thread. A path that is not absolute
     /// (nor under the home folder) is in that folder. Whatever its path, it
     /// is never one of those files under another name
-    /// ([`FileWriteState::walls_for`]), looked at as it is opened.
+    /// ([`FileWriteState::walls_for`]), looked at as it is opened. And in a
+    /// thread's own folder, whoever saves, never what the node keeps there
+    /// ([`FileWriteState::node_keeps`]). Held to all that by where it lies
+    /// first ([`FileWriteState::place_refused`]): what is there where it is
+    /// refused, or that nothing is, is not said.
     pub fn target_for(&self, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
-        let own = match authority {
-            WriteAuthority::Scoped { thread: Some(thread), .. } => own_folder(&self.data, thread.as_str()),
-            _ => None,
-        };
+        self.target_seen(&self.seen(), authority, path)
+    }
+
+    fn target_seen(&self, seen: &Seen, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
+        let no_one = || WriteError::Refused("this save names no one who may write".into());
+        // With no look at the disk.
+        if *authority == WriteAuthority::None {
+            return Err(no_one());
+        }
         let path = match authority {
             WriteAuthority::Scoped { thread: Some(thread), .. } => in_folder(path, &self.data.join("threads").join(thread.as_str())),
-            _ => path.trim().strip_prefix("file://").unwrap_or(path.trim()).to_owned(),
+            _ => as_named(path).to_owned(),
         };
+        if pill_files::by_number(&pill_files::expand(&path)) {
+            return Err(WriteError::Refused(format!("{path} {NEVER_WRITTEN}")));
+        }
         if let Some(why) = write_path_refused(&path) {
             return Err(WriteError::Refused(format!("{path} is never saved: {why}")));
         }
-        if crate::files::names_hub_agent_keys(&self.data, &path) {
+        if let Some(why) = self.place_refused(seen, authority, &path) {
+            return Err(WriteError::Refused(why));
+        }
+        // After that: it looks for a hub's record beside the path.
+        if self.names_hub_keys(&path) {
             return Err(WriteError::Refused(format!("{path} is never saved: {HUB_AGENT_KEYS_UNWRITABLE}")));
         }
         let target = match authority {
-            WriteAuthority::None => return Err(WriteError::Refused("this save names no one who may write".into())),
-            WriteAuthority::Member => self.member_target(&path)?,
-            WriteAuthority::Agent { allowed_threads, .. } => {
-                let target = self.agent_target(allowed_threads, &path)?;
-                if let Some(roots) = self.agent_roots(authority)
-                    && !roots.hold(target.path())
-                {
-                    return Err(WriteError::Refused(format!("{path} {OUTSIDE_ALLOWED}")));
-                }
-                target
-            }
-            WriteAuthority::Scoped { roots, .. } => {
-                let places = pill_files::Places::in_state(roots, own.as_deref(), Some(&self.data.join("threads"))).map_err(|why| WriteError::Refused(format!("{path} is not inside a folder this thread may write: {why}")))?;
+            WriteAuthority::None => Err(no_one()),
+            WriteAuthority::Member => self.member_target(seen, &path),
+            WriteAuthority::Agent { allowed_threads, .. } => self.agent_target(seen, allowed_threads, &path),
+            WriteAuthority::Scoped { roots, thread } => self.scoped_places(roots, thread.as_ref(), &path).map_err(WriteError::Refused).and_then(|places| {
                 fw::target_in(&places, &path).map_err(|err| match err {
                     WriteError::Refused(why) if why.contains("not inside") => WriteError::Refused(format!("{path} is not inside a folder this thread may write")),
                     other => other,
-                })?
-            }
+                })
+            }),
         };
-        if let Some(why) = write_path_refused(&target.path().to_string_lossy()) {
-            return Err(WriteError::Refused(format!("{path} is never saved: {why}")));
-        }
-        if crate::files::names_hub_agent_keys(&self.data, &target.path().to_string_lossy()) {
-            return Err(WriteError::Refused(format!("{path} is never saved: {HUB_AGENT_KEYS_UNWRITABLE}")));
-        }
-        if target.parent().starts_with(&self.data) {
-            let threads = self.data.join("threads");
-            let allowed = match authority {
-                WriteAuthority::Member => target.parent().starts_with(&threads) && target.parent() != threads,
-                WriteAuthority::Scoped { .. } => own.as_deref().is_some_and(|own| target.parent().starts_with(own)),
-                WriteAuthority::Agent { allowed_threads, .. } => self.allowed_own_folders(allowed_threads).iter().any(|own| target.parent().starts_with(own)),
-                WriteAuthority::None => false,
-            };
-            if !allowed {
-                return Err(WriteError::Refused(format!("{path} is in Pill's own state, and is never saved")));
-            }
-        } else if self.data_roots().iter().any(|root| target.path().starts_with(root)) {
-            // Nor in a hub's data kept here, whoever saves, and whatever
-            // folder it was given.
-            return Err(WriteError::Refused(format!("{path} is in Pill's own state, and is never saved")));
+        // Refused for what was there, if the way to it is still where it was.
+        let target = target.map_err(|why| self.place_refused(seen, authority, &path).map_or(why, WriteError::Refused))?;
+        // Where it lies as its drive spells it.
+        if let Some(why) = self.never_saved(seen, authority, &path, target.path()) {
+            return Err(WriteError::Refused(why));
         }
         Ok(self.walled(authority, target))
+    }
+
+    /// Why nothing is saved at `path` under `authority` for where it lies
+    /// ([`FileWriteState::never_saved`]), its folder as it leads whether or
+    /// not it is there, and each place on the way ([`fw::leads_to`]), with no
+    /// word of what is there.
+    fn place_refused(&self, seen: &Seen, authority: &WriteAuthority, path: &str) -> Option<String> {
+        let named = pill_files::expand(path);
+        // Refused as it is written, with no look at the disk.
+        if !named.is_absolute() {
+            return None;
+        }
+        let (folder, name) = (named.parent()?, named.file_name()?);
+        fw::leads_to(folder).steps().find_map(|(step, at)| {
+            let place = at.join(name);
+            // A link is refused where nothing is saved whoever asks, in the
+            // words of any name there; never for lying outside the folders
+            // the caller was given.
+            if step == fw::Step::Link && (self.never_saved_in(seen, authority, path, &place, false).is_none() || self.leads_to_data(seen, at)) {
+                return None;
+            }
+            self.never_saved(seen, authority, path, &place)
+        })
+    }
+
+    /// Why nothing is saved at `place` (a name in a resolved folder, or in one
+    /// as far as it is there) under `authority`, by its place alone; said of
+    /// `path`, as the caller named it.
+    fn never_saved(&self, seen: &Seen, authority: &WriteAuthority, path: &str, place: &Path) -> Option<String> {
+        self.never_saved_in(seen, authority, path, place, true)
+    }
+
+    /// [`FileWriteState::never_saved`]; without `given`, not for a place that
+    /// is only outside the folders `authority` was given.
+    fn never_saved_in(&self, seen: &Seen, authority: &WriteAuthority, path: &str, place: &Path, given: bool) -> Option<String> {
+        let shown = place.to_string_lossy();
+        let folder = place.parent()?;
+        let at = seen.at(place);
+        let in_state = folder.starts_with(&self.data) || place.starts_with(seen.threads());
+        let in_own = |own: &Path| folder.starts_with(own) && !self.leaves_own(seen, &at, own);
+        let ours = if in_state {
+            !match authority {
+                // (By its own place: a folder of Pill's data may be what is named.)
+                WriteAuthority::Member => self.below_threads(seen, &at).and_then(|rest| Some(seen.threads().join(rest.components().next()?))).is_some_and(|own| place != own && in_own(&own)),
+                WriteAuthority::Scoped { thread, .. } => thread.as_ref().and_then(|thread| own_folder(&self.data, thread.as_str())).is_some_and(|own| in_own(&own)),
+                WriteAuthority::Agent { allowed_threads, .. } => self.allowed_own_folders(allowed_threads).iter().any(|own| in_own(own)),
+                WriteAuthority::None => false,
+            }
+        } else {
+            // Nor in a hub's data kept here, whoever saves, and whatever
+            // folder it was given; nor in any of it by another name.
+            self.in_state(seen, &at)
+        };
+        if ours {
+            return Some(format!("{path} is in Pill's own state, and is never saved"));
+        }
+        if given {
+            if self.agent_roots(authority).is_some_and(|roots| !roots.hold(place)) {
+                return Some(format!("{path} {OUTSIDE_ALLOWED}"));
+            }
+            if let WriteAuthority::Scoped { roots, thread } = authority {
+                if let Err(why) = self.scoped_places(roots, thread.as_ref(), path) {
+                    return Some(why);
+                }
+                if !self.roots_of(roots, thread.as_ref()).hold(folder) {
+                    return Some(format!("{path} is not inside a folder this thread may write"));
+                }
+            }
+        }
+        if let Some(why) = write_path_refused(&shown).or_else(|| self.node_keeps(seen, &at, true)) {
+            return Some(format!("{path} is never saved: {why}"));
+        }
+        // (A thread's own folder may lie where nothing else is ever read.)
+        if !(in_state && seen.threads_kept_unread()) && at.denied() {
+            return Some(format!("{path} {NEVER_WRITTEN}"));
+        }
+        // Last: it looks for a hub's record beside the place.
+        self.in_hub_keys(place).then(|| format!("{path} is never saved: {HUB_AGENT_KEYS_UNWRITABLE}"))
+    }
+
+    /// Where the threads' own folders are: `<data>/threads`, or where it leads
+    /// when it is a link (to another disk), there or not. It is Pill's own
+    /// state wherever it lies, as the node's data is.
+    fn threads_dir(&self) -> PathBuf {
+        fw::leads_to(&self.data.join("threads")).at().to_path_buf()
+    }
+
+    /// Pill's own state, looked up for one order ([`Seen`]).
+    fn seen(&self) -> Seen {
+        Seen { threads: Whereabouts::of(&self.threads_dir()), roots: self.data_roots(), kept_unread: std::cell::OnceCell::new() }
+    }
+
+    /// What of the place `at` is below the threads' folder, if it lies there,
+    /// by any name: not where the node's data or a hub's is, when `threads` is
+    /// a link to a folder that holds one too (the disk both are on). One only
+    /// mounted there as well is no part of it.
+    fn below_threads(&self, seen: &Seen, at: &Whereabouts) -> Option<PathBuf> {
+        let rest = at.below(seen.threads())?;
+        (!seen.roots.iter().any(|root| lies_in(at, root) && seen.at(root).below(seen.threads()).is_some())).then_some(rest)
+    }
+
+    /// Whether the place `at` lies in Pill's own state on this machine (the
+    /// node's data, its threads' folders, a hub's data), by any name.
+    fn in_state(&self, seen: &Seen, at: &Whereabouts) -> bool {
+        seen.all().any(|root| lies_in(at, root)) || at.mounted_at(None).iter().any(|on| self.mounted_as_pills(seen, on))
+    }
+
+    /// Whether what is mounted at `on` is Pill's own state for being there: in
+    /// its data (the harnesses' homes), a thread's folder whole, or what the
+    /// node keeps in one. Not what is mounted elsewhere in a thread's own
+    /// folder, a project it works in, which is no more Pill's than it was.
+    fn mounted_as_pills(&self, seen: &Seen, on: &Path) -> bool {
+        let threads = seen.threads();
+        let mut roots = seen.roots.iter().filter(|root| on.starts_with(root));
+        let Ok(rest) = on.strip_prefix(threads) else { return roots.next().is_some() };
+        let mut rest = rest.components();
+        rest.next();
+        let inside = rest.as_path();
+        // (Pill's data may lie in `threads`, the disk both are on.)
+        inside.as_os_str().is_empty() || kept_for_thread(inside, false) || is_overlays(inside) || roots.any(|root| root.starts_with(threads))
+    }
+
+    /// Whether the place `at`, in the thread's folder `own` by its path, is
+    /// not that thread's: something of Pill's state, or that is never read, is
+    /// mounted on the way.
+    fn leaves_own(&self, seen: &Seen, at: &Whereabouts, own: &Path) -> bool {
+        // (Most often nothing is: then nothing of Pill's is looked for.)
+        !at.stays_in(own) && (seen.all().any(|root| at.leaves_for(own, root)) || at.leaves_for_denied(own) || at.mounted_at(Some(own)).iter().any(|on| self.mounted_as_pills(seen, on)))
+    }
+
+    /// Whether the folder `at`, moved, takes something of Pill's state, or that
+    /// is never read, from where it is found by way of what is mounted:
+    /// mounted in it, or mounted from it where Pill keeps its own.
+    fn takes_mounted(&self, seen: &Seen, at: &Whereabouts) -> bool {
+        // In a thread's own folder by its path, a project's mount is its.
+        let thread_of = |on: &Path| {
+            let mut rest = on.strip_prefix(seen.threads()).ok()?.components();
+            let own = seen.threads().join(rest.next()?);
+            (!rest.as_path().as_os_str().is_empty()).then_some(own)
+        };
+        let shut = |on: &PathBuf| {
+            let here = seen.at(on);
+            match thread_of(on) {
+                Some(own) => self.mounted_as_pills(seen, on) || self.leaves_own(seen, &here, &own),
+                None => self.in_state(seen, &here) || here.denied(),
+            }
+        };
+        let kept = |on: &PathBuf| self.mounted_as_pills(seen, on) || (thread_of(on).is_none() && pill_files::denied(on));
+        at.mounts_inside().iter().any(shut) || at.mounts_of().iter().any(kept)
+    }
+
+    /// Whether `link` (a link by where it lies) is one the node's own data is
+    /// reached by, as it was given or where a home keeps it (`~/.pill` linked
+    /// to another drive): it lies where nothing is read, and every path to a
+    /// thread's own folder goes by it.
+    fn leads_to_data(&self, seen: &Seen, link: &Path) -> bool {
+        let names = [self.data_named.clone(), pill_files::expand("~/.pill/node"), pill_files::expand("~/.pill/hub/local-node/data")];
+        names.iter().map(|data| fw::leads_to(&data.join("threads"))).any(|leads| leads.at() == seen.threads() && leads.steps().any(|step| step == (fw::Step::Link, link)))
+    }
+
+    /// The folders a thread's own save of `path` is held to
+    /// ([`WriteAuthority::Scoped`]), or why there are none.
+    fn scoped_places(&self, roots: &[String], thread: Option<&pill_proto::ThreadId>, path: &str) -> Result<pill_files::Places, String> {
+        let own = thread.and_then(|thread| own_folder(&self.data, thread.as_str()));
+        pill_files::Places::in_state(roots, own.as_deref(), Some(&self.data.join("threads"))).map_err(|why| format!("{path} is not inside a folder this thread may write: {why}"))
+    }
+
+    /// Whether `path` names one of the hub's Agent-Managed keys, by a hard
+    /// link too ([`crate::files::names_hub_agent_keys`]). Never asked of a
+    /// link: one is refused as a link wherever it leads, and whether it leads
+    /// to a key, or to where a hub keeps its record, is not said. Asked only
+    /// where the path may be told of: it looks at the disk.
+    fn names_hub_keys(&self, path: &str) -> bool {
+        !is_link(path) && crate::files::names_hub_agent_keys(&self.data, path)
+    }
+
+    /// Whether `place` (a name in a resolved folder, or in one as far as it is
+    /// there) lies in a hub's Agent-Managed folder, by its place alone: what is
+    /// there is not looked at, nor is a link there followed.
+    fn in_hub_keys(&self, place: &Path) -> bool {
+        // A name below it that is never there, as no drive takes it: so the
+        // path is read as it is written alone.
+        crate::files::names_hub_agent_keys(&self.data, &place.join("\0").join("\0").to_string_lossy())
+    }
+
+    /// Why the place `at` (resolved, or a name in a resolved folder) is never changed
+    /// for what the node keeps in a thread's own folder, whosever it is, if
+    /// it is not ([`kept_for_thread`]); `itself`: it is what is changed, not a
+    /// folder that what is changed lies in.
+    fn node_keeps(&self, seen: &Seen, at: &Whereabouts, itself: bool) -> Option<&'static str> {
+        let rest = at.below(seen.threads())?;
+        let mut rest = rest.components();
+        // The thread's own folder.
+        rest.next()?;
+        kept_for_thread(rest.as_path(), itself).then_some(KEPT_FOR_THREAD)
     }
 
     /// The file a member names: inside a thread's own folder in the node's
@@ -294,22 +523,28 @@ impl FileWriteState {
     /// the keys); anywhere else, any file the machine's user may write but
     /// one never read ([`pill_files::denied`], which takes in the whole of
     /// `~/.pill`).
-    fn member_target(&self, path: &str) -> Result<WriteTarget, WriteError> {
-        if let Some(own) = self.thread_folder_of(path) {
+    fn member_target(&self, seen: &Seen, path: &str) -> Result<WriteTarget, WriteError> {
+        if let Some(own) = self.thread_folder_of(seen, path) {
             let places = pill_files::Places::in_state(&[], Some(&own), Some(&self.data.join("threads"))).map_err(WriteError::Refused)?;
-            return fw::target_in(&places, path);
+            return fw::target_in_own(&places, path);
         }
         fw::target_unrestricted(path)
     }
 
     /// The thread's own folder (resolved, one straight inside
-    /// `<data>/threads`) that the folder `path` is in lies in, when it does.
-    fn thread_folder_of(&self, path: &str) -> Option<PathBuf> {
-        let named = path.trim();
-        let named = pill_files::expand(named.strip_prefix("file://").unwrap_or(named));
-        let parent = std::fs::canonicalize(named.parent()?).ok()?;
-        let threads = std::fs::canonicalize(self.data.join("threads")).ok()?;
-        let rest = parent.strip_prefix(&threads).ok()?;
+    /// `<data>/threads`) that the folder `path` is in lies in, when it does:
+    /// by where that folder leads, there or not ([`fw::leads_to`]). By another
+    /// name than its own too: what is there is then held to it, and refused
+    /// for not lying in it.
+    fn thread_folder_of(&self, seen: &Seen, path: &str) -> Option<PathBuf> {
+        let named = pill_files::expand(path);
+        if !named.is_absolute() {
+            return None;
+        }
+        let leads = fw::leads_to(named.parent()?);
+        // Not for what is, or lies in, the node's data or a hub's there.
+        self.below_threads(seen, &seen.at(&named.file_name().map_or_else(|| leads.at().to_owned(), |name| leads.at().join(name))))?;
+        let rest = seen.at(leads.at()).below(seen.threads())?;
         let Some(std::path::Component::Normal(thread)) = rest.components().next() else { return None };
         own_folder(&self.data, thread.to_str()?)
     }
@@ -354,58 +589,72 @@ impl FileWriteState {
     /// node's state held to that folder, and only one of `allowed`; anywhere
     /// else any file the machine's user may write but one never read or
     /// whose name says it holds secrets ([`fw::target_agent_unrestricted`]).
-    fn agent_target(&self, allowed: &[String], path: &str) -> Result<WriteTarget, WriteError> {
-        if let Some(own) = self.thread_folder_of(path) {
+    fn agent_target(&self, seen: &Seen, allowed: &[String], path: &str) -> Result<WriteTarget, WriteError> {
+        if let Some(own) = self.thread_folder_of(seen, path) {
             if !self.allowed_own_folders(allowed).contains(&own) {
                 return Err(WriteError::Refused(format!("{path} is in Pill's own state, and is never saved")));
             }
             let places = pill_files::Places::in_state(&[], Some(&own), Some(&self.data.join("threads"))).map_err(WriteError::Refused)?;
-            return fw::target_in(&places, path);
+            return fw::target_in_own(&places, path);
         }
         fw::target_agent_unrestricted(path)
     }
 
-    /// Why an agent never makes, moves or deletes `path` (resolved, or a
-    /// folder's name below one resolved), if it does not: a path no one
-    /// saves ([`write_path_refused`]), the hub's Agent-Managed keys, the
-    /// node's own state (or a folder that holds it) but inside the own
-    /// folder of a thread of `allowed` (never that folder itself, nor
-    /// anything below it that holds secrets), what is never read
-    /// ([`pill_files::denied`]), or a file whose name says it holds secrets.
-    fn agent_refused(&self, allowed: &[String], path: &Path, itself: bool) -> Option<String> {
-        let shown = path.to_string_lossy();
-        if let Some(why) = write_path_refused(&shown) {
-            return Some(why.to_owned());
+    /// Why an agent never makes, moves or deletes the place `at` (resolved, or a
+    /// folder's name below one resolved), if it does not: the node's own
+    /// state (or a folder that holds it) but inside the own folder of a
+    /// thread of `allowed` (never that folder itself, nor anything below it
+    /// that holds secrets or that the node keeps there,
+    /// [`FileWriteState::node_keeps`]), a path no one saves
+    /// ([`write_path_refused`]; for a folder what is changed lies in, not
+    /// `itself` changed, [`write_folder_refused`]), the hub's Agent-Managed
+    /// keys, what is never read ([`pill_files::denied`]), or a file whose name
+    /// says it holds secrets.
+    fn agent_refused(&self, seen: &Seen, allowed: &[String], at: &Whereabouts, itself: bool) -> Option<String> {
+        // A folder it lies in may be the own folder; what is changed is never
+        // that folder itself. First, and in the same words whatever its name:
+        // what is there in another's is not said.
+        let path = at.path();
+        let own = self.allowed_own_folders(allowed).into_iter().find(|own| path.starts_with(own) && (path != own || !itself) && !self.leaves_own(seen, at, own));
+        if own.is_none() && self.in_state(seen, at) {
+            return Some("it is in Pill's own state".to_owned());
         }
-        if crate::files::names_hub_agent_keys(&self.data, &shown) {
-            return Some(HUB_AGENT_KEYS_UNWRITABLE.to_owned());
+        let shown = path.to_string_lossy();
+        // A thread's own folder may be the one it lies in; whose it is, was
+        // held above.
+        let path_refused = if itself { write_path_refused(&shown) } else { write_folder_refused(&shown) };
+        if let Some(why) = path_refused {
+            return Some(why.to_owned());
         }
         // Never a folder that holds the node's own state, moved or deleted
         // with it; a folder it lies in may well hold it (the home folder).
-        if itself && self.data.starts_with(path) {
+        if itself && (at.holds(&self.data) || at.holds(seen.threads())) {
             return Some("it holds Pill's own state".to_owned());
         }
+        if let Some(why) = self.node_keeps(seen, at, itself) {
+            return Some(why.to_owned());
+        }
         let secret_name = |path: &Path| path.file_name().is_some_and(|name| pill_files::recent::secret_name(&name.to_string_lossy()));
-        if path.starts_with(&self.data) {
-            // A folder it lies in may be the own folder; what is changed is
-            // never that folder itself.
-            let inside = self.allowed_own_folders(allowed).into_iter().find(|own| path.starts_with(own) && (path != own || !itself));
-            let Some(own) = inside else { return Some("it is in Pill's own state".to_owned()) };
+        if let Some(own) = own {
             let rest = path.strip_prefix(&own).map(|rest| format!("/{}", rest.to_string_lossy().replace('\\', "/"))).unwrap_or_default();
             if pill_proto::path_is_secret(&rest) || secret_name(path) {
                 return Some("it holds keys or logins".to_owned());
             }
-            return None;
+        } else if at.denied() || secret_name(path) {
+            return Some(HOLDS_KEYS.to_owned());
         }
-        // A hub's data kept on this machine (beside the node's, or where
-        // `PILL_HUB_DATA` and the system's places say).
-        if self.data_roots().iter().any(|root| path.starts_with(root)) {
-            return Some("it is in Pill's own state".to_owned());
-        }
-        if pill_files::denied(path) || secret_name(path) {
-            return Some("it holds keys, logins or Pill's own state".to_owned());
-        }
-        None
+        // Last: it looks for a hub's record beside the path.
+        (self.in_hub_keys(path) || (itself && self.names_hub_keys(&shown))).then(|| HUB_AGENT_KEYS_UNWRITABLE.to_owned())
+    }
+
+    /// Why an agent changes nothing by way of `link`, one on the way that
+    /// resolves, by where it lies: where nothing is changed whoever asks
+    /// ([`FileWriteState::agent_refused`]), in the words of any name there;
+    /// never for lying outside the folders `roots` it is held to.
+    fn agent_link_refused(&self, seen: &Seen, allowed: &[String], roots: Option<&AgentRoots>, link: &Path) -> Option<String> {
+        let at = seen.at(link);
+        let why = self.agent_refused(seen, allowed, &at, false)?;
+        (!self.leads_to_data(seen, link)).then(|| AgentRoots::outside(roots, &at, false).unwrap_or(why))
     }
 
     /// Where Pill keeps its own data on this machine: the node's, and a
@@ -414,17 +663,19 @@ impl FileWriteState {
         crate::drive::pill_data_roots(&self.data, &self.data)
     }
 
-    /// Why an agent never moves or deletes `path` whole, for what it holds:
-    /// a folder that is never read at or below it ([`pill_files::holds_denied`]),
-    /// or Pill's own data (the node's, a hub's) at or below it, but for the
-    /// own folders of threads it may write. Never asked of a folder a made
-    /// folder lies in (`~/.config` for `~/.config/app`).
-    fn agent_holds_refused(&self, allowed: &[String], path: &Path) -> Option<String> {
-        if pill_files::holds_denied(path) {
-            return Some("it holds keys, logins or Pill's own state".to_owned());
+    /// Why an agent never moves or deletes the place `at` whole, for what it holds:
+    /// a folder that is never read at or below it ([`Whereabouts::holds_denied`]),
+    /// or Pill's own data (the node's, its threads' folders, a hub's) at or
+    /// below it, by any name, or that goes with it by way of what is mounted
+    /// ([`FileWriteState::takes_mounted`]), but for the own folders of threads
+    /// it may write. Never asked of a folder a made folder lies in (`~/.config` for `~/.config/app`).
+    fn agent_holds_refused(&self, seen: &Seen, allowed: &[String], at: &Whereabouts) -> Option<String> {
+        let path = at.path();
+        if at.holds_denied() {
+            return Some(HOLDS_KEYS.to_owned());
         }
-        let own = self.allowed_own_folders(allowed);
-        let holds_state = self.data_roots().iter().any(|root| root.starts_with(path) || (path.starts_with(root) && !own.iter().any(|own| path.starts_with(own) && path != own)));
+        let own = self.allowed_own_folders(allowed).iter().any(|own| path.starts_with(own) && path != own && !self.leaves_own(seen, at, own));
+        let holds_state = (!own && self.in_state(seen, at)) || seen.all().any(|root| at.holds(root) || below(root, at.path()).is_some()) || self.takes_mounted(seen, at);
         holds_state.then(|| "it holds Pill's own state".to_owned())
     }
 
@@ -433,16 +684,16 @@ impl FileWriteState {
     /// [`FileWriteState::agent_holds_refused`]). Held to it as `~/...` too
     /// where it lies in this machine's own home: one kept or linked
     /// elsewhere (`/var/home/ana`, `/srv/homes/ana`) is no home by its path.
-    fn agent_folder_refused(&self, allowed: &[String], path: &Path, itself: bool) -> Option<String> {
+    fn agent_folder_refused(&self, seen: &Seen, allowed: &[String], at: &Whereabouts, itself: bool) -> Option<String> {
         if itself {
-            if let Some(why) = folder_move_refused(&path.to_string_lossy()).or_else(|| under_own_home(path).and_then(|path| folder_move_refused(&path))) {
+            if let Some(why) = folder_move_refused(&at.path().to_string_lossy()).or_else(|| under_own_home(at).and_then(|path| folder_move_refused(&path))) {
                 return Some(why.to_owned());
             }
-            if let Some(why) = self.agent_holds_refused(allowed, path) {
+            if let Some(why) = self.agent_holds_refused(seen, allowed, at) {
                 return Some(why);
             }
         }
-        self.agent_refused(allowed, path, itself)
+        self.agent_refused(seen, allowed, at, itself)
     }
 
     /// The agent's authority an order names, or why it writes nothing: an
@@ -502,8 +753,18 @@ impl FileWriteState {
             if order.args.path.trim().is_empty() {
                 return Err(WriteError::Refused("name the folder's `path`".into()));
             }
+            named_by_number(&order.args.path)?;
+            let seen = self.seen();
             // Made in an allowed folder, or one of them there already.
-            fw::make_folder(&order.args.path, order.args.parents, &|path: &Path, itself: bool| AgentRoots::outside(roots.as_ref(), path, false).or_else(|| self.agent_refused(allowed, path, itself)))
+            let refused = fw::ByPlaceOrLink {
+                place: |path: &Path, itself: bool| {
+                    let at = seen.at(path);
+                    AgentRoots::outside(roots.as_ref(), &at, false).or_else(|| self.agent_refused(&seen, allowed, &at, itself))
+                },
+                link: |link: &Path| self.agent_link_refused(&seen, allowed, roots.as_ref(), link),
+            };
+            whole_way_refused(&order.args.path, &pill_files::expand(order.args.path.trim().trim_end_matches(['/', '\\'])), &refused)?;
+            fw::make_folder(&order.args.path, order.args.parents, &refused)
         });
         match done {
             Ok(done) => FileMkdirResult { id, reply: Some(FileMkdirReply { path: done.path.to_string_lossy().into_owned(), created: done.created }), error: None },
@@ -518,21 +779,37 @@ impl FileWriteState {
         let args = &order.args;
         let done = self.agent_of(&order.authority).and_then(|(allowed, roots)| {
             args.check().map_err(WriteError::Refused)?;
+            [&args.from, &args.to].into_iter().try_for_each(|path| named_by_number(path))?;
             let walls = self.walls_for(&order.authority);
+            let seen = self.seen();
+            let link = |link: &Path| self.agent_link_refused(&seen, allowed, roots.as_ref(), link);
             // A folder takes what it holds with it: held to more, chosen by
             // what `from` resolved to there ([`fw::MoveRules`]).
             let rules = fw::MoveRules {
                 walls: walls.as_ref(),
                 // The folder `to` lies in may be an allowed one itself (made
                 // or there already); a file moved is never one.
-                refused: &|path: &Path, itself: bool| AgentRoots::outside(roots.as_ref(), path, false).or_else(|| self.agent_refused(allowed, path, itself)),
+                refused: &fw::ByPlaceOrLink {
+                    place: |path: &Path, itself: bool| {
+                        let at = seen.at(path);
+                        AgentRoots::outside(roots.as_ref(), &at, false).or_else(|| self.agent_refused(&seen, allowed, &at, itself))
+                    },
+                    link,
+                },
                 // As named too, both ends, before anything is made or moved.
-                folder_refused: &|path: &Path, itself: bool| {
-                    let named = || [&args.from, &args.to].into_iter().find_map(|named| folder_move_refused(named).map(|why| format!("{named}: {why}")));
-                    itself.then(named).flatten().or_else(|| AgentRoots::outside(roots.as_ref(), path, itself)).or_else(|| self.agent_folder_refused(allowed, path, itself))
+                folder_refused: &fw::ByPlaceOrLink {
+                    place: |path: &Path, itself: bool| {
+                        let named = || [&args.from, &args.to].into_iter().find_map(|named| folder_move_refused(named).map(|why| format!("{named}: {why}")));
+                        let at = seen.at(path);
+                        itself.then(named).flatten().or_else(|| AgentRoots::outside(roots.as_ref(), &at, itself)).or_else(|| self.agent_folder_refused(&seen, allowed, &at, itself))
+                    },
+                    link,
                 },
                 note_folder: &|folder: &Path| self.note_folder(folder),
             };
+            if let (true, Some(folder)) = (args.create_parents, pill_files::expand(args.to.trim().trim_end_matches(['/', '\\'])).parent()) {
+                whole_way_refused(&args.to, folder, rules.refused)?;
+            }
             fw::move_entry(&args.from, &args.to, args.overwrite, args.create_parents, &self.history, &order.actor, args.note.as_deref(), &rules)
         });
         match done {
@@ -552,9 +829,15 @@ impl FileWriteState {
         let args = &order.args;
         let done = self.agent_of(&order.authority).and_then(|(allowed, roots)| {
             args.check().map_err(WriteError::Refused)?;
+            named_by_number(&args.path)?;
+            let seen = self.seen();
             // Deleted whole: never one that holds what is never read or Pill's state.
-            let refused = |path: &Path, itself: bool| {
-                AgentRoots::outside(roots.as_ref(), path, itself).or_else(|| itself.then(|| self.agent_holds_refused(allowed, path)).flatten()).or_else(|| self.agent_refused(allowed, path, itself))
+            let refused = fw::ByPlaceOrLink {
+                place: |path: &Path, itself: bool| {
+                    let at = seen.at(path);
+                    AgentRoots::outside(roots.as_ref(), &at, itself).or_else(|| itself.then(|| self.agent_holds_refused(&seen, allowed, &at)).flatten()).or_else(|| self.agent_refused(&seen, allowed, &at, itself))
+                },
+                link: |link: &Path| self.agent_link_refused(&seen, allowed, roots.as_ref(), link),
             };
             fw::delete_entry(&args.path, &self.history, &order.actor, args.note.as_deref(), args.expected_sha256.as_deref(), self.walls_for(&order.authority).as_ref(), &refused)
         });
@@ -576,20 +859,27 @@ impl FileWriteState {
     /// its roots is told of no file outside them, nor is an agent's held to
     /// folders ([`FileWriteState::agent_roots`]); an order that names no one
     /// is told of none.
-    fn read_target(&self, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
+    fn read_target(&self, seen: &Seen, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
         let path = match authority {
             WriteAuthority::Scoped { thread: Some(thread), .. } => in_folder(path, &self.data.join("threads").join(thread.as_str())),
-            _ => path.trim().strip_prefix("file://").unwrap_or(path.trim()).to_owned(),
+            _ => as_named(path).to_owned(),
         };
         let never = |named: &str| {
             let proof = crate::integrations::names_host_proof(&self.data, named).then_some(crate::integrations::HOST_PROOF_UNREADABLE);
             proof.or_else(|| crate::files::names_hub_agent_keys(&self.data, named).then_some(crate::files::HUB_AGENT_KEYS_UNREADABLE))
         };
-        // As named, before anything of it is looked at.
-        if let Some(why) = never(&path) {
+        // By where it lies and the way there, before anything of it is looked
+        // at; then as named, but a link, which is refused as one wherever it
+        // leads.
+        let named = pill_files::expand(&path);
+        let on_the_way = |(folder, name): (&Path, &std::ffi::OsStr)| fw::leads_to(folder).steps().any(|(_, at)| self.in_hub_keys(&at.join(name)));
+        if named.is_absolute() && named.parent().zip(named.file_name()).is_some_and(on_the_way) {
+            return Err(WriteError::Refused(format!("{path}: {}", crate::files::HUB_AGENT_KEYS_UNREADABLE)));
+        }
+        if let Some(why) = if is_link(&path) { None } else { never(&path) } {
             return Err(WriteError::Refused(format!("{path}: {why}")));
         }
-        let target = self.read_target_in(authority, &path)?;
+        let target = self.read_target_in(seen, authority, &path)?;
         if let Some(why) = never(&target.path().to_string_lossy()) {
             return Err(WriteError::Refused(format!("{path}: {why}")));
         }
@@ -599,13 +889,13 @@ impl FileWriteState {
         }
     }
 
-    fn read_target_in(&self, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
-        let Some(folder) = self.thread_folder_of(path) else {
+    fn read_target_in(&self, seen: &Seen, authority: &WriteAuthority, path: &str) -> Result<WriteTarget, WriteError> {
+        let Some(folder) = self.thread_folder_of(seen, path) else {
             if *authority == WriteAuthority::None {
                 return Err(WriteError::Refused("this order names no one who may be told of a file".into()));
             }
-            let target = self.member_target(path)?;
-            if self.data_roots().iter().any(|root| target.path().starts_with(root)) {
+            let target = self.member_target(seen, path)?;
+            if self.in_state(seen, &seen.at(target.path())) {
                 return Err(WriteError::Refused(format!("{path} is in Pill's own state")));
             }
             if let WriteAuthority::Scoped { roots, .. } = authority {
@@ -624,7 +914,7 @@ impl FileWriteState {
         if !theirs {
             return Err(WriteError::Refused(format!("{path} is in Pill's own state")));
         }
-        self.member_target(path)
+        self.member_target(seen, path)
     }
 
     /// The file a caller is told of: one it may write, or one it may be told
@@ -637,57 +927,81 @@ impl FileWriteState {
         // how to ask for one more.)
         let held = matches!(authority, WriteAuthority::Agent { roots: Some(_), .. });
         let nothing = || WriteError::Refused(format!("{path} {}", if held { OUTSIDE_ALLOWED } else { TOLD_NOTHING }));
-        if !self.tells_of(authority, path) {
+        let seen = self.seen();
+        if !self.tells_of(&seen, authority, path) {
             return Err(nothing());
         }
-        let told = match self.target_for(authority, path) {
+        let told = match self.target_seen(&seen, authority, path) {
             Ok(target) => Ok((target, true)),
-            Err(_) => self.read_target(authority, path).map(|target| (target, false)),
+            Err(_) => self.read_target(&seen, authority, path).map(|target| (target, false)),
         };
         // Refused for what was there, if the way to it is still where it was.
-        told.map_err(|why| if self.tells_of(authority, path) { why } else { nothing() })
+        told.map_err(|why| if self.tells_of(&seen, authority, path) { why } else { nothing() })
     }
 
     /// Whether `path` lies where `authority`'s caller is told of files, by its
     /// place alone: never in Pill's data on this machine but a thread's own
-    /// folder it may see, nor one of Pill's keys kept elsewhere; a thread's,
-    /// or an agent's held to folders, in those. Told alike of a path there or
-    /// not. (The checks of what is there come after, the same places among
-    /// them.)
-    fn tells_of(&self, authority: &WriteAuthority, path: &str) -> bool {
+    /// folder it may see, nor where keys and logins are, there or elsewhere,
+    /// nor one of Pill's keys kept elsewhere; a thread's, or an agent's held to
+    /// folders, in those. Told alike of a path there or not, and by each place
+    /// on the way there too ([`fw::Leads::steps`]). (The checks of what is there
+    /// come after, the same places among them.)
+    fn tells_of(&self, seen: &Seen, authority: &WriteAuthority, path: &str) -> bool {
         let path = match authority {
             WriteAuthority::None => return false,
             WriteAuthority::Scoped { thread: Some(thread), .. } => in_folder(path, &self.data.join("threads").join(thread.as_str())),
-            _ => path.trim().strip_prefix("file://").unwrap_or(path.trim()).to_owned(),
+            _ => as_named(path).to_owned(),
         };
         let named = pill_files::expand(&path);
         // Refused as it is written, with no look at the disk.
         if !named.is_absolute() {
             return true;
         }
-        let Some(place) = place_of(&named) else { return false };
-        if let Ok(rest) = place.strip_prefix(self.data.join("threads")) {
+        if pill_files::by_number(&named) {
+            return false;
+        }
+        let (Some(folder), Some(name)) = (named.parent(), named.file_name()) else { return false };
+        fw::leads_to(folder).steps().all(|(step, at)| match step {
+            fw::Step::Link => self.tells_in(seen, authority, &at.join(name), false) || self.leads_to_data(seen, at),
+            _ => self.tells_in(seen, authority, &at.join(name), true),
+        })
+    }
+
+    /// [`FileWriteState::tells_of`], for one place (a name in a resolved
+    /// folder, or in one as far as it is there); without `given`, one that is
+    /// only outside the folders `authority` was given is told of too.
+    fn tells_in(&self, seen: &Seen, authority: &WriteAuthority, place: &Path, given: bool) -> bool {
+        // Nor below a key, wherever it is kept: that it is a file is not said.
+        let at = seen.at(place);
+        let key = |key: &PathBuf| at.below(key).is_some() || at.below(fw::leads_to(key).at()).is_some() || place_of(key).is_some_and(|key| at.below(&key).is_some());
+        if crate::files::pill_secret_files(self.key_file.get().map(PathBuf::as_path)).iter().any(key) {
+            return false;
+        }
+        if let Some(rest) = self.below_threads(seen, &at) {
             let mut parts = rest.components();
-            let (Some(std::path::Component::Normal(of)), Some(_)) = (parts.next(), parts.next()) else { return false };
+            let (Some(std::path::Component::Normal(of)), inside) = (parts.next(), parts.as_path()) else { return false };
+            if inside.as_os_str().is_empty() {
+                return false;
+            }
             let of = of.to_string_lossy();
-            return own_folder(&self.data, &of).is_some()
+            return own_folder(&self.data, &of).is_some_and(|own| place.starts_with(&own) && !self.leaves_own(seen, &at, &own))
+                && !pill_proto::path_is_secret(&inside.to_string_lossy().replace('\\', "/"))
+                && (seen.threads_kept_unread() || !at.denied())
                 && match authority {
                     WriteAuthority::Member => true,
                     WriteAuthority::Scoped { thread, .. } => thread.as_ref().is_some_and(|thread| thread.as_str() == of),
                     // One held to folders, only where they hold it too.
                     WriteAuthority::Agent { allowed_threads, roots, thread } => {
-                        allowed_threads.iter().any(|thread| *thread == of) && roots.as_ref().is_none_or(|roots| self.roots_of(roots, thread.as_ref()).hold(&place))
+                        allowed_threads.iter().any(|thread| *thread == of) && (!given || roots.as_ref().is_none_or(|roots| self.roots_of(roots, thread.as_ref()).hold(place)))
                     }
                     WriteAuthority::None => false,
                 };
         }
-        let keys = crate::files::pill_secret_files(self.key_file.get().map(PathBuf::as_path));
-        if place.starts_with(&self.data) || self.data_roots().iter().any(|root| place.starts_with(root)) || keys.iter().any(|key| place == *key || place_of(key).is_some_and(|key| place == key)) {
+        if self.in_state(seen, &at) || at.denied() {
             return false;
         }
         match authority {
-            WriteAuthority::Scoped { roots, thread } => self.roots_of(roots, thread.as_ref()).hold(&place),
-            WriteAuthority::Agent { roots: Some(roots), thread, .. } => self.roots_of(roots, thread.as_ref()).hold(&place),
+            WriteAuthority::Scoped { roots, thread } | WriteAuthority::Agent { roots: Some(roots), thread, .. } => !given || self.roots_of(roots, thread.as_ref()).hold(place),
             _ => true,
         }
     }
@@ -917,15 +1231,16 @@ impl AgentRoots {
         self.roots.iter().chain(&self.own).any(|root| path.starts_with(root))
     }
 
-    /// Why an agent held to `held` never changes `path`: outside every
+    /// Why an agent held to `held` never changes the place `at`: outside every
     /// folder it is allowed, or (`itself`: what is moved, replaced or
     /// deleted) one of those folders itself, or one that holds it.
-    fn outside(held: Option<&AgentRoots>, path: &Path, itself: bool) -> Option<String> {
+    fn outside(held: Option<&AgentRoots>, at: &Whereabouts, itself: bool) -> Option<String> {
         let held = held?;
-        if !held.hold(path) {
+        if !held.hold(at.path()) {
             return Some(format!("it {OUTSIDE_ALLOWED}"));
         }
-        let is_one = itself && held.roots.iter().chain(&held.own).any(|root| root == path || root.starts_with(path));
+        // (By any name: a folder allowed may be mounted inside another.)
+        let is_one = itself && held.roots.iter().chain(&held.own).any(|root| at.holds(root));
         is_one.then(|| "it is a folder this thread was allowed, or holds one: only what is inside is moved or deleted".to_owned())
     }
 }
@@ -982,35 +1297,109 @@ pub(crate) fn own_folder(data: &Path, thread: &str) -> Option<PathBuf> {
     (own.parent() == Some(threads.as_path()) && own.file_name() == Some(std::ffi::OsStr::new(thread)) && own.is_dir()).then_some(own)
 }
 
+/// Whether the threads' own folders (`threads`, resolved) are kept inside a
+/// place that is never read ([`Whereabouts::denied`], as in `~/.pill`): so a
+/// path in one is not refused for lying there. Not where `threads` is such a
+/// place itself or holds one (a link to a home, or to the disk it is on):
+/// that one is no thread's. One only mounted in a thread's folder says nothing
+/// of the others.
+fn threads_kept_unread(threads: &Whereabouts) -> bool {
+    threads.denied() && !threads.keeps_denied()
+}
+
+/// Refused when `path` names a file by its number ([`pill_files::by_number`]),
+/// before anything is looked at: which one it is would say what is there.
+fn named_by_number(path: &str) -> Result<(), WriteError> {
+    match pill_files::by_number(&pill_files::expand(path.trim())) {
+        true => Err(WriteError::Refused(format!("{path} is never changed: {HOLDS_KEYS}"))),
+        false => Ok(()),
+    }
+}
+
+/// Refused when the folder `path` (named `shown`), to be made with those above it, leads where
+/// `refused` lets nothing be: asked of the whole way before the first is made,
+/// so none is on the way to one refused (a disk away, a Mac's other name for a
+/// folder). One with a `..` is refused as it is written ([`fw::make_folder`]).
+fn whole_way_refused(shown: &str, path: &Path, refused: &dyn fw::Refusal) -> Result<(), WriteError> {
+    if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Ok(());
+    }
+    let why = fw::leads_to(path).steps().find_map(|(step, at)| match step {
+        fw::Step::Link => refused.link(at),
+        _ => refused.place(at, false),
+    });
+    why.map_or(Ok(()), |why| Err(WriteError::Refused(format!("{shown} is never written: {why}"))))
+}
+
+/// Why an agent changes nothing where nothing is ever read.
+const HOLDS_KEYS: &str = "it holds keys, logins or Pill's own state";
+
+/// Why nothing is saved where nothing is ever read.
+const NEVER_WRITTEN: &str = "holds keys, logins or Pill's own state, and is never written";
+
+/// Why what [`kept_for_thread`] names is never changed.
+const KEPT_FOR_THREAD: &str = "the node keeps it for the thread, as Pill's own state";
+
+/// Whether `rest`, a path in a thread's own folder, is what the node keeps
+/// there for the thread: the hub's skills laid out for it
+/// ([`crate::harness_tools::HUB_SKILLS_OWN`]), the record of them
+/// ([`crate::harness_tools::HUB_RECORD`]) and the note of the git folder its
+/// worktree was made from ([`crate::git::worktree_common_pin`]), each with
+/// all below it; and the worktree, only where it is `itself` what is made,
+/// replaced, moved or deleted: what is in it is the thread's to change. (The
+/// harnesses' homes are held as what holds keys is:
+/// [`pill_proto::node_files::THREAD_OVERLAYS`].) Matched as a drive that
+/// folds case and letters reads a name.
+fn kept_for_thread(rest: &Path, itself: bool) -> bool {
+    let mut parts = rest.components();
+    let Some(std::path::Component::Normal(name)) = parts.next() else { return false };
+    let name = pill_proto::wire::folded(&name.to_string_lossy()).to_lowercase();
+    if name == WORKTREE {
+        return itself && parts.next().is_none();
+    }
+    let pin = crate::git::worktree_common_pin(Path::new(WORKTREE));
+    [Path::new(crate::harness_tools::HUB_SKILLS_OWN), Path::new(crate::harness_tools::HUB_RECORD), &pin].contains(&Path::new(&name))
+}
+
+/// Whether `rest`, a path in a thread's own folder, is in its harnesses' homes
+/// ([`pill_proto::node_files::THREAD_OVERLAYS`]), as [`kept_for_thread`] reads
+/// a name.
+fn is_overlays(rest: &Path) -> bool {
+    let name = rest.components().next().map(|name| pill_proto::wire::folded(&name.as_os_str().to_string_lossy()).to_lowercase());
+    name.as_deref() == Some(pill_proto::node_files::THREAD_OVERLAYS)
+}
+
 /// Why a caller is told nothing of a file, whatever is there
 /// ([`FileWriteState::told_target`]).
 const TOLD_NOTHING: &str = "is not in a folder whose files may be told of here";
 
 /// Where `path` lies: its folder as it really is, links followed, as far as
-/// it is there, and the rest as named. None where that is not known: a link
-/// on the way that leads nowhere (what it names is not there, which is not
-/// said), or a `..` past what is there.
+/// it is there ([`fw::leads_to`]), and its name.
 fn place_of(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?;
-    let mut at = path.parent()?;
-    let mut rest = vec![name];
-    loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            return Some(rest.iter().rev().fold(real, |path, part| path.join(part)));
-        }
-        if at.symlink_metadata().is_ok_and(|is| is.file_type().is_symlink()) {
-            return None;
-        }
-        // (None for a `..`.)
-        rest.push(at.file_name()?);
-        at = at.parent()?;
-    }
+    Some(fw::leads_to(path.parent()?).at().join(path.file_name()?))
+}
+
+/// Whether what `path` names (as a request does, `~` too) is a link.
+fn is_link(path: &str) -> bool {
+    pill_files::expand(path.trim()).symlink_metadata().is_ok_and(|is| is.file_type().is_symlink())
+}
+
+/// Whether the place `at` is the folder `root` or lies in it, by any name; on
+/// Windows in any letter case ([`below`]), as a root may not be made yet.
+fn lies_in(at: &Whereabouts, root: &Path) -> bool {
+    at.below(root).is_some() || below(at.path(), root).is_some()
+}
+
+/// The path a request names: a `file://` address taken as its path, with no
+/// space about it, before that or after.
+fn as_named(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix("file://").map_or(path, str::trim)
 }
 
 /// `path` as it is when absolute or under the home folder (`~`), else in `folder`.
 fn in_folder(path: &str, folder: &Path) -> String {
-    let path = path.trim();
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let path = as_named(path);
     if path.starts_with('/') || path.starts_with('~') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') {
         return path.to_owned();
     }
@@ -1143,11 +1532,11 @@ fn refusal_because(frame: &HubFrame, id: &str, failure: FileWriteFailure) -> Nod
     }
 }
 
-/// A resolved `path` inside this machine's own home, as `~/...`: none
-/// elsewhere, or with no home.
-fn under_own_home(path: &Path) -> Option<String> {
+/// The resolved place `at` inside this machine's own home, by any name, as `~/...`:
+/// none elsewhere, or with no home.
+fn under_own_home(at: &Whereabouts) -> Option<String> {
     let home = std::fs::canonicalize(pill_files::expand("~")).ok()?;
-    let rest = path.strip_prefix(home).ok()?;
+    let rest = at.below(&home)?;
     Some(format!("~/{}", rest.to_string_lossy()))
 }
 
@@ -1176,6 +1565,35 @@ mod tests {
     }
 
     const THREAD: &str = "thr_01JD0000000000000000000001";
+
+    // What one order asks, asked alone.
+
+    #[cfg(unix)]
+    fn thread_folder_of(state: &FileWriteState, path: &str) -> Option<PathBuf> {
+        state.thread_folder_of(&state.seen(), path)
+    }
+
+    #[cfg(unix)]
+    fn place_refused(state: &FileWriteState, authority: &WriteAuthority, path: &str) -> Option<String> {
+        state.place_refused(&state.seen(), authority, path)
+    }
+
+    #[cfg(unix)]
+    fn tells_of(state: &FileWriteState, authority: &WriteAuthority, path: &str) -> bool {
+        state.tells_of(&state.seen(), authority, path)
+    }
+
+    fn agent_refused(state: &FileWriteState, allowed: &[String], path: &Path, itself: bool) -> Option<String> {
+        state.agent_refused(&state.seen(), allowed, &Whereabouts::of(path), itself)
+    }
+
+    fn agent_folder_refused(state: &FileWriteState, allowed: &[String], path: &Path, itself: bool) -> Option<String> {
+        state.agent_folder_refused(&state.seen(), allowed, &Whereabouts::of(path), itself)
+    }
+
+    fn agent_holds_refused(state: &FileWriteState, allowed: &[String], path: &Path) -> Option<String> {
+        state.agent_holds_refused(&state.seen(), allowed, &Whereabouts::of(path))
+    }
 
     /// Stages `body` in one chunk as `actor` under `authority`: its token.
     fn stage(state: &FileWriteState, authority: &WriteAuthority, actor: &str, path: &str, body: &[u8]) -> Result<String, FileWriteFailure> {
@@ -1229,6 +1647,59 @@ mod tests {
         assert!(!unmade.exists() && std::fs::read_to_string(&theirs).unwrap() == "theirs" && work.join("mine.json").is_file());
         crate::integrations::drop_short_tmp(&data, "agent-browser");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder Windows VMs' sockets are in is Pill's by any letter case, made
+    /// yet or not, and whatever case the one it is in has (`install.ps1` makes
+    /// `pill`): no one puts anything where it goes, and no agent moves or
+    /// deletes it or what holds it.
+    #[test]
+    fn nothing_is_changed_where_vm_sockets_are_in_any_letter_case() {
+        use pill_proto::node_files::{FileDeleteArgs, FileMkdirArgs, FileMoveArgs};
+        for (pill, s, made) in [("Pill", "S", false), ("pill", "s", false), ("PILL", "S", false), ("pill", "s", true)] {
+            let deep = crate::vm::sockets::testing::Deep::new();
+            let local = std::fs::canonicalize(&deep.local).unwrap();
+            let (pill, work) = (local.join(pill), local.join("work"));
+            let s = pill.join(s);
+            for folder in [&pill, &work.join("tree").join("g")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(work.join("mine.txt"), "mine").unwrap();
+            if made {
+                std::fs::create_dir(&s).unwrap();
+                std::fs::write(s.join("x.s"), "theirs").unwrap();
+            }
+            let state = FileWriteState::with_budget(&deep.data, 1 << 20).unwrap();
+            let agent = WriteAuthority::agent(Vec::new());
+            let scoped = WriteAuthority::Scoped { roots: vec![text(&pill)], thread: None };
+            for authority in [&agent, &scoped, &WriteAuthority::Member] {
+                for path in [s.clone(), s.join("x.s"), s.join("0123456789ab").join("x.s")] {
+                    let said = state.target_for(authority, &text(&path)).err().map(|err| failure(&err).message).unwrap_or_default();
+                    assert!(said.contains("Pill's own state"), "{authority:?}: {}: {said:?}", path.display());
+                }
+                assert!(state.target_for(authority, &text(&pill.join("notes.txt"))).is_ok(), "{authority:?}: beside it");
+            }
+            let mkdir = |path: &Path| state.mkdir(&FileMkdirOrder { id: "m".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMkdirArgs { path: text(path), parents: true } }).error;
+            let moved = |from: &Path, to: &Path| state.move_entry(&FileMoveOrder { id: "v".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMoveArgs { from: text(from), to: text(to), create_parents: true, ..FileMoveArgs::default() } }).error;
+            let deleted = |path: &Path| state.delete(&FileDeleteOrder { id: "d".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileDeleteArgs { path: text(path), ..FileDeleteArgs::default() } }).error;
+            let refused = |what: &str, error: Option<FileWriteFailure>| assert!(error.as_ref().is_some_and(|error| error.message.contains("Pill's own state")), "{what}, {} (made: {made}): {error:?}", s.display());
+            refused("made", mkdir(&s.join("planted")));
+            refused("a file moved there", moved(&work.join("mine.txt"), &s.join("mine.txt")));
+            refused("a folder moved there", moved(&work.join("tree"), &s.join("tree")));
+            refused("what holds it moved", moved(&pill, &work.join("taken")));
+            refused("what holds it deleted", deleted(&pill));
+            if made {
+                refused("deleted from it", deleted(&s.join("x.s")));
+                refused("moved out of it", moved(&s.join("x.s"), &work.join("taken.txt")));
+                assert_eq!(std::fs::read(s.join("x.s")).unwrap(), b"theirs");
+            } else {
+                refused("a file moved in its place", moved(&work.join("mine.txt"), &s));
+                refused("a folder moved in its place", moved(&work.join("tree"), &s));
+                refused("made itself", mkdir(&s));
+                assert!(!s.exists(), "{}", s.display());
+            }
+            assert_eq!(moved(&work.join("tree"), &pill.join("app")).map(|error| error.message), None, "beside it, as ever");
+        }
     }
 
     /// The history folder is the node's own (0700), outside every place;
@@ -1306,16 +1777,16 @@ mod tests {
         let allowed = vec![THREAD.to_owned()];
         let own = std::fs::canonicalize(data.join("threads").join(THREAD)).unwrap();
         let threads = std::fs::canonicalize(data.join("threads")).unwrap();
-        assert_eq!(state.agent_refused(&allowed, &work.join("x"), true), None);
-        assert_eq!(state.agent_refused(&allowed, &own.join("x"), true), None, "inside its own folder");
-        assert!(state.agent_refused(&allowed, &own, true).is_some(), "never the own folder itself");
-        assert_eq!(state.agent_refused(&allowed, &own, false), None, "a folder it lies in");
-        assert!(state.agent_refused(&allowed, &threads.join(OTHER).join("x"), true).is_some());
-        assert!(state.agent_refused(&allowed, &own.join(".ssh").join("id"), true).is_some(), "nothing below it that holds keys");
-        assert!(state.agent_refused(&allowed, &data, true).is_some() && state.agent_refused(&allowed, &dir, true).is_some(), "never a folder holding the node's state");
-        assert_eq!(state.agent_refused(&allowed, &dir, false), None, "a folder it lies in may hold it");
-        assert!(state.agent_folder_refused(&allowed, &work.join(".config"), true).is_some(), "a folder that splits one never written");
-        assert_eq!(state.agent_folder_refused(&allowed, &work.join("src"), true), None);
+        assert_eq!(agent_refused(&state, &allowed, &work.join("x"), true), None);
+        assert_eq!(agent_refused(&state, &allowed, &own.join("x"), true), None, "inside its own folder");
+        assert!(agent_refused(&state, &allowed, &own, true).is_some(), "never the own folder itself");
+        assert_eq!(agent_refused(&state, &allowed, &own, false), None, "a folder it lies in");
+        assert!(agent_refused(&state, &allowed, &threads.join(OTHER).join("x"), true).is_some());
+        assert!(agent_refused(&state, &allowed, &own.join(".ssh").join("id"), true).is_some(), "nothing below it that holds keys");
+        assert!(agent_refused(&state, &allowed, &data, true).is_some() && agent_refused(&state, &allowed, &dir, true).is_some(), "never a folder holding the node's state");
+        assert_eq!(agent_refused(&state, &allowed, &dir, false), None, "a folder it lies in may hold it");
+        assert!(agent_folder_refused(&state, &allowed, &work.join(".config"), true).is_some(), "a folder that splits one never written");
+        assert_eq!(agent_folder_refused(&state, &allowed, &work.join("src"), true), None);
 
         // Never a folder holding what is never read (a home's Library's
         // Application Support holds Pill's own), nor a hub's data kept
@@ -1323,19 +1794,19 @@ mod tests {
         // inside such a folder is fine (Seamless writes P1-2).
         let home = pill_files::expand("~");
         let support = home.join("Library").join("Application Support");
-        assert!(state.agent_folder_refused(&allowed, &support, true).is_some(), "~/Library/Application Support holds Pill's own state");
-        assert!(state.agent_holds_refused(&allowed, &support).is_some() && state.agent_holds_refused(&allowed, &home).is_some());
-        assert_eq!(state.agent_refused(&allowed, &support, false), None, "a folder a made folder lies in");
-        assert_eq!(state.agent_refused(&allowed, &support.join("MyApp"), true), None, "a harmless folder made inside it");
-        assert_eq!(state.agent_refused(&allowed, &home.join(".config").join("myapp"), true), None);
-        assert_eq!(state.agent_holds_refused(&allowed, &work.join("src")), None);
+        assert!(agent_folder_refused(&state, &allowed, &support, true).is_some(), "~/Library/Application Support holds Pill's own state");
+        assert!(agent_holds_refused(&state, &allowed, &support).is_some() && agent_holds_refused(&state, &allowed, &home).is_some());
+        assert_eq!(agent_refused(&state, &allowed, &support, false), None, "a folder a made folder lies in");
+        assert_eq!(agent_refused(&state, &allowed, &support.join("MyApp"), true), None, "a harmless folder made inside it");
+        assert_eq!(agent_refused(&state, &allowed, &home.join(".config").join("myapp"), true), None);
+        assert_eq!(agent_holds_refused(&state, &allowed, &work.join("src")), None);
         let hub = dir.join("hub");
         std::fs::create_dir_all(hub.join("data")).unwrap();
-        assert!(state.agent_folder_refused(&allowed, &hub, true).is_some(), "a hub's data kept beside the node's");
-        assert!(state.agent_holds_refused(&allowed, &hub.join("data")).is_some());
-        assert!(state.agent_refused(&allowed, &hub.join("data").join("x"), true).is_some());
+        assert!(agent_folder_refused(&state, &allowed, &hub, true).is_some(), "a hub's data kept beside the node's");
+        assert!(agent_holds_refused(&state, &allowed, &hub.join("data")).is_some());
+        assert!(agent_refused(&state, &allowed, &hub.join("data").join("x"), true).is_some());
         assert!(refused(&hub.join("record.db")), "never written into a hub's data");
-        assert!(state.agent_holds_refused(&allowed, &dir).is_some(), "a folder above the node's and the hub's data");
+        assert!(agent_holds_refused(&state, &allowed, &dir).is_some(), "a folder above the node's and the hub's data");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1513,6 +1984,2040 @@ mod tests {
         assert!(mv("~/c2", "~/c3").reply.is_some());
     }
 
+    /// A home folder by its path (`/home/<name>`, `/root`, `/Users/<name>`)
+    /// for a test to keep a `.pill` in, as only there it is Pill's own state
+    /// ([`pill_proto::path_is_secret`]): never in the temporary folder. A
+    /// new one where one may be made, else this user's own while it holds no
+    /// `.pill`. Whatever the test made is gone with it.
+    #[cfg(unix)]
+    struct ShapedHome {
+        /// As it resolves.
+        home: PathBuf,
+        /// Made for the test, not this user's own.
+        fresh: bool,
+    }
+
+    #[cfg(unix)]
+    impl ShapedHome {
+        /// What [`own_folder_in_the_real_layout`] makes straight in the
+        /// `.pill`, or would were it not refused: left there, the next run
+        /// would take it for this user's own Pill, and skip.
+        const MADE: [&str; 5] = ["node", "hub", "file.png", "new", "put"];
+
+        /// None where no new home can be made and this user's own is there
+        /// with a Pill in it, or is no home by its path (as `/var/home/<name>`
+        /// is not, what `/home` may be a link to).
+        fn new() -> Option<ShapedHome> {
+            let shaped = |home: &Path| pill_proto::path_is_secret(&text(&home.join(".pill")));
+            let fresh = PathBuf::from(format!("/home/pill-node-fw-{}", std::process::id()));
+            if std::fs::create_dir(&fresh).is_ok() {
+                if let Some(home) = std::fs::canonicalize(&fresh).ok().filter(|home| shaped(home)) {
+                    let made = ShapedHome { home, fresh: true };
+                    std::fs::create_dir(made.home.join(".pill")).unwrap();
+                    return Some(made);
+                }
+                let _ = std::fs::remove_dir(&fresh);
+            }
+            let home = std::fs::canonicalize(pill_files::expand("~")).ok().filter(|home| shaped(home))?;
+            let pill = home.join(".pill");
+            match std::fs::create_dir(&pill) {
+                Ok(()) => Some(ShapedHome { home, fresh: false }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(err) => panic!("no home to test in: {}: {err}", pill.display()),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ShapedHome {
+        fn drop(&mut self) {
+            if self.fresh {
+                let _ = std::fs::remove_dir_all(&self.home);
+                return;
+            }
+            // This user's own: what else came to be in its `.pill` meanwhile
+            // stays, and the folder with it.
+            let pill = self.home.join(".pill");
+            for made in Self::MADE.map(|name| pill.join(name)) {
+                if std::fs::remove_dir_all(&made).is_err() {
+                    let _ = std::fs::remove_file(&made);
+                }
+            }
+            let _ = std::fs::remove_dir(&pill);
+        }
+    }
+
+    /// Every file (with what it holds) and folder at or below `at`.
+    #[cfg(unix)]
+    fn tree(at: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut left = vec![at.to_owned()];
+        while let Some(path) = left.pop() {
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                left.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+            }
+            let holds = kind.is_file().then(|| std::fs::read(&path).unwrap());
+            out.insert(path, holds);
+        }
+        out
+    }
+
+    /// Where a node keeps its data in the home folder's `.pill`, as one runs
+    /// for real, an agent makes, moves and deletes what lies straight inside
+    /// the own folder of a thread it sees, as it does deeper in it: never
+    /// that folder itself, another thread's, one that holds keys in it, nor
+    /// anything else of Pill's state. `HOME` is the whole process's, so this
+    /// runs itself again as a child, once for each place a node's data is, and
+    /// once with nothing in the environment that names either.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_changes_what_lies_straight_in_its_own_folder_in_the_real_layout() {
+        const HOME: &str = "PILL_TEST_OWN_FOLDER_HOME";
+        const NAME: &str = "file_write::tests::an_agent_changes_what_lies_straight_in_its_own_folder_in_the_real_layout";
+        if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
+            let Some(data) = std::env::var_os("PILL_NODE_DATA").map(PathBuf::from) else { return another_nodes_threads_named_by_nothing(&home) };
+            own_folder_in_the_real_layout(&home, &data);
+            what_the_node_keeps_is_shut_and_its_worktree_open(&data);
+            a_folder_made_says_nothing_of_anothers(&data);
+            let work = scratch("orders-home");
+            no_order_says_what_is_there_where_it_is_refused(&work, &data);
+            let _ = std::fs::remove_dir_all(&work);
+            return;
+        }
+        let Some(shaped) = ShapedHome::new() else {
+            eprintln!("SKIPPED (no home can be made, and this user's own holds a Pill or is no home by its path)");
+            return;
+        };
+        let pill = shaped.home.join(".pill");
+        for (data, hub) in [(Some(pill.join("node")), None), (Some(pill.join("hub").join("local-node").join("data")), Some(pill.join("hub"))), (None, None)] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", NAME, "--nocapture"]).env(HOME, &shaped.home).env("HOME", &shaped.home).env_remove("PILL_NODE_DATA").env_remove("PILL_HUB_DATA");
+            child.envs(data.iter().map(|data| ("PILL_NODE_DATA", data))).envs(hub.iter().map(|hub| ("PILL_HUB_DATA", hub)));
+            let out = child.output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{data:?}: {said}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn own_folder_in_the_real_layout(home: &Path, data: &Path) {
+        use pill_proto::node_files::{EntryKind, FileDeleteArgs, FileMkdirArgs, FileMoveArgs};
+        const OTHER: &str = "thr_01JD0000000000000000000002";
+        let pill = home.join(".pill");
+        let threads = data.join("threads");
+        let (own, other) = (threads.join(THREAD), threads.join(OTHER));
+        for folder in [own.join("empty-dir"), own.join("dir-a"), other.join("empty"), threads.join("not-a-thread")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let state = FileWriteState::with_budget(data, 1 << 20).unwrap();
+        // Or this proves nothing: the folder is one only Pill's own state
+        // is, and is what a node here takes it for.
+        assert_eq!(std::fs::canonicalize(&own).unwrap(), own, "named as it resolves");
+        assert!(pill_proto::path_is_secret(&text(&own)), "{} is no part of a home's `.pill`", own.display());
+        assert!(pill_files::denied(&own) && write_path_refused(&text(&own)).is_some());
+
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let actor = format!("thread:{THREAD}");
+        let delete_as = |authority: &WriteAuthority, path: &Path, sha: Option<String>| state.delete(&FileDeleteOrder { id: "d".into(), actor: actor.clone(), authority: authority.clone(), args: FileDeleteArgs { path: text(path), expected_sha256: sha, ..FileDeleteArgs::default() } });
+        let move_as = |authority: &WriteAuthority, from: &Path, to: &Path, create_parents: bool| state.move_entry(&FileMoveOrder { id: "v".into(), actor: actor.clone(), authority: authority.clone(), args: FileMoveArgs { from: text(from), to: text(to), create_parents, ..FileMoveArgs::default() } });
+        let mkdir_as = |authority: &WriteAuthority, path: &Path| state.mkdir(&FileMkdirOrder { id: "m".into(), actor: actor.clone(), authority: authority.clone(), args: FileMkdirArgs { path: text(path), parents: true } });
+        let deleted = |path: &Path| delete_as(&agent, path, None);
+        let moved = |from: &Path, to: &Path, create_parents: bool| move_as(&agent, from, to, create_parents);
+        let made = |path: &Path| mkdir_as(&agent, path);
+
+        // A file straight inside it, deleted while it is the one read, and kept.
+        let shot = own.join("instabox-t3os-launch-1600x900.png");
+        std::fs::write(&shot, b"a picture").unwrap();
+        let seen = state.stat(&FileStatOrder { id: "s".into(), authority: agent.clone(), args: FileStatArgs { path: text(&shot), ..FileStatArgs::default() } }).reply.unwrap();
+        assert!(delete_as(&agent, &shot, Some("0".repeat(64))).error.is_some() && shot.exists(), "not the one read");
+        let gone = delete_as(&agent, &shot, Some(seen.version.sha256.clone()));
+        let gone = gone.reply.unwrap_or_else(|| panic!("{:?}", gone.error));
+        assert!(gone.kind == EntryKind::File && !shot.exists());
+        let history = state.history(&FileHistoryOrder { id: "h".into(), authority: agent.clone(), args: FileHistoryArgs { path: text(&shot), ..FileHistoryArgs::default() } }).reply.unwrap();
+        assert_eq!(history.entries.iter().map(|kept| Some(kept.snapshot_id.clone())).collect::<Vec<_>>(), [gone.snapshot_id], "kept first");
+        // An empty folder.
+        assert_eq!(deleted(&own.join("empty-dir")).error, None);
+        assert!(!own.join("empty-dir").exists());
+        // A file and a folder, moved within it.
+        std::fs::write(own.join("a.png"), b"a").unwrap();
+        for (from, to, create_parents) in [("a.png", "b.png", false), ("b.png", "c.png", true), ("dir-a", "dir-b", false), ("dir-b", "dir-c", true)] {
+            assert_eq!(moved(&own.join(from), &own.join(to), create_parents).error, None, "{from} to {to}");
+            assert!(!own.join(from).exists() && own.join(to).exists(), "{from} to {to}");
+        }
+        assert_eq!(std::fs::read(own.join("c.png")).unwrap(), b"a");
+        // Folders made in it; it itself, there already, is left as it is.
+        for path in [own.join("sub"), own.join("nested").join("child")] {
+            let done = made(&path);
+            assert!(done.reply.unwrap_or_else(|| panic!("{:?}", done.error)).created && path.is_dir());
+        }
+        let before = tree(&pill);
+        let there = made(&own);
+        let there = there.reply.unwrap_or_else(|| panic!("{:?}", there.error));
+        assert_eq!((there.path, there.created), (text(&own), false), "as a write with `create_parents` straight inside it asks");
+        assert_eq!(tree(&pill), before);
+
+        // What stays shut, there for each to be tried on.
+        for folder in [".pill-overlays", ".ssh", ".git/hooks"] {
+            std::fs::create_dir_all(own.join(folder).join("empty")).unwrap();
+            std::fs::write(own.join(folder).join("x"), b"x").unwrap();
+        }
+        for name in [".env", "deploy.pem"] {
+            std::fs::write(own.join(name), b"x").unwrap();
+        }
+        for folder in [pill.clone(), data.to_owned(), threads.clone(), threads.join("not-a-thread"), other.clone()] {
+            std::fs::write(folder.join("file.png"), b"x").unwrap();
+        }
+        std::os::unix::fs::symlink(&other, own.join("theirs")).unwrap();
+        let before = tree(&pill);
+        let refused = |error: Option<FileWriteFailure>, what: &str, path: &Path| {
+            let error = error.unwrap_or_else(|| panic!("{what} {}", path.display()));
+            assert_eq!(error.kind, FileWriteErrorKind::Refused, "{what} {}: {}", path.display(), error.message);
+            assert_eq!(tree(&pill), before, "{what} {}: nothing changed", path.display());
+            error.message
+        };
+        // Never the folder itself.
+        refused(deleted(&own).error, "deleted", &own);
+        refused(moved(&own, &own.with_file_name("thr_01JD0000000000000000000003"), false).error, "moved", &own);
+        refused(moved(&own, &own.join("sub").join("in"), true).error, "moved", &own);
+        // Nor in any folder but it, by a link in it neither.
+        for folder in [pill.clone(), data.to_owned(), threads.clone(), threads.join("not-a-thread"), other.clone(), own.join("theirs"), own.join(".pill-overlays"), own.join(".ssh"), own.join(".git").join("hooks")] {
+            let file = if folder.starts_with(&own) && !folder.ends_with("theirs") { folder.join("x") } else { folder.join("file.png") };
+            let mut whys = vec![refused(deleted(&file).error, "deleted", &file)];
+            for create_parents in [false, true] {
+                whys.push(refused(moved(&file, &own.join("taken"), create_parents).error, "moved", &file));
+                whys.push(refused(moved(&own.join("c.png"), &folder.join("put"), create_parents).error, "moved into", &folder));
+                whys.push(refused(moved(&own.join("dir-c"), &folder.join("put"), create_parents).error, "moved into", &folder));
+            }
+            whys.push(refused(made(&folder.join("new")).error, "made in", &folder));
+            whys.push(refused(made(&folder.join("new").join("deep")).error, "made in", &folder));
+            whys.push(refused(made(&folder).error, "made", &folder));
+            if folder == other || folder.ends_with("theirs") {
+                assert!(whys.iter().all(|why| why.contains("it is in Pill's own state")), "{whys:?}");
+            }
+        }
+        for folder in [other.join("empty"), own.join(".ssh").join("empty"), own.join(".pill-overlays"), own.join(".ssh"), own.join(".git")] {
+            refused(deleted(&folder).error, "deleted", &folder);
+            refused(moved(&folder, &own.join("taken"), true).error, "moved", &folder);
+        }
+        // Nor a file straight inside it whose name says it holds secrets.
+        for name in [".env", "deploy.pem"] {
+            refused(deleted(&own.join(name)).error, "deleted", &own.join(name));
+            refused(moved(&own.join(name), &own.join("taken"), true).error, "moved", &own.join(name));
+        }
+        for name in [".env.local", "id_rsa", ".bashrc", ".ssh", ".netrc"] {
+            refused(moved(&own.join("c.png"), &own.join(name), true).error, "moved to", &own.join(name));
+        }
+        // A lookalike of Pill's state is no thread's folder.
+        let folded = PathBuf::from(text(&own).replace(".pill", ".p\u{200B}ill"));
+        assert!(pill_proto::wire::write_folder_refused(&text(&folded)).is_some() && agent_refused(&state, &[THREAD.to_owned()], &folded, false).is_some());
+
+        // Fine-grained: its own folder is its own still, and another's it
+        // sees is not one it was given.
+        let held = |roots: Vec<String>, thread: &str| WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned(), OTHER.to_owned()], roots: Some(roots), thread: Some(ThreadId::parse(thread).unwrap()) };
+        let mine = held(Vec::new(), THREAD);
+        let theirs = held(vec![text(&own.join("sub"))], OTHER);
+        for why in [
+            refused(delete_as(&mine, &other.join("file.png"), None).error, "deleted", &other),
+            refused(move_as(&mine, &own.join("c.png"), &other.join("c.png"), true).error, "moved into", &other),
+            refused(mkdir_as(&mine, &other.join("new")).error, "made in", &other),
+            refused(delete_as(&theirs, &own.join("c.png"), None).error, "deleted", &own),
+            refused(mkdir_as(&theirs, &own.join("new")).error, "made in", &own),
+        ] {
+            assert!(why.contains(OUTSIDE_ALLOWED), "{why}");
+        }
+        refused(delete_as(&mine, &own, None).error, "deleted", &own);
+        assert!(!mkdir_as(&mine, &own).reply.unwrap().created);
+        assert!(mkdir_as(&theirs, &own.join("sub").join("given")).reply.unwrap().created);
+        assert_eq!(move_as(&mine, &own.join("c.png"), &own.join("d.png"), true).error, None);
+        assert_eq!(delete_as(&mine, &own.join("d.png"), None).error, None);
+
+        // Another node's data is never this one's, the same thread's too.
+        let elsewhere = scratch("own-folder-elsewhere");
+        std::fs::create_dir_all(elsewhere.join("node").join("threads").join(THREAD)).unwrap();
+        std::fs::write(own.join("file.png"), b"x").unwrap();
+        let before = tree(&pill);
+        let node = FileWriteState::with_budget(&elsewhere.join("node"), 1 << 20).unwrap();
+        let file = own.join("file.png");
+        for error in [
+            node.delete(&FileDeleteOrder { id: "d".into(), actor: actor.clone(), authority: agent.clone(), args: FileDeleteArgs { path: text(&file), ..FileDeleteArgs::default() } }).error,
+            node.move_entry(&FileMoveOrder { id: "v".into(), actor: actor.clone(), authority: agent.clone(), args: FileMoveArgs { from: text(&file), to: text(&own.join("e.png")), create_parents: true, ..FileMoveArgs::default() } }).error,
+            node.mkdir(&FileMkdirOrder { id: "m".into(), actor: actor.clone(), authority: agent.clone(), args: FileMkdirArgs { path: text(&own.join("new")), parents: true } }).error,
+            node.mkdir(&FileMkdirOrder { id: "m".into(), actor: actor.clone(), authority: agent.clone(), args: FileMkdirArgs { path: text(&own), parents: true } }).error,
+        ] {
+            let error = error.expect("another node's");
+            assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains("Pill's own state"), "{}", error.message);
+        }
+        assert_eq!(tree(&pill), before);
+        let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    /// What an agent's `files_*_on_node` orders come to under one authority:
+    /// each one's failure, none when it was done.
+    #[cfg(unix)]
+    struct Orders<'a> {
+        state: &'a FileWriteState,
+        authority: WriteAuthority,
+    }
+
+    #[cfg(unix)]
+    impl Orders<'_> {
+        const ACTOR: &'static str = "thread:t";
+        const LEASE: u64 = 2;
+
+        fn write(&self, path: &Path) -> Option<FileWriteFailure> {
+            match stage(self.state, &self.authority, Self::ACTOR, &text(path), b"one") {
+                Ok(token) => {
+                    let done = commit(self.state, &self.authority, Self::ACTOR, &text(path), &token, Self::LEASE);
+                    assert!(done.error.is_some() || matches!(done.outcome, Some(FileCommitOutcome::Committed { .. })), "{}: {:?}", path.display(), done.outcome);
+                    done.error
+                }
+                Err(error) => Some(error),
+            }
+        }
+
+        fn edit(&self, path: &Path) -> Option<FileWriteFailure> {
+            use pill_proto::node_files::FileEditArgs;
+            let args = FileEditArgs { path: text(path), old_text: "one".into(), new_text: "two".into(), ..FileEditArgs::default() };
+            self.state.edit(&FileEditOrder { id: "e".into(), actor: Self::ACTOR.into(), authority: self.authority.clone(), lease_epoch: Self::LEASE, args }).error
+        }
+
+        fn mkdir(&self, path: &Path) -> Result<bool, FileWriteFailure> {
+            use pill_proto::node_files::FileMkdirArgs;
+            let done = self.state.mkdir(&FileMkdirOrder { id: "m".into(), actor: Self::ACTOR.into(), authority: self.authority.clone(), args: FileMkdirArgs { path: text(path), parents: true } });
+            done.reply.map(|reply| reply.created).ok_or_else(|| done.error.unwrap())
+        }
+
+        fn mv(&self, from: &Path, to: &Path, create_parents: bool) -> Option<FileWriteFailure> {
+            use pill_proto::node_files::FileMoveArgs;
+            let args = FileMoveArgs { from: text(from), to: text(to), overwrite: true, create_parents, note: None };
+            self.state.move_entry(&FileMoveOrder { id: "v".into(), actor: Self::ACTOR.into(), authority: self.authority.clone(), args }).error
+        }
+
+        fn delete(&self, path: &Path) -> Option<FileWriteFailure> {
+            use pill_proto::node_files::FileDeleteArgs;
+            self.state.delete(&FileDeleteOrder { id: "d".into(), actor: Self::ACTOR.into(), authority: self.authority.clone(), args: FileDeleteArgs { path: text(path), ..FileDeleteArgs::default() } }).error
+        }
+    }
+
+    /// What the node keeps straight in a thread's own folder (the hub's
+    /// skills and the record of them, the note of its worktree's git folder,
+    /// its harnesses' homes) is never written, edited, moved, replaced,
+    /// deleted nor made by an agent that sees the thread, held to folders or
+    /// not, by any name for it; nor is the worktree itself. What is in the
+    /// worktree is the thread's to change.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_node_keeps_in_a_threads_own_folder_is_no_agents_to_change() {
+        let dir = scratch("node-kept");
+        what_the_node_keeps_is_shut_and_its_worktree_open(&dir.join("custom"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn what_the_node_keeps_is_shut_and_its_worktree_open(data: &Path) {
+        const KEEPER: &str = "thr_01JD0000000000000000000004";
+        const STARTED: &str = "thr_01JD0000000000000000000005";
+        let own = data.join("threads").join(KEEPER);
+        for folder in [".pill-skills/skill", ".pill-skills/empty", ".tree.git-common", ".pill-overlays/empty", "tree/src", "dir"] {
+            std::fs::create_dir_all(own.join(folder)).unwrap();
+        }
+        std::fs::create_dir_all(data.join("threads").join(STARTED)).unwrap();
+        for file in [".pill-skills/skill/SKILL.md", ".pill-hub-skills.json", ".tree.git-common/config", ".pill-overlays/x", "tree/.git", "a.txt"] {
+            std::fs::write(own.join(file), b"one").unwrap();
+        }
+        std::os::unix::fs::symlink(own.join(".pill-skills"), own.join("skills")).unwrap();
+        let state = FileWriteState::with_budget(data, 1 << 20).unwrap();
+        let held = |roots: Vec<String>, thread: &str| WriteAuthority::Agent { allowed_threads: vec![KEEPER.to_owned(), STARTED.to_owned()], roots: Some(roots), thread: Some(ThreadId::parse(thread).unwrap()) };
+        // Held to no folders; to its own alone; and one given all of another's.
+        let whole = [WriteAuthority::agent(vec![KEEPER.to_owned()]), held(Vec::new(), KEEPER), held(vec![text(&own)], STARTED)];
+        let refused = |error: Option<FileWriteFailure>, before: &std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>, what: &str, path: &Path| {
+            let error = error.unwrap_or_else(|| panic!("{what} {}", path.display()));
+            assert_eq!(error.kind, FileWriteErrorKind::Refused, "{what} {}: {}", path.display(), error.message);
+            assert_eq!(&tree(&own), before, "{what} {}: nothing changed", path.display());
+            error.message
+        };
+        for authority in &whole {
+            let agent = Orders { state: &state, authority: authority.clone() };
+            let before = tree(&own);
+            let kept = [
+                ".pill-skills", ".pill-skills/skill", ".pill-skills/skill/SKILL.md", ".pill-skills/empty", ".pill-skills/new", "skills/skill/SKILL.md", "skills/new",
+                ".pill-hub-skills.json", ".tree.git-common", ".tree.git-common/config", ".tree.git-common/new", ".pill-overlays", ".pill-overlays/x", ".pill-overlays/empty", ".pill-overlays/new", "tree",
+                // As a drive that folds case and letters reads them.
+                ".PILL-Skills", ".pill-\u{17F}kills", ".Pill-Hub-Skills.JSON", ".Tree.Git-Common", "Tree",
+            ];
+            for name in kept {
+                let path = own.join(name);
+                refused(agent.write(&path), &before, "wrote", &path);
+                refused(agent.edit(&path), &before, "edited", &path);
+                let mut whys = vec![refused(agent.delete(&path), &before, "deleted", &path)];
+                for create_parents in [false, true] {
+                    whys.push(refused(agent.mv(&path, &own.join("taken"), create_parents), &before, "moved", &path));
+                    whys.push(refused(agent.mv(&own.join("a.txt"), &path, create_parents), &before, "moved a file to", &path));
+                    whys.push(refused(agent.mv(&own.join("dir"), &path, create_parents), &before, "moved a folder to", &path));
+                }
+                // The worktree is there already, for what is made in it: by
+                // its name in another case too, on a drive that does not tell
+                // case apart (macOS's).
+                let made = agent.mkdir(&path);
+                if name.eq_ignore_ascii_case("tree") && path.exists() {
+                    assert_eq!((made, tree(&own)), (Ok(false), before.clone()), "{name}");
+                } else {
+                    assert_ne!(name, "tree");
+                    whys.push(refused(made.err(), &before, "made", &path));
+                }
+                let why = if name.starts_with(".pill-overlays") { "keys or logins" } else { KEPT_FOR_THREAD };
+                assert!(whys.iter().all(|said| said.contains(why)), "{name}: {whys:?}");
+            }
+            for folder in [".pill-skills", "skills", ".tree.git-common", ".pill-overlays"] {
+                let path = own.join(folder).join("deep").join("er");
+                refused(agent.mkdir(&path).err(), &before, "made", &path);
+                refused(agent.mv(&own.join("a.txt"), &path, true), &before, "moved to", &path);
+            }
+            // Git's own in the worktree stays shut.
+            for path in [own.join("tree").join(".git"), own.join("tree").join("src").join(".git").join("config")] {
+                refused(agent.mv(&own.join("a.txt"), &path, true), &before, "moved to", &path);
+                refused(agent.mkdir(&path).err(), &before, "made", &path);
+            }
+            let git = own.join("tree").join(".git");
+            refused(agent.write(&git), &before, "wrote", &git);
+            refused(agent.edit(&git), &before, "edited", &git);
+            refused(agent.delete(&git), &before, "deleted", &git);
+            refused(agent.mv(&git, &own.join("taken"), false), &before, "moved", &git);
+        }
+
+        // In the worktree, by each of those and by one given it alone.
+        let given = held(vec![text(&own.join("tree"))], STARTED);
+        for authority in whole.iter().chain([&given]) {
+            let agent = Orders { state: &state, authority: authority.clone() };
+            let before = tree(&own);
+            let at = |name: &str| own.join("tree").join(name);
+            assert_eq!(agent.mkdir(&own.join("tree")), Ok(false), "as a write with `create_parents` straight in it asks");
+            assert_eq!(agent.write(&at("src/ok.txt")), None);
+            assert_eq!(agent.edit(&at("src/ok.txt")), None);
+            assert_eq!(std::fs::read(at("src/ok.txt")).unwrap(), b"two");
+            for (from, to) in [("src/ok.txt", "ok.txt"), ("ok.txt", "sub/ok.txt"), ("sub/ok.txt", "sub/deep/ok.txt")] {
+                assert_eq!(agent.mv(&at(from), &at(to), true), None, "{from} to {to}");
+                assert!(!at(from).exists() && at(to).is_file(), "{from} to {to}");
+            }
+            assert_eq!(agent.write(&at("top.txt")), None);
+            // Those names are the node's only straight in the thread's folder.
+            for folder in ["newdir/deep", "tree", ".pill-skills"] {
+                assert_eq!(agent.mkdir(&at(folder)), Ok(true), "{folder}");
+            }
+            assert_eq!(agent.mv(&at("newdir"), &at("moved"), false), None);
+            for path in ["sub/deep/ok.txt", "sub/deep", "sub", "top.txt", "moved/deep", "moved", "tree", ".pill-skills"] {
+                assert_eq!(agent.delete(&at(path)), None, "{path}");
+            }
+            refused(agent.delete(&own.join("tree")), &before, "deleted", &own.join("tree"));
+            refused(agent.mv(&own.join("tree"), &own.join("tree").join("in"), true), &before, "moved", &own.join("tree"));
+        }
+
+        // Nor is it saved over by a member or the thread's own saves; its
+        // version is still told, as one not to be written.
+        let thread = Some(ThreadId::parse(KEEPER).unwrap());
+        for authority in [WriteAuthority::Member, WriteAuthority::Scoped { roots: Vec::new(), thread }] {
+            for name in [".pill-skills/skill/SKILL.md", ".pill-hub-skills.json", ".tree.git-common/config"] {
+                assert!(matches!(state.target_for(&authority, &text(&own.join(name))), Err(WriteError::Refused(why)) if why.contains(KEPT_FOR_THREAD)), "{name}");
+            }
+            assert!(state.target_for(&authority, &text(&own.join("tree").join("src").join("ok.txt"))).is_ok());
+        }
+        let told = state.stat(&FileStatOrder { id: "t".into(), authority: whole[0].clone(), args: FileStatArgs { path: text(&own.join(".pill-hub-skills.json")), ..FileStatArgs::default() } });
+        assert!(!told.reply.unwrap().writable);
+        // Where none was made, none is put there in its place.
+        let started = Orders { state: &state, authority: WriteAuthority::agent(vec![STARTED.to_owned()]) };
+        for name in ["tree", "tree/x", ".pill-skills", ".tree.git-common"] {
+            let path = data.join("threads").join(STARTED).join(name);
+            assert!(started.mkdir(&path).unwrap_err().message.contains(KEPT_FOR_THREAD) && !path.exists(), "{name}");
+        }
+    }
+
+    /// Asked to make a folder in another thread's own, by a link in one's own
+    /// or by its path, an agent is told the same whatever is there: a file,
+    /// one of a name never written, a folder, a link that leads nowhere, or
+    /// nothing. Of a file in its own, that it is no folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_says_nothing_of_what_another_thread_has() {
+        let dir = scratch("mkdir-told");
+        a_folder_made_says_nothing_of_anothers(&dir.join("custom"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn a_folder_made_says_nothing_of_anothers(data: &Path) {
+        const MINE: &str = "thr_01JD0000000000000000000006";
+        const THEIRS: &str = "thr_01JD0000000000000000000007";
+        let (own, other) = (data.join("threads").join(MINE), data.join("threads").join(THEIRS));
+        for folder in [own.clone(), other.join("folder"), other.join(".git")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [other.join("existing_file.txt"), other.join(".bashrc"), other.join(".env"), other.join(".pill-hub-skills.json"), own.join("regular_file.txt")] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        std::os::unix::fs::symlink(other.join("gone"), other.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(&other, own.join("theirs")).unwrap();
+        let state = FileWriteState::with_budget(data, 1 << 20).unwrap();
+        let held = WriteAuthority::Agent { allowed_threads: vec![MINE.to_owned()], roots: Some(Vec::new()), thread: Some(ThreadId::parse(MINE).unwrap()) };
+        for (authority, why) in [(WriteAuthority::agent(vec![MINE.to_owned()]), "it is in Pill's own state".to_owned()), (held, format!("it {OUTSIDE_ALLOWED}"))] {
+            let agent = Orders { state: &state, authority };
+            for folder in [own.join("theirs"), other.clone()] {
+                for name in ["existing_file.txt", "existing_file.txt/sub", ".bashrc", ".env", ".git", ".pill-hub-skills.json", "folder", "folder/new", "dangling", "missing_file.txt", "missing/sub"] {
+                    let path = folder.join(name);
+                    let error = agent.mkdir(&path).unwrap_err();
+                    assert_eq!((error.kind, error.message), (FileWriteErrorKind::Refused, format!("{} is never written: {why}", path.display())));
+                }
+            }
+            for name in ["regular_file.txt", "regular_file.txt/sub"] {
+                let error = agent.mkdir(&own.join(name)).unwrap_err();
+                assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains("is not a folder"), "{name}: {}", error.message);
+            }
+        }
+        assert!(!other.join("missing").exists() && !other.join("folder").join("new").exists());
+    }
+
+    /// No order says what is there where it is refused: another thread's
+    /// folder, the node's own state, a folder outside those an agent is held
+    /// to, or one that holds keys, its own or elsewhere. Each is refused in the same words whatever is
+    /// there, by its own path or a link of the caller's own, and changes
+    /// nothing. Where the caller may write, what is in the way is said.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_refused_is_refused_alike_whatever_is_there() {
+        let dir = scratch("orders-told");
+        no_order_says_what_is_there_where_it_is_refused(&dir.join("work"), &dir.join("custom"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn no_order_says_what_is_there_where_it_is_refused(work: &Path, data: &Path) {
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        const MINE: &str = "thr_01JD0000000000000000000008";
+        const THEIRS: &str = "thr_01JD0000000000000000000009";
+        let shut = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        for folder in [work.to_owned(), data.join("threads").join(MINE), data.join("threads").join(THEIRS), data.join("homes")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let (work, data) = (&std::fs::canonicalize(work).unwrap(), &std::fs::canonicalize(data).unwrap());
+        let (own, other) = (data.join("threads").join(MINE), data.join("threads").join(THEIRS));
+        let (given, vault) = (work.join("given"), work.join("vault"));
+        for folder in [&own.join("folder"), &given, &vault] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(own.join("mine.txt"), b"one").unwrap();
+        // What may be at a name; `shut` may not be looked into (but by root,
+        // refused the same), `astray` leads nowhere in its own folder, and no
+        // drive takes a name as long as the next. The last three lead to where
+        // the caller may write, to the folder they are in, and to all there is.
+        let long = "n".repeat(300);
+        let names = ["dir", "file", "missing", "dangling", "loop", "a", "shut", "astray", long.as_str(), "out", "dot", "root"];
+        let refused_in = [&other, &data.join("homes"), &vault, &own.join(".ssh"), &work.join(".ssh")];
+        for place in refused_in.into_iter().chain([&own]) {
+            std::fs::create_dir_all(place.join("dir")).unwrap();
+            for (name, to) in [("out", own.join("folder")), ("dot", ".".into()), ("root", "/".into())] {
+                symlink(to, place.join(name)).unwrap();
+            }
+            std::fs::create_dir(place.join("shut")).unwrap();
+            shut(&place.join("shut"), 0o000);
+            std::fs::write(place.join("file"), b"one").unwrap();
+            for (from, to) in [("dangling", "gone"), ("loop", "loop"), ("a", "b"), ("b", "a")] {
+                symlink(place.join(to), place.join(from)).unwrap();
+            }
+            symlink(own.join("nowhere"), place.join("astray")).unwrap();
+        }
+        // The caller's own links: to the folder, straight at each of what is
+        // there, and to its own folder by way of it.
+        let up = |place: &Path| "../".repeat(place.components().count());
+        for (n, place) in refused_in.into_iter().enumerate() {
+            symlink(place, own.join(format!("in-{n}"))).unwrap();
+            for (m, name) in names.iter().enumerate() {
+                symlink(place.join(name), own.join(format!("to-{n}-{m}"))).unwrap();
+                symlink(format!("{}/{}{}", place.join(name).display(), up(place), own.join("folder").display()), own.join(format!("by-{n}-{m}"))).unwrap();
+            }
+        }
+        let state = FileWriteState::with_budget(data, 1 << 20).unwrap();
+        let thread = || Some(ThreadId::parse(MINE).unwrap());
+        let held = |roots: Vec<String>| WriteAuthority::Agent { allowed_threads: vec![MINE.to_owned()], roots: Some(roots), thread: thread() };
+        let everything = || {
+            let listed = |place: &Path| {
+                let mut names: Vec<_> = std::fs::read_dir(place).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+                names.sort();
+                names
+            };
+            refused_in.into_iter().chain([&own, &own.join("folder"), &given]).map(|place| (listed(place), std::fs::read(place.join("file")).ok())).collect::<Vec<_>>()
+        };
+        let before = everything();
+
+        // What each order says of `path`, the path and its folder left out.
+        let said = |authority: &WriteAuthority, path: &Path| {
+            let agent = Orders { state: &state, authority: authority.clone() };
+            let mut said: Vec<(&str, FileWriteFailure)> = vec![("write", agent.write(path).unwrap_or_else(|| panic!("{authority:?} wrote {}", path.display())))];
+            let named = FileStatArgs { path: text(path), ..FileStatArgs::default() };
+            let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: named }).error;
+            let history = state.history(&FileHistoryOrder { id: "h".into(), authority: authority.clone(), args: FileHistoryArgs { path: text(path), ..FileHistoryArgs::default() } }).error;
+            said.extend([("stat", stat.expect("not told")), ("history", history.expect("not told"))]);
+            if matches!(authority, WriteAuthority::Agent { .. }) {
+                said.push(("edit", agent.edit(path).expect("not edited")));
+                // (A `..` is no part of a path these take.)
+                if !text(path).contains("..") {
+                    said.push(("delete", agent.delete(path).expect("not deleted")));
+                    for parents in [false, true] {
+                        use pill_proto::node_files::FileMkdirArgs;
+                        let made = state.mkdir(&FileMkdirOrder { id: "m".into(), actor: "thread:t".into(), authority: authority.clone(), args: FileMkdirArgs { path: text(path), parents } });
+                        said.push((if parents { "make all" } else { "make" }, made.error.expect("not made")));
+                        said.push((if parents { "move from, made" } else { "move from" }, agent.mv(path, &own.join("taken"), parents).expect("not moved")));
+                        // (A file and a folder moved may be refused in words
+                        // of their own: which it is, is the caller's to know.)
+                        for (from, what) in [("mine.txt", ["move to", "move to, made"]), ("folder", ["folder to", "folder to, made"])] {
+                            said.push((what[usize::from(parents)], agent.mv(&own.join(from), path, parents).expect("not moved")));
+                        }
+                    }
+                }
+            }
+            said.into_iter()
+                .map(|(what, error)| {
+                    assert_eq!(error.kind, FileWriteErrorKind::Refused, "{authority:?}: {what} {}: {}", path.display(), error.message);
+                    (what, error.message.replace(&text(path), "PATH").replace(&text(path.parent().unwrap()), "FOLDER"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let agent = WriteAuthority::agent(vec![MINE.to_owned()]);
+        let alone = held(Vec::new());
+        let one = held(vec![text(&given)]);
+        let scoped = WriteAuthority::Scoped { roots: vec![text(&given)], thread: thread() };
+        for authority in [&agent, &alone, &one, &scoped, &WriteAuthority::Member] {
+            for (n, place) in refused_in.into_iter().enumerate() {
+                // Another thread's files are the member's to save; and any
+                // folder of the person's is one held to none may write in.
+                if (*authority == WriteAuthority::Member && n != 1) || (*authority == agent && n == 2) {
+                    continue;
+                }
+                // (In a folder only outside those it was given, a link that
+                // leads into one is a way there, as a shortcut is.)
+                let names = if n == 2 { &names[..names.len() - 3] } else { &names[..] };
+                let mut whys = BTreeSet::new();
+                for (m, name) in names.iter().enumerate() {
+                    let (to, by) = (own.join(format!("to-{n}-{m}")), own.join(format!("by-{n}-{m}")));
+                    let mut paths = vec![place.join(name), place.join(name).join("x"), place.join(name).join("sub").join("x")];
+                    paths.extend(["", "x", "sub/x"].map(|rest| own.join(format!("in-{n}")).join(name).join(rest).components().collect()));
+                    paths.extend([to.join("x"), to.join("sub").join("x"), by.join("x"), by.join("sub").join("x")]);
+                    // Its own folder, named by way of that one.
+                    paths.push(PathBuf::from(format!("{}/{}{}/new", place.join(name).display(), up(place), own.join("folder").display())));
+                    // (Which way each is named is the caller's own to know.)
+                    for (way, path) in paths.into_iter().enumerate() {
+                        whys.extend(said(authority, &path).into_iter().map(|(what, why)| (way, what, why)));
+                    }
+                }
+                // One thing said by each order, whatever was there.
+                let ways: BTreeSet<(usize, &str)> = whys.iter().map(|(way, what, _)| (*way, *what)).collect();
+                assert_eq!(whys.len(), ways.len(), "{authority:?} in {}: {whys:#?}", place.display());
+                let orders: BTreeSet<&str> = ways.iter().map(|(_, what)| *what).collect();
+                assert_eq!(orders.len(), if matches!(authority, WriteAuthority::Agent { .. }) { 13 } else { 3 });
+                assert!(!whys.iter().any(|(_, _, why)| ["not there", "not a folder", "is a link", "not a file", "os error"].iter().any(|tells| why.contains(tells))), "{whys:#?}");
+                // A folder made where a link leads, straight at it.
+                if matches!(authority, WriteAuthority::Agent { .. }) {
+                    let agent = Orders { state: &state, authority: authority.clone() };
+                    let mut whys = BTreeSet::new();
+                    for (link, m) in ["to", "by"].into_iter().flat_map(|link| (0..names.len()).map(move |m| (link, m))) {
+                        let link = own.join(format!("{link}-{n}-{m}"));
+                        whys.insert(format!("{:?}", agent.mkdir(&link).map_err(|error| (error.kind, error.message.replace(&text(&link), "PATH")))));
+                    }
+                    assert!(whys.len() == 1 && whys.first().unwrap().contains("PATH is never written: it "), "{authority:?}: {whys:#?}");
+                }
+            }
+        }
+        assert_eq!(everything(), before);
+
+        // In its own folder, or one it is given, an agent is told what is in
+        // the way, as before.
+        for authority in [&agent, &one] {
+            let orders = Orders { state: &state, authority: authority.clone() };
+            let (not_there, looped, no_folder) = ("No such file or directory", "ymbolic links", "Not a directory");
+            for (name, why, changed) in [("missing/x", not_there, "its folder is not there"), ("dangling/x", not_there, "its folder is not there"), ("loop/x", looped, looped), ("a/x", looped, looped), ("file/sub/x", no_folder, no_folder)] {
+                let path = own.join(name);
+                for error in [orders.write(&path).unwrap(), orders.edit(&path).unwrap()] {
+                    assert!(error.kind == FileWriteErrorKind::Io && error.message.starts_with(&text(&path)) && error.message.contains(why), "{name}: {error:?}");
+                }
+                for error in [orders.delete(&path).unwrap(), orders.mv(&own.join("mine.txt"), &path, false).unwrap()] {
+                    assert!(error.message.contains(changed), "{name}: {error:?}");
+                }
+            }
+            for error in [orders.write(&own.join("file/x")).unwrap(), orders.delete(&own.join("file/x")).unwrap()] {
+                assert!(error.message.contains("its folder is not a folder"), "{error:?}");
+            }
+            for (name, why) in [("dangling", not_there), ("loop", looped)] {
+                let error = orders.mkdir(&own.join(name)).unwrap_err();
+                assert!(error.kind == FileWriteErrorKind::Io && error.message.contains(why), "{name}: {error:?}");
+            }
+            // By a link of its own too: one that leads nowhere is said to, and
+            // one that leads where it may write is a way there.
+            for link in ["to-given", "to-gone"] {
+                let _ = std::fs::remove_file(own.join(link));
+            }
+            symlink(&given, own.join("to-given")).unwrap();
+            symlink(given.join("gone"), own.join("to-gone")).unwrap();
+            for error in [orders.write(&own.join("to-gone/x")).unwrap(), orders.edit(&own.join("to-gone/x")).unwrap()] {
+                assert!(error.kind == FileWriteErrorKind::Io && error.message.contains(not_there), "{error:?}");
+            }
+            for new in [given.join("new.txt"), own.join("to-given/new.txt")] {
+                assert_eq!((orders.write(&new), orders.delete(&new)), (None, None));
+            }
+        }
+        // By way of a folder of the person's, back into its own: as any path.
+        let orders = Orders { state: &state, authority: agent.clone() };
+        let back = |name: &str| PathBuf::from(format!("{}/{}{}/{name}", given.display(), up(&given), own.display()));
+        let error = orders.write(&back("missing/x")).unwrap();
+        assert!(error.kind == FileWriteErrorKind::Io && error.message.contains("No such file"), "{error:?}");
+        assert_eq!((orders.write(&back("new.txt")), orders.delete(&own.join("new.txt"))), (None, None));
+        for place in refused_in.into_iter().chain([&own]) {
+            shut(&place.join("shut"), 0o700);
+            assert_eq!(std::fs::read_dir(place.join("shut")).unwrap().count(), 0);
+        }
+    }
+
+    /// A node's `<data>/threads` linked to `away` (by `link`, what the link
+    /// says), with the own folder of [`THREAD`], another thread's, and a loose
+    /// file in it.
+    #[cfg(unix)]
+    fn link_threads(data: &Path, link: &Path, away: &Path, work: &Path) -> FileWriteState {
+        use std::os::unix::fs::symlink;
+        for folder in [data.to_owned(), away.join(THREAD).join("folder"), away.join(ELSE).join("dir"), work.join("folder")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        symlink(link, data.join("threads")).unwrap();
+        for file in [away.join(THREAD).join("mine.txt"), away.join(ELSE).join("file"), away.join("loose.txt"), work.join("mine.txt")] {
+            std::fs::write(file, b"one").unwrap();
+        }
+        symlink(work, away.join(ELSE).join("out")).unwrap();
+        symlink(away.join(ELSE), away.join(THREAD).join("in")).unwrap();
+        FileWriteState::with_budget(data, 1 << 20).unwrap()
+    }
+
+    /// Another thread than [`THREAD`], which it does not see.
+    #[cfg(unix)]
+    const ELSE: &str = "thr_01JD0000000000000000000002";
+
+    /// Where `<data>/threads` is a link (another disk's folder, or one beside
+    /// it), the threads' folders are held as they are in the node's data, by
+    /// the link and by where it leads: a thread's own is its to change, and
+    /// another's, `threads` itself and what holds it are no agent's, refused
+    /// in the same words whatever is there.
+    #[cfg(unix)]
+    #[test]
+    fn threads_linked_elsewhere_are_held_as_in_the_nodes_data() {
+        for (name, data, away) in [("threads-out", "node", "disk2/threads"), ("threads-beside", "node", "node/away"), ("threads-renamed", "custom", "disk2/kept")] {
+            let dir = scratch(name);
+            linked_threads_are_held(&dir.join("work"), &dir.join(data), &dir.join(away), &dir.join(away));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // By a link that says where from its own folder.
+        let dir = scratch("threads-relative");
+        linked_threads_are_held(&dir.join("work"), &dir.join("node"), Path::new("../disk2/elsewhere"), &dir.join("disk2/elsewhere"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// And where the node's data is the home's `~/.pill`: that one linked to
+    /// another drive too, or the threads kept elsewhere in it, where nothing
+    /// else is ever read. `HOME` is the whole process's, so this runs itself
+    /// again as a child for each.
+    #[cfg(unix)]
+    #[test]
+    fn threads_linked_elsewhere_from_a_homes_pill_are_held_alike() {
+        const DIR: &str = "PILL_TEST_LINKED_THREADS_DIR";
+        const NAME: &str = "file_write::tests::threads_linked_elsewhere_from_a_homes_pill_are_held_alike";
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            let pill = pill_files::expand("~/.pill");
+            let away = if pill.is_symlink() { dir.join("disk2/threads") } else { pill.join("ext-threads") };
+            assert!(pill_files::denied(&pill.join("ext-threads")), "or this proves nothing");
+            linked_threads_are_held(&dir.join("work"), &pill.join("node"), &away, &away);
+            return;
+        }
+        for linked in [true, false] {
+            let dir = scratch(if linked { "threads-home-linked" } else { "threads-home" });
+            let home = dir.join("homes").join("ana");
+            std::fs::create_dir_all(&home).unwrap();
+            if linked {
+                std::fs::create_dir_all(dir.join("drive")).unwrap();
+                std::os::unix::fs::symlink(dir.join("drive"), home.join(".pill")).unwrap();
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", NAME, "--nocapture"]).env(DIR, &dir).env("HOME", &home).env_remove("PILL_NODE_DATA").env_remove("PILL_HUB_DATA");
+            let out = child.output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "linked {linked}: {said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(unix)]
+    fn linked_threads_are_held(work: &Path, data: &Path, link: &Path, away: &Path) {
+        use pill_proto::node_files::FileMkdirArgs;
+        use std::collections::BTreeMap;
+        let state = link_threads(data, link, away, work);
+        let named = data.join("threads");
+        assert!(named.is_symlink() && std::fs::canonicalize(&named).unwrap() == away, "linked, or this proves nothing");
+        let thread = || Some(ThreadId::parse(THREAD).unwrap());
+        let held = |root: &Path| WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(vec![text(root)]), thread: thread() };
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        // Given the folder that holds them all, or another thread's: no way in.
+        let (disk, theirs) = (held(away.parent().unwrap()), held(&away.join(ELSE)));
+        let scoped = WriteAuthority::Scoped { roots: vec![text(away.parent().unwrap())], thread: thread() };
+        let stat = |authority: &WriteAuthority, path: &str| state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: path.into(), ..FileStatArgs::default() } });
+        let history = |authority: &WriteAuthority, path: &Path| state.history(&FileHistoryOrder { id: "h".into(), authority: authority.clone(), args: FileHistoryArgs { path: text(path), ..FileHistoryArgs::default() } });
+        let before = (tree(away), tree(work));
+
+        // Another thread's: nothing of it is changed, moved out, put there or told.
+        for authority in [&agent, &disk, &theirs, &scoped] {
+            let orders = Orders { state: &state, authority: authority.clone() };
+            for folder in [away.join(ELSE), named.join(ELSE), away.join(THREAD).join("in"), named.join(THREAD).join("in")] {
+                for rest in ["", "x", "sub/x"] {
+                    let mut said: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                    for name in ["file", "dir", "out", "missing"] {
+                        let path: PathBuf = folder.join(name).join(rest).components().collect();
+                        let mut all = vec![("write".to_owned(), orders.write(&path)), ("stat".into(), stat(authority, &text(&path)).error), ("history".into(), history(authority, &path).error)];
+                        if matches!(authority, WriteAuthority::Agent { .. }) {
+                            all.extend([("edit".into(), orders.edit(&path)), ("delete".into(), orders.delete(&path))]);
+                            for parents in [false, true] {
+                                let made = state.mkdir(&FileMkdirOrder { id: "m".into(), actor: Orders::ACTOR.into(), authority: authority.clone(), args: FileMkdirArgs { path: text(&path), parents } });
+                                all.push((format!("make {parents}"), made.error));
+                                for mine in [away.join(THREAD), named.join(THREAD), work.to_owned()] {
+                                    all.push((format!("move out {parents} {}", mine.display()), orders.mv(&path, &mine.join("taken"), parents)));
+                                    for what in ["mine.txt", "folder"] {
+                                        all.push((format!("move in {parents} {}", mine.join(what).display()), orders.mv(&mine.join(what), &path, parents)));
+                                    }
+                                }
+                            }
+                        }
+                        for (order, error) in all {
+                            let error = error.unwrap_or_else(|| panic!("{authority:?}: {order} {}", path.display()));
+                            assert_eq!(error.kind, FileWriteErrorKind::Refused, "{authority:?}: {order} {}: {}", path.display(), error.message);
+                            said.entry(order).or_default().push(error.message.replace(&text(&path), "PATH").replace(&text(path.parent().unwrap()), "FOLDER"));
+                        }
+                    }
+                    for (order, whys) in said {
+                        assert!(whys.iter().all(|why| *why == whys[0]), "{authority:?}: {order} in {} ({rest}): {whys:#?}", folder.display());
+                    }
+                }
+            }
+        }
+        assert_eq!((tree(away), tree(work)), before);
+
+        // By no hard link either.
+        let hard = work.join("hard");
+        std::fs::hard_link(away.join(ELSE).join("file"), &hard).unwrap();
+        let orders = Orders { state: &state, authority: agent.clone() };
+        for error in [orders.write(&hard), orders.edit(&hard), orders.delete(&hard), orders.mv(&hard, &work.join("taken"), false), stat(&agent, &text(&hard)).error] {
+            assert_eq!(error.expect("another thread's file").kind, FileWriteErrorKind::Refused);
+        }
+        std::fs::remove_file(&hard).unwrap();
+        // (A save refused as it is put in place stays staged, its own bytes
+        // alone, until its caller drops it.)
+        assert_eq!(state.abort_stages(&FileAbortStages { id: "a".into(), actor: Orders::ACTOR.into(), token: None }).error, None);
+        assert_eq!((tree(away), tree(work)), before);
+
+        // Nor the folders themselves, what holds them, or what lies loose there.
+        for path in [away.join(THREAD), named.join(THREAD), away.to_owned(), named.clone(), away.parent().unwrap().to_owned(), away.join("loose.txt"), named.join("loose.txt")] {
+            for error in [orders.delete(&path), orders.mv(&path, &work.join("taken"), true)] {
+                let error = error.unwrap_or_else(|| panic!("changed {}", path.display()));
+                assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains("Pill's own state"), "{}: {}", path.display(), error.message);
+            }
+        }
+        for folder in [away, &named] {
+            for authority in [&agent, &disk, &scoped, &WriteAuthority::Member] {
+                for name in ["loose.txt", "new.txt"] {
+                    let orders = Orders { state: &state, authority: authority.clone() };
+                    assert!(orders.write(&folder.join(name)).unwrap().message.contains("Pill's own state"), "{authority:?}: {name}");
+                    assert_eq!(stat(authority, &text(&folder.join(name))).error.unwrap().kind, FileWriteErrorKind::Refused, "{authority:?}: {name}");
+                }
+                assert!(state.target_for(authority, &text(folder)).is_err() && stat(authority, &text(folder)).error.is_some(), "{authority:?}");
+            }
+            assert!(orders.mkdir(&folder.join("new")).is_err() && orders.mkdir(&folder.join("thr_01JD0000000000000000000003")).is_err());
+        }
+        assert_eq!((tree(away), tree(work)), before);
+
+        // Its own is its to change, by either name; but what the node keeps
+        // there, and what holds keys. (No folder of it is moved where the
+        // threads are kept elsewhere in the home's `~/.pill`: by its path that
+        // is Pill's own state, and no thread's folder.)
+        const NO_MOVE: &str = "is never moved: it holds keys or logins";
+        let stays = under_own_home(&Whereabouts::of(away)).is_some_and(|away| folder_move_refused(&away).is_some());
+        assert_eq!(stays, away.ends_with(".pill/ext-threads"), "{}", away.display());
+        for own in [away.join(THREAD), named.join(THREAD)] {
+            for authority in [&agent, &disk, &theirs] {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                let (new, made) = (own.join("new.txt"), own.join("made"));
+                assert_eq!((orders.write(&new), orders.edit(&new)), (None, None), "{authority:?}: {}", own.display());
+                assert!(stat(authority, &text(&new)).reply.unwrap().writable);
+                let kept = history(authority, &new).reply.unwrap().entries;
+                let args = FileRestoreArgs { path: text(&new), snapshot_id: kept[0].snapshot_id.clone(), ..FileRestoreArgs::default() };
+                let back = state.restore(&FileRestoreOrder { id: "r".into(), actor: Orders::ACTOR.into(), authority: authority.clone(), lease_epoch: Orders::LEASE, args });
+                assert!(back.error.is_none() && std::fs::read(&new).unwrap() == b"one", "{:?}", back.error);
+                assert_eq!(orders.mkdir(&made.join("deep")), Ok(true));
+                assert_eq!(orders.mv(&new, &made.join("deep/new.txt"), false), None);
+                let moved = orders.mv(&made.join("deep"), &own.join("moved"), false);
+                let deep = if stays { made.join("deep") } else { own.join("moved") };
+                assert!(if stays { moved.is_some_and(|error| error.message.contains(NO_MOVE)) } else { moved.is_none() }, "{}", own.display());
+                assert!(deep.join("new.txt").is_file() && made.join("deep").exists() == stays && own.join("moved").exists() != stays);
+                for path in [deep.join("new.txt"), deep, made.clone()] {
+                    assert_eq!(orders.delete(&path), None, "{}", path.display());
+                }
+                for (name, why) in [(pill_proto::node_files::THREAD_OVERLAYS, "keys or logins"), (".ssh", "keys or logins"), (".pill-skills", KEPT_FOR_THREAD), ("tree", KEPT_FOR_THREAD)] {
+                    let path = own.join(name);
+                    let folder_moved = orders.mv(&own.join("folder"), &path, false);
+                    for (error, no_move) in [(orders.mkdir(&path).err(), false), (orders.delete(&path), false), (folder_moved, stays), (orders.mv(&own.join("mine.txt"), &path, false), false)] {
+                        let error = error.unwrap_or_else(|| panic!("changed {}", path.display()));
+                        assert!(error.message.contains(why) || (no_move && error.message.contains(NO_MOVE)), "{}: {}", path.display(), error.message);
+                    }
+                }
+                let overlay = own.join(pill_proto::node_files::THREAD_OVERLAYS).join("auth.json");
+                assert!(orders.write(&overlay).is_some() && stat(authority, &text(&overlay)).error.is_some());
+            }
+            for authority in [&scoped, &WriteAuthority::Member] {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                assert_eq!(orders.write(&own.join("mine.txt")), None, "{authority:?}: {}", own.display());
+                assert_eq!(stat(authority, &text(&own.join("mine.txt"))).error, None, "{authority:?}");
+                assert_eq!(history(authority, &own.join("mine.txt")).error, None, "{authority:?}");
+                assert!(state.target_for(authority, &text(&own.join(".pill-skills/x"))).is_err());
+            }
+        }
+        // As a thread's own save names it, in its folder.
+        assert_eq!(state.target_for(&scoped, "mine.txt").unwrap().path(), away.join(THREAD).join("mine.txt"));
+        assert_eq!(stat(&scoped, "mine.txt").error, None);
+        for name in ["file", "missing"] {
+            let path = format!("../{ELSE}/{name}");
+            assert!(state.target_for(&scoped, &path).unwrap_err().to_string().contains("Pill's own state"));
+            assert_eq!(stat(&scoped, &path).error.unwrap().kind, FileWriteErrorKind::Refused);
+        }
+        // Any thread's is the member's.
+        let member = Orders { state: &state, authority: WriteAuthority::Member };
+        for path in [away.join(ELSE).join("file"), named.join(ELSE).join("dir/new.txt")] {
+            assert_eq!((member.write(&path), stat(&WriteAuthority::Member, &text(&path)).error), (None, None), "{}", path.display());
+        }
+    }
+
+    /// Where `threads` leads is Pill's own while its disk is away too; and
+    /// where it leads to a folder that holds the node's data and a hub's as
+    /// well, those are no thread's, for a member either.
+    #[cfg(unix)]
+    #[test]
+    fn threads_linked_to_a_disk_away_or_shared_open_nothing_else() {
+        let dir = scratch("threads-disk");
+        let (data, work, gone) = (dir.join("node"), dir.join("work"), dir.join("away/threads"));
+        for folder in [&data, &work, gone.parent().unwrap()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::os::unix::fs::symlink(&gone, data.join("threads")).unwrap();
+        std::fs::write(work.join("mine.txt"), b"one").unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let orders = Orders { state: &state, authority: agent.clone() };
+        for path in [gone.clone(), gone.join(ELSE), gone.join(ELSE).join("x")] {
+            for error in [orders.mkdir(&path).err(), orders.mv(&work.join("mine.txt"), &path, true), orders.write(&path)] {
+                assert!(error.unwrap().message.contains("Pill's own state"), "{}", path.display());
+            }
+        }
+        assert!(orders.delete(gone.parent().unwrap()).unwrap().message.contains("holds Pill's own state"));
+        assert!(!gone.exists() && work.join("mine.txt").is_file());
+
+        let disk = dir.join("disk");
+        let (data, hub) = (disk.join("pill/node"), disk.join("pill/hub"));
+        for folder in [&data.join("homes"), &hub, &disk.join(THREAD)] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::os::unix::fs::symlink(&disk, data.join("threads")).unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        for authority in [&WriteAuthority::Member, &agent] {
+            let orders = Orders { state: &state, authority: authority.clone() };
+            let told = |path: &Path| state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(path), ..FileStatArgs::default() } }).reply.is_some();
+            for path in [data.join("store.db"), data.join("homes/auth.json"), hub.join("record.db"), hub.join("master.key")] {
+                std::fs::write(&path, b"one").unwrap();
+                assert!(orders.write(&path).is_some() && !told(&path), "{authority:?}: {}", path.display());
+            }
+            assert!(orders.write(&disk.join(THREAD).join("a.txt")).is_none() && told(&disk.join(THREAD).join("a.txt")), "{authority:?}");
+        }
+
+        // Nor is the data itself, or the hub's beside it not made yet, a file
+        // of a thread's, where the folder both are in is not Pill's by name.
+        for beside in ["custom", "pill"] {
+            let disk = dir.join(format!("disk-{beside}"));
+            let (data, hub) = (disk.join(beside).join("node"), disk.join(beside).join("hub"));
+            for folder in [&data, &disk.join(THREAD), &disk.join("keys")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::os::unix::fs::symlink(&disk, data.join("threads")).unwrap();
+            let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+            let key = disk.join("keys/node.key");
+            state.hold_key_file(Some(&key));
+            for path in [data.clone(), data.join("store.db"), hub.clone(), hub.join("record.db")] {
+                assert_eq!(thread_folder_of(&state, &text(&path)), None, "{}", path.display());
+                for authority in [&WriteAuthority::Member, &agent] {
+                    let why = state.target_for(authority, &text(&path)).unwrap_err().to_string();
+                    assert!(why.contains("Pill's own state"), "{authority:?}: {}: {why}", path.display());
+                    assert!(Orders { state: &state, authority: authority.clone() }.write(&path).is_some(), "{authority:?}: {}", path.display());
+                    told_nothing(&state, authority, &path);
+                }
+            }
+            assert!(!hub.exists());
+            // Nor is it told whether the node's key, kept there too, is there.
+            told_nothing(&state, &WriteAuthority::Member, &key);
+            std::fs::write(&key, b"one").unwrap();
+            told_nothing(&state, &WriteAuthority::Member, &key);
+            let own = disk.join(THREAD).join("a.txt");
+            assert_eq!(Orders { state: &state, authority: WriteAuthority::Member }.write(&own), None);
+            assert_eq!(thread_folder_of(&state, &text(&own)), Some(disk.join(THREAD)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an order that is refused says of `path`, its names taken out.
+    #[cfg(unix)]
+    fn said_of(error: Option<FileWriteFailure>, path: &Path, what: &str) -> String {
+        let error = error.unwrap_or_else(|| panic!("{what}: let through at {}", path.display()));
+        assert_eq!(error.kind, FileWriteErrorKind::Refused, "{what}: {}: {}", path.display(), error.message);
+        error.message.replace(&text(path), "PATH").replace(&text(path.parent().unwrap()), "FOLDER")
+    }
+
+    /// What each order `authority` may give at `path` says, all of them
+    /// refused: files saved, edited, put back, told of; folders made; and
+    /// both moved from there and to there (`mine`: a folder of the caller's
+    /// with `mine.txt` and `folder` in it), and deleted.
+    #[cfg(unix)]
+    fn refused_at(state: &FileWriteState, authority: &WriteAuthority, path: &Path, mine: &Path) -> Vec<(String, String)> {
+        use pill_proto::node_files::FileMkdirArgs;
+        let orders = Orders { state, authority: authority.clone() };
+        let named = || text(path);
+        let args = FileRestoreArgs { path: named(), snapshot_id: "1-0123456789ab".into(), ..FileRestoreArgs::default() };
+        let mut all = vec![
+            ("write".to_owned(), orders.write(path)),
+            ("restore".into(), state.restore(&FileRestoreOrder { id: "r".into(), actor: Orders::ACTOR.into(), authority: authority.clone(), lease_epoch: Orders::LEASE, args }).error),
+            ("stat".into(), state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: named(), ..FileStatArgs::default() } }).error),
+            ("history".into(), state.history(&FileHistoryOrder { id: "h".into(), authority: authority.clone(), args: FileHistoryArgs { path: named(), ..FileHistoryArgs::default() } }).error),
+        ];
+        if matches!(authority, WriteAuthority::Agent { .. }) {
+            all.extend([("edit".into(), orders.edit(path)), ("delete".into(), orders.delete(path))]);
+            for parents in [false, true] {
+                let made = state.mkdir(&FileMkdirOrder { id: "m".into(), actor: Orders::ACTOR.into(), authority: authority.clone(), args: FileMkdirArgs { path: named(), parents } });
+                all.push((format!("make {parents}"), made.error));
+                all.push((format!("move out {parents}"), orders.mv(path, &mine.join("taken"), parents)));
+                for what in ["mine.txt", "folder"] {
+                    all.push((format!("move in {what} {parents}"), orders.mv(&mine.join(what), path, parents)));
+                }
+            }
+        }
+        all.into_iter().map(|(order, error)| (said_of(error, path, &format!("{authority:?}: {order}")), order)).map(|(why, order)| (order, why)).collect()
+    }
+
+    /// Every order at a name in `folder`, and below one, is refused in the
+    /// same words whatever is there: a file, a folder, a link to where one may
+    /// write, or nothing.
+    #[cfg(unix)]
+    fn shut(state: &FileWriteState, authority: &WriteAuthority, folder: &Path, mine: &Path) {
+        for rest in ["", "x", "sub/x"] {
+            let mut first: Option<Vec<(String, String)>> = None;
+            for name in ["file", "dir", "out", "missing"] {
+                let path: PathBuf = folder.join(name).join(rest).components().collect();
+                let said = refused_at(state, authority, &path, mine);
+                match &first {
+                    Some(first) => assert_eq!(said, *first, "{authority:?}: {} says what is there", path.display()),
+                    None => first = Some(said),
+                }
+            }
+        }
+    }
+
+    /// `authority` may save, and is told of, a file in `folder`, and an agent
+    /// edit, make, move and delete there.
+    #[cfg(target_os = "linux")]
+    fn open_at(state: &FileWriteState, authority: &WriteAuthority, folder: &Path) {
+        let orders = Orders { state, authority: authority.clone() };
+        let named = format!("{authority:?}: {}", folder.display());
+        let mine = folder.join("mine.txt");
+        assert_eq!(orders.write(&mine), None, "{named}");
+        let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(&mine), ..FileStatArgs::default() } });
+        assert!(stat.error.is_none() && stat.reply.is_some_and(|reply| reply.writable), "{named}: {:?}", stat.error);
+        assert_eq!(state.history(&FileHistoryOrder { id: "h".into(), authority: authority.clone(), args: FileHistoryArgs { path: text(&mine), ..FileHistoryArgs::default() } }).error, None, "{named}");
+        if !matches!(authority, WriteAuthority::Agent { .. }) {
+            return;
+        }
+        let (new, made) = (folder.join("new.txt"), folder.join("made"));
+        assert_eq!((orders.write(&new), orders.edit(&new)), (None, None), "{named}");
+        assert_eq!(orders.mkdir(&made.join("deep")), Ok(true), "{named}");
+        assert_eq!(orders.mv(&new, &made.join("deep/new.txt"), false), None, "{named}");
+        assert_eq!(orders.mv(&made.join("deep"), &folder.join("moved"), false), None, "{named}");
+        for path in [folder.join("moved/new.txt"), folder.join("moved"), made] {
+            assert_eq!(orders.delete(&path), None, "{named}: {}", path.display());
+        }
+    }
+
+    /// Runs the test `name` again as a child, in a mount namespace of its own
+    /// where `mounts` (from, to) are bound one on the other, `how` (`--rbind`:
+    /// with what is mounted below). Passed over, and
+    /// said so, where the system lets none be made; never with
+    /// `PILL_REQUIRE_MOUNT_TESTS` set.
+    #[cfg(target_os = "linux")]
+    fn again_with_mounts(name: &str, how: &str, mounts: &[(PathBuf, PathBuf)], envs: &[(&str, &Path)]) {
+        const BIND: &str = "while [ \"$1\" != -- ]; do mount \"$BIND\" \"$1\" \"$2\"; shift 2; done; shift; exec \"$@\"";
+        let own = |flags: &str| {
+            let mut child = std::process::Command::new("unshare");
+            child.args([flags, "--propagation", "private", "sh", "-ec", BIND, "sh"]).env("BIND", how);
+            child
+        };
+        let probe = scratch("mount-probe");
+        let may = |flags: &&str| own(flags).arg(&probe).arg(&probe).args(["--", "true"]).output().is_ok_and(|out| out.status.success());
+        let flags = ["-Urm", "-m"].into_iter().find(may);
+        let _ = std::fs::remove_dir_all(&probe);
+        let Some(flags) = flags else {
+            assert!(std::env::var_os("PILL_REQUIRE_MOUNT_TESTS").is_none(), "{name}: no mount may be made here");
+            eprintln!("SKIPPED {name}: no mount may be made here");
+            return;
+        };
+        let mut child = own(flags);
+        for (from, to) in mounts {
+            child.arg(from).arg(to);
+        }
+        child.arg("--").arg(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]);
+        child.env_remove("PILL_NODE_DATA").env_remove("PILL_HUB_DATA").envs(envs.iter().copied());
+        let out = child.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{name}: {said}");
+        eprintln!("RAN {name} with {} mounts ({flags})", mounts.len());
+    }
+
+    /// Pill's state is held off by any name a mount gives it: the disk that
+    /// holds it, the node's data, `threads`, another thread's folder or one
+    /// deep in it, a hub's data, the node's key, or what is never read in a
+    /// home, each mounted elsewhere, and in a thread's own folder too. Every
+    /// caller is refused there, in the same words whatever is there, whatever
+    /// folders it was given; a thread's own folder is its by its own name
+    /// alone. What is not Pill's on the same disk stays open.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pills_state_mounted_elsewhere_is_held_as_where_it_lies() {
+        state_is_held_mounted("file_write::tests::pills_state_mounted_elsewhere_is_held_as_where_it_lies", false);
+    }
+
+    /// And where `<data>/threads` is a link to another disk, mounted elsewhere
+    /// too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linked_threads_mounted_elsewhere_are_held_as_where_they_lie() {
+        state_is_held_mounted("file_write::tests::linked_threads_mounted_elsewhere_are_held_as_where_they_lie", true);
+    }
+
+    /// A thread whose folder is a disk of its own.
+    #[cfg(target_os = "linux")]
+    const THIRD: &str = "thr_01JD0000000000000000000003";
+
+    /// Lays a node's data out, `name` run again where it is mounted elsewhere.
+    #[cfg(target_os = "linux")]
+    fn state_is_held_mounted(name: &str, linked: bool) {
+        const DIR: &str = "PILL_TEST_MOUNTED_DIR";
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            return mounted_state_is_held(&dir);
+        }
+        let dir = scratch(if linked { "mounted-linked" } else { "mounted" });
+        let (disk, work, home) = (dir.join("disk"), dir.join("work"), dir.join("homes/ana"));
+        let data = disk.join("pill/node");
+        let threads = if linked { dir.join("disk2/kept/threads") } else { data.join("threads") };
+        let (own, other) = (threads.join(THREAD), threads.join(ELSE));
+        let neutral = home.join(".local/share/dev.pill.app");
+        let furnished = [threads.clone(), other.clone(), other.join("dir"), data.clone(), data.join("homes"), disk.join("pill/hub"), neutral.clone(), own.join(".pill-skills"), own.join(pill_proto::node_files::THREAD_OVERLAYS), own.join("tree"), own.clone(), dir.join("volumes/kept"), dir.join("volumes/third")];
+        for folder in &furnished {
+            std::fs::create_dir_all(folder.join("dir")).unwrap();
+            std::fs::write(folder.join("file"), b"one").unwrap();
+            std::os::unix::fs::symlink(&work, folder.join("out")).unwrap();
+        }
+        for folder in [&work, &own, &disk.join("free"), &disk.join("free/given")] {
+            std::fs::create_dir_all(folder.join("folder")).unwrap();
+            std::fs::write(folder.join("mine.txt"), b"one").unwrap();
+        }
+        std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        std::fs::create_dir_all(disk.join("keys")).unwrap();
+        std::fs::write(disk.join("keys/node.key"), b"one").unwrap();
+        if linked {
+            std::os::unix::fs::symlink(&threads, data.join("threads")).unwrap();
+        }
+        std::os::unix::fs::symlink(&threads, own.join("to-threads")).unwrap();
+        std::os::unix::fs::symlink(&other, work.join("to-other")).unwrap();
+        let at = dir.join("mnt");
+        let mut mounts = vec![
+            (disk.clone(), at.join("disk")),
+            (data.clone(), at.join("data")),
+            (threads.clone(), at.join("threads")),
+            (other.clone(), at.join("other")),
+            (other.join("dir"), at.join("deep")),
+            (data.join("homes"), at.join("homes")),
+            (disk.join("pill/hub"), at.join("hub")),
+            (neutral.clone(), at.join("neutral")),
+            (home.clone(), at.join("home")),
+            (own.clone(), at.join("own")),
+            (other.clone(), own.join("given")),
+            (neutral.clone(), own.join("app")),
+            (work.clone(), at.join("work")),
+            (work.clone(), own.join("project")),
+            (disk.join("free/given"), at.join("given")),
+            // Disks of their own, mounted in the state and elsewhere.
+            (dir.join("volumes/kept"), data.join("integrations")),
+            (dir.join("volumes/kept"), at.join("volume")),
+            (dir.join("volumes/third"), threads.join(THIRD)),
+            (dir.join("volumes/third"), at.join("third")),
+        ];
+        if linked {
+            mounts.push((dir.join("disk2"), at.join("disk2")));
+        }
+        for (_, to) in &mounts {
+            std::fs::create_dir_all(to).unwrap();
+        }
+        std::fs::write(at.join("key"), b"").unwrap();
+        mounts.push((disk.join("keys/node.key"), at.join("key")));
+        again_with_mounts(name, "--bind", &mounts, &[(DIR, &dir), ("HOME", &home)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mounted_state_is_held(dir: &Path) {
+        let (disk, work, at) = (dir.join("disk"), dir.join("work"), dir.join("mnt"));
+        let data = disk.join("pill/node");
+        let threads = std::fs::canonicalize(data.join("threads")).unwrap();
+        let linked = threads != data.join("threads");
+        let own = threads.join(THREAD);
+        assert!(at.join("other/file").is_file() && at.join("disk/pill/node/homes").is_dir(), "mounted, or this proves nothing");
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        state.hold_key_file(Some(&disk.join("keys/node.key")));
+        // (But the history: a save of a file refused for what it is, not for
+        // where, has a folder there by then, with nothing kept in it.)
+        let kept = data.join(HISTORY_FOLDER);
+        let before = || {
+            let mut all = [&disk, &work, &threads, &dir.join("homes")].map(|folder| tree(folder));
+            all.iter_mut().for_each(|tree| tree.retain(|path, _| !path.starts_with(&kept)));
+            all
+        };
+        let thread = || Some(ThreadId::parse(THREAD).unwrap());
+        let held = |roots: &[&Path]| WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(roots.iter().map(|root| text(root)).collect()), thread: thread() };
+        let scoped = |roots: &[&Path], thread: Option<ThreadId>| WriteAuthority::Scoped { roots: roots.iter().map(|root| text(root)).collect(), thread };
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+
+        // By each name of the threads: another's, loose there, this one's own
+        // too, and what the node keeps in it.
+        let mut shut_in: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut aliases = vec![at.join("threads"), at.join("data/threads")];
+        aliases.push(if linked { at.join("disk2/kept/threads") } else { at.join("disk/pill/node/threads") });
+        for alias in aliases.into_iter().filter(|alias| alias.join(ELSE).is_dir()) {
+            let given = alias.clone();
+            for folder in [alias.clone(), alias.join(ELSE), alias.join(THREAD), alias.join(THREAD).join(".pill-skills"), alias.join(THREAD).join(pill_proto::node_files::THREAD_OVERLAYS), alias.join(THREAD).join("tree")] {
+                shut_in.push((folder, given.clone()));
+            }
+        }
+        for folder in ["other", "deep", "data", "data/homes", "homes", "hub", "neutral", "home/.local/share/dev.pill.app", "volume", "third", "own", "own/.pill-skills", "disk/pill/node", "disk/pill/node/homes", "disk/pill/hub"] {
+            shut_in.push((at.join(folder), at.join(folder.split('/').next().unwrap())));
+        }
+        shut_in.extend(["volumes/kept", "volumes/third"].map(|folder| (dir.join(folder), dir.join(folder))));
+        // Mounted in its own folder, it is none of its own.
+        shut_in.extend([(own.join("given"), own.clone()), (own.join("app"), own.clone())]);
+        assert!(shut_in.len() >= 31, "{shut_in:#?}");
+        let was = before();
+        for (folder, given) in &shut_in {
+            for authority in [agent.clone(), held(&[given]), held(&[&work, given]), scoped(&[given], thread()), scoped(&[given], None), WriteAuthority::Member, WriteAuthority::None] {
+                shut(&state, &authority, folder, &work);
+            }
+        }
+        // Nor any of those folders whole, one that holds some of it, or the
+        // node's key; an allowed one no more than another.
+        let mut whole: Vec<PathBuf> = shut_in.iter().map(|(folder, _)| folder.clone()).collect();
+        whole.extend([at.join("disk"), at.join("disk/pill"), at.join("key"), at.join("data/threads"), at.join("threads").join(THREAD)]);
+        for path in &whole {
+            let orders = Orders { state: &state, authority: agent.clone() };
+            for (what, error) in [("delete", orders.delete(path)), ("move", orders.mv(path, &work.join("taken"), true)), ("move in", orders.mv(&work.join("mine.txt"), path, true)), ("write", orders.write(path))] {
+                let why = said_of(error, path, what);
+                // (Saved over, one is no file, or holds keys, as any there.)
+                assert!(why.contains("Pill's own state") || (what == "write" && (why.contains("is not a file") || why.contains("keys or logins"))), "{what}: {}: {why}", path.display());
+            }
+        }
+        for authority in [&agent, &WriteAuthority::Member] {
+            told_nothing(&state, authority, &at.join("key"));
+            told_nothing(&state, authority, &at.join("key/below"));
+        }
+        // (A save refused as it is put in place stays staged till dropped.)
+        assert_eq!(state.abort_stages(&FileAbortStages { id: "a".into(), actor: Orders::ACTOR.into(), token: None }).error, None);
+        assert!(before() == was, "something of it was changed");
+        assert!(tree(&kept).values().flatten().all(|held| held != b"one"), "a version of it was kept");
+
+        // Nor is the home, or a folder of programs in it.
+        let orders = Orders { state: &state, authority: agent.clone() };
+        for (path, words) in [(at.join("home"), "Pill's own state"), (at.join("home/.cargo"), "a folder of programs")] {
+            let why = said_of(orders.mv(&path, &work.join("taken"), false), &path, "a home");
+            assert!(why.contains(words), "{}: {why}", path.display());
+        }
+
+        // An allowed folder is not moved or deleted by another name either.
+        let given = disk.join("free/given");
+        let orders = Orders { state: &state, authority: held(&[&given, &at]) };
+        for path in [at.join("given"), at.join("disk/free/given"), at.join("disk/free")] {
+            for error in [orders.delete(&path), orders.mv(&path, &at.join("work/taken"), false)] {
+                let why = said_of(error, &path, "an allowed folder");
+                assert!(why.contains("it is a folder this thread was allowed"), "{}: {why}", path.display());
+            }
+        }
+
+        // A link is refused as a link, with no word of where it leads.
+        let orders = Orders { state: &state, authority: agent.clone() };
+        std::os::unix::fs::symlink(dir.join("nowhere"), work.join("to-nowhere")).unwrap();
+        for path in [own.join("to-threads"), work.join("to-other"), work.join("to-nowhere"), at.join("work/to-other")] {
+            for error in [orders.delete(&path), orders.mv(&path, &work.join("taken"), false), orders.write(&path)] {
+                let why = said_of(error, &path, "a link");
+                assert!(why.contains("is a link, never") && !why.contains("Pill"), "{}: {why}", path.display());
+            }
+        }
+
+        // What is not Pill's is as open by one name as by another, and its own
+        // folder is a thread's by its own, with what is mounted there of its.
+        for folder in [work.clone(), at.join("work"), disk.join("free"), at.join("disk/free"), at.join("given"), own.clone(), data.join("threads").join(THREAD), own.join("project")] {
+            for authority in [agent.clone(), held(&[&folder]), scoped(&[&folder], thread()), WriteAuthority::Member] {
+                open_at(&state, &authority, &folder);
+            }
+        }
+        for path in [own.clone(), own.join("tree"), own.join(".pill-skills/file")] {
+            assert!(orders.delete(&path).unwrap().message.contains("Pill's own state"), "{}", path.display());
+        }
+    }
+
+    /// A node's data as it lies in `dir` for a test with mounts: a home's own
+    /// `~/.pill/node`, where nothing else is ever read, or on a disk of its own.
+    #[cfg(target_os = "linux")]
+    struct Laid {
+        home: PathBuf,
+        data: PathBuf,
+        threads: PathBuf,
+        own: PathBuf,
+        other: PathBuf,
+        work: PathBuf,
+        /// Where things are mounted.
+        at: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Laid {
+        const DIR: &str = "PILL_TEST_LAID_DIR";
+        const DATA: &str = "PILL_TEST_LAID_DATA";
+
+        fn at(dir: &Path, data: &Path) -> Laid {
+            let threads = data.join("threads");
+            Laid { home: dir.join("homes/ana"), data: data.to_owned(), own: threads.join(THREAD), other: threads.join(ELSE), threads, work: dir.join("work"), at: dir.join("mnt") }
+        }
+
+        /// In the child: as the parent laid it.
+        fn again() -> Option<(PathBuf, Laid)> {
+            let dir = std::env::var_os(Laid::DIR).map(PathBuf::from)?;
+            let laid = Laid::at(&dir, &PathBuf::from(std::env::var_os(Laid::DATA).unwrap()));
+            assert_eq!(pill_files::denied(&laid.threads), laid.data.starts_with(&laid.home), "or this proves nothing");
+            Some((dir, laid))
+        }
+
+        /// Each way it may lie, made, `mounts` of it bound, and `name` run
+        /// again there.
+        fn each(name: &str, called: &str, mounts: impl Fn(&Path, &Laid) -> Vec<(PathBuf, PathBuf)>) {
+            for data in ["homes/ana/.pill/node", "disk/pill/node"] {
+                let dir = scratch(called);
+                let laid = Laid::at(&dir, &dir.join(data));
+                laid.run(name, &dir, &mounts(&dir, &laid));
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+
+        fn run(&self, name: &str, dir: &Path, mounts: &[(PathBuf, PathBuf)]) {
+            for folder in [&self.own, &self.other, &self.other.join("dir"), &self.data.join("homes"), &self.home.join(".aws"), &self.home.join(".aws/keys")] {
+                self.furnish(folder);
+            }
+            std::fs::create_dir_all(self.work.join("folder")).unwrap();
+            std::fs::write(self.work.join("mine.txt"), b"one").unwrap();
+            for (from, to) in mounts {
+                if !from.starts_with("/etc") && !from.join("file").exists() && from.starts_with(dir) && *from != self.work {
+                    self.furnish(from);
+                }
+                std::fs::create_dir_all(to).unwrap();
+            }
+            again_with_mounts(name, "--rbind", mounts, &[(Laid::DIR, dir), (Laid::DATA, &self.data), ("HOME", &self.home)]);
+        }
+
+        /// A file, a folder and a link to where one may write in `folder`.
+        fn furnish(&self, folder: &Path) {
+            std::fs::create_dir_all(folder.join("dir")).unwrap();
+            std::fs::write(folder.join("file"), b"one").unwrap();
+            std::os::unix::fs::symlink(&self.work, folder.join("out")).unwrap();
+        }
+
+        fn state(&self) -> FileWriteState {
+            FileWriteState::with_budget(&self.data, 1 << 20).unwrap()
+        }
+
+        /// Everyone who may save, each held to `folder` where it is to any.
+        fn callers(&self, folder: &Path) -> [WriteAuthority; 5] {
+            let thread = || Some(ThreadId::parse(THREAD).unwrap());
+            let roots = || vec![text(folder)];
+            [
+                WriteAuthority::agent(vec![THREAD.to_owned()]),
+                WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(roots()), thread: thread() },
+                WriteAuthority::Scoped { roots: roots(), thread: thread() },
+                WriteAuthority::Scoped { roots: roots(), thread: None },
+                WriteAuthority::Member,
+            ]
+        }
+
+        /// `folder` is a thread's: open to all but one that names no thread.
+        fn open(&self, state: &FileWriteState, folder: &Path) {
+            for authority in self.callers(folder).iter().filter(|authority| !matches!(authority, WriteAuthority::Scoped { thread: None, .. })) {
+                open_at(state, authority, folder);
+            }
+        }
+    }
+
+    /// What is mounted in one thread's folder shuts no thread's own: a login's
+    /// folder, the system's, the home, the disk the data is on or the whole
+    /// machine, in another's or in its own; and in its own, what is never read
+    /// or is Pill's stays so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_mounted_in_a_threads_folder_shuts_no_threads_own() {
+        const NAME: &str = "file_write::tests::what_is_mounted_in_a_threads_folder_shuts_no_threads_own";
+        const WHAT: &str = "given";
+        if let Some((_, laid)) = Laid::again() {
+            let state = laid.state();
+            let what = std::fs::read_link(laid.at.join(WHAT)).unwrap();
+            assert!(laid.own.join(WHAT).read_dir().unwrap().next().is_some() || laid.other.join(WHAT).read_dir().unwrap().next().is_some(), "mounted, or this proves nothing");
+            laid.open(&state, &laid.own);
+            laid.open(&state, &laid.work);
+            if laid.own.join(WHAT).read_dir().unwrap().next().is_none() {
+                return;
+            }
+            let never = [laid.home.join(".aws/file"), laid.home.join(".aws/keys/new"), laid.other.join("file"), laid.data.join("homes/file"), laid.data.join("new"), PathBuf::from("/etc/shadow")];
+            let shut: Vec<PathBuf> = never.iter().filter_map(|path| Some(laid.own.join(WHAT).join(path.strip_prefix(&what).ok()?))).collect();
+            assert!(!shut.is_empty());
+            for path in shut {
+                for authority in laid.callers(&laid.own) {
+                    assert!(state.target_for(&authority, &text(&path)).is_err(), "{authority:?}: {}", path.display());
+                }
+                for authority in [WriteAuthority::agent(vec![THREAD.to_owned()]), WriteAuthority::Member] {
+                    told_nothing(&state, &authority, &path);
+                }
+            }
+            return;
+        }
+        for (data, what) in [("homes/ana/.pill/node", "homes/ana/.aws"), ("homes/ana/.pill/node", "/etc"), ("homes/ana/.pill/node", "homes/ana"), ("homes/ana/.pill/node", "/"), ("disk/pill/node", "disk"), ("disk/pill/node", "/")] {
+            for thread in [ELSE, THREAD] {
+                let dir = scratch("mounted-in-thread");
+                let laid = Laid::at(&dir, &dir.join(data));
+                // (Joined to it, a full path is that path.)
+                let what = dir.join(what);
+                std::fs::create_dir_all(&laid.at).unwrap();
+                std::os::unix::fs::symlink(&what, laid.at.join(WHAT)).unwrap();
+                for thread in [&laid.own, &laid.other] {
+                    std::fs::create_dir_all(thread.join(WHAT)).unwrap();
+                }
+                if what.starts_with(&dir) {
+                    std::fs::create_dir_all(&what).unwrap();
+                }
+                laid.run(NAME, &dir, &[(what, laid.threads.join(thread).join(WHAT))]);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// A disk mounted in another thread's folder is that thread's by any name
+    /// the folder is mounted by with it, in this thread's own folder too. A
+    /// project mounted in its own, however deep, is as open as it was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_in_anothers_folder_is_its_by_the_folders_other_names() {
+        const NAME: &str = "file_write::tests::a_disk_in_anothers_folder_is_its_by_the_folders_other_names";
+        let Some((dir, laid)) = Laid::again() else {
+            return Laid::each(NAME, "mounted-in-mounted", |dir, laid| {
+                vec![
+                    (dir.join("volume"), laid.other.join("vol")),
+                    // Another's folder that is a disk, with disks in it.
+                    (dir.join("inner"), dir.join("third/w")),
+                    (dir.join("inner"), dir.join("third/dir/deep")),
+                    (dir.join("third"), laid.threads.join(THIRD)),
+                    (dir.join("third"), laid.at.join("third")),
+                    (dir.join("third"), laid.own.join("third")),
+                    (laid.other.clone(), laid.at.join("other")),
+                    (laid.other.clone(), laid.own.join("given")),
+                    (laid.work.clone(), laid.own.join("project")),
+                    (laid.work.clone(), laid.own.join("deep/project")),
+                ]
+            });
+        };
+        let state = laid.state();
+        let kept = laid.data.join(HISTORY_FOLDER);
+        let all = || tree(&dir).into_iter().filter(|(path, _)| !path.starts_with(&kept)).collect::<Vec<_>>();
+        let was = all();
+        for folder in [laid.at.join("other"), laid.own.join("given")] {
+            assert!(folder.join("vol/file").is_file(), "mounted, or this proves nothing");
+            for folder in [folder.join("vol"), folder.join("vol/dir"), folder] {
+                for authority in laid.callers(&folder) {
+                    shut(&state, &authority, &folder, &laid.work);
+                }
+            }
+        }
+        for folder in [dir.join("third"), laid.at.join("third"), laid.own.join("third")] {
+            assert!(folder.join("w/file").is_file() && folder.join("dir/deep/file").is_file(), "mounted, or this proves nothing");
+            for folder in [folder.join("w"), folder.join("w/dir"), folder.join("dir/deep"), folder] {
+                for authority in laid.callers(&folder) {
+                    shut(&state, &authority, &folder, &laid.work);
+                }
+            }
+        }
+        assert!(all() == was, "something of it was changed");
+        for folder in [laid.own.clone(), laid.own.join("deep"), laid.own.join("project"), laid.own.join("deep/project"), laid.work.clone()] {
+            laid.open(&state, &folder);
+        }
+    }
+
+    /// A thread's own folder that is a disk is its by its own name, with the
+    /// projects mounted in it, however deep; they, and any other disk, are as
+    /// open where they are, and where the whole machine is mounted elsewhere.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn projects_in_an_own_folder_that_is_a_disk_stay_open() {
+        const NAME: &str = "file_write::tests::projects_in_an_own_folder_that_is_a_disk_stay_open";
+        let Some((dir, laid)) = Laid::again() else {
+            return Laid::each(NAME, "mounted-own", |dir, laid| {
+                // (There to be mounted on once the disk is.)
+                for on in ["project", "deep/project"] {
+                    std::fs::create_dir_all(dir.join("mine").join(on)).unwrap();
+                }
+                vec![
+                    (dir.join("space"), dir.join("work/space")),
+                    (dir.join("mine"), laid.own.clone()),
+                    (laid.work.clone(), laid.own.join("project")),
+                    (laid.work.clone(), laid.own.join("deep/project")),
+                    (PathBuf::from("/"), laid.at.join("host")),
+                    (PathBuf::from("/"), laid.other.join("host")),
+                ]
+            });
+        };
+        let state = laid.state();
+        let host = |path: &Path| laid.at.join("host").join(path.strip_prefix("/").unwrap());
+        assert!(host(&laid.other).join("file").is_file() && laid.own.join("deep/project/space/file").is_file(), "mounted, or this proves nothing");
+        for folder in [laid.own.clone(), laid.own.join("deep"), laid.own.join("project"), laid.own.join("deep/project"), laid.own.join("deep/project/space"), laid.work.clone(), laid.work.join("space"), host(&laid.work), host(&laid.work.join("space"))] {
+            laid.open(&state, &folder);
+        }
+        for folder in [dir.join("mine"), host(&laid.own), host(&laid.other), laid.other.join("host").join(laid.other.strip_prefix("/").unwrap())] {
+            // (The last is another's own by its path: the member's.)
+            for authority in laid.callers(&folder).iter().filter(|authority| !(folder.starts_with(&laid.other) && **authority == WriteAuthority::Member)) {
+                shut(&state, authority, &folder, &laid.work);
+            }
+        }
+    }
+
+    /// A folder is not moved, nor deleted, with some of Pill's state or of what
+    /// is never read mounted in it, a folder deep in one too; nor with what is
+    /// mounted from it where Pill keeps its own. One that holds a project's
+    /// mount, or is where one is mounted from, is moved as any.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_takes_nothing_of_pills_with_it_by_a_mount() {
+        const NAME: &str = "file_write::tests::a_folder_takes_nothing_of_pills_with_it_by_a_mount";
+        let Some((dir, laid)) = Laid::again() else {
+            return Laid::each(NAME, "mounted-moved", |dir, laid| {
+                let work = |rest: &str| laid.work.join(rest);
+                vec![
+                    (laid.other.clone(), work("other/sub")),
+                    (laid.other.join("dir"), work("deep/er/sub")),
+                    (laid.data.join("homes"), work("homes/sub")),
+                    (laid.home.join(".aws/keys"), work("keys/sub")),
+                    (laid.home.clone(), work("home/sub")),
+                    (dir.join("volumes/kept"), laid.data.join("integrations")),
+                    (dir.join("disks/third"), laid.threads.join(THIRD)),
+                    (dir.join("skills/of"), laid.own.join(".pill-skills")),
+                    (dir.join("vault/keys"), laid.home.join(".ssh/keys")),
+                    (dir.join("volumes/kept"), work("volume/sub")),
+                    // A project's.
+                    (dir.join("projects/a"), work("plain/sub")),
+                    (dir.join("projects/b"), laid.own.join("project")),
+                    (dir.join("projects/a"), laid.own.join("holds/project")),
+                    (work("folder"), work("beside/sub")),
+                ]
+            });
+        };
+        let state = laid.state();
+        for (folder, holds) in [(laid.work.join("keys"), true), (laid.work.join("home"), true), (laid.work.join("plain"), false), (laid.own.join("holds"), false)] {
+            assert_eq!(Whereabouts::of(&folder).holds_denied(), holds, "{}", folder.display());
+        }
+        let callers = |folder: &Path| laid.callers(folder).into_iter().take(2);
+        let (from_work, elsewhere) = (["other", "deep", "homes", "keys", "home", "volume"].map(|name| laid.work.join(name)), ["volumes", "disks", "skills", "vault"].map(|name| dir.join(name)));
+        for path in from_work.iter().chain(&elsewhere) {
+            for authority in callers(&dir) {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                for (what, error) in [("move", orders.mv(path, &laid.work.join("taken"), false)), ("move, made", orders.mv(path, &laid.work.join("new/taken"), true)), ("delete", orders.delete(path))] {
+                    let why = said_of(error, path, what);
+                    // (The home holds the thread's own folder too, one it was given.)
+                    assert!(why.contains("Pill's own state") || (path.ends_with("home") && why.contains("it is a folder this thread was allowed")), "{authority:?}: {what} {}: {why}", path.display());
+                }
+            }
+        }
+        assert!(laid.work.join("other/sub/file").is_file() && laid.data.join("integrations/file").is_file() && !laid.work.join("taken").exists() && !laid.work.join("new").exists());
+        for (path, given) in [(laid.work.join("plain"), &laid.work), (laid.work.join("beside"), &laid.work), (dir.join("projects"), &dir), (laid.own.join("holds"), &laid.own)] {
+            for authority in callers(given) {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                let to = path.with_file_name("moved");
+                assert_eq!((orders.mv(&path, &to, false), orders.mv(&to, &path, false)), (None, None), "{authority:?}: {}", path.display());
+            }
+        }
+    }
+
+    /// What the node keeps in a thread's own folder is no one's to change where
+    /// it is a disk of its own either, by where that is mounted from. (And a
+    /// folder places are held to may be named by a link.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_node_keeps_on_a_disk_of_its_own_is_held_as_where_it_is() {
+        const NAME: &str = "file_write::tests::what_the_node_keeps_on_a_disk_of_its_own_is_held_as_where_it_is";
+        let kept = [pill_proto::node_files::THREAD_OVERLAYS, ".pill-skills"];
+        let Some((dir, laid)) = Laid::again() else {
+            return Laid::each(NAME, "mounted-kept", |dir, laid| {
+                let mut mounts = vec![(laid.other.join("dir"), laid.at.join("deep")), (laid.work.clone(), laid.own.join("project"))];
+                for (name, thread) in [("own", &laid.own), ("other", &laid.other)] {
+                    mounts.extend(kept.map(|kept| (dir.join("disks").join(name).join(&kept[1..]), thread.join(kept))));
+                }
+                mounts
+            });
+        };
+        let state = laid.state();
+        for folder in ["own", "other"].into_iter().flat_map(|name| kept.map(|kept| dir.join("disks").join(name).join(&kept[1..]))) {
+            for authority in laid.callers(&folder) {
+                shut(&state, &authority, &folder, &laid.work);
+            }
+        }
+        for folder in [&laid.own, &laid.own.join("project"), &laid.work] {
+            laid.open(&state, folder);
+        }
+        let named = dir.join("named");
+        std::os::unix::fs::symlink(&laid.threads, &named).unwrap();
+        assert_eq!(Whereabouts::of(&laid.at.join("deep/new")).below(&named), Some(Path::new(ELSE).join("dir/new")));
+        // Said of the path as it was named.
+        if laid.data.starts_with(&laid.home) {
+            let path = format!("~/.pill/node/threads/{ELSE}/new/");
+            let why = Orders { state: &state, authority: WriteAuthority::agent(vec![THREAD.to_owned()]) }.mkdir(Path::new(&path)).unwrap_err().message;
+            assert!(why.starts_with(&format!("{path} is never written: ")), "{why}");
+            let why = Orders { state: &state, authority: WriteAuthority::agent(vec![THREAD.to_owned()]) }.mv(&laid.work.join("mine.txt"), Path::new(&path), true).unwrap().message;
+            assert!(why.starts_with(&format!("{path} is never written: ")), "{why}");
+        }
+    }
+
+    /// A Mac's other name for its data volume is no way to Pill's state, nor
+    /// is a file's number there (`/.vol/<device>/<inode>`), and which of them
+    /// is there is not said. By their names alone, so on any system.
+    #[cfg(unix)]
+    #[test]
+    fn a_macs_second_names_are_no_way_to_pills_state() {
+        let dir = scratch("mac-names");
+        let (data, work) = (dir.join("node"), dir.join("work"));
+        let (threads, hub) = (data.join("threads"), dir.join("hub"));
+        for folder in [threads.join(THREAD), threads.join(ELSE).join("dir"), data.join("homes/dir"), hub.join("dir"), work.join("folder")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [threads.join(ELSE).join("file"), hub.join("file"), data.join("homes/file"), work.join("mine.txt")] {
+            std::fs::write(file, b"one").unwrap();
+        }
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let held = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(vec![text(&work)]), thread: Some(ThreadId::parse(THREAD).unwrap()) };
+        let scoped = WriteAuthority::Scoped { roots: vec![text(&work)], thread: Some(ThreadId::parse(THREAD).unwrap()) };
+        let was = tree(&dir);
+        for volume in ["/System/Volumes/Data", "/system/volumes/data"] {
+            let named = |path: &Path| PathBuf::from(format!("{volume}{}", path.display()));
+            for folder in [threads.clone(), threads.join(ELSE), threads.join(THREAD), data.clone(), data.join("homes"), hub.clone()] {
+                for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+                    shut(&state, authority, &named(&folder), &work);
+                }
+                for (_, why) in refused_at(&state, &agent, &named(&folder.join("file")), &work) {
+                    // (A Mac's `/System` is the system's own: never saved in.)
+                    assert!(["Pill's own state", TOLD_NOTHING, "the system's own folders"].iter().any(|words| why.contains(words)), "{}: {why}", folder.display());
+                }
+            }
+            for path in [&data, &threads, &dir] {
+                let why = Orders { state: &state, authority: agent.clone() }.delete(&named(path)).unwrap().message;
+                assert!(why.contains("Pill's own state") || why.contains("the system's own folders"), "{}: {why}", path.display());
+            }
+        }
+        // By a number, one that is there and any other alike.
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(threads.join(ELSE)).unwrap());
+        for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+            let mut first: Option<Vec<(String, String)>> = None;
+            for path in ["/.vol/16777220/12345".to_owned(), "/.VOL/1/2".into(), "/System/Volumes/Data/.vol/1/2".into(), format!("/.vol/1/{inode}"), format!("/.vol/1/{inode}/file"), "/.vol/1/2/sub/x".into(), "/../.vol/1/2".into(), "/tmp/../.vol/1/2".into(), "/System/Volumes/Data/../.vol/1/2".into(), format!("/.vol/1/{inode}/../..{}/x", work.display())] {
+                let said = refused_at(&state, authority, Path::new(&path), &work);
+                assert!(said.iter().all(|(_, why)| why.contains("Pill's own state") || why.contains(TOLD_NOTHING) || why.contains(OUTSIDE_ALLOWED)), "{path}: {said:#?}");
+                match &first {
+                    Some(first) => assert_eq!(said, *first, "{authority:?}: {path}"),
+                    None => first = Some(said),
+                }
+            }
+        }
+        assert_eq!(tree(&dir), was);
+        // What is only named alike is any file, though a save is no more let
+        // in `/System` than it was.
+        for path in ["/System/Volumes/Data/srv/work/file.txt", "/srv/vol/.vol-notes"] {
+            assert!(tells_of(&state, &agent, path), "{path}");
+            for why in [place_refused(&state, &agent, path), agent_refused(&state, &[], Path::new(path), true)] {
+                assert!(why.as_ref().map_or(!path.starts_with("/System"), |why| path.starts_with("/System") && why.contains("the system's own folders")), "{path}: {why:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the threads' disk is away, they are held by name, in any case
+    /// where drives fold it; elsewhere `THREADS` is another folder.
+    #[cfg(unix)]
+    #[test]
+    fn threads_on_a_disk_away_are_held_in_any_case_their_drive_folds() {
+        let dir = scratch("threads-case");
+        let (data, gone) = (dir.join("node"), dir.join("away/threads"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&gone, data.join("threads")).unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let cased = dir.join("away/THREADS").join(ELSE).join("x");
+        assert_eq!(place_refused(&state, &agent, &text(&cased)).is_some(), cfg!(target_os = "macos"));
+        assert_eq!(agent_refused(&state, &[THREAD.to_owned()], &cased, true).is_some(), cfg!(target_os = "macos"));
+        assert_eq!(tells_of(&state, &agent, &text(&cased)), !cfg!(target_os = "macos"));
+        let away = gone.join(ELSE).join("x");
+        assert!(place_refused(&state, &agent, &text(&away)).is_some());
+        // Nor is a folder made on the way to where none may be.
+        std::fs::write(dir.join("mine.txt"), b"one").unwrap();
+        let orders = Orders { state: &state, authority: agent };
+        for error in [orders.mkdir(&away).err(), orders.mv(&dir.join("mine.txt"), &away, true)] {
+            assert!(error.unwrap().message.contains("Pill's own state"));
+        }
+        assert!(!dir.join("away").exists() && dir.join("mine.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `file://` address is held as the path it names, a space after it or
+    /// not: in Pill's data, with no word of what is there.
+    #[cfg(unix)]
+    #[test]
+    fn an_address_is_held_as_the_path_it_names() {
+        let dir = scratch("address");
+        let (data, work) = (dir.join("custom"), dir.join("work"));
+        for folder in [data.join("threads").join(THREAD), data.join("threads").join(ELSE).join("dir"), data.join("homes/dir"), work.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(work.join("mine.txt"), b"one").unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        // (Said of the path, whichever way it was named.)
+        let said = |authority: &WriteAuthority, path: &str, bare: &Path| {
+            let words = |why: String| why.replace(path, &text(bare));
+            let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: path.into(), ..FileStatArgs::default() } });
+            (stat.reply.map(|reply| reply.path), stat.error.map(|error| (error.kind, words(error.message))), state.target_for(authority, path).map(|target| target.path().to_owned()).map_err(|why| words(why.to_string())))
+        };
+        for authority in [agent, WriteAuthority::Scoped { roots: vec![text(&work)], thread: Some(ThreadId::parse(THREAD).unwrap()) }, WriteAuthority::Member] {
+            for path in [data.join("homes/dir/x"), data.join("homes/missing/x"), data.join("threads").join(ELSE).join("missing/x"), PathBuf::from("/.vol/1/2"), work.join("mine.txt")] {
+                let plain = said(&authority, &text(&path), &path);
+                assert_eq!(plain.2.is_ok(), path.starts_with(&work), "{authority:?}: {plain:?}");
+                for named in [format!("file://{}", path.display()), format!("file:// {}", path.display()), format!(" file://\t{} ", path.display())] {
+                    assert_eq!(said(&authority, &named, &path), plain, "{authority:?}: {named}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `authority`'s caller is told nothing of `path`, nor of what was kept
+    /// of it, in the words said of any path whose files are not told of.
+    #[cfg(unix)]
+    fn told_nothing(state: &FileWriteState, authority: &WriteAuthority, path: &Path) {
+        let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(path), ..FileStatArgs::default() } }).error;
+        let history = state.history(&FileHistoryOrder { id: "h".into(), authority: authority.clone(), args: FileHistoryArgs { path: text(path), ..FileHistoryArgs::default() } }).error;
+        for error in [stat, history] {
+            let error = error.unwrap_or_else(|| panic!("{authority:?}: told of {}", path.display()));
+            assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains(TOLD_NOTHING), "{authority:?}: {}: {}", path.display(), error.message);
+        }
+    }
+
+    /// Where `threads` leads to a folder that holds the home too, to the home
+    /// itself, or to its `~/.pill` with the node's data elsewhere, what is
+    /// never read in that home is no thread's: a member neither saves there
+    /// nor is told what is there. `HOME` is the whole process's, so this runs
+    /// itself again as a child for each.
+    #[cfg(unix)]
+    #[test]
+    fn threads_linked_to_a_folder_that_holds_a_home_open_nothing_of_it() {
+        const DIR: &str = "PILL_TEST_THREADS_HOLD_HOME_DIR";
+        const LINK: &str = "PILL_TEST_THREADS_HOLD_HOME_LINK";
+        const NAME: &str = "file_write::tests::threads_linked_to_a_folder_that_holds_a_home_open_nothing_of_it";
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            let threads = PathBuf::from(std::env::var_os(LINK).unwrap());
+            let (home, data) = (pill_files::expand("~"), dir.join("srv/custom"));
+            for folder in [data.clone(), threads.join(THREAD), home.join(".pill/hub"), home.join(".local/share/dev.pill.app"), home.join(".ssh")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::os::unix::fs::symlink(&threads, data.join("threads")).unwrap();
+            let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+            let member = Orders { state: &state, authority: WriteAuthority::Member };
+            let agent = Orders { state: &state, authority: WriteAuthority::agent(vec![THREAD.to_owned()]) };
+            for folder in [".pill", ".pill/hub", ".local/share/dev.pill.app", ".ssh"].map(|folder| home.join(folder)) {
+                std::fs::write(folder.join("there.txt"), b"one").unwrap();
+                let before = tree(&folder);
+                for path in [folder.join("there.txt"), folder.join("new.txt")] {
+                    for orders in [&member, &agent] {
+                        let error = orders.write(&path).unwrap_or_else(|| panic!("{:?}: saved {}", orders.authority, path.display()));
+                        assert_eq!(error.kind, FileWriteErrorKind::Refused, "{:?}: {}", orders.authority, path.display());
+                        told_nothing(&state, &orders.authority, &path);
+                    }
+                }
+                assert_eq!(tree(&folder), before);
+            }
+            // A thread's own there is still its, but in `~/.pill` itself,
+            // where nothing is.
+            let own = threads.join(THREAD).join("a.txt");
+            for orders in [&member, &agent] {
+                assert_eq!(orders.write(&own).is_some(), threads == home.join(".pill"), "{:?}: {}", orders.authority, own.display());
+            }
+            return;
+        }
+        for (name, threads) in [("holds-home", "disk"), ("is-home", "disk/homes/ana"), ("is-pill", "disk/homes/ana/.pill")] {
+            let dir = scratch(name);
+            let home = dir.join("disk/homes/ana");
+            std::fs::create_dir_all(&home).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", NAME, "--nocapture"]).env(DIR, &dir).env(LINK, dir.join(threads)).env("HOME", &home).env_remove("PILL_NODE_DATA").env_remove("PILL_HUB_DATA");
+            let out = child.output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{name}: {said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Whether a folder that is refused holds a hub's record is not said, by
+    /// a path that would be a hub's key there, nor by a link to one.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_says_not_where_a_hub_keeps_its_record() {
+        use std::os::unix::fs::symlink;
+        const OTHER: &str = "thr_01JD0000000000000000000002";
+        let dir = scratch("record-told");
+        let (data, work, vault) = (dir.join("custom"), dir.join("work"), dir.join("vault"));
+        let own = data.join("threads").join(THREAD);
+        let places = [data.join("threads").join(OTHER), data.join("homes"), own.join(".ssh"), work.join(".ssh"), vault.clone()];
+        for (n, place) in places.iter().enumerate() {
+            std::fs::create_dir_all(place.join("some/agent_managed")).unwrap();
+            std::fs::create_dir_all(&own).unwrap();
+            symlink(place, own.join(format!("in-{n}"))).unwrap();
+            symlink(place.join("some/agent_managed/x"), own.join(format!("at-{n}"))).unwrap();
+        }
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let thread = || Some(ThreadId::parse(THREAD).unwrap());
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let held = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(vec![text(&work)]), thread: thread() };
+        let scoped = WriteAuthority::Scoped { roots: vec![text(&work)], thread: thread() };
+        for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+            for (n, place) in places.iter().enumerate() {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                let link = own.join(format!("at-{n}"));
+                let mut paths = vec![link.clone()];
+                // (Another thread's is the member's to write; and any folder of
+                // the person's, one's held to none.)
+                if !(n == 0 && *authority == WriteAuthority::Member || n == 4 && [&agent, &WriteAuthority::Member].contains(&authority)) {
+                    paths.extend([place.join("some/agent_managed/x"), own.join(format!("in-{n}")).join("some/agent_managed/x")]);
+                }
+                for path in paths {
+                    let said = || {
+                        let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(&path), ..FileStatArgs::default() } });
+                        let made = (path != link).then(|| orders.mkdir(&path).err());
+                        [orders.write(&path), orders.edit(&path), orders.delete(&path), orders.mv(&path, &own.join("taken"), false), stat.error, made.flatten()]
+                    };
+                    let absent = said();
+                    std::fs::write(place.join("some/record.db"), "a hub's").unwrap();
+                    assert_eq!(said(), absent, "{authority:?}: {}", path.display());
+                    std::fs::remove_file(place.join("some/record.db")).unwrap();
+                    assert!(absent[..5].iter().all(Option::is_some), "{authority:?}: {}", path.display());
+                }
+            }
+        }
+        // Where one may write, a hub's keys are known by its record, by the
+        // way there too: passed through and left again, or by a link there.
+        let keys = work.join("hub/agent_managed");
+        std::fs::create_dir_all(keys.join("prj")).unwrap();
+        std::fs::write(work.join("hub/record.db"), "a hub's").unwrap();
+        symlink(&work, keys.join("out")).unwrap();
+        for name in ["prj/key", "missing/key", "prj/../../../a.txt", "missing/../../../a.txt", "out/a.txt"] {
+            for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+                let path = format!("{}/{name}", keys.display());
+                let wrote = state.target_for(authority, &path).unwrap_err().to_string();
+                let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: path.clone(), ..FileStatArgs::default() } }).error.unwrap();
+                assert!(wrote.contains(HUB_AGENT_KEYS_UNWRITABLE) && stat.message.contains(crate::files::HUB_AGENT_KEYS_UNREADABLE), "{authority:?}: {path}: {wrote}; {}", stat.message);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link is refused for where it lies only where nothing is changed or
+    /// told of whoever asks: not one of the person's outside the folders a
+    /// caller was given, nor one the node's own data is reached by.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_where_one_may_write_is_a_way_there() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("ways");
+        let (work, given) = (dir.join("work"), dir.join("work/given"));
+        std::fs::create_dir_all(&given).unwrap();
+        std::fs::write(given.join("a.txt"), "a").unwrap();
+        symlink(&given, dir.join("shortcut")).unwrap();
+        // Where Pill's data is never read, linked to another drive.
+        let (kept, drive) = (dir.join(".local/share/pill"), dir.join("drive"));
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(drive.join("node/threads").join(THREAD)).unwrap();
+        symlink(&drive, &kept).unwrap();
+        assert!(pill_files::denied(&kept));
+        let state = FileWriteState::with_budget(&kept.join("node"), 1 << 20).unwrap();
+        let thread = || Some(ThreadId::parse(THREAD).unwrap());
+        let stat = |authority: &WriteAuthority, path: &Path| state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(path), ..FileStatArgs::default() } });
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        let held = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(vec![text(&given)]), thread: thread() };
+        let scoped = WriteAuthority::Scoped { roots: vec![text(&given)], thread: thread() };
+        for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+            assert_eq!(state.target_for(authority, &text(&dir.join("shortcut/new.txt"))).unwrap().path(), given.join("new.txt"), "{authority:?}");
+            assert_eq!(stat(authority, &dir.join("shortcut/a.txt")).error, None, "{authority:?}");
+        }
+        let own = kept.join("node/threads").join(THREAD);
+        std::fs::write(own.join("mine.txt"), "mine").unwrap();
+        for authority in [&agent, &held] {
+            let orders = Orders { state: &state, authority: authority.clone() };
+            assert_eq!(orders.mkdir(&dir.join("shortcut/made")).err(), None);
+            assert_eq!(orders.delete(&dir.join("shortcut/made")), None);
+            assert_eq!(stat(authority, &own.join("mine.txt")).error, None, "{authority:?}");
+            assert_eq!(orders.mkdir(&own.join("made")).err(), None, "{authority:?}");
+            assert_eq!(orders.delete(&own.join("made")), None, "{authority:?}");
+            // Nothing else of Pill's by that same link.
+            assert!(orders.mkdir(&kept.join("node/made")).is_err() && stat(authority, &kept.join("node/made")).error.is_some());
+        }
+        // One that holds keys is refused by a link in it, to anywhere.
+        std::fs::create_dir(work.join(".ssh")).unwrap();
+        symlink(&given, work.join(".ssh/out")).unwrap();
+        symlink(work.join(".ssh"), work.join("keys")).unwrap();
+        for authority in [&agent, &held, &scoped, &WriteAuthority::Member] {
+            for path in [work.join(".ssh/out/a.txt"), work.join("keys/out/a.txt")] {
+                assert!(state.target_for(authority, &text(&path)).is_err() && stat(authority, &path).error.is_some(), "{authority:?}: {}", path.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that names no one is refused in one way, whatever it names; and
+    /// below the node's own key, whether that key is there is not said.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_by_no_one_and_what_is_below_a_key_say_nothing() {
+        let dir = scratch("no-one");
+        let (data, work, key) = (dir.join("node"), dir.join("work"), dir.join("node.key"));
+        for folder in [&data.join("threads").join(THREAD), &data.join("homes"), &work] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::os::unix::fs::symlink(data.join("homes"), work.join("in")).unwrap();
+        std::os::unix::fs::symlink(dir.join("hub/agent_managed/x"), work.join("key")).unwrap();
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        state.hold_key_file(Some(&key));
+        for path in [work.join("a.txt"), work.join("in/a.txt"), work.join("key"), data.join("homes/a.txt"), work.join(".bashrc"), "a.txt".into()] {
+            assert_eq!(state.target_for(&WriteAuthority::None, &text(&path)).unwrap_err(), WriteError::Refused("this save names no one who may write".into()), "{}", path.display());
+        }
+        for authority in [WriteAuthority::agent(Vec::new()), WriteAuthority::Member] {
+            let below = || state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(&key.join("x")), ..FileStatArgs::default() } }).error.unwrap();
+            let absent = below();
+            std::fs::write(&key, "key").unwrap();
+            assert_eq!(below(), absent);
+            std::fs::remove_file(&key).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether a hub's key is there is not said by a link of one's own that
+    /// would lead to it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_hubs_key_says_not_whether_it_is_there() {
+        let dir = scratch("key-link");
+        let (data, work, keys) = (dir.join("node"), dir.join("work"), dir.join("hub").join("agent_managed").join("prj_01JD0000000000000000000001"));
+        for folder in [&data.join("threads").join(THREAD), &data.join("integrations"), &work, &keys] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        for (name, to) in [("key", keys.join("id_ed25519")), ("proof", data.join("integrations").join("host-proof"))] {
+            let link = work.join(name);
+            std::os::unix::fs::symlink(&to, &link).unwrap();
+            for authority in [WriteAuthority::agent(vec![THREAD.to_owned()]), WriteAuthority::Member] {
+                let orders = Orders { state: &state, authority: authority.clone() };
+                let said = || {
+                    let stat = state.stat(&FileStatOrder { id: "s".into(), authority: authority.clone(), args: FileStatArgs { path: text(&link), ..FileStatArgs::default() } });
+                    [orders.write(&link), orders.edit(&link), orders.delete(&link), orders.mv(&link, &work.join("taken"), false), orders.mkdir(&link).err(), stat.error]
+                };
+                let absent = said();
+                std::fs::write(&to, "private").unwrap();
+                assert_eq!(said(), absent, "{name}: {authority:?}");
+                std::fs::remove_file(&to).unwrap();
+                assert!(absent.iter().all(Option::is_some));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The threads' folders another node keeps in the home's `.pill` are never
+    /// this one's to change, the same thread's too, with nothing in the
+    /// environment to say that a node or a hub keeps its data there.
+    #[cfg(unix)]
+    fn another_nodes_threads_named_by_nothing(home: &Path) {
+        assert!(std::env::var_os("PILL_NODE_DATA").is_none() && std::env::var_os("PILL_HUB_DATA").is_none());
+        let pill = home.join(".pill");
+        let elsewhere = scratch("own-folder-unnamed");
+        let mine = elsewhere.join("node").join("threads").join(THREAD);
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("a.txt"), b"one").unwrap();
+        let state = FileWriteState::with_budget(&elsewhere.join("node"), 1 << 20).unwrap();
+        for data in [pill.join("node"), pill.join("hub").join("local-node").join("data")] {
+            let theirs = data.join("threads").join(THREAD);
+            std::fs::create_dir_all(theirs.join("empty")).unwrap();
+            std::fs::write(theirs.join("file.txt"), b"one").unwrap();
+            let before = tree(&pill);
+            let held = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: Some(vec![text(&theirs)]), thread: Some(ThreadId::parse(THREAD).unwrap()) };
+            for (authority, why) in [(WriteAuthority::agent(vec![THREAD.to_owned()]), "Pill's own state"), (held, "")] {
+                let agent = Orders { state: &state, authority };
+                let (file, new) = (theirs.join("file.txt"), theirs.join("new"));
+                for (what, error) in [
+                    ("write", agent.write(&file)),
+                    ("write new", agent.write(&new)),
+                    ("edit", agent.edit(&file)),
+                    ("delete", agent.delete(&file)),
+                    ("delete a folder", agent.delete(&theirs.join("empty"))),
+                    ("move out", agent.mv(&file, &mine.join("taken"), true)),
+                    ("move in", agent.mv(&mine.join("a.txt"), &new, true)),
+                    ("move in it", agent.mv(&file, &new, false)),
+                    ("make", agent.mkdir(&new).err()),
+                    ("make it", agent.mkdir(&theirs).err()),
+                ] {
+                    let error = error.unwrap_or_else(|| panic!("{what} in {}", theirs.display()));
+                    assert!(error.kind == FileWriteErrorKind::Refused && error.message.contains(why), "{what}: {}", error.message);
+                }
+            }
+            assert_eq!(tree(&pill), before);
+        }
+        assert!(mine.join("a.txt").is_file() && !mine.join("taken").exists());
+        let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    /// What the node keeps in a thread's folder is told by its first name
+    /// alone, as a drive may fold it; the worktree only as itself.
+    #[test]
+    fn what_is_kept_for_a_thread_is_told_by_its_first_name() {
+        for name in [".pill-skills", ".pill-skills/a/SKILL.md", ".PILL-Skills/a", ".pill-\u{17F}kills", ".pill-hub-skills.json", ".pill-hub-skills.json/x", ".tree.git-common", ".tree.git-common/config", ".TREE.git-common"] {
+            assert!(kept_for_thread(Path::new(name), true) && kept_for_thread(Path::new(name), false), "{name}");
+        }
+        assert!(kept_for_thread(Path::new("tree"), true) && kept_for_thread(Path::new("Tree"), true) && !kept_for_thread(Path::new("tree"), false));
+        for name in ["", "tree/src", "tree/tree", "tree/.pill-skills", "sub/.pill-skills", "sub/tree", ".pill-skills-notes", "trees", ".tree.git-common.md", "notes.md"] {
+            assert!(!kept_for_thread(Path::new(name), true) && !kept_for_thread(Path::new(name), false), "{name}");
+        }
+    }
+
     /// The hub's Agent-Managed folder is never saved into, by a member or
     /// an agent whose roots hold it: a hub kept anywhere (as a custom
     /// `PILL_HUB_DATA` is, known by its record), its public key too, by
@@ -1660,7 +4165,7 @@ mod tests {
                     let path = format!("{}/{shape}", data.join("threads").join(SEEN).display());
                     assert_eq!(said(authority, &path), nothing(authority, &path));
                     let path = format!("{}/{shape}", data.join("threads").join(SEEN).join("given").display());
-                    assert_eq!(said(&given, &path) == nothing(authority, &path), shape.contains("..") || shape == "dangling/x", "{path}: in one it is given it is told");
+                    assert_ne!(said(&given, &path), nothing(authority, &path), "{path}: in one it is given it is told");
                 }
             }
             // In its own folder it is told what is there, and what is not.

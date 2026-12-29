@@ -11,6 +11,9 @@ with a store build, or as a signed in-app UI update (below).
 ```
 mobile/
   package.json, capacitor.config.ts   Capacitor 9 (appId dev.pill.app, webDir ../client/app/dist, no server.url)
+  ota-compat.json                      the oldest app a release's web UI is offered to, and the version the apps are at now
+  bridge-contract.json                 every PillNative method and event: which app has it, since when, and whether the web does without it
+  native-shells.json                   the bridge of each app version that is out, as it was built: added to, never edited
   scripts/sync-web.mjs                 check the web build, then `cap sync` it into both apps
   scripts/gen-push-vectors.mjs         write / check test-vectors/push-e2e-vectors.json (node:crypto)
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
@@ -46,7 +49,8 @@ cd android
 Android for Google Play: `scripts/build-android.sh --bundle` (or `PILL_ANDROID_FORMAT=aab`) builds `build/android/Pill.aab`
 with `bundlePlayRelease` (R8-minified; signed with the `PILL_ANDROID_KEYSTORE*` variables, unsigned without them). Every
 build then runs `scripts/check-elf-alignment.sh`, which fails it unless each 64-bit native library is aligned for 16 KB
-pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0);
+pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0, but for a
+build that ships, below);
 the name is one to three numbers with an optional semver suffix, as `1.2.0` or `1.2.0-beta.1`. `--tag mobile-v1.2.0`
 (or `--tag HEAD`, the tag on this commit) works both out from a release tag, always the same way
 (`scripts/android-version.sh`); a variable that is set wins over it, and with no `--tag` no tag is read.
@@ -56,6 +60,10 @@ The Android app has two flavors. `play`, the default, has push over Firebase Clo
 services: it has no Firebase or Google Play services code, so no push, and `scripts/check-foss-apk.sh` fails the build if any
 gets in. `PushBridge` is what the two share, `FlavorPush` in `src/play` and `src/foss` is where they differ. See
 [`docs/fdroid.md`](docs/fdroid.md).
+
+play also carries the open-source notices inside Google's libraries (`third_party_licenses.txt` in any `.aar`), as the
+Android SDK License asks: `generatePlay*GoogleNotices` gathers them into `play-licenses/` in the app's own assets, never
+under `public/`, in the repository, or in an in-app UI update, and `scripts/check-play-notices.sh` fails a play build without them.
 
 iOS: `ios/project.yml` is the project ([XcodeGen](https://github.com/yonaskolb/XcodeGen));
 `xcodegen generate --spec project.yml --project-root App --project App` in `ios/` writes `App/App.xcodeproj`
@@ -89,9 +97,59 @@ takes that one again. A newer app from the store always starts on its own UI.
   `scripts/check-foss-apk.sh` fails a build that names an updater's class or address.
 - Every built app is read for it: `verify_ota_channel` in `build-ios-ipa.sh` (`--verify-ipa` too), and
   `scripts/check-ota-channel.sh <apk|aab> <stable|redpill>`.
+- **Versions that ship:** a build for phones is `ota-compat.json`'s `current_native_version` and refuses any other, a
+  pre-release of it too. It also stops unless `native-shells.json` has that version with the bridge the checkout builds. That
+  is every iOS build (dogfood, ad hoc and App Store alike: all are signed), and on Android `redpill`, an App Bundle and a
+  signed `play` APK. Dogfood counts as shipped: its phones take in-app updates as any other's do. foss and local Android
+  builds (debug, or `--release` with no keystore) are any version. A stable Android build refuses a
+  `PILL_ANDROID_VERSION_NAME` with no code or tag beside it: its version code would be 1.
+- **Dogfood build numbers:** with `--ota-channel redpill`, iOS's build number is the time in UTC and Android's version code
+  the minutes since 1970, so a rebuild is always newer; neither may be 1 or less. `build-ios-ipa.sh` prints the `.ipa`'s own version and build number for the install page's
+  `manifest.plist`.
 - The web build must say its version (`PILL_APP_VERSION` when `pill/client/app` is built): with none the app cannot tell
-  what is newer, and takes nothing. The build scripts refuse one that ships (App Store, App Bundle, signed APK, `redpill`)
-  and warn for a local one.
+  what is newer, and takes nothing. The build scripts refuse one that ships, as above, and warn for a local one.
+
+### A web UI newer than its app
+
+Every release's web UI runs in apps installed long before it, down to `min_native_version` in `ota-compat.json`: that is
+signed into the manifest (`pill-redpill-release`, `pill-release-sign` and `pill-release sign` take it from the release's
+commit and refuse a lower one), and an older app is offered nothing. `1.0.0` is the first dogfood apps that take updates, which say `1.0`.
+`bridge-contract.json` lists the bridge, and
+`node pill/scripts/check-mobile-ota-compat.mjs` (in `npm test` here, CI and every release) holds both apps and the web
+client to it.
+
+Adding or changing a method or an event of `PillNative`:
+
+1. Add it on both platforms, or on one with `platforms` naming it.
+2. List it in `bridge-contract.json`, with `introduced_in` the version of the app that will first have it: above every one in
+   `native-shells.json`, which the check holds it to. When apps are out at `current_native_version` already, raise that in
+   `ota-compat.json` first. Where one app has had it longer, give each its own: `{"ios": "1.0.3", "android": "1.0.0"}`.
+3. If the web client can do without it, mark it `fallback_safe` and add its case to
+   `pill/client/app/src/platform/otaCompat.test.mjs`, which runs the bridge against an app that lacks it.
+4. If it cannot, raise `min_native_version` to that version. Phones on older apps then keep the UI they have until they
+   update from the store.
+
+Beginning a new app version, before its first build for phones, dogfood too, whether or not native code changed (a store
+build for the web UI alone needs one as well):
+
+1. Raise `current_native_version` in `ota-compat.json`. Leave `min_native_version`, unless the web client needs the new app.
+2. Add the version to `native-shells.json`, below the others: every method and event `bridge-contract.json` gives each
+   platform (the last entry's again when neither changed), and as `commit` the last commit that changed native code. It must
+   be on `main`: a branch's commit is gone once it is squashed or rebased.
+3. Add its hash to `kept` in `scripts/ota-compat-guard.test.mjs`, which holds each entry as it is ("the apps that are out are
+   kept as they were built" prints it when it fails).
+4. `node pill/scripts/check-mobile-ota-compat.mjs --ships <version>`: what the build scripts ask before they build one.
+
+Once a version is on a phone, never edit its entry.
+
+The check reads the web client's every use of the plugin, and one it does not understand (the plugin taken apart, kept in a
+field, handed to a function elsewhere) fails it: call the plugin plainly.
+
+An argument or an answer changed under an old name is not seen by the check: give it a new name, or raise the floor.
+
+`node pill/scripts/classify-mobile-release.mjs --base <ref> --head <ref>` says whether what changed between two commits
+needs a new app (`native_required`) or is reached by the web UI update alone (`ota_only`). A version begun with the bridge
+the last one had, as the store builds of `stable` for its web UI alone are, is `ota_only`: dogfood needs no new app for it.
 
 ## `pill.push.v1`
 
@@ -252,6 +310,8 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `qrScan` | `{}` | `{ text: string \| null }` (null when cancelled); rejects `DENIED` (Android `PERMISSION_DENIED`), `UNAVAILABLE` or `BUSY` |
 | `hapticsImpact` | `{ style: "light" \| "medium" \| "heavy" }` | `{}` |
 | `hapticsNotify` | `{ type: "success" \| "warning" \| "error" }` | `{}` |
+| `clipboardWrite` | `{ text, sensitive? }` | `{ ok }` (the text on the device's clipboard, past the web view's own rule that a write follows the tap at once. `sensitive`: iOS keeps it off the member's other devices, Android 13+ never shows it in its own notice of a copy. Never logged) |
+| `clipboardRead` | `{}` | `{ status: "ok", text }`, `{ status: "empty" }` (no text on it: a copied picture has none, and is never opened for some) or `{ status: "blocked" }` (the device, or the member it asked, gave none). Called only for a press of the member's own; iOS asks them itself first |
 | `hapticsSelection` | `{}` | `{}` (a selection tick: iOS `UISelectionFeedbackGenerator`, Android `CLOCK_TICK` on the web view. Capacitor calls plugin methods off the main thread, so the view haptics (and every iOS one) are posted to main; Android plays its `Vibrator` haptics (impacts and `warning`, API 29+) right where they are called, with no hop; iOS keeps its generators made and prepared, warmed on load and on return to the front) |
 | `shareOut` | `{ title?, text?, url? }` | `{ completed: boolean }` (iOS shares `url` only when it is an `http` or `https` address; rejects with nothing to share: iOS `BAD_VALUE`; iOS also rejects `UNAVAILABLE` with no view in a window to present from, and `BUSY` while another of the app's sheets (a share, a saved file's or the scanner) is up or on its way, or when the system drops the present) |
 | `getPendingShare` | `{}` | `{ share: { title?, text?, url?, destination?, batchId?, files?: [{ id, name, mime, size }] } \| null }` (the metadata taken once; `destination` `{ kind: "assistant" }` or `{ kind: "project", id, name? }`; staged files stay until `shareFileRelease`) |
@@ -277,12 +337,14 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `fileSaveFinish` | `{ id }` | as `fileSaveFromUrl` (rejects `SIZE` unless exactly `size` bytes were written) |
 | `fileSaveAbort` | `{ id }` | `{}` (drops the save and what it wrote; resolves whether or not there was one) |
 | `hubBridgeInfo` | `{}` | Android only: `{ port: number, token: string }` (the app's way to a hub over plain `http` and `ws`, `LoopbackHubBridge`: the web view and Android's own HTTP clients send nothing in the clear off the phone, so the page asks `http://127.0.0.1:<port>/h/<token>/<host>:<port>/<path>`, or `ws://…`, in place of the hub's address (`client/sync/src/plainWay.ts`), and the bridge goes only where `AllowedCleartextHosts` allows: this machine, the local network, the tailnet; bound to `127.0.0.1`, `token`: 256 bits, new each launch, `403` without it; rejects if it cannot start) |
+| `buildNotices` | `{}` | Android only, from 1.0.5: `{ notices: [{ file, name, text }] }` (the licence texts this build carries beside the web client's own `licenses/`, which Open Source Licenses lists under Notices. play: the open-source notices inside Google Play services' and Firebase's libraries, gathered as the app is built and read from its own assets, so an in-app UI update shows them too. foss: none). Refused as `UNREADABLE` when its own file cannot be read |
 | `mediaProxyInfo` | `{}` | `{ port: number, token: string }` (the app's loopback media proxy, started on the first call: bound to `127.0.0.1` only, it serves the player `GET /m/<streamId>?t=<token>` with byte ranges (`206 Partial Content`) and the page answers each range over one WebSocket, `/bridge?t=<token>`, from the file it streams over pill.link; `token`: 256 bits, new each launch and kept for the app's life, required on every request, else `403`; `port` can change: a listener torn down while the app was suspended (iOS) or that died is started again on the next call, on a new port with the same token, so ask again after `resume`; rejects if the proxy cannot start) |
 | `oauthCaptureStart` | `{ host: "127.0.0.1" \| "localhost", port, path, state, ttl_ms?, authorize_url? }` | `{ status: "listening", id, port }`, `{ status: "port_in_use" }` or `{ status: "error", detail }` (listens on `127.0.0.1` alone for a sign-in's return, `port` 0 for one the system picks; answered once bound, and only then is `authorize_url` (https) opened, in a Safari sheet or a Custom Tab over the app. Only a `GET` of `path` with exactly one `state`, equal to the one given, is the return: anything else gets a bare status and it goes on listening. One at a time: a newer start ends the one before it. `ttl_ms` 5 s to 15 min, 10 min when left out) |
 | `oauthCaptureCancel` | `{ id }` | `{ cancelled: boolean }` (its port is free once this answers; `false` for one that ended already) |
-| `oauthAuthSessionStart` | `{ authorize_url, callback_scheme: "pill" }` | `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }` (for a provider that comes back to `pill://oauth-callback`: iOS `ASWebAuthenticationSession` with Safari's own sign-ins, Android a Custom Tab; no listener. `authorize_url` must carry one `state`, and only a return with it is caught) |
+| `oauthLinkReady` | `{}` | `{ ready: boolean }` (whether a sign-in may come back to `https://app.pill.link/oauth/callback` and be taken by this app: neither yet, until a stable release puts the two `.well-known` files at `app.pill.link`; then iOS from 17.4, Android once the system has verified the link. The app's page offers that address only then) |
+| `oauthAuthSessionStart` | `{ authorize_url, callback_scheme: "pill" }` or `{ authorize_url, callback_url: "https://app.pill.link/oauth/callback" }` | `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }` (for a provider that comes back to `pill://oauth-callback`, or to the app's own page: iOS `ASWebAuthenticationSession` with Safari's own sign-ins, Android a Custom Tab; no listener. `authorize_url` must carry one `state`, and only a return with it is caught. A return to the app's own page that no sign-in here waits for was begun in the browser, and is opened there again, once) |
 
-Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `quickReply` `{}` (a reply was typed on a notification: read them), `oauthCapture` `{ id, kind, query?, detail? }` (how a sign-in's capture ended, once: `kind` `caught` with the return's `query` as the browser sent it, `timeout`, `cancelled` (also when the person closes the sign-in page) or `error`; none once the page that asked has been reloaded), `selectionAction` `{ action: "cite" | "vocab" }` (one of `setSelectionActions` chosen in the edit menu, for the words selected then), `otaStateChanged` (the state `otaGetState` answers, when `checking`, `staged` or `lastError` changes), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
+Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `background` `{}` (the app was put away: the page rests at once, whatever its web view says; never for something that only lies over it; an app before 1.0.4 sends none), `quickReply` `{}` (a reply was typed on a notification: read them), `oauthCapture` `{ id, kind, query?, detail? }` (how a sign-in's capture ended, once: `kind` `caught` with the return's `query` as the browser sent it, `timeout`, `cancelled` (also when the person closes the sign-in page) or `error`; none once the page that asked has been reloaded), `selectionAction` `{ action: "cite" | "vocab" }` (one of `setSelectionActions` chosen in the edit menu, for the words selected then), `otaStateChanged` (the state `otaGetState` answers, when `checking`, `staged` or `lastError` changes), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
 `pushToken` `{ token }` when FCM rotates the token (the web side registers again).
 
 A saved file's name is cleaned the same way on all three sides (`cleanFileName` in `platform/native.ts`,

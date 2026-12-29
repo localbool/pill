@@ -783,6 +783,7 @@ pub fn settings() -> Vec<Setting> {
                 "device.pair_link",
                 "device.pair",
                 "device.rename",
+                "device.set_node",
                 "device.revoke",
             ],
         ),
@@ -1572,7 +1573,8 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
 /// key, provider or address, a custom sandbox plugin added or a sandbox
 /// provider's key bound, moved or cleared, or its Linux max job size, vCPUs
 /// or RAM set or cleared (each as
-/// [`hard_floor_always_asked`] holds it), a View deleted for good, which
+/// [`hard_floor_always_asked`] holds it), a View deleted for good, who may
+/// share public pill.link cards (a project, his Assistant, one contact), which
 /// folders threads read and write on the machines (the workspace's, a
 /// machine's, a project's), and what may interrupt him (his notification
 /// choices, a device's pushes, whether a project notifies him).
@@ -1583,6 +1585,7 @@ pub fn members_own_change(command: &crate::Command) -> bool {
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
         C::SandboxProviderUpdate(update) if update.sets_linux_sizing() => return true,
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
+        C::ContactUpdate(update) => return update.cards_public_links.is_some(),
         _ => {}
     }
     matches!(
@@ -2775,7 +2778,7 @@ mod tests {
         assert_eq!(takes, ["file", "from", "manifest_sha256", "node", "written_by"], "a caller still pins the file it checked");
         // Kept without what the hub read, and read back from before the hash
         // was kept.
-        let preview = crate::PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: crate::PluginExecution::default() };
+        let preview = crate::PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution: crate::PluginExecution::default() };
         let shown = crate::IntegrationPluginApprove { plugin: "acme.weather".into(), manifest_sha256: Some("sha256:00".into()), node: Some(preview.node.clone()), file: Some(preview.file.clone()), preview: Some(Box::new(preview)) };
         assert_eq!(serde_json::to_value(&shown).unwrap(), json!({ "plugin": "acme.weather", "manifest_sha256": "sha256:00", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "file": "/w/pill-plugin.json" }));
         let before: crate::IntegrationPluginApprove = serde_json::from_value(json!({ "plugin": "acme.weather" })).unwrap();
@@ -2877,6 +2880,7 @@ mod tests {
             "node.join_token",
             "device.pair_link",
             "device.rename",
+            "device.set_node",
             "device.revoke",
             "token.revoke",
             "usage.set_settings",
@@ -3270,6 +3274,29 @@ mod tests {
             assert!(!hard_floor_always_asked(&command), "{command:?} follows his direct word");
             assert!(!members_own_change(&command), "{command:?}");
             assert!(!member_answers_alone(&command), "{command:?}");
+        }
+    }
+
+    /// Who may share public pill.link cards is the member's alone to answer,
+    /// never his assistant's, whichever way it goes: a project's or his
+    /// Assistant's blanket, and one contact's own switch, alone or sent with
+    /// more. The rest of a contact stays his assistant's to answer.
+    #[test]
+    fn who_may_share_public_cards_is_the_members_alone_to_answer() {
+        let cmd = |name: &str, args: serde_json::Value| -> crate::Command { serde_json::from_value(json!({"name": name, "args": args})).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let contact = "ctc_01JD0000000000000000000001";
+        for command in [
+            cmd("card.set_public_links", json!({"allow": true})),
+            cmd("card.set_public_links", json!({"allow": false})),
+            cmd("contact.update", json!({"contact": contact, "cards_public_links": true})),
+            cmd("contact.update", json!({"contact": contact, "cards_public_links": false})),
+            cmd("contact.update", json!({"contact": contact, "name": "Ali", "cards_public_links": true})),
+        ] {
+            assert!(members_own_change(&command), "{command:?} is the member's own change");
+            assert!(member_answers_alone(&command), "{command:?} is the member's alone to answer");
+        }
+        for command in [cmd("contact.update", json!({"contact": contact, "name": "Ali"})), cmd("contact.update", json!({"contact": contact, "projects": []}))] {
+            assert!(!members_own_change(&command) && !member_answers_alone(&command), "{command:?}");
         }
     }
 

@@ -31,6 +31,12 @@ import { Confirm } from "./Overlay";
 import { plainWords } from "../shell/refusals";
 import { shared } from "./areaPage";
 import type { AreaDef, AreaProps } from "./areaPage";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { manyOf } from "./listWords";
+import { factComma } from "./commas";
 
 // ------------------------------------------------------------------ limits (`crates/proto/src/skills_mcp.rs`)
 
@@ -48,14 +54,14 @@ export const SEARCH_FROM = 12;
 
 /** The area's own line on the list of areas: it counts nothing. */
 export function skillsLine(n: number): string {
-  return n === 0 ? "No skills yet" : n === 1 ? "1 skill" : `${n} skills`;
+  return n === 0 ? t("settings.skills.noSkillsYet") : n === 1 ? t("settings.skills.n1Skill") : t("settings.skills.skills", { n });
 }
 
 /** Names as a list says them: "Atlas", "Atlas and Northwind", then "{n} projects". */
 export function listed(names: string[], many = "projects"): string {
   if (names.length <= 1) return names.join("");
-  if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  return `${names.length} ${many}`;
+  if (names.length === 2) return t("settings.devices.and", { names: names[0]!, names2: names[1]! });
+  return manyOf(names.length, many);
 }
 
 // ------------------------------------------------------------------ the access policy (`AccessPolicy`)
@@ -86,11 +92,11 @@ export function accessOf(v: unknown): Access {
 
 /** Who gets it, in a few words: "Everyone", the projects, "The Assistant", "{a} and the Assistant", "No one". */
 export function whoWords(a: Access, project: (id: string) => string): string {
-  if (a.audience.kind === "all") return "Everyone";
+  if (a.audience.kind === "all") return t("settingsInline.skills.everyone");
   const ps = listed(a.audience.projects.map(project));
-  if (ps && a.audience.assistant) return `${ps} and the Assistant`;
+  if (ps && a.audience.assistant) return t("settings.skills.assistant", { ps });
   if (ps) return ps;
-  return a.audience.assistant ? "The Assistant" : "No one";
+  return a.audience.assistant ? t("settings.skills.assistant2") : t("settings.skills.noOne");
 }
 
 /** Where it is used, after a comma ("on all machines", "on {machine}", "in cloud sandboxes", "in Isolated VMs", "in
@@ -99,24 +105,24 @@ export function whereWords(a: Access, node: (id: string) => string): string | nu
   const r = a.runtime;
   if (r.kind === "all") return "";
   const kinds: string[] = [];
-  if (r.nodes.kind === "all") kinds.push("on all machines");
-  else if (r.nodes.kind === "specific" && r.nodes.nodes.length === 1) kinds.push(`on ${node(r.nodes.nodes[0]!)}`);
-  else if (r.nodes.kind === "specific" && r.nodes.nodes.length > 1) kinds.push("in some places");
-  if (r.sandboxes) kinds.push("in cloud sandboxes");
-  if (r.vms) kinds.push("in Isolated VMs");
+  if (r.nodes.kind === "all") kinds.push(t("settings.skills.allMachines"));
+  else if (r.nodes.kind === "specific" && r.nodes.nodes.length === 1) kinds.push(t("settings.skills.on", { node: node(r.nodes.nodes[0]!) }));
+  else if (r.nodes.kind === "specific" && r.nodes.nodes.length > 1) kinds.push(t("settings.skills.somePlaces"));
+  if (r.sandboxes) kinds.push(t("settings.skills.cloudSandboxes"));
+  if (r.vms) kinds.push(t("settings.skills.isolatedVms"));
   if (!kinds.length) return null;
-  return kinds.length === 1 ? kinds[0]! : "in some places";
+  return kinds.length === 1 ? kinds[0]! : t("settings.skills.somePlaces");
 }
 
 /** A list row's end (7.12, Skills): "Off", "No one", "Nowhere", or who and, unless everywhere, where after a comma. */
 export function accessWords(v: unknown, on: boolean, names: { project: (id: string) => string; node: (id: string) => string }): string {
-  if (!on) return "Off";
+  if (!on) return t("settingsInline.advancedWords.off");
   const a = accessOf(v);
   const who = whoWords(a, names.project);
-  if (who === "No one") return who;
+  if (who === t("settings.skills.noOne")) return who;
   const where = whereWords(a, names.node);
-  if (where === null) return "Nowhere";
-  return where ? `${who}, ${where}` : who;
+  if (where === null) return t("settingsInline.skills.nowhere");
+  return where ? `${who}${factComma()}${where}` : who;
 }
 
 /** Who loses a thing that is deleted, as its confirm says it: "Threads", "Threads in {projects}", "Threads in
@@ -124,11 +130,11 @@ export function accessWords(v: unknown, on: boolean, names: { project: (id: stri
 export function whoLoses(v: unknown, on: boolean, project: (id: string) => string): string {
   if (!on) return "";
   const a = accessOf(v);
-  if (a.audience.kind === "all") return "Threads";
+  if (a.audience.kind === "all") return t("settingsInline.places.threads");
   const ps = listed(a.audience.projects.map(project));
-  if (ps && a.audience.assistant) return `Threads in ${ps} and the Assistant`;
-  if (ps) return `Threads in ${ps}`;
-  return a.audience.assistant ? "The Assistant" : "";
+  if (ps && a.audience.assistant) return t("settings.skills.threadsAssistant", { ps });
+  if (ps) return t("settings.skills.threads", { ps });
+  return a.audience.assistant ? t("settings.skills.assistant2") : "";
 }
 
 // ------------------------------------------------------------------ a folder read as a skill
@@ -144,32 +150,32 @@ export interface FolderFile {
  * SKILL.md read as UTF-8 (unknown: true). */
 export function folderProblem(files: FolderFile[], mdText = true): string {
   const md = files.find((f) => f.path === "SKILL.md");
-  if (!md) return "This folder has no SKILL.md at its root.";
-  if (files.some((f) => f.path.split("/").includes(".git"))) return "A skill cannot hold a .git folder. Remove it, then choose the folder again.";
+  if (!md) return t("settings.skills.folderHasNoSkillMd");
+  if (files.some((f) => f.path.split("/").includes(".git"))) return t("settings.skills.skillCannotHoldGitFolder", { folder: ".git" });
   const link = files.find((f) => f.link);
-  if (link) return `A skill's files must be inside its folder. ${link.path} is a link to somewhere else.`;
-  if (files.length > SKILL_FILES_MOST) return `A skill holds ${SKILL_FILES_MOST} files at most. This folder has ${files.length}.`;
+  if (link) return t("settings.skills.skillsFilesMustInsideFolder", { path: link.path });
+  if (files.length > SKILL_FILES_MOST) return t("settings.skills.skillHoldsFilesMostFolder", { skillFilesMost: String(SKILL_FILES_MOST), n: String(files.length) });
   const big = files.find((f) => f.path !== "SKILL.md" && f.size > SKILL_FILE_MOST);
-  if (big) return `A file can be 2 MB at most. ${big.path} is ${size(big.size)}.`;
-  if (md.size > SKILL_MD_MOST) return `SKILL.md can be 512 KB at most. This one is ${size(md.size)}.`;
+  if (big) return t("settings.skills.fileCan2MbMost", { path: big.path, n: size(big.size) });
+  if (md.size > SKILL_MD_MOST) return t("settings.skills.skillMdCan512Kb", { n: size(md.size) });
   const total = files.reduce((n, f) => n + f.size, 0);
-  if (total > SKILL_BUNDLE_MOST) return `A skill can be 10 MB at most. This folder is ${size(total)}.`;
-  if (!mdText) return "SKILL.md is not plain text. Save it as UTF-8, then choose the folder again.";
+  if (total > SKILL_BUNDLE_MOST) return t("settings.skills.skillCan10MbMost", { n: size(total) });
+  if (!mdText) return t("settings.skills.skillMdNotPlainText");
   return "";
 }
 
 /** The short name a skill's own address can never be: `#/settings/skills/add` is the page that adds one. */
 export const SLUG_KEPT = "add";
-const SLUG_RULE = "Lowercase letters, digits, hyphens and underscores only, starting with a letter or a digit.";
-const SLUG_NOT_FREE = "This short name is not available. Choose another.";
+const SLUG_RULE = () => t("settings.skills.lowercaseLettersDigitsHyphensUnderscores");
+const SLUG_NOT_FREE = () => t("settings.skills.shortNameNotAvailableChoose");
 
 /** Why a short name will not do, under its field, or "" (the lab's order: its form, `add`, another skill's). `taken`:
  * the skill that has it already, by name. */
 export function slugProblem(slug: string, taken?: string): string {
   const s = slug.trim();
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(s)) return SLUG_RULE;
-  if (s === SLUG_KEPT) return SLUG_NOT_FREE;
-  if (taken !== undefined) return `${taken} already has this short name.`;
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(s)) return SLUG_RULE();
+  if (s === SLUG_KEPT) return SLUG_NOT_FREE();
+  if (taken !== undefined) return t("settings.skills.alreadyHasShortName", { taken });
   return "";
 }
 
@@ -179,10 +185,10 @@ export function slugProblem(slug: string, taken?: string): string {
  */
 export function slugRefusal(reason: string, slug: string, skills: Row[]): string {
   if (/kept already|already kept/i.test(reason)) {
-    const t = skills.find((x) => str(x.slug) === slug.trim());
-    return t ? `${str(t.name)} already has this short name.` : SLUG_NOT_FREE;
+    const one = skills.find((x) => str(x.slug) === slug.trim());
+    return one ? t("settings.skills.alreadyHasShortName2", { name: str(one.name) }) : SLUG_NOT_FREE();
   }
-  if (/slug|short name/i.test(reason)) return /lowercase|letters|digits/i.test(reason) ? SLUG_RULE : SLUG_NOT_FREE;
+  if (/slug|short name/i.test(reason)) return /lowercase|letters|digits/i.test(reason) ? SLUG_RULE() : SLUG_NOT_FREE();
   return "";
 }
 
@@ -323,8 +329,8 @@ export function useAccessRows() {
   const machines = createMemo(() => nodes().filter(isMachine));
   const sealed = (p: Row) => !!str(p.compartment) && compartments().some((c) => c.id === p.compartment && c.sealed === true);
   const online = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).some((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name) && x.up === true);
-  const project = (id: string) => str(projects().find((p) => p.id === id)?.name) || "A project";
-  const node = (id: string) => str(nodes().find((n) => n.id === id)?.name) || "A machine";
+  const project = (id: string) => str(projects().find((p) => p.id === id)?.name) || t("settingsInline.sandboxes.project");
+  const node = (id: string) => str(nodes().find((n) => n.id === id)?.name) || t("settingsInline.skills.machine");
   return { projects, machines, sealed, online, project, node, anySealed: () => projects().some(sealed) };
 }
 
@@ -371,7 +377,7 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
   const a = () => accessOf(props.access);
   // "Some machines" chosen with none named yet: held here, never sent, until a machine is named.
   const [picking, setPicking] = createSignal(false);
-  const put = async (next: Access): Promise<Wrote> => ((await props.save(next)) ? true : "Not changed");
+  const put = async (next: Access): Promise<Wrote> => ((await props.save(next)) ? true : t("settingsInline.form.notChanged"));
   const audience = () => a().audience;
   const runtime = () => a().runtime;
   const scopedRt = (): Extract<Runtime, { kind: "scoped" }> => (runtime().kind === "scoped" ? (runtime() as Extract<Runtime, { kind: "scoped" }>) : { kind: "scoped", nodes: { kind: "all" }, sandboxes: true, vms: true });
@@ -380,7 +386,7 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
     const n = scopedRt().nodes;
     return n.kind === "specific" ? n.nodes : [];
   };
-  const projectOpts = () => r.projects().map((p) => ({ value: str(p.id), name: str(p.name), hint: r.sealed(p) ? "Sealed" : undefined }));
+  const projectOpts = () => r.projects().map((p) => ({ value: str(p.id), name: str(p.name), hint: r.sealed(p) ? t("settings.skills.sealed") : undefined }));
   // One option per machine, the same object across heartbeats (P1-3): its words read the latest rows.
   const machineOpt = stableBy<{ value: string; name: string; hint?: string }>();
   const machineOpts = createMemo(() =>
@@ -396,79 +402,79 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
           get hint() {
             const row = n();
             if (!row) return undefined;
-            const state = row.state === "off" ? "Off" : row.state === "paused" ? "Paused" : r.online(row) ? "" : "Offline";
-            const host = props.hostNode && id === props.hostNode ? "Runs the server" : "";
-            return [host, state].filter(Boolean).join(", ") || undefined;
+            const state = row.state === "off" ? t("settingsInline.advancedWords.off") : row.state === "paused" ? t("settingsInline.projectPage.paused") : r.online(row) ? "" : t("settings.deviceConnections.offline");
+            const host = props.hostNode && id === props.hostNode ? t("settings.skills.runsServer") : "";
+            return [host, state].filter(Boolean).join(factComma()) || undefined;
           },
         };
       },
     ),
   );
-  const everyoneLine = () => (r.anySealed() ? "Sealed projects and outside contacts are left out." : "Outside contacts are left out.");
+  const everyoneLine = () => (r.anySealed() ? t("settings.skills.sealedProjectsOutsideContactsLeft") : t("settings.skills.outsideContactsLeftOut"));
   return (
-    <LSection name="Access" note={props.on ? undefined : "Off"} class="tac">
-      <LRows label="Access">
+    <LSection find="Access" name={t("settingsInline.detailParts.access")} note={props.on ? undefined : t("settingsInline.advancedWords.off")} class="tac">
+      <LRows label={t("settingsInline.detailParts.access")}>
         <LChoice
           seg
-          name="Who gets it"
+          find="Who gets it" name={t("settings.skills.whoGets")}
           line={audience().kind === "all" ? everyoneLine() : undefined}
           value={audience().kind === "all" ? "all" : "some"}
           options={[
-            { value: "all", name: "Everyone" },
-            { value: "some", name: "Only some" },
+            { value: "all", name: t("settingsInline.skills.everyone") },
+            { value: "some", name: t("settings.skills.onlySome") },
           ]}
           onChange={(v) => put({ ...a(), audience: v === "all" ? { kind: "all" } : { kind: "scoped", projects: [], assistant: true } })}
-          refused="Not changed"
+          refused={t("settingsInline.form.notChanged")}
         />
         <Show when={audience().kind === "scoped" ? (audience() as Extract<Audience, { kind: "scoped" }>) : null}>
           {(au) => (
             <>
               <LSubset
-                name="Projects"
-                none="None"
+                name={t("settingsInline.settings.projects")}
+                none={t("settingsInline.projectPage.none")}
                 many="projects"
-                search="Search projects"
+                search={t("settingsInline.skills.searchProjects")}
                 options={projectOpts()}
                 value={au().projects}
                 onChange={(ps) => void put({ ...a(), audience: { ...au(), projects: ps } }).then((w) => w === true || toast({ text: String(w), tone: "fault" }))}
               />
-              <LSwitch name="Assistant" line="Never with outside contacts." checked={au().assistant} onChange={(v) => put({ ...a(), audience: { ...au(), assistant: v } })} refused="Not changed" />
+              <LSwitch find="Assistant" name={t("settings.auth.assistant")} line={t("settings.skills.neverOutsideContacts")} checked={au().assistant} onChange={(v) => put({ ...a(), audience: { ...au(), assistant: v } })} refused={t("settingsInline.form.notChanged")} />
             </>
           )}
         </Show>
         <LChoice
           seg
-          name="Where it's used"
+          find="Where it's used" name={t("settings.skills.whereUsed")}
           value={runtime().kind === "all" ? "all" : "some"}
           options={[
-            { value: "all", name: "Everywhere" },
-            { value: "some", name: "Some places" },
+            { value: "all", name: t("settingsInline.sandboxes.everywhere") },
+            { value: "some", name: t("settings.skills.somePlaces2") },
           ]}
           onChange={(v) => (setPicking(false), put({ ...a(), runtime: v === "all" ? { kind: "all" } : { kind: "scoped", nodes: { kind: "all" }, sandboxes: true, vms: true } }))}
-          refused="Not changed"
+          refused={t("settingsInline.form.notChanged")}
         />
         <Show when={runtime().kind === "scoped"}>
           <LChoice
-            name="Machines"
+            find="Machines" name={t("settingsInline.updates.machines3")}
             value={machinesKind()}
             options={[
-              { value: "all", name: "All machines" },
-              { value: "specific", name: "Some machines" },
-              { value: "none", name: "None" },
+              { value: "all", name: t("settings.skills.allMachines2") },
+              { value: "specific", name: t("settings.skills.someMachines") },
+              { value: "none", name: t("settingsInline.projectPage.none") },
             ]}
             onChange={(v) => {
               if (v === "specific") return named().length ? true : (setPicking(true), true);
               setPicking(false);
               return put({ ...a(), runtime: { ...scopedRt(), nodes: v === "all" ? { kind: "all" } : { kind: "none" } } });
             }}
-            refused="Not changed"
+            refused={t("settingsInline.form.notChanged")}
           />
           <Show when={machinesKind() === "specific"}>
             <LSubset
-              name="Which machines"
-              none="None"
+              name={t("settings.skills.whichMachines")}
+              none={t("settingsInline.projectPage.none")}
               many="machines"
-              search="Search machines"
+              search={t("settings.skills.searchMachines")}
               least={1}
               openFirst={picking()}
               onDismiss={() => setPicking(false)}
@@ -482,8 +488,8 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
               }}
             />
           </Show>
-          <LSwitch name="Cloud sandboxes" checked={scopedRt().sandboxes} onChange={(v) => put({ ...a(), runtime: { ...scopedRt(), sandboxes: v } })} refused="Not changed" />
-          <LSwitch name="Isolated VMs" line="Allowing a machine does not allow its VMs." checked={scopedRt().vms} onChange={(v) => put({ ...a(), runtime: { ...scopedRt(), vms: v } })} refused="Not changed" />
+          <LSwitch find="Cloud sandboxes" name={t("settings.sandboxes.cloudSandboxes")} checked={scopedRt().sandboxes} onChange={(v) => put({ ...a(), runtime: { ...scopedRt(), sandboxes: v } })} refused={t("settingsInline.form.notChanged")} />
+          <LSwitch find="Isolated VMs" name={t("settings.isolatedVms.isolatedVms")} line={t("settings.skills.allowingMachineDoesNotAllow")} checked={scopedRt().vms} onChange={(v) => put({ ...a(), runtime: { ...scopedRt(), vms: v } })} refused={t("settingsInline.form.notChanged")} />
         </Show>
       </LRows>
     </LSection>
@@ -501,15 +507,15 @@ const skillRows: () => { rows: Accessor<Row[]>; loaded: Accessor<boolean> } = sh
 /** A page's name (U5-A's `title`): the list, "Add skill", a skill by its name, a file by its path. A skill or a file
  * not among rows that have loaded is "Not found"; while they load, "Skill". */
 export function skillTitle(path: string[], rows: Row[], loaded: boolean): string {
-  if (!path.length) return "Skills";
-  if (path[0] === SLUG_KEPT) return path.length === 1 ? "Add skill" : "Not found";
+  if (!path.length) return t("settings.skills.skills2");
+  if (path[0] === SLUG_KEPT) return path.length === 1 ? t("settings.skills.addSkill") : notFound();
   const s = rows.find((x) => str(x.slug) === path[0]);
-  if (!s) return loaded ? "Not found" : "Skill";
+  if (!s) return loaded ? notFound() : t("settings.skills.skill");
   if (path.length === 1) return str(s.name) || str(s.slug);
   // A file's path is one part of the address (`scripts/run.sh` whole, as the lab has it): Back from it is the skill.
-  if (path.length > 2) return "Not found";
+  if (path.length > 2) return notFound();
   const file = path[1]!;
-  return ((s.files as Row[] | undefined) ?? []).some((f) => str(f.path) === file) ? file : "Not found";
+  return ((s.files as Row[] | undefined) ?? []).some((f) => str(f.path) === file) ? file : notFound();
 }
 
 /** What Search finds in Skills: the area's rows, and each skill by its name and short name. */
@@ -539,7 +545,7 @@ export function SkillsArea(props: AreaProps): JSX.Element {
   return (
     <Show when={page()} fallback={<SkillList skills={skills()} go={props.go} />}>
       <Show when={page() !== SLUG_KEPT} fallback={<AddSkill skills={skills()} go={props.go} />}>
-        {/* Not among the rows yet: the shell says "Not found" once they have loaded (`title`). */}
+        {/* Not among the rows yet: the shell says notFound() once they have loaded (`title`). */}
         <Show when={skill()}>
           {(s) => (
             <Show when={props.path.length > 1} fallback={<SkillPage skill={s()} skills={skills()} go={props.go} />}>
@@ -564,13 +570,13 @@ function SkillList(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
   });
   return (
     <LPage>
-      <LSection name="Installed" action={{ label: "Add skill", onPress: () => props.go("skills", [SLUG_KEPT]) }}>
+      <LSection find="Installed" name={t("settingsInline.skills.installed")} action={{ label: t("settings.skills.addSkill"), add: true, onPress: () => props.go("skills", [SLUG_KEPT]) }}>
         <Show when={props.skills.length > SEARCH_FROM}>
-          <KitSearch label="Search skills" value={q()} onInput={setQ} class="us-find" />
+          <KitSearch label={t("settings.skills.searchSkills")} value={q()} onInput={setQ} class="us-find" />
         </Show>
-        <Show when={props.skills.length} fallback={<LEmpty text="No skills yet" />}>
-          <Show when={shown().length} fallback={<p class="us-none" role="status">{`No skill called ${q().trim()}`}</p>}>
-            <LRows label="Skills">
+        <Show when={props.skills.length} fallback={<LEmpty text={t("settings.skills.noSkillsYet")} />}>
+          <Show when={shown().length} fallback={<p class="us-none" role="status">{t("settings.skills.noSkillCalled", { q: q().trim() })}</p>}>
+            <LRows label={t("settings.skills.skills2")}>
               <For each={shown()} keyed={(s) => str(s.id)}>
                 {(s) => <LRow name={str(s().name)} line={str(s().description) || undefined} value={accessWords(s().access, s().on !== false, r)} onOpen={() => props.go("skills", [str(s().slug)])} />}
               </For>
@@ -622,14 +628,14 @@ function AddSkill(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
         const reason = str((a as { reason?: unknown }).reason);
         const said = slugRefusal(reason, sent.slug, props.skills);
         if (said) setSlugWhy(said);
-        else if (/name/i.test(reason) && !/file|folder/i.test(reason)) setNameWhy(plainWords(reason, "Give it a name."));
-        else setWhy(plainWords(reason, "That folder didn't upload. Try again."));
+        else if (/name/i.test(reason) && !/file|folder/i.test(reason)) setNameWhy(plainWords(reason, t("settings.places.giveName")));
+        else setWhy(plainWords(reason, t("settings.skills.folderDidntUploadTryAgain")));
         return;
       }
-      toast(`${sent.name} added`);
+      toast(t("settingsInline.deviceConnections.added", { name: sent.name }));
       props.go("skills", [sent.slug]);
     } catch {
-      setWhy("That folder didn't upload. Try again.");
+      setWhy(t("settings.skills.folderDidntUploadTryAgain"));
     } finally {
       setAdding(false);
     }
@@ -637,24 +643,24 @@ function AddSkill(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
   return (
     <Show
       when={props.skills.length < SKILLS_MOST}
-      fallback={<LPage lead="The workspace holds 500 skills, the most it can. Delete one to add another.">{null}</LPage>}
+      fallback={<LPage lead={t("settings.skills.workspaceHolds500SkillsMost")}>{null}</LPage>}
     >
-      <LPage lead="A skill is a folder with SKILL.md at its root.">
+      <LPage lead={t("settings.skills.skillFolderSkillMdRoot")}>
         <Show
           when={folder()}
           fallback={
             <LActs>
               <button type="button" class="u-btn pri" disabled={picker.reading()} onClick={picker.open}>
-                Choose folder
+                {t("settings.skills.chooseFolder")}
               </button>
             </LActs>
           }
         >
           {(f) => (
             <>
-              <LSection name="Folder" action={{ label: "Choose another", onPress: picker.open, disabled: adding() || picker.reading() }}>
-                <LRows label="Folder">
-                  <LRow name={f().name} line={`${f().files.length} ${f().files.length === 1 ? "file" : "files"}, ${size(f().total)}`} />
+              <LSection find="Folder" name={t("settings.attachPlugin.folder")} action={{ label: t("settings.skills.chooseAnother"), onPress: picker.open, disabled: adding() || picker.reading() }}>
+                <LRows label={t("settings.attachPlugin.folder")}>
+                  <LRow name={f().name} line={t(f().files.length === 1 ? "settings.skills.files.one" : "settings.skills.files.many", { n: String(f().files.length), n2: size(f().total) })} />
                 </LRows>
                 {/* One sentence for a folder that cannot be a skill, under its row: no fields. */}
                 <Why why={f().problem} />
@@ -662,19 +668,19 @@ function AddSkill(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
               <Show when={!f().problem}>
                 <form
                   class="us-form"
-                  aria-label="Add skill"
+                  aria-label={t("settings.skills.addSkill")}
                   onSubmit={(e) => {
                     e.preventDefault();
                     void add();
                   }}
                 >
-                  <Field label="Name" value={name()} error={nameWhy()} onInput={(v) => (setName(v.slice(0, SKILL_NAME_MOST)), setNameWhy(""))} />
-                  <Field label="Short name" mono value={slug()} error={slugWhy()} onInput={(v) => (setSlug(v.slice(0, 64)), setSlugWhy(""))} />
-                  <Field label="Description" multiline value={desc()} placeholder="Taken from SKILL.md" onInput={(v) => setDesc(v.slice(0, SKILL_DESCRIPTION_MOST))} />
+                  <Field label={t("settingsInline.devices.name")} value={name()} error={nameWhy()} onInput={(v) => (setName(v.slice(0, SKILL_NAME_MOST)), setNameWhy(""))} />
+                  <Field label={t("settings.skills.shortName")} mono value={slug()} error={slugWhy()} onInput={(v) => (setSlug(v.slice(0, 64)), setSlugWhy(""))} />
+                  <Field label={t("settings.skills.description")} multiline value={desc()} placeholder={t("settings.skills.takenSkillMd")} onInput={(v) => setDesc(v.slice(0, SKILL_DESCRIPTION_MOST))} />
                   <Why why={why()} />
                   <LActs>
                     <button type="submit" class="u-btn pri" disabled={!can()} aria-busy={adding() ? "true" : undefined}>
-                      {adding() ? "Adding" : "Add"}
+                      {adding() ? t("settingsInline.desktopIntegrationSection.adding") : t("settingsInline.form.add")}
                     </button>
                   </LActs>
                 </form>
@@ -691,7 +697,7 @@ function AddSkill(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
 
 /** A skill's files, SKILL.md first, then by path. */
 const filesOf = (s: Row): Row[] => ((s.files as Row[] | undefined) ?? []).slice().sort((a, b) => (str(a.path) === "SKILL.md" ? -1 : str(b.path) === "SKILL.md" ? 1 : str(a.path).localeCompare(str(b.path))));
-const fileSize = (f: Row) => (f.executable ? `${size(Number(f.size ?? 0))}, executable` : size(Number(f.size ?? 0)));
+const fileSize = (f: Row) => (f.executable ? t("settings.skills.executable", { n: size(Number(f.size ?? 0)) }) : size(Number(f.size ?? 0)));
 
 function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): JSX.Element {
   const r = useAccessRows();
@@ -703,9 +709,9 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
   const write = async (args: Record<string, unknown>, command = "skill.update"): Promise<Wrote> => {
     try {
       const a = await send(command, { id: sid(), ...args }).answer;
-      return a.ok ? true : plainWords(str((a as { reason?: unknown }).reason), "Not saved");
+      return a.ok ? true : plainWords(str((a as { reason?: unknown }).reason), t("settingsInline.settings.notSaved"));
     } catch {
-      return "Couldn't reach your hub. Try again.";
+      return t("settingsInline.settings.couldntReachHubTryAgain");
     }
   };
   /** A description saved empty is SKILL.md's (7.12, Skills), read from the skill's own SKILL.md. */
@@ -715,14 +721,14 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
       const md = await read<Row>("skill.get_file", { id: sid(), path: "SKILL.md" });
       return write({ description: mdDescription(typeof md.utf8 === "string" ? md.utf8 : typeof md.text === "string" ? md.text : "") });
     } catch {
-      return "SKILL.md could not be read. Try again.";
+      return t("settings.skills.skillMdCouldNotRead");
     }
   };
   // Replace files: the folder read, asked first.
   const [replace, setReplace] = createSignal<Folder | null>(null);
   const [replacing, setReplacing] = createSignal(false);
   const [replaceWhy, setReplaceWhy] = createSignal("");
-  const picker = useFolderPick((f) => (setReplaceWhy(""), f.problem ? setReplaceWhy(`Files not replaced. ${f.problem}`) : setReplace(f)));
+  const picker = useFolderPick((f) => (setReplaceWhy(""), f.problem ? setReplaceWhy(t("settings.skills.filesNotReplaced", { problem: f.problem })) : setReplace(f)));
   const doReplace = async () => {
     const f = replace();
     if (!f) return;
@@ -731,10 +737,10 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
     setReplaceWhy("");
     try {
       const a = await send("skill.put_files", { id: sid(), upserts: await filesOut(f), replace_all: true }).answer;
-      if (a.ok) toast("Files replaced");
-      else setReplaceWhy("Files not replaced.");
+      if (a.ok) toast(t("settings.skills.filesReplaced"));
+      else setReplaceWhy(t("settings.skills.filesNotReplaced2"));
     } catch {
-      setReplaceWhy("Files not replaced.");
+      setReplaceWhy(t("settings.skills.filesNotReplaced2"));
     } finally {
       setReplacing(false);
     }
@@ -747,36 +753,36 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
   const openFile = (f: Row) => props.go("skills", [str(s().slug), str(f.path)]);
   return (
     <LPage>
-      <LSection name="Skill">
-        <LRows label="Skill">
-          <LSwitch name="On" checked={on()} onChange={(v) => write({ on: v })} refused="Not changed" />
-          <LText name="Name" value={name()} most={SKILL_NAME_MOST} check={(v) => (v ? "" : "Give it a name.")} onSave={(v) => write({ name: v })} />
-          <LText name="Description" kind="sentence" value={str(s().description)} most={SKILL_DESCRIPTION_MOST} onSave={saveDescription} />
-          <LRow name="Short name" value={str(s().slug)} />
-          <LRow name="Version" value={String(Number(s().version ?? 1))} />
+      <LSection find="Skill" name={t("settings.skills.skill")}>
+        <LRows label={t("settings.skills.skill")}>
+          <LSwitch find="On" name={t("settings.places.on")} checked={on()} onChange={(v) => write({ on: v })} refused={t("settingsInline.form.notChanged")} />
+          <LText find="Name" name={t("settingsInline.devices.name")} value={name()} most={SKILL_NAME_MOST} check={(v) => (v ? "" : t("settings.places.giveName"))} onSave={(v) => write({ name: v })} />
+          <LText find="Description" name={t("settings.skills.description")} kind="sentence" value={str(s().description)} most={SKILL_DESCRIPTION_MOST} onSave={saveDescription} />
+          <LRow find="Short name" name={t("settings.skills.shortName")} value={str(s().slug)} />
+          <LRow find="Version" name={t("settingsInline.updates.version")} value={String(Number(s().version ?? 1))} />
           <Show when={Number(s().updated_at ?? 0) > 0}>
-            <LRow name="Changed" value={ago(Number(s().updated_at))} />
+            <LRow find="Changed" name={t("settings.skills.changed")} value={ago(Number(s().updated_at))} />
           </Show>
         </LRows>
       </LSection>
-      <LSection name="Files" note={replacing() ? "Replacing" : size(Number(s().total_bytes ?? 0))} action={{ label: "Replace files", onPress: picker.open, disabled: replacing() || picker.reading() }}>
+      <LSection find="Files" name={t("settings.skills.files2")} note={replacing() ? t("settings.skills.replacing") : size(Number(s().total_bytes ?? 0))} action={{ label: t("settings.skills.replaceFiles"), onPress: picker.open, disabled: replacing() || picker.reading() }}>
         {/* A path too long for its cell is cut in the middle, its last part in view (A22). */}
         <Show
           when={!phone()}
           fallback={
-            <LRows label="Files">
+            <LRows label={t("settings.skills.files2")}>
               <For each={filesOf(s())} keyed={(f) => str(f.path)}>
                 {(f) => <LRow class="skr" name={<MidPath path={str(f().path)} />} label={str(f().path)} value={fileSize(f())} onOpen={() => openFile(f())} />}
               </For>
             </LRows>
           }
         >
-          <table class="us-table skf" aria-label="Files">
+          <table class="us-table skf" aria-label={t("settings.skills.files2")}>
             <thead>
               <tr>
-                <th scope="col">File</th>
+                <th scope="col">{t("settingsInline.skills.file")}</th>
                 <th scope="col" class="num">
-                  Size
+                  {t("settings.updates.size")}
                 </th>
                 <td class="end" />
               </tr>
@@ -803,20 +809,20 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
         <Why why={replaceWhy()} />
       </LSection>
       <ToolAccess access={s().access} on={on()} save={async (access) => (await write({ access }, "skill.set_access")) === true} />
-      <LDanger label={`Delete ${name()}`} disabled={delBusy()} why={delWhy()} onPress={() => setDeleting(true)} />
+      <LDanger label={t("settings.skills.delete", { name: name() })} disabled={delBusy()} why={delWhy()} onPress={() => setDeleting(true)} />
       <Confirm
         open={!!replace()}
-        title={`Replace the files of ${name()}?`}
-        lead={replace() ? `The folder holds ${replace()!.files.length} ${replace()!.files.length === 1 ? "file" : "files"}, ${size(replace()!.total)}. They replace all its files, and the version goes up to ${Number(s().version ?? 1) + 1}.` : ""}
-        ok="Replace"
+        title={t("settings.skills.replaceFiles2", { name: name() })}
+        lead={replace() ? t(replace()!.files.length === 1 ? "settings.skills.folderHoldsFilesTheyReplace.one" : "settings.skills.folderHoldsFilesTheyReplace.many", { n: String(replace()!.files.length), n2: size(replace()!.total), version: Number(s().version ?? 1) + 1 }) : ""}
+        ok={t("settings.desktopIntegrationSection.replace")}
         onOk={() => void doReplace()}
         onCancel={() => setReplace(null)}
       />
       <Confirm
         open={deleting()}
-        title={`Delete ${name()}?`}
-        lead={who() ? `${who()} can no longer use it, and its files are deleted from the hub.` : "No one gets it now. Its files are deleted from the hub."}
-        ok="Delete"
+        title={t("settings.skills.delete2", { name: name() })}
+        lead={who() ? t("settings.skills.canNoLongerUseFiles", { who: who() }) : t("settings.skills.noOneGetsNowFiles")}
+        ok={t("settings.skills.delete3")}
         strong
         busy={delBusy()}
         onOk={() =>
@@ -827,11 +833,11 @@ function SkillPage(props: { skill: Row; skills: Row[]; go: AreaProps["go"] }): J
             setDelWhy("");
             try {
               const a = await send("skill.delete", { id: sid() }).answer;
-              if (!a.ok) return void setDelWhy(plainWords(str((a as { reason?: unknown }).reason), "Not deleted"));
-              toast(`${n} deleted`);
+              if (!a.ok) return void setDelWhy(plainWords(str((a as { reason?: unknown }).reason), t("settings.skills.notDeleted")));
+              toast(t("settings.skills.deleted", { n }));
               props.go("skills", []);
             } catch {
-              setDelWhy("Couldn't reach your hub. Try again.");
+              setDelWhy(t("settingsInline.settings.couldntReachHubTryAgain"));
             } finally {
               setDelBusy(false);
             }
@@ -859,7 +865,7 @@ function SkillFile(props: { skill: Row; path: string }): JSX.Element {
         setBinary(t === null);
         setText(t ?? "");
       })
-      .catch(() => setWhy("Not read"));
+      .catch(() => setWhy(t("settingsInline.skills.notRead")));
   };
   load();
   return (
@@ -872,13 +878,13 @@ function SkillFile(props: { skill: Row; path: string }): JSX.Element {
               <LActs>
                 <span class="us-none">{why()}</span>
                 <button type="button" class="u-btn" onClick={load}>
-                  Try again
+                  {t("settingsInline.settings.tryAgain")}
                 </button>
               </LActs>
             }
           >
-            <Show when={text() !== null} fallback={<p class="us-none">Loading</p>}>
-              <Show when={!binary()} fallback={<p class="us-none">This file is not text.</p>}>
+            <Show when={text() !== null} fallback={<p class="us-none">{t("settings.updates.loading")}</p>}>
+              <Show when={!binary()} fallback={<p class="us-none">{t("settings.skills.fileNotText")}</p>}>
                 <LCode text={text()!} label={props.path} />
               </Show>
             </Show>

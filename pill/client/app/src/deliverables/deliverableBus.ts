@@ -14,6 +14,8 @@
 type Listener = () => void;
 
 const listeners = new Map<string, Set<Listener>>();
+/** Who hears of every deliverable said changed, whichever (`onAnyDeliverableChanged`). */
+const anyListeners = new Set<(id: string) => void>();
 /**
  * The deliverables said changed in this task, told once the task ends, each with the one surface that need not read
  * it again (it read it as it is now, and was the only one to say so): null, every one reads.
@@ -34,6 +36,13 @@ function flush(): void {
         fn();
       } catch {
         // One surface that throws never keeps the others from reading again.
+      }
+    }
+    for (const fn of [...anyListeners]) {
+      try {
+        fn(id);
+      } catch {
+        // As above.
       }
     }
   }
@@ -85,6 +94,13 @@ export function onDeliverableChanged(id: string, fn: Listener): () => void {
     listeners.delete(id);
     lastSeen.delete(id);
   };
+}
+
+/** Calls `fn` with each deliverable said changed, whichever it is (a list of them); returns the way to stop. */
+export function onAnyDeliverableChanged(fn: (id: string) => void): () => void {
+  const one = (id: string) => fn(id);
+  anyListeners.add(one);
+  return () => void anyListeners.delete(one);
 }
 
 /** The deliverable a `deliverable.*` command's arguments name (a note's own commands name only the note: null). */

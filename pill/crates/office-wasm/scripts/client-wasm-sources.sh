@@ -7,8 +7,9 @@
 #                                                                    # fingerprint
 #   bash crates/office-wasm/scripts/client-wasm-sources.sh --check  # fail when
 #       the sources changed since the last sync (SOURCES no longer matches), a
-#       prebuilt file is not the one SHA256SUMS names, or SHA256SUMS does not
-#       list exactly the prebuilt files (prebuilt_files below)
+#       prebuilt file is not the one SHA256SUMS names, SHA256SUMS does not
+#       list exactly the prebuilt files (prebuilt_files below), or the map of
+#       function names in symbols/ is not the one made with the module
 #   bash crates/office-wasm/scripts/client-wasm-sources.sh --list   # the lines
 #       the fingerprint is the hash of, to see what moved
 #
@@ -44,6 +45,7 @@
 # and in CI.
 set -euo pipefail
 dest="client/app/src/deliverables/office/wasm"
+symbols="crates/office-wasm/symbols"
 crates=(crates/office crates/office-wasm)
 roots=(pill-office pill-office-wasm)
 
@@ -91,6 +93,14 @@ file_set_check() {
     case "$want" in *"$nl${f#./}$nl"*) ;; *) echo "${f#./} is not a prebuilt file" >&2; rc=1 ;; esac
   done < <(find . ! -type d ! -name '.*' ! -path ./SHA256SUMS ! -path ./SOURCES -print)
   return "$rc"
+}
+
+# Fails unless SHA256SUMS in symbols/ is two well-formed lines, the map and the
+# module it is the map of, and both files are the ones it names. A malformed line
+# keeps its hash here, so it is never the line wanted: `sha256sum -c` skips one.
+map_check() {
+  [ "$(sed -E 's/^[0-9a-f]{64}  //' "$symbols/SHA256SUMS")" = "pill_office_wasm.symbols.txt.xz
+../../../$dest/pill_office_wasm_bg.wasm" ] && (cd "$symbols" && sha256_check SHA256SUMS)
 }
 
 # The workspace manifest's sections the module's build reads, comments and
@@ -323,6 +333,10 @@ if ! (cd "$dest" && sha256_check SHA256SUMS); then
 fi
 if ! (cd "$dest" && file_set_check); then
   echo "FAIL: $dest/SHA256SUMS does not list exactly the prebuilt files: run sync-client-wasm.sh (on Boat), and update prebuilt_files in client-wasm-sources.sh if the build's files changed" >&2
+  fail=1
+fi
+if ! map_check; then
+  echo "FAIL: $symbols is not the map of $dest/pill_office_wasm_bg.wasm: run sync-client-wasm.sh (on Boat)" >&2
   fail=1
 fi
 want="$(cat "$dest/SOURCES" 2>/dev/null || true)"

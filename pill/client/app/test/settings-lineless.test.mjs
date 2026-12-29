@@ -433,7 +433,7 @@ const RACE = (stage) => `(() => {
   let rev = 0, status = null, hear = null, open = false, member = false, counting = false;
   const inCore = (s) => ({ ...s, caughtUp: false, first: false, sync: { ...s.sync, phase: 'core' } });
   const down = (s) => ({ ...s, line: 'dialling', caughtUp: false, first: false, sync: { ...s.sync, phase: 'reconnecting' } });
-  const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
+  const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false, core: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
   const give = (data) => hear(new MessageEvent('message', { data }));
   const count = () => {
     got.frames++;
@@ -591,7 +591,7 @@ const LINE = `(() => {
   let rev = 0, status = null, hear = null, as = null, empty = false;
   const give = (data) => hear(new MessageEvent('message', { data }));
   const say = () => give({ op: 'status', status: as ? as(status) : status });
-  const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true } : {}), sync: { ...s.sync, phase } });
+  const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true, core: false } : {}), sync: { ...s.sync, phase } });
   line.core = (resent) => {
     as = at('dialling', 'reconnecting', resent);
     say();
@@ -714,10 +714,10 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
   assert.match(source("settings/workspaceDefaults.ts"), /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
-  // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
-  // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
+  // Resources' list and rows are waited on too, from a copy that holds the core rows and came past a catch-up's first
+  // part once (never `caughtUp`, which a slow copy holds back), unless they were let go since to be sent again.
   assert.match(state, /new Set\(\["first", "history", "ready"\]\)/);
-  assert.match(state, /coreRows = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return !!s\?\.whole && \(PAST_CORE\.has\(s\.sync\?\.phase\) \|\| \(!!was && !s\.resent\)\);/);
+  assert.match(state, /coreRows = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return copyWhole\(s\) && \(!!was \|\| PAST_CORE\.has\(s\?\.sync\?\.phase\)\);/);
   // Resources' session watch (Settings search's) held from the page, so it is warm when the page is opened again.
   assert.match(page, /\n  resourceNames\(\);\n  const resourceKeys = useListLoaded/);
   assert.match(page, /const resourceKeys = useListLoaded\(\(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\);/);
@@ -1254,7 +1254,7 @@ test("the Settings inventory on the phone (390x844, Ink and Paper): no line and 
 });
 
 test("Vault: every kind of secret says its Kind on its own page, the list all but a plain Secret's; with no word of password manager sync from the hub, nothing of it; a project's Cards 8 under their name; the pointer's tone", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-vault_sync_ui" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
     const secrets = [
@@ -1277,7 +1277,7 @@ test("Vault: every kind of secret says its Kind on its own page, the list all bu
       // never a chip: a login says whose it is; on a phone, where no group's column stands over it, a key says its kind.
       const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vi-s > *)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
       assert.deepEqual(listed, phone ? { STRIPE_KEY: ["API key"], GITHUB_LOGIN: ["sam", "github.com"], DEPLOY_NOTE: ["Secret"] } : { STRIPE_KEY: [], GITHUB_LOGIN: ["sam"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
-      // This hub says nothing of password manager sync (`feat:vault_sync_ui`), as any hub does until it is turned on.
+      // This hub says nothing of password manager sync (`feat:vault_sync_ui`): it was told to leave that out.
       assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Keys", "Cards"]);
       assert.equal(await app.run(`document.querySelectorAll('.vt-strip, .vt-c-src').length`), 0, "no source, and nothing that offers one");
       for (const [name, , word] of secrets) {

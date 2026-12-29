@@ -433,6 +433,8 @@ impl HubProcess {
             .env("PILL_HUB_HARNESSES", "off")
             // Never asks releases.pill.dev, unless the test says otherwise.
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
+            // Nor models.dev, unless the test names a stand-in: nothing answers here.
+            .env("PILL_MODELS_DEV_URL", "http://127.0.0.1:9/api.json")
             // Never reconciles connected built-ins on mock nodes, unless the test asks for it.
             .env("PILL_HUB_INTEGRATION_RECONCILE", "off")
             .envs(env.iter().copied())
@@ -481,6 +483,9 @@ impl HubProcess {
             // Never asks releases.pill.dev for a release, unless the test
             // names a check (and, with it, a mirror of its own).
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
+            // Nor models.dev for a provider's models, unless the test names a
+            // stand-in: nothing answers here.
+            .env("PILL_MODELS_DEV_URL", "http://127.0.0.1:9/api.json")
             // Never reconciles connected built-ins on mock nodes, unless the test asks for it.
             .env("PILL_HUB_INTEGRATION_RECONCILE", "off")
             .envs(self.env.iter().map(|(name, value)| (name.as_str(), value.as_str())))
@@ -1345,13 +1350,18 @@ impl StandIn {
         carries: Carries,
         sandbox: Option<&str>,
     ) -> Greeted {
-        Self::hello_saying(address, node, key, live, sends_bodies, features, capacity, carries, sandbox, None).await
+        Self::hello_saying(address, node, key, live, sends_bodies, features, capacity, carries, sandbox, None, &[]).await
     }
 
     /// Dials and says hello with `features`, saying its machine's system is
     /// `os` (`Ubuntu 24.04`, `macOS 27`), as a real node's hello does.
     pub async fn hello_os(address: &str, node: &str, key: &str, features: &[&str], os: &str) -> Greeted {
-        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, Some(os)).await
+        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, Some(os), &[]).await
+    }
+
+    /// Dials and says hello with `features`, as a node that runs `jobs` still.
+    pub async fn hello_running(address: &str, node: &str, key: &str, features: &[&str], jobs: &[pill_proto::JobId]) -> Greeted {
+        Self::hello_saying(address, node, key, None, false, features, None, Carries::default(), None, None, jobs).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1366,6 +1376,7 @@ impl StandIn {
         carries: Carries,
         sandbox: Option<&str>,
         os: Option<&str>,
+        jobs: &[pill_proto::JobId],
     ) -> Greeted {
         let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
         let node = NodeId::parse(node).expect("a node's id");
@@ -1374,7 +1385,7 @@ impl StandIn {
             computer_use: None,
             capacity,
             sandbox: sandbox.map(str::to_owned),
-            jobs: Vec::new(),
+            jobs: jobs.to_vec(),
             binary_version: None,
             protocol_version: None,
             capabilities: Vec::new(),
@@ -1382,6 +1393,7 @@ impl StandIn {
             update: None,
             tool_catalogs: Vec::new(),
             threads_dir: None,
+            home: None,
             wire: WIRE_VERSION,
             min_version: None,
             max_version: None,
@@ -1619,11 +1631,11 @@ pub fn mark_piece(thread: &ThreadId, seq: u64, turn: TurnMark) -> EntryFrame {
 }
 
 pub fn started() -> TurnMark {
-    TurnMark::Started { harness: None, model: None, member: false, grant: None }
+    TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
 }
 
 pub fn ended(outcome: TurnOutcome) -> TurnMark {
-    TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// The acknowledgement of `seq` in `thread`, or of a later piece.
@@ -1989,5 +2001,102 @@ pub async fn said_gone(hub: &pill_hub::Hub, node: &NodeId) {
     while hub.nodes.connected_now().iter().any(|(id, _)| id == node) {
         assert!(tokio::time::Instant::now() < deadline, "{node} is still said to be connected, {CONNECTED_WITHIN:?} on");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What a machine answers to an order for a run's `input_files`: a page of a
+/// folder or a piece of a file, read off the disk by the node's own code,
+/// held to what the hub sent with it (its places, the threads it may see)
+/// and, for a path that is not absolute, to `own`, the folder that machine
+/// gave the thread. None for any other order. The hub never asks for more
+/// than the thread itself may read there.
+pub fn reads_inputs(own: Option<&Path>, thread: &ThreadId, frame: &HubFrame) -> Option<NodeFrame> {
+    let held = |unrestricted: bool, of: &Option<ThreadId>, allowed: &Option<Vec<String>>| {
+        assert!(!unrestricted, "never any file of the machine: {frame:?}");
+        assert_eq!(of.as_ref(), Some(thread));
+        assert_eq!(allowed.as_deref(), Some(&[thread.to_string()][..]), "held to the threads it sees");
+        pill_files::Walls::of(Path::new("/no-such-node-data"), allowed.as_deref().unwrap_or_default())
+    };
+    let placed = |path: &str| match own {
+        Some(own) if !path.starts_with('/') => own.join(path).to_string_lossy().into_owned(),
+        _ => path.to_owned(),
+    };
+    match frame {
+        HubFrame::ListFolder(order) => {
+            let walls = held(order.unrestricted, &order.thread, &order.allowed_threads);
+            let asked = pill_proto::wire::ListFolder { path: placed(&order.path), ..order.clone() };
+            Some(NodeFrame::FolderPage(pill_files::list_in_walled(&asked, own, None, Some(&walls))))
+        }
+        HubFrame::ReadFile(order) => {
+            let walls = held(order.unrestricted, &order.thread, &order.allowed_threads);
+            let asked = pill_proto::wire::ReadFile { path: placed(&order.path), ..order.clone() };
+            Some(NodeFrame::FilePiece(pill_files::read_in_walled(&asked, own, None, Some(&walls))))
+        }
+        _ => None,
+    }
+}
+
+/// The token every run's files are staged under by [`InputsTaken`].
+pub const INPUTS_TOKEN: &str = "00112233445566778899aabbccddeeff";
+
+/// The files a stand-in machine is given for a run, as its order carries
+/// them or staged first.
+#[derive(Default)]
+pub struct InputsTaken {
+    pub files: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Those that came whole, held to their SHA-256.
+    whole: std::collections::BTreeSet<String>,
+    pub pieces: usize,
+    pub released: bool,
+}
+
+impl InputsTaken {
+    /// The answer to an order that stages a piece or lets go of them; none
+    /// for any other.
+    pub fn take(&mut self, op: &pill_proto::integrations_exec::IntegrationOp) -> Option<pill_proto::integrations_exec::IntegrationResult> {
+        use base64::Engine as _;
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, EXEC_INPUT_PIECE_MOST};
+        use sha2::Digest as _;
+        match op {
+            IntegrationOp::StageInputPiece { token, path, offset, base64, last, sha256 } => {
+                assert_eq!(token.as_deref(), (self.pieces > 0).then_some(INPUTS_TOKEN));
+                self.pieces += 1;
+                let piece = base64::engine::general_purpose::STANDARD.decode(base64).unwrap();
+                assert!(piece.len() <= EXEC_INPUT_PIECE_MOST && !self.whole.contains(path));
+                let file = self.files.entry(path.clone()).or_default();
+                assert_eq!(*offset, file.len() as u64, "{path}: each piece in turn");
+                file.extend(piece);
+                let sha: String = sha2::Sha256::digest(&*file).iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(sha256.as_deref(), last.then_some(sha.as_str()), "{path}");
+                if *last {
+                    self.whole.insert(path.clone());
+                }
+                Some(IntegrationResult::InputStaged { token: INPUTS_TOKEN.into(), bytes: self.files.values().map(|file| file.len() as u64).sum() })
+            }
+            IntegrationOp::ReleaseInputSpool { token } => {
+                assert_eq!(token, INPUTS_TOKEN);
+                self.released = true;
+                Some(IntegrationResult::InputReleased)
+            }
+            IntegrationOp::Exec { input_files, input_spool, .. } => {
+                assert_eq!(input_spool.as_deref(), (self.pieces > 0).then_some(INPUTS_TOKEN));
+                assert_eq!(self.whole.len(), self.files.len(), "every file whole before the run");
+                assert!(input_files.is_empty() || self.pieces == 0, "in the order or staged, never both");
+                for file in input_files {
+                    self.files.insert(file.path.clone(), base64::engine::general_purpose::STANDARD.decode(&file.base64).unwrap());
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Files made under `root`, folders and all.
+pub fn made_under(root: &Path, files: &[(&str, &[u8])]) {
+    for (path, bytes) in files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
     }
 }

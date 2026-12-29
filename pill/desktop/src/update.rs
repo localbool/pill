@@ -6,9 +6,13 @@
 //! sequence, no downgrade). A newer desktop build for this system is offered
 //! ([`Phase::Available`]); taken, it is downloaded, its size and SHA-256
 //! checked, and staged under `shell-update/<version>/`, folders and files this
-//! user's alone, with the signed manifest it came by. Before it is used the
-//! manifest's signature is checked again and the build against it, so what is
-//! applied is what was signed, whatever became of the folder meanwhile. It
+//! user's alone, with the signed manifest it came by. A `stable` build is held
+//! to its provenance before it is downloaded: that this repository's release
+//! workflow built it ([`pill_release::slsa`], no network but the release
+//! server's); what proves it is kept beside the build. Before it is used the
+//! manifest's signature is checked again, the build against it and its
+//! provenance, so what is applied is what was signed, whatever became of the
+//! folder meanwhile. It
 //! replaces the app after the next quit, or at once with "Restart to update"
 //! ([`UpdaterService::ready_to_restart`]), which opens Pill again after:
 //!
@@ -27,6 +31,10 @@
 //!   ([`UpdaterService::set_target`]). While it is being added nothing is
 //!   downloaded or restarted for ([`UpdaterService::hold`]), nor the other way
 //!   round.
+//! - Windows, installed by its installer for this user: the build is that
+//!   installer, which a copy of this program runs once Pill has ended
+//!   (`win_swap`), the files it put there before moved aside first and moved
+//!   back when it fails (`swap_dir`).
 //! - Linux .deb and .rpm, and an app where it cannot be written (a disk
 //!   image): nothing is downloaded; the page says how it is updated.
 //!
@@ -47,6 +55,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use pill_release::manifest::{this_arch, this_os};
+use pill_release::slsa::{self, Verdict};
 use pill_release::trust::{verify_file, write_atomic};
 use pill_release::{Artifact, Check, Manifest, TrustState, Version};
 use serde::Serialize;
@@ -55,7 +64,14 @@ use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
 use crate::notify::MAIN;
 
 /// Where each channel's manifest is published (`channels/<channel>.json`).
-pub const RELEASES_BASE: &str = "https://releases.pill.dev";
+/// `PILL_DESKTOP_RELEASES_BASE`, as this is compiled, names another, for a
+/// test of the updater alone (`pill/scripts/build-windows-desktop.sh`):
+/// nothing at run time does, and what is there is held to the same keys.
+/// `build.rs` refuses it but in a build said to be one for a test.
+pub const RELEASES_BASE: &str = match option_env!("PILL_DESKTOP_RELEASES_BASE") {
+    Some(base) if !base.is_empty() => base,
+    _ => "https://releases.pill.dev",
+};
 /// The channel the shell follows until told another.
 pub const DEFAULT_CHANNEL: &str = pill_release::keys::STABLE_CHANNEL;
 /// How long after a look that went through the next one is due, in seconds.
@@ -193,7 +209,8 @@ pub enum Fault {
     Offline,
     /// It answered, and the file did not come whole.
     FetchFailed,
-    /// The build's size or SHA-256 is not the manifest's.
+    /// The build's size or SHA-256 is not the manifest's, or its provenance
+    /// is not the release workflow's.
     VerifyFailed,
     NoSpace,
     /// The newest release has no desktop build for this system.
@@ -278,10 +295,10 @@ impl Failure {
         let fault = match err {
             Error::Expired { .. } => Fault::Expired,
             Error::Downgrade { .. } => Fault::Downgrade,
-            Error::HashMismatch { .. } | Error::SizeMismatch { .. } => Fault::VerifyFailed,
+            Error::HashMismatch { .. } | Error::SizeMismatch { .. } | Error::BadProvenance { .. } => Fault::VerifyFailed,
             Error::Io(said) if disk_full(said) => Fault::NoSpace,
             // An older copy of the manifest than one taken already, as a cache may still give: signed all the same.
-            Error::Io(_) | Error::StaleSeq { .. } => Fault::FetchFailed,
+            Error::Io(_) | Error::StaleSeq { .. } | Error::NoProvenance { .. } => Fault::FetchFailed,
             _ => Fault::SignatureInvalid,
         };
         Failure::new(fault, format!("refused: {err} [{}]", err.code()))
@@ -299,6 +316,12 @@ fn disk_full(said: &str) -> bool {
     full.iter().any(|code| said.ends_with(&format!("(os error {code})")))
 }
 
+/// Whether `base` is plain http to a port of this machine's own, by its host
+/// as a request reads it: never one that only starts like it.
+fn on_this_machine(base: &str) -> bool {
+    Url::parse(base).is_ok_and(|url| url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) && url.port().is_some() && url.username().is_empty() && url.password().is_none())
+}
+
 /// Where releases are had from: the pinned roots over https alone. A test
 /// serves its own on loopback, signed with the test keys.
 #[derive(Clone, Default)]
@@ -313,7 +336,8 @@ impl Source {
         let only = self.test.is_none();
         #[cfg(not(test))]
         let only = true;
-        only
+        // A test build's releases, on this machine.
+        only && !on_this_machine(RELEASES_BASE)
     }
 
     fn channel_url(&self, channel: &str) -> String {
@@ -322,6 +346,24 @@ impl Source {
             return format!("{}/channels/{channel}.json", mirror.base);
         }
         channel_url(channel)
+    }
+
+    /// The folder of `version`'s release.
+    fn release_folder(&self, version: &str) -> String {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return format!("{}/v{version}", mirror.base);
+        }
+        format!("{RELEASES_BASE}/v{version}")
+    }
+
+    /// What a build whose provenance does not check comes to; a test says.
+    fn mode(&self) -> slsa::Mode {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return mirror.mode;
+        }
+        slsa::mode()
     }
 
     fn trust(&self, path: &Path, channel: &str) -> Result<TrustState, pill_release::Error> {
@@ -458,7 +500,7 @@ pub enum InstallMode {
     SelfUpdate,
     /// It would, but cannot write where it is.
     ReadOnly,
-    /// A `.deb`, an `.rpm`, Windows or a build run by hand.
+    /// A `.deb`, an `.rpm` or a build run by hand.
     PackageManager,
 }
 
@@ -480,9 +522,9 @@ pub(crate) fn writable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn writable(_path: &Path) -> bool {
-    false
+#[cfg(windows)]
+pub(crate) fn writable(path: &Path) -> bool {
+    crate::win_os::may_change(path)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -681,6 +723,13 @@ impl UpdaterService {
         self.quitting_as(pid, reopen)
     }
 
+    /// Whether [`UpdaterService::hold`] is taken, for the same tests: asked
+    /// from within [`UpdaterService::on_state`] too, where `hold` would wait for good.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
     /// What it swaps now, for the tests of what shares its file (`appimage`).
     #[cfg(all(test, target_os = "linux"))]
     pub fn swaps(&self) -> Option<PathBuf> {
@@ -784,7 +833,7 @@ impl UpdaterService {
             return None;
         }
         match self.source.trust(&folder(&self.data).join("trust.json"), channel) {
-            Ok(state) => staged(&self.data, channel, &self.current, &state, this_os(), this_arch(), takes),
+            Ok(state) => staged(&self.data, channel, &self.current, &state, self.source.mode(), this_os(), this_arch(), takes),
             Err(err) => {
                 self.log(&format!("no staged build is used: {err}"));
                 None
@@ -1049,12 +1098,42 @@ impl UpdaterService {
         }
     }
 
+    /// Holds the build to its provenance ([`slsa::attest`]), had from beside
+    /// it: the bundle that proves it, to be kept with it. A newer Sigstore
+    /// root it came with is trusted from now on. None: there is none to have,
+    /// or it goes on without ([`slsa::Mode::Warn`]), and the log says why.
+    fn provenance(&self, channel: &str, offer: &Offer) -> Result<Option<Vec<u8>>, Failure> {
+        let refused = |err| Failure::refused(&err);
+        let path = folder(&self.data).join("trust.json");
+        let trust = self.source.trust(&path, channel).map_err(refused)?;
+        let manifest = Manifest::parse(&offer.signed.manifest).map_err(refused)?;
+        let folders = slsa::folders([self.source.release_folder(&offer.version)], &offer.artifact);
+        let fetch = |url: &str| self.source.get(url, slsa::MOST).map_err(|failure| failure.said);
+        match slsa::attest_blocking(&trust, &manifest, &offer.artifact, &folders, self.source.mode(), fetch).map_err(refused)? {
+            Verdict::Exempt => Ok(None),
+            Verdict::Unproven(err) => {
+                self.log(&format!("{} is taken on its signature alone: {err} [{}]", offer.version, err.code()));
+                Ok(None)
+            }
+            Verdict::Attested(evidence) => {
+                // Read again with no look under way, which moves it on too.
+                let _one = lock(&self.looking);
+                let mut trust = self.source.trust(&path, channel).map_err(refused)?;
+                if evidence.adopt(&mut trust).map_err(refused)? {
+                    trust.save(&path).map_err(refused)?;
+                }
+                Ok(Some(evidence.bundle))
+            }
+        }
+    }
+
     /// The build, had from where the manifest says (its mirrors after),
     /// checked, and staged. Nothing is staged once its turn has passed.
     fn fetch_part(&self, at: &Path, part: &Path, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
         let artifact = &offer.artifact;
         private_folder(&self.data)?;
         private(at)?;
+        let bundle = self.provenance(channel, offer)?;
         let file = at.join(&artifact.name);
         if file.exists() {
             self.progress(turn, Phase::Verifying, artifact.size);
@@ -1087,7 +1166,7 @@ impl UpdaterService {
         if part.exists() {
             std::fs::rename(part, &file).map_err(|err| Failure::disk(&file, &err))?;
         }
-        say_staged(at, channel, artifact, &offer.version, &offer.signed).map_err(|err| Failure::refused(&err))
+        say_staged(at, channel, artifact, &offer.version, &offer.signed, bundle.as_deref()).map_err(|err| Failure::refused(&err))
     }
 
     fn fetch_checked(&self, url: &str, part: &Path, artifact: &Artifact, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
@@ -1224,7 +1303,7 @@ impl UpdaterService {
         };
         let relaunch = reopen && self.relaunch.load(Ordering::SeqCst);
         let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
-        apply_on_quit(&self.data, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
+        apply_on_quit(&self.data, &self.current, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
     }
 
     /// Lets go of what an update before this one staged on `channel`: only
@@ -1331,9 +1410,12 @@ fn staged_for(at: &Path) -> Option<String> {
 }
 
 /// Says of the build in `at` that it is staged for `channel`, and keeps the
-/// signed manifest it came by: [`READY_FILE`] last, once the rest is there. A
+/// signed manifest it came by, and its provenance: [`READY_FILE`] last, once the rest is there. A
 /// build an earlier shell staged with no manifest gets its own here.
-fn say_staged(at: &Path, channel: &str, artifact: &Artifact, version: &str, signed: &Signed) -> Result<(), pill_release::Error> {
+fn say_staged(at: &Path, channel: &str, artifact: &Artifact, version: &str, signed: &Signed, bundle: Option<&[u8]>) -> Result<(), pill_release::Error> {
+    if let Some(bundle) = bundle {
+        keep_private(&at.join(slsa::BUNDLE), bundle)?;
+    }
     keep_private(&at.join(MANIFEST_FILE), &signed.manifest)?;
     keep_private(&at.join(SIGNATURE_FILE), signed.signature.as_bytes())?;
     let ready = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
@@ -1351,11 +1433,15 @@ struct Staged {
 /// The newest staged build of `channel` past `current`, for this system, that
 /// `takes` says yes to, checked again before it is used: the manifest kept
 /// beside it is signed by the channel's root as `state` holds it now, and the
-/// build is the one that manifest names, byte for byte. What `ready.json` says
+/// build is the one that manifest names, byte for byte, and built by the release
+/// workflow, as what is kept beside it proves (to warn, `mode`, one kept with
+/// nothing to prove it is used all the same: that was said when it was staged).
+/// What `ready.json` says
 /// only finds them. A build staged for another channel (before a switch of
 /// tracks) is never swapped in, nor is one with no manifest (a shell before
 /// this one staged it; downloaded again, it is found whole and gets one).
-fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &str, arch: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
+#[allow(clippy::too_many_arguments)]
+fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, mode: slsa::Mode, os: &str, arch: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
     let own = Version::parse(current).ok();
     let mut found: Vec<(Version, Staged, Artifact)> = std::fs::read_dir(folder(data))
         .ok()?
@@ -1372,6 +1458,9 @@ fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &st
                 return None;
             }
             let artifact = pick(&manifest, os, arch).filter(|artifact| !artifact.name.contains(['/', '\\']))?.clone();
+            if mode == slsa::Mode::Enforce && state.needs_provenance(channel) {
+                state.verify_provenance(&manifest, &artifact, &std::fs::read(at.join(slsa::BUNDLE)).ok()?).ok()?;
+            }
             Some((version, Staged { version: manifest.version, file: at.join(&artifact.name), sha256: artifact.sha256.clone() }, artifact))
         })
         .collect();
@@ -1380,7 +1469,15 @@ fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &st
     found.into_iter().find(|(_, build, artifact)| verify_file(&build.file, artifact).is_ok()).map(|(_, build, _)| build)
 }
 
+/// What the swap replaces on this system, if the shell can replace itself: on
+/// Windows the folder Pill's installer put it in.
+#[cfg(windows)]
+pub fn swap_target() -> Option<PathBuf> {
+    crate::win_swap::installed_folder(&std::env::current_exe().ok()?)
+}
+
 /// What the swap replaces on this system, if the shell can replace itself.
+#[cfg(not(windows))]
 pub fn swap_target() -> Option<PathBuf> {
     match this_os() {
         "macos" => {
@@ -1399,6 +1496,7 @@ pub fn swap_target() -> Option<PathBuf> {
 /// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
 /// another program's AppImage has that one's two variables, and is not in it:
 /// what they name is never Pill's to replace.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
     let mount = mount_of(appdir)?.canonicalize().ok().filter(|mount| mount.parent().is_some())?;
     if !exe?.canonicalize().ok()?.starts_with(mount) {
@@ -1412,6 +1510,7 @@ pub(crate) fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe
 }
 
 /// `$APPDIR`, when it names a folder an AppImage can be mounted at.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
     appdir.map(Path::new).filter(|mount| mount.is_absolute() && mount.parent().is_some())
 }
@@ -1419,54 +1518,116 @@ pub(crate) fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
 /// What an AppImage's own start says of itself, which is not so of a program
 /// it starts. `APPIMAGE_EXTRACT_AND_RUN` stays: it is the person's, on a
 /// system that cannot mount one, and the new app needs it as much.
+#[cfg_attr(windows, allow(dead_code))]
 const APPIMAGE_VARS: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND"];
 
-/// How `vars` differ for a program that outlives this one's mount: each
+/// This process, for what it starts: its variables, and the program it runs.
+/// The two are only had together, from [`ThisProcess::now`]: without the
+/// program, [`outside_mount`] would leave the mount's variables in.
+pub(crate) struct ThisProcess {
+    vars: Vec<(OsString, OsString)>,
+    exe: Option<PathBuf>,
+}
+
+impl ThisProcess {
+    pub(crate) fn now() -> ThisProcess {
+        ThisProcess { vars: std::env::vars_os().collect(), exe: std::env::current_exe().ok() }
+    }
+
+    /// One a test makes up.
+    #[cfg(all(unix, test))]
+    pub(crate) fn of(vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) -> ThisProcess {
+        ThisProcess { vars: vars.into_iter().collect(), exe: exe.map(Path::to_path_buf) }
+    }
+}
+
+/// How the variables of `this` differ for a program that outlives its mount: each
 /// variable to set anew, or to drop. [`APPIMAGE_VARS`] go, and so does every
 /// entry of a list (`PATH`, `LD_LIBRARY_PATH`, `GTK_PATH`…, whichever the
 /// AppImage's start put its folders in) that lies in the mount, with the empty
 /// ones its joining left. Any other variable is as it was.
-fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
-    let vars: Vec<(OsString, OsString)> = vars.into_iter().collect();
+///
+/// Only while this program runs from that mount: an `$APPDIR` it does
+/// not lie in is the person's own, or another program's AppImage's, and none
+/// of it is Pill's to change.
+fn outside_mount(this: &ThisProcess) -> Vec<(OsString, Option<OsString>)> {
+    let ThisProcess { vars, exe } = this;
     let appdir = vars.iter().find(|(name, _)| name == "APPDIR").map(|(_, value)| value.as_os_str());
     let mount = mount_of(appdir).map(Path::to_path_buf);
     let real = mount.as_ref().and_then(|mount| mount.canonicalize().ok()).filter(|real| real.parent().is_some());
     let inside = |entry: &Path| [&mount, &real].into_iter().flatten().any(|mount| entry.starts_with(mount));
+    if !exe.as_deref().is_some_and(|exe| inside(exe) || exe.canonicalize().is_ok_and(|exe| inside(&exe))) {
+        return Vec::new();
+    }
     let mut changed: Vec<(OsString, Option<OsString>)> = APPIMAGE_VARS.iter().map(|name| (OsString::from(name), None)).collect();
     for (name, value) in vars {
-        if APPIMAGE_VARS.iter().any(|own| name == *own) || !std::env::split_paths(&value).any(|entry| inside(&entry)) {
+        if APPIMAGE_VARS.iter().any(|own| name == *own) || !std::env::split_paths(value).any(|entry| inside(&entry)) {
             continue;
         }
-        let kept: Vec<PathBuf> = std::env::split_paths(&value).filter(|entry| !entry.as_os_str().is_empty() && !inside(entry)).collect();
-        changed.push((name, std::env::join_paths(kept).ok().filter(|kept| !kept.is_empty())));
+        let kept: Vec<PathBuf> = std::env::split_paths(value).filter(|entry| !entry.as_os_str().is_empty() && !inside(entry)).collect();
+        changed.push((name.clone(), std::env::join_paths(kept).ok().filter(|kept| !kept.is_empty())));
     }
     changed
 }
 
+/// All the variables of `this` as a program of the desktop's own has them,
+/// started while this app runs from its AppImage: as [`outside_mount`] says.
+/// In no AppImage, as they are.
+#[cfg(unix)]
+pub(crate) fn host_env(this: &ThisProcess) -> std::collections::HashMap<OsString, OsString> {
+    let mut env: std::collections::HashMap<OsString, OsString> = this.vars.iter().cloned().collect();
+    for (name, value) in outside_mount(this) {
+        match value {
+            Some(value) => env.insert(name, value),
+            None => env.remove(&name),
+        };
+    }
+    env
+}
+
 /// On Linux, has `command` run as it would outside this app's AppImage: with
-/// none of its variables or folders, and from beside `target`. The mount is
-/// gone once Pill has ended, and what still reads its libraries, or stands in
-/// it, fails then.
-pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+/// none of its variables or folders, and from `/`. The mount is gone once Pill
+/// has ended, and what still reads its libraries, or stands in it, fails then.
+///
+/// It stands in `/`, never beside the AppImage, which often lies where anything
+/// is downloaded to: a person's own `LD_LIBRARY_PATH` may name the folder a
+/// program stands in, and `/bin/sh` itself would load a `libc.so.6` from there.
+/// So every path `command` is given is a whole one.
+///
+/// The helpers are scripts that start `tar`, `dirname` and others by their bare
+/// names. So the `PATH` is [`crate::files_native::host_env_of`]'s, on macOS too:
+/// none of its entries is taken from the folder a program stands in.
+#[cfg(unix)]
+pub(crate) fn leave_mount(command: &mut std::process::Command, this: &ThisProcess) {
+    drop_mount(command, this);
+    command.env("PATH", &crate::files_native::host_env_of(this)[OsStr::new("PATH")]);
+    if this_os() == "linux" {
+        command.current_dir("/");
+    }
+}
+
+/// On Linux, has `command` run with none of the variables or folders the
+/// AppImage this app runs from put in those of `this`: as [`outside_mount`]
+/// says. What the command is given after this is as it is given.
+pub(crate) fn drop_mount(command: &mut std::process::Command, this: &ThisProcess) {
     if this_os() != "linux" {
         return;
     }
-    for (name, value) in outside_mount(vars) {
+    for (name, value) in outside_mount(this) {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
     }
-    command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
 }
 
 /// Beside a staged build the swap could not put in place, until Pill has said
 /// so ([`UpdaterService::take_staged`]).
-const SWAP_FAILED: &str = "swap-failed";
+pub(crate) const SWAP_FAILED: &str = "swap-failed";
 
 /// In [`folder`], the version of a build the swap refused and dropped, until
 /// Pill has said so ([`UpdaterService::take_staged`]).
-const SWAP_REFUSED: &str = "swap-refused";
+pub(crate) const SWAP_REFUSED: &str = "swap-refused";
 
 /// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir> <sha-256> <requirement> <relaunch>`.
 /// The old app is kept as `.<name>.pill-old` beside the new one, for
@@ -1485,6 +1646,7 @@ const SWAP_REFUSED: &str = "swap-refused";
 /// until the new one is whole beside it, and again if the last rename fails.
 /// With `relaunch` `1` the app there is opened in every case, so a person who
 /// pressed "Restart to update" is never left with none.
+#[cfg(not(windows))]
 pub const SWAP_SCRIPT: &str = r#"set -eu
 pid="$1" tarball="$2" target="$3" stage="$4" sum="$5" requirement="$6" relaunch="${7:-0}"
 dir="$(dirname "$target")"
@@ -1551,11 +1713,12 @@ rm -rf "$stage" || :
 "#;
 
 /// [`SWAP_SCRIPT`], to put `build` in once the process `pid` has ended.
+#[cfg(not(windows))]
 fn swap_command(pid: u32, build: &Staged, target: &Path, stage: &Path, requirement: &str, relaunch: bool) -> std::process::Command {
     let mut command = std::process::Command::new("/bin/sh");
     command.arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&build.file).arg(target).arg(stage).arg(&build.sha256).arg(requirement).arg(if relaunch { "1" } else { "0" });
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, std::env::vars_os());
+    leave_mount(&mut command, &ThisProcess::now());
     command
 }
 
@@ -1599,13 +1762,35 @@ pub fn old_of(target: &Path) -> PathBuf {
 }
 
 /// The old app, when this is the first launch of a new one.
+#[cfg(not(windows))]
 pub fn on_probation(target: &Path) -> Option<PathBuf> {
     let old = old_of(target);
     (old.exists() || old.is_symlink()).then_some(old)
 }
 
+/// The old app, when this is the first launch of a new one: its journal says
+/// so, as files of it that still run may outlast it.
+#[cfg(windows)]
+pub fn on_probation(target: &Path) -> Option<PathBuf> {
+    Some(old_of(target)).filter(|old| crate::swap_dir::on_probation(old))
+}
+
+/// Ends the probation: the old app is dropped when the new one came up, else
+/// asked back. It is put back by [`reopen`]'s helper, once this one, which
+/// runs from the same folder, has ended.
+#[cfg(windows)]
+pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
+    let Some(old) = on_probation(target) else { return Ok(()) };
+    if came_up {
+        crate::swap_dir::keep(target, &old)
+    } else {
+        crate::swap_dir::ask_put_back(&old)
+    }
+}
+
 /// Ends the probation: the old app is dropped when the new one came up,
 /// else put back in its place (the new one kept nowhere).
+#[cfg(not(windows))]
 pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
     let Some(old) = on_probation(target) else { return Ok(()) };
     let remove = |path: &Path| {
@@ -1632,21 +1817,43 @@ pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the version [`settle`] put back at `target`, in place of this one:
+/// on Windows a helper puts it back first, once this process has ended.
+/// `instance`, this copy's hold on being the one, goes to that helper, else
+/// is let go before the other opens.
+pub fn reopen(data: &Path, target: &Path, instance: Option<crate::single_instance::Guard>) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::swap_dir::put_back_asked(&old_of(target)) {
+        return crate::win_swap::put_back_after(data, target, instance).map_err(|e| format!("{}: {e}", target.display()));
+    }
+    let _ = data;
+    drop(instance);
+    relaunch(target)
+}
+
 /// Starts the app at `target` again, apart from this process.
+#[cfg(windows)]
+pub fn relaunch(target: &Path) -> Result<(), String> {
+    crate::win_swap::open(target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// Starts the app at `target` again, apart from this process.
+#[cfg(not(windows))]
 pub fn relaunch(target: &Path) -> Result<(), String> {
     relaunch_command(target).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
 }
 
+#[cfg(not(windows))]
 fn relaunch_command(target: &Path) -> std::process::Command {
     let mut command = if this_os() == "macos" {
-        let mut c = std::process::Command::new("open");
+        let mut c = std::process::Command::new("/usr/bin/open");
         c.arg("-n").arg(target);
         c
     } else {
         std::process::Command::new(target)
     };
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, std::env::vars_os());
+    leave_mount(&mut command, &ThisProcess::now());
     command
 }
 
@@ -1655,12 +1862,19 @@ fn relaunch_command(target: &Path) -> std::process::Command {
 /// nothing is swapped in, and the next launch says so. With `relaunch` the app
 /// opens again after; with nothing to hand over, it is opened as it is. The
 /// helper, once it has begun.
-fn apply_on_quit(data: &Path, build: Option<Staged>, target: Option<&Path>, requirement: impl Fn(&Path) -> Result<String, String>, relaunch: bool, pid: u32) -> Option<std::process::Child> {
+fn apply_on_quit(data: &Path, current: &str, build: Option<Staged>, target: Option<&Path>, requirement: impl Fn(&Path) -> Result<String, String>, relaunch: bool, pid: u32) -> Option<std::process::Child> {
     let say = |line: String| crate::hub::say(data, &format!("shell update: {line}"));
     let target = target?;
+    #[cfg(not(windows))]
+    let _ = current;
     let swapping = build.and_then(|build| {
         let stage = build.file.parent()?;
-        let begun = requirement(target).and_then(|requirement| swap_command(pid, &build, target, stage, &requirement, relaunch).spawn().map_err(|err| format!("could not start the swap: {err}")));
+        #[cfg(not(windows))]
+        let begin = |requirement: String| swap_command(pid, &build, target, stage, &requirement, relaunch).spawn();
+        // Its installer names no team to be held to: its digest, in the signed manifest, is what it is held to.
+        #[cfg(windows)]
+        let begin = |_: String| crate::win_swap::install_after(pid, data, target, current, &build.version, &build.file, &build.sha256, relaunch);
+        let begun = requirement(target).and_then(|requirement| begin(requirement).map_err(|err| format!("could not start the swap: {err}")));
         begun
             .map_err(|err| {
                 say(format!("{} is not applied: {err}", build.version));
@@ -1856,7 +2070,7 @@ pub(crate) mod tests {
             published_at: 1_800_000_000,
             expires_at: 1_800_000_000 + 30 * 86_400,
             root_version: 1,
-            commit: String::new(),
+            commit: "0".repeat(40),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
             min_native_version: None,
@@ -1965,7 +2179,7 @@ pub(crate) mod tests {
         // of the other's.
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
         let now = 1_800_000_100;
         let mut red = manifest("0.3.0-redpill.1", 3, all());
@@ -1989,6 +2203,8 @@ pub(crate) mod tests {
         assert_eq!(decide(&state, "beta", &sb, &ss, now, "0.2.0", "linux", "x86_64").unwrap_err().code(), "unknown_channel");
     }
 
+    // Windows': `swap_dir`'s own tests.
+    #[cfg(not(windows))]
     #[test]
     fn the_old_app_is_kept_until_the_new_one_comes_up() {
         let dir = std::env::temp_dir().join(format!("pill-desktop-settle-{}", std::process::id()));
@@ -2155,7 +2371,7 @@ pub(crate) mod tests {
         let mut m = manifest(version, 1, vec![build.clone()]);
         m.channel = channel.into();
         let (bytes, sig) = signed(&m, key);
-        say_staged(&at, channel, &build, version, &Signed { manifest: bytes, signature: sig }).unwrap();
+        say_staged(&at, channel, &build, version, &Signed { manifest: bytes, signature: sig }, None).unwrap();
         at.join(name)
     }
 
@@ -2165,9 +2381,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
-        let on = |channel: &str| staged(&data, channel, current(), &state, "linux", "x86_64", |_| true);
+        let on = |channel: &str| staged(&data, channel, current(), &state, slsa::Mode::Enforce, "linux", "x86_64", |_| true);
         assert_eq!(on("stable"), None, "nothing staged");
 
         let good = put(&data, "99.0.0", "stable", "primary", b"good");
@@ -2191,7 +2407,7 @@ pub(crate) mod tests {
         let best = on("stable").unwrap();
         assert_eq!((best.version.as_str(), &best.file), ("99.0.0", &good));
         assert_eq!(best.sha256, pill_release::trust::sha256_file(&good).unwrap());
-        assert_eq!(staged(&data, "stable", current(), &state, "linux", "aarch64", |_| true), None, "another system's");
+        assert_eq!(staged(&data, "stable", current(), &state, slsa::Mode::Enforce, "linux", "aarch64", |_| true), None, "another system's");
         #[cfg(unix)]
         {
             // A link in a version's place is not looked through.
@@ -2269,10 +2485,11 @@ pub(crate) mod tests {
         pub root: pill_release::Root,
         /// What the new app's signature is held to: nothing, unless a test says.
         pub requirement: Result<String, String>,
+        pub mode: slsa::Mode,
     }
 
     fn mirror(base: String) -> Mirror {
-        Mirror { base, root: test::root(), requirement: Ok(String::new()) }
+        Mirror { base, root: test::root(), requirement: Ok(String::new()), mode: slsa::Mode::Enforce }
     }
 
     /// What the server answers a path with.
@@ -2699,7 +2916,8 @@ pub(crate) mod tests {
         let scratch = Scratch::new("mount-env");
         let mount = scratch.0.join("mount");
         std::fs::create_dir_all(&mount).unwrap();
-        let said: std::collections::BTreeMap<String, Option<String>> = outside_mount(mounted(&mount)).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.map(|v| v.into_string().unwrap()))).collect();
+        let exe = mount.join("usr/bin/pill-desktop");
+        let said: std::collections::BTreeMap<String, Option<String>> = outside_mount(&ThisProcess::of(mounted(&mount), Some(&exe))).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.map(|v| v.into_string().unwrap()))).collect();
         let is = |name: &str| said[name].as_deref();
         for gone in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND", "LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR", "GDK_PIXBUF_MODULE_FILE", "GTK_IM_MODULE_FILE"] {
             assert_eq!(is(gone), None, "{gone}");
@@ -2714,18 +2932,31 @@ pub(crate) mod tests {
         let link = scratch.0.join("mounted");
         std::os::unix::fs::symlink(&mount, &link).unwrap();
         let vars = [("APPDIR", link.display().to_string()), ("PATH", format!("{}/a:{}/b:/bin", link.display(), mount.canonicalize().unwrap().display()))];
-        assert!(outside_mount(vars.map(|(n, v)| (n.into(), v.into()))).contains(&("PATH".into(), Some("/bin".into()))));
-        // Not in an AppImage: only what names one goes, and no list is touched.
+        assert!(outside_mount(&ThisProcess::of(vars.map(|(n, v)| (n.into(), v.into())), Some(&exe))).contains(&("PATH".into(), Some("/bin".into()))));
+        // Not in an AppImage: nothing is touched.
         for appdir in [None, Some("/"), Some("")] {
             let vars = appdir.map(|dir| ("APPDIR".into(), dir.into())).into_iter().chain([("PATH".into(), "/usr/bin::/bin".into())]);
-            assert_eq!(outside_mount(vars).len(), APPIMAGE_VARS.len(), "{appdir:?}");
+            assert_eq!(outside_mount(&ThisProcess::of(vars, Some(&exe))), [], "{appdir:?}");
         }
-        // Both that Pill starts as it ends are started so.
+        // Nor where Pill lies outside what `$APPDIR` names: a package's Pill,
+        // with the person's own `$APPDIR` or opened by another's AppImage.
+        for elsewhere in [Some(Path::new("/usr/bin/pill-desktop")), Some(&*scratch.0.join("mount-2/usr/bin/pill-desktop")), None] {
+            let this = ThisProcess::of(mounted(&mount), elsewhere);
+            assert_eq!(outside_mount(&this), [], "{elsewhere:?}");
+            assert_eq!(host_env(&this), mounted(&mount).into_iter().collect(), "{elsewhere:?}");
+        }
+        // The program named by a link into the mount is in it all the same.
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let named = scratch.0.join("pill-desktop");
+        std::os::unix::fs::symlink(&exe, &named).unwrap();
+        assert_eq!(outside_mount(&ThisProcess::of(mounted(&mount), Some(&named))), outside_mount(&ThisProcess::of(mounted(&mount), Some(&exe))));
+        // Both that Pill starts as it ends stand outside it, and keep the rest: this test runs from no AppImage.
         let target = scratch.0.join("Applications/Pill.AppImage");
         let build = Staged { version: "0.2.0".into(), file: scratch.0.join("b"), sha256: String::new() };
         for command in [swap_command(1, &build, &target, &scratch.0, "", true), relaunch_command(&target)] {
-            assert!(APPIMAGE_VARS.iter().all(|name| command.get_envs().any(|(n, value)| n == *name && value.is_none())), "{:?}", command.get_program());
-            assert_eq!(command.get_current_dir(), target.parent());
+            assert_eq!(command.get_envs().map(|(name, _)| name).collect::<Vec<_>>(), ["PATH"], "{:?}", command.get_program());
+            assert_eq!(command.get_current_dir(), Some(Path::new("/")));
         }
     }
 
@@ -2757,19 +2988,73 @@ pub(crate) mod tests {
         let mut command = swap_command(gone_pid(), &build, &real, &stage, "", true);
         // These alone: what the new one writes down is never the environment of whoever runs the tests.
         command.env_clear().envs(vars.clone()).current_dir(&mount);
-        leave_mount(&mut command, &real, vars);
+        leave_mount(&mut command, &ThisProcess::of(vars, Some(&mount.join("usr/bin/pill-desktop"))));
         let mut helper = command.spawn().unwrap();
         std::fs::remove_dir_all(&mount).unwrap();
         assert!(helper.wait().unwrap().success());
         until("the new one runs", || ran.is_file());
         let said = std::fs::read_to_string(&ran).unwrap();
         let mut lines = said.lines();
-        assert_eq!(lines.next().map(Path::new), real.parent());
+        assert_eq!(lines.next(), Some("/"));
         assert!(!said.contains(&format!("{}/", mount.display())), "{said}");
         assert!(lines.clone().all(|line| !APPIMAGE_VARS.iter().any(|name| line.starts_with(&format!("{name}=")))), "{said}");
         assert!(lines.clone().any(|line| line == "APPIMAGE_EXTRACT_AND_RUN=1") && lines.any(|line| line == "PATH=/usr/local/bin:/usr/bin:/bin"));
         assert!(link.is_symlink() && old_of(&real).is_file(), "the link still names the app, and the old one is beside the file");
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    /// Pill in an AppImage among a person's downloads, where they have the
+    /// folder they are in on their `PATH` and `LD_LIBRARY_PATH`: the helper that
+    /// swaps it, the new one it opens and [`relaunch`] have nothing of the mount,
+    /// and none of the programs and libraries that lie beside the AppImage.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_swap_runs_nothing_from_beside_the_appimage() {
+        use crate::test_programs::{again_in_mount, in_mount, own_libraries, plant_libc, plant_program, write_program};
+        if let Some(mount) = in_mount() {
+            let dir = mount.parent().unwrap();
+            let (target, stage, ran) = (dir.join("Downloads/Pill.AppImage"), dir.join("stage"), dir.join("ran"));
+            let tarball = stage.join("build.tar.gz");
+            let build = Staged { version: "0.2.0".into(), sha256: pill_release::trust::sha256_file(&tarball).unwrap(), file: tarball };
+            let said = |how: &str| {
+                until("the new one runs", || ran.is_file());
+                assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("/\n/usr/bin:/bin\nnone none {}\n", own_libraries(&mount)), "{how}");
+                std::fs::remove_file(&ran).unwrap();
+            };
+            assert!(swap_command(gone_pid(), &build, &target, &stage, "", true).status().unwrap().success());
+            said("swapped");
+            relaunch(&target).unwrap();
+            said("opened again");
+            return;
+        }
+        let scratch = Scratch::new("beside");
+        let at = |name: &str| scratch.0.canonicalize().unwrap().join(name);
+        let (mount, downloads, planted) = (at("mount"), at("Downloads"), at("planted"));
+        for dir in [&mount, &downloads, &planted, &at("pack")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // Every program the script starts by its bare name.
+        for name in ["basename", "chmod", "cp", "cut", "dirname", "find", "head", "mkdir", "mv", "rm", "sha256sum", "shasum", "sleep", "tar", "uname"] {
+            plant_program(&downloads.join(name), &planted);
+        }
+        plant_libc(&downloads);
+        let ran = at("ran").display().to_string();
+        write_program(&at("pack/Pill.AppImage"), &format!("#!/bin/sh\n{{ pwd; echo \"$PATH\"; echo \"${{APPDIR-none}} ${{APPIMAGE-none}} ${{LD_LIBRARY_PATH-none}}\"; }} >'{ran}.part' && mv '{ran}.part' '{ran}'\n"));
+        let m = mount.display();
+        for (path, libraries) in [
+            (format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("{m}/usr/lib/:.")),
+            (format!("../Downloads:{m}/usr/bin/:/usr/bin:/bin:./"), "../Downloads".to_owned()),
+            (":/usr/bin:/bin".to_owned(), ":".to_owned()),
+        ] {
+            std::fs::create_dir_all(at("stage")).unwrap();
+            write_program(&downloads.join("Pill.AppImage"), "#!/bin/sh\nexit 1\n");
+            assert!(std::process::Command::new("tar").arg("-czf").arg(at("stage/build.tar.gz")).arg("-C").arg(at("pack")).arg("Pill.AppImage").status().unwrap().success());
+            assert!(std::process::Command::new("/bin/sh").args(["-c", "dirname /a/b"]).env("PATH", &path).current_dir(&downloads).status().unwrap().success());
+            std::fs::remove_file(planted.join("dirname")).expect("what this is for");
+            again_in_mount(&mount, module_path!(), "the_swap_runs_nothing_from_beside_the_appimage", &[("PATH", path.clone()), ("LD_LIBRARY_PATH", libraries)]);
+            assert_eq!(std::fs::read_dir(&planted).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), [""; 0], "{path}");
+            std::fs::remove_file(old_of(&downloads.join("Pill.AppImage"))).unwrap();
+        }
     }
 
     /// Whatever the swap cannot do, an app is left there and opened again,
@@ -2994,7 +3279,7 @@ pub(crate) mod tests {
         let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
         (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
         let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
-        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }, None).unwrap();
         at
     }
 
@@ -3054,6 +3339,93 @@ pub(crate) mod tests {
         ready(2);
         assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// A stable build is held to its provenance: before it is downloaded, and
+    /// again before it goes in, by what is kept beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stable_build_is_held_to_its_provenance() {
+        use pill_release::slsa::test::{require_provenance, signed_root, Provenance, Sigstore, ROTATED, SIGSTORE, STRANGER};
+        let scratch = Scratch::new("provenance");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        let trust_path = folder(&scratch.data()).join("trust.json");
+        private_folder(&scratch.data()).unwrap();
+        let mut trust = TrustState::with_root(test::root());
+        require_provenance(&mut trust);
+        trust.save(&trust_path).unwrap();
+        let published = |file: &str, bytes: Vec<u8>| server.put(&format!("/v0.2.0/{file}"), Answer::Whole(bytes));
+        let attest = |by: Sigstore| {
+            let Some(Answer::Whole(manifest)) = lock(&server.paths).get("/channels/stable.json").cloned() else { panic!("published") };
+            published(slsa::BUNDLE, Provenance::of(&Manifest::parse(&manifest).unwrap(), 1_800_000_000).signed_by(by).bundle());
+        };
+        let service = scratch.service(&source);
+        let tried = |service: &Arc<UpdaterService>| {
+            service.check(None).unwrap();
+            service.download().unwrap();
+            let state = settled(service);
+            (state.phase, state.error_code)
+        };
+        assert_eq!(tried(&service), (Phase::Error, Some("fetch_failed")), "none");
+        attest(STRANGER);
+        assert_eq!(tried(&service), (Phase::Error, Some("verify_failed")), "by another");
+        assert_eq!(server.asked("/build.tar.gz"), 0, "nothing of it was downloaded");
+        attest(SIGSTORE);
+        assert_eq!(tried(&service), (Phase::Ready, None));
+
+        // What proves it gone, or of something else: it does not go in, and
+        // only what proves it is had again.
+        let kept = folder(&scratch.data()).join("0.2.0").join(slsa::BUNDLE);
+        for spoilt in [None, Some(&b"{}"[..])] {
+            match spoilt {
+                None => std::fs::remove_file(&kept).unwrap(),
+                Some(bytes) => std::fs::write(&kept, bytes).unwrap(),
+            }
+            assert!(service.held("stable", |_| true).is_none());
+            let next = scratch.service(&source);
+            next.take_staged();
+            assert_eq!(next.state().phase, Phase::Idle);
+            assert_eq!(tried(&next), (Phase::Ready, None));
+            assert!(service.held("stable", |_| true).is_some());
+        }
+        assert_eq!(server.asked("/build.tar.gz"), 1);
+
+        // Sigstore changed its keys since this app was built.
+        std::fs::remove_file(&kept).unwrap();
+        attest(ROTATED);
+        assert_eq!(tried(&scratch.service(&source)), (Phase::Error, Some("verify_failed")));
+        let next = ROTATED.root(2);
+        published(slsa::ROOT_UPDATE, next.clone().into_bytes());
+        published(&format!("{}.sig", slsa::ROOT_UPDATE), signed_root(&next).into_bytes());
+        let service = scratch.service(&source);
+        assert_eq!(tried(&service), (Phase::Ready, None));
+        assert_eq!(TrustState::load_with(&trust_path, &test::root()).unwrap().sigstore_root().sigstore_version, 2, "kept");
+        assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// Only to be warned of, a stable build with no provenance goes on, on its
+    /// signature.
+    #[test]
+    fn a_build_nothing_proves_is_taken_where_it_is_only_warned_of() {
+        let scratch = Scratch::new("unproven");
+        let (server, mut source) = Server::start();
+        source.test.as_mut().unwrap().mode = slsa::Mode::Warn;
+        let build = vec![7u8; 1000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        private_folder(&scratch.data()).unwrap();
+        let mut trust = TrustState::with_root(test::root());
+        pill_release::slsa::test::require_provenance(&mut trust);
+        trust.save(&folder(&scratch.data()).join("trust.json")).unwrap();
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        assert!(service.held("stable", |_| true).is_some());
     }
 
     /// A build a shell before this one staged has no manifest beside it: never
@@ -3394,7 +3766,7 @@ pub(crate) mod tests {
         let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
         (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
         let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
-        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }, None).unwrap();
         let service = Arc::new(UpdaterService::of(data, "0.1.0", Some(target.to_path_buf()), Server::start().1, None));
         service.take_staged();
         assert_eq!(service.state().phase, Phase::Ready);
@@ -3464,6 +3836,16 @@ pub(crate) mod tests {
         assert_eq!(source.channel_url("stable"), "https://releases.pill.dev/channels/stable.json");
         let failure = source.get("http://127.0.0.1:1/channels/stable.json", 10).unwrap_err();
         assert!(failure.said.contains("is not https"), "{}", failure.said);
+    }
+
+    #[test]
+    fn only_a_port_of_this_machine_is_had_over_http() {
+        for base in ["http://127.0.0.1:8899", "http://localhost:1/feed"] {
+            assert!(on_this_machine(base), "{base}");
+        }
+        for base in ["https://releases.pill.dev", "https://127.0.0.1:8899", "http://127.0.0.1", "http://127.0.0.1:80@example.com", "http://localhost:80@example.com/", "http://localhost:1.example.com", "http://u@127.0.0.1:1", "http://127.0.0.1.example.com:1", ""] {
+            assert!(!on_this_machine(base), "{base}");
+        }
     }
 
     #[test]

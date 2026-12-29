@@ -137,7 +137,7 @@ try {
       const at = await run(`(() => { const r = ${expr}.getBoundingClientRect(); return { x: r.left + Math.min(60, r.width / 2), y: r.top + r.height / 2 }; })()`);
       await page.touchscreen.tap(at.x, at.y);
     };
-    const BACK = `[...document.querySelectorAll('.app.r27.phn > .th .bk')].find((b) => b.getClientRects().length)`;
+    const BACK = `[...document.querySelectorAll('.app.r27.phn > .th .thh .u-cr-it[data-parent]>.u-cr-a')].find((b) => b.getClientRects().length)`;
     const OPEN = (id) => `location.hash.includes(${J(id)}) && !!${BACK} && !document.querySelector('.u-tx-scrim')`;
 
     if (theme === "dark") {

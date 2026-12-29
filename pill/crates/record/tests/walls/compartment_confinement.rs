@@ -98,7 +98,7 @@ fn hand_off(thread: &ThreadId, place: &PlaceId) -> Command {
 }
 
 fn run_on(thread: &ThreadId, node: &NodeId) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None })
 }
 
 fn answer(ask: &Ask, value: AnswerValue) -> Command {
@@ -928,7 +928,7 @@ fn a_start_refused_names_no_providers_sandbox() {
     let mac = c.mac.clone();
     c.w.ok(c.w.member(), Command::WorkspaceSetTarget(SetTarget { target: Some(on(&mac)) }));
     let provider = c.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
-    c.w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
+    c.w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None, home: None })).unwrap();
     assert!(c.w.store.find::<Node>(mac.as_str()).unwrap().unwrap().sandbox.is_some(), "the premise");
     let (item, _) = c.w.file(c.w.member(), for_the_hub(item_under(&outcome, "Inherits"), &builder, false));
     for by in [World::agent(&c.cloud), c.w.member()] {

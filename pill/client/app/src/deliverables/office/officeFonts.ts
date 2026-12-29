@@ -21,9 +21,8 @@
 // Celeborn CF even after Carlito, Tinos CF or Caladea was added for an earlier one (any of which F-Office would otherwise
 // draw it with, as a fallback, asking for nothing).
 //
-// Calibri Light and Consolas have no twin in F-Office 0.9.1's registry, nor in 0.12.0's (Celeborn CF is Calibri's, not
-// Calibri Light's; nothing stands in for Consolas, not Liberation Mono), so they walk their tried lists like any family
-// without one.
+// Calibri Light and Consolas have no twin in F-Office 0.14.0's registry (Celeborn CF is Calibri's, not Calibri Light's;
+// nothing stands in for Consolas, not Liberation Mono), so they walk their tried lists like any family without one.
 //
 // F-Office draws a run only in a face of its family or of that family's twin, and a right-to-left run asks for its
 // complex-script family (Arial in today's Word, Times New Roman in older documents): a twin without Arabic draws those
@@ -62,7 +61,7 @@ const APTOS_DISPLAY: FaceFiles = { regular: "IntosDisplayCF-Regular.ttf" };
 export const OFFICE_FONT_FILES: readonly string[] = [...new Set([CALIBRI, CARLITO, CAMBRIA, ARIAL, TIMES, MONO, APTOS, APTOS_DISPLAY].flatMap((f) => Object.values(f)))];
 
 /**
- * Word's families, by lower-cased name, and the files of the twin F-Office 0.9.1's registry pairs with each (and each
+ * Word's families, by lower-cased name, and the files of the twin F-Office 0.14.0's registry pairs with each (and each
  * twin by its own name). Nothing else: a family mapped to a face F-Office does not take for it would stop the walk
  * through its tried list short of a twin that draws it.
  */
@@ -235,60 +234,6 @@ export function drawnFamilies(warnings: readonly string[]): Set<string> {
   }
   const out = new Set<string>();
   for (const [family, face] of drawnWith) if (!notDrawn.has(family) && !missing.some((f) => face.startsWith(f))) out.add(family);
-  return out;
-}
-
-/**
- * Characters a pinned pack file maps to a glyph with no outline, by the face F-Office names it as: F-Office lays them out
- * (their advance is kept) and draws an empty space, and says nothing of it. Arimo CF and Tinos CF as pinned (SHA256SUMS)
- * keep Arial's and Times New Roman's cmap with empty placeholders (compatifont/compatifont#98), so `١٨٪` draws as `١٨ `.
- *
- * Said here: the nine such characters real documents hold most (Arabic and Urdu punctuation, ﷺ and ﷻ, ₿), searched once
- * each per open and only when one of these faces drew. Each file has about 200 more (all of Armenian, Arimo CF's Latin
- * Extended-D/F/G, Tinos CF's Number Forms, …): searching for each on every open is not worth it, so they go unsaid until
- * one pass can find them all. The on-disk test locks the whole set, said and unsaid, to each file's own glyphs: once a
- * fixed build is pinned, it fails until the entries it fixed go, here or from the test's unsaid list.
- */
-const BLANK_IN_BOTH: readonly (readonly [char: string, name: string])[] = [
-  ["\u066A", "U+066A ARABIC PERCENT SIGN"],
-  ["\u06D4", "U+06D4 ARABIC FULL STOP"],
-  ["\u0609", "U+0609 ARABIC-INDIC PER MILLE SIGN"],
-  ["\u060A", "U+060A ARABIC-INDIC PER TEN THOUSAND SIGN"],
-  ["\u060D", "U+060D ARABIC DATE SEPARATOR"],
-  ["\u061E", "U+061E ARABIC TRIPLE DOT PUNCTUATION MARK"],
-  ["\uFDFA", "U+FDFA ARABIC LIGATURE SALLALLAHOU ALAYHE WASALLAM"],
-  ["\uFDFB", "U+FDFB ARABIC LIGATURE JALLAJALALOUHOU"],
-  ["\u20BF", "U+20BF BITCOIN SIGN"],
-];
-
-export const OFFICE_BLANK_GLYPHS: readonly { face: string; file: string; char: string; name: string }[] = (
-  [
-    ["Arimo CF", "ArimoCF-Regular.ttf"],
-    ["Tinos CF", "TinosCF-Regular.ttf"],
-  ] as const
-).flatMap(([face, file]) => BLANK_IN_BOTH.map(([char, name]) => ({ face, file, char, name })));
-
-/**
- * What a layout drew blank, as font gaps (beside `fofficeProtocol`'s `fontGaps`, never fed back into `officeFontPlan`):
- * for each family F-Office's warnings say it drew with a face of `OFFICE_BLANK_GLYPHS`, that face's blank characters the
- * document holds (`count`: its matches of one character in the whole document, in any font, asked once per character and
- * only for a face that drew). Nothing when no such face drew, or the document holds none of its blank characters.
- */
-export function blankGlyphGaps(warnings: readonly string[], count: (char: string) => number): string[] {
-  const counted = new Map<string, number>();
-  const out: string[] = [];
-  for (const w of warnings) {
-    const m = /^font (.+?) is drawn with (.+)$/.exec(w);
-    if (!m) continue;
-    // The face's own name: less its version (`Arimo CF 7.06.1`) and what F-Office says of it (`, which has its layout`).
-    const face = m[2]!.replace(/(?: \d[\w.]*)?(?:,.*| as .*)?$/, "");
-    for (const blank of OFFICE_BLANK_GLYPHS) {
-      if (face !== blank.face) continue;
-      let n = counted.get(blank.char);
-      if (n === undefined) counted.set(blank.char, (n = count(blank.char)));
-      if (n > 0) out.push(`font ${m[1]} is drawn with ${blank.face}, which draws ${blank.name} blank (${n} in the document, in any font)`);
-    }
-  }
   return out;
 }
 

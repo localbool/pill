@@ -1,6 +1,5 @@
 // Pictures and measures of the heads itm_01MAFH6DS4TW91V7GZ0ZMC9SND aligns (waves/active #52545), for the UI quality
-// gate's Layer 3 pack and the owner's sign-off: New discussion (the owner's screen: Back, its title and its place's
-// pill), New thread, a thread of one line, a thread wrapped to two, a fork, the second of two panes and a sub-agent's
+// gate's Layer 3 pack and the owner's sign-off: New discussion (its trail, title and place's pill), New thread, a thread of one line, a thread wrapped to two, a fork, the second of two panes and a sub-agent's
 // run; each whole and its head close up; and, close up and (a one-line thread) whole, with the sync's words up, and a
 // title being renamed. Desktop (1440x900, a mouse), iPad landscape (1376x1032, a finger), iPad portrait (834x1194, a finger) and phone
 // (390x844, a finger), in Dark and Light, drawn by the real app against a real hub (demo/run.mjs). Not a test
@@ -56,7 +55,7 @@ try {
           for (const b of bad) off.push(`${tag}: ${b}`);
           await whole(app, tag);
           await closeUp(app, tag, second);
-          console.log(`${bad.length ? "OFF" : "ok "} ${tag} ${JSON.stringify({ bk: m.bk, title: m.title, under: m.under, out: m.out })}`);
+          console.log(`${bad.length ? "OFF" : "ok "} ${tag} ${JSON.stringify({ trail: m.trail, title: m.title, over: m.over, under: m.under, out: m.out })}`);
           if (SYNCED.has(s.name)) {
             await syncWords(app, true);
             const w = await app.run(probe());

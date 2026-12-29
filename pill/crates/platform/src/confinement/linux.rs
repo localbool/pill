@@ -413,6 +413,38 @@ pub fn reader_filter() -> Vec<Insn> {
     assemble(&calls, Sockets::Internet)
 }
 
+/// A confined browser's filter ([`enter_browser`]), and no other run's: the
+/// calls a proxied run never makes refused too, but a server of its own
+/// (`listen`, `accept`), which its service and its debugging port are. Its
+/// sockets are TCP's and, for its service and its own processes, `AF_UNIX`
+/// stream and seqpacket ones; every other kind as [`filter`] says.
+///
+/// Neither seccomp (it sees no address) nor Landlock (it holds no connection
+/// to a socket by its path before ABI 9, Linux 7.1) keeps such a socket from
+/// one of the machine's (`hub.sock`, Docker's, an SSH agent's). What does is
+/// [`View`]: none of them is in what the run sees. So this filter is only
+/// ever applied with one, and in a network namespace of its own
+/// ([`enter_browser`] alone applies it).
+///
+/// Nor does it act on a process that is not its own. A signal to one is held
+/// by Landlock ([`BROWSER_ABI`]); a limit put on one (`prlimit64`, which ends
+/// it as surely), its priority and its place among the processors are held by
+/// nothing but the user, who is the same. So each is let through for the
+/// caller alone, by the `0` that names it.
+pub fn browser_filter() -> Vec<Insn> {
+    let mut calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
+    calls.extend([libc::SYS_pidfd_open, libc::SYS_pidfd_send_signal, SYS_PROCESS_MRELEASE, libc::SYS_kcmp, libc::SYS_migrate_pages, libc::SYS_move_pages]);
+    assemble(&calls, Sockets::Browser)
+}
+
+/// `process_mrelease` (Linux 5.15): one number on every architecture, not
+/// named by every C library's bindings.
+const SYS_PROCESS_MRELEASE: libc::c_long = 448;
+/// `PRIO_PROCESS` (sys/resource.h), of another type in each C library.
+const PRIO_PROCESS: u32 = 0;
+/// `IOPRIO_WHO_PROCESS` (linux/ioprio.h).
+const IOPRIO_WHO_PROCESS: u32 = 1;
+
 /// The sockets a filter lets a run make.
 #[derive(Clone, Copy, PartialEq)]
 enum Sockets {
@@ -420,6 +452,8 @@ enum Sockets {
     Proxied,
     /// Any of the internet's, and netlink's ([`reader_filter`]).
     Internet,
+    /// TCP, and `AF_UNIX` stream and seqpacket ones ([`browser_filter`]).
+    Browser,
 }
 
 fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
@@ -436,24 +470,55 @@ fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
     a.jump(JEQ_K, libc::SYS_clone as u32, "clone", true);
     a.jump(JEQ_K, libc::SYS_socket as u32, "socket", true);
     a.jump(JEQ_K, libc::SYS_socketpair as u32, "socketpair", true);
-    if sockets == Sockets::Proxied {
+    if sockets != Sockets::Internet {
         a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
         a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
         a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
         a.jump(JEQ_K, libc::SYS_setsockopt as u32, "setsockopt", true);
     }
+    if sockets == Sockets::Browser {
+        for nr in [libc::SYS_prlimit64, libc::SYS_sched_setaffinity, libc::SYS_sched_setscheduler, libc::SYS_sched_setparam, libc::SYS_sched_setattr] {
+            a.jump(JEQ_K, nr as u32, "itself_arg0", true);
+        }
+        a.jump(JEQ_K, libc::SYS_setpriority as u32, "setpriority", true);
+        a.jump(JEQ_K, libc::SYS_ioprio_set as u32, "ioprio_set", true);
+    }
     a.op(RET_K, RET_ALLOW);
+    if sockets == Sockets::Browser {
+        // Whose it is first (a process, never a group's or a user's), then
+        // which: `0` is the caller. Each an `int`, so its low half alone.
+        a.label("setpriority");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JEQ_K, PRIO_PROCESS, "itself_arg1", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        a.label("ioprio_set");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JEQ_K, IOPRIO_WHO_PROCESS, "itself_arg1", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        a.label("itself_arg1");
+        a.op(LD_W_ABS, ARG1);
+        a.jump(JEQ_K, 0, "allow", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        a.label("itself_arg0");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JEQ_K, 0, "allow", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+    }
     a.label("clone");
     a.op(LD_W_ABS, ARG0);
     a.jump(JSET_K, CLONE_NEW, "eperm", true);
     a.op(RET_K, RET_ALLOW);
     a.label("socket");
     a.op(LD_W_ABS, ARG0);
-    let inet = if sockets == Sockets::Proxied { "inet" } else { "allow" };
+    let inet = if sockets == Sockets::Internet { "allow" } else { "inet" };
     a.jump(JEQ_K, libc::AF_INET as u32, inet, true);
     a.jump(JEQ_K, libc::AF_INET6 as u32, inet, true);
     if sockets == Sockets::Internet {
         a.jump(JEQ_K, libc::AF_NETLINK as u32, "allow", true);
+    }
+    // Held to the kinds a pair of them is: never a datagram one.
+    if sockets == Sockets::Browser {
+        a.jump(JEQ_K, libc::AF_UNIX as u32, "unixpair", true);
     }
     a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
     a.label("inet");
@@ -644,6 +709,11 @@ fn loopback_up() -> std::io::Result<()> {
 fn unshare_net(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
     // SAFETY: unshare(2) of this (single-threaded, forked) process.
     check(unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) })?;
+    map_ids(uid_map, gid_map)
+}
+
+/// The caller's own ids, mapped in the user namespace it has just been given.
+fn map_ids(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
     write_file(c"/proc/self/setgroups", b"deny")?;
     write_file(c"/proc/self/uid_map", uid_map)?;
     write_file(c"/proc/self/gid_map", gid_map)
@@ -821,6 +891,713 @@ pub fn userns_works() -> bool {
             }
         }
     })
+}
+
+// ------------------------------------------------- a browser's confinement
+//
+// A browser and the service that drives it outlive the call that started
+// them, serve each other over sockets, and are driven by the calls after it.
+// So they are held in namespaces kept between calls ([`Namespaces`]), and see
+// a file system of their own ([`View`]).
+
+/// `mount_setattr(2)`'s attributes and flag (linux/mount.h, fcntl.h).
+const MOUNT_ATTR_RDONLY: u64 = 0x1;
+const MOUNT_ATTR_NOSUID: u64 = 0x2;
+const MOUNT_ATTR_NODEV: u64 = 0x4;
+const MOUNT_ATTR_NOEXEC: u64 = 0x8;
+const AT_RECURSIVE: libc::c_uint = 0x8000;
+
+#[repr(C)]
+struct MountAttr {
+    attr_set: u64,
+    attr_clr: u64,
+    propagation: u64,
+    userns_fd: u64,
+}
+
+/// The system's folders and files a confined browser sees, read and never
+/// run from or written: its libraries, fonts, time zones and public roots.
+/// Not `/etc` whole (`file:///etc/passwd`), nor `/run` (sockets), `/opt`,
+/// `/var`, `/home`, `/root` or any shared `bin`.
+pub const BROWSER_SYSTEM: &[&str] = &[
+    "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/share", "/usr/local/lib", "/usr/local/share/fonts", "/usr/local/share/ca-certificates", "/lib", "/lib32", "/lib64", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/fonts",
+    "/etc/ssl/certs", "/etc/ssl/openssl.cnf", "/etc/pki/tls/certs", "/etc/pki/ca-trust/extracted", "/etc/ca-certificates/extracted", "/etc/localtime",
+];
+/// The devices it sees: no terminal, and no `/dev/shm`, which every program
+/// of the user's shares (its shared memory is in its own temporary folder).
+pub const BROWSER_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"];
+/// The few files of `/proc` and `/sys` it sizes itself by. Of the rest of
+/// `/proc`, its own process's entry alone is read, and folders are listed.
+pub const BROWSER_PROC: &[&str] = &["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/filesystems", "/proc/sys/kernel/osrelease", "/proc/sys/kernel/random", "/proc/sys/vm/overcommit_memory", "/proc/sys/fs/inotify", "/sys/devices/system/cpu"];
+
+/// One mount of a [`View`].
+struct Bind {
+    /// Where it is, from the old root, links followed.
+    from: CString,
+    /// Where it is seen: the same path.
+    at: CString,
+    attrs: u64,
+}
+
+/// The file system a confined browser sees: an empty one, and in it only
+/// what its [`ConfinementPolicy`] names, each at its own path. What is not
+/// there cannot be opened, looked up or connected to. Made ready in the
+/// parent ([`View::of`]), made in the child ([`View::enter`]).
+struct View {
+    /// An empty folder of the run's own its new root is made on.
+    stage: CString,
+    stage_old: CString,
+    dirs: Vec<CString>,
+    files: Vec<CString>,
+    links: Vec<(CString, CString)>,
+    binds: Vec<Bind>,
+    cwd: CString,
+}
+
+fn c_path(path: &Path) -> Result<CString, String> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", path.display()))
+}
+
+impl View {
+    /// What `policy` names and the few parts of the system a browser needs.
+    /// A path is refused where it is not a full, plain one: nothing seen is
+    /// ever somewhere else than its name says.
+    fn of(policy: &ConfinementPolicy, stage: &Path, cwd: &Path) -> Result<View, String> {
+        let read = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+        let written = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC;
+        let device = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NOEXEC;
+        let mut wanted: Vec<(PathBuf, u64)> = Vec::new();
+        let mut linked: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for path in BROWSER_SYSTEM.iter().map(PathBuf::from) {
+            match std::fs::read_link(&path) {
+                // `/lib` is a link into `/usr` on a merged system: seen as one.
+                Ok(to) if path.parent() == Some(Path::new("/")) => linked.push((to, path)),
+                _ => wanted.push((path, read)),
+            }
+        }
+        wanted.extend(policy.read.iter().chain(&policy.exec_dirs).chain(&policy.exec_files).map(|path| (path.clone(), read)));
+        wanted.extend(policy.write.iter().map(|path| (path.clone(), written)));
+        wanted.extend(BROWSER_DEVICES.iter().map(|path| (PathBuf::from(path), device)));
+        // Read through Landlock's rules alone ([`browser_plan`]).
+        wanted.push((PathBuf::from("/proc"), read | MOUNT_ATTR_NOEXEC));
+        wanted.push((PathBuf::from("/sys/devices/system/cpu"), read | MOUNT_ATTR_NOEXEC));
+        wanted.retain(|(path, _)| path.exists());
+        // A loader named under such a link (`/lib64/ld-linux-x86-64.so.2`)
+        // is where the link leads.
+        for (path, _) in &mut wanted {
+            if linked.iter().any(|(_, at)| path.starts_with(at)) {
+                *path = std::fs::canonicalize(&*path).map_err(|err| format!("{}: {err}", path.display()))?;
+            }
+        }
+        wanted.sort();
+        let (mut dirs, mut files): (Vec<PathBuf>, Vec<PathBuf>) = Default::default();
+        // Each: where it is, where it is seen, and how it is held.
+        let mut binds: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
+        for (path, attrs) in wanted {
+            if !path.is_absolute() || path.parent().is_none() || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+                return Err(format!("{} is not a path a browser's sandbox can hold", path.display()));
+            }
+            let from = std::fs::canonicalize(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            if from.parent().is_none() {
+                return Err(format!("{} is the whole file system: a browser's sandbox never holds it", path.display()));
+            }
+            // Beneath one bound already: there as it is, unless it is held
+            // another way. Nothing is ever made in what is bound.
+            if let Some((_, _, over)) = binds.iter().rev().find(|(_, at, _)| path.starts_with(at)) {
+                if *over != attrs {
+                    if from != path {
+                        return Err(format!("{} leads elsewhere: a browser's sandbox cannot hold it", path.display()));
+                    }
+                    binds.push((from, path, attrs));
+                }
+                continue;
+            }
+            let folder = from.is_dir();
+            for above in path.ancestors().skip(1).filter(|above| above.parent().is_some()).collect::<Vec<_>>().into_iter().rev() {
+                if !dirs.iter().any(|made| made == above) {
+                    dirs.push(above.to_path_buf());
+                }
+            }
+            let made = if folder { &mut dirs } else { &mut files };
+            if !made.contains(&path) {
+                made.push(path.clone());
+            }
+            binds.push((from, path, attrs));
+        }
+        let old = |path: &Path| c_path(&Path::new("/.old").join(path.strip_prefix("/").unwrap_or(path)));
+        Ok(View {
+            stage: c_path(stage)?,
+            stage_old: c_path(&stage.join(".old"))?,
+            dirs: dirs.iter().map(|path| c_path(path)).collect::<Result<_, _>>()?,
+            files: files.iter().map(|path| c_path(path)).collect::<Result<_, _>>()?,
+            links: linked.iter().map(|(to, at)| Ok((c_path(to)?, c_path(at)?))).collect::<Result<_, String>>()?,
+            binds: binds.iter().map(|(from, at, attrs)| Ok(Bind { from: old(from)?, at: c_path(at)?, attrs: *attrs })).collect::<Result<_, String>>()?,
+            cwd: c_path(cwd)?,
+        })
+    }
+
+    /// Makes it this process's root, for good, in the mount namespace it has
+    /// of its own: system calls alone. Any failure and the program never runs.
+    fn enter(&self) -> std::io::Result<()> {
+        let none = std::ptr::null::<libc::c_char>();
+        let attrs = |at: &std::ffi::CStr, flags: libc::c_uint, set: u64| {
+            let attr = MountAttr { attr_set: set, attr_clr: 0, propagation: 0, userns_fd: 0 };
+            // SAFETY: mount_setattr(2) of a NUL-terminated path, reading a struct on the stack of the size said.
+            check(unsafe { libc::syscall(libc::SYS_mount_setattr, libc::AT_FDCWD, at.as_ptr(), flags, &attr as *const MountAttr, std::mem::size_of::<MountAttr>()) } as libc::c_int)
+        };
+        // SAFETY: mount(2), mkdir(2), pivot_root(2), chdir(2), umount2(2),
+        // open(2) and symlink(2) of NUL-terminated paths made before the fork.
+        unsafe {
+            // Nothing done here is seen outside.
+            check(libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()))?;
+            check(libc::mount(c"tmpfs".as_ptr(), self.stage.as_ptr(), c"tmpfs".as_ptr(), libc::MS_NOSUID | libc::MS_NODEV, c"mode=0755,size=1m".as_ptr().cast()))?;
+            check(libc::mkdir(self.stage_old.as_ptr(), 0o700))?;
+            check(libc::syscall(libc::SYS_pivot_root, self.stage.as_ptr(), self.stage_old.as_ptr()) as libc::c_int)?;
+            check(libc::chdir(c"/".as_ptr()))?;
+            for dir in &self.dirs {
+                check(libc::mkdir(dir.as_ptr(), 0o755))?;
+            }
+            for file in &self.files {
+                let fd = libc::open(file.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC, 0o644);
+                check(fd)?;
+                libc::close(fd);
+            }
+            for (to, at) in &self.links {
+                check(libc::symlink(to.as_ptr(), at.as_ptr()))?;
+            }
+            for bind in &self.binds {
+                check(libc::mount(bind.from.as_ptr(), bind.at.as_ptr(), none, libc::MS_BIND | libc::MS_REC, std::ptr::null()))?;
+                attrs(&bind.at, AT_RECURSIVE, bind.attrs)?;
+            }
+            // The machine's own file system, gone from here.
+            check(libc::umount2(c"/.old".as_ptr(), libc::MNT_DETACH))?;
+            check(libc::rmdir(c"/.old".as_ptr()))?;
+            attrs(c"/", 0, MOUNT_ATTR_RDONLY)?;
+            check(libc::chdir(self.cwd.as_ptr()))
+        }
+    }
+}
+
+/// The rules on files of a confined browser, over its [`View`]: what
+/// [`run_plan`] says, of a browser's own few system folders. No rule on TCP
+/// ports: its debugging port is any one free, in a network namespace that
+/// holds nothing but its own loopback and leads nowhere.
+fn browser_plan(policy: &ConfinementPolicy, abi: i64) -> Result<Plan, String> {
+    if abi < BROWSER_ABI {
+        return Err("this machine's kernel cannot keep a browser's signals to itself (Linux 6.12 or later, with landlock among its security modules): a browser is never run there for another machine or a sandbox".into());
+    }
+    let fs = handled_fs(abi);
+    let mut rules = Vec::new();
+    for path in BROWSER_SYSTEM.iter().chain(BROWSER_PROC).map(PathBuf::from).chain(policy.read.iter().cloned()).filter(|path| path.exists()) {
+        rules.push(rule(&path, READ_DATA, fs)?);
+    }
+    for path in BROWSER_DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
+        rules.push(rule(path, READ_FILE | WRITE_FILE, fs)?);
+    }
+    for path in policy.write.iter().filter(|path| path.exists()) {
+        rules.push(rule(path, WRITE_NO_EXEC, fs)?);
+    }
+    for path in policy.exec_files.iter().filter(|path| path.exists()) {
+        rules.push(rule(path, READ_FILE | EXECUTE, fs)?);
+    }
+    for path in policy.exec_dirs.iter().filter(|path| path.exists()) {
+        rules.push(rule(path, READ_DATA | EXECUTE, fs)?);
+    }
+    // Chrome opens `/proc` itself as it starts the first process of its pages,
+    // and ends where it may not. Landlock allows a folder with all below it, so
+    // its folders are listed, then, and no file in them is read: the numbers of
+    // this machine's processes, of their threads and of what each has open, and
+    // never a command line, an environment or what any number leads to.
+    rules.push(rule(Path::new("/proc"), READ_DIR, fs)?);
+    // Opened in the child, so it is the child's own.
+    rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
+    Ok(Plan { fs, net: 0, scoped: SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, size: std::mem::size_of::<RulesetAttr>(), rules, connect: Vec::new() })
+}
+
+/// The least Landlock ABI a browser is held with: from 6 (Linux 6.12) a signal
+/// goes no further than its own sandbox. Before it, a page that took the
+/// browser over could end any process of this user's, Pill's own among them.
+pub const BROWSER_ABI: i64 = 6;
+
+/// The user, network and process namespaces a confined browser, its service and
+/// every call that drives them share, kept while this is: its loopback up, and
+/// nothing on it but what they serve and the proxy listening for them.
+///
+/// **They end together.** The first process of a process namespace is its init:
+/// once that one is ended, the kernel ends every other there itself, lets none
+/// be started, and only then lets the first be waited for. So what is in there
+/// is never looked for to be ended: a process that starts another and is gone
+/// before it is asked about ends with the rest ([`Namespaces::end_all`]). That
+/// first process is the node's own ([`stay`]), it runs no program, and it ends
+/// too, with all of them, once the node is gone, however it went.
+#[derive(Debug)]
+pub struct Namespaces {
+    user: OwnedFd,
+    net: OwnedFd,
+    pid: OwnedFd,
+    /// The network's own number (device and inode), as every process in it
+    /// has it.
+    id: (u64, u64),
+    /// The first process, a child of this one's waited for here alone.
+    first: libc::pid_t,
+    /// Whether it has been waited for: its number is another's from then on.
+    ended: std::sync::Mutex<bool>,
+    /// What the first process waits on: it ends when this does.
+    _held: OwnedFd,
+}
+
+/// fork(2), into new namespaces where `flags` says so (`CLONE_NEW*`), by the
+/// system call alone: nothing a C library does around it.
+///
+/// # Safety
+/// The child makes system calls alone, on data made before.
+unsafe fn split(flags: libc::c_int) -> std::io::Result<libc::pid_t> {
+    let none = 0 as libc::c_ulong;
+    // SAFETY: with no stack and none of the flags that share memory this is
+    // fork(2); the rest of its arguments are not read, in either order an
+    // architecture has them.
+    let pid = unsafe { libc::syscall(libc::SYS_clone, (flags | libc::SIGCHLD) as libc::c_ulong, none, none, none, none) } as libc::pid_t;
+    check(pid)?;
+    Ok(pid)
+}
+
+/// Every signal kept from this process: one it is sent to end does.
+fn hold_signals() {
+    // SAFETY: a set on the stack, filled before it is read.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+    }
+}
+
+/// The first process of a browser's namespaces, from here on: it holds nothing
+/// of the node's but `held`, which ends when the node lets go of it or is gone,
+/// and then it ends. What is left without a parent in there is its child, and
+/// is not waited for.
+fn stay(held: RawFd) -> ! {
+    // SAFETY: system calls on this process and its own descriptors alone, the
+    // read one byte into the stack.
+    unsafe {
+        libc::setsid();
+        libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+        if libc::chdir(c"/".as_ptr()) == 0 && libc::dup2(held, 0) == 0 && libc::syscall(libc::SYS_close_range, 1 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) == 0 {
+            forget_memory();
+            let mut byte = 0u8;
+            // Nothing is ever written there: it answers at its end.
+            while libc::syscall(libc::SYS_read, 0 as libc::c_int, &mut byte as *mut u8, 1 as libc::size_t) > 0 {}
+        }
+        libc::_exit(0)
+    }
+}
+
+/// This process from here on, one between the node and `child`, which is in a
+/// process namespace this one is not: it ends as that one does. Only a child
+/// made after setns(2) is in the namespace, and the node waits for its own
+/// child alone. It holds none of the node's descriptors, so what reads
+/// `child`'s output, or waits for its program to start, does not wait for this.
+fn stand_for(child: libc::pid_t) -> ! {
+    hold_signals();
+    // SAFETY: system calls on this process and its one child, unwaited for
+    // until here, on data on the stack.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, 0 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) != 0 {
+            libc::kill(child, libc::SIGKILL);
+        }
+        forget_memory();
+        let mut status: libc::c_int = 0;
+        let none = std::ptr::null_mut::<libc::rusage>();
+        while libc::syscall(libc::SYS_wait4, child, &mut status as *mut libc::c_int, 0 as libc::c_int, none) != child as libc::c_long {}
+        if libc::WIFEXITED(status) {
+            libc::_exit(libc::WEXITSTATUS(status));
+        }
+        // By the same signal, leaving no core of its own.
+        let signal = libc::WTERMSIG(status);
+        let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+        libc::signal(signal, libc::SIG_DFL);
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        libc::kill(libc::getpid(), signal);
+        libc::_exit(128 + signal)
+    }
+}
+
+/// Lets go of the node's memory in a process forked off it that runs no program
+/// of its own: a copy of what the node knows is kept by nobody, and none of it
+/// is held twice as the node's own changes. All but where this thread's stack
+/// and `errno` are. System calls alone, on the stack.
+fn forget_memory() {
+    let mut piece = [0u8; 1024];
+    let mut regions = Regions::default();
+    // SAFETY: open(2), read(2) into the stack and close(2). Each region given
+    // back is this process's own anonymous memory, which reads as zeros after:
+    // nothing from here on reads any but the stack and `errno`, both kept.
+    unsafe {
+        let kept = [piece.as_ptr() as usize, libc::__errno_location() as usize];
+        let maps = libc::open(c"/proc/self/maps".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        if maps < 0 {
+            return;
+        }
+        loop {
+            let read = libc::syscall(libc::SYS_read, maps, piece.as_mut_ptr(), piece.len());
+            if read <= 0 {
+                break;
+            }
+            for byte in &piece[..read as usize] {
+                if let Some((from, to)) = regions.next(*byte).filter(|(from, to)| !kept.iter().any(|at| (*from..*to).contains(at))) {
+                    libc::syscall(libc::SYS_madvise, from, to - from, libc::MADV_DONTNEED);
+                }
+            }
+        }
+        libc::close(maps);
+    }
+}
+
+/// `/proc/<pid>/maps`, read a byte at a time and nothing kept but numbers:
+/// where each region is that is memory of the process's own, written and of no
+/// file.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Regions {
+    word: u8,
+    from: usize,
+    to: usize,
+    past_dash: bool,
+    written: bool,
+    private: bool,
+    of_file: bool,
+}
+
+impl Regions {
+    /// The region whose line `byte` ends, where it is such a one.
+    pub fn next(&mut self, byte: u8) -> Option<(usize, usize)> {
+        let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as usize;
+        match (self.word, byte) {
+            (_, b'\n') => {
+                let line = std::mem::take(self);
+                return (line.written && line.private && !line.of_file && line.from < line.to).then_some((line.from, line.to));
+            }
+            // From the sixth on it is a name, with spaces of its own.
+            (0..=4, b' ') => self.word += 1,
+            (0, b'-') => self.past_dash = true,
+            (0, _) if self.past_dash => self.to = self.to << 4 | digit(byte),
+            (0, _) => self.from = self.from << 4 | digit(byte),
+            (1, b'w') => self.written = true,
+            (1, b'p') => self.private = true,
+            (4, b'1'..=b'9') => self.of_file = true,
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The number of the network namespace the file at `ns` is of.
+fn net_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+impl Namespaces {
+    /// New ones, and the socket listening on `127.0.0.1:port` there.
+    pub fn new(port: u16) -> std::io::Result<(Namespaces, std::net::TcpListener)> {
+        let (uid_map, gid_map) = maps();
+        let mut fds = [0i32; 2];
+        // SAFETY: socketpair(2) fills two descriptors, owned below.
+        check(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) })?;
+        // SAFETY: both were just made, and are owned here alone.
+        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let ours_raw = ours.as_raw_fd();
+        // SAFETY: the child makes system calls alone, on data made before the
+        // fork, and never returns.
+        let first = unsafe { split(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWPID) }?;
+        if first == 0 {
+            hold_signals();
+            let made = map_ids(&uid_map, &gid_map).and_then(|()| loopback_up()).and_then(|()| {
+                // SAFETY: a second descriptor of this process's own.
+                listen_and_send(port, unsafe { libc::dup(ours_raw) })
+            });
+            if made.is_ok() {
+                stay(ours_raw);
+            }
+            // SAFETY: ends this process.
+            unsafe { libc::_exit(1) }
+        }
+        drop(ours);
+        let made = (|| {
+            let mut ready = libc::pollfd { fd: theirs.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: poll(2) of one descriptor on the stack.
+            if unsafe { libc::poll(&mut ready, 1, 5_000) } != 1 {
+                return Err(std::io::Error::other("a network of the browser's own could not be made in time"));
+            }
+            let listener = received_listener(&theirs)?;
+            // Still there: it waits for this end to close.
+            let open = |name: &str| std::fs::File::open(format!("/proc/{first}/ns/{name}")).map(OwnedFd::from);
+            let net = std::fs::File::from(open("net")?);
+            Ok((listener, open("user")?, net_id(&net.metadata()?), net.into(), open("pid")?))
+        })();
+        match made {
+            Ok((listener, user, id, net, pid)) => Ok((Namespaces { user, net, pid, id, first, ended: false.into(), _held: theirs }, listener)),
+            Err(err) => {
+                // SAFETY: kill(2) and waitpid(2) of the child made above, not
+                // waited for by anything else.
+                unsafe {
+                    libc::kill(first, libc::SIGKILL);
+                    let mut status = 0;
+                    while libc::waitpid(first, &mut status, 0) < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {}
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Whether process `pid` is in this network: by the kernel's word, never
+    /// by a file one of them wrote.
+    pub fn holds(&self, pid: libc::pid_t) -> bool {
+        of_process(pid, |at| std::fs::metadata(at.join("ns/net")).map(|meta| net_id(&meta))) == Some(self.id)
+    }
+
+    /// Whether any process is in this network.
+    pub fn holds_any(&self) -> bool {
+        std::fs::read_dir("/proc").is_ok_and(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).any(|pid| self.holds(pid)))
+    }
+
+    /// Ends every process in them, and lets none be started there again:
+    /// whether all have ended. By the kernel, all at once, and not until the
+    /// last is gone does it let the first be waited for.
+    pub fn end_all(&self) -> bool {
+        self.over(true, std::time::Duration::from_secs(3))
+    }
+
+    /// Whether they are over, ended by [`Namespaces::end_all`] or by themselves
+    /// (their first process killed, as where the machine ran out of memory).
+    pub fn ended(&self) -> bool {
+        self.over(false, std::time::Duration::ZERO)
+    }
+
+    fn over(&self, end: bool, most: std::time::Duration) -> bool {
+        let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let since = std::time::Instant::now();
+        while !*ended {
+            let mut status = 0;
+            // SAFETY: kill(2) and waitpid(2) of a child of this process's own,
+            // waited for here alone and not yet: its number is still its own.
+            unsafe {
+                if end {
+                    libc::kill(self.first, libc::SIGKILL);
+                }
+                let gone = libc::waitpid(self.first, &mut status, libc::WNOHANG);
+                *ended = gone == self.first || (gone < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD));
+            }
+            if *ended || since.elapsed() >= most {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        *ended
+    }
+}
+
+impl Drop for Namespaces {
+    fn drop(&mut self) {
+        if !self.end_all() {
+            let first = self.first;
+            // SAFETY: as in [`Namespaces::over`]; one stuck in the kernel is
+            // waited for by itself, killed already.
+            let _ = std::thread::Builder::new().name("browser-room-reap".into()).spawn(move || unsafe { libc::waitpid(first, std::ptr::null_mut(), 0) });
+        }
+    }
+}
+
+/// What `look` reads of process `pid`, in its folder of `/proc`: of its first
+/// thread, or, where that one has ended and others of it run on (a process may
+/// end its first alone, and its folder then says nothing of it), of another.
+fn of_process<T>(pid: libc::pid_t, look: impl Fn(&Path) -> std::io::Result<T>) -> Option<T> {
+    let of = PathBuf::from(format!("/proc/{pid}"));
+    look(&of).ok().or_else(|| std::fs::read_dir(of.join("task")).ok()?.flatten().find_map(|thread| look(&thread.path()).ok()))
+}
+
+/// Whether process `pid` is in a [`View`] that holds `folder` or what is in it, by the mounts
+/// the kernel says it has: it can neither make, move nor leave one
+/// ([`browser_filter`]), so nothing it does changes the answer. A process that
+/// shares this one's own mounts is in none.
+fn sees(pid: libc::pid_t, folder: &Path) -> bool {
+    let mounts = |pid: libc::pid_t| of_process(pid, |at| std::fs::metadata(at.join("ns/mnt")).map(|meta| net_id(&meta)));
+    let said = of_process(pid, |at| std::fs::read(at.join("mountinfo")));
+    said.is_some_and(|said| mounted_at(&said, folder)) && mounts(pid).is_some_and(|theirs| mounts(std::process::id() as libc::pid_t).is_some_and(|ours| ours != theirs))
+}
+
+/// Whether a `mountinfo` names a mount at `folder` or below it: its fifth word,
+/// a space, a tab, a line's end and a backslash in it written as three octal
+/// digits.
+#[doc(hidden)]
+pub fn mounted_at(mountinfo: &[u8], folder: &Path) -> bool {
+    let plain = |word: &[u8]| {
+        let mut out = Vec::with_capacity(word.len());
+        let mut at = 0;
+        while let Some(byte) = word.get(at) {
+            let escaped = (*byte == b'\\').then(|| word.get(at + 1..at + 4)).flatten().filter(|digits| digits.iter().all(|digit| (b'0'..=b'7').contains(digit)));
+            match escaped {
+                Some(digits) => {
+                    out.push(digits.iter().fold(0u8, |value, digit| value.wrapping_mul(8).wrapping_add(digit - b'0')));
+                    at += 4;
+                }
+                None => {
+                    out.push(*byte);
+                    at += 1;
+                }
+            }
+        }
+        out
+    };
+    // (Every mount is below the whole file system, and below no name at all.)
+    folder.is_absolute()
+        && folder.parent().is_some()
+        && mountinfo.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).any(|at| Path::new(std::ffi::OsStr::from_bytes(&plain(at))).starts_with(folder))
+}
+
+/// Ends every browser and service held in a [`View`] that holds `folder` or
+/// what is in it, whoever started them: whether none is left. For what an
+/// earlier node left, whose own namespaces ended with it ([`stay`]): a node's
+/// own are ended by [`Namespaces::end_all`].
+pub fn end_seeing(folder: &Path) -> bool {
+    end_processes(|pid| sees(pid, folder))
+}
+
+/// Whether any process is in a [`View`] that holds `folder` or what is in it.
+pub fn any_seeing(folder: &Path) -> bool {
+    std::fs::read_dir("/proc").is_ok_and(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).any(|pid| sees(pid, folder)))
+}
+
+/// Ends every process `is` says, looking again until there is none (one may
+/// have started another meanwhile): whether none is left.
+pub fn end_processes(is: impl Fn(libc::pid_t) -> bool) -> bool {
+    // None where they cannot be listed: not known is not ended.
+    let found = || -> Option<Vec<libc::pid_t>> { Some(std::fs::read_dir("/proc").ok()?.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(|pid| is(*pid)).collect()) };
+    for _ in 0..100 {
+        let Some(left) = found() else { return false };
+        if left.is_empty() {
+            return true;
+        }
+        for pid in left {
+            // SAFETY: pidfd_open(2) gives a new descriptor, owned here. The
+            // process is looked at again once it is held, so its number is
+            // never another's by then.
+            unsafe {
+                let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0u32) as RawFd;
+                if fd >= 0 {
+                    let held = OwnedFd::from_raw_fd(fd);
+                    if is(pid) {
+                        libc::syscall(libc::SYS_pidfd_send_signal, held.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0u32);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    found().is_some_and(|left| left.is_empty())
+}
+
+/// Everything the child of a call that drives a confined browser applies to
+/// itself before it runs its program ([`enter_browser`]).
+pub struct BrowserPlan {
+    user: OwnedFd,
+    net: OwnedFd,
+    pid: OwnedFd,
+    view: View,
+    landlock: Plan,
+    filter: Vec<Insn>,
+}
+
+impl BrowserPlan {
+    /// A program held to `policy` in `namespaces`, starting in `cwd` (one of
+    /// the folders `policy` names). `stage`: a folder of the run's own, which
+    /// its new root is made on; what is in it is neither seen nor changed.
+    pub fn new(policy: &ConfinementPolicy, namespaces: &Namespaces, stage: &Path, cwd: &Path) -> Result<BrowserPlan, String> {
+        BrowserPlan::at(policy, namespaces, stage, cwd, abi())
+    }
+
+    /// The same, on a kernel that speaks `abi`.
+    fn at(policy: &ConfinementPolicy, namespaces: &Namespaces, stage: &Path, cwd: &Path, abi: i64) -> Result<BrowserPlan, String> {
+        let held = |fd: &OwnedFd| fd.try_clone().map_err(|err| format!("the browser's network could not be held: {err}"));
+        Ok(BrowserPlan { user: held(&namespaces.user)?, net: held(&namespaces.net)?, pid: held(&namespaces.pid)?, view: View::of(policy, stage, cwd)?, landlock: browser_plan(policy, abi)?, filter: browser_filter() })
+    }
+}
+
+/// Applies `plan` between fork and exec: into the browser's user, network and
+/// process namespaces, a mount and an IPC namespace of its own with its
+/// [`View`] for a root, its capabilities dropped, Landlock, then
+/// [`browser_filter`]. System calls alone, on data made before the fork; any
+/// failure and the program never runs.
+///
+/// It returns in a child of the process that called it, which alone is in the
+/// process namespace; the caller stands for that child until it ends
+/// ([`stand_for`]), and the child ends should it be killed.
+pub fn enter_browser(plan: &BrowserPlan) -> std::io::Result<()> {
+    // SAFETY: setns(2) with descriptors the plan holds open, and unshare(2),
+    // of this (single-threaded, forked) process.
+    unsafe {
+        check(libc::setns(plan.user.as_raw_fd(), libc::CLONE_NEWUSER))?;
+        check(libc::setns(plan.net.as_raw_fd(), libc::CLONE_NEWNET))?;
+        // Of the children made from here on. Refused, as making one is, once
+        // the namespace's first process has ended.
+        check(libc::setns(plan.pid.as_raw_fd(), libc::CLONE_NEWPID))?;
+        let child = split(0)?;
+        if child != 0 {
+            stand_for(child);
+        }
+        check(libc::unshare(libc::CLONE_NEWNS | libc::CLONE_NEWIPC))?;
+    }
+    plan.view.enter()?;
+    drop_capabilities();
+    // SAFETY: prctl(2) on this process: it ends as the one that stands for it
+    // does.
+    check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })?;
+    apply(&plan.landlock)?;
+    close_inherited()?;
+    seccomp(&plan.filter)
+}
+
+/// Whether this machine holds a browser so, whole: namespaces made, and all
+/// of [`enter_browser`] gone through in a child forked for it alone, once.
+/// Where any part of it is refused (no user namespaces, a container that
+/// lets nothing be mounted), it holds none.
+pub fn browser_works() -> bool {
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WORKS.get_or_init(|| browser_works_at(abi()))
+}
+
+/// [`browser_works`], tried now, were this kernel's Landlock `abi`.
+#[doc(hidden)]
+pub fn browser_works_at(abi: i64) -> bool {
+    let stage = std::env::temp_dir().join(format!("pill-view-{}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_nanos())));
+    if std::fs::create_dir(&stage).is_err() {
+        return false;
+    }
+    let works = (|| {
+        let (namespaces, _listener) = Namespaces::new(49152).ok()?;
+        let plan = BrowserPlan::at(&ConfinementPolicy::default(), &namespaces, &stage, Path::new("/"), abi).ok()?;
+        // SAFETY: the child makes system calls alone and leaves with
+        // _exit; the parent waits for it by its pid.
+        unsafe {
+            match libc::fork() {
+                -1 => None,
+                0 => libc::_exit(if enter_browser(&plan).is_ok() { 0 } else { 1 }),
+                pid => {
+                    let mut status = 0;
+                    while libc::waitpid(pid, &mut status, 0) < 0 {
+                        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                            return None;
+                        }
+                    }
+                    (libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0).then_some(())
+                }
+            }
+        }
+    })();
+    let _ = std::fs::remove_dir(&stage);
+    works.is_some()
 }
 
 /// What a child held by [`held_reader`] or [`held_probe`] may do with a
@@ -1117,5 +1894,200 @@ mod tests {
             assert!(!run(written), "{written}");
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Whether this machine holds a browser; one that was to must.
+    fn holds_browsers() -> bool {
+        if !browser_works() {
+            assert!(std::env::var_os("PILL_REMOTE_BROWSER_REQUIRED").is_none(), "this machine was to hold a browser, and cannot");
+            eprintln!("SKIPPED: this machine cannot hold a browser");
+        }
+        browser_works()
+    }
+
+    /// Runs `body` in `namespaces`, as a call that drives a browser runs its
+    /// program there: the process that stands for it.
+    fn held_in(namespaces: &Namespaces, stage: &Path, body: impl Fn()) -> libc::pid_t {
+        let plan = BrowserPlan::new(&ConfinementPolicy::default(), namespaces, stage, Path::new("/")).unwrap();
+        // SAFETY: the child makes system calls alone and leaves with _exit.
+        unsafe {
+            match libc::fork() {
+                0 => {
+                    // (Running a program closes what is closed on exec.)
+                    if enter_browser(&plan).is_err() || libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) != 0 {
+                        libc::_exit(1);
+                    }
+                    body();
+                    libc::_exit(0)
+                }
+                pid => pid,
+            }
+        }
+    }
+
+    fn exit_of(pid: libc::pid_t) -> libc::c_int {
+        let mut status = 0;
+        // SAFETY: waits for a child of this test's own.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        status
+    }
+
+    /// A count every process forked from here shares.
+    fn shared_count() -> &'static std::sync::atomic::AtomicU64 {
+        // SAFETY: a page of its own, zeroed, never given back.
+        unsafe {
+            let page = libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0);
+            assert_ne!(page, libc::MAP_FAILED);
+            &*page.cast()
+        }
+    }
+
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let since = std::time::Instant::now();
+        while !so() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(10), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Nothing outlives a browser's namespaces: not a process that starts
+    /// another and is gone, over and over, which no list of processes ever
+    /// catches. Each counts as it starts, in memory they share: said to have
+    /// ended, not one counts again. And nothing is started there after.
+    #[test]
+    fn what_forks_and_exits_without_end_ends_with_its_namespaces() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !holds_browsers() {
+            return;
+        }
+        let stage = tempdir();
+        let count = shared_count();
+        for round in 0..100 {
+            let (namespaces, _listener) = Namespaces::new(49152).unwrap();
+            count.store(0, SeqCst);
+            let first = held_in(&namespaces, &stage, || loop {
+                count.fetch_add(1, SeqCst);
+                // SAFETY: fork(2), then _exit(2) of the one that did.
+                unsafe {
+                    if split(0).is_ok_and(|child| child != 0) {
+                        libc::_exit(0);
+                    }
+                }
+            });
+            exit_of(first);
+            until("it runs on", || count.load(SeqCst) > 20);
+            assert!(!namespaces.ended(), "round {round}");
+            assert!(namespaces.end_all(), "round {round}");
+            let at = count.load(SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert_eq!(count.load(SeqCst), at, "round {round}: something runs on");
+            assert!(namespaces.ended() && !namespaces.holds_any(), "round {round}");
+            let late = exit_of(held_in(&namespaces, &stage, || {
+                count.fetch_add(1, SeqCst);
+            }));
+            assert!(libc::WIFEXITED(late) && libc::WEXITSTATUS(late) == 1 && count.load(SeqCst) == at, "nothing is started in them after");
+        }
+        let _ = std::fs::remove_dir(stage);
+    }
+
+    /// They end by themselves with the node that made them, however it went:
+    /// the kernel closes what their first process waits on.
+    #[test]
+    fn a_browsers_namespaces_end_with_the_node() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !holds_browsers() {
+            return;
+        }
+        let stage = tempdir();
+        let count = shared_count();
+        let (namespaces, _listener) = Namespaces::new(49152).unwrap();
+        let call = held_in(&namespaces, &stage, || loop {
+            count.fetch_add(1, SeqCst);
+            // SAFETY: waits a moment.
+            unsafe { libc::usleep(1000) };
+        });
+        until("it runs", || count.load(SeqCst) > 5);
+        let nothing = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: another file in the place of the one held, which is closed.
+        assert!(unsafe { libc::dup3(nothing.as_raw_fd(), namespaces._held.as_raw_fd(), libc::O_CLOEXEC) } >= 0);
+        until("they end", || namespaces.ended());
+        let at = count.load(SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(count.load(SeqCst), at);
+        assert!(libc::WIFSIGNALED(exit_of(call)));
+        let _ = std::fs::remove_dir(stage);
+    }
+
+    /// A call's program ends as it does by itself, by its exit or a signal, and
+    /// ends should the process that stands for it be killed.
+    #[test]
+    fn a_held_program_ends_as_the_process_that_stands_for_it_does() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !holds_browsers() {
+            return;
+        }
+        let stage = tempdir();
+        let (namespaces, _listener) = Namespaces::new(49152).unwrap();
+        // SAFETY: each ends itself.
+        let exits = exit_of(held_in(&namespaces, &stage, || unsafe { libc::_exit(7) }));
+        assert!(libc::WIFEXITED(exits) && libc::WEXITSTATUS(exits) == 7);
+        // SAFETY: as above.
+        let killed = exit_of(held_in(&namespaces, &stage, || unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }));
+        assert!(libc::WIFSIGNALED(killed) && libc::WTERMSIG(killed) == libc::SIGKILL);
+        let count = shared_count();
+        let runs = held_in(&namespaces, &stage, || loop {
+            count.fetch_add(1, SeqCst);
+            // SAFETY: waits a moment.
+            unsafe { libc::usleep(1000) };
+        });
+        until("it runs", || count.load(SeqCst) > 5);
+        // SAFETY: kill(2) of this test's own child.
+        unsafe { libc::kill(runs, libc::SIGKILL) };
+        exit_of(runs);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let at = count.load(SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(count.load(SeqCst), at, "it ended too");
+        assert!(!namespaces.ended(), "and they go on");
+        let _ = std::fs::remove_dir(stage);
+    }
+
+    /// The first process in a browser's namespaces, which what is in there may
+    /// name, keeps nothing the node knew, and holds one descriptor.
+    #[test]
+    fn the_first_process_of_a_browsers_namespaces_knows_nothing_of_the_nodes() {
+        use std::io::{Read, Seek};
+        if !holds_browsers() {
+            return;
+        }
+        // More than any stack's own region holds beside it.
+        let known = b"what the node knows".repeat(200_000);
+        let (namespaces, _listener) = Namespaces::new(49152).unwrap();
+        until("it is forgotten", || {
+            let mut said = vec![1u8; known.len()];
+            let mut memory = std::fs::File::open(format!("/proc/{}/mem", namespaces.first)).unwrap();
+            memory.seek(std::io::SeekFrom::Start(known.as_ptr() as u64)).unwrap();
+            memory.read_exact(&mut said).unwrap();
+            said.iter().all(|byte| *byte == 0)
+        });
+        assert_eq!(std::fs::read_dir(format!("/proc/{}/fd", namespaces.first)).unwrap().count(), 1);
+        assert!(known.starts_with(b"what the node knows"), "and the node knows it still");
+    }
+
+    #[test]
+    fn only_a_process_own_written_memory_is_read_of_its_maps() {
+        let said = "00400000-00452000 r-xp 00000000 08:02 173521 /usr/bin/x\n00651000-00652000 rw-p 00051000 08:02 173521 /usr/bin/x\n00e03000-00e24000 rw-p 00000000 00:00 0 [heap]\n7f0000000000-7f0000021000 rw-p 00000000 00:00 0 \n7f0000021000-7f0004000000 ---p 00000000 00:00 0 \n7f1000000000-7f1000001000 rw-s 00000000 00:01 1027 /dev/zero (deleted)\n7f2000000000-7f2000001000 rw-p 00000000 00:00 0 [anon: a 1 name]\n7ffff0000000-7ffff0021000 rw-p 00000000 00:00 0 [stack]\n";
+        let mut regions = Regions::default();
+        let found: Vec<(usize, usize)> = said.bytes().filter_map(|byte| regions.next(byte)).collect();
+        assert_eq!(found, [(0xe03000, 0xe24000), (0x7f0000000000, 0x7f0000021000), (0x7f2000000000, 0x7f2000001000), (0x7ffff0000000, 0x7ffff0021000)]);
+    }
+
+    fn tempdir() -> PathBuf {
+        static NTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("pill-namespaces-{}-{}", std::process::id(), NTH.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

@@ -26,12 +26,16 @@ import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
 import type { CatalogList } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, shownProfiles, unifiedChildrenOf } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, profilesNow, shownProfiles, unifiedChildrenOf } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
 import type { IconKind } from "./parts";
 import type { AccessPolicyRow, CategoryId, ConnectionRow, Entry, Health, Machine, PluginRow, ProfileRow, Tier } from "./types";
+import "../../i18n/catalogs/en/settings";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { factComma } from "../commas";
 
 // ------------------------------------------------------------------ what outlives the page
 
@@ -77,7 +81,7 @@ export function chooseCategory(id: string | undefined): boolean {
 export function gitState(g: Row): Health {
   if (g.state === "failing") return { word: STATUS_WORD.attention, fault: true, why: "", status: gitReason(g.reason) };
   // Not checked yet: listed, never counted as connected (`readyHealth`).
-  return g.state === "ok" ? { word: STATUS_WORD.connected, fault: false, why: "" } : { word: STATUS_WORD.disconnected, fault: false, why: "", status: "Not checked yet", notYet: true };
+  return g.state === "ok" ? { word: STATUS_WORD.connected, fault: false, why: "" } : { word: STATUS_WORD.disconnected, fault: false, why: "", status: t("settingsInline.harnesses.notCheckedYet"), notYet: true };
 }
 
 /**
@@ -121,7 +125,7 @@ export function builtInStates(catalog: readonly Entry[], connections: readonly C
   const each = connections.flatMap((k): Backend[] => {
     const e = entryOf(catalog, k.integration_id);
     if (!e) return [];
-    const ps = shownProfiles(e.id, profilesFor(profiles, k, e));
+    const ps = shownProfiles(e.id, profilesNow(e, k, profilesFor(profiles, k, e), machines));
     const named = namedApart(ps, (p) => machineName(machines, profileMachine(k, p)));
     return [{ e, k, ps, named, state: health(e, k, named, machines, now, (p) => browserOnline(e.id, p), perLease) }];
   });
@@ -174,8 +178,10 @@ export const triggersUsed = (routines: readonly Row[], e: Pick<Entry, "id" | "ma
 ];
 
 /** The Added list's groups: what needs the member, what works, what is not connected; one with no page of its own (`removed`) after them all. */
-const RANK: Readonly<Record<string, number>> = { [STATUS_WORD.attention]: 0, [STATUS_WORD.connected]: 1, [STATUS_WORD.disconnected]: 2 };
-export const stateRank = (h: Pick<Health, "word">): number => RANK[h.word] ?? 3;
+export const stateRank = (h: Pick<Health, "word">): number => {
+  const at = [STATUS_WORD.attention, STATUS_WORD.connected, STATUS_WORD.disconnected].indexOf(h.word);
+  return at < 0 ? 3 : at;
+};
 
 function useConnected() {
   const catalog = useCatalog();
@@ -196,7 +202,7 @@ function useConnected() {
       // A custom connection is the member's own, as a plugin is: Custom too.
       return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
     });
-    const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
+    const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: t("settingsInline.git.gitAccount"), on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
     const unlisted = unlistedOf(r.connections(), saidBy(catalog)).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
     const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
     // Grouped by state, what needs the member first; in a group, the order they were read in.
@@ -218,10 +224,10 @@ function useConnected() {
  */
 export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on" | "tier">): string {
   if (r.tier === "remote" && r.profiles) return r.profiles;
-  const on = r.on === HOSTED_SERVER ? "a hosted server" : r.on === YOUR_SERVER || /^Any /.test(r.on) ? r.on.charAt(0).toLowerCase() + r.on.slice(1) : r.on;
+  const on = r.on === HOSTED_SERVER() ? t("settings.area.hostedServer") : r.on === YOUR_SERVER() || /^Any /.test(r.on) ? r.on.charAt(0).toLowerCase() + r.on.slice(1) : r.on;
   const profiles = r.profiles && r.profiles !== r.on ? r.profiles : "";
-  const where = on ? `on ${on}` : "";
-  return profiles ? [profiles, where].filter(Boolean).join(", ") : cap(where);
+  const where = on ? t("settings.area.on", { on }) : "";
+  return profiles ? [profiles, where].filter(Boolean).join(factComma()) : cap(where);
 }
 
 /**
@@ -230,14 +236,14 @@ export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on" | "tier"
  */
 export function phoneLine(r: Pick<ConnectedRow, "profiles" | "on" | "state" | "tier">): string {
   const why = statusShort(r.state);
-  return withReason(connectedSecond(!why || /^Not answering/.test(why) ? r : { profiles: r.profiles, on: "" }), why);
+  return withReason(connectedSecond(!why || why.startsWith(t("settingsInline.catalog.notAnswering")) ? r : { profiles: r.profiles, on: "" }), why);
 }
 
 /** The Disconnect a row with no page to open ends with. */
 function LeaveBtn(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
   return (
-    <Btn aria-label={`Disconnect ${props.row.name}`} aria-haspopup="dialog" onClick={() => props.leave(props.row.removed!)}>
-      Disconnect
+    <Btn aria-label={t("settingsInline.area.disconnect", { name: props.row.name })} aria-haspopup="dialog" onClick={() => props.leave(props.row.removed!)}>
+      {t("settingsInline.agentManagedSandboxes.disconnect2")}
     </Btn>
   );
 }
@@ -261,7 +267,7 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
     <Show
       when={!phone()}
       fallback={
-        <LRows label="Added integrations" class="um-int-conn-rows">
+        <LRows label={t("settings.area.addedIntegrations")} class="um-int-conn-rows">
           <For each={props.rows} keyed={(r) => r.key}>
             {(r) => (
               <LRow
@@ -281,23 +287,23 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
       }
     >
       <div class="um-int-conn">
-        <table class="us-table" aria-label="Added integrations">
+        <table class="us-table" aria-label={t("settings.area.addedIntegrations")}>
           <thead>
             <tr>
-              <th scope="col">Integration</th>
+              <th scope="col">{t("settingsInline.integrations.integration")}</th>
               <th scope="col" class="um-int-c-prof">
-                Profiles
+                {t("settingsInline.detail.profiles")}
               </th>
               <th scope="col" class="um-int-c-on">
-                Runs on
+                {t("settingsInline.channels.runs")}
               </th>
               <Show when={triggers()}>
                 <th scope="col" class="um-int-c-trig">
-                  Triggers
+                  {t("settingsInline.detail.triggers")}
                 </th>
               </Show>
               <th scope="col" class="um-int-c-st">
-                Status
+                {t("settingsInline.updates.status")}
               </th>
               <td class="end" />
             </tr>
@@ -411,7 +417,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   const tabs = createMemo((): Tab[] => [
     // Listed while there is any row (one not ready yet keeps its fix reachable). Its pill counts the rows listed under
     // it, as every other tab's does; the Settings sidebar's "N connected" counts the ready ones alone (`readyHealth`).
-    ...(props.rows.length ? [{ id: "connected" as const, name: "Added", n: props.rows.length }] : []),
+    ...(props.rows.length ? [{ id: "connected" as const, name: t("settingsInline.nodeSpotlightModel.added"), n: props.rows.length }] : []),
     ...CATEGORIES.map((c) => ({ id: c.id, name: c.name, n: size(c.id) })),
   ]);
   const now = () => categoryOf(active()) ?? CATEGORIES[0]!;
@@ -426,7 +432,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
     const known = new Set(c.groups.map((g) => g.id));
     return [
       ...c.groups.map((g) => ({ id: g.id, name: g.name, built: built.filter((e) => e.group === g.id), own: own.filter((p) => p.group === g.id) })),
-      { id: "other", name: "Other", built: built.filter((e) => !known.has(e.group ?? "")), own: own.filter((p) => !known.has(p.group ?? "")) },
+      { id: "other", name: t("settings.nodeStorageModel.other"), built: built.filter((e) => !known.has(e.group ?? "")), own: own.filter((p) => !known.has(p.group ?? "")) },
     ].filter((p) => p.built.length + p.own.length > 0);
   });
 
@@ -520,22 +526,22 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   const ownRow = (p: PluginRow) => <PluginLine plugin={p} machines={props.machines} onOpen={() => open(["plugins", p.id])} />;
   return (
     <div class="um-int-browse">
-      <div class="um-int-tabs" role="tablist" aria-label="Categories" data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
+      <div class="um-int-tabs" role="tablist" aria-label={t("settings.area.categories")} data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
         <For each={tabs()} keyed={(t) => t.id}>
-          {(t) => (
+          {(one) => (
             <button
               type="button"
               class="um-int-tab"
               role="tab"
-              id={`um-int-tab-${t().id}`}
+              id={`um-int-tab-${one().id}`}
               aria-controls="um-int-shelf"
-              aria-selected={active() === t().id ? "true" : "false"}
-              tabindex={active() === t().id ? 0 : -1}
-              aria-label={`${t().name}, ${count(t().n, "integration")}`}
-              onClick={() => pick(t().id, true)}
+              aria-selected={active() === one().id ? "true" : "false"}
+              tabindex={active() === one().id ? 0 : -1}
+              aria-label={t(one().n === 1 ? "settings.area.integrations.one" : "settings.area.integrations.many", { name: one().name, n: one().n })}
+              onClick={() => pick(one().id, true)}
             >
-              <span class="um-int-tab-t">{t().name}</span>
-              <span class="um-int-tab-n">{t().n}</span>
+              <span class="um-int-tab-t">{one().name}</span>
+              <span class="um-int-tab-n">{one().n}</span>
             </button>
           )}
         </For>
@@ -568,7 +574,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
                 {(n) => (
                   <div class="um-int-next">
                     <LRows>
-                      <LRow lead="Next" name={n().name} onOpen={() => lead(n().id)} detailKey="cat-next" />
+                      <LRow lead={t("settings.area.next")} name={n().name} onOpen={() => lead(n().id)} detailKey="cat-next" />
                     </LRows>
                   </div>
                 )}
@@ -653,17 +659,17 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
     const done = await disconnect(id);
     setOut((ids) => ids.filter((x) => x !== id));
     const asking = props.k?.id === id ? props.k : null;
-    if (!done.ok) return void (asking && setRefused({ k: asking, why: plainWords(done.reason, "Not disconnected") || "Not disconnected" }));
+    if (!done.ok) return void (asking && setRefused({ k: asking, why: plainWords(done.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")) || t("settingsInline.agentManagedSandboxes.notDisconnected") }));
     if (asking) close(true);
     const left = removedLeft(a.hosts, machines(), machines.loaded());
-    toast(left ? `${a.name} disconnected.${left}` : `${a.name} disconnected`);
+    toast(left ? t("settings.area.disconnected", { name: a.name, left }) : t("settingsInline.detail.disconnected.yes", { name: a.name }));
   };
   return (
     <Confirm
       open={!!props.k}
-      title={`Disconnect ${about()?.name ?? ""}?`}
+      title={t("settingsInline.profile.disconnect", { name: about()?.name ?? "" })}
       lead={about()?.lead ?? ""}
-      ok="Disconnect"
+      ok={t("settingsInline.agentManagedSandboxes.disconnect2")}
       danger
       busy={busy()}
       why={why()}
@@ -704,9 +710,9 @@ export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
     <LPage wide>
       <div class="um-int-root">
         <div class="um-int-top">
-          <Search label="Search integrations" placeholder="Search integrations" value={query()} onInput={setQuery} controls="um-int-found" />
+          <Search label={t("settings.area.searchIntegrations")} placeholder={t("settings.area.searchIntegrations")} value={query()} onInput={setQuery} controls="um-int-found" />
           <Btn icon="i-plus" onClick={add}>
-            Add custom plugin
+            {t("settings.integrations.addCustomPlugin")}
           </Btn>
         </div>
         <p class="u-sr" role="status">
@@ -716,9 +722,9 @@ export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
           <Show when={typed()}>
             <Show
               when={found().length}
-              fallback={<p class="us-none">{`No integration matches "${typed()}". You can add your own.`}</p>}
+              fallback={<p class="us-none">{t("settings.area.noIntegrationMatchesCanAdd", { typed: typed() })}</p>}
             >
-              <LRows label="Results">
+              <LRows label={t("settings.area.results")}>
                 <For each={found()} keyed={(f) => f.key}>
                   {(f) => {
                     const item = () => byKey().get(f().key);

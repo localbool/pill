@@ -10,9 +10,10 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // Node resolves solid-js to its server build, which keeps no memo: the catalogue's tests need the browser's.
 const require = createRequire(import.meta.url);
@@ -42,9 +43,9 @@ const naiveRowOf = (rows, v) => (v?.model ? (rows.find((r) => r.model === v.mode
 // ---- the kit's lookups and its one-pass helpers ------------------------------------------------------------------
 
 const ROWS = [
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-large", name: "north-large", efforts: ["low", "high"] },
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-small", name: "north-small" },
-  { harness: "codex", harnessName: "Codex", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
+  { harness: "claude-code", harnessName: "Claude", model: "north-large", name: "north-large", efforts: ["low", "high"] },
+  { harness: "claude-code", harnessName: "Claude", model: "north-small", name: "north-small" },
+  { harness: "codex", harnessName: "ChatGPT", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
   { harness: "opencode", harnessName: "OpenCode", model: "north-large", name: "north-large", provider: "OpenRouter", state: "Sign in again" },
 ];
 
@@ -66,7 +67,7 @@ test("a shut chip's row through the lookups is the row a walk finds, for every v
 test("the box's size, the dock and the strip read every row once, and answer as the walks did", () => {
   const naiveAnyDock = (rows) => rows.some((r) => (r.efforts?.length ?? 0) > 0 || rows.filter((x) => x.model === r.model).length > 1);
   const naiveMost = (rows, favs, clear) => Math.max(3, favs, ...[...new Set(rows.map((r) => r.harness))].map((h) => rows.filter((r) => r.harness === h).length)) + (clear ? 1 : 0);
-  const cases = [ROWS, ROWS.slice(1, 2), [ROWS[1], { ...ROWS[1], harness: "codex", harnessName: "Codex" }], [], ROWS.map((r) => ({ ...r, efforts: [] }))];
+  const cases = [ROWS, ROWS.slice(1, 2), [ROWS[1], { ...ROWS[1], harness: "codex", harnessName: "ChatGPT" }], [], ROWS.map((r) => ({ ...r, efforts: [] }))];
   for (const rows of cases) {
     assert.equal(pick.anyDock(rows), naiveAnyDock(rows), JSON.stringify(rows));
     assert.equal(pick.mostRows(rows, 2, true), naiveMost(rows, 2, true));
@@ -74,8 +75,8 @@ test("the box's size, the dock and the strip read every row once, and answer as 
   assert.deepEqual(
     pick.harnessesOf(ROWS).map((x) => [x.id, x.name]),
     [
-      ["claude-code", "Claude Code"],
-      ["codex", "Codex"],
+      ["claude-code", "Claude"],
+      ["codex", "ChatGPT"],
       ["opencode", "OpenCode"],
     ],
   );
@@ -96,12 +97,12 @@ test("the list's one tab stop: the row last focused, else the chosen one, else t
 test("a row in the kit's shape: the harness's name, the provider where it shows one, the efforts and the state", () => {
   const faced = [
     { key: "opencode\u0001m", harness: "opencode", model: { name: "m", efforts: ["low", "", null, "high"] }, name: "m", lower: "m", face: { harness: "opencode", name: "OpenCode", provider: "OpenRouter" }, state: "Limited" },
-    { key: "claude-code\u0001n", harness: "claude-code", model: { name: "n" }, name: "n", lower: "n", face: { harness: "claude-code", name: "Claude Code", provider: null }, state: "" },
+    { key: "claude-code\u0001n", harness: "claude-code", model: { name: "n" }, name: "n", lower: "n", face: { harness: "claude-code", name: "Claude", provider: null }, state: "" },
   ];
   const out = R.kitRows(faced, new Map());
   assert.deepEqual(out, [
     { harness: "opencode", harnessName: "OpenCode", model: "m", name: "m", provider: "OpenRouter", efforts: ["low", "high"], state: "Limited" },
-    { harness: "claude-code", harnessName: "Claude Code", model: "n", name: "n" },
+    { harness: "claude-code", harnessName: "Claude", model: "n", name: "n" },
   ]);
   // A row that did not change maps to the very same kit row.
   const again = R.kitRows(faced, new Map(faced.map((r, i) => [r, out[i]])));
@@ -154,7 +155,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   const D = await load("thread/pickerData", {
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
-    "../sync": "const useRows = (kind) => () => (kind === 'account' ? globalThis.__pd.accounts : kind === 'harness' ? globalThis.__pd.harnesses : []);",
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -191,6 +192,117 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   assert.notEqual(next, seen[0], "a new screen's own");
   owners.at(-1)();
   delete globalThis.__pd;
+});
+
+test("the shared catalogue is ready once the accounts, the harnesses, the models and the workspace are all in, whichever comes last", async () => {
+  const D = await load("thread/pickerData", {
+    "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
+    "../settings/accountsRead": "const useAuthOf = () => ({ authOf: () => null });",
+    "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
+    "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
+  });
+  const KINDS = ["account", "harness", "model", "workspace"];
+  for (const last of KINDS) {
+    const reads = Object.fromEntries(KINDS.map((kind) => [kind, createSignal(false)]));
+    globalThis.__pd = { in: Object.fromEntries(KINDS.map((kind) => [kind, reads[kind][0]])) };
+    const m = { models: () => [], modelsLoaded: reads.model[0], workspace: () => undefined, workspaceLoaded: reads.workspace[0] };
+    const { d, dispose } = createRoot((end) => ({ d: D.usePickerData(m), dispose: end }));
+    flush();
+    for (const kind of [...KINDS.filter((k) => k !== last), last]) {
+      assert.equal(d.ready(), false, `${kind} still out, ${last} last`);
+      reads[kind][1](true);
+      flush();
+    }
+    assert.equal(d.ready(), true, `all in, ${last} last`);
+    dispose();
+  }
+  await new Promise((r) => setTimeout(r, 5));
+  delete globalThis.__pd;
+});
+
+test("a picker opened before the hub's first welcome shows the rows this device kept at once, and every source of a harness on several once the hub has said it offers them", async () => {
+  // `hubSaidFeatures` as `sync.ts` has it, over a status the test sets; and the gate on several sources (`routingRead`) as it is.
+  const real = read("sync.ts").match(/export (function hubSaidFeatures\([\s\S]*?\n\})/)?.[1]?.replace("(): boolean", "()");
+  assert.ok(real, "hubSaidFeatures in sync.ts");
+  const D = await load("thread/pickerData", {
+    "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
+    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind](), loaded: () => true });`,
+    "../features": "const hasFeature = (id) => globalThis.__pd.status()?.features?.includes('feat:' + id) === true;",
+    "../settings/accountsRead": "const useAuthOf = () => ({ authOf: globalThis.__pd.authOf });",
+    "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
+  });
+  const O = await load("kit/openRows", { "solid-js": `import { createEffect, createSignal, untrack } from ${JSON.stringify(solidUrl)};` });
+  const key = (name) => ({ name, kind: "key", state: "ok", api: { preset: "custom", label: name, wire: "openai_compatible", harnesses: [], tested: null }, models: { kimi: "kimi" }, catalog: { models: { kimi: { id: "kimi", source: "discovered", enabled: true } } } });
+  const account = [key("One"), key("Two")];
+  const harnesses = { opencode: { mode: "api", provider: "One" } };
+  const onSeveral = { harnesses, harness_sources: { opencode: { account: false, pill_router: false, providers: ["One", "Two"] } } };
+  const several = ["feat:multi_source_harnesses"];
+  const kimi = { name: "kimi", names: { harnesses: [], providers: [] }, accounts: [] };
+  /** Every row goes: no harness is there to run a model. */
+  const GONE = { gone: true };
+  /** And all are back. */
+  const BACK = { gone: false };
+  /**
+   * A picker opened as the line is first dialled, then the line (or the catalogue) as each of `steps` has it in turn: at
+   * each, whether the catalogue has settled, and the sources the picker shows.
+   */
+  const run = async (steps, routing = onSeveral) => {
+    const m = { models: () => [kimi], workspace: () => ({ routing }) };
+    const [status, setStatus] = createSignal({ line: "dialling" });
+    const [harness, setHarness] = createSignal([{ name: "opencode", state: "on" }]);
+    globalThis.__pd = { status, account: () => account, harness, authOf: () => ({ mode: "api", provider: account[0], account: null }) };
+    const [open, setOpen] = createSignal(false);
+    const { d, held, dispose } = createRoot((end) => {
+      const d = D.usePickerData(m);
+      return { d, held: O.openRows(open, d.baseRows, d.ready, d.settled), dispose: end };
+    });
+    flush();
+    held.take();
+    setOpen(true);
+    flush();
+    const now = () => {
+      assert.equal(d.ready(), true, "the line has no part in whether the catalogue is whole");
+      return [d.settled(), held.rows().map((r) => r.source ?? null)];
+    };
+    const out = [now()];
+    for (const s of steps) {
+      if ("gone" in s) setHarness(s.gone ? [] : [{ name: "opencode", state: "on" }]);
+      else setStatus(s);
+      flush();
+      out.push(now());
+    }
+    dispose();
+    await new Promise((r) => setTimeout(r, 5));
+    return out;
+  };
+  const both = ["api:One", "api:Two"];
+  const dialling = { line: "dialling" }, up = { line: "open" }, offline = { line: "offline" };
+  const welcomed = { line: "open", features: several };
+  assert.deepEqual(
+    await run([up, welcomed, { line: "dialling", features: several }, { line: "offline", features: several }, { line: "open", features: [] }, welcomed, GONE, BACK]),
+    [[false, [null]], [false, [null]], ...Array(7).fill([true, both])],
+    "a dial that hangs: the kept rows all through it, a row for each source on the welcome, and none moved by a later one",
+  );
+  assert.deepEqual(
+    await run([offline, dialling, up, welcomed, GONE]),
+    [...Array(4).fill([false, [null]]), [true, both], [true, both]],
+    "offline between two dials: not taken for good there either",
+  );
+  assert.deepEqual(await run([GONE, BACK, GONE, welcomed]), [...Array(4).fill([false, [null]]), [true, [null]]], "no row moves before the welcome, nor goes with one that leaves none");
+  assert.deepEqual(await run([up, { line: "open", features: [] }, GONE]), [[false, [null]], [false, [null]], [true, [null]], [true, [null]]], "a hub that offers none: the one way in");
+  assert.deepEqual(await run([offline]), [[false, [null]], [false, [null]]], "no hub to be reached: the copy this device kept");
+  // None on several sources: nothing the welcome says changes the rows, so they are as they will stay from the start.
+  for (const routing of [{ harnesses }, {}, null]) {
+    assert.deepEqual(await run([up, GONE, BACK, GONE, welcomed], routing), Array(6).fill([true, [null]]), `settled from the start: ${JSON.stringify(routing)}`);
+  }
+  delete globalThis.__pd;
+});
+
+test("the open picker is told when its catalogue has settled: by its screen, else by the hub's first welcome", () => {
+  const kit = read("kit/ModelPicker.tsx");
+  assert.match(kit, /openRows\(\s*open,\s*rowsNow,\s*\(\) => props\.ready\?\.\(\) \?\? true,\s*\(\) => \(props\.settled \? props\.settled\(\) : hubSaidFeatures\(\)\),?\s*\)/);
+  assert.match(read("thread/Picker.tsx"), /ready=\{d\.ready\}\s*settled=\{d\.settled\}/);
 });
 
 // ---- the choice: model and place kept apart ----------------------------------------------------------------------
@@ -400,7 +512,7 @@ test("every screen's picker is the kit's: thread/Picker.tsx mounts ModelPicker a
   assert.match(picker, /import \{ ModelPicker \} from "\.\.\/kit\/ModelPicker";/);
   assert.doesNotMatch(picker, /@ui-sdk\/solid\/dialog|@ui-sdk\/solid\/segmented-control|<Dialog\b|<SegmentedControl\b/, "no legacy model modal");
   // What every screen gives the picker reaches it.
-  for (const prop of ["rows={rows}", "index={d.index}", "favs={d.favs}", "iconOf={d.iconOf}", "none={props.none}", "clear={props.clear}", "label={props.label}", "onClose={props.onClose}", "side={side()}"])
+  for (const prop of ["rows={rows}", "ready={d.ready}", "index={d.index}", "favs={d.favs}", "iconOf={d.iconOf}", "none={props.none}", "clear={props.clear}", "label={props.label}", "onClose={props.onClose}", "side={side()}"])
     assert.ok(picker.includes(prop), `ModelPicker is given ${prop}`);
   // Where it runs is its own chip beside it; with no model, only that chip.
   assert.match(picker, /<Show when=\{!props\.modelless\}>\s*<ModelPicker/);
@@ -421,8 +533,11 @@ test("New project's role pickers read the screen's shared catalogue (usePickerDa
   assert.match(np, /const data = usePickerData\(useModel\(\)\);/, "one shared catalogue for the sheet's pickers");
   // Every role's ModelPicker is given the shared rows, lookups, stars and icons.
   const site = /<ModelPicker\b([\s\S]*?)\/>/.exec(np)?.[1] ?? "";
-  for (const prop of ["rows={props.data.baseRows}", "index={props.data.index}", "favs={props.data.favs}", "iconOf={props.data.iconOf}"])
+  for (const prop of ["rows={props.data.baseRows}", "ready={props.data.ready}", "index={props.data.index}", "favs={props.data.favs}", "iconOf={props.data.iconOf}"])
     assert.ok(site.includes(prop), `New project's ModelPicker is given ${prop}`);
+  // So does every other screen that mounts the kit's picker itself: opened before the whole catalogue is in, it waits.
+  for (const [rel, ready] of [["asks/ModelPart.tsx", "data.ready"], ["asks/ProposalEditor.tsx", "props.data.ready"], ["thread/NoModel.tsx", "data.ready"]])
+    assert.ok((/<ModelPicker\b([\s\S]*?)\/>/.exec(read(rel))?.[1] ?? "").includes(`ready={${ready}}`), `${rel}: ModelPicker is given ready`);
   // No catalogue worked out locally: no walk of the models and harnesses, no catalogue of its own.
   assert.doesNotMatch(np, /\bfaceRows\(|\bpickerRows\(|\bmakeCatalogue\(/, "New project builds no catalogue of its own");
   assert.doesNotMatch(np, /from "\.\.\/thread\/(modelHarnesses|pickRows)"/, "nor imports the catalogue's builders");

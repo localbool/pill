@@ -100,7 +100,7 @@ fn a_page_is_written_at_the_version_read_and_handed_back_when_it_moved_on() {
     assert_eq!(now.source_threads, vec![a.clone(), b.clone()]);
 
     // Every version is kept, newest first, with why it changed.
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "architecture".into(), limit: None, bodies: true }, ).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "architecture".into(), limit: None, bodies: Some(true) }, ).unwrap();
     let versions: Vec<(u64, String)> = history["revisions"].as_array().unwrap().iter().map(|r| (r["version"].as_u64().unwrap(), r["change_summary"].as_str().unwrap().to_owned())).collect();
     assert_eq!(versions, vec![(3, "Rewrote architecture".into()), (2, "Rewrote architecture".into()), (1, "First version".into())]);
     assert_eq!(history["revisions"][2]["body"], "# Parts\n\nThree.");
@@ -613,7 +613,7 @@ fn a_thread_reads_and_writes_its_own_projects_wiki_alone() {
         w.store.wiki_index(&me_too, &WikiIndexArgs { project: Some(vault.clone()), archived: true, prefix: None, ..Default::default() }, w.now).err(),
         w.store.wiki_read(&me_too, &WikiReadArgs { project: Some(vault.clone()), slug: "secrets-policy".into(), version: None, ..Default::default() }, w.now).err(),
         w.store.wiki_search(&me_too, &WikiSearchArgs { contact: None, all_contacts: false, project: Some(vault.clone()), query: "nothing".into(), archived: true, limit: None, prefix: None }, w.now).err(),
-        w.store.wiki_history(&me_too, &WikiHistoryArgs { contact: None, project: Some(vault.clone()), slug: "secrets-policy".into(), limit: None, bodies: true }).err(),
+        w.store.wiki_history(&me_too, &WikiHistoryArgs { contact: None, project: Some(vault.clone()), slug: "secrets-policy".into(), limit: None, bodies: Some(true) }).err(),
     ] {
         // Across a sealed wall a read is refused as about nothing, as a
         // write is.

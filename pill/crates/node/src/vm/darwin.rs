@@ -8,7 +8,7 @@ use pill_proto::vm::VmDriverKind;
 use serde_json::{Value, json};
 
 use super::driver::{BootSpec, Locate, MicroVmDriver, Probe, Running, find_program, socket_fits};
-use super::helper::{self, Probed};
+use super::helper::{self, Asker, Probed};
 
 pub const HELPER: &str = "pill-vm-darwin";
 
@@ -16,6 +16,7 @@ pub struct DarwinDriver {
     helper: Locate,
     /// pill-vm-net: without it, VMs have loopback only.
     net: Locate,
+    asker: Asker,
 }
 
 impl Default for DarwinDriver {
@@ -28,17 +29,17 @@ impl DarwinDriver {
     /// The node's: its helpers looked for again on each probe and boot, so
     /// one installed while the node runs is found without a restart.
     pub fn new() -> Self {
-        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_DARWIN"))), net: Locate::search(super::driver::find_net_program) }
+        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_DARWIN"))), net: Locate::search(super::driver::find_net_program), asker: Asker::default() }
     }
 
     /// For tests: this helper (or none), never looked for on this machine.
     pub fn with(helper: Option<PathBuf>) -> Self {
-        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None) }
+        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None), asker: Asker::default() }
     }
 
     /// For tests: the helper wherever `helper` finds it, each time.
     pub fn searching(helper: Locate) -> Self {
-        Self { helper, net: Locate::Fixed(None) }
+        Self { helper, net: Locate::Fixed(None), asker: Asker::default() }
     }
 }
 
@@ -77,7 +78,7 @@ impl MicroVmDriver for DarwinDriver {
             tracing::info!("{HELPER} is not installed next to pill-node");
             return Probe::no(kind, super::linux::NO_RUNTIME);
         };
-        match helper::probe(&program, false).await {
+        match self.asker.probe(&program, false).await {
             Probed::Said(said) if said["available"] == true => Probe::yes(kind),
             Probed::Said(said) => {
                 tracing::info!(reason = said["reason"].as_str().unwrap_or_default(), "Virtualization.framework is not available");
@@ -102,7 +103,7 @@ impl MicroVmDriver for DarwinDriver {
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let program = self.helper.path().ok_or_else(|| anyhow::anyhow!("{HELPER} is not installed next to pill-node"))?;
-        let socket = spec.instance.join("guest.sock");
+        let socket = spec.guest_socket.clone();
         socket_fits(&socket)?;
         let params = vz_params(spec, &socket, INTEL_MAC, self.can_save()).map_err(anyhow::Error::msg)?;
         // Its helper changes nothing on the machine: there is nothing to sweep.
@@ -143,6 +144,12 @@ pub fn boot_params(spec: &BootSpec, socket: &std::path::Path) -> Value {
     }
     if let Some(net) = &spec.network {
         params["network"] = json!({ "program": net.program, "mac": net.mac, "lan": net.lan, "tailnet": net.tailnet, "log": net.log });
+        // Said only where they are not beside the log.
+        for (name, socket) in [("socket", &net.socket), ("egress_socket", &net.egress_socket)] {
+            if let Some(socket) = socket {
+                params["network"][name] = json!(socket);
+            }
+        }
     }
     params
 }
@@ -162,6 +169,7 @@ mod tests {
         BootSpec {
             id: "vm-1".into(),
             instance: at.join("instance"),
+            guest_socket: at.join("guest.sock"),
             kernel,
             kernel_format: Some("elf".into()),
             initrd: None,

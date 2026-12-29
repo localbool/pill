@@ -68,7 +68,7 @@ test("every kind: a slow first install says it is setting up, and nothing of the
         assert.ok(slow.length, `it says it is setting up: ${J(during)}`);
         for (const s of slow) {
           assert.equal(s.title, `Setting up ${k.name}`);
-          assert.match(s.text, /First-time setup on .+ may take a few minutes\./);
+          assert.match(s.text, /This may take a few minutes on .+\./);
           assert.equal(s.plate, false, "nothing that looks like a code to scan");
         }
         // A QR's stage: one size from the press, through a slow setup, to the code's own place. Nothing jumps.
@@ -191,7 +191,7 @@ test("45s into an install no machine is said to hold a code back: it says it is 
     await sleep(47_000);
     const during = (await seen(app)).filter((s) => s.t >= at);
     for (const s of during) assert.doesNotMatch(s.text, TOO_SOON, `said at ${s.t - at}ms`);
-    assert.match(during.at(-1).text, /Still setting up WhatsApp First-time setup on/, "and it says it is still going");
+    assert.match(during.at(-1).text, /Still setting up WhatsApp This may take a few minutes on/, "and it says it is still going");
     const slow = during.filter((s) => s.setup);
     assert.deepEqual([...new Set(slow.map((s) => s.title))], ["Setting up WhatsApp", "Still setting up WhatsApp"], "in place of what it said");
     assert.equal(new Set(slow.map((s) => s.tall)).size, 1, "and the sheet does not grow for it");

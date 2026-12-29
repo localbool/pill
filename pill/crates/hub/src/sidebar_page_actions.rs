@@ -163,9 +163,10 @@ pub struct SmokeView {
 
 /// What checks a bundle at each width before it is published: what can be
 /// told of the bundle without running it ([`StaticSmoke`]) today; a
-/// sandboxed headless browser (S2b) later. Tests give their own.
+/// sandboxed headless browser (S2b) later. Tests give their own. `kit`: the
+/// one the bundle is stamped with, whose names alone it is run with.
 pub trait SmokeCheck: Send + Sync + 'static {
-    fn views(&self, html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
+    fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
 }
 
 /// Without a browser: a bundle that never names `pill.ready()` would never
@@ -173,7 +174,7 @@ pub trait SmokeCheck: Send + Sync + 'static {
 pub struct StaticSmoke;
 
 impl SmokeCheck for StaticSmoke {
-    fn views(&self, html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+    fn views(&self, html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
         let ready = calls_ready(&html);
         Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready, errors: Vec::new() }).collect()) })
     }
@@ -201,11 +202,11 @@ pub fn default_smoke() -> Arc<dyn SmokeCheck> {
 /// why it is refused (what it threw at which width, or that it never said
 /// ready). A smoke runner that cannot run at all lets the publish through
 /// with the static check alone, and says so.
-pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str) -> Result<Value, String> {
+pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str, kit: u32) -> Result<Value, String> {
     if !calls_ready(html) {
         return Err("the page never calls `pill.ready()`: call it once its first view is drawn, or the host shows Roll back after 5 s".into());
     }
-    let views = match smoke.views(html.to_owned(), SMOKE_WIDTHS.to_vec()).await {
+    let views = match smoke.views(html.to_owned(), kit, SMOKE_WIDTHS.to_vec()).await {
         Ok(views) => views,
         Err(why) => return Ok(json!({ "smoke": "static", "why": why })),
     };
@@ -861,7 +862,8 @@ impl Actions {
     /// was given (its name, provider, scope and version), of the same
     /// kind, and checks out; and only over the version it was given, so a
     /// reconnect or a disconnect meanwhile stays as the member left it.
-    fn write_back(&self, member: &MemberId, page: &SidebarPage, given: &[PageActionAuthInput], updates: &[PageActionAuthUpdate]) {
+    /// Not kept while a move copies the hub, nor once it has moved.
+    async fn write_back(&self, member: &MemberId, page: &SidebarPage, given: &[PageActionAuthInput], updates: &[PageActionAuthUpdate]) {
         let now = self.clock.now();
         for update in updates {
             let Some(input) = given.iter().find(|input| input.env == update.env) else {
@@ -883,7 +885,7 @@ impl Actions {
                 continue;
             }
             let Ok(key) = input.scope.key(Some(&page.id)) else { continue };
-            if let Err(why) = self.keys.page_auth_put_if(member, &key, &input.provider, &bundle, input.version, now) {
+            if let Err(why) = self.keys.write(|keys| keys.page_auth_put_if(member, &key, &input.provider, &bundle, input.version, now)).await {
                 eprintln!("pill-hub: view {}'s renewed sign-in `{}` was not kept: {why}", page.id, input.provider);
             }
         }
@@ -927,6 +929,12 @@ impl Actions {
     async fn fly(&self, page: &SidebarPage, action: &SidebarPageAction, node: &NodeId, script: &str, args: Value, by: Option<MemberId>, thread: Option<pill_proto::ThreadId>, scheduled: bool) -> Ran {
         let dataset = action.dataset.clone().unwrap_or_default();
         let signed = !action.auth_refs.is_empty();
+        // A run given a member's sign-in may renew it at its provider, whose
+        // refresh token is good once: none goes while what it renews could not
+        // be kept. Asked again right before it goes.
+        if signed {
+            self.keys.stays()?;
+        }
         match self.link.reach(node) {
             Reach::Unable(why) => return Err(format!("{} cannot run it: {why}", self.node_name(node).await)),
             // A member's sign-in is never held waiting for a machine.
@@ -984,6 +992,9 @@ impl Actions {
         let wait = Duration::from_millis(u64::from(action.timeout())) + ANSWER_GRACE;
         // A machine runs a few at once; the rest wait their turn.
         let _slot = self.slot(node).await;
+        if let Some(Err(why)) = signed.then(|| self.keys.stays()) {
+            return self.failed(page, action, why, Vec::new()).await;
+        }
         // Noted before it goes: which view, action, closure and machine,
         // and for whom. Never a secret.
         if !scheduled || self.note_scheduled(page, action, node) {
@@ -1017,7 +1028,7 @@ impl Actions {
         // none back: the node scrubs what it renewed from its stderr and
         // keeps nothing of it.)
         if let (Some(member), false) = (by.as_ref(), ran.auth_updates.is_empty()) {
-            self.write_back(member, page, &auth_inputs, &ran.auth_updates);
+            self.write_back(member, page, &auth_inputs, &ran.auth_updates).await;
         }
         let data: Value = match serde_json::from_str(ran.stdout.trim()) {
             Ok(data) => data,
@@ -1319,7 +1330,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
     let Command::SidebarPageUpsert(up) = command else { return Ok(()) };
     if let Some(html) = staged.html() {
         let smoke = actions.map_or_else(default_smoke, |a| a.smoke());
-        smoke_check(smoke.as_ref(), html).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
+        let kit = up.kit.unwrap_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST);
+        smoke_check(smoke.as_ref(), html, kit).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
     }
     let Some(new) = up.actions.as_ref().filter(|a| !a.is_empty()) else { return Ok(()) };
     // Only what changed: an action the page has as it is, under any name,
@@ -1433,7 +1445,7 @@ mod tests {
     struct Views(Vec<SmokeView>);
 
     impl SmokeCheck for Views {
-        fn views(&self, _html: String, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             let views = self.0.clone();
             Box::pin(async move { Ok(views) })
         }
@@ -1442,7 +1454,7 @@ mod tests {
     struct Broken;
 
     impl SmokeCheck for Broken {
-        fn views(&self, _html: String, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async { Err("no browser".to_owned()) })
         }
     }
@@ -1456,26 +1468,26 @@ mod tests {
     #[tokio::test]
     async fn a_bundle_is_smoke_checked_at_both_widths() {
         // Passes at both widths.
-        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY).await.unwrap();
+        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY, 2).await.unwrap();
         assert_eq!(passed["smoke"], "passed");
         // An uncaught error at either width refuses it, naming the width.
-        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY).await.unwrap_err();
+        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY, 2).await.unwrap_err();
         assert!(threw.contains("1280px") && threw.contains("TypeError"), "{threw}");
-        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY).await.unwrap_err();
+        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY, 2).await.unwrap_err();
         assert!(phone.contains("390px") && phone.contains("1 more"), "{phone}");
         // Never ready in time at a width.
-        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY).await.unwrap_err();
+        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY, 2).await.unwrap_err();
         assert!(late.contains("did not call `pill.ready()`") && late.contains("1280px"), "{late}");
         // A width the runner never ran at is not taken as passed.
-        assert!(smoke_check(&Views(vec![fine(1280)]), READY).await.unwrap_err().contains("390px"));
+        assert!(smoke_check(&Views(vec![fine(1280)]), READY, 2).await.unwrap_err().contains("390px"));
         // A bundle that never names `pill.ready()` is refused before any run.
-        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>").await.unwrap_err();
+        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>", 2).await.unwrap_err();
         assert!(never.contains("never calls `pill.ready()`"), "{never}");
         // Without a browser: the static check alone, and a runner that
         // cannot start lets it through, saying so.
-        assert_eq!(smoke_check(&StaticSmoke, READY).await.unwrap()["smoke"], "passed");
-        assert!(smoke_check(&StaticSmoke, "<main></main>").await.is_err());
-        assert_eq!(smoke_check(&Broken, READY).await.unwrap()["smoke"], "static");
+        assert_eq!(smoke_check(&StaticSmoke, READY, 2).await.unwrap()["smoke"], "passed");
+        assert!(smoke_check(&StaticSmoke, "<main></main>", 2).await.is_err());
+        assert_eq!(smoke_check(&Broken, READY, 2).await.unwrap()["smoke"], "static");
     }
 
     #[test]
@@ -1867,7 +1879,7 @@ mod tests {
     struct Refuses;
 
     impl SmokeCheck for Refuses {
-        fn views(&self, _html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready: true, errors: vec!["ReferenceError: x".into()] }).collect()) })
         }
     }
@@ -2108,6 +2120,55 @@ mod tests {
         let (node, of) = (s.node.clone(), member.clone());
         let owners = s.record.read(move |store| store.node_owners(&node)).await.unwrap();
         assert!(owners.contains(&s.owner) && owners.contains(&of), "{owners:?}");
+    }
+
+    /// A run given a member's sign-in may renew it, and its refresh token is
+    /// good once: none goes to a machine while a move copies the hub, nor once
+    /// it has moved, nor while its vault takes no write; and what one renewed
+    /// as the move began is not written over what is copied. A run given none
+    /// goes on.
+    #[tokio::test]
+    async fn a_signed_run_never_goes_while_a_move_copies_the_hub() {
+        let s = setup("auth-moving", signed).await;
+        s.keys.moves_with(&s.record);
+        let owner = Asker::Member(s.owner.clone());
+        let page_key = PageAuthScope::Page.key(Some(&s.page)).unwrap();
+        s.keys.page_auth_put(&s.owner, &page_key, "github", &bearer_auth("v1"), 1).unwrap();
+        let run = || s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any);
+
+        s.record.freeze(true).await;
+        let why = run().await.unwrap_err();
+        assert!(why.contains("being copied for its move"), "{why}");
+        s.record.freeze(false).await;
+        s.keys.closed_for_copy().await;
+        assert_eq!(run().await.unwrap_err(), crate::record::UNSETTLED);
+        s.keys.opened_after_copy();
+        assert_eq!(s.link.calls(), 0, "nothing reached the machine");
+
+        // Overtaken as the machine runs it.
+        let renewed = PageActionAuthUpdate { env: "GH".into(), provider: "github".into(), scope: PageAuthScope::Page, expected_version: 1, bundle: bearer_auth("v2") };
+        s.link.answers(PageActionResult { auth_updates: vec![renewed], ..ok_with("{}") });
+        let kept = || s.keys.page_auth_get(&s.owner, &page_key, "github").unwrap().unwrap();
+        let held = s.link.hold.acquire_many(1_000).await.unwrap();
+        let running = tokio::spawn({
+            let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
+            async move { actions.run(&page, "prs", json!({}), owner, &Machines::Any).await }
+        });
+        for _ in 0..1_000 {
+            if s.link.calls() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(s.link.calls(), 1, "the premise: it went before the move");
+        s.record.freeze(true).await;
+        drop(held);
+        running.await.unwrap().expect("its answer is the member's all the same");
+        assert_eq!(kept(), (bearer_auth("v1"), 1), "nothing written");
+        s.record.freeze(false).await;
+        run().await.expect("the copy called off");
+        assert_eq!(kept(), (bearer_auth("v2"), 2));
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 
     #[tokio::test]

@@ -29,6 +29,7 @@ fn config() -> Result<(SocketAddr, Config), String> {
         curl: "curl".into(),
         pill_release: "pill-release".into(),
         can_publish: std::env::var_os("R2_ENDPOINT").is_some_and(|v| !v.is_empty()),
+        retry_pause: std::time::Duration::from_secs(1),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

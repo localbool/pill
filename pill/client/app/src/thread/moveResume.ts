@@ -6,6 +6,7 @@ import type { Json, Row } from "@pill/sync";
 import { mayCarryAttached, readAttached } from "../attach/format";
 import type { SentFile } from "../attach/format";
 import { withoutNoticeRefs } from "../attach/noticeRef";
+import { withoutViewRefs } from "../attach/viewRef";
 import { plainOf } from "../attach/userText";
 import { withoutDictationSignature } from "../dictation/signature";
 import { mayCarryBrief, splitBrief, stripBriefContext } from "./brief";
@@ -72,7 +73,7 @@ export function previewOf(rawText: string, allowAttached = true): string {
  * caller's `thread.send`). The member's own plain `thread.send` (`attached: false`, #44299 N6) is still theirs to send
  * again: only its block, if any, is read as their words (`mayCarryAttached`), never the files it lists.
  */
-function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
+export function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!;
     if (t.kind !== "me") continue;
@@ -88,6 +89,21 @@ function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
     return { rawText, preview: previewOf(rawText, allowAttached), files, fileCount, mentions: me.mentions ?? [], ...(allowAttached ? {} : { allowAttached: false }) };
   }
   return null;
+}
+
+/** What stands between turns and is no message (`isSeam`). A kind not named here is taken for one: nothing is sent past it. */
+const SEAMS: readonly Turn["kind"][] = ["divider", "handoff", "fresh"];
+
+/**
+ * The member's own message that opened `turn`, as `lastMessageOf` reads one: the one right before its first part, seams
+ * aside. Null where something else opened it (another agent, a wake, the hub) or its start is not on this device: never
+ * one from further back, which a turn before has answered already.
+ */
+export function messageThatOpened(turns: readonly Turn[], turn: Pick<Extract<Turn, { kind: "ag" }>, "head">): LastMessage | null {
+  let i = turns.findIndex((t) => t.kind === "ag" && t.head === turn.head) - 1;
+  while (i >= 0 && SEAMS.includes(turns[i]!.kind)) i--;
+  const by = turns[i];
+  return by?.kind === "me" ? lastMessageOf([by]) : null;
 }
 
 /**
@@ -179,8 +195,10 @@ export function buildResendCommand(thread: string, msg: LastMessage, project: st
     // Those named in place come again by their tokens in the words; the hub reads each once.
     const refs = att.refs.filter((r) => !(r as { inline?: unknown }).inline).map((r) => ({ kind: WIRE_REF_KIND[r.kind] ?? r.kind, id: r.id }));
     const attIds = [...new Set([...att.attachments.map((a) => a.id), ...msg.files.map((f) => f.id)])];
-    // The hub on the line now may be one from before a notice could be named: there it goes as its ID (`noticeRef.ts`).
-    const said = withoutNoticeRefs(linksAsTokens(att.words), refs);
+    // The hub on the line now may be one from before a notice or a View could be named: there it goes as its ID
+    // (`noticeRef.ts`, `viewRef.ts`).
+    const plain = withoutNoticeRefs(linksAsTokens(att.words), refs);
+    const said = withoutViewRefs(plain.text, plain.refs);
     const nodeFiles = att.files.filter((f) => !f.inline).map((f) => ({ ...(f.node ? { node: f.node } : {}), path: f.path, ...(f.name ? { name: f.name } : {}) }));
     if (notes.length || att.refs.length || att.events.length || attIds.length || att.files.length) {
       return {

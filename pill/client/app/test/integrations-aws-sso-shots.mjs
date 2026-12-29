@@ -8,6 +8,7 @@
 //   c-legacy-access-key  a profile kept from before the two ways: its page reads as the access key it signs in with
 //   c-sso-signed-out     an IAM Identity Center profile whose sign-in has ended: Signed out, "Sign in again"
 //   b-sso-device-code    "Sign in again" pressed: the live sign-in's code and page, "Open AWS"
+//   b-sso-portal-code    the same, where AWS gives its access portal's own code page: the address is said with its route
 //
 // The machine's calls (`integration.install`, `profile_test`, the live sign-in's `owner_step_start` / `_poll` /
 // `_cancel`) are answered in the page, on its line to the sync worker (integrations-stand-in.mjs answers the first
@@ -53,6 +54,9 @@ const idOf = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.resul
 
 const CODE = "ABCD-EFGH";
 const PAGE = `https://device.sso.eu-central-1.amazonaws.com/?user_code=${CODE}`;
+const PAGE_SAID = "device.sso.eu-central-1.amazonaws.com";
+const PORTAL = `https://d-1234567890.awsapps.com/start/#/device?user_code=${CODE}`;
+const PORTAL_SAID = "d-1234567890.awsapps.com/start/#/device";
 const SSO_FIELDS = { sso_start_url: "https://d-1234567890.awsapps.com/start", sso_region: "eu-central-1", sso_account_id: "123456789012", sso_role_name: "ReadOnlyAccess", region: "eu-west-1" };
 
 /**
@@ -67,13 +71,14 @@ const LIVE = `(() => {
   globalThis.__awsSignedOut = localStorage.getItem("aws-shots-signed-out") === "1";
   const sent = (globalThis.__awsSent = []);
   const answer = (name, args) => {
+    const page = globalThis.__awsPage || "${PAGE}";
     switch (name) {
       case "integration.owner_step_start":
         return { output: { kind: "integration_owner_step_started", session_id: "ostep_shots" } };
       case "integration.owner_step_poll": {
         const after = Number(args.after_seq || 0);
         if (after >= 1) return { output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: "running", seq: 1, chunks: [] }, delay: 1500 };
-        return { output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: "running", seq: 1, chunks: [{ seq: 1, stream: "stdout", text: "Open ${PAGE} and confirm the code ${CODE}.\\n" }], parsed: { device_code: "${CODE}", verification_uri: "${PAGE}", expires_in_secs: 600 } } };
+        return { output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: "running", seq: 1, chunks: [{ seq: 1, stream: "stdout", text: "Open " + page + " and confirm the code ${CODE}.\\n" }], parsed: { device_code: "${CODE}", verification_uri: page, expires_in_secs: 600 } } };
       }
       case "integration.owner_step_cancel":
         return { output: { kind: "integration_owner_step_cancelled", session_id: "ostep_shots", cancelled: true } };
@@ -230,7 +235,18 @@ async function walk(app, tag, mode) {
   await app.until(SHEET, 10_000).catch(() => {});
   await wait(400);
   if (!(await click(app, ".u-sheet", /^Get a code$/))) notes.push(`b-${tag}: no "Get a code" (it said: ${String(await app.run(text(".u-sheet"))).replace(/\s+/g, " ").slice(0, 400)})`);
-  await shot(app, "b-sso-device-code", tag, { ready: `${text(".u-sheet")}.includes(${J(CODE)})`, must: [CODE, "Copy code", "Open AWS", "Stop waiting"], never: ["Secret access key"] });
+  await shot(app, "b-sso-device-code", tag, { ready: `${text(".u-sheet")}.includes(${J(CODE)})`, must: [CODE, PAGE_SAID, "Copy code", "Open AWS", "Stop waiting"], never: ["Secret access key"] });
+  await click(app, ".u-sheet", /^Stop waiting$/);
+  await wait(400);
+  await closeSheets(app);
+
+  // b, again: AWS may hand over its access portal's page instead, whose code page is a route after the `#`.
+  await app.run(`(globalThis.__awsPage = ${J(PORTAL)}, true)`);
+  if (!(await click(app, ".us-page", /^Sign in again$/))) missed.push(`b-portal-${tag}: no Sign in again`);
+  await app.until(SHEET, 10_000).catch(() => {});
+  await wait(400);
+  if (!(await click(app, ".u-sheet", /^Get a code$/))) notes.push(`b-portal-${tag}: no "Get a code"`);
+  await shot(app, "b-sso-portal-code", tag, { ready: `${text(".u-sheet")}.includes(${J(CODE)})`, must: [CODE, PORTAL_SAID, "Copy code", "Open AWS", "Stop waiting"], never: ["user_code", "Secret access key"] });
   await click(app, ".u-sheet", /^Stop waiting$/);
   await wait(400);
   await closeSheets(app);

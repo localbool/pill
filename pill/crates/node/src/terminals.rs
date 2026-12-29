@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use pill_proto::terminal::{
-    clamp_cols, clamp_rows, decode_input, HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_DID_NOT_ANSWER, TERMINAL_INPUT_FULL, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_NOT_FOUND,
+    clamp_cols, clamp_rows, decode_input, ClipboardText, HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_CLIPBOARD_UNAVAILABLE, TERMINAL_DID_NOT_ANSWER, TERMINAL_INPUT_FULL, TERMINAL_INPUT_SEQ_ZERO, TERMINAL_NOT_FOUND,
     TERMINAL_ORDER_WAIT_MS, TERMINAL_REMOTE_OFF,
 };
 use tokio::sync::mpsc;
@@ -95,6 +95,10 @@ struct Session {
     /// never behind its input.
     size_wanted: Mutex<Option<(u16, u16)>>,
     resizing: AtomicBool,
+    /// A size asked for is not applied yet: written with
+    /// [`Self::size_wanted`] held, so input that finds it false has none to
+    /// wait for, and takes no lock to know it.
+    size_pending: AtomicBool,
     /// Held from taking [`Self::size_wanted`] until it is applied
     /// ([`apply_size`]).
     applying_size: Mutex<()>,
@@ -125,6 +129,7 @@ struct Meta {
     rows: u16,
     created_at: i64,
     host_replies: bool,
+    clipboard_read: bool,
     busy: bool,
     program: Option<String>,
     exited: bool,
@@ -148,6 +153,7 @@ impl Session {
             exit_code: meta.exit_code,
             created_at: meta.created_at,
             host_replies: meta.host_replies,
+            clipboard_read: meta.clipboard_read,
         }
     }
 }
@@ -341,6 +347,21 @@ pub fn take(node: &Arc<Node>, order: HubTerminalFrame) {
                 reply(&node, req, &terminal_id, status.map(|session| TerminalReply::Session { session }));
             });
         }
+        HubTerminalFrame::ClipboardRead { req } => {
+            // Asked here, on the line, as the hub's settings stand now: a
+            // machine that is only watched is never read.
+            if !may_command(node) {
+                return reply(node, req, "", Err(TERMINAL_REMOTE_OFF.to_owned()));
+            }
+            if node.shared.in_sandbox() {
+                return reply(node, req, "", Err(TERMINAL_CLIPBOARD_UNAVAILABLE.to_owned()));
+            }
+            let node = node.clone();
+            tokio::spawn(async move {
+                let read = crate::clipboard::read().await;
+                reply(&node, req, "", read.map(|text| TerminalReply::Clipboard { text: ClipboardText(text) }));
+            });
+        }
         HubTerminalFrame::Unknown => {}
     }
 }
@@ -402,12 +423,15 @@ pub fn open(node: &Arc<Node>, cwd: Option<&str>, cols: u16, rows: u16, shell: Op
             rows,
             created_at: now_ms(),
             host_replies: opened.host_replies,
+            // A cloud sandbox has no desktop, and so no clipboard of its own.
+            clipboard_read: !node.shared.in_sandbox(),
             ..Meta::default()
         }),
         last_sent: Mutex::new(Said::default()),
         forwarding: AtomicBool::new(false),
         input: input_tx,
         size_wanted: Mutex::new(None),
+        size_pending: AtomicBool::new(false),
         resizing: AtomicBool::new(false),
         applying_size: Mutex::new(()),
         reader: Mutex::new(None),
@@ -415,7 +439,7 @@ pub fn open(node: &Arc<Node>, cwd: Option<&str>, cols: u16, rows: u16, shell: Op
     locked(&node.terminals.sessions).insert(opened.id.clone(), session.clone());
     let reader = tokio::spawn(read(Arc::downgrade(node), Arc::downgrade(&session), stream));
     *locked(&session.reader) = Some(reader.abort_handle());
-    tokio::spawn(write(Arc::downgrade(node), opened.id.clone(), input_rx));
+    tokio::spawn(write(Arc::downgrade(node), Arc::downgrade(&session), opened.id.clone(), input_rx));
     Ok(session.info(&node.shared.node))
 }
 
@@ -568,12 +592,34 @@ pub fn input(node: &Node, id: &str, viewer: String, seq: u64, data_b64: &str) {
     }
 }
 
-/// Writes a terminal's input in order, off the async workers, until the
-/// terminal is let go. A write that fails is said; one already written
-/// (sent again) is not.
-async fn write(node: Weak<Node>, id: String, mut input: mpsc::Receiver<Input>) {
+/// Writes a terminal's input in order until the terminal is let go. A write
+/// that fails is said; one already written (sent again) is not.
+///
+/// A key goes straight to the terminal's own writer thread, which has room
+/// for it unless its program reads nothing: no thread of the pool, no lock
+/// of a resize's. What would have to wait (a size asked before it, a full
+/// queue, a viewer's first input) goes by the blocking pool, and what comes
+/// after waits for it, so the order is the order typed.
+async fn write(node: Weak<Node>, session: Weak<Session>, id: String, mut input: mpsc::Receiver<Input>) {
+    let failed: crate::engine::TerminalInputFailed = {
+        let (node, id) = (node.clone(), id.clone());
+        Arc::new(move |viewer, seq, why| {
+            if let Some(node) = node.upgrade() {
+                refused(&node, &id, &viewer, seq, &why);
+            }
+        })
+    };
     while let Some(Input { viewer, seq, bytes }) = input.recv().await {
         let Some(node) = node.upgrade() else { return };
+        let sized = session.upgrade().is_some_and(|session| !session.size_pending.load(Ordering::Acquire));
+        let (viewer, bytes) = if sized {
+            match node.engine.try_write_terminal_sequenced(&id, viewer, seq, bytes, &failed) {
+                Ok(()) => continue,
+                Err(given_back) => given_back,
+            }
+        } else {
+            (viewer, bytes)
+        };
         let (writing, terminal, by) = (node.clone(), id.clone(), viewer.clone());
         let written = tokio::task::spawn_blocking(move || {
             // A resize asked before this input reaches the PTY before it.
@@ -601,7 +647,11 @@ pub fn resize(node: &Arc<Node>, id: &str, cols: u16, rows: u16) {
         return;
     }
     let Some(session) = node.terminals.get(id) else { return };
-    *locked(&session.size_wanted) = Some((clamp_cols(cols), clamp_rows(rows)));
+    {
+        let mut wanted = locked(&session.size_wanted);
+        *wanted = Some((clamp_cols(cols), clamp_rows(rows)));
+        session.size_pending.store(true, Ordering::Release);
+    }
     if session.resizing.swap(true, Ordering::AcqRel) {
         // The task applying sizes takes this one next.
         return;
@@ -634,6 +684,12 @@ fn apply_size(node: &Node, session: &Session) -> bool {
             meta.rows = rows;
         }
         Err(why) => tracing::debug!(terminal = %session.id, %why, "terminal not resized"),
+    }
+    // Applied: input waits for a size no longer, unless another was asked
+    // meanwhile.
+    let wanted = locked(&session.size_wanted);
+    if wanted.is_none() {
+        session.size_pending.store(false, Ordering::Release);
     }
     true
 }
@@ -789,25 +845,7 @@ mod tests {
     async fn input_waits_for_the_resize_asked_before_it() {
         use base64::Engine as _;
         let dir = Dir::new("resize-order");
-        let config = crate::node::Config {
-            data: dir.path().to_path_buf(),
-            hub: "ws://127.0.0.1:9".into(),
-            key: "a-key".into(),
-            node: None,
-            engine_port: Some(0),
-            engine_feed: "http://127.0.0.1:9".into(),
-            heartbeat_ms: 15_000,
-            key_file: None,
-            stop_grace: Duration::from_secs(1),
-            run_taken: Duration::from_secs(5),
-            join: None,
-        };
-        let store = crate::store::Store::open(&dir.path().join("node.sqlite3")).unwrap();
-        let settings = pill_proto::wire::Settings { remote_commands: true, ..Default::default() };
-        let shared = Arc::new(crate::node::Shared::open(config, store, settings).unwrap());
-        let options = crate::engine::Options { data_dir: dir.path().join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
-        let engine = crate::engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
-        let node = Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(dir.path()).unwrap()));
+        let node = node_in(&dir).await;
 
         let id = open(&node, dir.path().to_str(), 80, 24, Some("/bin/sh")).unwrap().id;
         let _closed = Closed(node.clone(), id.clone());
@@ -826,6 +864,97 @@ mod tests {
             std::thread::sleep(Duration::from_secs(2));
         }
         assert_eq!(said_after(&mut stream, "after-2:").await, "40 120", "input was written before the resize asked ahead of it");
+    }
+
+    /// A real node with remote commands on, and its engine.
+    #[cfg(unix)]
+    async fn node_in(dir: &Dir) -> Arc<Node> {
+        let config = crate::node::Config {
+            data: dir.path().to_path_buf(),
+            hub: "ws://127.0.0.1:9".into(),
+            key: "a-key".into(),
+            node: None,
+            engine_port: Some(0),
+            engine_feed: "http://127.0.0.1:9".into(),
+            heartbeat_ms: 15_000,
+            key_file: None,
+            stop_grace: Duration::from_secs(1),
+            run_taken: Duration::from_secs(5),
+            join: None,
+        };
+        let store = crate::store::Store::open(&dir.path().join("node.sqlite3")).unwrap();
+        let settings = pill_proto::wire::Settings { remote_commands: true, ..Default::default() };
+        let shared = Arc::new(crate::node::Shared::open(config, store, settings).unwrap());
+        let options = crate::engine::Options { data_dir: dir.path().join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+        let engine = crate::engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
+        Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(dir.path()).unwrap()))
+    }
+
+    /// How long a key takes from the hub's order to its program's answer: 200
+    /// keys one after another into a program that sends each back
+    /// (`stty raw -echo; cat`), each waited for. Printed, never judged:
+    /// `cargo test -p pill-node --release --lib key_latency -- --ignored --nocapture`.
+    #[cfg(unix)]
+    #[ignore = "a measurement"]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn key_latency() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        let dir = Dir::new("latency");
+        let node = node_in(&dir).await;
+        let id = open(&node, dir.path().to_str(), 80, 24, Some("/bin/sh")).unwrap().id;
+        let _closed = Closed(node.clone(), id.clone());
+        let mut stream = node.engine.subscribe_terminal(&id, None).unwrap();
+        let type_in = |seq: u64, text: &str| input(&node, &id, "viewer".into(), seq, &BASE64.encode(text));
+        type_in(1, "stty raw -echo; echo go-$((1+1)):; exec cat\r");
+        said_after(&mut stream, "go-2").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while tokio::time::timeout(Duration::from_millis(200), stream.next()).await.is_ok() {}
+        let mut took = Vec::new();
+        for n in 0..200u64 {
+            let began = std::time::Instant::now();
+            type_in(2 + n, "k");
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.expect("no answer").expect("ended");
+                if matches!(event, PtyEvent::Data { .. }) {
+                    break;
+                }
+            }
+            took.push(began.elapsed());
+            // Typed, not pasted: the next key finds everything at rest.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        took.sort();
+        println!("key_latency p50={:?} p95={:?} max={:?}", took[100], took[190], took[199]);
+    }
+
+    /// The fast way is taken once nothing waits, and left for a size asked
+    /// before the input: told by the flag alone.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_size_is_pending_from_the_ask_until_it_is_applied() {
+        let dir = Dir::new("pending");
+        let node = node_in(&dir).await;
+        let id = open(&node, dir.path().to_str(), 80, 24, Some("/bin/sh")).unwrap().id;
+        let _closed = Closed(node.clone(), id.clone());
+        let session = node.terminals.get(&id).unwrap();
+        let pending = || session.size_pending.load(Ordering::Acquire);
+        assert!(!pending());
+        {
+            let _held_up = locked(&session.applying_size);
+            resize(&node, &id, 100, 30);
+            assert!(pending(), "a size asked is not pending");
+            resize(&node, &id, 120, 40);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(pending(), "a size not applied is pending no longer");
+        }
+        let began = std::time::Instant::now();
+        while pending() {
+            assert!(began.elapsed() < Duration::from_secs(10), "a size applied is pending for ever");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let meta = locked(&session.meta).clone();
+        assert_eq!((meta.cols, meta.rows), (120, 40));
     }
 
     #[test]

@@ -18,6 +18,8 @@ import { plainWords } from "../shell/refusals";
 import { send } from "../sync";
 import { ANSWER_MOST_MS, FOLLOW_MOST_MS, LEFT_MS, STARTING_MOST_MS, captureStands, catchReturn, finishedElsewhere, helpClock, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "./oauthCapture";
 import type { CaptureView, Catcher, HelpClock, Loopback, OwnWord } from "./oauthCapture";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** Whether the hub offers it: every other part of this asks first. */
 export const captureOffered = (): boolean => hasFeature("oauth_loopback_capture") === true;
@@ -320,8 +322,11 @@ export function holdAccount(account: string): () => void {
   };
 }
 
+/** Whether something on screen shows this account's sign-in (`holdAccount`): it goes on there. */
+export const accountHeld = (account: string): boolean => (held.get(account) ?? 0) > 0;
+
 /** Why a finish was turned away, in the words of the page the member has just left ("Sign-in cancelled", "Sign-in failed"). */
-const endedWords = (reason: unknown): string => (/access_denied/i.test(String(reason ?? "")) ? "Sign-in cancelled" : plainWords(reason, "Sign-in failed"));
+const endedWords = (reason: unknown): string => (/access_denied/i.test(String(reason ?? "")) ? t("settingsInline.accountCapture.signCancelled") : plainWords(reason, t("settingsInline.accountCapture.signFailed")));
 
 /**
  * Finishes an account's sign-in with the return caught: this device's (`returned`), else the one the hub holds. Every
@@ -341,7 +346,7 @@ export async function finishAccount(account: string, returned?: string): Promise
     elsewhere = finishedElsewhere({ ok: a.ok, reason });
     if (!a.ok && !elsewhere) words = endedWords(reason);
   } catch {
-    words = "Couldn't reach your hub. Try again.";
+    words = t("settingsInline.settings.couldntReachHubTryAgain");
   } finally {
     if (finishing.get(account) === mine) finishing.delete(account);
   }
@@ -355,7 +360,7 @@ export async function finishAccount(account: string, returned?: string): Promise
 /** Another device has this sign-in's return: its row says how it ends. One that never moves on is said to have failed. */
 export function followFinish(account: string): void {
   put(account, { finishing: true, refused: false, why: "" });
-  later(`follow:${account}`, FOLLOW_MOST_MS, () => (held.get(account) ? put(account, { finishing: false, refused: true, why: "Sign-in failed" }) : drop(account)));
+  later(`follow:${account}`, FOLLOW_MOST_MS, () => (held.get(account) ? put(account, { finishing: false, refused: true, why: t("settingsInline.accountCapture.signFailed") }) : drop(account)));
 }
 
 /** How an account's sign-in stands, for its panel: `link` is the page this device holds for it. */

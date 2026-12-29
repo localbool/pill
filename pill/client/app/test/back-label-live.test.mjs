@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // The browser build of Solid (the package's `node` export is its server build, which tracks nothing).
@@ -57,13 +58,15 @@ const microtasks = () => new Promise((r) => setTimeout(r, 0));
 const P = (project, screen) => ({ project, screen });
 const contactPage = (sel) => P(null, { kind: "assistant", tab: "approved", sel });
 
-/** A screen drawing a Back's words for `to`, as an aria-label does: what it said each time, and its disposal. */
+/** A place's name as a swipe's pill says it of where Back lands. */
+const backTo = (L, to) => `Back to ${L.placeLabel(to, L.liveNames)}`;
+/** A screen drawing that name for `to`, as the pill does: what it said each time, and its disposal. */
 function draw(L, to) {
   const said = [];
   let dispose;
   createRoot((d) => {
     dispose = d;
-    const label = createMemo(() => L.backLabelFor(to(), L.liveNames));
+    const label = createMemo(() => backTo(L, to()));
     createEffect(label, (v) => void said.push(v));
   });
   flush();
@@ -166,13 +169,13 @@ test("a reader moving to another row lets go of the one it left", async () => {
 test("read untracked (a click, a screen's body), or before the app starts: the copy as it is, nothing watched", async () => {
   const L = await fresh();
   delete globalThis.__copy;
-  assert.equal(L.backLabelFor(contactPage("ctc_1"), L.liveNames), "Back to Contact", "not started: the kind of page");
+  assert.equal(backTo(L, contactPage("ctc_1")), "Back to Contact", "not started: the kind of page");
   const c = (globalThis.__copy = copy());
   c.put("contact", "ctc_1", { id: "ctc_1", name: "Noor" });
-  assert.equal(L.backLabelFor(contactPage("ctc_1"), L.liveNames), "Back to Noor");
+  assert.equal(backTo(L, contactPage("ctc_1")), "Back to Noor");
   // Nor read untracked inside a screen (its body, an `untrack`): nothing held for the screen's whole life.
   let dispose;
-  createRoot((d) => ((dispose = d), assert.equal(solid.untrack(() => L.backLabelFor(contactPage("ctc_1"), L.liveNames)), "Back to Noor")));
+  createRoot((d) => ((dispose = d), assert.equal(solid.untrack(() => backTo(L, contactPage("ctc_1"))), "Back to Noor")));
   dispose();
   assert.equal(c.log.watched, 0, "untracked, no watch to let go of");
   delete globalThis.__copy;
@@ -202,7 +205,7 @@ test("the owner's own lines, every `you-N`, are You", async () => {
   delete globalThis.__copy;
   for (const sel of ["you-0", "you-1", "you-12"]) {
     assert.equal(L.placeLabel(contactPage(sel), L.liveNames), "You", sel);
-    assert.equal(L.backLabelFor(contactPage(sel), L.liveNames), "Back to You", sel);
+    assert.equal(backTo(L, contactPage(sel)), "Back to You", sel);
     assert.equal(L.placeLabel(P(null, { kind: "chat", channel: "iMessage", contact: sel })), "You", `chat ${sel}`);
     assert.equal(L.placeLabel(P(null, { kind: "wiki", contact: sel })), "Your wiki", `wiki ${sel}`);
   }
@@ -210,22 +213,21 @@ test("the owner's own lines, every `you-N`, are You", async () => {
   for (const sel of ["you-", "you-x", "yours-1", "you-1a"]) assert.equal(L.placeLabel(contactPage(sel), { contact: () => "" }), "Contact", sel);
 });
 
-test("a conversation's Back with nothing behind it says the page it goes up to: a contact's, yours, or Approved", async () => {
+test("a conversation stands under the page of who it is with, by name: a contact's, yours, or Approved", async () => {
   const L = await fresh();
   const c = (globalThis.__copy = copy());
   c.put("contact", "ctc_1", { id: "ctc_1", name: "Noor" });
   // What `contactPlace()` gives: the contact's page, the owner's own line's page, and Approved for a contact removed.
-  const said = (to) => L.backLabelFor(to, L.liveNames);
+  const said = (to) => backTo(L, to);
   assert.equal(said(contactPage("ctc_1")), "Back to Noor");
   assert.equal(said(contactPage("you-1")), "Back to You", "the owner's second line: You, never their own name");
   assert.equal(said(P(null, { kind: "assistant", tab: "approved" })), "Back to Approved", "removed: where Back lands, never 'Removed contact'");
   delete globalThis.__copy;
 
-  const cc = readFileSync(resolve(SRC, "chat/ChannelChat.tsx"), "utf8");
-  assert.match(cc, /const back = \(\) => void goBack\(contactPlace\(\)\);/, "Back goes back, else up to the contact's page");
-  assert.match(cc, /const backWhere = \(\) => placeLabel\(previousPlace\(\) \?\? contactPlace\(\), liveNames\);/, "and says the very place it goes to");
+  const cc = asEnglish(readFileSync(resolve(SRC, "chat/ChannelChat.tsx"), "utf8"));
+  assert.doesNotMatch(cc, /goBack\(/, "no Back of its own");
   assert.doesNotMatch(cc, /backNames/, "no local stand-in for the copy's names: they are kept current");
-  assert.match(cc, /label=\{`Back to \$\{backWhere\(\)\}`\}/);
+  assert.match(cc, /sayAbove\(at, \[\{ to: up \}\]\)/);
 });
 
 test("a Back to a group's page says its name as the page draws it: Group chat for a number, an id or none (G44)", async () => {
@@ -238,7 +240,7 @@ test("a Back to a group's page says its name as the page draws it: Group chat fo
   group("ctc_blank", "  ");
   group("ctc_own_id", "chat123456", "chat123456");
   c.put("contact", "ctc_person", { id: "ctc_person", name: "+1 (555) 010-0100", addresses: [{ channel: "iMessage", address: "+15550100100", kind: "phone" }] });
-  const said = (id) => L.backLabelFor(contactPage(id), L.liveNames);
+  const said = (id) => backTo(L, contactPage(id));
   assert.equal(said("ctc_phone"), "Back to Group chat", "a member's phone number is no group title");
   assert.equal(said("ctc_tg"), "Back to Group chat", "a provider's numeric id is no group title");
   assert.equal(said("ctc_named"), "Back to Design team", "a group's own title");
@@ -260,12 +262,12 @@ test("a Back to a group's page says its name as the page draws it: Group chat fo
   delete globalThis.__copy;
 
   // One rule, one home: the chat's parts pass on the pure module's, and the Back reads that module, never the UI's.
-  const parts = readFileSync(resolve(SRC, "chat/parts.ts"), "utf8");
+  const parts = asEnglish(readFileSync(resolve(SRC, "chat/parts.ts"), "utf8"));
   assert.match(parts, /export \{ GROUP_CHAT, chatTitle, isGroup, nameShown \} from "\.\/names";/);
   assert.doesNotMatch(parts, /const numberLike =|export function nameShown\(|export function chatTitle\(/, "no twin left in parts.ts");
-  const bl = readFileSync(resolve(SRC, "shell/backLabel.ts"), "utf8");
+  const bl = asEnglish(readFileSync(resolve(SRC, "shell/backLabel.ts"), "utf8"));
   assert.match(bl, /import \{ chatTitle \} from "\.\.\/chat\/names";/);
-  assert.doesNotMatch(readFileSync(resolve(SRC, "chat/names.ts"), "utf8"), /from "\.\.?\/(ui|chat\/parts)"/, "names.ts pulls in no screen");
+  assert.doesNotMatch(asEnglish(readFileSync(resolve(SRC, "chat/names.ts"), "utf8")), /from "\.\.?\/(ui|chat\/parts)"/, "names.ts pulls in no screen");
 });
 
 test("an ask by its title, a notice by its first line, in plain words; a kind's word while neither is here", async () => {
@@ -349,7 +351,7 @@ test("a surface names what it shows by the row's own id: said again as either ch
   flush();
   assert.equal(name("del_2"), "Budget v2", "kept once it is gone");
   const says = { "deliverables/DeliverableView.tsx": /\(\) => \[record\(\)\?\.id \?\? "", record\(\)\?\.name \?\? ""\]/, "asks/AskView.tsx": /\(\) => \[str\(ask\(\)\?\.id\), ask\(\) \?/, "asks/NoticeView.tsx": /\(\) => \[str\(notice\(\)\?\.id\), parts\(\)\.title\]/, "outcome/Task.tsx": /\(\) => \[str\(i\(\)\?\.id\), parseTaskTitle\(str\(i\(\)\?\.title\)\)\.title\]/ };
-  for (const [path, rule] of Object.entries(says)) assert.match(readFileSync(resolve(SRC, path), "utf8"), rule, path);
+  for (const [path, rule] of Object.entries(says)) assert.match(asEnglish(readFileSync(resolve(SRC, path), "utf8")), rule, path);
 });
 
 test("a task by its title without the code it opens with, as its page's own title is", async () => {

@@ -24,8 +24,14 @@
   --u-paper-3: #deded9; /* Light's float: a step down from the paper (1.23:1), as the boards' `--control` (app.css head) */
   --u-ash: #9fa197;
   --u-graphite: #5a5c54;
-  --u-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
-  --u-mono: "JetBrains Mono", ui-monospace, monospace;
+  /* What every typeface falls back to, once for all of them (`appearance/faces.ts` names these too). Here and not with
+     the choices: a page that brings this sheet alone (secrets.pill.link) has its type whole. Chinese's own are in
+     appearance/appearance.css. */
+  --u-tail: ui-sans-serif, system-ui, sans-serif;
+  --u-tail-serif: ui-serif, Georgia, serif;
+  --u-tail-mono: ui-monospace, monospace;
+  --u-sans: "Instrument Sans", var(--u-tail);
+  --u-mono: "JetBrains Mono", var(--u-tail-mono);
 
   /* 2. Roles (Dark, the default) */
   --u-ground: var(--u-ink);
@@ -38,6 +44,11 @@
   --u-float-step: var(--u-ink-2);
   --u-text: var(--u-paper);
   --u-text-2: var(--u-ash);
+  /* The tooltip (kit/tooltip.ts): what floats, and in a menu or a picker of that tone the step the other way. Light's is
+     ink: there what floats has the tone of a control pointed at, and its words ran on into those they covered. */
+  --u-tip: var(--u-float);
+  --u-on-tip: var(--u-text);
+  --u-on-tip-2: var(--u-text-2);
   --u-line: var(--u-ink-3);
   --u-rule: color-mix(in srgb, var(--u-text) 10%, transparent); /* the one hairline: bars, panes, table rows */
   --u-button: var(--u-paper); /* a primary action's fill (`Btn kind="pri"`) */
@@ -101,6 +112,8 @@
   --u-row: 32px; /* a one-line row */
   --u-row-2: 48px; /* K8: a row with a second line (ruling 28) */
   --u-row-e-cap: 62%; /* what a row ends with: at most 62 of each 100 of its row */
+  --u-row-mark: 16px; /* a Settings row's chevron: the value before it ends this far in from the column's end edge */
+  --u-more-out: 10px; /* a Settings row's More: how far its circle hangs past that edge (a tablet's column has 12 beside it, a phone's 16) */
   --u-ic: 18px; /* a row's leading icon, an icon button's glyph */
   --u-ic-s: 16px; /* K6: an icon inside a line of text (ruling 36) */
   --u-ctx: 320px; /* the lineage side panel */
@@ -141,6 +154,9 @@ html[data-mode="paper"],
   --u-float-step: var(--u-paper);
   --u-text: var(--u-ink);
   --u-text-2: var(--u-graphite);
+  --u-tip: var(--u-text);
+  --u-on-tip: var(--u-ground);
+  --u-on-tip-2: color-mix(in srgb, var(--u-ground) 70%, var(--u-text));
   --u-line: #d6d6d0;
   --u-button: var(--u-ink);
   --u-on-button: var(--u-paper);
@@ -163,6 +179,9 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-float-step: var(--u-ink-2);
   --u-text: var(--u-paper);
   --u-text-2: var(--u-ash);
+  --u-tip: var(--u-float);
+  --u-on-tip: var(--u-text);
+  --u-on-tip-2: var(--u-text-2);
   --u-line: var(--u-ink-3);
   --u-button: var(--u-paper);
   --u-on-button: var(--u-ink);
@@ -224,6 +243,66 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-hover: var(--u-float-step);
 }
 
+/* The tooltip (kit/tooltip.ts), on the page's body: the words, then the shortcut in the second colour. Told from the page
+   by its tone and its shadow. It fades in from cold and is simply there from warm; it leaves at once. The transition does
+   nothing seen: with one, ui-sdk places it by its own arithmetic and writes no `anchor-name` on the app's controls. */
+.u-tip {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(320px, 100vw - 16px);
+  height: auto;
+  margin: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  overflow: visible;
+  background: var(--u-tip);
+  color: var(--u-on-tip);
+  font: var(--u-t-ui);
+  text-align: start;
+  box-shadow: var(--u-shadow-pop);
+  /* What is under it is still there to press: the host knows by its box when the pointer is on it. */
+  pointer-events: none;
+  transition: opacity 1ms;
+}
+.u-tip:popover-open {
+  display: flex;
+  gap: 8px;
+}
+.u-tip[data-step] {
+  --u-tip: var(--u-float-step);
+  --u-on-tip: var(--u-text);
+  --u-on-tip-2: var(--u-text-2);
+}
+.u-tip-w {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.u-tip-k {
+  flex: none;
+  color: var(--u-on-tip-2);
+}
+.u-tip-k:empty {
+  display: none;
+}
+.u-tip[data-cold]:popover-open {
+  animation: u-tip-in var(--u-fast) var(--u-ease);
+}
+@keyframes u-tip-in {
+  from {
+    opacity: 0;
+    translate: 0 2px;
+  }
+}
+
 /* Phone (Dock). The desktop's type, a thumb's measures: what grows is what a finger presses, never the words. */
 html[data-u-at="phone"],
 html:not([data-u-at]) .phn {
@@ -233,6 +312,7 @@ html:not([data-u-at]) .phn {
   --u-row: 44px;
   --u-row-2: 56px;
   --u-ic: 20px;
+  --u-more-out: 16px; /* its press starts where the value before it ends, never over its last letter */
   --u-dock: calc(64px + max(10px, var(--u-safe-b)));
   /* A release's headline on its page: the narrow measure's. */
   --upn-title: var(--upn-title-s);
@@ -358,7 +438,7 @@ html[data-u-at="phone"][data-u-kb-bar="native"] {
   height: 100%;
 }
 /* A page with a foot (`foot`): the foot under the body, outside what scrolls, so nothing is drawn under it. */
-.u-page:has(> .u-pfoot) {
+.u-page:not(:where(.tm-page)):has(> .u-pfoot) {
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .u-pfoot {
@@ -418,27 +498,32 @@ html[data-u-at="phone"][data-u-kb-bar="native"] {
 }
 /* Every page's bar on the desktop frame (a desktop, an iPad) holds the pane's own edges, whatever the page's measure: a
    root page's name starts 16px in (the gutter), on a reading page as on a wide or a full one, so moving from one page
-   to the next never moves the name. Only the bar: the column under it stays centred on its measure (--u-edge). A
-   pushed page's Back stands 8px off the pane's edge (its glyph near the 16px edge), its box a real target (32, or 44
-   under a finger, whose box already leaves air round its glyph, so no gap is added there): under a mouse its name
-   starts at 8 + 32 + 4 = 44, as the sidebar's own `< Settings` head does (`.us-side`'s 8, Back's 32, a 4 gap), not on
-   a root page's 16. The bar keeps its own 8px gap (the name to its tools); only Back to the name closes to
-   --u-bar-back-gap. The phone keeps its own bar. */
+   to the next never moves the name. Only the bar: the column under it stays centred on its measure (--u-edge). With
+   screens above it, its trail starts on that same line and the name follows it. The phone keeps its own bar. */
 html[data-u-at="desk"] .u-bar {
   padding-inline: var(--u-gutter);
 }
-html[data-u-at="desk"] .u-bar:has(> .u-bar-back) {
-  --u-bar-back-gap: 4px;
-  padding-inline-start: 8px;
-  padding-inline-end: var(--u-gutter);
+/* The last crumb's own box ends 4px past its chevron: the name stands there, not the bar's gap further. */
+.u-bar > .u-cr {
+  margin-inline-end: -8px;
 }
-html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
-  margin-inline-end: calc(var(--u-bar-back-gap) - 8px);
+/* Beside its tools the row may be short of room: the trail gives way first, to the least it is read at, then the name. */
+.u-bar[data-trail="inline"] > .u-cr:not([data-firm]) {
+  flex-shrink: 1000;
+  /* (Beside a short name it has what the name leaves: half the row is for two long ones, and the shrinking sees to that.) */
+  max-width: none;
 }
-@media (pointer: coarse) {
-  html[data-u-at="desk"] .u-bar:has(> .u-bar-back) {
-    --u-bar-back-gap: 0px;
-  }
+.u-bar[data-trail="inline"] > .u-bar-who {
+  flex: 1 1 auto;
+}
+/* In a narrow column a crowded bar's chip is drawn while it fits beside the whole name. Beside a longer one it goes to a
+   second line, which is read out and not drawn: the row is the name's. (A phone has it on a line of its own.) */
+html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  height: max(1lh, 24px);
+  overflow: clip;
+  font: var(--u-t-title);
 }
 .u-body {
   min-width: 0;
@@ -468,38 +553,23 @@ html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
 }
 
 html[data-u-at="phone"] {
-  /* The bar is the screen's one name. A pushed screen: Back, its name in the middle, its tools. A root screen: its
-     name on the page's edge, its tools.
+  /* The bar is the screen's one name, on the page's edge, after the screens above it where there are any, then its tools.
      An icon button here is a 44 box round a glyph with no face, so what is seen is the glyph's ink, and the ink is
-     what keeps the gutter: the bar runs from edge to edge, Back's chevron is set at the start of its box (its stroke
-     begins 0.3 of the glyph in, so it lands on the gutter, as the app's own does), and the last tool's box ends on
-     the edge (a glyph's ink ends 0.2 of it in: the gutter again). The two sides of a pushed bar are equal while there
-     is room, so its name is centred; a long name takes what the sides leave. */
+     what keeps the gutter: the last tool's box ends on the edge (a glyph's ink ends 0.2 of it in: the gutter again). */
   .u-bar {
-    display: grid;
-    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
     gap: 0;
     height: auto;
     min-height: calc(var(--u-bar) + var(--u-safe-t));
     padding: calc(4px + var(--u-safe-t)) 0 4px;
+    padding-inline-start: var(--u-gutter);
     border-bottom-color: transparent;
     transition: border-color var(--u-fast) linear;
   }
+  .u-bar > .u-cr {
+    margin-inline-end: 0;
+  }
   .u-bar[data-under="1"] {
     border-bottom-color: var(--u-rule);
-  }
-  .u-bar > .u-bar-back {
-    grid-column: 1;
-    justify-self: start;
-    justify-content: start;
-    padding-inline-start: calc(var(--u-gutter) - var(--u-ic) * 0.3);
-  }
-  .u-bar > .u-bar-who {
-    grid-column: 2;
-  }
-  .u-bar > .u-bar-tools {
-    grid-column: 3;
-    justify-self: end;
   }
   /* A button with a face ends on the gutter by its box, not by a glyph. */
   .u-bar-tools > .u-btn:last-child {
@@ -508,45 +578,20 @@ html[data-u-at="phone"] {
   .u-bar-who {
     display: grid;
     gap: 0;
-    justify-items: center;
-    text-align: center;
+    justify-items: start;
+    text-align: start;
   }
-  .u-bar:has(> .u-bar-back) .u-bar-t {
-    font: var(--u-t-bar);
-  }
-  /* Centred, it is as wide as its words, however long: held to its room, where it is cut. */
+  /* As wide as its words, however long: held to its room, where it is cut. */
   .u-bar-who > .u-bar-t {
     max-width: 100%;
   }
-  /* A root that has a Back all the same (`root`, kit/Page.tsx: a pop-out this narrow): its title as every root's, 4px
-     after Back's box, as Overview's and the Assistant's. */
-  .u-bar[data-root="1"]:has(> .u-bar-back) {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-  .u-bar[data-root="1"]:has(> .u-bar-back) > .u-bar-who {
-    justify-items: start;
-    margin-inline-start: 4px;
-    text-align: start;
-  }
-  .u-bar[data-root="1"]:has(> .u-bar-back) .u-bar-t {
-    font: var(--u-t-title);
+  .u-bar-t {
     letter-spacing: -0.01em;
   }
-  /* A root screen: no Back, and its name starts on the page's edge in the title's voice. */
-  .u-bar:not(:has(> .u-bar-back)) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding-inline-start: var(--u-gutter);
-  }
-  .u-bar:not(:has(> .u-bar-back)) > .u-bar-who {
-    grid-column: 1;
-    justify-items: start;
-    text-align: start;
-  }
-  .u-bar:not(:has(> .u-bar-back)) .u-bar-t {
-    letter-spacing: -0.01em;
-  }
-  .u-bar:not(:has(> .u-bar-back)) > .u-bar-tools {
-    grid-column: 2;
+  /* After its trail the name is one word more of the same line. */
+  .u-bar[data-trail] .u-bar-t {
+    font: var(--u-t-bar);
+    letter-spacing: normal;
   }
   .u-bar-sub {
     max-width: 100%;
@@ -1765,6 +1810,8 @@ html[data-u-at="phone"] {
     background: Field;
     color: FieldText;
     box-shadow: inset 0 0 0 1px ButtonBorder;
+    /* Inherited, it is the screen's own ink as Pill's theme has it: a dark theme's on a light palette is not seen. */
+    caret-color: FieldText;
   }
   .u-input::placeholder {
     color: GrayText;
@@ -1871,18 +1918,9 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
   min-width: 0;
   font: var(--u-t-title);
 }
-/* The way back to the step before (`Sheet`'s `back`): its arrow over the body's own edge and close to the title, its
-   press reaching past both. */
-.u-sheet-h > .u-sheet-bk {
-  margin-inline: -12px -8px;
-}
-@media (pointer: coarse) {
-  .u-sheet-h > .u-sheet-bk {
-    margin-inline: -16px -12px;
-  }
-}
-html[data-u-at="phone"] .u-sheet-h > .u-sheet-bk {
-  margin-inline: -16px -12px;
+/* (As in a page's bar: the name stands where the last crumb's own box ends.) */
+.u-sheet-h > .u-cr {
+  margin-inline-end: -8px;
 }
 .u-sheet-b {
   flex: 1 1 auto;
@@ -2240,11 +2278,6 @@ a.u-row {
   color: var(--u-text-2);
 }
 
-/* K14: Back in the page bar is an icon; its name says where it goes ("Back to Settings"). */
-.u-bar-back {
-  text-decoration: none;
-}
-
 /* K11: a link in a line of text. The text colour, a 1px underline in the second colour, 3px under the words. */
 .u-link {
   color: var(--u-text);
@@ -2586,6 +2619,7 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
     --u-text-2: FieldText;
     forced-color-adjust: none;
     box-shadow: inset 0 0 0 1px ButtonBorder;
+    caret-color: FieldText;
   }
   .u-search > .u-search-in::placeholder {
     color: GrayText;
@@ -2905,6 +2939,11 @@ html[data-mode="paper"] .u-toasts {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow-wrap: anywhere;
+}
+/* `data: { full: "1" }`: news nothing else on the page may say again, read whole however many lines it takes. */
+.u-toast-card[data-full="1"] :is(.u-toast-t, .u-toast-s) {
+  -webkit-line-clamp: none;
+  line-clamp: none;
 }
 /* A bar for work under way, in the body: what is done, never how long the toast has left. */
 .u-toast-prog {
@@ -3509,13 +3548,23 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   padding: 4px 16px 4px;
 }
 /* Why the action was refused: read as the words above it are, in the text's own colour beside the fault mark, never a
-   second line of grey; 12px under the lead, none where it stands alone (a refusal for good has no lead). */
+   second line of grey; 12px under the lead or the list of what stops, none where it stands alone (a refusal for good
+   has no lead). */
 .u-confirm .u-sheet-b > .u-note.fault {
   margin: 0;
   color: var(--u-text);
   font: var(--u-t-read);
 }
 .u-confirm .u-sheet-b > .u-sheet-d + .u-note.fault {
+  margin-top: 12px;
+}
+.u-confirm .u-sheet-b > .us-stops + .u-note.fault {
+  margin-top: 12px;
+}
+/* "Nothing uses it now." between the two, the same 12px over it and under it: the kit's reset takes the padding it has on
+   a page. The phone's own rule outranks that reset and keeps its 12 (settings2.css). */
+html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none,
+html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none + .u-note.fault {
   margin-top: 12px;
 }
 .u-confirm .u-sheet-b > .u-note.fault > .u-ic {

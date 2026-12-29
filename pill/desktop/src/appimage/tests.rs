@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_programs::write_program;
+use crate::test_programs::{again_in_mount, in_mount, own_libraries, plant_libc, plant_program, write_program};
 use std::os::unix::fs::symlink;
 
 /// A person's home in a folder of the test's own, gone with it: Pill's
@@ -595,6 +595,17 @@ fn an_exec_line_is_escaped_and_read_back() {
     assert_eq!(entry_text(&places, Some("1.0.1")).unwrap_err().code, Code::Other, "a line's end is in no entry");
 }
 
+#[test]
+fn the_entry_has_the_chinese_only_once_the_app_is_in_it() {
+    assert_eq!(comments(DesktopLocale::En), "Comment=Self-hosted AI workspace\n");
+    for locale in [DesktopLocale::ZhCn, DesktopLocale::ZhTw] {
+        let said = comments(locale);
+        // The plain line is what a desktop in any other language shows, and what `value` reads.
+        assert_eq!(said.lines().collect::<Vec<_>>(), ["Comment=Self-hosted AI workspace", "Comment[zh_CN]=自托管 AI 工作区", "Comment[zh_TW]=自行架設的 AI 工作區"]);
+        assert_eq!(value(&format!("[Desktop Entry]\n{said}"), "Comment"), Some("Self-hosted AI workspace"));
+    }
+}
+
 /// The desktop's own reading of what is written, where it has the tools.
 #[test]
 fn the_entry_is_one_the_desktop_takes() {
@@ -1093,6 +1104,88 @@ fn nothing_is_read_past_its_bound() {
     assert_eq!(read_whole(Path::new("/proc/self/environ"), 1).unwrap(), None, "though its size is said to be 0");
 }
 
+/// The desktop's `update-desktop-database` is run by its whole path, outside
+/// the mount: never one in the AppImage, nor in the folder Pill or the menu's
+/// file is in.
+#[test]
+fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
+    let home = Home::new("refresh-menu");
+    let service = home.service(&home.image("home/Downloads/Pill.AppImage", "one"), "1.0.0");
+    let name = "update-desktop-database";
+    let (host, mount, beside, wrong, said) = (home.at("host"), home.at("mount"), home.at("home/.local/bin"), home.at("wrong"), home.at("said"));
+    for folder in [&host, &mount.join("usr/bin"), &beside] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for planted in [&mount.join("usr/bin"), &beside] {
+        write_program(&planted.join(name), &format!("#!/bin/sh\n: >'{}'\n", wrong.display()));
+    }
+    write_program(&host.join(name), &format!("#!/bin/sh\n{{ pwd -P; echo \"$PATH\"; echo \"${{LD_LIBRARY_PATH-none}}\"; printf '%s\\n' \"$@\"; }} >'{}'\n", said.display()));
+    let (h, m) = (host.display(), mount.display());
+    let refresh = |path: String| {
+        let vars = [("APPDIR", m.to_string()), ("PATH", path), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
+        service.refresh_menu_as(&ThisProcess::of(vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop"))));
+    };
+    for path in [format!("{m}/usr/bin:{h}:/usr/bin:/bin"), format!(":{h}:/usr/bin:/bin"), format!(".:{m}/usr/bin/::{h}:/usr/bin:/bin:")] {
+        refresh(path.clone());
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), format!("/\n{h}:/usr/bin:/bin\nnone\n{}\n", home.places().applications().display()), "{path}");
+        std::fs::remove_file(&said).unwrap();
+        assert!(!wrong.exists(), "{path}");
+    }
+    // The desktop has none: nothing is run.
+    refresh(format!("{m}/usr/bin:.:{}", home.at("none").display()));
+    assert!(!wrong.exists() && !said.exists());
+}
+
+/// The helper that opens the copy, and what it opens, have nothing of the
+/// mount, and none of the programs and libraries that lie beside the copy, where
+/// a person has the folder they are in on their `PATH` and `LD_LIBRARY_PATH`.
+#[test]
+fn the_helper_runs_nothing_from_beside_the_copy() {
+    const PLANTED: &str = "PILL_TEST_PLANTED";
+    if let Some((planted, mount)) = std::env::var_os(PLANTED).map(PathBuf::from).zip(in_mount()) {
+        let home = Home::new("beside");
+        let original = home.image("home/Downloads/Pill.AppImage", "original");
+        let ran = home.at("ran").display().to_string();
+        write_program(&original, &format!("#!/bin/sh\n{{ pwd; echo \"$PATH\"; echo \"${{APPDIR-none}} ${{APPIMAGE-none}} ${{LD_LIBRARY_PATH-none}}\"; }} >'{ran}.part' && mv '{ran}.part' '{ran}'\n"));
+        let service = home.up(&original, "1.0.1");
+        assert_eq!(added(&service).state, Standing::RestartPending);
+        let canonical = home.places().canonical;
+        let beside = canonical.parent().unwrap();
+        // Every program the script starts by its bare name.
+        for name in ["basename", "chmod", "cp", "dirname", "mv", "rm", "sed", "sleep"] {
+            plant_program(&beside.join(name), &planted);
+        }
+        assert!(Command::new("/bin/sh").args(["-c", "dirname /a/b"]).current_dir(beside).status().unwrap().success());
+        std::fs::remove_file(planted.join("dirname")).expect("what this is for");
+        plant_libc(beside);
+        let opened = |how: &str| {
+            until(how, || home.at("ran").is_file());
+            assert_eq!(home.ran(), format!("/\n/usr/bin:/bin\nnone none {}\n", own_libraries(&mount)), "{how}");
+            std::fs::remove_file(home.at("ran")).unwrap();
+        };
+        assert!(service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        opened("the copy opens");
+        // It does not: all the script does to give the original back.
+        std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        opened("the original opens");
+        assert!(!canonical.exists());
+        return;
+    }
+    let home = Home::new("beside-mount");
+    let (mount, planted) = (home.at("mount"), home.at("planted"));
+    std::fs::create_dir_all(&planted).unwrap();
+    let m = mount.display();
+    for (path, libraries) in [
+        (format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("{m}/usr/lib/:.")),
+        (format!("../bin:{m}/usr/bin/:/usr/bin:/bin:./"), "../bin".to_owned()),
+        (":/usr/bin:/bin".to_owned(), ":".to_owned()),
+    ] {
+        again_in_mount(&mount, module_path!(), "the_helper_runs_nothing_from_beside_the_copy", &[("PATH", path.clone()), ("LD_LIBRARY_PATH", libraries), (PLANTED, planted.display().to_string())]);
+        assert_eq!(std::fs::read_dir(&planted).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), [""; 0], "{path}");
+    }
+}
+
 /// `$APPDIR` by a link: the mount's own folders are left out by either name.
 #[test]
 fn a_mount_named_by_a_link_is_left_out_too() {
@@ -1118,4 +1211,98 @@ fn the_updater_at_work_is_no_word_of_this_state() {
     assert!(!service.state().busy && !service.dismiss("later").unwrap().busy);
     assert_eq!(service.add().unwrap_err(), BUSY, "and nothing is added beside it all the same");
     drop(held);
+}
+
+/// The versions kept of the files that were at the menu's place.
+fn versions(home: &Home) -> Vec<String> {
+    read_json::<Vec<Known>>(&home.at("data/appimage-integration").join(INSTALLED_FILE)).unwrap_or_default().into_iter().map(|known| known.version).collect()
+}
+
+/// However often a newer copy is tried and does not stand, the one there keeps
+/// its version, by which a newer one may still take its place.
+#[test]
+fn tries_taken_back_never_push_out_the_version_there() {
+    let home = Home::new("tries");
+    let canonical = home.places().canonical;
+    added(&home.up(&home.image("home/Applications/old.AppImage", "older"), "1.0.1"));
+    // In no menu: only what is kept says its version.
+    home.up(&canonical, "1.0.1").remove().unwrap();
+    let there = canonical.metadata().unwrap().ino();
+    let download = home.image("home/Downloads/Pill.AppImage", "newer");
+    let tried = |what: &str| {
+        let state = home.up(&download, "1.0.2").state();
+        assert_eq!((state.other_version.as_deref(), state.copy_there), (Some("1.0.1"), false), "{what}");
+        assert_eq!((versions(&home), canonical.metadata().unwrap().ino()), (vec!["1.0.1".to_owned()], there), "{what}");
+    };
+    for n in 0..=KNOWN_MOST {
+        // It does not open: the helper takes it back.
+        let service = home.up(&download, "1.0.2");
+        assert_eq!(added(&service).state, Standing::RestartPending, "{n}");
+        assert_eq!(versions(&home), ["1.0.2", "1.0.1"], "both, until it has come up");
+        std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        tried(&format!("not opened, {n}"));
+        // Pill ends before it is finished: the next start takes it back.
+        assert_eq!(added(&home.up(&download, "1.0.2")).state, Standing::RestartPending, "{n}");
+        std::fs::remove_file(home.at("data/appimage-integration").join(PENDING_FILE)).unwrap();
+        tried(&format!("cut off, {n}"));
+    }
+}
+
+/// Where a file cannot be asked about, no version is dropped for it.
+#[test]
+fn a_file_that_cannot_be_read_keeps_its_version() {
+    let home = Home::new("unread");
+    let canonical = home.places().canonical;
+    added(&home.up(&home.image("home/Applications/old.AppImage", "older"), "1.0.1"));
+    let service = home.up(&canonical, "1.0.1");
+    std::fs::rename(&canonical, home.at("aside")).unwrap();
+    symlink(&canonical, &canonical).unwrap();
+    service.forget_gone();
+    assert_eq!(versions(&home), ["1.0.1"]);
+    std::fs::remove_file(&canonical).unwrap();
+    service.forget_gone();
+    assert!(versions(&home).is_empty(), "gone, it is");
+}
+
+/// A reboot may give the disk another number: the original is the same file
+/// all the same. Another file is not, whatever its disk says.
+#[test]
+fn an_original_is_known_by_more_than_its_disks_number() {
+    type Change = fn(&mut Pending);
+    let changes: [(&str, Change, bool); 4] = [
+        ("the disk's number", |_| {}, true),
+        ("and the file's", |pending| pending.ino += 1, false),
+        ("and what is in it", |pending| pending.sha256 = "0".repeat(64), false),
+        ("and whose it is", |pending| pending.uid += 1, false),
+    ];
+    for (n, (what, change, goes)) in changes.into_iter().enumerate() {
+        let home = Home::new(&format!("reboot-{n}"));
+        let original = home.image("home/Downloads/Pill.AppImage", "x");
+        assert_eq!(added(&home.up(&original, "1.0.1")).state, Standing::RestartPending);
+        let kept = home.at("data/appimage-integration").join(PENDING_FILE);
+        let mut pending: Pending = read_json(&kept).unwrap();
+        pending.dev += 1;
+        change(&mut pending);
+        std::fs::write(&kept, serde_json::to_vec(&pending).unwrap()).unwrap();
+        let state = home.up(&home.places().canonical, "1.0.1").state();
+        assert_eq!((state.just_added, state.original_kept.is_none(), original.exists()), (true, goes, !goes), "{what}");
+    }
+}
+
+/// The updater is let go only once it knows the new file (Review 1, Minor 7):
+/// free before, it could swap the one Pill is about to leave.
+#[test]
+fn the_updater_is_held_until_it_knows_the_new_file() {
+    let home = Home::new("held-until");
+    let original = home.image("home/Downloads/Pill.AppImage", "x");
+    let service = home.up(&original, "1.0.1");
+    let held: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (into, updater) = (held.clone(), Arc::downgrade(&service.updater));
+    // Told as its file changes, and of nothing else here.
+    service.updater.on_state(move |_| lock(&into).push(updater.upgrade().unwrap().is_held()));
+    assert_eq!(added(&service).state, Standing::RestartPending);
+    assert_eq!(*lock(&held), [true]);
+    assert_eq!(service.updater.swaps(), Some(home.places().canonical));
+    until("it is let go", || service.updater.hold().is_some());
 }

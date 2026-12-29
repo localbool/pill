@@ -10,9 +10,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+// Usage and Settings are read as the English they say; the shell is read with its keys.
+const source = (path) => ((text) => (/^(?:usage|settings)\//.test(path) ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 // Its re-pricing helpers are @pill/sync's, which nothing here calls.
 const P = await load("usage/price", { "@pill/sync": "const rateFor = () => null, valueOf = () => ({});" });
 
@@ -164,8 +166,9 @@ test("S11: the address names the range and a change replaces it; Settings has it
   assert.match(usage, /const PRICES = "#\/settings\/models\/prices";/);
   assert.match(usage, /const GENERAL = "#\/settings\/general";/);
   assert.match(usage, /<Page\s+title="Usage"\s+layout="wide"/);
-  // None of its own: only `rootBack`'s, which a pop-out alone has (phone-root-back.test.mjs).
-  assert.deepEqual(usage.match(/\bback=\S+/g), ["back={rootBack()}"]);
+  // A root: its trail is a pop-out's alone (phone-root-back.test.mjs).
+  assert.doesNotMatch(usage, /\bback=/);
+  assert.match(usage, /trail=\{<ScreenTrail \/>\}/);
   assert.doesNotMatch(usage, /setDrawer|aria-label="Back"/);
   assert.match(usage, /label="Share card"/);
   assert.match(usage, /import "\.\.\/design\/usage2\.css";/);
@@ -180,10 +183,10 @@ test("S11: the address names the range and a change replaces it; Settings has it
 test("S11: the chart and the map are read with the keys; the table is always there for a screen reader", () => {
   const chart = source("usage/UsageChart.tsx");
   assert.match(chart, /role="group"/);
-  assert.match(chart, /The arrow keys read each \$\{props\.step\}\./);
+  assert.match(chart, /The arrow keys read each \$\{props\.step === "hour" \? "hour" : props\.step === "day" \? "day" : "week"\}\./);
   assert.match(chart, /stepPick\(e\.key/);
   assert.match(chart, /e\.key === "Escape"/);
-  assert.match(chart, /" so far"/);
+  assert.match(chart, /\$\{b\.long\} so far/);
   assert.match(chart, /class=\{props\.table \? "uu-twin" : "uu-twin u-sr"\}/);
   // The key is read out only while a bar is picked (P2-1): with none, live ticks move its totals.
   assert.match(chart, /aria-live=\{pick\(\) !== null \? "polite" : "off"\}/);
@@ -216,14 +219,18 @@ test("S11: one geometry: tables start and end on the column's edges, and the pag
 
 // ------------------------------------------------------------------ S10
 
-test("S10: What's new is the kit's sheet with one action to the page; never over a sheet, never while typing", () => {
+test("S10: What's new is the kit's sheet with one action to the page; never over a sheet, never while typing", async () => {
+  const { panels: words } = await load("i18n/catalogs/en/panels");
   const wn = source("shell/WhatsNew.tsx");
   assert.match(wn, /import \{ Btn, Sheet \} from "\.\.\/kit";/);
   assert.doesNotMatch(wn, /@ui-sdk\/solid\/dialog/);
-  assert.match(wn, /title="What's new"/);
+  assert.match(wn, /title=\{t\("panels\.whatsNew\.title"\)\}/);
+  assert.equal(words["whatsNew.title"], "What's new");
   assert.match(wn, /export const WHATS_NEW_PAGE = "#\/settings\/updates\/whats-new";/);
-  assert.match(wn, /See all changes/);
-  assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| "Highlights"/);
+  assert.match(wn, /t\("panels\.whatsNew\.seeAll"\)/);
+  assert.equal(words["whatsNew.seeAll"], "See all changes");
+  assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| t\("panels\.whatsNew\.highlights"\)/);
+  assert.equal(words["whatsNew.highlights"], "Highlights");
   // Held while a sheet or confirm is open, or the member types (`whatsNewState.ts`, the mobile update's too); waited out, then shown.
   const held = source("shell/whatsNewState.ts");
   assert.match(held, /export function whatsNewHeld\(\)/);
@@ -240,17 +247,19 @@ test("S10: What's new is the kit's sheet with one action to the page; never over
   assert.match(wn, /closeWhatsNew\(false\)/);
 });
 
-test("S10: the update notices: View opens Updates in a toast of the kit's stack; Updating the hub keeps its row over the dock", () => {
+test("S10: the update notices: View opens Updates in a toast of the kit's stack; Updating the hub keeps its row over the dock", async () => {
+  const { shell: words } = await load("i18n/catalogs/en/shell");
   const upd = source("shell/Update.tsx");
   // "Update ready" / "Update available" are one persistent, silent toast (#12952): View opens Updates.
-  assert.match(upd, /label: "View update",\s*primary: true,\s*run: \(\) => \{\s*setViewed\(v\);\s*go\(settingsAt\("updates"\)\);\s*\},/);
+  assert.equal(words["health.viewUpdate"], "View update");
+  assert.match(upd, /label: t\("shell\.health\.viewUpdate"\),\s*primary: true,\s*run: \(\) => \{\s*setViewed\(v\);\s*go\(settingsAt\("updates"\)\);\s*\},/);
   // Over Settings' Updates and its pages a release found is said, never drawn (the page says it); "Update ready" is.
   assert.match(upd, /return s\.kind === "settings-page" && s\.area === "updates";/);
   assert.match(upd, /const card = \(\) => \(onUpdates\(\) && !visible\(\) \? null : offer\(\)\);/);
   assert.match(upd, /createEffect\(offer, \(o\) => \{\s*if \(!o \|\| o === lastSaid\) return;/);
   // Drawn once per offer; again only for its Restart, which waits while the app's file is moved into Applications.
   assert.match(upd, /createEffect\(\(\) => \(\{ o: card\(\), wait: held\(\) \}\), \(\{ o, wait \}\) => \{/);
-  assert.match(upd, /const redraw = wait !== waited && !!o\?\.startsWith\("install"\) && Date\.now\(\) - since < TOAST_ACTION_MS;\s*waited = wait;\s*if \(o === drawn && !redraw\) return;/);
+  assert.match(upd, /const redraw = wait !== waited && !!o\?\.startsWith\("install"\) && isToastOpen\(UPDATE_TOAST\);\s*waited = wait;\s*if \(o === drawn && !redraw\) return;/);
   assert.doesNotMatch(upd, /openSystem\("Places"/);
   assert.match(upd, /id: UPDATE_TOAST,[\s\S]*?duration: 0,\s*silent: true,/);
   assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : quiet\(\) \? null : staged\(\) \? `install \$\{staged\(\)\}` : found\(\) \? `available \$\{found\(\)\}` : null\);/);
@@ -275,15 +284,18 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(css, /padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)/);
 });
 
-test("S10: the four points of the first sync are kept from main", () => {
+test("S10: the four points of the first sync are kept from main", async () => {
+  const [{ shell: words }, { common }] = await Promise.all([load("i18n/catalogs/en/shell"), load("i18n/catalogs/en/common")]);
   const link = source("shell/link.ts");
   assert.match(link, /"Connecting"/);
-  assert.match(link, /Syncing workspace/);
-  assert.match(link, /Taking longer than usual/);
+  assert.match(link, /t\("shell\.sync\.workspace"\)/);
+  assert.match(link, /t\("shell\.sync\.slow"\)/);
+  assert.deepEqual([words["sync.workspace"], words["sync.slow"]], ["Syncing workspace", "Taking longer than usual"]);
   const gate = source("shell/InitialSync.tsx");
   assert.match(gate, /export function InitialSyncGate/);
-  assert.match(gate, /Try again/);
-  assert.match(gate, /Sign in again/);
+  assert.match(gate, /t\("common\.tryAgain"\)/);
+  assert.match(gate, /t\("shell\.health\.signInAgain"\)/);
+  assert.deepEqual([common.tryAgain, words["health.signInAgain"]], ["Try again", "Sign in again"]);
   // The rest of a sync in the chrome (waves/active #19262): one hairline, the words in a header, offline under it.
   assert.match(gate, /export function SyncChromeHost/);
   assert.match(gate, /export function SyncChromeStatus/);
@@ -467,6 +479,9 @@ async function loadWhatsNew() {
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/whatsNewState";/, (_, names) => `const {${names}} = globalThis.__wnState;`],
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/typing";/, (_, names) => `const {${names}} = globalThis.__wnTyping;`],
     [/import\s*"\.\/sync\.css";/, ""],
+    // Its words, which nothing here draws.
+    [/import\s*"\.\.\/i18n\/catalogs\/en\/panels";/, ""],
+    [/import\s*\{[^}]*\}\s*from\s*"\.\.\/i18n\/t";/, "const t = (key) => key;"],
   ];
   for (const [re, to] of stubs) {
     assert.match(text, re);
@@ -605,8 +620,9 @@ test("P2-2, M-8: What's new waits out a sheet and typing, never comes up mid-mov
 
 test("P2-3, P2-4, M-2, M-4, M-5, M-6: room for Updating over the dock, said once per offer, Close first, Try again", () => {
   const css = source("shell/sync.css");
-  assert.match(css, /\.bd \.app\.r27\.phn\.dock:has\(>\.uphr\[data-at="dock"\] \.uph\)/);
-  assert.match(css, /\.phn\.dock:not\(\.side\):has\(>\.uphr\[data-at="dock"\] \.uph\)\{padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)\}/);
+  // Said on the frame (`updatingOverDock`), not asked of the page with `:has()` at each of its changes.
+  assert.match(css, /\.bd \.app\.r27\.phn\.dock\.uph-on,/);
+  assert.match(css, /\.phn\.dock:not\(\.side\)\.uph-on\{padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)\}/);
   const upd = source("shell/Update.tsx");
   assert.match(upd, /let lastSaid: string \| null = null;/);
   assert.match(upd, /if \(!o \|\| o === lastSaid\) return;/);
@@ -616,7 +632,7 @@ test("P2-3, P2-4, M-2, M-4, M-5, M-6: room for Updating over the dock, said once
   assert.match(wn, /import "\.\/sync\.css";/);
   assert.match(wn, /setTimeout\(tryWaiting, 0\)/);
   const gate = source("shell/InitialSync.tsx");
-  assert.match(gate, />\s*Try again\s*</);
-  assert.doesNotMatch(gate, />\s*Retry\s*</);
+  assert.match(gate, />\s*\{t\("common\.tryAgain"\)\}\s*</);
+  assert.doesNotMatch(gate, />\s*Retry\s*<|\.retry"/);
   assert.match(source("usage/ShareCard.tsx"), /createMemo\(\(\) => \(props\.open \? shareSvg\(/);
 });

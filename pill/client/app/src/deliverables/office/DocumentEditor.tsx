@@ -225,6 +225,9 @@ import { SESSION_WORDS } from "./refusalWords";
 import { blockNotes, headingLevel } from "./sheetModel";
 import PaginatedDocView, { type PagesPosition } from "./PaginatedDocView";
 import MobileFind from "./MobileFind";
+import { bodyLang } from "../../viz/bodyLang";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./css/document.css";
 import "./docs-parity.css";
 import "./css/redline.css";
@@ -242,21 +245,21 @@ export const MENUS_FOLD_MAX = 1024;
 /** From this surface width a file opened in full, under a mouse, opens its review when it holds changes or open comments. */
 export const REVIEW_OPENS_MIN = 1280;
 
-const KEPT_WORDS = "Kept as it is; edit it in Word";
+const keptWords = () => t("deliverables.write.keptInWord");
 
 const FORMAT_LABELS: Readonly<Record<"bold" | "italic" | "underline" | "strike", string>> = {
-  bold: "Bold",
-  italic: "Italic",
-  underline: "Underline",
-  strike: "Strikethrough",
+  get bold() { return t("deliverables.ed.bold"); },
+  get italic() { return t("deliverables.ed.italic"); },
+  get underline() { return t("deliverables.ed.underline"); },
+  get strike() { return t("deliverables.ed.strikethrough"); },
 };
 
 /** A paragraph's alignments, each a tool of its own: its glyph, and its name (the tip). */
 const ALIGNMENTS = [
-  { id: "left", label: "Align left", icon: "i-al-l" },
-  { id: "center", label: "Center", icon: "i-al-c" },
-  { id: "right", label: "Align right", icon: "i-al-r" },
-  { id: "justify", label: "Justify", icon: "i-al-j" },
+  { id: "left", get label() { return t("deliverables.sheet.alignLeft"); }, icon: "i-al-l" },
+  { id: "center", get label() { return t("deliverables.ed.center"); }, icon: "i-al-c" },
+  { id: "right", get label() { return t("deliverables.sheet.alignRight"); }, icon: "i-al-r" },
+  { id: "justify", get label() { return t("deliverables.ed.justify"); }, icon: "i-al-j" },
 ] as const;
 
 type Range16 = { block: number; from: number; to: number };
@@ -267,95 +270,95 @@ export const RESELECT_MS = 2000;
 
 /** The words of the menu bar, the toolbar and the status bar: Google Docs' and Word's own, so nothing is learnt anew. */
 export const DOCS_WORDS = {
-  menubar: "Menu bar",
-  menus: "Menus",
-  viewOnly: "View only",
-  file: "File",
-  edit: "Edit",
-  view: "View",
-  insert: "Insert",
-  format: "Format",
-  tools: "Tools",
-  download: "Download",
-  undo: "Undo",
-  redo: "Redo",
-  selectAll: "Select all",
-  find: "Find in file",
-  deleteParagraph: "Delete paragraph",
-  editMode: "Edit",
-  printPreview: "Print preview",
-  outline: "Show outline",
-  ruler: "Show ruler",
-  zoom: "Zoom",
-  paragraphBelow: "Paragraph below",
-  bulletItem: "Bulleted item",
-  numberItem: "Numbered item",
-  text: "Text",
-  styles: "Paragraph styles",
-  align: "Align",
-  lists: "Bullets & numbering",
-  bulleted: "Bulleted list",
-  numbered: "Numbered list",
-  noList: "No list",
-  clear: "Clear formatting",
-  sizeUp: "Increase font size",
-  sizeDown: "Decrease font size",
-  size: "Font size",
-  color: "Text colour",
-  wordCount: "Word count",
-  noBullets: "This document defines no bulleted list",
-  noNumbers: "This document defines no numbered list",
-  noStyle: "This document doesn't define this style",
-  selectFirst: "Select the words to format first.",
-  font: "Font",
-  highlight: "Highlight colour",
-  noHighlight: "None",
-  lineSpacing: "Line spacing",
-  indentMore: "Increase indent",
-  indentLess: "Decrease indent",
-  paragraph: "Paragraph",
-  insertGroup: "Insert",
-  table: "Table",
-  insertTable: "Insert table",
-  rule: "Horizontal line",
-  image: "Image…",
-  insertImage: "Insert image",
-  picture: "Picture",
-  pictureTools: "Picture tools",
-  altText: "Alt text",
-  altPlaceholder: "Describe this picture",
-  altSave: "Save",
-  altCancel: "Cancel",
-  deleteImage: "Delete image",
-  resizeImage: "Resize image",
-  pictureChanged: "This picture changed. Select it again.",
-  pictureRetry: "Picture not changed. Try again.",
-  pictureViewOnly: "Picture not changed: the file is view only now",
-  imageTooBig: IMAGE_WORDS.tooBig,
-  imageKind: IMAGE_WORDS.kind,
-  link: "Link",
-  linkField: "Link address",
-  linkApply: "Apply",
-  linkOpen: "Open link",
-  linkRemove: "Remove",
-  linkEdit: "Edit link",
-  linkRemoved: "Remove link",
-  rowAbove: "Insert row above",
-  rowBelow: "Insert row below",
-  rowDelete: "Delete row",
-  colLeft: "Insert column left",
-  colRight: "Insert column right",
-  colDelete: "Delete column",
-  findReplace: "Find and replace",
-  findField: "Find",
-  replaceField: "Replace with",
-  replaceOne: "Replace",
-  replaceAll: "Replace all",
-  matchCase: "Match case",
-  prevMatch: "Previous match",
-  nextMatch: "Next match",
-  closeFind: "Close",
-  showReplace: "Toggle replace",
+  get menubar() { return t("deliverables.ed.menuBar"); },
+  get menus() { return t("deliverables.ed.menus"); },
+  get viewOnly() { return t("deliverables.grid.viewOnly"); },
+  get file() { return t("deliverables.file"); },
+  get edit() { return t("deliverables.edit"); },
+  get view() { return t("deliverables.viewWord"); },
+  get insert() { return t("deliverables.ed.insert"); },
+  get format() { return t("deliverables.ed.format"); },
+  get tools() { return t("deliverables.bar.tools"); },
+  get download() { return t("deliverables.download"); },
+  get undo() { return t("deliverables.undo"); },
+  get redo() { return t("deliverables.redo"); },
+  get selectAll() { return t("deliverables.ed.selectAll"); },
+  get find() { return t("deliverables.bar.findInFile"); },
+  get deleteParagraph() { return t("deliverables.write.deleteParagraph"); },
+  get editMode() { return t("deliverables.edit"); },
+  get printPreview() { return t("deliverables.write.printPreview"); },
+  get outline() { return t("deliverables.write.showOutline"); },
+  get ruler() { return t("deliverables.write.showRuler"); },
+  get zoom() { return t("deliverables.zoom.zoom"); },
+  get paragraphBelow() { return t("deliverables.write.paragraphBelow"); },
+  get bulletItem() { return t("deliverables.write.bulletedItem"); },
+  get numberItem() { return t("deliverables.write.numberedItem"); },
+  get text() { return t("deliverables.ed.text"); },
+  get styles() { return t("deliverables.write.styles"); },
+  get align() { return t("deliverables.ed.align"); },
+  get lists() { return t("deliverables.write.lists"); },
+  get bulleted() { return t("deliverables.write.bulleted"); },
+  get numbered() { return t("deliverables.write.numbered"); },
+  get noList() { return t("deliverables.write.noList"); },
+  get clear() { return t("deliverables.ed.clearFormatting"); },
+  get sizeUp() { return t("deliverables.ed.increaseFontSize"); },
+  get sizeDown() { return t("deliverables.ed.decreaseFontSize"); },
+  get size() { return t("deliverables.ed.fontSize"); },
+  get color() { return t("deliverables.sheet.textColour"); },
+  get wordCount() { return t("deliverables.write.wordCount"); },
+  get noBullets() { return t("deliverables.write.noBullets"); },
+  get noNumbers() { return t("deliverables.write.noNumbers"); },
+  get noStyle() { return t("deliverables.write.noStyle"); },
+  get selectFirst() { return t("deliverables.write.selectWords"); },
+  get font() { return t("deliverables.ed.font"); },
+  get highlight() { return t("deliverables.write.highlight"); },
+  get noHighlight() { return t("deliverables.pr.none"); },
+  get lineSpacing() { return t("deliverables.write.lineSpacing"); },
+  get indentMore() { return t("deliverables.write.indentMore"); },
+  get indentLess() { return t("deliverables.write.indentLess"); },
+  get paragraph() { return t("deliverables.write.paragraph"); },
+  get insertGroup() { return t("deliverables.ed.insert"); },
+  get table() { return t("deliverables.ed.table"); },
+  get insertTable() { return t("deliverables.write.insertTable"); },
+  get rule() { return t("deliverables.write.rule"); },
+  get image() { return t("deliverables.ed.imageEllipsis"); },
+  get insertImage() { return t("deliverables.ed.insertImage"); },
+  get picture() { return t("deliverables.ed.picture"); },
+  get pictureTools() { return t("deliverables.write.pictureTools"); },
+  get altText() { return t("deliverables.write.altText"); },
+  get altPlaceholder() { return t("deliverables.write.describe"); },
+  get altSave() { return t("deliverables.save"); },
+  get altCancel() { return t("deliverables.cancel"); },
+  get deleteImage() { return t("deliverables.write.deleteImage"); },
+  get resizeImage() { return t("deliverables.write.resizeImage"); },
+  get pictureChanged() { return t("deliverables.write.pictureChanged"); },
+  get pictureRetry() { return t("deliverables.write.pictureNot"); },
+  get pictureViewOnly() { return t("deliverables.write.pictureViewOnly"); },
+  get imageTooBig() { return IMAGE_WORDS.tooBig; },
+  get imageKind() { return IMAGE_WORDS.kind; },
+  get link() { return t("deliverables.write.link"); },
+  get linkField() { return t("deliverables.write.linkAddress"); },
+  get linkApply() { return t("deliverables.sheet.apply"); },
+  get linkOpen() { return t("deliverables.write.openLink"); },
+  get linkRemove() { return t("deliverables.remove"); },
+  get linkEdit() { return t("deliverables.write.editLink"); },
+  get linkRemoved() { return t("deliverables.write.removeLink"); },
+  get rowAbove() { return t("deliverables.ed.insertRowAbove"); },
+  get rowBelow() { return t("deliverables.ed.insertRowBelow"); },
+  get rowDelete() { return t("deliverables.grid.deleteRow"); },
+  get colLeft() { return t("deliverables.ed.insertColumnLeft"); },
+  get colRight() { return t("deliverables.ed.insertColumnRight"); },
+  get colDelete() { return t("deliverables.write.deleteColumn"); },
+  get findReplace() { return t("deliverables.ed.findAndReplace"); },
+  get findField() { return t("deliverables.bar.find"); },
+  get replaceField() { return t("deliverables.find.replaceWith"); },
+  get replaceOne() { return t("deliverables.find.replace"); },
+  get replaceAll() { return t("deliverables.find.replaceAll"); },
+  get matchCase() { return t("deliverables.ed.matchCase"); },
+  get prevMatch() { return t("deliverables.bar.previousMatch"); },
+  get nextMatch() { return t("deliverables.bar.nextMatch"); },
+  get closeFind() { return t("deliverables.close"); },
+  get showReplace() { return t("deliverables.write.toggleReplace"); },
   kept: "kept",
   left: "left",
 } as const;
@@ -368,6 +371,28 @@ export const DOCS_WORDS = {
  */
 const findPainted = new Map<string, { all: Range[]; on: Range | null }>();
 type HighlightRegistry = { set: (name: string, h: unknown) => void; delete: (name: string) => void };
+/**
+ * On the elements whose own words a match stepped onto runs through, while it is painted, for Windows' High Contrast alone
+ * (`css/document.css`), as the surface's Find marks its own (`findInFile.ts`). Nothing else reads it.
+ */
+const FIND_ON = "data-dlv-docfind-current";
+let findMarked = new Set<Element>();
+function markFindOn(on: readonly Range[]): void {
+  const now = new Set<Element>();
+  for (const r of on) {
+    const root = r.commonAncestorContainer;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    // A match inside one text node has nothing under it to walk.
+    for (let n = (root.nodeType === Node.TEXT_NODE ? root : walker.nextNode()) as Text | null; n; n = walker.nextNode() as Text | null) {
+      const from = n === r.startContainer ? r.startOffset : 0;
+      const to = n === r.endContainer ? r.endOffset : n.length;
+      if (n.parentElement && to > from && r.intersectsNode(n)) now.add(n.parentElement);
+    }
+  }
+  for (const el of findMarked) if (!now.has(el)) el.removeAttribute(FIND_ON);
+  for (const el of now) if (!el.hasAttribute(FIND_ON)) el.setAttribute(FIND_ON, "");
+  findMarked = now;
+}
 function repaintFind(): void {
   const g = globalThis as { CSS?: { highlights?: HighlightRegistry }; Highlight?: new (...r: Range[]) => unknown };
   const reg = g.CSS?.highlights;
@@ -379,6 +404,7 @@ function repaintFind(): void {
   else reg.delete("dlv-docfind");
   if (on.length) reg.set("dlv-docfind-on", new H(...on));
   else reg.delete("dlv-docfind-on");
+  markFindOn(on);
 }
 let findKeys = 0;
 
@@ -408,12 +434,12 @@ function repaintCommentTarget(): void {
 
 /** A table's row and column tools, in Docs' order: what each stages, its words and its glyph. */
 const TABLE_TOOLS = [
-  { id: "row-above", label: DOCS_WORDS.rowAbove, icon: "i-row-above" },
-  { id: "row-below", label: DOCS_WORDS.rowBelow, icon: "i-row-below" },
-  { id: "row-delete", label: DOCS_WORDS.rowDelete, icon: "i-row-del" },
-  { id: "col-left", label: DOCS_WORDS.colLeft, icon: "i-col-left" },
-  { id: "col-right", label: DOCS_WORDS.colRight, icon: "i-col-right" },
-  { id: "col-delete", label: DOCS_WORDS.colDelete, icon: "i-col-del" },
+  { id: "row-above", get label() { return DOCS_WORDS.rowAbove; }, icon: "i-row-above" },
+  { id: "row-below", get label() { return DOCS_WORDS.rowBelow; }, icon: "i-row-below" },
+  { id: "row-delete", get label() { return DOCS_WORDS.rowDelete; }, icon: "i-row-del" },
+  { id: "col-left", get label() { return DOCS_WORDS.colLeft; }, icon: "i-col-left" },
+  { id: "col-right", get label() { return DOCS_WORDS.colRight; }, icon: "i-col-right" },
+  { id: "col-delete", get label() { return DOCS_WORDS.colDelete; }, icon: "i-col-del" },
 ] as const;
 type TableTool = (typeof TABLE_TOOLS)[number]["id"];
 
@@ -426,15 +452,23 @@ const RULER_TICKS = Array.from({ length: 67 }, (_, k) => {
 /** The input-method check every key handler here makes first (Safari says keyCode 229 after a word is confirmed). */
 const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
-const plural = (n: number, one: string, many = `${one}s`) => `${countWord(n)} ${n === 1 ? one : many}`;
+const COUNTED = {
+  word: ["deliverables.count.wordOne", "deliverables.count.wordMany"],
+  character: ["deliverables.write.characterOne", "deliverables.write.characterMany"],
+  heading: ["deliverables.write.headingOne", "deliverables.write.headingMany"],
+  table: ["deliverables.write.tableOne", "deliverables.write.tableMany"],
+  change: ["deliverables.write.changeOne", "deliverables.write.changeMany"],
+  comment: ["deliverables.write.commentOne", "deliverables.write.commentMany"],
+} as const;
+const plural = (n: number, what: keyof typeof COUNTED): string => t(COUNTED[what][n === 1 ? 0 : 1], { n: countWord(n) });
 
 export const VIEW_WORDS = {
-  group: "Document view",
-  edit: "Edit",
-  text: "Text",
-  pages: "Pages",
-  toEdit: "Switch to Edit",
-  toText: "Switch to Text",
+  get group() { return t("deliverables.doc.documentView"); },
+  get edit() { return t("deliverables.edit"); },
+  get text() { return t("deliverables.ed.text"); },
+  get pages() { return t("deliverables.pdf.pages"); },
+  get toEdit() { return t("deliverables.write.toEdit"); },
+  get toText() { return t("deliverables.write.toText"); },
 } as const;
 
 /** A picture as Edit draws it: its object URL, its size in the file (EMU), what it is said to show, and where it is. */
@@ -879,6 +913,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
 
   /** The counts the status bar and Tools › Word count give. */
   const stats = createMemo(() => wordStats(allBlocks()));
+  /** The language its own words are in, by its first paragraphs. */
+  const wordsLang = createMemo(() => bodyLang(allBlocks().slice(0, 80).map((b) => ("text" in b ? b.text : "")).join("\n")));
   /** Words in the selection, when there is one (Docs' "12 of 340 words"). */
   const selectedWords = createMemo(() => {
     const s = sel();
@@ -1637,10 +1673,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   async function setStyle(key: DocStyleKey): Promise<boolean> {
     const id = ids()[key];
     if (!id) return false;
-    return onParagraph("Paragraph style", (b) => paragraphStyleOps(b.block_index, id));
+    return onParagraph(t("deliverables.write.style"), (b) => paragraphStyleOps(b.block_index, id));
   }
   async function setAlign(a: (typeof ALIGNMENTS)[number]["id"]): Promise<boolean> {
-    return onParagraph("Align", (b) => alignmentOps(b.block_index, a));
+    return onParagraph(t("deliverables.ed.align"), (b) => alignmentOps(b.block_index, a));
   }
   /** The file's lists: undefined while it is read, null where they could not be read. */
   const lists = () => (facts() === undefined ? undefined : (facts()?.lists ?? null));
@@ -2700,7 +2736,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         <button
           type="button"
           class={["dlv-marker", { "is-selected": props.selectedNoteId === n.id, "is-draft": n.batch_state === "draft" }]}
-          aria-label={`Note ${n.number}`}
+          aria-label={t("deliverables.note.numbered", { n: String(n.number) })}
           onClick={(e) => {
             e.stopPropagation();
             props.onNoteSelect(n.id);
@@ -3861,7 +3897,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                 class="dlv-doc-picframe"
                 role={pickable() ? "button" : undefined}
                 tabindex={pickable() ? "0" : undefined}
-                aria-label={pickable() ? (p.alt ? `${DOCS_WORDS.picture}: ${p.alt}` : DOCS_WORDS.picture) : undefined}
+                aria-label={pickable() ? (p.alt ? t("deliverables.list.is", { name: DOCS_WORDS.picture, value: p.alt }) : DOCS_WORDS.picture) : undefined}
                 aria-pressed={pickable() ? (on() ? "true" : "false") : undefined}
                 onClick={(e) => {
                   if (!pickable()) return;
@@ -3960,7 +3996,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         dir={look().dir}
         role={level ? "heading" : undefined}
         aria-level={level || undefined}
-        title={kept() && editable() ? KEPT_WORDS : undefined}
+        title={kept() && editable() ? keptWords() : undefined}
         style={paragraphCss(engine(), ownFormat(b))}
       >
         {/* Its pictures (Track 5A), at their size on the page, never wider than it; outside the words, so offsets hold. */}
@@ -3992,7 +4028,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             class="dlv-office-edit"
             dir={look().isolate ? "ltr" : look().dir}
             rows={1}
-            aria-label={level ? "Heading" : "Paragraph"}
+            aria-label={level ? t("deliverables.write.heading") : t("deliverables.write.paragraph")}
             style={editStyle(b)}
             value={draft()}
             onInput={(e) => {
@@ -4057,7 +4093,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     };
     return (
       // The scroller runs as its table does, so a wide one opens at its first column; the count under it, as the app does.
-      <div class={["dlv-office-tablewrap", { "is-kept": kept(), "is-at": tableAt()?.block === b.block_index, "has-more": !!tableOverflowWords(overflow()) }]} dir={rtl() ? "rtl" : "ltr"} data-table={String(b.block_index)} title={kept() && editable() ? KEPT_WORDS : undefined}>
+      <div class={["dlv-office-tablewrap", { "is-kept": kept(), "is-at": tableAt()?.block === b.block_index, "has-more": !!tableOverflowWords(overflow()) }]} dir={rtl() ? "rtl" : "ltr"} data-table={String(b.block_index)} title={kept() && editable() ? keptWords() : undefined}>
         <table class="dlv-doc-table" style={font()} dir={rtl() ? "rtl" : "ltr"}>
           <tbody>
             <For each={grid()} keyed={false}>
@@ -4094,7 +4130,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                           data-cell={`${r}:${c}`}
                           class={{ "is-editable": editable() && !kept() && !cell().readOnly, "is-cut": editable() && !kept() && cell().readOnly, "is-at": at() && !on(), "is-editing": on() }}
                           aria-readonly={editable() && cell().readOnly ? "true" : undefined}
-                          title={editable() && !kept() && cell().readOnly ? KEPT_WORDS : undefined}
+                          title={editable() && !kept() && cell().readOnly ? keptWords() : undefined}
                           onMouseDown={(e) => {
                             // A press on the cell round its box keeps the caret in it, never commits it.
                             if (on() && !(e.target as Element).closest(".dlv-office-cell-edit")) e.preventDefault();
@@ -4108,7 +4144,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                               class="dlv-office-cell-edit"
                               dir={look().isolate ? "ltr" : look().dir}
                               size={1}
-                              aria-label={`Row ${r + 1}, column ${c + 1}`}
+                              aria-label={t("deliverables.write.cellAt", { r: String(r + 1), c: String(c + 1) })}
                               value={cellDraft()}
                               onInput={(e) => {
                                 cellDraftNow = e.currentTarget.value;
@@ -4607,7 +4643,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
 
   const zoomMenu = () => (
     <Menu>
-      <MenuTrigger class="dlv-tool dlv-docs-zoom" aria-label={`${DOCS_WORDS.zoom}: ${zoomWord(zoom())}`} title={DOCS_WORDS.zoom}>
+      <MenuTrigger class="dlv-tool dlv-docs-zoom" aria-label={t("deliverables.list.is", { name: DOCS_WORDS.zoom, value: zoomWord(zoom()) })} title={DOCS_WORDS.zoom}>
         <span class="dlv-docs-num">{zoomWord(zoom())}</span>
         <Ic i="i-down" />
       </MenuTrigger>
@@ -4621,7 +4657,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const phone = () => props.placement === "mobile";
   const tools = () => (
     <StripHome foot={phone()}>
-    <div class="dlv-office-tools" role="toolbar" aria-label="Document tools" data-scroll-x ref={(el) => setToolRowEl(el)} onPointerDown={capture} data-strip=""
+    <div class="dlv-office-tools" role="toolbar" aria-label={t("deliverables.write.tools")} data-scroll-x ref={(el) => setToolRowEl(el)} onPointerDown={capture} data-strip=""
       onMouseDown={(e) => {
         // A tool pressed while words are being typed keeps the box's focus (and its selection) until the tool has read it.
         if (editNow && (e.target as Element).closest("button")) e.preventDefault();
@@ -4644,7 +4680,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <>
             <Show when={outline().length > 0}>
               <ToolSep class="dlv-office-outline-sep" />
-              <IconTool icon="i-outline" label="Outline" class="dlv-office-outline-toggle" expanded={!outlineHidden()} onClick={toggleOutline} />
+              <IconTool icon="i-outline" label={t("deliverables.write.outline")} class="dlv-office-outline-toggle" expanded={!outlineHidden()} onClick={toggleOutline} />
             </Show>
             {/* Drawn while the file may be edited here, a save on its way included (its tools are off then, never gone). */}
             <Show when={chromeEdit()}>{editTools()}</Show>
@@ -4654,7 +4690,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         <Show when={position()}>
           <span class="dlv-office-pagechip" data-pages={`${position()?.current} / ${position()?.total}`}>
             <span>
-              <span class="u-sr">Page </span>
+              <span class="u-sr">{t("deliverables.page.one")} </span>
               {position()?.current}
               <span aria-hidden="true"> / </span>
               <span class="u-sr"> of </span>
@@ -4745,7 +4781,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         type="button"
         class="dlv-tool dlv-rl-open"
         aria-expanded={reviewShown() ? "true" : "false"}
-        aria-label={reviewCount() ? `${REDLINE_WORDS.review}, ${countWord(reviewCount())}` : REDLINE_WORDS.review}
+        aria-label={reviewCount() ? t("deliverables.list.pair", { a: REDLINE_WORDS.review, b: countWord(reviewCount()) }) : REDLINE_WORDS.review}
         title={REDLINE_WORDS.review}
         onClick={toggleReview}
       >
@@ -4811,17 +4847,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <ToolSep />
       {/* A paragraph's style is said in its own words (Normal text, Heading 1): no glyph says which one it is. */}
       <Menu>
-        <MenuTrigger class="dlv-tool dlv-office-style" disabled={noTools()} aria-label={`Paragraph style: ${styleWord()}`} title="Paragraph style">
+        <MenuTrigger class="dlv-tool dlv-office-style" disabled={noTools()} aria-label={t("deliverables.write.styleIs", { style: styleWord() })} title={t("deliverables.write.style")}>
           <span class="dlv-office-style-word">{styleWord()}</span>
           <Ic i="i-down" />
         </MenuTrigger>
-        <MenuContent class="pop upop dlv-menu dlv-docs-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Paragraph style">
+        <MenuContent class="pop upop dlv-menu dlv-docs-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.write.style")}>
           {styleItems(false)}
         </MenuContent>
       </Menu>
       {/* The font the words are set in, said in its own name and drawn in it; its menu the families the pack draws true. */}
       <Menu>
-        <MenuTrigger class="dlv-tool dlv-docs-font" disabled={noTools()} aria-label={`${DOCS_WORDS.font}: ${fontWord()}`} title={DOCS_WORDS.font} data-unset={toolFont() ? undefined : "true"}>
+        <MenuTrigger class="dlv-tool dlv-docs-font" disabled={noTools()} aria-label={t("deliverables.list.is", { name: DOCS_WORDS.font, value: fontWord() })} title={DOCS_WORDS.font} data-unset={toolFont() ? undefined : "true"}>
           <span class="dlv-docs-font-word">{fontWord()}</span>
           <Ic i="i-down" />
         </MenuTrigger>
@@ -4840,7 +4876,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <ToolGroup label={DOCS_WORDS.size} class="dlv-docs-size">
         <IconTool icon="i-minus" label={DOCS_WORDS.sizeDown} disabled={noTools()} onClick={() => void act("size-down")} />
         <Menu>
-          <MenuTrigger class="dlv-tool dlv-docs-sizebox" disabled={noTools()} aria-label={`${DOCS_WORDS.size}: ${sizeWord()}`} title={DOCS_WORDS.size}>
+          <MenuTrigger class="dlv-tool dlv-docs-sizebox" disabled={noTools()} aria-label={t("deliverables.list.is", { name: DOCS_WORDS.size, value: sizeWord() })} title={DOCS_WORDS.size}>
             <span class="dlv-docs-num">{sizeWord()}</span>
           </MenuTrigger>
           <MenuContent class="pop upop dlv-menu dlv-docs-pop dlv-docs-sizes" side="bottom" align="center" sideOffset={4} collisionPadding={8} aria-label={DOCS_WORDS.size}>
@@ -4862,14 +4898,14 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const formatTools = () => (
     <>
       <ToolSep />
-      <ToolGroup label="Format">
-        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label="Bold" title={keyTip("Bold", "mod+b")} disabled={noTools()} pressed={!!toolFormat()?.bold} onPressedChange={() => void act("bold")}>
+      <ToolGroup label={t("deliverables.ed.format")}>
+        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label={t("deliverables.ed.bold")} title={keyTip(t("deliverables.ed.bold"), "mod+b")} disabled={noTools()} pressed={!!toolFormat()?.bold} onPressedChange={() => void act("bold")}>
           <Ic i="i-bold" />
         </Toggle>
-        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label="Italic" title={keyTip("Italic", "mod+i")} disabled={noTools()} pressed={!!toolFormat()?.italic} onPressedChange={() => void act("italic")}>
+        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label={t("deliverables.ed.italic")} title={keyTip(t("deliverables.ed.italic"), "mod+i")} disabled={noTools()} pressed={!!toolFormat()?.italic} onPressedChange={() => void act("italic")}>
           <Ic i="i-italic" />
         </Toggle>
-        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label="Underline" title={keyTip("Underline", "mod+u")} disabled={noTools()} pressed={!!toolFormat()?.underline} onPressedChange={() => void act("underline")}>
+        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label={t("deliverables.ed.underline")} title={keyTip(t("deliverables.ed.underline"), "mod+u")} disabled={noTools()} pressed={!!toolFormat()?.underline} onPressedChange={() => void act("underline")}>
           <Ic i="i-underline" />
         </Toggle>
         {/* Under a finger Link sits here, beside B, I and U, never a long scroll away at the strip's end (Track 5A); and
@@ -4881,7 +4917,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <Ic i="i-image" />
           </button>
         </Show>
-        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label="Strikethrough" title={keyTip("Strikethrough", "mod+shift+x")} disabled={noTools()} pressed={!!toolFormat()?.strike} onPressedChange={() => void act("strike")}>
+        <Toggle class="dlv-tool is-icon dlv-office-fmt" aria-label={t("deliverables.ed.strikethrough")} title={keyTip(t("deliverables.ed.strikethrough"), "mod+shift+x")} disabled={noTools()} pressed={!!toolFormat()?.strike} onPressedChange={() => void act("strike")}>
           <Ic i="i-strike" />
         </Toggle>
         {/* Text colour: the letter over a bar of the colour in force; the palette is Docs' own. */}
@@ -4922,7 +4958,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     <>
       <ToolSep />
       {/* Each alignment a press away, drawn as the lines it makes, the paragraph's own one on: no menu between the two. */}
-      <ToolGroup label="Align" class="dlv-docs-align">
+      <ToolGroup label={t("deliverables.ed.align")} class="dlv-docs-align">
         <For each={ALIGNMENTS}>
           {(a) => (
             <IconTool icon={a.icon} label={a.label} pressed={toolAlign() === a.id} disabled={noTools()} onClick={() => void act(`align-${a.id}`)} />
@@ -4948,7 +4984,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         </button>
       </ToolGroup>
       <ToolSep />
-      <ToolGroup label="Lists">
+      <ToolGroup label={t("deliverables.write.listGroup")}>
         <button
           type="button"
           class="dlv-tool is-icon"
@@ -5218,12 +5254,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
               }}
             />
             <Show when={findKept() > 0}>
-              <span class="dlv-docfind-kept" title={KEPT_WORDS}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
+              <span class="dlv-docfind-kept" title={keptWords()}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
             </Show>
             <Show when={findLeft() > 0}>
               <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}><bdi dir="ltr">{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</bdi></span>
             </Show>
-            <button type="button" class="dlv-tool dlv-docfind-act" disabled={replaceOff() || !activeMatch()?.editable} aria-busy={replacing() ? "true" : undefined} title={activeMatch() && !activeMatch()!.editable ? KEPT_WORDS : undefined} onClick={() => void replaceCurrent()}>
+            <button type="button" class="dlv-tool dlv-docfind-act" disabled={replaceOff() || !activeMatch()?.editable} aria-busy={replacing() ? "true" : undefined} title={activeMatch() && !activeMatch()!.editable ? keptWords() : undefined} onClick={() => void replaceCurrent()}>
               {DOCS_WORDS.replaceOne}
             </button>
             <button type="button" class="dlv-tool dlv-docfind-act" disabled={replaceOff() || matches().length === 0} aria-busy={replacing() ? "true" : undefined} onClick={() => void replaceEvery()}>
@@ -5285,13 +5321,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
               oneOff: replaceOff() || !activeMatch()?.editable,
               allOff: replaceOff() || matches().length === 0,
               busy: replacing(),
-              oneTitle: activeMatch() && !activeMatch()!.editable ? KEPT_WORDS : undefined,
+              oneTitle: activeMatch() && !activeMatch()!.editable ? keptWords() : undefined,
               ref: (el) => (replaceInput = el),
               inputClass: "dlv-docfind-input",
               note: (
                 <>
                   <Show when={findKept() > 0}>
-                    <span class="dlv-docfind-kept" title={KEPT_WORDS}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
+                    <span class="dlv-docfind-kept" title={keptWords()}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
                   </Show>
                   <Show when={findLeft() > 0}>
                     <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}><bdi dir="ltr">{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</bdi></span>
@@ -5322,10 +5358,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const statusBar = () => (
     <footer class="dlv-docs-status">
       <Popover open={wordCountOpen()} onOpenChange={(open: boolean) => setWordCountOpen(open)}>
-        <PopoverTrigger class="dlv-docs-status-counts" aria-label={`${DOCS_WORDS.wordCount}: ${plural(stats().words, "word")}`}>
+        <PopoverTrigger class="dlv-docs-status-counts" aria-label={t("deliverables.list.is", { name: DOCS_WORDS.wordCount, value: plural(stats().words, "word") })}>
           {/* The counts are clipped on a line of their own, so the button's press may reach past it under a finger. */}
           <span class="dlv-docs-status-text">
-          <span class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? plural(stats().words, "word") : `${countWord(selectedWords()!)} of ${plural(stats().words, "word")}`}</bdi></span>
+          <span class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? plural(stats().words, "word") : t("deliverables.write.wordsOf", { n: countWord(selectedWords()!), words: plural(stats().words, "word") })}</bdi></span>
           <span class="dlv-docs-dot" aria-hidden="true">·</span>
           <span class="dlv-docs-num"><bdi dir="ltr">{plural(stats().characters, "character")}</bdi></span>
           <Show when={stats().headings > 0}>
@@ -5355,20 +5391,20 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <p class="dlv-docs-wc-title">{DOCS_WORDS.wordCount}</p>
           <dl class="dlv-docs-wc-rows">
             <Show when={position()}>
-              <dt>Pages</dt>
+              <dt>{t("deliverables.pdf.pages")}</dt>
               <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(position()!.total)}</bdi></dd>
             </Show>
-            <dt>Words</dt>
-            <dd class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? countWord(stats().words) : `${countWord(selectedWords()!)} of ${countWord(stats().words)}`}</bdi></dd>
-            <dt>Characters</dt>
+            <dt>{t("deliverables.write.words")}</dt>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? countWord(stats().words) : t("deliverables.write.countOf", { n: countWord(selectedWords()!), all: countWord(stats().words) })}</bdi></dd>
+            <dt>{t("deliverables.write.characters")}</dt>
             <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().characters)}</bdi></dd>
-            <dt>Characters excluding spaces</dt>
+            <dt>{t("deliverables.write.charactersNoSpaces")}</dt>
             <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().charactersNoSpaces)}</bdi></dd>
-            <dt>Paragraphs</dt>
+            <dt>{t("deliverables.write.paragraphs")}</dt>
             <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().paragraphs)}</bdi></dd>
-            <dt>Headings</dt>
+            <dt>{t("deliverables.write.headings")}</dt>
             <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().headings)}</bdi></dd>
-            <dt>Tables</dt>
+            <dt>{t("deliverables.feature.tables")}</dt>
             <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().tables)}</bdi></dd>
           </dl>
         </PopoverContent>
@@ -5378,11 +5414,11 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   );
 
   const page = () => (
-    <article ref={(el) => (article = el)} class="dlv-paper dlv-doc dlv-office-doc" data-paper={props.dimPaper ? "dim" : "white"} data-editable={editable() ? "true" : undefined} data-follow={followTap() ? "true" : undefined} onMouseDown={onDocMouseDown} onMouseUp={onDocMouseUp}>
+    <article ref={(el) => (article = el)} class="dlv-paper dlv-doc dlv-office-doc" lang={wordsLang()} data-paper={props.dimPaper ? "dim" : "white"} data-editable={editable() ? "true" : undefined} data-follow={followTap() ? "true" : undefined} onMouseDown={onDocMouseDown} onMouseUp={onDocMouseUp}>
       <For each={blocks()}>{(b) => (b.kind === "table" ? table(b) : paragraph(b))}</For>
       <Show when={allBlocks().length > DOC_BLOCKS_MOST}>
         <p class="dlv-state" role="note">
-          <bdi dir="ltr">Showing the first {DOC_BLOCKS_MOST.toLocaleString("en-US")} blocks.</bdi>
+          <bdi dir="ltr">{t("deliverables.write.firstBlocks", { n: DOC_BLOCKS_MOST.toLocaleString("en-US") })}</bdi>
         </p>
       </Show>
     </article>
@@ -5468,7 +5504,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           fallback={<PaginatedDocView bytes={() => props.api.view().bytes} leaveLabel={flowWord() === VIEW_WORDS.edit ? VIEW_WORDS.toEdit : VIEW_WORDS.toText} onLeave={() => showFlow(true)} onPosition={setPosition} dimPaper={props.dimPaper} zoom={zoom} />}
         >
           <Show when={!props.compact && outline().length > 0}>
-            <nav class="dlv-office-outline" aria-label="Outline" data-open={outlineOpen() ? "true" : "false"}>
+            <nav class="dlv-office-outline" aria-label={t("deliverables.write.outline")} data-open={outlineOpen() ? "true" : "false"}>
               <ol>
                 <For each={outline()}>
                   {(o) => (

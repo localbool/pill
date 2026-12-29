@@ -3,8 +3,14 @@
 // tests"), which steps are the harness's own plumbing (`visibility: "internal"`), and the display-side cleanup for an
 // older transcript whose actions carry none of that (`cleanActionLabel`), and for a background command's title
 // (`humanizeJobCommand`). Pure: no
-// module of the app is imported but a tool's bare name (`toolId.ts`), so `blocks.ts` and the tests read it as it is.
+// module of the app is imported but a tool's bare name (`toolId.ts`) and an action's words in the app's own language
+// (`actionWords.ts`), so `blocks.ts` and the tests read it as it is.
+//
+// All that reads a line (its kind, how many files, whether it ran tests, its settling) reads the English the transcript
+// keeps. Only what is drawn is said in the app's language: `saidLabel`, `saidStep`, `saidVerb`, `saidJob` and the lines
+// that sum up a run. Never hand one of those back to anything here.
 
+import { actionWord, fileVerbSaid, jobTitleSaid, lineSaid, rollupSaid } from "./actionWords";
 import { bareToolId } from "./toolId";
 
 export { bareToolId };
@@ -182,6 +188,8 @@ export interface ActionFacts {
   text: string;
   category?: ActionCategory;
   toolId?: string;
+  /** No action of its own: it stands for this many more, said as a count and of no kind (a script's steps past those kept). */
+  more?: number;
 }
 
 /**
@@ -206,7 +214,7 @@ const TESTS_SAID = /^(?:Ran|Run|Running|Reran|Rerunning)\b.*\btests\b/i;
 /** A command or a label that runs tests: "mkdir test" and "cd tests" do not. */
 export const isTestRun = (label: string): boolean => TEST_RUNNER.test(label) || TESTS_SAID.test(label.trim());
 
-/** How many files a label says it touched ("Read 6 files", "Changed 3 files"): one when it says no number. */
+/** How many files a label says it touched ("Read 6 files", "Changed 3 files"): one when it says no number. Kept English alone. */
 function filesSaid(label: string): number {
   const m = /\b(\d{1,4}) files\b/i.exec(label);
   const n = m ? Number(m[1]) : 1;
@@ -257,31 +265,50 @@ function phrase(category: ActionCategory, n: number, labels: string[]): string {
   }
 }
 
+/** What a kind's phrase counts, for the app's own language: files where its labels say files, tests where all of them ran some. */
+function counts(category: ActionCategory, labels: string[]): { kind: string; n: number } {
+  if (category === "read" || category === "edit") return { kind: category, n: labels.reduce((sum, l) => sum + filesSaid(l), 0) };
+  if (category === "run" && labels.length > 0 && labels.every(isTestRun)) return { kind: "tests", n: labels.length };
+  return { kind: category, n: labels.length };
+}
+
 /** At most this many kinds are named in a run's line; the rest are counted. */
 export const PHRASES_MOST = 3;
 
 /**
  * What a run of actions did, in a line: each kind once, in the order it first came, in the past tense, joined by
  * commas ("Read 4 files, edited 2 files, ran tests"), the actions past the first `PHRASES_MOST` kinds counted
- * (", and 3 more"). Never says a failure, never a mid-dot. "" for no actions.
+ * (", and 3 more"), with those a line only counts (`more`). Never says a failure, never a mid-dot. "" for no actions.
+ * In Chinese one 已 stands in front of them all (`已读取 4 个文件，编辑 2 个文件，运行测试`).
  */
 export function summarizeActions(actions: readonly ActionFacts[]): string {
   const order: ActionCategory[] = [];
   const by = new Map<ActionCategory, string[]>();
+  let past = 0;
   for (const a of actions) {
+    if (a.more !== undefined) {
+      past += a.more;
+      continue;
+    }
     const c = effectiveCategory(a);
     if (!by.has(c)) (order.push(c), by.set(c, []));
     by.get(c)!.push(a.text);
   }
   if (!order.length) return "";
-  const named = order.slice(0, PHRASES_MOST).map((c) => phrase(c, by.get(c)!.length, by.get(c)!));
-  const rest = order.slice(PHRASES_MOST).reduce((sum, c) => sum + by.get(c)!.length, 0);
+  const shown = order.slice(0, PHRASES_MOST);
+  const rest = order.slice(PHRASES_MOST).reduce((sum, c) => sum + by.get(c)!.length, past);
+  const said = rollupSaid(shown.map((c) => counts(c, by.get(c)!)), rest);
+  if (said) return said;
+  const named = shown.map((c) => phrase(c, by.get(c)!.length, by.get(c)!));
   const line = named.join(", ") + (rest > 0 ? `, and ${rest} more` : "");
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /** The words of a quiet disclosure of plumbing steps. */
-export const internalStepsWords = (n: number): string => (n === 1 ? "1 internal step" : `${n} internal steps`);
+export const internalStepsWords = (n: number): string => actionWord("internalSteps", { n }) ?? (n === 1 ? "1 internal step" : `${n} internal steps`);
+
+/** The words of thoughts alone. */
+const thoughtWord = (): string => actionWord("thought") ?? "Thought";
 
 /** A run of work's pieces, as `summarizeWork` reads them. */
 export interface WorkPiece extends ActionFacts {
@@ -303,8 +330,9 @@ export function summarizeWork<T extends WorkPiece>(items: readonly T[]): { line:
   for (const i of items) (isInternalAction(i) ? internal : visible).push(i);
   const actions = visible.filter((i) => i.kind === "action");
   const failed = items.filter((i) => i.kind === "action" && i.state === "failed").length;
-  let line = summarizeActions(actions);
-  if (!line && visible.some((i) => i.kind === "thought")) line = "Thought";
+  // A counted line beside plumbing alone names no kind: the run says that line's own words.
+  let line = summarizeActions(actions) || (actions[0] ? saidLabel(actions[0]) : "");
+  if (!line && visible.some((i) => i.kind === "thought")) line = thoughtWord();
   if (!line && internal.length) line = internalStepsWords(internal.length);
   return { line, failed, visible, internal };
 }
@@ -323,7 +351,7 @@ export function summarizeTraceSteps(rows: readonly TraceStepFacts[]): string {
   const calls = rows.filter((r) => r.kind === "call" && !isInternalAction(r));
   const line = summarizeActions(calls.map((r) => ({ text: r.label ?? "", category: r.category, toolId: r.tool || undefined })));
   if (line) return line;
-  if (rows.some((r) => r.kind === "thinking")) return "Thought";
+  if (rows.some((r) => r.kind === "thinking")) return thoughtWord();
   const internal = rows.filter((r) => isInternalAction(r)).length;
   return internal ? internalStepsWords(internal) : "";
 }
@@ -394,10 +422,35 @@ export function cleanActionLabel(label: string | null | undefined, state?: strin
   return t;
 }
 
-/** An action's line: as the node narrated it, or, for one from before it did, cleaned (`cleanActionLabel`). */
+/**
+ * An action's line in the transcript's English: as the node narrated it, or, for one from before it did, cleaned
+ * (`cleanActionLabel`). It is what a line is read by (`fileActionParts`); `saidLabel` is what is drawn.
+ */
 export function shownLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string }): string {
   return item.category || item.toolId ? item.text : cleanActionLabel(item.text, item.state);
 }
+
+/** An action's line as it is drawn, in the app's language: `shownLabel` in English, and for words of the agent's own. */
+export function saidLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string; more?: number }): string {
+  if (item.more) {
+    const more = actionWord("moreSteps", { n: item.more });
+    if (more) return more;
+  }
+  const label = shownLabel(item);
+  return lineSaid(label, settleProgressiveLabel, { toolId: item.toolId, category: item.category }) ?? label;
+}
+
+/** A sub-agent's step, kept as its line alone, as it is drawn: cleaned (`cleanActionLabel`), in the app's language. */
+export function saidStep(label: string | null | undefined, state?: string | null, facts: { category?: ActionCategory; toolId?: string } = {}): string {
+  const clean = cleanActionLabel(label, state);
+  return lineSaid(clean, settleProgressiveLabel, facts) ?? clean;
+}
+
+/** The verb of a line whose file is a chip of its own (`fileActionParts`), and what is drawn after the chip. */
+export const saidVerb = (verb: string): { verb: string; after: string } => fileVerbSaid(verb, settleProgressiveLabel) ?? { verb, after: "" };
+
+/** A background command's title as it is drawn: what a well-known command does, in the app's language, else as it is. */
+export const saidJob = (title: string): string => jobTitleSaid(title) ?? title;
 
 // ── Settling a running line: a port of the node's own (`crates/node/src/action_label.rs`, `settle`) ────────────────
 // The three tables are the node's, word for word; a test reads them from that file so the two never drift.

@@ -517,6 +517,9 @@ impl Feed {
         if let Some(until) = self.minting.waiting(&account.credential, now) {
             return Err(CredentialError::Later(format!("its key is minted again after a failed mint, in {} s", (until - now + 999) / 1000)));
         }
+        // Never while a move copies the hub: a key minted then would be kept
+        // nowhere, and the one held may end with it.
+        self.keys.stays().map_err(|why| CredentialError::Later(format!("its key is not minted now: {why}")))?;
         let minted = match mint(held.access.clone(), descriptor.clone(), now).await {
             Ok(minted) => minted,
             Err(crate::oauth::Unminted::Later(why)) => {
@@ -539,7 +542,7 @@ impl Feed {
             return Err(CredentialError::SignIn(why));
         }
         held.take_minted(&minted, now);
-        match self.keys.put_secret_if(&account.credential, &held.to_secret(), kept, now) {
+        match self.keys.write(|keys| keys.put_secret_if(&account.credential, &held.to_secret(), kept, now)).await {
             Ok(Some(_)) => {
                 self.minting.forgive(&account.credential);
                 if let Some(told) = self.minting.on_new_key.get() {
@@ -982,6 +985,9 @@ impl Feed {
         if refused && matches!(*last, Some((renewed, at)) if renewed == kept && self.clock.now() - at < RENEWED_LATELY_MS) {
             return Err(CredentialError::SignIn("its provider refused a token it had just renewed: sign in again".into()));
         }
+        // Never while a move copies the hub, nor once it has moved: a refresh
+        // token is good once, and the copy holds this one.
+        self.keys.stays().map_err(|why| CredentialError::Later(format!("its sign-in is not renewed now: {why}")))?;
         let fresh = match self.renewer.renew(&held, self.clock.now()).await {
             Ok(fresh) => fresh,
             Err(Unrenewed::Refused(why)) => {
@@ -997,7 +1003,7 @@ impl Feed {
             Err(Unrenewed::Later(why)) => return Err(CredentialError::Later(format!("its sign-in could not be renewed now: {why}"))),
         };
         let now = self.clock.now();
-        match self.keys.put_secret_if(&account.credential, &fresh.to_secret(), kept, now) {
+        match self.keys.write(|keys| keys.put_secret_if(&account.credential, &fresh.to_secret(), kept, now)).await {
             Ok(Some(newer)) => {
                 *last = Some((newer, now));
                 Ok(Self::held(&fresh, newer))
@@ -1121,7 +1127,32 @@ pub struct Keeping {
     /// The most such a gateway is left as it is while the hub runs on
     /// probation after an update ([`PROBATION_MOST`]).
     pub probation_most: Duration,
+    /// How a kept port found taken is looked at again before it is given up
+    /// for another ([`PORT_RETRY`]).
+    pub port_retry: PortRetry,
 }
+
+impl Keeping {
+    /// Whether the port is the hub's to choose, and to change: none is named.
+    fn picks_port(&self) -> bool {
+        self.listen.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0)
+    }
+}
+
+/// How often, and how far apart, a kept port is looked at before it is
+/// taken for another program's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortRetry {
+    /// Looks in all; at least one is made.
+    pub looks: u32,
+    /// The wait between two of them.
+    pub every: Duration,
+}
+
+/// A port taken only for a moment (it is one the system hands out, so
+/// another program's outgoing connection may be given it) is waited for
+/// this long, 0.8 s in all, before the gateway is moved off it.
+pub const PORT_RETRY: PortRetry = PortRetry { looks: 5, every: Duration::from_millis(200) };
 
 pub const LINK_SOCKET: &str = "gateway.sock";
 pub const SETUP_FILE: &str = "gateway.json";
@@ -1135,6 +1166,9 @@ pub const SPOOL_FILE: &str = "gateway.spool";
 /// Which program file the running gateway was started from: its process id
 /// and the file's identity as it was just before the start.
 pub const PROGRAM_FILE: &str = "gateway.program";
+/// The next [`PROGRAM_FILE`], until it is whole and renamed into its place.
+/// A snapshot never carries a `.partial`.
+const PROGRAM_PARTIAL: &str = "gateway.program.partial";
 
 /// The most a gateway running an older program file than the one on disk is
 /// given to finish the answers under way (a gateway that drains), before it
@@ -1145,6 +1179,8 @@ pub const DRAIN_MOST: Duration = Duration::from_secs(120);
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// How long a gateway told to stop is given before it is killed.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long one that was killed is waited for.
+const KILL_WAIT: Duration = Duration::from_secs(2);
 /// The watchdog's file of an update on probation, under the hub's folder:
 /// while it is there, the hub that runs may yet be rolled back.
 pub const PENDING_FILE: &str = "upgrade/pending.json";
@@ -1166,17 +1202,26 @@ pub(crate) fn probation_holds(pending: &Path) -> bool {
     }
 }
 
-/// Whether the watchdog has moved an update's probation ([`PENDING_FILE`]
-/// at `pending`) on to the gateway's stage, now or before a reload or a
+/// Whether the watchdog knows an update's probation ([`PENDING_FILE`] at
+/// `pending`) to have started a gateway, now or before a reload, a stop or a
 /// restart of its own: its `stage` is [`PENDING_STAGE_GATEWAY`], or it says
-/// `gateway_entered`. A gateway on the program file on disk, or one started
-/// fresh, may then be one the update started, not yet seen to come up: it
-/// is watched as a replacement is.
+/// `gateway_entered` (that stage was entered, or a hub said in its own stage
+/// that it had started a replacement already). A gateway on the program file
+/// on disk may then be that one, not yet seen to come up: it is watched as a
+/// replacement is. One started before the watchdog asked is known by its
+/// record ([`awaits_hello`]).
 pub(crate) fn pending_gateway_entered(pending: &Path) -> bool {
     std::fs::read(pending)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|p| p["stage"] == PENDING_STAGE_GATEWAY || p["gateway_entered"] == true)
+}
+
+/// Which update is on probation ([`PENDING_FILE`] at `pending`): when it
+/// began (`at`), which the watchdog keeps through every reload and restart.
+/// None: no update is, or its file does not say.
+fn pending_at(pending: &Path) -> Option<i64> {
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(pending).ok()?).ok()?["at"].as_i64()
 }
 
 /// Where the replacement of a gateway on another program file is, as
@@ -1200,7 +1245,8 @@ pub enum Upgrade {
     Starting,
     /// It has.
     Ready,
-    /// It is in trouble: it never said hello, or keeps exiting.
+    /// It is in trouble: it never said hello, keeps exiting or cannot be
+    /// started.
     Degraded,
 }
 
@@ -1264,11 +1310,17 @@ struct Process {
     /// The gateway running now runs another program file than the one on
     /// disk, and is to be replaced (it waits for probation, or drains).
     stale: Option<String>,
-    /// A gateway was started in place of one on another program file and
-    /// has not yet run well: watched for trouble.
+    /// A gateway was started in place of one on another program file, or as
+    /// this hub's first while an update is on probation, and has not yet run
+    /// well: watched for trouble.
     replacing: bool,
-    /// Times in a row that gateway exited before it ran well.
+    /// Times in a row that gateway exited before it ran well, or could not
+    /// be started.
     quick_exits: u32,
+    /// One of them did start, and exited before it ran well or said no hello
+    /// in time: a hello alone does not end that trouble, as it does that of
+    /// starts that failed ([`Process::heard_hello`]).
+    ran_badly: bool,
     /// What went wrong with it, while it is so.
     recycle_degraded: Option<String>,
     /// Where replacing a gateway on another program file is; trouble
@@ -1282,6 +1334,28 @@ impl Process {
             Some(_) => Upgrade::Degraded,
             None => self.upgrade,
         }
+    }
+
+    /// Its trouble is over, or a gateway is watched anew: nothing is held
+    /// against it.
+    fn trouble_over(&mut self) {
+        self.quick_exits = 0;
+        self.ran_badly = false;
+        self.recycle_degraded = None;
+    }
+
+    /// The gateway watched said hello. Where all that went wrong before was
+    /// that it could not be started, it could now, and that is over: true
+    /// when it had been said to be in trouble for it. Any other trouble
+    /// stays until one runs well.
+    fn heard_hello(&mut self) -> bool {
+        self.upgrade = Upgrade::Ready;
+        if self.ran_badly {
+            return false;
+        }
+        let was = self.recycle_degraded.is_some();
+        self.trouble_over();
+        was
     }
 }
 
@@ -1305,7 +1379,8 @@ pub struct KeptView {
     /// and is to be replaced: why, while it is so.
     pub stale: Option<String>,
     /// The gateway started in its place is in trouble (it never said hello,
-    /// or keeps exiting): what, until it runs well.
+    /// or keeps exiting): what, until it runs well. Or it could not be
+    /// started: until one says hello.
     pub recycle_degraded: Option<String>,
     /// Where replacing a gateway on another program file is: what
     /// `/healthz` says as `gateway_upgrade`.
@@ -1324,32 +1399,123 @@ pub struct KeptView {
 /// Told whether cloud sandboxes' tunnelled model requests may go to the
 /// gateway, and where: `Ok(base)`, or why not.
 type OnTunnel = Arc<dyn Fn(Result<String, String>) + Send + Sync>;
+/// Told where the gateway takes model requests.
+type OnAddress = Arc<dyn Fn(SocketAddr) + Send + Sync>;
 
-/// Whether cloud sandboxes' tunnelled model requests may go to the gateway
-/// now, by what it last said of where it listens.
+/// Where the gateway is to listen, and whether cloud sandboxes' tunnelled
+/// model requests may go to it now, by what it last said of where it does.
 struct TunnelState {
-    /// `Ok("http://<loopback>:<port>")`, or why not.
+    /// See [`Kept::address`].
+    address: SocketAddr,
+    /// See [`Kept::tunnel_address`].
+    tunnel: Option<SocketAddr>,
+    /// `Ok("http://<loopback>:<port>")`, or why not. Never `Ok` before the
+    /// gateway has said it listens there ([`tunnel_status_of`]).
     status: Result<String, String>,
     /// What the gateway said it could not listen on, where it could not.
     failed_optional: Vec<FailedListener>,
+    /// The gateway running now is about to be told to stop: whatever it
+    /// says of where it listens is no longer heard ([`Listens::going`]).
+    going: bool,
     /// Told each time the gateway says where it listens.
     observers: Vec<OnTunnel>,
+    /// Told each time the gateway is moved to another address.
+    address_observers: Vec<OnAddress>,
 }
 
-/// Changes the tunnel's state with `change`, then tells every observer the
-/// status as it is now. Observers are told one at a time and in order
-/// (`notify` is held throughout), with `state` let go of first: an observer
-/// may read the keeper (`Kept::tunnel_status`, `Kept::view`), but must not
-/// add an observer (`Kept::on_tunnel_status`).
-fn tell_tunnel(notify: &Mutex<()>, state: &Mutex<TunnelState>, change: impl FnOnce(&mut TunnelState)) {
-    let _one = notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (status, observers) = {
-        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        change(&mut state);
-        (state.status.clone(), state.observers.clone())
-    };
-    for observer in &observers {
-        observer(status.clone());
+/// [`TunnelState`], and who is told of it.
+struct Listens {
+    /// Never held while an observer is told.
+    state: Mutex<TunnelState>,
+    /// Held while observers are told ([`Listens::tell`]), so they are told
+    /// one at a time and in order. Taken before `state`, never after.
+    notify: Mutex<()>,
+}
+
+impl Listens {
+    /// A gateway to listen at `address`, that has not said it does yet.
+    fn new(address: SocketAddr, tunnel: Option<SocketAddr>) -> Listens {
+        Listens {
+            state: Mutex::new(TunnelState {
+                address,
+                tunnel,
+                status: tunnel_status_of(address, tunnel, &BoundListeners::default()),
+                failed_optional: Vec::new(),
+                going: false,
+                observers: Vec::new(),
+                address_observers: Vec::new(),
+            }),
+            notify: Mutex::new(()),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, TunnelState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn address(&self) -> SocketAddr {
+        self.state().address
+    }
+
+    /// Changes the state with `change`, then tells every observer how it is
+    /// now: where the gateway is, if that changed, then the tunnel's
+    /// status. Observers are told one at a time and in order (`notify` is
+    /// held throughout), with `state` let go of first: an observer may read
+    /// the keeper (`Kept::tunnel_status`, `Kept::view`), but must not add
+    /// an observer (`Kept::on_tunnel_status`, `Kept::on_address`).
+    fn tell(&self, change: impl FnOnce(&mut TunnelState)) {
+        let _one = self.notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (address, status, observers, moved) = {
+            let mut state = self.state();
+            let before = state.address;
+            change(&mut state);
+            let moved = if state.address == before { Vec::new() } else { state.address_observers.clone() };
+            (state.address, state.status.clone(), state.observers.clone(), moved)
+        };
+        for observer in &moved {
+            observer(address);
+        }
+        for observer in &observers {
+            observer(status.clone());
+        }
+    }
+
+    /// The gateway said it listens on `bound` alone; with none, it is gone,
+    /// or has not said. One that is going is not heard.
+    fn heard(&self, bound: BoundListeners) {
+        self.tell(|state| {
+            let bound = if state.going { BoundListeners::default() } else { bound };
+            state.status = tunnel_status_of(state.address, state.tunnel, &bound);
+            // Said loudly where sandboxes are told (`SandboxLinks::set_tunnel`).
+            state.failed_optional = bound.failed_optional;
+        });
+    }
+
+    /// The gateway is about to be told to stop: nothing is sent to it from
+    /// now on. It lets go of its port before its process and its link end,
+    /// and one from before gateways said so as they stop would be sent
+    /// requests until then. Nor is it heard if it says again meanwhile (its
+    /// link made anew, say), until another is started
+    /// ([`Listens::starting`]).
+    fn going(&self) {
+        self.state().going = true;
+        self.heard(BoundListeners::default());
+    }
+
+    /// Another gateway is about to be started: what it says is heard.
+    fn starting(&self) {
+        self.state().going = false;
+    }
+
+    /// The gateway is to listen elsewhere from its next start on: nothing
+    /// is sent there until it says it does.
+    fn moved(&self, address: SocketAddr, tunnel: Option<SocketAddr>) {
+        self.tell(|state| {
+            state.address = address;
+            state.tunnel = tunnel;
+            state.status = tunnel_status_of(address, tunnel, &BoundListeners::default());
+            state.failed_optional = Vec::new();
+        });
     }
 }
 
@@ -1359,14 +1525,8 @@ pub struct Kept {
     link: Arc<HubLink>,
     /// The hub's folder, where the gateway's setup and process id are.
     data: PathBuf,
-    address: SocketAddr,
-    /// See [`Kept::tunnel_address`].
-    tunnel: Option<SocketAddr>,
-    /// See [`Kept::on_tunnel_status`]. Never held while an observer is told.
-    tunnel_state: Arc<Mutex<TunnelState>>,
-    /// Held while observers are told ([`tell_tunnel`]), so they are told one
-    /// at a time and in order. Taken before `tunnel_state`, never after.
-    tunnel_notify: Arc<Mutex<()>>,
+    /// See [`Kept::address`] and [`Kept::on_tunnel_status`].
+    listens: Arc<Listens>,
     process: Arc<Mutex<Process>>,
     stopping: Arc<AtomicBool>,
     /// The hub's start failed: a gateway the keeper starts from now on is
@@ -1409,20 +1569,97 @@ fn private(path: &Path, text: &str) -> Result<(), String> {
 
 /// The address the gateway listens on: as it is set, with a free port
 /// chosen once and kept where none is named.
-fn address(keeping: &Keeping) -> Result<SocketAddr, String> {
+///
+/// A kept port another program has taken since is given up for a new one,
+/// kept in its place ([`another_port`]), once it was looked at a few times
+/// ([`still_taken`]): the gateway does not start without this address, and
+/// would exit and be started again on it for as long as it is taken. One
+/// held by `held`, the gateway that is running now, stays. So does one that
+/// cannot be bound for another reason (its IP is not up yet, as a tailnet's
+/// may not be while the machine starts): no other port would do better, and
+/// the gateway is started again until it can. A port that is named is never
+/// changed. One lost later, while the hub runs, is left the same way
+/// ([`leave_taken_port`]).
+fn address(keeping: &Keeping, held: &dyn Fn(SocketAddr) -> bool) -> Result<SocketAddr, String> {
     let wanted: SocketAddr = keeping.listen.parse().map_err(|_| format!("`{}` is not an address to listen on", keeping.listen))?;
     if wanted.port() != 0 {
         return Ok(wanted);
     }
     let kept = keeping.data.join(ADDRESS_FILE);
-    if let Some(before) = std::fs::read_to_string(&kept).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()) {
-        if before.ip() == wanted.ip() {
-            return Ok(before);
+    let before = std::fs::read_to_string(&kept).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()).filter(|before| before.ip() == wanted.ip());
+    match before {
+        Some(before) if held(before) || !still_taken(before, keeping.port_retry) => Ok(before),
+        Some(before) => Ok(another_port(&keeping.data, before)?.unwrap_or(before)),
+        None => {
+            let free = std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
+            private(&kept, &free.to_string())?;
+            Ok(free)
         }
     }
-    let free = std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
-    private(&kept, &free.to_string())?;
-    Ok(free)
+}
+
+/// A free port on the IP of `before`, which another program has, kept in
+/// its place. None where no other could be had: said loudly.
+fn another_port(data: &Path, before: SocketAddr) -> Result<Option<SocketAddr>, String> {
+    let Some(free) = free_port_beside(before) else { return Ok(None) };
+    private(&data.join(ADDRESS_FILE), &free.to_string())?;
+    say_moved(before, free);
+    Ok(Some(free))
+}
+
+/// A free port on the IP of `before`, which another program has. None where
+/// no other could be had: said loudly.
+fn free_port_beside(before: SocketAddr) -> Option<SocketAddr> {
+    std::net::TcpListener::bind(SocketAddr::new(before.ip(), 0))
+        .and_then(|listener| listener.local_addr())
+        .inspect_err(|err| eprintln!("pill-hub: WARNING: {before} is taken by another program, and no other port could be had ({err}): there are no model requests until it is let go of"))
+        .ok()
+}
+
+fn say_moved(before: SocketAddr, free: SocketAddr) {
+    eprintln!("pill-hub: {before} is taken by another program: the gateway takes model requests at {free} from now on");
+}
+
+/// Whether a socket listening on a wildcard (`0.0.0.0`, `[::]`) has its
+/// family's loopback on its port to itself. On Linux it does: neither can
+/// be bound while the other is. On macOS and Windows both can, whichever
+/// came first, and a connection to loopback goes to the socket bound there:
+/// a gateway on the wildcard alone would not know that another program is
+/// sent what is meant for it.
+const WILDCARD_HAS_LOOPBACK: bool = cfg!(target_os = "linux");
+
+/// The addresses a gateway listening at `at` must have to itself: with
+/// `at`, the loopback address on its port where `at` is a wildcard that
+/// does not have it (`wildcard_has_loopback`: [`WILDCARD_HAS_LOOPBACK`]).
+fn its_own(at: SocketAddr, wildcard_has_loopback: bool) -> Vec<SocketAddr> {
+    let mut all = vec![at];
+    if at.ip().is_unspecified() && !wildcard_has_loopback {
+        all.push(SocketAddr::new(crate::gateway_tunnel::loopback_of(at.ip()), at.port()));
+    }
+    all
+}
+
+/// Whether another program has `at`, so that no gateway could listen there,
+/// or one that did would not be sent what is meant for it ([`its_own`]).
+/// Windows says a port it set aside for another use is not permitted.
+fn taken(at: SocketAddr) -> bool {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    its_own(at, WILDCARD_HAS_LOOPBACK).into_iter().any(|at| std::net::TcpListener::bind(at).is_err_and(|err| matches!(err.kind(), AddrInUse | PermissionDenied)))
+}
+
+/// Whether `at` is [`taken`] each time it is looked at, as `retry` says: a
+/// connection that had the port for a moment is no reason to leave it.
+/// Waits between looks, so only where it is taken.
+fn still_taken(at: SocketAddr, retry: PortRetry) -> bool {
+    for look in 0..retry.looks.max(1) {
+        if look > 0 {
+            std::thread::sleep(retry.every);
+        }
+        if !taken(at) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where the gateway listens, and the loopback address on this machine that
@@ -1433,7 +1670,8 @@ struct Listening {
     /// Where it must listen: it does not start without these.
     listen: Vec<SocketAddr>,
     /// Where it listens too where it can: the loopback listener beside one
-    /// non-loopback IP. One another program has taken is passed over, and
+    /// non-loopback IP, or beside a wildcard that does not have loopback to
+    /// itself ([`WILDCARD_HAS_LOOPBACK`]). One another program has taken is passed over, and
     /// the gateway serves on `listen` all the same; sandboxes are then sent
     /// nothing there ([`Kept::on_tunnel_status`]).
     listen_optional: Vec<SocketAddr>,
@@ -1442,9 +1680,14 @@ struct Listening {
 
 /// The listeners for a gateway at `address`:
 /// - on loopback, that alone, which is the tunnel's too;
-/// - on a wildcard (`0.0.0.0`, `[::]`), that alone: it takes loopback
-///   connections already, and a loopback listener on the same port beside
-///   it would not bind. The tunnel goes to the same family's loopback;
+/// - on a wildcard (`0.0.0.0`, `[::]`) on Linux, that alone: it takes
+///   loopback connections already, and a loopback listener on the same port
+///   beside it would not bind. The tunnel goes to the same family's
+///   loopback;
+/// - on a wildcard elsewhere, a second listener, optional, on the same
+///   family's loopback and port: another program could have it beside the
+///   wildcard, and would be sent the tunnel's requests
+///   ([`WILDCARD_HAS_LOOPBACK`]);
 /// - on one other IP, which takes no loopback connection, a second
 ///   listener, optional, on the same family's loopback: the same port where it is
 ///   free (or held by `held`, the gateway that is running now), else one
@@ -1455,13 +1698,19 @@ struct Listening {
 /// None for the tunnel where no loopback port could be had: said loudly,
 /// and the gateway still listens where it was asked to.
 fn listening(data: &Path, address: SocketAddr, held: &dyn Fn(SocketAddr) -> bool) -> Listening {
+    listening_where(data, address, held, WILDCARD_HAS_LOOPBACK)
+}
+
+/// [`listening`], on a system where a wildcard has loopback to itself or not.
+fn listening_where(data: &Path, address: SocketAddr, held: &dyn Fn(SocketAddr) -> bool, wildcard_has_loopback: bool) -> Listening {
     let ip = address.ip();
     if ip.is_loopback() {
         return Listening { listen: vec![address], listen_optional: Vec::new(), tunnel: Some(address) };
     }
     let loopback = crate::gateway_tunnel::loopback_of(ip);
     if ip.is_unspecified() {
-        return Listening { listen: vec![address], listen_optional: Vec::new(), tunnel: Some(SocketAddr::new(loopback, address.port())) };
+        let listen_optional = its_own(address, wildcard_has_loopback).split_off(1);
+        return Listening { listen: vec![address], listen_optional, tunnel: Some(SocketAddr::new(loopback, address.port())) };
     }
     let usable = |at: SocketAddr| held(at) || std::net::TcpListener::bind(at).is_ok();
     let same = SocketAddr::new(loopback, address.port());
@@ -1506,36 +1755,75 @@ fn listened(setup: &Path) -> Option<Vec<String>> {
 }
 
 /// What sandboxes' tunnelled model requests may be sent to, by what the
-/// gateway said of where it listens: `aux`, the loopback listener it takes
-/// beside its own address only where it can. Only `aux` is looked at, and
-/// only where it is loopback: nothing the gateway says of another address
-/// sends a request anywhere.
-fn tunnel_status_of(address: SocketAddr, aux: SocketAddr, bound: &BoundListeners) -> Result<String, String> {
-    if !aux.ip().is_loopback() {
-        return Err(format!("the gateway's second listener {aux} is not on loopback"));
+/// gateway said of where it listens (`bound`): `tunnel`, the loopback
+/// address it is to take them on, and only once it said it listens there.
+/// Until it has, and once it is gone, another program may have that port,
+/// and would be sent a thread's token. Only `tunnel` is looked at, and only
+/// where it is loopback: nothing the gateway says of another address sends
+/// a request anywhere.
+fn tunnel_status_of(address: SocketAddr, tunnel: Option<SocketAddr>, bound: &BoundListeners) -> Result<String, String> {
+    let Some(at) = tunnel else {
+        return Err(format!("the hub's gateway listens on {address} and on no loopback address"));
+    };
+    if !at.ip().is_loopback() {
+        return Err(format!("the gateway's listener for sandboxes, {at}, is not on loopback"));
     }
-    let failed = bound.failed_optional.iter().find(|failed| failed.addr == aux);
-    match failed {
-        None if bound.addrs.contains(&aux) => Ok(format!("http://{aux}")),
-        Some(failed) => Err(format!("the gateway could not listen on {aux} ({}): another program may hold it, and is sent nothing; the gateway serves on {address} all the same", failed.error)),
-        None => Err(format!("the gateway has not said it listens on {aux}; it serves on {address}")),
+    if let Some(failed) = bound.failed_optional.iter().find(|failed| failed.addr == at) {
+        return Err(format!("the gateway could not listen on {at} ({}): another program may hold it, and is sent nothing; the gateway serves on {address} all the same", failed.error));
     }
+    if bound.addrs.iter().any(|has| covers(*has, at, WILDCARD_HAS_LOOPBACK)) {
+        return Ok(format!("http://{at}"));
+    }
+    Err(format!("the gateway has not said it listens on {at}: nothing is sent there until it does"))
+}
+
+/// Whether a socket listening on `has` is sure to be the one that takes
+/// connections to `at`: the same address, or a wildcard of its family on
+/// its port, where that keeps any other socket from binding `at`
+/// (`wildcard_has_loopback`: [`WILDCARD_HAS_LOOPBACK`]).
+fn covers(has: SocketAddr, at: SocketAddr, wildcard_has_loopback: bool) -> bool {
+    has == at || (wildcard_has_loopback && has.ip().is_unspecified() && has.port() == at.port() && has.is_ipv4() == at.is_ipv4())
 }
 
 /// Whether the gateway running now, listening on `listen`, holds `at`:
-/// that address itself, or a wildcard of its family on its port (which,
-/// on Linux, keeps any other socket from binding it).
+/// that address itself, or a wildcard that has it ([`covers`]).
 fn held_by(listen: &[String], at: SocketAddr) -> bool {
     listen
         .iter()
         .filter_map(|was| was.parse::<SocketAddr>().ok())
-        .any(|was| was == at || (was.ip().is_unspecified() && was.port() == at.port() && was.is_ipv4() == at.is_ipv4()))
+        .any(|was| covers(was, at, WILDCARD_HAS_LOOPBACK))
 }
 
 /// Whether two lists of listeners are the same, in any order.
 fn same_listeners(a: &[String], b: &[String]) -> bool {
     let set = |list: &[String]| list.iter().map(|at| at.parse::<SocketAddr>().map(|at| at.to_string()).unwrap_or_else(|_| at.clone())).collect::<std::collections::BTreeSet<_>>();
     set(a) == set(b)
+}
+
+/// Writes the gateway's setup: where it listens and where the hub is.
+/// Everything else it asks for over the link, so the file holds no account
+/// and no key.
+fn write_setup(keeping: &Keeping, at: &Listening) -> Result<(), String> {
+    let mut gateway = match &keeping.more {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|err| format!("{}: {err}", path.display()))?
+        }
+        None => json!({}),
+    };
+    let Some(settings) = gateway.as_object_mut() else {
+        return Err("the gateway's own settings are a JSON object".into());
+    };
+    settings.insert("listen".into(), json!(at.listen));
+    if at.listen_optional.is_empty() {
+        settings.remove("listen_optional");
+    } else {
+        settings.insert("listen_optional".into(), json!(at.listen_optional));
+    }
+    // Records the hub has not taken yet are kept in a file as well, so a
+    // gateway that is killed sends them when it is back.
+    let link = json!({ "path": keeping.data.join(LINK_SOCKET), "spool": keeping.data.join(SPOOL_FILE) });
+    private(&keeping.data.join(SETUP_FILE), &json!({ "gateway": gateway, "link": link }).to_string())
 }
 
 #[cfg(unix)]
@@ -1566,6 +1854,10 @@ pub(crate) fn trusted_of(settings: Option<&Path>) -> Vec<PathBuf> {
 #[cfg(unix)]
 fn is_ours(pid: u32, setup: &Path) -> bool {
     if !alive(pid) {
+        return false;
+    }
+    #[cfg(test)]
+    if tests::misread(pid) {
         return false;
     }
     let wanted = setup.to_string_lossy();
@@ -1622,7 +1914,7 @@ fn stop_pid(data: &Path, pid: u32) -> Result<bool, String> {
     if !crate::win_os::send_ctrl_break(pid) && !crate::win_os::terminate_if_ours(pid, GATEWAY_IMAGE, &setup.to_string_lossy()) {
         return Err(format!("the gateway (process {pid}) could not be told to stop"));
     }
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + STOP_WAIT;
     while is_ours(pid, &setup) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1716,16 +2008,54 @@ fn sha256_of(path: &Path) -> Option<String> {
 struct ProgramRecord {
     pid: u32,
     program: ProgramId,
+    /// It was started as a replacement on an update's probation, and has
+    /// not said hello on the link yet: which update ([`pending_at`]), so one
+    /// left from an earlier update says nothing about a later one, which
+    /// never replaced this gateway. None: it said hello, or was not started
+    /// so (or by a hub from before this).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaiting_hello: Option<i64>,
 }
 
 fn read_program_record(path: &Path) -> Option<ProgramRecord> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Writes down that the gateway running as `pid` runs `program`.
-fn write_program_record(data: &Path, pid: u32, program: ProgramId) -> Result<(), String> {
-    let record = serde_json::to_string(&ProgramRecord { pid, program }).map_err(|err| err.to_string())?;
-    private(&data.join(PROGRAM_FILE), &record)
+/// Writes down that the gateway running as `pid` runs `program`, and the
+/// update it is still to say hello for, if any. Whole, by a rename: a full
+/// disk or a hub that dies meanwhile leaves what was written before. Not
+/// flushed to disk: no gateway outlives a power cut for it to tell of.
+fn write_program_record(data: &Path, pid: u32, program: ProgramId, awaiting_hello: Option<i64>) -> Result<(), String> {
+    let record = serde_json::to_string(&ProgramRecord { pid, program, awaiting_hello }).map_err(|err| err.to_string())?;
+    let file = data.join(PROGRAM_FILE);
+    // On Windows `private` puts it in place by a rename itself.
+    if cfg!(windows) {
+        return private(&file, &record);
+    }
+    let partial = data.join(PROGRAM_PARTIAL);
+    private(&partial, &record)
+        .and_then(|()| std::fs::rename(&partial, &file).map_err(|err| format!("{}: {err}", file.display())))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
+}
+
+/// Whether the gateway running as `pid` was started as a replacement by the
+/// update on probation now (`pending`), and has not said hello since: a hub
+/// that reloads before the watchdog asks it leaves this for the next one.
+fn awaits_hello(data: &Path, pid: u32, pending: &Path) -> bool {
+    read_program_record(&data.join(PROGRAM_FILE))
+        .filter(|record| record.pid == pid)
+        .and_then(|record| record.awaiting_hello)
+        .is_some_and(|at| pending_at(pending) == Some(at))
+}
+
+/// Writes down that the gateway running as `pid` has said hello.
+fn said_hello(data: &Path, pid: u32) {
+    let Some(record) = read_program_record(&data.join(PROGRAM_FILE)).filter(|record| record.pid == pid && record.awaiting_hello.is_some()) else { return };
+    if let Err(why) = write_program_record(data, pid, record.program, None) {
+        eprintln!("pill-hub: that the gateway (process {pid}) said hello could not be written down: {why}");
+    }
 }
 
 /// Whether the gateway running as `pid` runs the program file on disk now.
@@ -1766,7 +2096,7 @@ fn runs(data: &Path, pid: u32, program: &Path) -> Runs {
         return match ProgramId::read(program) {
             Some(now) if now.sha256.as_deref() == Some(held) => {
                 eprintln!("pill-hub: {} was put in place again with the same build: the gateway (process {pid}) runs it already", program.display());
-                if let Err(why) = write_program_record(data, pid, now) {
+                if let Err(why) = write_program_record(data, pid, now, record.awaiting_hello) {
                     eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
                 }
                 Runs::Current
@@ -1777,7 +2107,7 @@ fn runs(data: &Path, pid: u32, program: &Path) -> Runs {
     let said = runs_as_the_system_says(pid, program, &on_disk);
     if said == Runs::Current {
         if let Some(now) = ProgramId::read(program) {
-            if let Err(why) = write_program_record(data, pid, now) {
+            if let Err(why) = write_program_record(data, pid, now, None) {
                 eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
             }
         }
@@ -1855,25 +2185,27 @@ impl Kept {
     /// Serves the link, writes the gateway's setup and keeps its process
     /// running from now on.
     pub fn start(keeping: Keeping, feed: Arc<Feed>) -> Result<Arc<Kept>, String> {
-        let address = address(&keeping)?;
         let setup = keeping.data.join(SETUP_FILE);
         // The gateway of an earlier start, if one is running, and where the
         // setup it was started with has it listen: read before the setup
         // is written again.
         let running = std::fs::read_to_string(keeping.data.join(PID_FILE)).ok().and_then(|text| text.trim().parse::<u32>().ok()).filter(|pid| is_ours(*pid, &setup));
         let before = running.and_then(|_| listened(&setup));
-        // A port it listens on now is its, not another program's.
+        // A port it listens on now is its, not another program's. That is
+        // what its setup says, not that it has it: a gateway binds only
+        // once a hub has welcomed it, so one a hub that stopped had just
+        // started may yet find the port taken. It exits then, and the
+        // keeper moves the next one ([`leave_taken_port`]); sandboxes are
+        // sent nothing before one says it listens.
         let held = |at: SocketAddr| before.as_deref().is_some_and(|listen| held_by(listen, at));
+        // One running whose setup does not say where it listens is taken as
+        // it is, so the kept port is taken for its.
+        let unsaid = running.is_some() && before.is_none();
+        let address = address(&keeping, &|at| unsaid || held(at))?;
         // Where none could be had, `listening` said why, and the hub says
         // that sandboxes have no model access as it starts them.
-        let Listening { listen, listen_optional, tunnel } = listening(&keeping.data, address, &held);
-        // The loopback listener the gateway takes beside its own address
-        // where it can: sandboxes are sent requests there only once the
-        // gateway says it has it.
-        let expected_aux = listen_optional.iter().copied().find(|at| at.ip().is_loopback() && Some(*at) == tunnel);
-        let listen: Vec<String> = listen.iter().map(SocketAddr::to_string).collect();
-        let listen_optional: Vec<String> = listen_optional.iter().map(SocketAddr::to_string).collect();
-        let wanted: Vec<String> = listen.iter().chain(&listen_optional).cloned().collect();
+        let at = listening(&keeping.data, address, &held);
+        let wanted: Vec<String> = at.listen.iter().chain(&at.listen_optional).map(SocketAddr::to_string).collect();
         // Running, but listening elsewhere than it now must (a hub from
         // before the loopback listener, or `--models-listen` changed): it
         // is stopped and started again, never taken as it is. One that
@@ -1894,67 +2226,28 @@ impl Kept {
         };
         let link = Arc::new(HubLink::serve(&socket, six).map_err(|err| format!("{}: {err}", socket.display()))?);
         // Where cloud sandboxes' tunnelled requests go, as the gateway says
-        // where it listens: a gateway that could not have its loopback
-        // listener (another program holds the port) is sent nothing there,
-        // and one started again that has it is sent requests again.
-        let tunnel_state = Arc::new(Mutex::new(TunnelState {
-            status: match tunnel {
-                Some(at) => Ok(format!("http://{at}")),
-                None => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
-            },
-            failed_optional: Vec::new(),
-            observers: Vec::new(),
-        }));
-        let tunnel_notify = Arc::new(Mutex::new(()));
+        // where it listens: nowhere until it says it has its loopback
+        // address, nor once it is gone (another program may take the port),
+        // and there again once one started again says so.
+        let listens = Arc::new(Listens::new(address, at.tunnel));
         {
-            let (state, notify) = (tunnel_state.clone(), tunnel_notify.clone());
-            link.on_listeners(move |bound| {
-                tell_tunnel(&notify, &state, |state| {
-                    if let Some(aux) = expected_aux {
-                        state.status = tunnel_status_of(address, aux, &bound);
-                    }
-                    // Said loudly where sandboxes are told (`SandboxLinks::set_tunnel`).
-                    state.failed_optional = bound.failed_optional;
-                });
-            });
+            let listens = listens.clone();
+            link.on_listeners(move |bound| listens.heard(bound));
         }
-
-        // The setup: where it listens and where the hub is. Everything else
-        // it asks for over the link, so the file holds no account and no key.
-        let mut gateway = match &keeping.more {
-            Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-                serde_json::from_str::<serde_json::Value>(&text).map_err(|err| format!("{}: {err}", path.display()))?
-            }
-            None => json!({}),
-        };
-        if !gateway.is_object() {
-            return Err("the gateway's own settings are a JSON object".into());
-        }
-        gateway["listen"] = json!(listen);
-        if listen_optional.is_empty() {
-            if let Some(object) = gateway.as_object_mut() {
-                object.remove("listen_optional");
-            }
-        } else {
-            gateway["listen_optional"] = json!(listen_optional);
-        }
-        // Records the hub has not taken yet are kept in a file as well, so a
-        // gateway that is killed sends them when it is back.
-        let link_settings = json!({ "path": socket, "spool": keeping.data.join(SPOOL_FILE) });
-        private(&setup, &json!({ "gateway": gateway, "link": link_settings }).to_string())?;
+        write_setup(&keeping, &at)?;
 
         let process = Arc::new(Mutex::new(Process::default()));
         let stopping = Arc::new(AtomicBool::new(false));
         let abandoned = Arc::new(AtomicBool::new(false));
         let data = keeping.data.clone();
-        let task = tokio::spawn(keep(keeping, setup, stale, link.clone(), process.clone(), stopping.clone(), abandoned.clone()));
-        Ok(Arc::new(Kept { feed, link, data, address, tunnel, tunnel_state, process, stopping, abandoned, tunnel_notify, task: Mutex::new(Some(task)) }))
+        let task = tokio::spawn(keep(keeping, setup, stale, link.clone(), listens.clone(), process.clone(), stopping.clone(), abandoned.clone()));
+        Ok(Arc::new(Kept { feed, link, data, listens, process, stopping, abandoned, task: Mutex::new(Some(task)) }))
     }
 
-    /// Where model requests are taken.
+    /// Where model requests are taken. Another port once the kept one was
+    /// taken by another program while no gateway had it ([`Kept::on_address`]).
     pub fn address(&self) -> SocketAddr {
-        self.address
+        self.listens.address()
     }
 
     /// Where on this machine's loopback the gateway takes model requests
@@ -1963,16 +2256,24 @@ impl Kept {
     /// cloud sandboxes' tunnelled requests go to. None: no loopback port
     /// could be had, and they cannot reach it.
     pub fn tunnel_address(&self) -> Option<SocketAddr> {
-        self.tunnel
+        self.listens.state().tunnel
     }
 
     /// Whether cloud sandboxes' tunnelled model requests may be sent to the
-    /// gateway now: `Ok("http://<loopback>:<port>")`, or why not. Where the
-    /// gateway listens on one non-loopback IP, its loopback listener beside
-    /// it is taken only where it can be had: until the gateway says it has
-    /// it, and while it says it could not, requests are sent nowhere.
+    /// gateway now: `Ok("http://<loopback>:<port>")`, or why not. Until the
+    /// gateway says it listens there, while it says it could not, and once
+    /// it is gone, requests are sent nowhere.
     pub fn tunnel_status(&self) -> Result<String, String> {
-        self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status.clone()
+        self.listens.state().status.clone()
+    }
+
+    /// Whether the gateway takes sandboxes' requests on loopback, or is to
+    /// once it is up: an error of [`Kept::tunnel_status`] is then only for
+    /// now. Not where it has no loopback address, or said it could not
+    /// listen there.
+    pub fn tunnel_expected(&self) -> bool {
+        let state = self.listens.state();
+        state.tunnel.is_some_and(|at| !state.failed_optional.iter().any(|failed| failed.addr == at))
     }
 
     /// `f` is told [`Kept::tunnel_status`] now, and again each time the
@@ -1981,13 +2282,26 @@ impl Kept {
     /// not add an observer.
     pub fn on_tunnel_status(&self, f: impl Fn(Result<String, String>) + Send + Sync + 'static) {
         let f: OnTunnel = Arc::new(f);
-        let _one = self.tunnel_notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = self.listens.notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = {
-            let mut state = self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.listens.state();
             state.observers.push(f.clone());
             state.status.clone()
         };
         f(status);
+    }
+
+    /// `f` is told [`Kept::address`] now, and again each time the gateway is
+    /// moved to another. Called as [`Kept::on_tunnel_status`]'s is.
+    pub fn on_address(&self, f: impl Fn(SocketAddr) + Send + Sync + 'static) {
+        let f: OnAddress = Arc::new(f);
+        let _one = self.listens.notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let address = {
+            let mut state = self.listens.state();
+            state.address_observers.push(f.clone());
+            state.address
+        };
+        f(address);
     }
 
     /// What answers the gateway.
@@ -2047,14 +2361,14 @@ impl Kept {
         // Read under one lock, let go of before the rest is: a guard held in
         // the view's own expression would still be held at a second lock of
         // the same state, which never returns.
-        let (failed_optional, tunnel_error) = {
-            let tunnel = self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            (tunnel.failed_optional.clone(), tunnel.status.clone().err())
+        let (address, tunnel, failed_optional, tunnel_error) = {
+            let state = self.listens.state();
+            (state.address, state.tunnel, state.failed_optional.clone(), state.status.clone().err())
         };
         let process = self.process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         KeptView {
-            address: self.address.to_string(),
-            tunnel_address: self.tunnel.map(|at| at.to_string()),
+            address: address.to_string(),
+            tunnel_address: tunnel.map(|at| at.to_string()),
             pid: process.pid,
             starts: process.starts,
             adopted: process.adopted,
@@ -2098,6 +2412,7 @@ impl Kept {
             (process.pid, process.adopted)
         };
         if let (Some(pid), false) = (pid, adopted) {
+            self.listens.going();
             match stop_pid(&self.data, pid) {
                 Ok(true) => eprintln!("pill-hub: the gateway this start began (process {pid}) was stopped again"),
                 Ok(false) => {}
@@ -2130,8 +2445,10 @@ struct Stale {
 
 /// Keeps a gateway running: the one found running, or one started here, and
 /// another whenever that one exits. One found running that is `stale`
-/// (listening elsewhere than it now must) is stopped first, and one started
-/// in its place.
+/// (listening elsewhere than it now must) is stopped first (killed, when it
+/// does not stop in time: it may hold the ports the new one needs), and one
+/// started in its place: at once, on an update's probation too, as what the
+/// hub set up is where it must listen now.
 ///
 /// One found running is taken as it is when it runs the program file on
 /// disk now, or one that holds the same: a hub restarted with nothing new,
@@ -2144,35 +2461,62 @@ struct Stale {
 /// is, at most `probation_most`: a hub that is rolled back finds it
 /// untouched. Once the watchdog has seen the hub through and moves the
 /// probation on to the gateway ([`PENDING_STAGE_GATEWAY`]), or it is over,
-/// it is replaced. The one started in its place is watched until it runs
+/// it is replaced. The one started in its place, and the first one started
+/// on an update's probation whatever ran before it, is watched until it runs
 /// well, and said to be in trouble (`recycle_degraded`) when it never says
-/// hello on the link or keeps exiting. Where all this is ([`Upgrade`]) is
-/// what `/healthz` says, for the watchdog to roll the update back by.
-async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, abandoned: Arc<AtomicBool>) {
+/// hello on the link, keeps exiting or cannot be started. Where all this is
+/// ([`Upgrade`]) is what `/healthz` says, for the watchdog to roll the
+/// update back by.
+///
+/// Before a gateway is started again, a port the hub chose that another
+/// program took while none had it is left for another ([`leave_taken_port`]).
+#[allow(clippy::too_many_arguments)]
+async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<HubLink>, listens: Arc<Listens>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, abandoned: Arc<AtomicBool>) {
     let pid_file = keeping.data.join(PID_FILE);
     let pending = keeping.data.join(PENDING_FILE);
     let set = |change: &dyn Fn(&mut Process)| change(&mut process.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     let mut wait = AGAIN_FIRST;
     let mut first = true;
+    // One told to go, or taken for gone, that may still be there, and have
+    // its port.
+    let mut lingering: Option<u32> = None;
     while !stopping.load(Ordering::Relaxed) {
         // The gateway of an earlier life of the hub, still serving.
         let before = std::fs::read_to_string(&pid_file).ok().and_then(|text| text.trim().parse::<u32>().ok());
         let began = Instant::now();
         let mut found = before.filter(|pid| first && is_ours(*pid, &setup));
-        // The first gateway this keeper starts, with none running before it
-        // (not one stopped for listening elsewhere).
+        // Nothing ran before the first gateway this keeper starts: not even
+        // one stopped now for listening elsewhere.
         let fresh = first && found.is_none();
+        // The first gateway this keeper starts, on an update's probation:
+        // watched as a replacement is, so the update does not pass before it
+        // is seen to come up. None ran before it (the old one drained before
+        // this hub looked, or was stopped with the app), or one is stopped
+        // now for listening elsewhere: the update's program runs either way.
+        let mut watched = fresh && pending.exists();
         if let (Some(pid), Some(stale)) = (found, stale.as_ref().filter(|stale| first && Some(stale.pid) == found)) {
             eprintln!("pill-hub: the gateway of an earlier start (process {pid}) listens on {}, and must listen on {}: it is stopped and started again", stale.was, stale.now);
+            listens.going();
+            watched = pending.exists();
+            if watched {
+                set(&|now| now.upgrade = Upgrade::Draining);
+            }
             let data = keeping.data.clone();
             match tokio::task::spawn_blocking(move || stop_pid(&data, pid)).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(why)) => eprintln!("pill-hub: {why}"),
                 Err(err) => eprintln!("pill-hub: the earlier gateway (process {pid}) could not be stopped: {err}"),
             }
-            if is_ours(pid, &setup) {
-                eprintln!("pill-hub: the earlier gateway (process {pid}) is still running: the new one may find its ports taken until it goes");
+            // Killed here, not by `stop_pid`: `pill-hub gateway stop` never
+            // kills. That gave up on it and forgot its process id, so
+            // nothing later would find it.
+            match tell(pid, &setup, KILL) {
+                Ok(false) => {}
+                Ok(true) if gone(pid, &setup, Some(KILL_WAIT)).await => eprintln!("pill-hub: the earlier gateway (process {pid}) did not stop, and was killed"),
+                Ok(true) => eprintln!("pill-hub: the earlier gateway (process {pid}) is still there after it was killed: the new one may find its ports taken until it goes"),
+                Err(why) => eprintln!("pill-hub: the earlier gateway (process {pid}) did not stop, and could not be killed ({why}): the new one may find its ports taken until it goes"),
             }
+            lingering = Some(pid);
             found = None;
         }
         if let Some(pid) = found {
@@ -2182,25 +2526,28 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             set(&|now| now.upgrade = Upgrade::Waiting);
             let (data, program) = (keeping.data.clone(), keeping.program.clone());
             let said = tokio::task::spawn_blocking(move || runs(&data, pid, &program)).await.unwrap_or_else(|err| Runs::Unknown(err.to_string()));
-            if !matches!(said, Runs::Other(_)) {
-                set(&|now| now.upgrade = Upgrade::None);
-            }
+            // What it is said to be goes from waiting to what is found, once
+            // all that tells it was read: never to none in between, which
+            // would pass the update.
             match said {
-                Runs::Current if pending_gateway_entered(&pending) => {
+                Runs::Current if pending_gateway_entered(&pending) || awaits_hello(&keeping.data, pid, &pending) => {
                     // The update's gateway, started by the hub before a
-                    // reload or a restart of the watchdog in the gateway's
-                    // stage: it has not been seen to come up yet, and is
-                    // watched as the replacement it is.
+                    // reload or a restart of the watchdog, in the gateway's
+                    // stage or already in the hub's own: the watchdog has
+                    // not seen it come up yet, or it never said hello, and
+                    // it is watched as the replacement it is.
                     eprintln!("pill-hub: the gateway of an earlier start (process {pid}) runs the program file on disk, started on the update's probation: it is watched until it runs well");
                     set(&|now| {
                         now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        now.trouble_over();
                         now.upgrade = Upgrade::Starting;
                     });
                 }
-                Runs::Current => {}
-                Runs::Unknown(why) => eprintln!("pill-hub: which program file the gateway of an earlier start (process {pid}) runs is not known ({why}): it is taken as it is"),
+                Runs::Current => set(&|now| now.upgrade = Upgrade::None),
+                Runs::Unknown(why) => {
+                    eprintln!("pill-hub: which program file the gateway of an earlier start (process {pid}) runs is not known ({why}): it is taken as it is");
+                    set(&|now| now.upgrade = Upgrade::None);
+                }
                 Runs::Other(runs) => {
                     let why = format!("process {pid} runs {runs}, not {} as it is on disk now", keeping.program.display());
                     eprintln!("pill-hub: the gateway of an earlier start runs another program file than the one on disk ({why}): it is replaced by one started from that file");
@@ -2232,8 +2579,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                                 // Watched as one started in its place by
                                 // a recycle is.
                                 now.replacing = true;
-                                now.quick_exits = 0;
-                                now.recycle_degraded = None;
+                                now.trouble_over();
                                 now.upgrade = Upgrade::Starting;
                             });
                             first = false;
@@ -2246,7 +2592,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                         }
                     }
                     set(&|now| now.upgrade = Upgrade::Draining);
-                    let how = recycle(&keeping.data, &setup, pid, &link, keeping.drain_most).await;
+                    let how = recycle(&keeping.data, &setup, pid, &link, &listens, keeping.drain_most).await;
                     eprintln!("pill-hub: the gateway on the other program file (process {pid}) {how}; starting {}", keeping.program.display());
                     set(&|now| {
                         now.pid = None;
@@ -2255,12 +2601,12 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                         now.last_recycle = Some(format!("{why}; it {how}"));
                         now.stale = None;
                         now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        now.trouble_over();
                         now.upgrade = Upgrade::Starting;
                     });
                     // Started from the file on disk at once: no wait, and
                     // never taken again.
+                    lingering = Some(pid);
                     first = false;
                     continue;
                 }
@@ -2276,26 +2622,51 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     now.replacing
                 };
                 if replacing {
-                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
                 }
                 // Not this process's child, so it cannot be waited for: it
-                // is looked at.
-                gone(pid, &setup, None).await;
+                // is looked at. A look may fail of one that is there (this
+                // process out of files, say): one still alive is gone only
+                // once another look a moment later says so too.
+                loop {
+                    gone(pid, &setup, None).await;
+                    if !alive(pid) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(125)).await;
+                    if !is_ours(pid, &setup) {
+                        break;
+                    }
+                }
+                // Should it be there all the same, its port is its own: the
+                // next one is not moved off it, to run beside this one.
+                lingering = Some(pid);
                 "it exited".to_owned()
             }
             None => {
-                if fresh && pending.exists() {
-                    // Started on an update's probation with none running
-                    // before it (the old one drained before this hub looked,
-                    // or was stopped with the app): watched as a
-                    // replacement is, so it is seen to come up.
+                if watched {
                     set(&|now| {
-                        now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        // Watched already when the try before this one could
+                        // not be started: its tries go on being counted.
+                        if !now.replacing {
+                            now.replacing = true;
+                            now.trouble_over();
+                        }
                         now.upgrade = Upgrade::Starting;
                     });
                 }
+                // The first is started right after the port was looked at
+                // (`address`). Any later one, once a gateway was there or
+                // failed to be: another program may have the port by now.
+                if !fresh {
+                    // Whatever ran before, stopped to make way too, no
+                    // longer speaks for where the next one listens.
+                    listens.heard(BoundListeners::default());
+                    leave_taken_port(&keeping, &setup, &listens, lingering).await;
+                }
+                // One that could not even be started has had its try: the
+                // port is looked at before the next.
+                first = false;
                 let log = keeping.data.join(LOG_FILE);
                 if std::fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_MOST) {
                     let _ = std::fs::rename(&log, keeping.data.join(format!("{LOG_FILE}.1")));
@@ -2321,6 +2692,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 if abandoned.load(Ordering::SeqCst) {
                     return;
                 }
+                listens.starting();
                 let mut child = match tokio::process::Command::from(command).spawn() {
                     Ok(child) => child,
                     Err(err) => {
@@ -2355,8 +2727,13 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 let pid = child.id();
                 if let Some(pid) = pid {
                     let _ = private(&pid_file, &pid.to_string());
+                    // A replacement on probation is written down as one
+                    // until it says hello: the watchdog may not have asked
+                    // by the time this hub reloads.
+                    let replacing = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replacing;
+                    let awaiting_hello = if replacing { pending_at(&pending) } else { None };
                     let written = match started_from.clone() {
-                        Some(program) => write_program_record(&keeping.data, pid, program),
+                        Some(program) => write_program_record(&keeping.data, pid, program, awaiting_hello),
                         None => std::fs::remove_file(keeping.data.join(PROGRAM_FILE)).or_else(|err| match err.kind() {
                             std::io::ErrorKind::NotFound => Ok(()),
                             _ => Err(err),
@@ -2391,7 +2768,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     return;
                 }
                 if let (true, Some(pid)) = (replacing, pid) {
-                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
                 }
                 match child.wait().await {
                     Ok(status) => format!("{status}"),
@@ -2400,6 +2777,9 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             }
         };
         first = false;
+        // It is gone, and its ports with it: sandboxes are sent nothing
+        // there, whether or not its link has been seen to end yet.
+        listens.heard(BoundListeners::default());
         if stopping.load(Ordering::Relaxed) {
             return;
         }
@@ -2411,6 +2791,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             match (now.replacing, ran_well) {
                 (true, false) => {
                     now.quick_exits += 1;
+                    now.ran_badly = true;
                     if now.quick_exits >= REPLACEMENT_EXITS {
                         let why = format!("the gateway started from the new program file exited {} times in a row before it ran well (last: {exit})", now.quick_exits);
                         now.recycle_degraded = Some(why.clone());
@@ -2421,8 +2802,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 }
                 (true, true) => {
                     now.replacing = false;
-                    now.quick_exits = 0;
-                    now.recycle_degraded = None;
+                    now.trouble_over();
                     None
                 }
                 _ => None,
@@ -2440,12 +2820,49 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
     }
 }
 
+/// Moves the gateway about to be started off a port the hub chose and
+/// another program has taken since: another port is chosen, the setup says
+/// it, it is kept, and whoever is told where the
+/// gateway is hears it ([`Kept::on_address`]). Looked at a few times first
+/// ([`still_taken`]). Nothing changes where the port is named, is free,
+/// cannot be bound for another reason than being taken, or may still be had
+/// by `lingering`, a gateway of this hub's told to go or taken for gone.
+async fn leave_taken_port(keeping: &Keeping, setup: &Path, listens: &Listens, lingering: Option<u32>) {
+    if !keeping.picks_port() || lingering.is_some_and(|pid| is_ours(pid, setup)) {
+        return;
+    }
+    let (now, keeping) = (listens.address(), keeping.clone());
+    let looked = tokio::task::spawn_blocking(move || {
+        if !still_taken(now, keeping.port_retry) {
+            return Ok(None);
+        }
+        let Some(address) = free_port_beside(now) else { return Ok(None) };
+        let at = listening(&keeping.data, address, &|_| false);
+        // Kept only once the setup says it: a setup that cannot be written
+        // leaves both as they were.
+        write_setup(&keeping, &at)?;
+        if let Err(why) = private(&keeping.data.join(ADDRESS_FILE), &address.to_string()) {
+            eprintln!("pill-hub: where the gateway listens could not be kept, and may change at the next start: {why}");
+        }
+        say_moved(now, address);
+        Ok(Some((address, at.tunnel)))
+    });
+    match looked.await.unwrap_or_else(|err| Err(err.to_string())) {
+        Ok(Some((address, tunnel))) => listens.moved(address, tunnel),
+        Ok(None) => {}
+        Err(why) => eprintln!("pill-hub: WARNING: {now} is taken by another program, and the gateway could not be moved off it: {why}"),
+    }
+}
+
 /// Watches the gateway started in place of one on another program file
 /// until it runs well: it says hello on the link within
 /// [`REPLACEMENT_HELLO`] and keeps running for [`RAN_WELL`]. One that does
 /// not say hello is said to be in trouble; one that then runs well is
-/// trouble no more. Its exits are counted where they are seen, in [`keep`].
-async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
+/// trouble no more, and where only starts that failed were the trouble, one
+/// that says hello is none already ([`Process::heard_hello`]). Its exits are
+/// counted where they are seen, in [`keep`].
+/// Its hello is written down ([`said_hello`]), for a hub that starts next.
+async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
     let started = Instant::now();
     let still = || process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pid == Some(pid);
     let mut said = false;
@@ -2457,7 +2874,12 @@ async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Proc
         if view.connected && view.instance.as_deref().is_some_and(|instance| instance.starts_with(&format!("{pid}-"))) {
             let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if now.pid == Some(pid) {
-                now.upgrade = Upgrade::Ready;
+                if now.heard_hello() {
+                    eprintln!("pill-hub: the gateway from the new program file could be started after all (process {pid}), and said hello");
+                }
+                // Under the lock: the keeper notes that this one exited
+                // before it writes another's record.
+                said_hello(&data, pid);
             }
             break;
         }
@@ -2465,7 +2887,9 @@ async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Proc
             said = true;
             let why = format!("the gateway started from the new program file (process {pid}) has not said hello on the link in {} s", REPLACEMENT_HELLO.as_secs());
             eprintln!("pill-hub: ERROR: {why}; model requests may be failing");
-            process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recycle_degraded = Some(why);
+            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            now.recycle_degraded = Some(why);
+            now.ran_badly = true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -2477,11 +2901,11 @@ async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Proc
     }
     let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if now.pid == Some(pid) {
-        if now.recycle_degraded.take().is_some() {
+        if now.recycle_degraded.is_some() {
             eprintln!("pill-hub: the gateway started from the new program file (process {pid}) runs well now");
         }
         now.replacing = false;
-        now.quick_exits = 0;
+        now.trouble_over();
     }
 }
 
@@ -2553,8 +2977,9 @@ fn tell(pid: u32, setup: &Path, signal: i32) -> Result<bool, String> {
 /// is told to stop as `pill-hub gateway stop` does. Either way, one still
 /// running after `drain_most` is told to stop (what is still under way is
 /// cut), and one still running [`STOP_WAIT`] after that is killed. New
-/// requests go to it meanwhile.
-async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, drain_most: Duration) -> String {
+/// requests go to it while it drains, and none once it is told to stop
+/// ([`Listens::going`]).
+async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, listens: &Listens, drain_most: Duration) -> String {
     let by = Instant::now() + drain_most;
     let hello_by = Instant::now() + HELLO_WAIT.min(drain_most);
     let its_own = |view: &HubLinkView| view.connected && view.instance.as_deref().is_some_and(|instance| instance.starts_with(&format!("{pid}-")));
@@ -2584,7 +3009,9 @@ async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, drain_most
     } else {
         "does not drain, and was told to stop".to_owned()
     };
-    // Terminate stops it at once, after it writes out what it recorded.
+    // Terminate stops it at once, after it writes out what it recorded: it
+    // is sent nothing from here on.
+    listens.going();
     match tell(pid, setup, TERMINATE) {
         Ok(false) => return done(if drains { "drained and stopped".into() } else { "stopped by itself".into() }),
         Ok(true) => {
@@ -2596,7 +3023,7 @@ async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, drain_most
     }
     match tell(pid, setup, KILL) {
         Ok(false) => done(told),
-        Ok(true) if gone(pid, setup, Some(Duration::from_secs(2))).await => done(format!("{told}; it did not stop, and was killed")),
+        Ok(true) if gone(pid, setup, Some(KILL_WAIT)).await => done(format!("{told}; it did not stop, and was killed")),
         Ok(true) => done(format!("{told}; it did not stop, and is still there after it was killed")),
         Err(why) => done(format!("{told}; it did not stop, and could not be killed ({why})")),
     }
@@ -3590,8 +4017,12 @@ mod tests {
             more: None,
             drain_most: Duration::from_secs(1),
             probation_most: Duration::from_secs(20),
+            port_retry: ONE_LOOK,
         }
     }
+
+    /// A taken port is left at the first look: no test waits for one.
+    const ONE_LOOK: PortRetry = PortRetry { looks: 1, every: Duration::ZERO };
 
     /// A stand-in's loop: it runs until it is told to stop, and at most 30
     /// seconds, so a test that fails leaves nothing running for long.
@@ -3864,9 +4295,54 @@ mod tests {
         false
     }
 
-    /// Loopback listens alone and is the tunnel's; a wildcard listens alone
-    /// (no second listener on its port) and the tunnel goes to its family's
-    /// loopback.
+    /// The loopback listener a gateway on `address` has beside it, where a
+    /// wildcard needs one ([`WILDCARD_HAS_LOOPBACK`]).
+    fn beside(address: SocketAddr) -> Vec<SocketAddr> {
+        its_own(address, WILDCARD_HAS_LOOPBACK).split_off(1)
+    }
+
+    /// Where a wildcard does not have loopback to itself (macOS, Windows),
+    /// a gateway on one listens on its family's loopback too, on the same
+    /// port, and only that listener opens the tunnel: another program may
+    /// have the address beside the wildcard, and be sent what goes there.
+    /// Where it does (Linux), the wildcard is enough.
+    #[test]
+    fn a_wildcard_opens_the_tunnel_alone_only_where_it_has_loopback_to_itself() {
+        let dir = scratch("listen-wildcard");
+        for (any, loopback, other) in [("0.0.0.0:7422", "127.0.0.1:7422", "[::1]:7422"), ("[::]:7422", "[::1]:7422", "127.0.0.1:7422")] {
+            let (any, loopback, other) = (at(any), at(loopback), at(other));
+            let elsewhere = listening_where(&dir, any, &nothing_held, false);
+            assert_eq!(elsewhere, Listening { listen: vec![any], listen_optional: vec![loopback], tunnel: Some(loopback) });
+            assert_eq!(its_own(any, false), [any, loopback], "both are looked at before the port is left");
+            assert!(!covers(any, loopback, false), "a wildcard alone opened the tunnel");
+            assert!(covers(loopback, loopback, false));
+
+            let linux = listening_where(&dir, any, &nothing_held, true);
+            assert_eq!(linux, Listening { listen: vec![any], listen_optional: vec![], tunnel: Some(loopback) });
+            assert_eq!(its_own(any, true), [any]);
+            assert!(covers(any, loopback, true) && !covers(any, other, true));
+        }
+        // Another address is its own anywhere.
+        for (one, wildcard_has_loopback) in [("127.0.0.1:7422", false), ("100.64.0.10:7422", false), ("100.64.0.10:7422", true)] {
+            assert_eq!(its_own(at(one), wildcard_has_loopback), [at(one)]);
+        }
+        assert!(!covers(at("100.64.0.10:7422"), at("127.0.0.1:7422"), true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A port a wildcard was given is taken once another program has it on
+    /// loopback alone.
+    #[test]
+    fn a_wildcards_port_is_taken_by_a_program_on_its_loopback() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = other.local_addr().unwrap().port();
+        assert!(super::taken(at(&format!("0.0.0.0:{p}"))));
+        assert!(super::taken(at(&format!("127.0.0.1:{p}"))));
+    }
+
+    /// Loopback listens alone and is the tunnel's; a wildcard listens with
+    /// no more than it needs beside it ([`beside`]) and the tunnel goes to
+    /// its family's loopback.
     #[test]
     fn loopback_and_wildcard_listen_alone_and_tunnel_to_loopback() {
         let dir = scratch("listen-plain");
@@ -3876,9 +4352,9 @@ mod tests {
         let v6 = at(&format!("[::1]:{p}"));
         assert_eq!(listening(&dir, v6, &nothing_held), Listening { listen: vec![v6], listen_optional: vec![], tunnel: Some(v6) });
         let any4 = at(&format!("0.0.0.0:{p}"));
-        assert_eq!(listening(&dir, any4, &nothing_held), Listening { listen: vec![any4], listen_optional: vec![], tunnel: Some(at(&format!("127.0.0.1:{p}"))) });
+        assert_eq!(listening(&dir, any4, &nothing_held), Listening { listen: vec![any4], listen_optional: beside(any4), tunnel: Some(at(&format!("127.0.0.1:{p}"))) });
         let any6 = at(&format!("[::]:{p}"));
-        assert_eq!(listening(&dir, any6, &nothing_held), Listening { listen: vec![any6], listen_optional: vec![], tunnel: Some(at(&format!("[::1]:{p}"))) });
+        assert_eq!(listening(&dir, any6, &nothing_held), Listening { listen: vec![any6], listen_optional: beside(any6), tunnel: Some(at(&format!("[::1]:{p}"))) });
         assert!(!dir.join(TUNNEL_ADDRESS_FILE).exists(), "a loopback port was kept where none was chosen");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3969,6 +4445,415 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a hub on `data` that has its gateway listen on `listen` keeps.
+    fn keeping_on(program: &Path, data: &Path, listen: &str) -> Keeping {
+        Keeping { program: program.into(), data: data.into(), listen: listen.into(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }
+    }
+
+    /// The gateway's own port, kept from an earlier start and taken by
+    /// another program since: a new one, kept in its place. While it is
+    /// free, or the running gateway's, it stays.
+    #[test]
+    fn a_kept_port_taken_by_another_program_is_replaced_by_one_kept() {
+        let dir = scratch("address-taken");
+        let keeping = keeping_on(Path::new("unused"), &dir, "127.0.0.1:0");
+        let kept = dir.join(ADDRESS_FILE);
+        let free = at(&format!("127.0.0.1:{}", free_port()));
+        private(&kept, &free.to_string()).unwrap();
+        assert_eq!(address(&keeping, &nothing_held), Ok(free), "a kept port that is free was changed");
+
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        private(&kept, &busy.to_string()).unwrap();
+        assert_eq!(address(&keeping, &|at| at == busy), Ok(busy), "the running gateway's own port was taken for another program's");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), busy.to_string());
+
+        let new = address(&keeping, &nothing_held).unwrap();
+        assert!(new.ip() == busy.ip() && new.port() != busy.port() && new.port() != 0, "{new}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), new.to_string());
+        #[cfg(unix)]
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        // The next start finds the new one, here with its gateway on it.
+        assert_eq!(address(&keeping, &|at| at == new), Ok(new));
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A port that is named is never changed, taken or not.
+    #[test]
+    fn a_named_port_taken_by_another_program_stays_as_it_is_set() {
+        let dir = scratch("address-named");
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        assert_eq!(address(&keeping_on(Path::new("unused"), &dir, &busy.to_string()), &nothing_held), Ok(busy));
+        assert!(!dir.join(ADDRESS_FILE).exists());
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An IP this machine does not have yet is no reason to change the
+    /// port, nor for the hub not to start (192.0.2.1 is for documentation:
+    /// no machine has it).
+    #[test]
+    fn a_kept_port_on_an_ip_that_is_not_up_stays() {
+        let dir = scratch("address-down");
+        let kept = at("192.0.2.1:7422");
+        private(&dir.join(ADDRESS_FILE), &kept.to_string()).unwrap();
+        assert_eq!(address(&keeping_on(Path::new("unused"), &dir, "192.0.2.1:0"), &nothing_held), Ok(kept));
+        assert_eq!(std::fs::read_to_string(dir.join(ADDRESS_FILE)).unwrap(), kept.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// A hub started while another program has its kept port: its gateway is
+    /// told to listen on the new one, which is the one the hub gives out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_whose_kept_port_is_taken_starts_its_gateway_on_the_new_one() {
+        let root = scratch("start-taken");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        private(&data.join(ADDRESS_FILE), &busy.to_string()).unwrap();
+        let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+        let new = kept.address();
+        assert_ne!(new, busy);
+        assert_eq!(setup_listen(&data), vec![new.to_string()]);
+        assert_eq!(kept.tunnel_address(), Some(new));
+        assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), new.to_string());
+        until("no gateway was started", || kept.view().starts == 1).await;
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway of an earlier start that holds the kept port is taken as it
+    /// is, on that port, whether or not its setup says where it listens.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_on_its_kept_port_is_taken_as_it_is() {
+        let root = scratch("adopt-kept-port");
+        let program = listening_stand_in(&root);
+        for said in [true, false] {
+            let data = root.join(format!("data-{said}"));
+            std::fs::create_dir_all(&data).unwrap();
+            // The port the running gateway listens on, as its socket would.
+            let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = ours.local_addr().unwrap();
+            private(&data.join(ADDRESS_FILE), &port.to_string()).unwrap();
+            let (mut running, pid) = running_with(&program, &data, &[port.to_string()]);
+            let setup = data.join(SETUP_FILE);
+            if !said {
+                std::fs::write(&setup, json!({ "gateway": {}, "link": {} }).to_string()).unwrap();
+            }
+            until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+            let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+            assert_eq!(kept.address(), port, "the running gateway's own port was taken for another program's (said: {said})");
+            until("the running gateway was not adopted", || kept.view().adopted).await;
+            assert_eq!((kept.view().pid, kept.view().starts), (Some(pid), 0));
+            kept.stop().await;
+            let _ = running.kill();
+            let _ = running.wait();
+            drop(ours);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A kept port another program has only for a moment (an outgoing
+    /// connection given it) is waited for, and stays.
+    #[test]
+    fn a_kept_port_taken_for_a_moment_stays() {
+        let dir = scratch("address-brief");
+        let free = at(&format!("127.0.0.1:{}", free_port()));
+        private(&dir.join(ADDRESS_FILE), &free.to_string()).unwrap();
+        let brief = bind_once_let_go(free);
+        // Looks for ten seconds at most, and ends at the first that finds
+        // it free.
+        let keeping = Keeping { port_retry: PortRetry { looks: 500, every: Duration::from_millis(20) }, ..keeping_on(Path::new("unused"), &dir, "127.0.0.1:0") };
+        let looking = std::thread::spawn(move || address(&keeping, &nothing_held));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!looking.is_finished(), "a port taken at the first look was given up, or not looked at");
+        drop(brief);
+        assert_eq!(looking.join().unwrap(), Ok(free));
+        assert_eq!(std::fs::read_to_string(dir.join(ADDRESS_FILE)).unwrap(), free.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// Another program takes the gateway's kept port while the hub runs and
+    /// no gateway has it: the next one is started on another, which is kept
+    /// and told to whoever is told where the gateway is, and sandboxes are
+    /// sent nothing at either. While the port is the gateway's own to have,
+    /// one started again has the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_port_lost_while_the_hub_runs_is_replaced_by_one_kept() {
+        let root = scratch("lost-running");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let first = at(&format!("127.0.0.1:{}", free_port()));
+        private(&data.join(ADDRESS_FILE), &first.to_string()).unwrap();
+        let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+        let told: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+        let into = told.clone();
+        kept.on_address(move |address| into.lock().unwrap().push(address));
+        let up = |starts: u64| kept.view().starts == starts && kept.view().pid.is_some_and(|pid| is_ours(pid, &data.join(SETUP_FILE)));
+        until("no gateway was started", || up(1)).await;
+        assert_eq!(kept.address(), first);
+
+        // Nobody took it: the same again.
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started again", || up(2)).await;
+        assert_eq!((kept.address(), setup_listen(&data)), (first, vec![first.to_string()]));
+
+        // Taken: another, everywhere.
+        let other = bind_once_let_go(first);
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started once its port was lost", || up(3)).await;
+        let new = kept.address();
+        assert!(new.ip() == first.ip() && new != first, "{new}");
+        assert_eq!(setup_listen(&data), vec![new.to_string()]);
+        assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), new.to_string());
+        assert_eq!((kept.view().address, kept.tunnel_address()), (new.to_string(), Some(new)));
+        assert_eq!(*told.lock().unwrap(), vec![first, new]);
+        let why = kept.tunnel_status().unwrap_err();
+        assert!(why.contains("has not said") && why.contains(&new.to_string()), "{why}");
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A port that is named stays while another program has it, however
+    /// often the gateway is started again; so does a kept one on an IP that
+    /// is not up, which no other port would mend.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_named_port_and_one_on_an_ip_that_is_not_up_stay_while_the_hub_runs() {
+        let root = scratch("lost-named");
+        // Exits at once, as a gateway that cannot listen does.
+        let program = root.join("gateway-stand-in");
+        exec_ready_script(&program, "#!/bin/sh\nexit 1\n");
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        let down = at("192.0.2.1:7422");
+        for (name, listen, stays) in [("named", busy.to_string(), busy), ("down", "192.0.2.1:0".to_owned(), down)] {
+            let data = root.join(name);
+            std::fs::create_dir_all(&data).unwrap();
+            private(&data.join(ADDRESS_FILE), &stays.to_string()).unwrap();
+            let kept = Kept::start(keeping_on(&program, &data, &listen), empty_feed(&data)).unwrap();
+            until("the gateway was not started again", || kept.view().starts >= 3).await;
+            assert_eq!(kept.address(), stays, "{name}");
+            assert_eq!(setup_listen(&data)[0], stays.to_string(), "{name}");
+            assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), stays.to_string(), "{name}");
+            kept.abandon();
+        }
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway of an earlier start is taken as it is, its port with it,
+    /// though it never had it: started just before its hub stopped, it was
+    /// waiting for a hub's welcome to bind, and another program has the
+    /// port. Sandboxes are sent nothing there meanwhile; once it finds so
+    /// and exits, the next one is started on another port.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_that_never_had_its_port_is_replaced_on_another() {
+        let root = scratch("adopt-unbound");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        private(&data.join(ADDRESS_FILE), &busy.to_string()).unwrap();
+        let (mut running, pid) = running_with(&program, &data, &[busy.to_string()]);
+        until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+        let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+        until("the earlier gateway was not adopted", || kept.view().adopted).await;
+        assert_eq!(kept.address(), busy);
+        assert!(kept.tunnel_status().unwrap_err().contains("has not said"));
+        let _ = running.kill();
+        let _ = running.wait();
+        until("no gateway was started in its place", || kept.view().starts == 1).await;
+        let new = kept.address();
+        assert_ne!(new, busy);
+        assert_eq!(setup_listen(&data), vec![new.to_string()]);
+        assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), new.to_string());
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// How many times more [`is_ours`] takes a process for another, by its
+    /// id: as where its command cannot be read for a moment.
+    static MISREAD: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn misread(pid: u32) -> bool {
+        MISREAD.lock().unwrap().get_mut(&pid).is_some_and(|left| {
+            let misread = *left > 0;
+            *left = left.saturating_sub(1);
+            misread
+        })
+    }
+
+    #[cfg(unix)]
+    /// A gateway taken from an earlier start is there, serving, and is
+    /// misread as gone. Once: the next look says it is there, and none is
+    /// started beside it. Again at the next look: another is started, but
+    /// on the same port, never moved off it to run beside the first (the
+    /// port is the first one's own, not another program's).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_misread_as_gone_keeps_its_port() {
+        let root = scratch("adopt-misread");
+        let program = listening_stand_in(&root);
+        for misreads in [1, 2] {
+            let data = root.join(format!("data-{misreads}"));
+            std::fs::create_dir_all(&data).unwrap();
+            // The port it listens on, as its socket would.
+            let its = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = its.local_addr().unwrap();
+            private(&data.join(ADDRESS_FILE), &port.to_string()).unwrap();
+            let (mut running, pid) = running_with(&program, &data, &[port.to_string()]);
+            until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+            let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+            until("the earlier gateway was not adopted", || kept.view().adopted).await;
+            MISREAD.lock().unwrap().insert(pid, misreads);
+            until("it was never looked at", || MISREAD.lock().unwrap()[&pid] == 0).await;
+            if misreads == 1 {
+                // Longer than the wait before one is started again.
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                assert_eq!((kept.view().pid, kept.view().adopted, kept.view().starts), (Some(pid), true, 0), "one failed look started another gateway");
+            } else {
+                until("no gateway was started", || kept.view().starts == 1).await;
+            }
+            assert_eq!(kept.address(), port, "{misreads}: moved off the running gateway's own port");
+            assert_eq!(setup_listen(&data), vec![port.to_string()]);
+            assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), port.to_string());
+            kept.abandon();
+            let _ = running.kill();
+            let _ = running.wait();
+            drop(its);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway the hub tells to stop is sent nothing from before it is
+    /// told, though it (one from before gateways said so themselves) goes
+    /// on saying that it listens for as long as it runs: it lets go of its
+    /// port first. One started after it is heard.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gateway_told_to_stop_is_sent_nothing_and_not_heard_until_another_is_started() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+
+        let root = scratch("told-to-stop");
+        let program = root.join("gateway-stand-in");
+        let ready = root.join("ready");
+        // It takes two seconds to stop, once it says it is ready.
+        exec_ready_script(&program, &format!("#!/bin/sh\ntrap 'sleep 2; exit 0' TERM\n: > '{}'\n{LOOP}", ready.display()));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let address = at(&format!("127.0.0.1:{}", free_port()));
+        private(&data.join(ADDRESS_FILE), &address.to_string()).unwrap();
+        let (mut running, pid) = running_with(&program, &data, &[address.to_string()]);
+        let setup = data.join(SETUP_FILE);
+        // Its command names the program as soon as it starts, before the
+        // shell has opened the script by that name or set its trap.
+        until("the earlier gateway did not come up", || ready.exists() && is_ours(pid, &setup)).await;
+        // An update put another program file in place: it is replaced.
+        std::fs::rename(&program, root.join("gateway-stand-in.prev")).unwrap();
+        listening_stand_in(&root);
+        // It is waited for to say hello for that long before it is told.
+        let kept = Kept::start(Keeping { drain_most: Duration::from_secs(3), ..keeping_on(&program, &data, "127.0.0.1:0") }, empty_feed(&data)).unwrap();
+        // What it says on its link.
+        let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+        let link = tokio::task::spawn_blocking(move || GatewayLink::connect(settings)).await.unwrap().expect("the link is made");
+        let says = || link.set_listeners(vec![address], Vec::new());
+        says();
+        until("the tunnel never opened", || kept.tunnel_status().is_ok()).await;
+
+        until("the tunnel never closed", || kept.tunnel_status().is_err()).await;
+        assert!(is_ours(pid, &setup), "the tunnel closed only once the gateway was gone");
+        loop {
+            says();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let status = kept.tunnel_status();
+            // None is started in its place while it is there.
+            if !is_ours(pid, &setup) {
+                break;
+            }
+            assert!(status.is_err(), "a gateway told to stop was heard");
+        }
+        until("no gateway was started in its place", || kept.view().starts == 1).await;
+        says();
+        until("the gateway started after it was not heard", || kept.tunnel_status().is_ok()).await;
+        tokio::task::spawn_blocking(move || link.stop()).await.unwrap();
+        kept.abandon();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The setup cannot be written as the gateway is to be moved off a port
+    /// another program took: the port kept is still the one the setup says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_port_is_kept_only_once_the_setup_says_it() {
+        let root = scratch("lost-unwritten");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let first = at(&format!("127.0.0.1:{}", free_port()));
+        private(&data.join(ADDRESS_FILE), &first.to_string()).unwrap();
+        let more = root.join("more.json");
+        std::fs::write(&more, "{}").unwrap();
+        let kept = Kept::start(Keeping { more: Some(more.clone()), ..keeping_on(&program, &data, "127.0.0.1:0") }, empty_feed(&data)).unwrap();
+        until("no gateway was started", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let other = bind_once_let_go(first);
+        let says = |starts: u64| (kept.view().starts == starts && kept.view().pid.is_some()).then(|| (kept.address(), setup_listen(&data), std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap()));
+
+        std::fs::write(&more, "not JSON").unwrap();
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started again", || says(2).is_some()).await;
+        assert_eq!(says(2), Some((first, vec![first.to_string()], first.to_string())));
+
+        // Once it can be: moved, everywhere.
+        std::fs::write(&more, "{}").unwrap();
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started again", || says(3).is_some()).await;
+        let new = kept.address();
+        assert_ne!(new, first);
+        assert_eq!(says(3), Some((new, vec![new.to_string()], new.to_string())));
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The first gateway of a hub's start cannot even be started, and
+    /// another program takes the port before the next try: that one is
+    /// started on another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_port_lost_before_the_first_gateway_could_be_started_is_left_too() {
+        let root = scratch("lost-first");
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let first = at(&format!("127.0.0.1:{}", free_port()));
+        private(&data.join(ADDRESS_FILE), &first.to_string()).unwrap();
+        // Its program is not there yet.
+        let kept = Kept::start(keeping_on(&root.join("gateway-stand-in"), &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+        until("it was never tried", || kept.view().last_exit.is_some_and(|why| why.contains("could not be started"))).await;
+        let other = bind_once_let_go(first);
+        listening_stand_in(&root);
+        until("no gateway was started", || kept.view().starts == 1).await;
+        let new = kept.address();
+        assert_ne!(new, first);
+        assert_eq!(setup_listen(&data), vec![new.to_string()]);
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn listeners_are_the_same_in_any_order() {
         let a = ["100.64.0.10:7422".to_owned(), "127.0.0.1:7422".to_owned()];
@@ -4039,7 +4924,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, pid)
     }
 
@@ -4058,14 +4943,15 @@ mod tests {
         for listen in [format!("127.0.0.1:{p}"), format!("0.0.0.0:{p}")] {
             let data = root.join(format!("data-{}", listen.replace([':', '.'], "-")));
             std::fs::create_dir_all(&data).unwrap();
-            let (mut running, pid) = running_with(&program, &data, std::slice::from_ref(&listen));
+            let all: Vec<String> = its_own(at(&listen), WILDCARD_HAS_LOOPBACK).iter().map(SocketAddr::to_string).collect();
+            let (mut running, pid) = running_with(&program, &data, &all);
             until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
-            let keeping = Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) };
+            let keeping = Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK };
             let kept = Kept::start(keeping, empty_feed(&data)).unwrap();
             until("the earlier gateway was not adopted", || kept.view().adopted).await;
             assert_eq!(kept.view().pid, Some(pid));
             assert_eq!(kept.view().starts, 0, "a gateway that listens where it must was started again");
-            assert_eq!(setup_listen(&data), vec![listen.clone()]);
+            assert_eq!(setup_listen(&data), all);
             assert_eq!(kept.tunnel_address(), Some(at(&format!("127.0.0.1:{p}"))));
             assert_eq!(kept.view().tunnel_address, Some(format!("127.0.0.1:{p}")));
             kept.stop().await;
@@ -4090,7 +4976,7 @@ mod tests {
         let (mut running, pid) = running_with(&program, &data, std::slice::from_ref(&tailnet));
         let setup = data.join(SETUP_FILE);
         until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
-        let keeping = Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) };
+        let keeping = Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK };
         let kept = Kept::start(keeping, empty_feed(&data)).unwrap();
         let loopback = format!("127.0.0.1:{p}");
         assert_eq!(setup_listen(&data), vec![tailnet.clone(), loopback.clone()]);
@@ -4109,8 +4995,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The running gateway holds an address it listens on, and every port
-    /// of its family where it listens on a wildcard; nothing else.
+    /// The running gateway holds an address it listens on, and its family's
+    /// loopback where it listens on a wildcard that has it; nothing else.
     #[test]
     fn a_running_gateway_holds_its_own_addresses_and_its_wildcards_ports() {
         let listen = ["100.64.0.10:7422".to_owned(), "127.0.0.1:7422".to_owned()];
@@ -4119,11 +5005,11 @@ mod tests {
         assert!(!held_by(&listen, at("127.0.0.1:7423")));
         assert!(!held_by(&listen, at("[::1]:7422")));
         let any4 = ["0.0.0.0:7422".to_owned()];
-        assert!(held_by(&any4, at("127.0.0.1:7422")));
+        assert_eq!(held_by(&any4, at("127.0.0.1:7422")), WILDCARD_HAS_LOOPBACK);
         assert!(!held_by(&any4, at("127.0.0.1:7423")));
         assert!(!held_by(&any4, at("[::1]:7422")), "an IPv4 wildcard holds no IPv6 port");
         let any6 = ["[::]:7422".to_owned()];
-        assert!(held_by(&any6, at("[::1]:7422")));
+        assert_eq!(held_by(&any6, at("[::1]:7422")), WILDCARD_HAS_LOOPBACK);
         assert!(!held_by(&any6, at("127.0.0.1:7422")));
         assert!(!held_by(&[], at("127.0.0.1:7422")));
     }
@@ -4162,7 +5048,7 @@ mod tests {
         let loopback = format!("127.0.0.1:{p}");
         let (mut running, pid) = running_with(&program, &data, &[tailnet.clone(), loopback.clone()]);
         until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
-        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
         until("the running gateway was not adopted", || kept.view().adopted).await;
         let view = kept.view();
         assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
@@ -4194,7 +5080,7 @@ mod tests {
         private(&data.join(TUNNEL_ADDRESS_FILE), &kept_at).unwrap();
         let (mut running, pid) = running_with(&program, &data, &[tailnet.clone(), kept_at.clone()]);
         until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
-        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
         until("the running gateway was not adopted", || kept.view().adopted).await;
         let view = kept.view();
         assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
@@ -4225,7 +5111,7 @@ mod tests {
         let setup = data.join(SETUP_FILE);
         until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
         let tailnet = format!("100.64.0.10:{p}");
-        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
         let loopback = format!("127.0.0.1:{p}");
         assert_eq!(kept.tunnel_address(), Some(at(&loopback)));
         assert_eq!(setup_listen(&data), vec![tailnet, loopback]);
@@ -4246,7 +5132,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, setup)
     }
 
@@ -4259,10 +5145,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    /// The same, with its own way of taking signals.
+    /// The same, with its own way of taking signals, set before it says it
+    /// ran: one seen to have run takes them so.
     fn stand_in_as(program: &Path, build: &str, traps: &str) {
         let ran = program.with_file_name("ran");
-        put_in_place(program, &format!("#!/bin/sh\necho {build} >> '{}'\n{traps}{LOOP}", ran.display()));
+        put_in_place(program, &format!("#!/bin/sh\n{traps}echo {build} >> '{}'\n{LOOP}", ran.display()));
     }
 
     #[cfg(unix)]
@@ -4368,7 +5255,7 @@ mod tests {
         let me = std::process::id();
 
         // Written down by the hub that started it: the same file is current.
-        let record = |pid: u32, of: &Path| write_program_record(&dir, pid, ProgramId::read(of).unwrap()).unwrap();
+        let record = |pid: u32, of: &Path| write_program_record(&dir, pid, ProgramId::read(of).unwrap(), None).unwrap();
         record(me, &program);
         assert_eq!(runs(&dir, me, &program), Runs::Current);
         // An update moves it aside and puts another in its place.
@@ -4390,7 +5277,7 @@ mod tests {
         // A record from before contents were read: another file is another.
         let mut old = ProgramId::of(&program).unwrap();
         old.ino += 1;
-        write_program_record(&dir, me, old).unwrap();
+        write_program_record(&dir, me, old, None).unwrap();
         assert!(matches!(runs(&dir, me, &program), Runs::Other(_)));
 
         // No record of this process (one for another, or none at all): the
@@ -4824,6 +5711,335 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// A hub that started a gateway on an update's probation (none ran, or
+    /// the old one exited while it was held) and reloads before the watchdog
+    /// asked it, so `pending.json` says nothing of that gateway: it is
+    /// written down as one still to say hello, the next hub watches it, and
+    /// once it has said hello the hub after that takes it as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replacement_that_has_not_said_hello_is_watched_by_the_hub_after_an_early_reload() {
+        const PENDING: &str = r#"{"from":"0.1.0","to":"0.2.0","at":7,"stage":"hub","gateway_entered":false}"#;
+        for held in [false, true] {
+            let root = std::env::temp_dir().join(format!("pill-hub-early-reload-{held}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let pending = root.join(PENDING_FILE);
+            let awaiting = || read_program_record(&root.join(PROGRAM_FILE)).expect("no program record").awaiting_hello;
+            stand_in(&program, if held { "v1" } else { "v2" });
+            let old = if held { Some(updated(&root, &program, |program| stand_in(program, "v2")).await.0) } else { None };
+            std::fs::write(&pending, PENDING).unwrap();
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            if let Some(mut old) = old {
+                until("the old gateway was not held", || kept.view().stale.is_some()).await;
+                assert_eq!(awaiting(), None, "the old gateway was taken for the update's");
+                kill(old.id());
+                let _ = old.wait();
+            }
+            until("no gateway was started", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            let pid = view.pid.unwrap();
+            assert_eq!((view.upgrade, awaiting()), (Upgrade::Starting, Some(7)), "{view:?}");
+            kept.stop().await;
+            drop(kept);
+
+            // The hub the reload starts.
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            let view = kept.view();
+            assert_eq!((view.starts, view.upgrade, awaiting()), (0, Upgrade::Starting, Some(7)), "{view:?}");
+            let hello = Hello::say(&root, pid);
+            until("the gateway was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+            assert_eq!(awaiting(), None, "its hello was not written down");
+            drop(hello);
+            kept.stop().await;
+            drop(kept);
+
+            // And the one after that: it came up, so there is nothing to watch.
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            assert_eq!(kept.view().upgrade, Upgrade::None, "{:?}", kept.view());
+            assert_eq!(std::fs::read_to_string(&pending).unwrap(), PENDING, "the keeper never touches the watchdog's file");
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A gateway the update on probation did not start is never said to be
+    /// starting, so a rollback never stops it: one no update started, one an
+    /// earlier update did, or one with no probation, or none that says which
+    /// update it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_the_update_on_probation_did_not_start_is_taken_as_it_is() {
+        for (case, awaiting, pending) in [
+            ("unreplaced", None, Some(r#"{"at":7,"stage":"hub","gateway_entered":false}"#)),
+            ("earlier-update", Some(6), Some(r#"{"at":7,"stage":"hub","gateway_entered":false}"#)),
+            ("no-probation", Some(7), None),
+            ("unnamed-update", Some(7), Some(r#"{"stage":"hub"}"#)),
+        ] {
+            let root = std::env::temp_dir().join(format!("pill-hub-not-its-own-{case}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in(&program, "v1");
+            let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+            until("the gateway did not come up", || is_ours(running.id(), &setup)).await;
+            let pid = running.id();
+            write_program_record(&root, pid, ProgramId::read(&program).unwrap(), awaiting).unwrap();
+            if let Some(pending) = pending {
+                std::fs::write(root.join(PENDING_FILE), pending).unwrap();
+            }
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            let view = kept.view();
+            assert_eq!((view.upgrade, view.starts, view.recycled), (Upgrade::None, 0, 0), "{case}: {view:?}");
+            assert!(is_ours(pid, &setup), "{case}: the gateway was stopped");
+            kept.stop().await;
+            kill(pid);
+            let _ = running.wait();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A gateway stopped for listening elsewhere while an update is on
+    /// probation is replaced by one from the update's program file: that is
+    /// said from the moment the old one is told to stop, and the new one is
+    /// watched, and written down as still to say hello, until it does. With
+    /// no probation nothing is said of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_started_again_to_listen_elsewhere_on_probation_is_watched_until_it_says_hello() {
+        for on_probation in [true, false] {
+            let root = scratch(&format!("listen-probation-{on_probation}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let go = root.join("go");
+            // Told to stop, it goes once it is let go.
+            stand_in_as(&program, "v1", &format!("trap 'while [ ! -e \"{}\" ]; do sleep 0.05; done; exit 0' TERM\n", go.display()));
+            let p = free_port();
+            let (mut running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+            until("the earlier gateway did not come up", || is_ours(old, &root.join(SETUP_FILE))).await;
+            ran_in_turn(&program, &["v1"]).await;
+            stand_in(&program, "v2");
+            if on_probation {
+                std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+            }
+
+            let kept = Kept::start(keeping_on(&program, &root, &format!("127.0.0.1:{p}")), empty_feed(&root)).unwrap();
+            if on_probation {
+                until("the old gateway was not said to make way", || kept.view().upgrade == Upgrade::Draining).await;
+                assert_eq!(kept.view().starts, 0, "{:?}", kept.view());
+            }
+            std::fs::write(&go, "").unwrap();
+            until("no gateway was started in its place", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let _ = running.wait();
+            let view = kept.view();
+            let pid = view.pid.unwrap();
+            let awaiting = || read_program_record(&root.join(PROGRAM_FILE)).filter(|record| record.pid == pid).expect("no record of the new gateway").awaiting_hello;
+            if on_probation {
+                assert_eq!((view.upgrade, awaiting()), (Upgrade::Starting, Some(7)), "{view:?}");
+                let _hello = Hello::say(&root, pid);
+                until("it was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+            } else {
+                assert_eq!(view.upgrade, Upgrade::None, "{view:?}");
+            }
+            assert_eq!(awaiting(), None);
+            ran_in_turn(&program, &["v1", "v2"]).await;
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A gateway that listens elsewhere and does not stop when it is told to
+    /// is killed before one is started in its place, on probation or not: it
+    /// may hold the ports the new one needs, and nothing would find it later.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_listening_elsewhere_that_does_not_stop_is_killed_before_another_is_started() {
+        async fn replaced(on_probation: bool) {
+            let root = scratch(&format!("listen-hung-{on_probation}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in_as(&program, "v1", &format!("trap 'echo told >> \"{}\"' TERM\n", program.with_file_name("ran").display()));
+            let p = free_port();
+            let (mut running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+            let setup = root.join(SETUP_FILE);
+            until("the earlier gateway did not come up", || is_ours(old, &setup)).await;
+            ran_in_turn(&program, &["v1"]).await;
+            stand_in(&program, "v2");
+            if on_probation {
+                std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+            }
+
+            let kept = Kept::start(keeping_on(&program, &root, &format!("127.0.0.1:{p}")), empty_feed(&root)).unwrap();
+            // Told to stop (10 s), then killed.
+            until_within(20, "no gateway was started in its place", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            // Looked at before it is waited for, which would hang on one
+            // left running.
+            let left = is_ours(old, &setup);
+            if left {
+                kill(old);
+            }
+            let status = running.wait().unwrap();
+            assert!(!left, "the new gateway was started beside the hung one: {view:?}");
+            assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL), "{status:?}");
+            ran_in_turn(&program, &["v1", "told", "v2"]).await;
+            assert_eq!(view.upgrade, if on_probation { Upgrade::Starting } else { Upgrade::None }, "{view:?}");
+            kept.stop().await;
+            kill(view.pid.unwrap());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(replaced(true), replaced(false));
+    }
+
+    #[cfg(unix)]
+    /// A gateway that ran the program file on disk already and exits while an
+    /// update is on probation is started again, not replaced: it is not
+    /// written down as one the update waits for, or the next hub would watch
+    /// it, and a rollback stop it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_started_again_on_probation_but_not_replaced_is_not_waited_for() {
+        let root = scratch("restart-probation");
+        std::fs::create_dir_all(root.join("upgrade")).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+        let old = running.id();
+        until("the gateway did not come up", || is_ours(old, &setup)).await;
+        std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(old)).await;
+        kill(old);
+        let _ = running.wait();
+        // Its record is written before the keeper says its process.
+        until("it was not started again", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let view = kept.view();
+        let record = read_program_record(&root.join(PROGRAM_FILE)).expect("no program record");
+        assert_eq!((Some(record.pid), record.awaiting_hello), (view.pid, None), "{view:?}");
+        assert_eq!(view.upgrade, Upgrade::None, "{view:?}");
+        kept.stop().await;
+        kill(record.pid);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway found running is said to be waiting until all that tells
+    /// whether the update started it was read, never to be none before: the
+    /// watchdog would pass the update. `pending.json` is a pipe here, so the
+    /// keeper stands still where it reads it until the test writes to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_looked_at_is_said_to_wait_until_the_probation_is_read() {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        let root = scratch("probation-read");
+        std::fs::create_dir_all(root.join("upgrade")).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v2");
+        let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+        let pid = running.id();
+        until("the gateway did not come up", || is_ours(pid, &setup)).await;
+        let pending = root.join(PENDING_FILE);
+        let named = std::ffi::CString::new(pending.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-ended path alive for the call.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        // It opens for writing, unwaited, only once the keeper reads it.
+        let opened = std::cell::RefCell::new(None);
+        until("the keeper did not read the probation", || {
+            *opened.borrow_mut() = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&pending).ok();
+            opened.borrow().is_some()
+        })
+        .await;
+        let said = kept.view().upgrade;
+        // Let go before anything is asserted, or a failure would hang.
+        let mut pipe = opened.into_inner().unwrap();
+        pipe.write_all(br#"{"stage":"hub","gateway_entered":true}"#).unwrap();
+        drop(pipe);
+        assert_eq!(said, Upgrade::Waiting);
+        until("the update's gateway was not watched", || kept.view().upgrade == Upgrade::Starting).await;
+        kept.stop().await;
+        kill(pid);
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The program record is replaced whole, owner-only, never written over
+    /// in place; one that cannot be written leaves the one before as it was,
+    /// and nothing beside it.
+    #[test]
+    fn a_program_record_is_replaced_whole_or_left_as_it_was() {
+        let dir = scratch("program-record-whole");
+        let program = dir.join("pill-gateway");
+        std::fs::write(&program, "v1").unwrap();
+        let id = ProgramId::read(&program).unwrap();
+        let (file, partial) = (dir.join(PROGRAM_FILE), dir.join(PROGRAM_PARTIAL));
+        write_program_record(&dir, 41, id.clone(), Some(7)).unwrap();
+        let first = std::fs::read_to_string(&file).unwrap();
+
+        // The file that was there is still whole to who has it open.
+        let before = std::fs::File::open(&file).unwrap();
+        said_hello(&dir, 41);
+        assert_eq!(std::io::read_to_string(before).unwrap(), first, "the record was written over in place");
+        assert_eq!(read_program_record(&file).unwrap().awaiting_hello, None);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!partial.exists());
+
+        // The new one cannot be written.
+        let kept = std::fs::read_to_string(&file).unwrap();
+        std::fs::create_dir(&partial).unwrap();
+        assert!(write_program_record(&dir, 42, id.clone(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+        std::fs::remove_dir(&partial).unwrap();
+
+        // It cannot be put in place: it is not left beside.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(write_program_record(&dir, 42, id, None).is_err());
+        assert!(!partial.exists(), "the record not put in place was left there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// A program record from a hub before `awaiting_hello` reads as one with
+    /// nothing to wait for, and one with nothing to wait for is written as
+    /// before. The same build put in place again keeps what it waits for.
+    #[test]
+    fn a_program_record_says_what_it_waits_for_only_where_it_does() {
+        let dir = scratch("program-record");
+        let file = dir.join(PROGRAM_FILE);
+        std::fs::write(&file, r#"{"pid":41,"program":{"dev":1,"ino":2,"size":3,"mtime":4,"mtime_nsec":5}}"#).unwrap();
+        let old = read_program_record(&file).expect("a record from before could not be read");
+        assert_eq!((old.pid, old.awaiting_hello), (41, None));
+        write_program_record(&dir, old.pid, old.program, None).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("awaiting_hello"));
+
+        let program = dir.join("pill-gateway");
+        stand_in(&program, "v1");
+        write_program_record(&dir, 41, ProgramId::read(&program).unwrap(), Some(7)).unwrap();
+        stand_in(&program, "v1");
+        assert_eq!(runs(&dir, 41, &program), Runs::Current);
+        let kept = read_program_record(&file).unwrap();
+        assert!(kept.program.same_file(&ProgramId::of(&program).unwrap()), "{kept:?}");
+        assert_eq!(kept.awaiting_hello, Some(7));
+        // Another process's hello is not this one's.
+        said_hello(&dir, 42);
+        assert_eq!(read_program_record(&file).unwrap().awaiting_hello, Some(7));
+        said_hello(&dir, 41);
+        assert_eq!(read_program_record(&file).unwrap().awaiting_hello, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
     /// A new program file that cannot be run at all is a replacement in
     /// trouble, said so after as many tries as one that keeps exiting.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4844,6 +6060,170 @@ mod tests {
         assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("could not be started 3 times")), "{:?}", view.recycle_degraded);
         kept.stop().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// So is an update's program file that cannot be run when it replaces no
+    /// gateway on another program: the first one started on probation, with
+    /// none running before it or one stopped for listening elsewhere. Its
+    /// tries are counted from one to the next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_gateway_on_probation_that_cannot_be_started_is_said_to_be_in_trouble() {
+        for listens_elsewhere in [false, true] {
+            let root = scratch(&format!("unstartable-first-{listens_elsewhere}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let p = free_port();
+            let old = if listens_elsewhere {
+                stand_in(&program, "v1");
+                let (running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+                until("the earlier gateway did not come up", || is_ours(old, &root.join(SETUP_FILE))).await;
+                ran_in_turn(&program, &["v1"]).await;
+                std::fs::rename(&program, program.with_extension("prev")).unwrap();
+                Some(running)
+            } else {
+                None
+            };
+            // Not a program: no interpreter line, and not executable.
+            std::fs::write(&program, [0u8, 1, 2, 3]).unwrap();
+            std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+
+            let kept = Kept::start(keeping_on(&program, &root, &format!("127.0.0.1:{p}")), empty_feed(&root)).unwrap();
+            until("a first gateway that cannot start was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            if let Some(mut old) = old {
+                let _ = old.wait();
+            }
+            let view = kept.view();
+            assert_eq!((view.recycled, view.starts, view.pid), (0, 0, None), "{view:?}");
+            assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("could not be started 3 times")), "{:?}", view.recycle_degraded);
+            kept.stop().await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// Starts that failed are trouble only until a gateway started after
+    /// them says hello, however the first start came about: with none
+    /// running before it, one stopped for listening elsewhere, or one on
+    /// another program recycled. What went wrong before is then not counted
+    /// with what does later: one quick exit is not trouble yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_could_not_be_started_is_in_trouble_only_until_one_says_hello() {
+        async fn started(case: &str) {
+            let root = scratch(&format!("started-after-all-{case}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            // Not a program: no interpreter line, and not executable.
+            let unstartable = |program: &Path| std::fs::write(program, [0u8, 1, 2, 3]).unwrap();
+            let p = free_port();
+            let (old, keeping) = match case {
+                "recycled" => {
+                    stand_in(&program, "v1");
+                    let (running, _) = updated(&root, &program, unstartable).await;
+                    (Some(running), keeping_at(&program, &root))
+                }
+                "listens-elsewhere" => {
+                    stand_in(&program, "v1");
+                    let (running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+                    until("the earlier gateway did not come up", || is_ours(old, &root.join(SETUP_FILE))).await;
+                    ran_in_turn(&program, &["v1"]).await;
+                    std::fs::rename(&program, program.with_extension("prev")).unwrap();
+                    unstartable(&program);
+                    (Some(running), keeping_on(&program, &root, &format!("127.0.0.1:{p}")))
+                }
+                _ => {
+                    unstartable(&program);
+                    (None, keeping_at(&program, &root))
+                }
+            };
+            // A recycle waits for the gateway's stage; the others start one
+            // in the hub's own.
+            let stage = if case == "recycled" { PENDING_STAGE_GATEWAY } else { "hub" };
+            std::fs::write(root.join(PENDING_FILE), json!({ "at": 7, "stage": stage }).to_string()).unwrap();
+
+            let kept = Kept::start(keeping, empty_feed(&root)).unwrap();
+            until("a gateway that cannot start was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            if let Some(mut old) = old {
+                let _ = old.wait();
+            }
+            stand_in(&program, "v2");
+            until("the gateway was not started once it could be", || kept.view().pid.is_some()).await;
+            let view = kept.view();
+            // Started, but not yet seen to come up.
+            assert_eq!((view.starts, view.recycled, view.upgrade), (1, u64::from(case == "recycled"), Upgrade::Degraded), "{case}: {view:?}");
+            let pid = view.pid.unwrap();
+            let hello = Hello::say(&root, pid);
+            until("a gateway that said hello was still said to be in trouble", || kept.view().upgrade == Upgrade::Ready).await;
+            assert_eq!(kept.view().recycle_degraded, None, "{case}");
+
+            drop(hello);
+            kill(pid);
+            until("the gateway was not started again", || kept.view().starts == 2 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            assert_eq!((view.upgrade, view.recycle_degraded.as_deref()), (Upgrade::Starting, None), "{case}: {view:?}");
+            kept.stop().await;
+            kill(view.pid.unwrap());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(started("fresh"), started("listens-elsewhere"), started("recycled"));
+    }
+
+    #[cfg(unix)]
+    /// A gateway that started and exited before it ran well is trouble a
+    /// hello does not end, as the next one may exit as soon: whether every
+    /// try was such an exit, or one was and starts that failed followed it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_kept_exiting_is_in_trouble_after_one_says_hello() {
+        async fn exited(starts_fail: bool) {
+            let root = scratch(&format!("hello-after-exits-{starts_fail}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let ran_file = program.with_file_name("ran");
+            // With `starts_fail`, it puts a file that is not executable in
+            // its own place before it exits.
+            let spoil = if starts_fail { format!("echo bad > '{0}.bad'\nmv '{0}.bad' '{0}'\n", program.display()) } else { String::new() };
+            put_in_place(&program, &format!("#!/bin/sh\necho bad >> '{}'\n{spoil}exit 3\n", ran_file.display()));
+            std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub"}"#).unwrap();
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("a gateway that keeps exiting was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            let why = kept.view().recycle_degraded.unwrap_or_default();
+            assert!(why.contains(if starts_fail { "could not be started" } else { "exited 3 times" }), "{why}");
+            if starts_fail {
+                assert_eq!(kept.view().starts, 1, "{:?}", kept.view());
+            }
+            stand_in(&program, "good");
+            until("the good build did not run", || ran(&program).last().is_some_and(|build| build == "good") && kept.view().pid.is_some()).await;
+            let pid = kept.view().pid.unwrap();
+            let _hello = Hello::say(&root, pid);
+            // Its hello was heard: it is written down under the same lock.
+            until("its hello was not heard", || read_program_record(&root.join(PROGRAM_FILE)).is_some_and(|record| record.pid == pid && record.awaiting_hello.is_none())).await;
+            let view = kept.view();
+            assert_eq!((view.pid, view.upgrade), (Some(pid), Upgrade::Degraded), "{view:?}");
+            assert!(view.recycle_degraded.is_some(), "{view:?}");
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(exited(false), exited(true));
+    }
+
+    /// A hello ends the trouble of starts that failed, and of nothing else:
+    /// a gateway that exited too soon, or said hello too late, is in trouble
+    /// until one runs well.
+    #[test]
+    fn a_hello_ends_only_the_trouble_of_failed_starts() {
+        let trouble = |ran_badly| Process { replacing: true, quick_exits: 3, ran_badly, recycle_degraded: Some("trouble".into()), upgrade: Upgrade::Starting, ..Process::default() };
+        let mut failed = trouble(false);
+        assert!(failed.heard_hello());
+        assert_eq!((failed.upgrade(), failed.quick_exits, failed.replacing), (Upgrade::Ready, 0, true));
+        assert!(!failed.heard_hello(), "trouble that is over was ended again");
+        let mut badly = trouble(true);
+        assert!(!badly.heard_hello());
+        assert_eq!((badly.upgrade(), badly.quick_exits, badly.ran_badly), (Upgrade::Degraded, 3, true));
+        // Until one runs well.
+        badly.trouble_over();
+        assert_eq!((badly.upgrade(), badly.quick_exits, badly.ran_badly), (Upgrade::Ready, 0, false));
     }
 
     #[cfg(unix)]
@@ -4954,12 +6334,14 @@ mod tests {
 
     /// What sandboxes are sent to is the loopback listener the gateway said
     /// it has, and nothing else: one it could not have, or has not said it
-    /// has, is why not; an address off loopback is never taken.
+    /// has, is why not; an address off loopback is never taken. The same on
+    /// each kind of address the gateway listens on.
     #[test]
     fn sandboxes_are_sent_to_the_loopback_listener_only_once_the_gateway_says_it_has_it() {
         let own = at("100.64.0.10:7422");
         let aux = at("127.0.0.1:7422");
         let has = BoundListeners { addrs: vec![own, aux], failed_optional: Vec::new() };
+        let tunnel_status_of = |address, tunnel, bound: &BoundListeners| super::tunnel_status_of(address, Some(tunnel), bound);
         assert_eq!(tunnel_status_of(own, aux, &has), Ok("http://127.0.0.1:7422".to_owned()));
         let lost = BoundListeners { addrs: vec![own], failed_optional: vec![FailedListener { addr: aux, error: "Address already in use (os error 98)".into() }] };
         let why = tunnel_status_of(own, aux, &lost).unwrap_err();
@@ -4974,6 +6356,20 @@ mod tests {
         let elsewhere = BoundListeners { addrs: vec![own, at("10.0.0.1:7422")], failed_optional: Vec::new() };
         assert!(tunnel_status_of(own, aux, &elsewhere).is_err());
         assert!(tunnel_status_of(own, at("10.0.0.1:7422"), &BoundListeners { addrs: vec![at("10.0.0.1:7422")], failed_optional: Vec::new() }).is_err());
+
+        // On loopback alone, and on a wildcard, which takes its family's
+        // loopback on its own port and nothing else (with the listener
+        // beside it where it needs one).
+        let on = |addr: &str| BoundListeners { addrs: its_own(at(addr), WILDCARD_HAS_LOOPBACK), failed_optional: Vec::new() };
+        for (address, tunnel) in [("127.0.0.1:7422", "127.0.0.1:7422"), ("[::1]:7422", "[::1]:7422"), ("0.0.0.0:7422", "127.0.0.1:7422"), ("[::]:7422", "[::1]:7422")] {
+            let (address, tunnel) = (at(address), at(tunnel));
+            assert!(tunnel_status_of(address, tunnel, &BoundListeners::default()).unwrap_err().contains("has not said"), "{address}");
+            assert_eq!(tunnel_status_of(address, tunnel, &on(&address.to_string())), Ok(format!("http://{tunnel}")), "{address}");
+            let elsewhere = SocketAddr::new(address.ip(), 7423);
+            assert!(tunnel_status_of(address, tunnel, &on(&elsewhere.to_string())).is_err(), "{address}");
+        }
+        assert!(tunnel_status_of(at("0.0.0.0:7422"), at("127.0.0.1:7422"), &on("[::]:7422")).is_err(), "another family's wildcard");
+        assert!(super::tunnel_status_of(own, None, &has).unwrap_err().contains("no loopback address"));
     }
 
     /// A gateway of an earlier start running with `gateway` as its setup's
@@ -4985,7 +6381,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, pid)
     }
 
@@ -5015,13 +6411,14 @@ mod tests {
             std::fs::create_dir_all(&data).unwrap();
             let (mut running, pid) = running_with_gateway(&program, &data, running_setup);
             until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
-            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
             until("the running gateway was not adopted", || kept.view().adopted).await;
             let view = kept.view();
             assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
             assert_eq!(written(&data), json!({ "listen": [tailnet], "listen_optional": [loopback] }));
             assert_eq!(setup_listen(&data), vec![tailnet.clone(), loopback.clone()]);
-            assert_eq!(kept.tunnel_status(), Ok(format!("http://{loopback}")));
+            let why = kept.tunnel_status().unwrap_err();
+            assert!(why.contains("has not said") && why.contains(&loopback), "sent to a gateway that never said it listens: {why}");
             assert!(!data.join(TUNNEL_ADDRESS_FILE).exists(), "its own loopback port was taken for another program's");
             kept.stop().await;
             let _ = running.kill();
@@ -5034,7 +6431,7 @@ mod tests {
         for listen in [format!("127.0.0.1:{}", free_port()), format!("0.0.0.0:{}", free_port())] {
             let data = root.join(format!("data-{}", listen.replace([':', '.'], "-")));
             std::fs::create_dir_all(&data).unwrap();
-            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: Some(more.clone()), drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: Some(more.clone()), drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
             let gateway = written(&data);
             assert_eq!(gateway["listen"], json!([listen]));
             assert!(gateway.get("listen_optional").is_none(), "{gateway}");
@@ -5086,16 +6483,17 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         let p = free_port();
         let tailnet = format!("100.64.0.10:{p}");
-        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
         let aux = at(&format!("127.0.0.1:{p}"));
         assert_eq!(written(&data)["listen_optional"], json!([aux.to_string()]));
-        assert_eq!(kept.tunnel_status(), Ok(format!("http://{aux}")));
+        let unsaid = kept.tunnel_status().unwrap_err();
+        assert!(unsaid.contains("has not said"), "{unsaid}");
 
         // What sandboxes' links read, as the hub sets it from the keeper.
         let live = Arc::new(RwLock::new(Err::<String, String>("not told yet".into())));
         let into = live.clone();
         kept.on_tunnel_status(move |status| *into.write().unwrap() = status.and_then(|base| crate::gateway_tunnel::GatewayTunnelForwarder::validate_base(&base).map(|_| base)));
-        assert_eq!(*live.read().unwrap(), Ok(format!("http://{aux}")), "told at once");
+        assert_eq!(*live.read().unwrap(), Err(unsaid), "told at once");
         let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::from_live(live.clone());
         let (out, mut rx) = tokio::sync::mpsc::channel(16);
         // Another program takes the port, counting every connection to it
@@ -5202,7 +6600,7 @@ mod tests {
         let data = root.join("data");
         std::fs::create_dir_all(&data).unwrap();
         let p = free_port();
-        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: format!("100.64.0.10:{p}"), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: format!("100.64.0.10:{p}"), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20), port_retry: ONE_LOOK }, empty_feed(&data)).unwrap();
         let aux = at(&format!("127.0.0.1:{p}"));
         // An observer that reads the keeper back as it is told: what it was
         // told, and what the keeper said when asked then.
@@ -5254,6 +6652,79 @@ mod tests {
 
         tokio::task::spawn_blocking(move || second.stop()).await.unwrap();
         kept.abandon();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// On loopback alone and on a wildcard, where the gateway has no second
+    /// listener: sandboxes are sent nothing before a real gateway, linked
+    /// to the hub, says it listens, are sent to it while it does, and
+    /// nothing from the moment it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandboxes_are_sent_to_a_gateways_own_address_only_while_it_says_it_listens_there() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+
+        let root = scratch("own-gone");
+        let program = listening_stand_in(&root);
+        for ip in ["127.0.0.1", "0.0.0.0"] {
+            let data = root.join(ip);
+            std::fs::create_dir_all(&data).unwrap();
+            let p = free_port();
+            let (address, tunnel) = (at(&format!("{ip}:{p}")), at(&format!("127.0.0.1:{p}")));
+            let kept = Kept::start(keeping_on(&program, &data, &address.to_string()), empty_feed(&data)).unwrap();
+            assert_eq!(kept.tunnel_address(), Some(tunnel));
+            let live = Arc::new(RwLock::new(Ok::<String, String>("http://127.0.0.1:1".into())));
+            let into = live.clone();
+            // Each time it closes after it was open: whether the gateway's
+            // port is still its own at that moment.
+            let closed: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let still_its_own = closed.clone();
+            kept.on_tunnel_status(move |status| {
+                let was = std::mem::replace(&mut *into.write().unwrap(), status.clone());
+                if was == Ok(format!("http://{tunnel}")) && status.is_err() {
+                    still_its_own.lock().unwrap().push(std::net::TcpListener::bind(tunnel).is_err());
+                }
+            });
+            let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::from_live(live);
+            let (out, mut rx) = tokio::sync::mpsc::channel(16);
+            // Another program has the port before any gateway does. A
+            // connection that sends it something is a request; another
+            // test process's look for a free port sends nothing.
+            let sent_anything = |squatter: &std::net::TcpListener| {
+                use std::io::Read;
+                std::iter::from_fn(|| squatter.accept().ok()).any(|(mut stream, _)| {
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                    stream.read(&mut [0; 1]).is_ok_and(|n| n > 0)
+                })
+            };
+            let squatter = bind_once_let_go(tunnel);
+            squatter.set_nonblocking(true).unwrap();
+            let refused = sandbox_asks(&forwarder, "before", &out, &mut rx).await.unwrap_err();
+            assert!(refused.contains("no model access") && refused.contains(&tunnel.to_string()), "{ip}: {refused}");
+            assert!(!sent_anything(&squatter), "{ip}: the program on the gateway's port was sent a request before the gateway was up");
+            drop(squatter);
+            until_let_go(tunnel).await;
+
+            let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+            let config = pill_gateway::Config { listen: vec![address], listen_optional: beside(address), workers: 1, ..pill_gateway::Config::default() };
+            let gateway = tokio::task::spawn_blocking(move || pill_gateway::Gateway::start_linked(config, GatewayLink::connect(settings)?)).await.unwrap().expect("the gateway starts");
+            until("the hub never heard the gateway listens", || kept.tunnel_status().is_ok()).await;
+            assert_eq!(kept.tunnel_status(), Ok(format!("http://{tunnel}")));
+            sandbox_asks(&forwarder, "up", &out, &mut rx).await.expect("the request reached the gateway");
+
+            // It goes, and another program has its port.
+            tokio::task::spawn_blocking(move || gateway.stop()).await.unwrap();
+            until("the hub never took the gone gateway to listen nowhere", || kept.tunnel_status().is_err()).await;
+            assert_eq!(*closed.lock().unwrap(), [true], "{ip}: its port was free for another program before the tunnel closed");
+            until_let_go(tunnel).await;
+            let squatter = bind_once_let_go(tunnel);
+            squatter.set_nonblocking(true).unwrap();
+            let refused = sandbox_asks(&forwarder, "after", &out, &mut rx).await.unwrap_err();
+            assert!(refused.contains("no model access"), "{ip}: {refused}");
+            assert!(!sent_anything(&squatter), "{ip}: the program on the gone gateway's port was sent a request");
+            kept.abandon();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

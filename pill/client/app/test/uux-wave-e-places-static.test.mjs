@@ -10,9 +10,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const noComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** CSS with comments out and whitespace squeezed, so a check reads rules, not how they are laid out. */
@@ -103,9 +104,9 @@ test("Machines: one flat ledger section; its head the name and help, Add machine
   // LSection's own last row (DetailParts.tsx), word for word: the plus, then the name, on the rows' start edge.
   assert.match(sec.slice(row - 30), /<button type="button" class="us-row us-add" onClick=\{\(\) => props\.go\("places", \["add"\]\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<span class="us-row-n">Add machine<\/span>\s*<\/button>/);
   const kit = source("settings/DetailParts.tsx");
-  // The kit draws its plus only for an action that adds (`showPlus`: "Add …", "New …"), as Add machine is.
+  // The kit draws its plus only for an action that adds (`showPlus`: `add`), as Add machine is.
   assert.match(kit, /<button type="button" class="us-row us-add"[\s\S]{0,400}?<Show when=\{showPlus\(a\(\)\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<\/Show>\s*<span class="us-row-n">/, "the kit's own last row is still this");
-  assert.match(kit, /const showPlus = \(a: LAction\) => a\.add \?\? \/\^\(Add\|New\)\\b\/i\.test\(a\.label\);/, "Add machine is an action that adds");
+  assert.match(kit, /const showPlus = \(a: LAction\) => a\.add === true;/, "by what the action says, never its words");
   assert.doesNotMatch(sec, /class="btn |class="plh"|class="ilb hlp"|class="q"/, "no legacy pills or heads left");
 });
 
@@ -125,7 +126,7 @@ test("a machine's identity is one button: its mark, its name (and Hub) over its 
   // The cell holds the one button and nothing beside it: no wrapper whose name-only button a finger's 44 stretches
   // away from the system under it.
   assert.doesNotMatch(td, /<div class="pnm-in">/);
-  assert.match(td, /^<div class="pnm">\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<button\s+type="button"\s+class="an pnm-in"\s+aria-label=\{`\$\{shownName\(\)\}\$\{n\(\)\.id === localId\(\) \? ", Hub" : ""\}, \$\{shownState\(n\(\)\)\}`\}/, "its name, Hub when it is the hub's machine, and its state");
+  assert.match(td, /^<div class="pnm">\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<button\s+type="button"\s+class="an pnm-in"\s+aria-label=\{n\(\)\.id === localId\(\) \? `\$\{shownName\(\)\}, Hub, \$\{shownState\(n\(\)\)\}` : `\$\{shownName\(\)\}, \$\{shownState\(n\(\)\)\}`\}/, "its name, Hub when it is the hub's machine, and its state");
   const btn = td.slice(td.indexOf("<button"), td.lastIndexOf("</button>"));
   assert.equal((btn.match(/<button/g) ?? []).length, 1, "no button in the button");
   assert.doesNotMatch(btn, /<(div|p|a|section|table)[\s>]/, "phrasing content only inside the button");

@@ -1,0 +1,174 @@
+/* The trail in each header (kit/Crumbs.tsx draws it, kit/crumbs.css its two shapes; wiki ux/structured-breadcrumbs,
+   "visual spec" 4): where it stands beside what each header already holds. Keyed on `data-trail`, which a header has only
+   while a trail is drawn, so one with none is laid out by its own sheet alone. Logical sides throughout; no `:has()`. */
+
+/* ── On the title's row ────────────────────────────────────────────────────────────────────────────────────────────
+   The last crumb's box ends 4px past its chevron: the name stands there, the header's own gap taken back. */
+:is(.thh, .pgh, .mh, .amh, .ccbar, .iac-h, .ab-bar, .lns-bar, .tm-bar)[data-trail="inline"] > .u-cr {
+  margin-inline-end: calc(var(--trail-gap, 0px) * -1);
+}
+.thh[data-trail="inline"] {
+  --trail-gap: 4px;
+}
+:is(.mh, .amh, .ccbar, .ab-bar)[data-trail="inline"] {
+  --trail-gap: 8px;
+}
+/* (Roles' head has 12px between its parts, a phone's outcome and task bars 4.) */
+.rlp > .mh:not(.rp-mh)[data-trail="inline"] {
+  --trail-gap: 12px;
+}
+html[data-u-at="phone"] .pgh.wrh[data-trail="inline"] {
+  --trail-gap: 4px;
+}
+/* The Board's bar starts 8px in, for its first button's own box: a trail stands on the gutter. */
+.s10m .ab-bar[data-trail="inline"] {
+  padding-inline-start: var(--u-gutter);
+}
+.bd .app.r27:not(.phn) > .main .iac-h[data-trail="inline"] {
+  --trail-gap: 10px;
+}
+
+/* ── A thread's and a run's: a row over the title ──────────────────────────────────────────────────────────────────
+   A finger's title keeps its 44px press, moved down: 4px over its first line and the rest under its last, so it never
+   lies over a crumb. The quiet line stands right under the words, over what the press leaves there. */
+.bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] {
+  row-gap: 2px;
+}
+html[data-u-at="phone"] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] {
+  row-gap: 0;
+  padding-block-start: 0;
+}
+html[data-u-at="phone"] .bd .app .thh[data-trail="stacked"] :is(#th-title, #th-run-title) > .th-title-btn {
+  padding-block: 4px calc(40px - 1lh);
+}
+/* (A fork's title keeps its own room over the link under it: inline-rename.css, a more specific rule.) */
+html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-title {
+  margin-bottom: calc(1lh - 40px);
+}
+html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-run-title {
+  margin-bottom: calc(1lh - 40px);
+}
+@media (pointer: coarse) {
+  .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] {
+    row-gap: 0;
+  }
+  .bd .app .thh[data-trail="stacked"] :is(#th-title, #th-run-title, #th-title-split) > .th-title-btn {
+    padding-block: 4px calc(40px - 1lh);
+  }
+  .bd .app .thh[data-trail="stacked"] :is(#th-title, #th-title-split) {
+    margin-bottom: calc(1lh - 40px);
+  }
+  .bd .app .thh[data-trail="stacked"] #th-run-title {
+    margin-bottom: calc(1lh - 40px);
+  }
+}
+/* A phone on its side with the keys up has 190px or so: the row over the title gives its room to the conversation, and is
+   back as the keys go. */
+@media (max-height: 500px) and (min-width: 600px) {
+  html[data-u-at="phone"][data-u-kb] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] {
+    padding-block-start: 8px;
+  }
+  html[data-u-at="phone"][data-u-kb] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] > .u-cr {
+    display: none;
+  }
+  /* (On one row with its tools again, which stood beside the trail.) */
+  html[data-u-at="phone"][data-u-kb] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"] > .u-trail-who {
+    order: 0;
+    flex: 1 1 1px;
+  }
+}
+
+/* A hovering pointer there (an iPad's trackpad, a narrow window's mouse): the ground still hugs the words, 3px round. */
+@media (hover: hover) {
+  html[data-u-at="phone"] .bd .app .thh[data-trail="stacked"] #th-title > .th-title-btn:hover::before {
+    inset-block: 1px calc(37px - 1lh);
+  }
+}
+@media (hover: hover) and (pointer: coarse) {
+  .bd .app .thh[data-trail="stacked"] #th-title > .th-title-btn:hover::before {
+    inset-block: 1px calc(37px - 1lh);
+  }
+}
+
+/* ── An ask's, a notice's, a request's ─────────────────────────────────────────────────────────────────────────────
+   On a desktop and an iPad the trail stands in the row over the title (`.akv-nav`), beside the stepper and the queue. On a
+   phone it is the bar's first row with the ask's tools, and the title has the next one whole, its 44px press reaching down
+   into the room under the bar. */
+.bd .akv-nav > .u-cr {
+  flex: 0 1 auto;
+}
+/* An iPad's steps keep the row's start, where an answer's toast in the corner never covers them (test/toast-touch-browser):
+   the trail has the row under them, right over the title. */
+@media (pointer: coarse) {
+  html[data-u-at="desk"] .bd .akv-nav[data-steps] {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  html[data-u-at="desk"] .bd .akv-nav[data-steps] > .u-cr {
+    order: 1;
+    flex: 1 0 100%;
+  }
+  html[data-u-at="desk"] .bd .akv-nav[data-steps] > .u-cr ~ .rq-bar {
+    margin-inline-start: 0;
+  }
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh.u-trail-h[data-trail="stacked"] {
+  padding-block-start: 0;
+  padding-inline-start: var(--pgx, 16px);
+}
+html[data-u-at="phone"] .bd .main > .pgh.u-trail-h[data-trail="stacked"] > .u-cr {
+  margin-inline: 0;
+}
+/* A trail on the title's row starts on the same gutter, from whichever side the page reads (the boards' is a left margin). */
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] {
+  padding-inline: var(--pgx, 16px) 6px;
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] > .u-cr {
+  margin-inline: 0 calc(var(--trail-gap, 0px) * -1);
+}
+/* After its trail the name is one word more of the same line, in a pushed bar's voice, as in a kit page's (unified.css); and
+   the parent has what a short name leaves, giving way before it. */
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] :is(h1, .tt),
+html[data-u-at="phone"] .bd .app.r27.phn :is(.thh, .amh)[data-trail="inline"] :is(h1, .amt) {
+  font: var(--u-t-bar);
+  letter-spacing: normal;
+}
+/* (An outcome's bar lines its parts up by their tops, its name's own room made for a 26px line: r5a-work.css.) */
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh.wrh[data-trail="inline"] :is(h1, .tt) {
+  line-height: 26px;
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] > .u-cr:not([data-firm]) {
+  flex-shrink: 1000;
+  max-width: none;
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] > :is(.who, h1) {
+  flex: 1 1 auto;
+}
+/* (Its 44px ends where the 44px of the link under it begins: neither is pressed for the other, and a selection's toolbar
+   in the title's place is over the title alone.) */
+html[data-u-at="phone"] .bd .app.r27.phn .main.akv > .pgh[data-trail="stacked"] > h1.akv-t {
+  flex: 1 0 calc(100% - 10px);
+  margin-inline: 0 10px;
+  margin-block: 0 -10px;
+  padding-block: 4px 0;
+}
+
+/* ── An outcome's ──────────────────────────────────────────────────────────────────────────────────────────────────
+   A desktop's head is a grid of declared rows (r5a-work.css): the trail stands over it, on the pane's own title line. */
+.bd .app.r27:not(.phn) > .main.s10e > .u-cr {
+  margin-block-end: 2px;
+}
+.bd .app.r27:not(.phn) > .main.s10e.tko > .u-cr {
+  margin-block-end: -10px;
+}
+/* (A finger's presses on the head's buttons reach 6px over its line: edge to edge with the trail's, never over them.) */
+@media (pointer: coarse) {
+  .bd .app.r27:not(.phn) > .main.s10e.tko > .u-cr {
+    margin-block-end: -6px;
+  }
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .main.s10e > .pgh.wrh[data-trail="stacked"] > h1.tt.who {
+  flex: 1 0 calc(100% - 10px);
+  margin-inline: 0 10px;
+  padding-block-start: 4px;
+}

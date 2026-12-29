@@ -15,6 +15,8 @@ import { GROUND, TONES, money, pct, splitMoney, tok } from "./price";
 import { svgUrl } from "../md/imageRef";
 import { saveFileData } from "../files/download";
 import { getPlatform } from "../platform";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
 
 export interface ShareData {
   usd: number;
@@ -79,7 +81,7 @@ export function shareSvg(d: ShareData, format: ShareFormat, mode: ShareMode, hid
   const figY = wide ? 262 : 340;
   const fs = fit(whole + cents, wide ? 600 : W - 2 * M, wide ? 136 : 168);
   s += `<text x="${M - fs * 0.04}" y="${figY}" font-size="${fs}" font-weight="600" letter-spacing="${(-0.045 * fs).toFixed(1)}" fill="${g.text}">${esc(whole)}<tspan fill="${g.muted}">${esc(cents)}</tspan></text>`;
-  s += T(M, figY + 48, "API list value", 26, { fill: g.muted, w: 500 });
+  s += T(M, figY + 48, t("usage.shareCard.apiListValue"), 26, { fill: g.muted, w: 500 });
 
   const mx = wide ? 760 : M;
   const mw = wide ? W - M - 760 : W - 2 * M;
@@ -117,9 +119,9 @@ export function shareSvg(d: ShareData, format: ShareFormat, mode: ShareMode, hid
 
   const stats: Array<[string, string]> = [
     [tok(d.tokens), "tokens"],
-    [pct(d.cacheShare), "from cache"],
-    [money(d.perDay), d.per ?? "a day"],
-    [String(d.streak), "day streak"],
+    [pct(d.cacheShare), t("usage.shareCard.cache")],
+    [money(d.perDay), d.per ?? t("usage.usage.day")],
+    [String(d.streak), t("usage.shareCard.dayStreak")],
   ];
   const sy = wide ? 616 : 984;
   const sw = (W - 2 * M) / 4;
@@ -205,7 +207,7 @@ export function ShareCard(props: { open: boolean; onClose: () => void; data: Sha
   return (
     <Sheet
       open={props.open}
-      title="Share card"
+      title={t("usage.usage.shareCard")}
       wide
       class="uu-sheet"
       onClose={() => {
@@ -214,26 +216,26 @@ export function ShareCard(props: { open: boolean; onClose: () => void; data: Sha
       }}
       foot={
         <Btn kind="pri" icon={shares ? "i-upl" : "i-dl"} aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => !busy() && void save()}>
-          {shares ? "Share image" : "Download image"}
+          {shares ? t("usage.shareCard.shareImage") : t("usage.shareCard.downloadImage")}
         </Btn>
       }
     >
       <div class="uu-sharing">
-        <div class="uu-card" role="img" aria-label={`Share card preview: ${money(props.data.usd)} API list value, ${props.range}`} innerHTML={svg()} />
+        <div class="uu-card" role="img" aria-label={t("usage.shareCard.shareCardPreviewApiList", { money: money(props.data.usd), range: props.range })} innerHTML={svg()} />
         <div class="uu-opts">
           <div class="uu-field">
-            <h3 class="uu-field-h">Size</h3>
-            <Seg label="Size" value={format()} options={[{ value: "wide", name: "Wide" }, { value: "square", name: "Square" }]} onChange={(v) => setFormat(v)} />
+            <h3 class="uu-field-h">{t("usage.shareCard.size")}</h3>
+            <Seg label={t("usage.shareCard.size")} value={format()} options={[{ value: "wide", name: t("usage.shareCard.wide") }, { value: "square", name: t("usage.shareCard.square") }]} onChange={(v) => setFormat(v)} />
           </div>
           <div class="uu-field">
-            <h3 class="uu-field-h">Look</h3>
-            <Seg label="Look" value={mode()} options={[{ value: "ink", name: "Dark" }, { value: "paper", name: "Light" }]} onChange={(v) => setMode(v)} />
+            <h3 class="uu-field-h">{t("usage.shareCard.look")}</h3>
+            <Seg label={t("usage.shareCard.look")} value={mode()} options={[{ value: "ink", name: t("usage.shareCard.dark") }, { value: "paper", name: t("usage.shareCard.light") }]} onChange={(v) => setMode(v)} />
           </div>
-          <Toggle label="Hide handle" checked={hide()} onChange={(on) => setHide(on)} />
+          <Toggle label={t("usage.shareCard.hideHandle")} checked={hide()} onChange={(on) => setHide(on)} />
         </div>
         <Show when={failed()}>
           <div class="uu-why" role="alert">
-            <Note fault>The image was not saved. Try again.</Note>
+            <Note fault>{t("usage.shareCard.imageWasNotSavedTry")}</Note>
           </div>
         </Show>
       </div>

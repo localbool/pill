@@ -12,6 +12,8 @@ import { Ic, now, ran, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { droppedHere } from "./pending";
 import { giveBack, takeBackOf } from "./takeBack";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export { useSlotWait } from "./useSlotWait";
 
@@ -32,8 +34,8 @@ export function SlotWait(props: { thread: string; project: string | null; queued
     if (upNext()) return;
     setWhy("");
     void send("queue.run_next", { who: who() })
-      .answer.then((a) => a.ok || refused(a, "Couldn't move it up"))
-      .catch((e: unknown) => refused(e, "Couldn't move it up"));
+      .answer.then((a) => a.ok || refused(a, t("thread.wait.notNext")))
+      .catch((e: unknown) => refused(e, t("thread.wait.notNext")));
   };
   // The wait is taken out of the queue (the thread rests), then the member's messages it waited with come back to the
   // composer as a draft: left queued, they would ask for a turn again. A member's message a draft cannot hold (a view's
@@ -44,7 +46,7 @@ export function SlotWait(props: { thread: string; project: string | null; queued
   // itself. Focus goes to the composer, or to the thread's title, as the line leaves.
   const cancel = async () => {
     setWhy("");
-    const fallback = "Couldn't cancel the wait";
+    const fallback = t("thread.wait.notCancelled");
     const a = await send("queue.cancel", { who: who() }).answer.catch((e: unknown) => ({ ok: false, reason: e }));
     if (!a.ok) return refused(a, fallback);
     if (props.composer) {
@@ -78,7 +80,7 @@ export function SlotWait(props: { thread: string; project: string | null; queued
         </span>
         <Show when={waited()}>
           <span class="slw-t num">
-            <span class="sr">, for </span>
+            <span class="sr">{t("thread.wait.for")}</span>
             {waited()}
           </span>
         </Show>
@@ -89,7 +91,7 @@ export function SlotWait(props: { thread: string; project: string | null; queued
             <span class="one">{props.wait.what}</span>
           </Show>
           <Show when={props.wait.place > 0}>
-            <span class="num">#{props.wait.place.toLocaleString("en-US")} in queue</span>
+            <span class="num">{t("thread.wait.place", { n: props.wait.place })}</span>
           </Show>
         </p>
       </Show>
@@ -97,14 +99,14 @@ export function SlotWait(props: { thread: string; project: string | null; queued
         {/* One button, so focus stays on it once it is said to run next. Offered only where the queue's order helps. */}
         <Show when={props.wait.runNext || upNext()}>
           <button type="button" class={upNext() ? "btn slw-nx" : "btn"} aria-disabled={upNext() ? "true" : undefined} onClick={runNext}>
-            {upNext() ? "Up next" : "Run next"}
+            {t(upNext() ? "thread.wait.upNext" : "thread.wait.runNext")}
           </button>
         </Show>
         <button type="button" class="btn" onClick={() => go({ project: props.project, screen: { kind: "queue" } })}>
-          View queue
+          {t("thread.wait.viewQueue")}
         </button>
         <button type="button" class="btn" onClick={() => void cancel()}>
-          Cancel wait
+          {t("thread.wait.cancel")}
         </button>
       </p>
       <Show when={why()}>

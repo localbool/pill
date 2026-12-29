@@ -18,6 +18,12 @@
   /* Every size of type and line, by its px at 100% (`typeScale.ts`; the build writes them out here). */
   @pill-type-scale;
 
+  /* The System typeface. What each of the others falls back to is with the two of the brand (design/unified.css). */
+  --u-system: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* The boards' own two (design/board9c.css) are the interface's, so they follow the page's language too. */
+  --pd-sans: var(--u-sans);
+  --pd-mono: var(--u-mono);
+
   /* What is read has a typeface of its own once one is chosen. */
   --u-read-font: var(--u-sans);
   /* The measure of a Wiki doc, a document and the Assistant; Settings, Files and Accounts keep --u-read. */
@@ -29,46 +35,60 @@
   --u-current: var(--u-control-g);
 }
 
+/* ── Chinese ───────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* The Latin face first, then the system's Chinese: none of ours is shipped. `ui-sans-serif` before a name, as Apple's own
+   engine picks the right Chinese by `lang` there and `PingFang` by name may be a download; Microsoft's before the
+   generic, which Chrome draws in a face that reads poorly on an ordinary screen. Never `system-ui`: on a Japanese or a
+   Korean Windows it is that language's, and draws Chinese in the wrong shapes. Type and wrapping: design/cjk.css. */
+:root:lang(zh-Hans) {
+  --u-tail: ui-sans-serif, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --u-tail-serif: ui-serif, Georgia, "Songti SC", "Noto Serif SC", serif;
+  --u-tail-mono: ui-monospace, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", monospace;
+}
+:root:lang(zh-Hant) {
+  --u-tail: ui-sans-serif, "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
+  --u-tail-serif: ui-serif, Georgia, "Songti TC", "Noto Serif TC", serif;
+  --u-tail-mono: ui-monospace, "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", monospace;
+}
+:root:lang(zh) {
+  --u-system: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, var(--u-tail);
+}
+
 /* ── Typefaces ─────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 html[data-u-font="system"] {
-  --u-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --pd-sans: var(--u-sans);
+  --u-sans: var(--u-system);
 }
 html[data-u-font="inter"] {
-  --u-sans: "Pill Inter", ui-sans-serif, system-ui, sans-serif;
-  --pd-sans: var(--u-sans);
+  --u-sans: "Pill Inter", var(--u-tail);
 }
 html[data-u-font="atkinson"] {
-  --u-sans: "Pill Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif;
-  --pd-sans: var(--u-sans);
+  --u-sans: "Pill Atkinson Hyperlegible Next", var(--u-tail);
 }
 html[data-u-font-read="instrument_sans"] {
-  --u-read-font: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --u-read-font: "Instrument Sans", var(--u-tail);
 }
 html[data-u-font-read="system"] {
-  --u-read-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --u-read-font: var(--u-system);
 }
 html[data-u-font-read="inter"] {
-  --u-read-font: "Pill Inter", ui-sans-serif, system-ui, sans-serif;
+  --u-read-font: "Pill Inter", var(--u-tail);
 }
 html[data-u-font-read="atkinson"] {
-  --u-read-font: "Pill Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif;
+  --u-read-font: "Pill Atkinson Hyperlegible Next", var(--u-tail);
 }
 html[data-u-font-read="newsreader"] {
-  --u-read-font: "Pill Newsreader", ui-serif, Georgia, serif;
+  --u-read-font: "Pill Newsreader", var(--u-tail-serif);
 }
 html[data-u-font-code="system_mono"] {
-  --u-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", monospace;
-  --pd-mono: var(--u-mono);
+  --u-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", var(--u-tail-mono);
 }
 html[data-u-font-code="ibm_plex_mono"] {
-  --u-mono: "Pill IBM Plex Mono", ui-monospace, monospace;
-  --pd-mono: var(--u-mono);
+  --u-mono: "Pill IBM Plex Mono", var(--u-tail-mono);
 }
 html[data-u-font-code="fira_code"] {
-  --u-mono: "Pill Fira Code", ui-monospace, monospace;
-  --pd-mono: var(--u-mono);
+  --u-mono: "Pill Fira Code", var(--u-tail-mono);
 }
 
 /* ── Colors: the boards' names follow the roles ────────────────────────────────────────────────────────────────── */
@@ -169,14 +189,16 @@ html[data-u-theme][data-mode] .boot button {
 /* ── The accent ────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 /* The caret, wherever words are typed. Not in a field that hides its own, on a document's paper, nor in the In-app
-   chat, whose blue is its own. */
-html[data-u-accent] :is(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]):not([data-covered], .iac *, .dlv-office-doc *, .dla-pdf-page *) {
-  caret-color: var(--u-caret) !important;
-}
-/* Selected words, on the app's own surfaces: a file's paper and a message in blue keep theirs. */
-html[data-u-accent] body :not(.iac *, .s10k .bu, .s10k .bu *, .dlv-office-doc, .dlv-office-doc *, .dla-pdf-page *, [data-covered])::selection {
-  background: var(--u-select) !important;
-  color: var(--u-text) !important;
+   chat, whose blue is its own. Neither it nor the selection in High Contrast: there both are the system's. */
+@media (forced-colors: none) {
+  html[data-u-accent] :is(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]):not([data-covered], .iac *, .dlv-office-doc *, .dla-pdf-page *) {
+    caret-color: var(--u-caret) !important;
+  }
+  /* Selected words, on the app's own surfaces: a file's paper and a message in blue keep theirs. */
+  html[data-u-accent] body :not(.iac *, .s10k .bu, .s10k .bu *, .dlv-office-doc, .dlv-office-doc *, .dla-pdf-page *, [data-covered])::selection {
+    background: var(--u-select) !important;
+    color: var(--u-text) !important;
+  }
 }
 /* The sidebar's open row. */
 html[data-u-accent] .bd .app .col li > .row[aria-current] {

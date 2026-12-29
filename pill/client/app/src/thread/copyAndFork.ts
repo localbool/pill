@@ -7,6 +7,8 @@ import { readAttached, withoutDescriptors } from "../attach/format";
 import type { Block, Turn } from "./blocks";
 import { stripBriefContext } from "./brief";
 import { stripSentPasteMarkers } from "./sentPaste";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -64,7 +66,7 @@ export function forkedFrom(row: Row | null | undefined): string | null {
 /** The fork's line, by its parent's title; plainly when the parent is gone or has none. */
 export function forkedFromWords(parentTitle: string | null | undefined): string {
   const title = (parentTitle ?? "").trim();
-  return title ? `Forked from ${title}` : "Forked from a previous thread";
+  return title ? t("thread.box.forkOf", { title }) : t("thread.box.forkOfPast");
 }
 
 /** The thread a `thread.fork` made, from its answer's output (`{ kind: "created", row: { id } }`). */
@@ -111,5 +113,5 @@ export function setSkipForkConfirm(skip: boolean, storage?: Store | null): void 
 
 /** The confirm's lead: from a message or a reply, the conversation up to it; from the thread's More, all of it. */
 export function forkConfirmLead(upto?: number | null): string {
-  return typeof upto === "number" && upto > 0 ? "Starts a new thread with the conversation up to this point." : "Starts a new thread with a copy of this conversation.";
+  return t(typeof upto === "number" && upto > 0 ? "thread.box.forkTo" : "thread.box.forkAll");
 }

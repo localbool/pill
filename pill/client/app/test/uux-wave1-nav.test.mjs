@@ -9,9 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 /** `route.ts` with what it reads of the page stood in for. */
 async function loadRoute() {
@@ -266,12 +267,12 @@ test("S3/S4: the Inbox's count is the Inbox's own: never an ask from a channel's
   assert.match(source("shell/Dock.tsx"), /inboxCountAt\(inbox\(\), place\(\)\.project\)/, "the dock");
   assert.doesNotMatch(sb + source("shell/Dock.tsx"), /m\.needs\(\)/, "no count of its own anywhere in the shell");
   assert.match(sb, /<SideRow name="Inbox" /, "the sidebar's row reads Inbox");
-  assert.match(source("search/Search.tsx"), /\["Inbox", \{ kind: "needs" \}\]/, "and Search's Go to");
+  assert.match(source("search/Search.tsx"), /\["common\.inbox", \{ kind: "needs" \}\]/, "and Search's Go to");
 });
 
 test("S3: wiring: the dock and More on the kit, the frame keeps the dock's room, the keyboard hides it", () => {
   const app = source("App.tsx");
-  assert.match(app, /import \{ Dock, dockOn \} from "\.\/shell\/Dock";/);
+  assert.match(app, /import \{ Dock, MoreSheet, dockOn \} from "\.\/shell\/Dock";/);
   assert.match(app, /<Dock \/>/);
   assert.match(app, /dock: dockOn\(\)/);
   const dock = source("shell/Dock.tsx");
@@ -294,7 +295,7 @@ test("S3: wiring: the dock and More on the kit, the frame keeps the dock's room,
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, ent.name);
       if (ent.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|js|mjs)$/.test(ent.name) && /dataset\.uKb\s*=(?!=)|delete [\w.]*dataset\.uKb\b|(?:set|remove|toggle)Attribute\(\s*["']data-u-kb["']/.test(readFileSync(path, "utf8"))) writers.push(path.slice(SRC.length + 1));
+      else if (/\.(ts|tsx|js|mjs)$/.test(ent.name) && /dataset\.uKb\s*=(?!=)|delete [\w.]*dataset\.uKb\b|(?:set|remove|toggle)Attribute\(\s*["']data-u-kb["']/.test(asEnglish(readFileSync(path, "utf8")))) writers.push(path.slice(SRC.length + 1));
     }
   };
   walk(SRC);
@@ -602,7 +603,7 @@ test("S5: filters, counts and their words", async () => {
   const a = await load("agents/agents");
   const rows = [T("a", FROM, { state: "running" }), T("b", HUB), T("c", CHECK, { state: "running" }), T("d", FROM)];
   const none = new Set();
-  assert.deepEqual(a.AGENTS_FILTERS.map(([, w]) => w), ["All", "Running", "Check-ins"]);
+  assert.deepEqual(a.AGENTS_FILTERS().map(([, w]) => w), ["All", "Running", "Check-ins"]);
   assert.equal(a.filterAgents(rows, "all", none).length, 4);
   assert.deepEqual(a.filterAgents(rows, "running", none).map((r) => r.id), ["a", "c"]);
   assert.deepEqual(a.filterAgents(rows, "checkins", none).map((r) => r.id), ["b", "c"], "what Pill opened");
@@ -624,7 +625,7 @@ test("S5: 60 rows, then Show 60 more, or the number left; and the empty, filtere
   assert.deepEqual(a.emptyWords("all"), { title: "No Agent Activity yet", text: "Discussions that agents open in this project show up here, along with Pill's check-ins." });
   assert.deepEqual(a.emptyWords("running"), { title: "None running" });
   assert.deepEqual(a.emptyWords("checkins"), { title: "No check-ins yet", text: "In a check-in, Pill asks Hive to look at a task, an outcome or the project." });
-  assert.equal(a.AGENTS_FAILED, "Agent Activity did not load. Check the connection and try again.");
+  assert.equal(a.AGENTS_FAILED(), "Agent Activity did not load. Check the connection and try again.");
   assert.equal(a.AGENTS_LOAD_MS, 8000);
 });
 

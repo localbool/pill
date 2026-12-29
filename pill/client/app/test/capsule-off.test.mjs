@@ -8,9 +8,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
+import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const server = await createServer({ configFile: false, root: APP, logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, ws: false }, plugins: [solid()], ssr: { noExternal: true }, css: { postcss: { plugins: [] } } });
+const server = await createServer({ configFile: false, root: APP, logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, ws: false }, plugins: [solid()], resolve: { alias: SYNC_ALIAS }, ssr: { noExternal: true }, css: { postcss: { plugins: [] } } });
 after(() => server.close());
 const { capsulesSaidBy, crafted } = await server.ssrLoadModule("/src/craft/which.ts");
 const { CAPSULES, capsuleIcon, capsuleOf, shownIcon } = await server.ssrLoadModule("/src/craft/capsules.ts");

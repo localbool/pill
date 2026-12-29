@@ -14,6 +14,11 @@ import { send, the, useListLoaded, usePicks } from "../sync";
 import { openThread, place } from "../route";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import { Ic, now, str } from "../ui";
+import "../i18n/catalogs/en/shell";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
+import { dayWords, timeWords } from "../i18n/timeWords";
+import type { Key } from "../i18n/types";
 import { copyEntityId } from "../clipboard";
 import { Sheet } from "../kit/Sheet";
 import { holdDrag } from "../CopyId";
@@ -130,12 +135,21 @@ export function computeSnoozeUntil(spec: SnoozePresetSpec, at: number): number |
   return day(add, spec.hour, spec.minute);
 }
 
+/** The words of the built-in presets, by id: English is what the device keeps, and what an untouched one is known by. */
+const PRESET_WORDS: Readonly<Record<string, Key>> = { hour: "shell.settle.preset.hour", today: "shell.settle.preset.today", tomorrow: "shell.settle.preset.tomorrow", week: "shell.settle.preset.week" };
+
+/** A preset by its name: the member's own words as written, a built-in one still named as it came in the app's language. */
+export function presetLabel(spec: Pick<SnoozePresetSpec, "id" | "label">): string {
+  const key = DEFAULT_SNOOZE_PRESETS.some((d) => d.id === spec.id && d.label === spec.label) ? PRESET_WORDS[spec.id] : undefined;
+  return key ? t(key as "shell.settle.preset.hour") : spec.label;
+}
+
 /** When each configured preset wakes, from `at`. */
 export function presets(at: number): Array<{ id: string; label: string; until: number }> {
   const out: Array<{ id: string; label: string; until: number }> = [];
   for (const spec of snoozePresets()) {
     const until = computeSnoozeUntil(spec, at);
-    if (until !== null) out.push({ id: spec.id, label: spec.label, until });
+    if (until !== null) out.push({ id: spec.id, label: presetLabel(spec), until });
   }
   return out;
 }
@@ -147,6 +161,9 @@ export function wakeLabel(until: number, at = Date.now()): string {
   const hm = w.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   const days = Math.round((new Date(w.getFullYear(), w.getMonth(), w.getDate()).getTime() - new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime()) / 86_400_000);
   if (days <= 0) return hm;
+  // As the app's language names a weekday and writes a date (`times.ts`).
+  const say = timeWords(localeNow());
+  if (say) return days < 7 ? `${say("weekdays").split(" ")[w.getDay()]} ${hm}` : dayWords(say, w, false);
   if (days < 7) return `${w.toLocaleDateString("en-GB", { weekday: "short" })} ${hm}`;
   return w.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
@@ -160,7 +177,7 @@ export const restore = (thread: string) => {
 };
 export const snooze = (thread: string, until: number | null) => send("thread.snooze", { thread, until });
 /** A thread's name for a toast, from the device's copy: where it is listed, its row is there. */
-const titleOf = (thread: string) => str(the().row("thread", thread)?.title).trim() || "New thread";
+const titleOf = (thread: string) => str(the().row("thread", thread)?.title).trim() || t("common.untitledThread");
 /** A thread's state on this device ("archived" while settled); undefined when its row is not here. */
 const stateOf = (thread: string): string | undefined => {
   const row = the().row("thread", thread);
@@ -176,7 +193,10 @@ async function took(c: ReturnType<typeof send>): Promise<boolean> {
   }
 }
 /** "1 thread", "3 threads". */
-const threadsWord = (n: number): string => `${n} ${n === 1 ? "thread" : "threads"}`;
+const threadsWord = (n: number): string => (n === 1 ? t("shell.settle.threads.one") : t("shell.settle.threads.many", { n: String(n) }));
+/** What an Undo that did not hold says: what still stands (`what`), or how many of those that moved. */
+const notUndone = (taken: number, failed: number, what: string): string =>
+  taken === 1 ? (what ? t("shell.settle.undo.what", { what }) : t("shell.settle.undo.one")) : t("shell.settle.undo.many", { n: String(failed), all: String(taken) });
 /** Each run of several its own toast, so a second never takes the first one's Undo away (M6). */
 let runs = 0;
 
@@ -204,8 +224,8 @@ async function undoRun(run: Run, back: (id: string) => ReturnType<typeof send>, 
   if (!failed) return;
   // Counted among those that moved: one the hub refused had nothing to take back.
   const taken = moved.filter(Boolean).length;
-  const text = taken === 1 ? (what ? `Couldn't undo: ${what}` : "Couldn't undo that") : `Couldn't undo ${failed} of ${taken}`;
-  toast({ text, subtitle: "Try again from the list.", tone: "fault" });
+  const text = notUndone(taken, failed, what);
+  toast({ text, subtitle: t("shell.settle.again.list"), tone: "fault" });
 }
 
 /** A thread as its settle's toast tells it: its name (as the row shows it, when given) and its project, read now. */
@@ -272,8 +292,8 @@ async function undoSettled(r: SettleRun, threads: SettledThread[], what: string)
   const failed = threads.filter((_, i) => moved[i] && !undone[i]).length;
   if (!failed) return;
   const taken = moved.filter(Boolean).length;
-  const text = taken === 1 ? (what ? `Couldn't undo: ${what}` : "Couldn't undo that") : `Couldn't undo ${failed} of ${taken}`;
-  toast({ text, subtitle: "Try again from the list.", tone: "fault" });
+  const text = notUndone(taken, failed, what);
+  toast({ text, subtitle: t("shell.settle.again.list"), tone: "fault" });
 }
 
 /** Says the run's threads in its toast, in place: one thread, Undo; several, Undo all and Details. */
@@ -299,17 +319,17 @@ function sayRun(r: SettleRun): void {
           if (run === r) run = null;
           const back = stillSettled(r.items, stateOf, r.seen);
           if (!back.length) return;
-          return undoSettled(r, back, one ? `“${settledTitle(one.title)}” is still settled` : "");
+          return undoSettled(r, back, one ? t("shell.settle.still.settled", { title: settledTitle(one.title) }) : "");
         },
       },
     ],
     details: plan.rows
       ? {
-          items: plan.rows.map((t) => ({
-            label: t.title,
+          items: plan.rows.map((it) => ({
+            label: it.title,
             actions: [
-              { label: "Open", primary: true, run: () => openThread(t.id, t.project, { under: null }) },
-              { label: "Restore", keepOpen: true, run: () => restoreOne(r, t) },
+              { label: t("common.open"), primary: true, run: () => openThread(it.id, it.project, { under: null }) },
+              { label: t("common.restore"), keepOpen: true, run: () => restoreOne(r, it) },
             ],
           })),
         }
@@ -335,13 +355,13 @@ function keepDetailsFocus(id: string, at: number): void {
 }
 
 /** Details' Restore: that thread back alone, out of the run's Undo all; the last one restored takes the toast down. */
-function restoreOne(r: SettleRun, t: SettledThread): void {
-  const at = r.items.findIndex((x) => x.id === t.id);
-  r.items = withoutThread(r.items, t.id);
+function restoreOne(r: SettleRun, it: SettledThread): void {
+  const at = r.items.findIndex((x) => x.id === it.id);
+  r.items = withoutThread(r.items, it.id);
   sayRun(r);
   keepDetailsFocus(r.id, at);
-  void took(restore(t.id)).then((ok) => {
-    if (!ok) toast({ text: `Couldn't restore “${t.title}”`, subtitle: "Try again from Settled.", tone: "fault" });
+  void took(restore(it.id)).then((ok) => {
+    if (!ok) toast({ text: t("shell.settle.not.restored", { title: it.title }), subtitle: t("shell.settle.again.settled"), tone: "fault" });
   });
 }
 
@@ -365,13 +385,13 @@ function joinSaid(about: SettledThread[], sent: Promise<boolean>[]): void {
     // A settle that did not hold is felt as well as said.
     hapticNotify("warning");
     for (const t of refused) r.items = withoutThread(r.items, t.id);
-    const what = refused.length === 1 ? `Couldn't settle “${settledTitle(refused[0]!.title)}”` : `Couldn't settle ${threadsWord(refused.length)}`;
+    const what = refused.length === 1 ? t("shell.settle.not.settled", { title: settledTitle(refused[0]!.title) }) : t("shell.settle.not.settledMany", { threads: threadsWord(refused.length) });
     if (!r.items.length) {
       if (run === r) run = null;
-      return void toast({ id: r.id, text: what, subtitle: "Try again.", tone: "fault", actions: [], details: undefined });
+      return void toast({ id: r.id, text: what, subtitle: t("shell.settle.again"), tone: "fault", actions: [], details: undefined });
     }
     sayRun(r);
-    toast({ id: `settle:missed:${++runs}`, text: what, subtitle: "Try again.", tone: "fault" });
+    toast({ id: `settle:missed:${++runs}`, text: what, subtitle: t("shell.settle.again"), tone: "fault" });
   });
 }
 
@@ -407,7 +427,7 @@ export function settleManySaid(threads: string[]): void {
 export async function settleIdleSaid(project: string | null, exclude: readonly string[]): Promise<void> {
   const fault = (reason?: unknown) => {
     hapticNotify("warning");
-    toast({ text: "Couldn't settle idle threads", subtitle: plainWords(reason, "Try again."), tone: "fault" });
+    toast({ text: t("shell.settle.not.idle"), subtitle: plainWords(reason, t("shell.settle.again")), tone: "fault" });
   };
   let answer: Awaited<ReturnType<typeof send>["answer"]>;
   try {
@@ -417,7 +437,7 @@ export async function settleIdleSaid(project: string | null, exclude: readonly s
   }
   if (!answer.ok) return fault(answer.reason);
   const hub = settledByHub(answer.output);
-  if (!hub.threads.length) return void toast("No idle threads");
+  if (!hub.threads.length) return void toast(t("shell.settle.noIdle"));
   hapticNotify("success");
   // Taken already: each joins the run as settled, its Undo a Restore. Named and placed by the hub where this device
   // holds no row of it (outside its working set).
@@ -442,16 +462,16 @@ export function snoozeSaid(threads: string[], until: number, name?: string): voi
   const id = had.length > 1 ? `snooze:many:${++runs}` : `snooze:${had[0]!.id}`;
   const run: Run = { threads: had.map((h) => h.id), took: had.map((h) => took(snooze(h.id, until))), undone: false };
   const back = (tid: string) => snooze(tid, had.find((h) => h.id === tid)?.until ?? null);
-  const undo = { label: "Undo", undo: true, run: () => undoRun(run, back, "the snooze stands") };
+  const undo = { label: t("common.undo"), undo: true, run: () => undoRun(run, back, t("shell.settle.still.snoozed")) };
   const fault = () => {
     hapticNotify("warning");
-    toast({ id, text: had.length > 1 ? `Couldn't snooze ${had.length} threads` : `Couldn't snooze “${settledTitle(name || titleOf(had[0]!.id))}”`, subtitle: "Try again.", tone: "fault", actions: [] });
+    toast({ id, text: had.length > 1 ? t("shell.settle.not.snoozedMany", { n: String(had.length) }) : t("shell.settle.not.snoozed", { title: settledTitle(name || titleOf(had[0]!.id)) }), subtitle: t("shell.settle.again"), tone: "fault", actions: [] });
   };
   if (had.length > 1) {
-    toast({ id, text: `Snoozed ${threadsWord(had.length)} until ${wakeLabel(until)}`, actions: [undo] });
+    toast({ id, text: t("shell.settle.snoozed.many", { threads: threadsWord(had.length), time: wakeLabel(until) }), actions: [undo] });
     sayRefused(run, id, (done, missed) => {
       if (!done) return fault();
-      toast({ id, text: `Snoozed ${threadsWord(done)} until ${wakeLabel(until)}`, subtitle: `${threadsWord(missed)} could not be snoozed`, actions: [undo] });
+      toast({ id, text: t("shell.settle.snoozed.many", { threads: threadsWord(done), time: wakeLabel(until) }), subtitle: t("shell.settle.snoozed.missed", { threads: threadsWord(missed) }), actions: [undo] });
     });
     return;
   }
@@ -460,9 +480,9 @@ export function snoozeSaid(threads: string[], until: number, name?: string): voi
   const inside = at.kind === "thread" && at.id === one.id;
   toast({
     id,
-    text: `Snoozed until ${wakeLabel(until)}`,
+    text: t("shell.settle.snoozed.until", { time: wakeLabel(until) }),
     subtitle: settledTitle(name || titleOf(one.id)),
-    actions: [...(inside ? [] : [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(one.id, one.project, { under: null }) }]), undo],
+    actions: [...(inside ? [] : [{ label: t("shell.settle.openThread"), phoneLabel: t("common.thread"), run: () => openThread(one.id, one.project, { under: null }) }]), undo],
   });
   sayRefused(run, id, fault);
 }
@@ -482,7 +502,7 @@ export function SweepPill(props: { sweep: Sweep }): JSX.Element {
               <Ic i="i-check" class="u-ic s" />
               {/* One run of words, a word's space between them; the pill's own gap is its icon's and its key's. */}
               <span>
-                <span class="swp-v">Settle</span> <span class="swp-n num">{p().count}</span> <span class="swp-w">{p().count === 1 ? "thread" : "threads"}</span>
+                <span class="swp-v">{t("common.settle")}</span> <span class="swp-n num">{p().count}</span> <span class="swp-w">{p().count === 1 ? t("shell.settle.sweep.one") : t("shell.settle.sweep.many")}</span>
               </span>
               <Show when={!p().touch}>
                 <kbd class="swp-k">Esc</kbd>
@@ -499,14 +519,14 @@ export function SweepPill(props: { sweep: Sweep }): JSX.Element {
 export function BulkBar(props: { ids: string[]; onClear: () => void }): JSX.Element {
   return (
     <Show when={props.ids.length > 0}>
-      <div class="bulk-bar" role="region" aria-label="Selected threads">
-        <span class="bulk-n num">{props.ids.length} selected</span>
+      <div class="bulk-bar" role="region" aria-label={t("shell.settle.bulk")}>
+        <span class="bulk-n num">{t("shell.settle.selected", { n: String(props.ids.length) })}</span>
         <span class="bulk-acts">
           <button
             type="button"
             class="ib"
-            aria-label={`Settle ${props.ids.length} selected`}
-            title="Settle selected"
+            aria-label={t("shell.settle.settleSelectedN", { n: String(props.ids.length) })}
+            title={t("shell.settle.settleSelected")}
             onClick={() => {
               settleManySaid([...props.ids]);
               props.onClear();
@@ -514,8 +534,8 @@ export function BulkBar(props: { ids: string[]; onClear: () => void }): JSX.Elem
           >
             <Ic i="i-check" class="ic s" />
           </button>
-          <SnoozeMenu threads={props.ids} until={null} label={`Snooze ${props.ids.length} selected`} onDone={props.onClear} />
-          <button type="button" class="ib" aria-label="Clear selection" title="Clear selection (Esc)" onClick={props.onClear}>
+          <SnoozeMenu threads={props.ids} until={null} label={t("shell.settle.snoozeSelectedN", { n: String(props.ids.length) })} onDone={props.onClear} />
+          <button type="button" class="ib" aria-label={t("shell.settle.clear")} title={t("shell.settle.clearKey")} onClick={props.onClear}>
             <Ic i="i-x" class="ic s" />
           </button>
         </span>
@@ -535,12 +555,12 @@ export function pinSaidToast(thread: string, on: boolean, name?: string): void {
   const id = `pin:${thread}`;
   const what = settledTitle(name || titleOf(thread));
   const run: Run = { threads: [thread], took: [took(pin(thread, on))], undone: false };
-  const undo = { label: "Undo", undo: true, run: () => undoRun(run, (t) => pin(t, !on), on ? "it is still pinned" : "it is still unpinned") };
+  const undo = { label: t("common.undo"), undo: true, run: () => undoRun(run, (id) => pin(id, !on), on ? t("shell.settle.still.pinned") : t("shell.settle.still.unpinned")) };
   hapticDetent();
-  toast({ id, text: on ? "Pinned" : "Unpinned", subtitle: what, actions: [undo] });
+  toast({ id, text: on ? t("shell.settle.pinned") : t("shell.settle.unpinned"), subtitle: what, actions: [undo] });
   sayRefused(run, id, () => {
     hapticNotify("warning");
-    toast({ id, text: on ? `Couldn't pin “${what}”` : `Couldn't unpin “${what}”`, subtitle: "Try again.", tone: "fault", actions: [] });
+    toast({ id, text: on ? t("shell.settle.not.pinned", { title: what }) : t("shell.settle.not.unpinned", { title: what }), subtitle: t("shell.settle.again"), tone: "fault", actions: [] });
   });
 }
 
@@ -624,13 +644,13 @@ export function SnoozeMenu(props: {
 }): JSX.Element {
   const choices = createMemo(() => presets(now()));
   const targets = () => (props.threads && props.threads.length > 0 ? props.threads : props.thread ? [props.thread] : []);
-  const name = () => (props.until ? `Snoozed until ${wakeLabel(props.until)}` : (props.label ?? "Snooze"));
+  const name = () => (props.until ? t("shell.settle.snoozed.until", { time: wakeLabel(props.until) }) : (props.label ?? t("common.snooze")));
   const face = () => (
     <>
       <Ic i="i-clock" class="ic s" />
       <Show when={props.tile}>
         <span class="ral" aria-hidden="true">
-          Snooze
+          {t("common.snooze")}
         </span>
       </Show>
     </>
@@ -655,7 +675,7 @@ export function SnoozeMenu(props: {
         class={props.class ?? "ib"}
         disabled={props.disabled}
         aria-label={name()}
-        title={props.until ? `Until ${wakeLabel(props.until)}` : "Snooze"}
+        title={props.until ? t("shell.settle.until", { time: wakeLabel(props.until) }) : t("common.snooze")}
         onPointerDown={(e: PointerEvent) => props.onTriggerPointerDown?.(e)}
       >
         {face()}
@@ -664,7 +684,7 @@ export function SnoozeMenu(props: {
         <Show when={props.until}>
           {(u) => (
             <MenuItem class="mi" value="wake">
-              <span>Unsnooze</span>
+              <span>{t("shell.settle.unsnooze")}</span>
               <span class="mt num">{wakeLabel(u())}</span>
             </MenuItem>
           )}
@@ -684,8 +704,8 @@ export function SnoozeMenu(props: {
 
 /** Don't auto settle (`thread.set_auto_settle`), or its undoing, said at once in a toast; a refusal says so in its place. */
 export function setAutoSettleSaid(thread: string, autoSettle: boolean): void {
-  const said = toast(autoSettle ? "Auto settle restored" : "Won’t auto settle");
-  sendSaid("thread.set_auto_settle", { thread, auto_settle: autoSettle }, "Couldn't change auto settle", said);
+  const said = toast(autoSettle ? t("shell.settle.auto.on") : t("shell.settle.auto.off"));
+  sendSaid("thread.set_auto_settle", { thread, auto_settle: autoSettle }, t("shell.settle.auto.refused"), said);
 }
 
 /**
@@ -764,8 +784,8 @@ export function ThreadActions(props: {
       <button
         type="button"
         class="ib sw-more"
-        aria-label={`More actions for ${props.name}`}
-        title="More"
+        aria-label={t("shell.settle.moreFor", { name: props.name })}
+        title={t("common.more")}
         aria-haspopup="dialog"
         aria-expanded={sheet() ? "true" : "false"}
         onClick={(e) => {
@@ -782,10 +802,10 @@ export function ThreadActions(props: {
       <Show
         when={!props.settled}
         fallback={
-          <button type="button" class="ib rst" aria-label={`Restore ${props.name}`} title="Restore" onClick={() => restore(props.id)}>
+          <button type="button" class="ib rst" aria-label={t("shell.settle.restoreNamed", { name: props.name })} title={t("common.restore")} onClick={() => restore(props.id)}>
             <Ic i="i-undo" class="ic s" />
             <span class="ral" aria-hidden="true">
-              Restore
+              {t("common.restore")}
             </span>
           </button>
         }
@@ -793,8 +813,8 @@ export function ThreadActions(props: {
         <button
           type="button"
           class="ib stl"
-          aria-label={`Settle ${props.name}`}
-          title="Settle"
+          aria-label={t("shell.settle.settleNamed", { name: props.name })}
+          title={t("common.settle")}
           onPointerDown={(e) => {
             // Never the start of the row's own drag (a mouse's drag here sweeps instead), as the `···`'s press.
             holdDrag(e);
@@ -808,7 +828,7 @@ export function ThreadActions(props: {
         >
           <Ic i="i-check" class="ic s" />
           <span class="ral" aria-hidden="true">
-            Settle
+            {t("common.settle")}
           </span>
         </button>
       </Show>
@@ -917,8 +937,8 @@ function RowMenu(props: {
       <MenuTrigger
         class="ib row-more"
         ref={(el: HTMLElement) => (trigger = el)}
-        aria-label={`More actions for ${props.name}`}
-        title="More"
+        aria-label={t("shell.settle.moreFor", { name: props.name })}
+        title={t("common.more")}
         onPointerDown={(e: PointerEvent) => {
           holdDrag(e);
           props.onPointerDown?.(e);
@@ -932,22 +952,22 @@ function RowMenu(props: {
           when={!props.settled}
           fallback={
             <MenuItem class="mi" value="restore">
-              Restore
+              {t("common.restore")}
             </MenuItem>
           }
         >
           {/* Beside the thread on screen (Wave N12): first, where two panes fit and another thread is on screen. */}
           <Show when={splitHere(props.id)}>
             <MenuItem class="mi" value="split">
-              Open in split pane
+              {t("shell.settle.openSplit")}
             </MenuItem>
           </Show>
           <MenuItem class="mi" value="settle">
-            Settle
+            {t("common.settle")}
           </MenuItem>
           <MenuSub>
             <MenuSubTrigger class="mi rmn-sub">
-              <span>Snooze</span>
+              <span>{t("common.snooze")}</span>
               <Show when={props.wake}>{(w) => <span class="mt num">{wakeLabel(w())}</span>}</Show>
               <Ic i="i-chev" class="ic s" />
             </MenuSubTrigger>
@@ -955,7 +975,7 @@ function RowMenu(props: {
               <Show when={props.wake}>
                 {(w) => (
                   <MenuItem class="mi" value="wake">
-                    <span>Unsnooze</span>
+                    <span>{t("shell.settle.unsnooze")}</span>
                     <span class="mt num">{wakeLabel(w())}</span>
                   </MenuItem>
                 )}
@@ -974,13 +994,13 @@ function RowMenu(props: {
           {/* Pin where a list keeps pins (the column, Home): a list that does not (a routine's runs) passes none. */}
           <Show when={props.pinned !== undefined}>
             <MenuItem class="mi" value="pin">
-              {props.pinned ? "Unpin" : "Pin"}
+              {props.pinned ? t("common.unpin") : t("common.pin")}
             </MenuItem>
           </Show>
           <Show when={props.noAutoSettle !== undefined}>
             {/* A tick when it is kept out; toggled, a toast says which way. */}
             <MenuCheckboxItem class="mi chk" value="no-auto-settle" closeOnSelect checked={!!props.noAutoSettle} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
-              <span>Don’t auto settle</span>
+              <span>{t("shell.settle.auto.keep")}</span>
               <MenuItemIndicator class="mt chk-i">
                 <Ic i="i-check" class="ic s" />
               </MenuItemIndicator>
@@ -989,16 +1009,16 @@ function RowMenu(props: {
         </Show>
         <Show when={!!props.onRename}>
           <MenuItem class="mi sep" value="rename">
-            Rename
+            {t("common.rename")}
           </MenuItem>
         </Show>
         <Show when={!!props.onSelect}>
           <MenuItem class={props.onRename ? "mi" : "mi sep"} value="select">
-            Select
+            {t("shell.settle.select")}
           </MenuItem>
         </Show>
         <MenuItem class={props.onRename || props.onSelect ? "mi" : "mi sep"} value="copy">
-          Copy ID
+          {t("common.copyId")}
         </MenuItem>
       </MenuContent>
     </Menu>
@@ -1036,7 +1056,7 @@ function ThreadSheet(props: {
       open={props.open}
       onClose={() => props.onClose()}
       class="sw-sheet"
-      label={`Actions for ${props.name}`}
+      label={t("shell.settle.actionsFor", { name: props.name })}
       initialFocus=".sw-sheet .u-menu-i"
       title={
         <span class="sws-h">
@@ -1045,7 +1065,7 @@ function ThreadSheet(props: {
             {(w) => (
               <span class="sws-c num">
                 <Ic i="i-clock" class="u-ic" />
-                <span class="u-sr">, snoozed until </span>
+                <span class="u-sr">{t("shell.settle.snoozed.sr")}</span>
                 {wakeLabel(w(), now())}
               </span>
             )}
@@ -1057,7 +1077,7 @@ function ThreadSheet(props: {
         <Show when={!props.settled && splitHere(props.id)}>
           <button type="button" class="u-menu-i sws-split" onClick={act(() => openSplit(props.id))}>
             <Ic i="i-beside" class="u-ic" />
-            <span class="u-menu-l">Open in split pane</span>
+            <span class="u-menu-l">{t("shell.settle.openSplit")}</span>
           </button>
           <hr class="u-menu-r" />
         </Show>
@@ -1065,7 +1085,7 @@ function ThreadSheet(props: {
           <Show when={props.pinned !== undefined}>
             <button type="button" class="u-menu-i sws-pin" onClick={act(() => pin(props.id, !props.pinned))}>
               <Ic i="i-pin" class="u-ic" />
-              <span class="u-menu-l">{props.pinned ? "Unpin" : "Pin"}</span>
+              <span class="u-menu-l">{props.pinned ? t("common.unpin") : t("common.pin")}</span>
             </button>
           </Show>
           <Show when={props.noAutoSettle !== undefined}>
@@ -1076,7 +1096,7 @@ function ThreadSheet(props: {
               onClick={act(() => setAutoSettleSaid(props.id, !!props.noAutoSettle))}
             >
               <Ic i="i-pause" class="u-ic" />
-              <span class="u-menu-l">Don’t auto settle</span>
+              <span class="u-menu-l">{t("shell.settle.auto.keep")}</span>
               <Show when={props.noAutoSettle}>
                 <Ic i="i-check" class="u-ic sws-on" />
               </Show>
@@ -1086,14 +1106,14 @@ function ThreadSheet(props: {
         </Show>
         <Show when={!props.settled}>
           <p class="u-menu-g sws-g" id={`sws-g-${props.id}`}>
-            Snooze
+            {t("common.snooze")}
           </p>
           <div role="group" aria-labelledby={`sws-g-${props.id}`} class="u-menu-rows">
             <Show when={props.wake}>
               {(w) => (
                 <button type="button" class="u-menu-i sws-wake" onClick={act(() => snooze(props.id, null))}>
                   <Ic i="i-clock" class="u-ic" />
-                  <span class="u-menu-l">Unsnooze</span>
+                  <span class="u-menu-l">{t("shell.settle.unsnooze")}</span>
                   <span class="u-menu-h num">{wakeLabel(w(), now())}</span>
                 </button>
               )}
@@ -1124,26 +1144,26 @@ function ThreadSheet(props: {
           {/* A finger's way into the bulk bar: a held row lifts to rearrange (#26877), so selecting is here. */}
           <button type="button" class="u-menu-i sws-sel" onClick={act(() => props.onSelect?.())}>
             <Ic i="i-list" class="u-ic" />
-            <span class="u-menu-l">Select</span>
+            <span class="u-menu-l">{t("shell.settle.select")}</span>
           </button>
         </Show>
         <Show when={!!props.onRename}>
           {/* Two frames on: the sheet has closed and given the focus back by then, so the rename field keeps it. */}
           <button type="button" class="u-menu-i sws-rn" onClick={act(() => requestAnimationFrame(() => requestAnimationFrame(() => props.onRename?.())), false)}>
             <Ic i="i-edit" class="u-ic" />
-            <span class="u-menu-l">Rename</span>
+            <span class="u-menu-l">{t("common.rename")}</span>
           </button>
         </Show>
         {/* Its own window (Wave N3): a tablet's or a desktop's sheet; never a phone's. */}
         <Show when={canOpenNewWindow()}>
           <button type="button" class="u-menu-i sws-pop" onClick={act(() => void openInNewWindow(threadPopoutTarget(props.id, props.project ?? null, props.name)))}>
             <Ic i="i-open" class="u-ic" />
-            <span class="u-menu-l">Open in new window</span>
+            <span class="u-menu-l">{t("shell.settle.openWindow")}</span>
           </button>
         </Show>
         <button type="button" class="u-menu-i sws-cp" onClick={act(() => void copyEntityId("thread", props.id))}>
           <Ic i="i-copy" class="u-ic" />
-          <span class="u-menu-l">Copy ID</span>
+          <span class="u-menu-l">{t("common.copyId")}</span>
         </button>
       </div>
     </Sheet>

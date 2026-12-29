@@ -19,6 +19,9 @@ import { quoteOf } from "../attach/quote";
 import { CommentBox } from "../attach/CommentBox";
 import { paletteKey } from "../appearance/active";
 import { prefsInForce } from "../appearance/store";
+import { activeLocale } from "../i18n/store";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /** What a patch draws under a line: a check or review note, or a comment waiting in the draft. */
 interface Mark {
@@ -61,12 +64,12 @@ function mine(n: PendingNote, draft: string): HTMLElement {
   const el = document.createElement("div");
   el.className = "pzn mine";
   const who = document.createElement("b");
-  who.textContent = "You";
+  who.textContent = t("thread.changes.you");
   const words = document.createElement("span");
   words.append(own(n.text));
   const x = document.createElement("button");
   x.type = "button";
-  x.textContent = "Remove";
+  x.textContent = t("thread.changes.remove");
   x.addEventListener("click", () => dropNote(draft, n.id));
   el.append(who, words, x);
   return el;
@@ -76,14 +79,14 @@ function note(n: DiffNote): HTMLElement {
   const el = document.createElement("div");
   el.className = "pzn";
   const who = document.createElement("b");
-  who.textContent = n.by ?? (n.kind === "check" ? "Check" : "Review");
+  who.textContent = n.by ?? (n.kind === "check" ? t("thread.changes.check") : t("thread.changes.review"));
   el.append(who, " ", own(n.text));
   if (n.link) {
     const a = document.createElement("a");
     a.href = n.link;
     a.target = "_blank";
     a.rel = "noreferrer";
-    a.textContent = " Open";
+    a.textContent = ` ${t("thread.changes.open")}`;
     el.append(a);
   }
   return el;
@@ -110,7 +113,8 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
       }),
   ]);
   createEffect(
-    () => [diffs.get(), props.commenting, paletteKey(), overflow()] as const,
+    // The language too: a note's own words under a line are written as the patch is drawn.
+    () => [diffs.get(), props.commenting, paletteKey(), overflow(), activeLocale()] as const,
     ([d, commenting, , wraps]) => {
       if (!d || !host) return;
       view?.cleanUp();
@@ -161,7 +165,11 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
 function FileRow(props: { file: ChangedFile; notes: DiffNote[]; open: boolean; draft: string; commenting: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(props.open);
   const [picked, setPicked] = createSignal<Range | null>(null);
-  const where = (r: Range) => `${r.start === r.end ? `Line ${r.start}` : `Lines ${r.start} to ${r.end}`}${r.side === "old" ? ", before" : ""}`;
+  const where = (r: Range) => {
+    const old = r.side === "old";
+    if (r.start === r.end) return t(old ? "thread.changes.lineBefore" : "thread.changes.line", { n: String(r.start) });
+    return t(old ? "thread.changes.linesBefore" : "thread.changes.lines", { from: String(r.start), to: String(r.end) });
+  };
   const add = (r: Range, text: string, voice: boolean) => {
     const quote = quoteOf(props.file.patch ?? "", r.start, r.end, r.side);
     addNote(props.draft, { on: "diff", path: props.file.path, line: r.start, ...(r.end !== r.start ? { end_line: r.end } : {}), ...(r.side === "old" ? { side: "old" as const } : {}), ...(quote ? { quote } : {}) }, text, voice);
@@ -174,7 +182,7 @@ function FileRow(props: { file: ChangedFile; notes: DiffNote[]; open: boolean; d
       <div data-diffs-header="default" data-change-type={kind()}>
         <div data-header-content="">
           <Show when={can()}>
-            <button type="button" class="ib cfx" aria-expanded={open() ? "true" : "false"} aria-label={props.file.path} onClick={() => setOpen(!open())}>
+            <button type="button" class="ib cfx" aria-expanded={open() ? "true" : "false"} data-tip={t(open() ? "thread.changes.collapse" : "thread.changes.expand")} aria-label={props.file.path} onClick={() => setOpen(!open())}>
               <Ic i="i-chev" class="ic s" />
             </button>
           </Show>
@@ -201,7 +209,7 @@ function FileRow(props: { file: ChangedFile; notes: DiffNote[]; open: boolean; d
               </span>
             </>
           }>
-            <span>Binary</span>
+            <span>{t("thread.changes.binary")}</span>
           </Show>
         </div>
       </div>
@@ -244,7 +252,7 @@ export function Changes(props: { summary: string; point: string; thread: string;
       addNote(props.thread, { on: "check", path: n.path, line: n.line, kind: n.kind ?? "check", text: n.text, ...(n.by ? { by: n.by } : {}), ...(n.link ? { link: n.link } : {}) }, "");
     }
   };
-  const title = () => (got() ? `Changed ${files().length} ${files().length === 1 ? "file" : "files"}` : props.summary);
+  const title = () => (got() ? (files().length === 1 ? t("thread.changes.changed.one") : t("thread.changes.changed.many", { n: String(files().length) })) : props.summary);
   return (
     <div class="chg">
       <div class="chh">
@@ -252,7 +260,7 @@ export function Changes(props: { summary: string; point: string; thread: string;
         <Show when={can() && files().some((f) => f.patch && !f.binary)}>
           <button type="button" class="lk chc" aria-pressed={commenting() ? "true" : "false"} onClick={() => setCommenting(!commenting())}>
             <Ic i="i-note" class="ic s" />
-            {commenting() ? "Done" : "Add comments"}
+            {commenting() ? t("thread.changes.done") : t("thread.changes.addComments")}
           </button>
         </Show>
         <Show when={got()}>
@@ -265,7 +273,7 @@ export function Changes(props: { summary: string; point: string; thread: string;
                 <bdi>−{g().deletions}</bdi>
               </span>
               <span class="sr">
-                {g().additions} added, {g().deletions} removed
+                {t("thread.changes.counts", { added: String(g().additions), removed: String(g().deletions) })}
               </span>
             </span>
           )}
@@ -284,16 +292,16 @@ export function Changes(props: { summary: string; point: string; thread: string;
         </div>
       </Show>
       <Show when={got()?.truncated}>
-        <p class="q">More files changed than shown</p>
+        <p class="q">{t("thread.changes.more")}</p>
       </Show>
       <div class="cha">
         <Show when={can() && checks().length > 0}>
           <button type="button" class="lk" onClick={sendChecks}>
-            {checks().length === 1 ? "Add the check to my message" : `Add the ${checks().length} checks to my message`}
+            {checks().length === 1 ? t("thread.changes.addChecks.one") : t("thread.changes.addChecks.many", { n: String(checks().length) })}
           </button>
         </Show>
         <button type="button" class="lk" onClick={() => send("thread.restore", { thread: props.thread, point: props.point })}>
-          Restore to before this turn
+          {t("thread.changes.restore")}
         </button>
       </div>
     </div>

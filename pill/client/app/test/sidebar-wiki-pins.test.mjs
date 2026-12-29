@@ -11,10 +11,11 @@ import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const M = await load("views/model");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), { tr: "" });
 
 const row = (id, extra = {}) => ({ id, slug: id.replace(/^spg_/, "").toLowerCase(), title: id, icon: "table", rank: "000010", status: "pinned", version: 1, created_at: 1, updated_at: 1, ...extra });
 const ids = (rows) => rows.map((v) => v.id);
@@ -83,13 +84,13 @@ test("the words: the Wiki keeps its prompt pin apart from the sidebar's, in the 
   assert.match(wiki, /value: "pin", label: p\.pinned \|\| fixed \? "Unpin from top" : "Pin to top of Wiki", disabled: off \|\| fixed/);
   assert.match(wiki, /value: "sidebar", label: state\.pinned \? "Unpin from sidebar" : "Pin to sidebar", disabled: off \}/);
   const pins = src("views/pins.ts");
-  assert.match(pins, /PINNED_WORDS = "Pinned to sidebar"/);
-  assert.match(pins, /UNPINNED_WORDS = "Unpinned from sidebar"/);
+  assert.match(pins, /pinnedWords = \(\) => "Pinned to sidebar"/);
+  assert.match(pins, /unpinnedWords = \(\) => "Unpinned from sidebar"/);
   // A sidebar pin is `sidebar_page.upsert` with `wiki_page`, never `wiki.pin`.
   assert.match(src("views/commands.ts"), /act\("sidebar_page\.upsert", \{ wiki_page: wikiPage, project \}/);
   assert.doesNotMatch(pins, /act\("wiki\.pin"|send\("wiki\.pin"/);
   // The ledger counts each kind its own.
-  assert.match(src("views/ViewsIndex.tsx"), /part\(docs, "wiki doc", "wiki docs"\)/);
+  assert.match(src("views/ViewsIndex.tsx"), /docs && \(docs === 1 \? `\$\{docs\} wiki doc` : `\$\{docs\} wiki docs`\)/);
 });
 
 test("the open pinned Wiki doc: on its project's sidebar, its doc's live slug the Wiki's; the Wiki row steps aside for it", () => {
@@ -126,7 +127,7 @@ test("unpinning with no pin row says nothing: no success toast for what was neve
   const pins = src("views/pins.ts");
   const body = pins.slice(pins.indexOf("export async function toggleWikiPin"), pins.indexOf("/** Unpin by the pin's own row"));
   assert.match(body, /if \(!row\) return;/);
-  assert.doesNotMatch(body, /if \(!row\) return void toast\(UNPINNED_WORDS\)/);
+  assert.doesNotMatch(body, /if \(!row\) return void toast\(unpinnedWords\(\)\)/);
 });
 
 test("a suggestion's quiet line: a pin reads Suggested pin, an archived Wiki doc's too; a View Suggested view (UX-37)", () => {

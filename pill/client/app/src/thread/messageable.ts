@@ -25,6 +25,8 @@
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -172,9 +174,9 @@ export function promoted(picked: Row, id?: string): boolean {
  * or unpinned (it stays listed either way).
  */
 export function pinSaid(on: boolean, wrote: boolean, hidden = false): string {
-  if (hidden) return on ? "Pinned" : "Unpinned";
-  if (on) return wrote ? "Pinned" : "Added to Discussions";
-  return wrote ? "Unpinned" : "Removed from Discussions";
+  if (hidden) return t(on ? "composer.box.pinned" : "composer.box.unpinned");
+  if (on) return t(wrote ? "composer.box.pinned" : "composer.box.listed");
+  return t(wrote ? "composer.box.unpinned" : "composer.box.unlisted");
 }
 
 /** The roles a list tells discussions by: Hive's, and those of the whole workspace. */

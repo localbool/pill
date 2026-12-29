@@ -124,7 +124,8 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
     await app.run(typeInto(`${roleQ}.querySelector('.aki-ed-box textarea')`, when));
     await app.until(`${roleQ}.querySelector('.akq-act .aki-tag')?.textContent.trim() === 'Edited'`, 5_000);
     for (const yes of ["Add rule", "Create role"]) await app.run(`(() => { const o = [...${bp}.querySelectorAll('.aop-o')].find((x) => x.querySelector('b')?.textContent.trim() === ${J(yes)}); o.querySelector('input').click(); return true; })()`);
-    await app.until(`${bp}.querySelector('.akb .btn.pri')?.textContent.trim() === 'Send 2 answers'`, 5_000);
+    // Every one a yes, however it was picked: the bundle's button says so (asks-cross-project-bundle-browser.test.mjs).
+    await app.until(`${bp}.querySelector('.akb .btn.pri')?.textContent.trim() === 'Approve all 2'`, 5_000);
     await app.run(`${bp}.querySelector('.akb .btn.pri').click()`);
     const reviewer = await waitFor("the edited role made", () => rows(app.hub, "role").find((r) => r.name === "careful-reviewer"));
     assert.deepEqual([reviewer.text, reviewer.at_once], [when, 2]);
@@ -237,12 +238,12 @@ test("interactive asks on Inbox's own page, against a real hub", { timeout: 420_
     assert.deepEqual(await app.run(`[...${gp}.querySelectorAll('.aki-card .aki-facts dt')].map((d) => d.textContent.trim())`), ["Fallbacks", "Where it runs", "Read only", "Approval level", "Can approve", "Integrations", "Places", "Why"]);
     assert.equal(await app.run(`${gp}.querySelector('.aki-card [data-fact="why"] dd').textContent.trim()`), "It holds a release itself, so it needs to approve deploys", "a reason the ask does not give");
     // A fallback names its harness to a screen reader, beside the mark that says it to everyone else.
-    assert.deepEqual(await app.run(`[...${gp}.querySelectorAll('.aki-card [data-fact="fallbacks"] .aki-m')].map((m) => [!!m.querySelector('.u-mp-mk'), m.querySelector('.sr')?.textContent])`), [[true, "Claude Code"], [true, "Claude Code"]]);
+    assert.deepEqual(await app.run(`[...${gp}.querySelectorAll('.aki-card [data-fact="fallbacks"] .aki-m')].map((m) => [!!m.querySelector('.u-mp-mk'), m.querySelector('.sr')?.textContent])`), [[true, "Claude"], [true, "Claude"]]);
     await open(roles.update);
     const up = page(roles.update.id);
     await app.until(`!!${up}.querySelector('.aki-card .aki-facts')`, 15_000);
     assert.equal(askRow(app.hub, roles.update.id).title, "Change the role Tester: model, threads at once and read only");
-    assert.deepEqual(await app.run(`[...${up}.querySelectorAll('.aki-card .aki-facts > div')].map((r) => [r.querySelector('dt').textContent.trim(), r.querySelector('.aki-was').textContent.trim()])`), [["Model", "was GPT-6 Sol, Codex, Medium"], ["At once", "was no limit"], ["Read only", "was off"]]);
+    assert.deepEqual(await app.run(`[...${up}.querySelectorAll('.aki-card .aki-facts > div')].map((r) => [r.querySelector('dt').textContent.trim(), r.querySelector('.aki-was').textContent.trim()])`), [["Model", "was GPT-6 Sol, ChatGPT, Medium"], ["At once", "was no limit"], ["Read only", "was off"]]);
 
     step("g) a new model alone: the harness and the effort kept are said; Edit goes to its chip, which stays in that harness");
     await open(roles.kept);

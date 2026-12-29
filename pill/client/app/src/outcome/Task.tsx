@@ -17,7 +17,7 @@ import { go, openThread, place, taskPlace } from "../route";
 import { useCrumbName } from "../shell/crumbNames";
 import { send, status, useRow, useRows, useRowsOf, useWholeThread } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
-import { Ic, Pg, cap, str } from "../ui";
+import { Ic, Pg, cap, harnessName, str } from "../ui";
 import { refuseOurs } from "../attach/drag";
 import { ProjectMark, away, stand } from "./Outcome";
 import { CopyIdButton } from "../CopyId";
@@ -37,7 +37,11 @@ import { FindBar, FindButton } from "../thread/search/FindBar";
 import { FoundList } from "../thread/search/SearchSidePanel";
 import { useThreadSearch } from "../thread/search/useThreadSearch";
 import { searchableThread } from "../thread/search/model";
+import { roundWords } from "./past";
 import { outcomeLabel, pickableOutcomes } from "./pickable";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
+import { localeNow } from "../i18n/current";
 
 const holderOf = (i: Row) => (i.holder ?? {}) as Row;
 const waitsOf = (i: Row) => ((i.waits_on as Row[] | undefined) ?? []).filter((w) => !w.resolved);
@@ -45,7 +49,9 @@ const waitsOf = (i: Row) => ((i.waits_on as Row[] | undefined) ?? []).filter((w)
 export function when(at: number): string {
   const d = new Date(at);
   const today = new Date();
-  if (d.toDateString() === today.toDateString()) return `today ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+  const locale = localeNow();
+  if (d.toDateString() === today.toDateString()) return t("outcomes.today", { time: d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) });
+  if (locale !== "en") return d.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" });
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
 }
 
@@ -57,16 +63,15 @@ export function proofText(i: Row): string {
   const p = (i.proof ?? null) as Row | null;
   if (!p) return i.state === "dropped" ? str(i.drop_note) : "";
   const w = (p.what ?? {}) as Row;
-  const v = p.version ? ` on ${str(p.version)}` : "";
-  if (w.kind === "manual") return str(w.note);
-  if (w.kind === "answer") return "Its ask was answered";
-  if (w.kind === "check") return `${str(w.name)} passed${v}`;
-  if (w.kind === "event") return `${str(w.name)}${v}`;
+    if (w.kind === "manual") return str(w.note);
+  if (w.kind === "answer") return t("outcomes.proof.answered");
+  if (w.kind === "check") return p.version ? t("outcomes.proof.passedOn", { name: str(w.name), version: str(p.version) }) : t("outcomes.proof.passed", { name: str(w.name) });
+  if (w.kind === "event") return p.version ? t("outcomes.proof.on", { name: str(w.name), version: str(p.version) }) : str(w.name);
   return "";
 }
 
 
-const WORD: Record<string, string> = { you: "Waiting on you", moving: "In progress", waiting: "Waiting", stuck: "Stuck", next: "Queued" };
+const WORD: Record<string, string> = { get you() { return t("outcomes.stand.you"); }, get moving() { return t("outcomes.stand.moving"); }, get waiting() { return t("outcomes.stand.waiting"); }, get stuck() { return t("outcomes.stand.stuck"); }, get next() { return t("outcomes.stand.next"); } };
 
 /** One fact of the task: a row of the ledger, its name in the label column, its value beside it, on every screen. `cr`:
  *  its value is a control (Holder's chip), said on the row (`data-has-cr`) for the ledger's rules, never found by a
@@ -87,12 +92,12 @@ function useHolder(i: () => Row): () => string {
   const role = useRow("role", () => (h().kind === "agent" ? str(h().role) || null : null));
   return () => {
     const x = h();
-    if (x.kind === "member") return x.member === (status()?.member ?? null) ? "You" : str(member()?.name);
-    if (x.kind === "agent") return cap(str(role()?.name)) || "Any agent";
+    if (x.kind === "member") return x.member === (status()?.member ?? null) ? t("outcomes.w.you") : str(member()?.name);
+    if (x.kind === "agent") return cap(str(role()?.name)) || t("outcomes.holder.any");
     if (x.kind === "outside") return str(x.who);
     if (x.kind === "system") return str(x.name);
-    if (x.kind === "time") return `Nobody until ${when(Number(x.until))}`;
-    return "Nobody";
+    if (x.kind === "time") return t("outcomes.holder.until", { when: when(Number(x.until)) });
+    return t("outcomes.holder.nobody");
   };
 }
 
@@ -117,29 +122,29 @@ function Holder(props: { i: Row }): JSX.Element {
   const give = (v: string | null) => {
     if (!v || v === value()) return setOpen(false);
     const holder = v.startsWith("m:") ? { kind: "member", member: v.slice(2) } : v.startsWith("r:") ? { kind: "agent", role: v.slice(2) } : { kind: "agent" };
-    sendSaid("item.hold", { item: str(props.i.id), holder }, "Couldn't hand it on");
+    sendSaid("item.hold", { item: str(props.i.id), holder }, t("outcomes.couldnt.hold"));
     setOpen(false);
   };
   return (
     <div class="cr">
       <Popover open={open()} onOpenChange={setOpen}>
-        <PopoverTrigger class="chip" aria-haspopup="listbox" aria-label={`Holder: ${name()}${role() ? `, in ${str(role()!.harness)}` : ""}. Give it to someone else`}>
+        <PopoverTrigger class="chip" aria-haspopup="listbox" aria-label={role() ? t("outcomes.holder.giveIn", { name: name(), harness: harnessName(str(role()!.harness)) }) : t("outcomes.holder.give", { name: name() })}>
           <Show when={role()?.harness}>
             <Pg harness={str(role()!.harness)} />
           </Show>
-          <Show when={h().kind && h().kind !== "none"} fallback={<b>Nobody</b>}>
+          <Show when={h().kind && h().kind !== "none"} fallback={<b>{t("outcomes.holder.nobody")}</b>}>
             {name()}
           </Show>
           <Ic i="i-down" class="ic s" />
         </PopoverTrigger>
-        <PopoverContent class="pkp plp hdp upop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Holder">
+        <PopoverContent class="pkp plp hdp upop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("outcomes.holder.name")}>
           <div class="pkr plr">
             <section class="pkpl">
-              <Listbox class="pkl pklp" aria-label="Holder" value={value()} onValueChange={give}>
+              <Listbox class="pkl pklp" aria-label={t("outcomes.holder.name")} value={value()} onValueChange={give}>
                 <For each={members()}>
                   {(m) => (
                     <ListboxItem value={`m:${str(m.id)}`}>
-                      <span class="pkn">{m.id === me() ? "You" : str(m.name)}</span>
+                      <span class="pkn">{m.id === me() ? t("outcomes.w.you") : str(m.name)}</span>
                     </ListboxItem>
                   )}
                 </For>
@@ -150,12 +155,12 @@ function Holder(props: { i: Row }): JSX.Element {
                         <Pg harness={str(r.harness)} />
                         {cap(str(r.name))}
                       </span>
-                      <span class="pka">{str(r.harness)}</span>
+                      <span class="pka">{harnessName(str(r.harness))}</span>
                     </ListboxItem>
                   )}
                 </For>
                 <ListboxItem value="agent">
-                  <span class="pkn">Any agent</span>
+                  <span class="pkn">{t("outcomes.holder.any")}</span>
                 </ListboxItem>
               </Listbox>
             </section>
@@ -182,10 +187,10 @@ function WaitLine(props: { w: Row; i: Row }): JSX.Element {
   const text = () => {
     const o = on();
     if (o.kind === "item") return str(item()?.title);
-    if (o.kind === "hold") return str(hold()?.reason) || "A hold";
+    if (o.kind === "hold") return str(hold()?.reason) || t("outcomes.aHold");
     if (o.kind === "time") return when(Number(o.at));
     if (o.kind === "event") return str(o.pattern);
-    return "A free place";
+    return t("outcomes.freePlace");
   };
   return (
     <span class="v2">
@@ -193,7 +198,7 @@ function WaitLine(props: { w: Row; i: Row }): JSX.Element {
         when={Number(props.w.failed_looks ?? 0) >= 3}
         fallback={
           <Show when={elsewhere() && str(elsewhere()!.project)} fallback={<span>{text()}</span>}>
-            <button type="button" class="ln wk xpl" aria-label={`${text()}, in ${str(project()?.name)}. Open it there`} onClick={openThere}>
+            <button type="button" class="ln wk xpl" aria-label={t("outcomes.openThere", { text: text(), project: str(project()?.name) })} onClick={openThere}>
               <ProjectMark project={project()} />
               <span>
                 {str(project()?.name)}, {text()}
@@ -203,11 +208,11 @@ function WaitLine(props: { w: Row; i: Row }): JSX.Element {
         }
       >
         <span>
-          <span class="st bad">Cannot check {text()}</span>
+          <span class="st bad">{t("outcomes.cannotCheck", { what: text() })}</span>
         </span>
       </Show>
       <Show when={props.w.stuck_after}>
-        <span class="q num">Stuck after {when(Number(props.w.stuck_after))}</span>
+        <span class="q num">{t("outcomes.stuckAfter", { when: when(Number(props.w.stuck_after)) })}</span>
       </Show>
     </span>
   );
@@ -233,16 +238,16 @@ function Working(props: { i: Row; closed: boolean }): JSX.Element {
   const whole = useWholeThread(() => (props.closed ? null : str(claim()?.thread) || null));
   const role = useRow("role", () => str(thread()?.role) || null);
   const state = () => str(thread()?.state);
-  const who = () => cap(str(role()?.name)) || (ended() ? pastRole(ended()!, cap) : "Agent");
+  const who = () => cap(str(role()?.name)) || (ended() ? pastRole(ended()!, cap) : t("outcomes.w.agent"));
   // Its state word once its thread is read; while the thread is still on its way, none (Review 2, R1): "Idle" said then
   // would be a guess, and could be wrong for a thread already running.
-  const said = () => (props.closed ? "Finished" : !thread() ? "" : state() === "running" ? "Running" : state() === "queued" ? "Queued" : "Idle");
+  const said = () => (props.closed ? t("outcomes.w.finished") : !thread() ? "" : state() === "running" ? t("outcomes.w.running") : state() === "queued" ? t("outcomes.stand.next") : t("outcomes.w.idle"));
   const since = () => (props.closed ? (ended()?.ended_at ?? null) : Number(claim()?.claimed_at ?? 0) || Number(thread()?.running_since ?? 0) || null);
   const when = () => {
     const a = agoInLine(ago(since()));
-    return a ? `${props.closed ? "ended" : "started"} ${a}` : "";
+    return a ? t(props.closed ? "outcomes.ended" : "outcomes.started", { ago: a }) : "";
   };
-  const heading = () => (props.closed ? "Worked on it" : "Working on it");
+  const heading = () => (props.closed ? t("outcomes.workedOn") : t("outcomes.workingOn"));
   return (
     <Show
       when={id()}
@@ -250,7 +255,7 @@ function Working(props: { i: Row; closed: boolean }): JSX.Element {
         <Show when={!props.closed}>
           <section class="u-sec tkwo" aria-labelledby="tkwo-h">
             <h3 id="tkwo-h">{heading()}</h3>
-            <p class="tknone">Nobody yet</p>
+            <p class="tknone">{t("outcomes.nobodyYet")}</p>
           </section>
         </Show>
       }
@@ -268,8 +273,8 @@ function Working(props: { i: Row; closed: boolean }): JSX.Element {
                     <ExecWhere thread={thread()} item={props.i} whole={whole()}>
                       {(badge) => (
                         <span class="tkcut">
-                          On {badge}
-                          {when() ? "," : ""}
+                          {t("outcomes.on")} {badge}
+                          {when() ? t("outcomes.comma") : ""}
                         </span>
                       )}
                     </ExecWhere>
@@ -281,13 +286,13 @@ function Working(props: { i: Row; closed: boolean }): JSX.Element {
               }
               trail={said() ? <span class="tkw">{said()}</span> : undefined}
               chevron
-              label={`${who()}. Open its thread`}
+              label={t("outcomes.openThread", { who: who() })}
               onClick={() => openThread(id()!, str(thread()?.project) || str(props.i.project) || null)}
             />
           </li>
         </ul>
         {/* The roles and helpers it called, and the ones they called in turn: each a tap from here. */}
-        <ChildThreadList parent={id()!} ancestors={new Set([id()!])} label={`Started by ${who()}`} from={who()} class="tkn" />
+        <ChildThreadList parent={id()!} ancestors={new Set([id()!])} label={t("outcomes.startedBy", { who: who() })} from={who()} class="tkn" />
       </section>
     </Show>
   );
@@ -309,17 +314,17 @@ function RunsOn(props: { i: Row }): JSX.Element {
         <Show
           when={!claimed()}
           fallback={
-            <Field name="One-off target">
+            <Field name={t("outcomes.oneOffTarget")}>
               <span class="v2 tk-target" data-target-once="claimed">
                 <TargetBadge target={str(props.i.target)} />
               </span>
             </Field>
           }
         >
-          <Field name="Where it runs">
+          <Field name={t("outcomes.whereRuns")}>
             <span class="v2 tk-target" data-target-once="">
               <TargetBadge target={str(props.i.target)} />
-              <span class="tk-once">One-off</span>
+              <span class="tk-once">{t("outcomes.oneOff")}</span>
             </span>
           </Field>
         </Show>
@@ -335,7 +340,7 @@ function RunsOnInherited(props: { i: Row }): JSX.Element {
     <Show when={!str(((props.i.claim ?? null) as Row | null)?.thread)}>
       <ExecWhere item={props.i}>
         {(badge) => (
-          <Field name="Runs on">
+          <Field name={t("outcomes.runsOn")}>
             <span class="v2">{badge}</span>
           </Field>
         )}
@@ -352,12 +357,12 @@ function From(props: { s: Row }): JSX.Element {
   const member = useRow("member", () => (f().kind === "member" ? str(f().member) : null));
   const text = () => {
     const x = f();
-    if (x.kind === "thread") return cap(str(role()?.name)) || str(thread()?.title) || "A thread";
-    if (x.kind === "message") return `A message in ${str(x.channel)}`;
+    if (x.kind === "thread") return cap(str(role()?.name)) || str(thread()?.title) || t("outcomes.from.thread");
+    if (x.kind === "message") return t("outcomes.from.message", { channel: str(x.channel) });
     if (x.kind === "item") return str(item()?.title);
-    if (x.kind === "member") return x.member === status()?.member ? "You" : str(member()?.name);
-    if (x.kind === "run") return "A run";
-    return "A note";
+    if (x.kind === "member") return x.member === status()?.member ? t("outcomes.w.you") : str(member()?.name);
+    if (x.kind === "run") return t("outcomes.from.run");
+    return t("outcomes.from.note");
   };
   return (
     <li class="lr">
@@ -386,37 +391,37 @@ export function TaskMenu(props: { id: string; class?: string }): JSX.Element {
     const id = props.id;
     const day = 24 * 3600_000;
     if (v === "copy") void copyEntityId("task", id);
-    else if (v === "tomorrow") sendSaid("item.park", { item: id, until: Date.now() + day }, "Couldn't move to Later");
-    else if (v === "week") sendSaid("item.park", { item: id, until: Date.now() + 7 * day }, "Couldn't move to Later");
+    else if (v === "tomorrow") sendSaid("item.park", { item: id, until: Date.now() + day }, t("outcomes.couldnt.later"));
+    else if (v === "week") sendSaid("item.park", { item: id, until: Date.now() + 7 * day }, t("outcomes.couldnt.later"));
     else if (v === "drop") setDropping(id);
-    else if (v.startsWith("out_")) sendSaid("item.move", { item: id, outcome: v }, "Couldn't move the task");
+    else if (v.startsWith("out_")) sendSaid("item.move", { item: id, outcome: v }, t("outcomes.couldnt.move"));
   };
   return (
     <span class={props.class ? `mw mr ${props.class}` : "mw mr"}>
       <Menu onAction={act}>
-        <MenuTrigger class="ib" aria-label="Task menu">
+        <MenuTrigger class="ib" data-tip={t("outcomes.w.more")} aria-label={t("outcomes.taskMenu")}>
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           <MenuItem class="mi" value="copy">
-            Copy task ID
+            {t("outcomes.copyTaskId")}
           </MenuItem>
           <Show when={owed()}>
             <MenuItem class="mi sep" value="tomorrow">
-              Later, until tomorrow
+              {t("outcomes.laterTomorrow")}
             </MenuItem>
             <MenuItem class="mi" value="week">
-              Later, for a week
+              {t("outcomes.laterWeek")}
             </MenuItem>
             <For each={outcomes().filter((o) => o.id !== i()?.outcome)} keyed={(o) => str(o.id)}>
               {(o) => (
                 <MenuItem class="mi" value={str(o().id)}>
-                  Move to {outcomeLabel(str(o().title), o().state)}
+                  {t("outcomes.moveTo", { outcome: outcomeLabel(str(o().title), o().state) })}
                 </MenuItem>
               )}
             </For>
             <MenuItem class="mi" value="drop" destructive>
-              Drop
+              {t("outcomes.drop")}
             </MenuItem>
           </Show>
         </MenuContent>
@@ -488,9 +493,9 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
   const word = () => {
     const x = i();
     if (!x) return "";
-    if (x.state === "closed") return "Closed";
-    if (x.state === "dropped") return "Dropped";
-    if (x.state === "later") return "Later";
+    if (x.state === "closed") return t("outcomes.w.closed");
+    if (x.state === "dropped") return t("outcomes.dropped");
+    if (x.state === "later") return t("outcomes.w.later");
     return WORD[s()];
   };
   const behind = () => Number(i()?.behind ?? 0);
@@ -501,9 +506,9 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
     e.preventDefault();
     const text = note?.value.trim();
     if (!text) return note?.focus();
-    if (mode() === "drop") sendSaid("item.drop", { item: props.id, note: text }, "Couldn't drop the task");
+    if (mode() === "drop") sendSaid("item.drop", { item: props.id, note: text }, t("outcomes.couldnt.drop"));
     else if (mode() === "reopen") send("item.reopen", { item: props.id, note: text });
-    else sendSaid("item.close", { item: props.id, proof: { kind: "manual", note: text } }, "Couldn't close the task");
+    else sendSaid("item.close", { item: props.id, proof: { kind: "manual", note: text } }, t("outcomes.couldnt.closeTask"));
     note!.value = "";
     setMode(null);
   };
@@ -529,8 +534,8 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
         >
           <Show when={props.wide}>
             <div class="tkbar">
-              <span class="tkbn">Task</span>
-              <button type="button" class="ib xb" aria-label="Close task" onClick={() => props.onClose()}>
+              <span class="tkbn">{t("outcomes.w.task")}</span>
+              <button type="button" class="ib xb" aria-label={t("outcomes.closeTask")} onClick={() => props.onClose()}>
                 <Ic i="i-x" />
               </button>
             </div>
@@ -561,12 +566,12 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
             <span class={s() === "you" || s() === "stuck" ? (owed() ? "u-chip st bad" : "u-chip st") : "u-chip st"}>{word()}</span>
             <Show when={parsed().code}>{(code) => <span class="tk-code">{code()}</span>}</Show>
             <Show when={Number(x().round ?? 0) > 0}>
-              <span class="u-chip">Round {Number(x().round) + 1}</span>
+              <span class="u-chip">{roundWords(Number(x().round))}</span>
             </Show>
             <Show when={str(x().repo)}>{(repo) => <span class="trepo">{repo()}</span>}</Show>
             <Show when={owed()} fallback={<Show when={x().proof}>{(p) => <span class="q">{when(Number((p() as Row).at))}</span>}</Show>}>
               <Show when={behind() > 0}>
-                <span class="q">{behind()} behind</span>
+                <span class="q">{t("outcomes.behind", { n: behind() })}</span>
               </Show>
             </Show>
           </p>
@@ -581,11 +586,11 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
           <Show when={owed() && str(x().body)}>{(body) => <LongText class="ibd" text={body()} />}</Show>
           <dl class="u-facts tkf">
             <Show when={owed()}>
-              <Field name="Holder" cr>
+              <Field name={t("outcomes.holder.name")} cr>
                 <Holder i={x()} />
               </Field>
               <Show when={closesText(x())}>
-                <Field name="Closes">
+                <Field name={t("outcomes.field.closes")}>
                   <span class="v2">
                     <span>{closesText(x(), status()?.member ?? null)}</span>
                   </span>
@@ -593,14 +598,14 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
               </Show>
               <For each={waitsOf(x())}>
                 {(w) => (
-                  <Field name="Waits on">
+                  <Field name={t("outcomes.field.waitsOn")}>
                     <WaitLine w={w} i={x()} />
                   </Field>
                 )}
               </For>
             </Show>
             <Show when={!owed() && proofText(x())}>
-              <Field name={x().state === "dropped" ? "Why" : "Proof"}>
+              <Field name={t(x().state === "dropped" ? "outcomes.why" : "outcomes.proof")}>
                 <span class="v2">
                   <span>{proofText(x())}</span>
                 </span>
@@ -608,7 +613,7 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
             </Show>
             <Show when={owed()}>
               <Show when={((x().gate as string[] | undefined) ?? []).length}>
-                <Field name="Ask before">
+                <Field name={t("outcomes.field.askBefore")}>
                   <span class="v2">
                     <For each={(x().gate as string[]) ?? []}>{(g) => <span>{GATES[g]?.name ?? cap(g.replace(/_/g, " "))}</span>}</For>
                   </span>
@@ -617,7 +622,7 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
               <RunsOn i={x()} />
             </Show>
             <Show when={((x().sources as Row[] | undefined) ?? []).length}>
-              <Field name="Created">
+              <Field name={t("outcomes.field.created")}>
                 <ul class="vl">
                   <For each={(x().sources as Row[]) ?? []}>{(src) => <From s={src} />}</For>
                 </ul>
@@ -634,7 +639,7 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
               fallback={
                 <div class="acts">
                   <button type="button" class="btn" onClick={() => setMode("reopen")}>
-                    Reopen
+                    {t("outcomes.reopen")}
                   </button>
                 </div>
               }
@@ -642,19 +647,19 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
               <form class="nf" onSubmit={submit}>
                 <div class="comp">
                   <label class="sr" for="itm-n">
-                    {mode() === "drop" ? "Why drop it" : mode() === "reopen" ? "What is left" : "Note"}
+                    {mode() === "drop" ? t("outcomes.whyDrop") : mode() === "reopen" ? t("outcomes.whatIsLeft") : t("outcomes.note")}
                   </label>
                   <div class="comp-t">
-                    <textarea id="itm-n" rows="1" {...refuseOurs()} placeholder={mode() === "drop" ? "Why drop it" : mode() === "reopen" ? "What is left" : "Note"} ref={(el) => (note = el)} onInput={(e) => grow(e.currentTarget)} />
+                    <textarea id="itm-n" rows="1" {...refuseOurs()} placeholder={mode() === "drop" ? t("outcomes.whyDrop") : mode() === "reopen" ? t("outcomes.whatIsLeft") : t("outcomes.note")} ref={(el) => (note = el)} onInput={(e) => grow(e.currentTarget)} />
                   </div>
                 </div>
                 <div class="acts">
                   <button type="submit" class="btn pri">
-                    {mode() === "drop" ? "Drop" : mode() === "reopen" ? "Reopen" : "Done"}
+                    {mode() === "drop" ? t("outcomes.drop") : mode() === "reopen" ? t("outcomes.reopen") : t("outcomes.finish")}
                   </button>
                   <Show when={mode()}>
                     <button type="button" class="btn" onClick={() => setMode(null)}>
-                      Cancel
+                      {t("outcomes.w.cancel")}
                     </button>
                   </Show>
                 </div>

@@ -1085,6 +1085,7 @@ fn contact_conversation(w: &mut World) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),
@@ -2118,7 +2119,7 @@ fn the_owners_assistant_never_answers_an_integration_setup_step_or_its_own_reque
 const HASH: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn preview(node: &NodeId, execution: PluginExecution) -> Option<Box<PluginAskPreview>> {
-    Some(Box::new(PluginAskPreview { name: "Weatherdesk".into(), id: "acme.weather".into(), node: node.clone(), file: "/home/sam/w/pill-plugin.json".into(), manifest_sha256: HASH.into(), execution }))
+    Some(Box::new(PluginAskPreview { name: "Weatherdesk".into(), id: "acme.weather".into(), node: node.clone(), file: "/home/sam/w/pill-plugin.json".into(), manifest_sha256: HASH.into(), level: Some(CapabilityTier::Standard), offline: false, hosts: Vec::new(), execution }))
 }
 
 fn plugin_add(node: &NodeId, preview: Option<Box<PluginAskPreview>>) -> Command {
@@ -2142,17 +2143,25 @@ fn asked(w: &mut World, thread: &ThreadId, command: Command) -> (String, String,
     (ask.title.clone(), after.clone(), part.blocks.clone(), (**command).clone())
 }
 
-fn facts_of(blocks: &[ReviewBlock]) -> Vec<(&str, &str)> {
-    let ReviewBlock::Meta(m) = &blocks[0] else { panic!("{blocks:?}") };
-    m.items.iter().map(|item| (item.label.as_str(), item.value.as_str())).collect()
-}
-
-fn code_of<'a>(blocks: &'a [ReviewBlock], title: &str) -> &'a str {
+/// The facts of the block titled `title`; the ones that stand unfolded have
+/// none.
+fn group_of<'a>(blocks: &'a [ReviewBlock], title: &str) -> Vec<(&'a str, &'a str, &'a str)> {
     let found = blocks.iter().find_map(|block| match block {
-        ReviewBlock::Code(code) if code.title == title => Some(code.text.as_str()),
+        ReviewBlock::Meta(m) if m.title == title => Some(m.items.iter().map(|item| (item.label.as_str(), item.value.as_str(), item.note.as_str())).collect()),
         _ => None,
     });
-    found.unwrap_or_else(|| panic!("no {title}: {blocks:?}"))
+    found.unwrap_or_else(|| panic!("no {title:?}: {blocks:?}"))
+}
+
+/// One fact of a group, and nothing where the group does not say it.
+fn fact_of<'a>(blocks: &'a [ReviewBlock], title: &str, label: &str) -> Option<&'a str> {
+    group_of(blocks, title).into_iter().find(|(said, ..)| *said == label).map(|(_, value, _)| value)
+}
+
+/// The names of the groups folded under Technical details, in order.
+fn titles_of(blocks: &[ReviewBlock]) -> Vec<&str> {
+    let titles = blocks.iter().map(|block| if let ReviewBlock::Meta(m) = block { m.title.as_str() } else { panic!("only facts: {block:?}") });
+    titles.filter(|title| !title.is_empty()).collect()
 }
 
 fn words_of(list: &[&str]) -> Vec<String> {
@@ -2203,9 +2212,10 @@ fn everything() -> PluginExecution {
     }
 }
 
-/// A thread's ask to add or approve one of the owner's plugins names it and
-/// says all it runs, in its blocks and, whole, in its words; what the hub
-/// read is for the ask alone, never kept, and the hash it read is.
+/// A thread's ask to add or approve one of the owner's plugins names it, says
+/// in a few facts what decides it, as Settings' Approve does, and holds all
+/// it runs in Settings' groups, and whole in its words; what the hub read is
+/// for the ask alone, never kept, and the hash it read is.
 #[test]
 fn a_threads_ask_for_a_plugin_says_all_it_runs() {
     let mut w = World::new();
@@ -2215,63 +2225,140 @@ fn a_threads_ask_for_a_plugin_says_all_it_runs() {
         let adds = matches!(command, Command::IntegrationPluginAdd(_));
         let (said, after, blocks, kept) = asked(&mut w, &home, command);
         assert_eq!(said, title);
-        assert!(blocks.len() <= PART_BLOCKS_MOST, "{}", blocks.len());
-        let facts = facts_of(&blocks);
-        for fact in [
-            ("Plugin", "Weatherdesk"),
-            ("Plugin ID", "acme.weather"),
-            ("Machine", "Studio"),
-            ("File", "/home/sam/w/pill-plugin.json"),
-            ("Manifest", HASH),
-            ("Kind", "Command line tool"),
-            ("Runs", "weather --no-color 'two words'"),
-            ("Other machines", "Can call it through Studio"),
-        ] {
-            assert!(facts.contains(&fact), "{fact:?}: {facts:?}");
+        let others = if adds { "Cannot use it until approved" } else { "Can use it through Studio" };
+        let mut shown = vec![("Kind", "Command-line tool", ""), ("Runs on", "Studio", ""), ("Can do", "Reads and makes changes", ""), ("Other machines", others, "")];
+        if adds {
+            shown.push(("From", "a repo\nWritten by Scout", "According to the agent."));
         }
-        assert_eq!(facts.contains(&("Written by", "agent's word: Scout")), adds);
-        assert_eq!(code_of(&blocks, "What it runs"), "Variables\n  DO_NOT_TRACK=1\n\nVariables for each way in (Only when signed in this way)\n  browser:\n    WEATHER_WEB=yes\n\nMore variables\n  WEATHER_HOME\n\nSecret variables (Names only. Values stay in the keystore)\n  WEATHER_TOKEN");
-        assert_eq!(code_of(&blocks, "Installs"), format!("Downloads version 1.4.2, checked by SHA-256\nLinux, x86-64: https://example.com/weather.tar.gz\n  SHA-256 {}", "ab".repeat(32)));
-        assert_eq!(code_of(&blocks, "Triggers"), "Storm near. Polls every 2 min\n  storms --json");
-        assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  auth status");
-        let sign_in = code_of(&blocks, "Browser sign in");
-        for line in [
-            "  browser:\n    Opens https://{host}/authorize\n    Gets tokens from https://weather.example/token\n    {host} is one of eu.weather.example",
-            "    prompt=consent",
-            "    Read-only: read\n    Admin: None specified (server default)",
-            "    Client ID weather-cli",
-            "    http://localhost:9/cb",
-            "    Server must confirm the scopes it granted",
-            "Accepts tokens for\n  browser:\n    https://weather.example",
-        ] {
-            assert!(sign_in.contains(line), "{line}: {sign_in}");
-        }
-        let reaches = code_of(&blocks, "Files and network");
-        assert!(reaches.contains("Profile files\n  config.toml") && reaches.contains("api.weather.example"), "{reaches}");
-        // Its words say each of them too.
-        for part in ["Plugin: Weatherdesk", HASH, "DO_NOT_TRACK=1", "WEATHER_TOKEN", "https://example.com/weather.tar.gz", "storms --json", "auth status", "prompt=consent", "config.toml", "api.weather.example"] {
+        assert_eq!(group_of(&blocks, ""), shown, "what stands unfolded: the title names it, and nothing technical is there");
+        assert_eq!(titles_of(&blocks), ["What it runs", "Sign-in", "Other machines", "Plugin file"]);
+        assert_eq!(
+            group_of(&blocks, "What it runs"),
+            [
+                ("Command", "  weather --no-color 'two words'", ""),
+                ("Variables", "  DO_NOT_TRACK=1", ""),
+                ("Variables for each way in", "browser:\n  WEATHER_WEB=yes", "Only when signed in this way."),
+                ("Installs", "Downloads version 1.4.2, checked by SHA-256\nLinux, x86-64:\n  https://example.com/weather.tar.gz", ""),
+                ("Triggers", "Storm near · Polls every 2 min:\n  storms --json", "Each runs the program with these arguments added."),
+                ("Profile files", "  config.toml", ""),
+                ("More variables", "  WEATHER_HOME", ""),
+                ("Secret variables", "  WEATHER_TOKEN", "Names only. Values stay in the keystore."),
+            ]
+        );
+        assert_eq!(
+            group_of(&blocks, "Sign-in"),
+            [
+                ("Steps", "Check:\n  auth status", "Run when you set it up, with these arguments added, outside the limits agents are held to."),
+                ("Addresses", "Opens · browser:\n  https://{host}/authorize\nGets tokens from · browser:\n  https://weather.example/token\n{host} is one of · browser:\n  eu.weather.example", ""),
+                ("Parameters", "browser:\n  prompt=consent", "Added to the address the sign-in opens."),
+                ("Scopes", "Read-only · browser:\n  read\nAdmin · browser:\nNone specified (server default)", ""),
+                ("Client", "browser:\n  weather-cli", ""),
+                ("Redirect URI", "browser:\n  http://localhost:9/cb", ""),
+                ("Read-only limits", "browser:\nServer must confirm the scopes it granted", ""),
+                ("Accepts tokens for", "browser:\n  https://weather.example", "Besides the server's own address."),
+            ]
+        );
+        assert_eq!(
+            group_of(&blocks, "Other machines"),
+            [("Access", others, ""), ("Helper programs", "  printenv", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", "993 TLS\nsmtp_port (defaults 587, 2587) SMTP STARTTLS", "Besides 443.")]
+        );
+        assert_eq!(group_of(&blocks, "Plugin file"), [("Plugin ID", "  acme.weather", ""), ("File", "  /home/sam/w/pill-plugin.json", ""), ("Checksum", format!("  {HASH}").as_str(), "")]);
+        // Its words say each of them too, under labels their reader takes.
+        for part in ["Kind: Command-line tool; Runs on: Studio; ", "; Plugin ID: acme.weather; ", &format!("; Checksum: {HASH}"), "DO_NOT_TRACK=1", "WEATHER_TOKEN", "https://example.com/weather.tar.gz", "storms --json", "; Sign in and checks: Check:\n  auth status", "prompt=consent", "; Read only limits: ", "config.toml", "api.weather.example"] {
             assert!(after.contains(part), "{part}: {after}");
         }
-        assert!(!after.contains('\u{00B7}') && !serde_json::to_string(&blocks).unwrap().contains('\u{00B7}'));
+        assert_eq!(after.matches(others).count(), 1, "whether other machines may use it is said once: {after}");
+        assert_eq!(after.contains("; From (according to the agent): a repo\nWritten by Scout; "), adds, "{after}");
+        assert!(!after.contains("agent's word"), "{after}");
         match kept {
             Command::IntegrationPluginAdd(a) => assert_eq!((a.manifest_sha256, a.canonical_file.as_deref(), a.pinned_sha256.as_deref(), a.preview), (None, Some("/home/sam/w/pill-plugin.json"), Some(HASH), None)),
             Command::IntegrationPluginApprove(a) => assert_eq!((a.manifest_sha256.as_deref(), a.node, a.file.as_deref(), a.preview), (Some(HASH), Some(studio.clone()), Some("/home/sam/w/pill-plugin.json"), None)),
             other => panic!("{other:?}"),
         }
     }
-    // Nothing read of it: still named, as far as the thread named it.
+    // Nothing read of it: still named, as far as the thread named it, with
+    // nothing folded.
     let (title, after, blocks, _) = asked(&mut w, &home, plugin_approve(None));
     assert_eq!((title.as_str(), after.as_str()), ("Approve Weather", "Plugin: acme.weather"));
-    assert_eq!(facts_of(&blocks), [("Plugin", "acme.weather")]);
+    assert_eq!((group_of(&blocks, ""), blocks.len()), (vec![("Plugin", "acme.weather", "")], 1));
     let (title, _, blocks, _) = asked(&mut w, &home, plugin_add(&studio, None));
     assert_eq!(title, "Add ~/w/pill-plugin.json, in test");
-    assert_eq!(facts_of(&blocks)[..2], [("Machine", "Studio"), ("File", "~/w/pill-plugin.json")]);
+    assert_eq!(group_of(&blocks, ""), [("From", "a repo\nWritten by Scout", "According to the agent."), ("Machine", "Studio", ""), ("File", "  ~/w/pill-plugin.json", "")]);
+}
+
+/// What a thread says of where a plugin came from is said as its claim; what
+/// the hub filled in for one that said nothing is not said at all, and a fact
+/// the hub does not know is left out.
+#[test]
+fn a_plugins_ask_says_only_what_is_known() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let add = |from: Option<&str>, by: Option<&str>| {
+        let Command::IntegrationPluginAdd(a) = plugin_add(&studio, preview(&studio, everything())) else { unreachable!() };
+        let mut read = a.preview.clone().unwrap();
+        read.level = None;
+        Command::IntegrationPluginAdd(IntegrationPluginAdd { from: from.map(Into::into), written_by: by.map(Into::into), preview: Some(read), ..a })
+    };
+    for (from, by, said) in [
+        (Some("agent's word: an agent's ask"), None, None),
+        (Some("agent's word: an agent's ask"), Some("agent's word: Scout"), Some(("Written by", "Scout"))),
+        (Some("agent's word: Sam's re\u{202E}po"), None, Some(("From", "Sam's re\\u{202e}po"))),
+        (None, None, None),
+    ] {
+        let (_, after, blocks, _) = asked(&mut w, &home, add(from, by));
+        let shown = group_of(&blocks, "");
+        assert_eq!(shown[..3], [("Kind", "Command-line tool", ""), ("Runs on", "Studio", ""), ("Other machines", "Cannot use it until approved", "")], "no level known, none said");
+        assert_eq!(shown[3..].iter().map(|(label, value, _)| (*label, *value)).collect::<Vec<_>>(), said.into_iter().collect::<Vec<_>>());
+        assert!(!after.contains("an agent's ask") && !after.contains("agent's word"), "{after}");
+    }
+}
+
+/// Where a plugin runs, what it can do and whether other machines may use it,
+/// in Settings' words for each kind of plugin.
+#[test]
+fn a_plugins_ask_says_where_it_runs_as_settings_does() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let hosted = |hosts: &[&str]| (PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), proxy_allowed: true, ..PluginExecution::default() }, words_of(hosts));
+    for (hosts, runs_on) in [(&["mcp.weather.example"][..], "mcp.weather.example"), (&["a.example", "b.example"][..], "2 hosted servers"), (&["{endpoint}"][..], "Hosted server"), (&["%7Bendpoint%7D.example"][..], "Hosted server"), (&[][..], "Hosted server")] {
+        let (run, hosts) = hosted(hosts);
+        let mut read = preview(&studio, run).unwrap();
+        (read.hosts, read.level) = (hosts, Some(CapabilityTier::Admin));
+        let (_, after, blocks, _) = asked(&mut w, &home, plugin_approve(Some(read)));
+        assert_eq!(group_of(&blocks, ""), [("Kind", "MCP server", ""), ("Runs on", runs_on, ""), ("Can do", "Full access", ""), ("Other machines", "Can use it", "")], "through no machine of his");
+        assert_eq!(group_of(&blocks, "Other machines"), [("Access", "Hosted server, all machines", "")]);
+        assert_eq!(group_of(&blocks, "Plugin file")[0], ("Machine", "Studio", ""), "its file's, which it does not run on");
+        assert_eq!(fact_of(&blocks, "What it runs", "Address"), Some("  https://mcp.weather.example/mcp"));
+        assert!(after.contains("; Other machines: Can use it; ") && after.contains("; Machine: Studio; ") && !after.contains("all machines"), "{after}");
+    }
+    // In test no agent may use it, wherever it runs: said the same of it.
+    let (run, hosts) = hosted(&["mcp.weather.example"]);
+    let mut read = preview(&studio, run).unwrap();
+    read.hosts = hosts;
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_add(&studio, Some(read)));
+    assert_eq!((fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some("Cannot use it until approved"), Some("Cannot use it until approved")));
+    // One kept to its machine runs there unconfined, and says so once it is
+    // let in; a tool that reaches no network says that, and one whose profile
+    // names its site says that instead.
+    let local = PluginExecution { mode: "stdio_mcp".into(), command: Some("weather".into()), proxy_allowed: true, local_host_only: true, ..PluginExecution::default() };
+    for (command, others) in [(plugin_approve(preview(&studio, local.clone())), "Can use it through Studio, not sandboxed"), (plugin_add(&studio, preview(&studio, local.clone())), "Cannot use it until approved")] {
+        let (_, _, blocks, _) = asked(&mut w, &home, command);
+        assert_eq!((fact_of(&blocks, "", "Kind"), fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some("MCP server"), Some(others), Some(others)));
+    }
+    for (offline, says) in [(true, "None"), (false, "Only the site or server a profile names")] {
+        let mut read = preview(&studio, PluginExecution { mode: "cli".into(), command: Some("weather".into()), proxy_allowed: true, ..PluginExecution::default() }).unwrap();
+        (read.offline, read.level) = (offline, Some(CapabilityTier::ReadOnly));
+        let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(Some(read)));
+        assert_eq!((fact_of(&blocks, "Other machines", "Network"), fact_of(&blocks, "", "Can do")), (Some(says), Some("Reads only")));
+    }
 }
 
 /// What a call from another machine is allowed (the helper programs it may
-/// start, the hosts and the ports besides 443 it may reach) is said beside
-/// the profile's files, in Settings' order, for a plugin added or approved;
-/// none of it for a hosted server, whose calls the hub makes itself.
+/// start, the hosts and the ports besides 443 it may reach) is said in a
+/// group of its own, in Settings' order, for a plugin added or approved; none
+/// of it for a hosted server, whose calls the hub makes itself.
 #[test]
 fn a_plugins_helper_programs_and_extra_ports_are_said_in_its_ask() {
     let mut w = World::new();
@@ -2286,20 +2373,12 @@ fn a_plugins_helper_programs_and_extra_ports_are_said_in_its_ask() {
     let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
     for command in [plugin_add, approve] {
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run.clone())));
-        assert!(blocks.len() <= PART_BLOCKS_MOST, "{}", blocks.len());
-        let ports = ["993 TLS", "own_port (from setup) SMTP STARTTLS", "smtp_port (default 587) SMTP STARTTLS", "alt\\u{200b}port (defaults 587, 2587) SMTP STARTTLS"];
-        assert_eq!(
-            code_of(&blocks, "Files and network"),
-            format!(
-                "Profile files\n  config.toml\n\nHelper programs (What else a call from another machine may start)\n  printenv\n  tri\\u{{202e}}vy\n\nNetwork (What a call from another machine may reach, plus the site or server a profile names)\n  api.weather.example\n\nExtra ports (Besides 443, for calls from other machines)\n  {}",
-                ports.join("\n  ")
-            )
-        );
-        assert!(after.ends_with(&format!("; Profile files: config.toml; Helper programs: printenv\ntri\\u{{202e}}vy; Network: api.weather.example; Extra ports: {}", ports.join("\n"))), "{after}");
+        let ports = ["993 TLS", "own_port (from setup) SMTP STARTTLS", "smtp_port (default 587) SMTP STARTTLS", "alt\\u{200b}port (defaults 587, 2587) SMTP STARTTLS"].join("\n");
+        assert_eq!(group_of(&blocks, "Other machines")[1..], [("Helper programs", "  printenv\n  tri\\u{202e}vy", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", ports.as_str(), "Besides 443.")]);
+        assert!(after.contains(&format!("; Helper programs: printenv\ntri\\u{{202e}}vy; Network: api.weather.example; Extra ports: {ports}; ")), "{after}");
 
         let hosted = PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..run.clone() };
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, hosted)));
-        assert_eq!(code_of(&blocks, "Profile files"), "config.toml", "alone in its group");
         let shown = format!("{after}\n{}", serde_json::to_string(&blocks).unwrap());
         for part in ["Helper programs", "printenv", "Network", "api.weather.example", "Extra ports", "993", "smtp_port"] {
             assert!(!shown.contains(part), "{part}: {shown}");
@@ -2322,20 +2401,69 @@ fn a_plugins_device_sign_in_says_every_address_it_calls() {
         client_id: Some("weather-cli".into()),
         ..PluginSignIn::default()
     };
-    let said = ["Gets a code from https://weather.example/device", "Gets tokens from https://weather.example/token", "Signs out at https://weather.example/\\u{202e}revoke"];
+    let said = |way: &str| format!("Gets a code from{way}:\n  https://weather.example/device\nGets tokens from{way}:\n  https://weather.example/token\nSigns out at{way}:\n  https://weather.example/\\u{{202e}}revoke");
     let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
     for command in [plugin_add, approve] {
-        // Alone, then beside another way in: under its own name.
+        // Alone, then beside another way in: each under its own name.
         let run = PluginExecution { sign_ins: vec![device.clone()], ..everything() };
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run)));
-        assert!(after.contains(&format!("; Sign in addresses: {}; Sign in client: Client ID weather-cli", said.join("\n"))), "a field of its own: {after}");
-        assert_eq!(code_of(&blocks, "Browser sign in"), format!("Sign in addresses\n  {}\n\nSign in client\n  Client ID weather-cli", said.join("\n  ")));
+        assert!(after.contains(&format!("; Sign in addresses: {}; Sign in client: weather-cli; ", said(""))), "a field of its own: {after}");
+        assert_eq!((fact_of(&blocks, "Sign-in", "Addresses"), fact_of(&blocks, "Sign-in", "Client")), (Some(said("").as_str()), Some("  weather-cli")));
         let mut both = everything();
         both.sign_ins.push(PluginSignIn { provider: Some("device".into()), ..device.clone() });
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, both)));
-        let block = code_of(&blocks, "Browser sign in");
-        assert!(block.contains(&format!("\n  device:\n    {}\n", said.join("\n    "))) && block.contains("  browser:\n    Opens https://{host}/authorize\n"), "{block}");
-        assert!(after.contains(&format!("\ndevice:\n  {}", said.join("\n  "))), "{after}");
+        let addresses = fact_of(&blocks, "Sign-in", "Addresses").unwrap();
+        assert!(addresses.starts_with("Opens · browser:\n  https://{host}/authorize\n") && addresses.ends_with(&said(" · device")), "{addresses}");
+        assert_eq!(fact_of(&blocks, "Sign-in", "Client"), Some("browser:\n  weather-cli\ndevice:\n  weather-cli"));
+        assert!(after.contains(&said(" · device")), "{after}");
+    }
+    // A client or an address that setup gives says so, and what fills it in.
+    let from_setup = PluginSignIn {
+        client_id: Some("{client_id}".into()),
+        redirect_uri: Some("{redirect}".into()),
+        setup_values: vec![PluginSetupValue { name: "client_id".into(), chosen: false, values: words_of(&["weather-cli"]) }],
+        ..PluginSignIn::default()
+    };
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, PluginExecution { sign_ins: vec![from_setup], ..everything() })));
+    assert_eq!((fact_of(&blocks, "Sign-in", "Client"), fact_of(&blocks, "Sign-in", "Redirect URI")), (Some("Client ID from setup\n{client_id} starts as:\n  weather-cli"), Some("Address from setup")));
+}
+
+/// A hosted server's address that a choice fills in says every value the
+/// manifest gives it; and its sign-in says where else it may go. All of it is the manifest's text: nothing in it is
+/// hidden, or drawn as the hub's.
+#[test]
+fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_in() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words_of(values) };
+    let hosted = |url: &str, remote_mcp_values: Vec<PluginSetupValue>, sign_ins: Vec<PluginSignIn>| PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some(url.into()), remote_mcp_values, sign_ins, ..PluginExecution::default() };
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for command in [plugin_add, approve] {
+        let mut said = |run: PluginExecution| {
+            let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run)));
+            let of = |title: &str, label: &str| titles_of(&blocks).contains(&title).then(|| fact_of(&blocks, title, label)).flatten().map(str::to_owned);
+            (of("What it runs", "Address").unwrap(), of("Sign-in", "Addresses"), after)
+        };
+        let books = "https://books.example.{region.tld}/mcp";
+        let (address, sign_in, after) = said(hosted(books, vec![value("region.tld", true, &["com", "e\u{202E}u"])], Vec::new()));
+        assert_eq!((address.as_str(), sign_in), ("  https://books.example.{region.tld}/mcp\n{region.tld} is one of:\n  com e\\u{202e}u", None));
+        assert!(after.contains(&format!("; Address: {address}; ")), "{after}");
+        // A name that would read as the hub's own line stays on the head's.
+        let (address, ..) = said(hosted(books, vec![value("region\u{200B}.tld", true, &["com"]), value("sub\ndomain", false, &["acme"])], Vec::new()));
+        assert_eq!(address, "  https://books.example.{region.tld}/mcp\n{region\\u{200b}.tld} is one of:\n  com\n{sub\\u{a}domain} starts as:\n  acme");
+
+        let signs = |provider: Option<&str>, hosts: &[&str]| PluginSignIn { provider: provider.map(Into::into), hosted: true, sign_in_hosts: words_of(hosts), ..PluginSignIn::default() };
+        let staff = "https://{subdomain}.example.com/mcp";
+        let (address, sign_in, after) = said(hosted(staff, Vec::new(), vec![signs(None, &["login.example.net", "id\u{2060}.example.org"])]));
+        assert_eq!((address.as_str(), sign_in.as_deref()), ("  https://{subdomain}.example.com/mcp", Some("Besides the server's own:\n  login.example.net id\\u{2060}.example.org")));
+        assert!(after.contains("; Sign in addresses: Besides the server's own:\n  login.example.net id\\u{2060}.example.org; "), "{after}");
+        let (_, sign_in, _) = said(hosted(staff, Vec::new(), vec![signs(Some("work"), &["login.example.net"]), signs(Some("home"), &[])]));
+        assert_eq!(sign_in.as_deref(), Some("Besides the server's own · work:\n  login.example.net"));
+        // Beside a region's address too, a wildcard as it is written.
+        let (address, sign_in, _) = said(hosted(books, vec![value("region.tld", true, &["com"])], vec![signs(None, &["accounts.example.org", "*.example.net"])]));
+        assert!(address.ends_with("{region.tld} is one of:\n  com"), "{address}");
+        assert_eq!(sign_in.as_deref(), Some("Besides the server's own:\n  accounts.example.org *.example.net"));
     }
 }
 
@@ -2373,8 +2501,6 @@ fn the_fullest_plugin_ask_fits_what_a_part_shows() {
     let many = |what: &str| -> Vec<String> { (0..16).map(|n| format!("{what}-{n:02}  two   spaces {}", "v".repeat(249))).collect() };
     let mut run = everything();
     run.args = vec!["long".repeat(400)];
-    run.remote_mcp_url = Some("https://mcp.weather.example/mcp".into());
-    run.remote_mcp_servers = many("https://server");
     run.env_overrides = many("value").into_iter().enumerate().map(|(n, value)| (format!("VARIABLE_{n:02}"), value)).collect();
     run.seed_files = many("file");
     run.network_hosts = many("host");
@@ -2382,25 +2508,32 @@ fn the_fullest_plugin_ask_fits_what_a_part_shows() {
     run.triggers = many("Trigger").into_iter().map(|name| PluginTriggerRun { name, args: words_of(&["--each  one"]), kind: "stream".into(), ..PluginTriggerRun::default() }).collect();
     run.setup = many("step").into_iter().map(|step| PluginSetupStep { step, args: words_of(&["--each  one"]), ..PluginSetupStep::default() }).collect();
     let (_, after, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run.clone())));
-    let titles: Vec<&str> = blocks.iter().filter_map(|block| if let ReviewBlock::Code(code) = block { Some(code.title.as_str()) } else { None }).collect();
-    assert_eq!(titles, ["What it runs", "Installs", "Triggers", "Sign in and checks", "Browser sign in", "Files and network"]);
-    assert!(blocks.len() == titles.len() + 1 && blocks.len() <= PART_BLOCKS_MOST);
-    let runs = code_of(&blocks, "What it runs");
+    assert_eq!(titles_of(&blocks), ["What it runs", "Sign-in", "Other machines", "Plugin file"]);
+    assert!(blocks.len() <= PART_BLOCKS_MOST);
+    let variables = fact_of(&blocks, "What it runs", "Variables").unwrap();
     for (name, value) in &run.env_overrides {
-        assert!(runs.contains(&format!("{name}={value}\n")) && after.contains(&format!("{name}={value}")), "{name}");
+        assert!(format!("{variables}\n").contains(&format!("  {name}={value}\n")) && after.contains(&format!("{name}={value}")), "{name}");
     }
-    // Too long for a fact: said whole beside what else it runs.
-    assert!(runs.contains(&format!("Runs\n  weather {}", "long".repeat(400))));
-    let reaches = code_of(&blocks, "Files and network");
-    assert!(run.seed_files.iter().chain(&run.network_hosts).all(|line| reaches.contains(line)));
-    assert!(facts_of(&blocks).contains(&("Manifest", HASH)) && facts_of(&blocks).contains(&("Server", "https://mcp.weather.example/mcp")));
+    assert_eq!(fact_of(&blocks, "What it runs", "Command"), Some(format!("  weather {}", "long".repeat(400)).as_str()), "whole, however long");
+    let lines = |list: &[String]| list.iter().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n");
+    assert_eq!((fact_of(&blocks, "What it runs", "Profile files"), fact_of(&blocks, "Other machines", "Network")), (Some(lines(&run.seed_files).as_str()), Some(lines(&run.network_hosts).as_str())));
+    assert_eq!(fact_of(&blocks, "Plugin file", "Checksum"), Some(format!("  {HASH}").as_str()));
     assert!(!serde_json::to_string(&blocks).unwrap().contains("(truncated)"));
+    assert!(after.contains(&format!("; Command: weather {}; ", "long".repeat(400))), "nothing cut: its words tell a list of one kind from nothing");
     // One past the bytes an ask holds: its longest text is cut, saying so,
-    // and every block and the hash still stand.
-    run.env_overrides = (0..3_000).map(|n| (format!("VARIABLE_{n}"), "\u{200B}".repeat(24))).collect();
-    let (_, _, cut, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
-    assert_eq!(cut.len(), blocks.len());
-    assert!(facts_of(&cut).contains(&("Manifest", HASH)) && serde_json::to_string(&cut).unwrap().contains("(truncated)"));
+    // and every group, what decides it and the hash still stand.
+    run.env_overrides = (0..3_000).map(|n| (format!("VARIABLE_{n:04}"), "\u{200B}".repeat(24))).collect();
+    let (_, words, cut, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run.clone())));
+    assert_eq!((titles_of(&cut), group_of(&cut, "")), (titles_of(&blocks), group_of(&blocks, "")));
+    assert_eq!(fact_of(&cut, "Plugin file", "Checksum"), Some(format!("  {HASH}").as_str()));
+    let held = fact_of(&cut, "What it runs", "Variables").unwrap().strip_suffix("… (truncated)").expect("cut, and said so").trim_end();
+    // Its words hold what was cut, going on as the block began: each line as
+    // a block says it, so whose words it is is never lost.
+    let whole = run.env_overrides.keys().map(|name| format!("  {name}={}", "\\u{200b}".repeat(24))).collect::<Vec<_>>().join("\n");
+    assert!(whole.starts_with(held) && held.len() < whole.len());
+    assert!(words.contains(&format!("; Variables: {whole}; ")), "whole, a line each");
+    assert!(words.contains(&format!("; Command:   weather {}; ", "long".repeat(400))), "every value in the one way");
+    assert!(!words.contains("(truncated)"));
 }
 
 /// A plugin's long arguments are said once, however many triggers and setup
@@ -2428,13 +2561,61 @@ fn a_plugins_ask_grows_no_faster_than_its_manifest() {
             assert!(serde_json::to_string(&blocks).unwrap().len() <= BLOCKS_BYTES_MOST);
             // Each is still said, the program once.
             assert_eq!(after.matches("weather ").count(), 1);
-            assert!(after.contains("T1999. Listens\n  on1999") && after.contains("Check, w499\n  check499"));
+            assert!(after.contains("T1999 · Listens:\n  on1999") && after.contains("Check · w499:\n  check499"));
         }
     }
     // An MCP server's check says the tool it calls.
     let run = PluginExecution { mode: "stdio_mcp".into(), command: Some("weather".into()), setup: vec![PluginSetupStep { step: "test".into(), args: words_of(&["{}"]), mcp_tool: Some("whoami".into()), ..PluginSetupStep::default() }], ..PluginExecution::default() };
     let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
-    assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  Calls whoami {}");
+    assert_eq!(fact_of(&blocks, "Sign-in", "Steps"), Some("Check:\nCalls whoami {}"));
+}
+
+/// An MCP server's trigger is said as the tool it calls and what it passes,
+/// as its check is, and never as arguments added to the program; a
+/// command-line tool's still is, under the note that says so.
+#[test]
+fn a_plugins_polled_tool_is_said_as_a_call_in_its_ask() {
+    const NOTE: &str = "Each runs the program with these arguments added.";
+    const CHECKED: &str = "Run when you set it up, outside the limits agents are held to.";
+    const RAN: &str = "Run when you set it up, with these arguments added, outside the limits agents are held to.";
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let noted = |blocks: &[ReviewBlock], title: &str, label: &str| group_of(blocks, title).into_iter().find(|(said, ..)| *said == label).map(|(_, value, note)| (value.to_owned(), note.to_owned())).unwrap();
+    let check = PluginSetupStep { step: "test".into(), args: words_of(&["{}"]), mcp_tool: Some("whoami".into()), ..PluginSetupStep::default() };
+    let polled = |name: &str, args: &[&str]| PluginTriggerRun { id: "storm".into(), name: name.into(), kind: "mcp_poll".into(), args: words_of(args), every_secs: Some(300) };
+    let passes = "{\"region\":\"north \u{202E}sea\", \"limit\":50}";
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for (mode, command) in [("stdio_mcp", Some("weather".to_owned())), ("remote_mcp", None)] {
+        let run = PluginExecution {
+            mode: mode.into(),
+            command,
+            args: Vec::new(),
+            triggers: vec![polled("Storm near", &["tools/call", "list_storms", passes]), polled("Tide high", &["tools/call", "eu", "list_tides", "{}"]), polled("Wind up", &["tools/call", "list_winds", "{}"]), polled("Odd \u{00B7} one", &["a", "b", "{}"])],
+            setup: vec![check.clone()],
+            ..everything()
+        };
+        for ask in [plugin_add, approve] {
+            let (_, after, blocks, _) = asked(&mut w, &home, ask(&studio, preview(&studio, run.clone())));
+            let said = "Storm near · Polls every 5 min:\nCalls list_storms {\"region\":\"north \\u{202e}sea\", \"limit\":50}\nTide high · Polls every 5 min:\nCalls list_tides on eu\nWind up · Polls every 5 min:\nCalls list_winds\nOdd \\u{b7} one · Polls every 5 min:\nCalls a b {}";
+            assert_eq!(noted(&blocks, "What it runs", "Triggers"), (said.to_owned(), String::new()), "{mode}");
+            assert_eq!(noted(&blocks, "Sign-in", "Steps"), ("Check:\nCalls whoami {}".to_owned(), CHECKED.to_owned()), "{mode}");
+            assert!(after.contains(said) && !after.contains("tools/call") && !after.contains("arguments added.") && !after.contains("weather list_storms"), "{after}");
+        }
+    }
+    // A command-line tool's, and a sign-in that runs the program beside a
+    // check that calls a tool: arguments added, as ever.
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, everything())));
+    assert_eq!(noted(&blocks, "What it runs", "Triggers"), ("Storm near · Polls every 2 min:\n  storms --json".to_owned(), NOTE.to_owned()));
+    assert_eq!(noted(&blocks, "Sign-in", "Steps").1, RAN);
+    // One whose arguments read as a call is still the program's: only a
+    // tool's call stands at the edge.
+    let posing = PluginExecution { triggers: vec![PluginTriggerRun { name: "Storm near".into(), kind: "stream".into(), args: words_of(&["Calls", "whoami"]), ..PluginTriggerRun::default() }], ..everything() };
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, posing)));
+    assert_eq!(fact_of(&blocks, "What it runs", "Triggers"), Some("Storm near · Listens:\n  Calls whoami"));
+    let both = PluginExecution { setup: vec![PluginSetupStep { step: "login".into(), args: words_of(&["login"]), ..PluginSetupStep::default() }, check], ..everything() };
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, both)));
+    assert_eq!(noted(&blocks, "Sign-in", "Steps").1, RAN);
 }
 
 /// A call told again under its own id after the file changed is still that
@@ -2469,21 +2650,31 @@ fn a_plugins_own_text_never_hides_or_forges_a_fact() {
         mode: "remote_mcp".into(),
         remote_mcp_url: Some("https://mcp.example/\u{202E}moc.live".into()),
         seed_files: words_of(&["a\u{200B}b\nforged.toml\u{3164}\u{0085}"]),
-        env_overrides: vars(&[("NOTE", "x; Manifest: sha256:forged; y"), ("DOT", "a\u{00B7}b")]),
+        env_overrides: vars(&[("NOTE", "x; Checksum: sha256:forged; y"), ("DOT", "a\u{00B7}b"), ("CUT", "all of it … (truncated)")]),
         ..PluginExecution::default()
     };
     let mut shown = preview(&studio, run).unwrap();
     shown.name = "Weather\u{202E}\u{2066}desk\nApproved".into();
     let (title, after, blocks, _) = asked(&mut w, &home, plugin_approve(Some(shown)));
     assert_eq!(title, "Approve Weather\\u{202e}\\u{2066}desk\\u{a}Approved");
-    assert_eq!(code_of(&blocks, "Profile files"), "a\\u{200b}b\\u{a}forged.toml\\u{3164}\\u{85}");
-    assert!(facts_of(&blocks).contains(&("Server", "https://mcp.example/\\u{202e}moc.live")));
-    assert!(code_of(&blocks, "Variables").contains("NOTE=x; Manifest: sha256:forged; y"), "a block says it as it is written");
-    assert_eq!(after.matches("; Manifest: ").count(), 1, "its words part at the hub's own label alone: {after}");
-    assert!(after.contains("NOTE=x;\\u{20}Manifest: sha256:forged; y"), "{after}");
+    assert_eq!(fact_of(&blocks, "What it runs", "Profile files"), Some("  a\\u{200b}b\\u{a}forged.toml\\u{3164}\\u{85}"));
+    assert_eq!(fact_of(&blocks, "What it runs", "Address"), Some("  https://mcp.example/\\u{202e}moc.live"));
+    assert!(fact_of(&blocks, "What it runs", "Variables").unwrap().contains("  NOTE=x; Checksum: sha256:forged; y"), "a block says it as it is written");
+    assert_eq!(after.matches("; Checksum: ").count(), 1, "its words part at the hub's own label alone: {after}");
+    assert!(after.contains("NOTE=x;\\u{20}Checksum: sha256:forged; y"), "{after}");
+    // Only the hub says that a text was cut.
+    assert!(fact_of(&blocks, "What it runs", "Variables").unwrap().contains("  CUT=all of it \\u{2026} (truncated)"));
+    assert!(!after.contains("… (truncated)") && !serde_json::to_string(&blocks).unwrap().contains("… (truncated)"));
     for text in [&title, &after, &serde_json::to_string(&blocks).unwrap()] {
         assert!(!text.contains(['\u{202E}', '\u{2066}', '\u{200B}', '\u{3164}', '\u{0085}', '\u{00B7}']), "{text}");
     }
+    // A name that starts with spaces is a heading all the same, never a line
+    // of the manifest's under the one before it.
+    let listens = |name: &str| PluginTriggerRun { name: name.into(), kind: "stream".into(), ..PluginTriggerRun::default() };
+    let ways = [("  web".to_owned(), vars(&[("A", "1")]))].into();
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, PluginExecution { triggers: vec![listens("Storm near"), listens("  Tide high")], provider_env_overrides: ways, ..everything() })));
+    assert_eq!(fact_of(&blocks, "What it runs", "Triggers"), Some("Storm near · Listens:\nTide high · Listens:"));
+    assert_eq!(fact_of(&blocks, "What it runs", "Variables for each way in"), Some("web:\n  A=1"));
 }
 
 // ------------------------------------- `#26009`: on by default, once

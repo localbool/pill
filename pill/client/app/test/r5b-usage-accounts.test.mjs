@@ -380,10 +380,12 @@ test("a catalog lists models on first with where they came from and what they ca
   });
   assert.deepEqual(cat.models.map((m) => m.name), ["claude-haiku-5-5", "claude-opus-5-5"]);
   assert.deepEqual(A.capsTags(cat.models[0]), ["Tools", "Reasoning", "Vision", "200K context", "Small"]);
-  assert.equal(A.sourceWords(cat.models[0], "Claude Code", false), "From Claude Code");
+  assert.equal(A.sourceWords(cat.models[0], "Claude", false), "From Claude");
   assert.equal(A.sourceWords({ source: "discovered" }, "", true), "Listed by provider");
-  assert.equal(A.sourceWords({ source: "custom" }, "Claude Code", false), "Custom");
-  assert.deepEqual(A.discoveryWords(cat.discovery, 1000 + 2 * 60_000), { words: "2 models found 2 min ago", bad: false });
+  assert.equal(A.sourceWords({ source: "custom" }, "Claude", false), "Custom");
+  assert.deepEqual(A.discoveryWords(cat.discovery, 1000 + 2 * 60_000), { words: "Listed 2 min ago", bad: false }, "how many is said by the count over them");
+  assert.deepEqual(A.discoveryWords({ at: 1000, ok: true, cause: null, found: 0 }, 1000), { words: "No models found", bad: false });
+  assert.deepEqual(A.discoveryWords({ at: 0, ok: true, found: 1 }, 1000), { words: "Listed", bad: false }, "a time not known is left out");
   assert.equal(A.discoveryWords({ at: 0, ok: false, cause: "it is not signed in yet", found: 0 }, 0).words, "It is not signed in yet");
   const old = A.catalogOf({ kind: "key", models: { "Lab Model 7": "lab-7" } });
   assert.deepEqual(old.models.map((m) => [m.name, m.id, m.source, m.enabled]), [["Lab Model 7", "lab-7", "custom", true]]);
@@ -425,10 +427,10 @@ test("a hidden model kept only for its refusal is tagged Hidden, not Custom, and
   });
   const learned = cat.models.find((m) => m.name === "gpt-6.1-terra");
   const byHand = cat.models.find((m) => m.name === "by-hand");
-  assert.equal(A.sourceWords(learned, "Codex", false), "Hidden");
+  assert.equal(A.sourceWords(learned, "ChatGPT", false), "Hidden");
   assert.equal(A.addedByHand(learned), false, "no Custom tag, no Remove button");
   assert.equal(A.refusedWords(learned), why, "why is still said beside its switch");
-  assert.equal(A.sourceWords(byHand, "Codex", false), "Custom");
+  assert.equal(A.sourceWords(byHand, "ChatGPT", false), "Custom");
   assert.equal(A.addedByHand(byHand), true);
   // Turned on by a member, the hub clears the mark: a model added by hand like any other.
   assert.equal(A.addedByHand({ source: "custom", learned_hidden: false }), true);
@@ -451,6 +453,21 @@ test("the naming model's auto words: the mapped small model at low, or Default m
   assert.equal(A.autoWords({ set: "auto", is_auto: true, auto: { model: "claude-sonnet-5-5", effort: "low" } }, "claude-sonnet-5-5"), "Auto (Default model, low)");
   assert.equal(A.autoWords(null, null), "Auto");
   assert.ok(A.isAuto("auto") && A.isAuto("") && A.isAuto(null) && A.isAuto({ model: "Auto" }) && !A.isAuto("claude-haiku-5-5"));
+});
+
+test("how long ago a look or a test was: the kit's words inside a line, and the date from a week on", () => {
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const [MIN, H, D] = [60_000, 3_600_000, 86_400_000];
+  for (const [gone, text] of [[-5_000, "just now"], [0, "just now"], [MIN - 1, "just now"], [MIN, "1 min ago"], [59 * MIN, "59 min ago"], [H, "1 h ago"], [D - 1, "23 h ago"], [3 * D, "3 d ago"], [7 * D - 1, "6 d ago"], [7 * D, "20 Dec"], [14 * D, "13 Dec"], [361 * D, "31 Dec 2025"]]) {
+    assert.equal(A.agoWords(now - gone, now), text, String(gone));
+    assert.equal(A.discoveryWords({ at: now - gone, ok: true, found: 2 }, now).words, `Listed ${text}`);
+    assert.equal(A.testedWords({ at: now - gone, ok: true }, now).words, `Works, checked ${text}`);
+  }
+  for (const at of [0, -1, Number.NaN, undefined]) {
+    assert.equal(A.agoWords(at, now), "", String(at));
+    assert.equal(A.discoveryWords({ at, ok: true, found: 2 }, now).words, "Listed", String(at));
+    assert.equal(A.testedWords({ at, ok: true }, now).words, "Works", String(at));
+  }
 });
 
 test("no mid-dot, em dash or en dash in the new words", () => {
@@ -783,6 +800,14 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
       await app.until(`[...document.querySelectorAll('.us-page .acx-add li.acx-preset .u-row-n')].some((b) => b.textContent.trim() === ${J(name)})`);
       await app.run(`[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((o) => o.querySelector('.u-row-n').textContent.trim() === ${J(name)}).click()`);
     };
+    /** Back from a preset's form is to the presets, on the one it was; Cancel there is to Models. */
+    const leave = async (form, preset) => {
+      await app.run(`[...${form}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Back').click()`);
+      await app.until(`!!document.activeElement?.closest('.us-page .acx-add li.acx-preset[data-preset=${preset}]')`);
+      assert.equal(await app.run(`location.hash`), "#/settings/models/provider/add");
+      await app.run(`[...document.querySelectorAll('.us-page .acx-add button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
+      await app.until(`location.hash === '#/settings/models'`);
+    };
     // The presets as the hub lists them, and no subscription among them: a sign-in is a harness's own.
     await app.until(`!!${addButton}`, 15_000);
     await app.run(`${addButton}.click()`);
@@ -795,20 +820,20 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.run(`[...document.querySelectorAll('.us-page .acx-add button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
     await app.until(`location.hash === '#/settings/models'`);
 
-    // OpenRouter: its base URL is fixed (no field), it speaks two wires, its keys page is linked, its models prefilled.
+    // OpenRouter: its base URL is fixed (said under its name, no field), it speaks two wires, its keys page is linked,
+    // and no models are asked for: they are picked once it is added.
     await pick("OpenRouter");
     const or = `document.querySelector('.us-page form[aria-label="Add OpenRouter"]')`;
     await app.until(`!!${or}`);
     const row = (label) => `[...${or}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)})`;
-    assert.equal(await app.run(`${row("Base URL")}.querySelector('input')`), null);
-    assert.equal(await app.run(`${row("Base URL")}.textContent.trim().endsWith('https://openrouter.ai/api')`), true);
-    assert.deepEqual(await app.run(`[...${row("Format")}.querySelectorAll('option')].map((o) => o.textContent)`), ["Anthropic Messages", "OpenAI Responses"]);
+    assert.equal(await app.run(`!!${row("Base URL")}`), false);
+    assert.equal(await app.run(`${or}.querySelector('.acx-at').textContent.trim()`), "openrouter.ai/api");
+    assert.deepEqual(await app.run(`[...${row("Format")}.querySelectorAll('option')].map((o) => o.textContent.trim().split(/\\s+/).join(' '))`), ["Anthropic Messages /v1/messages", "OpenAI Responses /v1/responses"]);
     assert.equal(await app.run(`${row("API key")}.querySelector('a').href.startsWith('https://openrouter.ai')`), true);
     assert.equal(await app.run(`${row("API key")}.querySelector('input').type`), "password");
-    assert.ok((await app.run(`${row("Models")}.querySelector('input').value`)).includes("anthropic/"));
+    assert.equal(await app.run(`!!${row("Models")}`), false);
     assert.ok(!BAD.test(await app.run(`${or}.textContent`)));
-    await app.run(`[...${or}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
-    await app.until(`location.hash === '#/settings/models'`);
+    await leave(or, "openrouter");
 
     // Custom (a self-hosted router or cliproxyapi): an http base URL to another host is refused on that field, before anything is sent.
     await pick("Custom");
@@ -822,8 +847,7 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.until(`${crow("Base URL")}?.nextElementSibling?.classList.contains('why')`);
     assert.match(await app.run(`${crow("Base URL")}.nextElementSibling.textContent`), /https:\/\//);
     assert.ok(!rows(app.hub, "account").some((a) => a.name === "Router"), "a refused provider was added");
-    await app.run(`[...${cu}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
-    await app.until(`location.hash === '#/settings/models'`);
+    await leave(cu, "custom");
 
     // A provider the hub has (added without a trial): its row opens its own page (never in place) to its wire and the
     // harnesses on it, tests and lists its models.
@@ -854,21 +878,21 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.until(`[...${zen}.querySelectorAll('.acx-m .u-row-n')].some((n) => n.textContent === 'zen-mini')`);
     await app.run(`[...${zen}.querySelectorAll('.acx-m')].find((m) => m.querySelector('.u-row-n').textContent === 'zen-mini').querySelector('[role=switch]').click()`);
     assert.ok(await settle(() => rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]?.enabled === false));
-    // Changing its capabilities in place is a part this hub does not offer (`multimodal_input_controls`, Hidden): no button
-    // for it on any model. On a hub that does: multimodal-live.test.mjs.
+    // Each model of an API provider's has the button that changes its capabilities in place (`provider_model_picker`), closed.
+    // What this hub does not offer there (PDFs, audio and video: `multimodal_input_controls`, Hidden): multimodal-live.test.mjs.
     assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), false);
-    assert.equal(await app.run(`document.querySelectorAll('.us-page [aria-label^="Capabilities of"], .us-page .acx-edit').length`), 0);
+    assert.deepEqual(await app.run(`[...${zen}.querySelectorAll('.acx-m')].filter((m) => m.querySelectorAll('button[aria-label^="Capabilities of"][aria-expanded=false]').length !== 1).map((m) => m.dataset.model)`), []);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page .acx-edit').length`), 0);
 
     // Claude Code on Zen: its page, API Provider, Zen picked. The hub is told with harness.set_auth and keeps it.
-    // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
-    const back = `(document.querySelector('.us-page .u-bar .u-bar-back[aria-label="Back to Models"]') ?? document.querySelector('.app.r27 > .sh > .sh-back[aria-label="Back to Models"]'))`;
+    const back = `[...document.querySelectorAll('.us-page .u-bar .u-cr-a')].find((e) => e.textContent.trim() === 'Models')`;
     await app.until(`!!${back}`);
     await app.run(`${back}.click()`);
     await app.until(`${title} === 'Models'`);
-    const ccRow = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude Code')`;
+    const ccRow = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude')`;
     await app.until(`!!${ccRow}`);
     await app.run(`${ccRow}.click()`);
-    await app.until(`${title} === 'Claude Code'`);
+    await app.until(`${title} === 'Claude'`);
     const seg = `document.querySelector('.us-page .hx-seg')`;
     await app.until(`!!${seg}`);
     assert.deepEqual(await app.run(`[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].map((b) => b.textContent.trim())`), ["Account", "API Provider"]);

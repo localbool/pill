@@ -545,11 +545,12 @@ fn register_with_cap(ctx: &mut Ctx, a: &DeliverableRegister, cap: i64, warn_at: 
             if matches!(ctx.actor, Actor::Member { .. }) {
                 ctx.owner("deliverable.register", "registers a file on a machine")?;
             }
-            // A thread inside an Isolated VM (its running turn's, whatever
-            // it is set to since, too) names no file on a machine: not
+            // A thread held to an Isolated VM (its running turn's or its
+            // last's, whatever it is set to since, or that of the thread it
+            // helps: `targets::caller_in_vm`) names no file on a machine: not
             // read for it, and never told whether one is registered there.
             if let Some(row) = who.row() {
-                if super::targets::in_isolated_vm(ctx, row)? {
+                if super::targets::caller_in_vm(ctx, row)? {
                     return not_allowed("a thread inside an Isolated VM registers no file on a machine: send its content with `deliverable_commit`, kept as a file of the hub's");
                 }
             }

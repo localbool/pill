@@ -16,9 +16,10 @@ import "./uux-wave5-c/skills-mcp.mjs";
 import "./uux-wave5-c/sandboxes.mjs";
 import "./uux-wave5-c/updates.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -62,7 +63,9 @@ const refusals = await load("shell/refusals");
 const access = await load("cua/access");
 // The real folder access words (a pure module): the File access list says them before a machine's drives.
 const folderAccess = await load("settings/folderAccess");
-const PLACES_REAL = { "../ui": { str }, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access, "./folderAccess": folderAccess };
+// Why a machine is away, in words (a pure module).
+const placesWords = await load("settings/placesWords");
+const PLACES_REAL = { "../ui": { str }, "./placesWords": placesWords, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access, "./folderAccess": folderAccess };
 const places = await loadTsx("settings/Places", PLACES_REAL);
 // The real catalog (a pure module): what counts as connected is its `readyHealth`.
 const intCatalog = await load("settings/integrations/catalog");
@@ -76,12 +79,12 @@ const updates = await loadTsx("settings/Updates", { "../ui": { str } });
 
 const area = await loadTsx("settings/areaPage", { "./shared": await loadTsx("settings/shared", {}, "ts") });
 
-test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws the page's name, Back and Not found", () => {
+test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws the page's name, trail and Not found", () => {
   for (const p of [["places", "nod_1", "computer-use"], ["skills", "deploy", "scripts/run.sh"]]) assert.deepEqual(area.parts(p.map(encodeURIComponent).join("/")), p);
   assert.deepEqual(area.parts("/places//hub/"), ["places", "hub"]);
   assert.deepEqual(area.parts("places/%E0%A4%A"), ["places", "%E0%A4%A"], "a broken escape is kept as typed");
   const a = source("settings/areaPage.tsx");
-  assert.match(a, /<SettingsAt path=\{path\(\)\} go=\{go\} leave=\{\(\) => props\.close\?\.\(\)\} areas=\{props\.areas\(\)\} \/>/, "the window hosts U5-A's own page");
+  assert.match(a, /<SettingsAt path=\{path\(\)\} go=\{go\} areas=\{props\.areas\(\)\} \/>/, "the window hosts U5-A's own page");
   assert.doesNotMatch(a, /function AreaPage|function Ledger|function LeadRow|function InfoRow|function NotFound/, "no second set of page parts");
   // The four areas, each one AreaDef; the window's tabs host them all (MCP servers live in Integrations).
   const defs = { "settings/Places.tsx": "placesArea", "settings/Integrations.tsx": "integrationsArea", "settings/Updates.tsx": "updatesArea", "settings/Skills.tsx": "skillsArea" };
@@ -142,6 +145,7 @@ const perms = (...items) => ({ available: true, running: true, permissions: { it
 
 test("Settings 9: a machine's computer use in one word, the first that holds", () => {
   assert.equal(places.cuaState(node(), false).word, "Offline");
+  assert.deepEqual(places.cuaState(node(), false, "Updating"), { word: "Updating" }, "why it is away, as its State says it: no fault");
   assert.equal(places.cuaState(node({ cua: { enabled: false } }), true).word, "Off");
   assert.equal(places.cuaState(node({ computer_use: undefined }), true).word, "Checking");
   assert.equal(places.cuaState(node({ computer_use: { available: false } }), true).word, "Unavailable");
@@ -286,7 +290,7 @@ test("P1-1, P1-2: the permission rows stay the same objects across reads and hea
   assert.match(s, /const latest = \(\) => \(vols\(\) \?\? \[\]\)\.find\(\(v\) => \(str\(v\.id\) \|\| str\(v\.path\)\) === vid\) \?\? last\(\);/);
   assert.match(s, /const latest = \(\) => cuaItems\(props\.n\)\.find\(\(p\) => str\(p\.name\) === pid\) \?\? last\(\);/);
   // Computer use's rows read `online` as a function inside their getters: a heartbeat redraws none.
-  assert.match(s, /function CuaMachine\(props: \{ n: Row; name\?: string; online: \(\) => boolean; threads: Row\[\] \}\)/);
+  assert.match(s, /function CuaMachine\(props: \{ n: Row; name\?: string; online: \(\) => boolean; away: string; threads: Row\[\] \}\)/);
 });
 
 test("Settings 9: Check again sends files.volumes with fresh: true once a press, one look at a time, and gives the focus back only where it was lost", () => {
@@ -328,6 +332,7 @@ test("File access: a machine's one word: Offline, what was read (while read agai
   const word = places.nodeFileAccessValue;
   assert.equal(word(fileAccess(null, false, false)), "Offline");
   assert.equal(word(fileAccess(READY, true, false)), "Offline", "offline, whatever was read before");
+  assert.equal(word({ ...fileAccess(READY, true, false), away: "Updating" }), "Updating", "why it is away, as its State says it");
   assert.equal(word(fileAccess(null, true)), "Checking");
   assert.equal(word(fileAccess(undefined, false)), "Not read", "the read failed");
   assert.equal(word(fileAccess(READY)), "Allowed");
@@ -342,6 +347,11 @@ test("File access: Places' row over every machine: trouble, then Checking, then 
   const [needs, bad, checking, allowed, unread] = [fileAccess(NEEDS), fileAccess(BAD), fileAccess(null, true), fileAccess(READY), fileAccess()];
   assert.equal(say([]), "Offline");
   assert.equal(say([off, off]), "Offline", "never Not read");
+  const updating = { ...off, away: "Updating" };
+  assert.equal(say([updating]), "Updating", "the only machine, in its update");
+  assert.equal(say([updating, updating]), "Updating");
+  assert.equal(say([updating, off]), "Offline", "not all away for the same reason");
+  assert.equal(say([updating, allowed]), "Allowed", "one online is what is told");
   assert.equal(say([fileAccess(NEEDS, false, false)]), "Offline", "an offline machine's old trouble is not told");
   assert.equal(say([unread, allowed, checking, needs, bad]), "1 needs access", "the first trouble");
   assert.equal(say([bad, needs]), "1 can't be read");
@@ -363,7 +373,7 @@ test("File access: the machines' list, with folder access (what holds, then the 
   const s = code("settings/Places.tsx");
   assert.match(s, /<LRow name="File access" value=\{nodeFileAccessValue\(fileAccessOf\(n\(\)\)\)\}/, "the machine's page");
   assert.match(s, /<LRow name="File access" value=\{fileAccessSummary\(nodes\(\)\.map\(fileAccessOf\)\)\}/, "Places");
-  assert.match(s, /const tally = nodeFileAccessValue\(fileAccessOf\(n\)\);\s*if \(!hasFeature\("folder_access_policy"\)\) return online\(n\) \? tally : "Offline";\s*return folderAccessValue\(/, "the list");
+  assert.match(s, /const tally = nodeFileAccessValue\(fileAccessOf\(n\)\);\s*if \(!hasFeature\("folder_access_policy"\)\) return tally;\s*return folderAccessValue\(/, "the list");
 });
 
 /**
@@ -1261,7 +1271,7 @@ function atOnceSrc(s) {
   return s.slice(s.indexOf("function AtOnceRow("), s.indexOf("export function idleCheck("));
 }
 
-const reachTsx = await loadTsx("settings/Reach", { "../ui": { str } });
+const reachTsx = await loadTsx("settings/Reach", { "../ui": { str }, "./listWords": await load("settings/listWords") });
 const resourceReach = await load("settings/resourceReach", { "@pill/sync": 'import { isEverywhere, tidy } from "../../../sync/src/reach";' });
 
 test("a stranded change names its threads by title (untitled: a thread), whatever a title holds, and its question starts with a capital", () => {
@@ -1342,7 +1352,7 @@ test("a stranded change names its threads by title (untitled: a thread), whateve
   // Found by its row's name (Mode, Projects, Personal & Home), not its place among the section's selects (MOBILITY-S3 m1).
   assert.match(edit, /choiceIn\(root\?\.closest\("section"\) \?\? null, at\)\?\.focus\(\)/);
   assert.match(edit, /picked = "Projects";/);
-  assert.match(edit, /picked = PERSONAL;/);
+  assert.match(edit, /picked = PERSONAL\(\);/);
 });
 
 test("N1-b: a reach that leaves out threads set to run there is said whole, names kept, and asked as forcing does it", () => {
@@ -1430,6 +1440,7 @@ async function reachEdit(answers, thing = {}) {
   };
   const reach = await loadTsx("settings/Reach", {
     "../ui": { str },
+    "./listWords": await load("settings/listWords"),
     "solid-js": flatSolid,
     "./writeLane": lane,
     "./Form": { useAct, uid: () => "ra" },
@@ -1580,15 +1591,27 @@ test("LReachSection lives in its own leaf: Reach no longer reads DetailParts, so
   assert.match(source("settings/Places.tsx"), /import \{ LReachSection \} from "\.\/LReach";/);
 });
 
-test("Places L3 polish (#20397): a row's end mark lines up with a choice's pill, a sheet's search is a field, Dark's sheets hold a hairline", () => {
+test("Settings ends a row one way: marks on the column's edge, a group's values on one line; a sheet's search is a field, Dark's sheets hold a hairline", () => {
   const s2 = source("design/settings2.css");
-  // Desktop and tablet: a mark where the pill's is (14, centred 18 in), its value where the pill's words end (32 in).
-  assert.match(s2, /html:not\(\[data-u-at="phone"\]\) \.us-rows:not\(\.us-checks\) \.us-row > \.us-row-e > \.ic \{\s*width: 14px;\s*height: 14px;\s*margin-inline: -1px 11px;/);
-  // A row with a help mark ends in its own button: drawn into the row's end, on every frame.
-  assert.match(s2, /html:not\(\[data-u-at="phone"\]\) \.us-row\.us-press > \.us-row-go \{\s*margin-inline-start: calc\(16px - var\(--u-tap\)\);/);
-  assert.match(s2, /html:not\(\[data-u-at="phone"\]\) \.us-row\.us-press > \.us-row-go > \.ic > use \{\s*translate: calc\(var\(--u-tap\) \/ 2 - 18px\);/);
-  assert.match(s2, /html\[data-u-at="phone"\] \.us-row\.us-press > \.us-row-go \{\s*margin-inline-start: calc\(8px - var\(--u-tap\)\);/);
-  assert.match(s2, /html\[data-u-at="phone"\] \.us-row\.us-press > \.us-row-go > \.ic > use \{\s*translate: calc\(var\(--u-tap\) \/ 2 - 4px\);/);
+  // Every frame: a chevron is 14, its ink moved onto the column's end edge by its shape, its value `--u-row-mark` in.
+  assert.match(source("design/unified.css"), /--u-row-mark: 16px;/);
+  assert.match(s2, /\n\.us-row > \.us-row-e > \.ic \{\s*flex: none;\s*width: 14px;\s*height: 14px;\s*margin-inline-start: calc\(var\(--u-row-mark\) - 22px\);/);
+  for (const [mark, px] of [["", "3.1px"], ["[data-turns]", "4.6px"], ['[data-turns="all"]', "1.7px"]]) {
+    assert.ok(s2.includes(`\n.us-row > .us-row-e > .ic${mark} > use {\n  translate: ${px};`), `${mark || "a mark"}: ${px}`);
+    assert.ok(s2.includes(`\n.us-row > .us-row-e > .ic${mark}:is([dir=rtl],[dir=rtl] *) > use {\n  translate: -${px};`), `${mark || "a mark"} right to left: -${px}`);
+  }
+  // A row with a help mark ends in its own button, drawn into the row's end on every frame, with no fill over the value.
+  assert.match(s2, /\n\.us-row > \.us-row-go \{\s*flex: none;\s*margin-inline-start: calc\(var\(--u-row-mark\) - 16px - var\(--u-tap\)\);\s*color: var\(--u-text-2\);/);
+  // Heavier than the page's own small icon, which is 16 (screens.css, two classes and later): 14, as every row's mark.
+  assert.match(s2, /\n\.us-row > \.us-row-go > \.ic \{\s*width: 14px;\s*height: 14px;/);
+  assert.match(s2, /\n\.us-row-go > \.ic > use \{\s*translate: calc\(var\(--u-tap\) \/ 2 - 2\.4px\);/);
+  assert.match(s2, /\.us-row\.us-press > \.us-row-go:is\(:hover, :active\):not\(:disabled\) \{\s*background: none;/);
+  // A plain value in a group that has a chevron ends on the same line.
+  assert.match(s2, /\.us-row:not\(\.us-press\) > \.us-row-e:has\(> \.us-row-v:last-child\) \{\s*margin-inline-end: var\(--u-row-mark\);/);
+  // No sheet stands a chevron in from the edge again, but in the one pill that has its own (a long choice's).
+  const inset = (f) => [...source(f).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{[^{}]*margin-inline(?:-end)?:[^;}]*\b11px/g)].map((m) => m[1].trim());
+  for (const f of ["design/settings2.css", "design/settings-next.css", "design/settings-surfaces.css", "design/places2.css", "design/vault.css"]) assert.deepEqual(inset(f), [], f);
+  assert.deepEqual(inset("design/settings-ends.css"), ['html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e > .ic']);
   // The sheet's search: a field on the control's step, on a band of the sheet's own surface.
   assert.match(s2, /\.u-sheet-b > \.u-search::before \{\s*inset: -4px 0;\s*background: var\(--u-surf\);/);
   assert.match(s2, /\.u-sheet-b > \.u-search::after \{\s*inset: 0;\s*border-radius: inherit;\s*background: var\(--u-step\);/);
@@ -1600,7 +1623,4 @@ test("Places L3 polish (#20397): a row's end mark lines up with a choice's pill,
   assert.match(kit, hair);
   assert.ok(kit.indexOf(".u-sheet[data-wide] .u-sheet-in {") < kit.search(hair), "right after the kit's own sheet");
   assert.doesNotMatch(s2, hair);
-  // The ledger-wide row ends sit in the base rows block, right after the help row's own button (M2).
-  assert.ok(s2.indexOf(".us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {") < s2.indexOf('html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {'));
-  assert.ok(s2.indexOf('html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {') < s2.indexOf("@media (hover: hover) {"));
 });

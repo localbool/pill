@@ -20,7 +20,7 @@
   /* ...and the title's 44px press beside them lays its first line on their middle (inline-rename.css): no pad above it. */
   .bd .app.r27:not(.phn)>.th>.thh>.who{padding-top:0}
 
-  /* ---------- An outcome's and a task's heads: their icon buttons (Back, Copy ID, More, Close task) are 44 squares,
+  /* ---------- An outcome's and a task's heads: their icon buttons (Copy ID, More, Close task) are 44 squares,
      drawn 6px past their 32px line above and below, so no head grows (UX-07); above what follows, so the 6px past
      the head stays theirs to tap. */
   .bd .app.r27:not(.phn) .s10e :is(.mh.omh,.tkbar,.tkd>.ih)>.ib,
@@ -46,17 +46,15 @@
     .bd .app.r27:not(.phn) .s10e .mh.omh:has(>.scp-at>.scp)>.srch{margin-block:0;border:0;border-radius:var(--u-r-pill,999px)}
     .bd .app.r27:not(.phn) .s10e .mh.omh:not(.lh):has(>.scp-at>.scp){row-gap:12px}
   }
-  /* The first row's outer icons on the header's own edges, as a mouse's are: Back's 44 square reaches 12px past the
-     start (inside the pane's 16px gutter), its chevron on the start line and the title where a mouse's starts; More
-     keeps its 44 square inside the head and holds its dots at its end (7px in), its hover and open circle drawn 32
-     round them, flush with the end edge (`::after`: `::before` is copy-id.css's target on the narrow task head). */
-  .bd .app.r27:not(.phn) .s10e .mh.omh>.bk{margin-inline-start:-12px}
+  /* The first row's last icon on the header's own edge, as a mouse's is: More keeps its 44 square inside the head and
+     holds its dots at its end (7px in), its hover and open circle drawn 32 round them, flush with the end edge
+     (`::after`: `::before` is copy-id.css's target on the narrow task head). */
   /* Copy ID and More side by side, their 44 squares edge to edge (no margin between: r5a-work.css's 4px and
      copy-id.css's 12px off the narrow task head's menu were a mouse's), neither over the other's press. */
   .bd .app.r27:not(.phn) .s10e .mh.omh>.omb{margin-inline:0}
-  /* Back's and Copy ID's hover and press drawn as More's: a 32 circle round the icon, the 44 press left whole (a 6px
+  /* Copy ID's hover and press drawn as More's: a 32 circle round the icon, the 44 press left whole (a 6px
      clear edge inside it; `.s10e .ib` already rounds it). */
-  .bd .app.r27:not(.phn) .s10e .mh.omh>:is(.bk,.omc),
+  .bd .app.r27:not(.phn) .s10e .mh.omh>.omc,
   .bd .app.r27:not(.phn) .s10e .tkd>.ih>:is(.cpi,.tf-open){box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   /* An open task's own head the same: its More holds its dots at its end as the outcome's over it does, so the two stand
      on one line down the pane, and its Copy ID meets it edge to edge (the head's 4px gap taken back). */
@@ -76,7 +74,7 @@
 
   /* ---------- The Assistant's bar: its tabs, its model and Pre-approve drawn as the sessions' pill beside them is: a 44
      press, its face 32 tall inside it (a clear 6px edge above and below; ends round by 16 across and 22 down, so less
-     that edge they draw 16px circles). Its icon buttons (Back, Pre-approve's plus) a 32 circle in their 44 squares.
+     that edge they draw 16px circles). Its icon button (Pre-approve's plus) a 32 circle in its 44 square.
      Wrapped, its rows keep no gap of their own: their faces stand 12px apart. */
   .bd .app.r27:not(.phn) .asx .amh{row-gap:0}
   .bd .app.r27:not(.phn) .asx .amh :is(.atabs [data-slot=tabs-tab],.amm .u-mp-chip),
@@ -132,4 +130,15 @@
    `--u-tap` itself is left alone, so the picker opened from them keeps its own 44px rows. */
 @media (pointer:coarse) and (max-height:500px){
   .bd .app.r27:not(.phn) .comp .comp-r .u-btn:is(.u-mp-chip,.u-mp-place){height:32px;min-width:40px}
+}
+/* Windows' High Contrast draws a clear border in the button's own ink: the 6px one these keep round their 32 circle stood
+   as a thick ring. Opted out, it stays clear, as the Assistant's icon buttons' does (assistant.css): never the page's
+   colour, which would paint over the 6px of the head, and of the next button's ring, that these lie over. Pointed at,
+   pressed or open, the circle is told by an edge, its fill there being the page's. */
+@media (pointer:coarse) and (forced-colors:active){
+  .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>.omc,.tkd>.ih>:is(.cpi,.tf-open)){--step:ButtonFace;--u-step:ButtonFace;--u-hover:ButtonFace;--text:ButtonText;--text-2:ButtonText;--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none;color:ButtonText}
+  .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>.omc,.tkd>.ih>:is(.cpi,.tf-open)):is(:active,[aria-pressed=true]){box-shadow:inset 0 0 0 1px ButtonBorder}
+  @media (any-hover:hover){
+    .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>.omc,.tkd>.ih>:is(.cpi,.tf-open)):hover{box-shadow:inset 0 0 0 1px ButtonBorder}
+  }
 }

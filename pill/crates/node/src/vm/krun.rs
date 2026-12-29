@@ -20,7 +20,7 @@ use pill_proto::vm::VmDriverKind;
 use serde_json::json;
 
 use super::driver::{BootSpec, Locate, MicroVmDriver, Probe, Running, find_program, socket_fits};
-use super::helper::{self, Probed};
+use super::helper::{self, Asker, Probed};
 use super::leftovers::Leftovers;
 use super::linux::{NO_HARDWARE, NO_RUNTIME, NOT_ALLOWED};
 
@@ -38,6 +38,7 @@ pub struct KrunDriver {
     net: Locate,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     kvm: PathBuf,
+    asker: Asker,
     /// What its helpers left, on Windows.
     leftovers: std::sync::Arc<Leftovers>,
 }
@@ -52,18 +53,18 @@ impl KrunDriver {
     /// The node's: its helpers looked for again on each probe and boot, so
     /// one installed while the node runs is found without a restart.
     pub fn new() -> Self {
-        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_KRUN"))), net: Locate::search(super::driver::find_net_program), kvm: PathBuf::from("/dev/kvm"), leftovers: Leftovers::new() }
+        Self { helper: Locate::search(|| find_program(HELPER, Some("PILL_VM_KRUN"))), net: Locate::search(super::driver::find_net_program), kvm: PathBuf::from("/dev/kvm"), asker: Asker::default(), leftovers: Leftovers::new() }
     }
 
     /// For tests: this helper (or none) and this KVM device, never looked
     /// for on this machine.
     pub fn with(helper: Option<PathBuf>, kvm: PathBuf) -> Self {
-        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None), kvm, leftovers: Leftovers::new() }
+        Self { helper: Locate::Fixed(helper), net: Locate::Fixed(None), kvm, asker: Asker::default(), leftovers: Leftovers::new() }
     }
 
     /// For tests: the helper wherever `helper` finds it, each time.
     pub fn searching(helper: Locate, kvm: PathBuf) -> Self {
-        Self { helper, net: Locate::Fixed(None), kvm, leftovers: Leftovers::new() }
+        Self { helper, net: Locate::Fixed(None), kvm, asker: Asker::default(), leftovers: Leftovers::new() }
     }
 }
 
@@ -106,7 +107,7 @@ impl MicroVmDriver for KrunDriver {
             tracing::info!("{HELPER} is not installed next to pill-node");
             return Probe::no(kind, NO_RUNTIME);
         };
-        match helper::probe(&program, true).await {
+        match self.asker.probe(&program, true).await {
             Probed::Said(said) if said["available"] == true => Probe::yes(kind),
             Probed::Said(said) => {
                 let code = said["code"].as_str().unwrap_or_default();
@@ -131,7 +132,7 @@ impl MicroVmDriver for KrunDriver {
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let program = self.helper.path().ok_or_else(|| anyhow::anyhow!("{HELPER} is not installed next to pill-node"))?;
-        let socket = spec.instance.join("guest.sock");
+        let socket = spec.guest_socket.clone();
         socket_fits(&socket)?;
         let mut params = super::darwin::boot_params(spec, &socket);
         if let Some(format) = &spec.kernel_format {
@@ -247,6 +248,64 @@ mod tests {
         // And taken away again: missed again.
         std::fs::remove_file(at.join(HELPER)).unwrap();
         assert_eq!(driver.probe().await.reason.as_deref(), Some(NO_RUNTIME));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A helper that answers too late, as on a machine busy booting another VM,
+    /// takes back nothing it said until it has done so for a while. That it
+    /// cannot run one, or does not run itself, counts at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_that_comes_too_late_is_no_no() {
+        if cfg!(all(target_os = "macos", not(target_arch = "aarch64"))) {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-krun-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kvm, helper, says) = (dir.join("kvm"), dir.join(HELPER), dir.join("says"));
+        std::fs::write(&kvm, b"").unwrap();
+        // It says what the file does; with no file, nothing for a long time.
+        std::fs::write(&helper, format!("#!/bin/sh\n[ -e '{0}' ] || exec /bin/sleep 60\nexec /bin/cat '{0}'\n", says.display())).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (yes, no) = (r#"{"available":true,"reason":null,"code":null}"#, r#"{"available":false,"reason":"denied","code":"not_allowed"}"#);
+        std::fs::write(&says, yes).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(&helper).output() {
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        let driver = KrunDriver::with(Some(helper), kvm);
+        let says_now = |said: Option<&str>| match said {
+            Some(said) => std::fs::write(&says, said).unwrap(),
+            None => std::fs::remove_file(&says).unwrap(),
+        };
+        // Its time runs out at once while the clock is stopped.
+        let late = || async {
+            tokio::time::pause();
+            let probe = driver.probe().await;
+            tokio::time::resume();
+            probe.reason
+        };
+        let not_answering = Some(NOT_ANSWERING.to_owned());
+
+        says_now(None);
+        assert_eq!(late().await, not_answering, "it never said that it can");
+        for _ in 0..2 {
+            says_now(Some(yes));
+            assert_eq!(driver.probe().await.reason, None);
+            says_now(None);
+            assert_eq!([late().await, late().await, late().await, late().await], [None, None, not_answering.clone(), not_answering.clone()]);
+        }
+        for (said, reason) in [(no, NOT_ALLOWED), ("dyld: Library not loaded", NOT_ANSWERING)] {
+            says_now(Some(yes));
+            assert!(driver.probe().await.available);
+            says_now(Some(said));
+            assert_eq!(driver.probe().await.reason.as_deref(), Some(reason), "at once");
+            says_now(None);
+            assert_eq!(late().await, not_answering, "it said no last");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

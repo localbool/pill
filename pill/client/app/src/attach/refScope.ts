@@ -9,6 +9,8 @@
 
 import type { Row } from "@pill/sync";
 import { isAssistantThread } from "./format";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -31,6 +33,8 @@ export interface RefScope {
   project: (p: Row) => boolean;
   outcome: (o: Row) => boolean;
   item: (i: Row) => boolean;
+  /** A View (a `sidebar_page` row): its project's, or Home's as the workspace's own; none for a contact's conversation. */
+  view: (v: Row) => boolean;
   /** Where a thread is, under its title: one of the assistant's by whose it is, else its project's name, else Home. */
   where: (t: Row, projectName: ReadonlyMap<string, string>) => string;
 }
@@ -86,9 +90,10 @@ export function refScope(target: { project?: string | null; threadRow?: Row | nu
     project: (p) => fits(sealedOfProject(s(p.id))),
     outcome: (o) => fits(sealedOfProject(s(o.project) || null)),
     item: (i) => fits(sealedOfProject(s(i.project) || null)),
-    where: (t, projectName) => {
-      if (isAssistantThread(t, own)) return ownerTier(t) ? "Assistant" : s((t.assistant as Row | null | undefined)?.contact_name) || "Assistant";
-      return projectName.get(s(t.project)) ?? "Home";
+    view: (v) => !(receiver && isAssistantThread(receiver, own) && !ownerTier(receiver)) && fits(sealedOfProject(s(v.project) || null)),
+    where: (thread, projectName) => {
+      if (isAssistantThread(thread, own)) return (ownerTier(thread) ? "" : s((thread.assistant as Row | null | undefined)?.contact_name)) || t("threadBoot.attach.assistant");
+      return projectName.get(s(thread.project)) ?? t("threadBoot.attach.home");
     },
   };
 }

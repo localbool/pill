@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { appSheetImports } from "./app-sheets.mjs";
+import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -95,10 +96,14 @@ export function labStubs() {
 export async function labServer({ ssr = false, port = 0 } = {}) {
   return createServer({
     configFile: false,
+    // `@pill/sync` itself is stood in; a module of it named by its path (the language store reads `uiPrefs`) is the real one.
+    resolve: { alias: [SYNC_ALIAS[0]] },
     root: APP,
     logLevel: "error",
     appType: ssr ? "custom" : "spa",
     server: ssr ? { middlewareMode: true, hmr: false, ws: false } : { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
+    // One module of the package (`@pill/sync/uiPrefs`, the app's language) is its own source; the whole of it is stood in.
+    resolve: { alias: SYNC_ALIAS.slice(0, 1) },
     plugins: [labStubs(), solid()],
     ssr: { noExternal: true },
     css: { postcss: { plugins: [] } },

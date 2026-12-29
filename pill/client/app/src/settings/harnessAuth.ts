@@ -9,6 +9,9 @@ import type { Row } from "@pill/sync";
 import type { ApiWire } from "./authModel";
 import { harnessName } from "./authModel";
 import { plainWords } from "../shell/refusals";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+import { factComma, nameComma, sentences } from "./commas";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 /** `Claude Code`, `claude-code` and `claude_code` are one name. */
@@ -66,6 +69,7 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   claude: "claude-code",
   codex: "codex",
   codexcli: "codex",
+  chatgpt: "codex",
   codexsecurity: CODEX_SECURITY,
   antigravity: "antigravity",
   agy: "antigravity",
@@ -75,7 +79,7 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   opencode: "opencode",
 };
 
-/** A harness's id as the hub has it: `Claude Code` and `claude@2.1` are `claude-code`; any other trimmed, in lowercase. */
+/** A harness's id as the hub has it: `Claude`, `Claude Code` and `claude@2.1` are `claude-code`, `ChatGPT` is `codex`; any other trimmed, in lowercase. */
 export function harnessId(name: string): string {
   const bare = name.trim().split("@")[0] ?? "";
   return HARNESS_NAMES[squash(bare)] ?? bare.trim().toLowerCase();
@@ -182,12 +186,12 @@ export function pillRouterModels(pr: Row | null | undefined): Row[] {
 /** What pill-router's row in Harnesses says on its right: Off, its models (or Connected), Key needed, Unreachable or Checking. */
 export function pillRouterMeta(pr: Row | null | undefined): { words: string; bad: boolean } {
   const state = pillRouterState(pr);
-  if (state === "off") return { words: "Off", bad: false };
-  if (state === "key") return { words: "Key needed", bad: true };
-  if (state === "down") return { words: "Unreachable", bad: true };
-  if (state === "checking" || state === "none") return { words: "Checking", bad: false };
+  if (state === "off") return { words: t("fleet.placesWords.off"), bad: false };
+  if (state === "key") return { words: t("fleet.harnessAuth.keyNeeded"), bad: true };
+  if (state === "down") return { words: t("fleet.harnessAuth.unreachable"), bad: true };
+  if (state === "checking" || state === "none") return { words: t("fleet.authModel.checking"), bad: false };
   const n = pillRouterModels(pr).filter((m) => m.enabled !== false).length;
-  return { words: n === 1 ? "1 model" : n > 0 ? `${n} models` : "Connected", bad: false };
+  return { words: n === 1 ? t("fleet.authModel.n1Model") : n > 0 ? t("fleet.harnessAuth.models", { n }) : t("fleet.harnessAuth.connected"), bad: false };
 }
 
 /** How a model is served, as a person reads it: each wire pill-router serves it in. */
@@ -196,39 +200,39 @@ export function wireTags(m: Row): string[] {
   return ((m.wires as unknown[] | undefined) ?? []).map((w) => WIRE_WORDS[str(w)] ?? "").filter(Boolean);
 }
 
-const INPUT_WORDS: ReadonlyArray<readonly [string, string]> = [["image", "Vision"], ["pdf", "PDF"], ["audio", "Audio"], ["video", "Video"]];
+const INPUT_WORDS = (): ReadonlyArray<readonly [string, string]> => [["image", t("fleet.authModel.vision")], ["pdf", "PDF"], ["audio", t("fleet.authModel.audio")], ["video", t("fleet.authModel.video")]];
 /**
  * What a model pill-router routes takes beside text, as a person reads it: only what `input.modalities` lists (deny by
  * default), never what a tier merely advertises.
  */
 export function inputModalityTags(m: Row): string[] {
   const list = (m.input as Row | null | undefined)?.modalities;
-  return Array.isArray(list) ? INPUT_WORDS.filter(([token]) => list.includes(token)).map(([, word]) => word) : [];
+  return Array.isArray(list) ? INPUT_WORDS().filter(([token]) => list.includes(token)).map(([, word]) => word) : [];
 }
 
 /** What pill-router said of itself, in a few words: its models, Antigravity broker, Key protected or Open. */
 export function pillRouterTraits(status: Row | null | undefined, models: number): string[] {
-  const out = [models === 1 ? "1 model" : `${models} models`];
-  if (status?.antigravity_broker === true) out.push("Antigravity broker");
-  if (status?.data_plane_protected === true) out.push("Key protected");
-  else if (status?.data_plane_protected === false) out.push("Open");
+  const out = [models === 1 ? t("fleet.authModel.n1Model") : t("fleet.harnessAuth.models2", { models })];
+  if (status?.antigravity_broker === true) out.push(LEASED_PROVIDER_LABEL());
+  if (status?.data_plane_protected === true) out.push(t("fleet.harnessAuth.keyProtected"));
+  else if (status?.data_plane_protected === false) out.push(t("fleet.harnessAuth.open"));
   return out;
 }
 
 /** What a look at a pill-router before connecting it found (`pill_router.probe`), in a line: what answered, or why not. */
 export function probeWords(found: { status?: Row | null; models?: unknown[] | null } | null | undefined): { words: string; bad: boolean } {
   const status = found?.status ?? null;
-  if (!status) return { words: "No answer", bad: true };
-  if (status.ok !== true) return { words: routerRefusal(status.cause, "It didn't answer as pill-router"), bad: true };
+  if (!status) return { words: t("fleet.harnessAuth.noAnswer"), bad: true };
+  if (status.ok !== true) return { words: routerRefusal(status.cause, t("fleet.harnessAuth.didntAnswerPillRouter")), bad: true };
   const version = str(status.version);
-  return { words: [`Reachable${version ? `, version ${version}` : ""}`, ...pillRouterTraits(status, (found?.models ?? []).length)].join(", "), bad: false };
+  return { words: [t("fleet.harnessAuth.reachable", { v: version ? t("fleet.harnessAuth.version", { version }) : "" }), ...pillRouterTraits(status, (found?.models ?? []).length)].join(factComma()), bad: false };
 }
 
 /** The longest address pill-router is given (the hub's `PILL_ROUTER_URL_MOST`). */
 export const PILL_ROUTER_URL_MOST = 2048;
 
 /** What plain `http://` is for, said when an address is refused for it. */
-export const ROUTER_NEAR_WORDS = "Use https://, or http:// only on this machine, your private network or your tailnet";
+export const ROUTER_NEAR_WORDS = () => t("fleet.harnessAuth.useHttpsHttpOnlyMachine");
 
 /** An IPv4 address's four parts, as Rust's `Ipv4Addr` reads one (no leading zeros), or null for any other text. */
 function ipv4(host: string): number[] | null {
@@ -273,7 +277,7 @@ export function nearHost(host: string): boolean {
  */
 export function routerUrlProblem(given: string): string {
   const url = given.trim();
-  if (!url) return "Give pill-router's address";
+  if (!url) return t("fleet.harnessAuth.givePillRoutersAddress");
   const beforeQuery = url.split(/[?#]/)[0] ?? "";
   if (beforeQuery.includes("@")) return ROUTER_WORDS.userinfo;
   if (new TextEncoder().encode(url).length > PILL_ROUTER_URL_MOST) return ROUTER_WORDS.long;
@@ -306,57 +310,57 @@ export function routerUrlProblem(given: string): string {
     if (host.split(".").some((label) => !label || /^-+$/.test(label))) return ROUTER_WORDS.host;
   }
   if (port !== null && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) return ROUTER_WORDS.port;
-  if (scheme === "http" && !nearHost(host)) return ROUTER_NEAR_WORDS;
+  if (scheme === "http" && !nearHost(host)) return ROUTER_NEAR_WORDS();
   return "";
 }
 
 /** Why an address is refused, in plain words, by what the hub says of it (`check_pill_router_url`). */
 const ROUTER_WORDS = {
-  userinfo: "Leave the user name and password out of the address",
-  long: "That address is too long",
-  space: "Take the spaces out of the address",
-  scheme: "Start the address with https:// or http://",
-  query: "Leave out anything after ? or # in the address",
-  host: "Give a host name, such as router.example",
-  port: "Use a port from 1 to 65535",
+  get userinfo() { return t("fleet.harnessAuth.leaveUserNamePasswordOut"); },
+  get long() { return t("fleet.harnessAuth.addressTooLong"); },
+  get space() { return t("fleet.harnessAuth.takeSpacesOutAddress"); },
+  get scheme() { return t("fleet.harnessAuth.startAddressHttpsHttp"); },
+  get query() { return t("fleet.harnessAuth.leaveOutAnythingAfterAddress"); },
+  get host() { return t("fleet.harnessAuth.giveHostNameSuchRouter"); },
+  get port() { return t("fleet.harnessAuth.usePort165535"); },
 } as const;
 
 /** The hub's words about pill-router (a refused address, a probe's cause, a refused change), each said plainly. */
-const ROUTER_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
+const ROUTER_REFUSALS = (): ReadonlyArray<readonly [RegExp, string]> => [
   [/user name or password/i, ROUTER_WORDS.userinfo],
-  [/plain http:\/\//i, ROUTER_NEAR_WORDS],
+  [/plain http:\/\//i, ROUTER_NEAR_WORDS()],
   [/longer than \d+ characters/i, ROUTER_WORDS.long],
   [/space or a control character/i, ROUTER_WORDS.space],
   [/begins with https:\/\//i, ROUTER_WORDS.scheme],
   [/no query or fragment/i, ROUTER_WORDS.query],
   [/its port is not a port/i, ROUTER_WORDS.port],
   [/names no host|host is not|host has an empty part/i, ROUTER_WORDS.host],
-  [/is not an address pill-router can be reached at/i, ROUTER_NEAR_WORDS],
-  [/give pill-router's address/i, "Give pill-router's address"],
-  [/re-enter pill-router's API key/i, "Paste the key again, or clear it, to move to a new address"],
-  [/rejected the API key/i, "pill-router turned this key down"],
-  [/requires an API key/i, "pill-router needs an API key"],
+  [/is not an address pill-router can be reached at/i, ROUTER_NEAR_WORDS()],
+  [/give pill-router's address/i, t("fleet.harnessAuth.givePillRoutersAddress")],
+  [/re-enter pill-router's API key/i, t("fleet.harnessAuth.pasteKeyAgainClearMove")],
+  [/rejected the API key/i, t("fleet.harnessAuth.pillRouterTurnedKeyDown")],
+  [/requires an API key/i, t("fleet.harnessAuth.pillRouterNeedsApiKey")],
   // A TLS handshake that failed, by its class: what is wrong with the certificate, and what to do. Only an untrusted
   // one is fixed by trusting its CA, and the hub reads the system's certificates once, as it starts.
-  [/UnknownIssuer|certificate was not trusted/i, "pill-router's certificate isn't trusted. Add its CA to the system certificates on the hub's machine and restart the hub, or use http:// on a private network."],
-  [/NotValidForName|does not match this address/i, "pill-router's certificate isn't for this address. Use one whose subjectAltName lists this host or IP."],
-  [/CaUsedAsEndEntity|is a CA certificate/i, "pill-router shows a CA certificate as its own. Serve a server certificate signed by that CA."],
-  [/certificate is expired or not yet valid/i, "pill-router's certificate has expired or isn't valid yet. Renew it on pill-router."],
-  [/did not speak TLS/i, "Nothing speaks TLS at this https:// address. Use http:// on this machine, your private network or your tailnet."],
-  [/TLS handshake failed/i, "pill-router's TLS handshake failed. Check its certificate, or use http:// on a private network."],
-  [/could not be reached at its address/i, "Nothing answered at this address"],
+  [/UnknownIssuer|certificate was not trusted/i, t("fleet.harnessAuth.pillRoutersCertificateIsntTrusted")],
+  [/NotValidForName|does not match this address/i, t("fleet.harnessAuth.pillRoutersCertificateIsntAddress")],
+  [/CaUsedAsEndEntity|is a CA certificate/i, t("fleet.harnessAuth.pillRouterShowsCaCertificate")],
+  [/certificate is expired or not yet valid/i, t("fleet.harnessAuth.pillRoutersCertificateHasExpired")],
+  [/did not speak TLS/i, t("fleet.harnessAuth.nothingSpeaksTlsHttpsAddress")],
+  [/TLS handshake failed/i, t("fleet.harnessAuth.pillRoutersTlsHandshakeFailed")],
+  [/could not be reached at its address/i, t("fleet.harnessAuth.nothingAnsweredAddress")],
   // A lease's own (`grant_broker`): `pill-router [at <url>] cannot be reached: …` (the hub leaves the address off a
   // thread's screen), `… did not answer within 30 s`.
-  [/pill-router(?: at \S+)? cannot be reached/i, "Nothing answered at pill-router's address"],
-  [/did not answer (?:in time|within)/i, "pill-router didn't answer in time"],
-  [/with a redirect/i, "pill-router sent a redirect. Give the address it answers at."],
-  [/names another service|is not pill-router/i, "Something other than pill-router answers at this address"],
-  [/cannot go in a header/i, "That key has characters a key can't have"],
-  [/JSON the hub cannot read|answer could not be read|answer is larger than|answered \d+ at/i, "pill-router answered in a way the hub can't read"],
+  [/pill-router(?: at \S+)? cannot be reached/i, t("fleet.harnessAuth.nothingAnsweredPillRoutersAddress")],
+  [/did not answer (?:in time|within)/i, t("fleet.harnessAuth.pillRouterDidntAnswerTime")],
+  [/with a redirect/i, t("fleet.harnessAuth.pillRouterSentRedirectGive")],
+  [/names another service|is not pill-router/i, t("fleet.harnessAuth.somethingOtherThanPillRouter")],
+  [/cannot go in a header/i, t("fleet.harnessAuth.keyHasCharactersKeyCant")],
+  [/JSON the hub cannot read|answer could not be read|answer is larger than|answered \d+ at/i, t("fleet.harnessAuth.pillRouterAnsweredWayHub")],
   // A lease asked for while pill-router moved (`grants::stale_lease`): any of the three, never said as only one of them.
-  [/changed, switched off or disconnected/i, "pill-router was changed, switched off or disconnected"],
-  [/is not connected/i, "pill-router isn't connected"],
-  [/pill-router is switched off/i, "pill-router is off"],
+  [/changed, switched off or disconnected/i, t("fleet.harnessAuth.pillRouterWasChangedSwitched")],
+  [/is not connected/i, t("fleet.harnessAuth.pillRouterIsntConnected")],
+  [/pill-router is switched off/i, t("fleet.harnessAuth.pillRouterOff")],
 ];
 
 /**
@@ -370,7 +374,7 @@ export function routerRefusal(reason: unknown, fallback: string): string {
 
 /** The words for the hub's words about pill-router that `routerRefusal` knows, or "" for any it doesn't. */
 export function routerWords(reason: string): string {
-  for (const [re, words] of ROUTER_REFUSALS) if (re.test(reason)) return words;
+  for (const [re, words] of ROUTER_REFUSALS()) if (re.test(reason)) return words;
   return "";
 }
 
@@ -475,11 +479,20 @@ export function signInOf(harness: string, accounts: readonly Row[]): Row | undef
   return accounts.filter((a) => isSignIn(a) && !ownTurns(a) && providerOf(a) === provider).sort((x, y) => leasedFirst(x, y) || rev(x) - rev(y) || byName(x, y))[0];
 }
 
+/**
+ * Whether Antigravity's turns run on accounts that are not the member's own to verify or sign in: a pool's (pill-router's,
+ * or one leased), or an API provider's, which may be one too. The hub hands out no address of theirs either.
+ */
+export function antigravityPooled(accounts: readonly Row[], routing: unknown): boolean {
+  const { mode } = effectiveAuth("antigravity", accounts, routing);
+  return mode === "pill_router" || mode === "api" || isLeased(signInOf("antigravity", accounts));
+}
+
 /** What a leased sign-in's row says while it is on. */
-export const LEASED_WORDS = "Via pill-router";
+export const LEASED_WORDS = () => t("fleet.harnessAuth.viaPillRouter");
 
 /** What a leased sign-in is called on screen: the grant broker it is leased from, never its row's name (`pill-router-antigravity`). */
-export const LEASED_PROVIDER_LABEL = "Antigravity broker";
+export const LEASED_PROVIDER_LABEL = (): string => t("fleet.harnessAuth.antigravityBroker");
 
 /**
  * Whether a leased sign-in is one the workspace's pill-router takes the place of: pill-router is connected and on, its
@@ -495,9 +508,14 @@ export function onOffArgs(account: Row, on: boolean): { name: "account.turn_on" 
   return { name: on ? "account.turn_on" : "account.turn_off", args: { account: str(account.name) } };
 }
 
+/** The label an older hub gave a custom provider added with none: it says less than its name. */
+const CUSTOM_LABEL = "Custom provider";
+
 /** An API provider's name on screen: its label, else the name it was added under. */
 export function providerLabel(a: Row): string {
-  return str((a.api as Row | undefined)?.label) || str(a.name);
+  const api = a.api as Row | undefined;
+  const label = str(api?.label);
+  return (api?.preset === "custom" && label === CUSTOM_LABEL ? "" : label) || str(a.name);
 }
 
 /** API providers by their label, the name added under beside a label two share (`OpenRouter (Acme)`). */
@@ -507,7 +525,7 @@ export function providerNames(list: readonly Row[]): Map<string, string> {
   return new Map(list.map((a) => [str(a.name), (count.get(providerLabel(a)) ?? 0) > 1 && providerLabel(a) !== str(a.name) ? `${providerLabel(a)} (${str(a.name)})` : providerLabel(a)]));
 }
 
-const PROVIDER_LABELS: Readonly<Record<string, string>> = { claude: "Claude", codex: "OpenAI", "google-antigravity": "Antigravity", muse: "Muse Code", opencode: "OpenCode" };
+const PROVIDER_LABELS: Readonly<Record<string, string>> = { claude: "Claude", codex: "OpenAI", "google-antigravity": "Antigravity", muse: "Muse", opencode: "OpenCode" };
 
 /** An account by what a person knows it as: its provider for a sign-in, its label for an API provider, never an id. */
 export function accountLabel(a: Row): string {
@@ -681,38 +699,38 @@ export const accountAlone = (harness: string) => accountCapable(harness) && (WIR
 export function offWords(harness: string, label: string, auth: Auth, pillRouter: Row | null = null, settings?: unknown, accounts?: readonly Row[]): string {
   // Left on API or pill-router (by an older hub, or before its settings were known): neither can serve it. Its page
   // offers its own sign-in back.
-  if (ownSignInOnly(harness, settings) && (auth.mode === "api" || auth.mode === "pill_router")) return `${label} can't run on an API provider or pill-router. Put it back on its own sign-in.`;
+  if (ownSignInOnly(harness, settings) && (auth.mode === "api" || auth.mode === "pill_router")) return t("fleet.harnessAuth.cantRunApiProviderPill", { label });
   if (auth.mode === "pill_router") {
-    const alt = hasToggle(harness) ? "switch to Account or an API provider" : "choose an API provider";
+    const alt = hasToggle(harness) ? t("fleet.harnessAuth.switchAccountApiProvider") : t("fleet.harnessAuth.chooseApiProvider");
     const state = pillRouterState(pillRouter);
-    if (state === "none") return `pill-router isn't connected, so ${label} can't run. Connect it, or ${alt}.`;
-    if (state === "off") return `pill-router is off, so ${label} can't run. Turn it on, or ${alt}.`;
-    if (state === "key") return `pill-router needs its API key, so ${label} can't run.`;
-    if (state === "down") return `pill-router isn't answering, so ${label} can't run.`;
+    if (state === "none") return t("fleet.harnessAuth.pillRouterIsntConnectedSo", { label, alt });
+    if (state === "off") return t("fleet.harnessAuth.pillRouterOffSoCant", { label, alt });
+    if (state === "key") return t("fleet.harnessAuth.pillRouterNeedsApiKey2", { label });
+    if (state === "down") return t("fleet.harnessAuth.pillRouterIsntAnsweringSo", { label });
     return "";
   }
-  if (auth.mode === "api" && accountAlone(harness)) return `${label} runs on its own account alone.`;
+  if (auth.mode === "api" && accountAlone(harness)) return t("fleet.harnessAuth.runsOwnAccountAlone", { label });
   // Its provider is still there but turned off: the hub refuses its turns until it is on again.
   if (auth.mode === "api" && auth.provider?.state === "off") {
-    const alt = hasToggle(harness) ? "choose another provider or switch to Account" : "choose another provider";
-    return `${providerNameFor(auth.provider, accounts && { harness, accounts })} is off, so ${label} can't run. Turn it on, or ${alt}.`;
+    const alt = hasToggle(harness) ? t("fleet.harnessAuth.chooseAnotherProviderSwitchAccount") : t("fleet.harnessAuth.chooseAnotherProvider");
+    return t("fleet.harnessAuth.offSoCantRunTurn", { providerNameFor: providerNameFor(auth.provider, accounts && { harness, accounts }), label, alt });
   }
   if (!apiOff(auth)) return "";
-  const instead = hasToggle(harness) ? "Choose another provider or switch to Account." : "Choose another provider.";
+  const instead = hasToggle(harness) ? t("fleet.harnessAuth.chooseAnotherProviderSwitchAccount2") : t("fleet.harnessAuth.chooseAnotherProvider2");
   // With none named: its provider was removed, or pill-router was disconnected from under it (the hub leaves it on API
   // with none, never back on what it ran on before). Either way, what is true is that none is set.
-  const pick = hasToggle(harness) ? "Choose a provider or switch to Account." : "Choose a provider.";
-  return auth.name ? `${auth.name} can't run ${label}. ${instead}` : `No API provider is set. ${pick}`;
+  const pick = hasToggle(harness) ? t("fleet.harnessAuth.chooseProviderSwitchAccount") : t("fleet.harnessAuth.chooseProvider");
+  return auth.name ? t("fleet.harnessAuth.cantRun", { name: auth.name, label, instead }) : t("fleet.harnessAuth.noApiProviderSet", { pick });
 }
 
 /** What a harness on pill-router says on its row, by how pill-router stands. */
 const PILL_ROUTER_WORDS: Readonly<Record<PillRouterState, { words: string; bad: boolean }>> = {
   ok: { words: "pill-router", bad: false },
   checking: { words: "pill-router", bad: false },
-  none: { words: "pill-router: Not connected", bad: true },
-  off: { words: "pill-router: Off", bad: true },
-  key: { words: "pill-router: Key needed", bad: true },
-  down: { words: "pill-router: Unreachable", bad: true },
+  none: { get words() { return t("fleet.harnessAuth.pillRouterNotConnected"); }, bad: true },
+  off: { get words() { return t("fleet.harnessAuth.pillRouterOff2"); }, bad: true },
+  key: { get words() { return t("fleet.harnessAuth.pillRouterKeyNeeded"); }, bad: true },
+  down: { get words() { return t("fleet.harnessAuth.pillRouterUnreachable"); }, bad: true },
 };
 
 /**
@@ -724,14 +742,14 @@ const PILL_ROUTER_WORDS: Readonly<Record<PillRouterState, { words: string; bad: 
 export function authWords(auth: Auth, pillRouter: Row | null = null, nodeSignIn: { words: string; bad: boolean } | null = null, among?: NamedAmong): { words: string; bad: boolean } {
   if (auth.mode === "pill_router") return PILL_ROUTER_WORDS[pillRouterState(pillRouter)];
   if (auth.mode === "account") {
-    if (!auth.account) return nodeSignIn ?? { words: "Not set up", bad: false };
-    if (isLeased(auth.account)) return auth.account.state === "off" ? { words: "Off", bad: false } : { words: LEASED_WORDS, bad: false };
-    if (signedIn(auth.account)) return { words: "Signed in", bad: false };
+    if (!auth.account) return nodeSignIn ?? { words: t("fleet.harnessAuth.notSetUp"), bad: false };
+    if (isLeased(auth.account)) return auth.account.state === "off" ? { words: t("fleet.placesWords.off"), bad: false } : { words: LEASED_WORDS(), bad: false };
+    if (signedIn(auth.account)) return { words: t("fleet.authModel.signed"), bad: false };
     // A first sign-in that never finished is no fault (the harness is not set up yet); one the hub gave a cause is.
-    return hadSignIn(auth.account) || !!str(auth.account.cause).trim() ? { words: "Sign in again", bad: true } : { words: "Not set up", bad: false };
+    return hadSignIn(auth.account) || !!str(auth.account.cause).trim() ? { words: t("fleet.harnessAuth.signAgain"), bad: true } : { words: t("fleet.harnessAuth.notSetUp"), bad: false };
   }
-  if (auth.mode === "api") return auth.provider ? { words: `API: ${providerNameFor(auth.provider, among)}`, bad: false } : { words: "Off", bad: true };
-  return nodeSignIn ?? { words: "Not set up", bad: false };
+  if (auth.mode === "api") return auth.provider ? { words: t("fleet.harnessAuth.api", { providerNameFor: providerNameFor(auth.provider, among) }), bad: false } : { words: t("fleet.placesWords.off"), bad: true };
+  return nodeSignIn ?? { words: t("fleet.harnessAuth.notSetUp"), bad: false };
 }
 
 /**
@@ -740,8 +758,8 @@ export function authWords(auth: Auth, pillRouter: Row | null = null, nodeSignIn:
  * fault). `among` names its provider as its picker and its off cue do.
  */
 export function harnessRowWords(auth: Auth, pillRouter: Row | null, nodeSignIn: { words: string; bad: boolean } | null = null, among?: NamedAmong): { words: string; bad: boolean } {
-  if (auth.mode === "api" && auth.provider?.state === "off") return { words: `${providerNameFor(auth.provider, among)}: Off`, bad: true };
-  if (auth.mode === "account" && auth.account?.state === "off") return { words: `${accountLabel(auth.account)}: Off`, bad: true };
+  if (auth.mode === "api" && auth.provider?.state === "off") return { words: t("fleet.harnessAuth.off", { providerNameFor: providerNameFor(auth.provider, among) }), bad: true };
+  if (auth.mode === "account" && auth.account?.state === "off") return { words: t("fleet.harnessAuth.off2", { accountLabel: accountLabel(auth.account) }), bad: true };
   return authWords(auth, pillRouter, nodeSignIn, among);
 }
 
@@ -800,11 +818,13 @@ export function signInSteps(harness: string, accounts: readonly Row[], sub: Sign
   ];
 }
 
+/** The banked resets a sign-out takes with it. */
+const bankedGo = (n: number): string => (n === 1 ? t("fleet.harnessAuth.n1BankedResetGoes") : t("fleet.harnessAuth.bankedResetsGo", { banked: String(n) }));
+
 /** What signing out of a harness's account says it takes with it: its sign-in and models, and any banked resets. */
 export function signOutLead(banked: number): string {
-  const lead = "Its sign-in and models are removed.";
-  if (banked <= 0) return lead;
-  return `${lead} ${banked === 1 ? "1 banked reset goes" : `${banked} banked resets go`} with it.`;
+  const lead = t("fleet.harnessAuth.signModelsRemoved");
+  return banked <= 0 ? lead : sentences(lead, bankedGo(banked));
 }
 
 /** The harnesses that sign in with a provider's account (`ACCOUNT_HARNESSES`): Codex and Codex Security share OpenAI's. */
@@ -823,15 +843,15 @@ export function harnessesSharing(provider: string): string[] {
 export function signOutWords(label: string, provider: string, banked: number, added?: readonly string[]): { title: string; lead: string; name: string } {
   const ids = added?.map(harnessId);
   const sharing = harnessesSharing(provider).filter((h) => !ids || ids.includes(h));
-  if (sharing.length < 2) return { title: `Sign out of ${label}?`, lead: signOutLead(banked), name: `Sign out of ${label}` };
+  if (sharing.length < 2) return { title: t("fleet.harnessAuth.signOut", { label }), lead: signOutLead(banked), name: t("fleet.harnessAuth.signOut2", { label }) };
   const names = sharing.map(harnessName);
-  const who = names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  const resets = banked <= 0 ? "" : ` ${banked === 1 ? "1 banked reset goes" : `${banked} banked resets go`} with it.`;
+  const who = names.length === 2 ? t("fleet.overlay.and", { names: names[0]!, names2: names[1]! }) : t("fleet.overlay.and", { names: names.slice(0, -1).join(nameComma()), names2: names.at(-1)! });
   const account = PROVIDER_LABELS[provider] ?? label;
+  const shared = t(sharing.length === 2 ? "fleet.harnessAuth.allUseSignSigningOut.yes" : "fleet.harnessAuth.allUseSignSigningOut.no", { who });
   return {
-    name: `Sign out of ${account}`,
-    title: `Sign out of ${account}?`,
-    lead: `${who} ${sharing.length === 2 ? "both" : "all"} use this sign-in. Signing out removes it and its models from ${sharing.length === 2 ? "both" : "all of them"}.${resets}`,
+    name: t("fleet.harnessAuth.signOut3", { account }),
+    title: t("fleet.harnessAuth.signOut4", { account }),
+    lead: banked <= 0 ? shared : sentences(shared, bankedGo(banked)),
   };
 }
 
@@ -914,6 +934,10 @@ export function sourcesNow(harness: string, accounts: readonly Row[], routing: u
 }
 
 export const sourcesCount = (s: HarnessSources) => Number(s.account) + Number(s.pill_router) + s.providers.length;
+/** What a harness runs on now, told apart from anything else it could: its sources, or its one way in. */
+export const waysKey = (auth: Auth, sources: HarnessSources | undefined): string =>
+  sources ? JSON.stringify([sources.account, sources.pill_router, ...sources.providers]) : JSON.stringify([auth.mode, auth.mode === "api" ? auth.name : ""]);
+
 export const sameSources = (a: HarnessSources, b: HarnessSources) => a.account === b.account && a.pill_router === b.pill_router && a.providers.join("\u0001") === b.providers.join("\u0001");
 
 /** One source on or off: `account`, `pill_router`, or an API provider by name (a new one tried last). */
@@ -949,19 +973,9 @@ export function routerSourceArgs(harness: string, s: HarnessSources, on: boolean
 }
 
 /**
- * An API provider picked from a dropdown that says one, the first (the guide's): in place of that one where providers
- * are all the harness runs on, else beside its account and pill-router. First of the providers either way, so it is
- * the one tried and the one the dropdown says.
- */
-export function pickProvider(s: HarnessSources, provider: string): HarnessSources {
-  const kept = s.account || s.pill_router ? s.providers : s.providers.slice(1);
-  return { ...s, providers: [provider, ...kept.filter((p) => p !== provider)] };
-}
-
-/**
  * What a one-tap way in sends (the guide, the connect page): `harness.set_auth`, or for a harness on several sources
- * (`sources`: what it is on) the way added to them, as `harness.set_auth` would drop the rest (an API provider by
- * `pickProvider`). Null where the hub would refuse it.
+ * (`sources`: what it is on) the way added to them, as `harness.set_auth` would drop the rest: a second API provider
+ * joins the first, never takes its place. Null where the hub would refuse it.
  */
 export function wayInCommand(harness: string, mode: AuthMode, sources: HarnessSources | undefined, provider?: string): { name: "harness.set_auth" | "harness.set_sources"; args: Record<string, unknown> } | null {
   if (!sources) {
@@ -969,7 +983,7 @@ export function wayInCommand(harness: string, mode: AuthMode, sources: HarnessSo
     return args && { name: "harness.set_auth", args };
   }
   if (mode === "api" && !provider) return null;
-  const args = setSourcesArgs(harness, mode === "api" ? pickProvider(sources, provider!) : withSource(sources, mode, true));
+  const args = setSourcesArgs(harness, withSource(sources, mode === "api" ? { provider: provider! } : mode, true));
   return args && { name: "harness.set_sources", args: { ...args } };
 }
 

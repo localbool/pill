@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 const g = await load("shell/grouping");
 const sb = source("shell/Sidebar.tsx");
 const settle = source("shell/settle.tsx");
@@ -44,12 +45,14 @@ test("the groups' snapshot carries what a thread waits on, so Waiting needs no r
 test("the folds in order, each under its switch; Settled as before", () => {
   const alone = threads.lastIndexOf("<Show when={!half().alone()}>");
   const at = (s) => threads.indexOf(s);
-  assert.ok(alone > 0 && alone < at('<Fold name="Working"'), "the folds travel with their half");
-  assert.match(threads, /<Show when=\{sections\(\)\.working\}>\s*<Fold name="Working"/);
-  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\} peek=\{current\(\)\}>/);
-  assert.match(threads, /<Show when=\{!sections\(\)\.hideSnoozed\}>\s*<Fold name="Snoozed"/);
-  assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold name="Settled"/);
-  assert.ok(at('<Fold name="Working"') < at('<Fold name="Waiting"') && at('<Fold name="Waiting"') < at('<Fold name="Snoozed"') && at('<Fold name="Snoozed"') < at('<Fold name="Settled"'), "Working, Waiting, Snoozed, Settled");
+  assert.ok(alone > 0 && alone < at('<Fold id="working" name="Working"'), "the folds travel with their half");
+  // Closed, each keeps the row of the thread on screen, and none under a swipe back, which draws the list as it lands (#82840).
+  assert.match(threads, /<Show when=\{sections\(\)\.working\}>\s*<Fold id="working" name="Working" count=\{working\(\)\.length\} keys=\{working\(\)\} peek=\{keptRow\(\)\}>/);
+  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold id="waiting" name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\} peek=\{keptRow\(\)\}>/);
+  assert.match(sb, /const keptRow = \(\): string \| null => \(swipePeeking\(\) \? null : current\(\)\);/);
+  assert.match(threads, /<Show when=\{!sections\(\)\.hideSnoozed\}>\s*<Fold id="snoozed" name="Snoozed"/);
+  assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold id="settled" name="Settled"/);
+  assert.ok(at('<Fold id="working" name="Working"') < at('<Fold id="waiting" name="Waiting"') && at('<Fold id="waiting" name="Waiting"') < at('<Fold id="snoozed" name="Snoozed"') && at('<Fold id="snoozed" name="Snoozed"') < at('<Fold id="settled" name="Settled"'), "Working, Waiting, Snoozed, Settled");
   // A waiting row is a held row, out of the list's order, swept and picked within its own fold as a working one (#20442).
   assert.match(threads, /<HeldRow\s+id=\{key\}\s+project=\{props\.project\}\s+waiting\s+mark=[\s\S]*?sweep=\{waitingSweep\}\s+selected=\{selected\(\)\.has\(key\)\}/);
   assert.match(threads, /const waitingSweep = sweepOf\("waiting", waiting, foldOne\);/);

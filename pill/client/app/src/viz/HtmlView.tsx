@@ -43,6 +43,9 @@ import { toast } from "../kit/Toast";
 import { openAsk } from "../asks/openAsk";
 import { middleOf, panTo, zoomFit } from "./zoomFit";
 import { keepRefusedPageNote, refusedPageRev, takeRefusedPageNote } from "./refusedPageNotes";
+import "../i18n/catalogs/en/viz";
+import { t } from "../i18n/t";
+import { htmlLang } from "./bodyLang";
 
 /**
  * How long the frame's host page has to say it is ready before the view is shown as not loaded: it never does when the
@@ -216,12 +219,12 @@ export function ViewTrack(props: { label: string; value: string; choices: readon
 }
 
 const WIDTHS: readonly TrackChoice[] = [
-  { value: "desktop", label: "Desktop", icon: "i-laptop" },
-  { value: "mobile", label: "Mobile", icon: "i-phone" },
+  { value: "desktop", get label() { return t("viz.view.desktop"); }, icon: "i-laptop" },
+  { value: "mobile", get label() { return t("viz.view.mobile"); }, icon: "i-phone" },
 ];
 const THEMES: readonly TrackChoice[] = [
-  { value: "light", label: "Light", icon: "i-sun" },
-  { value: "dark", label: "Dark", icon: "i-moon" },
+  { value: "light", get label() { return t("viz.view.light"); }, icon: "i-sun" },
+  { value: "dark", get label() { return t("viz.view.dark"); }, icon: "i-moon" },
 ];
 
 /**
@@ -231,8 +234,8 @@ const THEMES: readonly TrackChoice[] = [
 export function HtmlViewTracks(props: { narrow: boolean; dark: boolean; onWidth: (w: "desktop" | "mobile") => void; onTheme: (t: "light" | "dark") => void; disabled?: boolean }): JSX.Element {
   return (
     <>
-      <ViewTrack label="Width" value={props.narrow ? "mobile" : "desktop"} choices={WIDTHS} disabled={props.disabled} onPick={(v) => props.onWidth(v === "mobile" ? "mobile" : "desktop")} />
-      <ViewTrack label="Theme" value={props.dark ? "dark" : "light"} choices={THEMES} disabled={props.disabled} onPick={(v) => props.onTheme(v === "dark" ? "dark" : "light")} />
+      <ViewTrack label={t("viz.view.width")} value={props.narrow ? "mobile" : "desktop"} choices={WIDTHS} disabled={props.disabled} onPick={(v) => props.onWidth(v === "mobile" ? "mobile" : "desktop")} />
+      <ViewTrack label={t("viz.view.theme")} value={props.dark ? "dark" : "light"} choices={THEMES} disabled={props.disabled} onPick={(v) => props.onTheme(v === "dark" ? "dark" : "light")} />
     </>
   );
 }
@@ -491,10 +494,10 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
       // Said here only while no other note's box is open (it would read as that note's); the toast says it either way.
       if (alive && !closed && !picked() && !picking() && !props.busy && pageSink()?.page === page) setWhy(refused);
       toast({
-        text: "Note not added",
-        subtitle: `“${short(text, 60)}” ${refused}`,
+        text: t("viz.view.noteNotAdded"),
+        subtitle: t("viz.view.refusedNote", { note: short(text, 60), why: refused }),
         tone: "fault",
-        actions: ask ? [{ label: "View", run: () => openAsk(ask, { under: null }) }] : undefined,
+        actions: ask ? [{ label: t("viz.view.look"), run: () => openAsk(ask, { under: null }) }] : undefined,
       });
     });
     return true;
@@ -549,7 +552,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   const made = createMemo(() => {
     if (!basis()) return { key: "", channel: "", html: "" };
     const key = token();
-    return { key, channel: token(), html: untrack(() => viewPage(spec(), props.persist === false ? null : loadState(props.thread, spec().id), key, dark(), !!props.fit, !full())) };
+    return { key, channel: token(), html: untrack(() => viewPage(spec(), props.persist === false ? null : loadState(props.thread, spec().id), key, dark(), !!props.fit, !full(), htmlLang(spec().html) || undefined)) };
   });
   let built = false;
   createEffect(made, () => {
@@ -718,21 +721,21 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     setSending(true);
     setWhy("");
     const failed = () => {
-      setWhy("Not sent. Try again.");
-      announce("Not sent. Try again.", { urgent: true });
+      setWhy(t("viz.view.notSentTryAgain"));
+      announce(t("viz.view.notSentTryAgain"), { urgent: true });
     };
     send("thread.send_attached", { thread: props.thread, events })
       .answer.then((a) => (a.ok ? setHeld([]) : failed()))
       .catch(failed)
       .finally(() => setSending(false));
   };
-  const title = () => spec().title ?? "View";
+  const title = () => spec().title ?? t("viz.view.untitled");
   /** A bar of the view's own: full screen always; inline with `tools`, unless its host draws them (`hideInlineBar`). */
   const ownBar = (inFull: boolean) => inFull || (!!props.tools && !gone() && !props.hideInlineBar);
   /** Inline in a host that draws its tools: the view is its page alone, with no card, bar or foot of its own. */
   const bare = (inFull: boolean) => !inFull && !!props.tools && !!props.hideInlineBar;
   /** What a note on an element is called here: a Note on an ask or a page, a Comment on a thread's draft. */
-  const noun = () => (props.to !== undefined ? "Note" : "Comment");
+  const noun = () => (props.to !== undefined ? t("viz.view.note") : t("viz.view.comment"));
   /**
    * Note (or Comment): pressed, the next element pressed in the page is picked. Among a bar's tools it keeps its word
    * (`swaps: false`), so nothing beside it moves as it is pressed: it is drawn pressed, and the page says what to pick
@@ -741,7 +744,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   const noteTool = (swaps: boolean) => (
     <button type="button" class={{ lk: true, on: picking() }} aria-pressed={picking() ? "true" : "false"} disabled={!picking() && !!props.busy} onClick={() => pick(!picking())}>
       <Ic i="i-pick" class="ic s" />
-      {swaps && picking() ? "Cancel" : noun()}
+      {swaps && picking() ? t("viz.view.cancel") : noun()}
     </button>
   );
   let scrimDown = false;
@@ -769,7 +772,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
             <span class="vzt">{spec().title}</span>
           </Show>
           <Show when={props.tools && !gone()}>
-            <div class="vtb" role="toolbar" aria-label={`${title()} view`}>
+            <div class="vtb" role="toolbar" aria-label={t("viz.view.titleView", { title: title() })}>
               <HtmlViewTracks narrow={narrow()} dark={dark()} onWidth={setChosen} onTheme={setTheme} />
               <Show when={notable() || !inFull}>
                 <span class="vta">
@@ -777,7 +780,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
                     <span class="vpk">{noteTool(false)}</span>
                   </Show>
                   <Show when={!inFull}>
-                    <button type="button" class="ib" ref={(el: HTMLButtonElement) => (fullButton = el)} aria-label="Full screen" title="Full screen" onClick={enterFull}>
+                    <button type="button" class="ib" ref={(el: HTMLButtonElement) => (fullButton = el)} aria-label={t("viz.view.fullScreen")} title={t("viz.view.fullScreen")} onClick={enterFull}>
                       <Ic i="i-full" class="ic s" />
                     </button>
                   </Show>
@@ -787,9 +790,9 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
           </Show>
           <Show when={inFull}>
             {/* Named by what it says (WCAG 2.5.3): "Done" is what a voice user asks for. */}
-            <button type="button" class="btn vhv-close" ref={(el: HTMLButtonElement) => (doneButton = el)} title="Leave full screen" onClick={leaveFull}>
+            <button type="button" class="btn vhv-close" ref={(el: HTMLButtonElement) => (doneButton = el)} title={t("viz.view.leaveFullScreen")} onClick={leaveFull}>
               <Ic i="i-x" class="ic s" />
-              Done
+              {t("viz.view.done")}
             </button>
           </Show>
         </div>
@@ -798,7 +801,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
         when={!gone()}
         fallback={
           <p class="vgo" role="status">
-            {stalled() ? "This view couldn’t be loaded." : "This view tried to open another page, so it was closed."}
+            {stalled() ? t("viz.view.thisViewCouldntBeLoaded") : t("viz.view.thisViewTriedToOpenAnother")}
           </p>
         }
       >
@@ -811,7 +814,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
               <div class="vph-i" role="group" aria-label={noun()}>
                 <span class="vph-w" role="status">
                   <Ic i="i-pick" class="ic s" />
-                  Pick an element
+                  {t("viz.view.pickAnElement")}
                 </span>
                 <Show when={!inFull && props.onWholeNote}>
                   <button
@@ -822,10 +825,10 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
                       props.onWholeNote?.();
                     }}
                   >
-                    Whole deliverable
+                    {t("viz.view.wholeDeliverable")}
                   </button>
                 </Show>
-                <button type="button" class="vph-x" aria-label="Cancel" title="Cancel" onClick={() => pick(false)}>
+                <button type="button" class="vph-x" aria-label={t("viz.view.cancel")} title={t("viz.view.cancel")} onClick={() => pick(false)}>
                   <Ic i="i-x" class="ic s" />
                 </button>
               </div>
@@ -895,16 +898,16 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
         {/* Only the count is a live region (Discard and Send, in one, would never be made inert behind a modal); a send
             refused is said by the app's announcer. */}
         <div class="vev">
-          <span class="vec" role="status">{held().length === 1 ? "1 choice to send" : `${held().length} choices to send`}</span>
+          <span class="vec" role="status">{held().length === 1 ? t("viz.view.n1ChoiceToSend") : t("viz.view.nChoicesToSend", { n: String(held().length) })}</span>
           <Show when={why()}>
             <span class="vew">{why()}</span>
           </Show>
           <span class="vea">
             <button type="button" class="btn" onClick={() => (setHeld([]), setWhy(""))}>
-              Discard
+              {t("viz.view.discard")}
             </button>
             <button type="button" class="btn pri" disabled={sending()} onClick={sendHeld}>
-              Send
+              {t("viz.view.send")}
             </button>
           </span>
         </div>

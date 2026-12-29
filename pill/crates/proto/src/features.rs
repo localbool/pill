@@ -142,6 +142,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // lets them in, whatever is said here; a hub from before it drops the
     // setting unsaid, so the app offers the switch only where this is said.
     stable("owner_sms_policy", "SMS from my number, a switch in the Assistant's New senders, and SMS from their number, one on a contact's page"),
+    // The record takes the place beside the pre-approval it confirms whatever
+    // is said here; a hub from before it drops the place unsaid, so there the
+    // app moves the pre-approval itself first.
+    stable("preapproval_new_place", "Another place chosen as a pre-approved sender is confirmed, where theirs is gone"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.
@@ -162,7 +166,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its nodes open terminals whatever is said here: unsaid, a
     // thread's own drawer is the one way to one.
     redpill("terminal", "Terminal: a screen of its own, and its launchers"),
-    redpill("vault_sync_ui", "Password manager sync in Settings, Vault"),
+    stable("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,
     // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
     hidden("vault_sync_dashlane", "Dashlane password manager sync (gated until live E2E passes)"),
@@ -175,17 +179,26 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
-    redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
+    // The hub and its agents' tools wait for it (`WayIn::offers_feature`): one
+    // that does not say it fills a login on the login's own sites alone, types
+    // none by computer use and gives no job one. Apart from what a node says
+    // it can do (`vault::VAULT_LOGIN_ANYWHERE_FEATURE`), asked besides.
+    redpill("vault_login_anywhere", "A vaulted login filled on any secure page, typed into apps and system prompts by computer use, and given to a job as a variable"),
+    stable("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     // A Mac alone, and one whose Pill says it can (the row's report says
     // which): unsaid, the app draws no Spotlight section and sends neither
     // of its commands.
-    redpill("spotlight_exclusions_ui", "Code and AI folders kept out of Spotlight, on a Mac's page in Settings"),
+    stable("spotlight_exclusions_ui", "Code and AI folders kept out of Spotlight, on a Mac's page in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     // The hub takes and keeps each of these settings whatever is said here;
     // one from before refuses them, so the app draws them only where said.
-    redpill("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
+    stable("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
+    // The hub waits for it too: unsaid, it reads no models.dev for an API
+    // provider's models, answers no `models.search`, and offers its agents
+    // no `models_search` ([`crate::reads::MODELS_SEARCH_FEATURE`]).
+    stable("provider_model_picker", "An API provider's models picked in the Add models sheet as it is added, with what models.dev knows of each"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).
@@ -202,11 +215,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
     // The hub answers `integration.profile_import` whatever is said here; one
     // from before does not know it, so the app offers it only where said.
-    redpill("integration_profile_import", "An integration set up in one click from another one's connected profile"),
+    stable("integration_profile_import", "An integration set up in one click from another one's connected profile"),
     // As the hosting CLIs: unsaid, the hub neither lists, suggests nor connects
     // Calendar & Contacts, and the app does not draw it (`pill-hub`'s
     // `integrations::STAGED_BUILT_IN_INTEGRATIONS`).
-    redpill("integration_vdirsyncer", "Calendar & Contacts, signed in to iCloud, Fastmail, Nextcloud, Google or any CalDAV server"),
+    stable("integration_vdirsyncer", "Calendar & Contacts, signed in to iCloud, Fastmail, Nextcloud, Google or any CalDAV server"),
     // Its agents' tools wait for it too: a hub that does not say it refuses
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
@@ -222,15 +235,15 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
     // A hub that does not say it runs no `mcp_poll` trigger, names none in
     // `integration_catalog` or on an integration's page, and refuses one to
-    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Hidden
-    // until one has run against each kind of server it is shipped for.
-    hidden("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
+    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Lived with
+    // on Redpill first, before every hub says it.
+    redpill("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
     // both, and `record_rows` of `snippets` (`WayIn::offers_feature`).
-    redpill("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
-    redpill("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
+    stable("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
+    stable("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
     stable("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
     // The hub reads a sent paste's marks whatever is said here
     // ([`crate::attach::sent_pastes`]); one from before shows them in a
@@ -258,7 +271,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
-    redpill("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    stable("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
     // The hub acts on it by itself: only where it is said does it ask its
     // machines for the folders besides a harness's own
     // (`wire::LookAround::more_sessions`).
@@ -280,11 +293,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
     // The app's alone: it reads the archive's own bytes by the ways it reads
     // any file's. Unsaid, a zip or a tar is a file with no preview.
-    redpill("deliverable_archive_browser", "A zip or tar opened in place: its files listed, filtered, previewed and downloaded one by one"),
+    stable("deliverable_archive_browser", "A zip or tar opened in place: its files listed, filtered, previewed and downloaded one by one"),
     // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
-    redpill("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    stable("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
     // The hub takes them whatever is said here (`ask.withdraw`'s
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
@@ -297,14 +310,14 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
     // The desktop app adds itself whatever is said here, when asked: unsaid,
     // nothing in the app asks it to.
-    redpill("linux_appimage_integration", "Add to Applications, for Pill's AppImage on Linux: a prompt on Home, and a section of Settings"),
+    stable("linux_appimage_integration", "Add to Applications, for Pill's AppImage on Linux: a prompt on Home, and a section of Settings"),
     // The hub answers everything it reads whatever is said here: unsaid, the
     // app keeps to the list, and opens no file to draw it.
     stable("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
     // The choice is the member's own (`ui_prefs.answers_only`), which the
     // hub takes whatever is said here: unsaid, the app neither offers it,
     // reads it nor folds a thing.
-    redpill("discussions_answers_only", "Answers only: a thread's finished replies with their work folded to one line"),
+    stable("discussions_answers_only", "Answers only: a thread's finished replies with their work folded to one line"),
     // The hub and its agents' tools read and write a Word file's tracked
     // changes and margin comments whatever is said here: unsaid, the app
     // draws neither on the page, and says both are kept as they are.
@@ -313,7 +326,41 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // its standard icon kept beside them; a hub from before them reads neither,
     // so the app draws and sends them only where this is said, and agents are
     // offered them only there (`tools::Catalog::without_view_badges`).
-    redpill("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
+    stable("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
+    // The hub acts on it by itself, and the app draws nothing of it: unsaid, a
+    // call of Web Browser's from another machine or a sandbox is held as any
+    // other is, where no browser starts. A machine says whether it can hold one
+    // (`integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`) whatever is
+    // said here.
+    redpill("integration_remote_browser_calls", "Web Browser for threads on other machines and in sandboxes, in a browser held on the machine that keeps it"),
+    // The hub keeps when each device was last seen, and tells its screens
+    // which are connected, whatever is said here. Unsaid, the app reads
+    // neither: a hub from before them never takes back a `connected` an app
+    // still holds from a newer one, nor moves a time on.
+    redpill("device_last_active", "Live Active now and Last active timestamps in Settings > Devices and Notifications"),
+    stable("cross_project_settings_propose", "Bundled settings proposals spanning multiple projects and workspace settings (up to 32 changes) with grouped review and one-click approval"),
+    // The hub takes and keeps `member.set_ui_prefs`'s `locale` whatever is
+    // said here; the app offers it, and speaks anything but English, and a
+    // thread's tool names it, only where this is said
+    // (`ui_prefs::I18N_CHINESE_FEATURE`).
+    hidden("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
+    // The hub takes a reference to one whatever is said here
+    // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
+    // the app offers a View only where both are said.
+    redpill("view_references", "A View cited with @, attached, or dragged from the sidebar into a message, and its chip and card"),
+    // The app draws cards in their second design, and agents are offered the
+    // `blocks` template (`cards::CardTemplate::Blocks`), only where this is
+    // said. A `blocks` card made while it was is kept, and read, as any other.
+    hidden("cards_ux_v2", "Cards drawn in their second design, and cards an agent composes of blocks"),
+    // A failed turn says it either way. Unsaid, the hub keeps and tells no
+    // address, and the app offers no card over the composer and no button to
+    // verify with. Said, the address is told to the workspace's owner alone.
+    redpill("antigravity_verification", "Antigravity's account verification: a card over the composer to verify, reconnect and retry"),
+    // The app draws a View of either kit whatever is said here, and the
+    // record keeps the kit each needs. Unsaid, the hub publishes no View that
+    // needs kit 3, and its guide and its lint are kit 2's
+    // (`sidebar_pages::SidebarPages::with_kit`).
+    hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -489,6 +536,11 @@ mod tests {
             crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE, "routines_ux_v2", "settings_search_ask_agent", "deliverable_thread_stepper",
             "ask_dismiss_attachments", "update_controls_v2", "roles_ux_v2", "docx_track_changes_ui", "inbox_row_chooser", "composer_ux_v2",
             "deliverables_library_v2", "sent_paste_chips", "agent_vault_writes", crate::integrations_exec::LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE,
+            crate::reads::MODELS_SEARCH_FEATURE,
+            crate::ui_prefs::APPEARANCE_FEATURE, "token_efficiency_settings_ui", "discussions_answers_only", "vault_sync_ui", "disk_retention_ui",
+            "integration_vdirsyncer", "integration_profile_import", "deliverable_archive_browser", "oauth_loopback_capture",
+            crate::command::CROSS_PROJECT_SETTINGS_FEATURE, crate::composer::SYNCED_SNIPPETS_FEATURE, crate::composer::SYNCED_DRAFTS_FEATURE,
+            crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -501,30 +553,6 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
-        }
-    }
-
-    /// Calendar & Contacts, until real accounts have signed in to it on
-    /// Redpill: said on its own, whatever is said of the hosting CLIs.
-    #[test]
-    fn calendar_and_contacts_is_offered_by_a_redpill_build_and_no_public_one() {
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:integration_vdirsyncer");
-        assert!(offers("0.1.1-redpill.49", None) && offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")) && !offers("0.1.1-redpill.49", Some("-integration_vdirsyncer")));
-        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && !offers(public, Some("integration_dev_clis_native_login")) && offers(public, Some("integration_vdirsyncer")), "{public}");
-        }
-    }
-
-    /// Being lived with on Redpill: a public build catches no sign-in's
-    /// return unless told to, by name or with the whole track.
-    #[test]
-    fn a_sign_ins_return_is_caught_by_a_redpill_build_and_no_public_one() {
-        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "oauth_loopback_capture").expect("in the table");
-        assert_eq!(feature.stage, FeatureStage::Redpill);
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
-        assert!(offers("1.0.1-redpill.1", None) && !offers("1.0.1-redpill.1", Some("-oauth_loopback_capture")));
-        for public in ["1.0.1", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some("oauth_loopback_capture")) && offers(public, Some("redpill")), "{public}");
         }
     }
 
@@ -546,48 +574,35 @@ mod tests {
         }
     }
 
-    /// The two are lived with on Redpill first: a public build keeps neither
-    /// for the member's other devices unless told to, and each is told apart
-    /// from the other.
+    /// Password manager sync is on every build; Dashlane, still hidden, comes
+    /// with it on none, whatever is said of the sync itself.
     #[test]
-    fn synced_snippets_and_drafts_are_offered_by_a_redpill_build_and_no_public_one() {
+    fn vault_sync_ui_is_offered_by_every_build_and_never_brings_dashlane() {
+        let stage = |id: &str| PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage);
+        assert_eq!((stage("vault_sync_ui"), stage("vault_sync_dashlane")), (Some(FeatureStage::Stable), Some(FeatureStage::Hidden)));
         let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
-        for (id, other) in [("synced_snippets", "synced_drafts"), ("synced_drafts", "synced_snippets")] {
-            assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
-            let without = format!("-{id}");
-            assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&without), id) && offers("1.0.1-redpill.1", Some(&without), other), "{id}");
-            for public in ["1.0.1", "1.0.0", "0.1.0-0123456789ab"] {
-                assert!(!offers(public, None, id) && !offers(public, Some(other), id), "{id} on {public}");
-                assert!(offers(public, Some(id), id) && offers(public, Some("redpill"), id), "{id} on {public}, told to");
+        for version in ["0.1.1-redpill.1", "1.0.1-redpill.6", "0.1.1", "1.0.0", "1.0.3", "0.1.0-0123456789ab"] {
+            assert!(offers(version, None, "vault_sync_ui") && !offers(version, Some("-vault_sync_ui"), "vault_sync_ui"), "{version}");
+            for told in [None, Some("vault_sync_ui"), Some("redpill"), Some("stable")] {
+                assert!(!offers(version, told, "vault_sync_dashlane"), "{version}, told {told:?}");
             }
         }
     }
 
-    /// Lived with on Redpill first: on a public build a zip or a tar is a file
-    /// with no preview unless told otherwise.
+    /// Lived with on Redpill first: a public build runs no trigger that polls
+    /// an MCP server's tool unless told to, by name or with the whole track,
+    /// and every build keeps the triggers that poll none.
     #[test]
-    fn an_archive_is_opened_in_place_by_a_redpill_build_and_no_public_one() {
-        const ID: &str = "deliverable_archive_browser";
+    fn a_tools_poll_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE;
+        const OTHERS: &str = crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE;
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.2-redpill.2", None) && !offers("1.0.2-redpill.2", Some(&format!("-{ID}"))));
-        assert!(!offers("1.0.2", None) && offers("1.0.2", Some(ID)));
-    }
-
-    /// Lived with on Redpill first: a public build's Vault draws no password
-    /// manager sync unless told to, and Dashlane, still hidden, does not come
-    /// with it on either.
-    #[test]
-    fn vault_sync_ui_is_offered_by_a_redpill_build_and_no_public_one() {
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "vault_sync_ui").map(|feature| feature.stage), Some(FeatureStage::Redpill));
         let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
-        for redpill in ["0.1.1-redpill.1", "0.1.1-redpill.50", "1.0.1-redpill.6"] {
-            assert!(offers(redpill, None, "vault_sync_ui") && !offers(redpill, Some("-vault_sync_ui"), "vault_sync_ui"), "{redpill}");
-            assert!(!offers(redpill, None, "vault_sync_dashlane"), "{redpill}");
-        }
-        for public in ["0.1.1", "1.0.0", "1.0.1", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None, "vault_sync_ui") && offers(public, Some("vault_sync_ui"), "vault_sync_ui"), "{public}");
-            assert!(!offers(public, Some("vault_sync_ui"), "vault_sync_dashlane"), "{public}");
+        let without = format!("-{ID}");
+        assert!(offers("1.0.2-redpill.2", None, ID) && !offers("1.0.2-redpill.2", Some(&without), ID) && offers("1.0.2-redpill.2", Some(&without), OTHERS));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None, ID) && !offers(public, Some(OTHERS), ID) && offers(public, None, OTHERS), "{public}");
+            assert!(offers(public, Some(ID), ID) && offers(public, Some("redpill"), ID), "{public}, told to");
         }
     }
 
@@ -630,26 +645,67 @@ mod tests {
         }
     }
 
-    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
+    /// Merged before every screen is translated: on neither track until its
+    /// wave is whole, and only where a hub is told to by name.
     #[test]
-    fn appearance_customization_is_offered_on_redpill_and_not_stable() {
-        let id = crate::ui_prefs::APPEARANCE_FEATURE;
-        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == id).expect("in the table");
-        assert_eq!(feature.stage, FeatureStage::Redpill);
-        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:appearance_customization");
-        assert!(says(Redpill, None) && !says(Redpill, Some("-appearance_customization")));
-        assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
+    fn chinese_is_hidden_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == crate::ui_prefs::I18N_CHINESE_FEATURE).expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:i18n_chinese");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
+            assert!(says(channel, Some("i18n_chinese")) && says(channel, Some("feat:i18n_chinese")), "{channel:?}");
+            assert!(!says(channel, Some("all,-i18n_chinese")), "{channel:?}");
+        }
     }
 
-    /// Until it has been lived with on Redpill, a public build draws a
-    /// View's row as it was, with no badge and no icon of its own.
+    /// Merged before the kit itself is: on neither track until the owner has
+    /// seen it, and only where a hub is told to by name.
     #[test]
-    fn view_badges_are_offered_by_a_redpill_build_and_no_public_one() {
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "sidebar_view_badges").map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:sidebar_view_badges");
-        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some("-sidebar_view_badges")));
+    fn views_kit_3_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "views_kit_3").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:views_kit_3");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
+            assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build says nothing of
+    /// when devices were last active, unless told to.
+    #[test]
+    fn when_devices_were_last_active_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "device_last_active";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
         for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some("sidebar_view_badges")), "{public}");
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+        }
+    }
+
+    #[test]
+    fn antigravitys_verification_card_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "antigravity_verification";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+        }
+    }
+    /// Until it has been lived with on Redpill, a public build offers no View
+    /// as a reference, unless told to. The frames' own word for it, that a hub
+    /// takes one, is said on either (`client::VIEW_REF_FEATURE`).
+    #[test]
+    fn a_view_as_a_reference_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "view_references";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
 
@@ -662,13 +718,14 @@ mod tests {
         assert!(!cards(Redpill, Some("-pill_link_cards")));
     }
 
-    /// Being lived with: a Redpill hub says it, a Stable one only when told.
+    /// Being lived with on Redpill: a public build opens no browser for
+    /// another machine or a sandbox unless it is told to.
     #[test]
-    fn the_appimages_menu_entry_is_said_on_redpill_alone() {
-        let id = "linux_appimage_integration";
+    fn a_browser_for_other_machines_is_a_redpill_hubs_alone() {
+        let id = crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE;
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
         let says = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
-        assert!(says("1.0.2-redpill.1", None) && !says("1.0.2-redpill.1", Some("-linux_appimage_integration")));
+        assert!(says("1.0.2-redpill.1", None) && !says("1.0.2-redpill.1", Some("-integration_remote_browser_calls")));
         for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
             assert!(!says(public, None) && says(public, Some(id)), "{public}");
         }

@@ -21,4 +21,5 @@ tokio = { version = "1", features = ["macros", "time"] }
 rusqlite = { version = ">=0.32, <0.38", features = ["bundled"] }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 tokio = { version = "1", features = ["rt", "test-util"] }

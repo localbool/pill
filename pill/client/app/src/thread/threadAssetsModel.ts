@@ -8,6 +8,10 @@ import { isCadImage } from "../deliverables/adapters/routing";
 import { directives, isFileHref, kindOf, pathOfHref } from "../files/fileLinks";
 import { mayCarryAttached, readAttached } from "../attach/format";
 import type { SentFile, SentNodeFile } from "../attach/format";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/thread";
 
 export type AssetCategory = "deliverable" | "chart" | "pdf" | "image" | "file";
 export type AssetFilter = "all" | AssetCategory;
@@ -97,9 +101,29 @@ export function pathCategory(path: string): AssetCategory {
   return k === "pdf" ? "pdf" : k === "picture" ? "image" : "file";
 }
 
+/** What each kind of file is called, by its English word, which is what the rules below tell them apart by. */
+const TYPE_SAYS = {
+  "Pull request": "thread.assets.pullRequest",
+  PDF: "thread.assets.pdf",
+  Image: "thread.assets.image",
+  Video: "thread.assets.video",
+  Audio: "thread.assets.audio",
+  Sheet: "thread.assets.sheet",
+  Slides: "thread.assets.slides",
+  Page: "thread.assets.page",
+  Doc: "thread.assets.doc",
+  Deliverable: "thread.assets.deliverable",
+  File: "thread.assets.file",
+} as const satisfies Record<string, Key>;
+type FileKind = keyof typeof TYPE_SAYS;
+
 /** What a file is, one word, from its type and name. */
 export function typeWord(mime: string | null | undefined, name: string, release: boolean | string = false): string {
-  if (release) return typeof release === "string" ? release : "App build";
+  if (release) return typeof release === "string" ? release : t("thread.deliverable.appBuild");
+  return t(TYPE_SAYS[kindOfFile(mime, name)]);
+}
+
+function kindOfFile(mime: string | null | undefined, name: string): FileKind {
   const m = (mime ?? "").toLowerCase();
   // A forge's pull request kept by the hub (NI-W2): its JSON snapshot is a pull request to the person, never a file.
   if (m.split(";")[0]!.trim() === "application/vnd.pill.pull-request+json") return "Pull request";
@@ -116,14 +140,18 @@ export function typeWord(mime: string | null | undefined, name: string, release:
 }
 
 const fileType = (category: AssetCategory, name: string, mime?: string | null): string => {
-  if (category === "pdf") return "PDF";
-  if (category === "image") return "Image";
-  const w = typeWord(mime, name);
-  return w === "Deliverable" ? "File" : w;
+  if (category === "pdf") return t("thread.assets.pdf");
+  if (category === "image") return t("thread.assets.image");
+  const w = kindOfFile(mime, name);
+  return t(TYPE_SAYS[w === "Deliverable" ? "File" : w]);
 };
+
+/** The kinds of chart a reply may draw (`viz/geometry.ts`); any other is said as its spec writes it. */
+const CHART_SAYS = { bar: "thread.assets.bar", line: "thread.assets.line", area: "thread.assets.area", donut: "thread.assets.donut", stat: "thread.assets.stat" } as const satisfies Record<string, Key>;
 
 const chartWord = (kind: unknown): string => {
   const k = typeof kind === "string" ? kind.trim() : "";
+  if (Object.hasOwn(CHART_SAYS, k)) return t(CHART_SAYS[k as keyof typeof CHART_SAYS]);
   return k ? `${k.charAt(0).toUpperCase()}${k.slice(1)}` : "";
 };
 
@@ -146,9 +174,9 @@ export function linkedFiles(text: string): Array<{ path: string; name: string; c
 /** Each turn's own assets as last read, by its key: read again only once its words or its files change. */
 export type AssetCache = Map<string, { sig: string; list: Asset[] }>;
 
-/** What a turn's assets are read from, as one string: the same string, the same assets. */
+/** What a turn's assets are read from, as one string: the same string, the same assets. Their types are words, so the language too. */
 const signature = (t: AssetTurn): string =>
-  `${t.kind}\u0000${t.at}\u0000${mayCarryAttached(t) ? 1 : 0}\u0000${t.text ?? ""}\u0000${(t.files ?? []).map((f) => f.id).join(",")}\u0000${(t.texts ?? []).join("\u0001")}`;
+  `${localeNow()}\u0000${t.kind}\u0000${t.at}\u0000${mayCarryAttached(t) ? 1 : 0}\u0000${t.text ?? ""}\u0000${(t.files ?? []).map((f) => f.id).join(",")}\u0000${(t.texts ?? []).join("\u0001")}`;
 
 /** What one turn holds, last drawn first: an agent's charts, tables, views and the PDFs and pictures it linked; a message's files. */
 export function turnAssets(turn: AssetTurn): Asset[] {
@@ -163,7 +191,7 @@ export function turnAssets(turn: AssetTurn): Asset[] {
           const p = part.directive.path;
           if (!p) continue;
           if (kindOf(p) === "html") {
-            found.push({ key: `v:${turn.key}:view:${views}`, category: "chart", name: nameOf(p), type: "View", tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "view", nth: views++, title: nameOf(p) } });
+            found.push({ key: `v:${turn.key}:view:${views}`, category: "chart", name: nameOf(p), type: t("thread.assets.view"), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "view", nth: views++, title: nameOf(p) } });
           } else {
             const cat = pathCategory(p);
             if (cat !== "file") found.push({ key: `n::${p}`, category: cat, name: nameOf(p), type: fileType(cat, p), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "node", path: p, node: null } });
@@ -173,18 +201,18 @@ export function turnAssets(turn: AssetTurn): Asset[] {
         for (const piece of split(part.text)) {
           if (piece.kind === "chart") {
             const spec = (piece.spec ?? {}) as { title?: unknown; kind?: unknown };
-            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : "Chart";
+            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : t("thread.assets.chart");
             const kind = chartWord(spec.kind);
-            found.push({ key: `v:${turn.key}:chart:${charts}`, category: "chart", name: title, type: "Chart", tokens: kind ? [kind] : [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "chart", nth: charts++, title } });
+            found.push({ key: `v:${turn.key}:chart:${charts}`, category: "chart", name: title, type: t("thread.assets.chart"), tokens: kind ? [kind] : [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "chart", nth: charts++, title } });
           } else if (piece.kind === "table") {
             const spec = (piece.spec ?? {}) as { title?: unknown; rows?: unknown };
-            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : "Table";
+            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : t("thread.assets.table");
             const rows = Array.isArray(spec.rows) ? spec.rows.length : 0;
-            found.push({ key: `v:${turn.key}:table:${tables}`, category: "chart", name: title, type: "Table", tokens: rows ? [`${rows} ${rows === 1 ? "row" : "rows"}`] : [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "table", nth: tables++, title } });
+            found.push({ key: `v:${turn.key}:table:${tables}`, category: "chart", name: title, type: t("thread.assets.table"), tokens: rows ? [rows === 1 ? t("thread.assets.rows.one") : t("thread.assets.rows.many", { n: String(rows) })] : [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "table", nth: tables++, title } });
           } else if (piece.kind === "view") {
             const spec = (piece.spec ?? {}) as { title?: unknown };
-            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : "View";
-            found.push({ key: `v:${turn.key}:view:${views}`, category: "chart", name: title, type: "View", tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "view", nth: views++, title } });
+            const title = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : t("thread.assets.view");
+            found.push({ key: `v:${turn.key}:view:${views}`, category: "chart", name: title, type: t("thread.assets.view"), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "viz", viz: "view", nth: views++, title } });
           } else if (piece.kind === "md") {
             for (const f of linkedFiles(piece.text)) found.push({ key: `n::${f.path}`, category: f.category, name: f.name, type: fileType(f.category, f.path), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "node", path: f.path, node: null } });
           }
@@ -208,7 +236,7 @@ export function turnAssets(turn: AssetTurn): Asset[] {
   }
   for (const f of kept) {
     const cat = keptCategory(f);
-    found.push({ key: `k:${f.id}`, category: cat, name: f.name || "File", type: fileType(cat, f.name, f.mime), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "kept", id: f.id, name: f.name } });
+    found.push({ key: `k:${f.id}`, category: cat, name: f.name || t("thread.assets.file"), type: fileType(cat, f.name, f.mime), tokens: [], at: turn.at, turnKey: turn.key, open: { kind: "kept", id: f.id, name: f.name } });
   }
   return found;
 }
@@ -236,12 +264,12 @@ export function buildAssets(i: {
   };
   for (const d of i.deliverables) {
     const tokens: string[] = [];
-    if (d.beside) tokens.push("Beside");
-    if (d.proposed) tokens.push("Proposed");
-    if (d.revision_count > 1) tokens.push(`Rev ${d.revision_count}`);
+    if (d.beside) tokens.push(t("thread.assets.beside"));
+    if (d.proposed) tokens.push(t("thread.assets.proposed"));
+    if (d.revision_count > 1) tokens.push(t("thread.deliverable.rev", { n: String(d.revision_count) }));
     if (d.signature) tokens.push(d.signature);
     add(
-      { key: `d:${d.id}`, category: "deliverable", name: d.name || "Deliverable", type: typeWord(d.media_type, d.name, d.release), tokens, at: d.updated_at, turnKey: d.turnKey ?? null, open: { kind: "deliverable", id: d.id } },
+      { key: `d:${d.id}`, category: "deliverable", name: d.name || t("thread.assets.deliverable"), type: typeWord(d.media_type, d.name, d.release), tokens, at: d.updated_at, turnKey: d.turnKey ?? null, open: { kind: "deliverable", id: d.id } },
       d.path ? `n:${d.node ?? ""}:${d.path}` : null,
       // A link to its path that names no machine is the same file, unless it lies on another machine than the thread's.
       d.path && (!d.node || !own || d.node === own) ? `n::${d.path}` : null,
@@ -284,14 +312,14 @@ export function sameAssets(a: readonly Asset[], b: readonly Asset[]): boolean {
   return true;
 }
 
-const CATEGORY_LABEL: Readonly<Record<AssetCategory, string>> = { deliverable: "Deliverables", chart: "Charts", pdf: "PDFs", image: "Images", file: "Files" };
+const CATEGORY_LABEL = { deliverable: "thread.assets.deliverables", chart: "thread.assets.charts", pdf: "thread.assets.pdfs", image: "thread.assets.images", file: "thread.assets.files" } as const satisfies Record<AssetCategory, Key>;
 const CATEGORY_ORDER: readonly AssetCategory[] = ["deliverable", "chart", "pdf", "image", "file"];
 
 /** The drawer's filter pills: All, then only the categories the thread has, each with its count. */
 export function assetFilters(list: readonly Asset[]): Array<{ id: AssetFilter; label: string; count: number }> {
   const n = new Map<AssetCategory, number>();
   for (const a of list) n.set(a.category, (n.get(a.category) ?? 0) + 1);
-  return [{ id: "all" as AssetFilter, label: "All", count: list.length }, ...CATEGORY_ORDER.filter((c) => n.get(c)).map((c) => ({ id: c as AssetFilter, label: CATEGORY_LABEL[c], count: n.get(c)! }))];
+  return [{ id: "all" as AssetFilter, label: t("thread.assets.all"), count: list.length }, ...CATEGORY_ORDER.filter((c) => n.get(c)).map((c) => ({ id: c as AssetFilter, label: t(CATEGORY_LABEL[c]), count: n.get(c)! }))];
 }
 
 /** The list under a pill and the words typed in the filter field (its name or its type, any case). */
@@ -304,4 +332,4 @@ export function filterAssets(list: readonly Asset[], filter: AssetFilter, query 
 export const FILTER_FIELD_FROM = 8;
 
 /** The header button's name: what it opens and how many, never a sentence. */
-export const assetsLabel = (n: number): string => `Deliverables and files, ${n}`;
+export const assetsLabel = (n: number): string => t("thread.assets.titleCount", { n: String(n) });

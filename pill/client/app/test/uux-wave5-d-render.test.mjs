@@ -37,6 +37,10 @@ const STUBS = {
     export const place = () => ({ project: null, screen: { kind: "none" } });
     export const onAddressChange = () => () => {};
     export const stepInFlight = () => false;`,
+  // A page's trail reads the app's structure: none here.
+  "shell/ScreenTrail": `export const ScreenTrail = () => null;`,
+  "kit/Crumbs": `export const Crumbs = () => null;`,
+  "shell/breadcrumbs": `export const climb = () => {}; export const sayAbove = () => () => {}; export const isCrumbOf = () => false; export const nameCrumb = () => {}; export const leaveInPlace = async () => {};`,
   "shell/IconPicker": `export const IconPicker = () => "[icon picker]";`,
   "settings/Settings": `export const openSystem = () => {}; export const useSettings = () => () => [];`,
   "settings/Places": `export const BuildWithAgent = (p) => p.label;`,
@@ -48,6 +52,8 @@ const STUBS = {
   "board/RoleBotAvatar": `export const RoleBotAvatar = () => null;`,
   // The kit's Page draws the sync's words and its offline bar: none here (the real module reads the window, via the theme).
   "shell/InitialSync": `export const SyncChromeStatus = () => null; export const SyncOfflineBar = () => null;`,
+  // The theme shown, which the real module reads off the window as it loads: a View's icon is drawn for it (`ViewIcon`).
+  theme: `export const mode = () => "ink"; export const theme = () => "dark";`,
   // The device's picture store (IndexedDB), read by \`ui.tsx\`'s pictures: none here.
   pictures: `
     export const usePicture = () => () => null;
@@ -139,7 +145,7 @@ test("ProjectPage, drawn: one page in the kit's Page, the sections in order, eve
   for (const n of ["How often, Hive check-in", "How often, Wiki review", "Disable when inactive, Hive check-in", "Disable when inactive, Wiki review", "Disable when inactive, Hive check-in help", "Disable when inactive, Wiki review help"]) assert.ok(html.includes(`aria-label="${n}"`), n);
   assert.ok(count(html, /class="u-switch"/g) >= 5, "the kit's switch");
   // Every ledger row ends in its control (A21).
-  const rows = html.split(/<div class="pjr" data-a21>/).slice(1);
+  const rows = html.split(/<div class="pjr" data-a21[^>]*>/).slice(1);
   assert.ok(rows.length >= 8, `${rows.length} rows`);
   for (const r of rows) {
     const row = r.slice(0, r.indexOf("</div>"));

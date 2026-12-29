@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const API_RS = readFileSync(resolve(here, "../../../crates/proto/src/api.rs"), "utf8");
@@ -242,18 +243,18 @@ const P = await load("thread/pickRows");
 test("P2-1: signing out of a sign-in Codex and Codex Security share names the account and says both lose it", () => {
   assert.deepEqual(H.harnessesSharing("codex"), ["codex", CS]);
   assert.deepEqual(H.harnessesSharing("claude"), ["claude-code"]);
-  for (const label of ["Codex", "Codex Security", "OpenAI"]) {
+  for (const label of ["ChatGPT", "Codex Security", "OpenAI"]) {
     const w = H.signOutWords(label, "codex", 0);
     assert.equal(w.title, "Sign out of OpenAI?", label);
-    assert.equal(w.lead, "Codex and Codex Security both use this sign-in. Signing out removes it and its models from both.", label);
+    assert.equal(w.lead, "ChatGPT and Codex Security both use this sign-in. Signing out removes it and its models from both.", label);
   }
-  assert.equal(H.signOutWords("Codex", "codex", 1).lead, "Codex and Codex Security both use this sign-in. Signing out removes it and its models from both. 1 banked reset goes with it.");
+  assert.equal(H.signOutWords("ChatGPT", "codex", 1).lead, "ChatGPT and Codex Security both use this sign-in. Signing out removes it and its models from both. 1 banked reset goes with it.");
   assert.match(H.signOutWords("Codex Security", "codex", 3).lead, / 3 banked resets go with it\.$/);
   assert.equal(H.signOutWords("Codex Security", "codex", 0).name, "Sign out of OpenAI", "the button says what the confirm asks");
   // A sign-in one harness has alone reads as before.
-  assert.deepEqual(H.signOutWords("Claude Code", "claude", 0), { title: "Sign out of Claude Code?", lead: H.signOutLead(0), name: "Sign out of Claude Code" });
-  assert.deepEqual(H.signOutWords("Muse Code", "muse", 2), { title: "Sign out of Muse Code?", lead: H.signOutLead(2), name: "Sign out of Muse Code" });
-  for (const n of [0, 1, 3]) assert.ok(!/[·—–]/.test(H.signOutWords("Codex", "codex", n).lead));
+  assert.deepEqual(H.signOutWords("Claude", "claude", 0), { title: "Sign out of Claude?", lead: H.signOutLead(0), name: "Sign out of Claude" });
+  assert.deepEqual(H.signOutWords("Muse", "muse", 2), { title: "Sign out of Muse?", lead: H.signOutLead(2), name: "Sign out of Muse" });
+  for (const n of [0, 1, 3]) assert.ok(!/[·—–]/.test(H.signOutWords("ChatGPT", "codex", n).lead));
 });
 
 test("P2-2: a custom API provider at the workspace's pill-router is held to pill-router's rule under Codex Security", () => {
@@ -323,14 +324,14 @@ test("M1 and M4: provider sheets never scope Codex Security to a Google provider
 
 test("P2-B: the shared sign-out words name both harnesses only where the workspace has added both", () => {
   // Only Codex added: Codex Security shares nothing yet, so Codex's own words.
-  assert.deepEqual(H.signOutWords("Codex", "codex", 0, ["codex", "claude-code"]), { title: "Sign out of Codex?", lead: H.signOutLead(0), name: "Sign out of Codex" });
-  assert.deepEqual(H.signOutWords("Codex", "codex", 2, ["Codex"]), { title: "Sign out of Codex?", lead: H.signOutLead(2), name: "Sign out of Codex" });
+  assert.deepEqual(H.signOutWords("ChatGPT", "codex", 0, ["codex", "claude-code"]), { title: "Sign out of ChatGPT?", lead: H.signOutLead(0), name: "Sign out of ChatGPT" });
+  assert.deepEqual(H.signOutWords("ChatGPT", "codex", 2, ["ChatGPT"]), { title: "Sign out of ChatGPT?", lead: H.signOutLead(2), name: "Sign out of ChatGPT" });
   // Both added (by any name they go by): the account's name, and both lose it.
   for (const added of [["codex", CS], ["Codex", "Codex Security", "opencode"], ["codex@0.97", "codex_security"]]) {
-    const w = H.signOutWords("Codex", "codex", 1, added);
+    const w = H.signOutWords("ChatGPT", "codex", 1, added);
     assert.equal(w.title, "Sign out of OpenAI?", JSON.stringify(added));
     assert.equal(w.name, "Sign out of OpenAI", JSON.stringify(added));
-    assert.equal(w.lead, "Codex and Codex Security both use this sign-in. Signing out removes it and its models from both. 1 banked reset goes with it.", JSON.stringify(added));
+    assert.equal(w.lead, "ChatGPT and Codex Security both use this sign-in. Signing out removes it and its models from both. 1 banked reset goes with it.", JSON.stringify(added));
   }
   // None of them added yet (the account's own page): as any single sign-in.
   assert.equal(H.signOutWords("OpenAI", "codex", 0, []).title, "Sign out of OpenAI?");
@@ -417,7 +418,7 @@ test("an OpenAI sign-in's own page speaks for Codex Security where the workspace
   assert.equal(H.accountPageHarness(signIn("claude", "claude", []), [CS]), "claude-code", "a sign-in no other harness shares");
   assert.equal(H.accountPageHarness({ name: "x", kind: "sign_in", provider: "nobody" }, [CS]), null);
   // The page passes it the harnesses added, never Codex's own where Codex is not.
-  const src = readFileSync(resolve(here, "../src/settings/Harnesses.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(here, "../src/settings/Harnesses.tsx"), "utf8"));
   const page = src.slice(src.indexOf("export function AccountPage("), src.indexOf("const seenAccounts"));
   assert.match(page, /accountPageHarness\(a\(\)!, added\(\)\)/);
   assert.doesNotMatch(page, /harnessOfAccount\(/);
@@ -426,7 +427,7 @@ test("an OpenAI sign-in's own page speaks for Codex Security where the workspace
 test("the OpenAI preset the app falls back on serves Codex Security, as the hub's does", async () => {
   const A = await load("settings/authModel");
   const openai = A.API_PRESETS.find((p) => p.preset === "openai");
-  assert.deepEqual(openai.harnesses, ["codex", "opencode", "codex-security"]);
+  assert.deepEqual(openai.harnesses, ["codex", "opencode", "codex-security", "pi"]);
 });
 
 // ------------------------------------------------------------------ CS-5 Visual QA: its name, its words, its mark
@@ -437,7 +438,7 @@ test("the OpenAI preset the app falls back on serves Codex Security, as the hub'
 const SRC = resolve(here, "../src");
 const tsc = (await import("typescript")).default;
 const pure = (rel, from, to, names, head = "", scope = {}) => {
-  const src = readFileSync(resolve(SRC, rel), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
   const a = src.indexOf(from);
   const b = src.indexOf("\n}\n", src.indexOf(to, a)) + 3;
   assert.ok(a >= 0 && b > a, `${names} found in ${rel}`);
@@ -451,11 +452,12 @@ const { harnessItems } = pure(
   "export function harnessItems",
   "harnessItems",
   'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));',
+  { harnessId: H.harnessId },
 );
 
 test("CS-5: every name Codex Security goes by wears its own mark, never Codex's, and Codex keeps its own", () => {
   for (const n of ["codex-security", "codex_security", "Codex Security", "codex-security@0.13.0", "codexsecurity", "CODEX-SECURITY"]) assert.equal(markOf(n), CS, n);
-  for (const n of ["codex", "Codex", "codex@0.42.0", "codex-cu"]) assert.equal(markOf(n), "pg-codex", n);
+  for (const n of ["codex", "Codex", "ChatGPT", "chatgpt", "codex@0.42.0", "codex-cu"]) assert.equal(markOf(n), "pg-codex", n);
   assert.equal(markOf("claude-code"), "pg-claude");
   assert.equal(markOf(""), null);
 });
@@ -470,7 +472,7 @@ test("CS-5: Settings → Harnesses names Codex Security and says what it is, lis
   // Not yet added: listed all the same, once, after Codex.
   const listed = harnessItems([]).map((i) => i.label);
   assert.equal(listed.filter((l) => l === "Codex Security").length, 1);
-  assert.equal(listed.indexOf("Codex Security"), listed.indexOf("Codex") + 1);
+  assert.equal(listed.indexOf("Codex Security"), listed.indexOf("ChatGPT") + 1);
   assert.equal(harnessItems([{ name: "codex-security" }]).filter((i) => i.label === "Codex Security").length, 1, "never twice once added");
 });
 
@@ -478,6 +480,21 @@ const { codexSecurityMark } = pure("ui.tsx", "let shieldSeq", "export function c
 const { modelsIndex } = pure("settings/Harnesses.tsx", "export function modelsIndex", "export function modelsIndex", "modelsIndex", "", {
   harnessLabels: () => [],
   providerNamesRead: () => [],
+});
+
+test("a harness goes by its name now, and a row or a machine that still says the one before reads as the same harness", () => {
+  for (const [id, label, before] of [["claude-code", "Claude", "Claude Code"], ["codex", "ChatGPT", "Codex"], ["muse", "Muse", "Muse Code"]]) {
+    for (const n of [id, label, before]) {
+      const items = harnessItems([{ name: n }]);
+      assert.equal(items[0].label, label, n);
+      assert.equal(items.filter((i) => i.label === label).length, 1, `${n}: listed once`);
+      assert.equal(M.harnessLabel(n), label, n);
+    }
+  }
+  const muse = harnessItems([{ name: "muse" }])[0];
+  assert.equal(muse.desc, "Meta's coding agent.");
+  assert.equal(harnessItems([{ name: "My Harness" }])[0].label, "My Harness", "one a member added keeps its own");
+  assert.equal(markOf("My ChatGPT helper"), "i-server", "a member's harness is never drawn as another's");
 });
 
 test("CS-5: <Pg> draws the owner's Variant A shield from Pill Pal's own data, each with its own gradient id", () => {
@@ -503,7 +520,7 @@ test("CS-5: <Pg> draws the owner's Variant A shield from Pill Pal's own data, ea
   assert.equal(new Set(ids).size, ids.length, "each drawing its own gradient id");
 
   // And <Pg> draws it, for Codex Security.
-  const ui = readFileSync(resolve(SRC, "ui.tsx"), "utf8");
+  const ui = asEnglish(readFileSync(resolve(SRC, "ui.tsx"), "utf8"));
   assert.match(ui, /id\(\) === "codex-security" \? \(\s*<CodexSecurityMark \/>/, "Pg draws it for Codex Security");
   assert.match(ui, /=\s*codexSecurityMark\(\)/, "CodexSecurityMark draws from codexSecurityMark()");
 });

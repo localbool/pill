@@ -39,14 +39,62 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use pill_proto::vault::{
     OneTimeSecret, SecretKind, VaultLockSettings, VaultUnlockAction, VAULT_PASSWORD_FEATURE, VAULT_SETTINGS_IDLE_MS, VAULT_SETTINGS_TOKEN_PREFIX, VAULT_UNLOCK_THROUGH, VAULT_UNLOCK_TTL_MS,
 };
-use pill_proto::{Actor, AnswerValue, Applied, Ask, AskId, AskState, Command, Envelope, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{
+    Actor, AnswerValue, Applied, Ask, AskId, AskState, AskUnlockKind, Command, Envelope, EventKind, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, RowKind, ThreadId, Workspace, WORKSPACE_KEY,
+};
 use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
-use crate::keys::Keys;
+use crate::keys::{Keys, Typed};
 use crate::record::Record;
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
+
+/// Keeps each waiting `vault_unlock` part's kind its item's own: it is
+/// stamped as the part is raised, and the item may be saved as another kind
+/// while the part waits. Looked over once at the start (an item saved as the
+/// hub stopped), then for each item [`Keys::on_secret_change`] names, by
+/// whichever way it was written, and each ask raised or taken back (its item
+/// saved as it was stamped, or once it was answered).
+///
+/// Only what is shown: an unlock reads the item's kind for itself. And only
+/// to an asker that may still know of the item, as when it was raised.
+pub(crate) fn listen(way: &Arc<WayIn>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Moved>();
+    let _ = tx.send(Moved::All);
+    let asked = tx.clone();
+    way.record.subscribe(move |events| {
+        for event in events {
+            if event.row.kind == RowKind::Ask && matches!(event.kind, EventKind::AskRaised | EventKind::AskTakenBack) {
+                let _ = asked.send(Moved::Ask(event.row.id.clone()));
+            }
+        }
+    });
+    way.keys.on_secret_change(move |name| {
+        let _ = tx.send(Moved::Item(name.to_owned()));
+    });
+    let weak = Arc::downgrade(way);
+    tokio::spawn(async move {
+        while let Some(first) = rx.recv().await {
+            let Some(way) = weak.upgrade() else { return };
+            // Many at once (a sync, a password turned on) are one look.
+            let mut moved = vec![first];
+            while let Ok(next) = rx.try_recv() {
+                moved.push(next);
+            }
+            way.unlock_kinds_shown(&moved).await;
+        }
+    });
+}
+
+/// What [`listen`] heard may leave a waiting unlock saying another kind.
+enum Moved {
+    All,
+    /// An ask, by its id.
+    Ask(String),
+    /// An item, by the name it is kept under.
+    Item(String),
+}
 
 /// Passwords hashed at once: each takes 64 MiB, so a burst of guesses waits
 /// rather than taking the machine's memory.
@@ -704,6 +752,21 @@ impl From<NotOpened> for Rejected {
     }
 }
 
+/// An item its asker may not know of, or that is not there: told alike.
+fn not_kept(secret: &str) -> Rejected {
+    Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"))
+}
+
+/// The item `part` asks to unlock, and for what use: a `vault_unlock`'s, or
+/// a spend's card.
+pub(crate) fn unlocks_item(part: &pill_proto::ask::Part) -> Option<(&str, VaultUnlockAction)> {
+    match &part.spec {
+        PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
+        PartSpec::Spend { card: Some(card), .. } => Some((card.trim(), VaultUnlockAction::CardFill)),
+        _ => None,
+    }
+}
+
 fn failed(error: impl std::fmt::Display) -> Rejected {
     Rejected::Failed { error: error.to_string() }
 }
@@ -753,6 +816,11 @@ impl Keys {
     /// [`Keys::while_lock_is`]. A wrong try is counted, in `keys.db`; after
     /// [`FREE_TRIES`] in a row each next one waits, longer each time, however
     /// often the hub is started anew meanwhile.
+    ///
+    /// Refused while a move copies the hub, and once it has moved: a try
+    /// counted here alone would be one more to guess with there. The move is
+    /// held off only as the count is written, never while a password is
+    /// checked.
     pub(crate) async fn vault_open(&self, proof: Proof, now: Millis) -> Result<Opened, NotOpened> {
         let broken = |err: String| NotOpened::Other(failed(err));
         // One at a time: tries sent all at once are each held to the wait
@@ -765,7 +833,10 @@ impl Keys {
         let now = self.unlocks.now().map_or(now, |clock| clock.max(now));
         // Counted before it is checked: a caller gone, or a hub stopped,
         // before it is known to be wrong has had its try.
-        let was = self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?;
+        let was = {
+            let _writing = self.writing().await.map_err(NotOpened::Other)?;
+            self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?
+        };
         let recovery = matches!(proof, Proof::Recovery(_));
         #[cfg(test)]
         let held = self.unlocks.held.lock().unwrap().take();
@@ -782,11 +853,13 @@ impl Keys {
         .map_err(broken)?;
         match opened {
             Ok(opened) => {
+                let _writing = self.writing().await.map_err(NotOpened::Other)?;
                 self.vault_tries_are(Tries::default()).map_err(broken)?;
                 Ok(opened)
             }
             Err(OpenFailed::Wrong) => Err(NotOpened::Wrong { recovery }),
             Err(OpenFailed::Broken(why)) => {
+                let _writing = self.writing().await.map_err(NotOpened::Other)?;
                 self.vault_tries_are(was).map_err(broken)?;
                 Err(broken(why))
             }
@@ -913,6 +986,12 @@ pub(crate) async fn unlocked(record: &Record, keys: &Keys, wanted: Use<'_>, now:
     Err(vault_locked_err(wanted.secret))
 }
 
+/// Why a job that waited is not given a login on its unlock once the Vault
+/// password is off: no unlock is to be had then, nor needed.
+fn unlock_ended_with_lock(name: &str) -> String {
+    format!("the unlock `{name}` was to be given on ended when the Vault password was turned off: start the job again")
+}
+
 /// What one job is given of the vault while it is locked: each item's
 /// value by its name, held from when the job is taken until its command is
 /// handed over. Dropped before that (its machine away, its sandbox never
@@ -925,6 +1004,14 @@ pub(crate) struct JobUnlocks {
 }
 
 impl JobUnlocks {
+    /// Whether `name` is unlocked and its manager's to fetch: it has no
+    /// value here.
+    pub(crate) fn is_jit(&self, name: &str) -> bool {
+        self.leases.iter().any(|lease| lease.secret == name && matches!(lease.material, Material::Jit))
+    }
+
+    /// What was sealed under `name`, as it was: a login's whole, never its
+    /// password alone.
     pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.leases.iter().find(|lease| lease.secret == name).and_then(|lease| match &lease.material {
             Material::Value(value) => Some(value.as_str()),
@@ -935,30 +1022,33 @@ impl JobUnlocks {
     /// Whether the owner's yes to each still stands, right before a job that
     /// waited (for a provider, for its folder) is handed them: its ask not
     /// withdrawn nor taken back, its four hours not over, its secret and
-    /// the lock not changed. Why not, else.
-    pub(crate) async fn stand(&self, record: &Record) -> Result<(), String> {
-        // Turned off since, the password holds nothing back.
-        if !self.keys.vault_lock_on() {
-            return Ok(());
-        }
+    /// the lock not changed. Why not, else. Turned off since, the password
+    /// holds back no plain secret; but the unlock of one of `logins` ended
+    /// with it, whatever is kept under its name now.
+    pub(crate) async fn stand(&self, record: &Record, logins: &[String]) -> Result<(), String> {
+        let locked = self.keys.vault_lock_on();
         let now = self.keys.unlocks.now().ok_or("this hub tells no time yet")?;
-        for lease in &self.leases {
-            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
-            let kept = !gone && !lease.lapsed(now) && self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
-            if !kept || !matches!(stands(record, &lease.id(), now).await?, Stands::Yes) {
+        let held = || self.leases.iter().filter(|lease| locked || logins.contains(&lease.secret));
+        for lease in held() {
+            if !matches!(stands(record, &lease.id(), now).await?, Stands::Yes) {
                 return Err(vault_locked_err(&lease.secret));
+            }
+        }
+        // Last, with nothing waited for after it: what was read of the asks
+        // took a while, in which any of these may have changed.
+        for lease in held() {
+            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
+            // None with no password on: then no lock it was opened under is.
+            let same = self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
+            if gone || lease.lapsed(now) || !same {
+                return Err(if self.keys.vault_lock_on() { vault_locked_err(&lease.secret) } else { unlock_ended_with_lock(&lease.secret) });
             }
         }
         Ok(())
     }
 
-    /// The job's command is being handed over: its unlocks are used up.
-    pub(crate) fn spend(&self) {
-        self.spent.store(true, Ordering::Release);
-    }
-
-    /// What is set in place of [`JobUnlocks::spend`] by what hands the
-    /// secrets over itself (a sandbox job's start).
+    /// What is set as the job's command is handed over, by whoever does it:
+    /// its unlocks are used up.
     pub(crate) fn spent_flag(&self) -> Arc<AtomicBool> {
         self.spent.clone()
     }
@@ -986,12 +1076,15 @@ impl Drop for JobUnlocks {
 
 /// Takes the unlock of every secret a job of `thread` names, all in one
 /// step or none: each is used up by this one job once it is handed them.
-pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &ThreadId, secrets: &BTreeMap<String, String>) -> Result<JobUnlocks, String> {
+/// `ask`: the one its logins' unlocks are of, when the job names one; a
+/// plain secret's is any its thread has, as ever.
+pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &ThreadId, secrets: &BTreeMap<String, String>, ask: Option<&AskId>) -> Result<JobUnlocks, String> {
     let now = keys.unlocks.now().ok_or("this hub tells no time yet")?;
     let names: std::collections::BTreeSet<&String> = secrets.values().collect();
     let mut ids = Vec::with_capacity(names.len());
     for name in names {
-        ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask: None, part: None, place: None }, now).await?);
+        let ask = ask.filter(|_| keys.secret_typed(name).is_some_and(|typed| typed.kind == SecretKind::Password));
+        ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask, part: None, place: None }, now).await?);
     }
     let leases = keys.unlocks.take_all(&ids, now).ok_or_else(|| vault_locked_err(secrets.values().next().map(String::as_str).unwrap_or_default()))?;
     Ok(JobUnlocks { keys: keys.clone(), leases, spent: Arc::default() })
@@ -1224,7 +1317,11 @@ impl WayIn {
             if !self.vault_notice_told(&key, &text).await {
                 continue;
             }
-            if let Err(why) = self.keys.vault_notice_settled(&key) {
+            let settled = match self.vault_writing().await {
+                Ok(_writing) => self.keys.vault_notice_settled(&key),
+                Err(refused) => Err(crate::secret_intake::said(&refused)),
+            };
+            if let Err(why) = settled {
                 eprintln!("pill-hub: a notice of the Vault password was told and is still marked owed: {why}");
             }
         }
@@ -1291,19 +1388,15 @@ impl WayIn {
     /// as an ask's secret takes it, and never twice over.
     pub(crate) async fn vault_writing(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Rejected> {
         let writing = self.keys.vault_rekey.read().await;
-        self.not_moving("the hub moved to another machine: this copy's Vault is not changed")?;
+        self.not_moving(crate::keys::MOVED)?;
         Ok(writing)
     }
 
-    /// Refused while the hub is copied for its move, and, with `moved`, after.
+    /// Refused while the hub is copied for its move, and, with `moved`,
+    /// after; and wherever `keys.db` takes no write ([`Keys::not_moving`]).
     fn not_moving(&self, moved: &str) -> Result<(), Rejected> {
-        if self.record.is_frozen() {
-            return Err(crate::record::frozen_out());
-        }
-        if self.record.is_demoted() {
-            return Err(Rejected::not_allowed(moved));
-        }
-        Ok(())
+        self.record.moving().refused(moved)?;
+        self.keys.not_moving()
     }
 
     /// Refused while a Vault password is on unless `token` is the member's
@@ -1409,6 +1502,10 @@ impl WayIn {
                 self.keys.unlocks.revoke(&id);
             }
         }
+        // The rest is written down, for the hub that is left standing to do.
+        if self.keys.not_moving().is_err() {
+            return;
+        }
         self.vault_notices_told().await;
         self.vault_lock_noted().await;
         if !self.keys.vault_lock_on() {
@@ -1481,7 +1578,7 @@ impl WayIn {
             currency: None,
         };
         match &found.spec {
-            PartSpec::VaultUnlock { secret, action, reason, target: on } => {
+            PartSpec::VaultUnlock { secret, action, reason, target: on, secret_kind: _ } => {
                 target.secret = secret.trim().to_owned();
                 target.action = *action;
                 target.reason = reason.clone();
@@ -1502,7 +1599,7 @@ impl WayIn {
             self.vault_unlock_reached(target.project.as_ref(), &target.secret).await?;
         }
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
-        target.action = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
+        (target.action, _) = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
         if !deny && matches!(found.spec, PartSpec::VaultUnlock { .. }) {
             self.vault_unlock_used_outside_a_vm(target.thread.as_ref(), &target.secret, target.action, ws.as_ref()).await?;
         }
@@ -1528,45 +1625,122 @@ impl WayIn {
         Ok(())
     }
 
-    /// The use `action` is of the item under `secret`, checked for the
-    /// thread asking: kept, not the hub's own, not gone upstream, of a kind
+    /// Whether `thread` may be told of the item kept under `secret`: not the
+    /// hub's own, not gone upstream, and within its reach. Asked once the
+    /// item is read, so one given to other work meanwhile is not told of.
+    async fn vault_unlock_known(&self, thread: Option<&ThreadId>, secret: &str) -> Result<bool, Rejected> {
+        if self.hub_keeps(secret) {
+            return Ok(false);
+        }
+        if let Some(thread) = thread {
+            if !self.vault_reaches(thread, secret).await? {
+                return Ok(false);
+            }
+        }
+        Ok(!self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream))
+    }
+
+    /// Whether an ask raised already may be told what is kept under `secret`
+    /// now, as [`WayIn::check_vault_unlock_parts`] weighed it when it was
+    /// raised: the item may have been given to other work since, kept from
+    /// projects' lists, or let go and another kept under its name. An ask
+    /// from no thread (none with a `vault_unlock` part is: the record
+    /// refuses it) is read by its project's, so it is weighed as theirs.
+    async fn vault_unlock_told(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
+        Ok(!self.vault_unlock_hidden(ask, secret).await? && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+    }
+
+    /// Whether the owner keeps the item under `secret` from the lists of
+    /// `ask`'s asker. Refused for an ask from no thread whose project does
+    /// not reach it.
+    async fn vault_unlock_hidden(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
+        let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret));
+        Ok(match &ask.thread {
+            Some(thread) => self.kept_from(&self.vault_caller(&Actor::Thread { thread: thread.clone() }).await?, secret, policy),
+            None => {
+                self.vault_unlock_reached(ask.project.as_ref(), secret).await?;
+                self.kept_from_project(ask.project.as_ref(), secret, policy)
+            }
+        })
+    }
+
+    /// The item under `secret`, `typed` as it was read, as whoever holds a
+    /// link to unlock it for `part` of `ask` may be told of it: only while
+    /// its asker may ([`WayIn::vault_unlock_told`]), as the asker has its own
+    /// link too. A card hidden from the asker still pays on the owner's yes:
+    /// a spend's link that is the `owners` own, or his assistant's, tells of
+    /// it, the asker having neither, while no sealed compartment holds the
+    /// ask. Hidden, given away, let go or never kept, it is else refused in
+    /// the same words, so a link tells none of these apart. The item is read
+    /// before any of this is weighed, so what is told is only ever of one
+    /// that might be told of after that; whatever else is read of it goes
+    /// unsaid until this is.
+    pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: Option<Typed>, owners: bool) -> Result<Typed, Rejected> {
+        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } if card.trim() == secret));
+        // Hidden from the asker, it is from those two only behind a wall.
+        let hidden = match self.vault_unlock_hidden(ask, secret).await {
+            Ok(true) if owners && pays() => crate::cards::approve_link::walled(self, ask).await.map_err(failed),
+            hidden => hidden,
+        };
+        let told = match hidden {
+            Ok(false) => self.vault_unlock_known(ask.thread.as_ref(), secret).await,
+            hidden => hidden.map(|_| false),
+        };
+        match told {
+            Err(unread @ Rejected::Failed { .. }) => Err(unread),
+            told => typed.filter(|_| told.unwrap_or(false)).ok_or_else(|| not_kept(secret)),
+        }
+    }
+
+    /// The use `action` is of the item under `secret`, and the item's kind,
+    /// checked for the thread asking: kept, not the hub's own, not gone upstream, of a kind
     /// that has that use, and within its reach. `hidden`: said as not kept
     /// too when the owner keeps it from projects' lists (the asker's own
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
-    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
-        let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
-        let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
-        if self.hub_keeps(secret) || hidden == Some(true) {
-            return Err(not_kept());
+    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
+        let typed = self.keys.try_secret_typed(secret).map_err(failed)?.ok_or_else(|| not_kept(secret))?;
+        if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
+            return Err(not_kept(secret));
         }
-        if let Some(thread) = thread {
-            if !self.vault_reaches(thread, secret).await? {
-                return Err(not_kept());
-            }
-        }
-        if self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
-            return Err(not_kept());
-        }
+        Ok((self.vault_unlock_use(secret, &typed, action, ws)?, typed.kind))
+    }
+
+    /// The use `action` is of the item under `secret`, `typed` as it was
+    /// read: refused where its kind has none, or its owner keeps it from
+    /// that use.
+    pub(crate) fn vault_unlock_use(&self, secret: &str, typed: &Typed, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
         let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
-        action.of_kind(typed.kind, has_totp).ok_or_else(|| {
+        // A login's password is a job's variable only where this hub gives one.
+        let taken = action.of_kind(typed.kind, has_totp).filter(|action| typed.kind != SecretKind::Password || *action != VaultUnlockAction::SecretEnv || self.keys.gives_logins_anywhere());
+        let action = taken.ok_or_else(|| {
             Rejected::invalid(match typed.kind {
                 SecretKind::Custom => format!("`{secret}` is a custom secret: no tool uses one, so there is nothing to unlock it for"),
                 kind => format!("`{secret}` is a {} secret: it has no `{}` use", kind.as_str(), action.as_str()),
             })
-        })
+        })?;
+        // A login its owner keeps to named sites is given to no command
+        // (`WayIn::vault_password_for_job`): never a password asked for
+        // nothing. The asker's own raise of one kept from it was refused
+        // above.
+        let kept_to_sites = || ws.is_some_and(|ws| ws.vault_policies.iter().any(|policy| policy.secret == secret && !policy.allow_domains.is_empty()));
+        if typed.kind == SecretKind::Password && action == VaultUnlockAction::SecretEnv && kept_to_sites() {
+            return Err(Rejected::not_allowed(crate::vault::kept_to_sites(secret, "given to no command")));
+        }
+        Ok(action)
     }
 
     /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
-    /// a fill, or a code fetched live from a machine, each done outside the
-    /// VM. Asked only once [`WayIn::vault_unlock_item`] took the item, so it
+    /// a fill, or a code or a job's variable fetched live from a machine,
+    /// each done outside the VM. Asked only once [`WayIn::vault_unlock_item`] took the item, so it
     /// tells nothing of one the thread may not know of. Whether it is in a
     /// VM unread: refused.
     async fn vault_unlock_used_outside_a_vm(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<(), Rejected> {
         let Some(thread) = thread else { return Ok(()) };
         match action {
             VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill => self.fills_from_outside_a_vm(&Actor::Thread { thread: thread.clone() }).await,
-            VaultUnlockAction::Totp if self.is_synced_jit(secret, ws) => {
+            VaultUnlockAction::Totp | VaultUnlockAction::SecretEnv if self.is_synced_jit(secret, ws) => {
                 let prov = self.keys.provenance(secret);
                 let source = prov.and_then(|prov| ws?.vault_sources.iter().find(|source| source.id == prov.source_id));
                 match source {
@@ -1578,30 +1752,86 @@ impl WayIn {
         }
     }
 
+    /// Each waiting `vault_unlock` part `moved` reaches says its item's kind
+    /// as it is now ([`listen`]). One whose item is gone, or is no longer
+    /// its asker's to know of ([`WayIn::vault_unlock_told`]), stays as it was.
+    async fn unlock_kinds_shown(&self, moved: &[Moved]) {
+        // Demoted by a hub move: the asks are the other hub's to write.
+        if self.record.is_demoted() {
+            return;
+        }
+        // Asks alone are read by their ids; an item may be any ask's.
+        let named: Option<Vec<String>> = moved.iter().map(|one| if let Moved::Ask(id) = one { Some(id.clone()) } else { None }).collect();
+        let read = self.record.read(move |store| match named {
+            Some(ids) => ids.iter().filter_map(|id| store.find::<Ask>(id).transpose()).collect(),
+            None => store.vault_unlock_asks(),
+        });
+        let asks: Vec<Ask> = match read.await {
+            Ok(asks) => asks,
+            Err(err) => return eprintln!("pill-hub: the unlocks waiting could not be read for their items' kinds: {err}"),
+        };
+        for ask in &asks {
+            for part in ask.parts.iter().filter(|part| crate::secret_leases::takes_unlock(ask, part)) {
+                let PartSpec::VaultUnlock { secret, secret_kind, .. } = &part.spec else { continue };
+                let secret = secret.trim();
+                let reached = moved.iter().any(|one| match one {
+                    Moved::All => true,
+                    Moved::Ask(id) => id == ask.id.as_str(),
+                    Moved::Item(name) => name == secret,
+                });
+                let Some(kind) = reached.then(|| self.keys.secret_typed(secret)).flatten().map(|typed| typed.kind) else { continue };
+                if *secret_kind == Some(kind) {
+                    continue;
+                }
+                // Weighed once the kind is read: what is told is only ever
+                // of an item its asker still knew of after that.
+                match self.vault_unlock_told(ask, secret).await {
+                    Ok(true) => {}
+                    Err(Rejected::Failed { error }) => {
+                        eprintln!("pill-hub: whether an unlock waiting may say its item's kind now could not be read: {error}");
+                        continue;
+                    }
+                    Ok(false) | Err(_) => continue,
+                }
+                if self.record.is_demoted() {
+                    return;
+                }
+                let said = Command::HubAskUnlockKind(AskUnlockKind { ask: ask.id.clone(), part: part.id.clone(), secret_kind: kind });
+                if let Err(err) = self.record.hub(format!("unlock-kind:{}", self.fresh_ulid()), said).await {
+                    eprintln!("pill-hub: an unlock waiting was not shown as its item's kind now: {err}");
+                }
+            }
+        }
+    }
+
     /// Each `vault_unlock` part a thread raises names an item it may use,
     /// for a use its kind has, while a Vault password is on: checked before
-    /// the record raises it, so no ask is sure to fail.
-    pub(crate) async fn check_vault_unlock_parts(&self, actor: &Actor, parts: &[pill_proto::NewPart]) -> Result<(), Rejected> {
-        let asked: Vec<(&str, VaultUnlockAction)> = parts
-            .iter()
-            .filter_map(|part| match &part.spec {
-                PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
-                _ => None,
-            })
-            .collect();
-        if asked.is_empty() {
+    /// the record raises it, so no ask is sure to fail. Each is stamped
+    /// with its item's kind (`secret_kind`), so it is shown as what it is
+    /// with the vault shut; one that names a kind itself is refused, or it
+    /// could show an item as what it is not. Refused here, not by
+    /// `PartSpec::names_hub_only`: the record is told the asker's actor
+    /// still, once the part is stamped.
+    pub(crate) async fn check_vault_unlock_parts(&self, actor: &Actor, parts: &mut [pill_proto::NewPart]) -> Result<(), Rejected> {
+        if !parts.iter().any(|part| matches!(part.spec, PartSpec::VaultUnlock { .. })) {
             return Ok(());
+        }
+        if !matches!(actor, Actor::Hub) && parts.iter().any(|part| matches!(part.spec, PartSpec::VaultUnlock { secret_kind: Some(_), .. })) {
+            return Err(Rejected::not_allowed("`secret_kind` is the hub's alone: raise the part without it"));
         }
         if !self.keys.vault_lock_on() {
             return Err(Rejected::invalid(format!("{NOT_ON}: use the item as its grant says, or raise a `spend` or an `approve` naming it")));
         }
         let caller = self.vault_caller(actor).await?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
-        for (secret, action) in asked {
+        for part in parts {
+            let PartSpec::VaultUnlock { secret, action, secret_kind, .. } = &mut part.spec else { continue };
+            let secret = secret.trim();
             let thread = caller.thread.as_ref().map(|thread| &thread.id);
             let hidden = self.kept_from(&caller, secret, ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret)));
-            let action = self.vault_unlock_item(thread, secret, action, Some(hidden), ws.as_ref()).await?;
+            let (action, kind) = self.vault_unlock_item(thread, secret, *action, Some(hidden), ws.as_ref()).await?;
             self.vault_unlock_used_outside_a_vm(thread, secret, action, ws.as_ref()).await?;
+            *secret_kind = Some(kind);
         }
         Ok(())
     }
@@ -1711,12 +1941,93 @@ impl Keys {
     }
 }
 
+/// What tests, here and in other modules, have a hub's move overtake a step
+/// with, in an order that is always the same.
+#[cfg(test)]
+pub(crate) mod moving {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::RwLockWriteGuard;
+
+    /// `held` let go for whoever waits to write the vault, and held again
+    /// before any of them writes a second time: the lock is given in the
+    /// order it was asked for.
+    pub(crate) async fn one_step<'a>(keys: &'a Keys, held: RwLockWriteGuard<'a, ()>) -> RwLockWriteGuard<'a, ()> {
+        let mut next = Box::pin(keys.vault_rekey.write());
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut next).await.is_err(), "it is held");
+        drop(held);
+        next.await
+    }
+
+    /// What `one` answers when a move's freeze begins as its first write of
+    /// the record waits its turn: whatever it held or wrote before that
+    /// stands. The record is left frozen. `owner`: who sends the write it
+    /// waits behind.
+    pub(crate) async fn frozen_at_the_record<T: Send + 'static>(hub: &crate::Hub, owner: &Actor, one: impl std::future::Future<Output = T> + Send + 'static) -> T {
+        let db = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let policy: Command = serde_json::from_value(serde_json::json!({ "name": "secret.set_policy", "args": { "secret": "in-line", "assistant": { "mode": "blanket" } } })).unwrap();
+        let first = Envelope::new(format!("in-line-{}", crate::keys::random_hex(8).unwrap()), owner.clone(), policy);
+        let record = hub.record.clone();
+        let first = tokio::spawn(async move { record.apply(first).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = tokio::spawn(one);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(!asked.is_finished() && !first.is_finished(), "the premise: the record is written by neither yet");
+        let record = hub.record.clone();
+        let frozen = tokio::spawn(async move { record.freeze(true).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        db.execute_batch("ROLLBACK").unwrap();
+        frozen.await.unwrap();
+        let _ = first.await.unwrap();
+        asked.await.unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Clock as _;
 
     const NOW: Millis = 1_900_000_000_000;
+
+    /// `pill-hub secret`, as `member` sends it on the hub's own socket.
+    fn on_the_socket(hub: &crate::Hub, member: &MemberId, mut request: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let path = hub.config.socket.clone();
+        request["do"] = "secret".into();
+        request["as"] = serde_json::json!({ "kind": "member", "member": member, "key": hub.keys.local_key() });
+        Box::pin(async move {
+            let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
+            line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            line.read_line(&mut answer).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            if answer["ok"] == true { Ok(()) } else { Err(answer.to_string()) }
+        })
+    }
+
+    /// A form's answer, on the link `token` is of.
+    async fn on_a_form(way: Arc<WayIn>, token: String, typed: &str, deny: bool) -> Result<(), String> {
+        let form = pill_proto::vault::SecretIntake::Submit { token, hub_key: None, label: None, payload: serde_json::json!(typed), deny, use_recovery_key: false };
+        let reply = crate::secret_intake::Intake::new(way).answer(form, None).await;
+        if reply.ok { Ok(()) } else { Err(reply.error.unwrap_or_default()) }
+    }
+
+    /// The token of a link `by` makes with `secret.intake_link`.
+    async fn a_link(hub: &crate::Hub, by: &Actor, args: serde_json::Value) -> String {
+        match hub.way.send(by.clone(), None, "secret.intake_link", args, vec![]).await.unwrap().output {
+            Output::SecretIntakeLink { url, .. } => url.split("&t=").nth(1).expect("a token in the link").to_owned(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Moves `hub`, kept in `dir`'s `hub`, to a snapshot beside it.
+    async fn moved(hub: &crate::Hub, by: &Actor, dir: &std::path::Path) {
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        crate::mobility::export(&hub.record, &hub.keys, None, &dir.join("hub"), &dir.join("snapshot"), by, std::time::Duration::from_secs(5)).await.unwrap();
+    }
 
     fn ask(n: u8) -> AskId {
         AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap()
@@ -2144,7 +2455,7 @@ mod tests {
         keys.unlocks.clear();
         // Handed over, it is used up.
         let job = taken(1);
-        job.spend();
+        job.spent_flag().store(true, Ordering::Release);
         drop(job);
         assert_eq!(kept(), 0);
         // Never more than there may be at once.
@@ -2494,6 +2805,398 @@ mod tests {
         assert!(refused.to_string().contains("moved to another machine"), "{refused:?}");
         assert!(sent(&agent, "secret.store", key("acme", "value-four", true)).await.is_err());
         assert_eq!(now(), was);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a move would leave behind of the vault's own bookkeeping is not
+    /// written while it copies the hub, nor after: a link made, a password's
+    /// try, a secret staged for an ask that is over. The hub left behind
+    /// starts again with not a row of `keys.db` changed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn links_tries_and_staged_secrets_are_not_written_as_a_move_copies_the_hub() {
+        const STAGED: &str = "integration-setup:ask_01JD0000000000000000000001:key";
+        let dir = scratch("move-bookkeeping");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = || {
+            let mut config = crate::Config::at(dir.join("hub"));
+            config.vault_password_enabled = true;
+            config
+        };
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config().record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config(), clock.clone()).await.unwrap();
+        let by = Actor::Member { member: owner.clone() };
+        let link = || hub.way.send(by.clone(), None, "secret.intake_link", serde_json::json!({ "name": "later", "kind": "api_key" }), vec![]);
+        let wrong = || hub.keys.vault_open(Proof::Password(Zeroizing::new("not the password".into())), NOW);
+        hub.way.send(by.clone(), None, "vault.password_enable", serde_json::json!({ "password": "a vault password" }), vec![]).await.unwrap();
+        assert!(crate::way_in::staged_setup_secret(STAGED), "the premise");
+        hub.keys.put_hub_secret(STAGED, "a staged one", NOW).unwrap();
+        let rows = || crate::keys::all_rows(&rusqlite::Connection::open(dir.join("hub").join("keys.db")).unwrap());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+
+        // Refused as it is copied, with nothing written.
+        hub.record.freeze(true).await;
+        let was = rows();
+        assert!(crate::record::is_frozen_out(&link().await.unwrap_err()));
+        assert!(matches!(wrong().await.err(), Some(NotOpened::Other(refused)) if crate::record::is_frozen_out(&refused)));
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        hub.way.vault_unlock_tick().await;
+        assert_eq!(rows(), was);
+        hub.record.freeze(false).await;
+        // Overtaken as the password is checked: the try stands counted, and
+        // the right one opens nothing.
+        let (begun, begins) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        *hub.keys.unlocks.held.lock().unwrap() = Some((begun, finished));
+        let keys = hub.keys.clone();
+        let opening = tokio::spawn(async move { keys.vault_open(Proof::Password(Zeroizing::new("a vault password".into())), NOW).await.err() });
+        begins.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), hub.keys.vault_rekey.write()).await.map(drop).expect("a move never waits for a password to be checked");
+        hub.record.freeze(true).await;
+        finish.send(()).unwrap();
+        assert!(matches!(opening.await.unwrap(), Some(NotOpened::Other(refused)) if crate::record::is_frozen_out(&refused)));
+        assert_eq!(hub.keys.vault_tries(), 1);
+        hub.record.freeze(false).await;
+        // The copy called off, each is done.
+        link().await.unwrap();
+        assert_eq!(wrong().await.err(), Some(NotOpened::Wrong { recovery: false }));
+        assert_eq!(hub.keys.vault_tries(), 2);
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        assert!(!hub.keys.secret_kept(STAGED));
+
+        hub.keys.put_hub_secret(STAGED, "a staged one", NOW).unwrap();
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        moved(&hub, &by, &dir).await;
+        let was = rows();
+        assert!(link().await.is_err() && matches!(wrong().await.err(), Some(NotOpened::Other(_))));
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        assert!(hub.way.tokens.for_thread(&thread, NOW).unwrap_err().contains("moved to another machine"));
+        assert_eq!(rows(), was);
+        hub.stop().await;
+        // Nor by its next start, which sweeps, binds and makes what is missing.
+        let hub = crate::Hub::start(config(), clock).await.unwrap();
+        assert!(hub.record.is_demoted(), "the premise");
+        hub.stop().await;
+        assert_eq!(rows(), was);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other ways a secret is kept or let go hold to a move as the
+    /// commands do: `pill-hub secret` on the socket, a secret form (its link
+    /// good again once the copy is called off) and an ask's answer (never
+    /// written and put back, which would leave a newer version behind).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_form_the_socket_and_an_answer_write_nothing_while_a_move_copies_the_vault() {
+        let dir = scratch("move-other-ways");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let by = Actor::Member { member: owner.clone() };
+        for name in ["own", "gone", "asked"] {
+            hub.way.send(by.clone(), None, "secret.save", serde_json::json!({ "name": name, "kind": "api_key", "value": format!("{name}-before") }), vec![]).await.unwrap();
+        }
+        let ask = |name: &'static str| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move {
+                let parts = serde_json::json!([{ "id": "key", "kind": "secret", "name": name, "what": "The API key", "secret_kind": "api_key" }]);
+                match way.send(by, None, "ask.raise", serde_json::json!({ "title": "A key", "parts": parts }), vec![]).await.unwrap().output {
+                    Output::Raised { ask } => ask.id.to_string(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let link = |args: serde_json::Value| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move {
+                match way.send(by, None, "secret.intake_link", args, vec![]).await.unwrap().output {
+                    Output::SecretIntakeLink { url, .. } => url.split("&t=").nth(1).expect("a token in the link").to_owned(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+
+        // One way each, with what it is told when refused.
+        enum Way {
+            Socket(serde_json::Value),
+            Form(String),
+            Answer(String),
+        }
+        let told = |one: &Way| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            match one {
+                Way::Socket(request) => on_the_socket(&hub, &owner, request.clone()),
+                Way::Form(token) => Box::pin(on_a_form(hub.way.clone(), token.clone(), "a-form-value", false)),
+                Way::Answer(ask) => {
+                    let (way, by) = (hub.way.clone(), by.clone());
+                    let args = serde_json::json!({ "ask": ask, "part": "key", "value": { "kind": "given", "secret": "an-answer-value", "replace": true } });
+                    Box::pin(async move { way.send(by, None, "ask.answer", args, vec![]).await.map(drop).map_err(|why| why.to_string()) })
+                }
+            }
+        };
+        let now = || {
+            let mut names = hub.keys.secret_names();
+            names.sort();
+            names.into_iter().map(|(name, version)| (hub.keys.secret(&name).map(|(value, _)| value.to_string()), hub.keys.secret_history(&name).unwrap().len(), name, version)).collect::<Vec<_>>()
+        };
+
+        let ways = [
+            Way::Socket(serde_json::json!({ "name": "by-socket", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "own", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "gone", "drop": true })),
+            Way::Form(link(serde_json::json!({ "name": "by-form", "secret_kind": "api_key" })).await),
+            Way::Form(link(serde_json::json!({ "ask": ask("by-ask-form").await, "part": "key" })).await),
+            Way::Answer(ask("asked").await),
+        ];
+        // Each once more, for the copy left behind.
+        let after = [
+            Way::Socket(serde_json::json!({ "name": "late", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "own", "drop": true })),
+            Way::Form(link(serde_json::json!({ "name": "late-form", "secret_kind": "api_key" })).await),
+            Way::Form(link(serde_json::json!({ "ask": ask("late-ask-form").await, "part": "key" })).await),
+            Way::Answer(ask("asked").await),
+        ];
+
+        let was = now();
+        for (n, one) in ways.iter().enumerate() {
+            // Overtaken: as far as the write, which the move holds off.
+            let copying = hub.keys.vault_rekey.write().await;
+            let asked = tokio::spawn(told(one));
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!asked.is_finished(), "the premise: {n} waits for the move");
+            hub.record.freeze(true).await;
+            drop(copying);
+            let refused = asked.await.unwrap().expect_err("overtaken");
+            assert!(refused.contains("being copied for its move"), "{n}: {refused}");
+            // Sent as it is copied.
+            let refused = told(one).await.expect_err("frozen");
+            assert!(refused.contains("being copied for its move"), "{n}: {refused}");
+            assert_eq!(now(), was, "{n} wrote nothing");
+            hub.record.freeze(false).await;
+        }
+        // The copy called off, each is done, a form by the same link.
+        for (n, one) in ways.iter().enumerate() {
+            let before = now();
+            told(one).await.unwrap_or_else(|why| panic!("{n}: {why}"));
+            assert_ne!(now(), before, "{n}");
+        }
+
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        crate::mobility::export(&hub.record, &hub.keys, None, &dir.join("hub"), &dir.join("snapshot"), &by, std::time::Duration::from_secs(5)).await.unwrap();
+        let was = now();
+        for (n, one) in after.iter().enumerate() {
+            let refused = told(one).await.expect_err("moved");
+            assert!(refused.contains("moved to another machine"), "{n}: {refused}");
+        }
+        assert_eq!(now(), was, "nothing is written on the copy left behind");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Vault password's forms hold to a move as a secret's does (#84908
+    /// P1-1): the one that sets it up, and the one that unlocks an item for
+    /// an ask. Refused, the link is as good as it was, no try is counted and
+    /// the ask is unanswered; and the move never waits for a password being
+    /// checked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_password_form_spends_nothing_while_a_move_copies_the_vault() {
+        const PASSWORD: &str = "a vault password";
+        let later = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        let dir = scratch("move-password-forms");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.features_override = Some("agent_vault_writes".into());
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        hub.way.send(owner.clone(), None, "harness.add", serde_json::json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let thread = match hub.way.send(owner.clone(), None, "thread.create", serde_json::json!({ "title": "Asks", "harness": "a-harness" }), vec![]).await.unwrap().output {
+            Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let agent = Actor::Thread { thread };
+        hub.way.send(agent.clone(), None, "secret.store", serde_json::json!({ "name": "acme", "kind": "api_key", "value": "value-one" }), vec![]).await.unwrap();
+
+        // What a link has of it: whether it is good, and the tries it had.
+        let link_now = |token: &str| {
+            let digest = crate::keys::digest(token);
+            (hub.keys.intake_spec(&digest, NOW).is_some(), hub.keys.intake_tries(&digest))
+        };
+        let frozen_out = |told: Result<(), String>, what: &str| {
+            let refused = told.expect_err(what);
+            assert!(refused.contains("being copied for its move"), "{what}: {refused}");
+        };
+        // Overtaken as it waits to write, then sent as the hub is copied.
+        let refused_whole = async |token: &str, typed: &'static str, deny: bool| {
+            let copying = hub.keys.vault_rekey.write().await;
+            let asked = tokio::spawn(on_a_form(hub.way.clone(), token.to_owned(), typed, deny));
+            later(500).await;
+            assert!(!asked.is_finished(), "the premise: it waits for the move");
+            hub.record.freeze(true).await;
+            drop(copying);
+            frozen_out(asked.await.unwrap(), "overtaken");
+            frozen_out(on_a_form(hub.way.clone(), token.to_owned(), typed, deny).await, "as it is copied");
+            assert_eq!(link_now(token), (true, 0), "the link is as it was");
+            hub.record.freeze(false).await;
+        };
+
+        let setup = a_link(&hub, &owner, serde_json::json!({ "mode": "vault_password_setup" })).await;
+        refused_whole(&setup, PASSWORD, false).await;
+        assert!(!hub.keys.vault_lock_on());
+        on_a_form(hub.way.clone(), setup, PASSWORD, false).await.expect("set, by the same link");
+        assert!(hub.keys.vault_lock_on());
+
+        let unlock = async || {
+            let part = serde_json::json!({ "id": "u", "kind": "vault_unlock", "secret": "acme", "action": "secret_env", "reason": "Run the job" });
+            let raise = serde_json::json!({ "title": "The key", "context": "The nightly job needs a key the owner keeps locked in the vault.", "parts": [part] });
+            let ask = match hub.way.send(agent.clone(), None, "ask.raise", raise, vec![]).await.unwrap().output {
+                Output::Raised { ask } => ask.id,
+                other => panic!("{other:?}"),
+            };
+            let token = a_link(&hub, &agent, serde_json::json!({ "mode": "vault_unlock", "ask": ask, "part": "u" })).await;
+            (ask, token)
+        };
+        let answered = async |ask: &AskId| {
+            let id = ask.clone();
+            let row = hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.unwrap().unwrap();
+            row.part("u").unwrap().answer.is_some()
+        };
+        let (ask, token) = unlock().await;
+        refused_whole(&token, PASSWORD, false).await;
+        refused_whole(&token, "", true).await;
+        assert!(!answered(&ask).await);
+
+        // Overtaken as its password is checked: its try is counted, and that
+        // is all.
+        let copying = hub.keys.vault_rekey.write().await;
+        let asked = tokio::spawn(on_a_form(hub.way.clone(), token.clone(), PASSWORD, false));
+        later(500).await;
+        let copying = moving::one_step(&hub.keys, copying).await;
+        assert_eq!(link_now(&token), (true, 1), "the premise: its try is counted");
+        hub.record.freeze(true).await;
+        drop(copying);
+        frozen_out(asked.await.unwrap(), "as its password is checked");
+        assert_eq!(link_now(&token), (true, 1), "right, and the link not spent on it");
+        assert!(!answered(&ask).await);
+        assert_eq!(hub.keys.unlocks_unused(), 0);
+        hub.record.freeze(false).await;
+        on_a_form(hub.way.clone(), token.clone(), PASSWORD, false).await.expect("unlocked, by the same link");
+        assert!(answered(&ask).await && !link_now(&token).0);
+
+        // On the copy left behind, for good.
+        let (ask, token) = unlock().await;
+        moved(&hub, &owner, &dir).await;
+        for (typed, deny) in [(PASSWORD, false), ("a wrong password", false), ("", true)] {
+            let refused = on_a_form(hub.way.clone(), token.clone(), typed, deny).await.expect_err("moved");
+            assert!(refused.contains("moved to another machine"), "{refused}");
+        }
+        assert_eq!(link_now(&token), (true, 0));
+        assert!(!answered(&ask).await);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nor is a setup link spent on the copy a move left behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_setup_form_spends_nothing_once_the_hub_moved() {
+        let dir = scratch("moved-setup-form");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let token = a_link(&hub, &owner, serde_json::json!({ "mode": "vault_password_setup" })).await;
+        moved(&hub, &owner, &dir).await;
+        let refused = on_a_form(hub.way.clone(), token.clone(), "a vault password", false).await.expect_err("moved");
+        assert!(refused.contains("moved to another machine"), "{refused}");
+        assert!(hub.keys.intake_spec(&crate::keys::digest(&token), NOW).is_some() && !hub.keys.vault_lock_on());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new secret's link is spent last (#84908 P2-2): a move that begins
+    /// as a policy left under its name is let go leaves the link good, and
+    /// so does its name being taken meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_secrets_link_is_spent_only_as_it_is_kept() {
+        let dir = scratch("move-stale-policy");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let good = |token: &str| hub.keys.intake_spec(&crate::keys::digest(token), NOW).is_some();
+        let link = async |name: &str| a_link(&hub, &owner, serde_json::json!({ "name": name, "secret_kind": "api_key" })).await;
+
+        let token = link("stale").await;
+        // Straight into the record, as one left by a secret gone before it.
+        let policy: Command = serde_json::from_value(serde_json::json!({ "name": "secret.set_policy", "args": { "secret": "stale", "assistant": { "mode": "blanket" } } })).unwrap();
+        hub.record.apply(Envelope::new("left-behind", owner.clone(), policy)).await.unwrap();
+        assert!(hub.way.vault_policy("stale").await.unwrap().is_some(), "the premise");
+        let (way, sent) = (hub.way.clone(), token.clone());
+        let refused = moving::frozen_at_the_record(&hub, &owner, async move { on_a_form(way, sent, "a-form-value", false).await }).await.expect_err("frozen");
+        assert!(refused.contains("being copied for its move"), "{refused}");
+        assert!(good(&token) && !hub.keys.secret_kept("stale"));
+        hub.record.freeze(false).await;
+        on_a_form(hub.way.clone(), token.clone(), "a-form-value", false).await.expect("kept, by the same link");
+        assert!(!good(&token) && hub.keys.secret_kept("stale"));
+        assert!(hub.way.vault_policy("stale").await.unwrap().is_none());
+
+        // Taken as it waited to be kept.
+        let token = link("taken").await;
+        let copying = hub.keys.vault_rekey.write().await;
+        let asked = tokio::spawn(on_a_form(hub.way.clone(), token.clone(), "a-form-value", false));
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        hub.keys.put_secret("taken", "the first", NOW).unwrap();
+        drop(copying);
+        let refused = asked.await.unwrap().expect_err("taken");
+        assert!(refused.contains("kept under `taken` already"), "{refused}");
+        assert!(good(&token));
+        assert_eq!(hub.keys.secret("taken").unwrap().0, "the first");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The socket asks whether the Vault password locks a secret as it
+    /// writes it (#84908 P2-4): one set as the write waits is held to.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_socket_writes_over_nothing_locked_as_it_waited() {
+        let dir = scratch("socket-sealed");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        for name in ["written", "dropped"] {
+            hub.keys.put_secret(name, "the owner's own", NOW).unwrap();
+        }
+        // As `vault.password_enable` holds it, both sent before it is done.
+        let enabling = hub.keys.vault_rekey.write().await;
+        let sent = async {
+            tokio::join!(
+                on_the_socket(&hub, &member, serde_json::json!({ "name": "written", "value": "a-socket-value" })),
+                on_the_socket(&hub, &member, serde_json::json!({ "name": "dropped", "drop": true })),
+            )
+        };
+        let enabled = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let (lock, key, _) = LockRow::make("a vault password", NOW).unwrap();
+            hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+            drop(enabling);
+            key
+        };
+        let ((written, dropped), key) = tokio::join!(sent, enabled);
+        for refused in [written, dropped] {
+            let refused = refused.expect_err("locked by then");
+            assert!(refused.contains("locked by the Vault password"), "{refused}");
+        }
+        for name in ["written", "dropped"] {
+            assert!(hub.keys.vault_sealed(name));
+            assert_eq!(hub.keys.open_vault_secret(name, &key).unwrap().expect("kept").0.as_str(), "the owner's own");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

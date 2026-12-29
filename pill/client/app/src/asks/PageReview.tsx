@@ -27,6 +27,8 @@ import { toast } from "../kit/Toast";
 import { openAsk } from "./openAsk";
 import { pageKindOf, pageViewId } from "./pageKind";
 import { hasRefusedPageNote, refusedPageRev } from "../viz/refusedPageNotes";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** A note the hub refused once its box had gone: where it was, its words, why, and the ask it was written for. */
 type RefusedNote = { anchor: Anchor | null; where: string; text: string; voice: boolean; why: string; ask?: string };
@@ -73,7 +75,7 @@ export function PageView(props: { page: string; id: string; onBack: () => void; 
     <section class="rs pgv">
       <p class="pgb">
         <button type="button" class="lk" onClick={() => props.onBack()}>
-          Back to the ask
+          {t("asks.pin.back")}
         </button>
       </p>
       <PageReview page={props.page} id={`${props.id}-ev`} live={props.live} full watch={props.watch} ask={props.ask} noteTo={props.noteTo ?? null} />
@@ -105,7 +107,7 @@ export function PageReview(props: {
   const versions = createMemo(() => ((read()?.page.versions as Array<{ number?: number }> | undefined) ?? []).map((v) => Number(v.number ?? 0)).filter((n) => n > 0));
   const viewed = () => read()?.version ?? 0;
   const latest = () => versions()[versions().length - 1] ?? viewed();
-  const title = () => str(read()?.page.title) || "A deliverable";
+  const title = () => str(read()?.page.title) || t("asks.page.a");
   /** The project the page belongs to, whose wiki's pictures it draws. */
   const project = () => str(read()?.page.project) || undefined;
   /** What the page is written in: only Markdown is read as Markdown. */
@@ -159,7 +161,7 @@ export function PageReview(props: {
     // Full screen left: the keyboard back on this header's own Full screen.
     onLeaveFull: () => fullButton?.focus({ preventScroll: true }),
     // The other thing a note may be on, offered while an element is being picked.
-    onWholeNote: () => begin({ anchor: null, where: "The whole deliverable" }),
+    onWholeNote: () => begin({ anchor: null, where: t("asks.page.whole") }),
   };
   /** The web page's view is drawn and open (never one closed for leaving its page): its tools stand in the header. */
   const viewTools = () => kind() === "html" && !!read() && !!viewNow() && !viewNow()!.gone;
@@ -240,10 +242,10 @@ export function PageReview(props: {
       if (alive) setWhyNot(refused);
       const ask = props.ask;
       toast({
-        text: "Note not added",
+        text: t("asks.page.notAdded"),
         subtitle: `“${short(text, 60)}” ${refused}`,
         tone: "fault",
-        actions: ask ? [{ label: "View", run: () => openAsk(ask, { under: null }) }] : undefined,
+        actions: ask ? [{ label: t("asks.w.view"), run: () => openAsk(ask, { under: null }) }] : undefined,
       });
     });
     return true;
@@ -305,22 +307,22 @@ export function PageReview(props: {
           <span>{title()}</span>
         </h4>
         <Show when={viewed() > 0}>
-          <span class="pgr-b num" title={`Version ${viewed()}`}>
+          <span class="pgr-b num" title={t("asks.page.version", { n: String(viewed()) })}>
             v{viewed()}
           </span>
         </Show>
         <span class={{ "pgr-a": true, "is-view": viewTools() }}>
           <Show when={viewTools()}>
             {/* A web page: how it is seen (a desktop's width or a phone's, Light or Dark), the same tracks its full screen has. */}
-            <span class="pgr-v" role="group" aria-label="View">
+            <span class="pgr-v" role="group" aria-label={t("asks.w.view")}>
               <HtmlViewTracks narrow={viewNow()!.narrow} dark={viewNow()!.dark} onWidth={setViewWidth} onTheme={setViewTheme} />
             </span>
           </Show>
           <Show when={canNote() && kind() === "text" && !pending()}>
             {/* Plain text has nothing to pick: its one note is on the whole deliverable. */}
-            <button type="button" class="btn ton" onClick={() => begin({ anchor: null, where: "The whole deliverable" })}>
+            <button type="button" class="btn ton" onClick={() => begin({ anchor: null, where: t("asks.page.whole") })}>
               <Ic i="i-note" class="ic s" />
-              Note on the whole deliverable
+              {t("asks.page.noteWhole")}
             </button>
           </Show>
           <Show when={canNote() && viewTools()}>
@@ -329,33 +331,33 @@ export function PageReview(props: {
                 beside it moves. */}
             <button type="button" class={{ btn: true, ton: true, "pgr-note": true, "is-on": picking() }} aria-pressed={picking() ? "true" : "false"} disabled={!!pending()} onClick={() => viewApi()?.pick(!picking())}>
               <Ic i="i-pick" class="ic s" />
-              Note
+              {t("asks.page.note")}
             </button>
           </Show>
           <Show when={canNote() && kind() === "markdown"}>
             {/* A secondary control in both states: the primary is the ask's own answer (Approve), never this. */}
             <button type="button" class={{ btn: true, ton: true, "is-on": noting() }} aria-pressed={noting() ? "true" : "false"} onClick={toggle}>
               <Ic i="i-note" class="ic s" />
-              {noting() ? "Finish notes" : "Add notes"}
+              {noting() ? t("asks.page.finish") : t("asks.page.addNotes")}
             </button>
           </Show>
           <Show when={read() && kind() !== "html"}>
             <button type="button" class="btn ghost" onClick={full}>
               <Ic i="i-full" class="ic s" />
-              Expand
+              {t("asks.expand")}
             </button>
           </Show>
           <Show when={viewTools()}>
             {/* Where Expand stands on every other page: a web page's own Full screen. */}
-            <button type="button" class="btn ghost pgr-full" aria-label="Full screen" title="Full screen" ref={(el: HTMLButtonElement) => (fullButton = el)} onClick={() => viewApi()?.enterFull()}>
+            <button type="button" class="btn ghost pgr-full" aria-label={t("asks.page.full")} title={t("asks.page.full")} ref={(el: HTMLButtonElement) => (fullButton = el)} onClick={() => viewApi()?.enterFull()}>
               <Ic i="i-full" class="ic s" />
-              <span class="pgr-full-w">Full screen</span>
+              <span class="pgr-full-w">{t("asks.page.full")}</span>
             </button>
           </Show>
         </span>
       </div>
       <Show when={versions().length > 1}>
-        <div class="pgr-vs" role="group" aria-label="Version" id={vid()}>
+        <div class="pgr-vs" role="group" aria-label={t("asks.page.versionName")} id={vid()}>
           <For each={versions()}>
             {(n) => (
               <button
@@ -368,13 +370,13 @@ export function PageReview(props: {
                   setChosen(n === latest() ? undefined : n);
                 }}
               >
-                Version {n}
+                {t("asks.page.versionName")}{" "}{n}
               </button>
             )}
           </For>
         </div>
       </Show>
-      <Show when={read()} fallback={<p class="q" role="status">{pageWhy(why()) || "Reading"}</p>}>
+      <Show when={read()} fallback={<p class="q" role="status">{pageWhy(why()) || t("asks.page.reading")}</p>}>
         {(r) => (
           <Switch
             fallback={
@@ -416,8 +418,8 @@ export function PageReview(props: {
       </Show>
       <Show when={noting() && !pending() && kind() === "markdown"}>
         <div class="pgr-sk">
-          <button type="button" class="btn ghost" onClick={() => begin({ anchor: null, where: "The whole deliverable" })}>
-            Note on the whole deliverable
+          <button type="button" class="btn ghost" onClick={() => begin({ anchor: null, where: t("asks.page.whole") })}>
+            {t("asks.page.noteWhole")}
           </button>
         </div>
       </Show>
@@ -444,7 +446,7 @@ export function PageReview(props: {
         </p>
       </Show>
       <Show when={all().length > 0}>
-        <ol class="pgn" aria-label="Notes">
+        <ol class="pgn" aria-label={t("asks.page.notes")}>
           <For each={all()}>
             {(n) => (
               <li class={{ done: n.state !== "open" }}>
@@ -453,7 +455,7 @@ export function PageReview(props: {
                 </span>
                 <div class="pgn-b">
                   <p class="pgn-w">
-                    <span class="sr">Note {n.n}, </span>
+                    <span class="sr">{t("asks.page.note")}{" "}{n.n}, </span>
                     <span>{placeWords(n)}</span>
                     <span class="q num">v{n.version}</span>
                   </p>
@@ -470,7 +472,7 @@ export function PageReview(props: {
                   </Show>
                 </div>
                 <Show when={n.state === "open" && props.live && !isPendingNote(n.id)}>
-                  <button type="button" class="ib" aria-label={`Dismiss note ${n.n}`} title="Dismiss" onClick={() => void dismiss(n)}>
+                  <button type="button" class="ib" aria-label={t("asks.page.dismissNote", { n: n.n })} title={t("asks.w.dismiss")} onClick={() => void dismiss(n)}>
                     <Ic i="i-x" class="ic s" />
                   </button>
                 </Show>

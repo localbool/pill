@@ -17,7 +17,7 @@ import { useModel } from "../model";
 import { useRow } from "../sync";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { HarnessMark } from "../kit/ModelPicker";
-import { chipFaceOf, effortWord, rowIn, rowName } from "../kit/modelPick";
+import { chipFaceOf, effortWord, rowIn, rowName, speedWord } from "../kit/modelPick";
 import { usePickerData } from "../thread/pickerData";
 import type { PickerData } from "../thread/pickerData";
 import { harnessName, markOf } from "../ui";
@@ -28,9 +28,12 @@ import { editsGoing, resetDraft, shownDraft } from "./askEditSend";
 import { EditedMark, RoleFields, RuleFields, editorShown, editsInPlace, openFields, pickValue, proposalName } from "./ProposalEditor";
 import { ReviewBlocks } from "./ReviewBlocks";
 import { commandOf } from "./native";
+import { factLabel, factValue } from "./factWords";
 import { RUNS_ON, atOnceWas, cardFacts, factsEdited, modelWas, speedSaid, wasWords, whose, whySaid } from "./proposalFacts";
-import type { CardFacts, Fact } from "./proposalFacts";
+import type { CardFacts, Fact, Placing } from "./proposalFacts";
 import "../design/asks-interactive.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -54,16 +57,16 @@ export function ProposalActions(props: { ask: string; part: Row; id: string; dis
         <Show
           when={editorShown(props.ask, props.part)}
           fallback={
-            <button type="button" class="lk aki-edit" aria-label={`Edit ${proposalName(props.part)}`} disabled={off()} onClick={() => openFields(props.ask, pid(), props.id)}>
-              Edit
+            <button type="button" class="lk aki-edit" aria-label={t("asks.editWhat", { what: proposalName(props.part) })} disabled={off()} onClick={() => openFields(props.ask, pid(), props.id)}>
+              {t("asks.w.edit")}
             </button>
           }
         >
           <Show
             when={dirty() || props.part.edited_by_member}
             fallback={
-              <button type="button" class="lk aki-cancel" aria-label={`Cancel editing the ${proposalName(props.part)}`} disabled={off()} onClick={put}>
-                Cancel
+              <button type="button" class="lk aki-cancel" aria-label={t("asks.prop.cancel", { what: proposalName(props.part) })} disabled={off()} onClick={put}>
+                {t("asks.w.cancel")}
               </button>
             }
           >
@@ -87,7 +90,7 @@ const marked = (harness: string | null, data: PickerData): boolean => markOf(har
 function ModelWords(props: { value: ModelPick | null; data: PickerData; none?: string; kept?: string | null; unread?: boolean }): JSX.Element {
   const v = () => ({ ...pickValue(props.value), harness: props.value?.harness || props.kept || null });
   const row = createMemo(() => rowIn(props.data.index(), v()) ?? rowIn(props.data.index(), { ...v(), harness: null }));
-  const face = createMemo(() => chipFaceOf(row(), v(), props.none ?? "Default model"));
+  const face = createMemo(() => chipFaceOf(row(), v(), props.none ?? t("asks.fact.defaultModel")));
   const harness = () => (props.value?.model ? (v().harness ?? (props.unread ? null : (row()?.harness ?? null))) : null);
   const speed = () => (props.value?.model ? speedSaid(props.value.speed) : "");
   return (
@@ -112,9 +115,9 @@ function ModelWords(props: { value: ModelPick | null; data: PickerData; none?: s
 /** One of a changed role's own fields, as a row. `words`: it runs on, so what it was goes under it, not beside it. */
 type Changed = { key: string; label: string; value: () => JSX.Element; was: string; words?: boolean };
 
-const atOnceWords = (n: number | null): string => (n === null ? "No limit" : String(n));
-/** A fact's value as it is read: a harness by its name, an effort in its word, anything else as the hub names it. */
-const valueWords = (key: string, value: string): string => (key === "harness" ? harnessName(value) : key === "effort" ? effortWord(value) : value);
+const atOnceWords = (n: number | null): string => (n === null ? t("asks.fact.noLimit") : String(n));
+/** A fact's value as it is read: a harness by its name, an effort and a speed in their words, anything else as the hub names it. */
+const valueWords = (key: string, value: string): string => (key === "harness" ? harnessName(value) : key === "effort" ? effortWord(value) : key === "speed" ? speedWord(value) || value : value);
 
 export function ProposalCard(props: {
   ask: string;
@@ -128,6 +131,8 @@ export function ProposalCard(props: {
   disabled?: boolean;
   /** Its head's level; none where the question over it is its head (Inbox's page). */
   head?: 3 | 4;
+  /** Whether it says whose it is: where not the ask's own project's, unless told (`proposalFacts.ts`). */
+  placing?: Placing;
 }): JSX.Element {
   const m = useModel();
   const data = usePickerData(m);
@@ -139,13 +144,13 @@ export function ProposalCard(props: {
   const off = () => !!props.disabled || editsGoing(props.ask, str(props.part.id));
   const editing = () => props.live && editorShown(props.ask, props.part);
   const facts = createMemo((): CardFacts => {
-    const f = cardFacts(props.part, str(props.row?.project) || null);
+    const f = cardFacts(props.part, str(props.row?.project) || null, props.placing);
     return f.why && whySaid(props.row, f.why) ? { ...f, why: "" } : f;
   });
   const target = useRow("role", () => (command()?.name === "role.update" ? str(args().role) || null : null));
   const rule = useRow("rule", () => (command()?.name === "rule.edit" ? str(args().rule) || null : null));
-  /** Whose rule or role it changes, where that is not the ask's own project. */
-  const theirs = createMemo(() => (changes() ? whose(facts(), role() ? target() : rule(), str(props.row?.project) || null, (id) => str(m.projects().find((p) => p.id === id)?.name).trim()) : { scope: "", what: "" }));
+  /** Whose rule or role it changes, where the card says so (`placing`). */
+  const theirs = createMemo(() => (changes() ? whose(facts(), role() ? target() : rule(), str(props.row?.project) || null, (id) => str(m.projects().find((p) => p.id === id)?.name).trim(), props.placing) : { scope: "", what: "" }));
   const roleOf = () => (proposal()?.kind === "role" ? (proposal() as Extract<Proposal, { kind: "role" }>) : null);
   const says = (f: "name" | "text" | "model" | "at_once") => !!roleOf()?.fields.includes(f);
   // A role changed is called what it is now, its new name one of its changes; a new one, what it was proposed as, so its
@@ -194,7 +199,7 @@ export function ProposalCard(props: {
     const out: Changed[] = [];
     const r = roleOf();
     if (r?.fields.includes("name")) out.push({ key: "name", label: "Name", value: () => <bdi>{r.name}</bdi>, was: f.was.Name ?? "" });
-    if (r?.fields.includes("model")) out.push({ key: "model", label: "Model", value: () => <ModelWords value={r.model} data={data} none={str(target()?.built_in) ? "No model" : undefined} kept={kept()} unread={unread()} />, was: modelWas(f, modelName, harnessName) });
+    if (r?.fields.includes("model")) out.push({ key: "model", label: "Model", value: () => <ModelWords value={r.model} data={data} none={str(target()?.built_in) ? t("asks.fact.noModel") : undefined} kept={kept()} unread={unread()} />, was: modelWas(f, modelName, harnessName) });
     if (r?.fields.includes("at_once")) out.push({ key: "at_once", label: "At once", value: () => atOnceWords(r.at_once), was: atOnceWas(f) });
     if (r?.fields.includes("text") && !f.diff) out.push({ key: "text", label: "When to use", value: () => <bdi>{r.text}</bdi>, was: f.was["When to use"] ?? "", words: true });
     return out;
@@ -205,9 +210,9 @@ export function ProposalCard(props: {
     const f = facts();
     const all = role()
       ? [
-          { label: "Name", was: f.was.Name ?? "" },
+          { label: t("asks.w.name"), was: f.was.Name ?? "" },
           { label: "When to use", was: f.was["When to use"] ?? "" },
-          { label: "Model", was: modelWas(f, modelName, harnessName) },
+          { label: t("asks.w.model"), was: modelWas(f, modelName, harnessName) },
           { label: "At once", was: atOnceWas(f) },
         ]
       : [{ label: "", was: f.was.Text ?? "" }];
@@ -220,7 +225,7 @@ export function ProposalCard(props: {
   const Value = (p: { fact: Fact }): JSX.Element => {
     const models = () => (p.fact.key === "fallbacks" && Array.isArray(args().fallbacks) ? (args().fallbacks as Row[]).map(pickOf).filter((m) => m !== null) : []);
     return (
-      <Show when={models().length} fallback={<bdi>{valueWords(p.fact.key, p.fact.value)}</bdi>}>
+      <Show when={models().length} fallback={<bdi>{factValue(valueWords(p.fact.key, p.fact.value))}</bdi>}>
         <For each={models()}>
           {(m) => (
             <span class="aki-m">
@@ -234,13 +239,13 @@ export function ProposalCard(props: {
   const Was = (p: { was: string; of: string }): JSX.Element => (
     <Show when={p.was}>
       <span class="aki-was">
-        was <bdi>{wasWords(valueWords(p.of, p.was), p.of)}</bdi>
+        {t("asks.prop.was")} <bdi>{factValue(wasWords(valueWords(p.of, p.was), p.of))}</bdi>
       </span>
     </Show>
   );
   const Said = (p: { fact: Fact }): JSX.Element => (
     <div data-fact={p.fact.key}>
-      <dt>{p.fact.label}</dt>
+      <dt>{factLabel(p.fact.label)}</dt>
       <dd data-lines={p.fact.key === "fallbacks" ? "" : undefined}>
         <Value fact={p.fact} />
         <Was was={p.fact.was} of={p.fact.key} />
@@ -253,9 +258,9 @@ export function ProposalCard(props: {
       <dl class="aki-facts">
         <Show when={theirs().scope}>
           <div data-fact="scope">
-            <dt>Scope</dt>
+            <dt>{t("asks.fact.scope")}</dt>
             <dd>
-              <bdi>{theirs().scope}</bdi>
+              <bdi>{factValue(theirs().scope)}</bdi>
             </dd>
           </div>
         </Show>
@@ -266,7 +271,7 @@ export function ProposalCard(props: {
               {(r) => (
                 <>
                   <div>
-                    <dt>{r.label}</dt>
+                    <dt>{factLabel(r.label)}</dt>
                     <dd data-lines={r.words ? "" : undefined}>
                       <span class="aki-m">{r.value()}</span>
                       <Was was={r.was} of={r.key} />
@@ -283,15 +288,15 @@ export function ProposalCard(props: {
           <For each={beside()}>{(f) => <Said fact={f} />}</For>
           <Show when={before().length}>
             <div>
-              <dt>Was</dt>
+              <dt>{t("asks.prop.wasName")}</dt>
               <dd data-was="">
                 <For each={before()}>
                   {(w) => (
                     <>
                       <Show when={w.label}>
-                        <span class="aki-was">{w.label}</span>
+                        <span class="aki-was">{factLabel(w.label)}</span>
                       </Show>
-                      <bdi>{w.was}</bdi>
+                      <bdi>{factValue(w.was)}</bdi>
                     </>
                   )}
                 </For>
@@ -302,7 +307,7 @@ export function ProposalCard(props: {
         <For each={shown().filter((f) => !beside().includes(f))}>{(f) => <Said fact={f} />}</For>
         <Show when={facts().why}>
           <div data-fact="why">
-            <dt>Why</dt>
+            <dt>{t("asks.why")}</dt>
             <dd>
               <span>{facts().why}</span>
             </dd>
@@ -344,12 +349,12 @@ export function ProposalCard(props: {
   );
 
   return (
-    <section class={{ "aki-card": true, "aki-ed-box": editing() }} id={props.id} data-kind={role() ? "role" : "rule"} data-edited={editing() && (editDirty(props.part, heldOf(props.ask, str(props.part.id)).edit) || props.part.edited_by_member) ? "" : undefined} aria-label={props.head ? undefined : role() ? "Role" : "Rule"} aria-labelledby={props.head ? `${props.id}-h` : undefined}>
+    <section class={{ "aki-card": true, "aki-ed-box": editing() }} id={props.id} data-kind={role() ? "role" : "rule"} data-edited={editing() && (editDirty(props.part, heldOf(props.ask, str(props.part.id)).edit) || props.part.edited_by_member) ? "" : undefined} aria-label={props.head ? undefined : role() ? t("asks.w.role") : t("asks.prop.rule")} aria-labelledby={props.head ? `${props.id}-h` : undefined}>
       <Show when={props.head}>
         <div class="aki-sec-h">
-          <Show when={props.head === 3} fallback={<h4 class="aki-h" id={`${props.id}-h`}>{role() ? "Role" : "Rule"}</h4>}>
+          <Show when={props.head === 3} fallback={<h4 class="aki-h" id={`${props.id}-h`}>{role() ? t("asks.w.role") : t("asks.prop.rule")}</h4>}>
             <h3 class="aki-h" id={`${props.id}-h`}>
-              {role() ? "Role" : "Rule"}
+              {role() ? t("asks.w.role") : t("asks.prop.rule")}
             </h3>
           </Show>
           <Show when={props.live}>
@@ -371,7 +376,7 @@ export function ProposalCard(props: {
             <Blocks blocks={diff() ? [diff()!] : []} k="df" />
             <Show when={!editing() && !diff() && facts().was.Text}>
               <p class="aki-was">
-                was <bdi>{facts().was.Text}</bdi>
+                {t("asks.prop.was")} <bdi>{facts().was.Text}</bdi>
               </p>
             </Show>
             <List />
@@ -407,11 +412,11 @@ export function ProposalCard(props: {
             </Show>
             <Show when={!editing() && !changes() && roleOf()}>
               {(r) => (
-                <ul class="aki-toks" aria-label="Runs on">
+                <ul class="aki-toks" aria-label={t("asks.prop.runsOn")}>
                   <li class="aki-tok">
                     <ModelWords value={r().model} data={data} />
                   </li>
-                  <li class="aki-tok">{r().at_once === null ? "No limit at once" : `${r().at_once} at once`}</li>
+                  <li class="aki-tok">{((n) => (n === null ? t("asks.prop.noLimit") : t("asks.prop.atOnce", { n })))(r().at_once)}</li>
                 </ul>
               )}
             </Show>

@@ -12,13 +12,18 @@
 #   PILL_IOS_TEAM_ID     Apple developer team                          (default: none, set it in Xcode)
 #   PILL_IOS_BUNDLE_ID   the app's bundle id; extensions add a suffix  (default: dev.pill.app)
 #   PILL_IOS_APP_GROUP   the App Group the app and extensions share    (default: group.dev.pill.app)
+#   PILL_I18N_CHINESE    1: the native shell in Chinese too, zh-Hans and zh-Hant (default: English alone)
+#
+# Languages: `Localization/<language>.lproj/Localizable.strings` is every target's one table, and the app has its own
+# InfoPlist.strings and AppShortcuts.strings in `App/App/<language>.lproj`. XcodeGen writes the project's known regions (en,
+# zh-Hans, zh-Hant) from those folders.
 
 name: App
 
 options:
   bundleIdPrefix: dev.pill
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.4"
   developmentLanguage: en
   createIntermediateGroups: true
 
@@ -33,11 +38,18 @@ settings:
     # The release channel in-app UI updates come from. Only `scripts/build-ios-ipa.sh --ota-channel redpill` says another,
     # on xcodebuild's command line, and puts that channel's root in the app with it (App/pill-ota-root.json).
     PILL_OTA_CHANNEL: stable
+    # iOS picks words by the phone's language alone, so Chinese is in a build only when it asks for it, until `i18n_chinese`
+    # is out (wiki architecture/i18n-chinese-localization §1). Left out unless PILL_I18N_CHINESE is 1: what is included
+    # wins over what is excluded, and any other value names a setting there is not.
+    EXCLUDED_SOURCE_FILE_NAMES: "*/zh-Hans.lproj/* */zh-Hant.lproj/*"
+    INCLUDED_SOURCE_FILE_NAMES: $(PILL_CHINESE_$(PILL_CHINESE))
+    PILL_CHINESE: ${PILL_I18N_CHINESE}
+    PILL_CHINESE_1: "*/zh-Hans.lproj/* */zh-Hant.lproj/*"
     DEVELOPMENT_TEAM: ${PILL_IOS_TEAM_ID}
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.4"
     TARGETED_DEVICE_FAMILY: "1,2"
     # Swift 5 language mode; any Swift 5.9 or newer toolchain builds it.
     SWIFT_VERSION: "5.0"
@@ -81,6 +93,8 @@ targets:
       - path: App/pill-ota-root.json
         buildPhase: resources
         optional: true
+      # Every target's words (`Say.swift`).
+      - path: ../Localization
       - path: ../PillNativePlugin
       # The widgets' views, data and intents: the app runs their Open intent and, in Debug, draws their preview gallery.
       - path: ../PillWidgets/Shared
@@ -114,6 +128,7 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: ../Localization
       - path: ../PillNotificationService
         excludes:
           - "*.entitlements"
@@ -132,6 +147,7 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: ../Localization
       - path: ../PillShareExtension
         excludes:
           - "*.entitlements"
@@ -154,13 +170,13 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
-  # The Home Screen and Lock Screen widgets (wiki ux/widgets). iOS 17 for this extension only: AppIntentConfiguration,
-  # containerBackground and interactive buttons are iOS 17's; the app itself still runs on iOS 16.
+  # The Home Screen and Lock Screen widgets (wiki ux/widgets). AppIntentConfiguration, containerBackground and
+  # interactive buttons are iOS 17's, which the project's own iOS 17.4 covers.
   PillWidgets:
     type: app-extension
     platform: iOS
-    deploymentTarget: "17.0"
     sources:
+      - path: ../Localization
       - path: ../PillWidgets
         excludes:
           - "*.entitlements"
@@ -175,5 +191,4 @@ targets:
         INFOPLIST_FILE: ../PillWidgets/Info.plist
         CODE_SIGN_ENTITLEMENTS: ../PillWidgets/PillWidgets.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
-        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"

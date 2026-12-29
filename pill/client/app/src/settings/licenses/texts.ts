@@ -1,5 +1,6 @@
 // The app's own licence files, read from its root (`/licenses/`, in the web app, the desktop app and the iOS and Android
-// apps alike, whatever path its page is at: a pairing link's is `/pair/<hub>`) and from nowhere else.
+// apps alike, whatever path its page is at: a pairing link's is `/pair/<hub>`) and from nowhere else. What the app itself
+// carries beside them comes with its name (`notices.ts`).
 
 const kept = new Map<string, Promise<string>>();
 

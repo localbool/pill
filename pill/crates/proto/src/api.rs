@@ -107,7 +107,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "Anthropic API",
             wires: vec![(Anthropic, "https://api.anthropic.com")],
-            harnesses: vec!["claude-code", "opencode"],
+            harnesses: vec!["claude-code", "opencode", "pi"],
             models: vec![(Anthropic, "claude-opus-5-6"), (Anthropic, "claude-sonnet-5-6"), (Anthropic, "claude-haiku-5-5")],
             keys_at: Some("https://console.anthropic.com/settings/keys"),
         },
@@ -115,7 +115,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenAI API",
             wires: vec![(OpenaiCompatible, "https://api.openai.com")],
-            harnesses: vec!["codex", "opencode", "codex-security"],
+            harnesses: vec!["codex", "opencode", "codex-security", "pi"],
             models: vec![(OpenaiCompatible, "gpt-6-sol"), (OpenaiCompatible, "gpt-6-luna")],
             keys_at: Some("https://platform.openai.com/api-keys"),
         },
@@ -123,7 +123,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenRouter",
             wires: vec![(Anthropic, "https://openrouter.ai/api"), (OpenaiCompatible, "https://openrouter.ai/api")],
-            harnesses: vec!["claude-code", "codex", "opencode"],
+            harnesses: vec!["claude-code", "codex", "opencode", "pi"],
             models: vec![(Anthropic, "anthropic/claude-opus-5.6"), (Anthropic, "anthropic/claude-sonnet-5.6"), (OpenaiCompatible, "openai/gpt-6-sol")],
             keys_at: Some("https://openrouter.ai/settings/keys"),
         },
@@ -131,18 +131,18 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenCode Zen",
             wires: vec![(Anthropic, "https://opencode.ai/zen"), (OpenaiCompatible, "https://opencode.ai/zen")],
-            harnesses: vec!["opencode", "claude-code", "codex"],
+            harnesses: vec!["opencode", "claude-code", "codex", "pi"],
             models: vec![(Anthropic, "claude-sonnet-5-6"), (OpenaiCompatible, "gpt-6-sol")],
             keys_at: Some("https://opencode.ai/auth"),
         },
-        // Linked to OpenCode alone where the member links none: a Meta key
-        // added for OpenCode never moves a Muse Code signed in on its own
+        // Linked to OpenCode and Pi alone where the member links none: a Meta
+        // key added for either never moves a Muse Code signed in on its own
         // account onto metered API. The member links Muse Code by name.
         ApiPreset::Meta => PresetInfo {
             preset,
             label: "Meta API",
             wires: vec![(OpenaiCompatible, "https://api.meta.ai")],
-            harnesses: vec!["opencode"],
+            harnesses: vec!["opencode", "pi"],
             models: vec![
                 (OpenaiCompatible, "muse-wonder-1.0"),
                 (OpenaiCompatible, "muse-wonder-full-1.0"),
@@ -1898,16 +1898,17 @@ fn squash(name: &str) -> String {
     name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
-/// A harness's id as written anywhere (`Claude Code`, `claude_code`,
-/// `claude`, `codex@0.161`): the id of an account harness, or the name
-/// given, trimmed and in lowercase.
+/// A harness's id as written anywhere (`Claude`, `Claude Code`,
+/// `claude_code`, `ChatGPT`, `codex@0.161`): the id of an account harness,
+/// or the name given, trimmed and in lowercase. The names harnesses went by
+/// before (`Claude Code`, `Codex`, `Muse Code`) stay read.
 pub fn harness_id(name: &str) -> String {
     let name = name.trim();
     let bare = name.split('@').next().unwrap_or_default();
     let squashed = squash(bare);
     match squashed.as_str() {
         "claude" | "claudecode" => "claude-code".into(),
-        "codex" | "codexcli" => "codex".into(),
+        "codex" | "codexcli" | "chatgpt" => "codex".into(),
         "codexsecurity" => CODEX_SECURITY.into(),
         "antigravity" | "agy" | "googleantigravity" => "antigravity".into(),
         "muse" | "musecode" => "muse".into(),
@@ -1948,10 +1949,10 @@ pub fn keeps_bare_standby(harness: &str) -> bool {
 /// ([`runs_bare`]).
 pub fn bare_refusal(harness: &str) -> Option<String> {
     if is_codex_security(harness) {
-        return Some("Codex Security runs security reviews alone and is never given system jobs. Choose Claude Code, Codex, OpenCode, Pi or Antigravity for this job in Settings".into());
+        return Some("Codex Security runs security reviews alone and is never given system jobs. Choose Claude, ChatGPT, OpenCode, Pi or Antigravity for this job in Settings".into());
     }
     (!runs_bare(harness)).then(|| {
-        format!("{harness} cannot run system jobs: it keeps tools it cannot turn off. Choose Claude Code, Codex, OpenCode, Pi or Antigravity for this job in Settings")
+        format!("{harness} cannot run system jobs: it keeps tools it cannot turn off. Choose Claude, ChatGPT, OpenCode, Pi or Antigravity for this job in Settings")
     })
 }
 
@@ -2032,19 +2033,19 @@ pub fn harness_kind(harness: &str) -> HarnessKind {
     HarnessKind { harness: "", account: None, wires: BOTH }
 }
 
-/// A harness's name as a person reads it, as written anywhere: `Muse Code`
-/// for `muse`, `Antigravity` for `agy`, `Codex Security` for
+/// A harness's name as a person reads it, as written anywhere: `Claude` for
+/// `claude-code`, `ChatGPT` for `codex`, `Muse` for `muse`, `Antigravity` for `agy`, `Codex Security` for
 /// `codex-security`. One this build does not know is called what its
 /// settings call it.
 pub fn harness_display_name(harness: &str) -> String {
     match harness_id(harness).as_str() {
         "antigravity" => "Antigravity".into(),
-        "claude-code" => "Claude Code".into(),
-        "codex" => "Codex".into(),
+        "claude-code" => "Claude".into(),
+        "codex" => "ChatGPT".into(),
         CODEX_SECURITY => "Codex Security".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
-        "muse" => "Muse Code".into(),
+        "muse" => "Muse".into(),
         _ => harness.trim().to_owned(),
     }
 }
@@ -2639,11 +2640,36 @@ mod tests {
         }
     }
 
+    /// The names Claude Code, Codex and Muse Code go by on screen, and that
+    /// both those and the ones before them are read as the same ids, which
+    /// never changed.
+    #[test]
+    fn a_harness_is_read_by_its_name_on_screen_and_by_the_one_before_it() {
+        for (id, name, written) in [
+            ("claude-code", "Claude", ["Claude", "Claude Code", "claude_code", "claude-code"]),
+            ("codex", "ChatGPT", ["ChatGPT", " chatgpt ", "Codex", "Codex CLI"]),
+            ("muse", "Muse", ["Muse", "Muse Code", "muse-code", "muse"]),
+            (CODEX_SECURITY, "Codex Security", ["Codex Security", "codex-security", "codex_security", "codexsecurity"]),
+        ] {
+            assert_eq!(harness_display_name(id), name);
+            for written in written {
+                assert_eq!((harness_id(written).as_str(), harness_display_name(written).as_str()), (id, name), "{written}");
+            }
+            // What is shown is itself read as the id.
+            assert_eq!(harness_id(&harness_display_name(id)), id);
+        }
+        assert_eq!(harness_id("ChatGPT@0.180.0"), "codex");
+        for harness in ["muse", CODEX_SECURITY] {
+            let why = bare_refusal(harness).unwrap();
+            assert!(why.contains("Choose Claude, ChatGPT, OpenCode, Pi or Antigravity"), "{why}");
+        }
+    }
+
     #[test]
     fn a_harness_unfit_for_a_sandbox_is_told_why_in_one_set_of_words() {
         assert_eq!(
             (harness_display_name("agy"), harness_display_name("Muse Code"), harness_display_name("claude"), harness_display_name(" hermes ")),
-            ("Antigravity".to_owned(), "Muse Code".to_owned(), "Claude Code".to_owned(), "hermes".to_owned())
+            ("Antigravity".to_owned(), "Muse".to_owned(), "Claude".to_owned(), "hermes".to_owned())
         );
         assert_eq!((harness_display_name("codex-security"), harness_display_name("Codex Security")), ("Codex Security".to_owned(), "Codex Security".to_owned()));
         // A harness that never reaches Pill runs only where it is signed in,
@@ -2669,7 +2695,7 @@ mod tests {
         assert_eq!(SandboxUnfitReason::of("codex", false, false), SandboxUnfitReason::NeedsGatewayRoute);
         assert_eq!(
             sandbox_unfit_text("muse", SandboxUnfitReason::NeedsPillAccount),
-            "Muse Code can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
+            "Muse can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
         );
         assert_eq!(
             sandbox_unfit_text("codex-security", SandboxUnfitReason::NeedsPillAccount),
@@ -2680,7 +2706,7 @@ mod tests {
         assert!(!custom.contains("API provider") && !custom.contains("pill-router"), "{custom}");
         assert_eq!(
             sandbox_unfit_text("codex", SandboxUnfitReason::NeedsPillAccount),
-            "Codex can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
+            "ChatGPT can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
         );
         assert_eq!(
             sandbox_unfit_text("agy", SandboxUnfitReason::NeedsGatewayRoute),
@@ -3780,11 +3806,11 @@ mod tests {
     /// alone, so a Meta key never moves a Muse Code signed in on its own
     /// account onto metered API behind the member's back.
     #[test]
-    fn the_meta_preset_serves_opencode_unless_muse_code_is_linked() {
+    fn the_meta_preset_serves_opencode_and_pi_unless_muse_code_is_linked() {
         let meta = preset(ApiPreset::Meta);
         assert_eq!(meta.label, "Meta API");
         assert_eq!(meta.wires, vec![(ApiWire::OpenaiCompatible, "https://api.meta.ai")]);
-        assert_eq!(meta.harnesses, vec!["opencode"]);
+        assert_eq!(meta.harnesses, vec!["opencode", "pi"]);
         assert!(!meta.harnesses.contains(&"muse"));
         assert_eq!(meta.models.first(), Some(&(ApiWire::OpenaiCompatible, "muse-wonder-1.0")));
         assert!(meta.models.contains(&(ApiWire::OpenaiCompatible, "muse-spark-1.3")));

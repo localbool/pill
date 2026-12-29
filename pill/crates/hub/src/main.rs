@@ -4,7 +4,8 @@
 //! pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
 //! pill-hub run
 //! pill-hub pair <name>                    pairs a node; prints its id and key once
-//! pill-hub device <name>                  pairs a device; prints its id and token once
+//! pill-hub device <name> [--node <id>]    pairs a device; prints its id and token once.
+//!                                         `--node`: the machine it runs on
 //! pill-hub reset-devices [--yes]          signs out every paired device, with the
 //!                                         hub stopped: the way back in when all
 //!                                         of them are lost
@@ -16,6 +17,8 @@
 //!                                         events, queue, nodes, status, commands,
 //!                                         secrets, requests, gateway, tools,
 //!                                         devices, clients, reads
+//! pill-hub refresh-connection             looks again at how screens reach the
+//!                                         hub, after `tailscale serve` say
 //! pill-hub follow [<rev>]                 the change feed, a line at a time
 //! pill-hub secret <name> [--drop]         keeps what is read from standard input
 //!                                         under a name; the value is never shown.
@@ -95,7 +98,7 @@ use serde_json::{json, Value};
 /// The exit status of a hub that drained for a restart (`EX_TEMPFAIL`).
 const EX_TEMPFAIL: u8 = 75;
 
-const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "timezone", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url"];
+const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "timezone", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url", "node"];
 
 /// The options that take a value only when one follows (a number): `usage
 /// demo --live 5` (or `--live=5`) writes five live turns. After `plugin
@@ -491,6 +494,10 @@ fn device(args: &Args) -> Result<ExitCode, String> {
     if let Some(id) = args.option("id") {
         pairing["id"] = json!(id);
     }
+    // The machine it runs on, where that is one of the hub's nodes.
+    if let Some(node) = args.option("node") {
+        pairing["node"] = json!(node);
+    }
     let request = json!({ "do": "command", "as": caller(&config, args)?, "name": "device.pair", "args": pairing });
     let answer = call(&config.socket, &request)?;
     if answer["ok"].as_bool() != Some(true) {
@@ -656,6 +663,14 @@ fn get(args: &Args) -> Result<ExitCode, String> {
     }
     request["do"] = json!(what);
     request["as"] = caller(&config, args)?;
+    Ok(show(&call(&config.socket, &request)?))
+}
+
+/// `pill-hub refresh-connection`: the hub looks again at how screens reach
+/// it, with no restart, and says how they do now.
+fn refresh_connection(args: &Args) -> Result<ExitCode, String> {
+    let config = config(args)?;
+    let request = json!({ "do": "connection_refresh", "as": caller(&config, args)? });
     Ok(show(&call(&config.socket, &request)?))
 }
 
@@ -955,7 +970,9 @@ pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
                                      (its time zone: auto, this machine's, when left out)
 pill-hub run
 pill-hub pair <name>
-pill-hub device <name>               (the first device; the rest are paired in Pill)
+pill-hub device <name> [--node <id>]
+                                     (the first device; the rest are paired by a link: device.pair_link.
+                                     --node: the machine it runs on)
 pill-hub reset-devices [--yes]       (the hub stopped) signs out every paired device, when all are lost
 pill-hub cmd <command> ['<args as JSON>'] [--id <id>] [--as-member <id> | --as-thread <token> | --as-outside <name>]
 pill-hub read <read> ['<args as JSON>'] [--as-member <id> | --as-thread <token> | --as-outside <name>]
@@ -963,6 +980,7 @@ pill-hub board <verb> ...                       the agent board (`pill-hub board
 pill-hub threads index ['<args as JSON>']       the work registry (threads.index)
 pill-hub threads register '<args as JSON>'      register a thread (thread.register)
 pill-hub get <row|rows|thread|transcript|changes|events|queue|nodes|status|commands|secrets|requests|gateway|tools|devices|clients|reads> ['<JSON>']
+pill-hub refresh-connection          looks again at how screens reach the hub (after `tailscale serve`, say)
 pill-hub follow [<rev>] [--events]
 pill-hub secret <name> [--drop]      (before the first device is paired; the value is read from standard input)
 pill-hub vault-import <name> --kind <generic|api_key|password|totp|card|custom> [--label <label>] [--owner workspace|project:<id>] [--replace]
@@ -1378,6 +1396,7 @@ fn main() -> ExitCode {
         Some("get") => get(&args),
         Some("read") => read(&args),
         Some("threads") => threads(&args),
+        Some("refresh-connection") => refresh_connection(&args),
         Some("follow") => follow(&args),
         Some("secret") => secret(&args),
         Some("vault-import") => vault_import(&args),

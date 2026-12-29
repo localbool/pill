@@ -68,6 +68,10 @@ pub const ASKS_TO_REFRESH_LABEL: &str = "Asks to refresh (12h+ old: confirm not 
 /// with no ask: held for a member, an item sits in On you and tells them
 /// nothing.
 pub const UNASKED_ON_MEMBER_LABEL: &str = "On you with no ask (the owner is not told: raise one with `ask_raise`, or re-place it)";
+/// The label of the digest's line of items held outside, or parked, with
+/// nothing to wake them ([`unscheduled_outside`]): nobody hears the reply,
+/// the release or the review they were left for.
+pub const UNSCHEDULED_OUTSIDE_LABEL: &str = "Outside or parked with nothing to wake it (recheck now, then `item_park` with `until` or `wake_set`; if not parked, a watcher routine and a hold also do)";
 /// The most stale items it names.
 const STALE_MOST: usize = 8;
 /// The most rows of each kind of change it names since the last check-in.
@@ -388,6 +392,15 @@ pub struct UnaskedOnMember {
     pub title: String,
 }
 
+/// An open item held by someone outside, or a parked one, that nothing will
+/// ever bring back: no open wait, no pending wake and no hold in the
+/// ledger. Hive gives it a time to be checked again, or a watcher.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UnscheduledOutside {
+    pub item: ItemId,
+    pub title: String,
+}
+
 /// An open item nobody has touched for a long time.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StaleItem {
@@ -434,7 +447,8 @@ pub struct ReadyItem {
     /// It is Hive's to place and was handed on with a note the item keeps
     /// (`Item::held_note`), no ledger hold saying why (`held`): in review,
     /// in the merge queue, waiting on a sign-off. Not one whose note is a
-    /// worker's ([`Notes::a_workers`]): its next step is nobody's yet.
+    /// worker's ([`Notes::a_workers`]), nor one back from a park since
+    /// (`hub::park_over`): its next step is nobody's yet.
     /// Known for every ready item; `hold_note` says the words, a worker's
     /// too.
     #[serde(skip)]
@@ -443,8 +457,16 @@ pub struct ReadyItem {
     pub lanes: Vec<String>,
     /// Why it may not start beside what is under way now (a claimed
     /// overlap, paths or touches under way, a full lane), in words: for a
-    /// caller, only what it sees under way (`hub::Busy::seen_by`).
+    /// caller, only what it sees under way (`hub::Busy::seen_by`). One held
+    /// for Hive is weighed as the worker it is handed to would be
+    /// (`hub::Busy::conflict_to_place`).
     pub conflict: Option<String>,
+    /// Why a role whose paths are weighed may not start on it now, for one
+    /// held for Hive that a worker of the project handed back with a note
+    /// ("needs a review", [`Notes::handed_back`]). It holds nothing back
+    /// ([`ReadyItem::actionable`]): a reviewer starts on it all the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_conflict: Option<String>,
 }
 
 impl ReadyItem {
@@ -722,6 +744,12 @@ pub struct CheckInDigest {
     pub unasked_on_member: Vec<UnaskedOnMember>,
     #[serde(skip_serializing_if = "is_zero")]
     pub unasked_on_member_count: usize,
+    /// Items held outside, or parked, with nothing to wake them (at most
+    /// [`ASKS_MOST`]): left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unscheduled_outside: Vec<UnscheduledOutside>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unscheduled_outside_count: usize,
     pub due: Vec<String>,
     pub due_count: usize,
     pub stale: Vec<StaleItem>,
@@ -741,7 +769,11 @@ pub struct CheckInDigest {
     /// those only the note they were handed on with does
     /// ([`ReadyItem::noted_alone`]), those a live ledger hold holds, and
     /// those that conflict with what is under way or overlap an owed item
-    /// undecided (one held and in conflict is counted in both).
+    /// undecided (one held and in conflict is counted in both). One that
+    /// only a writer waits on ([`ReadyItem::worker_conflict`]) is not in
+    /// conflict: it holds nothing back, so it is counted among the
+    /// actionable, never in `ready_conflicted_count` nor in the friction
+    /// broad touches cause ([`friction`]).
     pub ready_actionable_count: usize,
     pub ready_noted_count: usize,
     pub ready_held_count: usize,
@@ -939,10 +971,10 @@ fn role_rooms(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, busy: &hub
             // worker (`hub::Placers::being_placed`): not this check-in's to place.
             let placing_now = placers.being_placed(ctx, &item)?;
             // What the hub holds back as its own (`hub::hub_holds`) is one
-            // `busy` blocks, so `conflict_reason` below counts it out too.
+            // `busy` blocks, so its conflict below counts it out too.
             let actionable = !placing_now
                 && !ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0)
-                && busy.conflict_reason(&item).is_none()
+                && notes.conflicts(ctx, busy, &item)?.0.is_none()
                 && seen_overlap(ctx, &item, behind_seen)?.is_none()
                 && !notes.noted(ctx, &item)?;
             if actionable {
@@ -1302,7 +1334,8 @@ fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision, seen: &mut AskS
 /// any of the assistant's conversations, and nothing a setting or sign-in
 /// it names kept from that work. Every thread it was asked or merged from
 /// is there and seen (one that is gone fails closed, whose it was cannot be
-/// told), every item it names (its own, a merged draft's, the one a draft
+/// told, but for a hidden check-in the hub swept, [`AskSight::swept_seen`]),
+/// every item it names (its own, a merged draft's, the one a draft
 /// closes once sent) is there; and, read for a caller (`caller`), the
 /// caller sees every one of those threads and each live thread that owes
 /// one of those items too.
@@ -1331,7 +1364,7 @@ impl<'a> AskSight<'a> {
     fn ask_seen(&mut self, ctx: &Ctx, ask: &Ask) -> R<bool> {
         // The thread that asked and every thread a draft was merged from.
         for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
-            if !self.thread_seen(ctx, thread)? {
+            if !self.thread_seen(ctx, thread)? && !self.swept_seen(ctx, thread)? {
                 return Ok(false);
             }
         }
@@ -1355,6 +1388,19 @@ impl<'a> AskSight<'a> {
             self.viewer = Some(crate::reduce::sight::Viewer::work(ctx, Some(&self.project))?);
         }
         Ok(self.viewer.as_ref().expect("made above"))
+    }
+
+    /// Whether a thread is a hidden check-in the hub has swept whose asks
+    /// the project's work, and the caller, may still read
+    /// (`swept::sees_swept_hidden_worker`). For an ask's threads alone:
+    /// never one that claims, runs or is told of
+    /// ([`AskSight::thread_seen`]).
+    fn swept_seen(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+        if self.caller.is_some_and(|sees| !sees(thread)) {
+            return Ok(false);
+        }
+        let viewer = self.viewer(ctx)?;
+        Ok(crate::reduce::swept::sees_swept_hidden_worker(ctx.conn, None, &viewer.mine, thread)?.is_some())
     }
 
     /// Whether the digest sees a thread: there (one that is gone fails
@@ -1874,6 +1920,49 @@ fn unasked_on_member(
     items.retain(|item| !answered.get(&item.id).is_some_and(|rev| *rev >= item.own_revision()));
     items.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(items.into_iter().map(|item| UnaskedOnMember { title: cut(&item.title, TITLE_CHARS), item: item.id }).collect())
+}
+
+/// The project's items left for something outside with nothing to bring them
+/// back, by id: open ones held outside that no open ask the digest sees is
+/// about (`open`, [`project_open_asks`]: the owner's or Hive's, either is
+/// heard when it is answered), and parked ones, whose park's wake was
+/// cancelled. Neither waits on anything open nor has a wake pending, on a
+/// time or on an event alone (a park on `job.ended:<job>` is due at no
+/// time: `wake_due` does not tell of it). An open one the ledger holds now
+/// is Hive's known, as in [`unasked_on_member`]; a parked one cannot be held
+/// ([`still_held`]), so only a wake or a wait quiets it. A routine that names the item
+/// is no wake: a run leaves a task still owed as it is
+/// (`reduce::routine`). Only items the digest sees (`behind_seen`), with the
+/// ledger's seen holds, and an ask it does not see quiets nothing, so what
+/// it names, or leaves out, hints at nothing hidden.
+fn unscheduled_outside(
+    ctx: &Ctx,
+    project: &ProjectId,
+    ledger: &CheckInLedger,
+    open: &[Ask],
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+) -> R<Vec<UnscheduledOutside>> {
+    let mut items: Vec<Item> = Vec::new();
+    for which in ["state = 'open' AND holder_kind = 'outside'", "state = 'later'"] {
+        for item in ctx.list::<Item>(&format!("project = ? AND {which} AND IFNULL(waits_open, 0) = 0 AND wake_due IS NULL"), &[Sql::Text(project.to_string())])? {
+            let held = ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0);
+            if !held && item.open_waits().next().is_none() && behind_seen.sees(ctx, &item)? && !hub::has_pending_wake(ctx, &item.id)? {
+                items.push(item);
+            }
+        }
+    }
+    if items.iter().any(|item| item.state == ItemState::Open) {
+        let mut asked: HashSet<&ItemId> = HashSet::new();
+        for ask in open {
+            if seen.sees(ctx, ask)? {
+                asked.extend(setting::ask_items(ask));
+            }
+        }
+        items.retain(|item| item.state != ItemState::Open || !asked.contains(&item.id));
+    }
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(items.into_iter().map(|item| UnscheduledOutside { title: cut(&item.title, TITLE_CHARS), item: item.id }).collect())
 }
 
 /// The revision an ask was last answered at: its newest `AskAnswered`,
@@ -2438,18 +2527,37 @@ fn says_note(item: &Item) -> bool {
 /// that wrote a note, is read once a digest: its role counts and its ready
 /// items ask of the same ones, and nothing is written between.
 struct Notes<'a> {
-    project: &'a ProjectId,
+    project: &'a Project,
     noted: HashMap<ItemId, bool>,
-    workers: HashMap<ThreadId, bool>,
+    /// Whose each writer's notes are, by its thread alone.
+    writers: HashMap<ThreadId, NoteBy>,
+}
+
+/// Whose note an item keeps ([`Notes::by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteBy {
+    /// Hive's own, the member's, or one whose hand-on is not in the
+    /// history: it says the item was placed.
+    Placer,
+    /// Whoever did the work: a thread whose work is the project's (its own,
+    /// or a helper outside projects under one), one whose row is gone, or
+    /// one outside it that handed on the claim it held itself (a thread of
+    /// Home's may pick the item up, `may::pick_up`).
+    Worker,
+    /// A thread outside the project (one of Home's, the assistant's or
+    /// another project's) that held no claim it handed on. It places nothing
+    /// here, and did none of the work.
+    Outsider,
 }
 
 impl<'a> Notes<'a> {
-    fn new(project: &'a ProjectId) -> Notes<'a> {
-        Notes { project, noted: HashMap::new(), workers: HashMap::new() }
+    fn new(project: &'a Project) -> Notes<'a> {
+        Notes { project, noted: HashMap::new(), writers: HashMap::new() }
     }
 
-    /// Whether the item says a note, the hub does not start it itself, and
-    /// the note is not a worker's ([`Notes::a_workers`]).
+    /// Whether the item says a note that places it ([`Notes::placed`]), and
+    /// no park of its ended since ([`hub::park_over`]): back from one, it is
+    /// nobody's yet, and its note says what to look at.
     fn noted(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
         if !says_note(item) {
             return Ok(false);
@@ -2457,48 +2565,131 @@ impl<'a> Notes<'a> {
         if let Some(noted) = self.noted.get(&item.id) {
             return Ok(*noted);
         }
-        let noted = !hub_starts(ctx, item)? && !self.a_workers(ctx, item)?;
+        let noted = self.placed(ctx, item)? && !hub::park_over(ctx, item)?;
         self.noted.insert(item.id.clone(), noted);
         Ok(noted)
+    }
+
+    /// Whether the item says a note, the hub does not start it itself, and
+    /// the note is not a worker's ([`Notes::a_workers`]).
+    fn placed(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        Ok(says_note(item) && !hub_starts(ctx, item)? && !self.a_workers(ctx, item)?)
     }
 
     /// Whether the note an item keeps is a worker's ("Step 1 done, needs a
     /// review"): its next step waits for Hive, whoever it is held for, and
     /// however the worker's claim ended. Told by who handed it on last, as
     /// every hand-on sets the note anew: a thread that is not this
-    /// project's Hive. Hive's own, the member's, and one whose hand-on is
-    /// no longer in the history say it was placed. Read only for an item
-    /// that says a note.
+    /// project's Hive ([`may::hive`]), one of Home's or the assistant's
+    /// too, as it places nothing among the project's work. One whose role
+    /// or row is gone cannot be told for Hive's, so the item stays in
+    /// sight. Hive's own, the member's, and one whose hand-on is not in the
+    /// history say it was placed. Read only for an item that says a note.
     fn a_workers(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
-        let Some(Actor::Thread { thread }) = last_handed_on_by(ctx, &item.id)? else { return Ok(false) };
-        if let Some(worker) = self.workers.get(&thread) {
-            return Ok(*worker);
+        Ok(self.by(ctx, item)? != NoteBy::Placer)
+    }
+
+    /// Whether the note an item keeps is a hand-back of the project's own
+    /// work ([`NoteBy::Worker`]): what a review, an audit or a merge may
+    /// come next of. Never an outsider's: nothing was done yet, so what
+    /// comes next is a writer's.
+    fn handed_back(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        Ok(self.by(ctx, item)? == NoteBy::Worker)
+    }
+
+    /// Whose note an item keeps, by who handed it on last.
+    fn by(&mut self, ctx: &Ctx, item: &Item) -> R<NoteBy> {
+        let Some((Actor::Thread { thread }, cleared)) = last_handed_on_by(ctx, &item.id)? else { return Ok(NoteBy::Placer) };
+        let by = self.writer(ctx, &thread)?;
+        Ok(if by == NoteBy::Outsider && cleared.as_ref() == Some(&thread) { NoteBy::Worker } else { by })
+    }
+
+    /// Whose the notes of a thread are, whatever claim it held.
+    fn writer(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<NoteBy> {
+        if let Some(by) = self.writers.get(thread) {
+            return Ok(*by);
         }
         // Removed or not: a check-in's thread is removed once it ages out,
         // and what it noted is Hive's still.
-        let worker = match crate::reduce::registry::any_thread(ctx.conn, thread.as_str())? {
-            Some(by) => {
-                let hives = may::role_of(ctx, &by)?.is_some_and(|role| role.project_role == Some(ProjectRole::Hive));
-                !(hives && by.project.as_ref() == Some(self.project))
-            }
-            None => false,
+        let by = match crate::reduce::registry::any_thread(ctx.conn, thread.as_str())? {
+            Some(row) if may::hive(ctx, self.project, &row)? => NoteBy::Placer,
+            Some(row) if crate::derive::reaching(ctx.conn, &row)?.own.project.as_ref() != Some(&self.project.id) => NoteBy::Outsider,
+            _ => NoteBy::Worker,
         };
-        self.workers.insert(thread, worker);
-        Ok(worker)
+        self.writers.insert(thread.clone(), by);
+        Ok(by)
+    }
+
+    /// What holds an item back from whoever places it
+    /// ([`hub::Busy::conflict_to_place`]), and, apart, what holds back a
+    /// writer alone ([`ReadyItem::worker_conflict`]). A worker's hand-back
+    /// held for Hive ([`Notes::handed_back`]) is next a reviewer's as often
+    /// as a writer's, so paths under way never hide it
+    /// ([`hub::Busy::conflict_handed_back`]). A reviewer's or an auditor's
+    /// counts too: an approval goes on to an audit or the merge, and
+    /// nothing in the record tells it from one sent back for a fix, whose
+    /// dispatch to a writer is then refused `path_overlap`, as
+    /// `worker_conflict` says beforehand. Hiding approved work costs more
+    /// than that refusal.
+    fn conflicts(
+        &mut self,
+        ctx: &Ctx,
+        busy: &hub::Busy,
+        item: &Item,
+    ) -> R<(Option<hub::ConflictReason>, Option<hub::ConflictReason>)> {
+        let Some(why) = busy.conflict_to_place(ctx, item)? else {
+            return Ok((None, None));
+        };
+        if !says_note(item) || !self.handed_back(ctx, item)? {
+            return Ok((Some(why), None));
+        }
+        Ok(match busy.conflict_handed_back(ctx, item)? {
+            Some(any_role) => (Some(any_role), None),
+            None => (None, Some(why)),
+        })
+    }
+}
+
+/// [`Notes::conflicts`] of one item, outside a digest.
+pub(crate) fn conflicts_to_place(
+    ctx: &Ctx,
+    busy: &hub::Busy,
+    item: &Item,
+) -> R<(Option<hub::ConflictReason>, Option<hub::ConflictReason>)> {
+    let project = match &item.project {
+        Some(project) => ctx.get::<Project>(project.as_str())?,
+        None => None,
+    };
+    match project {
+        Some(project) => Notes::new(&project).conflicts(ctx, busy, item),
+        None => Ok((busy.conflict_to_place(ctx, item)?, None)),
+    }
+}
+
+/// Whether the note an item keeps says it was placed ([`Notes::placed`]),
+/// whether or not a park of its ended since. Never outside a project, where
+/// nothing is placed.
+pub(crate) fn says_placed(ctx: &Ctx, item: &Item) -> R<bool> {
+    let Some(project) = &item.project else { return Ok(false) };
+    match ctx.get::<Project>(project.as_str())? {
+        Some(project) => Notes::new(&project).placed(ctx, item),
+        None => Ok(false),
     }
 }
 
 /// Who handed an item on last (its newest `item.held`, of this change or an
-/// earlier one).
-fn last_handed_on_by(ctx: &Ctx, item: &ItemId) -> R<Option<Actor>> {
+/// earlier one), and whose claim that ended, if any.
+fn last_handed_on_by(ctx: &Ctx, item: &ItemId) -> R<Option<(Actor, Option<ThreadId>)>> {
+    let cleared = |detail: &serde_json::Value| detail["cleared"]["thread"].as_str().and_then(|thread| thread.parse().ok());
     if let Some(event) = ctx.events.iter().rev().find(|e| e.kind == EventKind::ItemHeld && e.row.id == item.as_str()) {
-        return Ok(Some(event.actor.clone()));
+        return Ok(Some((event.actor.clone(), cleared(&event.detail))));
     }
-    let mut statement = ctx.conn.prepare_cached("SELECT actor FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")?;
-    let newest: Option<String> = statement
-        .query_row(rusqlite::params![RowKind::Item.as_str(), item.as_str(), EventKind::ItemHeld.as_str()], |row| row.get(0))
+    let mut statement = ctx.conn.prepare_cached("SELECT actor, detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")?;
+    let newest: Option<(String, String)> = statement
+        .query_row(rusqlite::params![RowKind::Item.as_str(), item.as_str(), EventKind::ItemHeld.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    Ok(newest.map(|by| serde_json::from_str(&by)).transpose()?)
+    let Some((by, detail)) = newest else { return Ok(None) };
+    Ok(Some((serde_json::from_str(&by)?, cleared(&serde_json::from_str(&detail)?))))
 }
 
 /// Whether the hub starts a ready item itself, so any note on it holds
@@ -2611,7 +2802,7 @@ fn ranked_ready(
         // An expired hold holds nothing: the Held section says so.
         let held = ledger.holds.iter().find(|hold| hold.item == item.id && hold.remaining_check_ins > 0).map(|hold| cut(&hold.reason, WORDS_CHARS));
         let noted = held.is_none() && notes.noted(ctx, &item)?;
-        let conflict = busy.conflict_reason(&item);
+        let (conflict, worker_conflict) = notes.conflicts(ctx, busy, &item)?;
         let broad_touch_conflict = conflict.as_ref().is_some_and(hub::ConflictReason::is_broad_touch);
         let row = ReadyItem {
             title: cut(&item.title, TITLE_CHARS),
@@ -2627,6 +2818,7 @@ fn ranked_ready(
             noted,
             lanes: item.lanes.clone(),
             conflict: conflict.map(|why| cut(&why.words(), WORDS_CHARS)),
+            worker_conflict: worker_conflict.map(|why| cut(&why.words(), WORDS_CHARS)),
             item: item.id.clone(),
         };
         out.push(RankedReady { item, row, role: role_id, broad_touch_conflict });
@@ -2642,7 +2834,8 @@ fn ranked_ready(
 /// item nobody has looked at is never past one Hive already placed
 /// somewhere, however high that one's outcome ranks. `turns` is each
 /// bounded role's free room, 0 for a full one (what is ready leaves out
-/// what is held for a full role: `hub::ready_now`).
+/// what is held for a full role, but for the project's own Hive role, whose
+/// room never hides an item and which has no turn here: `hub::ready_now`).
 fn ordered_ready(ranked: Vec<RankedReady>, turns: &HashMap<RoleId, u32>) -> Vec<RankedReady> {
     let mut room = turns.clone();
     let (placeable, rest): (Vec<RankedReady>, Vec<RankedReady>) = ranked.into_iter().partition(|r| r.row.actionable());
@@ -2726,12 +2919,12 @@ fn kept_ready(ctx: &Ctx, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<
         // a role the hub may not start, sent back, an overlap Hive must
         // decide first), and says why it was handed on.
         row.hold_note = if row.held.is_none() && row.tag != "auto_dispatch" {
-            // This round's alone ([`hub::current_held_note`]): never one a
-            // run since took, nor the last round's on a reopened item. On
-            // one line as outside text is ([`hub::as_data`]: no format
-            // marks or control characters), and no `]` to close the
-            // `[HOLD NOTE: …]` it is shown in early.
-            hub::current_held_note(ctx, &item)?.map(|note| cut(&hub::as_data(&note).replace(']', ")"), WORDS_CHARS)).filter(|note| !note.is_empty())
+            // This round's alone ([`hub::note_to_place`]): never one a run
+            // since took or its waits outlived, nor the last round's on a
+            // reopened item. On one line as outside text is
+            // ([`hub::as_data`]: no format marks or control characters),
+            // and no `]` to close the `[HOLD NOTE: …]` it is shown in early.
+            hub::note_to_place(ctx, &item)?.map(|note| cut(&hub::as_data(&note).replace(']', ")"), WORDS_CHARS)).filter(|note| !note.is_empty())
         } else {
             None
         };
@@ -2987,8 +3180,8 @@ fn digest_inner(
     // reason or recheck condition is told. The project's own row keeps
     // them all (the member's too), for `open_periodic` to count down and
     // prune. The lists below that a hold keeps an item out of
-    // (`needs_recovery`, `unasked_on_member`) read these seen holds: they
-    // name only seen items, and a hold is seen exactly when its item is
+    // (`needs_recovery`, `unasked_on_member`, `unscheduled_outside`) read
+    // these seen holds: they name only seen items, and a hold is seen exactly when its item is
     // (one cache), so hiding a hold never puts its item there.
     // A kept hold names the item whose close ends it (`release_item`) only
     // when that item is seen the same way: one held from the work or the
@@ -3020,6 +3213,7 @@ fn digest_inner(
     let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, &open, &mut seen)?;
     let asks_to_refresh = asks_to_refresh(ctx, project, &open, &mut seen)?;
     let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
+    let unscheduled_outside = unscheduled_outside(ctx, id, &ledger, &open, &mut seen, &mut behind_seen)?;
     laps.end("asks");
     let mut stalled = stalled(ctx, id, &mut seen, &mut behind_seen)?;
     if let Some(counted) = counted {
@@ -3057,7 +3251,7 @@ fn digest_inner(
     // free room summed, as [`free_slots`] counts them, and the bounded
     // roles take turns among the placeable ready items, as many as their
     // room: a full one none, never as if it had no bound.
-    let mut notes = Notes::new(id);
+    let mut notes = Notes::new(project);
     let roles = role_rooms(ctx, id, &ledger, &busy, &mut behind_seen, &mut notes)?;
     laps.end("roles");
     let free_slots = slots_free(&roles);
@@ -3161,6 +3355,8 @@ fn digest_inner(
         asks_to_refresh: asks_to_refresh.into_iter().take(ASKS_MOST).collect(),
         unasked_on_member_count: unasked_on_member.len(),
         unasked_on_member: unasked_on_member.into_iter().take(ASKS_MOST).collect(),
+        unscheduled_outside_count: unscheduled_outside.len(),
+        unscheduled_outside: unscheduled_outside.into_iter().take(ASKS_MOST).collect(),
         due_count: due.len(),
         due: due.into_iter().take(ASKS_MOST).collect(),
         stale_count: stale.len(),
@@ -4193,6 +4389,7 @@ const PROTECTED_LAST: &[&str] = &[
     ASKS_FOR_HIVE_LABEL,
     ASKS_TO_REFRESH_LABEL,
     UNASKED_ON_MEMBER_LABEL,
+    UNSCHEDULED_OUTSIDE_LABEL,
     DUE_LABEL,
     READY_LINE,
     FAILED_ROUTINES_LABEL,
@@ -4378,6 +4575,11 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
         let items = digest.unasked_on_member.iter().map(|u| format!("{} `{}`", u.title, u.item)).collect();
         lines.push(Line::of(UNASKED_ON_MEMBER_LABEL, items, digest.unasked_on_member_count));
     }
+    // Likewise: 0 B while every such item has something to wake it.
+    if digest.unscheduled_outside_count > 0 {
+        let items = digest.unscheduled_outside.iter().map(|u| format!("{} `{}`", u.title, u.item)).collect();
+        lines.push(Line::of(UNSCHEDULED_OUTSIDE_LABEL, items, digest.unscheduled_outside_count));
+    }
     if digest.due_count > 0 {
         lines.push(Line::of(DUE_LABEL, digest.due.clone(), digest.due_count));
     }
@@ -4411,6 +4613,9 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             }
             if let Some(why) = &r.conflict {
                 text.push_str(&format!("; waits: {why}"));
+            }
+            if let Some(why) = &r.worker_conflict {
+                text.push_str(&format!("; a writer waits: {why}"));
             }
             text.push(')');
             // Why is said once, in the Held section.
@@ -5545,6 +5750,7 @@ mod tests {
             noted: false,
             lanes: Vec::new(),
             conflict: conflict.map(str::to_owned),
+            worker_conflict: None,
         }
     }
 
@@ -5711,7 +5917,7 @@ mod tests {
     #[test]
     fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
         use super::{fit_lines_keeping, Line, PROTECTED_LAST};
-        assert_eq!(PROTECTED_LAST.len(), 12);
+        assert_eq!(PROTECTED_LAST.len(), 13);
         let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
         let lines = || {
             let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));
@@ -6970,10 +7176,11 @@ mod ready_order_tests {
                     ctx.put(&mut item)?;
                 }
                 let busy = crate::hub::Busy::of(ctx, &project)?;
+                let row: Project = ctx.need(project.as_str())?;
                 let order = |turns: &[(RoleId, u32)]| -> crate::ctx::R<Vec<ItemId>> {
                     let turns: HashMap<RoleId, u32> = turns.iter().cloned().collect();
                     let mut sight = super::BehindSight::new(&project, None);
-                    let ranked = super::ranked_ready(ctx, &project, &Default::default(), &mut sight, &mut super::Notes::new(&project), &busy, None, &turns)?;
+                    let ranked = super::ranked_ready(ctx, &project, &Default::default(), &mut sight, &mut super::Notes::new(&row), &busy, None, &turns)?;
                     Ok(ranked.into_iter().map(|r| r.row.item).collect())
                 };
                 let by = |at: [usize; 4]| at.map(|i| items[i].clone()).to_vec();

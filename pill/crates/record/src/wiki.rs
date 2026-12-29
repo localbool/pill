@@ -1169,7 +1169,7 @@ fn recall_terms(query: &str) -> Vec<String> {
 /// Whether a word's last part (`v1.2`: `2`) is matched as the start of a
 /// longer one: at least [`RECALL_PREFIX_FEWEST`] characters, and never a
 /// number (`731` never finds `7311`, nor `2026` every timestamp in it).
-fn prefixes(term: &str) -> bool {
+pub(crate) fn prefixes(term: &str) -> bool {
     let last = term.rsplit(|c: char| !c.is_alphanumeric()).find(|part| !part.is_empty()).unwrap_or("");
     last.chars().count() >= RECALL_PREFIX_FEWEST && !last.chars().all(|c| c.is_ascii_digit())
 }
@@ -1448,7 +1448,7 @@ fn history_whole(conn: &Connection, actor: &Actor, a: &WikiHistoryArgs) -> R<Val
     let page = page(conn, &wiki, &a.slug)?;
     let limit = a.limit.unwrap_or(20).clamp(1, 200);
     let mut revs = revisions(conn, &page.id, limit)?;
-    if !a.bodies {
+    if !a.bodies.unwrap_or(true) {
         for rev in &mut revs {
             rev.body.clear();
         }

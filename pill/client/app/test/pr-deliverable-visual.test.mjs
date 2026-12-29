@@ -230,7 +230,7 @@ describe("the diff, drawn", () => {
     const t = source("PullRequestCard.tsx");
     assert.match(t, /class="fpr-place" data-name=\{words\(\)\.name\}[^>]*role="img" aria-label=\{says\(\)\} title=\{says\(\)\}/);
     assert.match(t, /props\.c\.file \? \[props\.c\.file\.path,/);
-    assert.match(t, /<li class="fpr-file" title=\{`\$\{fileStatusLabel\(props\.f\.status\)\}: \$\{props\.f\.path\}`\}/);
+    assert.match(t, /<li class="fpr-file" title=\{t\("deliverables\.list\.is", \{ name: fileStatusLabel\(props\.f\.status\), value: props\.f\.path \}\)\}/);
   });
 });
 

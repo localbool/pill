@@ -9,9 +9,10 @@ import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
 import { DEV_CLIS, TRACKS, VDIRSYNCER, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
-import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
+import { gateBreaches, noteLine, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
 import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
+import { CELLS, CUTS, INSPECT, OFFER_SLOW_MS, addFaults, closeAndCheck, errorPass, manifests, markdown, namedBy, offerDrawn, offerLost, offerTimed, owedOn, sticksOut, sweepOne } from "../integration-connect-ui-matrix.mjs";
 import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
 import { saidAt } from "../../client/app/test/product-features.mjs";
 
@@ -60,16 +61,16 @@ test("the built-ins the hub holds back are read from its source, each a shipped 
   assert.throws(() => heldBack([DEV_CLIS], none), /no STAGED_BUILT_IN_INTEGRATIONS/);
   assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[("d", GONE)];`), /no GONE/);
   assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &["d"];`), /is not read/);
-  // The hosting CLIs are tried on either track; Calendar & Contacts on Redpill's, as the release gate runs unless told, and is held back on a Stable one.
+  // The hosting CLIs and Calendar & Contacts are tried on either track: a Stable hub holds none of them back.
   const five = ["flyctl", "heroku", "netlify", "planetscale", "railway"];
   const staged = [...five, "vdirsyncer"];
   const stable = heldBack(trackOf("stable").features);
   assert.ok(staged.every((id) => !held.has(id) && ids.includes(id)));
-  assert.deepEqual(staged.filter((id) => stable.has(id)), ["vdirsyncer"], "all a Stable hub holds back of them");
+  assert.deepEqual([...stable], [...held], "a Stable hub holds back what a Redpill one does, and no more");
+  assert.equal(await main(["--static-only", "--track", "stable", "--only", "vdirsyncer"]), 0, "tried by a Stable run too");
   const neither = trackOf("stable").features.filter((id) => id !== DEV_CLIS && id !== VDIRSYNCER);
   const on = (...features) => { const back = heldBack([...neither, ...features]); return staged.filter((id) => !back.has(id)); };
   assert.deepEqual([on(), on(DEV_CLIS), on(VDIRSYNCER), on(DEV_CLIS, VDIRSYNCER)], [[], five, ["vdirsyncer"], staged], "neither, the hosting CLIs only, Calendar & Contacts only, both");
-  await assert.rejects(main(["--static-only", "--track", "stable", "--only", "vdirsyncer"]), /held back, not offered to connect/);
   const [one] = held;
   if (one) await assert.rejects(main(["--static-only", "--only", one]), /held back, not offered to connect/);
 });
@@ -153,6 +154,11 @@ test("root causes", () => {
   assert.equal(installRootCause("the download answered HTTP 404"), "asset_404");
   assert.equal(installRootCause("its SHA-256 does not match the manifest's"), "sha_mismatch");
   assert.equal(installRootCause("`uv` is not on this node's PATH"), "toolchain_missing");
+  // The node's words for a script whose interpreter is not there, on macOS and on Linux.
+  assert.equal(installRootCause("wp-cli needs PHP installed on this machine: install it (with Homebrew: `brew install php`), then try again"), "system_binary_absent");
+  assert.equal(installRootCause("wp-cli needs PHP installed on this machine: install it with your system package manager (such as apt or dnf) or Homebrew (`brew install php`), then try again"), "system_binary_absent");
+  assert.equal(installRootCause("ex needs lua installed on this machine: install lua, then try again"), "system_binary_absent");
+  assert.equal(installRootCause("the install failed: it needs more room"), "other");
   assert.equal(execRootCause("cannot execute binary file: Exec format error", 126), "wrong_arch");
   assert.equal(execRootCause("/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found", 1), "glibc_too_old");
   assert.equal(execRootCause("Error: Cannot find module 'x'", 1), "module_not_found");
@@ -176,6 +182,11 @@ test("phantom Connected: a passing check with a fake key, or a failed one left o
 test("install, hang and env causes", () => {
   assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "npm ERR! code ETARGET" } } }).status, "fail");
   assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "`npm` is not on this node's PATH" } } }).status, "env_missing");
+  // A clean machine with no PHP is the environment's: a P2, never a gate breach.
+  const php = verdict(keyless, { steps: { install: { ok: false, error: "wp-cli needs PHP installed on this machine: install it (with Homebrew: `brew install php`), then try again" } } }, { os: "macos" });
+  assert.equal(php.status, "env_missing");
+  assert.deepEqual(php.findings.map((f) => [f.severity, f.kind]), [["P2", "env_system_binary_absent"]]);
+  assert.deepEqual(gateBreaches([{ id: "wp-cli", findings: php.findings }]), []);
   assert.equal(verdict(keyless, { steps: { install: { ok: true }, test: { ok: false, timedOut: true, ms: 120000 } } }).status, "timeout");
   const arch = verdict(keyless, { steps: { install: { ok: true }, version: { found: true, cause: "wrong_arch", args: ["--version"] } } });
   assert.ok(arch.findings.some((f) => f.kind === "exec_wrong_arch"));
@@ -194,6 +205,16 @@ test("the gate counts P1s, installs and phantoms", () => {
     { id: "c", findings: [{ severity: "P1", kind: "phantom_connected_before_probe", systemic: true }] },
   ];
   assert.deepEqual(gateBreaches(results).map((b) => b.id), ["a", "c"]);
+});
+
+test("a hosted server that redirects is a breach that says its status and where to, on one line", () => {
+  const hosted = describe("hs", { id: "dev.pill.hs", name: "Hs", runtime: { mode: "remote_mcp", url: "https://mcp.example.com/mcp", os_support: [] }, auth: { flow: "none" } });
+  const says = (initialize) => gateBreaches([{ id: "hs", ...verdict(hosted, { steps: { remote: { url: "https://mcp.example.com/mcp", cause: "redirect", initialize } } }) }]).filter((b) => b.kind === "remote_redirect").map((b) => noteLine(b.note));
+  assert.deepEqual(says({ status: 308, location: "https://mcp.example.com/v2/mcp" }), ["https://mcp.example.com/mcp redirects (308 → https://mcp.example.com/v2/mcp); the hub's check follows no redirect"]);
+  assert.deepEqual(says({ status: 302 }), ["https://mcp.example.com/mcp redirects (302 → ?); the hub's check follows no redirect"]);
+  assert.equal(noteLine("a\r\n::error::b\u001b[0m\u2028c"), "a ::error::b [0m c");
+  assert.equal(noteLine(undefined), "");
+  assert.equal(noteLine("x".repeat(401)), `${"x".repeat(400)}…`);
 });
 
 test("installed_but_not_found: the program missing, never an extension hint in a failed check", () => {
@@ -544,4 +565,238 @@ test("Telegram is tried as a hub offers it: its sign-in in the app where the hub
   const aws = manifest("aws");
   assert.equal(offeredAuth(aws.auth), aws.auth);
   assert.equal(describe("aws", aws).provider, aws.auth.providers[0].id);
+});
+
+test("Tier 2: a page owes its Connect wherever a machine can keep it, and the note only where none can", () => {
+  const [linux, mac] = [{ linux: true }, { linux: false }];
+  const child = (parent) => ({ linux: false, under: { id: "p", name: "P", linux: parent } });
+  assert.equal(owedOn(linux, "linux"), "connect");
+  assert.equal(owedOn(mac, "linux"), "note", "macOS only, with no Mac");
+  assert.equal(owedOn(mac, "macos"), "connect", "macOS only, with one");
+  assert.equal(owedOn(child(true), "linux"), "connect", "its page is its parent's, which Linux runs");
+  assert.equal(owedOn(child(false), "linux"), "note");
+  assert.equal(owedOn(child(true), "macos"), "connect");
+  for (const phase of ["linux", "macos"]) for (const m of [linux, mac, child(true)]) assert.equal(owedOn(m, phase, true), "", "connected already: neither");
+  // Every shipped one, so a page a machine can keep is never let off with the note.
+  for (const m of manifests()) {
+    assert.equal(owedOn(m, "macos"), "connect", m.id);
+    assert.equal(owedOn(m, "linux"), m.linux || m.under?.linux ? "connect" : "note", m.id);
+  }
+});
+
+test("Tier 2: what a page owes reaches its wait: the early note is no answer where Connect is owed", async () => {
+  // The note at once, Connect at the third look.
+  const page = () => {
+    let looks = 0;
+    const document = { querySelector: (q) => (q === (looks >= 3 ? ".us-page .um-int-connect" : ".us-page .um-int-stuck") ? {} : null) };
+    return {
+      until: async (x) => {
+        for (let i = 0; i < 5; i++) {
+          looks++;
+          const v = new Function("document", `return ${x}`)(document);
+          if (v) return v;
+        }
+        throw new Error("not in time");
+      },
+      looks: () => looks,
+    };
+  };
+  const [owed, none] = [page(), page()];
+  const got = await offerDrawn(owed, owedOn({ linux: true }, "linux"));
+  assert.deepEqual([got.drawn, got.noted, owed.looks()], [true, true, 3]);
+  const note = await offerDrawn(none, owedOn({ linux: false }, "linux"));
+  assert.deepEqual([note.drawn, note.noted, none.looks()], [true, false, 1]);
+});
+
+test("Tier 2: a Connect drawn late, or after the note that no machine is connected, is timed and noted once", () => {
+  const rec = () => ({ checks: {}, ux: [], findings: [] });
+  const prompt = rec();
+  offerTimed(prompt, { drawn: true, ms: 300, noted: false }, "opened");
+  offerTimed(prompt, { drawn: true, ms: OFFER_SLOW_MS, noted: false }, "opened");
+  assert.deepEqual([prompt.checks.offerMs, prompt.ux], [OFFER_SLOW_MS, []], "timed, nothing to say");
+  const noted = rec();
+  offerTimed(noted, { drawn: true, ms: 2_200, noted: true }, "opened");
+  assert.deepEqual(noted.ux.map((u) => [u.code, u.what]), [["connect-late", "opened, its page first said no machine that can keep it is connected, then drew Connect, 2200ms in"]], "however soon");
+  // One UX note a record: a wait the page's note stood in before one that was only slow, in either order; then the longer.
+  const said = (...waits) => {
+    const r = rec();
+    for (const [ms, stood, when] of waits) offerTimed(r, { drawn: true, ms, noted: stood }, when);
+    assert.equal(r.checks.offerMs, Math.max(...waits.map(([ms]) => ms)), "the longest wait, whichever is said");
+    return r.ux.map((u) => u.what);
+  };
+  const slow = [OFFER_SLOW_MS + 1, false, "after esc"];
+  const first = (when, ms) => [`${when}, its page first said no machine that can keep it is connected, then drew Connect, ${ms}ms in`];
+  assert.deepEqual(said([2_200, true, "opened"], slow), first("opened", 2_200));
+  assert.deepEqual(said(slow, [2_200, true, "opened"]), first("opened", 2_200));
+  assert.deepEqual(said([2_200, true, "opened"], [900, true, "after x"]), first("opened", 2_200));
+  assert.deepEqual(said([900, true, "after x"], slow, [2_200, true, "opened"]), first("opened", 2_200));
+  assert.deepEqual(said(slow, [OFFER_SLOW_MS + 9, false, "after x"]), [`after x, its page was slow to draw Connect, ${OFFER_SLOW_MS + 9}ms in`]);
+  assert.deepEqual(said([OFFER_SLOW_MS + 9, false, "after x"], slow), [`after x, its page was slow to draw Connect, ${OFFER_SLOW_MS + 9}ms in`]);
+  // Never drawn: the finding says it, no note beside it.
+  const never = rec();
+  offerTimed(never, { drawn: false, ms: 20_050, noted: true }, "opened");
+  assert.deepEqual([never.checks.offerMs, never.ux], [20_050, []]);
+  // Said in the report, and no finding.
+  const md = markdown({ cells: [], records: [{ id: "aws", kind: "keys", cell: "phone-dark", phase: "linux", ...noted }], all: [] });
+  assert.match(md, /P1: 0 · P2: 0 · UX notes: 1/);
+  assert.match(md, /- \*\*connect-late\*\* \(1\)\n {2}- aws@phone-dark: opened, /);
+});
+
+test("Tier 2: after a close, the note is no answer where Connect is owed", () => {
+  const stuck = "AWS needs a machine that is connected. None is.";
+  const connectBtn = { label: "Connect", disabled: false };
+  assert.equal(offerLost({ connectBtn, stuck: "" }, "connect"), "");
+  assert.equal(offerLost({ connectBtn: null, stuck }, "connect"), `after the close its page offers no Connect: "${stuck}"`);
+  assert.equal(offerLost({ connectBtn: null, stuck: "" }, "connect"), "after the close its page offers no Connect");
+  assert.equal(offerLost({ connectBtn: null, stuck }, "note"), "", "none can keep it: the note is right");
+  assert.equal(offerLost({ connectBtn: null, stuck: "" }, "note"), "after the close its page offers no Connect");
+});
+
+const [NOTE, CONNECT] = ["um-int-stuck", "um-int-connect"];
+const AWS = { id: "aws", name: "AWS", kind: "keys", flow: "api_key_guided", os: ["linux", "macos"], linux: true };
+const MAC = { ...AWS, id: "notes", name: "Notes", os: ["macos"], linux: false };
+
+/**
+ * One cell on a clock of its own, no sheet open: `drawn` is what its page shows, `[ms, class]` each (what stands is the
+ * last one due), its rows are the hub's until `rowsGo`, and `stop` ends the run at the first expression it is true of.
+ */
+function cellOf(t, drawn, { m = AWS, phase = "linux", rowsGo = 0, stop = () => false } = {}) {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (f, ms) => {
+    now += ms;
+    queueMicrotask(f);
+  });
+  const stands = () => drawn.filter(([at]) => now >= at).at(-1)?.[1] ?? "";
+  const document = { querySelector: (q) => (q === ".us-page #us-t" ? { textContent: m.name } : q === `.us-page .${stands()}` ? {} : null), querySelectorAll: () => [] };
+  const run = async (x) => {
+    if (stop(x)) throw new Error("stopped here");
+    if (x === INSPECT) return { connectBtn: stands() === CONNECT ? { label: "Connect", disabled: false } : null, stuck: stands() === NOTE ? "None is." : "", pageWords: "", pageActs: ["Add a machine"], faults: [], ux: [] };
+    return new Function("document", "__pill", `return ${x}`)(document, { go: () => {} });
+  };
+  const until = async (x, ms) => {
+    for (const end = now + ms; now <= end; now += 50) {
+      const v = await run(x);
+      if (v) return v;
+    }
+    throw new Error("not in time");
+  };
+  const rows = (kind) => (kind === "integration_connection" && now < rowsGo ? [{ id: "con_1", integration_id: m.id }] : []);
+  const opts = { reps: new Set(), real: new Set(), closes: "one", errors: "none", index: () => 0 };
+  const ctx = { app: { run, until, send: async () => {} }, rows, opts, baseline: { conns: [] }, tag: CELLS[0], shotsDir: "", reopen: async () => {} };
+  const rec = { id: m.id, phase, checks: {}, findings: [], ux: [], errors: [], shots: [] };
+  return { ctx, rec, m, phase };
+}
+
+test("Tier 2: what a page owes is asked for as it is opened, after a close and before a refusal", async (t) => {
+  // The note, then Connect: read as an answer anywhere but where Connect is owed.
+  const flash = [[0, NOTE], [2_000, CONNECT]];
+  const late = (rec) => rec.ux.filter((u) => u.code === "connect-late").map((u) => u.what.split(",")[0]);
+  const stub = (mode) => (x) => x.includes(`"mode":"${mode}"`);
+  // `sweepOne`: up to its first Connect press, whose stub is the second it sets.
+  let stubs = 0;
+  const swept = cellOf(t, flash, { stop: (x) => stub("hang")(x) && ++stubs > 1 });
+  assert.deepEqual(late(await sweepOne(swept.ctx, swept.m, { phase: "linux", expectOffer: true })), ["opened"]);
+  const closed = cellOf(t, flash);
+  await closeAndCheck(closed.ctx, closed.rec, closed.m, "x");
+  assert.deepEqual([late(closed.rec), closed.rec.findings], [["after x"], []]);
+  const refused = cellOf(t, flash, { stop: stub("fail") });
+  await assert.rejects(errorPass(refused.ctx, refused.rec, refused.m, { tag: "raw", reason: "no", leak: /no/ }), /stopped here/);
+  assert.deepEqual(late(refused.rec), ["opened"]);
+  // Where no machine can keep it, the note is what is owed: nothing waited for, nothing said.
+  const none = cellOf(t, [[0, NOTE]], { m: MAC });
+  const rec = await sweepOne(none.ctx, none.m, { phase: "linux", expectOffer: false });
+  assert.deepEqual([rec.findings, rec.ux], [[], []]);
+  assert.ok(rec.ms < 1_000, `${rec.ms}`);
+  const shut = cellOf(t, [[0, NOTE]], { m: MAC });
+  await closeAndCheck(shut.ctx, shut.rec, shut.m, "x");
+  assert.deepEqual([shut.rec.findings, shut.rec.ux, shut.rec.checks], [[], [], {}]);
+});
+
+test("Tier 2: after a close, Connect is timed from when the sheet was gone, not from when its rows were", async (t) => {
+  const close = async (drawn, rowsGo) => {
+    const { ctx, rec, m } = cellOf(t, drawn, { rowsGo });
+    await closeAndCheck(ctx, rec, m, "x");
+    return { ms: rec.checks.offerMs, ux: rec.ux.map((u) => u.what), codes: rec.findings.map((f) => f.code) };
+  };
+  // Rows gone at 3 s, Connect at 4.5 s: 4.5 s to the member, not 1.5 s.
+  assert.deepEqual(await close([[4_500, CONNECT]], 3_000), { ms: 4_500, ux: ["after x, its page was slow to draw Connect, 4500ms in"], codes: [] });
+  // A note that came and went while the rows were waited for is still said.
+  assert.deepEqual(await close([[500, NOTE], [1_500, ""], [3_500, CONNECT]], 3_000), { ms: 3_500, ux: ["after x, its page first said no machine that can keep it is connected, then drew Connect, 3500ms in"], codes: [] });
+  // A Connect that stood while slow rows went was never late; one that went away again is timed to when it was back.
+  assert.deepEqual(await close([[0, CONNECT]], 6_000), { ms: 0, ux: [], codes: [] });
+  assert.deepEqual(await close([[0, CONNECT], [1_000, ""], [5_000, CONNECT]], 3_000), { ms: 5_000, ux: ["after x, its page was slow to draw Connect, 5000ms in"], codes: [] });
+  // Rows that never go are taken back by hand after 8 s, and the page is timed from there: the phantom is the finding.
+  assert.deepEqual(await close([[8_300, CONNECT]], Infinity), { ms: 300, ux: [], codes: ["phantom-row"] });
+});
+
+test("Tier 2: an overflow is named by what its element is, however it stands", () => {
+  assert.equal(namedBy("um-int-chips"), "um-int-chips");
+  for (const now of ["open", "active", "focus", "focused", "hover", "selected", "checked", "disabled", "loading", "busy", "is-open", "has-value"]) {
+    assert.equal(namedBy(`um-int-chips ${now}`), "um-int-chips", now);
+    assert.equal(namedBy(`${now}  um-int-chips\n`), "um-int-chips", now);
+  }
+  assert.equal(namedBy("um-int-qr-wait um-int-qr-later"), namedBy("um-int-qr-wait"), "a phone's wait, before its QR and after");
+  // What a kind of element is stays, and so does a name that only holds one of those words.
+  for (const c of ["u-btn pri", "u-note fault", "u-panel u-on-panel", "um-int-say um-int-now", "um-int-setup-on", "um-int-in-place", "u-toggle"]) assert.equal(namedBy(c), c);
+  assert.notEqual(namedBy("um-int-chips open"), namedBy("u-btn pri"));
+  for (const none of [null, undefined, "", "  ", "open is-busy"]) assert.equal(namedBy(none), "");
+});
+
+test("Tier 2: a read sheet names the first element that sticks out of it", () => {
+  // A 390px screen, its sheet as wide, and in the sheet's body one element 492px wide.
+  const box = (more) => ({ innerText: "", childNodes: [], style: {}, parentElement: null, getClientRects: () => [1], getBoundingClientRect: () => ({ left: 0, right: 390, top: 0, bottom: 800, width: 390, height: 800 }), getAttribute: () => null, closest: () => null, querySelector: () => null, querySelectorAll: () => [], ...more });
+  const faults = (cls) => {
+    const body = box({ scrollWidth: 390, clientWidth: 390 });
+    const wide = box({ innerText: "x", tagName: "DIV", parentElement: body, getBoundingClientRect: () => ({ left: 16, right: 492 }), getAttribute: (a) => (a === "class" ? cls : null) });
+    const sheet = box({ querySelector: (q) => (q === ".u-sheet-b" ? body : null), querySelectorAll: (q) => (q === ".u-sheet-b *" ? [wide] : []) });
+    const document = { body, documentElement: { scrollWidth: 390 }, querySelector: () => null, querySelectorAll: (q) => (q === ".u-sheet" ? [sheet] : []) };
+    const styleOf = () => ({ visibility: "visible", position: "static", overflowX: "visible", display: "block" });
+    return new Function("document", "getComputedStyle", "matchMedia", "innerWidth", "innerHeight", `return ${INSPECT}`)(document, styleOf, () => ({ matches: false }), 390, 800).faults;
+  };
+  const [plain] = faults("um-int-chips");
+  assert.deepEqual([plain.code, plain.first], ["content-overflow", "um-int-chips"]);
+  assert.match(plain.what, /^1 element\(s\) stick out of the sheet, first: um-int-chips 'x'$/);
+  assert.equal(faults("um-int-chips is-open")[0].first, "um-int-chips", "one element, one overflow");
+  assert.equal(faults("u-btn pri")[0].first, "u-btn pri");
+  for (const none of [null, "open"]) assert.equal(faults(none)[0].first, "div");
+});
+
+test("Tier 2: overflows of two elements are two lines in the report and two findings of a record", () => {
+  const wide = (first, n) => ({ sev: "P2", code: "content-overflow", what: `${n} element(s) stick out of the sheet, first: ${first} 'x'`, first });
+  const rec = (cell, ...faults) => {
+    const r = { id: "aws", kind: "keys", cell, phase: "linux", checks: {}, findings: [], ux: [] };
+    for (const [state, f] of faults) addFaults(r, { faults: [f] }, state);
+    return r;
+  };
+  const lines = (records) => markdown({ cells: [], records, all: [] }).split("\n").filter((l) => l.startsWith("  - `aws`"));
+  const [chips, button] = ["um-int-chips", "u-btn pri"];
+  const two = lines([rec(CELLS[0], ["idle", wide(chips, 2)]), rec(CELLS[1], ["idle", wide(button, 1)]), rec(CELLS[2], ["idle", wide(chips, 3)])]);
+  assert.deepEqual(two, [
+    `  - \`aws\` (keys) [idle] 2 element(s) stick out of the sheet, first: ${chips} 'x' (${CELLS[0]}; measured 2 ways, all in the JSON) — ${CELLS[0]}, ${CELLS[2]}`,
+    `  - \`aws\` (keys) [idle] 1 element(s) stick out of the sheet, first: ${button} 'x' — ${CELLS[1]}`,
+  ]);
+  // In one record: the button's, found later, is not lost behind the chips'; the chips' own is kept once.
+  const one = rec(CELLS[0], ["idle", wide(chips, 2)], ["challenge", wide(chips, 5)], ["challenge", wide(button, 1)]);
+  assert.deepEqual(one.findings.map((f) => [f.first, f.state]), [[chips, "idle"], [button, "challenge"]]);
+});
+
+test("Tier 2: only a box that cuts off on purpose hides an overflow; what any other cuts off is lost, and said", () => {
+  const sheet = { left: 0, right: 390 };
+  const seen = (style, is = "", at = [16, 492]) => {
+    const body = { parentElement: null };
+    const box = { parentElement: body, style: { overflowX: "hidden", ...style }, matches: (q) => q.split(", ").includes(is), getBoundingClientRect: () => ({ left: 16, right: 374 }) };
+    const e = { parentElement: box, style: {}, getBoundingClientRect: () => ({ left: at[0], right: at[1] }) };
+    return sticksOut(e, sheet, body, CUTS, (n) => ({ position: "static", overflowX: "visible", display: "block", transform: "none", textOverflow: "clip", ...n.style }));
+  };
+  assert.equal(seen({}), true, "Review 1's case: 16..492 in a 16..374 box");
+  assert.equal(seen({ overflowX: "clip" }), true);
+  assert.equal(seen({}, "", [-90, 200]), true, "past the start edge");
+  assert.equal(seen({ textOverflow: "ellipsis" }), false, "shortened text");
+  assert.equal(seen({ textOverflow: "ellipsis", overflowX: "visible" }), true, "an ellipsis shortens nothing in a box that cuts nothing off");
+  for (const is of CUTS.split(", ")) assert.equal(seen({}, is), false, is);
+  assert.equal(seen({}, "", [16, 374]), false, "inside the sheet");
+  // The app's own names, still boxes that cut off: renamed there alone, each would be a false overflow.
+  const css = readFileSync(join(PILL_ROOT, "client/app/src/design/unified.css"), "utf8");
+  for (const c of ["u-setup-bar", "u-sr"]) assert.match(css, new RegExp(`^\\.${c} \\{[^}]*overflow: hidden`, "m"), c);
 });

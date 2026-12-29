@@ -608,6 +608,7 @@ fn a_contacts_conversation_is_not_asked() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),
@@ -1361,7 +1362,7 @@ fn the_same_question_asked_again_not_blocking_stops_the_wait() {
 }
 
 fn observed(asker: &ThreadId, question: &str) -> Command {
-    Command::HubPeerObserved(PeerObserved { asker: asker.clone(), question: question.into() })
+    Command::HubPeerObserved(PeerObserved { asker: asker.clone(), question: question.into(), turn: None })
 }
 
 /// `hub.peer_observed`: an answer the record queued for its asker (asked in
@@ -1392,9 +1393,19 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].starts_with(&format!("{}{q1}:", pill_record::PEER_ANSWER_MSG)), "found by its question: {}", waiting[0]);
 
-    // Another asker's, or a question never queued: nothing goes.
-    assert!(skipped(&w.hub(observed(&quotes, &q1)).unwrap()));
-    assert!(skipped(&w.hub(observed(&kit, "01JD0000000000000000000000")).unwrap()));
+    let waits = |w: &World, asker: &ThreadId, question: &str| w.store.peer_answer_waits(asker, question, None).unwrap() == pill_record::PeerAnswerWaits::Free;
+    assert!(waits(&w, &kit, &q1), "said to wait, as a wait reads it before it answers");
+    assert!(!waits(&w, &quotes, &q1) && !waits(&w, &kit, "01JD0000000000000000000000"), "its own asker's alone, by its question");
+
+    // Another asker's (running a turn of its own, so its queue is what is
+    // read), or a question never queued: nothing goes.
+    takes_head(&mut w, &quotes);
+    assert_eq!(row(&w, &quotes).state, ThreadState::Running, "the premise: the other asker runs");
+    let none_waits = |applied: &Applied| matches!(&applied.output, Output::Skipped { reason } if reason == "no message of it waits");
+    let theirs = w.hub(observed(&quotes, &q1)).unwrap();
+    assert!(none_waits(&theirs), "matched in its own asker's queue alone: {:?}", theirs.output);
+    let never = w.hub(observed(&kit, "01JD0000000000000000000000")).unwrap();
+    assert!(none_waits(&never), "{:?}", never.output);
     assert_eq!(queued_ids(&w, &kit), waiting);
 
     // The wait answered it: its message goes, once.
@@ -1402,7 +1413,7 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     assert!(matches!(let_go.output, Output::Done), "{:?}", let_go.output);
     let left = events_of(&let_go.events, EventKind::ThreadQueuedCancelled);
     assert_eq!((left.len(), left[0].detail["message"].as_str(), left[0].detail["question"].as_str()), (1, Some(waiting[0].as_str()), Some(q1.as_str())));
-    assert!(queued_ids(&w, &kit).is_empty(), "nothing left to wake it");
+    assert!(queued_ids(&w, &kit).is_empty() && !waits(&w, &kit, &q1), "nothing left to wake it");
     assert!(skipped(&w.hub(observed(&kit, &q1)).unwrap()), "let go once");
     w.hub(ends(&kit, &second)).unwrap();
     assert!(row(&w, &kit).queued.is_empty() && row(&w, &kit).state != ThreadState::Queued, "at rest, nothing queued to wake it");
@@ -1416,6 +1427,7 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     let message = queued_ids(&w, &kit)[0].clone();
     takes_head(&mut w, &kit);
     assert_eq!(row(&w, &kit).turn_message.as_deref(), Some(message.as_str()));
+    assert!(!waits(&w, &kit, &q2), "taken by the running turn: it has it");
     assert!(skipped(&w.hub(observed(&kit, &q2)).unwrap()), "the running turn's own message");
     assert_eq!(queued_ids(&w, &kit), vec![message.clone()], "the hub's to take out");
     w.hub(Command::HubQueuedSent(QueuedOne { thread: kit.clone(), message })).unwrap();
@@ -1473,4 +1485,86 @@ fn a_queued_answer_goes_only_while_its_asker_runs_or_holds_work() {
     assert!(matches!(let_go.output, Output::Done), "{:?}", let_go.output);
     assert_eq!(events_of(&let_go.events, EventKind::ThreadQueuedCancelled).len(), 1);
     assert!(queued_ids(&w, &kit).is_empty(), "nothing left to wake it");
+}
+
+fn observed_in(asker: &ThreadId, question: &str, turn: &TurnId) -> Command {
+    Command::HubPeerObserved(PeerObserved { asker: asker.clone(), question: question.into(), turn: Some(turn.clone()) })
+}
+
+/// A world where `kit` asked `quotes` a question in its first turn, which
+/// ended; a member's message runs its second turn (`T2`), during which the
+/// answer comes back and is queued for it (`peer-answer:`). With `before`,
+/// a member's message is queued ahead of that answer while T2 runs.
+fn answered_during_t2(before: Option<&str>) -> (World, ThreadId, String, TurnId, String) {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let kit = w.thread(Some(&launch), "Write the kit");
+    let quotes = w.thread(Some(&launch), "Check the quotes");
+    let first = takes_head(&mut w, &kit);
+    let q = asked(&w.ok(World::agent(&kit), ask(&quotes, "Which photos?")));
+    w.hub(ends(&kit, &first)).unwrap();
+    w.ok(w.member(), says(&kit, "Draft the intro"));
+    let t2 = takes_head(&mut w, &kit);
+    let sent = queued_ids(&w, &kit)[0].clone();
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: kit.clone(), message: sent })).unwrap();
+    if let Some(text) = before {
+        w.ok(w.member(), says(&kit, text));
+    }
+    w.ok(World::agent(&quotes), answer(&q, "The first four."));
+    let message = queued_ids(&w, &kit).into_iter().find(|id| id.starts_with(&format!("{}{q}:", pill_record::PEER_ANSWER_MSG))).expect("the answer queued for its asker");
+    (w, kit, q, t2, message)
+}
+
+/// Review 2 #36273 m1: `hub.peer_observed` naming the calling turn (`T2`)
+/// lets the queued answer go only while T2 itself still runs. Once T2
+/// ended (at rest; or holding work between turns, m1(a); or a later turn
+/// T3 admitted with another message at its head, m1(b)), it is skipped and
+/// the message stays to wake the thread, as an older hub's command naming
+/// no turn would not have.
+#[test]
+fn a_queued_answer_goes_only_while_the_calling_turn_still_runs() {
+    let no_longer = |applied: &Applied| matches!(&applied.output, Output::Skipped { reason } if reason == "calling turn is no longer running");
+
+    // (i) T2 still runs: let go.
+    let (mut w, kit, q, t2, message) = answered_during_t2(None);
+    let let_go = w.hub(observed_in(&kit, &q, &t2)).unwrap();
+    assert!(matches!(let_go.output, Output::Done), "{:?}", let_go.output);
+    assert!(!queued_ids(&w, &kit).contains(&message), "nothing left to wake it");
+
+    // (ii) T2 ended, at rest: kept.
+    let (mut w, kit, q, t2, message) = answered_during_t2(None);
+    w.hub(ends(&kit, &t2)).unwrap();
+    assert!(!row(&w, &kit).holds_work);
+    let late = w.hub(observed_in(&kit, &q, &t2)).unwrap();
+    assert!(no_longer(&late), "{:?}", late.output);
+    assert!(events_of(&late.events, EventKind::ThreadQueuedCancelled).is_empty());
+    assert!(queued_ids(&w, &kit).contains(&message), "it still waits to wake its asker");
+
+    // (iii) m1(a): T2 ended, its harness holding work between turns: kept,
+    // though a command naming no turn would let it go.
+    let (mut w, kit, q, t2, message) = answered_during_t2(None);
+    w.hub(ends(&kit, &t2)).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: kit.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let now = row(&w, &kit);
+    assert!(now.state != ThreadState::Running && now.holds_work, "{:?}", now.state);
+    let late = w.hub(observed_in(&kit, &q, &t2)).unwrap();
+    assert!(no_longer(&late), "{:?}", late.output);
+    assert!(queued_ids(&w, &kit).contains(&message), "it still waits to wake its asker");
+
+    // (iv) m1(b): T2 ended and T3 admitted with another message at its
+    // head: kept, though T3 runs.
+    let (mut w, kit, q, t2, message) = answered_during_t2(Some("And the outro"));
+    w.hub(ends(&kit, &t2)).unwrap();
+    let t3 = takes_head(&mut w, &kit);
+    assert_ne!(t3, t2);
+    let now = row(&w, &kit);
+    assert_eq!(now.state, ThreadState::Running);
+    assert_ne!(now.turn_message.as_deref(), Some(message.as_str()), "the premise: another message heads T3");
+    let late = w.hub(observed_in(&kit, &q, &t2)).unwrap();
+    assert!(no_longer(&late), "{:?}", late.output);
+    assert!(queued_ids(&w, &kit).contains(&message), "the `peer-answer:` stays");
+    // T3's own call lets it go.
+    let let_go = w.hub(observed_in(&kit, &q, &t3)).unwrap();
+    assert!(matches!(let_go.output, Output::Done), "{:?}", let_go.output);
+    assert!(!queued_ids(&w, &kit).contains(&message));
 }

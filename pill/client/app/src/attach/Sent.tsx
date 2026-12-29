@@ -10,19 +10,24 @@ import type { Row } from "@pill/sync";
 import { go, openThread, taskRefPlace } from "../route";
 import { status, useRow } from "../sync";
 import { Ic, str } from "../ui";
-import { choicesOf, notePlace, refIcon, refWhere } from "./format";
+import { choicesOf, notePlace, refWhere } from "./format";
 import type { Attached, ResolvedRef, SentFile, SentNodeFile } from "./format";
 import { blocksOf, piecesOf } from "./userText";
-import { PASTE_KIND_ICON, detectPasteKind, hidePastes, lineCount } from "../thread/sentPaste";
+import { PASTE_KIND_ICON, detectPasteKind, hidePastes, kindSaid, lineCount, linesSaid } from "../thread/sentPaste";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import { openSentPaste } from "../thread/sentPasteView";
 import type { Block, Piece } from "./userText";
 import { cardsIn, namesCard } from "../md/split";
 import { CardWaiting, ThreadCard } from "../chat/ThreadCard";
 import { cardsFeatureState } from "../chat/cardsData";
 import { ChipLead, EntityChip, FileChip } from "./EntityChip";
+import { RefMark } from "./RefMark";
 import { VaultChip } from "./VaultChip";
 import { entityOf, openEntity, remoteOf, resolveIds, rowLeft } from "./entities";
 import { chipState } from "./entityMeta";
+import { viewRefOffered } from "./viewRef";
 import { piecesOf as tagPieces } from "../thread/mentions";
 import { Words } from "../md/Words";
 import { openKeptFile, openThreadFile } from "../files/threadFile";
@@ -96,7 +101,7 @@ function open(r: ResolvedRef, local: { project: string | null; outcome?: string 
     if (to) go(to);
     else void openEntity("item", r.id);
   } else if (kind === "thread") openThread(r.id, project);
-  // An ask, a page, a routine, a wiki page or a board post: opened where it is, as a chip in the words opens it.
+  // An ask, a page, a routine, a wiki page, a board post or a View: opened where it is, as a chip in the words opens it.
   else void openEntity(kind, r.id);
 }
 
@@ -139,27 +144,30 @@ function SentRef(props: { r: ResolvedRef }): JSX.Element {
   );
   const state = createMemo(() => chipState(kind(), own(), own() ? null : remoteOf(props.r.id), status()?.member ?? null));
   return (
-    <li class="ach chr">
-      <button
-        type="button"
-        class="acb"
-        data-entity={props.r.id}
-        data-kind={kind()}
-        data-state={state()?.key}
-        onClick={() => open(props.r, localOf(kind(), item(), thread(), outcome()))}
-      >
-        <Show when={state()} fallback={<Ic i={refIcon(props.r.kind)} class="ic s" />}>
-          <ChipLead kind={kind()} state={state()} />
-        </Show>
-        <span class="acw">{props.r.title}</span>
-        <Show when={state()?.labelled}>
-          <span class="echs">{state()!.look.label}</span>
-        </Show>
-        <Show when={props.r.project_name}>
-          <span class="acm">{props.r.project_name}</span>
-        </Show>
-      </button>
-    </li>
+    // A View on a hub that offers no reference to one: its name, as words.
+    <Show when={kind() !== "view" || viewRefOffered()} fallback={<li class="acp">{props.r.title}</li>}>
+      <li class="ach chr">
+        <button
+          type="button"
+          class="acb"
+          data-entity={props.r.id}
+          data-kind={kind()}
+          data-state={state()?.key}
+          onClick={() => open(props.r, localOf(kind(), item(), thread(), outcome()))}
+        >
+          <Show when={state()} fallback={<RefMark kind={kind()} id={props.r.id} />}>
+            <ChipLead kind={kind()} state={state()} />
+          </Show>
+          <span class="acw">{props.r.title}</span>
+          <Show when={state()?.labelled}>
+            <span class="echs">{state()!.look.label}</span>
+          </Show>
+          <Show when={props.r.project_name}>
+            <span class="acm">{props.r.project_name}</span>
+          </Show>
+        </button>
+      </li>
+    </Show>
   );
 }
 
@@ -173,7 +181,7 @@ function SentFileChip(props: { file: SentFile; thread?: string; messageable: boo
         type="button"
         class="acb"
         data-file={fileKind(props.file.name, props.file.mime)}
-        title={stagingOf(drag, src()) ? "Preparing file…" : props.file.name}
+        title={stagingOf(drag, src()) ? t("thread.attach.preparing") : props.file.name}
         data-drag-out={drag.available ? "" : undefined}
         aria-busy={stagingOf(drag, src()) ? "true" : undefined}
         onPointerDown={(ev) => drag.down(ev, src())}
@@ -197,7 +205,7 @@ function SentNodeFileChip(props: { file: SentNodeFile; thread?: string; messagea
         type="button"
         class="acb"
         data-file={fileKind(name())}
-        title={stagingOf(drag, src()) ? "Preparing file…" : props.file.path}
+        title={stagingOf(drag, src()) ? t("thread.attach.preparing") : props.file.path}
         disabled={!props.thread}
         data-drag-out={drag.available && props.thread ? "" : undefined}
         aria-busy={stagingOf(drag, src()) ? "true" : undefined}
@@ -218,7 +226,7 @@ function SentNodeFileChip(props: { file: SentNodeFile; thread?: string; messagea
 export function SentFiles(props: { files: SentFile[]; thread?: string; messageable?: boolean }): JSX.Element {
   return (
     <Show when={props.files.length > 0}>
-      <ul class="acs sent" aria-label="Files">
+      <ul class="acs sent" aria-label={t("thread.attach.files")}>
         <For each={props.files}>{(f) => <SentFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
       </ul>
     </Show>
@@ -236,18 +244,18 @@ export function SentAttached(props: { attached: Attached; inline?: ReadonlySet<s
   return (
     <>
       <Show when={refs().length > 0}>
-        <ul class="acs sent" aria-label="References">
+        <ul class="acs sent" aria-label={t("threadBoot.attach.refs")}>
           <For each={refs()}>{(r) => <SentRef r={r} />}</For>
         </ul>
       </Show>
       <Show when={files().length + nodeFiles().length > 0}>
-        <ul class="acs sent" aria-label="Files">
+        <ul class="acs sent" aria-label={t("thread.attach.files")}>
           <For each={files()}>{(f) => <SentFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
           <For each={nodeFiles()}>{(f) => <SentNodeFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
         </ul>
       </Show>
       <Show when={props.attached.notes.length > 0}>
-        <ol class="anl" aria-label="Comments">
+        <ol class="anl" aria-label={t("thread.attach.comments")}>
           <For each={props.attached.notes}>
             {(n) => (
               <li>
@@ -319,17 +327,15 @@ function SentFileRefChip(props: { p: Extract<Piece, { t: "file" }>; thread?: str
  */
 export function SentPasteChip(props: { id: string; text: string }): JSX.Element {
   const kind = createMemo(() => detectPasteKind(props.text));
-  const lines = createMemo(() => {
-    const n = lineCount(props.text);
-    return `${n} ${n === 1 ? "line" : "lines"}`;
-  });
+  const count = createMemo(() => lineCount(props.text));
+  const lines = () => linesSaid(count());
   return (
     <button
       type="button"
       class="ech"
       data-paste={kind()}
       aria-haspopup="dialog"
-      aria-label={`Open pasted ${kind()}, ${lines()}`}
+      aria-label={t("thread.attach.openPasted", { kind: kindSaid(kind()), lines: lines() })}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -338,7 +344,7 @@ export function SentPasteChip(props: { id: string; text: string }): JSX.Element 
     >
       <Ic i={PASTE_KIND_ICON[kind()]} class="ic s" />
       <span class="echt">
-        {kind()}
+        {kindSaid(kind())}
         <span class="echt-m"> {lines()}</span>
       </span>
     </button>

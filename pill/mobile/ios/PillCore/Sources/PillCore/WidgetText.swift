@@ -9,18 +9,18 @@ public enum WidgetShortAgo {
     static let hour = 60 * minute
     static let day = 24 * hour
 
-    /// `now`, `12m`, `3h`, `2d`, `3w`, `4mo`, `1y`; "" when the time is not known.
+    /// `now`, `12m`, `3h`, `2d`, `3w`, `4mo`, `1y`, in the phone's language; "" when the time is not known.
     public static func string(at: Double?, now: Double) -> String {
         guard let at, at.isFinite, at > 0, now.isFinite else { return "" }
         let ms = max(0, now - at)
-        func whole(_ unit: Double) -> Int { Int((ms / unit).rounded(.down)) }
-        if ms < minute { return "now" }
-        if ms < hour { return "\(whole(minute))m" }
-        if ms < day { return "\(whole(hour))h" }
-        if ms < 7 * day { return "\(whole(day))d" }
-        if ms < 30 * day { return "\(whole(7 * day))w" }
-        if ms < 365 * day { return "\(whole(30 * day))mo" }
-        return "\(whole(365 * day))y"
+        func whole(_ unit: Double, _ words: String) -> String { Say.fill(words, String(Int((ms / unit).rounded(.down)))) }
+        if ms < minute { return NSLocalizedString("ago.now", value: "now", comment: "Under a minute") }
+        if ms < hour { return whole(minute, NSLocalizedString("ago.minutes", value: "%@m", comment: "A time, short: 12m")) }
+        if ms < day { return whole(hour, NSLocalizedString("ago.hours", value: "%@h", comment: "A time, short: 3h")) }
+        if ms < 7 * day { return whole(day, NSLocalizedString("ago.days", value: "%@d", comment: "A time, short: 2d")) }
+        if ms < 30 * day { return whole(7 * day, NSLocalizedString("ago.weeks", value: "%@w", comment: "A time, short: 3w")) }
+        if ms < 365 * day { return whole(30 * day, NSLocalizedString("ago.months", value: "%@mo", comment: "A time, short: 4mo")) }
+        return whole(365 * day, NSLocalizedString("ago.years", value: "%@y", comment: "A time, short: 1y"))
     }
 }
 
@@ -53,9 +53,9 @@ public enum WidgetCount {
 }
 
 public enum WidgetWords {
-    /// `project, role` as the meta line writes it: commas only, never a mid-dot; blank parts left out.
+    /// `project, role` as the meta line writes it: commas only (the language's own), never a mid-dot; blank parts left out.
     public static func meta(_ parts: String?...) -> String {
-        parts.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ", ")
+        parts.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: Say.separator)
     }
 
     /// A project's letter when it has no glyph: the first character of its name, upper case, or `?`.

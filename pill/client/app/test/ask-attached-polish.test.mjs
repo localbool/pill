@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const css = (p) => readFileSync(resolve(SRC, p), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 /** A multi-line sheet (secret.css) as one line: no space around its punctuation, as the dense sheets are written. */
 const squash = (s) => s.replace(/\s+/g, " ").replace(/\s*([{};,>])\s*/g, "$1").replace(/:\s+/g, ":");
 /** The body of the at-rule that starts with `head`, to its own closing brace (never past it, never to the file's end). */
@@ -42,9 +43,9 @@ test("N2: a picture row's keyboard focus tints the row as every other row's does
 });
 
 test("N3: askMedia says why in two words, never a sentence", () => {
-  const src = readFileSync(resolve(SRC, "asks/askMedia.ts"), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, "asks/askMedia.ts"), "utf8"));
   assert.ok(!src.includes('"Not available."') && !src.includes("can't be shown here"), "no sentence left");
-  assert.ok(src.includes('export const NOT_SHOWN = "Preview unsupported";'));
+  assert.ok(src.includes('export const NOT_SHOWN = (): string => "Preview unsupported";'));
   assert.ok(src.includes('"Playback unavailable" : "Preview unavailable"'));
 });
 
@@ -94,7 +95,7 @@ test("#24147 + #24394 P2-1: the ask's answer bar docks on the pane's very foot p
   // Nor a second in another sheet: Note on the whole deliverable (asks-pages.css) clears the bar by this rule.
   assert.ok(!/scroll-margin/.test(css("design/asks-pages.css")), "no clearance of its own in asks-pages.css");
   // The phone's bar ends the ask (static) and is pinned to the viewport's foot (b22e1c37eb), untouched.
-  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area, never 12px on top of it (12px, the keys up: --u-safe-b is 0)");
+  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-top:0;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area, never 12px on top of it (12px, the keys up: --u-safe-b is 0)");
   assert.ok(focus.includes(".bd .app.r27.phn>.main.akv>.akv-a>:is(.akb,.akn-foot){order:2}"), "the bar (and Notice Focus's foot) after the spacer, on the pane's foot");
 });
 
@@ -127,7 +128,7 @@ test("an ask's answer bar and a notice's foot run their pane end to end, their c
 
 test("#32045: a secret part's docked bar stays within its own part (no ask-wide hoist), its reasons beside it", () => {
   // The words-mode field lives in the bar and is found beside the part: an ask-wide hoist would break that.
-  assert.match(readFileSync(resolve(SRC, "asks/SecretPart.tsx"), "utf8"), /parentElement\?\.querySelector[^\n]*\.um-secret-bar textarea/, "focusSecretIn finds the words field beside its part");
+  assert.match(asEnglish(readFileSync(resolve(SRC, "asks/SecretPart.tsx"), "utf8")), /parentElement\?\.querySelector[^\n]*\.um-secret-bar textarea/, "focusSecretIn finds the words field beside its part");
   const raw = readFileSync(resolve(SRC, "design/secret.css"), "utf8");
   assert.ok(raw.replace(/\s+/g, " ").includes("waves 32045 and 32062"), "the decision is written beside the rule");
   assert.doesNotMatch(raw, /#[0-9a-f]{3,8}\b/i, "no item number written as #nnnnn: secret-ask.test.mjs reads it as a colour");
@@ -160,7 +161,7 @@ test("#24394 P2-2: a secret ask's own sticky bar docks as the page's bar does, n
 });
 
 test("#47112 Note-G: a picture and a recording or clip each ask again whether it plays once read again, never stuck on why", () => {
-  const src = readFileSync(resolve(SRC, "asks/AskAttached.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, "asks/AskAttached.tsx"), "utf8"));
   /** The body of the component `name`, to the next top-level function. */
   const body = (name) => {
     const at = src.indexOf(`function ${name}(`);
@@ -176,7 +177,7 @@ test("#47112 Note-G: a picture and a recording or clip each ask again whether it
 });
 
 test("#47112 Minor-1: each focus the row moves itself is read from the page, and waits for its return while it is away", () => {
-  const src = readFileSync(resolve(SRC, "asks/AskAttached.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, "asks/AskAttached.tsx"), "utf8"));
   const helper = src.slice(src.indexOf("const moveTo = "), src.indexOf("const rowLeft = "));
   assert.ok(helper.includes("el.focus({ preventScroll: true });"), "it moves the focus");
   assert.ok(helper.includes("if (document.activeElement !== el) return false;"), "it reads where the focus landed");

@@ -9,11 +9,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadMany } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+// A screen of Settings is read as the English it says; the shell is read with its keys.
+const source = (path) => ((text) => (path.startsWith("settings/") ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
+const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
+const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
+const [{ shell: SHELL_WORDS }] = await loadMany(["i18n/catalogs/en/shell"]);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -62,6 +67,7 @@ function standIn(kind = "desktop", over = {}) {
   const notify = listeners();
   const dismiss = listeners();
   const resume = listeners();
+  const background = listeners();
   const token = listeners();
   const links = listeners();
   const taps = listeners();
@@ -104,6 +110,7 @@ function standIn(kind = "desktop", over = {}) {
     voice: { requestPermission: async () => "denied" },
     links: { launch: async () => state.launch, onOpen: links.on },
     onResume: resume.on,
+    onBackground: background.on,
     ...(kind === "desktop" ? { focus: { isFocused: async () => state.focused, onChange: focusL.on } } : {}),
     ...over,
   };
@@ -130,7 +137,7 @@ function standIn(kind = "desktop", over = {}) {
     doc,
     win,
   };
-  return { deps, said, state, clock, prompts, fire: { notify: notify.fire, dismiss: dismiss.fire, resume: resume.fire, token: token.fire, link: links.fire, tap: taps.fire, focus: focusL.fire, inset: inset.fire, caught: caught.fire }, docEvents, winEvents, doc };
+  return { deps, said, state, clock, prompts, fire: { notify: notify.fire, dismiss: dismiss.fire, resume: resume.fire, background: background.fire, token: token.fire, link: links.fire, tap: taps.fire, focus: focusL.fire, inset: inset.fire, caught: caught.fire }, docEvents, winEvents, doc };
 }
 
 // ------------------------------------------------------------------ focus
@@ -363,6 +370,461 @@ test("focus: a screen in front says so again every 10 minutes (the hub forgets o
 });
 
 // ------------------------------------------------------------------ links, taps and shares
+
+/** A phone put away and back, as its app says it, with its web view still saying hidden. */
+function backStillHidden(s) {
+  s.doc.visibilityState = "hidden";
+  s.docEvents.get("visibilitychange")();
+  s.fire.background();
+  s.fire.resume({ fromBackground: true });
+}
+
+test("focus: a phone back in front as the app says it, its page still hidden, is in use and says so again; the page shown late says nothing more", async () => {
+  for (const kind of ["ios", "android"]) {
+    const told = [];
+    const s = standIn(kind);
+    const r = rt.startBridgeRuntime({ ...s.deps, onFocus: (f) => told.push(f) });
+    backStillHidden(s);
+    assert.equal(r.focused(), true, kind);
+    assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"], [true, "mobile"]], kind);
+    assert.deepEqual(told, [true, false, true], kind);
+    await s.clock.advance(rt.FOCUS_AGAIN_MS);
+    assert.deepEqual(s.said.focus.slice(3), [[true, "mobile"]], `${kind}: said again before the hub forgets it`);
+    s.winEvents.get("focus")();
+    s.fire.resume({ fromBackground: false });
+    s.doc.visibilityState = "visible";
+    s.docEvents.get("visibilitychange")();
+    assert.equal(r.focused(), true, kind);
+    assert.equal(s.said.focus.length, 4, `${kind}: never said twice`);
+    r.stop();
+  }
+});
+
+test("focus: a phone in use over a hidden page is away at the next word of it, and stays away until it is back", async () => {
+  const ends = {
+    background: (s) => s.fire.background(),
+    pagehide: (s) => s.winEvents.get("pagehide")(),
+    visibilitychange: (s) => s.docEvents.get("visibilitychange")(),
+  };
+  for (const kind of ["ios", "android"]) {
+    for (const [what, end] of Object.entries(ends)) {
+      const s = standIn(kind);
+      const r = rt.startBridgeRuntime(s.deps);
+      backStillHidden(s);
+      assert.equal(r.focused(), true, `${kind}, ${what}`);
+      const before = s.said.focus.length;
+      end(s);
+      assert.equal(r.focused(), false, `${kind}, ${what}`);
+      // The return it was believed for is over: nothing said while the page is still hidden brings it back.
+      r.refreshFocus();
+      s.winEvents.get("focus")();
+      await s.clock.advance(rt.FOCUS_AGAIN_MS);
+      assert.equal(r.focused(), false, `${kind}, ${what}`);
+      assert.deepEqual(s.said.focus.slice(before), [[false, "mobile"]], `${kind}, ${what}: said once`);
+      s.fire.resume({ fromBackground: true });
+      assert.equal(r.focused(), true, `${kind}, ${what}: the next return`);
+      r.stop();
+    }
+  }
+});
+
+/** The window's focus gone: into a frame of the page (`inPage`), or out of it (the shade, a system prompt). */
+function blur(s, inPage = false) {
+  s.doc.hasFocus = () => inPage;
+  s.winEvents.get("blur")();
+}
+
+test("focus: over a hidden page a blur is a blur alone: a frame taking focus changes nothing, the shade down and up is away and back", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    const r = rt.startBridgeRuntime(s.deps);
+    backStillHidden(s);
+    await settle();
+    const before = s.said.focus.length;
+    const registered = s.said.register.length;
+    blur(s, true);
+    assert.equal(r.focused(), true, `${kind}: focus into a frame of the page`);
+    assert.equal(s.said.focus.length, before, `${kind}: nothing said`);
+    // The shade down, then up with the window's focus alone.
+    blur(s);
+    assert.equal(r.focused(), false, `${kind}: under the shade`);
+    r.refreshFocus();
+    assert.equal(r.focused(), false, `${kind}: still under it`);
+    s.winEvents.get("focus")();
+    assert.equal(r.focused(), true, `${kind}: the shade up`);
+    // The shade down, then up with the app's word alone: the blur is over, as over a page shown.
+    blur(s);
+    s.fire.resume({ fromBackground: false });
+    assert.equal(r.focused(), true, `${kind}: up, as the app says it`);
+    await settle();
+    assert.equal(s.said.register.length, registered + 1, `${kind}: a return, as over a page shown`);
+    assert.deepEqual(s.said.focus.slice(before), [[false, "mobile"], [true, "mobile"], [false, "mobile"], [true, "mobile"]], kind);
+    // Put away from under the shade: the focus alone never brings it back.
+    blur(s);
+    s.fire.background();
+    s.winEvents.get("focus")();
+    assert.equal(r.focused(), false, `${kind}: put away`);
+    r.stop();
+  }
+});
+
+test("App lock: its prompt blurring a phone back over a hidden page leaves it in use once it opens, with no resume", async () => {
+  for (const kind of ["ios", "android"]) {
+    // The lock may open before the window has focus again, or after.
+    for (const focusFirst of [false, true]) {
+      const s = standIn(kind);
+      let locked = true;
+      s.deps.isLocked = () => locked;
+      const r = rt.startBridgeRuntime(s.deps);
+      backStillHidden(s);
+      blur(s);
+      assert.equal(r.focused(), false, kind);
+      const steps = [() => ((locked = false), r.refreshFocus()), () => s.winEvents.get("focus")()];
+      if (focusFirst) steps.reverse();
+      steps[0]();
+      assert.equal(r.focused(), false, `${kind}: both are needed`);
+      steps[1]();
+      assert.equal(r.focused(), true, `${kind}: opened`);
+      assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]], `${kind}: said once`);
+      r.stop();
+    }
+  }
+});
+
+/** The shell's own lines that keep `visible` once the app is drawn (`shell/BridgeRuntime.tsx`), over the signal here. */
+function followFront(fg, setVisible) {
+  const lines = source("shell/BridgeRuntime.tsx").match(/\n( {4}const offFront = onForegroundEvent\([^]*?)\n {4}\/\/ Locked as the app goes to the back;/)?.[1];
+  assert.ok(lines, "the shell's lines are found");
+  return new Function("onForegroundEvent", "isForeground", "setVisible", `${lines}\nreturn offFront;`)(fg.onEvent, fg.isForeground, setVisible);
+}
+
+/**
+ * `standIn` with a page several can listen to, as the app has it: the runtime and the foreground signal over one page.
+ * `page`: what the page says as the shell is set up. `gap`: what happens from there until the shell listens (`onSettled`).
+ */
+function shared(kind, { page = "visible", gap, ...over } = {}) {
+  const s = standIn(kind);
+  const doc = Object.assign(new EventTarget(), { visibilityState: page, hasFocus: () => true });
+  const win = new EventTarget();
+  Object.assign(s.deps, { doc, win }, over);
+  const phone = kind === "ios" || kind === "android";
+  const fg = foreground.createForeground(() => ({ document: doc, window: win, platform: phone ? s.deps.platform : null }));
+  // Heard from before the first screen and for the app's life, as main.tsx has it.
+  fg.onEvent(() => {});
+  // As `shell/BridgeRuntime.tsx` holds them.
+  const now = { focused: false, visible: fg.isForeground() };
+  const says = {
+    see: (v) => ((doc.visibilityState = v), doc.dispatchEvent(new Event("visibilitychange"))),
+    win: (type, more = {}) => win.dispatchEvent(Object.assign(new Event(type), more)),
+  };
+  const setup = now.visible;
+  gap?.({ fire: s.fire, ...says });
+  const offFront = followFront(fg, (v) => (now.visible = v));
+  const r = rt.startBridgeRuntime({ ...s.deps, isForeground: fg.isForeground, onFocus: (f) => (now.focused = f) });
+  return {
+    ...s,
+    ...says,
+    doc,
+    r,
+    now,
+    /** `visible` as the shell's setup read it. */
+    setup,
+    inUse: (over = {}) => chat.chatInUse({ screen: "in-app", covered: false, locked: false, ...now, ...over }),
+    offFront,
+    stop: () => (r.stop(), offFront()),
+  };
+}
+
+/** `visible`, `focused` and whether the open In-app chat is in use, at once. */
+const stands = (s) => [s.now.visible, s.now.focused, s.inUse()];
+
+test("IM-2 P2-1: the In-app chat is in use on a phone back in front over a page still hidden, as the hub is told; an Android app before 1.0.4 never is", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = shared(kind);
+    assert.equal(s.inUse(), true, kind);
+    s.see("hidden");
+    s.fire.background();
+    assert.equal(s.inUse(), false, `${kind}: put away`);
+    s.fire.resume({ fromBackground: true });
+    assert.deepEqual([s.now, s.inUse()], [{ focused: true, visible: true }, true], `${kind}: back, its page still hidden`);
+    assert.equal(s.inUse({ covered: true }), false);
+    assert.equal(s.inUse({ locked: true }), false);
+    s.fire.background();
+    assert.deepEqual([s.now, s.inUse()], [{ focused: false, visible: false }, false], `${kind}: put away again, its page silent`);
+    s.stop();
+  }
+  // Before 1.0.4 Android has no word for being put away: in front as far as anyone knows, so the focus keeps it unread.
+  const old = shared("android");
+  old.see("hidden");
+  old.fire.resume({ fromBackground: true });
+  assert.deepEqual([old.now, old.inUse()], [{ focused: false, visible: true }, false]);
+  old.see("visible");
+  assert.equal(old.inUse(), true, "its page's own word, as ever");
+  old.stop();
+});
+
+// Between the shell's setup and its listening (`onSettled`) only the foreground signal hears the page and the app: the
+// runtime starts from what it says (`isForeground`), so the hub, `focused` and `visible` agree from the first word.
+
+test("IM-2 gap: the shell hands the runtime the foreground signal's word", () => {
+  const given = source("shell/BridgeRuntime.tsx").match(/startBridgeRuntime\(\{\n([^]*?)\n {4}\}\);/)?.[1];
+  assert.ok(given, "the shell's call is found");
+  assert.match(given, /^ {6}isForeground,$/m);
+});
+
+test("IM-2 gap: a page shown between the shell's setup and its listening is in use at once", () => {
+  for (const kind of ["ios", "android", "web"]) {
+    const s = shared(kind, { page: "hidden", gap: (g) => g.see("visible") });
+    assert.equal(s.setup, false, `${kind}: as setup reads it`);
+    assert.deepEqual(stands(s), [true, true, true], kind);
+    assert.deepEqual(s.said.focus, [[true, rt.surfaceOf(kind)]], kind);
+    s.see("hidden");
+    assert.deepEqual(stands(s), [false, false, false], `${kind}: heard from there on`);
+    s.stop();
+  }
+});
+
+test("IM-2 gap: started over a page still hidden, nothing said meanwhile, the page shown is in use by its own word", () => {
+  for (const kind of ["ios", "android", "web"]) {
+    const s = shared(kind, { page: "hidden" });
+    assert.deepEqual(stands(s), [false, false, false], `${kind}: put away from the start`);
+    s.see("visible");
+    assert.deepEqual([s.now.focused, s.now.visible, s.inUse()], [true, true, true], kind);
+    const own = rt.surfaceOf(kind);
+    assert.deepEqual(s.said.focus, [[false, own], [true, own]], kind);
+    s.stop();
+  }
+});
+
+test("IM-2 gap: a phone's app put away meanwhile, its page still saying visible, is never told as in use until it is back", () => {
+  for (const kind of ["ios", "android"]) {
+    const s = shared(kind, { gap: (g) => g.fire.background() });
+    assert.equal(s.setup, true, `${kind}: as setup reads it`);
+    assert.deepEqual(stands(s), [false, false, false], kind);
+    s.r.refreshFocus();
+    assert.deepEqual(s.said.focus, [[false, "mobile"]], `${kind}: its pushes keep coming`);
+    s.fire.resume({ fromBackground: true });
+    assert.deepEqual(stands(s), [true, true, true], `${kind}: back`);
+    assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]], kind);
+    // Let go with the app: the signal is still heard by main.tsx, `visible` no more.
+    s.offFront();
+    s.fire.background();
+    assert.equal(s.now.visible, true, `${kind}: let go`);
+    s.stop();
+  }
+});
+
+test("IM-2 gap: an iOS app back meanwhile over a page still hidden is in use at once, until it is put away", () => {
+  const back = { page: "hidden", gap: (g) => g.fire.resume({ fromBackground: true }) };
+  const s = shared("ios", back);
+  assert.equal(s.setup, false, "as setup reads it");
+  assert.deepEqual(stands(s), [true, true, true]);
+  assert.deepEqual(s.said.focus, [[true, "mobile"]]);
+  // The shade down and up: away and back, as over any return.
+  s.doc.hasFocus = () => false;
+  s.win("blur");
+  assert.deepEqual(stands(s), [true, false, false], "under the shade");
+  s.win("focus");
+  assert.deepEqual(stands(s), [true, true, true], "the shade up");
+  s.fire.background();
+  assert.deepEqual(stands(s), [false, false, false], "put away, its page silent");
+  s.r.refreshFocus();
+  s.win("focus");
+  assert.deepEqual(stands(s), [false, false, false], "and stays away");
+  assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"], [true, "mobile"], [false, "mobile"]]);
+  s.offFront();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(s.now.visible, false, "let go with the app");
+  s.stop();
+  // Behind the App lock from the start: away until it opens, with no other word.
+  let locked = true;
+  const l = shared("ios", { ...back, isLocked: () => locked });
+  assert.deepEqual([l.now.visible, l.now.focused, l.inUse({ locked })], [true, false, false], "locked");
+  locked = false;
+  l.r.refreshFocus();
+  assert.deepEqual(stands(l), [true, true, true], "opened");
+  locked = true;
+  l.r.refreshFocus();
+  assert.equal(l.now.focused, false, "locked again");
+  assert.deepEqual(l.said.focus, [[false, "mobile"], [true, "mobile"], [false, "mobile"]]);
+  l.stop();
+});
+
+test("focus: iOS started over a page still hidden, with no word of whether it is in front, is not in use until its page or the app says so", () => {
+  const says = {
+    page: (s) => ((s.doc.visibilityState = "visible"), s.docEvents.get("visibilitychange")()),
+    app: (s) => s.fire.resume({ fromBackground: true }),
+  };
+  for (const [what, back] of Object.entries(says)) {
+    const s = standIn("ios");
+    s.doc.visibilityState = "hidden";
+    assert.equal("isForeground" in s.deps, false, "the word is left out");
+    const r = rt.startBridgeRuntime(s.deps);
+    assert.equal(r.focused(), false, what);
+    r.refreshFocus();
+    assert.deepEqual(s.said.focus, [[false, "mobile"]], `${what}: its pushes keep coming`);
+    back(s);
+    assert.equal(r.focused(), true, `${what}: back`);
+    r.stop();
+  }
+});
+
+test("App lock: iOS started locked over a page shown is not in use, so a word of coming back from under something is a return, never a glance", async () => {
+  let locked = true;
+  const s = shared("ios", { isLocked: () => locked });
+  assert.deepEqual([s.now.visible, s.now.focused], [true, false], "in front, locked");
+  await settle();
+  const registered = s.said.register.length;
+  s.fire.resume({ fromBackground: false });
+  await settle();
+  assert.equal(s.said.register.length, registered + 1, "a return: the registration is looked at");
+  assert.equal(s.now.focused, false, "still locked");
+  locked = false;
+  s.r.refreshFocus();
+  assert.deepEqual(stands(s), [true, true, true], "opened");
+  assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]]);
+  s.stop();
+});
+
+test("IM-2 gap: an Android app back meanwhile over a page still hidden waits for its page (before 1.0.4 it never says it is put away)", async () => {
+  const s = shared("android", { page: "hidden", gap: (g) => g.fire.resume({ fromBackground: true }) });
+  assert.deepEqual(stands(s), [true, false, false]);
+  assert.deepEqual(s.said.focus, [[false, "mobile"]]);
+  await settle();
+  // Not in use, so a word of coming back from under something is a return, never a glance: the registration is looked at.
+  const registered = s.said.register.length;
+  s.fire.resume({ fromBackground: false });
+  await settle();
+  assert.equal(s.said.register.length, registered + 1, "a return");
+  assert.deepEqual(stands(s), [true, false, false], "its page still hidden");
+  s.see("visible");
+  assert.deepEqual(stands(s), [true, true, true], "its page's own word");
+  assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]]);
+  s.stop();
+  // Left by its page's word alone (`pagehide`): that is not the app saying it is put away, so it is not believed after.
+  const p = shared("android", { gap: (g) => g.win("pagehide") });
+  assert.deepEqual(stands(p), [false, false, false]);
+  p.see("hidden");
+  p.fire.resume({ fromBackground: true });
+  assert.deepEqual(stands(p), [true, false, false]);
+  p.stop();
+});
+
+test("focus: the desktop's window alone says its own, whatever the foreground signal says as it starts", async () => {
+  for (const front of [true, false]) {
+    const s = standIn("desktop");
+    s.state.focused = !front;
+    const r = rt.startBridgeRuntime({ ...s.deps, isForeground: () => front });
+    await settle();
+    assert.deepEqual(s.said.focus, [[!front, "desktop"]]);
+    r.stop();
+  }
+});
+
+test("IM-2 P2-1: in a browser the In-app chat is in use by its page alone: hidden, left and restored", async () => {
+  const s = shared("web");
+  assert.equal(s.inUse(), true);
+  s.see("hidden");
+  assert.deepEqual(s.now, { focused: false, visible: false });
+  s.fire.resume({ fromBackground: true });
+  assert.equal(s.inUse(), false, "no app's word counts");
+  s.see("visible");
+  assert.equal(s.inUse(), true);
+  // Left for the back-forward cache and restored.
+  s.win("pagehide");
+  assert.equal(s.inUse(), false);
+  s.win("pageshow", { persisted: true });
+  s.win("focus");
+  assert.equal(s.inUse(), true);
+  s.stop();
+});
+
+test("focus: an Android app that never says it is put away (before 1.0.4) is not believed over a hidden page; iOS's says it late", async () => {
+  // Put away from there, neither the app nor its page would say so: held in use, its pushes would stop.
+  const s = standIn("android");
+  const r = rt.startBridgeRuntime(s.deps);
+  s.doc.visibilityState = "hidden";
+  s.docEvents.get("visibilitychange")();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), false);
+  await s.clock.advance(rt.FOCUS_AGAIN_MS);
+  assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"]]);
+  s.doc.visibilityState = "visible";
+  s.docEvents.get("visibilitychange")();
+  assert.equal(r.focused(), true, "its page's own word, as ever");
+  r.stop();
+  // iOS before 1.0.4: back within its grace, nothing said it went; put away from there, the grace's end does.
+  const i = standIn("ios");
+  const q = rt.startBridgeRuntime(i.deps);
+  i.doc.visibilityState = "hidden";
+  i.docEvents.get("visibilitychange")();
+  i.fire.resume({ fromBackground: true });
+  assert.equal(q.focused(), true);
+  i.fire.background();
+  assert.equal(q.focused(), false);
+  q.stop();
+});
+
+test("focus: started with an Android app in the back already, the first return waits for its page; one after its word is believed", () => {
+  const s = standIn("android");
+  s.doc.visibilityState = "hidden";
+  const r = rt.startBridgeRuntime(s.deps);
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), false, "its `background` came before anyone listened");
+  s.fire.background();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), true);
+  r.stop();
+});
+
+test("App lock: a phone back over a hidden page is away while locked, a glance there is no return, and in use once it opens", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    let locked = false;
+    s.deps.isLocked = () => locked;
+    const r = rt.startBridgeRuntime(s.deps);
+    await settle();
+    locked = true;
+    backStillHidden(s);
+    await settle();
+    assert.equal(r.focused(), false, kind);
+    assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"]], `${kind}: never in use behind the lock`);
+    // A real return looks at the registration again; a glance does not.
+    const registered = s.said.register.length;
+    s.fire.resume({ fromBackground: false });
+    await settle();
+    assert.equal(s.said.register.length, registered, `${kind}: a glance`);
+    assert.equal(r.focused(), false, kind);
+    locked = false;
+    r.refreshFocus();
+    assert.equal(r.focused(), true, `${kind}: opened, its page still hidden`);
+    assert.deepEqual(s.said.focus.slice(2), [[true, "mobile"]], kind);
+    locked = true;
+    r.refreshFocus();
+    assert.equal(r.focused(), false, `${kind}: locked again`);
+    r.stop();
+  }
+});
+
+test("focus: a browser's hidden page is never in use, whatever says it is back; the desktop's window alone says its own", async () => {
+  const w = standIn("web");
+  const r = rt.startBridgeRuntime(w.deps);
+  backStillHidden(w);
+  w.winEvents.get("focus")();
+  r.refreshFocus();
+  assert.equal(r.focused(), false);
+  assert.deepEqual(w.said.focus, [[true, "web"], [false, "web"]]);
+  r.stop();
+  const d = standIn("desktop");
+  const q = rt.startBridgeRuntime(d.deps);
+  await settle();
+  d.doc.visibilityState = "hidden";
+  d.fire.background();
+  d.fire.resume({ fromBackground: true });
+  q.refreshFocus();
+  assert.deepEqual(d.said.focus, [[false, "desktop"]]);
+  q.stop();
+});
 
 test("links: an ask, thread, discussion or task opens; a share prefills a new thread (never sends); a pairing link goes to the pairing screen", async () => {
   const s = standIn("ios");
@@ -1102,6 +1564,50 @@ test("App lock: locks going to the back, asks once coming back; a failed prompt 
   assert.equal(t.lock.state().locked, false);
 });
 
+test("App lock: put away as the device alone says it, its page hidden all along, it locks, and the next return asks", async () => {
+  const t = lockStandIn();
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const win = new EventTarget();
+  const [resumes, backgrounds] = [new Set(), new Set()];
+  const on = (set) => (fn) => (set.add(fn), () => set.delete(fn));
+  const say = (set) => [...set].forEach((fn) => fn());
+  const off = rt.followAppLock(t.lock, { doc, win, platform: { onResume: on(resumes), onBackground: on(backgrounds) } });
+  t.lock.start();
+  await settle();
+  await t.answer(true);
+  await t.clock.advance(60_000);
+  // Hidden: locked. Back as the app says it, its page still hidden: asked, and opened.
+  doc.visibilityState = "hidden";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(t.lock.state().locked, true);
+  say(resumes);
+  await settle();
+  assert.equal(t.seen.prompts, 2);
+  // The sheet itself may put the app in the back a moment: it locks nothing.
+  say(backgrounds);
+  await t.answer(true);
+  say(backgrounds);
+  assert.equal(t.lock.state().locked, false, "the prompt's own coming and going");
+  await t.clock.advance(60_000);
+  // Put away again: the page has nothing new to say.
+  say(backgrounds);
+  assert.equal(t.lock.state().locked, true, "locked at once");
+  say(backgrounds);
+  assert.equal(t.seen.prompts, 2, "no prompt while away");
+  say(resumes);
+  await settle();
+  assert.equal(t.seen.prompts, 3, "asked as it comes back");
+  await t.answer(true);
+  await t.clock.advance(60_000);
+  // Let go: nothing locks it any more.
+  off();
+  assert.deepEqual([resumes.size, backgrounds.size], [0, 0]);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(t.lock.state().locked, false);
+  assert.match(source("shell/BridgeRuntime.tsx"), /\n {6}offLock\(\);\n/, "the app lets its own go with the screen");
+});
+
 test("App lock: Settings' own prompt (turning the lock on) never locks the app as its sheet comes and goes", async () => {
   const t = lockStandIn();
   t.lock.start();
@@ -1212,7 +1718,9 @@ test("IM-2 focus: the assistant's chat on screen is told as the in-app surface a
   // IM-2 P2-1: the chat reads only while in use, the same truth the hub is told with the focus.
   assert.match(page, /\(\) => chatInUse\(chatScreen\(\)\),\s*\(on\) => void setInAppInUse\(on\),/);
   assert.match(page, /onFocus: setFocused,/);
-  assert.match(page, /setVisible\(document\.visibilityState === "visible"\);/);
+  assert.match(page, /createSignal\(isForeground\(\), \{ ownedWrite: true \}\);/);
+  assert.match(page, /const offFront = onForegroundEvent\(\(e\) => void setVisible\(e\.kind !== "background"\)\);/, "in front as every screen reads it, never the page's word alone");
+  assert.match(page, /return \(\) => \{\s*rt = null;[\s\S]*?offFront\(\);/, "let go with the runtime");
   assert.match(page, /runtime\.showing\(chatShown\(\) \? IN_APP_SURFACE : null\);/, "said as it starts too");
   const src = source("platform/bridgeRuntime.ts");
   assert.match(src, /showing\(on: string \| null\) \{\s*const next = on \|\| own;\s*if \(next === surface\) return;\s*surface = next;[^}]*if \(said === true\) line\.sendFocus\(true, surface\);/);
@@ -1464,7 +1972,7 @@ test("Settings, Notifications: registered after General, its three addresses, th
   // No raw category key nor id in what is shown: names come from CATEGORIES.
   assert.doesNotMatch(page, />\s*(inbox_|thread_done|agent_pings|agent_activity|discussion_done|in_app_assistant)/);
   const m = source("settings/notificationsModel.ts");
-  for (const c of ["In-app assistant", "Asks that hold up work", "Other asks", "Notices", "Threads done", "Discussions done", "Agent activity", "Tasks done", "Agent pings"]) assert.ok(m.includes(`name: "${c}"`), c);
+  for (const c of ["In-app assistant", "Asks that hold up work", "Other asks", "Notices", "Threads done", "Discussions done", "Agent activity", "Tasks done", "Agent pings"]) assert.ok(m.includes(`get name() { return "${c}"; }`), c);
   assert.doesNotMatch(m, /·/);
   // Quiet hours always sent whole, off included.
   assert.match(page, /quietPatch\(\{ \.\.\.quiet\(\), \.\.\.change \}\)/);
@@ -1482,7 +1990,7 @@ test("Project settings: Can notify you and Allow agent pings go to project.set_n
 test("Notifications pages: the member's own devices only; no Clear on this device; a project that can't notify shows no overrides", () => {
   const page = source("settings/Notifications.tsx");
   assert.match(page, /function ownDevices\(devices: Row\[\]\): Row\[\] \{\n  const me = status\(\)\?\.member;\n  if \(!me\) return \[\];/);
-  assert.match(page, /const list = ownDevices\(devices\(\)\);/);
+  assert.match(page, /sortDevices\(ownDevices\(devices\(\)\), self\(\), activityKept\(\)\)/);
   assert.match(page, /ownDevices\(devices\(\)\)\.find\(\(d\) => d\.id === props\.id\)/);
   assert.doesNotMatch(page, /members\(\)\[0\]/, "never another member's row");
   assert.match(page, /<Show when=\{push\(\)\?\.provider && !isSelf\(\)\}>/);
@@ -1506,9 +2014,10 @@ test("App lock: drawn beside the app's frame (never under the first sync's inert
   assert.match(runtime, /class="pd alk" data-mode=\{mode\(\)\}/);
   assert.doesNotMatch(runtime, /class="scr[^"]*alk/);
   assert.match(readFileSync(resolve(SRC, "design/app-lock.css"), "utf8"), /\.alk \.alk-go\{[^}]*background:var\(--button\);color:var\(--on-button\)\}/, "Unlock filled, outside .scr too");
-  assert.match(runtime, /Couldn't verify it's you\. Try again\./);
+  assert.match(runtime, /\{t\("shell\.lock\.failed"\)\}/);
+  assert.equal(SHELL_WORDS["lock.failed"], "Couldn't verify it's you. Try again.");
   assert.doesNotMatch(runtime, /Not unlocked/);
-  assert.match(runtime, /document\.visibilityState === "hidden" \? lock\.background\(\) : lock\.front\(\)/);
+  assert.match(runtime, /const offLock = followAppLock\(lock, \{ doc: document, win: window, platform \}\);/, "locked and asked again by the page's word and the app's");
   assert.doesNotMatch(runtime, /platform\.onResume\(\(\) => \{\s*lock\(\)/, "never locked on resume");
   assert.match(source("settings/Settings.tsx"), /promptOwner\(\(r\) => platform\.biometrics\.authenticate\(r\), "Turn on App lock"\)/);
   // Locking takes a toast down and tells the hub; opening tells it again and sends the answers held behind the lock.
@@ -1529,7 +2038,8 @@ test("App lock: a lock already on keeps its Settings row with no biometric left,
 
 test("sign-in: a scan the camera can't run says why; a cancel says nothing", () => {
   const signIn = source("home/SignIn.tsx");
-  assert.match(signIn, /setScanWhy\(scanFaultWords\(e instanceof QrScanError \? e\.reason : "error"\)\)/);
+  assert.match(signIn, /return noScan\(e instanceof QrScanError \? e\.reason : "error"\);/);
+  assert.match(signIn, /const noScan = \(why: QrScanFault\) => \{[^}]*setScanWhy\(scanFaultWords\(why\)\);\n  \};/);
   assert.match(signIn, /\/\/ Cancelled: nothing to say\.\n\s+if \(text === null\) return;/);
   // iOS says `UNAVAILABLE` of two things, told apart by their words (`qrFault`): only a missing camera takes Scan off the page.
   const swift = readFileSync(resolve(SRC, "../../../mobile/ios/PillNativePlugin/PillNativePlugin.swift"), "utf8");
@@ -1539,7 +2049,7 @@ test("sign-in: a scan the camera can't run says why; a cancel says nothing", () 
 });
 
 test("connect-only: Scan QR code pairs through the pairing screen, never by itself; the app never runs a node", () => {
-  const signIn = source("home/SignIn.tsx");
+  const signIn = asEnglish(source("home/SignIn.tsx"));
   assert.match(signIn, /Scan QR code/);
   assert.match(signIn, /props\.onLink\(got\.link, got\.at\)/, "a scanned link goes to Pairing and RelayConfirm");
   assert.doesNotMatch(signIn, /pairWith\([^)]*scan/i);
@@ -1568,7 +2078,7 @@ test("N4: an ask said in front is held back where it is already on screen: the I
   assert.match(src, /createEffect\(\s*\(\) => place\(\)\.screen,\s*\(screen\) => dropShownAsks\(screen\),\s*\);/);
   assert.match(src, /if \(id\) \{\s*shownAsks\.set\(`push-ask-\$\{id\}`, \{ target: target!, thread: null \}\);/, "one not in the copy yet is tracked too");
   // It is an ask all the same: its own icon (never the tick of something done), Answer, and its words under its title.
-  assert.match(src, /toast\(\{ id: `push-ask-\$\{id\}`, icon: "i-ask", text, subtitle: body, heard, actions: \[\{ label: "Answer", primary: true,/);
+  assert.match(src, /toast\(\{ id: `push-ask-\$\{id\}`, icon: "i-ask", text, subtitle: body, heard, actions: \[\{ label: t\("common\.answer"\), primary: true,/);
   assert.match(src, /else if \(!askSaidHere\(a\.target, screen, a\.thread\)\) \{\s*shownAsks\.delete\(id\);\s*dismissToast\(id\);/);
 });
 
@@ -2398,7 +2908,7 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.match(drain, /\.map\(\(answer\): Kept => \(\{ answer, taken: now, seen: catchUps, resume: resumes \}\)\)/, "each answer remembers the return it was taken in");
   assert.match(runtime, /const prompts = deps\.prompts \?\? ownerPrompts;/);
   const resumedFn = runtime.slice(runtime.indexOf("const resumed = (info?: ResumeInfo) => {"), runtime.indexOf("offs.push(platform.onResume(resumed))"));
-  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && focused;(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
+  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && \(focused \|\| \(backHidden && !blurred\)\);(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
   assert.doesNotMatch(resumedFn, /prompts\.busy/, "the App lock's own prompt is up as a real return lands: never weighed");
   assert.equal(rt.JUST_TAKEN_MS, 30_000);
   assert.equal((drain.match(/deps\.open\(/g) ?? []).length, 1, "the one place the drain navigates");
@@ -2413,7 +2923,8 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.match(host, /\n\s+askHasPins,\n/);
   // One id: answers held back in one pass, or pass after pass, change one toast in place, never stack.
   assert.match(host, /const PINNED_QUICK_ANSWER_TOAST = "pinned-quick-answer";/);
-  assert.match(host, /onPinnedQuickAnswer: \(\) => toast\(\{ id: PINNED_QUICK_ANSWER_TOAST, text: "Review the pinned file before answering\.", tone: "neutral", icon: "i-ask" \}\)/);
+  assert.match(host, /onPinnedQuickAnswer: \(\) => toast\(\{ id: PINNED_QUICK_ANSWER_TOAST, text: t\("shell\.push\.reviewFile"\), tone: "neutral", icon: "i-ask" \}\)/);
+  assert.equal(SHELL_WORDS["push.reviewFile"], "Review the pinned file before answering.");
   // The hub's answer is handed on as it came (its refusal with it), never cut down to taken or not.
   assert.match(host, /answer: async \(ask, part, value\) => await answering\(\[ask\], send\("ask\.answer", \{ ask, part, value: \{ kind: value \}, through: "push" \}\)\)\.answer,/);
   assert.doesNotMatch(host, /through: "push" \}\)\)?\.answer\)\.ok/);

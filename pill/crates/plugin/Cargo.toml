@@ -104,6 +104,8 @@ pill-macpkg = { path = "../macpkg" }
 # each parent's descriptor, never through a link (the workspace's 0.2).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# `pill`'s screens at a terminal: setup, pairing, joining, the dashboard.
+pill-tui.workspace = true
 
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }
@@ -112,5 +114,17 @@ pill-macpkg = { path = "../macpkg", features = ["test-fixtures"] }
 # Small `.tar.xz` releases for the archive tests (`.tar.zst` ones come
 # from ruzstd's own encoder).
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }
+# `pill`'s screens in a real terminal's place, against a real hub (tests/tui):
+# the hub in the process, the frames a device pairs with, a terminal's cells,
+# and the code read back off them. The fonts and pictures are for the
+# screenshots alone.
+pill-hub = { path = "../hub" }
+pill-sync = { path = "../sync" }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake", "connect"] }
+vt100 = "0.18"
+rqrr = { version = "0.11", default-features = false }
+ab_glyph = "0.2"
+png = "0.18"
 # Paused time, for the gap between a channel's poked backfills.
 tokio = { version = "1", features = ["test-util"] }

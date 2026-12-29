@@ -10,9 +10,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const settings = source("settings/Settings.tsx");
 const app = source("App.tsx");
 const form = source("settings/Form.tsx");
@@ -151,24 +152,22 @@ test("Settings 1: the areas are made once, with the whole record; U5-C's areas f
   assert.doesNotMatch(settings, /SHIPPED_PAGE|leaveNot|<SystemPlaces|<GitPart|<UpdatesSection|<IntegrationsPart/);
   assert.match(slots, /up: modelsUp/);
   // The page and the list are each given the one object and the whole record (#10284 note 7).
-  assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} leave=\{leaveSettings\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
+  assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
   assert.match(fn(settings, "SettingsSide"), /areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\}/);
   // An area no slot fills is not listed and is not searched.
   assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && shownArea\(defs\(\)\[a\.id\]\)\)/);
   assert.match(fn(settings, "settingsFinds"), /if \(!shownArea\(defs\[a\.id\]\)\) continue;/);
 });
 
-test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; Back goes where it was opened from, else the list", () => {
+test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; its trail says it is Settings'", () => {
   const place = fn(settings, "SettingsPlace");
   // The old page's address is kept as a way in: written over with Settings' own, then the sheet opens over it.
   assert.doesNotMatch(settings, /NewProjectPage/, "the page is gone");
   assert.match(place, /const adding = \(\) => path\(\)\[0\] === "projects" && path\(\)\[1\] === "add" && path\(\)\.length === 2;/);
-  // Back's words say where it goes (#31374); on a desktop only with the sidebar folded away (`wideBack`, #38479).
-  assert.match(place, /<ProjectPage project=\{r\(\)\} settings=\{projectSettings\(\)\} back=\{back\} backLabel=\{backWhere\(\)\} deskBack=\{wideBack\(\)\} onArchived=\{\(\) => go\(settingsAt\(\), \{ replace: true \}\)\} \/>/);
+  assert.match(place, /<ProjectPage project=\{r\(\)\} settings=\{projectSettings\(\)\} onArchived=\{\(\) => go\(settingsAt\(\), \{ replace: true \}\)\} \/>/);
   // Keyed on the project, never on its row: a row's update (a new object) never draws the page again.
   assert.match(place, /const row = createMemo\(\(\) => \(path\(\)\.length === 2 \? m\.projects\(\)\.find\(\(p\) => p\.id === id\) : undefined\)\);\s*return \(\s*<Show when=\{row\(\)\} fallback=\{<NotFoundPage \/>\}>/);
-  assert.match(place, /const back = \(\) => void goBack\(settingsAt\(\)\);/, "the app's one Back: where it was opened from, else the list");
-  assert.match(place, /const backWhere = \(\) => placeLabel\(shownPreviousPlace\(\) \?\? settingsAt\(\), liveNames\);/);
+  assert.match(source("settings/ProjectParts.tsx"), /<Page title=\{pname\(\)\} layout="reading" trail=\{<ScreenTrail \/>\}/);
   assert.match(place, /<Show when=\{!adding\(\)\}>\s*<NotFoundPage \/>\s*<\/Show>/);
   // The way out (#31374 Step 4): the Settings pages walked through stepped back over at once when the screen before them
   // is the last address outside Settings, else that address (or Home) written over the page: never a ping-pong.
@@ -188,7 +187,7 @@ test("U5-A R10: after a change of page the focus is on the page's name unless th
 
 test("Settings 3: a find opens its page and brings its row into view a moment", () => {
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| f\.name === AREA_NAME\.get\(area\)\) return;\s*reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/);
+  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*(?:\/\/[^\n]*\s*)?const key = f\.key \?\? f\.name;\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| key === AREA_NAME\.get\(area\)\) return;\s*reveal\(key, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/);
   assert.match(css, /\[data-found\]\{/);
 });
 
@@ -272,7 +271,7 @@ test("P1-1: every lazy root in Settings is owned by no one, never by the computa
   const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f));
   const bare = [];
   for (const f of files) {
-    const src = readFileSync(resolve(dir, f), "utf8").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = asEnglish(readFileSync(resolve(dir, f), "utf8")).replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of src.matchAll(/createRoot\(/g)) {
       const before = src.slice(Math.max(0, m.index - 40), m.index);
       if (!/runWithOwner\(null, \(\) =>\s*$/.test(before)) bare.push(`${f}:${src.slice(0, m.index).split("\n").length}`);

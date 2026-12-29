@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PREDICT, isUnsafe } from "../src/predict.js";
-import { applyMemberUiPrefsPatch, CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_THEME, heldMemberUiPrefs, READING_FONTS, resolveMemberUiPrefs, UI_FONTS } from "../src/uiPrefs.js";
+import { applyMemberUiPrefsPatch, AUTO_LOCALE, CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_THEME, heldMemberUiPrefs, mergeMemberUiPrefs, READING_FONTS, resolveMemberUiPrefs, UI_FONTS, UI_LOCALES } from "../src/uiPrefs.js";
 import type { Json, Row } from "../src/frames.js";
 
 const MEMBER = "mem_me";
@@ -1082,6 +1082,32 @@ test("an appearance is kept, cleared and refused as the hub's own cases say, and
   }
 });
 
+// The app's language, its cases the hub's own too (`ui_locale_cases.json`).
+const LOCALES = JSON.parse(readFileSync(resolve(PILL_DIR, "crates/proto/src/ui_locale_cases.json"), "utf8")) as LooksCase[];
+
+test("a language is kept, cleared and refused as the hub's own cases say, and drawn so on the member row", () => {
+  assert.ok(LOCALES.length > 20, String(LOCALES.length));
+  const set = PREDICT["member.set_ui_prefs"]!;
+  for (const { name, held, patch, kept } of LOCALES) {
+    const got = applyMemberUiPrefsPatch(held, patch);
+    assert.equal(JSON.stringify(got.refused ? "refused" : got.prefs), JSON.stringify(kept), name);
+    const edits = set(patch, { id: "cmd_g", member: UI_ME, now: 0, all: () => [], get: () => memberRow(held ?? undefined) });
+    if (kept === "refused" || JSON.stringify(kept) === JSON.stringify(heldMemberUiPrefs(held))) assert.deepEqual(edits, [], `${name}: nothing drawn`);
+    else assert.equal(JSON.stringify(edits[0]!.row!.ui_prefs), JSON.stringify(kept ?? undefined), `${name}: drawn`);
+    // Read whole, and merged as a screen does it, both come to the same language.
+    const locale = got.refused ? resolveMemberUiPrefs(held as never).locale : (got.prefs?.locale ?? null);
+    assert.equal(mergeMemberUiPrefs(resolveMemberUiPrefs(held as never), patch as never).locale, locale, `${name}: merged`);
+  }
+});
+
+test("the languages are the hub's own", () => {
+  const rust = readFileSync(resolve(PILL_DIR, "crates/proto/src/ui_prefs.rs"), "utf8");
+  const named = /pub enum UiLocale \{([^}]*)\}/.exec(rust)![1]!;
+  assert.deepEqual([...named.matchAll(/rename = "([^"]+)"/g)].map((m) => m[1]), [...UI_LOCALES]);
+  assert.ok(rust.includes(`rename = "${AUTO_LOCALE}"`));
+  assert.equal(resolveMemberUiPrefs(null).locale, null, "none chosen is System");
+});
+
 test("an appearance is written in the hub's field order, whatever order it was given in", () => {
   const core = { text_muted: "#000005", text: "#000004", control: "#000003", panel: "#000002", ground: "#000001" };
   const syntax = { renamed: "#000017", modified: "#000016", deleted: "#000015", added: "#000014", name: "#000013", number: "#000012", string: "#000011", key: "#000010" };
@@ -1976,7 +2002,7 @@ test("Rules: words and privacy changed and removed at once; a thread's way of wo
 test("not drawn ahead in OPT-2: what the hub acts on first or finishes, removed commands, catalogs, secrets and cascades", () => {
   for (const name of [
     "workspace.set_default_model", "workspace.set_assistant_model", "workspace.set_release_channel", "workspace.set_auto_update", "workspace.set_routing", "workspace.set_api_routing",
-    "role.remove", "place.remove", "node.rename", "node.enable_on_hub", "device.rename", "device.revoke", "harness.set_model", "harness.set_auth",
+    "role.remove", "place.remove", "node.rename", "node.enable_on_hub", "device.rename", "device.set_node", "device.revoke", "harness.set_model", "harness.set_auth",
     "harness.remove", "account.set_cap", "account.set_order", "account.set_model", "account.remove_model", "account.remove", "channel.update",
     "channel.remove", "dictation.set_transcription", "skill.set_access", "skill.delete", "connection.update", "connection.remove",
     "sandbox_provider.update", "sandbox_provider.remove", "git_account.update", "git_account.remove", "integration.update", "integration.disconnect",

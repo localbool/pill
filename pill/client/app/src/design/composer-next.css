@@ -35,10 +35,22 @@
 .bd .phn form.comp>.comp-bar>[data-pk-fit="3"]>.u-btn.u-mp-chip{padding-inline:12px}
 /* And with no room to say the model's name, never a stub of it: its mark alone, in a pill as the place's is, or with none
    picked the one word, "Model". Its full name is what it is called either way (`aria-label`). */
-.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>:is(.u-mp-chip-n,.u-mp-chip-e,.u-mp-chip-s,.u-mp-chip-src,.u-ic){display:none}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>:is(.u-mp-chip-n,.u-mp-chip-e,.u-mp-chip-src,.u-ic){display:none}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
 @media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}}
 .bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}
+/* Its speed stays beside the mark, as a place's count does beside its own: one bolt Fast, two Ultra Fast. */
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){gap:2px;width:auto;padding-inline:8px 6px}
+.bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){padding-inline:12px 10px}
+/* A place that keeps its count beside those bolts gives up its arrow, as the model's has. */
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-mp-place:has(>.u-mp-place-b)>.u-ic{display:none}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-btn.u-mp-place:has(>.u-mp-place-b){padding-inline:8px}
+.bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-btn.u-mp-place:has(>.u-mp-place-b){padding-inline:12px 10px}
+/* A spoken draft has no room for them on the narrowest panes, or on any phone while a turn runs: the mark alone. */
+.bd .phn form.comp.comp-run>.comp-bar>.has-vcd[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>.u-mp-chip-s,.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp>.comp-bar>.has-vcd[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>.u-mp-chip-s{display:none}
+.bd .phn form.comp.comp-run>.comp-bar>.has-vcd[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s),.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp>.comp-bar>.has-vcd[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){padding-inline:0}
+/* The narrowest panes: no @ button beside a speed or a count (typing @ opens the list all the same). */
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp:has(>.comp-bar>.comp-r>.u-mp-chip>.u-mp-chip-s,>.comp-bar>.comp-r>.u-mp-chip~.u-mp-place>.u-mp-place-b)>.comp-bar>.tools>.comp-at{display:none}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-chip-n[data-short]){flex:none;padding-inline:12px}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]{display:flex;font-size:0}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]::after{content:attr(data-short);font:var(--t-ui)}
@@ -233,9 +245,13 @@
 .bd .mnp.mnp-c>.mnli{padding-block-end:12px;scroll-padding-block:4px 12px;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
 /* Held open for what is still read, with no row yet: nothing is drawn, never an empty strip over the composer. */
 .bd .mnp.mnp-c:not(:has(.mni:not([hidden]))){visibility:hidden}
-.bd .mnp .mni-ref>.mnm>.ic{color:var(--text-2)}
+.bd .mnp .mni-ref>.mnm>.ic{width:16px;height:16px}
+.bd .mnp .mni-ref>.mnm>:is(.ic,.vw-emblem){color:var(--text-2)}
+.bd .mnp .mni-ref[data-highlighted]>.mnm>:is(.ic,.vw-emblem){color:var(--text)}
 .bd .mnp .mni-ref>.pkn{flex:1 1 auto}
 .bd .mnp .mni-ref>.pka{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A View not pinned yet says so whole, after where it is: the project's name gives way, never this. */
+.bd .mnp .mni-ref>.pkm{flex:none;color:var(--text-2);white-space:nowrap}
 .bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.tools>.comp-at{display:none}
 
 /* ------------------------------------------------------------ C11: a long draft gets the thread's height */
@@ -265,3 +281,16 @@
 .bd .app.r27>.main.dk>.cmp.cmp-tall>form.comp>.comp-w{contain:size;flex:1 0 auto;min-height:max(280px,min(480px,calc(var(--app-h,100dvh) - 240px)))}
 .bd .app.r27>.main.dk>.cmp.cmp-tall>form.comp>.comp-w .rte{max-height:none}
 .bd .app.r27>.main.dk>.cmp>form.comp.comp-long>.comp-w .rte{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);padding-bottom:12px}
+
+/* ------------------------------------------------------------ Windows' High Contrast */
+/* It draws a clear border in the control's own ink: the 4px one a finger's targets keep stood as a thick ring. Opted out, it
+   stays clear (tablet-touch.css), and the fill is told by an edge inside it. What there is to do now (Send with words to
+   send, Stop with none, a recording's Done) is the system's selection, by its fill alone; one that cannot be pressed
+   (Stop, stopping) keeps its edge, in grey. Queue, Save and an edit's Cancel are the app's buttons, told so already
+   (forms.css). */
+@media (forced-colors:active){
+  .bd form.comp>.comp-bar>.sendc>.ib.tn,.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done,.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){--step:ButtonFace;--control:ButtonFace;--text:ButtonText;--text-2:ButtonText;--button:Highlight;--on-button:HighlightText;--u-button:Highlight;--u-on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .bd form.comp:has(.rte:not([data-empty]))>.comp-bar>.sendc>.ib.tn.snd:not(:disabled),.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.ib.tn.stp:not(:disabled),.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done:not(:disabled){box-shadow:none}
+  .bd .app form.comp.comp>.comp-bar.comp-bar>.sendc>.ib.tn:disabled,.bd .app .comp.comp>.comp-t>.vcb.vcb>.ib.tn.vcb-done:disabled{--text:GrayText;--button:ButtonFace;--on-button:GrayText;--u-button:ButtonFace;--u-on-button:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
+  .bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done[data-swipe="armed"]{--vcb-tone:ButtonFace;--u-text-2:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+}

@@ -30,7 +30,7 @@ use pill_proto::{Actor, CardId, ChannelAddress, ContactChannel, Millis};
 
 use super::http::{LOCKED_DESCRIPTION, LOCKED_TITLE};
 use super::store::CardSend;
-use super::{caller_of, card_layout, faces, reaches, CardText};
+use super::{blocks, caller_of, card_layout, faces, reaches, CardText};
 use crate::way_in::WayIn;
 
 /// What a card shows once its link is turned off or runs out.
@@ -96,6 +96,9 @@ pub fn channel_card(card: &Card, base: &str, now: Millis) -> Result<ChannelCard,
         CardStatus::Active => {}
         CardStatus::Revoked => return Err(format!("{} is turned off: make a new card to share it", card.id)),
         CardStatus::Expired => return Err(format!("{} has run out: give it a new expiry (`card_update` with `expires_in_days`) or make a new one", card.id)),
+    }
+    if blocks::stays(&card.payload) {
+        return Err(format!("{} is a card of blocks, which stays in Pill for now: it has no pill.link page to send on a line, so answer in words, or make one with another `template` (`price`, `stat`, `compare`, `list`, `timeline`, `breakdown`)", card.id));
     }
     if card.visibility != CardVisibility::PublicLink {
         return Err(format!(

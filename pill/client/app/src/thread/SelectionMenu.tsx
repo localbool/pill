@@ -26,6 +26,8 @@ import { growField } from "./NoteEditCard";
 import { useTouchOnlyPointer } from "./composerKeys";
 import { samePick, type Span } from "./samePick";
 import { shownRect } from "./shownRect";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 interface Picked extends Span {
   /** The selection's middle, and its top or foot. */
@@ -112,10 +114,10 @@ function dockOf(root: HTMLElement, words: DOMRect): Docked {
 /** A reason a vocabulary term was not added, as the member reads it. */
 function notAdded(a: { ok: boolean; output?: unknown; reason?: unknown }): string {
   const said = JSON.stringify(a.output ?? a.reason ?? "").toLowerCase();
-  if (said.includes("already") || said.includes("exists")) return "Already in vocabulary";
-  if (said.includes("at most")) return "The vocabulary is full";
-  if (said.includes("members only") || said.includes("not allowed")) return "Only a member can add terms";
-  return "Not added";
+  if (said.includes("already") || said.includes("exists")) return t("thread.select.vocab.already");
+  if (said.includes("at most")) return t("thread.select.vocab.full");
+  if (said.includes("members only") || said.includes("not allowed")) return t("thread.select.vocab.members");
+  return t("thread.select.vocab.notAdded");
 }
 
 /**
@@ -183,7 +185,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const [sized, setSized] = createSignal(0);
   /** The thread's composer, whose place the cite box takes over the keys. */
   const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
-  /** The height the message box folded away gave up (`folds`); 0 while it is there. */
+  /** The room the message box folded away had (`folds`); 0 while it is there. */
   let folded = 0;
   /** How far over the keys the cite box stands (`lift`), to clear what is dictated into at its pane's foot, whose controls
    *  are the recording's only way out: an ask's bar, where it is docked, or a thread's composer (its own words, or a file's
@@ -209,25 +211,29 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     const px = (name: string) => parseFloat(css.getPropertyValue(name)) || 0;
     const most = pane.bottom - px("--vv-top") - px("--u-safe-t") - 2 * CITE_OFF - CITE_LEAST;
     const controls = cmp.querySelector(".vcb");
+    // What of it the pane has no room for: held to what is left there (app.css), it is no measure of what it needs.
+    const past = Math.max(0, cmp.scrollHeight - cmp.clientHeight);
     return {
       lift: Math.max(0, Math.round(Math.max(Math.min(over(cmp), most), controls ? over(controls) : 0))),
-      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + folded > most,
+      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + past + folded > most,
     };
   };
   const folds = createMemo(() => stand().fold);
   // In the next frame: a size changed while its observer is told is a loop to the browser.
   createEffect(folds, (on) => {
-    const cmp = on ? composer()?.parentElement : undefined;
+    const comp = on ? composer() : null;
+    const cmp = comp?.parentElement;
     const pane = cmp?.closest<HTMLElement>(".th");
-    if (!cmp || !pane) return;
+    if (!comp || !cmp || !pane) return;
     const frame = requestAnimationFrame(() => {
-      const was = cmp.offsetHeight;
+      const strip = cmp.querySelector(".vcb")?.closest<HTMLElement>(".acs");
+      // The foot's own padding, which differs folded (dictation.css).
+      const foot = () => [cmp, strip].reduce((n, el) => n + (el ? parseFloat(getComputedStyle(el).paddingBottom) || 0 : 0), 0);
+      // The message box itself, never how much less the foot is without it: a foot with less room than it needs is as tall
+      // either way, and none would seem given up. A pixel over: what is rounded never folds it in turns.
+      const was = comp.getBoundingClientRect().height + foot();
       pane.dataset.citeFold = "";
-      folded = was - cmp.offsetHeight;
-      // Still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given up.
-      const bar = cmp.querySelector(".vcb");
-      const strip = bar?.closest<HTMLElement>(".acs");
-      if (bar && strip) strip.scrollTop += Math.max(0, bar.getBoundingClientRect().bottom + STRIP_FOOT - strip.getBoundingClientRect().bottom);
+      folded = Math.ceil(was - foot()) + 1;
       setSized((n) => n + 1);
     });
     return () => {
@@ -236,6 +242,22 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       delete pane.dataset.citeFold;
     };
   });
+  // Folded and still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given
+  // up, never past the bar's own top. Again as the foot is sized: a strip that settles shorter would leave its bar under
+  // its edge.
+  createEffect(
+    () => (folds() ? sized() : null),
+    (on) => {
+      const cmp = on === null ? undefined : composer()?.parentElement;
+      if (cmp?.parentElement?.dataset.citeFold === undefined) return;
+      const bar = cmp.querySelector(".vcb");
+      const strip = bar?.closest<HTMLElement>(".acs");
+      if (!bar || !strip) return;
+      const at = bar.getBoundingClientRect();
+      const within = strip.getBoundingClientRect();
+      strip.scrollTop += Math.max(0, Math.min(at.bottom + STRIP_FOOT - within.bottom, at.top - within.top));
+    },
+  );
   // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
   // width over them, and iOS says no window resize), the window turned or narrowed. A height alone is the comment's own
   // growing. In the next frame: a height set while its observer is told is a loop to the browser.
@@ -466,11 +488,11 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     if (!p || adding === turn) return;
     const mine = (adding = turn);
     let added = false;
-    let words = "Not added";
+    let words = t("thread.select.vocab.notAdded");
     try {
       const a = (await send("dictation.vocab_add", { term: p.text.trim() }).answer) as { ok: boolean; output?: { kind?: string }; reason?: unknown };
       added = a.ok && a.output?.kind !== "skipped";
-      words = added ? "Added to vocabulary" : notAdded(a);
+      words = added ? t("thread.select.vocab.added") : notAdded(a);
     } catch {
       // Not sent: "Not added".
     }
@@ -569,17 +591,17 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
           <Show
             when={citing()}
             fallback={
-              <div class="slb" role="toolbar" aria-label="Selection">
+              <div class="slb" role="toolbar" aria-label={t("thread.select.selection")}>
                 <Show when={props.onCite}>
                   <button type="button" class="btn ton" onClick={() => cite(picked())}>
                     <Ic i="i-words" class="ic s" />
-                    Cite
+                    {t("thread.select.cite")}
                   </button>
                 </Show>
                 <Show when={termable(p().text)}>
                   <button type="button" class="btn ton" onClick={() => void toVocab(picked())}>
                     <Ic i="i-book" class="ic s" />
-                    Add to vocabulary
+                    {t("thread.select.vocab.add")}
                   </button>
                 </Show>
                 <Show when={said()}>
@@ -592,7 +614,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
           >
             <form
               class="slc"
-              aria-label="Cite"
+              aria-label={t("thread.select.cite")}
               onSubmit={(e) => {
                 e.preventDefault();
                 attach();
@@ -605,17 +627,17 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
               <div class="slq">
                 <q class="ctq">{excerptOf(p().text)}</q>
                 {/* While it records, the bar's own Cancel is the only one. */}
-                <button type="button" class="ib slx" aria-label="Cancel" title="Cancel" disabled={voice.on()} onClick={cancel}>
+                <button type="button" class="ib slx" aria-label={t("thread.select.cancel")} title={t("thread.select.cancel")} disabled={voice.on()} onClick={cancel}>
                   <Ic i="i-x" class="ic s" />
                 </button>
               </div>
               <div class={{ slr: true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined}>
                 <label class="fld">
-                  <span class="sr">Comment</span>
+                  <span class="sr">{t("thread.select.comment")}</span>
                   <textarea
                     ref={(el) => (field = el)}
                     rows="1"
-                    placeholder="Comment"
+                    placeholder={t("thread.select.comment")}
                     autocomplete="off"
                     onInput={(e) => (growField(e.currentTarget, CITE_FIELD_MOST), voice.clearNotice())}
                     onKeyDown={(e) => {
@@ -625,7 +647,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
                   />
                 </label>
                 <VoiceButton id={voice.mic} quiet onText={(w) => field && (insertAt(field, w), growField(field, CITE_FIELD_MOST), field.focus())} />
-                <button type="submit" class="ib fil" aria-label="Attach">
+                <button type="submit" class="ib fil" aria-label={t("thread.select.attach")}>
                   <Ic i="i-check" />
                 </button>
                 <VoiceBar host={voice} field={() => field} />

@@ -20,7 +20,7 @@ fn job_start(thread: &ThreadId, id: Option<JobId>) -> Command {
 }
 
 fn running(thread: &ThreadId, id: Option<JobId>, command: &str) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })
 }
 
 fn raised(applied: &Applied) -> Ask {
@@ -197,9 +197,15 @@ fn only_a_yes_names_the_job() {
     let id = kept_job(&w, &ask.id).id.unwrap();
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask: ask.id.clone(), part: ask.parts[0].id.clone() }));
-    let words = told(&w, &build);
-    let back = &words[words.find("took back").unwrap_or_else(|| panic!("{words}"))..];
-    assert!(back.contains("Do not act on any answer to it") && !back.contains(id.as_str()) && !back.contains("job_output"), "{back}");
+    // The yes waits in a message of its own (his word is never joined into
+    // what carries none), and each message that tells an answer to an ask of
+    // that title ends by saying it no longer holds.
+    let row = w.store.find::<Thread>(build.as_str()).unwrap().unwrap();
+    assert_eq!(row.queued.iter().map(|m| m.text.contains(id.as_str())).collect::<Vec<_>>(), vec![false, true], "{:?}", row.queued);
+    for words in row.queued.iter().map(|m| &m.text) {
+        let back = &words[words.find("took back").unwrap_or_else(|| panic!("{words}"))..];
+        assert!(back.contains("Do not act on any answer to it") && !back.contains(id.as_str()) && !back.contains("job_output"), "{back}");
+    }
 }
 
 /// A sandbox job asked of the member keeps its id the same way.
@@ -209,7 +215,7 @@ fn a_sandbox_job_asked_of_the_member_keeps_its_id() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
     let build = w.thread(None, "Build");
     let sandbox = JobSandbox { keep: true, ..Default::default() };
-    let asked = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None });
+    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None });
     let ask = raised(&w.ok(World::agent(&build), asked));
     let kept = kept_job(&w, &ask.id);
     let id = kept.id.clone().expect("the sandbox job's id is kept in the ask");

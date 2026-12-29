@@ -195,7 +195,8 @@ pub struct Described {
 /// The optional options of `create` a plugin may say it takes. A heavy job
 /// passes `project` and `ttl`, `from` when it names a warm base, and
 /// `isolated` and `inbound` (the provider's most closed mode) wherever the
-/// plugin takes them, `ephemeral` unless it keeps its sandbox, v1.2 `size`,
+/// plugin takes them, `ephemeral` when its sandbox goes without background
+/// snapshots (one it does not keep, or `snapshots: false`), v1.2 `size`,
 /// `vcpu`, `ram_gb` and `gpu` when it asks them, and v1.3 `os` for a macOS
 /// job ([`JobRun::create_args`]); a thread's sandbox as it asks
 /// ([`thread_create_args`]), never sized, never macOS and never ephemeral.
@@ -3552,6 +3553,15 @@ impl JobRun {
         upload_budget(archive_bytes)
     }
 
+    /// How long its pull has (in a test, what [`PULL_TIMES_FOR`] sets).
+    fn pull_times(&self) -> PullTimes {
+        #[cfg(test)]
+        if let Some((_, times)) = PULL_TIMES_FOR.lock().unwrap().iter().find(|(job, _)| *job == self.job) {
+            return *times;
+        }
+        PullTimes { pack: PULL_WITHIN, stall: PULL_STALL_WITHIN, most: PULL_MAX_WITHIN }
+    }
+
     /// How long its looks must have failed in a row before it is given up
     /// ([`LOOKS_FAIL_FOR`]; in a test, what [`LOOKS_FAIL_WITHIN`] sets).
     fn looks_fail_for(&self) -> Duration {
@@ -3619,8 +3629,12 @@ impl JobRun {
     /// (`from`); and, wherever the plugin takes them, none of the provider
     /// account's environment (`--isolated`) and the provider's most closed
     /// inbound mode (`--inbound`), so no job's sandbox holds its creator's
-    /// logins or is open to all; and, unless the job keeps it,
-    /// `--ephemeral`: it is destroyed as the job ends. A warm base or a
+    /// logins or is open to all; and `--ephemeral` where it goes without
+    /// background snapshots ([`pill_proto::JobSandbox::without_snapshots`]):
+    /// one destroyed as the job ends, or one kept with `snapshots: false`. A
+    /// plugin that does not declare `ephemeral` offers no such switch: the
+    /// flag is left out there, never refused, so a job still moves on to it,
+    /// and whether it takes snapshots is its own affair. A warm base or a
     /// time to live asked of a plugin that cannot keep it is refused, never
     /// left out: the sandbox would not be the one asked for.
     pub fn create_args(&self) -> Result<Vec<String>, String> {
@@ -3648,9 +3662,11 @@ impl JobRun {
         if takes("isolated") {
             args.push("--isolated".into());
         }
-        // Never for one it keeps: that one may stop and be resumed, which
-        // needs the snapshots an ephemeral sandbox goes without.
-        if !self.asked.keep && takes("ephemeral") {
+        // Not for one it keeps, unless asked (`snapshots: false`): that one
+        // may stop and be resumed, which needs the snapshots an ephemeral
+        // sandbox goes without. Never refused of a plugin that takes no
+        // `ephemeral`: the job may still move to any provider.
+        if self.asked.without_snapshots() && takes("ephemeral") {
             args.push("--ephemeral".into());
         }
         if let Some(mode) = self.closed_inbound.as_ref().filter(|_| takes("inbound")) {
@@ -5283,6 +5299,12 @@ pub struct ReadFrom {
     pub out_at: u64,
     #[serde(default)]
     pub err_at: u64,
+    /// How much the hub kept of the job's output, all it said itself
+    /// included, as this was noted (none: nothing told it, or a hub from
+    /// before it was kept): what it keeps is behind it only where its
+    /// databases were put back to an earlier copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_end: Option<u64>,
 }
 
 /// A place in a job's log a restart may read again from: where, the
@@ -5363,6 +5385,7 @@ impl ReadProgress {
                 log_skip_err: self.skip_err,
                 out_at: out_at.saturating_sub(held_out),
                 err_at: err_at.saturating_sub(held_err),
+                kept_end: None,
             };
         }
         // Shown: all given out but what is held back, and what is still to
@@ -5373,7 +5396,7 @@ impl ReadProgress {
             self.marks.pop_front();
         }
         let mark = self.marks.front().cloned().unwrap_or(LogMark { at: 0, state: LogResume::default(), out: 0, err: 0 });
-        ReadFrom { log_at: mark.at, log_state: mark.state, log_skip_out: shown_out - mark.out, log_skip_err: shown_err - mark.err, out_at, err_at }
+        ReadFrom { log_at: mark.at, log_state: mark.state, log_skip_out: shown_out - mark.out, log_skip_err: shown_err - mark.err, out_at, err_at, kept_end: None }
     }
 }
 
@@ -5435,6 +5458,22 @@ pub struct ActiveJob {
     /// for files that are gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited: Option<i32>,
+    /// The thread it runs for, the one its end wakes (none: nobody,
+    /// [`woken_by`]) and when it was asked for: kept here too, as a rollback
+    /// of the hub's databases may leave no row of it to say so. None of them
+    /// in a note from a hub before it kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
+}
+
+/// The thread `row`'s end wakes: none where it wakes nobody
+/// (`notify_on_end: false`).
+pub fn woken_by(row: &pill_proto::Job) -> Option<String> {
+    row.notify_on_end.then(|| row.notify_thread.as_ref().unwrap_or(&row.thread).to_string())
 }
 
 /// What a file of the hub's notes at `path` holds: nothing where there is
@@ -5530,6 +5569,476 @@ impl ActiveJobs {
     pub(crate) fn try_all(&self) -> Result<Vec<ActiveJob>, String> {
         let _held = self.guard();
         read_notes(&self.path)
+    }
+}
+
+/// How a sandbox job ended, as the hub notes it beside its databases
+/// ([`JobRollbackJournal`]): never what it ran or printed, and its reason
+/// only as the record keeps one (hidden, cut, blind where it is).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledJobEnd {
+    pub state: pill_proto::JobState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub sandbox_destroyed: bool,
+    #[serde(default)]
+    pub ended_at_ms: i64,
+}
+
+/// The sandbox a job made and keeps, and whose it is
+/// ([`JournaledJob::kept`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledKept {
+    pub provider: String,
+    pub sandbox: String,
+}
+
+/// The sandbox a job kept that is gone, and since when
+/// ([`JournaledJob::destroyed`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledDestroyed {
+    pub sandbox: String,
+    pub at_ms: i64,
+}
+
+/// A sandbox job this hub took on, and how it ended once it has
+/// ([`JobRollbackJournal`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledJob {
+    pub job: String,
+    pub thread: String,
+    /// The thread its end wakes: none where it wakes nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    pub created_at_ms: i64,
+    /// The sandbox it made and keeps, noted as its command's start is asked
+    /// and let go of once someone destroys it: once the job has ended,
+    /// nothing else outside the databases names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<JournaledKept>,
+    /// The one it kept that was destroyed since: its row, put back to
+    /// before, would say it keeps it still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destroyed: Option<JournaledDestroyed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<JournaledJobEnd>,
+    /// It ended in a way this hub cannot read ([`jobs_that_read`]).
+    #[serde(skip)]
+    pub ended_unread: bool,
+}
+
+impl JournaledJob {
+    /// `row`, as the hub takes it on.
+    fn of(row: &pill_proto::Job) -> JournaledJob {
+        JournaledJob { job: row.id.to_string(), thread: row.thread.to_string(), notify_thread: woken_by(row), created_at_ms: row.at, kept: None, destroyed: None, ended: None, ended_unread: false }
+    }
+
+    /// When it was last heard of: what it is kept by.
+    fn last_ms(&self) -> i64 {
+        let (ended, destroyed) = (self.ended.as_ref().map(|end| end.ended_at_ms), self.destroyed.as_ref().map(|gone| gone.at_ms));
+        self.created_at_ms.max(ended.unwrap_or(i64::MIN)).max(destroyed.unwrap_or(i64::MIN))
+    }
+
+    /// Whether the sandbox `row` names as kept is one known destroyed.
+    pub fn destroyed_kept_of(&self, row: &pill_proto::Job) -> bool {
+        self.destroyed.as_ref().is_some_and(|gone| row.sandbox_id.as_ref() == Some(&gone.sandbox))
+    }
+}
+
+/// A rollback of the hub's databases this hub started after: which copy was
+/// put back and when, when its jobs were put right after it (none: not yet),
+/// and the threads told of the jobs it undid.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct JournaledRollback {
+    id: String,
+    copy_at: i64,
+    at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reconciled_at: Option<i64>,
+    woken_threads: Vec<String>,
+}
+
+impl JournaledRollback {
+    /// `restore`, its jobs not put right yet.
+    fn of(restore: &pill_proto::wire::HubRestored) -> JournaledRollback {
+        JournaledRollback { id: restore.id.clone(), copy_at: restore.copy_at, at: restore.at, reconciled_at: None, woken_threads: Vec::new() }
+    }
+}
+
+/// What [`JobRollbackJournal`] holds on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct RollbackNotes {
+    /// The oldest first.
+    rollbacks: Vec<JournaledRollback>,
+    #[serde(deserialize_with = "jobs_that_read")]
+    jobs: Vec<JournaledJob>,
+}
+
+/// Each job that reads: after a rollback the hub that reads the journal is
+/// older than the one that wrote it. One whose end it does not know is kept
+/// without it ([`JournaledJob::ended_unread`]), and one it cannot read at
+/// all is left out: neither costs it the rest.
+fn jobs_that_read<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<JournaledJob>, D::Error> {
+    let all: Vec<Value> = serde::Deserialize::deserialize(from)?;
+    Ok(all.into_iter().filter_map(job_that_reads).collect())
+}
+
+/// One of [`jobs_that_read`].
+fn job_that_reads(mut job: Value) -> Option<JournaledJob> {
+    serde_json::from_value(job.clone()).ok().or_else(|| {
+        job.as_object_mut()?.remove("ended")?;
+        serde_json::from_value(job).ok().map(|job| JournaledJob { ended_unread: true, ..job })
+    })
+}
+
+impl RollbackNotes {
+    /// What reads of a journal that is not whole (`bytes`, cut short by a
+    /// disk that lost its end, say): each rollback and each job up to the
+    /// first that does not.
+    fn salvaged(bytes: &[u8]) -> RollbackNotes {
+        RollbackNotes {
+            rollbacks: whole_elements(bytes, "rollbacks").into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect(),
+            jobs: whole_elements(bytes, "jobs").into_iter().filter_map(job_that_reads).collect(),
+        }
+    }
+}
+
+/// The elements of the list named `name` in the JSON object `bytes` begins,
+/// as this hub writes one (no space in it), up to the first not whole. A
+/// string that holds the same words has its quotes escaped, so is never
+/// taken for the list.
+fn whole_elements(bytes: &[u8], name: &str) -> Vec<Value> {
+    let begins = format!("\"{name}\":[");
+    let mut all = Vec::new();
+    let Some(at) = bytes.windows(begins.len()).position(|part| part == begins.as_bytes()) else { return all };
+    let mut rest = &bytes[at + begins.len()..];
+    loop {
+        let mut read = serde_json::Deserializer::from_slice(rest).into_iter::<Value>();
+        let Some(Ok(one)) = read.next() else { return all };
+        rest = &rest[read.byte_offset()..];
+        all.push(one);
+        match rest.split_first() {
+            Some((b',', after)) => rest = after,
+            _ => return all,
+        }
+    }
+}
+
+/// What a hub that starts after a rollback needs of the journal to put its
+/// jobs right ([`JobRollbackJournal::begin`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollbackPlan {
+    /// Every job noted, by its id.
+    pub jobs: HashMap<String, JournaledJob>,
+    /// Between which times (a copy made, and put back) what was asked for is
+    /// in the databases no more: this rollback's, and each earlier one's
+    /// whose jobs were put right only after this copy was made, or never, so
+    /// that what the record was told of them then is gone as well.
+    pub undone: Vec<(i64, i64)>,
+    /// The threads told of this rollback already.
+    pub woken: std::collections::HashSet<String>,
+}
+
+/// Why a job ended, as the journal keeps it: cut before it is capped, so the
+/// cap never leaves part of a key.
+fn journaled_reason(said: &str) -> String {
+    link_tokens::redact(said).chars().take(JobRollbackJournal::REASON_MOST).collect()
+}
+
+/// Why the journal could not be read.
+enum Unread {
+    /// It is there, and not whole.
+    Broken(String),
+    Failed(String),
+}
+
+impl From<Unread> for String {
+    fn from(why: Unread) -> String {
+        match why {
+            Unread::Broken(why) => format!("it is not whole: {why}"),
+            Unread::Failed(why) => why,
+        }
+    }
+}
+
+/// The sandbox jobs the hub took on lately and how each ended, kept on its
+/// disk outside its databases, beside [`ActiveJobs`]: when the watchdog puts
+/// the databases back to the copy made before an update that failed, the
+/// record forgets every job started since, and has those that ended since
+/// open again. A hub that starts after one ([`crate::jobs::Jobs::sweep`])
+/// reads here how those ended and whom to tell of the others; and which
+/// rollbacks it did so for, so a later restart is never taken for one.
+/// One that is not whole is put aside, and what reads of it goes on: waiting
+/// would not mend it. Bounded: jobs last heard of over [`JobRollbackJournal::KEPT_MS`] ago go,
+/// and the oldest past [`JobRollbackJournal::JOBS_MOST`]. Written whole
+/// through a file of its own renamed over the last. Every call reads or
+/// writes that file: made off the hub's async threads.
+pub struct JobRollbackJournal {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl JobRollbackJournal {
+    /// Twice as long as a rollback is told of
+    /// ([`pill_proto::wire::HUB_RESTORE_RECENT_MS`]).
+    pub const KEPT_MS: i64 = 2 * pill_proto::wire::HUB_RESTORE_RECENT_MS;
+    pub const JOBS_MOST: usize = 1_024;
+    pub const ROLLBACKS_MOST: usize = 16;
+    /// As much of a reason as the record keeps of one.
+    pub const REASON_MOST: usize = 500;
+
+    pub fn new(path: PathBuf) -> JobRollbackJournal {
+        JobRollbackJournal { path, lock: Mutex::new(()) }
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Nothing where there is none yet: never where it could not be read.
+    fn read(&self) -> Result<RollbackNotes, Unread> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Unread::Broken(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RollbackNotes::default()),
+            Err(e) => Err(Unread::Failed(e.to_string())),
+        }
+    }
+
+    fn write(&self, notes: &RollbackNotes) -> Result<(), String> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = self.path.with_extension(format!("{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let bytes = serde_json::to_vec(notes).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+
+    /// Changes `before` with `f`, held to the journal's bounds, and writes
+    /// it if that changed it; its caller holds [`JobRollbackJournal::guard`].
+    fn write_changed<T>(&self, before: &RollbackNotes, now_ms: i64, f: impl FnOnce(&mut RollbackNotes) -> T) -> Result<T, String> {
+        let mut notes = before.clone();
+        let got = f(&mut notes);
+        notes.jobs.retain(|job| now_ms.saturating_sub(job.last_ms()) < JobRollbackJournal::KEPT_MS);
+        if notes.jobs.len() > JobRollbackJournal::JOBS_MOST {
+            notes.jobs.sort_by_key(JournaledJob::last_ms);
+            notes.jobs.drain(..notes.jobs.len() - JobRollbackJournal::JOBS_MOST);
+        }
+        let old = notes.rollbacks.len().saturating_sub(JobRollbackJournal::ROLLBACKS_MOST);
+        notes.rollbacks.drain(..old);
+        if notes != *before {
+            self.write(&notes)?;
+        }
+        Ok(got)
+    }
+
+    /// The notes, to change them. A journal that cannot be read is left as
+    /// it is, never written over; one that is not whole is put aside, and
+    /// begun again with what reads of it ([`RollbackNotes::salvaged`]). Its
+    /// caller holds [`JobRollbackJournal::guard`].
+    fn read_or_salvage(&self) -> Result<RollbackNotes, String> {
+        let why = match self.read() {
+            Ok(notes) => return Ok(notes),
+            Err(Unread::Failed(why)) => return Err(why),
+            Err(Unread::Broken(why)) => why,
+        };
+        // Copied aside first: a stop before it is begun again leaves it as
+        // it was, to be salvaged then.
+        let aside = self.path.with_extension("json.broken");
+        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
+        std::fs::write(&aside, &bytes).map_err(|e| format!("it is not whole ({why}), and could not be put aside: {e}"))?;
+        let notes = RollbackNotes::salvaged(&bytes);
+        self.write(&notes)?;
+        eprintln!("pill-hub: {} is not whole, so it is put aside as {} and begun again with the {} jobs and {} rollbacks that read: {why}", self.path.display(), aside.display(), notes.jobs.len(), notes.rollbacks.len());
+        Ok(notes)
+    }
+
+    /// Notes something of a job ([`JobRollbackJournal::read_or_salvage`]).
+    fn note(&self, now_ms: i64, f: impl FnOnce(&mut RollbackNotes)) {
+        let _held = self.guard();
+        if let Err(err) = self.read_or_salvage().and_then(|before| self.write_changed(&before, now_ms, f)) {
+            eprintln!("pill-hub: a sandbox job could not be noted at {}: {err}", self.path.display());
+        }
+    }
+
+    /// `row`, a sandbox job, is taken on: noted before it waits for
+    /// anything. One noted already is left as it is.
+    pub fn note_started(&self, row: &pill_proto::Job, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            if !notes.jobs.iter().any(|job| job.job == row.id.as_str()) {
+                notes.jobs.push(JournaledJob::of(row));
+            }
+        });
+    }
+
+    /// `job` made a sandbox it keeps: noted before its command's start is
+    /// asked.
+    pub fn note_kept(&self, job: &str, kept: JournaledKept, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            if let Some(job) = notes.jobs.iter_mut().find(|noted| noted.job == job) {
+                job.kept = Some(kept);
+            }
+        });
+    }
+
+    /// The sandbox `row` keeps was destroyed: nobody's to give back, and no
+    /// row put back to before is to say it is kept. Noted however long ago
+    /// its job was: one not noted any more is noted again, as it ended.
+    pub fn note_kept_destroyed(&self, row: &pill_proto::Job, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            let at = notes.jobs.iter().position(|job| job.job == row.id.as_str()).unwrap_or_else(|| {
+                let ended = row.state.ended().then(|| JournaledJobEnd {
+                    state: row.state,
+                    exit_code: row.exit_code,
+                    reason: row.log.as_deref().map(journaled_reason),
+                    sandbox_destroyed: true,
+                    ended_at_ms: row.ended.unwrap_or(row.at),
+                });
+                notes.jobs.push(JournaledJob { ended, ..JournaledJob::of(row) });
+                notes.jobs.len() - 1
+            });
+            let job = &mut notes.jobs[at];
+            job.kept = None;
+            job.destroyed = row.sandbox_id.clone().map(|sandbox| JournaledDestroyed { sandbox, at_ms: now_ms });
+        });
+    }
+
+    /// `row`, a sandbox job, ended so: noted whether or not its start was
+    /// (a hub from before the journal may have started it). `reason` is
+    /// one already hidden from the job's secrets. `kept`: the sandbox it
+    /// keeps, where its caller knows of one; else as noted before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_ended(&self, row: &pill_proto::Job, state: pill_proto::JobState, exit_code: Option<i32>, reason: Option<&str>, sandbox_destroyed: bool, kept: Option<JournaledKept>, now_ms: i64) {
+        let ended = JournaledJobEnd { state, exit_code, reason: reason.map(journaled_reason), sandbox_destroyed, ended_at_ms: now_ms };
+        self.note(now_ms, |notes| {
+            let at = notes.jobs.iter().position(|job| job.job == row.id.as_str()).unwrap_or_else(|| {
+                notes.jobs.push(JournaledJob::of(row));
+                notes.jobs.len() - 1
+            });
+            let job = &mut notes.jobs[at];
+            job.ended = Some(ended);
+            job.kept = kept.or(job.kept.take());
+        });
+    }
+
+    /// Every job noted, by its id. Err where they could not be read, never
+    /// taken for none.
+    pub fn jobs(&self) -> Result<HashMap<String, JournaledJob>, String> {
+        let _held = self.guard();
+        Ok(self.read()?.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
+    }
+
+    /// [`JobRollbackJournal::jobs`], and those that read of a journal that
+    /// is not whole: the ones [`JobRollbackJournal::begin`] is to go by.
+    /// Only a look: it is left as it is.
+    pub fn jobs_to_begin_with(&self) -> Result<HashMap<String, JournaledJob>, String> {
+        let _held = self.guard();
+        let notes = match self.read() {
+            Err(Unread::Broken(_)) => RollbackNotes::salvaged(&std::fs::read(&self.path).map_err(|e| e.to_string())?),
+            read => read?,
+        };
+        Ok(notes.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
+    }
+
+    /// The hub starts after `restore`: noted, before anything is done for
+    /// it, and what to do it by. None: its jobs were put right already. Err
+    /// where the journal could not be read or written: nothing is known of
+    /// what the rollback undid, nor could what is done for it be noted.
+    /// `earlier`: the restores before it the watchdog still names, the
+    /// oldest first. One not noted here is one no hub started whole after
+    /// (the next build stopped before it could look): noted in its turn, as
+    /// never put right, so its jobs are with this one's.
+    pub fn begin(&self, restore: &pill_proto::wire::HubRestored, earlier: &[pill_proto::wire::HubRestored], now_ms: i64) -> Result<Option<RollbackPlan>, String> {
+        let _held = self.guard();
+        let before = self.read_or_salvage()?;
+        if before.rollbacks.iter().any(|rollback| rollback.id == restore.id && rollback.reconciled_at.is_some()) {
+            return Ok(None);
+        }
+        let mut rollbacks = before.rollbacks.clone();
+        for one in earlier.iter().filter(|one| one.id != restore.id) {
+            if !rollbacks.iter().any(|rollback| rollback.id == one.id) {
+                let at = rollbacks.iter().position(|rollback| rollback.id == restore.id || rollback.at > one.at).unwrap_or(rollbacks.len());
+                rollbacks.insert(at, JournaledRollback::of(one));
+            }
+        }
+        let this = rollbacks.iter().position(|rollback| rollback.id == restore.id).unwrap_or_else(|| {
+            rollbacks.push(JournaledRollback::of(restore));
+            rollbacks.len() - 1
+        });
+        let mut undone = vec![(restore.copy_at, restore.at)];
+        // The oldest copy counted so far: what was done for an earlier
+        // rollback since it was made went with it. Not known, only one
+        // whose jobs were never put right counts.
+        let mut oldest = if restore.copy_at > 0 { restore.copy_at } else { i64::MAX };
+        for rollback in rollbacks[..this].iter().rev().filter(|rollback| rollback.copy_at > 0) {
+            if rollback.reconciled_at.is_none_or(|at| at >= oldest) {
+                undone.push((rollback.copy_at, rollback.at));
+                oldest = oldest.min(rollback.copy_at);
+            }
+        }
+        let woken = rollbacks[this].woken_threads.iter().cloned().collect();
+        self.write_changed(&before, now_ms, |notes| notes.rollbacks = rollbacks)?;
+        let jobs = before.jobs.into_iter().map(|job| (job.job.clone(), job)).collect();
+        Ok(Some(RollbackPlan { jobs, undone, woken }))
+    }
+
+    /// Changes what is noted of the rollback `id` ([`JobRollbackJournal::begin`]),
+    /// the last of those `f` is given, and of those before it.
+    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut [JournaledRollback])) {
+        let _held = self.guard();
+        let noted = self.read_or_salvage().and_then(|before| {
+            self.write_changed(&before, now_ms, |notes| {
+                if let Some(at) = notes.rollbacks.iter().position(|rollback| rollback.id == id) {
+                    f(&mut notes.rollbacks[..=at]);
+                }
+            })
+        });
+        if let Err(err) = noted {
+            eprintln!("pill-hub: what was done after rollback {id} could not be noted at {}: {err}", self.path.display());
+        }
+    }
+
+    /// `thread` was told of the jobs the rollback `id` undid, or never can
+    /// be: not told of it again.
+    pub fn note_woken(&self, id: &str, thread: &str, now_ms: i64) {
+        self.note_rollback(id, now_ms, |rollbacks| {
+            let Some(rollback) = rollbacks.last_mut() else { return };
+            if !rollback.woken_threads.iter().any(|woken| woken == thread) {
+                rollback.woken_threads.push(thread.to_owned());
+            }
+        });
+    }
+
+    /// The hub's jobs were put right after the rollback `id`. Those it undid
+    /// stay noted for as long as any: a later rollback to a copy made before
+    /// this undoes what was done for them too. So were those of each earlier
+    /// one never put right, which it counted with its own: but where its
+    /// copy's time is not known, when none but its own could be told.
+    pub fn reconcile(&self, id: &str, now_ms: i64) {
+        self.note_rollback(id, now_ms, |rollbacks| {
+            let Some((this, earlier)) = rollbacks.split_last_mut() else { return };
+            this.reconciled_at.get_or_insert(now_ms);
+            if this.copy_at > 0 {
+                for rollback in earlier {
+                    rollback.reconciled_at.get_or_insert(now_ms);
+                }
+            }
+        });
+    }
+
+    /// Whether the hub's jobs were put right after the rollback `id`
+    /// already.
+    pub fn reconciled(&self, id: &str) -> Result<bool, String> {
+        let _held = self.guard();
+        Ok(self.read()?.rollbacks.iter().any(|rollback| rollback.id == id && rollback.reconciled_at.is_some()))
     }
 }
 
@@ -5854,9 +6363,12 @@ async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>
 /// (`why` may hold the hub's own unredacted words of a call) before that
 /// line is taken: a secret of many lines (a PEM key) is only found whole.
 fn retry_line(why: &str, n: usize, next: u32, hidden: &[&str]) -> String {
-    let why = told(why, hidden);
-    let why = why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
-    format!("sandbox: {why} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", n + 1)
+    format!("sandbox: {} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", first_line_told(why, hidden), n + 1)
+}
+
+/// The first line of `why`, every secret redacted before it is taken.
+fn first_line_told(why: &str, hidden: &[&str]) -> String {
+    told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_owned()
 }
 
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
@@ -6301,12 +6813,19 @@ pub struct PendingCreate {
     /// soon after.
     #[serde(default)]
     pub gen: u64,
+    /// The thread the job's end wakes, and whether it wakes one at all
+    /// ([`woken_by`]). Neither for a thread's own sandbox, nor in a note
+    /// from a hub before it kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_on_end: Option<bool>,
 }
 
 impl PendingCreate {
     /// `thread`'s own sandbox, asked of `provider` at `at_ms`.
     pub fn of_thread(provider: &str, thread: &str, at_ms: i64) -> PendingCreate {
-        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0 }
+        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0, notify_thread: None, notify_on_end: None }
     }
 }
 
@@ -6378,7 +6897,10 @@ impl PendingCreates {
 
     /// Notes that `run`'s sandbox is about to be asked, before it is.
     pub fn note_creating(&self, run: &JobRun) -> Creating<'_> {
-        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0 })
+        // Whom its end wakes, as its own note will say it: not known of a
+        // run that notes none.
+        let noted = run.active.as_ref().map(|active| &active.entry).filter(|entry| entry.thread.is_some());
+        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0, notify_thread: noted.and_then(|entry| entry.notify_thread.clone()), notify_on_end: noted.map(|entry| entry.notify_thread.is_some()) })
     }
 
     /// Notes that `provider` is about to be asked for `thread`'s own
@@ -6742,7 +7264,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // restarts hands it on from there ([`ActivePhase::DeliveringPull`]).
     let mut delivering = false;
     if matches!(came, Came::Exited(0, _)) && run.asked.pull.is_some() {
-        match pull_back(run, id, stop, hidden).await {
+        match pull_back(run, id, stop, hidden, say).await {
             Ok(said) => {
                 say(said);
                 delivering = true;
@@ -6861,16 +7383,64 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     (reached, end)
 }
 
-/// How long bringing a job's files back from its sandbox may take, from
-/// its pack there to its last piece read: as long as a folder's pack on a
-/// thread's machine and its read may.
+/// How long bringing a job's files back from its sandbox may take before
+/// its first read (its wait for a disk turn and its pack there): as long as
+/// a folder's pack on a thread's machine and its read may. Its reads then
+/// go on for as long as they arrive ([`PULL_STALL_WITHIN`],
+/// [`PULL_MAX_WITHIN`]).
 const PULL_WITHIN: Duration = Duration::from_secs(pill_proto::sandbox_jobs::SANDBOX_PULL_MOST_S as u64);
+/// How long its reads may go with no byte of it arriving before the pull
+/// is said stalled; while its sandbox is paused and resumes by itself, as
+/// long as a command under way is waited for then ([`NOT_READY_FOR`]), if
+/// that is longer.
+const PULL_STALL_WITHIN: Duration = Duration::from_secs(180);
+/// The most a pull whose reads keep arriving may take in all, from its
+/// start (its wait for a disk turn and its pack too): no longer than the
+/// time to live a sandbox made for the job is given past it
+/// ([`TTL_MARGIN_S`] and [`JobRun::pull_margin`]).
+const PULL_MAX_WITHIN: Duration = Duration::from_secs(30 * 60);
+/// The most one read of a pulled archive asks for at first: a read answers
+/// one stream where a look answers two ([`READ_MOST`]), so twice as much
+/// stays as far under [`OUTPUT_MOST`] in base64.
+const PULL_READ_MOST: usize = 2 * READ_MOST;
+/// How many reads of a pulled archive are under way at once, at most: a
+/// first alone, then one more each time a read comes back whole; one again
+/// after any that does not, and from one not answered on, never more than
+/// half of what were under way then. A read held until its turn to be
+/// written holds its base64 twice (what its plugin printed, and the `piece`
+/// read from it), so with [`PULL_READ_MOST`] a pull holds up to some 32 MiB
+/// in memory.
+const PULL_READS_AT_ONCE: usize = 6;
+/// How often a pull says how far it got (on stderr): every this many bytes
+/// read, or [`PULL_PROGRESS_EVERY`], whichever comes first; never once it
+/// is all read.
+const PULL_PROGRESS_BYTES: u64 = 4 * 1024 * 1024;
+const PULL_PROGRESS_EVERY: Duration = Duration::from_secs(10);
+/// The endings (any case) of files that are compressed already: a pull of
+/// these alone is packed as a plain tar, as gzip would only slow it.
+const COMPRESSED_ENDINGS: &[&str] = &["apk", "ipa", "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "mp4", "mov", "png", "jpg", "jpeg", "webp"];
+
+/// How long a pull has ([`JobRun::pull_times`]).
+#[derive(Clone, Copy, Debug)]
+struct PullTimes {
+    /// Its wait for a disk turn and its pack ([`PULL_WITHIN`]).
+    pack: Duration,
+    /// Its reads with nothing arriving ([`PULL_STALL_WITHIN`]).
+    stall: Duration,
+    /// All of it ([`PULL_MAX_WITHIN`]).
+    most: Duration,
+}
+
+/// A pull's times set in a test, by its job's id: a stall seen in a moment,
+/// never waiting out [`PULL_STALL_WITHIN`].
+#[cfg(test)]
+static PULL_TIMES_FOR: Mutex<Vec<(String, PullTimes)>> = Mutex::new(Vec::new());
 /// How many reads of one piece of a pulled archive may fail in a row,
 /// each asking for less, before the pull fails.
 const PULL_READ_TRIES: u32 = 6;
 /// How many reads in a row its sandbox may not answer in time (or be too
-/// busy to), each after a longer pause, before the pull fails: well
-/// within [`PULL_WITHIN`] at the hub's look.
+/// busy to), each after a longer pause, before the pull fails: a bound
+/// beside [`PULL_STALL_WITHIN`], which ends it first at the hub's own pace.
 const PULL_UNANSWERED_MOST: u32 = 24;
 /// How a sandbox's pack of what a job brings back exits when a path is not
 /// there.
@@ -6881,8 +7451,14 @@ const PULL_NOT_THERE: i32 = 3;
 /// in the line itself), each refused unless it is inside the work folder
 /// by its real path and not a link; then every regular file under them,
 /// never following a link (`find`'s own way) and none whose name breaks a
-/// line, packed into `archive` (a gzipped tar), capped at `most` bytes as
-/// it is written (on a Mac, with no `._` file of any file's attributes). Ends by printing `pill-pull <size> <sha256>`. Exits
+/// line, packed into `archive`, capped at `most` bytes as it is written (on
+/// a Mac, with no `._` file of any file's attributes): a tar, gzipped at
+/// its fastest unless every file in it is compressed already
+/// ([`COMPRESSED_ENDINGS`]) or there is no `gzip` ([`remake_pulled`] reads
+/// both); a plain one past `most` is packed again gzipped, as some of those
+/// files (an `.apk`, a stored `.zip`) do get smaller. A failure of `tar` or
+/// `gzip` is noted in `<archive>.list.bad` before `head` sees their output
+/// end. Ends by printing `pill-pull <size> <sha256>`. Exits
 /// [`PULL_NOT_THERE`] for a path that is not there, 4 for one refused.
 pub fn pull_pack_line(archive: &str, most: u64) -> String {
     format!(
@@ -6897,13 +7473,17 @@ r=$(cd \"$(dirname -- \"$g\")\" && pwd -P) || exit {gone}; \
 case \"$r/\" in \"$w\"/*) ;; *) echo \"pull: $g is outside the work folder\" >&2; exit 4;; esac; \
 find \"./$g\" -type f ! -path \"*$nl*\" -print >> \"$l\" || exit 1; done; \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
-{{ COPYFILE_DISABLE=1 tar $u -czf - -T \"$l\" || : > \"$l.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
-s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; echo 'pull: its files pack past {mib} MiB, the most brought back' >&2; exit 4; fi; \
+t() {{ COPYFILE_DISABLE=1 tar $u -cf - -T \"$l\" || : > \"$l.bad\"; }}; \
+LC_ALL=C grep -qivE '\\.({endings})$' \"$l\"; z=$?; if [ ! -s \"$l\" ]; then z=0; fi; command -v gzip > /dev/null 2>&1 || z=1; \
+p() {{ {{ if [ \"$z\" = 1 ]; then t; else t | gzip -1 || : > \"$l.bad\"; fi; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; s=$(wc -c < \"$a\" | tr -d ' '); }}; p; \
+if [ \"$z\" = 1 ] && [ \"$s\" -gt {most} ] && command -v gzip > /dev/null 2>&1; then z=0; rm -f \"$l.bad\"; p; fi; \
+if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; echo 'pull: its files pack past {mib} MiB, the most brought back' >&2; exit 4; fi; \
 if [ -e \"$l.bad\" ]; then rm -f \"$a\"; echo 'pull: its files could not be packed' >&2; exit 1; fi; \
 d=$( (sha256sum \"$a\" 2>/dev/null || shasum -a 256 \"$a\") | cut -d' ' -f1); \
 printf '{said} %s %s\\n' \"$s\" \"$d\"",
         a = sh_quote(archive),
         gone = PULL_NOT_THERE,
+        endings = COMPRESSED_ENDINGS.join("|"),
         past = most + 1,
         mib = most / (1024 * 1024),
         said = pill_proto::sandbox_jobs::PULL_SAID,
@@ -6939,31 +7519,33 @@ pub(crate) fn hex(digest: &[u8]) -> String {
 
 /// Brings back what a job's command made (`asked.pull`) from its sandbox
 /// `id` to the hub (`pull_to`): packed there ([`pull_pack_line`], the
-/// paths as its arguments), read a piece at a time in base64, each piece
-/// written and hashed as it comes, and checked whole against the size and
-/// SHA-256 the sandbox said. The pack is removed there however it went
+/// paths as its arguments), read in base64 pieces, a few at once
+/// ([`PULL_READS_AT_ONCE`]), each written and hashed in its order, and
+/// checked whole against the size and SHA-256 the sandbox said. How far it
+/// got is told to `say` as it goes. The pack is removed there however it went
 /// (a sandbox kept keeps none of it), and what was written here when it
 /// failed. What it says once done; else how the job comes out.
-async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str]) -> Result<String, Came> {
+async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str], say: &(dyn Fn(String) + Send + Sync)) -> Result<String, Came> {
     let (Some(pull), Some(to)) = (&run.asked.pull, &run.pull_to) else {
         return Err(Came::PullFailed("the hub has nowhere to keep what it brings back".into()));
     };
     let archive = run.pulled();
     // The hub's disk turn first, held (in `held`) until its runner removes
     // what it wrote: waiting for it, the job may be stopped.
-    // One deadline for all of it, the wait for a disk turn too: the time to
-    // live a sandbox is given past its job covers exactly this much.
-    let until = tokio::time::Instant::now() + PULL_WITHIN;
+    // Every deadline counts from here, the wait for a disk turn too, as
+    // the time to live a sandbox is given past its job does.
+    let (started, times) = (tokio::time::Instant::now(), run.pull_times());
+    let until = started + times.pack;
     if let Some(spool) = &run.pull_spool {
         match halting((spool.take)(stop.clone()), stop, until).await {
             Ok(Ok(turn)) => *spool.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn),
             Ok(Err(None)) | Err(Halt::Stopped) => return Err(Came::Halted(Halt::Stopped)),
             Ok(Err(Some(why))) => return Err(Came::PullFailed(format!("the hub had no room for them: {why}"))),
-            Err(Halt::TimedOut) => return Err(Came::PullFailed(format!("the hub had no room for them within {} minutes", PULL_WITHIN.as_secs() / 60))),
+            Err(Halt::TimedOut) => return Err(Came::PullFailed(format!("the hub had no room for them within {} minutes", times.pack.as_secs() / 60))),
         }
     }
     let clean = format!("rm -f -- {a} {a}.list {a}.list.bad", a = sh_quote(&archive));
-    let got = pull_back_into(run, id, &pull.paths, &archive, to, until, stop, hidden).await;
+    let got = pull_back_into(run, id, &pull.paths, &archive, to, started, times, stop, hidden, say).await;
     let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", clean.as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     if got.is_err() {
         let _ = tokio::fs::remove_file(to).await;
@@ -6972,15 +7554,18 @@ async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiv
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str, to: &Path, until: tokio::time::Instant, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str]) -> Result<String, Came> {
+async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str, to: &Path, started: tokio::time::Instant, times: PullTimes, stop: &mut tokio::sync::watch::Receiver<bool>, hidden: &[&str], say: &(dyn Fn(String) + Send + Sync)) -> Result<String, Came> {
+    use futures_util::stream::{FuturesOrdered, StreamExt};
     use sha2::Digest;
     use tokio::io::AsyncWriteExt;
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let named = paths.join(", ");
     let exec = |script: String, args: &[String], within: Duration| job_exec(run, id, script, None, within, args.to_vec());
-    let halted = |halt: Halt| match halt {
+    say(format!("command exited 0; packing pulled files ({named}) in {id}"));
+    let packed = halting(exec(pull_pack_line(archive, pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST), paths, UPLOAD_WITHIN), stop, started + times.pack).await.map_err(|halt| match halt {
         Halt::Stopped => Came::Halted(Halt::Stopped),
-        Halt::TimedOut => Came::PullFailed(format!("it took more than {} minutes", PULL_WITHIN.as_secs() / 60)),
-    };
-    let packed = halting(exec(pull_pack_line(archive, pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST), paths, UPLOAD_WITHIN), stop, until).await.map_err(halted)?;
+        Halt::TimedOut => Came::PullFailed(format!("it took more than {} minutes", times.pack.as_secs() / 60)),
+    })?;
     let (size, sha) = match packed {
         Ok(c) if c.code == Some(0) => pull_pack_said(&c.stdout).ok_or_else(|| Came::PullFailed("its sandbox packed them and did not say how large".into()))?,
         Ok(c) => return Err(Came::PullFailed(said("packing them", &c, hidden))),
@@ -6997,11 +7582,53 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
     // The most one read asks for: `read_cap`, lowered for good where the
     // provider cut an answer; `most`, lowered for a while after a read
     // failed, and grown back to `read_cap` once reads answer again.
-    let mut read_cap = run.read_most.max(READ_LEAST);
+    let mut read_cap = if run.read_most == READ_MOST { PULL_READ_MOST } else { run.read_most.max(READ_LEAST) };
     let (mut at, mut most, mut fails, mut unanswered) = (0u64, read_cap, 0u32, 0u32);
+    if size >= 1024 * 1024 || size > read_cap as u64 {
+        say(format!("pulling {named} ({:.1} MiB) from {id} to the hub", mib(size)));
+    }
+    // When it last said how far it got, and at how many bytes; and when a
+    // byte last arrived.
+    let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
+    let mut last_progress = tokio::time::Instant::now();
+    // How the last read failed (its secrets hidden) since a byte arrived,
+    // and whether that was a pause its sandbox resumes from by itself.
+    let (mut last_failed, mut pausing) = (None::<String>, false);
+    // How long nothing may arrive, and until when a step may go on whatever
+    // it waits for: that long, or all of its time.
+    let all = started + times.most;
+    let bounds = |last_progress: tokio::time::Instant, pausing: bool| {
+        let stall = if pausing { times.stall.max(run.look_every * NOT_READY_FOR) } else { times.stall };
+        (stall, (last_progress + stall).min(all))
+    };
+    let halted = |halt: Halt, (stall, until): (Duration, tokio::time::Instant), at: u64, most: usize, last_failed: &Option<String>| match halt {
+        Halt::Stopped => Came::Halted(Halt::Stopped),
+        Halt::TimedOut if until == all => Came::PullFailed(format!("it took more than {} minutes ({:.1} MiB / {:.1} MiB)", times.most.as_secs() / 60, mib(at), mib(size))),
+        Halt::TimedOut => {
+            let cause = last_failed.as_ref().map(|why| format!("; last failure: {why}")).unwrap_or_default();
+            Came::PullFailed(format!("pull stalled for {} s without progress ({:.1} MiB / {:.1} MiB, chunk {} KiB){cause}", stall.as_secs(), mib(at), mib(size), most / 1024))
+        }
+    };
+    // Reads under way, in the order of what they read, each with how much
+    // it asked for: `window` at most, the next one from `next`. `window`
+    // grows to `window_most`, halved for good where that many at once were
+    // too many for one to be answered.
+    let read_from = |from: u64, asked: usize| {
+        let read = exec(pull_read_line(archive, from, asked), &[], EXEC_WITHIN);
+        async move { (asked, read.await) }
+    };
+    let mut reads = FuturesOrdered::new();
+    let (mut next, mut window, mut window_most) = (0u64, 1usize, PULL_READS_AT_ONCE);
     while at < size {
-        let asked = most.min(usize::try_from(size - at).unwrap_or(usize::MAX));
-        let read = halting(exec(pull_read_line(archive, at, asked), &[], EXEC_WITHIN), stop, until).await.map_err(halted)?;
+        while reads.len() < window && next < size {
+            let asked = most.min(usize::try_from(size - next).unwrap_or(usize::MAX));
+            reads.push_back(read_from(next, asked));
+            next += asked as u64;
+        }
+        let within = bounds(last_progress, pausing);
+        let Some((asked, read)) = halting(reads.next(), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))? else {
+            return Err(Came::PullFailed("a piece of it was never read".into()));
+        };
         // A piece that came back cut, or a read that failed for good (no
         // wait gets past it), or one that may pass ([`Trouble`]).
         let piece = match read {
@@ -7013,14 +7640,31 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
                 Err((why, Some(trouble)))
             }
         };
+        // Not all it asked for: the reads after it are let go (each ended
+        // as it is dropped), and it reads on alone from where it got to.
+        let got = piece.as_ref().map_or(0, |bytes| bytes.len().min(asked));
+        let under_way = reads.len() + 1;
+        if got < asked {
+            reads = FuturesOrdered::new();
+            next = at + got as u64;
+            window = 1;
+        } else {
+            window = (window + 1).min(window_most);
+        }
         match piece {
             Ok(bytes) => {
-                let bytes = &bytes[..bytes.len().min(asked)];
+                let bytes = &bytes[..got];
                 file.write_all(bytes).await.map_err(|err| Came::PullFailed(format!("the hub could not keep what it brings back: {err}")))?;
                 hash.update(bytes);
-                at += bytes.len() as u64;
+                at += got as u64;
+                last_progress = tokio::time::Instant::now();
+                (last_failed, pausing) = (None, false);
                 (fails, unanswered) = (0, 0);
                 most = (most * 2).min(read_cap);
+                if at < size && (at - said_at >= PULL_PROGRESS_BYTES || said_when.elapsed() >= PULL_PROGRESS_EVERY) {
+                    say(format!("pulling {named} ({:.1} MiB / {:.1} MiB) from {id}", mib(at), mib(size)));
+                    (said_at, said_when) = (at, tokio::time::Instant::now());
+                }
             }
             // Cut by the provider's own limit: asked for less from now on.
             Err((why, None)) => {
@@ -7028,33 +7672,45 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
                 if fails >= PULL_READ_TRIES && most <= READ_LEAST {
                     return Err(Came::PullFailed(format!("reading them failed {fails} times in a row: {why}")));
                 }
-                read_cap = (most / 2).max(READ_LEAST);
+                let lowered = (most / 2).max(READ_LEAST);
+                if lowered < read_cap {
+                    say(format!("pull chunk size lowered to {} KiB (provider cut answer)", lowered / 1024));
+                }
+                (last_failed, pausing) = (Some(first_line_told(&why, hidden)), false);
+                read_cap = lowered;
                 most = read_cap;
             }
             // Not answered in time, or too busy to: asked again, for less
             // for a while, after a pause that grows, unless its sandbox is
-            // gone or stopped for good; bounded by its time (`until`) and
-            // a most of tries.
+            // gone or stopped for good; bounded by its time (`within`) and
+            // a most of tries. Too many at once may be why: never as many
+            // again.
             Err((why, Some(trouble))) if trouble.transient() => {
+                window_most = (under_way / 2).max(1);
                 unanswered += 1;
                 fails += 1;
                 if unanswered >= PULL_UNANSWERED_MOST {
                     return Err(Came::PullFailed(format!("reading them failed {unanswered} times in a row: {why}")));
                 }
-                match halting(job_sandbox_state(run, id), stop, until).await.map_err(halted)? {
+                let told = first_line_told(&why, hidden);
+                (last_failed, pausing) = (Some(told.clone()), trouble.pausing);
+                let within = bounds(last_progress, pausing);
+                match halting(job_sandbox_state(run, id), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))? {
                     Ok(state) if state == "not_found" => return Err(Came::PullFailed(format!("its sandbox disappeared while they were read: {why}"))),
                     Ok(state) if state == "stopped" && !trouble.pausing => return Err(Came::PullFailed(format!("its sandbox stopped while they were read: {why}"))),
                     _ => {}
                 }
+                say(format!("reading pulled files failed ({told}); trying again (try {}, given up after {} s without progress)", unanswered + 1, within.0.as_secs()));
                 most = (most / 2).max(READ_LEAST);
                 let pause = (run.look_every.max(Duration::from_millis(10)) * 2u32.pow(unanswered.min(5))).min(Duration::from_secs(15));
-                halting(tokio::time::sleep(pause), stop, until).await.map_err(halted)?;
+                halting(tokio::time::sleep(pause), stop, within.1).await.map_err(|halt| halted(halt, within, at, most, &last_failed))?;
             }
             Err((why, Some(_))) => {
                 fails += 1;
                 if fails >= PULL_READ_TRIES && most <= READ_LEAST {
                     return Err(Came::PullFailed(format!("reading them failed {fails} times in a row: {why}")));
                 }
+                (last_failed, pausing) = (Some(first_line_told(&why, hidden)), false);
                 // Asked again for less: a large answer is the likelier to
                 // be lost on its way.
                 most = (most / 2).max(READ_LEAST);
@@ -7066,7 +7722,7 @@ async fn pull_back_into(run: &JobRun, id: &str, paths: &[String], archive: &str,
     if got != sha {
         return Err(Came::PullFailed("what was read is not what its sandbox packed (its SHA-256 differs)".into()));
     }
-    Ok(format!("fetched {} ({:.1} MiB) from {id} to the hub", paths.join(", "), size as f64 / (1024.0 * 1024.0)))
+    Ok(format!("fetched {named} ({:.1} MiB) from {id} to the hub", mib(size)))
 }
 
 /// The most files a pull brings back.
@@ -7128,7 +7784,8 @@ impl<R: std::io::Read, S: Fn() -> bool> std::io::Read for Bounded<R, S> {
 /// Makes the archive a job brought back (`from`, as its sandbox packed it)
 /// again at `to`, as the hub hands it to the thread's machine, where it
 /// lands in `dest` (as named; none: the folder the thread works in, which
-/// its machine checks). It is the boundary a sandbox's archive crosses, so
+/// its machine checks). `from` is a tar, gzipped or plain; `to` is always
+/// gzipped. It is the boundary a sandbox's archive crosses, so
 /// nothing in it is taken on its word:
 ///
 /// - what it decompresses to is counted as it is read
@@ -7157,16 +7814,49 @@ pub fn remake_pulled(from: &Path, to: &Path, dest: Option<&str>, stopped: impl F
     remake_pulled_within(from, to, dest, pill_proto::sandbox_jobs::PULL_UNPACKED_MOST, PULL_FILES_MOST, stopped)
 }
 
+/// How hard a pulled archive that came gzipped is compressed again: 2, the
+/// quickest that never grows what does not compress. Level 1
+/// ([`flate2::Compression::fast`]) of the hub's `zlib-rs` writes fixed
+/// codes alone, so media in a mixed pull would come out 5.5% larger.
+const PULL_REMAKE_LEVEL: flate2::Compression = flate2::Compression::new(2);
+
+/// Refuses a plain tar that is not whole blocks of 512 bytes, the last two
+/// of them zeros: with no gzip trailer to say so, one cut short between two
+/// files (or empty) would read as whole.
+fn tar_ends_whole(from: &Path) -> Result<(), String> {
+    use std::io::{Read, Seek};
+    let mut end = [1u8; 1024];
+    let whole = std::fs::File::open(from).and_then(|mut file| {
+        let last = file.seek(std::io::SeekFrom::End(-1024))?;
+        file.read_exact(&mut end)?;
+        Ok(last % 512 == 0)
+    });
+    if !matches!(whole, Ok(true)) || end.iter().any(|b| *b != 0) {
+        return Err("it could not be read whole: it is neither a gzip nor a whole tar".into());
+    }
+    Ok(())
+}
+
 /// As [`remake_pulled`], within `most` bytes unpacked and `files_most`
 /// files.
 fn remake_pulled_within(from: &Path, to: &Path, dest: Option<&str>, most: u64, files_most: u64, stopped: impl Fn() -> bool) -> Result<PulledArchive, String> {
     use sha2::Digest;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
     let input = std::fs::File::open(from).map_err(|err| format!("the hub could not read what it brought back: {err}"))?;
-    let bounded = Bounded { inner: flate2::read::GzDecoder::new(std::io::BufReader::new(input)), read: 0, most: most.saturating_add(pull_slack(files_most)), stopped };
+    let mut input = std::io::BufReader::new(input);
+    let gzipped = input.fill_buf().map_err(|err| format!("the hub could not read what it brought back: {err}"))?.starts_with(&[0x1f, 0x8b]);
+    // A plain tar is one of files compressed already ([`pull_pack_line`]):
+    // handed on in a gzip that only stores them, as a machine unpacks it.
+    let (inner, level): (Box<dyn Read>, _) = if gzipped {
+        (Box::new(flate2::read::GzDecoder::new(input)), PULL_REMAKE_LEVEL)
+    } else {
+        tar_ends_whole(from)?;
+        (Box::new(input), flate2::Compression::none())
+    };
+    let bounded = Bounded { inner, read: 0, most: most.saturating_add(pull_slack(files_most)), stopped };
     let mut archive = tar::Archive::new(bounded);
     let output = std::fs::File::create(to).map_err(|err| format!("the hub could not write what it brought back: {err}"))?;
-    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::io::BufWriter::new(output), flate2::Compression::default()));
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::io::BufWriter::new(output), level));
     builder.mode(tar::HeaderMode::Deterministic);
     let (mut files, mut unpacked) = (0u64, 0u64);
     let mut seen = std::collections::HashSet::new();
@@ -9100,8 +9790,13 @@ mod tests {
     /// `flaky-parts`). `flaky-looks` (and `flaky-reads`, a pull's reads) holding a
     /// number fails that many (all of them when it is empty), noted in
     /// `flaked`: a look as an `exec` stopped past its time (124), or as
-    /// `flaky-says` holds; a read as a sandbox that did not answer. Each
-    /// read is noted in `reads`. `no-muxer` puts `no-muxer-bin` first on
+    /// `flaky-says` holds; a read as a sandbox that did not answer, or as
+    /// `flaky-reads-says` holds. Each read is noted in `reads`; the first from the byte `read-lost-at`
+    /// holds (as `tail -c +N` counts) is not answered, the first from
+    /// `read-cut-at`'s comes back cut, each from one past `read-hangs-past`'s
+    /// hangs, and `read-slow` holding a number of seconds has each take that
+    /// long, how many were under way then noted in `read-widths`, one that
+    /// makes them more than `read-busy-over` holds not answered. `no-muxer` puts `no-muxer-bin` first on
     /// the `PATH` of what it runs ([`no_muxers`]). A start answers what
     /// `start-says` holds, once it started; the look at why a command is
     /// lost, gone or failed is noted in `diagnosed`, and answers what `diag-says`
@@ -9150,7 +9845,20 @@ exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
     case "$*" in *piece*) printf '%s\n' "$*" >> "$here/reads"
       if [ -f "$here/flaky-reads" ]; then n=$(cat "$here/flaky-reads"); if [ -z "$n" ] || [ "$n" -gt 0 ]; then
         [ -z "$n" ] || echo $((n - 1)) > "$here/flaky-reads"; printf '%s\n' "$*" >> "$here/flaked"
-        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi; fi ;; esac
+        if [ -f "$here/flaky-reads-says" ]; then cat "$here/flaky-reads-says"; exit 1; fi
+        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi; fi
+      all="$*"; from=${all#*tail -c +}; from=${from%% *}
+      if [ "$(cat "$here/read-lost-at" 2>/dev/null)" = "$from" ]; then rm -f "$here/read-lost-at"
+        echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
+      if [ "$(cat "$here/read-cut-at" 2>/dev/null)" = "$from" ]; then rm -f "$here/read-cut-at"; "$@" | head -c 100; exit 0; fi
+      if [ -f "$here/read-hangs-past" ] && [ "$from" -gt "$(cat "$here/read-hangs-past")" ]; then exec sleep 30; fi
+      if [ -f "$here/read-slow" ]; then mkdir -p "$here/under-way"; : > "$here/under-way/$$"
+        # One let go of, killed, leaves its file: only those still running count.
+        for f in "$here/under-way"/*; do grep -q . "/proc/${f##*/}/cmdline" 2>/dev/null || rm -f "$f"; done
+        n=$(ls "$here/under-way" | wc -l); echo "$n" >> "$here/read-widths"
+        if [ -f "$here/read-busy-over" ] && [ "$n" -gt "$(cat "$here/read-busy-over")" ]; then rm -f "$here/under-way/$$"
+          echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
+        sleep "$(cat "$here/read-slow")"; rm -f "$here/under-way/$$"; fi ;; esac
     case "$*" in *unpack_failed*) if [ -f "$here/flaky-looks" ]; then n=$(cat "$here/flaky-looks"); if [ -z "$n" ] || [ "$n" -gt 0 ]; then
       [ -z "$n" ] || echo $((n - 1)) > "$here/flaky-looks"; printf '%s\n' "$*" >> "$here/flaked"
       if [ -f "$here/flaky-says" ]; then cat "$here/flaky-says"; exit 1; fi
@@ -9234,10 +9942,11 @@ esac
     }
 
     /// A sandbox destroyed as its job ends is made `--ephemeral`, only by a
-    /// plugin that takes it. One the job keeps never is (it may stop and be
-    /// resumed), nor a thread's own or a warm base's staging.
+    /// plugin that takes it. One the job keeps is not (it may stop and be
+    /// resumed) unless it says `snapshots: false`; a thread's own or a warm
+    /// base's staging never is.
     #[test]
-    fn only_a_sandbox_destroyed_with_its_job_is_ephemeral() {
+    fn only_a_jobs_sandbox_without_snapshots_is_ephemeral() {
         let said = |args: Vec<String>| args.iter().filter(|a| *a == "--ephemeral").count();
         let all: Vec<String> = CREATE_OPTIONS.iter().map(|o| (*o).to_owned()).collect();
         let mut run = job_run(Path::new("/opt/mock/pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
@@ -9252,6 +9961,19 @@ esac
         run.create = all.clone();
         run.asked.keep = true;
         assert_eq!(said(run.create_args().unwrap()), 0, "a kept one may be resumed");
+        // What `snapshots` says decides, kept or not; a plugin that takes no
+        // `ephemeral` makes the same sandbox either way, never a refusal.
+        let none: Vec<String> = all.iter().filter(|o| *o != "ephemeral").cloned().collect();
+        for (keep, snapshots, times) in [(false, None, 1), (true, None, 0), (true, Some(false), 1), (false, Some(false), 1), (true, Some(true), 0), (false, Some(true), 0)] {
+            run.asked.keep = keep;
+            run.asked.snapshots = snapshots;
+            run.create = all.clone();
+            let with = run.create_args().unwrap();
+            assert_eq!(said(with.clone()), times, "keep {keep}, snapshots {snapshots:?}");
+            run.create = none.clone();
+            let without = run.create_args().unwrap();
+            assert_eq!(without, with.into_iter().filter(|a| a != "--ephemeral").collect::<Vec<_>>(), "keep {keep}, snapshots {snapshots:?}");
+        }
         let thread = ThreadSandbox { thread: "thr_1".into(), isolated: true, ..Default::default() };
         let staging = ThreadSandbox { ttl: Some(3_600), from: Some("rust-warm".into()), ..thread.clone() };
         for asked in [thread, staging] {
@@ -13386,6 +14108,362 @@ esac
         assert_eq!(held[0].2.len(), 300_000);
     }
 
+    /// Whether what `run` brought back is one file, whose SHA-256 is the
+    /// one its command printed.
+    #[cfg(target_os = "linux")]
+    fn whole(run: &JobRun, seen: &Seen) -> bool {
+        let held = held(run.pull_to.as_ref().unwrap());
+        held.len() == 1 && seen.text(Stdout).starts_with(&hex(&<sha2::Sha256 as sha2::Digest>::digest(&held[0].2)))
+    }
+
+    /// A command that makes `name`, `size` bytes no gzip makes smaller, and
+    /// prints its SHA-256.
+    #[cfg(target_os = "linux")]
+    fn random_file(name: &str, size: usize) -> String {
+        format!("head -c {size} /dev/urandom > '{name}'; sha256sum < '{name}'")
+    }
+
+    /// A pull says it packs once its command exited, what it reads and how
+    /// far it got, every secret in it hidden; a small one only that it
+    /// packs, and that it was fetched.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_says_how_far_it_got_with_its_secrets_hidden() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let name = format!("{SECRET}.bin");
+        let run = pulling(&plugin, &random_file(&name, 10 << 20), &[&name]);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let id = lines(&dir.0.join("made")).remove(0);
+        let err = seen.text(Stderr);
+        let shown = format!("{REDACTED}.bin");
+        let mut from = 0;
+        for line in [
+            format!("sandbox: command exited 0; packing pulled files ({shown}) in {id}\n"),
+            format!("sandbox: pulling {shown} (10.0 MiB) from {id} to the hub\n"),
+            format!("sandbox: pulling {shown} (4.0 MiB / 10.0 MiB) from {id}\n"),
+            format!("sandbox: pulling {shown} (8.0 MiB / 10.0 MiB) from {id}\n"),
+            format!("sandbox: fetched {shown} (10.0 MiB) from {id} to the hub\n"),
+        ] {
+            from += err[from..].find(&line).unwrap_or_else(|| panic!("no {line:?} in its place: {err}"));
+        }
+        assert!(!err.contains(SECRET), "{err}");
+        assert_eq!(read_sizes(&dir.0)[0], PULL_READ_MOST);
+
+        let run = pulling(&plugin, "echo x > out.txt", &["out.txt"]);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        let err = seen.text(Stderr);
+        assert!(err.contains("packing pulled files (out.txt)") && !err.contains("sandbox: pulling "), "{err}");
+    }
+
+    /// A pull's first read goes alone, then a few go at once, never more
+    /// than the most; what they read is put together in order.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_reads_a_few_pieces_at_once_and_keeps_their_order() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.3").unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 500_000), &["blob.bin"]);
+        run.read_most = 32 * 1024;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let widths: Vec<usize> = lines(&dir.0.join("read-widths")).iter().map(|n| n.trim().parse().unwrap()).collect();
+        assert_eq!((widths[0], widths.len()), (1, 16), "each piece read once: {widths:?}");
+        let most = *widths.iter().max().unwrap();
+        assert!((3..=PULL_READS_AT_ONCE).contains(&most), "{widths:?}");
+    }
+
+    /// A read lost, then one cut, midway through reads made at once: read
+    /// again from just there, alone and for less, with nothing written
+    /// twice or out of place.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_reads_on_from_a_piece_lost_or_cut_midway() {
+        const KIB: usize = 1024;
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-lost-at"), (192 * KIB + 1).to_string()).unwrap();
+        std::fs::write(dir.0.join("read-cut-at"), (352 * KIB + 1).to_string()).unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 600 * KIB), &["blob.bin"]);
+        run.read_most = 64 * KIB;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let asked = |at: usize| -> Vec<usize> {
+            let from = format!("tail -c +{} ", at + 1);
+            lines(&dir.0.join("reads")).iter().zip(read_sizes(&dir.0)).filter(|(line, _)| line.contains(&from)).map(|(_, size)| size).collect()
+        };
+        assert_eq!(asked(192 * KIB), [64 * KIB, 32 * KIB], "the one lost, again for less");
+        assert_eq!(asked(352 * KIB), [64 * KIB, 32 * KIB], "the one cut, again for less");
+        // Asked for by the first reads made at once too, let go with them.
+        assert_eq!(asked(384 * KIB).last(), Some(&(32 * KIB)), "for less from then on");
+        let err = seen.text(Stderr);
+        assert_eq!(err.matches("sandbox: reading pulled files failed (").count(), 1, "{err}");
+        assert_eq!(err.matches("sandbox: pull chunk size lowered to 32 KiB (provider cut answer)\n").count(), 1, "{err}");
+        assert_eq!(err.matches("pull chunk size lowered").count(), 1, "{err}");
+    }
+
+    /// Reads made at once that are too many for one to be answered: never as
+    /// many again, though still a few at once, so it fails for that once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_never_reads_as_many_at_once_again_as_were_too_many() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.2").unwrap();
+        std::fs::write(dir.0.join("read-busy-over"), "3").unwrap();
+        let mut run = pulling(&plugin, &random_file("blob.bin", 40 * 32 * 1024), &["blob.bin"]);
+        run.read_most = 32 * 1024;
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+        let widths: Vec<usize> = lines(&dir.0.join("read-widths")).iter().map(|n| n.trim().parse().unwrap()).collect();
+        assert!(widths.iter().any(|n| *n > 3), "too many once: {widths:?}");
+        assert_eq!(seen.text(Stderr).matches("sandbox: reading pulled files failed (").count(), 1, "never again: {widths:?} {}", seen.text(Stderr));
+        let after = &widths[widths.len() - 12..];
+        assert!(after.iter().all(|n| *n <= 3) && after.iter().any(|n| *n >= 2), "a few at once still: {widths:?}");
+    }
+
+    /// A sandbox paused that resumes by itself is waited for longer than a
+    /// stall, as while a command runs, and never past all of a pull's time;
+    /// any other that does not answer, only for a stall. Either says why the
+    /// last read failed, its secrets hidden.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_waits_longer_for_a_sandbox_that_resumes_by_itself() {
+        let paused = format!(r#"{{"error":{{"code":"sandbox_unresponsive","message":"this sandbox is paused and resumes by itself: {SECRET}"}}}}"#);
+        let (stall, long) = (Duration::from_secs(1), Duration::from_secs(600));
+        // Pauses of 40, 80, 160, 320 and 640 ms after 5 failures: longer
+        // than a stall, far under the 6 s (300 looks) a pause is given.
+        for (flaky, pausing, most, said) in [
+            ("5", true, long, None),
+            ("5", false, long, Some("pull stalled for 1 s without progress (0.0 MiB / 0.0 MiB, chunk ")),
+            ("", true, long, Some("pull stalled for 6 s without progress (0.0 MiB / 0.0 MiB, chunk ")),
+            ("", true, Duration::from_secs(3), Some("it took more than 0 minutes (0.0 MiB / 0.0 MiB)")),
+        ] {
+            let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+            std::fs::write(dir.0.join("flaky-reads"), flaky).unwrap();
+            if pausing {
+                std::fs::write(dir.0.join("flaky-reads-says"), &paused).unwrap();
+            }
+            let mut run = pulling(&plugin, "echo x > out.txt", &["out.txt"]);
+            run.look_every = Duration::from_millis(20);
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), PullTimes { pack: long, stall, most }));
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            let case = format!("{flaky:?} {pausing} {most:?}: {end:?} {}", seen.all());
+            assert!(!case.contains(SECRET), "{case}");
+            let Some(said) = said else {
+                assert_eq!(end.state, JobState::Done, "{case}");
+                assert_eq!(lines(&dir.0.join("flaked")).len(), 5, "{case}");
+                assert!(seen.text(Stderr).contains("; trying again (try 6, given up after 6 s without progress)\n"), "{case}");
+                continue;
+            };
+            assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{case}");
+            let why = end.reason.clone().unwrap_or_default();
+            assert!(why.contains(said), "{case}");
+            if said.starts_with("pull stalled") {
+                let cause = if pausing { format!("resumes by itself: {REDACTED}") } else { "boat.dev answered 504 (gateway_timeout): upstream".into() };
+                assert!(why.contains(" KiB); last failure: reading them exited 1: ") && why.contains(&cause), "{case}");
+            }
+        }
+    }
+
+    /// A pull nothing of which arrives any more fails once it stalled,
+    /// saying how far it got, long before all of its time; one stopped
+    /// meanwhile ends stopped. Either leaves nothing on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_that_stalls_fails_early_and_says_how_far_it_got() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-hangs-past"), (1024 * 1024).to_string()).unwrap();
+        let long = Duration::from_secs(600);
+        let pull = |stall: Duration| {
+            let mut run = pulling(&plugin, &random_file("blob.bin", 2 << 20), &["blob.bin"]);
+            run.read_most = 512 * 1024;
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), PullTimes { pack: long, stall, most: long }));
+            run
+        };
+        let run = pull(Duration::from_secs(2));
+        let began = Instant::now();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert!(began.elapsed() < Duration::from_secs(20), "never waits out a read that hangs: {:?}", began.elapsed());
+        assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{end:?} {}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.ends_with(": pull stalled for 2 s without progress (1.0 MiB / 2.0 MiB, chunk 512 KiB)"), "{why}");
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+
+        let run = pull(long);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let reads = dir.0.join("reads");
+        let before = lines(&reads).len();
+        let stopping = tokio::spawn(async move {
+            until_true(|| lines(&reads).len() >= before + 4).await;
+            stop.send(true).unwrap();
+            stop
+        });
+        let began = Instant::now();
+        let (end, seen) = run_seen(&run, stopped, None).await;
+        stopping.await.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        assert_eq!(end.state, JobState::Stopped, "{end:?} {}", seen.all());
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+        assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")));
+    }
+
+    /// A slow pull that keeps arriving goes on past the time its pack has
+    /// and past a stall's, and ends only at the most a pull may take.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_pull_goes_on_while_it_arrives_up_to_its_most() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("read-slow"), "0.6").unwrap();
+        let (short, long) = (Duration::from_secs(2), Duration::from_secs(600));
+        // 31 pieces, 6 at once at most: 6 rounds of 0.6 s at the least.
+        let pull = |times: PullTimes| {
+            let mut run = pulling(&plugin, &random_file("blob.bin", 500_000), &["blob.bin"]);
+            run.read_most = READ_LEAST;
+            PULL_TIMES_FOR.lock().unwrap().push((run.job.clone(), times));
+            run
+        };
+        let run = pull(PullTimes { pack: short, stall: short, most: long });
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{end:?} {}", seen.all());
+        assert!(whole(&run, &seen), "{}", seen.all());
+
+        let run = pull(PullTimes { pack: long, stall: long, most: short });
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!((end.state, end.exit_code), (JobState::Failed, Some(0)), "{end:?} {}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.contains(": it took more than 0 minutes (0.") && why.ends_with(" MiB / 0.5 MiB)"), "{why}");
+        assert!(!run.pull_to.as_ref().unwrap().exists(), "nothing kept on the hub");
+    }
+
+    /// The hub's own times: a stall is found well before all of a pull's
+    /// time, which is no more than the time its sandbox is given past its
+    /// job; and a read's base64 stays under the most a call may print.
+    #[test]
+    fn a_pulls_times_and_reads_are_within_their_bounds() {
+        assert!(PULL_STALL_WITHIN < PULL_WITHIN && PULL_WITHIN < PULL_MAX_WITHIN && EXEC_WITHIN < PULL_STALL_WITHIN);
+        assert!(PULL_MAX_WITHIN.as_secs() <= u64::from(TTL_MARGIN_S + pill_proto::sandbox_jobs::SANDBOX_PULL_MOST_S));
+        assert!(PULL_READ_MOST.div_ceil(3) * 4 + 1024 < OUTPUT_MOST);
+        // A stall, even of a sandbox paused, ends it before its most of
+        // tries does: what each try says it is given up after holds.
+        let pauses: u32 = (1..PULL_UNANSWERED_MOST).map(|n| 2u32.pow(n.min(5)).min(15)).sum();
+        assert!(pauses > NOT_READY_FOR && Duration::from_secs(NOT_READY_FOR.into()) > PULL_STALL_WITHIN, "{pauses}");
+    }
+
+    /// `work`'s `paths` packed by [`pull_pack_line`] under `sh`, with `bin`
+    /// first on its `PATH`: its exit code, what it said, and the archive.
+    #[cfg(unix)]
+    fn pull_packed(work: &Path, bin: &Path, paths: &[&str], most: u64) -> (Option<i32>, String, PathBuf) {
+        let archive = work.with_extension("pull.tgz");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new("sh").arg("-c").arg(pull_pack_line(&archive.to_string_lossy(), most)).arg("pill").args(paths).current_dir(work).env("PATH", path).output().unwrap();
+        for left in ["list", "list.bad"] {
+            assert!(!PathBuf::from(format!("{}.{left}", archive.display())).exists(), "{left} is left");
+        }
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), archive)
+    }
+
+    /// Files compressed already are packed as a plain tar, any other mix
+    /// gzipped; the hub makes either again as a gzip holding the same
+    /// files. Past the most, or with `tar` or `gzip` failing, neither is.
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_packs_compressed_files_plain_and_the_hub_makes_either_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir::Dir::new("pull-pack");
+        let (work, bin, again) = (dir.0.join("work"), dir.0.join("bin"), dir.0.join("again.tgz"));
+        std::fs::create_dir_all(work.join("out")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let body: Vec<u8> = (0..200_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+        std::fs::write(work.join("out/film.MP4"), &body).unwrap();
+        std::fs::write(work.join("out/app.tar.gz"), b"gz").unwrap();
+        std::fs::write(work.join("notes.txt"), "a".repeat(100_000)).unwrap();
+        std::fs::write(work.join("mp4"), "no ending".repeat(1000)).unwrap();
+        const MOST: u64 = 64 << 20;
+        for (paths, gzipped, files) in [(vec!["out"], false, 2), (vec!["out", "notes.txt"], true, 3), (vec!["mp4"], true, 1)] {
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, MOST);
+            assert_eq!(code, Some(0), "{paths:?}: {said}");
+            let raw = std::fs::read(&archive).unwrap();
+            assert_eq!(raw.starts_with(&[0x1f, 0x8b]), gzipped, "{paths:?}");
+            assert_eq!(pull_pack_said(&said), Some((raw.len() as u64, hex(&<sha2::Sha256 as sha2::Digest>::digest(&raw)))), "{said}");
+            let made = remake_pulled(&archive, &again, None, || false).unwrap();
+            assert_eq!(made.files, files, "{paths:?}");
+            let held = held(&again);
+            assert_eq!(held.len() as u64, files);
+            if paths[0] == "out" {
+                assert_eq!(held.iter().find(|(name, _, _)| name == "out/film.MP4").unwrap().2, body);
+            }
+            // Stored, not compressed again, where it came plain.
+            assert_eq!(made.size > made.unpacked, !gzipped, "{paths:?}: {made:?}");
+        }
+        for paths in [vec!["out"], vec!["out", "notes.txt"]] {
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, 4096);
+            assert!(code == Some(4) && said.contains("the most brought back") && !archive.exists(), "{paths:?}: {code:?} {said}");
+        }
+        // Named as compressed, and smaller gzipped all the same: gzipped
+        // once a plain tar of it is past the most, and only then.
+        std::fs::write(work.join("app.apk"), "a".repeat(400_000)).unwrap();
+        for (most, gzipped) in [(MOST, false), (100_000, true)] {
+            let (code, said, archive) = pull_packed(&work, &bin, &["app.apk"], most);
+            assert_eq!(code, Some(0), "{most}: {said}");
+            let raw = std::fs::read(&archive).unwrap();
+            assert!(raw.starts_with(&[0x1f, 0x8b]) == gzipped && raw.len() as u64 <= most, "{most}: {}", raw.len());
+            assert_eq!(pull_pack_said(&said).unwrap().0, raw.len() as u64);
+            assert_eq!(remake_pulled(&archive, &again, None, || false).unwrap().unpacked, 400_000);
+        }
+        for (tool, paths) in [("tar", vec!["out"]), ("tar", vec!["notes.txt"]), ("gzip", vec!["notes.txt"])] {
+            let fake = bin.join(tool);
+            std::fs::write(&fake, "#!/bin/sh\nprintf part\nexit 2\n").unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (code, said, archive) = pull_packed(&work, &bin, &paths, MOST);
+            assert!(code == Some(1) && said.contains("could not be packed") && !archive.exists(), "{tool} {paths:?}: {code:?} {said}");
+            if tool == "gzip" {
+                let (code, said, archive) = pull_packed(&work, &bin, &["app.apk"], 100_000);
+                assert!(code == Some(1) && said.contains("could not be packed") && !archive.exists(), "packed again: {code:?} {said}");
+            }
+            std::fs::remove_file(&fake).unwrap();
+        }
+    }
+
+    /// A plain tar crosses the same boundary a gzipped one does: anything
+    /// but plain files by fine names is refused, as is one cut short, even
+    /// between two files, or empty.
+    #[test]
+    fn a_plain_pulled_archive_is_held_to_the_same_rules() {
+        use std::io::Read;
+        use tar::EntryType as E;
+        let dir = tempdir::Dir::new("pull-plain");
+        let (gz, from, to) = (dir.0.join("in.tgz"), dir.0.join("in.tar"), dir.0.join("out.tgz"));
+        let plain = |entries: &[(&str, E, &[u8])]| {
+            crafted(&gz, entries);
+            let mut tar = Vec::new();
+            flate2::read::GzDecoder::new(std::fs::File::open(&gz).unwrap()).read_to_end(&mut tar).unwrap();
+            std::fs::write(&from, &tar).unwrap();
+            tar
+        };
+        let tar = plain(&[("a.png", E::Regular, b"a"), ("b.png", E::Regular, b"b")]);
+        assert_eq!(remake_pulled(&from, &to, None, || false).unwrap().files, 2);
+        assert_eq!(held(&to).len(), 2);
+        assert_eq!(remake_pulled(&from, &to, None, || true).unwrap_err(), PULL_STOPPED);
+        for cut in [0, 100, 1024, 1536, 2048] {
+            std::fs::write(&from, &tar[..cut]).unwrap();
+            assert!(remake_pulled(&from, &to, None, || false).unwrap_err().contains("could not be read whole"), "cut at {cut}");
+        }
+        std::fs::write(&from, [&tar[..], &[0; 100]].concat()).unwrap();
+        assert!(remake_pulled(&from, &to, None, || false).unwrap_err().contains("could not be read whole"), "not whole blocks");
+        for (name, kind, said) in [("l.png", E::Symlink, "is not a file"), ("../x.png", E::Regular, "is not a name"), (".git/x.png", E::Regular, "never written"), ("a.png", E::Regular, "twice")] {
+            plain(&[("a.png", E::Regular, b"a"), (name, kind, b"")]);
+            let why = remake_pulled(&from, &to, None, || false).unwrap_err();
+            assert!(why.contains(said), "{name}: {why}");
+        }
+        plain(&[("a.png", E::Regular, &[7; 4096])]);
+        let why = remake_pulled_within(&from, &to, None, 1024, 1, || false).unwrap_err();
+        assert!(why.contains("unpacks past"), "{why}");
+    }
+
     /// A gzipped tar of `entries` (name, kind, body), made as anyone could
     /// make it, names unchecked.
     fn crafted(at: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
@@ -15397,9 +16475,15 @@ esac
         run.read_most = 64 * 1024;
         let (end, seen) = run_seen(&run, no_stop(), None).await;
         assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        // For less until one is answered, then for more each time; one at a
+        // time all along, as even one alone was not answered.
         let asked = read_sizes(&dir.0);
-        assert_eq!(asked[..6], [65536, 32768, 16384, 16384, 32768, 65536], "{asked:?}");
-        assert!(asked[6..asked.len() - 1].iter().all(|n| *n == 65536), "grown back to the most: {asked:?}");
+        assert_eq!(asked[..5], [65536, 32768, 16384, 16384, 32768], "{asked:?}");
+        assert!(asked.len() > 6 && asked[5..asked.len() - 1].iter().all(|n| *n == 65536), "grown back to the most, but for the last: {asked:?}");
+        let said = seen.text(Stderr);
+        for n in 1..=3 {
+            assert!(said.contains(&format!("sandbox: reading pulled files failed (reading them exited 1: boat.dev answered 504 (gateway_timeout): upstream); trying again (try {}, given up after 180 s without progress)\n", n + 1)), "{said}");
+        }
         assert_eq!(lines(&dir.0.join("flaked")).len(), 3);
         assert!(lines(&dir.0.join("ended")).is_empty(), "exited: never ended");
 
@@ -15717,7 +16801,7 @@ esac
     fn the_journal_of_running_jobs_is_kept_whole_and_holds_no_secret() {
         let dir = tempdir::Dir::new("active-journal");
         let journal = ActiveJobs::new(dir.0.join("sandbox-active-jobs.json"));
-        let entry = |job: &str| ActiveJob { job: job.into(), provider_id: "sbx_01JD0000000000000000000003".into(), sandbox_id: "sb-1".into(), made: true, keep: false, state_dir: "/tmp".into(), phase: ActivePhase::Running, deadline_epoch_ms: 5, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None };
+        let entry = |job: &str| ActiveJob { job: job.into(), provider_id: "sbx_01JD0000000000000000000003".into(), sandbox_id: "sb-1".into(), made: true, keep: false, state_dir: "/tmp".into(), phase: ActivePhase::Running, deadline_epoch_ms: 5, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
         journal.put(entry("job_a"));
         journal.put(entry("job_b"));
         journal.update("job_a", |a| a.read.log_at = 42);
@@ -15731,11 +16815,210 @@ esac
         assert!(std::fs::read_dir(&dir.0).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no file of its own left");
     }
 
+    /// A sandbox job's row, asked for at `at`.
+    fn row_at(id: &str, at: i64) -> pill_proto::Job {
+        serde_json::from_value(json!({ "id": id, "thread": "thr_01JD0000000000000000000001", "command": format!("curl -H 'X-Key: {SECRET}' x"), "sandbox": {}, "state": "running", "at": at, "notify_on_end": true, "rev": 1, "created_rev": 1 })).unwrap()
+    }
+
+    /// What the hub notes of its jobs outside its databases is there for a
+    /// hub that starts again: whom each end wakes, how each ended (one whose
+    /// start was never noted too), and the rollbacks put right. Never a
+    /// command, nor a link's key in a reason, and never more of one than the
+    /// record keeps.
+    #[test]
+    fn the_rollback_journal_is_kept_whole_and_holds_no_secret() {
+        let dir = tempdir::Dir::new("rollback-journal");
+        let at = dir.0.join("data/sandbox-job-journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        assert!(journal.jobs().unwrap().is_empty() && !journal.reconciled("r1").unwrap(), "none yet");
+        let ids = ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002", "job_01JD0000000000000000000003"];
+        let asker: pill_proto::ThreadId = "thr_01JD0000000000000000000002".parse().unwrap();
+        journal.note_started(&pill_proto::Job { notify_thread: Some(asker.clone()), ..row_at(ids[0], 10) }, 10);
+        journal.note_started(&pill_proto::Job { notify_on_end: false, ..row_at(ids[1], 11) }, 11);
+        let key = "k3y-0123456789";
+        let why = format!("see https://h/f?_token={key}&x=1 {}", "é".repeat(JobRollbackJournal::REASON_MOST));
+        journal.note_ended(&row_at(ids[0], 10), pill_proto::JobState::Failed, Some(3), Some(&why), true, None, 20);
+        journal.note_ended(&row_at(ids[2], 12), pill_proto::JobState::Done, Some(0), None, false, None, 21);
+        // Said to start again, it has ended all the same.
+        journal.note_started(&row_at(ids[0], 10), 22);
+        let jobs = JobRollbackJournal::new(at.clone()).jobs().unwrap();
+        let ended = jobs[ids[0]].ended.clone().unwrap();
+        assert_eq!((ended.state, ended.exit_code, ended.sandbox_destroyed, ended.ended_at_ms), (pill_proto::JobState::Failed, Some(3), true, 20));
+        assert_eq!(ended.reason.unwrap().chars().count(), JobRollbackJournal::REASON_MOST);
+        assert_eq!(jobs[ids[0]].notify_thread.as_deref(), Some(asker.as_str()));
+        assert_eq!((jobs[ids[1]].notify_thread.as_deref(), jobs[ids[1]].ended.as_ref()), (None, None), "its end wakes nobody");
+        assert_eq!(jobs[ids[2]].notify_thread.as_deref(), Some("thr_01JD0000000000000000000001"), "its own thread");
+        let text = std::fs::read_to_string(&at).unwrap();
+        assert!(!text.contains(SECRET) && !text.contains(key) && !text.contains("curl"), "{text}");
+
+        // The sandbox it keeps, noted as it runs, stays with its end, until
+        // someone destroys it.
+        let kept = JournaledKept { provider: "sbx_a".into(), sandbox: "sb-1".into() };
+        journal.note_kept(ids[1], kept.clone(), 23);
+        journal.note_ended(&row_at(ids[1], 11), pill_proto::JobState::Done, Some(0), None, false, None, 24);
+        assert_eq!(journal.jobs().unwrap()[ids[1]].kept, Some(kept));
+        let destroyed = |job: &JournaledJob| job.destroyed.clone().map(|gone| (gone.sandbox, gone.at_ms));
+        let keeps = |id: &str, at: i64| pill_proto::Job { sandbox_id: Some("sb-1".into()), ..row_at(id, at) };
+        journal.note_kept_destroyed(&keeps(ids[1], 11), 25);
+        let noted = &journal.jobs().unwrap()[ids[1]];
+        assert_eq!((&noted.kept, destroyed(noted), noted.last_ms()), (&None, Some(("sb-1".to_owned(), 25)), 25));
+        assert!(noted.destroyed_kept_of(&keeps(ids[1], 11)) && !noted.destroyed_kept_of(&row_at(ids[1], 11)));
+
+        let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 30, copy_at: 5 };
+        assert!(journal.begin(&restore, &[], 30).unwrap().is_some_and(|plan| plan.jobs.len() == 3 && plan.undone == [(5, 30)] && plan.woken.is_empty()));
+        journal.note_woken("r1", "thr_a", 31);
+        assert!(!journal.reconciled("r1").unwrap());
+        let again = JobRollbackJournal::new(at.clone());
+        assert_eq!(again.begin(&restore, &[], 32).unwrap().unwrap().woken, ["thr_a".to_owned()].into(), "told already");
+        again.reconcile("r1", 33);
+        assert!(again.reconciled("r1").unwrap() && !again.reconciled("r2").unwrap());
+        assert_eq!(again.begin(&restore, &[], 34), Ok(None), "put right once");
+        assert_eq!(again.jobs().unwrap().len(), 3, "what it undid is kept for a later one");
+        let files: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["sandbox-job-journal.json"], "no file of its own left");
+    }
+
+    /// The journal never grows past its bounds: jobs last heard of too long
+    /// ago go, then the oldest, and the oldest rollbacks.
+    #[test]
+    fn the_rollback_journal_keeps_to_its_bounds() {
+        let dir = tempdir::Dir::new("rollback-journal-bounds");
+        let at = dir.0.join("journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        let most = JobRollbackJournal::JOBS_MOST;
+        let noted: Vec<Value> = (0..most).map(|n| json!({ "job": format!("job_{n}"), "thread": "thr_a", "created_at_ms": 100 + n })).collect();
+        std::fs::write(&at, json!({ "jobs": noted }).to_string()).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000001", 5_000), 5_000);
+        let jobs = journal.jobs().unwrap();
+        assert!(jobs.len() == most && !jobs.contains_key("job_0") && jobs.contains_key("job_1") && jobs.contains_key("job_01JD0000000000000000000001"));
+        for n in 0..=JobRollbackJournal::ROLLBACKS_MOST {
+            let id = format!("r{n}");
+            journal.begin(&pill_proto::wire::HubRestored { id: id.clone(), at: 5_000, copy_at: 4_000 }, &[], 5_000).unwrap().unwrap();
+            journal.reconcile(&id, 5_000);
+        }
+        assert!(!journal.reconciled("r0").unwrap() && journal.reconciled("r1").unwrap() && journal.reconciled("r16").unwrap());
+        // One long gone whose kept sandbox is destroyed is noted again, and
+        // for as long as any from then.
+        let old = pill_proto::Job { sandbox_id: Some("sb-1".into()), state: pill_proto::JobState::Done, ended: Some(20), ..row_at("job_01JD0000000000000000000002", 10) };
+        journal.note_kept_destroyed(&old, 5_001);
+        let noted = &journal.jobs().unwrap()["job_01JD0000000000000000000002"];
+        assert_eq!((noted.ended.as_ref().map(|end| (end.state, end.ended_at_ms)), noted.last_ms()), (Some((pill_proto::JobState::Done, 20)), 5_001));
+        // An end is heard of when it comes, however long the job ran.
+        journal.note_ended(&row_at("job_01JD0000000000000000000001", 5_000), pill_proto::JobState::Done, Some(0), None, false, None, 5_000 + JobRollbackJournal::KEPT_MS);
+        let left: std::collections::BTreeSet<_> = journal.jobs().unwrap().into_keys().collect();
+        assert_eq!(left, ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002"].map(str::to_owned).into());
+    }
+
+    /// A rollback undoes its own jobs, and those of each earlier one whose
+    /// jobs were put right after its copy was made, or never: that went with
+    /// it, and so, in turn, did what was done for the ones before.
+    #[test]
+    fn a_rollback_counts_the_earlier_ones_it_undoes() {
+        let dir = tempdir::Dir::new("rollback-journal-chain");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let undone = |id: &str, copy_at: i64, at: i64| journal.begin(&pill_proto::wire::HubRestored { id: id.into(), at, copy_at }, &[], at).unwrap().unwrap().undone;
+        assert_eq!(undone("r1", 100, 200), [(100, 200)]);
+        journal.reconcile("r1", 210);
+        assert_eq!(undone("r2", 205, 300), [(205, 300), (100, 200)], "its copy is from before the first was put right");
+        journal.reconcile("r2", 310);
+        assert_eq!(undone("r3", 305, 400), [(305, 400), (205, 300), (100, 200)], "and what the second did for the first went too");
+        journal.reconcile("r3", 410);
+        assert_eq!(undone("r4", 500, 600), [(500, 600)], "all of it is in this copy");
+        assert_eq!(undone("r5", 700, 800), [(700, 800), (500, 600)], "never put right");
+        assert_eq!(undone("r6", 0, 900), [(0, 900), (700, 800), (500, 600)], "a copy of no known time");
+        journal.reconcile("r6", 910);
+        assert!(!journal.reconciled("r5").unwrap(), "of which only its own could be told");
+        assert_eq!(undone("r7", 1_000, 1_100), [(1_000, 1_100), (700, 800), (500, 600)]);
+        journal.reconcile("r7", 1_110);
+        assert!(journal.reconciled("r4").unwrap() && journal.reconciled("r5").unwrap(), "put right with it");
+        assert_eq!(undone("r8", 1_200, 1_300), [(1_200, 1_300)], "and never again");
+        assert_eq!(undone("r9", 1_105, 1_400), [(1_105, 1_400), (1_200, 1_300), (1_000, 1_100), (700, 800), (500, 600)], "but where its copy is from before");
+    }
+
+    /// Restores the watchdog names that no hub started whole after are noted
+    /// in their turn, before the last, and once.
+    #[test]
+    fn a_rollback_no_hub_started_after_is_put_right_with_the_next() {
+        let dir = tempdir::Dir::new("rollback-journal-earlier");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let restore = |id: &str, copy_at: i64, at: i64| pill_proto::wire::HubRestored { id: id.into(), at, copy_at };
+        let all = [restore("r1", 100, 200), restore("r2", 300, 400), restore("r3", 500, 600), restore("r4", 700, 800)];
+        journal.begin(&all[0], &[], 210).unwrap().unwrap();
+        journal.reconcile("r1", 220);
+        for _ in 0..2 {
+            assert_eq!(journal.begin(&all[2], &all[..2], 610).unwrap().unwrap().undone, [(500, 600), (300, 400)]);
+        }
+        let ids = || journal.read().map_err(String::from).unwrap().rollbacks.into_iter().map(|rollback| rollback.id).collect::<Vec<_>>();
+        assert_eq!(ids(), ["r1", "r2", "r3"]);
+        journal.reconcile("r3", 620);
+        assert!(journal.reconciled("r2").unwrap());
+        assert_eq!(journal.begin(&all[3], &all[..3], 810).unwrap().unwrap().undone, [(700, 800)]);
+
+        // The last noted already, by a hub that passed over one before it.
+        let journal = JobRollbackJournal::new(dir.0.join("other.json"));
+        journal.begin(&all[1], &[], 410).unwrap().unwrap();
+        assert_eq!(journal.begin(&all[1], &all[..1], 420).unwrap().unwrap().undone, [(300, 400), (100, 200)]);
+    }
+
+    /// Notes of another hub's read: from one before these fields, whom a job
+    /// ends for is not known; and one job a newer hub noted in a way this
+    /// one does not know costs none of the rest. One that is not whole is put
+    /// aside and goes on with what reads of it; one that cannot be read is
+    /// never taken for none, nor written over.
+    #[test]
+    fn notes_of_jobs_from_another_version_are_read() {
+        let old: ActiveJob = serde_json::from_value(json!({ "job": "job_a", "provider_id": "sbx_a", "sandbox_id": "sb-1", "made": true, "keep": false, "state_dir": "/tmp", "phase": "running", "deadline_epoch_ms": 5 })).unwrap();
+        assert_eq!((&old.thread, &old.notify_thread, old.created_at_ms), (&None, &None, None));
+        assert!(!serde_json::to_string(&old).unwrap().contains("notify"));
+        let old: PendingCreate = serde_json::from_value(json!({ "provider": "sbx_a", "job": "job_a", "thread": "thr_a", "at_ms": 5 })).unwrap();
+        assert_eq!((&old.notify_thread, old.notify_on_end), (&None, None));
+        assert_eq!(serde_json::to_value(PendingCreate::of_thread("sbx_a", "thr_a", 5)).unwrap(), json!({ "provider": "sbx_a", "job": "thr_a", "thread": "thr_a", "at_ms": 5, "gen": 0 }));
+
+        let dir = tempdir::Dir::new("rollback-journal-read");
+        let at = dir.0.join("journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        std::fs::write(&at, json!({ "later": 1, "jobs": [
+            { "job": "job_a", "thread": "thr_a", "created_at_ms": 5, "later": true, "ended": { "state": "done" } },
+            { "job": "job_b", "thread": "thr_a", "created_at_ms": 5, "ended": { "state": "a_later_state" } },
+        ] }).to_string()).unwrap();
+        let jobs = journal.jobs().unwrap();
+        assert_eq!((jobs.len(), jobs["job_a"].ended.as_ref().map(|end| end.state), jobs["job_a"].ended_unread), (2, Some(pill_proto::JobState::Done), false));
+        assert_eq!((&jobs["job_b"].ended, jobs["job_b"].ended_unread), (&None, true), "ended, in a way not known here");
+        // Not whole: put aside, and all of it before the cut kept.
+        let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 5, copy_at: 1 };
+        std::fs::remove_file(&at).unwrap();
+        let ids = ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002", "job_01JD0000000000000000000003"];
+        journal.begin(&restore, &[], 5).unwrap().unwrap();
+        journal.note_woken("r1", "thr_a", 5);
+        for id in ids {
+            journal.note_ended(&row_at(id, 5), pill_proto::JobState::Failed, Some(3), Some("said \"jobs\":[{ é"), false, None, 5);
+        }
+        let whole = std::fs::read(&at).unwrap();
+        let aside = dir.0.join("journal.json.broken");
+        let last = whole.windows(ids[2].len()).position(|part| part == ids[2].as_bytes()).unwrap();
+        for (cut, jobs, woken) in [(whole.len() - 1, 3, 1), (last + 4, 2, 1), (30, 0, 0), (0, 0, 0)] {
+            std::fs::write(&at, &whole[..cut]).unwrap();
+            assert!(journal.jobs().is_err(), "{cut}: never taken for none");
+            let plan = journal.begin(&restore, &[], 5).unwrap().unwrap();
+            assert_eq!((plan.jobs.len(), plan.woken.len()), (jobs, woken), "{cut}");
+            assert!(plan.jobs.values().all(|job| job.ended.as_ref().is_some_and(|end| end.exit_code == Some(3))));
+            assert_eq!(std::fs::read(&aside).unwrap(), whole[..cut], "{cut}: not lost");
+            assert_eq!(journal.jobs().unwrap(), plan.jobs, "{cut}: whole again");
+        }
+        std::fs::write(&at, &whole[..last + 4]).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000004", 5), 5);
+        assert_eq!(journal.jobs().unwrap().len(), 3, "by the next job noted too");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);
+        assert!(journal.jobs().is_err() && journal.reconciled("r1").is_err() && journal.begin(&restore, &[], 5).is_err());
+    }
+
     /// A job's run, noted in a journal in `dir`, its output seen: on a task
     /// of its own, so a test can stop it as a hub's crash stops it.
     fn noted_run(run: &mut JobRun, dir: &Path) -> Arc<ActiveJobs> {
         let journal = Arc::new(ActiveJobs::new(dir.join("sandbox-active-jobs.json")));
-        let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None };
+        let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
         run.active = Some(ActiveRun { journal: journal.clone(), entry, read_to: None, flush: None });
         journal
     }

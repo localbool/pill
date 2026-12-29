@@ -8,6 +8,7 @@
 mod common;
 
 mod cascade;
+mod claim_wait_resolved_wake;
 mod dangling_waits;
 mod item_closed_wakes;
 mod item_drop_withdraws_asks;
@@ -18,6 +19,7 @@ mod item_own_project_guard;
 mod item_paused_kept_outcomes;
 mod item_resume;
 mod outcome_park;
+mod outside_wakes;
 mod phase32_deterministic_chaining;
 mod retry_dedup_followup;
 mod unblock_wake_coalescing;

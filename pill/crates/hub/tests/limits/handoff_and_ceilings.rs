@@ -62,7 +62,7 @@ fn handoff_of(bytes: usize) -> Value {
 }
 
 /// The tools show `handoff` small and opaque (checked whole at run time)
-/// and `handoff_post` a seq, `item_hold` within 2 KB; `job_output` its
+/// and `handoff_post` a seq, `item_hold` within 800 B; `job_output` its
 /// ceiling and cursor.
 #[test]
 fn the_tools_show_a_handoff_small_and_job_output_its_ceiling() {
@@ -70,12 +70,14 @@ fn the_tools_show_a_handoff_small_and_job_output_its_ceiling() {
     for name in ["thread_create", "item_hold", "consult_model"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("{name} is offered"));
         let properties = &tool.input["properties"];
-        assert_eq!(properties["handoff"]["type"], "object", "{name}: {}", tool.input);
         assert!(properties["handoff"].get("properties").is_none(), "{name}: the schema is checked at run time, not shown: {}", tool.input);
-        // Said on the field, or (`item_hold`, held to 2 KB) in the tool's words.
+        // Said on the field, or (`item_hold`, held to 800 B) in the tool's words.
         let said = properties["handoff"]["description"].as_str().unwrap_or(&tool.description);
         assert!(said.contains("handoff@1") && said.contains("6 KiB"), "{name}: {said}");
-        assert_eq!(properties["handoff_post"]["type"], "integer", "{name}: {}", tool.input);
+        // `item_hold` says it may be `null` too (each of them), as its `note` and `target`.
+        let (inline, seq) = if name == "item_hold" { (json!(["object", "null"]), json!(["integer", "null"])) } else { (json!("object"), json!("integer")) };
+        assert_eq!(properties["handoff"]["type"], inline, "{name}: {}", tool.input);
+        assert_eq!(properties["handoff_post"]["type"], seq, "{name}: {}", tool.input);
         let required = tool.input["required"].as_array().cloned().unwrap_or_default();
         assert!(!required.contains(&json!("handoff")) && !required.contains(&json!("handoff_post")), "{name}: {}", tool.input);
     }

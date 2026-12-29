@@ -620,9 +620,7 @@ try {
     const failed = await app.run(`document.querySelector(${J(`${scope} .dlv-pages-error`)})?.dataset.reason ?? null`);
     if (failed !== null) return `Pages failed: ${failed}`;
     const gaps = await app.run(`document.querySelector(${J(`${scope} .dlv-pages`)})?.dataset.fontGaps ?? null`);
-    // A glyph a pack face draws blank (٪, ۔, ₿, … in Arimo CF and Tinos CF, compatifont/compatifont#98) is said too, but has a face.
-    const faceless = (gaps ?? "").split(" | ").filter((g) => g && !/, which draws U\+[0-9A-F]{4,6} .+ blank \(\d+ in the document, in any font\)$/.test(g));
-    if (faceless.length > 0) return `text drawn without a face: ${faceless.join(" | ")}`;
+    if (gaps) return `text drawn without a face or a glyph: ${gaps}`;
     await sleep(700);
     return null;
   };

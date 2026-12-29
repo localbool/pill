@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const OFFICE = resolve(dirname(fileURLToPath(import.meta.url)), "../src/deliverables/office");
 const GUARD = "if (e.isComposing || e.keyCode === 229) return;";
 
 /** The source with comments taken out (as `office-built-in.test.mjs` reads it), so a comment never satisfies a check. */
 const code = (rel) =>
-  readFileSync(resolve(OFFICE, rel), "utf8")
+  asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" })
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 

@@ -163,6 +163,7 @@ test("bridgeRuntime: a registration asked for before the device paired anew neve
     share: { pending: async () => null },
     links: { launch: async () => null, onOpen: listeners().on },
     onResume: listeners().on,
+    onBackground: listeners().on,
   };
   const token = (r) => ({ provider: "apns", token: `${r.device}@${r.hub}`, environment: "production", pushPub: "P".repeat(43), pushKeyId: "0123456789abcdef" });
   const r = rt.startBridgeRuntime({

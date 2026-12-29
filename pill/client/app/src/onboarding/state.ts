@@ -2,6 +2,8 @@
 
 import { ASKS, CHECKS, DIAL, STEPS, promptName } from "./data";
 import type { NavStep, OnboardingStep } from "./data";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 export * from "./address";
 
@@ -62,8 +64,8 @@ export function navStepOf(step: OnboardingStep, done: Done): NavStep {
   // The rebuilt guide's own screen too: connecting to another device is no step of setting this one up.
   if (step === "welcome" || step === "how" || step === "join") return "how";
   if (step === "agent") return firstOpen(done);
-  // The rebuilt guide's own step: opened here, its Devices.
-  if (step === "permissions") return "devices";
+  // The rebuilt guide's own steps: opened here, its Devices.
+  if (step === "memory" || step === "permissions") return "devices";
   return step;
 }
 export const navIndex = (s: NavStep): number => STEPS.findIndex((x) => x.id === s);
@@ -184,7 +186,7 @@ export interface LiveFacts {
   /** A harness sign-in waits on the person. */
   signInWaiting: boolean;
   /** Harnesses added that cannot run yet: the person signs one in, or picks its provider. */
-  unready: number;
+  unready: readonly string[];
   /** The assistant was named already (here, by an agent, in Settings or on another device). */
   named: boolean;
   relayOn: boolean;
@@ -211,15 +213,15 @@ export function checklist(f: LiveFacts): CheckRow[] {
   const want = promptName(f.wantName);
   const named = f.name.trim() === want && (want !== DEFAULT_NAME || f.named);
   return CHECKS.map((c) => {
-    if (c.id === "name") return { id: c.id, title: c.t, done: named, state: named ? f.name : "To do", need: "" };
+    if (c.id === "name") return { id: c.id, title: c.t, done: named, state: named ? f.name : t("onboarding.check.toDo"), need: "" };
     if (c.id === "harness") {
       const done = f.ready.length > 0;
-      const need = !done && (f.signInWaiting || f.unready > 0);
-      return { id: c.id, title: c.t, done, state: done ? f.ready.join(", ") : f.signInWaiting ? "Waiting for you to sign in" : f.unready > 0 ? "Added, set up to use it" : "To do", need: need ? "sign-in" : "" };
+      const need = !done && (f.signInWaiting || f.unready.length > 0);
+      return { id: c.id, title: c.t, done, state: done ? listOf(f.ready) : f.signInWaiting ? t("onboarding.harness.waitsSignIn") : f.unready.length ? t("onboarding.check.addedNotSetUp", { names: and(f.unready) }) : t("onboarding.check.toDo"), need: need ? "sign-in" : "" };
     }
-    if (c.id === "relay") return { id: c.id, title: c.t, done: f.relayReady, state: f.relayReady ? "On" : f.relayOn ? "Connecting" : "To do", need: "" };
+    if (c.id === "relay") return { id: c.id, title: c.t, done: f.relayReady, state: f.relayReady ? t("onboarding.check.on") : f.relayOn ? t("onboarding.join.connecting") : t("onboarding.check.toDo"), need: "" };
     const done = f.paired.length > 0;
-    return { id: c.id, title: c.t, done, state: done ? f.paired.join(", ") : f.pairWaiting ? "A device is waiting for you" : "To do", need: f.pairWaiting ? "approve" : "" };
+    return { id: c.id, title: c.t, done, state: done ? listOf(f.paired) : f.pairWaiting ? t("onboarding.check.deviceWaits") : t("onboarding.check.toDo"), need: f.pairWaiting ? "approve" : "" };
   });
 }
 
@@ -230,8 +232,10 @@ export function checklist(f: LiveFacts): CheckRow[] {
  */
 export const namedByCopy = (want: string, current: string): boolean => promptName(want) === current.trim();
 
+/** Names one after another: `A, B, C`. */
+export const listOf = (names: readonly string[]): string => names.join(t("onboarding.list.sep"));
 /** Names joined as a person says them: `A`, `A and B`, `A, B and C`. */
-export const and = (names: readonly string[]): string => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+export const and = (names: readonly string[]): string => (names.length <= 1 ? (names[0] ?? "") : t("onboarding.list.and", { names: listOf(names.slice(0, -1)), last: names[names.length - 1]! }));
 
 // ------------------------------------------------------------ adding a phone
 
@@ -250,4 +254,17 @@ export function pairMove(via: string, c: { relayKeyed: boolean; relayOn: boolean
   return fallbackWay(c) === "relay" ? "use-relay" : "use-local";
 }
 /** Each move as its button says it (the phone's preview says the same). */
-export const PAIR_MOVE: Record<PairMove, string> = { "relay-on": "Turn on pill.link", "tailscale-on": "Turn on Tailscale", "use-relay": "Use pill.link", "use-local": "Use Local" };
+export const PAIR_MOVE: Readonly<Record<PairMove, string>> = {
+  get "relay-on"() {
+    return t("onboarding.move.relayOn");
+  },
+  get "tailscale-on"() {
+    return t("onboarding.move.tailscaleOn");
+  },
+  get "use-relay"() {
+    return t("onboarding.move.useRelay");
+  },
+  get "use-local"() {
+    return t("onboarding.move.useLocal");
+  },
+};

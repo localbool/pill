@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -740,13 +740,20 @@ struct Queued {
     /// When it was handed to the writer: how long it waited, said when a
     /// batch is slow ([`slow_apply`]).
     at: Instant,
+    /// For a command its caller may give up while it waits
+    /// ([`Record::hub_while`]): true once given up, read as the writer
+    /// takes it. None for every other command.
+    cancelled: Option<watch::Receiver<bool>>,
 }
 
 /// Who is told how an applied command came out: a caller waiting for it
-/// ([`Record::apply`]), or nobody, its failure only logged under the words
-/// it was sent with ([`Record::hub_detached`]).
+/// ([`Record::apply`]); one waiting for it that may give it up before the
+/// writer takes it, told `None` then ([`Record::hub_while`]); or nobody,
+/// its failure only logged under the words it was sent with
+/// ([`Record::hub_detached`]).
 enum Reply {
     Wait(oneshot::Sender<Result<Applied, Rejected>>),
+    WaitCancellable(oneshot::Sender<Option<Result<Applied, Rejected>>>),
     Detached(String),
 }
 
@@ -756,11 +763,25 @@ impl Reply {
             Reply::Wait(done) => {
                 let _ = done.send(result);
             }
+            Reply::WaitCancellable(done) => {
+                let _ = done.send(Some(result));
+            }
             Reply::Detached(on_err) => {
                 if let Err(err) = result {
                     eprintln!("pill-hub: {on_err}: {err:?}");
                 }
             }
+        }
+    }
+
+    /// Its command was given up before the writer took it: never applied.
+    fn skipped(self) {
+        match self {
+            Reply::WaitCancellable(done) => {
+                let _ = done.send(None);
+            }
+            // Only a cancellable command is ever skipped.
+            other => other.send(Err(Rejected::Failed { error: "the command was given up before it was applied".into() })),
         }
     }
 }
@@ -772,6 +793,8 @@ enum Job {
     /// An index-only write on the writer's connection, between commands:
     /// no row changes, no event, no revision ([`Record::maintain`]).
     Maintain(Maintenance),
+    /// The revisions a rollback left dead ([`Record::record_rollback_rev_gap`]).
+    RevGap(RevGapWrite),
     Tick,
     /// A project's check-in prepared, or none where it could not be: opened
     /// by the tick that follows ([`prepare_check_ins`]).
@@ -783,6 +806,15 @@ enum Job {
 /// One index-only write, run on the writer's connection.
 type Maintenance = Box<dyn FnOnce(&SqliteStore) + Send>;
 
+/// What [`SqliteStore::record_rollback_rev_gap`] is given, and who waits.
+struct RevGapWrite {
+    rollback_id: String,
+    restored_rev: Revision,
+    floor_rev: Revision,
+    at: pill_proto::Millis,
+    done: oneshot::Sender<Result<Revision, String>>,
+}
+
 /// What a frozen record still takes: the demotion that ends a move's copy,
 /// or the resume that calls it off.
 fn thaws(command: &Command) -> bool {
@@ -793,10 +825,48 @@ pub(crate) fn frozen_out() -> Rejected {
     Rejected::conflict("the hub is being copied for its move: try again in a moment")
 }
 
+/// Why nothing is taken where a move ended with nobody able to say whether
+/// the hub went ([`Record::left_unsettled`]).
+pub(crate) const UNSETTLED: &str = "the hub's move was cut short, and it is not known whether the hub moved: start it again";
+
 /// Whether a command was refused only because the record is frozen for a
 /// move's copy: the same command can be sent again once it thaws.
 pub fn is_frozen_out(rejected: &Rejected) -> bool {
     *rejected == frozen_out()
+}
+
+/// Whether a move is copying the hub, or has taken it, read without the
+/// record's handle: held by what outlives none of the writer
+/// ([`Record::moving`]).
+#[derive(Clone)]
+pub(crate) struct Moving {
+    frozen: Arc<std::sync::atomic::AtomicBool>,
+    demoted: Arc<std::sync::atomic::AtomicBool>,
+    unsettled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Moving {
+    /// Whether a move copies the hub now, and will say how it ended.
+    pub(crate) fn is_being_copied(&self) -> bool {
+        self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !self.unsettled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_demoted(&self) -> bool {
+        self.demoted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Refused while the hub is copied for its move, and, with `moved`,
+    /// after. The freeze is read first: a move demotes the record before it
+    /// lets the freeze go, so one of the two is always seen.
+    pub(crate) fn refused(&self, moved: &str) -> Result<(), Rejected> {
+        if self.frozen.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(if self.unsettled.load(std::sync::atomic::Ordering::SeqCst) { Rejected::not_allowed(UNSETTLED) } else { frozen_out() });
+        }
+        if self.is_demoted() {
+            return Err(Rejected::not_allowed(moved));
+        }
+        Ok(())
+    }
 }
 
 /// Where the freeze for a move's copy stands, for whoever waits it out.
@@ -807,6 +877,25 @@ enum Gate {
     /// This copy was demoted: the hub went with the snapshot, and nothing
     /// that waited for a thaw is for this record any more.
     Demoted,
+}
+
+/// Each thaw of a record from here on ([`Record::each_thaw`]).
+pub(crate) struct Thaws(watch::Receiver<Gate>);
+
+impl Thaws {
+    /// Waits for the next: `true` once the record takes commands again
+    /// after a freeze, `false` once this copy is demoted or the record
+    /// gone. A freeze let go before this is asked is one all the same.
+    pub(crate) async fn next(&mut self) -> bool {
+        if self.0.changed().await.is_err() {
+            return false;
+        }
+        let open = match self.0.wait_for(|gate| *gate != Gate::Frozen).await {
+            Ok(gate) => *gate == Gate::Open,
+            Err(_) => false,
+        };
+        open
+    }
 }
 
 /// What [`Record::read_within_wait`] gives: the read, or why it was left
@@ -845,6 +934,9 @@ pub struct Record {
     /// disk at open): the writer drops every tick from then on, one queued
     /// before the demotion too, and [`Record::tick`] queues none.
     demoted: Arc<std::sync::atomic::AtomicBool>,
+    /// Set, with the freeze kept, where it could not be told whether the
+    /// demotion is on disk ([`Record::left_unsettled`]).
+    unsettled: Arc<std::sync::atomic::AtomicBool>,
     /// The freeze as those waiting for it to end see it ([`Record::thawed`]).
     /// Frozen whenever `frozen` is set, and set first: a command refused as
     /// frozen out never finds it open until the freeze is let go.
@@ -876,6 +968,11 @@ pub struct Record {
     /// How many short reads were said to be slow ([`slow_fast_read`],
     /// [`Record::slow_fast_read_count`]).
     slow_fast_reads: Arc<AtomicU64>,
+    /// Who waits for a command to reach the writer's queue, by its id
+    /// ([`Record::wait_queued_for_tests`]).
+    queued_watchers: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    /// Whether anyone does: all a command sent outside tests looks at.
+    has_queued_watchers: Arc<AtomicBool>,
 }
 
 /// How far each project's board has moved, in memory alone: a generation
@@ -1080,6 +1177,7 @@ impl Record {
             gate: Arc::new(watch::Sender::new(if demoted.load(std::sync::atomic::Ordering::SeqCst) { Gate::Demoted } else { Gate::Open })),
             frozen,
             demoted,
+            unsettled: Arc::default(),
             listeners,
             read_depth: Arc::default(),
             fast_read_depth: Arc::default(),
@@ -1091,6 +1189,8 @@ impl Record {
             board_gens,
             board_notify,
             slow_fast_reads: Arc::default(),
+            queued_watchers: Arc::default(),
+            has_queued_watchers: Arc::default(),
         })
     }
 
@@ -1115,6 +1215,7 @@ impl Record {
             clock: Arc::new(crate::clock::SystemClock),
             frozen: Arc::default(),
             demoted: Arc::default(),
+            unsettled: Arc::default(),
             gate: Arc::new(watch::Sender::new(Gate::Open)),
             listeners: Arc::default(),
             read_depth: Arc::default(),
@@ -1127,6 +1228,8 @@ impl Record {
             board_gens: Arc::default(),
             board_notify,
             slow_fast_reads: Arc::default(),
+            queued_watchers: Arc::default(),
+            has_queued_watchers: Arc::default(),
         }
     }
 
@@ -1181,6 +1284,48 @@ impl Record {
         self.write_depth.load(Ordering::Acquire)
     }
 
+    /// Resolves once the command sent as `id` is in the writer's queue,
+    /// whatever else is queued before it ([`Record::write_queue_depth`]
+    /// counts the hub's own writes too). Called before the command is sent;
+    /// one wait at a time for an id. For tests.
+    #[doc(hidden)]
+    pub fn wait_queued_for_tests(&self, id: impl Into<String>) -> oneshot::Receiver<()> {
+        let (tell, told) = oneshot::channel();
+        let mut watchers = self.queued_watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        watchers.insert(id.into(), tell);
+        self.has_queued_watchers.store(true, Ordering::Release);
+        told
+    }
+
+    /// Tells whoever waits for the command `id` that it is queued.
+    fn notify_queued(&self, id: &str) {
+        if !self.has_queued_watchers.load(Ordering::Acquire) {
+            return;
+        }
+        let told = {
+            let mut watchers = self.queued_watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let told = watchers.remove(id);
+            if watchers.is_empty() {
+                self.has_queued_watchers.store(false, Ordering::Release);
+            }
+            told
+        };
+        if let Some(told) = told {
+            let _ = told.send(());
+        }
+    }
+
+    /// Hands a command to the writer, and tells whoever waits for it to be
+    /// queued. Its id is copied only while a test waits for one.
+    fn queue_apply(&self, command: Envelope, reply: Reply, queued: Queued, priority: bool) -> Result<(), std_mpsc::SendError<Job>> {
+        let watched = self.has_queued_watchers.load(Ordering::Acquire).then(|| command.id.clone());
+        self.tx.send(Job::Apply(Box::new(command), reply, queued, priority))?;
+        if let Some(id) = watched {
+            self.notify_queued(&id);
+        }
+        Ok(())
+    }
+
     /// Applies a command. It is checked, applied and committed before this
     /// returns.
     pub async fn apply(&self, command: Envelope) -> Result<Applied, Rejected> {
@@ -1193,7 +1338,7 @@ impl Record {
         // Refused here early, and by the writer for good: a command that got
         // past this as the freeze began is refused when its turn comes.
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
-            return Err(frozen_out());
+            return Err(self.frozen_out());
         }
         let demotes = matches!(command.command, Command::HubDemoted(_));
         let (done, wait) = oneshot::channel();
@@ -1201,16 +1346,38 @@ impl Record {
         // caller stops waiting is still done; only its timing is let go.
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
         let _held = OpHeld(op.clone());
-        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
-        if self.tx.send(Job::Apply(Box::new(command), Reply::Wait(done), queued, priority)).is_err() {
+        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
+        if self.queue_apply(command, Reply::Wait(done), queued, priority).is_err() {
             return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
         }
         let applied = wait.await.unwrap_or_else(|_| Err(Rejected::Failed { error: "the record's writer has stopped".into() }));
         if demotes && applied.is_ok() {
-            self.demoted.store(true, std::sync::atomic::Ordering::SeqCst);
-            self.gate.send_replace(Gate::Demoted);
+            self.found_demoted();
         }
         applied
+    }
+
+    /// The demotion is on disk: this copy is the hub no longer, whatever was
+    /// answered to it.
+    pub(crate) fn found_demoted(&self) {
+        self.demoted.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.gate.send_replace(Gate::Demoted);
+    }
+
+    /// Frozen for good: whether the demotion is on disk could not be told, so
+    /// this copy takes nothing more until the hub's next start looks. Two
+    /// copies never both go on as the hub.
+    pub(crate) fn left_unsettled(&self) {
+        self.unsettled.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_unsettled(&self) -> bool {
+        self.unsettled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Why a frozen record refuses a command now.
+    fn frozen_out(&self) -> Rejected {
+        if self.is_unsettled() { Rejected::not_allowed(UNSETTLED) } else { frozen_out() }
     }
 
     /// Freezes the record for a move's copy, or lets it go. Every write
@@ -1266,6 +1433,12 @@ impl Record {
         open
     }
 
+    /// Every freeze let go from now on, for what has to be said again after
+    /// one; [`Record::thawed`] waits out the one there is.
+    pub(crate) fn each_thaw(&self) -> Thaws {
+        Thaws(self.gate.subscribe())
+    }
+
     /// Whether this copy was demoted by a hub move.
     pub fn is_demoted(&self) -> bool {
         self.demoted.load(std::sync::atomic::Ordering::SeqCst) || *self.gate.borrow() == Gate::Demoted
@@ -1273,6 +1446,20 @@ impl Record {
 
     pub fn is_frozen(&self) -> bool {
         self.frozen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`Record::freeze`], from what cannot wait: a test's callback.
+    #[cfg(test)]
+    pub(crate) fn freeze_now(&self, on: bool) {
+        std::thread::scope(|scope| {
+            scope.spawn(|| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(self.freeze(on)));
+        });
+    }
+
+    /// Whether a move copies or has taken the hub, as this record says it
+    /// from now on ([`Moving`]). It keeps no writer running.
+    pub(crate) fn moving(&self) -> Moving {
+        Moving { frozen: self.frozen.clone(), demoted: self.demoted.clone(), unsettled: self.unsettled.clone() }
     }
 
     /// The hub's time, as the record goes by it.
@@ -1292,6 +1479,35 @@ impl Record {
         self.apply_with_priority(Envelope::new(id, Actor::Hub, command), true).await
     }
 
+    /// Applies one of the commands only the hub may send for a call that
+    /// may be given up while it waits (`cancelled` turning true): `None`
+    /// where it was given up before the writer took it, at once when it
+    /// was given up already. Skipped so, it is never applied: no row
+    /// changes, nothing is let go, and its id is not kept as done, so it
+    /// is no retry of anything. Once the writer took it, it is applied and
+    /// answered as [`Record::hub`] would. Never for a demotion.
+    pub async fn hub_while(&self, id: impl Into<String>, command: Command, cancelled: watch::Receiver<bool>) -> Result<Option<Applied>, Rejected> {
+        debug_assert!(!matches!(command, Command::HubDemoted(_)), "a demotion is applied and waited on");
+        if *cancelled.borrow() {
+            return Ok(None);
+        }
+        if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
+            return Err(self.frozen_out());
+        }
+        let (done, wait) = oneshot::channel();
+        let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
+        let _held = OpHeld(op.clone());
+        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: Some(cancelled) };
+        if self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::WaitCancellable(done), queued, false).is_err() {
+            return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
+        }
+        match wait.await {
+            Ok(Some(applied)) => applied.map(Some),
+            Ok(None) => Ok(None),
+            Err(_) => Err(Rejected::Failed { error: "the record's writer has stopped".into() }),
+        }
+    }
+
     /// Hands one of the commands only the hub may send to the writer and
     /// returns at once, waiting for nothing: for a write whose outcome
     /// nobody acts on (a read noting it was made), kept off the calling
@@ -1305,18 +1521,19 @@ impl Record {
         debug_assert!(!matches!(command, Command::HubDemoted(_)), "a demotion is applied and waited on");
         let on_err = on_err.into();
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
-            eprintln!("pill-hub: {on_err}: {:?}", frozen_out());
+            eprintln!("pill-hub: {on_err}: {:?}", self.frozen_out());
             return;
         }
         // Counted in the writer's queue, but in no call's timing.
-        let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
-        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.tx.send(Job::Apply(Box::new(Envelope::new(id, Actor::Hub, command)), Reply::Detached(on_err), queued, false)) {
+        let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
+        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(on_err), queued, false) {
             eprintln!("pill-hub: {on_err}: the record's writer has stopped");
         }
     }
 
-    /// An index-only write (Memory's curated enrichment): `write` runs on
-    /// the connection that writes, between commands, and changes no row,
+    /// A write beside the rows (Memory's curated enrichment, the boards'
+    /// floors after a rollback): `write` runs on the connection that
+    /// writes, between commands, and changes no row,
     /// appends no event and moves no revision. Refused while the record is
     /// frozen for a move's copy (`RecordError::Stopped`), and never waited
     /// on by a command.
@@ -1330,6 +1547,42 @@ impl Record {
         });
         self.tx.send(Job::Maintain(job)).map_err(|_| RecordError::Stopped)?;
         wait.await.map_err(|_| RecordError::Stopped)?.map_err(RecordError::Store)
+    }
+
+    /// Whether what a rollback undid was put right already
+    /// ([`SqliteStore::rollback_reconciled`]).
+    pub async fn rollback_reconciled(&self, rollback_id: String) -> Result<bool, RecordError> {
+        self.read(move |store| store.rollback_reconciled(&rollback_id)).await
+    }
+
+    /// [`SqliteStore::advance_board_seq_floors`], on the connection that
+    /// writes.
+    pub async fn advance_board_seq_floors(&self, floors: Vec<(ProjectId, u64)>) -> Result<(), RecordError> {
+        self.maintain(move |store| store.advance_board_seq_floors(&floors)).await
+    }
+
+    /// [`SqliteStore::mark_rollback_reconciled`], on the connection that
+    /// writes.
+    pub async fn mark_rollback_reconciled(&self, rollback_id: String, at: pill_proto::Millis) -> Result<(), RecordError> {
+        self.maintain(move |store| store.mark_rollback_reconciled(&rollback_id, at)).await
+    }
+
+    /// [`SqliteStore::record_rollback_rev_gap`], on the connection that
+    /// writes, telling whoever follows the revision where it is now. A job of
+    /// its own, since [`Record::maintain`] moves no revision; refused while
+    /// the record is frozen, as that is.
+    pub async fn record_rollback_rev_gap(&self, rollback_id: String, restored_rev: Revision, floor_rev: Revision, at: pill_proto::Millis) -> Result<Revision, RecordError> {
+        if self.is_frozen() {
+            return Err(RecordError::Stopped);
+        }
+        let (done, wait) = oneshot::channel();
+        self.tx.send(Job::RevGap(RevGapWrite { rollback_id, restored_rev, floor_rev, at, done })).map_err(|_| RecordError::Stopped)?;
+        wait.await.map_err(|_| RecordError::Stopped)?.map_err(RecordError::Store)
+    }
+
+    /// [`SqliteStore::rollback_rev_gaps`].
+    pub async fn rollback_rev_gaps(&self) -> Result<Vec<(Revision, Revision)>, RecordError> {
+        self.read(|store| store.rollback_rev_gaps()).await
     }
 
     /// Reads the record. The closure runs on a connection of its own, inside
@@ -2064,6 +2317,14 @@ fn run(
                 write(&store);
                 say(slow_job("maintain", began.elapsed(), ""));
             }
+            // As a maintenance write: dropped while frozen.
+            Next::Other(Job::RevGap(_)) if frozen.load(std::sync::atomic::Ordering::SeqCst) => {}
+            Next::Other(Job::RevGap(gap)) => {
+                let noted = store.record_rollback_rev_gap(&gap.rollback_id, gap.restored_rev, gap.floor_rev, gap.at).map_err(|err| err.to_string());
+                // Before it is answered, so its caller reads it moved.
+                revision.send_replace(store.revision());
+                let _ = gap.done.send(noted);
+            }
             // Opened by a tick of its own, as any tick runs: after what
             // waits already, never frozen or demoted.
             Next::Other(Job::Prepared(project, prepared)) => {
@@ -2142,13 +2403,20 @@ fn apply_batch(
     let began = Instant::now();
     let mut waited = Duration::ZERO;
     for (command, done, queued) in batch {
-        let Queued { op, _depth: depth, at } = queued;
+        let Queued { op, _depth: depth, at, cancelled } = queued;
         drop(depth);
         waited = waited.max(began.saturating_duration_since(at));
         if let Some(op) = &op {
             op.begin(began);
         }
-        if frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
+        if cancelled.as_ref().is_some_and(|given_up| *given_up.borrow()) {
+            // Given up while it waited: never applied, nothing kept of it,
+            // and no refusal of a freeze that came meanwhile.
+            if let Some(op) = &op {
+                op.finish(Duration::ZERO);
+            }
+            done.skipped();
+        } else if frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
             if let Some(op) = &op {
                 op.finish(Duration::ZERO);
             }
@@ -2372,6 +2640,7 @@ mod tests {
             Command::HubJobObserved(pill_proto::command::JobObserved {
                 job: pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap(),
                 thread: pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap(),
+                turn: None,
             })
         };
         record.hub_detached("job-observed:stopped", observed(), "a read could not be noted");
@@ -2838,7 +3107,7 @@ mod tests {
 
     fn job_of(command: Envelope, priority: bool, depth: &Arc<AtomicUsize>) -> (Job, oneshot::Receiver<Result<Applied, Rejected>>) {
         let (done, wait) = oneshot::channel();
-        let queued = Queued { op: None, _depth: Depth::enter(depth), at: Instant::now() };
+        let queued = Queued { op: None, _depth: Depth::enter(depth), at: Instant::now(), cancelled: None };
         (Job::Apply(Box::new(command), Reply::Wait(done), queued, priority), wait)
     }
 
@@ -2876,6 +3145,7 @@ mod tests {
                 Next::Apply(batch) => batch.iter().map(|(command, ..)| command.id.to_string()).collect::<Vec<_>>().join("+"),
                 Next::Other(Job::Tick) => "tick".into(),
                 Next::Other(Job::Maintain(_)) => "maintain".into(),
+                Next::Other(Job::RevGap(_)) => "rev gap".into(),
                 Next::Other(Job::Barrier(_)) => "barrier".into(),
                 Next::Other(Job::Apply(..)) => "apply alone".into(),
                 Next::Other(Job::Prepared(..)) => "prepared".into(),
@@ -3115,6 +3385,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A test waiting for one command to be queued is told of that one
+    /// alone, while the writer is still held: never of another queued
+    /// before it, sent detached or waited on. Nothing is left watched after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wait_for_a_queued_command_is_told_of_that_command_alone() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let (record, _, _, _, dir) = leased("wait-queued").await;
+        let role = |name: &str| -> Command { serde_json::from_value(serde_json::json!({ "name": "role.create", "args": { "scope": { "kind": "workspace" }, "name": name } })).unwrap() };
+        let (held, holding) = oneshot::channel();
+        let (release, released) = std_mpsc::channel::<()>();
+        let holder = tokio::spawn({
+            let record = record.clone();
+            async move {
+                record
+                    .maintain(move |_| {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        holding.await.unwrap();
+        let send = |id: &'static str| {
+            let (record, command) = (record.clone(), role(id));
+            tokio::spawn(async move { record.hub(id, command).await })
+        };
+        let within = Duration::from_secs(10);
+
+        assert!(!record.has_queued_watchers.load(Ordering::Acquire), "none waits yet");
+        let mut target = record.wait_queued_for_tests("target");
+        let other = record.wait_queued_for_tests("other");
+        let detached = record.wait_queued_for_tests("detached");
+        record.hub_detached("unwatched", role("unwatched"), "a role could not be made");
+        assert_eq!(target.try_recv(), Err(TryRecvError::Empty), "another's detached write is not it");
+        record.hub_detached("detached", role("detached"), "a role could not be made");
+        tokio::time::timeout(within, detached).await.expect("a detached write is told of too").unwrap();
+        let other_sent = send("other");
+        tokio::time::timeout(within, other).await.expect("the other is queued").unwrap();
+        assert_eq!(record.write_queue_depth(), 3);
+        assert_eq!(target.try_recv(), Err(TryRecvError::Empty), "nor is another's command");
+        assert!(record.has_queued_watchers.load(Ordering::Acquire), "still waited for");
+
+        let target_sent = send("target");
+        tokio::time::timeout(within, target).await.expect("told while the writer is held").unwrap();
+        assert_eq!(record.write_queue_depth(), 4, "the writer has taken none of them");
+        assert!(!record.has_queued_watchers.load(Ordering::Acquire), "none waits any more");
+        assert!(record.queued_watchers.lock().unwrap().is_empty());
+
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        other_sent.await.unwrap().unwrap();
+        target_sent.await.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Members' commands are applied under one commit up to the most a
     /// commit takes, in the order sent.
     #[test]
@@ -3343,6 +3669,141 @@ mod tests {
             read.await.unwrap().unwrap();
         }
         assert!(!ran.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 3a P2-1b: a command sent with `hub_while` whose call is given
+    /// up while it waits in the writer's queue, behind an earlier write, is
+    /// never applied (`Ok(None)`): the store is as the earlier write left
+    /// it, and its id is not kept as done, so the same id sent again is
+    /// applied afresh. Given up before it is sent, it is never queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_given_up_while_queued_is_never_applied() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-hub-while-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let record = open_at(&dir, &path, clock);
+        let me = Actor::Member { member: owner };
+        let send = |id: &str, name: &str, args: serde_json::Value| {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = made(send("p", "project.create", serde_json::json!({ "name": "Ops" })).await);
+        let thread: pill_proto::ThreadId = made(send("t", "thread.create", serde_json::json!({ "project": project, "title": "Worker" })).await).parse().unwrap();
+        let holds = |holds_work: bool| Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None });
+        let holds_work = |record: Record, thread: pill_proto::ThreadId| async move { record.read(move |s| s.find::<pill_proto::Thread>(thread.as_str())).await.unwrap().unwrap().holds_work };
+
+        // Given up before it is sent: answered at once, never queued.
+        let (give_up, given_up) = watch::channel(true);
+        assert_eq!(record.hub_while("while-0", holds(true), given_up).await.map(|a| a.is_some()), Ok(false));
+        assert!(!holds_work(record.clone(), thread.clone()).await);
+
+        // The writer held busy; an earlier write queued; then this one.
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (h, i) = (held.clone(), inside.clone());
+        let blocker = {
+            let record = record.clone();
+            tokio::spawn(async move {
+                record
+                    .maintain(move |_| {
+                        i.store(true, Ordering::SeqCst);
+                        while h.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        until("the writer held", || inside.load(Ordering::SeqCst)).await;
+        let earlier = {
+            let (record, command) = (record.clone(), holds(true));
+            tokio::spawn(async move { record.hub("earlier", command).await })
+        };
+        until("the earlier write queued", || record.write_queue_depth() == 1).await;
+        drop(give_up);
+        let (give_up, given_up) = watch::channel(false);
+        let skipped = {
+            let (record, command) = (record.clone(), holds(false));
+            tokio::spawn(async move { record.hub_while("while-1", command, given_up).await })
+        };
+        until("queued behind it", || record.write_queue_depth() == 2).await;
+        give_up.send_replace(true);
+        held.store(false, Ordering::SeqCst);
+        blocker.await.unwrap().unwrap();
+        assert!(matches!(earlier.await.unwrap().map(|a| a.output), Ok(pill_proto::Output::Done)), "the earlier write applied");
+        assert_eq!(skipped.await.unwrap().map(|a| a.is_some()), Ok(false), "given up while queued: never applied");
+        assert_eq!(record.write_queue_depth(), 0);
+        assert!(holds_work(record.clone(), thread.clone()).await, "the store as the earlier write left it");
+
+        // Its id was not kept as done: the same id again is applied afresh.
+        let again = record.hub("while-1", holds(false)).await.unwrap();
+        assert!(!again.replayed && matches!(again.output, pill_proto::Output::Done), "{again:?}");
+        assert!(!holds_work(record.clone(), thread.clone()).await);
+        // Not given up: applied and answered as `hub` would.
+        let (_keep, open) = watch::channel(false);
+        let applied = record.hub_while("while-2", holds(true), open).await.unwrap().expect("applied");
+        assert!(matches!(applied.output, pill_proto::Output::Done), "{applied:?}");
+        assert!(holds_work(record.clone(), thread).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 3a blind audit m4: a `hub_while` command queued before a freeze
+    /// began, taken after it: given up meanwhile it is skipped (`Ok(None)`),
+    /// never refused as frozen out; not given up, it is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_given_up_behind_a_freeze_is_skipped_not_refused() {
+        let (record, dir) = a_record("hub-while-frozen");
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocker = {
+            let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
+            tokio::spawn(async move {
+                record
+                    .maintain(move |_| {
+                        inside.store(true, Ordering::SeqCst);
+                        while held.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        until("the writer held", || inside.load(Ordering::SeqCst)).await;
+        let send = |id: &'static str, given_up: watch::Receiver<bool>| {
+            let record = record.clone();
+            let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+            let command = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread, holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None });
+            tokio::spawn(async move { record.hub_while(id, command, given_up).await })
+        };
+        let (give_up, given_up) = watch::channel(false);
+        let (_keep, waited_for) = watch::channel(false);
+        let skipped = send("given-up", given_up);
+        let refused = send("waited-for", waited_for);
+        until("both queued", || record.write_queue_depth() == 2).await;
+        let freeze = {
+            let record = record.clone();
+            tokio::spawn(async move { record.freeze(true).await })
+        };
+        until("frozen", || record.is_frozen()).await;
+        give_up.send_replace(true);
+        held.store(false, Ordering::SeqCst);
+        blocker.await.unwrap().unwrap();
+        freeze.await.unwrap();
+        assert_eq!(skipped.await.unwrap().map(|applied| applied.is_some()), Ok(false), "given up: skipped");
+        let refused = refused.await.unwrap();
+        assert!(refused.as_ref().is_err_and(is_frozen_out), "{refused:?}");
+        assert_eq!(record.write_queue_depth(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

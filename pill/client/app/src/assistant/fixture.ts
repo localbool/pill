@@ -5,7 +5,7 @@
 
 import { setFixture } from "./data";
 import type { ContactThread, Fixture, ThreadMessage, ThreadPage } from "./data";
-import { TIER_NAME, capsOf, handleKindFor, lineLabel, normalHandle, targetGroups, targetWords } from "./logic";
+import { TIER_NAME, capsOf, handleKindFor, lineLabel, normalHandle, targetGone, targetGroups, targetWords } from "./logic";
 import type { Tier } from "./logic";
 import { fixtureClock } from "./clock";
 import { GROUP_MEMBERS_MOST, UNPROVEN_SENDER_KIND, lineOwnAddresses, sameHandle } from "../chat/group";
@@ -31,10 +31,25 @@ export interface FixtureOptions {
   /** A sender who says she's Sara, matching the name-only pre-approval. `handle`: she was pre-approved by a plain handle
    * instead, and two senders have it, one as a username and one as an account's ID. `moved`: matched by her name, before
    * her pre-approval was given a phone number that is not this sender's. `name`: by name only, though `sms`.
-   * `handle` with `sms`: one sender, whose number she was pre-approved by with no kind given. */
-  claim?: boolean | "name" | "handle" | "moved";
-  /** Where Sara's pre-approval runs is gone from Places (its sandbox provider removed since). */
-  lostPlace?: boolean;
+   * `handle` with `sms`: one sender, whose number she was pre-approved by with no kind given. `exact`: by the very number
+   * this sender wrote from, as one held while where it runs is gone. `username`: the same on Telegram, by the username it
+   * vouched for beside the account's ID. `second`: by that number too, another pre-approval than `true`'s. `renamed`:
+   * matched by her name, before her pre-approval, which has no handle, was given another. `blank`: neither says a name. */
+  claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second" | "renamed" | "blank";
+  /** With `claim`: Not them was said of the match the request still names. `sms`: of an SMS, all they wrote. `since`: of an
+   * SMS, and they have written by more since. `proven`: of more than an SMS. */
+  notThem?: "sms" | "since" | "proven";
+  /** With `claim: true`: as Yes or Not them is said, the hub has found another match already, `second`'s. */
+  claimMoves?: boolean;
+  /** How long the hub takes to answer a command, in ms: at once, left out. */
+  slow?: number;
+  /** Where Sara's pre-approval runs is gone from Places (its sandbox provider removed since), and Sam's assistant's too.
+   * `named`: hers is a place still known by name, on a machine removed since. */
+  lostPlace?: boolean | "named";
+  /** Nothing in Places at all, no sandbox provider and no machine: nowhere to choose. */
+  noPlaces?: boolean;
+  /** The machines and places not read yet, though the workspace is. */
+  placesUnread?: boolean;
   /** Nothing waiting and no one pre-approved. */
   empty?: boolean;
   /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, in its own words. */
@@ -82,7 +97,8 @@ export function remove(): void {
   setFixture(null);
 }
 
-function build(opts: FixtureOptions): Fixture {
+function build(asked: FixtureOptions): Fixture {
+  const opts: FixtureOptions = asked.noPlaces ? { ...asked, noProviders: true, noVm: true } : asked;
   const now = Date.now();
   // One day for every time below, so their order holds at any hour (a time per call shifted alone reordered them).
   const { today, ago } = fixtureClock(now, LATEST);
@@ -101,8 +117,9 @@ function build(opts: FixtureOptions): Fixture {
   const WEEKEND = id("ctc", 8);
   const BUILDING = id("ctc", 9);
   const PRIYA = id("ctc", 10);
-  const APV_SARA = id("apv", 1);
+  const APV_SARA = id("apv", opts.claim === "second" ? 3 : 1);
   const APV_HADDAD = id("apv", 2);
+  const APV_SECOND = id("apv", 3);
   const SAFE = opts.noProviders ? (opts.noVm ? null : `vm:${NOD_MAC}`) : `sandbox:${SBX_BOAT}`;
 
   const workspace: Row = {
@@ -116,10 +133,12 @@ function build(opts: FixtureOptions): Fixture {
       ? []
       : [
           { id: SBX_BOAT, name: "boat.dev", kind: "integrated", plugin: "boat.dev", fields: {}, added_at: ago(30, 9, 0) },
-          { id: SBX_HOME, name: "Home Offbox", kind: "custom", plugin: "pill-sandbox-home", fields: {}, added_at: ago(20, 9, 0) },
+          { id: SBX_HOME, name: "Home Offbox", kind: "custom", plugin: "pill-sandbox-home", capabilities: { endpoint: true, resume: true, isolated: true }, fields: {}, added_at: ago(20, 9, 0) },
+          // It runs jobs alone, so no one's assistant is ever offered it.
+          { id: id("sbx", 3), name: "Job pool", kind: "custom", plugin: "pill-sandbox-jobs", capabilities: { endpoint: false, isolated: true }, fields: {}, added_at: ago(10, 9, 0) },
         ],
   };
-  const nodes: Row[] = [
+  const nodes: Row[] = opts.noPlaces ? [] : [
     { id: NOD_MAC, name: "Alex's Mac", os: "macOS 27", state: "running", revoked: false, carries: { skills: [], tool_servers: [], harnesses: [], isolation: opts.noVm ? [] : ["vm"] } },
     { id: NOD_HOME, name: "Home Server", os: "Ubuntu 26.04", state: "running", revoked: false, carries: { skills: [], tool_servers: [], harnesses: [], isolation: opts.noVm ? [] : ["vm"] } },
   ];
@@ -167,7 +186,7 @@ function build(opts: FixtureOptions): Fixture {
       id: SAM,
       name: "Sam",
       addresses: [{ channel: "iMessage", address: "+1 555 010 0120", kind: "phone" }],
-      access: access("trusted", opts.noVm ? `node:${NOD_HOME}` : `vm:${NOD_HOME}`, { approved_at: ago(56, 10, 0), agent: { addresses: [{ channel: "iMessage", address: "sam.agent@example.com", kind: "email" }], note: "Linked 15 Nov" } }),
+      access: access("trusted", opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noVm ? `node:${NOD_HOME}` : `vm:${NOD_HOME}`, { approved_at: ago(56, 10, 0), agent: { addresses: [{ channel: "iMessage", address: "sam.agent@example.com", kind: "email" }], note: "Linked 15 Nov" } }),
     },
     { id: ALI, name: "Ali Karim", addresses: [{ channel: "Telegram", address: "@ali_karim", kind: "username" }], access: access("custom", SAFE, { caps: { auto_reply: true, public_lookups: true, memory: "read", run_tools: true, a2a_enabled: false, hive_mind: "with_owner" } }) },
     // Fine-tuned into the Trusted circle and kept private from other contacts (AHM-S4).
@@ -401,14 +420,20 @@ function build(opts: FixtureOptions): Fixture {
           ? [
               {
                 id: id("arq", 4),
-                line: "iMessage",
+                line: opts.claim === "username" ? "Telegram" : "iMessage",
                 conversation: { kind: "direct" },
-                from: { kind: "phone", address: "+1 555 010 0188" },
+                from: opts.claim === "username" ? { kind: "user_id", address: "7123456789" } : { kind: "phone", address: "+1 555 010 0188" },
+                ...(opts.claim === "username" ? { from_handle: "@Sara_K" } : {}),
                 // An SMS says no name: hers is told by the number alone.
-                ...(opts.sms && opts.claim !== "name" ? {} : { name: "Sara" }),
+                ...(opts.sms && opts.claim !== "name" ? {} : { name: opts.claim === "blank" ? " " : "Sara" }),
                 state: "waiting",
                 maybe: APV_SARA,
-                held: [{ ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms ? { transport: "basic" } : {}) }],
+                ...(opts.notThem ? { not_them: [APV_SARA] } : {}),
+                ...(opts.notThem === "proven" ? { not_them_proven: [APV_SARA] } : {}),
+                held: [
+                  ...(opts.notThem === "since" ? [{ ...held("Sara here", today(9, 45), "+1 555 010 0188"), transport: "basic" }] : []),
+                  { ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms || opts.notThem === "sms" ? { transport: "basic" } : {}) },
+                ],
                 first_seen: today(9, 46),
                 last_seen: today(9, 46),
               },
@@ -490,7 +515,8 @@ function build(opts: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: opts.claim === "handle" && !opts.sms ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.sms && opts.claim !== "name" ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || opts.claim === "second" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" || opts.claim === "renamed" ? "Sara B" : opts.claim === "blank" ? " " : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        ...(opts.claimMoves ? [{ id: APV_SECOND, line: "iMessage", handle: { kind: "phone", address: "+15550100188" }, name_hint: "Sara B", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 17, 0) }] : []),
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -518,7 +544,7 @@ function build(opts: FixtureOptions): Fixture {
   const rows: Record<string, Row[]> = {
     workspace: [workspace],
     node: nodes,
-    place: [],
+    place: opts.lostPlace === "named" ? [{ id: id("plc", 9), name: "Studio Mac", kind: "node", node: id("nod", 9) }] : [],
     channel: opts.firstTime ? [] : channels,
     contact: opts.firstTime ? [] : contacts,
     thread: opts.firstTime ? [] : threadRows,
@@ -531,7 +557,7 @@ function build(opts: FixtureOptions): Fixture {
   const undos = new Map<string, () => void>();
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   const find = (kind: string, key: string, field = "id") => rows[kind]!.find((r) => String(r[field]) === key);
-  const groups = () => targetGroups((rows.workspace![0]!.sandbox_providers as Row[]) ?? [], rows.node!);
+  const groups = () => targetGroups((rows.workspace![0]!.sandbox_providers as Row[]) ?? [], rows.node!, null, rows.place);
   const log = (summary: string, subject: Row, undo: (() => void) | null): string => {
     const e: Row = { id: id("aud"), at: Date.now(), by: { kind: "member", member: id("mem", 1) }, summary, subject, ...(undo ? { undo: { rows: [] } } : {}) };
     if (undo) undos.set(String(e.id), undo);
@@ -569,13 +595,18 @@ function build(opts: FixtureOptions): Fixture {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("That request is no longer waiting.");
         if (r.maybe && !a.confirm_preapproval && !a.access) return no("Confirm the handle first.");
+        if (opts.claimMoves && a.confirm_preapproval && r.maybe === APV_SARA) r.maybe = APV_SECOND;
         // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
         const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
         if (a.confirm_preapproval && !p) return no("No pre-approval matches this sender.");
+        if (p && a.preapproval && a.preapproval !== p.id) return no("this could be someone else now: look again");
+        // Another place chosen beside the one shown is where they run; the pre-approval keeps its own.
+        const instead = p && a.preapproval && a.runs_at ? String(a.runs_at) : null;
+        if (p && targetGone(instead ?? String(p.runs_at), groups(), rows.place, rows.node)) return no("where they were to run is no longer available: choose another place for that pre-approval first");
         const acc = accessOf(p ?? a.access);
         // As the hub (`reduce/assistant.rs` approve): a place is needed only by one who gets access here, someone new
         // or a holder with none yet; You, and a holder who keeps their access, run where they run.
-        const runs = ((p?.runs_at ?? a.runs_at) as string | undefined) ?? SAFE;
+        const runs = ((instead ?? p?.runs_at ?? a.runs_at) as string | undefined) ?? SAFE;
         const from = r.from as Row;
         const conv = r.conversation as Row;
         // Only the messages named are released, where any is: the rest stay waiting, and none of their later SMS is let in.
@@ -772,6 +803,9 @@ function build(opts: FixtureOptions): Fixture {
       case "assistant.request.dismiss_match": {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("that request is not waiting");
+        // Another took its place since the page read it.
+        if (opts.claimMoves && r.maybe === APV_SARA) r.maybe = APV_SECOND;
+        if (a.preapproval && a.preapproval !== r.maybe) return no("this could be someone else now: look again");
         r.match_dismissed = true;
         return yes;
       }
@@ -828,6 +862,10 @@ function build(opts: FixtureOptions): Fixture {
       case "contact.update": {
         const c = find("contact", String(a.contact));
         if (!c) return no("No such contact.");
+        // Logged where it changes, undoable, as the hub logs it; its answer names no entry.
+        if (typeof a.cards_public_links === "boolean" && a.cards_public_links !== (c.cards_public_links !== false)) {
+          log(`${c.name}: sharing public pill.link cards turned ${a.cards_public_links ? "on" : "off"}`, subject(c), keep("contact", c));
+        }
         if (a.cards_public_links === false) c.cards_public_links = false;
         else if (a.cards_public_links === true) delete c.cards_public_links;
         return yes;
@@ -893,5 +931,5 @@ function build(opts: FixtureOptions): Fixture {
     return { media_type: "image/png", bytes_b64: PNG };
   };
 
-  return { rows: rows as unknown as Fixture["rows"], threads, apply, attachment };
+  return { rows: rows as unknown as Fixture["rows"], ...(opts.placesUnread ? { placesUnread: true } : {}), ...(opts.slow ? { slow: opts.slow } : {}), threads, apply, attachment };
 }

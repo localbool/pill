@@ -17,11 +17,11 @@
 //! the start of a turn that waits for a stopped turn to be cleared up,
 //! holds up that thread's orders and no other's.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::{ProjectId, ThreadId};
+use pill_proto::{ProjectId, ThreadId, TurnId};
 use pill_proto::wire::{
     AnswerOrder, Applied, ArchiveThread, AskAnswer, CreateThread, HubFrame, NodeFrame, Opening, HarnessOrder, Settings, StartTurn, Steer, ThreadOrder,
     ToolCatalog, ToolsOrder, ToolsRef, TOOL_CATALOG_MISSING,
@@ -1191,20 +1191,20 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
     // Installing a harness can take minutes: it does not hold up the frames
     // behind it.
     if let HubFrame::Harness(order) = frame {
+        // One install of a harness at a time, on every node: a second order
+        // for it (or a turn that needs it) waits for this one instead of
+        // meeting the engine's "already installing". Its place is taken
+        // here, on the line, not in the task: tasks begin in any order, and
+        // the older of two versions ordered would be installed last.
+        let place = node.shared.harness_installs.line_up(&order.harness);
         let node = node.clone();
         tokio::spawn(async move {
             // Being taken until it is answered: the same order sent again
             // meanwhile (the hub came back) is answered by this one.
             let _applying = applying;
-            // One install of a harness at a time, on every node: a second
-            // order for it (or a turn that needs it) waits for this one
-            // instead of meeting the engine's "already installing".
-            let lock = node.shared.harness_installs.of(&order.harness);
             let result = {
-                let (_one, waited) = match lock.try_lock() {
-                    Ok(one) => (one, false),
-                    Err(_) => (lock.lock().await, true),
-                };
+                let waited = place.waited;
+                let _one = place.turn.await;
                 // What it waited for may have put the harness there: a
                 // command of the member's own is not run a second time.
                 let met = if waited { order_met(&node, &order).await } else { None };
@@ -2623,6 +2623,11 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         })
     }, &message.attachments);
     let after = new_turn.then(journal_tail).flatten();
+    // The message's turn is this run's to begin from here, never one's still
+    // watched from before: that one, dropped later, lets go of nothing.
+    if !message.steer {
+        node.shared.watched_runs.replaced(&row.thread, &message.id);
+    }
     let queued = node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": command })).await?;
     if *into_running && let Some(id) = queued.get("commandId").and_then(Value::as_str) {
         node.shared.told_steer_queued(&row.thread, &message.id, id);
@@ -2630,10 +2635,10 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
     if new_turn {
         *new_turn_command = queued.get("commandId").and_then(Value::as_str).map(str::to_owned);
         if let (Some(command), Some(after)) = (new_turn_command.clone(), after) {
-            threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after)));
+            threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after).on(&row.harness, row.model.as_deref())));
         }
     } else if let (Some(command), Some(after)) = (queued.get("commandId").and_then(Value::as_str), into_turn) {
-        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).into_running()));
+        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).on(&row.harness, row.model.as_deref()).into_running()));
     }
     // A run the engine takes is only queued: one it then refuses (its
     // harness not resolved, its session not started) begins no turn and
@@ -2648,7 +2653,12 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         match node.engine.run_taken_until(&row.chat, id, within, stopped).await {
             // Cancelled or superseded after it was taken: the turn's
             // own end says the rest, as before.
-            engine::RunTaken::Taken | engine::RunTaken::Dropped(_) => {}
+            engine::RunTaken::Taken => {}
+            engine::RunTaken::Dropped(_) => {
+                if let Some(turn_id) = &message.turn_id {
+                    turn_gone(node, &row.thread, &message.id, turn_id);
+                }
+            }
             engine::RunTaken::Refused(why) => {
                 // Whatever the engine kept of the message (its transcript
                 // may show it), the hub asking for it again runs it again.
@@ -2660,10 +2670,12 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
                 // this in the line): the run must not begin after it.
                 if stopped.is_stopped() && node.engine.cancel_waiting_run(&row.chat, id, &message.id) {
                     tracing::info!(thread = %row.thread, message = %message.id, "the thread was stopped before the engine took up its run: the run is dropped");
-                    watch_run(node, row, &message.id, id);
+                    // Its turn is let go on this answer, once: by the time
+                    // the engine drops it, the message may wait in another.
+                    watch_run(node, row, &message.id, id, None);
                     return Ok(Gave::CancelledPending);
                 }
-                watch_run(node, row, &message.id, id);
+                watch_run(node, row, &message.id, id, message.turn_id.clone());
             }
         }
     }
@@ -2747,12 +2759,112 @@ tokio::task_local! {
 pub(crate) const RUN_WATCHED_EVERY: Duration = Duration::from_millis(250);
 pub(crate) const RUN_WATCHED_FOR: Duration = Duration::from_secs(10 * 60);
 
+/// The record's turn `message` starts, as last asked for: the hub may have
+/// asked for it in another since it was first given. None where it says none
+/// or cannot be read: its turn's marks then name none, as an older node's.
+fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
+    store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
+}
+
+/// The runs watched now ([`watch_run`]), at most one of each thread's
+/// message: the last given for it. Each knows the record's turn it is to
+/// begin, which the message's row does not say of a run given before the one
+/// it waits for now.
+#[derive(Default)]
+pub(crate) struct WatchedRuns(Mutex<HashMap<(ThreadId, String), WatchedRun>>);
+
+struct WatchedRun {
+    /// The engine's command for it.
+    command: String,
+    /// The record's turn let go if the engine drops it. None where it names
+    /// none, or where whoever gave it lets that turn go.
+    turn_id: Option<TurnId>,
+}
+
+impl WatchedRuns {
+    fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), WatchedRun>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `message`'s run, given as `command`, is watched until what this
+    /// returns is let go. It takes the place of any before it.
+    fn watch(self: &Arc<Self>, thread: &ThreadId, message: &str, command: &str, turn_id: Option<TurnId>) -> Watched {
+        let of = (thread.clone(), message.to_owned());
+        self.runs().insert(of.clone(), WatchedRun { command: command.to_owned(), turn_id });
+        Watched { runs: self.clone(), of, command: command.to_owned() }
+    }
+
+    /// `message` is given to the engine anew: the run watched for it, if
+    /// any, is not the one its turn waits for.
+    fn replaced(&self, thread: &ThreadId, message: &str) {
+        self.runs().remove(&(thread.clone(), message.to_owned()));
+    }
+
+    /// `message` was asked for in another of the record's turns, and nothing
+    /// was given anew: the run watched for it is to begin that one.
+    fn asked_in(&self, thread: &ThreadId, message: &str, turn_id: &TurnId) {
+        if let Some(run) = self.runs().get_mut(&(thread.clone(), message.to_owned())) {
+            run.turn_id = Some(turn_id.clone());
+        }
+    }
+}
+
+/// One run's place in [`WatchedRuns`], left as this is dropped.
+struct Watched {
+    runs: Arc<WatchedRuns>,
+    of: (ThreadId, String),
+    command: String,
+}
+
+impl Watched {
+    /// The record's turn this run is to begin, as last asked for: none once
+    /// another run was given for its message.
+    fn turn(&self) -> Option<TurnId> {
+        self.runs.runs().get(&self.of).filter(|run| run.command == self.command).and_then(|run| run.turn_id.clone())
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let mut runs = self.runs.runs();
+        if runs.get(&self.of).is_some_and(|run| run.command == self.command) {
+            runs.remove(&self.of);
+        }
+    }
+}
+
+/// What a thread is told of `message`, asked for in the record's turn `now`
+/// and in the engine already: `renamed` is the turn it was asked for in
+/// before, where that is another. Not renamed, it was asked for in this very
+/// one: none is said only of a message that named none.
+pub(crate) fn turn_now(message: String, renamed: Option<Option<TurnId>>, now: TurnId) -> threads::Note {
+    let was = renamed.unwrap_or_else(|| Some(now.clone()));
+    threads::Note::TurnNow { message, was, now }
+}
+
+/// The record's turn `turn_id` that `message` was to begin was let go before
+/// it began, as far as the node knows: neither the message, shown late, nor
+/// the next turn the node begins by itself is taken for it. A turn it did
+/// begin keeps its name.
+fn turn_gone(node: &Arc<Node>, thread: &ThreadId, message: &str, turn_id: &TurnId) {
+    if turn_of(node.store(), thread, message).as_ref() == Some(turn_id)
+        && let Err(err) = node.store().set_message_turn(thread, message, None)
+    {
+        tracing::warn!(%thread, %message, error = %err, "the message of a turn never begun still names it");
+    }
+    threads::note(node, thread, threads::Note::TurnGone { message: message.to_owned(), turn_id: turn_id.clone() });
+}
+
 /// Watch a run whose turn was said to have begun before the engine took it
 /// up. When the engine refuses it, the turn is ended as failed, with the
 /// engine's reason, and the message is run again when the hub asks for it
-/// again. The watch ends when the engine takes the run, after
+/// again. When the engine drops it (stopped, or another put in its place),
+/// the turn it was to begin is let go ([`turn_gone`]): `turn_id`, or the one
+/// its message was asked for in since, never one a later run is to begin
+/// ([`WatchedRuns`]). The watch ends when the engine takes the run, after
 /// [`RUN_WATCHED_FOR`], when the node stops, or when the thread is gone.
-fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
+fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str, turn_id: Option<TurnId>) -> tokio::task::JoinHandle<()> {
+    let watched = node.shared.watched_runs.watch(&row.thread, message, command, turn_id);
     let node = Arc::downgrade(node);
     let (thread, chat, message, command) = (row.thread.clone(), row.chat.clone(), message.to_owned(), command.to_owned());
     tokio::spawn(async move {
@@ -2773,7 +2885,14 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
                     if let Err(err) = node.store().run_refused(&thread, &message) {
                         tracing::warn!(%thread, %message, error = %err, "a refused run's message could not be marked to run again");
                     }
-                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why) });
+                    let turn_id = turn_of(node.store(), &thread, &message);
+                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why), turn_id });
+                    return;
+                }
+                Ok(Some(engine::RunTaken::Dropped(_))) => {
+                    if let Some(turn_id) = watched.turn() {
+                        turn_gone(&node, &thread, &message, &turn_id);
+                    }
                     return;
                 }
                 Ok(Some(_)) => return,
@@ -2787,7 +2906,7 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
             drop(node);
             tokio::time::sleep(RUN_WATCHED_EVERY).await;
         }
-    });
+    })
 }
 
 /// Follow-up 14B M5: a steer told the lazy harness's note that begins a
@@ -2921,14 +3040,101 @@ where
 /// slots' (one left draining too): where its runs go changes, and a process
 /// goes on where it was started.
 async fn end_all_processes(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<()> {
-    let mut chats = std::collections::BTreeSet::from([row.chat.clone()]);
-    chats.extend(node.store().harness_sessions(&row.thread)?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
-    for chat in chats {
+    for chat in chats_of(node, row)? {
         if let Some(ended) = end_if_live(node.engine.has_process(&chat), || node.engine.end_processes(&chat)).await? {
             tracing::info!(thread = %row.thread, chat, ended, "a process of the thread's is ended: where the thread runs changed");
         }
     }
     Ok(())
+}
+
+/// The chats a thread's processes are up in: its own, and each of its slots'.
+fn chats_of(node: &Node, row: &ThreadRow) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let mut chats = std::collections::BTreeSet::from([row.chat.clone()]);
+    chats.extend(node.store().harness_sessions(&row.thread)?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
+    Ok(chats)
+}
+
+/// [`end_all_processes`] as a VM comes to write the folder `row` works in:
+/// one still up after it ([`ended_or_error`]) is an error.
+async fn end_all_for_vm(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<()> {
+    end_all_for_vm_by(node, row, |chat| node.engine.has_process(chat)).await
+}
+
+/// [`end_all_for_vm`], `up` saying whether a chat has a process.
+async fn end_all_for_vm_by(node: &Arc<Node>, row: &ThreadRow, up: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    ended_or_error(&row.thread, || chats_of(node, row), || end_all_processes(node, row), up).await
+}
+
+/// How long a run seen just after a thread's processes were ended has to go
+/// by itself, and how often it is looked at ([`ended_or_error`]).
+const RUN_SETTLES_WITHIN: Duration = Duration::from_millis(300);
+const RUN_SETTLES_EVERY: Duration = Duration::from_millis(10);
+
+/// Ends what `thread` has up in its `chats` with `end`, and an error where
+/// one is still up after it ([`none_left_up`]). `end` ends the runs it finds
+/// as it is called and waits seconds for them. One still up may be a run the
+/// engine took up since: it is refused before it starts anything
+/// (`Shared::before_run`) and gone in a moment, so it is given one
+/// ([`RUN_SETTLES_WITHIN`]). Still there, it is ended as any other, once
+/// more, and given that moment again; a process that outlives both is stuck.
+async fn ended_or_error<F>(thread: &ThreadId, chats: impl Fn() -> anyhow::Result<std::collections::BTreeSet<String>>, end: impl Fn() -> F, up: impl Fn(&str) -> bool) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = anyhow::Result<()>>,
+{
+    for _ in 0..2 {
+        end().await?;
+        let until = tokio::time::Instant::now() + RUN_SETTLES_WITHIN;
+        loop {
+            if !chats()?.iter().any(|chat| up(chat)) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(RUN_SETTLES_EVERY).await;
+        }
+    }
+    none_left_up(thread, &chats()?, up)
+}
+
+/// An error where a process of `thread`'s is still up in one of `chats`.
+fn none_left_up(thread: &ThreadId, chats: &std::collections::BTreeSet<String>, up: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    if let Some(chat) = chats.iter().find(|chat| up(chat)) {
+        tracing::warn!(%thread, chat, "a process on the machine did not end in time: the turn that needs an Isolated VM does not begin");
+        anyhow::bail!("a process of the thread {thread} on this machine did not end in time, and the turn runs in an Isolated VM only once it has");
+    }
+    Ok(())
+}
+
+/// Ends every process that the helpers under `thread`, at any depth, have up
+/// on this machine, as `thread` comes to run in an Isolated VM: they work in
+/// the folder its guest now writes, and none starts here from then on
+/// ([`crate::node::Shared::isolated_ancestor`]). A helper in a VM of its own
+/// is left as it is. One that cannot be ended fails the turn, which ends them
+/// again when it is next asked: the thread is not settled in before. This
+/// machine's git is done keeping the end of a turn ended so by then, or never
+/// keeps it ([`crate::checkpoints::left_to_vm`]).
+async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result<()> {
+    for helper in node.store().helpers_under(thread)? {
+        if !node.shared.is_vm_isolated(&helper.thread) {
+            end_all_for_vm(node, &helper).await?;
+            anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
+        }
+    }
+    Ok(())
+}
+
+/// Settles a thread kept in an Isolated VM in it, once nothing of it is left
+/// on this machine: every process of its own ended (`up` says whether a chat
+/// has one), this machine's git done with its last turn's end (waited for at
+/// most `wait`), and the same of its bare helpers ([`end_bare_helpers`]). An
+/// error leaves it unsettled, so its next turn does all of it again.
+async fn settle_in_vm(node: &Arc<Node>, row: &ThreadRow, wait: Duration, up: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    end_all_for_vm_by(node, row, up).await?;
+    anyhow::ensure!(crate::checkpoints::left_to_vm_within(&row.thread, wait).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", row.thread);
+    end_bare_helpers(node, &row.thread).await?;
+    node.shared.vm.settle_in(row.thread.as_str()).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))
 }
 
 /// [`end_if_live`] for a process whose background work (`held`) ends with
@@ -2967,6 +3173,7 @@ fn owe_skills_restart(thread: &ThreadId) {
 async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) -> anyhow::Result<bool> {
     // The stops of its thread that arrived after it did ([`crate::staging::Stops`]).
     let mut stopped = node.staging_stops.watch(&order.id, &order.thread);
+    let turn_id = order.turn_id();
     let held = row_of(node, &order.thread)?;
     // The harness the turn runs in: the hub's word for it, every turn (an
     // older hub says none: the one the thread was made in). A thread the
@@ -2987,6 +3194,16 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         .as_ref()
         .filter(|handoff| handoff.drains && harness_changed)
         .map(|handoff| crate::handoff::KeptOnRefusal { node: node.clone(), thread: row.thread.clone(), slot_id: pill_proto::wire::foreground_slot(&held.harness), harness: held.harness.clone(), generation: handoff.generation, armed: true });
+    // A turn on the machine for a thread under one in an Isolated VM: its run
+    // would be refused as it starts ([`crate::node::Shared::before_run`]).
+    // Refused here, before anything is written, this machine's git runs in the
+    // folder they share or the hub is told that it began.
+    if order.isolated.is_none()
+        && let Some(why) = node.shared.bare_refusal(&row.thread)
+    {
+        tracing::warn!(thread = %row.thread, "{why}");
+        anyhow::bail!(why);
+    }
     // Never a model of one provider's family in another's account harness
     // (Antigravity bans an account used with another harness): refused
     // before anything is written, whichever harness was said or held, on the
@@ -3246,8 +3463,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             vm_stopped(&node.shared.vm, key, &mut stopped).await?;
             let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
-                end_all_processes(node, &row).await?;
-                node.shared.vm.settle_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
+                settle_in_vm(node, &row, crate::checkpoints::LEFT_TO_VM_WAIT, |chat| node.engine.has_process(chat)).await?;
             }
             // Not in a VM that would not run its harness.
             if let Some(why) = node.shared.vm.refuses_harness(&row.harness) {
@@ -3416,10 +3632,14 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         silent: compacting.is_some(),
         // Whether `thread.send_attached` wrote it: kept on its transcript entry.
         attached: order.message.attached,
+        turn_id: turn_id.clone(),
     };
     // The message first, then the token: a thread with a turn to run keeps
     // its token, and one with none has it taken away.
-    let mut known = node.store().message(&row.thread, &message.id)?.is_some();
+    let noted = node.store().message(&row.thread, &message.id)?;
+    let mut known = noted.is_some();
+    // The record's turn it was asked for in before, where that is another.
+    let mut renamed = None;
     // A frame the node has not had before, for a message whose turn has
     // ended: the hub asks for that turn again. That is how a turn a crash
     // cut is run again, and the only way. The engine keeps the message once
@@ -3432,12 +3652,20 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         if !node.store().may_run_again(&row.thread, &message.id)? {
             tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn whose message was answered: not run again");
             threads::ensure(node, &row.thread);
-            threads::note(node, &row.thread, threads::Note::AnsweredAlready { message: message.id.clone() });
+            threads::note(node, &row.thread, threads::Note::AnsweredAlready { message: message.id.clone(), turn_id });
             return Ok(false);
         }
         tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn that had ended");
-        node.store().turn_asked_again(&row.thread, &message.id)?;
+        node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref())?;
         known = false;
+    } else if let Some(noted) = noted.filter(|noted| turn_id.is_some() && noted.turn_id != turn_id) {
+        // Its turn has not ended here, and the hub asks for it in another
+        // turn of the record's: it ended the first, or lost it (put back to
+        // an older copy). Nothing is run twice: what runs is that turn once
+        // the engine is seen to have it (below), and its end says so, or the
+        // hub would wait for one that never comes. Not before: a start
+        // refused on the way there leaves what runs its name.
+        renamed = Some(noted.turn_id);
     }
     // A turn that begins a new version of the thread, from an edited
     // message: the harness starts a fresh session, told what came before.
@@ -3936,7 +4164,35 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     }
     let looked = !given_before && !running_again && !is_compaction;
     let checkpointed = looked && crate::checkpoints::pre_turn(node, &row).await;
+    // The turn it starts is told which it is before the engine has the
+    // message, once nothing but the engine can refuse it: a harness that
+    // speaks before the list shows its message names it at its start all the
+    // same, and one in the list already is not shown again as it runs again.
+    let message_id = message.id.clone();
+    if !given_before {
+        if renamed.is_some() {
+            node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref())?;
+        }
+        threads::note(node, &row.thread, threads::Note::TurnWaits { message: message_id.clone(), turn_id: turn_id.clone() });
+    }
     let given = send_message(node, &row, message, known, &mut stopped).await;
+    match (&given, &turn_id) {
+        // The engine has it: the turn it runs in, or waits to, is this one
+        // from here, or this one ends at once where that turn just ended.
+        (Ok(GiveOutcome::AlreadyInEngine), Some(now)) if renamed.is_some() || !given_before => {
+            // Never an error of the start's: the hub would end a turn that runs.
+            if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
+                tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
+            }
+            node.shared.watched_runs.asked_in(&row.thread, &message_id, now);
+            threads::note(node, &row.thread, turn_now(message_id, renamed, now.clone()));
+        }
+        // Never given: the hub ends the turn on this answer, or on the stop
+        // that dropped it. The next one to begin here (a harness that wakes
+        // itself, say) is never taken for it.
+        (Ok(GiveOutcome::CancelledPending) | Err(_), Some(turn_id)) => turn_gone(node, &row.thread, &message_id, turn_id),
+        _ => {}
+    }
     if !matches!(given, Ok(GiveOutcome::Given)) {
         // Never given: its checkout is not active for it (marked so by
         // `pre_turn` whether or not a checkpoint was taken), and its
@@ -4332,12 +4588,13 @@ impl<'a> Placed<'a> {
     }
 
     /// What of this folder lies below `root` (empty: `root` itself), by
-    /// name with the data volume's other name taken off, or on Unix by
+    /// name (on Windows in any letter case, [`crate::vm::paths::below`]) with
+    /// the data volume's other name taken off, or on Unix by
     /// one of the folders above it being `root` on disk; `None` when it is
     /// not inside `root` at all.
     fn below(&self, root: &std::path::Path) -> Option<std::path::PathBuf> {
-        if let Ok(rest) = on_data_volume(self.path).strip_prefix(on_data_volume(root)) {
-            return Some(rest.to_path_buf());
+        if let Some(rest) = crate::vm::paths::below(&on_data_volume(self.path), &on_data_volume(root)) {
+            return Some(rest);
         }
         #[cfg(unix)]
         if let Some(theirs) = on_disk(root) {
@@ -4374,7 +4631,10 @@ fn on_disk(path: &std::path::Path) -> Option<(u64, u64)> {
 /// the home folder, the whole machine), and the system's own places for it
 /// (`/var/lib/pill-hub`, `/var/lib/pill`) where they are. And the folders
 /// integrations' short temporary ones are in ([`crate::integrations::short_parents`]),
-/// made yet or not: whoever made one first would choose what is in it.
+/// made yet or not: whoever made one first would choose what is in it. So too
+/// the one Isolated VMs' sockets are in on Windows
+/// ([`crate::vm::short_socket_parents`]), where who may write a socket's folder
+/// may run a command in any thread's VM.
 pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     let mut add = |path: std::path::PathBuf| {
@@ -4419,7 +4679,7 @@ pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path)
     if let Some(user_hub) = install_user_hub().filter(|hub| hub.exists()) {
         add(user_hub);
     }
-    crate::integrations::short_parents().into_iter().for_each(&mut add);
+    crate::integrations::short_parents().into_iter().chain(crate::vm::short_socket_parents()).for_each(&mut add);
     roots
 }
 
@@ -4679,6 +4939,8 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
         silent: false,
         // Whether `thread.send_attached` wrote it: kept on its transcript entry.
         attached: order.message.attached,
+        // It starts no turn of the record's.
+        turn_id: None,
     };
     let known = node.store().message(&row.thread, &message.id)?.is_some();
     let id = message.id.clone();
@@ -5101,7 +5363,7 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
         crate::checkpoints::forget_for_removal(node, &order.thread, row.as_ref()).await;
     }
     // Removed: an editing thread's worktree and its branch go too.
-    let tree_gone = !order.remove || remove_own_worktree(node.store(), &node.shared.config.data, &order.thread).await;
+    let tree_gone = !order.remove || remove_own_worktree(node, &order.thread).await;
     let thread = order.thread.clone();
     let remove = order.remove;
     let inner = node.clone();
@@ -5119,6 +5381,10 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
             tracing::info!(thread = %thread, "a thread is removed; retention is off, so what it left on disk stays");
             return Ok((taken, None));
         }
+        // Before its row goes: the sweep takes it for a removed thread's.
+        if !tree_gone && let Err(err) = inner.store().defer_worktree_removal(&thread) {
+            tracing::warn!(%thread, error = %err, "that a removed thread's worktree is still to go could not be kept: it goes only where nothing in it is lost");
+        }
         let host = crate::retention::NodeHost(inner.clone());
         Ok((taken, Some(crate::retention::remove_thread(&host, &thread, row.as_ref(), tree_gone))))
     })
@@ -5126,12 +5392,17 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     if remove {
         let _ = node.shared.vm.let_out(order.thread.as_str());
     }
+    if swept.is_some() {
+        crate::retention::defer_owed_images(node, &order.thread);
+    }
     match swept {
         Some(swept) => tracing::info!(
             thread = %order.thread,
             taken,
             sessions = swept.sessions,
             thread_dirs = swept.thread_dirs,
+            images = swept.images,
+            images_owed = crate::retention::owed_if_any(&swept),
             bytes = swept.bytes,
             errors = swept.errors,
             "a thread is removed: what it left on disk was taken"
@@ -5147,27 +5418,130 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
 /// already leaves its branch: that goes from the repository noted for it,
 /// and only the thread's own (never another branch it was on). Whether its
 /// worktree is gone.
-async fn remove_own_worktree(store: &Store, data: &std::path::Path, thread: &ThreadId) -> bool {
-    let tree = data.join("threads").join(thread.as_str()).join("tree");
+///
+/// No git runs for a thread in an Isolated VM or under one, nor where a VM
+/// writes the worktree or a repository it is of, by its files or as noted
+/// ([`crate::checkpoints::a_vm_writes`]), nor where which that is cannot be
+/// read: its branch stays, and the worktree goes without git where nothing
+/// writes in it any more ([`remove_walled_worktree`]), as one goes whose `.git`
+/// a guest took away. One that stays, or cannot be looked into, is left for the
+/// retention sweep. One whose repository is gone, where no VM writes the
+/// worktree itself, is only a leftover folder: it goes with no git run
+/// ([`crate::git::remove_leftover_worktree`]).
+async fn remove_own_worktree(node: &Node, thread: &ThreadId) -> bool {
+    use crate::checkpoints::{a_vm_writes, a_vm_writes_if_there, a_vm_writes_in, in_a_vm};
+    let tree = node.shared.config.data.join("threads").join(thread.as_str()).join("tree");
     let branch = worktree_branch(thread);
     let lock = crate::retention::worktree_lock(thread);
     let _worktree = lock.lock().await;
-    if tree.join(".git").symlink_metadata().is_ok() {
+    let noted = node.store().worktree(thread).map(|noted| noted.map(|noted| crate::sessions::expand(&noted.repo_root)));
+    let dot_git = tree.join(".git").symlink_metadata();
+    if let Err(err) = &dot_git
+        && tree.symlink_metadata().is_ok()
+    {
+        // Never said to be gone where a guest, whosever, may only have closed it.
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%thread, tree = %tree.display(), error = %err, "the removed thread's worktree stays: it could not be looked into");
+            return false;
+        }
+        // Nor where one may have taken its `.git` away.
+        if in_a_vm(node, thread) || a_vm_writes_in(node, &tree).await {
+            if let Err(err) = &noted {
+                tracing::warn!(%thread, error = %err, "where the removed thread's worktree was made from could not be read: it stays");
+                return false;
+            }
+            return remove_walled_worktree(node, thread, &tree).await;
+        }
+    }
+    if dot_git.is_ok() {
+        let root = match &noted {
+            Ok(root) => root.as_deref(),
+            Err(err) => {
+                tracing::warn!(%thread, error = %err, "where the removed thread's worktree was made from could not be read: it stays");
+                return false;
+            }
+        };
+        let mut walled = in_a_vm(node, thread) || a_vm_writes_in(node, &tree).await;
+        if let (false, Some(root)) = (walled, root) {
+            walled = a_vm_writes_if_there(node, root).await;
+        }
+        if !walled {
+            match crate::git::remove_leftover_worktree(&tree).await {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(why) => {
+                    tracing::warn!(%thread, %why, "the removed thread's worktree, whose repository is gone, stays");
+                    return false;
+                }
+            }
+            // Git is to run: looked at anew, and with the repository each names.
+            walled = a_vm_writes(node, &tree).await;
+            if let (false, Some(root)) = (walled, root) {
+                walled = a_vm_writes(node, root).await;
+            }
+            // Git goes by the one noted beside it over what its files say.
+            if !walled {
+                let at = tree.clone();
+                walled = match tokio::task::spawn_blocking(move || crate::git::pinned_common(&at)).await {
+                    Ok(Ok(Some(common))) => a_vm_writes(node, &common).await,
+                    Ok(Ok(None)) => false,
+                    Ok(Err(_)) | Err(_) => true,
+                };
+            }
+        }
+        if walled {
+            return remove_walled_worktree(node, thread, &tree).await;
+        }
         if let Err(why) = crate::git::remove_worktree(&tree, &branch).await {
             tracing::warn!(%thread, %why, "the removed thread's worktree stays");
             return false;
         }
         return true;
     }
-    match store.worktree(thread) {
-        Ok(Some(noted)) if std::path::Path::new(&noted.repo_root).is_dir() => {
-            if let Err(why) = crate::git::remove_branch_in(std::path::Path::new(&noted.repo_root), &branch).await {
+    match noted {
+        // (Before the disk is looked at for it.)
+        Ok(Some(root)) if in_a_vm(node, thread) => {
+            tracing::warn!(%thread, repo = %root.display(), "the removed thread's branch stays: it is in an Isolated VM, or may be");
+        }
+        Ok(Some(root)) if root.is_dir() => {
+            if a_vm_writes(node, &root).await {
+                tracing::warn!(%thread, repo = %root.display(), "the removed thread's branch stays: an Isolated VM writes its repository, or may");
+            } else if let Err(why) = crate::git::remove_branch_in(&root, &branch).await {
                 tracing::warn!(%thread, %why, "the removed thread's branch stays");
             }
         }
         Ok(_) => {}
         Err(err) => tracing::warn!(%thread, error = %err, "where the removed thread's worktree was made from could not be read: its branch stays"),
     }
+    true
+}
+
+/// A removed thread's worktree at `tree`, where no git may run for a VM's sake,
+/// taken away without it: whatever is in it, as removing the thread asks, its
+/// repository and the thread's branch there left as they are. Only once the
+/// thread has no VM, no other's writes in it, no other thread works in the
+/// thread's folder, and that is a folder of the node's own, no link; where any of
+/// that cannot be told, it stays. Whether it is gone. Under its worktree lock
+/// (its caller's).
+async fn remove_walled_worktree(node: &Node, thread: &ThreadId, tree: &std::path::Path) -> bool {
+    let data = &node.shared.config.data;
+    let why = match crate::retention::others_work_in(node.store(), data, thread) {
+        Err(err) => Some(format!("the other threads could not be read ({err})")),
+        Ok(true) => Some("another thread works in its folder".to_owned()),
+        Ok(false) if crate::retention::real_dir(data, &format!("threads/{thread}")).is_none() => Some("its folder is not the node's own".to_owned()),
+        Ok(false) if crate::checkpoints::a_vm_writes_in_other(node, tree, thread).await => Some("an Isolated VM writes in it, or may".to_owned()),
+        // (Last, for what came meanwhile.)
+        Ok(false) => node.shared.vm.id_for(thread.as_str()).map(|_| "its own Isolated VM is there still".to_owned()),
+    };
+    if let Some(why) = why {
+        tracing::warn!(%thread, tree = %tree.display(), %why, "the removed thread's worktree stays for now");
+        return false;
+    }
+    if let Err(why) = crate::git::remove_path_off(tree).await {
+        tracing::warn!(%thread, %why, "the removed thread's worktree stays");
+        return false;
+    }
+    tracing::info!(%thread, tree = %tree.display(), "the removed thread's worktree went with no git run, for an Isolated VM writes it or its repository, or may: its branch stays");
     true
 }
 
@@ -5362,6 +5736,8 @@ const ANTIGRAVITY_CLI: (&str, &str) = ("antigravity-cli", "Antigravity CLI");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InstallStatus {
     Installing,
+    /// Installing its pinned build over an older one that runs.
+    Updating,
     Installed,
     Failed,
 }
@@ -5374,6 +5750,7 @@ fn install_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, sta
     let place = if node.shared.is_sandbox_server() { "in this sandbox" } else { "on this machine" };
     let text = match status {
         InstallStatus::Installing => format!("Installing {name} {place}…"),
+        InstallStatus::Updating => format!("Updating {name} {place}…"),
         InstallStatus::Installed => format!("Installed {name} {place}."),
         InstallStatus::Failed => format!("Couldn't install {name} {place}."),
     };
@@ -5382,7 +5759,7 @@ fn install_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, sta
         thread,
         threads::Note::External {
             key: format!("{SANDBOX_INSTALL_KEY}:{what}"),
-            open: status == InstallStatus::Installing,
+            open: matches!(status, InstallStatus::Installing | InstallStatus::Updating),
             entry: Box::new(pill_proto::transcript::EntryBody::Note { text, divider: None }),
         },
     );
@@ -5403,40 +5780,109 @@ fn kept_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, said: 
     );
 }
 
+/// How long a turn waits, at most, for a managed CLI harness's update to its
+/// pin while the build its sandbox has may run: it runs on that one past it.
+/// A harness that is missing is waited for as long as its settings say.
+const STALE_UPGRADE_WAIT: Duration = Duration::from_secs(90);
+
 /// How long a failed update of a managed CLI harness to its pin is not
-/// tried again on this sandbox: its turns run on the build it has meanwhile.
-const STALE_UPGRADE_BACKOFF: Duration = Duration::from_secs(600);
+/// tried again on this sandbox (its turns run on the build it has
+/// meanwhile): this long after the first failure, twice as long after each
+/// one that follows, up to [`STALE_UPGRADE_BACKOFF_MAX`].
+const STALE_UPGRADE_BACKOFF_FIRST: Duration = Duration::from_secs(600);
+const STALE_UPGRADE_BACKOFF_MAX: Duration = Duration::from_secs(6 * 3600);
 
-/// When each managed CLI harness's update to its pin last failed, by
-/// harness and pinned version.
-type FailedUpgrades = Mutex<HashMap<(String, String), std::time::Instant>>;
+/// Where [`FailedUpgrades`] is kept, in the node's folder.
+const FAILED_UPGRADES_FILE: &str = "sandbox-upgrade-backoff.json";
 
-fn failed_upgrades() -> &'static FailedUpgrades {
-    static FAILED: std::sync::OnceLock<FailedUpgrades> = std::sync::OnceLock::new();
-    FAILED.get_or_init(Default::default)
+/// How long an update waits after its `failures`th failure in a row.
+fn upgrade_backoff(failures: u32) -> Duration {
+    let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
+    STALE_UPGRADE_BACKOFF_FIRST.saturating_mul(doubled).min(STALE_UPGRADE_BACKOFF_MAX)
 }
 
-/// Note (`Some(at)`) or forget (`None`) a failed update of `id` to `pin`.
-fn note_failed_upgrade(id: &str, pin: &str, at: Option<std::time::Instant>) {
-    let mut failed = failed_upgrades().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let key = (id.to_owned(), pin.to_owned());
-    match at {
-        Some(at) => {
-            failed.insert(key, at);
+/// An update that failed: how many times in a row, and when it may be tried
+/// again (on the system's clock, which a restart keeps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FailedUpgrade {
+    failures: u32,
+    retry_after_ms: u64,
+}
+
+/// Failed updates by harness, then by the pinned version it was to have.
+type FailedUpgradeTable = BTreeMap<String, BTreeMap<String, FailedUpgrade>>;
+
+/// The managed CLI harnesses' updates to their pins that failed on this
+/// node, kept in its folder ([`FAILED_UPGRADES_FILE`]): a sandbox server
+/// started again in the same sandbox goes on waiting, and never tries at
+/// once what just failed.
+pub(crate) struct FailedUpgrades {
+    file: std::path::PathBuf,
+    /// Read from the file when first asked; one missing or unreadable holds
+    /// nothing.
+    table: Mutex<Option<FailedUpgradeTable>>,
+}
+
+impl FailedUpgrades {
+    pub(crate) fn in_folder(data: &std::path::Path) -> Self {
+        Self { file: data.join(FAILED_UPGRADES_FILE), table: Mutex::default() }
+    }
+
+    /// `look` at the table, read first where it was not yet.
+    fn with<T>(&self, look: impl FnOnce(&mut FailedUpgradeTable) -> T) -> T {
+        let mut table = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        look(table.get_or_insert_with(|| std::fs::read(&self.file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()))
+    }
+
+    /// Writes `table` to the file, whole or not at all. Best effort: one not
+    /// written is still held in memory.
+    fn keep(&self, table: &FailedUpgradeTable) {
+        let aside = self.file.with_extension("json.tmp");
+        let written = serde_json::to_vec(table).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&aside, bytes)).and_then(|()| std::fs::rename(&aside, &self.file));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&aside);
+            tracing::warn!(file = %self.file.display(), error = %err, "a harness's failed update was not kept on disk: a restart forgets it");
         }
-        None => {
-            failed.remove(&key);
-        }
+    }
+
+    /// An update of `id` to `pin` failed at `now` (ms): how long it waits.
+    fn failed(&self, id: &str, pin: &str, now: u64) -> Duration {
+        self.with(|table| {
+            let of = table.entry(id.to_owned()).or_default();
+            let failures = of.get(pin).map_or(0, |known| known.failures).saturating_add(1);
+            let wait = upgrade_backoff(failures);
+            of.insert(pin.to_owned(), FailedUpgrade { failures, retry_after_ms: now.saturating_add(wait.as_millis() as u64) });
+            self.keep(table);
+            wait
+        })
+    }
+
+    /// An update of `id` to `pin` went well: its failures are forgotten.
+    fn forget(&self, id: &str, pin: &str) {
+        self.with(|table| {
+            let Some(of) = table.get_mut(id) else { return };
+            if of.remove(pin).is_none() {
+                return;
+            }
+            if of.is_empty() {
+                table.remove(id);
+            }
+            self.keep(table);
+        });
+    }
+
+    /// Whether an update of `id` to `pin` that failed still waits at `now`.
+    /// One that would wait longer than any does was noted by a clock since
+    /// set back: it waits no more.
+    fn backing_off(&self, id: &str, pin: &str, now: u64) -> bool {
+        let until = self.with(|table| table.get(id).and_then(|of| of.get(pin)).map(|known| known.retry_after_ms));
+        until.is_some_and(|until| until > now && until - now <= STALE_UPGRADE_BACKOFF_MAX.as_millis() as u64)
     }
 }
 
-/// Whether an update of `id` to `pin` failed within [`STALE_UPGRADE_BACKOFF`] of `now`.
-fn upgrade_backing_off(id: &str, pin: &str, now: std::time::Instant) -> bool {
-    failed_upgrades()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&(id.to_owned(), pin.to_owned()))
-        .is_some_and(|at| now.saturating_duration_since(*at) < STALE_UPGRADE_BACKOFF)
+/// The system's clock, as [`FailedUpgrades`] reads it.
+fn clock_ms() -> u64 {
+    u64::try_from(now_ms()).unwrap_or(0)
 }
 
 /// Whether a build that says `said` may still run when its update fails:
@@ -5462,11 +5908,11 @@ async fn present_build(node: &Node, harness: &str) -> Option<Option<String>> {
 }
 
 /// Where a managed CLI harness's update to its pin (`pinned`: its id and
-/// version) failed within [`STALE_UPGRADE_BACKOFF`] and the build this
+/// version) failed and still waits ([`FailedUpgrades`]) and the build this
 /// sandbox has may run meanwhile: `Some(what that build says)`.
 async fn backing_off_on(node: &Node, harness: &str, pinned: Option<&(String, String)>) -> Option<Option<String>> {
     let (id, version) = pinned?;
-    if !upgrade_backing_off(id, version, std::time::Instant::now()) {
+    if !node.shared.failed_upgrades.backing_off(id, version, clock_ms()) {
         return None;
     }
     present_build(node, harness).await
@@ -5566,8 +6012,10 @@ fn fresh_enough(id: &str, antigravity: impl FnOnce() -> (Option<String>, Option<
 /// ([`crate::sandbox_server::HarnessInstalls`]): a turn that comes while
 /// another turn's install of it still runs waits for that instead of
 /// failing on a missing binary, and looks again after. The thread is told
-/// while it installs, and how it ended ([`close_install`]). Still not
-/// runnable: refused, saying why.
+/// while it installs, and how it ended ([`close_install`]). An update of a
+/// build that may run meanwhile holds the turn up for [`STALE_UPGRADE_WAIT`]
+/// at most, and one that failed is not tried again for a while, longer each
+/// time ([`FailedUpgrades`]). Still not runnable: refused, saying why.
 async fn ready_in_sandbox(node: &Arc<Node>, thread: &ThreadId, harness: &str, stopped: &mut crate::staging::Stopped) -> anyhow::Result<()> {
     ready_in_sandbox_until(node, thread, harness, thread_stopped(stopped)).await
 }
@@ -5589,7 +6037,9 @@ pub(crate) async fn ready_in_sandbox_until(node: &Arc<Node>, thread: &ThreadId, 
         kept_note(node, thread, &what, &name, said.as_deref());
         return Ok(());
     }
-    install_note(node, thread, &what, &name, InstallStatus::Installing);
+    // An older build its turn can run on: an update, worth only a short wait.
+    let has_fallback = pinned.is_some() && present_build(node, harness).await.is_some();
+    install_note(node, thread, &what, &name, if has_fallback { InstallStatus::Updating } else { InstallStatus::Installing });
     let (on, slug, thread) = (node.clone(), harness.to_owned(), thread.clone());
     until_stop(stop, async move {
         // Looked at again once this turn holds the install lock: a turn
@@ -5604,15 +6054,23 @@ pub(crate) async fn ready_in_sandbox_until(node: &Arc<Node>, thread: &ThreadId, 
             .shared
             .harness_installs
             .ensure(&slug, installed, || async {
-                tracing::info!(harness = %slug, "this sandbox has no {slug}: installing it before its turn");
+                let most = has_fallback.then_some(STALE_UPGRADE_WAIT);
+                match most {
+                    Some(most) => tracing::info!(harness = %slug, "this sandbox's {slug} is older than its pin: updating it before its turn (timeout {} s)", most.as_secs()),
+                    None => tracing::info!(harness = %slug, "this sandbox has no {slug}: installing it before its turn"),
+                }
                 let order = HarnessOrder { id: format!("sandbox-turn:{slug}"), harness: slug.clone(), version: None, source: None };
-                let installed = install(&on, order).await.map_err(|err| format!("{name} could not be installed in this sandbox: {err:#}"));
+                let installed = install_with_timeout(&on, order, most).await.map_err(|err| format!("{name} could not be installed in this sandbox: {err:#}"));
                 // Noted while the lock is held, so a turn queued behind this
                 // one sees it: an install that ended well but left nothing
                 // the engine runs failed too.
                 if let Some((id, version)) = &pinned {
-                    let failed = installed.is_err() || !runs_here(&on, &slug).await;
-                    note_failed_upgrade(id, version, failed.then(std::time::Instant::now));
+                    if installed.is_err() || !runs_here(&on, &slug).await {
+                        let wait = on.shared.failed_upgrades.failed(id, version, clock_ms());
+                        tracing::info!(harness = %slug, "its install failed: while a build of it runs here, not tried again for {} s", wait.as_secs());
+                    } else {
+                        on.shared.failed_upgrades.forget(id, version);
+                    }
                 }
                 installed
             })
@@ -5901,6 +6359,12 @@ fn antigravity_on_cli(node: &Node, harness: &str, token: &str, model: Option<&st
 }
 
 async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
+    install_with_timeout(node, order, None).await
+}
+
+/// [`install`], a harness's own install command ended after `most` where its
+/// settings give it longer ([`setup::install_with_timeout`]).
+async fn install_with_timeout(node: &Arc<Node>, order: HarnessOrder, most: Option<Duration>) -> anyhow::Result<()> {
     // Said at once, whoever asks: no installer is started to find it out.
     if let Some(refused) = unbuilt(&node.shared.settings(), &order, crate::harness_install::platform()) {
         let why = refused.error.clone().unwrap_or_default();
@@ -5911,7 +6375,7 @@ async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
     let own = node.shared.settings().harnesses.into_iter().find(|table| table.harness == order.harness).and_then(|table| table.setup);
     if let Some((own, plan)) = own.and_then(|own| Some((own.clone(), own.install?))) {
         anyhow::ensure!(order.source.is_none(), "{} is installed by its own command; another source is not supported", order.harness);
-        return setup::install(node, &order, &own, &plan).await;
+        return setup::install_with_timeout(node, &order, &own, &plan, most).await;
     }
     anyhow::ensure!(
         order.source.is_none(),
@@ -6426,7 +6890,8 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
                     if let Err(err) = node.store().turn_cut(&thread, &message) {
                         tracing::warn!(thread = %thread, error = %err, "a turn that never began could not be marked to run again");
                     }
-                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: None });
+                    let turn_id = turn_of(node.store(), &thread, &message);
+                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: None, turn_id });
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(thread = %thread, error = %err, "could not see whether a turn that was asked for has ended"),
@@ -6473,6 +6938,70 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 mod tests {
     use super::*;
 
+    /// The folder VMs' sockets are in on Windows is Pill's own data whether or
+    /// not it was made yet: no thread works in it, and no one makes, puts or
+    /// plants anything there through Pill.
+    #[test]
+    fn the_short_folder_of_vm_sockets_is_pills_own_data() {
+        use pill_proto::wire::WriteAuthority;
+        let deep = crate::vm::sockets::testing::Deep::new();
+        let (s, beside) = (deep.local.join("Pill").join("s"), deep.local.join("Pill").join("app"));
+        std::fs::create_dir_all(&beside).unwrap();
+        let state = crate::file_write::FileWriteState::with_budget(&deep.data, 1 << 20).unwrap();
+        let agent = WriteAuthority::Agent { allowed_threads: Vec::new(), roots: None, thread: None };
+        let sockets = crate::vm::sockets::Sockets::of(&deep.data);
+        for made in [false, true] {
+            if made {
+                sockets.make_for("vm-a", true).unwrap();
+            }
+            assert_eq!(s.exists(), made);
+            assert!(pill_data_roots(&deep.data, &deep.data).contains(&s), "made: {made}");
+            for (who, authority) in [("an agent", &agent), ("the member", &WriteAuthority::Member)] {
+                for path in [s.clone(), s.join("x"), sockets.exec(), sockets.guest("vm-a"), sockets.egress("vm-b")] {
+                    assert!(state.target_for(authority, &path.to_string_lossy()).is_err(), "{who}, made: {made}: {}", path.display());
+                }
+                assert!(state.target_for(authority, &beside.join("notes.txt").to_string_lossy()).is_ok(), "{who}: the folder beside it is no socket's");
+            }
+        }
+        for folder in [s, sockets.guest("vm-a").parent().unwrap().to_owned()] {
+            assert!(folder_refused(&folder, &deep.data).is_some_and(|why| why.contains("pill's own data")), "{}", folder.display());
+        }
+        assert_eq!(folder_refused(&beside, &deep.data), None);
+    }
+
+    /// As Windows compares names: a folder there under another letter case
+    /// (`install.ps1` makes `pill`) is the same one, itself or what a link
+    /// leads to.
+    #[test]
+    fn the_short_folder_of_vm_sockets_is_no_threads_in_any_letter_case() {
+        for (pill, s) in [("Pill", "S"), ("pill", "s"), ("PILL", "S")] {
+            let deep = crate::vm::sockets::testing::Deep::new();
+            let pill = deep.local.join(pill);
+            let (s, beside) = (pill.join(s), pill.join("app"));
+            for folder in [&s, &beside] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let refused = |folder: &std::path::Path| folder_refused_for(folder, &deep.data, None, &[]);
+            assert!(refused(&s).is_some_and(|why| why.contains("part of pill's own data")), "{}", s.display());
+            assert_eq!(refused(&beside), None, "{}", beside.display());
+            #[cfg(unix)]
+            {
+                let link = deep.at.join("link");
+                std::os::unix::fs::symlink(&pill, &link).unwrap();
+                assert!(refused(&link).is_some_and(|why| why.contains("a folder that holds pill's own data")), "{}", pill.display());
+            }
+        }
+    }
+
+    /// As Windows says where that is, with nothing of a test's in its place.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_folder_of_vm_sockets_is_always_among_pills_data() {
+        let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let data = std::env::temp_dir().join("pill-any-data");
+        assert!(pill_data_roots(&data, &data).contains(&local.join("Pill").join("s")));
+    }
+
     /// An order for a harness whose maker has no build for this system is
     /// answered as failed at once, under its own id and with why: Pill's own
     /// installer is never started for it. A member's own command is run.
@@ -6484,7 +7013,7 @@ mod tests {
         let shipped = settings(muse["setup"].clone());
         let refused = unbuilt(&shipped, &order, Some("win32-x86_64")).expect("no build for Windows");
         assert_eq!((refused.id.as_str(), refused.harness.as_str(), refused.state), ("harness:muse:latest", "muse", pill_proto::wire::InstallState::Failed));
-        assert!(refused.error.as_deref().is_some_and(|why| why.contains("Muse Code has no build for")), "{refused:?}");
+        assert!(refused.error.as_deref().is_some_and(|why| why.contains("Muse has no build for")), "{refused:?}");
         assert_eq!(unbuilt(&shipped, &order, Some("darwin-aarch64")), None);
         let mut own = muse["setup"].clone();
         own["install"] = json!({ "run": "my-own-installer muse" });
@@ -6731,11 +7260,14 @@ mod tests {
     #[test]
     fn the_hub_install_sh_sets_up_for_a_user_is_found_where_it_lies() {
         use std::ffi::OsStr;
-        let at = |path: &str| Some(std::path::PathBuf::from(path));
-        assert_eq!(install_user_hub_in(None, Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("/data/xdg")), Some(OsStr::new("/home/ana"))), at("/data/xdg/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("")), Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("relative/xdg")), Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
+        // On Windows a path is absolute only with its drive.
+        let (home, xdg) = if cfg!(windows) { ("C:/home/ana", "C:/data/xdg") } else { ("/home/ana", "/data/xdg") };
+        let (home, xdg) = (Some(OsStr::new(home)), Some(OsStr::new(xdg)));
+        let under = |dir: Option<&OsStr>, rest: &str| dir.map(|dir| std::path::Path::new(dir).join(rest));
+        assert_eq!(install_user_hub_in(None, home), under(home, ".local/share/pill-hub"));
+        assert_eq!(install_user_hub_in(xdg, home), under(xdg, "pill-hub"));
+        assert_eq!(install_user_hub_in(Some(OsStr::new("")), home), under(home, ".local/share/pill-hub"));
+        assert_eq!(install_user_hub_in(Some(OsStr::new("relative/xdg")), home), under(home, ".local/share/pill-hub"));
         assert_eq!(install_user_hub_in(None, None), None);
         assert_eq!(install_user_hub_in(None, Some(OsStr::new(""))), None);
     }
@@ -6973,21 +7505,71 @@ mod tests {
         }
     }
 
-    /// A failed update is not tried again for [`STALE_UPGRADE_BACKOFF`],
-    /// per harness and pin; one that succeeds forgets it.
+    /// A failed update waits 10 minutes, then twice as long each time it
+    /// fails again, up to 6 hours.
     #[test]
-    fn a_failed_update_backs_off_for_a_while() {
-        let now = std::time::Instant::now();
-        let (id, pin) = ("pi", "backoff-test-1.0.0");
-        assert!(!upgrade_backing_off(id, pin, now));
-        note_failed_upgrade(id, pin, Some(now));
-        assert!(upgrade_backing_off(id, pin, now));
-        assert!(upgrade_backing_off(id, pin, now + STALE_UPGRADE_BACKOFF - Duration::from_secs(1)));
-        assert!(!upgrade_backing_off(id, pin, now + STALE_UPGRADE_BACKOFF), "expired");
-        assert!(!upgrade_backing_off(id, "another-pin", now), "per pin");
-        assert!(!upgrade_backing_off("codex", pin, now), "per harness");
-        note_failed_upgrade(id, pin, None);
-        assert!(!upgrade_backing_off(id, pin, now), "a success forgets it");
+    fn a_failed_update_waits_twice_as_long_each_time_up_to_six_hours() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff");
+        let failed = FailedUpgrades::in_folder(&place.data());
+        let (id, pin) = ("pi", "1.0.0");
+        let mut now = 1_798_000_000_000;
+        assert!(!failed.backing_off(id, pin, now));
+        for minutes in [10, 20, 40, 80, 160, 320, 360, 360] {
+            let wait = Duration::from_secs(minutes * 60);
+            assert_eq!(failed.failed(id, pin, now), wait);
+            let ms = wait.as_millis() as u64;
+            assert!(failed.backing_off(id, pin, now) && failed.backing_off(id, pin, now + ms - 1), "{minutes} minutes");
+            assert!(!failed.backing_off(id, pin, now + ms), "{minutes} minutes are over");
+            now += ms;
+        }
+        assert_eq!(upgrade_backoff(u32::MAX), STALE_UPGRADE_BACKOFF_MAX);
+    }
+
+    /// Failures are counted per harness and per pin, and one that succeeds
+    /// forgets its own alone.
+    #[test]
+    fn a_failed_update_is_of_its_harness_and_pin_and_a_success_forgets_it() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff-keys");
+        let failed = FailedUpgrades::in_folder(&place.data());
+        let now = 1_798_000_000_000;
+        failed.failed("pi", "1.0.0", now);
+        assert!(!failed.backing_off("pi", "1.1.0", now), "per pin");
+        assert!(!failed.backing_off("codex", "1.0.0", now), "per harness");
+        failed.failed("codex", "1.0.0", now);
+        failed.failed("pi", "1.0.0", now);
+        failed.forget("pi", "1.0.0");
+        assert!(!failed.backing_off("pi", "1.0.0", now), "a success forgets it");
+        assert!(failed.backing_off("codex", "1.0.0", now), "and no other's");
+        assert_eq!(failed.failed("pi", "1.0.0", now), STALE_UPGRADE_BACKOFF_FIRST, "counted anew");
+    }
+
+    /// A node started again on the same folder goes on waiting, and its next
+    /// failure waits longer. A file it cannot read, or a time set by a clock
+    /// since put back, holds nothing up.
+    #[test]
+    fn a_failed_update_still_waits_after_the_node_starts_again() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff-kept");
+        let file = place.data().join("sandbox-upgrade-backoff.json");
+        let now = 1_798_000_000_000;
+        let first = FailedUpgrades::in_folder(&place.data());
+        first.failed("codex", "1.0.0", now);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, json!({ "codex": { "1.0.0": { "failures": 1, "retry_after_ms": now + 600_000 } } }));
+
+        let again = FailedUpgrades::in_folder(&place.data());
+        assert!(again.backing_off("codex", "1.0.0", now + 599_999));
+        assert!(!again.backing_off("codex", "1.0.0", now + 600_000));
+        assert_eq!(again.failed("codex", "1.0.0", now + 600_000), Duration::from_secs(1200), "its second in a row");
+        assert!(!again.backing_off("codex", "1.0.0", now - 86_400_000), "the clock was put back a day");
+        again.forget("codex", "1.0.0");
+        assert!(!FailedUpgrades::in_folder(&place.data()).backing_off("codex", "1.0.0", now), "forgotten on disk too");
+
+        std::fs::write(&file, "{ not json").unwrap();
+        let broken = FailedUpgrades::in_folder(&place.data());
+        assert!(!broken.backing_off("codex", "1.0.0", now));
+        broken.failed("codex", "1.0.0", now);
+        assert!(FailedUpgrades::in_folder(&place.data()).backing_off("codex", "1.0.0", now), "written whole again");
+        assert!(!place.data().join("sandbox-upgrade-backoff.json.tmp").exists());
     }
 
     /// A turn queued behind an update that fails sees that failure once it
@@ -6997,20 +7579,28 @@ mod tests {
     async fn a_turn_queued_behind_a_failed_update_does_not_try_it_again() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let installs = Arc::new(crate::sandbox_server::HarnessInstalls::default());
-        let (id, pin) = ("pi", "queued-backoff-test-1.0.0");
+        let place = crate::node::test_node::Place::new("upgrade-backoff-queued");
+        let upgrades = Arc::new(FailedUpgrades::in_folder(&place.data()));
+        let (id, pin) = ("pi", "1.0.0");
         let tries = Arc::new(AtomicUsize::new(0));
         let (started, has_started) = tokio::sync::oneshot::channel::<()>();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
-        let looks = move || async move { upgrade_backing_off(id, pin, std::time::Instant::now()) };
+        let looks = {
+            let upgrades = upgrades.clone();
+            move || {
+                let upgrades = upgrades.clone();
+                async move { upgrades.backing_off(id, pin, clock_ms()) }
+            }
+        };
         let first = {
-            let (installs, tries) = (installs.clone(), tries.clone());
+            let (installs, tries, looks) = (installs.clone(), tries.clone(), looks.clone());
             tokio::spawn(async move {
                 installs
                     .ensure(id, looks, || async move {
                         tries.fetch_add(1, SeqCst);
                         let _ = started.send(());
                         let _ = released.await;
-                        note_failed_upgrade(id, pin, Some(std::time::Instant::now()));
+                        upgrades.failed(id, pin, clock_ms());
                         Err::<(), _>("offline".to_owned())
                     })
                     .await
@@ -7034,7 +7624,6 @@ mod tests {
         assert_eq!(first.await.unwrap(), Err("offline".to_owned()));
         assert_eq!(second.await.unwrap(), Ok(false), "it backs off: nothing installed");
         assert_eq!(tries.load(SeqCst), 1, "the failed update is tried once");
-        note_failed_upgrade(id, pin, None);
     }
 
     /// A build its settings rule out never runs in place of its update.
@@ -7542,6 +8131,230 @@ mod tests {
         assert_eq!(looked, [rows[0].thread.clone(), rows[4].thread.clone()]);
         assert!(parked_on(&settings, "antigravity", started.clone(), row_of, has_process).is_empty(), "antigravity is looked at before a turn only");
         assert!(parked_on(&settings, "codex", started, row_of, has_process).is_empty());
+    }
+
+    /// The turn of `row`'s that takes it into an Isolated VM.
+    fn isolated_turn(row: &ThreadRow) -> StartTurn {
+        serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": row.thread,
+            "message": { "id": uuid::Uuid::new_v4().to_string(), "from": { "kind": "system" }, "text": "hi" },
+            "token": "a-token",
+            "isolated": { "key": row.thread },
+        }))
+        .unwrap()
+    }
+
+    /// As a thread comes to run in an Isolated VM, what its helpers run on the
+    /// machine is ended with its own, at any depth; a helper in a VM of its
+    /// own, and a thread beside, run on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_bare_helpers_are_ended_as_it_comes_to_run_in_a_vm() {
+        let place = crate::node::test_node::Place::new("vm-entry");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&bare));
+        let own_vm = place.thread(node.store(), "own-vm", Some(&parent));
+        let under_own = place.thread(node.store(), "under-own", Some(&own_vm));
+        let beside = place.thread(node.store(), "beside", None);
+        for row in [&parent, &bare, &deeper, &own_vm, &under_own, &beside] {
+            crate::node::test_node::run_up(&node, row).await;
+        }
+        node.shared.vm.keep_in(own_vm.thread.as_str()).unwrap();
+        let up = |row: &ThreadRow| node.engine.has_process(&row.chat);
+
+        // The turn does not go on here (no VM runs the stand-in): only once
+        // all of it is ended.
+        let refused = start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        assert!(refused.to_string().contains("Isolated VM"), "{refused:#}");
+        for row in [&parent, &bare, &deeper, &under_own] {
+            assert!(!up(row), "{} runs on on the machine", row.title);
+        }
+        assert!(up(&own_vm), "a helper in a VM of its own was ended");
+        assert!(up(&beside), "a thread not under it was ended");
+        assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "all of it ended, the thread is settled in");
+        node.engine.shutdown().await;
+    }
+
+    /// Where a thread's helpers cannot be read, its turn fails and it is not
+    /// settled in its VM: the next turn ends them again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn helpers_that_cannot_be_read_leave_a_thread_unsettled_until_they_are_ended() {
+        let place = crate::node::test_node::Place::new("vm-entry-fails");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        let odd = place.thread(node.store(), "odd", Some(&parent));
+        crate::node::test_node::run_up(&node, &bare).await;
+        let rename = |from: &str, to: &str| assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET thread = ?2 WHERE thread = ?1", [from, to]).unwrap(), 1);
+        rename(odd.thread.as_str(), "no thread");
+        assert!(end_bare_helpers(&node, &parent.thread).await.is_err());
+        let failed = start(&node, isolated_turn(&parent), None).await.expect_err("its helpers could not be read");
+        assert!(format!("{failed:#}").contains("not a thread id"), "{failed:#}");
+        assert!(node.shared.vm.is_kept_in(parent.thread.as_str()), "it runs nothing on the machine meanwhile");
+        assert!(!node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "it was settled in with its helpers still up");
+        assert!(node.engine.has_process(&bare.chat));
+
+        rename("no thread", odd.thread.as_str());
+        start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        assert!(!node.engine.has_process(&bare.chat), "the next turn ends what the last could not");
+        assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap());
+        node.engine.shutdown().await;
+    }
+
+    /// The turn of `row`'s that runs on the machine: the engine's stand-in
+    /// asks before it does anything, and waits.
+    fn machine_turn(row: &ThreadRow) -> StartTurn {
+        StartTurn { isolated: None, ask_before: Some(pill_proto::wire::AskBefore::Everything), ..isolated_turn(row) }
+    }
+
+    /// The git refs kept for `row` in `folder`.
+    fn refs_kept(folder: &std::path::Path, row: &ThreadRow) -> Vec<String> {
+        let out = std::process::Command::new("git").arg("-C").arg(folder).args(["for-each-ref", "--format=%(refname)"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().lines().filter(|name| name.contains(row.thread.as_str())).map(str::to_owned).collect()
+    }
+
+    /// A bare helper's turn on the machine, under a thread in an Isolated VM,
+    /// is refused before anything of it is written or this machine's git runs
+    /// in the folder they share; and a turn under way as the thread comes into
+    /// its VM is ended, with nothing of its end kept from then on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bare_helpers_turn_under_an_isolated_thread_is_refused_with_no_checkpoint() {
+        let place = crate::node::test_node::Place::new("bare-turn");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(place.work()).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(place.work().join("notes.md"), "hello\n").unwrap();
+        git(&["add", "notes.md"]);
+        git(&["commit", "-q", "-m", "first"]);
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let running = place.thread(node.store(), "running", Some(&parent));
+        let idle = place.thread(node.store(), "idle", Some(&parent));
+        let late = place.thread(node.store(), "late", Some(&parent));
+        for row in [&parent, &running, &idle, &late] {
+            crate::node::test_node::chat_in_engine(&node, &row.chat, &place.work()).await;
+        }
+
+        // Outside any: its turn begins, checkpointed.
+        start(&node, machine_turn(&running), None).await.unwrap();
+        let begun = refs_kept(&place.work(), &running);
+        assert!(begun.iter().any(|name| name.ends_with("/pre")), "{begun:?}");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !node.engine.turn_running(&running.chat) {
+            assert!(std::time::Instant::now() < until, "its run never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // A turn whose end comes only once the folder is left to a VM.
+        assert!(crate::checkpoints::pre_turn(&node, &late).await);
+        let opened = refs_kept(&place.work(), &late);
+        assert!(!opened.is_empty());
+        assert!(crate::checkpoints::left_to_vm(&late.thread).await);
+        crate::checkpoints::post_turn(&late, 7);
+
+        // The thread above it comes into its VM: ended, and what is kept of
+        // its end was kept before the turn went on.
+        start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        let before = refs_kept(&place.work(), &running);
+        assert!(!node.engine.has_process(&running.chat));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(refs_kept(&place.work(), &running), before, "this machine's git ran in the folder the VM writes");
+        assert_eq!(refs_kept(&place.work(), &late), opened, "the end of a turn was kept once the folder was a VM's");
+
+        // Refused from now on, with nothing written.
+        for row in [&running, &idle] {
+            let turn = machine_turn(row);
+            let message = turn.message.id.clone();
+            let kept = refs_kept(&place.work(), row);
+            let refused = start(&node, turn, None).await.expect_err("a bare helper's turn began under an isolated thread");
+            assert!(refused.to_string().contains("Isolated VM"), "{}: {refused:#}", row.title);
+            assert!(node.store().message(&row.thread, &message).unwrap().is_none(), "{}: its message was kept as given", row.title);
+            assert!(!node.engine.has_process(&row.chat), "{}", row.title);
+            assert!(!crate::checkpoints::pre_turn(&node, row).await, "{}", row.title);
+            assert_eq!(refs_kept(&place.work(), row), kept, "{}", row.title);
+        }
+        assert!(refs_kept(&place.work(), &idle).is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// A process the engine stopped waiting for is still up: the thread is not
+    /// taken for one that runs nothing on the machine.
+    #[test]
+    fn a_process_that_outlives_its_end_keeps_a_thread_from_being_settled() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000047").unwrap();
+        let chats = ["own", "slot"].map(str::to_owned).into();
+        assert!(none_left_up(&thread, &chats, |_| false).is_ok());
+        let left = none_left_up(&thread, &chats, |chat| chat == "slot").unwrap_err();
+        assert!(left.to_string().contains("did not end in time"), "{left:#}");
+    }
+
+    /// A run seen just after a thread's processes were ended that goes by
+    /// itself is no error, one that does not is ended once more, and one that
+    /// outlives that too is an error.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_gone_in_a_moment_is_no_process_left_up() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let thread = ThreadId::parse("thr_01JD0000000000000000000048").unwrap();
+        // How often its processes are ended where `up` is told how often they
+        // were so far, and how often it was asked.
+        let run = async |up: &dyn Fn(usize, usize) -> bool| {
+            let (ended, looked) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let chats = || Ok(std::collections::BTreeSet::from(["own".to_owned()]));
+            let end = || async {
+                ended.fetch_add(1, Ordering::SeqCst);
+                anyhow::Ok(())
+            };
+            let said = ended_or_error(&thread, chats, end, |_| up(ended.load(Ordering::SeqCst), looked.fetch_add(1, Ordering::SeqCst))).await;
+            (said, ended.load(Ordering::SeqCst))
+        };
+        let (gone, ended) = run(&|_, _| false).await;
+        assert!(gone.is_ok() && ended == 1);
+        let (refused, ended) = run(&|_, looked| looked < 5).await;
+        assert!(refused.is_ok(), "a run refused in a moment: {refused:?}");
+        assert_eq!(ended, 1, "it went by itself");
+        let (raced, ended) = run(&|ended, _| ended < 2).await;
+        assert!(raced.is_ok(), "a run the first end did not see: {raced:?}");
+        assert_eq!(ended, 2);
+        let (stuck, ended) = run(&|_, _| true).await;
+        assert!(stuck.unwrap_err().to_string().contains("did not end in time"));
+        assert_eq!(ended, 2, "it is not waited for without end");
+    }
+
+    /// While a process of the thread's own is up, or the end of its own last
+    /// turn is still being kept, the thread is not settled in its VM, and its
+    /// helpers are not come to; the next turn, with neither, settles it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_settled_in_its_vm_only_once_its_own_turn_is_done_here() {
+        let place = crate::node::test_node::Place::new("vm-entry-own");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        crate::node::test_node::run_up(&node, &bare).await;
+        let key = parent.thread.as_str();
+        let wait = Duration::from_millis(50);
+        assert!(!node.shared.vm.keep_in(key).unwrap());
+
+        let stuck = settle_in_vm(&node, &parent, wait, |_| true).await.expect_err("a process of its own is up");
+        assert!(stuck.to_string().contains("did not end in time"), "{stuck:#}");
+        assert!(!node.shared.vm.keep_in(key).unwrap(), "it was settled in with a process still up");
+
+        let held = crate::checkpoints::hold_for_test(&parent.thread).await;
+        let kept = settle_in_vm(&node, &parent, wait, |chat| node.engine.has_process(chat)).await.expect_err("its last turn's end is still being kept");
+        assert!(kept.to_string().contains("still being kept"), "{kept:#}");
+        assert!(!node.shared.vm.keep_in(key).unwrap(), "it was settled in with this machine's git still in its folder");
+        assert!(node.engine.has_process(&bare.chat), "its helpers were come to first");
+
+        drop(held);
+        let refused = start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        assert!(!refused.to_string().contains("still being kept"), "{refused:#}");
+        assert!(node.shared.vm.keep_in(key).unwrap(), "the next turn settles it in");
+        assert!(!node.engine.has_process(&bare.chat));
+        node.engine.shutdown().await;
     }
 
     /// The project a turn says is kept for the thread's runs, and a helper
@@ -8186,6 +8999,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         let answered = message(&MessageFrom::System { summary: Some("Ask was answered".into()) }, Some(false));
         let cases: [(&str, MessageRow, bool, bool); 9] = [
@@ -8252,6 +9066,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         let contact = MessageFrom::Contact { contact: "ctc_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
         let unreadable = MessageRow { sender: "not a sender".into(), ..message(&member, Some(false)) };
@@ -8567,7 +9382,7 @@ mod tests {
     }
 
     fn steer_from(sender: &pill_proto::transcript::MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap_or_default(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap_or_default(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// B112: at start, a steer the cut turn never took is dropped when only
@@ -8658,9 +9473,16 @@ mod tests {
         fn new() -> Reopening {
             let dir = std::env::temp_dir().join(format!("pill-reopen-{}", uuid::Uuid::new_v4()));
             let data = dir.join("node");
+            Reopening::on(dir, data)
+        }
+
+        /// In `dir`, its threads those of the node whose folder is `data`.
+        fn on(dir: std::path::PathBuf, data: std::path::PathBuf) -> Reopening {
             let repo = dir.join("repo");
             std::fs::create_dir_all(repo.join("src")).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
+            // Git for Windows turns line ends to CRLF unless told not to.
+            git(&repo, &["config", "core.autocrlf", "false"]);
             std::fs::write(repo.join("page.ts"), "old\n").unwrap();
             std::fs::write(repo.join("src/lib.rs"), "\n").unwrap();
             git(&repo, &["add", "."]);
@@ -8830,7 +9652,7 @@ mod tests {
         let members = at.dir.join("member-tree");
         git(&repo, &["worktree", "add", "-q", "-b", "member/tree", members.to_str().unwrap()]);
         let (row, tree) = at.thread(&members.join("src"), "src").await;
-        assert_eq!(at.store.worktree(&row.thread).unwrap().unwrap().repo_root, repo.canonicalize().unwrap().to_string_lossy());
+        assert_eq!(at.store.worktree(&row.thread).unwrap().unwrap().repo_root, pill_files::canonical(&repo).unwrap().to_string_lossy());
         at.reap(&row, &tree);
         git(&repo, &["worktree", "remove", members.to_str().unwrap()]);
         reopen_in(&at.store, &at.data, &row).await.unwrap();
@@ -8986,7 +9808,9 @@ mod tests {
         if !git_in(&std::env::temp_dir(), &["--version"]).0 {
             return;
         }
-        let mut at = Reopening::new();
+        let place = crate::node::test_node::Place::new("removed-tree");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
         let repo = at.repo.clone();
         let there = |branch: &str| git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).0;
         // Its own commit: the branch stayed when its worktree went.
@@ -8995,20 +9819,344 @@ mod tests {
         git(&tree, &["commit", "-q", "-am", "the thread's own"]);
         at.reap(&row, &tree);
         assert!(there(&worktree_branch(&row.thread)));
-        assert!(remove_own_worktree(&at.store, &at.data, &row.thread).await);
+        assert!(remove_own_worktree(&node, &row.thread).await);
         assert!(!there(&worktree_branch(&row.thread)), "its own branch goes with it");
         // On another branch when it was taken: that one stays.
         let (other, other_tree) = at.thread(&repo, "").await;
         git(&other_tree, &["checkout", "-q", "-b", "feature/kept"]);
         at.reap(&other, &other_tree);
         assert!(there(&worktree_branch(&other.thread)) && there("feature/kept"));
-        assert!(remove_own_worktree(&at.store, &at.data, &other.thread).await);
+        assert!(remove_own_worktree(&node, &other.thread).await);
         assert!(!there(&worktree_branch(&other.thread)));
         assert!(there("feature/kept"), "another branch it was on stays");
         // Its worktree there: taken with its branch, as before.
         let (whole, whole_tree) = at.thread(&repo, "").await;
-        assert!(remove_own_worktree(&at.store, &at.data, &whole.thread).await);
+        assert!(remove_own_worktree(&node, &whole.thread).await);
         assert!(whole_tree.symlink_metadata().is_err() && !there(&worktree_branch(&whole.thread)));
+        node.engine.shutdown().await;
+    }
+
+    /// No git runs for a removed thread's worktree or branch where it is in an
+    /// Isolated VM, or another thread's writes its repository, the one noted for it
+    /// or the one noted beside it: the worktree goes without, whatever is in it, and
+    /// its branch and its repository's record of it stay. Where the one noted does
+    /// not read, it stays too. Where no VM writes, git takes both.
+    #[tokio::test]
+    async fn a_removed_threads_worktree_goes_without_git_where_a_vm_writes() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("removed-tree-vm");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let there = |row: &ThreadRow| git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", worktree_branch(&row.thread))]).0;
+        let recorded = |row: &ThreadRow| git(&repo, &["worktree", "list", "--porcelain"]).contains(row.thread.as_str());
+        let vm = &node.shared.vm;
+        let elsewhere = at.dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        // Two threads that may come to run in a VM: in the repository, and in a
+        // folder of its own.
+        let [in_repo, in_other] = [&repo, &elsewhere].map(|folder| {
+            let row = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: folder.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+            at.store.add_thread(&row).unwrap();
+            row
+        });
+
+        for what in ["in a VM itself", "a VM writes its repository", "a VM writes the repository noted"] {
+            let (row, tree) = at.thread(&repo, "").await;
+            std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+            let isolated = match what {
+                "in a VM itself" => &row,
+                "a VM writes its repository" => &in_repo,
+                _ => {
+                    // Another than its files lead to.
+                    let noted = at.store.worktree(&row.thread).unwrap().unwrap();
+                    at.store.set_worktree(&row.thread, &ThreadWorktree { repo_root: elsewhere.to_string_lossy().into_owned(), ..noted }).unwrap();
+                    &in_other
+                }
+            };
+            vm.keep_in(isolated.thread.as_str()).unwrap();
+            assert!(remove_own_worktree(&node, &row.thread).await, "{what}: it stays");
+            assert!(tree.symlink_metadata().is_err(), "{what}: said to be gone, and there");
+            assert!(there(&row) && recorded(&row), "{what}: git ran");
+            vm.let_out(isolated.thread.as_str()).unwrap();
+        }
+
+        // A repository of its own put in place of its `.git`, and another noted of
+        // its thread: by the one noted beside it git would be run there.
+        let (row, tree) = at.thread(&repo, "").await;
+        std::fs::remove_file(tree.join(".git")).unwrap();
+        git(&tree, &["init", "-q", "-b", "main"]);
+        let noted = at.store.worktree(&row.thread).unwrap().unwrap();
+        at.store.set_worktree(&row.thread, &ThreadWorktree { repo_root: elsewhere.to_string_lossy().into_owned(), ..noted }).unwrap();
+        vm.keep_in(in_repo.thread.as_str()).unwrap();
+        assert!(remove_own_worktree(&node, &row.thread).await);
+        assert!(tree.symlink_metadata().is_err() && there(&row) && recorded(&row), "git ran in the repository noted beside it");
+        vm.let_out(in_repo.thread.as_str()).unwrap();
+
+        // What is noted does not read.
+        let (row, tree) = at.thread(&repo, "").await;
+        let noted = at.store.worktree(&row.thread).unwrap().unwrap();
+        assert_eq!(node.store().hold_db_for_test().execute("UPDATE thread_worktrees SET repo_root = x'ff' WHERE thread = ?1", [row.thread.as_str()]).unwrap(), 1);
+        assert!(at.store.worktree(&row.thread).is_err());
+        assert!(!remove_own_worktree(&node, &row.thread).await, "what is noted does not read");
+        assert!(tree.join("page.ts").is_file() && there(&row));
+        at.store.set_worktree(&row.thread, &noted).unwrap();
+        // A VM elsewhere is no matter.
+        vm.keep_in(in_other.thread.as_str()).unwrap();
+        assert!(remove_own_worktree(&node, &row.thread).await);
+        assert!(tree.symlink_metadata().is_err() && !there(&row) && !recorded(&row));
+
+        // Its worktree taken before, its branch alone is left.
+        let (row, tree) = at.thread(&repo, "").await;
+        std::fs::write(tree.join("page.ts"), "the thread's\n").unwrap();
+        git(&tree, &["commit", "-q", "-am", "the thread's own"]);
+        at.reap(&row, &tree);
+        assert!(there(&row));
+        for (isolated, what) in [(&row, "in a VM itself"), (&in_repo, "a VM writes its repository")] {
+            vm.keep_in(isolated.thread.as_str()).unwrap();
+            assert!(remove_own_worktree(&node, &row.thread).await, "{what}: there is no worktree");
+            assert!(there(&row), "{what}: git ran");
+            vm.let_out(isolated.thread.as_str()).unwrap();
+        }
+        assert!(remove_own_worktree(&node, &row.thread).await);
+        assert!(!there(&row));
+        node.engine.shutdown().await;
+    }
+
+    /// A removed thread's worktree no git may take stays, and is said to be there,
+    /// while the thread has a VM, another thread works in its folder or has a VM
+    /// that writes in it, the thread's folder is a link, or it cannot be looked
+    /// into. Once none of that is so it goes.
+    #[tokio::test]
+    async fn a_removed_threads_worktree_stays_while_a_vm_may_write_in_it() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("removed-tree-stays");
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let (row, tree) = at.thread(&repo, "").await;
+        place.vm_left_for(&row.thread, "vm-1");
+        let node = place.node().await;
+        let vm = &node.shared.vm;
+        let stays = async |what: &str| {
+            assert!(!remove_own_worktree(&node, &row.thread).await, "{what}");
+            assert!(tree.join("page.ts").is_file(), "{what}: it went");
+        };
+        assert!(vm.id_for(row.thread.as_str()).is_some() && vm.is_kept_in(row.thread.as_str()));
+        stays("it has a VM").await;
+        assert!(vm.stop("vm-1").await.unwrap());
+
+        let works_in = |folder: &std::path::Path| {
+            let row = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: folder.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+            at.store.add_thread(&row).unwrap();
+            row.thread
+        };
+        let own = tree.parent().unwrap();
+        let beside = works_in(&own.join("notes"));
+        stays("another thread works in its folder").await;
+        at.store.forget_thread(&beside).unwrap();
+        #[cfg(unix)]
+        {
+            // Its folder leads into the worktree by another name.
+            let link = at.dir.join("link");
+            std::os::unix::fs::symlink(tree.join("src"), &link).unwrap();
+            let in_tree = works_in(&link);
+            vm.keep_in(in_tree.as_str()).unwrap();
+            stays("a VM writes in it").await;
+            vm.let_out(in_tree.as_str()).unwrap();
+
+            let moved = at.dir.join("moved");
+            std::fs::rename(own, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, own).unwrap();
+            stays("its folder is a link").await;
+            std::fs::remove_file(own).unwrap();
+            std::fs::rename(&moved, own).unwrap();
+
+            // What is there is no folder: its `.git` cannot be told gone.
+            let aside = at.dir.join("aside");
+            std::fs::rename(&tree, &aside).unwrap();
+            std::fs::write(&tree, "").unwrap();
+            assert!(!remove_own_worktree(&node, &row.thread).await, "one that cannot be looked into was said to be gone");
+            // Whether the thread is in a VM itself or not: another's may be why.
+            vm.let_out(row.thread.as_str()).unwrap();
+            assert!(!remove_own_worktree(&node, &row.thread).await, "one that cannot be looked into was said to be gone, of a thread in no VM");
+            std::fs::remove_file(&tree).unwrap();
+            std::fs::rename(&aside, &tree).unwrap();
+
+            // Its `.git` taken away by another's guest, or by its own.
+            let dot_git = std::fs::read(tree.join(".git")).unwrap();
+            std::fs::remove_file(tree.join(".git")).unwrap();
+            vm.keep_in(in_tree.as_str()).unwrap();
+            stays("a VM writes in it, and took its .git away").await;
+            vm.let_out(in_tree.as_str()).unwrap();
+            vm.keep_in(row.thread.as_str()).unwrap();
+            std::fs::create_dir_all(tree.join("vendored/.git")).unwrap();
+            assert!(remove_own_worktree(&node, &row.thread).await);
+            assert!(tree.symlink_metadata().is_err(), "said to be gone, and there");
+            assert!(git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", worktree_branch(&row.thread))]).0, "git ran");
+            vm.let_out(row.thread.as_str()).unwrap();
+            // (There again, for what follows.)
+            std::fs::create_dir(&tree).unwrap();
+            std::fs::write(tree.join(".git"), dot_git).unwrap();
+        }
+        assert!(remove_own_worktree(&node, &row.thread).await);
+        assert!(tree.symlink_metadata().is_err());
+        node.engine.shutdown().await;
+    }
+
+    /// Archived, a thread that ran in an Isolated VM has none that writes: once it
+    /// is settled the sweep takes its worktree, and others of the repository it
+    /// worked in, though it is kept that it runs in one. Not while it is open, nor
+    /// by a look with no node running, which cannot tell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_thread_archived_holds_no_worktree_back() {
+        use crate::retention::{Config, NodeHost, OfflineHost, SweepMode, sweep_with_mode};
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("archived-isolated");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let [(own, own_tree), (_, other_tree)] = [at.thread(&repo, "").await, at.thread(&repo, "").await];
+        // In the repository itself, as one that only reads works.
+        let reader = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: repo.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+        at.store.add_thread(&reader).unwrap();
+        for row in [&own, &reader] {
+            node.shared.vm.keep_in(row.thread.as_str()).unwrap();
+        }
+        let now = std::time::SystemTime::now() + Duration::from_secs(5 * 3600);
+        let sweep = async |node: &Arc<Node>| {
+            let host = NodeHost(node.clone());
+            tokio::task::spawn_blocking(move || sweep_with_mode(&host, &Config::default(), now, SweepMode::Apply).worktrees).await.unwrap()
+        };
+        assert_eq!(sweep(&node).await, 0, "one open works in the repository");
+        let live = |row: &ThreadRow| at.store.lifecycle_dirs().unwrap().iter().any(|line| line.thread == row.thread && line.live);
+        for row in [&own, &reader] {
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: false }).await.unwrap();
+            assert!(at.store.archived_at(&row.thread).unwrap().is_some());
+            // Ending it has it followed, for a while yet: let go here as the
+            // follower does once it is asleep, and the node started again.
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !live(row) && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(sweep(&node).await, 0, "they are followed still");
+        node.engine.shutdown().await;
+        drop(node);
+        for row in [&own, &reader] {
+            at.store.set_live(&row.thread, false).unwrap();
+            assert!(!at.store.has_unacked_or_open(&row.thread).unwrap());
+        }
+        let node = place.node().await;
+        assert!([&own, &reader].iter().all(|row| node.shared.vm.is_kept_in(row.thread.as_str())), "archiving lets none out");
+        let offline = OfflineHost::new(&place.data(), Store::open(&place.data().join("node.sqlite3")).unwrap()).unwrap();
+        let counted = tokio::task::spawn_blocking(move || sweep_with_mode(&offline, &Config::default(), now, SweepMode::DryRun).worktrees).await.unwrap();
+        assert_eq!(counted, 0, "with no node to ask");
+        assert!(own_tree.is_dir() && other_tree.is_dir());
+        assert_eq!(sweep(&node).await, 2);
+        assert!(own_tree.symlink_metadata().is_err() && other_tree.symlink_metadata().is_err());
+        node.engine.shutdown().await;
+    }
+
+    /// A thread removed that ran in an Isolated VM takes its folder with it, work
+    /// not committed and all, and its branch stays; where another's VM writes in its
+    /// worktree, that stays and is kept for the sweep, which takes it once none does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_thread_removed_takes_its_folder_with_it_or_leaves_it_to_the_sweep() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("removed-isolated");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let vm = &node.shared.vm;
+        let there = |row: &ThreadRow| git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", worktree_branch(&row.thread))]).0;
+        let remove = async |row: &ThreadRow| archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+        let [(own, own_tree), (shared, shared_tree)] = [at.thread(&repo, "").await, at.thread(&repo, "").await];
+        for (row, tree) in [(&own, &own_tree), (&shared, &shared_tree)] {
+            std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+            vm.keep_in(row.thread.as_str()).unwrap();
+        }
+        remove(&own).await;
+        assert!(own_tree.parent().unwrap().symlink_metadata().is_err(), "its folder stays");
+        assert!(there(&own), "git ran");
+        assert!(node.store().thread(&own.thread).unwrap().is_none() && !vm.is_kept_in(own.thread.as_str()));
+        assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+
+        let link = at.dir.join("link");
+        std::os::unix::fs::symlink(shared_tree.join("src"), &link).unwrap();
+        let in_tree = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: link.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+        at.store.add_thread(&in_tree).unwrap();
+        vm.keep_in(in_tree.thread.as_str()).unwrap();
+        remove(&shared).await;
+        assert!(node.store().thread(&shared.thread).unwrap().is_none());
+        assert!(shared_tree.join("page.ts").is_file(), "it went where a VM writes");
+        let sweep = async || {
+            let host = crate::retention::NodeHost(node.clone());
+            tokio::task::spawn_blocking(move || crate::retention::sweep(&host, &crate::retention::Config::default(), std::time::SystemTime::now()).worktrees).await.unwrap()
+        };
+        assert_eq!(sweep().await, 0);
+        assert_eq!(node.store().deferred_worktree_removals().unwrap(), std::slice::from_ref(&shared.thread));
+        vm.let_out(in_tree.thread.as_str()).unwrap();
+        assert_eq!(sweep().await, 1);
+        assert!(shared_tree.symlink_metadata().is_err() && there(&shared));
+        assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// A removed thread's worktree whose repository is gone goes, with a VM
+    /// elsewhere, where the repository was, or once its own is ended: a leftover
+    /// folder. Not where one writes in the worktree.
+    #[tokio::test]
+    async fn a_removed_threads_worktree_whose_repository_is_gone_goes_though_a_vm_is_elsewhere() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("removed-tree-leftover");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let vm = &node.shared.vm;
+        let (row, tree) = at.thread(&repo, "").await;
+        let elsewhere = at.dir.join("elsewhere");
+        for folder in [&elsewhere, &tree.join("sub")] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let [other, in_repo, in_tree] = [&elsewhere, &repo, &tree.join("sub")].map(|folder| {
+            let row = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: folder.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+            at.store.add_thread(&row).unwrap();
+            row
+        });
+        vm.keep_in(other.thread.as_str()).unwrap();
+        std::fs::rename(&repo, at.dir.join("moved")).unwrap();
+        vm.keep_in(in_tree.thread.as_str()).unwrap();
+        assert!(!remove_own_worktree(&node, &row.thread).await, "a VM writes in it");
+        assert!(tree.join("page.ts").is_file(), "it went where a VM writes in it");
+        vm.let_out(in_tree.thread.as_str()).unwrap();
+        at.store.forget_thread(&in_tree.thread).unwrap();
+        let (dot_git, pin) = (std::fs::read(tree.join(".git")).unwrap(), crate::git::worktree_common_pin(&tree));
+        for (isolated, what) in [(None, "a VM elsewhere"), (Some(&row), "in a VM itself"), (Some(&in_repo), "a VM writes where its repository was")] {
+            // (There again, as it was left.)
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join(".git"), &dot_git).unwrap();
+            assert!(pin.symlink_metadata().is_ok());
+            if let Some(isolated) = isolated {
+                vm.keep_in(isolated.thread.as_str()).unwrap();
+            }
+            assert!(remove_own_worktree(&node, &row.thread).await, "{what}: a leftover folder stays");
+            assert!(tree.symlink_metadata().is_err(), "{what}");
+            if let Some(isolated) = isolated {
+                vm.let_out(isolated.thread.as_str()).unwrap();
+            }
+        }
+        node.engine.shutdown().await;
     }
 
     /// A store of its own for the lazy harness's note, with a thread of
@@ -9051,6 +10199,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         store.add_message(&row.thread, &kept).unwrap();
         let unsettled = LazyNoteUnsettled { store, thread: row.thread.clone(), plan, message: message.into() };
@@ -9104,6 +10253,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         }
     }
 
@@ -9934,7 +11084,7 @@ mod tests {
         // A fork: told, on a measured context.
         let plan = lazy_note_due(store, &row.harness, &row.thread, "m3", true);
         assert!(plan.tells());
-        let kept = MessageRow { id: "m3".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: "m3".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         // Its run: the reset counted, the prompt told, the turn over...
         merged(store, row, 0, 1, None);
@@ -10047,7 +11197,7 @@ mod tests {
     #[test]
     fn a_lazy_thread_never_noted_is_told_its_tools_after_a_compaction() {
         let (store, row, dir) = lazy_store("antigravity");
-        let kept = MessageRow { id: "m0".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: "m0".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         assert!(!lazy_turn(&store, &row, "m1", false), "no compaction: nothing taken away");
         compacted_to(&store, &row, 1);
@@ -10074,7 +11224,7 @@ mod tests {
         // the turn asked for again is still owed it, then the next is not.
         compacted_to(&store, &row, 2);
         assert!(lazy_note_due(&store, &row.harness, &row.thread, "m5", false).tells());
-        let cut = MessageRow { id: "m5".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let cut = MessageRow { id: "m5".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &cut).unwrap();
         assert!(lazy_turn(&store, &row, "m5", false), "asked for again");
         assert!(!lazy_turn(&store, &row, "m6", false));
@@ -10219,7 +11369,7 @@ mod tests {
     /// session), and given to the engine: whether it is told the note.
     fn lazy_rotation_turn(store: &Store, row: &ThreadRow, message: &str, rotated: bool) -> bool {
         let plan = lazy_note_due(store, &row.harness, &row.thread, message, false);
-        let kept = MessageRow { id: message.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: message.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         let mut unsettled = LazyNoteUnsettled { store, thread: row.thread.clone(), plan, message: message.into() };
         let plan = if rotated {
@@ -10293,6 +11443,111 @@ mod tests {
         assert!(lazy_turn(&store, &row, "m4", false), "a retirement after the switch back is told");
         assert!(!lazy_turn(&store, &row, "m5", false));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The turn a watched run is to begin is the one its message was last
+    /// asked for in, first in one or in none, until another run is given for
+    /// it: then none, whatever is asked for since. A run's place is left with
+    /// its own watch alone.
+    #[test]
+    fn a_watched_run_knows_the_turn_it_is_to_begin_until_another_is_given() {
+        let mut ids = pill_proto::IdGen::new();
+        let thread: ThreadId = ids.id(1);
+        let [first, second, third]: [TurnId; 3] = [ids.id(2), ids.id(3), ids.id(4)];
+        let runs = Arc::new(WatchedRuns::default());
+        for given in [Some(first.clone()), None] {
+            let one = runs.watch(&thread, "m1", "cmd-1", given.clone());
+            let other = runs.watch(&thread, "m2", "cmd-0", Some(third.clone()));
+            assert_eq!(one.turn(), given);
+            runs.asked_in(&thread, "m1", &second);
+            assert_eq!(one.turn(), Some(second.clone()), "asked for in another since");
+            // Given anew, with the new run watched or taken up at once.
+            runs.replaced(&thread, "m1");
+            runs.asked_in(&thread, "m1", &third);
+            assert_eq!(one.turn(), None);
+            let two = runs.watch(&thread, "m1", "cmd-2", Some(second.clone()));
+            assert_eq!((one.turn(), two.turn()), (None, Some(second.clone())));
+            drop(one);
+            assert_eq!(two.turn(), Some(second.clone()), "the older watch's end is its own");
+            drop(two);
+            assert_eq!(other.turn(), Some(third.clone()), "another message's");
+            drop(other);
+            assert!(runs.runs().is_empty(), "nothing is kept past its watch");
+        }
+    }
+
+    /// The record's turn `m1` names in the node's store, and the one its
+    /// thread waits to begin.
+    fn turns_waiting(node: &Node, thread: &ThreadId) -> (Option<TurnId>, Option<TurnId>) {
+        let merge: MergeState = serde_json::from_str(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+        (turn_of(node.store(), thread, "m1"), merge.waiting_turn)
+    }
+
+    /// Waits until `m1` is of `turn` in both ([`turns_waiting`]).
+    async fn until_waiting(node: &Node, thread: &ThreadId, turn: Option<&TurnId>, what: &str) {
+        for _ in 0..400 {
+            if turns_waiting(node, thread) == (turn.cloned(), turn.cloned()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: {:?}, not {turn:?}", turns_waiting(node, thread));
+    }
+
+    /// A run dropped after its message was given again lets go of nothing:
+    /// neither one a stop cancelled, whose turn its own start let go, nor one
+    /// another took the place of, whether the message is given again in
+    /// another turn or in the same. The run it waits for now, asked for in
+    /// another turn with nothing given anew, lets go of that turn once
+    /// dropped.
+    #[tokio::test]
+    async fn a_dropped_run_lets_go_of_its_own_turn_and_never_a_newer_runs() {
+        use zeron_doc::SessionCommandStatus::{Cancelled, Superseded};
+        let place = crate::node::test_node::Place::new("dropped-runs");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second, third]: [TurnId; 3] = [ids.id(1), ids.id(2), ids.id(3)];
+        for (status, again) in [(Cancelled, &second), (Cancelled, &first), (Superseded, &second), (Superseded, &first)] {
+            let what = format!("{status:?}, given again in {}", if *again == first { "the same turn" } else { "another" });
+            let row = place.thread(node.store(), "dropped", None);
+            let thread = &row.thread;
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            let asked = |turn: &TurnId| {
+                node.store().set_message_turn(thread, "m1", Some(turn)).unwrap();
+                threads::note(&node, thread, threads::Note::TurnWaits { message: "m1".into(), turn_id: Some(turn.clone()) });
+            };
+            node.store().add_message(thread, &MessageRow { steer: false, turn_id: Some(first.clone()), ..steer_row("m1", "hi") }).unwrap();
+            asked(&first);
+            until_waiting(&node, thread, Some(&first), &what).await;
+            let one = if status == Cancelled {
+                let one = watch_run(&node, &row, "m1", "cmd-1", None);
+                turn_gone(&node, thread, "m1", &first);
+                until_waiting(&node, thread, None, &what).await;
+                one
+            } else {
+                watch_run(&node, &row, "m1", "cmd-1", Some(first.clone()))
+            };
+
+            // Given again, and only then is the first seen to be dropped.
+            asked(again);
+            node.shared.watched_runs.replaced(thread, "m1");
+            let two = watch_run(&node, &row, "m1", "cmd-2", Some(again.clone()));
+            until_waiting(&node, thread, Some(again), &what).await;
+            node.engine.leave_command(&row.chat, "cmd-1", status);
+            one.await.unwrap();
+            // Its thread would have been told by now, and has time to say so.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(turns_waiting(&node, thread), (Some(again.clone()), Some(again.clone())), "{what}: the newer run's");
+
+            // Asked for in another, the same run still to begin it.
+            asked(&third);
+            node.shared.watched_runs.asked_in(thread, "m1", &third);
+            until_waiting(&node, thread, Some(&third), &what).await;
+            node.engine.leave_command(&row.chat, "cmd-2", status);
+            two.await.unwrap();
+            until_waiting(&node, thread, None, &what).await;
+            assert!(node.shared.watched_runs.runs().is_empty(), "{what}");
+        }
     }
 
     /// A turn that would spend the absorb but is never given (the engine

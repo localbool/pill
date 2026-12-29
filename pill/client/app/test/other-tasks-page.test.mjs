@@ -13,10 +13,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 const live = !!process.env.CHROME;
@@ -121,19 +122,15 @@ test("workersForOther: the check-ins on the project's tasks in no outcome, never
   assert.deepEqual(workersForOther(rows, new Set()), []);
 });
 
-test("wiring: the project's row is Other and opens it; Other asks the hub for no outcome named `other`; every caller opens a loose task on Other", () => {
+// What each page asks the hub for and counts, newer hub and older, is drawn in `other-tasks-render.test.mjs`.
+test("wiring: the project's row is Other and opens it; every caller opens a loose task on Other", () => {
   const project = source("project/Project.tsx");
   assert.doesNotMatch(project, /Not in an outcome/);
   assert.match(project, /<OutcomeRow name="Other" t=\{other\(\)\} onOpen=\{\(\) => open\(OTHER_OUTCOME\)\} \/>/);
   assert.doesNotMatch(project, /kind: "board"/, "the row no longer opens the board");
 
   const outcome = source("outcome/Outcome.tsx");
-  assert.match(outcome, /if \(isOther\(\)\) return \{ project: p \};\s*return real\(\) \? \{ project: p, outcome: props\.id \} : null;/, "Other pages the project, never `outcome: \"other\"` (nor an id the hub cannot parse)");
-  assert.match(outcome, /untrack\(isOther\) \? \{ pages: 4, held: allOwed \} : \{ held: own \}/);
-  assert.match(outcome, /const real = \(\) => !isOther\(\) && isOutcomeId\(props\.id\);/);
-  assert.match(outcome, /useRow\("outcome", \(\) => \(real\(\) \? props\.id : null\)\)/, "no outcome row is asked for Other");
-  assert.match(outcome, /: \{ project: project\(\), screen: \{ kind: "none" \} \}\);/, "with nothing behind it, the phone's Back goes up to the project");
-  assert.match(outcome, /const toUp = \(\) => void goBack\(upPlace\(\)\);/, "origin first, then up, through goBack");
+  assert.match(outcome, /<ScreenTrail shape=\{isOther\(\) \? "inline" : "stacked"\} \/>/, "its trail says what it stands under");
   assert.doesNotMatch(outcome, /setDrawer/, "no Back to a drawer");
   assert.match(outcome, /workersForOther\(/);
 
@@ -150,11 +147,14 @@ test("wiring: the project's row is Other and opens it; Other asks the hub for no
   // Narrow, the open task's header carries the task's menu; wide, the outcome's (P2-3).
   assert.match(outcome, /<TaskMenu id=\{opened\(\)!\} class="omb tbm" \/>\s*\{outcomeMenu\("tam"\)\}/);
   assert.match(source("design/copy-id.css"), /\.s10e \.lh>:is\(\.tac,\.tam\)\{display:none\}\s*@container mn \(min-width:600px\)\{\s*\.s10e \.lh>:is\(\.tbc,\.tbm\)\{display:none\}\s*\.s10e \.lh>:is\(\.tac,\.tam\)\{display:grid\}/);
-  // The sidebar's Other row (every surface's way in, a phone's drawer too): the device's copy, never a page read.
+  // The sidebar's Other row (every surface's way in, a phone's drawer too): the hub's count, else (an older hub, and
+  // only then) what the device's copy holds; never a page read.
   const sb = source("shell/Sidebar.tsx");
   const outs = sb.slice(sb.indexOf("function Outcomes("), sb.indexOf("function ProjectHead("));
-  assert.match(outs, /useList\(\(\) => \(\{ kind: "item", where: \{ project: props\.project, outcome: null, state: "open" \} \}\)\)/);
-  assert.match(outs, /useList\(\(\) => \(\{ kind: "item", where: \{ project: props\.project, outcome: null, state: "later" \} \}\)\)/);
+  assert.match(outs, /const hubOtherCount = useOtherItemCount\(\(\) => props\.project\);/);
+  assert.match(outs, /hubOtherCount\(\) === null \? \{ kind: "item", where: \{ project: props\.project, outcome: null, state \} \} : null/);
+  assert.match(outs, /useList\(\(\) => otherHeld\("open"\)\);\s*const otherLater = useList\(\(\) => otherHeld\("later"\)\);/);
+  assert.match(outs, /const otherCount = \(\) => hubOtherCount\(\) \?\? otherOpen\(\)\.length \+ otherLater\(\)\.length;/);
   assert.doesNotMatch(outs, /usePage\("items"/, "the always-drawn sidebar reads no task pages");
   assert.match(outs, /other: otherCount\(\)/, "Other keeps the Outcomes half for a project with no outcome");
   assert.match(outs, /onClick=\{\(\) => go\(\{ project: props\.project, screen: \{ kind: "outcome", id: OTHER_OUTCOME \} \}\)\}/, "to Other itself, never the project's own screen (a phone's drawer)");
@@ -332,11 +332,9 @@ for (const surface of SURFACES) {
         await app.run(`${row}.click()`);
         await app.until(`location.hash === ${J(`#/p/${s.project}/o/other/i/${s.queued[0]}`)}`, 10_000);
         await app.until(`document.querySelector('.main .itm .itt')?.textContent === 'Rename the staging bucket'`, 15_000);
-        if (phone) assert.equal(await app.run(`document.querySelector('.main .pgh .ib')?.getAttribute('aria-label')`), "Back to Other");
+        if (phone) assert.equal(await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "Other");
         else {
-          // Beside the sidebar's own Back (`.sh-back`), the task's header has none of its own (#38479).
-          assert.equal(await app.run(`!!document.querySelector('.main .mh .bk')`), false, "no second Back beside the sidebar's");
-          assert.equal(await app.run(`document.querySelector('.app.r27 > .sh > .sh-back')?.getAttribute('aria-label')`), "Back to Other");
+          assert.equal(await app.run(`document.querySelectorAll('.main .mh [aria-label^=Back], .app.r27 > .sh [aria-label^=Back]').length`), 0, "no Back in any header");
         }
         assert.equal(await app.run(`[...document.querySelectorAll('.main .cpi, .main .omc')].filter((e) => e.getClientRects().length && /outcome/i.test(e.getAttribute('aria-label') ?? '')).length`), 0, "no outcome copy beside the task");
         if (!phone) {
@@ -356,16 +354,16 @@ for (const surface of SURFACES) {
         }
         await shot(app, `${tag}-other-task`);
         // Closing the task goes back to Other.
-        if (phone) await app.run(`document.querySelector('.main .pgh .ib').click()`);
-        else await app.run(`document.querySelector('.app.r27 > .sh > .sh-back').click()`);
+        if (phone) await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a').click()`);
+        else await app.run(`__pillRoute.back()`);
         await app.until(`location.hash === ${J(`#/p/${s.project}/o/other`)}`, 10_000);
 
-        // The phone's header Back from Other, deep-linked (nothing it was opened from): the project's own screen, which a
+        // The phone's trail from Other, deep-linked (nothing it was opened from): the project's own screen, which a
         // phone draws as its drawer. (Wider, Back is the system's and the edge swipe's: `parentOf`, above.)
         if (phone) {
           await at(app, surface, mode, `#/p/${s.project}/o/other`);
           await app.until(`${heading(phone)} === 'Other'`, 15_000);
-          await app.run(`document.querySelector('.main .pgh .ib[aria-label^="Back"]').click()`);
+          await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a').click()`);
           await app.until(`location.hash === ${J(`#/p/${s.project}/`)} || location.hash === ${J(`#/p/${s.project}`)}`, 10_000);
           await app.until(`!!document.querySelector('.scr.side .col')`, 10_000);
         }

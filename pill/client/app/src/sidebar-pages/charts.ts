@@ -95,9 +95,21 @@ export interface ChartInternals {
 /** The most gridlines an axis draws, however its numbers fall. */
 export const MAX_TICKS = 32;
 
-export function makeCharts(): Charts;
-export function makeCharts(internals: true): Charts & { readonly internals: ChartInternals };
-export function makeCharts(internals?: boolean): Charts | (Charts & { readonly internals: ChartInternals }) {
+/** What a chart says itself, and the fonts a canvas draws in (it cannot read `var()`). */
+export interface ChartWords {
+  stackedBar: string;
+  bar: string;
+  line: string;
+  sparkline: string;
+  sans: string;
+  mono: string;
+}
+
+/** `words`: the app's own, in its language (`frameWords.ts`); any left out is said in English. */
+export function makeCharts(internals?: false, words?: Partial<ChartWords> | null): Charts;
+export function makeCharts(internals: true, words?: Partial<ChartWords> | null): Charts & { readonly internals: ChartInternals };
+export function makeCharts(internals?: boolean, words?: Partial<ChartWords> | null): Charts | (Charts & { readonly internals: ChartInternals }) {
+  const W: ChartWords = { stackedBar: "Stacked bar chart", bar: "Bar chart", line: "Line chart", sparkline: "Sparkline", sans: "ui-sans-serif, sans-serif", mono: "ui-monospace, monospace", ...words };
   const MAX_SERIES = 3;
   const MOST_TICKS = 32;
   const TYPES = ["bar", "stacked-bar", "line", "sparkline"];
@@ -411,7 +423,7 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
 
   const summary = (n: Normal) => {
     const r = readout(n, null);
-    const kind = n.type === "stacked-bar" ? "Stacked bar chart" : n.type === "bar" ? "Bar chart" : n.type === "line" ? "Line chart" : "Sparkline";
+    const kind = n.type === "stacked-bar" ? W.stackedBar : n.type === "bar" ? W.bar : n.type === "line" ? W.line : W.sparkline;
     return `${n.label || kind}. ${r.label ? `${r.label}: ` : ""}${r.items.map((x) => `${x.name} ${x.value}`).join(", ")}`;
   };
 
@@ -471,7 +483,7 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
         ctx.fill();
       } else {
         ctx.fillStyle = colors[p.tone];
-        ctx.font = p.label ? '500 11px "Instrument Sans", ui-sans-serif, sans-serif' : '400 11px "JetBrains Mono", ui-monospace, monospace';
+        ctx.font = p.label ? `500 11px "Instrument Sans", ${W.sans}` : `400 11px "JetBrains Mono", ${W.mono}`;
         ctx.textAlign = p.anchor === "middle" ? "center" : p.anchor === "end" ? "right" : "left";
         ctx.fillText(p.text, p.x, p.y);
       }

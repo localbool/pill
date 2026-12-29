@@ -1465,7 +1465,8 @@ html[data-u-at="phone"] .rt-foot-b > .u-btn {
 /* ── Right to left ───────────────────────────────────────────────────────────────────────────────────────────── */
 /* What a person, a program or the hub wrote reads by its own first letter, from the page's start edge. */
 :is(.rt-say, .rt-note, .rt-trouble-e):is([dir=rtl],[dir=rtl] *) {
-  text-align: right;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
   unicode-bidi: plaintext;
 }
 

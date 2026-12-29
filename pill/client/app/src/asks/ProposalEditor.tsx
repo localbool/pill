@@ -31,6 +31,9 @@ import { editorOpened, editsGoing, openEditor, putDraft, resetDraft, shownDraft 
 import { CapsuleHead } from "./CapsuleHead";
 import { ProjectSetupEditor } from "./ProjectSetupEditor";
 import "../design/asks-interactive.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts, labelled } from "../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -79,10 +82,10 @@ export function EditedMark(props: { edited: boolean; dirty: boolean; onReset: ()
   return (
     <Show when={props.edited}>
       <span class="aki-ed">
-        <span class="aki-tag">Edited</span>
+        <span class="aki-tag">{t("asks.out.edited")}</span>
         <Show when={props.dirty}>
-          <button type="button" class="lk aki-reset" aria-label={`Reset ${props.label}`} onClick={() => props.onReset()}>
-            Reset
+          <button type="button" class="lk aki-reset" aria-label={t("asks.prop.resetWhat", { what: props.label })} onClick={() => props.onReset()}>
+            {t("asks.prop.reset")}
           </button>
         </Show>
       </span>
@@ -160,14 +163,15 @@ export function ModelField(props: { hideLabel?: boolean; label: string; value: M
       </Show>
       <ModelPicker
         rows={props.data.baseRows}
+        ready={props.data.ready}
         index={props.data.index}
         favs={props.data.favs}
         iconOf={props.data.iconOf}
         value={pickValue(props.value)}
-        none={props.none ?? props.clear ?? "Choose a model"}
+        none={props.none ?? props.clear ?? t("asks.w.chooseModel")}
         clear={props.clear}
         disabled={props.disabled}
-        label={(v, r) => `${props.label}: ${v.model ? (r ? (r.name ?? r.model) : v.model) : (props.clear ?? props.none ?? "Choose a model")}${inHarness(v, r) ? `, ${inHarness(v, r)}` : ""}${v.model && v.effort ? `, ${v.effort}` : ""}${props.allowSpeed !== false && v.model && speedWord(v.speed) ? `, ${speedWord(v.speed)}` : ""}`}
+        label={(v, r) => labelled(props.label, joinFacts([v.model ? (r ? (r.name ?? r.model) : v.model) : (props.clear ?? props.none ?? t("asks.w.chooseModel")), inHarness(v, r), v.model && v.effort ? v.effort : "", props.allowSpeed !== false && v.model ? speedWord(v.speed) : ""].filter(Boolean)))}
         allowSpeed={props.allowSpeed}
         onChange={(v) => props.onChange(pickKept(v))}
       />
@@ -178,7 +182,7 @@ export function ModelField(props: { hideLabel?: boolean; label: string; value: M
 /** How many run at once, labelled: none is no limit. */
 export function AtOnceField(props: { label: string; role: string; value: number | null; onChange: (n: number | null) => void; disabled?: boolean; floor?: 1 }): JSX.Element {
   return (
-    <div class="aki-f aki-f-n" role="group" aria-label={`${props.role}: ${props.label}`}>
+    <div class="aki-f aki-f-n" role="group" aria-label={labelled(props.role, props.label)}>
       <AtOnceStepper label={props.role} value={props.value} disabled={props.disabled} floor={props.floor} onChange={(n) => props.onChange(n)} />
     </div>
   );
@@ -190,7 +194,7 @@ export function IconChoice(props: { name: string; value: Row | null; onChange: (
   const [open, setOpen] = createSignal(false);
   return (
     <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)} modal={phone() ? true : "trap-focus"} presentation={phone() ? "sheet" : "popover"}>
-      <PopoverTrigger class="aki-icon" aria-label="Choose an icon" title="Choose an icon" aria-haspopup="dialog" disabled={props.disabled}>
+      <PopoverTrigger class="aki-icon" aria-label={t("asks.prop.chooseIcon")} title={t("asks.prop.chooseIcon")} aria-haspopup="dialog" disabled={props.disabled}>
         <Show when={icon()?.kind === "glyph" || icon()?.kind === "picture"} fallback={<span class="aki-ltr" aria-hidden="true">{([...props.name.trim()][0] ?? "?").toUpperCase()}</span>}>
           <ProjectIcon name={props.name} icon={icon()} class="aki-gl" />
         </Show>
@@ -202,12 +206,12 @@ export function IconChoice(props: { name: string; value: Row | null; onChange: (
         sideOffset={4}
         collisionPadding={8}
         initialFocus={'.ikc[aria-pressed="true"]'}
-        aria-label="Icon"
+        aria-label={t("asks.prop.icon")}
       >
         <Show when={phone()}>
           <div class="np-ik-h">
-            <h2>Icon</h2>
-            <PopoverClose class="u-ib" aria-label="Close" title="Close">
+            <h2>{t("asks.prop.icon")}</h2>
+            <PopoverClose class="u-ib" aria-label={t("asks.w.close")} title={t("asks.w.close")}>
               <Ic i="i-x" class="u-ic" />
             </PopoverClose>
           </div>
@@ -251,7 +255,7 @@ export function ProposalText(props: { ask: string; part: Row; id: string; disabl
   return (
     <div class="aki-prop" data-edited={edited() ? "" : undefined}>
       <div class="aki-prop-h">
-        <span class="aki-l">{props.label ?? "Proposal"}</span>
+        <span class="aki-l">{props.label ?? t("asks.prop.name")}</span>
         <EditedMark
           edited={edited()}
           dirty={edited()}
@@ -266,7 +270,7 @@ export function ProposalText(props: { ask: string; part: Row; id: string; disabl
         />
       </div>
       <label class="sr" for={props.id}>
-        {props.label ?? "Proposal"}
+        {props.label ?? t("asks.prop.name")}
       </label>
       <Show
         when={multiline()}
@@ -345,11 +349,11 @@ export function ProposalEditor(props: { ask: string; part: Row; id: string; disa
               <button
                 type="button"
                 class="lk aki-edit"
-                aria-label={`Edit ${name()}`}
+                aria-label={t("asks.editWhat", { what: name() })}
                 disabled={off()}
                 onClick={() => openFields(props.ask, str(props.part.id), props.id)}
               >
-                Edit
+                {t("asks.w.edit")}
               </button>
             </p>
           }
@@ -364,10 +368,13 @@ export function ProposalEditor(props: { ask: string; part: Row; id: string; disa
 }
 
 /** What the editor of each kind of change calls its proposal: said in Reset's name and the editor's own. */
-const NAMES: Record<string, string> = { rule: "rule", outcome: "outcome", role: "role", routine: "routine", project_create: "project" };
+const NAMES = { rule: "asks.prop.n.rule", outcome: "asks.prop.n.outcome", role: "asks.prop.n.role", routine: "asks.prop.n.routine", project_create: "asks.prop.n.project" } as const;
 
 /** What a part's proposal is called, in Edit's and Reset's names. */
-export const proposalName = (part: Row): string => NAMES[proposalOf(part)?.kind ?? ""] ?? "proposal";
+export const proposalName = (part: Row): string => {
+  const kind = proposalOf(part)?.kind;
+  return kind && kind in NAMES ? t(NAMES[kind as keyof typeof NAMES]) : t("asks.prop.n.any");
+};
 
 /**
  * Opens a part's fields (`id`: the element they are drawn in) and puts the keyboard in the first: words, a count, or a
@@ -382,7 +389,7 @@ export function openFields(ask: string, part: string, id: string): void {
 /** A rule's words, or a role's fields, as the member edits them: only those the proposal says. */
 export function RuleFields(props: { ask: string; part: Row; proposal: Extract<Proposal, { kind: "rule" }>; id: string; disabled?: boolean }): JSX.Element {
   const d = () => shownDraft(props.ask, props.part, props.proposal) as Extract<Draft, { kind: "rule" }>;
-  return <AreaField id={`${props.id}-text`} label="Rule" hideLabel value={d().text} disabled={props.disabled} onInput={(v) => putDraft(props.ask, props.part, props.proposal, (x) => ({ ...x, text: v }) as Draft)} />;
+  return <AreaField id={`${props.id}-text`} label={t("asks.prop.rule")} hideLabel value={d().text} disabled={props.disabled} onInput={(v) => putDraft(props.ask, props.part, props.proposal, (x) => ({ ...x, text: v }) as Draft)} />;
 }
 
 /**
@@ -407,18 +414,18 @@ export function RoleFields(props: { ask: string; part: Row; proposal: Extract<Pr
   return (
     <>
       <Show when={has("name")}>
-        <LineField id={`${props.id}-name`} label="Name" hideLabel class="aki-f-name" placeholder="Role name" value={d().name} disabled={props.disabled} onInput={(v) => set({ name: v })} />
+        <LineField id={`${props.id}-name`} label={t("asks.w.name")} hideLabel class="aki-f-name" placeholder={t("asks.prop.roleName")} value={d().name} disabled={props.disabled} onInput={(v) => set({ name: v })} />
       </Show>
       <Show when={has("text")}>
-        <AreaField id={`${props.id}-text`} label="When to use" hideLabel placeholder="When to use it" value={d().text} disabled={props.disabled} onInput={(v) => set({ text: v })} />
+        <AreaField id={`${props.id}-text`} label={t("asks.fact.when")} hideLabel placeholder={t("asks.prop.whenHint")} value={d().text} disabled={props.disabled} onInput={(v) => set({ text: v })} />
       </Show>
       <Show when={has("model") || has("at_once")}>
         <div class="aki-ctl">
           <Show when={has("model")}>
-            <ModelField label="Model" hideLabel value={model()} data={props.data} clear={builtIn() ? "No model" : "Default model"} disabled={props.disabled} allowSpeed={!builtIn()} onChange={(v) => set({ model: v })} />
+            <ModelField label={t("asks.w.model")} hideLabel value={model()} data={props.data} clear={builtIn() ? t("asks.fact.noModel") : t("asks.fact.defaultModel")} disabled={props.disabled} allowSpeed={!builtIn()} onChange={(v) => set({ model: v })} />
           </Show>
           <Show when={has("at_once")}>
-            <AtOnceField label="At once" role={d().name || str(target()?.name) || "Role"} value={d().at_once} disabled={props.disabled} onChange={(n) => set({ at_once: n })} />
+            <AtOnceField label={t("asks.fact.atOnce")} role={d().name || str(target()?.name) || "Role"} value={d().at_once} disabled={props.disabled} onChange={(n) => set({ at_once: n })} />
           </Show>
         </div>
       </Show>
@@ -433,13 +440,13 @@ function ChangeEditor(props: { ask: string; part: Row; id: string; proposal: Pro
   const set = (make: (d: Draft) => Draft) => putDraft(props.ask, props.part, props.proposal, make);
   const dirty = () => editDirty(props.part, heldOf(props.ask, pid()).edit);
   const edited = () => dirty() || !!props.part.edited_by_member;
-  const name = () => NAMES[props.proposal.kind] ?? "proposal";
+  const name = () => proposalName(props.part);
   const fid = (f: string) => `${props.id}-${f}`;
   return (
     <section class="aki-ed-box" id={props.id} data-kind={props.proposal.kind} data-edited={edited() ? "" : undefined} aria-labelledby={`${props.id}-h`}>
       <div class="aki-prop-h">
         <h3 class="aki-l aki-h" id={`${props.id}-h`}>
-          {props.proposal.kind === "rule" ? "Rule" : props.proposal.kind === "outcome" ? "Outcome" : props.proposal.kind === "role" ? "Role" : props.proposal.kind === "routine" ? "Routine" : "Project"}
+          {props.proposal.kind === "rule" ? t("asks.prop.rule") : props.proposal.kind === "outcome" ? t("asks.w.outcome") : props.proposal.kind === "role" ? t("asks.w.role") : props.proposal.kind === "routine" ? t("asks.prop.routine") : t("asks.w.project")}
         </h3>
         <EditedMark edited={edited()} dirty={dirty()} label={name()} onReset={() => resetDraft(props.ask, pid())} />
       </div>
@@ -450,8 +457,8 @@ function ChangeEditor(props: { ask: string; part: Row; id: string; proposal: Pro
         <Match when={d().kind === "outcome" && (d() as Extract<Draft, { kind: "outcome" }>)}>
           {(o) => (
             <>
-              <LineField id={fid("title")} label="Title" value={o().title} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, title: v }) as Draft)} />
-              <AreaField id={fid("statement")} label="Done looks like" value={o().statement} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, statement: v }) as Draft)} />
+              <LineField id={fid("title")} label={t("asks.prop.title")} value={o().title} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, title: v }) as Draft)} />
+              <AreaField id={fid("statement")} label={t("asks.prop.done")} value={o().statement} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, statement: v }) as Draft)} />
             </>
           )}
         </Match>
@@ -461,20 +468,20 @@ function ChangeEditor(props: { ask: string; part: Row; id: string; proposal: Pro
         <Match when={d().kind === "routine" && (d() as Extract<Draft, { kind: "routine" }>)}>
           {(r) => (
             <>
-              <LineField id={fid("name")} label="Name" value={r().name} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, name: v }) as Draft)} />
+              <LineField id={fid("name")} label={t("asks.w.name")} value={r().name} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, name: v }) as Draft)} />
               <Show when={r().prompt !== null}>
-                <AreaField id={fid("prompt")} label="What it does" value={r().prompt ?? ""} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, prompt: v }) as Draft)} />
+                <AreaField id={fid("prompt")} label={t("asks.prop.does")} value={r().prompt ?? ""} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, prompt: v }) as Draft)} />
               </Show>
               <Show when={r().modelEditable}>
                 <div class="aki-ctl">
-                  <ModelField label="Model" value={r().model} data={data} clear="Default model" disabled={props.disabled} onChange={(v) => set((x) => ({ ...x, model: v }) as Draft)} />
+                  <ModelField label={t("asks.w.model")} value={r().model} data={data} clear={t("asks.fact.defaultModel")} disabled={props.disabled} onChange={(v) => set((x) => ({ ...x, model: v }) as Draft)} />
                 </div>
               </Show>
               <Show when={r().program}>
                 <dl class="aki-kv">
                   <div>
-                    <dt>Program</dt>
-                    <dd>Read only</dd>
+                    <dt>{t("asks.prop.program")}</dt>
+                    <dd>{t("asks.fact.readOnly")}</dd>
                   </div>
                 </dl>
               </Show>
@@ -487,7 +494,7 @@ function ChangeEditor(props: { ask: string; part: Row; id: string; proposal: Pro
               <CapsuleHead ask={props.ask} part={pid()} name={p().name} icon={p().icon} disabled={props.disabled} onIcon={(icon) => set((x) => ({ ...x, icon }) as Draft)} />
               <div class="aki-id">
                 <IconChoice name={p().name} value={p().icon} disabled={props.disabled} onChange={(icon) => set((x) => ({ ...x, icon }) as Draft)} />
-                <LineField id={fid("name")} label="Name" class="aki-grow" value={p().name} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, name: v }) as Draft)} />
+                <LineField id={fid("name")} label={t("asks.w.name")} class="aki-grow" value={p().name} disabled={props.disabled} onInput={(v) => set((x) => ({ ...x, name: v }) as Draft)} />
               </div>
               <div class="aki-ctl">
                 <For each={["hive", "workhorse"] as const}>
@@ -496,7 +503,7 @@ function ChangeEditor(props: { ask: string; part: Row; id: string; proposal: Pro
                       label={k === "hive" ? "Hive" : "Workhorse"}
                       value={p()[k]}
                       data={data}
-                      none="Default model"
+                      none={t("asks.fact.defaultModel")}
                       disabled={props.disabled}
                       onChange={(v) => set((x) => ({ ...x, [k]: v ?? (props.proposal as Extract<Proposal, { kind: "project_create" }>)[k] }) as Draft)}
                     />

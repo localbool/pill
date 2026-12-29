@@ -37,8 +37,17 @@
 /* The In-app chat's header and its empty hello: the picture in the mark's round frame, with no ring around a photo. */
 .iac-h .aav.iac-aav,.iac-hello>.aav.iac-aav{flex:none}
 
-/* A Home thread's turn header: the picture where the harness mark stood, 28px as a guest's pal is. */
-.ag>.hd>.aav{margin-block:-4px}
+/* A turn's header is one height whatever mark it wears (a harness's 16px, a Home thread's 28px picture, a guest's
+   mark or pal: r5d-pals-desk.css), at work or ended: Read aloud's own 32px, 36 in the phone's layout. So nothing
+   moves as Read aloud comes to a turn that ends, all of the line stands on one middle, and a 28px mark is 2px inside
+   its turn's top (4 on the phone), never past it under the row of the turn before (message-actions.css). What Read
+   aloud turns into while it listens (36px) reaches 2px past the line each way; on the phone Read aloud's 44px target
+   reaches 4px, and the listening one (48px) 6px. */
+.ag>.hd{min-height:32px}
+.phn .ag>.hd{min-height:36px}
+.ag>.hd>.pll{margin-block:-2px}
+.phn .ag>.hd>.plb{margin-block:-4px}
+.phn .ag>.hd>.pll{margin-block:-6px}
 
 /* A new Home thread's intro: the picture beside the assistant's name, in place of its pal. */
 .desk-intro:has(>.aav){align-items:center;gap:16px;margin-bottom:0;padding-bottom:16px}

@@ -56,3 +56,9 @@ One poll every 30 s: `incidents.changed`, `browse_incidents` `{request: {action:
 ## Re-audit
 
 Re-check the server addresses, the discovery documents and the scope names when PagerDuty changes its MCP documentation. To be checked with a signed-in account: that a Read-only token's answer names only read scopes, and which tools the server lists to it.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51130/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. PagerDuty takes `https://`, one an app claims as its own link included, and loopback (https://docs.pagerduty.com/developer/oauth-functionality). An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

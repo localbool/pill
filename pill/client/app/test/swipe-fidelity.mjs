@@ -29,7 +29,7 @@ const PAGE = String.raw`window.__f = {
     return {
       display: s.display, gap: s.rowGap, top: col.scrollTop, length: col.scrollHeight, width: col.clientWidth, height: col.clientHeight,
       col: at(col), head: at(__f.part('sh')), rail: at(__f.part('rail')),
-      tools: [...__f.part('sh').querySelectorAll(':scope > .tn:not(.sh-back)')].filter((e) => e.checkVisibility()).length,
+      tools: [...__f.part('sh').querySelectorAll(':scope > .tn')].filter((e) => e.checkVisibility()).length,
       dockClass: __f.app().classList.contains('dock'), dock: dock ? at(dock) : null, uDock: document.documentElement.dataset.uDock ?? null,
       foot: getComputedStyle(__f.app()).paddingBottom, tab: dock?.querySelector('[aria-current=page]')?.dataset.tab ?? null, rows,
     };
@@ -70,14 +70,15 @@ const PAGE = String.raw`window.__f = {
 
 export const SIZES = { phone: { w: 390, h: 844, touch: true }, landscape: { w: 844, h: 390, touch: true }, tablet: { w: 834, h: 1194, touch: true }, desktop: { w: 1440, h: 900, touch: false } };
 
-/** The app at a size, its demo at rest: a finger's `drag` and `press`, and `load` (the page again, in a mode). `reduced`: less motion asked. */
-export async function fidelityApp(size, { threads = 0, reduced = false, signal = null } = {}) {
+/** The app at a size, its demo at rest: a finger's `drag` and `press`, and `load` (the page again, in a mode). `reduced`: less motion asked; `motion`: the app's own motion on, which a suite is otherwise without. */
+export async function fidelityApp(size, { threads = 0, reduced = false, motion = false, signal = null } = {}) {
   const v = SIZES[size];
   const app = await openApp({ quiet: true, threads, width: v.w, height: v.h, hover: !v.touch, signal });
   try {
     const media = [...(v.touch ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]] : []), ...(reduced ? [["prefers-reduced-motion", "reduce"]] : [])];
     if (v.touch) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     if (media.length) await app.send("Emulation.setEmulatedMedia", { features: media.map(([name, value]) => ({ name, value })) });
+    if (motion) await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true;" });
     // Loaded again under the finger: the swipe back is put in as the shell starts.
     const load = async (query = "") => {
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${query}` });
@@ -184,4 +185,64 @@ export async function openList(app, list, frac) {
   await sleep(300);
   const READ = `(() => { const r = (${ROWS})[0]; const s = r && ${S}; if (!s) return null; const b = s.getBoundingClientRect(); const first = (${ROWS}).find((e) => e.getBoundingClientRect().top >= b.top); return { top: s.scrollTop, length: s.scrollHeight, room: s.scrollHeight - s.clientHeight, row: first ? first.closest('[data-ask-id]')?.dataset.askId ?? first.dataset.item ?? first.textContent.trim().slice(0, 40) : null, y: first ? __f.y(first.getBoundingClientRect().top) : null }; })()`;
   return { READ, S, ROWS, at: await app.run(READ) };
+}
+
+/**
+ * A project of its own whose list has a row of each kind a screen is opened from: discussions, and a ranked, a Later, a
+ * settled and the Other outcome. `opened`: each by what it is called, the id its row has and where it opens.
+ */
+export function leftRows(app) {
+  const must = (name, args) => {
+    const r = cmd(app.hub, name, args);
+    const id = r?.result?.output?.row?.id ?? r?.output?.row?.id ?? r?.result?.row?.id ?? r?.row?.id;
+    if (!r || r.ok === false || r.error) throw new Error(`${name} refused: ${J(r)}`);
+    return id;
+  };
+  const project = must("project.create", { name: "Launch desk" });
+  const outcomes = ["Ship the dock polish", "Sign the Redpill build", "Refresh the store pictures", "Move the docs over"].map((title) => must("outcome.create", { project, title }));
+  must("outcome.park", { outcome: outcomes[2], wake: Date.now() + 7 * 24 * 3600_000 });
+  must("outcome.close", { outcome: outcomes[3] });
+  must("item.file", { project, title: "Rename the staging bucket", closes_on: { kind: "manual" }, auto_dispatch: false });
+  const threads = ["Launch checklist", "Beta feedback", "Pricing page copy", "Press kit"].map((title) => must("thread.create", { project, title, harness: "claude-code" }));
+  const outcome = (id) => ({ id, place: { project, screen: { kind: "outcome", id } } });
+  return {
+    project,
+    list: { project, screen: { kind: "none" } },
+    opened: {
+      Discussion: { id: threads[1], place: { project, screen: { kind: "thread", id: threads[1] } } },
+      "Ranked outcome": outcome(outcomes[1]),
+      "Later outcome": outcome(outcomes[2]),
+      "Settled outcome": outcome(outcomes[3]),
+      Other: outcome("other"),
+    },
+  };
+}
+
+/** The row of the project's list with that id, as an expression; every id whose row is lit as the one come back from. */
+export const rowOf = (id) => `document.querySelector('.app.r27 > .col li[data-row-id=${J(id)}] > .row')`;
+export const LIT = `[...document.querySelectorAll('[data-tx-left]')].map((e) => e.closest('li')?.dataset.rowId ?? e.className)`;
+
+/** The list of `leftRows` on a phone, at its top, its Settled outcomes unfolded: every row of it drawn. */
+export async function openLeftRows(app, world) {
+  const ids = Object.values(world.opened).map((o) => o.id);
+  await app.run(`(__pill.go(${J(world.list)}), true)`);
+  await app.until(`location.hash === __pillRoute.hashOf(${J(world.list)}) && !!${rowOf(ids[0])} && !!${rowOf(ids[1])} && !!${rowOf("other")} && !__f.app().dataset.swbActive`, 20_000);
+  if (!(await app.run(`!!${rowOf(ids[3])}`))) await app.run(`(document.querySelector('.app.r27 > .col section[aria-label=Outcomes] .tfl button').click(), true)`);
+  await app.until(ids.map((id) => `!!${rowOf(id)}`).join(" && "), 10_000);
+  await settled(app, `__f.part('col').scrollHeight`);
+}
+
+/** Scrolls the list, as a finger does, until that row stands in the middle of it. */
+export async function showRow(app, id) {
+  await app.run(`(() => { __f.part('col').dispatchEvent(new WheelEvent('wheel', { bubbles: true })); ${rowOf(id)}.scrollIntoView({ block: "center" }); return true; })()`);
+  await sleep(300);
+}
+/** Whether that row stands whole between the list's top and the dock (or the window's foot). */
+export const inView = (id) => `(() => { const r = ${rowOf(id)}.getBoundingClientRect(), c = __f.part('col').getBoundingClientRect(), d = document.querySelector('.u-dock')?.getBoundingClientRect(); return r.height > 0 && r.top >= c.top - 1 && r.bottom <= Math.min(d?.top ?? innerHeight, c.bottom) + 1; })()`;
+
+/** Opens one of them over its list, and waits for it to be at rest. */
+export async function openLeft(app, place) {
+  await app.run(`(__pill.go(${J(place)}), true)`);
+  await app.until(`__f.app().dataset.screen === __pillRoute.hashOf(${J(place)}) && !__f.app().classList.contains('side') && !!document.querySelector('.app.r27 > :is(.main, .th)')?.childElementCount`, 20_000);
+  await sleep(700);
 }

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { SYNC_FRAMES, load } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const { soon } = await load("board/soon");
 const { Feed, newer } = await load("board/feed");
@@ -152,7 +153,7 @@ test("the wiki: freshness, cadences, slugs, refusals in plain words", () => {
   assert.deepEqual(Object.values(wiki.FRESHNESS_WORDS), ["Fresh", "Aging", "Stale", "Needs review"]);
   assert.ok(wiki.wantsLook("stale") && wiki.wantsLook("needs_review") && !wiki.wantsLook("aging") && !wiki.wantsLook("fresh"));
 
-  assert.deepEqual(wiki.CADENCES.map(([, w]) => w), ["Off", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day", "Every week"]);
+  assert.deepEqual(wiki.CADENCES().map(([, w]) => w), ["Off", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day", "Every week"]);
   assert.equal(wiki.cadenceOf(undefined), "off");
   assert.equal(wiki.cadenceOf("every_hour"), "off", "a cadence the record does not know is off");
   assert.equal(wiki.cadenceWords("every_6h"), "Every 6 hours");
@@ -401,7 +402,7 @@ test("deskStatus: a turn waiting on its cloud sandbox says what is done to it, a
   assert.equal(deskStatus("thinking", undefined, on("starting")), "Starting cloud sandbox");
   for (const odd of [undefined, null, "", "toString", { state: "waking" }]) assert.equal(deskStatus("thinking", undefined, on(odd)), "Thinking", JSON.stringify(odd));
   const lease_wait = { harness: "codex", kind: "quota", reason: "", since: 1, attempt: 1 };
-  assert.equal(deskStatus("thinking", undefined, on("updating", { lease_wait })), "Codex quota limit", "the lease wait first, as the live end");
+  assert.equal(deskStatus("thinking", undefined, on("updating", { lease_wait })), "ChatGPT quota limit", "the lease wait first, as the live end");
   assert.equal(deskStatus("thinking", turn(true, work({ kind: "thought", text: "Reading the spec" })), on("updating")), "Reading the spec");
   assert.equal(deskStatus("tool", undefined, on("updating")), "Working");
 });
@@ -448,8 +449,8 @@ test("deskStatus: an error names what stopped in plain words, else Stopped", () 
   for (const r of ["Second Laptop is offline.", "x — y", "a · b"]) assert.doesNotMatch(deskStatus("error", undefined, failed(r)), BANNED, r);
   // A refusal quoting a name in backticks, as the hub words a switched-off sign-in or provider: said, the marks off.
   assert.equal(
-    deskStatus("error", undefined, failed("Claude Code's sign-in `Claude Max` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),
-    "Claude Code's sign-in Claude Max is switched off: turn it on in Settings → Harnesses, or choose an API provider",
+    deskStatus("error", undefined, failed("Claude's sign-in `Claude Max` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),
+    "Claude's sign-in Claude Max is switched off: turn it on in Settings → Harnesses, or choose an API provider",
   );
   assert.equal(
     deskStatus("error", undefined, failed("Antigravity's broker account `pill-router-antigravity` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),
@@ -501,15 +502,15 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
   assert.equal(pathProblem(`waves/b124-${at(29, "x")}`), "Each level is at most 32 characters, not 34");
   assert.equal(pathProblem(`dev/hub/ops/${at(33)}`), "Each level is at most 32 characters, not 33");
   for (const bad of ["Dev Billing!", "dev//hub", "-dev", "a/b/c/d/e", `dev hub ${at(30)}`, `waves/${at(20, "é")}`]) {
-    assert.equal(pathProblem(bad), PATH_RULE, bad);
+    assert.equal(pathProblem(bad), PATH_RULE(), bad);
   }
   assert.equal(pathProblem([at(32), at(32), at(32), at(32)].join("/")), "A path is at most 128 characters");
   // The whole length, then the levels, come before any level's length.
-  assert.equal(pathProblem(`a/b/c/d/${at(33)}`), PATH_RULE);
+  assert.equal(pathProblem(`a/b/c/d/${at(33)}`), PATH_RULE());
   assert.equal(pathProblem(`${at(100)}/${at(30)}`), "A path is at most 128 characters");
   // Every level's characters come before any level's length: a long level ahead of a bad one is refused by the rule.
-  assert.equal(pathProblem(`${at(33)}/dev hub`), PATH_RULE);
-  assert.equal(pathProblem(`dev hub/${at(33)}`), PATH_RULE);
+  assert.equal(pathProblem(`${at(33)}/dev hub`), PATH_RULE());
+  assert.equal(pathProblem(`dev hub/${at(33)}`), PATH_RULE());
 });
 
 // Health's one fault in words (shell/Sidebar.tsx `fault`, waves/active #79272): a machine restarting into its update, or
@@ -517,13 +518,13 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
 // draws the whole sidebar.
 const { lineFault } = await load("shell/link");
 const { lagWords } = await load("shell/lag");
-const fault = (() => {
+const { fault, faultEnd } = (() => {
   const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
-  const from = side.indexOf("function placeState("), to = side.indexOf("/** What a Fix opens with:");
+  const from = side.indexOf("function placeState("), to = side.indexOf("/** Opens a new Home thread whose brief is the fix");
   assert.ok(from > 0 && to > from, "fault and what it reads stand together");
-  const js = ts.transpileModule(side.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("export function fault", "function fault");
+  const js = ts.transpileModule(asEnglish(side.slice(from, to)), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export function /gm, "function ");
   const str = (v) => (typeof v === "string" ? v : "");
-  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", `${js}\nreturn fault;`)(lineFault, lagWords, (n) => n, str, String);
+  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", "t", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, String, (key, given = {}) => englishWords().get(key).replace(/\{(\w+)\}/g, (_, k) => given[k]));
 })();
 
 test("health's fault names a machine that is offline, never one updating or reconnecting", () => {
@@ -545,4 +546,9 @@ test("health's fault names a machine that is offline, never one updating or reco
   assert.equal(fault(health(false, [{ kind: "node", name: "Laptop", up: false }])), "Laptop offline");
   // The line down says so before any row.
   assert.equal(fault(health(false, [offline]), "Offline"), "Hub offline");
+  // What the phone's More never cuts: the words after a name, whatever the name itself says.
+  assert.equal(faultEnd(fault(health(false, [offline]))), " offline");
+  assert.equal(faultEnd(fault(health(false, [], { harnesses: [{ name: "codex", working: false }] }))), " not working");
+  assert.equal(faultEnd("Goes offline often offline"), " offline");
+  for (const whole of [fault(health(false, [], memory)), "Hub key changed", "Needs attention", ""]) assert.equal(faultEnd(whole), "", `${whole}: no name in it`);
 });

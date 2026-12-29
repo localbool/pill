@@ -9,6 +9,9 @@
 
 import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { SAMPLE_MS, Wave, barsFor, drawWave, filledWave, stillBars } from "./meter";
 import { cancel, liveLevel, since, standingIn, stop } from "./record";
@@ -49,7 +52,7 @@ const liveBar = (): Live | null => {
  *   the next ask) goes from under a recording.
  */
 function heard(e: KeyboardEvent): void {
-  if (e.isComposing) return;
+  if (isImeComposing(e)) return;
   const live = liveBar();
   if (!live) return;
   const at = e.target instanceof Element ? e.target : null;
@@ -95,7 +98,8 @@ export function VoiceComposerBar(props: {
   const wave = new Wave();
   const [now, setNow] = createSignal(Date.now());
   // What the live region says: empty as it is drawn, then the phase's word, so a screen reader hears each change.
-  const [said, setSaid] = createSignal("", { ownedWrite: true });
+  const [said, setSaid] = createSignal<Phase>("idle", { ownedWrite: true });
+  const saying = () => (said() === "starting" ? t("voice.bar.listening") : said() === "working" ? t("voice.bar.transcribing") : "");
   // The canvas's size in CSS pixels: a plain value, read at once by the frame drawn right after it changes (a signal's
   // new value would only be read once the update has run).
   let size = { w: 0, h: 0 };
@@ -238,7 +242,7 @@ export function VoiceComposerBar(props: {
           if (bar && (!at || at === document.body || (at instanceof HTMLButtonElement && at.disabled && bar.contains(at)))) bar.focus({ preventScroll: true });
         });
       // The live region is there from the start and its words change, so a screen reader says each one.
-      queueMicrotask(() => setSaid(p === "starting" ? "Listening…" : p === "working" ? "Transcribing…" : ""));
+      queueMicrotask(() => setSaid(p));
     },
   );
 
@@ -250,7 +254,7 @@ export function VoiceComposerBar(props: {
   });
   const done = () => (props.onDone ? props.onDone() : stop());
   const drop = () => (props.onCancel ? props.onCancel() : cancel());
-  const label = () => props.sendLabel || "Send";
+  const label = () => props.sendLabel || t("voice.bar.send");
   /** Send while the words are written down: offered only where the host sends. */
   const sends = () => props.phase === "working" && !!props.onSend;
   const sendNow = () => {
@@ -341,16 +345,16 @@ export function VoiceComposerBar(props: {
       tabindex="-1"
       data-voice-phase={props.phase}
       role="group"
-      aria-label="Dictation"
+      aria-label={t("voice.bar.dictation")}
       onKeyDown={(e: KeyboardEvent) => {
         // Escape inside the bar cancels, and goes no further (`heard` takes it first; this is the same where it did not).
-        if (e.key === "Escape" && !e.isComposing) {
+        if (e.key === "Escape" && !isImeComposing(e)) {
           e.preventDefault();
           e.stopPropagation();
           drop();
           return;
         }
-        if (e.key !== "Enter" || e.isComposing || (e.target as Element | null)?.closest?.(".vcb-cancel")) return;
+        if (e.key !== "Enter" || isImeComposing(e) || (e.target as Element | null)?.closest?.(".vcb-cancel")) return;
         // Enter held down: its repeats are nothing (Done, then a repeat sending the words still being written down).
         if (e.repeat) {
           e.preventDefault();
@@ -374,13 +378,13 @@ export function VoiceComposerBar(props: {
         }
       }}
     >
-      <button type="button" class="ib vcb-cancel" aria-label="Cancel recording" title="Cancel" onClick={drop}>
+      <button type="button" class="ib vcb-cancel" aria-label={t("voice.dictation.cancelRecording")} title={t("voice.bar.cancel")} onClick={drop}>
         <Ic i="i-x" class="ic s" />
       </button>
       <span class="vcb-mid">
         <canvas ref={(el: HTMLCanvasElement) => ((canvas = el), seen?.observe(el))} class="vcb-wave" aria-hidden="true" />
         <span class="vcb-st" role="status" aria-live="polite">
-          {said()}
+          {saying()}
         </span>
       </span>
       <Show when={props.phase === "recording"}>
@@ -394,9 +398,9 @@ export function VoiceComposerBar(props: {
           <button
             type="button"
             class={{ ib: true, tn: true, "vcb-done": true, "vcb-swipe": swipes() }}
-            aria-label="Stop and transcribe"
+            aria-label={t("voice.bar.stopTranscribe")}
             aria-keyshortcuts={swipes() ? "Enter Control+Enter Meta+Enter" : undefined}
-            title="Done"
+            title={t("voice.bar.done")}
             disabled={props.phase !== "recording"}
             data-swipe={swipeState() === "idle" ? undefined : swipeState()}
             onPointerDown={onDown}
@@ -418,7 +422,7 @@ export function VoiceComposerBar(props: {
         <button
           type="button"
           class="ib tn vcb-done vcb-send"
-          aria-label={`${label()} once transcribed`}
+          aria-label={t("voice.bar.sendOnce", { send: label() })}
           title={label()}
           disabled={!!props.sendDisabled}
           onClick={sendNow}

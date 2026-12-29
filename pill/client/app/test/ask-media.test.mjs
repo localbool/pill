@@ -350,13 +350,13 @@ test("a picture the hub keeps by its hash is read with no thread (a task's or a 
 
 test("why a thing is not shown is said in two words, as a row's own faults, never a sentence", async () => {
   const c = await client();
-  assert.equal(c.mod.NOT_SHOWN, "Preview unsupported");
+  assert.equal(c.mod.NOT_SHOWN(), "Preview unsupported");
   assert.equal(c.mod.unavailable("image"), "Preview unavailable");
   assert.equal(c.mod.unavailable("pdf"), "Preview unavailable");
   assert.equal(c.mod.unavailable(null), "Preview unavailable");
   assert.equal(c.mod.unavailable("audio"), "Playback unavailable");
   assert.equal(c.mod.unavailable("video"), "Playback unavailable");
-  for (const w of [c.mod.NOT_SHOWN, c.mod.unavailable("image"), c.mod.unavailable("audio")]) assert.match(w, /^[A-Z][a-z]+ [a-z]+$/, w);
+  for (const w of [c.mod.NOT_SHOWN(), c.mod.unavailable("image"), c.mod.unavailable("audio")]) assert.match(w, /^[A-Z][a-z]+ [a-z]+$/, w);
 });
 
 // Step 4: an ask changing around a view (a note, its context) draws it again with the same source. One that could not
@@ -548,10 +548,10 @@ test("Try again reads a file again without waiting for the line to open again; n
   await until(() => !!v.media.url(), "read again at once");
   assert.equal(c.calls.file, 2);
   const never = c.mount("https://example.com/a.png");
-  await until(() => never.media.why() === c.mod.NOT_SHOWN, "not shown");
+  await until(() => never.media.why() === c.mod.NOT_SHOWN(), "not shown");
   never.media.retry();
   await settle();
-  assert.equal(never.media.why(), c.mod.NOT_SHOWN);
+  assert.equal(never.media.why(), c.mod.NOT_SHOWN());
   assert.equal(c.calls.file, 2, "nothing read for it");
   v.dispose();
   never.dispose();
@@ -854,13 +854,13 @@ test("why media could not be read is said in a row's words, never a path or an O
   assert.equal(c.mod.mediaErrorText(new Error("no picture is kept under that id"), "image"), "Preview unavailable");
   assert.equal(c.mod.mediaErrorText(new Error("no file is kept under that id"), "audio"), "Playback unavailable");
   for (const away of ["the thread's sandbox is away", "the studio is away", "the machine went away", "the machine did not answer", "no machine is connected", "Mac mini is offline"]) {
-    assert.equal(c.mod.mediaErrorText(new Error(away), "image"), c.mod.SOURCE_OFFLINE, away);
+    assert.equal(c.mod.mediaErrorText(new Error(away), "image"), c.mod.SOURCE_OFFLINE(), away);
   }
-  assert.equal(c.mod.SOURCE_OFFLINE, "Source offline");
+  assert.equal(c.mod.SOURCE_OFFLINE(), "Source offline");
   assert.equal(c.mod.mediaErrorText(new Error(), null), "Preview unavailable");
   assert.equal(c.mod.mediaErrorText("weird", "pdf"), "Preview unavailable");
   assert.equal(c.mod.mediaErrorText(null, "video"), "Playback unavailable");
-  for (const w of [c.mod.SOURCE_OFFLINE]) assert.match(w, /^[A-Z][a-z]+ [a-z]+$/, w);
+  for (const w of [c.mod.SOURCE_OFFLINE()]) assert.match(w, /^[A-Z][a-z]+ [a-z]+$/, w);
 });
 
 test("a file a machine says is gone shows its kind's words, never the machine's", async () => {

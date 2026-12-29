@@ -21,6 +21,7 @@ import { the } from "../sync";
 import { Pg, now, str } from "../ui";
 import { shortAgo } from "../shell/threadOrder";
 import { FormRow, Sheet, TextIn, Why, uid, useAct } from "./Form";
+import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { Confirm } from "./Overlay";
 import { Btn } from "../kit/Button";
 import { Row as LRow, Sec } from "../kit/Row";
@@ -51,6 +52,10 @@ import {
 import type { Auth, HarnessSources } from "./harnessAuth";
 import { harnessLabel, pillRouterCouldOffer, pillRouterOffers } from "../thread/modelHarnesses";
 import { toast } from "../kit/Toast";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma, nameComma } from "./commas";
 
 /** pill-router's page, under Harnesses. */
 export const PR_PAGE = "pr:";
@@ -66,7 +71,7 @@ export function usePillRouter(): () => Row | null {
 }
 
 /** The hub's reason as said here, as the connect page says it too (`routerRefusal`). */
-const causeWords = (cause: unknown, fallback = "pill-router didn't answer as expected") => routerRefusal(cause, fallback);
+const causeWords = (cause: unknown, fallback = t("settings.pillRouter.pillRouterDidntAnswerExpected")) => routerRefusal(cause, fallback);
 
 /** What is wrong with the address typed, under its field: nothing while it is empty (the button waits instead). */
 export function AddressProblem(props: { url: string; class?: string }): JSX.Element {
@@ -87,12 +92,12 @@ export function AddressProblem(props: { url: string; class?: string }): JSX.Elem
 function connectionLine(pr: Row): { words: string; bad: boolean; facts?: string[] } {
   const state = pillRouterState(pr);
   const status = (pr.status ?? null) as Row | null;
-  if (state === "off") return { words: "Off", bad: false };
-  if (state === "checking" || !status) return { words: "Checking", bad: false };
+  if (state === "off") return { words: t("settingsInline.advancedWords.off"), bad: false };
+  if (state === "checking" || !status) return { words: t("settingsInline.updates.checking"), bad: false };
   if (state === "key" || state === "down") return { words: causeWords(status.cause), bad: true };
   const at = Number(status.checked_at ?? 0);
-  const facts = [at ? `Synced ${shortAgo(at, now())}` : "Synced", ...pillRouterTraits(status, pillRouterModels(pr).length)];
-  return { words: facts.join(", "), bad: false, facts };
+  const facts = [at ? t("settings.pillRouter.synced", { shortAgo: shortAgo(at, now()) }) : t("settings.pillRouter.synced2"), ...pillRouterTraits(status, pillRouterModels(pr).length)];
+  return { words: facts.join(factComma()), bad: false, facts };
 }
 
 /** What a look found, as the hub answers `pill_router.probe`. */
@@ -114,7 +119,7 @@ export function useRouterConnect() {
   const [found, setFound] = createSignal<{ words: string; bad: boolean } | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [connecting, setConnecting] = createSignal(false);
-  const { why, busy, act, setWhy } = useAct("Not connected", (r) => routerRefusal(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.harnesses.notConnected"), (r) => routerRefusal(r, ""));
   const ready = () => !!url().trim() && !routerUrlProblem(url());
   // Each look is numbered: an answer for a look that is no longer the latest (the address or key changed since, or
   // another look began) is dropped, so the line never speaks of an address no longer in the field.
@@ -136,7 +141,7 @@ export function useRouterConnect() {
       const got = await the().read<Probed>("pill_router.probe", { url: url().trim(), ...(k ? { api_key: k } : {}) });
       if (mine === probeSeq) setFound(probeWords(got));
     } catch (e) {
-      if (mine === probeSeq) setFound({ words: routerRefusal(e, "Couldn't test it. Check the address."), bad: true });
+      if (mine === probeSeq) setFound({ words: routerRefusal(e, t("settings.pillRouter.couldntTestCheckAddress")), bad: true });
     } finally {
       if (mine === probeSeq) setTesting(false);
     }
@@ -202,7 +207,7 @@ export function PillRouterConnectPage(props: { harnesses?: RouteChoice[] }): JSX
   createEffect(
     () => !!pr() && !c.connecting(),
     (on) => {
-      if (on) swapModels(PR_PAGE, "pill-router");
+      if (on) swapModels(PR_PAGE, t("settings.harnessAuth.pillRouter"));
     },
   );
   const connect = async () => {
@@ -213,34 +218,34 @@ export function PillRouterConnectPage(props: { harnesses?: RouteChoice[] }): JSX
     );
     if (done.ok && done.missed.length) {
       const named = route.filter((h) => done.missed.includes(h.name)).map((h) => h.label);
-      toast({ text: `${named.join(", ")} not moved to pill-router`, tone: "fault" });
+      toast({ text: t("settings.pillRouter.notMovedPillRouter", { named: named.join(nameComma()) }), tone: "fault" });
     }
   };
   // A ledger section of its own (section 7.12, "A page is a ledger"): the form flat under its name, nothing boxed.
   return (
     <div class="u-set-col u-set-models acx pr">
-      <Sec title="Connect pill-router" id={`${id}-h`} class="u-set-sec pr-connect">
-        <Sheet label="Connect pill-router" ok={c.connecting() ? "Connecting" : "Connect"} why={c.why()} busy={c.busy()} can={c.ready()} onSubmit={() => void connect()} onCancel={() => !c.connecting() && closeModels()} holdCancel={c.connecting()}>
-          <FormRow label="Address" id={`${id}-u`}>
+      <Sec title={t("settings.harnesses.connectPillRouter")} id={`${id}-h`} class="u-set-sec pr-connect">
+        <Sheet label={t("settings.harnesses.connectPillRouter")} ok={c.connecting() ? t("settings.devices.connecting") : t("settingsInline.pillRouter.connect")} why={c.why()} busy={c.busy()} can={c.ready()} onSubmit={() => void connect()} onCancel={() => !c.connecting() && closeModels()} holdCancel={c.connecting()}>
+          <FormRow label={t("settingsInline.devices.address")} id={`${id}-u`}>
             <TextIn id={`${id}-u`} value={c.url()} onInput={c.setUrl} placeholder={PILL_ROUTER_DEFAULT_URL} inputMode="url" code required />
             <AddressProblem url={c.url()} />
           </FormRow>
-          <FormRow label="API key" id={`${id}-k`}>
-            <TextIn id={`${id}-k`} type="password" value={c.key()} onInput={c.setKey} placeholder="Leave blank if none" code />
+          <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>
+            <TextIn id={`${id}-k`} type="password" value={c.key()} onInput={c.setKey} placeholder={t("settings.pillRouter.leaveBlankIfNone")} code />
           </FormRow>
           <div class="stfr pr-test">
             <span class="ilb" aria-hidden="true" />
             <div class="stfv">
               <Btn disabled={c.testing() || !c.ready()} onClick={() => void c.test()}>
-                Test connection
+                {t("settingsInline.auth.testConnection")}
               </Btn>
               <span class={c.found()?.bad ? "q bad" : "q"} role="status" aria-live="polite">
-                {c.testing() ? "Testing" : (c.found()?.words ?? "")}
+                {c.testing() ? t("settingsInline.deviceConnections.testing") : (c.found()?.words ?? "")}
               </span>
             </div>
           </div>
           <Show when={choices().length}>
-            <FormRow label="Harnesses" id={`${id}-r`}>
+            <FormRow label={t("settings.harnesses.harnesses2")} id={`${id}-r`}>
               <ul class="u-list acx-rows pr-route">
                 <For each={choices()} keyed={(h) => h.name}>
                   {(h) => (
@@ -249,7 +254,7 @@ export function PillRouterConnectPage(props: { harnesses?: RouteChoice[] }): JSX
                         icon={<Pg harness={h().name} />}
                         name={h().label}
                         second={h().words}
-                        trail={<RowSwitch checked={chosen(h())} label={`Put ${h().label} on pill-router`} disabled={c.busy()} onCheckedChange={(on: boolean) => setPicked((p) => ({ ...p, [h().name]: on }))} />}
+                        trail={<RowSwitch checked={chosen(h())} label={t("settings.pillRouter.putPillRouter", { label: h().label })} disabled={c.busy()} onCheckedChange={(on: boolean) => setPicked((p) => ({ ...p, [h().name]: on }))} />}
                       />
                     </li>
                   )}
@@ -271,7 +276,7 @@ function ChangeSheet(props: { pr: Row; done: () => void }): JSX.Element {
   const [url, setUrl] = createSignal(str(props.pr.url));
   const [key, setKey] = createSignal("");
   const [clear, setClear] = createSignal(false);
-  const { why, busy, act } = useAct("Not changed", (r) => routerRefusal(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => routerRefusal(r, ""));
   const id = uid("prx");
   const change = () => ({ url: url(), key: key(), clear: clear() });
   const hasKey = () => props.pr.has_key === true;
@@ -283,28 +288,28 @@ function ChangeSheet(props: { pr: Row; done: () => void }): JSX.Element {
     if (a && (await act("pill_router.update", a))) (setKey(""), void readAccounts(), props.done());
   };
   return (
-    <Sheet label="Change pill-router connection" ok="Save" why={why()} busy={busy()} can={!!args()} onSubmit={() => void save()} onCancel={props.done}>
-      <FormRow label="Address" id={`${id}-u`}>
+    <Sheet label={t("settings.pillRouter.changePillRouterConnection")} ok={t("settingsInline.settings.save")} why={why()} busy={busy()} can={!!args()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label={t("settingsInline.devices.address")} id={`${id}-u`}>
         <TextIn id={`${id}-u`} value={url()} onInput={setUrl} placeholder={PILL_ROUTER_DEFAULT_URL} inputMode="url" code required />
         <AddressProblem url={url()} />
       </FormRow>
-      <FormRow label={hasKey() ? "New API key" : "API key"} id={`${id}-k`}>
-        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), v.trim() && setClear(false))} placeholder={hasKey() ? "Blank keeps current key" : "Leave blank if none"} code />
+      <FormRow label={hasKey() ? t("settings.pillRouter.newApiKey") : t("settings.sandboxes.apiKey")} id={`${id}-k`}>
+        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), v.trim() && setClear(false))} placeholder={hasKey() ? t("settings.pillRouter.blankKeepsCurrentKey") : t("settings.pillRouter.leaveBlankIfNone")} code />
       </FormRow>
       <Show when={hasKey()}>
-        <FormRow label="Clear key" id={`${id}-c`}>
-          <Toggle class="u-switch" checked={clear()} disabled={!!key().trim()} aria-label="Clear the saved key" onCheckedChange={(on: boolean) => setClear(on)}>
+        <FormRow label={t("settings.pillRouter.clearKey")} id={`${id}-c`}>
+          <Toggle class="u-switch" checked={clear()} disabled={!!key().trim()} aria-label={t("settings.pillRouter.clearSavedKey")} onCheckedChange={(on: boolean) => setClear(on)}>
             <i />
           </Toggle>
         </FormRow>
       </Show>
       <Show when={needsKey()}>
         <p class="q pr-hint" role="status">
-          The saved key only goes to the current address. Paste the key again, or clear it, to move.
+          {t("settings.pillRouter.savedKeyOnlyGoesCurrent")}
         </p>
       </Show>
       <Show when={moved() && !routerUrlProblem(url())}>
-        <p class="q pr-hint">Its models are listed again once the new address syncs.</p>
+        <p class="q pr-hint">{t("settings.pillRouter.modelsListedAgainOnceNew")}</p>
       </Show>
     </Sheet>
   );
@@ -337,13 +342,13 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
   const inputs = (m: Row) => (hasFeature("multimodal_input_controls") ? inputModalityTags(m) : []);
   const [panel, setPanel] = createSignal<"" | "change">("");
   const [asking, setAsking] = createSignal(false);
-  const { why, busy, act } = useAct("Not changed", (r) => routerRefusal(r, ""));
-  const sync = useAct("Not synced", (r) => routerRefusal(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => routerRefusal(r, ""));
+  const sync = useAct(() => t("settings.settings.notSynced"), (r) => routerRefusal(r, ""));
   const modelsId = uid("prm");
   const routesId = uid("prr");
   const routes = () => props.routes ?? [];
   // A harness on or off pill-router (`harness.set_auth`): on it, or back where it can run without it.
-  const moves = useAct("Not changed", (r) => routerRefusal(r, ""));
+  const moves = useAct(() => t("settingsInline.form.notChanged"), (r) => routerRefusal(r, ""));
   const route = async (h: RouteRow, on: boolean) => {
     const args = routeArgs(h, on);
     if (args && (await moves.act(h.sources ? "harness.set_sources" : "harness.set_auth", args))) void readAccounts();
@@ -353,15 +358,28 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
   const status = () => (pr().status ?? null) as Row | null;
   const state = () => pillRouterState(pr());
   // The header says how it stands in a word; the Connection row says why, so the cause is never said twice.
-  const line = () => (state() === "off" ? { words: "Off", bad: false } : state() === "key" ? { words: "Key needed", bad: true } : state() === "down" ? { words: "Unreachable", bad: true } : { words: "", bad: false });
+  const line = () => (state() === "off" ? { words: t("settingsInline.advancedWords.off"), bad: false } : state() === "key" ? { words: t("settings.pillRouter.keyNeeded"), bad: true } : state() === "down" ? { words: t("settingsInline.deviceConnections.unreachable"), bad: true } : { words: "", bad: false });
   const version = () => str(status()?.version);
   const conn = () => connectionLine(pr());
   const models = createMemo(() => pillRouterModels(pr()));
+  const ws = useModel();
+  const switches = createModelSwitches({
+    lane: () => "pill_router",
+    command: (model, on) => ({ name: "pill_router.set_model", args: { model, enabled: on } }),
+    rev: () => Number(ws.workspace()?.rev ?? 0),
+    named: (model) => model,
+  });
+  const modelOn = (m: Row) => switches.on(str(m.id), m.enabled !== false);
+  const [q, setQ] = createSignal("");
+  const listed = createMemo(() => {
+    const w = q().trim().toLowerCase();
+    return w ? models().filter((m) => str(m.id).toLowerCase().includes(w)) : models();
+  });
   const rows = useRows("model", () => ({ kind: "model" }));
   const byApi = createMemo(() => (props.several ? routerApiEntries(pr(), rows()) : []));
   const origins = (m: Row) => (props.several ? tierKinds(m) : []);
   const [adding, setAdding] = createSignal(false);
-  const look = useAct("Not synced", (r) => routerRefusal(r, ""));
+  const look = useAct(() => t("settings.settings.notSynced"), (r) => routerRefusal(r, ""));
   const lookAgain = async () => {
     const ok = await look.act("pill_router.sync", {});
     void readAccounts();
@@ -376,9 +394,9 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
     }
   };
   const disconnectLead = () => {
-    const key = pr().has_key === true ? " Its saved key is deleted from the hub." : "";
-    if (props.harnesses.length) return `These harnesses stop running until you choose another way in for each.${key}`;
-    return key ? key.trim() : "You can connect it again any time.";
+    const key = pr().has_key === true ? t("settings.pillRouter.savedKeyDeletedHub") : "";
+    if (props.harnesses.length) return t("settings.pillRouter.theseHarnessesStopRunningUntil", { key });
+    return key ? key.trim() : t("settings.pillRouter.canConnectAgainAnyTime");
   };
   const connId = uid("prn");
   // A ledger like every page of Models (section 7.12, "A page is a ledger"): its connection, its models, and Disconnect
@@ -386,30 +404,30 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
   return (
     <div class="u-set-col u-set-models acx pr">
       <Show when={panel() === ""} fallback={<ChangeSheet pr={pr()} done={() => setPanel("")} />}>
-        <Sec title="Connection" id={connId} class="u-set-sec pr-conn">
+        <Sec title={t("settingsInline.devices.connection")} id={connId} class="u-set-sec pr-conn">
           <div class="u-set-head-act">
-            <Btn onClick={() => setPanel("change")}>Change connection</Btn>
+            <Btn onClick={() => setPanel("change")}>{t("settings.pillRouter.changeConnection")}</Btn>
           </div>
           <ul class="u-list acx-rows" aria-labelledby={connId}>
             {/* How it stands in a word, said once: not while off, which On and Connection both say. */}
             <Show when={line().words && state() !== "off"}>
-              <Fact name="State" value={line().words} fault={line().bad} />
+              <Fact name={t("settings.updates.state")} value={line().words} fault={line().bad} />
             </Show>
             <Show when={version()}>
-              <Fact name="Version" value={version()} />
+              <Fact name={t("settingsInline.updates.version")} value={version()} />
             </Show>
-            <Fact name="Address" value={str(pr().url)} code title={str(pr().url)} />
-            <Fact name="API key" value={pr().has_key === true ? "Saved" : "None"} />
+            <Fact name={t("settingsInline.devices.address")} value={str(pr().url)} code title={str(pr().url)} />
+            <Fact name={t("settings.sandboxes.apiKey")} value={pr().has_key === true ? t("settingsInline.form.saved") : t("settingsInline.projectPage.none")} />
             <Fact
-              name="On"
-              trail={<RowSwitch checked={pr().enabled !== false} label="pill-router on" disabled={busy()} onCheckedChange={(on: boolean) => void act("pill_router.update", { enabled: on }).then(() => readAccounts())} />}
+              name={t("settings.places.on")}
+              trail={<RowSwitch checked={pr().enabled !== false} label={t("settings.pillRouter.pillRouter")} disabled={busy()} onCheckedChange={(on: boolean) => void act("pill_router.update", { enabled: on }).then(() => readAccounts())} />}
             />
             <Fact
               class="acx-conn"
-              name="Connection"
+              name={t("settingsInline.devices.connection")}
               second={
                 <span class={conn().bad ? "u-set-v fault" : "u-set-v"} role="status" aria-live="polite">
-                  <Show when={!sync.busy() && conn().facts} fallback={sync.busy() ? "Syncing" : conn().words}>
+                  <Show when={!sync.busy() && conn().facts} fallback={sync.busy() ? t("settings.pillRouter.syncing") : conn().words}>
                     {(facts) => (
                       <span class="pr-facts">
                         <For each={facts()}>
@@ -429,7 +447,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
               }
               trail={
                 <Btn disabled={sync.busy() || state() === "off"} onClick={() => void sync.act("pill_router.sync", {}).then(() => readAccounts())}>
-                  Sync now
+                  {t("settings.pillRouter.syncNow")}
                 </Btn>
               }
             />
@@ -437,7 +455,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
           <Why why={sync.why()} />
         </Sec>
         <Show when={routes().length}>
-          <Sec title="Harnesses" id={routesId} class="u-set-sec pr-harnesses">
+          <Sec title={t("settings.harnesses.harnesses2")} id={routesId} class="u-set-sec pr-harnesses">
             <ul class="u-list acx-rows" aria-labelledby={routesId}>
               <For each={routes()} keyed={(h) => h.name}>
                 {(h) => {
@@ -446,7 +464,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
                   // it stays on, saying why, and nothing the hub would refuse is sent.
                   const stuck = () => on() && !routeArgs(h(), false);
                   const hint = uid("prh");
-                  const words = () => (on() ? "On pill-router" : harnessRowWords(h().auth, pr(), null, { harness: h().name, accounts: props.accounts ?? [] }).words);
+                  const words = () => (on() ? t("settings.pillRouter.pillRouter2") : harnessRowWords(h().auth, pr(), null, { harness: h().name, accounts: props.accounts ?? [] }).words);
                   return (
                     <li data-harness={h().name}>
                       <LRow
@@ -454,10 +472,10 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
                         name={h().label}
                         second={
                           <span id={hint}>
-                            {stuck() ? "Add an API provider to switch off pill-router" : words()}
+                            {stuck() ? t("settings.pillRouter.addApiProviderSwitchOff") : words()}
                           </span>
                         }
-                        trail={<RowSwitch checked={on()} label={`${h().label} on pill-router`} disabled={moves.busy() || stuck()} describedBy={hint} onCheckedChange={(v: boolean) => void route(h(), v)} />}
+                        trail={<RowSwitch checked={on()} label={t("settings.pillRouter.pillRouter3", { label: h().label })} disabled={moves.busy() || stuck()} describedBy={hint} onCheckedChange={(v: boolean) => void route(h(), v)} />}
                       />
                     </li>
                   );
@@ -467,43 +485,58 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
             <Why why={moves.why()} />
           </Sec>
         </Show>
-        <Sec title="Models" id={modelsId} class={byApi().length ? "u-set-sec pr-models pr-adds" : "u-set-sec pr-models"}>
+        <Sec title={t("settings.harnesses.models2")} id={modelsId} class={byApi().length ? "u-set-sec pr-models pr-adds" : "u-set-sec pr-models"}>
           {/* Only the models it serves by API key are picked here: what a subscription serves comes with its sign-in. */}
           <Show when={byApi().length}>
             <div class="u-set-head-act">
               <Btn kind="pri" icon="i-plus" aria-haspopup="dialog" onClick={() => setAdding(true)}>
-                Add models
+                {t("settings.pillRouter.addModels")}
               </Btn>
             </div>
           </Show>
           <AddModelsModal open={adding()} onClose={() => setAdding(false)} entries={byApi()} harness={null} by="ability" onRefresh={lookAgain} />
           <Show when={models().length}>
-            <span class="u-set-note">{`${models().filter((m) => m.enabled !== false).length} of ${models().length} on`}</span>
+            <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: models().filter(modelOn).length, n2: models().length })}</span>
           </Show>
-          <Show when={models().length} fallback={<p class="u-set-none">No models synced yet</p>}>
+          <Show when={models().length > 8}>
+            <div class="u-set-bar">
+              <label class="u-set-find">
+                <span class="sr">{t("settings.harnesses.searchModels")}</span>
+                <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
+              </label>
+            </div>
+          </Show>
+          <Show when={q().trim() && models().length && !listed().length}>
+            <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: q().trim() })}</p>
+          </Show>
+          <Show when={models().length} fallback={<p class="u-set-none">{t("settings.pillRouter.noModelsSyncedYet")}</p>}>
             <ul class="u-list acx-rows acx-ml" aria-labelledby={modelsId}>
-              <For each={models()} keyed={(m) => str(m.id)}>
-                {(m) => (
-                  <li class="acx-m">
+              <For each={listed()} keyed={(m) => str(m.id)}>
+                {(m) => {
+                  const said = uid("prm");
+                  return (
+                  <li class="acx-m" data-model={str(m().id)}>
                     <LRow
                       name={str(m().id)}
                       second={
-                        wireTags(m()).length || inputs(m()).length || origins(m()).length || m().available === false ? (
+                        wireTags(m()).length || inputs(m()).length || origins(m()).length || m().available === false || switches.why(str(m().id)) || switches.saving(str(m().id)) ? (
                           <span class={props.several ? "acx-mt acx-quiet" : "acx-mt"}>
-                            <For each={origins(m())}>{(k) => <span class="tag pr-origin">{k === "api" ? "API" : "Subscription"}</span>}</For>
+                            <For each={origins(m())}>{(k) => <span class="tag pr-origin">{k === "api" ? "API" : t("settings.pillRouter.subscription")}</span>}</For>
                             <span class="ms-words">
                               <For each={[...wireTags(m()), ...inputs(m())]}>{(t) => <span class="tag">{t}</span>}</For>
                             </span>
                             <Show when={m().available === false}>
-                              <span class="tag pr-off">Unavailable</span>
+                              <span class="tag pr-off">{t("settings.places.unavailable")}</span>
                             </Show>
+                            <SwitchSays of={switches} model={str(m().id)} id={said} />
                           </span>
                         ) : undefined
                       }
-                      trail={<RowSwitch checked={m().enabled !== false} label={`${str(m().id)} on`} disabled={busy()} onCheckedChange={(on: boolean) => void act("pill_router.set_model", { model: str(m().id), enabled: on }).then(() => readAccounts())} />}
+                      trail={<RowSwitch checked={modelOn(m())} label={t("settings.pillRouter.on", { id: str(m().id) })} describedBy={switches.why(str(m().id)) ? said : undefined} onCheckedChange={(on: boolean) => switches.press(str(m().id), on)} />}
                     />
                   </li>
-                )}
+                  );
+                }}
               </For>
             </ul>
           </Show>
@@ -513,15 +546,15 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
         </Sec>
         <div class="u-set-danger acx-danger">
           <Btn kind="danger" disabled={busy()} onClick={() => setAsking(true)}>
-            Disconnect
+            {t("settingsInline.agentManagedSandboxes.disconnect2")}
           </Btn>
         </div>
       </Show>
       <Confirm
         open={asking()}
-        title="Disconnect pill-router?"
+        title={t("settings.pillRouter.disconnectPillRouter")}
         lead={disconnectLead()}
-        ok="Disconnect"
+        ok={t("settingsInline.agentManagedSandboxes.disconnect2")}
         strong
         busy={busy()}
         why={asking() ? why() : ""}
@@ -531,7 +564,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
         <Show when={props.harnesses.length}>
           <div class="stp-b hnpf">
             <section class="stp-g">
-              <h2>Harnesses on it</h2>
+              <h2>{t("settings.auth.harnesses")}</h2>
               <ul>
                 <For each={props.harnesses}>{(h) => <li>{h}</li>}</For>
               </ul>
@@ -560,9 +593,9 @@ export function PillRouterHarnessPanel(props: { harness: string; label: string; 
   const leasedAlone = () => harnessId(props.harness) === "antigravity" && !!props.pillRouter && props.pillRouter.enabled !== false && pillRouterModels(props.pillRouter).length === 0;
   const named = () => {
     const all = served().map((m) => str(m.id));
-    return all.length > NAMED_MOST ? `${all.slice(0, NAMED_MOST).join(", ")} and ${all.length - NAMED_MOST} more` : all.join(", ");
+    return all.length > NAMED_MOST ? t("settings.pillRouter.more", { all: all.slice(0, NAMED_MOST).join(nameComma()), n: all.length - NAMED_MOST }) : all.join(nameComma());
   };
-  const count = () => (served().length === 1 ? "1 model" : `${served().length} models`);
+  const count = () => (served().length === 1 ? t("settings.pillRouter.n1Model") : t("settings.auth.models", { n: served().length }));
   // Nothing left only because each model pill-router would serve it is turned off, by this harness or on pill-router's
   // own page for every harness: say so, not "yet" (R1 M3, #29238 m1).
   const allTurnedOff = () => !served().length && pillRouterModels(props.pillRouter).some((m) => pillRouterCouldOffer(props.pillRouter, str(m.id), props.harness));
@@ -570,7 +603,7 @@ export function PillRouterHarnessPanel(props: { harness: string; label: string; 
   // Flat rows of the harness's page: where pill-router is, how it answered, what it serves this harness, then the way
   // to pill-router's own page under them.
   return (
-    <div class="acx-panel hx-pr" role="group" aria-label={`pill-router for ${props.label}`}>
+    <div class="acx-panel hx-pr" role="group" aria-label={t("settings.pillRouter.pillRouter4", { label: props.label })}>
       <Show when={off()}>
         <p class="u-set-fail hx-off" role="status">
           {off()}
@@ -579,20 +612,20 @@ export function PillRouterHarnessPanel(props: { harness: string; label: string; 
       <Show when={props.pillRouter}>
         {(pr) => (
           <ul class="u-list acx-rows">
-            <Fact name="Address" value={str(pr().url)} code title={str(pr().url)} />
-            <Show when={!off() && conn()}>{(c) => <Fact name="Connection" value={c().words} fault={c().bad} />}</Show>
+            <Fact name={t("settingsInline.devices.address")} value={str(pr().url)} code title={str(pr().url)} />
+            <Show when={!off() && conn()}>{(c) => <Fact name={t("settingsInline.devices.connection")} value={c().words} fault={c().bad} />}</Show>
             <Show
               when={served().length}
-              fallback={<Fact name="Models" value={leasedAlone() ? "Runs on leased account" : allTurnedOff() ? "0 on" : `None for ${harnessLabel(props.harness)} yet`} />}
+              fallback={<Fact name={t("settings.harnesses.models2")} value={leasedAlone() ? t("settings.pillRouter.runsLeasedAccount") : allTurnedOff() ? t("settings.pillRouter.n0") : t("settings.pillRouter.noneYet", { harnessLabel: harnessLabel(props.harness) })} />}
             >
-              <Fact class="pr-hm" name="Models" second={<span title={named()}>{named()}</span>} value={count()} />
+              <Fact class="pr-hm" name={t("settings.harnesses.models2")} second={<span title={named()}>{named()}</span>} value={count()} />
             </Show>
           </ul>
         )}
       </Show>
       <div class="u-set-foot">
-        <Btn onClick={() => openModels(props.pillRouter ? PR_PAGE : PR_CONNECT, props.pillRouter ? "pill-router" : "Connect pill-router")}>
-          {props.pillRouter ? "Open pill-router settings" : "Connect pill-router"}
+        <Btn onClick={() => openModels(props.pillRouter ? PR_PAGE : PR_CONNECT, props.pillRouter ? t("settings.harnessAuth.pillRouter") : t("settings.harnesses.connectPillRouter"))}>
+          {props.pillRouter ? t("settings.pillRouter.openPillRouterSettings") : t("settings.harnesses.connectPillRouter")}
         </Btn>
       </div>
     </div>

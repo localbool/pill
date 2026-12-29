@@ -40,9 +40,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
-use std::time::Instant;
-#[cfg(windows)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use hyper::StatusCode;
@@ -294,12 +292,36 @@ pub(crate) fn in_time(until: Option<Instant>, now: Instant) -> Result<(), String
     }
 }
 
+/// Refuses a run whose profile was removed before it started.
+pub(crate) fn still_wanted(called_off: bool) -> Result<(), String> {
+    if called_off { Err("this call was called off before it could start: nothing was run".into()) } else { Ok(()) }
+}
+
+/// How often a wait for a place looks whether its run is still wanted.
+const LEASE_TURN: Duration = Duration::from_millis(100);
+
+/// What `lease` gives, asked again every [`LEASE_TURN`] while all are taken
+/// (`None`), `wait` at most in all, and as long as its run is not
+/// `called_off`: the last time says why there is none.
+pub(crate) fn leased_in_turns<L, E>(wait: Duration, now: impl Fn() -> Instant, called_off: impl Fn() -> bool, mut lease: impl FnMut(Duration) -> Result<L, E>, taken: impl Fn(&E) -> bool, said: impl Fn(E) -> String) -> Result<L, String> {
+    let began = now();
+    loop {
+        still_wanted(called_off())?;
+        let left = wait.saturating_sub(now().saturating_duration_since(began));
+        match lease(left.min(LEASE_TURN)) {
+            Err(why) if taken(&why) && left > LEASE_TURN => {}
+            leased => return leased.map_err(said),
+        }
+    }
+}
+
 /// What `lease` gives, while there is time left to use it: asked for only
-/// before `until`, and handed to `give_back`, unused, where it came too late.
-pub(crate) fn leased_in_time<L>(until: Option<Instant>, now: impl Fn() -> Instant, lease: impl FnOnce() -> Result<L, String>, give_back: impl FnOnce(L)) -> Result<L, String> {
+/// before `until`, and handed to `give_back`, unused, where it came too late
+/// or for a run `called_off` meanwhile.
+pub(crate) fn leased_in_time<L>(until: Option<Instant>, now: impl Fn() -> Instant, called_off: impl Fn() -> bool, lease: impl FnOnce() -> Result<L, String>, give_back: impl FnOnce(L)) -> Result<L, String> {
     in_time(until, now())?;
     let leased = lease()?;
-    match in_time(until, now()) {
+    match in_time(until, now()).and_then(|()| still_wanted(called_off())) {
         Ok(()) => Ok(leased),
         Err(late) => {
             give_back(leased);
@@ -335,16 +357,16 @@ impl Ticket {
     /// A slot for the run: waits up to [`LEASE_WAIT`] for one
     /// ([`Ticket::within`]), once the setup is found whole again. One that
     /// comes free only as the call's time runs out is given back as it was.
-    /// Blocks.
-    pub(crate) fn lease(&self) -> Result<pool::Lease, String> {
-        let lease = || {
-            self.broker.pool.lease(self.wait).map_err(|why| match why {
-                pool::NoLease::NotReady(err) => not_set_up(&err),
-                // No setup is missing: every place is taken, or none is left.
-                why => why.to_string(),
-            })
+    /// Blocks, no longer than until its run is `called_off`.
+    pub(crate) fn lease(&self, called_off: &dyn Fn() -> bool) -> Result<pool::Lease, String> {
+        let said = |why| match why {
+            pool::NoLease::NotReady(err) => not_set_up(&err),
+            // No setup is missing: every place is taken, or none is left.
+            why => why.to_string(),
         };
-        leased_in_time(self.until, Instant::now, lease, pool::Lease::give_back)
+        let taken = |why: &pool::NoLease| matches!(why, pool::NoLease::Taken(_));
+        let lease = || leased_in_turns(self.wait, Instant::now, called_off, |wait| self.broker.pool.lease(wait), taken, said);
+        leased_in_time(self.until, Instant::now, called_off, lease, pool::Lease::give_back)
     }
 
     /// Lets the processes of `job` use the broker with the run's

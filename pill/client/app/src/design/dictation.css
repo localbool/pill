@@ -242,8 +242,9 @@ html[data-u-kb] .th[data-citing]>:is(.desk,.th-foot,.cmp:not(:has(.comp-rec,.vcb
 html[data-u-kb] .th[data-citing]>.desk::before{visibility:visible}
 /* A window too short for the box over a file's comment that records (a phone on its side): the message box under that
    comment, which nobody writes in then, gives up its room (SelectionMenu.tsx `folds`), and the comment's strip is the
-   composer's whole shape. */
-html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp{display:none}
+   composer's whole shape. So does the background group's line over it, unseen already: one that comes as it records would
+   leave the bar no room. */
+html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp,html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.th-foot{display:none}
 html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp.cmp-one.cmp-one>.acs{padding-bottom:8px;border-radius:var(--u-r-window,16px)}
 /* On its side a phone has 190px or so. A draft whose dictation goes on gives up its words to that recording's bar, which
    they pushed under the keys; a file's comment has the composer's foot as upright; and the question docked over the

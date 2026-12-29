@@ -18,6 +18,9 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"           # O_NOFOLLOW, O_NONBLOCK
 
+[target.'cfg(target_os = "linux")'.dependencies]
+pill-git-confine = { path = "../git-confine" }  # the desktop's programs found in PATH's absolute entries alone (src/reveal.rs)
+
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }
 serde_json.workspace = true

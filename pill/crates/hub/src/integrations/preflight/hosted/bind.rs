@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::*;
-use super::{Act, Each, Hosted, Known, SaidIn, Units};
+use super::{minor_digits, Act, Each, Hosted, Known, SaidIn, Units};
 
 /// A decimal in units of 10⁻¹², exact.
 pub(in super::super) type Decimal = i128;
@@ -527,38 +527,21 @@ fn shown(value: &Value) -> String {
     cut(&value.as_str().map_or_else(|| value.to_string(), str::to_owned), 40)
 }
 
-/// How many of a currency's digits are its minor unit's (ISO 4217): the one
-/// table an approval's amounts are read, compared and drawn by. The app's
-/// (`client/app/src/asks/currency.ts`) is the same, and its test holds the
-/// two together.
-pub(in super::super) fn minor_digits(currency: &str) -> u32 {
-    const NONE: [&str; 17] = ["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"];
-    const THREE: [&str; 7] = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
-    const FOUR: [&str; 2] = ["CLF", "UYW"];
-    let code = currency.trim().to_ascii_uppercase();
-    if NONE.contains(&code.as_str()) {
-        0
-    } else if THREE.contains(&code.as_str()) {
-        3
-    } else if FOUR.contains(&code.as_str()) {
-        4
-    } else {
-        2
-    }
-}
-
 /// The digits Stripe writes a currency's amounts with
-/// (<https://docs.stripe.com/currencies>): ISK and UGX keep two, always `00`.
+/// (<https://docs.stripe.com/currencies>): ISK and UGX keep two, always
+/// `00`, and MGA, which ISO 4217 gives two, has none.
 fn stripe_digits(currency: &str) -> u32 {
     match currency.trim().to_ascii_uppercase().as_str() {
         "ISK" | "UGX" => 2,
+        "MGA" => 0,
         code => minor_digits(code),
     }
 }
 
 /// Currencies a browser draws with other digits than ISO 4217 gives them. The
-/// app draws by the table above now; one from before it (a phone's, not yet
-/// updated) shows another amount for these than the approval says.
+/// app draws by that table ([`minor_digits`]) now; one from before it (a
+/// phone's, not yet updated) shows another amount for these than the approval
+/// says.
 const DRAWN_OTHERWISE: [&str; 19] = ["AFN", "ALL", "CLF", "COP", "HUF", "IDR", "IQD", "IRR", "KPW", "LAK", "LBP", "MGA", "MMK", "PKR", "SLL", "SOS", "SYP", "UYW", "YER"];
 
 /// An amount as its server writes it, in the approval's minor units.
@@ -585,6 +568,13 @@ pub(in super::super) fn stripe_on_card(amount: Decimal, currency: &str) -> Resul
     on_card(amount, Units::Minor, currency)
 }
 
+/// A whole amount as Stripe writes it, in the approval's minor units
+/// ([`stripe_on_card`]): none for one that is no whole number of them
+/// (`490050` ISK).
+pub(in crate::integrations) fn stripe_minor(wire: i64, currency: &str) -> Option<i64> {
+    stripe_on_card(Decimal::from(wire).checked_mul(ONE)?, currency).ok()
+}
+
 /// How many funds of the same amount the call makes.
 fn times(each: Each, args: &Value) -> Result<Decimal, String> {
     let at = |key: &str| args.as_object().and_then(|map| map.iter().find(|(k, _)| folded(k) == key)).map(|(_, v)| v);
@@ -608,7 +598,7 @@ fn times(each: Each, args: &Value) -> Result<Decimal, String> {
 pub(super) fn amounts_fit(stated: &Stated, args: &Value, need: &Need, hosted: &Hosted, lines: &[PreflightLineItem], totals: &PreflightTotals) -> Result<(), String> {
     let currency = totals.currency.trim().to_ascii_uppercase();
     let known: Vec<&Known> = hosted.known.iter().filter(|k| k.amount.is_some()).collect();
-    let approved = approved_total(lines, Some(totals));
+    let approved = approved_total(lines, Some(totals))?;
     if hosted.known.iter().filter(|k| k.price).count() != stated.prices.len() {
         return Err("a price the call names was not read, so what it comes to is not known".into());
     }

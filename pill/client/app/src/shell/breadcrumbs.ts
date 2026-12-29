@@ -4,21 +4,24 @@
 //
 // The parent of a screen, the first that answers:
 //   1. what it was opened under (`Under`, kept on its history entry), while the relation still holds (`relation`);
-//   2. what its own screen said (`sayAbove`, and `setUpPlace` until every screen says it here);
+//   2. what its own screen said (`sayAbove`);
 //   3. its row (`fromRows`: a thread's parent, an outcome's, a pinned View's);
 //   4. its address (`parentOf`).
 //
 // It registers itself with the router as it loads (`registerStructure`), so a Back with nothing behind it, a phone's pop
 // and what a move opens under read the same rules. `route.ts` never imports it.
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { createSignal, untrack } from "solid-js";
 import type { Row } from "@pill/sync";
-import { UNDER_MAX, beforeFlow, closeTo, hashOf, parentOf, registerStructure, saidUp, type Place, type Under } from "../route";
+import { UNDER_MAX, beforeFlow, closeTo, hashOf, parentOf, registerStructure, phone, type Place, type Under } from "../route";
 import { inboxHistoryActive } from "../asks/historyOffered";
 import { lineageUp } from "../thread/lineage";
 import { heldRow, listedRow, liveNames, placeLabel, type Names } from "./backLabel";
 import { saidName } from "./crumbNames";
 import { onHubSwitch } from "./hubSwitch";
+import { focusLanded } from "./landFocus";
 import { shownPlace, shownUnder } from "./shownPlace";
 
 export { nameCrumb } from "./crumbNames";
@@ -35,7 +38,7 @@ export interface Crumb {
   key: string;
   /** Null: a local step (a routine's form, More in its sheet). */
   to: Place | null;
-  /** What a local step does. */
+  /** What a local step does. Beside an address, a plain press does this and the address is the link's (a new tab). */
   run?: () => void;
   /** One line, never an id. */
   label: string;
@@ -96,6 +99,8 @@ export function screenKey(p: Place): string {
   return hashOf(p);
 }
 const same = (a: Place, b: Place): boolean => screenKey(a) === screenKey(b);
+/** Whether a crumb is the screen at `p` itself: the one a file is open over in place. */
+export const isCrumbOf = (c: Crumb, p: Place): boolean => !!c.to && same(c.to, p);
 
 /** A screen without what it only shows beside itself: a thread's run or lineage. */
 const bare = (p: Place): Place => (p.screen.kind === "thread" && (p.screen.run || p.screen.lineage) ? threadAt(p.screen.id, p.project) : p);
@@ -131,6 +136,9 @@ export function relation(opener: Place, opened: Place, rows: Rows): boolean | un
   const b = opened.screen;
   if (b.kind === "needs" && (b.ask || b.notice)) {
     if (a.kind === "needs" && a.history) return true;
+    // The Inbox of every place lists the projects' too: one opened from there at its project's address goes up to the list
+    // it was in. Home's own (`home`) lists none of theirs.
+    if (a.kind === "needs" && !a.ask && !a.notice) return !opener.project && !a.home && opened.project ? true : null;
     if (a.kind !== "thread") return null;
     const row = b.ask ? rows.row("ask", b.ask) : rows.row("notice", b.notice!);
     if (!row) return undefined;
@@ -265,12 +273,7 @@ function fromRows(p: Place, rows: Rows, seen: ReadonlySet<string>): Place | null
 /** The screens just above `p` as its own screen said them. */
 function saidAbove(p: Place, rows: Rows): readonly Above[] | null {
   const said = rows.said?.(p);
-  if (!said?.length) return null;
-  // Off the phone a thread's `/lineage` only opens a panel beside it, and it says its project's list for that address: its
-  // row knows the thread above it.
-  const c = p.screen;
-  if (c.kind === "thread" && !c.run && said.length === 1 && said[0]!.to?.screen.kind === "none") return null;
-  return said;
+  return said?.length ? said : null;
 }
 
 /** The screens above `p`, nearest first, each with what it stands under: `TRAIL_MAX` at most, none twice. */
@@ -333,36 +336,39 @@ export function isUnder(p: Place, to: Place, rows: Rows, under: Under | null = n
 
 // ------------------------------------------------------------------------------------------------ names and icons
 
+/** Home's own Inbox history is titled for it (`InboxHistory.tsx`). */
+const historyWord = (home?: boolean): string => (home ? t("shell.crumb.homeInboxHistory") : t("shell.crumb.inboxHistory"));
+
 /** The word for what a place opens, while its name is not here. */
 function kindWord(p: Place): string {
   const c = p.screen;
   switch (c.kind) {
     case "none":
-      return p.project ? "Project" : "Home";
+      return p.project ? t("common.project") : t("common.home");
     case "thread":
-      return c.lineage ? "Lineage" : c.run ? "Sub-agent" : "Thread";
+      return c.lineage ? t("common.lineage") : c.run ? t("shell.crumb.subAgent") : t("common.thread");
     case "needs":
-      return c.ask ? "Ask" : c.notice ? "Notice" : c.history ? "Inbox history" : "Inbox";
+      return c.ask ? t("common.ask") : c.notice ? t("common.notice") : c.history ? historyWord(c.home) : t("common.inbox");
     case "runs":
-      return c.id ? "Routine" : "Routines";
+      return c.id ? t("common.routine") : t("common.routines");
     case "outcome":
-      return c.item ? "Task" : "Outcome";
+      return c.item ? t("common.task") : t("common.outcome");
     case "board":
-      return c.post ? "Post" : c.channel ? "Channel" : "Board";
+      return c.post ? t("common.post") : c.channel ? t("shell.crumb.channel") : t("common.board");
     case "wiki":
-      return c.slug ? "Wiki doc" : c.folder ? "Folder" : "Wiki";
+      return c.slug ? t("common.wikiDoc") : c.folder ? t("shell.crumb.folder") : t("common.wiki");
     case "files":
-      return c.path ? "Folder" : c.node ? "Machine" : "Files";
+      return c.path ? t("shell.crumb.folder") : c.node ? t("common.machine") : t("common.files");
     case "deliverable":
-      return "Deliverable";
+      return t("common.deliverable");
     case "assistant":
-      return !c.sel ? "Assistant" : c.tab === "approved" ? "Contact" : c.tab === "lines" ? "Channel" : "Request";
+      return !c.sel ? t("common.assistant") : c.tab === "approved" ? t("common.contact") : c.tab === "lines" ? t("shell.crumb.channel") : t("shell.crumb.request");
     case "chat":
-      return "Chat";
+      return t("shell.crumb.chat");
     case "view":
-      return "View";
+      return t("common.view");
     case "settings-page":
-      return c.area ? "Page" : "Settings";
+      return c.area ? t("shell.crumb.page") : t("common.settings");
     default:
       return placeLabel(p);
   }
@@ -375,33 +381,33 @@ function nameOf(p: Place, rows: Rows): string {
   const said = (): string => rows.saidName?.(p) ?? "";
   switch (c.kind) {
     case "none":
-      return p.project ? (names.project?.(p.project) ?? "") : "Home";
+      return p.project ? (names.project?.(p.project) ?? "") : t("common.home");
     case "thread":
-      if (c.lineage) return "Lineage";
+      if (c.lineage) return t("common.lineage");
       return (c.run ? names.run?.(c.id, c.run) : names.thread?.(c.id)) || said();
     case "needs":
       if (c.ask) return names.ask?.(c.ask) || said();
       if (c.notice) return names.notice?.(c.notice) || said();
-      return inboxHistoryActive(c) ? "Inbox history" : "Inbox";
+      return inboxHistoryActive(c) ? historyWord(c.home) : t("common.inbox");
     case "runs":
-      return c.id ? names.routine?.(c.id) || said() : "Routines";
+      return c.id ? names.routine?.(c.id) || said() : t("common.routines");
     case "outcome":
       if (c.item) return names.item?.(c.item) || said();
-      return c.id === "other" ? "Other" : names.outcome?.(c.id) || said();
+      return c.id === "other" ? t("common.other") : names.outcome?.(c.id) || said();
     case "deliverable":
       return names.deliverable?.(c.id) || said();
     case "wiki":
       // Under its contact the wiki is just that: the crumb before it says whose.
-      return c.slug || c.folder ? placeLabel(p, names) : "Wiki";
+      return c.slug || c.folder ? placeLabel(p, names) : t("common.wiki");
     case "files":
       if (c.path || !c.node) return placeLabel(p, names);
       return s(rows.row("node", c.node)?.name).trim();
     case "assistant":
-      if (!c.sel) return "Assistant";
-      if (/^you-\d+$/.test(c.sel)) return "You";
+      if (!c.sel) return t("common.assistant");
+      if (/^you-\d+$/.test(c.sel)) return t("common.you");
       return (c.tab === "approved" && names.contact?.(c.sel)) || said();
     case "chat":
-      return /^you-\d+$/.test(c.contact) ? "You" : (names.contact?.(c.contact) ?? "");
+      return /^you-\d+$/.test(c.contact) ? t("common.you") : (names.contact?.(c.contact) ?? "");
     case "view":
       return names.view?.(c.slug, p.project) ?? "";
     default:
@@ -419,12 +425,13 @@ function iconOf(p: Place, rows: Rows): CrumbIcon {
       return p.project ? { kind: "project", id: p.project } : sprite("i-home");
     case "thread":
       return sprite(c.run || lineageUp(rows.row("thread", c.id)) ? "i-fork" : "i-bubble");
+    // A list's own mark, as its row in the sidebar and the dock has it.
     case "needs":
-      return sprite("i-ask");
+      return sprite(c.ask || c.notice ? "i-ask" : "h-inbox");
     case "outcome":
       return sprite(c.item ? "i-list" : "i-flag");
     case "wiki":
-      return sprite(c.folder ? "i-folder" : "i-book");
+      return sprite(c.folder ? "i-folder" : c.slug ? "i-book" : "h-wiki");
     case "files":
       return sprite("i-folder");
     case "runs":
@@ -450,8 +457,9 @@ function iconOf(p: Place, rows: Rows): CrumbIcon {
     case "board":
     case "queue":
       return sprite("i-list");
-    case "deliverable":
     case "deliverables":
+      return sprite("h-deliverable");
+    case "deliverable":
       return sprite("i-doc");
     default:
       return sprite("i-bubble");
@@ -470,7 +478,7 @@ function crumbOf(x: Above, i: number, rows: Rows): Crumb {
     key: x.key ?? (x.to ? hashOf(x.to) : `step ${i}`),
     to: x.to,
     ...(x.run ? { run: x.run } : {}),
-    label: name || (x.to ? kindWord(x.to) : "Back"),
+    label: name || (x.to ? kindWord(x.to) : t("common.back")),
     icon: x.icon ?? (x.to ? iconOf(x.to, rows) : sprite("i-doc")),
     pending: !name,
   };
@@ -507,6 +515,12 @@ export function trailOf(p: Place, under: Under | null, rows: Rows): Crumb[] {
   );
 }
 
+/** One screen as a crumb, by its row or what it said. */
+export const crumbAt = (p: Place, rows: Rows): Crumb => crumbOf({ to: p }, 0, rows);
+
+/** Steps with no address of their own, as crumbs (`TrailOptions.here`). */
+export const stepsHere = (steps: readonly Above[], rows: Rows): Crumb[] => steps.map((x, i) => crumbOf({ ...x, key: x.key ?? `here ${i}` }, i, rows));
+
 /** Whether a crumb is the root of the app's own places (a project, Home, the Inbox, Settings…): the one drawn with its icon. */
 export const isRootCrumb = (c: Crumb): boolean => !!c.to && (c.to.screen.kind === "none" || parentOf(c.to) === null);
 
@@ -523,8 +537,8 @@ export interface Frame {
   wiki?: boolean;
   /** One of two panes side by side: its own bar names its project. */
   split?: boolean;
-  /** A pop-out window, and the screen it was opened on (null: not known). */
-  popout?: { first: Place | null };
+  /** A pop-out window, the screen it was opened on (null: not known), and that one as a crumb while another is shown. */
+  popout?: { first: Place | null; back?: Crumb | null };
 }
 
 /** Whether a crumb's own list is on screen beside the pane. */
@@ -534,8 +548,8 @@ function beside(c: Crumb, f: Frame): boolean {
   const x = p.screen;
   if (x.kind === "none") return f.sidebar !== undefined && f.sidebar === p.project;
   if (x.kind === "needs") return !!f.inbox && !x.ask && !x.notice && !x.history;
-  // Settings' list stands beside its pages at every width but a phone's.
-  if (x.kind === "settings-page") return !x.area;
+  // Settings' list stands beside its pages at every width but a phone's: it is the sidebar's, which a pop-out has none of.
+  if (x.kind === "settings-page") return !x.area && !f.popout;
   if (x.kind === "assistant") return !!f.assistant && !x.sel && !x.add;
   if (x.kind === "wiki") return !!f.wiki && !x.slug && !x.folder;
   return false;
@@ -543,7 +557,10 @@ function beside(c: Crumb, f: Frame): boolean {
 
 /**
  * A trail as a pane holds it: a split's bar names its project already; a pop-out has no lists to go to, and its trail
- * starts at the screen it was opened on.
+ * starts at the screen it was opened on. One with nothing left above it there (the Inbox, a thread of its own), or nothing
+ * but what is beside it already (a doc by the wiki's tree, a contact by the Assistant's list), stands under that screen:
+ * the window has no sidebar and no dock, so nothing else in it leads back. Nor does Settings itself in a wide one: with no
+ * list there, it is its first page.
  */
 export function trailIn(trail: readonly Crumb[], f: Frame): Crumb[] {
   const isList = (c: Crumb) => c.to?.screen.kind === "none";
@@ -551,13 +568,19 @@ export function trailIn(trail: readonly Crumb[], f: Frame): Crumb[] {
     const first = f.popout.first;
     const from = first ? trail.findIndex((c) => c.to && same(c.to, first)) : -1;
     const isInbox = (c: Crumb) => c.to?.screen.kind === "needs" && !c.to.screen.ask && !c.to.screen.notice;
-    return trail.slice(Math.max(from, 0)).filter((c) => !isList(c) && !isInbox(c));
+    const above = trail.slice(Math.max(from, 0)).filter((c) => !isList(c) && !isInbox(c));
+    const noWayUp = (c: Crumb) => beside(c, f) || (!f.phone && c.to?.screen.kind === "settings-page" && !c.to.screen.area);
+    return f.popout.back && above.every(noWayUp) ? [f.popout.back] : above;
   }
   return f.split ? trail.filter((c) => !isList(c)) : [...trail];
 }
 
-/** Whether a trail is drawn: some screen above is not on screen beside the pane. Then it is drawn whole. */
+/**
+ * Whether a trail is drawn: some screen above is not on screen beside the pane. Then it is drawn whole. In a pop-out gone
+ * on from its first screen always: `trailIn` gave it a way back there.
+ */
 export function trailDrawn(trail: readonly Crumb[], frame: Frame): boolean {
+  if (frame.popout?.back) return trail.length > 0;
   return trail.some((c) => !beside(c, frame));
 }
 
@@ -654,12 +677,7 @@ export const liveRows: Rows = {
   row: rowOf,
   gone: (id) => threadsGone().has(id),
   pinned: (slug, project) => !!listedRow("sidebar_page", undefined, (r) => pinnedPage(r, slug, project)),
-  said: (p) => {
-    const own = sayings().get(hashOf(p))?.steps;
-    if (own) return own;
-    const up = saidUp(p);
-    return up ? [{ to: up }] : null;
-  },
+  said: (p) => sayings().get(hashOf(p))?.steps ?? null,
   names: liveNames,
   saidName,
 };
@@ -688,10 +706,10 @@ export function learnAbove(rows: readonly Row[], asked: readonly string[]): void
 
 registerStructure({
   above: (p, under) => {
-    // Off the phone a thread's `/lineage` is a panel beside the thread: what is above it is what is above the thread,
-    // which `climbed` reads from its own row. The phone's is a screen of its own, over the thread.
+    // Off the phone `/lineage` is a panel beside the thread or its run: what is above it is what is above that. The phone's
+    // is a screen of its own, over it.
     const c = p.screen;
-    if (c.kind === "thread" && c.lineage && !c.run && saidUp(p)) return aboveOf(threadAt(c.id, p.project), under, liveRows);
+    if (c.kind === "thread" && c.lineage && !untrack(phone)) return aboveOf({ project: p.project, screen: { kind: "thread", id: c.id, ...(c.run ? { run: c.run } : {}) } }, under, liveRows);
     return aboveOf(p, under, liveRows);
   },
   under: (to, how) => underFor(to, how, liveRows),
@@ -701,10 +719,11 @@ registerStructure({
 
 /**
  * Up to a screen above the one shown: back to it when only screens under it stand between, else written over this entry
- * (`closeTo`), so going back afterwards never returns into what was left. A local step does what it says.
+ * (`closeTo`), so going back afterwards never returns into what was left. A local step does what it says. The keyboard goes
+ * to the landed screen's title (`landFocus.ts`), unless its caller puts it somewhere itself (`focus: false`).
  */
-export function climb(to: Crumb | Place): void {
-  if (!("screen" in to) && !to.to) return to.run?.();
+export function climb(to: Crumb | Place, how: { focus?: boolean } = {}): void {
+  if (!("screen" in to) && (to.run || !to.to)) return to.run?.();
   const place = "screen" in to ? to : to.to!;
   untrack(() => {
     const here = shownPlace();
@@ -718,6 +737,7 @@ export function climb(to: Crumb | Place): void {
     // The entry it stands on already may say its address another way (a thread with its lineage open): gone back to as it is.
     const behind = beforeFlow(owns);
     closeTo(behind && same(behind, place) ? behind : place, owns);
+    if (how.focus !== false) focusLanded(() => untrack(() => same(shownPlace(), place)));
   });
 }
 
@@ -725,16 +745,34 @@ export function climb(to: Crumb | Place): void {
  * A crumb pressed on a file open in place over `self` (an ask's or a notice's, or the Deliverable Overlay's): the file's
  * close steps, then the file closed as Escape closes it, then up to the crumb, unless that is the screen under the file. A
  * no, or a step that failed, changes nothing. The steps' yes stands for the climb too, so its leave guard
- * (`deliverables/inPlaceLeave.ts`) never asks again.
+ * (`deliverables/inPlaceLeave.ts`) never asks again. One at a time over a screen: a crumb pressed while the steps of an
+ * earlier press still run (a double click, another crumb) is dropped, as a move is while a leave guard is asked. Gone back
+ * to the screen under the file meanwhile (`stayOver`), the climb is off.
  */
 export async function leaveInPlace(to: Crumb, file: { check: () => (() => Promise<boolean>) | null; close: () => void; self: Place }): Promise<void> {
+  const over = hashOf(file.self);
+  if (leavingInPlace.has(over)) return;
+  const mine = {};
+  leavingInPlace.set(over, mine);
   try {
-    const check = file.check();
-    if (check && !(await check())) return;
-  } catch {
-    return;
+    try {
+      const check = file.check();
+      if (check && !(await check())) return;
+    } catch {
+      return;
+    }
+    if (leavingInPlace.get(over) !== mine) return;
+    file.close();
+    if (to.to && same(to.to, file.self)) return;
+    climb(to);
+  } finally {
+    if (leavingInPlace.get(over) === mine) leavingInPlace.delete(over);
   }
-  file.close();
-  if (to.to && same(to.to, file.self)) return;
-  climb(to);
+}
+/** The screens a file open in place over them is being left from, its close steps still running: the press each is for. */
+const leavingInPlace = new Map<string, object>();
+
+/** Escape, or the crumb of the screen under the file, while an earlier crumb's close steps run: the last word is to stay. */
+export function stayOver(self: Place): void {
+  leavingInPlace.delete(hashOf(self));
 }

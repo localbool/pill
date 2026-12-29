@@ -3,6 +3,9 @@
 import type { Row } from "@pill/sync";
 import { str } from "../ui";
 import { rootOf } from "./feed";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
+import { joinFacts, joinList } from "../i18n/join";
 
 /** What the stream shows: `*` (every channel), `dev/` (a subtree) or `dev/hub` (one channel). */
 export type Scope = string;
@@ -57,7 +60,7 @@ export function scheduleWhere(s: Row): string | null {
   return path ? `#${path}` : null;
 }
 
-export const PATH_RULE = "Lowercase words joined by /, up to 4 levels";
+export const PATH_RULE = (): string => t("board.path.rule");
 const SEGMENT = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
@@ -66,12 +69,12 @@ const SEGMENT = /^[a-z0-9][a-z0-9_-]*$/;
  * length.
  */
 export function pathProblem(path: string): string {
-  if (path.length > 128) return "A path is at most 128 characters";
+  if (path.length > 128) return t("board.path.long");
   const levels = path.split("/");
-  if (levels.length > 4) return PATH_RULE;
-  if (!levels.every((level) => SEGMENT.test(level))) return PATH_RULE;
+  if (levels.length > 4) return PATH_RULE();
+  if (!levels.every((level) => SEGMENT.test(level))) return PATH_RULE();
   const long = levels.find((level) => level.length > 32);
-  if (long !== undefined) return `Each level is at most 32 characters, not ${long.length}`;
+  if (long !== undefined) return t("board.path.level", { n: long.length });
   return "";
 }
 
@@ -139,7 +142,7 @@ export function threadHash(project: string, thread: string): string {
 
 export const TASK_STATES = ["waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled"] as const;
 /** A task state in words. */
-export const TASK_WORDS: Record<string, string> = { waiting: "Waiting", ready: "Ready", claimed: "Claimed", blocked: "Held", completed: "Done", failed: "Failed", canceled: "Canceled" };
+export const TASK_WORDS: Record<string, string> = { get waiting() { return t("board.task.waiting"); }, get ready() { return t("board.task.ready"); }, get claimed() { return t("board.task.claimed"); }, get blocked() { return t("board.task.held"); }, get completed() { return t("board.task.done"); }, get failed() { return t("board.task.failed"); }, get canceled() { return t("board.task.canceled"); } };
 /** A `key=value` label as a person reads it: `kind: bug`. */
 export const labelWords = (kv: string): string => {
   const i = kv.indexOf("=");
@@ -147,18 +150,18 @@ export const labelWords = (kv: string): string => {
 };
 /** A value a message carries, as plain words (no braces, no quotes). */
 export function valueWords(v: unknown, depth = 0): string {
-  if (v === null || v === undefined) return "none";
-  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (v === null || v === undefined) return t("board.value.none");
+  if (typeof v === "boolean") return v ? t("board.value.yes") : t("board.value.no");
   if (typeof v !== "object") return String(v);
-  if (depth > 2) return "more";
-  if (Array.isArray(v)) return v.length ? v.map((x) => valueWords(x, depth + 1)).join(", ") : "none";
+  if (depth > 2) return t("board.value.more");
+  if (Array.isArray(v)) return v.length ? joinList(v.map((x) => valueWords(x, depth + 1))) : t("board.value.none");
   const es = Object.entries(v as Record<string, unknown>);
-  return es.length ? es.map(([k, x]) => `${k.replace(/_/g, " ")} ${valueWords(x, depth + 1)}`).join(", ") : "none";
+  return es.length ? joinFacts(es.map(([k, x]) => `${k.replace(/_/g, " ")} ${valueWords(x, depth + 1)}`)) : t("board.value.none");
 }
 
 export const HOLDS: Record<string, string> = {
-  awaiting_approval: "Awaiting approval",
-  needs_input: "Needs input",
-  edited: "Brief edited",
-  other: "Held",
+  get awaiting_approval() { return t("board.hold.approval"); },
+  get needs_input() { return t("board.hold.input"); },
+  get edited() { return t("board.hold.edited"); },
+  get other() { return t("board.task.held"); },
 };

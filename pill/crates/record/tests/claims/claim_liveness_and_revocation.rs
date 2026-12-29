@@ -113,6 +113,7 @@ fn thread_row(w: &World, id: &ThreadId) -> Thread {
 /// A job `thread`'s agent starts itself in a new sandbox: queued, live.
 fn own_job(w: &mut World, thread: &ThreadId) -> JobId {
     let start = Command::JobStart(JobStart {
+        secret_ask: None,
         secrets: Default::default(),
         id: None,
         thread: thread.clone(),

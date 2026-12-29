@@ -2,7 +2,10 @@
 // run round the ring, how many of them count, the shares of a diff, a map of its files by weight and the words each
 // place on it has room for, a person's letters and hue. Pure: no page, no Solid, so the tests read it as it is.
 
-import { addedToken, checkRollup, checksOut, commitsToken, filesToken, mergeableFault, mergeableNotable, mergeableSaid, mergeableToken, prClear, prReady, removedToken, shortSha, type PrCheckSnapshot, type PrCheckState, type PrFileSnapshot, type PrReviewSnapshot, type PrVerdict, type PullRequestSnapshotV1 } from "./prTypes";
+import { checkCount, addedToken, checkRollup, checksOut, commitsToken, filesToken, mergeableFault, mergeableNotable, mergeableSaid, mergeableToken, prClear, prReady, removedToken, shortSha, type PrCheckSnapshot, type PrCheckState, type PrFileSnapshot, type PrReviewSnapshot, type PrVerdict, type PullRequestSnapshotV1 } from "./prTypes";
+import "../../i18n/catalogs/en/deliverables";
+import "../../i18n/catalogs/en/files";
+import { t } from "../../i18n/t";
 
 /**
  * How a pull request stands, as the one thing its drawing says before a word is read: `merged` and `closed` are done;
@@ -26,11 +29,11 @@ export function prTone(s: PullRequestSnapshotV1): PrTone {
  */
 export function gateWord(s: PullRequestSnapshotV1): string {
   const tone = prTone(s);
-  if (tone === "ready") return "Ready";
-  if (tone === "blocked") return mergeableFault(s) ? mergeableToken(s) : "Checks failed";
+  if (tone === "ready") return t("deliverables.pr.ready");
+  if (tone === "blocked") return mergeableFault(s) ? mergeableToken(s) : t("deliverables.pr.checksFailed");
   if (tone !== "waiting") return "";
   if (mergeableNotable(s)) return mergeableToken(s);
-  return checkRollup(s.checks).counts.running ? "Checks running" : "Checks queued";
+  return checkRollup(s.checks).counts.running ? t("deliverables.pr.checksRunning") : t("deliverables.pr.checksQueued");
 }
 
 /**
@@ -39,7 +42,7 @@ export function gateWord(s: PullRequestSnapshotV1): string {
  */
 export function mergeWords(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1, forge: { before: string[]; after: string[] }): { before: string; after: string } {
   const [b, a] = [gateWord(before), gateWord(after)];
-  return b === a ? { before: forge.before.join(", "), after: forge.after.join(", ") } : { before: b || forge.before.join(", "), after: a || forge.after.join(", ") };
+  return b === a ? { before: forge.before.join(t("deliverables.list.join")), after: forge.after.join(t("deliverables.list.join")) } : { before: b || forge.before.join(t("deliverables.list.join")), after: a || forge.after.join(t("deliverables.list.join")) };
 }
 
 /** The word both sides' gates say where Compare's Merge moved behind them: it says why the gate is as it is, the forge's words what moved. */
@@ -50,7 +53,7 @@ export function mergeHeld(before: PullRequestSnapshotV1, after: PullRequestSnaps
 
 /** The capsule's words, for a reader: the drawing said whole. */
 export function capsuleWords(s: PullRequestSnapshotV1): string {
-  return [`${s.head_branch} into ${s.base_branch}`, s.is_fork ? "from a fork" : "", s.author ? `by ${s.author}` : "", s.head_sha ? `at ${shortSha(s.head_sha)}` : "", gateWord(s)].filter(Boolean).join(", ");
+  return [t("deliverables.pr.into", { head: s.head_branch, base: s.base_branch }), s.is_fork ? t("deliverables.pr.fromAFork") : "", s.author ? t("deliverables.pr.by", { author: s.author }) : "", s.head_sha ? t("deliverables.pr.at", { sha: shortSha(s.head_sha) }) : "", gateWord(s)].filter(Boolean).join(t("deliverables.list.join"));
 }
 
 // ------------------------------------------------------------------------------------------------------- checks
@@ -87,13 +90,13 @@ export interface PrTally {
 export function checkTallies(checks: readonly Pick<PrCheckSnapshot, "state">[]): PrTally[] {
   const { counts } = checkRollup(checks);
   const order: PrCheckState[] = ["failed", "running", "queued", "cancelled", "skipped"];
-  return order.filter((k) => counts[k] > 0).map((k) => ({ key: k, n: counts[k], words: `${counts[k]} ${k}` }));
+  return order.filter((k) => counts[k] > 0).map((k) => ({ key: k, n: counts[k], words: checkCount(k, counts[k]) }));
 }
 
 /** The reviews that ask for changes, as a count; none where no one does. The figure says the approvals, the faces the rest. */
 export function heldBy(reviews: readonly Pick<PrReviewSnapshot, "verdict">[]): PrTally[] {
   const n = reviews.filter((r) => r.verdict === "changes_requested").length;
-  return n ? [{ key: "changes_requested", n, words: `${n} changes requested` }] : [];
+  return n ? [{ key: "changes_requested", n, words: t("files.pr.changesCount", { n: String(n) }) }] : [];
 }
 
 /** How big it is beside its lines: its files (where its lines do not already leave them to the figure) and its commits. */

@@ -152,14 +152,15 @@ async fn a_worker_publishes_a_linted_page_and_the_members_page_calls_pill_as_him
     let listed = read(&mut client, "sidebar_page.list", json!({}));
     assert_eq!(listed["pages"][0]["slug"], "release-board", "{listed}");
 
-    // A dataset: kept by the hub, its state read by the worker; its content
-    // by the member's app, and by a Home thread (below): a project worker
-    // is offered it with its caller-tier parity (TP-4).
+    // A dataset: kept by the hub, its state read by the thread; its content
+    // by the member's app, a Home thread (below) and, since its caller-tier
+    // parity (TP-4, `hive_full_lazy`), this project's Hive, found with
+    // `tool_find`.
     command(&mut client, "sidebar_page.dataset_put", json!({ "page": page, "name": "prs", "data": { "open": [101, 102] }, "stale_after_ms": 60000 }));
     let state = read(&mut client, "sidebar_page.read", json!({ "page": page }));
     assert_eq!(state["datasets"][0]["state"], "fresh", "{state}");
-    let not_yet = read_refused(&mut client, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
-    assert!(!not_yet.contains("101"), "{not_yet}");
+    let its_own = read(&mut client, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
+    assert_eq!(its_own["data"], json!({ "open": [101, 102] }), "{its_own}");
     let data = read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
     assert_eq!(data["data"], json!({ "open": [101, 102] }), "{data}");
 
@@ -214,8 +215,10 @@ async fn a_worker_publishes_a_linted_page_and_the_members_page_calls_pill_as_him
         let why = read_refused(&mut member, "sidebar_page.call", json!({ "page": page, "tool": tool, "args": {} }));
         assert!(why.contains(said), "{tool}: {why}");
     }
-    // A project worker is offered the bridge with its tier's parity (TP-4).
-    read_refused(&mut client, "sidebar_page.call", json!({ "page": page, "tool": "wiki_index", "args": {} }));
+    // This project's Hive calls through the bridge too since its tier's
+    // parity (TP-4, `hive_full_lazy`), held to what the View may do.
+    let called = read(&mut client, "sidebar_page.call", json!({ "page": page, "tool": "wiki_index", "args": {} }));
+    assert_eq!(called["tool"], "wiki.index", "{called}");
     // A Home thread (a lazy tool since TP-2) reads a Home View's dataset and
     // calls through it as itself; a thread across a sealed wall never.
     let home: ThreadId = made(&apply(&hub, "home-views", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "title": "Home views" })).unwrap())).await);
@@ -548,9 +551,25 @@ async fn a_page_sends_as_itself_and_is_held_to_its_scope_s2() {
     assert_eq!(ran["waiting"], "Will refresh when Studio is back");
     let state = read(&mut client, "sidebar_page.read", json!({ "page": page }));
     assert_eq!(state["datasets"][0]["waiting"], "Will refresh when Studio is back", "{state}");
-    // A thread never runs one: the member viewing the page does.
-    let why = read_refused(&mut client, "sidebar_page.action_run", json!({ "page": page, "action": "prs" }));
+    // The project's Hive never does, on a turn nobody may have asked for
+    // (Step 4 F1, `HIVE_EXCLUDED`): by the tool, nor through the View's bridge,
+    // a Home View's as little. Home runs it with the tool alone.
+    let why = read_refused(&mut client, "sidebar_page.action_run", json!({ "page": page, "action": "prs", "args": {} }));
     assert!(why.contains("not one of this thread's tools"), "{why}");
+    let mut home_thread = as_thread(&hub, &made(&apply(&hub, "home-runs", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "title": "Home runs" })).unwrap())).await), t0);
+    for (at, thread) in [("the Hive", &mut client), ("Home", &mut home_thread)] {
+        for page in [&page, &home] {
+            for tool in ["sidebar_page.action_run", "sidebar_page_action_run"] {
+                let why = read_refused(thread, "sidebar_page.call", json!({ "page": page, "tool": tool, "args": { "page": page, "action": "prs" } }));
+                assert!(why.contains("is a tool of its own"), "{at}: {why}");
+            }
+        }
+    }
+    let ran = read(&mut home_thread, "sidebar_page.action_run", json!({ "page": page, "action": "prs", "args": {} }));
+    assert_eq!(ran["state"], "waiting", "{ran}");
+    // The member's own View still does, through its bridge.
+    let ran = read(&mut member, "sidebar_page.call", json!({ "page": page, "tool": "sidebar_page.action_run", "args": { "page": page, "action": "prs", "args": {} } }));
+    assert_eq!(ran["answer"]["state"], "waiting", "{ran}");
     drop(hub);
     drop(scratch);
 }
@@ -799,8 +818,13 @@ async fn a_view_raises_an_ask_as_itself_within_its_walls_s2c() {
     assert_eq!(made_ask.brief.context, format!("[via view \"Release board\" v1] {words}"));
     // The member answers it.
     command(&mut member, "ask.answer", json!({ "ask": made_ask.id, "part": "p2", "value": { "kind": "yes" } }));
-    // About its project's own item.
-    let about = row(ask_of(&read(&mut member, "sidebar_page.call", on(&page, ask(json!({ "item": ours, "title": "About the deploy item" })))))).await;
+    // About its project's own item. Its long words come back whole to the
+    // member viewing it: only a thread's own answer has them cut
+    // (Hill-Climb 24C).
+    let long = format!("{words} {}", "It has failed on each of the last nine nights. ".repeat(40));
+    let said = read(&mut member, "sidebar_page.call", on(&page, ask(json!({ "item": ours, "title": "About the deploy item", "context": long }))));
+    assert!(said.get("compacted").is_none() && said["output"]["ask"].to_string().contains(long.trim()), "{said}");
+    let about = row(ask_of(&said)).await;
     assert_eq!((about.project.as_ref(), about.thread.as_ref(), about.for_hive.as_ref()), (Some(&launch), None, None));
     // It names no thread, not even the one that made it: whose an ask is
     // says who is told its answer.
@@ -1379,7 +1403,8 @@ fn row_of<'a>(answer: &'a Value, id: &str) -> &'a Value {
 /// Foundations F0-B2: a View's `record.rows` of `places` and `members`
 /// comes without what reaches past the work: a place's paired `node` and
 /// the `mcp_servers` and `skills` it gives its harnesses, a member's own
-/// `notification_prefs`, `ui_prefs` and `whats_new_seen`; listed or by
+/// `notification_prefs`, `ui_prefs` and `whats_new_seen`; nor a thread's
+/// row the machine it runs on or its turn was placed on; listed or by
 /// `id`, brief or full, those `fields` named or not. The member's own
 /// reads keep them whole; a thread's, and a thread's call through the
 /// View, keep them as a thread is told them (a member's
@@ -1406,19 +1431,29 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     command(&mut member, "member.set_ui_prefs", json!({ "hide_settled_threads": true }));
     command(&mut member, "member.set_notification_prefs", json!({ "enabled": false }));
     command(&mut member, "member.whats_new_seen", json!({ "version": "9.8.7" }));
-    // A thread pinned to the machine (`target`), that runs a turn there
-    // (begun there by the node, so the record names its `place` and
-    // `node`), let read a folder there.
+    // A thread pinned to the machine (`target`), let read a folder there,
+    // whose turn the hub placed there, so the record names its `place`,
+    // `node` and `turn_node`. The turn has a message to take: it waits for
+    // its machine, never connected here (`no_node_ms`), where the hub ends
+    // one with nothing to run at once.
     let pinned: ThreadCreate = serde_json::from_value(json!({ "project": launch, "title": "Runs on the studio", "target": format!("node:{node}") })).unwrap();
     let runner: ThreadId = made(&apply(&hub, "runner", me.clone(), Command::ThreadCreate(pinned)).await);
     command(&mut member, "thread.allow_paths", json!({ "thread": runner, "paths": ["/srv/notes-f0b2"], "node": node, "why": "its notes" }));
-    apply(&hub, "runner-begun", Actor::Hub, Command::HubTurnBegun(TurnBegun { thread: runner.clone(), person_waiting: false, node: Some(NodeId::parse(&node).unwrap()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).await;
+    command(&mut member, "thread.send", json!({ "thread": runner, "text": "Tidy the notes" }));
+    let turn = wait("the thread's turn to run", Duration::from_secs(10), || {
+        let answer = read(&mut member, "record.rows", json!({ "id": runner, "view": "full" }));
+        let row = row_of(&answer, runner.as_str());
+        (row["state"] == "running").then(|| row["turn"].as_str().and_then(|turn| TurnId::parse(turn).ok())).flatten()
+    });
+    let placed = TurnStart { thread: runner.clone(), turn, node: Some(NodeId::parse(&node).unwrap()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
+    let started = apply(&hub, "runner-placed", Actor::Hub, Command::HubTurnStarted(placed)).await;
+    assert!(matches!(started.output, Output::Done), "the hub's word of where it placed the turn is kept: {started:?}");
 
     let place_fields = ["node", "mcp_servers", "skills"];
     let member_fields = ["notification_prefs", "ui_prefs", "whats_new_seen"];
     // What a thread's own reads hold of it, and every field a View's never does.
-    let thread_fields = ["node", "node_paths", "target"];
-    let thread_unsaid = ["node", "node_paths", "target", "runs_at"];
+    let thread_fields = ["node", "node_paths", "target", "turn_node"];
+    let thread_unsaid = ["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"];
     let holds = |row: &Value, fields: &[&str]| fields.iter().all(|field| row.get(*field).is_some_and(|value| !value.is_null()));
     let holds_none = |row: &Value, fields: &[&str]| fields.iter().all(|field| row.get(*field).is_none());
 
@@ -1442,6 +1477,7 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
         assert_eq!(row["place"], json!(place), "{who}: {row}");
         assert!(row["node_paths"].to_string().contains("/srv/notes-f0b2"), "{who}: {row}");
         assert_eq!(row["target"], json!(format!("node:{node}")), "{who}: {row}");
+        assert_eq!(row["turn_node"], json!(node), "{who}: {row}");
     }
     // A thread's call through a View is its own read: as a thread's.
     let (mut home_client, errands) = home_view(&hub, &me, t0).await;
@@ -1483,14 +1519,14 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
         assert!(row.get("name").is_some(), "the rest of a member is read ({args}): {row}");
     }
     // A thread's row through the View: its place, never the machine it
-    // runs on, is pinned to, or the folders it may read there, however it
-    // is asked.
+    // runs on, its turn was placed on or it is pinned to, or the folders
+    // it may read there, however it is asked.
     for args in [
         json!({ "collection": "threads" }),
         json!({ "collection": "threads", "view": "full" }),
-        json!({ "collection": "threads", "fields": ["id", "title", "place", "node", "node_paths", "target", "runs_at"] }),
+        json!({ "collection": "threads", "fields": ["id", "title", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"] }),
         json!({ "id": runner, "view": "full" }),
-        json!({ "collection": "threads", "id": runner, "fields": ["id", "place", "node", "node_paths", "target", "runs_at"] }),
+        json!({ "collection": "threads", "id": runner, "fields": ["id", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"] }),
     ] {
         let viewed = read(&mut member, "sidebar_page.call", call("record.rows", args.clone()));
         let row = row_of(&viewed["answer"], runner.as_str());
@@ -1503,6 +1539,267 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     assert!(full.to_string().contains(worker.as_str()), "the View's other threads read as before: {full}");
     let row = row_of(&full["answer"], runner.as_str());
     assert_eq!((&row["place"], &row["title"]), (&json!(place), &json!("Runs on the studio")), "the rest of a thread is read: {row}");
+}
+
+/// Every row of a `record.rows` read, its pages read on to the last
+/// (`next_cursor`), made by the caller itself or through a View; and all
+/// that was answered, in words.
+fn every_row(client: &mut Client, through: Option<&SidebarPageId>, args: &Value) -> (Vec<Value>, String) {
+    let (mut args, mut rows, mut said) = (args.clone(), Vec::new(), String::new());
+    for _ in 0..40 {
+        let answer = match through {
+            Some(page) => read(client, "sidebar_page.call", json!({ "page": page, "tool": "record.rows", "args": args })),
+            None => read(client, "record.rows", args.clone()),
+        };
+        said.push_str(&answer.to_string());
+        let answer = if through.is_some() { &answer["answer"] } else { &answer };
+        rows.extend(answer["rows"].as_array().unwrap_or_else(|| panic!("no rows ({args}): {answer}")).iter().cloned());
+        match answer["next_cursor"].as_str() {
+            Some(next) => args["cursor"] = json!(next),
+            None => return (rows, said),
+        }
+    }
+    panic!("a cursor that never ends: {args}")
+}
+
+/// A row that names a machine, and what a View reads of it.
+struct Naming<'a> {
+    collection: &'a str,
+    id: &'a str,
+    /// The keys to name in `fields`.
+    fields: &'a [&'a str],
+    /// Where in it the machine is named, and nothing is for a View.
+    gone: &'a [&'a str],
+    /// Where the machine is named in words that stay, and what a View reads
+    /// there.
+    told: &'a [(&'a str, &'a str)],
+    /// What a View reads of it as it is.
+    kept: &'a [&'a str],
+}
+
+fn found(rows: &[Value], id: &str) -> Value {
+    rows.iter().find(|row| row["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no row {id} in {rows:?}"))
+}
+
+/// Holds a row that names `node` to what each may read of it: the member,
+/// a thread, and that thread through the View `page` read the machine at
+/// each place; the member's View never does, however it is asked, and reads
+/// all beside it.
+fn names_no_machine(member: &mut Client, thread: &mut Client, page: &SidebarPageId, node: &str, naming: &Naming) {
+    let Naming { collection, id, fields, gone, told, kept } = naming;
+    let whole = json!({ "collection": collection, "view": "full" });
+    for (who, (rows, _)) in [("the member", every_row(member, None, &whole)), ("the thread", every_row(thread, None, &whole)), ("the thread, through the View", every_row(thread, Some(page), &whole))] {
+        let row = found(&rows, id);
+        for at in gone.iter().chain(told.iter().map(|(at, _)| at)) {
+            assert!(row.pointer(at).is_some_and(|value| value.to_string().contains(node)), "{who} reads {collection} `{at}`: {row}");
+        }
+        for at in *kept {
+            assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "{who} reads {collection} `{at}`: {row}");
+        }
+    }
+    for (args, whole) in [
+        (json!({ "collection": collection }), false),
+        (json!({ "collection": collection, "view": "brief" }), false),
+        (json!({ "collection": collection, "view": "full" }), true),
+        (json!({ "collection": collection, "fields": fields }), true),
+        (json!({ "id": id, "view": "full" }), true),
+        (json!({ "collection": collection, "id": id, "fields": fields }), true),
+    ] {
+        let (rows, said) = every_row(member, Some(page), &args);
+        assert!(!said.contains(node), "the machine is named ({args}): {said}");
+        let row = found(&rows, id);
+        for at in *gone {
+            assert!(row.pointer(at).is_none(), "`{at}` ({args}): {row}");
+        }
+        for (at, words) in told.iter().filter(|_| whole) {
+            assert_eq!(row.pointer(at), Some(&json!(words)), "`{at}` ({args}): {row}");
+        }
+        for at in kept.iter().filter(|_| whole) {
+            assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "the rest is read, `{at}` ({args}): {row}");
+        }
+    }
+}
+
+/// Foundations F0-B2, past the first three collections: a View's rows of
+/// `items`, `roles`, `projects`, `routines`, `asks` and `rules` name no
+/// machine, at the top of a row or deeper in it (`VIEW_UNSAID_FIELDS`,
+/// `VIEW_UNSAID_NESTED_FIELDS`, `VIEW_MACHINELESS_FIELDS`): not where work
+/// is pinned to run, a project's folders on one machine, where a routine's
+/// programs and its watcher are, what an ask for computer use, a proposed
+/// routine or a setting names, nor the gate a command on a machine is asked
+/// and approved under. However it is asked, the machine's id is nowhere in
+/// the answer, and all beside those fields is read as before. The member's
+/// own reads, a thread's, and a thread's call through the View keep them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_views_items_roles_projects_routines_asks_and_rules_name_no_machine_f0b2() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start("sidebar-pages-f0b2-machines", t0).await;
+    let me = Actor::Member { member: owner.clone() };
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let node = member.created("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "c".repeat(64)) }));
+    let places = read(&mut member, "record.rows", json!({ "collection": "places" }));
+    let place = places["rows"].as_array().and_then(|rows| rows.iter().find(|row| row["node"] == json!(node))).and_then(|row| row["id"].as_str()).unwrap_or_else(|| panic!("no place for {node}: {places}")).to_owned();
+    let roles = read(&mut member, "record.rows", json!({ "collection": "roles", "view": "full" }));
+    let hive_role = roles["rows"].as_array().and_then(|rows| rows.iter().find(|row| row["project_role"] == "hive" && row["scope"]["project"] == json!(launch))).and_then(|row| row["id"].as_str()).unwrap_or_else(|| panic!("no Hive role: {roles}")).to_owned();
+    // A discussion with the project's Hive, who alone proposes its routines.
+    let hive: ThreadId = made(&apply(&hub, "hive", me, Command::ThreadCreate(thread_in(&launch, "Runs the launch"))).await);
+    let mut client = as_thread(&hub, &hive, t0);
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "machines", "title": "Machines", "icon": "kanban", "html": PAGE }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+
+    let pinned = format!("node:{node}");
+    let on_node = json!({ "kind": "node", "node": node });
+    // Short, so a brief routine's `when` is kept whole (160 bytes).
+    let program = json!({ "kind": "argv", "program": "tail" });
+    let routine = |name: &str| {
+        json!({
+            "scope": { "kind": "project", "project": launch },
+            "name": name,
+            "when": { "kind": "watch", "script": program, "runs_on": on_node },
+            "does": { "kind": "script", "script": program, "runs_on": on_node },
+            "gate": { "script": program, "runs_on": on_node },
+            "settings": { "ends": { "kind": "never" }, "target": pinned },
+        })
+    };
+    // What the Hive asks the member, each naming the machine: computer use
+    // there, a routine on it, and a setting that pins a role to it.
+    let asked = |answer: &Value| {
+        let output = &answer["result"]["output"];
+        let id = output["ask"]["id"].as_str().or_else(|| output["row"]["id"].as_str()).filter(|id| id.starts_with(AskId::PREFIX));
+        id.unwrap_or_else(|| panic!("the member is asked: {answer}")).to_owned()
+    };
+    let computer = asked(&command(
+        &mut client,
+        "ask.raise",
+        json!({
+            "title": "Use the studio's desktop?",
+            "context": "The proofs open only in the desktop app on the studio machine. Yes lets me check them there, no leaves them unchecked.",
+            "parts": [{ "kind": "computer_use", "node": node, "what": "Open the proofs", "permissions": ["automation"] }]
+        }),
+    ));
+    let proposed = asked(&command(&mut client, "routine.propose", routine("Proposed feed")));
+    let setting = asked(&command(&mut client, "role.update", json!({ "role": hive_role, "target": pinned })));
+    // A command on that machine, asked under a gate that names it, and an
+    // ask under one that names none.
+    let remote = asked(&command(&mut client, "job.start", json!({ "thread": hive, "node": node, "command": "uptime" })));
+    let outside = asked(&command(
+        &mut client,
+        "ask.raise",
+        json!({
+            "title": "Send the launch post?",
+            "gate": "outside",
+            "context": "The launch post is written and checked. Yes sends it to the list today, no keeps it a draft.",
+            "parts": [{ "id": "go", "kind": "approve", "action": "Send the launch post", "does": "Sends it to the list.", "where": "the mailing list", "undo": "It cannot be taken back." }]
+        }),
+    ));
+
+    // The member's own setup, pinned to the machine throughout.
+    let role = member.created("role.create", json!({ "scope": { "kind": "project", "project": launch }, "name": "Printer", "harness": "a-harness", "text": "Prints the proofs", "target": pinned }));
+    let item = id_in(&command(&mut member, "item.file", json!({ "project": launch, "title": "Print the proofs", "place": place, "target": pinned, "auto_dispatch": false })), "itm_");
+    let feed = member.created("routine.create", routine("Follow the feed"));
+    let mut by_place = routine("By place");
+    by_place["when"]["runs_on"] = json!({ "kind": "place", "place": place });
+    let by_place = member.created("routine.create", by_place);
+    command(&mut member, "project.set_folder_access", json!({ "project": launch, "node": node, "mode": "fine_grained" }));
+    command(&mut member, "project.set_sent", json!({ "project": launch, "sent": { "folders": ["/srv/any-f0b2", { "path": "/srv/books-f0b2", "node": node }] } }));
+    command(&mut member, "project.set_target", json!({ "project": launch, "target": pinned }));
+    command(&mut member, "project.set_discussion_target", json!({ "project": launch, "target": pinned }));
+    // The hub says the watcher waits for its machine, never connected here;
+    // then it runs there. Its row says `stopped` until the hub has.
+    wait("the watcher to be said waiting", Duration::from_secs(10), || {
+        let answer = read(&mut member, "record.rows", json!({ "id": feed, "view": "full" }));
+        (row_of(&answer, &feed).pointer("/watch/status/state").and_then(Value::as_str) == Some("waiting")).then_some(())
+    });
+    let report = RoutineWatchReport::Running { node: NodeId::parse(&node).unwrap(), started_at: t0 };
+    apply(&hub, "feed-runs", Actor::Hub, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine: RoutineId::parse(&feed).unwrap(), report })).await;
+
+    let (item, role, feed) = (item.as_str(), role.as_str(), feed.as_str());
+    // A remote command's gate, as the record keeps it and as a View reads it.
+    let (key, key_told) = (format!("job.remote:{node}:{launch}"), format!("job.remote:machine:{launch}"));
+    for naming in [
+        Naming { collection: "items", id: item, fields: &["id", "title", "place", "target"], gone: &["/target"], told: &[], kept: &["/title", "/place"] },
+        Naming { collection: "roles", id: role, fields: &["id", "name", "text", "target"], gone: &["/target"], told: &[], kept: &["/name", "/text"] },
+        Naming {
+            collection: "projects",
+            id: launch.as_str(),
+            fields: &["id", "name", "target", "discussion_target", "settings"],
+            gone: &["/target", "/discussion_target", "/settings/folder_access_machines/0/node", "/settings/sent/folders/1/node"],
+            told: &[],
+            kept: &["/name", "/settings/gates", "/settings/sent/folders/0", "/settings/sent/folders/1/path"],
+        },
+        Naming {
+            collection: "routines",
+            id: feed,
+            fields: &["id", "name", "settings", "does", "when", "gate", "watch"],
+            gone: &["/settings/target", "/does/runs_on/node", "/when/runs_on/node", "/gate/runs_on/node", "/watch/status/node"],
+            told: &[],
+            kept: &["/name", "/settings/ends", "/does/script", "/when/script", "/gate/script", "/watch/status/state", "/watch/status/started_at"],
+        },
+        Naming { collection: "asks", id: &computer, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/node"], told: &[], kept: &["/title", "/parts/0/spec/what", "/parts/0/spec/permissions/0"] },
+        Naming {
+            collection: "asks",
+            id: &proposed,
+            fields: &["id", "title", "parts"],
+            gone: &[
+                "/parts/0/spec/of/routine/settings/target",
+                "/parts/0/spec/of/routine/does/runs_on/node",
+                "/parts/0/spec/of/routine/when/runs_on/node",
+                "/parts/0/spec/of/routine/gate/runs_on/node",
+            ],
+            told: &[],
+            kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind", "/parts/0/spec/of/routine/name", "/parts/0/spec/of/routine/when/script"],
+        },
+        Naming { collection: "asks", id: &setting, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/of/command"], told: &[], kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind"] },
+        Naming { collection: "asks", id: &remote, fields: &["id", "gate", "gates"], gone: &[], told: &[("/gate", key_told.as_str())], kept: &[] },
+        Naming { collection: "asks", id: &remote, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/of/command"], told: &[], kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind"] },
+    ] {
+        names_no_machine(&mut member, &mut client, &page, &node, &naming);
+    }
+    // The gate is the remote command's own, and one that names no machine is
+    // read as it is.
+    let (rows, _) = every_row(&mut member, None, &json!({ "id": remote, "view": "full" }));
+    assert_eq!(found(&rows, &remote)["gate"], json!(key), "{rows:?}");
+    for args in [json!({ "collection": "asks", "view": "full" }), json!({ "collection": "asks", "fields": ["id", "gate", "gates"] }), json!({ "id": outside, "view": "full" })] {
+        let (rows, _) = every_row(&mut member, Some(&page), &args);
+        assert_eq!(found(&rows, &outside)["gate"], "outside", "{args}: {rows:?}");
+    }
+
+    // A brief routine's short `when` is whole but for its machine, where
+    // the member's own is not.
+    let brief = json!({ "collection": "routines", "view": "brief" });
+    let (rows, _) = every_row(&mut member, None, &brief);
+    assert_eq!(found(&rows, feed)["when"]["runs_on"], on_node, "{rows:?}");
+    let (rows, _) = every_row(&mut member, Some(&page), &brief);
+    let when = found(&rows, feed)["when"].clone();
+    assert_eq!((&when["kind"], &when["script"], when.get("runs_on")), (&json!("watch"), &program, None), "{when}");
+    // One that runs at a place says so still.
+    let (rows, _) = every_row(&mut member, Some(&page), &json!({ "id": by_place, "view": "full" }));
+    let row = found(&rows, &by_place);
+    assert_eq!(row["when"]["runs_on"], json!({ "kind": "place", "place": place }), "{row}");
+    assert!(row["does"].get("runs_on").is_none(), "{row}");
+
+    // `always` on the remote command keeps a standing approval under its
+    // gate, beside one the member adds for a gate that names no machine.
+    let (rows, _) = every_row(&mut member, None, &json!({ "id": remote, "view": "full" }));
+    let part = found(&rows, &remote)["parts"][0]["id"].clone();
+    command(&mut member, "ask.answer", json!({ "ask": remote, "part": part, "value": { "kind": "always", "limits": {} }, "through": "the app" }));
+    let spends = "Spend up to ten euros on stock photos";
+    let spends = member.created(
+        "rule.add",
+        json!({ "scope": { "kind": "project", "project": launch }, "text": spends, "origin": { "member": owner, "words": spends, "at": t0 }, "kind": { "kind": "standing", "standing": { "gate": "spends" } } }),
+    );
+    let (rows, _) = every_row(&mut member, None, &json!({ "collection": "rules", "view": "full" }));
+    let standing = rows.iter().find(|row| row.pointer("/kind/standing/gate") == Some(&json!(key))).and_then(|row| row["id"].as_str()).unwrap_or_else(|| panic!("no standing approval under {key}: {rows:?}")).to_owned();
+    let naming = Naming { collection: "rules", id: &standing, fields: &["id", "kind"], gone: &[], told: &[("/kind/standing/gate", key_told.as_str())], kept: &["/kind/kind", "/kind/standing/limits"] };
+    names_no_machine(&mut member, &mut client, &page, &node, &naming);
+    for args in [json!({ "collection": "rules", "view": "full" }), json!({ "collection": "rules", "fields": ["id", "kind"] }), json!({ "id": spends, "view": "full" })] {
+        let (rows, _) = every_row(&mut member, Some(&page), &args);
+        assert_eq!(found(&rows, &spends)["kind"]["standing"]["gate"], "spends", "{args}: {rows:?}");
+    }
+    // The ask, answered, names it no more than it did open.
+    let (rows, said) = every_row(&mut member, Some(&page), &json!({ "id": remote, "view": "full" }));
+    assert!(!said.contains(&node), "{said}");
+    assert_eq!(found(&rows, &remote)["gate"], json!(key_told), "{rows:?}");
 }
 
 /// Review 1 P2-2, through the way in: a View's publish that sends one half
@@ -1820,9 +2117,9 @@ async fn a_view_badges_its_own_row_alone_through_its_bridge() {
     command(&mut client, "sidebar_page.badge_set", json!({ "page": prs, "badge": { "count": 12, "tone": "neutral" } }));
     assert_eq!(badge_of(&prs).await, Some(SidebarPageBadge { tone: SidebarPageBadgeTone::Neutral, count: Some(12), ..Default::default() }));
 
-    let Started { _scratch: _other, hub: plain, member: mut plain_member, .. } = start("sidebar-pages-no-badge", t0).await;
+    let Started { _scratch: _other, hub: plain, member: mut plain_member, .. } = start_with("sidebar-pages-no-badge", t0, Some("-sidebar_view_badges")).await;
     let guide = read(&mut plain_member, "sidebar_page.guide", json!({}));
-    assert!(guide.get("brand_icons").is_none() && !guide.to_string().contains("badge"), "a public hub says nothing of badges");
+    assert!(guide.get("brand_icons").is_none() && !guide.to_string().contains("badge"), "a hub told to leave them out says nothing of badges");
     drop(plain);
 }
 
@@ -1947,4 +2244,70 @@ async fn a_contained_thread_badges_its_own_projects_view_alone() {
         let why = format!("{:?}", send(&other).await.unwrap_err());
         assert!(why.contains("NotFound") && why.contains(&other) && badge_of(&other).await.is_none(), "{kind}: {why}");
     }
+}
+
+/// Kit 3, on a hub told to offer it: each version is stamped with the kit it
+/// needs, never the hub's newest, and a revert brings the version's own back.
+/// `kit` itself is refused from a thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sidebar_page_is_stamped_with_the_kit_it_needs_where_kit_3_is_offered() {
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-kits", 1_900_000_000_000, Some("views_kit_3")).await;
+    let me = Actor::Member { member: owner.clone() };
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+    let mut client = as_thread(&hub, &worker, 1_900_000_000_000);
+    assert_eq!(read(&mut client, "sidebar_page.guide", json!({}))["kit"], 3);
+
+    let row = |page: SidebarPageId| async { hub.record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap() };
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "board", "title": "Board", "html": PAGE }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+    assert_eq!(row(page.clone()).await.kit_version, 2, "a kit 2 page on a kit 3 hub");
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": PAGE, "kit": 3 }));
+    assert!(refused.contains("publish without `kit`"), "{refused}");
+
+    let workbench = PAGE.replace("class=\"u-page\"", "class=\"u-page u-wb\"");
+    assert_ne!(workbench, PAGE);
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": workbench }));
+    assert_eq!(row(page.clone()).await.kit_version, 3);
+    // Other slots on the bundle it has: that bundle's kit still.
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "contracts": [{ "slot": "rows", "contract": "work.items@1" }] }));
+    let now = row(page.clone()).await;
+    assert_eq!((now.version, now.kit_version), (3, 3));
+    command(&mut client, "sidebar_page.revert", json!({ "page": page, "version": 1 }));
+    let now = row(page).await;
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2), Some(3), Some(3), Some(2)]));
+}
+
+/// Hidden until it is finished: a hub told nothing offers kit 2, says so in
+/// its guide, and publishes no page that surely needs kit 3. One that only
+/// may is a kit 2 page there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sidebar_page_that_needs_kit_3_is_refused_where_it_is_not_offered() {
+    let Started { _scratch, hub, mut member, owner } = start("sidebar-page-kit-2", 1_900_000_000_000).await;
+    let me = Actor::Member { member: owner.clone() };
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+    let mut client = as_thread(&hub, &worker, 1_900_000_000_000);
+    let guide = read(&mut client, "sidebar_page.guide", json!({}));
+    assert_eq!(guide["kit"], 2);
+    assert!(guide.get("kit_icons").is_none() && !guide["lint_rules"].to_string().contains("--u-tint-"), "{guide}");
+    let workbench = PAGE.replace("class=\"u-page\"", "class=\"u-page u-wb\"");
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "slug": "board", "title": "Board", "html": workbench }));
+    assert!(refused.contains("this hub offers kit 2"), "{refused}");
+    assert!(hub.record.read(|store| store.all::<SidebarPage>()).await.unwrap().is_empty(), "nothing published");
+
+    // What may be the page's own is not: a chip it tones by its own CSS, as
+    // the Open PRs and Open Issues Views do, an icon it chooses and a form's
+    // field. Published, edited and given slots, each version kit 2's.
+    let own = PAGE.replace("</main>", "<style>.pr-pill-chip[data-tone=\"ok\"] { color: var(--u-ok); }</style><span class=\"pr-pill-chip\" data-tone=\"ok\">Ready</span></main>").replace(
+        "<script>",
+        "<script>const own = () => { li.append(icon(r.kind === \"user\" ? \"users\" : \"folder\")); input.setAttribute(\"name\", \"filter\"); const { tabs } = state; draw(tabs, fmt.ago(r.at)); };\n",
+    );
+    assert!(own.contains("data-tone=\"ok\"") && own.contains("const { tabs } = state"));
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "open-prs", "title": "Open PRs", "html": own }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": format!("{own}\n") }));
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "contracts": [{ "slot": "rows", "contract": "work.items@1" }] }));
+    let now = hub.record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap();
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2); 3]));
 }

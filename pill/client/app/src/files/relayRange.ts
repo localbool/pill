@@ -14,6 +14,11 @@ import type { OnProgress } from "./progress";
 
 /** One block: 510 KiB, the most one answer carries in whole fragments through a pill.link relay. */
 export const RELAY_BLOCK = 510 * 1024;
+/**
+ * On a slow line through a relay (`sync.ts` `isSlowRelay`): blocks of 126 KiB (`attach/transfer.ts`
+ * `RELAY_SLOW_CHUNK_BYTES`, less its envelope), two on their way, as a kept file is read there; as many bytes kept.
+ */
+export const SLOW_RANGE: Readonly<RelayRangeOptions> = { block: 126 * 1024, cacheBlocks: 64, lookahead: 2, readsMost: 2 };
 /** Blocks kept per stream: 16, about 8 MiB. The first is kept beside them, never let go while the stream is open. */
 export const CACHE_BLOCKS = 16;
 /**

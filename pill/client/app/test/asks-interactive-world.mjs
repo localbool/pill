@@ -234,3 +234,37 @@ export function seedRoleAsks(hub, project, lead) {
   if (said?.ok === false) throw new Error(`the change was not answered: ${J(said).slice(0, 400)}`);
   return out;
 }
+
+/** The projects of a rollout besides the one it is proposed in, each with the glyph it wears. */
+export const ROLLOUT_PROJECTS = [
+  ["Harbor Books", "book"], ["Tide Router", "arrows"], ["Lantern Studio", "star"], ["Quiet Ledger", "page"], ["Field Notes", "flag"], ["Atlas Crypto Desk", "shield"],
+  ["Northwind Support", "heart"], ["Paper Wallet", "folder"], ["Orchard Site", "house"], ["Signal Lab", "bolt"], ["Studio Servers", "server"], ["Release Room and Night Shift", "gear"],
+];
+
+/**
+ * A rollout proposed by `lead` (a discussion of `project`): one role's model changed in thirteen projects, `project` its
+ * own among them, and a rule for the whole workspace, last. `few`: three changes in three places, read whole on a card.
+ */
+export function seedRollout(hub, project, lead, tag = "") {
+  const raised = (what, out) => {
+    const ask = askOf(out);
+    if (!ask?.id) throw new Error(`${what} was not asked: ${J(out).slice(0, 800)}`);
+    return ask;
+  };
+  const made = ROLLOUT_PROJECTS.map(([name, glyph]) => {
+    const id = madeId(cmd(hub, "project.create", { name: `${name}${tag}` }));
+    cmd(hub, "project.set_icon", { project: id, icon: { kind: "glyph", glyph } });
+    return id;
+  });
+  const roles = [project, ...made].map((id) => madeId(cmd(hub, "role.create", { scope: { kind: "project", project: id }, name: "gate-auditor", text: "Reads the exact reviewed commit and says what blocks it.", model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" })));
+  const audit = (role) => ({ change: { name: "role.update", args: { role, model: "Opus 5.5", harness: "claude-code", effort: "High" } }, why: "" });
+  const rule = { change: { name: "rule.add", args: { scope: { kind: "workspace" }, text: "An audit names the commit it read, and one that read another commit does not count." } }, why: "Two audits read a stale branch" };
+  const context = "Blind audits missed two regressions last week on the smaller model. This moves every project's auditor to the stronger one, and says once for the workspace what an audit has to name.";
+  const propose = (title, changes, together) => raised(title, cmd(hub, "settings.propose", { title: `${title}${tag}`, context, together, changes }, lead));
+  return {
+    projects: [project, ...made],
+    roles,
+    rollout: propose("Move every auditor to the stronger model", [...roles.map(audit), rule], true),
+    few: propose("Try the stronger auditor in two projects", [audit(roles[1]), audit(roles[0]), { ...rule, change: { ...rule.change, args: { ...rule.change.args, text: "An audit is one page at most." } } }], false),
+  };
+}

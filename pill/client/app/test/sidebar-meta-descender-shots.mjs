@@ -173,7 +173,7 @@ try {
             if (d === "rtl") await page.evaluate(`(document.documentElement.dir = 'rtl', true)`);
             await page.evaluate(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
             if (v.phone) {
-              const BACK = `document.querySelector('.main .pgh button[aria-label="Back"], .main .u-bar button[aria-label="Back"]')`;
+              const BACK = `document.querySelector('.main .u-cr .u-cr-it[data-parent]>.u-cr-a')`;
               await page.waitForFunction(`!!document.querySelector('.app.side .col li.trw') || !!${BACK}`, null, { timeout: 20_000 });
               await page.evaluate(`(document.querySelector('.app.side') || ${BACK}?.click(), true)`);
             }

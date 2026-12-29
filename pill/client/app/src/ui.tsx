@@ -1,4 +1,5 @@
 import { capsuleArt, capsuleOf } from "./craft/capsules";
+import { knownHarnessName } from "./harnessNames";
 import { createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import onDark from "./design/pill-dev-lockup-on-dark.svg?raw";
@@ -6,6 +7,11 @@ import onLight from "./design/pill-dev-lockup-on-light.svg?raw";
 import { usePicture } from "./pictures";
 import { turns } from "./turns";
 import { GEMINI_D, ICONS, MUSE_D, PI_D } from "./board/pillPal/icons";
+import { localeNow } from "./i18n/current";
+import { joined } from "./i18n/spacing";
+import { t } from "./i18n/t";
+import { timeWords } from "./i18n/timeWords";
+import type { PlainKey } from "./kit/wordsBy";
 import { clock, dur, fullTime, isoDuration, isoTime, known, spanTitle } from "./times";
 
 /**
@@ -54,7 +60,7 @@ export function markOf(harness: string | null | undefined): string | null {
   if (h.includes("claude")) return "pg-claude";
   // Codex Security wears its own mark, never Codex's: asked before the `codex` it contains.
   if (/codex[\s_-]?security/.test(h) || bare === "codexsecurity") return "codex-security";
-  if (h.includes("codex")) return "pg-codex";
+  if (h.includes("codex") || bare === "chatgpt") return "pg-codex";
   if (h.includes("opencode")) return "pg-opencode";
   if (h.includes("antigravity") || bare === "agy") return "antigravity";
   if (h.includes("muse")) return "muse";
@@ -128,35 +134,39 @@ export function Pg(props: { harness?: string | null; icon?: string | null }): JS
   );
 }
 
+/** Drawings by name, each label read in the language spoken as it is read. */
+const labelled = (of: Readonly<Record<string, readonly [label: PlainKey, sprite: string]>>): Readonly<Record<string, readonly [label: string, sprite: string]>> =>
+  Object.fromEntries(Object.entries(of).map(([name, [label, sprite]]) => [name, Object.defineProperty(["", sprite] as [string, string], 0, { enumerable: true, get: () => t(label) })]));
+
 /**
  * How this client draws each of the record's glyphs (`pill_proto::GLYPHS`,
  * which the settings list carries as the enum of `project.set_icon`): the
  * name a person reads, and the drawing from board 9a's icon picker.
  */
-export const GLYPH_DRAWINGS: Readonly<Record<string, readonly [label: string, sprite: string]>> = {
-  anchor: ["Anchor", "i-harbor"],
-  arrows: ["Arrows", "i-swap"],
-  shield: ["Shield", "i-shield"],
-  house: ["House", "i-home"],
-  folder: ["Folder", "i-folder"],
-  server: ["Server", "i-server"],
-  laptop: ["Laptop", "i-laptop"],
-  page: ["Page", "i-doc"],
-  gear: ["Gear", "i-gear"],
-  star: ["Star", "i-star"],
-  heart: ["Heart", "i-heart"],
-  bolt: ["Bolt", "i-bolt"],
-  flag: ["Flag", "i-flag"],
-  book: ["Book", "i-book"],
-  box: ["Box", "i-box"],
-  chart: ["Chart", "i-chart"],
-  code: ["Code", "i-code"],
-  bag: ["Bag", "i-bag"],
-  leaf: ["Leaf", "i-leaf"],
-  mountain: ["Mountain", "i-peak"],
-  briefcase: ["Briefcase", "i-case"],
-  calendar: ["Calendar", "i-cal"],
-};
+export const GLYPH_DRAWINGS: Readonly<Record<string, readonly [label: string, sprite: string]>> = labelled({
+  anchor: ["common.app.glyph.anchor", "i-harbor"],
+  arrows: ["common.app.glyph.arrows", "i-swap"],
+  shield: ["common.app.glyph.shield", "i-shield"],
+  house: ["common.app.glyph.house", "i-home"],
+  folder: ["common.app.glyph.folder", "i-folder"],
+  server: ["common.app.glyph.server", "i-server"],
+  laptop: ["common.app.glyph.laptop", "i-laptop"],
+  page: ["common.app.glyph.page", "i-doc"],
+  gear: ["common.app.glyph.gear", "i-gear"],
+  star: ["common.app.glyph.star", "i-star"],
+  heart: ["common.app.glyph.heart", "i-heart"],
+  bolt: ["common.app.glyph.bolt", "i-bolt"],
+  flag: ["common.app.glyph.flag", "i-flag"],
+  book: ["common.app.glyph.book", "i-book"],
+  box: ["common.app.glyph.box", "i-box"],
+  chart: ["common.app.glyph.chart", "i-chart"],
+  code: ["common.app.glyph.code", "i-code"],
+  bag: ["common.app.glyph.bag", "i-bag"],
+  leaf: ["common.app.glyph.leaf", "i-leaf"],
+  mountain: ["common.app.glyph.mountain", "i-peak"],
+  briefcase: ["common.app.glyph.briefcase", "i-case"],
+  calendar: ["common.app.glyph.calendar", "i-cal"],
+});
 /** A glyph's drawing, or none for a name this client cannot draw. */
 export const glyphSprite = (name: string | null | undefined): string | null => (name && GLYPH_DRAWINGS[name]?.[1]) || null;
 
@@ -195,10 +205,12 @@ export function ProjectIcon(props: { name: string; icon?: unknown; class?: strin
  * Both sit in the DOM at once, so their gradient ids differ (lkd* / lkl*), as the brand files ship them. */
 export const LOCKUP = onDark + onLight;
 
-/** How long ago, as the boards write it: `9 min`, `3 h`, `2 d`. */
+/** How long ago, as the boards write it: `9 min`, `3 h`, `2 d`, `now`. In Chinese a whole phrase (`9 分钟前`, `刚刚`): nothing is added after it. */
 export function ago(at: number | null | undefined, now = Date.now()): string {
   if (!at) return "";
   const s = Math.max(0, (now - at) / 1000);
+  const say = timeWords(localeNow());
+  if (say) return s < 60 ? say("justNow") : s < 3600 ? say("minutesAgo", { n: Math.floor(s / 60) }) : s < 86_400 ? say("hoursAgo", { n: Math.floor(s / 3600) }) : say("daysAgo", { n: Math.floor(s / 86_400) });
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)} min`;
   if (s < 86_400) return `${Math.floor(s / 3600)} h`;
@@ -281,6 +293,11 @@ export function Span(props: { from: number | null | undefined; to: number | null
 /** How long something has run, in whole minutes (at least one), then hours and minutes. */
 export function ran(ms: number): string {
   const m = Math.max(1, Math.floor(ms / 60_000));
+  const say = timeWords(localeNow());
+  if (say) {
+    const minutes = m % 60 ? say("minutes", { n: m % 60 }) : "";
+    return m < 60 ? minutes : joined(say("hours", { n: Math.floor(m / 60) }), minutes);
+  }
   if (m < 60) return `${m} min`;
   return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 }
@@ -290,10 +307,8 @@ export function cap(name: string): string {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
 }
 
-const HARNESS_NAMES: Record<string, string> = { claudecode: "Claude Code", claude: "Claude Code", codex: "Codex", codexsecurity: "Codex Security", opencode: "OpenCode", antigravity: "Antigravity", acpgemini: "Gemini CLI", geminicli: "Gemini CLI", gemini: "Gemini", pi: "Pi", muse: "Muse Code", musecode: "Muse Code" };
-
-/** A harness's name as a person reads it (`claude-code` is Claude Code); one this client does not know, as it is named. */
+/** A harness's name as a person reads it (`claude-code` is Claude, `codex` ChatGPT); one this client does not know, as it is named. */
 export function harnessName(name: string | null | undefined): string {
   const n = str(name);
-  return HARNESS_NAMES[n.toLowerCase().replace(/[^a-z0-9]/g, "")] ?? n;
+  return knownHarnessName(n) ?? (n.toLowerCase() === "gemini" ? "Gemini" : n);
 }

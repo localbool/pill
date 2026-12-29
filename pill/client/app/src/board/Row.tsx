@@ -13,6 +13,8 @@ import type { Msg } from "./feed";
 import { rootOf } from "./feed";
 import type { Scope } from "./words";
 import { clock, labelWords, labelsOf, messageHash, num, pieces, threadHash, titleOf, valueWords, whoOf } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
 
 export interface Agent {
   thread: string;
@@ -145,9 +147,9 @@ export function DataChip(props: { b: BoardCtx; m: Row; still?: boolean }): JSX.E
   const open = () => props.b.expanded().has(seq());
   return (
     <Show when={value() !== null}>
-      <Show when={!props.still} fallback={<span class="ab-data">Details</span>}>
+      <Show when={!props.still} fallback={<span class="ab-data">{t("board.w.details")}</span>}>
         <button type="button" class="ab-data" aria-expanded={open() ? "true" : "false"} onClick={() => props.b.toggleData(seq())}>
-          {open() ? "Hide details" : "Details"}
+          {open() ? t("board.hideDetails") : t("board.w.details")}
         </button>
       </Show>
       <Show when={open() && !props.still}>
@@ -173,7 +175,7 @@ function Body(props: { b: BoardCtx; m: Row; full?: boolean; still?: boolean }): 
   const task = () => props.m.kind === "task";
   const text = () => (props.m.deleted ? "" : task() && !props.full ? titleOf(props.m) : str(props.m.body));
   return (
-    <Show when={!props.m.deleted} fallback={<span class="ab-gone">Removed</span>}>
+    <Show when={!props.m.deleted} fallback={<span class="ab-gone">{t("board.removed")}</span>}>
       <span class={task() ? "ab-task-title" : undefined} dir="auto">
         <Words b={props.b} body={text()} still={props.still} />
       </span>
@@ -222,7 +224,7 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
         </Show>
         <Show when={reply() && !props.inThread}>
           <Ic i="i-reply" class="ab-i ab-rei" />
-          <span class="sr">Reply to #{rootOf(m())}</span>
+          <span class="sr">{t("board.replyTo", { n: String(rootOf(m())) })}</span>
         </Show>
         <Body b={props.b} m={m()} full={props.root} still={still()} />
         <Labels b={props.b} m={m()} still={still()} />
@@ -230,7 +232,7 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
       </span>
       <span class="ab-end">
         <Show when={!props.inThread && replies() > 0}>
-          <button type="button" class="ab-rep" aria-label={replies() === 1 ? "1 reply" : `${num(replies())} replies`} onClick={() => props.b.openThread(seq())}>
+          <button type="button" class="ab-rep" aria-label={replies() === 1 ? t("board.reply.one") : t("board.reply.many", { n: replies() })} data-tip={replies() === 1 ? t("board.reply.one") : t("board.reply.many", { n: replies() })} onClick={() => props.b.openThread(seq())}>
             <Ic i="i-reply" class="ab-i" />
             <span class="num">{num(replies())}</span>
           </button>

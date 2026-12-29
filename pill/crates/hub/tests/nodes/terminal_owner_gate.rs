@@ -1,8 +1,8 @@
 //! Review 1 P2-9 (i): a standalone terminal is the workspace's owner's
 //! alone, through the hub's real rows (`RecordRows`) as the feed asks them.
 //! A member who is not the owner, and an owner whose access was revoked,
-//! are refused all eight asks: the five that wait (open, list, subscribe,
-//! status, close) with the owner-only reason before any machine is asked,
+//! are refused all nine asks: the six that wait (open, list, subscribe,
+//! status, close, the machine's clipboard) with the owner-only reason before any machine is asked,
 //! and the three taken at once (input, resize, unsubscribe) because their
 //! line never subscribed (an unsubscribe of a terminal never watched only
 //! lets go of nothing). The owner passes the gate and is told what the
@@ -26,7 +26,7 @@ fn member_row(id: &MemberId, name: &str, role: MemberRole, revoked: bool) -> Mem
     Member { id: id.clone(), name: name.into(), role, revoked, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) }
 }
 
-/// The eight asks of a terminal on `node`, by name.
+/// The nine asks of a terminal on `node`, by name.
 fn asks(node: &NodeId) -> Vec<(&'static str, Wanted)> {
     let id = || "pty-1".to_owned();
     vec![
@@ -35,6 +35,7 @@ fn asks(node: &NodeId) -> Vec<(&'static str, Wanted)> {
         ("subscribe", Wanted::TerminalSubscribe { node: node.clone(), terminal_id: id(), after_seq: None }),
         ("status", Wanted::TerminalStatus { node: node.clone(), terminal_id: id() }),
         ("close", Wanted::TerminalClose { node: node.clone(), terminal_id: id() }),
+        ("clipboard", Wanted::TerminalClipboardRead { node: node.clone() }),
         ("input", Wanted::TerminalInput { node: node.clone(), terminal_id: id(), viewer_id: "tab".into(), seq: 1, data_b64: "bHM=".into() }),
         ("resize", Wanted::TerminalResize { node: node.clone(), terminal_id: id(), cols: 80, rows: 24 }),
         ("unsubscribe", Wanted::TerminalUnsubscribe { node: node.clone(), terminal_id: id() }),
@@ -100,7 +101,7 @@ async fn every_terminal_ask_is_the_owners_alone() {
 
     // The owner passes the gate: told the machine is not connected.
     let line = req;
-    for (name, wanted) in asks(&studio).into_iter().take(5) {
+    for (name, wanted) in asks(&studio).into_iter().take(6) {
         req += 1;
         needs.rows.arrived(line, &owner, req, &wanted);
         let answer = needs.rows.ask_on(line, owner.clone(), req, wanted).await;

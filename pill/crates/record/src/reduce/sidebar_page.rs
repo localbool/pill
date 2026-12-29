@@ -85,6 +85,23 @@ fn bundle_of(a: &SidebarPageUpsert) -> R<Option<String>> {
     Ok(Some(a.bundle_sha256.clone()))
 }
 
+/// The kit a published version is stamped with: what its bundle needs, as the
+/// hub read it ([`SidebarPageUpsert::kit`]), never the newest this build
+/// knows, so an app one release behind still opens every View that uses
+/// nothing newer. `same`: the page, when the version goes on with the bundle
+/// it has. Its live version's kit is never lowered then: the hub may have
+/// read the bundle before the one that is live now.
+fn kit_of(a: &SidebarPageUpsert, same: Option<&SidebarPage>) -> R<u32> {
+    let kit = a.kit.unwrap_or(SIDEBAR_PAGE_KIT_LEAST);
+    if !(SIDEBAR_PAGE_KIT_LEAST..=SIDEBAR_PAGE_KIT_VERSION).contains(&kit) {
+        return invalid(format!("a View's `kit` is {SIDEBAR_PAGE_KIT_LEAST} to {SIDEBAR_PAGE_KIT_VERSION}, as the hub reads it: publish without `kit`"));
+    }
+    // Its version's own, else (none kept, or from before versions said it)
+    // the page's, held to what is a kit now.
+    let live = same.map(|page| page.kept(page.version).and_then(|version| version.kit_version).unwrap_or(page.kit_version)).map(|live| live.min(SIDEBAR_PAGE_KIT_VERSION));
+    Ok(live.map_or(kit, |live| live.max(kit)))
+}
+
 /// The status a publish sets: a draft or the sidebar, never hidden.
 fn status_of(a: &SidebarPageUpsert) -> R<Option<SidebarPageStatus>> {
     match a.status {
@@ -372,10 +389,10 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
             approve_own(ctx, &mut page, &before.actions, &actions)?;
         }
         page.version += 1;
+        page.kit_version = kit_of(a, (bundle == page.bundle_sha256).then_some(&before))?;
         page.bundle_sha256 = bundle.clone();
         page.actions = actions.clone();
         page.contracts = contracts.clone();
-        page.kit_version = SIDEBAR_PAGE_KIT_VERSION;
         let version = SidebarPageVersion {
             version: page.version,
             bundle_sha256: bundle,
@@ -386,6 +403,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
             reverted_from: None,
             contracts,
             origin_state: page.origin.as_ref().map(|o| o.state),
+            kit_version: Some(page.kit_version),
         };
         push_version(&mut page, version);
     }
@@ -901,6 +919,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
     let id: SidebarPageId = ctx.new_id(RowKind::SidebarPage, &a.id)?;
     let rank = last_rank(ctx, &scope)?;
     let by_thread = thread_of(&ctx.actor);
+    let kit_version = kit_of(a, None)?;
     let mut page = SidebarPage {
         id,
         project,
@@ -918,12 +937,12 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         version: 1,
         last_good_version: None,
         bundle_sha256: bundle.clone(),
-        kit_version: SIDEBAR_PAGE_KIT_VERSION,
+        kit_version,
         actions: actions.clone(),
         created_by_thread: by_thread.clone(),
         created_at: ctx.now,
         updated_at: ctx.now,
-        versions: vec![SidebarPageVersion { version: 1, bundle_sha256: bundle, actions: actions.clone(), at: ctx.now, by_thread, note, reverted_from: None, contracts: contracts.clone(), origin_state }],
+        versions: vec![SidebarPageVersion { version: 1, bundle_sha256: bundle, actions: actions.clone(), at: ctx.now, by_thread, note, reverted_from: None, contracts: contracts.clone(), origin_state, kit_version: Some(kit_version) }],
         approved: Vec::new(),
         origin,
         contracts,
@@ -1111,6 +1130,9 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
     page.bundle_sha256 = kept.bundle_sha256.clone();
     page.actions = kept.actions.clone();
     page.contracts = kept.contracts.clone();
+    // The version's own kit, whatever the live one needed: an app that
+    // could not open the live one opens this if it could before.
+    page.kit_version = kept.kit_version.unwrap_or(SIDEBAR_PAGE_KIT_LEAST);
     page.updated_at = ctx.now;
     let version = SidebarPageVersion {
         version: page.version,
@@ -1122,6 +1144,7 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
         reverted_from: Some(to),
         contracts: kept.contracts,
         origin_state: page.origin.as_ref().map(|o| o.state),
+        kit_version: Some(page.kit_version),
     };
     push_version(&mut page, version);
     ctx.put(&mut page)?;

@@ -265,6 +265,10 @@ for name in built | rebuilt:
     assert body.count("          PILL_CUA_SIGSTORE: require\n") == 1, f"{name} does not require Cua Driver's provenance"
     assert -1 < body.find(f"\n          bash {at}pill/scripts/ci/setup-cosign.sh\n") < body.index("        run: bash pill/scripts/build-release.sh "), f"{name} has no cosign"
 assert {n for n, j in jobs.items() if "run: bash pill/scripts/build-release.sh " in j.text} == built | rebuilt
+# The roots a release trusts are its commit's own: no step gives a build others,
+# and the pill-release it built is asked.
+assert not re.search(r"^[^#\n]*PILL_(REDPILL_)?(RELEASE|SIGSTORE)_ROOT_JSON", text, flags=re.M)
+assert '\n          "$pr" root as-committed pill/crates/release/keys\n' in jobs["prepare"].text
 # One version for the hub (PILL_BUILD_VERSION+PILL_GIT_SHA) and its web app
 # (PILL_APP_VERSION): a screen offers a reload whenever the two differ.
 prepare = jobs["prepare"].text
@@ -290,6 +294,33 @@ for name, out in (("build", "out"), ("rebuild", "second")):
     assert ("        working-directory: rebuild/source\n" in step) == (name == "rebuild")
     assert "build-release.sh" in steps[at[0] - 1] and f"          path: ${{{{ runner.temp }}}}/{out}/dist/*\n" in steps[at[0] + 1], name
 assert text.count("pack-web-ui.py") == 2
+# The first side's web app comes by an artifact, the second's from its own
+# dist/: with what is hidden there (.well-known/) in both, or they differ.
+upload = [s for s in re.split(r"^      - ", jobs["app"].text, flags=re.M) if s.startswith("uses: actions/upload-artifact@")]
+assert len(upload) == 1 and "          name: app-dist\n" in upload[0] and "          include-hidden-files: true\n" in upload[0], upload
+assert '          cp -R pill/client/app/dist/. "$RUNNER_TEMP/app-dist/"\n' in jobs["rebuild"].text
+# Held to the oldest mobile app it is offered to before any of it is built, and
+# that version, the commit's own, said to whoever signs: CI signs nothing.
+assert "      min_native_version: ${{ steps.mobile.outputs.min_native_version }}\n" in prepare
+assert '["min_native_version"]' in prepare and "pill/mobile/ota-compat.json" in prepare
+app = jobs["app"].text
+assert -1 < app.find("\n          node pill/scripts/check-mobile-ota-compat.mjs\n") < app.index("npm --prefix pill/client/app run build\n")
+assert app.index("actions/setup-node@") < app.index("check-mobile-ota-compat.mjs") and "continue-on-error" not in app
+assert app.count("$GITHUB_STEP_SUMMARY") == 1 and "Sign with \\`--min-native-version $PILL_MIN_NATIVE_VERSION\\`" in app
+for name in ("build", "rebuild"):
+    assert "prepare" in jobs[name].needs, name
+assert "app" in jobs["build"].needs and "build" in before(jobs, "draft-release")
+for name in ("app", "draft-release"):
+    assert jobs[name].text.count("          PILL_MIN_NATIVE_VERSION: ${{ needs.prepare.outputs.min_native_version }}\n") == 1, name
+assert "pill-release sign $TAG --min-native-version $PILL_MIN_NATIVE_VERSION, or pill-release-sign in a browser at /r/$VERSION?min_native_version=$PILL_MIN_NATIVE_VERSION" in jobs["draft-release"].text
+# What it needs of the mobile apps, against the stable release before it: said
+# in the run's summary and the draft, by a job that has every tag.
+for out, of in (("mobile_since", "since"), ("mobile_classification", "classification"), ("native_required", "native_required"), ("foss_store_update_required", "foss_store_update_required")):
+    assert f"      {out}: ${{{{ steps.mobile-release.outputs.{of} }}}}\n" in prepare, out
+    assert f": ${{{{ needs.prepare.outputs.{out} }}}}\n" in jobs["draft-release"].text, out
+assert "          fetch-depth: 0\n          fetch-tags: true\n" in prepare
+assert -1 < prepare.find("actions/setup-node@") < prepare.index("node pill/scripts/classify-mobile-release.mjs")
+assert "$MOBILE_CLASSIFICATION (native_required=$NATIVE_REQUIRED, foss_store_update_required=$FOSS_STORE_UPDATE_REQUIRED)" in jobs["draft-release"].text
 # reproduce sets every tarball of one side beside the other's, by name.
 gate = [w for w, when in jobs["reproduce"].down if when is None]
 first, second = [w for w in gate if made[w] in built], [w for w in gate if made[w] in rebuilt]
@@ -756,6 +787,40 @@ exits "connect-matrix: a built-in changed" 0 scope_step "{\"commit\":\"$sg_base\
 for live in down '' '{}' 'not json' '{"commit":null}' '{"commit":"ffffffffffffffffffffffffffffffffffffffff"}'; do
   exits "connect-matrix: the live channel says '$live'" 0 scope_step "$live" "$sg_docs"; scoped "every built-in" all
 done
+
+# What a release needs of the mobile apps, on a stand-in checkout: compared with
+# the stable release before it by version, wherever its tag is.
+step "$workflow" prepare "What the release needs of the mobile apps" >"$tmp/mobile-release.sh"
+mr="$tmp/mobile-release-repo"
+mkdir -p "$mr/pill/mobile/ios" "$mr/pill/client/app/src" "$tmp/mr-temp"
+mgit() { git -C "$mr" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false "$@"; }
+mcommit() { echo "$2" >"$mr/$1"; mgit add -A; mgit commit -q -m x; mgit rev-parse HEAD; }
+git init -q "$mr"
+mr_first="$(mcommit pill/client/app/src/a.ts 1)"
+mr_app="$(mcommit pill/mobile/ios/a.swift 1)"; mgit tag v1.0.9
+# On a branch of its own, as a release cut from an earlier commit is.
+mgit checkout -q -b side; mcommit README.md 1 >/dev/null; mgit tag v1.0.10; mgit checkout -q -
+mgit tag v1.1.0-rc.1; mgit tag v1.0.10-redpill.3; mgit tag v9.0.0; mgit tag vnext
+mr_web="$(mcommit pill/client/app/src/a.ts 2)"
+mr_ios="$(mcommit pill/mobile/ios/a.swift 2)"
+mobile_release() { # <version> <commit>
+  : >"$tmp/gh-out"; : >"$tmp/summary"
+  sed "s#node pill/scripts/classify-mobile-release.mjs#node $repo/pill/scripts/classify-mobile-release.mjs --repo $mr#" "$tmp/mobile-release.sh" >"$tmp/mobile-release-run.sh"
+  (cd "$mr" && env VERSION="$1" GITHUB_SHA="$2" RUNNER_TEMP="$tmp/mr-temp" GITHUB_OUTPUT="$tmp/gh-out" GITHUB_STEP_SUMMARY="$tmp/summary" bash -e "$tmp/mobile-release-run.sh")
+}
+mobile_said() { # <what> <since> <classification> <native> <foss>
+  if [ "$(cat "$tmp/gh-out")" = "since=$2
+classification=$3
+native_required=$4
+foss_store_update_required=$5" ]; then ok "  ... $1"; else bad "  ... $1: $(cat "$tmp/gh-out")"; fi
+  if grep -qF "| classification | \`$3\` |" "$tmp/summary" && grep -qF "| Since ${2:-none} | |" "$tmp/summary"; then ok "  ... and in the summary"; else bad "  ... and in the summary: $(cat "$tmp/summary")"; fi
+}
+exits "release.yml: the web UI alone changed since the last stable release" 0 mobile_release 1.1.0 "$mr_web"; mobile_said "no new app, but for F-Droid" v1.0.10 ota_only false true
+exits "release.yml: an app changed" 0 mobile_release 1.1.0 "$mr_ios"; mobile_said "a new app" v1.0.10 native_required true true
+exits "release.yml: a release candidate" 0 mobile_release 1.1.0-rc.2 "$mr_web"; mobile_said "is compared with the last stable one" v1.0.10 ota_only false true
+exits "release.yml: a patch of an older line" 0 mobile_release 1.0.10 "$mr_app"; mobile_said "is compared with the one before it" v1.0.9 no_mobile_changes false false
+exits "release.yml: the first release of all" 0 mobile_release 1.0.0 "$mr_first"; mobile_said "is compared with none, and says so" "" unknown unknown unknown
+exits "release.yml: a commit that cannot be compared stops it" 1 mobile_release 1.1.0 0000000000000000000000000000000000000001
 
 step "$vm_workflow" version Version >"$tmp/vm-version.sh"
 vm_version() { # <version> <epoch>

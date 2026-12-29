@@ -10,17 +10,18 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/vaultItem.tsx", "settings/vaultFind.ts", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
 const ALL = [...NEW, "settings/VaultSection.tsx", "settings/vaultParts.tsx"];
 
 test("a source's command never reaches the device's outbox (VS-3 security mandate)", () => {
-  const disk = readFileSync(resolve(HERE, "../../sync/src/disk.ts"), "utf8");
+  const disk = asEnglish(readFileSync(resolve(HERE, "../../sync/src/disk.ts"), "utf8"));
   const line = disk.match(/const ALWAYS_SECRET: readonly string\[\] = \[([^\]]*)\]/);
   assert.ok(line, "ALWAYS_SECRET is one list");
   for (const name of ["secret.save", "vault.source_add", "vault.source_update"]) assert.ok(line[1].includes(`"${name}"`), `${name} is always kept off the device`);
@@ -102,6 +103,27 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
   const author = code("settings/VaultAuthor.tsx");
   assert.match(author, /readSecretHistory\(\{ read: \(n, args\) => vaultReadOne\(n, args, \{ passive \}\) \}/);
   for (const send of ["restoreSecretVersion", "setSecretOwner"]) assert.match(author, new RegExp(`${send}\\(\\{ send: vaultSend \\}`), send);
+});
+
+test("a login kept to no sites is said to go anywhere only on a hub that lets it", () => {
+  assert.match(code("settings/vaultParts.tsx"), /export const loginAnywhereOn = \(\): boolean => hasFeature\("vault_login_anywhere"\);/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" domains placeholder=\{loginAnywhereOn\(\) \? "Anywhere" : "Any of its websites"\}/);
+});
+
+test("Fill only on says what it does behind the info mark, true of the hub it is on, and the mark is beside the label, never in it", () => {
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Leave empty for any website, app or job\. Add websites to allow only those\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
+  const form = code("settings/vaultForm.tsx");
+  const field = form.slice(form.indexOf("export function TokenField("), form.indexOf('<div class="vt-tf-f"'));
+  assert.match(field, /help\?: string \}\): JSX\.Element/);
+  // Settings' one info mark, in the row that draws it, after the label's end.
+  assert.match(field, /<div class="us-row-nb">\s*<label class="vt-tf-n" for=\{`\$\{props\.id\}-in`\}>[\s\S]*<\/label>\s*<Show when=\{props\.help\}>\s*<Help id=\{`\$\{props\.id\}-tip`\} label=\{props\.name\} class=\{\["us-help", "us-tip"\]\} side="top">\s*\{props\.help\}\s*<\/Help>\s*<\/Show>\s*<\/div>/);
+  for (const [label] of form.matchAll(/<label\b[\s\S]*?<\/label>/g)) assert.ok(!label.includes("<Help"), "no info mark in a label");
+  // It opens over the mark, off the field right under it; every other tip still opens below.
+  assert.match(code("settings/Tip.tsx"), /side=\{props\.side \?\? "bottom"\} align="start"/);
+  // Quiet at rest, the text's own tone while its tip is open or a mouse is on it.
+  const css = src("design/settings2.css");
+  assert.match(css, /\.us-row-nb > \.inf\.us-help\[data-open\] \{\s*color: var\(--u-text\);/);
+  assert.match(css, /@media \(hover: hover\) \{\s*\.us-row-nb > \.inf\.us-help:hover \{\s*color: var\(--u-text\);/);
 });
 
 test("the design system's rules: pill radii, flat tone steps, no border, no rest shadow, no orange, no dot, no mid-dot", () => {
@@ -276,6 +298,8 @@ test("VS-1R2: Reset to source default sends `clear` alone, and no later change c
   assert.ok(!/clear: true/.test(v), "`clear` is the command's word alone");
   // More than the Assistant's grant going with it is asked about first.
   assert.match(v, /more\(\) \? setUnsetting\(true\) : void clear\(\)/);
+  // Its website limits go too: said as limits let go, never as websites it could be used on taken away.
+  assert.match(v, /lead=\{agentWritesOn\(\) \? "Also clears Home access, project access and website limits\." : "Also clears project access and website limits\."\}/);
 });
 
 test("audit #6: on a phone an action that adds nothing is a pill, never a bare line of words", () => {
@@ -294,7 +318,8 @@ test("projects: only those always allowed are listed, each with its way back; th
   assert.equal([...v.matchAll(/<Seg\b/g)].length, 1);
   assert.equal([...v.matchAll(/<Cap\b/g)].length, 1);
   const css = src("design/vault.css");
-  assert.ok(!/\.vt-set-r[^{]*\[data-sub\][^{]*\{[^}]*(padding|margin)/.test(css), "nothing is set in under a grant");
+  assert.match(css, /\.vt-set > li\[data-limit\] \{/);
+  assert.doesNotMatch(css, /li\[data-limit\][^{]*\{[^}]*(padding|margin)(?!-(top|bottom|block))/, "nothing is set in under a grant");
   // That a password holds them is said once over the list, never under each name.
   assert.equal([...v.matchAll(/<PausedRow\b/g)].length, 2, "an entry's list and a project's");
   assert.match(src("design/vault-password.css"), /li\[data-paused\] \.vt-seg\.u-seg > button\[aria-checked="true"\] \{[^}]*background-color: /, "its colour alone, or the fill leaves its track under a finger");
@@ -386,9 +411,9 @@ test("a sheet closes at any time, and nothing typed into one is held to be sent 
     const close = text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)));
     assert.match(close, /session\+\+;/, `${f}: a late answer belongs to the sheet that closed`);
     assert.ok(!/busy\(\)/.test(close), `${f}: never kept open by an answer that has not come`);
-    assert.match(text, /if \(!lineUp\(\)\) return void setWhy\(NO_LINE\);/, `${f}: refused up front with the line down`);
+    assert.match(text, /if \(!lineUp\(\)\) return void setWhy\(noLine\(\)\);/, `${f}: refused up front with the line down`);
   }
-  assert.match(code("settings/vaultWrites.ts"), /if \(!lineUp\(\)\) return Promise\.resolve\(NO_LINE\);/);
+  assert.match(code("settings/vaultWrites.ts"), /if \(!lineUp\(\)\) return Promise\.resolve\(noLine\(\)\);/);
 });
 
 test("every page's first name says its kind, a plain secret's row does not (owner, round 4)", () => {

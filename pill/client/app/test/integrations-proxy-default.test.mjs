@@ -17,9 +17,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** Code alone: no comment says what the screen says. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -59,6 +60,7 @@ const byId = (id) => CAT.find((e) => e.id === id);
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D });
+const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
 const W = await loadTsx("settings/integrations/PluginRuns");
 const R = await loadTsx("settings/integrations/AccessRequestCard", { "./catalog": C, "./Detail": D, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 
@@ -129,14 +131,14 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
   const yes = () => true;
   const no = () => false;
   for (const mode of ["stdio_mcp", "cli"]) {
-    assert.equal(G.pluginLetsIn({ runs: runs(mode) }, "gone", listed, true, yes), false, `${mode}: gone once the machines have come`);
-    assert.deepEqual(D.othersGate(["gone"], (n) => G.pluginLetsIn({ runs: runs(mode) }, n, listed, true, yes)), { open: false, cannot: ["gone"] }, mode);
+    assert.equal(M.pluginLetsIn({ runs: runs(mode) }, "gone", listed, true, yes), false, `${mode}: gone once the machines have come`);
+    assert.deepEqual(D.othersGate(["gone"], (n) => M.pluginLetsIn({ runs: runs(mode) }, n, listed, true, yes)), { open: false, cannot: ["gone"] }, mode);
   }
-  assert.equal(G.pluginLetsIn({ runs: runs("stdio_mcp") }, "m", listed, true, no), true, "an MCP server on a machine still here needs no sandbox");
-  assert.equal(G.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, no), false, "a tool waits on its machine's sandbox");
-  assert.equal(G.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, yes), true);
+  assert.equal(M.pluginLetsIn({ runs: runs("stdio_mcp") }, "m", listed, true, no), true, "an MCP server on a machine still here needs no sandbox");
+  assert.equal(M.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, no), false, "a tool waits on its machine's sandbox");
+  assert.equal(M.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, yes), true);
   // Before the machines have come, an unlisted machine is not yet gone.
-  assert.equal(G.pluginLetsIn({ runs: runs("stdio_mcp") }, "x", [], false, no), true);
+  assert.equal(M.pluginLetsIn({ runs: runs("stdio_mcp") }, "x", [], false, no), true);
   // The page reads the gate through it, and a shut gate's machine that is gone is said as gone.
   assert.match(plugin, /othersGate\(hosts\(\), \(n\) => pluginLetsIn\(p\(\), n, machines\(\), machines\.loaded\(\), sandboxesIntegrations\)\)/);
   assert.match(plugin, /const gone = !m && machines\.loaded\(\);/);
@@ -148,9 +150,9 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
 
 test("r1: a hosted plugin's Other machines fact is the hub's call for every machine, never 'through' a machine", () => {
   const hosted = runs("remote_mcp", { remote_mcp_url: "https://mcp.example.com", network_hosts: ["api.example.com"] });
-  for (const at of ["on", "off", "test"]) assert.deepEqual(others(hosted, at), [{ k: "Access", v: W.HOSTED_EVERYWHERE }], "no hosts a call from another machine reaches");
-  assert.equal(W.HOSTED_EVERYWHERE, "Hosted server, all machines");
-  assert.doesNotMatch(W.HOSTED_EVERYWHERE, /through|\u00b7/);
+  for (const [at, v] of [["on", W.HOSTED_EVERYWHERE()], ["off", W.HOSTED_EVERYWHERE()], ["test", "Cannot use it until approved"]]) assert.deepEqual(others(hosted, at), [{ k: "Access", v }], "no hosts a call from another machine reaches");
+  assert.equal(W.HOSTED_EVERYWHERE(), "Hosted server, all machines");
+  assert.doesNotMatch(W.HOSTED_EVERYWHERE(), /through|\u00b7/);
 });
 
 test("m1: a plugin kept to its machine says so; a tool's and an MCP server's facts as the hub runs them", () => {
@@ -230,8 +232,8 @@ test("P2-4: a request from elsewhere, independent of the owner's switch; the swi
   assert.equal(R.enableHint("GitLab"), "Turns GitLab on for every thread with access, not only this one");
   assert.doesNotMatch(R.enableHint("GitLab"), /\u00b7/);
   // m4: a refusal in the hub's words, made plain; the fixed words only where it gave none.
-  assert.ok(card.includes("if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED) || SEND_FAILED);"));
-  assert.ok(card.includes('const SEND_FAILED = "Pill couldn\'t send your answer. Try again.";'));
+  assert.ok(card.includes("if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());"));
+  assert.ok(card.includes('const SEND_FAILED = () => "Pill couldn\'t send your answer. Try again.";'));
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /import \{ plainWords \} from "\.\.\/\.\.\/shell\/refusals";/);
 });
 
@@ -254,7 +256,7 @@ test("the setup sheet's switch is on by default; turned off, the owner's word is
   assert.match(sheet, /const proxyOn = \(\) => proxyPick\(\) \?\? conn\(\)\?\.proxy_allowed !== false;/);
   assert.match(sheet, /const offerProxy = \(\) => !!req\.remote && e\.tier !== "remote" && !again;/);
   // Turned off: proxy_allowed false; left on: nothing written (setupEnd.ts `saveOthers`, driven in integrations-proxy-default.test.mjs).
-  assert.match(sheet, /const w = await finishOthers\(ends, \{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}, \(\) => live\(my\)\);/);
+  assert.match(sheet, /const w = await saveOthers\(\{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}\);/);
   assert.match(sheet, /label="Other machines and sandboxes"/);
 });
 
@@ -315,19 +317,17 @@ async function sheetWith(E, answers) {
         disconnect: async (k) => sent.push(["disconnect", k]),
       }),
   });
-  const finish = () => {
+  const finish = async () => {
     const my = gen;
-    return E.finishOthers(
-      ends,
-      {
-        connection: made.connection,
-        offered: true,
-        pick: false,
-        now: true,
-        update: async (a) => (sent.push(["update", a.connection, a.proxy_allowed]), answers.shift() ?? { ok: true }),
-      },
-      () => !ends.closed && my === gen,
-    );
+    const w = await E.saveOthers({
+      connection: made.connection,
+      offered: true,
+      pick: false,
+      now: true,
+      update: async (a) => (sent.push(["update", a.connection, a.proxy_allowed]), answers.shift() ?? { ok: true }),
+    });
+    if (w.ok && !ends.closed && my === gen) ends.finishing();
+    return w;
   };
   /** "Stop waiting": the sheet stays open on an earlier stage (`to("idle")`). */
   const stop = () => (gen++, ends.reopen());
@@ -386,7 +386,7 @@ for (const [way, end] of [["Cancel", "close"], ["the screen going away", "cleanu
 
 test("Review 2b: closed while the Off is on its way, the sheet writes and shows nothing more", () => {
   const sheet = source("settings/integrations/SetupSheet.tsx");
-  const from = sheet.indexOf("const w = await finishOthers(");
+  const from = sheet.indexOf("const w = await saveOthers(");
   assert.ok(from > 0);
   const rest = sheet.slice(from).split("\n").slice(1).map((l) => l.trim()).filter((l) => l && !l.startsWith("//"));
   assert.equal(rest[0], "if (!live(my)) return;", "before Try again, the account's name and the project's access");
@@ -429,9 +429,10 @@ test("#54904: a sheet that went back a stage after it finished is not finished: 
 
 /**
  * SetupSheet.tsx's own `finish` and `live`, cut from its source and run with stand-ins for what they reach: `to` moves
- * the stage as the sheet's does, `update` and `label` are the hub's answers to the Off and to the account's name.
+ * the stage as the sheet's does, `update`, `label` and `access` are the hub's answers to the Off, to the account's name and to the access of
+ * the thread's `project`, where it has one. `again`: the profile signed in again, of the entry `e`.
  */
-async function realFinish({ update, label = async () => ({ ok: true }) }) {
+async function realFinish({ update, label = async () => ({ ok: true }), access = async () => ({ ok: true }), project, again, e = { id: "gitlab", name: "GitLab" } }) {
   const E = await load("settings/integrations/setupEnd");
   const sheet = source("settings/integrations/SetupSheet.tsx");
   const from = sheet.indexOf("const finish = async (m: Made)");
@@ -443,7 +444,7 @@ async function realFinish({ update, label = async () => ({ ok: true }) }) {
   const ends = E.sheetEnd({ onDone: () => log.push("onDone"), callOff: () => log.push("callOff") });
   const deps = {
     ends,
-    finishOthers: E.finishOthers,
+    saveOthers: E.saveOthers,
     log,
     updateConnection: async (a) => (log.push(`update ${a.connection} ${a.proxy_allowed}`), update()),
     profileUpdate: async (a) => (log.push(`label ${a.account_label}`), label()),
@@ -452,9 +453,21 @@ async function realFinish({ update, label = async () => ({ ok: true }) }) {
     offerProxy: () => true,
     proxyPick: () => false,
     words: (r, w) => r || w,
-    again: undefined,
-    req: {},
-    e: { id: "gitlab", name: "GitLab" },
+    again,
+    raiseTarget: undefined,
+    labelStands: C.labelStands,
+    req: { project },
+    rows: { policies: () => [] },
+    policyFor: () => undefined,
+    profiles: () => [],
+    level: () => "standard",
+    defaultLevel: () => "standard",
+    offeredLevels: () => ["read_only", "standard"],
+    grantsOf: () => [],
+    clampOffered: (_, l) => l,
+    wholeStart: () => "standard",
+    setAccess: async (a) => (log.push(`access ${a.place.project} ${a.profiles.map((p) => p.profile)}`), access()),
+    e,
     hostName: () => "Studio",
     toast: () => log.push("toast"),
     done: () => log.push("done"),
@@ -501,12 +514,35 @@ for (const [answer, said] of [["refused", { ok: false, reason: "busy" }], ["save
   });
 }
 
+test("Dia allowed again after its Mac was renamed: still titled Dia, never by the Mac's old name", async () => {
+  // As Your Browser's sheet draws it: Dia by its browser's name.
+  const e = { ...byId("dia"), name: "Dia" };
+  const k = { default_node_id: "nod_mac" };
+  const now = [{ id: "nod_mac", name: "Editing Mac" }];
+  const again = async (row, account) => {
+    const [as] = C.profilesNow(e, k, [row], now);
+    const s = await realFinish({ update: async () => ({ ok: true }), again: as, e });
+    await s.finish({ connection: "icn_dia", profile: row.id, account });
+    const label = s.log.find((l) => l.startsWith("label "))?.slice(6);
+    const kept = { ...row, ...(label ? { account_label: label } : {}) };
+    return [label, C.shownProfileName("dia", C.profilesNow(byId("dia"), k, [kept], now)[0])];
+  };
+  const old = { id: "ipr_dia", name: "Studio server", node_id: "nod_mac" };
+  assert.deepEqual(await again({ ...old, account_label: "Dia Browser on Studio server" }, "Dia on Editing Mac"), [undefined, "Dia"], "its older sheet's");
+  assert.deepEqual(await again({ ...old, account_label: "Dia on Studio server" }, "Dia on Editing Mac"), [undefined, "Dia"]);
+  assert.deepEqual(await again({ ...old, name: "Work", account_label: "Dia Browser on Studio server" }, "Dia on Editing Mac"), [undefined, "Work"], "a name the member gave");
+  assert.deepEqual(await again({ ...old, name: "Work", account_label: "" }, "Dia on Editing Mac"), ["Dia on Editing Mac", "Work"], "one with no label is given it");
+  // An account's own words are written whenever they differ.
+  const gh = byId("github");
+  assert.deepEqual([C.labelStands(gh, { name: "Work", account_label: "sam" }, "sam"), C.labelStands(gh, { name: "Work", account_label: "sam" }, "alex"), C.labelStands(gh, { name: "Work", account_label: "GitHub on Northfield" }, "GitHub on Southfield")], [true, false, false]);
+});
+
 test("#54904: Stop waiting while the account's name is written, after the Off held: no Connected as, and not finished", async () => {
   let named;
   const s = await realFinish({ update: async () => ({ ok: true }), label: () => new Promise((r) => (named = r)) });
   const finishing = s.finish(SIGNED_IN);
   await settle();
-  assert.equal(s.ends.finished, true, "the Off held");
+  assert.equal(s.ends.finished, false, "the Off held, but the name is still on its way");
   s.to("idle");
   named({ ok: true });
   await finishing;
@@ -514,6 +550,46 @@ test("#54904: Stop waiting while the account's name is written, after the Off he
   assert.equal(s.ends.finished, false, "a next try's rows are taken back by Cancel");
   assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example"]);
 });
+
+test("#61423: a thread's project is given the new profile last, and only then is the sheet finished", async () => {
+  let given;
+  const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", access: () => new Promise((r) => (given = r)) });
+  const finishing = s.finish(SIGNED_IN);
+  await settle();
+  const wrote = ["update icn_new false", "label sam@northfield.example", "access prj_1 ipr_new"];
+  assert.deepEqual(s.log, wrote);
+  assert.equal(s.ends.finished, false, "its last write is on its way");
+  given({ ok: true });
+  await finishing;
+  assert.deepEqual([s.ends.finished, s.at().stage], [true, "done"]);
+  s.ends.close(s.at().made);
+  assert.deepEqual(s.log, [...wrote, "Connected as sam@northfield.example", "onDone"]);
+});
+
+for (const [way, end, says] of [["Cancel", (s) => s.ends.close(s.at().made), ["callOff"]], ["the screen going away", (s) => s.ends.cleanup(s.at().made), ["callOff"]], ["Stop waiting", (s) => s.to("idle"), []]]) {
+  test(`#61423: ${way} while the account's name is saved: the project is not given the profile, and nothing is kept unsaid`, async () => {
+    let named;
+    const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", label: () => new Promise((r) => (named = r)) });
+    const finishing = s.finish(SIGNED_IN);
+    await settle();
+    end(s);
+    named({ ok: true });
+    await finishing;
+    assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example", ...says]);
+    assert.deepEqual([s.ends.finished, s.at().made], [false, null]);
+  });
+  test(`#61423: ${way} while the project's access is saved: called off, never handed on or said as connected`, async () => {
+    let given;
+    const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", access: () => new Promise((r) => (given = r)) });
+    const finishing = s.finish(SIGNED_IN);
+    await settle();
+    end(s);
+    given({ ok: true });
+    await finishing;
+    assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example", "access prj_1 ipr_new", ...says]);
+    assert.deepEqual([s.ends.finished, s.at().made], [false, null]);
+  });
+}
 
 test("#54904: every stage but the last reopens the sheet's end", () => {
   assert.match(source("settings/integrations/SetupSheet.tsx"), /const to = \(s: Stage, w = ""\) => \{\s*gen\+\+;\s*stop\(\);\s*if \(s !== "done"\) ends\.reopen\(\);/);
@@ -536,16 +612,14 @@ test("P2-B: Try again that holds finishes it: Cancel then hands on what it made 
   assert.deepEqual(b.sent, [["update", "icn_new", false], ["onDone", "icn_new", "ipr_new"]]);
 });
 
-test("P2-B: left on (or never offered), nothing is written and the sheet finishes", async () => {
+test("P2-B: left on (or never offered), nothing is written", async () => {
   const E = await load("settings/integrations/setupEnd");
   const calls = [];
   const update = async (a) => (calls.push(a), { ok: true });
   for (const o of [{ pick: null }, { pick: true }, { pick: false, offered: false }, { pick: false, connection: undefined }]) {
-    const ends = E.sheetEnd({ onDone: () => {}, callOff: () => calls.push("callOff") });
-    assert.deepEqual(await E.finishOthers(ends, { connection: "icn_1", offered: true, now: true, update, ...o }, () => true), { ok: true }, JSON.stringify(o));
-    assert.equal(ends.finished, true);
+    assert.deepEqual(await E.saveOthers({ connection: "icn_1", offered: true, now: true, update, ...o }), { ok: true }, JSON.stringify(o));
   }
-  assert.deepEqual(calls, [], "no write, no call off");
+  assert.deepEqual(calls, [], "no write");
   // An off kept from before, turned on here: written as on.
   assert.deepEqual(await E.saveOthers({ connection: "icn_1", offered: true, pick: true, now: false, update }), { ok: true });
   assert.deepEqual(calls, [{ connection: "icn_1", proxy_allowed: true }]);
@@ -555,7 +629,7 @@ test("P2-B: left on (or never offered), nothing is written and the sheet finishe
   assert.deepEqual(gone, ["p1"]);
   // SetupSheet runs its end through these: finish, close, the cleanup and the take-back (`madeRows.ts`).
   const sheet = source("settings/integrations/SetupSheet.tsx");
-  assert.match(sheet, /import \{ finishOthers, sheetEnd(?:, [A-Za-z]+)* \} from "\.\/setupEnd";/);
+  assert.match(sheet, /import \{ saveOthers, sheetEnd(?:, [A-Za-z]+)* \} from "\.\/setupEnd";/);
   assert.match(sheet, /const close = \(\) => \{\s*if \(!ends\.close\(made\(\)\)\) return;/);
   assert.match(sheet, /if \(ends\.cleanup\(made\(\)\)\) queueMicrotask/);
   assert.match(sheet, /const undo = \(\) => ours\.undo\(\);/);

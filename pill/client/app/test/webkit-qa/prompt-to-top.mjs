@@ -233,7 +233,8 @@ async function runCell(webkit, demo, cell, id) {
     // frames can catch a piece laid out before the follow put the end back): never Jump to latest offered again, never a
     // gap held for more than a frame or two, and the reply followed as it grows.
     await press(JUMP);
-    const back = await until(`(() => { const s = ${STATE(mark)}; return s.gap <= 2 && !s.jump && !s.anchor && s; })()`, 10_000);
+    // There, and the move there over (follow.ts `glide`): at the end in six frames in a row, never the first it passes by.
+    const back = await until(`(() => { const s = ${STATE(mark)}, w = (window.__there ??= { n: 0, on: false }); if (!w.on) { w.on = true; const look = () => { const q = ${STATE(mark)}; w.n = q.gap <= 2 && !q.jump && !q.anchor ? w.n + 1 : 0; if (w.n < 6) requestAnimationFrame(look); }; requestAnimationFrame(look); } return w.n >= 6 && s.gap <= 2 && !s.jump && !s.anchor && (delete window.__there, s); })()`, 15_000);
     await run(FRAMES_ON(mark));
     // A second and a half, and on until 30 frames are drawn (at most 15s): judged on as many frames on a slow machine as
     // on a fast one, never fewer for a host that draws a few a second.

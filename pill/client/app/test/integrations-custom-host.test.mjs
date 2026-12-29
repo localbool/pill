@@ -14,10 +14,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -113,7 +114,7 @@ test("a company's own subdomain is drawn once the hub would take what is typed, 
   for (const typed of ["acme", " Acme ", "acme.bamboohr.com", "https://acme.bamboohr.com/home"]) assert.equal(at(typed), "acme.bamboohr.com", typed);
   for (const bad of ["", "a.b", "evil.com/", "acme@evil", "acme:1", "-acme", "acme-", "xn--acme-9qa", "a".repeat(64)]) assert.equal(at(bad), "", bad);
   // Until then the sheet and the page say it in words, never as code; once connected, the profile's own host is drawn.
-  assert.match(source(`${DIR}/SetupKinds.tsx`), /<Show when=\{host\(\)\} fallback=\{subdomain\(\) \? " at your company's own address" : ""\}>/);
+  assert.match(source(`${DIR}/SetupKinds.tsx`), /words=\{host\(\) \? `This server runs outside Pill at \$\{host\(\)\}, [^`]*` : subdomain\(\) \? "This server runs outside Pill at your company's own address, /);
   assert.deepEqual(C.serverRow(bamboo), { says: "Hosted", address: false });
   assert.deepEqual(C.serverRow(bamboo, [{ fields: { subdomain: "acme" } }]), { says: "acme.bamboohr.com", address: true });
   assert.deepEqual(C.serverRow(bamboo, [{ fields: { subdomain: "acme" } }, { fields: { subdomain: "beta" } }]), { says: "2 servers", address: false });

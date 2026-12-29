@@ -505,7 +505,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       }
     });
 
-    await t.test("Back points back along the way the page reads, left to right and right to left", async () => {
+    await t.test("the trail's chevron points along the way the page reads, left to right and right to left", async () => {
       for (const d of [DEVICES.phone, DEVICES.upright, DEVICES.desk]) {
         await s.device(d);
         await s.open("md");
@@ -514,9 +514,9 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
             await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
             await s.drawn();
             // Whichever property turns it (`transform`, or `scale` as design/rtl-chevrons.css does), once and no more.
-            const m = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .dlv-back > .ic"), c = getComputedStyle(e), b = e.getBoundingClientRect(); return { mark: e.querySelector("use").getAttribute("href"), turned: new DOMMatrix(c.transform).a * (c.scale === "none" ? 1 : parseFloat(c.scale)), w: b.width }; })()`);
-            console.log(`# back ${d.name} ${dir} ${J(m)}`);
-            assert.ok(m.mark === "#i-back" && m.w > 0 && m.turned === (dir === "rtl" ? -1 : 1), `${d.name}, ${dir}: ${J(m)}`);
+            const m = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .u-cr .u-cr-c"), c = getComputedStyle(e), b = e.getBoundingClientRect(); return { mark: e.querySelector("use").getAttribute("href"), turned: new DOMMatrix(c.transform).a * (c.scale === "none" ? 1 : parseFloat(c.scale)), w: b.width }; })()`);
+            console.log(`# trail ${d.name} ${dir} ${J(m)}`);
+            assert.ok(m.mark === "#i-chev" && m.w > 0 && m.turned === (dir === "rtl" ? -1 : 1), `${d.name}, ${dir}: ${J(m)}`);
           }
         } finally {
           await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);

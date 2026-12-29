@@ -34,6 +34,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `crates/git-confine` | Git run in a folder someone else may write, without reading that repository's own config. |
 | `crates/git-handoff` | A thread's branch handed to another place as a checked Git bundle, through the hub. |
 | `crates/trigger-engine` | Integrations' polled triggers: cursors, seen items and last states kept, what is new or changed told apart, and polls backed off and parked. Shared by the node and the hub. |
+| `crates/tui` | `pill-tui`: what `pill` shows at a terminal (setup, connection, pairing with a code to scan, joining a hub, the dashboard, the service), pure Rust; empty on Windows. Its design is in the wiki (`design/headless-tui`); `scripts/tui-screenshots.sh` takes a picture of each screen |
 | `crates/vault-sync` | `pill-vault-sync`: the password manager sync adapter contract, an adapter for each of seven managers, the provider registry, item fingerprints, domain normalization and namespaced vault keys, shared by the hub and the node. |
 | `crates/release`, `crates/watchdog` | Signed release manifests and their checks; the supervisor that swaps in a new hub and rolls back when it doesn't come up. |
 | `crates/shim`, `crates/coalition` | Long-running processes kept alive across a node restart (`pill-shim`, also `pill-tool`); spawn workers that give a node's children on macOS CPU of their own. |
@@ -41,7 +42,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `client/app` | The SolidJS web client, in dark mode and light mode. |
 | `desktop`, `mobile` | The Tauri v2 desktop app (macOS, Linux) and the Capacitor shells (iOS, Android): the same web client in the system's own web view. |
 | `plugins` | The built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram), a template for channels and one for integrations. |
-| `plugins/integrations` | The 240 built-in integrations, each a `pill-plugin.json`, an icon and an `AUDIT.md`. |
+| `plugins/integrations` | The 246 built-in integrations, each a `pill-plugin.json`, an icon and an `AUDIT.md`. |
 | `forges` | Each forge's own CLI (`gh`, `glab`, `fj`) as data: how it is found, how it says who is signed in, and how it is asked about a pull request. A hub can be given a folder of its own (`PILL_HUB_FORGES`). |
 | `harnesses`, `providers` | What each agent CLI (Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi, Muse Code) and each sign-in provider is, as data. |
 | `vendor/pill-link` | The [pill.link](https://github.com/pill-tech/pill-link) relay's crates, vendored at a pinned commit until they are published. |

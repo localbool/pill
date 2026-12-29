@@ -240,6 +240,7 @@ fn lines(w: &mut World) -> Lines {
                 name: Some(name.into()),
                 contact: None,
                 confirm_preapproval: false,
+                preapproval: None,
                 messages: Vec::new(),
                 change_access: false,
             }),

@@ -522,9 +522,10 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
     let mut row: IntegrationProfileRow = ctx.need(a.profile.as_str())?;
     // Where it runs (its own machine, else the connection's) and the way
     // it signs in, before: a move of either is told apart from a field
-    // given as it was.
+    // given as it was. Its slug too, which its machine keeps its sign-in by.
     let connection_node = if a.reset_unchecked { connection_of(ctx, &row.integration_id)?.and_then(|c| c.default_node_id) } else { None };
     let (node_before, provider_before) = (row.node_id.clone().or_else(|| connection_node.clone()), row.provider.clone());
+    let slug_before = row.slug.clone();
     let mut changed = Vec::new();
     let mut kept: Vec<IntegrationProfileField> = Vec::new();
     for field in &a.clear {
@@ -631,11 +632,11 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
         row.allow_agent_managed_nodes = allow;
         changed.push("allow_agent_managed_nodes");
     }
-    // Moved to another machine or way in, where its way signs in (the
+    // Moved to another machine, slug or way in, where its way signs in (the
     // hub's word: `reset_unchecked`): its sign-in is not where it runs now,
     // so it is not checked yet, never said to be signed in until a check of
     // it passes.
-    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before;
+    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before || row.slug != slug_before;
     if a.reset_unchecked && moved && unchecked_again(&mut row) {
         changed.push("auth_state");
     }
@@ -1132,7 +1133,7 @@ pub const ACCESS_REQUEST_REFUSED: &str = "this thread's work cannot ask for an i
 /// Reads a row by its key: a command's own [`Ctx`] (what it wrote so far
 /// included) or a store. [`runtime_of`] and [`known_runtime`] are written
 /// once over it, for the record's commands and the hub's reads alike.
-trait FindRow {
+pub(crate) trait FindRow {
     type Error;
     fn find_row<T: ctx::Stored>(&self, key: &str) -> Result<Option<T>, Self::Error>;
 }
@@ -1157,7 +1158,7 @@ impl FindRow for SqliteStore {
 /// (`pill_proto::targets::effective_for_bound`). A contact's conversation
 /// runs only where its contact is set to (`contact_pin`), whatever its row
 /// or the workspace names.
-fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::Error> {
+pub(crate) fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::Error> {
     use pill_proto::targets::{contact_pin, effective_for_bound, Bound, ExecTarget};
     let vm = |target: Option<ExecTarget>| match target {
         Some(ExecTarget::Vm { node }) => Some(node),
@@ -1196,19 +1197,28 @@ fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::E
 /// target becomes meanwhile (a turn that retargets itself to `vm:<node>`
 /// never takes that VM's scope before its next turn, as the hub's
 /// `hub_skills::turn_runtime` holds it too); else the Isolated VM its running
-/// turn was placed in (`Thread::turn_in_vm`), fixed the same; else one on the
-/// node its target names, its own or the one it inherits ([`vm_host`]: never
-/// read as that node itself); else the node it is on (a sandbox's node is that
+/// turn was placed in (`Thread::turn_in_vm`), fixed the same, or its last one
+/// was, until the next is placed (`containment::left_in_vm`); else, for a helper
+/// its parent's harness runs in that parent's, that one, whatever node its row
+/// names and whatever it is set to run in since (`containment::helps_in_vm`);
+/// else one on the node its target names, its own or the one it inherits
+/// ([`vm_host`]: never read as that node itself); else the node it is on (a sandbox's node is that
 /// sandbox, [`known_runtime`]); else the sandbox provider its target names,
 /// or the node. A turn the hub said runs on no machine
 /// (`containment::runs_off_machines`) is only ever in the provider's sandbox it
 /// was placed in: with none kept, no target it is set to since says where it
-/// runs. A thread on none of these (a sandbox not
+/// runs. One in a VM on no machine known has none. A thread on none of these (a sandbox not
 /// chosen yet among several, or no turn running in one) has no runtime: a no.
 /// The one copy:
 /// the hub's `access_policy::runtime_of` is this.
 pub fn runtime_of(store: &SqliteStore, thread: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
-    runtime_by(store, thread)
+    runtime_by(store, thread, true)
+}
+
+/// [`runtime_of`] by `thread`'s own row alone, never whom it helps: for a turn
+/// of its own the hub is about to place, which no parent's harness runs.
+pub fn runtime_of_its_own(store: &SqliteStore, thread: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
+    runtime_by(store, thread, false)
 }
 
 /// The runtime as the record knows it, or none: a node paired and not
@@ -1221,8 +1231,10 @@ pub fn known_runtime(store: &SqliteStore, runtime: &EffectiveRuntime) -> Result<
     known_by(store, runtime)
 }
 
-/// [`runtime_of`], over any [`FindRow`].
-fn runtime_by<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<EffectiveRuntime>, L::Error> {
+/// [`runtime_of`], over any [`FindRow`]; without `helped`,
+/// [`runtime_of_its_own`].
+fn runtime_by<L: FindRow>(look: &L, thread: &Thread, helped: bool) -> Result<Option<EffectiveRuntime>, L::Error> {
+    use super::containment::HelpsInVm;
     use pill_proto::targets::ExecTarget;
     // The sandbox the running turn was placed in, whatever chose it
     // (`sandbox:auto`, a chain, or a target it inherits): fixed for the
@@ -1230,15 +1242,33 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<EffectiveR
     // thread may retarget itself) never changes the scope it runs under.
     let turn_sandbox = thread.turn_sandbox_provider.as_ref().filter(|_| thread.turn_in_sandbox && thread.node.is_none());
     // So too the Isolated VM it was placed in: its host is the machine the
-    // turn runs on, never the one a target changed since names.
-    let vm = vm_host(look, thread)?;
-    let vm = if thread.turn_in_vm { thread.node.clone().or(vm) } else { vm };
+    // turn runs on, never the one a target changed since names. And past that
+    // turn, for what may be left of it there, until the next is placed: a
+    // helper's own row may name another machine than that VM's
+    // (`Thread::turn_vm_host`).
+    let in_vm = thread.turn_in_vm || super::containment::left_in_vm(thread);
+    let set = vm_host(look, thread)?;
+    let placed = if in_vm { thread.placed_vm_host(set.clone()) } else { None };
+    if in_vm && placed.is_none() {
+        return Ok(None);
+    }
     // Nor is one the hub said runs on no machine, in a sandbox nothing it is
     // set to allows now (a sandbox's own turn, its thread set to run on a
     // machine since), ever on the machine, or in the VM, its row or its target
     // names; nor in the sandbox its target names now, which may be another
     // provider's: which it runs in is not known, so it has no runtime.
-    let off_machines = !thread.turn_in_vm && super::containment::runs_off_machines(thread);
+    let off_machines = !in_vm && super::containment::runs_off_machines(thread);
+    // Whom it helps says where it runs now before its target does: that one is
+    // its next turn's, and may be set to another machine's VM as this one runs.
+    let vm = match placed {
+        None if helped && !off_machines && turn_sandbox.is_none() => match super::containment::helps_in_vm_by(look, thread)? {
+            HelpsInVm::No => set,
+            HelpsInVm::On(host) => Some(host),
+            HelpsInVm::Unknown => return Ok(None),
+        },
+        None => set,
+        placed => placed,
+    };
     let (vm, node) = if off_machines { (None, None) } else { (vm, thread.node.as_ref()) };
     let said = match (turn_sandbox, vm, node, &thread.target) {
         (Some(provider), _, _, _) => EffectiveRuntime::Sandbox { provider: provider.clone() },
@@ -1406,7 +1436,7 @@ pub(crate) fn request_access(ctx: &mut Ctx, a: &IntegrationRequestAccess) -> R<O
         (Some(id), false) => {
             let row = profile_of(ctx, &integration_id, id)?;
             if !row.auth_state.usable() {
-                return invalid(unusable_words(&row, super::targets::in_isolated_vm(ctx, &thread)?));
+                return invalid(unusable_words(&row, super::targets::caller_in_vm(ctx, &thread)?));
             }
             // Never past the profile's own: held to it before it is asked.
             (Some(id.clone()), false, requested.min(row.capability_tier))
@@ -1431,7 +1461,7 @@ pub(crate) fn request_access(ctx: &mut Ctx, a: &IntegrationRequestAccess) -> R<O
     // place whose runtime scope does not hold it is said, not asked: no
     // answer to a card lets it run there (an Allow once is held to the
     // scope too); the member changes where it may run in Settings.
-    let runtime = runtime_by(&*ctx, &thread)?;
+    let runtime = runtime_by(&*ctx, &thread, true)?;
     let asker = IntegrationWork::thread(&work, &thread, runtime.as_ref());
     let scope = held.policies.iter().find(|p| p.place == place).map_or(RuntimeScope::All, |p| p.runtime.clone());
     if !asker.runs_within(&scope) {

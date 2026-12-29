@@ -89,6 +89,39 @@
 .th .tfail-o{margin:0;padding:8px 10px;border-radius:8px;background:var(--panel);color:var(--text);font:var(--t-code);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12lh;overflow-y:auto;overscroll-behavior-y:auto}
 .phn .th .tfail-d>summary{min-height:44px;padding-block:12px}
 @media (pointer:coarse){.th .tfail-d>summary{min-height:44px;padding-block:12px}}
+/* Its way out, where the thread has no composer to say it over (an account to verify). */
+.th .tfail-a{display:flex;flex-wrap:wrap;gap:8px;min-width:0;padding-block:6px 2px}
+.th .tfail-a>.u-btn{border-radius:var(--u-r-pill,999px);max-width:100%;text-decoration:none}
+@media (pointer:coarse){.th .tfail-a>.u-btn{min-height:44px}}
+.phn .th .tfail-a>.u-btn{min-height:44px}
+
+/* An account to verify, over the composer (VerificationCard.tsx): one soft container on the composer's own tone, no line
+   round it, its controls pills, as a thread with no model is said (composer-model.css). Its words with Dismiss on their
+   first line, its actions under them; from 640px of pane, all on one row, Dismiss last. --_x is Dismiss's box: it hangs
+   out of the title's 20px line, so it never makes a one-line title stand lower than a two-line one. */
+.th .th-verify{--_x:32px;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"w x" "a a";align-items:start;column-gap:8px;margin:0;padding-block:12px;padding-inline:16px 8px;border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel));color:var(--text)}
+.th .th-verify-w{grid-area:w;display:grid;gap:2px;min-width:0}
+.th .th-verify-w>b{font:var(--t-name);color:var(--text)}
+.th .th-verify-w>p{margin:0;font:var(--t-ui);color:var(--text-2);overflow-wrap:anywhere;text-wrap:pretty}
+.th .th-verify-w>p[data-bad]{color:var(--fault)}
+.th .th-verify-w>p:empty{display:none}
+.th .th-verify-a{grid-area:a;display:flex;flex-wrap:wrap;gap:8px;min-width:0;margin-block-start:12px;padding-inline-end:8px}
+.th .th-verify-a:empty{display:none}
+.th .th-verify-a>.u-btn{border-radius:var(--u-r-pill,999px);max-width:100%;text-decoration:none}
+.th .th-verify-x{grid-area:x;width:var(--_x);height:var(--_x);margin-block:calc((20px - var(--_x)) / 2);border-radius:var(--u-r-pill,999px);color:var(--text-2)}
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){.th .th-verify-x:hover{background-color:var(--u-step);color:var(--text)}}
+.th[data-pw~="ge640"] .th-verify{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"w a x";align-items:center;padding-block:10px}
+.th[data-pw~="ge640"] .th-verify-a{margin-block-start:0;padding-inline-end:0}
+.th[data-pw~="ge640"] .th-verify-x{margin-block:0}
+@media (pointer:coarse){
+  .th .th-verify{--_x:44px}
+  .th .th-verify-a>.u-btn{min-height:44px}
+  .app.r27:not(.phn) .th .th-verify{padding-inline-start:20px} /* on the composer's own words, 20px in under a finger */
+}
+/* A phone's actions share the row evenly, and each takes a row of its own only where its words need it. */
+.phn .th .th-verify{--_x:44px}
+.phn .th .th-verify-a>.u-btn{flex:1 1 0;min-width:fit-content;min-height:44px}
+.phn .th .th-verify-x{margin-inline-end:-4px}
 
 /* A subagent of the harness's own: one quiet line, its task in weight, what it does now after it. */
 .th .sab{justify-items:stretch}
@@ -220,3 +253,41 @@
 .th .ald-file:is(:hover,:focus-visible)>.ald-fo{color:var(--text)}
 @media (pointer:coarse){.th .ald-file{min-height:44px;align-content:center}}
 @media (prefers-reduced-motion:reduce){.th .ald-file{transition:none}}
+
+/* The pictures a script's call returned (Thread.tsx LinePictures), under its line, their edge on its words' (the row's
+   own inset, a lone line's bleed, then its icon's track and gap). Each stands on a thin mat one flat step off the ground,
+   never an outline: a dark screenshot keeps its edge in Dark, a light one in Light. Small enough that a run still reads
+   as lines; a tap opens one whole. Its line's words are its name already, so none are drawn under it. Several stand two
+   to a row at least, however narrow the column: a phone reads them as a sheet, never one long stack. */
+.th .al .al-pics{--mat:var(--u-panel);display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin-block:4px 8px;margin-inline:calc(var(--al-bleed,8px) + 28px) var(--al-bleed,0px)}
+.th .al .al-pics :is(.limg-b,.limg-w,.limg-err){border:0;border-radius:var(--u-r-panel);background:var(--mat)}
+.th .al .al-pics .limg-b{position:relative;padding:4px}
+/* The mat steps toward the text, in Dark and Light alike (`--u-control` is Light's own ground: the mat would vanish),
+   and for the keyboard too, as the app draws no focus ring. A finger leaves no hover behind. */
+@media (hover:hover){.th .al .al-pics .limg-b:hover{--mat:color-mix(in srgb,var(--u-text) 8%,var(--u-panel))}}
+.th .al .al-pics .limg-b:focus-visible{--mat:color-mix(in srgb,var(--u-text) 8%,var(--u-panel))}
+/* The mat is laid over the picture's square corners, rather than the picture cut round: the paper a picture stands on
+   would show along a cut edge as a pale arc on every dark one. */
+.th .al .al-pics .limg-b::after{content:"";position:absolute;inset:0;border:4px solid var(--mat);border-radius:inherit;pointer-events:none}
+.th .al .al-pics .limg-i{max-height:240px}
+.th .al .al-pics .limg-w{width:min(100%,240px)}
+.th .al .al-pics[data-many] .limg-i{max-height:160px}
+.th .al .al-pics[data-many] .limg-w{width:200px}
+.th .al .al-pics[data-many]>:is(.limg-v,.limg-w){max-width:calc(50% - 4px)}
+.th .al .al-pics .limg-c{display:none}
+/* One that cannot be shown: the same flat mat, as wide as its words, its Retry a control on it (the composer's own
+   step). Under a line of its own it says only why: that line is its name, read out still by the tile's label. */
+.th .al .al-pics .limg-err{width:fit-content}
+.th .al .al-pics .limg-err-t{flex:0 1 auto}
+.al-pics .limg-err-b{--limg-hover:color-mix(in srgb,var(--u-text) 8%,var(--u-control));border:0;background:var(--u-control)}
+.al-pics .limg-err-b:focus-visible{background:var(--limg-hover)}
+.th .al .al-pics:not([data-many]) .limg-err{min-height:40px}
+.th .al .al-pics:not([data-many]) .limg-err-n{display:none}
+.th .al .al-pics:not([data-many]) .limg-err-s{font:var(--u-t-ui)}
+/* A finger's line is taller by its own padding: its pictures need no more room over them. */
+@media (pointer:coarse){.th .al .al-pics{margin-block-start:0}}
+/* Under an opened line's detail they stand as far off it as off one another. */
+.th .al .ald+.al-pics{margin-block-start:8px}
+/* Steps counted past those kept: a line with nothing to open, so no hover, no press, and quieter words. */
+.th .al-more>.alh{cursor:default;color:var(--text-2)}
+.th .al-more>.alh:hover{background:none}

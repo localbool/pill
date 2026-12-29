@@ -16,7 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection};
 
 use crate::ctx::{self, invalid, not_allowed, Stop, R};
-use crate::reduce::registry::{any_thread, has_non_hub_revision, last_fresh, last_nudged, latest_reason, lineage_of, load, record_written, reminded, revisions};
+use crate::reduce::registry::{any_thread, has_non_hub_desc, has_non_hub_revision, last_fresh, last_nudged, latest_reason, lineage_of, load, record_written, reminded, revisions};
 
 pub(crate) struct Look<'a>(pub(crate) &'a Connection);
 
@@ -197,18 +197,16 @@ fn time(arg: &Option<TimestampArg>, what: &str) -> R<Option<Millis>> {
 }
 
 /// Words as an FTS5 query: each word quoted, all of them wanted, the last
-/// one also as the start of a word.
+/// one also as the start of a word, unless it is short or a number
+/// ([`crate::wiki::prefixes`]): `"1"*` would read every word that starts
+/// with a 1.
 pub(crate) fn fts_query(words: &str) -> Option<String> {
-    let terms: Vec<String> = words
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-        .collect();
-    if terms.is_empty() {
-        return None;
+    let words: Vec<&str> = words.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+    let last = words.last()?;
+    let mut query = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
+    if crate::wiki::prefixes(last) {
+        query.push('*');
     }
-    let mut query = terms.join(" ");
-    query.push('*');
     Some(query)
 }
 
@@ -291,9 +289,9 @@ fn role_ref(conn: &Connection, cache: &mut RowCache, role: &Option<RoleId>) -> R
 
 /// The project and role rows one read of the registry looks up, each
 /// once: the project and role names it lists and the Hive checks of
-/// [`PeerAsker`] share them.
+/// [`peer_refusal`] share them.
 #[derive(Default)]
-struct RowCache {
+pub(crate) struct RowCache {
     projects: HashMap<ProjectId, Option<Project>>,
     roles: HashMap<RoleId, Option<Role>>,
 }
@@ -563,16 +561,14 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
         };
         history.reverse();
         // One listed by a grant alone is read, never asked (`peer_sees`);
-        // the rest as `thread_ask_peer` takes them ([`PeerAsker::asks`]).
-        // Between a contact's conversation and another thread, only
-        // threads of the live hive mind both share, each seeing the other
-        // (`assistant::hive_peers`, Assistant Hive Mind S2).
+        // the rest as `thread_ask_peer` takes them ([`peer_refusal`]).
         let can_ask_peer = !passed_via_grant
-            && match (&asker, viewer.thread.as_ref().filter(|me| me.contact_conversation() || row.contact_conversation())) {
-                (Some(_), Some(me)) => me.id != row.id && row.state != ThreadState::Archived && crate::reduce::assistant::hive_peers_in(conn, &mut owners, &mut circles, me, &row)?,
-                (Some(asker), None) => asker.asks(conn, &mut cache, &row)?,
-                (None, _) => row.state != ThreadState::Archived,
-            };
+            && viewer.id() != Some(&row.id)
+            && peer_refusal(conn, &mut cache, asker.as_ref(), &row, || match &viewer.thread {
+                Some(me) => crate::reduce::assistant::hive_peers_in(conn, &mut owners, &mut circles, me, &row),
+                None => Ok(false),
+            })?
+            .is_none();
         out.push((
             IndexEntry {
                 thread: row.id.clone(),
@@ -605,54 +601,124 @@ pub(crate) fn index(conn: &Connection, actor: &Actor, args: &ThreadsIndexArgs, n
     Ok(ThreadsIndex { threads: out.into_iter().map(|(entry, _)| entry).collect(), next_cursor })
 }
 
-/// The calling thread as `thread_ask_peer` (`reduce::run`) judges it, read
-/// once per index: so `can_ask_peer` offers only what the reducer takes.
-/// What it refuses of who asks whom, never of the moment: an asked thread
-/// held by a blocking ask of its own answers once that ask closes, and a
-/// blocking question needs a running turn of the asker's.
-struct PeerAsker {
+/// The thread that asks, as [`peer_refusal`] judges it: read once, for one
+/// question or for every row of an index.
+pub(crate) struct PeerAsker {
     id: ThreadId,
     project: Option<ProjectId>,
     /// It is its own project's Hive.
     hive: bool,
+    /// It is a contact's conversation.
+    contact: bool,
     /// It may ask a project's Hive at all: not a contact's conversation,
     /// nor a thread that only reads.
     writes: bool,
+    /// The owner's assistant thread, which a workspace routine's run asks
+    /// nothing.
+    assistant: Option<ThreadId>,
 }
 
 impl PeerAsker {
-    fn of(conn: &Connection, cache: &mut RowCache, me: &Thread) -> R<PeerAsker> {
+    pub(crate) fn of(conn: &Connection, cache: &mut RowCache, me: &Thread) -> R<PeerAsker> {
+        let contact = me.contact_conversation();
         Ok(PeerAsker {
             id: me.id.clone(),
             project: me.project.clone(),
             hive: is_hive(conn, cache, me)?,
-            writes: !me.contact_conversation() && !crate::reduce::ask::reads_only_in(conn, &me.id)?,
+            contact,
+            writes: !contact && !crate::reduce::ask::reads_only_in(conn, &me.id)?,
+            assistant: ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread),
         })
     }
 
-    /// Whether it may ask `row`, a thread it is listed (seen, not by a
-    /// grant alone, so `peer_sees` holds): never itself, an archived
-    /// thread, one whose project has no row (the reducer finds none), a
-    /// contact's conversation, nor a Hive it may not ask (its own
-    /// project's, unless it is that Hive's peer; a check-in, by anyone;
-    /// any, if it only reads or is a contact's conversation).
-    fn asks(&self, conn: &Connection, cache: &mut RowCache, row: &Thread) -> R<bool> {
-        if row.id == self.id || row.state == ThreadState::Archived || row.contact_conversation() {
+    /// Whether it is a workspace routine's run (or under one) and `row` the
+    /// owner's assistant thread (`run::routine_kept_from_assistant`).
+    fn kept_from_assistant(&self, conn: &Connection, row: &Thread) -> R<bool> {
+        if self.id == row.id || self.assistant.as_ref() != Some(&row.id) {
             return Ok(false);
         }
-        if let Some(project) = &row.project {
-            if cache.project(conn, project)?.is_none() {
-                return Ok(false);
+        match ctx::get::<Thread>(conn, self.id.as_str())? {
+            Some(me) => crate::reduce::assistant::is_workspace_routine_thread(conn, &me),
+            None => Ok(false),
+        }
+    }
+}
+
+/// Why `thread_ask_peer` (`reduce::run`) refuses a question to `row`, if it
+/// does: the one judge of who asks whom, for the reducer and for the
+/// index's `can_ask_peer` alike, so the index offers only what the reducer
+/// takes. Asked only of a thread the asker sees (`run::peer_sees`) that is
+/// not itself: it tells what `row` is. Never of the moment: an asked thread
+/// held by a blocking ask of its own answers once that ask closes, and a
+/// blocking question needs a running turn of the asker's.
+///
+/// With no `asker` (the member, the hub: they ask none), what `row` alone
+/// refuses of anyone. `shares` says whether the asker and `row` share a
+/// live hive mind, each seeing the other (`assistant::hive_peers`), read
+/// only when one of them is a contact's conversation.
+pub(crate) fn peer_refusal(
+    conn: &Connection,
+    cache: &mut RowCache,
+    asker: Option<&PeerAsker>,
+    row: &Thread,
+    shares: impl FnOnce() -> R<bool>,
+) -> R<Option<Rejected>> {
+    let refused = |why: &str| Ok(Some(Rejected::not_allowed(why)));
+    // A workspace routine's run that sees the owner's assistant thread (a
+    // run of his own routine) asks it nothing: it hands over what it found.
+    if let Some(asker) = asker {
+        if asker.kept_from_assistant(conn, row)? {
+            return refused(crate::reduce::run::WORKSPACE_ROUTINE_A2A_ONLY);
+        }
+    }
+    // As `run::takes_turns` has it.
+    if row.state == ThreadState::Archived {
+        return Ok(Some(Rejected::conflict(crate::reduce::run::THREAD_ARCHIVED)));
+    }
+    // Any thread of the workspace, in any project. A project's threads that
+    // are not its Hive ask its Hive with an ask; a peer Hive thread of the
+    // same project, another project's thread that writes (its Hive or a
+    // worker), or the owner's thread outside projects, asks it directly
+    // (internal coordination, never through the owner's assistant or Inbox).
+    if let Some(id) = &row.project {
+        match cache.project(conn, id)? {
+            None => return Ok(Some(Rejected::not_found(RowRef::new(RowKind::Project, id.as_str())))),
+            Some(project) if project.state == ProjectState::Archived => {
+                return Ok(Some(Rejected::conflict(crate::reduce::run::ITS_PROJECT_ARCHIVED)));
             }
+            Some(_) => {}
         }
         if is_hive(conn, cache, row)? {
-            let own = self.project.is_some() && self.project == row.project;
-            if (own && !self.hive) || row.origin.is_hidden_hub() || !self.writes {
-                return Ok(false);
+            if asker.is_some_and(|asker| asker.project.as_ref() == Some(id) && !asker.hive) {
+                return refused("a question for Hive is an ask: use ask.raise");
+            }
+            if row.origin.is_hidden_hub() {
+                return refused("a check-in thread does not answer peer questions; ask a discussion thread or open one with discussion_create");
+            }
+            // Any thread of another project it sees (its Hive or a
+            // worker, HM-10), or the owner's thread outside projects; never
+            // a contact's conversation, nor a thread that only reads
+            // (wherever it is, as `discussion_create` has it), which flags
+            // what it found to its own Hive.
+            if asker.is_some_and(|asker| !asker.writes) {
+                return refused(
+                    "only another project's thread that writes, or the owner's thread outside projects, asks a project's Hive directly; ask your own Hive with ask.raise",
+                );
             }
         }
-        Ok(true)
     }
+    // A contact's conversation answers its contact: it asks and is asked
+    // only by a thread of the live hive mind it shares, each seeing the
+    // other (Assistant Hive Mind S2: the owner's own thread, or another
+    // contact's conversation in its circle), never by work.
+    if (row.contact_conversation() || asker.is_some_and(|asker| asker.contact)) && !shares()? {
+        return refused(if row.contact_conversation() {
+            "a contact's conversation answers peer questions only from the threads of the hive mind it shares"
+        } else {
+            "a contact's conversation asks peer questions only of the threads of the hive mind it shares"
+        });
+    }
+    Ok(None)
 }
 
 /// Whether `row` is its project's Hive (`may::hive`), its project and role
@@ -753,15 +819,42 @@ pub(crate) fn work_history(conn: &Connection, actor: &Actor, thread: &ThreadId) 
 /// included: the caller's own project remembers, the caller sees the
 /// thread, and the thread's project's memory is on. Gives the time its
 /// memory came on from (0: from the start). A thread the caller may not
-/// see is refused as no thread at all (`recalled_thread`).
+/// see is refused as no thread at all (`recalled_thread`); a hidden
+/// check-in the hub has swept, to a caller that may read what it left, as
+/// what it was ([`swept_check_in`]).
 pub(crate) fn recall_gate(conn: &Connection, actor: &Actor, thread: &ThreadId) -> R<Millis> {
     let mut viewer = Viewer::of(conn, actor)?;
     may_recall(conn, &viewer)?;
-    let row = recalled_thread(conn, &mut viewer, thread)?;
+    let swept = swept_check_in(conn, &viewer, thread)?;
+    let row = match &swept {
+        Some(gone) => gone.clone(),
+        None => recalled_thread(conn, &mut viewer, thread)?,
+    };
     match remembered_from(conn, &row)? {
+        Some(_) if swept.is_some() => invalid(format!(
+            "thread {thread} was an archived hidden check-in worker whose transcript was removed after aging out; its asks, pages, notices, and decisions can still be read directly"
+        )),
         Some(since) => Ok(since),
         None => invalid(format!("memory is off for the project of {thread}: its sessions are not found")),
     }
+}
+
+/// The kept row of a project's hidden check-in the hub has swept, where the
+/// caller may read what it left (`swept::sees_swept_hidden_worker`): a
+/// thread as that has it, the member, the hub and an outside caller any.
+/// None for every other thread, so one the caller may not see still reads
+/// as one that is not there.
+fn swept_check_in(conn: &Connection, viewer: &Viewer, thread: &ThreadId) -> R<Option<Thread>> {
+    if ctx::get::<Thread>(conn, thread.as_str())?.is_some() {
+        return Ok(None);
+    }
+    let Some(row) = any_thread(conn, thread.as_str())?.filter(|row| row.origin.is_hidden_hub() && row.project.is_some()) else { return Ok(None) };
+    let seen = match (&viewer.thread, &viewer.reach) {
+        (Some(me), Some(mine)) => crate::reduce::swept::sees_swept_hidden_worker(conn, Some(&me.id), mine, thread)?.is_some(),
+        (None, None) => true,
+        _ => false,
+    };
+    Ok(seen.then_some(row))
 }
 
 /// Which of these thread ids this caller may see, by the rule a lineage
@@ -998,21 +1091,27 @@ pub(crate) fn history(conn: &Connection, thread: &ThreadId) -> R<Vec<ThreadRegRe
 
 /// What a registration's revisions say in brief, read without its history
 /// ([`summary`]): whether a thread or the member wrote one of them (never
-/// only the hub's own), and the latest one's reason.
+/// only the hub's own), whether one of those wrote a description of its
+/// own, and the latest one's reason.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegistrationSummary {
     pub has_non_hub_revision: bool,
+    /// A revision that kept the description the one before it had (a
+    /// `thread_register` of paths alone) wrote none: the hub's words stay
+    /// the hub's.
+    pub has_non_hub_desc: bool,
     pub latest_reason: Option<RegReason>,
 }
 
 /// A registration's [`RegistrationSummary`], read on the primary key
 /// `(thread_id, seq)` without reading any revision whole: one reverse seek
-/// for the latest reason, and a scan of the thread's range that stops at
-/// the first revision not the hub's (to its end only for a history the hub
-/// alone wrote). A thread never registered has the default.
+/// for the latest reason, and two scans of the thread's range, one that
+/// stops at the first revision not the hub's and one at the first such that
+/// wrote its description (each to its end only where there is none). A thread never registered has the default.
 pub(crate) fn summary(conn: &Connection, thread: &ThreadId) -> R<RegistrationSummary> {
     Ok(RegistrationSummary {
         has_non_hub_revision: has_non_hub_revision(conn, thread.as_str())?,
+        has_non_hub_desc: has_non_hub_desc(conn, thread.as_str())?,
         latest_reason: latest_reason(conn, thread.as_str())?,
     })
 }
@@ -1023,9 +1122,19 @@ mod tests {
 
     #[test]
     fn words_become_a_quoted_query() {
-        assert_eq!(fts_query("gateway pick.rs").as_deref(), Some("\"gateway\" \"pick\" \"rs\"*"));
+        assert_eq!(fts_query("gateway pick.rs").as_deref(), Some("\"gateway\" \"pick\" \"rs\""));
         assert_eq!(fts_query("  ;; "), None);
-        assert_eq!(fts_query("say \"hi\"").as_deref(), Some("\"say\" \"hi\"*"));
+        assert_eq!(fts_query("say \"hi\"").as_deref(), Some("\"say\" \"hi\""));
+    }
+
+    #[test]
+    fn a_short_last_word_or_a_number_is_never_the_start_of_a_word() {
+        for whole in ["1", "42", "2026", "a", "go", "step_1"] {
+            assert_eq!(fts_query(&format!("phase {whole}")), Some(format!("\"phase\" \"{whole}\"")));
+        }
+        for start in ["queued", "api", "q3x", "job_start"] {
+            assert_eq!(fts_query(&format!("1 {start}")), Some(format!("\"1\" \"{start}\"*")));
+        }
     }
 
     #[test]

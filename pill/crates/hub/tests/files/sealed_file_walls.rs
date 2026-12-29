@@ -1329,6 +1329,7 @@ async fn a_contacts_conversation(w: &World, name: &str, phone: &str) -> ThreadId
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        preapproval: None,
         messages: Vec::new(),
         change_access: false,
     };

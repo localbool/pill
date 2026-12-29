@@ -34,6 +34,18 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     // hub's pages on a working set, Wave S3b) presses it again once drawn, never a stale node.
     const clickWhenDrawn = (sel) => app.until(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; e.click(); return true; })()`, 20_000);
 
+    /** From a doc up its trail, a crumb at a time, to its wiki: the page the wiki came from is named there (deeper, under "…"). */
+    const upToWiki = async () => {
+      const root = `#/assistant/wiki/${ids.owner}`;
+      for (let i = 0; i < 4 && (await app.run(`location.hash`)) !== root; i++) {
+        const was = await app.run(`location.hash`);
+        await clickWhenDrawn('.wk nav.u-cr .u-cr-it[data-parent]>.u-cr-a');
+        await app.until(`location.hash !== ${J(was)}`, 10_000);
+      }
+      assert.equal(await app.run(`location.hash`), root, "up to the wiki");
+      await app.until(`!!document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')`, 10_000);
+    };
+
     // Your page: the Wiki row under Channels, with the count of your docs.
     await go({ project: null, screen: { kind: "assistant", tab: "approved", sel: "you-0" } });
     await app.until(`!!document.querySelector('.ads[data-sec=wiki] .awiki')`, 20_000);
@@ -46,7 +58,7 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     await clickWhenDrawn('.ads[data-sec=wiki] .awiki');
     await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)} && !!document.querySelector('.wk .wk-bar')`, 20_000);
     await app.until(`document.querySelectorAll('.wk .wk-nav .wk-sec').length === 3 && document.querySelectorAll('.wk .wk-nav .wk-row').length >= 1`, 20_000);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-cback')?.textContent.trim()`), "You");
+    assert.equal(await app.run(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')?.textContent.trim()`), "You");
     assert.equal(await app.run(`!!document.querySelector('.wk .wk-hive, .wkr')`), false, "no Hive Review");
     assert.deepEqual(await app.run(TEXT(".wk .wk-nav .wk-sh")), ["People", "Preferences", "Routines"], "no Playbooks");
     // A contact's sub-wikis fold from their headings as a project's do, and start closed beside its top-level doc.
@@ -102,10 +114,23 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.until(`!document.querySelector('.wkm input[name=name]')`, 10_000);
 
-    // Back: to your page.
-    await clickWhenDrawn('.wk .wk-cback');
+    // Up its trail: the wiki, then your page.
+    await upToWiki();
+    await clickWhenDrawn('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a');
     await app.until(`location.hash === '#/assistant/approved/you-0'`, 10_000);
     await app.until(`document.querySelector('.ads[data-sec=wiki] .awiki .al2')?.textContent === '5 docs'`, 20_000);
+
+    // In a narrow pane the list is behind "Docs" and the wiki's first doc is open at its own address: the trail stands in
+    // the bar, whole and clear of "Docs", and leads up all the same.
+    const size = (width, height) => app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+    await size(640, 900);
+    await go({ project: null, screen: { kind: "wiki", contact: ids.owner } });
+    await app.until(`!!document.querySelector('.wk.wk-narrow .wk-bar .wk-pages') && !!document.querySelector('.wk .wk-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`, 20_000);
+    const bar = await app.run(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const up = r('.wk .wk-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a'), docs = r('.wk .wk-bar .wk-pages'), l = document.querySelector('.wk .wk-bar nav.u-cr .u-cr-it[data-parent] .u-cr-l'); return { up: document.querySelector('.wk .wk-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a').textContent.trim(), gap: Math.round(docs.left - up.right), cut: l.scrollWidth > l.clientWidth, trails: [...document.querySelectorAll('.wk nav.u-cr')].filter((e) => e.getClientRects().length).length }; })()`);
+    assert.deepEqual({ ...bar, gap: bar.gap >= 0 }, { up: "You", gap: true, cut: false, trails: 1 }, J(bar));
+    await clickWhenDrawn('.wk .wk-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a');
+    await app.until(`location.hash === '#/assistant/approved/you-0'`, 10_000);
+    await size(1440, 900);
 
     // A Trusted contact: their Wiki row, Contact wiki in the comparison, and what Remove deletes.
     await go({ project: null, screen: { kind: "assistant", tab: "approved", sel: ids.trusted } });
@@ -117,9 +142,9 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     await app.until(`!!document.querySelector('.arm .arw')`, 10_000);
     assert.equal(await app.run(`document.querySelector('.arm .arw').textContent.trim()`), "Removes Noor and permanently deletes their 2 wiki docs.");
     await app.run(`[...document.querySelectorAll('.arm button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
-    // Their wiki: Back says their name.
+    // Their wiki: its trail says their name.
     await clickWhenDrawn('.ads[data-sec=wiki] .awiki');
-    await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.trusted}`)} && document.querySelector('.wk .wk-cback')?.textContent.trim() === 'Noor'`, 20_000);
+    await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.trusted}`)} && document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')?.textContent.trim() === 'Noor'`, 20_000);
 
     // A Trusted group: no wiki of its own; its people's wikis, read and written, but a Read-only person's (Jordan's):
     // walled off from other contacts (AHM-S1), as the hub reads it.
@@ -149,43 +174,44 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     await go({ project: null, screen: { kind: "assistant", tab: "approved", sel: "you-1" } });
     await app.until(`!!document.querySelector('.ads[data-sec=wiki] .awiki')`, 20_000);
     await clickWhenDrawn('.ads[data-sec=wiki] .awiki');
-    await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)} && document.querySelector('.wk .wk-cback')?.getAttribute('href') === '#/assistant/approved/you-1'`, 20_000);
+    await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)} && document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')?.getAttribute('href') === '#/assistant/approved/you-1'`, 20_000);
     // Preferences starts closed beside the top-level doc: its chevron opens it, then its row opens the doc.
     await clickWhenDrawn('.wk .wk-nav .wk-sec:has(> .wk-shr a.wk-shl[href$="preferences%2F"]) > .wk-shr > button.wk-nc[aria-expanded=false]');
     await clickWhenDrawn('.wk .wk-nav a.wk-row[href$="preferences%2Ffood"]');
     await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 20_000);
     await clickWhenDrawn('.wk .wk-md a.wk-lnk');
     await app.until(`document.getElementById('wk-dt')?.textContent === 'Mornings'`, 20_000);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-cback').getAttribute('href')`), "#/assistant/approved/you-1", "Back still names the page it came from");
-    await clickWhenDrawn('.wk .wk-cback');
+    await upToWiki();
+    assert.equal(await app.run(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a').getAttribute('href')`), "#/assistant/approved/you-1", "its trail still names the page it came from");
+    await clickWhenDrawn('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a');
     await app.until(`location.hash === '#/assistant/approved/you-1'`, 10_000);
     await go({ project: null, screen: { kind: "wiki", contact: ids.owner, slug: "preferences/food" } });
-    // Loaded again, and the owner's row read: until then Back names no "You".
-    const foodAgain = () => app.until(`typeof __pill !== 'undefined' && !window.__before && document.getElementById('wk-dt')?.textContent === 'Food' && document.querySelector('.wk .wk-cback')?.textContent.trim() === 'You'`, 30_000);
+    // Loaded again, and the owner's row read: until then the trail names no "You".
+    const foodAgain = () => app.until(`typeof __pill !== 'undefined' && !window.__before && document.getElementById('wk-dt')?.textContent === 'Food' && !!document.querySelector('.wk nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`, 30_000).then(upToWiki).then(() => app.until(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')?.textContent.trim() === 'You'`, 20_000));
     await app.run(`(window.__before = true)`);
     await app.send("Page.reload", {});
     await foodAgain();
-    assert.equal(await app.run(`document.querySelector('.wk .wk-cback').getAttribute('href')`), "#/assistant/approved/you-1", "reloaded: still the page it came from");
-    await clickWhenDrawn('.wk .wk-cback');
+    assert.equal(await app.run(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a').getAttribute('href')`), "#/assistant/approved/you-1", "reloaded: still the page it came from");
+    await clickWhenDrawn('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a');
     await app.until(`location.hash === '#/assistant/approved/you-1'`, 10_000);
     // The same address in a new tab, which holds no stack: nothing it came from.
     await go({ project: null, screen: { kind: "wiki", contact: ids.owner, slug: "preferences/food" } });
     await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 20_000);
     await app.renew();
     await foodAgain();
-    assert.equal(await app.run(`document.querySelector('.wk .wk-cback').getAttribute('href')`), "#/assistant/approved/you-0", "opened by its address: your own page");
-    await clickWhenDrawn('.wk .wk-cback');
+    assert.equal(await app.run(`document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a').getAttribute('href')`), "#/assistant/approved/you-0", "opened by its address: your own page");
+    await clickWhenDrawn('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a');
     await app.until(`location.hash === '#/assistant/approved/you-0'`, 10_000);
 
     // A project's wiki beside them, as it was: Hive Review, Playbooks, the fixed Rules.
     const project = app.world.projects[0];
     await go({ project, screen: { kind: "wiki" } });
     await app.until(`!!document.querySelector('.wk .wk-bar .wk-hive')`, 20_000);
-    assert.equal(await app.run(`!!document.querySelector('.wk .wk-cback')`), false);
+    assert.equal(await app.run(`!!document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')`), false);
     assert.ok((await app.run(TEXT(".wk .wk-nav .wk-sh"))).includes("Playbooks"));
     // A group's, a blocked or an unknown contact's address: no wiki, said, with the way back (Review 1, m6).
     await go({ project: null, screen: { kind: "wiki", contact: ids.trustedGroup } });
-    await app.until(`document.querySelector('.wk .wk-unav p')?.textContent === 'Groups use their members’ wikis' && !!document.querySelector('.wk .wk-cback')`, 20_000);
+    await app.until(`document.querySelector('.wk .wk-unav p')?.textContent === 'Groups use their members’ wikis' && !!document.querySelector('.wk nav.u-cr .u-cr-it:has(a[href^="#/assistant/approved/"])>.u-cr-a')`, 20_000);
     assert.equal(await app.run(`!!document.querySelector('.wk .wk-new, .wk .wk-nav')`), false, "nothing to write into");
     await go({ project: null, screen: { kind: "wiki", contact: "ctc_01JDAS0000000000000000ZZZZ" } });
     await app.until(`document.querySelector('.wk .wk-unav p')?.textContent === 'No contact at this address'`, 20_000);

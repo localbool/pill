@@ -1,15 +1,32 @@
-/* Settings, one way for a row to end. General, Places, Memory and Updates draw a row's chevron 14px in the second colour
-   on the column a choice's pill keeps its own (settings2.css); Models, Voice and Devices drew it 16 and 11px further out,
-   a project's page 18 and in the text's own colour. All of them are the first kind now. A long choice (Time zone, Days
-   begin in) is the pill every other choice is, and the first section starts at one height on every page.
+/* Settings, one way for a row to end (settings2.css, "where a row ends"): Models, Voice, Devices and a project's page
+   draw their rows with the kit's or their own markup, and end them as every other page does. A long choice (Time zone,
+   Days begin in) is the pill every other choice is, and the first section starts at one height on every page.
    Loaded after every other Settings sheet but settings-surfaces.css, by Settings.tsx and ProjectParts.tsx. */
-html:not([data-u-at="phone"]) :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
+html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
   flex: none;
   width: 14px;
   height: 14px;
   stroke-width: var(--ic-w-s, 2.25);
-  margin-inline: -1px 11px;
+  margin-inline: calc(var(--u-row-mark) - 22px) 0;
   color: var(--u-text-2);
+  translate: 3.1px;
+}
+html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic[data-turns] {
+  translate: 4.6px;
+}
+html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic:is([dir=rtl], [dir=rtl] *) {
+  translate: -3.1px;
+}
+html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic[data-turns]:is([dir=rtl], [dir=rtl] *) {
+  translate: -4.6px;
+}
+/* A list that has a More (settings2.css widens its `--u-row-mark`): said over any rule a page has for its own rows. */
+html[data-u-at] .us-page .u-set-col .u-list:has(> li.us-more-r > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e > .u-ic {
+  margin-inline-start: calc(var(--u-row-mark) - 22px);
+}
+.us-page .u-set-col .u-list:has(> li > .u-row > .u-row-e > .u-ic, > li > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e:has(> .u-set-v:last-child),
+.u-page .pjs2:has(> .pjr > .pjr-e > .u-ic) > .pjr > .pjr-e:has(> .pjv:last-child) {
+  margin-inline-end: var(--u-row-mark);
 }
 html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
   box-sizing: border-box;
@@ -20,8 +37,13 @@ html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
   background: var(--u-control-g);
   color: var(--u-text);
 }
+/* Its arrow stands inside its own pill, where a choice's does. */
 html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e > .ic {
+  margin-inline: -1px 11px;
   color: var(--u-text-2);
+}
+html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e > .ic > use {
+  translate: none;
 }
 @media (hover: hover) {
   html:not([data-u-at="phone"]) .us-row.us-long:not(:disabled, [aria-disabled="true"]):hover > .us-row-e {

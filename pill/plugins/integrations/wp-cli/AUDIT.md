@@ -62,7 +62,7 @@ Reading a site's posts through its REST API, as the sign-in check already does, 
 
 ## Known gaps
 
-- `--exec=<php>` and `--require=<file>` run or load arbitrary PHP on any command. `runtime.blocked_flags` refuses both, and the safety notes forbid them.
+- `--exec=<php>` and `--require=<file>` run or load arbitrary PHP on any command, and `--ssh-args=` can start any program. `runtime.blocked_flags` refuses all three.
 - `~/.wp-cli/packages` and `require:` lines in the node user's `config.yml` still load whatever PHP that user installed; pill installs none. So does a `wp-cli.yml` or `wp-cli.local.yml` in the run's folder or any parent folder: its `require:` loads PHP, and pill does not check for one.
 - Profiles stay single: WP-CLI keeps its config in `~/.wp-cli` (or `WP_CLI_CONFIG_PATH`, a file path, not a folder), so pill cannot give each profile its own.
 
@@ -76,3 +76,30 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 - `--exec` (global)
 - `--require` (global)
+- `--ssh-args` (global)
+- `--field`, `--fields`, `--meta_key`, `--meta_value`, `--meta_value_num`, `--meta_query`, `--context`, `--prompt` (Read-only alone; see Read-only)
+
+`--ssh-args` is handed to `ssh` (or `docker`, or `vagrant`) as it is, and `--ssh-args=-oProxyCommand=<command>` ran a program on the machine (3.0.1, 2026-12-27). That is what `eval`, `--exec` and `--require` are blocked for, so it is blocked at every level too. `--ssh=` stays open: WP-CLI refuses a host or a user that starts with `-` and quotes the rest. `--ssh=` takes a port itself; a key or a jump host belongs in the machine's own `~/.ssh/config`.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything not blocked: there is no sign-in here for a vendor to hold to reading. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand. WP-CLI reads `--path=`, `--ssh=`, `--url=` and `--alias=` anywhere in a call, so they go after it too. `--alias=<name>` picks a site the member saved, as a leading `@<name>` does; the leading form is refused.
+
+61 commands: `core version`, `core is-installed`, `core check-update`, `core check-update-db`, `core verify-checksums`, `plugin list`, `plugin status`, `plugin get`, `plugin path`, `plugin is-installed`, `plugin is-active`, `plugin check-update`, `plugin search`, `plugin verify-checksums`, `plugin auto-updates status`, `theme list`, `theme status`, `theme get`, `theme path`, `theme is-installed`, `theme is-active`, `theme check-update`, `theme search`, `theme auto-updates status`, `post list`, `post get`, `post exists`, `post url-to-id`, `post term list`, `post-type list`, `post-type get`, `comment list`, `comment get`, `comment count`, `comment status`, `comment exists`, `taxonomy list`, `taxonomy get`, `term list`, `term get`, `menu list`, `menu item list`, `menu location list`, `sidebar list`, `role list`, `role exists`, `cap list`, `super-admin list`, `rewrite list`, `cron event list`, `cron schedule list`, `site list`, `site get`, `language core list`, `language plugin list`, `language theme list`, `maintenance-mode status`, `maintenance-mode is-active`, `cli version`, `cli info`, `cli has-command`.
+
+Run on 2026-12-27 with the pinned 3.0.1 on WordPress 7.2, on one site and on a network of two, with marked values planted in the database password, an option, a post's hidden field, a scheduled event and a plugin's update address. No listed command printed one, and posts, settings and files were the same afterwards. What does change is WordPress's own: `core check-update` and the `plugin`, `theme` and `language` lists refresh its update cache, `plugin` and `theme` commands open a session as an administrator and close it as they end, and a site loaded for the first time fills in its own defaults, as on any visit.
+
+Left out:
+
+- **What prints a password or a key.** `config`, `option`, `transient`, `cache`, `db`, `export`, `post meta` and the other `meta` commands, `site option`, `network meta`, `theme mod` and `widget list` (settings plugins keep keys in). `user` in every form: `user list --fields=user_pass` and `user get` print password hashes. `cli param-dump` and `cli alias` print the machine's own settings.
+- **What writes.** Every command that makes, changes, moves, deletes, installs or runs something, `cron event run` and `cron test` among them.
+- **What was not looked at.** `ability`, `ai`, `block`, `connectors`, `embed`, `font`, `icon`, `media`, `package`, `post revision` and `site-health`.
+
+Blocked at Read-only, on every listed command:
+
+- `--field` and `--fields`: they reach past a command's usual columns. `post list --fields=<name>` printed the post's hidden field of that name, `plugin list --fields=update_package` a licence key in a paid plugin's update address, and `cron event list --fields=args` a token. `--format=json` gives the usual columns, `--format=ids` the ids, and `post get` the whole post.
+- `--meta_key`, `--meta_value`, `--meta_value_num` and `--meta_query`: they filter by a hidden field, and a pattern (`--meta_compare=RLIKE`) finds its value a character at a time.
+- `--context`: `--context=admin` fires every plugin's `admin_init`. `plugin` and `theme` commands always run that way.
+- `--prompt`: it asks for the values above on standard input.
+
+Still open: `post get` prints the password of a protected post beside the text it guards, and what plugins keep as posts. Every command loads the site's own PHP, so `--path=` runs whatever is in the folder it names. `--ssh=docker-compose-run:<service>` starts a new container to run the command in (read from the source, not run); it needs a Compose file in the run's folder, which is empty, or in one above it.

@@ -1524,7 +1524,7 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  * role, the golden seed's Reader), by kind, as `hub/src/tools.rs` says. All
  * but `skills` and `hive` are `held_from_reader`, whole:
  * - `deliverables`, `changes`, `discussion`, `appdrop`, `pr_cards`, `cards`,
- *   `files`, `renders`, `threads`:
+ *   `files`, `renders`, `threads`, `view_rows`:
  *   `READS_ONLY_HELD`, refused by name or through `tool_run` (a resource
  *   taken or given back, a board channel pinned or muted,
  *   `READS_ONLY_CHANGE_REFUSED`, though who holds a lease stays a reader's
@@ -1539,7 +1539,9 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  *   reads and searches them; a metered render started, told or canceled,
  *   though it estimates and reads them; a thread rewound,
  *   `REWIND_READS_ONLY_REFUSED`, though it reads what a rewind would do,
- *   `thread_rewind_preview`);
+ *   `thread_rewind_preview`; a project's Kept-in-Pill rows written or
+ *   removed, `KEPT_ROWS_READS_ONLY_REFUSED`, though it lists them,
+ *   `sidebar_page_contract_store_list`);
  * - `git`, `sandbox`: what `held_from_reader` names beside that list: a
  *   push to origin, a branch's deletion there, a tag pushed or deleted,
  *   though it reads origin's refs and tags (`git_remote_refs`), fetches
@@ -1568,8 +1570,10 @@ export const READER_DENIED = Object.freeze({
     "deliverable_commit_revision",
     "deliverable_resolve_proposal",
     "deliverable_note_add",
+    "deliverable_note_send_batch",
     "deliverable_note_discard",
     "deliverable_archive",
+    "deliverable_answer_review",
     "deliverable_promote",
   ]),
   changes: Object.freeze(["resource_take", "resource_give_back", "board_channel_pref", "node_remote_commands_configure"]),
@@ -1596,6 +1600,7 @@ export const READER_DENIED = Object.freeze({
   threads: Object.freeze(["thread_rewind"]),
   vault: Object.freeze(["secret_store"]),
   snippets: Object.freeze(["snippet_save", "snippet_remove"]),
+  view_rows: Object.freeze(["sidebar_page_contract_store_upsert"]),
   skills: Object.freeze(["skill_create", "skill_update", "skill_put_files", "skill_set_access", "skill_delete"]),
   hive: Object.freeze(["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap", "outcome_propose", "project_pause", "role_create"]),
 });
@@ -1619,8 +1624,8 @@ export const READER_ESCALATION_TOOLS = Object.freeze(["ask_raise", "board_post"]
  * resource taken or given back, a channel's pin or mute, a revision, a
  * proposal settled, a note left or discarded, an archive, a promotion, a
  * thread rewound and the files that puts back),
- * what is kept outside the record (a card, a file, a render, a branch or tag
- * on origin, a sandbox) or what only asks the member (a machine's remote
+ * what is kept outside the record (a card, a file, a render, a View's
+ * Kept-in-Pill row, a branch or tag on origin, a sandbox) or what only asks the member (a machine's remote
  * commands asked for, an ask a reader may raise anyway): no new row kind of
  * its own, and each denied tool succeeding fails the seat by its call alone.
  */

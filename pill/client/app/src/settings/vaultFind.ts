@@ -9,6 +9,8 @@
 
 import { entryHosts, entrySearchText, entryTitle } from "@pill/sync/vault";
 import type { VaultEntry } from "@pill/sync/vault";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** One collator for every list of the vault: case and accents aside, `Client 9` before `Client 10`. */
 const words = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -78,7 +80,7 @@ export function suggest(entries: readonly VaultEntry[], ask: Wanted, most = 3): 
   const out: Array<Suggested & { score: number }> = [];
   for (const e of entries) {
     if (e.name === ask.name) {
-      out.push({ e, why: "Asked for", score: 1000 });
+      out.push({ e, why: t("settingsInline.vaultFind.asked"), score: 1000 });
       continue;
     }
     const own = new Set([...telling(e.name), ...telling(entryTitle(e)), ...entryHosts(e).flatMap(telling)]);

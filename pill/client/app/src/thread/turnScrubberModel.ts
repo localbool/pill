@@ -5,6 +5,8 @@
 
 import { COLUMN } from "../appearance/device";
 import { metrics, threadColumn } from "../appearance/metrics";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export type LandmarkKind = "prompt" | "ask" | "deliverable";
 export type OutlineFilter = "all" | LandmarkKind;
@@ -131,15 +133,15 @@ function readWords(text: string, most: number): string {
 export function askStateWord(state: string | null | undefined): string {
   switch (state) {
     case "open":
-      return "Waiting";
+      return t("thread.scrub.ask.waiting");
     case "answered":
-      return "Answered";
+      return t("thread.scrub.ask.answered");
     case "dismissed":
-      return "Dismissed";
+      return t("thread.scrub.ask.dismissed");
     case "withdrawn":
-      return "Withdrawn";
+      return t("thread.scrub.ask.withdrawn");
     case "expired":
-      return "Expired";
+      return t("thread.scrub.ask.expired");
     default:
       return "";
   }
@@ -147,19 +149,19 @@ export function askStateWord(state: string | null | undefined): string {
 
 /** A deliverable's token: Proposed, its revision past the first, or what it is. */
 export function deliverableToken(d: Pick<ScrubDeliverable, "revision_count" | "proposed">): string {
-  if (d.proposed) return "Proposed";
-  return d.revision_count > 1 ? `Rev ${d.revision_count}` : "Deliverable";
+  if (d.proposed) return t("thread.scrub.proposed");
+  return d.revision_count > 1 ? t("thread.scrub.revision", { n: String(d.revision_count) }) : t("thread.scrub.kind.deliverable");
 }
 
 const askLandmark = (id: string, input: LandmarkInput, place: LandmarkPlace, turnKey: string | null, turnIndex: number | null): Landmark => {
   const row = input.ask(id);
-  return { id: `a:${id}`, kind: "ask", label: withoutIds(String(row?.title ?? "")) || "Question", meta: askStateWord(row?.state ?? null), place, turnKey, turnIndex, target: { kind: "ask", ask: id } };
+  return { id: `a:${id}`, kind: "ask", label: withoutIds(String(row?.title ?? "")) || t("thread.scrub.question"), meta: askStateWord(row?.state ?? null), place, turnKey, turnIndex, target: { kind: "ask", ask: id } };
 };
 
 const fileLandmark = (d: ScrubDeliverable, place: LandmarkPlace, turnKey: string | null, turnIndex: number | null): Landmark => ({
   id: `d:${d.id}`,
   kind: "deliverable",
-  label: withoutIds(d.name) || "Deliverable",
+  label: withoutIds(d.name) || t("thread.scrub.kind.deliverable"),
   meta: deliverableToken(d),
   place,
   turnKey,
@@ -180,17 +182,17 @@ export function buildLandmarks(input: LandmarkInput): Landmark[] {
     out.push(l);
   };
   if (input.attachedAsk) push(askLandmark(input.attachedAsk, input, "top", null, null));
-  input.turns.forEach((t, i) => {
-    if (t.kind === "me") {
-      const words = firstWords(t.text ?? "");
-      const files = t.files ?? 0;
+  input.turns.forEach((turn, i) => {
+    if (turn.kind === "me") {
+      const words = firstWords(turn.text ?? "");
+      const files = turn.files ?? 0;
       if (!words && !files) return;
-      push({ id: `p:${t.key}`, kind: "prompt", label: words || (files ? "Sent files" : "Message"), meta: "", place: "turn", turnKey: t.key, turnIndex: i, target: { kind: "turn" } });
+      push({ id: `p:${turn.key}`, kind: "prompt", label: words || (files ? t("thread.scrub.sentFiles") : t("thread.scrub.message")), meta: "", place: "turn", turnKey: turn.key, turnIndex: i, target: { kind: "turn" } });
       return;
     }
-    if (t.kind !== "ag") return;
-    for (const a of t.asks ?? []) push(askLandmark(a, input, "turn", t.key, i));
-    for (const d of t.deliverables ?? []) push(fileLandmark(d, "turn", t.key, i));
+    if (turn.kind !== "ag") return;
+    for (const a of turn.asks ?? []) push(askLandmark(a, input, "turn", turn.key, i));
+    for (const d of turn.deliverables ?? []) push(fileLandmark(d, "turn", turn.key, i));
   });
   for (const d of input.looseDeliverables ?? []) push(fileLandmark(d, "bottom", null, null));
   for (const a of input.looseAsks ?? []) push(askLandmark(a, input, "bottom", null, null));
@@ -223,10 +225,10 @@ export function landmarkCounts(list: readonly Landmark[]): Record<OutlineFilter,
 /** The Outline's filter pills: All, then only the kinds the thread has. */
 export function outlineFilters(list: readonly Landmark[]): Array<{ id: OutlineFilter; label: string; count: number }> {
   const n = landmarkCounts(list);
-  const pills: Array<{ id: OutlineFilter; label: string; count: number }> = [{ id: "all", label: "All", count: n.all }];
-  if (n.prompt) pills.push({ id: "prompt", label: "Prompts", count: n.prompt });
-  if (n.ask) pills.push({ id: "ask", label: "Asks", count: n.ask });
-  if (n.deliverable) pills.push({ id: "deliverable", label: "Deliverables", count: n.deliverable });
+  const pills: Array<{ id: OutlineFilter; label: string; count: number }> = [{ id: "all", label: t("thread.scrub.filter.all"), count: n.all }];
+  if (n.prompt) pills.push({ id: "prompt", label: t("thread.scrub.filter.prompts"), count: n.prompt });
+  if (n.ask) pills.push({ id: "ask", label: t("thread.scrub.filter.asks"), count: n.ask });
+  if (n.deliverable) pills.push({ id: "deliverable", label: t("thread.scrub.filter.deliverables"), count: n.deliverable });
   return pills;
 }
 
@@ -382,8 +384,28 @@ export function scrubFrom(all: readonly Landmark[], list: readonly Landmark[], a
   return from;
 }
 
-/** A landmark's kind as a word, for a row's token and what is said aloud on a jump. */
-export const KIND_WORD: Readonly<Record<LandmarkKind, string>> = { prompt: "Prompt", ask: "Ask", deliverable: "Deliverable" };
+/**
+ * The row of `list` nearest the reader's landmark by the thread's order: their own where the filter keeps it, and of two as
+ * near the one before. The first while where they are is not known, or not among them (-1 in an empty list).
+ */
+export function nearestRow(all: readonly Landmark[], list: readonly Landmark[], active: string | null): number {
+  const here = all.findIndex((l) => l.id === active);
+  if (here < 0 || !list.length) return list.length ? 0 : -1;
+  const order = new Map(all.map((l, i) => [l.id, i] as const));
+  const off = (l: Landmark) => Math.abs((order.get(l.id) ?? Infinity) - here);
+  let near = 0;
+  list.forEach((l, i) => {
+    if (off(l) < off(list[near]!)) near = i;
+  });
+  return near;
+}
+
+/** A landmark's kind as a word, for a row's token and what is said aloud on a jump, in the app's language as it is read. */
+export const KIND_WORD: Readonly<Record<LandmarkKind, string>> = {
+  get prompt() { return t("thread.scrub.kind.prompt"); },
+  get ask() { return t("thread.scrub.kind.ask"); },
+  get deliverable() { return t("thread.scrub.kind.deliverable"); },
+};
 
 /**
  * Where the scrubber shows: in the pane's end gutter, or nowhere (the Outline then from More, and the keys). Never while

@@ -3,7 +3,8 @@
 # verified and staged. The pin is pill/packaging/cua-driver.json: one
 # upstream release, and per Rust target triple the exact release asset, its
 # size and SHA-256, its Sigstore bundle, and the files inside it Pill ships
-# (cua-driver, and cua-cursor-theme beside it).
+# (cua-driver, and cua-cursor-theme beside it in the releases that had it:
+# those before 0.87.0).
 #
 #   pill/scripts/sync-cua-driver.sh --check [--json] [--include-prerelease]
 #   pill/scripts/sync-cua-driver.sh --update [--tag <tag>] [--include-prerelease]
@@ -538,6 +539,11 @@ do_check() { # json include-prerelease
   return 0
 }
 
+# Whether a release has cua-cursor-theme, the helper that drew the agent
+# cursor's themes: upstream stopped building it at 0.87.0, for every target.
+theme_dropped_in=0.87.0
+theme_in() { ver_lt "$1" "$theme_dropped_in"; } # version
+
 do_update() { # tag include-prerelease sigstore-mode force accept-license-change
   local want_tag="$1" pre="$2" smode="$3" force="$4" accept_license="${5:-0}" tag version rel sums sha_sums t suffix asset entry size digest url sha s2 bundle_name bundle_url bundle_sha identity path rc member companion fmt folder s first
   need_work
@@ -621,6 +627,7 @@ do_update() { # tag include-prerelease sigstore-mode force accept-license-change
     elif [ "$smode" = require ]; then
       fail "$tag has no Sigstore bundle for $asset (--require-sigstore)"
     fi
+    # companion: the program upstream published beside cua-driver.
     case "$(target_os "$t")" in
       windows) member=cua-driver.exe companion=cua-cursor-theme.exe ;;
       *) member=cua-driver companion=cua-cursor-theme ;;
@@ -639,14 +646,19 @@ do_update() { # tag include-prerelease sigstore-mode force accept-license-change
       # safe to unpack (what --fetch checks again before a byte ships).
       archive_safe "$fmt" "$path"
       member_entry "$path" "$folder$member" >/dev/null
-      member_entry "$path" "$folder$companion" >/dev/null
+      if theme_in "$version"; then member_entry "$path" "$folder$companion" >/dev/null
+      elif grep -qE "(^|/)cua-cursor-theme(\.exe)?\$" "$work/entries"; then
+        fail "$asset holds cua-cursor-theme, which no release since $theme_dropped_in has: read what upstream changed before pinning it"
+      fi
     fi
+    theme_in "$version" || companion=""
     jq -nc --arg t "$t" --arg asset "$asset" --arg url "$url" --argjson size "$size" --arg sha "$sha" \
       --arg fmt "$fmt" \
       --arg member "$folder$member" --arg companion "$companion" --arg cmember "$folder$companion" \
       --arg sa "${bundle_url:+$bundle_name}" --arg su "$bundle_url" --arg ss "$bundle_sha" \
       '{key: $t, value: ({asset: $asset, url: $url, size: $size, sha256: $sha, format: $fmt,
-         archive_member: $member, companions: [{name: $companion, archive_member: $cmember}]}
+         archive_member: $member,
+         companions: (if $companion == "" then [] else [{name: $companion, archive_member: $cmember}] end)}
          + (if $su == "" then {} else {sigstore_asset: $sa, sigstore_url: $su, sigstore_sha256: $ss} end))}' >>"$work/targets.jsonl"
     say "$t: $asset ($size bytes, $sha)"
   done

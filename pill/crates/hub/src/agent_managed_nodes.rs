@@ -98,6 +98,11 @@ pub const NEVER_JOINED: &str = "its node never joined: its token expired before 
 pub const LOST: &str = "the hub stopped before it reached the server, and the attach's one-use token went with it: attach the server again";
 /// How often the Agent-Managed nodes are looked after.
 pub const UPKEEP_EVERY: Duration = Duration::from_secs(30);
+/// How long a round, or an attach, waits for the hub's gateway to say it
+/// listens, where it is starting: a tunnel opened before it does leads to
+/// no gateway, and is opened anew a round later. One still not up by then
+/// is led to no more ([`AgentNodes::plan`]).
+const GATEWAY_WITHIN: Duration = Duration::from_secs(10);
 
 /// The shell lines every script on a server begins with: Pill's folder
 /// there (`$d`), the Agent-Managed node's (`$a`), its `pill-node` (`$n`:
@@ -586,11 +591,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// A tunnel open now: its `ssh`, and whether it leads the hub's gateway
-/// through too (opened while the hub kept one, with a port for it).
+/// A tunnel open now: its `ssh`, and the hub's gateway it leads through too,
+/// as [`gateway_target`] gave it (opened while the hub kept one, with a port
+/// for it).
 struct OpenTunnel {
     child: tokio::process::Child,
-    gateway: bool,
+    gateway: Option<String>,
 }
 
 /// The tunnels open now, by enrollment.
@@ -616,6 +622,11 @@ pub struct AgentNodes {
     /// When each project's attaches last dialled each server (its address
     /// and port): [`AgentNodes::may_dial`].
     dialled: Mutex<HashMap<(ProjectId, IpAddr, u16), Millis>>,
+    /// Told when the hub's gateway is moved to another port
+    /// ([`AgentNodes::gateway_moved`]).
+    moved: tokio::sync::Notify,
+    /// Told when a round is wanted before the next is due.
+    wanted: tokio::sync::Notify,
 }
 
 /// The folder in the hub's data its projects' Agent-Managed servers' SSH
@@ -636,6 +647,8 @@ impl AgentNodes {
             away: Mutex::new(HashMap::new()),
             suspect: Mutex::new(HashSet::new()),
             dialled: Mutex::new(HashMap::new()),
+            moved: tokio::sync::Notify::new(),
+            wanted: tokio::sync::Notify::new(),
         })
     }
 
@@ -808,12 +821,23 @@ impl AgentNodes {
             let code = ended.ok().and_then(|status| status.code());
             return Err(format!("the SSH tunnel to {} ended as it opened{}: {}", spec.host, code.map(|c| format!(" (exit {c})")).unwrap_or_default(), said(&why)));
         }
-        let carries = spec.gateway_port.is_some() && gateway.is_some();
-        let mut open = self.open.lock().await;
-        if let Some(mut was) = open.insert(spec.enrollment.clone(), OpenTunnel { child, gateway: carries }) {
+        let carries = gateway.filter(|_| spec.gateway_port.is_some()).map(str::to_owned);
+        let leads_to = carries.clone();
+        if let Some(mut was) = self.open.lock().await.insert(spec.enrollment.clone(), OpenTunnel { child, gateway: carries }) {
             let _ = was.child.start_kill();
         }
+        // The gateway moved while this one was being opened: whoever ends
+        // the tunnels to where it was may have looked before this one was
+        // there to be found, and looks again.
+        if leads_to.is_some() && self.gateway_at().is_some_and(|now| leads_to != Some(now)) {
+            self.gateway_moved();
+        }
         Ok(())
+    }
+
+    /// Where the gateway the hub keeps is, or is to be once it is up.
+    fn gateway_at(&self) -> Option<String> {
+        self.places.upgrade().and_then(|places| places.sandbox_links.get().and_then(|links| links.gateway_at()))
     }
 
     /// Waits until the server listens on the tunnel's port, while the
@@ -866,6 +890,62 @@ impl AgentNodes {
         true
     }
 
+    /// The hub's gateway was moved to another port, another program having
+    /// taken the one it had: told at once, and again by a tunnel opened
+    /// meanwhile to where it was, for [`AgentNodes::looked_after`].
+    pub fn gateway_moved(&self) {
+        self.moved.notify_one();
+    }
+
+    /// Ends every tunnel that leads to a gateway elsewhere than at `now`,
+    /// where the hub's is or is to be. Another program has the port each
+    /// still leads to, and would be sent its server's model requests.
+    /// `true` when there was one: a round opens them anew.
+    async fn end_tunnels_to_a_moved_gateway(&self, now: Option<&str>) -> bool {
+        let mut ended = Vec::new();
+        {
+            let mut open = self.open.lock().await;
+            let old: Vec<EnrollmentId> = open.iter().filter(|(_, tunnel)| tunnel.gateway.is_some() && tunnel.gateway.as_deref() != now).map(|(id, _)| id.clone()).collect();
+            for mut tunnel in old.iter().filter_map(|id| open.remove(id)) {
+                let _ = tunnel.child.start_kill();
+                ended.push(tunnel.child);
+            }
+        }
+        for child in &mut ended {
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        }
+        !ended.is_empty()
+    }
+
+    /// Looks after the Agent-Managed nodes until it is dropped: a round
+    /// ([`AgentNodes::tick`]) every [`UPKEEP_EVERY`], and one at once where
+    /// the hub's gateway moved and a tunnel led to where it was. Those
+    /// tunnels are ended first, whatever a round is waiting for.
+    pub async fn looked_after(self: Arc<Self>) {
+        let rounds = async {
+            let mut ticker = tokio::time::interval(UPKEEP_EVERY);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    () = self.wanted.notified() => {}
+                }
+                self.tick().await;
+            }
+        };
+        let moves = async {
+            loop {
+                self.moved.notified().await;
+                let now = self.gateway_at();
+                if self.end_tunnels_to_a_moved_gateway(now.as_deref()).await {
+                    eprintln!("pill-hub: the gateway moved: the SSH tunnels that led to where it was are opened anew");
+                    self.wanted.notify_one();
+                }
+            }
+        };
+        tokio::join!(rounds, moves);
+    }
+
     /// Ends the tunnel of `enrollment`, if one is open, and forgets it, its
     /// address and its host key; how its attach stood is kept, for an
     /// attach that failed to say why ([`AgentNodes::close`] forgets that too).
@@ -901,11 +981,14 @@ impl AgentNodes {
         }
     }
 
-    /// Whether the tunnel of `enrollment`, open now, leads the hub's
-    /// gateway through too: one opened again while the hub kept none does
-    /// not, and is opened anew once it keeps one ([`AgentNodes::plan`]).
-    pub async fn tunnel_carries_gateway(&self, enrollment: &EnrollmentId) -> bool {
-        self.open.lock().await.get(enrollment).is_some_and(|open| open.gateway)
+    /// Whether the tunnel of `enrollment`, open now, leads through to the
+    /// hub's gateway at `gateway` too, or to none where that is none. One
+    /// that does not is opened anew ([`AgentNodes::plan`]): opened again
+    /// while the hub kept no gateway, or before its gateway moved to
+    /// another port; or leading still to one that is gone, whose port
+    /// another program may have by now.
+    pub async fn tunnel_leads_to(&self, enrollment: &EnrollmentId, gateway: Option<&str>) -> bool {
+        self.open.lock().await.get(enrollment).is_some_and(|open| open.gateway.as_deref() == gateway)
     }
 
     // ------------------------------------------------------------- attach
@@ -1025,7 +1108,6 @@ impl AgentNodes {
         let taken = self.kept().into_values().any(|spec| spec.project != project && spec.port == port && spec.is_at(dial, &host));
         self.project_key(&project).await.map_err(|raw| self.failed(&host, "the hub could not make the project's key", &raw))?;
         let to = places.nodes_at.get().map(|at| tunnel_target(*at)).ok_or("the hub takes no nodes yet")?;
-        let gateway = places.sandbox_links.get().and_then(|links| links.gateway_base().ok()).and_then(|base| gateway_target(&base));
         let mut spec = TunnelSpec {
             enrollment: enrollment.clone(),
             node: None,
@@ -1059,8 +1141,10 @@ impl AgentNodes {
         // The tunnel back to the hub, on a port the server has free, and
         // listened on before its node is started.
         self.stage(enrollment, Stage::Tunneling, None);
+        Self::await_gateway(&places).await;
         let mut opened = Err(String::new());
         for try_ in 0..PORT_TRIES {
+            let gateway = Self::gateway_of(&places);
             spec.remote_port = remote_port(enrollment, try_, "nodes");
             spec.gateway_port = gateway.as_ref().map(|_| remote_port(enrollment, try_, "gateway"));
             opened = match self.open_tunnel(&spec, &to, gateway.as_deref()).await {
@@ -1213,9 +1297,23 @@ impl AgentNodes {
         }
     }
 
+    /// Whether the hub keeps a gateway that is there, or is to be.
+    fn gateway_expected(places: &Places) -> bool {
+        places.sandbox_links.get().is_some_and(|links| links.gateway_expected())
+    }
+
     /// The hub's gateway on its loopback, as a server's tunnel reaches it.
     fn gateway_of(places: &Places) -> Option<String> {
         places.sandbox_links.get().and_then(|links| links.gateway_base().ok()).and_then(|base| gateway_target(&base))
+    }
+
+    /// Waits for the hub's gateway to say it listens, where it is starting,
+    /// for at most [`GATEWAY_WITHIN`].
+    async fn await_gateway(places: &Places) {
+        let by = tokio::time::Instant::now() + GATEWAY_WITHIN;
+        while Self::gateway_of(places).is_none() && Self::gateway_expected(places) && tokio::time::Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// One round: a node attached by a thread since archived or removed is
@@ -1229,6 +1327,10 @@ impl AgentNodes {
     /// out after it: a detach never waits behind a server's SSH.
     pub async fn tick(self: &Arc<Self>) {
         let Some(places) = self.places.upgrade() else { return };
+        // With no tunnel kept, none is to lead to it: nothing to wait for.
+        if !self.kept().is_empty() {
+            Self::await_gateway(&places).await;
+        }
         let mut plan = {
             let _one = self.upkeep.lock().await;
             self.plan(&places).await
@@ -1293,6 +1395,7 @@ impl AgentNodes {
         let Some(to) = places.nodes_at.get().map(|at| tunnel_target(*at)) else { return plan };
         plan.to = Some(to);
         plan.gateway = Self::gateway_of(places);
+        plan.gateway_awaited = plan.gateway.is_none() && Self::gateway_expected(places);
         let online: HashSet<NodeId> = places.nodes.get().map(|n| n.online()).unwrap_or_default();
         for (enrollment, mut spec) in kept {
             // Its node, once it joined: kept by it from then on, its attach
@@ -1344,8 +1447,8 @@ impl AgentNodes {
             // The gateway: led to through the tunnel while the hub keeps
             // one (a tunnel made before it had one is opened anew with the
             // forward), and the node told so; none now, the node goes back
-            // to the hub's own address.
-            let (needs_port, address) = gateway_plan(&spec, plan.gateway.as_deref());
+            // to the hub's own address. One only starting changes nothing.
+            let (needs_port, address) = gateway_plan(&spec, plan.gateway.as_deref(), plan.gateway_awaited);
             if let Some(nodes) = places.nodes.get() {
                 nodes.set_node_address(&node, address);
             }
@@ -1363,9 +1466,13 @@ impl AgentNodes {
                 plan.reopen.push(spec);
                 continue;
             }
-            // Open, but opened again while the hub kept no gateway: opened
-            // anew with its forward, as one made before it had one is.
-            if plan.gateway.is_some() && !self.tunnel_carries_gateway(&enrollment).await {
+            // Open, but opened again while the hub kept no gateway, or
+            // while it was at another port: opened anew with its forward,
+            // as one made before it had one is. Or leading to a gateway
+            // that is gone, or has not come up in the time a round waits
+            // for one: opened anew without it, since another program may
+            // have its port, and would be sent the node's model requests.
+            if !self.tunnel_leads_to(&enrollment, plan.gateway.as_deref()).await {
                 self.stop_tunnel(&enrollment).await;
                 plan.reopen.push(spec);
                 continue;
@@ -1434,6 +1541,8 @@ struct Plan {
     to: Option<String>,
     /// The hub's gateway as a tunnel reaches it, while it keeps one.
     gateway: Option<String>,
+    /// The hub keeps one that is starting, and has not said it listens.
+    gateway_awaited: bool,
     /// Servers whose tunnels this round retired (their nodes revoked, or
     /// never joined), to tidy in the background ([`CLEANUP`]).
     tidy: Vec<TunnelSpec>,
@@ -1443,10 +1552,13 @@ struct Plan {
 /// as [`gateway_target`] gives it) now: the server port its tunnel needs
 /// for it, when the hub keeps a gateway and the tunnel was made with no
 /// forward to one; and the address its node is told to reach models by
-/// (none while the hub keeps no gateway: its own address again).
-pub fn gateway_plan(spec: &TunnelSpec, gateway: Option<&str>) -> (Option<u16>, Option<String>) {
+/// (none while the hub keeps no gateway: its own address again). While the
+/// gateway is only starting (`awaited`), the node keeps the address it has
+/// through its tunnel: the hub's own is most often its loopback, which on
+/// the server is the server's.
+pub fn gateway_plan(spec: &TunnelSpec, gateway: Option<&str>, awaited: bool) -> (Option<u16>, Option<String>) {
     if gateway.is_none() {
-        return (None, None);
+        return (None, spec.gateway_address().filter(|_| awaited));
     }
     match spec.gateway_port {
         Some(port) => (None, Some(format!("http://127.0.0.1:{port}"))),
@@ -1776,7 +1888,7 @@ mod tests {
         assert!(nodes.tunnel_open(&spec.enrollment).await);
         let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
         assert!(std::path::Path::new(&format!("/proc/{pid}")).exists(), "its process runs");
-        assert!(!nodes.tunnel_carries_gateway(&spec.enrollment).await, "opened with no gateway");
+        assert!(!nodes.tunnel_leads_to(&spec.enrollment, Some("127.0.0.1:7802")).await, "opened with no gateway");
         assert!(nodes.close(&spec.enrollment).await, "closed");
         assert!(!nodes.tunnel_open(&spec.enrollment).await);
         assert!(!known.exists(), "its host key is forgotten with it");
@@ -1792,12 +1904,71 @@ mod tests {
         let mut through = spec.clone();
         through.gateway_port = Some(40123);
         nodes.open_tunnel(&through, "127.0.0.1:7801", Some("127.0.0.1:7802")).await.expect("the tunnel opens with its gateway");
-        assert!(nodes.tunnel_carries_gateway(&through.enrollment).await, "it leads the gateway through");
+        assert!(nodes.tunnel_leads_to(&through.enrollment, Some("127.0.0.1:7802")).await, "it leads the gateway through");
+        assert!(!nodes.tunnel_leads_to(&through.enrollment, Some("127.0.0.1:7803")).await, "not to one that moved to another port");
         let mut portless = spec.clone();
         portless.gateway_port = None;
         nodes.open_tunnel(&portless, "127.0.0.1:7801", Some("127.0.0.1:7802")).await.expect("the tunnel opens again");
-        assert!(!nodes.tunnel_carries_gateway(&portless.enrollment).await, "no port for the gateway, none led through");
+        assert!(!nodes.tunnel_leads_to(&portless.enrollment, Some("127.0.0.1:7802")).await, "no port for the gateway, none led through");
         assert!(nodes.close(&spec.enrollment).await, "closed");
+        std::env::remove_var("PILL_HUB_SSH");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hub's gateway moved to another port: every tunnel that led to
+    /// where it was is ended at once, with no round due, and so is one
+    /// that was still being opened as it moved; one that leads to where it
+    /// is now, or to none, is left.
+    // It reads `/proc`, as only Linux has it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tunnels_to_where_the_gateway_was_end_as_soon_as_it_moves() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-agent-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ssh", "pill-gateway"] {
+            std::fs::write(dir.join(name), "#!/bin/sh\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _named = SSH_NAMED.lock().await;
+        std::env::set_var("PILL_HUB_SSH", dir.join("ssh"));
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.gateway = Some(dir.join("pill-gateway"));
+        config.models_listen = "127.0.0.1:0".into();
+        std::fs::create_dir_all(&config.data).unwrap();
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let now = hub.sandbox_links.gateway_at().expect("where its gateway is to be");
+        assert_eq!(Some(now.clone()), hub.gateway.as_ref().map(|kept| kept.address().to_string()));
+        let nodes = &hub.places.agent_nodes;
+        let named = |n: u8| TunnelSpec { enrollment: format!("enr_01JD000000000000000000000{n}").parse().unwrap(), ..spec() };
+        let (was, is, none, late) = (named(1), named(2), named(3), named(4));
+        nodes.open_tunnel(&was, "127.0.0.1:7801", Some(&now)).await.unwrap();
+        nodes.open_tunnel(&is, "127.0.0.1:7801", Some(&now)).await.unwrap();
+        nodes.open_tunnel(&none, "127.0.0.1:7801", None).await.unwrap();
+        let ends = |tunnel: EnrollmentId, what: &'static str| async move {
+            let by = std::time::Instant::now() + Duration::from_secs(5);
+            while nodes.tunnel_open(&tunnel).await {
+                assert!(std::time::Instant::now() < by, "{what} is still open");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        // Opened before the gateway moved from there.
+        nodes.open.lock().await.get_mut(&was.enrollment).unwrap().gateway = Some("127.0.0.1:1".into());
+        nodes.gateway_moved();
+        ends(was.enrollment.clone(), "the tunnel to where the gateway was").await;
+        // Being opened as it moved, and there only once the others were
+        // ended: nobody says again that it moved.
+        nodes.open_tunnel(&late, "127.0.0.1:7801", Some("127.0.0.1:1")).await.unwrap();
+        ends(late.enrollment.clone(), "the tunnel opened to where the gateway was").await;
+        assert!(nodes.tunnel_leads_to(&is.enrollment, Some(&now)).await && nodes.tunnel_open(&is.enrollment).await, "one that leads to where it is was ended");
+        assert!(nodes.tunnel_leads_to(&none.enrollment, None).await && nodes.tunnel_open(&none.enrollment).await, "one that leads to none was ended");
+        for left in [&is, &none] {
+            nodes.close(&left.enrollment).await;
+        }
+        hub.stop().await;
         std::env::remove_var("PILL_HUB_SSH");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1948,18 +2119,20 @@ mod tests {
     /// The gateway is led to while the hub keeps one: a tunnel made with
     /// no forward to it is given a port (and opened anew); one with a port
     /// keeps it; with none kept now, the node goes back to the hub's own
-    /// address.
+    /// address, but not while the gateway is only starting.
     #[test]
     fn a_nodes_gateway_comes_and_goes_with_the_hubs() {
         let mut no_port = spec();
         no_port.gateway_port = None;
-        let (port, address) = gateway_plan(&no_port, Some("127.0.0.1:7802"));
+        let (port, address) = gateway_plan(&no_port, Some("127.0.0.1:7802"), false);
         let port = port.expect("a port for the forward it lacks");
         assert_eq!(port, remote_port(&no_port.enrollment, 0, "gateway"));
         assert_eq!(address, Some(format!("http://127.0.0.1:{port}")));
-        assert_eq!(gateway_plan(&spec(), Some("127.0.0.1:7802")), (None, Some("http://127.0.0.1:32000".into())), "its port kept");
-        assert_eq!(gateway_plan(&spec(), None), (None, None), "no gateway: the hub's own address");
-        assert_eq!(gateway_plan(&no_port, None), (None, None));
+        assert_eq!(gateway_plan(&spec(), Some("127.0.0.1:7802"), false), (None, Some("http://127.0.0.1:32000".into())), "its port kept");
+        assert_eq!(gateway_plan(&spec(), None, false), (None, None), "no gateway: the hub's own address");
+        assert_eq!(gateway_plan(&no_port, None, false), (None, None));
+        assert_eq!(gateway_plan(&spec(), None, true), (None, Some("http://127.0.0.1:32000".into())), "one starting: the address it has");
+        assert_eq!(gateway_plan(&no_port, None, true), (None, None), "and none where its tunnel has no port for it");
     }
 
     /// One kept tunnel that cannot be read is left out alone: the others
@@ -2160,9 +2333,9 @@ mod tests {
 
     #[test]
     fn cloud_init_starts_the_node_in_the_background_after_its_install() {
-        let snippet = cloud_init("curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash", "printf '%s' 'pj_x' | pill-node join --join-stdin --hub ws://hub:7801");
+        let snippet = cloud_init("curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only", "printf '%s' 'pj_x' | pill-node join --join-stdin --hub ws://hub:7801");
         assert!(snippet.starts_with("#cloud-config\nruncmd:\n"), "{snippet}");
-        assert!(snippet.contains("[sh, -c, \"curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash\"]"), "{snippet}");
+        assert!(snippet.contains("[sh, -c, \"curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only\"]"), "{snippet}");
         assert!(snippet.contains("pill-node join --join-stdin --hub ws://hub:7801) > /var/log/pill-node-join.log 2>&1 < /dev/null &\"]"), "{snippet}");
     }
 }

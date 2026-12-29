@@ -2289,7 +2289,7 @@ fn a_stopped_helper_keeps_its_job_end_and_lets_its_parent_go() {
     let build = started_errand(&mut s, "The build");
     started_errand(&mut s, "The audit");
     started_errand(&mut s, "The survey");
-    let job: JobId = made(&s.w.ok(World::agent(&build), Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: build.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })));
+    let job: JobId = made(&s.w.ok(World::agent(&build), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })));
     ended(&mut s.w, &s.first);
     s.w.pass(MINUTE);
     ended(&mut s.w, &build);

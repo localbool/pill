@@ -18,65 +18,68 @@ import { FormRow, Help, SelectIn, TextIn, Why, uid, useAct } from "./Form";
 import { AccessSection, LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection, SaveBar } from "./DetailParts";
 import { Confirm } from "./Overlay";
 import { LOST_TARGET } from "../thread/lostTarget";
-import { shared, titleOf } from "./shared";
+import { shared, titleOf, notFound } from "./shared";
 import type { GoTo } from "./areaPage";
 import { STATUS_WORD } from "./integrations/types";
 import "../design/memory.css";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 type ForgeKey = "github" | "gitlab" | "forgejo";
-const FORGE: Record<string, string> = { github: "GitHub", gitlab: "GitLab", forgejo: "Forgejo", other: "Another forge" };
+const FORGE: Record<string, string> = { github: "GitHub", gitlab: "GitLab", forgejo: "Forgejo", get other() { return t("settingsInline.git.anotherForge"); } };
 const CLOUD: Record<string, string> = { github: "github.com", gitlab: "gitlab.com" };
 const CLI: Record<string, string> = { github: "gh", gitlab: "glab", forgejo: "fj" };
-const WHERE: Record<ForgeKey, string> = { github: "github.com", gitlab: "Cloud or self-hosted", forgejo: "Self-hosted" };
-const HOW: Record<string, string> = { cli: "CLI", token: "Token", oauth: "OAuth", sso: "SSO" };
+const WHERE: Record<ForgeKey, string> = { github: "github.com", get gitlab() { return t("settingsInline.git.cloudSelfHosted"); }, get forgejo() { return t("settingsInline.git.selfHosted"); } };
+const HOW = (): Record<string, string> => ({ cli: t("settingsInline.git.cli"), token: t("settingsInline.auth.token"), oauth: t("settingsInline.git.oauth"), sso: t("settingsInline.git.sso") });
 
 const hostOf = (g: Row) => str(g.host) || CLOUD[str(g.forge)] || str(g.base_url);
 /** A Git account by name: its login on its host (`octo on github.com`). */
-export const gitLabel = (g: Row) => `${str(g.login)} on ${hostOf(g)}`;
+export const gitLabel = (g: Row) => t("settingsInline.git.on", { login: str(g.login), hostOf: hostOf(g) });
 
 /** What is wrong with a self-hosted forge's address, as the hub would refuse it; "" when it is right. */
 export function addressProblem(url: string): string {
-  const t = url.trim();
-  if (!t) return "";
-  if (!t.startsWith("https://")) return "Start with https://";
-  const rest = t.slice("https://".length);
+  const one = url.trim();
+  if (!one) return "";
+  if (!one.startsWith("https://")) return t("settingsInline.git.startHttps");
+  const rest = one.slice("https://".length);
   const host = rest.split("/")[0] ?? "";
-  if (!host) return "Add the host after https://";
-  if (host.includes("@")) return "Leave out the sign-in";
-  if (/[?#]/.test(rest)) return "Leave out the ? and # parts";
-  if (/\s/.test(rest)) return "Leave out the spaces";
+  if (!host) return t("settingsInline.git.addHostAfterHttps");
+  if (host.includes("@")) return t("settingsInline.git.leaveOutSign");
+  if (/[?#]/.test(rest)) return t("settingsInline.git.leaveOutParts");
+  if (/\s/.test(rest)) return t("settingsInline.git.leaveOutSpaces");
   return "";
 }
 const urlHost = (url: string) => (url.trim().slice("https://".length).split("/")[0] ?? "").toLowerCase();
 
-const SAID: ReadonlyArray<readonly [RegExp, string | ((m: RegExpMatchArray) => string)]> = [
-  [/name the account's login/i, "Add the login."],
-  [/reached at its address|names its host, or its address/i, "Add the forge's address."],
-  [/address starts with https/i, "The address starts with https://."],
-  [/with no login, query or spaces/i, "Use https:// and the host, with no sign-in, query or spaces."],
-  [/is not the address's/i, "The host doesn't match the address."],
-  [/a host is a name such as/i, "Use a host name like git.example.com."],
-  [/name the CLI/i, "Name the CLI."],
-  [/name the secret|paste the token|no token/i, "Paste the token."],
-  [/is not a Git secret|is kept for (\S+) on ([^\s,:]+)|nothing is kept under the name/i, "Paste the token again."],
-  [/(?:the|that) token (?:kept as `[^`]+` )?is ([^\s']+)'s, not ([^\s']+)'s/i, (m) => `That token signs in as ${m[1]}, not ${m[2]}.`],
-  [/did not say who the token is/i, "The forge didn't say who the token is."],
-  [/^(\S+) on (.+?) is signed in to (\S+) as (\S+), not (\S+)$/, (m) => `${m[1]} on ${m[2]} is signed in as ${m[4]}, not ${m[5]}.`],
-  [/^(\S+) on (.+?) is not signed in to (\S+)$/, (m) => `${m[1]} on ${m[2]} isn't signed in to ${m[3]}.`],
-  [/^(\S+) is not on (.+)$/, (m) => `${m[1]} isn't on ${m[2]}.`],
-  [/^(\S+) on ([^:]+): /, (m) => `${m[1]} on ${m[2]} didn't answer.`],
-  [/is not a paired machine/i, "That machine isn't paired."],
-  [/^(.+?) is not connected/i, (m) => `${m[1]} is offline.`],
-  [/no forge shape|API shape/i, "Your hub can't check this forge yet."],
-  [/\b(401|403)\b|unauthori[sz]ed|forbidden|bad credentials/i, "The forge refused the token."],
-  [/timed? ?out|connect|dns|resolve|unreachable|error sending request/i, "Couldn't reach the forge."],
+const SAID = (): ReadonlyArray<readonly [RegExp, string | ((m: RegExpMatchArray) => string)]> => [
+  [/name the account's login/i, t("settingsInline.git.addLogin")],
+  [/reached at its address|names its host, or its address/i, t("settingsInline.git.addForgesAddress")],
+  [/address starts with https/i, t("settingsInline.git.addressStartsHttps")],
+  [/with no login, query or spaces/i, t("settingsInline.git.useHttpsHostNoSign")],
+  [/is not the address's/i, t("settingsInline.git.hostDoesntMatchAddress")],
+  [/a host is a name such as/i, t("settingsInline.git.useHostNameLikeGit")],
+  [/name the CLI/i, t("settingsInline.git.nameCli")],
+  [/name the secret|paste the token|no token/i, t("settingsInline.git.pasteToken")],
+  [/is not a Git secret|is kept for (\S+) on ([^\s,:]+)|nothing is kept under the name/i, t("settingsInline.git.pasteTokenAgain")],
+  [/(?:the|that) token (?:kept as `[^`]+` )?is ([^\s']+)'s, not ([^\s']+)'s/i, (m) => t("settingsInline.git.tokenSignsNot", { m: m[1]!, m2: m[2]! })],
+  [/did not say who the token is/i, t("settingsInline.git.forgeDidntSayWhoToken")],
+  [/^(\S+) on (.+?) is signed in to (\S+) as (\S+), not (\S+)$/, (m) => t("settingsInline.git.signedNot", { m: m[1]!, m2: m[2]!, m3: m[4]!, m4: m[5]! })],
+  [/^(\S+) on (.+?) is not signed in to (\S+)$/, (m) => t("settingsInline.git.isntSigned", { m: m[1]!, m2: m[2]!, m3: m[3]! })],
+  [/^(\S+) is not on (.+)$/, (m) => t("settingsInline.git.isnt", { m: m[1]!, m2: m[2]! })],
+  [/^(\S+) on ([^:]+): /, (m) => t("settingsInline.git.didntAnswer", { m: m[1]!, m2: m[2]! })],
+  [/is not a paired machine/i, t("settingsInline.git.machineIsntPaired")],
+  [/^(.+?) is not connected/i, (m) => t("settingsInline.git.offline", { m: m[1]! })],
+  [/no forge shape|API shape/i, t("settingsInline.git.hubCantCheckForgeYet")],
+  [/\b(401|403)\b|unauthori[sz]ed|forbidden|bad credentials/i, t("settingsInline.git.forgeRefusedToken")],
+  [/timed? ?out|connect|dns|resolve|unreachable|error sending request/i, t("settingsInline.git.couldntReachForge")],
 ];
 
 /** The hub's words on a Git account, said plainly. */
-export function gitWords(reason: unknown, fallback = "Couldn't sign in."): string {
+export function gitWords(reason: unknown, fallback = t("settingsInline.git.couldntSign")): string {
   const r = str(reason).trim();
   if (!r) return fallback;
-  for (const [re, words] of SAID) {
+  for (const [re, words] of SAID()) {
     const m = r.match(re);
     if (m) return typeof words === "string" ? words : words(m);
   }
@@ -84,7 +87,7 @@ export function gitWords(reason: unknown, fallback = "Couldn't sign in."): strin
 }
 
 /** Why a Git account fails, beside its state: the hub's words with no full stop, the same in a list and on its page. */
-export const gitReason = (reason: unknown): string => gitWords(reason, "Not signing in").replace(/\.$/, "");
+export const gitReason = (reason: unknown): string => gitWords(reason, t("settingsInline.git.notSigning")).replace(/\.$/, "");
 
 /** One choice of the wizard's: a flat row with its radio on the start edge, its name and an optional second line. */
 function GitOpt(props: { name: string; value: string; current: string; title: string; sub?: string; onPick: (v: string) => void }): JSX.Element {
@@ -116,7 +119,7 @@ function GitOpts(props: { legend: string; children: JSX.Element }): JSX.Element 
 type Verified = { ok?: boolean; state?: string; reason?: string | null; checked?: string };
 
 /** A token's field: "Personal access token" for a token, "Token" for OAuth or SSO. */
-const tokenLabel = (how: string) => (how === "token" ? "Personal access token" : "Token");
+const tokenLabel = (how: string) => (how === "token" ? t("settingsInline.git.personalAccessToken") : t("settingsInline.auth.token"));
 
 /** The guided add: forge and where, how it signs in (a CLI, or a token pasted), then a live check before Save. */
 /** The wizard's steps as their addresses say them: `#/settings/integrations/git/add/<step>`. */
@@ -148,7 +151,7 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
   const [checking, setChecking] = createSignal(false);
   const [verified, setVerified] = createSignal<Verified | null>(null);
   const [unchecked, setUnchecked] = createSignal(false);
-  const { why, busy, act, setWhy } = useAct("Not added", (r) => gitWords(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.desktopIntegrationSection.notAdded"), (r) => gitWords(r, ""));
   const id = uid("gw");
   // GitHub is github.com only; GitLab is in the cloud or self-hosted; Forgejo is always self-hosted.
   const selfHosted = () => forge() === "forgejo" || (forge() === "gitlab" && where() === "self");
@@ -237,13 +240,13 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
     if (!canSave()) return;
     if (await act("git_account.add", args())) close();
   };
-  const where2 = () => (selfHosted() ? host() || "your forge" : CLOUD[forge()]);
-  const STEPS = ["Forge", "Sign in", "Check"];
+  const where2 = () => (selfHosted() ? host() || t("settingsInline.git.forge") : CLOUD[forge()]);
+  const steps = () => [t("settingsInline.git.forge2"), t("settingsInline.harnesses.sign2"), t("settingsInline.git.check")];
   return (
     <>
       <div class="gwz" ref={wiz} data-unsaved={step() > 0 ? "" : undefined}>
-        <ol class="gw-steps" aria-label="Steps">
-          <For each={STEPS}>
+        <ol class="gw-steps" aria-label={t("settingsInline.updates.steps")}>
+          <For each={steps()}>
             {(s, i) => (
               <li class={i() < step() ? "done" : i() === step() ? "cur" : ""} aria-current={i() === step() ? "step" : undefined}>
                 <Show when={i() < step()}>
@@ -251,31 +254,31 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
                 </Show>
                 <span>{s}</span>
                 <Show when={i() < step()}>
-                  <span class="sr">, done</span>
+                  <span class="sr">{t("settingsInline.git.done")}</span>
                 </Show>
               </li>
             )}
           </For>
         </ol>
         <Show when={step() === 0}>
-          <LSection name="Forge" id={`${id}-fh`}>
-            <GitOpts legend="Forge">
+          <LSection find="Forge" name={t("settingsInline.git.forge2")} id={`${id}-fh`}>
+            <GitOpts legend={t("settingsInline.git.forge2")}>
               <For each={["github", "gitlab", "forgejo"] as ForgeKey[]}>{(f) => <GitOpt name={`${id}-f`} value={f} current={forge()} title={FORGE[f]!} sub={WHERE[f]} onPick={(v) => (setForge(v as ForgeKey), setWhere("cloud"))} />}</For>
             </GitOpts>
           </LSection>
           <Show when={forge() === "gitlab"}>
-            <LSection name="Host" id={`${id}-wh`}>
-              <GitOpts legend="Host">
+            <LSection find="Host" name={t("settingsInline.git.host")} id={`${id}-wh`}>
+              <GitOpts legend={t("settingsInline.git.host")}>
                 <GitOpt name={`${id}-w`} value="cloud" current={where()} title={CLOUD[forge()]!} onPick={() => setWhere("cloud")} />
-                <GitOpt name={`${id}-w`} value="self" current={where()} title="Self-hosted" onPick={() => setWhere("self")} />
+                <GitOpt name={`${id}-w`} value="self" current={where()} title={t("settingsInline.git.selfHosted")} onPick={() => setWhere("self")} />
               </GitOpts>
             </LSection>
           </Show>
           <Show when={selfHosted()}>
-            <LSection name="Server" id={`${id}-uh`}>
+            <LSection find="Server" name={t("settingsInline.git.server")} id={`${id}-uh`}>
               <div class="stf dsf">
                 <div class="stfb">
-                  <FormRow label="Address" id={`${id}-u`}>
+                  <FormRow label={t("settingsInline.devices.address")} id={`${id}-u`}>
                     <TextIn id={`${id}-u`} type="url" inputMode="url" value={base()} onInput={setBase} placeholder={forge() === "gitlab" ? "https://gitlab.example.com" : "https://git.example.com"} required code why={addrWhy() ? `${id}-ue` : undefined} />
                   </FormRow>
                 </div>
@@ -289,27 +292,27 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
           </Show>
         </Show>
         <Show when={step() === 1}>
-          <LSection name="Signs in with" id={`${id}-sh`}>
-            <GitOpts legend="Signs in with">
-              <GitOpt name={`${id}-s`} value="cli" current={how()} title="CLI on a machine" sub={`${CLI[forge()]} already signed in`} onPick={(v) => setHow(v)} />
-              <GitOpt name={`${id}-s`} value="token" current={how()} title="Token" onPick={(v) => setHow(v)} />
-              <GitOpt name={`${id}-s`} value="oauth" current={how()} title="OAuth" onPick={(v) => setHow(v)} />
-              <GitOpt name={`${id}-s`} value="sso" current={how()} title="SSO" onPick={(v) => setHow(v)} />
+          <LSection find="Signs in with" name={t("settingsInline.git.signs")} id={`${id}-sh`}>
+            <GitOpts legend={t("settingsInline.git.signs")}>
+              <GitOpt name={`${id}-s`} value="cli" current={how()} title={t("settingsInline.git.cliMachine")} sub={t("settingsInline.git.alreadySigned", { cli: CLI[forge()]! })} onPick={(v) => setHow(v)} />
+              <GitOpt name={`${id}-s`} value="token" current={how()} title={t("settingsInline.auth.token")} onPick={(v) => setHow(v)} />
+              <GitOpt name={`${id}-s`} value="oauth" current={how()} title={t("settingsInline.git.oauth")} onPick={(v) => setHow(v)} />
+              <GitOpt name={`${id}-s`} value="sso" current={how()} title={t("settingsInline.git.sso")} onPick={(v) => setHow(v)} />
             </GitOpts>
           </LSection>
-          <LSection name="Account" id={`${id}-ah`}>
+          <LSection find="Account" name={t("settingsInline.harnesses.account")} id={`${id}-ah`}>
             <div class="stf dsf">
               <div class="stfb">
-                <FormRow label="Login" id={`${id}-l`}>
-                  <TextIn id={`${id}-l`} value={login()} onInput={setLogin} placeholder="your-login" required code />
+                <FormRow label={t("settingsInline.git.login")} id={`${id}-l`}>
+                  <TextIn id={`${id}-l`} value={login()} onInput={setLogin} placeholder={t("settingsInline.git.login2")} required code />
                 </FormRow>
                 <Show when={how() === "cli"}>
-                  <Show when={live().length} fallback={<p class="us-none">Pair a machine first.</p>}>
-                    <FormRow label="Machine" id={`${id}-n`}>
+                  <Show when={live().length} fallback={<p class="us-none">{t("settingsInline.git.pairMachineFirst")}</p>}>
+                    <FormRow label={t("settingsInline.projectPage.machine")} id={`${id}-n`}>
                       <SelectIn id={`${id}-n`} value={chosenNode()} options={live().map((n) => ({ value: str(n.id), name: str(n.name) }))} onChange={setNode} />
                     </FormRow>
                   </Show>
-                  <FormRow label="CLI" id={`${id}-c`}>
+                  <FormRow label={t("settingsInline.git.cli")} id={`${id}-c`}>
                     <TextIn id={`${id}-c`} value={program()} onInput={setProgram} placeholder={CLI[forge()]} code />
                   </FormRow>
                 </Show>
@@ -323,35 +326,35 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
           </LSection>
         </Show>
         <Show when={step() === 2}>
-          <LSection name="Check" id={`${id}-ch`}>
+          <LSection find="Check" name={t("settingsInline.git.check")} id={`${id}-ch`}>
             {/* What the live check says, flat on the column's start edge: no card around it. */}
             <div class={{ "gw-status": true, ok: !!verified()?.ok, bad: !!verified() && !verified()!.ok }} role="status" aria-live="polite">
-              <Show when={!checking()} fallback={<span class="gw-wait">Checking</span>}>
+              <Show when={!checking()} fallback={<span class="gw-wait">{t("settingsInline.updates.checking")}</span>}>
                 <Show when={verified()}>
                   {(v) => (
                     <>
                       <Ic i={v().ok ? "i-check" : "i-warn"} class="ic s" />
-                      <span>{v().ok ? `Signed in as ${login().trim()} on ${where2()}` : gitWords(v().reason)}</span>
+                      <span>{v().ok ? t("settingsInline.git.signed", { login: login().trim(), where2: where2()! }) : gitWords(v().reason)}</span>
                     </>
                   )}
                 </Show>
               </Show>
             </div>
-            <LRows label="Account summary">
-              <LRow name="Forge" value={`${FORGE[forge()]}, ${where2()}`} />
-              <LRow name="Login" value={login().trim()} />
-              <LRow name="Signs in" value={how() === "cli" ? `${program().trim() || CLI[forge()]} on ${str(live().find((n) => n.id === chosenNode())?.name)}` : HOW[how()]} />
+            <LRows label={t("settingsInline.git.accountSummary")}>
+              <LRow find="Forge" name={t("settingsInline.git.forge2")} value={`${FORGE[forge()]}${factComma()}${where2()}`} />
+              <LRow find="Login" name={t("settingsInline.git.login")} value={login().trim()} />
+              <LRow find="Signs in" name={t("settingsInline.git.signs2")} value={how() === "cli" ? t("settingsInline.git.on2", { program: (program().trim() || CLI[forge()])!, name: str(live().find((n) => n.id === chosenNode())?.name) }) : HOW()[how()]} />
             </LRows>
             <Show when={verified() && verified()!.checked === "nothing"}>
               <label class="gwun">
                 <input type="checkbox" checked={unchecked()} onChange={(e) => setUnchecked(e.currentTarget.checked)} />
-                <span>Save without a check</span>
+                <span>{t("settingsInline.git.saveWithoutCheck")}</span>
               </label>
             </Show>
             <Show when={verified() && !verified()!.ok && !checking()}>
               <LActs>
                 <button type="button" class="u-btn" onClick={() => void verify()}>
-                  Check again
+                  {t("settingsInline.places.checkAgain")}
                 </button>
               </LActs>
             </Show>
@@ -361,18 +364,18 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
       </div>
       <div class="us-acts gw-acts">
         <button type="button" class="u-btn" onClick={() => (step() ? back() : close())}>
-          {step() ? "Back" : "Cancel"}
+          {step() ? t("settingsInline.places.back") : t("settingsInline.form.cancel")}
         </button>
         <Show
           when={step() === 2}
           fallback={
             <button type="button" class="u-btn pri" disabled={step() === 0 ? !can0() : !can1()} onClick={next}>
-              Continue
+              {t("settingsInline.places.continue")}
             </button>
           }
         >
           <button type="button" class="u-btn pri" disabled={!canSave()} onClick={() => void save()}>
-            Save
+            {t("settingsInline.settings.save")}
           </button>
         </Show>
       </div>
@@ -419,7 +422,7 @@ function Connection(props: { account: Row }): JSX.Element {
     node: () => node() ?? was.node(),
     program: () => program() ?? was.program(),
   };
-  const { why, busy, act, setWhy } = useAct("Not changed", (r) => gitWords(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.form.notChanged"), (r) => gitWords(r, ""));
   const id = uid("ge");
   const chosenNode = () => v.node() || str(live()[0]?.id);
   // The machine it signs in on as the page first shows it: a CLI account with none recorded shows the first machine,
@@ -445,44 +448,44 @@ function Connection(props: { account: Row }): JSX.Element {
   };
   return (
     <LSection
-      name="Connection"
+      find="Connection" name={t("settingsInline.devices.connection")}
       id={`${id}-h`}
       note={
-        <Help id={`${id}-t`} label="Connection">
-          The login it acts as, and how Pill signs in to the forge.
+        <Help id={`${id}-t`} label={t("settingsInline.devices.connection")}>
+          {t("settingsInline.git.loginActsHowPillSigns")}
         </Help>
       }
     >
       <form
         class="stf dsf"
-        aria-label={`Change ${str(g().login)}`}
+        aria-label={t("settingsInline.git.change", { login: str(g().login) })}
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
         <div class="stfb">
-          <FormRow label="Login" id={`${id}-l`}>
+          <FormRow label={t("settingsInline.git.login")} id={`${id}-l`}>
             <TextIn id={`${id}-l`} value={v.login()} onInput={setLogin} required code />
           </FormRow>
-          <FormRow label="Signs in" id={`${id}-s`}>
-            <SelectIn id={`${id}-s`} value={v.how()} options={Object.entries(HOW).map(([value, name]) => ({ value, name: value === "cli" ? "CLI on a machine" : name }))} onChange={setHow} />
+          <FormRow label={t("settingsInline.git.signs2")} id={`${id}-s`}>
+            <SelectIn id={`${id}-s`} value={v.how()} options={Object.entries(HOW()).map(([value, name]) => ({ value, name: value === "cli" ? t("settingsInline.git.cliMachine") : name }))} onChange={setHow} />
           </FormRow>
           <Show when={v.how() === "cli"}>
-            <FormRow label="Machine" id={`${id}-n`}>
+            <FormRow label={t("settingsInline.projectPage.machine")} id={`${id}-n`}>
               <SelectIn id={`${id}-n`} value={chosenNode()} options={live().map((n) => ({ value: str(n.id), name: str(n.name) }))} missing={missingMachine(chosenNode(), live(), nodes())} onChange={setNode} />
             </FormRow>
-            <FormRow label="CLI" id={`${id}-c`}>
+            <FormRow label={t("settingsInline.git.cli")} id={`${id}-c`}>
               <TextIn id={`${id}-c`} value={v.program()} onInput={setProgram} placeholder={CLI[str(g().forge)] ?? "gh"} code />
             </FormRow>
           </Show>
           <Show when={v.how() !== "cli"}>
             <FormRow label={tokenLabel(v.how())} id={`${id}-k`}>
-              <TextIn id={`${id}-k`} type="password" value={token()} onInput={setToken} placeholder={keptRef() ? "Saved. Paste to replace" : ""} />
+              <TextIn id={`${id}-k`} type="password" value={token()} onInput={setToken} placeholder={keptRef() ? t("settingsInline.sandboxes.savedPasteReplace") : ""} />
             </FormRow>
           </Show>
         </div>
-        <SaveBar label="Connection" dirty={dirty()} busy={busy()} can={can()} why={why()} onReset={reset} onSave={() => void save()} />
+        <SaveBar label={t("settingsInline.devices.connection")} dirty={dirty()} busy={busy()} can={can()} why={why()} onReset={reset} onSave={() => void save()} />
       </form>
     </LSection>
   );
@@ -492,11 +495,11 @@ function Connection(props: { account: Row }): JSX.Element {
 function useGitAccounts() {
   const { rows: accounts, loaded } = useRowsLoaded("git_account", () => ({ kind: "git_account", order: [{ field: "created_rev" }] }));
   const nodes = useRows("node", () => ({ kind: "node" }));
-  const nodeName = (id: string) => str(nodes().find((n) => n.id === id)?.name) || "its machine";
+  const nodeName = (id: string) => str(nodes().find((n) => n.id === id)?.name) || t("settingsInline.git.machine");
   const signInWords = (s: Row | undefined) =>
-    s?.kind === "cli" ? `${str(s.program) || "Its CLI"} on ${nodeName(str(s.node))}` : s?.kind === "app" || s?.kind === "token" ? HOW[str(s.how) || "token"] ?? "Token" : "";
+    s?.kind === "cli" ? t("settingsInline.git.on3", { program: str(s.program) || t("settingsInline.git.cli2"), nodeName: nodeName(str(s.node)) }) : s?.kind === "app" || s?.kind === "token" ? HOW()[str(s.how) || "token"] ?? t("settingsInline.auth.token") : "";
   const of = (id: string) => accounts().find((g) => str(g.id) === id);
-  const stateOf = (g: Row) => (g.state === "ok" ? { word: STATUS_WORD.connected } : g.state === "failing" ? { word: STATUS_WORD.attention, line: gitReason(g.reason) } : { word: STATUS_WORD.disconnected, line: "Not checked yet" });
+  const stateOf = (g: Row) => (g.state === "ok" ? { word: STATUS_WORD.connected } : g.state === "failing" ? { word: STATUS_WORD.attention, line: gitReason(g.reason) } : { word: STATUS_WORD.disconnected, line: t("settingsInline.harnesses.notCheckedYet") });
   return { accounts, loaded, signInWords, of, stateOf };
 }
 
@@ -509,11 +512,11 @@ export const gitRows = shared(() => {
 /** The Git pages' names: `add` and its steps, an account, its sign-in (`[]` is Integrations' own page). */
 export function gitTitle(path: string[]): string {
   const [a, b, ...rest] = path;
-  if (!a) return "Integrations";
-  if (a === "add") return rest.length || (b && !(GIT_STEPS as readonly string[]).includes(b)) ? "Not found" : "Add a Git account";
-  if (rest.length || (b && b !== "connection")) return "Not found";
-  if (b === "connection") return "Connection";
-  return titleOf(gitRows().accounts(), gitRows().loaded(), a, "Git account", (g) => gitLabel(g as Row));
+  if (!a) return t("settingsInline.projectParts.integrations");
+  if (a === "add") return rest.length || (b && !(GIT_STEPS as readonly string[]).includes(b)) ? notFound() : t("settingsInline.git.addGitAccount");
+  if (rest.length || (b && b !== "connection")) return notFound();
+  if (b === "connection") return t("settingsInline.devices.connection");
+  return titleOf(gitRows().accounts(), gitRows().loaded(), a, t("settingsInline.git.gitAccount"), (g) => gitLabel(g as Row));
 }
 /** No Git page is a table. */
 export const gitWide = (_path: string[]): boolean => false;
@@ -528,25 +531,25 @@ export function GitArea(props: { path: string[]; go: GoTo; root: () => JSX.Eleme
   const labelOf = gitLabel;
   const account = (g: () => Row) => {
     const [asking, setAsking] = createSignal(false);
-    const { why, busy, act } = useAct("Not removed", (r) => (/uses it|open pull request|repositor/i.test(r) ? "A project or an open pull request still uses it." : ""));
+    const { why, busy, act } = useAct(() => t("settingsInline.places.notRemoved"), (r) => (/uses it|open pull request|repositor/i.test(r) ? t("settingsInline.git.projectOpenPullRequestStill") : ""));
     const failing = () => g().state === "failing";
     return (
       <LPage>
-        <LSection name="Account" id="gita-h">
+        <LSection find="Account" name={t("settingsInline.harnesses.account")} id="gita-h">
           <LRows>
-            <LRow name="Status" line={g0.stateOf(g()).line} value={g0.stateOf(g()).word} fault={failing()} />
-            <LRow name="Forge" value={FORGE[str(g().forge)] ?? str(g().forge)} />
-            <LRow name="Host" value={hostOf(g())} />
-            <LRow name="Signs in" value={g0.signInWords(g().sign_in as Row | undefined)} onOpen={() => props.go("integrations", ["git", str(g().id), "connection"])} />
+            <LRow find="Status" name={t("settingsInline.updates.status")} line={g0.stateOf(g()).line} value={g0.stateOf(g()).word} fault={failing()} />
+            <LRow find="Forge" name={t("settingsInline.git.forge2")} value={FORGE[str(g().forge)] ?? str(g().forge)} />
+            <LRow find="Host" name={t("settingsInline.git.host")} value={hostOf(g())} />
+            <LRow find="Signs in" name={t("settingsInline.git.signs2")} value={g0.signInWords(g().sign_in as Row | undefined)} onOpen={() => props.go("integrations", ["git", str(g().id), "connection"])} />
           </LRows>
         </LSection>
         <AccessSection target={{ kind: "git_account", git_account: str(g().id) }} row={g()} name={labelOf(g())} />
-        <LDanger label={`Remove ${labelOf(g())}`} disabled={busy()} why={why()} onPress={() => setAsking(true)} />
+        <LDanger label={t("settingsInline.git.remove", { labelOf: labelOf(g()) })} disabled={busy()} why={why()} onPress={() => setAsking(true)} />
         <Confirm
           open={asking()}
-          title={`Remove ${labelOf(g())}?`}
-          lead="Projects using it lose access to its repositories."
-          ok="Remove"
+          title={t("settingsInline.git.remove2", { labelOf: labelOf(g()) })}
+          lead={t("settingsInline.git.projectsUsingLoseAccessRepositories")}
+          ok={t("settingsInline.settings.remove3")}
           strong
           busy={busy()}
           why={why()}
@@ -556,7 +559,7 @@ export function GitArea(props: { path: string[]; go: GoTo; root: () => JSX.Eleme
       </LPage>
     );
   };
-  const gone = () => (g0.loaded() ? <LEmpty text="This Git account is no longer here." /> : null);
+  const gone = () => (g0.loaded() ? <LEmpty text={t("settingsInline.git.gitAccountNoLongerHere")} /> : null);
   const first = createMemo(() => props.path[0] ?? "");
   const stepAt = () => Math.max(0, (GIT_STEPS as readonly string[]).indexOf(props.path[1] ?? "forge"));
   return (

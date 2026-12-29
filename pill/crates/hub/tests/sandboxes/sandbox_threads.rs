@@ -308,6 +308,7 @@ async fn sandboxd(here: &Path) -> Sandboxd {
                     update: None,
                     tool_catalogs: Vec::new(),
                     threads_dir: None,
+                    home: None,
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
@@ -1139,7 +1140,7 @@ async fn a_sandbox_thread_consults_reading_its_own_folder_on_its_link_alone() {
     conn.send(&call("c-pi", json!({ "question": "q", "model": "test-model-pi", "read_only": true }))).await;
     let result = conn.until("the refusal", result_of("c-pi")).await;
     let why = result.error.unwrap_or_else(|| panic!("not refused: {}", result.content));
-    assert!(why.contains("supported on Claude Code and Codex") && !why.contains("no machine"), "{why}");
+    assert!(why.contains("supported on Claude and ChatGPT") && !why.contains("no machine"), "{why}");
 
     // Bare (not pinned to the link): never sent to it, and with no node
     // anywhere, it runs nowhere.
@@ -2220,7 +2221,7 @@ async fn a_sandbox_too_old_to_number_on_is_refused_for_a_thread_that_already_ran
     std::fs::write(&older, "").unwrap();
     let new = thread_at(&mut m, "Never ran", &at);
     let (_, conn) = ensure_at(&mut m, &new, &[0], EnsureOpts::default(), 0).await;
-    assert!(conn.have.iter().all(|a| a.thread != new));
+    assert_eq!(conn.have.iter().find(|a| a.thread == new).map(|a| a.seq), Some(0), "named, with nothing to number on from: {:?}", conn.have);
     let new_box = conn.sandbox.clone();
     drop(conn);
     std::fs::remove_file(&older).unwrap();
@@ -2298,7 +2299,7 @@ async fn a_carry_on_that_is_a_fresh_sandboxs_first_turn_ends_its_carryover() {
     // The fresh sandbox says the turn was cut under it: run again, as a
     // carry-on, its first turn there.
     let base = conn.have.iter().find(|a| a.thread == thread).map(|a| a.seq).expect("welcomed with where the thread is");
-    let cut = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the sandbox was lost".into()), how: Some(pill_proto::wire::TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the sandbox was lost".into()), how: Some(pill_proto::wire::TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     conn.send(&NodeFrame::Entry(mark_piece(&thread, base + 1, cut))).await;
     let again = conn.until("the carry-on", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
     assert!(again.message.id.starts_with("again-"), "the cut turn's carry-on: {}", again.message.id);
@@ -2883,11 +2884,14 @@ fn non_loopback_ip() -> Option<std::net::IpAddr> {
 
 /// A stand-in `pill-gateway`: listens on every address its setup names, its
 /// own (`listen`) and those it takes where it can (`listen_optional`), and
-/// answers each request with `hello`, noting the listener it came on.
+/// answers each request with `hello`, noting the listener it came on. Once
+/// it listens it says so on the hub's link, as the gateway does: sandboxes
+/// are sent nowhere before.
 const GATEWAY_STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, socket, sys, threading
+import json, os, socket, sys, threading, time
 setup = sys.argv[1]
-gateway = json.load(open(setup))["gateway"]
+settings = json.load(open(setup))
+gateway = settings["gateway"]
 listen = gateway["listen"] + gateway.get("listen_optional", [])
 # Every listener is bound and listening before any is served, and before
 # it says it is up: a request never comes before its socket is there.
@@ -2923,9 +2927,31 @@ def serve(at, s):
         c.close()
 for at, s in sockets:
     threading.Thread(target=serve, args=(at, s), daemon=True).start()
+def tell(link):
+    def say(frame):
+        link.sendall((json.dumps(frame) + "\n").encode())
+    say({"t": "hello", "v": 1, "features": ["listening"], "instance": "%d-1" % os.getpid()})
+    def ping():
+        try:
+            while True:
+                time.sleep(1)
+                say({"t": "ping", "id": 1})
+        except OSError:
+            pass
+    for line in link.makefile("r"):
+        if json.loads(line)["t"] == "welcome":
+            say({"t": "listening", "addrs": listen})
+            threading.Thread(target=ping, daemon=True).start()
 with open(setup + ".up", "w") as out:
     out.write("\n".join(listen))
-threading.Event().wait()
+while True:
+    try:
+        link = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        link.connect(settings["link"]["path"])
+        tell(link)
+    except OSError:
+        pass
+    time.sleep(0.1)
 "#;
 
 /// The stand-in gateway's folder and the hub's: once dropped, even by a
@@ -2982,6 +3008,7 @@ async fn the_hubs_gateway_on_a_non_loopback_or_wildcard_address_is_reached_throu
         let Some((mut s, config, stand_in)) = with_kept_gateway(name, listen.clone()).await else { return };
         let setup = config.data.join("gateway.json");
         wait_for("the stand-in gateway to listen", || setup.with_extension("json.up").exists()).await;
+        wait_for("the hub to hear that it does", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
         let gateway = s.member.get("gateway", json!({}));
         let address: std::net::SocketAddr = gateway["process"]["address"].as_str().unwrap().parse().unwrap();
         let tunnel: std::net::SocketAddr = gateway["process"]["tunnel_address"].as_str().expect("a loopback address").parse().unwrap();
@@ -2990,8 +3017,11 @@ async fn the_hubs_gateway_on_a_non_loopback_or_wildcard_address_is_reached_throu
         let listens: Vec<String> = written["gateway"]["listen"].as_array().unwrap().iter().map(|at| at.as_str().unwrap().to_owned()).collect();
         let optional = &written["gateway"]["listen_optional"];
         if address.ip().is_unspecified() {
-            assert_eq!(listens, vec![address.to_string()], "a wildcard listens alone");
-            assert!(optional.is_null(), "a wildcard has no optional listener: {written}");
+            assert_eq!(listens, vec![address.to_string()], "a wildcard is the gateway's own listener");
+            // Elsewhere than on Linux another program could have loopback
+            // beside it: the gateway has that too.
+            let beside = if cfg!(target_os = "linux") { serde_json::Value::Null } else { json!([tunnel.to_string()]) };
+            assert_eq!(*optional, beside, "{written}");
             assert_eq!(tunnel, std::net::SocketAddr::new("127.0.0.1".parse().unwrap(), address.port()));
         } else {
             assert_eq!(listens, vec![address.to_string()], "one IP is the gateway's own listener, which it must have");
@@ -3217,6 +3247,79 @@ async fn a_gateway_that_loses_its_loopback_listener_keeps_serving_and_sandboxes_
     assert_eq!(status["sandbox_model_access"]["gateway"], format!("http://{tunnel}"), "{status}");
     assert!(s.member.get("gateway", json!({}))["process"].get("failed_optional").is_none());
     assert!(ask_through(&mut conn, "g3").await.is_ok());
+
+    s.hub.stop().await;
+    drop(stand_in);
+}
+
+/// The real gateway on loopback alone, as a hub has it by default, on a port
+/// the hub chose. A sandbox's requests are refused until the gateway has
+/// said it listens, and again from the moment it goes; another program that
+/// takes the port meanwhile is sent nothing. The hub then starts the next
+/// gateway on another port, and the same link's requests reach it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loopback_gateways_port_taken_while_the_hub_runs_is_sent_nothing_and_left_for_another() {
+    let Some(real) = real_gateway() else {
+        eprintln!("skipped: no pill-gateway built beside pill-hub (build it, or name it in PILL_GATEWAY_BIN)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("pill-gw-own-lost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The gateway, held back from starting while `hold` is there.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let program = dir.join("pill-gateway");
+    std::fs::write(&program, format!("#!/bin/sh\nwhile [ -e '{}' ]; do sleep 0.05; done\nexec '{}' \"$@\"\n", hold.display(), real.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut s, config) = setup_with("sandbox-gateway-own-lost", move |config| {
+        config.gateway = Some(program);
+        config.models_listen = "127.0.0.1:0".into();
+        config.models_address = None;
+    })
+    .await;
+    let stand_in = StandIn { dir: dir.clone(), data: config.data.clone() };
+    let first: std::net::SocketAddr = s.member.get("gateway", json!({}))["process"]["address"].as_str().unwrap().parse().unwrap();
+
+    // Not up yet: a linked sandbox's request is refused.
+    let access = s.member.get("status", json!({}))["sandbox_model_access"].clone();
+    assert!(access["ready"] == false && access["warning"].as_str().is_some_and(|why| why.contains("has not said")), "{access}");
+    let thread = thread_in(&mut s, "Through a gateway that loses its port");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = s.sandboxd.next().await;
+    let turn = conn.until("the turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+    let refused = ask_through(&mut conn, "o-early").await.unwrap_err();
+    assert!(refused.contains("no model access") && refused.contains(&first.to_string()), "{refused}");
+
+    // Up: answered.
+    std::fs::remove_file(&hold).unwrap();
+    wait_for("the hub to say sandboxes have model access", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
+    assert_eq!(s.member.get("status", json!({}))["sandbox_model_access"]["gateway"], format!("http://{first}"));
+    assert!(ask_through(&mut conn, "o-up").await.is_ok());
+
+    // It goes, and another program has its port.
+    std::fs::write(&hold, "").unwrap();
+    let pid = std::fs::read_to_string(config.data.join("gateway.pid")).unwrap();
+    assert!(std::process::Command::new("kill").args(["-9", pid.trim()]).status().unwrap().success());
+    let squatter = Squatter::take(first).await;
+    wait_for("the hub to say sandboxes have no model access once the gateway went", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == false).await;
+    let refused = ask_through(&mut conn, "o-gone").await.unwrap_err();
+    assert!(refused.contains("no model access"), "{refused}");
+
+    // The next gateway may have been started before the port was taken, and
+    // finds so itself; either way one is started on another port.
+    std::fs::remove_file(&hold).unwrap();
+    wait_for("the hub to say sandboxes have model access again", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
+    let process = s.member.get("gateway", json!({}))["process"].clone();
+    let new = process["address"].as_str().unwrap().to_owned();
+    assert_ne!(new, first.to_string(), "{process}");
+    let status = s.member.get("status", json!({}));
+    assert_eq!((&status["sandbox_model_access"]["gateway"], &status["models_address"]), (&json!(format!("http://{new}")), &json!(new)), "{status}");
+    assert_eq!(std::fs::read_to_string(config.data.join("models.addr")).unwrap(), new);
+    assert!(ask_through(&mut conn, "o-moved").await.is_ok());
+    assert_eq!(squatter.taken(), 0, "the program on the gateway's old port was dialled");
 
     s.hub.stop().await;
     drop(stand_in);
@@ -5655,13 +5758,13 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
     use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
     let shipped = Catalog::load_embedded();
     // The hidden ones, then those staged: a stable hub told to leave the
-    // hosting CLIs out says none of their features, so it holds them back
-    // alike.
+    // hosting CLIs and Calendar & Contacts out says none of their features,
+    // so it holds them back alike.
     let held = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().chain(STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(id, _)| *id));
     let programs: Vec<&str> = held.filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
     let [kept, .., unconnected] = programs[..] else { panic!("two held back that are programs: {programs:?}") };
 
-    let mut m = setup_many_with("sandbox-held-back", &[("Mock Cloud", CLOUD)], |config| config.features_override = Some("-integration_dev_clis_native_login".into())).await;
+    let mut m = setup_many_with("sandbox-held-back", &[("Mock Cloud", CLOUD)], |config| config.features_override = Some("-integration_dev_clis_native_login,-integration_vdirsyncer".into())).await;
     let studio_id = NodeId::parse("nod_01JD0000000000000000000073").unwrap();
     let key = "the-key-of-the-held-back-studio";
     m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
@@ -6195,6 +6298,10 @@ async fn a_turn_a_sandbox_begins_after_its_thread_moved_runs_no_views_action() {
             let actor = pill_proto::Actor::Thread { thread: thread.clone() };
             said.push(Box::pin(pill_hub::board::read(&hub.record, &with, &actor, name, args)).await.expect_err(name));
         }
+        // That holds back a View's action alone: a cloud sandbox's thread
+        // sets up an integration of the owner's as one on the machine does.
+        let setup = pill_hub::integrations::setup_thread_owner(&hub.way, thread).await;
+        assert!(matches!(setup, Ok(pill_proto::Actor::Member { .. })), "{setup:?}: {said:?}");
         said
     }
     let contained = |said: &[String]| said.iter().all(|why| why == CONTAINED_RUN);
@@ -8134,6 +8241,125 @@ async fn a_sandbox_thread_writes_an_integrations_output_file_in_its_own_sandbox(
     let last = end_turn(&mut conn, &thread, seq).await;
     m.member.at_rest(thread.as_str(), last - 1, WITHIN);
     assert!(tokio::time::timeout(Duration::from_millis(300), studio.until("an order it was never sent", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None })).await.is_err(), "the studio runs nothing more");
+}
+
+/// `integration_exec`'s `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`)
+/// from a thread in a cloud sandbox: read out of that sandbox's own folder,
+/// over its link, dot folders and an empty file too, and given to the run on
+/// the studio, at the same path or remapped; nothing outside the thread's
+/// folder there is read. The sandbox away: refused, never read on an owner's
+/// machine in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_thread_gives_a_run_files_out_of_its_own_sandbox() {
+    use pill_proto::integrations_exec::{
+        IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+    };
+    let mut m = setup_many("sandbox-input-files", &[("Mock Cloud", CLOUD)]).await;
+    let made = std::env::temp_dir().join(format!("pill-sandbox-input-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&made);
+    let (work, beside) = (made.join("workspace"), made.join("beside"));
+    common::made_under(&work, &[(".cloudflare/output/v1/config.json", b"{\"version\":3}"), (".cloudflare/output/v1/empty", b""), ("apps/analytics/.cloudflare/output/worker/index.js", b"export default {}")]);
+    common::made_under(&beside, &[("secret", b"s")]);
+    std::fs::write(m.provs[0].here.join("workspace-at"), format!("{}\n", work.display())).unwrap();
+    let provider = m.provs[0].provider.id.clone();
+    let studio_id = NodeId::parse("nod_01JD0000000000000000000074").unwrap();
+    let key = "the-key-of-the-studio";
+    m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE];
+    let mut studio = match common::StandIn::hello_full(&format!("ws://{}", m.hub.node_address()), studio_id.as_str(), key, None, false, &features).await {
+        common::Greeted::Welcomed(stand, _) => stand,
+        common::Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let cloudflare = m.member.created("integration.connect", json!({ "integration_id": "cloudflare", "default_node": studio_id }));
+    let signed = m.member.created("integration.profile_add", json!({ "integration_id": "cloudflare", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    common::signed_in(&m.hub, &signed).await;
+    m.member.done("integration.update", json!({ "connection": cloudflare, "proxy_allowed": true }));
+    m.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "cloudflare", "all_profiles": true, "max_capability_tier": "standard" }));
+
+    let thread = thread_at(&mut m, "Builds", &format!("sandbox:{provider}"));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let _seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+
+    for (n, (inputs, want)) in [
+        (json!([".cloudflare/output"]), vec![(".cloudflare/output/v1/config.json", &b"{\"version\":3}"[..]), (".cloudflare/output/v1/empty", b"")]),
+        (json!([{ "from": "apps/analytics/.cloudflare/output", "to": ".cloudflare/output" }]), vec![(".cloudflare/output/worker/index.js", &b"export default {}"[..])]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("in-{n}");
+        conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: "integration_exec".into(), arguments: json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": inputs }), at: now_ms() })).await;
+        let gives = async {
+            loop {
+                let (done, answer) = conn
+                    .until("a file asked for, or the run's result", |f| match f {
+                        HubFrame::ToolResult(result) if result.call == call => Some((Some(result.clone()), None)),
+                        f => common::reads_inputs(None, &thread, f).map(|answer| (None, Some(answer))),
+                    })
+                    .await;
+                match (done, answer) {
+                    (Some(result), _) => break result,
+                    (_, Some(answer)) => conn.send(&answer).await,
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let runs = async {
+            let order = studio.until("the studio's order", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None }).await;
+            let mut taken = common::InputsTaken::default();
+            assert!(taken.take(&order.op).is_none(), "small: in the order itself");
+            assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied), "{:?}", order.op);
+            let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "ok".into(), ..IntegrationRunOutput::default() };
+            studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+            taken.files
+        };
+        let (result, files) = tokio::join!(gives, runs);
+        assert_eq!(result.error, None, "{result:?}");
+        assert_eq!(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect::<Vec<_>>(), want);
+        let answer: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        let bytes: usize = want.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64()), (Some(want.len() as u64), Some(bytes as u64)), "{answer}");
+    }
+
+    // Beside the thread's folder in its sandbox: the sandbox's own node holds
+    // the read to what the hub said, and nothing runs.
+    let call = "in-beside";
+    conn.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: call.into(), thread: thread.clone(), tool: "integration_exec".into(), arguments: json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [{ "from": beside.to_str().unwrap(), "to": "x" }] }), at: now_ms() })).await;
+    let refused = loop {
+        let (done, answer) = conn
+            .until("a file asked for, or the refusal", |f| match f {
+                HubFrame::ToolResult(result) if result.call == call => Some((Some(result.clone()), None)),
+                f => common::reads_inputs(None, &thread, f).map(|answer| (None, Some(answer))),
+            })
+            .await;
+        match (done, answer) {
+            (Some(result), _) => break result.error.expect("refused"),
+            (_, Some(answer)) => conn.send(&answer).await,
+            _ => unreachable!(),
+        }
+    };
+    assert!(refused.contains("is not inside a place this request may read"), "{refused}");
+
+    // Its link away: refused, and no machine of the owner's is asked.
+    let link = conn.sandbox.clone();
+    drop(conn);
+    let refused = tokio::time::timeout(WITHIN, async {
+        loop {
+            let (_, error) = Box::pin(m.hub.tools.call_as_thread(&thread, &format!("in-away-{}", now_ms()), "integration_exec", json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [".cloudflare/output"] }))).await;
+            let error = error.expect("refused");
+            // Until the hub sees the link end, a read waits on it.
+            if error.contains(pill_hub::files::SANDBOX_AWAY) {
+                break error;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{link}: never said to be away"));
+    assert!(refused.contains("`input_files`"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), studio.until("an order it was never sent", |f| matches!(f, HubFrame::Integration(_) | HubFrame::ListFolder(_) | HubFrame::ReadFile(_)).then_some(()))).await.is_err(), "the studio is asked for nothing");
+    let _ = std::fs::remove_dir_all(&made);
 }
 
 /// A cloud sandbox whose link says nothing of saving files writes no

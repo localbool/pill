@@ -216,9 +216,9 @@ data class WidgetSnapshot(
 }
 
 /** Where a Quick capture widget starts its thread: a project, or the Assistant (`projectId` null). */
-data class CaptureTarget(val projectId: String?, val name: String, val icon: String?) {
+data class CaptureTarget(val projectId: String?, val name: String, val icon: String?, private val words: WidgetWords = WidgetWords.ENGLISH) {
     /** `New discussion` in a project (the app's word for a project's thread), `New thread` for the Assistant. */
-    val label: String get() = if (projectId != null) "New discussion" else "New thread"
+    val label: String get() = if (projectId != null) words.newDiscussion else words.newThread
 
     companion object {
         /** The per-widget setting: a project id, `assistant`, or null (unset). */
@@ -228,16 +228,16 @@ data class CaptureTarget(val projectId: String?, val name: String, val icon: Str
          * The widget's destination: its own project while that is still open, the Assistant when it says so, else the
          * snapshot's most recently used project, else the Assistant.
          */
-        fun resolve(snapshot: WidgetSnapshot?, setting: String?): CaptureTarget {
+        fun resolve(snapshot: WidgetSnapshot?, setting: String?, words: WidgetWords = WidgetWords.ENGLISH): CaptureTarget {
             // With the App lock on, no name is shown: the destination reads `Pill` (its label still says which kind).
             val locked = snapshot?.redacted == true
-            val assistant = CaptureTarget(null, if (locked) LOCKED_NAME else snapshot?.assistantName ?: WidgetSnapshot.ASSISTANT, null)
+            val assistant = CaptureTarget(null, if (locked) LOCKED_NAME else words.assistantNamed(snapshot?.assistantName), null, words)
             if (setting == ASSISTANT_SETTING) return assistant
             val projects = snapshot?.projects.orEmpty()
             val chosen = setting?.let { s -> projects.firstOrNull { it.id == s } }
                 ?: snapshot?.defaultProjectId?.let { d -> projects.firstOrNull { it.id == d } }
                 ?: return assistant
-            return CaptureTarget(chosen.id, if (locked) LOCKED_NAME else chosen.name.ifEmpty { "Project" }, if (locked) null else chosen.icon)
+            return CaptureTarget(chosen.id, if (locked) LOCKED_NAME else chosen.name.ifEmpty { words.project }, if (locked) null else chosen.icon, words)
         }
 
         /** What a redacted (App lock) widget names its destination. */

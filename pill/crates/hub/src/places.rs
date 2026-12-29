@@ -6,7 +6,8 @@
 //!   (`hub.connection_found`). A tailnet address is given only when
 //!   `tailscale serve` proxies https to the hub's port for screens;
 //!   otherwise the record is given the one line that sets it up. Nothing is
-//!   fetched: the Tailscale program is asked, on this machine.
+//!   fetched: the Tailscale program is asked, on this machine. The socket's
+//!   `connection_refresh` has it look again ([`Places::refresh`]).
 //! - A join or pairing token is made here, from random bytes, and shown
 //!   once: the record is given only its digest, and the token is put into
 //!   the first answer alone.
@@ -49,6 +50,12 @@ pub struct Places {
     pub(crate) keys: Arc<Keys>,
     /// Where nodes are taken, once the hub listens.
     pub(crate) nodes_at: OnceLock<SocketAddr>,
+    /// Why nodes on other machines are not taken there yet: this machine
+    /// does not have the address now ([`Places::nodes_waiting`]).
+    nodes_waiting: std::sync::Mutex<Option<String>>,
+    /// Held from a look at Tailscale until what it found is kept, so of two
+    /// looks at once the older never lands last.
+    finding: tokio::sync::Mutex<()>,
     /// Set when the member turned the hub off: the process stops.
     pub(crate) turned_off: watch::Sender<bool>,
     /// Set once this hub is demoted by a move: nothing more is let in or
@@ -90,6 +97,19 @@ pub(crate) struct TailscaleFound {
     pub url: Option<String>,
     /// Tailscale runs and serves nothing to the hub: the line that makes it.
     pub setup: Option<String>,
+    /// Its program is here and did not answer (it hung, or failed): the
+    /// rest is no more than a start goes on with, and says nothing of how
+    /// Tailscale is.
+    pub unanswered: bool,
+}
+
+/// What came of asking the Tailscale program at one path.
+enum Asked {
+    Said(Vec<u8>),
+    /// No program is there, or none this user may run.
+    NotThere,
+    /// It is there, and hung or failed.
+    NoAnswer,
 }
 
 /// What the hub found of the local network.
@@ -170,6 +190,8 @@ impl Places {
             record,
             keys,
             nodes_at: OnceLock::new(),
+            nodes_waiting: std::sync::Mutex::new(None),
+            finding: tokio::sync::Mutex::new(()),
             turned_off,
             demoted,
             sandboxes,
@@ -222,12 +244,34 @@ impl Places {
         // It runs programs (`scutil`, `sw_vers`) and reads files: off the
         // reactor.
         let host = tokio::task::spawn_blocking(pill_proto::places::this_machine).await.unwrap_or_default();
+        if let Err(err) = self.look(clients, Some(host)).await {
+            eprintln!("pill-hub: what the hub found of its machine was not kept: {err}");
+        }
+    }
+
+    /// Looks again at how screens reach the hub while it runs (a
+    /// `tailscale serve` set up since it started), and tells the record.
+    /// Refused, with nothing changed, where Tailscale does not answer: an
+    /// address that works is never dropped because its program was slow.
+    pub async fn refresh(&self, clients: Option<SocketAddr>) -> Result<(), Rejected> {
+        self.look(clients, None).await
+    }
+
+    /// Finds how screens reach the hub and tells the record: with the
+    /// machine it runs on (`host`) as the hub starts, without it again
+    /// later.
+    async fn look(&self, clients: Option<SocketAddr>, host: Option<HubHost>) -> Result<(), Rejected> {
+        let _one = self.finding.lock().await;
         let tailscale = self.tailscale(clients.map(|address| address.port())).await;
+        if tailscale.unanswered && host.is_none() {
+            return Err(Rejected::Conflict { reason: "Tailscale on this machine did not answer, so how screens reach the hub is kept as it was: check that Tailscale is running, and try again".into() });
+        }
         let local = clients.map(|address| format!("http://127.0.0.1:{}", address.port())).unwrap_or_default();
         let lan = self.lan(clients);
         let identity = self.relay_identity.as_ref();
         let found = ConnectionFound {
-            host: Some(host),
+            refresh: host.is_none(),
+            host,
             local,
             lan: lan.url,
             lan_setup: lan.setup,
@@ -237,10 +281,10 @@ impl Places {
             relay_hub_id: identity.map(|i| i.hub_id().to_string()),
             relay_hub_key: identity.map(|i| i.hub_key().to_string()),
         };
-        let id = format!("connection-found:{}", crate::now_ms());
-        if let Err(err) = self.record.hub(id, Command::HubConnectionFound(found)).await {
-            eprintln!("pill-hub: what the hub found of its machine was not kept: {err}");
-        }
+        // Never the same twice, or the record would take a second look in
+        // one millisecond for the first said again.
+        let id = format!("connection-found:{}:{}", crate::now_ms(), random_hex(4).map_err(|error| Rejected::Failed { error })?);
+        self.record.hub(id, Command::HubConnectionFound(found)).await.map(|_| ())
     }
 
     /// The hub's address on the local network, as configured
@@ -265,31 +309,42 @@ impl Places {
     async fn tailscale(&self, port: Option<u16>) -> TailscaleFound {
         match self.config.tailscale_url.as_deref().map(str::trim) {
             Some("off") | Some("") => return TailscaleFound::default(),
-            Some(url) => return TailscaleFound { url: Some(url.trim_end_matches('/').to_owned()), setup: None },
+            Some(url) => return TailscaleFound { url: Some(url.trim_end_matches('/').to_owned()), ..Default::default() },
             None => {}
         }
         let ask = |program: &'static str, args: &'static [&'static str]| async move {
             let run = tokio::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
             match tokio::time::timeout(Duration::from_secs(3), run).await {
-                Ok(Ok(out)) if out.status.success() => Some(out.stdout),
-                _ => None,
+                Ok(Ok(out)) if out.status.success() => Asked::Said(out.stdout),
+                Ok(Err(err)) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => Asked::NotThere,
+                _ => Asked::NoAnswer,
             }
         };
         let programs = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
+        let mut unanswered = false;
         for program in programs {
-            let Some(status) = ask(program, &["status", "--json"]).await else { continue };
+            let status = match ask(program, &["status", "--json"]).await {
+                Asked::Said(status) => status,
+                Asked::NotThere => continue,
+                // Another of them may be the one that is set up.
+                Asked::NoAnswer => {
+                    unanswered = true;
+                    continue;
+                }
+            };
             if tailnet_url(&status).is_none() {
                 // Installed, and not running.
                 return TailscaleFound::default();
             }
             let Some(port) = port else { return TailscaleFound::default() };
-            let served = ask(program, &["serve", "status", "--json"]).await.and_then(|serve| served_url(&serve, port));
-            return match served {
-                Some(url) => TailscaleFound { url: Some(url), setup: None },
-                None => TailscaleFound { url: None, setup: Some(pill_proto::places::tailscale_setup(port)) },
+            let (served, unanswered) = match ask(program, &["serve", "status", "--json"]).await {
+                Asked::Said(serve) => (served_url(&serve, port), false),
+                Asked::NotThere | Asked::NoAnswer => (None, true),
             };
+            let setup = served.is_none().then(|| pill_proto::places::tailscale_setup(port));
+            return TailscaleFound { url: served, setup, unanswered };
         }
-        TailscaleFound::default()
+        TailscaleFound { unanswered, ..Default::default() }
     }
 
     /// The reviewer pairing link, said to the record at start: on a hub in
@@ -328,6 +383,16 @@ impl Places {
             );
         }
         Ok(revoked)
+    }
+
+    /// Why no node on another machine is taken now, while the hub waits for
+    /// its address to be this machine's. None once they are.
+    pub fn nodes_waiting(&self) -> Option<String> {
+        self.nodes_waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn nodes_wait(&self, why: Option<String>) {
+        *self.nodes_waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = why;
     }
 
     /// Where a node on another machine dials: as configured, else the
@@ -599,7 +664,7 @@ impl Places {
     /// link or the commands it goes with. The hub is stopped when it was
     /// turned off.
     pub(crate) async fn after(&self, command: &Command, minted: Option<Minted>, mut applied: Applied) -> Applied {
-        if let (Command::SandboxProviderAdd(_) | Command::SandboxProviderUpdate(_) | Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Sandbox, .. }), Output::Done) = (command, &applied.output) {
+        if asks_plugins_after(command, &applied.output) {
             // An integrated provider's fields are pill.dev's until its
             // plugin says its own; a changed one is checked again; any
             // added takes the sizes its plugin says (v1.2 `resources`).
@@ -649,7 +714,12 @@ impl Places {
         }
         // An Agent-Managed node detached or revoked: its tunnel is closed.
         match (command, &applied.output) {
-            (Command::AgentNodeDetach(a) | Command::NodeDetachAgentManaged(a), Output::AgentNodeDetached { .. }) => self.agent_nodes.let_go(&self.record, &a.node).await,
+            (Command::AgentNodeDetach(a) | Command::NodeDetachAgentManaged(a), Output::AgentNodeDetached { .. }) => {
+                self.agent_nodes.let_go(&self.record, &a.node).await;
+                if let Some(nodes) = self.nodes.get() {
+                    nodes.forget_seen(&a.node);
+                }
+            }
             (Command::NodeRevoke(a), Output::Done) => self.agent_nodes.let_go(&self.record, &a.node).await,
             _ => {}
         }
@@ -738,17 +808,9 @@ impl Places {
         let places = self.clone();
         tokio::spawn(async move {
             // Agent-Managed nodes are looked after on rounds of their own
-            // (`agent_managed_nodes::UPKEEP_EVERY`), never behind a slow
-            // provider's count, and stop with these.
-            let agents = places.agent_nodes.clone();
-            let upkeep = tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(crate::agent_managed_nodes::UPKEEP_EVERY);
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    ticker.tick().await;
-                    agents.tick().await;
-                }
-            });
+            // (`AgentNodes::looked_after`), never behind a slow provider's
+            // count, and stop with these.
+            let upkeep = tokio::spawn(places.agent_nodes.clone().looked_after());
             struct StopsWith(tokio::task::JoinHandle<()>);
             impl Drop for StopsWith {
                 fn drop(&mut self) {
@@ -828,6 +890,13 @@ impl Places {
             .map_err(|err| Rejected::Failed { error: err.to_string() })?
             .ok_or_else(|| Rejected::invalid("no workspace"))
     }
+}
+
+/// Whether the hub asks every sandbox provider's plugin about itself, and to
+/// count, once the record took `command` and answered `output`
+/// ([`Places::after`]): each may take its time, or hang.
+pub(crate) fn asks_plugins_after(command: &Command, output: &Output) -> bool {
+    matches!(output, Output::Done) && matches!(command, Command::SandboxProviderAdd(_) | Command::SandboxProviderUpdate(_) | Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Sandbox, .. }))
 }
 
 /// Whether a command needs the hub before the record sees it: a token

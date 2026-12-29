@@ -2,7 +2,7 @@
 // - no sidebar foot; More carries the one dot while Health is not well (the demo's Home server is offline) and its name
 //   says why; quiet, More has no count and its rows no signal;
 // - More's list: its places, then Health with what is wrong, and the member;
-// - Health opens in the same sheet: the focus goes to Back, Back gives it to the Health row, the panel's words and Back's
+// - Health opens in the same sheet: the focus goes to the trail's More, which gives it back to the Health row, the panel's words and the trail's
 //   icon stand on the title's edge and its Fix is a 44px target inside the sheet;
 // - closed from Health by Escape, or by the address changing under it, More opens on its list again;
 // - the member row closes More and opens Settings;
@@ -27,7 +27,7 @@ const step = (what) => console.log(`step: ${what}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const MORE = ".u-dock-b[data-tab=more]";
-const SHEET = ".u-sheet-in:has(.u-more-b)";
+const SHEET = ".u-sheet-in:has(.u-more-l, .u-more-hp)";
 const LIST = ".col section[aria-label=Discussions]";
 /** Where an element's first words begin, on screen. */
 const TEXT_LEFT = `((el) => { if (!el) return null; const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); for (let t = w.nextNode(); t; t = w.nextNode()) { if (!t.textContent.trim()) continue; const g = document.createRange(); g.selectNodeContents(t); const b = g.getClientRects()[0]; if (b) return b.left; } return null; })`;
@@ -40,14 +40,14 @@ async function escape(app) {
 async function openMore(app) {
   await app.until(`!!document.querySelector(${J(MORE)})`, 10_000);
   await app.run(`document.querySelector(${J(MORE)}).click()`);
-  await app.until(`!!document.querySelector('.u-more .u-more-health') && !document.querySelector('.u-more .u-more-back')`, 5_000);
+  await app.until(`!!document.querySelector('.u-more .u-more-health') && !document.querySelector('.u-more .u-cr-a')`, 5_000);
   // At rest: the sheet's way in (it rises from the foot) has run.
   await app.run(`Promise.race([Promise.all(document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => null))), new Promise((r) => setTimeout(r, 3000))]).then(() => true)`);
 }
 
 async function openHealth(app) {
   await app.run(`document.querySelector('.u-more .u-more-health').click()`);
-  await app.until(`!!document.querySelector('.u-more .u-more-back') && !!document.querySelector('.u-more .u-more-hp')`, 5_000);
+  await app.until(`!!document.querySelector('.u-more .u-cr-a') && !!document.querySelector('.u-more .u-more-hp')`, 5_000);
 }
 
 /** Under the sheet's last thing (`cls`, in More's body): the body's own foot padding, the sheet's, and the gap from that
@@ -57,7 +57,7 @@ const TAIL = (cls) => `(() => {
   return { bodyPad: getComputedStyle(b).paddingBottom, sheetPad: parseFloat(getComputedStyle(sh).paddingBottom), gap: sh.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom, scrolls: b.scrollHeight > b.clientHeight + 1 };
 })()`;
 
-const sheetTitle = `document.querySelector(${J(SHEET)})?.querySelector('.u-sheet-h')?.textContent.trim() ?? null`;
+const sheetTitle = `document.querySelector(${J(SHEET)})?.querySelector('.u-sheet-h h2')?.textContent.trim() ?? null`;
 const moreGone = `!document.querySelector('.u-more .u-more-b')`;
 
 test("phone: More's dot and its Health, the member row, the projects' row and a fold's head", async (t) => {
@@ -103,20 +103,20 @@ test("phone: More's dot and its Health, the member row, the projects' row and a 
     assert.equal(tail.bodyPad, "0px", `More's body adds no foot room of its own: ${J(tail)}`);
     assert.ok(Math.abs(tail.gap - tail.sheetPad) <= 1, `the member ends on the sheet's foot room alone: ${J(tail)}`);
 
-    step("Health in the same sheet: focus on Back, words on the title's edge, a 44px Fix inside the sheet");
+    step("Health in the same sheet: focus on the trail's More, the trail and the panel's words on one edge, a 44px Fix inside the sheet");
     await openHealth(app);
-    await app.until(`document.activeElement?.matches('.u-more .u-more-back')`, 3_000);
+    await app.until(`document.activeElement?.matches('.u-more .u-cr-a')`, 3_000);
     assert.equal(await app.run(sheetTitle), "Health");
     const g = await app.run(`(() => {
       const sh = document.querySelector(${J(SHEET)}).getBoundingClientRect();
       const T = ${TEXT_LEFT};
-      const back = document.querySelector('.u-more .u-more-back'), icon = back.querySelector('svg, .u-ic');
+      const back = document.querySelector('.u-more .u-cr-a');
       const fix = document.querySelector('.u-more .u-more-hp .hs[aria-label=Machines] .hl.bad .hfx');
       const f = fix?.getBoundingClientRect();
       return {
         sheet: [sh.left, sh.right],
-        title: T(document.querySelector(${J(SHEET)}).querySelector('.u-sheet-h')),
-        back: icon.getBoundingClientRect().left, backH: back.getBoundingClientRect().height,
+        title: T(document.querySelector(${J(SHEET)}).querySelector('.u-sheet-h h2')),
+        back: back.getBoundingClientRect().left, backEnd: back.getBoundingClientRect().right, backH: back.getBoundingClientRect().height,
         heads: [...document.querySelectorAll('.u-more .u-more-hp .hs > h3')].map(T),
         // A row's name: its words where no mark leads them, else its mark (a harness's).
         names: [...document.querySelectorAll('.u-more .u-more-hp .hl > .n')].map((n) => (n.querySelector('.pg, svg') ? n.querySelector('.pg, svg').getBoundingClientRect().left : T(n))),
@@ -125,10 +125,10 @@ test("phone: More's dot and its Health, the member row, the projects' row and a 
     })()`);
     const edge = g.sheet[0] + 16;
     const at = J(g);
-    assert.ok(Math.abs(g.title - edge) <= 1, `the title on the 16px edge: ${at}`);
-    assert.ok(Math.abs(g.back - edge) <= 1, `Back's icon on the title's edge: ${at}`);
-    assert.ok(g.backH >= 44, `Back is a finger's size: ${at}`);
-    for (const x of [...g.heads, ...g.names].filter((v) => v !== null)) assert.ok(Math.abs(x - edge) <= 1, `the panel's words on the title's edge (${x}): ${at}`);
+    assert.ok(Math.abs(g.back - edge) <= 1, `the trail on the 16px edge: ${at}`);
+    assert.ok(g.title >= g.backEnd - 0.5 && g.title - g.backEnd <= 12, `the title right after it: ${at}`);
+    assert.ok(g.backH >= 44, `the trail is a finger's size: ${at}`);
+    for (const x of [...g.heads, ...g.names].filter((v) => v !== null)) assert.ok(Math.abs(x - edge) <= 1, `the panel's words on the trail's edge (${x}): ${at}`);
     assert.ok(g.fix && g.fix.width >= 44 && g.fix.height >= 44, `the Fix is 44px: ${at}`);
     assert.ok(g.fix.right <= g.sheet[1] - 16 + 0.5, `the Fix keeps 16px from the sheet's edge: ${at}`);
     // Health's last line, as More's member: the body adds no foot room under it, the sheet's own is the gap (#37948).
@@ -140,8 +140,8 @@ test("phone: More's dot and its Health, the member row, the projects' row and a 
     assert.ok(Math.abs(htail.gap - htail.sheetPad) <= 1, `Health ends on the sheet's foot room alone${htail.scrolls ? " (scrolled to its end)" : ""}: ${J(htail)}`);
     assert.equal(await app.run(`(() => { const b = document.querySelector('.u-more .u-more-hp .hsi'); return b ? getComputedStyle(b).backgroundColor !== getComputedStyle(document.querySelector(${J(SHEET)})).backgroundColor : null; })()`) ?? true, true, "Sign in again, where it shows, has its own fill");
 
-    step("Back gives the focus to the Health row");
-    await app.run(`document.querySelector('.u-more .u-more-back').click()`);
+    step("More in the trail gives the focus to the Health row");
+    await app.run(`document.querySelector('.u-more .u-cr-a').click()`);
     await app.until(`document.activeElement?.matches('.u-more .u-more-health')`, 3_000);
     assert.equal(await app.run(sheetTitle), "More");
 

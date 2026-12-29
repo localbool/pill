@@ -17,8 +17,11 @@ import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { phone } from "../route";
 import { Ic } from "../ui";
-import { KIND, OPEN_THREAD } from "./blocks";
+import { KIND } from "./blocks";
 import type { MindKind, Mode } from "./blocks";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 export interface MindCardProps {
   kind: MindKind;
@@ -65,7 +68,7 @@ export function MindCard(props: MindCardProps): JSX.Element {
           data-kind={props.kind}
           data-mode={props.mode ?? undefined}
           data-mc-key={props.scope}
-          aria-label={`${props.label}${props.status && props.state ? `, ${props.state}` : ""}. ${OPEN_THREAD}`}
+          aria-label={props.status && props.state ? t("thread.note.namedStateOpenThread", { name: props.label, state: props.state }) : t("thread.note.namedOpenThread", { name: props.label })}
           title={props.title || undefined}
           onClick={(e) => props.onOpen?.(e.currentTarget)}
         >
@@ -93,7 +96,7 @@ export function MindCard(props: MindCardProps): JSX.Element {
             <button
               type="button"
               class="mc-hit"
-              aria-label={`${OPEN_THREAD}: ${props.name || props.label}`}
+              aria-label={t("thread.note.openThread", { name: props.name || props.label })}
               title={props.title || undefined}
               onClick={(e) => props.onOpen?.(e.currentTarget)}
             />
@@ -105,7 +108,7 @@ export function MindCard(props: MindCardProps): JSX.Element {
             <span class="mc-a">
               <Show when={stop()}>
                 <button type="button" class="btn mc-stop" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop?.()}>
-                  {props.stopping ? "Stopping" : stop()}
+                  {props.stopping ? t("threadBoot.note.state.stopping") : stop()}
                 </button>
               </Show>
               {props.actions}

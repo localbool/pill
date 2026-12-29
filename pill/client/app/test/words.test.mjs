@@ -149,7 +149,7 @@ test("bounded: so many texts, so many characters, the one shown longest ago let 
 test("a reply's code blocks: each pass over them only reads the page or only writes to it", () => {
   // A read after a write lays the page out again: in one pass, once a block. (Counted as they run, over many blocks, in
   // thread-reading-units.test.mjs.)
-  const READS = "scrollHeight|clientHeight|offsetHeight|getComputedStyle|getBoundingClientRect";
+  const READS = "scrollHeight|clientHeight|offsetHeight|offsetWidth|clientWidth|getClientRects|getComputedStyle|getBoundingClientRect";
   const WRITES = "(?:toggle|set|remove)Attribute|style\\.\\w+ = |\\.append\\(|\\.remove\\(\\)|textContent = ";
   const passesOf = (body) =>
     body

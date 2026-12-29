@@ -281,8 +281,8 @@ func shareTextWidth(_ text: String, _ type: ShareType, _ category: ContentSizeCa
     return ceil(width)
 }
 
-/// The sheet's ground: top corners 28 (continuous), square at the foot, drawn on iOS 16.0 without
-/// `UnevenRoundedRectangle`: a rounded rectangle carried 28 past the bottom edge, so its lower corners are never seen.
+/// The sheet's ground: top corners 28 (continuous), square at the foot: a rounded rectangle carried 28 past
+/// the bottom edge, so its lower corners are never seen.
 struct ShareSheetGround: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 28, style: .continuous)

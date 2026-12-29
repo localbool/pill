@@ -37,6 +37,18 @@ struct Ledger {
     /// Each live agent process's pid and turn control, by its first prompt.
     pids: Mutex<std::collections::HashMap<String, u32>>,
     turns: Mutex<std::collections::HashMap<String, TurnControl>>,
+    /// A picture of [`CHAT`]'s its run stores a while into its teardown, and
+    /// whether it was there once stored.
+    late_picture: Mutex<Option<zeron_engine::Uploads>>,
+    late_picture_stored: Mutex<Option<std::path::PathBuf>>,
+}
+
+fn store_picture(uploads: &zeron_engine::Uploads, chat: &str) -> std::path::PathBuf {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let id = zeron_engine::uploads::tool_image_id(chat, &png);
+    uploads.store_shown_image(&id, "1.png", &png).unwrap().path.into()
 }
 
 /// One real child process per `run()`. A prompt containing `hold` stays in
@@ -93,6 +105,7 @@ impl Harness for ChildHarness {
         let key = request.prompt.clone();
         self.ledger.pids.lock().unwrap().insert(key.clone(), child.id().unwrap());
         self.ledger.turns.lock().unwrap().insert(key, controls.turn.clone());
+        let ledger = self.ledger.clone();
         let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(64);
         tokio::spawn(async move {
             let send = |event: AgentEvent| {
@@ -118,6 +131,14 @@ impl Harness for ChildHarness {
                     biased;
                     _ = controls.interrupt.cancelled() => {
                         let _ = child.kill().await;
+                        let late = ledger.late_picture.lock().unwrap().take();
+                        if let Some(uploads) = late {
+                            // Well after the delete's own purge.
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            let stored = store_picture(&uploads, CHAT);
+                            assert!(stored.exists());
+                            *ledger.late_picture_stored.lock().unwrap() = Some(stored);
+                        }
                         let _ = send(done(DoneStatus::Interrupted)).await;
                         return;
                     }
@@ -295,6 +316,42 @@ async fn deleting_a_chat_mid_turn_ends_its_agent_process() {
     delete_chat(&rig).await;
     assert_ended(&rig, pid).await;
     assert_stays_deleted(&rig, CHAT).await;
+}
+
+/// What its run stores while it is being ended, after the delete purged its
+/// pictures, goes too.
+#[tokio::test]
+async fn a_picture_stored_as_a_deleted_chats_run_ends_goes_with_it() {
+    let rig = rig();
+    let early = store_picture(&rig.core.uploads, CHAT);
+    let other = store_picture(&rig.core.uploads, "another-chat");
+    *rig.ledger.late_picture.lock().unwrap() = Some(rig.core.uploads.clone());
+    let pid = start(&rig, "hold on", SessionStatus::Working).await;
+    delete_chat(&rig).await;
+    wait_for(|| !early.exists(), "the delete's own purge").await;
+    assert!(rig.ledger.late_picture_stored.lock().unwrap().is_none(), "the late picture is yet to come");
+    assert_ended(&rig, pid).await;
+    let late = rig.ledger.late_picture_stored.lock().unwrap().clone().expect("a picture stored late");
+    wait_for(|| !late.exists(), "the late picture to go").await;
+    assert!(other.exists(), "another chat's stays");
+}
+
+/// Deleted without this engine's Delete RPC, with no run here: its pictures
+/// go, but for a chat's the host keeps for itself.
+#[tokio::test]
+async fn a_chat_deleted_by_sync_loses_its_pictures_unless_the_host_keeps_them() {
+    let rig = rig();
+    create_chat(&rig.core, "kept-by-host", None);
+    rig.core.sessions.set_pictures_kept(|chat| chat == "kept-by-host");
+    // Seen on the list first: gone from it is what tells of the deletion.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let kept = store_picture(&rig.core.uploads, "kept-by-host");
+    let gone = store_picture(&rig.core.uploads, CHAT);
+    rig.core.workspace.delete_chat("kept-by-host").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rig.core.workspace.delete_chat(CHAT).unwrap();
+    wait_for(|| !gone.exists(), "the deleted chat's picture to go").await;
+    assert!(kept.exists(), "the host's to purge");
 }
 
 #[tokio::test]

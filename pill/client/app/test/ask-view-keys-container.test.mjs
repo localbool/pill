@@ -1,6 +1,7 @@
-// The keys beside "3 of 10" on an open ask (`asks/AskView.tsx`, `.akv-kh`; `asks/ask-view.css`): a hint shown on a pane
-// wider than 592px (560px of column, 16px each side) and gone at 592px and under, decided by the pane through the
-// `akv-pane` size container (ruling 4).
+// The keys beside "3 of 10" on an open ask (`asks/AskView.tsx`, `.akv-kh`; `asks/ask-view.css`): a hint shown to a mouse
+// that hovers on a pane wider than 592px (560px of column, 16px each side) and gone at 592px and under, decided by the
+// pane through the `akv-pane` size container (ruling 4). Never on a finger, however wide the pane; and with no keys
+// drawn the row's end they stand in is gone too, so what stands last keeps the column's end.
 //
 // The shell names the same element's container for the other screens (`design/sidebar-ux.css`, `pane mn main`, 0,4,0),
 // more specifically than `.bd .main.akv` (0,3,0) named it: the ask keeps its own name beside the shell's, or the
@@ -49,6 +50,7 @@ const KEYS = (id) => `(() => {
     inner: Math.round(inner),
     keys: !!k,
     shown: !!k && getComputedStyle(k).display !== 'none' && k.getBoundingClientRect().width > 0,
+    end: m?.querySelector('.akv-nav > .akv-end') ? getComputedStyle(m.querySelector('.akv-nav > .akv-end')).display : null,
   };
 })()`;
 
@@ -61,6 +63,34 @@ const paneWidth = (id, w) => `(async () => {
   return true;
 })()`;
 
+/** One of two asks of a project of the test's own (the demo's hold enough that a group shows only its first few), opened from the list. */
+async function openOne(app, mode) {
+  const made = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? null;
+  const project = made(cmd(app.hub, "project.create", { name: `Keys pane ${mode}` }));
+  assert.ok(project, "the project");
+  const thread = made(cmd(app.hub, "thread.create", { project, title: `Keys pane (${mode})` }));
+  assert.ok(thread, "the thread");
+  const ids = [];
+  for (const n of [1, 2]) {
+    const title = `Pick the release day ${n} (${mode})`;
+    cmd(app.hub, "ask.raise", {
+      title,
+      context: "The launch needs a day before Friday.",
+      parts: [{ id: "day", kind: "choice", question: "Which day do we ship?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }],
+    }, thread);
+    const id = rows(app.hub, "ask").find((a) => a.title === title)?.id;
+    assert.ok(id, `${title} raised`);
+    ids.push(id);
+  }
+  const [id] = ids;
+  await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+  await app.until(`!!${li(id)}?.querySelector('.ar')`, 20_000);
+  await app.until(`__pillFocus.pressCounts(${J(`row:${id}`)}, performance.now())`, 10_000);
+  await app.run(`${li(id)}.querySelector('.ar').click()`);
+  await app.until(`!!${view(id)}?.querySelector('.akv-kh')`, 20_000);
+  return id;
+}
+
 test("the open ask's keys show on a pane wider than 592px and are gone at 592px and under (akv-pane kept beside the shell's names)", async (t) => {
   for (const mode of ["ink", "paper"]) {
     const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
@@ -69,32 +99,8 @@ test("the open ask's keys show on a pane wider than 592px and are gone at 592px 
         await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=paper` });
         await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === 'paper' && !!document.querySelector('.col, .main')`, 30_000);
       }
-      // A project of the test's own: the demo's projects hold asks enough that a group shows only its first few.
-      const made = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? null;
-      const project = made(cmd(app.hub, "project.create", { name: `Keys pane ${mode}` }));
-      assert.ok(project, "the project");
-      const thread = made(cmd(app.hub, "thread.create", { project, title: `Keys pane (${mode})` }));
-      assert.ok(thread, "the thread");
-      const ids = [];
-      for (const n of [1, 2]) {
-        const title = `Pick the release day ${n} (${mode})`;
-        cmd(app.hub, "ask.raise", {
-          title,
-          context: "The launch needs a day before Friday.",
-          parts: [{ id: "day", kind: "choice", question: "Which day do we ship?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }],
-        }, thread);
-        const id = rows(app.hub, "ask").find((a) => a.title === title)?.id;
-        assert.ok(id, `${title} raised`);
-        ids.push(id);
-      }
-      const [id] = ids;
-
       step(`${mode}: opened from the list, so the stepper and its keys are drawn`);
-      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
-      await app.until(`!!${li(id)}?.querySelector('.ar')`, 20_000);
-      await app.until(`__pillFocus.pressCounts(${J(`row:${id}`)}, performance.now())`, 10_000);
-      await app.run(`${li(id)}.querySelector('.ar').click()`);
-      await app.until(`!!${view(id)}?.querySelector('.akv-kh')`, 20_000);
+      const id = await openOne(app, mode);
 
       const wide = await app.run(KEYS(id));
       const say = (at) => `${mode}: ${J(at)}`;
@@ -115,6 +121,7 @@ test("the open ask's keys show on a pane wider than 592px and are gone at 592px 
         }
         assert.equal(at.inner, w, `the pane is ${w}px: ${say(at)}`);
         assert.equal(at.shown, shown, `at ${w}px the keys are ${shown ? "shown" : "gone"}: ${say(at)}`);
+        assert.equal(at.end, shown ? "flex" : "none", `and the row's end with them: ${say(at)}`);
         if (SHOTS && w === 480) await jpeg(app, join(SHOTS, `ask-keys-pane480-${mode}.jpg`));
       }
       await app.run(paneWidth(id, null));
@@ -122,5 +129,28 @@ test("the open ask's keys show on a pane wider than 592px and are gone at 592px 
     } finally {
       await app.close();
     }
+  }
+});
+
+test("on a finger the keys are never drawn, however wide the pane (an iPad on its side beside the Inbox), and the sync's words keep the row's end", async (t) => {
+  const app = await openApp({ width: 1366, height: 1024, signal: t.signal });
+  try {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
+    await app.until(`matchMedia('(hover: none) and (pointer: coarse)').matches`, 5_000);
+    const id = await openOne(app, "finger");
+    await app.until(`!!document.querySelector('.app.ib-on') && !!${view(id)}?.querySelector('.akv-x')`, 10_000);
+    const at = await app.run(KEYS(id));
+    assert.ok(at.inner > 592, `the pane beside the list is past 592px, so the width alone would show them: ${J(at)}`);
+    assert.deepEqual({ keys: at.keys, shown: at.shown, end: at.end }, { keys: true, shown: false, end: "none" }, J(at));
+    if (SHOTS) await jpeg(app, join(SHOTS, "ask-keys-1366-finger.jpg"));
+
+    step("the sync's words last in the row: on the column's end, no gap left for the keys");
+    await app.run(`__pill.showSync({ phase: "history", initial: false, rows: 3460, totalRows: 10175 }).then(() => true)`);
+    await app.until(`[...${view(id)}.querySelectorAll('.akv-nav > .sy-st')].some((e) => e.getClientRects().length && /Syncing/.test(e.textContent))`, 5_000);
+    const off = await app.run(`(() => { const n = ${view(id)}.querySelector('.akv-nav'), w = [...n.querySelectorAll(':scope > .sy-st')].find((e) => e.getClientRects().length); return n.getBoundingClientRect().right - parseFloat(getComputedStyle(n).paddingRight) - w.getBoundingClientRect().right; })()`);
+    assert.ok(Math.abs(off) <= 1, `the words end ${off}px short of the row's end`);
+  } finally {
+    await app.close();
   }
 });

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const sheet = readFileSync(resolve(SRC, "design/asks-interactive.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -115,7 +116,7 @@ test("under a finger the chip beside the stepper paints as tall as it: 36 inside
 });
 
 test("the editor's fields and icon still carry the classes drawn flat here", () => {
-  const editor = readFileSync(resolve(SRC, "asks/ProposalEditor.tsx"), "utf8");
+  const editor = asEnglish(readFileSync(resolve(SRC, "asks/ProposalEditor.tsx"), "utf8"));
   assert.match(editor, /class="aki-in"/, "a one-line field");
   assert.match(editor, /class="aki-in aki-area"/, "a field of several lines");
   assert.match(editor, /class="aki-icon"/, "the icon tile");
@@ -139,7 +140,7 @@ test("Open Project setup is a pill, 44px under a finger", () => {
 test("Project and Team are heads of one height: Edited and Reset come and go in Project's with nothing moved", () => {
   const head = rules.filter(([sels]) => sels.includes(".aki-sec-h"));
   assert.deepEqual(head.flatMap(([, body]) => decl(body, "height")), ["20px"], "the head's own line, under a finger too");
-  const editor = readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8");
+  const editor = asEnglish(readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8"));
   assert.match(editor, /class="aki-sec-h">\s*<h4 class="aki-h" id=\{fid\("project-h"\)\}>\s*Project\s*<\/h4>\s*<EditedMark /, "they stand in Project's head");
   assert.match(editor, /class="aki-sec-h">\s*<h4 class="aki-h" id=\{fid\("team-h"\)\}>\s*Team\s*<\/h4>/, "Team's is drawn the same");
 });
@@ -147,7 +148,7 @@ test("Project and Team are heads of one height: Edited and Reset come and go in 
 test("the icon and the name are 44px under a mouse and a finger alike, the name still named to a screen reader", () => {
   const of = (sel, prop) => rules.filter(([sels]) => sels.includes(sel)).flatMap(([, body]) => decl(body, prop));
   assert.deepEqual([of(".aki-ps-h > .aki-icon", "width"), of(".aki-ps-h > .aki-icon", "height"), of(".aki-ps-h input.aki-in", "min-height")], [["44px"], ["44px"], ["44px"]]);
-  const editor = readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8");
+  const editor = asEnglish(readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8"));
   assert.match(editor, /<LineField id=\{fid\("name"\)\} label="Name" hideLabel /);
   assert.match(editor, /<ModelField label="Model" hideLabel /);
 });
@@ -161,7 +162,7 @@ test("an ask's facts keep one value edge: every list's labels take the same 96px
 test("a pal stands beside its name and help, as tall as the two and as the project's icon", () => {
   const of = (prop) => rules.filter(([sels]) => sels.includes(".aki-pal")).flatMap(([, body]) => decl(body, prop));
   assert.deepEqual([of("align-self"), of("width"), of("height")], [["start"], ["44px"], ["44px"]]);
-  assert.match(readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8"), /<RoleBotAvatar [^>]*size=\{44\}/);
+  assert.match(asEnglish(readFileSync(resolve(SRC, "asks/ProjectSetupEditor.tsx"), "utf8")), /<RoleBotAvatar [^>]*size=\{44\}/);
 });
 
 // ── A proposed rule or role (ProposalCard.tsx, itm_01MAH1BYRSSHRWYJEN7DRYNEKW) ─────────────────────────────────────
@@ -190,9 +191,9 @@ test("Edit, Edited and Reset stand on a line of one height and never move what i
   assert.deepEqual(rules.filter(([sels]) => sels.includes(".bd .akq > .akq-act")).flatMap(([, b]) => decl(b, "height")), ["26px"], "a question's own line");
   // In the question's own last column, one or two: a column of its own squeezed the card and cut its words off.
   assert.deepEqual(rules.filter(([sels]) => sels.includes(".bd .akq > .akq-act")).flatMap(([, b]) => decl(b, "grid-column")), ["-2 / -1"]);
-  const editor = readFileSync(resolve(SRC, "asks/ProposalEditor.tsx"), "utf8");
+  const editor = asEnglish(readFileSync(resolve(SRC, "asks/ProposalEditor.tsx"), "utf8"));
   assert.equal((editor.match(/\bwatch\(t\);/g) ?? []).length, 2, "every growing field is fitted again as its width changes");
-  const card = readFileSync(resolve(SRC, "asks/ProposalCard.tsx"), "utf8");
+  const card = asEnglish(readFileSync(resolve(SRC, "asks/ProposalCard.tsx"), "utf8"));
   assert.match(card, /<div class="aki-sec-h">/, "on a card, the setup editor's own head (20px)");
   // Read or edited, the card brings no margin of its own to move by.
   assert.deepEqual(rules.filter(([sels]) => sels.includes(".aki-card.aki-card")).flatMap(([, b]) => decl(b, "margin-block")), ["0"]);
@@ -224,7 +225,7 @@ test("what a field would be is one tone, what it was the other", () => {
 });
 
 test("a chip keeps no room for a harness it does not have: the mark is drawn only where there is one", () => {
-  const picker = readFileSync(resolve(SRC, "kit/ModelPicker.tsx"), "utf8");
+  const picker = asEnglish(readFileSync(resolve(SRC, "kit/ModelPicker.tsx"), "utf8"));
   assert.match(picker, /<Show when=\{value\(\)\.model && \(markIdOf\(chipHarness\(\)\) \|\| chipIcon\(\)\)\}>\s*<HarnessMark harness=\{chipHarness\(\)\} icon=\{chipIcon\(\)\} \/>/);
   assert.doesNotMatch(sheet, /u-mp-mk/, "no rule here hides an empty one");
 });

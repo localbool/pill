@@ -34,8 +34,6 @@ import "./design/settings-fix.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
 import "./design/outcome-ledger.css";
-import "./design/r5a-settings.css";
-import "./design/r5a-assistant.css";
 import "./design/r5a-core.css";
 import "./design/r5b-ops.css";
 import "./design/r5c-polish.css";
@@ -90,6 +88,8 @@ import "./design/transitions.css";
 import "./design/mobile-bar-line.css";
 // Every screen's name on one line, on a desktop and an iPad; a phone's bars are the sheet above.
 import "./design/title-line.css";
+// The trail in each header, over the sheet each header has of its own.
+import "./design/trail-heads.css";
 // A pop-out window's frame and bar (Wave N3, `?popout=1`).
 import "./design/popout.css";
 // Right to left, a chevron or Back points the way the page reads (itm_01MADYCBPSW7G1PF692D8NJ60M).
@@ -112,19 +112,25 @@ import "./design/motion.css";
 import "./design/no-focus-outline.css";
 // A review build's stand-in for the desktop shell, before anything asks which platform this is (no other build has it).
 import "./onboarding/flow/sampleShell";
-import { Show, createSignal, flush, untrack } from "solid-js";
+import { Show, createRoot, createSignal, flush, untrack } from "solid-js";
 import { mode as themeMode, onBeforeMode } from "./theme";
 import { stillFrame } from "./appearance/apply";
 import { installTextKeys } from "./appearance/keys";
 import { appearanceListed, appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
 import { joinAppearance } from "./appearance/hub";
+import "./i18n/catalogs/en/boot";
+import { catalogFailed } from "./i18n/catalogs";
+import { htmlLangFor } from "./i18n/detect";
+import { joinLocale } from "./i18n/hub";
+import { activeLocale, localeSettled, startLocale } from "./i18n/store";
+import { t } from "./i18n/t";
 import { render } from "@solidjs/web";
 import { App, firstScreen, frameReady, screensReady } from "./App";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
-import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, status, the, warm } from "./sync";
+import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
@@ -136,13 +142,16 @@ import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
 import { holdReload, unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
-import { sent } from "./assistant/data";
+import { sent } from "./assistant/act";
 import { appOnly, ask, refusesPlain } from "./home/pair";
 import { isSecretPage, takeOpenedLink, takeSecretLink } from "./home/relayLink";
 import type { Config, Fault, Link } from "./home/SignIn";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
+import { onAddressChange } from "./kit/frame";
+import { closeTip, installTips, tipFor } from "./kit/tooltip";
+import { isIconControl } from "./kit/tipWords";
 import { toast } from "./kit/Toast";
 import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
@@ -151,6 +160,7 @@ import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { startForeground } from "./platform/foreground";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
 import { ComposerSyncLater } from "./composerSyncLater";
@@ -159,6 +169,12 @@ import type { DeepLinkTarget } from "./platform";
 // The kept Appearance choices, on the page before anything is drawn; the boot guard put the same there for the first paint.
 onBeforeMode(stillFrame);
 startAppearance();
+// And the member's language: its words on their way before anything is drawn (`localeSettled`).
+startLocale();
+// Before any screen, and before the app can be put away: each screen reads whether it is in front from here. A return
+// wakes the sync client before any screen hears of it.
+const stopForeground = startForeground(started);
+import.meta.hot?.dispose(stopForeground);
 startViewport();
 // A wheel over a table, a draft or a file inside a thread, an ask or a page goes on scrolling the pane when that is what
 // the reader is doing (shell/scrollPassThrough.ts). Let go of when a hot update replaces this module.
@@ -166,12 +182,17 @@ const stopScrollPassThrough = startScrollPassThrough();
 import.meta.hot?.dispose(stopScrollPassThrough);
 const stopMotion = startMotion();
 import.meta.hot?.dispose(stopMotion);
+// The one tooltip, on whatever is drawn below: the app, the sign-in page, Choosing, the tray, the secret form. Another
+// screen closes it.
+const stopTips = installTips();
+import.meta.hot?.dispose(stopTips);
+createRoot(() => onAddressChange(closeTip));
 // Cmd or Ctrl with +, − and 0 step the text size, where the window is Pill's own: a browser tab keeps its own zoom.
 const stopTextKeys = installTextKeys(window, () => document.activeElement, isApplePlatform(), {
   offered: () => untrack(appearanceListed) && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
   now: () => untrack(device).fontScale,
   set: (fontScale) => changeDevice({ fontScale }),
-  say: (percent) => void toast({ id: "text-size", text: `Text size ${percent}%` }),
+  say: (percent) => void toast({ id: "text-size", text: t("common.app.textSize", { percent: String(percent) }) }),
 });
 import.meta.hot?.dispose(stopTextKeys);
 // For the tests: the choices, made with no screen.
@@ -197,6 +218,8 @@ window.addEventListener("vite:preloadError", (e) => {
     console.error(e.payload);
     return;
   }
+  // The app's language, which says so itself and leaves the page as it is.
+  if (catalogFailed(e.payload)) return;
   const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
   if (Date.now() - last < 60_000) return;
   if (unsaved() || (status()?.waiting ?? 0) > 0 || !navigator.onLine) {
@@ -259,7 +282,7 @@ async function main() {
   if (isSecretPage(location)) {
     const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url));
     document.body.insertAdjacentHTML("afterbegin", sprite);
-    const [{ SecretForm }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets()]);
+    const [{ SecretForm }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets(), localeSettled()]);
     render(() => <SecretForm parts={parts} mode={themeMode()} phone={window.matchMedia("(max-width: 600px)").matches} />, mount());
     return;
   }
@@ -289,13 +312,13 @@ async function main() {
     void wipePending().catch(() => {});
     // No config is read here, so what is kept of the other device is taken note of: choosing again lets go of that.
     if (shell.fault) noteKeptHub();
-    const [{ Choosing }] = await Promise.all([import("./onboarding/flow/Choosing"), lateSheets()]);
+    const [{ Choosing }] = await Promise.all([import("./onboarding/flow/Choosing"), lateSheets(), localeSettled()]);
     render(() => <Choosing shell={shell} />, mount());
     return;
   }
   const c = await config();
   if (typeof c === "string" || "link" in c) {
-    const { Pairing, SignIn, linkIn } = await signInPage();
+    const [{ Pairing, SignIn, linkIn }] = await Promise.all([signInPage(), localeSettled()]);
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
     // pairing screen first. A phone's page as the window is now, and again whenever it crosses the width.
     const narrow = window.matchMedia("(max-width: 600px)");
@@ -456,7 +479,10 @@ async function begin(c: Config, mode: "ink" | "paper") {
   await start(upgraded(c), place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();
-  await first;
+  // And their language: what this device last spoke is in, or is waited for a moment, before the app is drawn in it.
+  joinLocale();
+  flush();
+  await Promise.all([first, localeSettled()]);
   // What came is read as here by the draw below, never a frame later.
   flush();
   // Markdown's renderer, its own chunk: asked for now, so the first message needs no wait.
@@ -477,7 +503,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
           <DesktopCompanionSync />
           <OtherNameSync />
           {/* Snippets and unsent drafts, carried between the member's devices: after the launch, where the hub offers it. */}
-          <ComposerSyncLater after={frameReady} />
+          <ComposerSyncLater />
         </>
       ),
       mount(),
@@ -622,8 +648,18 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
+}
+
+/**
+ * A word of the boot loader's: in the language the app speaks, or, while that one's words are not in, the boot guard's,
+ * which the page has been saying until now.
+ */
+function bootWord(key: "connecting" | "failed" | "reload"): string {
+  const guard = (window as { __pillBootGuard?: { words?: Record<"lang" | "connecting" | "failed" | "reload", string> } }).__pillBootGuard?.words;
+  const locale = untrack(activeLocale);
+  return guard && guard.lang === document.documentElement.lang && guard.lang !== htmlLangFor(locale) ? guard[key] : untrack(() => t(`boot.${key}`));
 }
 
 /**
@@ -636,7 +672,7 @@ function showBoot(): void {
   const boot = document.createElement("div");
   boot.className = "boot now";
   boot.setAttribute("role", "status");
-  boot.append(document.createElement("i"), Object.assign(document.createElement("b"), { textContent: "Connecting…" }));
+  boot.append(document.createElement("i"), Object.assign(document.createElement("b"), { textContent: bootWord("connecting") }));
   root.replaceChildren(boot);
 }
 
@@ -664,9 +700,9 @@ function bootFailed(e: unknown): void {
   const boot = document.createElement("div");
   boot.className = "boot now failed";
   boot.setAttribute("role", "alert");
-  const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Reload" });
+  const again = Object.assign(document.createElement("button"), { type: "button", textContent: bootWord("reload") });
   again.addEventListener("click", () => location.reload());
-  boot.append(Object.assign(document.createElement("b"), { textContent: "Pill couldn't start" }), again);
+  boot.append(Object.assign(document.createElement("b"), { textContent: bootWord("failed") }), again);
   root.replaceChildren(boot);
 }
 

@@ -12,17 +12,19 @@ import { ShownOnce, holdsOnce } from "./asks/ShownOnce";
 import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
 import { installNavKeys } from "./shell/navKeys";
 import { installAppShortcuts, installHoldToggle, isSearchShortcut } from "./shell/shortcuts";
-import { backLabel } from "./shell/backLabel";
+import { ScreenTrail } from "./shell/ScreenTrail";
 // Loaded with the app: it tells the router what stands above each screen (`registerStructure`).
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Screen } from "./route";
 import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
-import { Dock, dockOn } from "./shell/Dock";
+import { Dock, MoreSheet, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
 import { inboxWide, setInboxBeside } from "./shell/inboxSplit";
 import { isReviewQueueActive } from "./asks/reviewQueue";
+import { collapseExpandedAsk, expandedAskId, isAskExpanded } from "./asks/askExpand";
+import { openedFromList } from "./asks/focusQueue";
 import { frameStill } from "./kit/motion";
 import { playPhoneTransition } from "./shell/spatialTransition";
 import { startPressTint } from "./shell/pressTint";
@@ -43,14 +45,16 @@ import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
 import { inboxScopeOf } from "./asks/inboxScope";
 import { terminalAway, terminalOffered } from "./terminal/offered";
+import { t } from "./i18n/t";
+import { reuseLeft } from "./terminal/projectTarget";
 import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
 import { hasDraft } from "./drafts";
 
-import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
+import { Composer, SnippetModal, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
 import { AppImageCard, AppImageSaid } from "./shell/appImageHome";
-import { UpdatingHub } from "./shell/Updating";
+import { UpdatingHub, updatingOverDock } from "./shell/Updating";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
 import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, mini, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
 import { PriorityDialog } from "./outcome/Priority";
@@ -62,7 +66,7 @@ import { bootNoteAttach } from "./deliverables/notes/noteAttachRegistry";
 import { overlayShown } from "./deliverables/overlayStore";
 import { VoiceButton } from "./dictation/VoiceButton";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "./dictation/voiceHost";
-import { BridgeRuntime } from "./shell/BridgeRuntime";
+import { BridgeRuntime, leftRowOf } from "./shell/BridgeRuntime";
 import { peeking, setPeeking } from "./shell/swipePeek";
 import { appLocked } from "./shell/appLockState";
 import { InitialSyncGate, SyncChromeHost, SyncChromeStatus, SyncOfflineBar, bindSyncChrome } from "./shell/InitialSync";
@@ -77,18 +81,20 @@ import { asked as addingToVault } from "./settings/vaultAddState";
 import { isOpen as addingProject } from "./project/newProjectState";
 import { isPopoutWindow, takePopoutClick, threadPopoutTarget, usePopoutNavigation } from "./shell/popout";
 import { PopoutBar } from "./shell/PopoutBar";
-import { nameDir } from "./hive/provenance";
+import { nameDir } from "./hive/nameDir";
 import { host, later, nothing } from "./kit/later";
 import { ahead, wakeOn } from "./shell/ahead";
 import type { Part } from "./shell/ahead";
+import { composerSyncFirst } from "./composerSyncLater";
 // The mark of a running thread (`.mk`) is drawn by the making screens' sheet too: with the first list that shows one.
 import "./design/making.css";
 
 // Screens off the first screen's path, each fetched after it: the boot parses and runs only what it draws. Two waves,
-// one part after another, once the launch is over (`shell/ahead.ts`). `SOON`: the thread pane, what any screen may open
-// over itself (Search, the menus, a review, a file), then the screens a press on the sidebar opens. `LATER`: the rest.
-// One needed sooner is asked for by what opens it (`wakeOn`, and `wanted` in the app below). A page opened at one of
-// the first wave's addresses waits for it before anything is drawn (`firstScreen`), as when it came with the app.
+// one part after another, once the launch is over (`shell/ahead.ts`). `SOON`: the composer's sync, ahead of every screen
+// (`composerSyncLater.ts` says why), the thread pane, what any screen may open over itself (Search, the menus, a review, a
+// file), then the screens a press on the sidebar opens. `LATER`: the rest. One needed sooner is asked for by what opens it
+// (`wakeOn`, and `wanted` in the app below). A page opened at one of the first wave's addresses waits for it before
+// anything is drawn (`firstScreen`), as when it came with the app.
 const ThreadPane = later(() => import("./shell/SplitWorkspace"), "PrimaryThreadPane");
 const AskCard = later(() => import("./asks/AskCard"), "AskCard", nothing);
 const NoticeView = later(() => import("./asks/NoticeView"), "NoticeView");
@@ -121,7 +127,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -282,15 +288,10 @@ function NewThread(props: { project: string | null }): JSX.Element {
   return (
     <section class="th pane fresh" ref={(el: HTMLElement) => seedPane(el)} data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
       <header class="thh">
-        {/* A phone's Back; none on a desktop or an iPad, the sidebar folded or not, as Home's threads have none (#53300). */}
-        <Show when={phone()}>
-          <button type="button" class={{ ib: true, bk: true, "bk-on": true }} aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-            <Ic i="i-back" />
-          </button>
-        </Show>
+        <ScreenTrail />
         {/* Where it starts, switched in place beside the title (Cmd+J): the draft goes along. */}
         <div class="who nt-who">
-          <h1 id="nt-t">{props.project ? "New discussion" : "New thread"}</h1>
+          <h1 id="nt-t">{props.project ? t("common.newDiscussion") : t("common.newThread")}</h1>
           <NewTargetPicker project={props.project} />
         </div>
         <SyncChromeStatus />
@@ -358,12 +359,14 @@ function HomeThreads(): JSX.Element {
   return (
     <section class="th pane home-th" ref={(el: HTMLElement) => seedPane(el)} aria-labelledby="ht-t">
       <header class="thh">
+        {/* Home is a root: its trail is a pop-out's alone. */}
+        <ScreenTrail />
         <div class="who">
           <h1 id="ht-t">{today(now())}</h1>
         </div>
         <SyncChromeStatus />
         <button type="button" class="btn" aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: null, screen: { kind: "new" } })}>
-          New thread
+          {t("common.newThread")}
         </button>
       </header>
       <SyncOfflineBar />
@@ -376,16 +379,16 @@ function HomeThreads(): JSX.Element {
           <Notices project={null} />
         </div>
         <Show when={keys().length > 0}>
-          <h2 class="ht-h">Threads</h2>
+          <h2 class="ht-h">{t("common.threads")}</h2>
         </Show>
         <BulkBar ids={pickedNow()} onClear={clearPicked} />
         {/* With Getting started on screen (no thread at all yet), it says what comes next. */}
-        <Show when={keys().length > 0} fallback={anyThread().length > 0 ? <p class="nil">No threads yet</p> : null}>
+        <Show when={keys().length > 0} fallback={anyThread().length > 0 ? <p class="nil">{t("common.app.noThreads")}</p> : null}>
           <Windowed class="htl" keys={keys()} rowHeight={56}>
               {(key, sits) => {
-                const t = useRow("thread", () => key);
+                const held = useRow("thread", () => key);
                 return (
-                  <Show when={t()} fallback={<PendingRow at={sits} />}>
+                  <Show when={held()} fallback={<PendingRow at={sits} />}>
                     {(row) => {
                       const live = () => row().state === "running";
                       const needs = () => m.needsThread().has(key);
@@ -404,7 +407,7 @@ function HomeThreads(): JSX.Element {
                               off: () => sweep.active(),
                               full: () => settleSaid(key),
                               // Swiped right: Pin and Unread; a long swipe pins (or unpins), with Undo.
-                              fullLead: () => swipeLeadFull({ thread: key, name: str(row().title) || "New thread", pinned: pinned(), row: row() }),
+                              fullLead: () => swipeLeadFull({ thread: key, name: str(row().title) || t("common.newThread"), pinned: pinned(), row: row() }),
                             });
                           }}
                         >
@@ -427,10 +430,10 @@ function HomeThreads(): JSX.Element {
                             <span class="ht-top">
                               <span class="ht-name one" dir={nameDir(threadTitle(row().title))}>{threadTitle(row().title)}</span>
                               <Show when={hasDraft(key)}>
-                                <span class="dft">Draft</span>
+                                <span class="dft">{t("common.draft")}</span>
                               </Show>
                               <Show when={pinned()}>
-                                <span class="sr">, pinned</span>
+                                <span class="sr">{t("common.app.pinned")}</span>
                               </Show>
                               <Show when={live() || needs()}>
                                 <span class="mk" aria-hidden="true">
@@ -453,11 +456,11 @@ function HomeThreads(): JSX.Element {
                               {(line) => <span class="ht-line one" dir={nameDir(line())}>{line()}</span>}
                             </Show>
                           </button>
-                          <SwipeLead thread={key} name={str(row().title) || "New thread"} pinned={pinned()} row={row()} />
+                          <SwipeLead thread={key} name={str(row().title) || t("common.newThread")} pinned={pinned()} row={row()} />
                           <ThreadActions
                             id={key}
                             project={null}
-                            name={str(row().title) || "New thread"}
+                            name={str(row().title) || t("common.newThread")}
                             pinned={pinned()}
                             noAutoSettle={row().no_auto_settle === true}
                             onSettlePointerDown={(e) => sweep.startTick(key, e)}
@@ -530,11 +533,26 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // pane that moves (a swipe back or a push, `shell/swipePeek.ts`), told as they are, so their scroll is put back first.
   const sideShown = () => !pop && (!phone() || side() || peeking());
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
-  // elsewhere (its Back leads there), Inbox History (a page of its own), nor a Quick review, which is one ask at a time
-  // by design.
-  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive()));
+  // elsewhere (its Back leads there), Inbox History (a page of its own), a Quick review, which is one ask at a time by
+  // design, nor an ask expanded (`askExpand.ts`), which has the column until it is put back.
+  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
+  // A project's Terminal left before it was there: the next move that names its folder opens a new one, as it says.
+  createEffect(place, reuseLeft);
+  // An ask is expanded only while it is the one shown: another ask, any other screen, or a Quick review taking it ends
+  // that. Read as the screen moves, never as an ask is expanded: that is said a moment before its screen is put up.
+  createEffect(
+    () => {
+      const s = shown();
+      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? null) : null;
+      return ask && isReviewQueueActive() && openedFromList() === ask ? null : ask;
+    },
+    (ask) => {
+      const was = untrack(expandedAskId);
+      if (was && was !== ask) collapseExpandedAsk();
+    },
+  );
   // A window made narrower while something is open beside the list: the open one has the page, and the list it stood
   // beside is kept, out of sight, until that one is closed. Wider again, or closed, the list is as it was left (where it
   // was scrolled, its cursor). One opened in a narrow window takes the list's place, as ever: nothing is kept for it. Kept
@@ -671,13 +689,16 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
         under: from.project === to.project,
         onPeek: (on) => setPeeking(on, "push"),
         still: frameStill,
-        left: from.screen.kind === "thread" ? from.screen.id : null,
+        // Lit in the list gone back to, as under a swipe back (`swipeLeftRow`).
+        left: leftRowOf(from, to),
       });
     }),
   );
   onSettled(() => startPressTint());
   // The iOS / Android app: these screens started, so an update just swapped in is kept.
   onSettled(() => confirmMobileOtaBoot());
+  // The desktop app alone says which machine it is on (`hereMachine`): its own screen is linked to it, once.
+  onSettled(() => void ("__pillHere" in globalThis && import("./shell/deviceNode").then((m) => m.linkThisDevice()).catch(() => undefined)));
   // Where the desktop shell tells this window to go (a pop-out asked again on another route, "Open in main").
   onSettled(() => usePopoutNavigation((hash) => go(parseHash(hash), { under: null })));
   // ⌘N (Ctrl+N off Apple devices): a new thread, a new discussion in a project (shell/newShortcut.ts).
@@ -729,7 +750,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
         <div
           ref={(el: HTMLDivElement) => (frame = el)}
           // `dock`: the phone's dock is up (S3), and the frame keeps its room at the foot.
-          class={{ scr: true, pd: true, app: true, r27: true, "ib-on": inboxSplit() && !!inboxOpen(), popout: pop, phn: phone(), side: side(), dock: dockOn(), "sb-off": sidebarOff(), "sb-collapsing": sidebarCollapsing(), isync: sync().gate, "sp-on": splitShown() }}
+          class={{ scr: true, pd: true, app: true, r27: true, "ib-on": inboxSplit() && !!inboxOpen(), popout: pop, phn: phone(), side: side(), dock: dockOn(), "uph-on": updatingOverDock(), "sb-off": sidebarOff(), "sb-collapsing": sidebarCollapsing(), isync: sync().gate, "sp-on": splitShown() }}
           style={phone() ? undefined : sidebarStyle()}
           data-mode={mode()}
           // The screen drawn, written with it: a phone's move waits for this to change, so it never slides the one left.

@@ -52,6 +52,10 @@ pub struct SidebarPages {
     /// looks at its time, or written again after the sweep, never removed
     /// between the two.
     gc: Arc<Mutex<()>>,
+    /// The newest kit a View may be published with here
+    /// ([`SidebarPages::with_kit`]). One made with a newer one still opens:
+    /// drawing is the app's.
+    kit: u32,
 }
 
 impl SidebarPages {
@@ -63,7 +67,22 @@ impl SidebarPages {
             stock: None,
             root: dir,
             gc: Arc::default(),
+            kit: pill_proto::SIDEBAR_PAGE_KIT_LEAST,
         }
+    }
+
+    /// The same, offering the kit a hub that says `features` does: the
+    /// newest where it says [`VIEWS_KIT_3_FEATURE`], else
+    /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`].
+    pub fn with_kit(mut self, features: &[String]) -> SidebarPages {
+        let said = features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(VIEWS_KIT_3_FEATURE));
+        self.kit = if said { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
+        self
+    }
+
+    /// The newest kit a View may be published with here.
+    pub fn kit(&self) -> u32 {
+        self.kit
     }
 
     /// The same folders under another registry than the one this release
@@ -132,20 +151,24 @@ impl SidebarPages {
         self.scripts.get(blob)
     }
 
-    /// Lints a bundle: where it would be kept, or every problem. Nothing
-    /// is written.
+    /// Lints a bundle under the kit every hub offers: where it would be
+    /// kept, or every problem. Nothing is written.
     pub fn check_bundle(html: &str) -> Result<String, String> {
-        Self::check_bundle_with_slots(html, None)
+        Self::check_bundle_with_slots(html, None, pill_proto::SIDEBAR_PAGE_KIT_LEAST)
     }
 
     /// Lints a bundle as [`Self::check_bundle`], its `pill.contract` calls
     /// held to the slots the View declares (`declared_slots`) when it
-    /// declares any.
-    pub fn check_bundle_with_slots(html: &str, declared_slots: Option<&[&str]>) -> Result<String, String> {
-        if let Some(problems) = crate::sidebar_page_lint::report(&crate::sidebar_page_lint::check_with_slots(html, declared_slots)) {
-            return Err(problems);
+    /// declares any, on a hub that offers `kit`: one that needs a newer kit
+    /// is refused, whether or not a rule names what it uses.
+    pub fn check_bundle_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -> Result<String, String> {
+        let problems = crate::sidebar_page_lint::report(&crate::sidebar_page_lint::check_with_slots(html, declared_slots, kit), kit);
+        match (problems, kit_refusal(html, kit)) {
+            (None, None) => Ok(Pages::blob_of(html)),
+            (Some(problems), None) => Err(problems),
+            (None, Some(newer)) => Err(format!("the page was not published: {newer}")),
+            (Some(problems), Some(newer)) => Err(format!("{problems}\n{newer}")),
         }
-        Ok(Pages::blob_of(html))
     }
 
     /// Lints a bundle and keeps it: where it is kept, or every problem.
@@ -240,6 +263,14 @@ impl Staged {
     }
 }
 
+/// What a bundle that surely needs a newer kit than `offered` is told, or
+/// none. One that only may (a chip of its own with `data-tone="ok"`) is
+/// published for the kit offered, and run with that kit's names alone.
+fn kit_refusal(html: &str, offered: u32) -> Option<String> {
+    let sign = crate::sidebar_page_lint::kit3_sure_sign(html).filter(|_| offered < 3)?;
+    Some(format!("`{sign}` is kit 3's, and this hub offers kit {offered}: build the page with kit {offered} (`sidebar_page_guide`), or rename it if it is the page's own"))
+}
+
 /// The words a command refused before the record is told it says.
 fn refused(why: impl Into<String>) -> Rejected {
     Rejected::invalid(why)
@@ -295,13 +326,15 @@ pub fn prepare(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>, com
 }
 
 /// The View a publish lands on, as the record holds it now: its contract
-/// slots and its live bundle ([`stage`] reads it, only for a publish the
-/// caller may make there). What a publish that leaves out its `contracts`
-/// or its bundle is linted against.
+/// slots, its live bundle and the kit that is stamped with ([`stage`] reads
+/// it, only for a publish the caller may make there). What a publish that
+/// leaves out its `contracts` or its bundle is linted against, and takes its
+/// kit from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptView {
     pub slots: Vec<String>,
     pub bundle_sha256: String,
+    pub kit_version: u32,
 }
 
 /// [`prepare`], knowing the View the publish lands on (`kept`): a new
@@ -309,6 +342,13 @@ pub struct KeptView {
 /// already, and new `contracts` sent without a bundle hold the bundle it
 /// keeps (or the one it names by hash) to them: a View never calls a slot
 /// it does not declare, whichever half of it changes.
+///
+/// A publish is given the kit its bundle needs ([`pill_proto::SidebarPageUpsert::kit`]),
+/// read from the bundle it sends, names, or goes on with; anyone else's
+/// `kit` is refused. A bundle new to the View that surely needs a newer kit
+/// than this hub offers is refused too; the one it has already is not, and
+/// keeps the kit it was stamped with, so a View made while the hub offered it
+/// can still be given actions or another name.
 pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>, kept: Option<&KeptView>, command: &mut Command) -> Result<Staged, Rejected> {
     let trusted = matches!(actor, Actor::Member { .. } | Actor::Hub);
     let hash_ok = |kept: bool, blob: &str| if trusted { kept } else { named.contains(blob) };
@@ -347,6 +387,11 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                     }
                 }
             }
+            // The kit its bundle needs: worked out here, below.
+            if up.kit.is_some() && !matches!(actor, Actor::Hub) {
+                return Err(Rejected::not_allowed("a View's `kit` is the hub's alone to say, read from its bundle: publish without `kit`"));
+            }
+            up.kit = None;
             // A `path` is read into `html` on the way in, from the
             // publishing thread's own machine (`WayIn::read_sidebar_page_path`);
             // one still here was never read.
@@ -382,12 +427,24 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 None => kept.map(|kept| kept.slots.clone()),
             };
             let declared = declared.filter(|slots| !slots.is_empty());
+            // The kit a bundle is stamped with: what it needs on this hub,
+            // and never less than it was where the View has it already.
+            let stamp = |blob: &str, html: Option<&str>| {
+                let had = kept.filter(|kept| kept.bundle_sha256 == blob).map(|kept| kept.kit_version.clamp(pill_proto::SIDEBAR_PAGE_KIT_LEAST, pill_proto::SIDEBAR_PAGE_KIT_VERSION));
+                had.max(html.map(|html| crate::sidebar_page_lint::kit_needed(html, pages.kit)))
+            };
             let sent_html = up.html.is_some();
             match up.html.take() {
                 Some(html) => {
                     // A View that declares its contract slots calls only those.
                     let slots: Option<Vec<&str>> = declared.as_ref().map(|slots| slots.iter().map(String::as_str).collect());
-                    up.bundle_sha256 = SidebarPages::check_bundle_with_slots(&html, slots.as_deref()).map_err(refused)?;
+                    // The bundle the View has already, sent again: not new to
+                    // it, so held to no older kit than it is stamped with.
+                    let blob = Pages::blob_of(&html);
+                    let again = kept.is_some_and(|kept| kept.bundle_sha256 == blob);
+                    up.kit = stamp(&blob, Some(&html));
+                    let kit = up.kit.filter(|_| again).map_or(pages.kit, |kit| kit.max(pages.kit));
+                    up.bundle_sha256 = SidebarPages::check_bundle_with_slots(&html, slots.as_deref(), kit).map_err(refused)?;
                     staged.html = Some(html.clone());
                     staged.stage(&pages.bundles, html);
                 }
@@ -416,6 +473,19 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
             // for its contract calls alone (the rest was linted when it was
             // published, under the rules of its day).
             if !sent_html {
+                // Its kit, from the bundle it names or goes on with.
+                let live = kept.map(|kept| kept.bundle_sha256.as_str()).filter(|live| !live.is_empty());
+                let on = if up.bundle_sha256.is_empty() { live } else { Some(up.bundle_sha256.as_str()) };
+                if let Some(blob) = on {
+                    let html = pages.bundle(blob);
+                    if live != Some(blob) {
+                        if let Some(newer) = html.as_deref().and_then(|html| kit_refusal(html, pages.kit)) {
+                            return Err(refused(format!("the page was not published: {newer}")));
+                        }
+                    }
+                    // Its bytes gone from this hub: as it was stamped.
+                    up.kit = stamp(blob, html.as_deref());
+                }
                 if let Some(slots) = declared.as_ref().filter(|_| up.contracts.is_some()) {
                     let changed = kept.is_none_or(|kept| {
                         let (mut had, mut now) = (kept.slots.clone(), slots.clone());
@@ -426,11 +496,11 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                     let blob = if up.bundle_sha256.is_empty() { kept.map(|kept| kept.bundle_sha256.clone()).unwrap_or_default() } else { up.bundle_sha256.clone() };
                     if let Some(html) = (changed && !blob.is_empty()).then(|| pages.bundle(&blob)).flatten() {
                         let names: Vec<&str> = slots.iter().map(String::as_str).collect();
-                        let linted = crate::sidebar_page_lint::check_with_slots(&html, Some(&names));
+                        let linted = crate::sidebar_page_lint::check_with_slots(&html, Some(&names), pill_proto::SIDEBAR_PAGE_KIT_VERSION);
                         let ports: Vec<crate::sidebar_page_lint::Issue> = linted.issues.into_iter().filter(|issue| issue.rule == "undeclared-port").collect();
                         if !ports.is_empty() {
                             let total = ports.len();
-                            let told = crate::sidebar_page_lint::report(&crate::sidebar_page_lint::Linted { issues: ports, total }).unwrap_or_default();
+                            let told = crate::sidebar_page_lint::report(&crate::sidebar_page_lint::Linted { issues: ports, total }, pages.kit).unwrap_or_default();
                             return Err(refused(told));
                         }
                     }
@@ -616,15 +686,16 @@ pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command
 }
 
 /// The View a publish lands on, read from the record, when [`prepare_kept`]
-/// needs it: a bundle sent without `contracts`, or `contracts` sent without
-/// a bundle. Only where the record would take this caller's publish there
+/// needs it: for its slots, a bundle sent without `contracts`, or the other
+/// way round; for its kit, anything sent without a bundle, or with the one it
+/// has. Only where the
+/// record would take this caller's publish there
 /// (`sidebar_page_publish_target`): no caller learns of a View it may not
 /// publish to. A new View, a pin or a stock View's publish has none.
 async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<Option<KeptView>, Rejected> {
     let Command::SidebarPageUpsert(up) = command else { return Ok(None) };
     let pin = up.deliverable.is_some() || up.wiki_page.is_some();
-    let half = (up.html.is_some() && up.contracts.is_none()) || (up.html.is_none() && up.contracts.as_ref().is_some_and(|slots| !slots.is_empty()));
-    if pin || up.origin.is_some() || !half {
+    if pin || up.origin.is_some() {
         return Ok(None);
     }
     let target = pill_proto::SidebarPageUpsert { page: up.page.clone(), id: up.id.clone(), project: up.project.clone(), home: up.home, slug: up.slug.clone(), ..Default::default() };
@@ -639,7 +710,7 @@ async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<
                     store.all::<pill_proto::SidebarPage>()?.into_iter().find(|page| page.project == project && page.slug == slug)
                 }
             };
-            Ok(page.filter(|page| !page.is_pin()).map(|page| KeptView { slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(), bundle_sha256: page.bundle_sha256 }))
+            Ok(page.filter(|page| !page.is_pin()).map(|page| KeptView { slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(), bundle_sha256: page.bundle_sha256, kit_version: page.kit_version }))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })
@@ -679,7 +750,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     match name {
         "sidebar_page.guide" => {
             let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE))))
+            let kit = with.way.map_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST, |way| way.sidebar_pages.kit());
+            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), kit))
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -811,6 +883,11 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
 /// a tool says anything of them.
 pub const VIEW_BADGES_FEATURE: &str = "sidebar_view_badges";
 
+/// Views' third kit (`pill_proto::features`): where the hub does not offer
+/// it no View that needs it is published, and the guide and the lint are kit
+/// 2's. One made before still opens.
+pub const VIEWS_KIT_3_FEATURE: &str = "views_kit_3";
+
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
 /// ([`pill_proto::PAGE_ICON_BRAND_EXTRAS`]). Read from what this hub was
@@ -835,15 +912,16 @@ pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
 }
 
 /// `sidebar_page.guide`: how to build a page, whole (`badges`: whether this
-/// hub offers Views' badges and icons of their own).
-fn guide(badges: bool) -> Value {
+/// hub offers Views' badges and icons of their own; `kit`: the newest kit it
+/// offers).
+fn guide(badges: bool, kit: u32) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
-        .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule) }))
+        .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule, kit) }))
         .collect();
     let mut said = json!({
         "guide": guide_said(badges),
-        "kit": pill_proto::SIDEBAR_PAGE_KIT_VERSION,
+        "kit": kit,
         "icons": pill_proto::SIDEBAR_PAGE_ICONS,
         "layouts": ["reading", "wide", "full"],
         "limits": {
@@ -864,6 +942,10 @@ fn guide(badges: bool) -> Value {
     });
     if badges {
         said["brand_icons"] = json!(brand_icons());
+    }
+    if kit >= 3 {
+        // `<pill-icon>` alone draws these, beside `icons`.
+        said["kit_icons"] = json!(pill_proto::SIDEBAR_PAGE_KIT_ICONS);
     }
     said
 }
@@ -1159,7 +1241,7 @@ mod tests {
     /// either, and the rest just as it was.
     #[test]
     fn the_guide_says_badges_and_icons_only_where_they_are_offered() {
-        let (on, off) = (guide(true), guide(false));
+        let (on, off) = (guide(true, 2), guide(false, 2));
         let (text, less) = (on["guide"].as_str().unwrap(), off["guide"].as_str().unwrap());
         for said in ["`custom_icon: { kind: \"brand\", brand: \"github\" }`", "the standard `icon` that fits", "`custom_icon: { kind: \"file\", path: \"icon.svg\" }`", "`sidebar_page_badge_set`", "`pill.badge?.set({ … }).catch(() => {})`", "`pill.badge?.clear().catch(() => {})`", "clear it at 0"] {
             assert!(text.contains(said), "{said}");
@@ -1176,6 +1258,148 @@ mod tests {
             assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`wiki.write`").trim_end_matches(", ")), "{kept}");
         }
         assert!(less.len() < text.len());
+    }
+
+    /// Where the hub offers kit 2, the guide's answer is kit 2's: its number,
+    /// its icons, and rules whose words name nothing of kit 3's.
+    #[test]
+    fn a_sidebar_page_guide_says_the_kit_its_hub_offers() {
+        let (two, three) = (guide(true, 2), guide(true, 3));
+        assert_eq!((&two["kit"], &three["kit"]), (&json!(2), &json!(3)));
+        assert!(two.get("kit_icons").is_none());
+        assert_eq!(three["kit_icons"], json!(pill_proto::SIDEBAR_PAGE_KIT_ICONS));
+        assert_eq!(two["icons"], three["icons"], "a View's own icon is one of the same 27");
+        let words = two.to_string();
+        for newer in ["--u-tint-", "--u-merged", "kit_icons", "chevron-down", "u-wb"] {
+            assert!(!words.contains(newer), "{newer}");
+        }
+        assert!(three["lint_rules"].to_string().contains("--u-tint-merged"));
+    }
+
+    /// The kit a publish is stamped with is read from its bundle: the one it
+    /// sends, names or goes on with. No one but the hub says it.
+    #[test]
+    fn a_sidebar_page_publish_is_given_the_kit_its_bundle_needs() {
+        let (pages, dir) = pages();
+        assert_eq!(pages.kit(), 2, "until the hub says otherwise");
+        let said = |id: &str| vec!["feat:capsules".to_owned(), id.to_owned()];
+        assert_eq!(pages.clone().with_kit(&said("views_kit_3")).kit(), 2, "a feature is said whole");
+        let pages = pages.with_kit(&said("feat:views_kit_3"));
+        assert_eq!(pages.kit(), 3);
+        let none = HashSet::new();
+        let workbench = PAGE.replace("u-page", "u-page u-wb");
+        let up = |html: Option<&str>, bundle: &str| Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { title: Some("Board".into()), html: html.map(str::to_owned), bundle_sha256: bundle.into(), ..Default::default() });
+        let kit_of = |kept: Option<&KeptView>, mut command: Command| {
+            prepare_kept(&pages, &member(), &none, kept, &mut command).unwrap();
+            let Command::SidebarPageUpsert(up) = command else { panic!("a publish") };
+            up.kit
+        };
+        // A bundle sent. A Kit 1 page edited is as any that needs no more.
+        assert_eq!(kit_of(None, up(Some(PAGE), "")), Some(2));
+        assert_eq!(kit_of(None, up(Some(&workbench), "")), Some(3));
+        let (plain, newer) = (pages.keep_bundle(PAGE).unwrap(), pages.bundles.put(&workbench).unwrap());
+        let on = |bundle: &str, kit_version: u32| KeptView { bundle_sha256: bundle.into(), kit_version, ..Default::default() };
+        assert_eq!(kit_of(Some(&on(&newer, 3)), up(Some(PAGE), "")), Some(2), "back to kit 2 once it uses nothing of 3's");
+        // None sent: the one it goes on with, or names.
+        assert_eq!(kit_of(Some(&on(&plain, 1)), up(None, "")), Some(2));
+        assert_eq!(kit_of(Some(&on(&newer, 3)), up(None, "")), Some(3));
+        assert_eq!(kit_of(Some(&on(&newer, 3)), up(None, &plain)), Some(2));
+        assert_eq!(kit_of(Some(&on(&plain, 2)), up(None, &newer)), Some(3));
+        // Its bytes gone from this hub: as it was stamped, never past what is known.
+        let gone = Pages::blob_of("gone");
+        assert_eq!([0, 1, 2, 3, 9].map(|kit| kit_of(Some(&on(&gone, kit)), up(None, ""))), [2, 2, 2, 3, 3].map(Some));
+        // A stock View's, from the bundle this release ships.
+        let spec = &crate::stock_views::STOCK_VIEWS[0];
+        assert_eq!(kit_of(None, up(None, &crate::stock_views::bundle_sha256(spec))), Some(2));
+
+        // Said by anyone else, refused, on a pin too.
+        for actor in [agent(), member()] {
+            for mut said in [
+                Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { html: Some(PAGE.into()), kit: Some(2), ..Default::default() }),
+                Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { home: true, deliverable: Some("del_01JD0000000000000000000001".parse().unwrap()), kit: Some(3), ..Default::default() }),
+            ] {
+                let why = prepare(&pages, &actor, &none, &mut said).unwrap_err();
+                assert!(matches!(&why, Rejected::NotAllowed { reason } if reason.contains("publish without `kit`")), "{why:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub that offers kit 2 takes no bundle that needs kit 3, whether or
+    /// not a lint rule names what it uses; a View that has one already goes
+    /// on with it.
+    #[test]
+    fn a_sidebar_page_that_needs_kit_3_is_published_only_where_it_is_offered() {
+        let (pages, dir) = pages();
+        let none = HashSet::new();
+        let up = |html: Option<&str>, bundle: &str| Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { title: Some("Board".into()), html: html.map(str::to_owned), bundle_sha256: bundle.into(), ..Default::default() });
+        let why = |kept: Option<&KeptView>, mut command: Command| prepare_kept(&pages, &member(), &none, kept, &mut command).unwrap_err().to_string();
+        // A rule names it: told by the rule, and why.
+        let icon = why(None, up(Some("<main class=\"u-page\"><pill-icon name=\"check\"></pill-icon></main><script>pill.ready();</script>"), ""));
+        assert!(icon.contains("[icon]") && icon.contains("this hub offers kit 2") && icon.starts_with("the page was not published"), "{icon}");
+        // No rule does: refused all the same, naming what it found.
+        let workbench = PAGE.replace("u-page", "u-page u-wb");
+        let class = why(None, up(Some(&workbench), ""));
+        assert!(class.contains("the page was not published: `.u-wb` is kit 3's, and this hub offers kit 2"), "{class}");
+        assert_eq!(files_in(&dir), 0);
+        // Named by its hash: as a bundle new to the View.
+        let newer = pages.bundles.put(&workbench).unwrap();
+        let plain = KeptView { bundle_sha256: pages.keep_bundle(PAGE).unwrap(), kit_version: 2, ..Default::default() };
+        assert!(why(Some(&plain), up(None, &newer)).contains("this hub offers kit 2"));
+        assert!(why(None, up(None, &newer)).contains("this hub offers kit 2"));
+        // Its own already (made while the hub offered it): it goes on, still kit 3's.
+        let made = KeptView { bundle_sha256: newer.clone(), kit_version: 3, ..Default::default() };
+        for bundle in ["", newer.as_str()] {
+            let mut again = up(None, bundle);
+            prepare_kept(&pages, &member(), &none, Some(&made), &mut again).unwrap();
+            assert!(matches!(&again, Command::SidebarPageUpsert(up) if up.kit == Some(3)), "{again:?}");
+        }
+        // Its bytes sent again are the bundle it has; one byte more are not,
+        // nor are they another View's to send.
+        let mut again = up(Some(&workbench), "");
+        prepare_kept(&pages, &member(), &none, Some(&made), &mut again).unwrap();
+        assert!(matches!(&again, Command::SidebarPageUpsert(up) if up.kit == Some(3) && up.bundle_sha256 == newer), "{again:?}");
+        assert!(why(Some(&made), up(Some(&format!("{workbench}\n")), "")).contains("this hub offers kit 2"));
+        assert!(why(Some(&plain), up(Some(&workbench), "")).contains("this hub offers kit 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What may be a page's own is refused by no hub: one that offers kit 2
+    /// stamps it 2 (Open PRs and Open Issues tone their own chips), one that
+    /// offers kit 3 stamps it 3, and a View stamped 3 stays so on the bundle
+    /// it has.
+    #[test]
+    fn a_sidebar_page_with_signs_that_may_be_its_own_is_published_under_either_kit() {
+        let (two, dir) = pages();
+        let three = two.clone().with_kit(&["feat:views_kit_3".to_owned()]);
+        let none = HashSet::new();
+        let up = |html: Option<&str>, bundle: &str| Command::SidebarPageUpsert(pill_proto::SidebarPageUpsert { title: Some("Board".into()), html: html.map(str::to_owned), bundle_sha256: bundle.into(), ..Default::default() });
+        let kit_of = |pages: &SidebarPages, kept: Option<&KeptView>, mut command: Command| {
+            prepare_kept(pages, &member(), &none, kept, &mut command).unwrap_or_else(|why| panic!("{why}"));
+            let Command::SidebarPageUpsert(up) = command else { panic!("a publish") };
+            up.kit
+        };
+        let page = |rest: &str| format!("<main class=\"u-page\"><h2>Pull requests</h2></main>{rest}<script>pill.ready();</script>");
+        for rest in [
+            "<style>.pr-pill-chip[data-tone=\"ok\"] { color: var(--u-ok); }</style><span class=\"pr-pill-chip\" data-tone=\"ok\">Ready</span>",
+            "<script>li.append(icon(r.kind === \"user\" ? \"users\" : \"folder\"));</script>",
+            "<script>input.setAttribute(\"name\", \"filter\");</script>",
+            "<script>const { tabs } = state; draw(tabs);</script>",
+            "<script>const ui = pill.ui; ui.num(1); draw(fmt.ago(r.at));</script>",
+        ] {
+            let html = page(rest);
+            assert_eq!((kit_of(&two, None, up(Some(&html), "")), kit_of(&three, None, up(Some(&html), ""))), (Some(2), Some(3)), "{rest}");
+            let blob = two.bundles.put(&html).unwrap();
+            assert_eq!((kit_of(&two, None, up(None, &blob)), kit_of(&three, None, up(None, &blob))), (Some(2), Some(3)), "{rest}, by its hash");
+            // Going on with it, by nothing, by its hash or by its bytes.
+            for stamped in [2, 3] {
+                let on = KeptView { bundle_sha256: blob.clone(), kit_version: stamped, ..Default::default() };
+                for command in [up(None, ""), up(None, &blob), up(Some(&html), "")] {
+                    assert_eq!(kit_of(&two, Some(&on), command), Some(stamped), "{rest}, stamped {stamped}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every brand is one the app draws: each integration's folder and the
@@ -1203,10 +1427,11 @@ mod tests {
 
     /// The guide's `record.rows` names exactly the collections the bridge
     /// lets a View read, in its order, and no other; and the fields kept off
-    /// their rows, each of them.
+    /// their rows, their own keys and those deeper in them, each of them,
+    /// apart from those that stay with no machine named in them.
     #[test]
     fn the_guide_names_the_views_record_collections_and_no_other() {
-        use crate::sidebar_page_bridge::{ALLOWED_RECORD_COLLECTIONS, BLOCKED_RECORD_COLLECTIONS, VIEW_UNSAID_FIELDS};
+        use crate::sidebar_page_bridge::{ALLOWED_RECORD_COLLECTIONS, BLOCKED_RECORD_COLLECTIONS, VIEW_MACHINELESS_FIELDS, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS};
         let name = |collection: &pill_proto::reads::RowCollection| serde_json::to_value(collection).unwrap().as_str().unwrap().to_owned();
         let guide = guide_text();
         let opening = "`record.rows` (`collection` one of ";
@@ -1226,11 +1451,32 @@ mod tests {
         assert!(guide.contains("takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places."), "{guide}");
         assert!(guide.contains("`subscribe` polls while the View is visible and notifies on change") && !guide.contains("reads them again as they change"), "{guide}");
         let annotation = guide.split(opening).nth(1).and_then(|rest| rest.split(')').next()).unwrap();
-        for (collection, fields) in VIEW_UNSAID_FIELDS {
-            assert!(annotation.contains(&format!("a `{}` row comes without", name(collection))), "{annotation}");
-            for field in *fields {
-                assert!(annotation.contains(&format!("`{field}`")), "{field}: {annotation}");
-            }
+        // Each in its own collection's clause, said once: what its rows come
+        // without, then what they name no machine in, neither said as the
+        // other.
+        let said_in = |collection: &pill_proto::reads::RowCollection| -> (Vec<String>, Vec<String>) {
+            let opening = format!("a `{}` row ", name(collection));
+            assert_eq!(annotation.matches(&opening).count(), 1, "{opening}: {annotation}");
+            let clause = annotation.split(&opening).nth(1).and_then(|rest| rest.split("; ").next()).unwrap();
+            let (without, machineless) = clause.split_once("names no machine in ").unwrap_or((clause, ""));
+            assert!(without.is_empty() || without.starts_with("comes without "), "{clause}");
+            let fields = |said: &str| said.split('`').skip(1).step_by(2).map(str::to_owned).collect();
+            (fields(without), fields(machineless))
+        };
+        let listed = |lists: &[&[(pill_proto::reads::RowCollection, &[&str])]], collection: &pill_proto::reads::RowCollection| -> Vec<String> {
+            lists.iter().flat_map(|list| list.iter()).filter(|(of, _)| of == collection).flat_map(|(_, fields)| fields.iter().map(|field| (*field).to_owned())).collect()
+        };
+        for (collection, _) in VIEW_UNSAID_FIELDS.iter().chain(VIEW_UNSAID_NESTED_FIELDS).chain(VIEW_MACHINELESS_FIELDS) {
+            let (without, machineless) = said_in(collection);
+            assert_eq!(without, listed(&[VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS], collection), "{collection:?}: {annotation}");
+            assert_eq!(machineless, listed(&[VIEW_MACHINELESS_FIELDS], collection), "{collection:?}: {annotation}");
+        }
+        // As its author reads two of them.
+        for said in [
+            "a `rules` row names no machine in `kind.standing.gate`",
+            "a `routines` row comes without `settings.target`, `watch.status.node` or `pending.payloads` and names no machine in `does.runs_on`, `when.runs_on` and `gate.runs_on`",
+        ] {
+            assert!(annotation.contains(said), "{said}: {annotation}");
         }
     }
 
@@ -1606,7 +1852,7 @@ mod tests {
         };
         // The View keeps slot `ledger` and a bundle that calls it.
         let kept_bundle = pages.bundles.put(&calling("ledger")).unwrap();
-        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone() };
+        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone(), kit_version: 2 };
 
         // A new bundle, `contracts` left out: held to the slots it keeps.
         let why = prepare_kept(&pages, &member(), &none, Some(&kept), &mut up(Some(calling("rows")), "", None)).unwrap_err().to_string();
@@ -1627,7 +1873,7 @@ mod tests {
         // Only its contract calls: an old bundle's other findings never
         // refuse a change of its slots.
         let old = pages.bundles.put("<main class=\"u-page\"><input name=\"q\"></main><script>pill.contract.call('ledger', 'list'); pill.ready();</script>").unwrap();
-        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old };
+        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old, kit_version: 1 };
         assert!(prepare_kept(&pages, &member(), &none, Some(&older), &mut up(None, "", Some(vec![slot("ledger"), slot("limits")]))).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1728,7 +1974,7 @@ mod tests {
 
     #[test]
     fn the_guide_names_every_rule_icon_and_api() {
-        let guide = guide(true);
+        let guide = guide(true, 2);
         let text = guide["guide"].as_str().unwrap();
         for rule in guide["lint_rules"].as_array().unwrap() {
             assert!(text.contains(rule["rule"].as_str().unwrap()), "{rule}");

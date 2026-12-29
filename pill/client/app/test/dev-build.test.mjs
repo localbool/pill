@@ -93,9 +93,8 @@ test("the development build starts, draws the composer, a connection's When to u
     await app.run(`${reset}.click()`);
     await app.until(`(() => { const t = ${field}; return t.value === 'Default for staging deploys; skip for production.' && Math.abs(t.getBoundingClientRect().height - ${fitted}) <= 1; })()`);
     check("When to use");
-    // Left, back up to Integrations: the section goes, its watch with it. Back is the page's own, else the sidebar
-    // header's beside it (as integrations-ui.test.mjs's BACK finds it).
-    const back = `(document.querySelector('.us-page .u-bar [aria-label="Back to Integrations"]') ?? document.querySelector('.app.r27 > .sh > .sh-back[aria-label="Back to Integrations"]'))`;
+    // Left, back up to Integrations by the page's trail: the section goes, its watch with it.
+    const back = `[...document.querySelectorAll('.us-page .u-bar .u-cr-a')].find((e) => e.textContent.trim() === 'Integrations')`;
     await app.until(`!!${back}`);
     await app.run(`${back}.click()`);
     await app.until(`!document.querySelector('.us-page .dsu textarea')`);

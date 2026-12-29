@@ -20,6 +20,9 @@
 //!   ([`HEAVY`]: Blender's headless session) to being found
 //!   ([`background_op`]). The member's own `Test connection` still runs
 //!   the whole test.
+//!   The one thing a node does after it: a helper's shared service left
+//!   from before an update is started again, where no session is open in it
+//!   (the node's `integrations::helper_service`).
 //! - **When.** A local tool (CLI, a machine's permission, a browser
 //!   session, a QR link, an extension) every [`LOCAL_EVERY`]; a server
 //!   (stdio or hosted MCP, OAuth, a site) every [`SERVER_EVERY`]; one found
@@ -421,6 +424,11 @@ const TRANSIENT: &[&str] = &[
     "wrong version number",
 ];
 
+/// Words of a rate limit or a passing block, in lower case: a 403 beside one
+/// (Google's `rateLimitExceeded`, "blocked, try again later") refuses the
+/// moment, never the sign-in.
+const RATE_LIMITED: &[&str] = &["rate limit", "ratelimit", "rate-limit", "rate_limit", "too many requests", "try again"];
+
 /// Words a server answers with after it took the sign-in: the account is
 /// signed in and only the connection behind it failed. Microsoft's IMAP
 /// frontends say "User is authenticated but not connected" for a valid
@@ -469,12 +477,13 @@ fn says_401(said: &str) -> bool {
 }
 
 /// Whether `said` (in lower case) gives `status` as an HTTP answer outright,
-/// right beside `http`, `status` or `code`: `http 401`, `http/1.1 401`,
-/// `status_code=401`, `"code": 401`, `(401 status)`. Narrower than
+/// right beside `http`, `status`, `code` or `error`: `http 401`,
+/// `http/1.1 401`, `status_code=401`, `"code": 401`, `error 401`,
+/// `(401 status)`. Narrower than
 /// [`says_401`], which finds HTTP's words anywhere in the line: never "https://
 /// … timed out after 401 ms".
 fn answered(said: &str, status: &str) -> bool {
-    const MARKS: &[&str] = &["http", "status", "statuscode", "code"];
+    const MARKS: &[&str] = &["http", "status", "statuscode", "code", "error"];
     let bytes = said.as_bytes();
     said.match_indices(status).any(|(at, _)| {
         let end = at + status.len();
@@ -514,12 +523,15 @@ fn last_part(path: &str) -> String {
 }
 
 /// Whether a way's test asks its service whether the sign-in holds: its
-/// `test_json_match` names a flag of [`TOKEN_VALID_KEYS`]. Such a test may
-/// say it is not signed in only because it reached nothing: Cloudflare's
-/// `cf auth whoami` says `authenticated: false` where an account sign-in's
-/// token ran out and could not be renewed, its sign-in still on disk.
-fn asks_the_service(expect: &BTreeMap<String, Value>) -> bool {
-    expect.keys().any(|path| TOKEN_VALID_KEYS.contains(&last_part(path).as_str()))
+/// `test_json_match` names a flag of [`TOKEN_VALID_KEYS`], or it signs in
+/// with a browser's session, which only the site itself can say still
+/// holds. Such a test may say it is not signed in only because it reached
+/// nothing: Cloudflare's `cf auth whoami` says `authenticated: false` where
+/// an account sign-in's token ran out and could not be renewed, its sign-in
+/// still on disk; `uber auth status` says `signedIn: false` where none of
+/// Uber's surfaces answered, its session still saved.
+fn asks_the_service(flow: AuthFlow, expect: &BTreeMap<String, Value>) -> bool {
+    flow == AuthFlow::BrowserSession || expect.keys().any(|path| TOKEN_VALID_KEYS.contains(&last_part(path).as_str()))
 }
 
 /// Whether a check failed on its manifest's `test_json_match` holding a
@@ -575,7 +587,7 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     // passing outage, in the background as in the member's own test. Not in
     // the background where the test asks its service as it runs: it says the
     // same with no network (the member's own test still ends below).
-    if json_says_signed_out(&said, !way.is_some_and(|way| asks_the_service(way.test_json_match))) {
+    if json_says_signed_out(&said, !way.is_some_and(|way| asks_the_service(way.flow, way.test_json_match))) {
         return (ProfileAuthState::Expired, false);
     }
     if (said.contains("keychain") && has(KEYCHAIN_REFUSED)) || said.contains("errsecauthfailed") || said.contains("errsecitemnotfound") {
@@ -604,14 +616,17 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     // connection stand beside it ("Failed to connect to MCP server: HTTP
     // 401"). A 403 only in the member's own test: a service answers one for
     // a rate limit or a firewall too, and no background check signs a
-    // profile out on that.
-    if answered(&said, "401") || (!background && !said.contains("rate limit") && answered(&said, "403")) {
+    // profile out on that. One that says so itself is a passing outage in
+    // any check.
+    let forbidden = answered(&said, "403");
+    let rate_limited = forbidden && has(RATE_LIMITED);
+    if answered(&said, "401") || (!background && forbidden && !rate_limited) {
         return (ProfileAuthState::Expired, false);
     }
     // A passing outage's words before a bare `401`: "timed out after 401
     // ms" beside a URL is no sign-out, nor is "AUTHENTICATE failed:
     // connection reset" (without the server's own `NO`).
-    if has(TRANSIENT) {
+    if rate_limited || has(TRANSIENT) {
         return (ProfileAuthState::Unreachable, true);
     }
     if says_401(&said) || said.contains("authenticate failed") {
@@ -1723,23 +1738,36 @@ mod tests {
 
     /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (Review 1 P1-1): `uber auth status
     /// --json` (0.1.0) asks Uber's live surfaces and says `signedIn: false`
-    /// when none answered (a network blip, a timeout, a 5xx), session saved
-    /// or not. So Uber's test is never held to that flag: in an outage the
-    /// background check of a signed-in profile passes as it did, never read
-    /// as signed out (no incident, no sign-in again). Only flags read from a
-    /// local store (wacli's `data.authenticated`, link-cli's
-    /// `0.authenticated`) are.
+    /// when none answered (a network blip, a timeout, a 5xx), and exits 0
+    /// saying the same with no session saved at all. So its test is held to
+    /// that flag, or a profile never signed in reads Connected
+    /// (`itm_01MAREKCGJRKN5HHXN12PFJNND`), but the background never reads it
+    /// as signed out (no sign-in again): a passing outage, as Cloudflare's.
+    /// The member's own test fails on it, as any other. Only flags read from
+    /// a local store (wacli's `data.authenticated`, link-cli's
+    /// `0.authenticated`) sign a profile out in the background.
     #[test]
-    fn ubers_outage_answer_never_signs_a_profile_out() {
+    fn ubers_test_fails_signed_out_and_its_outage_never_signs_a_profile_out() {
         let uber = entry("uber");
         let way = uber.manifest.way(None).expect("uber's way in");
-        assert!(way.test_json_match.is_empty(), "uber's live status is not held to its JSON: {:?}", way.test_json_match);
+        assert_eq!(way.flow, AuthFlow::BrowserSession);
+        let says = |stdout: &str| pill_proto::integrations_exec::expect_json_matches(stdout, way.test_json_match);
+        // As 0.1.0 prints each: never signed in, an outage, one surface up.
+        let never = r#"{"ok":true,"result":{"signedIn":false,"profile":"personal","account":null,"keyStoredIn":null,"savedAt":null,"surfaces":[]},"next":[{"command":"uber login","description":"Sign in"}]}"#;
         let outage = r#"{"ok":true,"result":{"signedIn":false,"savedAt":1797800000000,"surfaces":[{"ok":false},{"ok":false},{"ok":false}]}}"#;
-        assert_eq!(pill_proto::integrations_exec::expect_json_matches(outage, way.test_json_match), Ok(()), "the probe passes on its exit code");
+        assert_eq!(says(r#"{"ok":true,"result":{"signedIn":true,"savedAt":1797800000000,"surfaces":[{"ok":true},{"ok":false},{"ok":false}]}}"#), Ok(()));
+        for stdout in [never, outage] {
+            let why = says(stdout).unwrap_err();
+            assert_eq!(classify_reason(&uber, None, &why, true), (ProfileAuthState::Unreachable, true), "{why}");
+            assert_eq!(classify_reason(&uber, None, &why, false), (ProfileAuthState::Expired, false), "{why}");
+        }
         // The JSON fast path stays where the flag is local: of the built-ins
-        // held to a sign-in's own flag, Cloudflare's test alone asks its service.
-        for (id, provider, asks) in [("wacli", None, false), ("stripe-link", Some("payments"), false), ("cloudflare", Some("oauth"), true), ("cloudflare", Some("api_token"), true)] {
-            assert_eq!(asks_the_service(entry(id).manifest.way(provider).unwrap().test_json_match), asks, "{id}");
+        // held to a sign-in's own flag, Cloudflare's and Uber's tests ask
+        // their service.
+        for (id, provider, asks) in [("uber", None, true), ("wacli", None, false), ("stripe-link", Some("payments"), false), ("cloudflare", Some("oauth"), true), ("cloudflare", Some("api_token"), true)] {
+            let entry = entry(id);
+            let way = entry.manifest.way(provider).unwrap();
+            assert_eq!(asks_the_service(way.flow, way.test_json_match), asks, "{id}");
         }
         assert_eq!(entry("wacli").manifest.way(None).unwrap().test_json_match.get("data.authenticated"), Some(&serde_json::json!(true)));
         assert_eq!(entry("stripe-link").manifest.way(Some("payments")).unwrap().test_json_match.get("0.authenticated"), Some(&serde_json::json!(true)));
@@ -2103,6 +2131,8 @@ mod tests {
             "could not connect: status_code=401",
             "unable to connect: {\"statusCode\": 401}",
             "failed to connect (401 status)",
+            "failed to connect: error 401",
+            "Failed to connect to MCP server: Error: 401",
         ];
         let dojo = entry("defectdojo");
         for background in [true, false] {
@@ -2120,7 +2150,21 @@ mod tests {
             assert_eq!(classify_reason(&dojo, None, line, true), (ProfileAuthState::Unreachable, true), "{line}");
         }
         for background in [true, false] {
-            assert_eq!(classify_reason(&dojo, None, "gh: You have exceeded a secondary rate limit. Wait a few minutes before you try again. (HTTP 403)", background), (ProfileAuthState::Unreachable, true));
+            for line in [
+                "gh: You have exceeded a secondary rate limit. Wait a few minutes before you try again. (HTTP 403)",
+                "its test failed: HTTP 403: API rate limit exceeded",
+                "its test failed: {\"code\": 403, \"reason\": \"rateLimitExceeded\"}",
+                "its test failed: HTTP 403 (rate-limit reached)",
+                "its test failed: HTTP 403: rate_limit_exceeded",
+                "its test failed: HTTP 403: Too Many Requests",
+                "its test failed: HTTP 403: blocked, try again later",
+            ] {
+                assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Unreachable, true), "{line}");
+            }
+            // A refused key stays one, a rate limit's words beside it or not.
+            for line in ["its test failed: HTTP 401: too many requests with a bad key", "its test failed: Invalid API key (HTTP 403), try again"] {
+                assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Expired, false), "{line}");
+            }
         }
     }
 
@@ -2135,10 +2179,10 @@ mod tests {
 
     #[test]
     fn a_status_is_an_answer_only_right_beside_https_words() {
-        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error"] {
+        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error", "error 401", "error: 401", "error (401)"] {
             assert!(answered(said, "401"), "{said}");
         }
-        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", ""] {
+        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", "connecterror 401", "error after 401 ms", ""] {
             assert!(!answered(said, "401"), "{said}");
         }
     }

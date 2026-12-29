@@ -56,7 +56,7 @@ pub fn refusal(handoff: &HandoffPayload, newest_generation: u64, reads_only: boo
     }
     if reads_only && !target_holds_read_only {
         return Some(format!(
-            "this thread only reads, and {} cannot hold a run read-only by its own means: hand it to a harness that can (Claude Code, Codex)",
+            "this thread only reads, and {} cannot hold a run read-only by its own means: hand it to a harness that can (Claude, ChatGPT)",
             handoff.to_harness
         ));
     }
@@ -495,6 +495,11 @@ pub async fn end_drain(node: &Arc<Node>, thread: &ThreadId, slot_id: &str, chat:
     }
     crate::grants::forget_started(chat);
     node.engine.set_draining(chat, false);
+    // The pictures a purge left while it was at work go now.
+    let (on, of) = (node.clone(), thread.clone());
+    if let Err(err) = tokio::task::spawn_blocking(move || crate::retention::retry_owed_images_on(&on, Some(&of))).await {
+        tracing::warn!(%thread, slot = slot_id, error = %err, "a drained slot's pictures could not be tried again: left to the sweep");
+    }
     if let Some(key) = key {
         // Whatever still holds its key open goes before the key is refused
         // as a draining one no longer.
@@ -737,7 +742,7 @@ pub(crate) fn broken_up(text: &str, markup: &str) -> String {
 /// of).
 pub fn fork_refusal(to_harness: &str, reads_only: bool, target_holds_read_only: bool, outgoing_holds_work: bool) -> Option<String> {
     if reads_only && !target_holds_read_only {
-        return Some(format!("this thread only reads, and {to_harness} cannot hold a run read-only by its own means: hand it to a harness that can (Claude Code, Codex)"));
+        return Some(format!("this thread only reads, and {to_harness} cannot hold a run read-only by its own means: hand it to a harness that can (Claude, ChatGPT)"));
     }
     if outgoing_holds_work {
         return Some(format!("its harness still finishes work in the background for this thread: it goes on in {to_harness} once that work is done or stopped"));

@@ -22,7 +22,7 @@
 # start (PILL_HUB_REVIEW_TOKEN, a Worker secret), and serve.mjs moves it to a
 # file of its owner's alone before the hub starts.
 
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 ARG NODE_VERSION=24.22.3
 
 # ---------------------------------------------------------------- rust

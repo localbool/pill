@@ -25,6 +25,8 @@ import { readPreflight, type PinnedDeliverable } from "./preflightApproval";
 import { prAnswer } from "./prPreflight";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/pr-preflight.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** The pull request a part pins, live: its head (never the revision the ask was raised at), pressed in place. */
 export function PrPinnedCard(props: { pin: PinnedDeliverable; onOpen: () => void }): JSX.Element {
@@ -83,14 +85,14 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
     const r = await sent;
     if (r.ok) release(ask, part);
     else if (isRewrittenRefusal(r.reason)) {
-      refusedAsRewritten(ask, part, REWRITTEN);
-      return REWRITTEN;
-    } else if (isInactiveRefusal(r.reason)) return ANSWER_EARLIER;
+      refusedAsRewritten(ask, part, REWRITTEN());
+      return REWRITTEN();
+    } else if (isInactiveRefusal(r.reason)) return ANSWER_EARLIER();
     const said = settlePrAnswer(deliverable, r);
     if (r.ok && a.action === "merge" && r.output?.settled === false) setMergedOpen(true);
     // Done at the forge, the ask not settled with it: said so, never as if it were.
     if (!said && r.ok && r.output?.settled === false) {
-      const done = prDoneWord(a.action, shown?.forge_name ?? "the forge", false);
+      const done = prDoneWord(a.action, shown?.forge_name ?? t("asks.pr.forge"), false);
       setLeft(done);
       return { done };
     }

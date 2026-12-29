@@ -30,7 +30,7 @@ import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** `route.ts` as the app builds it, the device's copy it warms threads in (`./sync`) stood in for. */
+/** `route.ts` as the app builds it, the device's copy it warms threads in (`./sync`) stood in for; one file, the other languages' words (the dock's names reach them) in it. */
 async function bundle() {
   const { build } = await import("vite");
   const out = await build({
@@ -45,7 +45,7 @@ async function bundle() {
         load: (id) => (id === "\0no-sync" ? "export const the = () => ({ view() {} }); export const warm = () => {};" : null),
       },
     ],
-    build: { write: false, minify: false, target: "es2022", lib: { entry: resolve(HERE, "../src/route.ts"), formats: ["es"], fileName: "route" } },
+    build: { write: false, minify: false, target: "es2022", lib: { entry: resolve(HERE, "../src/route.ts"), formats: ["es"], fileName: "route" }, rolldownOptions: { output: { codeSplitting: false } } },
   });
   const chunks = (Array.isArray(out) ? out[0] : out).output.filter((o) => o.type === "chunk");
   assert.equal(chunks.length, 1, "one chunk");
@@ -238,8 +238,10 @@ for (const surface of SURFACES) {
       assert.deepEqual(await settled(), { asks: 2, place: "D", address: "D", behind: "T", ahead: "X", length, asking: false });
       assert.equal(dialogs.length, 2, "one dialog for each Back");
       const { log, T, D } = await page.evaluate(() => ({ log: window.t.log, T: window.t.R.hashOf(window.t.at.T), D: window.t.R.hashOf(window.t.at.D) }));
-      // The first Back's hashchange on either side of the step back; the step back's own always after the second Back;
-      // the second's on either side of the last step back.
+      // Hashchanges come in the order of their popstates, each after its own, but nothing ties one to a later popstate.
+      // The first Back's: on either side of the step back, or (a browser under load) only after the second Back, on
+      // either side of the last step back. The step back's own: always after the second Back, let go with the second's,
+      // on either side of the last step back.
       const begun = [
         [`popstate ${T}`, "answer", `hashchange ${T}`, `popstate ${D}`],
         [`popstate ${T}`, "answer", `popstate ${D}`, `hashchange ${T}`],
@@ -249,6 +251,12 @@ for (const surface of SURFACES) {
         [`popstate ${D}`, `hashchange ${D}`, `hashchange ${T}`, `hashchange ${D}`],
       ];
       const orders = begun.flatMap((b) => ended.map((e) => [...b, `popstate ${T}`, "answer", ...e]));
+      const starved = [
+        [`hashchange ${T}`, ...ended[0]],
+        [`hashchange ${T}`, ...ended[1]],
+        [`popstate ${D}`, `hashchange ${T}`, `hashchange ${D}`, `hashchange ${T}`, `hashchange ${D}`],
+      ];
+      for (const e of starved) orders.push([`popstate ${T}`, "answer", `popstate ${D}`, `popstate ${T}`, "answer", ...e]);
       if (HEARS_UNDER_DIALOGS) orders.push([`popstate ${T}`, `hashchange ${T}`, "answer", `popstate ${D}`, `popstate ${T}`, `hashchange ${D}`, `hashchange ${T}`, "answer", `popstate ${D}`, `hashchange ${D}`]);
       assert.ok(orders.some((o) => isDeepStrictEqual(o, log)), `the second Back landed before the step back's own hashchange: ${log.join(", ")}`);
       await page.evaluate(() => (window.t.off(), void history.back()));

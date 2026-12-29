@@ -36,7 +36,7 @@ const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
 const WAITS: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_RETRY_MS", "400")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -155,6 +155,11 @@ async fn a_thread_with(scratch: &Scratch, harness: &str, waits: &[(&str, &str)])
     (hub, client, node, thread, tid, node_id, key)
 }
 
+/// Told to carry on after Pill's gateway was away, blaming no provider.
+fn carries_on(turn: &StartTurn) -> bool {
+    turn.message.text.contains("Pill's gateway auth was briefly unavailable") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
 fn gateway_auth_said(ends: &[&serde_json::Value], attempt: usize) -> bool {
     let said = format!("{attempt} of {MOST}");
     ends.iter().any(|end| end.to_string().contains("Pill's gateway auth was briefly unavailable") && end.to_string().contains(&said))
@@ -199,7 +204,7 @@ async fn a_gateway_turn_refused_while_the_gateway_was_away_runs_again_and_ends_w
     shown_writing(&mut node, &tid, 1, failed(NOT_LOGGED_IN)).await;
 
     let again = a_turn(&mut node).await;
-    assert!(again.message.text.contains("Carry on"), "{:?}", again.message.text);
+    assert!(carries_on(&again), "{:?}", again.message.text);
     assert!(gateway_auth_said(&events_of(&client.events(), "thread.turn_ended", &thread), 1), "said as the gateway's");
     node.applied(&again.id).await;
     shown_writing(&mut node, &tid, 4, failed(NOT_LOGGED_IN)).await;
@@ -207,7 +212,7 @@ async fn a_gateway_turn_refused_while_the_gateway_was_away_runs_again_and_ends_w
     // Refused again: never failed as a sign-in that is wrong. Run again,
     // the second of three.
     let third = a_turn(&mut node).await;
-    assert!(third.message.text.contains("Carry on"), "{:?}", third.message.text);
+    assert!(carries_on(&third), "{:?}", third.message.text);
     assert!(gateway_auth_said(&events_of(&client.events(), "thread.turn_ended", &thread), 2));
     assert_eq!(client.thread(&thread).0["state"], "running");
     node.applied(&third.id).await;
@@ -232,7 +237,7 @@ async fn past_its_budget_a_gateway_turn_refused_every_time_fails_with_why() {
         shown_writing(&mut node, &tid, seq, failed(NOT_LOGGED_IN)).await;
         seq += 3;
         turn = a_turn(&mut node).await;
-        assert!(turn.message.text.contains("Carry on"), "run again {}: {:?}", n + 1, turn.message.text);
+        assert!(carries_on(&turn), "run again {}: {:?}", n + 1, turn.message.text);
     }
     node.applied(&turn.id).await;
     shown_writing(&mut node, &tid, seq, failed(NOT_LOGGED_IN)).await;
@@ -278,13 +283,44 @@ async fn a_restart_keeps_the_gateway_turns_count_and_waits_for_the_gateway() {
     assert_eq!(client.thread(&thread).0["state"], "running", "never failed for waiting");
     let _gateway = gateway_back(&hub).await;
     let third = a_turn(&mut node).await;
-    assert!(third.message.text.contains("Carry on"), "{:?}", third.message.text);
+    assert!(carries_on(&third), "{:?}", third.message.text);
     node.applied(&third.id).await;
     shown_writing(&mut node, &tid, seq, failed(NOT_LOGGED_IN)).await;
     // Past three in a row, across the restart: it fails.
     let row = at_rest(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "failed", "{row}");
     no_turn(&mut node).await;
+}
+
+/// A hub restarted before the run again began has lost the carry-on it
+/// held in memory: told again under the same id, still as the gateway's
+/// fault, never its provider's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_before_the_gateway_turns_run_again_began_still_blames_no_provider() {
+    let scratch = Scratch::new("gateway-auth-restart-carry");
+    let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread(&scratch, ON_API).await;
+    let gateway = gateway_back(&hub).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown_writing(&mut node, &tid, 1, failed(NOT_LOGGED_IN)).await;
+    // The run again is sent; the node never takes it, and the hub restarts.
+    let again = a_turn(&mut node).await;
+    assert!(carries_on(&again), "{:?}", again.message.text);
+    drop(node);
+    drop(gateway);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let _gateway = gateway_back(&hub).await;
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let carried = a_turn(&mut node).await;
+    assert!(carries_on(&carried), "{:?}", carried.message.text);
+    assert_eq!(carried.message.id, again.message.id, "the carry-on restored under its own id");
+    node.applied(&carried.id).await;
+    shown(&mut node, &tid, 4, ended(TurnOutcome::Completed)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
 }
 
 /// On its own account (Claude Code with no sign-in set up at the hub: the

@@ -6,6 +6,8 @@
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
 import type { ThreadSearch } from "./useThreadSearch";
 import "./search.css";
 
@@ -14,21 +16,21 @@ export function OriginReturnStrip(props: { find: ThreadSearch }): JSX.Element {
   return (
     <Show when={f.origin()}>
       {(o) => (
-        <nav class="tf-strip" aria-label="Linked threads" data-find-skip="">
+        <nav class="tf-strip" aria-label={t("thread.search.linkedThreads")} data-find-skip="">
           <button type="button" class="u-btn quiet tf-back" onClick={() => f.returnToOrigin()}>
             <Ic i="i-back" class="u-ic" />
             <span class="tf-back-t">
-              Return to <span class="tf-back-o">{o().title || "origin"}</span>
+              {t("thread.search.returnTo")} <span class="tf-back-o">{o().title || t("thread.search.origin")}</span>
             </span>
           </button>
           <span class="tf-strip-n num">
-            <span class="sr">{`Thread ${f.threadPlace().at} of ${f.threadPlace().of}`}</span>
-            <span aria-hidden="true">{`Thread ${f.threadPlace().at} / ${f.threadPlace().of}`}</span>
+            <span class="sr">{t("thread.search.threadOf", { at: String(f.threadPlace().at), of: String(f.threadPlace().of) })}</span>
+            <span aria-hidden="true">{t("thread.search.threadAt", { at: String(f.threadPlace().at), of: String(f.threadPlace().of) })}</span>
           </span>
-          <button type="button" class="u-ib tf-strip-b" aria-label="Previous thread" title="Previous thread (Alt+↑)" disabled={f.threadPlace().of < 2} onClick={() => f.stepThread(false)}>
+          <button type="button" class="u-ib tf-strip-b" aria-label={t("thread.search.previous")} title={t("thread.search.previousKey")} disabled={f.threadPlace().of < 2} onClick={() => f.stepThread(false)}>
             <Ic i="i-upc" class="u-ic" />
           </button>
-          <button type="button" class="u-ib tf-strip-b" aria-label="Next thread" title="Next thread (Alt+↓)" disabled={f.threadPlace().of < 2} onClick={() => f.stepThread(true)}>
+          <button type="button" class="u-ib tf-strip-b" aria-label={t("thread.search.next")} title={t("thread.search.nextKey")} disabled={f.threadPlace().of < 2} onClick={() => f.stepThread(true)}>
             <Ic i="i-down" class="u-ic" />
           </button>
         </nav>

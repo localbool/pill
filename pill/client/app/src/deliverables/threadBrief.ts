@@ -5,17 +5,22 @@
 //
 // What the member reads (the facts and the instruction) names the file as they know it: its name, its revision's
 // number, the notice's title, the part picked. Ids and the file's place on a machine go in the brief's `context`,
-// sent with Start for the agent and never drawn. Pure but for `seedNewDraft`, which writes the new thread's draft.
+// sent with Start for the agent and never drawn. All that goes with Start (the kind, the subject, the facts, the
+// instruction) is in English whatever the app speaks (`inEnglish.ts`); the thread's name and the composer's question are
+// the app's own. Pure but for `seedNewDraft`, which writes the new thread's draft.
 
 import type { Brief, DeliverableCarry } from "../route";
 import { describeSelector, type DeliverableSelector } from "./types";
 import { draftOf, keepDictated, keepDraft, newDraftKey } from "../drafts";
 import { readDictationSignature } from "../dictation/signature";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
+import { inEnglish } from "./inEnglish";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** The part picked, in words, unless it is the whole file (which says nothing a name does not). */
-const selectionWords = (s: DeliverableSelector | null | undefined): string => (s && s.kind !== "whole" ? describeSelector(s) : "");
+/** The part picked, as the agent reads it, unless it is the whole file (which says nothing a name does not). */
+const selectionWords = (s: DeliverableSelector | null | undefined): string => (s && s.kind !== "whole" ? describeSelector(s, inEnglish) : "");
 
 /** What a brief about a deliverable is made from: the ids go only into what is never drawn. */
 export interface DeliverableBriefInput {
@@ -37,7 +42,7 @@ export interface DeliverableBriefInput {
   /** How many replies wait on its notes, written on Start. */
   queuedReplies?: number;
   /** Unreturned member edits on it (UN-1), carried to the new thread on Start. */
-  edits?: { fromRevision: string; headline?: string } | null;
+  edits?: { fromRevision: string; headline?: string; headlineSent?: string } | null;
 }
 
 /** A new thread about a deliverable: the brief the composer carries until Start. */
@@ -48,7 +53,7 @@ export function deliverableBrief(i: DeliverableBriefInput): Brief {
   const drafts = i.draftIds?.length ?? 0;
   const replies = Math.max(0, i.queuedReplies ?? 0);
   const edits = i.edits ?? null;
-  const notes = [drafts ? plural(drafts, "draft", "drafts") : "", replies ? plural(replies, "reply", "replies") : "", edits ? edits.headline || "edits" : ""].filter(Boolean).join(" · ");
+  const notes = [drafts ? plural(drafts, "draft", "drafts") : "", replies ? plural(replies, "reply", "replies") : "", edits ? edits.headlineSent || edits.headline || "edits" : ""].filter(Boolean).join(" · ");
   const facts: Array<[string, string]> = [["Deliverable", name]];
   if (seq) facts.push(["Revision", `Rev ${seq}`]);
   const title = i.notice?.title?.trim();
@@ -75,12 +80,13 @@ export function deliverableBrief(i: DeliverableBriefInput): Brief {
       : undefined;
   return {
     project: i.project,
+    // Read back from the sent message (`thread/brief.ts` `briefDeliverable`): the same in every language.
     kind: "Deliverable",
     subject: name,
-    title: name,
+    title: i.name.trim() || t("deliverables.brief.untitled"),
     facts,
     instruction: lines.join(" "),
-    prompt: "What should the agent do with it?",
+    prompt: t("deliverables.brief.askIt"),
     context: `${!i.refLabel || i.refLabel === "Deliverable" ? "References for the deliverable tools" : "References"}:\n${refs.join("\n")}`,
     contextNote: null,
     ...(carry ? { deliverableCarry: carry } : {}),
@@ -114,10 +120,10 @@ export function noticeFilesBrief(i: NoticeFilesBriefInput): Brief {
     project: i.project,
     kind: "Deliverables",
     subject: title || many,
-    title: title || many,
+    title: title || t(i.files.length === 1 ? "deliverables.brief.fileOne" : "deliverables.brief.fileMany", { n: String(i.files.length) }),
     facts,
     instruction: `Read the ${many} delivered${title ? ` with "${title}"` : ""}, then do what I ask.`,
-    prompt: "What should the agent do with them?",
+    prompt: t("deliverables.brief.askThem"),
     context: `References for the deliverable tools:\n${refs.join("\n")}`,
     contextNote: null,
   };
@@ -153,7 +159,7 @@ export function fileBrief(i: FileBriefInput): Brief {
     title: name,
     facts,
     instruction: `Read "${name}"${machine ? ` on ${machine}` : ""}${picked ? `, starting at ${picked}` : ""}, then do what I ask.`,
-    prompt: "What should the agent do with it?",
+    prompt: t("deliverables.brief.askIt"),
     context: `References for the file tools:\n${refs.join("\n")}`,
     contextNote: null,
   };

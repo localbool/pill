@@ -10,10 +10,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const C = await load("settings/channelPlugins", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A file's code with its comments taken out, so a word in a comment never passes for one on screen. */
 const code = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -71,28 +72,26 @@ test("R2: three tabs, Requests with its count in its name, Approved with none, t
   const a = code("assistant/Assistant.tsx");
   assert.match(a, /lines: "Channels and routines"/);
   assert.doesNotMatch(a, /Channels & routines/);
-  assert.match(a, /<span class="sr">, <\/span>\s*\{waiting\(\)\}\s*<span class="sr"> waiting<\/span>/, "Requests, 3 waiting");
+  assert.match(a, /<span class="sr">, <\/span>\s*\{waiting\(\)\}\s*<span class="sr">\{" "\}waiting<\/span>/, "Requests, 3 waiting");
   assert.doesNotMatch(a, /counts\(\)\[/, "the shipped count beside Approved goes");
-  assert.match(a, /<span class="atl-l">\{label\[t\]\}<\/span>\s*<span class="atl-s" aria-hidden="true">\s*Channels\s*<\/span>/, "Channels on the phone, read in full");
+  assert.match(a, /<span class="atl-l">\{label\[x\]\}<\/span>\s*<span class="atl-s" aria-hidden="true">\s*Channels\s*<\/span>/, "Channels on the phone, read in full");
   const css = source("design/assistant.css");
   assert.match(css, /\.asx\.aphn \.atabs \.atl-l\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\)/, "the full name stays for a screen reader");
   assert.match(css, /\.asx\.aphn \.atabs\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/, "three equal segments");
   assert.match(css, /\[data-slot=tabs-tab\]\{justify-content:center;min-height:44px/);
 });
 
-test("R2: the Assistant's model lives in the bar, right before Pre-approve; the phone's root has its name in the bar and no Back", () => {
+test("R2: the Assistant's model lives in the bar, right before Pre-approve; the phone's root has its name in the bar alone", () => {
   const a = code("assistant/Assistant.tsx");
   const bar = a.slice(a.indexOf("const bar = (tabs"), a.indexOf("return (\n    <AssistantContext"));
   assert.ok(bar.indexOf("<AssistantModelPicker") > 0 && bar.indexOf("<AssistantModelPicker") < bar.indexOf("Pre-approve"), "model, then Pre-approve");
   assert.ok(bar.indexOf("{tabs}") > bar.indexOf("<h1") && bar.indexOf("{tabs}") < bar.indexOf("<AssistantModelPicker"), "name, tabs, model");
-  // Beside the sidebar's own Back (desktop and iPad), none of its own (`detailBack`, #38479); the root's is a pop-out's
-  // alone (`rootBack`, phone-root-back.test.mjs).
-  assert.match(bar, /<Show when=\{ctx\.detail\(\) \? detailBack\(\) : rootBack\(\)\}>\s*<button type="button" class="ib" aria-label=\{backName\(\)\} title=\{backName\(\)\}/, "Back from what is open, and from the root in a pop-out alone, named for where it goes");
-  assert.match(a, /goBack\(listPlace\(\)\);/, "the app's one Back: where it was opened from, else the tab's list");
-  assert.doesNotMatch(bar, /setDrawer\(true\)/, "the root is a root screen: no Back to a drawer");
+  assert.match(bar, /<ScreenTrail frame=\{\(\) => \(\{ assistant: !ctx\.detail\(\) \}\)\} onGo=\{goUp\} \/>/, "what is open alone stands under the Assistant's list; beside it, the list is on screen");
+  assert.doesNotMatch(bar, /i-back/, "no Back");
+  assert.doesNotMatch(bar, /setDrawer\(true\)/, "the root is a root screen: never a drawer");
   assert.match(bar, /when=\{stack\(\)\}/, "under 832px of pane Pre-approve is an icon button with the same name");
   assert.match(bar, /aria-label="Pre-approve"/);
-  assert.match(a, /phone\(\) && ctx\.detail\(\) && shown\(\) \? shown\(\) : "Assistant"/, "a pushed page's bar names what is shown");
+  assert.match(a, /ctx\.detail\(\) && shown\(\) \? shown\(\) : "Assistant"/, "a pushed page's bar names what is shown");
 });
 
 test("W2: the wizard is drawn in place of the tabs at its addresses", () => {
@@ -248,8 +247,8 @@ test("Assistant 2: Attach a plugin and Create a plugin with an agent keep their 
   assert.doesNotMatch(lines, /"thread\.create"|"thread\.send"/, "the page makes no thread and sends nothing");
   assert.match(lines, /say\(`\$\{attached \|\| "The plugin"\} attached`\)/, "attached: a toast, then the new plugin's page");
   const attach = code("settings/AttachPlugin.tsx");
-  assert.match(attach, /export const NOT_ATTACHED = "The hub did not attach it\. Try again\.";/);
-  assert.match(attach, /setWhy\(hubWords\(\(a as \{ reason\?: unknown \}\)\.reason, NOT_ATTACHED\)\)/, "the hub's own reason when it sends one");
+  assert.match(attach, /export const NOT_ATTACHED = \(\) => "The hub did not attach it\. Try again\.";/);
+  assert.match(attach, /setWhy\(hubWords\(\(a as \{ reason\?: unknown \}\)\.reason, NOT_ATTACHED\(\)\)\)/, "the hub's own reason when it sends one");
   assert.doesNotMatch(attach, /"Not attached"/);
   assert.match(attach, /"Couldn't check it\. Try again\."/, "no answer, as shipped");
   assert.match(attach, /disabled=\{!current\(\)\?\.ok \|\| attaching\(\)\}/, "Attach is off until every check passed");

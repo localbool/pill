@@ -36,7 +36,7 @@ pub fn kept_refusal(old: &Entry, new: &Entry, connection: Option<&IntegrationCon
     }
     if !profiles.is_empty() {
         if servers(was) != servers(now) {
-            says("its server's address".into());
+            says(SERVER_ADDRESS.into());
         }
         if !same_folders(was, now) {
             says("how its profiles are kept apart (`profiles`)".into());
@@ -69,6 +69,9 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
         return vec![named(provider)];
     }
     let mut changed = Vec::new();
+    if moved(old, new, profile) {
+        changed.push(SERVER_ADDRESS.to_owned());
+    }
     let kept = secrets_of(was, provider);
     let asked = secrets_of(now, provider);
     changed.extend(kept.iter().filter(|(name, held)| asked.get(*name) != Some(held)).map(|(name, _)| format!("the secret `{name}`")));
@@ -98,6 +101,22 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
     changed
 }
 
+/// What a changed hosted server's address is named.
+const SERVER_ADDRESS: &str = "its server's address";
+
+/// Whether what `profile` is kept with leads to another hosted server under
+/// `new`: the same address can, where an option it names says another part of
+/// the host. Read as the hub reads it to call ([`Entry::kept_fields`]). One
+/// that led nowhere has none to lose; one that leads nowhere now is refused by
+/// what it is asked for.
+fn moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
+    let at = |entry: &Entry| {
+        let servers = entry.remote_mcp_endpoints(profile.provider.as_deref(), &entry.kept_fields(Some(profile))).ok()?;
+        Some(servers.into_iter().map(|server| (server.id, server.url)).collect::<Vec<_>>())
+    };
+    at(old).zip(at(new)).is_some_and(|(was, now)| was != now)
+}
+
 /// The hosted servers a sign-in is sent to, each by its id where there are
 /// several.
 fn servers(manifest: &IntegrationManifest) -> Vec<(&str, &str)> {
@@ -115,6 +134,7 @@ fn same_folders(was: &IntegrationManifest, now: &IntegrationManifest) -> bool {
         && was.profile_env_var == now.profile_env_var
         && was.config_dir_env == now.config_dir_env
         && was.config_dir_scope == now.config_dir_scope
+        && was.session_scope_env == now.session_scope_env
         && was.isolate_home == now.isolate_home
         && was.config_dir_flag == now.config_dir_flag
         && was.profile_flag == now.profile_flag
@@ -187,6 +207,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         args,
         remote_mcp_url: _,
         remote_mcp_servers: _,
+        remote_mcp_values,
         // Told apart under `other`, by its place alone.
         remote_mcp_headers: _,
         env_overrides,
@@ -205,6 +226,12 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         secret_envs,
         sign_ins,
     } = execution_of(manifest);
+    // Each address, then what the manifest fills it in with: a choice that
+    // leads to another host changes the server as another address does.
+    let mut server: Vec<String> = servers(manifest).into_iter().map(|(id, url)| if id.is_empty() { url.to_owned() } else { format!("{id} {url}") }).collect();
+    server.extend(remote_mcp_values.iter().map(|value| {
+        format!("{{{}}} {}: {}", value.name, if value.chosen { "is one of" } else { "starts as" }, line_of(&value.values))
+    }));
     let set = |vars: &BTreeMap<String, String>| vars.iter().map(|(name, value)| line_of([&format!("{name}={value}")])).collect::<Vec<_>>();
     let program: Vec<&String> = command.iter().chain(&args).collect();
     let mut variables = set(&env_overrides);
@@ -245,7 +272,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
     vec![
         ("mode", vec![mode]),
         ("program", if program.is_empty() { Vec::new() } else { vec![line_of(program)] }),
-        ("server", servers(manifest).into_iter().map(|(id, url)| if id.is_empty() { url.to_owned() } else { format!("{id} {url}") }).collect()),
+        ("server", server),
         ("network", network),
         ("other_machines", other_machines),
         ("helpers", exec_helpers),
@@ -385,7 +412,7 @@ fn rest_of_triggers(triggers: Option<&Value>) -> BTreeMap<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{manifest, mcp_manifest};
+    use super::super::tests::{manifest, mcp_manifest, remote_manifest};
     use super::super::custom_entry;
     use super::*;
     use crate::integrations::catalog;
@@ -437,6 +464,55 @@ mod tests {
         // What it may keep of an answer is no word of it, and is named.
         let kept = with(&was, |m| m["triggers"][0]["field_allowlist"] = json!(["id", "state"]));
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
+    }
+
+    /// A hosted plugin whose region picks its server's host, `tld` Europe's.
+    fn regional(tld: &str) -> Value {
+        with(&remote_manifest("com.example.books"), |m| {
+            m["runtime"]["remote_mcp_url"] = json!("https://books.example.{region.tld}/mcp");
+            m["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": [{ "name": "region", "label": "Region", "type": "select", "default": "us", "options": [
+                { "value": "us", "label": "United States", "vars": { "tld": "com" } },
+                { "value": "eu", "label": "Europe", "vars": { "tld": tld } }
+            ] }] });
+            m["permissions"]["network"] = json!(["books.example.com", "books.example.eu"]);
+        })
+    }
+
+    /// A choice that sends a hosted server's address to another host is said
+    /// under `server`, not only by its place in the manifest; and another
+    /// host its sign-in may use, under `network` and `sign_ins`.
+    #[test]
+    fn a_choice_that_leads_to_another_host_is_said_as_the_servers() {
+        let was = entry(&regional("eu"));
+        let all = changes(&was, &entry(&regional("example.net")));
+        assert_eq!((&change(&all, "server").added[..], &change(&all, "server").removed[..]), (&["{region.tld} is one of: com example.net".to_owned()][..], &["{region.tld} is one of: com eu".to_owned()][..]));
+        assert!(changes(&was, &was).is_empty());
+
+        let wider = entry(&with(&regional("eu"), |m| m["permissions"]["network"] = json!(["books.example.com", "books.example.eu", "login.example.org", "*.example.net"])));
+        let all = changes(&was, &wider);
+        assert_eq!(change(&all, "network").added, ["login.example.org", "*.example.net"]);
+        let said = change(&all, "sign_ins");
+        assert!(said.added.len() == 1 && said.added[0].contains(r#""sign_in_hosts":["login.example.org","*.example.net"]"#) && !said.removed[0].contains("sign_in_hosts"), "{said:?}");
+    }
+
+    /// The same address, and the same choice kept, may lead to another host:
+    /// a kept profile is never sent there. One whose choice leads where it
+    /// did is.
+    #[test]
+    fn a_kept_choice_that_would_lead_to_another_host_is_refused() {
+        let (was, now) = (entry(&regional("eu")), entry(&regional("example.net")));
+        let refused = |new: &Entry, fields: Value| kept_refusal(&was, new, None, &[profile(None, fields)]);
+        let why = refused(&now, json!({ "region": "eu" })).expect("refused");
+        assert!(why.contains("changes its server's address, which") && why.contains("remove the plugin, then add it again"), "{why}");
+        // A value kept that the plugin no longer asks for hides nothing.
+        assert!(refused(&now, json!({ "region": "eu", "old": "x" })).is_some_and(|why| why.contains("its server's address")));
+        assert_eq!(refused(&now, json!({ "region": "us" })), None, "its own choice leads where it did");
+        assert_eq!(refused(&now, json!({})), None, "so does the default it is left to");
+        assert_eq!(refused(&was, json!({ "region": "eu" })), None);
+        assert_eq!(kept_refusal(&was, &now, None, &[]), None, "nobody is sent there");
+        // The default's own host counts for one that chose nothing.
+        let moved = entry(&with(&regional("eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
+        assert!(refused(&moved, json!({})).is_some_and(|why| why.contains("its server's address")));
     }
 
     #[test]
@@ -523,9 +599,10 @@ mod tests {
         assert_eq!(kept_refusal(&old, &with(&|_| {}), None, &kept), None);
         let binding = json!({ "subcommand": ["session", "start"], "flag": "--browser", "field": "browser_id" });
         let config = json!({ "flag": "--config", "entries": { "token": { "secret": "token" } } });
-        let changes: [(&str, Change<'_>); 4] = [
+        let changes: [(&str, Change<'_>); 5] = [
             ("config_dir_flag", &|spec| spec.config_dir_flag = Some("--config-dir".into())),
             ("profile_flag", &|spec| spec.profile_flag = Some("--profile".into())),
+            ("session_scope_env", &|spec| spec.session_scope_env = Some("EXAMPLE_SCOPE".into())),
             ("arg_bindings", &|spec| spec.arg_bindings = vec![serde_json::from_value(binding.clone()).unwrap()]),
             ("secret_config_file", &|spec| spec.secret_config_file = Some(serde_json::from_value(config.clone()).unwrap())),
         ];

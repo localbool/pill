@@ -1187,6 +1187,36 @@ impl Link {
         self.wake.notify_one();
     }
 
+    /// An account to verify, on the line that stands or not at all: its
+    /// address signs whoever opens it in, so none waits for a later line,
+    /// whose hub may be another, or for a thread whose account is signed in
+    /// again by then ([`Self::let_go_verifications`]).
+    pub fn verification(&self, frame: pill_proto::verification::VerificationRequiredFrame) {
+        let mut loose = self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Under the lock: a line that goes down from here on lets go of it.
+        if !self.connected() {
+            return;
+        }
+        if loose.len() >= LOOSE_LIMIT {
+            loose.pop_front();
+        }
+        loose.push_back(NodeFrame::VerificationRequired(frame));
+        drop(loose);
+        self.wake.notify_one();
+    }
+
+    /// Lets go of every account to verify not sent yet: its line is over.
+    fn let_go_verifications(&self) {
+        self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|frame| !matches!(frame, NodeFrame::VerificationRequired(_)));
+    }
+
+    /// The line is down. Whether it was up.
+    fn line_down(&self) -> bool {
+        let was = self.connected.swap(false, Ordering::AcqRel);
+        self.let_go_verifications();
+        was
+    }
+
     /// Takes every call `call` of the hub's tools ([`NodeFrame::ToolCall`])
     /// still waiting in the loose frames out of them, unsent: a call nobody
     /// waits for any longer is never put on the line, and a call sent again
@@ -1688,7 +1718,7 @@ pub async fn run(node: Arc<Node>) {
         }
         node.link.alerts.lost();
         crate::lifeline::hub_lost();
-        let welcomed = node.link.connected.swap(false, Ordering::AcqRel);
+        let welcomed = node.link.line_down();
         // What the hub acknowledged stays kept by age from now until a hub
         // welcomes the node again: one put back to an earlier copy while
         // it was away is sent what it lost.
@@ -2156,7 +2186,7 @@ where
     struct Disconnected<'a>(&'a Arc<Node>);
     impl Drop for Disconnected<'_> {
         fn drop(&mut self) {
-            self.0.link.connected.store(false, Ordering::Release);
+            self.0.link.line_down();
             // As [`run`]'s: kept by age until the next welcome.
             self.0.store().line_lost(now_ms());
         }
@@ -2239,11 +2269,18 @@ fn threads_dir(data: &std::path::Path) -> Option<String> {
     pill_proto::threads_dir_ok(real.to_str()?)
 }
 
+/// The person's home folder as this node writes `~/` out
+/// ([`crate::sessions::expand`]): as it is named, links not followed. Said in
+/// its hello when the hub would take it ([`pill_proto::home_ok`]).
+fn home() -> Option<String> {
+    pill_proto::home_ok(crate::harness_tools::real_home().to_str()?)
+}
+
 /// What this node says it can do in its hello: every one of
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
 /// (`sandbox`: a sandbox server's link, or [`crate::node::Shared::in_sandbox`]);
-/// `vault_card_fill`, `vault_login_fill`, `vault_fill_frame_host` and
+/// `vault_card_fill`, `vault_login_fill`, `vault_login_anywhere`, `vault_fill_frame_host` and
 /// `oauth_capture` likewise, only
 /// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
 /// cloud sandbox (a headless one syncs a local password file too).
@@ -2264,8 +2301,10 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // a cloud sandbox or a headless server.
     if can_reveal && !sandbox {
         features.push(pill_proto::vault::VAULT_CARD_FILL_FEATURE.to_owned());
-        // A vaulted login's field likewise, origin-pinned (VS-1).
+        // A vaulted login's field likewise (VS-1): into any secure page its
+        // owner allows, or through computer use.
         features.push(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE.to_owned());
+        features.push(pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE.to_owned());
         // Either in the frame of the page it names.
         features.push(pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE.to_owned());
     }
@@ -2404,6 +2443,7 @@ where
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
         threads_dir: threads_dir(&config.data),
+        home: home(),
     });
     send_within(&mut sink, Message::Text(serde_json::to_string(&hello)?), &progress, WRITE_TIMEOUT).await?;
 
@@ -2439,6 +2479,17 @@ where
     crate::spotlight::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
     // A message of the system's is sent as one only to a hub that reads it.
     node.link.set_hub_speaks_system_message(welcome.features.iter().any(|feature| feature == pill_proto::wire::SYSTEM_MESSAGE_FEATURE));
+    // An account to verify is said only to a hub that reads it, on the line
+    // as it stands: its address is never kept here for a later one.
+    let verifies = welcome.features.iter().any(|feature| feature == pill_proto::verification::VERIFICATION_REQUIRED_FEATURE);
+    let weak = Arc::downgrade(node);
+    node.shared.send_verifications_to(verifies.then(|| -> crate::node::VerificationsTo {
+        Box::new(move |frame| {
+            if let Some(node) = weak.upgrade() {
+                node.link.verification(frame);
+            }
+        })
+    }));
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
@@ -2805,6 +2856,7 @@ fn line_up(node: &Node) {
     // subscribes again on this line, and the hub has none until one does.
     node.terminals.welcomed();
     link.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    link.let_go_verifications();
     link.connected_at.store(now_ms(), Ordering::Release);
     link.connected.store(true, Ordering::Release);
 }
@@ -3648,6 +3700,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The home a node says is the one it reads `~/` from; none that the hub
+    /// would not take.
+    #[test]
+    fn a_node_says_the_home_it_reads_from() {
+        let set = |home: &str| crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = Some(home.into()));
+        set("/Users/ana/");
+        let said = home().expect("it is one");
+        assert_eq!(said, "/Users/ana");
+        let folder = crate::sessions::expand("~/.codex/sessions");
+        assert!(pill_proto::same_folder("~/.codex/sessions", folder.to_str().unwrap(), &said));
+        for none in ["/", "ana"] {
+            set(none);
+            assert_eq!(home(), None, "{none:?}");
+        }
+        crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = None);
+    }
+
     /// #36562 R1-N2 (#36848): a welcome from a hub that carries MCP
     /// servers says so, takes the servers whose `initialize` went
     /// unanswered on the last line, and clears their cooldowns; one from a
@@ -3705,11 +3774,11 @@ mod tests {
 
     /// A machine that holds a call from elsewhere, the hosts it names too.
     fn whole(net: crate::integration_egress::Net) -> Option<crate::integration_egress::Holds> {
-        Some(crate::integration_egress::Holds { net, hosts: true })
+        Some(crate::integration_egress::Holds { net, hosts: true, browser: false })
     }
 
     /// Windows without its administrator setup: an offline call alone.
-    const OFFLINE_ALONE: Option<crate::integration_egress::Holds> = Some(crate::integration_egress::Holds { net: crate::integration_egress::Net::AppContainer, hosts: false });
+    const OFFLINE_ALONE: Option<crate::integration_egress::Holds> = Some(crate::integration_egress::Holds { net: crate::integration_egress::Net::AppContainer, hosts: false, browser: false });
 
     /// `files_reveal` is said only by a machine with a desktop, never by a
     /// cloud sandbox; every other feature always.
@@ -3742,7 +3811,7 @@ mod tests {
         let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
         assert_eq!(hello_features(false, false, None, false), headless);
         let desktop = hello_features(false, true, None, false);
-        assert_eq!(desktop.len(), always.len() + 7);
+        assert_eq!(desktop.len(), always.len() + 8);
         assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
@@ -3786,6 +3855,8 @@ mod tests {
         assert!(!WIRE_FEATURES.contains(&login) && !WIRE_FEATURES.contains(&sync));
         let says = |sandbox, reveal, feature: &str| hello_features(sandbox, reveal, None, false).iter().any(|f| f == feature);
         assert!(says(false, true, login) && !says(false, false, login) && !says(true, true, login));
+        let anywhere = pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&anywhere) && says(false, true, anywhere) && !says(false, false, anywhere) && !says(true, true, anywhere));
         assert!(says(false, true, sync) && says(false, false, sync) && !says(true, true, sync) && !says(true, false, sync));
         // A live fetch (VS-1R3) wherever a sync runs, never in a sandbox.
         let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE;
@@ -3904,6 +3975,24 @@ mod tests {
         }
     }
 
+    /// `integration_remote_browser` is said only where a browser can be held:
+    /// macOS, and Linux in namespaces of its own. Never by Windows, by Linux
+    /// held by ports alone, by a machine that holds no call or by every one.
+    #[test]
+    fn a_held_browser_is_said_only_where_it_can_be_held() {
+        use crate::integration_egress::{Holds, Net};
+        let browser = pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&browser) && pill_proto::wire::known_features().contains(&browser));
+        let says = |confines| hello_features(false, true, confines, false).iter().any(|feature| feature == browser);
+        for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp, Net::AppContainer] {
+            for hosts in [false, true] {
+                assert!(!says(Some(Holds { net, hosts, browser: false })), "{net:?}");
+                assert_eq!(says(Some(Holds { net, hosts, browser: true })), hosts && matches!(net, Net::Seatbelt | Net::UserNetns), "{net:?} {hosts}");
+            }
+        }
+        assert!(!says(None));
+    }
+
     fn thread(n: u8) -> ThreadId {
         ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()
     }
@@ -3965,6 +4054,36 @@ mod tests {
         let NodeFrame::CuaPip(second) = link.take_pip().unwrap() else { panic!("a picture") };
         assert_eq!(second.thread_id, thread(2));
         assert!(link.take_pip().is_none());
+    }
+
+    /// An account to verify goes on the line it was said on or on none: its
+    /// address is never kept for the next line, whose hub may be another.
+    /// What else waits is kept as ever.
+    #[test]
+    fn an_account_to_verify_never_waits_for_another_line() {
+        let link = Link::new();
+        let asks = || pill_proto::verification::VerificationRequiredFrame {
+            thread: thread(1),
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        };
+        let waits = || link.loose.lock().unwrap().iter().filter(|frame| matches!(frame, NodeFrame::VerificationRequired(_))).count();
+        link.verification(asks());
+        assert!(link.loose_sent(), "none is kept while the line is down");
+        link.connected.store(true, Ordering::Release);
+        link.verification(asks());
+        link.verification(asks());
+        link.send(NodeFrame::Applied(pill_proto::wire::Applied { id: "x".into(), ok: true, error: None, stopped: false, rotated: false }));
+        assert_eq!(waits(), 2);
+        assert!(link.has_urgent(&None));
+        assert!(link.line_down());
+        assert_eq!(waits(), 0, "gone with its line");
+        assert_eq!(link.loose.lock().unwrap().len(), 1, "and it alone");
+        assert!(!link.line_down());
+        link.verification(asks());
+        assert_eq!(waits(), 0);
     }
 
     /// A terminal's live events are urgent and go in order, none while the

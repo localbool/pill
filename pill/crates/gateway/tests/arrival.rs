@@ -137,14 +137,15 @@ impl Credentials for SlowCredentials {
     }
 }
 
-/// Reads an answer's head from a raw connection and gives its status: 0
-/// if none came within `ms`.
+/// Reads a whole streamed answer from a raw connection, to the chunk that
+/// ends it, and gives its status: 0 if it did not all come within `ms`. A
+/// caller that hangs up any sooner has left, and is recorded so.
 async fn read_status(stream: &mut (impl tokio::io::AsyncRead + Unpin), ms: u64) -> u16 {
     use tokio::io::AsyncReadExt;
     let until = Instant::now() + Duration::from_millis(ms);
     let mut got = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
-    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !got.ends_with(b"\r\n0\r\n\r\n") {
         let Some(left) = until.checked_duration_since(Instant::now()) else {
             return 0;
         };

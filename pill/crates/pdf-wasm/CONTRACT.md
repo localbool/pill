@@ -94,6 +94,20 @@ An empty op list returns the input bytes unchanged (`mode: "unchanged"`).
 | `set_pages` | `order: number[]` (indices into the pages as they are now; repeat = duplicate, omit = delete) | `SetPages` |
 | `redact` | `areas: [{page, rects: Rect[]}], fill? ([0,0,0])` | `Redact` (true removal, forces rewrite) |
 
+A text box's words are drawn in Helvetica, which has Windows-1252: ASCII,
+Latin-1 and `€ ‚ ƒ „ … † ‡ ˆ ‰ Š ‹ Œ Ž ‘ ’ “ ” • – — ˜ ™ š › œ ž Ÿ`, and line
+breaks. Any other letter is refused (`op_failed`, "no font on this system has
+'→' (U+2192) for a text box"), the same whether `text_box` places the box,
+`edit_note` changes its words or `move_annot` draws it again, and the same
+before and after the stamps' faces are in (`add_bundled_font`): they never lend
+a text box a letter. So a box another program saved with such a letter can be
+removed or given other words, not moved. A box in another standard font takes
+the same letters; one in Symbol or ZapfDingbats, the characters U+0020 to
+U+00FF, each drawn as that code of the font. The 17 of these letters Darkline
+doesn't set itself (`š`, `œ` and the like) need a Latin-1 letter the words
+don't use, so words with nearly all of Latin-1 can be refused one. A `note`
+takes any text.
+
 A text, drop-down or list field's words are drawn in the form's own font, or,
 where that lacks any of them, all in one face compiled in and embedded as a
 subset: Liberation Sans (Greek, Cyrillic, Hebrew, more of Latin), then Vazirmatn
@@ -183,3 +197,50 @@ Graphics-only changes are not compared in Phase 1 (`graphics: false`).
   "summary": { "changed_pages": 1, "added_pages": 1, "removed_pages": 0, "changes": 5 }
 }
 ```
+
+## Crash traces
+
+The module ships without its functions' names (the wasm `name` section), so a
+trap's stack has numbers: `wasm-function[1234]:0xabcdef`. The names are in
+`symbols/`, made with the module and never downloaded. The worker writes the
+stack to the browser's console ("The PDF engine stopped") and nowhere else:
+Pill sends no crash reports. To read one, check out the commit the app was
+built from, then:
+
+```sh
+python3 -I crates/pdf-wasm/scripts/symbols.py trace trace.txt
+```
+
+It needs no build. The names are taken out after wasm-bindgen, which renumbers
+the functions, and sit after the code: every number and offset stays what it
+was. `tests/trace_smoke.mjs` forces a trap on each build and reads it back.
+`client-wasm-sources.sh --check` fails if the map is not the module's.
+
+The Office engine is built the same way (`crates/office-wasm`; "The Office
+engine stopped"). Give `trace` its map:
+`--map crates/office-wasm/symbols/pill_office_wasm.symbols.txt.xz`.
+
+Why, measured at Darkline 1.7.9 (`735171a1166b`), wasm-bindgen's output each
+time, against a budget of 4,194,304 bytes of brotli-11:
+
+| Build | Raw bytes | Brotli-11 | Room left | Inspect | Highlight | Redact | Diff |
+|---|---|---|---|---|---|---|---|
+| `s`, names in (before) | 21,446,868 | 3,701,567 | 11.7% | 22 ms | 17 ms | 213 ms | 3.2 s |
+| **`s`, names out (shipped)** | 17,065,053 | 3,428,022 | 18.3% | 25 ms | 20 ms | 225 ms | 3.3 s |
+| `z`, names out | 16,738,462 | 3,275,505 | 21.9% | 43 ms | 29 ms | 328 ms | 5.4 s |
+| `s`, names out, `wasm-opt -Oz` | 15,559,611 | 3,595,642 | 14.3% | 24 ms | 19 ms | 227 ms | 3.6 s |
+| `z`, names out, `wasm-opt -Oz` | 15,058,918 | 3,429,274 | 18.2% | 39 ms | 26 ms | 311 ms | 5.0 s |
+
+Times are medians in Node 24, on 600-page files, of 15 runs in 5 processes on a
+shared machine. The first two rows run the same code: the gap between them is
+noise. Reading and compiling the module took 55 ms without the names and 74 ms
+with them, with ranges that overlap.
+
+- `opt-level = "z"` saves 152,517 bytes more and is 1.4 to 1.7 times slower.
+  It is what to reach for if the budget runs out.
+- `wasm-opt -Oz` makes the module smaller but its brotli larger, and takes
+  about half an hour. Left off.
+- LTO is already `fat`, with one codegen unit and `panic = "abort"`.
+- `strip = "symbols"` in Cargo.toml saves the same, but leaves no names to make
+  the map from, and drops the section wasm-bindgen reads the target's features
+  from. Keep `strip = "debuginfo"`.

@@ -141,7 +141,6 @@
 .abub.out{justify-self:end;background:var(--bub-out);color:var(--on-out)}
 .abub.aatt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px}
 .abub.aatt .btn{background:var(--panel)}
-.atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--text);color:var(--ground);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
 .aph{flex-basis:100%;display:grid;place-items:center;min-height:120px;padding:8px;border-radius:12px;background:var(--panel)}
 .aph img{display:block;max-width:100%;max-height:320px;border-radius:8px}
 .aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;background:var(--step);text-wrap:pretty}
@@ -155,8 +154,13 @@
 .aflag dt{color:var(--text-2)}
 .aflag dd{min-width:0;margin:0;overflow-wrap:anywhere}
 .aflag dd>span{white-space:nowrap}
-.aflag dd.alost{color:var(--fault)}
+/* A place chosen there (Requests.tsx `claimLost`): a control on the flag, as its buttons are, its label level with it. */
+.aflag .sel.pd-sel.asel>select{background:var(--surf)}
+.aflag dl:has(:is(.asel,.btn)){row-gap:8px}
+.aflag dt:has(+dd :is(.asel,.btn)){align-self:center}
 .aflag dl+.aacts{margin-top:12px}
+/* Under a finger that control and the buttons are 36px drawn in 44px: the clear 4px of each is part of the 12 between. */
+@media (pointer:coarse){.aflag dl:has(:is(.asel,.btn))+.aacts{margin-top:4px}}
 .asafe{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--step);text-wrap:pretty}
 .asafe .ic,.aflag .ic{width:18px;height:18px;margin-top:1px}
 .arpo{display:grid;gap:8px;margin-top:12px}
@@ -263,7 +267,7 @@
 .aaud li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)} /* taste-skill-ignore: Changes, an audit list (board --line, existing system) */
 .aaud li:first-child{border-top:0}
 .aaud .aw{text-wrap:balance}
-.aaud .am{display:flex;flex-wrap:wrap;gap:2px 8px;color:var(--text-2)}
+.aaud .am{grid-column:1;display:flex;flex-flow:row wrap;gap:2px 8px;color:var(--text-2)}
 .aaud :is(.btn,.aq){grid-row:1/span 2;grid-column:2}
 .aaud li.aundone .aw{color:var(--text-2);text-decoration:line-through}
 .alocked{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:12px;background:var(--step)}
@@ -382,7 +386,7 @@
 .apd .ainp:focus-visible{background:color-mix(in srgb,var(--text) 9%,var(--fld));outline:2px solid var(--text);outline-offset:1px}
 /* The wiring select's words' room and chevron by the words' own direction (logical), as the capabilities' below, so
    right to left (a `dir` attribute or a CSS `direction`) the chevron sits in the 32px at the start-side end. */
-.apd .awir .sel.pd-sel.asel>select{--fld:var(--step);width:100%;height:36px;padding-block:0;padding-inline:14px 32px;border:0;border-radius:999px;background:var(--fld);color:var(--text);font:var(--t-ui);field-sizing:fixed}
+.apd .awir .sel.pd-sel.asel>select{--fld:var(--step);width:100%;height:36px;padding-block:0;padding-inline:14px 32px;border:0;border-radius:999px;background:var(--fld);font:var(--t-ui);field-sizing:fixed}
 .apd .awir .sel.pd-sel.asel>.ic{inset-inline:auto 12px}
 /* Hover and focus as the fields have them: a deeper step, never r5c-polish's dimming (opacity .84). */
 .apd :is(.awir,.acapl) .sel.pd-sel.asel>select:hover:not(:disabled){background-color:color-mix(in srgb,var(--text) 5%,var(--fld));opacity:1}
@@ -462,11 +466,6 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn .amh{min-height:44px;margin-top:4px}
 /* Pre-approve's box ends on the screen's edge, its plus on the 16px one, as the last tool of every other bar does. */
 .asx.aphn .amh>.ib.apreb{margin-inline-end:calc(var(--phx,16px) * -1)}
-/* The root's Back, in a pop-out alone (`rootBack`): a 44px box from the window's edge, its chevron's ink on the 16px one
-   and the name at 48, as every other root's there (unified.css, `.u-bar-back`; popout.css). */
-.asx.aphn:not(.adet) .amh>.ib:first-child{box-sizing:border-box;justify-content:flex-start;place-items:center start;margin-inline:calc(var(--phx,16px) * -1) -4px;padding:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3)}
-.asx.aphn:not(.adet) .amh>.ib:first-child>svg{width:var(--u-ic);height:var(--u-ic)}
-.asx.aphn.adet .amh{margin-inline-start:-6px}
 .asx.aphn .amh .ib{width:44px;height:44px}
 .asx.aphn .alp{padding:0;margin:0 -8px;background:none;border-radius:0}
 .asx.aphn .adp{margin:0 calc(var(--phx,16px) * -1);background:none;border-radius:0}
@@ -685,12 +684,11 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 /* On the phone that row runs to the screen's edges, its own 16px inside it: the first starts under the title. */
 .asx.aphn .amh>.atabs{order:9;flex-basis:calc(100% + var(--phx,16px) * 2);margin-inline:calc(var(--phx,16px) * -1)}
 .asx.aphn .amh>.amt{margin-inline-end:auto}
-/* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps Back's
-   row and the model goes under it. Only one longer than that row (less Back's 44px and the 8px after it) ends in an
-   ellipsis. The page is one column the screen's width: an implicit one grew to that name, and slid sideways. */
-.app.r27>.main.asx.aphn.adet{grid-template-columns:minmax(0,1fr)}
-.asx.aphn.adet .amh>.amt{max-width:calc(100% - 52px)}
-/* Pre-approve goes with the model, never under Back alone: the model asks for both widths (its own, the 8px and the
+/* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps
+   its trail's row, half of it at least, and the model goes under it. Only one longer than that ends in an ellipsis. The page is one column the screen's width: an implicit one grew to that name, and slid sideways. */
+.app.r27>.main.asx.astk.adet{grid-template-columns:minmax(0,1fr)}
+.asx.astk.adet .amh>.amt{flex:1 1 0;min-width:calc(50% - 8px)}
+/* Pre-approve goes with the model, never under the name alone: the model asks for both widths (its own, the 8px and the
    button's 44px) before it takes a row, and Pre-approve stands in that room. */
 .asx.aphn.adet .amh>.amm:has(+.ib.apreb){margin-inline:auto 52px}
 .asx.aphn.adet .amh>.amm+.ib.apreb{margin-inline-start:-52px}

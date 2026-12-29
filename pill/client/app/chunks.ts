@@ -37,6 +37,9 @@ const GROUPS = [
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
   { name: "appimage", test: oneOf("shell/appImageShell.ts") },
+  // Each Chinese, whole, by a name `i18n/catalogs.ts` knows a failure of it by: fetched when it is first wanted.
+  { name: "i18n-zh-CN", test: /[\\/]i18n[\\/]catalogs[\\/]zh-CN[\\/]/ },
+  { name: "i18n-zh-TW", test: /[\\/]i18n[\\/]catalogs[\\/]zh-TW[\\/]/ },
   // What the frame mounts over any screen, and the screens a press on the sidebar opens, Settings among them.
   {
     name: "frame",
@@ -62,7 +65,9 @@ const GROUPS = [
       "settings/VaultAdd.tsx",
       "shell/MiniActivityPill.tsx",
       "shell/MobileOtaModal.tsx",
+      "shell/MoreSheet.tsx",
       "shell/WhatsNew.tsx",
+      "thread/slash/SnippetModal.tsx",
       "thread/slash/VaultPicker.tsx",
       "wiki/HiveReviewModal.tsx",
       "wiki/Wiki.tsx",
@@ -175,13 +180,16 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "base", sheets: "BASE" },
+  // Settings' snooze times and the Assistant's own screens.
+  { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },
+  { name: "core", sheets: { from: ["design/r5a-core.css", "design/slot-wait.css"] } },
   { name: "questions", sheets: ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"] },
   { name: "waits", sheets: { from: ["design/slot-wait.css", "design/copy-id.css"] } },
   { name: "roles", sheets: ["design/roles.css", "design/roles-ux.css", "design/stepper.css"] },
   { name: "parts", sheets: { from: ["design/copy-id.css", "design/entity-hover.css"] } },
   { name: "whatsnew", sheets: ["design/whats-new.css"] },
   { name: "hover", sheets: { from: ["design/entity-hover.css", "design/views.css"] } },
-  { name: "vault", sheets: ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
+  { name: "vault", sheets: ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
   { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },
@@ -215,6 +223,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "last", sheets: ["design/app-lock.css", "shell/swipe-back.css", "design/new-start.css"] },
+  // Chinese type, over all of them: i18n/hub.ts brings it, with the first screen.
+  { name: "cjk", sheets: ["design/cjk.css"] },
 ];
 
 const NAMED = new Set(RUNS.flatMap((run) => (Array.isArray(run.sheets) ? (run.sheets as readonly string[]) : [])));
@@ -230,6 +240,8 @@ const BASE = MAIN.filter((s) => !CASCADE.some((run) => run.sheets !== "BASE" && 
  */
 export const AFTER: readonly string[] = [
   "agents/agents.css",
+  "asks/ask-bundle.css",
+  "asks/ask-expand.css",
   "asks/inbox-history.css",
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",
@@ -249,6 +261,7 @@ export const AFTER: readonly string[] = [
   "deliverables/office/sheets-parity.css",
   "deliverables/office/slides-parity.css",
   "design/ask-gist.css",
+  "design/scan.css",
   "design/terminal.css",
   "design/usage2.css",
   "kit/crumbs.css",

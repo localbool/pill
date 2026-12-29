@@ -309,9 +309,21 @@ stored!(
     // sandbox is awake and what works in it calls the hub: kept until that
     // work ends or the thread sleeps or is archived, and through the wait of
     // the next turn to be placed, which then says where it is itself.
+    //
+    // A turn in an Isolated VM goes, but which one it was is kept
+    // (`Thread::turn_placed_in_vm`), said with `turn_in_vm` by whatever
+    // writes that. Only a turn placed by a hub from before it was kept says
+    // the one without the other: named here as it goes, so that one is held
+    // too until the next is placed (`containment::left_in_vm`). By the turn
+    // just over, else one named still, else one that never was: that there
+    // was one is all that is read of it.
     |row, now| {
         let works_on = row.holds_work && !matches!(row.state, ThreadState::Archived | ThreadState::Asleep);
         if !works_on && (row.state != ThreadState::Running || row.running_since.is_none()) {
+            if row.turn_in_vm && row.turn_placed_in_vm.is_none() {
+                let over = row.last_turn.as_ref().map(|last| last.turn.clone()).or_else(|| row.turn.clone());
+                row.turn_placed_in_vm = Some(over.unwrap_or_else(|| TurnId::from_ulid(Default::default())));
+            }
             row.turn_in_sandbox = false;
             row.turn_in_vm = false;
             row.turn_sandbox_provider = None;
@@ -874,8 +886,10 @@ pub(crate) struct Ctx<'a> {
     /// he started himself (`setting::by_thread`'s `asked_by` path): never
     /// set beside `directed`, which carries his word to what it starts and
     /// holds more to the thread. This says only whose eyes a kept sandbox
-    /// is read by (`job::acting_thread`) and whose turn a job was started
-    /// on; every other check still reads the member.
+    /// is read by (`job::acting_thread`), whose turn a job was started on,
+    /// and that a refused `source.add` is told to a thread, so by the path
+    /// it gave (`setup::source_add`); every other check still reads the
+    /// member.
     pub in_turn: Option<ThreadId>,
     /// Items this change readied for Hive to place, each woken for once
     /// the reactions rest (`hub::flush_unblock_wakes`): one wake a project.
@@ -1084,6 +1098,17 @@ impl Ctx<'_> {
             row,
             detail,
         });
+    }
+
+    /// [`Ctx::emit`], for a change that lets a screen in or moves how screens
+    /// reach the hub: one sent with the hub's local key alone while a device
+    /// is paired says so (`local_key`), so the history tells what was done
+    /// at the hub's machine from what a signed-in device did.
+    pub fn emit_shown(&mut self, kind: EventKind, row: RowRef, mut detail: Value) {
+        if self.local_key {
+            detail["local_key"] = serde_json::json!(true);
+        }
+        self.emit(kind, row, detail);
     }
 
     pub fn id<T: TypedId>(&mut self) -> T {

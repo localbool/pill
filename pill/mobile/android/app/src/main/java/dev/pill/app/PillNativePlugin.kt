@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.net.Uri
@@ -96,6 +99,17 @@ internal fun appearanceIsLight(mode: String?, followsSystem: Boolean, systemNigh
     mode != "ink" && mode != "paper" -> false
     followsSystem -> !systemNight
     else -> mode == "paper"
+}
+
+/** The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme. Main thread only. */
+internal fun paintChrome(activity: Activity, webView: WebView?, light: Boolean) {
+    val win = activity.window
+    val controller = WindowCompat.getInsetsController(win, win.decorView)
+    controller.isAppearanceLightStatusBars = light
+    controller.isAppearanceLightNavigationBars = light
+    val bg = ContextCompat.getColor(activity, if (light) R.color.pill_background_light else R.color.pill_background)
+    win.decorView.setBackgroundColor(bg)
+    webView?.setBackgroundColor(bg)
 }
 
 /** The keyboard's own animation length in ms, for the page to slide with it: 0 to 1000 (as iOS clamps it). */
@@ -281,7 +295,9 @@ class PillNativePlugin : Plugin() {
         // Reopened from Recents, the activity gets its old launch intent again: not a new link or share.
         if (launch != null && (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             // A sign-in's return, come after the app that waited for it was gone: nobody's now, and never the page's link.
+            // One begun in the browser goes back to its tab there.
             launchUrl = linkFrom(launch)?.takeUnless { OauthLink.isReturn(it) }
+            linkFrom(launch)?.let(OauthLink::browsers)?.let { link -> main.post { giveBack(link) } }
             // DEBUG only: the widget gallery opens natively, never as a link for the page (no-op in release).
             if (WidgetDebug.open(context, launchUrl)) launchUrl = null
         }
@@ -368,9 +384,12 @@ class PillNativePlugin : Plugin() {
     /** The activity was stopped (another app, the Home Screen, the screen off) since it was last in front. Main thread only. */
     private var didStop = false
 
+    /** Put away: the page is told at once, as its web view may say nothing. Not when only paused, with the shade over it. */
     override fun handleOnStop() {
         super.handleOnStop()
         didStop = true
+        inFront = false
+        notifyListeners("background", JSObject())
     }
 
     /**
@@ -1186,12 +1205,22 @@ class PillNativePlugin : Plugin() {
     // --------------------------------------------------------------------------------------------- sign-ins
 
     /** A sign-in's return, caught on the loopback: each end is told to the page. */
-    private val oauthCapture = OauthCapture(SystemClock::elapsedRealtime) { event -> main.post { signInEnded(event) } }
+    private val oauthCapture = OauthCapture(SystemClock::elapsedRealtime, ::signInPageWords) { event -> main.post { signInEnded(event) } }
     private val main = Handler(Looper.getMainLooper())
 
+    private fun signInPageWords(): OauthCapture.PageWords {
+        val close = context.getString(R.string.sign_in_return)
+        return OauthCapture.PageWords(
+            lang = context.getString(R.string.html_lang),
+            received = context.getString(R.string.sign_in_received) to close,
+            cancelled = context.getString(R.string.sign_in_cancelled) to close,
+            failed = context.getString(R.string.sign_in_failed) to context.getString(R.string.sign_in_failed_line),
+        )
+    }
+
     /**
-     * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` with its
-     * `state`. Main thread only.
+     * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` or the
+     * app's own page's link with its `state`. Main thread only.
      */
     private class SignIn(val id: String? = null, val call: PluginCall? = null, val state: String? = null) {
         var browser: SignInBrowser? = null
@@ -1261,14 +1290,23 @@ class PillNativePlugin : Plugin() {
         Thread { call.resolve(JSObject().put("cancelled", oauthCapture.cancel(id))) }.start()
     }
 
+    /** Whether the system gives this app the links of the page a sign-in may come back to: once it has verified them. */
+    @PluginMethod
+    fun oauthLinkReady(call: PluginCall) {
+        val link = Intent(Intent.ACTION_VIEW, Uri.parse(OauthLink.APP_CALLBACK)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val opens = context.packageManager.resolveActivity(link, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        call.resolve(JSObject().put("ready", opens == context.packageName))
+    }
+
     /**
-     * A provider's page in a Custom Tab, for one that comes back to `pill://oauth-callback`: the browser's own sign-ins,
-     * and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Any app
+     * A provider's page in a Custom Tab, for one that comes back to `pill://oauth-callback` (`callback_scheme`) or to the
+     * app's own page (`callback_url`, [OauthLink.APP_CALLBACK] alone): the browser's own sign-ins, and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Any app
      * can open that link, so only one with the `state` the page was opened with is the return; another is passed over.
      */
     @PluginMethod
     fun oauthAuthSessionStart(call: PluginCall) {
-        if (call.getString("callback_scheme") != OauthLink.SCHEME) return signInFailed(call, "not a scheme of this app")
+        val onPage = call.getString("callback_url") == OauthLink.APP_CALLBACK
+        if (!onPage && call.getString("callback_scheme") != OauthLink.SCHEME) return signInFailed(call, "not a scheme of this app")
         val page = OauthLink.authorizeUrl(call.getString("authorize_url"))
         val state = page?.let { OauthLink.stateOf(it) } ?: return signInFailed(call, "not a sign-in page")
         main.post { openSignIn(page, ++signInTurn, SignIn(call = call, state = state)) { failure -> if (failure != null) signInFailed(call, failure) } }
@@ -1344,13 +1382,52 @@ class PillNativePlugin : Plugin() {
         notifyListeners("oauthCapture", data)
     }
 
-    /** Main thread. A `pill://oauth-…` link: only `oauth-callback`, with the waiting call's `state`, is a return. */
+    /**
+     * Main thread. A `pill://oauth-…` link, or the app's own page's: only one with the waiting call's `state` is a return.
+     * Another to that page was begun in the browser, and goes back there.
+     */
     private fun signInReturned(url: String) {
-        val waiting = signIn ?: return
-        val query = OauthLink.returned(url, waiting.state ?: return) ?: return
+        val waiting = signIn
+        val query = waiting?.state?.let { OauthLink.returned(url, it) }
+        if (waiting == null || query == null) {
+            OauthLink.browsers(url)?.let(::giveBack)
+            return
+        }
         signIn = null
         waiting.over()
         waiting.call?.resolve(JSObject().put("status", "caught").put("query", query))
+    }
+
+    /** The return last given back to the browser, so one that comes here again is let go of. Main thread only. */
+    private var linkGivenBack: String? = null
+
+    /**
+     * Main thread. Opens a return in the browser it came from, else the default one, each by its name: the system would
+     * bring an unnamed one straight back here. The app it came from is only what whoever started this one says
+     * (`EXTRA_REFERRER`), so it is taken for a browser only where the system knows it as one.
+     */
+    private fun giveBack(link: String) {
+        if (link == linkGivenBack) return
+        linkGivenBack = link
+        val from = activity.referrer?.takeIf { it.scheme == "android-app" }?.host
+        val (browsers, default) = browsersHere()
+        for (browser in OauthLink.handBackTo(from, default, browsers, context.packageName)) {
+            val open = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser)
+            if (runCatching { activity.startActivity(open) }.isSuccess) return
+        }
+    }
+
+    /**
+     * The apps that open any web page (`https`, whatever its host: an app that takes one site's links alone is none), and the
+     * default one of them.
+     */
+    private fun browsersHere(): Pair<Set<String>, String?> {
+        val anyPage = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val packages = context.packageManager
+        val all = runCatching { packages.queryIntentActivities(anyPage, PackageManager.MATCH_ALL) }.getOrDefault(emptyList())
+        val default = runCatching { packages.resolveActivity(anyPage, PackageManager.MATCH_DEFAULT_ONLY) }.getOrNull()?.activityInfo?.packageName
+        val names = all.mapTo(mutableSetOf()) { it.activityInfo.packageName }
+        return names to (default?.takeIf { it in names } ?: CustomTabsClient.getPackageName(context, null))
     }
 
     private fun signInTimedOut(over: SignIn) {
@@ -1506,20 +1583,62 @@ class PillNativePlugin : Plugin() {
             .putBoolean(APPEARANCE_FOLLOWS_SYSTEM, call.getBoolean("followsSystem", false) == true)
             .apply()
         bridge.executeOnMainThread {
+            // Capacitor still answers with an activity that is going away; the page's promise resolves all the same.
             val act = activity
-            if (act != null) {
-                val light = mode == "paper"
-                val win = act.window
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.isAppearanceLightStatusBars = light
-                controller.isAppearanceLightNavigationBars = light
-                val bg = ContextCompat.getColor(act, if (light) R.color.pill_background_light else R.color.pill_background)
-                win.decorView.setBackgroundColor(bg)
-                bridge.webView?.setBackgroundColor(bg)
+            if (act != null && !act.isDestroyed && !act.isFinishing) {
+                paintChrome(act, bridge.webView, mode == "paper")
             }
             call.resolve(JSObject())
         }
     }
+
+    // ---------------------------------------------------------------------------------------------- clipboard
+
+    /**
+     * Puts text on the device's clipboard. The web view's own refuses a write once the page has waited for anything (a
+     * machine's clipboard, over the hub). Never logged: it may be a password. `sensitive`: Android 13's own word on what
+     * was copied never shows it.
+     */
+    @PluginMethod
+    fun clipboardWrite(call: PluginCall) {
+        val text = call.getString("text")
+        if (text.isNullOrEmpty()) return call.reject("text must be words to copy")
+        val clip = ClipData.newPlainText("", text)
+        if (call.getBoolean("sensitive", false) == true && Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        }
+        bridge.executeOnMainThread {
+            // Too large for a Binder transaction, or a device that refuses it: said, never thrown.
+            val ok = runCatching { clipboard()?.setPrimaryClip(clip) }.getOrNull() != null
+            call.resolve(JSObject().put("ok", ok))
+        }
+    }
+
+    /**
+     * The text on the device's clipboard, for a press of the member's own (Paste): `ok` with it, `empty` with none on it,
+     * `blocked` where the device gave none (an app without the focus is told of nothing, as if it were empty). Its words
+     * alone: a copied picture has none, and is never opened for some (`coerceToText` reads its provider, on this thread,
+     * or gives its `content://` address).
+     */
+    @PluginMethod
+    fun clipboardRead(call: PluginCall) {
+        bridge.executeOnMainThread {
+            val said = JSObject()
+            runCatching {
+                val board = clipboard() ?: return@runCatching said.put("status", "blocked")
+                val clip = board.primaryClip
+                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                when {
+                    !text.isNullOrEmpty() -> said.put("status", "ok").put("text", text)
+                    clip == null && (board.hasPrimaryClip() || activity?.hasWindowFocus() != true) -> said.put("status", "blocked")
+                    else -> said.put("status", "empty")
+                }
+            }.onFailure { said.put("status", "blocked") }
+            call.resolve(said)
+        }
+    }
+
+    private fun clipboard(): ClipboardManager? = context.getSystemService(ClipboardManager::class.java)
 
     // ------------------------------------------------------------------------------------------ selected words
 
@@ -1573,6 +1692,22 @@ class PillNativePlugin : Plugin() {
     fun widgetsClear(call: PluginCall) {
         runCatching { PillWidgets.clear(context) }
         call.resolve(JSObject().put("ok", true))
+    }
+
+    // --- Licences -----------------------------------------------------------------------------------------------------
+
+    /** The licence texts this build carries beside the web client's own ([BuildNotices]): `{ notices: [{ file, name, text }] }`. */
+    @PluginMethod
+    fun buildNotices(call: PluginCall) {
+        fileIo.execute {
+            val notices = JSArray()
+            try {
+                for (n in BuildNotices.read(context.assets::open)) notices.put(JSObject().put("file", n.file).put("name", n.name).put("text", n.text))
+            } catch (e: IOException) {
+                return@execute call.reject("The notices could not be read", "UNREADABLE", e)
+            }
+            call.resolve(JSObject().put("notices", notices))
+        }
     }
 
     // --- In-app UI update --------------------------------------------------------------------------------------------

@@ -62,8 +62,8 @@
 
 /* A finger's target (on a phone, and wherever the pointer is a finger): the title's line, at least 44px high, taking the
    row, its first line of words in the middle of those 44px: a title wrapped to two lines keeps its first on the middle
-   line of Back and the head's buttons, the second below. Its field is that same 44px, so a one-line header keeps its
-   height (the back button is 44px already).
+   line of the head's buttons, the second below. Its field is that same 44px, so a one-line header keeps its
+   height.
    The line under it stands right under its words, one line or two, as with a mouse: the 9px the target leaves below them
    lie over that line, which is plain words with nothing to press. While the title is renamed its field fills those 9px,
    so that one line steps aside, its room kept; nothing moves. Where a line under it holds a link (a fork's), the target
@@ -91,14 +91,6 @@
 @media (hover:hover) and (pointer:coarse){
   .bd .thh #th-title>.th-title-btn:hover::before{inset-block:6px}
 }
-/* Back keeps the whole of its 44px target while the title is renamed: the field reaches `--rn` (8px) toward it past the
-   header's 4px gap, and `.who`, painted after Back, would take Back's outer 4px. Raised above `.who` (a flex item takes
-   `z-index` with no `position`), Back is what a press there lands on; nothing moves and nothing is drawn differently. */
-.bd .thh>.bk{z-index:1}
-/* On a phone the crumbs' own 44px targets reach past their line (app.css, `.phn .lin .lk`): the title's line stands clear
-   of them, so no tap meant for one lands on the other. */
-.bd .app.phn .thh .who>.lin:not(.kids)+#th-title{margin-top:12px}
-
 /* Windows' forced colors draw every ground in one colour: there the field being renamed is marked by a border instead,
    drawn inside the same box (border-box) with 1.5px less padding, so neither the box nor its words move. */
 @media (forced-colors: active){

@@ -192,6 +192,12 @@ pub struct Refusal {
 #[path = "remote_cua.rs"]
 mod remote_cua;
 
+/// When each machine was last seen ([`node_seen`]): a child of this module,
+/// so it reads the nodes as they stand.
+#[path = "node_seen.rs"]
+mod node_seen;
+pub use node_seen::WeakNodes;
+
 struct Inner {
     keys: Arc<Keys>,
     transcripts: Transcripts,
@@ -228,6 +234,8 @@ struct Inner {
     /// read, without the lock on `now`, so a node streaming frames is
     /// heard even when it sends no heartbeat between them.
     heard: Mutex<HashMap<NodeId, Arc<AtomicI64>>>,
+    /// When each machine was last seen, as the record is told it.
+    seen: node_seen::Seen,
     /// The features each sandbox link connected now said (in common with
     /// the hub's), by its connection: a link is never in `now`, so what it
     /// does is read here ([`Nodes::says`]).
@@ -1315,6 +1323,29 @@ fn says_state(text: &str) -> bool {
     rest.trim_start().starts_with("\"state\"")
 }
 
+/// The tags of the frames of a sandbox's gateway tunnel, node to hub.
+const GATEWAY_TUNNEL_TAGS: [&str; 4] = ["gateway_http_req", "gateway_http_req_chunk", "gateway_http_req_end", "gateway_http_cancel"];
+
+/// Whether a sandbox's frame, as read off its link, is its gateway tunnel's.
+/// Looks at its tag alone ([`frame_tag`]), so any other frame costs nothing
+/// more to read.
+fn says_gateway_tunnel(text: &str) -> bool {
+    frame_tag(text).is_some_and(|tag| GATEWAY_TUNNEL_TAGS.contains(&tag))
+}
+
+/// What was made of a frame the moment it was read off its line, before the
+/// frames read before it are taken ([`take_reading`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadAhead {
+    /// Nothing: it is taken in its turn.
+    Pass,
+    /// What it says of a thread was taken into its seat
+    /// ([`AheadFrame::state_noted`]); the rest is taken in its turn.
+    StateNoted,
+    /// All of it was taken: it is never kept, nor taken again.
+    Taken,
+}
+
 /// How long a connection's reader has been behind, for the hub's own pings
 /// to its node ([`STALLED_PING`]): the clock starts when it first falls
 /// behind and runs on across every frame taken until it has caught up, so
@@ -1551,7 +1582,8 @@ enum Drained {
 /// before any frame read after it is taken: what a node says of a thread
 /// is taken into its seat there, in the order the node said it, never
 /// behind frames being taken before it ([`AheadFrame::state_noted`], handed
-/// to `take` with its frame). Told to stop (`stopping`: the line cut, or its writer
+/// to `take` with its frame); one `read` took whole ([`ReadAhead::Taken`])
+/// is never handed to `take`. Told to stop (`stopping`: the line cut, or its writer
 /// ended) while one is being taken, it reads nothing more, takes that
 /// frame to its end, and goes no further: [`Drained::Stopped`]. Its end
 /// is `take`'s: one waiting for room in a wedged stores lane is let go
@@ -1564,7 +1596,7 @@ enum Drained {
 #[allow(clippy::too_many_arguments)]
 async fn drain_reading<S, E, T, F, St>(
     first: String,
-    read: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> ReadAhead,
     mut take: T,
     source: &mut S,
     ahead: &mut Ahead,
@@ -1582,8 +1614,10 @@ where
     St: std::future::Future<Output = Stop>,
 {
     let mut stopped = None;
-    let state_noted = read(&first);
-    let mut next = Some(AheadFrame { text: first, state_noted });
+    let mut next = match read(&first) {
+        ReadAhead::Taken => None,
+        said => Some(AheadFrame { text: first, state_noted: said == ReadAhead::StateNoted }),
+    };
     let drained = loop {
         let Some(AheadFrame { text, state_noted }) = next.take().or_else(|| ahead.next()) else { break Drained::Taken };
         let why = take_reading(take(text, state_noted), source, ahead, stall, stopping.as_mut(), &mut stopped, &read, &heard, &pong, &ping).await;
@@ -1607,7 +1641,8 @@ where
 /// or [`READ_AHEAD_BYTES`]. Each is shown to `read` the moment it is read,
 /// in the order they came: what it says of a thread's seat at the gateway
 /// is never kept waiting behind the frame being taken, nor behind those
-/// read before it ([`AheadFrame::state_noted`]).
+/// read before it ([`AheadFrame::state_noted`]), nor is a frame `read` takes
+/// whole ([`ReadAhead::Taken`]), which is not kept and takes no room.
 /// Past that nothing more is read, so a hub held up holds little of each
 /// node's: what the node says behind that waits unread in the line, its
 /// word of a thread too, until this frame is taken; and while it is behind the hub pings the node itself (`ping`)
@@ -1626,7 +1661,7 @@ async fn take_reading<S, E, St>(
     stall: &mut Stall,
     mut stopping: std::pin::Pin<&mut St>,
     stopped: &mut Option<Stop>,
-    read: &impl Fn(&str) -> bool,
+    read: &impl Fn(&str) -> ReadAhead,
     heard: &impl Fn(),
     pong: &impl Fn(),
     ping: &impl Fn(),
@@ -1656,10 +1691,10 @@ where
                     heard();
                 }
                 match message {
-                    Some(Ok(Message::Text(text))) => {
-                        let state_noted = read(&text);
-                        ahead.push(AheadFrame { text, state_noted });
-                    }
+                    Some(Ok(Message::Text(text))) => match read(&text) {
+                        ReadAhead::Taken => {}
+                        said => ahead.push(AheadFrame { text, state_noted: said == ReadAhead::StateNoted }),
+                    },
                     Some(Ok(Message::Ping(_))) => pong(),
                     Some(Err(err)) => {
                         ahead.error = Some(format!("{err:?}"));
@@ -1730,19 +1765,45 @@ pub struct HeldPort {
     socket: TcpSocket,
 }
 
+/// Why a port was not held, by the address as it was asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{address}: {err}")]
+pub struct NotHeld {
+    address: String,
+    err: std::io::Error,
+}
+
+impl NotHeld {
+    /// Whether all that is wrong is that this machine does not have the
+    /// address now (`EADDRNOTAVAIL`), as a tailnet's while Tailscale is
+    /// signed out or still starting: it may have it later. A port another
+    /// process listens on is not that.
+    pub fn address_missing(&self) -> bool {
+        self.err.kind() == std::io::ErrorKind::AddrNotAvailable
+    }
+}
+
+impl From<NotHeld> for String {
+    fn from(why: NotHeld) -> String {
+        why.to_string()
+    }
+}
+
 impl HeldPort {
     /// Binds the first of what `address` names that can be, as
-    /// `TcpListener::bind` does.
-    pub async fn hold(address: &str) -> Result<HeldPort, String> {
-        let named = |err: std::io::Error| format!("{address}: {err}");
-        let mut why = None;
+    /// `TcpListener::bind` does. Of several refusals, one that is not a
+    /// missing address is the one told.
+    pub async fn hold(address: &str) -> Result<HeldPort, NotHeld> {
+        let named = |err: std::io::Error| NotHeld { address: address.to_owned(), err };
+        let mut why: Option<NotHeld> = None;
         for at in tokio::net::lookup_host(address).await.map_err(named)? {
             match Self::bound(at) {
                 Ok(socket) => return Ok(HeldPort { address: address.to_owned(), socket }),
-                Err(err) => why = Some(err),
+                Err(err) if why.as_ref().is_none_or(NotHeld::address_missing) => why = Some(named(err)),
+                Err(_) => {}
             }
         }
-        Err(named(why.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
+        Err(why.unwrap_or_else(|| named(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
     }
 
     fn bound(at: SocketAddr) -> std::io::Result<TcpSocket> {
@@ -1804,6 +1865,7 @@ impl Nodes {
                 refused: Mutex::new(VecDeque::new()),
                 refusals: AtomicU64::new(0),
                 heard: Mutex::new(HashMap::new()),
+                seen: node_seen::Seen::default(),
                 link_features: Mutex::new(HashMap::new()),
                 unread: AtomicU64::new(0),
                 foreign_link_frames: AtomicU64::new(0),
@@ -2083,10 +2145,9 @@ impl Nodes {
             }
         }
         let _waiting = Waiting(inner, id.clone());
-        let sent = inner.settings.send_as(&inner.outbox, link, Some(conn), |settings| {
-            let mut settings = settings.unwrap_or_else(|| inner.settings.base_settings());
+        let sent = inner.settings.send_or_base(&inner.outbox, link, conn, |mut settings| {
             settings.id = id;
-            Some(settings)
+            settings
         });
         if !sent {
             return false;
@@ -2160,12 +2221,23 @@ impl Nodes {
     /// As [`Nodes::listen`], at a port held for it: the same socket, so no
     /// dial is taken there until now, and none is refused after one was.
     pub fn listen_on(&self, held: HeldPort) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+        let (bound, taking) = self.taking(held)?;
+        Ok((bound, tokio::spawn(taking)))
+    }
+
+    /// Listens at a held port: where, and what takes the dials for as long
+    /// as it is run.
+    fn taking(&self, held: HeldPort) -> Result<(SocketAddr, impl std::future::Future<Output = ()> + Send + 'static), String> {
         let HeldPort { address, socket } = held;
         let listener = socket.listen(LISTEN_BACKLOG).map_err(|err| format!("{address}: {err}"))?;
         let bound = listener.local_addr().map_err(|err| err.to_string())?;
         let inner = self.inner.clone();
+        // From now on the hub's MCP servers' hosts may dial back in.
+        if let Some(mcp) = inner.mcp.get() {
+            mcp.note_listening();
+        }
         let knocks = crate::knocks::Knocks::new("nodes not let in yet", crate::knocks::NODES);
-        let task = tokio::spawn(async move {
+        let taking = async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2200,8 +2272,37 @@ impl Nodes {
                     }
                 });
             }
-        });
-        Ok((bound, task))
+        };
+        Ok((bound, taking))
+    }
+
+    /// Takes nodes at an address this machine does not have yet, once it
+    /// has it: `hold` is tried every `every` until it does. `waits` is told
+    /// why each time that changes, and none once nodes are taken. One task,
+    /// the wait and the listening alike: dropped, both end.
+    pub async fn listen_once_there<F, H>(&self, every: Duration, hold: H, waits: impl Fn(Option<String>))
+    where
+        F: std::future::Future<Output = Result<HeldPort, NotHeld>>,
+        H: Fn() -> F,
+    {
+        let mut said = None;
+        loop {
+            let why = match hold().await {
+                Ok(held) => match self.taking(held) {
+                    Ok((_, taking)) => {
+                        waits(None);
+                        return taking.await;
+                    }
+                    Err(why) => why,
+                },
+                Err(why) => why.to_string(),
+            };
+            if said.as_ref() != Some(&why) {
+                waits(Some(why.clone()));
+                said = Some(why);
+            }
+            tokio::time::sleep(every).await;
+        }
     }
 
     /// Listens on a local socket for this machine's own node. Only a
@@ -2797,17 +2898,18 @@ fn no_page(request: &Request, response: Response) -> Result<Response, ErrorRespo
 
 /// Whether a hello said nothing of its machine that goes on its row.
 fn says_nothing(said: &pill_proto::command::NodeReported) -> bool {
-    said.os.is_empty() && said.sandbox.is_none() && said.capacity.is_none() && said.threads_dir.is_none()
+    said.os.is_empty() && said.sandbox.is_none() && said.capacity.is_none() && said.threads_dir.is_none() && said.home.is_none()
 }
 
-/// Whether the node's row still says where it keeps its threads' folders:
-/// then a hello that says nothing is kept too, as it takes that back (a
-/// thread's own folder is told by it). A row that cannot be read counts as
-/// one that does: keeping the hello again changes nothing.
-async fn threads_dir_kept(record: &crate::record::Record, node: &NodeId) -> bool {
+/// Whether the node's row still says where it keeps its threads' folders, or
+/// its home: then a hello that says nothing is kept too, as it takes that
+/// back (a thread's own folder is told by the one, what `~/` is by the
+/// other). A row that cannot be read counts as one that does: keeping the
+/// hello again changes nothing.
+async fn folders_kept(record: &crate::record::Record, node: &NodeId) -> bool {
     let at = node.clone();
     match record.read_fast(move |store| store.find::<pill_proto::Node>(at.as_str())).await {
-        Ok(row) => row.is_some_and(|row| row.threads_dir.is_some()),
+        Ok(row) => row.is_some_and(|row| row.threads_dir.is_some() || row.home.is_some()),
         Err(_) => true,
     }
 }
@@ -2954,9 +3056,9 @@ impl Inner {
     /// What a node said of its machine in its hello on `conn` goes on its
     /// row, in the order it said it: nothing of a connection older than its
     /// newest ([`Inner::says_still`]). One that says nothing of it is kept
-    /// only where the row still holds a threads' folder, which it takes back
-    /// ([`threads_dir_kept`]): asked in its turn, once all said before it is
-    /// on the row.
+    /// only where the row still holds a threads' folder or a home, which it
+    /// takes back ([`folders_kept`]): asked in its turn, once all said
+    /// before it is on the row.
     fn machine_reported(&self, conn: Option<u64>, said: pill_proto::command::NodeReported) {
         let Some(record) = self.record.get() else { return };
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2969,7 +3071,7 @@ impl Inner {
             tokio::spawn(async move {
                 let mut n: u64 = 0;
                 while let Some(said) = rx.recv().await {
-                    if says_nothing(&said) && !threads_dir_kept(&record, &said.node).await {
+                    if says_nothing(&said) && !folders_kept(&record, &said.node).await {
                         continue;
                     }
                     n += 1;
@@ -3065,11 +3167,25 @@ impl Inner {
             self.keep_cua_report(node, report);
             self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), threads.clone())
         };
+        // Those that hold or wait for it no more, and for no other machine's,
+        // drive no desktop: no picture of one is held back for them.
+        if let Some(lines) = self.lines.get() {
+            for thread in had.iter().flatten().filter(|thread| !self.cua_listed(None, thread)) {
+                lines.cua_ended(thread);
+            }
+        }
         // A new holder (a thread of another place's, too) is shown the
         // desktop at once, not at the next tick.
         if had.as_ref() != Some(&threads) {
             self.tell_watched();
         }
+    }
+
+    /// Whether a machine (`node`, or any) last said `thread` holds or waits
+    /// for its desktop.
+    fn cua_listed(&self, node: Option<&NodeId>, thread: &ThreadId) -> bool {
+        let said = self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        said.iter().any(|(of, threads)| node.is_none_or(|node| of == node) && threads.contains(thread))
     }
 
     /// Sends a node's report of its computer use on its way to the record.
@@ -3368,8 +3484,8 @@ impl Inner {
         self.note_hello(&node, conn);
         // What it says of its machine goes on its row: its system, its
         // memory and CPUs (what its Isolated VM's caps are held to), the
-        // provider whose sandbox it runs in, and where it keeps its
-        // threads' own folders.
+        // provider whose sandbox it runs in, where it keeps its threads'
+        // own folders, and its home folder.
         // One that says nothing of it goes too, in its turn: it may take
         // back where they are.
         let said = pill_proto::command::NodeReported {
@@ -3378,6 +3494,7 @@ impl Inner {
             sandbox: hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok()),
             capacity: hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0),
             threads_dir: hello.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok),
+            home: hello.home.as_deref().and_then(pill_proto::home_ok),
         };
         self.machine_reported(Some(conn), said);
         // What it says of its Isolated VM.
@@ -3479,6 +3596,13 @@ impl Inner {
                 Some(read)
             }
             _ => None,
+        };
+        // Whether it is a machine a device may run on ([`Inner::seen`]), as
+        // its row says and never by its own word alone: a sandbox that left
+        // that out of its hello is none. `None` where the row was not read.
+        let machine = match &row {
+            Some(Ok(row)) => Some(row.as_ref().is_some_and(pill_proto::Node::is_machine) && hello.sandbox.is_none()),
+            _ => hello.sandbox.is_some().then_some(false),
         };
         // Bounded: a node that stops reading is cut off, not let grow the
         // hub without end.
@@ -3593,6 +3717,7 @@ impl Inner {
         // place of the newer one's: its version among the grants and what
         // it carries among the settings neither. Its own end is heard
         // below. What it said it can do, where it was shown.
+        let mut came = None;
         let shown: Option<Vec<String>> = {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let present = self.outbox.connection(&node) == Some(conn);
@@ -3644,6 +3769,17 @@ impl Inner {
                     now.welcome_bytes = bytes;
                     now.welcome_us = welcome_us;
                 });
+                // Known as a machine from here on. One that is none (a
+                // sandbox, a server an agent made) is let go of, should it
+                // have been taken for one before it said so; one whose row
+                // was not read stays what it was known to be.
+                if noted {
+                    match machine {
+                        Some(true) => came = self.seen.came(&node, at),
+                        Some(false) => self.seen.forget(&node),
+                        None => came = self.seen.saw(&node, at, true),
+                    }
+                }
                 // Its terminals' viewers hear it is back, outside the nodes'
                 // lock.
                 if let Some(features) = &terminal_features {
@@ -3652,6 +3788,7 @@ impl Inner {
                 terminal_features.unwrap_or_default()
             })
         };
+        self.write_seen(came);
         #[cfg(test)]
         {
             let pause = self.after_shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -3698,9 +3835,7 @@ impl Inner {
         // what it carries (noted as it was shown): on this connection alone,
         // as its settings.
         if shown.is_some() {
-            for order in self.settings.orders(&node) {
-                self.outbox.send_on(&node, conn, &HubFrame::Harness(order));
-            }
+            self.settings.send_orders(&self.outbox, &node, Some(conn));
         }
         // Said up only while its line is still the node's, and so its
         // `NodeDown` still to come: the runner never hears of a node up last
@@ -4016,9 +4151,10 @@ impl Inner {
         // it does is not taken, whatever its hello says.
         // Nor syncs a password manager or fills a login (VS-1), nor fetches
         // a synced item live (VS-1R3).
-        const NEVER_IN_A_SANDBOX: [&str; 5] = [
+        const NEVER_IN_A_SANDBOX: [&str; 6] = [
             pill_proto::vault::VAULT_CARD_FILL_FEATURE,
             pill_proto::vault::VAULT_LOGIN_FILL_FEATURE,
+            pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE,
             pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE,
             pill_proto::vault::VAULT_SYNC_FEATURE,
             pill_proto::vault::VAULT_SYNC_JIT_FEATURE,
@@ -4029,9 +4165,14 @@ impl Inner {
         // It takes lists of tools by hash.
         let catalogs = features.iter().any(|f| f == TOOL_CATALOG_FEATURE);
         // What the hub holds of its thread (and of any other the link runs),
-        // so it sends only what the hub lacks.
+        // so it sends only what the hub lacks. Its thread is named at 0 too
+        // where the sandbox may have run it (never `fresh`, or the hub was
+        // put back lately): one that acknowledged pieces the hub lost sends
+        // them again from the first, else it would number on past them and
+        // every later piece be a gap. For one that never ran it, 0 says
+        // nothing. A dropped thread has no view, so is never named.
         let mut have: Vec<Ack> = self.transcripts.have(&link);
-        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0) {
+        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0 || !fresh || self.transcripts.reclaims()) {
             if !have.iter().any(|a| a.thread == thread) {
                 have.push(Ack { thread: thread.clone(), seq: view.last_seq });
             }
@@ -4271,7 +4412,7 @@ impl Inner {
                                 let tunnel = forwarder.as_deref().map(|forwarder| (forwarder, &answers));
                                 drain_reading(
                                     text,
-                                    |text: &str| inner.note_state_read(link, Some(conn), text),
+                                    |text: &str| inner.read_from_link(link, conn, tunnel, text),
                                     |mut text: String, state_noted: bool| async move {
                                         let taken = inner.take_from_link(link, sent, conn, lanes, tunnel, &text, state_noted, stop).await;
                                         wipe_vault_text(&mut text);
@@ -4675,7 +4816,7 @@ impl Inner {
     /// `NodeDown` as the same going away, its time away counted from the
     /// last.
     fn went_away(&self, node: &NodeId) {
-        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.outbox.holds_line(node) {
             return;
         }
@@ -4711,6 +4852,9 @@ impl Inner {
             }
         }
         let _ = self.runner.send(Msg::NodeDown { node: node.clone(), at });
+        let left = was_shown.then(|| self.seen.saw(node, at, true)).flatten();
+        drop(noting);
+        self.write_seen(left);
     }
 
     /// `node` listens for no sign-in's return any more
@@ -4760,17 +4904,37 @@ impl Inner {
     /// to be taken: what it says of a thread ([`NodeFrame::State`]) is taken
     /// into the thread's seat at the gateway now ([`Inner::note_node_state`]),
     /// in the order the node said it, so a turn its node runs is served at
-    /// once and never behind a transcript's write or a full lane. True when
-    /// it was: taking the frame later only tells the runner
-    /// ([`AheadFrame::state_noted`]). Any other frame is looked at no
-    /// further than its first bytes ([`says_state`]).
-    fn note_state_read(&self, node: &NodeId, conn: Option<u64>, text: &str) -> bool {
+    /// once and never behind a transcript's write or a full lane.
+    /// [`ReadAhead::StateNoted`] when it was: taking the frame later only
+    /// tells the runner ([`AheadFrame::state_noted`]). Any other frame is
+    /// looked at no further than its first bytes ([`says_state`]).
+    fn note_state_read(&self, node: &NodeId, conn: Option<u64>, text: &str) -> ReadAhead {
         if !says_state(text) {
-            return false;
+            return ReadAhead::Pass;
         }
-        let Ok(NodeFrame::State(frame)) = serde_json::from_str::<NodeFrame>(text) else { return false };
+        let Ok(NodeFrame::State(frame)) = serde_json::from_str::<NodeFrame>(text) else { return ReadAhead::Pass };
         self.note_node_state(node, conn, &frame);
-        true
+        ReadAhead::StateNoted
+    }
+
+    /// As [`Inner::note_state_read`], of a sandbox's link: a frame of its
+    /// gateway tunnel is handed to `tunnel` whole as it is read, so a model
+    /// request's body never waits behind a transcript's write or a full lane
+    /// while the gateway waits for it. Both happen in the order the sandbox
+    /// said them: a thread's seat is noted before the request that needs it.
+    /// One that cannot be read is left to be taken in its turn, and counted
+    /// then ([`Inner::parsed`]).
+    fn read_from_link(&self, link: &NodeId, conn: u64, tunnel: Option<(&crate::gateway_tunnel::GatewayTunnelForwarder, &mpsc::Sender<HubFrame>)>, text: &str) -> ReadAhead {
+        let noted = self.note_state_read(link, Some(conn), text);
+        let Some((forwarder, answers)) = tunnel else { return noted };
+        if noted != ReadAhead::Pass || !says_gateway_tunnel(text) {
+            return noted;
+        }
+        let Ok(frame) = serde_json::from_str::<NodeFrame>(text) else { return ReadAhead::Pass };
+        match forwarder.handle_inline(frame, answers) {
+            None => ReadAhead::Taken,
+            Some(_) => ReadAhead::Pass,
+        }
     }
 
     /// A piece of a file the hub keeps, for a node to copy onto its
@@ -4977,8 +5141,10 @@ impl Inner {
                 self.outbox.ack(node, piece.thread, piece.seq);
             }
             NodeFrame::ToolCall(call) => {
-                // Under the id every answer to the call goes under.
-                let id = format!("tool-result:{}:{}", call.thread, call.call);
+                // Under an id of its own: the call may be one answered
+                // before and sent again, and a node that takes this says
+                // nothing of having that answer.
+                let id = self.tools.transient_id(&call);
                 let error = Some("that thread does not live on this node".to_owned());
                 self.outbox.send(node, &HubFrame::ToolResult(ToolResult { id, call: call.call, thread: call.thread, content: String::new(), error, images: Vec::new() }));
             }
@@ -5166,7 +5332,9 @@ impl Inner {
 
     /// As [`Inner::take`], of a sandbox's link: the gateway tunnel's frames
     /// go to `tunnel`, if any (what carries them, and where its answers go),
-    /// at once and never behind a lane.
+    /// at once and never behind a lane. Only one whose tag does not lead its
+    /// text comes here: the rest went there as they were read
+    /// ([`Inner::read_from_link`]).
     #[allow(clippy::too_many_arguments)]
     async fn take_from_link(
         &self,
@@ -5301,6 +5469,37 @@ impl Inner {
         grants.report_bound_failure_early(piece.thread.as_str(), node, grant, error, self.clock.now());
     }
 
+    /// A thread's turn fails on an account its person must verify, with the
+    /// one-time address to do it at. Taken only of a thread `node` runs, for
+    /// an address of Google's ([`crate::verifications::checked`]), and only
+    /// of an account known to be the person's own, whatever the node says (it
+    /// drops the others itself): a leased account's address is no member's
+    /// to open. Nor on a hub that offers no card to open it from
+    /// ([`crate::clients::Lines::offer_verifications`]). Told to the owner's
+    /// screens that have the thread open, and written nowhere.
+    async fn verification_required(&self, node: &NodeId, frame: pill_proto::verification::VerificationRequiredFrame) {
+        if !self.lines.get().is_some_and(|lines| lines.offers_verifications()) {
+            return;
+        }
+        let thread = frame.thread.clone();
+        if !self.transcripts.view(&thread).is_some_and(|view| view.node.as_ref() == Some(node) || view.link.as_ref() == Some(node)) {
+            return;
+        }
+        let Some(required) = crate::verifications::checked(frame, self.clock.now()) else {
+            eprintln!("pill-hub: node {node} said thread {thread}'s account must be verified at no address of Google's: dropped");
+            return;
+        };
+        let (Some(lines), Some(grants), Some(record)) = (self.lines.get(), self.grants.get(), self.record.get()) else { return };
+        let context = record
+            .read(|store| Ok((store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|ws| ws.routing).unwrap_or_default(), store.all::<pill_proto::Account>()?)))
+            .await;
+        if !context.is_ok_and(|(routing, accounts)| grants.runs_on_own_account(thread.as_str(), &routing, &accounts)) {
+            eprintln!("pill-hub: thread {thread}'s account must be verified, but it is not known to be the person's own: its address is dropped");
+            return;
+        }
+        lines.verification_required(required, &self.clock).await;
+    }
+
     /// What of `frame` is taken from the sandbox's link `link`: none when it
     /// is dropped whole.
     fn said_by_link(&self, link: &NodeId, mut frame: NodeFrame) -> Option<NodeFrame> {
@@ -5364,6 +5563,7 @@ impl Inner {
             NodeFrame::ToolCall(call) => Some(&call.thread),
             NodeFrame::McpProxyReq(req) => Some(&req.thread),
             NodeFrame::CuaRpcReq(req) => Some(&req.thread),
+            NodeFrame::VerificationRequired(said) => Some(&said.thread),
             _ => None,
         };
         if let Some(thread) = as_thread {
@@ -5399,6 +5599,12 @@ impl Inner {
                         // against the wiki's watched paths, never waited on.
                         self.note_written_files(&piece);
                         self.report_failed_lease_early(node, &piece);
+                        // Its account serves it: nothing left to verify.
+                        if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, .. })) {
+                            if let Some(lines) = self.lines.get() {
+                                lines.verification_over(&piece.thread, self.clock.now());
+                            }
+                        }
                         self.transcripts.write(node, piece).await
                     }
                     Taken::Repeat { have } => {
@@ -5503,6 +5709,9 @@ impl Inner {
                     eprintln!("pill-hub: node {node} did not carry out {}: {error}", applied.id);
                 }
                 forget_missing_catalog(sent, &applied);
+                // Whether a call's answer reached it: before any later frame
+                // of its thread's is read.
+                self.tools.applied(node, &applied);
                 let _ = self.runner.send(Msg::Applied { node: node.clone(), applied });
             }
             NodeFrame::Heartbeat(beat) => {
@@ -5512,6 +5721,7 @@ impl Inner {
                     now.heartbeat_read = Some(at);
                     now.heartbeat = Some(beat);
                 });
+                self.write_seen(self.seen.saw(node, at, false));
             }
             // Only a node that said it runs one speaks of its Isolated VM.
             NodeFrame::UpdateState(report) => {
@@ -5541,9 +5751,15 @@ impl Inner {
                 if held && self.speaks_cua(node) && frame.data_base64.len() <= pill_proto::cua::PIP_MAX_BASE64 {
                     if let Some(lines) = self.lines.get() {
                         lines.cua_pip(&frame);
+                        // Taken before the thread let its desktop go, and here
+                        // after: it is held back for nobody.
+                        if !self.cua_listed(Some(node), &frame.thread_id) {
+                            lines.cua_ended(&frame.thread_id);
+                        }
                     }
                 }
             }
+            NodeFrame::VerificationRequired(frame) => self.verification_required(node, frame).await,
             // Remote computer use ([`remote_cua`]): a call of a thread this
             // link runs, a cancel of one, a machine's answer, and what a
             // machine says in a calling thread's list.
@@ -5591,7 +5807,7 @@ impl Inner {
                 // still, under the lock a newer one is put and shown under:
                 // what that one carries is never written over by an older
                 // one's word read late.
-                let orders = {
+                {
                     let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) {
                         return None;
@@ -5600,15 +5816,12 @@ impl Inner {
                     self.files.note_carries(node, &carries);
                     // A sandbox's link is never ordered to install a harness:
                     // it installs what a turn needs as the turn starts.
-                    if self.outbox.is_sandbox_link(node) { Vec::new() } else { self.settings.carried(node, carries) }
-                };
-                for order in orders {
-                    let order = HubFrame::Harness(order);
-                    match conn {
-                        Some(conn) => self.outbox.send_on(node, conn, &order),
-                        None => self.outbox.send(node, &order),
-                    };
+                    if self.outbox.is_sandbox_link(node) {
+                        return None;
+                    }
+                    self.settings.carried(node, carries);
                 }
+                self.settings.send_orders(&self.outbox, node, conn);
             }
             NodeFrame::Context(frame) => {
                 // Only of a thread this node holds.
@@ -5966,6 +6179,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::ReadAttachment(req) => &req.thread,
         NodeFrame::SlotDrained(frame) => &frame.thread,
         NodeFrame::PreviewsMade(frame) => &frame.thread,
+        NodeFrame::VerificationRequired(frame) => &frame.thread,
         NodeFrame::Applied(applied) => return applied.id.split(':').nth(1).and_then(|t| ThreadId::parse(t).ok()),
         _ => return None,
     };
@@ -6725,8 +6939,8 @@ mod reading_ahead {
     }
 
     /// A frame read is never taken into a seat: for tests of the reading.
-    fn unread(_: &str) -> bool {
-        false
+    fn unread(_: &str) -> ReadAhead {
+        ReadAhead::Pass
     }
 
     /// The texts of the frames read ahead, in their order.
@@ -7139,8 +7353,9 @@ mod reading_ahead {
             let said = says_state(text);
             if said {
                 noted.lock().unwrap().push(text.to_owned());
+                return ReadAhead::StateNoted;
             }
-            said
+            ReadAhead::Pass
         };
         let (mut ahead, mut stall) = (Ahead::default(), Stall::default());
         let mut stopping = never();
@@ -7208,6 +7423,88 @@ mod reading_ahead {
         assert_eq!(*taken.lock().unwrap(), [(asleep.to_owned(), true)]);
         assert_eq!(noted.lock().unwrap().last().map(String::as_str), Some(asleep));
         assert_eq!(noted.lock().unwrap().len(), 3);
+    }
+
+    /// The gateway tunnel's frames are told by their tag, as a sandbox
+    /// writes it, and no other frame is, whatever it carries.
+    #[test]
+    fn a_gateway_tunnels_frame_is_told_by_its_tag() {
+        use pill_proto::sandbox_tunnel::{GatewayHttpCancel, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd};
+        let req = GatewayHttpReq { req_id: "r".into(), method: "POST".into(), path_and_query: "/v1/messages".into(), headers: Vec::new(), body_b64: String::new(), body_chunked: true };
+        for frame in [
+            NodeFrame::GatewayHttpReq(req),
+            NodeFrame::GatewayHttpReqChunk(GatewayHttpReqChunk { req_id: "r".into(), data_b64: "AA==".into() }),
+            NodeFrame::GatewayHttpReqEnd(GatewayHttpReqEnd { req_id: "r".into() }),
+            NodeFrame::GatewayHttpCancel(GatewayHttpCancel { req_id: "r".into() }),
+        ] {
+            let written = serde_json::to_string(&frame).unwrap();
+            assert!(says_gateway_tunnel(&written), "{written}");
+        }
+        for other in [
+            r#"{"frame":"gateway_http_later"}"#,
+            r#"{"frame":"entry","text":"{\"frame\":\"gateway_http_req\"}"}"#,
+            r#"{"req_id":"r","frame":"gateway_http_req"}"#,
+            r#"{"frame":"state"}"#,
+            "",
+        ] {
+            assert!(!says_gateway_tunnel(other), "{other}");
+        }
+    }
+
+    /// A frame `read` takes whole is never kept nor taken again: more of
+    /// them than are ever read ahead go by while the frame in hand is held,
+    /// each in the order it came among the states noted, and take no room
+    /// from the frames that wait. The same when it is the first frame read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_frame_taken_as_it_is_read_is_never_kept_and_takes_no_room() {
+        let (node, mut source) = line();
+        let state = r#"{"frame":"state","state":"running"}"#;
+        let mut said = vec![state.to_owned()];
+        said.extend((0..READ_AHEAD * 2).map(|n| format!(r#"{{"frame":"gateway_http_req_chunk","n":{n}}}"#)));
+        said.push(r#"{"frame":"gateway_http_req_end"}"#.to_owned());
+        for text in &said {
+            node.send(Ok(Message::Text(text.clone()))).unwrap();
+        }
+        node.send(Ok(Message::Text("behind them".into()))).unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let taken: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let read = |text: &str| {
+            seen.lock().unwrap().push(text.to_owned());
+            if text == "behind them" {
+                release.notify_one();
+            }
+            match () {
+                () if says_state(text) => ReadAhead::StateNoted,
+                () if says_gateway_tunnel(text) => ReadAhead::Taken,
+                () => ReadAhead::Pass,
+            }
+        };
+        let take = |text: String, state_noted: bool| {
+            let (taken, release) = (taken.clone(), release.clone());
+            async move {
+                if text == "in hand" {
+                    release.notified().await;
+                }
+                taken.lock().unwrap().push((text, state_noted));
+                None
+            }
+        };
+        let (mut ahead, mut stall) = (Ahead::default(), Stall::default());
+        let drained = tokio::time::timeout(Duration::from_secs(5), drain_reading("in hand".to_owned(), read, take, &mut source, &mut ahead, &mut stall, never().as_mut(), || {}, || {}, || {}))
+            .await
+            .expect("all of them are read while the frame in hand is held");
+        assert_eq!(drained, Drained::Taken);
+        assert_eq!(seen.lock().unwrap()[1..=said.len()], said, "read in the order they came");
+        let wanted = [("in hand", false), (state, true), ("behind them", false)].map(|(text, noted)| (text.to_owned(), noted));
+        assert_eq!(*taken.lock().unwrap(), wanted);
+        assert_eq!((ahead.frames.len(), ahead.bytes), (0, 0));
+
+        // The first frame read, taken as it was read: nothing is left.
+        let drained = drain_reading(said[1].clone(), read, take, &mut source, &mut ahead, &mut stall, never().as_mut(), || {}, || {}, || {}).await;
+        assert_eq!(drained, Drained::Taken);
+        assert_eq!(taken.lock().unwrap().len(), wanted.len(), "never taken again");
+        assert!(stall.ticks.is_none());
     }
 }
 
@@ -7730,8 +8027,63 @@ mod silent_cut_tests {
             dial().await.expect("listened on");
         }
         let why = HeldPort::hold(&at.to_string()).await.err().expect("listened on by another");
-        assert!(why.starts_with(&at.to_string()), "it names the port: {why}");
+        assert!(why.to_string().starts_with(&at.to_string()), "it names the port: {why}");
+        assert!(!why.address_missing(), "a port in use is no missing address: {why}");
         listening.abort();
+        world.end().await;
+    }
+
+    /// An address this machine does not have now, and has later (a tailnet's,
+    /// as Tailscale comes up after the hub): waited for, said while it is,
+    /// and nodes are then taken there with no restart. Ended, it lets the
+    /// port go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nodes_are_taken_at_a_missing_address_once_it_is_there() {
+        // TEST-NET-1: no machine's own.
+        let missing = HeldPort::hold("192.0.2.1:7421").await.err().expect("no machine has it");
+        assert!(missing.address_missing() && missing.to_string().starts_with("192.0.2.1:7421: "), "{missing}");
+
+        let world = World::start("missing-address").await;
+        let mcp = with_mcp(&world);
+        let at = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let there = Arc::new(AtomicBool::new(false));
+        let waits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let listening = tokio::spawn({
+            let (nodes, there, waits) = (world.nodes.clone(), there.clone(), waits.clone());
+            async move {
+                let hold = || {
+                    let address = if there.load(Ordering::Acquire) { at.to_string() } else { "192.0.2.1:7421".to_owned() };
+                    async move { HeldPort::hold(&address).await }
+                };
+                nodes.listen_once_there(Duration::from_millis(20), hold, |why| waits.lock().unwrap().push(why)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let said = waits.lock().unwrap().clone();
+        assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
+        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert!(!mcp.listening(), "no host can dial back in yet");
+        there.store(true, Ordering::Release);
+        let within = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::net::TcpStream::connect(at).await.is_err() {
+            assert!(tokio::time::Instant::now() < within, "nodes are never taken");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        assert!(mcp.listening(), "MCP hosts are awaited from now");
+        listening.abort();
+        let _ = listening.await;
+        // Let go with the task. With the other tests beside it the port is
+        // sometimes in use a moment more; a listener left behind would have
+        // it for good.
+        let within = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Err(err) = std::net::TcpListener::bind(at) {
+            assert!(tokio::time::Instant::now() < within, "the port is not let go with the task: {err}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         world.end().await;
     }
 
@@ -8047,8 +8399,8 @@ mod silent_cut_tests {
     fn a_node_is_learnt_to_say_its_grants_from_a_turns_end_alone() {
         use pill_proto::wire::{TurnGrant, TurnMark, TurnOutcome};
         let grant = TurnGrant { account: "pill-router:ag-a".into(), token_digest: TurnGrant::token_digest_of("tok-a"), auth_rejected: false };
-        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()) };
-        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false };
+        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()), turn_id: None };
+        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false, turn_id: None };
         assert_eq!(super::grant_said_at_end(Some(&started)), None, "a start");
         assert_eq!(super::grant_said_at_end(Some(&ended(None))), None, "an end with none");
         assert_eq!(super::grant_said_at_end(Some(&ended(Some(grant.clone())))), Some(&grant));
@@ -9137,7 +9489,9 @@ mod silent_cut_tests {
     async fn a_connections_end_said_late_never_takes_a_redialled_node_down() {
         let mut world = World::start("late-end-redialled").await;
         let mcp = with_mcp(&world);
+        assert!(!mcp.listening());
         let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        assert!(mcp.listening(), "its hosts are awaited from now");
         let (node, outbox) = (world.node.clone(), world.nodes.outbox().clone());
         let first = dial_as(address, &node, "0.1.0").await;
         until_said_up(&mut world, &node).await;
@@ -10475,7 +10829,7 @@ mod silent_cut_tests {
                 other => panic!("{other:?}"),
             };
             let (os, vm, cua) = machine_said("another", &new_holder);
-            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None, threads_dir: None });
+            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None, threads_dir: None, home: None });
             inner.vm_reported(&other, Some(1), vm);
             inner.cua_reported(&other, Some(1), cua);
             let until = Instant::now() + Duration::from_secs(10);
@@ -10537,7 +10891,7 @@ mod silent_cut_tests {
             Output::Created { row } => NodeId::parse(&row.id).unwrap(),
             other => panic!("{other:?}"),
         };
-        let says = |node: &NodeId, os: &str, threads_dir: Option<&str>| pill_proto::command::NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) };
+        let says = |node: &NodeId, os: &str, threads_dir: Option<&str>| pill_proto::command::NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned), home: None };
 
         // Said and taken back at once, over and over: the last word holds.
         for _ in 0..20 {
@@ -11430,7 +11784,7 @@ mod silent_cut_tests {
                 if text == last {
                     read_last.notify_one();
                 }
-                false
+                ReadAhead::Pass
             },
             |text: String, state_noted: bool| async move { inner.take(node, sent, Some(1), lanes, &text, state_noted, Some(stopped)).await },
             &mut source,
@@ -11880,6 +12234,102 @@ mod silent_cut_tests {
         world.end().await;
     }
 
+    /// `bugs/triage` 80773: a model request whose body comes in pieces is
+    /// carried to the gateway and answered while the link's reader is held up
+    /// on a frame before it (a transcript's write, a full lane). Before, its
+    /// pieces waited behind that frame, and the gateway gave the request up.
+    /// Its thread's word that it works, said just before it, is in the
+    /// thread's seat by the time the gateway hears of the request. A tunnel's
+    /// frame that cannot be read is counted once, in its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_carries_a_body_in_pieces_while_its_reader_is_held_up() {
+        use pill_proto::sandbox_tunnel::{b64_encode, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd, REQ_CHUNK};
+        use pill_proto::wire::{LiveState, StateFrame};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let world = World::start("link-tunnel-ahead").await;
+        let tokens = world.hub.tokens.clone();
+        world.nodes.set_gateway_seats(tokens.clone(), None);
+        let slow = Duration::from_millis(3_000);
+        world.nodes.set_slow_reader(Duration::from_millis(150), slow);
+        let (link, thread) = link_with_thread(&world).await;
+
+        // A stand-in gateway: how much body it was sent, and whether the
+        // thread's seat was open as it was dialled.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let gateway = {
+            let (tokens, thread) = (tokens.clone(), thread.clone());
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let open = tokens.holds_work(&thread);
+                let (mut read, mut part) = (Vec::new(), vec![0u8; 64 * 1024]);
+                let (at, length) = loop {
+                    let n = stream.read(&mut part).await.unwrap();
+                    assert!(n > 0, "the request's head");
+                    read.extend_from_slice(&part[..n]);
+                    let Some(at) = read.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let head = String::from_utf8_lossy(&read[..at]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse::<usize>().ok());
+                    break (at + 4, length.expect("its length is said"));
+                };
+                while read.len() < at + length {
+                    let n = stream.read(&mut part).await.unwrap();
+                    assert!(n > 0, "the request's body");
+                    read.extend_from_slice(&part[..n]);
+                }
+                stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await.unwrap();
+                (open, read.split_off(at))
+            })
+        };
+        let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::new(&base).unwrap();
+        let (mut sandbox, serving) = sandbox_tunnelled(&world, &link, &thread, forwarder).await;
+        assert!(!tokens.holds_work(&thread));
+
+        let body: Vec<u8> = (0..REQ_CHUNK + 4_321).map(|i| (i % 251) as u8).collect();
+        let unread = world.nodes.inner.unread.load(Ordering::SeqCst);
+        sandbox.send(Message::Text(r#"{"frame":"not_a_frame_the_hub_knows"}"#.into())).await.unwrap();
+        let began = Instant::now();
+        sandbox.send(Message::Text(r#"{"frame":"gateway_http_req","req_id":7}"#.into())).await.unwrap();
+        say(&mut sandbox, &NodeFrame::State(StateFrame { thread: thread.clone(), state: LiveState::Running, at: 1, last_seq: 0, holds_work: true, holds_background: false })).await;
+        let request = GatewayHttpReq { req_id: "g1".into(), method: "POST".into(), path_and_query: "/v1/responses".into(), headers: Vec::new(), body_b64: String::new(), body_chunked: true };
+        say(&mut sandbox, &NodeFrame::GatewayHttpReq(request)).await;
+        for piece in body.chunks(REQ_CHUNK) {
+            say(&mut sandbox, &NodeFrame::GatewayHttpReqChunk(GatewayHttpReqChunk { req_id: "g1".into(), data_b64: b64_encode(piece) })).await;
+        }
+        say(&mut sandbox, &NodeFrame::GatewayHttpReqEnd(GatewayHttpReqEnd { req_id: "g1".into() })).await;
+
+        let mut status = None;
+        hear_until(&mut sandbox, "the gateway's answer, the reader held up", Duration::from_secs(2), |frame| match frame {
+            HubFrame::GatewayHttpHead(head) if head.req_id == "g1" => {
+                status = Some(head.status);
+                false
+            }
+            HubFrame::GatewayHttpEnd(end) if end.req_id == "g1" => {
+                assert_eq!(end.error, None);
+                true
+            }
+            _ => false,
+        })
+        .await;
+        assert_eq!(status, Some(200));
+        assert!(began.elapsed() < slow, "answered before the frame ahead of it was taken: {:?}", began.elapsed());
+        let (open, sent) = gateway.await.unwrap();
+        assert!(open, "the thread's seat was open before the gateway heard of its request");
+        assert!(sent == body, "the body, whole and in order");
+        assert_eq!(world.nodes.inner.unread.load(Ordering::SeqCst), unread, "the one that cannot be read waits its turn");
+        // Caught up, that one is counted, once.
+        let until = Instant::now() + slow * 4;
+        while world.nodes.inner.unread.load(Ordering::SeqCst) == unread {
+            assert!(Instant::now() < until, "counted once it is taken");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(world.nodes.inner.unread.load(Ordering::SeqCst), unread + 1);
+
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
     /// While the reader of a sandbox's link is held up taking a frame, the
     /// link's ping is answered and the hub says it is busy, as on a node's
     /// line; caught up and silent, it is probed with an empty ping.
@@ -12084,10 +12534,12 @@ mod silent_cut_tests {
     }
 
     /// Waits until the record says `thread` lives on `node`: its turn let
-    /// in and started there, as the hub's own runner may end it meanwhile
-    /// (it has nothing to say), asked again until it holds.
+    /// in and started there. The hub's own runner ends a turn with nothing
+    /// to say as soon as it hears of it, before it could be started here, so
+    /// the thread is held from it until then; let go, it ends the turn.
     async fn lives_on(world: &World, thread: &ThreadId, node: &NodeId) {
         use pill_proto::command::{TurnStart, TurnWanted};
+        let _held = crate::rewinds::RewindHold::take(thread, Some(world.hub.runner.clone())).expect("nothing else holds it");
         let until = Instant::now() + Duration::from_secs(10);
         for n in 0.. {
             let row = thread_row(world, thread).await;
@@ -12488,7 +12940,7 @@ mod silent_cut_tests {
     /// that it is on no machine, connected or away, never which, and the
     /// server is asked nothing. Nor does another project's thread read the
     /// diff of one that does run there. Its own project's is read, and told
-    /// it is away.
+    /// it is away. The member's app asks for one as the tool does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_thread_noted_on_a_server_it_left_reads_no_diff_and_hands_off_no_branch_there() {
         use crate::transcripts::Meta;
@@ -12509,6 +12961,17 @@ mod silent_cut_tests {
                 crate::reads::read(record, &with, &actor, "thread.changes", args).await
             }
         };
+        let app = crate::clients::needs(record.clone(), world.hub.transcripts.clone(), world.hub.keys.clone(), way.clone(), files.clone(), Arc::new(crate::setup::Setup::with_forges(Vec::new())), world.hub.usage.clone(), 16).rows;
+        let in_app = |of: &ThreadId| {
+            let wanted = pill_proto::client::Wanted::Changes { thread: of.clone(), scope: Default::default(), base: None, turn_seq: None };
+            let asked = app.ask(world.owner.clone(), 1, wanted);
+            async move {
+                match asked.await? {
+                    pill_proto::client::FeedFrame::Changes(got) => Ok(got.branch),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
         let publish = |thread: &ThreadId| {
             let thread = thread.clone();
             async move { crate::git_handoff::call(way, &thread, "branch_publish", &serde_json::json!({})).await.1 }
@@ -12525,6 +12988,7 @@ mod silent_cut_tests {
                 for actor in [as_thread(left), me.clone()] {
                     assert_eq!(changes(actor.clone(), left).await, Err(on_none(left)), "connected: {connected}, {actor:?}");
                 }
+                assert_eq!(in_app(left).await, Err(on_none(left)), "connected: {connected}");
                 assert_eq!(publish(left).await, Some(format!("{}: send it a message first", on_none(left))), "connected: {connected}");
             }
             // One that does run there, asked of by another project's thread.
@@ -12538,6 +13002,7 @@ mod silent_cut_tests {
             if !connected {
                 let away = changes(as_thread(&walled.ours), &walled.ours).await.unwrap_err();
                 assert_eq!(away, crate::files::MACHINE_WENT_AWAY, "its own is told as ever");
+                assert_eq!(in_app(&walled.ours).await, Err(crate::files::MACHINE_WENT_AWAY.to_owned()), "and in the app");
                 let old = publish(&walled.ours).await.unwrap();
                 assert!(old.starts_with(&format!("{SERVER} is away or runs")), "{old}");
                 continue;
@@ -12545,6 +13010,7 @@ mod silent_cut_tests {
             // Its own project's thread, and the member of it: read there.
             let answers = async {
                 let (own, members, published) = (changes(as_thread(&walled.ours), &walled.ours).await, changes(me.clone(), &walled.ours).await, publish(&walled.ours).await);
+                assert_eq!(in_app(&walled.ours).await, Ok(Some("site".to_owned())));
                 (own.unwrap(), members.unwrap(), published.unwrap())
             };
             tokio::pin!(answers);
@@ -12566,6 +13032,59 @@ mod silent_cut_tests {
             .expect("answered in time");
             assert_eq!((own["branch"].as_str(), members["branch"].as_str()), (Some("site"), Some("site")));
             assert!(published.contains("nothing to hand off"), "asked of the server: {published}");
+        }
+        world.end().await;
+    }
+
+    /// A rewind's preview for a thread noted on a server it left says it is
+    /// on no machine, the server asked nothing. Where the record cannot say
+    /// whether the server takes its work, the preview fails, as the rewind
+    /// itself does: it never says there are no files to put back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rewinds_preview_fails_where_the_record_cannot_say_whether_a_server_takes_the_thread() {
+        use pill_proto::transcript::{EntryBody, MessageFrom};
+        use pill_proto::wire::{EntryFrame, TurnMark, TurnOutcome};
+        let world = World::start("server-preview").await;
+        let walled = Walled::start(&world).await;
+        let (thread, transcripts) = (&walled.other, &world.hub.transcripts);
+        let entry = EntryBody::Message { from: MessageFrom::Member { member: world.owner.clone() }, text: "First".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None };
+        let pieces = [
+            (Some(entry), None),
+            (None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })),
+            (None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })),
+        ];
+        for (seq, (entry, turn)) in (1..).zip(pieces) {
+            let piece = EntryFrame { thread: thread.clone(), seq, at: 1_000, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
+            let _ = transcripts.take(&walled.amn, &piece);
+            transcripts.write(&walled.amn, piece).await;
+        }
+        // Heard by the runner first, which lets go of the server as it hears
+        // of a turn begun there: noted on it only after.
+        transcripts.flush().await;
+        world.hub.settle().await;
+        transcripts.set(thread, crate::transcripts::Meta::Node(walled.amn.clone()));
+        transcripts.flush().await;
+        let noted = || transcripts.view(thread).and_then(|view| view.runner());
+        let mut sent = walled.up(&world, 1).await;
+        let preview = || async {
+            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            crate::reads::read(&world.hub.record, &with, &Actor::Member { member: world.owner.clone() }, "thread.rewind_preview", serde_json::json!({ "thread": thread, "message_seq": 1 })).await
+        };
+        assert_eq!(preview().await.unwrap()["restore_unavailable"], "no_machine");
+
+        let raw = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        raw.execute_batch("ALTER TABLE r_node RENAME TO r_node_away").unwrap();
+        let failed = preview().await;
+        raw.execute_batch("ALTER TABLE r_node_away RENAME TO r_node").unwrap();
+        assert_eq!(noted().as_ref(), Some(&walled.amn), "the premise: still noted on the server");
+        let why = failed.unwrap_err();
+        assert!(why.contains("r_node") && !why.contains("no machine"), "{why}");
+        assert_eq!(preview().await.unwrap()["restore_unavailable"], "no_machine", "read again, it answers");
+        while let Ok(out) = sent.try_recv() {
+            if let Out::Frame(text) = out {
+                assert!(!matches!(serde_json::from_str(&text).unwrap(), HubFrame::ReadRewind(_)), "asked of it: {text}");
+            }
         }
         world.end().await;
     }
@@ -12644,7 +13163,7 @@ mod silent_cut_tests {
             })
             .await
             .unwrap();
-        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         record.apply(Envelope::new("contact-approve", me, Command::AssistantContactApprove(approve))).await.unwrap();
         let talk = record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(Thread::contact_conversation).expect("her conversation").id)).await.unwrap();
         let maya = Actor::Thread { thread: talk.clone() };

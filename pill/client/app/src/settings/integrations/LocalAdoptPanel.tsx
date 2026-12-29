@@ -13,6 +13,8 @@ import { Wait } from "./SetupFields";
 import { adoptFacts, adoptLabel, adoptTitle, looks, mayLook } from "./localAdopt";
 import type { LocalSignin } from "./localAdopt";
 import type { ProfileRow, RawWay } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** Where a press has got to. */
 export type AdoptPhase = "import" | "verify";
@@ -101,12 +103,12 @@ export function useLocalAdopt(o: {
                   </Btn>
                 }
               >
-                <Wait label={phase() === "import" ? "Importing" : "Verifying"}>{phase() === "import" ? "Importing" : `Verifying with ${o.name}`}</Wait>
+                <Wait label={phase() === "import" ? t("settingsInline.localAdoptPanel.importing") : t("settingsInline.localAdoptPanel.verifying")}>{phase() === "import" ? t("settingsInline.localAdoptPanel.importing") : t("settingsInline.localAdoptPanel.verifying2", { name: o.name })}</Wait>
               </Show>
             </Show>
           </section>
           <Show when={f().adopts && !running()}>
-            <p class="um-int-adopt-or">or</p>
+            <p class="um-int-adopt-or">{t("settingsInline.localAdoptPanel.or")}</p>
           </Show>
         </>
       )}

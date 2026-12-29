@@ -8,7 +8,7 @@ import { lessMotion } from "../../appearance/motion";
 
 /** What Find never reads: the Find bar itself, what is hidden, and the turn's own chrome (times, buttons, labels). */
 const SKIP =
-  "script,style,iframe,textarea,input,select,[hidden],[aria-hidden=true],.sr,.u-sr,.tf-bar,.tf-panel,.tf-strip,.tf-jump,.th-earlier,.btn,.ib,.lk.more,[data-find-skip],time,svg";
+  "script,style,iframe,textarea,input,select,[hidden],[aria-hidden=true],.sr,.u-sr,.tf-bar,.tf-panel,.tf-strip,.tf-jump,.th-earlier,.btn,.ib,.u-btn,.lk.more,[data-find-skip],time,svg";
 
 /** The words drawn under `root`, as text nodes in reading order, what Find never reads left out. */
 export function textNodes(root: Node): Text[] {
@@ -88,6 +88,30 @@ export const PAINT = { all: "pill-find", current: "pill-find-current" } as const
 /** Each pane's own matches, by its key: one pane clearing its own never clears another's (a run and its thread). */
 const painted = new Map<string, { all: Range[]; current: Range | null }>();
 
+/**
+ * On the elements whose own words a match stepped onto runs through, while it is painted. For Windows' High Contrast
+ * alone (search.css): there Chrome paints every highlight in the system's selection, whatever its rule says, unless the
+ * element its words are in keeps the colours it is given. Nothing else reads it.
+ */
+const CURRENT = "data-tf-current";
+let marked = new Set<Element>();
+
+function markCurrent(current: Range[]): void {
+  const now = new Set<Element>();
+  for (const r of current) {
+    const root = r.commonAncestorContainer;
+    // A match inside one text node has no words under it to walk.
+    for (const n of root.nodeType === Node.TEXT_NODE ? [root as Text] : textNodes(root)) {
+      const from = n === r.startContainer ? r.startOffset : 0;
+      const to = n === r.endContainer ? r.endOffset : n.length;
+      if (n.parentElement && to > from && r.intersectsNode(n)) now.add(n.parentElement);
+    }
+  }
+  for (const el of marked) if (!now.has(el)) el.removeAttribute(CURRENT);
+  for (const el of now) if (!el.hasAttribute(CURRENT)) el.setAttribute(CURRENT, "");
+  marked = now;
+}
+
 function repaint(): void {
   const reg = registry();
   const H = Ctor();
@@ -98,6 +122,7 @@ function repaint(): void {
   else reg.delete(PAINT.all);
   if (current.length) reg.set(PAINT.current, new H(...current));
   else reg.delete(PAINT.current);
+  markCurrent(current);
 }
 
 /** Paints `all` for the pane `key`, `current` set apart. */

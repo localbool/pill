@@ -1,6 +1,10 @@
 // A failover chain said short: cloud sandbox providers tried in order (`Home Sandbox → Lab → boat.dev`) as the first
 // one's name and how many stand behind it (`Home Sandbox`, `+2 failovers`), the whole order kept beside it. The hub
-// says the order in the target's label; nothing more is asked of it. No imports, so the unit tests read it with no page.
+// says the order in the target's label; nothing more is asked of it. Pure but for its one word, so the unit tests read it
+// with no page.
+
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 export interface FailoverChain {
   /** The one tried first. */
@@ -70,7 +74,7 @@ export function offeredChain(offered: readonly { target: string; label: string }
 }
 
 /** `failover` or `failovers`. */
-export const failoverNoun = (count: number): string => (count === 1 ? "failover" : "failovers");
+export const failoverNoun = (count: number): string => t(count === 1 ? "composer.place.failover" : "composer.place.failovers");
 
 /** The count short, where there is no room for the word: `+3`. */
 export const failoverCount = (count: number): string => `+${count}`;

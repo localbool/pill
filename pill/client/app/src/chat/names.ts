@@ -3,14 +3,16 @@
 // it: the chat and the Assistant read these through `parts.ts`, and a Back's words (`shell/backLabel.ts`) read them here.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
 /** A group with no title of its own is called what it is, never by one member's number. */
-export const GROUP_CHAT = "Group chat";
+export const GROUP_CHAT = (): string => t("chat.groupChat");
 
 /** Who someone in a group is when nothing names them and their handle is a provider's own id (`opaqueAddress`). */
-export const SOMEONE = "Someone";
+export const SOMEONE = (): string => t("chat.someone");
 
 /**
  * An address that is a provider's own id for an account, never shown: any of kind `user_id` (Telegram's numeric ids,
@@ -33,7 +35,7 @@ const numberLike = (t: string): boolean => /^\+?[\d\s\-().]{6,}$/.test(t) || /^-
  */
 export function nameShown(name: string | null | undefined, group: boolean, address?: string | null, ids: readonly string[] = []): string {
   const n = (name ?? "").trim();
-  if (group) return n && !numberLike(n) && !ids.includes(n) ? n : GROUP_CHAT;
+  if (group) return n && !numberLike(n) && !ids.includes(n) ? n : GROUP_CHAT();
   return n || (address ?? "").trim();
 }
 

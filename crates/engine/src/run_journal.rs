@@ -405,8 +405,14 @@ impl RunJournal {
         let _ = std::fs::remove_file(self.attempts_path(chat_id));
     }
 
-    /// Append one event; returns its journal seq.
+    /// Append one event; returns its journal seq. An account verification
+    /// ([`AgentEvent::is_verification`]) is never written, on disk or in
+    /// memory (0): its address is a one-time sign-in.
     pub fn append(&self, chat_id: &str, event: &AgentEvent) -> Result<u64, JournalError> {
+        if event.is_verification() {
+            tracing::error!(chat = %chat_id, "an account verification reached the run journal: not written");
+            return Ok(0);
+        }
         if let Some(chat) = self.memory().get_mut(chat_id) {
             let seq = chat.events.last().map(|(seq, _)| seq + 1).unwrap_or(1);
             chat.events.push((seq, event.clone()));
@@ -1429,6 +1435,32 @@ mod tests {
         assert!(matches!(after[0].1, AgentEvent::Done { .. }));
         // Era fallback: cursor ahead of last seq replays everything.
         assert_eq!(journal.replay("chat-1", 99).unwrap().len(), 3);
+    }
+
+    /// The address of an account verification is a one-time sign-in: no
+    /// journal, on disk or in memory, ever holds it, a subagent's included.
+    #[test]
+    fn an_account_verification_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let asked = AgentEvent::VerificationAction(zeron_proto::VerificationAction {
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        });
+        let nested = AgentEvent::Subagent { parent_tool_use_id: "t".into(), event: Box::new(asked.clone()) };
+        journal.append("chat-1", &text("a")).unwrap();
+        assert_eq!(journal.append("chat-1", &asked).unwrap(), 0);
+        assert_eq!(journal.append("chat-1", &nested).unwrap(), 0);
+        assert_eq!(journal.append("chat-1", &done()).unwrap(), 2, "no number is taken");
+        assert_eq!(journal.append("chat-2", &asked).unwrap(), 0);
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let kept = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!kept.contains("SECRET") && !kept.contains("erification"), "{kept}");
+        }
+        assert_eq!(journal.replay("chat-1", 0).unwrap().len(), 2);
+        assert!(journal.replay("chat-2", 0).unwrap().is_empty());
     }
 
     #[test]

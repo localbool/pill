@@ -179,6 +179,7 @@ impl Scene {
     /// A job `thread` starts in a sandbox: live.
     fn job(&mut self, thread: &ThreadId, notify_on_end: bool) -> JobId {
         let start = Command::JobStart(JobStart {
+            secret_ask: None,
             secrets: Default::default(),
             id: None,
             thread: thread.clone(),
@@ -764,6 +765,7 @@ fn a_jobs_end_frees_one_roles_slot_while_it_wakes_anothers_worker() {
     // The lead asks for a job on its helper; Hive's yes starts it, and its
     // end wakes the lead.
     let start = Command::JobStart(JobStart {
+        secret_ask: None,
         secrets: Default::default(),
         id: None,
         thread: helper.clone(),

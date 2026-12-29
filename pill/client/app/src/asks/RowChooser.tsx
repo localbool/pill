@@ -15,6 +15,8 @@ import { hold, offersOf, seenRev } from "./held";
 import type { RowAnswer } from "./rowAnswer";
 import { rowChoices } from "./rowChoices";
 import type { RowChoices } from "./rowChoices";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /**
  * The answers a row offers in place, read from what its tick would send now: none on a hub that does not offer the part
@@ -66,9 +68,9 @@ export function RowChooser(props: { ask: Row; choices: RowChoices; title: string
       }}
       presentation={props.phone ? "sheet" : "popover"}
     >
-      <MenuTrigger class="akr-ch" data-choose="" disabled={props.disabled} aria-label={props.choices.says ? `Answer: ${props.choices.says}. Change the answer to ${props.title}` : `Choose an answer to ${props.title}`}>
+      <MenuTrigger class="akr-ch" data-choose="" disabled={props.disabled} aria-label={props.choices.says ? t("asks.row.change", { answer: props.choices.says, title: props.title }) : t("asks.row.chooseFor", { title: props.title })}>
         <span class="akr-ch-p">
-          <span class="akr-ch-w">{props.choices.says ?? "Choose"}</span>
+          <span class="akr-ch-w">{props.choices.says ?? t("asks.choose")}</span>
           <Ic i="i-down" class="ic s akr-ch-c" />
         </span>
       </MenuTrigger>
@@ -85,10 +87,10 @@ export function RowChooser(props: { ask: Row; choices: RowChoices; title: string
                 <span class="akr-chi-l">
                   {o().label}
                   <Show when={o().picked}>
-                    <span class="sr">, picked</span>
+                    <span class="sr">{t("asks.row.picked")}</span>
                   </Show>
                   <Show when={o().recommended}>
-                    <span class="akr-chi-r">Recommended</span>
+                    <span class="akr-chi-r">{t("asks.recommended")}</span>
                   </Show>
                 </span>
                 <Show when={o().says}>

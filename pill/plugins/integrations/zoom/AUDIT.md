@@ -99,3 +99,9 @@ Zoom publishes skills and plugins (https://github.com/zoom/skills) that connect 
 ## Re-audit
 
 Re-check the endpoints and both metadata addresses, whether the regional servers name their own address, Zoom's loopback and public client rules, and, in a signed-in session, the token's `aud` and `scope` and the annotations in `tools/list`.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://127.0.0.1:51138/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Zoom takes `https://`, and loopback for an app in development (https://developers.zoom.us/docs/build-flow/basic-info/oauth-info/). It needs the address in the OAuth allow list too, as the second step says. An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

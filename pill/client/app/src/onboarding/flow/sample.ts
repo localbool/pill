@@ -4,8 +4,8 @@
 import { createMemo, createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import { REVIEW, samplePaired, setSamplePaired } from "../../kit/pieces";
-import type { MacSetup, Setup } from "../live";
-import { keepResume } from "../live";
+import type { MacSetup, MemorySetup, Setup } from "../live";
+import { keepResume, memoryOf } from "../live";
 import type { MacPermission } from "../../kit/permission";
 import type { PermissionState } from "../../platform/types";
 import { macRows } from "./mac";
@@ -23,6 +23,7 @@ export function clearSamples(): void {
   setRelay(false);
   setSamplePaired(null);
   setMac(MAC);
+  setMemory(MEMORY);
 }
 
 // ── The Mac Pill runs on: a review's hub runs on Linux, whose machine looks at no permissions ──
@@ -86,6 +87,92 @@ function sampleMacSetup(): MacSetup {
   };
 }
 
+// ── The past sessions on its machines: a review's hub has none ──
+
+/** The sample machines, and what the hub and they answer. `held`: what is imported stays being read until `sampleRead`. */
+export interface SampleMemory {
+  set: "usual" | "every" | "two" | "one" | "none";
+  /** The apps whose sessions some of them are. */
+  wrappers: boolean;
+  /** The machines have said what they have. */
+  answered: boolean;
+  /** An import is not taken. */
+  refuses: boolean;
+  /** What is imported cannot be read. */
+  unread: boolean;
+  /** The hub answers a press only as this is turned off. */
+  waits: boolean;
+  held: boolean;
+  sources: readonly Row[];
+}
+const MEMORY: SampleMemory = { set: "usual", wrappers: true, answered: true, refuses: false, unread: false, waits: false, held: false, sources: [] };
+const [memory, setMemory] = createSignal<SampleMemory>(MEMORY, { ownedWrite: true });
+export { memory as sampledMemory };
+/** Changes the sample from what it is; `fresh`: from the usual one, with nothing imported. */
+export const sampleMemory = (to: Partial<SampleMemory>, fresh = false): void => void setMemory((was) => ({ ...(fresh ? MEMORY : was), ...to }));
+
+const folder = (folder: string, count: number, more: Record<string, string> = {}) => ({ folder, exists: true, count, bytes: count * 40_000, ...more });
+const CLAUDE = { harness: "Claude Code", installed: true, sessions: folder("~/.claude/projects", 412) };
+const CODEX = { harness: "Codex", installed: true, sessions: folder("~/.codex/sessions", 112), sessions_extra: [folder("~/.codex/archived_sessions", 26, { label: "archive" })] };
+const OPENCODE = { harness: "OpenCode", installed: true, sessions: folder("~", 9) };
+const FOUND: Readonly<Record<SampleMemory["set"], ReadonlyArray<readonly [node: string, name: string, harnesses: readonly object[]]>>> = {
+  usual: [["sample-mac", "MacBook Pro", [CLAUDE, CODEX, OPENCODE]]],
+  every: [
+    [
+      "sample-mac",
+      "MacBook Pro",
+      [
+        { ...CLAUDE, sessions_extra: [folder("~/.claude-work/projects", 57, { via: "~/.claude-work" })] },
+        { ...CODEX, sessions_extra: [...CODEX.sessions_extra, folder("~/Library/Application Support/orca/codex-runtime-home/home/sessions", 38, { via: "Orca" })] },
+        { harness: "Antigravity", installed: true, sessions: folder("~/.gemini/antigravity-cli/conversations", 40), sessions_extra: [folder("~/.gemini/antigravity-acp/conversations", 24, { label: "ACP" })] },
+        OPENCODE,
+      ],
+    ],
+  ],
+  two: [
+    ["sample-mac", "MacBook Pro", [CLAUDE, CODEX]],
+    ["sample-mini", "Mac mini", [{ ...CLAUDE, sessions: folder("~/.claude/projects", 86) }, { ...CODEX, sessions: folder("~/.codex/sessions", 21), sessions_extra: [] }]],
+  ],
+  one: [["sample-mac", "MacBook Pro", [CLAUDE]]],
+  none: [["sample-mac", "MacBook Pro", [{ ...CLAUDE, sessions: folder("~/.claude/projects", 0) }]]],
+};
+const RECORD = ["claude-code", "codex", "antigravity", "opencode", "pi"].map((name) => ({ id: name, kind: "harness", name, state: "available" }) as unknown as Row);
+const sampleMachines = (m: SampleMemory): Row[] => FOUND[m.set].map(([node, name, harnesses]) => ({ node, name, connected: true, harnesses, ...(m.wrappers ? { apps: ["T3 Code", "Orca"] } : {}) }) as unknown as Row);
+let revs = 0;
+const sampleSource = (args: Record<string, unknown>, kind: string): Row => ({ ...args, id: `sample-${++revs}`, state: { kind }, rev: revs }) as unknown as Row;
+/** Every one imported so far is read now, or stands so. */
+export const sampleRead = (kind: "ready" | "failed" | "offline" | "indexing" = "ready"): void => sampleMemory({ sources: memory().sources.map((x) => ({ ...x, state: { kind }, rev: ++revs }) as Row) });
+
+/** The rows as the screen last had them: what the Review menu imports from outside it. */
+let shownMemory: MemorySetup | undefined;
+export const sampleImport = (all: boolean): void => {
+  const open = shownMemory?.rows().filter((r) => r.now.state === "new") ?? [];
+  const more = (all ? open : open.slice(0, 1)).flatMap((r) => r.now.missing.map((f) => sampleSource({ node: r.node, path: f.path, name: r.name, format: { kind: "harness", harness: r.harness } }, "indexing")));
+  sampleMemory({ sources: [...memory().sources, ...more] });
+};
+
+function sampleMemorySetup(): MemorySetup {
+  /** Read a while after it was taken. */
+  const read = (path: unknown, node: unknown) =>
+    setTimeout(() => !memory().held && setMemory((was) => ({ ...was, sources: was.sources.map((x) => (x.path === path && x.node === node ? ({ ...x, state: { kind: was.unread ? "failed" : "ready" }, rev: ++revs } as Row) : x)) })), ANSWER_MS * 2);
+  return (shownMemory = memoryOf({
+    offered: () => true,
+    machines: () => (memory().answered ? sampleMachines(memory()) : null),
+    harnesses: () => RECORD,
+    sources: () => memory().sources,
+    whole: () => true,
+    first: () => "sample-mac",
+    send: async (name, args) => {
+      await new Promise((r) => setTimeout(r, ANSWER_MS / 5));
+      while (memory().waits) await new Promise((r) => setTimeout(r, 50));
+      if (memory().refuses) return { ok: false };
+      setMemory((was) => ({ ...was, sources: name === "source.add" ? [...was.sources, sampleSource(args, "indexing")] : was.sources.map((x) => (x.path === args.path && x.node === args.node ? ({ ...x, state: { kind: "indexing" }, rev: ++revs } as Row) : x)) }));
+      read(args.path, args.node);
+      return { ok: true };
+    },
+  }));
+}
+
 // Installed, not signed in: that is what the review workspace says once one is added, until the sample sign-in.
 const ON_IT = [{ harness: "claude-code", signedIn: false }, { harness: "codex", signedIn: false }];
 
@@ -114,6 +201,7 @@ export function sampled(s: Setup): Setup {
     unready: () => s.unready().filter((h) => !signed(h)),
     signInHarnesses: () => s.signInHarnesses().filter((h) => !signed(h)),
     mac: sampleMacSetup(),
+    memory: sampleMemorySetup(),
     done: () => ({ ...s.done(), harnesses: ready().length > 0, devices: s.others().length > 0 }),
   };
 }

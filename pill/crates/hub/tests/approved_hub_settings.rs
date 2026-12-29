@@ -22,9 +22,10 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -668,8 +669,17 @@ async fn a_yes_to_removing_a_held_sign_in_lets_its_sign_in_go() {
 }
 
 /// Writes a release of `version`, signed by the test keys, into the mirror
-/// as the stable channel's newest.
+/// as the stable channel's newest: once in this process, whichever test asks
+/// first, the others waiting until it is whole. The tests run side by side
+/// over the one mirror, and a manifest written again is signed anew (it names
+/// the second it was made), so a hub reading then could be given the manifest
+/// of one writing with the signature of another.
 fn publish(version: &str) {
+    static PUBLISHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut published = PUBLISHED.lock().unwrap();
+    if published.contains(version) {
+        return;
+    }
     let mirror = mirror();
     let name = pill_release::manifest::tarball_name(version, "linux", "x86_64");
     let dir = mirror.join(format!("v{version}"));
@@ -715,6 +725,7 @@ fn publish(version: &str) {
     std::fs::create_dir_all(mirror.join("channels")).unwrap();
     std::fs::write(mirror.join("channels/stable.json"), &text).unwrap();
     std::fs::write(mirror.join("channels/stable.json.sig"), &sig).unwrap();
+    published.insert(version.to_owned());
 }
 
 /// A thread asks for a rollout of a verified release; before the member

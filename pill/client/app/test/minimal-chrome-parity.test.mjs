@@ -19,10 +19,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atRuleHolding, splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src/deliverables");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), { tr: "" });
 const noComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "");
 const J = JSON.stringify;
 

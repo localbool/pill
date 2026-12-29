@@ -73,6 +73,7 @@
       "/proc/",
       "/fd/"
     ],
+    "block_bare_env_vars": true,
     "block_coder_paths": true,
     "os_support": [
       "macos",

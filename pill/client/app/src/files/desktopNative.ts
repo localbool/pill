@@ -19,6 +19,8 @@ import { createSignal, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
 import { dropLocalFile, localFileOf } from "../deliverables/localBytes";
 import { isPopoutSearch } from "../shell/popoutDesktop";
+import "../i18n/catalogs/en/filesScreen";
+import { t } from "../i18n/t";
 
 /** What `stageDragFile` takes: the file's name, and its bytes as the hub's stream address or (small files) base64. */
 export interface StageRequest {
@@ -94,12 +96,12 @@ export function isLocalAbsolutePath(path: string | null | undefined): path is st
 export function nativeSaid(err: unknown): string {
   const m = String((err as Error)?.message ?? err ?? "").toLowerCase();
   // An older shell's: a newer one shows a program in its file manager instead.
-  if (m.includes("is a program")) return "Cannot open program";
-  if (m.includes("does not exist") || m.includes("not found")) return "Not found";
-  if (m.includes("not a regular file") || m.includes("is a folder")) return "Not a file";
-  if (m.includes("permission") || m.includes("not allowed")) return "No permission";
-  if (m.includes("too large")) return "Too large to drag";
-  return "Try again";
+  if (m.includes("is a program")) return t("filesScreen.native.program");
+  if (m.includes("does not exist") || m.includes("not found")) return t("filesScreen.native.notFound");
+  if (m.includes("not a regular file") || m.includes("is a folder")) return t("filesScreen.native.notAFile");
+  if (m.includes("permission") || m.includes("not allowed")) return t("filesScreen.native.noPermission");
+  if (m.includes("too large")) return t("filesScreen.native.tooLargeToDrag");
+  return t("filesScreen.native.tryAgain");
 }
 
 /**
@@ -108,8 +110,8 @@ export function nativeSaid(err: unknown): string {
  */
 export async function openDefaultLocalFile(path: string): Promise<string | null> {
   const api = desktopFiles();
-  if (!api) return "Try again";
-  if (!isLocalAbsolutePath(path)) return "Not found";
+  if (!api) return t("filesScreen.native.tryAgain");
+  if (!isLocalAbsolutePath(path)) return t("filesScreen.native.notFound");
   try {
     await api.openDefault(path);
     return null;
@@ -121,8 +123,8 @@ export async function openDefaultLocalFile(path: string): Promise<string | null>
 /** Shows a file or folder on this computer, selected, in its file manager; what went wrong, or null. */
 export async function revealLocalFile(path: string): Promise<string | null> {
   const api = desktopFiles();
-  if (!api) return "Try again";
-  if (!isLocalAbsolutePath(path)) return "Not found";
+  if (!api) return t("filesScreen.native.tryAgain");
+  if (!isLocalAbsolutePath(path)) return t("filesScreen.native.notFound");
   try {
     await api.revealPath(path);
     return null;
@@ -464,7 +466,7 @@ export function useNativeFileDrag(): NativeFileDrag {
     now: () => Date.now(),
     onStaging: (k) => setStaging(k),
     // The toaster loads with the first refusal: a screen rendered on the server never draws one.
-    onFail: (name, why) => void import("../kit/Toast").then(({ toast }) => toast({ text: `${why}. ${name} not dragged.`, tone: "fault" })),
+    onFail: (name, why) => void import("../kit/Toast").then(({ toast }) => toast({ text: t("filesScreen.native.notDragged", { why, name }), tone: "fault" })),
   });
   onCleanup(() => c.dispose());
   return {

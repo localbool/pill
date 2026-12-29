@@ -31,11 +31,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{ephemeral_env_reserved, host_matches_allowlist, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
+use pill_proto::integrations_exec::{env_name_ok, ephemeral_env_reserved, host_matches_allowlist, lease_env_never_taken, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
 use pill_proto::*;
 use serde_json::Value;
 
-use super::{catalog, plan_owner_step_for, Entry, OwnerStep, ANSWER_GRACE};
+use super::{catalog, plan_owner_step_for, Entry, FieldType, IntegrationManifest, OwnerStep, Planned, ANSWER_GRACE};
 use crate::secret_leases::{self, LeaseBinding, LeaseRefusal, Sealed, VaultScope};
 use crate::way_in::WayIn;
 
@@ -75,6 +75,8 @@ struct VaultHost {
     entry: Entry,
     profile: Option<IntegrationProfileRow>,
     node: NodeId,
+    /// What its orders are planned for.
+    planned: Planned,
 }
 
 impl VaultHost {
@@ -82,11 +84,6 @@ impl VaultHost {
     /// names it: what its turn goes by.
     fn scope(&self) -> VaultScope {
         VaultScope::of(self.kind.integration_id(), self.profile.as_ref().map(|p| &p.id))
-    }
-
-    /// The profile its orders are planned for, if any.
-    fn planned(&self) -> Option<&pill_proto::IntegrationProfileId> {
-        self.profile.as_ref().map(|row| &row.id)
     }
 
     fn lock_op(&self) -> Result<IntegrationOp, String> {
@@ -102,7 +99,7 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
     let entry = catalog().get(kind.integration_id()).cloned().ok_or_else(|| format!("{} is not in the catalog", kind.integration_id()))?;
     let integration = kind.integration_id().to_owned();
     let named = vault.profile.clone();
-    let (profile, connection_node, revoked) = way
+    let (profile, connection, revoked) = way
         .record
         .read(move |store| {
             let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
@@ -122,26 +119,37 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
                     _ => return Err(format!("{} has more than one profile: the lease names none", entry.name())),
                 },
             };
-            Ok((profile, connection.default_node_id, revoked))
+            Ok((profile, connection, revoked))
         })?;
-    let node = profile.as_ref().and_then(|p| p.node_id.clone()).or(connection_node).ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
+    let node = profile.as_ref().and_then(|p| p.node_id.clone()).or_else(|| connection.default_node_id.clone()).ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
     // Never a machine unpaired since: it is sent no credential.
     if revoked.contains(&node) {
         return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
     }
-    Ok(VaultHost { kind, entry, profile, node })
+    let planned = Planned::of(profile.as_ref(), Some(&connection));
+    Ok(VaultHost { kind, entry, profile, node, planned })
 }
 
 /// The vault as it is kept now that its turn is held, `host` being how it
 /// was as that turn was waited for: a profile removed, moved to another
-/// machine or replaced meanwhile is refused, so it is never sent a credential
-/// or read.
+/// machine or replaced meanwhile, or with none its connection, is refused, so
+/// it is never sent a credential or read.
 async fn host_still(way: &WayIn, vault: &VaultScope, host: &VaultHost) -> Result<VaultHost, String> {
     let now = vault_host(way, vault).await?;
-    if now.scope() != host.scope() || now.node != host.node {
-        return Err(format!("{}'s profile was removed or moved while its vault waited its turn: try again", host.entry.name()));
+    if now.scope() != host.scope() || now.node != host.node || now.planned != host.planned {
+        return Err(moved_meanwhile(host.entry.name(), host.profile.is_some()));
     }
     Ok(now)
+}
+
+/// What a vault is refused with once it is kept otherwise than as its turn was
+/// waited for: a profile is named only where it had one.
+fn moved_meanwhile(name: &str, had_profile: bool) -> String {
+    if had_profile {
+        format!("{name}'s profile was removed or moved while its vault waited its turn: try again")
+    } else {
+        format!("{name} was disconnected, moved or given a profile while its vault waited its turn: try again")
+    }
 }
 
 /// What the vault's machine runs, as the host's own step on the profile
@@ -196,20 +204,20 @@ pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, r
     if VaultKind::of_integration(&entry.id) != Some(VaultKind::Bitwarden) {
         return Ok(());
     }
-    let Some(server) = server_of(row) else { return Ok(()) };
+    let (Some(planned), Some(server)) = (row.map(|row| Planned::Profile(row.id.clone())), server_of(row)) else { return Ok(()) };
     bitwarden_server_ok(&server)?;
     let step = |argv: Vec<String>| -> Result<IntegrationRunSpec, String> {
         let mut run = plan_owner_step_for(entry, row, OwnerStep::Login)?;
         run.argv = argv;
         Ok(run)
     };
-    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["status".into()])?, OwnerStep::Login, None).await {
+    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, &planned, step(vec!["status".into()])?, OwnerStep::Login, None).await {
         let set = serde_json::from_str::<Value>(out.stdout.trim()).ok().and_then(|said| said.get("serverUrl").and_then(Value::as_str).map(str::to_owned));
         if out.exit_code == Some(0) && set.is_some_and(|set| same_vault_server(&set, &server)) {
             return Ok(());
         }
     }
-    match super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
+    match super::owner_step(way, actor, node, &planned, step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(()),
         IntegrationResult::Ran(_) => Err("Bitwarden did not take that server address: sign this profile out, then sign in again".into()),
         IntegrationResult::Refused { reason } => Err(reason),
@@ -224,11 +232,11 @@ pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, r
 /// the profile while it is checked, so it waits for its turn, and a lease's
 /// unlock open on it is forgotten and shown locked first, never left shown
 /// open with nothing behind it.
-pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, node: &NodeId, token: SecretString) -> Result<(), String> {
+pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, token: SecretString) -> Result<(), String> {
     if VaultKind::of_integration(&entry.id) != Some(VaultKind::OpenBao) {
         return Err(format!("{} takes no token to check its sign-in with", entry.name()));
     }
-    let mut host = VaultHost { kind: VaultKind::OpenBao, entry: entry.clone(), profile: row.cloned(), node: node.clone() };
+    let mut host = VaultHost { kind: VaultKind::OpenBao, entry: entry.clone(), profile: row.cloned(), node: node.clone(), planned: planned.clone() };
     let files = files_for(way, &host)?;
     let vault = host.scope();
     let turn = turn_to_open(way, &vault, &vault).await;
@@ -240,7 +248,7 @@ pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationPr
     let run = vault_run(&host)?;
     way.secret_leases.begin_unlock(&vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: VaultKind::OpenBao, credential: token, ttl_secs: 1, server: None };
-    match files.integration_for_profile(node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await? {
+    match files.integration_planned(node, &host.planned, op, VAULT_WAIT + ANSWER_GRACE).await? {
         IntegrationResult::VaultUnlocked { .. } => Ok(()),
         IntegrationResult::Refused { reason } => Err(reason),
         _ => Err("the vault's machine answered something else".into()),
@@ -299,14 +307,14 @@ struct LockAgain {
     files: Arc<crate::files::Files>,
     node: NodeId,
     integration: String,
-    profile: Option<pill_proto::IntegrationProfileId>,
+    planned: Planned,
     op: Option<IntegrationOp>,
     turn: Option<Turn>,
 }
 
 impl LockAgain {
     fn of(files: &Arc<crate::files::Files>, host: &VaultHost, turn: Turn) -> Result<LockAgain, String> {
-        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), profile: host.planned().cloned(), op: Some(host.lock_op()?), turn: Some(turn) })
+        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), planned: host.planned.clone(), op: Some(host.lock_op()?), turn: Some(turn) })
     }
 
     /// Nothing to lock: open as it should be, or locked there already.
@@ -319,9 +327,9 @@ impl Drop for LockAgain {
     fn drop(&mut self) {
         let (Some(op), turn) = (self.op.take(), self.turn.take()) else { return };
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let (files, node, profile, integration) = (self.files.clone(), self.node.clone(), self.profile.take(), std::mem::take(&mut self.integration));
+        let (files, node, planned, integration) = (self.files.clone(), self.node.clone(), self.planned.clone(), std::mem::take(&mut self.integration));
         handle.spawn(async move {
-            said_locked(&integration, files.integration_for_profile(&node, profile.as_ref(), op, LOCK_WAIT).await);
+            said_locked(&integration, files.integration_planned(&node, &planned, op, LOCK_WAIT).await);
             drop(turn);
         });
     }
@@ -364,7 +372,7 @@ pub async fn unlock(way: &WayIn, ask: &AskId, part: &str, vault: &VaultScope, cr
     };
     let generation = way.secret_leases.begin_unlock(vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: host.kind, credential, ttl_secs, server };
-    let secs = match files.integration_for_profile(&host.node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
+    let secs = match files.integration_planned(&host.node, &host.planned, op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
         IntegrationResult::VaultUnlocked { expires_in_secs } => expires_in_secs.clamp(1, ttl_secs),
         IntegrationResult::Refused { reason } => return Err(Rejected::invalid(reason)),
         _ => return Err(Rejected::invalid("the vault's machine answered something else")),
@@ -416,7 +424,7 @@ pub async fn lock_best_effort(way: &WayIn, vault: &VaultScope) {
         let host = vault_host(way, vault).await?;
         let files = files_for(way, &host)?;
         let _turn = way.secret_leases.turn(&host.scope()).try_lock_owned().ok();
-        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
+        files.integration_planned(&host.node, &host.planned, host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -531,7 +539,7 @@ async fn relock(way: &WayIn, vault: &VaultScope, generation: u64) {
         if way.secret_leases.generation(vault) != generation || way.secret_leases.vault_fetch(vault).is_some() {
             return Ok(IntegrationResult::VaultLocked);
         }
-        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
+        files.integration_planned(&host.node, &host.planned, host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -572,7 +580,7 @@ async fn fetch(way: &WayIn, binding: &LeaseBinding) -> Result<SecretString, Stri
         }
     };
     let op = IntegrationOp::VaultFetchItem { run: vault_run(&host)?, vault_kind: host.kind, item_name: binding.item_name.clone(), item_ref: binding.item_ref.clone() };
-    let answered = files.integration_for_profile(&host.node, host.planned(), op, FETCH_WAIT).await;
+    let answered = files.integration_planned(&host.node, &host.planned, op, FETCH_WAIT).await;
     way.secret_leases.forget_unlock(&binding.vault, generation);
     match answered? {
         IntegrationResult::VaultItem { value } => {
@@ -902,6 +910,129 @@ fn bare_host(host: &str) -> &str {
 /// variables to containers its engine keeps, on disk too.
 const LEAVES_A_PROCESS: &[&str] = &["agent-browser", "blender", "comfyui", "docker", "flyctl", "shopify", "your-browser"];
 
+/// Why `integration` is never given a lease, where its program may keep it
+/// after its run ([`LEAVES_A_PROCESS`]).
+fn leaves_a_process(integration: &str) -> Option<String> {
+    LEAVES_A_PROCESS
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(integration.trim()))
+        .then(|| format!("{integration} may leave a program running that would keep the leased value after this call: a secret lease is never given to it"))
+}
+
+/// Why a vault's own run is never given a lease.
+pub(super) fn vault_takes_none(name: &str) -> String {
+    format!("{name} is read for a lease by the hub alone: a lease is given to the run that uses it")
+}
+
+/// Why no run of `entry` could ever be given a leased value, or none in
+/// `env`: what its manifest alone settles, whatever its profile, its call or
+/// its machine. A program that may keep it, a vault and an MCP server take
+/// none. Any other is held to the run's own check
+/// ([`ephemeral_env_reserved`]) with only its program and its secrets'
+/// variables. A run sets more, checked as it is made ([`lease_for_exec`]):
+/// what its manifest overrides (`runtime.env_overrides`) and what its
+/// profile adds, none of them named as a leased value's variable is in any
+/// built-in. None too for a name the record refuses of any integration, or
+/// one longer than it takes ([`SECRET_ENV_MOST`]), with words of its own
+/// ([`lease_env_never_taken`]).
+fn never_takes(entry: &Entry, env: Option<&str>) -> Option<String> {
+    let name = entry.name();
+    if let Some(why) = leaves_a_process(&entry.id) {
+        return Some(why);
+    }
+    if VaultKind::of_integration(&entry.id).is_some() {
+        return Some(vault_takes_none(name));
+    }
+    if super::is_mcp(entry) {
+        return Some(format!("{name} is an MCP server, used through its MCP tools: a secret lease is given to a program's run or a job, never to it"));
+    }
+    let env = env.filter(|env| env.len() <= SECRET_ENV_MOST && env_name_ok(env) && !lease_env_never_taken(Some(&entry.id), env))?;
+    let run = IntegrationRunSpec {
+        integration_id: entry.id.clone(),
+        program: entry.manifest.runtime.command().trim().to_owned(),
+        secret_envs: entry.manifest.secret_envs().into_iter().collect(),
+        ..IntegrationRunSpec::default()
+    };
+    if !ephemeral_env_reserved(&run, env) {
+        return None;
+    }
+    let why = if run.secret_envs.iter().any(|own| own.eq_ignore_ascii_case(env)) { "is what it signs in with, kept with its profile" } else { "is a setting of its own" };
+    Some(format!("{name} is never given a leased value as {env}, which {why}: use its profile's own sign-in, name another `env`, or leave `target_integration` out and use the lease in a `job_start`"))
+}
+
+/// Whether every run of a manifest reaches the hosts it names and no other:
+/// a built-in no way into which lets a profile add one, as a `url` or `host`
+/// field does (`profile_hosts`) and an IAM Identity Center sign-in
+/// (`plan_aws_sso`), all that adds to a run's `allowed_hosts`. Never a plugin
+/// of the owner's, whose manifest may change before the run.
+fn hosts_are_fixed(manifest: &IntegrationManifest) -> bool {
+    manifest.built_in
+        && manifest.tier != super::IntegrationTier::Custom
+        && manifest.auth.ways().iter().all(|way| way.aws_sso.is_none() && !way.fields.iter().any(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)))
+}
+
+/// How many of an integration's hosts a refusal names.
+const HOSTS_SAID: usize = 8;
+
+/// Why no run of `entry` could ever use a lease for `target_host`: the run's
+/// own check ([`lease_for_exec`]) against the hosts its manifest names,
+/// where those are all it ever reaches ([`hosts_are_fixed`]). Where a
+/// profile may add one, it is checked as the run is made. None too for a
+/// host the record refuses, with words of its own ([`target_host_checked`]).
+fn never_reaches(entry: &Entry, target_host: &str) -> Option<String> {
+    if !hosts_are_fixed(&entry.manifest) {
+        return None;
+    }
+    let host = target_host_checked(target_host)?;
+    let hosts = super::manifest_hosts(&entry.manifest);
+    if host_matches_allowlist(bare_host(&host), &hosts) {
+        return None;
+    }
+    let name = entry.name();
+    if hosts.is_empty() {
+        return Some(format!("the secret lease is for {host}, and {name} reaches no host: leave `target_integration` out and use the lease in a `job_start`"));
+    }
+    let more = match hosts.len().saturating_sub(HOSTS_SAID) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let said = hosts.iter().take(HOSTS_SAID).map(String::as_str).collect::<Vec<_>>().join(", ");
+    Some(format!("the secret lease is for {host}, which {name} does not reach (it reaches {said}{more}): name the `target_host` it is used on there, or leave `target_integration` out and use the lease in a `job_start`"))
+}
+
+/// Refuses a `secret_lease` part lent to one integration no run of which
+/// could take it, as an ask is raised: one not in the catalog, one that
+/// takes no lease or not in that variable ([`never_takes`]), or one that
+/// never reaches its host ([`never_reaches`]). The record, which reads no
+/// manifest, would raise it, and the member would approve it in vain. (An
+/// ask's change is given no lease at all: the record refuses it.) An id that
+/// reads as no integration's is the record's to refuse. Nothing is said on a
+/// hub that offers no leases ([`FEATURE`]): a run or a job there is told
+/// that first ([`NOT_OFFERED`]).
+pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Rejected> {
+    if !way.offers_feature(FEATURE) {
+        return Ok(());
+    }
+    // Read once, and only where a part names a target.
+    let mut known = None;
+    for part in parts {
+        let PartSpec::SecretLease { target_integration: Some(target), target_host, env, .. } = &part.spec else { continue };
+        // As the record keeps it, and the run is looked up.
+        let target = target.trim().to_ascii_lowercase();
+        if !integration_id_ok(&target) {
+            continue;
+        }
+        let known = known.get_or_insert_with(|| way.custom_plugins.for_agents());
+        let Some(entry) = known.get(&target) else {
+            return Err(Rejected::invalid(format!("no integration `{target}` in the catalog: `integration_catalog` lists them. Name one of them as `target_integration`, or leave it out and use the lease in a `job_start`")));
+        };
+        if let Some(why) = never_takes(entry, env.as_deref()).or_else(|| never_reaches(entry, target_host)) {
+            return Err(Rejected::invalid(why));
+        }
+    }
+    Ok(())
+}
+
 /// `integration_exec`'s `secret_lease`, checked and taken: the variable and
 /// value the run is given. Never for a program that may keep it after its
 /// run ([`LEAVES_A_PROCESS`]). Checked before it is taken (the lease is used
@@ -911,8 +1042,8 @@ const LEAVES_A_PROCESS: &[&str] = &["agent-browser", "blender", "comfyui", "dock
 /// ([`ephemeral_env_reserved`], the machine's own check), and the machine
 /// gives a run a leased value and is there to be sent it.
 pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, integration: &str, run: &IntegrationRunSpec, node: &NodeId) -> Result<(String, SecretString), String> {
-    if LEAVES_A_PROCESS.iter().any(|id| id.eq_ignore_ascii_case(integration.trim())) {
-        return Err(format!("{integration} may leave a program running that would keep the leased value after this call: a secret lease is never given to it"));
+    if let Some(why) = leaves_a_process(integration) {
+        return Err(why);
     }
     let binding = binding_for(way, thread, asked).await?;
     if let Some(target) = target_integration(way, &binding).await? {
@@ -955,7 +1086,7 @@ async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Re
         return Err(refused(LeaseRefusal::WrongHost));
     }
     let env = leased_as(binding.env.as_deref(), asked.env.as_deref(), "a secret lease names no variable: give its `env`")?;
-    if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::env_reserved(&env) {
+    if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::job_lease_env_reserved(&env) {
         return Err(format!("{env} is not a variable a leased value may be given as"));
     }
     could_take(way, thread, asked, host).await?;
@@ -997,7 +1128,9 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
     let mut checked = Vec::with_capacity(leases.len());
     for asked in leases {
         let (binding, env) = check_job_lease(way, thread, asked).await?;
-        if secrets.contains_key(&env) || checked.iter().any(|(_, _, e): &(&LeaseAsk, LeaseBinding, String)| e == &env) {
+        // In any case, as the record compares them: a kept secret's variable
+        // may be in small letters, and Windows reads both as one.
+        if secrets.keys().chain(checked.iter().map(|(_, _, e): &(&LeaseAsk, LeaseBinding, String)| e)).any(|other| other.eq_ignore_ascii_case(&env)) {
             return Err(format!("`{env}` is given twice"));
         }
         checked.push((asked, binding, env));
@@ -1091,7 +1224,7 @@ pub(crate) mod lent {
 
         /// [`Lent::new`], on a hub that offers leases ([`FEATURE`]) or not.
         pub(crate) async fn on(name: &str, thread: &ThreadId, items: &[&str], offered: bool) -> Lent {
-            let lent = Lent::made(name, thread, items.len(), offered).await;
+            let lent = Lent::made(name, thread, &Lent::numbered(items.len()), offered).await;
             for (lease, item) in lent.leases.iter().zip(items) {
                 lent.read(lease, item);
             }
@@ -1105,10 +1238,24 @@ pub(crate) mod lent {
 
         /// As [`Lent::new`], `items` leases with nothing read for them yet.
         pub(crate) async fn unread(name: &str, thread: &ThreadId, items: usize) -> Lent {
-            Lent::made(name, thread, items, true).await
+            Lent::made(name, thread, &Lent::numbered(items), true).await
         }
 
-        async fn made(name: &str, thread: &ThreadId, items: usize, offered: bool) -> Lent {
+        /// As [`Lent::new`], one lease given as each of `envs` (empty: its
+        /// card names no variable).
+        pub(crate) async fn given_as(name: &str, thread: &ThreadId, envs: &[&str]) -> Lent {
+            let lent = Lent::made(name, thread, &envs.iter().map(|env| (*env).to_owned()).collect::<Vec<_>>(), true).await;
+            for lease in &lent.leases {
+                lent.read(lease, "app-key-value");
+            }
+            lent
+        }
+
+        fn numbered(items: usize) -> Vec<String> {
+            (0..items).map(|n| format!("API{n}_KEY")).collect()
+        }
+
+        async fn made(name: &str, thread: &ThreadId, envs: &[String], offered: bool) -> Lent {
             let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-lent-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1121,21 +1268,24 @@ pub(crate) mod lent {
             let member = Actor::Member { member: owner };
             way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
             way.send(member.clone(), None, "thread.create", json!({ "id": thread, "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap();
-            let parts: Vec<Value> = (0..items)
-                .map(|n| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": format!("API{n}_KEY") }))
+            let named = |env: &String| (!env.is_empty()).then(|| env.clone());
+            let parts: Vec<Value> = envs
+                .iter()
+                .enumerate()
+                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": named(env) }))
                 .collect();
             let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app keys?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
             let Output::Raised { ask } = raised.output else { panic!() };
             let ask = ask.id;
             way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1" }), vec![]).await.unwrap();
             let mut leases = Vec::new();
-            for n in 0..items {
+            for (n, env) in envs.iter().enumerate() {
                 let part = format!("p{}", n + 1);
                 way.send(member.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
                 secret_leases::admit_answered(&way, &ask).await;
                 let row = secret_leases::ask_of(&way, &ask).await.unwrap();
                 let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
-                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: Some(format!("API{n}_KEY")), target_host: Some("api.example.com".into()) });
+                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: named(env), target_host: Some("api.example.com".into()) });
             }
             Lent { hub, way, member, thread: thread.clone(), leases, dir }
         }
@@ -1187,6 +1337,13 @@ mod tests {
         assert!(!err.contains("xxxx"), "{err}");
         assert!(credential_arg(&json!({ "credential": "  " })).is_err());
         assert!(credential_arg(&json!({ "credential": 7 })).is_err());
+    }
+
+    /// A vault with no profile is never said to have lost one.
+    #[test]
+    fn a_vault_kept_otherwise_by_its_turn_names_a_profile_only_where_it_had_one() {
+        assert_eq!(moved_meanwhile("OpenBao", true), "OpenBao's profile was removed or moved while its vault waited its turn: try again");
+        assert_eq!(moved_meanwhile("OpenBao", false), "OpenBao was disconnected, moved or given a profile while its vault waited its turn: try again");
     }
 
     #[test]
@@ -1818,7 +1975,7 @@ mod tests {
         assert_eq!((w.shown("p1").await.1, w.shown("p2").await.0), (Some(SecretLeaseStatus::Active), Some(VaultLockState::Unlocked)));
         unheard();
         let entry = catalog().get("openbao").unwrap().clone();
-        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        verify_token(&w.way, &entry, None, &Planned::Unconnected, &w.node, SecretString::new("s.other-token")).await.unwrap();
         assert!(w.way.secret_leases.is_sealed(&w.lease_of("p1").await), "nor by a token checked in Settings");
         assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
         w.end();
@@ -1849,6 +2006,26 @@ mod tests {
         w.until_sealed("p2").await;
         assert_eq!(w.ops(), vec!["unlock", "unlock", "fetch"], "never locked under it");
         w.end();
+    }
+
+    /// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: an unlock, a read and a lock of
+    /// OpenBao's all run in the profile's own `HOME`, never the person's,
+    /// where `bao` would find their `~/.vault-token`: a machine too old to
+    /// move it is sent none of them.
+    #[test]
+    fn openbaos_vault_runs_ask_for_the_profiles_own_home() {
+        let entry = catalog().get("openbao").unwrap().clone();
+        let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+        let run = vault_run(&VaultHost { kind: VaultKind::OpenBao, entry, profile: None, node, planned: Planned::Unconnected }).unwrap();
+        assert!(run.isolate_home, "{run:?}");
+        for op in [
+            IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: VaultKind::OpenBao, credential: SecretString::new("s.token"), ttl_secs: 1, server: None },
+            IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: VaultKind::OpenBao, item_name: "secret/app".into(), item_ref: None },
+            IntegrationOp::VaultLock { run: run.clone(), vault_kind: VaultKind::OpenBao },
+        ] {
+            assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
+            assert!(crate::files::isolate_home_gate(&op, true, "Studio").is_ok());
+        }
     }
 
     /// F5: locked by the owner while its machine was still opening it: never
@@ -1925,7 +2102,7 @@ mod tests {
     async fn a_token_checked_in_settings_never_leaves_an_unlock_shown_open() {
         let w = Opened::new("vault-verify", "unused").await;
         let entry = catalog().get("openbao").unwrap().clone();
-        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        verify_token(&w.way, &entry, None, &Planned::Unconnected, &w.node, SecretString::new("s.other-token")).await.unwrap();
         assert!(!w.unlocked());
         assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
         w.until_locked_there().await;
@@ -2042,7 +2219,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_lease_for_an_integration_is_never_given_to_a_job() {
         let w = Opened::new("vault-target", "bao-leased-value-0123").await;
-        let part = json!([{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/cf#token", "target_host": "api.cloudflare.com", "target_integration": "cloudflare", "ttl_secs": 600, "why": "Purge the cache", "env": "CLOUDFLARE_API_TOKEN" }]);
+        let part = json!([{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/cf#token", "target_host": "api.cloudflare.com", "target_integration": "cloudflare", "ttl_secs": 600, "why": "Purge the cache", "env": "LEASED_VALUE" }]);
         let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Lend the Cloudflare token?", "context": "Purging the cache needs the token for a minute; approving lends it to Cloudflare alone.", "blocking": false, "parts": part }), vec![]).await.unwrap();
         let Output::Raised { ask } = raised.output else { panic!() };
         w.way.send(w.member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask.id, "part": "p1", "credential": "s.bao-token-value" }), vec![]).await.unwrap();
@@ -2087,6 +2264,42 @@ mod tests {
         stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap();
         w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.leases[0].ask, "part": "p1" }), vec![]).await.unwrap();
         assert!(jobs.take_staged_leases(&thread, "call-1", &w.secrets()).await.unwrap_err().contains("no longer held"));
+        w.end();
+    }
+
+    /// One variable given twice is refused, a kept secret's in any case (a
+    /// lease's own is in capitals alone), and nothing is held for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_jobs_lease_is_given_no_variable_twice_in_any_case() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::given_as("twice", &thread, &["GH_TOKEN", "GH_TOKEN", "OTHER_TOKEN", ""]).await;
+        // Beside a kept secret.
+        for kept in ["GH_TOKEN", "gh_token", "Gh_Token"] {
+            let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { kept: "github-token" } });
+            let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[..1], &mut args).await.unwrap_err();
+            assert_eq!(why, "`GH_TOKEN` is given twice", "{kept}");
+            assert_eq!(args["secrets"], json!({ kept: "github-token" }), "no lease named");
+        }
+        // Beside another lease.
+        let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[..2], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+        assert_eq!(why, "`GH_TOKEN` is given twice");
+        // One in small letters is no lease's, whatever is beside it: a card
+        // naming one is never raised, nor does a job name one of its own.
+        let small = LeaseAsk { env: Some("gh_token".into()), ..w.leases[3].clone() };
+        let why = stage_job_leases(&w.way, &thread, "call-1", &[small], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+        assert!(why.contains("not a variable a leased value may be given as"), "{why}");
+        // Nor one the record refuses any job (`job_lease_env_reserved`).
+        for reserved in ["PATH", "PILL_FOO", "PYTHON_TOKEN", "GIT_PAGER"] {
+            let named = LeaseAsk { env: Some(reserved.into()), ..w.leases[3].clone() };
+            let why = stage_job_leases(&w.way, &thread, "call-1", &[named], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+            assert!(why.contains("not a variable a leased value may be given as"), "{reserved}: {why}");
+        }
+        // None was held by those: another command takes them, under names
+        // that differ by more than their case.
+        let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { "gh_token_2": "github-token" } });
+        let apart = [w.leases[0].clone(), w.leases[2].clone()];
+        stage_job_leases(&w.way, &thread, "call-2", &apart, &mut args).await.unwrap();
+        assert_eq!(args["secrets"].as_object().unwrap().len(), 3, "{args}");
         w.end();
     }
 
@@ -2245,6 +2458,198 @@ mod tests {
         assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)]);
         assert!(w.way.secret_leases.is_sealed(&w.leases[0].lease_id));
         w.end();
+    }
+
+    /// `#85507` M1: a target that takes no lease, and a variable its own
+    /// manifest sets, are known from the catalog as the ask is raised; and
+    /// nothing a real run would take is refused there.
+    #[test]
+    fn what_no_run_of_an_integration_takes_is_known_from_its_manifest() {
+        let of = |id: &str, env: Option<&str>| never_takes(catalog().get(id).unwrap(), env);
+        // Its own sign-in, and a name of its program's family.
+        for (id, env, why) in [("cloudflare", "CLOUDFLARE_API_TOKEN", "signs in with"), ("github", "GH_USER", "a setting of its own")] {
+            let said = of(id, Some(env)).unwrap_or_else(|| panic!("{id}: {env}"));
+            assert!(said.contains(env) && said.contains(why) && said.contains("`job_start`"), "{said}");
+        }
+        for env in [None, Some("LEASED_VALUE"), Some("CF_API_KEY"), Some("ORIGIN_CA_SECRET")] {
+            assert_eq!(of("cloudflare", env), None, "{env:?}");
+        }
+        // One no integration takes is the record's to refuse, in its words.
+        for env in ["PATH", "CLOUDFLARE_ZONE", "api_token"] {
+            assert_eq!(of("cloudflare", Some(env)), None, "{env}");
+        }
+        // Nor one longer than it takes, a name of its program's family or not.
+        let long = |chars: usize| format!("GH_{}_USER", "A".repeat(chars - 8));
+        assert!(of("github", Some(&long(SECRET_ENV_MOST))).is_some_and(|why| why.contains("a setting of its own")));
+        assert_eq!(of("github", Some(&long(SECRET_ENV_MOST + 1))), None);
+        // Targets that take none, whatever its name, or with none named.
+        for env in [None, Some("LEASED_VALUE")] {
+            for id in LEAVES_A_PROCESS {
+                assert!(of(id, env).is_some_and(|why| why.contains("may leave a program running")), "{id}");
+            }
+            for id in ["bitwarden", "openbao"] {
+                assert!(of(id, env).is_some_and(|why| why.contains("by the hub alone")), "{id}");
+            }
+        }
+        let (mut servers, mut own, mut planned) = (0, 0, 0);
+        for entry in catalog().iter() {
+            if super::super::is_mcp(entry) {
+                servers += 1;
+                assert!(never_takes(entry, Some("LEASED_VALUE")).is_some(), "{}", entry.id);
+                continue;
+            }
+            let secrets = entry.manifest.secret_envs();
+            for env in &secrets {
+                own += 1;
+                assert!(lease_env_never_taken(Some(&entry.id), env) || never_takes(entry, Some(env)).is_some(), "{}: {env}", entry.id);
+            }
+            if never_takes(entry, None).is_some() {
+                continue;
+            }
+            let Ok(run) = super::super::plan_run(entry, "default", &["x".to_owned()]) else { continue };
+            planned += 1;
+            let program = run.program.to_ascii_uppercase();
+            let names = [format!("{program}_USER"), format!("{program}_TOKEN"), "GH_USER".into(), "NEW_PASSWORD".into(), "LEASED_VALUE".into(), "DB_USER".into()];
+            for env in secrets.iter().chain(&names) {
+                assert!(never_takes(entry, Some(env)).is_none() || ephemeral_env_reserved(&run, env), "{}: {env} is one its run takes", entry.id);
+            }
+        }
+        assert!(servers > 100 && own > 40 && planned > 80, "{servers} servers, {own} secrets, {planned} programs");
+    }
+
+    /// `#86150` M2: a host no run of the target reaches is known from its
+    /// manifest, where no profile may add one; any other is left to its run.
+    #[test]
+    fn a_host_no_run_of_an_integration_reaches_is_known_from_its_manifest() {
+        let of = |id: &str, host: &str| never_reaches(catalog().get(id).unwrap(), host);
+        for (id, host) in [("cloudflare", "api.cloudflare.com"), ("cloudflare", " API.Cloudflare.com:443 "), ("github", "raw.githubusercontent.com")] {
+            assert_eq!(of(id, host), None, "{id}: {host}");
+        }
+        for (id, host, reaches) in [("cloudflare", "cloudflare.com", "api.cloudflare.com"), ("cloudflare", "api.cloudflare.com.example.com", "api.cloudflare.com"), ("cloudflare", "192.0.2.7:443", "api.cloudflare.com"), ("cloudflare", "[2001:db8::7]:443", "api.cloudflare.com"), ("github", "githubusercontent.com", "*.githubusercontent.com")] {
+            let said = of(id, host).unwrap_or_else(|| panic!("{id}: {host}"));
+            assert!(said.contains(&format!("for {host},")) && said.contains(reaches) && said.contains("`job_start`"), "{said}");
+        }
+        // One that names no host reaches none.
+        for id in ["ffmpeg", "tailscale", "imessage"] {
+            assert!(of(id, "api.example.com").is_some_and(|why| why.contains("reaches no host") && why.contains("`job_start`")), "{id}");
+        }
+        // A long list is cut, and said to be.
+        let biomcp = super::super::manifest_hosts(&catalog().get("biomcp").unwrap().manifest);
+        assert!(of("biomcp", "api.example.com").is_some_and(|why| why.contains(&format!(" and {} more)", biomcp.len() - HOSTS_SAID)) && !why.contains(&biomcp[HOSTS_SAID])));
+        // One whose profile may name its server is its run's to refuse, as
+        // is a plugin of the owner's; a host that is none is the record's.
+        for id in ["gitlab", "forgejo", "argocd", "emails", "wp-cli", "aws"] {
+            assert_eq!(of(id, "git.example.com"), None, "{id}");
+        }
+        for owned in [|m: &mut IntegrationManifest| m.built_in = false, |m: &mut IntegrationManifest| m.tier = super::super::IntegrationTier::Custom] {
+            let mut entry = catalog().get("cloudflare").unwrap().clone();
+            owned(&mut entry.manifest);
+            assert_eq!(never_reaches(&entry, "cloudflare.com"), None);
+        }
+        for host in ["", "*.cloudflare.com", "https://cloudflare.com", "0.0.0.0"] {
+            assert_eq!(of("cloudflare", host), None, "{host:?}");
+        }
+    }
+
+    /// Nothing a real run would reach is refused as the ask is raised: a
+    /// run's hosts are its manifest's own wherever they are said to be
+    /// fixed, whichever way in its profile takes.
+    #[test]
+    fn no_run_of_fixed_hosts_ever_reaches_another() {
+        let (mut fixed, mut offline, mut ways) = (0, 0, 0);
+        for entry in catalog().iter().filter(|entry| !super::super::is_mcp(entry)) {
+            if !hosts_are_fixed(&entry.manifest) {
+                assert_eq!(never_reaches(entry, "never.example.com"), None, "{}", entry.id);
+                assert!(!super::super::runs_offline(&entry.manifest), "{}", entry.id);
+                continue;
+            }
+            fixed += 1;
+            let hosts = super::super::manifest_hosts(&entry.manifest);
+            offline += usize::from(hosts.is_empty());
+            assert!(never_reaches(entry, "never.example.com").is_some(), "{}", entry.id);
+            for host in &hosts {
+                assert_eq!(never_reaches(entry, &host.replace('*', "any")), None, "{}: {host}", entry.id);
+            }
+            let Ok(run) = super::super::plan_run(entry, "default", &["x".to_owned()]) else { continue };
+            assert_eq!(run.allowed_hosts, hosts, "{}", entry.id);
+            for way in entry.manifest.auth.ways() {
+                let Ok(planned) = super::super::plan_profile_with_provider(entry, None, way.provider, run.clone()) else { continue };
+                ways += 1;
+                assert_eq!(planned.allowed_hosts, hosts, "{}: {:?}", entry.id, way.provider);
+            }
+        }
+        assert!(fixed > 80 && offline > 30 && ways > 80, "{fixed} of fixed hosts, {offline} of none, {ways} ways in");
+    }
+
+    /// `#85507` M1, `#86150` M2 and M3: such an ask is refused as it is
+    /// raised, with nothing raised; one its target could take is raised. On a
+    /// hub that offers no leases it is raised as it was: its run is told that
+    /// first. None is ever added to an ask, or put in one's place: the record
+    /// refuses that, in its own words.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_its_target_never_takes_is_refused_as_it_is_asked_for() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        for offered in [true, false] {
+            let w = Lent::on(if offered { "target-asked" } else { "target-unoffered" }, &thread, &["app-key-value-0"], offered).await;
+            let part_on = |host: &str, target: Value, env: Value| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": "The key", "target_host": host, "ttl_secs": 600, "why": "Rotate the key", "target_integration": target, "env": env });
+            let part = |target: Value, env: Value| part_on("api.cloudflare.com", target, env);
+            let agent = Actor::Thread { thread: thread.clone() };
+            let raise = async |title: &str, parts: Value| w.way.send(agent.clone(), None, "ask.raise", json!({ "thread": thread, "title": title, "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await;
+            let asks = async || w.way.record.read(|store| store.all::<Ask>()).await.unwrap().len();
+            let before = asks().await;
+            let refused = [
+                ("cloudflare", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
+                (" Cloudflare ", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
+                ("docker", json!("LEASED_VALUE"), "may leave a program running"),
+                ("openbao", json!("LEASED_VALUE"), "by the hub alone"),
+                ("telegram", Value::Null, "is an MCP server"),
+                ("cloudfare", json!("LEASED_VALUE"), "no integration `cloudfare` in the catalog: `integration_catalog` lists them"),
+                ("dev.pill.cloudflare", Value::Null, "no integration `dev.pill.cloudflare` in the catalog"),
+                ("ffmpeg", json!("LEASED_VALUE"), "reaches no host"),
+                ("github", json!("LEASED_VALUE"), "does not reach (it reaches github.com, "),
+            ];
+            if !offered {
+                assert!(raise("Lend it to Cloudflare?", json!([part(json!("cloudflare"), json!("CLOUDFLARE_API_TOKEN"))])).await.is_ok());
+                assert!(raise("Lend it to one unknown?", json!([part(json!("cloudfare"), json!("LEASED_VALUE"))])).await.is_ok());
+                assert!(raise("Lend it for another host?", json!([part_on("cloudflare.com", json!("cloudflare"), json!("LEASED_VALUE"))])).await.is_ok());
+                w.end();
+                continue;
+            }
+            for (target, env, why) in &refused {
+                // Behind one that is fine, too.
+                let parts = json!([part(json!("cloudflare"), json!("LEASED_VALUE")), part(json!(target), env.clone())]);
+                let said = raise("Lend it?", parts).await.unwrap_err().to_string();
+                assert!(said.contains(why), "{target:?}: {said}");
+            }
+            let said = raise("Lend it?", json!([part_on("cloudflare.com", json!("cloudflare"), json!("LEASED_VALUE"))])).await.unwrap_err().to_string();
+            assert!(said.contains("for cloudflare.com, which") && said.contains("api.cloudflare.com"), "{said}");
+            // What no integration takes, or is, keeps the record's own words.
+            let long = format!("CLOUDFLARE_{}_TOKEN", "A".repeat(SECRET_ENV_MOST));
+            for (target, env, why) in [("cloudflare", "PATH", "`target_integration` may be given"), ("cloudflare", long.as_str(), "at most 128 characters"), ("not an id", "LEASED_VALUE", "that is an integration's id")] {
+                let said = format!("{:?}", raise("Lend it?", json!([part(json!(target), json!(env))])).await.unwrap_err());
+                assert!(said.contains(why), "{target} {env}: {said}");
+            }
+            assert_eq!(asks().await, before, "none was raised");
+            // A server its profile may name is its run's to check.
+            assert!(raise("Lend it to GitLab?", json!([part_on("git.example.com", json!("gitlab"), json!("LEASED_VALUE"))])).await.is_ok());
+            // Lent to none, its sign-in's name is a job's to take.
+            assert!(raise("Lend it to a job?", json!([part(Value::Null, json!("CLOUDFLARE_API_TOKEN"))])).await.is_ok());
+            let raised = raise("Lend it to Cloudflare?", json!([part(json!("cloudflare"), json!("NEW_API_TOKEN"))])).await.unwrap();
+            let Output::Raised { ask } = raised.output else { panic!() };
+            // A lease added or replaced is the record's to refuse, whether or
+            // not its target could take it: never told to name another `env`.
+            for (field, id) in [("add_parts", "p2"), ("replace_parts", "p1")] {
+                for env in ["CLOUDFLARE_API_TOKEN", "LEASED_VALUE"] {
+                    let mut lease = part(json!("cloudflare"), json!(env));
+                    lease["id"] = json!(id);
+                    let said = w.way.send(agent.clone(), None, "ask.update", json!({ "ask": ask.id, "reason": "Its own name", field: [lease] }), vec![]).await.unwrap_err().to_string();
+                    assert!(said.contains("withdraw the ask and raise a new one") && !said.contains("name another"), "{field} {env}: {said}");
+                }
+            }
+            let PartSpec::SecretLease { env, .. } = part_of(&w.way, &ask.id).await else { panic!() };
+            assert_eq!(env.as_deref(), Some("NEW_API_TOKEN"));
+            w.end();
+        }
     }
 
     /// `#59115` Minor 2: a hub that does not offer leases says nothing of

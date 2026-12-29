@@ -1,4 +1,4 @@
-//! What an interactive card's actions are held to: the names it declares
+//! What a card's actions, interactive or structured, are held to: the names it declares
 //! (`actions`, [`declared`]) and its `action_schema`, the JSON Schema (draft 2020-12)
 //! every `POST /action` body is held to, in full ([`jsonschema`]).
 //!

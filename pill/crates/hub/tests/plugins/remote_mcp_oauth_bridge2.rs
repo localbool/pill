@@ -41,6 +41,11 @@
 //!   neither its tokens nor its client secret reach the new address, the
 //!   profile reads signed out at once, and a sign-in under way for the old
 //!   address is refused.
+//! - A thread's sign-in for the owner (TP-4) is its own to poll and call
+//!   off, comes back to an address of the hub's alone, never moves the
+//!   profile's level, reaches no plugin still in test, leaves no client
+//!   registered at the vendor when it would have to be pasted, and never
+//!   fills the member's room.
 
 use crate::common;
 
@@ -83,6 +88,9 @@ struct Vendor {
     /// Clients the server has purged: refused at its authorize and token
     /// endpoints.
     purged: Mutex<Vec<String>>,
+    /// It registers a loopback redirect alone, as Zoho's does for a
+    /// tailnet's name.
+    loopback_only: AtomicBool,
 }
 
 impl Vendor {
@@ -140,6 +148,9 @@ impl Vendor {
             ),
             ("POST", url) if url == format!("{ISSUER}/register") => {
                 let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                if self.loopback_only.load(Ordering::SeqCst) && !said["redirect_uris"].to_string().contains("http://127.0.0.1") {
+                    return Vendor::json(400, json!({ "error": "invalid_redirect_uri" }), &[]);
+                }
                 let scopes: Vec<String> = said["scope"].as_str().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
                 let mut clients = self.clients.lock().unwrap();
                 let id = format!("dcr-client-{}", clients.len() + 1);
@@ -372,6 +383,7 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
         signed_in_scopes: Vec::new(),
         issuer: ISSUER.into(),
         token_endpoint: format!("{ISSUER}/token"),
+        revocation_endpoint: None,
         client_id: "dcr-client-1".into(),
         client_secret: None,
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
@@ -679,7 +691,7 @@ async fn a_profile_kept_from_sentrys_cli_is_checked_and_signs_in_again() {
     // answered without waiting for it, and stays signed in.
     let wipe = order(&mut node).await;
     assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: "sentry".into(), profile: "work".into() });
-    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: wipe.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false } })).await;
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: wipe.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false, left: None } })).await;
     no_order(&mut node, "its one wipe").await;
     assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
     assert!(kept(&hub, &token_key("sentry", Some(&work))).is_some());
@@ -715,6 +727,7 @@ async fn a_byo_reconnect_with_another_client_id_asks_for_its_secret_again() {
         signed_in_scopes: Vec::new(),
         issuer: "https://app.pagerduty.com".into(),
         token_endpoint: "https://app.pagerduty.com/oauth/token".into(),
+        revocation_endpoint: None,
         client_id: KEY_1.into(),
         client_secret: Some("byo-secret-0123456789".into()),
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::ClientSecretPost,
@@ -1376,6 +1389,8 @@ struct Tenants {
     /// A key of a document and the address it names instead: `issuer` is the
     /// protected resource's sign-in server.
     bent: Mutex<Option<(&'static str, String)>>,
+    /// Whether it says it names itself in each return (RFC 9207).
+    names_iss: std::sync::atomic::AtomicBool,
 }
 
 impl Tenants {
@@ -1415,7 +1430,8 @@ impl Tenants {
                     "revocation_endpoint": named("revocation_endpoint", format!("{origin}/token.php?request=revoke")),
                     "registration_endpoint": named("registration_endpoint", format!("{origin}/register")),
                     "token_endpoint_auth_methods_supported": ["client_secret_post"],
-                    "code_challenge_methods_supported": ["S256"]
+                    "code_challenge_methods_supported": ["S256"],
+                    "authorization_response_iss_parameter_supported": self.names_iss.load(Ordering::SeqCst)
                 }),
                 &[],
             ),
@@ -1585,6 +1601,7 @@ async fn elevenlabs_named_audience_is_taken_from_start_to_renewal() {
     let store = RemoteMcpTokenStore::new(hub.keys.clone());
     let first = store.load(&key).unwrap().0;
     assert!(first.allow_named_audiences && first.token_audiences == ["elevenlabs-api"], "{first:?}");
+    assert_eq!(first.revocation_endpoint, Some(format!("{ELEVEN_ISSUER}/v1/oauth/revoke")), "where its metadata says, on a host the manifest names");
 
     // Renewed twice over, each from what the one before kept.
     let run_out = || {
@@ -1758,6 +1775,195 @@ async fn attio_resource_origin_audience_is_taken_from_start_to_renewal() {
     run_out();
     assert_eq!(mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
     assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
+}
+
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a client the member made is sent the one
+/// address the sheet showed them, by how their screen is connected: the hub's
+/// own callback on a public name; the app's own page where that name is one no
+/// vendor takes (`https://hub.tail`), or there is none; else its manifest's
+/// loopback address. The page's return is finished whole, `iss` with it, and
+/// refused without it where the server says it names itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_own_client_comes_back_by_the_route_its_screen_is_connected_by() {
+    use pill_hub::{Config, Hub, ManualClock};
+    const SECRET: &str = "the-apps-secret-0123456789";
+    const LOOPBACK: &str = "http://localhost:51134/callback";
+    const PAGE: &str = "https://app.pill.link/oauth/callback";
+    const APP: &str = "https://app.pill.link";
+    for offered in [true, false] {
+        let scratch = Scratch::new(if offered { "bridge2-routes" } else { "bridge2-routes-off" });
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        config.features_override = (!offered).then(|| "-oauth_loopback_capture".to_owned());
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let vendor = Arc::new(Tenants::default());
+        vendor.names_iss.store(true, Ordering::SeqCst);
+        hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.created("integration.connect", json!({ "integration_id": "bamboohr" }));
+        let work = member.created("integration.profile_add", json!({ "integration_id": "bamboohr", "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "subdomain": "acme", "client_id": "the-app" } }));
+        let key = token_key("bamboohr", Some(&work));
+        let mut start = |more: Value| {
+            let mut args = json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET }, "connected_redirect": true });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let started = member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
+            let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+            assert_eq!(started["redirect_uri"].as_str(), Some(param(&authorize, "redirect_uri").as_str()), "shown as it is sent");
+            (started["callback_mode"].as_str().unwrap().to_owned(), param(&authorize, "redirect_uri"), started["flow_id"].clone(), param(&authorize, "state"))
+        };
+        let page = if offered { ("bounce", PAGE) } else { ("paste", LOOPBACK) };
+        for (what, more, (mode, uri)) in [
+            ("a public name", json!({ "callback_origin": "https://hub.example.com", "bounce_origin": APP }), ("hub", "https://hub.example.com/oauth/remote-mcp/callback")),
+            ("a tailnet's public name", json!({ "callback_origin": "https://studio.fox-bear.ts.net" }), ("hub", "https://studio.fox-bear.ts.net/oauth/remote-mcp/callback")),
+            ("this machine", json!({ "callback_origin": "http://127.0.0.1:8790" }), ("hub", "http://localhost:8790/oauth/remote-mcp/callback")),
+            ("a private name", json!({ "callback_origin": "https://hub.tail", "bounce_origin": APP }), page),
+            ("no line of its own", json!({ "bounce_origin": APP }), page),
+            ("a private name, and no page to come back to", json!({ "callback_origin": "https://hub.tail" }), ("paste", LOOPBACK)),
+            ("another's page", json!({ "bounce_origin": "https://evil.example.com" }), ("paste", LOOPBACK)),
+            ("nothing said", json!({}), ("paste", LOOPBACK)),
+        ] {
+            let (said, sent, ..) = start(more);
+            assert_eq!((said.as_str(), sent.as_str()), (mode, uri), "{what}, offered: {offered}");
+        }
+        if !offered {
+            continue;
+        }
+        // The page's return, as the browser sent it: without `iss` refused,
+        // and with it finished, traded for the very address it was sent.
+        let (.., flow, state) = start(json!({ "callback_origin": "https://hub.tail", "bounce_origin": APP }));
+        let refused = member.cmd("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PAGE}?code=code-one&state={state}") })).unwrap_err().to_string();
+        assert!(!refused.contains("code-one") && !refused.contains(&state), "{refused}");
+        assert_eq!(kept(&hub, &key), None, "{refused}");
+        let mut args = json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET }, "bounce_origin": APP, "connected_redirect": true });
+        let started = member.done("integration.remote_mcp_oauth_start", args.take())["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state");
+        let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PAGE}?code=code%2Ftwo&state={state}&iss=https%3A%2F%2Facme.bamboohr.com") }))["output"].clone();
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(kept(&hub, &key).as_deref(), Some("at-acme.bamboohr.com"));
+        let traded = vendor.sent_to("acme.bamboohr.com").into_iter().rfind(|sent| sent.contains("grant_type=authorization_code")).unwrap();
+        assert!(traded.contains("code=code%2Ftwo") && traded.contains("redirect_uri=https%3A%2F%2Fapp.pill.link%2Foauth%2Fcallback"), "{traded}");
+    }
+}
+
+/// A vendor for any hosted server: whichever address is asked for its tools
+/// signs in at its own origin.
+#[derive(Default)]
+struct AnyVendor(Mutex<std::collections::BTreeMap<String, String>>);
+
+impl Transport for AnyVendor {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let rest = request.url.strip_prefix("https://").unwrap_or_default();
+        let origin = format!("https://{}", &rest[..rest.find('/').unwrap_or(rest.len())]);
+        Ok(match (request.method, &request.url[origin.len()..]) {
+            ("GET", "/.well-known/oauth-protected-resource") => Vendor::json(200, json!({ "resource": self.0.lock().unwrap().get(&origin), "authorization_servers": [origin] }), &[]),
+            ("GET", "/.well-known/oauth-authorization-server") => Vendor::json(
+                200,
+                json!({
+                    "issuer": origin,
+                    "authorization_endpoint": format!("{origin}/authorize"),
+                    "token_endpoint": format!("{origin}/token"),
+                    "response_types_supported": ["code"],
+                    "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"],
+                    "code_challenge_methods_supported": ["S256"]
+                }),
+                &[],
+            ),
+            ("POST", _) => {
+                self.0.lock().unwrap().insert(origin.clone(), request.url.clone());
+                HttpResponse { status: 401, headers: vec![("www-authenticate".into(), format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource\""))], body: Vec::new() }
+            }
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        })
+    }
+}
+
+/// Review 1 P1-1: an app from before a member's own client came back by how
+/// the screen is connected says nothing of it, on an updated hub. For each of
+/// the nine it is served the one address it shows, in Slack's link too, and
+/// its sign-in is sent that very address by every route. An app that says it
+/// shows the address is sent the route's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_from_before_is_sent_the_address_it_shows_for_every_members_own_client() {
+    use pill_hub::{Config, Hub, ManualClock};
+    const NINE: [(&str, &str); 9] = [
+        ("asana", "http://localhost:51137/callback"),
+        ("bamboohr", "http://localhost:51134/callback"),
+        ("box", "http://localhost:51135/callback"),
+        ("front", "http://localhost:51134/callback"),
+        ("hubspot", "http://localhost:51129/callback"),
+        ("pagerduty", "http://localhost:51130/callback"),
+        ("slack", "http://localhost:51125/callback"),
+        ("xero", "http://localhost:51122/"),
+        ("zoom", "http://127.0.0.1:51138/callback"),
+    ];
+    const APP: &str = "https://app.pill.link";
+    let scratch = Scratch::new("bridge2-older-app");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    config.features_override = Some("oauth_loopback_capture".to_owned());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    hub.way.remote_mcp_oauth_flows().set_transport(Arc::new(AnyVendor::default()));
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let mut catalog = |args: Value| member.try_get("read", json!({ "name": "integration.catalog", "args": args })).unwrap()["entries"].as_array().unwrap().clone();
+    let (before, now) = (catalog(json!({ "draws": ["telegram_auth"] })), catalog(json!({ "draws": ["telegram_auth", "connected_redirect"] })));
+    let entry = |all: &[Value], id: &str| all.iter().find(|entry| entry["id"] == id).unwrap_or_else(|| panic!("{id} is listed")).clone();
+    assert!(!before.iter().any(|entry| entry["auth"]["remote_mcp_oauth"]["fallback_redirect_uri"].is_string()), "none is served with an address no older app reads");
+    let listed: Vec<&str> = now.iter().filter(|entry| entry["auth"]["remote_mcp_oauth"]["fallback_redirect_uri"].is_string()).filter_map(|entry| entry["id"].as_str()).collect();
+    assert_eq!(listed, NINE.map(|(id, _)| id), "every one of them is tried here");
+    for (id, uri) in NINE {
+        let shown = entry(&before, id);
+        assert_eq!(shown["auth"]["remote_mcp_oauth"]["redirect_uri"], uri, "{id}: pinned, as it was");
+        let text = shown.to_string();
+        assert!(!text.contains("{redirect_uri}") && !text.contains("%7Bredirect_uri%7D"), "{id}: {text}");
+        assert!(entry(&now, id)["auth"]["remote_mcp_oauth"].get("redirect_uri").is_none(), "{id}");
+        if id == "slack" {
+            let link = shown["auth"]["fields"][0]["create_url"].as_str().unwrap();
+            assert!(link.contains("new_app=1") && link.contains("http%3A%2F%2Flocalhost%3A51125%2Fcallback"), "{link}");
+        }
+        member.created("integration.connect", json!({ "integration_id": id }));
+        let client = match id {
+            "slack" => "123456789012.1234567890123",
+            _ => "91E5715B1199038080D6D0296EBC1648",
+        };
+        let mut fields = json!({ "client_id": client });
+        match id {
+            "bamboohr" => fields["subdomain"] = json!("acme"),
+            "pagerduty" => fields["region"] = json!("us"),
+            _ => {}
+        }
+        let work = member.created("integration.profile_add", json!({ "integration_id": id, "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": fields }));
+        let secrets = if matches!(id, "xero" | "zoom") { json!({}) } else { json!({ "client_secret": "the-apps-secret-0123456789" }) };
+        let mut start = |more: &Value, says: bool| {
+            let mut args = json!({ "integration_id": id, "profile_id": work, "secrets": secrets });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            if says {
+                args["connected_redirect"] = json!(true);
+            }
+            let started = member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
+            let sent = param(started["authorize_url"].as_str().unwrap(), "redirect_uri");
+            assert_eq!(started["redirect_uri"], sent.as_str(), "{id}");
+            member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": started["flow_id"] }));
+            (started["callback_mode"].as_str().unwrap().to_owned(), sent)
+        };
+        for (more, mode) in [
+            (json!({ "callback_origin": "https://hub.example.com" }), "hub"),
+            (json!({ "callback_origin": "http://127.0.0.1:8790" }), "hub"),
+            (json!({ "callback_origin": "https://hub.tail" }), "paste"),
+            (json!({ "bounce_origin": APP }), "bounce"),
+            (json!({}), "paste"),
+        ] {
+            assert_eq!(start(&more, false), ("paste".to_owned(), uri.to_owned()), "{id}, an app from before: {more}");
+            assert_eq!(start(&more, true).0, mode, "{id}, one that shows it: {more}");
+        }
+    }
 }
 
 /// One company's subdomain is one sign-in, end to end through the hub's own
@@ -1946,4 +2152,330 @@ async fn a_companys_sign_in_may_use_a_host_the_manifest_writes_out_whole() {
             assert!(pill_hub::remote_mcp::discover(&vendor, ACME, SignInHosts::Tenant(&[])).await.unwrap_err().contains("another host than its own"), "{bent} {url}");
         }
     }
+}
+
+/// A hub whose owner opens it on [`ORIGIN`], and two Home threads that may
+/// set an integration up for them.
+struct ForThreads {
+    hub: pill_hub::Hub,
+    member: Client,
+    setup: pill_proto::ThreadId,
+    other: pill_proto::ThreadId,
+    _scratch: Scratch,
+}
+
+const START: &str = "integration_remote_mcp_oauth_start";
+const POLL: &str = "integration_remote_mcp_oauth_poll";
+const CANCEL: &str = "integration_remote_mcp_oauth_cancel";
+
+impl ForThreads {
+    /// `before` run on the hub's folder before it starts.
+    async fn new(name: &str, transport: Arc<dyn pill_hub::remote_mcp::DynTransport>, before: impl FnOnce(&std::path::Path)) -> ForThreads {
+        use pill_hub::{Config, Hub, ManualClock};
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        before(&data);
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock).await.unwrap();
+        hub.way.remote_mcp_oauth_flows().set_transport(transport);
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.done("workspace.set_connection", json!({ "custom": ORIGIN }));
+        member.harness("a-harness");
+        let setup = member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).parse().unwrap();
+        let other = member.created("thread.create", json!({ "title": "Someone else", "harness": "a-harness" })).parse().unwrap();
+        ForThreads { hub, member, setup, other, _scratch: scratch }
+    }
+
+    fn profile(&mut self, integration: &str, slug: &str, tier: &str) -> String {
+        self.member.created("integration.profile_add", json!({ "integration_id": integration, "name": slug, "slug": slug, "capability_tier": tier }))
+    }
+
+    /// `tool` called by `thread`: its answer, or why not.
+    async fn call(&self, thread: &pill_proto::ThreadId, tool: &str, args: Value) -> Result<Value, String> {
+        let (said, refused) = pill_hub::integrations::call(&self.hub.way, thread, tool, &args).await;
+        if let Some(why) = refused {
+            return Err(why);
+        }
+        let said: Value = serde_json::from_str(&said).unwrap();
+        Ok(said.get("output").cloned().unwrap_or(said))
+    }
+
+    /// What a check of `profile` found.
+    async fn found(&self, profile: &str, state: ProfileAuthState) {
+        let now = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), state, None));
+        self.hub.record.hub(format!("found-{profile}-{}", self.hub.record.revision()), now).await.unwrap();
+    }
+
+    /// A sign-in the setting-up thread starts: its flow and its `state`.
+    async fn started(&self, integration: &str, profile: &str) -> (String, String) {
+        let started = self.call(&self.setup, START, json!({ "integration_id": integration, "profile_id": profile, "callback_origin": ORIGIN })).await.unwrap();
+        assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("hub"), Some(CALLBACK)), "{started}");
+        (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"))
+    }
+
+    /// The owner's browser comes back to the hub.
+    fn returns(&self, state: &str) {
+        let flows = self.hub.way.remote_mcp_oauth_flows();
+        let (status, _) = pill_hub::remote_mcp_oauth::callback_answer(Some(flows), &format!("/oauth/remote-mcp/callback?code=code-thread&state={state}"));
+        assert_eq!(status, 200);
+    }
+}
+
+/// TP-4 Extra Round 1 (P2-A, M1): a thread's start of a hosted server's
+/// sign-in for the owner (`integration_remote_mcp_oauth_start`) is at the
+/// profile's own level, whatever `tier` it names: a read-only profile
+/// signed in that way stays read-only (raising it is
+/// `integration_profile_update`, asked of the member). Its browser comes
+/// back to the hub alone (`callback_origin` required); only the thread
+/// that started a flow polls it or calls it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_sign_in_for_the_owner_never_raises_the_profiles_level() {
+    let vendor = Arc::new(Vendor::default());
+    let mut w = ForThreads::new("bridge2-thread-tier", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    let work = w.profile("better-stack", "work", "read_only");
+
+    // M1: no `callback_origin`, no sign-in.
+    let refused = w.call(&w.setup, START, json!({ "integration_id": "better-stack", "profile_id": "work" })).await.unwrap_err();
+    assert_eq!(refused, pill_hub::remote_mcp_oauth::THREAD_CALLBACK_NEEDED);
+
+    // P2-A: `admin` asked, with a port and a page of the caller's own to
+    // come back to: the profile's own level signed in, back to the hub.
+    let args = json!({ "integration_id": "better-stack", "profile_id": "work", "tier": "admin", "redirect_port": 51999, "bounce_origin": "https://elsewhere.example.com", "callback_origin": ORIGIN });
+    let started = w.call(&w.setup, START, args).await.unwrap();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("hub"), Some(CALLBACK)), "{started}");
+    let flow = started["flow_id"].as_str().unwrap().to_owned();
+    let state = param(started["authorize_url"].as_str().unwrap(), "state");
+
+    // Only the thread that started it polls it or calls it off.
+    for tool in [POLL, CANCEL] {
+        let refused = w.call(&w.other, tool, json!({ "flow_id": flow })).await.unwrap_err();
+        assert!(refused.contains("not one this thread started"), "{tool}: {refused}");
+    }
+    assert_eq!(w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap()["state"], "pending");
+
+    w.returns(&state);
+    let done = w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(!done.to_string().contains("at-1") && !done.to_string().contains("code-thread"), "no token or code said: {done}");
+    let row = profile(&w.hub, &work).await.unwrap();
+    assert_eq!(row.capability_tier, pill_proto::CapabilityTier::ReadOnly, "a thread's sign-in never raised the profile's level");
+    assert!(kept(&w.hub, &token_key("better-stack", Some(&work))).is_some(), "signed in at its own level");
+
+    // One the member's own screen started is no thread's.
+    let theirs = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": work, "callback_origin": ORIGIN }))["output"]["flow_id"].clone();
+    for tool in [POLL, CANCEL] {
+        let refused = w.call(&w.setup, tool, json!({ "flow_id": theirs })).await.unwrap_err();
+        assert!(refused.contains("not one this thread started"), "{tool}: {refused}");
+    }
+}
+
+/// TP-4 residual R1: a level the member set while a thread's sign-in waited
+/// for the browser stays as they set it. Lowered, the broader sign-in is not
+/// kept and the profile asks to be signed in again; raised, it is not brought
+/// back down to where the sign-in started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_level_the_member_sets_while_a_threads_sign_in_waits_is_never_undone() {
+    use pill_proto::CapabilityTier;
+    let mut w = ForThreads::new("bridge2-thread-level", Arc::new(Vendor::default()), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    let lowered = w.profile("better-stack", "lowered", "standard");
+    let (flow, state) = w.started("better-stack", "lowered").await;
+    w.member.done("integration.profile_update", json!({ "profile": lowered, "capability_tier": "read_only" }));
+    w.returns(&state);
+    for told in ["finished", "told again"] {
+        let refused = w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap_err();
+        assert!(refused.contains("the profile's level was lowered while it signed in"), "{told}: {refused}");
+    }
+    let row = wait_row(&w.hub, &lowered, |row| row.auth_state == ProfileAuthState::Expired).await;
+    assert_eq!((row.capability_tier, row.auth_reason.as_deref()), (CapabilityTier::ReadOnly, Some(pill_hub::remote_mcp_oauth::NARROWED_REASON)));
+    assert_eq!(kept(&w.hub, &token_key("better-stack", Some(&lowered))), None, "nothing kept");
+
+    let raised = w.profile("better-stack", "raised", "read_only");
+    let (flow, state) = w.started("better-stack", "raised").await;
+    w.member.done("integration.profile_update", json!({ "profile": raised, "capability_tier": "standard" }));
+    w.returns(&state);
+    let refused = w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap_err();
+    assert!(refused.contains("the profile's level was changed while it signed in"), "{refused}");
+    assert_eq!(profile(&w.hub, &raised).await.unwrap().capability_tier, CapabilityTier::Standard, "as the member set it");
+    assert_eq!(kept(&w.hub, &token_key("better-stack", Some(&raised))), None, "nothing kept");
+}
+
+/// TP-4 residual R2: a plugin of the owner's still in test is the owner's
+/// alone to sign in. To a thread it reads, by its id or by a profile of it,
+/// word for word as an integration that is not there, and its vendor is
+/// asked for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_in_test_is_no_integration_to_a_threads_sign_in() {
+    let vendor = Arc::new(CimdVendor::listing(&[CALLBACK]));
+    let mut w = ForThreads::new("bridge2-thread-in-test", vendor.clone(), keep_cimd_plugin).await;
+    // Connected while approved (one in test is not), then back in test: a
+    // connection and a profile are there to be told of.
+    w.member.created("integration.connect", json!({ "integration_id": CIMD_PLUGIN }));
+    w.profile(CIMD_PLUGIN, "work", "read_only");
+    let back = w.hub.way.custom_plugins().update(CIMD_PLUGIN, |kept| {
+        kept.state = pill_hub::custom_plugins::CustomPluginState::Test;
+        kept.approved_at = None;
+    });
+    assert!(back.unwrap().is_some(), "the premise: in test");
+    for named in [json!({}), json!({ "profile_id": "work" }), json!({ "profile_id": "nobody-here" })] {
+        let mut said = Vec::new();
+        for id in [CIMD_PLUGIN, "com.example.nowhere"] {
+            let mut args = json!({ "integration_id": id, "callback_origin": ORIGIN });
+            args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+            said.push(w.call(&w.setup, START, args).await.unwrap_err().replace(id, "<id>"));
+        }
+        assert_eq!(said[0], said[1], "{named}");
+        assert!(said[0].contains("no integration `<id>` in the catalog"), "{}", said[0]);
+    }
+    assert!(vendor.seen().is_empty(), "its vendor is asked for nothing");
+    // The owner signs it in all the same.
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": CIMD_PLUGIN, "profile_id": "work", "callback_origin": ORIGIN }))["output"].clone();
+    assert_eq!(started["callback_mode"], "hub", "{started}");
+}
+
+/// TP-4 residual R3: a sign-in whose return would have to be pasted is
+/// refused to a thread in one way, no flow kept: a server that will not
+/// register the hub's callback is asked for that one alone, so no client for
+/// an address to paste is left there; one whose document lists no callback of
+/// the hub's; and one whose manifest pins a loopback address, its vendor
+/// asked for nothing. A server that is down is said as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_sign_in_that_would_be_pasted_is_refused_and_leaves_no_client() {
+    let refused_as = pill_hub::remote_mcp_oauth::THREAD_PASTE_REFUSED;
+    let vendor = Arc::new(Vendor::default());
+    vendor.loopback_only.store(true, Ordering::SeqCst);
+    let mut w = ForThreads::new("bridge2-thread-paste", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    w.profile("better-stack", "work", "read_only");
+    let start = json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": ORIGIN });
+    assert_eq!(w.call(&w.setup, START, start.clone()).await.unwrap_err(), refused_as);
+    let registering = |vendor: &Vendor| vendor.seen().iter().filter(|r| r.url.ends_with("/register")).count();
+    assert_eq!((registering(&vendor), vendor.registrations()), (1, 0), "asked for the hub's callback alone, and no client left");
+    assert!(w.hub.way.remote_mcp_oauth_flows().is_empty(), "no flow kept");
+    // The member's own moves on to pasting, as before.
+    let started = w.member.done("integration.remote_mcp_oauth_start", start)["output"].clone();
+    assert_eq!((started["callback_mode"].as_str(), vendor.registrations()), (Some("paste"), 1), "{started}");
+
+    // Pinned by its manifest: nobody is asked for anything.
+    let asked = vendor.seen().len();
+    w.member.created("integration.connect", json!({ "integration_id": "dropbox" }));
+    w.profile("dropbox", "files", "read_only");
+    let refused = w.call(&w.setup, START, json!({ "integration_id": "dropbox", "profile_id": "files", "callback_origin": ORIGIN })).await.unwrap_err();
+    assert_eq!((refused.as_str(), vendor.seen().len()), (refused_as, asked));
+
+    // A document that lists the loopback address alone.
+    let vendor = Arc::new(CimdVendor::listing(&[PASTE]));
+    let mut w = ForThreads::new("bridge2-thread-paste-cimd", vendor, keep_cimd_plugin).await;
+    w.member.created("integration.connect", json!({ "integration_id": CIMD_PLUGIN }));
+    w.profile(CIMD_PLUGIN, "work", "read_only");
+    let refused = w.call(&w.setup, START, json!({ "integration_id": CIMD_PLUGIN, "profile_id": "work", "callback_origin": ORIGIN })).await.unwrap_err();
+    assert_eq!(refused, refused_as);
+    assert!(w.hub.way.remote_mcp_oauth_flows().is_empty(), "no flow kept");
+}
+
+/// TP-4 residual M2: the vendor sends the owner's code to `callback_origin`,
+/// so a thread names only an address of the hub's own. Any other is refused
+/// before the vendor is asked for anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_sign_in_comes_back_to_an_address_of_the_hubs_alone() {
+    let vendor = Arc::new(Vendor::default());
+    let mut w = ForThreads::new("bridge2-thread-origin", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    w.profile("better-stack", "work", "read_only");
+    for origin in ["https://elsewhere.example.com", "https://hub.tail.example.com", "https://hub.tail:8443", "http://hub.tail", "http://127.0.0.1:9", "https://pill.link", "https://hub.tail/path", "not an address"] {
+        let refused = w.call(&w.setup, START, json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": origin })).await.unwrap_err();
+        assert_eq!(refused, pill_hub::remote_mcp_oauth::THREAD_ORIGIN_REFUSED, "{origin}");
+    }
+    assert!(vendor.seen().is_empty(), "nothing asked of the vendor");
+    w.started("better-stack", "work").await;
+}
+
+/// Step 4 F6: a thread never signs in a profile that is signed in already,
+/// at its start (nothing asked of the vendor) or, where the member signs it
+/// in while the thread's waits, at its finish: the account the owner's work
+/// runs on stays. One whose sign-in ended is a thread's to sign in again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_sign_in_never_takes_the_place_of_one_that_works() {
+    let refused_as = pill_hub::remote_mcp_oauth::THREAD_SIGNED_IN_REFUSED;
+    let vendor = Arc::new(Vendor::default());
+    let mut w = ForThreads::new("bridge2-thread-overwrite", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    let work = w.profile("better-stack", "work", "read_only");
+    let key = token_key("better-stack", Some(&work));
+    let start = json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": ORIGIN });
+    let (flow, state) = w.started("better-stack", "work").await;
+    w.returns(&state);
+    assert_eq!(w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap()["state"], "done", "a new profile's is its to make");
+
+    let (good, asked) = (kept(&w.hub, &key), vendor.seen().len());
+    assert!(good.is_some());
+    for thread in [&w.setup, &w.other] {
+        assert!(w.call(thread, START, start.clone()).await.unwrap_err().contains(refused_as));
+    }
+    assert_eq!((kept(&w.hub, &key), vendor.seen().len()), (good.clone(), asked), "as it was, and nothing asked of the vendor");
+
+    // Ended: signed in again. The member's own, made while that one waits,
+    // stands, and is told of no thread's.
+    w.found(&work, ProfileAuthState::Expired).await;
+    let (flow, state) = w.started("better-stack", "work").await;
+    let own = w.member.done("integration.remote_mcp_oauth_start", start)["output"].clone();
+    w.returns(&param(own["authorize_url"].as_str().unwrap(), "state"));
+    assert_eq!(w.member.done("integration.remote_mcp_oauth_poll", json!({ "flow_id": own["flow_id"] }))["output"]["state"], "done");
+    let members = kept(&w.hub, &key);
+    assert_ne!(members, good, "the premise: another sign-in");
+    w.returns(&state);
+    let refused = w.call(&w.setup, POLL, json!({ "flow_id": flow })).await.unwrap_err();
+    assert!(refused.contains(refused_as), "{refused}");
+    assert_eq!((kept(&w.hub, &key), profile(&w.hub, &work).await.unwrap().auth_state), (members, ProfileAuthState::Ok), "the member's stands");
+}
+
+/// Step 4 F8: a thread that starts many sign-ins at once is let into its own
+/// few before any vendor is asked: no client is registered for one refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_ins_a_thread_starts_at_once_leave_no_client_past_its_few() {
+    use pill_hub::remote_mcp_oauth::MAX_THREAD_FLOWS;
+    let vendor = Arc::new(Vendor::default());
+    let mut w = ForThreads::new("bridge2-thread-at-once", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    w.profile("better-stack", "work", "read_only");
+    let start = json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": ORIGIN });
+    let said = futures_util::future::join_all((0..3 * MAX_THREAD_FLOWS).map(|_| w.call(&w.setup, START, start.clone()))).await;
+    let refused: Vec<&String> = said.iter().filter_map(|one| one.as_ref().err()).collect();
+    assert_eq!(refused.len(), 2 * MAX_THREAD_FLOWS, "{said:?}");
+    assert!(refused.iter().all(|why| why.contains("this thread has 4 sign-ins waiting already")), "{refused:?}");
+    assert_eq!((vendor.registrations(), w.hub.way.remote_mcp_oauth_flows().len()), (MAX_THREAD_FLOWS, MAX_THREAD_FLOWS), "a client for each kept, and no other");
+}
+
+/// TP-4 residual M6: a thread that starts sign-ins in a loop is stopped at
+/// its own few, before another client is registered at the vendor; another
+/// thread and the member start theirs all the same, and one called off makes
+/// room again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_that_starts_sign_ins_in_a_loop_leaves_the_member_room() {
+    use pill_hub::remote_mcp_oauth::MAX_THREAD_FLOWS;
+    let vendor = Arc::new(Vendor::default());
+    let mut w = ForThreads::new("bridge2-thread-loop", vendor.clone(), |_| {}).await;
+    w.member.created("integration.connect", json!({ "integration_id": "better-stack" }));
+    w.profile("better-stack", "work", "read_only");
+    let start = json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": ORIGIN });
+    let mut flows = Vec::new();
+    for _ in 0..MAX_THREAD_FLOWS {
+        flows.push(w.started("better-stack", "work").await.0);
+    }
+    let (asked, registered) = (vendor.seen().len(), vendor.registrations());
+    for _ in 0..40 {
+        let refused = w.call(&w.setup, START, start.clone()).await.unwrap_err();
+        assert!(refused.contains("this thread has 4 sign-ins waiting already"), "{refused}");
+    }
+    assert_eq!((vendor.seen().len(), vendor.registrations()), (asked, registered), "nothing asked of the vendor");
+    assert_eq!(w.hub.way.remote_mcp_oauth_flows().len(), MAX_THREAD_FLOWS);
+    w.call(&w.other, START, start.clone()).await.expect("another thread's own");
+    w.member.done("integration.remote_mcp_oauth_start", start);
+    assert_eq!(w.call(&w.setup, CANCEL, json!({ "flow_id": flows[0] })).await.unwrap()["cancelled"], true);
+    w.started("better-stack", "work").await;
 }

@@ -263,22 +263,26 @@ mod tests {
         pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
     }
 
+    /// The node's data folder: a whole path on the machine that runs this.
+    fn data() -> &'static Path {
+        Path::new(if cfg!(windows) { r"C:\data" } else { "/data" })
+    }
+
     #[test]
     fn the_home_is_the_hosts_else_the_nodes_else_its_own_never_codexs() {
-        let data = Path::new("/data");
-        assert_eq!(home(&env(&[(HOME_ENV, "/data/homes/codex-security")]), None, None).unwrap(), Path::new("/data/homes/codex-security"));
-        assert_eq!(home(&env(&[(HOME_ENV, "relative")]), Some(data), None).unwrap(), Path::new("/data/homes/codex-security"), "a relative home is never taken");
+        let given = data().join("homes/codex-security");
+        assert_eq!(home(&env(&[(HOME_ENV, given.to_str().unwrap())]), None, None).unwrap(), given);
+        assert_eq!(home(&env(&[(HOME_ENV, "relative")]), Some(data()), None).unwrap(), given, "a relative home is never taken");
         assert_eq!(home(&env(&[]), None, Some(Path::new("/u"))).unwrap(), Path::new("/u/.zeron/homes/codex-security"));
         assert_eq!(home(&env(&[]), None, None), None);
     }
 
     #[test]
     fn output_goes_in_the_threads_folder_one_run_a_folder() {
-        let data = Path::new("/data");
-        let home = Path::new("/data/homes/codex-security");
-        assert_eq!(output_root(&env(&[(THREAD_ENV, "thr_1")]), Some(data), home), Path::new("/data/threads/thr_1/codex-security-out"));
-        assert_eq!(output_root(&env(&[(THREAD_ENV, "../x")]), Some(data), home), Path::new("/data/homes/codex-security/out"), "a thread id that climbs is never a folder");
-        assert_eq!(output_root(&env(&[]), Some(data), home), Path::new("/data/homes/codex-security/out"));
+        let home = data().join("homes/codex-security");
+        assert_eq!(output_root(&env(&[(THREAD_ENV, "thr_1")]), Some(data()), &home), data().join("threads/thr_1/codex-security-out"));
+        assert_eq!(output_root(&env(&[(THREAD_ENV, "../x")]), Some(data()), &home), home.join("out"), "a thread id that climbs is never a folder");
+        assert_eq!(output_root(&env(&[]), Some(data()), &home), home.join("out"));
     }
 
     #[test]

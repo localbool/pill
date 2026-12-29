@@ -404,14 +404,54 @@ impl QuickIndex {
         let thread = self.shared.threads.as_ref().and_then(|cache| cache.thread_of(path).map(|thread| (cache.clone(), thread)));
         let mut state = self.shared.state();
         let Some(slot) = state.slots.iter_mut().filter(|slot| path.starts_with(&slot.root.path)).max_by_key(|slot| slot.root.path.components().count()) else { return };
-        let rest = path.strip_prefix(&slot.root.path).unwrap_or(path);
-        if rest.components().any(|part| matches!(part, Component::Normal(name) if name.to_str().is_some_and(pruned))) {
+        if in_pruned(&slot.root.path, path) {
             return;
         }
         if let Some((cache, thread)) = &thread {
             cache.mark_dirty(thread);
         }
         slot.dirty = true;
+        state.nudged += 1;
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+
+    /// The node's watcher lost changes in the folder `under` and all below
+    /// it, or can't say where (`None`). Only roots it covers are walked again
+    /// soon: those at or under `under`, and the one `under` is in (in a
+    /// thread's folder, that thread alone), unless it is in a folder never
+    /// walked into. Home, drives and cloud folders lost nothing: they are not
+    /// watched, and are looked at again on their own timer.
+    pub fn mark_lost(&self, under: Option<&Path>) {
+        let mut state = self.shared.state();
+        let State { slots, watched, .. } = &mut *state;
+        // The root `under` is in, as in [`Self::mark_dirty`]: a root of its own
+        // inside another is no part of that one's walk.
+        let holder = under.and_then(|under| slots.iter().map(|slot| &slot.root.path).filter(|root| under.starts_with(root)).max_by_key(|root| root.components().count()).cloned());
+        let mut marked = false;
+        for slot in slots.iter_mut().filter(|slot| watched.contains(&slot.root.path)) {
+            let root = &slot.root.path;
+            // The folder inside this root lost, when not the root whole.
+            let inside = under.filter(|under| !root.starts_with(under));
+            if inside.is_some_and(|inside| holder.as_ref() != Some(root) || in_pruned(root, inside)) {
+                continue;
+            }
+            if let Some(cache) = self.shared.threads.as_ref().filter(|_| slot.root.kind == RootKind::Threads) {
+                match inside {
+                    None => cache.mark_all_dirty(),
+                    Some(inside) => {
+                        if let Some(thread) = cache.thread_of(inside) {
+                            cache.mark_dirty(&thread);
+                        }
+                    }
+                }
+            }
+            slot.dirty = true;
+            marked = true;
+        }
+        if !marked {
+            return;
+        }
         state.nudged += 1;
         drop(state);
         self.shared.wake.notify_all();
@@ -1060,6 +1100,12 @@ fn read_dir(path: &Path) -> std::io::Result<std::fs::ReadDir> {
         Err(err) if err.kind() == std::io::ErrorKind::Interrupted => std::fs::read_dir(path),
         done => done,
     }
+}
+
+/// Whether `path`, in `root`, is or is in a folder never walked into.
+fn in_pruned(root: &Path, path: &Path) -> bool {
+    let rest = path.strip_prefix(root).unwrap_or(path);
+    rest.components().any(|part| matches!(part, Component::Normal(name) if name.to_str().is_some_and(pruned)))
 }
 
 /// Whether a folder is one of [`PRUNED_PATHS`] (`Library/Caches`).

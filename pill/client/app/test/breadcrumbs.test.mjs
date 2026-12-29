@@ -81,6 +81,7 @@ test("every kind of screen: its trail, root first, never the screen itself", () 
     ["Home's Inbox", P(null, { kind: "needs" }), []],
     ["a project's Inbox", P(X, { kind: "needs" }), ["Pill"]],
     ["Inbox history", P(null, { kind: "needs", history: true }), ["Inbox"]],
+    ["an ask in Home's own Inbox", P(null, { kind: "needs", home: true, ask: "ask_home" }), ["Inbox"]],
     ["an ask", ask("ask_1", null), ["Inbox"]],
     ["a notice", notice("ntc_1", null), ["Inbox"]],
     ["an outcome", P(X, { kind: "outcome", id: "out_1" }), ["Pill"]],
@@ -127,6 +128,26 @@ test("every kind of screen: its trail, root first, never the screen itself", () 
   }
 });
 
+test("every area of Settings is named above its pages, as the list of areas names it: never a second \"Settings\"", () => {
+  const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/settings/Settings.tsx"), "utf8");
+  const listed = new Map([...src.slice(src.indexOf("export const SETTINGS_AREAS"), src.indexOf("const AREA_NAME = ")).matchAll(/\{ id: "([^"]+)", name: "([^"]+)"/g)].map((m) => [m[1], m[2]]));
+  assert.ok(listed.size >= 14, `${listed.size} read`);
+  // A project's settings stand under Settings itself (above).
+  for (const area of R.SETTINGS_AREAS.filter((a) => a !== "projects"))
+    assert.deepEqual(says(P(null, { kind: "settings-page", area, path: ["a-part"] }), NEST), ["Settings", listed.get(area)], area);
+});
+
+test("the trail speaks the app's language: the screens' own words, never a name somebody wrote", async () => {
+  const words = 'import { words as CN } from "./catalogs/zh-CN/index"; import { words as TW } from "./catalogs/zh-TW/index"; const wordsOf = (l, n) => ({ "zh-CN": CN, "zh-TW": TW })[l]?.[n];';
+  const [L, Z, H2] = await loadMany(["i18n/current", "shell/breadcrumbs", "asks/historyOffered"], { ...STUBS, "./catalogs": words });
+  H2.historyOfferedBy(() => true);
+  const inEach = (p, under = null) => ["en", "zh-CN", "zh-TW"].map((l) => (L.localeReadBy(() => l), labels(Z.trailOf(p, under, rowsOf({ ...NAMES, ...NEST })))));
+  assert.deepEqual(inEach(P(null, { kind: "settings-page", area: "vault", path: ["a-part"] })), [["Settings", "Vault"], ["设置", "保险库"], ["設定", "保險庫"]]);
+  assert.deepEqual(inEach(P(null, { kind: "settings-page", area: "appearance", path: ["a-part"] })), [["Settings", "Appearance"], ["设置", "外观"], ["設定", "外觀"]]);
+  assert.deepEqual(inEach(ask("ask_b", null), { at: P(null, { kind: "needs", home: true, history: true }) }).map((l) => l.at(-1)), ["Home Inbox history", "首页收件箱历史", "首頁收件匣歷史記錄"]);
+  assert.deepEqual(inEach(thr("a", X, { run: "r1" })), [["Pill", "A"], ["Pill", "A"], ["Pill", "A"]]);
+});
+
 test("a machine's Isolated VMs stand under the area by its name, the machine named by its own page", () => {
   const vms = P(null, { kind: "settings-page", area: "isolated-vms", path: ["nod_1"] });
   assert.deepEqual(says(vms, {}, null, { names: { settings: (area, path) => (area === "isolated-vms" && path[0] === "nod_1" ? "Studio" : "") } }), ["Settings", "Isolated VMs"]);
@@ -150,9 +171,11 @@ test("a deliverable's thread, a run's way up: what its own screen says, each ste
   assert.deepEqual(local.map((c) => [c.label, c.to && R.hashOf(c.to), c.run]), [["Routines", "#/runs", undefined], ["Nightly digest", null, run]]);
 });
 
-test("a thread's `/lineage` says its project's list off the phone: its row's parent still stands above it", () => {
+test("a thread's `/lineage` stands under the thread, and the thread under its own parent", () => {
+  assert.deepEqual(says(thr("b", X, { lineage: true }), chain(["a", "b"])), ["Pill", "A", "B"]);
+  // What a screen said of the thread is asked of the thread, never of its lineage.
   const said = (p) => (p.screen.lineage ? [{ to: list(X) }] : null);
-  assert.deepEqual(says(thr("b", X, { lineage: true }), chain(["a", "b"]), null, { said }), ["Pill", "A", "B"]);
+  assert.deepEqual(says(thr("b", X, { lineage: true }), chain(["a", "b"]), null, { said }), ["Pill"], "a screen's own word wins");
 });
 
 // ------------------------------------------------------------------ threads: loops, the cap, missing, gone, other projects
@@ -256,6 +279,9 @@ test("opened under, every pair while it holds: the trail goes through what it wa
     ["a notice a thread posted, about none", notice("ntc_from"), thr("b"), ["Pill", "A", "B"]],
     ["an ask from Inbox history", ask("ask_b", null), history, ["Inbox", "Inbox history"]],
     ["a notice from Inbox history", notice("ntc_b", null), history, ["Inbox", "Inbox history"]],
+    ["an ask from Home's own Inbox history", ask("ask_b", null), P(null, { kind: "needs", home: true, history: true }), ["Inbox", "Home Inbox history"]],
+    ["a project's ask from Home's Inbox", ask("ask_b"), P(null, { kind: "needs" }), ["Inbox"]],
+    ["a project's notice from Home's Inbox", notice("ntc_b"), P(null, { kind: "needs" }), ["Inbox"]],
     ["a file from its ask", file("del_1"), ask("ask_b"), ["Pill", "Inbox", "Sign-off"]],
     ["a file from its notice", file("del_1"), notice("ntc_b"), ["Pill", "Inbox", "Done"]],
     ["the discussion of an ask", thr("d"), ask("ask_b"), ["Pill", "Inbox", "Sign-off"]],
@@ -279,6 +305,8 @@ test("opened under, while it does not hold: the default parent, and nothing is r
     ["a notice of another thread", notice("ntc_b"), thr("a"), ["Pill", "Inbox"]],
     ["a thread about no ask", thr("e"), ask("ask_b"), ["Pill"]],
     ["a thread that never had the task", thr("z"), task("itm_1"), ["Pill"]],
+    ["an ask from its own project's Inbox", ask("ask_b"), P(X, { kind: "needs" }), ["Pill", "Inbox"]],
+    ["a project's ask from Home's own Inbox, which lists none of a project's", ask("ask_b"), P(null, { kind: "needs", home: true }), ["Pill", "Inbox"]],
     ["a pair with one home", P(X, { kind: "board" }), thr("a"), ["Pill"]],
   ];
   for (const [what, p, at, want] of cases) {
@@ -391,6 +419,38 @@ test("a split leaves out the project its bar names; a pop-out starts at the scre
   assert.deepEqual(pop(thr("elsewhere")), ["A", "B"]);
   const first = trail(ask("ask_1", null));
   assert.deepEqual(B.trailIn(first, { phone: false, popout: { first: ask("ask_1", null) } }), [], "its first screen has none");
+  // The window has no sidebar and no dock: with nothing above it there, a screen leads back to the one it was opened on.
+  const back = B.crumbAt(thr("b"), rowsOf({ ...NAMES, ...rows }));
+  const under = (t) => labels(B.trailIn(t, { phone: true, popout: { first: thr("b"), back } }));
+  assert.deepEqual(under(trail(P(null, { kind: "needs" }), rows)), ["B"], "the Inbox");
+  assert.deepEqual(under(trail(ask("ask_1", null))), ["B"], "an ask of another thread's, its list left out");
+  assert.deepEqual(under(c), ["B"], "one under it already: once");
+});
+
+test("a wide pop-out gone on from its first screen always draws a way back to it: what is beside the pane leads nowhere there", () => {
+  const rows = { ...chain(["a", "b"]), "contact ctc_1": { id: "ctc_1", name: "Mara" } };
+  const back = B.crumbAt(thr("b"), rowsOf({ ...NAMES, ...rows }));
+  const drawn = (p, more = {}, popout = { first: thr("b"), back }) => {
+    const frame = { phone: false, popout, ...more };
+    const t = B.trailIn(trail(p, rows), frame);
+    return B.trailDrawn(t, frame) ? labels(t) : null;
+  };
+  const settings = (area, ...path) => P(null, { kind: "settings-page", ...(area ? { area } : {}), ...(path.length ? { path } : {}) });
+  const contact = P(null, { kind: "assistant", tab: "approved", sel: "ctc_1" });
+  assert.deepEqual(drawn(P(X, { kind: "outcome", id: "out_1" })), ["B"], "an outcome, a task open beside its list or not");
+  assert.deepEqual(drawn(settings("projects", X)), ["B"], "Settings \u203a a project");
+  assert.deepEqual(drawn(wiki({ slug: "rules" }), { wiki: true }), ["B"], "a doc at the wiki's top, its tree beside it");
+  assert.deepEqual(drawn(settings("models")), ["B"], "an area's own page");
+  assert.deepEqual(drawn(contact, { assistant: true }), ["B"], "a contact, the Assistant's list beside it");
+  assert.deepEqual(drawn(settings()), ["B"], "Settings itself");
+  // What is above and not beside is named as ever.
+  assert.deepEqual(drawn(wiki({ slug: "a/b" }), { wiki: true }).length, 2, "a doc in a folder");
+  assert.deepEqual(drawn(settings("models", "claude")).at(-1), "Models");
+  assert.deepEqual(drawn(wiki({ slug: "rules" })), ["Wiki"], "a narrow one, whose tree is not beside: the wiki, and that one leads back");
+  assert.deepEqual(drawn(settings("models"), { phone: true }), ["Settings"], "a narrow one's list of areas is a screen");
+  // Its first screen not known: Settings is a way up, its list beside nothing there.
+  assert.deepEqual(drawn(settings("models"), {}, { first: null }), ["Settings"]);
+  assert.equal(B.trailDrawn(trail(settings("models")), { phone: false }), false, "the main window's list is beside, as ever");
 });
 
 test("what folds: 0 to 8 screens above in each room; the parent always named but where there is no room at all", () => {

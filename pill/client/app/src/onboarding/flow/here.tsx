@@ -19,7 +19,10 @@ import { str } from "../../ui";
 import { dropDevice } from "../../home/pair";
 import type { Config, OwnFault } from "../../home/pair";
 import type { Setup } from "../live";
+import { listOf } from "../state";
 import { leftIt, moveTo } from "./approved";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 /** What the connect screen needs of where it stands. */
 export interface JoinHost {
@@ -31,18 +34,17 @@ export interface JoinHost {
   open: (got: Config) => Promise<OwnFault | null>;
 }
 
-const names = (all: readonly string[]): string => [...new Set(all.filter(Boolean))].join(", ");
-const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const names = (all: readonly string[]): string => listOf([...new Set(all.filter(Boolean))]);
 
 /** What stops here, as the question lists it: a line for each kind there is, none for the rest. */
 export function stopsHere(on: { working: number; routines: number; channels: readonly string[]; devices: readonly string[] }): { k: string; v: string }[] {
   const channels = [...new Set(on.channels.filter(Boolean))];
   const devices = on.devices.filter(Boolean);
   return [
-    ...(on.working ? [{ k: "Working now", v: count(on.working, "thread stops", "threads stop") }] : []),
-    ...(on.routines ? [{ k: "Routines", v: count(on.routines, "pauses", "pause") }] : []),
-    ...(channels.length ? [{ k: "Channels", v: `${names(channels)} ${channels.length === 1 ? "stops" : "stop"} replying` }] : []),
-    ...(devices.length ? [{ k: "Other devices", v: `${names(devices)} ${new Set(devices).size === 1 ? "disconnects" : "disconnect"}` }] : []),
+    ...(on.working ? [{ k: t("onboarding.stops.working"), v: t(on.working === 1 ? "onboarding.stops.thread" : "onboarding.stops.threads", { n: String(on.working) }) }] : []),
+    ...(on.routines ? [{ k: t("common.routines"), v: t(on.routines === 1 ? "onboarding.stops.routine" : "onboarding.stops.routines", { n: String(on.routines) }) }] : []),
+    ...(channels.length ? [{ k: t("onboarding.stops.channels"), v: t(channels.length === 1 ? "onboarding.stops.channel" : "onboarding.stops.channelsStop", { names: names(channels) }) }] : []),
+    ...(devices.length ? [{ k: t("onboarding.stops.devices"), v: t(new Set(devices).size === 1 ? "onboarding.stops.device" : "onboarding.stops.devicesStop", { names: names(devices) }) }] : []),
   ];
 }
 
@@ -80,15 +82,15 @@ export function useHere(s: Setup): JoinHost & { used: Accessor<boolean> } {
   const Ask = (p: { open: boolean; onOk: () => void; onCancel: () => void }): JSX.Element => (
     <Confirm
       open={p.open}
-      title={`Connect ${thisWord()} to another device?`}
-      lead={shell ? `Pill on ${thisWord()} turns off and keeps everything. Switch back any time in Settings.` : "It signs out here. Pair it again to come back."}
-      ok="Connect"
+      title={t("onboarding.join.ask", { here: thisWord() })}
+      lead={shell ? t("onboarding.join.askShell", { here: thisWord() }) : t("onboarding.join.askBrowser")}
+      ok={t("onboarding.join.connect")}
       onOk={p.onOk}
       onCancel={p.onCancel}
     >
       <Show when={shell && rows().length}>
         <div class="ofl-stops">
-          <Facts facts={rows()} label="What stops" />
+          <Facts facts={rows()} label={t("onboarding.join.stops")} />
         </div>
       </Show>
     </Confirm>

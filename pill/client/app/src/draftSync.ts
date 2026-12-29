@@ -119,9 +119,10 @@ interface State {
   typed: number;
   /** Until when a message sent from it is left to let it go; 0 for none sent since the hub last had what is here. */
   sentUntil: number;
-  /** That message: the clock it says of the draft, how many times it is on its way to the hub, and the revision the hub took
-   *  it at (0: not yet). */
-  message: { at: number; out: number; rev: number };
+  /** That message: the clock it says of the draft, how many times it is on its way to the hub, the revision the hub took
+   *  it at since the line last opened (0: not yet), and the one it took it at before then (`was`): a row past that is of
+   *  after it, another draft, unless the hub is back at an older copy, where a row before it says nothing. */
+  message: { at: number; out: number; rev: number; was: number };
   /** Being moved: neither end is looked at. */
   moving: boolean;
   /** The revision another tab of this device wrote, and when it was first seen. */
@@ -146,7 +147,7 @@ export const isDraftTarget = (key: string): boolean => key === "new:home" || (ke
 function stateOf(key: string): State {
   let s = states.get(key);
   if (!s) {
-    s = { known: agreedOf(key)?.at ?? 0, acked: 0, seen: 0, out: 0, sent: null, took: null, mine: false, due: false, refused: null, passing: false, past: 0, pastBefore: 0, since: false, caught: false, fresh: false, shown: 0, typed: 0, sentUntil: 0, message: { at: 0, out: 0, rev: 0 }, moving: false, beside: null, timer: null, again: null };
+    s = { known: agreedOf(key)?.at ?? 0, acked: 0, seen: 0, out: 0, sent: null, took: null, mine: false, due: false, refused: null, passing: false, past: 0, pastBefore: 0, since: false, caught: false, fresh: false, shown: 0, typed: 0, sentUntil: 0, message: { at: 0, out: 0, rev: 0, was: 0 }, moving: false, beside: null, timer: null, again: null };
     states.set(key, s);
   }
   return s;
@@ -310,8 +311,15 @@ const isBehind = (s: State, had: Agreed | null) => Math.max(s.acked, had?.rev ??
 
 /** Whether the hub is back at an older copy of its own (a backup put back), from before it took the version kept here as
  *  alike: just caught up, the copy has not come to that, and the hub has said nothing of it since the line opened; or it has
- *  come past it with an older one there. What was alike then says nothing of now. */
-const wentBack = (s: State, had: Agreed, row: DraftRow | null): boolean => (had.rev > port!.rev() ? s.caught && had.rev > Math.max(s.acked, s.seen) : !!row && row.rev < had.rev);
+ *  come past it with an older one there, or, just caught up, with another at that very revision (other words, by another
+ *  clock: the same words by another are this screen's own, their clock put right). Of a draft let go, that revision is only
+ *  the last it was seen at: its row there is from before it went, in a copy yet to come to that. What was alike then says
+ *  nothing of now. */
+function wentBack(s: State, had: Agreed, row: DraftRow | null): boolean {
+  if (had.rev > port!.rev()) return s.caught && had.rev > Math.max(s.acked, s.seen);
+  if (!row || row.rev !== had.rev) return !!row && row.rev < had.rev;
+  return s.caught && !!had.print && row.client_updated_at !== had.at && printOf(wireOf(draftIn(row))) !== had.print;
+}
 
 /** The time of what this device holds under `key`: when it was written, and never before the version it was written over. */
 const clockOf = (key: string, s: State) => Math.max(draftTime(key), s.known + 1);
@@ -387,10 +395,10 @@ function settle(key: string, urgent = false): void {
     if (!print && s.sentUntil) {
       // Written before the message sent from here was taken, it goes with it, and would be back in the composer for a
       // moment: told only once the copy shows what the hub made of that message. What is there then is another draft.
-      const { out, rev } = s.message;
+      const { out, rev, was } = s.message;
       if (out) return;
       if (rev > port!.rev()) return void awaited.add(key);
-      if (rev) return take(key, s, row);
+      if (rev || (was && row.rev > was)) return take(key, s, row);
       const wait = s.sentUntil - Date.now();
       if (wait > 0) return later(key, s, wait);
     }
@@ -572,7 +580,7 @@ export function sentDraft(key: string, opts: { waits?: boolean } = {}): { draft?
   const s = stateOf(key);
   const at = Math.max(Date.now(), clockOf(key, s));
   s.known = at;
-  if (!opts.waits) [s.sentUntil, s.message] = [Date.now() + SENT_MS, { at, out: 0, rev: 0 }];
+  if (!opts.waits) [s.sentUntil, s.message] = [Date.now() + SENT_MS, { at, out: 0, rev: 0, was: 0 }];
   return { draft: { target: key, client_updated_at: at } };
 }
 
@@ -645,9 +653,12 @@ export function draftsCameOn(): void {
 }
 
 /** The line opened: the catch-up that follows is of the hub as it is now, which has all it ever said before, unless it is
- *  back at an older copy of its own (`wentBack`). What it said until now is no longer waited for. */
+ *  back at an older copy of its own (`wentBack`). What it said until now, of a message sent too, is no longer waited for. */
 export function draftsLineOpened(): void {
-  for (const s of states.values()) s.acked = s.seen = 0;
+  for (const s of states.values()) {
+    s.message.was = Math.max(s.message.was, s.message.rev);
+    s.acked = s.seen = s.message.rev = 0;
+  }
 }
 
 /** The copy caught up: every draft either side holds, or held, is looked at, and what this device has to tell is told. */

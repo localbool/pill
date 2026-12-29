@@ -15,10 +15,11 @@ the first has it so far:
 The same app as `play` with no Firebase or Google Play services code, so no push: new messages arrive while Pill runs.
 
 - `scripts/check-foss-apk.sh` reads the built file and fails the build when a dex names a class of Firebase, ML Kit,
-  Play services, Google Play's own libraries or Google's data transport, when one of their `.properties` files is in it, or
-  when the dependency list or the Git commit is. `build-android.sh` runs it on every foss build. It can only tell that the
-  dependency list is off in a signed APK: an unsigned one has no signing block to hold it. It goes by the names left after
-  R8, which drops and renames classes.
+  Play services, Google Play's own libraries or Google's data transport. It also fails when any of these is in the file: one
+  of those libraries' `.properties` files, the open-source notices `play` gathers from inside them, the dependency list, or
+  the Git commit. `build-android.sh` runs it on every foss build. It can only tell that the dependency list is off in a
+  signed APK: an unsigned one has no signing block to hold it. It goes by the names left after R8, which drops and renames
+  classes.
 - F-Droid's source scanner reads Gradle files a line at a time and does not notice the `play` flavor's Firebase lines, as they
   start with `"playImplementation"` and `if (googleServices)`. A quiet scan therefore says nothing about Google code. The
   check of the built file is the proof.
@@ -163,8 +164,8 @@ from, which the recipe removes. Three are not:
 
 | File | Bytes | Built from |
 |---|---|---|
-| `pill/client/app/src/deliverables/office/wasm/pill_office_wasm_bg.wasm` | 3,232,234 | `pill/crates/office-wasm`, by its `scripts/sync-client-wasm.sh` |
-| `pill/client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm` | 14,101,938 | `pill/crates/pdf-wasm` and Darkline, by its `scripts/sync-client-wasm.sh` |
+| `pill/client/app/src/deliverables/office/wasm/pill_office_wasm_bg.wasm` | 2,242,240 | `pill/crates/office-wasm`, by its `scripts/sync-client-wasm.sh` |
+| `pill/client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm` | 17,032,696 | `pill/crates/pdf-wasm` and Darkline, by its `scripts/sync-client-wasm.sh` |
 | `pill/crates/pdf-wasm/assets/standard-fonts.bin` | 264,801 | fourteen PDFium fonts, packed by `pill/crates/pdf-wasm/scripts/pack-assets.py`; data, not code |
 
 The app ships more, from npm, seen in the assets of a built foss APK (`d4cac3a`). None of these packages holds the source of its

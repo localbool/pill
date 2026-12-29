@@ -148,6 +148,16 @@ pub(crate) fn raise(ctx: &mut Ctx, a: &AskRaise) -> R<Output> {
     if provider && a.thread.is_none() {
         return invalid("a payment provider's spend ask is raised on the thread that made the request");
     }
+    // Asked about once: a second ask could be answered yes where the first
+    // was held or denied. Weighed as a new ask comes in alone: those kept
+    // from before this was refused read, and are answered, as they were.
+    if provider {
+        for request in a.parts.iter().filter_map(|part| spend_request_of(&part.spec)) {
+            if let Some(kept) = of_spend_request(ctx.conn, request)?.first() {
+                return conflict(format!("the payment provider's request {request} is asked about already, in {}", kept.id));
+            }
+        }
+    }
     // What the record stamps on a yes (an outward action's id) and what
     // the hub keeps of a lease (its vault's lock, the lease it minted) are
     // never a thread's, a view's or a member's to name: an ask naming them
@@ -169,6 +179,30 @@ pub(crate) fn raise(ctx: &mut Ctx, a: &AskRaise) -> R<Output> {
         _ => (AskFrom::Pill, Raising::Gate),
     };
     raise_as(ctx, a, from, raising, provider, a.project.clone())
+}
+
+/// The payment provider's request a spend part names.
+fn spend_request_of(spec: &PartSpec) -> Option<&str> {
+    match spec {
+        PartSpec::Spend { spend_request_id, .. } => spend_request_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// The hub's asks ([`Ask::provider_spend`]) for a payment provider's
+/// `request`, the first raised first: open and answered ones, on whichever
+/// thread, never one withdrawn. The id is looked for in each row's words
+/// first (it holds nothing JSON would escape, `SpendLink::id_ok`), so no
+/// other ask is read whole; no request has an empty one, which every row
+/// would hold.
+pub(crate) fn of_spend_request(conn: &rusqlite::Connection, request: &str) -> R<Vec<Ask>> {
+    if request.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut asks = ctx::list::<Ask>(conn, "state != 'withdrawn' AND instr(body, ?) > 0", &[Sql::Text(request.to_owned())])?;
+    asks.retain(|ask| ask.provider_spend() && ask.parts.iter().any(|part| spend_request_of(&part.spec) == Some(request)));
+    asks.sort_by(|a, b| (a.raised.at, a.id.as_str()).cmp(&(b.raised.at, b.id.as_str())));
+    Ok(asks)
 }
 
 /// An outward draft, a pre-flight or a lease as it is kept when raised:
@@ -405,13 +439,19 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
             turn = row.turn;
         }
     }
-    // A thread raises a draft only if its role drafts outward.
+    // A thread raises a channel draft only if its role drafts outward, and
+    // an outward draft (for the member to approve) unless it only reads.
+    // Nor is an outward draft raised for a thread that only reads: the
+    // thread an ask is for is the one that sends it.
     if let Actor::Thread { thread: asker } = &ctx.actor {
-        if a.parts
-            .iter()
-            .any(|part| matches!(part.spec, PartSpec::Draft { .. } | PartSpec::OutwardDraft { .. }))
-        {
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::Draft { .. })) {
             may::draft_outward(ctx, asker)?;
+        }
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. })) {
+            may::draft_for_inbox(ctx, asker)?;
+            if let Some(sender) = thread.as_ref().filter(|sender| *sender != asker) {
+                may::draft_for_inbox(ctx, sender)?;
+            }
         }
     }
     if let Some(member) = &a.to {
@@ -606,7 +646,8 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // should be, and any page it shows (a comparison's too) one there that
     // the raiser sees.
     let placed: Vec<(&[ReviewBlock], Vec<&[ReviewBlock]>)> = a.parts.iter().map(|p| (p.blocks.as_slice(), option_blocks(&p.spec))).collect();
-    if let Err(why) = check_ask_blocks(&a.blocks, &placed) {
+    let checked = if record { check_record_ask_blocks(&a.blocks, &placed) } else { check_ask_blocks(&a.blocks, &placed) };
+    if let Err(why) = checked {
         return invalid(why);
     }
     for (blocks, options) in std::iter::once((a.blocks.as_slice(), Vec::new())).chain(placed.iter().cloned()) {
@@ -1100,18 +1141,25 @@ fn short(text: &str, most: usize) -> String {
     cut
 }
 
-/// A part in a few words: what it asks, as its kind and its own words.
-fn part_said(spec: &PartSpec) -> String {
+/// A part in a few words: what it asks, as its kind and its own words. One
+/// of a bundle of settings leads with which change it is and where ("Change
+/// the role gate-auditor in Books: model"), so the same change to roles of
+/// one name in several projects is never the same line twice.
+fn part_said(part: &Part) -> String {
+    let spec = &part.spec;
     let joined = |bits: &[&str]| bits.iter().map(|b| b.trim()).filter(|b| !b.is_empty()).collect::<Vec<_>>().join(" \u{2014} ");
     let said = match spec {
         PartSpec::Approve { action, does, .. } => joined(&[does.as_str(), action.as_str()]),
         // It may quote a command to run: no link's key nor address's user
         // part, cut before it is kept short.
-        PartSpec::Change { before, after, .. } => pill_proto::link_tokens::redact(&format!("{} \u{2192} {}", before.trim(), after.trim())),
+        PartSpec::Change { before, after, .. } => {
+            let which = super::setting::bundled_what(&part.blocks).map(|what| format!("{what}: ")).unwrap_or_default();
+            pill_proto::link_tokens::redact(&format!("{which}{} \u{2192} {}", before.trim(), after.trim()))
+        }
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
         PartSpec::Spend { vendor, item, amount, currency, how_often, .. } => {
-            let cost = amount.map(|minor| format!("{}.{:02} {}", minor / 100, (minor % 100).abs(), currency.trim())).unwrap_or_default();
+            let cost = amount.map(|minor| format!("{} {}", pill_proto::currency::minor_decimal(minor, currency), currency.trim())).unwrap_or_default();
             joined(&[item.as_str(), vendor.as_str(), cost.as_str(), how_often.as_str()])
         }
         PartSpec::Choice { question, options, .. } => {
@@ -1221,7 +1269,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     }
     for part in ask.active_parts() {
         let required = if part.required { "" } else { " (optional)" };
-        text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(&part.spec)));
+        text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(part)));
     }
     // One that makes a one-time secret (a pairing link, a join token, a
     // move of the hub) is never the assistant's to answer
@@ -1252,6 +1300,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
+    // An outward draft goes out on the owner's own yes alone (`answer_part`).
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -1270,7 +1320,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         } else if installs {
             "It installs or stops software on a machine"
         } else if members_own {
-            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner, or deletes a View for good"
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner or who may share public pill.link cards, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };
@@ -2480,8 +2530,11 @@ fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, of: ChangeOf, before: String, af
                 Some(project) => ctx.get::<Project>(project.as_str())?.map(|p| p.name).unwrap_or_default(),
                 None => String::new(),
             };
-            let from = discussion.map(|d| d.title).unwrap_or_default();
+            let from = discussion.as_ref().map(|d| d.title.clone()).unwrap_or_default();
             let blocks = super::native_ask_blocks::outcome(&project, &title, &statement, &from);
+            let said = super::setting::outcome_title(&title);
+            let own = discussion.and_then(|d| d.project);
+            let blocks = super::setting::header_kept(ctx, ask, at, said, own.as_ref(), blocks)?;
             Ok(Reshown { of: ChangeOf::Outcome { title, statement }, before, after: words, blocks, kind: "outcome" })
         }
         ChangeOf::Routine { routine } => {
@@ -3365,6 +3418,13 @@ fn answer_part(
             return not_allowed(UNLOCK_OWNERS_OWN);
         }
     }
+    // An outward draft goes out on the member's own yes: never the owner's
+    // assistant thread's, whoever raised it (itself, its helper, or a
+    // project's thread it may have started), or it would send mail no
+    // person saw. It may decline one or answer in words for him.
+    if matches!((&slot.spec, value), (PartSpec::OutwardDraft { .. }, AnswerValue::Yes)) && assistant.is_some() {
+        return not_allowed("an outward draft is approved by the member alone, in Inbox");
+    }
     // With a Vault password on, a vault item is unlocked, and a spend paid
     // with a vaulted card approved, only with the password: the hub's own
     // answer once it opened the vault (`vault.unlock_for_ask`, an unlock
@@ -4073,9 +4133,9 @@ pub const SKILLS_MCP_MEMBERS_OWN: &str = "a change to the workspace's skills or 
 /// pill-router's, or dictation's key, provider or address, or a sandbox
 /// provider's kept key), a custom sandbox plugin added, the most one Linux
 /// heavy job may ask of a sandbox provider, what may
-/// interrupt him (his notifications, a device's pushes, a project's), or a
-/// View deleted for good.
-pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
+/// interrupt him (his notifications, a device's pushes, a project's), who
+/// may share public pill.link cards, or a View deleted for good.
+pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner or who may share public pill.link cards, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
 
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a
@@ -4375,7 +4435,7 @@ pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
             return invalid("a step-up's `kind` is plain words, its `action_url` an `https` address, its message plain words with no card's number");
         }
     }
-    if a.amount.is_some_and(|amount| amount <= 0) || a.currency.as_deref().is_some_and(|c| !SpendLink::id_ok(c.trim())) {
+    if a.amount.is_some_and(|amount| amount <= 0) || a.currency.as_deref().is_some_and(|c| !SpendLink::currency_ok(c)) {
         return invalid("a request's `amount` is above zero, in minor units, and its `currency` a code");
     }
     // A payee is kept cut at `SPEND_VENDOR_MOST`, as the hub cuts it; one
@@ -4583,6 +4643,39 @@ pub(crate) fn secret_lease_status(ctx: &mut Ctx, a: &AskSecretLeaseStatus) -> R<
         detail["verified_via"] = json!(via);
     }
     ctx.emit(EventKind::AskSecretLeaseStatus, ctx::row_ref(&ask), detail);
+    Ok(Output::Done)
+}
+
+/// `hub.ask_unlock_kind`: the item a `vault_unlock` part names was saved as
+/// another kind while the part waits. Only how it is shown moves on: the
+/// part is no newer for it (`updated_rev`), so an answer on its way is
+/// still taken, and nobody is told. One answered, withdrawn with its ask,
+/// or ruled out by an answered ask's own answers, stays as it was.
+pub(crate) fn unlock_kind(ctx: &mut Ctx, a: &AskUnlockKind) -> R<Output> {
+    if !matches!(ctx.actor, Actor::Hub) {
+        return not_allowed("what kind of item an unlock names is the hub's alone to say");
+    }
+    let mut ask: Ask = ctx.need(a.ask.as_str())?;
+    if ask.state == AskState::Withdrawn {
+        return Ok(Output::Skipped { reason: "the ask was withdrawn".into() });
+    }
+    // On an answered ask, a part its answers rule out waits for nothing.
+    let asked = ask.state == AskState::Open || ask.part_is_active(&a.part);
+    let Some(Part { spec: PartSpec::VaultUnlock { secret_kind, .. }, answer, .. }) = ask.parts.iter_mut().find(|p| p.id == a.part) else {
+        return invalid(format!("{} has no vault unlock part `{}`", a.ask, a.part));
+    };
+    if answer.is_some() {
+        return Ok(Output::Skipped { reason: "the part is answered".into() });
+    }
+    if !asked {
+        return Ok(Output::Skipped { reason: "the part is not active".into() });
+    }
+    if *secret_kind == Some(a.secret_kind) {
+        return Ok(Output::Skipped { reason: "it says that kind already".into() });
+    }
+    *secret_kind = Some(a.secret_kind);
+    ctx.put(&mut ask)?;
+    ctx.emit(EventKind::AskUpdated, ctx::row_ref(&ask), json!({ "by": ctx.actor, "reason": "the item it unlocks is kept as another kind now", "part": a.part }));
     Ok(Output::Done)
 }
 
@@ -5630,7 +5723,9 @@ fn notice_withdraw_refused(notice: &Notice) -> &'static str {
 /// thread's own project ([`super::registry::thread_answers_for`], as
 /// `ask.withdraw` judges an ask's raiser: a thread that only reads, for
 /// its own line alone), or is the writing Hive of the project a routine
-/// posted it in. Never a worker on another's notice, another project's
+/// posted it in. A hidden check-in the hub has swept is answered for as it
+/// was while it was there, by its kept row (`swept::seen_row`); any other
+/// poster that is gone, by none of them. Never a worker on another's notice, another project's
 /// thread, nor any thread but the owner's assistant on one the member, the
 /// hub or an outside caller posted. A notice across a sealed wall is refused before this, as
 /// no notice at all (`setting::guard`).
@@ -5651,10 +5746,14 @@ pub(crate) fn actor_may_withdraw_notice(ctx: &Ctx, notice: &Notice) -> R<bool> {
             if poster == thread {
                 return Ok(true);
             }
-            let Some(row) = ctx.get::<Thread>(poster.as_str())? else {
-                return Ok(false);
+            let row = match ctx.get::<Thread>(poster.as_str())? {
+                Some(row) => Some(row),
+                None => super::swept::seen_row(ctx.conn, thread, poster)?,
             };
-            super::registry::thread_answers_for(ctx.conn, thread, &row)
+            match row {
+                Some(row) => super::registry::thread_answers_for(ctx.conn, thread, &row),
+                None => Ok(false),
+            }
         }
         Actor::Routine { .. } => {
             // `may::hive` asks nothing of reading only: a Hive that only
@@ -6451,17 +6550,33 @@ pub(crate) fn tells_answer(text: &str, title: &str) -> bool {
     says_any(text, &[answered_words(WHOLE_ASK, title), answered_words(MORE_OF_ASK, title)])
 }
 
+/// How many times `text`, told to a thread, tells it an answer to an ask
+/// `title` of its own ([`tells_answer`]): two asks may share a title.
+pub(crate) fn answers_told(text: &str, title: &str) -> usize {
+    let text = flat(text);
+    [WHOLE_ASK, MORE_OF_ASK].iter().map(|what| text.matches(&flat(&answered_words(what, title))).count()).sum()
+}
+
+/// Whether two asks' titles are told in the same words ([`says_any`]).
+pub(crate) fn same_title(a: &str, b: &str) -> bool {
+    flat(a) == flat(b)
+}
+
 /// Whether `text`, told to a thread, tells it that an answer to its ask
 /// `title` no longer holds ([`take_back`], [`told_changed`]).
 pub(crate) fn undoes_answer(text: &str, title: &str) -> bool {
     says_any(text, &[taken_back_words(ONE_ANSWER, title), taken_back_words(ANSWERS, title), changed_words(title)])
 }
 
-/// Whether `text` holds any of `words`, read with every gap one space, as a
-/// line carried on from a failed worker is written
-/// (`check_ins::message_lines`).
+/// `text` with every gap one space, as a line carried on from a failed
+/// worker is written (`check_ins::message_lines`).
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` holds any of `words`, read with every gap one space
+/// ([`flat`]).
 fn says_any(text: &str, words: &[String]) -> bool {
-    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = flat(text);
     words.iter().any(|words| text.contains(&flat(words)))
 }
@@ -7676,7 +7791,7 @@ mod member_ask_routing_tests {
         let theirs = desk.item(&b);
         let job = PartSpec::Change {
             of: Some(ChangeOf::Setting {
-                command: Box::new(Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(Default::default()), notify_on_end: None, node: None, folder: None })),
+                command: Box::new(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(Default::default()), notify_on_end: None, node: None, folder: None })),
             }),
             before: String::new(),
             after: "Run `cargo test --locked` in a new sandbox, destroyed once it ends.".into(),

@@ -7,6 +7,8 @@
 // by its state alone, and with no part placed at all the bar is indeterminate, never a made-up share.
 
 import type { FleetRollout, HubUpdate, NodeUpdate, NodeUpdateState, UpdateProgress, UpdateStage } from "./data";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 /** The rollout's wave for the hub's own update (`pill_hub::fleet::HUB_WAVE`): every machine's wave is before it. */
 export const HUB_WAVE = 4;
@@ -83,20 +85,20 @@ export function stageWords(state: NodeUpdateState, p?: UpdateProgress): string {
   if (!busy(state) || !p?.stage) return "";
   switch (p.stage) {
     case "fetching_manifest":
-      return "Checking release";
+      return t("fleet.progress.checkingRelease");
     case "downloading": {
       const d = downloaded(p);
-      if (d !== null) return `Downloading ${percent(d)}%`;
-      return typeof p.bytes_done === "number" && p.bytes_done > 0 ? `Downloading ${size(p.bytes_done)}` : "Downloading";
+      if (d !== null) return t("fleet.progress.downloading", { percent: percent(d) });
+      return typeof p.bytes_done === "number" && p.bytes_done > 0 ? t("fleet.progress.downloading2", { n: size(p.bytes_done) }) : t("fleet.progress.downloading3");
     }
     case "verifying":
-      return "Verifying";
+      return t("fleet.progress.verifying");
     case "unpacking":
-      return "Unpacking";
+      return t("fleet.progress.unpacking");
     case "draining":
-      return typeof p.active_turns === "number" && p.active_turns > 0 ? `Waiting for ${p.active_turns} to finish` : "";
+      return typeof p.active_turns === "number" && p.active_turns > 0 ? t("fleet.progress.waitingFinish", { activeTurns: p.active_turns }) : "";
     case "restarting":
-      return "Restarting";
+      return t("fleet.progress.restarting");
     default:
       return "";
   }
@@ -179,13 +181,13 @@ export function rolloutSteps(
   const halted = r.state === "halted";
   // The step under way: a pause mark while paused, a warning while halted (the breaker, or the hub's own failure).
   const under = (here: boolean): Step["state"] => (ended ? "done" : here ? (halted ? "fault" : stopped ? "stopped" : "active") : "next");
-  const held = halted ? "Stopped" : "Paused";
+  const held = halted ? t("fleet.progress.stopped") : t("fleet.progress.paused");
   if (c.nodes > 0) {
     // Its phase alone: how many, and how many failed, is the "Machines updated" row's, never said twice. Past it with
     // some failed or rolled back, it "Finished", never "Updated".
     const past = ended || atHub;
-    const words = past ? (c.failed + c.rolled_back > 0 ? "Finished" : "Updated") : stopped ? held : "Updating";
-    steps.push({ key: "machines", name: "Machines", state: past ? "done" : under(true), detail: words });
+    const words = past ? (c.failed + c.rolled_back > 0 ? t("fleet.progress.finished") : t("fleet.progress.updated")) : stopped ? held : t("fleet.progress.updating");
+    steps.push({ key: "machines", name: t("fleet.progress.machines"), state: past ? "done" : under(true), detail: words });
   }
   if (r.include_hub !== false) {
     const hubState = hub?.state;
@@ -196,20 +198,20 @@ export function rolloutSteps(
     const retrying = here && !ended && hubState === "waiting" && hub?.code === "fetch_failed";
     const detail =
       retrying
-        ? "Retrying"
+        ? t("fleet.progress.retrying")
         : hubState === "skipped"
-        ? "Not updated"
+        ? t("fleet.progress.notUpdated")
         : hubState === "failed" || hubState === "rolled_back"
-          ? "Failed"
+          ? t("fleet.progress.failed")
           : settled
-            ? "Updated"
+            ? t("fleet.progress.updated")
             : here
-              ? (hubState && stageWords(hubState, hub?.progress)) || (stopped ? held : "Updating")
-              : "Waiting";
+              ? (hubState && stageWords(hubState, hub?.progress)) || (stopped ? held : t("fleet.progress.updating"))
+              : t("fleet.progress.waiting");
     const failed = hubState === "failed" || hubState === "rolled_back";
-    steps.push({ key: "hub", name: "Hub", state: failed ? "fault" : settled ? "done" : under(here), detail });
+    steps.push({ key: "hub", name: t("fleet.progress.hub"), state: failed ? "fault" : settled ? "done" : under(here), detail });
   }
-  steps.push({ key: "done", name: "Done", state: ended ? "done" : "next", detail: "" });
+  steps.push({ key: "done", name: t("fleet.progress.done"), state: ended ? "done" : "next", detail: "" });
   return steps;
 }
 

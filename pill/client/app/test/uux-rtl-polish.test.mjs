@@ -389,7 +389,6 @@ test("the sidebar's frame right to left: head, column, foot, edge, strip and the
     ".bd .app.r27:not(.phn)>:is(.col,.sft){padding-inline-end:var(--side-end)}",
     ".bd .app.r27:not(.phn)>:is(.sh,.col,.sft){padding-inline-end:max(0px,20px - var(--sb-gap))}",
     ".bd .app.r27:not(.phn)>.col{padding-inline-start:var(--side-start)}",
-    ".bd .app.r27:not(.phn)>.sh>.sh-back{flex:none;margin-inline-end:4px}",
     ".bd .app.r27:not(.phn,.sb-off)>:is(.main,.th){border-inline-start:1px solid var(--u-rule)}",
     ".bd .app.r27:not(.phn)>:is(.main,.th){margin-inline-start:0}",
     "grid-column:2/3;grid-row:auto;inset-inline:auto -6px;",
@@ -406,7 +405,7 @@ test("the sidebar's frame right to left: head, column, foot, edge, strip and the
     assert.ok(ux.includes(r), r);
   // No physical side left on the frame, its head, column, foot, edge, strip or the pane's start, the notch's room
   // aside: a phone's own frame (`.phn`) keeps its symmetric gutters, which never turn.
-  const FRAME = /^\.bd \.app\.r27(?:\.sb-off)?(?::not\(\.phn(?:,\.sb-off)?\))?(?:>(?::is\([^)]*\)|\.sh(?:>\.sh-back)?|\.col|\.sft|\.sb-split(?:::after)?|\.sb-pull(?:>\.sb-grip)?))?$/;
+  const FRAME = /^\.bd \.app\.r27(?:\.sb-off)?(?::not\(\.phn(?:,\.sb-off)?\))?(?:>(?::is\([^)]*\)|\.sh|\.col|\.sft|\.sb-split(?:::after)?|\.sb-pull(?:>\.sb-grip)?))?$/;
   const found = rules(ux, FRAME);
   assert.ok(found.length >= 20, `the frame's rules: ${found.length}`);
   for (const [s, b] of found) assert.deepEqual(physical(b), [], `${s}: a physical side in ${b}`);

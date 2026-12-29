@@ -14,10 +14,11 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
 import { approvalAsk, approvalPart, approvalTerms } from "./card-approval-ask.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
-const source = (p) => readFileSync(resolve(here, "../src", p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(here, "../src", p), "utf8"));
 const J = JSON.stringify;
 
 test("only the gate's own part is a share's approval: its id, its options and no other", async () => {
@@ -119,7 +120,7 @@ test("a share is never answered from a row, a sweep or a key: only on its ask", 
   assert.equal(Q.recommended(ask), null);
   assert.equal(Q.recommendationOf(approvalPart()), null);
   assert.equal(Q.outsideOrDeleting(ask), true);
-  assert.deepEqual(rowAnswer(ask, () => ({}), () => 0, () => 0), { ok: false, why: SHARE_ROW });
+  assert.deepEqual(rowAnswer(ask, () => ({}), () => 0, () => 0), { ok: false, why: SHARE_ROW() });
   assert.equal(gistOf({ ...ask, title: approvalAsk().title, brief: { context: approvalAsk().context } }), "", "its title and its tag say it all");
   // Any other choice is as it was.
   const other = { ...ask, parts: [{ ...approvalPart(), id: "p1" }] };

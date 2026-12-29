@@ -17,11 +17,39 @@ import { attachmentKeys } from "./attachmentKind";
 import { sectionsOf } from "./ledger";
 import { withoutViewLead } from "./lead";
 import { sameContent } from "./sameContent";
+import { agoSaid } from "../hive/agoSaid";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
-const UNMEASURED: Record<string, string> = { projected: "Projected", not_checked: "Not checked", pending: "Pending" };
+const UNMEASURED: Record<string, string> = { get projected() { return t("asks.led.projected"); }, get not_checked() { return t("asks.led.notChecked"); }, get pending() { return t("asks.led.pending"); } };
 
-/** A question as the index lists it: its number and its heading. */
-export type Indexed = { part: string; n: number; heading: string };
+/** A question as the index lists it: its number and its heading; for a bundle's change, `about` it too: its place is the
+ *  heading then, and what changes there comes after it (`BundleReview.tsx`). */
+export type Indexed = { part: string; n: number; heading: string; about?: string };
+
+/** The questions by number, each a way down to it. */
+export function QuestionIndex(props: { questions: readonly Indexed[]; onJump: (part: string, by: "pointer" | "key") => void }): JSX.Element {
+  return (
+    <ol class="akl-qi">
+      <For each={props.questions}>
+        {(q) => (
+          <li>
+            <span class="n num">{q.n}</span>
+            <button type="button" class={q.about === undefined ? "lk" : "lk abn-k"} onClick={(e) => props.onJump(q.part, e.detail > 0 ? "pointer" : "key")}>
+              <Show when={q.about !== undefined} fallback={q.heading}>
+                <bdi class="abn-kp">{q.heading}</bdi>
+                <Show when={q.about}>
+                  {" "}
+                  <bdi class="abn-kq">{q.about}</bdi>
+                </Show>
+              </Show>
+            </button>
+          </li>
+        )}
+      </For>
+    </ol>
+  );
+}
 
 /** The ledger's story: Updated, Why, the questions' index, the parts the agent named. */
 /** `told`: the ask's own part says what its context would (a share's terms, as the hub keeps them), so its words are left out. */
@@ -34,10 +62,12 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
   const update = () => updates()[0];
   /** The questions' index: from three on, since two stand in view under each other as they are. */
   const indexed = () => props.questions.length > 2;
-  const when = (at: unknown) => ((t) => (t === "now" ? "Just now" : `${t} ago`))(ago(Number(at)));
+  const when = (at: unknown) => ((x) => x.charAt(0).toUpperCase() + x.slice(1))(agoSaid(ago(Number(at))));
   // The index comes after Why, so the member knows why before what is asked; with no Why, first.
   const why = () => sections().filter((s) => s.label === "Why");
   const rest = () => sections().filter((s) => s.label !== "Why");
+  /** A part the asker left unnamed is Why or About (`ledger.ts`), said in the app's language; one it named, as it named it. */
+  const partLabel = (label: string) => (label === "Why" ? t("asks.why") : label === "About" ? t("asks.led.about") : label);
   const row = (label: string, body: JSX.Element, cls = "") => (
     <div class={`akl-r${cls ? ` ${cls}` : ""}`}>
       <dt>{label}</dt>
@@ -46,17 +76,17 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
   );
   return (
     <Show when={update() || sections().length || indexed()}>
-      <dl class="akl" aria-label="About this ask">
+      <dl class="akl" aria-label={t("asks.led.aboutAsk")}>
         <Show when={update()}>
           {(u) =>
             row(
-              "Updated",
+              t("asks.updated"),
               <>
                 <p class="akl-p">{str(u().reason)}</p>
                 <p class="akl-n q num">{when(u().at)}</p>
                 {/* Every change its asker made, newest first: what each one did, in a line each. */}
                 <details class="aupd akl-ch" open={props.changesOpen}>
-                  <summary>{updates().length === 1 ? "What changed" : `All ${updates().length} changes`}</summary>
+                  <summary>{updates().length === 1 ? t("asks.led.whatChanged") : t("asks.led.allChanges", { n: updates().length })}</summary>
                   <ol>
                     <For each={updates()}>
                       {(c) => (
@@ -78,26 +108,11 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
             )
           }
         </Show>
-        <For each={why()}>{(s, i) => row(s.label, <Words text={s.text} id={`${props.id}-why-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
+        <For each={why()}>{(s, i) => row(partLabel(s.label), <Words text={s.text} id={`${props.id}-why-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
         <Show when={indexed()}>
-          {row(
-            `${props.questions.length} questions`,
-            <ol class="akl-qi">
-              <For each={props.questions}>
-                {(q) => (
-                  <li>
-                    <span class="n num">{q.n}</span>
-                    <button type="button" class="lk" onClick={(e) => props.onJump(q.part, e.detail > 0 ? "pointer" : "key")}>
-                      {q.heading}
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ol>,
-            "akl-ix",
-          )}
+          {row(t("asks.led.questions", { n: props.questions.length }), <QuestionIndex questions={props.questions} onJump={props.onJump} />, "akl-ix")}
         </Show>
-        <For each={rest()}>{(s, i) => row(s.label, <Words text={s.text} id={`${props.id}-s-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
+        <For each={rest()}>{(s, i) => row(partLabel(s.label), <Words text={s.text} id={`${props.id}-s-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
       </dl>
     </Show>
   );
@@ -112,18 +127,18 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
   const attached = () => (props.ask.attachments as Row[] | undefined) ?? [];
   return (
     <Show when={figures().length || plan().length || unmeasured().length || attached().length}>
-      <dl class="akl akl-bk" aria-label="What it rests on">
+      <dl class="akl akl-bk" aria-label={t("asks.led.rests")}>
         <Show when={figures().length}>
           <div class="akl-r">
-            <dt>Measured</dt>
+            <dt>{t("asks.led.measured")}</dt>
             <dd>
-              <Figures figures={figures()} caption="Measured" class="akl-fg" />
+              <Figures figures={figures()} caption={t("asks.led.measured")} class="akl-fg" />
             </dd>
           </div>
         </Show>
         <Show when={unmeasured().length}>
           <div class="akl-r">
-            <dt>Not checked</dt>
+            <dt>{t("asks.led.notChecked")}</dt>
             <dd>
               <ul class="akl-nm">
                 <For each={unmeasured()}>
@@ -139,7 +154,7 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
         </Show>
         <Show when={plan().length}>
           <div class="akl-r">
-            <dt>Plan</dt>
+            <dt>{t("asks.led.plan")}</dt>
             <dd>
               <ol class="akl-pl">
                 <For each={plan()}>
@@ -149,7 +164,7 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
                       <div>
                         <p>{str(step.text)}</p>
                         <Show when={str(step.stops_if)}>
-                          <p class="q akl-st">{/^stops/i.test(str(step.stops_if)) ? str(step.stops_if) : `Stops if ${str(step.stops_if)}`}</p>
+                          <p class="q akl-st">{/^stops/i.test(str(step.stops_if)) ? str(step.stops_if) : t("asks.led.stopsIf", { what: str(step.stops_if) })}</p>
                         </Show>
                       </div>
                     </li>
@@ -162,7 +177,7 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
         <Show when={attached().length}>
           <div class="akl-r">
             {/* Its own class: the label's padding rules end on it, never on a bare `dt` right of a `:has()` (css-has-perf.test.mjs). */}
-            <dt class="akl-atk">Attached</dt>
+            <dt class="akl-atk">{t("asks.attached")}</dt>
             <dd>
               <ul class="lge akl-at">
                 <For each={attachmentKeys(attached())} keyed={(e) => e.key}>

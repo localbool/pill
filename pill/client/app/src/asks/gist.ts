@@ -4,10 +4,13 @@
 // question or the first sentence of its context. One line, plain words, never a repeat of the title. Pure.
 
 import type { Row } from "@pill/sync";
-import { isCardApprovalPart } from "./cardApproval";
+import { isCardApprovalPart } from "./cardApprovalKind";
 import { contextOf } from "./lead";
 import { openAsked } from "./quick";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import { labelled } from "../i18n/join";
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
@@ -54,10 +57,10 @@ function effectOf(part: Row, amount?: Amount): string {
       return rec ? text(options.find((o) => text(o.id) === rec)?.consequence) : "";
     }
     case "draft":
-      return [text(s.recipient) && `To ${text(s.recipient)}`, text(s.text)].filter(Boolean).join(": ");
+      return text(s.recipient) && text(s.text) ? labelled(t("inbox.gist.to", { who: text(s.recipient) }), text(s.text)) : text(s.recipient) ? t("inbox.gist.to", { who: text(s.recipient) }) : text(s.text);
     case "spend": {
       const sum = amount ? amount(s.amount, text(s.currency)) : "";
-      return [sum, text(s.vendor) && `to ${text(s.vendor)}`].filter(Boolean).join(" ");
+      return [sum, text(s.vendor) && t("inbox.gist.toVendor", { who: text(s.vendor) })].filter(Boolean).join(" ");
     }
     case "secret":
       return text(s.what);

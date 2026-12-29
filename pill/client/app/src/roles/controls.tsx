@@ -18,6 +18,9 @@ import { str } from "../ui";
 import { atOnceOf } from "./capacity";
 import { whereArgs } from "./where";
 import type { Inherited } from "./where";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
+import { joinFacts } from "../i18n/join";
 
 /** A role's harness, model, effort, speed (none: Standard) and source, as the model picker takes them. */
 export const choiceOf = (r: Row | null | undefined) => ({ model: str(r?.model) || null, harness: str(r?.harness) || null, effort: str(r?.effort) || null, speed: str(r?.speed) || null, source: str(r?.source) || null, place: null });
@@ -74,7 +77,7 @@ function useHeld<T>(role: () => Row, own: () => T) {
  */
 export function usePick(role: () => Row, cur: () => string | null, args: (next: string | null) => Record<string, unknown>) {
   const { shown, hold, till } = useHeld(role, cur);
-  const { why, change, rev } = useLatest("Not changed");
+  const { why, change, rev } = useLatest(t("roles.w.notChanged"));
   const pick = async (next: string | null) => {
     if (next === shown()) return;
     hold(next);
@@ -89,7 +92,7 @@ export function usePick(role: () => Row, cur: () => string | null, args: (next: 
  * `useHeld` says (the picker itself drops one equal to what it shows).
  */
 export function useRunsOn(role: () => Row) {
-  const { why, change, rev } = useLatest("Not changed");
+  const { why, change, rev } = useLatest(t("roles.w.notChanged"));
   const own = createMemo(() => choiceOf(role()), { equals: sameValue });
   const { shown, hold, till } = useHeld(role, own);
   return {
@@ -116,8 +119,8 @@ export function RunsOn(props: { on: ReturnType<typeof useRunsOn>; label: string 
       <Picker
         placeless
         allowSource={sourcesOn()}
-        none="Choose a model"
-        label={(v, row) => [`${props.label}'s harness, model and effort`, chipSpeedWord(row, v)].filter(Boolean).join(", ")}
+        none={t("roles.w.chooseModel")}
+        label={(v, row) => joinFacts([t("roles.engineOf", { role: props.label }), chipSpeedWord(row, v)].filter(Boolean))}
         value={props.on.value()}
         onChange={(c) => void props.on.pick(c)}
       />
@@ -172,7 +175,7 @@ export function RunsAt(props: { role: Row; label: string; where: Where; order?: 
         none={props.where.inherited().word}
         noneTitle={props.order ? props.where.inherited().chain?.full : undefined}
         short={props.where.tight()}
-        label={`Where ${props.label} runs`}
+        label={t("roles.whereRuns", { role: props.label })}
         targets={props.where.targets()}
         onChange={(t) => void pick(t)}
       />

@@ -12,7 +12,7 @@
 //! only what reaches it. No read gives a secret's value: secrets are
 //! listed by name, and the record keeps none.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pill_proto::reads::{
     ChannelSentArgs, ItemsClosedArgs, OnProjectRead, PageReadArgs, ReadAll, RecordRowsArgs, RowCollection, SettingsListArgs, ThreadChangesArgs, ThreadRewindPreviewArgs,
@@ -22,10 +22,11 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{RecordStore, SqliteStore, Stored, StoreError};
+use pill_record::{RecordStore, SqliteStore, Stored, StoreError, SweptWorkers};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
+use crate::keys::vault_lock::NamesTold;
 use crate::record::Record;
 use crate::registry::ReadWith;
 use crate::thread_search::NOT_SEEN;
@@ -193,6 +194,27 @@ impl Sight {
     /// Whether the caller sees the thread of this id.
     pub fn sees_thread_id(&self, thread: &ThreadId) -> bool {
         self.thread.is_none() || self.threads.contains(thread)
+    }
+
+    /// The project of `thread`, a hidden check-in the hub has swept, where
+    /// the caller may read the asks, pages, notices and decisions it left
+    /// (`SqliteStore::swept_hidden_worker_project`; the member any). None
+    /// for every other thread, a live one too: it is never one of `threads`.
+    fn swept_project(&self, store: &SqliteStore, thread: &ThreadId) -> Result<Option<ProjectId>, StoreError> {
+        let project = match (&self.thread, &self.reaching) {
+            (Some(caller), Some(mine)) => store.swept_hidden_worker_project(caller, mine, thread)?,
+            (Some(_), None) => None,
+            (None, _) => store.swept_workers_for_member().project_of(thread)?,
+        };
+        Ok(project.filter(|project| self.sees_project(project)))
+    }
+
+    /// [`Sight::swept_project`] of the thread a row names, if any.
+    pub(crate) fn swept_project_of(&self, store: &SqliteStore, thread: Option<&ThreadId>) -> Result<Option<ProjectId>, StoreError> {
+        match thread {
+            Some(thread) => self.swept_project(store, thread),
+            None => Ok(None),
+        }
     }
 
     /// Whether the caller sees what no project or thread holds.
@@ -742,6 +764,30 @@ pub(crate) fn threads_named(store: &SqliteStore, rows: &[&Value]) -> Result<Hash
     Ok(threads)
 }
 
+/// Those of `threads` and `items` the thread `caller` sees, its sight read
+/// once for them all, of only the threads that decide it
+/// ([`sight_among_bounded`]): those asked about, and those that owe the items
+/// asked about. An item is seen as every read of items has it
+/// ([`Seer::item`]): by its project and the thread that owes it, and never
+/// one that is not there. Asked of none, nothing is read.
+pub(crate) fn threads_and_items_seen(store: &SqliteStore, caller: &Thread, threads: BTreeSet<ThreadId>, items: BTreeSet<pill_proto::ItemId>) -> Result<(BTreeSet<ThreadId>, BTreeSet<pill_proto::ItemId>), StoreError> {
+    if threads.is_empty() && items.is_empty() {
+        return Ok((BTreeSet::new(), BTreeSet::new()));
+    }
+    let mut about = About::read_for(store, AboutNeeds::default())?;
+    let ids: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+    for (id, project, thread, state) in store.item_abouts_of(&ids)? {
+        if let Some(thread) = &thread {
+            about.place_thread(store, thread)?;
+        }
+        about.items.insert(id, ItemAbout { project, thread, owed: matches!(state.as_deref(), Some("open" | "later")) });
+    }
+    let owing = about.threads.keys().filter_map(|thread| ThreadId::parse(thread).ok());
+    let sight = sight_among_bounded(store, caller, threads.iter().cloned().chain(owing))?;
+    let seer = Seer::new(&sight, &about);
+    Ok((threads.into_iter().filter(|thread| sight.sees_thread_id(thread)).collect(), items.into_iter().filter(|item| seer.item(item.as_str())).collect()))
+}
+
 /// A node's or a place's skills or MCP servers (`items`) as a caller that
 /// sees the projects `sees_project` does is told them: one given to every
 /// thread (no projects named) whole; one given to some projects' threads
@@ -955,8 +1001,9 @@ const LAST_REPLY_SCANNED: u64 = 2_000;
 /// messages ([`LAST_REPLY_CHARS`]), each held to what Memory would tell as
 /// the messages are. `last_reply` is that last turn's own: left out while a
 /// turn runs or a message waits for one, and where the last turn said
-/// nothing. A member's page is never given either. A routine, the hub
-/// itself or someone outside is refused before anything is read.
+/// nothing. A member's page is never given either. A thread's page is held
+/// to its newest messages that fit ([`newest_messages_fit`]). A routine, the
+/// hub itself or someone outside is refused before anything is read.
 pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::ThreadMemberMessagesArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args })
         .map_err(|err| format!("the arguments of `{}`: {err}", pill_proto::reads::THREAD_MEMBER_MESSAGES_READ))?;
@@ -1048,7 +1095,36 @@ pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>,
         }
         page["first_message_seq"] = Value::Null;
     }
+    if matches!(actor, Actor::Thread { .. }) {
+        newest_messages_fit(&mut page, crate::job_output::AGENT_READ_ESCAPED);
+    }
     Ok(page)
+}
+
+/// A page of [`thread_member_messages`] held to `most` bytes as sent: its
+/// newest messages that fit, still oldest first, each whole (they are what
+/// the member asked for, never cut inside), the newest kept however long.
+/// Any left out are the next page's: `has_more`, from `next_before`, the
+/// oldest kept. One that fits stays as it was.
+fn newest_messages_fit(page: &mut Value, most: usize) {
+    use crate::projection::{cap_json_array_tail, json_bytes};
+    if json_bytes(page) <= most {
+        return;
+    }
+    let Some(messages) = page["messages"].as_array_mut().map(std::mem::take) else { return };
+    // What the page holds besides them, as it is and as it is once some are
+    // left out: with the newest's seq, no shorter than the one it will name.
+    let as_it_is = json_bytes(page);
+    let mut told = page.clone();
+    told["has_more"] = json!(true);
+    told["next_before"] = messages.last().map_or(Value::Null, |newest| newest["seq"].clone());
+    let overhead = as_it_is.max(json_bytes(&told)) - "[]".len();
+    let (kept, left_out) = cap_json_array_tail(messages, most, overhead);
+    if left_out > 0 {
+        page["has_more"] = json!(true);
+        page["next_before"] = kept[0]["seq"].clone();
+    }
+    page["messages"] = json!(kept);
 }
 
 /// Does one of the reads this module answers.
@@ -1167,7 +1243,7 @@ async fn row_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, ar
         Ok(Some(RowFound::BySight)) => RowBounded::Unread,
         Ok(Some(RowFound::NotByKey)) => RowBounded::NotByKey,
         Ok(Some(RowFound::Told(sight, read))) => RowBounded::Answered(
-            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new())
+            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), HeldLive::Nothing)
                 .await
                 .map(|answer| rows_answer_said(answer, inferred.is_some(), of == RowCollection::Jobs)),
         ),
@@ -1329,11 +1405,12 @@ fn page_seen_in<S: std::borrow::Borrow<Sight>>(
     let looking = looking(&row)?;
     let looking = looking.borrow();
     // Its thread decides first (a sealed helper's page is the
-    // compartment's), then its project; one of neither is the
-    // workspace's, which no sealed thread sees.
+    // compartment's; one that is gone hides it, but for a hidden check-in
+    // the hub swept), then its project; one of neither is the workspace's,
+    // which no sealed thread sees.
     let seen = match (&row.thread, &owner, &row.project) {
         (Some(_), Some(thread), project) => looking.sees_thread(thread) && project.as_ref().is_none_or(|p| looking.sees_project(p)),
-        (Some(_), None, _) => looking.thread.is_none(),
+        (Some(thread), None, project) => looking.thread.is_none() || (looking.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| looking.sees_project(p))),
         (None, _, Some(project)) => looking.sees_project(project),
         (None, _, None) => looking.sees_unowned(),
     };
@@ -1550,8 +1627,8 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let updates = if asked.collection == RowCollection::Nodes { node_updates(with.way) } else { NodeUpdates::new() };
-    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
+    let live = HeldLive::of(asked.collection, with).with_machines(record).await?;
+    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, live)).await?;
     Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
 }
 
@@ -1579,6 +1656,70 @@ fn node_updates(way: Option<&crate::way_in::WayIn>) -> NodeUpdates {
     way.and_then(|way| way.places.nodes.get()).map(crate::nodes::Nodes::updates_told).unwrap_or_default()
 }
 
+/// What the hub holds live of a collection's rows, beside the record: put
+/// on the rows a caller is told ([`HeldLive::lay_over`]).
+enum HeldLive {
+    Nothing,
+    /// Nodes: how each one's update stands, as its `update`.
+    Updates(NodeUpdates),
+    /// Devices: which are connected now, and when each was last seen, as
+    /// clients are told them ([`crate::clients::Lines::current_device`]);
+    /// with when each machine one may be linked to was last seen, as the
+    /// record has it: the workspace's own alone (`Node::is_machine`).
+    Devices(crate::clients::Lines, HashMap<pill_proto::NodeId, Option<pill_proto::Millis>>),
+    /// The workspace: which secrets' names its policies may tell the caller.
+    Names(NamesTold),
+}
+
+impl HeldLive {
+    /// What is held of `collection`: nothing with no way in to ask.
+    fn of(collection: RowCollection, with: &ReadWith<'_>) -> HeldLive {
+        match (collection, with.way) {
+            (RowCollection::Nodes, way) => HeldLive::Updates(node_updates(way)),
+            (RowCollection::Devices, Some(way)) => HeldLive::Devices(way.lines.clone(), HashMap::new()),
+            (RowCollection::Workspace, _) => HeldLive::Names(names_told(with)),
+            _ => HeldLive::Nothing,
+        }
+    }
+
+    /// The machines' own times read from the record, for the devices linked
+    /// to them.
+    async fn with_machines(self, record: &Record) -> Result<HeldLive, String> {
+        let HeldLive::Devices(lines, _) = self else { return Ok(self) };
+        let nodes = record.read(|store| store.all::<pill_proto::Node>()).await.map_err(store_err)?;
+        let machines = nodes.into_iter().filter(pill_proto::Node::is_machine).map(|node| (node.id, node.last_seen)).collect();
+        Ok(HeldLive::Devices(lines, machines))
+    }
+
+    /// Lays it over one row of its collection.
+    fn lay_over(&self, row: &mut Value) {
+        match self {
+            HeldLive::Nothing => {}
+            HeldLive::Names(told) => told.hold_policies_in(row),
+            HeldLive::Updates(updates) => {
+                // One let go of is updated no more, whatever it last said.
+                let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
+                if let Some(update) = update.filter(|_| row["revoked"] != true) {
+                    row["update"] = update.clone();
+                }
+            }
+            HeldLive::Devices(lines, machines) => {
+                // One signed out is as the record has it.
+                let Some(device) = row["id"].as_str().filter(|_| row["revoked"] != true).and_then(|id| pill_proto::DeviceId::parse(id).ok()) else { return };
+                let node = row["node"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| machines.get_key_value(&id));
+                let (connected, seen) = lines.standing_with_node(&device, node.map(|(id, _)| id));
+                let seen = seen.max(node.and_then(|(_, kept)| *kept));
+                if connected {
+                    row["connected"] = json!(true);
+                }
+                if let Some(seen) = seen.filter(|seen| row["last_seen"].as_i64().is_none_or(|kept| kept < *seen)) {
+                    row["last_seen"] = json!(seen);
+                }
+            }
+        }
+    }
+}
+
 /// Why a read's arguments could not be read.
 fn shape(name: &str) -> impl Fn(serde_json::Error) -> String + '_ {
     move |err| format!("the arguments of `{name}`: {err}")
@@ -1593,7 +1734,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "usage.dashboard" => built_on_heap(|| answer_usage_dashboard(record, with, sight, name, args)),
         "usage.thread" => built_on_heap(|| answer_usage_thread(record, with, sight, name, args)),
         "usage.settings" => built_on_heap(|| answer_usage_settings(record, with, sight, actor, name, args)),
-        "settings.list" => built_on_heap(|| answer_settings_list(record, sight, name, args)),
+        "settings.list" => built_on_heap(|| answer_settings_list(record, with, sight, name, args)),
         "secrets.list" => built_on_heap(|| answer_secrets_list(record, with, sight, actor, name, args)),
         "hub.status" => built_on_heap(|| answer_hub_status(record, with, sight, name, args)),
         // The screens waiting at the pairing handshake (TP-3 Review 1
@@ -1606,6 +1747,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "reply.formats" => built_on_heap(|| answer_reply_formats(sight, name, args)),
         "thread.changes" => built_on_heap(|| answer_thread_changes(record, with, sight, actor, name, args)),
         "thread.rewind_preview" => built_on_heap(|| answer_thread_rewind_preview(record, with, sight, actor, name, args)),
+        "thread.queued_list" => built_on_heap(|| answer_thread_queued_list(record, sight, name, args)),
         "items.closed" => built_on_heap(|| answer_items_closed(record, sight, name, args)),
         "page.read" => built_on_heap(|| answer_page_read(record, with, sight, name, args)),
         "channel.location" => built_on_heap(|| answer_channel_location(record, with, actor, name, args)),
@@ -1673,9 +1815,23 @@ async fn answer_usage_settings(record: &Record, with: &ReadWith<'_>, sight: Box<
 }
 
 /// `settings.list`, for [`read_seen_here`].
-async fn answer_settings_list(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_settings_list(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
     let asked: SettingsListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-    built_on_heap(|| settings_list(record, &sight, asked)).await
+    let mut settings = built_on_heap(|| settings_list(record, &sight, asked)).await?;
+    names_told(with).hold_policies_in(&mut settings["workspace"]);
+    Ok(settings)
+}
+
+/// Which kept secrets' names the workspace's row may tell this read's
+/// caller, by the policies on it: to one who showed the hub's local key
+/// alone, none the Vault password locks, as `secrets.list` tells it none, and
+/// none at all where there is no way in to ask which those are.
+fn names_told(with: &ReadWith<'_>) -> NamesTold {
+    match (&with.shown, with.way) {
+        (pill_proto::Shown::LocalKey, Some(way)) => way.keys.names_told(),
+        (pill_proto::Shown::LocalKey, None) => NamesTold::none(),
+        _ => NamesTold::EVERY,
+    }
 }
 
 /// `secrets.list`, for [`read_seen_here`].
@@ -1934,7 +2090,9 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     if vault_locked {
         answer["vault_locked"] = json!(sight.thread.is_some() || names_alone);
         if sight.thread.is_some() {
-            answer["next"] = json!("Each use needs the owner's Vault password: raise `ask_raise` with a part {kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`.");
+            // Where a job may be given a login's password: how it is asked for.
+            let (login_env, as_ask) = if way.offers_feature(crate::vault::LOGIN_ANYWHERE) { (" (`secret_env`: one `job_start`'s `secrets`, a login's password too)", " (`job_start`: `secret_ask`)") } else { ("", "") };
+            answer["next"] = json!(format!("Each use needs the owner's Vault password: raise `ask_raise` with a part {{kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}}{login_env}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`{as_ask}. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`."));
         }
     }
     if let Some(next) = next_cursor {
@@ -2025,7 +2183,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     // An Agent-Managed server that does not take the thread's work
     // (it left that project), or the caller's, is asked nothing and
     // never named, connected or away.
-    if withheld_server(record, &sight, &thread, &node).await {
+    // Where the record cannot say, it is asked nothing either.
+    if withheld_server(record, &sight, &thread, &node).await.unwrap_or(true) {
         return Err(on_none());
     }
     // What changed is the files' own lines.
@@ -2080,9 +2239,10 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     // machine (a Home thread, one never run) has no folder: either
     // way its conversation alone is rewound.
     // Nor is one on an Agent-Managed server that does not take its
-    // work, or the caller's: asked nothing and never named.
+    // work, or the caller's: asked nothing and never named. Where the
+    // record cannot say, the preview fails, as the rewind would.
     let runner = match way.transcripts.view(&thread).and_then(|view| view.runner()) {
-        Some(node) if withheld_server(record, &sight, &thread, &node).await => None,
+        Some(node) if withheld_server(record, &sight, &thread, &node).await? => None,
         runner => runner,
     };
     let (files, unavailable) = match runner {
@@ -2108,6 +2268,119 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
         "skipped_large_files": files.skipped_large_files,
         "harness_rewind_mode": REWIND_HARNESS_MODE,
     }))
+}
+
+/// `thread.queued_list`, for [`read_seen_here`]: a page of what waits in the
+/// queue of a thread the caller sees, told of it what `record.rows` tells of
+/// the same row ([`Seer::see`]): no thread or routine it may not see is
+/// named as a sender. One it may not see reads as one that is not there.
+async fn answer_thread_queued_list(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::ThreadQueuedListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let thread = sight.thread_or_own(asked.thread.clone())?;
+    let id = thread.clone();
+    let agent = sight.thread.is_some();
+    let queued = record
+        .read_fast(move |store| {
+            let Some(mut row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+            row.queued = row.queued.into_iter().map(queued_by_word).collect();
+            let row = serde_json::to_value(row).unwrap_or(Value::Null);
+            let about = match agent {
+                true => About::beside(store, std::slice::from_ref(&row))?,
+                false => About::read_for(store, AboutNeeds::default())?,
+            };
+            let seen = Seer::new(&sight, &about).see(RowCollection::Threads, row);
+            Ok(seen.map(|mut row| match row.get_mut("queued").map(Value::take) {
+                Some(Value::Array(queued)) => queued,
+                _ => Vec::new(),
+            }))
+        })
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| format!("thread {thread} does not exist"))?;
+    Ok(queued_page(&thread, &queued, &asked, agent))
+}
+
+/// `message` listed as whose word it is ([`QueuedMessage::word`]), marked
+/// where it only tells that a file was opened: posted as the member's, that
+/// is the hub's, never listed as something he said.
+///
+/// [`QueuedMessage::word`]: pill_proto::QueuedMessage::word
+fn queued_by_word(message: pill_proto::QueuedMessage) -> pill_proto::QueuedMessage {
+    let by = message.word().clone();
+    pill_proto::QueuedMessage { by, ..message.taken() }
+}
+
+/// A page of `queued` (a thread's queue as its reader may be told it,
+/// oldest first), as [`answer_thread_queued_list`] answers it. A thread's
+/// page is held near [`AGENT_READ_BYTE_CAP`](crate::projection::AGENT_READ_BYTE_CAP):
+/// it stops before the message that would pass it (`next_offset` reads on),
+/// and a first one too long by itself is cut to fit (`truncated`), so
+/// reading on always ends.
+fn queued_page(thread: &ThreadId, queued: &[Value], asked: &pill_proto::reads::ThreadQueuedListArgs, agent: bool) -> Value {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
+    use pill_proto::reads::{QUEUED_LIST_DEFAULT, QUEUED_LIST_MOST, QUEUED_PREVIEW_DEFAULT, QUEUED_PREVIEW_MOST};
+    let limit = asked.limit.unwrap_or(QUEUED_LIST_DEFAULT).clamp(1, QUEUED_LIST_MOST) as usize;
+    let offset = asked.offset.unwrap_or(0) as usize;
+    let chars = match asked.preview_chars.unwrap_or(QUEUED_PREVIEW_DEFAULT) {
+        0 => usize::MAX,
+        chars => chars.min(QUEUED_PREVIEW_MOST) as usize,
+    };
+    let at_of = |m: &Value| m["at"].as_i64().unwrap_or(0);
+    let matched: Vec<&Value> = queued.iter().filter(|m| asked.since_at.is_none_or(|since| at_of(m) >= since) && asked.before_at.is_none_or(|before| at_of(m) <= before)).collect();
+    let told = |m: &Value, chars: usize| {
+        let text = m["text"].as_str().unwrap_or_default();
+        let cut = text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+        let some = |key: &str| m[key].as_array().is_some_and(|list| !list.is_empty());
+        let mut entry = json!({
+            "id": m["id"],
+            "at": at_of(m),
+            "sent_utc": pill_record::utc_second(at_of(m)),
+            "by": m["by"],
+            "text_preview": &text[..cut],
+            "text_len": text.chars().count(),
+            "truncated": cut < text.len(),
+            "has_attachments": some("attachments"),
+            "has_target": m.get("execution_target").is_some_and(|target| !target.is_null()),
+            "coalesced_count": m["coalesced_ids"].as_array().map_or(0, Vec::len),
+        });
+        // Said only of the few that are.
+        if m["opened_file"] == true {
+            entry["opened_file"] = json!(true);
+        }
+        entry
+    };
+    let room = if agent { AGENT_READ_BYTE_CAP - NOTE_RESERVE } else { usize::MAX };
+    let mut messages: Vec<Value> = Vec::new();
+    let mut used = 0;
+    for m in matched.iter().skip(offset).take(limit) {
+        let mut entry = told(m, chars);
+        let mut size = json_bytes(&entry) + 1;
+        if used + size > room {
+            if !messages.is_empty() {
+                break;
+            }
+            // Halved until it fits: an escape is never cut in two.
+            let mut fits = chars.min(room);
+            while size > room && fits > 0 {
+                fits /= 2;
+                entry = told(m, fits);
+                size = json_bytes(&entry) + 1;
+            }
+        }
+        used += size;
+        messages.push(entry);
+    }
+    let next = offset.saturating_add(messages.len());
+    let more = next < matched.len();
+    json!({
+        "thread": thread,
+        "total": queued.len(),
+        "matched": matched.len(),
+        "returned": messages.len(),
+        "has_more": more,
+        "next_offset": more.then_some(next),
+        "messages": messages,
+    })
 }
 
 /// `items.closed`, for [`read_seen_here`].
@@ -2306,7 +2579,9 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     let (of, now, seer, reader) = (project.clone(), with.now, sight.clone(), actor.clone());
     let (digest, text) = record
         .read_bulk("project_check_in_state", move |store| {
-            let sees = |thread: &ThreadId| seer.sees_thread_id(thread);
+            // A hidden check-in the hub swept too, for the asks it left: the
+            // digest takes no thread that is gone for one at work.
+            let sees = |thread: &ThreadId| seer.sees_thread_id(thread) || matches!(seer.swept_project(store, thread), Ok(Some(_)));
             // Its connections, as a read of connections: only those
             // whose reach reaches the caller (`Sight::reached`).
             let reaches = |reach: &Reach| seer.reached(reach);
@@ -2458,7 +2733,9 @@ async fn answer_channels_catalog(record: &Record, sight: Box<Sight>, name: &str,
 /// `entities.resolve`, for [`read_seen_here`].
 async fn answer_entities_resolve(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::EntitiesResolveArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-    built_on_heap(|| entities_resolve(record, *sight, actor.clone(), asked, with.transcripts)).await
+    // A View's own icon, only where this hub offers those: never said by one that does not, nor by one nobody asked.
+    let own_icons = with.way.is_some_and(|way| way.offers_feature(crate::sidebar_pages::VIEW_BADGES_FEATURE));
+    built_on_heap(|| entities_resolve(record, *sight, actor.clone(), asked, with.transcripts, own_icons)).await
 }
 
 /// `plugins.available`, for [`read_seen_here`].
@@ -2658,6 +2935,22 @@ async fn job_output_read(record: &Record, sight: &Sight, asked: &pill_proto::rea
     job_output_answer(record, asked, query, jobs, caller, job, observe, stopper_seen).await
 }
 
+/// The most bytes, as sent, of its command a thread's `job.output` says back:
+/// enough to know the job by, on every page of what it printed.
+const COMMAND_ECHO_BYTES: usize = 256;
+
+/// A job's command as `job.output` says it back, and whether it was cut: to
+/// the member whole, to a thread held to [`COMMAND_ECHO_BYTES`]. The keys of
+/// its links are taken out first: a cut through one would hide it from that.
+fn command_told(command: &str, to_thread: bool) -> (String, bool) {
+    let command = pill_proto::link_tokens::redact(command);
+    if to_thread {
+        crate::projection::truncate_json_bytes(&command, COMMAND_ECHO_BYTES)
+    } else {
+        (command, false)
+    }
+}
+
 /// `job.output` of a job the caller may read, as [`job_output_read`] found
 /// it: what it printed and how it stands, `stopper_seen` saying whether
 /// who stopped it is told, and (`observe`) its end, still waiting on the
@@ -2714,7 +3007,11 @@ async fn job_output_answer(
     crate::job_output::attach_git(&mut out, let_go_git.as_ref());
     out["job"] = json!(job.id);
     out["thread"] = json!(job.thread);
-    out["command"] = json!(pill_proto::link_tokens::redact(&job.command));
+    let (command, cut) = command_told(&job.command, caller.is_some());
+    out["command"] = json!(command);
+    if cut {
+        out["command_truncated"] = json!(true);
+    }
     job_end_fields(&mut out, &job, stopper_seen);
     // A thread that read a job once it ended has seen its end: what
     // would still wake it for that end is let go. Best effort: the
@@ -2724,7 +3021,7 @@ async fn job_output_answer(
     if observe {
         if let Some(caller) = caller {
             let id = format!("job-observed:{}:{caller}", job.id);
-            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller });
+            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
             record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
         }
     }
@@ -2832,10 +3129,11 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
     }
     may_read_job(record, sight, &start.thread, &job).await?;
     let waiting = |state: &str, reason: String| {
+        let (command, cut) = command_told(&start.command, sight.thread.is_some());
         let mut out = json!({
             "job": job,
             "thread": start.thread,
-            "command": pill_proto::link_tokens::redact(&start.command),
+            "command": command,
             "state": state,
             "ask": ask.id,
             "chunks": [],
@@ -2846,6 +3144,9 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
             "exit_code": null,
             "reason": reason,
         });
+        if cut {
+            out["command_truncated"] = json!(true);
+        }
         // A `grep` read says whether lines were left out: none were.
         if asked.grep.is_some() {
             out["truncated"] = json!(false);
@@ -3096,14 +3397,20 @@ async fn seen_thread(record: &Record, sight: &Sight, thread: &ThreadId) -> Resul
 
 /// Whether `node`, where `thread` is noted, is an Agent-Managed server that
 /// does not take its work, or that of the thread that asks
-/// ([`crate::runner::server_refuses`]): read as no machine then.
-async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> bool {
-    for of in std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)) {
-        if crate::runner::server_refuses(record, of, node).await {
-            return true;
+/// ([`crate::runner::server_refuses_in`]): read as no machine then. An error
+/// where the record cannot be read.
+async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> Result<bool, String> {
+    let of: Vec<ThreadId> = std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)).cloned().collect();
+    let node = node.clone();
+    let read = record.read_fast(move |store| {
+        for thread in &of {
+            if crate::runner::server_refuses_in(store, thread, &node)? {
+                return Ok(true);
+            }
         }
-    }
-    false
+        Ok(false)
+    });
+    read.await.map_err(store_err)
 }
 
 /// The usage dashboard, kept for a thread to the projects it sees: in a
@@ -3401,6 +3708,7 @@ pub(crate) fn seen_rows(store: &SqliteStore, sight: &Sight, collection: RowColle
     if collection == RowCollection::Items {
         about.load_item_sources(store, &rows)?;
     }
+    about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     Ok(rows.into_iter().filter_map(|row| seer.see(collection, row)).collect())
 }
@@ -3453,6 +3761,7 @@ pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowColl
     if collection == RowCollection::Asks {
         about.load_sealed_asks(store, sight.thread.as_ref(), &rows)?;
     }
+    about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     let uncounted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Items);
     Ok(rows
@@ -3539,6 +3848,23 @@ fn project_of_row(row: &Value, threads: &HashMap<String, Option<String>>, items:
         .or_else(|| text(&row["item"]).and_then(|i| items.get(&i).and_then(|about| about.project.clone())))
 }
 
+/// Whether a row of `collection` that a hidden check-in left is its
+/// project's still once the hub has swept that check-in (an ask, a page, a
+/// notice, a decision). Every other row naming a thread that is gone (a
+/// wake, a role, an outcome's keeper) is as any gone thread's.
+fn outlives_its_thread(collection: RowCollection) -> bool {
+    matches!(collection, RowCollection::Asks | RowCollection::Pages | RowCollection::Notices | RowCollection::Decisions)
+}
+
+/// A row's `state`, or its `status` where it names it so (a decision); a
+/// notice's, from whether it is past.
+fn state_of_row(collection: RowCollection, row: &Value) -> Option<String> {
+    if collection == RowCollection::Notices {
+        return row["past"].as_bool().map(|past| if past { "past" } else { "open" }.to_owned());
+    }
+    row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
+}
+
 /// What an item is about: its project, else the thread that owes it; and
 /// whether it is still owed (open or later), so waits on others count.
 struct ItemAbout {
@@ -3588,6 +3914,11 @@ struct About {
     items: HashMap<String, ItemAbout>,
     /// Each thread's project.
     threads: HashMap<String, Option<String>>,
+    /// The hidden check-ins the hub has swept that the rows read name, by
+    /// id, each with its project: only those whose asks, pages, notices and
+    /// decisions the reader may still read ([`About::load_swept`]). Never
+    /// among `threads`: none of them is a live thread to anyone.
+    swept_hidden_threads: HashMap<String, String>,
     /// Each job's thread.
     jobs: HashMap<String, String>,
     /// The items waiting or that waited on each hold (open and resolved
@@ -3642,7 +3973,7 @@ struct About {
     /// (fails closed).
     runs: HashMap<String, String>,
     /// Each note an item row's `sources` names, by its id: its page's row,
-    /// decided as a page row is ([`Seer::about_seen`]). Read beside those
+    /// decided as a page row is ([`Seer::about_seen_durable`]). Read beside those
     /// rows only ([`About::load_item_sources`]); a note or a page not
     /// there is held (fails closed).
     notes: HashMap<String, Value>,
@@ -3868,6 +4199,7 @@ impl About {
         let mut about = About {
             items: HashMap::new(),
             threads: HashMap::new(),
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             held: HashMap::new(),
             waits_on_item: HashMap::new(),
@@ -3991,6 +4323,64 @@ impl About {
             about.things = store.all::<pill_proto::Thing>()?.into_iter().map(|thing| (thing.id.to_string(), thing.wall.map(|wall| wall.to_string()))).collect();
         }
         Ok(about)
+    }
+
+    /// Reads the hidden check-ins the hub has swept that these rows of
+    /// `collection` name as whose they are (an ask's threads, a page's or a
+    /// decision's, a notice's and its poster's; of projects and items, the
+    /// asks and note pages read beside them, [`About::load_project_asks`]
+    /// and [`About::load_item_sources`], which come first), where the
+    /// reader may read what they left (`swept`, asked for it). Only threads named and not live (`threads`,
+    /// read before) are looked up, each once by its key: never every
+    /// removed thread of the record. Nothing with no `swept` (the member
+    /// sees every row, and is asked for only to tell a project's rows), nor
+    /// for any other collection.
+    fn load_swept<'r>(&mut self, swept: Option<SweptWorkers<'_>>, collection: RowCollection, rows: impl IntoIterator<Item = &'r Value>) -> Result<(), StoreError> {
+        let Some(mut swept) = swept else { return Ok(()) };
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        match collection {
+            RowCollection::Asks | RowCollection::Pages | RowCollection::Notices | RowCollection::Decisions => {
+                for row in rows {
+                    named.extend(row["thread"].as_str());
+                    match collection {
+                        RowCollection::Asks => named.extend(row["merged"].as_array().into_iter().flatten().filter_map(|draft| draft["thread"].as_str())),
+                        RowCollection::Notices => named.extend(row["from"]["thread"].as_str()),
+                        _ => {}
+                    }
+                }
+            }
+            RowCollection::Projects => named.extend(self.asks.values().flat_map(|ask| &ask.threads).map(String::as_str)),
+            RowCollection::Items => named.extend(self.notes.values().filter_map(|page| page["thread"].as_str())),
+            _ => return Ok(()),
+        }
+        let mut found = Vec::new();
+        for id in named {
+            if self.threads.contains_key(id) || self.swept_hidden_threads.contains_key(id) {
+                continue;
+            }
+            let Ok(thread) = ThreadId::parse(id) else { continue };
+            if let Some(project) = swept.project_of(&thread)? {
+                found.push((id.to_owned(), project.to_string()));
+            }
+        }
+        self.swept_hidden_threads.extend(found);
+        Ok(())
+    }
+
+    /// The project a row is about, as [`project_of_row`] tells it: its own,
+    /// else its thread's, a row that outlives its thread
+    /// ([`outlives_its_thread`]) its swept hidden check-in's still.
+    fn project_of(&self, collection: RowCollection, row: &Value) -> Option<String> {
+        let names_one = row["project"].as_str().is_some_and(|project| !project.is_empty());
+        let swept = if outlives_its_thread(collection) && !names_one { self.swept_project_of(row) } else { None };
+        swept.or_else(|| project_of_row(row, &self.threads, &self.items))
+    }
+
+    /// The project of the swept hidden check-in a row is of: a notice's
+    /// poster first, as the Inbox files one that names no project
+    /// (`inbox_history`), else the thread the row names.
+    fn swept_project_of(&self, row: &Value) -> Option<String> {
+        [&row["from"]["thread"], &row["thread"]].into_iter().filter_map(Value::as_str).find_map(|thread| self.swept_hidden_threads.get(thread)).cloned()
     }
 
     /// Reads one thread's project, by its key, as [`AboutNeeds::threads`]
@@ -4248,6 +4638,7 @@ impl About {
         let mut about = About {
             items,
             threads,
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             pr_links_seen: HashSet::new(),
             held: HashMap::new(),
@@ -4724,6 +5115,14 @@ impl<'a> Seer<'a> {
         self.member() || self.threads.contains(thread)
     }
 
+    /// Whether a thread is a hidden check-in the hub has swept whose asks,
+    /// pages, notices and decisions the caller may still read
+    /// ([`About::load_swept`]). Asked for those rows alone: everywhere else
+    /// it is a thread that is gone ([`Seer::thread`]).
+    fn swept_hidden_thread(&self, thread: &str) -> bool {
+        self.about.swept_hidden_threads.get(thread).is_some_and(|project| self.project(project))
+    }
+
     /// Whether the caller is a contact's conversation.
     fn contact(&self) -> bool {
         self.sight.thread.as_ref().is_some_and(|thread| thread.contact_conversation())
@@ -5036,7 +5435,16 @@ impl<'a> Seer<'a> {
             }
             // The workspace's own machinery, which no compartment holds and
             // no row of carries a secret's value.
-            C::Devices | C::Models | C::Harnesses => true,
+            C::Models | C::Harnesses => true,
+            // A device, with the machine it runs on named only to a caller
+            // told of that machine, as a node's own row and a place's are.
+            // How the machine stands is laid over the row by what it names
+            // here ([`HeldLive::lay_over`]), so where it names none, only
+            // the device's own standing is told.
+            C::Devices => {
+                drop_unseen_id(&mut row, "node", |node| self.member() || self.sight.machines.iter().any(|m| m.as_str() == node));
+                true
+            }
             // A node, with only the skills and MCP servers given to work
             // the caller sees ([`Seer::scrub_node_tools`]), and never the
             // VMs it runs now (`microvm.active_vms`, which name other
@@ -5058,9 +5466,13 @@ impl<'a> Seer<'a> {
                 }
                 // Which folders are kept out of a Mac's Spotlight names
                 // every project's there, a sealed one's too: a thread is
-                // told whether it is on and the counts alone.
+                // told whether it is on and the counts alone. Nor is it told
+                // the machine's own home, which names its user.
                 if !self.member() {
                     spotlight_scrubbed(&mut row);
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.remove("home");
+                    }
                 }
                 // One its work does not reach is not there.
                 row["id"].as_str().is_some_and(|id| self.member() || self.sight.machines.iter().any(|m| m.as_str() == id))
@@ -5184,7 +5596,9 @@ impl<'a> Seer<'a> {
             C::Routines => serde_json::from_value::<pill_proto::Routine>(row.clone()).is_ok_and(|r| self.sees_routine(&r)),
             // A notice is seen by what it is about, as any row is, and
             // never past the thread that posted it ([`Seer::poster_held`]).
-            C::Notices => self.about_seen(&row) && !self.poster_held(&row),
+            C::Notices => self.about_seen_durable(&row) && !self.poster_held(&row),
+            // A page as `page.read` decides it ([`page_seen_in`]).
+            C::Pages => self.about_seen_durable(&row),
             // An ask by every draft in it, as `Viewer::sees_ask` decides
             // it ([`Seer::ask_seen`]).
             //
@@ -5221,7 +5635,7 @@ impl<'a> Seer<'a> {
             // its thread and project are, and only while its project
             // remembers, one decided since its memory came on (the
             // caller's own thread's always).
-            C::Decisions => self.about_seen(&row) && self.decision_remembered(&row),
+            C::Decisions => self.about_seen_durable(&row) && self.decision_remembered(&row),
             // The composer's prompt snippets (C12), by their place.
             C::Snippets => self.snippet_seen(&row),
             // Integrations (`architecture/mcp-tool-parity` Wave 1), never a
@@ -5527,6 +5941,7 @@ impl<'a> Seer<'a> {
         let stopper_unseen = row.get("stopped_by").is_some_and(|by| !by.is_null() && !self.actor_seen(by));
         let Some(fields) = row.as_object_mut() else { return };
         fields.remove("secrets");
+        fields.remove("secret_ask");
         fields.remove("folder_out");
         if by_unseen {
             fields.remove("by");
@@ -5593,7 +6008,8 @@ impl<'a> Seer<'a> {
     /// its own thread, or in a project that remembers, since it came on.
     fn decision_remembered(&self, row: &Value) -> bool {
         let own = self.sight.thread.as_ref().is_some_and(|me| row["thread"].as_str() == Some(me.id.as_str()));
-        let since = row["project"].as_str().and_then(|p| self.about.remembered.get(p).copied().flatten());
+        let swept = if row["project"].is_null() { self.about.swept_project_of(row) } else { None };
+        let since = row["project"].as_str().or(swept.as_deref()).and_then(|p| self.about.remembered.get(p).copied().flatten());
         own || since.is_some_and(|since| row["at"].as_i64().is_some_and(|at| at >= since))
     }
 
@@ -5756,9 +6172,23 @@ impl<'a> Seer<'a> {
     /// first, else its project or its scope's, else its item's; a row about
     /// none is the workspace's.
     fn about_seen(&self, row: &Value) -> bool {
+        self.about_seen_by(row, |thread| self.thread(thread))
+    }
+
+    /// [`Seer::about_seen`] for a row that outlives its thread (a page, a
+    /// notice, a decision; an ask is [`Seer::ask_seen`]'s): one about a
+    /// hidden check-in the hub has swept is seen as it was while that
+    /// worker was there ([`Seer::swept_hidden_thread`]).
+    fn about_seen_durable(&self, row: &Value) -> bool {
+        self.about_seen_by(row, |thread| self.thread(thread) || self.swept_hidden_thread(thread))
+    }
+
+    /// [`Seer::about_seen`], the thread a row names seen as `thread_seen`
+    /// says.
+    fn about_seen_by(&self, row: &Value, thread_seen: impl Fn(&str) -> bool) -> bool {
         let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let seen = match (text(&row["thread"]), project_of_row(row, &self.about.threads, &self.about.items)) {
-            (Some(thread), project) => self.thread(&thread) && project.is_none_or(|p| self.project(&p)),
+            (Some(thread), project) => thread_seen(&thread) && project.is_none_or(|p| self.project(&p)),
             (None, Some(project)) => self.project(&project),
             (None, None) => match text(&row["item"]) {
                 Some(item) => self.item(&item),
@@ -6015,7 +6445,7 @@ impl<'a> Seer<'a> {
     /// ([`Seer::thread`], [`Seer::item`]); a run by its routine
     /// ([`Seer::routine_seen`]; never on a partial sight, which decides no
     /// routine); a note by its page, as a page row is decided
-    /// ([`Seer::about_seen`]); a message by its line ([`Seer::channel`]).
+    /// ([`Seer::about_seen_durable`]); a message by its line ([`Seer::channel`]).
     /// One not read, not there, or of any other shape is not (fails
     /// closed).
     fn source_seen(&self, from: &Value) -> bool {
@@ -6028,7 +6458,7 @@ impl<'a> Seer<'a> {
             Some("thread") => id("thread").is_some_and(|thread| self.thread(thread)),
             Some("item") => id("item").is_some_and(|item| self.item(item)),
             Some("run") => !self.sight.partial && id("run").and_then(|run| self.about.runs.get(run)).is_some_and(|routine| self.routine_seen(routine)),
-            Some("note") => id("note").and_then(|note| self.about.notes.get(note)).is_some_and(|page| self.about_seen(page)),
+            Some("note") => id("note").and_then(|note| self.about.notes.get(note)).is_some_and(|page| self.about_seen_durable(page)),
             Some("message") => id("channel").is_some_and(|channel| self.channel(channel)),
             _ => false,
         }
@@ -6054,9 +6484,10 @@ impl<'a> Seer<'a> {
     /// Whether a thread an ask names (its own, or a merged draft's) lets
     /// the caller see it: the thread is seen (never across a sealed wall,
     /// nor one of the assistant's conversations held from the caller), and
-    /// so is its project. One that is gone fails closed.
+    /// so is its project. One that is gone fails closed, but for a hidden
+    /// check-in the hub has swept ([`Seer::swept_hidden_thread`]).
     fn ask_thread(&self, thread: &str) -> bool {
-        self.member() || self.about.threads.get(thread).is_some_and(|project| self.threads.contains(thread) && project.as_ref().is_none_or(|p| self.projects.contains(p)))
+        self.member() || self.swept_hidden_thread(thread) || self.about.threads.get(thread).is_some_and(|project| self.threads.contains(thread) && project.as_ref().is_none_or(|p| self.projects.contains(p)))
     }
 
     /// Whether an item an ask names (its own, or a merged draft's) lets the
@@ -6083,7 +6514,9 @@ impl<'a> Seer<'a> {
     ///   or project;
     /// - one that is gone, or that its row no longer names: what it was
     ///   cannot be told, so its notices are the member's alone, as a gone
-    ///   thread's items and pages are;
+    ///   thread's items and pages are; but for a hidden check-in the hub has
+    ///   swept, told by its kept row ([`Seer::swept_hidden_thread`]: across
+    ///   no sealed wall, and not held from the caller);
     /// - for a notice about nothing, one of the assistant's conversations
     ///   held from the caller (`Sight::held`): what the owner's own
     ///   threads post about nothing is theirs, while what they post naming
@@ -6097,7 +6530,7 @@ impl<'a> Seer<'a> {
         }
         let Some(poster) = by["thread"].as_str().and_then(|t| ThreadId::parse(t).ok()) else { return true };
         if !self.about.threads.contains_key(poster.as_str()) {
-            return true;
+            return !self.swept_hidden_thread(poster.as_str());
         }
         self.sight.sealed_from.contains(&poster) || (self.sight.held.contains(&poster) && self.about_nothing(row))
     }
@@ -6215,7 +6648,7 @@ fn entity(kind: pill_proto::attach::RefKind, id: &str, title: String, project: O
 /// connection or account) holds it as the record's guard does
 /// (`ask_sealed_for`, read through `SqliteStore::asks_sealed_by_parts`).
 pub(crate) fn ask_seen(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
-    Ok(ask_seen_but_parts(store, sight, ask)? && asks_sealed_by_parts(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
+    Ok(ask_seen_but_parts(store, sight, &mut swept_by(store, sight), ask)? && asks_sealed_by_parts(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
 }
 
 /// Of `asks`, those `sight` sees ([`ask_seen`]), in their order: each by its
@@ -6223,8 +6656,9 @@ pub(crate) fn ask_seen(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask
 /// those left name, weighed in one read for them all.
 pub(crate) fn asks_seen(store: &SqliteStore, sight: &Sight, asks: Vec<pill_proto::Ask>) -> Result<Vec<pill_proto::Ask>, StoreError> {
     let mut left = Vec::with_capacity(asks.len());
+    let mut swept = swept_by(store, sight);
     for ask in asks {
-        if ask_seen_but_parts(store, sight, &ask)? {
+        if ask_seen_but_parts(store, sight, &mut swept, &ask)? {
             left.push(ask);
         }
     }
@@ -6233,8 +6667,16 @@ pub(crate) fn asks_seen(store: &SqliteStore, sight: &Sight, asks: Vec<pill_proto
     Ok(left)
 }
 
-/// [`ask_seen`] but for what its setting and sign-in parts name.
-fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
+/// The hidden check-ins the hub has swept, asked of for `sight`'s thread,
+/// each looked up once: none for the member, who sees every row.
+fn swept_by<'a>(store: &'a SqliteStore, sight: &Sight) -> Option<SweptWorkers<'a>> {
+    sight.thread.as_ref().zip(sight.reaching.as_ref()).map(|(caller, mine)| store.swept_workers(caller, mine))
+}
+
+/// [`ask_seen`] but for what its setting and sign-in parts name. A thread
+/// that is gone fails closed, but for a hidden check-in the hub has swept
+/// (`swept`, [`swept_by`]).
+fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, swept: &mut Option<SweptWorkers<'_>>, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
     if sight.thread.is_none() {
         return Ok(true);
     }
@@ -6244,7 +6686,10 @@ fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask)
     for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
         let seen = match store.find::<Thread>(thread.as_str())? {
             Some(row) => sight.sees_thread(&row) && row.project.as_ref().is_none_or(|p| sight.sees_project(p)),
-            None => false,
+            None => match swept {
+                Some(swept) => swept.project_of(thread)?.is_some_and(|p| sight.sees_project(&p)),
+                None => false,
+            },
         };
         if !seen {
             return Ok(false);
@@ -6275,8 +6720,9 @@ fn asks_sealed_by_parts(store: &SqliteStore, reader: Option<&Thread>, asks: &[pi
 }
 
 /// Whether `sight` sees a notice, as `record.rows` decides it
-/// (`Seer::about_seen` and `Seer::poster_held`): the thread it is about
-/// (one that is gone fails closed) and its project, that thread's when it
+/// (`Seer::about_seen_durable` and `Seer::poster_held`): the thread it is
+/// about (one that is gone fails closed, but for a hidden check-in the hub
+/// has swept, as for its poster, [`Sight::swept_project`]) and its project, that thread's when it
 /// names none; about neither, as the workspace's. And never past the thread
 /// that posted it: one across a sealed wall or gone holds it whatever it is
 /// about, and one of the assistant's conversations held from the caller
@@ -6290,24 +6736,28 @@ fn notice_seen(store: &SqliteStore, sight: &Sight, notice: &pill_proto::Notice) 
     if sight.partial {
         return Ok(false);
     }
-    let about = match &notice.thread {
+    let of_thread = match &notice.thread {
         Some(thread) => match store.find::<Thread>(thread.as_str())? {
-            Some(row) if sight.sees_thread(&row) => Some(row),
-            _ => return Ok(false),
+            Some(row) if sight.sees_thread(&row) => row.project,
+            Some(_) => return Ok(false),
+            None => match sight.swept_project(store, thread)? {
+                Some(project) => Some(project),
+                None => return Ok(false),
+            },
         },
         None => None,
     };
-    let project = notice.project.as_ref().or(about.as_ref().and_then(|row| row.project.as_ref()));
+    let project = notice.project.as_ref().or(of_thread.as_ref());
     if project.is_some_and(|p| !sight.sees_project(p)) {
         return Ok(false);
     }
-    let about_nothing = about.is_none() && project.is_none();
+    let about_nothing = notice.thread.is_none() && project.is_none();
     if about_nothing && !sight.sees_unowned() {
         return Ok(false);
     }
     let Actor::Thread { thread: poster } = &notice.from else { return Ok(true) };
     if store.find::<Thread>(poster.as_str())?.is_none() {
-        return Ok(false);
+        return Ok(sight.swept_project(store, poster)?.is_some());
     }
     Ok(!sight.sealed_from.contains(poster) && !(about_nothing && sight.held.contains(poster)))
 }
@@ -6390,6 +6840,18 @@ pub(crate) fn sees_routine_in(store: &SqliteStore, sight: &Sight, row: &pill_pro
     }
 }
 
+/// What every id of one `entities.resolve` is resolved with.
+#[derive(Clone, Copy)]
+struct Resolving<'a> {
+    sight: &'a Sight,
+    actor: &'a Actor,
+    /// When each project's threads were last remembered; none for the member.
+    memory: Option<&'a HashMap<ProjectId, Option<pill_proto::Millis>>>,
+    live: &'a HashMap<ThreadId, crate::transcripts::ThreadView>,
+    /// Whether a View's own icon is told: only where the hub offers those.
+    own_icons: bool,
+}
+
 /// One id as `sight` sees it: none when it is not there or not seen, the
 /// same either way.
 ///
@@ -6398,17 +6860,10 @@ pub(crate) fn sees_routine_in(store: &SqliteStore, sight: &Sight, row: &pill_pro
 /// `behind_about` is the whole record as a thread's count of an item's
 /// waiters reads it ([`item_behind_seen`]): read on the first item that
 /// needs it, and kept for the rest of the call's ids.
-fn resolve_one(
-    store: &SqliteStore,
-    sight: &Sight,
-    actor: &Actor,
-    memory: Option<&HashMap<ProjectId, Option<pill_proto::Millis>>>,
-    live: &HashMap<ThreadId, crate::transcripts::ThreadView>,
-    behind_about: &mut Option<About>,
-    id: &str,
-) -> Result<Option<Value>, StoreError> {
+fn resolve_one(store: &SqliteStore, with: Resolving<'_>, behind_about: &mut Option<About>, id: &str) -> Result<Option<Value>, StoreError> {
     use pill_proto::attach::RefKind;
     use pill_proto::*;
+    let Resolving { sight, actor, memory, live, own_icons } = with;
     let Some(kind) = RefKind::of_id(id) else { return Ok(None) };
     // Whether what a thread or a task owns is seen: as the thread is (and
     // its project), else as the task's project, else as the workspace's.
@@ -6512,9 +6967,13 @@ fn resolve_one(
             let Ok(key) = AskId::parse(id) else { return Ok(None) };
             match store.find::<Ask>(key.as_str())? {
                 // Seen by every draft in it ([`ask_seen`]); shown in its
-                // thread's project, else its item's, else its own.
+                // thread's project (a swept hidden check-in's too), else
+                // its item's, else its own.
                 Some(row) if ask_seen(store, sight, &row)? => {
-                    let (_, project) = owned_seen(row.thread.as_ref(), row.item.as_ref())?;
+                    let project = match sight.swept_project_of(store, row.thread.as_ref())? {
+                        Some(swept) => Some(swept),
+                        None => owned_seen(row.thread.as_ref(), row.item.as_ref())?.1,
+                    };
                     Some((row.title.clone(), project.or_else(|| row.project.clone()), state_of(&row), detail::ask(&row)))
                 }
                 _ => None,
@@ -6528,7 +6987,10 @@ fn resolve_one(
                     // project; one of neither is the workspace's.
                     let (seen, project) = match (&row.thread, &row.project) {
                         (Some(thread), project) => {
-                            let (seen, of_thread) = owned_seen(Some(thread), None)?;
+                            let (seen, of_thread) = match sight.swept_project(store, thread)? {
+                                Some(swept) => (true, Some(swept)),
+                                None => owned_seen(Some(thread), None)?,
+                            };
                             (seen && project.as_ref().is_none_or(|p| sight.sees_project(p)), project.clone().or(of_thread))
                         }
                         (None, Some(project)) => (sight.sees_project(project), Some(project.clone())),
@@ -6586,6 +7048,17 @@ fn resolve_one(
                 _ => None,
             }
         }
+        RefKind::View => {
+            let Ok(key) = SidebarPageId::parse(id) else { return Ok(None) };
+            match store.find::<SidebarPage>(key.as_str())? {
+                // By its sidebar (a project's, or Home's), and never a pin
+                // whose deliverable or doc the caller does not see.
+                Some(row) if row.project.as_ref().map_or(sight.sees_unowned(), |p| sight.sees_project(p)) && store.sidebar_page_named_to(actor, &row)? => {
+                    Some((row.shown_title().to_owned(), row.project.clone(), Some(row.status.as_str().to_owned()), detail::view(&row, own_icons, sight.thread.is_none())))
+                }
+                _ => None,
+            }
+        }
     };
     match found {
         Some((title, project, state, extra)) => Ok(Some(entity(kind, id, title, project, state, extra, store)?)),
@@ -6598,7 +7071,7 @@ fn resolve_one(
 /// what is not there or not seen is left out, the same either way. A
 /// thread's last line and time are told as `record.rows` tells them: as the
 /// transcripts hold them now.
-async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pill_proto::reads::EntitiesResolveArgs, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
+async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pill_proto::reads::EntitiesResolveArgs, transcripts: Option<&crate::transcripts::Transcripts>, own_icons: bool) -> Result<Value, String> {
     let most = pill_proto::reads::ENTITIES_RESOLVE_MOST;
     if asked.ids.len() > most {
         return Err(format!("{} ids; at most {most} at once", asked.ids.len()));
@@ -6624,8 +7097,9 @@ async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pi
             // The whole record, read at most once, for a thread's count of
             // what waits behind the items it resolves.
             let mut behind_about: Option<About> = None;
+            let with = Resolving { sight: &sight, actor: &actor, memory: memory.as_ref(), live: &live, own_icons };
             for id in &ids {
-                if let Some(found) = resolve_one(store, &sight, &actor, memory.as_ref(), &live, &mut behind_about, id)? {
+                if let Some(found) = resolve_one(store, with, &mut behind_about, id)? {
                     entities.insert(id.clone(), found);
                 }
             }
@@ -6986,13 +7460,14 @@ enum RowFound {
 /// item a routine's run reported is left to its whole sight (a partial one
 /// decides no routine).
 fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
-    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
+    let Some(mut read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
     if !read.about.runs.is_empty() {
         return Ok(RowFound::BySight);
     }
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
     let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).chain(read.rows.iter().flat_map(item_thread_ids)).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
+    read.about.load_swept(swept_by(store, &sight), RowCollection::Items, &read.rows)?;
     Ok(RowFound::Told(Box::new(sight), Box::new(read)))
 }
 
@@ -7054,7 +7529,6 @@ fn current_thread(transcripts: Option<&crate::transcripts::Transcripts>, thread:
 /// ([`point_rows`]).
 async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, state_filter: Option<&str>, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, read: Option<RowsRead>) -> Result<(pill_proto::Revision, Vec<Value>), String> {
     let (agent, collection) = (sight.thread.is_some(), asked.collection);
-    let notices = collection == RowCollection::Notices;
     // A thread reading threads is told the others' last lines only as
     // Memory would tell them ([`last_line_told`]): each project's memory,
     // read with the rows. The assistant's conversations Memory holds from
@@ -7062,9 +7536,12 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     let reader = sight.thread.is_some() && collection == RowCollection::Threads;
     // Only what this collection's rows are seen by is read beside them.
     let needs_member = sight.thread.is_none();
-    let needs = AboutNeeds::of(collection, needs_member, asked.project.is_some());
+    let by_project = asked.project.is_some();
+    let needs = AboutNeeds::of(collection, needs_member, by_project);
     // Asks, by what their setting and sign-in parts name too.
     let asker = sight.thread.clone().filter(|_| matches!(collection, RowCollection::Projects | RowCollection::Asks));
+    // Who the hidden check-ins the hub has swept are weighed for.
+    let swept_for = sight.thread.clone().zip(sight.reaching.clone());
     // Pull request ties, as the record decides them for a thread.
     let pr_reader = sight.thread.clone().filter(|_| collection == RowCollection::PrLinks);
     // Threads as they stand now: read as rows, made current from the
@@ -7108,6 +7585,15 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
                 }
+                // Of only the rows the read could tell, as asks are weighed.
+                let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
+                let swept = match &swept_for {
+                    Some((caller, mine)) => Some(store.swept_workers(caller, mine)),
+                    // The member sees every row: only which project each is
+                    // of is asked, and only where one is named.
+                    None => (needs_member && by_project).then(|| store.swept_workers_for_member()),
+                };
+                about.load_swept(swept, collection, rows.iter().filter(could_tell))?;
                 Ok(RowsRead { rev: store.revision(), rows, about, memory, threads, jobs_readable: None })
             })
             .await
@@ -7122,14 +7608,6 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     };
     let seer = Seer::new(sight, &about);
     let id_of = |row: &Value| -> Option<String> { row_key(collection, row) };
-    // A row's `state`, or its `status` where it names it so (a decision);
-    // a notice's, from whether it is past.
-    let state_of_row = |row: &Value| -> Option<String> {
-        if notices {
-            return row["past"].as_bool().map(|past| if past { "past" } else { "open" }.to_owned());
-        }
-        row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
-    };
     let mut out = Vec::new();
     // Whether the caller may read the jobs of each thread ([`may_read_job`]):
     // the one the read of the row itself found it may, not asked again.
@@ -7140,7 +7618,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
             hide_last_line(me, &mut row, said_at, memory);
         }
         if let Some(project) = &asked.project {
-            if project_of_row(&row, &about.threads, &about.items).as_deref() != Some(project.as_str()) && !(collection == RowCollection::Projects && row["id"] == json!(project)) {
+            if about.project_of(collection, &row).as_deref() != Some(project.as_str()) && !(collection == RowCollection::Projects && row["id"] == json!(project)) {
                 continue;
             }
         }
@@ -7150,7 +7628,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
             }
         }
         if let Some(state) = state_filter {
-            if state_of_row(&row).as_deref() != Some(state) {
+            if state_of_row(collection, &row).as_deref() != Some(state) {
                 continue;
             }
         }
@@ -7346,7 +7824,7 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         RowCollection::Items => rows = json(&whole::<pill_proto::Item>(store, on_page)?),
         _ => rows = json(&whole::<pill_proto::Job>(store, on_page)?),
     }
-    let about = match (agent, asked.collection) {
+    let mut about = match (agent, asked.collection) {
         (false, _) => About::read_for(store, AboutNeeds::default())?,
         (true, RowCollection::Threads) => About::beside(store, &json(&threads))?,
         (true, RowCollection::Items) => {
@@ -7364,6 +7842,7 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         }
         (true, _) => About::beside(store, &rows)?,
     };
+    about.load_swept(swept_by(store, sight), asked.collection, &rows)?;
     // Threads alone: when each project's memory came on ([`last_line_told`]).
     let memory = if agent && asked.collection == RowCollection::Threads { Some(store.remembered_by_project()?) } else { None };
     Ok(Listed { rev: store.revision(), total, start, threads, rows, about, memory })
@@ -7399,8 +7878,8 @@ fn hide_last_line(me: &Thread, row: &mut Value, said_at: Option<pill_proto::Mill
 /// is told them, not as the record last caught them up. What a caller may
 /// see of it (and, of another thread, its last line as Memory would tell
 /// it) is decided on that.
-async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, true, transcripts, keyed, updates).await
+async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, live: HeldLive) -> Result<Value, String> {
+    record_rows_from(record, sight, asked, now, true, transcripts, keyed, live).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row of the collection
@@ -7408,17 +7887,17 @@ async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: 
 /// ([`point_read`]) and the lists by their keys ([`listed`]) to.
 #[cfg(test)]
 async fn record_rows_by(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, NodeUpdates::new()).await
+    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, HeldLive::Nothing).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row whole, and what
 /// looking its one row up by its key came to (`keyed`), where a thread's one
 /// item or job was, with the sight it is told by ([`item_for_thread`],
-/// [`job_for_thread`]). A node's
-/// row is told with what `updates` says of it, as `update`: put on the rows
-/// the caller sees alone, and before brief and `fields`, as any key.
+/// [`job_for_thread`]). A node's or a device's row is told with what the
+/// hub holds `live` of it: put on the rows the caller sees alone, and before
+/// brief and `fields`, as any key.
 #[allow(clippy::too_many_arguments)]
-async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
+async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, live: HeldLive) -> Result<Value, String> {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     if let Some(project) = &asked.project {
         if !sight.sees_project(project) {
@@ -7457,7 +7936,17 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     let keyed = match (keyed, &asked.id) {
         (Keyed::Untried, Some(id)) if by_key && point_read(&sight, &asked) => {
             let id = id.clone();
-            let read = record.read_fast(move |store| point_rows(store, !agent, collection, &id)).await.map_err(store_err)?;
+            let swept_for = sight.thread.clone().zip(sight.reaching.clone());
+            let read = record
+                .read_fast(move |store| {
+                    let mut read = point_rows(store, !agent, collection, &id)?;
+                    if let Some(read) = &mut read {
+                        read.about.load_swept(swept_for.as_ref().map(|(caller, mine)| store.swept_workers(caller, mine)), collection, &read.rows)?;
+                    }
+                    Ok(read)
+                })
+                .await
+                .map_err(store_err)?;
             read.map_or(Keyed::Left, |read| Keyed::Read(Box::new(read)))
         }
         (keyed, _) => keyed,
@@ -7498,15 +7987,7 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     if agent {
         page.iter_mut().for_each(strip_nulls);
     }
-    if collection == RowCollection::Nodes && !updates.is_empty() {
-        for row in &mut page {
-            // One let go of is updated no more, whatever it last said.
-            let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
-            if let Some(update) = update.filter(|_| row["revoked"] != true) {
-                row["update"] = update.clone();
-            }
-        }
-    }
+    page.iter_mut().for_each(|row| live.lay_over(row));
     // `fields` held to a row's keys: its type's, and those the page's rows
     // hold (a field its schema leaves out, a flattened map), so a key a row
     // has is never refused and an empty page is still checked.
@@ -8011,6 +8492,11 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
     let wanted = asked.id.as_deref().map(str::trim).map(str::to_owned);
     let (rev, items) = record
         .read(move |store| {
+            // From a revision a rollback of the record left dead, or one the
+            // record is not at: every one, as the feed answers it
+            // (`Wanted::ClosedItems`).
+            let gone = since > store.revision() || store.rollback_rev_gaps()?.iter().any(|(restored, floor)| since > *restored && since < *floor);
+            let since = if gone { Revision::ZERO } else { since };
             // One by its id is read alone, never the whole closed set: held
             // to the same project, states and `since` as `closed_items`.
             let mut items = match &wanted {
@@ -8118,6 +8604,7 @@ fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Ite
     let rows: Vec<Value> = items.iter().map(|item| json!({ "sources": item.sources })).collect();
     let mut about = About::read_for(store, AboutNeeds::default())?;
     about.load_item_sources(store, &rows)?;
+    about.load_swept(swept_by(store, sight), RowCollection::Items, &rows)?;
     let seer = Seer::new(sight, &about);
     for item in items {
         item.sources.retain(|source| serde_json::to_value(&source.from).is_ok_and(|from| seer.source_seen(&from)));
@@ -9331,9 +9818,47 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", pill_proto::reads::DOWNLOAD_LINK_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
+        }
+        // The member's dictation is a Home thread's to read, and the member's.
+        for name in ["dictation.status", "dictation.vocab"] {
+            for actor in [Actor::Thread { thread: home.clone() }, me.clone()] {
+                assert_eq!(crate::board::read(&record, &with, &actor, name, json!({})).await.expect_err("no hub here"), "dictation is read on the hub", "{name}");
+            }
+        }
+        // Every read a project's Hive came to with TP-4 is held to it (Step 4
+        // F3): refused across a sealed wall by its handler, tried here, or
+        // answered of what the caller itself may see, as said of each. One it
+        // gains later fails until its handler was read and it is said here.
+        const REFUSED_SEALED: [&str; 7] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "pill_router.probe"];
+        const HELD_TO_ITS_SIGHT: [(&str, &str); 12] = [
+            ("channel.in_app_feed", "the member's, or his assistant thread's alone"),
+            ("hub.reset_plan", "the accounts its work reaches (`reach::reaching`)"),
+            ("inbox.history", "the asks, notices and requests it sees"),
+            ("integration.profile_secrets_status", "a thread that sets integrations up, never sealed, nor in an Isolated VM or kept as strictly (`setup_thread_owner`)"),
+            ("plugin.validate", "the member's alone"),
+            ("release.whats_new", "Pill's own published notes"),
+            ("sandbox.destroy", "a sandbox its own work kept"),
+            ("sandbox.preview", "a sandbox its own work kept"),
+            ("sandbox.preview_revoke", "a sandbox its own work kept"),
+            ("sidebar_page.call", "a View it sees, as itself"),
+            ("sidebar_page.dataset_get", "a View it sees"),
+            ("skill.get_file", "a skill that reaches where it runs"),
+        ];
+        let mut said: Vec<&str> = REFUSED_SEALED.into_iter().chain(HELD_TO_ITS_SIGHT.map(|(name, _)| name)).collect();
+        said.sort_unstable();
+        assert_eq!(crate::tools::tests::reads_the_hive_gained(), said, "say how each read the Hive gained is held to it");
+        for name in REFUSED_SEALED {
+            let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
+            assert!(refused.contains("sealed compartment"), "{name}: {refused}");
+        }
+        for (name, whose) in [("channel.in_app_feed", "In-app"), ("plugin.validate", "the member's")] {
+            for thread in [&worker, &sealed] {
+                let refused = crate::board::read(&record, &with, &Actor::Thread { thread: thread.clone() }, name, json!({ "kind": "channel", "path": "/x" })).await.expect_err(name);
+                assert!(refused.contains(whose), "{name}: {refused}");
+            }
         }
         // A sandbox's links are revoked by a thread on either side of the
         // wall (each passes the gate, and only the missing hub stops it),
@@ -9451,9 +9976,9 @@ mod thread_member_messages_callers {
         let thread: ThreadId = row.id.parse().unwrap();
         let node: NodeId = IdGen::new().id(1);
         let bare = |seq: u64| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: None, detail: None, turn: None, ask: None, retract: false };
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         for piece in [
-            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..bare(1) },
+            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), ..bare(1) },
             EntryFrame { entry: Some(EntryBody::Text { text: "All tests green".into() }), ..bare(2) },
             EntryFrame { turn: Some(done), ..bare(3) },
         ] {
@@ -9488,6 +10013,91 @@ mod thread_member_messages_callers {
             record.apply(Envelope::new(format!("end-{n}"), Actor::Hub, Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: running.turn, how, reason: (how == HowEnded::Failed).then(|| "its machine went away".to_owned()) }))).await.unwrap();
             assert_eq!(told().await, (Some(how.as_str().to_owned()), after), "{n}: over");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave 24A: a thread's page of the member's messages is its newest
+    /// whole ones that fit in 8 KB as sent, a longer one alone; read back
+    /// from each `next_before`, they are every message once, in order. The
+    /// member's page is as it ever was, however long.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_pages_of_member_messages_are_bounded_and_miss_none() {
+        use crate::projection::json_bytes;
+        let dir = std::env::temp_dir().join(format!("pill-hub-member-messages-paged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "A long one" })).unwrap();
+        let made = record.apply(Envelope::new("thread", me.clone(), Command::ThreadCreate(create))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let node: NodeId = IdGen::new().id(1);
+        let piece = |seq: u64, entry: EntryBody| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+        // Sixty messages, three pieces apart, of every size up to 1 KB, their
+        // quotes and lines longer as sent; two past the cap on their own.
+        let texts: Vec<String> = (0..60).map(|n| if n == 20 || n == 41 { format!("{n}: {}", "a long brief\n".repeat(900)) } else { format!("{n}: {}", "say \"yes\"\n".repeat(n * 7 % 90)) }).collect();
+        let mut pieces = Vec::new();
+        let mut all = Vec::new();
+        for (n, text) in texts.iter().enumerate() {
+            let seq = n as u64 * 3 + 1;
+            pieces.push(piece(seq, EntryBody::Message { from: MessageFrom::Member { member: owner.clone() }, text: text.clone(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }));
+            pieces.push(piece(seq + 1, EntryBody::Text { text: "working".into() }));
+            pieces.push(piece(seq + 2, EntryBody::Text { text: "\"done\"\n".repeat(60) }));
+            all.push(json!({ "seq": seq, "at": 1_000 + seq, "text": text }));
+        }
+        for piece in pieces {
+            transcripts.take(&node, &piece);
+            transcripts.write(&node, piece).await;
+        }
+        transcripts.flush().await;
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let name = pill_proto::reads::THREAD_MEMBER_MESSAGES_READ;
+        // The member's, byte for byte: every message asked for.
+        let whole = crate::board::read(&record, &with, &me, name, json!({ "thread": thread, "limit": 200 })).await.unwrap();
+        assert_eq!(whole.to_string(), json!({ "messages": all, "has_more": false, "next_before": null, "first_message_seq": 1 }).to_string());
+        let last = crate::board::read(&record, &with, &me, name, json!({ "thread": thread })).await.unwrap();
+        assert_eq!(last.to_string(), json!({ "messages": all[10..], "has_more": true, "next_before": 31, "first_message_seq": 1 }).to_string());
+        assert!(json_bytes(&last) > 30_000, "the premise: far past the cap");
+        // A thread's, walked back to the first.
+        let itself = Actor::Thread { thread: thread.clone() };
+        for limit in [1, 7, 50, 200] {
+            let (mut read, mut before, mut alone) = (Vec::new(), None::<u64>, 0);
+            loop {
+                let mut args = json!({ "thread": thread, "limit": limit });
+                if let Some(before) = before {
+                    args["before"] = json!(before);
+                }
+                let page = crate::board::read(&record, &with, &itself, name, args).await.unwrap();
+                let messages = page["messages"].as_array().unwrap().clone();
+                assert!(!messages.is_empty() && messages.len() <= limit, "{page}");
+                if json_bytes(&page) > crate::job_output::AGENT_READ_ESCAPED {
+                    assert_eq!(messages.len(), 1, "only one message on its own is longer: {} B", json_bytes(&page));
+                    alone += 1;
+                }
+                assert_eq!(page.get("last_reply").is_some(), before.is_none(), "{page}");
+                let oldest = messages[0]["seq"].as_u64();
+                read.splice(0..0, messages);
+                if page["has_more"] == false {
+                    assert!(page["next_before"].is_null(), "{page}");
+                    break;
+                }
+                assert_eq!(page["next_before"].as_u64(), oldest, "{page}");
+                before = oldest;
+            }
+            assert_eq!(alone, 2, "limit {limit}: each long one whole");
+            assert!(read == all, "limit {limit}: every message once, in order, whole");
+        }
+        // One that fits is a thread's as it was.
+        let few = crate::board::read(&record, &with, &itself, name, json!({ "thread": thread, "before": 7 })).await.unwrap();
+        assert_eq!(few.to_string(), json!({ "messages": all[..2], "has_more": false, "next_before": null, "first_message_seq": null }).to_string());
+        drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9601,6 +10211,78 @@ mod tests {
     /// `page.read`'s answer for `content`, before it is a thread's or not.
     fn page_answer(content: &str) -> Value {
         json!({ "rev": 7, "page": { "id": "pag_01JD0000000000000000000099", "title": "plan.md", "versions": [{ "number": 3 }] }, "version": 3, "content": content, "notes": [], "open_notes": 0 })
+    }
+
+    /// Wave 24A: a thread's `job.output` says a command back whole to the
+    /// last byte that fits as sent, and cut past it on a character's
+    /// boundary; the member, whole.
+    #[test]
+    fn a_threads_command_is_cut_by_its_size_as_sent() {
+        let sent = |text: &str| json_bytes(&json!(text)) - 2;
+        assert_eq!(command_told("cargo test", true), ("cargo test".to_owned(), false));
+        for (letter, takes) in [("x", 1), ("\"", 2), ("\n", 2), ("\\", 2), ("\u{1}", 6), ("é", 2), ("…", 3), ("🦀", 4)] {
+            // Each letter falls on the cut at every offset it can.
+            for pad in 0..takes {
+                let fits = "a".repeat(pad) + &letter.repeat((COMMAND_ECHO_BYTES - pad) / takes);
+                assert_eq!(command_told(&fits, true), (fits.clone(), false), "{letter:?} {pad}");
+                let over = fits.clone() + &letter.repeat(400);
+                let (told, cut) = command_told(&over, true);
+                assert!(cut && sent(&told) <= COMMAND_ECHO_BYTES && sent(&told) + takes + 3 > COMMAND_ECHO_BYTES, "{letter:?} {pad}: {} B", sent(&told));
+                assert!(over.starts_with(told.strip_suffix('…').unwrap()), "{letter:?} {pad}: {told}");
+                assert_eq!(command_told(&over, false), (over.clone(), false), "the member's");
+            }
+        }
+    }
+
+    /// Wave 24A: the key of a link the cut goes through is taken out first,
+    /// wherever in it the cut falls: no part of it is ever told.
+    #[test]
+    fn a_threads_cut_command_never_holds_part_of_a_links_key() {
+        let key = "pv-s3cr3t-key-01";
+        for pad in 0..COMMAND_ECHO_BYTES + 8 {
+            let command = format!("{}curl 'https://h/?_token={key}&x=1' && {}", "a".repeat(pad), "make ".repeat(200));
+            assert!(command.contains(key), "the premise");
+            let (told, cut) = command_told(&command, true);
+            assert!(cut && !told.contains("pv-"), "{pad}: {told}");
+        }
+    }
+
+    /// `thread.member_messages`' page of `texts`, numbered 10, 20, ...
+    fn messages_page(texts: &[String]) -> Value {
+        let messages: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "seq": (n + 1) * 10, "at": 1_000, "text": text })).collect();
+        json!({ "messages": messages, "has_more": false, "next_before": null, "first_message_seq": 10 })
+    }
+
+    /// Wave 24A: a page of the member's messages that fits is left as it
+    /// was, to its last byte; one byte more leaves out the oldest, whole,
+    /// and says where to read on.
+    #[test]
+    fn a_page_of_messages_is_cut_only_past_its_cap() {
+        let texts = |last: usize| vec!["the oldest".to_owned(), "\"quoted\"\n".repeat(20), "x".repeat(last)];
+        let most = json_bytes(&messages_page(&texts(300)));
+        let mut page = messages_page(&texts(300));
+        newest_messages_fit(&mut page, most);
+        assert_eq!(page.to_string(), messages_page(&texts(300)).to_string());
+        let whole = messages_page(&texts(301));
+        let mut page = whole.clone();
+        newest_messages_fit(&mut page, most);
+        assert_eq!(page, json!({ "messages": [whole["messages"][1], whole["messages"][2]], "has_more": true, "next_before": 20, "first_message_seq": 10 }));
+        assert!(json_bytes(&page) <= most);
+        // At any cap: within it or the newest alone, never a text cut.
+        for most in 0..json_bytes(&whole) {
+            let mut page = whole.clone();
+            newest_messages_fit(&mut page, most);
+            let kept = page["messages"].as_array().unwrap();
+            assert!((1..3).contains(&kept.len()) && (json_bytes(&page) <= most || kept.len() == 1), "{most}: {page}");
+            assert_eq!(kept[..], whole["messages"].as_array().unwrap()[3 - kept.len()..], "{most}");
+            assert_eq!((&page["has_more"], &page["next_before"]), (&json!(true), &kept[0]["seq"]), "{most}");
+        }
+        // One long message, or none: as it was.
+        for texts in [vec!["y".repeat(9_000)], vec![]] {
+            let mut page = messages_page(&texts);
+            newest_messages_fit(&mut page, 10);
+            assert_eq!(page.to_string(), messages_page(&texts).to_string());
+        }
     }
 
     /// Wave 22B: a page that fits is a thread's as it was, no field added,
@@ -10064,8 +10746,9 @@ mod tests {
             hide_snoozed_threads: _,
             answers_only: _,
             appearance: _,
+            locale: _,
         } = Default::default();
-        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "answers_only", "appearance"];
+        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "answers_only", "appearance", "locale"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::ui_prefs::MemberUiPrefs>();
         assert!(!open, "UI preferences hold no key beyond their type's");
         let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
@@ -10997,6 +11680,7 @@ mod thread_refs {
         About {
             items: HashMap::new(),
             threads: HashMap::new(),
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             pr_links_seen: HashSet::new(),
             held: HashMap::new(),
@@ -11091,6 +11775,87 @@ mod thread_refs {
         assert_eq!(Seer::new(&member, &about).see(RowCollection::Outcomes, whole.clone()), Some(whole));
     }
 
+    /// A queue is read a page at a time, oldest first, each message by a
+    /// preview; a thread's page is held near the cap and always moves on,
+    /// a message too long for it by itself cut to fit.
+    #[test]
+    fn a_queue_is_read_a_page_at_a_time_within_the_cap() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        use pill_proto::reads::ThreadQueuedListArgs as Asked;
+        let thread = ThreadId::parse(PEER).unwrap();
+        let message = |n: i64, text: &str| json!({ "id": format!("m{n}"), "text": text, "by": { "kind": "thread" }, "at": 1_798_298_325_000 + n * 1_000 });
+        let queue: Vec<Value> = (0..202).map(|n| message(n, &format!("Update {n}: {}", "caf\u{e9} ".repeat(100)))).collect();
+        let ids = |page: &Value| page["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+        let first = queued_page(&thread, &queue, &Asked::default(), false);
+        assert_eq!((first["total"].as_u64(), first["matched"].as_u64(), first["returned"].as_u64(), first["next_offset"].as_u64()), (Some(202), Some(202), Some(20), Some(20)));
+        let one = &first["messages"][0];
+        assert_eq!((one["sent_utc"].as_str(), one["truncated"].as_bool(), one["text_len"].as_u64()), (Some("2026-12-26 15:18:45Z"), Some(true), Some(510)));
+        assert_eq!(one["text_preview"].as_str().unwrap().chars().count(), 240);
+        assert_eq!((&one["has_attachments"], &one["has_target"], &one["coalesced_count"]), (&json!(false), &json!(false), &json!(0)));
+        // By time, both ends in it.
+        let at = |n: i64| Some(1_798_298_325_000 + n * 1_000);
+        let some = queued_page(&thread, &queue, &Asked { since_at: at(3), before_at: at(5), ..Asked::default() }, false);
+        assert_eq!((ids(&some), &some["has_more"], &some["next_offset"]), (vec!["m3".into(), "m4".into(), "m5".into()], &json!(false), &Value::Null));
+        // Bounds: at most 100 a page and 4000 characters; 0 is all of it.
+        assert_eq!(queued_page(&thread, &queue, &Asked { limit: Some(5_000), ..Asked::default() }, false)["returned"], json!(100));
+        assert_eq!(queued_page(&thread, &[message(1, &"x".repeat(9_000))], &Asked { preview_chars: Some(9_000), ..Asked::default() }, false)["messages"][0]["text_preview"].as_str().unwrap().len(), 4_000);
+        assert_eq!(queued_page(&thread, &queue, &Asked { preview_chars: Some(0), limit: Some(1), ..Asked::default() }, false)["messages"][0]["truncated"], json!(false));
+
+        // A thread reads on to the end, every message once, no page over.
+        for chars in [None, Some(0), Some(10)] {
+            let (mut seen, mut offset) = (Vec::new(), 0);
+            loop {
+                let page = queued_page(&thread, &queue, &Asked { offset: Some(offset), limit: Some(100), preview_chars: chars, ..Asked::default() }, true);
+                assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} bytes", json_bytes(&page));
+                seen.extend(ids(&page));
+                match page["next_offset"].as_u64() {
+                    Some(next) => offset = next as u32,
+                    None => break,
+                }
+            }
+            assert_eq!(seen, queue.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), "{chars:?}");
+        }
+        let long = [message(1, &"\"\n".repeat(20_000)), message(2, "After it")];
+        let page = queued_page(&thread, &long, &Asked { preview_chars: Some(0), ..Asked::default() }, true);
+        assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP && page["messages"][0]["truncated"] == true && !page["messages"][0]["text_preview"].as_str().unwrap().is_empty(), "{page}");
+        assert_eq!(page["messages"][0]["text_len"], json!(40_000), "said how much was cut: {page}");
+        // Past the end: nothing, and nothing more.
+        let past = queued_page(&thread, &queue, &Asked { offset: Some(500), ..Asked::default() }, true);
+        assert_eq!((&past["returned"], &past["has_more"]), (&json!(0), &json!(false)));
+    }
+
+    /// The word that a file of the member's was opened is listed as the
+    /// hub's, and marked, though it is posted as his (one a record queued
+    /// before it was marked, by its id); his own message stays his.
+    #[test]
+    fn an_opened_files_word_is_listed_as_the_hubs() {
+        let his = json!({ "kind": "member", "member": "mem_01JD0000000000000000000001" });
+        let queue = [
+            json!({ "id": "m1", "text": "Go", "by": his, "at": 1 }),
+            json!({ "id": "m2", "text": "The file was opened.", "by": his, "at": 2, "opened_file": true }),
+            json!({ "id": format!("{}r:t1:0", pill_proto::OPENED_FILE), "text": "The file was opened.", "by": his, "at": 3 }),
+            json!({ "id": "m4", "text": "Their file was opened.", "by": { "kind": "outside", "name": "Ana" }, "at": 4, "opened_file": true }),
+        ]
+        .map(|m| serde_json::to_value(queued_by_word(serde_json::from_value(m).unwrap())).unwrap());
+        let page = queued_page(&ThreadId::parse(PEER).unwrap(), &queue, &Default::default(), true);
+        let told: Vec<(&Value, Option<&Value>)> = page["messages"].as_array().unwrap().iter().map(|m| (&m["by"]["kind"], m.get("opened_file"))).collect();
+        let (hub, member, outside, yes) = (json!("hub"), json!("member"), json!("outside"), json!(true));
+        assert_eq!(told, [(&member, None), (&hub, Some(&yes)), (&hub, Some(&yes)), (&outside, Some(&yes))], "{page}");
+    }
+
+    /// Who sent the messages a queued one holds is told as who sent it is:
+    /// a thread its reader does not see by no id.
+    #[test]
+    fn who_sent_what_a_queued_message_holds_is_named_only_as_seen() {
+        let about = about();
+        let sight = sight(&[ME, PEER]);
+        let row = json!({ "id": PEER, "title": "Seen", "queued": [{ "id": "q1", "text": "go", "by": { "kind": "thread", "thread": ME }, "at": 1, "coalesced_ids": ["q2"], "coalesced_from": [{ "kind": "thread", "thread": ME }, { "kind": "thread", "thread": HIDDEN }] }] });
+        let told = Seer::new(&sight, &about).see(RowCollection::Threads, row).expect("the peer is seen");
+        assert!(!told.to_string().contains(HIDDEN), "{told}");
+        assert_eq!(told["queued"][0]["coalesced_from"], json!([{ "kind": "thread", "thread": ME }, { "kind": "thread" }]));
+    }
+
     /// A thread row seen names the place it runs on only where that place
     /// reaches the reader: one that does not, one not there and one that
     /// is no id (fails closed) go; the member reads it whole.
@@ -11127,6 +11892,35 @@ mod thread_refs {
         let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
         let row = json!({ "id": PEER, "title": "Seen", "place": GHOST_PLACE, "pinned_place": KEPT_PLACE });
         assert_eq!(Seer::new(&member, &about).see(RowCollection::Threads, row.clone()), Some(row));
+    }
+
+    /// The machine a device runs on is named only to a caller told of that
+    /// machine, and how it stands goes with it: a thread its work does not
+    /// reach (one in an Isolated VM is told of none) has the device's own
+    /// time alone.
+    #[test]
+    fn a_devices_machine_is_told_only_to_a_caller_told_of_that_machine() {
+        const MAC: &str = "nod_01JD0000000000000000000001";
+        const DESK: &str = "dev_01JD0000000000000000000001";
+        let about = about();
+        let mac = pill_proto::NodeId::parse(MAC).unwrap();
+        let live = HeldLive::Devices(crate::clients::Lines::default(), HashMap::from([(mac.clone(), Some(9_000))]));
+        let told = |sight: &Sight| {
+            let mut row = Seer::new(sight, &about).see(RowCollection::Devices, json!({ "id": DESK, "name": "Desk", "node": MAC, "last_seen": 700 })).expect("a device is seen");
+            live.lay_over(&mut row);
+            row
+        };
+        let unreached = sight(&[ME]);
+        assert_eq!(told(&unreached), json!({ "id": DESK, "name": "Desk", "last_seen": 700 }));
+        let mut reached = sight(&[ME]);
+        reached.machines = HashSet::from([mac]);
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        for caller in [&reached, &member] {
+            assert_eq!(told(caller), json!({ "id": DESK, "name": "Desk", "node": MAC, "last_seen": 9_000 }));
+        }
+        // One on another machine is not told by the one it is told of.
+        let other = Seer::new(&reached, &about).see(RowCollection::Devices, json!({ "id": DESK, "node": "nod_01JD0000000000000000000002" })).unwrap();
+        assert!(other.get("node").is_none(), "{other}");
     }
 
     /// A thread row naming `other` in every field that names a thread.
@@ -11597,6 +12391,7 @@ mod sight_among_parity {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         };
@@ -11680,6 +12475,404 @@ mod sight_among_parity {
             }
         }
         routines
+    }
+
+    /// Whether each way of reading what a check-in left tells it to `row`,
+    /// by what was read and how: every way a thread reads it.
+    fn told_of(r: &Rec, row: &Thread, left: &Left) -> Vec<(&'static str, bool)> {
+        use RowCollection as C;
+        let store = &r.store;
+        let actor = Actor::Thread { thread: row.id.clone() };
+        let whole = sight_of(store, row.clone()).unwrap();
+        let every = |collection| rows_of(store, collection).unwrap();
+        let one = |collection, id: &str| every(collection).into_iter().filter(|one| one["id"] == id).collect::<Vec<_>>();
+        let has = |rows: Vec<Value>, id: &str| rows.iter().any(|one| one["id"] == id);
+        let resolved = |id: &str| resolve_one(store, Resolving { sight: &whole, actor: &actor, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_some();
+        let ask_row = store.find::<pill_proto::Ask>(&left.ask).unwrap().unwrap();
+        // Of a sight told of only the threads the rows name, as the hub's
+        // advisories read asks.
+        let rows = one(C::Asks, &left.ask);
+        let point = sight_among(store, row, threads_named(store, &rows.iter().collect::<Vec<_>>()).unwrap()).unwrap();
+        let page = |bounded: bool| {
+            let read = if bounded {
+                page_seen_in(store, &left.page, |page| sight_among_bounded(store, row, page.thread.clone()))
+            } else {
+                page_seen_in(store, &left.page, |_| Ok(&whole))
+            };
+            read.unwrap().1.is_some()
+        };
+        let mut item = store.find::<pill_proto::Item>(&left.item).unwrap().unwrap();
+        assert!(!item.sources.is_empty(), "the premise: the item says the note that reported it");
+        sources_told(store, &whole, std::slice::from_mut(&mut item)).unwrap();
+        let sourced = |rows: Vec<Value>| rows.iter().any(|one| one["id"] == left.item.as_str() && one["sources"].as_array().is_some_and(|sources| !sources.is_empty()));
+        let by_key = match item_for_thread(store, row, &left.item).unwrap() {
+            RowFound::Told(sight, read) => sourced(read.rows.iter().cloned().filter_map(|one| Seer::new(&sight, &read.about).see(C::Items, one)).collect()),
+            _ => panic!("an item told by its key"),
+        };
+        vec![
+            ("the ask, in every ask", has(seen_rows(store, &whole, C::Asks).unwrap(), &left.ask)),
+            ("the ask, by its row alone", has(seen_among(store, &whole, C::Asks, rows.clone()).unwrap(), &left.ask)),
+            ("the ask, by its row and a point sight", has(seen_among(store, &point, C::Asks, rows).unwrap(), &left.ask)),
+            ("the ask, as an ask", ask_seen(store, &whole, &ask_row).unwrap()),
+            ("the ask, of several", !asks_seen(store, &whole, vec![ask_row.clone(), ask_row]).unwrap().is_empty()),
+            ("the ask, resolved", resolved(&left.ask)),
+            ("the page, in every page", has(seen_rows(store, &whole, C::Pages).unwrap(), &left.page)),
+            ("the page, by its row", has(seen_among(store, &whole, C::Pages, one(C::Pages, &left.page)).unwrap(), &left.page)),
+            ("the page, read whole", page(false)),
+            ("the page, read bounded", page(true)),
+            ("the page, resolved", resolved(&left.page)),
+            ("a notice, in every notice", has(seen_rows(store, &whole, C::Notices).unwrap(), &left.notice)),
+            ("a notice, as a notice", notice_seen(store, &whole, &store.find::<pill_proto::Notice>(&left.notice).unwrap().unwrap()).unwrap()),
+            ("a notice, resolved", resolved(&left.notice)),
+            ("a notice about it, in every notice", has(seen_rows(store, &whole, C::Notices).unwrap(), &left.about)),
+            ("a notice about it, resolved", resolved(&left.about)),
+            ("the decision", has(seen_rows(store, &whole, C::Decisions).unwrap(), &left.decision)),
+            ("the note on its page, in every item", sourced(seen_rows(store, &whole, C::Items).unwrap())),
+            ("the note on its page, by its item", sourced(seen_among(store, &whole, C::Items, one(C::Items, &left.item)).unwrap())),
+            ("the note on its page, by its item's key", by_key),
+            ("a source that is a note on its page, whatever item says it", !item.sources.is_empty()),
+        ]
+    }
+
+    /// What a thread left, by id: an answered ask, a page, a notice, one
+    /// about the thread itself that names no project, a decision, and an
+    /// item in the open project a note on the page reported.
+    struct Left {
+        ask: String,
+        page: String,
+        notice: String,
+        about: String,
+        decision: String,
+        item: String,
+    }
+
+    /// `thread` leaves one of each.
+    fn leaves(r: &mut Rec, thread: &str, items_in: &str) -> Left {
+        let by = Actor::Thread { thread: ThreadId::parse(thread).unwrap() };
+        let ask = r.raise(thread, "Book the bigger venue?").unwrap();
+        let page = made_of(r.apply(by.clone(), "page.create", json!({ "title": "What it found", "kind": "markdown", "blob": format!("sha256:{}", "a".repeat(64)) })).output);
+        let note = made_of(r.apply(by.clone(), "note.add", json!({ "page": page, "kind": "text", "body": "Check the count." })).output);
+        let notice = made_of(r.apply(by.clone(), "notice.post", json!({ "text": "The venue is booked" })).output);
+        let about = made_of(r.apply(by.clone(), "notice.post", json!({ "text": "Look at this one", "thread": thread })).output);
+        // From before a notice took its poster's project.
+        r.change::<pill_proto::Notice>(&about, |row| row.project = None);
+        let Output::Decision { id, .. } = r.apply(by, "decision.record", json!({ "title": "The venue", "statement": "The launch is at the bigger venue" })).output else { panic!("no decision") };
+        // The member files it: a sealed page's note is his to name anywhere.
+        let item = r.member("item.file", json!({ "project": items_in, "title": format!("Count the chairs of {thread}"), "auto_dispatch": false, "source": { "kind": "note", "note": note } }));
+        let value = pill_proto::AnswerValue::Text { text: "Yes".into() };
+        let part = r.store.find::<pill_proto::Ask>(&ask).unwrap().unwrap().parts[0].id.clone();
+        r.member("ask.answer", json!({ "ask": ask, "part": part, "value": value, "through": "the app", "note": "" }));
+        Left { ask, page, notice, about, decision: id.to_string(), item }
+    }
+
+    /// A hidden hub worker of `project`, as the hub makes a check-in.
+    fn check_in(r: &mut Rec, project: &str) -> String {
+        let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Check-in", "project": project })).unwrap();
+        create.origin = Some(pill_proto::ThreadOrigin::Hub { why: pill_proto::HIVE_CHECK_IN.into(), hidden: true, scope: None });
+        made_of(r.send(Actor::Hub, Command::ThreadCreate(create)).unwrap().output)
+    }
+
+    /// What a hidden check-in left is told, once the hub's own sweep has
+    /// removed it, exactly to the threads it was told while it was there,
+    /// and alike by every read of it: whole, by its row, by its key, bounded
+    /// and resolved. An open project's to open work; a sealed one's to its
+    /// own compartment alone; neither to a contact's conversation. It is a
+    /// live thread to nobody. What any other removed thread left, and what a
+    /// check-in of a project that is gone did, is told no thread at all.
+    #[test]
+    fn what_a_swept_check_in_left_is_told_alike_by_every_read() {
+        let dir = std::env::temp_dir().join(format!("pill-swept-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path: path.clone() };
+        let (mine, talk) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let closing = r.member("project.create", json!({ "name": "Closing" }));
+        let sealed = |r: &mut Rec, name: &str| {
+            let project = r.member("project.create", json!({ "name": name }));
+            let wall = r.member("compartment.create", json!({ "name": name, "sealed": true }));
+            r.member("project.set_compartment", json!({ "project": project, "compartment": wall }));
+            project
+        };
+        let (vault, cellar) = (sealed(&mut r, "Vault"), sealed(&mut r, "Cellar"));
+        let peer = r.member("thread.create", json!({ "project": launch, "title": "Planning" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let inside = r.member("thread.create", json!({ "project": vault, "title": "Audit" }));
+        let other = r.member("thread.create", json!({ "project": cellar, "title": "Wine list" }));
+        let plain = r.member("thread.create", json!({ "project": launch, "title": "Old notes" }));
+        let (open_worker, sealed_worker, closing_worker) = (check_in(&mut r, &launch), check_in(&mut r, &vault), check_in(&mut r, &closing));
+        let open = leaves(&mut r, &open_worker, &launch);
+        let behind = leaves(&mut r, &sealed_worker, &launch);
+        let closed = leaves(&mut r, &closing_worker, &launch);
+        let removed = leaves(&mut r, &plain, &launch);
+
+        // A contact's conversation is told nothing a check-in left once it is
+        // swept (below); while one is there, a notice it posts to its project
+        // is told to it as any poster's is.
+        let viewers = [("its project's thread", &peer), ("a Home thread", &home), ("the owner's assistant", &mine), ("a sealed thread", &inside), ("another compartment's thread", &other)];
+        let expect = |r: &Rec, left: &Left, when: &str, seen_by: &[&str]| {
+            for (who, id) in viewers {
+                for (what, told) in told_of(r, &r.thread(id), left) {
+                    // The items are the launch's: from inside a compartment
+                    // none of them is seen, whatever reported it.
+                    let seen = seen_by.contains(&id.as_str()) && !(what.starts_with("the note") && [&inside, &other].contains(&id));
+                    assert_eq!(told, seen, "{when}: {who}, {what}");
+                }
+            }
+        };
+        let open_work = [peer.as_str(), home.as_str(), mine.as_str()];
+        expect(&r, &open, "while it is there", &open_work);
+        expect(&r, &behind, "sealed, while it is there", &[&inside]);
+        expect(&r, &closed, "its project there, while it is", &open_work);
+        expect(&r, &removed, "a member's thread, while it is there", &open_work);
+
+        // Archived, then swept away as the hub does.
+        for worker in [&open_worker, &sealed_worker, &closing_worker] {
+            r.member("thread.archive", json!({ "thread": worker }));
+        }
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        for gone in [&open_worker, &sealed_worker, &closing_worker, &plain] {
+            assert!(r.store.find::<Thread>(gone).unwrap().is_none(), "the premise: {gone} is gone");
+            assert_eq!(r.store.find_any_thread(gone).unwrap().expect("its row is kept").origin.is_hidden_hub(), gone != &plain);
+        }
+        expect(&r, &open, "once swept", &open_work);
+        expect(&r, &behind, "sealed, once swept", &[&inside]);
+        expect(&r, &closed, "its project there, once swept", &open_work);
+        expect(&r, &removed, "a member's thread, once removed", &[]);
+        for left in [&open, &behind, &closed, &removed] {
+            for (what, told) in told_of(&r, &r.thread(&talk), left) {
+                assert!(!told, "once swept: a contact's conversation, {what}");
+            }
+        }
+
+        // Told as its project's, where a read asks for one project's rows: a
+        // notice that names no project too.
+        let sight = sight_of(&r.store, r.thread(&peer)).unwrap();
+        let rows = rows_of(&r.store, RowCollection::Notices).unwrap();
+        let mut about = About::read_for(&r.store, AboutNeeds::of(RowCollection::Notices, false, true)).unwrap();
+        about.load_swept(swept_by(&r.store, &sight), RowCollection::Notices, &rows).unwrap();
+        let project_of = |id: &str| about.project_of(RowCollection::Notices, rows.iter().find(|row| row["id"] == id).unwrap());
+        assert_eq!(project_of(&open.about).as_deref(), Some(launch.as_str()));
+        assert_eq!((project_of(&removed.about), project_of(&behind.about)), (None, None), "no project is told of one it may not read");
+        // Only what the rows name, and only what the reader may read.
+        assert_eq!(about.swept_hidden_threads.keys().collect::<BTreeSet<_>>(), BTreeSet::from([&open_worker, &closing_worker]));
+
+        // It is a live thread to no one: no sight, no list, nor any row of
+        // another kind takes it for one.
+        for (who, id) in viewers {
+            let row = r.thread(id);
+            let sight = sight_of(&r.store, row).unwrap();
+            for worker in [&open_worker, &sealed_worker, &closing_worker] {
+                let id = ThreadId::parse(worker).unwrap();
+                assert!(!sight.sees_thread_id(&id) && !sight.unseen_threads.contains(&id), "{who}");
+                assert!(!about.threads.contains_key(worker));
+                let seer = Seer::new(&sight, &about);
+                assert!(!seer.thread(worker) && !seer.about_seen(&json!({ "thread": worker })), "{who}");
+                assert_eq!(seer.see(RowCollection::Wakes, json!({ "id": "wak_01JD0000000000000000000001", "target": { "kind": "thread", "thread": worker } })), None, "{who}");
+                assert!(!seer.source_seen(&json!({ "kind": "thread", "thread": worker })), "{who}");
+                assert!(resolve_one(&r.store, Resolving { sight: &sight, actor: &Actor::Thread { thread: sight.thread.as_ref().unwrap().id.clone() }, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, worker).unwrap().is_none(), "{who}");
+            }
+        }
+
+        // A project that is gone takes what its check-in left with it.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_project SET gone = 1 WHERE id = ?", [closing.as_str()]).unwrap(), 1);
+        drop(raw);
+        expect(&r, &closed, "its project gone", &[]);
+        expect(&r, &open, "another project gone", &open_work);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ask a swept check-in raised that a project's ledger still tracks is
+    /// told to a thread that sees it, alike whole and by the project's row,
+    /// and to no other.
+    #[test]
+    fn a_tracked_ask_of_a_swept_check_in_is_told_where_it_is_seen() {
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let dir = std::env::temp_dir().join(format!("pill-swept-ledger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let (_, talk) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let hive = r.member("thread.create", json!({ "project": launch, "title": "Hive" }));
+        let (worker, plain) = (check_in(&mut r, &launch), r.member("thread.create", json!({ "project": launch, "title": "Old notes" })));
+        let (left, removed) = (leaves(&mut r, &worker, &launch), leaves(&mut r, &plain, &launch));
+        r.member("thread.archive", json!({ "thread": worker }));
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        assert!(r.store.find::<Thread>(&worker).unwrap().is_none(), "the premise: swept");
+        // Tracked after: a check-in the tick opens lets go of answered ones.
+        r.member("project.set_check_in_ledger", json!({ "project": launch, "pending_asks": [{ "ask": left.ask, "note": "the venue" }, { "ask": removed.ask, "note": "the notes" }] }));
+        let projects = rows_of(&r.store, RowCollection::Projects).unwrap();
+        let tracked = |rows: Vec<Value>| -> Vec<String> {
+            let row = rows.into_iter().find(|row| row["id"] == launch.as_str()).expect("an open project");
+            row["check_in_ledger"]["pending_asks"].as_array().into_iter().flatten().filter_map(|entry| entry["ask"].as_str().map(str::to_owned)).collect()
+        };
+        assert_eq!(tracked(projects.clone()), [left.ask.clone(), removed.ask.clone()], "the premise: both tracked");
+        let sight = sight_of(&r.store, r.thread(&hive)).unwrap();
+        assert_eq!(tracked(seen_rows(&r.store, &sight, RowCollection::Projects).unwrap()), std::slice::from_ref(&left.ask));
+        assert_eq!(tracked(seen_among(&r.store, &sight, RowCollection::Projects, projects.clone()).unwrap()), std::slice::from_ref(&left.ask));
+        let sight = sight_of(&r.store, r.thread(&talk)).unwrap();
+        assert!(tracked(seen_rows(&r.store, &sight, RowCollection::Projects).unwrap()).is_empty(), "a contact's conversation");
+
+        // An open ask of a thread still there, a draft of the swept check-in
+        // merged into it, is told by every read, and named by the project's
+        // digest; one with a draft of the member's removed thread by none.
+        let project = ProjectId::parse(&launch).unwrap();
+        for (from, seen) in [(&worker, true), (&plain, false)] {
+            let ask = r.raise(&hive, &format!("Send the invitation {from}?")).unwrap();
+            let draft = |thread: &str| pill_proto::MergedDraft { part: "p1".into(), thread: Some(ThreadId::parse(thread).unwrap()), item: None, at: NOW, context: String::new(), by_thread: true };
+            r.change::<pill_proto::Ask>(&ask, |row| row.merged = vec![draft(&hive), draft(from)]);
+            let row = r.store.find::<pill_proto::Ask>(&ask).unwrap().unwrap();
+            let sight = sight_of(&r.store, r.thread(&hive)).unwrap();
+            let rows: Vec<Value> = rows_of(&r.store, RowCollection::Asks).unwrap().into_iter().filter(|row| row["id"] == ask.as_str()).collect();
+            let digest = r.store.check_in_digest(&project, NOW + 2 * 60 * 60 * 1000, None, Some(&pill_record::ReadGate::open())).unwrap().1;
+            assert_eq!(seen_rows(&r.store, &sight, RowCollection::Asks).unwrap().iter().any(|row| row["id"] == ask.as_str()), seen, "{from}: every ask");
+            assert_eq!(seen_among(&r.store, &sight, RowCollection::Asks, rows).unwrap().len(), usize::from(seen), "{from}: by its row");
+            assert_eq!(ask_seen(&r.store, &sight, &row).unwrap(), seen, "{from}: as an ask");
+            assert_eq!(digest.contains(&ask), seen, "{from}: {digest}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a swept check-in left that names no project (one from before
+    /// notices took their poster's) is filed in the check-in's, by every read
+    /// that files it: the Inbox's past, a chip and `record.rows` of one
+    /// project; for the member too, never at Home, and never naming the
+    /// check-in to a thread as one still there. A notice's pinned file is
+    /// told with it, and the owner's assistant puts it away. Across a sealed
+    /// wall none of it is told.
+    #[test]
+    fn what_a_swept_check_in_left_in_no_project_is_filed_in_its_own() {
+        let dir = std::env::temp_dir().join(format!("pill-swept-filed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner.clone() }, sent: 0, path };
+        let (mine, _) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let vault = r.member("project.create", json!({ "name": "Vault" }));
+        let wall = r.member("compartment.create", json!({ "name": "Vault", "sealed": true }));
+        r.member("project.set_compartment", json!({ "project": vault, "compartment": wall }));
+        let peer = r.member("thread.create", json!({ "project": launch, "title": "Planning" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let inside = r.member("thread.create", json!({ "project": vault, "title": "Audit" }));
+        let plain = r.member("thread.create", json!({ "project": launch, "title": "Old notes" }));
+        let (worker, walled) = (check_in(&mut r, &launch), check_in(&mut r, &vault));
+        let (left, behind, removed) = (leaves(&mut r, &worker, &launch), leaves(&mut r, &walled, &launch), leaves(&mut r, &plain, &launch));
+        // A notice that delivers a file.
+        let by = Actor::Thread { thread: ThreadId::parse(&worker).unwrap() };
+        let register = pill_proto::DeliverableRegister {
+            name: Some("Seating plan.pdf".into()),
+            media_type: Some("application/pdf".into()),
+            source: Some(pill_proto::DeliverableSource::Artifact { attachment: "att_01JD0000000000000000000001".parse().unwrap() }),
+            ..Default::default()
+        };
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = r.send(by.clone(), Command::DeliverableRegister(register)).unwrap().output else { panic!("no deliverable") };
+        let pinned = made_of(r.apply(by, "notice.post", json!({ "text": "The seating plan", "deliverables": [{ "deliverable": deliverable }] })).output);
+        // Neither the ask nor these notices name a project: one is about the
+        // check-in, the other about nothing.
+        for one in [&left, &behind] {
+            r.change::<pill_proto::Ask>(&one.ask, |row| row.project = None);
+            r.change::<pill_proto::Notice>(&one.notice, |row| row.project = None);
+        }
+        let reader = |r: &Rec, thread: Option<&String>| match thread {
+            Some(thread) => (sight_of(&r.store, r.thread(thread)).unwrap(), Actor::Thread { thread: ThreadId::parse(thread).unwrap() }),
+            None => (Sight::of_member(owner.clone()), Actor::Member { member: owner.clone() }),
+        };
+        let history = |r: &Rec, (sight, actor): &(Sight, Actor), args: Value| crate::inbox_history::told(&r.store, sight, actor, &serde_json::from_value(args).unwrap(), None).unwrap().entries;
+        // The name of the file the notice delivers, as each reader is told it:
+        // a file of a project's, to its own threads and the member.
+        let delivers = |r: &Rec, thread: Option<&String>| {
+            let entries = history(r, &reader(r, thread), json!({ "project": launch, "limit": 100 }));
+            entries.into_iter().find(|entry| entry.id == pinned).expect("the notice that delivers").deliverable_name
+        };
+        let readers = [("its project's thread", Some(&peer)), ("a Home thread", Some(&home)), ("the owner's assistant", Some(&mine)), ("the member", None)];
+        let delivered = readers.map(|(_, thread)| delivers(&r, thread));
+        assert_eq!((delivered[0].as_deref(), delivered[3].as_deref()), (Some("Seating plan.pdf"), Some("Seating plan.pdf")), "the premise");
+
+        for worker in [&worker, &walled] {
+            r.member("thread.archive", json!({ "thread": worker }));
+        }
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        assert!([&worker, &walled].iter().all(|gone| r.store.find::<Thread>(gone).unwrap().is_none()), "the premise: swept");
+
+        let in_launch = [&left.ask, &left.notice, &left.about];
+        assert_eq!(readers.map(|(_, thread)| delivers(&r, thread)), delivered, "told the file as while the check-in was there");
+        for (who, thread) in readers {
+            let by = reader(&r, thread);
+            let filed = history(&r, &by, json!({ "project": launch, "limit": 100 }));
+            let at_home = history(&r, &by, json!({ "home_only": true, "limit": 100 }));
+            for id in in_launch {
+                let entry = filed.iter().find(|entry| &entry.id == id).unwrap_or_else(|| panic!("{who}: {id} is filed in the launch"));
+                assert_eq!(entry.project_name.as_deref(), Some("Spring launch"), "{who}");
+                if thread.is_some() {
+                    assert_eq!((&entry.thread, &entry.thread_title), (&None, &None), "{who} is told a thread that is gone");
+                }
+                assert!(!at_home.iter().any(|entry| &entry.id == id), "{who}: {id} is filed at Home");
+                let chip = resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().unwrap_or_else(|| panic!("{who}: {id} resolves"));
+                assert_eq!(chip["project"], launch.as_str(), "{who}: {chip}");
+            }
+            // The rows of one project, as `record.rows` narrows them.
+            let rows = rows_of(&r.store, RowCollection::Notices).unwrap();
+            let mut about = About::read_for(&r.store, AboutNeeds::of(RowCollection::Notices, thread.is_none(), true)).unwrap();
+            about.load_swept(swept_by(&r.store, &by.0).or_else(|| Some(r.store.swept_workers_for_member())), RowCollection::Notices, &rows).unwrap();
+            for id in [&left.notice, &left.about] {
+                let row = rows.iter().find(|row| &row["id"] == id).unwrap();
+                assert_eq!(about.project_of(RowCollection::Notices, row).as_deref(), Some(launch.as_str()), "{who}");
+            }
+            // Nothing of the sealed project's to a thread outside it.
+            if thread.is_some() {
+                let all = history(&r, &by, json!({ "limit": 100 }));
+                for id in [&behind.ask, &behind.notice, &behind.about, &removed.ask, &removed.notice, &removed.about] {
+                    assert!(!all.iter().any(|entry| &entry.id == id), "{who} is told {id}");
+                    assert!(resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_none(), "{who} is told {id}");
+                }
+            }
+        }
+        let by = reader(&r, Some(&inside));
+        let filed = history(&r, &by, json!({ "project": vault, "limit": 100 }));
+        assert!([&behind.ask, &behind.about].iter().all(|id| filed.iter().any(|entry| &&entry.id == id)), "its own compartment's");
+        let all = history(&r, &by, json!({ "limit": 100 }));
+        for id in in_launch.into_iter().chain([&pinned]) {
+            assert!(!all.iter().any(|entry| &entry.id == id), "a sealed thread is told {id}");
+            assert!(resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_none(), "a sealed thread is told {id}");
+        }
+
+        // The pins themselves, as `deliverables.pins` reads them.
+        let pins = |r: &Rec, actor: &Actor| {
+            let args = pill_proto::DeliverablePinsArgs { notices: vec![pinned.parse().unwrap()], ..Default::default() };
+            r.store.deliverable_pins(actor, &args).unwrap()["pins"][0]["deliverables"].as_array().map_or(0, Vec::len)
+        };
+        assert_eq!((pins(&r, &reader(&r, Some(&peer)).1), pins(&r, &reader(&r, Some(&inside)).1)), (1, 0));
+
+        // Put away by the owner's assistant; what a member's removed thread
+        // posted is no notice to it still.
+        let his = Actor::Thread { thread: ThreadId::parse(&mine).unwrap() };
+        let dismiss = |id: &str| serde_json::from_value::<Command>(json!({ "name": "notice.dismiss", "args": { "notice": id } })).unwrap();
+        for id in [&left.about, &left.notice, &pinned] {
+            r.send(his.clone(), dismiss(id)).unwrap_or_else(|why| panic!("{id}: {why}"));
+            assert!(r.store.find::<pill_proto::Notice>(id).unwrap().unwrap().past, "{id}");
+        }
+        for id in [&removed.notice, &behind.about] {
+            let refused = r.send(his.clone(), dismiss(id)).unwrap_err();
+            assert_eq!(refused, pill_proto::Rejected::not_found(pill_proto::RowRef::new(pill_proto::RowKind::Notice, id.clone())), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An item's sources are told a thread only where it sees what each
@@ -11907,6 +13100,93 @@ mod sight_among_parity {
         assert_eq!(whole.len(), 2);
         assert!(whole.iter().all(|row| row["git_config"].get("sign_in").is_some()), "the member reads them whole");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// [`threads_and_items_seen`], asked of every item and thread at once or
+    /// of one alone, tells each as every read of items and threads has it
+    /// with the whole record ([`Seer::item`], [`Sight::sees_thread_id`]): an
+    /// item by its project and the thread that owes it, that thread past a
+    /// sealed wall, the assistant's or removed since, and an item taken out
+    /// or never there.
+    #[test]
+    fn the_items_and_threads_named_are_seen_as_the_whole_record_has_them() {
+        let dir = std::env::temp_dir().join(format!("pill-items-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let sealed = r.member("project.create", json!({ "name": "Client A" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let copy = r.member("thread.create", json!({ "project": open, "title": "The copy" }));
+        let secret = r.member("thread.create", json!({ "project": sealed, "title": "Client figures" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        // An open project's thread under what is sealed below.
+        let straddler = r.member("thread.create", json!({ "project": open, "title": "From Client A", "parent": { "thread": secret, "as": "helper" } }));
+        let (leaver, home_leaver) = (r.member("thread.create", json!({ "project": open, "title": "Short-lived" })), r.member("thread.create", json!({ "title": "Short-lived, at home" })));
+        let (mine, maya) = assistant(&mut r);
+        let mut owed = |by: &str, project: Option<&str>, title: &str| r.owe(by, project, title).unwrap_or_else(|why| panic!("{title}: {why}"));
+        let of_copy = owed(&copy, Some(&open), "Owed by the copy");
+        let of_straddler = owed(&straddler, Some(&open), "Owed from Client A");
+        let of_leaver = owed(&leaver, Some(&open), "Owed by one removed");
+        let of_home = owed(&home, None, "Owed at home");
+        let of_home_leaver = owed(&home_leaver, None, "Owed at home by one removed");
+        let of_mine = owed(&mine, None, "Owed by the assistant");
+        let unfiled = r.member("item.file", json!({ "project": open, "title": "Owed by none", "auto_dispatch": false }));
+        let of_sealed = r.member("item.file", json!({ "project": sealed, "title": "Client A's own", "auto_dispatch": false }));
+        let taken_out = r.member("item.file", json!({ "project": open, "title": "Taken out", "auto_dispatch": false }));
+        let compartment = r.member("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+        r.member("project.set_compartment", json!({ "project": sealed, "compartment": compartment }));
+        for gone in [&leaver, &home_leaver] {
+            r.member("thread.remove", json!({ "thread": gone }));
+        }
+        // One of no project and owed by none, as the workspace's own.
+        let unowned = "itm_01JD0000000000000000000001".to_owned();
+        let mut row = r.store.find::<pill_proto::Item>(&unfiled).unwrap().unwrap();
+        (row.id, row.project, row.thread) = (unowned.parse().unwrap(), None, None);
+        r.put(&row);
+        rusqlite::Connection::open(&r.path).unwrap().execute("UPDATE r_item SET gone = 1 WHERE id = ?1", [&taken_out]).unwrap();
+        let never = "itm_01JD0000000000000000000002".to_owned();
+
+        let items = [&of_copy, &of_straddler, &of_leaver, &of_home, &of_home_leaver, &of_mine, &unfiled, &of_sealed, &taken_out, &unowned, &never];
+        let threads = [&planning, &copy, &secret, &home, &straddler, &leaver, &home_leaver, &mine, &maya];
+        let every_item: BTreeSet<pill_proto::ItemId> = items.iter().map(|item| item.parse().unwrap()).collect();
+        let every_thread: BTreeSet<ThreadId> = threads.iter().map(|thread| thread.parse().unwrap()).collect();
+        let about = About::read(&r.store).unwrap();
+        for caller in [&planning, &copy, &secret, &home, &straddler, &mine, &maya] {
+            let row = r.thread(caller);
+            let whole = sight_of(&r.store, row.clone()).unwrap();
+            let seer = Seer::new(&whole, &about);
+            let (threads_seen, items_seen) = threads_and_items_seen(&r.store, &row, every_thread.clone(), every_item.clone()).unwrap();
+            assert_eq!(items_seen, every_item.iter().filter(|item| seer.item(item.as_str())).cloned().collect(), "{}", row.title);
+            assert_eq!(threads_seen, every_thread.iter().filter(|thread| whole.sees_thread_id(thread)).cloned().collect(), "{}", row.title);
+            for item in &every_item {
+                let (_, alone) = threads_and_items_seen(&r.store, &row, BTreeSet::new(), BTreeSet::from([item.clone()])).unwrap();
+                assert_eq!(!alone.is_empty(), items_seen.contains(item), "{}, of {item} alone", row.title);
+            }
+        }
+        // The premise that parity bites.
+        let (_, seen) = threads_and_items_seen(&r.store, &r.thread(&planning), BTreeSet::new(), every_item.clone()).unwrap();
+        for (item, sees, what) in [
+            (&of_copy, true, "owed by a thread of its project"),
+            (&unfiled, true, "owed by none"),
+            (&of_leaver, true, "its thread removed, left to its project"),
+            (&unowned, true, "the workspace's own"),
+            (&of_straddler, false, "of its project, owed past the wall"),
+            (&of_sealed, false, "a sealed project's"),
+            (&of_home_leaver, false, "of no project, its thread removed"),
+            (&of_mine, false, "the assistant's"),
+            (&taken_out, false, "taken out"),
+            (&never, false, "never there"),
+        ] {
+            assert_eq!(seen.iter().any(|seen| seen.as_str() == item.as_str()), sees, "{what}");
+        }
+        let (_, seen) = threads_and_items_seen(&r.store, &r.thread(&secret), BTreeSet::new(), every_item).unwrap();
+        assert_eq!(seen.iter().map(|item| item.as_str()).collect::<Vec<_>>(), [of_sealed.as_str()], "sealed work sees its own alone");
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12449,6 +13729,34 @@ mod sight_among_parity {
             assert!(if cfg!(debug_assertions) { told.is_err() } else { told.unwrap().is_none() }, "{named}");
         }
     }
+
+    /// Asked of no thread and no item, [`threads_and_items_seen`] answers
+    /// none of either and reads nothing: here of a record no thread can be
+    /// read from. Asked of any, that record fails the call.
+    #[test]
+    fn no_threads_and_no_items_are_seen_without_a_read() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-none-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let item: pill_proto::ItemId = r.owe(&planning, Some(&open), "Book the room").unwrap().parse().unwrap();
+        let caller = r.thread(&planning);
+        let (none, one) = ((BTreeSet::new(), BTreeSet::new()), (BTreeSet::from([caller.id.clone()]), BTreeSet::from([item])));
+        let seen = |(threads, items): &(BTreeSet<ThreadId>, BTreeSet<pill_proto::ItemId>)| threads_and_items_seen(&r.store, &caller, threads.clone(), items.clone());
+        assert_eq!(seen(&none).unwrap(), none);
+        assert_eq!(seen(&one).unwrap(), one, "the premise: both are seen");
+
+        rusqlite::Connection::open(&r.path).unwrap().execute("DROP TABLE r_thread", []).unwrap();
+        assert_eq!(seen(&none).unwrap(), none, "nothing is read");
+        assert!(seen(&(one.0.clone(), BTreeSet::new())).is_err() && seen(&(BTreeSet::new(), one.1.clone())).is_err(), "the premise: asked of either, the record is read");
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -12509,6 +13817,56 @@ mod closed_items_paging {
 
     fn ids(answer: &Value) -> Vec<String> {
         answer["items"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// Asked for from a revision a rollback of the record left dead, or one
+    /// it is not at, every closed item is given: what changed since says
+    /// nothing of a record that is gone. From either side of the dead ones,
+    /// what changed since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn from_a_lost_revision_every_closed_item_is_read() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-closed-since-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let apply = |id: &str, name: &str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let asked = pill_proto::Envelope::new(id, Actor::Member { member: owner.clone() }, command);
+            let record = &record;
+            async move { record.apply(asked).await.unwrap().output }
+        };
+        let pill_proto::Output::Created { row } = apply("p", "project.create", json!({ "name": "Ops" })).await else { panic!("a project") };
+        let project = row.id;
+        let mut closed = Vec::new();
+        for title in ["Venue", "Poster"] {
+            let filed = apply(title, "item.file", json!({ "project": project, "title": title, "holder": { "kind": "member", "member": owner }, "auto_dispatch": false })).await;
+            let pill_proto::Output::Filed { item, .. } = filed else { panic!("{filed:?}") };
+            apply(&format!("close-{title}"), "item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "done" } })).await;
+            closed.push((item.to_string(), record.revision().0));
+        }
+        let ((venue, restored), (poster, last)) = (closed[0].clone(), closed[1].clone());
+        let floor = last + 10;
+        record.record_rollback_rev_gap("r1".into(), Revision(restored), Revision(floor), 5).await.unwrap();
+
+        let sight = Sight::of_member(owner.clone());
+        let both = [venue.clone(), poster.clone()];
+        for (since, want) in [(0, &both[..]), (restored, &both[1..]), (restored + 1, &both[..]), (floor - 1, &both[..]), (floor, &both[..0]), (floor + 1_000, &both[..])] {
+            let mut got = ids(&items_closed(&record, &sight, args(json!({ "project": project, "since": since }))).await.unwrap());
+            let mut want = want.to_vec();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "since {since}");
+            let one = items_closed(&record, &sight, args(json!({ "project": project, "since": since, "id": venue }))).await.unwrap();
+            assert_eq!(ids(&one).len(), usize::from(want.contains(&venue)), "since {since}: {one}");
+        }
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A thread's list is brief, newest closed first, held under the cap,
@@ -12985,6 +14343,7 @@ mod tp2_collections {
                 "thread": thread,
                 "command": format!("git clone https://bot:{TOKEN}@example.com/repo.git"),
                 "secrets": { "API_KEY": "deploy-key" },
+                "secret_ask": "ask_01JD0000000000000000000001",
                 "folder_out": { "folder": "/srv/film", "asker": w.sealed_thread },
                 "state": "done",
                 "by": { "kind": "member", "member": w.member },
@@ -13005,7 +14364,7 @@ mod tp2_collections {
         assert_eq!(ids(&sealed), ["job_01JD0000000000000000000002"]);
         assert!(ids(&contact_sight(&w.store, &w.open_thread)).is_empty());
         let told = Seer::new(&open, &about).see(RowCollection::Jobs, open_job.clone()).unwrap();
-        assert!(told.get("secrets").is_none() && told.get("folder_out").is_none(), "{told}");
+        assert!(told.get("secrets").is_none() && told.get("secret_ask").is_none() && told.get("folder_out").is_none(), "{told}");
         assert!(!told.to_string().contains(TOKEN) && !told.to_string().contains("deploy-key"), "{told}");
         assert!(told["command"].as_str().unwrap().contains("example.com/repo.git"), "{told}");
         // The member: every job, whole.
@@ -13713,6 +15072,62 @@ mod tp2_record_rows_walls {
         w.finish();
     }
 
+    /// A refusal over an item another thread holds names that thread only
+    /// where a read of the item does: not one moved behind a sealed wall
+    /// with its claim, nor the assistant's conversation holding a project's
+    /// item. A peer is named by both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claims_refusal_names_no_holder_a_read_withholds() {
+        let mut w = World::start("rows-claim-refusals");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let secret = w.member("project.create", json!({ "name": "The merger" })).await;
+        let vault = w.member("compartment.create", json!({ "name": "Vault", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": secret, "compartment": vault })).await;
+        // A worker, so no refusal is the Hive's to pass.
+        let of = launch.clone();
+        let roles = w.record.read(move |store| store.all::<pill_proto::Role>()).await.unwrap();
+        let workhorse = roles
+            .into_iter()
+            .find(|role| role.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&role.scope, pill_proto::Scope::Project { project } if project.as_str() == of))
+            .expect("a project starts with its workhorse")
+            .id;
+        let hive = thread_actor(&w.member("thread.create", json!({ "project": launch, "title": "Hive" })).await);
+        let ours = w.as_actor(hive.clone(), "thread.create", json!({ "project": launch, "role": workhorse, "title": "Print run" })).await;
+        let peer = w.as_actor(hive, "thread.create", json!({ "project": launch, "role": workhorse, "title": "Proofs" })).await;
+        // With the Hive: a worker's role would keep it in its project.
+        let moved = w.member("thread.create", json!({ "project": launch, "title": "Numbers" })).await;
+        let his = w.assistant().await;
+        let reader = thread_actor(&ours);
+
+        for (what, holder, seen) in [("a peer", &peer, true), ("moved behind the wall", &moved, false), ("the assistant's", &his, false)] {
+            let item = w.member("item.file", json!({ "project": launch, "title": format!("Held by {what}"), "holder": { "kind": "agent" }, "auto_dispatch": false })).await;
+            w.as_actor(thread_actor(holder), "item.claim", json!({ "item": item, "lease": 3_600_000 })).await;
+            if holder == &moved {
+                w.member("thread.move", json!({ "thread": moved, "project": secret })).await;
+            }
+            let row = w.rows(&reader, json!({ "collection": "items", "id": item, "view": "full" })).await["rows"][0].clone();
+            assert!(row["claim"]["lease_until"].is_i64(), "{what}: the premise, it is claimed and read: {row}");
+            assert_eq!(row["claim"]["thread"] == holder.as_str(), seen, "{what}: {row}");
+            let done = json!({ "kind": "manual", "note": "Done" });
+            for (name, args) in [
+                ("item.claim", json!({ "item": item })),
+                ("item.renew", json!({ "item": item })),
+                ("item.close", json!({ "item": item, "proof": done })),
+                ("item.close", json!({ "item": item, "proof": done, "epoch": 1 })),
+                ("item.drop", json!({ "item": item, "note": "Not needed" })),
+                ("item.hold", json!({ "item": item, "holder": { "kind": "agent" } })),
+            ] {
+                w.made += 1;
+                let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+                let refused = w.record.apply(Envelope::new(format!("walls-{}", w.made), reader.clone(), command)).await.expect_err(name);
+                let told = crate::tools::refusal(&refused);
+                assert_eq!(told.contains(holder.as_str()), seen, "{what}, {name} {args}: {told}");
+                assert!(seen || told.contains("another thread") || told.contains("the thread that holds the claim"), "{what}, {name} {args}: {told}");
+            }
+        }
+        w.finish();
+    }
+
     /// The threads an item's row names are told to a thread only where it
     /// sees them, by one rule on every read of items (`record.rows` by id
     /// and listed, whole, brief and by fields; `items.closed` alike): never
@@ -14053,6 +15468,75 @@ mod tp2_record_rows_walls {
             assert_eq!(holds(&mine), !ended, "{mine}");
         }
         assert_eq!(output(&w, &as_a, &job).await["reason"], json!("no answer from https://h/?_token=[redacted]"));
+        w.finish();
+    }
+
+    /// Wave 24A: a long command is said back to a thread in at most
+    /// `COMMAND_ECHO_BYTES`, on every page of what the job printed and
+    /// whatever `max_bytes` it names, so its default read stays small; a
+    /// short one as it was. The member's answer is as it ever was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_job_output_says_a_long_command_back_cut() {
+        use crate::job_output::{JobOutputStore, OutputQuery, Snapshot, StoredChunk};
+        use crate::projection::json_bytes;
+        let mut w = World::start("rows-job-command-cut");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let a = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let (as_a, me) = (thread_actor(&a), w.me.clone());
+        // Ending in no space: the record trims a command it keeps.
+        let long: String = "echo \"a\tb\" && \\\n".chars().cycle().take(7_999).chain(['x']).collect();
+        let printed = "warning: \"unused\" \\ caf\u{e9}\n".repeat(1_000);
+        let jobs = crate::jobs::Jobs::new(w.record.clone(), crate::outbox::Outbox::with_bound(64), w._transcripts.clone());
+        let mut ids = Vec::new();
+        for command in [long.as_str(), "make"] {
+            let job = w.member("job.start", json!({ "thread": a, "command": command })).await;
+            w.hub("hub.job_state", json!({ "job": job, "state": "running" })).await;
+            let bytes = printed.len() as u64;
+            let chunk = StoredChunk { seq: 0, at: 0, stream: pill_proto::wire::JobStream::Stdout, text: printed.clone() };
+            let snapshot = Snapshot { job: job.clone(), version: 1, total_end: bytes, first_at: 0, kept_bytes: bytes, ended: false, ended_at_ms: None, min_seq: Some(0), chunks: vec![chunk], git: None };
+            assert!(JobOutputStore::open(&w.dir.join("job-output.db")).unwrap().write(&snapshot).unwrap());
+            ids.push(job);
+        }
+        jobs.use_output_store(&w.dir.join("job-output.db")).unwrap();
+        let output = |actor: Actor, job: String, more: Value| {
+            let (record, jobs) = (&w.record, &jobs);
+            async move {
+                let seen = sight(record, &actor).await.unwrap();
+                let mut args = more;
+                args["job"] = json!(job);
+                let asked: pill_proto::reads::JobOutputArgs = serde_json::from_value(args).unwrap();
+                let query = OutputQuery::from_args_for(&asked, seen.thread.is_some()).unwrap();
+                job_output_read(record, &seen, &asked, query, Some(jobs)).await.unwrap()
+            }
+        };
+        let default = output(as_a.clone(), ids[0].clone(), json!({})).await;
+        assert!(json_bytes(&default["chunks"]) > 6_000, "the premise: a full page of output: {default}");
+        assert!(json_bytes(&default) < 10_000, "{} B", json_bytes(&default));
+        for more in [json!({}), json!({ "max_bytes": 65_536 }), json!({ "max_bytes": 100 }), json!({ "after": 500 }), json!({ "grep": "nothing like it" })] {
+            let said = output(as_a.clone(), ids[0].clone(), more.clone()).await;
+            let command = said["command"].as_str().unwrap();
+            assert!(json_bytes(&said["command"]) - 2 <= COMMAND_ECHO_BYTES && long.starts_with(command.strip_suffix('…').unwrap()), "{more}: {command}");
+            assert_eq!(said["command_truncated"], true, "{more}");
+            let short = output(as_a.clone(), ids[1].clone(), more.clone()).await;
+            assert_eq!((&short["command"], short.get("command_truncated")), (&json!("make"), None), "{more}");
+        }
+        // The member's, byte for byte.
+        for (job, command) in [(&ids[0], long.as_str()), (&ids[1], "make")] {
+            let bytes = printed.len();
+            let want = json!({
+                "chunks": [{ "stream": "stdout", "text": printed }],
+                "next": bytes,
+                "end": bytes,
+                "dropped": false,
+                "job": job,
+                "thread": a,
+                "command": command,
+                "state": "running",
+                "exit_code": null,
+                "reason": null,
+            });
+            assert_eq!(output(me.clone(), job.clone(), json!({})).await.to_string(), want.to_string());
+        }
         w.finish();
     }
 
@@ -14996,7 +16480,7 @@ mod rows_by_key {
                     }
                 }
                 assert!(rows.windows(2).all(|two| two[0] == two[1]), "{rows:?}");
-                let card = entities_resolve(record, sight, actor, serde_json::from_value(json!({ "ids": [thread] })).unwrap(), Some(transcripts)).await.unwrap();
+                let card = entities_resolve(record, sight, actor, serde_json::from_value(json!({ "ids": [thread] })).unwrap(), Some(transcripts), false).await.unwrap();
                 let (row, card) = (rows.remove(0), card["entities"][thread.as_str()].clone());
                 assert_eq!((card.get("last_line"), card.get("last_at")), (row.get("last_line"), row.get("last_at")), "the card: {card}, the row: {row}");
                 row
@@ -15009,7 +16493,7 @@ mod rows_by_key {
         assert_eq!(row["last_at"], json!(old), "{row}");
         // Its turn ends past the cutoff, with no line said: still untold,
         // though its last piece is new. The member is told it all along.
-        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }))).await;
+        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }))).await;
         let view = transcripts.view(&peer).unwrap();
         assert_eq!((view.last_at, view.last_line_at), (Some(from + 10), Some(old)), "the premise: {view:?}");
         let row = told(&agent, &peer).await;
@@ -15594,8 +17078,8 @@ mod rewind_targets {
         let (node, member, thread): (NodeId, MemberId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let mut pieces = vec![said(1, "First"), started(2), piece(3, Some(EntryBody::Text { text: "one".into() }), None), ended(4), said(5, "Second"), started(6)];
         for seq in 7..2_199 {
             pieces.push(piece(seq, Some(EntryBody::Text { text: "working".into() }), None));
@@ -15650,8 +17134,8 @@ mod rewind_targets {
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
         let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
         let compacted = |seq: u64| piece(seq, Some(EntryBody::Compaction { before: 900_000, after: 40_000, state: pill_proto::transcript::Progress::Done, summary: String::new(), trigger: Some("manual".into()) }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let done = |seq: u64| ended(seq, TurnOutcome::Completed);
         let counts = |at: u64| {
             let target = rewind_target(&transcripts, &thread, at, &[], None).unwrap();
@@ -15734,6 +17218,7 @@ mod check_in_state_cap {
             held: None,
             lanes: vec!["hub".into()],
             conflict: None,
+            worker_conflict: None,
             handed_back: None,
             hold_note: None,
             noted: false,

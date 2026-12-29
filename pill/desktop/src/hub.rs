@@ -253,15 +253,29 @@ pub fn say(data: &Path, line: &str) {
     }
 }
 
-fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path) -> Result<String, String> {
+/// `program` (the hub, or its watchdog) with `env` over this app's own
+/// variables, less what names the AppImage it runs from and every entry of a
+/// list that lies in its mount: the hub and its node start the desktop's own
+/// programs, which may fail with the AppImage's libraries, and agents' shells.
+/// What `AppRun` sets that is no such path (`GTK_THEME`,
+/// `PYTHONDONTWRITEBYTECODE`) may still be there. Pill's own programs need
+/// nothing of the mount from it: each finds what it ships with from where it
+/// lies itself (`pill-vm-krun` its libkrun by its rpath), and `env` names the
+/// rest by whole paths, in the mount as they are.
+fn own_program(program: &Path, env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
+    crate::update::drop_mount(&mut command, &crate::update::ThisProcess::now());
+    command.envs(env.iter().map(|(k, v)| (k, v))).env_remove(DEMO_SEATS);
+    command
+}
+
+fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path) -> Result<String, String> {
+    let mut command = own_program(program, env);
     // No console window flashes up for `init` or `device`.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW);
     let out = command
         .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .env_remove(DEMO_SEATS)
         .stdin(Stdio::null())
         .stderr(log_file(data)?)
         .output()
@@ -372,7 +386,7 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         None => {
             let (program, args) = supervised(programs, std::process::id());
             let log = log_file(data)?;
-            let mut command = Command::new(&program);
+            let mut command = own_program(&program, &env);
             // A hidden console of its own, in a process group of its own:
             // the watchdog passes Ctrl+Break on to the hub in it, and is
             // sent one itself to stop ([`stop_child`]).
@@ -380,8 +394,6 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
             std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW | crate::win_os::CREATE_NEW_PROCESS_GROUP);
             let child = command
                 .args(&args)
-                .envs(env.iter().map(|(k, v)| (k, v)))
-                .env_remove(DEMO_SEATS)
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
                 .stderr(log)
@@ -440,9 +452,10 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
 
 /// This computer's device token: the one kept (`device_token`), or a new
 /// one, for which the hub pairs this computer. The hub does that for the
-/// first device alone: once one is paired, the rest are let in by it. So
-/// none is made that could not be kept, nor while the store cannot say
-/// whether it holds one: unlocked, the next launch signs in by itself.
+/// first device alone: once one is paired, the rest are let in by a pairing
+/// link, approved on a paired device or in the hub's own terminal. So none
+/// is made that could not be kept, nor while the store cannot say whether it
+/// holds one: unlocked, the next launch signs in by itself.
 fn sign_in(data: &Path, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
     let store = crate::device_token::native(data, LOCAL);
     sign_in_with(data, store.as_deref(), programs, env)
@@ -460,7 +473,15 @@ fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs
         return Err(unlock(unread));
     }
     crate::device_token::ready(data, store).map_err(unlock)?;
-    let paired = run_once(&programs.hub, &["device", &machine_name()], env, data).and_then(|out| read_token(&out).ok_or_else(|| "pill-hub device printed no token".to_owned()));
+    let name = machine_name();
+    let pair = |more: &[&str]| run_once(&programs.hub, &[&["device", name.as_str()], more].concat(), env, data).and_then(|out| read_token(&out).ok_or_else(|| "pill-hub device printed no token".to_owned()));
+    // Linked to this computer's node, where the hub has said which it is, so
+    // the two are told as one: active while either is. A node the hub no
+    // longer takes never keeps this computer from signing in.
+    let paired = match crate::host_proof::read_local_node_id(data) {
+        Some(node) => pair(&["--node", &node]).or_else(|_| pair(&[])),
+        None => pair(&[]),
+    };
     match (paired, kept.token) {
         (Ok(token), _) => {
             // Tried just now, so this is rare (a full disk, a store locked
@@ -997,16 +1018,22 @@ mod tests {
     }
 
     /// A stand-in `pill-hub` for [`sign_in`]: `get rows` answers `rows`,
-    /// `device` answers `device`, each run noted in `ran`.
+    /// `device` answers `device`, each run noted in `ran`, its words whole in
+    /// `words`.
     #[cfg(unix)]
     fn stand_in_hub(name: &str, rows: &str, device: &str) -> (PathBuf, Programs) {
         let dir = std::env::temp_dir().join(format!("pill-desktop-sign-in-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let hub = dir.join("pill-hub");
-        let script = format!("#!/bin/sh\necho \"$1\" >>'{}/ran'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
+        let script = format!("#!/bin/sh\necho \"$1\" >>'{0}/ran'\necho \"$*\" >>'{0}/words'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
         crate::test_programs::write_program(&hub, &script);
         (dir.clone(), Programs { hub, node: None, gateway: None, watchdog: None, app: None, plugins: None })
+    }
+
+    #[cfg(unix)]
+    fn words(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("words")).unwrap_or_default()
     }
 
     // A folder in the temporary directory is never given a system store
@@ -1026,6 +1053,7 @@ mod tests {
         std::fs::remove_file(dir.join("ran")).unwrap();
         assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
         assert_eq!(ran(&dir), "get\n");
+        assert!(words(&dir).contains("device ") && !words(&dir).contains("--node"), "no node of this computer's known");
         let _ = std::fs::remove_dir_all(&dir);
         // Every device reset: the one kept is nobody's, a new one is made.
         let (dir, programs) = stand_in_hub("reset", RESET, NEW);
@@ -1044,6 +1072,36 @@ mod tests {
         assert!(why.contains("sign-in was not found") && why.contains("a device is already paired with this hub"), "{why}");
         assert!(!dir.join("device-token").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// This computer is paired as running on its own node, once the hub has
+    /// said which that is; and all the same without it, should the hub not
+    /// take that node.
+    #[cfg(unix)]
+    #[test]
+    fn this_computer_is_paired_as_running_on_its_own_node() {
+        use std::os::unix::fs::PermissionsExt;
+        const NODE: &str = "nod_01M9WRB5Z3M5EAWVSR3GH9H04N";
+        const NEW: &str = r#"{"ok":true,"device":"dev_1","token":"ab12"}"#;
+        for taken in [true, false] {
+            let (dir, programs) = stand_in_hub(&format!("own-node-{taken}"), r#"{"ok":true,"result":[]}"#, NEW);
+            if !taken {
+                let script = format!("#!/bin/sh\necho \"$*\" >>'{0}/words'\ncase \"$1 $*\" in get*) echo '{{\"ok\":true,\"result\":[]}}' ;; *--node*) echo '{{\"ok\":false,\"error\":\"revoked\"}}'; exit 1 ;; *) echo '{NEW}' ;; esac\n", dir.display());
+                crate::test_programs::write_program(&programs.hub, &script);
+            }
+            let id = dir.join("hub/local-node/id");
+            std::fs::create_dir_all(id.parent().unwrap()).unwrap();
+            std::fs::write(&id, NODE).unwrap();
+            std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(crate::host_proof::read_local_node_id(&dir).as_deref(), Some(NODE));
+            assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
+            let said = words(&dir);
+            let paired: Vec<&str> = said.lines().filter(|line| line.starts_with("device ")).collect();
+            assert!(paired[0].ends_with(&format!(" --node {NODE}")), "{said}");
+            assert_eq!(paired.len(), if taken { 1 } else { 2 }, "{said}");
+            assert!(taken || !paired[1].contains("--node"), "{said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A key store nobody unlocks: this computer is not paired with a token
@@ -1110,10 +1168,53 @@ mod tests {
         crate::test_programs::write_program(&program, "#!/bin/sh\necho \"seats=${PILL_HUB_DEMO_SEATS-unset} other=${OTHER-unset}\"\n");
         let given = [(DEMO_SEATS.to_owned(), "1".to_owned()), ("OTHER".to_owned(), "2".to_owned())];
         assert_eq!(run_once(&program, &[], &given, &dir).unwrap(), "seats=unset other=2\n");
-        // And where the hub itself is started.
+        // And where the hub itself is started: every program is, by `own_program`.
         let src = include_str!("hub.rs");
         let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
-        assert_eq!(code.matches(".envs(").count(), code.matches(".env_remove(DEMO_SEATS)").count());
+        assert_eq!(["Command::new(", ".envs(", ".env_remove(DEMO_SEATS)"].map(|part| code.matches(part).count()), [1; 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As `AppRun` starts this app, both ways it starts the hub: nothing of the
+    /// mount is left in what the hub, and so its node, looks for programs and
+    /// libraries in. Its own programs are still named where they lie, in there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hub_is_started_with_nothing_of_the_appimage() {
+        if let Some(mount) = crate::test_programs::in_mount() {
+            let programs = Programs::in_dir(&mount.join("usr/bin")).with_resources(Some(&mount.join("usr/lib/Pill")));
+            let why = boot(&mount.with_file_name("data"), &programs).err().unwrap();
+            assert!(why.contains("the hub stopped"), "{why}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-desktop-hub-mount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mount = dir.join(".mount_PillAbC");
+        for folder in ["usr/bin", "usr/lib/Pill/app"] {
+            std::fs::create_dir_all(mount.join(folder)).unwrap();
+        }
+        std::fs::write(mount.join("usr/lib/Pill/app/index.html"), "").unwrap();
+        crate::test_programs::write_program(&mount.join("usr/bin/pill-hub"), &format!("#!/bin/sh\nenv >'{}/'\"$1\"\n", dir.display()));
+        crate::test_programs::write_program(&mount.join("usr/bin/pill-node"), "#!/bin/sh\n");
+        let m = mount.display().to_string();
+        crate::test_programs::again_in_mount(
+            &mount,
+            module_path!(),
+            "the_hub_is_started_with_nothing_of_the_appimage",
+            &[("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share")), ("GIO_EXTRA_MODULES", format!("{m}/usr/lib/gio/modules")), ("GTK_THEME", "Adwaita".to_owned())],
+        );
+        for how in ["init", "run"] {
+            let had = std::fs::read_to_string(dir.join(how)).unwrap();
+            let of = |name: &str| had.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+            for gone in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "LD_LIBRARY_PATH", "GIO_EXTRA_MODULES"] {
+                assert_eq!(of(gone), None, "{how}: {gone}");
+            }
+            assert_eq!(of("PATH"), Some("/usr/local/bin:/usr/bin:/bin"), "{how}");
+            assert_eq!(of("GTK_THEME"), Some("Adwaita"), "{how}: no path in the mount");
+            assert_eq!(of("XDG_DATA_DIRS"), Some("/usr/local/share:/usr/share"), "{how}");
+            assert_eq!(of("PILL_HUB_LOCAL_NODE"), Some(format!("{m}/usr/bin/pill-node").as_str()), "{how}");
+            assert_eq!(of("PILL_HUB_APP"), Some(format!("{m}/usr/lib/Pill/app").as_str()), "{how}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

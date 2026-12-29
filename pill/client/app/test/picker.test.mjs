@@ -354,7 +354,7 @@ test("a long model and provider stay whole in the box at 390, 820 and 1024: the 
       // Claude Code's rows name no provider.
       await search(app, "Sonnet");
       await app.until(`!!document.querySelector('${MP} .u-mp-row')`, 5_000);
-      assert.ok(await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].filter((o) => /, Claude Code(,|$)/.test(o.querySelector('.u-mp-pick')?.getAttribute('aria-label') ?? '')).every((o) => !o.querySelector('.u-mp-p'))`), `${width}`);
+      assert.ok(await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].filter((o) => /, Claude(,|$)/.test(o.querySelector('.u-mp-pick')?.getAttribute('aria-label') ?? '')).every((o) => !o.querySelector('.u-mp-p'))`), `${width}`);
       // Start edges: the search's magnifier and the rows' marks stand on one line.
       const edges = await app.run(`(() => { const q = document.querySelector('${MP} .u-mp-find > .u-ic').getBoundingClientRect().left; const m = document.querySelector('${MP} .u-mp-row .u-mp-pick > .u-mp-mk').getBoundingClientRect().left; return [q, m].map(Math.round); })()`);
       assert.ok(Math.abs(edges[0] - edges[1]) <= 1, `${width}: start edges ${J(edges)}`);

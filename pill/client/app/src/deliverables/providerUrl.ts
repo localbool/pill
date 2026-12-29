@@ -4,6 +4,9 @@
 // never one a stored link carried. Notion pages and Figma files are named (a badge) and opened at their provider, never
 // framed. Anything else, any other scheme, host, port or user, is no provider's: fail closed.
 
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
+
 export type ProviderKind = "document" | "spreadsheet" | "presentation" | "page" | "design";
 
 export interface ProviderDoc {
@@ -119,7 +122,7 @@ export function providerProductName(provider: string, kind?: ProviderKind | null
   if (provider === "google_workspace") return kind === "spreadsheet" ? "Google Sheets" : kind === "presentation" ? "Google Slides" : "Google Docs";
   if (provider === "notion") return "Notion";
   if (provider === "figma") return "Figma";
-  return "Cloud";
+  return t("deliverables.provider.cloud");
 }
 
 /**
@@ -191,14 +194,14 @@ export function isConflict(status: Pick<ProviderStatus, "snapshot" | "last_sync"
 
 /** The one word the sync state says (never a dot). */
 export function syncWord(status: ProviderStatus | null, busy: ProviderBusy): string {
-  if (busy === "pull") return "Pulling";
-  if (busy === "push") return "Pushing";
+  if (busy === "pull") return t("deliverables.provider.pulling");
+  if (busy === "push") return t("deliverables.provider.pushing");
   if (!status) return "";
-  if (status.snapshot === "purged") return "Removed";
-  if (status.snapshot === "none") return "Not pulled";
-  if (isConflict(status)) return "Conflict";
-  if (status.local_changes) return "Edited in Pill";
-  return "Synced";
+  if (status.snapshot === "purged") return t("deliverables.provider.removed");
+  if (status.snapshot === "none") return t("deliverables.provider.notPulled");
+  if (isConflict(status)) return t("deliverables.state.conflict");
+  if (status.local_changes) return t("deliverables.provider.editedInPill");
+  return t("deliverables.provider.synced");
 }
 
 /**
@@ -212,17 +215,17 @@ export function canPush(status: (Pick<ProviderStatus, "can_push"> & Partial<Pick
 
 /** Why Push is off, in a few words for its tooltip; null when it is on. The hub's reason first, else the state's. */
 export function pushBlockedReason(status: Pick<ProviderStatus, "can_push" | "push_blocked_reason" | "connection" | "snapshot" | "local_changes" | "last_sync"> | null): string | null {
-  if (!status) return "Not connected";
+  if (!status) return t("deliverables.provider.notConnected");
   // A conflict (a kept copy behind a version changed at the provider) blocks Push whatever the hub's can_push says.
-  if (isConflict(status)) return "Changed in Google";
+  if (isConflict(status)) return t("deliverables.provider.changedInGoogle");
   if (status.can_push) return null;
-  if (status.snapshot !== "kept") return status.snapshot === "purged" ? "Copy removed" : "No copy yet";
-  if (!status.local_changes) return "No edits in Pill";
+  if (status.snapshot !== "kept") return status.snapshot === "purged" ? t("deliverables.provider.copyRemoved") : t("deliverables.provider.noCopyYet");
+  if (!status.local_changes) return t("deliverables.provider.noEditsInPill");
   const said = status.push_blocked_reason?.trim();
   if (said) return said;
-  if (status.connection === "read_only") return "Read-only grant";
-  if (status.connection !== "connected") return "Not connected";
-  return "Can't push these edits";
+  if (status.connection === "read_only") return t("deliverables.provider.readOnlyGrant");
+  if (status.connection !== "connected") return t("deliverables.provider.notConnected");
+  return t("deliverables.provider.cantPushTheseEdits");
 }
 
 /** A refused push in a few words; null for a conflict, which the row says as its sync word (`Conflict`). */
@@ -231,24 +234,24 @@ export function pushRefusalWords(refused: { code: string; message: string }): st
     case "conflict":
       return null;
     case "read_only_scope":
-      return "Read-only grant";
+      return t("deliverables.provider.readOnlyGrant");
     case "not_connected":
-      return "Not connected";
+      return t("deliverables.provider.notConnected");
     case "unsupported":
-      return "Can't push these edits";
+      return t("deliverables.provider.cantPushTheseEdits");
     case "push_unverified":
-      return "Push unconfirmed: Pull latest";
+      return t("deliverables.provider.pushUnconfirmedPullLatest");
     case "rate_limited":
-      return "Google asked to wait";
+      return t("deliverables.provider.googleAskedToWait");
     case "provider_unavailable":
-      return "Google unavailable";
+      return t("deliverables.provider.googleUnavailable");
     case "not_found":
-      return "Not found in Google";
+      return t("deliverables.provider.notFoundInGoogle");
     case "archived":
-      return "Archived";
+      return t("deliverables.bar.archived");
     case "local_changes":
     case "nothing_to_push":
-      return "No edits in Pill";
+      return t("deliverables.provider.noEditsInPill");
     default:
       return refused.message;
   }
@@ -258,12 +261,12 @@ export function pushRefusalWords(refused: { code: string; message: string }): st
 export type ProviderPanelReason = "blocked" | "not_connected" | "link_only" | "card";
 
 export function fallbackWords(doc: Pick<ProviderDoc, "productName" | "syncs"> | null, status: ProviderStatus | null, reason: ProviderPanelReason): { title: string; body: string } {
-  const product = doc?.productName ?? status?.provider_name ?? "its provider";
+  const product = doc?.productName ?? status?.provider_name ?? t("deliverables.provider.itsProvider");
   // A thread's card: what it is in two short labels, never a sentence (its card's head carries Open).
-  if (reason === "card") return { title: product, body: doc?.syncs ? "Synced copy not pulled" : "External link" };
-  if (reason === "link_only") return { title: `Opens in ${product}`, body: `Pill links to this ${product === "Figma" ? "file" : "page"}. Open it in ${product} to see and edit it.` };
-  if (reason === "not_connected") return { title: `${product} isn't connected`, body: status?.connection_message ?? `Connect Google Workspace to pull a copy into Pill. You can still open it in ${product}.` };
-  return { title: `${product} can't show here`, body: `${product} doesn't open inside Pill here. Open it in ${product}, or pull a copy to work on it here.` };
+  if (reason === "card") return { title: product, body: doc?.syncs ? t("deliverables.provider.syncedCopyNotPulled") : t("deliverables.provider.externalLink") };
+  if (reason === "link_only") return { title: t("deliverables.provider.opensIn", { product }), body: t(product === "Figma" ? "deliverables.provider.linksFile" : "deliverables.provider.linksPage", { product }) };
+  if (reason === "not_connected") return { title: t("deliverables.provider.notConnectedTitle", { product }), body: status?.connection_message ?? t("deliverables.provider.connectFirst", { product }) };
+  return { title: t("deliverables.provider.cantShow", { product }), body: t("deliverables.provider.cantShowText", { product }) };
 }
 
 /** A refusal the hub sent (`{"code": …, "message": …}` as text), read back to its code and words. */
@@ -278,7 +281,7 @@ export function providerRefusal(e: unknown): { code: string; message: string } {
       // not the hub's JSON: its words as they are
     }
   }
-  return { code: "error", message: text || "That didn't work" };
+  return { code: "error", message: text || t("deliverables.provider.thatDidntWork") };
 }
 
 /** What a sync answered (`deliverables.provider_sync`). */

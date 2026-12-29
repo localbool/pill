@@ -11,6 +11,8 @@
 // worker, so nothing staged is touched by any of it.
 
 import { STALE_DOC, type FofficeOpened, type FofficeRendered } from "./fofficeProtocol";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export type FofficeErrorKind = "crashed" | "failed" | "closed";
 
@@ -190,7 +192,7 @@ export class FofficeClient {
     const [id, p] = head.value;
     if (p.timer !== null) return;
     p.timer = setTimeout(() => {
-      if (this.pending.has(id)) this.end(w, new FofficeError("crashed", "The Pages engine did not answer in time"));
+      if (this.pending.has(id)) this.end(w, new FofficeError("crashed", t("deliverables.engine.pagesNoAnswer")));
     }, this.timeoutMs);
   }
 

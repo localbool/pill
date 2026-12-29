@@ -606,7 +606,7 @@ const PENDING = `${MSGS}.querySelectorAll(':scope > article.me[data-pending]').l
 /** The message holding `mark` drawn at the end of the thread, followed there: never held at the top. */
 const AT_END = (mark) => `(() => { const s = ${STATE(mark)}; return s.meTop !== null && !s.anchor && s.gap <= 2 && !s.jump && s; })()`;
 /** The message holding `mark` held at the top of the screen, or parked there by its reply. */
-const AT_TOP = (mark) => `(() => { const s = ${STATE(mark)}; return s.anchor !== null && s.meTop !== null && s.meTop <= s.inset + 16 && s; })()`;
+const AT_TOP = (mark) => `(() => { const s = ${STATE(mark)}; return s.anchor !== null && s.anchor !== 'gliding' && s.meTop !== null && s.meTop <= s.inset + 16 && s; })()`;
 
 /**
  * What the hub tells the page, from here on given to it one message a frame, until a closed run of work is drawn in the
@@ -872,12 +872,15 @@ test("words sent with a comment are held at the top as any are, from Send throug
     await sayIn(app, first);
     await app.until(`(() => { const s = ${STATE(first)}; return s.anchor === 'parked' && !s.pending && s.jump; })()`, 60_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(STATE(first)))}`));
     const frames = await app.run(FRAMES_OFF);
-    const at = frames.findIndex((f) => f.anchor && f.meTop !== null);
+    // Taken there in one move first (`gliding`, thread/follow.ts): only ever up the screen.
+    const way = frames.filter((f) => f.anchor === "gliding" && f.meTop !== null);
+    assert.deepEqual(way.filter((f, i) => i > 0 && f.meTop > way[i - 1].meTop + 1), [], "on its way: only ever up");
+    const at = frames.findIndex((f) => f.anchor && f.anchor !== "gliding" && f.meTop !== null);
     assert.ok(at >= 0, `held: ${J(frames.slice(-3))}`);
     const since = frames.slice(at);
     // Its own box is at its place from the first frame it is held in (only its words come in moving, `me-in`).
     const top = since.at(-1).meTop;
-    assert.ok(since.some((f) => f.pend === true) && since.some((f) => f.pend === false), "seen as its bubble and as its copy");
+    assert.ok([...way, ...since].some((f) => f.pend === true) && since.some((f) => f.pend === false), "seen as its bubble and as its copy");
     assert.deepEqual(since.filter((f) => !f.anchor || f.meTop === null || Math.abs(f.meTop - top) > 2).slice(0, 3), [], `in one place throughout (${top})`);
     const parked = await app.run(STATE(first));
     assert.ok(parked.meTop <= parked.inset + 16, `at the top: ${J(parked)}`);

@@ -27,10 +27,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { pairPrecondition } from "./integrations-stand-in.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -155,6 +156,15 @@ test("a machine that is away does not hold a removal up, and says something stay
   assert.deepEqual(await A.disconnectAll("quickbooks", "icn_4", [{ id: "ipf_4" }]), earlier, "disconnected: the same");
   assert.equal(A.leftSays({ left: true, away: true }, "Studio", true), " Its sign-in is still on Studio, which is not connected.");
   assert.equal(A.leftSays({ left: false, away: false }, "Studio", true), "");
+  // A hosted server: an OAuth sign-in goes from the hub with its profile, and one with none left nothing, whatever a
+  // machine said. Only an API key is cleared by the hub's own answer, which is said.
+  const off = { left: true, away: true };
+  const kept = { left: true, away: false };
+  for (const auth of ["none", "remote_mcp_oauth"]) for (const r of [off, kept]) assert.equal(A.leftAfter({ tier: "remote", auth }, undefined, [{}], r, "this hub"), "", auth);
+  assert.equal(A.leftAfter({ tier: "remote", auth: "api_key_guided" }, undefined, [{}], kept, "this hub"), " Pill could not confirm its sign-in was removed from this hub.");
+  assert.equal(A.leftAfter({ tier: "plugin", auth: "none", raw: { runtime: { mode: "remote_mcp" } } }, undefined, [{}], off, "this hub"), "", "a member's own hosted plugin too");
+  assert.equal(A.leftAfter({ tier: "cli", auth: "api_key_guided" }, undefined, [{}], off, "Studio"), A.leftSays(off, "Studio", true), "on a machine, as before");
+  assert.equal(A.leftAfter({ tier: "cli", auth: "api_key_guided" }, undefined, [{}, {}], off, "Studio"), A.leftSays(off, "Studio", false));
   for (const f of ["Profile.tsx", "Detail.tsx"]) assert.doesNotMatch(source(`settings/integrations/${f}`), /which is not connected|on a machine that is not connected/, `${f}: the reason comes from leftSays`);
 });
 
@@ -1259,4 +1269,31 @@ test("Google Cloud and Firebase are listed where the hub offers their sign-in, a
 
   const older = await hub(key);
   assert.deepEqual([older.cold, older.flows()], [[null, null], ["api_key_guided", "api_key_guided"]], "a hub from before: its own key, once it says so");
+});
+
+// ------------------------------------------------------------------ itm_01MA86QCQHGGAMRJPJGMTV9AY8: pinned installs
+
+test("the catalog's pinned installs are read as the hub says them, and nothing is read where it says none", () => {
+  const raw = {
+    entries: [],
+    node_capabilities: {},
+    pinned_installs: [
+      { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1", integration_ids: ["dia"], plugin_id: "dev.pill.dia", pinned_version: "0.1.8", installed_version: "0.1.8", state: "current", failures: 0 },
+      { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA2", integration_ids: ["nextcloud-files", "nextcloud-talk"], plugin_id: "dev.pill.nextcloud", pinned_version: "2.0.0", state: "retrying", failures: 2, retry_in_secs: 118 },
+      { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA3", integration_ids: ["actionlint"], plugin_id: "dev.pill.actionlint", pinned_version: "1.7.7", state: "something-new", failures: -1, retry_in_secs: "soon" },
+      { node: "", integration_ids: ["x"], plugin_id: "dev.pill.x", pinned_version: "1" },
+      { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA4", integration_ids: ["y"], plugin_id: "dev.pill.y" },
+    ],
+  };
+  const got = A.readCatalogAnswer(raw).pinnedInstalls;
+  assert.deepEqual(got, [
+    { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1", integrationIds: ["dia"], pluginId: "dev.pill.dia", pinnedVersion: "0.1.8", installedVersion: "0.1.8", state: "current", failures: 0 },
+    { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA2", integrationIds: ["nextcloud-files", "nextcloud-talk"], pluginId: "dev.pill.nextcloud", pinnedVersion: "2.0.0", state: "retrying", failures: 2, retryInSecs: 118 },
+    { node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA3", integrationIds: ["actionlint"], pluginId: "dev.pill.actionlint", pinnedVersion: "1.7.7", state: "pending", failures: 0 },
+  ], "a row with no machine, folder or pin is dropped; a state not known reads as pending");
+  // A hub that keeps none (its reconciler off) or is from before: nothing, never "none installed".
+  assert.equal(A.readCatalogAnswer({ entries: [], node_capabilities: {} }).pinnedInstalls, undefined);
+  assert.equal("pinnedInstalls" in A.readCatalogAnswer({ entries: [], node_capabilities: {} }), false);
+  assert.deepEqual(A.readCatalogAnswer({ entries: [], node_capabilities: {}, pinned_installs: [] }).pinnedInstalls, []);
+  assert.equal(A.readPinnedInstalls({ not: "a list" }), undefined);
 });

@@ -71,10 +71,18 @@ async function key(app, key, code = key) {
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
 }
 
+/**
+ * A new discussion of `project`, or with none a new thread, its own composer up: never the one of the screen it leaves,
+ * which has a field of the same name and stays a moment, going away under what is typed next.
+ */
+async function startNew(app, project) {
+  await app.run(`__pill.go(${J({ project, screen: { kind: "new" } })})`);
+  await app.until(`!!document.querySelector('.th.fresh > .cmp #msg') && document.querySelector('.th.fresh #nt-t')?.textContent === ${J(project ? "New discussion" : "New thread")}`);
+}
+
 async function discussionOf(app) {
   const project = app.world.projects[0];
-  await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
-  await app.until(`!!document.querySelector('.comp #msg')`);
+  await startNew(app, project);
   return project;
 }
 
@@ -148,8 +156,7 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     assert.ok(bubble.includes("check the press kit") && !/rol_|"kind"|·/.test(bubble), bubble);
 
     step("outside any project the list is the models, each with its harness");
-    await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-    await app.until(`!!document.querySelector('.comp #msg')`);
+    await startNew(app, null);
     await typed(app, "@");
     await app.until(listOpen).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(state)}`); });
     assert.equal(await app.run(`document.querySelector('#msg').value`), "@");
@@ -164,9 +171,15 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     await app.until(`(${options}).includes('GPT-6 Sol')`, 15_000).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(options))}`); });
     assert.ok(!(await app.run(options)).includes("Opus 5.5"));
     assert.ok(await app.run(`(${optionsIn("Models")}).every((o) => o.querySelector('.pg') && o.querySelector('.pka')?.textContent)`), "each model shows its harness's mark and name");
-    // Matched by harness too.
-    await typed(app, "@codex");
-    await app.until(`(${options}).length >= 2 && (${options}).every((n) => n.startsWith('GPT'))`);
+    const harnesses = await app.run(`[...new Set((${optionsIn("Models")}).map((o) => o.querySelector('.pka').textContent))]`);
+    assert.ok(harnesses.includes("Claude") && harnesses.includes("ChatGPT") && !harnesses.some((h) => ["claude-code", "codex"].includes(h)), J(harnesses));
+    // Matched by harness too: by its name, and by its id.
+    for (const by of ["@chatgpt", "@codex"]) {
+      await typed(app, by);
+      await app.until(`(${options}).length >= 2 && (${options}).every((n) => n.startsWith('GPT'))`);
+    }
+    await typed(app, "@claude-code");
+    await app.until(`(${options}).includes('Haiku 5.5') && !(${options}).some((n) => n.startsWith('GPT'))`);
     await typed(app, "Compare @GPT-6 S");
     await app.until(`(${options})[0] === 'GPT-6 Sol'`);
     await key(app, "Tab");
@@ -302,8 +315,7 @@ test("@ lists the projects under their own group, in a discussion and outside an
     });
 
     step("outside any project: Models, then Projects");
-    await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-    await app.until(`!!document.querySelector('.comp #msg')`);
+    await startNew(app, null);
     await typed(app, "@");
     await app.until(listOpen).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(state)}`); });
     await app.until(`(${groups}).join() === 'Models,Projects'`).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(groups))}`); });
@@ -461,10 +473,11 @@ test("the @ list lines up with the composer's box on every screen it is on, a ta
         }
         const project = app.world.projects[0];
         // The project page and Home's threads are not drawn on a phone: a thread and a new discussion are its composers.
+        // Each screen's composer by that screen alone: the one it leaves stays a moment, its field of the same name.
         const screens = [
-          ["thread", { project, screen: { kind: "thread", id: app.world.threads[0] } }, ".th>.cmp"],
-          ["new discussion", { project, screen: { kind: "new" } }, ".cmp"],
-          ...(width <= 600 ? [] : [["project overview", { project, screen: { kind: "none" } }, ".main.dk>.cmp"], ["home threads", { project: null, screen: { kind: "none" } }, ".cmp"]]),
+          ["thread", { project, screen: { kind: "thread", id: app.world.threads[0] } }, ".th:not(.fresh,.home-th)>.cmp"],
+          ["new discussion", { project, screen: { kind: "new" } }, ".th.fresh>.cmp"],
+          ...(width <= 600 ? [] : [["project overview", { project, screen: { kind: "none" } }, ".main.dk>.cmp"], ["home threads", { project: null, screen: { kind: "none" } }, ".th.home-th>.cmp"]]),
         ];
         for (const mode of ["ink", "paper"]) {
           await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });

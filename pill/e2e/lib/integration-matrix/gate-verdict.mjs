@@ -8,8 +8,8 @@
 // the id `*`, `rows-unreadable`, is never waived): a line with `*` in its id is a bad file. Only a breach a tier's
 // report names can be waived: a tier that crashed (exit 2), wrote no report, or had a cell that could not run fails
 // the gate whatever the file says. A breach that says a check did not run (UNWAIVABLE: `harness_crash`,
-// `profile_row_unreadable`, `harness`, `rows-unreadable`) is never waived either: a waiver line naming one is a bad
-// file (exit 2).
+// `profile_row_unreadable`, `harness`, `rows-unreadable`, `what-runs-missing`, `browser-choice-missing`) is never waived
+// either: a waiver line naming one is a bad file (exit 2).
 //
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --out DIR --decision '<json>' \
 //     [--seatbelt-smoke pass|fail] [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] \
@@ -62,6 +62,7 @@ import { fileURLToPath } from "node:url";
 import { CELLS, coverageOf, gateBlocking, manifests, uiPlan } from "../../integration-connect-ui-matrix.mjs";
 import { heldBack, loadCatalog, runsOn, trackOf } from "./catalog.mjs";
 import { visibleBuiltIns } from "./gate-paths.mjs";
+import { noteLine } from "./verdict.mjs";
 
 const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
 
@@ -82,10 +83,11 @@ const LINE = /^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9_.-]+$/;
 
 /**
  * Breaches that say a check did not run, never a known product bug: Tier 1's `harness_crash` and
- * `profile_row_unreadable`, Tier 2's `harness` and `rows-unreadable`. No waiver file may name one, and no verdict
- * subtracts one.
+ * `profile_row_unreadable`, Tier 2's `harness`, `rows-unreadable`, and `what-runs-missing` and `browser-choice-missing`
+ * (a parent's page or sheet not read, so whether it offers a child no machine can run is not known). No waiver file may
+ * name one, and no verdict subtracts one.
  */
-export const UNWAIVABLE = new Set(["harness_crash", "profile_row_unreadable", "harness", "rows-unreadable"]);
+export const UNWAIVABLE = new Set(["harness_crash", "profile_row_unreadable", "harness", "rows-unreadable", "what-runs-missing", "browser-choice-missing"]);
 
 /** Whether a breach's kind (Tier 1) or code (Tier 2) can never be waived. */
 export const isUnwaivable = (kind) => UNWAIVABLE.has(String(kind ?? ""));
@@ -125,12 +127,12 @@ const readJson = (file) => {
   }
 };
 
-/** One tier's breaches from its report: `{ breaches: [{ id, kind, cell? }], unwaivable: [why] }`. */
+/** One tier's breaches from its report: `{ breaches: [{ id, kind, cell?, note? }], unwaivable: [why] }`. */
 export function tierBreaches(tier, report) {
   if (!report) return { breaches: [], unwaivable: ["its report could not be read"] };
   if (tier === "tier1") {
     if (!report.gate || !Array.isArray(report.gate.breaches)) return { breaches: [], unwaivable: ["its report has no gate section"] };
-    return { breaches: report.gate.breaches.map((b) => ({ id: b.id, kind: b.kind, severity: b.severity })), unwaivable: [] };
+    return { breaches: report.gate.breaches.map((b) => ({ id: b.id, kind: b.kind, severity: b.severity, ...(b.note ? { note: noteLine(b.note) } : {}) })), unwaivable: [] };
   }
   const failed = (report.cells ?? []).filter((c) => c.error).map((c) => `cell ${c.cell} could not run: ${String(c.error).slice(0, 200)}`);
   return { breaches: gateBlocking(report.records ?? []).map((b) => ({ id: b.id, kind: b.code, severity: b.sev, cell: b.cell })), unwaivable: failed };
@@ -175,7 +177,7 @@ function gaps(c) {
 
 // ------------------------------------------------------------------ the verdict
 
-/** Groups breaches by `id:kind`: `[{ key, id, kind, count, cells? }]`. */
+/** Groups breaches by `id:kind`: `[{ key, id, kind, count, cells?, notes? }]`. */
 function group(list) {
   const by = new Map();
   for (const b of list) {
@@ -183,6 +185,7 @@ function group(list) {
     const g = by.get(key) ?? { key, id: b.id, kind: b.kind, severity: b.severity, count: 0 };
     g.count++;
     if (b.cell) (g.cells ??= []).includes(b.cell) || g.cells.push(b.cell);
+    if (b.note) (g.notes ??= []).includes(b.note) || g.notes.push(b.note);
     by.set(key, g);
   }
   return [...by.values()].sort((a, b) => a.key.localeCompare(b.key));
@@ -208,6 +211,16 @@ export function judgeTier(tier, code, report, waivers = new Set(), expected = nu
   const fresh = all.filter((g) => !waives(g));
   const crashed = unwaivable.length > 0 || fresh.some((g) => isUnwaivable(g.kind));
   return { exit: code, pass: !unwaivable.length && !fresh.length, crashed, unwaivable, waived, new_breaches: fresh, ...(covered ? { coverage: covered } : {}) };
+}
+
+/**
+ * The new breaches as the gate's log says them: every one of Tier 1, with its reason (a redirect's status and target),
+ * as a failed job may leave no report behind; of Tier 2, whose cells repeat it, the first `most`.
+ */
+export function newBreachLines(fresh, most = 20) {
+  const say = (b) => `new: ${b.tier} ${b.key}${b.cells ? ` (${b.cells.join(", ")})` : ""}${b.notes ? `: ${b.notes.join("; ")}` : ""}`;
+  const ui = fresh.filter((b) => b.tier !== "tier1");
+  return [...fresh.filter((b) => b.tier === "tier1").map(say), ...ui.slice(0, most).map(say), ...(ui.length > most ? [`new: tier2 … ${ui.length - most} more in gate.json`] : [])];
 }
 
 /** gate.json: the decision, the Seatbelt smoke's verdict where it ran, each tier's verdict, the waived and new breaches across tiers, and the result. */
@@ -571,7 +584,7 @@ export function main(argv = process.argv.slice(2)) {
   const t = Object.entries(g.tiers).map(([k, v]) => `${k} exit ${v.exit}${v.waived.length ? ` (${v.waived.length} waived)` : ""}${v.new_breaches.length ? ` ${v.new_breaches.length} new` : ""}${v.unwaivable.length ? ` ${v.unwaivable.length} unwaivable` : ""}${v.coverage ? ` (tried ${v.coverage.swept}/${v.coverage.expected})` : ""}`);
   if (g.checks.seatbelt_smoke) t.unshift(`seatbelt smoke ${g.checks.seatbelt_smoke.status}`);
   console.log(`connect gate: ${g.pass ? "PASS" : "FAIL"}${t.length ? ` · ${t.join(" · ")}` : ""}${g.error ? ` · ${g.error}` : ""} · ${join(out, "gate.json")}`);
-  if (!g.pass) for (const b of g.new_breaches.slice(0, 20)) console.error(`[connect-gate] new: ${b.tier} ${b.key}${b.cells ? ` (${b.cells.join(", ")})` : ""}`);
+  if (!g.pass) for (const line of newBreachLines(g.new_breaches)) console.error(`[connect-gate] ${line}`);
   for (const [tier, v] of Object.entries(g.tiers)) for (const why of v.unwaivable) console.error(`[connect-gate] did not run: ${tier} ${why}`);
   return g.exit;
 }

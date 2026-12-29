@@ -22,7 +22,9 @@ import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { vaultLockedBy, vaultLockOn } from "../asks/vaultLocked";
 import type { Proof } from "../secret-form/VaultPassword";
-import { vaultRefusal } from "../secret-form/vaultWords";
+import { vaultRefusal } from "../secret-form/early";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 export { vaultLockOn };
 
@@ -252,7 +254,7 @@ export async function vaultReadOne(name: string, args: Record<string, unknown>, 
 
 export type Did<T = object> = ({ ok: true } & T) | { ok: false; why: string; wrong: boolean };
 
-const NOT_REACHED = "Not sent. Enter it again";
+const NOT_REACHED = () => t("fleet.vaultLock.notSentEnterAgain");
 
 async function ask<T extends object>(name: string, args: Record<string, unknown>, fallback: string, took: (out: Record<string, unknown>) => T): Promise<Did<T>> {
   try {
@@ -262,7 +264,7 @@ async function ask<T extends object>(name: string, args: Record<string, unknown>
     const no = vaultRefusal(reason);
     return { ok: false, why: no.words || plainWords(reason, fallback) || fallback, wrong: no.why === "wrong" };
   } catch {
-    return { ok: false, why: NOT_REACHED, wrong: false };
+    return { ok: false, why: NOT_REACHED(), wrong: false };
   }
 }
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -273,13 +275,13 @@ const GONE = { ok: false, why: "", wrong: false } as const;
 export async function unlockVault(proof: Proof, stop?: AbortSignal): Promise<Did> {
   const g = gen;
   const h = hubs;
-  const did = await ask("vault.settings_unlock", { ...proof }, "Not unlocked", (out) => ({ token: text(out.settings_token) }));
+  const did = await ask("vault.settings_unlock", { ...proof }, t("fleet.vaultLock.notUnlocked"), (out) => ({ token: text(out.settings_token) }));
   if (h !== hubs) return GONE;
   if (!did.ok) return did;
   // Locked while it was on its way, or given up on: it stays locked, here and at the hub.
   const late = g !== gen || !!stop?.aborted;
   if (late) giveBack(did.token);
-  if (late || !did.token) return { ok: false, why: "Not unlocked", wrong: false };
+  if (late || !did.token) return { ok: false, why: t("fleet.vaultLock.notUnlocked"), wrong: false };
   hold(did.token);
   return { ok: true };
 }
@@ -320,7 +322,7 @@ export const setVaultPassword = (password: string, stop?: AbortSignal): Promise<
   changing(async () => {
     const g = gen;
     const h = hubs;
-    const did = await ask("vault.password_enable", { password }, "Not set", (out) => ({ recoveryKey: text(out.recovery_key), token: text(out.settings_token) }));
+    const did = await ask("vault.password_enable", { password }, t("fleet.vaultLock.notSet"), (out) => ({ recoveryKey: text(out.recovery_key), token: text(out.settings_token) }));
     if (h !== hubs) return GONE;
     if (!did.ok) return did;
     if (g === gen && !stop?.aborted) hold(did.token);
@@ -341,7 +343,7 @@ export const changeVaultPassword = (current: Proof, next: string, rotate: boolea
     const g = gen;
     const h = hubs;
     const was = held;
-    const did = await ask("vault.password_change", { ...by, new_password: next, rotate_recovery_key: rotate }, "Not changed", (out) => ({ recoveryKey: text(out.recovery_key) }));
+    const did = await ask("vault.password_change", { ...by, new_password: next, rotate_recovery_key: rotate }, t("fleet.vaultLock.notChanged"), (out) => ({ recoveryKey: text(out.recovery_key) }));
     if (h !== hubs) return GONE;
     if (!did.ok || g !== gen) return did;
     const again = stop?.aborted ? null : await unlockVault({ password: next }, stop);
@@ -353,21 +355,21 @@ export const changeVaultPassword = (current: Proof, next: string, rotate: boolea
   }, stop);
 
 /** Turns the Vault password off: every item is as it was before one was set. */
-export const turnOffVaultPassword = (proof: Proof): Promise<Did> => ask("vault.password_disable", { ...proof }, "Not turned off", () => ({}));
+export const turnOffVaultPassword = (proof: Proof): Promise<Did> => ask("vault.password_disable", { ...proof }, t("fleet.vaultLock.notTurnedOff"), () => ({}));
 
 /** Whether a link on a channel may unlock an item. */
 export async function allowChannelUnlock(on: boolean): Promise<true | string> {
   try {
     const a = await vaultSend("vault.password_set_options", { channels_may_unlock: on }).answer;
-    return a.ok ? true : plainWords((a as { reason?: unknown }).reason, "Not saved") || "Not saved";
+    return a.ok ? true : plainWords((a as { reason?: unknown }).reason, t("fleet.vaultLock.notSaved")) || t("fleet.vaultLock.notSaved");
   } catch {
-    return "Not saved";
+    return t("fleet.vaultLock.notSaved");
   }
 }
 
 /** One ask's part answered with the password (`vault.unlock_for_ask`), or said no to: unlocked for its thread, once. */
 export async function unlockForAsk(ask_: string, part: string, how: Proof | { deny: true }, rev: { expect_rev?: number }): Promise<Did & { changed?: boolean }> {
-  const fallback = "deny" in how ? "Not sent" : "Not unlocked";
+  const fallback = "deny" in how ? t("fleet.vaultLock.notSent") : t("fleet.vaultLock.notUnlocked");
   try {
     const a = await send("vault.unlock_for_ask", { ask: ask_, part, ...how, ...rev }).answer;
     if (a.ok) return { ok: true };
@@ -375,6 +377,6 @@ export async function unlockForAsk(ask_: string, part: string, how: Proof | { de
     const no = vaultRefusal(reason);
     return { ok: false, why: no.words || plainWords(reason, fallback) || fallback, wrong: no.why === "wrong", changed: no.why === "changed" };
   } catch {
-    return { ok: false, why: "deny" in how ? "Not sent" : NOT_REACHED, wrong: false };
+    return { ok: false, why: "deny" in how ? t("fleet.vaultLock.notSent") : NOT_REACHED(), wrong: false };
   }
 }

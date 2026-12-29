@@ -5,6 +5,9 @@
 // each id once) so a thread's cards never read one by one. The hub decides what a state is; this only says it. Pure:
 // the store is handed its read, its clock and its timer.
 
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
+
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const o = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -114,17 +117,17 @@ export function readSignatureStatuses(raw: unknown): SignatureStatus[] {
 export function signatureWord(status: SignatureState): string {
   switch (status) {
     case "created":
-      return "Draft";
+      return t("deliverables.sign.draft");
     case "sent":
-      return "Sent";
+      return t("deliverables.sign.sent");
     case "delivered":
-      return "Delivered";
+      return t("deliverables.sign.delivered");
     case "signed":
-      return "Signed";
+      return t("deliverables.sign.signed");
     case "declined":
-      return "Declined";
+      return t("deliverables.sign.declined");
     case "voided":
-      return "Voided";
+      return t("deliverables.sign.voided");
   }
 }
 
@@ -157,19 +160,19 @@ export function signerCountWord(st: Pick<SignatureStatus, "signedCount" | "signe
 /** A signer's state, as its pill says it. */
 export function signerStateWord(status: string): { word: string; tone: SignatureTone } {
   if (!status) return { word: "", tone: "quiet" };
-  if (signerDone(status)) return { word: "Signed", tone: "ok" };
-  if (status === "declined") return { word: "Declined", tone: "fault" };
-  if (status === "autoresponded") return { word: "Bounced", tone: "fault" };
-  if (status === "sent") return { word: "Sent", tone: "quiet" };
-  if (status === "delivered") return { word: "Opened", tone: "quiet" };
-  if (status === "created") return { word: "Waiting", tone: "quiet" };
+  if (signerDone(status)) return { word: t("deliverables.sign.signed"), tone: "ok" };
+  if (status === "declined") return { word: t("deliverables.sign.declined"), tone: "fault" };
+  if (status === "autoresponded") return { word: t("deliverables.sign.bounced"), tone: "fault" };
+  if (status === "sent") return { word: t("deliverables.sign.sent"), tone: "quiet" };
+  if (status === "delivered") return { word: t("deliverables.sign.opened"), tone: "quiet" };
+  if (status === "created") return { word: t("deliverables.sign.waiting"), tone: "quiet" };
   return { word: status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " "), tone: "quiet" };
 }
 
 /** What the trigger is called for a reader: its state and its count, never an id. */
 export function signatureLabel(st: SignatureStatus): string {
   const n = signerCountWord(st);
-  return `Signature, ${signatureWord(st.status)}${n ? `, ${st.signedCount} of ${st.signerCount} signed` : ""}`;
+  return t("deliverables.sign.label", { state: signatureWord(st.status), count: n ? t("deliverables.sign.signedOf", { n: String(st.signedCount), of: String(st.signerCount) }) : "" });
 }
 
 /** The token the thread's Deliverables and files list appends for a file: its state word alone. */

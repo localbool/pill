@@ -2,6 +2,8 @@
 // state and an event give the next state.
 
 import type { TerminalEvent } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { REMOTE_OFF, isGone } from "./reasons";
 import type { Hold } from "./registry";
 
@@ -27,7 +29,7 @@ export const paneOf = (session: { exited: boolean; exit_code?: number }, catchin
 });
 
 /** `p` after an event of its terminal. */
-export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
+export function paneAfter(p: Pane, k: TerminalEvent["event"] | { kind: "output" }): Pane {
   switch (k.kind) {
     case "exit":
       return { ...p, exited: { code: k.exit_code, ...(k.signal ? { signal: k.signal } : {}) } };
@@ -55,9 +57,9 @@ export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
 
 /** How an ended one is said: its signal, its exit code, or Closed. `clean`: it ended well, or was closed. */
 export function exitOf(x: NonNullable<Pane["exited"]>): { word: string; icon: string; clean: boolean } {
-  if (x.signal) return { word: `Signal ${x.signal}`, icon: "i-fault", clean: false };
-  if (x.code === null) return { word: "Closed", icon: "i-term", clean: true };
-  return { word: `Exited ${x.code}`, icon: x.code === 0 ? "i-check" : "i-fault", clean: x.code === 0 };
+  if (x.signal) return { word: t("terminal.view.signal", { signal: x.signal }), icon: "i-fault", clean: false };
+  if (x.code === null) return { word: t("terminal.reason.closed"), icon: "i-term", clean: true };
+  return { word: t("terminal.view.exited", { code: String(x.code) }), icon: x.code === 0 ? "i-check" : "i-fault", clean: x.code === 0 };
 }
 
 /** `p` after its first subscribe was refused: over for the three reasons that are, else a matter of time. */

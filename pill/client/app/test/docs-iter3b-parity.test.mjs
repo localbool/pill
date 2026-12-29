@@ -20,6 +20,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
@@ -36,7 +38,7 @@ const [W, JR, S, O, D] = await loadMany([
   "deliverables/office/docModel",
 ]);
 
-const raw = (name) => readFileSync(resolve(OFFICE, name), "utf8");
+const raw = (name) => saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, name), "utf8"), { tr: "" }));
 const code = (name) =>
   raw(name)
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -659,7 +661,7 @@ describe("Iter 3B · the view, read as source", () => {
     assert.match(src, /if \(now && now\.block === b\.block_index && now\.row === r && now\.col === c\) commitCell\(\);/);
     assert.match(src, /const ops = tableRowOps\("insert", at\.block, rows, rows\);/, "a row appended at the end");
     assert.match(src, /data-cell=\{`\$\{r\}:\$\{c\}`\}/);
-    assert.match(src, /title=\{editable\(\) && !kept\(\) && cell\(\)\.readOnly \? KEPT_WORDS : undefined\}/, "the kept words only on a cut or absent cell");
+    assert.match(src, /title=\{editable\(\) && !kept\(\) && cell\(\)\.readOnly \? keptWords\(\) : undefined\}/, "the kept words only on a cut or absent cell");
     assert.match(src, /<table class="dlv-doc-table" style=\{font\(\)\} dir=/);
   });
 

@@ -65,23 +65,45 @@ pub const ROUTINE_FOLD_MAX: usize = 64;
 /// Gate skips in a day after which a routine is taken to be in a storm:
 /// it turns off and asks.
 pub const ROUTINE_SKIPS_MAX_PER_DAY: u32 = 2_000;
-/// Environment names a script is never given, whatever it asks: what a
-/// shell, a loader or an interpreter reads to change what runs.
+/// Environment names a script is never given, whatever it asks and in any
+/// case (Windows reads `Path` as `PATH`): what a shell, a loader or an
+/// interpreter reads to change what runs. Not where a script's traffic goes
+/// or which certificates it trusts (`HTTPS_PROXY`, `SSL_CERT_FILE`), which
+/// one may need. The client's form refuses the same (`ENV_DENIED` in
+/// `runs/target.ts`, held to this by a test).
 pub const ROUTINE_ENV_DENIED: &[&str] = &[
     "PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "IFS",
     "NODE_OPTIONS", "NODE_PATH", "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH",
     "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS", "GIT_ASKPASS",
     "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
-    "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH",
+    // Commands git, `less` and `gh` run, as `PAGER` and `EDITOR` are.
+    "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER",
+    // Windows' own shell, what it runs for a bare name, and where PowerShell
+    // (which runs a job there) loads modules from, `-NoProfile` or not.
+    "COMSPEC", "PATHEXT", "PSMODULEPATH",
+    // Code other runtimes load before the program's own.
+    "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "GEM_HOME", "GEM_PATH",
+    // Turn a Bun-compiled program into `bun`, and an Electron app into `node`.
+    "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE",
+    // OpenSSL's configuration, which names modules to load, and where they are.
+    "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
+    // Where glibc loads the code from that converts text (`iconv`).
+    "GCONV_PATH",
     // Names a shell keeps read-only (bash run as `sh`): exporting one stops
     // the shell before anything it was given is cleaned up.
     "PPID", "UID", "EUID", "BASH_VERSINFO",
 ];
 /// Prefixes of environment names a script is never given, for the same
 /// reason: a loader's (`LD_`, `DYLD_`), an interpreter's own (`PYTHON`,
-/// `RUBY`, `PERL5`), git's configuration (`GIT_CONFIG_`), and pill.dev's
-/// own (`PILL_`, which the node sets for every script).
-pub const ROUTINE_ENV_DENIED_PREFIXES: &[&str] = &["LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", ROUTINE_ENV_OWN_PREFIX];
+/// `RUBY`, `PERL5`), git's configuration (`GIT_CONFIG_`), what Lua reads
+/// ahead of the plain names (`LUA_INIT_5_4`), Bun's debugger, which loads code
+/// too (`BUN_INSPECT`, `BUN_INSPECT_PRELOAD`), npm's configuration, which
+/// names the shell and the code it runs (`NPM_CONFIG_SCRIPT_SHELL`), and
+/// pill.dev's own (`PILL_`, which the node sets for every script).
+pub const ROUTINE_ENV_DENIED_PREFIXES: &[&str] = &[
+    "LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT", "NPM_CONFIG_", ROUTINE_ENV_OWN_PREFIX,
+];
 /// The prefix of the names pill.dev sets for a script itself
 /// (`PILL_ROUTINE_ID` and the rest).
 pub const ROUTINE_ENV_OWN_PREFIX: &str = "PILL_";
@@ -379,8 +401,9 @@ fn shell_quoted(arg: &str) -> String {
 }
 
 /// Checks a list of environment names a script is given: each a plain
-/// identifier (`GITHUB_TOKEN`), never a value, none twice, at most
-/// [`ROUTINE_ENV_KEYS_MAX`].
+/// identifier (`GITHUB_TOKEN`), never a value, none twice in any case
+/// (Windows reads `gh_token` as `GH_TOKEN`, so one would silently win), at
+/// most [`ROUTINE_ENV_KEYS_MAX`].
 pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
     if keys.len() > ROUTINE_ENV_KEYS_MAX {
         return Err(format!("a script is given at most {ROUTINE_ENV_KEYS_MAX} environment names"));
@@ -396,13 +419,16 @@ pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
                 key.chars().take(40).collect::<String>()
             ));
         }
-        if key.starts_with(ROUTINE_ENV_OWN_PREFIX) {
+        // In any case: Windows reads `Path` as `PATH`, and npm reads
+        // `npm_config_*` everywhere.
+        let upper = key.to_ascii_uppercase();
+        if upper.starts_with(ROUTINE_ENV_OWN_PREFIX) {
             return Err(format!("`{key}`: an environment name may not start with {ROUTINE_ENV_OWN_PREFIX}, which pill.dev sets itself"));
         }
-        if ROUTINE_ENV_DENIED.contains(&key.as_str()) || ROUTINE_ENV_DENIED_PREFIXES.iter().any(|prefix| key.starts_with(prefix)) {
+        if ROUTINE_ENV_DENIED.contains(&upper.as_str()) || ROUTINE_ENV_DENIED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) {
             return Err(format!("`{key}` changes what a shell or loader runs: a script is never given it"));
         }
-        if keys[..i].contains(key) {
+        if keys[..i].iter().any(|other| other.eq_ignore_ascii_case(key)) {
             return Err(format!("`{key}` is named twice"));
         }
     }
@@ -411,7 +437,8 @@ pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
 
 /// Checks the environment variables a program (a routine's, or a job's) is
 /// given a kept secret under by another name (`env_secrets`: each
-/// variable's name to the secret's): no name both there and in `env_keys`,
+/// variable's name to the secret's): no name both there and in `env_keys`
+/// (in any case, as Windows reads them),
 /// every name as [`validate_env_keys`] checks them all together (at most
 /// [`ROUTINE_ENV_KEYS_MAX`] in all), and each secret named as a kept one
 /// is ([`crate::ask::secret_name_ok`]), never one the hub keeps for itself
@@ -420,7 +447,7 @@ pub fn validate_env_secrets(env_keys: &[String], env_secrets: &BTreeMap<String, 
     if env_secrets.is_empty() {
         return validate_env_keys(env_keys);
     }
-    if let Some(both) = env_secrets.keys().find(|key| env_keys.contains(key)) {
+    if let Some(both) = env_secrets.keys().find(|key| env_keys.iter().any(|other| other.eq_ignore_ascii_case(key))) {
         return Err(format!("`{both}` is in both `env_keys` and `env_secrets`: name each variable once"));
     }
     let all: Vec<String> = env_keys.iter().chain(env_secrets.keys()).cloned().collect();
@@ -1024,12 +1051,13 @@ pub const TRIGGER_POLL_TIMEOUT_MS: u64 = 120_000;
 /// The longest a rate limit (`Retry-After`) may hold a poll back.
 pub const TRIGGER_RETRY_AFTER_MOST_SECS: u64 = 3_600;
 
-/// One of an integration's `triggers[]`, run on the node that keeps its
-/// profile: each event sets the routine off.
+/// One of an integration's `triggers[]`, run by its profile's node or the
+/// hub: each event sets the routine off.
 ///
-/// A supervised outbound `stream` or a cursor `poll`, never a webhook. Each
-/// event comes wrapped ([`NormalizedTriggerEvent`]) and debounces like a
-/// watcher's line.
+/// The hub polls a hosted server's (`remote_mcp`), whose sign-in it holds;
+/// any other runs on the node that keeps its profile. A supervised outbound
+/// `stream` or a cursor `poll`, never a webhook. Each event comes wrapped
+/// ([`NormalizedTriggerEvent`]) and debounces like a watcher's line.
 ///
 /// Rollback: a hub from before `params` and `match_filter` reads neither,
 /// and writes the row back without them at the routine's next change. So one
@@ -1857,6 +1885,12 @@ mod tests {
         assert!(validate_env_keys(&["TOKEN=abc".into()]).is_err());
         assert!(validate_env_keys(&["ghp_abc def".into()]).is_err());
         assert!(validate_env_keys(&["A".into(), "A".into()]).is_err());
+        // Nor twice in another case: Windows reads both as one.
+        for twice in [["GH_TOKEN", "gh_token"], ["gh_token", "GH_TOKEN"], ["Gh_Token", "gH_tOKEN"]] {
+            let why = validate_env_keys(&twice.map(str::to_owned)).unwrap_err();
+            assert_eq!(why, format!("`{}` is named twice", twice[1]));
+        }
+        assert!(validate_env_keys(&["GH_TOKEN".into(), "gh_token_2".into()]).is_ok());
         let many: Vec<String> = (0..=ROUTINE_ENV_KEYS_MAX).map(|i| format!("K{i}")).collect();
         assert!(validate_env_keys(&many).is_err());
     }
@@ -2083,8 +2117,13 @@ mod tests {
         // One variable in both: refused, naming it.
         let both = validate_env_secrets(&["GH_TOKEN".into()], &map(&[("GH_TOKEN", "github-token")])).unwrap_err();
         assert!(both.contains("both `env_keys` and `env_secrets`"), "{both}");
+        // In another case too, and two of `env_secrets` alone.
+        let both = validate_env_secrets(&["GH_TOKEN".into()], &map(&[("gh_token", "github-token")])).unwrap_err();
+        assert!(both.contains("`gh_token` is in both `env_keys` and `env_secrets`"), "{both}");
+        let twice = validate_env_secrets(&[], &map(&[("GH_TOKEN", "github-token"), ("gh_token", "other-token")])).unwrap_err();
+        assert!(twice.contains("`gh_token` is named twice"), "{twice}");
         // The variable's name: the same deny-list.
-        for bad in ["PATH", "LD_PRELOAD", "PILL_JOB", "NODE_OPTIONS", "GIT_SSH_COMMAND", "1X", "A-B"] {
+        for bad in ["PATH", "LD_PRELOAD", "GCONV_PATH", "PILL_JOB", "NODE_OPTIONS", "GIT_SSH_COMMAND", "1X", "A-B"] {
             assert!(validate_env_secrets(&[], &map(&[(bad, "github-token")])).is_err(), "{bad}");
         }
         // The secret's name: a kept one's, never the hub's own.
@@ -2102,13 +2141,39 @@ mod tests {
         for key in ["PATH", "HOME", "LD_PRELOAD", "LD_ANYTHING", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "IFS", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONINSPECT", "RUBYOPT", "PERL5OPT", "PERL5DB", "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "SHELL", "USER",
             "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_GLOBAL",
             "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
-            "PPID", "UID", "EUID", "BASH_VERSINFO"] {
+            "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
+            "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "DOTNET_STARTUP_HOOKS", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
+            "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "CLASSPATH", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "LESSOPEN", "LESSCLOSE", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+            "BROWSER", "GH_BROWSER", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE", "COMSPEC", "PATHEXT", "PSMODULEPATH", "NPM_CONFIG_SCRIPT_SHELL", "NPM_CONFIG_USERCONFIG"] {
             assert!(validate_env_keys(&[key.to_owned()]).is_err(), "{key}");
         }
+        // In any case: every name and prefix of the lists, and as Windows
+        // and npm write them.
+        let listed = ROUTINE_ENV_DENIED.iter().map(|name| (*name).to_owned()).chain(ROUTINE_ENV_DENIED_PREFIXES.iter().map(|prefix| format!("{prefix}X")));
+        for name in listed {
+            assert_eq!(name, name.to_ascii_uppercase(), "the lists are upper case, as they are compared");
+            assert!(validate_env_keys(std::slice::from_ref(&name)).is_err(), "{name}");
+            assert!(validate_env_keys(&[name.to_ascii_lowercase()]).is_err(), "{name} in lower case");
+        }
+        for key in ["Path", "ComSpec", "PathExt", "PSModulePath", "ld_preload", "Ld_Preload", "lua_path_5_4", "npm_config_script_shell"] {
+            let why = validate_env_keys(&[key.to_owned()]).unwrap_err();
+            assert!(why.contains(&format!("`{key}` changes what a shell or loader runs")), "{why}");
+            assert!(validate_env_secrets(&[], &BTreeMap::from([(key.to_owned(), "github-token".to_owned())])).is_err(), "{key}");
+        }
         // pill.dev's own names, said plainly.
-        let own = validate_env_keys(&["PILL_TOKEN".to_owned()]).unwrap_err();
-        assert!(own.contains("may not start with PILL_"), "{own}");
+        for key in ["PILL_TOKEN", "pill_job"] {
+            let own = validate_env_keys(&[key.to_owned()]).unwrap_err();
+            assert!(own.contains("may not start with PILL_"), "{own}");
+        }
+        // Names that only share a word with one refused.
+        for key in ["BROWSER_USE_API_KEY", "GEM_HOST_API_KEY", "NPM_TOKEN", "ELECTRON_MIRROR", "github_token", "User_Name"] {
+            assert_eq!(validate_env_keys(&[key.to_owned()]), Ok(()), "{key}");
+        }
         assert!(validate_env_keys(&["GITHUB_TOKEN".into(), "HOMEBREW_GITHUB_API_TOKEN".into()]).is_ok());
+        // Where its traffic goes and what it trusts are a script's to be given.
+        for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "https_proxy", "no_proxy"] {
+            assert_eq!(validate_env_keys(&[key.to_owned()]), Ok(()), "{key}");
+        }
     }
 
     #[test]

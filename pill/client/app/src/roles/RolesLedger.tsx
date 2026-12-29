@@ -15,8 +15,8 @@ import type { Row } from "@pill/sync";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/solid/meter";
 import { useModel } from "../model";
-import { back, discussBrief, go, hashOf, phone, place } from "../route";
-import { backLabel } from "../shell/backLabel";
+import { discussBrief, go, hashOf, phone, place } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { plainWords } from "../shell/refusals";
 import { send } from "../sync";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
@@ -40,6 +40,9 @@ import { inheritedParts } from "./where";
 import { FailoverBadge } from "../thread/FailoverBadge";
 import type { Inherited } from "./where";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
+import { joinList, labelled } from "../i18n/join";
 
 /** Live role stages at once: the rest stay cached stills until hovered or focused. */
 const LIVE_ROLES = 6;
@@ -77,7 +80,7 @@ export function RolesLedger(props: { project: string }): JSX.Element {
   });
   // A role just made: its stage plays the spawn clip once.
   const [made, setMade] = createSignal<string | null>(null);
-  const where = () => str(m.projects().find((p) => p.id === props.project)?.name) || "This project";
+  const where = () => str(m.projects().find((p) => p.id === props.project)?.name) || t("roles.thisProject");
   // One read of the places a run can start for the whole screen, shared by every row, a role's page and the sheet.
   const targets = useTargets(() => ({ project: props.project }));
   const inherited = createMemo(() => inheritedParts(targets(), m.projects().find((p) => p.id === props.project), m.workspace()));
@@ -147,23 +150,18 @@ export function RolesLedger(props: { project: string }): JSX.Element {
   const actions = () => (
     <span class="rlp-acts">
       <button type="button" class="btn rx-act" onClick={discuss}>
-        Discuss with Hive
+        {t("roles.discussWithHive")}
       </button>
       <button type="button" class="btn rl-add rx-act" onClick={() => setAdding({ from: null })}>
-        Add manually
+        {t("roles.addManually")}
       </button>
     </span>
-  );
-  const backTo = () => (
-    <button type="button" class="ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-      <Ic i="i-back" />
-    </button>
   );
   /** A role's name in the bar, with what else is done to it at the bar's end. */
   const named = () => (
     <>
       <h1 id="rl-h" class={phone() ? "tt who rp-name" : "rp-name"} tabindex="-1">
-        <bdi>{open() ? cap(str(open()!.name)) : "Role"}</bdi>
+        <bdi>{open() ? cap(str(open()!.name)) : t("roles.w.role")}</bdi>
       </h1>
       <SyncChromeStatus />
       {/* Each role's own: why one was not removed is never said on another's page. */}
@@ -182,16 +180,17 @@ export function RolesLedger(props: { project: string }): JSX.Element {
               when={!phone()}
               fallback={
                 <header class="pgh">
-                  {backTo()}
+                  <ScreenTrail />
                   <h1 class="tt who" id="rl-h">
-                    Roles
+                    {t("roles.title")}
                   </h1>
                   <SyncChromeStatus />
                 </header>
               }
             >
               <header class="mh">
-                <h1 id="rl-h">Roles</h1>
+                <ScreenTrail />
+                <h1 id="rl-h">{t("roles.title")}</h1>
                 <SyncChromeStatus />
                 <Show when={!cramped()}>{actions()}</Show>
               </header>
@@ -202,21 +201,21 @@ export function RolesLedger(props: { project: string }): JSX.Element {
               <div class="rlp-bar">{actions()}</div>
             </Show>
             <section class="rlp-sec" aria-labelledby="rl-h" ref={measure}>
-              <Show when={roles().length > 0} fallback={<p class="nil">No roles yet</p>}>
+              <Show when={roles().length > 0} fallback={<p class="nil">{t("roles.noRoles")}</p>}>
                 <Summary loads={roles().map(loadOf)} where={inherited()} />
                 <div class="rx-led">
                   {/* The columns' heads, for the eye: each control says what it is to a screen reader itself. */}
                   <div class="rx-hd" aria-hidden="true">
-                    <span class="rx-hd-r">Role</span>
-                    <span>Model</span>
-                    <span>Runs on</span>
-                    <span>Capacity</span>
+                    <span class="rx-hd-r">{t("roles.w.role")}</span>
+                    <span>{t("roles.w.model")}</span>
+                    <span>{t("roles.runsOn")}</span>
+                    <span>{t("roles.capacity")}</span>
                   </div>
                   <ul class="rxg">{list(started, 0)}</ul>
                   {/* Roles whose tasks the hub starts none of (Hive places each): kept apart, after the ones it does. */}
                   <Show when={placed().length > 0}>
                     <h2 class="rx-gh" id="rx-off">
-                      Auto start off <span class="num">{placed().length}</span>
+                      {t("roles.autoOff")}{" "}<span class="num">{placed().length}</span>
                     </h2>
                     <ul class="rxg rxg-off" aria-labelledby="rx-off">
                       {list(placed, started().length)}
@@ -228,14 +227,15 @@ export function RolesLedger(props: { project: string }): JSX.Element {
           </>
         }
       >
-        <Show when={phone()} fallback={<header class="mh rp-mh">{[backTo(), named()]}</header>}>
-          <header class="pgh rp-mh">{[backTo(), named()]}</header>
-        </Show>
+        <header class={phone() ? "pgh rp-mh" : "mh rp-mh"}>
+          <ScreenTrail />
+          {named()}
+        </header>
         <SyncOfflineBar />
         <section class="rlp-sec" aria-labelledby="rl-h" ref={measure}>
           {/* A role removed, or an address kept from before: said once the project's roles are here to tell. */}
           {/* Each role's page is its own: words written on one and not yet saved never stand on another's. */}
-          <For each={open() ? [open()!] : []} keyed={(r) => str(r.id)} fallback={<Show when={roles().length > 0}><p class="nil">This role is gone</p></Show>}>
+          <For each={open() ? [open()!] : []} keyed={(r) => str(r.id)} fallback={<Show when={roles().length > 0}><p class="nil">{t("roles.roleGone")}</p></Show>}>
             {(r) => <RolePage role={r()} project={props.project} load={loadOf(r())} where={runsAt} renaming={renaming()} renamed={() => setRenaming(false)} />}
           </For>
         </section>
@@ -284,10 +284,10 @@ function RoleMenu(props: { role: Row; project: string; duplicate: () => void; re
       if (a.ok) return props.gone?.(role);
       const reason = str((a as { reason?: unknown }).reason);
       const h = heldBy(reason);
-      if (!h) setWhy(plainWords(reason, "Not removed"));
+      if (!h) setWhy(plainWords(reason, t("roles.notRemoved")));
       else if (hashOf(place()) === from) props.held(role, h);
     } catch {
-      setWhy("Not removed");
+      setWhy(t("roles.notRemoved"));
     }
   };
   const more = (value: string) => {
@@ -300,24 +300,24 @@ function RoleMenu(props: { role: Row; project: string; duplicate: () => void; re
     <>
       <span class={props.class ? `rxa ${props.class}` : "rxa"}>
         <Menu onAction={more}>
-          <MenuTrigger class="ib" aria-label={`More for ${label()}`}>
+          <MenuTrigger class="ib" data-tip={t("roles.w.more")} aria-label={t("roles.moreFor", { role: label() })}>
             <Ic i="i-more" />
           </MenuTrigger>
           <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
             <MenuItem class="mi" value="refine">
-              Refine with Hive
+              {t("roles.refineWithHive")}
             </MenuItem>
             <MenuItem class="mi" value="duplicate">
-              Duplicate
+              {t("roles.duplicate")}
             </MenuItem>
             <Show when={props.rename && !fixed()}>
               <MenuItem class="mi" value="rename">
-                Rename
+                {t("roles.w.rename")}
               </MenuItem>
             </Show>
             <Show when={!fixed()}>
               <MenuItem class="mi" value="remove">
-                Remove
+                {t("roles.w.remove")}
               </MenuItem>
             </Show>
           </MenuContent>
@@ -338,16 +338,16 @@ function Summary(props: { loads: RoleLoad[]; where: Inherited }): JSX.Element {
   const active = () => props.loads.reduce((n, l) => n + l.used, 0);
   const waiting = () => props.loads.reduce((n, l) => n + l.waiting, 0);
   return (
-    <ul class="rx-sum" aria-label="All roles">
+    <ul class="rx-sum" aria-label={t("roles.all")}>
       <li>
-        <b class="num">{props.loads.length}</b> {props.loads.length === 1 ? "role" : "roles"}
+        <b class="num">{props.loads.length}</b> {t(props.loads.length === 1 ? "roles.role.one" : "roles.role.many")}
       </li>
       <li>
-        <b class="num">{active()}</b> active
+        <b class="num">{active()}</b>{" "}{t("roles.countActive")}
       </li>
       <Show when={waiting() > 0}>
         <li class="rx-sum-wait">
-          <b class="num">{waiting()}</b> waiting
+          <b class="num">{waiting()}</b>{" "}{t("roles.countWaiting")}
         </li>
       </Show>
       <li class="rx-sum-at">
@@ -389,7 +389,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
             </a>
           </b>
           <Show when={props.role.reads_only}>
-            <span class="rx-tag">Read only</span>
+            <span class="rx-tag">{t("roles.readOnly")}</span>
           </Show>
         </div>
         <Show when={wordsOf(props.role)}>
@@ -430,7 +430,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
  * own: the role's name is the row's one stop for the keyboard. None: nothing, it waits.
  */
 function FallbackCount(props: { list: readonly FallbackPick[]; href: string; open: () => void }): JSX.Element {
-  const said = () => `${props.list.length === 1 ? "Fallback" : "Fallbacks in order"}: ${props.list.map((f) => f.model).join(", ")}`;
+  const said = () => labelled(props.list.length === 1 ? t("roles.fallback") : t("roles.fallbacksInOrder"), joinList(props.list.map((f) => f.model)));
   const apart = () => void window.open(new URL(props.href, location.href).href, "_blank", "noopener");
   const press = (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey) apart();
@@ -450,7 +450,7 @@ function FallbackCount(props: { list: readonly FallbackPick[]; href: string; ope
       >
         <span class="u-mp-place-b" aria-hidden="true">
           {`+${props.list.length}`}
-          <span class="rx-fb-w">{props.list.length === 1 ? " fallback" : " fallbacks"}</span>
+          <span class="rx-fb-w">{" "}{t(props.list.length === 1 ? "roles.fallbackWord" : "roles.fallbacksWord")}</span>
         </span>
       </span>
     </Show>
@@ -458,8 +458,11 @@ function FallbackCount(props: { list: readonly FallbackPick[]; href: string; ope
 }
 
 /** A role's load in words, as a screen reader hears it (the meter's value) and as `No limit` roles read it. */
-const loadWords = (l: RoleLoad): string =>
-  `${l.atOnce === null ? `${l.used} active` : `${l.used} of ${l.atOnce} active`}${l.full ? ", at capacity" : ""}${l.waiting ? `, ${l.waiting} waiting` : ""}`;
+const loadWords = (l: RoleLoad): string => {
+  const active = l.atOnce === null ? t("roles.load.active", { n: l.used }) : t("roles.load.of", { n: l.used, limit: l.atOnce });
+  const load = l.full ? t("roles.load.full", { load: active }) : active;
+  return l.waiting ? t("roles.load.waiting", { load, n: l.waiting }) : load;
+};
 
 /**
  * How many of a role's threads run, and the turns waiting for its room. Its limit is the stepper's alone, on the same
@@ -469,9 +472,9 @@ const loadWords = (l: RoleLoad): string =>
 function Readout(props: { load: RoleLoad }): JSX.Element {
   return (
     <p class="rx-ld num" aria-hidden={props.load.atOnce !== null ? "true" : undefined}>
-      <span>{`${props.load.used} active`}</span>
+      <span>{t("roles.load.active", { n: props.load.used })}</span>
       <Show when={props.load.waiting > 0}>
-        <span class="rx-wait">{props.load.waiting} waiting</span>
+        <span class="rx-wait">{props.load.waiting}{" "}{t("roles.countWaiting")}</span>
       </Show>
     </p>
   );
@@ -481,7 +484,7 @@ function Readout(props: { load: RoleLoad }): JSX.Element {
 function Bar(props: { load: RoleLoad; label: string }): JSX.Element {
   return (
     <Show when={fill(props.load) !== null} fallback={<span class="rx-tr rx-open" aria-hidden="true" />}>
-      <Meter class="rx-bar" value={props.load.used} min={0} max={props.load.atOnce ?? 1} aria-label={`${props.label}: threads active`} getValueLabel={() => loadWords(props.load)}>
+      <Meter class="rx-bar" value={props.load.used} min={0} max={props.load.atOnce ?? 1} aria-label={t("roles.threadsActive", { role: props.label })} getValueLabel={() => loadWords(props.load)}>
         <MeterTrack class="rx-tr">
           <MeterIndicator class="rx-in" />
         </MeterTrack>

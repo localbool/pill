@@ -583,7 +583,8 @@ fn members_alone(ctx: &Ctx, command: &str, sets: bool) -> R<()> {
 /// than one does, the role names one of them. A model the record does not
 /// know is not checked. A model its accounts serve in no added harness is
 /// refused whatever is named, with the harnesses that would run it once
-/// added.
+/// added: none where adding one would not help ([`would_run`]), as when what
+/// serves it is switched off.
 pub(crate) fn harness_runs(ctx: &Ctx, model: &str, harness: Option<&String>) -> R<()> {
     if let Some(harness) = harness {
         super::account::harness_added(ctx, harness)?;
@@ -1059,15 +1060,28 @@ fn known_harnesses(ctx: &Ctx) -> R<Vec<String>> {
 }
 
 /// The harnesses, added or not, that would run `row` on the accounts that
-/// serve it: what a member is told to add when no added one does.
+/// serve it and are on: what a member is told to add when no added one does
+/// ([`could_run`] gave none).
+///
+/// None where adding one would not help: a model with harness names runs in
+/// those alone, and [`could_run_with`] weighed each of them, added or not;
+/// one that is switched off ([`switched_off`]) runs on no account, nor on
+/// pill-router.
 fn would_run(ctx: &Ctx, row: &Model) -> R<Vec<String>> {
-    let known = known_harnesses(ctx)?;
+    if !row.harnesses().is_empty() {
+        return Ok(Vec::new());
+    }
     let (routing, accounts, pill_router) = auth_of(ctx)?;
+    if switched_off(row, &accounts) {
+        return Ok(Vec::new());
+    }
+    let known = known_harnesses(ctx)?;
     let natives = Natives::of(ctx, &routing, &accounts)?;
+    let on: Vec<Account> = accounts.iter().filter(|a| a.state != AccountState::Off).cloned().collect();
     let family = family_of(row, &accounts);
     let mut would: Vec<String> = known
         .into_iter()
-        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && runs_on_serving(h, row, &routing, &accounts, &accounts, pill_router.as_ref(), &natives))
+        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && runs_on_serving(h, row, &routing, &accounts, &on, pill_router.as_ref(), &natives))
         .collect();
     would.sort();
     would.dedup();
@@ -2743,8 +2757,21 @@ pub(crate) fn source_key(node: &NodeId, path: &str) -> String {
     format!("{node}:{path}")
 }
 
+/// The source `a` would be again: the same folder, read as the same thing,
+/// with its path written another way (`~/.codex/sessions` for
+/// `/Users/ana/.codex/sessions`). Told by the home that node itself said:
+/// none for a node that said none, whose sources are told by their path
+/// alone.
+fn source_same_folder(ctx: &Ctx, a: &SourceAdd) -> R<Option<SessionSource>> {
+    let Some(home) = ctx.get::<Node>(a.node.as_str())?.and_then(|node| node.home) else { return Ok(None) };
+    let sources = ctx.list::<SessionSource>("1", &[])?;
+    Ok(sources.into_iter().find(|row| row.node == a.node && row.format == a.format && pill_proto::same_folder(&row.path, &a.path, &home)))
+}
+
 /// A folder of past sessions on a node, read in place. It starts out
-/// indexing; the hub says how reading it goes.
+/// indexing; the hub says how reading it goes. One there already is
+/// refused, however its path is written ([`source_same_folder`]); what is
+/// kept under two spellings from before stays, each under its own.
 pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
     named(&a.path, "the folder's path")?;
     if let SourceFormat::Harness { harness } = &a.format {
@@ -2762,6 +2789,17 @@ pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
         return no(Rejected::Exists {
             row: RowRef::new(RowKind::SessionSource, key),
         });
+    }
+    if let Some(there) = source_same_folder(ctx, a)? {
+        // Its key is its path, which may write the machine's home out: a
+        // thread, told no machine's home, is told it by the path it gave,
+        // also where its command is run as the member: on his direct word
+        // (`ctx.directed`) and on the turn he started (`ctx.in_turn`).
+        let row = match ctx.actor {
+            Actor::Member { .. } | Actor::Hub if ctx.directed.is_none() && ctx.in_turn.is_none() => ctx::row_ref(&there),
+            _ => RowRef::new(RowKind::SessionSource, key),
+        };
+        return no(Rejected::Exists { row });
     }
     let mut row = SessionSource {
         node: a.node.clone(),
@@ -2934,7 +2972,7 @@ pub(crate) fn contact_add(ctx: &mut Ctx, a: &ContactAdd) -> R<Output> {
         cards_public_links: None,
     };
     ctx.put(&mut row)?;
-    super::assistant::address_book_added(ctx, &row, None, &row.addresses, "contact.add")?;
+    super::assistant::address_book_changed(ctx, &row, None, &row.addresses, "contact.add")?;
     ctx.emit(
         EventKind::ContactAdded,
         ctx::row_ref(&row),
@@ -2977,7 +3015,7 @@ pub(crate) fn contact_update(ctx: &mut Ctx, a: &ContactUpdate) -> R<Output> {
     if row.name != before.name {
         super::assistant::retag_threads(ctx, &row)?;
     }
-    super::assistant::address_book_added(ctx, &row, Some(&before), &added, "contact.update")?;
+    super::assistant::address_book_changed(ctx, &row, Some(&before), &added, "contact.update")?;
     ctx.emit(EventKind::ContactUpdated, ctx::row_ref(&row), json!({}));
     Ok(Output::Done)
 }

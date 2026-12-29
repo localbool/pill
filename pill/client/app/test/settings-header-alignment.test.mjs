@@ -1,12 +1,11 @@
 // Settings headers flush left (waves/active #27874, generalised to every page's bar in #32652): on the desktop frame (`html[data-u-at="desk"]`: a desktop, an
 // iPad) every Settings page's bar (`.us-page`, a project's `.pjp`) holds the pane's own edges whatever the page's
 // measure. A root page's name starts 16px from the pane's edge, on a reading page (General, Updates, a project) as on a
-// wide one (Integrations, Places), so moving between them never moves the name; a pushed page's Back stands 8px from
-// the pane's edge, its box a real target (32 under a mouse, 44 under a finger) and the name 4px after it (0 under a
-// finger, whose box already leaves air). The column under the bar stays centred on its measure, the offline strip under
+// wide one (Integrations, Places), so moving between them never moves the name; a pushed page's trail starts on
+// that same line, its crumbs real targets (24 high under a mouse, 44 under a finger) and the name right after them. The column under the bar stays centred on its measure, the offline strip under
 // the bar takes the bar's edges (put up by hand, `__pill.showSync`, on a root page and a pushed one: its words 16px from
-// the pane's edge, its Try again 16px from the other), and the phone's bar (`html[data-u-at="phone"]`) is as it was: a
-// root screen's name on the 16px edge, a pushed screen's Back on the edge and its name centred.
+// the pane's edge, its Try again 16px from the other), and the phone's bar (`html[data-u-at="phone"]`) holds the
+// same edge: a root screen's name or a pushed screen's trail 16px in.
 //
 // Read from the files first, then drawn in a headless Chrome against a real hub (target/release/pill-hub and the
 // stand-in node; CHROME set) at a desktop (1440x900, a mouse), a 16-inch laptop (1728x1080, a mouse), the 13-inch iPad
@@ -64,24 +63,22 @@ test("the rules: desk-only, on every page's bar (Settings' among them), in unifi
   const u = code(source("design/unified.css"));
   // Generalised from Settings' own pages (#27874) to every page's bar on the desktop frame (header alignment parity).
   assert.match(u, /html\[data-u-at="desk"\] \.u-bar \{\s*padding-inline: var\(--u-gutter\);\s*\}/);
-  assert.match(
-    u,
-    /html\[data-u-at="desk"\] \.u-bar:has\(> \.u-bar-back\) \{\s*--u-bar-back-gap: 4px;\s*padding-inline-start: 8px;\s*padding-inline-end: var\(--u-gutter\);\s*\}/,
-  );
-  assert.match(u, /html\[data-u-at="desk"\] \.u-bar:has\(> \.u-bar-back\) > \.u-bar-back \{\s*margin-inline-end: calc\(var\(--u-bar-back-gap\) - 8px\);\s*\}/);
+  // A pushed page's trail starts on that same line, and the bar's own gap after it is given back.
+  assert.match(u, /\.u-bar > \.u-cr \{\s*margin-inline-end: -8px;\s*\}/);
+  assert.doesNotMatch(u, /u-bar-back/);
   // No Settings-only override is left: one rule for every page.
   assert.doesNotMatch(u, /:is\(\.us-page, \.pjp\) > \.u-bar/);
   // The kit's own bar outside the desktop frame keeps its measure's edges, and the column stays on --u-edge.
   assert.match(u, /\.u-bar \{[^}]*padding: 0 var\(--u-edge\);/);
   assert.match(u, /--u-edge: max\(var\(--u-gutter\), calc\(\(100% - var\(--u-measure\)\) \/ 2\)\);/);
   // Nothing of it reaches the phone's frame: no phone rule anywhere in the four sheets (every block, nested or not,
-  // never only the first) closes Back to the name, overrides a Settings page's bar, or puts the offline strip on the
+  // never only the first) overrides a Settings page's bar, or puts the offline strip on the
   // gutter. The phone's own bar (`html[data-u-at="phone"] .u-bar…`) and its Settings controls are its own.
   const s = code(source("shell/sync.css"));
   const sheets = { "design/unified.css": u, "design/settings2.css": code(source("design/settings2.css")), "design/settings-lineless.css": code(source("design/settings-lineless.css")), "shell/sync.css": s };
   for (const [file, css] of Object.entries(sheets)) {
     for (const block of phoneBlocks(css)) {
-      assert.doesNotMatch(block, /--u-bar-back-gap|(?:\.us-page|\.pjp)\)?\s*>\s*\.u-bar\b|\.u-bar-back\s*\{[^}]*margin-inline-end|\.sy-off\s*\{[^}]*padding-inline:\s*var\(--u-gutter/, `${file}: ${block.trim().slice(0, 160)}`);
+      assert.doesNotMatch(block, /(?:\.us-page|\.pjp)\)?\s*>\s*\.u-bar\b(?!\s*[,{][^}]*position:\s*sticky)|\.sy-off\s*\{[^}]*padding-inline:\s*var\(--u-gutter/, `${file}: ${block.trim().slice(0, 160)}`);
     }
   }
   assert.ok(phoneBlocks(u).length > 1, "unified.css: every phone block read, not the first alone");
@@ -102,7 +99,8 @@ const GEO = `(() => {
   const bar = page.querySelector(':scope > .u-bar');
   const t = bar?.querySelector('.u-bar-t');
   if (!t) return null;
-  const back = bar.querySelector(':scope > .u-bar-back');
+  const crumbs = [...bar.querySelectorAll(':scope > .u-cr .u-cr-a')].filter(shown);
+  const last = crumbs[crumbs.length - 1];
   const body = page.querySelector(':scope > .u-body');
   const col = body?.querySelector(':scope > .u-col');
   const off = page.querySelector(':scope > .sy-off');
@@ -126,7 +124,7 @@ const GEO = `(() => {
     cls: page.className,
     title: t.textContent.trim(),
     titleL: r(T.left - P.left),
-    back: shown(back) ? { l: r(R(back).left - P.left), w: r(R(back).width), h: r(R(back).height), gap: r(T.left - R(back).right) } : null,
+    trail: last ? { l: r(R(crumbs[0].querySelector('.u-cr-g')).left - P.left), w: r(Math.min(...crumbs.map((e) => R(e).width))), h: r(Math.min(...crumbs.map((e) => R(e).height))), gap: r(T.left - R(last).right) } : null,
     inkMidToBar: r(ink.left + ink.width / 2 - (B.left + B.width / 2)),
     clipped: t.scrollWidth > t.clientWidth + 1,
     barPad: [getComputedStyle(bar).paddingLeft, getComputedStyle(bar).paddingRight, getComputedStyle(bar).paddingTop],
@@ -174,11 +172,11 @@ const VIEWS = [
 ];
 
 /**
- * The pages walked: root (no Back) and pushed (Back) on the desktop frame; the phone's own. `offline`: the offline
+ * The pages walked: root (no trail) and pushed (a trail) on the desktop frame; the phone's own. `offline`: the offline
  * strip is put up on it too (a reading root page, whose --u-edge is far from the gutter, and a pushed one).
  */
 function pages(project, phone) {
-  // A project's page is a root page on the desktop frame (no Back there) and a pushed one on the phone (Back to Settings).
+  // A project's page is a root page on the desktop frame (no trail there) and a pushed one on the phone (under Settings).
   const proj = { name: "project", hash: `#/settings/projects/${project}`, ready: `!!document.querySelector('.pjp > .u-bar .u-bar-t') && location.hash === ${J(`#/settings/projects/${project}`)}`, kind: phone ? "pushed" : "root" };
   const aws = { name: "aws", hash: "#/settings/integrations/aws", ready: titled("AWS"), kind: "pushed", offline: !phone };
   const general = { name: "general", hash: "#/settings/general", ready: titled("General"), kind: phone ? "pushed" : "root", offline: !phone };
@@ -198,9 +196,18 @@ function pages(project, phone) {
 
 const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
 
+/** The trail's first mark on the 16 edge (a finger's `…` has the start of its target over the gutter), each of its boxes
+ *  `box` high, the name where the last one ends. */
+function trailOn(bad, at, g, box) {
+  if (!g.trail) return bad.push(`${at} no trail on a pushed page`);
+  if (!near(g.trail.l, 16)) bad.push(`${at} the trail ${g.trail.l} from the pane's edge, not 16`);
+  if (!near(g.trail.h, box) || (box === 44 && g.trail.w < 43.5)) bad.push(`${at} a crumb's box ${g.trail.w}x${g.trail.h}, not ${box} high`);
+  if (!near(g.trail.gap, 0)) bad.push(`${at} the trail to the name ${g.trail.gap}, not 0`);
+}
+
 for (const { view, w, h, finger } of VIEWS) {
   const phone = view === "phone";
-  test(`${view} (${w}x${h}, ${finger ? "a finger" : "a mouse"}), Ink and Paper: ${phone ? "the phone's bar as it was" : "every Settings bar flush left, Back at 8, the column centred"}`, async (t) => {
+  test(`${view} (${w}x${h}, ${finger ? "a finger" : "a mouse"}), Ink and Paper: ${phone ? "the trail or the name on the 16 edge" : "every Settings bar flush left, the column centred"}`, async (t) => {
     const app = await openApp({ width: w, height: h, plugins: true, hover: !finger, signal: t.signal });
     try {
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -233,12 +240,9 @@ for (const { view, w, h, finger } of VIEWS) {
           if (phone) {
             if (g.at !== "phone") bad.push(`${at} not the phone's frame: ${g.at}`);
             if (p.kind === "root") {
+              if (g.trail) bad.push(`${at} a trail on Settings' own list: ${J(g.trail)}`);
               if (!near(g.titleL, 16)) bad.push(`${at} the name off the 16 edge: ${J(g)}`);
-            } else {
-              if (!g.back) bad.push(`${at} no Back on a pushed screen`);
-              else if (!near(g.back.l, 0) || g.back.w < 44 || g.back.h < 44) bad.push(`${at} Back off the edge or small: ${J(g.back)}`);
-              if (!g.clipped && !near(g.inkMidToBar, 0, 2)) bad.push(`${at} the name not centred: ${g.inkMidToBar}`);
-            }
+            } else trailOn(bad, at, g, 44);
             if (parseFloat(g.barPad[2]) < 4) bad.push(`${at} the bar's top lost its safe area: ${g.barPad[2]}`);
             continue;
           }
@@ -264,20 +268,10 @@ for (const { view, w, h, finger } of VIEWS) {
             await app.until(`(() => { const g = ${GEO}; return !!g && !g.offLive; })()`, 5_000).catch(() => bad.push(`${at} offline: the strip stayed up`));
           }
           if (p.kind === "root") {
-            if (g.back) bad.push(`${at} a Back on a root page: ${J(g.back)}`);
+            if (g.trail) bad.push(`${at} a trail on a root page: ${J(g.trail)}`);
             if (!near(g.titleL, 16)) bad.push(`${at} the name ${g.titleL} from the pane's edge, not 16`);
             titleLs.push(g.titleL);
-          } else {
-            if (!g.back) {
-              bad.push(`${at} no Back on a pushed page`);
-              continue;
-            }
-            const box = finger ? 44 : 32;
-            const gap = finger ? 0 : 4;
-            if (!near(g.back.l, 8)) bad.push(`${at} Back ${g.back.l} from the pane's edge, not 8`);
-            if (!near(g.back.w, box) || !near(g.back.h, box)) bad.push(`${at} Back's box ${g.back.w}x${g.back.h}, not ${box}`);
-            if (!near(g.back.gap, gap)) bad.push(`${at} Back to the name ${g.back.gap}, not ${gap}`);
-          }
+          } else trailOn(bad, at, g, finger ? 44 : 24);
           if (g.barPad[1] !== "16px") bad.push(`${at} the bar's end ${g.barPad[1]}, not 16px`);
           if (g.colSides) {
             const [l, rt, cw] = g.colSides;

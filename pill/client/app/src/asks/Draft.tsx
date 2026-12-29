@@ -6,19 +6,22 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Words as MdWords } from "../md/Words";
 import { send } from "../sync";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
 import { Ic, str } from "../ui";
 import { heldNow, heldOf, hold, refusedAsRewritten } from "./held";
-import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
+import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";
 import { clearNoteCarried } from "./noteAttach";
-import { REWRITTEN, isRewrittenRefusal } from "./refusal";
+import { REWRITTEN, isRewrittenRefusal } from "./refusalWords";
 import { noteWith } from "./lead";
 import { signAnswer } from "./dictatedAnswer";
 import { expectRev } from "./expect";
 import { hapticNotify } from "../platform/haptics";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** The most messages a draft goes as (the hub's `DRAFT_MESSAGES_MOST`). */
 export const MOST = 12;
@@ -86,12 +89,12 @@ export async function sendDraft(ask: string, part: Row, opts?: { quiet?: boolean
   };
   const ms = tidy(messages(ask, part));
   if (!ms.length) {
-    setWhy((w) => ({ ...w, [k]: "Write something to send" }));
+    setWhy((w) => ({ ...w, [k]: t("inbox.draft.write") }));
     return warn();
   }
   // A file of the comment still on its way up: nothing is sent until it is.
   if (noteGoing(heldNow(ask, id))) {
-    setWhy((w) => ({ ...w, [k]: NOTE_UPLOADING }));
+    setWhy((w) => ({ ...w, [k]: NOTE_UPLOADING() }));
     return warn();
   }
   inFlight.add(k);
@@ -99,7 +102,7 @@ export async function sendDraft(ask: string, part: Row, opts?: { quiet?: boolean
   // The comment, as typed now: read before anything is awaited, so one let go of meanwhile (the part answered
   // elsewhere, a take-back) is never dropped from the yes, nor one typed after Send sent with it.
   // A spoken comment goes signed as dictated, as on every other path an answer takes (`dictatedAnswer.ts`).
-  const note = signAnswer(heldOf(ask, id).dictated, { kind: "yes" }, noteWith({ kind: "yes" }, heldOf(ask, id).note)).note;
+  const note = signAnswer(heldOf(ask, id).dictated, { kind: "yes" }, noteSaid(noteWith({ kind: "yes" }, heldOf(ask, id).note), heldOf(ask, id)) || undefined).note;
   // The comment's files and references go with the yes, as with any answer.
   const carried = noteCarried(heldNow(ask, id));
   try {
@@ -119,8 +122,8 @@ export async function sendDraft(ask: string, part: Row, opts?: { quiet?: boolean
     const r = await yes;
     if (!r.ok && isRewrittenRefusal(r.reason)) {
       // The refusal is the look: the next Send goes with the draft as it reads now.
-      refusedAsRewritten(ask, id, REWRITTEN);
-      setWhy((w) => ({ ...w, [k]: REWRITTEN }));
+      refusedAsRewritten(ask, id, REWRITTEN());
+      setWhy((w) => ({ ...w, [k]: REWRITTEN() }));
     } else if (!r.ok) setWhy((w) => ({ ...w, [k]: r.reason }));
     else {
       hold(ask, id, { note: undefined, dictated: undefined });
@@ -128,7 +131,7 @@ export async function sendDraft(ask: string, part: Row, opts?: { quiet?: boolean
     }
     return r.ok || warn();
   } catch {
-    setWhy((w) => ({ ...w, [k]: "Not sent" }));
+    setWhy((w) => ({ ...w, [k]: t("inbox.notSent") }));
     return warn();
   } finally {
     inFlight.delete(k);
@@ -202,7 +205,7 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
   // "Uploading…" says why a Send waited: gone once the comment's files are up, never left as a refusal.
   const err = () => {
     const said = why()[key(props.ask, id())];
-    return said === NOTE_UPLOADING && !noteGoing(heldOf(props.ask, id())) ? undefined : said;
+    return said === NOTE_UPLOADING() && !noteGoing(heldOf(props.ask, id())) ? undefined : said;
   };
   return (
     <div class={several() ? "dre many" : "dre"}>
@@ -217,10 +220,10 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
                     class={`${props.class} dri drp`}
                     tabindex="0"
                     role="region"
-                    aria-label={several() ? `Message ${i + 1} of ${list().length}` : props.label}
+                    aria-label={several() ? t("inbox.draft.nth", { i: i + 1, n: list().length }) : props.label}
                     onDblClick={() => startEdit(i)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                         e.preventDefault();
                         void sendDraft(props.ask, props.part);
                       }
@@ -247,7 +250,7 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
                     <textarea
                       class={`${props.class} dri`}
                       rows="1"
-                      aria-label={several() ? `Message ${i + 1} of ${list().length}` : props.label}
+                      aria-label={several() ? t("inbox.draft.nth", { i: i + 1, n: list().length }) : props.label}
                       ref={(el) => {
                         field = el;
                         fields[i] = el;
@@ -260,7 +263,7 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
                         change(ms);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+                        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                           e.preventDefault();
                           void sendDraft(props.ask, props.part);
                         }
@@ -276,13 +279,13 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
               </Show>
               <Show when={several()}>
                 <span class="drt">
-                  <button type="button" class="ib" aria-label={`Move message ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>
+                  <button type="button" class="ib" data-tip={t("inbox.draft.tipUp")} aria-label={t("inbox.draft.up", { n: i + 1 })} disabled={i === 0} onClick={() => move(i, -1)}>
                     <Ic i="i-upc" class="ic s" />
                   </button>
-                  <button type="button" class="ib" aria-label={`Move message ${i + 1} down`} disabled={i === list().length - 1} onClick={() => move(i, 1)}>
+                  <button type="button" class="ib" data-tip={t("inbox.draft.tipDown")} aria-label={t("inbox.draft.down", { n: i + 1 })} disabled={i === list().length - 1} onClick={() => move(i, 1)}>
                     <Ic i="i-down" class="ic s" />
                   </button>
-                  <button type="button" class="ib" aria-label={i === 0 ? "Join messages 1 and 2" : `Merge message ${i + 1} into message ${i}`} onClick={() => merge(i === 0 ? 1 : i)}>
+                  <button type="button" class="ib" data-tip={i === 0 ? t("inbox.draft.tipJoin") : t("inbox.draft.tipMerge")} aria-label={i === 0 ? t("inbox.draft.join") : t("inbox.draft.merge", { from: i + 1, into: i })} onClick={() => merge(i === 0 ? 1 : i)}>
                     <Ic i="i-minus" class="ic s" />
                   </button>
                 </span>
@@ -293,15 +296,15 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
       </ol>
       <p class="drb">
         <button type="button" class="lk" onClick={() => (editing() ? setEditing(false) : startEdit(focused))}>
-          {editing() ? "Preview" : "Edit"}
+          {editing() ? t("inbox.draft.preview") : t("inbox.w.edit")}
         </button>
         <button type="button" class="lk" disabled={list().length >= MOST} onClick={split}>
           <Ic i="i-plus" class="ic s" />
-          Split
+          {t("inbox.draft.split")}
         </button>
         <Show when={edited(props.ask, props.part)}>
           <button type="button" class="lk" onClick={() => put(props.ask, id(), null)}>
-            Undo edits
+            {t("inbox.draft.undoEdits")}
           </button>
         </Show>
       </p>

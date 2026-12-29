@@ -6,6 +6,8 @@ import type { DeliverableSelector } from "../types";
 import type { NormalizedRect, OutlineItem } from "../adapters/types";
 import { boxOf, type PdfObject } from "./pdfObjects";
 import { PAGE_STRUCTURE_OPS, type PdfAnnotation, type PdfDiff, type PdfFormField, type PdfOp, type Point, type Rect, type Rgb } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export type PdfTool = "select" | "highlight" | "underline" | "strike" | "ink" | "rect" | "arrow" | "text" | "note" | "stamp" | "sign" | "redact" | "form";
 
@@ -16,32 +18,32 @@ export type PdfTool = "select" | "highlight" | "underline" | "strike" | "ink" | 
 export type PdfToolGroup = "select" | "text" | "note" | "mark" | "draw" | "stamp" | "sign" | "form" | "redact";
 
 export const TOOL_GROUPS: readonly { id: PdfToolGroup; label: string; icon: string; tools: readonly PdfTool[] }[] = [
-  { id: "select", label: "Select", icon: "i-pick", tools: ["select"] },
-  { id: "text", label: "Text box", icon: "i-text", tools: ["text"] },
-  { id: "note", label: "Note", icon: "i-note", tools: ["note"] },
-  { id: "mark", label: "Mark text", icon: "i-highlight", tools: ["highlight", "underline", "strike"] },
-  { id: "draw", label: "Draw", icon: "i-draw", tools: ["ink", "rect", "arrow"] },
-  { id: "stamp", label: "Stamp", icon: "i-stamp", tools: ["stamp"] },
-  { id: "sign", label: "Sign", icon: "i-sign", tools: ["sign"] },
-  { id: "form", label: "Fill form", icon: "i-form", tools: ["form"] },
-  { id: "redact", label: "Redact", icon: "i-redact", tools: ["redact"] },
+  { id: "select", get label() { return t("deliverables.ed.select"); }, icon: "i-pick", tools: ["select"] },
+  { id: "text", get label() { return t("deliverables.ed.textBox"); }, icon: "i-text", tools: ["text"] },
+  { id: "note", get label() { return t("deliverables.pdf.tool.note"); }, icon: "i-note", tools: ["note"] },
+  { id: "mark", get label() { return t("deliverables.pdf.tool.mark"); }, icon: "i-highlight", tools: ["highlight", "underline", "strike"] },
+  { id: "draw", get label() { return t("deliverables.pdf.tool.draw"); }, icon: "i-draw", tools: ["ink", "rect", "arrow"] },
+  { id: "stamp", get label() { return t("deliverables.pdf.tool.stamp"); }, icon: "i-stamp", tools: ["stamp"] },
+  { id: "sign", get label() { return t("deliverables.pdf.tool.sign"); }, icon: "i-sign", tools: ["sign"] },
+  { id: "form", get label() { return t("deliverables.pdf.tool.form"); }, icon: "i-form", tools: ["form"] },
+  { id: "redact", get label() { return t("deliverables.pdf.tool.redact"); }, icon: "i-redact", tools: ["redact"] },
 ];
 
 /** Each tool's name, glyph, one-line hint and its key (pressed alone while editing, as in Acrobat and Preview). */
 export const TOOL_WORDS: Readonly<Record<PdfTool, { label: string; icon: string; hint: string; key?: string }>> = {
-  select: { label: "Select", icon: "i-pick", hint: "Choose a mark to move, resize or delete it", key: "V" },
-  highlight: { label: "Highlight", icon: "i-highlight", hint: "Select words to highlight them", key: "H" },
-  underline: { label: "Underline", icon: "i-underline", hint: "Select words to underline them", key: "U" },
-  strike: { label: "Strike through", icon: "i-strike", hint: "Select words to strike them through", key: "K" },
-  ink: { label: "Pen", icon: "i-draw", hint: "Draw on the page", key: "D" },
-  rect: { label: "Box", icon: "i-rect", hint: "Drag to draw a box", key: "R" },
-  arrow: { label: "Arrow", icon: "i-arrow", hint: "Drag from the tail to the point", key: "A" },
-  text: { label: "Text box", icon: "i-text", hint: "Click or drag where the text goes", key: "T" },
-  note: { label: "Note", icon: "i-note", hint: "Click where the note goes", key: "N" },
-  stamp: { label: "Stamp", icon: "i-stamp", hint: "Click where the stamp goes" },
-  sign: { label: "Sign", icon: "i-sign", hint: "Drag where your signature goes" },
-  form: { label: "Fill form", icon: "i-form", hint: "Type into the fields on the page" },
-  redact: { label: "Redact", icon: "i-redact", hint: "Drag over what to remove. It's removed when you apply redactions." },
+  select: { get label() { return t("deliverables.ed.select"); }, icon: "i-pick", get hint() { return t("deliverables.pdf.hint.select"); }, key: "V" },
+  highlight: { get label() { return t("deliverables.pdf.tool.highlight"); }, icon: "i-highlight", get hint() { return t("deliverables.pdf.hint.highlight"); }, key: "H" },
+  underline: { get label() { return t("deliverables.ed.underline"); }, icon: "i-underline", get hint() { return t("deliverables.pdf.hint.underline"); }, key: "U" },
+  strike: { get label() { return t("deliverables.pdf.tool.strike"); }, icon: "i-strike", get hint() { return t("deliverables.pdf.hint.strike"); }, key: "K" },
+  ink: { get label() { return t("deliverables.pdf.tool.pen"); }, icon: "i-draw", get hint() { return t("deliverables.pdf.hint.pen"); }, key: "D" },
+  rect: { get label() { return t("deliverables.pdf.tool.box"); }, icon: "i-rect", get hint() { return t("deliverables.pdf.hint.box"); }, key: "R" },
+  arrow: { get label() { return t("deliverables.ed.arrow"); }, icon: "i-arrow", get hint() { return t("deliverables.pdf.hint.arrow"); }, key: "A" },
+  text: { get label() { return t("deliverables.ed.textBox"); }, icon: "i-text", get hint() { return t("deliverables.pdf.hint.text"); }, key: "T" },
+  note: { get label() { return t("deliverables.pdf.tool.note"); }, icon: "i-note", get hint() { return t("deliverables.pdf.hint.note"); }, key: "N" },
+  stamp: { get label() { return t("deliverables.pdf.tool.stamp"); }, icon: "i-stamp", get hint() { return t("deliverables.pdf.hint.stamp"); } },
+  sign: { get label() { return t("deliverables.pdf.tool.sign"); }, icon: "i-sign", get hint() { return t("deliverables.pdf.hint.sign"); } },
+  form: { get label() { return t("deliverables.pdf.tool.form"); }, icon: "i-form", get hint() { return t("deliverables.pdf.hint.form"); } },
+  redact: { get label() { return t("deliverables.pdf.tool.redact"); }, icon: "i-redact", get hint() { return t("deliverables.pdf.hint.redact"); } },
 };
 
 /** The tool a key chooses (V, T, N, H, U, K, D, R, A), if any. */
@@ -61,11 +63,11 @@ export const groupOf = (t: PdfTool): PdfToolGroup => TOOL_GROUPS.find((g) => g.t
 
 /** The editor's ink: one calm set of colours that read on white paper and in print. */
 export const PDF_COLORS: readonly { id: string; label: string; rgb: Rgb }[] = [
-  { id: "yellow", label: "Yellow", rgb: [1, 0.9, 0.25] },
-  { id: "red", label: "Red", rgb: [0.86, 0.2, 0.18] },
-  { id: "blue", label: "Blue", rgb: [0.16, 0.4, 0.86] },
-  { id: "green", label: "Green", rgb: [0.2, 0.62, 0.32] },
-  { id: "ink", label: "Black", rgb: [0.1, 0.1, 0.12] },
+  { id: "yellow", get label() { return t("deliverables.colour.yellow"); }, rgb: [1, 0.9, 0.25] },
+  { id: "red", get label() { return t("deliverables.colour.red"); }, rgb: [0.86, 0.2, 0.18] },
+  { id: "blue", get label() { return t("deliverables.colour.blue"); }, rgb: [0.16, 0.4, 0.86] },
+  { id: "green", get label() { return t("deliverables.colour.green"); }, rgb: [0.2, 0.62, 0.32] },
+  { id: "ink", get label() { return t("deliverables.colour.black"); }, rgb: [0.1, 0.1, 0.12] },
 ];
 
 /** `#rrggbb` (a colour field's value) as RGB in 0..1, and back. */
@@ -173,8 +175,8 @@ export function inkPath(points: readonly Point[]): string {
  * one is "Solid", not "Pen": the tool beside it already is the Pen.
  */
 export const INK_NIBS: readonly { id: "solid" | "marker"; label: string; icon: string; opacity: number }[] = [
-  { id: "solid", label: "Solid", icon: "i-draw", opacity: 1 },
-  { id: "marker", label: "Marker", icon: "i-highlight", opacity: 0.4 },
+  { id: "solid", get label() { return t("deliverables.pdf.nibSolid"); }, icon: "i-draw", opacity: 1 },
+  { id: "marker", get label() { return t("deliverables.pdf.nibMarker"); }, icon: "i-highlight", opacity: 0.4 },
 ];
 /** The nib an ink opacity is (a marker below full, else solid). */
 export const nibOf = (opacity: number | undefined) => ((opacity ?? 1) < 0.99 ? "marker" : "solid");
@@ -249,18 +251,18 @@ export type PdfAnnotKind = "highlight" | "underline" | "strike" | "note" | "text
 
 /** Each kind's word and glyph in the list (the editor's own tool glyphs). */
 export const ANNOT_KINDS: Readonly<Record<PdfAnnotKind, { label: string; icon: string }>> = {
-  highlight: { label: "Highlight", icon: "i-highlight" },
-  underline: { label: "Underline", icon: "i-underline" },
-  strike: { label: "Strike through", icon: "i-strike" },
-  note: { label: "Note", icon: "i-note" },
-  text: { label: "Text", icon: "i-text" },
-  ink: { label: "Ink", icon: "i-draw" },
-  shape: { label: "Shape", icon: "i-rect" },
-  arrow: { label: "Arrow", icon: "i-arrow" },
-  stamp: { label: "Stamp", icon: "i-stamp" },
-  redact: { label: "Redact", icon: "i-redact" },
-  signature: { label: "Signature", icon: "i-sign" },
-  file: { label: "File", icon: "i-pages" },
+  highlight: { get label() { return t("deliverables.pdf.tool.highlight"); }, icon: "i-highlight" },
+  underline: { get label() { return t("deliverables.ed.underline"); }, icon: "i-underline" },
+  strike: { get label() { return t("deliverables.pdf.tool.strike"); }, icon: "i-strike" },
+  note: { get label() { return t("deliverables.pdf.tool.note"); }, icon: "i-note" },
+  text: { get label() { return t("deliverables.ed.text"); }, icon: "i-text" },
+  ink: { get label() { return t("deliverables.pdf.tool.ink"); }, icon: "i-draw" },
+  shape: { get label() { return t("deliverables.ed.shape"); }, icon: "i-rect" },
+  arrow: { get label() { return t("deliverables.ed.arrow"); }, icon: "i-arrow" },
+  stamp: { get label() { return t("deliverables.pdf.tool.stamp"); }, icon: "i-stamp" },
+  redact: { get label() { return t("deliverables.pdf.tool.redact"); }, icon: "i-redact" },
+  signature: { get label() { return t("deliverables.sign.signature"); }, icon: "i-sign" },
+  file: { get label() { return t("deliverables.file"); }, icon: "i-pages" },
 };
 
 /**
@@ -604,19 +606,20 @@ export function pdfCompareChanges(d: PdfDiff): CompareChange[] {
     return { kind: "page", page_index: i };
   };
   for (const p of d.pages) {
-    if (p.status === "added") out.push({ selector: pageSel(p.after), where: `Page ${(p.after ?? 0) + 1}`, how: "added" });
-    else if (p.status === "removed") out.push({ selector: null, where: `Page ${(p.before ?? 0) + 1} of the older revision`, how: "removed" });
+    if (p.status === "added") out.push({ selector: pageSel(p.after), where: t("deliverables.pdf.pageN", { n: String((p.after ?? 0) + 1) }), how: "added" });
+    else if (p.status === "removed") out.push({ selector: null, where: t("deliverables.pdf.olderPage", { n: String((p.before ?? 0) + 1) }), how: "removed" });
   }
   for (const c of d.changes) {
     if (c.kind === "page") continue;
     const page = c.page_after ?? c.page_before;
-    const where = page === null ? "Whole file" : `Page ${page + 1}`;
-    const words = c.kind === "text" ? (c.after ? ` “${quote(c.after)}”` : c.before ? ` “${quote(c.before)}”` : "") : c.kind === "form" ? " form field" : " mark";
+    const where = page === null ? t("deliverables.note.wholeFile") : t("deliverables.pdf.pageN", { n: String(page + 1) });
+    const words = c.kind === "text" ? t("deliverables.diff.quoted", { text: quote(c.after || c.before) }) : t(c.kind === "form" ? "deliverables.pdf.formField" : "deliverables.pdf.object.mark");
+    const said = c.kind === "text" && !c.after && !c.before ? where : `${where} ${words}`;
     const how = c.change === "insert" ? "added" : c.change === "delete" ? "removed" : c.change === "move" ? "moved" : !c.before && c.after ? "added" : c.before && !c.after ? "removed" : "changed";
-    out.push({ selector: pageSel(c.page_after), where: `${where}${words}`, how });
+    out.push({ selector: pageSel(c.page_after), where: said, how });
   }
   if (out.length === 0) {
-    for (const p of d.pages) if (p.status === "changed") out.push({ selector: pageSel(p.after), where: `Page ${(p.after ?? 0) + 1}`, how: "changed" });
+    for (const p of d.pages) if (p.status === "changed") out.push({ selector: pageSel(p.after), where: t("deliverables.pdf.pageN", { n: String((p.after ?? 0) + 1) }), how: "changed" });
   }
   return out;
 }

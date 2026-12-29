@@ -7,13 +7,15 @@ import type { JSX } from "@solidjs/web";
 import { IconTool, ToolGroup } from "../ChromeTools";
 import { EDIT_WORDS } from "./editSave";
 import type { EditSave } from "./editSave";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** Undo and Redo: live while a save lands in the background (an undo past it saves again by itself). */
 export function SaveTools(props: { canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void }): JSX.Element {
   return (
-    <ToolGroup label="History">
-      <IconTool icon="i-undo" label="Undo" keys="Meta+Z Control+Z" disabled={!props.canUndo} onClick={() => props.onUndo()} />
-      <IconTool icon="i-redo" label="Redo" keys="Meta+Shift+Z Control+Y" disabled={!props.canRedo} onClick={() => props.onRedo()} />
+    <ToolGroup label={t("deliverables.edit.history")}>
+      <IconTool icon="i-undo" label={t("deliverables.undo")} keys="Meta+Z Control+Z" disabled={!props.canUndo} onClick={() => props.onUndo()} />
+      <IconTool icon="i-redo" label={t("deliverables.redo")} keys="Meta+Shift+Z Control+Y" disabled={!props.canRedo} onClick={() => props.onRedo()} />
     </ToolGroup>
   );
 }

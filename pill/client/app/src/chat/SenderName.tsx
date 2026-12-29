@@ -9,10 +9,13 @@
 import { Show, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { ensureFieldVisible } from "../shell/scrollWithin";
 import { GROUP_MEMBER_NAME_MOST } from "./group";
 import type { SenderLabel } from "./group";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 /** The header being named in one chat, if any: which, what is typed, why the hub refused it, and whether it is saving. */
 export interface SenderNaming {
@@ -174,7 +177,7 @@ export function SenderName(props: { naming: SenderNaming; at: string; keys?: rea
     <Show
       when={namedAt(n().at(), props.at, props.keys)}
       fallback={
-        <button type="button" class="sn-b" aria-label={`Name ${props.who.name}`} title="Name this person" ref={(el) => (trigger = el)} onClick={() => n().open(props.at)}>
+        <button type="button" class="sn-b" aria-label={t("assistant.name.give", { who: props.who.name })} title={t("assistant.name.person")} ref={(el) => (trigger = el)} onClick={() => n().open(props.at)}>
           <b class="anon" dir="auto" aria-hidden="true">
             {props.who.name}
           </b>
@@ -188,8 +191,8 @@ export function SenderName(props: { naming: SenderNaming; at: string; keys?: rea
           class="sn-in"
           type="text"
           dir="auto"
-          aria-label={`Name for ${props.who.name}`}
-          placeholder={props.who.nameless ? "Name" : props.who.name}
+          aria-label={t("assistant.name.for", { who: props.who.name })}
+          placeholder={props.who.nameless ? t("assistant.w.name") : props.who.name}
           maxlength={GROUP_MEMBER_NAME_MOST}
           enterkeyhint="done"
           autocomplete="off"
@@ -202,15 +205,15 @@ export function SenderName(props: { naming: SenderNaming; at: string; keys?: rea
           onInput={(e) => n().type(e.currentTarget.value)}
           onKeyDown={(e) => {
             // A key that ends a composition (an IME's Enter, its Escape) is the keyboard's own.
-            if (e.isComposing) return;
+            if (isImeComposing(e)) return;
             if (e.key === "Enter") (e.preventDefault(), void commit());
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), cancel());
           }}
         />
         <button type="button" class="sn-s" disabled={n().busy() || !tidy(n().text())} onPointerDown={hold} onClick={() => void commit()}>
-          Save
+          {t("assistant.w.save")}
         </button>
-        <button type="button" class="sn-x" aria-label="Cancel" title="Cancel" onPointerDown={hold} onClick={cancel}>
+        <button type="button" class="sn-x" aria-label={t("assistant.w.cancel")} title={t("assistant.w.cancel")} onPointerDown={hold} onClick={cancel}>
           <Ic i="i-x" class="ic" />
         </button>
         <Show when={n().why()}>

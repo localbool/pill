@@ -248,19 +248,29 @@ test("bytes made to open to nothing leave the page its turn, and stop when asked
   const nothing = Buffer.alloc(45 * MiB);
   for (let i = 0; i < nothing.length; i += 5) nothing.writeUInt16BE(0xffff, Math.min(i + 3, nothing.length - 2));
   const gz = Buffer.concat([gzipSync("").subarray(0, 10), nothing]);
+  // A view, made before the clock starts: 45 MiB copied under it would be the page's time.
+  const whole = new Uint8Array(gz.buffer, gz.byteOffset, gz.byteLength);
   const ways = {
     "a file of a zip": (signal) => (async () => { for await (const _ of Z.inflated(cut(nothing, MiB), "deflate-raw", signal)) assert.fail("it gives nothing"); })(),
     "a gzipped tar": (signal) => T.openTar(cut(gz, MiB), "tar.gz", { signal }),
-    "one held whole": (signal) => INF.inflated(new Uint8Array(gz), "gzip", MiB, signal),
+    "one held whole": (signal) => INF.inflated(whole, "gzip", MiB, signal),
   };
   for (const [name, run] of Object.entries(ways)) {
     const ctl = new AbortController();
     let turns = 0;
-    const tick = setInterval(() => turns++, 1);
     const began = performance.now();
-    setTimeout(() => ctl.abort(), 30);
-    await assert.rejects(run(ctl.signal), { name: "AbortError" }, name);
-    clearInterval(tick);
+    // Stopped by the page's second turn, not by a clock a busy machine can run out first: with no turns, nothing stops it.
+    const tick = setInterval(() => {
+      if (++turns >= 2) {
+        clearInterval(tick);
+        ctl.abort();
+      }
+    }, 1);
+    try {
+      await assert.rejects(run(ctl.signal), { name: "AbortError" }, name);
+    } finally {
+      clearInterval(tick);
+    }
     assert.ok(performance.now() - began < 1500, `${name}: at once`);
     assert.ok(turns >= 2, `${name}: the page had ${turns} turns`);
   }

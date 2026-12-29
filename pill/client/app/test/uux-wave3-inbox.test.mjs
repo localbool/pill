@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 
 const S = await load("asks/sweepApprove");
 const R = await load("asks/rowAnswer");
@@ -136,7 +137,7 @@ test("N4: the card and its bar, as the open ask draws them", () => {
   for (const words of ["Watcher", "Check", "Script", "If the script fails", "In short", "Runs on", "Can read", "Waits", "Stops after", "Folder", "Starts", "Check first", "Does", "Limit", "Names only, never values", "No secrets", "It wakes nobody.", "It wakes a new thread with these words:", "It wakes its thread with these words:"]) assert.ok(blocks.includes(words), words);
   assert.ok(blocks.includes('from "../kit/Code"'), "built on the kit's code block (K1)");
   assert.ok(/numbered/.test(blocks), "numbered lines");
-  assert.match(blocks, /copyLabel=\{`Copy the \$\{programName\(p\(\)\)\}`\}/, "with Copy");
+  assert.match(blocks, /copyLabel=\{`Copy the \$\{slotSaid\(programName\(p\(\)\)\)\}`\}/, "with Copy");
   for (const gone of ["onRead", "endOnScreen", "rootMargin: margin", "new ResizeObserver(again)", "akv-prog-end", "readingReason"]) assert.ok(!blocks.includes(gone), gone);
   // Never offered on a script approval: "Always", "Answer in words".
   const bar = view.slice(view.indexOf('class="akb akv-scb"'), view.indexOf("<AnswerBar"));
@@ -174,12 +175,12 @@ test("N3: no filter bar above the list, its groups and the keys on the open ask"
   assert.ok(!needs.includes("<kbd>"), "no key hint on the list");
   assert.ok(needs.includes('send("notice.dismiss"'), "a notice is dismissed on the wire");
   const view = read("asks/AskView.tsx");
-  assert.ok(view.includes("<kbd>J</kbd> <kbd>K</kbd> Move") && view.includes("<kbd>A</kbd> Answer"), "the keys beside the stepper");
+  assert.ok(view.includes('<kbd>J</kbd> <kbd>K</kbd>{" "}Move') && view.includes("<kbd>A</kbd> Answer"), "the keys beside the stepper");
   // A group shows five rows and "Show N more", never hiding a single row: a group of six shows whole.
   assert.deepEqual(K.folded(6, false, 5, 2), { shown: 6, hidden: 0 });
   assert.deepEqual(K.folded(7, false, 5, 2), { shown: 5, hidden: 2 });
   assert.deepEqual(K.folded(7, true, 5, 2), { shown: 7, hidden: 0 });
-  assert.ok(needs.includes("Show {fold().hidden} more"));
+  assert.ok(needs.includes("{`Show ${fold().hidden} more`}"));
   // Tick and Snooze are kit icon buttons at --u-tap; the tick keeps its shipped class and its hold.
   assert.ok(needs.includes('class="u-ib ib apr"') && needs.includes('data-hold=""'));
   const css = read("design/asks-focus.css");
@@ -218,14 +219,14 @@ test("N2: the ask stylesheets read the unified tokens, and keep their selectors"
 });
 
 test("P1-1: a G14 refusal is told apart before it is put in plain words, on the path an answer takes", async () => {
-  assert.equal(F.ROUTINE_CHANGED, "This routine changed since it was asked. Read it again.");
+  assert.equal(F.ROUTINE_CHANGED(), "This routine changed since it was asked. Read it again.");
   for (const raw of [
     "the routine's programs changed since it was asked: read it again",
     "refused: the SHA-256 of the programs is not the proposal's",
     "sha256 mismatch for the proposed programs",
     "the programs are no longer what was shown",
   ])
-    assert.equal(F.refusalWords(raw), F.ROUTINE_CHANGED, raw);
+    assert.equal(F.refusalWords(raw), F.ROUTINE_CHANGED(), raw);
   // Other refusals keep their own words: nothing else reads as G14.
   assert.equal(F.refusalWords("timed out"), "Not sent: no connection to the hub. Try again.");
   assert.equal(F.refusalWords("the ask is already answered"), "This was already answered.");
@@ -234,12 +235,12 @@ test("P1-1: a G14 refusal is told apart before it is put in plain words, on the 
   // Scoped to a routine and its programs: the same words about anything else are not G14.
   assert.equal(F.isRoutineChangedRefusal("the page changed: read it again"), false);
   assert.equal(F.isRoutineChangedRefusal("the file's sha256 does not match"), false);
-  assert.notEqual(F.refusalWords("the page changed: read it again"), F.ROUTINE_CHANGED);
+  assert.notEqual(F.refusalWords("the page changed: read it again"), F.ROUTINE_CHANGED());
   // The real path: `answered()` (AskCard.tsx) keeps `refusalWords(reason)` with what the part holds (`held.ts`), and the
   // script bar reads it from there.
   const [H, W] = await loadMany(["asks/held", "asks/refusal"], { "../sync": 'const the = () => { throw new Error("no engine in a unit test"); };' });
   H.hold("ask_s", "p1", { why: W.refusalWords("refused: the SHA-256 of the programs is not the proposal's") });
-  assert.equal(H.heldOf("ask_s", "p1").why, W.ROUTINE_CHANGED);
+  assert.equal(H.heldOf("ask_s", "p1").why, W.ROUTINE_CHANGED());
 });
 
 test("Fix round: a program's block is the hub's alone", () => {

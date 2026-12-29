@@ -5,27 +5,31 @@
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, kindOf } from "@pill/sync/vault";
+import { kindOf } from "@pill/sync/vault";
 import { SecretIntakeError } from "@pill/sync/secretIntake";
 import type { VaultUnlockWith } from "@pill/sync/secretIntake";
 import type { SecretIntakeKept, SecretIntakeSpec } from "@pill/sync/frames";
+import { assistantNameOf } from "./assistant";
 import { Ic } from "./bits";
 import { ProofField } from "./VaultPassword";
 import type { ProofHandle } from "./VaultPassword";
-import { expiresWords } from "./words";
+import { say } from "./say";
+import { expiresWords, kindWord } from "./words";
+import type { LinkEnd } from "./words";
 import { actionWords, itemTitle, moneyWords, triesWords, vaultRefusal } from "./vaultWords";
 
 /** Whether an unlock is of a purchase: it has an amount, and its yes approves it. */
 export const isSpendUnlock = (spec: Pick<SecretIntakeSpec, "action" | "amount">): boolean => spec.action === "card_fill" && typeof spec.amount === "number";
 
-/** What an unlock is of, as rows: only what the hub said. */
+/** What an unlock is of, as rows: only what the hub said. Who asks may be a thread's title, which its agent words: one line
+ *  of what is seen, as on a card's share (`CardApproveForm.tsx`), and no row where nothing of it is. */
 export function unlockFacts(spec: SecretIntakeSpec): Array<[string, string]> {
   const spend = isSpendUnlock(spec);
   return (
     [
-      [spend ? "Merchant" : "Used on", spec.target ?? ""],
-      [spend ? "For" : "Reason", spec.what],
-      ["Asked by", spec.requester],
+      [say(spend ? "row.merchant" : "row.usedOn"), spec.target ?? ""],
+      [say(spend ? "row.for" : "row.reason"), spec.what],
+      [say("row.askedBy"), assistantNameOf(spec.requester) ?? ""],
     ] as Array<[string, string]>
   ).filter(([, v]) => !!v.trim());
 }
@@ -35,8 +39,8 @@ export function VaultUnlockForm(props: {
   now: number;
   send: (how: VaultUnlockWith) => Promise<SecretIntakeKept>;
   onDone: (kept: SecretIntakeKept) => void;
-  /** The link is good no more: why, in a title's words. */
-  onOver: (word: string) => void;
+  /** The link is good no more: why. */
+  onOver: (end: LinkEnd) => void;
 }): JSX.Element {
   let proof: ProofHandle | undefined;
   let gone = false;
@@ -69,14 +73,14 @@ export function VaultUnlockForm(props: {
       setBusy("");
       if (!(e instanceof SecretIntakeError) || !e.refused) {
         // It may have gone, its answer alone lost: said as neither.
-        return void setWhy("No answer from your hub. Check Pill, or try again");
+        return void setWhy(say("noAnswer"));
       }
       const no = vaultRefusal(e.message);
       const again = e.spec;
       // Good no more, or never here: said in the form's place. Told to wait, the link is as good as it was.
-      if (no.why !== "wait" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words || (/expired/i.test(e.message) ? "Link expired" : "Link refused"));
+      if (no.why !== "wait" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words ? { word: no.words } : /expired/i.test(e.message) ? { over: "expired" } : { word: say("fault.refused") });
       if (again) setLeft(again.attempts_remaining ?? null);
-      setWhy(no.words || "Not unlocked");
+      setWhy(no.words || say("unlock.not"));
       proof?.focus();
     }
   };
@@ -84,21 +88,21 @@ export function VaultUnlockForm(props: {
   return (
     <section class="vf-card u-on-panel" data-state="form" data-mode="vault_unlock" aria-labelledby="vf-h">
       <h1 class="vf-t" id="vf-h">
-        {spend() ? "Approve purchase" : "Unlock for one use"}
+        {say(spend() ? "unlock.purchase" : "unlock.title")}
       </h1>
       <Show when={spend()}>
         <p class="vf-amount vf-num">{moneyWords(props.spec.amount, props.spec.currency)}</p>
       </Show>
       <dl class="vf-kv">
         <div class="vf-r">
-          <dt>{kind() === "card" ? "Card" : "Item"}</dt>
+          <dt>{say(kind() === "card" ? "row.card" : "row.item")}</dt>
           <dd class="vf-item">
             <span class="vf-item-n">{item()}</span>
             {/* One group: beside the name where both fit, else under it whole. A card's row says its kind already. */}
             <Show when={kind() !== "card" || (!spend() && actionWords(props.spec.action))}>
               <span class="vf-item-c">
                 <Show when={kind() !== "card"}>
-                  <span class="u-chip">{KIND_NAMES[kind()]}</span>
+                  <span class="u-chip">{kindWord(kind())}</span>
                 </Show>
                 <Show when={!spend() && actionWords(props.spec.action)}>{(w) => <span class="u-chip">{w()}</span>}</Show>
               </span>
@@ -115,7 +119,7 @@ export function VaultUnlockForm(props: {
         </For>
         <Show when={props.spec.expires_at}>
           <div class="vf-r">
-            <dt>Link</dt>
+            <dt>{say("row.link")}</dt>
             <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
           </div>
         </Show>
@@ -142,10 +146,10 @@ export function VaultUnlockForm(props: {
         <div class="vf-acts vf-send">
           <button type="submit" class="u-btn pri wide vpf-pri" aria-disabled={busy() || !filled() ? "true" : undefined} aria-busy={busy() === "unlock" ? "true" : undefined}>
             <Ic i="i-lock" class="u-ic" />
-            <span>{busy() === "unlock" ? "Unlocking" : spend() ? "Unlock & Approve" : "Unlock & Allow"}</span>
+            <span>{say(busy() === "unlock" ? "unlock.unlocking" : spend() ? "unlock.approve" : "unlock.allow")}</span>
           </button>
           <button type="button" class="u-btn quiet wide" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() === "deny" ? "true" : undefined} onClick={() => void go(true)}>
-            <span>{busy() === "deny" ? "Denying" : "Deny"}</span>
+            <span>{say(busy() === "deny" ? "unlock.denying" : "unlock.deny")}</span>
           </button>
         </div>
       </form>
@@ -161,10 +165,10 @@ export function VaultUnlockDone(props: { kept: SecretIntakeKept }): JSX.Element 
         <Ic i={props.kept.denied ? "i-x" : "i-check"} class="u-ic" />
       </div>
       <h1 class="vf-t" id="vf-h">
-        {props.kept.denied ? "Denied" : "Unlocked for this request"}
+        {say(props.kept.denied ? "unlock.denied" : "unlock.done")}
       </h1>
       <Show when={!props.kept.denied}>
-        <p class="vf-what">Vault auto-locks after use</p>
+        <p class="vf-what">{say("unlock.relocks")}</p>
       </Show>
     </section>
   );

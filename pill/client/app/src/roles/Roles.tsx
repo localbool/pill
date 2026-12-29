@@ -17,8 +17,8 @@ import { AtOnceStepper } from "../kit/AtOnceStepper";
 import { Field, Toggle, fieldId } from "../kit/Field";
 import { Sheet } from "../kit/Sheet";
 import { useModel } from "../model";
-import { back, discussBrief, phone } from "../route";
-import { backLabel } from "../shell/backLabel";
+import { discussBrief, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { send } from "../sync";
 import { Picker } from "../thread/Picker";
 import { sourceSaid } from "../thread/effortChoice";
@@ -44,10 +44,13 @@ import { inheritedParts, inheritedSaid, whereArgs } from "./where";
 import { FailoverBadge } from "../thread/FailoverBadge";
 import type { Inherited } from "./where";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
+import { joinFacts } from "../i18n/join";
 
 const ROLE_HELP: Record<string, string> = {
-  hive: "The thread you talk to. It starts, hands out and tracks the project's other threads.",
-  workhorse: "Takes the tasks Hive hands out when no other role fits.",
+  get hive() { return t("roles.does.hive"); },
+  get workhorse() { return t("roles.does.workhorse"); },
 };
 
 /** Live role stages at once: the rest stay cached stills until hovered or focused. */
@@ -84,7 +87,7 @@ export function Roles(props: { project: string }): JSX.Element {
   const [sheet, setSheet] = createSignal<{ role: Row | null } | null>(null);
   // A role just made: its stage plays the spawn clip once.
   const [made, setMade] = createSignal<string | null>(null);
-  const where = () => str(m.projects().find((p) => p.id === props.project)?.name) || "This project";
+  const where = () => str(m.projects().find((p) => p.id === props.project)?.name) || t("roles.thisProject");
   // One read of the places a run can start for the whole page, shared by every row and the sheet.
   const targets = useTargets(() => ({ project: props.project }));
   const inherited = createMemo(() => inheritedParts(targets(), m.projects().find((p) => p.id === props.project), m.workspace()));
@@ -103,10 +106,10 @@ export function Roles(props: { project: string }): JSX.Element {
   const actions = () => (
     <span class="rlp-acts">
       <button type="button" class="btn" onClick={discuss}>
-        Discuss with Hive
+        {t("roles.discussWithHive")}
       </button>
       <button type="button" class="btn rl-add" onClick={() => setSheet({ role: null })}>
-        Add manually
+        {t("roles.addManually")}
       </button>
     </span>
   );
@@ -116,18 +119,17 @@ export function Roles(props: { project: string }): JSX.Element {
         when={!phone()}
         fallback={
           <header class="pgh">
-            <button type="button" class="ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-              <Ic i="i-back" />
-            </button>
+            <ScreenTrail />
             <h1 class="tt who" id="rl-h">
-              Roles
+              {t("roles.title")}
             </h1>
             <SyncChromeStatus />
           </header>
         }
       >
         <header class="mh">
-          <h1 id="rl-h">Roles</h1>
+          <ScreenTrail />
+          <h1 id="rl-h">{t("roles.title")}</h1>
           <SyncChromeStatus />
           <Show when={!cramped()}>{actions()}</Show>
         </header>
@@ -138,15 +140,15 @@ export function Roles(props: { project: string }): JSX.Element {
         <div class="rlp-bar">{actions()}</div>
       </Show>
       <section class="rlp-sec" aria-labelledby="rl-h" ref={measure}>
-        <Show when={roles().length > 0} fallback={<p class="nil">No roles yet</p>}>
+        <Show when={roles().length > 0} fallback={<p class="nil">{t("roles.noRoles")}</p>}>
           <Summary loads={roles().map(loadOf)} where={inherited()} />
           <div class="rl-led">
             {/* The columns' heads, for the eye: each control says what it is to a screen reader itself. */}
             <div class="rl-hd" aria-hidden="true">
-              <span class="rl-hd-r">Role</span>
-              <span>Model</span>
-              <span>Runs on</span>
-              <span>Capacity</span>
+              <span class="rl-hd-r">{t("roles.w.role")}</span>
+              <span>{t("roles.w.model")}</span>
+              <span>{t("roles.runsOn")}</span>
+              <span>{t("roles.capacity")}</span>
             </div>
             <ul class="rlg">
               <For each={roles()} keyed={(r) => str(r.id)}>
@@ -190,16 +192,16 @@ function Summary(props: { loads: RoleLoad[]; where: Inherited }): JSX.Element {
   const active = () => props.loads.reduce((n, l) => n + l.used, 0);
   const waiting = () => props.loads.reduce((n, l) => n + l.waiting, 0);
   return (
-    <ul class="rl-sum" aria-label="All roles">
+    <ul class="rl-sum" aria-label={t("roles.all")}>
       <li>
-        <b class="num">{props.loads.length}</b> {props.loads.length === 1 ? "role" : "roles"}
+        <b class="num">{props.loads.length}</b> {t(props.loads.length === 1 ? "roles.role.one" : "roles.role.many")}
       </li>
       <li>
-        <b class="num">{active()}</b> active
+        <b class="num">{active()}</b>{" "}{t("roles.countActive")}
       </li>
       <Show when={waiting() > 0}>
         <li class="rl-sum-wait">
-          <b class="num">{waiting()}</b> waiting
+          <b class="num">{waiting()}</b>{" "}{t("roles.countWaiting")}
         </li>
       </Show>
       <li class="rl-sum-at">
@@ -225,7 +227,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
   const lid = `rl-${str(props.role.id)}`;
   const fixed = () => !!props.role.project_role;
   const desc = () => str(props.role.text).trim() || (fixed() ? (ROLE_HELP[str(props.role.name).toLowerCase()] ?? "") : "");
-  const { why, act } = useAct("Not removed");
+  const { why, act } = useAct(t("roles.notRemoved"));
   // Up to six live stages at once; the rest are cached stills until hovered or focused.
   const [hot, setHot] = createSignal(false, { ownedWrite: true });
   // Its menu: refine it in a new discussion with Hive, or remove it at once (a project's Hive and Workhorse stay).
@@ -242,7 +244,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
         <div class="rlh">
           <b id={lid}>{label()}</b>
           <Show when={props.role.reads_only}>
-            <span class="rl-tag">Read only</span>
+            <span class="rl-tag">{t("roles.readOnly")}</span>
           </Show>
         </div>
         <Show when={desc()}>
@@ -256,8 +258,8 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
             <Picker
               placeless
               allowSource={sourcesOn()}
-              none="Choose a model"
-              label={(v, row) => [`${label()}'s harness, model and effort`, chipSpeedWord(row, v)].filter(Boolean).join(", ")}
+              none={t("roles.w.chooseModel")}
+              label={(v, row) => joinFacts([t("roles.engineOf", { role: label() }), chipSpeedWord(row, v)].filter(Boolean))}
               value={choiceOf(props.role)}
               // The speed is always said with its model: Standard as empty, which clears the role's own.
               onChange={(c) => c.model && send("role.update", { role: str(props.role.id), model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? "", ...sourceArgs(c, props.role) })}
@@ -272,20 +274,20 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
         <AtOnce role={props.role} used={props.load.used} label={label()} />
       </div>
       <span class="rla">
-        <button type="button" class="btn rl-edit" aria-label={`Edit ${label()}`} onClick={() => props.edit()}>
-          Edit
+        <button type="button" class="btn rl-edit" aria-label={t("roles.editRole", { role: label() })} onClick={() => props.edit()}>
+          {t("roles.w.edit")}
         </button>
         <Menu onAction={more}>
-          <MenuTrigger class="ib" aria-label={`More for ${label()}`}>
+          <MenuTrigger class="ib" data-tip={t("roles.w.more")} aria-label={t("roles.moreFor", { role: label() })}>
             <Ic i="i-more" />
           </MenuTrigger>
           <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
             <MenuItem class="mi" value="refine">
-              Refine with Hive
+              {t("roles.refineWithHive")}
             </MenuItem>
             <Show when={!fixed()}>
               <MenuItem class="mi" value="remove">
-                Remove
+                {t("roles.w.remove")}
               </MenuItem>
             </Show>
           </MenuContent>
@@ -330,8 +332,8 @@ function Clamped(props: { text: string; label: string }): JSX.Element {
         {props.text}
       </p>
       <Show when={cut() || open()}>
-        <button type="button" class="rl-more" aria-label={open() ? `Show less of when to use ${props.label}` : `More of when to use ${props.label}`} onClick={() => setOpen(!open())}>
-          {open() ? "Show less" : "More"}
+        <button type="button" class="rl-more" aria-label={open() ? t("roles.whenLess", { role: props.label }) : t("roles.whenMore", { role: props.label })} onClick={() => setOpen(!open())}>
+          {open() ? t("roles.w.showLess") : t("roles.w.more")}
         </button>
       </Show>
     </div>
@@ -339,8 +341,11 @@ function Clamped(props: { text: string; label: string }): JSX.Element {
 }
 
 /** A role's load in words, as a screen reader hears it (the meter's value) and as `No limit` roles read it. */
-const loadWords = (l: RoleLoad): string =>
-  `${l.atOnce === null ? `${l.used} active` : `${l.used} of ${l.atOnce} active`}${l.full ? ", at capacity" : ""}${l.waiting ? `, ${l.waiting} waiting` : ""}`;
+const loadWords = (l: RoleLoad): string => {
+  const active = l.atOnce === null ? t("roles.load.active", { n: l.used }) : t("roles.load.of", { n: l.used, limit: l.atOnce });
+  const load = l.full ? t("roles.load.full", { load: active }) : active;
+  return l.waiting ? t("roles.load.waiting", { load, n: l.waiting }) : load;
+};
 
 /**
  * How full a role is, as figures: `30 / 30`, or `2 active` with no limit (the stepper under it says No limit), and
@@ -350,9 +355,9 @@ const loadWords = (l: RoleLoad): string =>
 function Readout(props: { load: RoleLoad }): JSX.Element {
   return (
     <p class="rl-ld num" aria-hidden={props.load.atOnce !== null ? "true" : undefined}>
-      <span dir={props.load.atOnce === null ? undefined : "ltr"}>{props.load.atOnce === null ? `${props.load.used} active` : `${props.load.used} / ${props.load.atOnce}`}</span>
+      <span dir={props.load.atOnce === null ? undefined : "ltr"}>{props.load.atOnce === null ? t("roles.load.active", { n: props.load.used }) : `${props.load.used} / ${props.load.atOnce}`}</span>
       <Show when={props.load.waiting > 0}>
-        <span class="rl-wait">{props.load.waiting} waiting</span>
+        <span class="rl-wait">{props.load.waiting}{" "}{t("roles.countWaiting")}</span>
       </Show>
     </p>
   );
@@ -362,7 +367,7 @@ function Readout(props: { load: RoleLoad }): JSX.Element {
 function Bar(props: { load: RoleLoad; label: string }): JSX.Element {
   return (
     <Show when={fill(props.load) !== null} fallback={<span class="rl-tr rl-open" aria-hidden="true" />}>
-      <Meter class="rl-bar" value={props.load.used} min={0} max={props.load.atOnce ?? 1} aria-label={`${props.label}: threads active`} getValueLabel={() => loadWords(props.load)}>
+      <Meter class="rl-bar" value={props.load.used} min={0} max={props.load.atOnce ?? 1} aria-label={t("roles.threadsActive", { role: props.label })} getValueLabel={() => loadWords(props.load)}>
         <MeterTrack class="rl-tr">
           <MeterIndicator class="rl-in" />
         </MeterTrack>
@@ -385,7 +390,7 @@ function RunsAt(props: { role: Row; label: string; where: Where }): JSX.Element 
   const cur = () => str(props.role.target) || null;
   const [shown, setShown] = createSignal<string | null>(cur(), { ownedWrite: true });
   createEffect(cur, (c) => void setShown(c));
-  const { why, act } = useAct("Not changed");
+  const { why, act } = useAct(t("roles.w.notChanged"));
   const [pressed, setPressed] = createSignal(false, { ownedWrite: true });
   const unpress = () => window.removeEventListener("keydown", onKey, true);
   const onKey = (e: KeyboardEvent) => {
@@ -406,7 +411,7 @@ function RunsAt(props: { role: Row; label: string; where: Where }): JSX.Element 
   };
   return (
     <span class="rl-at" data-inherit={shown() ? undefined : ""} data-ptr={pressed() ? "" : undefined} onPointerDown={onPress}>
-      <PlaceTargetPicker value={shown()} none={props.where.inherited().word} short={props.where.tight()} label={`Where ${props.label} runs`} targets={props.where.targets()} onChange={(t) => void change(t)} />
+      <PlaceTargetPicker value={shown()} none={props.where.inherited().word} short={props.where.tight()} label={t("roles.whereRuns", { role: props.label })} targets={props.where.targets()} onChange={(t) => void change(t)} />
       <Show when={why()}>
         <span class="q rl-atn" role="status">
           {why()}
@@ -447,7 +452,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
   const [atOnce, setAtOnce] = createSignal<number | null>(props.role ? atOnceOf(props.role) : 2);
   const [readsOnly, setReadsOnly] = createSignal(!!props.role?.reads_only);
   const [runsAt, setRunsAt] = createSignal<string | null>(str(props.role?.target) || null);
-  const { why, busy, act } = useAct(editing() ? "Not saved" : "Not added");
+  const { why, busy, act } = useAct(editing() ? t("roles.w.notSaved") : t("roles.notAdded"));
   const id = fieldId("rl-sh");
   // Advanced: only where the hub offers it. The prompt cache is Claude Code's alone: asked while the role runs on it, by
   // its own pick or by what new work starts on. Left as it was while the role runs on another harness.
@@ -518,17 +523,17 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
       open
       wide
       class="rl-sh"
-      title={editing() ? `Edit ${cap(str(props.role?.name))}` : "Add a role"}
+      title={editing() ? t("roles.editRole", { role: cap(str(props.role?.name)) }) : t("roles.addARole")}
       onClose={() => props.done()}
       // A phone opens on its Close, never on a field that raises the keyboard over the sheet.
       initialFocus={phone() ? undefined : fixed() ? ".rl-sh textarea" : ".rl-sh input.u-input"}
       foot={
         <>
           <button type="button" class="u-btn" onClick={() => props.done()}>
-            Cancel
+            {t("roles.w.cancel")}
           </button>
           <button type="submit" form={`${id}-f`} class="u-btn pri" disabled={!name().trim()} aria-busy={busy() ? "true" : undefined}>
-            {editing() ? "Save" : "Add role"}
+            {editing() ? t("roles.w.save") : t("roles.addRole")}
           </button>
         </>
       }
@@ -536,7 +541,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
       <form
         id={`${id}-f`}
         class="rl-shf"
-        aria-label={editing() ? "Edit role" : "Add a role"}
+        aria-label={editing() ? t("roles.editTheRole") : t("roles.addARole")}
         novalidate
         onKeyDown={(e) => {
           // Enter in the at-once field settles the number; it never sends the form.
@@ -547,26 +552,26 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
           if (can()) void save();
         }}
       >
-        <Field label="Name" value={name()} onInput={setName} placeholder="Reviewer" required disabled={fixed()} />
+        <Field label={t("roles.w.name")} value={name()} onInput={setName} placeholder={t("roles.nameExample")} required disabled={fixed()} />
         <Field
-          label="When to use"
+          label={t("roles.whenToUse")}
           value={text()}
           onInput={setText}
           multiline
           // A project's Hive and Workhorse, left empty, use their built-in words: the placeholder says them.
-          placeholder={(fixed() && ROLE_HELP[str(props.role?.name).toLowerCase()]) || "Pull requests that touch release scripts or schema migrations, before merge."}
-          hint="Written for the other agents: when they should hand work to this role."
+          placeholder={(fixed() && ROLE_HELP[str(props.role?.name).toLowerCase()]) || t("roles.whenExample")}
+          hint={t("roles.whenHow")}
         />
         <div class="rl-shp">
           <div class="rl-shr">
-            <span class="rl-shk">Model</span>
+            <span class="rl-shk">{t("roles.w.model")}</span>
             <span class="cr mc">
-              <Picker placeless allowSource={sourcesOn()} none="Choose a model" label={(v, row) => ["Model", chipSpeedWord(row, v)].filter(Boolean).join(", ")} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null })} />
+              <Picker placeless allowSource={sourcesOn()} none={t("roles.w.chooseModel")} label={(v, row) => joinFacts([t("roles.w.model"), chipSpeedWord(row, v)].filter(Boolean))} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null })} />
             </span>
           </div>
           <div class="rl-shr">
             <span class="rl-shk" id={`${id}-w`}>
-              Runs on
+              {t("roles.runsOn")}
             </span>
             <span class="rl-at">
               {/* Half the sheet wide beside the model (roles.css `.rl-shp`), where "failovers" would be cut short; a phone gives it the whole line. */}
@@ -575,18 +580,18 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
           </div>
         </div>
         <div class="rl-shr">
-          <span class="rl-shk">At once</span>
+          <span class="rl-shk">{t("roles.atOnce")}</span>
           {/* Its presses are named by the role (More Tester threads at once); a role not yet named reads as the new role. */}
-          <AtOnceStepper label={name().trim() || "new role"} value={atOnce()} used={props.used} onChange={setAtOnce} />
+          <AtOnceStepper label={name().trim() || t("roles.newRole")} value={atOnce()} used={props.used} onChange={setAtOnce} />
         </div>
-        <Toggle label="Read only" hint={readsOnly() ? "Reads the project folder, never edits it" : "Edits files in a worktree of its own"} checked={readsOnly()} onChange={setReadsOnly} />
+        <Toggle label={t("roles.readOnly")} hint={readsOnly() ? t("roles.readsFolder") : t("roles.editsWorktree")} checked={readsOnly()} onChange={setReadsOnly} />
         <Show when={advanced()}>
           <Advanced id={`${id}-adv`} says={roleAdvancedSays(caches() ? ttl() : "", rotate())}>
             <div class="rl-shp">
               <Show when={caches()}>
                 <div class="rl-shr">
                   <span class="rl-shk" id={`${id}-c`}>
-                    Prompt cache lifetime
+                    {t("roles.cacheLifetime")}
                   </span>
                   <span class="rl-at">
                     <Select aria-labelledby={`${id}-c`} value={ttl()} options={CACHE_TTLS} onChange={setTtl} />
@@ -595,7 +600,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
               </Show>
               <div class="rl-shr">
                 <span class="rl-shk" id={`${id}-r`}>
-                  Fresh session when idle over
+                  {t("roles.freshOver")}
                 </span>
                 <span class="rl-at">
                   <Select aria-labelledby={`${id}-r`} value={String(rotate())} options={rotateOptions()} onChange={(v) => setRotate(Number(v))} />

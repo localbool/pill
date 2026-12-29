@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use pill_hub::tools::{
     allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
-    CARDS_SET_OMITTED, FIND_INDEX_BYTES, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
+    CARDS_SET_OMITTED, find_index_bytes, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, ITEM_HOLD_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED, THREAD_REGISTER_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
 use pill_hub::ToolSurface;
@@ -223,13 +223,16 @@ fn said_in(tool: &str, input: &Value) -> Said {
 
 /// A raw input as a thread's tool shows it, before compaction: without the
 /// fields that tool leaves out (`THREAD_CREATE_OMITTED`,
-/// `ITEM_FILE_OMITTED`, `CARDS_SET_OMITTED`, every field of `threads_index` but
+/// `ITEM_FILE_OMITTED`, `ITEM_HOLD_OMITTED`, `THREAD_REGISTER_OMITTED`,
+/// `CARDS_SET_OMITTED`, every field of `threads_index` but
 /// `THREADS_INDEX_ADVERTISED`, the skills' fields their `skill_set_access`
 /// tool takes, `SKILLS_OMITTED`) and with nothing inside
-/// `item_file`'s `waits_on` and `things`, nor in its `closes_on` and
-/// `claim` but each one's own `description` (each said in one line,
-/// `ITEM_FILE_OPAQUE_WAITS`, `ITEM_FILE_OPAQUE_THINGS`,
-/// `ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_FILE_OPAQUE_CLAIM`).
+/// `item_file`'s `waits_on` and `things`, nor in its `claim` but its own
+/// `description` (each said in one line, `ITEM_FILE_OPAQUE_WAITS`,
+/// `ITEM_FILE_OPAQUE_THINGS`, `ITEM_FILE_OPAQUE_CLAIM`), nor anything of its
+/// `closes_on` and `holder`, and of `item_hold`'s `holder`
+/// (`ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_HOLDER_WORDS`), nor of its `target`
+/// and `threads_index`'s `project` (a line each).
 /// Every other tool, and every field kept, as it is.
 fn as_advertised(tool: &str, raw: &Value) -> Value {
     let mut input = raw.clone();
@@ -253,6 +256,8 @@ fn as_advertised(tool: &str, raw: &Value) -> Value {
     let keep: fn(&str) -> bool = match tool {
         "thread_create" => |name| !THREAD_CREATE_OMITTED.contains(&name),
         "item_file" => |name| !ITEM_FILE_OMITTED.contains(&name),
+        "item_hold" => |name| !ITEM_HOLD_OMITTED.contains(&name),
+        "thread_register" => |name| !THREAD_REGISTER_OMITTED.contains(&name),
         "contact_channel_cards_set" => |name| !CARDS_SET_OMITTED.contains(&name),
         "threads_index" => |name| THREADS_INDEX_ADVERTISED.contains(&name),
         _ => return input,
@@ -264,19 +269,31 @@ fn as_advertised(tool: &str, raw: &Value) -> Value {
         required.retain(|name| name.as_str().is_some_and(keep));
     }
     if tool == "item_file" {
-        // Each wait and each thing said in a line; what closes it and its
-        // claim too, the claim's own words first.
+        // Each wait and each thing said in a line; its claim too, the
+        // claim's own words first; what closes it by the words it is read by.
         for list in ["waits_on", "things"] {
             if let Some(Value::Object(field)) = input.pointer_mut(&format!("/properties/{list}")) {
                 field.remove("items");
             }
         }
-        if let Some(Value::Object(properties)) = input.get_mut("properties") {
-            for field in ["closes_on", "claim"] {
-                if let Some(Value::Object(shape)) = properties.get_mut(field) {
-                    shape.retain(|key, _| key == "description");
-                }
-            }
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/claim") {
+            shape.retain(|key, _| key == "description");
+        }
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/closes_on") {
+            shape.clear();
+        }
+    }
+    // One line of its own (`tools::ITEM_HOLD_TARGET_SAYS`,
+    // `tools::THREADS_INDEX_PROJECT_SAYS`), its type's words left out.
+    if let Some(name) = [("item_hold", "target"), ("threads_index", "project")].iter().find(|(of, _)| *of == tool).map(|(_, name)| name) {
+        if let Some(Value::Object(shape)) = input.pointer_mut(&format!("/properties/{name}")) {
+            shape.clear();
+        }
+    }
+    // Who holds it, by the words it is read by (`tools::ITEM_HOLDER_WORDS`).
+    if matches!(tool, "item_file" | "item_hold") {
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/holder") {
+            shape.clear();
         }
     }
     input
@@ -468,7 +485,12 @@ mod budget {
         // sandbox's `keep`, `ttl_s` and `pull` say when a kept one is asked
         // and the least time to live a job needs, +253 B of words. Was 4288
         // (4243).
-        ("job_start", 4496), // 4496
+        // 2026-12-27 (itm_01MAVSJZGXHZCVEH648B08ZH0W): `secret_ask`, the
+        // approved ask a vaulted login among its `secrets` is given on: one
+        // line and its id's pattern (Proxmox Heavy 1,
+        // job_01MAVX7B9S7Z7XQRG76KAS379W). Was 4496 (4496). Its other words
+        // then cut by 88 B, to keep a writer's core within its quota.
+        ("job_start", 4576), // 4576
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -496,8 +518,10 @@ mod budget {
         // by a hub that offers it (`Catalog::without_appearance`). Was 3072
         // (3043). Since the Discussions redesign
         // (itm_01MAN74PGXM2KX29RNV06MJ1VA) also `answers_only`. Was 5888
-        // (5835).
-        ("member_set_ui_prefs", 6080), // 6011
+        // (5835). Since the app's languages (itm_01MAW64BC0D31BR20DYTS27WKZ)
+        // also `locale`, sent only by a hub that offers it
+        // (`Catalog::without_locale`). Was 6080 (6011).
+        ("member_set_ui_prefs", 6400), // 6326
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -631,13 +655,9 @@ mod budget {
         // way in's values). Slimming them is a residual.
         ("integration_profile_add", 6528), // 6444
         // Wave AMN-2 adds `allow_agent_managed_nodes`: measured 6761 B on boat.dev.
-        ("integration_profile_update", 6848), // 6761
+        // A new slug signs it out: one short sentence, 72 B.
+        ("integration_profile_update", 6848), // 6833
         ("integration_set_access", 3072), // 3038
-        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
-        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): `target` and `clear_target`, where
-        // the thread that takes it next runs for this task alone. Was under
-        // 2 KB.
-        ("item_hold", 2304), // 2303
         // Foundations F1-B (#27706, 2026-12-19, boat.dev): `contracts` slots
         // (lazy tool, never core; `Option<Vec<Value>>` schema like `actions`).
         // Was under 2 KB. Sidebar-pinned wiki docs (#30646, 2026-12-19,
@@ -666,6 +686,13 @@ mod budget {
         // never core. Measured 2228 B on boat.dev.
         // Its default template (`default_image`): was 2240 (2228).
         ("sandbox_provider_update", 2368),
+        // Cards v2 V2 (itm_01MARBXCY83PS7WVX8DXQG2KB5, 2026-12-28): `data`'s
+        // `blocks`, what each of the ten kinds is for and takes, and three
+        // worked examples; offered by a hub that says `feat:cards_ux_v2`
+        // alone (`Catalog::without_card_blocks`), never core. Under what
+        // `tool_find` tells whole of a tool looked up by name (`FIND_CAP`).
+        // Was under 2 KB, and is without them.
+        ("card_create", 3648), // 3623
     ];
 }
 
@@ -871,7 +898,13 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // never core, listed by a hub that offers them alone).
     // 225 since a View's status badge (`sidebar_page_badge_set`; deferred,
     // never core, listed by a hub that offers `sidebar_view_badges` alone).
-    assert!(worker.len() <= 225, "{} worker tools", worker.len());
+    // 227 since a queue's `thread_queued_list` (a read) and
+    // `thread_queued_clear` (held by the record as `thread_queued_cancel`
+    // is) are a worker's; deferred, never core.
+    // 228 since TP-4's `deliverable_note_send_batch` (its own drafts sent as
+    // one batch, beside the note tools above; deferred, never core, held from
+    // a reader).
+    assert!(worker.len() <= 228, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1422,9 +1455,38 @@ mod ceilings {
     // 613_632 B (`job_01MASH3S7Q5ZDD3ZN48T0V1HDV`), each ceiling to the next
     // 500 B: 232_500 -> 233_000, 239_000 -> 240_000, 392_000 -> 394_000,
     // 567_000 -> 569_000, 612_000 -> 614_000.
-    pub const WORKER_BYTES: usize = 233_000;
-    pub const WRITER_TOOLS: usize = 232;
-    pub const WRITER_BYTES: usize = 240_000;
+    // `thread_queued_list` and `thread_queued_clear` (+2 to every tier through
+    // `WORKER_TOOLS` and the Hive's `thread_` prefix; deferred, never core):
+    // worker 227, writer 234, Hive 357, home 523, owner 604. Measured as sent
+    // over main `de65e69f` (`job_01MAVTQF7SJ2DV9A5A0KJ4AVV0`): worker
+    // 231_246 B, writer 238_095 B, Hive 391_407 B, home 541_478 B, owner
+    // 617_136 B, each ceiling to the next 500 B. All but the owner's come
+    // down, main having cut its lists since they were last set (no `project`
+    // on a project thread's board and wiki tools, no board tools for Home):
+    // 233_000 -> 231_500, 240_000 -> 238_500, 394_000 -> 391_500,
+    // 570_500 -> 541_500, 615_500 -> 617_500.
+    // Vault passwords anywhere (itm_01MAVSJZGXHZCVEH648B08ZH0W):
+    // `secret_login_fill`'s computer use target and `job_start`'s
+    // `secret_ask`, in every tier (no new tool). Measured as sent over main
+    // `88358663` (`job_01MAWFFA8TWA6QWGZPHY6FAVKM`): worker 232_088 B, writer
+    // 238_937 B, Hive 392_243 B, home 542_314 B, owner 618_027 B (each 6 B
+    // less since, by `job_start`), each ceiling to the next 500 B:
+    // 231_500 -> 232_500, 238_500 -> 239_000, 392_000 -> 392_500,
+    // 542_000 -> 542_500, 617_500 -> 618_500.
+    // TP-4's `deliverable_note_send_batch` (+1 to worker, writer and the Hive,
+    // deferred, never core): worker 228, writer 235. Measured over main `1fcb3d2c`
+    // (`job_01MAWWZ9H6QMGFK42KCCAC67GC`): worker 233_055 B, writer 239_904 B,
+    // each ceiling to the next 500 B (232_500 -> 233_500, 239_000 -> 240_000).
+    // Cards v2 V2 (itm_01MARBXCY83PS7WVX8DXQG2KB5): `card_create`'s `blocks`
+    // and their guidance, in every tier (no new tool; deferred, never core).
+    // Measured as sent over main `bbde7cc41`
+    // (`job_01MAXNN1B52H56QJJ6EA4WTRC6`): worker 234_530 B, writer
+    // 241_379 B, Hive 552_935 B, home 545_798 B, owner 621_268 B, each
+    // ceiling to the next 500 B: 233_500 -> 235_000, 240_000 -> 241_500,
+    // 551_500 -> 553_000, 544_500 -> 546_000, 620_000 -> 621_500.
+    pub const WORKER_BYTES: usize = 235_000;
+    pub const WRITER_TOOLS: usize = 235;
+    pub const WRITER_BYTES: usize = 241_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1480,8 +1542,21 @@ mod ceilings {
     // measured 391_859 B (`job_01MAS7M0QDX4DTX7X0Y07WHBWB`); ceiling rises to
     // the next 500 B (389_500 -> 392_000). No worker or writer has them.
     // A View's status badge (+1, see the worker's note): Hive 355.
-    pub const HIVE_TOOLS: usize = 355;
-    pub const HIVE_BYTES: usize = 394_000;
+    // A queue's two tools (+2, see the worker's note): Hive 357.
+    // Everything Home has but the walls (`HIVE_EXCLUDED`), lazily (TP-4,
+    // `hive_full_lazy`): Hive 529, measured 551_086 B over main `1fcb3d2c`
+    // (`job_01MAWWZ9H6QMGFK42KCCAC67GC`), to the next 500 B.
+    // `sidebar_page_action_run`, `integration_plugin_check`,
+    // `dictation_vocab`, `dictation_status` and `memory_import_sessions` are
+    // walls too. Its core list, all it is sent unasked, is not a byte longer
+    // (`a_hives_core_is_no_larger_for_what_it_finds`).
+    // 551_500 -> 553_000 for cards' `blocks` (see the worker's note).
+    // models.dev searched (`models_search`, +1, see home's note): Hive 530.
+    // `device_set_node` (+1 to the Hive, home and owner, a member's setting
+    // beside `device_rename`, deferred, never core; no worker or writer has
+    // it): Hive 531, inside the same bytes.
+    pub const HIVE_TOOLS: usize = 531;
+    pub const HIVE_BYTES: usize = 553_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1648,10 +1723,26 @@ mod ceilings {
     // never core): home 559, owner 602. Measured with them on main
     // `7afd3ad918`: home 570_339 B, owner 615_024 B, each to the next 500 B
     // (569_500 -> 570_500, 614_000 -> 615_500).
-    pub const HOME_TOOLS: usize = 559;
-    pub const HOME_BYTES: usize = 570_500;
-    pub const OWNER_TOOLS: usize = 602;
-    pub const OWNER_BYTES: usize = 615_500;
+    // A queue's two tools (+2, see the worker's note): owner 604; home 523 as
+    // counted, without the board tools it is no longer offered.
+    // A hosted server's sign-in started for the owner
+    // (`integration_remote_mcp_oauth_start`, `_poll`, `_cancel`, +3 home and
+    // owner, deferred, never core): home 526, owner 607. Measured as sent over
+    // main `1fcb3d2c` (`job_01MAWWZ6HP1D23PHJFEPYNR72D`): home 543_949 B,
+    // owner 619_662 B, each ceiling to the next 500 B (542_500 -> 544_000,
+    // 618_500 -> 620_000).
+    // `member_set_ui_prefs`'s `locale` (+315 B, the Hive's, home's and the
+    // owner's, as measured by job_01MAWNX810K2XC968T8BF6TNSB) over those:
+    // home to the next 500 B (544_000 -> 544_500), Hive and owner within theirs.
+    // Cards' `blocks` (see the worker's note): home 544_500 -> 546_000, owner
+    // 620_000 -> 621_500.
+    // models.dev searched (`models_search`, +1 to the Hive, home and owner,
+    // deferred, never core, none of a worker's): home 527, owner 608.
+    // `device_set_node` (+1, see the Hive's note): home 528, owner 609.
+    pub const HOME_TOOLS: usize = 528;
+    pub const HOME_BYTES: usize = 546_000;
+    pub const OWNER_TOOLS: usize = 609;
+    pub const OWNER_BYTES: usize = 621_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -1713,7 +1804,7 @@ fn the_op_tools_fit_their_budget_and_say_whether_they_read() {
 }
 
 #[test]
-fn every_tier_stays_under_its_ceiling_and_each_costs_more_than_the_last() {
+fn every_tier_stays_under_its_ceiling_and_the_hive_and_home_each_sit_under_the_owner() {
     let all = every_tool();
     let worker = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: false });
     let writer = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: true });
@@ -1734,23 +1825,36 @@ fn every_tier_stays_under_its_ceiling_and_each_costs_more_than_the_last() {
         assert!(as_sent(list) <= bytes, "{kind}'s list is {} bytes as sent, ceiling {bytes}", as_sent(list));
     }
     // Each tier is offered strictly more than the one below it: more tools,
-    // and more bytes.
-    for pair in tiers.windows(2) {
-        let ((below, low), (above, high)) = (pair[0], pair[1]);
+    // and more bytes. Since TP-4 (`hive_full_lazy`) the Hive reaches all
+    // Home does but its walls, and its own beside: it and Home are each
+    // under the owner, and the Hive's list but its own, and its board (Home
+    // has none), is Home's.
+    let hive_only: HashSet<&str> = HIVE_ONLY_TOOLS.iter().copied().collect();
+    let home_names: HashSet<&str> = home.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(hive.iter().all(|tool| tool.name.starts_with("board_") || hive_only.contains(tool.name.as_str()) || home_names.contains(tool.name.as_str())));
+    for ((below, low), (above, high)) in [(("worker", &worker), ("writer", &writer)), (("writer", &writer), ("hive", &hive)), (("hive", &hive), ("owner", &owner)), (("home", &home), ("owner", &owner))] {
         assert!(low.len() < high.len(), "{below} ({} tools) is not under {above} ({} tools)", low.len(), high.len());
         assert!(as_sent(low) < as_sent(high), "{below} ({} bytes) is not under {above} ({} bytes)", as_sent(low), as_sent(high));
     }
 }
 
+/// The Hive's tier (TP-4, `architecture/mcp-tool-parity` §1.2,
+/// `hive_full_lazy`): every orchestration tool, and every workspace,
+/// integration, skill, node, harness and settings tool Home has, but its
+/// walls (`HIVE_EXCLUDED`: compartments, folder access, the owner's contacts,
+/// one-time pairing secrets, what would be done at once as the owner or
+/// unasked) and the owner's own (`OWNER_ONLY_TOOLS`). What it
+/// gained is found with `tool_find`, never in its core list.
 #[test]
-fn the_hive_has_every_orchestration_tool_and_no_workspace_setup() {
+fn the_hive_has_every_orchestration_tool_and_all_homes_setup_lazily() {
     let all = every_tool();
     let hive: HashSet<String> = held_to(all.clone(), &AssistantCaller::Hive).into_iter().map(|tool| tool.name).collect();
+    let home: HashSet<String> = held_to(all.clone(), &AssistantCaller::Work).into_iter().map(|tool| tool.name).collect();
     let prefixes = [
         "outcome_", "thread_", "rule_", "role_", "routine_", "ask_", "hold_", "wait_", "wake_", "thing_", "project_", "queue_", "usage_", "board_", "wiki_", "item_", "resource_",
     ];
     for tool in &all {
-        let named = prefixes.iter().any(|prefix| tool.name.starts_with(prefix)) || HIVE_TOOLS.contains(&tool.name.as_str()) || WORKER_TOOLS.contains(&tool.name.as_str());
+        let named = prefixes.iter().any(|prefix| tool.name.starts_with(prefix)) || HIVE_TOOLS.contains(&tool.name.as_str()) || WORKER_TOOLS.contains(&tool.name.as_str()) || home.contains(&tool.name);
         if named && !HIVE_EXCLUDED.contains(&tool.name.as_str()) && !OWNER_ONLY_TOOLS.contains(&tool.name.as_str()) && !RETIRED_TOOLS.contains(&tool.name.as_str()) {
             assert!(hive.contains(&tool.name), "the Hive is not offered {}", tool.name);
         }
@@ -1758,31 +1862,28 @@ fn the_hive_has_every_orchestration_tool_and_no_workspace_setup() {
     for wanted in ["resource_add", "resource_update", "resource_remove", "resource_take", "resource_give_back", "deliverable_answer_review", "wiki_move", "wiki_archive", "thread_create", "discussion_create", "picture_upload", "project_set_icon", "notice_post", "channel_sent", "accounts_list", "hub_status", "node_capacity", "fleet_status", "fleet_check", "lifecycle_preflight", "channels_catalog", "providers_list", "settings_defaults", "plugins_available", "harness_versions", "secrets_list", "settings_list"] {
         assert!(hive.contains(wanted), "the Hive is not offered {wanted}");
     }
-    for name in HIVE_EXCLUDED.iter().chain(&["project_set_compartment", "usage_set_settings"]) {
+    for name in HIVE_EXCLUDED.iter().chain(OWNER_ONLY_TOOLS) {
         assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
-        assert!(!hive.contains(*name), "the Hive is offered {name}, the owner's");
+        assert!(!hive.contains(*name), "the Hive is offered {name}");
     }
-    let setup = ["workspace_", "node_pair", "node_rename", "node_revoke", "node_join_token", "node_vm_", "account_", "api_provider_", "pill_router_", "dictation_", "device_", "provider_add", "provider_install", "provider_remove", "plugin_install", "plugin_remove", "plugin_update", "plugin_attach", "compartment_", "git_account_", "connection_", "contact_", "harness_set", "harness_add", "model_", "sandbox_provider_", "fleet_update_", "assistant_contact"];
-    // The Hive registers, updates and tests its project's connections (a
-    // CLI or an MCP server already on a node): an update or a test only on
-    // the connections offered to it (`refused_integration`, and the record refuses one
-    // that serves other work). Signing in and removing stay the member's.
-    let project_connections = ["connection_make", "connection_update", "connection_test"];
-    for wanted in project_connections {
-        assert!(hive.contains(wanted), "the Hive is not offered {wanted}");
-    }
-    for never in ["connection_sign_in", "connection_remove"] {
-        assert!(all.iter().any(|tool| tool.name == never), "`{never}` is no tool");
-        assert!(!hive.contains(never), "the Hive is offered {never}, the member's");
-    }
+    // The workspace's setup, the Hive's lazily: none listed in its core.
+    let setup = ["workspace_", "node_pair", "node_rename", "node_revoke", "node_vm_", "account_", "api_provider_", "pill_router_", "dictation_", "device_", "provider_add", "provider_install", "provider_remove", "plugin_install", "plugin_remove", "plugin_update", "plugin_attach", "git_account_", "connection_", "harness_set", "harness_add", "model_", "sandbox_provider_", "fleet_update_", "integration_", "skill_"];
+    let mut lazily = 0;
     for tool in &hive {
-        if project_connections.contains(&tool.as_str()) {
-            continue;
-        }
-        assert!(!setup.iter().any(|prefix| tool.starts_with(prefix)), "the Hive is offered {tool}, the workspace's setup");
-        // A project Hive's own (its check-in ledger) is refused to every
-        // thread outside a project: the owner's assistant is not offered it.
+        // Its own is never the owner's assistant's; the rest, but its
+        // board (Home has none), always Home's too.
         assert!(allowed(tool, &AssistantCaller::Owner) != HIVE_ONLY_TOOLS.contains(&tool.as_str()), "{tool}");
+        assert!(tool.starts_with("board_") || HIVE_ONLY_TOOLS.contains(&tool.as_str()) || home.contains(tool), "the Hive is offered {tool}, which Home is not");
+        if setup.iter().any(|prefix| tool.starts_with(prefix)) {
+            lazily += 1;
+            if !["connection_make", "connection_update", "connection_test"].contains(&tool.as_str()) {
+                assert!(!listed(tool, &AssistantCaller::Hive), "the Hive is listed {tool}, the workspace's setup, in its core");
+            }
+        }
+    }
+    assert!(lazily > 60, "{lazily} setup tools are the Hive's lazily");
+    for never in ["compartment_create", "project_set_compartment", "contact_add", "node_set_folder_access", "usage_set_settings", "workspace_rename", "device_pair_link", "node_join_token", "assistant_contact_approve"] {
+        assert!(!hive.contains(never), "the Hive is offered {never}");
     }
 }
 
@@ -2174,10 +2275,10 @@ fn callers() -> Vec<Named> {
 const CORE_ONE_OF: &[&str] = &[
     // How an item is closed: done with its proof, or dropped with why.
     "item_close",
-    // The Hive's and Home's: what an item is filed for and who holds it, a
-    // message's target, and a project's or a discussion's first settings.
-    // (`thread_create` keeps none since its tool shows no `origin`.)
-    "item_file",
+    // The Hive's and Home's: a message's target, and a project's or a
+    // discussion's first settings. (`thread_create` keeps none since its tool
+    // shows no `origin`, nor `item_file` since who holds an item is said in
+    // words: Hill-Climb 5B.)
     "thread_send",
     "project_create",
     "discussion_create",
@@ -2405,11 +2506,27 @@ fn a_wiki_review_is_listed_its_lean_core_within_its_quotas() {
             assert!(!names.contains(name), "{name} is listed to a wiki review");
         }
         let find = &list[0];
-        assert!(find.description.len() <= FIND_INDEX_BYTES, "`tool_find` says {} bytes", find.description.len());
+        assert!(find.description.len() <= find_index_bytes(&hive), "`tool_find` says {} bytes", find.description.len());
         for tool in held.iter().filter(|tool| !names.contains(&tool.name.as_str())) {
-            assert!(find.description.contains(&format!("\n{} (", family_of(&tool.name))), "the family of `{}` is not in the index", tool.name);
+            assert!(says_family(&find.description, family_of(&tool.name)), "the family of `{}` is not in the index", tool.name);
         }
     }
+}
+
+/// Whether `tool_find`'s index says a family: with its count, or by its name
+/// alone on a line of its own where its many families are said short.
+fn says_family(said: &str, family: &str) -> bool {
+    said.lines().skip(1).any(|line| line == family || line.starts_with(&format!("{family} (")) || line.starts_with(&format!("{family}: ")))
+}
+
+/// TP-4: a Hive finds Home's tools at no cost to its opening: its core list
+/// is the 25 tools it was, in no more bytes as sent than before it found
+/// them (37,856 on `main`). Trim before raising it.
+#[test]
+fn a_hives_core_is_no_larger_for_what_it_finds() {
+    let list = tiered(&AssistantCaller::Hive);
+    assert_eq!(list.len(), 25);
+    assert!(as_sent(&list) <= 37_856, "a Hive's core is {} bytes as sent", as_sent(&list));
 }
 
 #[test]
@@ -2463,16 +2580,16 @@ fn every_caller_is_listed_its_core_within_its_quotas() {
                 kept_one_of.insert(tool.name.clone());
             }
         }
-        // `tool_find`'s index of the rest fits its 1.5 KB.
+        // `tool_find`'s index of the rest fits its 1.5 KB, a Hive's its 1,000 B.
         let find = &list[0];
-        assert!(find.description.len() <= FIND_INDEX_BYTES, "{kind}: `tool_find` says {} bytes", find.description.len());
+        assert!(find.description.len() <= find_index_bytes(&caller), "{kind}: `tool_find` says {} bytes", find.description.len());
         eprintln!("TIERED {kind}: tool_find's description {} bytes", find.description.len());
         assert!(find.reads && !list[1].reads, "{kind}");
         // Every family of the rest is in its index.
         let unlisted: Vec<&ToolSpec> = held.iter().filter(|tool| !listed(&tool.name, &caller)).collect();
         assert!(!unlisted.is_empty(), "{kind}");
         for tool in &unlisted {
-            assert!(find.description.contains(&format!("\n{} (", family_of(&tool.name))), "{kind}: the family of `{}` is not in the index", tool.name);
+            assert!(says_family(&find.description, family_of(&tool.name)), "{kind}: the family of `{}` is not in the index", tool.name);
         }
     }
     let named: HashSet<String> = CORE_ONE_OF.iter().map(|name| (*name).to_owned()).collect();
@@ -2507,7 +2624,7 @@ fn each_tiers_core_holds_the_one_below_it() {
     for wanted in ["channel_send", "channel_react", "channel_edit", "channel_unsend"] {
         assert!(writer.contains(wanted), "a writer is listed {wanted}");
     }
-    for wanted in ["item_claim", "item_renew", "item_close", "item_stuck", "board_post", "board_reply", "board_read", "board_task_move", "wiki_read", "ask_raise", "job_start", "tool_find", "tool_run", "record_rows"] {
+    for wanted in ["item_claim", "item_renew", "item_close", "item_stuck", "item_hold", "board_post", "board_reply", "board_read", "wiki_read", "ask_raise", "job_start", "tool_find", "tool_run", "record_rows"] {
         assert!(worker.contains(wanted), "a worker is listed {wanted}");
     }
     // A worker reads the full body of the item it claimed (and its asks,
@@ -2515,11 +2632,12 @@ fn each_tiers_core_holds_the_one_below_it() {
     for (kind, list) in [("writer", &writer), ("hive", &hive), ("home", &home), ("owner", &owner)] {
         assert!(list.contains("record_rows"), "{kind} is not listed record_rows");
     }
-    // MCP Surface Phase 3: a board task's moves are one core tool; each
-    // single-transition tool it runs stays a worker's, deferred (found with
-    // `tool_find`, run by name), and costs no core bytes.
+    // A board task's moves are one tool, `board_task_move`, core until
+    // Hill-Climb 5B gave its place to `item_hold` (no call of it in 84
+    // hours): it and each single-transition tool it runs stay a worker's,
+    // deferred (found with `tool_find`, run by name), at no core bytes.
     let held: HashSet<String> = held_to(every_tool(), &AssistantCaller::Worker { drafts_outward: false }).into_iter().map(|tool| tool.name).collect();
-    for deferred in ["board_task_renew", "board_task_complete", "board_task_fail", "board_task_block", "board_task_release", "board_task_unblock", "board_task_reopen", "board_task_cancel"] {
+    for deferred in ["board_task_move", "board_task_renew", "board_task_complete", "board_task_fail", "board_task_block", "board_task_release", "board_task_unblock", "board_task_reopen", "board_task_cancel"] {
         assert!(held.contains(deferred) && !worker.contains(deferred), "`{deferred}` is a worker's, deferred");
     }
     for wanted in ["item_file", "thread_create", "outcome_propose", "board_task_create", "record_rows"] {
@@ -2738,10 +2856,27 @@ fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     Some((rank, 0))
 }
 
+/// `node::lazy_tools::TIERED_FILL_HEAD`, said again here.
+const TIERED_FILL_HEAD: [&str; 6] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list"];
+
 /// How early `node::lazy_tools::note_rank` says it in an opening (said again
 /// here, as [`lazy_rank`] is): on a tiered list a Hive's check-in tools just
-/// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`].
+/// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`];
+/// and on a project's tiered list one that ranks none after all of those,
+/// [`TIERED_FILL_HEAD`] in its order and then the rest.
 fn lazy_note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
+    let last = pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.len();
+    lazy_ranked_alone(name, tier, tiered).or_else(|| {
+        (tiered && matches!(tier, Core::Hive | Core::Worker)).then(|| match TIERED_FILL_HEAD.iter().position(|head| *head == name) {
+            Some(at) => (6, 0, at),
+            None => (7, 0, last),
+        })
+    })
+}
+
+/// [`lazy_note_rank`] without the fill: none for a tool no list ranks.
+/// What an opening said before it, so what it may never evict.
+fn lazy_ranked_alone(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED};
     if tier == Core::Hive && tiered {
         if let Some(at) = HIVE_CHECK_IN_FIRST_REACHED.iter().position(|declared| pill_hub::tools::tool_name(declared) == name) {
@@ -2771,6 +2906,13 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 /// one the tier's opening leaves lazy (`pill_proto::command::note_lazy`).
 /// The names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
+    lazy_opening_by(list, tier, lazy_note_rank)
+}
+
+type LazyNoteRank = fn(&str, Core, bool) -> Option<(u8, usize, usize)>;
+
+/// [`lazy_opening`], each tool ranked by `rank`.
+fn lazy_opening_by(list: &[ToolSpec], tier: Core, rank: LazyNoteRank) -> (Vec<String>, usize) {
     let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
     let tiered = list.iter().any(|tool| tool.name == TOOL_FIND);
     let mut ranked = Vec::new();
@@ -2778,7 +2920,7 @@ fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
         if stays_lazy.contains(&tool.name) {
             continue;
         }
-        let Some(rank) = lazy_note_rank(&tool.name, tier, tiered) else { continue };
+        let Some(rank) = rank(&tool.name, tier, tiered) else { continue };
         let size = lazy_said(tool, tier);
         if size <= LAZY_PER_TOOL_MAX {
             ranked.push((rank, size, at, tool.name.as_str()));
@@ -2817,20 +2959,20 @@ fn lazy_first_reached_fit_the_opening() {
     const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
     // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
-    // outward edits and `board_task_move` out, `HIVE_NOTE_LAZY`, and put
-    // `job_start` in); `HIVE_FULL` is the full surface's. Edited only on
+    // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
+    // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`): tiered, 18 tools in 15,075 B (1,309 B left),
-    // `job_start` (slim, 1,436 B) the last taken, so growth past 1,309 B
-    // evicts `job_start` and fails here at once; full, 20
-    // in 16,361 B (23 B left), every one said before among them, but the
-    // four after `wiki_index` are outside `HIVE_FULL`, so growth past 23 B
-    // evicts one of them unseen, and `HIVE_PREFIX_SPARE` is the first to
-    // fail (past 41 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on
-    // purpose, never bump a constant to pass.
+    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,715 B
+    // (1,669 B left), `job_start` (slim, 1,456 B) the last taken, so growth
+    // past 1,669 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,340 B (44 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 44 B evicts
+    // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
+    // 1,068 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
+    // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "outcome_propose",
+        "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose",
         // Said slim (1.9 KB and 1.4 KB), beside every one of them.
         "item_file", "job_start",
     ];
@@ -2896,8 +3038,11 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// 43 B are left (16,341 B said). Growth past that in any schema said evicts `item_file`,
-/// the last taken, and fails here: trim on purpose, never bump a constant.
+/// What room is left (428 B after 15,956 B) goes to its smallest unranked
+/// tools (`node::lazy_tools::note_rank`): `integration_catalog` where listed,
+/// and `hold_release`; `integration_exec` stays lazy. Growth in a schema said
+/// drops those first, then `item_file`, the last ranked one, and fails here:
+/// trim on purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED, HIVE_NOTE_LAZY};
@@ -2907,7 +3052,7 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     for (declared, name) in HIVE_CHECK_IN_FIRST_REACHED.iter().zip(&trio) {
         assert!(CHECK_IN_LISTED.contains(&name.as_str()), "`{name}` is not listed to a check-in");
         assert!(!HIVE_FIRST_REACHED.contains(declared) && !HIVE_NOTE_LAZY.contains(declared), "`{declared}` is ranked twice, or left lazy");
-        assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for Pi");
+        assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for every opening");
     }
     assert!(HIVE_FIRST_REACHED.contains(&HIVE_CHECK_IN_BEFORE));
 
@@ -2918,6 +3063,7 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     let before = wanted.iter().position(|name| *name == pill_hub::tools::tool_name(HIVE_CHECK_IN_BEFORE)).unwrap();
     wanted.splice(before..before, trio.iter().cloned());
 
+    let (alone, with_cli): (&[&str], &[&str]) = (&["hold_release"], &["integration_catalog", "hold_release"]);
     for (kind, promoted, runs_a_cli) in [
         ("check-in", CHECK_IN_LISTED.to_vec(), false),
         ("check-in with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
@@ -2931,6 +3077,8 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
         }
         let (said, used) = lazy_opening(&list, Core::Hive);
         eprintln!("LAZY {kind}: {} tools, {used} B of {LAZY_BUDGET}: {}", said.len(), said.join(", "));
+        let fill = if runs_a_cli { with_cli } else { alone };
+        let wanted: Vec<&str> = wanted.iter().map(String::as_str).chain(fill.iter().copied()).collect();
         assert_eq!(said, wanted, "{kind}: {used} B");
         assert!(used <= LAZY_BUDGET, "{kind}: {used}");
         for name in &trio {
@@ -2943,6 +3091,81 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     assert!(trio.iter().all(|name| full.iter().any(|tool| tool.name == *name)), "every Hive holds them there");
     let (said, _) = lazy_opening(&full, Core::Hive);
     assert!(!said.iter().any(|name| trio.contains(name)), "{said:?}");
+}
+
+/// Hill-Climb 26A+27: a project's tiered opening fills the room its ranked
+/// tools leave with the others it is listed (`node::lazy_tools::note_rank`),
+/// in the hub's own schemas: every ranked one is said first and as before, so
+/// none is ever evicted. A wiki review is told the wiki's writes it used to
+/// read schema files for; a Hive and a worker that may run a command-line
+/// integration, the two tools that run one. A Hive or a worker listed its
+/// core alone has nothing to fill with, and is told what it was.
+#[test]
+fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
+    let hive = AssistantCaller::Hive;
+    let worker = AssistantCaller::Worker { drafts_outward: false };
+    let writer = AssistantCaller::Worker { drafts_outward: true };
+    let with = |caller: &AssistantCaller, promoted: &[&[&'static str]]| {
+        let promoted = promoted.concat();
+        let omitted = if promoted.contains(&CLI_INTEGRATIONS_LISTED[0]) { cli_omitted(caller, false) } else { &[] };
+        listed_for_as(held_to(every_tool(), caller), caller, ToolSurface::Tiered, &Listing { promoted, omitted, ..Listing::default() })
+    };
+    let review = |in_sandbox: bool| {
+        let mut held = held_to(every_tool(), &hive);
+        held.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
+        listed_for_as(held, &hive, ToolSurface::Tiered, &Listing::wiki_review(in_sandbox))
+    };
+    // What each says beyond its ranked tools, in order (none: only that it
+    // evicts nothing, as which of the owner's file tools fit moves with
+    // every schema).
+    type Case = (&'static str, Core, Vec<ToolSpec>, Option<&'static [&'static str]>);
+    let cases: Vec<Case> = vec![
+        ("hive", Core::Hive, with(&hive, &[]), Some(&[])),
+        ("worker", Core::Worker, with(&worker, &[]), Some(&[])),
+        ("writer", Core::Worker, with(&writer, &[]), Some(&[])),
+        ("hive with a CLI integration", Core::Hive, with(&hive, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
+        ("worker with a CLI integration", Core::Worker, with(&worker, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
+        // Its channel tools leave no room for `integration_exec`.
+        ("writer with a CLI integration", Core::Worker, with(&writer, &[CLI_INTEGRATIONS_LISTED]), Some(&CLI_INTEGRATIONS_LISTED[..1])),
+        ("hive in a cloud sandbox", Core::Hive, with(&hive, &[SANDBOX_FILES_LISTED]), None),
+        ("worker in a cloud sandbox", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED]), None),
+        ("worker in a cloud sandbox with a CLI integration", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED]), None),
+        ("wiki review", Core::Worker, review(false), None),
+        ("wiki review in a cloud sandbox", Core::Worker, review(true), None),
+    ];
+    for (kind, tier, list, wanted) in cases {
+        assert_eq!(lazy_tier(true, &list), tier, "{kind}");
+        let (before, was) = lazy_opening_by(&list, tier, lazy_ranked_alone);
+        let (said, used) = lazy_opening(&list, tier);
+        let fill = said.strip_prefix(before.as_slice()).unwrap_or_else(|| panic!("{kind}: a ranked tool is evicted or moved: {before:?} then {said:?}"));
+        eprintln!("LAZY-FILL {kind}: {} tools in {was} B, then {} in {used} B of {LAZY_BUDGET}: {}", before.len(), said.len(), fill.join(", "));
+        assert!(used <= LAZY_BUDGET, "{kind}: {used}");
+        if let Some(wanted) = wanted {
+            assert_eq!(fill, wanted, "{kind}: {used} B");
+        }
+        if kind.starts_with("wiki review") {
+            // All of them, first and in their order; how many of the rest fit
+            // is left open, as few bytes are.
+            assert!(fill.starts_with(&TIERED_FILL_HEAD.map(str::to_owned)), "{kind}: {fill:?}");
+        }
+    }
+
+    // Home's, the owner's and every full surface's are as they were, with the
+    // two tools listed too.
+    for (kind, caller, _) in callers() {
+        let tier = match caller {
+            AssistantCaller::Hive => Core::Hive,
+            AssistantCaller::Worker { .. } => Core::Worker,
+            _ => Core::Home,
+        };
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            if tier != Core::Home && matches!(surface, ToolSurface::Tiered) {
+                continue;
+            }
+            let list = listed_for_with(held_to(every_tool(), &caller), &caller, surface, CLI_INTEGRATIONS_LISTED);
+            assert_eq!(lazy_opening(&list, tier), lazy_opening_by(&list, tier, lazy_ranked_alone), "{kind} {surface:?}");
+        }
+    }
 }
 
 /// The tools a Hive coordinates by: its handoffs, merge posts and
@@ -3013,12 +3236,19 @@ const PI_EAGER_BUDGET: usize = 12 * 1024;
 const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
 const PI_EAGER_MAX_TOOLS: usize = 16;
 const PI_HUB_META: [&str; 2] = [TOOL_FIND, TOOL_RUN];
-const PI_EAGER_SKIP: [&str; 1] = ["thread_create"];
+const PI_EAGER_SKIP: [&str; 2] = ["thread_create", "item_file"];
 
 /// A tool's bytes as Pi registers it: name, description and input schema.
 fn pi_registered(tool: &ToolSpec) -> usize {
     let input = if tool.input.is_object() { tool.input.clone() } else { json!({ "type": "object" }) };
     bytes(&json!({ "name": tool.name, "description": tool.description, "inputSchema": input }))
+}
+
+/// How early `node::lazy_tools::pi_rank` gives Pi a tool: in a project
+/// Pi's own first (`PI_FIRST_REACHED`), then as [`lazy_rank`].
+fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
+    let own = pill_proto::command::PI_FIRST_REACHED.iter().position(|declared| pill_hub::tools::tool_name(declared) == name);
+    own.filter(|_| tier != Core::Home).map(|at| (0, at)).or_else(|| lazy_rank(name, tier))
 }
 
 /// What `node::lazy_tools::pi_eager_tools` picks of a list, less the hub's
@@ -3032,7 +3262,7 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
         if PI_HUB_META.contains(&tool.name.as_str()) || PI_EAGER_SKIP.contains(&tool.name.as_str()) {
             continue;
         }
-        let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
+        let Some(rank) = pi_rank(&tool.name, tier) else { continue };
         let size = pi_registered(tool);
         if size <= PI_EAGER_PER_TOOL_MAX {
             ranked.push((rank, size, tool.name.as_str()));
@@ -3059,7 +3289,7 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
 /// ([`PI_EAGER_SKIP`]), so the same holds however short it gets.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
-    const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+    const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_hold", "item_renew", "board_read", "board_post", "board_reply"];
     const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
     for (kind, tier, caller, wanted) in [("hive", Core::Hive, AssistantCaller::Hive, HIVE), ("home", Core::Home, AssistantCaller::Work, HOME)] {
         let live = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);

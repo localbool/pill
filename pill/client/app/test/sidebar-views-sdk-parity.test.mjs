@@ -29,12 +29,15 @@ const FRAME_TS = read(resolve(APP, "frame.ts"));
 const BRIDGE_TS = read(resolve(APP, "bridge.ts"));
 const SMOKE_RS = read(resolve(HUB, "sidebar_page_smoke.rs"));
 const PAGES_RS = read(resolve(HUB, "sidebar_pages.rs"));
+const PROTO_RS = read(resolve(HUB, "../../proto/src/sidebar_page.rs"));
 const LINT_RS = read(resolve(HUB, "sidebar_page_lint.rs"));
 
 const { frameScript } = await load("sidebar-pages/frame");
 const { Bridge } = await load("sidebar-pages/bridge");
 const { CALLS, FEEDS } = await load("sidebar-pages/types");
-const { RULE_IDS, KIT_API, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
+const { RULE_IDS, KIT_API, KIT_TOKENS, KIT3_CLASSES, KIT3_HELPERS, KIT3_TOKENS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
+const { ICON_NAMES, KIT_ICON_NAMES } = await load("sidebar-pages/icons");
+const M = await load("views/model");
 
 /** The text between `open` and the first `close` after it, said exactly once in `src`. */
 function between(src, open, close, what) {
@@ -45,8 +48,8 @@ function between(src, open, close, what) {
   return src.slice(from, to);
 }
 
-/** The smoke stub's source, as the hub writes it into a check's frame (`boot`). */
-const BOOT = between(SMOKE_RS, 'const BOOT: &str = r#"', '"#;', "the smoke stub").replace("%HELLO%", "ab".repeat(16)).replace("%KIT%", "1");
+/** The smoke stub's source, as the hub writes it into a check's frame for a page that needs `kit` (`boot`). */
+const bootOf = (kit) => between(SMOKE_RS, 'const BOOT: &str = r#"', '"#;', "the smoke stub").replace("%HELLO%", "ab".repeat(16)).replace("%KIT%", String(kit)).replace("%ICONS%", String(ICON_NAMES.length));
 
 /** A frame's world: its window (the global), its document, its parent (the app) that records what it is told. */
 function world() {
@@ -140,10 +143,10 @@ function appPill(extraHost = {}) {
   return { pill, bridge, host, feeds };
 }
 
-/** The smoke check's stub, on its own. */
-function smokePill() {
+/** The smoke check's stub, on its own, for a page that needs `kit`. */
+function smokePill(kit = 3) {
   const w = world();
-  vm.runInContext(BOOT, w.ctx);
+  vm.runInContext(bootOf(kit), w.ctx);
   assert.equal(w.posts.length, 1, "the stub says one hello");
   return { pill: vm.runInContext("window.pill", w.ctx) };
 }
@@ -205,7 +208,10 @@ test("parity: the smoke stub's window.pill has exactly the app frame's methods, 
     assert.ok(name, `a member the check reads: ${line}`);
     declared.set([...stack, name].join("."), method ? "fn" : "value");
   }
-  assert.deepEqual(sorted(declared), sorted(app), "the guide declares every method of window.pill and nothing it lacks");
+  // The guide is kit 2's still, so it declares all but kit 3's helpers.
+  const kit2 = new Map([...app].filter(([path]) => !KIT3_HELPERS.includes(path.replace(/^ui\./, ""))));
+  assert.equal(kit2.size, app.size - KIT3_HELPERS.length);
+  assert.deepEqual(sorted(declared), sorted(kit2), "the guide declares every method of kit 2's window.pill and nothing it lacks");
   // What the guide must say outright (the postmortem's gaps).
   for (const said of ['state: DatasetState', '"fresh" | "stale" | "refreshing" | "failed" | "never-ran"', "dataset?: string; bytes?: number; ms?: number; data?: Json", "entry_rev: number; rev: number", "expectedRev: entry_rev as read", "subscribe(key: string, cb:", "rows: Json[][] | Record<string, Json>[]", "confirmLabel?: string", "{ items: MenuItem[]; anchor?: Json }", "write(text: string): Promise<boolean>"])
     assert.ok(dts.includes(said), said);
@@ -232,7 +238,7 @@ test("parity: the hub's lint rules are the app's, one for one and in order, each
     .map((l) => JSON.parse(l));
   assert.deepEqual(rust, [...RULE_IDS]);
   assert.ok(rust.includes("clipboard-api"));
-  const fixes = between(LINT_RS, "pub fn fix_of(rule: &str) -> &'static str {", "\n}\n", "fix_of");
+  const fixes = between(LINT_RS, "pub fn fix_of(rule: &str, kit: u32) -> &'static str {", "\n}\n", "fix_of");
   const guide = between(PAGES_RS, "## Lint rules (a publish is refused on any)", '"#;', "the guide's rules");
   for (const r of rust) {
     assert.ok(fixes.includes(`"${r}" =>`), `fix_of says how to fix ${r}`);
@@ -254,6 +260,59 @@ test("parity: kit-api holds a page to exactly the frame's window.pill, the hub's
   assert.deepEqual(rust, Object.entries(KIT_API).map(([k, v]) => [k, [...v]]), "the hub's KIT_API is the app's, in order");
   const paths = rust.flatMap(([k, inner]) => (inner.length ? inner.map((m) => `${k}.${m}`) : [k])).sort();
   assert.deepEqual(paths, [...shape(appPill().pill).keys()].sort(), "KIT_API is the frame's window.pill, member for member");
+});
+
+/** A list of strings the hub's source keeps under `name`. */
+const rustList = (src, name) => [...between(src, `${name}: &[&str] = &[`, "];", name).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+
+test("parity: kit 3's names are one list on both sides: its helpers, its tokens and its classes", () => {
+  assert.deepEqual(rustList(LINT_RS, "const KIT3_HELPERS"), [...KIT3_HELPERS]);
+  assert.deepEqual(KIT_API.ui.slice(-KIT3_HELPERS.length), [...KIT3_HELPERS], "last in pill.ui");
+  assert.deepEqual(rustList(LINT_RS, "const KIT_TOKENS").map((t) => `--u-${t}`), [...KIT_TOKENS]);
+  assert.deepEqual(rustList(LINT_RS, "const KIT3_TOKENS").map((t) => `--u-${t}`), [...KIT3_TOKENS]);
+  assert.deepEqual(rustList(LINT_RS, "const KIT3_CLASSES"), [...KIT3_CLASSES]);
+});
+
+test("parity: the icons are the hub's two lists: 27 for a View's row and badge, 54 more inside a View alone", () => {
+  const row = rustList(PROTO_RS, "const SIDEBAR_PAGE_ICONS");
+  const inside = rustList(PROTO_RS, "const SIDEBAR_PAGE_KIT_ICONS");
+  assert.deepEqual([row.length, inside.length], [27, 54]);
+  assert.deepEqual(row, [...ICON_NAMES]);
+  assert.deepEqual([...row, ...inside], [...KIT_ICON_NAMES]);
+  assert.deepEqual([...appPill().pill.icons], [...KIT_ICON_NAMES], "pill.icons, in the app");
+  assert.deepEqual([...smokePill().pill.icons], [...KIT_ICON_NAMES], "and in the smoke check");
+  for (const icon of row) assert.equal(M.badgeOf({ tone: "attention", icon })?.icon, icon, icon);
+  for (const icon of inside) assert.equal(M.badgeOf({ tone: "attention", icon }), null, `${icon} is no badge's`);
+});
+
+test("parity: the stub holds kit 3's helpers to their options, in the kit's words; the app says they are not in this build", () => {
+  const { ui } = smokePill().pill;
+  const needs = { groupedList: "groups", tabs: "tabs", checksLedger: "checks", patchViewer: "files", agentActivity: null, splitButton: null };
+  assert.deepEqual([...Object.keys(needs), "ago"].sort(), [...KIT3_HELPERS].sort());
+  for (const [name, list] of Object.entries(needs)) {
+    const good = { label: "Work", ...(list ? { [list]: [] } : {}) };
+    const said = `pill.ui: ${name}(element, { label${list ? `, ${list}` : ""} })`;
+    const handle = ui[name]({}, good);
+    for (const m of ["update", "focus", "destroy", ...(name === "patchViewer" ? ["goTo"] : [])]) assert.equal(typeof handle[m], "function", `${name}.${m}`);
+    for (const bad of [[], [{}], [null, good], [{}, { ...good, label: "" }], ...(list ? [[{}, { label: "Work" }]] : [])]) assert.throws(() => ui[name](...bad), (e) => e.message === said, `${name}: ${said}`);
+  }
+  const now = 1_900_000_000_000;
+  const ago = (s) => ui.ago(now - s * 1000, now);
+  assert.deepEqual([0, 59, 60, 1500, 3600, 86_399, 86_400, 604_800, 31_536_000].map(ago), ["now", "now", "1m", "25m", "1h", "23h", "1d", "1w", "1y"]);
+  assert.deepEqual([ago(-60), ui.ago(new Date(now - 120_000).toISOString(), now), ui.ago("soon", now)], ["now", "2m", "–"]);
+  for (const bad of [NaN, Infinity, -Infinity, "2026-01-01", null, new Date(now)]) assert.equal(ui.ago(now, bad), "–", `now: ${String(bad)}`);
+  assert.equal(ui.ago(Date.now() - 1000), "now", "now, when none is said");
+  const app = appPill().pill.ui;
+  for (const name of KIT3_HELPERS) assert.throws(() => app[name]({}, { label: "Work" }), (e) => e.message === "pill.ui: not in this build", name);
+});
+
+test("parity: a page that needs kit 2 is checked with kit 2's names alone, as an older app has them", () => {
+  const { pill } = smokePill(2);
+  assert.equal(pill.kit, 2);
+  assert.deepEqual([...pill.icons], [...ICON_NAMES]);
+  assert.deepEqual(Object.keys(pill.ui), KIT_API.ui.filter((name) => !KIT3_HELPERS.includes(name)));
+  assert.equal(smokePill(3).pill.kit, 3);
+  assert.deepEqual(Object.keys(smokePill(3).pill.ui), [...KIT_API.ui]);
 });
 
 // The same calls, on the app and on the stub: `ok` (answered), `reject` or `throw`, as the app does it.

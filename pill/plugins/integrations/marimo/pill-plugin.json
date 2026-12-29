@@ -34,10 +34,21 @@
     "blocked_subcommands": [["edit"], ["run"], ["new"], ["tutorial"], ["pair"], ["development"]],
     "blocked_flags": [
       { "flag": "--sandbox" },
-      { "flag": "--watch" }
+      { "flag": "--watch" },
+      { "subcommand": ["check"], "flag": "--fix", "tier": "read_only" },
+      { "subcommand": ["check"], "flag": "--unsafe-fixes", "tier": "read_only" }
     ],
     "os_support": ["macos", "linux", "windows"],
     "capability_tiers": ["read_only", "standard"],
+    "tier_subcommands": {
+      "read_only": [
+        ["check"],
+        ["recover"],
+        ["cache", "dir"],
+        ["cache", "size"],
+        ["config", "describe"]
+      ]
+    },
     "execution_locality": "any_node"
   },
   "profiles": {
@@ -55,7 +66,7 @@
     "recommend_when": "Use for reactive Python notebooks: lint, convert Jupyter .ipynb to marimo and back, and export notebooks to HTML pages or Python scripts for sharing. Not for reports rendered from Markdown (Quarto).",
     "capability_tags": ["notebooks", "python", "export", "convert", "lint"],
     "quick_examples": ["marimo check notebook.py", "marimo export html notebook.py -o notebook.html", "marimo convert analysis.ipynb -o analysis.py"],
-    "safety_notes": ["Exporting runs the notebook's Python with the member's file access.", "Never pass --sandbox (installs unpinned packages with uv at run time) or --watch (never exits)."]
+    "safety_notes": ["Read-only checks notebooks without running or changing them (`marimo check notebook.py`), and shows cache folders. `check --fix`, `convert`, `export`, `env` and `config show` need Standard.", "Exporting runs the notebook's Python with the member's file access.", "Never pass --sandbox (installs unpinned packages with uv at run time) or --watch (never exits)."]
   },
   "permissions": {
     "network": []

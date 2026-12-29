@@ -26,6 +26,28 @@ pub(super) async fn pool_leave(record: &Record, node: &NodeId, thread: &ThreadId
     refused.map_or(Ok(()), Err)
 }
 
+/// Whether `helper`, given leave to run a task of `parent`'s, runs it on the
+/// bare machine as the record has both now: a helper of that very thread, and
+/// neither it nor a thread it helps in an Isolated VM, on a server or in a
+/// cloud sandbox, set to run in one, or left in one by its last turn
+/// (`SqliteStore::thread_kept_with_helped`; `run::helper_again` lets go of the
+/// last as the task is asked for from a bare machine). False where that cannot
+/// be read. Short reads alone ([`Record::read_fast`]), as [`pool_leave`]'s.
+pub(super) async fn runs_bare(record: &Record, helper: &ThreadId, parent: &ThreadId) -> bool {
+    let (id, under) = (helper.clone(), parent.clone());
+    let bare = record
+        .read_fast(move |store| {
+            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(false) };
+            let helps = row.parent.as_ref().is_some_and(|p| p.thread == under && p.parent_as == pill_proto::ParentAs::Helper);
+            Ok(helps && store.thread_kept_with_helped(&row)?.is_none())
+        })
+        .await;
+    bare.unwrap_or_else(|err| {
+        eprintln!("pill-hub: whether {helper} runs on the bare machine could not be read, so it is held as in the Isolated VM it last ran in: {err}");
+        false
+    })
+}
+
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
@@ -52,7 +74,7 @@ impl Runner {
         // turn ended failed, and never told it may go (`#19755` P2-1).
         if let HelperAnswer::Granted { thread, .. } = &answer {
             let thread = thread.clone();
-            if let Err(reason) = self.given_leave(&node, &thread).await {
+            if let Err(reason) = self.given_leave(&node, &thread, &frame.parent).await {
                 self.end_turn(&thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason.clone())).await;
                 answer = HelperAnswer::Refused { asked: frame.thread.clone(), reason };
             }
@@ -174,7 +196,15 @@ impl Runner {
     /// the caller refuses the leave ([`Self::note_begun_on_link`]). So is one
     /// on a provider's pool sandbox that may not run its work now
     /// (`SqliteStore::pool_helper_refused`).
-    pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId) -> Result<(), String> {
+    ///
+    /// Its last turn sent to that machine's Isolated VM, and this run, a task
+    /// of `parent`'s, outside it: it is noted as sent to none, as the hub sends
+    /// no turn of a helper's run that would say so
+    /// ([`ThreadView::sent_to_vm`]). Else the run would be taken for one in the
+    /// VM as its node begins it, and all it calls with it. Never while `parent`
+    /// was itself sent there, nor unless the record says the helper runs on the
+    /// bare machine ([`runs_bare`]).
+    pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId, parent: &ThreadId) -> Result<(), String> {
         // An Agent-Managed server that does not take its work is given
         // neither its token nor the thread: one that waited in the queue may
         // have left the server's project, or the thread over it, since. Noted
@@ -212,6 +242,9 @@ impl Runner {
         if self.outbox.is_sandbox_link(node) {
             return self.note_begun_on_link(thread).await;
         }
+        if self.sent_to_vm_of(thread, node) && !self.sent_to_vm_of(parent, node) && runs_bare(&self.record, thread, parent).await {
+            self.note_sent_to_vm(thread, None);
+        }
         Ok(())
     }
 
@@ -228,7 +261,7 @@ impl Runner {
             None
         };
         match granted.as_ref().and_then(|answer| answer.frame(ask.at)) {
-            Some(frame) => match self.given_leave(&ask.node, thread).await {
+            Some(frame) => match self.given_leave(&ask.node, thread, &ask.parent).await {
                 Ok(()) => {
                     let frame = self.said_reads_only(frame).await;
                     self.transcripts.send_after(&ask.node, &frame);
@@ -666,7 +699,7 @@ impl Runner {
         // A contact's conversation's question is queued, never steered
         // (the record holds it so): one steered here is never a contact's.
         let context = peer_questions_note(std::slice::from_ref(&asked), Some(question), &[]);
-        let order = Order::Steer { id: question.to_owned(), thread, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context, ephemeral: true, channel: ChannelSteer { attached: Some(false), ..ChannelSteer::default() }, signal: None };
+        let order = Order::Steer { id: question.to_owned(), thread, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context, ephemeral: true, channel: ChannelSteer { attached: Some(false), sent_at: Some(at).filter(|at| *at > 0), ..ChannelSteer::default() }, signal: None };
         self.on_order(turn, order).await;
     }
 
@@ -715,7 +748,7 @@ impl Runner {
         let steers = !queued && !blocking && !self_cancelled;
         // What came back, as steered here or handed back by a dropped
         // `op_wait` ([`Runner::peer_fallback`]): the same steer either way.
-        let came = peer_back(&thread, answered, seq, detail);
+        let came = peer_back(&thread, answered, seq, at, detail);
         let fallback = steers.then(|| came.clone());
         // One the record queued for the asker is kept marked so: the
         // `op_wait` that takes it lets that message go. With the turn that
@@ -763,11 +796,11 @@ impl Runner {
 }
 
 /// What came back for a peer question `thread` asked, as the record's event
-/// (`seq`, `detail`) says it: what the runner steers into the asking turn,
+/// (`seq`, `at`, `detail`) says it: what the runner steers into the asking turn,
 /// or hands an `op_wait` to take in its place. An answer given on a
 /// routine's run's doing keeps that run's mark (invariant 9), however it
 /// is steered.
-fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::Value) -> crate::peer_waits::PeerFallback {
+fn peer_back(thread: &ThreadId, answered: bool, seq: u64, at: Millis, detail: &serde_json::Value) -> crate::peer_waits::PeerFallback {
     crate::peer_waits::PeerFallback {
         asker: thread.clone(),
         question: detail["question"].as_str().unwrap_or_default().to_owned(),
@@ -775,6 +808,7 @@ fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::V
         answered,
         text: detail["text"].as_str().unwrap_or_default().to_owned(),
         seq,
+        at,
         turn: detail["turn"].as_str().map(str::to_owned),
         routine: ChannelSteer::routine_of(detail),
     }
@@ -786,11 +820,11 @@ fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::V
 /// either way, and so does the message it is folded back as should it
 /// miss the turn. None when who answered is no thread.
 fn peer_steer(back: crate::peer_waits::PeerFallback) -> Option<(Option<String>, Order)> {
-    let crate::peer_waits::PeerFallback { asker, question, by, answered, text, seq, turn, routine } = back;
+    let crate::peer_waits::PeerFallback { asker, question, by, answered, text, seq, at, turn, routine } = back;
     let from = ThreadId::parse(&by).ok()?;
     let text = peer_answer_text(&question, &by, answered, &text);
     // The hub's framing of a peer's answer: never written by `thread.send_attached`.
-    let channel = ChannelSteer { routine, attached: Some(false), ..ChannelSteer::default() };
+    let channel = ChannelSteer { routine, attached: Some(false), sent_at: Some(at).filter(|at| *at > 0), ..ChannelSteer::default() };
     let order = Order::Steer { id: format!("peer:{question}:{seq}"), thread: asker, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context: None, ephemeral: false, channel, signal: None };
     Some((turn, order))
 }
@@ -1085,7 +1119,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m3_an_approval_answered_as_the_hub_stopped_is_said_gone_only_where_its_harness_never_had_it() {
         let mut scene = scene("m3-lost-at-start").await;
-        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None };
+        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None, turn_id: None };
         piece(&mut scene, Some(start.clone()), None).await;
         // A No given to the harness: its close says option #2.
         let heard = harness_asks(&mut scene, "make deploy-heard").await;
@@ -1105,7 +1139,7 @@ mod tests {
         let ended = harness_asks(&mut scene, "make deploy-ended").await;
         piece(&mut scene, None, Some((&ended, approval(wire::AskState::Open, &[])))).await;
         answers(&scene, &ended, "no").await;
-        piece(&mut scene, Some(TurnMark::Ended { outcome: wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }), None).await;
+        piece(&mut scene, Some(TurnMark::Ended { outcome: wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }), None).await;
         // Never in this transcript: nothing says where it went.
         let unseen = harness_asks(&mut scene, "make deploy-unseen").await;
         answers(&scene, &unseen, "no").await;
@@ -1150,7 +1184,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m1_only_the_nodes_own_word_says_an_answer_never_reached_its_harness() {
         let mut scene = scene("m1-lost-at-start").await;
-        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None };
+        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None, turn_id: None };
         piece(&mut scene, Some(start), None).await;
         // (b) An older engine's close of a delivered No: answered, no answers.
         let older = harness_asks(&mut scene, "make deploy-older").await;
@@ -1201,7 +1235,7 @@ mod tests {
             if let Some(routine) = &mark {
                 detail["routine"] = serde_json::json!(routine.to_string());
             }
-            let came = peer_back(&asker, true, 9, &detail);
+            let came = peer_back(&asker, true, 9, NOW, &detail);
             assert_eq!(came.routine, mark, "read off the event");
             // Taken by an `op_wait`, dropped before it answered: handed back.
             let waits = Arc::new(PeerWaits::default());
@@ -1220,12 +1254,13 @@ mod tests {
                 assert_eq!((id.as_str(), &thread, turn.as_deref(), ephemeral), ("peer:q1:9", &asker, Some("turn-1"), false), "{path}");
                 assert_eq!(by, Actor::Thread { thread: ThreadId::parse(peer).unwrap() }, "{path}");
                 assert_eq!(channel.routine, mark, "{path}: steered as the routine's run's (or none's)");
+                assert_eq!(channel.sent_at, Some(NOW), "{path}: told as sent when it was answered");
                 let folded = channel.message(&id, &text, &by, NOW, Vec::new());
                 assert_eq!(folded.from_routine, mark, "{path}: folded back, still the run's (or none's)");
             }
         }
         // Answered by no thread: nothing to steer, either way.
-        let nobody = peer_back(&asker, false, 3, &serde_json::json!({ "question": "q2", "by": "", "text": "gone" }));
+        let nobody = peer_back(&asker, false, 3, NOW, &serde_json::json!({ "question": "q2", "by": "", "text": "gone" }));
         assert!(peer_steer(nobody).is_none());
     }
 }

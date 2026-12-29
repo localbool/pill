@@ -110,8 +110,38 @@ pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM
 
 /// [`ISOLATED`], for an idle thread set to run elsewhere since: only the
 /// background work its last turn left in the VM holds it there
-/// ([`only_works_in_vm`]).
-pub const STILL_WORKS_IN_VM: &str = "Background work this thread started is still running in its Isolated VM: until it finishes, or is stopped, commands for the thread run on no machine outside that VM";
+/// ([`only_works_in_vm`]). Its next turn, started outside the VM, lets go of
+/// it; the work's end alone does not ([`LEFT_IN_VM`]).
+pub const STILL_WORKS_IN_VM: &str = "Background work this thread started is still running in its Isolated VM: until it finishes, or is stopped, and the thread's next turn starts outside that VM, commands for the thread run on no machine outside it";
+
+/// [`ISOLATED`], for a thread whose last turn ran in its Isolated VM and that
+/// is set to run elsewhere since, with nothing said to be at work there
+/// (`containment::left_in_vm`): what may be left of that turn still calls the
+/// hub as it. Told to that thread, or to the member of one it is for; to
+/// another thread, of the one it is for, [`ITS_THREAD_LEFT_IN_VM`].
+pub const LEFT_IN_VM: &str = "This thread's last turn ran in its Isolated VM: until its next turn starts outside that VM, commands for it, or that it starts, run on no machine outside it";
+
+/// [`LEFT_IN_VM`], for a thread asking for another's command (its worker's).
+pub const ITS_THREAD_LEFT_IN_VM: &str = "The last turn of the thread this command is for ran in its Isolated VM: until that thread's next turn starts outside that VM, commands for it run on no machine outside it";
+
+/// [`ISOLATED`], for a helper its own row says is on a machine, or a thread
+/// asking that is one: the thread it helps is in an Isolated VM, and its
+/// harness runs it there (`containment::helps_in_vm`).
+pub const HELPS_IN_VM: &str = "A helper runs where the thread it helps does, and that one is in an Isolated VM: commands for the helper, or that it starts, run on no machine outside that VM";
+
+/// Whether the thread asking, if one is, is in an Isolated VM now
+/// (`targets::in_isolated_vm`): one only left in one is told so instead.
+fn asker_in_vm(ctx: &Ctx) -> R<bool> {
+    let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
+    super::targets::in_isolated_vm(ctx, &ctx.need::<Thread>(thread.as_str())?)
+}
+
+/// Whether the thread asking, if one is, is a helper in the Isolated VM of a
+/// thread it helps (`targets::helps_in_vm`).
+fn asker_helps_in_vm(ctx: &Ctx) -> R<bool> {
+    let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
+    super::targets::helps_in_vm(ctx, &ctx.need::<Thread>(thread.as_str())?)
+}
 
 /// Whether `thread` is idle, set to run in no Isolated VM any more, and held
 /// in one by the background work of its last turn alone
@@ -121,7 +151,7 @@ fn only_works_in_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
         return Ok(false);
     }
     let its_own = matches!(&ctx.actor, Actor::Thread { thread: by } if by == &thread.id);
-    Ok(its_own || !super::targets::actor_in_isolated_vm(ctx)?)
+    Ok(its_own || !asker_in_vm(ctx)?)
 }
 
 /// What a job must be, checked before the member is asked of one and again
@@ -192,11 +222,30 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     // caller in an Isolated VM starts nothing on a machine, not even for a
     // thread outside it that it answers for (its Hive's worker, a helper
     // it started before it was moved in), on the thread's own machine or
-    // another's alike.
+    // another's alike. And either's last turn left in a VM holds it as
+    // strictly until its next is placed outside, whatever it is set to since:
+    // the node refuses a job on that VM's own host alone. So does a VM either
+    // is in only by the thread it helps. An Agent-Managed server is none: a
+    // thread there runs its commands on it.
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
-    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
+    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || asker_in_vm(ctx)?) {
         return not_allowed(if only_works_in_vm(ctx, &thread)? { STILL_WORKS_IN_VM } else { ISOLATED });
+    }
+    // A helper marked as left there by its parent's task is told of the parent
+    // while that one is in the VM.
+    if on_machine && super::containment::actor_left_in_vm(ctx)? {
+        return not_allowed(if asker_helps_in_vm(ctx)? { HELPS_IN_VM } else { LEFT_IN_VM });
+    }
+    if on_machine && super::containment::left_in_vm(&thread) {
+        return not_allowed(match &ctx.actor {
+            _ if super::targets::helps_in_vm(ctx, &thread)? => HELPS_IN_VM,
+            Actor::Thread { .. } => ITS_THREAD_LEFT_IN_VM,
+            _ => LEFT_IN_VM,
+        });
+    }
+    if on_machine && (super::targets::helps_in_vm(ctx, &thread)? || asker_helps_in_vm(ctx)?) {
+        return not_allowed(HELPS_IN_VM);
     }
     if let Some(place) = &a.place {
         check_place(ctx, a, &thread, target.as_ref(), place)?;
@@ -1564,6 +1613,9 @@ pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&R
             (true, None) => "Keeps the sandbox afterwards: it runs until it is destroyed, unless its provider ends it".into(),
             (false, _) => "Destroys the sandbox afterwards".into(),
         });
+        if sandbox.keep && sandbox.snapshots == Some(false) {
+            lines.push("Background snapshots off (stopping erases the sandbox)".into());
+        }
     }
     let minutes = sandbox.timeout().div_ceil(60);
     lines.push(format!("Stops after {minutes} minute{}", if minutes == 1 { "" } else { "s" }));
@@ -1709,6 +1761,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
                 && job.node == node
                 && job.folder == folder
                 && job.secrets == a.secrets
+                && job.secret_ask == a.secret_ask
                 && job.notify_on_end == notify_on_end
                 && job.notify_thread == notify_thread
                 && job.from_routine == from_routine
@@ -1754,6 +1807,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         folder_out,
         placement: None,
         secrets: a.secrets.clone(),
+        secret_ask: a.secret_ask.clone(),
         state: JobState::Queued,
         exit_code: None,
         log: None,
@@ -2270,12 +2324,22 @@ pub fn in_use_refusal(sandbox: &str, active: &[Job]) -> Option<String> {
 /// the job leaves any `job-ended:` message still waiting in its queue (the
 /// message goes when no other job is left in it). A job not ended yet is
 /// left as it is: reading it while it runs never stops its end's wake.
+/// Named with the turn whose call answered it (`turn`: an `op_wait`,
+/// `op_cancel` or a `job_start` that waited), it is skipped, nothing let
+/// go, once that turn no longer runs: a wait its node let go never takes
+/// the end from the thread. Left out (`job_output`), unchecked.
 pub(crate) fn observed(ctx: &mut Ctx, a: &JobObserved) -> R<Output> {
     let Some(mut job) = ctx.get::<Job>(a.job.as_str())? else {
         return Ok(Output::Skipped { reason: "no such job".into() });
     };
     if !job.state.ended() {
         return Ok(Output::Skipped { reason: "the job has not ended".into() });
+    }
+    if let Some(turn) = &a.turn {
+        let running = ctx.get::<Thread>(a.thread.as_str())?.is_some_and(|row| row.state == ThreadState::Running && row.turn.as_ref() == Some(turn));
+        if !running {
+            return Ok(Output::Skipped { reason: "calling turn is no longer running".into() });
+        }
     }
     let fresh = !job.notified_threads.contains(&a.thread);
     if fresh {
@@ -2541,7 +2605,7 @@ mod tests {
 
         let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
         let pull_to = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["dist".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
-        let job = |sandbox: &JobSandbox| JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+        let job = |sandbox: &JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
         store
             .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                 let mut row: Thread = ctx.need(thread.as_str()).unwrap();
@@ -2610,7 +2674,7 @@ mod tests {
         let missing = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
         let why = |store: &mut SqliteStore, provider: Option<&SandboxProviderId>, ttl_s: Option<u32>| {
             let sandbox = JobSandbox { keep: true, ttl_s, provider: provider.cloned(), ..JobSandbox::default() };
-            let job = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
             store
                 .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                     let row: Thread = ctx.need(thread.as_str())?;
@@ -2772,7 +2836,7 @@ mod tests {
         };
         apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
         let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
         let kept = JobStateSet {
             job: JobId::parse(&row.id).unwrap(),
@@ -2821,6 +2885,7 @@ mod tests {
         let Output::Created { row } = store.apply(&Envelope::new(String::from("n1"), member.clone(), Command::NodePair(pair)), 1_000).unwrap().output else { panic!("no machine was paired") };
         let studio = NodeId::parse(&row.id).unwrap();
         let job = |sandbox: Option<JobSandbox>, node: bool, folder: Option<&str>| JobStart {
+            secret_ask: None,
             secrets: Default::default(),
             id: None,
             thread: thread.clone(),
@@ -2876,7 +2941,7 @@ mod tests {
         let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
         store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
         let applied = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap();
         let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
         let job = JobId::parse(&row.id).unwrap();

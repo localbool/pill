@@ -23,7 +23,7 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
-import { hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
+import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
 import type { ProductFeatureId } from "../../features";
 import { onHubSwitch } from "../../shell/hubSwitch";
@@ -31,13 +31,15 @@ import { shared } from "../shared";
 import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, flowOf, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { LocalSigninSaid } from "./localAdopt";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
-import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSetupValue, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -77,6 +79,56 @@ interface CatalogAnswer {
   listsPlugins: boolean;
   /** By machine id, as `integration.catalog` answers it (Track 1, waves/active #13134). */
   capabilities: Record<string, NodeCapabilities>;
+  /**
+   * Each connected built-in's pinned install on its machines (`pinned_installs`): undefined where the hub says nothing
+   * of it (its reconciler off, or a hub from before), never read as "none installed".
+   */
+  pinnedInstalls?: PinnedInstall[];
+}
+
+/** Where a connected built-in's pinned install stands on one machine, as the hub's reconciler says. */
+export type PinState = "current" | "installing" | "retrying" | "held" | "away" | "pending";
+const PIN_STATES: readonly PinState[] = ["current", "installing", "retrying", "held", "away", "pending"];
+
+/**
+ * One row of `integration.catalog`'s `pinned_installs` (itm_01MA86QCQHGGAMRJPJGMTV9AY8): a machine, the plugin folder
+ * and the built-ins that share it, the version this hub pins, what the machine said it installed, and where it stands.
+ * `held` is one Pill stopped trying (its machine answered it failed again and again): Settings' own install is the way on.
+ */
+export interface PinnedInstall {
+  node: string;
+  integrationIds: string[];
+  pluginId: string;
+  pinnedVersion: string;
+  installedVersion?: string;
+  state: PinState;
+  failures: number;
+  retryInSecs?: number;
+}
+
+/** Reads `pinned_installs`: undefined where the answer carries none; rows without a machine, folder or pin are dropped. */
+export function readPinnedInstalls(raw: unknown): PinnedInstall[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const rows: PinnedInstall[] = [];
+  for (const item of raw) {
+    const r = obj(item);
+    const node = str(r.node);
+    const pluginId = str(r.plugin_id);
+    const pinnedVersion = str(r.pinned_version);
+    if (!node || !pluginId || !pinnedVersion) continue;
+    const state = PIN_STATES.find((s) => s === r.state) ?? "pending";
+    rows.push({
+      node,
+      integrationIds: arr(r.integration_ids).map(str).filter(Boolean),
+      pluginId,
+      pinnedVersion,
+      ...(str(r.installed_version) ? { installedVersion: str(r.installed_version) } : {}),
+      state,
+      failures: typeof r.failures === "number" && r.failures >= 0 ? r.failures : 0,
+      ...(typeof r.retry_in_secs === "number" && r.retry_in_secs >= 0 ? { retryInSecs: r.retry_in_secs } : {}),
+    });
+  }
+  return rows;
 }
 
 /**
@@ -254,7 +306,8 @@ export function readCatalogAnswer(raw: unknown): CatalogAnswer {
     const c = obj(caps);
     capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, local_signin_adopt: c.local_signin_adopt === true, os: str(c.os), online: c.online === true };
   }
-  return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins) };
+  const pinnedInstalls = readPinnedInstalls(o.pinned_installs);
+  return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins), ...(pinnedInstalls ? { pinnedInstalls } : {}) };
 }
 
 /** What a plugin runs, as the hub says it (`PluginExecution`), or undefined where it says nothing of it. */
@@ -276,6 +329,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     args: words(o.args),
     ...(str(o.remote_mcp_url) ? { remote_mcp_url: str(o.remote_mcp_url) } : {}),
     ...(words(o.remote_mcp_servers).length ? { remote_mcp_servers: words(o.remote_mcp_servers) } : {}),
+    ...(setupValues(o.remote_mcp_values).length ? { remote_mcp_values: setupValues(o.remote_mcp_values) } : {}),
     env_overrides: env,
     ...(Object.keys(ways).length ? { provider_env_overrides: ways } : {}),
     // On unless the hub says no outright: every plugin is reachable from elsewhere by default (the owner's off is on
@@ -326,6 +380,13 @@ function readEgressPort(p: Record<string, unknown>): PluginEgressPort[] {
   return field ? [{ port_field: field, default_ports: arr(p.default_ports).filter(isPort), security }] : [];
 }
 
+/** What a manifest gives the setup fields an address names, as the hub says it (`PluginSetupValue`): one with no name or no value is none. */
+const setupValues = (raw: unknown): PluginSetupValue[] =>
+  arr(raw)
+    .map(obj)
+    .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: arr(x.values).map(str).filter(Boolean) }))
+    .filter((x) => x.name && x.values.length > 0);
+
 /** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */
 function readSignIn(s: Record<string, unknown>): PluginSignIn {
   const words = (v: unknown) => arr(v).map(str).filter(Boolean);
@@ -337,10 +398,7 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("device_url"),
     ...text("token_url"),
     ...text("revoke_url"),
-    setup_values: arr(s.setup_values)
-      .map(obj)
-      .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
-      .filter((x) => x.name && x.values.length > 0),
+    setup_values: setupValues(s.setup_values),
     extra_params: Object.fromEntries(Object.entries(obj(s.extra_params)).filter(([k]) => k).map(([k, v]) => [k, str(v)])),
     scopes: arr(s.scopes)
       .map(obj)
@@ -353,6 +411,7 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("read_only_enforcement"),
     require_granted_scope: s.require_granted_scope === true,
     token_audiences: words(s.token_audiences),
+    ...(words(s.sign_in_hosts).length ? { sign_in_hosts: words(s.sign_in_hosts) } : {}),
   };
 }
 
@@ -372,7 +431,9 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
  * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the
  * hub's where it says it (it refuses by that very list), else the roster's: a hub from before never says it. `setup_label` names
- * the page `setup_url` opens, so the roster's is kept only where the hub's page is the same one.
+ * the page `setup_url` opens, so the roster's is kept only where the hub's page is the same one. Whether the hub signs a
+ * program in itself (`hub_signin`, and the address it comes back to) is told by the hub's own `oauth` where it says one: a
+ * hub from before WHOOP was signed in so runs the program's own sign-in, which the roster's word never stands in for.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
   const base = new Map(bundled.map((m) => [slugOf(m), m]));
@@ -381,7 +442,8 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     if (!b) return h;
     const { providers: _p, providers_label: _l, legacy_provider: _v, ...oneWay } = b.auth ?? {};
     const apart = !!h.auth?.flow && !!b.auth?.flow && h.auth.flow !== b.auth.flow;
-    const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? oneWay : b.auth;
+    const { hub_signin: _h, oauth_redirect: _r, oauth_fallback: _f, ...unsaid } = oneWay;
+    const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? (h.auth.oauth ? unsaid : oneWay) : b.auth;
     const auth = h.auth || b.auth ? { ...said(under), ...said(h.auth) } : undefined;
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
     const words = new Map((b.auth?.providers ?? []).map((w) => [w.id, w.permissions]));
@@ -423,6 +485,16 @@ export function catalogWaits(id: string): boolean {
 }
 
 /**
+ * Whether the bundled entry of `id` signs in as only a hub that says `integration_connected_redirect` can (WHOOP: signed in
+ * by the hub, back to an address of its own), and this one has not said it: until its catalog says how it signs in there,
+ * a sign-in waits, a profile's signed in again too.
+ */
+export function waitsForHubsWay(id: string): boolean {
+  const m = BUNDLED_MANIFESTS.find((b) => slugOf(b) === id.replace(/^dev\.pill\./, ""));
+  return !!m?.auth?.hub_signin && !!m.auth.oauth_fallback && !hubConnectsRedirects();
+}
+
+/**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
  * with no other way in is left out (`withoutCodeWays`). `offers`: whether it offers a product feature; a built-in staged
@@ -447,10 +519,12 @@ const nodesUp = (health: Row | null | undefined): Array<[string, boolean]> =>
 /** What `integration.catalog` is asked for, and says it answered, when it answers each machine's word alone. */
 const ONLY_CAPS = "node_capabilities";
 /**
- * What this app draws that one from before does not, said with each whole read (the hub's `CATALOG_DRAWS_TELEGRAM_AUTH`):
- * a hub that offers Telegram's sign-in in the app gives an app that does not say it the one way in it knows.
+ * What this app draws that one from before does not, said with each whole read (the hub's `CATALOG_DRAWS_TELEGRAM_AUTH`,
+ * `CATALOG_DRAWS_CONNECTED_REDIRECT`): a hub that offers Telegram's sign-in in the app gives an app that does not say it
+ * the one way in it knows, and one that sends a client the member made back by how the screen is connected gives it the
+ * one address it shows.
  */
-const DRAWS = ["telegram_auth"];
+const DRAWS = ["telegram_auth", "connected_redirect"];
 
 /**
  * Whether a catalog answer is the whole catalog: the hub says `only` where it answered part of it. A hub from before
@@ -547,7 +621,12 @@ const catalogState = shared(() => {
         }
         if (newerCaps) shownCaps = mine;
         const base = newerFull || !prev ? got : prev;
-        setAnswer({ ...base, capabilities: newerCaps ? got.capabilities : (prev?.capabilities ?? got.capabilities) });
+        // Each machine's word and its pinned installs move together: both are said again on a machine's read.
+        const next: CatalogAnswer = { ...base, capabilities: newerCaps ? got.capabilities : (prev?.capabilities ?? got.capabilities) };
+        const pins = newerCaps ? got.pinnedInstalls : (prev?.pinnedInstalls ?? got.pinnedInstalls);
+        if (pins) next.pinnedInstalls = pins;
+        else delete next.pinnedInstalls;
+        setAnswer(next);
         if (newerFull) setWhole(true);
       } catch {
         // An answer that cannot be read is no answer: never kept, as a read that failed.
@@ -694,6 +773,15 @@ export function sandboxesIntegrations(node: string | undefined, offline = false)
   return caps?.sandboxes_integrations === true || (offline && caps?.sandboxes_offline_integrations === true);
 }
 
+/**
+ * A connected built-in's pinned installs, one per machine that keeps it, as the hub's reconciler says (installed against
+ * pinned): undefined where the hub says nothing of them.
+ */
+export function pinnedInstallsOf(integrationId: string): PinnedInstall[] | undefined {
+  const rows = catalogState().answer()?.pinnedInstalls;
+  return rows?.filter((row) => row.integrationIds.includes(integrationId));
+}
+
 /** What the catalog says a machine can do, where it has said. */
 export function nodeCapabilities(node: string | undefined): NodeCapabilities | undefined {
   return node ? catalogState().answer()?.capabilities[node] : undefined;
@@ -799,7 +887,7 @@ export function machineOf(n: Row, places: readonly Row[], hubNode: string, heard
   const sandboxNode = !!n.sandbox;
   return {
     id: str(n.id),
-    name: str(n.name) || "A machine",
+    name: str(n.name) || t("settingsInline.skills.machine"),
     os,
     connected: h ? h.up === true : false,
     ...(heard ? {} : { heard: false }),
@@ -1142,9 +1230,19 @@ export async function disconnectAll(integration: string, connection: string, pro
 /** The toast's second sentence after a removal that left something on a machine: why, in words. */
 export function leftSays(r: { left: boolean; away: boolean; earlier?: true }, machine: string, one: boolean): string {
   if (!r.left) return "";
-  if (r.away) return one ? ` Its sign-in is still on ${machine}, which is not connected.` : " A sign-in is still on a machine that is not connected.";
-  if (one && r.earlier) return " Its sign-in is still on a machine it was on before.";
-  return one ? ` Pill could not confirm its sign-in was removed from ${machine}.` : " Pill could not confirm every sign-in was removed from its machine.";
+  if (r.away) return one ? t("settingsInline.api.signStillWhichNotConnected", { machine }) : t("settingsInline.api.signStillMachineNotConnected");
+  if (one && r.earlier) return t("settingsInline.api.signStillMachineWasBefore");
+  return one ? t("settingsInline.api.pillCouldNotConfirmSign", { machine }) : t("settingsInline.api.pillCouldNotConfirmEvery");
+}
+
+/**
+ * `leftSays` for the profiles that went. Of a hosted server's, only an API key is the hub's to answer for here: one that
+ * signs in to nothing (CoinGecko) left nothing, and an OAuth sign-in (Notion) goes from the hub with its profile, so what
+ * a machine answered, or that it was away, says nothing of either.
+ */
+export function leftAfter(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "raw" | "setup">>, k: Pick<ConnectionRow, "way"> | undefined, profiles: ReadonlyArray<Pick<ProfileRow, "provider">>, r: { left: boolean; away: boolean; earlier?: true }, machine: string): string {
+  if (hostedByHub(e) && !profiles.some((p) => flowOf(e, { way: p.provider || k?.way }) === "api_key_guided")) return "";
+  return leftSays(r, machine, profiles.length === 1);
 }
 
 // ------------------------------------------------------------------ a paired browser: which one, and whether it answers
@@ -1216,7 +1314,7 @@ export async function profileSecretSet(a: { integration: string; profile: string
   const args = { integration_id: a.integration, profile_id: a.profile, ...(a.node ? { node_id: a.node } : {}), secrets: a.secrets };
   // Fail closed (merge gate G1): a command the sync engine would keep in this device's outbox is never sent with a
   // secret in it. Nothing is sent, and the sheet says it could not be kept.
-  if (!secretsStayOffDevice()) return { ok: false, reason: "This version of Pill cannot send a secret safely. Update Pill, then try again." };
+  if (!secretsStayOffDevice()) return { ok: false, reason: t("settingsInline.api.versionPillCannotSendSecret") };
   if (!a.profile || !Object.keys(a.secrets).length) return { ok: false, reason: "" };
   return owned("integration.profile_secret_set", args);
 }
@@ -1307,7 +1405,7 @@ export const useRules = shared(() => {
  * own: the hub refuses it from anyone else. Never sent before the rules have come (`loaded`).
  */
 export async function setAutoReauth(e: Pick<Entry, "id" | "name">, on: boolean, rules: readonly Row[], loaded = true): Promise<Answer> {
-  if (!loaded) return { ok: false, reason: "Still loading" };
+  if (!loaded) return { ok: false, reason: t("settingsInline.api.stillLoading") };
   if (on) return autoReauthState(rules, e.id) === "all" ? { ok: true, output: {} } : call("rule.add", autoReauthAdd(e));
   for (const r of autoReauthRules(rules, e.id)) {
     const a = await call("rule.remove", { rule: str(r.id) });
@@ -1467,7 +1565,7 @@ export const ownerStepStart = (a: { integration: string; profile?: string; provi
  * Fails closed as `profileSecretSet` does: never sent where the sync engine would keep it in this device's outbox.
  */
 export const ownerStepInput = async (session: string, kind: PromptKind, value: string): Promise<Answer<{ kind?: "integration_owner_step_input_accepted"; session_id: string }>> => {
-  if (!keptOffDevice("integration.owner_step_input", { session_id: session })) return { ok: false, reason: "This version of Pill cannot send that safely. Update Pill, then try again." };
+  if (!keptOffDevice("integration.owner_step_input", { session_id: session })) return { ok: false, reason: t("settingsInline.api.versionPillCannotSendSafely") };
   return call("integration.owner_step_input", { session_id: session, kind, value });
 };
 
@@ -1484,17 +1582,20 @@ export const ownerStepCancel = (session: string) => call<{ kind?: "integration_o
 export const codesStayOffDevice = (): boolean =>
   keptOffDevice("integration.owner_step_input", { session_id: "x", code: "x" }) && keptOffDevice("integration.owner_step", { integration_id: "x", step: "login_complete", code: "x" });
 
-const CODE_UNSAFE = "This version of Pill cannot send a sign-in code safely. Update Pill, then try again.";
+const CODE_UNSAFE = () => t("settingsInline.api.versionPillCannotSendSign");
 
 /** Hands the code its page showed to a live sign-in waiting for it, once. Fails closed: never sent where it could be kept. */
 export async function ownerStepCode(a: { session: string; code: string }): Promise<Answer<{ kind?: "integration_owner_step_input_accepted"; session_id: string }>> {
-  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE };
+  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE() };
   return call("integration.owner_step_input", { session_id: a.session, code: a.code });
 }
 
+/** A program killed, as a live session says it (`killed`). */
+const CUT_OFF = () => t("settingsInline.api.endedBySignal");
+
 /** Finishes a sign-in whose program takes the code its page showed in a second step. Fails closed, as `ownerStepCode`. */
 export async function ownerStepComplete(a: { integration: string; code: string; profile?: string; provider?: string; node?: string }): Promise<Answer<OwnerStepOutput>> {
-  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE };
+  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE() };
   const s = await call<OwnerStepOutput>("integration.owner_step", {
     integration_id: a.integration,
     step: "login_complete",
@@ -1506,7 +1607,7 @@ export async function ownerStepComplete(a: { integration: string; code: string; 
   if (!s.ok || s.output.ok !== false) return s;
   // The hub gives a program that ran no error, only its exit code, and one killed has none: said as a live session says it.
   const none = !str(s.output.error) && typeof s.output.exit_code !== "number";
-  return { ok: false, reason: none ? "it was ended by a signal" : str(s.output.error) };
+  return { ok: false, reason: none ? CUT_OFF() : str(s.output.error) };
 }
 
 /** What a sign-in showed, as the sheet draws it: a code, the page to type it on, a QR (and its number), how long it works. */
@@ -1532,13 +1633,13 @@ const SESSION_HINT = /^[A-Za-z0-9-]{4,16}$/;
  */
 const BARE_EXIT = /^(?:\S+ )?(?:(?:(?:ended|exited|failed) )?(?:with )?(?:exit )?(?:code|status):? -?\d+|was ended by a signal)\.?$/i;
 /** Whether a reason says only that a program ended, or nothing: the sheet's own sentence is then the plainer one. */
-export const bareExit = (reason: string): boolean => !reason.trim() || BARE_EXIT.test(reason.trim());
+export const bareExit = (reason: string): boolean => !reason.trim() || BARE_EXIT.test(reason.trim()) || killed(reason);
 const BARE_SIGNAL = /^(?:\S+ )?was ended by a signal\.?$/i;
 /**
  * Whether a reason says only that a program was killed. An exit code may be the vendor's no; this never is, so nobody is
  * named for it: not the member (a wrong code), not the vendor (a refusal).
  */
-export const killed = (reason: string): boolean => BARE_SIGNAL.test(reason.trim());
+export const killed = (reason: string): boolean => BARE_SIGNAL.test(reason.trim()) || reason.trim() === CUT_OFF();
 
 /**
  * A QR's own payload on one line (`wacli auth --qr-format text`), at most 1 KiB: bare (`2@<ref>,<key>,<key>,<secret>`) or
@@ -1695,7 +1796,7 @@ export function runOwnerStepStream(a: Parameters<typeof ownerStepStart>[0], onFo
     ended = true;
   });
   const input = async (code: string): Promise<Answer> => (session && !cancelled && !ended ? ownerStepCode({ session, code }) : { ok: false, reason: "" });
-  const answer: OwnerStepRun["answer"] = async (kind, value) => (session && !cancelled && !ended ? ownerStepInput(session, kind, value) : { ok: false, reason: "That sign-in has ended. Try again." });
+  const answer: OwnerStepRun["answer"] = async (kind, value) => (session && !cancelled && !ended ? ownerStepInput(session, kind, value) : { ok: false, reason: t("settingsInline.setupSheet.signHasEndedTryAgain") });
   return { done, input, cancel, answer };
 }
 
@@ -1770,10 +1871,13 @@ const bouncing = new Map<string, string>();
 /**
  * Starts a hosted MCP server's sign-in on the hub: the profile's non-secret values and, for the member's own OAuth
  * client, its secret (read from the sealed field at the press, sent once, never kept here) at the level asked for.
- * `redirectPort`: the loopback port this device listens on itself for the return (`oauthCapture.ts`).
+ * `redirectPort`: the loopback port this device listens on itself for the return (`oauthCapture.ts`). `own`: for a client
+ * the member made, or a program's own sign-in, how this screen is connected, which the hub picks its address by
+ * (`connectedRoute`). That this app shows the member that very address is said with it (`connected_redirect`): one from
+ * before says nothing, and is sent the one its manifest pins.
  */
-export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number }) => {
-  const bounce = a.origin ? undefined : bounceCallbackOrigin();
+export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number; own?: { bounce?: string } }) => {
+  const bounce = a.own ? a.own.bounce : a.origin ? undefined : bounceCallbackOrigin();
   const answer = await call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
     integration_id: a.integration,
     ...(a.profile ? { profile_id: a.profile } : {}),
@@ -1784,6 +1888,7 @@ export const remoteMcpOauthStart = async (a: { integration: string; profile?: st
     ...(a.origin ? { callback_origin: a.origin } : {}),
     ...(a.redirectPort ? { redirect_port: a.redirectPort } : {}),
     ...(bounce ? { bounce_origin: bounce } : {}),
+    ...(a.own ? { connected_redirect: true } : {}),
   });
   const state = answer.ok && answer.output.callback_mode === "bounce" ? oauthStateOf(answer.output.authorize_url) : undefined;
   if (answer.ok && state) bouncing.set(answer.output.flow_id, state);
@@ -1909,7 +2014,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (!a.ok) {
       const asked = poll();
       if (a.reason) await asked;
-      return ended ? taken : { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
+      return ended ? taken : { said: a.reason || t("settingsInline.setupKinds.pillCouldNotReachHub"), away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.

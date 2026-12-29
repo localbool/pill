@@ -233,7 +233,7 @@ fn a_job_under_way_keeps_the_coordinator() {
     run(&mut w, &worker);
     let job: JobId = made(&w.ok(
         w.member(),
-        Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
     ));
     let set = |state, exit_code| Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false });
     w.hub(set(JobState::Running, None)).unwrap();
@@ -258,7 +258,7 @@ fn a_coordinators_own_job_keeps_it() {
     let l = launch(&mut w);
     w.ok(
         w.member(),
-        Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: l.coord.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: l.coord.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
     );
     let ended = end(&mut w, &l.coord, HowEnded::Completed);
     assert!(archived_why(&ended.events, &l.coord).is_none(), "{:?}", ended.events);
@@ -335,7 +335,7 @@ fn a_report_to_an_archived_coordinator_reaches_a_live_worker_of_its_scope() {
 
         let report = |to: &ThreadId, text: &str| if attached { say_attached(to, text) } else { say(to, text) };
         let sent = w.ok(World::agent(&worker), report(&l.coord, "Notes drafted."));
-        assert_eq!(sent.output, Output::Done);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
         let queued = events_of(&sent.events, EventKind::ThreadMessageQueued);
         assert_eq!(queued.len(), 1, "{:?}", sent.events);
         assert_eq!(queued[0].detail["rerouted_from"], serde_json::json!(l.coord.to_string()));

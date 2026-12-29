@@ -60,7 +60,9 @@ fn main() -> ExitCode {
                 eprintln!();
                 eprintln!("  PILL_HUB_DATA, PILL_HUB_CLIENTS     --data, --clients");
                 eprintln!("  PILL_WATCHDOG_STALL_MS              how long a silent hub is given (120000)");
-                eprintln!("  PILL_WATCHDOG_PROBATION_MS          how long a new build is watched (20000)");
+                eprintln!("  PILL_WATCHDOG_PROBATION_MS          how long a new build is watched (20000); one that then");
+                eprintln!("                                      fails /healthz is asked again for as long, at most");
+                eprintln!("                                      10 s more, before it is rolled back");
                 eprintln!("  PILL_WATCHDOG_MAX_CRASHES           crashes in a row before giving up (exit 3) on a build");
                 eprintln!("                                      never seen healthy (5); 0 never gives up, and a known");
                 eprintln!("                                      good build (healthy in this run, or upgrade/healthy.json)");

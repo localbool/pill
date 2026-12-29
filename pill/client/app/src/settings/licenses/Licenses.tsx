@@ -14,17 +14,33 @@ import { Words } from "../../md/Words";
 import { licenseSections, licenseText, rowValue, sectionName } from "./catalog";
 import type { LicenseText } from "./catalog";
 import { fencedParts, isMarkdown, mdSections, paragraphs } from "./textShape";
+import { appNotices, askNotices } from "./notices";
 import { readLicense } from "./texts";
 import "../../design/licenses.css";
+import "../../i18n/catalogs/en/settings";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** The pages under `general/licenses`: the list, or the text its path names. */
 export function Licenses(props: { path: string[]; open: (id: string) => void }): JSX.Element {
   // The filter outlives the list, so Back from a text is to what was found.
   const [q, setQ] = createSignal("");
+  onSettled(() => askNotices());
   return (
-    <Show when={licenseText(props.path[0])} keyed fallback={<LicenseList q={q()} onFilter={setQ} open={props.open} />}>
+    <Show when={licenseText(props.path[0], appNotices() ?? [])} keyed fallback={<Show when={props.path.length} fallback={<LicenseList q={q()} onFilter={setQ} open={props.open} />}><Waiting /></Show>}>
       {(text) => <LicensePage text={text} />}
     </Show>
+  );
+}
+
+/** The page of a text that may be the app's own, until the app has said (`licensesTitle`). */
+function Waiting(): JSX.Element {
+  return (
+    <LPage class="lic-page">
+      <div class="lic-body lic-wait" aria-busy="true">
+        <Skeleton lines={10} />
+      </div>
+    </LPage>
   );
 }
 
@@ -33,13 +49,13 @@ function LicenseList(props: { q: string; onFilter: (q: string) => void; open: (i
   // Read from its top: General is left at its foot, where About is. Back from a text, the row pressed takes the keyboard
   // after this, and is brought into view by it.
   onSettled(() => fromTop(top));
-  const sections = createMemo(() => licenseSections(props.q));
+  const sections = createMemo(() => licenseSections(props.q, appNotices() ?? []));
   return (
     <LPage class="lic-list">
       <div ref={(el) => (top = el)} class="lic-find">
-        <Search label="Search licenses" value={props.q} onInput={props.onFilter} />
+        <Search label={t("settings.licenses.searchLicenses")} value={props.q} onInput={props.onFilter} />
       </div>
-      <Show when={sections().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
+      <Show when={sections().length} fallback={<p class="us-none" role="status">{t("settings.settings.nothingFound")}</p>}>
         <For each={sections()} keyed={(s) => s.group}>
           {(s) => (
             <LSection name={s().name} note={s().spdx}>
@@ -64,7 +80,7 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
   let top!: HTMLDivElement;
   onCleanup(() => (gone = true));
   const load = () =>
-    readLicense(props.text.file).then(
+    (props.text.text === undefined ? readLicense(props.text.file) : Promise.resolve(props.text.text)).then(
       (t) => {
         if (gone) return;
         setBody(t);
@@ -89,13 +105,13 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
   const copy = async () => void toast((await copyText(body() ?? "")) ? COPIED : COPY_FAILED);
   return (
     <LPage class="lic-page">
-      <LSection name={sectionName(props.text.group)} note={props.text.license} action={{ label: "Copy", name: `Copy ${props.text.name}`, disabled: body() === null, onPress: () => void copy() }}>
+      <LSection name={sectionName(props.text.group)} note={props.text.license} action={{ label: t("settingsInline.form.copy"), name: t("settings.licenses.copy", { name: props.text.name }), disabled: body() === null, onPress: () => void copy() }}>
         <div ref={(el) => (top = el)} class="lic-body">
           <Show
             when={body()}
             fallback={
               <Show when={failed()} fallback={<div class="lic-wait" aria-busy="true"><Skeleton lines={10} /></div>}>
-                <Fail text="This text did not load." busy={busy()} onRetry={again} />
+                <Fail text={t("settings.licenses.textDidNotLoad")} busy={busy()} onRetry={again} />
               </Show>
             }
           >

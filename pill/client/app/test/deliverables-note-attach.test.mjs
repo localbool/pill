@@ -10,8 +10,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
-const src = (f) => readFileSync(resolve(import.meta.dirname, "../src", f), "utf8");
+const src = (f) => asEnglish(readFileSync(resolve(import.meta.dirname, "../src", f), "utf8"), { tr: "" });
 const flat = (f) => src(f).replace(/\s+/g, "");
 const has = (f, code, why) => assert.ok(flat(f).includes(code.replace(/\s+/g, "")), `${f}: ${why ?? code}`);
 
@@ -186,7 +187,7 @@ test("a field's send: on with words, or a file or a reference; never while a fil
   assert.equal(S.canSendNote("", { files: [], refs: [{ kind: "item", id: "itm_1", title: "T" }] }), true);
   assert.equal(S.canSendNote("words", none, 1), false);
   assert.equal(S.canSendNote("words", none, 0, 1), false, "never while a file failed: retried or taken off first");
-  assert.equal(S.FAILED_FIRST, "Retry or remove failed uploads first");
+  assert.equal(S.failedFirst(), "Retry or remove failed uploads first");
   // The words' own check takes an attachment for words.
   assert.equal(T.noteBodyError(""), "Write something first");
   assert.equal(T.noteBodyError("", true), null);
@@ -286,9 +287,9 @@ test("an older hub that refuses `files` or `refs`: said in plain words, the note
     if ("files" in args || "refs" in args) throw new Error("invalid: unknown field `files`, expected one of `deliverable`, `body`");
     return { ok: true };
   };
-  await assert.rejects(H.sendAttachAware("deliverable.note_add", { deliverable: "del_1", body: "", files: ["att_1"] }, old), (e) => e.message === H.ATTACH_UNTAKEN);
+  await assert.rejects(H.sendAttachAware("deliverable.note_add", { deliverable: "del_1", body: "", files: ["att_1"] }, old), (e) => e.message === H.attachUntaken());
   assert.equal(calls.length, 1, "asked once; never sent again with its files dropped");
-  assert.match(H.ATTACH_UNTAKEN, /can't take attachments on notes yet/);
+  assert.match(H.attachUntaken(), /can't take attachments on notes yet/);
   assert.deepEqual(await H.sendAttachAware("deliverable.note_add", { deliverable: "del_1", body: "Typed" }, old), { ok: true }, "a note with none goes as always");
   await assert.rejects(
     H.sendAttachAware("deliverable.note_add", { files: ["att_1"] }, async () => {
@@ -349,7 +350,7 @@ test("the reply queue keeps a reply's files and references with its words, acros
       },
       H.repliesState(),
     ),
-    (e) => e.message === H.ATTACH_UNTAKEN,
+    (e) => e.message === H.attachUntaken(),
   );
   refused.done(false);
   assert.equal(Q.queuedReplies("del_o").has("dnt_1"), true, "never lost");
@@ -387,14 +388,14 @@ test("a batch's replies carry their files and references (#36396): attachment-on
     return {};
   };
   const carrying = { deliverable: "d", notes: [], replies: [{ note: "n0", body: "plain", reopen: true }, { note: "n1", body: "", reopen: true, files: ["att_1"], refs: [{ kind: "outcome", id: "out_1" }] }] };
-  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", carrying, old, H.repliesState(), (note) => written.push(note)), (e) => e.message === H.ATTACH_UNTAKEN);
+  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", carrying, old, H.repliesState(), (note) => written.push(note)), (e) => e.message === H.attachUntaken());
   assert.deepEqual(calls.map(([n]) => n), ["deliverable.note_send_batch"], "no note_update before the refusal");
   assert.deepEqual(written, []);
   // Known to be older already: refused at once, nothing sent.
   const known = H.repliesState();
   known.set(false);
   calls.length = 0;
-  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", carrying, old, known, () => undefined), (e) => e.message === H.ATTACH_UNTAKEN);
+  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", carrying, old, known, () => undefined), (e) => e.message === H.attachUntaken());
   assert.deepEqual(calls, []);
   // A hub that takes replies but not what they carry: said in plain words, never sent again without them.
   let tries = 0;
@@ -402,7 +403,7 @@ test("a batch's replies carry their files and references (#36396): attachment-on
     tries++;
     throw new Error("invalid: unknown field `files`, expected one of `note`, `body`");
   };
-  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", { deliverable: "d", notes: [], replies: [{ note: "n1", body: "", files: ["att_1"] }] }, noFiles, H.repliesState(), () => undefined), (e) => e.message === H.ATTACH_UNTAKEN);
+  await assert.rejects(H.sendRepliesAware("deliverable.note_send_batch", { deliverable: "d", notes: [], replies: [{ note: "n1", body: "", files: ["att_1"] }] }, noFiles, H.repliesState(), () => undefined), (e) => e.message === H.attachUntaken());
   assert.equal(tries, 1);
   // planSendUpdates keeps an attachment-only reply in the batch.
   const plan = M.planSendUpdates("dlv_b", [], { kind: "member", member: "mem_1" }, undefined, null, "", [{ note: "dnt_1", body: "", files: ["att_1"] }]);
@@ -439,13 +440,13 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
   has("deliverables/notes/NotesOverlay.tsx", "onCleanup(() => { gone = true; const e = editing(); const r = replying(); if (e) clearNote(slotOf(`edit:${e}`)); if (r) clearNote(slotOf(`reply:${r}`)); });");
   // Saved, the edit closes at once (Wave E2: the draft drawn with its new words before the hub answers); gone, a late
   // refusal says nothing in a Notes torn down.
-  has("deliverables/notes/NotesOverlay.tsx", "const going = props.onEdit(n, saving, spoken, carried, shownOf(held)); closeEdit(n);");
+  has("deliverables/notes/NotesOverlay.tsx", "const going = props.onEdit(n, said.body, spoken, carried, shownOf(said.held)); closeEdit(n);");
   has("deliverables/notes/NotesOverlay.tsx", 'void going.catch((e: unknown) => { if (gone) return; setError({ what: "Edit not saved", why: words(e) });');
   // Nothing locks the chips while a note goes (Wave E2): the field is empty and ready for the next one at once.
   has("deliverables/notes/NotesOverlay.tsx", "<NoteChips slot={a.slot()} said={saidOf(a)} back={back} />");
   // A failed upload holds each send, said on the field's line.
   for (const k of ["addAtt", "editAtt", "replyAtt"]) has("deliverables/notes/NotesOverlay.tsx", `!noFailed(${k}, slot)`);
-  has("deliverables/notes/NotesOverlay.tsx", "a.setSaid(FAILED_FIRST);");
+  has("deliverables/notes/NotesOverlay.tsx", "a.setSaid(failedFirst());");
   // A reply's references are resolved against the thread the batch tells, as a new note's are.
   has("deliverables/notes/NotesOverlay.tsx", "const replyAtt = kit(() => slotOf(`reply:${replying() ?? \"\"}`));");
   assert.doesNotMatch(src("deliverables/notes/NotesOverlay.tsx"), /replyThread|replyNote/);
@@ -462,7 +463,7 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
   }
   // Read back under each kind of note and reply, and no empty line where there are no words.
   for (const s of ["{saved(n)}", "{saved(r)}", "{saved(props.replyAttached?.get(id()))}"]) has(notes, s);
-  has(notes, '<Show when={n.body}><p class="dlv-note-body">{n.body}</p></Show>');
+  has(notes, '<Show when={n.body}><p class="dlv-note-body" lang={bodyLang(n.body)}>{n.body}</p></Show>');
   has(notes, '<Show when={reply}><p class="dlv-note-body">{reply}</p></Show>');
   // Drag and drop: an outline, a depth count, and the drop taken here only.
   const zone = flat("deliverables/notes/NoteAttach.tsx");

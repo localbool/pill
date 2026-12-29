@@ -13,34 +13,34 @@ import { link, read } from "../sync";
 import { Ic } from "../ui";
 import { isCadImage } from "./adapters/routing";
 import type { DeliverableRecord } from "./types";
+import "../i18n/catalogs/en/deliverables";
+import { t as tr } from "../i18n/t";
 
 // ------------------------------------------------------------------------------------------------------- data
+
+const isModel = (type: string): boolean => type.startsWith("model/") || /gltf|glb|fbx|usd|obj|blend/.test(type);
 
 /** A deliverable's kind in one word, from its media type: Audio, Video, Image, 3D model, DXF or DWG, else its subtype. */
 export function mediaWord(mediaType: string | null | undefined): string {
   const t = String(mediaType ?? "").toLowerCase();
-  if (t.startsWith("audio/")) return "Audio";
-  if (t.startsWith("video/")) return "Video";
+  if (t.startsWith("audio/")) return tr("deliverables.kind.audio");
+  if (t.startsWith("video/")) return tr("deliverables.kind.video");
   if (isCadImage(t)) return t.includes("dxf") ? "DXF" : "DWG";
-  if (t.startsWith("image/")) return "Image";
-  if (t.startsWith("model/") || /gltf|glb|fbx|usd|obj|blend/.test(t)) return "3D model";
+  if (t.startsWith("image/")) return tr("deliverables.kind.image");
+  if (isModel(t)) return tr("deliverables.kind.model");
   const sub = t.split("/")[1]?.split(/[+;]/)[0] ?? "";
   // Bytes with no kind said (`application/octet-stream`), or one only a machine reads (`x-…`): a File.
-  return sub && sub !== "octet-stream" && !sub.startsWith("x-") ? sub.toUpperCase() : "File";
+  return sub && sub !== "octet-stream" && !sub.startsWith("x-") ? sub.toUpperCase() : tr("deliverables.file");
 }
 
 /** The icon a working asset's row carries, by its kind. */
 export function mediaIcon(mediaType: string | null | undefined): string {
-  switch (mediaWord(mediaType)) {
-    case "Audio":
-      return "i-speak";
-    case "Video":
-      return "i-play";
-    case "Image":
-      return "i-image";
-    case "3D model":
-      return "i-mesh";
-  }
+  const t = String(mediaType ?? "").toLowerCase();
+  if (t.startsWith("audio/")) return "i-speak";
+  if (t.startsWith("video/")) return "i-play";
+  if (isCadImage(t)) return "i-doc";
+  if (t.startsWith("image/")) return "i-image";
+  if (isModel(t)) return "i-mesh";
   return "i-doc";
 }
 
@@ -51,7 +51,7 @@ export function mediaIcon(mediaType: string | null | undefined): string {
 export const hubDeliverable = (id: string | null | undefined): string | null => (id && !/^(file|att|local):/.test(id) ? id : null);
 
 /** `Working assets (3)`. */
-export const stripWords = (n: number): string => `Working assets (${n})`;
+export const stripWords = (n: number): string => tr("deliverables.assets.count", { n: String(n) });
 
 /** A deliverable's name by its id, read once (a parent a working asset names). Nothing while it is not read. */
 export function useDeliverableName(id: () => string | null | undefined): Accessor<string> {
@@ -124,13 +124,13 @@ export function WorkingAssetBanner(props: {
   return (
     <div class="dlv-banner dlv-wa" role="status">
       <span class="dlv-wa-words">
-        <span class="dlv-wa-k">Working asset</span>
+        <span class="dlv-wa-k">{tr("deliverables.assets.one")}</span>
         <Show when={props.hasParent}>
           <span class="dlv-wa-kv">
-            <span class="dlv-wa-l">Parent</span>
-            <Show when={props.onOpenParent} fallback={<span class="dlv-wa-v">{props.parentName || "Deliverable"}</span>}>
+            <span class="dlv-wa-l">{tr("deliverables.assets.parent")}</span>
+            <Show when={props.onOpenParent} fallback={<span class="dlv-wa-v">{props.parentName || tr("deliverables.deliverable")}</span>}>
               <button type="button" class="dlv-link dlv-wa-v" onClick={() => props.onOpenParent?.()}>
-                {props.parentName || "Deliverable"}
+                {props.parentName || tr("deliverables.deliverable")}
               </button>
             </Show>
           </span>
@@ -152,7 +152,7 @@ export function WorkingAssetsStrip(props: {
       <section class="dlv-banner dlv-was" data-open={open() ? "" : undefined} aria-label={stripWords(props.assets.length)}>
         <button type="button" class="dlv-was-h" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
           <Ic i="i-chev" class="ic dlv-was-chv" />
-          <span>Working assets</span>
+          <span>{tr("deliverables.assets.workingAssets")}</span>
           <span class="dlv-was-n">({props.assets.length})</span>
         </button>
         <Show when={open()}>
@@ -168,8 +168,8 @@ export function WorkingAssetsStrip(props: {
                     <span class="dlv-was-kind">{mediaWord(d().media_type)}</span>
                   </span>
                   <span class="dlv-was-a">
-                    <button type="button" class="dlv-btn" aria-label={`Preview ${d().name}`} onClick={() => props.onPreview(d().id)}>
-                      Preview
+                    <button type="button" class="dlv-btn" aria-label={tr("deliverables.assets.previewName", { name: d().name })} onClick={() => props.onPreview(d().id)}>
+                      {tr("deliverables.deploy.preview")}
                     </button>
                   </span>
                 </li>

@@ -243,6 +243,89 @@ fn synced_models_keep_the_members_choices_and_survive_an_outage() {
     assert!(neon.enabled, "a new model is on, whatever the hub said of it");
 }
 
+/// What a look says changed since the last one that answered, only where it
+/// did: that it says what it serves now (`capabilities_gained`), and the
+/// models it served then and serves now by other harnesses, aliases or wires
+/// (`routing_changed`). Never a list in another order, a look like the last,
+/// one that failed, nor what `recovered` or `available_again` says already.
+#[test]
+fn a_look_says_what_pill_router_routes_otherwise_only_as_it_changes() {
+    let mut w = World::new();
+    w.ok(w.member(), connect(URL, false));
+    let two = |id: &str| PillRouterModel { aliases: vec!["one".into(), "two".into()], wires: vec![PillRouterWire::OpenaiChat, PillRouterWire::OpenaiResponses], harnesses: vec!["codex".into(), "opencode".into()], ..model(id) };
+    let mut look = |ok: bool, capabilities: bool, models: Vec<PillRouterModel>| {
+        let Command::HubPillRouterSynced(mut said) = synced(ok, &[]) else { unreachable!() };
+        said.status.capabilities_endpoint = capabilities;
+        said.models = models;
+        let applied = w.hub(Command::HubPillRouterSynced(said)).unwrap();
+        let detail = events_of(&applied.events, EventKind::PillRouterSynced)[0].detail.clone();
+        (detail.get("capabilities_gained").cloned(), detail.get("routing_changed").cloned())
+    };
+    let yes = Some(serde_json::json!(true));
+    let of = |ids: &[&str]| Some(serde_json::json!(ids));
+    let other = || PillRouterModel { aliases: vec!["three".into()], ..model("gemini-4-neon") };
+    assert_eq!(look(true, false, vec![two("gpt-6-sol"), other()]), (None, None), "the first answer: `recovered` says it all");
+
+    // What it serves, said where it was not.
+    assert_eq!(look(true, true, vec![two("gpt-6-sol"), other()]), (yes.clone(), None));
+    assert_eq!(look(true, true, vec![two("gpt-6-sol"), other()]), (None, None), "as it was");
+    assert_eq!(look(true, false, vec![two("gpt-6-sol"), other()]), (None, None), "no more said: nothing gained");
+    assert_eq!(look(true, true, Vec::new()), (yes, None), "said with no model listed: the list kept stays");
+
+    // Each list in another order is the same list.
+    let mut turned = two("gpt-6-sol");
+    turned.aliases.reverse();
+    turned.wires.reverse();
+    turned.harnesses.reverse();
+    assert_eq!(look(true, true, vec![other(), turned]), (None, None), "in another order");
+
+    // Other harnesses, aliases or wires, each by itself; more or fewer.
+    let changed: [fn(&mut PillRouterModel); 6] = [
+        |m| m.harnesses.push("codex-security".into()),
+        |m| m.harnesses.truncate(1),
+        |m| m.aliases.push("sol".into()),
+        |m| m.aliases.clear(),
+        |m| m.wires.push(PillRouterWire::Anthropic),
+        |m| m.wires.truncate(1),
+    ];
+    for (n, change) in changed.into_iter().enumerate() {
+        let mut other_now = two("gpt-6-sol");
+        change(&mut other_now);
+        assert_eq!(look(true, true, vec![other_now.clone(), other()]), (None, of(&["gpt-6-sol"])), "{n}");
+        assert_eq!(look(true, true, vec![other_now, other()]), (None, None), "{n}: as it was");
+        assert_eq!(look(true, true, vec![two("gpt-6-sol"), other()]), (None, of(&["gpt-6-sol"])), "{n}: and back");
+    }
+    // Several, in id order whatever order they came in.
+    assert_eq!(look(true, true, vec![model("gpt-6-sol"), model("gemini-4-neon")]), (None, of(&["gemini-4-neon", "gpt-6-sol"])));
+
+    // One not served before or now is `available_again`'s to say, or no one's.
+    let away = |m: PillRouterModel| PillRouterModel { available: false, ..m };
+    assert_eq!(look(true, true, vec![away(two("gpt-6-sol")), model("gemini-4-neon")]), (None, None), "not served now");
+    assert_eq!(look(true, true, vec![model("gpt-6-sol"), model("gemini-4-neon")]), (None, None), "served again");
+    assert_eq!(look(true, true, vec![model("gpt-6-sol"), model("gemini-4-neon"), two("glm-5")]), (None, None), "served anew");
+
+    // Through an outage: the look that failed says nothing, and the one
+    // that answers again is `recovered`.
+    assert_eq!(look(false, true, Vec::new()), (None, None));
+    assert_eq!(look(true, true, vec![two("gpt-6-sol"), model("gemini-4-neon")]), (None, None));
+}
+
+/// A model the member turned off at pill-router is not served, however it is
+/// routed: a change of that is not said.
+#[test]
+fn a_model_turned_off_at_pill_router_is_never_said_to_be_routed_otherwise() {
+    let mut w = World::new();
+    w.ok(w.member(), connect(URL, false));
+    w.hub(synced(true, &["gemini-4-neon", "gpt-6-sol"])).unwrap();
+    w.ok(w.member(), Command::PillRouterSetModel(PillRouterSetModel { model: "gpt-6-sol".into(), enabled: false }));
+    let Command::HubPillRouterSynced(mut said) = synced(true, &["gemini-4-neon", "gpt-6-sol"]) else { unreachable!() };
+    for model in &mut said.models {
+        model.harnesses.push("codex".into());
+    }
+    let applied = w.hub(Command::HubPillRouterSynced(said)).unwrap();
+    assert_eq!(events_of(&applied.events, EventKind::PillRouterSynced)[0].detail, serde_json::json!({ "ok": true, "was_ok": true, "recovered": false, "models": 2, "available_again": [], "routing_changed": ["gemini-4-neon"] }));
+}
+
 #[test]
 fn a_harness_is_put_on_pill_router_only_while_it_is_connected() {
     let mut w = World::new();
@@ -958,6 +1041,26 @@ fn a_model_served_by_an_account_and_leased_to_antigravity_runs_in_both_and_off_p
     let id: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "On the default model"))));
     let thread: Thread = w.store.find::<Thread>(id.as_str()).unwrap().unwrap();
     assert_eq!((thread.model.as_deref(), thread.harness.as_deref()), (Some("claude-opus-5-5"), Some("claude-code")));
+}
+
+/// A model switched off at its only account runs nowhere, though pill-router
+/// routes it too: no harness on pill-router is suggested for it, as adding
+/// one would not run it.
+#[test]
+fn a_switched_off_model_suggests_no_harness_on_pill_router() {
+    let mut w = World::new();
+    w.harness("codex");
+    w.account("main");
+    w.ok(w.member(), named_cmd("model.add", serde_json::json!({ "name": "claude-opus-5-5", "names": { "harnesses": [] }, "accounts": ["main"] })));
+    w.ok(w.member(), connect(URL, false));
+    w.ok(w.member(), set_auth("opencode", AuthMode::PillRouter, None));
+    w.hub(synced_with(vec![http_model("claude-opus-5-5", &[PillRouterWire::Anthropic], &[])])).unwrap();
+    let needed = |harnesses: &[&str]| Rejected::HarnessNeeded { model: "claude-opus-5-5".into(), harnesses: harnesses.iter().map(|h| (*h).to_owned()).collect() };
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "codex").unwrap_err(), needed(&["opencode"]));
+    w.ok(w.member(), named_cmd("account.turn_off", serde_json::json!({ "account": "main" })));
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "codex").unwrap_err(), needed(&[]));
+    w.harness("opencode");
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "opencode").unwrap_err(), needed(&[]));
 }
 
 fn member_model(w: &mut World, name: &str, efforts: &[&str]) {

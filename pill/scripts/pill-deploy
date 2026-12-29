@@ -1720,7 +1720,7 @@ case "$cmd" in
         *) launchd_plan="$agent_plist runs $agent_program: kept as $agent_plist.bak-<ts>, its ProgramArguments[0] alone set to $app_program, then launchctl bootout, bootstrap and kickstart -k $target" ;;
       esac; fi
       if [ -n "$cua_dir" ]; then cua_from="$cua_dir"
-      elif [ -f "$app_dir/cua/cua-driver" ] && [ -f "$app_dir/cua/cua-cursor-theme" ]; then cua_from="$app_dir/cua"
+      elif [ -f "$app_dir/cua/cua-driver" ]; then cua_from="$app_dir/cua"
       else cua_from=""; fi
       if [ "$dry" = 1 ]; then
         echo "pill-deploy node --app (dry run)"
@@ -1790,10 +1790,8 @@ case "$cmd" in
           for f in libkrun.1.dylib LICENSE-libkrun NOTICE-libkrun; do [ ! -f "$(dirname "$bin")/lib/$f" ] || cp -p "$(dirname "$bin")/lib/$f" "$tmp/bin/lib/$f"; done
         fi
         if [ -n "$cua_from" ]; then
-          for f in cua-driver cua-cursor-theme; do
-            [ -f "$cua_from/$f" ] || fail "$cua_from has no $f; nothing staged"
-            cp -p "$cua_from/$f" "$tmp/bin/cua/$f"
-          done
+          [ -f "$cua_from/cua-driver" ] || fail "$cua_from has no cua-driver; nothing staged"
+          cp -p "$cua_from/cua-driver" "$tmp/bin/cua/cua-driver"
         else
           case "$(uname -m)" in arm64 | aarch64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
           say "fetching Cua Driver for $triple as pinned (pill/packaging/cua-driver.json)"

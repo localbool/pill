@@ -465,7 +465,8 @@ pub(super) fn make(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) ->
     real_dir(&incoming).ok()?;
     let work = private_dir(&incoming)?;
     let result = convert_within(Path::new(&meta.path), &meta.mime, kind, &work, find, total, cancel).and_then(|(out, mime)| store(&out, mime, meta, &root));
-    let _ = std::fs::remove_dir_all(&work);
+    // (What is in it may be a guest's: however deep, and by no link.)
+    let _ = pill_platform::sealed_root::at::remove_tree(&work);
     result
 }
 
@@ -517,7 +518,8 @@ pub(super) fn into(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Opt
         std::fs::rename(&out, &kept).ok()?;
         Some((kept, size))
     });
-    let _ = std::fs::remove_dir_all(&work);
+    // (What is in it may be a guest's: however deep, and by no link.)
+    let _ = pill_platform::sealed_root::at::remove_tree(&work);
     result
 }
 
@@ -687,12 +689,9 @@ mod tests {
     #[test]
     fn no_more_conversions_run_at_once_than_a_process_allows() {
         let soon = || Instant::now() + Duration::from_millis(100);
-        // Others in this process may hold turns: take what is left, then one more.
-        let mut held = Vec::new();
-        while let Some(turn) = slot(Instant::now() + Duration::from_millis(20), &Cancel::default()) {
-            held.push(turn);
-            assert!(held.len() <= AT_ONCE);
-        }
+        // Others in this process may hold turns, and give one back at any time:
+        // wait until every turn is held here, then ask for one more.
+        let mut held: Vec<Slot> = (0..AT_ONCE).map(|_| slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).expect("a turn, once others are done")).collect();
         let start = Instant::now();
         assert!(slot(soon(), &Cancel::default()).is_none(), "a third waits, then gives up");
         assert!(start.elapsed() >= Duration::from_millis(90));
@@ -703,7 +702,58 @@ mod tests {
         assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         held.pop();
-        assert!(slot(soon(), &Cancel::default()).is_some(), "one given back is taken");
+        // (Another may take it first: it is given back in its turn.)
+        assert!(slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).is_some(), "one given back is taken");
+    }
+
+    /// What runs in a thread's folder may move a tree of its own into the work
+    /// folder while a converter is looked for or runs: it goes with the work,
+    /// however deep, on a stack as large as a worker thread's.
+    #[test]
+    fn a_very_deep_tree_put_in_the_work_folder_goes_with_it() {
+        use super::super::{make_preview_with, preview_into_with};
+        use pill_platform::sealed_root::at;
+        // (APFS takes minutes to make one as deep as ends a call for each.)
+        const DEEP: usize = if cfg!(target_os = "macos") { 1_000 } else { 12_500 };
+        let dir = scratch("deep");
+        let voice = file(&dir, "voice.ogg", b"OggS", 64 << 10);
+        let voice = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
+        let photo = file(&dir, "photo.heic", b"not really a heic", 64);
+        let photo = meta(&photo, "image/heic", AttachmentClass::Image, "photo.heic");
+        let (staged, uploads) = (dir.join("staged"), dir.join("uploads"));
+        std::fs::create_dir_all(&uploads).unwrap();
+        let incoming = uploads.join(INCOMING);
+        for (n, at) in [&staged, &incoming, &staged, &incoming].into_iter().enumerate() {
+            let deep = dir.join("deep");
+            std::fs::create_dir(&deep).unwrap();
+            let mut here = at::open_path(&deep).unwrap();
+            for _ in 0..DEEP {
+                at::make_dir(&here, "d".as_ref(), 0o755).unwrap();
+                here = at::open_dir(&here, "d".as_ref()).unwrap();
+            }
+            drop(here);
+            let (from, at, into_dir, uploads, voice, photo) = (deep.clone(), at.clone(), staged.clone(), uploads.clone(), voice.clone(), photo.clone());
+            let work = move || {
+                // Asked where the converters are, once the work folder is there.
+                let find = |_: &str| {
+                    if from.exists() {
+                        let work = std::fs::read_dir(&at).unwrap().next().expect("the work folder").unwrap().path();
+                        std::fs::rename(&from, work.join("in")).unwrap();
+                    }
+                    None
+                };
+                match n {
+                    0 => assert_eq!(into(&voice, &into_dir, &find, MEDIA_TOTAL, &Cancel::default()), None),
+                    1 => assert_eq!(make(&voice, &uploads, &find, MEDIA_TOTAL, &Cancel::default()), None),
+                    2 => assert_eq!(preview_into_with(&photo, &into_dir, &find), None),
+                    _ => assert_eq!(make_preview_with(&photo, &uploads, &find), None),
+                }
+            };
+            std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(work).unwrap().join().unwrap();
+            assert!(!deep.exists(), "{n}: moved into the work folder");
+            assert_eq!(std::fs::read_dir([&staged, &incoming][n % 2]).unwrap().count(), 0, "{n}: and gone with it");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Stand-ins for FFmpeg and FFprobe: `ffmpeg` has the `encoders` named,

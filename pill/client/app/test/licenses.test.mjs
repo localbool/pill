@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { missingNotices, shippedLibraries } from "../../../mobile/scripts/gradle-libraries.mjs";
 import { STANDARD_TEXTS, copies, problems } from "../../../scripts/client-licenses.mjs";
 
 const APP = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -20,14 +21,13 @@ const OFL = [
   "OFL-Liberation.txt", "OFL-Newsreader.txt", "OFL-TinosCF.txt",
   "LICENSE-Caladea.txt", "LICENSE-Carlito.txt", "LICENSE-Liberation.txt", "LICENSE-Vazirmatn.txt",
 ];
-const OTHERS = ["EPL-2.0.txt", "LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
+const OTHERS = ["LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
 
 test("public/licenses holds every licence text and notice, each its source's bytes", () => {
   assert.deepEqual(problems(), []);
   assert.deepEqual(readdirSync(LICENSES).sort(), [...OFL, ...OTHERS].sort());
   for (const name of OFL) assert.match(text(name), /SIL OPEN FONT LICENSE\s+Version 1\.1/i, name);
   assert.match(text("LICENSE-Apache-2.0.txt"), /Apache License\s+Version 2\.0, January 2004/);
-  assert.match(text("EPL-2.0.txt"), /^Eclipse Public License - v 2\.0\n/);
   assert.match(text("LICENSE-Unicode-3.0.txt"), /^UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n/);
   assert.match(text("LICENSE-GPL-3.0.txt"), /GNU GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
   assert.match(text("LICENSE-LGPL-3.0.txt"), /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
@@ -77,19 +77,23 @@ test("THIRD_PARTY_NOTICES.md has the NOTICE of every Apache-2.0 package shipped,
   for (const name of ["@pierre/highlights", "@pierre/theme", "@pierre/trees", "@pierre/words"]) assert.ok(seen.includes(name), `${name} has its NOTICE`);
 });
 
-test("THIRD_PARTY_NOTICES.md says the build changes Mermaid's bundle, elkjs in it too, and where those changes are", () => {
+test("THIRD_PARTY_NOTICES.md says Mermaid's bundle is as published, and names each project whose notice the bundle starts with", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
   const section = /\n## Mermaid in the pill\.dev web client\n([^]*?)\n## /.exec(text("THIRD_PARTY_NOTICES.md"))?.[1].replace(/\s+/g, " ") ?? "";
-  assert.doesNotMatch(section, /unmodified|as published/i);
-  assert.match(section, /`ownTargets` in `pill\/client\/app\/vite\.config\.ts`/);
-  assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /export function ownTargets\(/, "the function it names");
-  // EPL-2.0 section 3.1(a): the source of elkjs as shipped, its changes with it.
-  const elk = /- elkjs, [^]*/.exec(section)?.[0] ?? "";
-  for (const said of [
-    "modifies `elkjs` in two places (`lib/elk-worker.js:161` and `lib/main.js:35`).",
-    // What is under EPL-2.0 too, and that nothing else of the repository is.
-    "Solely those modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are made available under the [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of pill.dev's own code in `pill-tech/pill` remains solely under the MIT License.",
-    "(The line numbers are those of elkjs's published package: the assignment to `_.toString`, and `Object.assign({}, options)`.)",
-  ]) assert.ok(elk.includes(said), said);
+  assert.match(section, /\(`mermaid\/dist\/mermaid\.min\.js`\), unmodified,/);
+  const { version } = JSON.parse(readFileSync(join(APP, "node_modules/mermaid/package.json"), "utf8"));
+  assert.ok(section.includes(` ${version} (MIT)`), `the version shipped, ${version}`);
+  // The bundle's own list, its first comment: a heading is a name over a line of dashes.
+  const bundle = readFileSync(join(APP, "node_modules/mermaid/dist/mermaid.min.js"), "utf8");
+  assert.match(bundle, /^\/\*!\s*Third-party notices for mermaid\n/);
+  assert.match(section, /license texts are at the start of the bundle,/);
+  const named = [...bundle.slice(0, bundle.indexOf("*/")).matchAll(/\n([^\n]+)\n-{3,}\n/g)].map((m) => m[1]);
+  assert.ok(named.length >= 10, `read: ${named.join(", ")}`);
+  assert.deepEqual(named.filter((name) => !section.includes(name)), []);
+  // No package of anyone else's comes with it.
+  const { packages } = JSON.parse(readFileSync(join(APP, "package-lock.json"), "utf8"));
+  const seen = new Set(["mermaid"]);
+  for (const name of seen) for (const dep of Object.keys(packages[`node_modules/${name}`]?.dependencies ?? {})) seen.add(dep);
+  assert.deepEqual([...seen].filter((name) => name !== "mermaid" && !name.startsWith("@mermaid-js/")), []);
 });
 
 test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives it", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
@@ -99,7 +103,7 @@ test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives 
   assert.ok(text("THIRD_PARTY_NOTICES.md").includes(`\n~~~~text\n${notice}\n~~~~\n`));
 });
 
-test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, AndroidX Browser and ZXing at the version shipped", () => {
+test("THIRD_PARTY_NOTICES.md names each of Pierre's packages at the version shipped", () => {
   const notices = text("THIRD_PARTY_NOTICES.md").replace(/\s+/g, " ");
   const { packages } = JSON.parse(readFileSync(join(APP, "package-lock.json"), "utf8"));
   const pierre = Object.entries(packages).filter(([at]) => /(^|\/)node_modules\/@pierre\/[^/]+$/.test(at));
@@ -108,9 +112,55 @@ test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, AndroidX Browser a
     const name = at.replace(/^.*node_modules\//, "");
     assert.match(notices, new RegExp(`\`${name}\` (?:[\\d.]+ and )?${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
   }
-  const gradle = readFileSync(join(REPO, "pill/mobile/android/variables.gradle"), "utf8");
-  const browser = /androidxBrowserVersion = '([\d.]+)'/.exec(gradle)[1];
-  assert.ok(notices.includes(`\`androidx.browser:browser\` ${browser},`), `androidx.browser ${browser}`);
-  const zxing = /zxingCoreVersion = '([\d.]+)'/.exec(gradle)[1];
-  assert.ok(notices.includes(`\`com.google.zxing:core\` ${zxing},`), `zxing ${zxing}`);
+});
+
+test("THIRD_PARTY_NOTICES.md names Capacitor and every library the Android app's build asks for, in either flavor, at the version shipped", () => {
+  const notices = text("THIRD_PARTY_NOTICES.md");
+  const flat = notices.replace(/\s+/g, " ");
+  const { packages } = JSON.parse(readFileSync(join(REPO, "pill/mobile/package-lock.json"), "utf8"));
+  for (const name of ["@capacitor/android", "@capacitor/ios"]) {
+    const { version } = packages[`node_modules/${name}`];
+    assert.match(flat, new RegExp(`\`${name}\` ${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
+  }
+  // The libraries Capacitor's own build adds are held to the installed package by pill/mobile's store-hardening test.
+  const android = join(REPO, "pill/mobile/android");
+  const build = readFileSync(join(android, "app/build.gradle.kts"), "utf8");
+  const variables = readFileSync(join(android, "variables.gradle"), "utf8");
+  const shipped = shippedLibraries(build).map((l) => l.name);
+  for (const name of ["androidx.core:core", "com.google.crypto.tink:tink-android", "com.google.firebase:firebase-messaging", "com.squareup.okhttp3:okhttp"]) assert.ok(shipped.includes(name), name);
+  assert.ok(!shipped.includes("junit:junit"), "a test's own library is not shipped");
+  assert.deepEqual(missingNotices(notices, build, variables), []);
+  // What is in them under another licence, or with a NOTICE, whose terms ask for its words.
+  for (const words of [
+    "Copyright 2011 The LibYuv Project Authors. All rights reserved. Redistribution and use in source and binary forms",
+    "Copyright 2008 Google Inc. All rights reserved. Redistribution and use in source and binary forms",
+    "MIT License Copyright (c) 2017-present Drifty Co. Permission is hereby granted",
+    "Copyright 2015 The Chromium Authors Redistribution and use in source and binary forms",
+    "Checker Framework qualifiers Copyright 2004-present by the Checker Framework developers MIT License: Permission is hereby granted",
+    "# Notices for Eclipse Jakarta Dependency Injection",
+  ]) assert.ok(flat.includes(`~~~~text ${words}`), words);
+  assert.match(flat, /kotlinx\.coroutines library\. Copyright 2016-2025 JetBrains s\.r\.o and contributors ~~~~/);
+  assert.match(flat, /kotlinx\.atoimcfu library\. Copyright 2017 JetBrains s\.r\.o and respective authors and developers ~~~~/, "atomicfu's, spelled as upstream has it");
+});
+
+test("a library asked for by one flavor, a platform or another version is not passed over", () => {
+  const block = (...lines) => `dependencies {\n${lines.map((l) => `    ${l}\n`).join("")}}\n`;
+  const variables = "ext {\n    aVersion = '1.2.0'\n}\n";
+  const notices = "`androidx.a:a` 1.2.0, `androidx.b:b`\n2.0.";
+  const missing = (...lines) => missingNotices(notices, block(...lines), variables);
+  assert.deepEqual(missing('implementation("androidx.a:a:${libVersion("aVersion")}")', "implementation \"androidx.a:a:$aVersion\"", "api 'androidx.b:b:2.0' // why", '"playImplementation"(platform("androidx.b:b:2.0"))', 'implementation(project(":capacitor-android"))'), []);
+  assert.deepEqual(missing('"playImplementation"("androidx.c:c:1.0")', 'fossImplementation("androidx.d:d")', 'releaseRuntimeOnly("androidx.a:a:1.2")'), ["androidx.c:c 1.0", "androidx.d:d", "androidx.a:a 1.2"]);
+  assert.deepEqual(missing('implementation("androidx.a:a:${libVersion("gone")}")'), ["androidx.a:a: no gone in variables.gradle"]);
+  assert.deepEqual(missing('testImplementation("junit:junit:4")', 'androidTestImplementation("androidx.e:e:1")', 'compileOnly("androidx.f:f:1")', '// implementation("androidx.g:g:1")'), []);
+  for (const line of ['add("playImplementation", "androidx.c:c:1.0")', "implementation(libs.androidx.c)", 'implementation(group = "androidx.c", name = "c", version = "1.0")']) assert.throws(() => missing(line), /not read here/, line);
+});
+
+test("a library in a second top-level dependencies block is not passed over", () => {
+  const first = 'dependencies {\n    implementation("androidx.a:a:1.0")\n}\n';
+  const rest = '\nandroid {\n    namespace = "a"\n}\n\n';
+  const missing = (second) => missingNotices("`androidx.a:a` 1.0", first + rest + second, "");
+  assert.deepEqual(missing(first), []);
+  assert.deepEqual(missing('dependencies {\n    "fossImplementation"("androidx.b:b:2.0")\n}\n'), ["androidx.b:b 2.0"]);
+  assert.deepEqual(missing('dependencies{\n    implementation("androidx.b:b:2.0")\n}\n'), ["androidx.b:b 2.0"], "however it is spaced");
+  for (const second of ['dependencies { implementation("androidx.b:b:2.0") }\n', 'dependencies.add("implementation", "androidx.b:b:2.0")\n']) assert.throws(() => missing(second), /not read here/, second);
 });

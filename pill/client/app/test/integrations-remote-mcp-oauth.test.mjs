@@ -13,9 +13,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { captureBridge } from "./capture-bridge.mjs";
 import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const KINDS = source("settings/integrations/SetupKinds.tsx");
 const PROFILE = source("settings/integrations/Profile.tsx");
 const SHEET = source("settings/integrations/SetupSheet.tsx");
@@ -108,6 +109,7 @@ test("each call names its command and its arguments exactly, and leaves out what
   const sent = hub();
   await api.remoteMcpOauthStart({ integration: "pagerduty", profile: "ipr_1", provider: "eu", fields: { region: "eu" }, secrets: { client_secret: "s3cr3t-value" }, tier: "read_only", origin: "https://hub.tail" });
   await api.remoteMcpOauthStart({ integration: "better-stack", fields: {}, secrets: {} });
+  await api.remoteMcpOauthStart({ integration: "xero", own: { bounce: "https://app.pill.link" } });
   await api.remoteMcpOauthPoll("rmf_1");
   await api.remoteMcpOauthFinish("rmf_1", "http://localhost:51130/callback?code=c&state=s");
   await api.remoteMcpOauthFinish("rmf_1");
@@ -115,6 +117,7 @@ test("each call names its command and its arguments exactly, and leaves out what
   assert.deepEqual(sent, [
     { name: "integration.remote_mcp_oauth_start", args: { integration_id: "pagerduty", profile_id: "ipr_1", provider: "eu", fields: { region: "eu" }, secrets: { client_secret: "s3cr3t-value" }, tier: "read_only", callback_origin: "https://hub.tail" } },
     { name: "integration.remote_mcp_oauth_start", args: { integration_id: "better-stack" } },
+    { name: "integration.remote_mcp_oauth_start", args: { integration_id: "xero", bounce_origin: "https://app.pill.link", connected_redirect: true } },
     { name: "integration.remote_mcp_oauth_poll", args: { flow_id: "rmf_1" } },
     { name: "integration.remote_mcp_oauth_finish", args: { flow_id: "rmf_1", returned_url: "http://localhost:51130/callback?code=c&state=s" } },
     { name: "integration.remote_mcp_oauth_finish", args: { flow_id: "rmf_1" } },
@@ -293,7 +296,7 @@ test("the callback page wakes the sheet: a message of this origin alone, or the 
 
 test("the hosted sheet says where the server runs, never that the integration's namesake runs it", () => {
   const whose = KINDS.slice(KINDS.indexOf('data-k="whose"'), KINDS.indexOf("{f.el()}", KINDS.indexOf('data-k="whose"'))).replace(/\{\/\*.*?\*\/\}/gs, "");
-  assert.match(whose, /This server runs outside Pill\n\s+<Show when=\{host\(\)\} fallback=\{subdomain\(\) \? " at your company's own address" : ""\}>/, "at its address, where it has one; at the company's own until that is typed");
+  assert.match(whose, /words=\{host\(\) \? `This server runs outside Pill at \$\{host\(\)\}, [^`]*` : subdomain\(\) \? "This server runs outside Pill at your company's own address, [^"]*" : "This server runs outside Pill, /, "at its address, where it has one; at the company's own until that is typed");
   assert.doesNotMatch(whose, /\bwho\b|x\.vendor|runs this server/, "Adobe runs Frame.io's, Atlassian Trello's");
 });
 
@@ -308,7 +311,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /\{f\.el\(\)\}/);
   assert.doesNotMatch(body, /<TierChip/, "no Official Remote MCP chip on the sheet");
   assert.ok(body.includes(", so Pill cannot inspect its code."), "said in words, with no operator named");
-  assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: hubCallbackOrigin\(\), redirectPort \}\)/);
+  assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: at\.hub, redirectPort, \.\.\.\(routeOf\(x\.way, cli, at\) \? \{ own: \{ bounce: at\.bounce \} \} : \{\}\) \}\)/);
   // Zoho Cliq: "working" takes the sealed field off the page and its cleanup empties it, so the secret is read
   // (and its field emptied) before the stage moves, never after the awaits; the one copy is let go however a try ends.
   assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else");
@@ -317,11 +320,10 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
   assert.match(body, /\} finally \{\n\s+secrets = undefined;\n\s+if \(mine === tries\) setTesting\(false\);\n\s+\}\n\s+\};/, "let go on every way out, and the check with it, unless a newer try has one of its own");
   assert.match(body, /waitRemoteMcpOauth\(s\.flow_id, undefined, s\.expires_in_secs, \(hub\) => hearHub\(w, hub, true\)\)/, "the hub's own deadline, kept here too");
-  assert.match(body, /end\.away \? lost :/, "a hub never reached is not a closed page");
+  assert.match(body, /end\.away \? lost\(\) :/, "a hub never reached is not a closed page");
   assert.match(body, /serverHost\(x\.entry\.runs\.host, x\.way, x\.values\(\)\)/, "the vendor's server as the way's choices fill it in");
-  assert.match(body, /REMOTE_MCP_PASTE_REDIRECT/, "the member's own unpinned client is told the pasted-back address too");
-  assert.match(body, /if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(x\.way, hubCallbackOrigin\(\), REMOTE_MCP_CALLBACK_PATH\)\];/, "a program's own sign-in: the one address sent");
-  assert.match(body, /if \(!spec\?\.client_id \|\| !pages\.length \|\| pages\.some\(\(u\) => readyMade\(u, spec\.redirect_uri\)\)\) return \[\];\n\s+if \(spec\.redirect_uri\) return \[spec\.redirect_uri\];/, "only for a client the member makes, and the address pinned for it alone");
+  assert.match(body, /const redirect = \(\): string \| undefined => redirectShown\(x\.way, cli, routeOf\(x\.way, cli, by\(\)\), \{ made, hasGuide, moved: moved\(\) \}\);/, "a program's own sign-in, or the member's own client: the one address sent, by how this screen is connected");
+  assert.match(KINDS, /return way\.remote_mcp_oauth\?\.client_id && pages\.length && !pages\.some\(\(u\) => readyMade\(u, pinned\)\) \? pinned : undefined;/, "only for a client the member makes, and the address pinned for it alone");
   assert.equal(body.match(/f\.clear\(\)/g).length, 1, "emptied once, before the hub has even been asked");
   assert.match(body, /openOut\(s\.authorize_url\)/, "the vendor's page opens only through openOut (https alone)");
   assert.match(body, /onRemoteMcpCallback\(w\.poke\)/);
@@ -370,7 +372,7 @@ async function loadTsx(rel, real = {}, h = () => null, patch = (s) => s) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__rmo_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub, h };
+  globalThis[deps] = { real: { "../../kit/ime": await load("kit/ime"), ...real }, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
@@ -556,7 +558,7 @@ const PASTE_SAYS = {
 
 test("why a hosted sign-in could not finish is said plainly: only the member's own no at the vendor is not approved", () => {
   const who = "Linear";
-  assert.equal(words.NOT_APPROVED, NOT_APPROVED);
+  assert.equal(words.NOT_APPROVED(), NOT_APPROVED);
   const said = (reason) => words.remoteFinishWords(reason, who);
   const check = "Signed in, but Linear's check did not pass. Try again.";
   const reach = "Your hub could not reach Linear's server. Check the hub's internet connection, then try again.";
@@ -809,10 +811,12 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   const caught = capture && {
     "../CaptureStatus": { NotWorking, PasteHelp, helpTitle: (bounce) => (bounce ? "Open the page again" : "Paste the link instead") },
     "../../platform": { getPlatform: () => capture.bridge },
+    "./oauthBounce": { APP_ORIGIN: "https://app.pill.link", OAUTH_BOUNCE_PATH: "/oauth/callback", connectedBounceOrigin: (linked) => (linked ? "https://app.pill.link" : undefined) },
     "../accountCapture": { captureOffered: () => true, browsesElsewhere: () => false, onFlowCapture: (_flow, fn) => (flowHears.add(fn), () => flowHears.delete(fn)) },
-    ...(cli ? { "./catalog": { cliRedirect: () => "http://127.0.0.1:51180/" } } : {}),
+    ...(way.remote_mcp_oauth?.client_id ? { "./catalog": { connectedRoute: C.connectedRoute } } : {}),
+    ...(cli ? { "./catalog": { brokered: () => false, cliRoute: () => ({ mode: "paste", uri: "http://127.0.0.1:51180/" }) } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "../../shell/refusals": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -1298,7 +1302,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
   assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
-  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
+  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
 });
 
 // ------------------------------------------------------------------ the member's own client: steps, the address, the fields
@@ -1312,16 +1316,17 @@ const CATALOG = C.buildCatalog(BUNDLED_MANIFESTS);
  * what the member reads, in order. `S:` a numbered step, `C:` a value to copy (`copies` names its button), `L:` a page a
  * step opens, `K:` a name over a control, `FIRST:` the choices drawn over the steps, `FIELDS` where the way's other inputs
  * go, with the way they are drawn from.
- * `again`: the profile signed in again.
+ * `again`: the profile signed in again. `older`: on a hub from before it went by how the screen is connected. `link`: the
+ * app's own `oauthLink`. A row that shows no address yet is `HELD`, and a page that cannot be opened yet `L:` alone.
  */
-async function drawn(folder, { provider, origin = "https://hub.tail", again } = {}) {
-  const entry = CATALOG.find((e) => e.id === folder);
+async function drawn(folder, { provider, origin = "https://hub.tail", bounce, again, older = false, link, catalog = CATALOG } = {}) {
+  const entry = catalog.find((e) => e.id === folder);
   assert.ok(entry, folder);
   const way = provider ? entry.setup.providers.find((w) => w.id === provider) : entry.setup;
   const out = [];
   const copies = [];
   let inputs;
-  const text = (kids) => kids.flat(9).filter((k) => typeof k === "string").join("");
+  const text = (kids) => kids.flat(9).map((k) => (typeof k === "string" ? k : k?.kids ? text(k.kids) : "")).join("");
   const real = {
     Show: (p) => (p.when ? (typeof p.children === "function" ? p.children(() => p.when) : p.children) : p.fallback),
     For: (p) => (p.each ?? []).map((v, i) => p.children(v, () => i)),
@@ -1345,6 +1350,9 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
       "../../kit/Code": { CopyButton: real.CopyButton },
       "./api": { REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback", REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/", hubCallbackOrigin: () => origin },
       "./catalog": C,
+      "./oauthBounce": { connectedBounceOrigin: () => bounce },
+      "../../sync": { hubConnectsRedirects: () => !older, hubHeard: () => true },
+      "../../platform": { getPlatform: () => ({ oauthLink: link }) },
       "./SetupFields": { Inputs: real.Inputs, asksAnything: (w) => !!(w.fields?.length || w.secrets?.length), openOut: () => {}, Wait: () => null },
     },
     h,
@@ -1358,8 +1366,8 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
     if (n.copy) return void copies.push(n.copy);
     const cls = n.props.class ?? "";
     if (n.type === "li") out.push(`S:${text(n.kids[0].kids[0].kids)}`);
-    if (cls === "um-int-copy-row") out.push(`C:${text(n.kids[0].kids)}`);
-    if (cls === "um-int-link") out.push(`L:${n.props.href}`);
+    if (cls === "um-int-copy-row") out.push(n.props["data-held"] === undefined ? `C:${text(n.kids[0].kids)}` : "HELD");
+    if (cls === "um-int-link") out.push(`L:${n.props.href ?? ""}`);
     if (cls === "um-int-k") out.push(`K:${text(n.kids)}`);
     n.kids.forEach(walk);
   };
@@ -1375,7 +1383,7 @@ const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51
 
 /** Where each of them opens the page the app is made on, and the step (from 0) that asks for the redirect address. */
 const PAGE = { xero: "https://developer.xero.com/app/manage", hubspot: "https://app.hubspot.com/l/mcp-auth-apps/", front: "https://app.frontapp.com/settings/developers", pagerduty: "https://app.pagerduty.com/", zoom: "https://marketplace.zoom.us/develop/create" };
-const ASKS = { xero: 0, hubspot: 1, front: 1, pagerduty: 1, zoom: 1 };
+const ASKS = { xero: 1, hubspot: 1, front: 1, pagerduty: 1, zoom: 1 };
 
 test("the member's own app on a hosted server: each step holds the page it opens and the address it asks for, then the fields", async () => {
   for (const [folder, uri] of Object.entries(OWN_APP)) {
@@ -1385,7 +1393,13 @@ test("the member's own app on a hosted server: each step holds the page it opens
     assert.match(out.find((l, i) => out[i + 1] === `C:${uri}`), /redirect UR[IL]:$/i, `${folder}: the row finishes the line that asks for it`);
     assert.ok([...inputs.fields, ...(inputs.secrets ?? [])].every((d) => !d.create_url && !d.create_label), `${folder}: under the steps, the fields alone`);
     assert.deepEqual(copies, [["Copy redirect URI", uri]], folder);
-    assert.equal(way.remote_mcp_oauth.redirect_uri, uri, `${folder}: the address the manifest pins`);
+    assert.deepEqual([way.remote_mcp_oauth.redirect_uri, way.remote_mcp_oauth.fallback_redirect_uri], [undefined, uri], `${folder}: the address it falls back to`);
+    // By how the screen is connected: the hub's own callback where a vendor takes its name, else the app's own page.
+    const at = async (o) => (await drawn(folder, o)).copies;
+    const own = "/oauth/remote-mcp/callback";
+    assert.deepEqual(await at({ origin: "https://studio.fox-bear.ts.net", bounce: "https://app.pill.link" }), [["Copy redirect URI", `https://studio.fox-bear.ts.net${own}`]], folder);
+    assert.deepEqual(await at({ bounce: "https://app.pill.link" }), [["Copy redirect URI", "https://app.pill.link/oauth/callback"]], folder);
+    assert.deepEqual(await at({ origin: "http://127.0.0.1:8790" }), [["Copy redirect URI", `http://${folder === "zoom" ? "127.0.0.1" : "localhost"}:8790${own}`]], `${folder}: this machine, by the name it takes`);
     assert.deepEqual(notes, [], `${folder}: the steps say it once`);
   }
 });
@@ -1399,8 +1413,10 @@ test("Zoho Cliq's address is the hub's own, or the one pasted back where Zoho ta
   }
 });
 
-test("WHOOP's address is copied from the step that asks for it, as its program sends it", async () => {
+test("WHOOP's address is copied from the step that asks for it, as the hub sends it", async () => {
   const { out, notes, entry } = await drawn("whoop");
+  assert.deepEqual((await drawn("whoop", { bounce: "https://app.pill.link" })).copies, [["Copy redirect URI", "https://app.pill.link/oauth/callback"]]);
+  assert.deepEqual((await drawn("whoop", { origin: "https://studio.fox-bear.ts.net" })).copies, [["Copy redirect URI", "https://studio.fox-bear.ts.net/oauth/remote-mcp/callback"]]);
   const [one, two, three] = entry.setupSteps;
   assert.deepEqual(out, [`S:${one}`, "L:https://developer-dashboard.whoop.com/", `S:${two}`, "C:http://localhost:3000/callback", `S:${three}`, "FIELDS"]);
   assert.deepEqual(notes, []);
@@ -1417,14 +1433,143 @@ test("a client the vendor hands out has steps and no redirect address: there is 
 
 test("BambooHR's guide names the scopes, opens the portal from the step that needs it, and shows the address once", async () => {
   const { out, copies, notes, entry, inputs } = await drawn("bamboohr");
-  const [admin, app, fill, go] = entry.setupSteps;
+  const [admin, app, give, go] = entry.setupSteps;
   const uri = "http://localhost:51134/callback";
-  assert.deepEqual(out, [`S:${admin}`, `S:${app}`, `C:${uri}`, "L:https://developers.bamboohr.com/home/applications", `S:${fill}`, `S:${go}`, "FIELDS"]);
+  assert.deepEqual(out, [`S:${admin}`, `S:${app}`, "L:https://developers.bamboohr.com/home/applications", `S:${give}`, `C:${uri}`, `S:${go}`, "FIELDS"], "the page, then what goes into it");
   assert.match(app, /allows the mcp scope plus the data agents should reach/, "the field's own note, which says it too, is not drawn under a guide");
   assert.deepEqual(notes, []);
   assert.deepEqual(copies, [["Copy redirect URI", uri]]);
   assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), "the portal is linked from its step alone");
-  assert.match(go, /^Click Continue to BambooHR/);
+  assert.match(go, /Client secret below, then click Continue to BambooHR\.$/);
+});
+
+test("Asana's and Box's steps name the button that is there, and open Asana's page from its first step", async () => {
+  for (const [folder, name, uri] of [["asana", "Asana", "http://localhost:51137/callback"], ["box", "Box", "http://localhost:51135/callback"]]) {
+    const { out, copies, entry } = await drawn(folder);
+    assert.match(entry.setupSteps.at(-1), new RegExp(` below, then click Continue to ${name}\\.$`));
+    assert.doesNotMatch(entry.setupSteps.join(" "), /Press Connect|into Pill|https?:/);
+    assert.deepEqual(copies, [["Copy redirect URI", uri]]);
+    if (folder === "asana") assert.equal(out[1], "L:https://app.asana.com/0/my-apps");
+  }
+});
+
+test("a newer app on a hub from before shows the one address that hub sends, by whichever route it is connected", async () => {
+  const pinned = { ...OWN_APP, asana: "http://localhost:51137/callback", box: "http://localhost:51135/callback", bamboohr: "http://localhost:51134/callback" };
+  // Until its catalog has come the entry is the bundled one, which names a fallback alone.
+  for (const [folder, uri] of Object.entries(pinned)) for (const origin of ["https://hub.example.com", "http://127.0.0.1:8790", "https://hub.tail"]) assert.deepEqual((await drawn(folder, { older: true, origin })).copies, [["Copy redirect URI", uri]], `${folder} at ${origin}`);
+  const slack = await drawn("slack", { older: true, origin: "https://hub.example.com" });
+  assert.ok(slack.out.some((l) => l.includes("new_app=1") && l.includes(encodeURIComponent("http://localhost:51125/callback"))), "Slack's app is made with it");
+});
+
+test("a member's own plugin that names no address shows, on a hub from before, each one that hub may send", async () => {
+  const [HUB, PASTE] = ["https://hub.tail/oauth/remote-mcp/callback", "http://127.0.0.1:51180/"];
+  const xero = CATALOG.find((e) => e.id === "xero");
+  const { fallback_redirect_uri: _f, ...spec } = xero.setup.remote_mcp_oauth;
+  const { setup_steps: _s, ...way } = xero.setup;
+  const mine = { ...xero, setup: { ...way, remote_mcp_oauth: spec } };
+  const rows = async (entry, o) => (await drawn("xero", { catalog: [entry], ...o })).copies;
+  const each = [[`Copy redirect URI ${HUB}`, HUB], [`Copy redirect URI ${PASTE}`, PASTE]];
+  // In the step that asks for it, or in a row of its own where none does.
+  const bare = { ...mine, setupStepItems: mine.setupStepItems.map(({ copy: _c, ...step }) => step) };
+  for (const entry of [mine, bare]) {
+    assert.deepEqual(await rows(entry, { older: true }), each);
+    assert.deepEqual(await rows(entry, { older: true, origin: null }), [["Copy redirect URI", PASTE]], "no line straight to the hub");
+    assert.deepEqual(await rows(entry, { origin: "https://hub.example.com" }), [["Copy redirect URI", "https://hub.example.com/oauth/remote-mcp/callback"]], "a hub that goes by it sends the one shown");
+  }
+  assert.ok((await drawn("xero", { catalog: [bare], older: true })).out.includes("K:Redirect URIs"));
+  assert.deepEqual(await rows(mine, { older: true, again: SIGNED_IN }), each, "signed in again too");
+  // Every built-in names its own, so that hub's one address is known.
+  const { redirectsUnsaid } = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./api": { REMOTE_MCP_PASTE_REDIRECT: PASTE } });
+  assert.deepEqual([redirectsUnsaid(mine.setup, false, { older: true }), redirectsUnsaid(mine.setup, true, { older: true })], [[PASTE], []], "a program's own sign-in has the one");
+  for (const e of CATALOG) for (const w of e.setup.providers ?? [e.setup]) assert.deepEqual(redirectsUnsaid(w, w.flow !== "remote_mcp_oauth", { older: true }), [], e.id);
+});
+
+test("the address shown stays while the line to the hub is dialled again, and is the new one once it is back", async () => {
+  const { lastHeard } = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C });
+  const [HUB, FALLBACK] = ["https://hub.example.com", "http://localhost:51122/"];
+  let [heard, origin, linked] = [true, HUB, null];
+  // As the sheet has it: `linked` is the phone's own word, which may come while the line is away.
+  const by = lastHeard(() => heard, () => ({ hub: origin, bounce: linked === false ? undefined : "https://app.pill.link" }), (was) => (linked === false ? { ...was, bounce: undefined } : was));
+  const uri = () => C.connectedRoute(by(), FALLBACK, "/cb").uri;
+  assert.equal(uri(), `${HUB}/cb`);
+  [heard, origin] = [false, undefined];
+  assert.equal(uri(), `${HUB}/cb`, "not the app's page, nor the fallback, for a moment");
+  heard = true;
+  assert.equal(uri(), "https://app.pill.link/oauth/callback", "back by a relay: as it is now");
+  heard = false;
+  linked = false;
+  assert.equal(uri(), FALLBACK, "what this device says meanwhile is heard");
+  // Opened while the line was away, it goes by what is known.
+  assert.equal(lastHeard(() => false, () => "now", (was) => was)(), "now");
+  assert.match(KINDS, /const by = lastHeard\(hubHeard, \(\): ConnectedBy => \(\{ hub: hubCallbackOrigin\(\), bounce: connectedBounceOrigin\(linked\(\) !== false\), \.\.\.\(hubConnectsRedirects\(\) \? \{\} : \{ older: true \}\) \}\), /);
+  assert.match(source("sync.ts"), /export function hubHeard\(\): boolean \{\n\s+const s = status\(\);\n\s+return s\?\.line === "open" && Array\.isArray\(s\.features\);/, "open, and welcomed");
+});
+
+/** WHOOP as a hub from before it was signed in by the hub says it (`integration.catalog`): its own program's sign-in. */
+const OLD_WHOOP = {
+  id: "whoop", manifest_id: "dev.pill.whoop", name: "WHOOP", summary_line: "Recovery, sleep, strain and workouts", category: "everyday_personal", subcategory: "health_rides", is_builtin: true, official_remote_mcp: null,
+  runtime: { mode: "stdio_mcp", command: "whoop-ai-mcp", tiers: ["read_only"], os_support: ["macos", "linux", "windows"] },
+  setup_steps: [{ text: "Create it with the read scopes and this redirect URI:", copy: "http://localhost:3000/callback" }],
+  auth: {
+    flow: "oauth_pkce",
+    fields: [{ name: "client_id", label: "Client ID", env: "WHOOP_CLIENT_ID", code: true }],
+    secrets: [{ name: "client_secret", key: "client_secret", env: "WHOOP_CLIENT_SECRET", label: "Client secret" }],
+    oauth: { authorize_url: "https://api.prod.whoop.com/oauth/oauth2/auth", token_url: "https://api.prod.whoop.com/oauth/oauth2/token", client_id: "{client_id}", scopes: ["offline"] },
+    test_args: ["doctor"],
+  },
+};
+
+test("a newer app on a hub from before signs WHOOP in as that hub does, never through the hub", async () => {
+  const bundled = BUNDLED_MANIFESTS.find((m) => m.folder === "whoop");
+  assert.deepEqual([bundled.auth.hub_signin, bundled.auth.oauth_fallback, C.hubSignIn(bundled.auth)], [true, "http://localhost:3000/callback", true], "as this app has it");
+  const whoop = (entry) => api.mergeManifests(BUNDLED_MANIFESTS, api.readCatalogAnswer({ entries: [entry], node_capabilities: {} }).manifests)[0];
+  const old = whoop(OLD_WHOOP);
+  assert.equal(C.hubSignIn(old.auth), false, "that hub refuses to");
+  assert.deepEqual([old.auth.hub_signin, old.auth.oauth_fallback], [undefined, undefined]);
+  assert.equal(old.auth.secrets[0].env, "WHOOP_CLIENT_SECRET", "its own form");
+  // A hub that does: its own word again, whatever the roster says.
+  const { token_env, token_format, fallback_redirect_uri } = JSON.parse(readFileSync(resolve(SRC, "../../../plugins/integrations/whoop/pill-plugin.json"), "utf8")).auth.oauth;
+  const now = whoop({ ...OLD_WHOOP, setup_steps: [{ ...OLD_WHOOP.setup_steps[0], copy: "{redirect_uri}" }], auth: { ...OLD_WHOOP.auth, oauth: { ...OLD_WHOOP.auth.oauth, token_env, token_format, fallback_redirect_uri } } });
+  assert.equal(C.hubSignIn(now.auth), true);
+  const shown = C.buildCatalog(BUNDLED_MANIFESTS, [now]);
+  assert.deepEqual((await drawn("whoop", { catalog: shown })).copies, [["Copy redirect URI", "http://localhost:3000/callback"]]);
+});
+
+test("until an older hub's catalog has come, WHOOP's sign-in waits for it, a profile's signed in again too", async () => {
+  const of = async (features) => {
+    globalThis.__rmFeatures = features;
+    const wire = await load("settings/integrations/api", {
+      ...FEATURES_STUB,
+      "../../sync": "const hubConnectsRedirects = () => globalThis.__rmFeatures.includes('integration_connected_redirect'); const send = () => ({}); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
+      "@pill/sync": "const keptOffDevice = () => true;",
+      "../shared": "const shared = (f) => f;",
+      "../../files/stream": "const directOrigin = () => null;",
+    });
+    return ["whoop", "dev.pill.whoop", "zoho-cliq", "xero", "slack", "telegram", ""].filter(wire.waitsForHubsWay);
+  };
+  assert.deepEqual(await of(["integration_connected_redirect"]), []);
+  assert.deepEqual(await of([]), ["whoop", "dev.pill.whoop"]);
+  assert.match(SHEET, /if \(!catalog\.loaded\(\) && waitsForHubsWay\(e\.id\)\) return true;\n\s+if \(req\.again && !way\) return rising\(\);/);
+});
+
+test("no address is shown, nor put in Slack's link, until the phone has said whether it takes the page's return", async () => {
+  const unsaid = { bounce: "https://app.pill.link", link: { ready: () => new Promise(() => {}) } };
+  assert.ok((await drawn("whoop", unsaid)).out.includes("HELD"));
+  assert.ok((await drawn("xero", { ...unsaid, again: SIGNED_IN })).out.includes("HELD"));
+  assert.ok((await drawn("slack", unsaid)).out.includes("L:"), "its page does not open yet");
+  // Settled whatever it says: the hub's own callback, or a hub that offers no page.
+  assert.deepEqual((await drawn("whoop", { ...unsaid, origin: "https://studio.fox-bear.ts.net" })).out.filter((l) => /^(C:|HELD)/.test(l)), ["C:https://studio.fox-bear.ts.net/oauth/remote-mcp/callback"]);
+  assert.ok(!(await drawn("whoop", { link: unsaid.link })).out.includes("HELD"));
+});
+
+test("an address that changed as they signed in is shown, Slack's too, whose app was made with the one before", async () => {
+  const { redirectShown } = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C });
+  const slack = CATALOG.find((e) => e.id === "slack").setup;
+  const route = { mode: "paste", uri: "http://localhost:51125/callback" };
+  const at = { made: false, hasGuide: true, moved: false };
+  assert.equal(redirectShown(slack, false, route, at), undefined, "its link makes the app with it");
+  assert.equal(redirectShown(slack, false, route, { ...at, moved: true }), route.uri);
+  assert.match(KINDS, /setLinked\(false\);\n\s+setMoved\(true\);/);
 });
 
 test("a server the hub registers itself with draws neither steps nor an address", async () => {
@@ -1458,6 +1603,9 @@ test("an address wraps after a slash, or a dot of its host, and never inside a n
   assert.deepEqual(K.addressParts("console.cloud.google.com/apis/library/caldav.googleapis.com"), ["console.", "cloud.", "google.", "com/", "apis/", "library/", "caldav.googleapis.com"]);
   assert.deepEqual(K.addressParts("https://hub.tail/oauth/remote-mcp/callback"), ["https://", "hub.", "tail/", "oauth/", "remote-mcp/", "callback"]);
   assert.deepEqual(K.addressParts("northfield.zendesk.com"), ["northfield.", "zendesk.", "com"]);
+  // One to copy breaks after its host first.
+  assert.deepEqual(K.addressHalves("https://hub.tail/oauth/remote-mcp/callback"), ["https://hub.tail/", "oauth/remote-mcp/callback"]);
+  for (const whole of ["http://localhost:51122/", "https://hub.tail", "gcloud auth login", "a/b/c"]) assert.deepEqual(K.addressHalves(whole), [whole, ""], whole);
 });
 
 const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-analytics", "google-search-console", "google-workspace", "slack", "shiphero"];
@@ -1479,11 +1627,19 @@ test("a page that makes the app ready-made leaves nowhere to put an address, and
     const { out, copies, notes, entry, way, inputs } = await drawn(folder);
     const pages = folder === "slack" ? { 0: ["L:https://api.slack.com/apps"] } : { 0: ["L:https://console.cloud.google.com/auth/overview/personal"], 1: ["L:https://developers.google.com/workspace/guides/configure-mcp-servers"] };
     assert.deepEqual(out.map(upToQuery), [...entry.setupSteps.flatMap((s, i) => [`S:${s}`, ...(pages[i] ?? [])]), "FIELDS"], folder);
-    assert.ok(out.includes(`L:${way.fields[0].create_url}`), `${folder}: the link makes the app, whole`);
+    // Slack's app is made with the address this screen comes back by, put in the link as it is opened.
+    const made = (uri) => `L:${way.fields[0].create_url.replace("%7Bredirect_uri%7D", encodeURIComponent(uri))}`;
+    assert.ok(out.includes(made("http://localhost:51125/callback")), `${folder}: the link makes the app, whole`);
+    if (folder === "slack") {
+      const there = await drawn(folder, { bounce: "https://app.pill.link" });
+      assert.ok(there.out.includes(made("https://app.pill.link/oauth/callback")));
+      const manifest = JSON.parse(new URL(there.out.find((l) => l.includes("new_app=1")).slice(2)).searchParams.get("manifest_json"));
+      assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://app.pill.link/oauth/callback"]);
+    }
     assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), `${folder}: no second link that reads the same`);
     assert.deepEqual(copies, [], folder);
     assert.deepEqual(notes, [], folder);
-    assert.ok(way.remote_mcp_oauth.redirect_uri, `${folder} pins an address all the same`);
+    assert.ok(way.remote_mcp_oauth.redirect_uri ?? way.remote_mcp_oauth.fallback_redirect_uri, `${folder} has an address all the same`);
   }
   const gw = CATALOG.find((e) => e.id === "google-workspace");
   assert.equal(gw.setupStepItems[0].url, gw.setup.fields[0].create_url, "the page its first step names is the one its field links");
@@ -1496,12 +1652,13 @@ const SIGNED_IN = { id: "ipr_again", name: "Work", auth_state: "expired", last_t
 const NEVER = { id: "ipr_again", name: "Work", auth_state: "expired", last_tested_at: 2_000 };
 
 test("a profile that has signed in before gets no steps and no pinned address, and is never sent to make a second app", async () => {
+  // The address that follows the screen the member is on: a new one has to be added to the app, so it is shown.
+  const FOLLOWS = { ...OWN_APP, bamboohr: "http://localhost:51134/callback", slack: "http://localhost:51125/callback", whoop: "http://localhost:3000/callback", "zoho-cliq": "http://127.0.0.1:51180/" };
   for (const folder of GUIDED) {
     const { out, copies, notes, inputs, entry, guided } = await drawn(folder, { again: SIGNED_IN });
-    // Zoho Cliq's address follows the screen the member is on: a new one has to be added to the app, so it is shown.
-    const zoho = folder === "zoho-cliq";
-    assert.deepEqual(out, folder === "shiphero" ? [] : ["FIELDS", ...(zoho ? ["K:Redirect URI", "C:http://127.0.0.1:51180/"] : [])], folder);
-    assert.deepEqual(copies, zoho ? [["Copy redirect URI", "http://127.0.0.1:51180/"]] : [], folder);
+    const uri = FOLLOWS[folder];
+    assert.deepEqual(out, folder === "shiphero" ? [] : ["FIELDS", ...(uri ? ["K:Redirect URI", `C:${uri}`] : [])], folder);
+    assert.deepEqual(copies, uri ? [["Copy redirect URI", uri]] : [], folder);
     assert.deepEqual(notes, [], `${folder}: its note on making the app stays hidden`);
     assert.equal(guided, true, `${folder}: the shared rule is the way's, not the profile's`);
     for (const d of inputs?.fields ?? []) {
@@ -1535,12 +1692,11 @@ test("Xero's first step makes an app for this profile alone", () => {
   assert.match(xero.setup.fields[0].create_note, /^One app per profile\./);
 });
 
-test("a client from before the guide still reads the address in the field's note", () => {
-  // Front's note gives the address Front's own guide does: an app registered with it takes any local port, the pinned
-  // one too.
-  for (const [id, uri] of [...Object.entries({ ...OWN_APP, front: "http://localhost/callback" }), ["whoop", "http://localhost:3000/callback"]]) {
+test("a field's note says the address is the one shown, never one written out: it goes by the screen", () => {
+  for (const id of [...Object.keys(OWN_APP), "whoop", "asana", "box", "bamboohr"]) {
     const note = CATALOG.find((e) => e.id === id).setup.fields.find((d) => d.name === "client_id").create_note;
-    assert.ok(note?.includes(`${uri} `), `${id}: ${note}`);
+    assert.match(note, /Pill shows/, id);
+    assert.doesNotMatch(note, /localhost|127\.0\.0\.1/, id);
   }
 });
 
@@ -1549,7 +1705,7 @@ test("every guided sheet's steps are three or four short lines, and name the but
     const e = CATALOG.find((x) => x.id === id);
     assert.ok(e.setupSteps.length === 3 || e.setupSteps.length === 4, `${id}: ${e.setupSteps.length} steps`);
     for (const s of e.setupSteps) assert.doesNotMatch(s, /\. [A-Z]|[Pp]ress Connect|AirPlay|multi-DC/, `${id}: one sentence each`);
-    assert.ok(e.setupSteps.some((s) => (id === "whoop" ? /click Continue in browser/ : new RegExp(`([Cc]lick|[Cc]hoose) Continue to ${e.name}`)).test(s)), id);
+    assert.ok(e.setupSteps.some((s) => new RegExp(`([Cc]lick|[Cc]hoose) Continue to ${e.name}`).test(s)), id);
   }
 });
 
@@ -2282,13 +2438,25 @@ test("the port a sheet asks for: the one pinned, else the pasted-back one; none 
   const { listenAt } = await loadTsx("settings/integrations/SetupKinds", { "./api": { REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback", REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/" }, "./catalog": C });
   const any = { host: "127.0.0.1", port: 51180, any: true };
   const free = { flow: "remote_mcp_oauth" };
-  assert.deepEqual(listenAt(PINNED("http://localhost:51134/callback"), false, "https://hub.example.com"), { host: "localhost", port: 51134 });
-  assert.equal(listenAt(PINNED("http://localhost/callback"), false, undefined), null, "port 80");
-  assert.equal(listenAt(PINNED("https://acme.example.com/cb"), false, undefined), null);
-  assert.deepEqual(listenAt(free, false, undefined), any);
-  assert.equal(listenAt(free, false, "http://127.0.0.1:7420"), null, "the hub's own callback");
-  assert.deepEqual(listenAt({ flow: "oauth_pkce", oauth_redirect: "loopback" }, true, "http://127.0.0.1:7420"), any);
-  assert.equal(listenAt({ flow: "oauth_pkce" }, true, "http://127.0.0.1:7420"), null);
+  assert.deepEqual(listenAt(PINNED("http://localhost:51134/callback"), false, { hub: "https://hub.example.com" }), { host: "localhost", port: 51134 });
+  assert.equal(listenAt(PINNED("http://localhost/callback"), false, {}), null, "port 80");
+  assert.equal(listenAt(PINNED("https://acme.example.com/cb"), false, {}), null);
+  assert.deepEqual(listenAt(free, false, {}), any);
+  assert.equal(listenAt(free, false, { hub: "http://127.0.0.1:7420" }), null, "the hub's own callback");
+  assert.deepEqual(listenAt({ flow: "oauth_pkce", oauth_redirect: "loopback" }, true, { hub: "http://127.0.0.1:7420", bounce: "https://app.pill.link" }), any);
+  assert.equal(listenAt({ flow: "oauth_pkce" }, true, { hub: "http://127.0.0.1:7420" }), null);
+  // A client the member made: its manifest's own port, where neither the hub nor the app's page takes the return.
+  const own = { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}", fallback_redirect_uri: "http://localhost:51122/" } };
+  assert.deepEqual(listenAt(own, false, {}), { host: "localhost", port: 51122 });
+  assert.deepEqual(listenAt(own, false, { hub: "https://hub.tail" }), { host: "localhost", port: 51122 }, "a name no vendor takes");
+  for (const by of [{ bounce: "https://app.pill.link" }, { hub: "https://hub.tail", bounce: "https://app.pill.link" }, { hub: "https://hub.example.com" }]) assert.equal(listenAt(own, false, by), null, JSON.stringify(by));
+  assert.deepEqual(listenAt({ flow: "oauth_pkce", oauth_fallback: "http://localhost:3000/callback" }, true, {}), { host: "localhost", port: 3000 });
+  assert.deepEqual(listenAt({ flow: "oauth_pkce" }, true, { hub: "https://hub.tail" }), any);
+  // A hub from before sends its manifest's own, wherever the screen is.
+  assert.deepEqual(listenAt(own, false, { hub: "https://hub.example.com", older: true }), { host: "localhost", port: 51122 });
+  // A port no address may have is no address of the hub's.
+  for (const port of ["0", "65536", "99999"]) for (const hub of [`https://hub.example.com:${port}`, `http://127.0.0.1:${port}`]) assert.equal(C.connectedRoute({ hub }, undefined, "/cb").mode, "paste", hub);
+  assert.equal(C.connectedRoute({ hub: "https://hub.example.com:65535" }, undefined, "/cb").uri, "https://hub.example.com:65535/cb");
 });
 
 test("a start names the port listened on, and a pending poll says how the catchers stand", async () => {
@@ -2302,8 +2470,7 @@ test("a start names the port listened on, and a pending poll says how the catche
 });
 
 test("where to copy the link from is said only in the paste, and only while nothing listens; a link where returns are caught", () => {
-  const COPY = 'After you approve, the page may not load. Copy its ${auto() ? "link" : "address"} from the address bar.';
-  assert.equal(KINDS.split(COPY).length, 2, "said in one place");
+  for (const it of ["link", "address"]) assert.equal(KINDS.split(`After you approve, the page may not load. Copy its ${it} from the address bar.`).length, 2, "said in one place");
   assert.match(KINDS, /label=\{auto\(\) \? "Link you landed on" : "Address you were sent to"\}/);
   assert.match(KINDS, /const waits = \(\) => view\(\)\.phase === "starting" \|\| view\(\)\.phase === "listening";/);
   assert.match(KINDS, /hint=\{waits\(\) \? undefined : started\(\)/);
@@ -2418,6 +2585,55 @@ test("help goes by itself once the return is caught or its time is up, and stays
   assert.equal(closed.sheet.over().title, "Paste the link instead", "its page closed");
 });
 
+test("a phone's app opens the page of a sign-in that comes back by its link, takes its return, and opens it again when it was closed", async () => {
+  const PAGE = "https://app.pill.link/oauth/callback";
+  const OWN = { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}", fallback_redirect_uri: "http://localhost:51122/" }, fields: [{ name: "client_id" }] };
+  const phoneWith = () => {
+    const device = captureBridge({ opens: true, one: true });
+    const links = [];
+    device.bridge.oauthLink = { ready: async () => true, open: (url) => new Promise((end) => links.push({ url, end })) };
+    return { device, links };
+  };
+  const start = (args) => (args.own?.bounce ? pasteStart({ callback_mode: "bounce", redirect_uri: PAGE, authorize_url: "https://auth.example.com/authorize?state=st-9" }) : comesBack("http://localhost:51122/")());
+  const begin = async (o = {}) => {
+    const { device, links } = phoneWith();
+    const sheet = await remoteSheet({ way: OWN, start, end: never, phone: true, capture: device, ...o });
+    await new Promise((r) => setTimeout(r, 5));
+    sheet.act().on();
+    await waitFor(() => links.length === 1, { label: "its page opened by the app" });
+    return { sheet, device, links };
+  };
+  const one = await begin();
+  assert.deepEqual(startsOf(one.sheet).map((a) => [a.own, a.redirectPort]), [[{ bounce: "https://app.pill.link" }, undefined]], "no port asked for");
+  assert.equal(links0(one), "https://auth.example.com/authorize?state=st-9");
+  assert.deepEqual([one.sheet.tried, one.device.starts], [[], []], "no other browser, and nothing listens");
+  one.links[0].end({ status: "caught", query: "code=a%2Fb&state=st-9&iss=https%3A%2F%2Fauth.example.com" });
+  await waitFor(() => finishes(one.sheet).length === 1, { label: "its return handed over" });
+  assert.deepEqual(finishes(one.sheet), [`${PAGE}?code=a%2Fb&state=st-9&iss=https%3A%2F%2Fauth.example.com`], "as the browser sent it, `iss` with it");
+
+  // Closed with no return: said so, and opened again by the app, the sign-in still waited on.
+  const two = await begin();
+  two.links[0].end({ status: "cancelled" });
+  await waitFor(() => two.sheet.act()?.label === "Open the page again" && !two.sheet.act().quiet, { label: "its page is the next step" });
+  two.sheet.act().on();
+  await waitFor(() => two.links.length === 2, { label: "opened again" });
+  assert.equal(startsOf(two.sheet).length, 1, "the same sign-in");
+  two.links[1].end({ status: "caught", query: "code=c&state=st-9" });
+  await waitFor(() => finishes(two.sheet).length === 1, { label: "its return handed over" });
+
+  // It could not be opened so: over, and the next try comes back to this device's own loopback.
+  const three = await begin();
+  three.links[0].end({ status: "error" });
+  await waitFor(() => three.sheet.stage() === "failed", { label: "said" });
+  assert.ok(three.sheet.hubCalls.some(([n]) => n === "wait-cancel"), "the sign-in called off");
+  assert.match(KINDS, /`\$\{who\}'s page could not be opened here\. Add the redirect URI below to your app, then try again\.`/, "the address the member registered is not the one it comes back to now");
+  three.sheet.act().on();
+  await waitFor(() => startsOf(three.sheet).length === 2, { label: "tried again" });
+  assert.deepEqual([startsOf(three.sheet)[1].own.bounce, startsOf(three.sheet)[1].redirectPort], [undefined, 51122]);
+  assert.equal(three.links.length, 1);
+});
+const links0 = ({ links }) => links[0].url;
+
 test("a return to the hub itself is waited on the same way; one to the app's own page has nothing to paste", async () => {
   const at = (mode, redirect_uri) => () => pasteStart({ callback_mode: mode, redirect_uri, authorize_url: "https://auth.example.com/authorize?state=st-9" });
   const hub = await helped({ start: at("hub", "https://hub.tail/oauth/remote-mcp/callback") });
@@ -2496,12 +2712,13 @@ async function againSheet(setup, fields, provider) {
     "./launch": { setupRequest: () => request, closeSetup: () => {} },
     "./api": {
       useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
+      useMachines: () => Object.assign(() => [], { loaded: () => true }),
       integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id }], profiles: () => [row], profilesLoaded: () => true }),
       connectionOf: (all) => all[0],
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], namedEntry: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
+    "./catalog": { entryOf: (all) => all[0], namedEntry: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, profilesNow: C.profilesNow, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -2511,8 +2728,11 @@ async function againSheet(setup, fields, provider) {
     "./SetupKinds": { KindBody },
   }, h);
   S.SetupHost();
+  const close = () => ends.forEach((end) => end());
+  // Its timers would keep this file running for good.
+  if (!x) close();
   assert.ok(x, "the kind was drawn");
-  return { x, updates, close: () => ends.forEach((end) => end()) };
+  return { x, updates, close };
 }
 
 test("signed in again on a way that asks for nothing, the sheet hands on and sends none of what the profile kept", async () => {
@@ -2624,12 +2844,13 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     if (n === null || n === undefined || typeof n === "boolean") return "";
     if (typeof n !== "object") return String(n);
     if (Array.isArray(n)) return n.map(words).filter(Boolean).join(" ");
+    if (n.type === "within") return words(n.props.words);
     if (n.type === "scopes") return n.props.lines.map((l) => `+${l}`).join(" ");
     if (typeof n.type === "function" && OWN_PARTS.has(n.type.name)) return words(n.type(n.props));
     return words(n.kids);
   };
   const OWN_PARTS = new Set(["Can", "Rise"]);
-  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
+  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids).replace(/\s+/g, " "), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
   const [writes, setupEnd, rowsMade, creates] = await loadMany(["settings/integrations/profileWrites", "settings/integrations/setupEnd", "settings/integrations/madeRows", "settings/integrations/inFlight"]);
   const S = await loadTsx("settings/integrations/SetupSheet", {
     "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f), untrack: (f) => f() },
@@ -2648,6 +2869,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
       ...Object.fromEntries(COMMANDS.map((name) => [name, async (...args) => (sent.push([name, ...args]), answer(name, ...args))])),
     },
     "./catalog": { ...C, entryOf: (all) => all[0] },
+    "../Within": { Within: "within", asPart: (v) => v },
     "./SetupFields": { waysMode: () => "", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -2708,13 +2930,18 @@ test("a legacy Read-only profile signed in again where only Standard is offered:
     assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
     assert.equal(
       s.body(),
-      "Read-only is no longer offered. Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
+      "Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
     );
     assert.equal(s.can(), "", "the kinds' own Can do still says nothing");
     assert.deepEqual(s.sent, []);
   });
   // Said in the profile page's own words, but for whose it is: that page has its name at the top.
-  assert.match(PROFILE, /is no longer offered\. Agents cannot use this profile until you raise it\./);
+  assert.match(PROFILE, /offered\(\)\.length > 1 \? "Agents cannot use this profile until you choose a level\." : "Agents cannot use this profile until you raise it\."/);
+  // Neither says the level it was kept at is gone: what it goes to is all there is to act on (the owner's word).
+  for (const words of [PROFILE, SHEET]) assert.doesNotMatch(words, /is no longer offered/);
+  // One line where the sentence that takes its place is two: mid-screen it keeps two, so agreeing moves nothing. On the
+  // phone the sheet rises from its top edge, and no empty line is kept.
+  assert.match(source("design/integrations.css"), /html:not\(\[data-u-at="phone"\]\) \.um-int-raise-why \{\s*min-height: 2lh;/);
 });
 
 test("no sign-in already on the machine is offered while the raise is asked, and one is once it is agreed to", async () => {
@@ -2848,7 +3075,7 @@ test("the raise goes to the lowest level offered, and a profile that names no le
   await onRaise({ levels: ["admin"] }, async (s) => {
     assert.equal(s.frame.level(), "standard");
     assert.deepEqual(s.labels(), ["Cancel", "*Raise to Admin"]);
-    assert.match(s.body(), /^Standard is no longer offered\..* Can do Full access Standard to Admin$/);
+    assert.equal(s.body(), "Agents cannot use Work until you raise it. Can do Full access Standard to Admin");
   });
 });
 

@@ -146,6 +146,182 @@ fn a_hermes_folder_is_added_for_its_usage_and_is_no_harness() {
     w.refused(w.member(), add("some-other-tool"));
 }
 
+/// A machine paired as `name`, that says its home is `home`.
+fn homed(w: &mut World, name: &str, digit: &str, home: Option<&str>) -> NodeId {
+    let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", digit.repeat(64)) })));
+    says_home(w, &node, home);
+    node
+}
+
+fn says_home(w: &mut World, node: &NodeId, home: Option<&str>) {
+    let said = NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None, home: home.map(str::to_owned) };
+    let _ = w.hub(Command::HubNodeReported(said));
+}
+
+fn codex_at(node: &NodeId, path: &str) -> Command {
+    Command::SourceAdd(SourceAdd { node: node.clone(), path: path.into(), name: "Codex".into(), format: SourceFormat::Harness { harness: "codex".into() }, project: None })
+}
+
+/// The paths of the sources on `node`, in order.
+fn paths_on(w: &World, node: &NodeId) -> Vec<String> {
+    let mut paths: Vec<String> = w.store.all::<SessionSource>().unwrap().into_iter().filter(|row| &row.node == node).map(|row| row.path).collect();
+    paths.sort();
+    paths
+}
+
+/// A folder under a machine's home is one source, whether its path starts
+/// at `~/` or is written whole: added the other way it is refused as the one
+/// that is there.
+#[test]
+fn a_folder_under_a_machines_home_is_one_source_however_it_is_written() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana/"));
+    assert_eq!(w.store.find::<Node>(studio.as_str()).unwrap().unwrap().home.as_deref(), Some("/Users/ana"));
+    let (short, whole) = ("~/.codex/sessions", "/Users/ana/.codex/sessions");
+    for (first, then) in [(short, vec![whole, "/Users/ana/.codex/sessions/", "~/.codex//sessions/"]), (whole, vec![short, "~/.codex/sessions/"])] {
+        w.ok(w.member(), codex_at(&studio, first));
+        for path in then {
+            match w.refused(w.member(), codex_at(&studio, path)) {
+                Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:{first}")), "{path}: the one that is there"),
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        assert_eq!(paths_on(&w, &studio), [first]);
+        w.ok(w.member(), Command::SourceRemove(SourceRemove { node: studio.clone(), path: first.into() }));
+    }
+
+    // The home itself.
+    w.ok(w.member(), codex_at(&studio, "~"));
+    assert!(matches!(w.refused(w.member(), codex_at(&studio, "/Users/ana")), Rejected::Exists { .. }));
+
+    // On Windows, either slash and any case.
+    let desk = homed(&mut w, "Desk", "b", Some("C:\\Users\\Ana"));
+    w.ok(w.member(), codex_at(&desk, short));
+    assert!(matches!(w.refused(w.member(), codex_at(&desk, "c:\\users\\ana\\.codex\\sessions")), Rejected::Exists { .. }));
+    w.ok(w.member(), codex_at(&desk, "D:\\Users\\Ana\\.codex\\sessions"));
+}
+
+/// A thread is told no machine's home, so one that adds a folder there
+/// already, on the member's direct word, is refused by the path it gave,
+/// never by the one that writes the home out: it may see neither that source
+/// nor its project. With no word of his it is asked of him, and told nothing.
+#[test]
+fn a_thread_refused_a_folder_is_not_told_the_machines_home() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+    w.ok(w.member(), codex_at(&studio, "/Users/ana/.codex/sessions"));
+    let launch = w.project("Spring launch");
+    let talk = w.discussion(&launch, "The press kit");
+    let add = codex_at(&studio, "~/.codex/sessions");
+
+    let asked = w.ok(World::agent(&talk), add.clone());
+    assert!(matches!(asked.output, Output::Raised { .. }), "{:?}", asked.output);
+    assert!(!serde_json::to_string(&asked.output).unwrap().contains("/Users/ana"), "{:?}", asked.output);
+
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Add my Codex sessions to Memory".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
+    assert!(w.store.find::<Thread>(talk.as_str()).unwrap().unwrap().directed_by.is_some(), "the premise: its turn is on his word");
+    match w.refused(World::agent(&talk), add.clone()) {
+        Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:~/.codex/sessions"))),
+        other => panic!("{other:?}"),
+    }
+    // The member himself is told the one that is there.
+    match w.refused(w.member(), add) {
+        Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:/Users/ana/.codex/sessions"))),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(paths_on(&w, &studio), ["/Users/ana/.codex/sessions"]);
+}
+
+/// Nor on the turn the member started, where a thread's source for its own
+/// project is added as him with no direct word carried (`ctx.in_turn`).
+#[test]
+fn a_thread_refused_a_folder_for_its_own_project_is_not_told_the_machines_home() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+    w.ok(w.member(), codex_at(&studio, "/Users/ana/.codex/sessions"));
+    let launch = w.project("Spring launch");
+    let talk = w.discussion(&launch, "The press kit");
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Add my Codex sessions to Memory".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
+
+    let add = Command::SourceAdd(SourceAdd { node: studio.clone(), path: "~/.codex/sessions".into(), name: "Codex".into(), format: SourceFormat::Harness { harness: "codex".into() }, project: Some(launch.clone()) });
+    let refused = w.refused(World::agent(&talk), add);
+    assert!(!format!("{refused:?}").contains("/Users/ana"), "told the home: {refused:?}");
+    match refused {
+        Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:~/.codex/sessions"))),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(paths_on(&w, &studio), ["/Users/ana/.codex/sessions"]);
+}
+
+/// Only a machine's own home, as it said it, is its `~`: another account's
+/// folder, one whose name starts the same, and another machine's are folders
+/// of their own, and so is every path on a machine that says no home. The
+/// same folder read as another thing is another source, as it was.
+#[test]
+fn another_accounts_folder_is_never_taken_for_the_machines_own() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+    let mini = homed(&mut w, "Mini", "b", Some("/Users/sam"));
+    let older = homed(&mut w, "Older", "c", None);
+    let every = ["/Users/ana2/.codex/sessions", "/Users/sam/.codex/sessions", "/home/ana/.codex/sessions", "/root/.codex/sessions", "~/.codex/sessions", "~/.codex/sessions2"];
+    for path in every {
+        w.ok(w.member(), codex_at(&studio, path));
+    }
+    assert_eq!(paths_on(&w, &studio), every);
+    // What is another account's there is this one's own here, and the other
+    // way round.
+    w.ok(w.member(), codex_at(&mini, "~/.codex/sessions"));
+    w.ok(w.member(), codex_at(&mini, "/Users/ana/.codex/sessions"));
+    assert!(matches!(w.refused(w.member(), codex_at(&mini, "/Users/sam/.codex/sessions")), Rejected::Exists { .. }));
+
+    for path in ["~/.codex/sessions", "/Users/ana/.codex/sessions", "/Users/ana/.codex/sessions/"] {
+        w.ok(w.member(), codex_at(&older, path));
+        assert!(matches!(w.refused(w.member(), codex_at(&older, path)), Rejected::Exists { .. }), "the same path, as ever");
+    }
+    // One that is no home a path could be told by is not kept.
+    for not_taken in ["/", "Users/ana", "/Users/../ana"] {
+        says_home(&mut w, &older, Some(not_taken));
+        assert_eq!(w.store.find::<Node>(older.as_str()).unwrap().unwrap().home, None, "{not_taken}");
+    }
+
+    let open = Command::SourceAdd(SourceAdd { node: studio.clone(), path: "/Users/ana/.codex/sessions".into(), name: "Notes".into(), format: SourceFormat::Open, project: None });
+    w.ok(w.member(), open);
+}
+
+/// One folder kept under both spellings, from before its machine said its
+/// home: each is read, read again and removed as itself, and only once both
+/// are gone may the folder be added again.
+#[test]
+fn a_folder_kept_twice_from_before_is_read_and_removed_each_as_itself() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", None);
+    let (short, whole) = ("~/.codex/sessions", "/Users/ana/.codex/sessions");
+    w.ok(w.member(), codex_at(&studio, short));
+    w.ok(w.member(), codex_at(&studio, whole));
+    says_home(&mut w, &studio, Some("/Users/ana"));
+    assert_eq!(paths_on(&w, &studio), [whole, short], "both stay");
+
+    let row = |w: &World, path: &str| w.store.find::<SessionSource>(&format!("{studio}:{path}")).unwrap().unwrap();
+    for (path, sessions) in [(short, 3), (whole, 5)] {
+        w.hub(Command::HubSourceRead(SourceRead { node: studio.clone(), path: path.into(), sessions, indexed: sessions, state: SourceState::Ready, ingested: None, unreadable: None, unreadable_folders: None })).unwrap();
+        w.ok(w.member(), Command::SourceRescan(SourceRescan { node: studio.clone(), path: path.into(), full: false }));
+    }
+    assert_eq!((row(&w, short).sessions, row(&w, whole).sessions), (3, 5));
+
+    w.ok(w.member(), Command::SourceRemove(SourceRemove { node: studio.clone(), path: short.into() }));
+    assert_eq!(paths_on(&w, &studio), [whole]);
+    assert!(matches!(w.refused(w.member(), codex_at(&studio, short)), Rejected::Exists { .. }), "the other is still there");
+    w.ok(w.member(), Command::SourceRemove(SourceRemove { node: studio.clone(), path: whole.into() }));
+    w.ok(w.member(), codex_at(&studio, short));
+}
+
 /// The member adds a folder of past sessions on the office machine, in an
 /// harness's own format. It starts out indexing; the hub says how
 /// many sessions it holds and how many are indexed, and then that it is

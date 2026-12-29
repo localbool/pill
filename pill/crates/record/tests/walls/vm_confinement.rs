@@ -212,7 +212,7 @@ fn a_vm_thread_makes_changes_and_tests_no_connection() {
 }
 
 /// A profile not checked yet is refused with what comes next: a thread in a
-/// VM, which is refused a test of it, is told the member runs one and named
+/// VM, or left in one, which is refused a test of it, is told the member runs one and named
 /// no tool; any other is named the test.
 #[test]
 fn a_vm_thread_is_named_no_test_of_an_unchecked_profile() {
@@ -222,6 +222,14 @@ fn a_vm_thread_is_named_no_test_of_an_unchecked_profile() {
     lab.w.ok(lab.w.member(), command("integration.connect", serde_json::json!({ "integration_id": "aws", "default_node": lab.mac })));
     let work: IntegrationProfileId = made(&lab.w.ok(lab.w.member(), command("integration.profile_add", serde_json::json!({ "integration_id": "aws", "name": "Work", "capability_tier": "standard" }))));
     lab.w.hub(Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(work.clone(), ProfileAuthState::Unchecked, None))).unwrap();
+    // Its last turn in the VM, set to run on the machine since.
+    let left = lab.w.thread(Some(&lab.launch), "Left in the VM");
+    lab.w.ok(lab.w.member(), set_target(&left, lab.vm()));
+    lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: left.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let turn = row(&lab.w, &left).turn.unwrap();
+    lab.w.hub(Command::HubTurnStarted(TurnStart { thread: left.clone(), turn, node: Some(lab.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: false })).unwrap();
+    lab.w.hub(Command::HubTurnEnded(OnThread { thread: left.clone() })).unwrap();
+    lab.w.ok(lab.w.member(), set_target(&left, Some(lab.node())));
     let mut refused = |thread: &ThreadId| {
         let ask = IntegrationRequestAccess {
             thread: thread.clone(),
@@ -234,8 +242,10 @@ fn a_vm_thread_is_named_no_test_of_an_unchecked_profile() {
         };
         lab.w.hub(Command::HubIntegrationRequestAccess(ask)).unwrap_err().to_string()
     };
-    let inside = refused(&lab.inside);
-    assert!(inside.contains("Work is not checked yet: the member runs Test connection in Settings") && !inside.contains("integration_profile_test"), "{inside}");
+    for inside in [&lab.inside, &left] {
+        let inside = refused(inside);
+        assert!(inside.contains("Work is not checked yet: the member runs Test connection in Settings") && !inside.contains("integration_profile_test"), "{inside}");
+    }
     let outside = refused(&outside);
     assert!(outside.contains("Work is not checked yet") && outside.contains("`integration_profile_test`"), "{outside}");
 }

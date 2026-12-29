@@ -2430,7 +2430,7 @@ async fn a_thread_delivers_files_of_its_own_folder_where_its_machine_keeps_it() 
         let commit = w.call(&writer, "deliverable_commit", json!({ "name": "Plan", "media_type": XLSX, "file_path": own, "summary": "First draft" })).await.unwrap_err();
         read_refused(&commit);
 
-        let said = pill_proto::command::NodeReported { node: w.node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) };
+        let said = pill_proto::command::NodeReported { node: w.node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None };
         w.hub.record.hub(format!("e2e-threads-dir-{n}"), pill_proto::Command::HubNodeReported(said)).await.unwrap();
         let id = registered_through_tool(&mut w, &writer, "plan.xlsx", &own).await;
         let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id, "sheet": "Sales", "range": "B2" })).await.unwrap();

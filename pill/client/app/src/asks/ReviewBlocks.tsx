@@ -24,6 +24,7 @@ import { noteSinkOf, readKept, readText } from "../files/threadFile";
 import { blobOfDataUrl, openDeliverableOverlay, type OverlayNav } from "../deliverables/overlayStore";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
 import { PageReview } from "./PageReview";
+import { PluginAsk } from "./PluginAsk";
 import { bundleLead } from "./proposalFacts";
 import { createNativeVideo } from "../media/nativeVideo";
 import { addAskNote } from "./askNotes";
@@ -40,6 +41,8 @@ import { programName, programTitle } from "./sweepApprove";
 import { LinkCard, safeWeb } from "./LinkCard";
 import type { Program } from "./sweepApprove";
 import { sameContent } from "./sameContent";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { programTitle };
 
@@ -62,13 +65,31 @@ const sinkOf = (at: At): Sink | null => (at.live && at.part ? { kind: "ask", ask
 
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((b) => b && typeof b === "object") as Row[]) : []);
 
-/** The blocks an ask, a part or an option shows, in order. */
-export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown }): JSX.Element {
+/**
+ * The blocks an ask, a part or an option shows, in order. `plugin`: the part they are on, where it asks to add or approve
+ * one of the member's own plugins (`pluginPart`): its few facts, then its technical details folded away (`PluginAsk.tsx`).
+ */
+export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown; plugin?: Row | null }): JSX.Element {
   const blocks = createMemo(() => asRows(props.blocks), { equals: sameContent });
+  const plugin = createMemo(() => props.plugin ?? null, { equals: sameContent });
   return (
     <Show when={blocks().length > 0}>
+      <Show when={plugin()} fallback={<InOrder {...props} blocks={blocks()} />}>
+        {(p) => (
+          <div class="rbks">
+            <PluginAsk part={p()} live={props.live} older={(rest) => <InOrder {...props} blocks={rest} />} />
+          </div>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+function InOrder(props: { blocks: Row[]; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown }): JSX.Element {
+  return (
+    <Show when={props.blocks.length > 0}>
       <div class="rbks">
-        <For each={blocks()}>
+        <For each={props.blocks}>
           {(b, i) => <Block block={b} at={{ ask: props.ask, part: props.part, thread: props.thread, id: `${props.id}-${i()}`, live: props.live, watch: props.watch }} />}
         </For>
       </div>
@@ -78,17 +99,17 @@ export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string
 
 /** What blocks show, in a few words, for a card that does not draw them: "Picture, diff, page". */
 export function blocksSummary(blocks: unknown): string {
-  const names: Record<string, string> = { media: "Media", gallery: "Gallery", html_view: "View", diff: "Diff", compare: "Comparison", quote: "Quote", chart: "Chart", table: "Table", meta: "Facts", link: "Link", page: "Deliverable", code: "Code" };
+  const names: Record<string, string> = { media: t("asks.rb.media"), gallery: t("asks.rb.gallery"), html_view: t("asks.rb.view"), diff: t("asks.rb.diff"), compare: t("asks.rb.comparison"), quote: t("asks.pn.quote"), chart: t("asks.rb.chart"), table: t("asks.pn.table"), meta: t("asks.rb.facts"), link: t("asks.pn.link"), page: t("asks.deliverable"), code: t("asks.pn.code") };
   const seen: string[] = [];
   for (const b of asRows(blocks)) {
     let name = names[str(b.kind)];
     if (str(b.kind) === "media") {
       const k = mediaKindOf(b);
-      name = k === "video" ? "Clip" : k === "audio" ? "Recording" : k === "pdf" ? "PDF" : "Picture";
+      name = k === "video" ? t("asks.clip") : k === "audio" ? t("asks.recording") : k === "pdf" ? "PDF" : t("asks.picture");
     }
     if (name && !seen.includes(name)) seen.push(name);
   }
-  return seen.join(", ");
+  return seen.join(t("asks.rb.listComma"));
 }
 
 function Titled(props: { title?: unknown; caption?: unknown; class?: string; children: JSX.Element; label?: string }): JSX.Element {
@@ -111,12 +132,12 @@ function Block(props: { block: Row; at: At }): JSX.Element {
   return (
     <Switch fallback={null}>
       <Match when={k() === "media"}>
-        <Titled title={b().title} caption={b().caption} class="rbk-media" label="Media">
+        <Titled title={b().title} caption={b().caption} class="rbk-media" label={t("asks.rb.media")}>
           <Media media={b()} at={props.at} />
         </Titled>
       </Match>
       <Match when={k() === "gallery"}>
-        <Titled title={b().title} caption={b().caption} class="rbk-gallery" label="Gallery">
+        <Titled title={b().title} caption={b().caption} class="rbk-gallery" label={t("asks.rb.gallery")}>
           <Gallery items={asRows(b().items)} at={props.at} />
         </Titled>
       </Match>
@@ -133,13 +154,13 @@ function Block(props: { block: Row; at: At }): JSX.Element {
         <Quote block={b()} id={props.at.id} />
       </Match>
       <Match when={k() === "chart"}>
-        <Titled title={b().title} caption={b().caption} class="rbk-chart" label="Chart">
-          <Chart spec={b().spec} raw="This chart can't be drawn." />
+        <Titled title={b().title} caption={b().caption} class="rbk-chart" label={t("asks.rb.chart")}>
+          <Chart spec={b().spec} raw={t("asks.rb.noChart")} />
         </Titled>
       </Match>
       <Match when={k() === "table"}>
-        <Titled title={b().title} caption={b().caption} class="rbk-table" label="Table">
-          <Table spec={b().spec} raw="This table can't be drawn." />
+        <Titled title={b().title} caption={b().caption} class="rbk-table" label={t("asks.pn.table")}>
+          <Table spec={b().spec} raw={t("asks.rb.noTable")} />
         </Titled>
       </Match>
       {/* Which change a bundled part is, and why: its lead, never a list of "What" and "Why" under a title of its own. */}
@@ -154,7 +175,7 @@ function Block(props: { block: Row; at: At }): JSX.Element {
         )}
       </Match>
       <Match when={k() === "meta"}>
-        <Titled title={b().title} class="rbk-meta" label="Facts">
+        <Titled title={b().title} class="rbk-meta" label={t("asks.rb.facts")}>
           <dl class="kv rbk-kv">
             <For each={asRows(b().items)}>
               {(m) => (
@@ -180,13 +201,13 @@ function Block(props: { block: Row; at: At }): JSX.Element {
       <Match when={k() === "code" && str(b().text) && programTitle(str(b().title))}>
         {(name) => (
           <div class="rbk rbk-prog">
-            <KitCode code={str(b().text)} title={str(b().title)} sub={codeCaption(str(b().text), str(b().title))} numbered copyLabel={`Copy the ${name()}`} label={`${cap1(name())}, read-only`} />
+            <KitCode code={str(b().text)} title={str(b().title)} sub={codeCaption(str(b().text), str(b().title))} numbered copyLabel={t("asks.rb.copyThe", { what: slotSaid(name()) })} label={t("asks.rb.readOnly", { what: cap1(slotSaid(name())) })} />
           </div>
         )}
       </Match>
       <Match when={k() === "code" && str(b().text)}>
-        <Titled title={b().title} caption={b().caption} class="rbk-code" label="Code">
-          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || "Code"} overflow="scroll" />
+        <Titled title={b().title} caption={b().caption} class="rbk-code" label={t("asks.pn.code")}>
+          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || t("asks.pn.code")} overflow={str(b().path) ? "scroll" : "wrap"} list={!str(b().path)} />
         </Titled>
       </Match>
       <Match when={k() === "page" && str(b().page)}>
@@ -205,7 +226,7 @@ function Quote(props: { block: Row; id: string }): JSX.Element {
   const url = () => safeWeb(props.block.url);
   const who = () => [str(props.block.author), str(props.block.source), str(props.block.at)].filter(Boolean);
   return (
-    <figure class="rbk rbk-quote" role="group" aria-label={str(props.block.title) || "Quote"}>
+    <figure class="rbk rbk-quote" role="group" aria-label={str(props.block.title) || t("asks.pn.quote")}>
       <Show when={str(props.block.title)}>
         <figcaption class="rbk-t">{str(props.block.title)}</figcaption>
       </Show>
@@ -218,7 +239,7 @@ function Quote(props: { block: Row; id: string }): JSX.Element {
           <Show when={url()}>
             {(u) => (
               <a class="lk" href={u()} target="_blank" rel="noreferrer">
-                Open
+                {t("asks.w.open")}
               </a>
             )}
           </Show>
@@ -316,8 +337,8 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
             watch(el);
           }}
         >
-          {why() || "Loading"}
-          <Show when={why() && why() !== NOT_SHOWN}>
+          {why() || t("asks.w.loading")}
+          <Show when={why() && why() !== NOT_SHOWN()}>
             {" "}
             <button
               type="button"
@@ -327,7 +348,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
                 retry();
               }}
             >
-              Try again
+              {t("asks.w.tryAgain")}
             </button>
           </Show>
         </p>
@@ -336,7 +357,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
       {(u) => (
         <Switch>
           <Match when={kind() === "image"}>
-            <button type="button" class={{ "rbk-img": true, thumb: !!props.thumb }} onClick={open} aria-label={`Open ${name()}`}>
+            <button type="button" class={{ "rbk-img": true, thumb: !!props.thumb }} onClick={open} aria-label={t("asks.openWhat", { name: name() })}>
               <img src={u()} alt={str(props.media.alt) || name()} draggable="false" />
             </button>
           </Match>
@@ -344,7 +365,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
             <Show
               when={!props.thumb}
               fallback={
-                <button type="button" class="rbk-img thumb vid" onClick={open} aria-label={`Open ${name()}`}>
+                <button type="button" class="rbk-img thumb vid" data-tips="off" onClick={open} aria-label={t("asks.openWhat", { name: name() })}>
                   {createNativeVideo({ src: u, muted: true, preload: "metadata" })}
                   <Ic i="i-play" class="ic" />
                 </button>
@@ -354,7 +375,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
               <p class="rbk-a">
                 <button type="button" class="lk" onClick={open}>
                   <Ic i="i-full" class="ic s" />
-                  {sinkOf(props.at) ? "Add notes" : "Expand"}
+                  {sinkOf(props.at) ? t("asks.page.addNotes") : t("asks.expand")}
                 </button>
               </p>
             </Show>
@@ -368,7 +389,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
                     <p class="rbk-a">
                       <button type="button" class="lk" onClick={() => (audio?.pause(), setAt(Math.round((audio?.currentTime ?? 0) * 1000)))}>
                         <Ic i="i-note" class="ic s" />
-                        Note here
+                        {t("asks.rb.noteHere")}
                       </button>
                     </p>
                   </Show>
@@ -377,7 +398,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
                       thread={props.at.thread ?? undefined}
                       scoped
                       noun="Note"
-                      where={`${name()} at ${clock(at() ?? 0)}`}
+                      where={t("asks.rb.at", { what: name(), time: clock(at() ?? 0) })}
                       onCancel={() => setAt(null)}
                       onAdd={(text, voice) => {
                         const t = to();
@@ -391,7 +412,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
             </Show>
           </Match>
           <Match when={kind() === null}>
-            <p class="q rbk-w">This file can't be shown here.</p>
+            <p class="q rbk-w">{t("asks.rb.noFile")}</p>
           </Match>
         </Switch>
       )}
@@ -421,7 +442,6 @@ function openMedia(m: Row, url: string | null, at: At, nav?: OverlayNav, told: M
     target,
     noteSink: sink,
     context: "ask",
-    backLabel: "Back to the ask",
     title: name,
     ...(mime && mime !== "application/octet-stream" ? { mime } : {}),
     ...(nav ? { nav } : {}),
@@ -437,7 +457,7 @@ function Gallery(props: { items: Row[]; at: At }): JSX.Element {
     openMedia(props.items[i]!, r?.url() ?? null, props.at, { at: i, of: props.items.length, go: open }, r?.kind() ?? null, r?.mime() ?? null);
   };
   return (
-    <ul class="rbk-grid" aria-label="Gallery">
+    <ul class="rbk-grid" aria-label={t("asks.rb.gallery")}>
       <For each={props.items}>
         {(m, i) => (
           <li>
@@ -476,9 +496,9 @@ function HtmlBlock(props: { block: Row; at: At }): JSX.Element {
     if (!p || str(props.block.html).trim()) return;
     // Kept by the hub with the ask (its thread's file, read as it was raised): read as the file it is, text alone.
     const kept = ATT_SRC.exec(p);
-    if (!kept && !props.at.thread) return void setWhy("Not available.");
+    if (!kept && !props.at.thread) return void setWhy(t("asks.rb.notAvailable"));
     const read = kept ? readKeptPage(props.at.thread, kept[1]!) : readText(props.at.thread, p);
-    read.then((r) => (r.text === null ? setWhy("This view can't be shown here.") : setLoaded(r.text))).catch(() => setWhy("Not available."));
+    read.then((r) => (r.text === null ? setWhy(t("asks.rb.noView")) : setLoaded(r.text))).catch(() => setWhy(t("asks.rb.notAvailable")));
   });
   const html = () => str(props.block.html) || loaded() || "";
   const id = () => {
@@ -488,7 +508,7 @@ function HtmlBlock(props: { block: Row; at: At }): JSX.Element {
   const height = () => (typeof props.block.height === "number" ? props.block.height : 360);
   return (
     <div class="rbk rbk-html">
-      <Show when={html()} fallback={<p class="q rbk-w" role="status">{why() || "Loading"}</p>}>
+      <Show when={html()} fallback={<p class="q rbk-w" role="status">{why() || t("asks.w.loading")}</p>}>
         <HtmlView spec={{ id: id(), ...(str(props.block.title) ? { title: str(props.block.title) } : {}), html: html(), height: height() }} thread={props.at.thread ?? props.at.ask} to={sinkOf(props.at)} tools fit={!!path()} />
       </Show>
       <Show when={str(props.block.caption)}>
@@ -546,9 +566,9 @@ function DiffBlock(props: { block: Row; at: At }): JSX.Element {
     <figure class="rbk rbk-diff" role="group" aria-label={str(props.block.title) || path()}>
       <div class="rbk-h">
         <figcaption class="rbk-t one">{str(props.block.title) || path()}</figcaption>
-        <SegmentedControl class="aseg" aria-label="Diff layout" value={style()} onValueChange={(v: string | null) => v && setStyle(v as "unified" | "split")}>
-          <SegmentedControlItem value="unified">Unified</SegmentedControlItem>
-          <SegmentedControlItem value="split">Split</SegmentedControlItem>
+        <SegmentedControl class="aseg" aria-label={t("asks.rb.diffLayout")} value={style()} onValueChange={(v: string | null) => v && setStyle(v as "unified" | "split")}>
+          <SegmentedControlItem value="unified">{t("asks.rb.unified")}</SegmentedControlItem>
+          <SegmentedControlItem value="split">{t("asks.rb.split")}</SegmentedControlItem>
         </SegmentedControl>
       </div>
       <Diff name={path()} before={sides().before} after={sides().after} patch={patch() ? str(props.block.patch) : undefined} diffStyle={style()} label={str(props.block.title) || path()} />
@@ -563,14 +583,14 @@ function DiffBlock(props: { block: Row; at: At }): JSX.Element {
               <p class="rbk-a">
                 <button type="button" class="lk" onClick={startNote}>
                   <Ic i="i-note" class="ic s" />
-                  Note on a line
+                  {t("asks.rb.noteLine")}
                 </button>
               </p>
             }
           >
             <div class="rbk-line">
               <label class="fld">
-                <span>Line</span>
+                <span>{t("asks.rb.line")}</span>
                 <input
                   type="number"
                   inputmode="numeric"
@@ -581,13 +601,13 @@ function DiffBlock(props: { block: Row; at: At }): JSX.Element {
                   onInput={(e) => setLine(Math.max(1, Math.floor(Number(e.currentTarget.value) || 1)))}
                 />
               </label>
-              <SegmentedControl class="aseg" aria-label="Side" value={side()} onValueChange={(v: string | null) => v && (setSide(v as Side), here() === null && setLine(firstOn(v as Side)))}>
-                <SegmentedControlItem value="new">After</SegmentedControlItem>
-                <SegmentedControlItem value="old">Before</SegmentedControlItem>
+              <SegmentedControl class="aseg" aria-label={t("asks.rb.side")} value={side()} onValueChange={(v: string | null) => v && (setSide(v as Side), here() === null && setLine(firstOn(v as Side)))}>
+                <SegmentedControlItem value="new">{t("asks.rb.after")}</SegmentedControlItem>
+                <SegmentedControlItem value="old">{t("asks.rb.before")}</SegmentedControlItem>
               </SegmentedControl>
               <Show when={here() === null}>
                 <p class="q rbk-w" role="status">
-                  Line {line()} isn't in this change
+                  {t("asks.rb.notInChange", { n: String(line()) })}
                 </p>
               </Show>
             </div>
@@ -684,14 +704,14 @@ function Compare(props: { block: Row; at: At }): JSX.Element {
     </>
   );
   return (
-    <figure class="rbk rbk-compare" ref={(el: HTMLElement) => (fig = el)} role="group" aria-label={str(props.block.title) || "Comparison"}>
+    <figure class="rbk rbk-compare" ref={(el: HTMLElement) => (fig = el)} role="group" aria-label={str(props.block.title) || t("asks.rb.comparison")}>
       <div class="rbk-h">
         <Show when={str(props.block.title)}>
           <figcaption class="rbk-t one">{str(props.block.title)}</figcaption>
         </Show>
-        <SegmentedControl class="aseg" aria-label="Layout" value={layout()} onValueChange={(v: string | null) => v && setChosen(v as "side_by_side" | "tabs")}>
-          <SegmentedControlItem value="side_by_side">Side by side</SegmentedControlItem>
-          <SegmentedControlItem value="tabs">Tabs</SegmentedControlItem>
+        <SegmentedControl class="aseg" aria-label={t("asks.rb.layout")} value={layout()} onValueChange={(v: string | null) => v && setChosen(v as "side_by_side" | "tabs")}>
+          <SegmentedControlItem value="side_by_side">{t("asks.rb.sideBySide")}</SegmentedControlItem>
+          <SegmentedControlItem value="tabs">{t("asks.rb.tabs")}</SegmentedControlItem>
         </SegmentedControl>
       </div>
       <Show when={ready()}>
@@ -711,7 +731,7 @@ function Compare(props: { block: Row; at: At }): JSX.Element {
           }
         >
           <Tabs value={tab()} onValueChange={(v: string | null) => v && setTab(v)}>
-            <TabsList class="atabs rbk-tabs" aria-label={str(props.block.title) || "Comparison"}>
+            <TabsList class="atabs rbk-tabs" aria-label={str(props.block.title) || t("asks.rb.comparison")}>
               <For each={items()}>{(c, i) => <TabsTab value={String(i())}>{str(c.label)}</TabsTab>}</For>
             </TabsList>
             <For each={items()}>
@@ -734,7 +754,11 @@ function Compare(props: { block: Row; at: At }): JSX.Element {
 // ---- Programs, word for word (Wave 3, N4: the kit's code block, K1) ----
 
 const cap1 = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
-const plural = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : `${one}s`}`;
+const COUNTED = { argument: ["asks.n.argument", "asks.n.arguments"], line: ["asks.n.line", "asks.n.lines"], minute: ["asks.n.minute", "asks.n.minutes"], second: ["asks.n.second", "asks.n.seconds"] } as const;
+const plural = (n: number, one: keyof typeof COUNTED) => t(COUNTED[one][n === 1 ? 0 : 1], { n });
+const SLOTS = { watcher: "asks.prog.watcher", check: "asks.prog.check", script: "asks.prog.script" } as const;
+/** A program's slot, as a sentence names it. */
+const slotSaid = (slot: string): string => (slot in SLOTS ? t(SLOTS[slot as keyof typeof SLOTS]) : slot);
 
 /** The small line of a program's block from the hub: "bash, 84 lines", or "Program, no shell, 3 arguments, one per line". */
 function codeCaption(text: string, title: string): string {
@@ -748,18 +772,18 @@ function codeCaption(text: string, title: string): string {
     } catch {
       args = Math.max(0, lines - 1);
     }
-    return `Program, no shell, ${plural(args, "argument")}`;
+    return t("asks.prog.noShell", { args: plural(args, "argument") });
   }
   const tag = /\(([^,)]+)/.exec(title)?.[1]?.trim() ?? "";
   const shell = tag.split("/").pop() ?? "";
-  return [shell, plural(lines, "line")].filter(Boolean).join(", ");
+  return [shell, plural(lines, "line")].filter(Boolean).join(t("asks.listComma"));
 }
 
 /** A program's block caption on the card: "bash, 84 lines", or "Program, no shell, 3 arguments, one per line". */
 export function programCaption(p: Program): string {
-  if (p.argv) return `Program, no shell, ${plural(p.argv.args.length, "argument")}, one per line`;
+  if (p.argv) return t("asks.prog.noShellLines", { args: plural(p.argv.args.length, "argument") });
   const shell = p.interpreter.split("/").pop() || p.interpreter;
-  return [shell, plural(p.lines, "line")].filter(Boolean).join(", ");
+  return [shell, plural(p.lines, "line")].filter(Boolean).join(t("asks.listComma"));
 }
 
 /** A time in ms, in words: "5 seconds", "1 minute", "90 seconds". */
@@ -777,7 +801,7 @@ function ProgramBlock(props: { program: Program }): JSX.Element {
   const p = () => props.program;
   return (
     <div class="akv-prog" data-slot={p().slot}>
-      <KitCode code={p().text} sub={programCaption(p())} numbered copyLabel={`Copy the ${programName(p())}`} label={`${cap1(programName(p()))}, ${plural(p().lines, "line")}, read-only`} />
+      <KitCode code={p().text} sub={programCaption(p())} numbered copyLabel={t("asks.rb.copyThe", { what: slotSaid(programName(p())) })} label={t("asks.rb.linesReadOnly", { what: cap1(slotSaid(programName(p()))), lines: plural(p().lines, "line") })} />
     </div>
   );
 }
@@ -790,7 +814,7 @@ export function usePlaceNames(): (project: string | null) => Places {
   const byNode = createMemo(() => new Map(nodes().map((n) => [str(n.id), str(n.name)])));
   const byPlace = createMemo(() => new Map(m.places().map((pl) => [str(pl.id), str(pl.name)])));
   return (pid) => {
-    const name = pid ? str(m.projects().find((x) => str(x.id) === pid)?.name) || "its project" : null;
+    const name = pid ? str(m.projects().find((x) => str(x.id) === pid)?.name) || t("asks.rb.itsProject") : null;
     return { node: (id) => byNode().get(id) || undefined, place: (id) => byPlace().get(id) || undefined, project: name };
   };
 }
@@ -807,25 +831,25 @@ const WAKES_A_DAY = 24;
 function startsWords(routine: Row, watcher: Program | undefined, at: Places): string {
   const when = (routine.when ?? {}) as Row;
   const k = str(when.kind);
-  if (k === "watch" && watcher) return `Watching with a program on ${midSentence(runsOnWords(watcher.runsOn, at))}`;
+  if (k === "watch" && watcher) return t("asks.starts.watching", { where: midSentence(runsOnWords(watcher.runsOn, at)) });
   if (k === "every") {
     const min = Math.round(Number(when.interval ?? 0) / 60000);
-    if (min >= 60 && min % 60 === 0) return min === 60 ? "Every hour" : `Every ${min / 60} hours`;
-    return min <= 1 ? "Every minute" : `Every ${min} minutes`;
+    if (min >= 60 && min % 60 === 0) return min === 60 ? t("asks.starts.hourly") : t("asks.starts.hours", { n: min / 60 });
+    return min <= 1 ? t("asks.starts.minutely") : t("asks.starts.minutes", { n: String(min) });
   }
-  if (k === "manual") return "Only when you run it";
-  if (k === "on") return `When ${str(when.event)} happens`;
+  if (k === "manual") return t("asks.starts.manual");
+  if (k === "on") return t("asks.starts.on", { event: str(when.event) });
   if (k === "at") {
     const at2 = (when.at ?? {}) as Row;
     const times = Array.isArray(at2.times) ? (at2.times as unknown[]).map(str).filter(Boolean) : [];
-    return times.length ? `Every day at ${times.join(" and ")}` : "On a schedule";
+    return times.length ? t("asks.starts.daily", { times: times.reduce((a, b) => t("asks.starts.and", { a, b })) }) : t("asks.starts.schedule");
   }
   return "";
 }
 
 const CHECK_SAYS = {
-  output: "Goes ahead when the check prints something. Skips when it prints nothing.",
-  exit_code: "Goes ahead when the check exits with 0. Skips when it exits with 1.",
+  get output() { return t("asks.check.output"); },
+  get exit_code() { return t("asks.check.exit"); },
 };
 
 /**
@@ -846,36 +870,36 @@ export function ScriptCard(props: { routine: Row; programs: Program[]; places: P
     const c = check();
     const s = script();
     const where = (p: Program) => midSentence(runsOnWords(p.runsOn, props.places));
-    if (c && s) return where(c) === where(s) ? `Runs a check, then a script, on ${where(s)}` : `Runs a check on ${where(c)}, then a script on ${where(s)}`;
-    if (s) return `Runs a script on ${where(s)}`;
-    if (c) return `Runs a check on ${where(c)}, then wakes an agent`;
-    return "Wakes an agent";
+    if (c && s) return where(c) === where(s) ? t("asks.runs.both", { where: where(s) }) : t("asks.runs.bothApart", { check: where(c), script: where(s) });
+    if (s) return t("asks.runs.script", { where: where(s) });
+    if (c) return t("asks.runs.check", { where: where(c) });
+    return t("asks.runs.agent");
   };
   const facts = (p: Program): Fact[] => {
-    const out: Fact[] = [{ k: "Runs on", v: <span class="akv-sc-on"><Ic i="i-laptop" class="ic s" />{runsOnWords(p.runsOn, props.places).words}</span> }];
+    const out: Fact[] = [{ k: t("asks.prop.runsOn"), v: <span class="akv-sc-on"><Ic i="i-laptop" class="ic s" />{runsOnWords(p.runsOn, props.places).words}</span> }];
     out.push({
-      k: "Can read",
+      k: t("asks.prog.canRead"),
       v: p.envKeys.length ? (
         <span>
           <For each={p.envKeys}>{(key, i) => <>{i() > 0 ? ", " : ""}<code>{key}</code></>}</For>
-          <span class="q">. Names only, never values</span>
+          <span class="q">{t("asks.prog.namesOnly")}</span>
         </span>
       ) : (
-        "No secrets"
+        t("asks.prog.noSecrets")
       ),
     });
-    if (p.slot === "watcher") out.push({ k: "Waits", v: `${seconds(p.debounceMs ?? 5000)} after the first line. ${p.coalesce ? "What arrives meanwhile joins the same run." : "What arrives meanwhile is dropped."}` });
-    else out.push({ k: "Stops after", v: seconds(p.timeoutMs ?? (p.slot === "check" ? 30_000 : 60_000)) });
-    if (p.argv) out.push({ k: "Folder", v: p.argv.cwd || "The routine’s own folder" });
+    if (p.slot === "watcher") out.push({ k: t("asks.prog.waits"), v: t(p.coalesce ? "asks.prog.joins" : "asks.prog.drops", { time: seconds(p.debounceMs ?? 5000) }) });
+    else out.push({ k: t("asks.prog.stopsAfter"), v: seconds(p.timeoutMs ?? (p.slot === "check" ? 30_000 : 60_000)) });
+    if (p.argv) out.push({ k: t("asks.prog.folder"), v: p.argv.cwd || t("asks.prog.ownFolder") });
     return out;
   };
   const SAYS: Record<Program["slot"], [string, () => string]> = {
-    watcher: ["Watcher", () => "Each line it prints starts a run."],
-    check: ["Check", () => `Runs before each run. ${CHECK_SAYS[check()?.mode ?? "output"]}`],
-    script: ["Script", () => "What the routine does."],
+    watcher: [t("asks.prog.watcherName"), () => t("asks.prog.watcherHow")],
+    check: [t("asks.prog.checkName"), () => t("asks.prog.checkHow", { how: CHECK_SAYS[check()?.mode ?? "output"] })],
+    script: [t("asks.prog.scriptName"), () => t("asks.prog.scriptHow")],
   };
   return (
-    <div class="akv-sc" aria-label={`The programs: ${programsWhere(props.programs, props.places)}`} role="group">
+    <div class="akv-sc" aria-label={t("asks.prog.programs", { what: programsWhere(props.programs, props.places) })} role="group">
       <For each={props.programs}>
         {(p) => (
           <section class="akv-sc-s" aria-labelledby={`${props.id}-${p.slot}`} data-slot={p.slot}>
@@ -884,17 +908,17 @@ export function ScriptCard(props: { routine: Row; programs: Program[]; places: P
               <p class="q">{SAYS[p.slot][1]()}</p>
             </div>
             <ProgramBlock program={p} />
-            <Facts facts={facts(p)} label={`${SAYS[p.slot][0]}: where it runs`} />
+            <Facts facts={facts(p)} label={t("asks.prog.whereRuns", { what: SAYS[p.slot][0] })} />
           </section>
         )}
       </For>
       <Show when={script()}>
         <section class="akv-sc-s" aria-labelledby={`${props.id}-fail`}>
           <div class="akv-sc-h">
-            <h3 id={`${props.id}-fail`}>If the script fails</h3>
+            <h3 id={`${props.id}-fail`}>{t("asks.prog.ifFails")}</h3>
           </div>
-          <Show when={onError() && str(onError()!.prompt)} fallback={<p class="akv-sc-p">It wakes nobody.</p>}>
-            <p class="akv-sc-p">{onError()!.thread ? "It wakes its thread with these words:" : "It wakes a new thread with these words:"}</p>
+          <Show when={onError() && str(onError()!.prompt)} fallback={<p class="akv-sc-p">{t("asks.prog.wakesNobody")}</p>}>
+            <p class="akv-sc-p">{onError()!.thread ? t("asks.prog.wakesThread") : t("asks.prog.wakesNew")}</p>
             <blockquote class="qt akv-sc-q">
               <Words text={str(onError()!.prompt)} id={`${props.id}-fail-w`} class="akm" />
             </blockquote>
@@ -903,16 +927,16 @@ export function ScriptCard(props: { routine: Row; programs: Program[]; places: P
       </Show>
       <section class="akv-sc-s" aria-labelledby={`${props.id}-short`}>
         <div class="akv-sc-h">
-          <h3 id={`${props.id}-short`}>In short</h3>
+          <h3 id={`${props.id}-short`}>{t("asks.prog.short")}</h3>
         </div>
         <Facts
           facts={[
-            { k: "Starts", v: startsWords(props.routine, watcher(), props.places) || "When it is set off" },
-            { k: "Check first", v: check() ? CHECK_SAYS[check()!.mode] : "None" },
-            { k: "Does", v: doesWords() },
-            { k: "Limit", v: `Up to ${perDay().toLocaleString("en-US")} ${perDay() === 1 ? "run" : "runs"} a day` },
+            { k: t("asks.prog.starts"), v: startsWords(props.routine, watcher(), props.places) || t("asks.prog.setOff") },
+            { k: t("asks.prog.checkFirst"), v: check() ? CHECK_SAYS[check()!.mode] : t("asks.w.none") },
+            { k: t("asks.prog.does"), v: doesWords() },
+            { k: t("asks.prog.limit"), v: perDay() === 1 ? t("asks.prog.perDay1") : t("asks.prog.perDay", { n: perDay() }) },
           ]}
-          label="In short"
+          label={t("asks.prog.short")}
         />
       </section>
     </div>

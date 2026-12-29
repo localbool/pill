@@ -5,14 +5,26 @@
 
 import { Show, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
+import type { Key } from "../../i18n/types";
 import { Ic } from "../../ui";
 import type { ThreadSearch } from "./useThreadSearch";
 import "./search.css";
 
+const FIND_IN = {
+  thread: "thread.search.in.thread",
+  task: "thread.search.in.task",
+  chat: "thread.search.in.chat",
+  run: "thread.search.in.run",
+  conversation: "thread.search.in.conversation",
+} as const satisfies Record<string, Key>;
+
 export interface FindBarProps {
   find: ThreadSearch;
-  /** What is searched, for the field's name: "thread", "task", "chat", "run". */
-  what?: string;
+  /** What is searched, for the field's name. */
+  what?: keyof typeof FIND_IN;
   /** `Include linked` offered (a run finds in what it drew, and has none). */
   linked?: boolean;
   /** `Tool output` offered. */
@@ -37,14 +49,20 @@ function tellHost(host: HTMLElement): void {
   if (!bars?.size) {
     host.removeAttribute("data-tf-open");
     host.style.removeProperty("--tf-h");
+    host.style.removeProperty("--tf-at");
     return;
   }
-  const tallest = Math.max(0, ...[...bars.keys()].map((b) => b.getBoundingClientRect().height));
+  const shown = [...bars.keys()].map((b) => ({ b, h: b.getBoundingClientRect().height })).filter((x) => x.h > 0);
+  const tallest = Math.max(0, ...shown.map((x) => x.h));
   // Which bars are up, by their screen (`thread`, `run`): each screen's scroller keeps clear of its own bar only
   // (Review 2b M-b; search.css).
   host.setAttribute("data-tf-open", [...new Set(bars.values())].sort().join(" "));
   // Only a bar on screen says how tall it is: one hidden under a pushed screen keeps the last height told.
-  if (tallest > 0) host.style.setProperty("--tf-h", `${Math.ceil(tallest)}px`);
+  if (!shown.length) return;
+  host.style.setProperty("--tf-h", `${Math.ceil(tallest)}px`);
+  // Where the dock stands in the screen, under a head of any height: the phone's sheet of results starts below the bar.
+  const top = host.getBoundingClientRect().top;
+  host.style.setProperty("--tf-at", `${Math.ceil(Math.max(0, ...shown.map((x) => (x.b.closest(".tf-dock")?.getBoundingClientRect().top ?? top) - top)))}px`);
 }
 
 /**
@@ -67,6 +85,9 @@ function Measured(props: { children: JSX.Element }): JSX.Element {
       const h = host;
       ro = new ResizeObserver(() => tellHost(h));
       ro.observe(el);
+      // What stands over the dock (the head's lines, a strip under it) moves the bar and never resizes it: the messages
+      // under it give that room up. By their border box, as the room kept for the bar itself is their padding.
+      for (const m of h.querySelectorAll(":scope > .msgs")) ro.observe(m, { box: "border-box" });
     }
   });
   onCleanup(() => {
@@ -84,10 +105,10 @@ function Measured(props: { children: JSX.Element }): JSX.Element {
 
 export function FindBar(props: FindBarProps): JSX.Element {
   const f = props.find;
-  const what = () => props.what ?? "thread";
+  const what = () => t(FIND_IN[props.what ?? "thread"]);
   const none = () => f.count() === "0 / 0";
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       f.step(e.shiftKey);
@@ -103,7 +124,7 @@ export function FindBar(props: FindBarProps): JSX.Element {
   return (
     <Show when={f.open()}>
       <Measured>
-      <div class="tf-bar u-on-float" role="search" aria-label={`Find in ${what()}`} data-find-skip="">
+      <div class="tf-bar u-on-float" role="search" aria-label={what()} data-find-skip="">
         <div class="tf-row">
           <Ic i="i-search" class="u-ic tf-ic" />
           <input
@@ -111,8 +132,8 @@ export function FindBar(props: FindBarProps): JSX.Element {
             class="tf-in"
             type="search"
             enterkeyhint="search"
-            aria-label={`Find in ${what()}`}
-            placeholder="Find"
+            aria-label={what()}
+            placeholder={t("thread.search.find")}
             autocomplete="off"
             autocorrect="off"
             spellcheck="false"
@@ -123,40 +144,40 @@ export function FindBar(props: FindBarProps): JSX.Element {
           />
           {/* Said aloud through the app's one announcer (shell/Announcer), never a live region beside the bar's controls. */}
           <span class="tf-n num" aria-busy={f.busy() ? "true" : undefined} data-none={none() ? "" : undefined}>
-            {f.failed() ? "Failed" : f.count()}
+            {f.failed() ? t("thread.search.failed") : f.count()}
           </span>
           <Show when={props.steps !== false}>
-            <button type="button" class="u-ib tf-b" aria-label="Older match" title="Older match (Shift+Enter)" disabled={!f.query().trim()} onClick={() => f.step(true)}>
+            <button type="button" class="u-ib tf-b" aria-label={t("thread.search.older")} title={t("thread.search.olderKey")} disabled={!f.query().trim()} onClick={() => f.step(true)}>
               <Ic i="i-upc" class="u-ic" />
             </button>
-            <button type="button" class="u-ib tf-b" aria-label="Newer match" title="Newer match (Enter)" disabled={!f.query().trim()} onClick={() => f.step(false)}>
+            <button type="button" class="u-ib tf-b" aria-label={t("thread.search.newer")} title={t("thread.search.newerKey")} disabled={!f.query().trim()} onClick={() => f.step(false)}>
               <Ic i="i-down" class="u-ic" />
             </button>
           </Show>
-          <button type="button" class="u-ib tf-b" aria-label="Close Find" title="Close (Esc)" onClick={() => f.close()}>
+          <button type="button" class="u-ib tf-b" aria-label={t("thread.search.close")} title={t("thread.search.closeKey")} onClick={() => f.close()}>
             <Ic i="i-x" class="u-ic" />
           </button>
         </div>
         <Show when={props.linked !== false || props.tools !== false || f.earlierHits() > 0 || f.switches().earlier || f.canSearchMore()}>
-          <div class="tf-opts" role="group" aria-label="Find options">
+          <div class="tf-opts" role="group" aria-label={t("thread.search.options")}>
             <Show when={props.linked !== false}>
               <button type="button" class="tf-t" aria-pressed={f.switches().linked ? "true" : "false"} onClick={() => f.toggle("linked")}>
-                Include linked
+                {t("thread.search.linked")}
               </button>
             </Show>
             <Show when={props.tools !== false}>
               <button type="button" class="tf-t" aria-pressed={f.switches().tools ? "true" : "false"} onClick={() => f.toggle("tools")}>
-                Tool output
+                {t("thread.search.tools")}
               </button>
             </Show>
             <Show when={f.earlierHits() > 0 || f.switches().earlier}>
               <button type="button" class="tf-t" aria-pressed={f.switches().earlier ? "true" : "false"} onClick={() => f.toggle("earlier")}>
-                <span class="num">{f.earlierHits()}</span> in earlier edits
+                <span class="num">{f.earlierHits()}</span> {t("thread.search.earlier")}
               </button>
             </Show>
             <Show when={f.canSearchMore()}>
               <button type="button" class="tf-t tf-more" disabled={f.busy()} onClick={() => f.searchMore()}>
-                Search more
+                {t("thread.search.more")}
               </button>
             </Show>
           </div>
@@ -173,7 +194,7 @@ export function FindButton(props: { find: ThreadSearch; class?: string }): JSX.E
     <button
       type="button"
       class={`u-ib tf-open${props.class ? ` ${props.class}` : ""}`}
-      aria-label="Find"
+      aria-label={t("thread.search.find")}
       aria-pressed={props.find.open() ? "true" : "false"}
       onClick={() => (props.find.open() ? props.find.close() : props.find.show(true))}
     >

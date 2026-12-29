@@ -16,9 +16,10 @@ import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { fakeClock, flush } from "./sidebar-pages-dom.mjs";
 import { FakeChannel } from "./sidebar-pages-port.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const code = (rel) => readFileSync(resolve(SRC, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+const code = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" }).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 
 const C = await load("views/contracts");
 const S = await load("views/sources");
@@ -756,7 +757,7 @@ const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "so
 const solid = await import(SOLID);
 
 async function compiled(rel, stubs) {
-  let text = readFileSync(resolve(SRC, rel), "utf8");
+  let text = asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
   for (const [spec, stand] of Object.entries(stubs)) {
     const re = new RegExp(`import\\s*\\{[^}]*\\}\\s*from\\s*"${spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`);
     assert.match(text, re, `${rel} imports ${spec}`);

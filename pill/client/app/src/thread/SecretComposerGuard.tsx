@@ -7,7 +7,7 @@
 import { Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { looksSecret } from "../asks/secretGuard";
-import { LOOKS_IN_THREAD, SAY } from "../asks/secretWords";
+import { GUARD as SAY, LOOKS_IN_THREAD } from "../asks/secretGuardWords";
 import { announce } from "../shell/Announcer";
 import { withoutVaultChips } from "./composerModel";
 
@@ -26,7 +26,7 @@ export function guardSecretWords(thread: string | null, text: string, open: bool
   setHeld({ thread, text });
   // Said at once by the app's announcer, every time a send is held: the guard holds two buttons, and a control in a live
   // region is never made inert behind a modal (nor the composer and pane that hold it).
-  announce(LOOKS_IN_THREAD, { urgent: true });
+  announce(LOOKS_IN_THREAD(), { urgent: true });
   focusMove(thread);
   return true;
 }
@@ -53,7 +53,7 @@ export function SecretComposerGuard(props: {
     <Show when={mine()}>
       {(h) => (
         <div class="um-secret-cg" data-thread={h().thread}>
-          <p>{LOOKS_IN_THREAD}</p>
+          <p>{LOOKS_IN_THREAD()}</p>
           <div class="um-secret-acts">
             <button
               type="button"

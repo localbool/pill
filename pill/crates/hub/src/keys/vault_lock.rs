@@ -104,6 +104,71 @@ pub(super) fn make_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// ----------------------------------------------------------------- names
+
+/// Which kept secrets' names are told where Settings' Vault is not unlocked
+/// ([`Keys::names_told`]): with a Vault password on, those the hub's socket
+/// lists (`secrets`), so never one it locks, nor one no longer kept, which it
+/// may have locked. With none on, every name.
+pub(crate) struct NamesTold(Option<HashSet<String>>);
+
+impl NamesTold {
+    /// Every name, for a reader who is told them all.
+    pub(crate) const EVERY: NamesTold = NamesTold(None);
+
+    /// No name at all, where which are locked cannot be asked.
+    pub(crate) fn none() -> NamesTold {
+        NamesTold(Some(HashSet::new()))
+    }
+
+    fn tells(&self, name: &str) -> bool {
+        self.0.as_ref().is_none_or(|told| told.contains(name))
+    }
+
+    /// Leaves out of the workspace's row the policy of each secret whose name
+    /// is not told: a policy says whose it is and what may use it besides.
+    pub(crate) fn hold_policies(&self, workspace: &mut pill_proto::Workspace) {
+        if self.0.is_none() {
+            return;
+        }
+        workspace.vault_policies.retain(|policy| self.tells(&policy.secret));
+    }
+
+    /// [`Self::hold_policies`], of the row as JSON: with none left, as one
+    /// that has none.
+    pub(crate) fn hold_policies_in(&self, workspace: &mut serde_json::Value) {
+        if self.0.is_none() {
+            return;
+        }
+        let Some(fields) = workspace.as_object_mut() else { return };
+        let Some(policies) = fields.get_mut("vault_policies").and_then(serde_json::Value::as_array_mut) else { return };
+        policies.retain(|policy| policy["secret"].as_str().is_some_and(|name| self.tells(name)));
+        if policies.is_empty() {
+            fields.remove("vault_policies");
+        }
+    }
+
+    /// Takes the name out of an event that a policy was set or let go, where
+    /// it is not told, and says that it did (`locked`). The id of the command
+    /// that did it goes too: whoever sent it chose it, and the hub's own once
+    /// had the name in them, as events kept from then still do.
+    pub(crate) fn hold_event(&self, event: &mut pill_proto::Event) {
+        if self.0.is_none() {
+            return;
+        }
+        if event.kind != pill_proto::EventKind::VaultPolicySet || event.detail["secret"].as_str().is_some_and(|name| self.tells(name)) {
+            return;
+        }
+        if let Some(detail) = event.detail.as_object_mut() {
+            detail.remove("secret");
+            detail.insert("locked".into(), serde_json::json!(true));
+        }
+        if let pill_proto::Cause::Command { id } = &mut event.cause {
+            *id = format!("locked:{}", event.seq);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ keys
 
 /// The vault's secret key: opens every item sealed to it. In memory only
@@ -536,7 +601,7 @@ fn next_generation(conn: &Connection) -> Result<i64, String> {
 }
 
 /// The generation of the lock there is now. None when no password is on.
-fn generation_of(conn: &Connection) -> Result<Option<i64>, String> {
+fn generation_of(conn: &impl super::Reads) -> Result<Option<i64>, String> {
     conn.query_row("SELECT lock_gen FROM vault_lock WHERE id = 1", [], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))
 }
 
@@ -567,7 +632,7 @@ fn burn_setup_links(conn: &Connection) -> Result<(), String> {
 }
 
 /// The vault's public key, when a password is on.
-pub(super) fn vpk_of(conn: &Connection) -> Result<Option<[u8; 32]>, String> {
+pub(super) fn vpk_of(conn: &impl super::Reads) -> Result<Option<[u8; 32]>, String> {
     let row: Option<Vec<u8>> = conn.query_row("SELECT vpk FROM vault_lock WHERE id = 1", [], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
     row.map(|bytes| bytes.try_into().map_err(|_| "keys.db: the vault's public key is not 32 bytes: refused".to_owned())).transpose()
 }
@@ -650,6 +715,21 @@ impl Keys {
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
     }
 
+    /// Which kept secrets' names are told to whoever has not unlocked
+    /// Settings' Vault.
+    pub(crate) fn names_told(&self) -> NamesTold {
+        // Whether one is on and which it locks, read as they are at one time.
+        let conn = self.conn();
+        if matches!(vpk_of(&conn), Ok(None)) {
+            return NamesTold::EVERY;
+        }
+        let told = || -> rusqlite::Result<HashSet<String>> { conn.prepare("SELECT name FROM secret WHERE vault_sealed = 0")?.query_map([], |row| row.get(0))?.collect() };
+        // Not read: none is told.
+        let mut told = told().unwrap_or_default();
+        told.retain(|name| !crate::way_in::never_listed(name) && !crate::way_in::staged_setup_secret(name));
+        NamesTold(Some(told))
+    }
+
     /// Whether the secret kept under `name` is locked by the Vault password.
     pub(crate) fn vault_sealed(&self, name: &str) -> bool {
         self.conn().query_row("SELECT vault_sealed FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().ok().flatten().is_some_and(|sealed| sealed != 0)
@@ -720,7 +800,7 @@ impl Keys {
     /// counted. `from`: where it was set, which the owner is told. Refused
     /// where one is on already.
     pub(crate) fn vault_lock_enable(&self, lock: &LockRow, infra: &HashSet<String>, from: TypedIn) -> Result<Locked, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         // What an item was sealed as before is written over where it lay,
         // never left in the file's free pages.
         let _ = conn.pragma_update(None, "secure_delete", "ON");
@@ -812,7 +892,7 @@ impl Keys {
     /// hub's needing them any more (a channel removed, its key left), set
     /// before `before`: sealing needs no password. How many.
     pub(crate) fn vault_lock_strays(&self, infra: &HashSet<String>, before: Millis) -> Result<u32, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         let Some(vpk) = vpk_of(&tx)? else { return Ok(0) };
@@ -839,7 +919,7 @@ impl Keys {
     /// `vsk` is not the key the file locks to now: nothing is sealed anew
     /// before both are known.
     pub(crate) fn vault_lock_change(&self, was: &LockRow, next: &LockRow, vsk: &VaultSecretKey) -> Result<i64, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         if generation_of(&tx)? != Some(was.lock_gen) || vpk_of(&tx)? != Some(vsk.public()) || was.vpk != vsk.public() {
@@ -870,7 +950,8 @@ impl Keys {
     /// set or changed whose backups could not be written then, or before this
     /// hub did so at all. Whether there was anything to do.
     pub(crate) fn vault_backups_refreshed(&self) -> Result<bool, String> {
-        refresh_backups(&self.conn())
+        let conn = self.conn_to_write()?;
+        refresh_backups(&conn)
     }
 
     /// Turns the Vault password off: every item back under the master key
@@ -878,7 +959,7 @@ impl Keys {
     /// every unlock ended. How many were unlocked. `was`: the lock its key
     /// was opened from, refused when it is another now.
     pub(crate) fn vault_lock_disable(&self, was: &LockRow, vsk: &VaultSecretKey, now: Millis) -> Result<u32, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         match (generation_of(&tx)?, vpk_of(&tx)?) {
@@ -921,31 +1002,31 @@ impl Keys {
     /// The notice owed under `key` is owed no more: the record has it, or
     /// never will.
     pub(crate) fn vault_notice_settled(&self, key: &str) -> Result<(), String> {
-        self.conn().execute("DELETE FROM vault_notice_owed WHERE key = ?1", [key]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+        self.conn_to_write()?.execute("DELETE FROM vault_notice_owed WHERE key = ?1", [key]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
     }
 
     /// A notice owed under `key`, as a change owes one.
     #[cfg(test)]
     pub(crate) fn owe_vault_notice(&self, key: &str, text: &str) {
-        self.conn().execute("INSERT INTO vault_notice_owed (key, text) VALUES (?1, ?2)", [key, text]).unwrap();
+        self.file().execute("INSERT INTO vault_notice_owed (key, text) VALUES (?1, ?2)", [key, text]).unwrap();
     }
 
     /// The next lock numbered from the first again, as in a `keys.db` put
     /// back from a copy made before any.
     #[cfg(test)]
     pub(crate) fn forget_vault_generations(&self) {
-        self.conn().execute("DELETE FROM meta WHERE name = ?1", [GENERATION]).unwrap();
+        self.file().execute("DELETE FROM meta WHERE name = ?1", [GENERATION]).unwrap();
     }
 
     /// As a hub from before the backups were brought up to a lock left it.
     #[cfg(test)]
     pub(crate) fn forget_vault_backups(&self) {
-        self.conn().execute("DELETE FROM meta WHERE name = ?1", [BACKUPS]).unwrap();
+        self.file().execute("DELETE FROM meta WHERE name = ?1", [BACKUPS]).unwrap();
     }
 
     #[cfg(test)]
     pub(crate) fn data_folder(&self) -> std::path::PathBuf {
-        std::path::Path::new(self.conn().path().unwrap()).parent().unwrap().to_path_buf()
+        std::path::Path::new(self.file().path().unwrap()).parent().unwrap().to_path_buf()
     }
 
     /// How many wrong passwords in a row are counted.
@@ -968,7 +1049,7 @@ impl Keys {
     /// ([`crate::vault_unlock`]).
     pub(crate) fn vault_try(&self, now: Millis) -> Result<Result<Tries, Millis>, String> {
         let failed = |err: rusqlite::Error| format!("keys.db: {err}");
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let was = tx.query_row("SELECT wrong, until FROM vault_tries WHERE id = 1", [], |row| Ok(Tries { wrong: row.get(0)?, until: row.get(1)? })).optional().map_err(failed)?.unwrap_or_default();
         let (kept, answer) = match was.wait(now) {
@@ -985,14 +1066,15 @@ impl Keys {
     /// Sets the count: none once a password was right, or what it was before
     /// a try that was never checked.
     pub(crate) fn vault_tries_are(&self, was: Tries) -> Result<(), String> {
-        write_tries(&self.conn(), was)
+        let conn = self.conn_to_write()?;
+        write_tries(&conn, was)
     }
 
     /// Counts one try of an unlock link's token before its password is
     /// checked, in one write: two tries at once never share a count. How
     /// many are left after it; none when all are spent, or it lapsed.
     pub(crate) fn intake_try(&self, digest: &str, most: u32, now: Millis) -> Result<Option<u32>, String> {
-        let conn = self.conn();
+        let conn = self.conn_to_write()?;
         let counted = conn
             .execute("UPDATE secret_intake_token SET attempts = attempts + 1 WHERE digest = ?1 AND expires_at > ?2 AND attempts < ?3", params![digest, now, most])
             .map_err(|err| err.to_string())?;
@@ -1004,7 +1086,7 @@ impl Keys {
 
     /// A try given back: its password was never checked.
     pub(crate) fn intake_try_back(&self, digest: &str) {
-        let _ = self.conn().execute("UPDATE secret_intake_token SET attempts = attempts - 1 WHERE digest = ?1 AND attempts > 0", [digest]);
+        let _ = self.conn_to_write().map(|conn| conn.execute("UPDATE secret_intake_token SET attempts = attempts - 1 WHERE digest = ?1 AND attempts > 0", [digest]));
     }
 
     /// How many tries an unlock link's token has had.
@@ -1355,6 +1437,64 @@ mod tests {
         assert!(keys.vault_sealed("GIT_KEY") && !keys.vault_sealed("NEW"));
     }
 
+    /// Where Settings' Vault is not unlocked, every name is told until a
+    /// password is on; then only one kept outside the lock, and none the hub
+    /// keeps to itself, locked or no longer kept.
+    #[test]
+    fn a_locked_items_name_is_told_by_no_policy() {
+        let dir = scratch("names-told");
+        let keys = opened(&dir);
+        let staged = format!("{}held", pill_proto::INTEGRATION_SETUP_SECRET_PREFIX);
+        for name in ["GIT_KEY", "CARD", staged.as_str()] {
+            keys.put_secret(name, "synthetic-0123", 1).unwrap();
+        }
+        let asked = ["GIT_KEY", "CARD", staged.as_str(), "GONE"];
+        let tells = |told: &NamesTold| asked.map(|name| told.tells(name));
+        assert_eq!(tells(&keys.names_told()), [true; 4]);
+        // (The staged one is left outside the lock too, as the hub's own.)
+        lock(&keys, &["GIT_KEY"]);
+        let told = keys.names_told();
+        assert_eq!(tells(&told), [true, false, false, false]);
+
+        let mut row = serde_json::json!({ "name": "A workspace", "vault_policies": [{ "secret": "CARD" }, { "secret": "GIT_KEY" }, {}] });
+        told.hold_policies_in(&mut row);
+        assert_eq!(row, serde_json::json!({ "name": "A workspace", "vault_policies": [{ "secret": "GIT_KEY" }] }));
+        let mut row = serde_json::json!({ "vault_policies": [{ "secret": "CARD" }] });
+        told.hold_policies_in(&mut row);
+        assert_eq!(row, serde_json::json!({}), "as one with none");
+
+        // An event that one was set: neither its name nor the id of the
+        // command that set it, whatever that says. One told is as it was.
+        let set = |detail: serde_json::Value, cause: serde_json::Value| -> pill_proto::Event {
+            serde_json::from_value(serde_json::json!({ "seq": 7, "rev": 3, "at": 1, "actor": { "kind": "hub" }, "cause": cause, "kind": pill_proto::EventKind::VaultPolicySet.as_str(), "row": { "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }, "detail": detail })).unwrap()
+        };
+        let by = |id: &str| serde_json::json!({ "kind": "command", "id": id });
+        let held = |told: &NamesTold, event: &pill_proto::Event| {
+            let mut event = event.clone();
+            told.hold_event(&mut event);
+            event
+        };
+        for id in ["vault-first:CARD:01JD0000000000000000000001", "01JD:policy:CARD", "mine"] {
+            let event = set(serde_json::json!({ "secret": "CARD", "cleared": false }), by(id));
+            assert_eq!(held(&told, &event), set(serde_json::json!({ "cleared": false, "locked": true }), by("locked:7")));
+        }
+        let ticked = set(serde_json::json!({ "secret": "CARD", "cleared": true }), serde_json::json!({ "kind": "tick" }));
+        assert_eq!(held(&told, &ticked), set(serde_json::json!({ "cleared": true, "locked": true }), serde_json::json!({ "kind": "tick" })));
+        let open = set(serde_json::json!({ "secret": "GIT_KEY", "cleared": false }), by("01JD:policy:GIT_KEY"));
+        assert_eq!(held(&told, &open), open);
+
+        // Told every name, nothing is changed, not even what names none; told
+        // none, not one policy is left.
+        let mut odd = serde_json::json!({ "vault_policies": [{}, { "secret": "CARD" }] });
+        let nameless = set(serde_json::json!({ "cleared": false }), by("01JD:policy:CARD"));
+        assert_eq!(held(&NamesTold::EVERY, &nameless), nameless);
+        NamesTold::EVERY.hold_policies_in(&mut odd);
+        assert_eq!(odd["vault_policies"].as_array().unwrap().len(), 2);
+        assert_eq!(tells(&NamesTold::none()), [false; 4]);
+        NamesTold::none().hold_policies_in(&mut odd);
+        assert_eq!(odd, serde_json::json!({}));
+    }
+
     /// A secret the owner had named `lease:...` before the hub kept that name
     /// for a job's leases is left out, and counted with what is.
     #[test]
@@ -1377,6 +1517,7 @@ mod tests {
         keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (_, vsk, ..) = lock(&keys, &[]);
         let before = keys.put_typed_secret_over("A", "two", 2, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(before.locked());
         assert!(keys.undo_write("A", &before).unwrap());
         assert_eq!(keys.open_vault_secret("A", &vsk).unwrap().unwrap(), (Zeroizing::new("one".to_owned()), 1));
         assert_eq!(keys.put_typed_secret("A", "three", 3, None, &typed(SecretKind::ApiKey), false).unwrap(), Some(3), "the next is newer than any before");
@@ -1390,22 +1531,22 @@ mod tests {
         keys.put_typed_secret("A", "value-a", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         keys.put_typed_secret("B", "value-b", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (row, vsk, ..) = lock(&keys, &[]);
-        keys.conn().execute("UPDATE secret SET value = (SELECT value FROM secret WHERE name = 'A') WHERE name = 'B'", []).unwrap();
+        keys.file().execute("UPDATE secret SET value = (SELECT value FROM secret WHERE name = 'A') WHERE name = 'B'", []).unwrap();
         assert!(keys.open_vault_secret("B", &vsk).is_err(), "another row's");
         assert!(keys.vault_lock_disable(&row, &vsk, 20).is_err() && keys.vault_lock_on(), "all of it or none");
         assert!(keys.vault_sealed("A"));
         // The hub holds the outer key: an inner seal moved under it is still
         // bound to its own name.
         let inner = {
-            let conn = keys.conn();
+            let conn = keys.file();
             let sealed: Vec<u8> = conn.query_row("SELECT value FROM secret WHERE name = 'A'", [], |row| row.get(0)).unwrap();
             keys.kek.open(&sealed, &seal::secret_aad("A", 1)).unwrap()
         };
         let moved = keys.kek.seal(&inner, &seal::secret_aad("B", 1)).unwrap();
-        keys.conn().execute("UPDATE secret SET value = ?1 WHERE name = 'B'", [moved]).unwrap();
+        keys.file().execute("UPDATE secret SET value = ?1 WHERE name = 'B'", [moved]).unwrap();
         assert!(keys.open_vault_secret("B", &vsk).unwrap_err().contains("another row's value"));
         // Unmarked by hand, it still gives no value: what is inside is no text.
-        keys.conn().execute("UPDATE secret SET vault_sealed = 0 WHERE name = 'A'", []).unwrap();
+        keys.file().execute("UPDATE secret SET vault_sealed = 0 WHERE name = 'A'", []).unwrap();
         assert!(!matches!(keys.try_secret_raw("A"), Ok(Some((ref v, _))) if v.contains("value-a")));
     }
 
@@ -1468,7 +1609,7 @@ mod tests {
         keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (row, key, ..) = lock(&keys, &[]);
         let another = VaultSecretKey::random().unwrap();
-        let write = |vpk: [u8; 32]| assert_eq!(keys.conn().execute("UPDATE vault_lock SET vpk = ?1", [vpk.to_vec()]).unwrap(), 1);
+        let write = |vpk: [u8; 32]| assert_eq!(keys.file().execute("UPDATE vault_lock SET vpk = ?1", [vpk.to_vec()]).unwrap(), 1);
         write(another.public());
         let was = (keys.sealed_row("A"), keys.vault_lock_row().unwrap().unwrap());
         assert_eq!(was.1.lock_gen, row.lock_gen, "the premise: the lock is the same one, by its number");
@@ -1522,6 +1663,7 @@ mod tests {
         assert_eq!(keys.secret("A").unwrap().0, "four");
         // One read while there is no lock is no locked row: put back as ever.
         let held = keys.put_typed_secret_over("A", "five", 41, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(!held.locked());
         assert!(keys.undo_write("A", &held).unwrap());
         assert_eq!(keys.secret("A").unwrap().0, "four");
     }
@@ -1553,7 +1695,7 @@ mod tests {
         assert!(!dir.join(".keys.db.fresh-0123").exists() && dir.join("keys.db").exists());
 
         // One that would not open is not looked into while it is signed in with.
-        keys.conn().execute("UPDATE secret SET value = x'00' WHERE name = 'GIT_KEY'", []).unwrap();
+        keys.file().execute("UPDATE secret SET value = x'00' WHERE name = 'GIT_KEY'", []).unwrap();
         assert_eq!(keys.vault_lock_strays(&["GIT_KEY".to_owned()].into(), 9).unwrap(), 0);
         assert!(keys.vault_lock_strays(&HashSet::new(), 9).is_err());
     }
@@ -1647,7 +1789,7 @@ mod tests {
         keys.put_typed_secret("CARD", "4242", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (row, vsk, ..) = lock(&keys, &[]);
         let inner = seal_item_v1(&row.vpk, b"4242", "CARD", 1);
-        keys.conn().execute("UPDATE secret SET value = ?1", [keys.kek.seal(&inner, &seal::secret_aad("CARD", 1)).unwrap()]).unwrap();
+        keys.file().execute("UPDATE secret SET value = ?1", [keys.kek.seal(&inner, &seal::secret_aad("CARD", 1)).unwrap()]).unwrap();
         assert_eq!(keys.open_vault_secret("CARD", &vsk).unwrap().unwrap().0.as_str(), "4242");
         let (next, _) = row.rewrap(&vsk, "another password", true, 20).unwrap();
         keys.vault_lock_change(&row, &next, &vsk).unwrap();

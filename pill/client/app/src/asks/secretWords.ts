@@ -3,6 +3,12 @@
 // about where a value goes.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import "../i18n/catalogs/en/asks";
+import { labelled } from "../i18n/join";
+import { GUARD } from "./secretGuardWords";
+export { LOOKS_IN_THREAD } from "./secretGuardWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
@@ -11,74 +17,71 @@ export type HowKept = "saved" | "replaced" | "used_saved";
 
 /** Every string the secret ask shows that takes no name. */
 export const SAY = {
-  kind: "Secret",
-  paste: "Paste the value",
-  pasteNew: "Paste the new value",
-  exists: "Saved already",
-  asked: "Asked for",
-  srHint: "Covered on screen. A screen reader still reads it aloud.",
-  noText: "The clipboard has no text to paste.",
-  whyEmpty: "Paste the value to save it.",
-  whyNew: "Paste the new value to replace the saved one.",
-  whyPick: "Pick a saved secret to use it.",
-  tooBig: "That is more than a secret holds here (64 KB). Check what was pasted.",
-  failedNew: "Your hub could not save the secret. Nothing was kept. Try again.",
-  failed: "Your hub could not save the secret. The one saved before is untouched. Try again.",
-  notSaved: "This value was not saved.",
-  move: "Move it to the secret field",
-  asWords: "Send as words",
-  moved: "Moved to the secret field. Check it, then save.",
-  howLabel: "How to answer",
-  pasteOne: "New value",
-  useSaved: "From vault",
-  locked: "Vault locked",
-  namesOnly: "Names only",
-  replaceLead: "Everything that uses it gets the new value from now on. This cannot be undone.",
-  keepSaved: "Keep the saved one",
-  replace: "Replace",
-  save: "Save secret",
-  choose: "Choose",
-  saving: "Saving",
-  replacing: "Replacing",
-  sending: "Sending",
-  inWords: "Answer in words",
-  withSecret: "Answer with a secret",
-  sendAnswer: "Send answer",
-  yourAnswer: "Your answer",
-  writeAnswer: "Write your answer",
-  answeredInWords: "You answered in words",
-  rowAnsweredInWords: "Answered in words",
-  manage: "Manage or remove saved secrets in Settings.",
-  shown: "Secret shown",
-  hidden: "Secret hidden",
-  cleared: "Cleared",
+  get kind() { return t("inbox.secret.kind"); },
+  get paste() { return t("asks.secret.paste"); },
+  get pasteNew() { return t("asks.secret.pasteNew"); },
+  get exists() { return t("asks.secret.exists"); },
+  get asked() { return t("asks.secret.asked"); },
+  get srHint() { return t("asks.secret.srHint"); },
+  get noText() { return t("asks.secret.noText"); },
+  get whyEmpty() { return t("asks.secret.whyEmpty"); },
+  get whyNew() { return t("asks.secret.whyNew"); },
+  get whyPick() { return t("asks.secret.whyPick"); },
+  get tooBig() { return t("asks.secret.tooBig"); },
+  get failedNew() { return t("asks.no.secretNone"); },
+  get failed() { return t("asks.no.secretKept"); },
+  get notSaved() { return t("asks.secret.notSaved"); },
+  get move() { return GUARD.move; },
+  get asWords() { return GUARD.asWords; },
+  get moved() { return t("asks.secret.moved"); },
+  get howLabel() { return t("asks.secret.how"); },
+  get pasteOne() { return t("asks.secret.newValue"); },
+  get useSaved() { return t("asks.secret.fromVault"); },
+  get locked() { return t("asks.lease.locked"); },
+  get namesOnly() { return t("asks.secret.namesOnly"); },
+  get replaceLead() { return t("asks.secret.replaceLead"); },
+  get keepSaved() { return t("asks.secret.keep"); },
+  get replace() { return t("asks.secret.replace"); },
+  get save() { return t("asks.secret.save"); },
+  get choose() { return t("inbox.send.choose"); },
+  get saving() { return t("asks.secret.saving"); },
+  get replacing() { return t("asks.secret.replacing"); },
+  get sending() { return t("asks.out.sending"); },
+  get inWords() { return t("asks.secret.inWords"); },
+  get withSecret() { return t("asks.secret.with"); },
+  get sendAnswer() { return t("inbox.send.answer"); },
+  get yourAnswer() { return t("asks.secret.yourAnswer"); },
+  get writeAnswer() { return t("asks.secret.write"); },
+  get answeredInWords() { return t("asks.secret.youWords"); },
+  get rowAnsweredInWords() { return t("asks.inWordsDone"); },
+  get manage() { return t("asks.secret.manage"); },
+  get shown() { return t("asks.secret.shown"); },
+  get hidden() { return t("asks.secret.hidden"); },
+  get cleared() { return t("asks.secret.cleared"); },
 } as const;
 
 /** "Kept encrypted on your hub. WHO is told …", or while a saved one is picked, its second sentence alone. */
 export const trustLine = (who: string, picking: boolean): string =>
-  `${picking ? "" : "Kept encrypted on your hub. "}${who} is told its name, never the value, and only the name is written in the thread.`;
+  t(picking ? "asks.secret.trustPick" : "asks.secret.trust", { who });
 
 /** The asker's name in the middle of a sentence: a role's own name as it is, "The assistant" from a small letter. */
 export const whoMid = (who: string): string => (/^The\s/.test(who) ? `t${who.slice(1)}` : who);
 
 /** The help under "Used as": the asker's intent, never a promise (Open point 4). */
-export const aliasHelp = (who: string): string => `The environment variable ${whoMid(who)} means to use it as. It is saved under the name above.`;
+export const aliasHelp = (who: string): string => t("asks.secret.alias", { who: whoMid(who) });
 
 /** Who gains it when a saved one is used: the asking project alone, as whatever could use it still can. "" where that is no one. */
-export const whoGains = (at: ReachAt): string => (at.own ? `${at.own} added` : at.ownPending ? "This project added" : "");
+export const whoGains = (at: ReachAt): string => (at.own ? t("asks.secret.gains", { project: at.own }) : at.ownPending ? t("asks.secret.gainsThis") : "");
 
 /** The guard's sentence in a secret part's answer bar, where words answer the ask. */
-export const looksLine = (who: string): string => `This looks like a secret. Words are kept with the ask, and ${whoMid(who)} reads them.`;
-
-/** The guard's sentence over the thread's composer, where words are a message to the thread (Hive, Step 3 ruling). */
-export const LOOKS_IN_THREAD = "This looks like a secret. Words are kept with the thread.";
+export const looksLine = (who: string): string => t("asks.secret.looks", { who: whoMid(who) });
 
 /** A name this ask's work cannot save or use (another project's, behind a wall, or refused for it already). */
-export const blockedLine = (name: string, who: string): string => `Your hub keeps ${name} for other work, so this ask cannot save or use it. ${who} has to ask for another name.`;
+export const blockedLine = (name: string, who: string): string => t("asks.secret.blocked", { name, who });
 
 /** Why the Paste button could not read the clipboard, and how to paste instead. */
 export function deniedLine(phone: boolean, mac: boolean): string {
-  return phone ? "Pasting needs your permission. Press and hold the field, then Paste." : `Pasting needs your permission. Press ${mac ? "⌘V" : "Ctrl+V"} in the field instead.`;
+  return phone ? t("asks.secret.pastePhone") : t("asks.secret.pasteKey", { key: mac ? "⌘V" : "Ctrl+V" });
 }
 
 /** Whether this device is a Mac (or an iPhone or iPad) by what the browser says of it: ⌘ in place of Ctrl. */
@@ -145,12 +148,12 @@ export function secretSpec(spec: Row | null | undefined): SecretSpec {
 }
 
 /** What each typed kind is asked as when the asker gave no words. */
-const ADD: Record<SecretSpec["kind"], string> = { generic: "", api_key: "Add the API key", password: "Add a password", totp: "Add a one-time code key", card: "Add a card", custom: "Add a secret" };
+const ADD: Record<SecretSpec["kind"], string> = { generic: "", get api_key() { return t("asks.secret.addKey"); }, get password() { return t("asks.secret.addPassword"); }, get totp() { return t("asks.secret.addTotp"); }, get card() { return t("asks.secret.addCard"); }, get custom() { return t("asks.secret.addSecret"); } };
 
 /** The part's question: the asker's `what`, or "Add the secret NAME" (or the kind's own words) when it gave none. */
 export const secretQuestion = (s: Pick<SecretSpec, "what" | "name"> & Partial<Pick<SecretSpec, "kind" | "label">>): string =>
   s.what ||
-  (s.kind === "api_key" ? `Add the API key ${s.name}` : s.kind && s.kind !== "generic" ? (s.label ? `${ADD[s.kind]}: ${s.label}` : ADD[s.kind]) : `Add the secret ${s.name}`);
+  (s.kind === "api_key" ? t("asks.secret.addKeyNamed", { name: s.name }) : s.kind && s.kind !== "generic" ? (s.label ? labelled(ADD[s.kind], s.label) : ADD[s.kind]) : t("asks.secret.addNamed", { name: s.name }));
 
 /**
  * Where it stands, for the sentences about who can use it, by project name (`secretNames.ts` `askReach` works them out
@@ -174,20 +177,20 @@ export interface ReachAt {
  * one for its owner; one kept already only gains the asking project, whatever reached it still does.
  */
 export function whoCanUse(at: ReachAt, exists: boolean): string {
-  if (exists) return at.own ? `${at.own} is added. Whatever can use it now still can.` : at.ownPending ? "This project is added. Whatever can use it now still can." : "Whatever can use it now still can.";
-  if (at.owner) return `${at.owner} only`;
-  return at.ownerPending ? "This project only" : "Every project that is not sealed";
+  if (exists) return at.own ? t("asks.secret.isAdded", { project: at.own }) : at.ownPending ? t("asks.secret.thisAdded") : t("asks.secret.still");
+  if (at.owner) return t("asks.secret.only", { project: at.owner });
+  return at.ownerPending ? t("asks.secret.onlyThis") : t("asks.secret.every");
 }
 
 /** The same, after the answer: one short sentence under the done line. */
 export function reachDone(how: HowKept, at: ReachAt): string {
-  if (how === "replaced" || how === "used_saved") return at.own ? `${at.own} can use it now.` : at.ownPending ? "This project can use it now." : "Whatever could use it still can.";
-  if (at.owner) return `${at.owner} can use it.`;
-  return at.ownerPending ? "This project can use it." : "Every project that is not sealed can use it.";
+  if (how === "replaced" || how === "used_saved") return at.own ? t("asks.secret.canNow", { project: at.own }) : at.ownPending ? t("asks.secret.thisCanNow") : t("asks.secret.stillDone");
+  if (at.owner) return t("asks.secret.can", { project: at.owner });
+  return at.ownerPending ? t("asks.secret.thisCan") : t("asks.secret.everyCan");
 }
 
 /** The done line's lead before the name: "Saved as ", "Replaced ", "Using saved ". */
-export const DONE: Readonly<Record<HowKept, string>> = { saved: "Saved as ", replaced: "Replaced ", used_saved: "Using saved " };
+export const DONE: Readonly<Record<HowKept, string>> = { get saved() { return `${t("asks.secret.savedAs")} `; }, get replaced() { return `${t("asks.secret.replaced")} `; }, get used_saved() { return `${t("asks.secret.using")} `; } };
 
 /**
  * How an answered `secret` part was kept: the hub's `how_kept`, else (a row written before it was kept) "saved" where
@@ -206,16 +209,16 @@ export function secretDoneWords(part: Row): string {
   const value = ((part.answer as Row | undefined)?.value ?? {}) as Row;
   if (str(value.kind) === "text") return SAY.rowAnsweredInWords;
   // Anything but words or a secret kept (an answer the record took some other way) says only that it was answered.
-  if (str(value.kind) !== "given") return "Answered";
+  if (str(value.kind) !== "given") return t("asks.answered");
   const name = str(value.kept) || str(((part.spec ?? {}) as Row).name);
   const how = howKeptOf(value) ?? "used_saved";
-  return name ? `${DONE[how]}${name}` : "Saved";
+  return name ? `${DONE[how]}${name}` : t("asks.saved");
 }
 
 /** The primary's words, by how the member is answering and what is picked. */
 export function primaryWords(mode: "paste" | "saved", exists: boolean, name: string, picked: string): string {
-  if (mode === "saved") return picked ? `Use ${picked}` : SAY.choose;
-  return exists ? `Replace ${name}` : SAY.save;
+  if (mode === "saved") return picked ? t("asks.secret.use", { name: picked }) : SAY.choose;
+  return exists ? t("asks.secret.replaceName", { name }) : SAY.save;
 }
 
 /** While the answer is on its way: "Saving" (a new name), "Replacing" (over a saved one), "Sending" (a saved one used). */

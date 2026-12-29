@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const W = await load("settings/placesWords");
 const TSX = source("settings/Places.tsx");
 const CSS = source("design/places2.css");
@@ -55,7 +56,12 @@ test("UX-24: an unknown system is left out, the idle field is Idle timeout (min)
   assert.doesNotMatch(TSX, /·/);
   assert.match(TSX, /"On, local only" : "On, remote"/);
   assert.equal(W.seenLabel("Offline, seen 3 min ago"), "Seen 3 min ago");
+  assert.equal(W.seenLabel("Offline, seen 13 Dec"), "Seen 13 Dec");
+  assert.equal(W.seenLabel("Offline, seen 13 Dec 2025"), "Seen 13 Dec 2025");
   assert.equal(W.seenLabel("Offline"), "");
+  // Away for its update or just after the hub's start: the State says which, as it says Offline.
+  assert.equal(W.seenLabel("Updating, seen 3 min ago"), "Seen 3 min ago");
+  assert.equal(W.seenLabel("Reconnecting"), "");
   assert.equal(W.seenLabel("12 s ago"), "12 s ago");
 });
 
@@ -75,7 +81,7 @@ test("UX-06: the machines are a list of labeled rows, never a table, and a name 
 });
 
 test("Step 4 (P2-5, Minor 10): one name for a machine everywhere but its Name field, and no \"hub on Pill hub\"", () => {
-  const places = readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8");
+  const places = source("settings/Places.tsx");
   assert.match(places, /const machineName = \(n: Row \| null \| undefined\) => \(n && str\(n\.id\) === localId\(\) \? hubLabel\(str\(n\.name\)\) : str\(n\?\.name\)\);/);
   for (const use of ["const name = () => machineName(p.n);", "label: `More for ${machineName(n)}`", "const shownName = () => machineName(n());", "const name = machineName(n);", "<b class=\"one\">{machineName(n)}</b>"]) assert.ok(places.includes(use), use);
   // The raw name only where it is edited.
@@ -83,8 +89,11 @@ test("Step 4 (P2-5, Minor 10): one name for a machine everywhere but its Name fi
   // The page's title names the hub's machine the same way.
   assert.match(places, /titleOf\(\[\.\.\.r\.nodes\(\), \.\.\.r\.places\(\)\], r\.loaded\(\), a, "Places", \(x\) => \(str\(x\.id\) === r\.localId\(\) \? hubLabel\(str\(x\.name\)\) : str\(x\.name\)\) \|\| "Machine"\)/);
   assert.doesNotMatch(places, /reach the hub on \{props\.host\}\./);
-  assert.doesNotMatch(places, /starts again only on \$\{hostName\(\)\}\./);
-  assert.doesNotMatch(places, /The hub keeps running on \$\{name\}\./);
+  // Its name only where it has one of its own: "on its own machine" otherwise.
+  assert.equal(places.split("starts again only on ${hostName()}.").length, 2);
+  assert.match(places, /onHost\(hostName\(\)\) \? `It starts again only on \$\{hostName\(\)\}\.` : "It starts again only on its own machine\."/);
+  assert.equal(places.split("The hub keeps running on ${name}.").length, 2);
+  assert.match(places, /onHost\(name\) \? ` The hub keeps running on \$\{name\}\.` : " The hub keeps running\."/);
   // A switched-off place's row says Off, as a machine's Threads does, never "0 of N active".
   assert.match(places, /value=\{threadsLabel\(\{ placeOff: acc\(\)\.state === "off", up: true,/);
   // The zero focus-outline rule: the rows draw no outline of their own.
@@ -92,10 +101,10 @@ test("Step 4 (P2-5, Minor 10): one name for a machine everywhere but its Name fi
 });
 
 test("Review 2 P2-2: the hub's machine named the same in Threads on this machine, its Isolated VM, Computer use, File access, Remote commands and Move hub", () => {
-  const places = readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8");
+  const places = source("settings/Places.tsx");
   for (const use of ["name={machineName(local())}", "<CuaMachine n={n()} name={machineName(n())}", "<FileAccessMachine n={n()} name={machineName(n())}", "<RemoteCommandsMachine n={n()} name={machineName(n())}", "<b>{str(from().name) ? hubLabel(str(from().name)) : props.host}</b>"]) assert.ok(places.includes(use), use);
   // Its Isolated VMs are an area of their own, which names it by the same `hubLabel`.
-  const vms = readFileSync(resolve(SRC, "settings/IsolatedVms.tsx"), "utf8");
+  const vms = source("settings/IsolatedVms.tsx");
   for (const use of ["str(n.id) === str(ws()?.local_node) ? hubLabel(str(n.name))", "name={`Isolated VM on ${name()}`}", "title={`Turn off Isolated VMs on ${name()}?`}"]) assert.ok(vms.includes(use), use);
   // One fallback each in Computer use, File access and Remote commands (RC-2).
   assert.equal((places.match(/const name = \(\) => props\.name \|\| str\(props\.n\.name\) \|\| "This machine";/g) ?? []).length, 3);

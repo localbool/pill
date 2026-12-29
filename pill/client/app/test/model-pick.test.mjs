@@ -8,9 +8,9 @@ import { load } from "./ts.mjs";
 const pick = await load("kit/modelPick");
 
 const ROWS = [
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-large", name: "north-large", efforts: ["low", "medium", "high", "xhigh"] },
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-small", name: "north-small", efforts: [] },
-  { harness: "codex", harnessName: "Codex", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
+  { harness: "claude-code", harnessName: "Claude", model: "north-large", name: "north-large", efforts: ["low", "medium", "high", "xhigh"] },
+  { harness: "claude-code", harnessName: "Claude", model: "north-small", name: "north-small", efforts: [] },
+  { harness: "codex", harnessName: "ChatGPT", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
   { harness: "opencode", harnessName: "OpenCode", model: "north-large", name: "north-large", provider: "OpenRouter", efforts: ["Low", "High"], state: "Sign in again" },
 ];
 const none = () => false;
@@ -50,7 +50,7 @@ test("5.4: the view it opens on, the rows each view shows, and the words where n
   assert.equal(pick.emptyWords(ROWS, pick.FAVS, ""), "No favourites yet. Star a model to keep it here.");
   assert.equal(pick.emptyWords(ROWS, "codex", " zeta "), "No model called zeta");
   assert.equal(pick.emptyWords([], "codex", ""), "No model to run");
-  assert.deepEqual(pick.harnessesOf(ROWS).map((x) => [x.id, x.name]), [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"]]);
+  assert.deepEqual(pick.harnessesOf(ROWS).map((x) => [x.id, x.name]), [["claude-code", "Claude"], ["codex", "ChatGPT"], ["opencode", "OpenCode"]]);
 });
 
 test("5.4: the box is sized to its longest view, and the dock shows for efforts or a second harness", () => {
@@ -104,7 +104,7 @@ test("5.4: names for a screen reader, the chip's words and the state's colour", 
   assert.equal(pick.rowName({ harness: "opencode", model: "openrouter/x-ai/grok-4", name: "openrouter/x-ai/grok-4" }), "Grok 4");
   assert.equal(pick.rowName({ harness: "opencode", model: "anthropic/claude-opus-5-6", name: "anthropic/claude-opus-5-6" }), "Claude Opus 5.6");
   assert.equal(pick.rowLabel(ROWS[3], true), "North Large, OpenCode, OpenRouter, Sign in again, chosen");
-  assert.equal(pick.rowLabel(ROWS[1], false), "North Small, Claude Code");
+  assert.equal(pick.rowLabel(ROWS[1], false), "North Small, Claude");
   assert.equal(pick.stateIsFault("Sign in again"), true);
   assert.equal(pick.stateIsFault("Down"), true);
   assert.equal(pick.stateIsFault("Limited"), false, "Limited passes by itself (ruling 46)");

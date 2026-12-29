@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands in for a signed-in Tailscale that shares nothing until it is told to.
+if [ -f "$HOME/.tailscale-away" ]; then
+  echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2
+  exit 1
+fi
+case "$1 $2" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"atlas.tail1a2b3.ts.net."}}' ;;
+  "serve status")
+    if [ -f "$HOME/.shared" ]; then
+      printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"atlas.tail1a2b3.ts.net:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}\n' "$(cat "$HOME/.shared")"
+    else echo '{}'; fi ;;
+  "serve --bg") echo "$3" >"$HOME/.shared"; echo "Available within your tailnet:" ;;
+  "ip -4") echo 100.101.102.103 ;;
+  *) exit 1 ;;
+esac

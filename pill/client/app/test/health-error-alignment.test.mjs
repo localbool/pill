@@ -106,9 +106,9 @@ async function addRows(app) {
     }
     const pg = pop.querySelector('.hs[aria-label=Harnesses] .n .pg');
     const li = document.createElement('li'); li.className = 'hl bad hfl'; li.dataset.fixture = 'codex';
-    const n = document.createElement('span'); n.className = 'n'; if (pg) n.append(pg.cloneNode(true)); n.append('Codex');
+    const n = document.createElement('span'); n.className = 'n'; if (pg) n.append(pg.cloneNode(true)); n.append('ChatGPT');
     const v = document.createElement('span'); v.className = 'v'; v.textContent = 'Not working';
-    const f = fix.cloneNode(true); f.setAttribute('aria-label', 'Fix Codex');
+    const f = fix.cloneNode(true); f.setAttribute('aria-label', 'Fix ChatGPT');
     const why = document.createElement('span'); why.className = 'hwy'; why.textContent = 'The provider answered 503';
     li.append(n, v, f, why);
     ul.firstElementChild ? ul.firstElementChild.after(li) : ul.append(li);
@@ -128,8 +128,8 @@ async function addLongWhy(app) {
     const pop = ${POP};
     const codex = pop.querySelector('.hl[data-fixture=codex]');
     const li = codex.cloneNode(true); li.dataset.fixture = 'longwhy';
-    const n = li.querySelector(':scope>.n'); n.lastChild.data = 'Muse Code';
-    li.querySelector(':scope>.hfx').setAttribute('aria-label', 'Fix Muse Code');
+    const n = li.querySelector(':scope>.n'); n.lastChild.data = 'Muse';
+    li.querySelector(':scope>.hfx').setAttribute('aria-label', 'Fix Muse');
     li.querySelector(':scope>.hwy').textContent = ${J(LONG_WHY)};
     codex.after(li);
     return true;

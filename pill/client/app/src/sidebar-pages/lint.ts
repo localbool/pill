@@ -1,16 +1,20 @@
-// The publish-time lint for a Page's bundle (kit: 2), as the app's tests and any client-side check run it, with the 25
+// The publish-time lint for a Page's bundle, as the app's tests and any client-side check run it, with the 25
 // rule ids of the spec (wiki `architecture/sidebar-pages` v2, section 4): the core 12, the structural 6, the SDK's
 // `clipboard-api`, then Kit 2's 6 (`kit-api`, `undeclared-port`, `port-escape`, `unlabelled-control`, `status-dot`,
 // `drag-only`: the SDK's surface, its typed ports, and what a person needs to use the Page). The hub's `sidebar_page_upsert` names its findings by the same ids (test/sidebar-views-sdk-parity
 // checks the two lists are one). test/fixtures/sidebar-pages-lint.json is written to be shared by both. Each finding
-// says what to do instead, in words an agent acts on.
+// says what to do instead, in words an agent acts on. A Page is held to the kit its hub offers (`LintOpts.kit`): where
+// that is 2, kit 3's icons, helpers and tokens are refused as any other name the kit lacks. Which kit a Page needs is
+// `kitNeeded`'s.
 //
 // It runs in time linear in the bundle: one pass splits it into tags, text, styles and scripts as the HTML parser
 // would (an unclosed `<style`, `<script` or `<!--` runs to the end once, never again for each one after it), lines are
 // found by binary search, and no rule reports more than a few findings.
 
-import { ICON_NAMES } from "./icons";
+import { ICON_NAMES, KIT_ICON_NAMES } from "./icons";
 import { BUNDLE_MOST } from "./cache";
+import { TOKEN_NAMES } from "./tokens";
+import { KIT_LEAST, KIT_VERSION } from "./types";
 
 /** The rule ids, in the spec's order: the core 12, then the structural 6, then the SDK's own, then Kit 2's 6. */
 export const RULE_IDS = [
@@ -53,8 +57,10 @@ export interface Finding {
 export const MOST_PER_RULE = 5;
 export const MOST_FINDINGS = 30;
 
+/** What each rule says, under the newest kit. */
 export const RULES: Record<Rule, string> = {
-  "raw-color": "No raw colours: use the kit's tokens (var(--u-text), var(--u-text-2), var(--u-panel), var(--u-step), var(--u-rule), var(--u-fault)). A var() fallback is drawn too: give it none, or another token.",
+  "raw-color":
+    "No raw colours: use the kit's tokens. Surfaces var(--u-ground), var(--u-panel), var(--u-step); lines var(--u-rule); words var(--u-text), var(--u-text-2), var(--u-text-3); an ink says a state, var(--u-ok), var(--u-warn), var(--u-fault), var(--u-info), var(--u-merged), var(--u-added), var(--u-deleted); an ink is for words and icons, a ground takes its tint, var(--u-tint-ok), var(--u-tint-warn), var(--u-tint-fault), var(--u-tint-info), var(--u-tint-merged), var(--u-tint-added), var(--u-tint-deleted). No other --u-* name is there, and a Page sets none of its own. A var() fallback is drawn too: give it none, or another token.",
   shadow: "No shadows: a surface is one tone step (.u-panel, var(--u-step)), never lifted.",
   gradient: "No gradients, in CSS or SVG (<linearGradient>, <radialGradient>): flat tone steps only.",
   radius: "Radii come from the kit: var(--u-r), var(--u-r-s), var(--u-r-pill), or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.",
@@ -71,19 +77,30 @@ export const RULES: Record<Rule, string> = {
   "script-src": "No script from a URL (<script src>, an SVG <script href>): the bundle is one file; put the script inline.",
   "stylesheet-link": "No <link>: put styles in a <style> block.",
   embed: "No <iframe>, <object>, <embed> or <base> in a Page.",
-  icon: `Icons are the kit's: ${ICON_NAMES.join(", ")}.`,
+  icon: `Icons are the kit's: ${KIT_ICON_NAMES.join(", ")}.`,
   "clipboard-api": "No navigator.clipboard: a View's frame has an opaque origin, so the browser refuses it (writeText and readText always fail). Copy with pill.clipboard.write(text).",
   "kit-api": "Call only what window.pill has (sidebar_page_guide declares it): there is no pill.fetch, pill.http, pill.shell or pill.window, and a Data Contract is pill.contract.call(slot, op, input?) or pill.contract.subscribe(slot, cb). A variable of the Page's own named pill reads as the SDK too: name it something else.",
   "undeclared-port": "Name a slot the View declares in contracts, as written there: lowercase letters, digits and _, starting with a letter, at most 32 characters.",
   "port-escape": "Read and write through the View's own ports (pill.contract, pill.data, pill.store, pill.actions): never pill.call of view_contract.*, view_offer.*, integration(s).*, secrets.* or sidebar_page.contract_store_* (nor their tool names, view_contract_* and the rest), and never parent/top or postMessage out of the frame.",
   "unlabelled-control": "Name every control: an icon-only button or link takes aria-label (or title); an input, select or textarea takes aria-label, a placeholder, or a <label> round it or for its id.",
-  "status-dot": "No status dots: say the state in words with .u-chip (and data-tone), so it reads without colour.",
+  "status-dot": "No status dots: say the state with a <pill-icon data-tone> and its label, or in words with .u-chip.",
   "drag-only": "Dragging needs a keyboard way too: give the draggable aria-keyshortcuts and handle keydown, or add a Move control (data-move, an aria-label that says move or reorder, or pill.menu); pill.ui.kanban does both.",
 };
 
+/** What a rule says on a hub that offers kit 2, where kit 3's words would name what is not there. */
+const KIT2_RULES: Partial<Record<Rule, string>> = {
+  "raw-color": "No raw colours: use the kit's tokens. Surfaces var(--u-ground), var(--u-panel), var(--u-step); lines var(--u-rule); words var(--u-text), var(--u-text-2); a state var(--u-ok), var(--u-fault). A --u-* name the kit lacks draws nothing, and a Page sets none of its own. A var() fallback is drawn too: give it none, or another token.",
+  icon: `Icons are the kit's: ${ICON_NAMES.join(", ")}.`,
+  "status-dot": "No status dots: say the state in words with .u-chip (and data-tone), so it reads without colour.",
+};
+
+/** What a rule says on a hub that offers `kit`. */
+export const ruleSays = (rule: Rule, kit: number = KIT_VERSION): string => (kit < 3 ? (KIT2_RULES[rule] ?? RULES[rule]) : RULES[rule]);
+
 /**
  * `window.pill` as the frame makes it (frame.ts, the guide's `declare const pill`): each member, and a namespace's own
- * members (none: a method or a value). The hub's `KIT_API` (sidebar_page_lint.rs) is the same, in the same order.
+ * members (none: a method or a value). The hub's `KIT_API` (sidebar_page_lint.rs) is the same, in the same order. The
+ * newest kit's: `KIT3_HELPERS` are not kit 2's.
  */
 export const KIT_API: Readonly<Record<string, readonly string[]>> = {
   kit: [],
@@ -108,9 +125,34 @@ export const KIT_API: Readonly<Record<string, readonly string[]>> = {
   badge: ["set", "clear"],
   discuss: [],
   charts: ["bar", "stackedBar", "line", "sparkline", "render", "readout", "format", "MAX_SERIES"],
-  ui: ["num", "windowOf", "shownColumns", "virtualTable", "kanban", "filterBar", "dataGrid", "splitPane", "diffViewer", "timeline"],
+  ui: ["num", "windowOf", "shownColumns", "virtualTable", "kanban", "filterBar", "dataGrid", "splitPane", "diffViewer", "timeline", "groupedList", "tabs", "splitButton", "checksLedger", "agentActivity", "patchViewer", "ago"],
   icons: [],
 };
+
+/** What kit 3 adds to `pill.ui`, last in `KIT_API.ui`. */
+export const KIT3_HELPERS: readonly string[] = ["groupedList", "tabs", "splitButton", "checksLedger", "agentActivity", "patchViewer", "ago"];
+
+/** The tokens kit 3 adds. */
+export const KIT3_TOKENS: readonly string[] = [
+  "--u-warn", "--u-info", "--u-merged", "--u-added", "--u-deleted", "--u-text-3",
+  "--u-tint-ok", "--u-tint-warn", "--u-tint-fault", "--u-tint-info", "--u-tint-merged", "--u-tint-added", "--u-tint-deleted",
+];
+
+/** Every token a Page may use under kit 2: the frame's own (`TOKEN_NAMES`), but what kit 3 adds. */
+export const KIT_TOKENS: readonly string[] = TOKEN_NAMES.filter((t) => !KIT3_TOKENS.includes(t));
+
+/** Kit 3's inks that have a tint for a ground. Not `--u-fault` or `--u-ok`: stock Views paint small marks with them. */
+const KIT3_INKS: readonly string[] = ["--u-warn", "--u-info", "--u-merged", "--u-added", "--u-deleted"];
+
+/** The classes kit 3's stylesheet adds. None is in a View from before it. */
+export const KIT3_CLASSES: ReadonlySet<string> = new Set([
+  "u-acts", "u-add", "u-agent", "u-agent-a", "u-agent-c", "u-agent-h", "u-agent-k", "u-agent-n", "u-agent-s", "u-ago",
+  "u-avatar", "u-bar", "u-bar-back", "u-bar-q", "u-bar-t", "u-del", "u-diffstat", "u-dim", "u-file", "u-file-b",
+  "u-file-h", "u-file-p", "u-group-b", "u-group-h", "u-group-n", "u-group-t", "u-hunk", "u-ib", "u-isec", "u-isec-h",
+  "u-isec-t", "u-ledger", "u-ln", "u-lrow", "u-lrow-d", "u-lrow-s", "u-pair", "u-pane", "u-pane-body", "u-patch",
+  "u-prose", "u-sep", "u-split-btn", "u-tabs", "u-tally", "u-tone", "u-wb", "u-wrow", "u-wrow-e", "u-wrow-m",
+  "u-wrow-t",
+]);
 
 /** What `pill.call` must never be handed from a View: the host's own contract, offer, integration and secret calls. */
 const PORT_ESCAPES = [
@@ -135,6 +177,8 @@ const SLOT = /^[a-z][a-z0-9_]{0,31}$/;
 export interface LintOpts {
   /** The View's contract slots, when it declares any: a `pill.contract` call names one of them. */
   declaredSlots?: readonly string[];
+  /** The newest kit the Page may use, its hub's: this app's own when left out. */
+  kit?: number;
 }
 
 /** `navigator.clipboard`'s own methods, reached through the global `navigator` (`window.navigator` too, `?.` or not). */
@@ -364,7 +408,7 @@ function blankComments(css: string): string {
   return out;
 }
 
-const DECL = /(^|[{;\s])(-{0,2}[a-zA-Z][a-zA-Z0-9-]*)\s*:\s*([^;{}]+)/g;
+const DECL = /(^|[{;\s])(-{0,2}[a-zA-Z][a-zA-Z0-9_-]*)\s*:\s*([^;{}]+)/g;
 
 /** Each declaration in some CSS, with its offset. A selector's pseudo-class (`a:hover {`) is not one. */
 function declarations(clean: string): { prop: string; value: string; at: number }[] {
@@ -401,6 +445,561 @@ function lineStarts(html: string): number[] {
   return out;
 }
 
+/**
+ * Every `var(--u-…)` in `text`: where it starts, and its name as written. `--U-` too, which is no token: a custom
+ * property's case counts. One whose name is not written whole (`var(--u-tint-${tone})`) is left out. The hub's
+ * `kit_vars` reads the same.
+ */
+function kitVars(text: string): { at: number; name: string }[] {
+  return [...text.matchAll(/var\([ \t\n\r\f]*(--u-[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])[ \t\n\r\f]*(?=[),])/gi)].map((m) => ({ at: m.index!, name: m[1]! }));
+}
+
+/** Whether what is at `at` is in the value of a `background` or a `background-color`, looked for a little way back. */
+function asGround(text: string, at: number): boolean {
+  const run = /[^;{}"'`<>]*$/.exec(text.slice(Math.max(0, at - 240), at))![0];
+  return /^\s*background(?:-color)?\s*:/i.test(run);
+}
+
+/** The most of a tag, of a value or of a call that {@link kit3Sign} reads at one place, and how much of it is read again where that was not its end. */
+const SIGN_LOOK_MOST = 4096;
+const SIGN_LOOK_AGAIN = 256;
+/** How many links of `a.b.c` are followed back to what it is given to. */
+const SIGN_LINKS_MOST = 8;
+
+/** The tones kit 3 adds to `data-tone`. `fault` is kit 2's too. */
+const KIT3_TONES = ["ok", "warn", "info", "merged", "muted"];
+/** The icons kit 3 adds. */
+const KIT3_ICONS = KIT_ICON_NAMES.filter((n) => !ICON_NAMES.includes(n));
+
+const isIdent = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_-]/.test(c);
+const isQuote = (c: string | undefined) => c === '"' || c === "'" || c === "`";
+
+/** Past the whitespace from `i`, and back over the whitespace before `i`. */
+function past(s: string, i: number): number {
+  while (isSpace(s[i])) i++;
+  return i;
+}
+
+function back(s: string, i: number): number {
+  while (i > 0 && isSpace(s[i - 1])) i--;
+  return i;
+}
+
+/** The run of a name's characters from `at`. */
+function runOf(s: string, at: number, name: (c: string | undefined) => boolean): string {
+  let i = at;
+  while (name(s[i])) i++;
+  return s.slice(at, i);
+}
+
+/** Each place `word` stands whole in `s`, by what its names are made of. */
+function* words(s: string, word: string, name: (c: string | undefined) => boolean): Generator<number> {
+  for (let at = s.indexOf(word); at >= 0; at = s.indexOf(word, at + word.length)) if (!name(s[at - 1]) && !name(s[at + word.length])) yield at;
+}
+
+/** Where the string a quote opens at `at` ends: past its closing quote, at the line's end where a `'` or `"` is left open, or at `stop`. */
+function stringEnd(s: string, at: number, stop: number): number {
+  for (let i = at + 1; i < stop; i++) {
+    if (s[i] === "\\") i++;
+    else if (s[i] === s[at]) return i + 1;
+    else if (s[i] === "\n" && s[at] !== "`") return i;
+  }
+  return stop;
+}
+
+/**
+ * Where the script expression from `from` ends, and whether that is its end: at the bracket that closes what it is in,
+ * or a `;`; and, unless it is a call's (`args`), at a `,` or at the end of a line that the next does not go on with.
+ */
+function exprEnd(s: string, from: number, args: boolean): { end: number; whole: boolean } {
+  const stop = Math.min(s.length, from + SIGN_LOOK_MOST);
+  let depth = 0;
+  let last = "";
+  let i = from;
+  while (i < stop) {
+    const c = s[i]!;
+    if (isQuote(c)) {
+      i = stringEnd(s, i, stop);
+      last = c;
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (!depth) return { end: i, whole: true };
+      depth--;
+    } else if (!depth && (c === ";" || (c === "," && !args))) return { end: i, whole: true };
+    else if (c === "\n" && !depth && !args && last) {
+      const next = past(s, i);
+      if (!"=?:&|+>.!".includes(last) && !(next < s.length && "?:&|+.".includes(s[next]!))) return { end: i, whole: true };
+      i = next;
+      continue;
+    }
+    if (!isSpace(c)) last = c;
+    i++;
+  }
+  return { end: stop, whole: stop === s.length };
+}
+
+/** One of `names` that a string from `from` to `to` says, or begins to where a script puts the rest after a `-` (`"chevron-" + way`). */
+function said(s: string, from: number, to: number, names: readonly string[]): string | null {
+  for (let at = from; at < to && at < s.length; at++) {
+    if (!isQuote(s[at])) continue;
+    const word = runOf(s, at + 1, isIdent);
+    const end = at + 1 + word.length;
+    const closed = isQuote(s[end]) || s[end] === "\\";
+    if (closed && names.includes(word)) return word;
+    if (!word.endsWith("-") || !(s.startsWith("${", end) || (closed && s[past(s, end + 1)] === "+"))) continue;
+    const name = names.find((n) => n.startsWith(word));
+    if (name) return name;
+  }
+  return null;
+}
+
+/** The expressions one pass looks in for `names`, each part of the Page looked in once: one inside another already read is passed over. */
+class Looks {
+  readonly names: readonly string[];
+  private read = 0;
+
+  constructor(names: readonly string[]) {
+    this.names = names;
+  }
+
+  /** What the expression from `from` says of them, and where it ends when it was read and its end was seen. */
+  at(s: string, from: number, args: boolean): { name: string | null; close: number | null } {
+    if (from < this.read) return { name: null, close: null };
+    const { end, whole } = exprEnd(s, from, args);
+    this.read = whole ? end : end - SIGN_LOOK_AGAIN;
+    return { name: said(s, from, end, this.names), close: whole ? end : null };
+  }
+
+  /** What the attribute's value from `at` says of them, looked in once too. */
+  value(s: string, at: number): string | null {
+    if (at < this.read) return null;
+    const v = valueAt(s, at);
+    const name = valueSays(s, v, this);
+    this.read = Math.max(this.read, v.to < at + SIGN_LOOK_MOST ? v.to : v.to - SIGN_LOOK_AGAIN);
+    return name;
+  }
+}
+
+/** An attribute's value, in the markup or in what a script writes; `next`: where to read on. */
+interface Value {
+  from: number;
+  to: number;
+  next: number;
+  /** The string it is in ends where it starts (`'name="' + name`): the rest of the expression, not a value. */
+  joined: boolean;
+}
+
+/** The value of an attribute from just past its `=`: its quotes escaped or not, a `${…}` in it kept whole. */
+function valueAt(s: string, at: number): Value {
+  const joined = (i: number): Value => ({ from: i, to: i, next: i, joined: true });
+  let i = past(s, at);
+  const escaped = s[i] === "\\" && isQuote(s[i + 1]);
+  if (escaped) i++;
+  if (s[i] === "`") return joined(i + 1);
+  const quote = s[i] === '"' || s[i] === "'" ? s[i]! : null;
+  if (quote) {
+    i++;
+    // Another quote ends the string only where a `+` goes on from it.
+    if (isQuote(s[i]) && (escaped || s[i] !== quote) && s[past(s, i + 1)] === "+") return joined(i + 1);
+    const on = past(s, i);
+    if (s[on] === "+") return joined(on);
+  }
+  const stop = Math.min(s.length, at + SIGN_LOOK_MOST);
+  let j = i;
+  while (j < stop) {
+    const c = s[j]!;
+    if (c === "$" && s[j + 1] === "{") {
+      j = exprEnd(s, j + 2, true).end + 1;
+      continue;
+    }
+    if (quote ? c === quote && (!escaped || s[j - 1] === "\\") : isSpace(c) || c === ">" || c === "]" || c === "\\" || isQuote(c)) return { from: i, to: quote && escaped ? j - 1 : j, next: quote ? j + 1 : j, joined: false };
+    j++;
+  }
+  const end = Math.min(j, s.length);
+  return { from: i, to: end, next: end, joined: false };
+}
+
+/** Which of `names` a value is, the whole of it. */
+function valueIs(s: string, v: Value, names: readonly string[]): string | null {
+  const whole = s.slice(v.from, v.to);
+  return !v.joined && names.includes(whole) ? whole : null;
+}
+
+/** Which of the names looked for a value says: the whole of it, or in what a script puts in it. */
+function valueSays(s: string, v: Value, looks: Looks): string | null {
+  if (v.joined) return looks.at(s, v.from, false).name;
+  return valueIs(s, v, looks.names) ?? said(s, Math.max(0, v.from - 1), v.to, looks.names);
+}
+
+/**
+ * A token of kit 3's, by its whole name wherever it is said (`var(…)`, `getPropertyValue("--u-merged")`), or one a
+ * script puts together that may be (`--u-${tone}`, `"--u-tint-" + tone`), which is not `sure`.
+ */
+function tokenSign(s: string, sure: boolean): string | null {
+  for (let at = s.indexOf("--u-"); at >= 0; at = s.indexOf("--u-", at + 4)) {
+    if (isIdent(s[at - 1])) continue;
+    const name = `--u-${runOf(s, at + 4, isIdent)}`;
+    const end = at + name.length;
+    if (KIT3_TOKENS.includes(name)) return `var(${name})`;
+    if (sure) continue;
+    const goesOn = s.startsWith("${", end) || (isQuote(s[end]) && s[past(s, end + 1)] === "+");
+    if (name.startsWith("--u-tint-") || (goesOn && KIT3_TOKENS.some((t) => t.startsWith(name)))) return `${name}…`;
+  }
+  return null;
+}
+
+/** What `setAttribute("…"` is called on, where the quoted word at `at` is the attribute it names: its name, empty when it has none. */
+function setOn(s: string, at: number): string | null {
+  if (!isQuote(s[at - 1])) return null;
+  const open = back(s, at - 1);
+  if (s[open - 1] !== "(") return null;
+  const end = back(s, open - 1);
+  const word = ["setAttribute", "toggleAttribute"].find((w) => end >= w.length && s.startsWith(w, end - w.length));
+  return word ? (objectBefore(s, end - word.length)?.name ?? "") : null;
+}
+
+const tagPart = (c: string) => isSpace(c) || isQuote(c) || "=/\\+()$".includes(c);
+const TONED = "<pill-icon data-tone>";
+
+/**
+ * What a `<pill-icon` tag has of kit 3's, from just past the word, and where to look for the next: its quotes read as
+ * HTML reads them, so a `>` or a `name=` in another attribute's value is that value's. `sure`: its name alone, written
+ * out.
+ */
+function iconTag(s: string, from: number, looks: Looks, sure: boolean): { sign: string | null; next: number } {
+  if (isIdent(s[from])) return { sign: null, next: from };
+  const stop = Math.min(s.length, from + SIGN_LOOK_MOST);
+  let i = from;
+  while (i < stop) {
+    const c = s[i]!;
+    if (c === ">") return { sign: null, next: i + 1 };
+    if (c === "$" && s[i + 1] === "{") {
+      const { end } = exprEnd(s, i + 2, true);
+      if (!sure && s.slice(i, end).includes("data-tone")) return { sign: TONED, next: end };
+      i = end + 1;
+      continue;
+    }
+    if (tagPart(c)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < stop && s[i] !== ">" && !tagPart(s[i]!)) i++;
+    const name = s.slice(start, i).toLowerCase();
+    if (!sure && name === "data-tone") return { sign: TONED, next: i };
+    const eq = past(s, i);
+    if (s[eq] !== "=") continue;
+    const value = valueAt(s, eq + 1);
+    const icon = name !== "name" ? null : sure ? valueIs(s, value, looks.names) : valueSays(s, value, looks);
+    if (icon) return { sign: `<pill-icon name="${icon}">`, next: value.next };
+    i = value.next;
+  }
+  return { sign: null, next: stop === s.length ? stop : stop - SIGN_LOOK_AGAIN };
+}
+
+/**
+ * A `<pill-icon>` tag of kit 3's: one named for an icon it adds; or, not `sure`, one a script chooses the name of, or
+ * with a tone, kit 3's alone. `lower`: the Page in lowercase, its offsets the same.
+ */
+function iconTagSign(s: string, lower: string, sure: boolean): string | null {
+  const looks = new Looks(KIT3_ICONS);
+  for (let at = lower.indexOf("<pill-icon"); at >= 0; ) {
+    const { sign, next } = iconTag(s, at + "<pill-icon".length, looks, sure);
+    if (sign) return sign;
+    at = lower.indexOf("<pill-icon", next);
+  }
+  return null;
+}
+
+/**
+ * An icon of kit 3's a script gives to something called an icon (`icon("check")`, `icon: "check"`, what
+ * `iconOf(state) {…}` answers, `h("pill-icon", { name: "check" })`), or sets as a `name`.
+ */
+function iconSign(s: string, lower: string): string | null {
+  let looks = new Looks(KIT3_ICONS);
+  for (let at = lower.indexOf("icon"), end = 0; at >= 0; at = lower.indexOf("icon", end)) {
+    end = at + 4 + runOf(s, at + 4, isJsIdent).length;
+    const quoted = isQuote(s[end]);
+    let on = past(s, end + (quoted ? 1 : 0));
+    if (!quoted && s.startsWith("?.", on)) on = past(s, on + 2);
+    let start = at;
+    while (isJsIdent(s[start - 1])) start--;
+    const before = s[start - 1];
+    let name: string | null = null;
+    if (s[on] === "(" && !quoted) {
+      const args = looks.at(s, on + 1, true);
+      name = args.name;
+      // A function of that name: what its body answers.
+      if (!name && args.close !== null && s[args.close] === ")") {
+        const body = past(s, args.close + 1);
+        if (s[body] === "{") name = looks.at(s, body + 1, true).name;
+      }
+    } else if (s[on] === "," && quoted && end === at + 4 && s.startsWith("pill-", at - 5) && isQuote(s[at - 6])) {
+      const args = looks.at(s, on + 1, true);
+      name = args.name;
+      if (!name && args.close !== null && s.slice(on, args.close).includes("data-tone")) return TONED;
+    } else if (s[on] === ":" && (quoted || (before !== "-" && before !== "."))) {
+      // Not a selector's (`.row-icon:hover`).
+      name = looks.at(s, on + 1, false).name;
+    } else if (s[on] === "=" && s[on + 1] !== "=" && s[on + 1] !== ">") {
+      name = s[on + 1] === '"' || s[on + 1] === "'" ? looks.value(s, on + 1) : looks.at(s, on + 1, false).name;
+    }
+    if (name) return `<pill-icon name="${name}">`;
+  }
+  looks = new Looks(KIT3_ICONS);
+  for (const at of words(s, "name", isIdent)) {
+    const on = past(s, at + 5);
+    if (!isQuote(s[at + 4]) || s[on] !== "," || setOn(s, at) === null) continue;
+    const { name } = looks.at(s, on + 1, true);
+    if (name) return `<pill-icon name="${name}">`;
+  }
+  return null;
+}
+
+/** The name what starts at `at` is assigned to (`const u = pill.ui`). */
+function assignedTo(s: string, at: number): string | null {
+  const eq = back(s, at);
+  if (eq < 2 || s[eq - 1] !== "=" || "=!<>".includes(s[eq - 2]!)) return null;
+  const end = back(s, eq - 1);
+  let start = end;
+  while (isJsIdent(s[start - 1])) start--;
+  return s.slice(start, end) || null;
+}
+
+/**
+ * A state said as kit 3 says it: `data-tint` or `data-spin`; `data-tone` with a tone kit 3 adds; or any tone on an icon
+ * a script makes (`const i = document.createElement("pill-icon")`, then `i`'s, close by).
+ */
+function toneSign(s: string): string | null {
+  for (const word of ["data-tint", "data-spin"]) for (const _ of words(s, word, isIdent)) return word;
+  // Where scripts make icons, by the names they give them, in order.
+  const made: { name: string; at: number }[] = [];
+  for (const at of words(s, "pill-icon", isIdent)) {
+    if (!isQuote(s[at - 1]) || !isQuote(s[at + "pill-icon".length])) continue;
+    const least = Math.max(0, at - 64);
+    let start = at - 1;
+    while (start > least && (isJsIdent(s[start - 1]) || isSpace(s[start - 1]) || s[start - 1] === "." || s[start - 1] === "(")) start--;
+    const name = assignedTo(s, start);
+    if (name) made.push({ name, at });
+  }
+  const anIcon = (name: string, at: number) => {
+    let [lo, hi] = [0, made.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (made[mid]!.at < at) lo = mid + 1;
+      else hi = mid;
+    }
+    while (lo > 0 && at - made[lo - 1]!.at < 512) if (made[--lo]!.name === name) return true;
+    return false;
+  };
+  let looks = new Looks(KIT3_TONES);
+  for (const at of words(s, "data-tone", isIdent)) {
+    const on0 = setOn(s, at);
+    if (on0 !== null && anIcon(on0, at)) return TONED;
+    const end = at + "data-tone".length;
+    const quoted = isQuote(s[end]);
+    const on = past(s, end + (quoted ? 1 : 0));
+    let tone: string | null = null;
+    if (s[on] === "=" && !quoted && s[on + 1] !== "=") tone = looks.value(s, on + 1);
+    else if (quoted && (s[on] === "," || s[on] === ":")) tone = looks.at(s, on + 1, s[on] === ",").name;
+    if (tone) return `data-tone="${tone}"`;
+  }
+  looks = new Looks(KIT3_TONES);
+  for (const at of words(s, "dataset", isJsIdent)) {
+    const m = memberAfter(s, at + "dataset".length);
+    if (!m) continue;
+    if (m.name === "tint" || m.name === "spin") return `data-${m.name}`;
+    const on = past(s, m.end);
+    if (m.name !== "tone" || s[on] !== "=" || s[on + 1] === "=") continue;
+    const of = objectBefore(s, at);
+    if (of && anIcon(of.name, at)) return TONED;
+    const tone = looks.at(s, on + 1, false).name;
+    if (tone) return `data-tone="${tone}"`;
+  }
+  return null;
+}
+
+/**
+ * How the word from `at` to `end` is reached: where the object it is a member of ends, and where what follows starts
+ * (`ui.tabs`, `ui?.tabs`, `ui["tabs"]`). Null: it stands bare, or is spread.
+ */
+function reached(s: string, at: number, end: number): { object: number; after: number } | null {
+  if (isQuote(s[at - 1]) && s[end] === s[at - 1]) {
+    const open = back(s, at - 1);
+    const close = past(s, end + 1);
+    if (s[open - 1] !== "[" || s[close] !== "]") return null;
+    let object = back(s, open - 1);
+    if (object > 1 && s.startsWith("?.", object - 2)) object = back(s, object - 2);
+    return isJsIdent(s[object - 1]) || s[object - 1] === ")" || s[object - 1] === "]" ? { object, after: close + 1 } : null;
+  }
+  const dot = back(s, at);
+  if (s[dot - 1] !== "." || s[dot - 2] === ".") return null;
+  return { object: back(s, s[dot - 2] === "?" ? dot - 2 : dot - 1), after: end };
+}
+
+/** Where the name of the object that ends at `end` stands: `ui`, or `x["ui"]`'s. */
+function objectAt(s: string, end: number): { start: number; end: number } {
+  if (s[end - 1] === "]") {
+    end = back(s, end - 1);
+    if (!isQuote(s[end - 1])) return { start: end, end };
+    end--;
+  }
+  let start = end;
+  while (isJsIdent(s[start - 1])) start--;
+  return { start, end };
+}
+
+function objectName(s: string, end: number): string {
+  const at = objectAt(s, end);
+  return s.slice(at.start, at.end);
+}
+
+/** What scripts take out of an object by its name: `ui`, or a helper with a name a Page may well have of its own. */
+interface Taken {
+  ui: boolean;
+  helper: string | null;
+}
+
+/** The helpers of kit 3's with names a Page may well have of its own. */
+const PLAIN_HELPERS = ["tabs", "ago"];
+
+/**
+ * What a Page takes apart, in `const { ui: { tabs } } = pill` (`assigned`), and in a function's one parameter
+ * (`({ tabs }) =>`, `given`). One pass, the braces of each matched as they close, so nothing is too long to be seen.
+ */
+function takenApart(s: string): { assigned: Taken; given: Taken } {
+  const assigned: Taken = { ui: false, helper: null };
+  const given: Taken = { ui: false, helper: null };
+  const open: { at: number; taken: Taken }[] = [];
+  const WORD = /[{}]|[A-Za-z0-9_$]+/g;
+  for (let m = WORD.exec(s); m; m = WORD.exec(s)) {
+    const at = m.index;
+    const word = m[0];
+    if (word === "{") open.push({ at, taken: { ui: false, helper: null } });
+    else if (word === "}") {
+      const closed = open.pop();
+      if (!closed) continue;
+      const on = past(s, at + 1);
+      const into: Taken[] = open.length ? [open[open.length - 1]!.taken] : [];
+      if (s[on] === "=" && s[on + 1] !== "=" && s[on + 1] !== ">") into.push(assigned);
+      else if (s[on] === ")") {
+        const body = past(s, on + 1);
+        if (s[back(s, closed.at) - 1] === "(" && (s[body] === "{" || s.startsWith("=>", body))) into.push(given);
+      }
+      for (const t of into) {
+        t.ui ||= closed.taken.ui;
+        t.helper ??= closed.taken.helper;
+      }
+    } else if (open.length && (word === "ui" || PLAIN_HELPERS.includes(word))) {
+      const end = at + word.length;
+      const quoted = isQuote(s[at - 1]) && s[end] === s[at - 1] ? 1 : 0;
+      const next = s[past(s, end + quoted)];
+      const before = s[back(s, at - quoted) - 1];
+      if (!(next === "," || next === "}" || next === ":" || next === "=") || before === ":" || before === "=" || before === ".") continue;
+      const { taken } = open[open.length - 1]!;
+      if (word === "ui") taken.ui = true;
+      else taken.helper ??= word;
+    }
+  }
+  return { assigned, given };
+}
+
+/** A helper of kit 3's said as `pill.ui.` and its name, in brackets or with `?.` too. */
+function saidHelper(s: string): string | null {
+  const ofPill = (h: string, at: number) => {
+    const by = reached(s, at, at + h.length);
+    const ui = by && objectAt(s, by.object);
+    const pill = ui && s.slice(ui.start, ui.end) === "ui" ? reached(s, ui.start, ui.end) : null;
+    return !!pill && objectName(s, pill.object) === "pill";
+  };
+  for (const h of KIT3_HELPERS) for (const at of words(s, h, isJsIdent)) if (ofPill(h, at)) return `pill.ui.${h}`;
+  return null;
+}
+
+/**
+ * A helper of kit 3's a Page may reach. Five have names no Page has by chance: each counts wherever it is said. `tabs`
+ * and `ago` are names stock Views give functions of their own, so each counts as `ui`'s (or as what the Page named
+ * `pill.ui`), taken out of an object, or, where the Page hands `ui` on as a value, called on anything, since who took
+ * it is not followed.
+ */
+function helperSign(s: string): string | null {
+  for (const h of KIT3_HELPERS) if (!PLAIN_HELPERS.includes(h)) for (const _ of words(s, h, isJsIdent)) return `pill.ui.${h}`;
+  const { assigned, given } = takenApart(s);
+  let value = assigned.ui || given.ui;
+  const named = new Set(["ui"]);
+  for (const at of words(s, "ui", isJsIdent)) {
+    const m = reached(s, at, at + 2);
+    if (!m || memberAfter(s, m.after) || s[past(s, m.after)] === "[") continue;
+    value = true;
+    // `const u = window.pill.ui`: from where the whole of it starts, a few links back at most (each `ui` of
+    // `ui.1.ui.1.…` looks again).
+    let start = m.object - objectName(s, m.object).length;
+    for (let n = 0; n < SIGN_LINKS_MOST; n++) {
+      const o = objectBefore(s, start);
+      if (!o || o.start >= start) break;
+      start = o.start;
+    }
+    const name = assignedTo(s, start);
+    if (name) named.add(name);
+  }
+  const taken = assigned.helper ?? (value ? given.helper : null);
+  if (taken) return `{ ${taken} }`;
+  const called = (at: number) => {
+    const on = past(s, at);
+    return s[on] === "(" || (s.startsWith("?.", on) && s[past(s, on + 2)] === "(");
+  };
+  for (const h of PLAIN_HELPERS) {
+    for (const at of words(s, h, isJsIdent)) {
+      const m = reached(s, at, at + h.length);
+      if (!m) continue;
+      if (named.has(objectName(s, m.object))) return `pill.ui.${h}`;
+      const by = memberAfter(s, m.after);
+      if (value && (called(m.after) || (by && ["call", "apply", "bind"].includes(by.name) && called(by.end)))) return `.${h}(`;
+    }
+  }
+  return null;
+}
+
+/** The Page in lowercase, its offsets the same. */
+const lowered = (html: string) => html.replace(/[A-Z]+/g, (w) => w.toLowerCase());
+
+/**
+ * What a Page says that is kit 3's and nothing else: a token by its whole name, a class, a `<pill-icon>`'s own `name`,
+ * or `pill.ui.` and a helper. A hub that offers kit 2 refuses a Page for one of these, and no other. The hub's
+ * `kit3_sure_sign` finds the same.
+ */
+export function kit3SureSign(html: string): string | null {
+  const cls = () => {
+    for (const m of html.matchAll(/(?<![A-Za-z0-9_-])u-[A-Za-z0-9_-]*/g)) if (KIT3_CLASSES.has(m[0])) return `.${m[0]}`;
+    return null;
+  };
+  return tokenSign(html, true) ?? cls() ?? iconTagSign(html, lowered(html), true) ?? saidHelper(html);
+}
+
+/**
+ * The first thing of kit 3's a Page is found to use: a sure sign, else one it leans on, which may be the Page's own (a
+ * tone, an icon or a token put together by a script, a helper through another name). One look at the text, comments and
+ * scripts too, linear in it. The hub's `kit3_sign` finds the same. What only running the Page tells (`ICON[state]`,
+ * `pill.ui[name]`) the hub's smoke check refuses.
+ */
+export function kit3Sign(html: string): string | null {
+  const sure = kit3SureSign(html);
+  if (sure) return sure;
+  const lower = lowered(html);
+  return tokenSign(html, false) ?? iconTagSign(html, lower, false) ?? iconSign(html, lower) ?? toneSign(html) ?? helperSign(html);
+}
+
+/**
+ * The kit a Page needs on a hub that offers `offered`: 3 when it uses anything of kit 3's, else 2. Where kit 3 is
+ * offered any sign of it counts: a 3 too many keeps the Page from an older app until it updates; a 2 too many draws it
+ * broken there. Where it is not, only a sure sign does. The hub's `kit_needed` answers the same.
+ */
+export function kitNeeded(html: string, offered: number = KIT_VERSION): number {
+  return (offered >= 3 ? kit3Sign(html) : kit3SureSign(html)) === null ? KIT_LEAST : 3;
+}
+
 const LOCATION = /\blocation\s*(?:\.\s*(?:reload|assign|replace)\s*\(|(?:\.\s*(?:href|pathname|search|protocol|host|hostname|port|origin))?\s*=(?!=))/g;
 
 /** Whether the `location` at `at` in `js` is the document's own (not a property of something else, not a new name). */
@@ -412,6 +1011,7 @@ function ownLocation(js: string, at: number): boolean {
 
 /** Lints a Page's `index.html`. An empty list is a Page the kit accepts. */
 export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
+  const kit = opts.kit ?? KIT_VERSION;
   const found: Finding[] = [];
   const seen = new Set<string>();
   const per = new Map<Rule, number>();
@@ -436,7 +1036,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     if (seen.has(key)) return;
     seen.add(key);
     per.set(rule, (per.get(rule) ?? 0) + 1);
-    found.push({ rule, message: extra ? `${RULES[rule]} ${extra}` : RULES[rule], line, excerpt: ex });
+    found.push({ rule, message: extra ? `${ruleSays(rule, kit)} ${extra}` : ruleSays(rule, kit), line, excerpt: ex });
   };
   const result = () => found.sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
 
@@ -445,6 +1045,16 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
 
   const doc = parse(html);
   if (!doc.content) add("empty", 0, html.trim().slice(0, 120) || "(nothing)");
+
+  /** The kit's tokens used in `text`, held to `raw-color`: a name the kit lacks, and an ink of kit 3's as a ground. */
+  const tokens = (text: string, where: (i: number) => number) => {
+    if (full("raw-color") || !/var\(/i.test(text)) return;
+    for (const v of kitVars(text)) {
+      if (full("raw-color")) return;
+      if (!KIT_TOKENS.includes(v.name) && !(kit >= 3 && KIT3_TOKENS.includes(v.name))) add("raw-color", where(v.at), `var(${v.name})`, `No token named "${v.name}": it draws nothing.`);
+      else if (KIT3_INKS.includes(v.name) && asGround(text, v.at)) add("raw-color", where(v.at), `background: var(${v.name})`, `An ink is for words and icons; a ground takes its tint, var(${v.name.replace("--u-", "--u-tint-")}).`);
+    }
+  };
 
   // CSS: each style block, and each style attribute (its references read).
   const css: Part[] = [...doc.styles];
@@ -459,12 +1069,15 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (full("external-url")) break;
       add("external-url", where(m.index!), m[0]);
     }
+    tokens(clean, where);
     for (const d of declarations(clean)) {
       if (done()) return result();
       const at = where(d.at);
       const v = d.value.replace(/!important\s*$/i, "").trim();
       const said = `${d.prop}: ${v}`;
       const fallbacks = unvar(v);
+      // The kit's own tokens are the app's to set.
+      if (d.prop.startsWith("--u-")) add(/^--u-r(?:-s|-pill)?$/.test(d.prop) ? "radius" : /^--u-(?:sans|mono|fs|fs-input)$/.test(d.prop) ? "font" : "raw-color", at, said);
       if (!full("shadow") && ((/^(?:box-shadow|-webkit-box-shadow|text-shadow)$/.test(d.prop) && !/^none$/i.test(v)) || (d.prop === "filter" && /drop-shadow\s*\(/i.test(v)))) add("shadow", at, said);
       if (!full("gradient") && /(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(v)) add("gradient", at, said);
       if (!full("radius") && /^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/.test(d.prop) && !v.split(/\s+\/\s+|\s+/).every((x) => RADIUS_OK.test(x))) add("radius", at, said);
@@ -486,7 +1099,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     if (EMBEDS.has(t.name)) add("embed", t.at, `<${t.name}>`);
     if (t.name === "pill-icon") {
       const n = t.attrs.find((a) => a.name === "name")?.value ?? "";
-      if (!ICON_NAMES.includes(n)) add("icon", t.at, `<pill-icon name="${n}">`, n ? `No icon named "${n}".` : "Name the icon.");
+      if (!(kit >= 3 ? KIT_ICON_NAMES : ICON_NAMES).includes(n)) add("icon", t.at, `<pill-icon name="${n}">`, n ? `No icon named "${n}".` : "Name the icon.");
     }
     if (t.name === "meta" && t.attrs.some((a) => a.name === "http-equiv" && a.value.trim().toLowerCase() === "refresh")) add("external-url", t.at, '<meta http-equiv="refresh">');
     for (const a of t.attrs) {
@@ -497,6 +1110,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (PAINT_ATTRS.has(a.name) && !PAINT_OK.test(a.value.trim())) add("raw-color", a.at, `${a.name}=${a.raw}`);
       if (URL_ATTRS.has(a.name) && !/^\s*data:/i.test(a.value) && !/https?:\/\//i.test(a.raw) && /(?:^|[\s,])(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\//.test(a.value)) add("external-url", a.at, `${a.name}="${a.raw}"`);
       if (WORD_ATTRS.has(a.name) && EMOJI.test(a.value)) add("emoji", a.at, a.value.slice(0, 40));
+      if (a.name !== "style") tokens(a.value, () => a.at);
     }
   }
 
@@ -514,6 +1128,8 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     scan("shadow", /(?:boxShadow|textShadow)\s*=|(?:box|text)-shadow\s*:/g);
     scan("gradient", /(?:linear|radial|conic)-gradient\s*\(|create(?:Linear|Radial|Conic)Gradient\s*\(/g);
     scan("clipboard-api", CLIPBOARD_API);
+    // The styles it writes use the kit's tokens too.
+    tokens(blankJs(s.text, true), (i) => s.at + i);
     for (const m of s.text.matchAll(LOCATION)) {
       if (full("external-url")) break;
       if (ownLocation(s.text, m.index!)) add("external-url", s.at + m.index!, m[0]);
@@ -534,7 +1150,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     if (m) add("emoji", t.at, text.slice(Math.max(0, m.index - 20), m.index + 20));
   }
 
-  if (!done()) kit2(doc, add, opts.declaredSlots);
+  if (!done()) kit2(doc, add, kit, opts.declaredSlots);
 
   return result();
 }
@@ -698,7 +1314,7 @@ interface DotTag {
  * Kit 2's six rules, as the hub's `Kit2` reads them: the SDK's surface and its ports (each script), the controls a
  * person needs named, status dots, and dragging with no keyboard way. Each finding points where the hub's does.
  */
-function kit2(doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => void, declaredSlots?: readonly string[]): void {
+function kit2(doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => void, kit: number, declaredSlots?: readonly string[]): void {
   // The page's own classes that draw a dot: a rule whose selectors are each one class alone.
   const dotClasses = new Set<string>();
   for (const part of doc.styles) {
@@ -748,7 +1364,7 @@ function kit2(doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => voi
       if (!inner.length) continue;
       const n = memberAfter(code, m.end);
       if (!n) continue;
-      if (!inner.includes(n.name)) {
+      if (!inner.includes(n.name) || (kit < 3 && m.name === "ui" && KIT3_HELPERS.includes(n.name))) {
         later.push(["kit-api", s.at + at, `pill.${m.name}.${n.name}`]);
         continue;
       }

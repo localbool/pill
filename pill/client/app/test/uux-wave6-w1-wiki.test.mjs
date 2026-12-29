@@ -15,14 +15,16 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 const wikiCss = read("wiki/wiki.css");
 const wikiBody = read("wiki/WikiBody.tsx");
 const words = read("md/Words.tsx");
 const mermaid = read("wiki/Mermaid.tsx");
+const look = read("wiki/diagramLook.ts");
 const kitCode = read("kit/Code.tsx");
 const sprite = read("design/sprite.svg");
 
@@ -135,6 +137,7 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
   const controls = words.slice(words.indexOf("function CodeControls"), words.indexOf("export function markCode"));
   assert.match(controls, /<WrapButton wrapped=\{on\} onToggle=\{toggle\} \/>/);
   assert.match(controls, /<CopyButton text=\{[^}]*\} label="Copy code" say=\{props\.say\} \/>/);
+  assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.copyCode": "Copy code"/);
   // Wrap is kept by the block's place, and said again on every paint.
   assert.match(mark, /block\.toggleAttribute\("data-wrap", wrapped\)/);
   assert.doesNotMatch(mark.replace(/runWithOwner\(owner, \(\) => render\(/, ""), /\brender\(/);
@@ -170,10 +173,11 @@ test("Wiki 2: Copy answers in the button itself: a check, a polite \"Copied\", a
   assert.equal(say.COPIED, "Copied");
   assert.equal(say.AFTER_MS, 2000);
   assert.equal(say.COPY_FAILED, "Copying did not work. Select it and copy by hand.");
+  assert.deepEqual([say.copiedWord(), say.copyFailedWord()], [say.COPIED, say.COPY_FAILED], "as Copy says them, in English");
   const copy = kitCode.slice(kitCode.indexOf("export function CopyButton"), kitCode.indexOf("export interface CodeProps"));
   // The one toast is the failure's, before the success path starts.
   assert.equal((copy.match(/toast\(/g) ?? []).length, 1);
-  assert.ok(copy.indexOf("toast(COPY_FAILED)") < copy.indexOf("setDone(true)"));
+  assert.ok(copy.indexOf("toast(copyFailedWord())") < copy.indexOf("setDone(true)"));
   assert.match(copy, /aria-live="polite"/);
   assert.match(copy, /done\(\) \? "i-check" : "i-copy"/);
   for (const id of ["i-copy", "i-check"]) assert.match(sprite, new RegExp(`<symbol id="${id}"`));
@@ -204,7 +208,7 @@ test("Wrap: a toggle beside Copy, pressed when on, its icon the sprite's; Copy c
   has(rule(wikiCss, ".wk .wk-md.pz-w [data-markdown=code-header]>.u-code-ctl"), "display", "inline-flex");
   // A Copy given \`say\` draws no live region of its own.
   const copy = kitCode.slice(kitCode.indexOf("export function CopyButton"), kitCode.indexOf("export interface CodeProps"));
-  assert.match(copy, /if \(props\.say\) props\.say\(COPIED\);\s*else setSaid\(COPIED\);/);
+  assert.match(copy, /if \(props\.say\) props\.say\(copiedWord\(\)\);\s*else setSaid\(copiedWord\(\)\);/);
   assert.match(copy, /<Show when=\{!props\.say\}>\s*<span class="u-sr" role="status" aria-live="polite">/);
 });
 
@@ -220,6 +224,7 @@ test("Wiki 2: a wide table scrolls inside its own frame, never the page", () => 
   has(rule(wikiCss, ".wk .wk-md.pz-w .pz-tw [data-markdown=th]"), "color", "var(--u-text-2)");
   // The box takes the keyboard only once it is wider than the pane, named as a table (shared with replies).
   assert.match(words, /export function focusScroller\(box: HTMLElement, name = "Scrollable table"\)/);
+  assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.scrollableTable": "Scrollable table"/);
 });
 
 test("Wiki 2: a picture and a diagram sit in the flat panel frame; a wide diagram scrolls inside it, and opens larger", () => {
@@ -241,8 +246,8 @@ test("Wiki 2: a picture and a diagram sit in the flat panel frame; a wide diagra
   // Drawn in the frame's colours: its ground the frame's surface, a node one step up (a callout's frame says its own).
   assert.match(mermaid, /const surf = read\("--wk-dia-surf, var\(--u-panel, var\(--panel\)\)"/);
   assert.match(mermaid, /const fill = read\("--wk-dia-fill, var\(--u-control, var\(--control\)\)"/);
-  for (const k of ["background", "clusterBkg", "edgeLabelBackground", "tertiaryColor"]) assert.match(mermaid, new RegExp(`\\n\\s+${k}: surf,`), k);
-  for (const k of ["mainBkg", "primaryColor", "noteBkgColor", "actorBkg"]) assert.match(mermaid, new RegExp(`\\n\\s+${k}: fill,`), k);
+  for (const k of ["background", "clusterBkg", "edgeLabelBackground", "tertiaryColor"]) assert.match(look, new RegExp(`\\n\\s+${k}: surf,`), k);
+  for (const k of ["mainBkg", "primaryColor", "noteBkgColor", "actorBkg"]) assert.match(look, new RegExp(`\\n\\s+${k}: fill,`), k);
   assert.match(rule(wikiCss, ".wk .wk-mmd"), /--wk-dia-surf:var\(--u-panel\);--wk-dia-fill:var\(--u-control\)/);
   // What the shipped tests read stays: the figure's state and the picture's name.
   assert.match(mermaid, /class="wk-blk wk-mmd" data-state=\{state\(\)\.s\}/);
@@ -361,6 +366,7 @@ const marks = await load("attach/entityMarks", {
   "../sync": `const status = () => ({ member: ${JSON.stringify(ME)} }), the = () => ({ row: (kind, id) => (kind === "member" && id === ${JSON.stringify(ME)} ? { name: "Mara Lind" } : null) });`,
   "../thread/composerModel": "const KIND_WORDS = { item: 'Task', thread: 'Thread' };",
   "../route": "const go = (to) => (globalThis.__wentTo ??= []).push(to);",
+  "../views/ViewIcon": "const onOwnIcons = () => {}, ownIconNode = () => null;",
 });
 
 test("Wiki 3: the kind person is read from a hub link (person or member, a member's id); tasks and threads as before", () => {

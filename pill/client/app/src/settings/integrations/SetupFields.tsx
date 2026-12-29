@@ -14,8 +14,9 @@
 //
 // Nothing here is drawn that the manifest does not say: a sign-in with no inputs draws none.
 
-import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { Field, Fold, Facts, Seg, Select, SetupWait, Spin } from "../../kit";
 import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
@@ -24,6 +25,10 @@ import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
 import type { Setup } from "./SetupSheet";
 import type { Level, RawInput, RawOption, RawWay } from "./types";
+import { localeNow } from "../../i18n/current";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { colon } from "../commas";
 
 // ------------------------------------------------------------------ words
 
@@ -33,20 +38,22 @@ const COMMON = new Set("Company Server Site Subdomain Username Email Organizatio
 export const noun = (label: string): string => (COMMON.has(label.split(/[\s-]/)[0] ?? "") ? label.charAt(0).toLowerCase() + label.slice(1) : label);
 /** "a" or "an", by how the word is written. */
 export const an = (word: string): string => (/^[aeiou]/i.test(word) ? "an" : "a");
+/** The word with "a" or "an" before it; alone in a language that has neither. */
+export const withAn = (word: string): string => (localeNow() === "en" ? `${an(word)} ${word}` : word);
 /** An address without its scheme or a slash at its end. */
 export const bare = (address: string): string => address.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
 
 /** An input's label as it is shown: "Username (optional)" where it may be left empty. */
 export const labelOf = (d: RawInput): string => {
   const l = d.label ?? d.name;
-  return d.required === false && !/\(optional\)$/i.test(l) ? `${l} (optional)` : l;
+  return d.required === false && !/\(optional\)$/i.test(l) ? t("settingsInline.setupFields.optional", { l }) : l;
 };
 /** Its label without "(optional)", for a sentence. */
 const plainLabel = (d: RawInput): string => (d.label ?? d.name).replace(/\s*\(optional\)$/i, "");
 /** What a page whose address waits on an empty field says in its link's place ("Type the subdomain above first."), else "". */
 export const waitsOn = (url: string | undefined, fields: readonly RawInput[], values: Readonly<Record<string, string>>): string => {
   const d = fields.find((f) => (url?.includes(`{${f.name}}`) || url?.includes(`{${f.name}.`)) && !values[f.name]);
-  return d ? `Type the ${noun(plainLabel(d))} above first.` : "";
+  return d ? t("settingsInline.setupFields.typeAboveFirst", { noun: noun(plainLabel(d)) }) : "";
 };
 
 /** A way's flow, as one of the ten kinds where it is one. */
@@ -75,7 +82,7 @@ export function quietWay(ways: readonly RawWay[] | null | undefined): { main: Ra
 /** "Use a session string": the other way, as an action. */
 export const useWay = (w: RawWay): string => {
   const n = noun(w.name ?? "");
-  return `Use ${an(n)} ${n}`;
+  return t("settingsInline.setupFields.use", { n: withAn(n) });
 };
 
 /** The other way in, one quiet line of words to press; `back`, over its own form, the way back. */
@@ -121,7 +128,7 @@ export function WaysChoice(props: { ways: readonly RawWay[]; label: string; valu
           fallback={
             <>
               <Select
-                aria-label={`${props.label}: ${name()}`}
+                aria-label={`${props.label}${colon()}${name()}`}
                 aria-describedby={`${kid}-h`}
                 value={props.value}
                 options={props.ways.map((w) => ({ value: w.id ?? "", name: w.name ?? "" }))}
@@ -165,7 +172,7 @@ export function stepsOf(fields: readonly RawInput[], secrets: readonly RawInput[
 /** What making an input is called: the manifest's own words, else "Create a token". */
 const makeTitle = (d: RawInput): string => {
   const what = noun(plainLabel(d));
-  return d.create_label ?? `Create ${an(what)} ${what}`;
+  return d.create_label ?? t("settingsInline.setupFields.create", { what: withAn(what) });
 };
 
 /** How an input with no page of its own is come by ("In Flighty on your iPhone, ..."): with a page, its step says it. */
@@ -204,15 +211,15 @@ export function tidyValue(d: RawInput, raw: string, domain?: string): string {
 
 /** What stops the sheet at a field, in words; "" when it is fine. */
 export function fieldMiss(d: RawInput, v: string): string {
-  if (!v) return d.required === false ? "" : d.type === "select" ? `Choose ${an(noun(plainLabel(d)))} ${noun(plainLabel(d))}.` : `Type the ${noun(plainLabel(d))}.`;
-  if (d.type === "email" && !/^\S+@\S+\.\S+$/.test(v)) return "Type the whole address, with the part after the @.";
+  if (!v) return d.required === false ? "" : d.type === "select" ? t("settingsInline.setupFields.choose", { noun: withAn(noun(plainLabel(d))) }) : t("settingsInline.setupFields.type", { noun: noun(plainLabel(d)) });
+  if (d.type === "email" && !/^\S+@\S+\.\S+$/.test(v)) return t("settingsInline.setupFields.typeWholeAddressPartAfter");
   // An address is https alone, as the record's own `check_url_field` takes it: never http:, ftp:, javascript: or another.
-  if (d.type === "url" && !/^https:\/\/[^\s/?#]/i.test(v)) return "Use an address that starts with https://.";
-  if ((d.type === "url" || d.type === "host") && /\s/.test(v)) return "An address has no spaces.";
+  if (d.type === "url" && !/^https:\/\/[^\s/?#]/i.test(v)) return t("settingsInline.setupFields.useAddressStartsHttps");
+  if ((d.type === "url" || d.type === "host") && /\s/.test(v)) return t("settingsInline.setupFields.addressHasNoSpaces");
   if (d.pattern && d.type !== "select") {
     try {
       // Matched whole, as the hub's own check matches it (`^(?:pattern)$`).
-      if (!new RegExp(`^(?:${d.pattern})$`).test(v)) return `That does not look like ${an(noun(plainLabel(d)))} ${noun(plainLabel(d))}.`;
+      if (!new RegExp(`^(?:${d.pattern})$`).test(v)) return t("settingsInline.setupFields.doesNotLookLike", { noun: withAn(noun(plainLabel(d))) });
     } catch {
       // A pattern that is not one: nothing is checked against it.
     }
@@ -224,12 +231,12 @@ export function fieldMiss(d: RawInput, v: string): string {
 export function secretMiss(d: RawInput, v: string, who: string, lone: boolean): string {
   const what = noun(plainLabel(d));
   const short = lone ? (what.split(" ").pop() ?? what) : what;
-  if (!v.trim()) return d.required === false ? "" : `${/password/i.test(what) ? "Type" : "Paste"} the ${short} first.`;
+  if (!v.trim()) return d.required === false ? "" : t(/password/i.test(what) ? "settingsInline.setupFields.pasteFirst.yes" : "settingsInline.setupFields.pasteFirst.no", { short });
   // Only a manifest's own `min` says how short is too short: a real password may be short.
-  if (d.min && v.length < d.min) return lone ? `That is too short to be ${an(who)} ${who} ${short}.` : `That is too short to be ${an(what)} ${what}.`;
+  if (d.min && v.length < d.min) return lone ? t("settingsInline.setupFields.tooShort", { who: withAn(who), short }) : t("settingsInline.setupFields.tooShort2", { what: withAn(what) });
   if (d.pattern) {
     try {
-      if (!new RegExp(d.pattern).test(v)) return lone ? `That does not look like ${an(who)} ${who} ${short}.` : `That does not look like ${an(what)} ${what}.`;
+      if (!new RegExp(d.pattern).test(v)) return lone ? t("settingsInline.setupFields.doesNotLookLike2", { who: withAn(who), short }) : t("settingsInline.setupFields.doesNotLookLike3", { what: withAn(what) });
     } catch {
       // As for a field.
     }
@@ -335,7 +342,7 @@ export function Inputs(props: InputsProps): JSX.Element {
   const keyDown = (el: HTMLElement) =>
     el.addEventListener("keydown", (e) => {
       const k = e as KeyboardEvent;
-      if (k.key === "Enter" && !k.shiftKey && !k.isComposing && el.tagName === "INPUT") {
+      if (k.key === "Enter" && !k.shiftKey && !isImeComposing(k) && el.tagName === "INPUT") {
         k.preventDefault();
         props.onEnter?.();
       }
@@ -383,17 +390,19 @@ export function Inputs(props: InputsProps): JSX.Element {
     const d = p.d;
     const port = d.port!;
     let input: HTMLInputElement | HTMLTextAreaElement | undefined;
+    // Said once the field is there, and again as the language changes: a ref itself reads nothing.
+    createEffect(() => t("settingsInline.setupFields.portOf", { label: plainLabel(d) }), (label) => input?.setAttribute("aria-label", label));
     const portMiss = () => {
       const v = (props.values()[port.name] ?? "").trim();
-      return /^\d{1,5}$/.test(v) && +v > 0 && +v < 65536 ? "" : "Type a port number.";
+      return /^\d{1,5}$/.test(v) && +v > 0 && +v < 65536 ? "" : t("settingsInline.setupFields.typePortNumber");
     };
     const typed = <Typed d={d} />;
-    order.push({ d: { name: port.name, label: "Port" }, miss: portMiss, say: (t) => setErr(port.name, t), focus: () => input?.focus({ preventScroll: true }), el: () => input });
+    order.push({ d: { name: port.name, get label() { return t("settingsInline.setupFields.port"); } }, miss: portMiss, say: (t) => setErr(port.name, t), focus: () => input?.focus({ preventScroll: true }), el: () => input });
     return (
       <div class="um-int-hp">
         {typed}
         <Field
-          label="Port"
+          label={t("settingsInline.setupFields.port")}
           value={props.values()[port.name] ?? ""}
           error={err(port.name) || undefined}
           mono
@@ -403,7 +412,6 @@ export function Inputs(props: InputsProps): JSX.Element {
             keyDown(el);
             el.setAttribute("inputmode", "numeric");
             el.setAttribute("maxlength", "5");
-            el.setAttribute("aria-label", `${plainLabel(d)} port`);
           }}
           onInput={(v) => {
             touched.add(port.name);
@@ -504,7 +512,7 @@ export function Inputs(props: InputsProps): JSX.Element {
         {/* Read before it is pasted, as a page's note is. Said over the permissions instead where it has those. */}
         <Show when={d !== made() && pagelessNote(d)}>{(note) => <p class="um-int-say">{note()}</p>}</Show>
         <SealedSecretField
-          name={`${plainLabel(d)} for ${props.name}`}
+          name={t("settingsInline.setupFields.for", { plainLabel: plainLabel(d), name: props.name })}
           placeholder={d.placeholder ?? (p.label ? plainLabel(d) : undefined)}
           busy={props.busy}
           statusError={err(d.name) || undefined}
@@ -554,7 +562,7 @@ export function Inputs(props: InputsProps): JSX.Element {
                 <span class="um-int-link-p">{linkLabel(href()).path}</span>
               </span>
               <Ic i="i-open" class="u-ic" />
-              <span class="u-sr">, {p.step.title}, opens in a new tab</span>
+              <span class="u-sr">{t("settingsInline.setupFields.opensNewTab", { title: p.step.title })}</span>
             </a>
           )}
         </Show>
@@ -567,7 +575,7 @@ export function Inputs(props: InputsProps): JSX.Element {
   /** "Give it these permissions": the level, and what to tick on the vendor's page for that level. */
   const permsStep = () => {
     const p = perms();
-    return p ? props.can("Give it these permissions", (l) => p[l] ?? []) : null;
+    return p ? props.can(t("settingsInline.setupFields.giveThesePermissions"), (l) => p[l] ?? []) : null;
   };
 
   /** The key those permissions are for, where no page makes it: how it is made is said over them, so "it" is the key. */
@@ -600,7 +608,7 @@ export function Inputs(props: InputsProps): JSX.Element {
         out.push(
           <li>
             <div>
-              <Sealed d={key} label="Paste it here" lone />
+              <Sealed d={key} label={t("settingsInline.setupFields.pasteHere")} lone />
             </div>
           </li>,
         );
@@ -614,7 +622,7 @@ export function Inputs(props: InputsProps): JSX.Element {
             <span class="um-int-k">{s.title}</span>
             <Where step={s} />
             <div class="um-int-group">
-              <For each={s.inputs}>{(d) => control(d, only ? "Paste it here" : undefined)}</For>
+              <For each={s.inputs}>{(d) => control(d, only ? t("settingsInline.setupFields.pasteHere") : undefined)}</For>
             </div>
           </div>
         </li>,
@@ -675,8 +683,8 @@ export function Inputs(props: InputsProps): JSX.Element {
     clear: () => handles.forEach((h) => h.clear(false)),
     account: () => bare(value(props.way.account_from ?? fields().find((d) => d.type === "email")?.name)),
     host: server,
-    testSays: () => (lone() ? `Testing the ${keyWord()} with ${props.who}.` : server() ? `Signing in to ${server()}.` : `Testing the sign-in with ${props.who}.`),
-    failSays: () => (lone() ? `${props.who} did not accept the ${keyWord()}.` : `${server() || props.who} did not accept that sign-in.`),
+    testSays: () => (lone() ? t("settingsInline.setupFields.testing", { keyWord: keyWord(), who: props.who }) : server() ? t("settingsInline.setupFields.signing", { server: server() }) : t("settingsInline.setupKinds.testingSign", { who: props.who })),
+    failSays: () => (lone() ? t("settingsInline.setupFields.didNotAccept", { who: props.who, keyWord: keyWord() }) : t("settingsInline.setupFields.didNotAcceptSign", { server: server() || props.who })),
   });
 
   const list = createMemo(() => stepItems());
@@ -704,7 +712,7 @@ export function Inputs(props: InputsProps): JSX.Element {
         </Show>
         <For each={loose()}>{(d) => control(d)}</For>
         <Show when={secrets().length && fixed().length}>
-          <Fold summary="Server settings">
+          <Fold summary={t("settingsInline.setupFields.serverSettings")}>
             <Facts facts={fixed()} />
           </Fold>
         </Show>
@@ -719,7 +727,7 @@ export function Inputs(props: InputsProps): JSX.Element {
 export function Wait(props: { children: JSX.Element; label?: string; quiet?: boolean }): JSX.Element {
   return (
     <p class="um-int-wait">
-      <Show when={props.quiet} fallback={<Spin label={props.label ?? "Waiting"} />}>
+      <Show when={props.quiet} fallback={<Spin label={props.label ?? t("settingsInline.places.waiting")} />}>
         <span class="u-spin" aria-hidden="true">
           <i />
         </span>
@@ -733,10 +741,11 @@ export function Wait(props: { children: JSX.Element; label?: string; quiet?: boo
 export const INSTALL_LONG_MS = 45_000;
 
 /**
- * What a first setup on a machine may take. Said only of an install that has proved slow (`INSTALL_SLOW_MS`). The
- * machine's name is kept on one line ("Studio server" never parts over two) unless it is as long as a line itself.
+ * What a setup on a machine may take, the first there or a tool put back. Said only of an install that has proved slow
+ * (`INSTALL_SLOW_MS`). The machine's name is kept on one line ("Studio server" never parts over two) unless it is as
+ * long as a line itself.
  */
-export const setupHint = (hostName: string): string => `First-time setup on ${hostName.length > 24 ? hostName : hostName.replace(/ /g, "\u00a0")} may take a few minutes.`;
+export const setupHint = (hostName: string): string => t("settingsInline.setupFields.mayTakeFewMinutes", { hostName: hostName.length > 24 ? hostName : hostName.replace(/ /g, "\u00a0") });
 
 /**
  * A slow install's wait. Slower still, its title says "Still setting up", heard once too: the words change in place, so
@@ -747,13 +756,13 @@ export const setupHint = (hostName: string): string => `First-time setup on ${ho
  */
 export function SlowSetup(props: { x: Setup; name?: string }): JSX.Element {
   const [long, setLong] = createSignal(false, { ownedWrite: true });
-  const title = (still: boolean) => `${still ? "Still setting" : "Setting"} up ${props.name ?? props.x.entry.name}`;
-  const t = setTimeout(() => {
+  const title = (still: boolean) => t(still ? "settingsInline.setupFields.stillSettingUp.yes" : "settingsInline.setupFields.stillSettingUp.no", { name: props.name ?? props.x.entry.name });
+  const one = setTimeout(() => {
     setLong(true);
     // By its own words: `long()` still reads false here, as a write is seen only once it is flushed.
     props.x.say(title(true));
   }, INSTALL_LONG_MS);
-  onCleanup(() => clearTimeout(t));
+  onCleanup(() => clearTimeout(one));
   let panel: HTMLElement | undefined;
   onSettled(() => {
     panel?.scrollIntoView({ block: "nearest" });
@@ -770,7 +779,7 @@ export function SlowSetup(props: { x: Setup; name?: string }): JSX.Element {
 export function SettingUp(props: { x: Setup; name?: string; own?: boolean; quiet?: JSX.Element; children: JSX.Element }): JSX.Element {
   return (
     <Show when={props.x.installing()} fallback={props.children}>
-      <Show when={props.x.installSlow()} fallback={props.own ? props.children : (props.quiet ?? <Wait label="Setting up">Setting up…</Wait>)}>
+      <Show when={props.x.installSlow()} fallback={props.own ? props.children : (props.quiet ?? <Wait label={t("settingsInline.harnesses.settingUp")}>{t("settingsInline.setupKinds.settingUp")}</Wait>)}>
         <SlowSetup x={props.x} name={props.name} />
       </Show>
     </Show>

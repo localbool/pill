@@ -199,7 +199,7 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
   }
 });
 
-test("the composer's sync (no test hooks): never asked for where the hub offers no part of it; where it does, after the first wave, with the words typed before it carried", { timeout: 240_000 }, async (t) => {
+test("the composer's sync (no test hooks): never asked for where the hub offers no part of it; where it does, first of all that comes after the launch, with the words typed before it carried", { timeout: 240_000 }, async (t) => {
   const SYNC = /\/composerSync-/;
   const was = process.env.PILL_DEMO_HUB_ENV;
   const env = was ? JSON.parse(was) : {};
@@ -214,6 +214,7 @@ test("the composer's sync (no test hooks): never asked for where the hub offers 
   }
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete globalThis.__PILL_TEST__" });
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
     const launch = async () => {
       await app.run("(window.__old = true, location.hash = '#/', setTimeout(() => location.reload(), 0), true)").catch(() => {});
       await app.until("!window.__old && !!document.querySelector('.home-th .cmp [contenteditable]')", 30_000);
@@ -235,10 +236,12 @@ test("the composer's sync (no test hooks): never asked for where the hub offers 
     await app.run("(document.querySelector('.home-th .cmp [contenteditable]').focus(), true)");
     await app.send("Input.insertText", { text: "Typed before it came" });
     assert.deepEqual((await asked()).filter((r) => SYNC.test(r.file)), [], "not as the first screen is drawn");
-    await app.until(`${ASKED}.some((r) => ${SYNC}.test(r.file))`, 60_000);
+    await app.until(`[${SYNC}, /\\/thread-/, /\\/frame-/].every((name) => ${ASKED}.some((r) => name.test(r.file) && r.file.endsWith('.js')))`, 60_000);
     const all = await asked();
-    const at = (name) => all.find((r) => name.test(r.file) && r.file.endsWith(".js"))?.at;
-    assert.ok(at(SYNC) > at(/\/frame-/), `asked for at ${Math.round(at(SYNC))} ms, the frame's at ${Math.round(at(/\/frame-/))}`);
+    const at = (name) => Math.round(all.find((r) => name.test(r.file) && r.file.endsWith(".js")).at);
+    const { first } = await app.run("window.__launch");
+    assert.ok(at(SYNC) > first + LAUNCH_MS, `asked for at ${at(SYNC)} ms, the first screen drawn at ${Math.round(first)}`);
+    for (const name of [/\/thread-/, /\/frame-/]) assert.ok(at(SYNC) < at(name), `asked for at ${at(SYNC)} ms, ${name} at ${at(name)}`);
     const end = Date.now() + 15_000;
     const carried = () => rows(app.hub, "composer_draft").some((r) => r.words === "Typed before it came");
     while (!carried() && Date.now() < end) await new Promise((r) => setTimeout(r, 200));

@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ids::{AskId, AttachmentId, JobId, Millis, NodeId, ProjectId, RoutineId, RunId, ThreadId};
+use crate::ids::{AskId, AttachmentId, JobId, Millis, NodeId, ProjectId, RoutineId, RunId, ThreadId, TurnId};
 use crate::routine_script::{GateEvaluation, GateMode, RoutineScript, RoutineWatchReport};
 use crate::transcript::{EntryBody, MessageFrom};
 
@@ -211,12 +211,19 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// folder on macOS too where a run asks for it
 /// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
 /// without it is never sent one: an older node would drop the ask and, on
-/// macOS, run the tool in its owner's own home.
+/// macOS, run the tool in its owner's own home. A Telegram sign-out alone
+/// still goes to an older Mac: it only removes the kept session and runs
+/// nothing in any `HOME`
+/// ([`crate::integrations_exec::IntegrationOp::needs_isolate_home_feature`]).
 /// `integration_run_folder`: the node starts a run in the folder it names,
 /// the calling thread's own or one its profile keeps
 /// ([`crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]). A node
 /// without it is never sent one: an older node would run the tool in its
 /// throwaway folder.
+/// `integration_home_secret_files`: the node writes a profile's kept secret
+/// to a file under the profile's own `HOME` where a run asks for it
+/// ([`crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]). A
+/// node without it is never handed one.
 /// `integration_oauth_device`: the node signs a profile in, and out, with
 /// OAuth's device grant itself and keeps the token there
 /// ([`crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]). A node
@@ -239,6 +246,12 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// piece at a time
 /// ([`crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
 /// A node without it is asked for 8 MiB at most, and never for a piece.
+/// `integration_exec_input_files`: the node puts files of the calling
+/// thread's in a run's own folder before its program starts, those past
+/// 4 MiB staged a piece at a time first
+/// ([`crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]). A
+/// node without it is never sent any: an older node would drop them and run
+/// the program in an empty folder.
 /// `integration_appdrop`: the node reads an AppDrop build offline and
 /// uploads it with a one-time token on its driver's stdin alone, to
 /// `https://appdrop.app` alone
@@ -351,12 +364,14 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EXEC_STDIN_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE,
+    crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE,
     HUB_COMPACT_FEATURE,
     crate::integrations_exec::INTEGRATION_APPDROP_FEATURE,
     REMOTE_JOB_FEATURE,
     crate::integrations_exec::INTEGRATION_GIT_TOKEN_FEATURE,
     crate::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE,
     crate::terminal::TERMINAL_PTY_FEATURE,
+    crate::terminal::TERMINAL_CLIPBOARD_FEATURE,
     TOOL_RESULT_IMAGES_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE,
     crate::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE,
@@ -369,7 +384,9 @@ pub const WIRE_FEATURES: &[&str] = &[
     OAUTH_CALLBACK_ACK_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
     crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE,
+    crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
+    crate::verification::VERIFICATION_REQUIRED_FEATURE,
 ];
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
@@ -713,6 +730,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
 /// with the rest), and
+/// [`crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`] where it can
+/// hold a browser for such a call, and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]
 /// where it can open a terminal for an owner's sign-in, and
@@ -721,10 +740,12 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
 /// where `pill-printenv` is beside it, and
 /// [`crate::vault::VAULT_CARD_FILL_FEATURE`],
-/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
+/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`],
+/// [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
 /// [`crate::vault::VAULT_SYNC_FEATURE`] on a machine of the owner's, never
-/// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A hub knows both: it takes
+/// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A
+/// hub knows both: it takes
 /// either from a node's hello ([`known_features`]); one left out here is
 /// dropped from every hello, and the hub tells a machine that says it to
 /// update.
@@ -745,9 +766,11 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+    crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE,
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,
+    crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE,
     crate::vault::VAULT_FILL_FRAME_HOST_FEATURE,
     crate::vault::VAULT_SYNC_JIT_FEATURE,
 ];
@@ -1099,6 +1122,12 @@ pub enum NodeFrame {
     /// the hub sends it only to the screens that have that thread open,
     /// and keeps it nowhere. Sent only when both have `computer_use`.
     CuaPip(crate::cua::CuaPipFrameEvent),
+    /// A thread's turn fails on an account its person must verify, with the
+    /// one-time address to do it at: said only of an account of their own,
+    /// told on only to the screens that have the thread open, and written
+    /// nowhere. Sent only to a hub that says
+    /// [`crate::verification::VERIFICATION_REQUIRED_FEATURE`].
+    VerificationRequired(crate::verification::VerificationRequiredFrame),
     /// A thread here asks another machine's computer use through the hub
     /// ([`crate::remote_cua`]). Answered with [`HubFrame::CuaRpcReply`].
     /// Sent only when both say [`crate::remote_cua::REMOTE_CUA_FEATURE`].
@@ -1514,6 +1543,11 @@ pub struct Hello {
     /// before, or one with no such folder to say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// The person's home folder on its machine, which `~/` is in every path
+    /// it reads or says. The hub takes it only as
+    /// [`crate::home_folder::home_ok`] does. None from a node from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl Hello {
@@ -1937,6 +1971,12 @@ pub enum TurnMark {
         /// than this field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<TurnGrant>,
+        /// The record's turn the hub started it for ([`StartTurn::turn_id`]):
+        /// a mark sent again after another turn began is known for its own
+        /// turn's. Absent for a turn the node began by itself, and from a
+        /// node older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
     },
     Ended {
         outcome: TurnOutcome,
@@ -1958,6 +1998,10 @@ pub enum TurnMark {
         /// absent, otherwise and from a node older than this field.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         prompt_persisted: bool,
+        /// The record's turn it ends, as at its start. Absent for a turn the
+        /// node began by itself, and from a node older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
     },
 }
 
@@ -3470,11 +3514,11 @@ pub struct VaultCardFilled {
     pub error: Option<String>,
 }
 
-/// One field of a vaulted login to type into a page: the field's value as
-/// the hub opened it (a TOTP code computed there, never the seed), for
-/// this fill alone, and the HTTPS origins the page must be on. The node
-/// fills only where the live page's origin is one of `origins` (or shares
-/// its registrable domain), in a secure context; else it refuses
+/// One field of a vaulted login to type into a page, or with `cua` into
+/// whatever computer use names: the field's value as the hub opened it (a
+/// TOTP code computed there, never the seed), for this fill alone. A page
+/// is filled only in a secure context, and only where `allow_domains` and
+/// `origins` say, each when it names any; else the node refuses
 /// (`origin_mismatch`). Dropped at once; `Debug` never prints it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct VaultLoginFill {
@@ -3483,11 +3527,16 @@ pub struct VaultLoginFill {
     pub login: String,
     pub field: crate::vault::LoginField,
     pub value: String,
-    /// `https://host` each: where the login may be filled.
+    /// `https://host` each: the login's own sites, or one's registrable
+    /// domain, the only ones it is filled on. None named: any secure page,
+    /// sent so only to a node that says
+    /// [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`] (an older one refuses
+    /// it).
     pub origins: Vec<String>,
-    /// Its policy's narrowing (VS-1 P2-7): when any are named, the live
-    /// page's host is one of these or under one, besides being on
-    /// `origins`; never widened to a registrable domain.
+    /// The only sites its owner lets it be filled on (VS-1 P2-7): when any
+    /// are named, the live page is on `https://` and its host is one of
+    /// these or under one, besides being on `origins`; never widened to a
+    /// registrable domain. Never beside `cua`, which is on no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3502,6 +3551,10 @@ pub struct VaultLoginFill {
     /// would pass it over and fill another frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_host: Option<String>,
+    /// Typed by computer use, into what this names, and into no page. Sent
+    /// only to a node that says [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cua: Option<crate::vault::VaultLoginCuaTarget>,
 }
 
 impl Drop for VaultLoginFill {
@@ -4683,6 +4736,16 @@ pub struct StartTurn {
     /// [`HUB_COMPACT_FEATURE`]; left out by an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<CompactTurn>,
+}
+
+impl StartTurn {
+    /// The record's turn this starts, as the hub named it in [`Self::id`]
+    /// (`turn:<thread>:<turn>:<message>`). None for one of no turn of the
+    /// record's (a compaction of an idle thread), or whose id does not say.
+    pub fn turn_id(&self) -> Option<TurnId> {
+        let turn = self.id.strip_prefix("turn:")?.split(':').nth(1)?;
+        TurnId::parse(turn).ok()
+    }
 }
 
 /// What a hub-initiated compaction turn ([`StartTurn::compact`]) asks.
@@ -5991,6 +6054,14 @@ pub struct FolderPage {
     /// that does not know the word, which listed everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folders_only: Option<bool>,
+    /// A thread's own listing, held to its places, left out an entry of this
+    /// folder for its name or what it is (a key, a login), never which:
+    /// what copies a folder whole refuses it rather than hand on part of it.
+    /// Never set for what a sealed compartment hides, which is never told
+    /// of. For the hub alone, which passes it on to nobody; left out by an
+    /// older node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 
 /// Why a listing or a read failed, when the system says so: a volume gone,
@@ -6518,14 +6589,16 @@ pub fn write_path_refused(path: &str) -> Option<&'static str> {
     write_path_refused_as(path, false)
 }
 
-/// As [`write_path_refused`], for a folder files land in (a pull's
-/// destination): a thread's own folder in Pill's state
-/// (`~/.pill/node/threads/<thread>`) may be that folder itself, as files
-/// land inside it. Nothing else is let through: `~/.pill`, `threads`, a
-/// name no thread goes by, and all [`write_path_refused`] refuses are
-/// refused as it refuses them. The crate's own: a single file saved is
-/// held to [`write_path_refused`] alone.
-pub(crate) fn write_folder_refused(path: &str) -> Option<&'static str> {
+/// As [`write_path_refused`], for a folder that what is changed lies or
+/// lands in, never changed itself: a sandbox pull's destination, and on a
+/// node the folder an agent makes, moves or deletes something in. A
+/// thread's own folder in Pill's state (`~/.pill/node/threads/<thread>`)
+/// may be that folder. Nothing else is let through: `~/.pill`, `threads`,
+/// a name no thread goes by, and all [`write_path_refused`] refuses are
+/// refused as it refuses them. Whose thread's folder it is, is for the
+/// caller to hold. What is itself saved, made, moved or deleted is held to
+/// [`write_path_refused`] alone.
+pub fn write_folder_refused(path: &str) -> Option<&'static str> {
     write_path_refused_as(path, true)
 }
 
@@ -9527,6 +9600,18 @@ mod tests {
         assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE) && known_features().contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE));
     }
 
+    /// A node says it puts files in a run's own folder
+    /// (`itm_01MAV1TTW6DE80AX90GWEYV67J`), so the hub sends it `input_files`
+    /// and never sends any to a node from before.
+    #[test]
+    fn a_node_says_it_puts_files_in_a_runs_folder() {
+        use crate::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+        assert_eq!(INTEGRATION_EXEC_INPUT_FILES_FEATURE, "integration_exec_input_files");
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE) && !HOST_FEATURES.contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE), "every node says it, whatever its machine");
+        assert!(known_features().contains(&INTEGRATION_EXEC_INPUT_FILES_FEATURE));
+        assert_eq!(crate::version::intersect_features(&known_features(), &[INTEGRATION_EXEC_INPUT_FILES_FEATURE]), [INTEGRATION_EXEC_INPUT_FILES_FEATURE]);
+    }
+
     /// AWS IAM Identity Center (`itm_01M9ZZE2QN5EVTEHCRPE7KBVWX`): a node
     /// says it signs in itself, so the hub sends it a run that carries
     /// `aws_sso`; a GovCloud or China portal is refused on both sides.
@@ -10143,12 +10228,13 @@ mod tests {
                 update: None,
                 tool_catalogs: Vec::new(),
                 threads_dir: None,
+                home: None,
             }),
             NodeFrame::Entry(piece.clone()),
             NodeFrame::Entry(EntryFrame {
                 entry: None,
                 open: false,
-                turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("why".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }),
+                turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("why".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }),
                 ..piece.clone()
             }),
             NodeFrame::Entry(EntryFrame {
@@ -10183,7 +10269,7 @@ mod tests {
                 open: false,
                 entry: None,
                 detail: None,
-                turn: Some(TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+                turn: Some(TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
                 ask: None,
                 retract: false,
             }),
@@ -10242,6 +10328,13 @@ mod tests {
             }),
             NodeFrame::SignInLink(SignInLinkFrame { id: "sign-in:a".into(), account: "gemini".into(), link: "https://p.invalid/sign-in".into(), code: Some("AB-12".into()) }),
             NodeFrame::SignInEnded(SignInEndedFrame { id: "sign-in:a".into(), account: "gemini".into(), failed: Some("refused".into()) }),
+            NodeFrame::VerificationRequired(crate::verification::VerificationRequiredFrame {
+                thread: thread(),
+                harness: "antigravity".into(),
+                reason: "Verify your account to continue.".into(),
+                verification_url: "https://accounts.google.com/v3/signin/continue?plt=a".into(),
+                credentials_cleared: true,
+            }),
             NodeFrame::Changes(ChangesFrame {
                 id: "c".into(),
                 thread: thread(),
@@ -10350,6 +10443,7 @@ mod tests {
                 failure: ReadFailure::default(),
                 truncated: None,
                 folders_only: None,
+                withheld: true,
             }),
             NodeFrame::FolderPage(FolderPage {
                 id: "l4".into(),
@@ -11272,7 +11366,8 @@ mod tests {
         let plain = serde_json::to_value(ListFolder { id: "l".into(), path: "/".into(), unrestricted: true, ..ListFolder::default() }).unwrap();
         assert!(plain.get("folders_only").is_none() && plain.get("thread").is_none(), "{plain}");
         let page = serde_json::to_value(FolderPage { id: "l".into(), path: "/".into(), ..FolderPage::default() }).unwrap();
-        assert!(page.get("folders_only").is_none(), "{page}");
+        assert!(page.get("folders_only").is_none() && page.get("withheld").is_none(), "{page}");
+        assert!(!serde_json::from_value::<FolderPage>(page).unwrap().withheld, "an older node says nothing of it");
         let search = serde_json::to_value(SearchFiles { id: "s".into(), folder: "/".into(), query: "x".into(), ..SearchFiles::default() }).unwrap();
         assert!(search.get("thread").is_none(), "{search}");
         assert!(WIRE_FEATURES.contains(&FILES_FOLDER_POLICY_FEATURE) && known_features().contains(&FILES_FOLDER_POLICY_FEATURE));
@@ -11521,6 +11616,8 @@ mod tests {
             format!("/home/ardud/.pill/node/threads/{t}/a/b"),
             format!("/root/.pill/node/threads/{t}"),
             format!("/Users/ana/.pill/node/threads/{t}/."),
+            format!("/Users/ana/.pill/hub/local-node/data/threads/{t}"),
+            format!("~/.pill/hub/local-node/data/threads/{t}/out"),
             "/srv/work/app".into(),
             "~/projects/app".into(),
         ] {
@@ -11533,6 +11630,9 @@ mod tests {
             "/Users/ana/.pill/node/threads/".into(),
             "~/.pill/node/threads/not-a-thread".into(),
             "~/.pill/node/threads/thr_short".into(),
+            "~/.pill/hub/local-node/data".into(),
+            "~/.pill/hub/local-node/data/threads".into(),
+            format!("~/.pill/node/threads/{t}/.pill-overlays"),
             format!("~/.pill/node/threads/{t}/../thr_01JD0000000000000000000002"),
             format!("~/.pill/node/threads/{t}/.."),
             format!("~/.pill/node/threads/{t}/.ssh"),
@@ -11921,11 +12021,30 @@ mod tests {
             target: Some("T1".into()),
             selector: None,
             frame_host: None,
+            cua: None,
         });
         let text = serde_json::to_string(&fill).unwrap();
-        assert!(text.starts_with(r#"{"frame":"vault_login_fill","#), "{text}");
+        assert!(text.starts_with(r#"{"frame":"vault_login_fill","#) && !text.contains("cua"), "an older node reads what it did: {text}");
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), fill);
         assert!(!format!("{fill:?}").contains("hunter2"));
+        // Typed by computer use: on no page, and on no site.
+        let typed = HubFrame::VaultLoginFill(VaultLoginFill {
+            id: "vl2".into(),
+            login: "mac".into(),
+            field: crate::vault::LoginField::Password,
+            value: "hunter2-secret".into(),
+            origins: Vec::new(),
+            allow_domains: Vec::new(),
+            thread: None,
+            target: None,
+            selector: None,
+            frame_host: None,
+            cua: Some(crate::vault::VaultLoginCuaTarget { pid: Some(7), window_id: Some(9), control: Some("Password".into()), focused: false, delivery_mode: Some(crate::vault::CuaDeliveryMode::Background) }),
+        });
+        let text = serde_json::to_string(&typed).unwrap();
+        assert!(text.ends_with(r#""cua":{"pid":7,"window_id":9,"control":"Password","delivery_mode":"background"}}"#), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), typed);
+        assert!(!format!("{typed:?}").contains("hunter2"));
         let pull = HubFrame::VaultSyncPull(VaultSyncPull {
             id: "vp1".into(),
             source: "vs_a".into(),
@@ -11967,7 +12086,7 @@ mod tests {
         assert!(text.starts_with(r#"{"frame":"vault_sync_jit_fetched","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), fetched);
         assert!(!format!("{fetched:?}").contains("fetched-secret"));
-        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_FILL_FRAME_HOST_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
+        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE, crate::vault::VAULT_FILL_FRAME_HOST_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
             assert!(HOST_FEATURES.contains(&feature) && !WIRE_FEATURES.contains(&feature), "{feature} is said only where a machine can");
         }
     }
@@ -12022,6 +12141,7 @@ mod tests {
             target: Some("T1".into()),
             selector: Some("#user".into()),
             frame_host: host,
+            cua: None,
         });
         for (frame, tag) in [(card, "vault_card_fill"), (login, "vault_login_fill")] {
             let text = serde_json::to_string(&frame).unwrap();
@@ -12252,6 +12372,7 @@ mod tests {
             update: None,
             tool_catalogs: Vec::new(),
             threads_dir: None,
+            home: None,
         };
         let back: Hello = serde_json::from_str(&serde_json::to_string(&hello).unwrap()).unwrap();
         assert!(back.capabilities().iter().any(|c| c == CAP_ROUTINE_SCRIPTS));
@@ -12272,6 +12393,21 @@ mod tests {
         let said = Hello { threads_dir: Some("/srv/pill/threads".into()), ..hello };
         let json = serde_json::to_value(&said).unwrap();
         assert_eq!(json["threads_dir"], "/srv/pill/threads");
+        assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
+    }
+
+    /// Its home folder is said beside the rest too: a hello without it reads
+    /// as before, and one that says none writes none.
+    #[test]
+    fn a_node_says_its_home_and_an_older_one_does_not() {
+        let (_, _, node) = routine_ids();
+        let older = serde_json::json!({ "wire": WIRE_VERSION, "node": node, "key": "k", "engine": "e" });
+        let hello: Hello = serde_json::from_value(older).unwrap();
+        assert_eq!(hello.home, None);
+        assert!(serde_json::to_value(&hello).unwrap().get("home").is_none());
+        let said = Hello { home: Some("/Users/ana".into()), ..hello };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["home"], "/Users/ana");
         assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
     }
 
@@ -12517,7 +12653,7 @@ mod tests {
     fn a_tools_poll_is_said_only_to_a_node_that_runs_one() {
         use crate::integrations_exec::McpPollRun;
         assert!(WIRE_FEATURES.contains(&INTEGRATION_MCP_TRIGGERS_FEATURE));
-        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Hidden));
+        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Redpill));
         let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
             "run": { "integration_id": "telegram", "profile": "me", "program": "telegram-mcp" },
             "integration_id": "telegram", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"
@@ -12529,7 +12665,7 @@ mod tests {
         assert!(run.needs_mcp_triggers_feature());
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!((&said["kind"], &said["mcp"]["tool_name"]), (&serde_json::json!("mcp_poll"), &serde_json::json!("list_messages")));
-        for quiet in ["server_id", "error_text_match", "error_field", "named_read_only"] {
+        for quiet in ["server_id", "error_text_match", "error_field", "text_format", "named_read_only"] {
             assert!(said["mcp"].get(quiet).is_none(), "{quiet}: {said}");
         }
         assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(said).unwrap(), run);
@@ -12627,16 +12763,55 @@ mod tests {
     /// (none said) reads as false.
     #[test]
     fn a_persisted_prompt_rides_the_end_mark_and_false_is_left_out() {
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true, turn_id: None };
         let json = serde_json::to_value(&ended).unwrap();
         assert_eq!(json["prompt_persisted"], serde_json::json!(true), "{json}");
         assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), ended);
-        let not = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+        let not = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
         let json = serde_json::to_value(&not).unwrap();
         assert!(json.get("prompt_persisted").is_none(), "{json}");
         assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), not);
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "failed", "error": "provider error", "how": "failed" })).unwrap();
         assert_eq!(old, not, "an older node's mark: not persisted");
+    }
+
+    /// A turn's marks name the record's turn they are of; one that names none
+    /// says nothing of it, and a mark from an older node reads as naming none,
+    /// so either side reads the other's.
+    #[test]
+    fn a_turns_marks_name_the_records_turn_and_an_older_nodes_name_none() {
+        let turn = TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
+        let started = |turn_id: Option<TurnId>| TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id };
+        let ended = |turn_id: Option<TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: Some(TurnEnd::Done), grant: None, prompt_persisted: false, turn_id };
+        for mark in [started(Some(turn.clone())), ended(Some(turn.clone()))] {
+            let json = serde_json::to_value(&mark).unwrap();
+            assert_eq!(json["turn_id"], serde_json::json!(turn.as_str()), "{json}");
+            assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), mark);
+        }
+        for mark in [started(None), ended(None)] {
+            let json = serde_json::to_value(&mark).unwrap();
+            assert!(json.get("turn_id").is_none(), "{json}");
+            assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), mark);
+        }
+        let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "started", "harness": null, "model": null })).unwrap();
+        assert_eq!(old, started(None));
+        let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "completed", "error": null, "how": "done" })).unwrap();
+        assert_eq!(old, ended(None));
+    }
+
+    /// The record's turn is read from the frame's id, and from nothing that
+    /// only looks like one.
+    #[test]
+    fn a_turns_start_names_the_records_turn_by_its_id() {
+        let (thread, turn) = ("thr_01M90GF409V5KE71TTKBFF6900", "trn_01M97WB894DPXTHJX8MZNCYCZY");
+        let start = |id: String| -> StartTurn {
+            serde_json::from_value(serde_json::json!({ "id": id, "thread": thread, "message": { "id": "m1", "from": { "kind": "thread", "thread": thread }, "text": "Go" }, "token": "" })).unwrap()
+        };
+        assert_eq!(start(format!("turn:{thread}:{turn}:m1")).turn_id().unwrap().as_str(), turn);
+        assert_eq!(start(format!("turn:{thread}:{turn}:again:12")).turn_id().unwrap().as_str(), turn, "a message id may hold a colon");
+        for none in [format!("turn:{thread}::compact-9-1"), format!("turn:{thread}:compact-9-1"), format!("turn:{thread}"), format!("turn:{thread}:trn_no:m1"), format!("steer:{thread}:{turn}:m1"), "turn-7".to_owned(), String::new()] {
+            assert_eq!(start(none.clone()).turn_id(), None, "{none:?}");
+        }
     }
 
     /// P0 (grant-feedback misattribution): the grant a turn ran on rides
@@ -12652,8 +12827,8 @@ mod tests {
         assert_ne!(TurnGrant::token_digest_of("ya29.other"), grant.token_digest);
         assert_eq!(TurnGrant::token_digest_of("  ya29.secret\n"), grant.token_digest, "white space around it changes nothing");
         assert!(is_leased_account(&grant.account) && !is_leased_account("Antigravity"));
-        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()) };
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: Some(grant.clone()), prompt_persisted: false };
+        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()), turn_id: None };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: Some(grant.clone()), prompt_persisted: false, turn_id: None };
         for mark in [&started, &ended] {
             let text = serde_json::to_string(mark).unwrap();
             assert!(!text.contains("ya29.secret"), "never the token: {text}");
@@ -12661,11 +12836,11 @@ mod tests {
         }
         // From an older node: no grant.
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "failed", "error": "429", "how": "failed" })).unwrap();
-        assert_eq!(old, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false });
+        assert_eq!(old, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None });
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "started", "harness": null, "model": null })).unwrap();
-        assert_eq!(old, TurnMark::Started { harness: None, model: None, member: false, grant: None });
+        assert_eq!(old, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None });
         // None: not said, so an older side reads exactly what it did before.
-        let none = serde_json::to_value(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }).unwrap();
+        let none = serde_json::to_value(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }).unwrap();
         assert!(none.get("grant").is_none(), "{none}");
         // An older side reading a newer mark passes over the field.
         #[derive(Deserialize)]

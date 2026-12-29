@@ -190,12 +190,16 @@ async fn adopt(way: &WayIn, actor: &Actor, args: &Value) -> Result<Output, Rejec
     // the profile was touched.
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
     files.integration_ready(&target.node, &op).map_err(|error| Rejected::Failed { error })?;
+    let signed_in = target.row.as_ref().map_or(0, |row| files.times_signed_in(&row.id));
     // The read, then the check, each bounded on the machine.
-    let answered = match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS) + ANSWER_GRACE).await {
+    let answered = match files.integration_checked_planned(&target.node, &target.planned, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS) + ANSWER_GRACE).await {
         Ok(answered) => answered,
         Err(error) => {
-            not_known(way, &target).await;
-            return Err(Rejected::Failed { error });
+            // Never sent, it changed nothing.
+            if !error.not_sent() {
+                not_known(way, &target, signed_in).await;
+            }
+            return Err(Rejected::Failed { error: error.into_message() });
         }
     };
     let (saved, account_label, fault) = match answered {
@@ -223,16 +227,38 @@ async fn adopt(way: &WayIn, actor: &Actor, args: &Value) -> Result<Output, Rejec
 /// A machine asked to use its sign-in, and gone or silent before it said how
 /// that went: the profile may have the new one by now, or the one before. It
 /// is not checked yet, and names nobody, until a check says. One moved to
-/// another machine or way in meanwhile, or checked since it was asked (the
-/// owner may have signed in another way while this waited), is left as it is.
-async fn not_known(way: &WayIn, target: &Target) {
+/// another machine or way in meanwhile, or signed in since it was asked (the
+/// owner may have done so another way while this waited: more than
+/// `signed_in` times by now), is left as it is. A check alone since is no
+/// sign-in: it may have found the one before, whose name would stay.
+async fn not_known(way: &WayIn, target: &Target, signed_in: u64) {
     let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
-    let checked = IntegrationProfileChecked { account_label: Some(String::new()), checked_at: Some(at.clone()), last_tested: Some(row.last_tested_at.unwrap_or(0)), ..IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Unchecked, None) };
-    let id = way.command_id("integration-signin-unknown", row.id.as_str());
-    if let Err(err) = way.record.hub(id, Command::HubIntegrationProfileChecked(checked)).await {
-        eprintln!("pill-hub: profile {}'s sign-in, not known any more, could not be kept so: {err}", row.id);
+    // Checked again between the look and the write, it is looked at again: that
+    // check may be of a sign-in made just now.
+    for _ in 0..NOT_KNOWN_TRIES {
+        let id = row.id.clone();
+        // Read before the count is: a sign-in and its check since are seen in
+        // the one or in the other.
+        let last = match way.record.read(move |store| Ok(store.find::<pill_proto::IntegrationProfileRow>(id.as_str())?.map(|row| row.last_tested_at.unwrap_or(0)))).await {
+            Ok(Some(last)) => last,
+            Ok(None) => return,
+            Err(err) => return eprintln!("pill-hub: profile {}'s sign-in, not known any more, could not be read: {err}", row.id),
+        };
+        if way.files().is_none_or(|files| files.times_signed_in(&row.id) != signed_in) {
+            return;
+        }
+        let checked = IntegrationProfileChecked { account_label: Some(String::new()), checked_at: Some(at.clone()), last_tested: Some(last), ..IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Unchecked, None) };
+        let id = way.command_id("integration-signin-unknown", row.id.as_str());
+        match way.record.hub(id, Command::HubIntegrationProfileChecked(checked)).await {
+            Ok(applied) if matches!(applied.output, Output::Skipped { .. }) => {}
+            Ok(_) => return,
+            Err(err) => return eprintln!("pill-hub: profile {}'s sign-in, not known any more, could not be kept so: {err}", row.id),
+        }
     }
 }
+
+/// How often [`not_known`] looks again where a check came in between.
+const NOT_KNOWN_TRIES: usize = 3;
 
 /// How a profile stands after a sign-in that was not used, `why` kept as
 /// what its check said. One that read signed in keeps the sign-in it had,
@@ -247,7 +273,7 @@ async fn not_adopted(way: &WayIn, actor: &Actor, target: &Target, fault: LocalSi
     // A check that runs nothing (Tailscale's) proves nothing.
     let own = usable.then(|| plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).ok()).flatten().filter(|op| matches!(op, IntegrationOp::Probe { run, .. } if !run.argv.is_empty()));
     if let Some(op) = own {
-        let found = probe(way, actor, &target.node, target.planned(), op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
+        let found = probe(way, actor, &target.node, &target.planned, op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
         return checked(way, target, &found).await;
     }
     let broken = |state, transient| health::Found::Broken { state, transient, reason: why.to_owned() };

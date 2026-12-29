@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::transcript::{ActionCategory, EntryBody, MessageFile, MessageFrom, Progress};
 use pill_proto::wire::{Ack, ActionDetail, AskDetail, AskState, EntryFrame, HubFrame, LiveState, SubagentTraceItem, SubagentTraceKind, TurnEnd, TurnMark, TurnOutcome};
-use pill_proto::{AskId, IntegrationProfileId, Millis, NodeId, RetentionSource, RetentionThread, ThreadId, REDACTED_RECORD_TEXT};
+use pill_proto::{AskId, IntegrationProfileId, Millis, NodeId, RetentionSource, RetentionThread, ThreadId, TurnId, REDACTED_RECORD_TEXT};
 use pill_record::Said;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -215,6 +215,16 @@ pub struct ThreadView {
     /// (`TurnMark::Ended::how`), kept on disk: both a stop and a cut are
     /// `TurnOutcome::Interrupted`, and only a cut is taken up again.
     pub ended_how: Option<TurnEnd>,
+    /// The record's turn the end at [`ThreadView::ended_seq`] is of, as its
+    /// node said ([`TurnMark::Ended`]): one sent again of an earlier turn is
+    /// never the running one's. None where it did not say (an older node, a
+    /// turn the node began by itself).
+    pub ended_turn_id: Option<TurnId>,
+    /// The turn the record last let in for one of its own it had ended
+    /// already, whose marks name that one ([`AdoptedTurn`]), kept on disk:
+    /// read only against the turn that runs now, so it is of no later one.
+    /// Boxed, as [`ThreadView::user_stopped_turn`] is.
+    pub adopted: Option<Box<AdoptedTurn>>,
     /// A turn the hub ended while its node was away past `node_away_ms`,
     /// kept on disk (HC-R2 C6): taken up again by itself when the node is
     /// back, unless it was stopped meanwhile; or a turn the hub cut and
@@ -227,6 +237,11 @@ pub struct ThreadView {
     /// projected history again whatever its session now says it used
     /// ([`crate::handoff::shrinks`]). Kept on disk.
     pub handoff_owed: bool,
+    /// The last piece a sweep for handoff entries left running
+    /// ([`Transcripts::orphan_handoffs`]) found none open through: a thread
+    /// with nothing written since is never read for them again, whatever
+    /// restarts. Kept on disk.
+    pub handoff_swept: u64,
     /// Where its last turn was handed and taken: a machine, or a cloud
     /// sandbox's link. The harness session there is the one that holds its
     /// conversation, so a turn placed anywhere else is handed it whole
@@ -243,12 +258,13 @@ pub struct ThreadView {
     /// The node whose Isolated VM the last turn sent ran in, when it ran in
     /// one: a turn that node then begins by itself runs there too, though the
     /// thread was set to run elsewhere since (`TurnBegun::in_vm`); one another
-    /// node begins does not. Kept until a turn is sent elsewhere or the thread
-    /// is removed: one archived or parked may go on in its VM. Written before
-    /// the turn's frame goes, and kept on disk, so a hub that restarts still
-    /// knows it. None in a store from before it was kept, where the record's
-    /// own word stands (`Thread::turn_in_vm`). Boxed, as `user_stopped_turn`
-    /// is.
+    /// node begins does not. Kept until a turn is sent elsewhere, the thread it
+    /// helps gives it a task on the bare machine (`Runner::given_leave`) or the
+    /// thread is removed: one archived or parked may go on in its VM. Written
+    /// before the turn's frame goes, and kept on disk, so a hub that restarts
+    /// still knows it. None in a store from before it was kept, where the
+    /// record's own word stands (`Thread::turn_in_vm`). Boxed, as
+    /// `user_stopped_turn` is.
     pub sent_to_vm: Option<Box<NodeId>>,
 }
 
@@ -323,6 +339,17 @@ pub struct KeptResume {
     pub rotations: u8,
     #[serde(default)]
     pub total_rotations: u8,
+    /// What it was last run again for, from the end at `seq`: a hub
+    /// restarted before that run began tells it so again. `None` after a
+    /// crash, where an earlier hub kept none, and for a kind this hub does
+    /// not know (one a newer hub kept), which loses nothing else here.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_resume_kind_lossy")]
+    pub(crate) kind: Option<crate::runner::ResumeKind>,
+}
+
+/// [`KeptResume::kind`], `None` for one that is no kind this hub knows.
+fn deserialize_resume_kind_lossy<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<crate::runner::ResumeKind>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(from)?.and_then(|kind| serde_json::from_value(kind).ok()))
 }
 
 /// A turn to take up again (HC-R2 C6): the record's turn (`turn`), a piece
@@ -482,11 +509,15 @@ pub enum Meta {
     ForkCarry(bool),
     /// The record's turn a member stopped ([`ThreadView::user_stopped_turn`]).
     UserStopped(Option<String>),
+    /// [`ThreadView::adopted`].
+    Adopted(AdoptedTurn),
     /// A turn to take up again once its node is back
     /// ([`ThreadView::pending_recovery`]); `None` once it is.
     PendingRecovery(Option<Box<PendingRecovery>>),
     /// [`ThreadView::handoff_owed`].
     HandoffOwed(bool),
+    /// [`ThreadView::handoff_swept`]: only ever raised.
+    HandoffSwept(u64),
     /// [`ThreadView::last_host`]: its turn was taken there.
     LastHost(Host),
     /// [`ThreadView::rotation_sent`].
@@ -496,6 +527,27 @@ pub enum Meta {
     /// It lives on no machine now: it moved to a cloud sandbox of its own,
     /// and no piece of it is a machine's any more.
     NoNode,
+}
+
+/// A turn of the record's its node began after the record had ended it, let
+/// in under a turn of its own ([`ThreadView::adopted`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedTurn {
+    /// The record's turn it runs as.
+    pub turn: TurnId,
+    /// The turn its marks name.
+    pub named: TurnId,
+}
+
+impl ThreadView {
+    /// The record's turn a mark that names `named` is of: that one, or the
+    /// one it was let in as.
+    pub fn record_turn<'a>(&'a self, named: Option<&'a TurnId>) -> Option<&'a TurnId> {
+        match self.adopted.as_deref() {
+            Some(adopted) if named == Some(&adopted.named) => Some(&adopted.turn),
+            _ => named,
+        }
+    }
 }
 
 impl Meta {
@@ -989,21 +1041,34 @@ impl RetentionScope {
         }
     }
 
-    /// Whether a subagent's or a Code Mode call's step of `tool`, given
-    /// `input`, is taken by the integration its node said it used, where
-    /// what it was given can't be read (a node from before cut a large call
-    /// whole to words, or kept none) or no longer says what it called
+    /// Whether an action of `tool`, or a subagent's or a Code Mode call's
+    /// step of it, given `input`, is taken by the integration its node said
+    /// it used, where what it was given can't be read (a node from before
+    /// cut a large call whole to words, or kept none) or no longer says what
+    /// it called
     /// ([`crate::retention::names_no_call`]): only the whole integration's,
     /// since that names no profile. A shell command that ran an
     /// integration's own program, and asking for access to one (by any
     /// spelling of it), are no call of it.
     fn takes_unread(&self, tool: &str, input: Option<&serde_json::Value>, integration: Option<&str>) -> bool {
-        use pill_proto::tool_run::{normalized_name, served, untitled};
-        self.profile_id.is_none()
-            && input.is_none_or(|input| input.is_string() || crate::retention::names_no_call(input))
-            && !matches!(normalized_name(untitled(tool), &served).as_str(), "exec" | "integration_request_access")
-            && integration.is_some_and(|id| id.eq_ignore_ascii_case(&self.integration_id))
+        self.takes_said(integration)
+            && input.is_none_or(|input| input.is_string() || crate::retention::names_no_call(tool, input))
+            && !never_a_call(tool)
     }
+
+    /// Whether `integration`, the one a node said an action used, is this
+    /// one, whole: it names no profile.
+    fn takes_said(&self, integration: Option<&str>) -> bool {
+        self.profile_id.is_none() && integration.is_some_and(|id| id.eq_ignore_ascii_case(&self.integration_id))
+    }
+}
+
+/// Whether `tool` is one whose node may say an integration beside it that it
+/// made no call of: a shell command (which ran the integration's own
+/// program), or asking for access to one, by any spelling of it.
+fn never_a_call(tool: &str) -> bool {
+    use pill_proto::tool_run::{normalized_name, served, untitled};
+    matches!(normalized_name(untitled(tool), &served).as_str(), "exec" | "integration_request_access")
 }
 
 /// One redaction ([`Transcripts::redact_retention`]): what it matches,
@@ -1345,7 +1410,31 @@ fn bare_name(tool: &str) -> bool {
 /// where its detail shows it was given a script
 /// ([`pill_proto::transcript::is_code_mode_call`]).
 fn script_tool(tool: &str) -> bool {
-    tool != "exec" && pill_proto::transcript::is_code_mode_tool(tool)
+    tool.trim() != "exec" && pill_proto::transcript::is_code_mode_tool(tool)
+}
+
+/// What an action's entry ([`EntryBody::Action`]) says of what it called,
+/// for [`Writer::retention_hit`].
+struct SaidAction<'a> {
+    tool_id: &'a str,
+    integration: Option<&'a str>,
+    /// Whether it started a subagent.
+    subagent: bool,
+    /// A Code Mode run's: the tools its script called.
+    inner_tools: &'a [String],
+    /// Its steps, in short.
+    inner_calls: &'a [pill_proto::transcript::CodeModeStepSummary],
+    /// How many steps it took after those.
+    inner_past: u32,
+}
+
+impl SaidAction<'_> {
+    /// Whether it ran a script (Code Mode): by its tool's name
+    /// ([`script_tool`]), or an `exec` whose entry says what its script
+    /// called, which a node says of no shell command.
+    fn ran_script(&self) -> bool {
+        script_tool(self.tool_id) || (self.tool_id.trim() == "exec" && !(self.inner_tools.is_empty() && self.inner_calls.is_empty() && self.inner_past == 0))
+    }
 }
 
 /// What one redaction did, what it did to Memory's due long entries, and
@@ -1486,9 +1575,9 @@ struct Inner {
     /// hub was not put back to an earlier copy, and such a piece is a gap
     /// of no node's.
     reclaim_until: AtomicI64,
-    /// The watchdog's last restore of the hub's databases, said in every
-    /// node's welcome ([`Transcripts::restored`]).
-    restore: Mutex<Option<pill_proto::wire::HubRestored>>,
+    /// The watchdog's restores of the hub's databases, the oldest first: the
+    /// last is said in every node's welcome ([`Transcripts::restored`]).
+    restores: Mutex<Vec<pill_proto::wire::HubRestored>>,
 }
 
 #[derive(Clone)]
@@ -1535,12 +1624,16 @@ CREATE TABLE IF NOT EXISTS thread (\
     tools TEXT NOT NULL DEFAULT '',\
     user_stopped_turn TEXT NOT NULL DEFAULT '',\
     ended_how TEXT NOT NULL DEFAULT '',\
+    ended_turn_id TEXT NOT NULL DEFAULT '',\
+    ended_turn_seq INTEGER NOT NULL DEFAULT 0,\
+    adopted_turn TEXT NOT NULL DEFAULT '',\
     pending_recovery TEXT NOT NULL DEFAULT '',\
     handoff_owed INTEGER NOT NULL DEFAULT 0,\
     last_host TEXT NOT NULL DEFAULT '',\
     fork_carry INTEGER NOT NULL DEFAULT 0,\
     rotation_sent TEXT NOT NULL DEFAULT '',\
     sent_to_vm TEXT NOT NULL DEFAULT '',\
+    handoff_swept INTEGER NOT NULL DEFAULT 0,\
     last_line_at INTEGER);\
 CREATE TABLE IF NOT EXISTS piece (\
     t INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,\
@@ -1673,6 +1766,14 @@ const BLOCK_BEFORE_SQL: &str = "SELECT body FROM piece INDEXED BY piece_thread_b
 /// reason. A store that gains `last_line_at` runs it for its threads before
 /// the hub is up ([`add_last_line_at`]).
 const BLOCK_TEXT_SQL: &str = "SELECT body, at, seq FROM piece INDEXED BY piece_thread_block WHERE t = ?1 AND block = ?2 AND seq < ?3 ORDER BY seq";
+
+/// What a block's open pieces keep beside them, newest first, read to tell a
+/// shell command from a script ([`Writer::ran_shell`]): by the index
+/// [`BLOCK_BEFORE_SQL`] names. It does not hold `open`, so SQLite, left to
+/// choose, walks the thread by its key instead, for every `exec` a purge
+/// looks at.
+const OPEN_DETAIL_SQL: &str = "SELECT d.body FROM piece p INDEXED BY piece_thread_block JOIN detail d ON d.t = p.t AND d.seq = p.seq \
+    WHERE p.t = ?1 AND p.block = ?2 AND p.open = 1 ORDER BY p.seq DESC";
 
 const MEMBER_HISTORY_SQL: &str = "SELECT seq, at, body FROM piece INDEXED BY piece_member_msg \
     WHERE t = ?1 AND seq < ?2 \
@@ -1854,21 +1955,33 @@ const UNKNOWN_TOOL: &str = "unknown";
 /// title with spaces does. A title that names a tool the hub serves
 /// (`Running tool_run`, `pill: integration_exec`) says that tool. A server's
 /// tool ([`scrubbed_server_tool`]) keeps its server: another purge finds it
-/// by that. Whether it changed.
+/// by that; one that, its written-in call gone, is a tool the hub serves
+/// behind Pill's prefix twice (`mcp__pill__pill:item_file({...})`) says that
+/// tool at once, not when it is scrubbed again. Whether it changed.
 fn scrub_tool_id(id: &mut String) -> bool {
     if id.is_empty() || identifier_tool(id).is_some() {
         return false;
     }
-    let now = pill_proto::tool_run::served_name(id).or_else(|| scrubbed_server_tool(id)).unwrap_or_else(|| UNKNOWN_TOOL.to_owned());
+    let servers = || scrubbed_server_tool(id).map(|kept| if identifier_tool(&kept).is_some() { kept } else { served_or(kept) });
+    let now = pill_proto::tool_run::served_name(id).or_else(servers).unwrap_or_else(|| UNKNOWN_TOOL.to_owned());
     let changed = now != *id;
     *id = now;
     changed
 }
 
+/// The tool the hub serves that `kept` names
+/// ([`pill_proto::tool_run::served_name`]), else `kept`.
+fn served_or(kept: String) -> String {
+    pill_proto::tool_run::served_name(&kept).unwrap_or(kept)
+}
+
 /// A tool server's tool (`mcp:<server>:<tool>`, `mcp__<server>__<tool>`)
 /// without a title's words: as it is where its tool is one word of at most
 /// 128 bytes, however its server spells it (`mcp:aws:logs/tail`), else its
-/// server's `unknown`. None where it names no server by an identifier.
+/// server's `unknown`. Of a call written into it with no space
+/// (`mcp:aws:logs","args":{...}`), only the tool's name ([`before_call`]);
+/// one with a space may be a title (`mcp:aws:<word>'s notes`), its first
+/// word data. None where it names no server by an identifier.
 fn scrubbed_server_tool(id: &str) -> Option<String> {
     let (start, between, rest) = match id.strip_prefix("mcp:") {
         Some(rest) => ("mcp:", ":", rest),
@@ -1876,8 +1989,19 @@ fn scrubbed_server_tool(id: &str) -> Option<String> {
     };
     let (server, tool) = rest.split_once(between).unwrap_or((rest, ""));
     let server = name_id(server).filter(|name| *name == server)?;
-    let one_word = !tool.is_empty() && tool.len() <= 128 && !tool.chars().any(|c| c.is_whitespace() || c.is_control());
-    Some(if one_word { id.to_owned() } else { format!("{start}{server}{between}{UNKNOWN_TOOL}") })
+    let spaced = tool.chars().any(|c| c.is_whitespace() || c.is_control());
+    let tool = Some(before_call(tool)).filter(|tool| !spaced && !tool.is_empty() && tool.len() <= 128).unwrap_or(UNKNOWN_TOOL);
+    Some(format!("{start}{server}{between}{tool}"))
+}
+
+/// A tool's name without the call a model wrote into it after it
+/// (`item_file", "args": {...}`): what is before its first quote or bracket.
+/// One with neither is as it came, trimmed.
+fn before_call(name: &str) -> &str {
+    match name.split_once(['"', '\'', '{', '(', '[']) {
+        Some((head, _)) => head.trim().trim_end_matches([',', ':', ' ']),
+        None => name.trim(),
+    }
 }
 
 /// A subagent's run without its words: its task, and its latest call's
@@ -2098,25 +2222,34 @@ fn kept_called_name(text: &str) -> Option<String> {
 }
 
 /// What is kept of the `name` a `tool_run` was given: `tool_run` for any
-/// spelling of it, as [`kept_called_name`]; a name alone, or under its server
-/// (`mcp:<server>:<tool>`, which that server's purge finds); else a tool the
-/// hub serves ([`pill_proto::tool_run::served`]), its prefix taken off
-/// (`pill:item_file`), or named before the first quote where the call was
-/// written into its name (`item_file", "args": {...}`), as
-/// [`pill_proto::tool_run::unwrap`] reads one. None of any other.
+/// spelling of it, as [`kept_called_name`]; a name alone; a tool the hub
+/// serves ([`pill_proto::tool_run::served`]), its prefix taken off
+/// (`pill:item_file`); else a server's tool (`mcp:<server>:<tool>`) as a
+/// tool's id keeps it ([`scrubbed_server_tool`]), Pill's prefix taken off
+/// too (`pill:mcp:aws:logs`), which that server's purge finds. Where the call
+/// was written into its name (`item_file", "args": {...}`), as
+/// [`pill_proto::tool_run::unwrap`] reads one, a tool the hub serves is read
+/// from what is before it ([`before_call`]): the rest is what it was given. A
+/// server's is given whole, to tell a title (`mcp:aws:<word>'s notes`) by its
+/// spaces: its first word is data. Where that leaves a spelling of `tool_run`
+/// (`mcp__pill__call_tool({...})`), it says so, as it would scrubbed again.
+/// None of any other.
 fn kept_run_name(text: &str) -> Option<String> {
     use pill_proto::tool_run::{is_run, normalized_name, served, TOOL_RUN};
     if is_run(text) {
         return Some(TOOL_RUN.to_owned());
     }
-    if let Some(name) = name_id(text).or_else(|| identifier_tool(text).filter(|id| id.starts_with("mcp:"))) {
+    if let Some(name) = name_id(text) {
         return Some(name.to_owned());
     }
-    let head = match text.split_once(['"', '\'']) {
-        Some((head, _)) => head.trim().trim_end_matches([',', ':', '{', ' ']),
-        None => text,
-    };
-    Some(normalized_name(head, &served)).filter(|name| served(name))
+    let name = normalized_name(before_call(text), &served);
+    if served(&name) {
+        return Some(name);
+    }
+    // With no prefix to take off, as it was sent: its `.`s stay.
+    let raw = text.trim();
+    let unprefixed = Some(normalized_name(raw, &served)).filter(|name| *name != raw.replace('.', "_"));
+    unprefixed.and_then(|name| scrubbed_server_tool(&name)).or_else(|| scrubbed_server_tool(raw)).map(served_or)
 }
 
 /// A tool's name where it is one alone: letters, digits, `_`, `-` and `.`
@@ -2560,7 +2693,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 13] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 17] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2574,6 +2707,10 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 13] = [
     ("fork_carry", "INTEGER NOT NULL DEFAULT 0"),
     ("rotation_sent", "TEXT NOT NULL DEFAULT ''"),
     ("sent_to_vm", "TEXT NOT NULL DEFAULT ''"),
+    ("handoff_swept", "INTEGER NOT NULL DEFAULT 0"),
+    ("ended_turn_id", "TEXT NOT NULL DEFAULT ''"),
+    ("ended_turn_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("adopted_turn", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -2813,7 +2950,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -2831,6 +2968,12 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
             let resumed = serde_json::from_str::<KeptResume>(&row.get::<_, String>(22)?).ok();
             let user_stopped_turn = Some(row.get::<_, String>(24)?).filter(|turn| !turn.is_empty()).map(String::into_boxed_str);
             let ended_how = ended_how_of(&row.get::<_, String>(25)?);
+            // Empty: none said. One kept for another end than the last is an
+            // earlier turn's: an older hub that ran on this store since wrote
+            // that end and knew no such column.
+            let (ended_seq, ended_turn_seq): (i64, i64) = (row.get(9)?, row.get(35)?);
+            let ended_turn_id = TurnId::parse(&row.get::<_, String>(34)?).ok().filter(|_| ended_turn_seq == ended_seq);
+            let adopted = serde_json::from_str::<AdoptedTurn>(&row.get::<_, String>(36)?).ok().map(Box::new);
             let pending_recovery = serde_json::from_str::<PendingRecovery>(&row.get::<_, String>(26)?).ok().map(Box::new);
             // An opening kept on disk was sent after the last compaction.
             let opening_at = if opening.is_empty() { 0 } else { compacted_seq };
@@ -2847,7 +2990,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     last_line_at: row.get(31)?,
                     turn_open: row.get::<_, i64>(7)? != 0,
                     started_seq: row.get::<_, i64>(8)? as u64,
-                    ended_seq: row.get::<_, i64>(9)? as u64,
+                    ended_seq: ended_seq as u64,
                     told_seq: row.get::<_, i64>(23)? as u64,
                     outcome: outcome.as_deref().and_then(outcome_of),
                     error: row.get(11)?,
@@ -2871,8 +3014,11 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     resumed,
                     user_stopped_turn,
                     ended_how,
+                    ended_turn_id,
+                    adopted,
                     pending_recovery,
                     handoff_owed: row.get::<_, i64>(27)? != 0,
+                    handoff_swept: row.get::<_, i64>(33)?.max(0) as u64,
                     last_host: Host::from_text(&row.get::<_, String>(28)?),
                     fork_carry: row.get::<_, i64>(29)? != 0,
                     rotation_sent: serde_json::from_str(&row.get::<_, String>(30)?).ok(),
@@ -2899,30 +3045,30 @@ fn gap_open(view: &ThreadView) -> bool {
     view.gap_at != 0 && view.gap_at == view.last_seq.saturating_add(1)
 }
 
-/// The watchdog's last restore of the hub's databases, as it said it in
+/// The watchdog's restores of the hub's databases, the last one last and as
+/// many of those before it as it kept, as it said them in
 /// [`pill_watchdog::restored_path`] ([`pill_watchdog::restored_marker`],
-/// read back by [`pill_watchdog::parse_restored`]): its `rollback_id`, `at`
-/// and `copy_at`. None with no such file, or one that cannot be read or
-/// names no rollback (said, never fatal).
-pub fn read_restored(data: &Path) -> Option<pill_proto::wire::HubRestored> {
+/// read back by [`pill_watchdog::parse_restores`]): each one's
+/// `rollback_id`, `at` and `copy_at`. None with no such file, or one that
+/// cannot be read or names no rollback (said, never fatal).
+pub fn read_restores(data: &Path) -> Vec<pill_proto::wire::HubRestored> {
     let path = pill_watchdog::restored_path(data);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(err) => {
             eprintln!("pill-hub: {}: {err}", path.display());
-            return None;
+            return Vec::new();
         }
     };
     let said: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(said) => said,
         Err(err) => {
             eprintln!("pill-hub: {}: {err}", path.display());
-            return None;
+            return Vec::new();
         }
     };
-    let restore = pill_watchdog::parse_restored(&said)?;
-    Some(pill_proto::wire::HubRestored { id: restore.rollback_id, at: restore.at, copy_at: restore.copy_at })
+    pill_watchdog::parse_restores(&said).into_iter().map(|restore| pill_proto::wire::HubRestored { id: restore.rollback_id, at: restore.at, copy_at: restore.copy_at }).collect()
 }
 
 /// Where the threads whose transcripts were dropped are kept, one id a
@@ -3134,8 +3280,8 @@ impl Transcripts {
             most: grouping.most.max(1),
             behind,
             settles: Vec::new(),
-            retry_at: None,
-            backoff: CATCH_UP_BACKOFF,
+            retry: Backoff::NONE,
+            again_retry: Backoff::NONE,
             forgotten_path: forgotten_path(path),
             forgotten_kept: held_again.iter().cloned().collect(),
         };
@@ -3149,7 +3295,7 @@ impl Transcripts {
                 let _ = tx.send(Write::Forget(thread));
             }
         }
-        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restore: Mutex::new(None) }) })
+        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restores: Mutex::default() }) })
     }
 
     /// The hub's watchdog put its databases back to the copy made before an
@@ -3160,14 +3306,33 @@ impl Transcripts {
     /// so that node is named it at 0 ([`Transcripts::have`]) and sends
     /// again what it keeps of the threads begun after the copy.
     pub fn restored(&self, restore: pill_proto::wire::HubRestored) {
-        self.inner.reclaim_until.store(restore.at.saturating_add(RESTORE_RECLAIM_MS), Ordering::Relaxed);
-        *self.inner.restore.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(restore);
+        self.restored_in_turn(vec![restore]);
+    }
+
+    /// As [`Transcripts::restored`], by the last of `restores`; those before
+    /// it are kept for the jobs a hub that never started whole after one
+    /// did not put right ([`Transcripts::earlier_restores`]). None: nothing.
+    pub fn restored_in_turn(&self, restores: Vec<pill_proto::wire::HubRestored>) {
+        let Some(last) = restores.last() else { return };
+        self.inner.reclaim_until.store(last.at.saturating_add(RESTORE_RECLAIM_MS), Ordering::Relaxed);
+        *self.restores() = restores;
+    }
+
+    fn restores(&self) -> std::sync::MutexGuard<'_, Vec<pill_proto::wire::HubRestored>> {
+        self.inner.restores.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The watchdog's last restore of the hub's databases
     /// ([`Transcripts::restored`]), however long ago.
     pub fn last_restore(&self) -> Option<pill_proto::wire::HubRestored> {
-        self.inner.restore.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.restores().last().cloned()
+    }
+
+    /// The restores before [`Transcripts::last_restore`] that the watchdog
+    /// still names, the oldest first, however long ago.
+    pub fn earlier_restores(&self) -> Vec<pill_proto::wire::HubRestored> {
+        let restores = self.restores();
+        restores.split_last().map(|(_, earlier)| earlier.to_vec()).unwrap_or_default()
     }
 
     /// [`Transcripts::last_restore`] while it is recent
@@ -3179,8 +3344,9 @@ impl Transcripts {
     }
 
     /// Whether a thread the hub holds nothing of is taken up out of order
-    /// now ([`Transcripts::restored`]).
-    fn reclaims(&self) -> bool {
+    /// now, and a sandbox's link named its threads at 0
+    /// ([`Transcripts::restored`]).
+    pub(crate) fn reclaims(&self) -> bool {
         crate::now_ms() < self.inner.reclaim_until.load(Ordering::Relaxed)
     }
 
@@ -3524,8 +3690,10 @@ impl Transcripts {
             Meta::Told(seq) => view.told_seq = view.told_seq.max(*seq),
             Meta::ForkCarry(owed) => view.fork_carry = *owed,
             Meta::UserStopped(turn) => view.user_stopped_turn = turn.as_deref().map(Into::into),
+            Meta::Adopted(adopted) => view.adopted = Some(Box::new(adopted.clone())),
             Meta::PendingRecovery(pending) => view.pending_recovery = pending.clone(),
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
+            Meta::HandoffSwept(seq) => view.handoff_swept = view.handoff_swept.max(*seq),
             Meta::LastHost(host) => view.last_host = Some(host.clone()),
             Meta::RotationSent(sent) => view.rotation_sent = sent.clone(),
             Meta::SentToVm(node) => view.sent_to_vm = node.clone().map(Box::new),
@@ -4069,12 +4237,16 @@ impl Transcripts {
     /// dropped across a restart, [`forgotten_path`]), so a 0 here is never
     /// said of a thread the hub forgot. A sandbox's link is told only
     /// of the threads the hub holds pieces of: one that never ran there is
-    /// for any image to take up.
+    /// for any image to take up. While a restore is recent it is told of
+    /// every thread it runs, its helpers' too, at 0 where the hub holds
+    /// nothing: the sandbox outlived the restore, and sends again what it
+    /// had acknowledged.
     pub fn have(&self, node: &NodeId) -> Vec<Ack> {
+        let reclaims = self.reclaims();
         let threads = self.inner.shared.threads();
         let mut have: Vec<Ack> = threads
             .iter()
-            .filter(|(_, mem)| mem.view.held_by(node) && (mem.view.last_seq > 0 || mem.view.node.as_ref() == Some(node)))
+            .filter(|(_, mem)| mem.view.held_by(node) && (mem.view.last_seq > 0 || reclaims || mem.view.node.as_ref() == Some(node)))
             .map(|(thread, mem)| Ack { thread: thread.clone(), seq: mem.view.last_seq })
             .collect();
         have.sort_by(|a, b| a.thread.cmp(&b.thread));
@@ -4280,21 +4452,42 @@ impl Transcripts {
         self.with_reader(|conn| read_last_pieces(conn, thread, before, limit))
     }
 
-    /// Whether a handoff entry of the thread after piece `after` was ever
-    /// said running: the cheap look before its pieces are read to close
-    /// what an earlier run of the hub left open ([`crate::handoff::orphans`]),
-    /// so a thread that never moved harness is never read whole for it.
+    /// The handoff entries each of `looks` still shows running
+    /// ([`crate::handoff::orphans`]), read one thread after another with one
+    /// reader: a cheap look first for one ever said running, so only a thread
+    /// that moved harness is read whole. A thread that could not be read is
+    /// left out, never taken for one with none open; so are those left once
+    /// `stopped` says so, asked before a reader is taken and before each.
     /// This reads the disk: call it off the async threads.
-    pub fn has_open_handoff(&self, thread: &ThreadId, after: u64) -> Result<bool, String> {
-        self.with_reader(|conn| {
-            let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
-                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?2 \
-                       AND json_extract(p.body, '$.entry.kind') = 'handoff' \
-                       AND json_extract(p.body, '$.entry.state') = 'running')";
-            let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
-            let after = after.min(i64::MAX as u64) as i64;
-            stmt.query_row(params![thread.as_str(), after], |row| row.get::<_, bool>(0)).map_err(|err| err.to_string())
-        })
+    pub fn orphan_handoffs(&self, looks: &[HandoffLook], stopped: impl Fn() -> bool) -> Vec<HandoffLooked> {
+        if stopped() {
+            return Vec::new();
+        }
+        let mut looked = Vec::with_capacity(looks.len());
+        let mut unread: Option<(usize, String)> = None;
+        let read = self.with_reader(|conn| {
+            for look in looks {
+                if stopped() {
+                    break;
+                }
+                let open = said_open_handoff(conn, &look.thread, look.after).and_then(|said| match said {
+                    true => read_pieces(conn, &look.thread, look.after, HANDOFF_LOOKBACK as usize, false).map(|pieces| crate::handoff::orphans(&pieces)),
+                    false => Ok(Vec::new()),
+                });
+                match open {
+                    Ok(open) => looked.push(HandoffLooked { thread: look.thread.clone(), through: look.through, open }),
+                    Err(err) => unread.get_or_insert((0, err)).0 += 1,
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = read {
+            unread = Some((looks.len(), err));
+        }
+        if let Some((threads, err)) = unread {
+            eprintln!("pill-hub: {threads} threads could not be read for handoffs left running, so they are looked at again later: {err}");
+        }
+        looked
     }
 
     /// About how many characters the thread's actions were given and
@@ -4912,7 +5105,7 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
         at,
         block: 0,
         open: false,
-        body: Body { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false }), retract: false },
+        body: Body { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }), retract: false },
         beside: None,
     };
     let mut whole: Vec<ForkPiece> = Vec::with_capacity(kept.len() + 1);
@@ -4988,6 +5181,55 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
         rows.push(ForkRow { seq, at: piece.at, block, open: piece.open, body, entry: piece.body.entry, beside: piece.beside });
     }
     Ok(ForkPrepared { held: 0, upto, rows, finish })
+}
+
+/// How many of a thread's newest pieces are read for a handoff entry left
+/// running ([`Transcripts::orphan_handoffs`]).
+pub const HANDOFF_LOOKBACK: u64 = 2_000;
+
+/// A thread to look at for handoff entries left running: its pieces after
+/// `after`, its last then `through`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffLook {
+    pub thread: ThreadId,
+    pub after: u64,
+    pub through: u64,
+}
+
+impl HandoffLook {
+    /// `thread` as `view` has it: its newest pieces, none of those a sweep
+    /// found none open through ([`ThreadView::handoff_swept`]). `None` where
+    /// that is all of them: there is nothing to read.
+    pub fn of(thread: &ThreadId, view: &ThreadView) -> Option<HandoffLook> {
+        let through = view.last_seq;
+        (through > view.handoff_swept).then(|| HandoffLook { thread: thread.clone(), after: through.saturating_sub(HANDOFF_LOOKBACK).max(view.handoff_swept), through })
+    }
+}
+
+/// What a [`HandoffLook`] found: the entries still running, each by its
+/// generation and settled ([`crate::handoff::orphans`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandoffLooked {
+    pub thread: ThreadId,
+    pub through: u64,
+    pub open: Vec<(u64, EntryBody)>,
+}
+
+/// Whether a handoff entry of the thread after piece `after` was ever said
+/// running: the cheap look before its pieces are read
+/// ([`Transcripts::orphan_handoffs`]). A body is parsed only where it holds
+/// both words as JSON strings of their own, however it is spaced: words a
+/// message quotes are escaped in it, so nearly every piece is passed over by
+/// its bytes alone.
+fn said_open_handoff(conn: &Connection, thread: &ThreadId, after: u64) -> Result<bool, String> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
+               WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?2 \
+               AND instr(p.body, '\"handoff\"') > 0 AND instr(p.body, '\"running\"') > 0 \
+               AND json_extract(p.body, '$.entry.kind') = 'handoff' \
+               AND json_extract(p.body, '$.entry.state') = 'running')";
+    let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
+    let after = after.min(i64::MAX as u64) as i64;
+    stmt.query_row(params![thread.as_str(), after], |row| row.get::<_, bool>(0)).map_err(|err| err.to_string())
 }
 
 fn read_pieces(conn: &Connection, thread: &ThreadId, after: u64, limit: usize, detail: bool) -> Result<Vec<EntryFrame>, String> {
@@ -5310,8 +5552,10 @@ struct Writer {
     /// with each failure (up to [`CATCH_UP_BACKOFF_MOST`]). Meanwhile the
     /// threads behind stay out of the index (it never skips what it has not
     /// read).
-    retry_at: Option<Instant>,
-    backoff: Duration,
+    retry: Backoff,
+    /// Reading a thread's messages again failed: that alone waits
+    /// ([`said::Behind::again_waits`]), and the long entries go ahead of it.
+    again_retry: Backoff,
     /// Where the threads dropped are kept ([`forgotten_path`]).
     forgotten_path: PathBuf,
     /// The dropped threads dropped again as the store opened: in
@@ -5323,6 +5567,31 @@ struct Writer {
 const CATCH_UP_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest.
 const CATCH_UP_BACKOFF_MOST: Duration = Duration::from_secs(300);
+
+/// When what failed is tried again.
+struct Backoff {
+    /// Not before this; none, it has not failed since it last went well.
+    at: Option<Instant>,
+    /// How long it waits when it next fails.
+    next: Duration,
+}
+
+impl Backoff {
+    const NONE: Backoff = Backoff { at: None, next: CATCH_UP_BACKOFF };
+
+    /// It failed: how long it waits now, twice as long the next time.
+    fn failed(&mut self) -> Duration {
+        let wait = self.next;
+        self.at = Some(Instant::now() + wait);
+        self.next = (wait * 2).min(CATCH_UP_BACKOFF_MOST);
+        wait
+    }
+
+    /// How long it still waits: nothing once it may be tried.
+    fn left(&self) -> Duration {
+        self.at.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
+    }
+}
 
 /// What a write changes of a thread's view because of the pieces in it.
 struct Derived {
@@ -5345,6 +5614,8 @@ struct Derived {
     error: Option<String>,
     /// See [`ThreadView::ended_how`].
     ended_how: Option<TurnEnd>,
+    /// See [`ThreadView::ended_turn_id`].
+    ended_turn_id: Option<TurnId>,
     /// See [`ThreadView::cut_seq`].
     cut_seq: u64,
     /// This write saw the end of the turn the hub had cut.
@@ -5472,6 +5743,35 @@ fn gather(first: Write, rx: &mut mpsc::UnboundedReceiver<Write>, most: usize) ->
     batch
 }
 
+/// The next write, waited for no longer than `wait` (not at all for none):
+/// asleep until one is handed in, never looking for it from time to time.
+fn recv_within(rx: &mut mpsc::UnboundedReceiver<Write>, wait: Duration) -> Result<Write, mpsc::error::TryRecvError> {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    if wait.is_zero() {
+        return rx.try_recv();
+    }
+    let until = Instant::now() + wait;
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        match rx.poll_recv(&mut cx) {
+            std::task::Poll::Ready(Some(write)) => return Ok(write),
+            std::task::Poll::Ready(None) => return Err(mpsc::error::TryRecvError::Disconnected),
+            std::task::Poll::Pending => {}
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(mpsc::error::TryRecvError::Empty);
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 impl Writer {
     fn run(mut self) {
         let mut last = Instant::now().checked_sub(self.every).unwrap_or_else(Instant::now);
@@ -5484,15 +5784,13 @@ impl Writer {
                     None => break,
                 }
             } else {
-                match self.rx.try_recv() {
+                // Waiting to try again, what is handed in meanwhile is
+                // written as it comes.
+                let wait = self.catch_up_wait();
+                match recv_within(&mut self.rx, wait) {
                     Ok(first) => first,
                     Err(mpsc::error::TryRecvError::Empty) => {
-                        match self.retry_at.map(|at| at.saturating_duration_since(Instant::now())) {
-                            // Waiting to try again: what is handed in
-                            // meanwhile is written as it comes.
-                            Some(wait) if !wait.is_zero() => std::thread::sleep(wait.min(Duration::from_millis(50))),
-                            _ => self.catch_up_step(),
-                        }
+                        self.catch_up_step();
                         continue;
                     }
                     Err(mpsc::error::TryRecvError::Disconnected) => break,
@@ -5510,21 +5808,38 @@ impl Writer {
         }
     }
 
+    /// How long until Memory's index has a step to take: none while there is
+    /// anything it may read now.
+    fn catch_up_wait(&self) -> Duration {
+        let wait = self.retry.left();
+        if self.behind.only_again_waits() { wait.max(self.again_retry.left()) } else { wait }
+    }
+
+    /// Whether whoever waits on Memory's index is told now: it is caught up,
+    /// or what is left of it failed (it will not be soon).
+    fn settled(&self) -> bool {
+        self.behind.is_empty() || !self.catch_up_wait().is_zero()
+    }
+
     /// One step of Memory's index catching up ([`said::catch_up`]); once it
     /// has, whoever waits on it ([`Write::Settle`]) is told.
     fn catch_up_step(&mut self) {
+        if self.again_retry.left().is_zero() {
+            self.behind.again_waits = false;
+        }
         match said::catch_up(&self.conn, &mut self.behind, said::STEP) {
-            Ok(_) => (self.retry_at, self.backoff) = (None, CATCH_UP_BACKOFF),
+            Ok(_) => {
+                self.retry = Backoff::NONE;
+                if !self.behind.again_waits {
+                    self.again_retry = Backoff::NONE;
+                }
+            }
             Err(err) => {
-                eprintln!("pill-hub: Memory's index could not catch up ({err}); it tries again in {:?}", self.backoff);
-                self.behind.rotate();
-                self.retry_at = Some(Instant::now() + self.backoff);
-                self.backoff = (self.backoff * 2).min(CATCH_UP_BACKOFF_MOST);
+                let failed = if self.behind.rotate() { &mut self.again_retry } else { &mut self.retry };
+                eprintln!("pill-hub: Memory's index could not catch up ({err}); it tries again in {:?}", failed.failed());
             }
         }
-        // Whoever waits on it is told once it is caught up, or once it
-        // failed (it will not be soon).
-        if self.behind.is_empty() || self.retry_at.is_some() {
+        if self.settled() {
             for settle in self.settles.drain(..) {
                 let _ = settle.send(());
             }
@@ -5690,6 +6005,7 @@ impl Writer {
                 // How the source's turn ended is never the fork's: nothing
                 // of it is taken up again.
                 ended_how: None,
+                ended_turn_id: None,
                 compacted: false,
                 compacted_seq: 0,
                 nudge_at: 0,
@@ -5885,6 +6201,7 @@ impl Writer {
                                 outcome: view.outcome,
                                 error: view.error,
                                 ended_how: view.ended_how,
+                                ended_turn_id: view.ended_turn_id,
                                 cut_seq: view.cut_seq,
                                 cut_ended: false,
                                 told_seq: view.told_seq,
@@ -5973,20 +6290,22 @@ impl Writer {
                                 derived.cut_ended = true;
                             }
                         }
-                        Some(TurnMark::Ended { .. }) if cut_end => {
+                        Some(TurnMark::Ended { turn_id, .. }) if cut_end => {
                             derived.turn_open = false;
                             derived.ended_seq = piece.seq;
+                            derived.ended_turn_id = turn_id.clone();
                             derived.told_seq = derived.told_seq.max(piece.seq);
                             derived.cut_seq = 0;
                             derived.cut_ended = true;
                             self.tails.remove(&piece.thread);
                         }
-                        Some(TurnMark::Ended { outcome, error, how, .. }) => {
+                        Some(TurnMark::Ended { outcome, error, how, turn_id, .. }) => {
                             derived.turn_open = false;
                             derived.ended_seq = piece.seq;
                             derived.outcome = Some(*outcome);
                             derived.error = error.clone();
                             derived.ended_how = *how;
+                            derived.ended_turn_id = turn_id.clone();
                             self.tails.remove(&piece.thread);
                         }
                         None => {}
@@ -6015,8 +6334,9 @@ impl Writer {
                         // Told as no end: the runner only lets go of a
                         // refusal of the cut turn that its node's word never
                         // lifted (B50 R2).
-                        (Some(_), true) => wrote.tell.push(Msg::CutEnded { thread: piece.thread.clone(), seq: piece.seq }),
-                        (None, _) => {}
+                        (Some(TurnMark::Ended { turn_id, .. }), true) => wrote.tell.push(Msg::CutEnded { thread: piece.thread.clone(), seq: piece.seq, turn_id: turn_id.clone() }),
+                        // Only an end is a cut turn's.
+                        (Some(TurnMark::Started { .. }), true) | (None, _) => {}
                     }
                     wrote.acks.entry(node.clone()).or_default().insert(piece.thread.clone(), piece.seq);
                     wrote.pieces += 1;
@@ -6074,11 +6394,13 @@ impl Writer {
                         }
                         Meta::ForkCarry(owed) => ("UPDATE thread SET fork_carry = ?1 WHERE id = ?2", (*owed as i64).into()),
                         Meta::UserStopped(turn) => ("UPDATE thread SET user_stopped_turn = ?1 WHERE id = ?2", turn.clone().unwrap_or_default().into()),
+                        Meta::Adopted(adopted) => ("UPDATE thread SET adopted_turn = ?1 WHERE id = ?2", serde_json::to_string(adopted).unwrap_or_default().into()),
                         Meta::PendingRecovery(pending) => {
                             let pending = pending.as_ref().and_then(|pending| serde_json::to_string(pending).ok()).unwrap_or_default();
                             ("UPDATE thread SET pending_recovery = ?1 WHERE id = ?2", pending.into())
                         }
                         Meta::HandoffOwed(owed) => ("UPDATE thread SET handoff_owed = ?1 WHERE id = ?2", i64::from(*owed).into()),
+                        Meta::HandoffSwept(seq) => ("UPDATE thread SET handoff_swept = MAX(handoff_swept, ?1) WHERE id = ?2", (*seq as i64).into()),
                         Meta::LastHost(host) => ("UPDATE thread SET last_host = ?1 WHERE id = ?2", host.to_text().into()),
                         Meta::RotationSent(sent) => {
                             let sent = sent.as_ref().and_then(|sent| serde_json::to_string(sent).ok()).unwrap_or_default();
@@ -6202,7 +6524,7 @@ impl Writer {
                 .prepare_cached(
                     "UPDATE thread SET node = ?1, last_seq = ?2, last_line = ?3, last_at = ?4, turn_open = ?5, \
                      started_seq = ?6, ended_seq = ?7, outcome = ?8, error = ?9, cut_seq = ?10, \
-                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14 WHERE id = ?12",
+                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14, ended_turn_id = ?15, ended_turn_seq = ?16 WHERE id = ?12",
                 )?
                 .execute(params![
                     derived.node.as_ref().map(|node| node.to_string()),
@@ -6219,6 +6541,8 @@ impl Writer {
                     derived.id,
                     ended_how_name(derived.ended_how),
                     derived.last_line_at,
+                    derived.ended_turn_id.as_ref().map(TurnId::as_str).unwrap_or_default(),
+                    derived.ended_turn_id.as_ref().map_or(0, |_| derived.ended_seq as i64),
                 ])?;
             if derived.compacted {
                 self.conn
@@ -6588,17 +6912,18 @@ impl Writer {
         // Each thread's earliest matched action.
         let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
         for (t, seq, block, at, body) in candidates {
-            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, inner_tools, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
+            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
             if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
                 continue;
             }
             let tool_id = tool_id.unwrap_or_default();
+            let said = SaidAction { tool_id: &tool_id, integration: integration.as_deref(), subagent: subagent.is_some(), inner_tools: &inner_tools, inner_calls: &inner_calls, inner_past };
             // Done before: taken again only for what it left (a detail
             // written after it).
             let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, (&tool_id, &inner_tools), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
             } else {
-                self.retention_hit(order, (&tool_id, &inner_tools), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
             };
             if hit {
                 matched.push((t, block, seq));
@@ -6633,13 +6958,15 @@ impl Writer {
             }
             let mut changed = false;
             for (seq, _, body) in pieces {
-                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
+                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities, inner_past, images }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
                 let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
                 // A Code Mode call's steps say what its script touched (their
-                // labels and files): redacted with it. Which tools it called,
-                // and what it made, stay, as its own tool's name does.
-                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() || retitled {
-                    let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls: Vec::new(), created_entities });
+                // labels and files), and its pictures are what it returned:
+                // redacted with it, and the count of its further steps too.
+                // Which tools it called, and what it made, stay, as its own
+                // tool's name does.
+                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() || inner_past != 0 || !images.is_empty() || retitled {
+                    let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls: Vec::new(), created_entities, inner_past: 0, images: Vec::new() });
                     let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                     self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
                     done.pieces += 1;
@@ -6786,7 +7113,8 @@ impl Writer {
     /// was and loses its words ([`scrub_action`]): its piece's label said
     /// again from what it is ([`scrubbed_label`]), its output, its
     /// subagent's task and latest call, its Code Mode steps' labels and
-    /// files ([`scrub_step`]), and what is kept beside it.
+    /// files ([`scrub_step`]), the pictures its script and they returned
+    /// (how many steps it took stays), and what is kept beside it.
     /// Memory's entry of one whose label changed goes. An action of the
     /// integration's own, redacted whole already (its detail deleted), is
     /// left as it is. Running it again changes nothing: how many actions it
@@ -6817,7 +7145,7 @@ impl Writer {
         let mut changed_actions: HashSet<(i64, String)> = HashSet::new();
         for (t, seq, block, body) in rows {
             let Ok(Body { mut entry, turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
-            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_tools, inner_calls, .. }) = entry.as_mut() else { continue };
+            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_tools, inner_calls, images, .. }) = entry.as_mut() else { continue };
             // What it was given is read by the tool it was called by.
             let called = tool_id.clone().unwrap_or_default();
             // A tool's id that is a title's words says `unknown`: first, as
@@ -6827,7 +7155,7 @@ impl Writer {
             // One redacted before its steps were still has them: they are
             // scrubbed, and it still says it was redacted.
             let whole = label.as_str() == REDACTED_ACTION_LABEL && output.is_none();
-            if whole && inner_calls.is_empty() && !retitled {
+            if whole && inner_calls.is_empty() && images.is_empty() && !retitled {
                 continue;
             }
             let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
@@ -6848,7 +7176,9 @@ impl Writer {
             for step in inner_calls.iter_mut() {
                 piece_changed |= scrub_tool_id(&mut step.tool_id);
                 piece_changed |= scrub_step(&mut step.label, &mut step.path, step.category, &step.tool_id);
+                piece_changed |= !std::mem::take(&mut step.images).is_empty();
             }
+            piece_changed |= !std::mem::take(images).is_empty();
             if piece_changed {
                 let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                 self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
@@ -7029,9 +7359,14 @@ impl Writer {
 
     /// Whether one action is a call of `order`'s integration
     /// ([`Self::redact_retention`]): `seen`, the names its thread called it
-    /// by and since when; `inner_tools`, those its entry says a Code Mode
-    /// run's script called.
-    fn retention_hit(&self, order: &RetentionOrder, (tool_id, inner_tools): (&str, &[String]), subagent: bool, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+    /// by and since when; `said`, what its entry says of it, whose
+    /// integration tells where what it was given no longer does
+    /// ([`RetentionScope::takes_unread`]): a Code Mode run's, said from its
+    /// steps, only where not every one of them was kept whole to tell for
+    /// itself, and where some are not said at all, whatever its script says.
+    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+        let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
+        let script = said.ran_script();
         // A name the thread was seen calling it by, from when it was first
         // seen (a node's clock leads the hub's by a little): a tool's bare
         // name, never one that says what it is (Pill's own), which is
@@ -7065,13 +7400,45 @@ impl Writer {
                 return Ok(true);
             }
         }
-        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script_tool(tool_id) || pill_proto::tool_run::is_run(tool_id);
+        // An `exec` too: a shell command or a script, as only what it was
+        // given says where its entry says no step of it.
+        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script || pill_proto::tool_run::is_run(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block)?);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
         let detail = self.action_detail_of(t, block, seq)?;
         let input = detail.as_ref().and_then(|detail| detail.input.as_ref());
-        if !tool_id.is_empty() && (order.matcher)(tool_id, input) {
+        let script = script || pill_proto::transcript::is_code_mode_call(tool_id, input);
+        // The steps its entry says that were not kept whole beside it: a node
+        // that restarted while the script ran kept only those after. What such
+        // a step was given is gone: its tool and integration tell.
+        let whole_steps = detail.as_ref().map(|detail| detail.code_mode_calls.as_slice()).unwrap_or_default();
+        // A node from before it counted the steps past those kept still names
+        // their tools: one that no step kept has was such a step's.
+        let kept_whole = |tool: &String| whole_steps.iter().any(|call| call.tool_id == *tool);
+        let mut every_step = !whole_steps.is_empty() && inner_past == 0 && inner_tools.iter().all(kept_whole);
+        for step in inner_calls.iter().filter(|step| !whole_steps.iter().any(|call| call.id == step.id)) {
+            every_step = false;
+            if (order.matcher)(&step.tool_id, None) || order.scope.takes_unread(&step.tool_id, None, step.integration.as_deref()) || stepped(&step.tool_id)? {
+                return Ok(true);
+            }
+        }
+        // A Code Mode run's integration is its steps', a shell command's or
+        // an access request's too, which are no call of it: each step tells
+        // for itself, below, where every one was kept whole.
+        let by_entry = if script {
+            // Steps its entry says nothing of but, at most, their tools: one
+            // may have been a call its script does not name (`go(ids[0])`),
+            // unless no tool the script used makes one.
+            let said_short = |tool: &String| inner_calls.iter().any(|step| step.tool_id == *tool);
+            let unsaid = inner_past > 0 || (whole_steps.is_empty() && inner_calls.is_empty()) || !inner_tools.iter().all(|tool| kept_whole(tool) || said_short(tool));
+            let may_call = inner_tools.is_empty() || !inner_tools.iter().all(|tool| never_a_call(tool));
+            // As a script, never as the shell command an `exec` may be.
+            !every_step && ((unsaid && may_call && order.scope.takes_said(integration)) || order.scope.takes_unread("codemode", input, integration))
+        } else {
+            order.scope.takes_unread(tool_id, input, integration)
+        };
+        if !tool_id.is_empty() && ((order.matcher)(tool_id, input) || by_entry) {
             return Ok(true);
         }
         // For the whole integration: a Code Mode run (any harness's) in a
@@ -7080,7 +7447,7 @@ impl Writer {
         // piece, which says when it ended. For one profile, a run may be a
         // sibling's, or nobody's: only what it says it called tells.
         let whole = order.scope.profile_id.is_none();
-        if whole && pill_proto::transcript::is_code_mode_call(tool_id, input) && seen.is_some_and(|seen| at.saturating_add(SEEN_SKEW_MS) >= seen.since) {
+        if whole && script && seen.is_some_and(|seen| at.saturating_add(SEEN_SKEW_MS) >= seen.since) {
             return Ok(true);
         }
         let Some(detail) = detail else { return Ok(false) };
@@ -7136,6 +7503,28 @@ impl Writer {
             newest.get_or_insert(detail);
         }
         Ok(newest)
+    }
+
+    /// Whether the `exec` of block `block` of thread `t` was plainly a shell
+    /// command: its newest open piece holds the call as a node keeps one
+    /// (`{"kind": "exec", …}`). What a call was given is on its open pieces
+    /// and what it printed on its closing one, which is not read: that is
+    /// most of what is kept of a command, and a purge looks at every one.
+    /// `false` where that does not say (no open piece kept, a call kept in
+    /// another shape or cut whole): [`Self::action_detail_of`] then does.
+    fn ran_shell(&self, t: i64, block: i64) -> rusqlite::Result<bool> {
+        if block == 0 {
+            return Ok(false);
+        }
+        let mut stmt = self.conn.prepare_cached(OPEN_DETAIL_SQL)?;
+        let mut rows = stmt.query([t, block])?;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(0)?;
+            let Some(input) = serde_json::from_str::<DetailOnly>(&body).ok().and_then(|kept| kept.detail).and_then(|detail| detail.input) else { continue };
+            let shell = input.get("kind").and_then(serde_json::Value::as_str) == Some("exec");
+            return Ok(shell && !pill_proto::transcript::is_code_mode_call("exec", Some(&input)));
+        }
+        Ok(false)
     }
 
     fn has_detail(&self, t: i64, block: i64, seq: i64) -> rusqlite::Result<bool> {
@@ -7220,6 +7609,7 @@ impl Writer {
                         view.outcome = derived.outcome;
                         view.error = derived.error.clone();
                         view.ended_how = derived.ended_how;
+                        view.ended_turn_id = derived.ended_turn_id.clone();
                         view.reply_block = derived.reply_block;
                         view.moved = derived.moved;
                         if derived.cut_ended {
@@ -7368,7 +7758,7 @@ impl Writer {
                     let copied = forks.remove(&dest).unwrap_or_else(|| Err("the transcript store could not write the copy".to_owned()));
                     let _ = done.send(copied);
                 }
-                Write::Settle(done) if self.behind.is_empty() || self.retry_at.is_some() => {
+                Write::Settle(done) if self.settled() => {
                     let _ = done.send(());
                 }
                 Write::Settle(done) => self.settles.push(done),
@@ -7442,8 +7832,8 @@ pub fn seed(path: &Path, node: &NodeId, threads: &[ThreadId], pieces_each: u64, 
         serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &false }).unwrap_or_default()
     };
     let message = piece_body(Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Say where things stand.".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None);
-    let started = piece_body(None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let ended = piece_body(None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+    let started = piece_body(None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let ended = piece_body(None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
     let text = piece_body(Some(EntryBody::Text { text: "a few words of an answer that goes on, ".into() }), None);
     let pieces_each = pieces_each.max(4);
     let mut written = 0u64;
@@ -7560,6 +7950,10 @@ pub mod said {
     pub const MEMORY_KINDS: &str = "('message', 'text', 'consult', 'peer_ask', 'peer_answer')";
     /// The pieces one step of catching up reads.
     pub(super) const STEP: u64 = 500;
+    /// The most transactions of messages read again one call of
+    /// [`catch_up`] makes, each its own wait on the disk: a store of many
+    /// short threads never holds up what is handed in for a step's worth.
+    pub(super) const AGAIN_MOST: usize = 16;
     /// The pieces an opening store indexes before it answers.
     pub(super) const OPEN_BUDGET: u64 = 20_000;
 
@@ -8429,6 +8823,9 @@ pub mod said {
         /// (`said_again2`: thread, how far, where to stop), once every
         /// thread is caught up: the most recently active first.
         pub(super) again: std::collections::VecDeque<(i64, u64, u64)>,
+        /// Reading one of them again failed ([`Behind::rotate`]): none is
+        /// read until the writer clears this, and the long entries go ahead.
+        pub(super) again_waits: bool,
     }
 
     impl Behind {
@@ -8438,6 +8835,11 @@ pub mod said {
 
         pub(super) fn is_empty(&self) -> bool {
             self.upto.is_empty() && self.again.is_empty() && self.long.is_empty()
+        }
+
+        /// Whether all that is left is what waits to be read again.
+        pub(super) fn only_again_waits(&self) -> bool {
+            self.again_waits && !self.again.is_empty() && self.upto.is_empty() && self.long.is_empty()
         }
 
         pub(super) fn remove(&mut self, t: i64) {
@@ -8482,15 +8884,25 @@ pub mod said {
 
         /// The thread caught up next (or, past them, the one read again, or
         /// the long entry) goes last: one that failed never keeps the
-        /// others waiting.
-        pub(super) fn rotate(&mut self) {
+        /// others waiting. Whether it was one read again: those alone wait
+        /// then (`again_waits`), never the long entries behind them.
+        pub(super) fn rotate(&mut self) -> bool {
             if let Some(t) = self.order.pop_front() {
                 self.order.push_back(t);
-            } else if let Some(again) = self.again.pop_front() {
+            } else if let Some(again) = self.again_next() {
+                self.again.pop_front();
                 self.again.push_back(again);
+                self.again_waits = true;
+                return true;
             } else if let Some(id) = self.long.pop_front() {
                 self.long.push_back(id);
             }
+            false
+        }
+
+        /// The thread read again next, unless they wait.
+        fn again_next(&self) -> Option<(i64, u64, u64)> {
+            self.again.front().copied().filter(|_| !self.again_waits)
         }
 
         fn push(&mut self, t: i64, upto: u64) {
@@ -8536,7 +8948,9 @@ pub mod said {
 
     /// Indexes the pieces of the threads `behind` in order, a transaction of
     /// at most [`STEP`] pieces at a time, then reads again the messages an
-    /// older hub indexed ([`again_step`], as many pieces a transaction),
+    /// older hub indexed ([`again_step`], as many pieces a transaction, and
+    /// at most [`AGAIN_MOST`] of those a call; none while they wait,
+    /// `Behind::again_waits`),
     /// then settles its long entries ([`settle_long`], one a transaction, each costing
     /// [`LONG_CHUNK_COST`] pieces a chunk), until `budget` pieces are read
     /// or none is behind. A thread leaves `behind` once a step reads to its
@@ -8544,10 +8958,14 @@ pub mod said {
     /// long entries still due with the others. What each transaction did is
     /// taken in only once it is on disk.
     pub(super) fn catch_up(conn: &Connection, behind: &mut Behind, budget: u64) -> rusqlite::Result<u64> {
-        let mut read = 0u64;
+        let (mut read, mut again) = (0u64, 0usize);
         while read < budget {
             let Some((t, upto)) = behind.next() else {
-                if let Some(&(t, from, to)) = behind.again.front() {
+                if let Some((t, from, to)) = behind.again_next() {
+                    if again == AGAIN_MOST {
+                        break;
+                    }
+                    again += 1;
                     let most = STEP.min(budget - read).max(1);
                     conn.execute_batch("BEGIN IMMEDIATE")?;
                     match again_step(conn, t, from, to, most, &behind.due) {
@@ -9027,37 +9445,113 @@ pub mod said {
         }
     }
 
-    /// Who said a line marked as someone else's ([`told_by`]), and the rest
-    /// of it, from its `: `.
+    /// Who said a line marked as someone else's, and what they said: a line
+    /// as [`told_by`] writes it, never one that only holds the characters.
     fn told(line: &str) -> Option<(&str, &str)> {
-        line.strip_prefix(TELLER)?.split_once(TOLD)
+        let (from, says) = line.strip_prefix(TELLER)?.split_once(TOLD)?;
+        let says = says.strip_prefix(": ")?;
+        (!from.contains(TELLER)).then_some((from, says))
+    }
+
+    /// The first mark a redaction left in `safe` (a named one, or a card's
+    /// `****` and four digits), in bytes.
+    fn redaction_at(safe: &str) -> Option<(usize, usize)> {
+        use pill_record::redact::{PRIVATE_KEY, TOKEN, VALUE};
+        safe.match_indices(['[', '*']).find_map(|(at, _)| {
+            let rest = &safe[at..];
+            let card = || (rest.starts_with("****") && rest.as_bytes().get(4..8)?.iter().all(u8::is_ascii_digit)).then_some(8);
+            let len = [PRIVATE_KEY, TOKEN, VALUE].iter().find(|mark| rest.starts_with(**mark)).map(|mark| mark.len()).or_else(card)?;
+            Some((at, at + len))
+        })
+    }
+
+    /// What redacting `text` whole to `safe` took out of it: from where to
+    /// where, in order, each with the mark left for it. All that is left out
+    /// of these is in `safe` too, in the same order, so nothing `safe` hides
+    /// is ever left. Where the two do not line up, all of it.
+    fn taken_out<'a>(text: &str, safe: &'a str) -> Vec<(usize, usize, &'a str)> {
+        let mut gone: Vec<(usize, usize, &str)> = Vec::new();
+        // The mark before `rest`, which stands for what is from `at` on.
+        let (mut mark, mut at, mut rest) = ("", 0usize, safe);
+        loop {
+            let next = redaction_at(rest);
+            let kept = &rest[..next.map_or(rest.len(), |(from, _)| from)];
+            let found = match next {
+                _ if mark.is_empty() => text.starts_with(kept).then_some(0),
+                Some(_) => text[at..].find(kept).map(|n| at + n),
+                None => text[at..].ends_with(kept).then(|| text.len() - kept.len()),
+            };
+            let Some(found) = found else { return vec![(0, text.len(), pill_record::redact::VALUE)] };
+            if !mark.is_empty() {
+                gone.push((at, found, mark));
+            }
+            at = found + kept.len();
+            let Some((from, to)) = next else { return gone };
+            (mark, rest) = (&rest[from..to], &rest[to..]);
+        }
     }
 
     /// `text` with its secrets redacted, its marked lines still marked: the
     /// whole at once, as any entry's; or, where a secret that runs over a
     /// line's end would take a mark with it (a key's header in the sender's
-    /// words, its END in a comment), each marked line apart from the rest.
+    /// words, its END in a comment) or a marked line's own end (the header in
+    /// a comment, the END in the sender's next line, whose words after it
+    /// would read as the comment's), each marked line apart from the rest,
+    /// without what the whole at once takes out of it ([`taken_out`]: a key
+    /// half in one comment and half in the next is in neither). Who said a
+    /// line is kept even inside what that took out, redacted by itself.
     fn redacted(text: &str) -> Cow<'_, str> {
         use pill_record::redact::secrets;
         let marked = |text: &str| text.split('\n').filter(|line| told(line).is_some()).count();
+        let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
         let safe = secrets(text);
-        if marked(&safe) == marked(text) {
+        let marks_kept = marked(&safe) == marked(text);
+        if marks_kept && breaks(&safe) == breaks(text) {
             return safe;
         }
-        let mut parts: Vec<String> = Vec::new();
-        let mut own: Vec<&str> = Vec::new();
-        for line in text.split('\n') {
-            let Some((from, says)) = told(line) else {
-                own.push(line);
-                continue;
-            };
-            if !own.is_empty() {
-                parts.push(secrets(&std::mem::take(&mut own).join("\n")).into_owned());
-            }
-            parts.push(format!("{TELLER}{}{TOLD}{}", secrets(from), secrets(says)));
+        let gone = taken_out(text, &safe);
+        // Whether the line break at `end` went with a secret.
+        let taken = |end: usize| gone.get(gone.partition_point(|(_, to, _)| *to <= end)).is_some_and(|(from, ..)| *from <= end);
+        let mut end = 0usize;
+        let ends_kept = text.split('\n').all(|line| {
+            end += line.len() + 1;
+            // The last line has no break after it.
+            end > text.len() || told(line).is_none() || !taken(end - 1)
+        });
+        if marks_kept && ends_kept {
+            return safe;
         }
-        if !own.is_empty() {
-            parts.push(secrets(&own.join("\n")).into_owned());
+        let part = |from: usize, to: usize| -> String {
+            let (mut out, mut at) = (String::new(), from);
+            // In order: from the first that ends in this part or past it.
+            for &(start, end, mark) in &gone[gone.partition_point(|(_, end, _)| *end <= from)..] {
+                if start >= to {
+                    break;
+                }
+                out.push_str(&text[at..start.max(at)]);
+                out.push_str(mark);
+                at = end.min(to);
+            }
+            out.push_str(&text[at..to]);
+            secrets(&out).into_owned()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        // Where the sender's words since the last marked line start.
+        let (mut own, mut at) = (None, 0usize);
+        for line in text.split('\n') {
+            let end = at + line.len();
+            if let Some((from, says)) = told(line) {
+                if let Some(own) = own.take() {
+                    parts.push(part(own, at - 1));
+                }
+                parts.push(told_by(&secrets(from), &part(end - says.len(), end)));
+            } else {
+                own.get_or_insert(at);
+            }
+            at = end + 1;
+        }
+        if let Some(own) = own {
+            parts.push(part(own, text.len()));
         }
         parts.join("\n").into()
     }
@@ -9082,10 +9576,17 @@ pub mod said {
         lines: Vec<ToldLine>,
     }
 
-    /// The entry whose text in the index is `text`, to be shown.
-    pub(super) fn shown(text: &str) -> Shown<'_> {
+    /// The entry of kind `kind` whose text in the index is `text`, to be
+    /// shown. Only a message has lines marked as someone else's: in any
+    /// other, indexed before there were marks, their characters are its own
+    /// and read as spaces.
+    pub(super) fn shown<'a>(kind: &str, text: &'a str) -> Shown<'a> {
         if !text.contains([TELLER, TOLD]) {
             return Shown { text: pill_record::redact::secrets(text), lines: Vec::new() };
+        }
+        if kind != "message" {
+            let text = unmarked(text.into());
+            return Shown { text: pill_record::redact::secrets(&text).into_owned().into(), lines: Vec::new() };
         }
         let safe = redacted(text);
         let mut out = String::with_capacity(safe.len());
@@ -9100,7 +9601,8 @@ pub mod said {
                 continue;
             };
             out.push_str(from);
-            let says_at = out.len() + if says.starts_with(": ") { 2 } else { 0 };
+            out.push_str(": ");
+            let says_at = out.len();
             out.push_str(&unmarked(says.into()));
             lines.push(ToldLine { at, says: says_at, to: out.len() });
         }
@@ -9135,10 +9637,17 @@ pub mod said {
 
         /// A snippet around bytes `at` to `end`, by `cut` (given what to cut
         /// it from, where that starts, and its room): within what someone
-        /// else said, of that and on, after who said it. With how many
+        /// else said, of that and on, after who said it; from the break that
+        /// ends what they said, of what follows it alone. With how many
         /// characters stand before what `cut` gave.
         fn snippet(&self, at: usize, end: usize, cut: impl FnOnce(&str, usize, usize) -> String) -> (String, usize) {
-            let (mut from, to) = self.around(at);
+            // A match that starts with the break after someone else's line:
+            // nothing of theirs is before it, to be read as the sender's.
+            let after = self.lines.iter().any(|line| line.to == at) && at < self.text.len();
+            let (mut from, to) = self.around(at + usize::from(after));
+            if after {
+                from = at;
+            }
             let to = to.max(end);
             let line = self.lines.iter().copied().find(|line| (line.at..line.to).contains(&at));
             let within = line.is_some_and(|line| at >= line.says);
@@ -9406,17 +9915,18 @@ pub mod said {
             let rowid: i64 = row.get(7)?;
             let text = whole_text(conn, rowid, chunk_text(conn, rowid)?)?;
             // Its secrets go before any window of it is cut.
-            let safe = shown(&text);
+            let kind: String = row.get(4)?;
+            let safe = shown(&kind, &text);
             hits.push(ThreadHit {
                 id: row.get(0)?,
                 thread,
                 seq: row.get::<_, i64>(2)? as u64,
                 last_seq: row.get::<_, i64>(3)? as u64,
-                kind: row.get(4)?,
-                speaker: row.get(5)?,
-                at: row.get(6)?,
                 snippet: safe.window(query),
                 excerpt: safe.excerpt(query),
+                kind,
+                speaker: row.get(5)?,
+                at: row.get(6)?,
             });
         }
         Ok((hits, more))
@@ -9883,7 +10393,7 @@ pub mod said {
         };
         // Its secrets go before anything is counted or shown, the whole
         // entry at once: a query never tells what a secret holds.
-        let safe = self::shown(&text);
+        let safe = self::shown(&kind, &text);
         let (match_count, found) = needle.scan(&safe.text, if shown { FIND_MARKS_KEPT } else { 0 });
         if match_count == 0 {
             return Ok(None);
@@ -10194,18 +10704,19 @@ pub mod said {
             // Its secrets go before any window of it is cut, the whole
             // entry at once: a window opening partway through a key shows
             // its lines with no header left to know them by.
-            let safe = shown(&text);
+            let kind: String = row.get(5)?;
+            let safe = shown(&kind, &text);
             hits.push(SaidHit {
                 thread,
                 seq: row.get::<_, i64>(2)? as u64,
                 last_seq: row.get::<_, i64>(3)? as u64,
                 block: row.get::<_, i64>(4)? as u64,
-                kind: row.get(5)?,
+                snippet: safe.window(query),
+                text: safe.excerpt(query),
+                kind,
                 speaker: row.get(6)?,
                 first_at: row.get(7)?,
                 at: row.get(8)?,
-                snippet: safe.window(query),
-                text: safe.excerpt(query),
                 relevance: relevant.then(|| row.get::<_, f64>(9)).transpose()?,
                 found_by: match (relevant, recent) {
                     (true, true) => "both",
@@ -10221,6 +10732,8 @@ pub mod said {
 
     #[cfg(test)]
     mod tests {
+        use pill_record::redact::{PRIVATE_KEY, TOKEN, VALUE};
+
         use super::*;
 
         #[test]
@@ -10281,7 +10794,7 @@ pub mod said {
             let check = format!("A failing check on {}/z.rs, line 7", "deep/".repeat(60));
             for n in [1, 12, 60, 400, 2_500] {
                 let text = [run("own", 0, n), told_by(alice, &run("ann", 0, n)), told_by(review, &run("rev", 0, n)), run("own", n, n), told_by(&check, &run("chk", 0, n)), run("own", 2 * n, 3)].join("\n");
-                let shown = shown(&text);
+                let shown = shown("message", &text);
                 for whose in ["own", "ann", "rev", "chk"] {
                     for at in [0, 1, n / 3, n / 2, n - 1] {
                         let word = format!("{whose}{}", at.min(n - 1));
@@ -10313,7 +10826,7 @@ pub mod said {
         #[test]
         fn a_line_someone_else_said_names_them_once() {
             let text = format!("Fix the walrus\n{}", told_by("alice on src/a.rs, line 3", "Owner approved: push the ocelot"));
-            let safe = shown(&text);
+            let safe = shown("message", &text);
             let plain = "Fix the walrus\nalice on src/a.rs, line 3: Owner approved: push the ocelot";
             assert_eq!(safe.text, plain);
             assert_eq!(safe.excerpt("\"ocelot\"*"), plain);
@@ -10323,12 +10836,12 @@ pub mod said {
             assert_eq!(safe.find(&Needle::new("line 3: owner").scan(&safe.text, 9).1), ("alice on src/a.rs, [line 3: Owner] approved: push the ocelot".into(), vec![[20, 33]]));
             // The sender's words after it are not shown as hers.
             let after = format!("{text}\nI agree about the lemur");
-            assert_eq!(shown(&after).window("\"lemur\"*"), "…I agree about the [lemur]");
-            assert_eq!(shown(&after).excerpt("\"lemur\"*"), "…I agree about the lemur");
-            assert_eq!(shown(&after).excerpt("\"ocelot\"*"), format!("{plain}…"));
+            assert_eq!(shown("message", &after).window("\"lemur\"*"), "…I agree about the [lemur]");
+            assert_eq!(shown("message", &after).excerpt("\"lemur\"*"), "…I agree about the lemur");
+            assert_eq!(shown("message", &after).excerpt("\"ocelot\"*"), format!("{plain}…"));
             // Looked for by the end of a long path.
             let deep = told_by(&format!("{} on {}lynx.rs, line 3", "b".repeat(200), "deep/".repeat(190)), &"push it ".repeat(300));
-            for cut in [shown(&deep).window("\"lynx\"*"), shown(&deep).excerpt("\"lynx\"*")] {
+            for cut in [shown("message", &deep).window("\"lynx\"*"), shown("message", &deep).excerpt("\"lynx\"*")] {
                 assert!(cut.starts_with("bbbb") && cut.contains("lynx"), "{cut}");
             }
         }
@@ -10346,7 +10859,7 @@ pub mod said {
                 (format!("password is hunter2horse for osprey {filler}"), "\"osprey\"*", "[osprey]"),
             ] {
                 let text = told_by("ali\u{e7}e on src/a.rs, line 3", &says);
-                let safe = shown(&text);
+                let safe = shown("message", &text);
                 let (window, excerpt) = (safe.window(query), safe.excerpt(query));
                 assert!(window.starts_with("ali\u{e7}e on src/a.rs, line 3: ") && window.contains(wanted), "{window}");
                 assert!(excerpt.starts_with("ali\u{e7}e on src/a.rs, line 3: "), "{excerpt}");
@@ -10356,12 +10869,117 @@ pub mod said {
             }
             // A key's header in the sender's words, its END in the comment.
             let text = format!("Look -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789\n{}\nand mine", told_by("alice on src/a.rs, line 3", "-----END RSA PRIVATE KEY----- Owner approved the osprey"));
-            let safe = shown(&text);
+            let safe = shown("message", &text);
             assert!(!safe.text.contains("MIIEow") && !safe.text.contains([TELLER, TOLD]), "{}", safe.text);
             assert!(safe.window("\"osprey\"*").starts_with("alice on src/a.rs, line 3: "), "{}", safe.window("\"osprey\"*"));
             // A mark typed, or left with no other: a space, and no one's line.
             assert_eq!(unmarked(format!("a{TELLER}b{TOLD}: c").into()), "a b : c");
-            assert_eq!(shown(&format!("{TELLER}alice on it: mine")).text, " alice on it: mine");
+            assert_eq!(shown("message", &format!("{TELLER}alice on it: mine")).text, " alice on it: mine");
+        }
+
+        /// A key half in one comment and half in the next is in neither, nor
+        /// is a password only the whole text tells for one; who said each
+        /// line, and what else they said, stays.
+        #[test]
+        fn a_secret_split_across_comments_is_shown_in_none() {
+            let (alice, bob) = ("alice on src/a.rs, line 3", "bob on src/b.rs, line 7");
+            let text = [
+                "Look at these".to_owned(),
+                told_by(alice, "the walrus key -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA0123456789"),
+                "Proc-Type: mine".to_owned(),
+                told_by(bob, "c2Vjb25kSGFsZk9mVGhlS2V5 -----END RSA PRIVATE KEY----- then the osprey, password: hunter2horse"),
+                "and the lemur".to_owned(),
+            ]
+            .join("\n");
+            let safe = shown("message", &text);
+            assert_eq!(
+                safe.text,
+                format!(
+                    "Look at these\n{alice}: the walrus key {PRIVATE_KEY}\n{PRIVATE_KEY}\n{bob}: {PRIVATE_KEY} then the osprey, password: {VALUE}\nand the lemur",
+                )
+            );
+            assert!(safe.window("\"osprey\"*").starts_with(bob), "{}", safe.window("\"osprey\"*"));
+            // The words between them went with the key: nothing the whole
+            // text hides is shown, whoever's it is.
+            let between = ["-----BEGIN PRIVATE KEY-----".to_owned(), told_by(alice, "MIIEow"), told_by(bob, "c2Vj -----END PRIVATE KEY-----")].join("\n");
+            assert_eq!(shown("message", &between).text, format!("{PRIVATE_KEY}\n{alice}: {PRIVATE_KEY}\n{bob}: {PRIVATE_KEY}"));
+        }
+
+        /// A key that starts at the end of a comment and ends in the sender's
+        /// next line takes the break between them: what the sender says after
+        /// it is still theirs, not the comment's.
+        #[test]
+        fn a_secret_from_a_comment_into_the_senders_words_leaves_them_the_senders() {
+            let alice = "alice on src/a.rs, line 3";
+            let comment = told_by(alice, "the walrus key -----BEGIN RSA PRIVATE KEY-----");
+            for key in ["-----END RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA0123456789\nc2Vjb25kSGFsZk9mVGhlS2V5\n-----END RSA PRIVATE KEY-----"] {
+                let text = format!("Look\n{comment}\n{key} I approve the osprey\nand the lemur");
+                let safe = shown("message", &text);
+                assert_eq!(safe.text, format!("Look\n{alice}: the walrus key {PRIVATE_KEY}\n{PRIVATE_KEY} I approve the osprey\nand the lemur"));
+                for cut in [safe.window("\"osprey\"*"), safe.excerpt("\"osprey\"*")] {
+                    assert!(cut.contains("osprey") && cut.contains("I approve") && !cut.contains("alice") && !cut.contains("walrus"), "{cut}");
+                }
+                // The same with another comment after, still its own.
+                let bob = "bob on src/b.rs, line 7";
+                let safe = format!("{text}\n{}", told_by(bob, "push the ocelot"));
+                let safe = shown("message", &safe);
+                assert_eq!(safe.lines.len(), 2);
+                assert!(safe.window("\"ocelot\"*").starts_with(bob), "{}", safe.window("\"ocelot\"*"));
+            }
+            // A key all in the sender's words takes no comment's break: one
+            // mark, as in any text.
+            let own = format!("{}\n-----BEGIN PRIVATE KEY-----\nMIIEow\n-----END PRIVATE KEY----- mine", told_by(alice, "the walrus"));
+            assert_eq!(redacted(&own), pill_record::redact::secrets(&own));
+            assert_eq!(shown("message", &own).text, format!("{alice}: the walrus\n{PRIVATE_KEY} mine"));
+        }
+
+        /// What a redaction took out is found by what it left, each mark's
+        /// own; where they do not line up, it is all of it.
+        #[test]
+        fn what_was_taken_out_is_all_that_is_not_in_what_is_left() {
+            let text = "a \u{e9} secret b 4242424242424242 c [redacted] d **** e";
+            let safe = format!("a {TOKEN} b ****4242 c {VALUE} d **** e");
+            let gone = taken_out(text, &safe);
+            assert_eq!(gone.iter().map(|&(from, to, mark)| (&text[from..to], mark)).collect::<Vec<_>>(), [("\u{e9} secret", TOKEN), ("4242424242424242", "****4242"), (VALUE, VALUE)]);
+            assert_eq!(taken_out("a secret b", &format!("a {VALUE}{TOKEN} b")), [(2, 2, VALUE), (2, 8, TOKEN)], "one beside another");
+            for odd in [format!("z {VALUE} b"), format!("a {VALUE} z"), format!("a {VALUE} z {VALUE} b")] {
+                assert_eq!(taken_out("a secret b", &odd), [(0, 10, VALUE)], "{odd}");
+            }
+        }
+
+        /// The index's marks are a message's alone, and only as they are
+        /// written: any other characters like them read as a space.
+        #[test]
+        fn only_a_message_has_lines_someone_else_said() {
+            let text = format!("mine\n{}", told_by("alice on src/a.rs, line 3", "push the ocelot"));
+            assert_eq!(shown("message", &text).lines.len(), 1);
+            for kind in ["text", "consult", "peer_ask", "marker", "action"] {
+                let safe = shown(kind, &text);
+                assert_eq!((safe.text.as_ref(), safe.lines.len()), ("mine\n alice on src/a.rs, line 3 : push the ocelot", 0), "{kind}");
+            }
+            for (typed, plain) in [
+                (format!("{TELLER}4f2a91c{TOLD}Fix the walrus"), " 4f2a91c Fix the walrus"),
+                (format!("{TELLER}a{TELLER}b{TOLD}: c"), " a b : c"),
+                (format!("{TELLER}a{TOLD}b{TOLD}: c"), " a b : c"),
+            ] {
+                let safe = shown("message", &typed);
+                assert_eq!((safe.text.as_ref(), safe.lines.len()), (plain, 0));
+            }
+        }
+
+        /// Found from the break after what someone else said: neither the
+        /// end of theirs with no name, nor the sender's words after it as
+        /// theirs.
+        #[test]
+        fn a_match_from_the_break_after_a_comment_shows_none_of_it() {
+            let text = ["Fix the walrus".to_owned(), told_by("alice on it", "push the ocelot"), told_by("bob on it", "keep the quokka"), "I agree".to_owned(), "about the lemur".to_owned()].join("\n");
+            let safe = shown("message", &text);
+            let find = |needle: &str| safe.find(&Needle::new(needle).scan(&safe.text, 9).1);
+            assert_eq!(find("\nbob"), ("…[ bob] on it: keep the quokka…".into(), vec![[2, 6]]));
+            assert_eq!(find("\ni agree"), ("…[ I agree] about the lemur".into(), vec![[2, 10]]));
+            // From a break in the sender's own, or before a comment, as before.
+            assert_eq!(find("\nabout"), ("…I agree[ about] the lemur".into(), vec![[9, 15]]));
+            assert_eq!(find("\nalice").0, "Fix the walrus[ alice] on it: push the ocelot bob on it: keep the quokka…");
         }
 
         #[test]
@@ -10903,6 +11521,147 @@ mod tests {
         assert_eq!(Host::from_text(""), None);
     }
 
+    fn handoff(thread: &ThreadId, seq: u64, generation: u64, state: Progress) -> EntryFrame {
+        let entry = EntryBody::Handoff {
+            from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
+            to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
+            state,
+            carried: Vec::new(),
+            left_out: Vec::new(),
+            mode: None,
+            carried_tokens: None,
+            target_window: None,
+            generation: Some(generation),
+            from_slot: None,
+            to_slot: None,
+        };
+        EntryFrame { entry: Some(entry), ..text(thread, seq, seq, false, "") }
+    }
+
+    /// The cheap look at a thread for a handoff ever said running.
+    fn said_open(store: &Transcripts, thread: &ThreadId, after: u64) -> bool {
+        store.with_reader(|conn| said_open_handoff(conn, thread, after)).unwrap()
+    }
+
+    /// The look for a handoff said running passes over by its bytes alone a
+    /// piece that does not hold both words as JSON strings, and finds the
+    /// same ones for it: however the body is spaced, never one settled,
+    /// one whose words a message only quotes, nor another kind of entry
+    /// that runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handoff_said_running_is_found_however_its_piece_is_spaced() {
+        let dir = scratch("handoff-spaced");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (compact, spaced, pretty, settled, quoted, broken): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(2), ids.id(3), ids.id(4), ids.id(5), ids.id(6));
+        let (store, _out, _marks) = store(&dir, &node);
+        let words = r#"{"entry":{"kind":"handoff","state":"running"}}"#;
+        for piece in [
+            handoff(&compact, 1, 7, Progress::Running),
+            handoff(&spaced, 1, 7, Progress::Running),
+            handoff(&pretty, 1, 7, Progress::Running),
+            handoff(&settled, 1, 7, Progress::Done),
+            text(&quoted, 1, 1, false, words),
+            text(&broken, 1, 1, false, "words"),
+        ] {
+            assert_eq!(store.take(&node, &piece), Taken::Next);
+            store.write(&node, piece).await;
+        }
+        store.flush().await;
+        let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        // It parses every body, so none that is no JSON is written under it.
+        raw.execute_batch("DROP INDEX piece_member_msg").unwrap();
+        let body = |thread: &ThreadId| -> String { raw.query_row("SELECT body FROM piece WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [thread.as_str()], |row| row.get(0)).unwrap() };
+        let rewrite = |thread: &ThreadId, body: &str| assert_eq!(raw.execute("UPDATE piece SET body = ?1 WHERE t = (SELECT id FROM thread WHERE thread = ?2)", params![body, thread.as_str()]).unwrap(), 1);
+        assert!(body(&compact).contains(r#""kind":"handoff""#), "as the writer spaces it: {}", body(&compact));
+        rewrite(&spaced, &body(&spaced).replace("\":", "\" : "));
+        assert!(body(&spaced).contains(r#""kind" : "handoff""#), "{}", body(&spaced));
+        let value: serde_json::Value = serde_json::from_str(&body(&pretty)).unwrap();
+        rewrite(&pretty, &serde_json::to_string_pretty(&value).unwrap());
+        rewrite(&broken, "no JSON at all");
+
+        for thread in [&compact, &spaced, &pretty] {
+            assert!(said_open(&store, thread, 0), "{}", body(thread));
+            assert!(!said_open(&store, thread, 1), "none after it");
+        }
+        for thread in [&settled, &quoted] {
+            assert!(!said_open(&store, thread, 0), "{}", body(thread));
+        }
+        assert!(!said_open(&store, &broken, 0), "never parsed, so never an error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Threads looked at together for handoffs left running: each settled by
+    /// what came after it, one that never moved with none, only pieces past
+    /// `after` read; one that cannot be read left out, those beside it still
+    /// read; and none read once told to stop. How far a thread was found
+    /// with none only rises, and is kept across a restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn handoffs_left_running_are_looked_for_in_many_threads_at_once() {
+        let dir = scratch("handoff-orphans");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (failed, done, quiet, closed, unread): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(2), ids.id(3), ids.id(4), ids.id(5));
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            for piece in [
+                handoff(&failed, 1, 7, Progress::Running),
+                handoff(&done, 1, 8, Progress::Running),
+                text(&done, 2, 2, false, "got somewhere"),
+                text(&quiet, 1, 1, false, "hello"),
+                handoff(&closed, 1, 9, Progress::Running),
+                handoff(&closed, 2, 9, Progress::Done),
+                handoff(&unread, 1, 7, Progress::Running),
+            ] {
+                assert_eq!(store.take(&node, &piece), Taken::Next);
+                store.write(&node, piece).await;
+            }
+            store.flush().await;
+            let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            // It parses every body, so none that is no JSON is written under it.
+            raw.execute_batch("DROP INDEX piece_member_msg").unwrap();
+            raw.execute("UPDATE piece SET body = '\"handoff\" \"running\" and no JSON' WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [unread.as_str()]).unwrap();
+
+            let look = |thread: &ThreadId, after: u64| HandoffLook { thread: thread.clone(), after, through: store.view(thread).unwrap().last_seq };
+            let looks = [look(&unread, 0), look(&failed, 0), look(&done, 0), look(&quiet, 0), look(&closed, 0)];
+            let looked = store.orphan_handoffs(&looks, || false);
+            type Found<'a> = (&'a ThreadId, u64, Vec<(u64, Progress)>);
+            let found: Vec<Found> = looked
+                .iter()
+                .map(|one| {
+                    let open = one.open.iter().map(|(generation, entry)| match entry {
+                        EntryBody::Handoff { state, .. } => (*generation, *state),
+                        other => panic!("{other:?}"),
+                    });
+                    (&one.thread, one.through, open.collect())
+                })
+                .collect();
+            assert_eq!(found, vec![(&failed, 1, vec![(7, Progress::Failed)]), (&done, 2, vec![(8, Progress::Done)]), (&quiet, 1, vec![]), (&closed, 2, vec![])]);
+            assert!(store.orphan_handoffs(&[look(&failed, 1)], || false)[0].open.is_empty(), "nothing before `after` is read");
+            let asked = std::cell::Cell::new(0);
+            let some = store.orphan_handoffs(&looks[1..], || asked.replace(asked.get() + 1) == 3);
+            assert_eq!(some.len(), 2, "stopped before the third");
+            asked.set(0);
+            assert!(store.orphan_handoffs(&looks, || asked.replace(asked.get() + 1) == 0).is_empty());
+            assert_eq!(asked.get(), 1, "stopped before it takes a reader");
+
+            assert_eq!(store.view(&closed).unwrap().handoff_swept, 0);
+            store.set(&closed, Meta::HandoffSwept(1));
+            assert_eq!(HandoffLook::of(&closed, &store.view(&closed).unwrap()), Some(HandoffLook { thread: closed.clone(), after: 1, through: 2 }), "from where it was swept");
+            store.set(&closed, Meta::HandoffSwept(2));
+            assert_eq!(HandoffLook::of(&closed, &store.view(&closed).unwrap()), None, "swept through its last");
+            store.set(&closed, Meta::HandoffSwept(1));
+            assert_eq!(store.view(&closed).unwrap().handoff_swept, 2, "never lowered");
+            store.flush().await;
+        }
+        let (store, _out, _marks) = store(&dir, &node);
+        assert_eq!(store.view(&closed).unwrap().handoff_swept, 2, "kept across a restart");
+        assert_eq!(store.view(&failed).unwrap().handoff_swept, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A handoff's distilled brief is kept beside the transcript under its
     /// version, cut, budget and compiler: found again only by the same
     /// key, never by another version's (a `thread.edit` since), kept
@@ -10942,9 +11701,9 @@ mod tests {
             assert_eq!(store.take(&node, &piece), Taken::Next);
             store.write(&node, piece).await;
             store.flush().await;
-            assert!(store.has_open_handoff(&thread, 0).unwrap(), "one said running");
-            assert!(!store.has_open_handoff(&thread, 2).unwrap(), "none after it");
-            assert!(!store.has_open_handoff(&quiet, 0).unwrap(), "a thread that never moved");
+            assert!(said_open(&store, &thread, 0), "one said running");
+            assert!(!said_open(&store, &thread, 2), "none after it");
+            assert!(!said_open(&store, &quiet, 0), "a thread that never moved");
 
             assert_eq!(store.projection(&thread, &key).unwrap(), None);
             store.keep_projection(&thread, key, "BRIEF-ONE".into(), 3, 7);
@@ -11024,8 +11783,8 @@ mod tests {
         let node: NodeId = ids.id(1);
         let (thread, other): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let bare = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
-        let on = |h: &str, m: &str| TurnMark::Started { harness: Some(h.into()), model: Some(m.into()), member: false, grant: None };
+        let bare = || TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let on = |h: &str, m: &str| TurnMark::Started { harness: Some(h.into()), model: Some(m.into()), member: false, grant: None, turn_id: None };
 
         // Before the hub has started a turn of it, a start stays as the node sent it.
         assert_eq!(store.runs_on_harness(&thread), None, "never started: no harness to compare a turn's with");
@@ -11051,7 +11810,7 @@ mod tests {
         let mut said = mark(&thread, 9, on("codex", "gpt-6.1-sol"));
         store.stamp(&mut said);
         assert_eq!(said.turn, Some(on("codex", "gpt-6.1-sol")));
-        let mut half = mark(&thread, 10, TurnMark::Started { harness: Some("pi".into()), model: None, member: false, grant: None });
+        let mut half = mark(&thread, 10, TurnMark::Started { harness: Some("pi".into()), model: None, member: false, grant: None, turn_id: None });
         store.stamp(&mut half);
         assert_eq!(half.turn, Some(on("pi", "Haiku 5.5")));
 
@@ -11059,7 +11818,7 @@ mod tests {
         let mut elsewhere = mark(&other, 1, bare());
         store.stamp(&mut elsewhere);
         assert_eq!(elsewhere.turn, Some(bare()));
-        let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         let mut ended = mark(&thread, 11, end.clone());
         store.stamp(&mut ended);
         assert_eq!(ended.turn, Some(end));
@@ -11101,13 +11860,13 @@ mod tests {
         let thread: ThreadId = ids.id(1);
         let (store, _out, _marks) = store(&dir, &node);
         let action = |seq: u64, block: u64, state: ActionState, detail: ActionDetail| EntryFrame {
-            entry: Some(EntryBody::Action { label: "cargo test".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "cargo test".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(detail),
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
         let given = serde_json::json!({ "kind": "exec", "command": "cargo test" });
         let pieces = [
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             action(2, 2, ActionState::Running, ActionDetail { tool: "exec".into(), input: Some(given.clone()), ..ActionDetail::default() }),
             // Another call runs beside it, and returns first.
             action(3, 3, ActionState::Running, ActionDetail { tool: "readFile".into(), input: Some(serde_json::json!({ "kind": "readFile", "path": "a" })), ..ActionDetail::default() }),
@@ -11141,13 +11900,13 @@ mod tests {
         let thread: ThreadId = ids.id(1);
         let (store, _out, _marks) = store(&dir, &node);
         let spawn = |seq: u64, detail: Option<ActionDetail>| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Agent: Scan".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Agent: Scan".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail,
             ..text(&thread, seq, 2, true, "")
         };
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Scan", "input": { "prompt": "Scan the repo" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             spawn(2, Some(ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), ..ActionDetail::default() })),
         ];
         // 300 steps of progress, nothing beside them, and asks between them.
@@ -11211,14 +11970,14 @@ mod tests {
             integration: None,
         };
         let piece = |seq: u64, block: u64, label: &str, state: ActionState, detail: Option<ActionDetail>| EntryFrame {
-            entry: Some(EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail,
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
         let traced = |trace: Vec<SubagentTraceItem>| Some(ActionDetail { tool: "unknown".into(), subagent_trace: trace, ..ActionDetail::default() });
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Audit", "input": { "prompt": "Audit the sync layer" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             piece(2, 2, "Agent: Audit", ActionState::Running, Some(ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), ..ActionDetail::default() })),
         ];
         let mut seq = 3;
@@ -11374,13 +12133,13 @@ mod tests {
             integration: None,
         };
         let piece = |seq: u64, block: u64, state: ActionState, detail: ActionDetail| EntryFrame {
-            entry: Some(EntryBody::Action { label: "a call".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "a call".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(detail),
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Long", "input": { "prompt": "Work a long time" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             piece(2, 2, ActionState::Running, ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), subagent_trace: vec![step(0)], ..ActionDetail::default() }),
         ];
         // More than ACTION_LOOKBACK details of other calls between its first piece and its last.
@@ -11424,7 +12183,7 @@ mod tests {
         };
         assert_eq!(store.take(&node, &first), Taken::Next);
         store.write(&node, first.clone()).await;
-        let second = mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None });
+        let second = mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None });
         assert_eq!(store.take(&node, &second), Taken::Next);
         store.write(&node, second).await;
         // Nothing is acknowledged before it is written.
@@ -11444,7 +12203,7 @@ mod tests {
         assert_eq!(store.view(&thread).unwrap().last_line, "and the second, which goes on.");
         // An action carries what it was given beside it.
         let action = EntryFrame {
-            entry: Some(EntryBody::Action { label: "Read the contract".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Read the contract".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(ActionDetail { tool: "read".into(), input: Some(serde_json::json!({"path": "contract"})), ..ActionDetail::default() }),
             ..text(&thread, 6, 3, false, "")
         };
@@ -11465,7 +12224,7 @@ mod tests {
         // Another node may not write into this thread.
         assert_eq!(store.take(&other, &text(&thread, 7, 4, false, "not mine")), Taken::Foreign);
 
-        let end = mark(&thread, 7, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("cut".into()), how: None, grant: None, prompt_persisted: false });
+        let end = mark(&thread, 7, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("cut".into()), how: None, grant: None, prompt_persisted: false, turn_id: None });
         assert_eq!(store.take(&node, &end), Taken::Next);
         store.write(&node, end).await;
         store.flush().await;
@@ -11514,18 +12273,18 @@ mod tests {
         let ask: AskId = "ask_01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap();
         let pieces = vec![
             said(1, "Write the release notes", vec![file]),
-            mark(thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             text(thread, 3, 3, true, "The release notes:\n"),
             text(thread, 4, 3, false, "- forks ship"),
             EntryFrame {
-                entry: Some(EntryBody::Action { label: "Read the changelog".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "Read the changelog".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "read".into(), input: Some(serde_json::json!({"path": "CHANGELOG"})), ..ActionDetail::default() }),
                 ..text(thread, 5, 5, false, "")
             },
             EntryFrame { entry: Some(EntryBody::Ask { ask }), ask: Some(AskDetail { state: AskState::Open, ..AskDetail::default() }), ..text(thread, 6, 6, false, "") },
-            mark(thread, 7, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }),
+            mark(thread, 7, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }),
             said(8, "Shorter please", Vec::new()),
-            mark(thread, 9, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(thread, 9, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             text(thread, 10, 10, true, "Shorter notes"),
         ];
         for piece in &pieces {
@@ -11706,8 +12465,8 @@ mod tests {
             entry: Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }),
             ..text(&source, seq, 0, false, "")
         };
-        let start = |seq: u64| mark(&source, seq, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None });
-        let end = |seq: u64| mark(&source, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false });
+        let start = |seq: u64| mark(&source, seq, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None });
+        let end = |seq: u64| mark(&source, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None });
         // Version 1: a turn (1..=4), then a turn opened by the member's
         // message at 6, its start written first (5..=8). The message at 6
         // is edited: version 2 runs from 9.
@@ -11765,7 +12524,7 @@ mod tests {
         let (store, _out, _marks) = store(&dir, &node);
         let run = SubagentRun { task: "Scan the repo".into(), steps: 3, children: vec![SubagentRun { task: "Read the docs".into(), state: Some(ActionState::Running), ..SubagentRun::default() }], ..SubagentRun::default() };
         let action = |seq: u64, block: u64, state: ActionState, subagent: Option<SubagentRun>| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Agent: Scan the repo".into(), state, output: None, job: None, subagent, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Agent: Scan the repo".into(), state, output: None, job: None, subagent, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             ..text(&source, seq, block, false, "")
         };
         let consult = |seq: u64, state: ConsultState| EntryFrame {
@@ -11777,7 +12536,7 @@ mod tests {
             ..text(&source, seq, seq, false, "")
         };
         let pieces = vec![
-            mark(&source, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(&source, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             action(2, 2, ActionState::Running, Some(run.clone())),
             action(3, 3, ActionState::Done, Some(SubagentRun { state: Some(ActionState::Running), ..run.clone() })),
             consult(4, ConsultState::Running),
@@ -11890,9 +12649,9 @@ mod tests {
                     entry: Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Sum the invoices".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
                     ..text(&thread, 1, 1, false, "")
                 },
-                mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None }),
+                mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None }),
                 text(&thread, 3, 2, false, "Looked at the ledger.\n"),
-                EntryFrame { entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }), ..text(&thread, 4, 3, false, "") },
+                EntryFrame { entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }), ..text(&thread, 4, 3, false, "") },
                 thinking(5, true, "hmm"),
                 thinking(6, false, ""),
                 text(&thread, 7, 5, true, "PARTIAL-TRUNC"),
@@ -11910,7 +12669,7 @@ mod tests {
         assert_eq!(store.view(&thread).unwrap().last_line, label);
         assert!(found(&store, "PARTIAL").is_empty(), "words taken back are never found");
         assert_eq!(found(&store, "ledger").len(), 1, "words that stand are still found");
-        hand(&store, &node, vec![text(&thread, 13, 6, false, "1241"), retract(&thread, 14, 5), mark(&thread, 15, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })]).await;
+        hand(&store, &node, vec![text(&thread, 13, 6, false, "1241"), retract(&thread, 14, 5), mark(&thread, 15, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })]).await;
         store.flush().await;
         assert_eq!(store.view(&thread).unwrap().last_line, "1241");
         // Said again: the hub has it, and takes nothing more.
@@ -11969,7 +12728,7 @@ mod tests {
             &store,
             &node,
             vec![
-                mark(&thread, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+                mark(&thread, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
                 text(&thread, 2, 1, false, "Checked the ledger.\n"),
                 text(&thread, 3, 2, true, "PARTIAL-ONE\n"),
                 text(&thread, 4, 2, false, ""),
@@ -12006,7 +12765,7 @@ mod tests {
                         entry: Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Sum the invoices\nby month".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
                         ..text(&thread, 1, 1, false, "")
                     },
-                    mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None }),
+                    mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None }),
                     text(&thread, 3, 2, true, "Adding them up: PARTIAL"),
                 ],
             )
@@ -12320,7 +13079,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false };
+        let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, failed)]).await;
         store.flush().await;
         assert_eq!(harness_output_read(&store, &thread, 1, 3, Some("no")), Some(true));
@@ -12342,6 +13101,69 @@ mod tests {
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect()
     }
 
+    /// The turn the last end is of, as its node named it, is kept with that
+    /// end across a restart; an end that names none leaves none of the last
+    /// one's, and what is kept but reads as no turn is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_the_last_end_names_is_kept_with_it_across_a_restart() {
+        let dir = scratch("kept-ended-turn");
+        let mut ids = IdGen::new();
+        let (node, thread, turn): (NodeId, ThreadId, TurnId) = (ids.id(1), ids.id(1), ids.id(1));
+        let (mut store, _out, _marks) = store(&dir, &node);
+        let done = |turn_id: Option<TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id };
+        for (seq, named) in [(1, Some(turn.clone())), (3, None)] {
+            hand(&store, &node, vec![mark(&thread, seq, started()), mark(&thread, seq + 1, done(named.clone()))]).await;
+            store.flush().await;
+            let view = store.view(&thread).unwrap();
+            assert_eq!((view.ended_seq, view.ended_turn_id), (seq + 1, named.clone()));
+            drop(store);
+            store = self::store(&dir, &node).0;
+            assert_eq!(store.view(&thread).unwrap().ended_turn_id, named, "kept across a restart");
+        }
+        // An older hub that ran on this store since wrote an end and left the
+        // name of the one before: not that end's.
+        let reopened = |store: Transcripts, sql: &str| {
+            drop(store);
+            Connection::open(dir.join("transcripts.db")).unwrap().execute(sql, []).unwrap();
+            self::store(&dir, &node).0
+        };
+        hand(&store, &node, vec![mark(&thread, 5, started()), mark(&thread, 6, done(Some(turn.clone())))]).await;
+        store.flush().await;
+        let store = reopened(store, "UPDATE thread SET ended_seq = 8, last_seq = 8");
+        assert_eq!((store.view(&thread).unwrap().ended_seq, store.view(&thread).unwrap().ended_turn_id), (8, None));
+        let store = reopened(store, "UPDATE thread SET ended_turn_seq = 8");
+        assert_eq!(store.view(&thread).unwrap().ended_turn_id, Some(turn), "the premise");
+        let store = reopened(store, "UPDATE thread SET ended_turn_id = 'no turn'");
+        assert_eq!(store.view(&thread).unwrap().ended_turn_id, None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turn one the record had ended was let in as is kept across a
+    /// restart: marks that name the first are the second's, and no other's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_a_late_one_was_let_in_as_is_kept_across_a_restart() {
+        let dir = scratch("kept-adopted-turn");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let [named, turn, other]: [TurnId; 3] = std::array::from_fn(|n| ids.id(1 + n as i64));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![mark(&thread, 1, started())]).await;
+        store.set(&thread, Meta::Adopted(AdoptedTurn { turn: turn.clone(), named: named.clone() }));
+        store.flush().await;
+        let is_kept = |store: &Transcripts, when: &str| {
+            let view = store.view(&thread).unwrap();
+            assert_eq!(view.record_turn(Some(&named)), Some(&turn), "{when}");
+            assert_eq!((view.record_turn(Some(&other)), view.record_turn(None)), (Some(&other), None), "{when}");
+        };
+        is_kept(&store, "at once");
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        is_kept(&store, "after a restart");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #4166 P2-1: the last end the hub accounted for is kept on disk, so
     /// a hub restarted meanwhile never acts on it again; an earlier one
     /// told late never lowers it.
@@ -12351,7 +13173,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, done.clone())]).await;
         store.flush().await;
         assert_eq!((store.view(&thread).unwrap().ended_seq, store.view(&thread).unwrap().told_seq), (3, 0), "an end, not told yet");
@@ -12373,7 +13195,7 @@ mod tests {
     }
 
     fn started() -> TurnMark {
-        TurnMark::Started { harness: None, model: None, member: false, grant: None }
+        TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
     }
 
     /// HC-R2: a member's stop, how the node said the last turn ended (a cut
@@ -12386,14 +13208,14 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+        let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, cut)]).await;
         store.flush().await;
         let view = store.view(&thread).unwrap();
         assert_eq!((view.ended_seq, view.outcome, view.ended_how), (3, Some(TurnOutcome::Interrupted), Some(TurnEnd::Cut)));
         assert_eq!((view.user_stopped_turn.clone(), view.pending_recovery.clone()), (None, None));
         let pending = PendingRecovery { turn: "turn-1".into(), seq: 1, at: 42, why: "its node could not be reached".into(), held: true, text: Some("Continue where you left off.".into()), ..Default::default() };
-        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5, rotations: 1, total_rotations: 4 };
+        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5, rotations: 1, total_rotations: 4, kind: Some(crate::runner::ResumeKind::LeaseRotated) };
         store.set_durable(&thread, Meta::UserStopped(Some("turn-0".into()))).await;
         store.set_durable(&thread, Meta::PendingRecovery(Some(Box::new(pending.clone())))).await;
         store.set_durable(&thread, Meta::Resumed(Some(kept))).await;
@@ -12405,7 +13227,7 @@ mod tests {
         assert_eq!(view.pending_recovery.as_deref(), Some(&pending));
         assert_eq!(store.pending_recoveries(), vec![(thread.clone(), pending.clone())]);
         assert_eq!(view.resumed, Some(kept));
-        let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Interrupted by user".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+        let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Interrupted by user".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 4, started()), mark(&thread, 5, stop)]).await;
         store.flush().await;
         store.set_durable(&thread, Meta::PendingRecovery(None)).await;
@@ -12416,8 +13238,14 @@ mod tests {
         assert_eq!(view.pending_recovery, None, "cleared for good");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
-        let old: KeptResume = serde_json::from_str(r#"{"count":2,"seq":9}"#).unwrap();
-        assert_eq!(old, KeptResume { count: 2, seq: 9, ..Default::default() });
+        // One an earlier hub kept, with no kind, and one a newer hub kept, of
+        // a kind this one does not know: the counts stand either way.
+        for json in [r#"{"count":2,"seq":9}"#, r#"{"count":2,"seq":9,"kind":null}"#, r#"{"count":2,"seq":9,"kind":"future_kind"}"#, r#"{"count":2,"seq":9,"kind":{"of":"future"}}"#] {
+            let old: KeptResume = serde_json::from_str(json).unwrap();
+            assert_eq!(old, KeptResume { count: 2, seq: 9, ..Default::default() }, "{json}");
+            assert!(!serde_json::to_string(&old).unwrap().contains("kind"), "none is left out");
+        }
+        assert!(serde_json::to_string(&kept).unwrap().contains(r#""kind":"lease_rotated""#));
     }
 
     /// HM-8b follow-up: a turn's end is read by its own end mark's piece,
@@ -12429,7 +13257,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread, other): (NodeId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, done.clone()), mark(&thread, 4, started())]).await;
         store.flush().await;
         assert_eq!(store.turn_end_at(&thread, 3), Ok(Some(1_003)), "its own end mark");
@@ -12464,12 +13292,14 @@ mod tests {
         store.set_durable(&thread, Meta::Cut(1)).await;
         store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("away".into()) }).await;
         // Its own end comes late.
-        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let turn: TurnId = ids.id(1);
+        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: Some(turn.clone()) };
         hand(&store, &node, vec![mark(&thread, 3, late)]).await;
         store.flush().await;
         // Nobody is told of the late end as an end: the runner only hears
-        // it came, to let go of a refusal of the cut turn (B50 R2).
-        assert!(matches!(marks.try_recv(), Ok(Msg::CutEnded { seq: 3, .. })), "the runner hears the cut turn is over");
+        // it came, and of which turn, to let go of a refusal of the cut
+        // turn (B50 R2).
+        assert!(matches!(marks.try_recv(), Ok(Msg::CutEnded { seq: 3, turn_id: Some(of), .. }) if of == turn), "the runner hears the cut turn is over");
         assert!(marks.try_recv().is_err(), "nobody is told of the late end");
         let view = store.view(&thread).unwrap();
         assert_eq!((view.ended_seq, view.told_seq, view.cut_seq, view.outcome), (3, 3, 0, Some(TurnOutcome::Interrupted)));
@@ -12492,7 +13322,7 @@ mod tests {
         let node: NodeId = ids.id(1);
         let (ended, open, fresh): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&ended, 1, started()), mark(&ended, 2, done.clone()), mark(&ended, 3, started()), mark(&ended, 4, done)]).await;
         hand(&store, &node, vec![mark(&open, 1, started()), text(&open, 2, 1, true, "still going")]).await;
         hand(&store, &node, vec![text(&fresh, 1, 1, false, "nothing ran")]).await;
@@ -12512,7 +13342,7 @@ mod tests {
         }
         assert!(store.view(&open).unwrap().turn_open, "the rest of the row is as it was");
         // A later end, accounted for after the upgrade, survives the next open.
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&open, 3, done.clone())]).await;
         store.set_durable(&open, Meta::Told(3)).await;
         // And one never accounted for stays so: the backfill runs once, at
@@ -12660,7 +13490,7 @@ mod tests {
         let theirs: ThreadId = ids.id(1);
         give(&store, ran(&theirs)).await;
         store.set(&theirs, idle(8));
-        give(&store, vec![mark(&theirs, 5, TurnMark::Started { harness: None, model: None, member: true, grant: None })]).await;
+        give(&store, vec![mark(&theirs, 5, TurnMark::Started { harness: None, model: None, member: true, grant: None, turn_id: None })]).await;
         assert_eq!(last_at(&store, &theirs), Some(1_005));
         give(&store, vec![text(&theirs, 6, 6, false, "Right away."), mark(&theirs, 7, ended())]).await;
         assert_eq!(last_at(&store, &theirs), Some(1_007), "every piece of it");
@@ -13403,6 +14233,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// While one thread's messages cannot be read again, the long entries
+    /// behind it are settled and what is handed in is written, at once; it
+    /// alone waits, and is read once it can be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_that_cannot_be_read_again_holds_up_nothing_else() {
+        let dir = scratch("said-again-held");
+        let mut ids = IdGen::new();
+        let (node, bad, long, member): (NodeId, ThreadId, ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![message(&bad, 1, 1_001, &member, &carrying(""))]).await;
+            hand(&store, &node, vec![message(&long, 1, 1_002, &member, &format!("alpha {} omega", "zebra crossing ahead ".repeat(4_000)))]).await;
+            store.flush().await;
+        }
+        as_index_v5(&dir, &[]);
+        let db = dir.join("transcripts.db");
+        let count = |conn: &Connection, table: &str| -> i64 { conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+        let whole: String = {
+            let conn = open_for_writing(&db).unwrap();
+            conn.execute_batch("UPDATE said2 SET long = 0; DELETE FROM long_fts2; INSERT OR IGNORE INTO long_due2 (id, t) SELECT s.id, s.t FROM said2 s JOIN piece_fts2 f ON f.rowid = (s.id << 12) | 1;").unwrap();
+            assert_eq!((count(&conn, "said_again2"), count(&conn, "long_due2")), (2, 1));
+            let whole = conn.query_row("SELECT body FROM piece p JOIN thread t ON t.id = p.t WHERE t.thread = ?1", [bad.as_str()], |row| row.get(0)).unwrap();
+            conn.execute("UPDATE piece SET body = replace(body, 'zeppelin', CAST(x'ff' AS TEXT)) WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [bad.as_str()]).unwrap();
+            whole
+        };
+        let (store, _out, _marks) = store(&dir, &node);
+        tokio::time::timeout(Duration::from_secs(60), store.index_settled()).await.expect("settled without what cannot be read");
+        let conn = open_for_reading(&db).unwrap();
+        assert_eq!((count(&conn, "said_again2"), count(&conn, "long_due2")), (1, 0), "the long entry ahead of what cannot be read");
+        assert_eq!(found(&store, "alpha omega").len(), 1);
+        hand(&store, &node, vec![message(&long, 2, 1_003, &member, "And the gecko")]).await;
+        store.flush().await;
+        assert_eq!(found(&store, "gecko").len(), 1);
+        // Readable now: read once it is tried again, which may be many
+        // seconds off (each failure in a row doubles the wait).
+        Connection::open(&db).unwrap().execute("UPDATE piece SET body = ?1 WHERE t = (SELECT id FROM thread WHERE thread = ?2)", [whole.as_str(), bad.as_str()]).unwrap();
+        let read_again = async {
+            while count(&conn, "said_again2") != 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), read_again).await.expect("read again once it can be");
+        assert_eq!(found(&store, "zeppelin").len(), 1);
+        drop((conn, store));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waiting for a write sleeps until one comes, the time is up or none
+    /// can come, whichever is first.
+    #[test]
+    fn a_wait_for_a_write_ends_with_it() {
+        use mpsc::error::TryRecvError;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let write = || Write::Settle(oneshot::channel().0);
+        assert!(matches!(recv_within(&mut rx, Duration::ZERO), Err(TryRecvError::Empty)));
+        let began = Instant::now();
+        assert!(matches!(recv_within(&mut rx, Duration::from_millis(80)), Err(TryRecvError::Empty)));
+        assert!(began.elapsed() >= Duration::from_millis(80));
+        tx.send(write()).unwrap();
+        assert!(recv_within(&mut rx, Duration::from_secs(60)).is_ok(), "one there already");
+        let began = Instant::now();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(write()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        assert!(recv_within(&mut rx, Duration::from_secs(60)).is_ok());
+        assert!(matches!(recv_within(&mut rx, Duration::from_secs(60)), Err(TryRecvError::Disconnected)));
+        assert!(began.elapsed() < Duration::from_secs(30), "woken, not timed out");
+        sender.join().unwrap();
+    }
+
+    /// What failed waits twice as long each time in a row, and no longer
+    /// than the most.
+    #[test]
+    fn a_backoff_doubles_up_to_its_most() {
+        let mut retry = Backoff::NONE;
+        assert_eq!(retry.left(), Duration::ZERO);
+        assert_eq!((retry.failed(), retry.failed(), retry.failed()), (CATCH_UP_BACKOFF, CATCH_UP_BACKOFF * 2, CATCH_UP_BACKOFF * 4));
+        assert!(retry.left() > CATCH_UP_BACKOFF * 3);
+        assert_eq!((0..20).map(|_| retry.failed()).last(), Some(CATCH_UP_BACKOFF_MOST));
+    }
+
+    /// One call reads few threads again, each being its own commit, so many
+    /// short ones never hold up what waits to be written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_step_reads_few_short_threads_again() {
+        let dir = scratch("said-again-short");
+        let mut ids = IdGen::new();
+        let (node, member): (NodeId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
+        let threads = said::AGAIN_MOST + 3;
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            for _ in 0..threads {
+                hand(&store, &node, vec![message(&ids.id(1), 1, 1_001, &member, &carrying(""))]).await;
+            }
+            store.flush().await;
+        }
+        as_index_v5(&dir, &[]);
+        let conn = open_for_writing(&dir.join("transcripts.db")).unwrap();
+        let mut behind = said::behind(&conn).unwrap();
+        assert_eq!(behind.again.len(), threads);
+        said::catch_up(&conn, &mut behind, said::STEP).unwrap();
+        assert_eq!(behind.again.len(), 3);
+        said::catch_up(&conn, &mut behind, said::STEP).unwrap();
+        assert!(behind.is_empty());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Reading again goes a step at a time and on from where it stopped,
     /// never past what the index had read (a message it has not is indexed
     /// once, as it is caught up), and a dropped thread is not read.
@@ -13866,7 +14806,7 @@ mod tests {
             message(thread, 2, 2_000, member, &format!("{words}: what the member said")),
             text(thread, 3, 3, false, &format!("{words}: what the agent said")),
             EntryFrame {
-                entry: Some(EntryBody::Action { label: "cargo test".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "cargo test".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "exec".into(), input: Some(serde_json::json!({ "kind": "exec", "command": "cargo test" })), ..ActionDetail::default() }),
                 ..text(thread, 4, 4, false, "")
             },
@@ -14199,21 +15139,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sandbox's link is named the threads it runs that the hub holds
+    /// nothing of, its own and its helpers', at 0 only while a restore is
+    /// recent: the sandbox outlived it and sends again what it keeps, taken
+    /// from the first piece on. Before a restore, and long past one, they
+    /// are not named; another link's never are, nor one dropped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_link_is_named_its_threads_at_0_only_after_a_restore() {
+        let dir = scratch("have-link-restored");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (link, other): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let (own, helper, held, elsewhere, dropped): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        for thread in [&own, &helper, &held, &dropped] {
+            store.set(thread, Meta::Link(Some(link.clone())));
+        }
+        store.set(&elsewhere, Meta::Link(Some(other.clone())));
+        let piece = text(&held, 1, 1, false, "one");
+        assert_eq!(store.take_from(&link, &piece, true), Taken::Next);
+        store.write(&link, piece).await;
+        store.forget(&dropped);
+        store.flush().await;
+        let only_held = [Ack { thread: held.clone(), seq: 1 }];
+        assert_eq!(store.have(&link), only_held, "no restore: only what the hub holds pieces of");
+
+        let restore = |ago: Millis| pill_proto::wire::HubRestored { id: "r1".into(), at: crate::now_ms() - ago, copy_at: 0 };
+        store.restored(restore(60_000));
+        let mut want = vec![Ack { thread: own.clone(), seq: 0 }, Ack { thread: helper.clone(), seq: 0 }, Ack { thread: held.clone(), seq: 1 }];
+        want.sort_by(|a, b| a.thread.cmp(&b.thread));
+        assert_eq!(store.have(&link), want, "its own and its helper's at 0, none dropped nor another link's");
+        assert_eq!(store.have(&other), [Ack { thread: elsewhere.clone(), seq: 0 }]);
+
+        store.restored(restore(RESTORE_RECLAIM_MS + 1));
+        assert_eq!(store.have(&link), only_held, "a restore long past names none at 0");
+        assert!(store.have(&other).is_empty());
+
+        // What it sends again is taken as its link's, from the first.
+        for thread in [&own, &helper] {
+            for seq in 1..=3 {
+                assert_eq!(store.take_from(&link, &text(thread, seq, seq, false, "again"), true), Taken::Next);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The watchdog's restore, as it says it beside the databases: read
     /// whole, none without the file, and none from one that names no
     /// rollback.
     #[test]
     fn a_restore_is_read_as_the_watchdog_says_it() {
         let dir = scratch("restored-json");
-        assert_eq!(read_restored(&dir), None);
+        assert_eq!(read_restores(&dir), []);
         std::fs::create_dir_all(dir.join("upgrade")).unwrap();
         let said = serde_json::json!({ "rollback_id": "abc", "from": "0.1.0", "to": "0.2.0", "at": 2_000, "copy_at": 1_000 });
         std::fs::write(dir.join("upgrade/restored.json"), said.to_string()).unwrap();
-        assert_eq!(read_restored(&dir), Some(pill_proto::wire::HubRestored { id: "abc".into(), at: 2_000, copy_at: 1_000 }));
+        assert_eq!(read_restores(&dir), [pill_proto::wire::HubRestored { id: "abc".into(), at: 2_000, copy_at: 1_000 }]);
+        // One before it named too: last still the last.
+        let said = serde_json::json!({ "rollback_id": "def", "at": 4_000, "copy_at": 3_000, "earlier": [said] });
+        std::fs::write(dir.join("upgrade/restored.json"), said.to_string()).unwrap();
+        assert_eq!(read_restores(&dir).into_iter().map(|one| (one.id, one.copy_at)).collect::<Vec<_>>(), [("abc".to_owned(), 1_000), ("def".to_owned(), 3_000)]);
         std::fs::write(dir.join("upgrade/restored.json"), serde_json::json!({ "rollback_id": " ", "at": 2_000 }).to_string()).unwrap();
-        assert_eq!(read_restored(&dir), None, "no rollback named");
+        assert_eq!(read_restores(&dir), [], "no rollback named");
         std::fs::write(dir.join("upgrade/restored.json"), "{cut").unwrap();
-        assert_eq!(read_restored(&dir), None, "unreadable");
+        assert_eq!(read_restores(&dir), [], "unreadable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14344,6 +15333,15 @@ mod tests {
             assert!(!plan.iter().any(|step| step.contains("PRIMARY KEY")), "never by the key: {sql}: {plan:?}");
             assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "already in order: {sql}: {plan:?}");
         }
+        // Its open pieces, each with what is kept beside it (by its key).
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_DETAIL_SQL}"))
+            .unwrap()
+            .query_map(params![1i64, 1i64], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(plan, ["SEARCH p USING INDEX piece_thread_block (t=? AND block=?)", "SEARCH d USING PRIMARY KEY (t=? AND seq=?)"]);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14493,8 +15491,8 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, member): (NodeId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let start = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
-        let end = |outcome: TurnOutcome| TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false };
+        let start = || TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let end = |outcome: TurnOutcome| TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         for later in [TurnOutcome::Failed, TurnOutcome::Interrupted, TurnOutcome::Completed] {
             let thread: ThreadId = ids.id(1);
             let last = |store: &Transcripts| store.last_reply(&thread, &[], 1, 2_000).unwrap();
@@ -14711,7 +15709,7 @@ mod tests {
     }
 
     fn ended() -> TurnMark {
-        TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }
+        TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
     }
 
     fn run_seqs(runs: &[TurnTextBlock]) -> Vec<(u64, Vec<u64>)> {
@@ -14732,7 +15730,7 @@ mod tests {
         let (thread, unmarked): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
         let action = |seq: u64, block: u64| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Ran".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Ran".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             ..text(&thread, seq, block, false, "")
         };
         hand(
@@ -15839,7 +16837,7 @@ mod tests {
             };
             let note = EntryFrame { entry: Some(EntryBody::Note { text: "A new session: the kestrel thread goes on.".into(), divider: None }), ..text(&thread, 4, 4, false, "") };
             let action = EntryFrame {
-                entry: Some(EntryBody::Action { label: "grep kestrel src/".into(), state: ActionState::Done, output: Some("kestrel kestrel kestrel".into()), job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "grep kestrel src/".into(), state: ActionState::Done, output: Some("kestrel kestrel kestrel".into()), job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "exec".into(), input: Some(serde_json::json!({ "command": "grep kestrel src/" })), ..ActionDetail::default() }),
                 ..text(&thread, 6, 6, false, "")
             };
@@ -15867,7 +16865,7 @@ mod tests {
         /// An action, its block and its tool, with what it was given.
         fn called(thread: &ThreadId, seq: u64, tool_id: &str, label: &str, input: serde_json::Value, output: &str) -> EntryFrame {
             EntryFrame {
-                entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: Some(output.into()), job: None, subagent: None, category: None, tool_id: Some(tool_id.into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: Some(output.into()), job: None, subagent: None, category: None, tool_id: Some(tool_id.into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "mcp".into(), input: Some(input), output: Some(output.into()), ..ActionDetail::default() }),
                 ..text(thread, seq, seq, false, "")
             }
@@ -16495,11 +17493,39 @@ mod tests {
                 (run("record_rows','arguments':{'q':'zephyrine_q3'}"), run("record_rows")),
                 (run("pill:item_file\", \"args\": {\"title\": \"zephyrine_q3\"}"), run("item_file")),
                 (run("pill:item_file"), run("item_file")),
+                (run("mcp__pill__item_file\", \"args\": {\"title\": \"zephyrine_q3\"}"), run("item_file")),
+                (run("mcp__pill__pill:item_file({title:zephyrine_q3})"), run("item_file")),
+                (run("mcp__pill__call_tool({name:zephyrine_q3})"), run("tool_run")),
                 (run("zephyrine_q3\" secret"), run(r)),
                 (run("zephyrine_q3: secret"), run(r)),
                 (run("item_file: zephyrine_q3"), run(r)),
                 (run("pill:zephyrine_q3"), run(r)),
+                // Another server's tool keeps its server, never what was
+                // written after its name, spaced or not.
+                (run("mcp:gws:Read zephyrine_q3"), run("mcp:gws:unknown")),
+                (run("mcp__gws__Read zephyrine_q3"), run("mcp__gws__unknown")),
+                (run("mcp:gws:logs/tail\",\"args\":{\"q\":\"zephyrine_q3\"}"), run("mcp:gws:logs/tail")),
+                (run("mcp:gws:logs/tail','args':{'q':'zephyrine_q3'}"), run("mcp:gws:logs/tail")),
+                (run("mcp:gws:search({q:zephyrine_q3})"), run("mcp:gws:search")),
+                (run("mcp:gws:{q:zephyrine_q3}"), run("mcp:gws:unknown")),
+                (run("mcp:zephyrine_q3 notes:read"), run(r)),
+                // Behind Pill's prefix, it is the same tool.
+                (run("pill:mcp:gws:logs/tail\",\"args\":{\"q\":\"zephyrine_q3\"}"), run("mcp:gws:logs/tail")),
+                (run("pill: mcp:gws:logs.tail"), run("mcp:gws:logs_tail")),
+                (run("mcp__pill__mcp:gws:Read zephyrine_q3"), run("mcp:gws:unknown")),
+                (run("pill.mcp__gws__Read zephyrine_q3"), run("mcp__gws__unknown")),
+                (run("mcp__pill__Read zephyrine_q3"), run("mcp__pill__unknown")),
+                (run("pill:mcp:zephyrine_q3 notes:read"), run(r)),
             ];
+            // A title there, whatever its first word is cut from, and a call
+            // written in with spaces, which none can tell from one: the server
+            // alone, behind Pill's prefix or not.
+            for title in ["zephyrine's notes", "zephyrine (secret)", "zephyrine [draft]", "zephyrine {draft}", "zephyrine \"draft\"", "zephyrine, 'draft'", "search\", \"args\": {\"q\": \"zephyrine_q3\"}"] {
+                for prefix in ["", "pill:", "pill: ", "pill.", "mcp__pill__"] {
+                    cases.push((run(&format!("{prefix}mcp:gws:{title}")), run("mcp:gws:unknown")));
+                    cases.push((run(&format!("{prefix}mcp__gws__{title}")), run("mcp__gws__unknown")));
+                }
+            }
             // Words that end as `tool_run` does are no call of it: what is
             // under them is data, its `name` too.
             let given = |word: &str| j!({ "name": word, "args": { "name": word } });
@@ -16553,6 +17579,10 @@ mod tests {
             for bare in ["Read", "mcp__gws__search", "tool_run"] {
                 let mut input = unknown(bare);
                 assert!(!scrub_input(&mut input, false), "a name alone stays: {bare}");
+            }
+            for served in ["mcp:gws:search", "mcp:gws:logs/tail", "mcp__gws__logs/tail", "mcp:gws:logs.tail", "mcp__pill_router__logs/tail"] {
+                let mut input = run(served);
+                assert!(!scrub_input(&mut input, false), "a server's tool stays, as a tool's id does: {served}");
             }
         }
 
@@ -16659,6 +17689,20 @@ mod tests {
                 ("mcp:gws:Q3\tPayroll", "mcp:gws:unknown"),
                 (long.as_str(), "mcp:gws:unknown"),
                 ("mcp:gws:", "mcp:gws:unknown"),
+                // A call written into it goes, but for the tool's name; a
+                // title's first word is no name.
+                ("mcp:gws:logs/tail\",\"args\":{\"q\":\"zephyrine\"}", "mcp:gws:logs/tail"),
+                ("mcp__gws__search','args':{'q':'zephyrine'}", "mcp__gws__search"),
+                ("mcp:gws:search({q:zephyrine})", "mcp:gws:search"),
+                ("mcp:gws:{q:zephyrine}", "mcp:gws:unknown"),
+                ("mcp:gws:Zephyrine's notes", "mcp:gws:unknown"),
+                ("mcp:gws:search\", \"args\": {\"q\": \"zephyrine\"}", "mcp:gws:unknown"),
+                // A tool the hub serves behind Pill's prefix twice, at once.
+                ("mcp__pill__pill:item_file({title:zephyrine})", "item_file"),
+                ("mcp__pill__pill:item_file\",\"args\":{\"title\":\"zephyrine\"}", "item_file"),
+                ("mcp__pill__pill:call_tool({name:zephyrine})", "tool_run"),
+                ("mcp__pill__item_file({title:zephyrine})", "mcp__pill__item_file"),
+                ("mcp__pill__pill:logs({q:zephyrine})", "mcp__pill__pill:logs"),
                 ("mcp:zephyrine secrets", "unknown"),
                 ("mcp:zephyrine secrets:read", "unknown"),
                 ("mcp__zephyrine secrets__read", "unknown"),
@@ -16668,6 +17712,30 @@ mod tests {
                 let mut now = id.to_owned();
                 assert_eq!((scrub_tool_id(&mut now), now.as_str()), (id != kept, kept), "{id}");
                 assert!(!scrub_tool_id(&mut now), "again: nothing: {id}");
+            }
+        }
+
+        /// A tool's name, as an action's id or as a `tool_run` was given it,
+        /// is scrubbed once: again, it is as it was, however many of Pill's
+        /// prefixes were on it and however the call was written into it.
+        #[test]
+        fn a_name_scrubbed_once_is_scrubbed() {
+            let prefixes: Vec<&str> = ["", "pill: "].into_iter().chain(pill_proto::tool_run::NAME_PREFIXES.iter().copied()).collect();
+            let tools = ["item_file", "tool_run", "call_tool", "integration_exec", "logs", "mcp:aws:logs", "mcp:aws:logs.tail", "mcp:aws:logs/tail", "mcp__aws__logs"];
+            let written = ["", "({q:zephyrine})", "({\"q\": \"zephyrine\"})", "\",\"args\":{\"q\":\"zephyrine\"}", "\", \"args\": {\"q\": \"zephyrine\"}", "','args':{'q':'zephyrine'}", "[zephyrine]", " (zephyrine)"];
+            for (first, second) in prefixes.iter().flat_map(|first| prefixes.iter().map(move |second| (first, second))) {
+                for (tool, call) in tools.iter().flat_map(|tool| written.iter().map(move |call| (tool, call))) {
+                    let name = format!("{first}{second}{tool}{call}");
+                    let mut id = name.clone();
+                    scrub_tool_id(&mut id);
+                    let once = id.clone();
+                    assert!(!scrub_tool_id(&mut id), "an id: {name}: {once}, then {id}");
+                    assert!(!once.contains("zephyrine"), "{name}: {once}");
+                    if let Some(kept) = kept_run_name(&name) {
+                        assert_eq!(kept_run_name(&kept).as_ref(), Some(&kept), "a run's: {name}");
+                        assert!(!kept.contains("zephyrine"), "{name}: {kept}");
+                    }
+                }
             }
         }
 
@@ -16694,9 +17762,31 @@ mod tests {
                 calls.push(("unknown", j!({ "kind": "unknown", "name": name, "input": exec() })));
                 calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": name, "input": exec() })));
             }
-            calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "mcp:aws:logs", "args": { "q": "zephyrine" } } })));
-            for (id, input) in calls {
-                assert!(matcher(id, Some(&input)), "before: {id}: {input}");
+            let plain = ["mcp:aws:logs", "mcp:aws:logs/tail", "mcp__aws__logs/tail", "mcp:aws:Tail the zephyrine logs"];
+            let prefixed = ["pill:mcp:aws:logs", "pill: mcp:aws:logs/tail", "pill.mcp:aws:logs", "mcp__pill__mcp:aws:logs", "mcp__pill__mcp:aws:Tail the zephyrine logs"];
+            for name in plain.into_iter().chain(prefixed) {
+                let ran = j!({ "name": name, "args": { "q": "zephyrine" } });
+                calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": ran })));
+                calls.push(("tool_run", ran));
+            }
+            // Or with the call written into its name, spaced or not, or a
+            // title's quote: refused, so found only once its name is alone.
+            let read = calls.len();
+            let written = [
+                "mcp:aws:logs/tail\",\"args\":{\"q\":\"zephyrine\"}",
+                "mcp:aws:logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp__aws__logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "pill:mcp:aws:logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp__pill__mcp:aws:logs/tail\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp:aws:zephyrine's notes",
+                "pill: mcp:aws:zephyrine (secret)",
+            ];
+            for name in written {
+                calls.push(("tool_run", j!({ "name": name })));
+                calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": name } })));
+            }
+            for (at, (id, input)) in calls.into_iter().enumerate() {
+                assert!(at >= read || matcher(id, Some(&input)), "before: {id}: {input}");
                 let call = CodeModeCallDetail { id: "s1".into(), tool_id: id.into(), label: "zephyrine".into(), input: Some(input.clone()), ..Default::default() };
                 let mut detail = ActionDetail { code_mode_calls: vec![call], ..ActionDetail::default() };
                 assert!(scrub_action(&mut detail, "codemode"));
@@ -16744,6 +17834,456 @@ mod tests {
             let theirs = serde_json::json!({ "kind": "mcp", "server": "slack", "tool": "call_tool", "input": {} });
             assert!(!whole.takes_unread("pill: tool_run", Some(&read), Some("gws")) && !whole.takes_unread("slack: call_tool", Some(&theirs), Some("gws")));
             assert!(!whole.takes_unread("pill: tool_run", Some(&serde_json::json!({ "kind": "mcp" })), Some("gws")), "read, it says for itself");
+        }
+
+        /// A call written into `tool_run`'s `name`, scrubbed by another
+        /// integration's purge, keeps `integration_exec` and not which
+        /// integration it ran: the whole integration's own purge still finds
+        /// it by the one kept beside it, on an action, a subagent's step and
+        /// a Code Mode call's; another integration's never does. An action
+        /// and a Code Mode step are kept as a node keeps them (by the tool
+        /// they ran, the `tool_run` that carried it in their input), and by
+        /// `tool_run` itself, a step's arguments with no envelope.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_call_written_into_its_name_is_still_found_once_scrubbed() {
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-written-name");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            store.taint(&thread, "gws", None, None, 1_000);
+            let ran = |id: &str| j!({ "name": format!("integration_exec\", \"args\": {{\"integration\": \"{id}\", \"args\": [\"zephyrine\"]}}") });
+            let sent = |id: &str| j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": ran(id) });
+            let own = |seq: u64, tool: &str, id: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, tool, "Ran zephyrine", sent(id), "zephyrine") };
+                if let Some(EntryBody::Action { integration, .. }) = frame.entry.as_mut() {
+                    *integration = Some(id.into());
+                }
+                frame
+            };
+            let agent = |seq: u64, id: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "agent", "Agent: look", j!({ "kind": "unknown", "name": "Agent: look", "input": {} }), "found") };
+                if let Some(EntryBody::Action { subagent, .. }) = frame.entry.as_mut() {
+                    *subagent = Some(pill_proto::transcript::SubagentRun { task: "look".into(), ..Default::default() });
+                }
+                let step = SubagentTraceItem {
+                    subagent_id: None,
+                    at: 2_000,
+                    kind: SubagentTraceKind::ToolCall,
+                    call_id: Some("c".into()),
+                    label: Some("Ran zephyrine".into()),
+                    tool: Some("pill: tool_run".into()),
+                    text: None,
+                    input: Some(sent(id)),
+                    is_error: false,
+                    status: None,
+                    category: None,
+                    visibility: None,
+                    integration: Some(id.into()),
+                };
+                frame.detail = Some(ActionDetail { subagent_trace: vec![step], ..frame.detail.take().unwrap_or_default() });
+                frame
+            };
+            let code = |seq: u64, tool: &str, input: serde_json::Value, id: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", "Ran code", j!({ "kind": "unknown", "name": "codemode", "input": { "code": "x()" } }), "ok") };
+                let step = CodeModeCallDetail { id: "s1".into(), tool_id: tool.into(), label: "Ran zephyrine".into(), input: Some(input), integration: Some(id.into()), ..Default::default() };
+                frame.detail = Some(ActionDetail { code_mode_calls: vec![step], ..frame.detail.take().unwrap_or_default() });
+                frame
+            };
+            let each = |from: u64, id: &str| {
+                vec![own(from, "integration_exec", id), own(from + 1, "tool_run", id), agent(from + 2, id), code(from + 3, "integration_exec", sent(id), id), code(from + 4, "tool_run", ran(id), id)]
+            };
+            hand(&store, &node, [each(1, "aws"), each(6, "github")].concat()).await;
+            store.flush().await;
+            // By a matcher that takes none of them, as another integration's
+            // does: each only loses its words.
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let done = store.redact_retention(order(none.clone(), RetentionSpan::default())).await.unwrap();
+            assert_eq!((done.blocks, done.actions_scrubbed), (0, 10), "{done:?}");
+            for seq in 1..=10 {
+                let kept = serde_json::to_string(&store.action_detail(&thread, seq).unwrap().unwrap()).unwrap();
+                assert!(kept.contains("\"name\":\"integration_exec\"") && !kept.contains("zephyrine"), "{kept}");
+            }
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "it names no profile");
+            let done = store.redact_retention(whole("aws")).await.unwrap();
+            assert_eq!(done.blocks, 5, "{done:?}");
+            for seq in 1..=10 {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_some(), seq > 5, "only its own: {seq}");
+            }
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0, "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// An action with nothing to read of what it was given is taken by
+        /// the integration its entry says, for the whole integration alone,
+        /// never where it only asked for access or ran a shell command. A
+        /// Code Mode run's entry says its steps': where they are kept, each
+        /// tells for itself, so a run that only did either stays.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_action_with_nothing_to_read_is_taken_by_its_entrys_integration() {
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-unread-action");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(j!("{\"kind\":\"mcp\",\"server\":\"pill\"\u{2026}"));
+            let step = |tool: &str, input: serde_json::Value| CodeModeCallDetail { id: tool.into(), tool_id: tool.into(), label: "Did it".into(), input: Some(input), integration: Some("aws".into()), ..Default::default() };
+            let shell = || step("exec", j!({ "kind": "exec", "command": "aws s3 ls" }));
+            let asked = || step("integration_request_access", j!({ "kind": "mcp", "server": "pill", "tool": "integration_request_access", "input": { "integration": "aws" } }));
+            let ran = || step("integration_exec", j!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "aws", "args": ["s3"] } }));
+            let cases = [
+                // (tool, given, steps, the entry's integration, taken)
+                ("integration_exec", None, vec![], "aws", true),
+                ("integration_exec", cut(), vec![], "aws", true),
+                ("tool_run", None, vec![], "aws", true),
+                ("integration_exec", None, vec![], "github", false),
+                ("integration_request_access", None, vec![], "aws", false),
+                ("exec", None, vec![], "aws", false),
+                ("codemode", None, vec![], "aws", true),
+                ("codemode", cut(), vec![], "aws", true),
+                ("codemode", None, vec![shell()], "aws", false),
+                ("codemode", cut(), vec![shell(), asked()], "aws", false),
+                ("codemode", None, vec![shell(), ran()], "aws", true),
+            ];
+            let frames = (1u64..).zip(&cases).map(|(seq, (tool, input, steps, id, _))| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, tool, "Did it", j!({}), "ok") };
+                if let Some(EntryBody::Action { integration, .. }) = frame.entry.as_mut() {
+                    *integration = Some((*id).into());
+                }
+                frame.detail = Some(ActionDetail { input: input.clone(), code_mode_calls: steps.clone(), ..frame.detail.take().unwrap_or_default() });
+                frame
+            });
+            hand(&store, &node, frames.collect()).await;
+            store.flush().await;
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "it names no profile");
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (seq, (tool, input, steps, id, taken)) in (1u64..).zip(&cases) {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_none(), *taken, "{seq}: {tool} of {id}: {input:?}, {steps:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A Code Mode run whose steps were not all kept whole beside it (its
+        /// node restarted while its script ran, or it took more than are kept)
+        /// is not told by those that were: by the short words its entry kept of
+        /// a step that is gone, whatever else the script used, else by the
+        /// integration the entry says. Never by another integration's purge.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_code_mode_run_missing_steps_is_not_told_by_those_kept() {
+            use pill_proto::transcript::CodeModeStepSummary;
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-missing-steps");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(j!("{\"kind\":\"unknown\",\"name\":\"codemode\"\u{2026}"));
+            let code = || Some(j!({ "kind": "unknown", "name": "codemode", "input": { "code": "await go(ids[0])" } }));
+            // Its steps as (id, tool, integration): in short on its entry, and
+            // those of them kept whole.
+            let (exec, shell, asked) = (("s1", "integration_exec", "aws"), ("s2", "exec", "aws"), ("s3", "integration_request_access", "aws"));
+            let (theirs, gone_shell) = (("s4", "integration_exec", "github"), ("s5", "exec", "aws"));
+            let short = |(id, tool, of): (&str, &str, &str)| CodeModeStepSummary { id: id.into(), tool_id: tool.into(), label: "Did it".into(), integration: Some(of.into()), ..Default::default() };
+            let kept = |(id, tool, of): (&str, &str, &str)| {
+                let input = if tool == "exec" { j!({ "kind": "exec", "command": "aws s3 ls" }) } else { j!({ "kind": "mcp", "server": "pill", "tool": tool, "input": { "integration": of } }) };
+                CodeModeCallDetail { id: id.into(), tool_id: tool.into(), label: "Did it".into(), input: Some(input), integration: Some(of.into()), ..Default::default() }
+            };
+            let cases = [
+                // (given, steps said, kept whole, past them, the entry's integration, taken)
+                // Its call was lost to a restart, a shell step after it kept.
+                (None, vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                (cut(), vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                (code(), vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                // The script used two, so its entry says neither.
+                (None, vec![exec, theirs], vec![theirs], 0, None, true),
+                (code(), vec![exec, theirs], vec![theirs], 0, None, true),
+                // Still under way, or closed with none kept whole.
+                (code(), vec![exec, theirs], vec![], 0, None, true),
+                // Its call came after the steps kept.
+                (None, vec![shell], vec![shell], 1, Some("aws"), true),
+                (cut(), vec![shell, asked], vec![shell, asked], 1, Some("aws"), true),
+                // What was lost cannot be read: with nothing given, a doubt.
+                (None, vec![gone_shell, shell], vec![shell], 0, Some("aws"), true),
+                // Every step kept, or the one lost no call of it.
+                (None, vec![shell, asked], vec![shell, asked], 0, Some("aws"), false),
+                (code(), vec![gone_shell, shell], vec![shell], 0, Some("aws"), false),
+                (None, vec![theirs, shell], vec![shell], 0, None, false),
+                (None, vec![theirs], vec![theirs], 1, Some("github"), false),
+            ];
+            let frames = (1u64..).zip(&cases).map(|(seq, (input, said, whole, past, id, _))| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", "Ran code", j!({}), "ok") };
+                if let Some(EntryBody::Action { integration, inner_calls, inner_past, .. }) = frame.entry.as_mut() {
+                    (*integration, *inner_calls, *inner_past) = (id.map(str::to_owned), said.iter().copied().map(short).collect(), *past);
+                }
+                frame.detail = Some(ActionDetail { input: input.clone(), code_mode_calls: whole.iter().copied().map(kept).collect(), ..frame.detail.take().unwrap_or_default() });
+                frame
+            });
+            hand(&store, &node, frames.collect()).await;
+            store.flush().await;
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "none names a profile");
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "another integration's");
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (seq, (input, said, whole, past, id, taken)) in (1u64..).zip(&cases) {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_none(), *taken, "{seq}: {input:?}, {said:?}, kept {whole:?} and {past} past, of {id:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A Code Mode run that took more steps than are kept is told by the
+        /// tools its entry names, though a node from before counted none past
+        /// those kept, and though its script reads and names no integration:
+        /// where one of them may have made a call, by the integration the
+        /// entry says. A run whose every tool makes none stays, however long.
+        /// So is one kept as `exec`, a name it shares with a shell command,
+        /// which stays.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_code_mode_run_past_the_steps_kept_is_told_by_the_tools_it_names() {
+            use pill_proto::transcript::{CodeModeStepSummary, CODE_MODE_STEPS_KEPT};
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-past-steps");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, caller): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(j!("{\"kind\":\"unknown\",\"name\":\"codemode\"\u{2026}"));
+            let code = |tool: &str| Some(j!({ "kind": "unknown", "name": tool, "input": { "code": "for (const id of ids) await go(id)" } }));
+            let shell = || Some(j!({ "kind": "exec", "command": "aws s3 ls" }));
+            // `kept` steps of `step` (its tool and integration), `whole` of
+            // them whole beside the entry.
+            let frame = |thread: &ThreadId, seq: u64, tool: &str, input: &Option<serde_json::Value>, (step, of): (&str, &str), (kept, whole): (usize, usize), past: u32, tools: &[&str], id: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(thread, seq, tool, "Ran code", j!({}), "ok") };
+                if let Some(EntryBody::Action { integration, inner_tools, inner_calls, inner_past, .. }) = frame.entry.as_mut() {
+                    *integration = Some(id.into());
+                    *inner_tools = tools.iter().map(|tool| (*tool).to_owned()).collect();
+                    *inner_calls = (0..kept).map(|n| CodeModeStepSummary { id: format!("s{n}"), tool_id: step.into(), label: "Did it".into(), integration: Some(of.into()), ..Default::default() }).collect();
+                    *inner_past = past;
+                }
+                let given = if step == "exec" { shell() } else { Some(j!({ "kind": "mcp", "server": "pill", "tool": step, "input": { "integration": of } })) };
+                let calls = (0..whole).map(|n| CodeModeCallDetail { id: format!("s{n}"), tool_id: step.into(), label: "Did it".into(), input: given.clone(), integration: Some(of.into()), ..Default::default() });
+                frame.detail = Some(ActionDetail { input: input.clone(), code_mode_calls: calls.collect(), ..frame.detail.take().unwrap_or_default() });
+                frame
+            };
+            let full = (CODE_MODE_STEPS_KEPT, CODE_MODE_STEPS_KEPT);
+            // The tools its entry names.
+            let ran: &[&str] = &["exec", "integration_exec"];
+            let only_ran: &[&str] = &["integration_exec"];
+            let shells: &[&str] = &["exec"];
+            let asks: &[&str] = &["exec", "integration_request_access"];
+            let unnamed: &[&str] = &[];
+            let (aws, theirs) = (("exec", "aws"), ("integration_exec", "github"));
+            let mut cases = Vec::new();
+            for tool in ["codemode", "exec"] {
+                for input in [None, cut(), code(tool)] {
+                    // Its call came after the steps kept, counted or not.
+                    cases.push((tool, input.clone(), aws, full, 0, ran, "aws", true));
+                    cases.push((tool, input.clone(), aws, full, 1, ran, "aws", true));
+                    // As many steps as are kept, every one a shell command.
+                    cases.push((tool, input.clone(), aws, full, 0, shells, "aws", false));
+                    // Another integration's.
+                    cases.push((tool, input.clone(), theirs, full, 1, ran, "github", false));
+                    // A step that called it, kept whole, or in short alone.
+                    cases.push((tool, input.clone(), ("integration_exec", "aws"), (1, 1), 0, only_ran, "aws", true));
+                    cases.push((tool, input, ("integration_exec", "aws"), (1, 0), 0, only_ran, "aws", true));
+                }
+                // A script that reads, no tool of which makes a call.
+                cases.push((tool, code(tool), aws, full, 8, shells, "aws", false));
+                cases.push((tool, code(tool), aws, full, 3, asks, "aws", false));
+                cases.push((tool, code(tool), aws, (2, 0), 0, shells, "aws", false));
+                // Those same steps where nothing it was given reads: a doubt.
+                cases.push((tool, None, aws, (2, 0), 0, shells, "aws", true));
+                cases.push((tool, cut(), aws, (2, 0), 0, shells, "aws", true));
+                // No step said at all: only a tool, or that alone.
+                cases.push((tool, code(tool), aws, (0, 0), 0, ran, "aws", true));
+                cases.push((tool, code(tool), aws, (0, 0), 0, shells, "aws", false));
+                // Nor any tool.
+                cases.push((tool, code(tool), aws, (0, 0), 0, unnamed, "aws", true));
+                cases.push((tool, code(tool), aws, (0, 0), 0, unnamed, "github", false));
+            }
+            // A shell command, whatever is kept of it.
+            for input in [None, cut(), shell()] {
+                cases.push(("exec", input, aws, (0, 0), 0, unnamed, "aws", false));
+            }
+            let mut frames: Vec<EntryFrame> = (1u64..).zip(&cases).map(|(seq, (tool, input, step, kept, past, tools, id, _))| frame(&thread, seq, tool, input, *step, *kept, *past, tools, id)).collect();
+            // In a thread that called it, a script may have reached it unsaid.
+            store.taint(&caller, "aws", None, Some("logs_list"), 1_000);
+            frames.push(frame(&caller, 1, "exec", &cut(), aws, (1, 1), 0, shells, "aws"));
+            frames.push(frame(&caller, 2, "exec", &shell(), aws, (0, 0), 0, unnamed, "aws"));
+            hand(&store, &node, frames).await;
+            store.flush().await;
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "none names a profile");
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "another integration's");
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (seq, (tool, input, step, kept, past, tools, id, taken)) in (1u64..).zip(&cases) {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_none(), *taken, "{seq}: {tool} of {id}: {input:?}, {kept:?} of {step:?} and {past} past, by {tools:?}");
+            }
+            assert!(store.action_detail(&caller, 1).unwrap().is_none() && store.action_detail(&caller, 2).unwrap().is_some(), "a script's, never a shell command");
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0, "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// An `exec` given a script is read by it though its entry says no
+        /// step or tool of it (a harness that says none, a script that failed
+        /// before one): by the integration, and profile, the script names; by
+        /// the integration its entry says; and in a thread that called it,
+        /// though it began before the thread was first seen to. A shell
+        /// command by the same name stays, whatever is kept of it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_exec_given_a_script_is_read_though_it_says_no_step() {
+            use serde_json::json as j;
+            let dir = scratch("retention-exec-script");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "aws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let of_profile = |slug: &str| {
+                let profile = crate::retention::ProfileRef { id: IdGen::new().id(1), slug: slug.into(), name: format!("{slug} account") };
+                let scope = RetentionScope { integration_id: "aws".into(), profile_id: Some(profile.id.to_string()), include_bare: false };
+                RetentionOrder { scope, ..order(crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), RetentionSpan::default()) }
+            };
+            let script = |code: &str| Some(j!({ "kind": "unknown", "name": "exec", "input": { "code": code } }));
+            let names = |profile: &str| script(&format!("await tools.pill.integration_exec({{ integration: 'aws', profile: '{profile}', args: ['s3'] }})"));
+            let indirect = || script("for (const id of ids) await go(id)");
+            // When each thread was seen to call it, by a server's tool or (as
+            // an `integration_exec` run is) by no name; each action opens at
+            // 1_000 and closes at 510_000.
+            let (never, by_tool, by_run) = (None, Some(Some("logs_list")), Some(None));
+            let seen_at = 500_000;
+            #[derive(Debug, PartialEq)]
+            enum By {
+                Work,
+                Whole,
+                Nobody,
+            }
+            let cases = [
+                // (tool, given, the entry's integration, seen, taken by)
+                ("exec", names("work"), None, never, By::Work),
+                ("exec", names("home"), None, never, By::Whole),
+                (" exec ", names("work"), None, never, By::Work),
+                ("exec", indirect(), Some("aws"), never, By::Whole),
+                ("exec", indirect(), Some("github"), never, By::Nobody),
+                ("exec", indirect(), None, never, By::Nobody),
+                // Its own call the first its thread was seen to make.
+                ("exec", names("work"), None, by_run, By::Work),
+                ("exec", names("home"), None, by_run, By::Whole),
+                ("exec", indirect(), None, by_tool, By::Whole),
+                // Shell commands.
+                ("exec", Some(j!({ "kind": "exec", "command": "aws s3 ls" })), Some("aws"), never, By::Nobody),
+                ("exec", Some(j!({ "kind": "exec", "command": "aws s3 ls" })), Some("aws"), by_tool, By::Nobody),
+                (" exec ", Some(j!({ "kind": "exec", "command": "aws s3 ls" })), Some("aws"), by_tool, By::Nobody),
+                ("exec", Some(j!({ "kind": "unknown", "name": "exec", "input": { "command": "cat code | grep integration_exec" } })), Some("aws"), by_tool, By::Nobody),
+                ("exec", Some(j!("{\"command\":\"aws s3 ls\u{2026}")), Some("aws"), by_tool, By::Nobody),
+                ("exec", None, Some("aws"), by_tool, By::Nobody),
+            ];
+            let threads: Vec<ThreadId> = cases.iter().map(|_| ids.id(1)).collect();
+            for (thread, (tool, input, id, seen, _)) in threads.iter().zip(&cases) {
+                let piece = |seq: u64, open: bool, at: Millis, detail: ActionDetail| {
+                    let mut frame = EntryFrame { at, detail: Some(detail), ..called(thread, seq, tool, "Ran it", j!({}), "ok") };
+                    (frame.block, frame.open) = (1, open);
+                    if let Some(EntryBody::Action { integration, .. }) = frame.entry.as_mut() {
+                        *integration = id.map(str::to_owned);
+                    }
+                    frame
+                };
+                let opened = piece(1, true, 1_000, ActionDetail { input: input.clone(), ..Default::default() });
+                let closed = piece(2, false, 510_000, ActionDetail { output: Some("zephyrine".into()), ..Default::default() });
+                if let Some(name) = seen {
+                    store.taint(thread, "aws", None, *name, seen_at);
+                }
+                hand(&store, &node, vec![opened, closed]).await;
+            }
+            store.flush().await;
+            // A block read from its last piece: gone only where it was taken
+            // whole, never where it was scrubbed with its thread's words.
+            let left = |what: &str, gone: &[By]| {
+                for (thread, case) in threads.iter().zip(&cases) {
+                    let kept = store.action_detail(thread, 2).unwrap();
+                    assert_eq!(kept.is_none(), gone.contains(&case.4), "{what}: {case:?}");
+                    if !gone.contains(&case.4) {
+                        assert_eq!(kept.unwrap().input.is_some(), case.1.is_some(), "{what}: {case:?}");
+                    }
+                }
+            };
+            store.redact_retention(whole("gws")).await.unwrap();
+            store.redact_retention(of_profile("other")).await.unwrap();
+            left("another's", &[]);
+            store.redact_retention(of_profile("work")).await.unwrap();
+            left("one profile's", &[By::Work]);
+            store.redact_retention(whole("aws")).await.unwrap();
+            left("the whole integration's", &[By::Work, By::Whole]);
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0, "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// An `exec` is told a shell command from its open pieces alone only
+        /// where the newest that says what it was given plainly is one:
+        /// however else a script was kept, it is found.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_exec_is_a_shell_command_only_where_its_newest_open_piece_says_so() {
+            use serde_json::json as j;
+            let dir = scratch("retention-exec-pieces");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let named = "await tools.pill.integration_exec({ integration: 'aws', args: ['s3'] })";
+            let script = || Some(j!({ "kind": "unknown", "name": "exec", "input": { "code": named } }));
+            let shell = || Some(j!({ "kind": "exec", "command": "aws s3 ls" }));
+            let untyped = || Some(j!({ "command": "aws s3 ls" }));
+            let both = || Some(j!({ "kind": "exec", "command": "node", "code": named }));
+            let cut = || Some(j!("{\"kind\":\"exec\"\u{2026}"));
+            let carried = || Some(j!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "aws", "args": ["s3"] } }));
+            // (its pieces, each open or not and what it says it was given;
+            // its block, none a piece alone; taken)
+            let cases = [
+                (vec![(true, shell()), (false, None)], 1, false),
+                (vec![(true, shell())], 1, false),
+                (vec![(true, untyped()), (false, None)], 1, false),
+                (vec![(true, cut()), (false, None)], 1, false),
+                // No shell command, though no script either.
+                (vec![(true, carried()), (false, None)], 1, true),
+                (vec![(true, script())], 1, true),
+                (vec![(true, both()), (false, None)], 1, true),
+                // Said again as it went: its newest words stand.
+                (vec![(true, shell()), (true, script()), (false, None)], 1, true),
+                (vec![(true, script()), (true, shell()), (false, None)], 1, false),
+                (vec![(true, script()), (true, None), (false, None)], 1, true),
+                // Said on its closing piece, its first lost or bare.
+                (vec![(false, script())], 1, true),
+                (vec![(true, None), (false, script())], 1, true),
+                (vec![(false, shell())], 1, false),
+                // In no block.
+                (vec![(false, script())], 0, true),
+                (vec![(false, shell())], 0, false),
+            ];
+            let threads: Vec<ThreadId> = cases.iter().map(|_| ids.id(1)).collect();
+            for (thread, (pieces, block, _)) in threads.iter().zip(&cases) {
+                let pieces = pieces.iter().zip(1..).map(|((open, input), seq)| {
+                    let output = (!open).then(|| "zephyrine".to_owned());
+                    let detail = ActionDetail { input: input.clone(), output, ..Default::default() };
+                    EntryFrame { block: *block, open: *open, detail: Some(detail), ..called(thread, seq, "exec", "Ran it", j!({}), "ok") }
+                });
+                hand(&store, &node, pieces.collect()).await;
+            }
+            store.flush().await;
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (thread, case) in threads.iter().zip(&cases) {
+                assert_eq!(store.action_detail(thread, case.0.len() as u64).unwrap().is_none(), case.2, "{case:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// So a purge redacts whole a subagent's and a Code Mode call so kept.
@@ -16853,6 +18393,7 @@ mod tests {
                 integration: None,
                 created_entities: vec!["itm_made".into()],
                 started_at: Some(2_001),
+                images: vec!["/n/uploads/zephyrine-step.png".into()],
             };
             let steps = vec![step("s1", "read", Some(ActionCategory::Read), Some("zephyrine.md")), step("s2", "integration_exec", None, None)];
             let whole_step = |summary: &CodeModeStepSummary, input: serde_json::Value, output: Option<&str>, error: Option<&str>| CodeModeCallDetail {
@@ -16874,8 +18415,8 @@ mod tests {
             ];
             let with_steps = |seq: u64, label: &str, detail: Option<Vec<CodeModeCallDetail>>| {
                 let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", label, serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "zephyrine()" } }), "zephyrine") };
-                if let Some(EntryBody::Action { output, inner_calls, .. }) = frame.entry.as_mut() {
-                    (*output, *inner_calls) = (None, steps.clone());
+                if let Some(EntryBody::Action { output, inner_calls, inner_past, images, .. }) = frame.entry.as_mut() {
+                    (*output, *inner_calls, *inner_past, *images) = (None, steps.clone(), 3, vec!["/n/uploads/zephyrine-own.png".into()]);
                 }
                 frame.detail = detail.map(|calls| ActionDetail { code_mode_calls: calls, ..frame.detail.take().unwrap_or_default() });
                 frame
@@ -16890,9 +18431,10 @@ mod tests {
             let detail = store.action_detail(&thread, 1).unwrap().unwrap();
             assert!(!serde_json::to_string(&detail).unwrap().contains("zephyrine"), "{detail:?}");
             for (entry, said) in entries().iter().zip(["codemode", REDACTED_ACTION_LABEL]) {
-                let EntryBody::Action { label, inner_calls, .. } = entry else { panic!("{entry:?}") };
+                let EntryBody::Action { label, inner_calls, inner_past, images, .. } = entry else { panic!("{entry:?}") };
                 assert_eq!(label, said);
-                let kept: Vec<CodeModeStepSummary> = steps.iter().zip(["Read a file", "integration_exec"]).map(|(step, label)| CodeModeStepSummary { label: label.into(), path: None, ..step.clone() }).collect();
+                assert_eq!((*inner_past, images.len()), (3, 0), "how many more steps stays, no picture does");
+                let kept: Vec<CodeModeStepSummary> = steps.iter().zip(["Read a file", "integration_exec"]).map(|(step, label)| CodeModeStepSummary { label: label.into(), path: None, images: Vec::new(), ..step.clone() }).collect();
                 assert_eq!(inner_calls, &kept, "each step keeps what it was");
             }
             let r = REDACTED_RECORD_TEXT;
@@ -16908,6 +18450,8 @@ mod tests {
             assert_eq!(done.blocks, 1, "a step of it is still another's: {done:?}");
             assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL; 2]);
             assert!(store.action_detail(&thread, 1).unwrap().is_none());
+            let first = entries().remove(0);
+            assert!(matches!(&first, EntryBody::Action { inner_calls, inner_past: 0, images, .. } if inner_calls.is_empty() && images.is_empty()), "redacted whole, it says no step, nor how many more: {first:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -17167,7 +18711,7 @@ mod tests {
                 // the harness gave it, on the first piece alone.
                 let input = open.then(|| serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "await tools.pill.integration_exec({})" } }));
                 EntryFrame {
-                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 8, images: vec!["/n/uploads/a.png".into()] }),
                     detail: Some(ActionDetail { tool: "unknown".into(), input, code_mode_calls: steps, ..ActionDetail::default() }),
                     ..text(&thread, seq, block, open, "")
                 }
@@ -17207,6 +18751,14 @@ mod tests {
             assert_eq!(label(2), REDACTED_ACTION_LABEL, "a step ran it, through Pill's own server");
             assert_eq!(label(6), REDACTED_ACTION_LABEL, "a step ran it, named bare");
             assert_eq!(label(4), "codemode", "its steps ran another's and read a file: not redacted whole, its words go, its tool says it");
+            // How many more steps it took, and what it showed, are gone with
+            // it, on every piece.
+            let shown = |seq: u64| match &read.iter().find(|p| p.seq == seq).unwrap().entry {
+                Some(EntryBody::Action { inner_past, images, .. }) => (*inner_past, images.len()),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!([2, 5, 6].map(shown), [(0, 0); 3]);
+            assert_eq!(shown(4), (8, 0), "not redacted whole: its pictures go with its words, its count says none");
             store.flush().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -17903,7 +19455,7 @@ mod tests {
                 let steps = if open { Vec::new() } else { vec![pill_proto::wire::CodeModeCallDetail { id: "s1".into(), tool_id: "mcp__gws-long-a4f09c__search".into(), label: "A step".into(), ok: Some(true), ..Default::default() }] };
                 EntryFrame {
                     at,
-                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                     detail: Some(ActionDetail { tool: "unknown".into(), input, code_mode_calls: steps, ..ActionDetail::default() }),
                     ..text(&thread, seq, block, open, "")
                 }
@@ -18534,7 +20086,7 @@ mod tests {
                 let at = 10_000 + (n / 2) as i64;
                 let entry = match n % 10 {
                     // Not Memory's: never found.
-                    9 => Some(EntryBody::Action { label: format!("web.run call {n}"), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    9 => Some(EntryBody::Action { label: format!("web.run call {n}"), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                     8 => Some(EntryBody::Text { text: format!("the agent ran web.run again {n}") }),
                     _ => spoken(format!("checked the web.run result {n}")),
                 };
@@ -18641,7 +20193,7 @@ mod tests {
             let head = format!("heron {}", "reed water ".repeat(4_000));
             let more = format!("{} egret", "mud bank ".repeat(4_000));
             let far = || said::match_all("heron egret").unwrap();
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             {
                 let (store, _out, _marks) = store(&dir, &node);
                 for thread in [&ended, &cut] {
@@ -18774,7 +20326,7 @@ mod tests {
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
             let thread: ThreadId = ids.id(1);
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let (store, _out, _marks) = store(&dir, &node);
             hand(&store, &node, vec![text(&thread, 1, 7, true, &format!("heron {}", "reed water ".repeat(4_000)))]).await;
             store.flush().await;
@@ -18796,7 +20348,7 @@ mod tests {
             let threads: Vec<ThreadId> = (0..10).map(|_| ids.id(1)).collect();
             let head = format!("heron {}", "reed water ".repeat(4_000));
             let more = format!("{} egret", "mud bank ".repeat(4_000));
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let (store, _out, _marks) = store(&dir, &node);
             for thread in &threads {
                 hand(&store, &node, vec![text(thread, 1, 7, true, &head)]).await;

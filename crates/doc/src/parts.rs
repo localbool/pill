@@ -518,6 +518,8 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         // Bookkeeping for the hub's retry (the harness's session holds the
         // prompt): nothing to show.
         AgentEvent::PromptPersisted => {}
+        // Its address is a one-time sign-in: for the host alone, never a doc.
+        AgentEvent::VerificationAction(_) => {}
         AgentEvent::TextDelta { text } => {
             if let Some(MessagePart::Text { text: tail, .. }) = out.last_mut() {
                 tail.push_str(text);

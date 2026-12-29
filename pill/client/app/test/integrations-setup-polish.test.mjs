@@ -12,12 +12,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const PLUGINS = resolve(HERE, "../../../plugins/integrations");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // ------------------------------------------------------------------ the components, drawn as a tree
 
@@ -197,7 +198,7 @@ test("toolAnnotationsReadOnly: the hub's own default, and only a hosted sign-in"
 // ------------------------------------------------------------------ what the roster keeps of it
 
 test("the roster says of each hosted sign-in what its manifest does, and never its secret, scopes or audiences", () => {
-  const KEEPS = ["registration", "client_id", "redirect_uri", "read_only_enforcement"];
+  const KEEPS = ["registration", "client_id", "redirect_uri", "fallback_redirect_uri", "read_only_enforcement"];
   let kept = 0;
   for (const folder of readdirSync(PLUGINS).filter((d) => existsSync(join(PLUGINS, d, "pill-plugin.json")))) {
     const { auth } = JSON.parse(readFileSync(join(PLUGINS, folder, "pill-plugin.json"), "utf8"));

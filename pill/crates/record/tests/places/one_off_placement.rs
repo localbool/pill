@@ -523,6 +523,7 @@ fn a_contacts_conversation_stays_pinned() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),
@@ -1217,7 +1218,7 @@ fn a_forced_reach_reads_lists_pool_sandboxes_and_where_new_runs_start() {
     vm_ready(&mut w, &mac);
     vm_ready(&mut w, &mini);
     let pool = pair(&mut w, "bt-1f2e", 3);
-    w.hub(Command::HubNodeReported(NodeReported { node: pool.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud.clone()), capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: pool.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud.clone()), capacity: None, threads_dir: None, home: None })).unwrap();
     assert_eq!(node_row(&w, &pool).sandbox, Some(cloud.clone()));
     let lab = w.project("Lab");
     let open = w.project("Open");

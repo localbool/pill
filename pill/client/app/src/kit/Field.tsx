@@ -8,6 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch } from "@ui-sdk/solid/switch";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import "./frame";
 
 let fields = 0;
@@ -68,7 +69,7 @@ export function Field(props: FieldProps): JSX.Element {
                 <input {...common()} type={r().on ? "text" : "password"} ref={(el) => props.ref?.(el)} onInput={(e) => props.onInput(e.currentTarget.value)} />
                 {/* The press leaves the caret, and a phone's keyboard, where they are. Its name says what a press does
                     now, so it has no `aria-pressed` too: "Hide password, pressed" would say it is hidden. */}
-                <button type="button" class="u-reveal-b" aria-label={r().on ? "Hide password" : "Show password"} data-on={r().on ? "" : undefined} aria-controls={id} disabled={props.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => r().set(!r().on)}>
+                <button type="button" class="u-reveal-b" aria-label={r().on ? t("common.kit.hidePassword") : t("common.kit.showPassword")} data-on={r().on ? "" : undefined} aria-controls={id} disabled={props.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => r().set(!r().on)}>
                   <Ic i={r().on ? "i-eye-off" : "i-eye"} class="u-ic" />
                 </button>
               </div>
@@ -98,11 +99,12 @@ export interface SegOption<T extends string> {
   icon?: string;
 }
 /** One choice of two to four that fit on one line, one always chosen. */
-export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<SegOption<T>>; onChange: (v: T) => void; disabled?: boolean; class?: string }): JSX.Element {
+export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<SegOption<T>>; onChange: (v: T) => void; disabled?: boolean; class?: string; /** The id of the line beside it, said after its name as it is reached. */ describedBy?: string }): JSX.Element {
   return (
     <SegmentedControl
       class={props.class ? `u-seg ${props.class}` : "u-seg"}
       aria-label={props.label}
+      aria-describedby={props.describedBy}
       value={props.value}
       disabled={props.disabled}
       onValueChange={(v: string | null) => v !== null && v !== props.value && props.onChange(v as T)}
@@ -125,7 +127,7 @@ export function Seg<T extends string>(props: { label: string; value: T; options:
  * `<label>` round the switch, as the lab's `U.toggle` is, so a press anywhere on it presses the switch (Review 1, P2-2).
  * Its words are each a `<bdi>`: an English line keeps its full stop at its own end on a right-to-left page.
  */
-export function Toggle(props: { label: string; hint?: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; busy?: boolean; class?: string }): JSX.Element {
+export function Toggle(props: { label: string; hint?: string; /** Said under it of its last press, and the id of what of that describes the switch. */ note?: JSX.Element; describedBy?: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; busy?: boolean; class?: string }): JSX.Element {
   const id = fieldId("u-t");
   return (
     <label class={props.class ? `u-toggle ${props.class}` : "u-toggle"} data-disabled={props.disabled ? "" : undefined}>
@@ -138,13 +140,14 @@ export function Toggle(props: { label: string; hint?: string; checked: boolean; 
             <bdi>{props.hint}</bdi>
           </span>
         </Show>
+        {props.note}
       </span>
       <Switch
         class="u-switch"
         checked={props.checked}
         disabled={props.disabled}
         aria-labelledby={id}
-        aria-describedby={props.hint ? `${id}-h` : undefined}
+        aria-describedby={[props.hint ? `${id}-h` : "", props.describedBy ?? ""].filter(Boolean).join(" ") || undefined}
         aria-busy={props.busy ? "true" : undefined}
         onCheckedChange={(v: boolean) => props.onChange(v)}
       >

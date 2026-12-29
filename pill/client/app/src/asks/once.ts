@@ -3,6 +3,9 @@
 // code to claim a channel's line), and the member's yes made it. The hub hands it over in that answer alone and keeps
 // no copy, so the screen shows it until he puts it away.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+
 export type OnceItem = {
   /** The enrollment it came from, so the same answer told twice shows once. */
   key: string;
@@ -21,10 +24,10 @@ function item(out: Out): OnceItem | null {
   const url = text(out.url);
   const token = text(out.token);
   const key = text(out.enrollment) || join || url || token;
-  if (what === "node" && join) return { key, label: "Join command", value: join };
-  if (url) return { key, label: what === "device" ? "Pairing link" : "Link", value: url };
+  if (what === "node" && join) return { key, label: t("inbox.once.join"), value: join };
+  if (url) return { key, label: what === "device" ? t("inbox.once.pairLink") : t("inbox.once.link"), value: url };
   if (!token) return null;
-  const label = what === "node" ? "Join token" : what === "device" ? "Pairing token" : what === "hub_move" ? "Move token" : "Token";
+  const label = what === "node" ? t("inbox.once.joinToken") : what === "device" ? t("inbox.once.pairToken") : what === "hub_move" ? t("inbox.once.moveToken") : "Token";
   return { key, label, value: token };
 }
 
@@ -39,10 +42,10 @@ function pairing(out: Out): OnceItem[] {
   const key = `pairing:${channel}:${value || code}`;
   const items: OnceItem[] = [];
   if (value) {
-    const what = kind === "code" ? "Pairing code" : kind === "qr" ? "Pairing QR" : "Pairing link";
-    items.push({ key, label: to ? `${what} to send to ${to}` : what, value });
+    const what = kind === "code" ? t("inbox.once.pairCode") : kind === "qr" ? t("inbox.once.pairQr") : t("inbox.once.pairLink");
+    items.push({ key, label: to ? t("inbox.once.sendTo", { what, who: to }) : what, value });
   }
-  if (code && code !== value) items.push({ key: `${key}:code`, label: "Pairing code", value: code });
+  if (code && code !== value) items.push({ key: `${key}:code`, label: t("inbox.once.pairCode"), value: code });
   return items;
 }
 

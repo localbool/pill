@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const W = await load("wiki/words");
 const E = await load("wiki/editing");
@@ -103,23 +104,6 @@ test("folder overview: its index page when live, never an archived one", () => {
   assert.equal(W.folderIndex(PAGES, "marketing"), null);
   assert.equal(W.folderIndex([page("m/index", { archived: true })], "m"), null, "an archived overview page is none");
   assert.equal(W.folderIndex(PAGES, ""), null);
-});
-
-test("trail: each sub-wiki above, named as the tree names it; a sub-wiki's own name is not in it (U6-W2, crumbs retired)", () => {
-  assert.deepEqual(W.trailOf("app.example/spec/hosting").head, [
-    { name: "app.example", folder: "app.example" },
-    { name: "Spec", folder: "app.example/spec" },
-  ]);
-  assert.deepEqual(
-    W.trailOf("release-notes/v1.2/summary").head.map((c) => c.name),
-    ["Release notes", "v1.2"],
-    "a plain name as the tree says it, a dotted one as written",
-  );
-  assert.deepEqual(W.trailOf("rules").head, []);
-  assert.deepEqual(W.trailOf("app.example/spec").head, [{ name: "app.example", folder: "app.example" }]);
-  const deep = W.trailOf(DEEP);
-  assert.equal(deep.head.length + deep.folded.length + deep.tail.length, 5);
-  assert.deepEqual(W.trailOf("a.b/c.d/e.f").head.map((c) => c.folder), ["a.b", "a.b/c.d"]);
 });
 
 // ------------------------------------------------------------------ folders kept closed
@@ -334,7 +318,7 @@ test("pictures: only PNG, JPEG, WebP, GIF, AVIF and SVG within the wiki's sizes,
   const ok = (name, type, size = 1000) => E.imageProblem({ name, type, size });
   for (const [n, t] of [["a.png", "image/png"], ["a.jpg", "image/jpeg"], ["a.webp", "image/webp"], ["a.gif", "image/gif"], ["a.avif", "image/avif"], ["a.svg", "image/svg+xml"], ["a.png", ""], ["a.JPEG", ""], ["a.avif", ""]]) assert.equal(ok(n, t), "", `${n} ${t}`);
   const NOT = "Only PNG, JPEG, WebP, GIF, AVIF or SVG pictures can go in a doc";
-  assert.equal(E.NOT_A_PICTURE, NOT);
+  assert.equal(E.NOT_A_PICTURE(), NOT);
   assert.equal(ok("a.pdf", "application/pdf"), NOT);
   assert.equal(ok("a.heic", "image/heic"), NOT);
   assert.equal(ok("a.txt", ""), NOT);
@@ -364,13 +348,13 @@ test("pictures: only PNG, JPEG, WebP, GIF, AVIF and SVG within the wiki's sizes,
 test("toolbar: each block it writes is drawn as that block, never as its words", () => {
   const split = (text) => S.split(text, { wiki: true }).filter((p) => p.kind !== "md" || p.text.trim());
   // A callout.
-  const co = split(E.CALLOUT.text);
+  const co = split(E.CALLOUT().text);
   assert.equal(co.length, 1);
   assert.equal(co[0].kind, "callout");
   assert.equal(co[0].tone, "note");
-  assert.equal(E.CALLOUT.text.slice(E.CALLOUT.select.from, E.CALLOUT.select.to), "Something worth knowing");
+  assert.equal(E.CALLOUT().text.slice(E.CALLOUT().select.from, E.CALLOUT().select.to), "Something worth knowing");
   // A palette: its swatches read, none skipped.
-  const pal = split(E.PALETTE.text);
+  const pal = split(E.PALETTE().text);
   assert.equal(pal[0].kind, "palette");
   const p = B.parsePalette(pal[0].body);
   assert.deepEqual(p.swatches.map((s) => [s.name, s.hex, s.token, s.usage]), [
@@ -396,7 +380,7 @@ test("toolbar: each block it writes is drawn as that block, never as its words",
   assert.equal(l.text.slice(l.select.from, l.select.to), "doc");
   assert.deepEqual(L.wikiLinks(E.linkSnippet("app.example/spec/hosting").text, "x").map((k) => k.slug), ["app.example/spec/hosting"]);
   // Put in mid-paragraph, a block still stands on lines of its own.
-  const b = E.asBlock("Intro words", 5, E.CALLOUT.text);
+  const b = E.asBlock("Intro words", 5, E.CALLOUT().text);
   const doc = "Intro words".slice(0, 5) + b.text + "Intro words".slice(5);
   assert.deepEqual(split(doc).map((x) => x.kind), ["md", "callout", "md"]);
 });
@@ -405,7 +389,7 @@ test("no product, brand or personal names in the new wiki sources", async () => 
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
   for (const f of ["wiki/Wiki.tsx", "wiki/WikiEditor.tsx", "wiki/WikiFolder.tsx", "wiki/WikiMove.tsx", "wiki/editing.ts", "wiki/assetUpload.ts", "wiki/words.ts"]) {
-    const text = readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8");
+    const text = asEnglish(readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8"));
     assert.doesNotMatch(text, /pill\.dev|abdullah|ardud/i, f);
     // No middle dot anywhere a person reads.
     assert.doesNotMatch(text, /\u00B7/, f);

@@ -3,8 +3,11 @@
 // effort changed says nothing of it, so the hub keeps it, whether several sources are offered or not (the default); one
 // picked while a turn runs waits, and an effort picked after it does not lose it; `/model` opens the same picker; a role
 // on a source since switched off is still edited. A new project's roles take theirs as it is made, and the setup guide
-// (as it was, and the rebuilt one) puts pill-router beside OpenCode's own account, and moves from one API provider to
-// another. On a harness's page a model switched off stays where it is, off, until the page is left.
+// (as it was, and the rebuilt one) puts pill-router beside OpenCode's own account, switches its API providers one at a
+// time, and on a hub of one source a harness moves from one API provider to another. On a harness's page a model switched
+// off stays where it is, off, until the page is left. A picker opened on a fresh load whose accounts come last, after
+// pill-router's models are there to list, waits for them and has every source.
+// One opened before the hub's first welcome shows the kept rows at once, and every source in place as the welcome comes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +16,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { LAYER, signedOpenCode } from "./account-layer.mjs";
-import { chipOf, closePicker, isOpen, openPicker, search, setEffort } from "./model-picker-ui.mjs";
+import { MP, chipOf, closePicker, isOpen, openPicker, search, setEffort, settle } from "./model-picker-ui.mjs";
 import { FULL, SONNET, seedSources, startRouter } from "./multi-source-seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -278,44 +281,78 @@ for (const [guide, rebuilt] of [["the guide", false], ["the rebuilt guide", true
     }
   });
 
-  test(`${guide}'s provider dropdown moves from one provider to another and stays there`, async (t) => {
+  const [X, Y] = ["OpenRouter", "Acme Router"];
+  const row = (h) => `document.querySelector('.onb .onb-hr[data-harness=${h}]')`;
+  const atHarnesses = `!!document.querySelector('.onb .onb-hr') && !!document.querySelector('.ofl') === ${rebuilt}`;
+
+  test(`${guide} switches a harness's API providers one at a time, its other sources kept, never off its last`, async (t) => {
     const at = await start(t, features);
     const { app, cmd, eventually, rows } = at;
-    const [X, Y] = ["OpenRouter", "Acme Router"];
     const sources = (h) => rows("workspace")[0].routing.harness_sources?.[h] ?? {};
     const on = (h) => [!!sources(h).account, !!sources(h).pill_router, sources(h).providers ?? []];
-    const row = (h) => `document.querySelector('.onb .onb-hr[data-harness=${h}]')`;
-    const select = (h) => `${row(h)}?.querySelector('.hx-api .hx-sel > select')`;
-    const says = (h, provider) => app.until(`(${select(h)})?.value === ${J(provider)} && !(${select(h)}).disabled`, 10_000);
-    /** Picks a provider: the hub is on `want`, and the dropdown still says the one picked once it has answered. */
-    const pick = async (h, provider, want) => {
-      await app.run(`(() => { const s = ${select(h)}; s.value = ${J(provider)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const turn = (h, provider) => `${row(h)}?.querySelector('.hx-api li[data-source=${J(`api:${provider}`)}] [role=switch]')`;
+    /** Each provider's switch as it stands: on or off, and whether it can be turned. */
+    const read = (h) => `[${[X, Y].map((p) => `((s) => s && [s.getAttribute('aria-checked') === 'true', !s.matches(':disabled, [aria-disabled=true]')])(${turn(h, p)})`)}]`;
+    const says = (h, x, y) => app.until(`JSON.stringify(${read(h)}) === ${J(J([x, y]))}`, 10_000);
+    /** Turns a provider: the hub is on `want`, and the switches still say `x` and `y` once it has answered. */
+    const flip = async (h, provider, want, x, y) => {
+      await app.run(`(${turn(h, provider)}.click(), true)`);
       await eventually(() => J(on(h)) === J(want), () => `${h} on ${J(want)}: ${J(on(h))}`);
-      await says(h, provider);
+      await says(h, x, y);
       await wait(500);
-      assert.equal(await app.run(`(${select(h)}).value`), provider, `${h}: it stays`);
+      assert.deepEqual(await app.run(read(h)), [x, y], `${h}: they stay`);
     };
     try {
       for (const harness of ["opencode", "pi"]) cmd("harness.set_sources", { harness, account: false, pill_router: false, providers: [X] });
       await app.run(`location.hash = '#/onboarding/harnesses'`);
-      await app.until(`!!document.querySelector('.onb .onb-hr') && !!document.querySelector('.ofl') === ${rebuilt}`, 20_000);
+      await app.until(atHarnesses, 20_000);
       for (const h of ["opencode", "pi"]) {
-        step(`${h}, on a provider alone: the other in its place`);
+        step(`${h}, on a provider alone: the other beside it, then in its place`);
         await app.until(`!!${row(h)}`, 20_000);
         await app.run(`${row(h)}.querySelector('.onb-hb').click()`);
-        await says(h, X);
-        await pick(h, Y, [false, false, [Y]]);
+        await says(h, [true, false], [false, true]);
+        await flip(h, Y, [false, false, [X, Y]], [true, true], [true, true]);
+        await flip(h, X, [false, false, [Y]], [false, true], [true, false]);
       }
-      step("beside OpenCode's account and pill-router: both kept, and back to the first");
+      step("beside OpenCode's account and pill-router: both kept");
       cmd("harness.set_sources", { harness: "opencode", account: true, pill_router: true, providers: [X] });
       await app.run(`${row("opencode")}.querySelector('.onb-hb').click()`);
-      const [ways, way] = rebuilt ? [".onb-way", "Use an API key"] : [".onb-seg [data-slot=segmented-control-item]", "API provider"];
+      // The page hears of it a moment later: until then the older guide is on API provider still, and a press there is nothing.
+      const [ways, way] = rebuilt ? [".onb-way", "Use an API key"] : [".onb-seg [data-slot=segmented-control-item]:not([aria-checked=true])", "API provider"];
       const api = `[...(${row("opencode")}?.querySelectorAll('${ways}') ?? [])].find((b) => b.textContent.trim() === ${J(way)})`;
       await app.until(`!!${api}`, 10_000);
       await app.run(`${api}.click()`);
-      await says("opencode", X);
-      await pick("opencode", Y, [true, true, [Y, X]]);
-      await pick("opencode", X, [true, true, [X, Y]]);
+      await says("opencode", [true, true], [false, true]);
+      await flip("opencode", Y, [true, true, [X, Y]], [true, true], [true, true]);
+      await flip("opencode", X, [true, true, [Y]], [false, true], [true, true]);
+    } finally {
+      await at.close();
+    }
+  });
+
+  test(`${guide}'s provider dropdown, on a hub of one source a harness, moves from one provider to another and stays there`, async (t) => {
+    const at = await start(t, rebuilt ? "" : "-onboarding_flow");
+    const { app, cmd, eventually, rows } = at;
+    const select = (h) => `${row(h)}?.querySelector('.hx-api .hx-sel > select')`;
+    const says = (h, provider) => app.until(`(${select(h)})?.value === ${J(provider)} && !(${select(h)}).disabled`, 10_000);
+    const on = (h) => rows("workspace")[0].routing.harnesses?.[h] ?? {};
+    try {
+      for (const harness of ["opencode", "pi"]) cmd("harness.set_auth", { harness, mode: "api", provider: X });
+      await app.run(`location.hash = '#/onboarding/harnesses'`);
+      await app.until(atHarnesses, 20_000);
+      for (const h of ["opencode", "pi"]) {
+        step(h);
+        await app.until(`!!${row(h)}`, 20_000);
+        await app.run(`${row(h)}.querySelector('.onb-hb').click()`);
+        await says(h, X);
+        for (const provider of [Y, X]) {
+          await app.run(`(() => { const s = ${select(h)}; s.value = ${J(provider)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+          await eventually(() => on(h).mode === "api" && on(h).provider === provider, () => `${h} on ${provider}: ${J(on(h))}`);
+          await says(h, provider);
+          await wait(500);
+          assert.equal(await app.run(`(${select(h)}).value`), provider, `${h}: it stays`);
+        }
+      }
     } finally {
       await at.close();
     }
@@ -353,6 +390,235 @@ test("a model switched off on a harness's page stays in its place, off, and is o
       await page(before.length - 1);
       assert.deepEqual(await list(), before.slice(1), "still off after a reload");
     }
+  } finally {
+    await at.close();
+  }
+});
+
+/**
+ * On the page's next load, what its worker says of the accounts is held back until `__letGo()`: the list of them
+ * (`sessionStorage.held` "list"), or the rows alone, the list already there ("rows"). Everything else comes as it does.
+ */
+const HOLD_ACCOUNTS = `(() => {
+  const held = location.protocol === 'about:' ? null : sessionStorage.getItem('held');
+  if (!held) return;
+  const Real = window.Worker, subs = new Set(), kept = new Map(), hears = [];
+  let gone = false, last = 0;
+  const about = (w) => (held === 'list' ? w?.list?.kind === 'account' : w?.row?.kind === 'account');
+  const note = (m) => { for (const s of m?.op === 'sub' ? [m] : m?.op === 'subs' ? m.subs : []) if (about(s.what)) subs.add(s.sub); };
+  const hear = (fn) => (e) => {
+    const m = e.data;
+    if (gone || m?.op !== 'values') return fn(e);
+    last = m.rev;
+    const pass = m.values.filter((v) => !subs.has(v.sub) || (kept.set(v.sub, v), false));
+    fn(pass.length === m.values.length ? e : new MessageEvent('message', { data: { ...m, values: pass } }));
+  };
+  window.Worker = class extends Real {
+    postMessage(m, ...rest) { note(m); super.postMessage(m, ...rest); }
+    addEventListener(type, fn, ...rest) { const f = type === 'message' ? hear(fn) : fn; if (type === 'message') hears.push(f); super.addEventListener(type, f, ...rest); }
+    set onmessage(fn) { const f = hear(fn); hears.push(f); super.onmessage = f; }
+  };
+  window.__held = () => kept.size;
+  window.__letGo = () => { gone = true; const values = [...kept.values()]; for (const f of hears) f(new MessageEvent('message', { data: { op: 'values', values, rev: last } })); return values.length; };
+})()`;
+
+test("a picker opened before the accounts are in, the rest of the catalogue there, waits for them: every source in place, and no row moves after", async (t) => {
+  const at = await start(t, "multi_source_harnesses");
+  const { app, cmd } = at;
+  /** The sources OpenCode offers the model on, in the open picker. */
+  const sources = () => app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].filter((r) => (r.querySelector('.u-mp-pick').getAttribute('aria-label') ?? '').includes('OpenCode')).map((r) => r.querySelector('.u-mp-src')?.textContent ?? '')`);
+  const count = `document.querySelectorAll('${MP} .u-mp-row').length`;
+  /** Every row of `kind` is on the page, by a list the pickers watch. */
+  const come = (kind, order) => `((keys) => !!keys?.length && keys.every((k) => !!__pill.the().row(${J(kind)}, k)))(__pill.the().list(${J({ kind, ...(order ? { order: [{ field: order }] } : {}) })}))`;
+  try {
+    cmd("workspace.set_default_model", { model: SONNET, harness: "opencode" });
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD_ACCOUNTS });
+    for (const [name, hash, chip] of [
+      ["a new project's role", "#/settings/projects/add", `document.querySelector('.np-role[data-role=hive] .u-mp-chip')`],
+      ["a new thread", "#/", chipOf(".comp")],
+    ]) {
+      for (const held of ["list", "rows"]) {
+        step(`${name}, the accounts' ${held} held`);
+        await app.run(`(sessionStorage.setItem('held', ${J(held)}), window.__left = true)`);
+        await app.send("Page.navigate", { url: "about:blank" });
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${hash}` });
+        await app.until(`typeof __pill !== 'undefined' && !!window.__letGo && __pill.the().status.caughtUp`, 30_000);
+        if (hash === "#/") await app.run(`(__pill.go({ project: null, screen: { kind: "new" } }), true)`);
+        await app.until(`!!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
+        await openPicker(app, chip);
+        await wait(300);
+        const early = await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].map((r) => r.innerText.replace(/\\s+/g, ' '))`);
+        assert.deepEqual(early, [], `${name}, ${held}: none of the rows while some are still to come`);
+        assert.ok((await app.run(`__letGo()`)) > 0, "the accounts were held");
+        await app.until(`${count} > 0`, 10_000);
+        await search(app, SONNET);
+        await settle(app, MP);
+        const all = await sources();
+        // Acme Router does not serve this model.
+        assert.deepEqual(all, ["pill-router", "OpenRouter"], `${name}, ${held}: every source that runs it, never opened again`);
+
+        // OpenRouter switched off for OpenCode: the open picker keeps its rows, the next one has none of it.
+        cmd("harness.set_sources", { ...FULL, providers: ["Acme Router"] });
+        await app.until(`((k) => { const s = __pill.the().row('workspace', k)?.routing?.harness_sources?.opencode?.providers; return !!s && !s.includes('OpenRouter'); })(__pill.the().list({ kind: 'workspace' })?.[0])`, 10_000);
+        await wait(300);
+        assert.deepEqual(await sources(), all, `${name}, ${held}: no row moves while it is open`);
+        await closePicker(app);
+        await openPicker(app, chip);
+        await search(app, SONNET);
+        await settle(app, MP);
+        const next = await sources();
+        assert.ok(next.length > 0 && !next.includes("OpenRouter"), `${name}, ${held}: the next open has the change: ${J(next)}`);
+        await closePicker(app);
+        cmd("harness.set_sources", FULL);
+      }
+    }
+  } finally {
+    await at.close();
+  }
+});
+
+/**
+ * On the page's next load, the hub's welcome is kept from it until `__welcome()`: every status its worker says goes on
+ * with no `features`, as while a first dial hangs. The rows come as they do.
+ */
+const HOLD_WELCOME = `(() => {
+  if (location.protocol === 'about:') return;
+  const Real = window.Worker, hears = [];
+  let gone = false, last = null;
+  const hear = (fn) => (e) => {
+    const m = e.data;
+    if (gone || m?.op !== 'status' || !Array.isArray(m.status.features)) return fn(e);
+    last = m;
+    const { features: _, ...status } = m.status;
+    fn(new MessageEvent('message', { data: { ...m, status } }));
+  };
+  window.Worker = class extends Real {
+    addEventListener(type, fn, ...rest) { const f = type === 'message' ? hear(fn) : fn; if (type === 'message') hears.push(f); super.addEventListener(type, f, ...rest); }
+    set onmessage(fn) { const f = hear(fn); hears.push(f); super.onmessage = f; }
+  };
+  window.__heldWelcome = () => !!last;
+  window.__welcome = () => { gone = true; for (const f of hears) f(new MessageEvent('message', { data: last })); return true; };
+})()`;
+
+test("a picker opened before the hub's first welcome has its rows at once; the welcome adds every source in place, the words, the focus and the chosen row kept", async (t) => {
+  const at = await start(t, "multi_source_harnesses");
+  const { app, cmd } = at;
+  const all = `[...document.querySelectorAll('${MP} .u-mp-row')]`;
+  const ofOpenCode = `${all}.filter((r) => r.dataset.k.startsWith('opencode\\u0001${SONNET}'))`;
+  const sources = () => app.run(`${ofOpenCode}.map((r) => r.querySelector('.u-mp-src')?.textContent ?? '')`);
+  /** The strip's harness the focus is on, by its name; null off the strip. And whether it is the one lit. */
+  const strip = () => app.run(`((e) => [e?.classList.contains('u-mp-view') ? e.getAttribute('aria-label') : null, e?.getAttribute('aria-checked') === 'true'])(document.activeElement)`);
+  // A person's own keys: a row not walked to has its star hidden.
+  const key = async (name, code) => {
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: code });
+    await wait(50);
+  };
+  /** Where the focus is: the search, or a row by its key and which of its controls. */
+  const focus = () => app.run(`((e) => e?.classList.contains('u-mp-q') ? 'search' : [e?.closest('.u-mp-row')?.dataset.k ?? null, e?.dataset?.c ?? null])(document.activeElement)`);
+  const look = () => app.run(`(() => { const m = document.querySelector('${MP}'), l = m.querySelector('.u-mp-list').getBoundingClientRect(), c = m.querySelector('.u-mp-pick[aria-current=true]')?.closest('.u-mp-row'), b = c?.getBoundingClientRect(); return { rows: ${all}.map((r) => r.dataset.k), on: m.querySelector('.u-mp-view[aria-checked=true]')?.getAttribute('aria-label') ?? null, chosen: c?.dataset.k ?? null, inSight: !!b && b.top >= l.top - 0.5 && b.bottom <= l.bottom + 0.5, size: m.style.getPropertyValue('--u-mp-rows'), dock: m.style.getPropertyValue('--u-mp-dock') }; })()`);
+  /** The app loaded afresh, the welcome held, and the new thread's picker open. */
+  const early = async () => {
+    await app.send("Page.navigate", { url: "about:blank" });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/` });
+    await app.until(`typeof __pill !== 'undefined' && !!window.__welcome && __heldWelcome() && __pill.the().status.caughtUp && !__pill.the().status.features`, 30_000);
+    await app.run(`(__pill.go({ project: null, screen: { kind: "new" } }), true)`);
+    await app.until(`!!${chipOf(".comp")}?.querySelector('.u-mp-mk')`, 20_000);
+    await wait(500);
+    await openPicker(app, chipOf(".comp"));
+    await app.until(`${all}.length > 0`, 5_000);
+    await settle(app, MP);
+  };
+  const welcome = async () => {
+    await app.run(`__welcome()`);
+    await app.until(`${ofOpenCode}.some((r) => !!r.querySelector('.u-mp-src'))`, 10_000);
+    await settle(app, MP);
+  };
+  const FULL_SET = ["pill-router", "OpenRouter"];
+  try {
+    cmd("harness.set_sources", LED);
+    cmd("workspace.set_default_model", { model: SONNET, harness: "opencode" });
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD_WELCOME });
+
+    step("as it opens: the view, the chosen row and the box end as if opened after the welcome");
+    await early();
+    assert.deepEqual(await sources(), [""], "its one way in, at once");
+    await welcome();
+    assert.deepEqual(await sources(), FULL_SET);
+    const late = await look();
+    console.log(J({ ...late, rows: late.rows.length }));
+    assert.deepEqual([late.on, late.inSight], ["OpenCode", true], J(late));
+    await closePicker(app);
+    await openPicker(app, chipOf(".comp"));
+    await settle(app, MP);
+    assert.deepEqual(late, await look(), "the same as opened after it");
+    await closePicker(app);
+
+    step("words typed stay, and so does the focus in the search");
+    await early();
+    await search(app, SONNET);
+    await app.run(`document.querySelector('${MP} .u-mp-q').focus()`);
+    await welcome();
+    assert.deepEqual([await sources(), await focus(), await app.run(`document.querySelector('${MP} .u-mp-q').value`)], [FULL_SET, "search", SONNET]);
+    await closePicker(app);
+
+    step("the focus on a row that comes back on a source goes to its model's");
+    await early();
+    // Down to the chosen row, then along it.
+    await app.run(`document.querySelector('${MP} .u-mp-q').focus()`);
+    await key("ArrowDown", 40);
+    const walked = [await focus()];
+    for (let i = 0; i < 12 && walked.at(-1)[1] !== "star"; i++) walked.push((await key("ArrowRight", 39), await focus()));
+    const before = walked.at(-1);
+    assert.deepEqual(before, [await app.run(`${ofOpenCode}[0].dataset.k`), "star"], `on the star of the chosen row: ${J(walked)}`);
+    await welcome();
+    const [k, c] = await focus();
+    assert.deepEqual([k === before[0], k?.startsWith(`${before[0]}\u0001`), c], [false, true, "star"], J([before, k, c]));
+    await closePicker(app);
+
+    step("the focus on the strip stays on its harness, and the arrows go on from it");
+    await early();
+    await app.run(`document.querySelector('${MP} .u-mp-q').focus()`);
+    await key("Tab", 9);
+    assert.deepEqual(await strip(), ["OpenCode", true]);
+    await welcome();
+    assert.deepEqual([await sources(), await strip()], [FULL_SET, ["OpenCode", true]]);
+    await key("ArrowLeft", 37);
+    const [moved, lit] = await strip();
+    assert.ok(moved && moved !== "OpenCode" && lit, J([moved, lit]));
+    await closePicker(app);
+
+    step("once welcomed, a change of the catalogue waits for the next open");
+    await early();
+    await welcome();
+    cmd("harness.set_sources", { ...LED, providers: ["Acme Router"] });
+    await app.until(`((k) => { const s = __pill.the().row('workspace', k)?.routing?.harness_sources?.opencode?.providers; return !!s && !s.includes('OpenRouter'); })(__pill.the().list({ kind: 'workspace' })?.[0])`, 10_000);
+    await wait(300);
+    assert.deepEqual(await sources(), FULL_SET);
+    await closePicker(app);
+    cmd("harness.set_sources", LED);
+
+    step("a view whose harness has no row left gives way to the one it opens on");
+    cmd("workspace.set_default_model", { model: "Sonnet 5.5", harness: "claude-code" });
+    await early();
+    const first = await look();
+    assert.ok(first.on && first.on !== "OpenCode" && first.chosen, J(first));
+    await app.run(`document.querySelector('${MP} .u-mp-q').focus()`);
+    await key("Tab", 9);
+    for (let i = 0; i < 12 && (await strip())[0] !== "OpenCode"; i++) await key("ArrowRight", 39);
+    assert.deepEqual(await strip(), ["OpenCode", true]);
+    const shown = await look();
+    assert.ok(shown.on === "OpenCode" && shown.rows.length > 0, J(shown));
+    // Taken away while the welcome is still to come: no row moves until it does.
+    cmd("harness.remove", { harness: "opencode" });
+    await app.until(`!__pill.the().row('harness', 'opencode')`, 10_000);
+    await wait(300);
+    assert.deepEqual((await look()).rows, shown.rows, "no row moves before the welcome");
+    await app.run(`__welcome()`);
+    await app.until(`![...document.querySelectorAll('${MP} .u-mp-view')].some((b) => b.getAttribute('aria-label') === 'OpenCode')`, 10_000);
+    await settle(app, MP);
+    const left = await look();
+    assert.deepEqual([left.on, left.chosen, left.rows.length > 0], [first.on, first.chosen, true], J(left));
+    assert.deepEqual(await strip(), [first.on, true], "and the focus to its button");
   } finally {
     await at.close();
   }

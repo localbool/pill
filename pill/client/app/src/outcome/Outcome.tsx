@@ -19,13 +19,13 @@
 import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, flush, onSettled, untrack, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { closeTo, go, goBack, isOtherOutcome, phone, place, setUpPlace, type Place } from "../route";
-import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { backLabelFor, liveNames } from "../shell/backLabel";
-import { wideBack, wideDetailBack } from "../shell/wideBack";
+import { closeTo, go, isOtherOutcome, phone, place, type Place } from "../route";
+import { shownPlace, shownScreen } from "../shell/shownPlace";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { paneWidth } from "../shell/viewport";
 import { keepListScroll } from "../shell/listScroll";
 import { Menu, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
-import { link, paging, status, the, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
+import { itemsPageNoOutcome, link, paging, status, the, useOtherItemCount, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { dragProps } from "../attach/drag";
@@ -43,6 +43,10 @@ import { type ShownTask, applyClosed, askClosed, closedAsks, shownTask } from ".
 import { parseTaskTitle } from "./title";
 import { type Stand, holder, openWaits, stand } from "./stand";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
+import { nameGap } from "../i18n/join";
+import { localeNow } from "../i18n/current";
 
 export { stand };
 
@@ -65,16 +69,16 @@ const waitKind = (w: Row): Wait => {
   return k === "item" ? "item" : k === "capacity" ? "capacity" : k === "time" ? "time" : k === "hold" ? "hold" : "outside";
 };
 
-const WAITS: Array<[WaitGroup, string]> = [
-  ["stuck", "Stuck"],
-  ["you", "On you"],
-  ["item", "On another task"],
-  ["project", "On another project"],
-  ["capacity", "On a free place"],
-  ["time", "On a date"],
-  ["outside", "On something outside"],
-  ["hold", "On hold"],
-];
+const WAITS = [
+  ["stuck", "outcomes.wait.stuck"],
+  ["you", "outcomes.wait.you"],
+  ["item", "outcomes.wait.item"],
+  ["project", "outcomes.wait.project"],
+  ["capacity", "outcomes.wait.capacity"],
+  ["time", "outcomes.wait.time"],
+  ["outside", "outcomes.wait.outside"],
+  ["hold", "outcomes.wait.hold"],
+] as const satisfies ReadonlyArray<readonly [WaitGroup, string]>;
 
 /** A project's mark, quiet, as the rail draws it: its icon, or its first letter. */
 export function ProjectMark(props: { project: Row | null | undefined }): JSX.Element {
@@ -97,7 +101,11 @@ function waitOf(i: Row, on: (id: string) => Row | undefined): Wait {
   return h === "time" ? "time" : "outside";
 }
 
-const day = (at: number) => new Date(at).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+const day = (at: number) => {
+  const locale = localeNow();
+  const said = new Date(at).toLocaleDateString(locale === "en" ? "en-GB" : locale, { weekday: "short", day: "numeric", month: "short" });
+  return locale === "en" ? said.replace(",", "") : said;
+};
 
 /** What the task's second line says: who has it, or what it waits on (the row's `l2` holds it). */
 function Second(props: { i: Row; s: Stand }): JSX.Element {
@@ -113,7 +121,7 @@ function Second(props: { i: Row; s: Stand }): JSX.Element {
       <Show when={props.s === "moving" || (props.s === "next" && str(holder(props.i).kind) === "agent")}>
         <span class="ho">
           <Pg harness={str(thread()?.harness)} />
-          {cap(str(role()?.name)) || "Agent"}
+          {cap(str(role()?.name)) || t("outcomes.w.agent")}
         </span>
       </Show>
       <Show when={props.s === "waiting"}>
@@ -138,11 +146,11 @@ function Second(props: { i: Row; s: Stand }): JSX.Element {
           <span class="ho">{str(holder(props.i).who) || str(holder(props.i).name)}</span>
         </Show>
         <Show when={w() && !["item", "hold", "time"].includes(str(w()!.kind))}>
-          <span class="ho">{str(w()!.pattern) || "A free place"}</span>
+          <span class="ho">{str(w()!.pattern) || t("outcomes.freePlace")}</span>
         </Show>
       </Show>
       <Show when={props.s === "stuck"}>
-        <span class="st">{str(((props.i.stuck ?? {}) as Row).reason) || "Stuck"}</span>
+        <span class="st">{str(((props.i.stuck ?? {}) as Row).reason) || t("outcomes.w.stuck")}</span>
       </Show>
     </>
   );
@@ -237,7 +245,7 @@ function Task(props: { i: Row; s: Stand; behind: number; part?: string | null })
         class={props.s === "you" || closed() ? "ar ot" : "ar ot hb"}
         data-item={str(props.i.id)}
         aria-current={opened() === props.i.id ? "true" : undefined}
-        aria-label={elsewhere() ? `${str(props.i.title)}. Waits on ${str(on()?.title)}, in ${str(project()?.name)}` : undefined}
+        aria-label={elsewhere() ? t("outcomes.waitsOnIn", { title: str(props.i.title), on: str(on()?.title), project: str(project()?.name) }) : undefined}
         title={code() ? lines(str(props.i.title)) : undefined}
         onClick={() => openTask(str(props.i.id))}
       >
@@ -259,7 +267,7 @@ function Task(props: { i: Row; s: Stand; behind: number; part?: string | null })
               <span>{roundWords(round())}</span>
             </Show>
             <Show when={props.behind > 0}>
-              <span>{props.behind} behind</span>
+              <span>{t("outcomes.behind", { n: props.behind })}</span>
             </Show>
           </span>
         </Show>
@@ -275,7 +283,7 @@ function Task(props: { i: Row; s: Stand; behind: number; part?: string | null })
           <Ic i="i-chev" class="ic s tkv" />
         </Show>
       </button>
-      <CopyIdButton id={str(props.i.id)} kind="task" class="ib cpr" small label={`Copy ID for ${str(props.i.title)}`} />
+      <CopyIdButton id={str(props.i.id)} kind="task" class="ib cpr" small label={t("outcomes.copyIdFor", { title: str(props.i.title) })} />
     </li>
   );
 }
@@ -322,12 +330,12 @@ function List(props: { items: Row[]; s: Stand; behind: (i: Row) => number; part?
       {/* Ruling 15: "Show N more", N being what the press adds: ten a press for Closed, the rest at once elsewhere. */}
       <Show when={props.step && left() > 0}>
         <button type="button" class="lk sa smr num" onClick={() => setLimit((n) => n + props.step!)}>
-          Show {Math.min(props.step!, left()).toLocaleString("en-US")} more
+          {t("outcomes.showN", { n: Math.min(props.step!, left()) })}
         </button>
       </Show>
       <Show when={!props.step && !all() && props.items.length > SHOWN}>
         <button type="button" class="lk sa num" onClick={() => setAll(true)}>
-          Show {(props.items.length - SHOWN).toLocaleString("en-US")} more
+          {t("outcomes.showN", { n: props.items.length - SHOWN })}
         </button>
       </Show>
     </>
@@ -402,7 +410,7 @@ function Waits(props: { items: Row[]; behind: (i: Row) => number; part?: PartOf 
     const s = stand(i, status()?.member ?? null);
     return s === "stuck" ? "stuck" : s === "you" ? "you" : waitOf(i, on);
   };
-  const by = createMemo(() => WAITS.map(([k, name]) => ({ k, name, items: props.items.filter((i) => kindOf(i) === k) })).filter((g) => g.items.length));
+  const by = createMemo(() => WAITS.map(([k, name]) => ({ k, name: t(name), items: props.items.filter((i) => kindOf(i) === k) })).filter((g) => g.items.length));
   const standOf = (k: WaitGroup): Stand => (k === "stuck" ? "stuck" : k === "you" ? "you" : "waiting");
   return (
     <For each={by()} keyed={(g) => g.k}>
@@ -455,9 +463,9 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
   const listed = (i: Row) => (isOther() ? !str(i.outcome) : ids().has(str(i.outcome)));
   const owedHere = (i: Row) => i.state === "open" || i.state === "later";
   const mine = createMemo(() => all().filter((i) => listed(i) && owedHere(i)));
-  // Every task the project owes: what "Other" pages against, as the project's page does (its tasks in no outcome come
-  // from the project's own pages, the hub having no page of them alone).
-  const allOwed = () => all().filter(owedHere).length;
+  // What "Other" pages against: its own tasks, which the hub pages alone; on an older hub, which has no page of them
+  // alone, every task the project owes (they come from the project's own pages, as on the project's page).
+  const otherOwed = () => (itemsPageNoOutcome() ? mine().length : all().filter(owedHere).length);
   // On a working set (Wave S3b) the outcome's open tasks are read a page at a time as it opens, then "Load more". The
   // hub's page holds this outcome's own tasks alone (never its parts'), so it counts against them alone; each open part
   // reads its own first page beside it, so an outcome opened by its link lists its parts' tasks too. A task it waits on
@@ -469,10 +477,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       const p = project();
       if (!p) return null;
       // Never `outcome: "other"`, nor an id the hub cannot parse: the hub reads `outcome` as an outcome's id.
-      if (isOther()) return { project: p };
+      if (isOther()) return itemsPageNoOutcome() ? { project: p, noOutcome: true } : { project: p };
       return real() ? { project: p, outcome: props.id } : null;
     },
-    untrack(isOther) ? { pages: 4, held: allOwed } : { held: own },
+    untrack(isOther) ? { pages: 4, held: otherOwed } : { held: own },
   );
   // Through a memo: the parts' rows change on every hub update, and an effect runs again on every run of its compute.
   const partsKey = createMemo(() => {
@@ -499,12 +507,16 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       };
     },
   );
+  const hubOtherCount = useOtherItemCount(() => (isOther() ? project() : null));
   /** Open tasks in all: those held, and those of this outcome the hub still holds past the pages read. */
   const openCount = () => {
-    // "Other" pages the whole project: what the hub holds past the pages is not all in no outcome.
-    if (isOther()) return mine().length;
+    // "Other" on a hub that counts it: that count, current with every change.
+    const said = hubOtherCount();
+    if (said !== null) return said;
+    // On an older hub "Other" pages the whole project: what the hub holds past the pages is not all in no outcome.
+    if (isOther() && !itemsPageNoOutcome()) return mine().length;
     const st = itemsPage.state();
-    const unread = itemsPage.hasMore() && st.total !== null ? Math.max(0, st.total - Math.max(st.loaded, own())) : 0;
+    const unread = itemsPage.hasMore() && st.total !== null ? Math.max(0, st.total - Math.max(st.loaded, isOther() ? mine().length : own())) : 0;
     return mine().length + unread;
   };
   // Items no longer owed are not held on the device: asked for, newest first, when the page opens, and again when a line
@@ -638,10 +650,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
   });
   const shows = (l: Lane) => !lane() || lane() === l;
   const lanes = (): Array<{ k: Lane; name: string; n: number; flag?: string }> => [
-    { k: "moving", name: "In progress", n: tally().moving },
-    { k: "next", name: "Queued", n: tally().next },
-    { k: "waiting", name: "Waiting", n: tally().waiting, flag: tally().stuck > 0 ? `${tally().stuck.toLocaleString("en-US")} stuck` : undefined },
-    { k: "closed", name: "Closed", n: closed().length },
+    { k: "moving", name: t("outcomes.w.inProgress"), n: tally().moving },
+    { k: "next", name: t("outcomes.w.queued"), n: tally().next },
+    { k: "waiting", name: t("outcomes.w.waiting"), n: tally().waiting, flag: tally().stuck > 0 ? t("outcomes.stuckCount", { n: tally().stuck }) : undefined },
+    { k: "closed", name: t("outcomes.w.closed"), n: closed().length },
   ];
   /** The rows the picked lane lists, after Find and the part filter: none drawn says so in words. */
   const laneRows = () => {
@@ -659,7 +671,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
     },
   );
   const openIn = (id: string) => mine().filter((i) => str(i.outcome) === id).length;
-  const title = () => (isOther() ? "Other" : lines(str(o()?.title)));
+  const title = () => (isOther() ? t("outcomes.other") : lines(str(o()?.title)));
   const task = () => shown()?.row;
   // "Other" is no outcome: nothing of an outcome's own (its ID, menu, statement, parts or rename) is drawn on it.
   const outcomeId = (cls: string) => (
@@ -667,33 +679,17 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       <CopyIdButton id={props.id} kind="outcome" class={cls} />
     </Show>
   );
-  const toParent = () => parent() && go({ project: project(), screen: { kind: "outcome", id: str(parent()!.id) } });
-  /** The screen above this outcome, for a Back with nothing behind it: its parent outcome, else its project. */
-  const upPlace = (): Place => (parent() ? { project: project(), screen: { kind: "outcome", id: str(parent()!.id) } } : { project: project(), screen: { kind: "none" } });
-  /** The list this task is open on, for the task's Back with nothing behind it. */
+  /** The list this task is open on. */
   const listPlace = (): Place => ({ project: project(), screen: { kind: "outcome", id: props.id } });
-  // Back says where it goes: the screen behind this one in this session, else the one above.
-  const outcomeBack = () => backLabelFor(shownPreviousPlace() ?? upPlace(), liveNames);
-  const taskBack = () => backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames);
-  const toUp = () => void goBack(upPlace());
-  const toList = () => void goBack(listPlace());
-  // Every Back with nothing behind it (the header's, a swipe, Android's, the keys) climbs where this one does: a
-  // sub-outcome to its parent outcome, which its address alone does not say.
-  createEffect(
-    () => ({ up: upPlace(), at: { project: project(), screen: { kind: "outcome" as const, id: props.id } } }),
-    ({ up, at }) => {
-      setUpPlace(up, at);
-      // Taken back with the screen (or before it says another): never left standing for an address no screen shows.
-      return () => setUpPlace(null, at);
-    },
-  );
+  /** Beside its list a task keeps the outcome's head and trail; under 600px of pane (copy-id.css) both are the task's. */
+  const besideList = () => paneWidth() === 0 || paneWidth() >= 600;
   // The strip: Active, Queued, Waiting (and how many of those are stuck) and Closed, four even cells; a tap narrows the
   // list to that lane, open, and a tap again shows every lane. No tasks at all (a parked outcome, a finished one): no
   // strip, not an empty one holding its row. Until the tasks have loaded its row is held, so an outcome with tasks
   // never drops its statement when they arrive.
   const cnt = () => (
     <Show when={!(itemsLoaded() && openCount() === 0 && closed().length === 0)}>
-      <ul class="cnt num hl oc-strip" aria-label="Task lanes">
+      <ul class="cnt num hl oc-strip" aria-label={t("outcomes.lanes")}>
         <For each={lanes()} keyed={(l) => l.k}>
           {(l) => (
             <li>
@@ -702,7 +698,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
                 class="oc-cell"
                 aria-pressed={lane() === l().k ? "true" : "false"}
                 disabled={l().n === 0 && lane() !== l().k}
-                aria-label={`${l().name} ${l().n.toLocaleString("en-US")}${l().flag ? `, ${l().flag}` : ""}${lane() === l().k ? ". Show every lane" : ". Show only these"}`}
+                aria-label={t(lane() === l().k ? "outcomes.lane.showAll" : "outcomes.lane.showOne", { lane: l().flag ? t("outcomes.lane.flagged", { name: l().name, n: l().n, flag: l().flag! }) : t("outcomes.lane.one", { name: l().name, n: l().n }) })}
                 onClick={() => setLane(lane() === l().k ? null : l().k)}
               >
                 <span class="oc-k">{l().name}</span>
@@ -717,51 +713,39 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       </ul>
     </Show>
   );
-  const partOf = () => (
-    <Show when={!isOther() && parent()}>
-      {(p) => (
-        <p class="q num pto">
-          Part of{" "}
-          <button type="button" class="ln" onClick={toParent}>
-            {str(p().title)}
-          </button>
-        </p>
-      )}
-    </Show>
-  );
   /** Narrowed by Find or a part, a group says its own count: the strip's is every task's. */
   const narrowed = () => !!find().trim() || !!part();
   const groups = () => (
     <ExecEnvContext value={execEnv}>
       <Show when={lane() && !laneRows()}>
-        <p class="nil">No matching tasks</p>
+        <p class="nil">{t("outcomes.noMatch")}</p>
       </Show>
       <Show when={lane() !== "closed" && !(lane() && !laneRows())}>
-        <Show when={shownOpen().length} fallback={<p class="nil">{find().trim() || part() ? "No matching tasks" : "Nothing open"}</p>}>
-          <div class="oc-ng ng" role="group" aria-label="Tasks, by status">
+        <Show when={shownOpen().length} fallback={<p class="nil">{find().trim() || part() ? t("outcomes.noMatch") : t("outcomes.nothingOpen")}</p>}>
+          <div class="oc-ng ng" role="group" aria-label={t("outcomes.byStatus")}>
             {/* In progress, then what waits (open when something is stuck or on you), then what is queued. */}
             <Show when={shows("moving") && by().moving.length}>
-              <Group id="og-moving" name="In progress" items={by().moving} s="moving" open picked={lane() === "moving"} behind={behind} part={partTag} count={narrowed()} />
+              <Group id="og-moving" name={t("outcomes.w.inProgress")} items={by().moving} s="moving" open picked={lane() === "moving"} behind={behind} part={partTag} count={narrowed()} />
             </Show>
             <Show when={shows("waiting") && waiting().length}>
-              <Group id="og-waiting" name="Waiting" items={waiting()} s="waiting" open={by().stuck.length > 0 || by().you.length > 0} picked={lane() === "waiting"} behind={behind} part={partTag} count={narrowed()}>
+              <Group id="og-waiting" name={t("outcomes.w.waiting")} items={waiting()} s="waiting" open={by().stuck.length > 0 || by().you.length > 0} picked={lane() === "waiting"} behind={behind} part={partTag} count={narrowed()}>
                 <Waits items={waiting()} behind={behind} part={partTag} />
               </Group>
             </Show>
             <Show when={shows("next") && by().next.length}>
-              <Group id="og-next" name="Queued" items={by().next} s="next" open={false} picked={lane() === "next"} behind={behind} part={partTag} count={narrowed()} />
+              <Group id="og-next" name={t("outcomes.w.queued")} items={by().next} s="next" open={false} picked={lane() === "next"} behind={behind} part={partTag} count={narrowed()} />
             </Show>
           </div>
         </Show>
       </Show>
       <Show when={lane() !== "closed" && itemsPage.hasMore()}>
         <button type="button" class="lk pgm num" aria-busy={itemsPage.state().loading ? "true" : undefined} onClick={() => itemsPage.more()}>
-          {isOther() ? (itemsPage.state().loading ? "Loading" : "Load more") : itemsPage.label()}
+          {isOther() ? (itemsPage.state().loading ? t("outcomes.w.loading") : t("outcomes.w.loadMore")) : itemsPage.label()}
         </button>
       </Show>
       <Show when={shows("closed") && shownClosed().length}>
         <div class="oc-ng ng ngc">
-          <Group id="og-closed" name="Closed" items={shownClosed()} s="next" open={false} picked={lane() === "closed"} behind={() => 0} part={partTag} count={narrowed()} step={CLOSED_STEP} />
+          <Group id="og-closed" name={t("outcomes.w.closed")} items={shownClosed()} s="next" open={false} picked={lane() === "closed"} behind={() => 0} part={partTag} count={narrowed()} step={CLOSED_STEP} />
         </div>
       </Show>
       <Show when={project()}>{(p) => <CheckIns project={p()} outcome={props.id} rows={hiveWorkers()} held={projectWorkers.held()} open={checksOpen()} onOpenChange={setChecksOpen} />}</Show>
@@ -769,22 +753,22 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
   );
   // Every part's tasks are in the one list above, each tagged with its part. This narrows it to one, and from a
   // part on its own, opens that part's page (its statement, and its own parts).
-  const partLabel = () => (part() === SELF ? "Not in a part" : part() ? partTitle(part()) : "All parts");
+  const partLabel = () => (part() === SELF ? t("outcomes.part.none") : part() ? partTitle(part()) : t("outcomes.part.all"));
   const partFilter = () => (
     <Show when={!isOther() && parts().length}>
       <div class="pfl">
         <Menu>
-          <MenuTrigger class="btn pfb" aria-label={`Part: ${partLabel()}`}>
+          <MenuTrigger class="btn pfb" aria-label={t("outcomes.part.label", { part: partLabel() })}>
             <span class="one">{partLabel()}</span>
             <Ic i="i-down" class="ic s" />
           </MenuTrigger>
           <MenuContent class="pop upop pfm" side="bottom" align="start" sideOffset={4} collisionPadding={8}>
             <MenuRadioGroup value={part() || ALL} onValueChange={(v: string) => setPart(v === ALL ? "" : v)}>
-              <MenuRadioItem class="mi pfi" value={ALL} label="All parts" closeOnSelect>
+              <MenuRadioItem class="mi pfi" value={ALL} label={t("outcomes.part.all")} closeOnSelect>
                 <MenuItemIndicator class="pfx" keepMounted>
                   <Ic i="i-check" class="ic s" />
                 </MenuItemIndicator>
-                <span class="one">All parts</span>
+                <span class="one">{t("outcomes.part.all")}</span>
                 <span class="q num">{mine().length}</span>
               </MenuRadioItem>
               <MenuSeparator class="sep" />
@@ -800,11 +784,11 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
                 )}
               </For>
               <Show when={openIn(props.id) > 0}>
-                <MenuRadioItem class="mi pfi" value={SELF} label="Not in a part" closeOnSelect>
+                <MenuRadioItem class="mi pfi" value={SELF} label={t("outcomes.part.none")} closeOnSelect>
                   <MenuItemIndicator class="pfx" keepMounted>
                     <Ic i="i-check" class="ic s" />
                   </MenuItemIndicator>
-                  <span class="one">Not in a part</span>
+                  <span class="one">{t("outcomes.part.none")}</span>
                   <span class="q num">{openIn(props.id)}</span>
                 </MenuRadioItem>
               </Show>
@@ -813,7 +797,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         </Menu>
         <Show when={part() && part() !== SELF}>
           <button type="button" class="ln pfo" onClick={() => go({ project: project(), screen: { kind: "outcome", id: part() } })}>
-            Open part
+            {t("outcomes.part.open")}
           </button>
         </Show>
       </div>
@@ -829,10 +813,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         onAction={(v) => {
           if (v === "copy") void copyEntityId("outcome", props.id);
           if (v === "rename") setForm("rename");
-          if (v === "park") sendSaid("outcome.park", { outcome: props.id }, "Couldn't move to Later");
-          if (v === "resume") sendSaid("outcome.resume", { outcome: props.id }, "Couldn't resume");
+          if (v === "park") sendSaid("outcome.park", { outcome: props.id }, t("outcomes.couldnt.later"));
+          if (v === "resume") sendSaid("outcome.resume", { outcome: props.id }, t("outcomes.couldnt.resume"));
           if (v === "close") {
-            sendSaid("outcome.close", { outcome: props.id }, "Couldn't close");
+            sendSaid("outcome.close", { outcome: props.id }, t("outcomes.couldnt.close"));
             // Closed: its screen and the tasks opened on it are stepped back over at once when the screen above is the
             // entry behind them (else written over), so Back never opens it again.
             const up = parent();
@@ -841,21 +825,21 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           }
         }}
       >
-        <MenuTrigger class={cls ? `ib omb ${cls}` : "ib omb"} aria-label="More">
+        <MenuTrigger class={cls ? `ib omb ${cls}` : "ib omb"} aria-label={t("outcomes.w.more")}>
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           <MenuItem class="mi" value="rename">
-            Rename
+            {t("outcomes.w.rename")}
           </MenuItem>
           <MenuItem class="mi" value="copy">
-            Copy outcome ID
+            {t("outcomes.copyOutcomeId")}
           </MenuItem>
           <MenuItem class="mi" value={parked() ? "resume" : "park"}>
-            {parked() ? "Resume" : "Move to Later"}
+            {parked() ? t("outcomes.resume") : t("outcomes.moveToLater")}
           </MenuItem>
           <MenuItem class="mi sep" value="close">
-            Close
+            {t("outcomes.w.close")}
           </MenuItem>
         </MenuContent>
       </Menu>
@@ -869,7 +853,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           e.preventDefault();
           // A title keeps the lines it was written in (each trimmed, empty ones dropped), never run together.
           const val = lines((e.currentTarget.elements.namedItem("title") as HTMLTextAreaElement).value);
-          if (val) sendSaid("outcome.rename", { outcome: props.id, title: val }, "Couldn't rename");
+          if (val) sendSaid("outcome.rename", { outcome: props.id, title: val }, t("outcomes.couldnt.rename"));
           setForm(null);
         }}
       >
@@ -878,8 +862,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           class="fdi omt"
           name="title"
           rows={2}
-          aria-label="Rename outcome"
-          placeholder="Outcome title"
+          aria-label={t("outcomes.renameOutcome")}
+          placeholder={t("outcomes.outcomeTitle")}
           value={title()}
           autofocus
           onKeyDown={(e) => {
@@ -891,10 +875,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           }}
         />
         <button type="submit" class="btn pri">
-          Save
+          {t("outcomes.w.save")}
         </button>
         <button type="button" class="btn" onClick={() => setForm(null)}>
-          Cancel
+          {t("outcomes.w.cancel")}
         </button>
       </form>
     </Show>
@@ -902,7 +886,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
   const findBox = () => (
     <label class="srch">
       <Ic i="i-search" class="ic s" />
-      <input type="search" autocorrect="off" spellcheck="false" aria-label={isOther() ? "Find in Other" : "Find in outcome"} placeholder="Find" value={find()} onInput={(e) => setFind(e.currentTarget.value)} />
+      <input type="search" autocorrect="off" spellcheck="false" aria-label={isOther() ? t("outcomes.find.inOther") : t("outcomes.find.inOutcome")} placeholder={t("outcomes.find.name")} value={find()} onInput={(e) => setFind(e.currentTarget.value)} />
     </label>
   );
   // The phone's Find: an icon in the bar that opens the field under it, focused, with a way to clear it.
@@ -919,7 +903,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       type="button"
       class="ib oc-fb"
       ref={(el) => (findButton = el)}
-      aria-label={isOther() ? "Find in Other" : "Find in outcome"}
+      aria-label={isOther() ? t("outcomes.find.inOther") : t("outcomes.find.inOutcome")}
       aria-pressed={findOpen() ? "true" : "false"}
       aria-controls={findOpen() ? "oc-srch" : undefined}
       onClick={() => {
@@ -944,8 +928,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
             autocorrect="off"
             spellcheck="false"
             ref={(el) => (drawerInput = el)}
-            aria-label={isOther() ? "Find in Other" : "Find in outcome"}
-            placeholder="Find"
+            aria-label={isOther() ? t("outcomes.find.inOther") : t("outcomes.find.inOutcome")}
+            placeholder={t("outcomes.find.name")}
             value={find()}
             onInput={(e) => setFind(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -955,18 +939,13 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
             }}
           />
           <Show when={find()}>
-            <button type="button" class="ib oc-clr" aria-label="Clear" onClick={() => (setFind(""), drawerInput?.focus())}>
+            <button type="button" class="ib oc-clr" aria-label={t("outcomes.w.clear")} onClick={() => (setFind(""), drawerInput?.focus())}>
               <Ic i="i-x" />
             </button>
           </Show>
         </label>
       </div>
     </Show>
-  );
-  const back = (label: string, onClick: () => void) => (
-    <button type="button" class="ib" aria-label={label} title={label} onClick={onClick}>
-      <Ic i="i-back" />
-    </button>
   );
   const key = () => (isOther() ? `${project() ?? ""}:${props.id}` : props.id);
   // Back from a task or a thread opened here finds the list where it was scrolled.
@@ -977,10 +956,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         <Match when={phone() && opened()}>
           <div class="main s10e">
             <header class="pgh wrh">
-              {back(taskBack(), toList)}
+              <ScreenTrail />
               {/* The bar names the screen; the task's own title heads the task under it (7.10). */}
               <div class="who wr">
-                <h1>Task</h1>
+                <h1>{t("outcomes.w.task")}</h1>
                 <Show when={parseTaskTitle(str(task()?.title)).code}>{(c) => <span class="tk-code tk-bar-code">{c()}</span>}</Show>
               </div>
               <SyncChromeStatus />
@@ -999,11 +978,9 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         </Match>
         <Match when={phone()}>
           <div class="main nar s10e" ref={(el: HTMLDivElement) => kept(el)}>
-            <header class="pgh wrh">
-              {/* Back to the screen it was opened from; with none (opened by its address), up to its parent outcome or its
-                  project's page ("Other" included), written over its entry so the two never loop. */}
-              {back(outcomeBack(), toUp)}
-              <h1 class="tt who" tabindex="-1" title={title()}>
+            <header class="pgh wrh u-trail-h">
+              <ScreenTrail shape={isOther() ? "inline" : "stacked"} />
+              <h1 class="tt who u-trail-who" tabindex="-1" title={title()}>
                 {title()}
               </h1>
               <SyncChromeStatus />
@@ -1013,7 +990,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
             </header>
             {findDrawer()}
             <SyncOfflineBar />
-            {partOf()}
             {cnt()}
             {inlineForm()}
             {statement()}
@@ -1023,13 +999,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         </Match>
         <Match when={opened()}>
           <div class="main s10e tko">
+            <ScreenTrail shape="stacked" at={() => (besideList() ? listPlace() : null)} />
             <div class="mh lh omh">
-              {/* Beside the sidebar's own Back (`.sh-back`), none of its own (#38479). */}
-              <Show when={wideDetailBack()}>
-                <button type="button" class="ib bk" aria-label={taskBack()} title={taskBack()} onClick={toList}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
               {/* Under 600px of pane this title is the task's (its own head is hidden): it takes the focus when the task
                   opens, and Escape on it closes the task, as on the task's own head. */}
               <h1
@@ -1051,7 +1022,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
               <TaskMenu id={opened()!} class="omb tbm" />
               {outcomeMenu("tam")}
               <SyncChromeStatus />
-              {partOf()}
               {cnt()}
             </div>
             <SyncOfflineBar />
@@ -1076,13 +1046,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         <Match when={true}>
           {/* The list alone fills the pane from gutter to gutter: a list beside a task has no measure of its own (ruling 25). */}
           <div class="main s10e ocl">
+            <ScreenTrail shape="stacked" />
             <div class="mh omh" ref={(el: HTMLDivElement) => kept(el)}>
-              {/* A desktop's or an iPad's Back, while the sidebar's own is not on screen (`wideBack`). */}
-              <Show when={wideBack()}>
-                <button type="button" class="ib bk" aria-label={outcomeBack()} title={outcomeBack()} onClick={toUp}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
               <h1 class="tt" tabindex="-1">
                 {title()}
               </h1>
@@ -1090,7 +1055,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
               {outcomeId("ib omc")}
               {outcomeMenu()}
               <SyncChromeStatus />
-              {partOf()}
               {cnt()}
             </div>
             <SyncOfflineBar />

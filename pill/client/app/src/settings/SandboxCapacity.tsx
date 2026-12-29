@@ -13,6 +13,9 @@ import type { Wrote } from "./Form";
 import { LRow, LRows, LSection } from "./DetailParts";
 import { CAP_MOST, SAME, canReset, capLine, capWords, effective, followed, kindUnlimited, resetTo, sandboxesFrom, underMax } from "./sandboxCaps";
 import type { Cap, CapKind, Caps } from "./sandboxCaps";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export function CapacitySection(props: {
   /** The limits the member set. */
@@ -34,60 +37,60 @@ export function CapacitySection(props: {
   const free = (c: Cap | undefined) => c === "unlimited";
   const reset = async () => {
     const w = await props.write(resetTo(props.own));
-    if (w !== true) toast({ text: typeof w === "string" && w ? w : "Not saved", tone: "fault" });
+    if (w !== true) toast({ text: typeof w === "string" && w ? w : t("settingsInline.settings.notSaved"), tone: "fault" });
   };
   // The most on them all; 0 while there is none.
   const most = () => (free(now().sandboxes) ? 0 : Number(now().sandboxes));
   const kind = (k: "jobs" | "threads") => {
-    const name = `Max ${k}`;
+    const name = t(k === "jobs" ? "settings.sandboxCapacity.maxJobs" : "settings.sandboxCapacity.maxThreads");
     const at = () => followed(props.own, k, props.jobsDefault);
     const line = () => capLine(props.own, k) || undefined;
     return (
-      <LRows label={k === "jobs" ? "Jobs" : "Threads"} class={most() ? "sbxcap-in" : "sbxcap-in sbxcap-pair"}>
+      <LRows label={k === "jobs" ? t("settings.sandboxes.jobs2") : t("settingsInline.places.threads")} class={most() ? "sbxcap-in" : "sbxcap-in sbxcap-pair"}>
         <Show
           when={!most()}
-          fallback={<HeldCount name={name} saved={Number(now()[k])} min={1} max={most()} refused="Not saved" line={now()[k] === most() ? SAME : undefined} write={(n) => props.write({ [k]: underMax(n, most()) })} />}
+          fallback={<HeldCount name={name} saved={Number(now()[k])} min={1} max={most()} refused={t("settingsInline.settings.notSaved")} line={now()[k] === most() ? SAME() : undefined} write={(n) => props.write({ [k]: underMax(n, most()) })} />}
         >
           <LSwitch
-            name={`Unlimited ${k}`}
+            name={t(k === "jobs" ? "settings.sandboxCapacity.unlimitedJobs" : "settings.sandboxCapacity.unlimitedThreads")}
             line={free(at()) ? line() : undefined}
             checked={free(at())}
-            refused="Not saved"
+            refused={t("settingsInline.settings.notSaved")}
             onChange={(on) => props.write({ [k]: kindUnlimited(props.own, k, props.jobsDefault, on, props.live[k]) })}
           />
           <Show when={!free(at())}>
-            <HeldCount name={name} saved={Number(at())} min={1} max={CAP_MOST} refused="Not saved" line={line()} write={(n) => props.write({ [k]: n })} />
+            <HeldCount name={name} saved={Number(at())} min={1} max={CAP_MOST} refused={t("settingsInline.settings.notSaved")} line={line()} write={(n) => props.write({ [k]: n })} />
           </Show>
         </Show>
       </LRows>
     );
   };
   return (
-    <LSection name="Capacity" class="sbxcap" note={props.note} action={props.onQueue ? { label: "View queue", onPress: props.onQueue } : undefined}>
-      <LRows label="Capacity">
+    <LSection find="Capacity" name={t("settings.sandboxCapacity.capacity")} class="sbxcap" note={props.note} action={props.onQueue ? { label: t("settings.sandboxes.viewQueue"), onPress: props.onQueue } : undefined}>
+      <LRows label={t("settings.sandboxCapacity.capacity")}>
         <LSwitch
-          name="Unlimited"
+          find="Unlimited" name={t("settings.sandboxes.unlimited")}
           line={props.scope}
           checked={free(now().sandboxes)}
-          refused="Not saved"
+          refused={t("settingsInline.settings.notSaved")}
           // On again is as it was with none set (0), never a word that lifts jobs' default limit as well: off and on
           // again changes nothing. Unlimited jobs are chosen under Advanced.
           onChange={(on) => props.write({ sandboxes: on ? 0 : sandboxesFrom(props.own, props.jobsDefault, props.live.sandboxes) })}
         />
         <Show when={!free(now().sandboxes)}>
-          <HeldCount name="Max sandboxes" line="Jobs and threads together" saved={Number(now().sandboxes)} min={1} max={CAP_MOST} refused="Not saved" write={(n) => props.write({ sandboxes: n })} />
+          <HeldCount name={t("settings.sandboxCapacity.maxSandboxes")} line={t("settings.sandboxCapacity.jobsThreadsTogether")} saved={Number(now().sandboxes)} min={1} max={CAP_MOST} refused={t("settingsInline.settings.notSaved")} write={(n) => props.write({ sandboxes: n })} />
         </Show>
         <li class="sbxcap-adv">
           <button type="button" class="us-row" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={() => setOpen(!open())}>
             <span class="us-row-t">
-              <span class="us-row-n">Advanced</span>
+              <span class="us-row-n">{t("settings.settings.advanced")}</span>
               {/* Folded, what is in it: jobs' and threads' limits as they hold. */}
               <Show when={!open()}>
                 <span class="us-row-s sbx-line">
                   {(["jobs", "threads"] as const).map((k) => (
                     <Chip class="sbx-chip">
                       <span class="u-sr">, </span>
-                      <span class="sbx-chip-k">{k === "jobs" ? "Jobs" : "Threads"}</span>
+                      <span class="sbx-chip-k">{k === "jobs" ? t("settings.sandboxes.jobs2") : t("settingsInline.places.threads")}</span>
                       <span>{capWords(now()[k])}</span>
                     </Chip>
                   ))}
@@ -103,12 +106,12 @@ export function CapacitySection(props: {
               {kind("jobs")}
               {kind("threads")}
               <Show when={canReset(props.own)}>
-                <LRows label="Custom limits" class="sbxcap-in">
+                <LRows label={t("settings.sandboxCapacity.customLimits")} class="sbxcap-in">
                   <LRow
-                    name="Custom limits"
+                    find="Custom limits" name={t("settings.sandboxCapacity.customLimits")}
                     end={
                       <button type="button" class="u-btn" onClick={() => void reset()}>
-                        Reset
+                        {t("settingsInline.settings.reset")}
                       </button>
                     }
                   />

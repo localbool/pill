@@ -19,9 +19,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 const J = JSON.stringify;
 /** `first` stands before `then` in `text`, both there: a missing one (-1) never passes as earlier. */
@@ -233,7 +234,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /if \(rqAdvanced\) return null;\s*rqAdvanced = true;\s*if \(kind\) recordQueueAction\(kind, props\.id\);/);
   assert.match(v, /if \(\(!fromList && !sameRqSession\) \|\| \(stay && !isReviewQueueActive\(\)\)\) return said;/, "a secret saved moves the queue on");
   assert.match(v, /rqMoveOn\(kind, undefined, byHand\(/, "an ask gone with no move here moves the queue on");
-  assert.ok(at('if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;') < guard);
+  assert.ok(at('if (t && (t.isContentEditable || t.matches?.("textarea, select, input:not(.aop-o > input)") || (t instanceof HTMLInputElement && t.value === WORDS))) return;') < guard, "a field has its keys; an option is no field, but for Answer in words");
   assert.ok(at("if (inPath(e, KEEP_LIVE)) return;") < guard);
   assert.ok(at("if (modalOver()) return;") < guard);
   assert.ok(guard < v.indexOf('if (e.key === "Escape") {\n        e.preventDefault();\n        backToList();'));
@@ -270,9 +271,9 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   const note = v.slice(noteAt, noteEnd);
   inOrder(note, "e.preventDefault();", ".focus(", "N");
   // N on a comment folded to its icon (a bar under 700px): the icon opens it first, and only while the field is away, so
-  // N again on an opened, empty field focuses it rather than folding it shut.
+  // N again on an opened, empty field focuses it rather than folding it shut. A bundle's folded comment opens the same way.
   assert.match(note, /const row = field\?\.closest<HTMLElement>\("\.akb-row\[data-fold\]"\);/);
-  assert.match(note, /const cm = row\?\.querySelector<HTMLButtonElement>\(":scope > \.akb-acts > \.akb-cm"\);/);
+  assert.match(note, /const cm = row\?\.querySelector<HTMLButtonElement>\(":scope > \.akb-acts > \.akb-cm"\) \?\? field\?\.closest\("\.akq"\)\?\.querySelector<HTMLButtonElement>\("\.abn-cm"\);/);
   assert.match(note, /if \(field && cm && cm\.getClientRects\(\)\.length > 0 && field\.getClientRects\(\)\.length === 0\) cm\.click\(\);/);
   inOrder(note, "e.preventDefault();", "cm.click()", "the key never typed, folded or not");
   inOrder(note, "cm.click()", "field?.focus({ preventScroll: true });", "opened, then focused");
@@ -331,7 +332,7 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   assert.ok(rules.includes(":is([dir=rtl],[dir=rtl] *)"), "right to left by the attribute");
   assert.ok(!css.includes("·"), "no mid-dot");
   for (const m of rules.matchAll(/\b(?:background|color|border(?:-color)?):\s*([^;}]+)/g)) {
-    assert.ok(/^(none|var\(--u-[a-z0-9-]+\)|1px solid var\(--u-[a-z0-9-]+\)|currentColor|inherit|transparent)$/.test(m[1].trim()), `a token: ${m[0]}`);
+    assert.ok(/^(none|var\(--u-[a-z0-9-]+\)|color-mix\(in srgb,var\(--u-text\) \d+%,var\(--step\)\)|1px solid var\(--u-[a-z0-9-]+\)|currentColor|inherit|transparent)$/.test(m[1].trim()), `a token: ${m[0]}`);
   }
   // Moves by opacity and transform alone.
   for (const m of rules.matchAll(/transition:\s*([^;}]+)/g)) assert.match(m[1], /^(none$|(transform|opacity) )/, m[0]);
@@ -345,9 +346,11 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   assert.ok(fine.includes("::after{") && fine.includes("counter(rq-opt)"), "the keycaps only there");
   assert.ok(!blocks.reduce((r, b) => r.replace(b, ""), rules).includes("counter(rq-opt)"), "no keycap anywhere else");
   assert.match(rules, /\.bd \.phn \.rq-kh\{display:none !important\}/);
-  // A keycap on the picked option, whose fill is the keycap's own, takes the card's; and a count is a chip on the panel
-  // alone: All clear's has no panel under it, nor a box.
-  assert.match(fine, /\.aop-o:is\(:hover,:has\(>input:checked\)\)::after\{background:var\(--u-surf\)\}/);
+  // A keycap on a picked or hovered option, whose fill is the keycap's own, steps past it with Recommended's own tone
+  // (asks-fixes.css); and a count is a chip on the panel alone: All clear's has no panel under it, nor a box.
+  const step = "background:color-mix(in srgb,var(--u-text) 8%,var(--step))";
+  assert.ok(fine.includes(`.aop-o:is(:hover,:has(>input:checked))::after{${step};color:var(--u-text)}`));
+  assert.ok(read("design/asks-fixes.css").includes(`.aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{${step}}`), "Recommended's tone on the same row");
   assert.match(rules, /\.bd \.rq-done-t>li\{(?![^}]*background)[^}]*\}/);
   assert.match(rules, /\.bd \.rq-done-b>\.rq-done-t>li\{background:var\(--u-control\)\}/);
   // A finger: 44px controls.
@@ -567,8 +570,8 @@ test("M5: the keycaps and 1 to 9 on a yes or no among several questions, followi
   assert.match(code(read("asks/Questions.tsx")), /VERDICTS\.has\(kind\) && !single\(\) \? verdicts\(\)/, "Questions.tsx: verdicts as options among several");
   assert.match(v, /const focused = rqFocusPart\(\);/);
   assert.match(v, /root\.addEventListener\("focusin", into\);\s*root\.addEventListener\("focusout", out\);/);
-  assert.match(v, /if \(untrack\(rqOn\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "only in a session");
-  assert.match(v, /rqOptTarget=\{rqOn\(\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
+  assert.match(v, /if \(untrack\(rqOn\) \|\| untrack\(singleExpanded\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "only in a session, or on an ask expanded (ask-expand.test.mjs)");
+  assert.match(v, /rqOptTarget=\{\(rqOn\(\) \|\| singleExpanded\(\)\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
 });
 
 test("M7: one fromChannel, in focusQueue.ts, re-exported by AskOrigin and used by the queue", () => {
@@ -601,6 +604,8 @@ test("M1: the Enter hint says what Enter does: nothing while What changes? is op
   const P = RQ.RQ_PRIMARY;
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve" })] })), "Answer");
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: " Compare changes " })] })), "Compare");
+  assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve all 14" })] })), "Approve all 14", "a bundle: Enter approves every change, and says so");
+  assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Send 14 answers" })] })), "Answer");
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve", disabled: true })] })), null, "a held button: nothing said");
   assert.equal(RQ.rqEnterHint(rootOf({})), null, "no filled button: nothing said");
   // What changes? open: Enter puts the caret in it, so the hint says no press, even with a filled button beside it.

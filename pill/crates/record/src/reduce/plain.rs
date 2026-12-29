@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use rusqlite::OptionalExtension;
 
+use super::native_ask_blocks::TRUNCATED;
 use crate::ctx::{Ctx, R};
 
 /// The title of each setting's ask, by command: `{}` is the row it is about,
@@ -169,6 +170,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("source.rescan", "Read a folder of past sessions again", ""),
     ("device.pair_link", "Make a link to pair a device", ""),
     ("device.rename", "Rename the device {}", "a device"),
+    ("device.set_node", "Change which machine the device {} runs on", "a device"),
     ("device.revoke", "Revoke the device {}", "a device"),
     ("node.join_token", "Make a token for a machine to join", ""),
     ("agent_node.attach", "Attach the server {} for agents to manage", "a new server"),
@@ -1344,7 +1346,7 @@ pub(crate) fn fields(ctx: &Ctx, command: &Command) -> R<Option<Vec<(String, Stri
         return Ok(None);
     }
     if let Some((_, facts)) = plugin_facts(ctx, command)? {
-        return Ok(Some(plugin_fields(facts)));
+        return Ok(Some(plugin_fields(facts, PluginFact::words)));
     }
     let args = serde_json::to_value(command).map(|v| v["args"].clone()).unwrap_or(Value::Null);
     let sight = sight_of(ctx)?;
@@ -1389,7 +1391,7 @@ pub(crate) fn words(ctx: &Ctx, command: &Command) -> R<(String, String, String)>
     // A plugin of the owner's: what it is and all it runs, as the hub read
     // it, never the arguments that name it alone.
     if let Some((title, facts)) = plugin_facts(ctx, command)? {
-        return Ok((title, before(ctx, command)?, plugin_words(plugin_fields(facts))));
+        return Ok((title, before(ctx, command)?, plugin_words(plugin_fields(facts, PluginFact::words))));
     }
     let args = serde_json::to_value(command).map(|v| v["args"].clone()).unwrap_or(Value::Null);
     // Rows are named only as the thread asking may see them.
@@ -1463,36 +1465,109 @@ pub(crate) fn words(ctx: &Ctx, command: &Command) -> R<(String, String, String)>
 
 // ------------------------------------------- a plugin of the owner's own
 
-/// Where an ask's blocks say a plugin's fact: among its short facts, or in
-/// one of a few groups of lines, so that they always fit what one part shows ([`super::native_ask_blocks::plugin_ask`]).
+/// Where a plugin's ask says a fact: among the few that decide it, or in one
+/// of the groups its technical details fold away, as Settings groups them
+/// (`PluginRuns.tsx`, `detailGroups`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PluginGroup {
-    Facts,
+    Shown,
     Runs,
-    Installs,
-    Triggers,
-    Setup,
-    SignIns,
-    Reaches,
+    SignIn,
+    Others,
+    File,
 }
 
-/// One fact of a plugin a thread asks to add or approve: its label, its
-/// value a line each, every line [`visible`], and a note.
+impl PluginGroup {
+    /// Every group, in the order an ask says them.
+    pub(crate) const ALL: [PluginGroup; 5] = [PluginGroup::Shown, PluginGroup::Runs, PluginGroup::SignIn, PluginGroup::Others, PluginGroup::File];
+
+    /// Its name in Settings; none for the facts that stand unfolded.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            PluginGroup::Shown => "",
+            PluginGroup::Runs => "What it runs",
+            PluginGroup::SignIn => "Sign-in",
+            PluginGroup::Others => "Other machines",
+            PluginGroup::File => "Plugin file",
+        }
+    }
+}
+
+/// One line of a plugin's fact, by whose words it is: a client draws each in
+/// its own way (`asks/PluginAsk.tsx`), so none can pass for another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PluginLine {
+    /// The hub's own words.
+    Say(String),
+    /// What the lines under it belong to: a level, a way in, a platform.
+    Head(String),
+    /// What the manifest writes, as it is.
+    Code(String),
+    /// A tool of an MCP server's called, and what it is passed.
+    Call(String),
+}
+
+impl PluginLine {
+    /// Its text among lines of other kinds: a head ends in a colon, what the
+    /// manifest writes is set in under it, and nothing else is, not even a
+    /// head whose name starts with spaces.
+    fn among(&self) -> String {
+        match self {
+            PluginLine::Say(text) => text.trim_start().to_owned(),
+            PluginLine::Head(text) => format!("{}:", text.trim_start()),
+            PluginLine::Code(text) => format!("  {text}"),
+            PluginLine::Call(text) => format!("Calls {text}"),
+        }
+    }
+
+    /// Its text, where it holds the mark of a cut ([`TRUNCATED`]), with that
+    /// written as an escape: only the hub says that a text was cut.
+    fn unmark(&mut self) {
+        let (PluginLine::Say(text) | PluginLine::Head(text) | PluginLine::Code(text) | PluginLine::Call(text)) = self;
+        if text.contains(TRUNCATED) {
+            *text = text.replace(TRUNCATED, &TRUNCATED.replace('\u{2026}', "\\u{2026}"));
+        }
+    }
+}
+
+/// One fact of a plugin a thread asks to add or approve: its label in
+/// Settings, its label in the ask's words (none: left out of them), its value
+/// a line each, every line [`visible`], and a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PluginFact {
     pub group: PluginGroup,
     pub label: &'static str,
-    pub lines: Vec<String>,
+    pub worded: &'static str,
+    pub lines: Vec<PluginLine>,
     pub note: &'static str,
 }
 
 impl PluginFact {
-    fn new(group: PluginGroup, label: &'static str, lines: Vec<String>) -> PluginFact {
-        PluginFact { group, label, lines, note: "" }
+    fn new(group: PluginGroup, label: &'static str, lines: Vec<PluginLine>) -> PluginFact {
+        PluginFact { group, label, worded: label, lines, note: "" }
     }
 
-    fn one(label: &'static str, value: String) -> PluginFact {
-        PluginFact::new(PluginGroup::Facts, label, vec![value])
+    /// One of the few that decide the ask, in the hub's words.
+    fn shown(label: &'static str, value: String) -> PluginFact {
+        PluginFact::new(PluginGroup::Shown, label, vec![PluginLine::Say(value)])
+    }
+
+    /// A list the manifest writes, each on a line.
+    fn code(group: PluginGroup, label: &'static str, lines: impl IntoIterator<Item = String>) -> PluginFact {
+        PluginFact::new(group, label, lines.into_iter().map(PluginLine::Code).collect())
+    }
+
+    /// Its value as a block holds it, each kind of line told apart.
+    pub(crate) fn value(&self) -> String {
+        self.lines.iter().map(PluginLine::among).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Its value in the ask's words: a list of one kind needs telling apart
+    /// from nothing. Where a block was cut they are its [`PluginFact::value`]
+    /// instead ([`plugin_whole`]).
+    fn words(&self) -> String {
+        let plain: Option<Vec<&str>> = self.lines.iter().map(|line| if let PluginLine::Code(text) = line { Some(text.as_str()) } else { None }).collect();
+        plain.map_or_else(|| self.value(), |lines| lines.join("\n"))
     }
 }
 
@@ -1500,8 +1575,9 @@ impl PluginFact {
 /// character, format mark (bidi marks, zero-width ones), line and paragraph
 /// separator, and filler that draws as blank (Hangul's, Braille's) as
 /// `\u{…}`, so nothing is hidden, reordered or on a line it is not. The same
-/// set as Settings' (`PluginRuns.tsx`, `visible`), and the mid-dot, which no
-/// ask says. Spaces are kept, every one.
+/// set as Settings' (`PluginRuns.tsx`, `visible`), and the mid-dot: the only
+/// one a plugin's ask says is the hub's own, between a trigger or a step and
+/// what follows it. Spaces are kept, every one.
 pub(crate) fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1530,32 +1606,68 @@ fn plugin_title(name: &str, id: &str) -> String {
 }
 
 /// A program and its arguments as one command line, each word quoted where a
-/// shell would not read it as one.
+/// shell would not read it as one. What Pill fills in (`{cursor}`,
+/// `{param:page}`) needs no quotes of its own, as Settings writes it
+/// (`PluginRuns.tsx`, `shellWord`).
 fn command_line<'a>(words: impl IntoIterator<Item = &'a String>) -> String {
-    words.into_iter().map(|word| super::setting::shell_word(&visible(word))).collect::<Vec<_>>().join(" ")
+    let line = |word: &String| {
+        let word = visible(word);
+        let filled = filled_in(&word);
+        if super::setting::shell_word(&filled) == filled { word } else { super::setting::shell_word(&word) }
+    };
+    words.into_iter().map(line).collect::<Vec<_>>().join(" ")
 }
 
-/// `items` under a line naming the way in they belong to, where there are
-/// several; else as they are. Indented, no item reads as such a line.
-fn under(head: Option<String>, items: Vec<String>) -> Vec<String> {
-    match head {
-        Some(head) if !items.is_empty() => std::iter::once(format!("{head}:")).chain(items.into_iter().map(|item| format!("  {item}"))).collect(),
-        _ => items,
+/// A word with an `x` for each name in braces Pill fills in: letters, digits,
+/// `_`, `:` and `-`, parted by single dots. Any other brace stays, so what a
+/// shell would open out (`{a,b}`, `{1..3}`) is still quoted.
+fn filled_in(word: &str) -> String {
+    let name = |inner: &str| inner.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-')));
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        match after.split_once('}') {
+            Some((inner, tail)) if name(inner) => {
+                out.push('x');
+                rest = tail;
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
     }
+    out + rest
+}
+
+/// Between the two parts of a head: what it is, then whose or how often.
+const DOT: &str = " \u{00B7} ";
+
+/// `lines` under what they belong to: each part said, a dot between two; as
+/// they are where none is.
+fn under<'a>(of: impl IntoIterator<Item = Option<&'a str>>, lines: Vec<PluginLine>) -> Vec<PluginLine> {
+    let head = of.into_iter().flatten().collect::<Vec<_>>().join(DOT);
+    if head.is_empty() || lines.is_empty() {
+        return lines;
+    }
+    std::iter::once(PluginLine::Head(head)).chain(lines).collect()
 }
 
 /// Variables with their values, a line each.
-fn set_lines(set: &std::collections::BTreeMap<String, String>) -> Vec<String> {
-    set.iter().map(|(name, value)| format!("{}={}", visible(name), visible(value))).collect()
+fn set_lines(set: &std::collections::BTreeMap<String, String>) -> Vec<PluginLine> {
+    set.iter().map(|(name, value)| PluginLine::Code(format!("{}={}", visible(name), visible(value)))).collect()
 }
 
-/// What installing a plugin does, each download with the hash it is held to.
-fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> Vec<String> {
-    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints }) = install else { return vec!["Nothing".to_owned()] };
+/// What installing a plugin does, and each address it downloads from. The
+/// hash a download is held to is the manifest's, which the checksum holds.
+fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> Vec<PluginLine> {
+    use PluginLine::{Code, Head, Say};
+    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints }) = install else { return vec![Say("Nothing".to_owned())] };
     let package = visible(package.as_deref().or(command).unwrap_or_default());
     let version = version.as_deref().map(visible).unwrap_or_default();
     let with = |before: &str| if version.is_empty() { String::new() } else { format!("{before}{version}") };
-    let mut lines = vec![match strategy.as_str() {
+    let mut lines = vec![Say(match strategy.as_str() {
         "github_release" => format!("Downloads {}, checked by SHA-256", if version.is_empty() { "it".to_owned() } else { format!("version {version}") }),
         "npm" => format!("npm package {package}{}, scripts off", with("@")),
         "uv" => format!("Python package {package}{}, with uv", with("==")),
@@ -1565,8 +1677,8 @@ fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> 
         "system_binary" => format!("Nothing: uses {package} already on the machine"),
         "remote_mcp" => "Nothing: the server is hosted".to_owned(),
         other => format!("{} {package}{}", visible(other), with(" ")),
-    }];
-    for PluginDownload { platform, url, sha256 } in downloads {
+    })];
+    for PluginDownload { platform, url, sha256: _ } in downloads {
         let platform = match platform.as_str() {
             "darwin_arm64" => "macOS, Apple silicon".to_owned(),
             "darwin_x86_64" => "macOS, Intel".to_owned(),
@@ -1575,10 +1687,12 @@ fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> 
             "windows_x86_64" => "Windows".to_owned(),
             other => visible(other),
         };
-        lines.push(format!("{platform}: {}", visible(url)));
-        lines.extend(sha256.as_deref().map(|sha256| format!("  SHA-256 {}", visible(sha256))));
+        lines.extend([Head(platform), Code(visible(url))]);
     }
-    lines.extend(constraints.iter().map(|bound| format!("Held to {}", visible(bound))));
+    if !constraints.is_empty() {
+        lines.push(Head("Held to".to_owned()));
+        lines.extend(constraints.iter().map(|bound| Code(visible(bound))));
+    }
     lines
 }
 
@@ -1591,6 +1705,31 @@ fn every_words(kind: &str, every_secs: Option<u64>) -> String {
         Some(secs) if secs % 60 == 0 => format!("Polls every {} min", secs / 60),
         Some(secs) => format!("Polls every {secs} s"),
     }
+}
+
+/// A call of an MCP server's tool: its name, then what it is passed as JSON.
+fn calls<'a>(words: impl IntoIterator<Item = &'a str>) -> PluginLine {
+    PluginLine::Call(words.into_iter().map(visible).collect::<Vec<_>>().join(" "))
+}
+
+/// The kind of trigger that polls a tool of an MCP server.
+const MCP_POLL: &str = "mcp_poll";
+
+/// The tool an [`MCP_POLL`] trigger calls, on which of several servers where
+/// there are, and what it passes, where it passes any: the hub says them in
+/// its `args`, after `tools/call` (`trigger_words`, `custom_plugins.rs`).
+/// Words in no order known here are said as they are.
+fn trigger_call(args: &[String]) -> PluginLine {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ["tools/call", call @ ..] = words.as_slice() else { return calls(words) };
+    let mut call = match call {
+        [server, tool, passes] => vec![*tool, "on", *server, *passes],
+        _ => call.to_vec(),
+    };
+    if call.len() > 1 && call.last() == Some(&"{}") {
+        call.pop();
+    }
+    calls(call)
 }
 
 /// A setup step, as a member reads it.
@@ -1619,26 +1758,44 @@ fn step_words(step: &str) -> String {
 /// What a plugin's manifest sets of its browser sign-ins, a fact for each
 /// kind, each sign-in's lines under its way in where it names one.
 fn sign_in_facts(sign_ins: &[PluginSignIn]) -> Vec<PluginFact> {
-    let mut facts = Vec::new();
+    let mut facts: Vec<PluginFact> = Vec::new();
     for sign_in in sign_ins {
-        let way = sign_in.provider.as_deref().map(visible);
-        for (at, (label, lines)) in sign_in_lines(sign_in).into_iter().enumerate() {
+        for (at, (label, worded, note, lines)) in sign_in_lines(sign_in).into_iter().enumerate() {
             if facts.len() <= at {
-                facts.push(PluginFact::new(PluginGroup::SignIns, label, Vec::new()));
+                facts.push(PluginFact { worded, note, ..PluginFact::new(PluginGroup::SignIn, label, Vec::new()) });
             }
-            facts[at].lines.extend(under(way.clone(), lines));
+            facts[at].lines.extend(lines);
         }
     }
     facts
 }
 
-/// What one browser sign-in sets, by kind, in the order Settings says them.
-/// Every field by name: one added later is said here or left out here, never
-/// missed.
-fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, Vec<String>); 7] {
+/// The setup field a manifest's value is, whole (`{client_id}`).
+fn from_field(value: &str) -> bool {
+    value.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')).is_some_and(|name| !name.is_empty() && !name.contains(['{', '}']))
+}
+
+/// What the manifest gives one setup field an address or a client names in
+/// braces, which says none of its own there: a choice's every value, or what
+/// fills it in, under its way in where `way` names one.
+fn filled_lines(PluginSetupValue { name, chosen, values }: &PluginSetupValue, way: Option<&str>) -> Vec<PluginLine> {
+    let head = format!("{{{}}} {}", visible(name), if *chosen { "is one of" } else { "starts as" });
+    under([Some(head.as_str()), way], vec![words_line(values)])
+}
+
+/// Words the manifest writes, on one line.
+fn words_line(words: &[String]) -> PluginLine {
+    PluginLine::Code(words.iter().map(|word| visible(word)).collect::<Vec<_>>().join(" "))
+}
+
+/// What one browser sign-in sets, by kind, in the order and the words of
+/// Settings (`signInFacts`): its label there, its label in an ask's words, a
+/// note, and its lines. Every field by name: one added later is said here or
+/// left out here, never missed.
+fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'static str, Vec<PluginLine>); 7] {
+    use PluginLine::{Code, Say};
     let PluginSignIn {
-        // Said over its lines ([`sign_in_facts`]).
-        provider: _,
+        provider,
         hosted,
         authorize_url,
         device_url,
@@ -1655,68 +1812,165 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, Vec<String>); 7] {
         read_only_enforcement,
         require_granted_scope,
         token_audiences,
+        sign_in_hosts,
     } = sign_in;
-    let mut addresses: Vec<String> = [("Opens", authorize_url), ("Gets a code from", device_url), ("Gets tokens from", token_url), ("Signs out at", revoke_url)]
+    let way = provider.as_deref().map(visible);
+    let way = way.as_deref();
+    // What the manifest gives a setup field one of `values` names in braces:
+    // it says no address, or no client, of its own there.
+    let fills = |values: &[Option<&str>]| -> Vec<PluginLine> {
+        let named = |field: &str| values.iter().flatten().any(|value| value.contains(&format!("{{{field}}}")));
+        setup_values.iter().filter(|value| named(&value.name)).flat_map(|value| filled_lines(value, way)).collect()
+    };
+    let mut addresses: Vec<PluginLine> = [("Opens", authorize_url), ("Gets a code from", device_url), ("Gets tokens from", token_url), ("Signs out at", revoke_url)]
         .into_iter()
-        .filter_map(|(does, url)| url.as_deref().map(|url| format!("{does} {}", visible(url))))
+        .filter_map(|(does, url)| url.as_deref().map(|url| under([Some(does), way], vec![Code(visible(url))])))
+        .flatten()
         .collect();
-    addresses.extend(setup_values.iter().map(|PluginSetupValue { name, chosen, values }| {
-        let values = values.iter().map(|value| visible(value)).collect::<Vec<_>>().join(", ");
-        format!("{{{}}} {} {values}", visible(name), if *chosen { "is one of" } else { "starts as" })
-    }));
+    addresses.extend(fills(&[authorize_url.as_deref(), token_url.as_deref()]));
+    // A hosted server's: where else its sign-in may go. Its Network is not
+    // said, so this is the one place it is read.
+    if !sign_in_hosts.is_empty() {
+        addresses.extend(under([Some("Besides the server's own"), way], vec![words_line(sign_in_hosts)]));
+    }
     let unnamed = if *hosted { "whatever the server lists" } else { "server default" };
-    let asked = scopes.iter().map(|PluginSignInScopes { level, scopes }| {
-        let scopes = if scopes.is_empty() { format!("None specified ({unnamed})") } else { scopes.iter().map(|scope| visible(scope)).collect::<Vec<_>>().join(" ") };
-        match level.as_deref() {
-            Some("read_only") => format!("Read-only: {scopes}"),
-            Some("standard") => format!("Standard: {scopes}"),
-            Some("admin") => format!("Admin: {scopes}"),
-            Some(other) => format!("{}: {scopes}", visible(other)),
-            None => scopes,
-        }
+    let asked = scopes.iter().flat_map(|PluginSignInScopes { level, scopes }| {
+        let level = level.as_deref().map(|level| match level {
+            "read_only" => "Read-only".to_owned(),
+            "standard" => "Standard".to_owned(),
+            "admin" => "Admin".to_owned(),
+            other => visible(other),
+        });
+        let scopes = if scopes.is_empty() { Say(format!("None specified ({unnamed})")) } else { words_line(scopes) };
+        under([level.as_deref(), way], vec![scopes])
     });
-    let mut client: Vec<String> = Vec::new();
-    client.extend(registration.as_deref().map(|way| match way {
-        "dcr" => "Registered by Pill with the server".to_owned(),
-        "cimd" => "Described by a public document".to_owned(),
-        "byo_client" => "Registered beforehand".to_owned(),
-        other => visible(other),
+    let mut client: Vec<PluginLine> = Vec::new();
+    client.extend(registration.as_deref().map(|way| {
+        Say(match way {
+            "dcr" => "Registered by Pill with the server".to_owned(),
+            "cimd" => "Described by a public document".to_owned(),
+            "byo_client" => "Registered beforehand".to_owned(),
+            other => visible(other),
+        })
     }));
-    client.extend(cimd_url.iter().map(|url| format!("Document {}", visible(url))));
-    client.extend(client_id.iter().map(|id| format!("Client ID {}", visible(id))));
-    client.extend(token_endpoint_auth_method.as_deref().map(|proof| match proof {
-        "none" => "No client secret".to_owned(),
-        "client_secret_post" => "Client secret in the request form".to_owned(),
-        "client_secret_basic" => "Client secret in the request header".to_owned(),
-        other => visible(other),
+    client.extend(cimd_url.iter().map(|url| Code(visible(url))));
+    match client_id.as_deref() {
+        Some(id) if from_field(id) => {
+            client.push(Say("Client ID from setup".to_owned()));
+            client.extend(fills(&[Some(id)]));
+        }
+        Some(id) => client.push(Code(visible(id))),
+        None => {}
+    }
+    client.extend(token_endpoint_auth_method.as_deref().map(|proof| {
+        Say(match proof {
+            "none" => "No client secret".to_owned(),
+            "client_secret_post" => "Client secret, form field".to_owned(),
+            "client_secret_basic" => "Client secret, HTTP Basic".to_owned(),
+            other => visible(other),
+        })
     }));
-    let mut limits: Vec<String> = match read_only_enforcement.as_deref() {
+    let redirect = match redirect_uri.as_deref() {
+        Some(uri) if from_field(uri) => std::iter::once(Say("Address from setup".to_owned())).chain(fills(&[Some(uri)])).collect(),
+        Some(uri) => vec![Code(visible(uri))],
         None => Vec::new(),
-        Some("tool_annotations") => vec!["Only tools the server marks read-only".to_owned()],
-        Some("oauth_scopes") => vec!["Only the Read-only scopes".to_owned()],
-        Some("both") => vec!["Only the Read-only scopes".to_owned(), "Only tools the server marks read-only".to_owned()],
-        Some(other) => vec![visible(other)],
+    };
+    const TOOLS: &str = "Only tools the server marks read-only";
+    const SCOPES: &str = "Only the Read-only scopes";
+    let mut limits: Vec<PluginLine> = match read_only_enforcement.as_deref() {
+        None => Vec::new(),
+        Some("tool_annotations") => vec![Say(TOOLS.to_owned())],
+        Some("oauth_scopes") => vec![Say(SCOPES.to_owned())],
+        Some("both") => vec![Say(SCOPES.to_owned()), Say(TOOLS.to_owned())],
+        Some(other) => vec![Say(visible(other))],
     };
     if *require_granted_scope {
-        limits.push("Server must confirm the scopes it granted".to_owned());
+        limits.push(Say("Server must confirm the scopes it granted".to_owned()));
     }
     [
-        ("Sign in addresses", addresses),
-        ("Sign in parameters", set_lines(extra_params)),
-        ("Scopes", asked.collect()),
-        ("Sign in client", client),
-        ("Redirect URI", redirect_uri.iter().map(|uri| visible(uri)).collect()),
-        ("Read only limits", limits),
-        ("Accepts tokens for", token_audiences.iter().map(|audience| visible(audience)).collect()),
+        // Each address and level says its way in beside what it is.
+        ("Addresses", "Sign in addresses", "", addresses),
+        ("Parameters", "Sign in parameters", "Added to the address the sign-in opens.", under([way], set_lines(extra_params))),
+        ("Scopes", "Sign in scopes", "", asked.collect()),
+        ("Client", "Sign in client", "", under([way], client)),
+        ("Redirect URI", "Redirect URI", "", under([way], redirect)),
+        // No hyphen in its words: what reads them back takes none in a label.
+        ("Read-only limits", "Read only limits", "", under([way], limits)),
+        ("Accepts tokens for", "Accepts tokens for", "Besides the server's own address.", under([way], token_audiences.iter().map(|audience| Code(visible(audience))).collect())),
     ]
 }
 
-/// What a plugin runs, as Settings says it (`PluginRuns.tsx`), whatever its
-/// mode. The fixed headers it sends a hosted server (`remote_mcp_headers`)
-/// are never said: the owner's choice, for every integration
-/// (`ask_01MAR196A1S6CW6QFRBFQZ3C0E`). The manifest's own check holds them.
-fn plugin_runs(run: &PluginExecution, machine: &str) -> Vec<PluginFact> {
+/// Whether other machines may use a plugin that is approved (`approving`:
+/// once his yes approves it), as Settings says it (`otherMachinesSays`): one
+/// in test is no agent's to use, a hosted server's too. How its machine
+/// stands is the client's to say, live.
+fn other_machines(run: &PluginExecution, machine: &str, approving: bool) -> String {
+    if run.mode == "remote_mcp" {
+        return if approving { "Hosted server, all machines" } else { "Cannot use it until approved" }.to_owned();
+    }
+    if !run.proxy_allowed {
+        return "Cannot use it".to_owned();
+    }
+    if !approving {
+        return "Cannot use it until approved".to_owned();
+    }
+    let held = if run.local_host_only && run.mode == "stdio_mcp" { ", not sandboxed" } else { "" };
+    format!("Can use it through {machine}{held}")
+}
+
+/// Where a plugin runs, as Settings says it (`runsOn`): its machine, or a
+/// hosted server's host, several counted. A host a setup field is part of is
+/// not one yet: its address says it whole.
+fn runs_on(p: &PluginAskPreview, machine: &str) -> String {
+    match (p.execution.mode.as_str(), p.hosts.as_slice()) {
+        ("remote_mcp", [host]) if !host.contains(['{', '}', '%']) => visible(host),
+        ("remote_mcp", [_, _, ..]) => format!("{} hosted servers", p.hosts.len()),
+        ("remote_mcp", _) => "Hosted server".to_owned(),
+        _ => machine.to_owned(),
+    }
+}
+
+/// The few facts that decide a plugin's ask, in the words and the order of
+/// Settings' Approve (`approveFacts`): its kind, where it runs, the most it
+/// can do where the hub knows it, and whether other machines may use it.
+fn plugin_shown(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<PluginFact> {
+    let run = &p.execution;
+    let mut facts = vec![
+        PluginFact::shown(
+            "Kind",
+            match run.mode.as_str() {
+                "cli" => "Command-line tool".to_owned(),
+                "stdio_mcp" | "remote_mcp" => "MCP server".to_owned(),
+                other => visible(other),
+            },
+        ),
+        PluginFact::shown("Runs on", runs_on(p, machine)),
+    ];
+    facts.extend(p.level.map(|level| {
+        PluginFact::shown(
+            "Can do",
+            match level {
+                CapabilityTier::ReadOnly => "Reads only",
+                CapabilityTier::Standard => "Reads and makes changes",
+                CapabilityTier::Admin => "Full access",
+            }
+            .to_owned(),
+        )
+    }));
+    // A hosted server's is through no machine: Runs on says it is hosted.
+    let hosted = run.mode == "remote_mcp" && approving;
+    facts.push(PluginFact::shown("Other machines", if hosted { "Can use it".to_owned() } else { other_machines(run, machine, approving) }));
+    facts
+}
+
+/// What a plugin runs, in Settings' groups, order and words
+/// (`PluginRuns.tsx`, `detailGroups`), whatever its mode. The fixed headers
+/// it sends a hosted server (`remote_mcp_headers`) are never said: the
+/// owner's choice, for every integration (`ask_01MAR196A1S6CW6QFRBFQZ3C0E`).
+/// The manifest's own check holds them.
+fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<PluginFact> {
     use PluginGroup as G;
+    use PluginLine::{Code, Head, Say};
     // Every field by name: one added later is said here or left out here,
     // never missed.
     let PluginExecution {
@@ -1725,11 +1979,13 @@ fn plugin_runs(run: &PluginExecution, machine: &str) -> Vec<PluginFact> {
         args,
         remote_mcp_url,
         remote_mcp_servers,
+        remote_mcp_values,
         remote_mcp_headers: _,
         env_overrides,
         provider_env_overrides,
-        proxy_allowed,
-        local_host_only,
+        // Said by `other_machines`.
+        proxy_allowed: _,
+        local_host_only: _,
         network_hosts,
         egress_ports,
         exec_helpers,
@@ -1740,77 +1996,69 @@ fn plugin_runs(run: &PluginExecution, machine: &str) -> Vec<PluginFact> {
         extra_envs,
         secret_envs,
         sign_ins,
-    } = run;
+    } = &p.execution;
     let hosted = mode == "remote_mcp";
-    let mut facts = vec![PluginFact::one(
-        "Kind",
-        match mode.as_str() {
-            "cli" => "Command line tool".to_owned(),
-            "stdio_mcp" => "MCP server".to_owned(),
-            "remote_mcp" => "Hosted MCP server".to_owned(),
-            other => visible(other),
-        },
-    )];
-    let program: Vec<&String> = command.iter().chain(args).collect();
-    if !program.is_empty() {
-        facts.push(PluginFact::one("Runs", command_line(program)));
-    }
-    if let Some(url) = remote_mcp_url {
-        facts.push(PluginFact::one("Server", visible(url)));
-    }
-    let others = match (hosted, *proxy_allowed) {
-        (true, _) => "Hosted server, all machines".to_owned(),
-        (false, false) => "Cannot call it".to_owned(),
-        (false, true) if *local_host_only && mode == "stdio_mcp" => format!("Can call it through {machine}, not sandboxed"),
-        (false, true) => format!("Can call it through {machine}"),
-    };
-    facts.push(PluginFact::one("Other machines", others));
-    if network_hosts.is_empty() && *proxy_allowed && !hosted {
-        facts.push(PluginFact::one("Network", "None".to_owned()));
-    }
-    // One server is said above; a bundle's every one, each sent the sign-in.
-    if remote_mcp_servers.len() > 1 || (remote_mcp_url.is_none() && !remote_mcp_servers.is_empty()) {
-        facts.push(PluginFact::new(G::Runs, "Servers", remote_mcp_servers.iter().map(|url| visible(url)).collect()));
+    let mut facts = Vec::new();
+    if hosted {
+        // A bundle's every server, each sent the sign-in; else the one.
+        let servers = if remote_mcp_servers.is_empty() { remote_mcp_url.as_slice() } else { remote_mcp_servers.as_slice() };
+        let filled = remote_mcp_values.iter().flat_map(|value| filled_lines(value, None));
+        facts.push(PluginFact::new(G::Runs, "Address", servers.iter().map(|url| Code(visible(url))).chain(filled).collect()));
+    } else {
+        let program: Vec<&String> = command.iter().chain(args).collect();
+        facts.push(PluginFact::code(G::Runs, "Command", (!program.is_empty()).then(|| command_line(program))));
     }
     facts.push(PluginFact::new(G::Runs, "Variables", set_lines(env_overrides)));
-    let ways = provider_env_overrides.iter().flat_map(|(way, set)| under(Some(visible(way)), set_lines(set))).collect();
+    let ways = provider_env_overrides.iter().flat_map(|(way, set)| under([Some(visible(way).as_str())], set_lines(set))).collect();
     facts.push(PluginFact { note: "Only when signed in this way.", ..PluginFact::new(G::Runs, "Variables for each way in", ways) });
-    // By name alone: none a way in sets, whose value is said above.
-    let more = extra_envs.iter().filter(|name| !provider_env_overrides.values().any(|set| set.contains_key(*name)));
-    facts.push(PluginFact::new(G::Runs, "More variables", more.map(|name| visible(name)).collect()));
-    facts.push(PluginFact { note: "Names only. Values stay in the keystore.", ..PluginFact::new(G::Runs, "Secret variables", secret_envs.iter().map(|name| visible(name)).collect()) });
-    let installs = install_lines(install.as_ref(), command.as_deref());
-    facts.push(PluginFact::new(if installs.len() == 1 { G::Facts } else { G::Installs }, "Installs", installs));
+    facts.push(PluginFact::new(G::Runs, "Installs", install_lines(install.as_ref(), command.as_deref())));
     // The program and the arguments it always takes are said once, above:
     // each trigger and step says its own alone, so an ask never grows past
     // what its manifest holds.
-    let own = |args: String| (!args.is_empty()).then(|| format!("  {args}"));
+    let own = |args: &[String]| (!args.is_empty()).then(|| Code(command_line(args)));
+    let said = |head: String, runs: Option<PluginLine>| std::iter::once(Head(head)).chain(runs);
+    // An MCP server's call its tools (`mcp_poll`, the only kind it takes) and
+    // run no program: nothing is added to one.
+    let note = if triggers.iter().any(|trigger| trigger.kind == MCP_POLL) { "" } else { "Each runs the program with these arguments added." };
     let triggers = triggers
         .iter()
         // Its id is the name routines use for it; its name says it here.
-        .flat_map(|PluginTriggerRun { id: _, name, kind, args, every_secs }| std::iter::once(format!("{}. {}", visible(name), every_words(kind, *every_secs))).chain(own(command_line(args))))
+        .flat_map(|PluginTriggerRun { id: _, name, kind, args, every_secs }| {
+            let runs = if kind == MCP_POLL { Some(trigger_call(args)) } else { own(args) };
+            said(format!("{}{DOT}{}", visible(name), every_words(kind, *every_secs)), runs)
+        })
         .collect();
-    facts.push(PluginFact { note: "Each runs the program with these arguments added.", ..PluginFact::new(G::Triggers, "Triggers", triggers) });
-    let setup = setup.iter().flat_map(|PluginSetupStep { step, provider, args, mcp_tool }| {
+    facts.push(PluginFact { note, ..PluginFact::new(G::Runs, "Triggers", triggers) });
+    facts.push(PluginFact::code(G::Runs, "Profile files", seed_files.iter().map(|path| visible(path))));
+    // By name alone: none a way in sets, whose value is said above.
+    let more = extra_envs.iter().filter(|name| !provider_env_overrides.values().any(|set| set.contains_key(*name)));
+    facts.push(PluginFact::code(G::Runs, "More variables", more.map(|name| visible(name))));
+    facts.push(PluginFact { note: "Names only. Values stay in the keystore.", ..PluginFact::code(G::Runs, "Secret variables", secret_envs.iter().map(|name| visible(name))) });
+    // The same of its steps: an MCP server's check calls a tool, though a
+    // sign-in beside it may run the program.
+    let note = if !setup.is_empty() && setup.iter().all(|step| step.mcp_tool.is_some()) { "Run when you set it up, outside the limits agents are held to." } else { "Run when you set it up, with these arguments added, outside the limits agents are held to." };
+    let steps = setup.iter().flat_map(|PluginSetupStep { step, provider, args, mcp_tool }| {
         let step = step_words(step);
         let runs = match mcp_tool {
-            Some(tool) => format!("Calls {}", std::iter::once(tool).chain(args).map(|word| visible(word)).collect::<Vec<_>>().join(" ")),
-            None => command_line(args),
+            Some(tool) => Some(calls(std::iter::once(tool).chain(args).map(String::as_str))),
+            None => own(args),
         };
-        std::iter::once(provider.as_deref().map_or_else(|| step.clone(), |way| format!("{step}, {}", visible(way)))).chain(own(runs))
+        said(provider.as_deref().map_or_else(|| step.clone(), |way| format!("{step}{DOT}{}", visible(way))), runs)
     });
-    facts.push(PluginFact { note: "Run when you set it up, with these arguments added, outside the limits agents are held to.", ..PluginFact::new(G::Setup, "Sign in and checks", setup.collect()) });
+    facts.push(PluginFact { worded: "Sign in and checks", note, ..PluginFact::new(G::SignIn, "Steps", steps.collect()) });
     facts.extend(sign_in_facts(sign_ins));
-    facts.push(PluginFact::new(G::Reaches, "Profile files", seed_files.iter().map(|path| visible(path)).collect()));
+    // Its words say it once, among the facts that decide it.
+    facts.push(PluginFact { worded: "", ..PluginFact::new(G::Others, "Access", vec![Say(other_machines(&p.execution, machine, approving))]) });
     // What a call from another machine is allowed: the hub makes a hosted
     // server's itself, so none of it is that one's.
     if !hosted {
-        facts.push(PluginFact { note: "What else a call from another machine may start.", ..PluginFact::new(G::Reaches, "Helper programs", exec_helpers.iter().map(|helper| visible(helper)).collect()) });
-        facts.push(PluginFact {
-            note: "What a call from another machine may reach, plus the site or server a profile names.",
-            ..PluginFact::new(G::Reaches, "Network", network_hosts.iter().map(|host| visible(host)).collect())
+        facts.push(PluginFact::code(G::Others, "Helper programs", exec_helpers.iter().map(|helper| visible(helper))));
+        facts.push(if network_hosts.is_empty() {
+            PluginFact::new(G::Others, "Network", vec![Say(if p.offline { "None" } else { "Only the site or server a profile names" }.to_owned())])
+        } else {
+            PluginFact { note: "Plus the site or server a profile names.", ..PluginFact::code(G::Others, "Network", network_hosts.iter().map(|host| visible(host))) }
         });
-        facts.push(PluginFact { note: "Besides 443, for calls from other machines.", ..PluginFact::new(G::Reaches, "Extra ports", egress_ports.iter().map(egress_port_line).collect()) });
+        facts.push(PluginFact { note: "Besides 443.", ..PluginFact::new(G::Others, "Extra ports", egress_ports.iter().map(|port| Say(egress_port_line(port))).collect()) });
     }
     facts
 }
@@ -1852,46 +2100,79 @@ pub(crate) fn plugin_facts(ctx: &Ctx, command: &Command) -> R<Option<(String, Ve
         _ => "one not found".to_owned(),
     };
     let subject = preview.map_or(subject, |p| plugin_title(&p.name, &p.id));
-    let mut facts = Vec::new();
-    if let Some(p) = preview {
-        facts.push(PluginFact::one("Plugin", visible(&p.name)));
-        facts.push(PluginFact::one("Plugin ID", visible(&p.id)));
-    } else if let Command::IntegrationPluginApprove(a) = command {
-        facts.push(PluginFact::one("Plugin", visible(&a.plugin)));
-    }
-    if let Some(node) = preview.map(|p| &p.node).or(node) {
-        facts.push(PluginFact::one("Machine", machine(node)));
-    }
-    let asked = match command {
-        Command::IntegrationPluginAdd(a) => Some(a),
-        _ => None,
+    let approving = matches!(command, Command::IntegrationPluginApprove(_));
+    let on = preview.map(|p| &p.node).or(node).map(machine);
+    let mut facts = match (preview, command) {
+        (Some(p), _) => plugin_shown(p, on.as_deref().unwrap_or_default(), approving),
+        // Nothing read of it: as far as the thread named it.
+        (None, Command::IntegrationPluginApprove(a)) => vec![PluginFact::shown("Plugin", visible(&a.plugin))],
+        (None, _) => Vec::new(),
     };
+    if let Command::IntegrationPluginAdd(a) = command {
+        facts.extend(claimed(a));
+    }
     // Kept with the ask, where the hub read the plugin before it.
     let (file, pinned) = match command {
         Command::IntegrationPluginAdd(a) => (a.canonical_file.as_ref().or(Some(&a.file)), a.pinned_sha256.as_ref().or(a.manifest_sha256.as_ref())),
         Command::IntegrationPluginApprove(a) => (a.file.as_ref(), a.manifest_sha256.as_ref()),
         _ => (None, None),
     };
-    if let Some(file) = preview.map(|p| &p.file).or(file) {
-        facts.push(PluginFact::one("File", visible(file)));
+    // Where nothing else says what is asked about, its file does.
+    let group = if preview.is_some() { PluginGroup::File } else { PluginGroup::Shown };
+    if let Some(p) = preview {
+        facts.extend(plugin_runs(p, on.as_deref().unwrap_or_default(), approving));
     }
-    if let Some(a) = asked {
-        facts.extend(a.from.as_deref().map(|from| PluginFact::one("From", visible(from))));
-        facts.extend(a.written_by.as_deref().map(|by| PluginFact::one("Written by", visible(by))));
-    }
-    if let Some(sha256) = preview.map(|p| &p.manifest_sha256).or(pinned) {
-        facts.push(PluginFact::one("Manifest", visible(sha256)));
+    // Runs on says the machine of any that runs on one.
+    if let Some(on) = on.filter(|_| preview.is_none_or(|p| p.execution.mode == "remote_mcp")) {
+        facts.push(PluginFact::new(group, "Machine", vec![PluginLine::Say(on)]));
     }
     if let Some(p) = preview {
-        facts.extend(plugin_runs(&p.execution, &machine(&p.node)));
+        // Its title may cut a long name: said whole here.
+        if visible(&p.name).trim() != subject {
+            facts.push(PluginFact::code(group, "Name", [visible(&p.name)]));
+        }
+        facts.push(PluginFact::code(group, "Plugin ID", [visible(&p.id)]));
     }
-    facts.retain(|fact| fact.lines.iter().any(|line| !line.trim().is_empty()));
+    facts.extend(preview.map(|p| &p.file).or(file).map(|file| PluginFact::code(group, "File", [visible(file)])));
+    facts.extend(preview.map(|p| &p.manifest_sha256).or(pinned).map(|sha256| PluginFact::code(group, "Checksum", [visible(sha256)])));
+    facts.retain(|fact| !fact.value().trim().is_empty());
+    facts.iter_mut().flat_map(|fact| &mut fact.lines).for_each(PluginLine::unmark);
     Ok(Some((title(command.name(), Some(&subject)), facts)))
 }
 
-/// A plugin's facts as fields, whole.
-fn plugin_fields(facts: Vec<PluginFact>) -> Vec<(String, String)> {
-    facts.into_iter().map(|fact| (fact.label.to_owned(), fact.lines.join("\n"))).collect()
+/// What the thread says of where a plugin it asks to add came from and who
+/// wrote it: its claim, said as such. The hub stamps each
+/// ([`PLUGIN_CLAIM`](pill_proto::PLUGIN_CLAIM)); one it filled in itself,
+/// where the thread said nothing, is nobody's and left out (the ask says who
+/// asked).
+fn claimed(a: &IntegrationPluginAdd) -> Option<PluginFact> {
+    let said = |claim: &Option<String>| {
+        let claim = claim.as_deref()?;
+        let own = claim.strip_prefix(pill_proto::PLUGIN_CLAIM).unwrap_or(claim).trim();
+        (!own.is_empty() && own != pill_proto::PLUGIN_CLAIM_NONE).then(|| visible(own))
+    };
+    // Two claims of one agent: a line each, in one fact.
+    let (label, worded, values) = match (said(&a.from), said(&a.written_by)) {
+        (Some(from), Some(by)) => ("From", "From (according to the agent)", vec![from, format!("Written by {by}")]),
+        (Some(from), None) => ("From", "From (according to the agent)", vec![from]),
+        (None, Some(by)) => ("Written by", "Written by (according to the agent)", vec![by]),
+        (None, None) => return None,
+    };
+    let lines = values.into_iter().map(PluginLine::Say).collect();
+    Some(PluginFact { worded, note: "According to the agent.", ..PluginFact::new(PluginGroup::Shown, label, lines) })
+}
+
+/// A plugin's facts as fields, whole: each under its label in words, its
+/// value as `said` says it.
+fn plugin_fields(facts: Vec<PluginFact>, said: fn(&PluginFact) -> String) -> Vec<(String, String)> {
+    facts.into_iter().filter(|fact| !fact.worded.is_empty()).map(|fact| (fact.worded.to_owned(), said(&fact))).collect()
+}
+
+/// The words of a plugin's ask whose blocks could not hold it all: each value
+/// as its block says it, whole, so what draws the ask reads there what was
+/// cut, and whose words each line is (`asks/PluginAsk.tsx`).
+pub(crate) fn plugin_whole(facts: Vec<PluginFact>) -> String {
+    plugin_words(plugin_fields(facts, PluginFact::value))
 }
 
 /// A plugin's fields as its ask's words ([`joined`]). What reads them back
@@ -2108,14 +2389,20 @@ pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
     fields.into_iter().filter(|(_, changed)| *changed).map(|(label, _)| label).collect()
 }
 
+/// What the workspace's own settings are said to be in, where a title says
+/// whose each is.
+pub(crate) const WORKSPACE_WORD: &str = "Workspace";
+
 /// A role's change in plain words: a title naming the role and what
 /// changes, then each field that changes as it is now and as it would be.
 /// Rows by their names (places, connections, outcomes), as the thread
 /// asking may see them; never an id or a field's own name.
 /// A role's change in words (title, what it is, what it would be) and the
 /// same fields kept apart, a label and its value each, for each side.
+/// `placed`: the title says whose role it is even where it is the asking
+/// thread's own project's, or the workspace's (a bundle of several).
 #[allow(clippy::type_complexity)]
-pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, String, String, (Vec<(String, String)>, Vec<(String, String)>))> {
+pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<(String, String, String, (Vec<(String, String)>, Vec<(String, String)>))> {
     let sight = sight_of(ctx)?;
     let named = |id: &str| name_of(ctx, id, sight.as_ref()).known().unwrap_or_else(|| "one not found".to_owned());
     let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.asks_first).unwrap_or_default();
@@ -2214,9 +2501,9 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, Strin
                 None => "Never".to_owned(),
             },
             "Prompt cache lifetime" => match role.prompt_cache_ttl {
-                Some(PromptCacheTtl::Long1h) => "1 hour (Claude Code)".to_owned(),
-                Some(PromptCacheTtl::Short5m) => "5 minutes (Claude Code)".to_owned(),
-                None => "Claude Code's own".to_owned(),
+                Some(PromptCacheTtl::Long1h) => "1 hour (Claude)".to_owned(),
+                Some(PromptCacheTtl::Short5m) => "5 minutes (Claude)".to_owned(),
+                None => "Claude's own".to_owned(),
             },
             "When to use" => {
                 let text = role.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2263,7 +2550,8 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, Strin
         _ => None,
     };
     let whose = match (&was.scope, asker) {
-        (Scope::Project { project }, Some(own)) if own.as_ref() != Some(project) => {
+        (Scope::Workspace, _) if placed => format!(" in {WORKSPACE_WORD}"),
+        (Scope::Project { project }, Some(own)) if placed || own.as_ref() != Some(project) => {
             name_of(ctx, project.as_str(), sight.as_ref()).known().map(|name| format!(" in {name}")).unwrap_or_default()
         }
         _ => String::new(),
@@ -2439,6 +2727,18 @@ pub(crate) fn asks_first_words(asks_first: AsksFirst) -> &'static str {
 mod tests {
     use super::*;
 
+    /// What Pill fills in stands as Settings writes it, without quotes; what
+    /// a shell would read as more than one word, or open out, keeps them.
+    #[test]
+    fn a_plugins_command_quotes_what_a_shell_would_split_and_not_what_pill_fills_in() {
+        let line = |words: &[&str]| command_line(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert_eq!(line(&["shipyard", "list", "--after={cursor}", "{param:page}", "{config.settings.base_url}/v1"]), "shipyard list --after={cursor} {param:page} {config.settings.base_url}/v1");
+        for quoted in ["{a,b}", "{1..3}", "{}", "{a", "a}", "{a{b}}", "{two words}", "{cursor} x", "{cursor};x\u{202E}"] {
+            assert!(line(&[quoted]).starts_with('\''), "{quoted} is quoted");
+        }
+        assert_eq!(line(&["it's", "{cursor}'s"]), "'it'\\''s' '{cursor}'\\''s'");
+    }
+
     /// A sandbox provider is named to a thread only where it covers the
     /// thread's work, both ways across a sealed wall; to the member and the
     /// hub, always. Out of reach, each way a target or an id is said reads,
@@ -2512,8 +2812,8 @@ mod tests {
                     super::super::setup::role_made(&a, RoleId::parse("rol_01JD0000000000000000000000").unwrap(), Vec::new())
                 };
                 let (with, without) = (role(Some(target.clone())), role(None));
-                said.push(format!("{:?}", role_words(ctx, &without, &with)?));
-                said.push(format!("{:?}", role_words(ctx, &with, &without)?));
+                said.push(format!("{:?}", role_words(ctx, &without, &with, false)?));
+                said.push(format!("{:?}", role_words(ctx, &with, &without, false)?));
                 let create = command("role.create", serde_json::json!({ "scope": { "kind": "workspace" }, "name": "Builder", "target": target }));
                 said.push(format!("{:?} {:?}", words(ctx, &create)?, fields(ctx, &create)?));
             }
@@ -2799,9 +3099,9 @@ mod tests {
         let node: NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
         let sign_in = PluginSignIn { device_url: Some("https://a.example/device".into()), token_url: Some("https://a.example/token".into()), revoke_url: Some("https://a.example/revoke".into()), ..PluginSignIn::default() };
         let execution = PluginExecution { mode: "cli".into(), sign_ins: vec![sign_in], ..PluginExecution::default() };
-        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution };
+        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution };
         let command = Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), preview: Some(Box::new(preview)), ..Default::default() });
-        let said = "Gets a code from https://a.example/device\nGets tokens from https://a.example/token\nSigns out at https://a.example/revoke";
+        let said = "Gets a code from:\n  https://a.example/device\nGets tokens from:\n  https://a.example/token\nSigns out at:\n  https://a.example/revoke";
         crate::SqliteStore::in_memory()
             .unwrap()
             .in_test_ctx(Actor::Hub, |ctx| {

@@ -9,6 +9,8 @@ import type { Row } from "@pill/sync";
 import { link, read, the } from "../sync";
 import { droppedHere } from "../thread/pending";
 import { str } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** The most closed asks kept; the one read longest ago goes first. */
 export const KEPT_MOST = 100;
@@ -78,6 +80,15 @@ export function onAnswerTaken(ask: string, told: () => void): () => void {
   };
 }
 
+/** The screens showing the hub's record of an ask now, by its id: each told when a check asked here may have moved it. */
+const moved = new Map<string, Set<() => void>>();
+
+/** A check asked here (a denied spend looked at again in Link) may have changed what the record says of `ask`, which the copy
+ *  does not hold: a screen showing that record reads it again, what it shows staying meanwhile. */
+export function askMoved(ask: string): void {
+  for (const told of [...(moved.get(ask) ?? [])]) told();
+}
+
 /** The hub's record of an ask: `null` when there is none the member may see. */
 export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null> {
   if (how === "kept") {
@@ -130,7 +141,7 @@ export interface AskRow {
 const AGAIN = 3;
 const AGAIN_MS = 400;
 
-const failed = (e: unknown) => (e instanceof Error ? e.message || "Could not read it" : String(e || "Could not read it"));
+const failed = (e: unknown) => (e instanceof Error ? e.message || t("inbox.couldNotRead") : String(e || t("inbox.couldNotRead")));
 
 export function useAskRow(id: Accessor<string>): AskRow {
   const [live, setLive] = createSignal<Row | null | undefined>(undefined, { ownedWrite: true });
@@ -200,7 +211,7 @@ export function useAskRow(id: Accessor<string>): AskRow {
             return;
           }
           setLoading(false);
-          setError("Not confirmed yet");
+          setError(t("inbox.notConfirmedYet"));
         },
         (e: unknown) => {
           if (mine !== turn) return;
@@ -283,6 +294,11 @@ export function useAskRow(id: Accessor<string>): AskRow {
         load(k, "fresh", false);
       };
       const untold = onAnswerTaken(k, told);
+      const screens = moved.get(k) ?? new Set<() => void>();
+      const reread = () => {
+        if (current === k && !untrack(live) && !untrack(settling)) load(k, "fresh", true);
+      };
+      moved.set(k, screens.add(reread));
       const stop = the().watchRow("ask", k, (row, pending) => {
         if (current !== k) return;
         const opening = first;
@@ -341,6 +357,8 @@ export function useAskRow(id: Accessor<string>): AskRow {
         stop();
         stopReads();
         untold();
+        screens.delete(reread);
+        if (!screens.size && moved.get(k) === screens) moved.delete(k);
       };
     },
   );

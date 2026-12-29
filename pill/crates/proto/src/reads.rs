@@ -1916,6 +1916,7 @@ pub const PARITY_READS: &[&str] = &[
     // lazy tool held to what the thread sees.
     INBOX_HISTORY_READ,
     "thread.rewind_preview",
+    "thread.queued_list",
 ];
 
 /// The Inbox's past: the asks, notices and integration access requests
@@ -2088,12 +2089,12 @@ pub const ENTITIES_RESOLVE_MOST: usize = 50;
 /// kind (a pasted id, a chip in a message), each as a chip shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EntitiesResolveArgs {
-    /// At most 50 ids: `prj_`, `out_`, `itm_`, `thr_`, `ask_`, `ntc_`,
-    /// `pag_`, `rtn_`, `wk_` or `bpo_`.
+    /// At most 50 ids.
     ///
     /// Each of a project (`prj_`), an outcome (`out_`), a task (`itm_`), a
     /// thread (`thr_`), an ask (`ask_`), a notice (`ntc_`), a page (`pag_`),
-    /// a routine (`rtn_`), a wiki page (`wk_`) or a board message (`bpo_`).
+    /// a routine (`rtn_`), a wiki page (`wk_`), a board message (`bpo_`) or
+    /// a View (`spg_`).
     pub ids: Vec<String>,
 }
 
@@ -2288,7 +2289,13 @@ pub const APP_ONLY_READS: &[&str] = &[
     "media_renders.get",
     SIGNATURE_STATUS_READ,
     SECRET_HISTORY_READ,
+    WALLET_LIST_READ,
 ];
+
+/// Each connected Stripe Link account's cards, bank accounts and balance,
+/// never a card's number: among [`APP_ONLY_READS`], for the owner's Settings
+/// alone. A thread reads its own account's with `integration_exec`.
+pub const WALLET_LIST_READ: &str = "integration.wallet_list";
 
 /// The earlier versions kept of an agent-made secret, by their metadata
 /// ([`crate::vault::SecretHistoryArgs`]): among [`APP_ONLY_READS`], for
@@ -2405,6 +2412,32 @@ pub struct PillRouterProbeArgs {
     /// pill-router's, else pill-router on the hub's machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+/// `models.search`: models.dev's public catalog, searched in the copy the
+/// hub keeps, so nothing typed leaves it. Answered, and offered to agents,
+/// only by a hub that says [`MODELS_SEARCH_FEATURE`].
+pub const MODELS_SEARCH_READ: &str = "models.search";
+/// The product feature `models.search` waits for.
+pub const MODELS_SEARCH_FEATURE: &str = "provider_model_picker";
+/// The most models one search answers.
+pub const MODELS_SEARCH_MOST: usize = 50;
+/// The longest a search is, in characters.
+pub const MODELS_SEARCH_Q_MOST: usize = 120;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsSearchArgs {
+    /// Words of a model's id or name, at least 2 characters.
+    pub q: String,
+    /// The most to answer, 1 to 50 (left out: 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+impl ModelsSearchArgs {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(MODELS_SEARCH_MOST).clamp(1, MODELS_SEARCH_MOST)
+    }
 }
 
 /// The whole schema of `T`, the types it names among them.
@@ -2741,7 +2774,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "fleet.status",
-            description: "Read fleet status and updates across machines/nodes (OS and software versions, state, errors), the hub's version, any update offered (`available`), the release channel, and the current or last rollout. Steer it with `fleet_update_start`, `fleet_update_pause`, `fleet_update_resume` and `fleet_update_cancel`.\n\nRead how updates stand: the version the hub runs, the update it offers (`available`), the release channel, the rollout under way or the last one (its target version, wave, rolling, paused, halted by the circuit breaker and why, or done) and every machine in it: its version (`version`, always what its binary says), the release it is shown as running (`display_version`, when the hub's release certifies the build it runs), its state (current, waiting, queued while away, staging, swapping, done, failed, rolled back, or skipped as a sandbox's machine), its error, and `update_available` when a catch-up offered reaches it; plus how many times the hub fetched each release file. `available` is a verified release newer than the hub (`updates_hub` true), or, with `updates_hub` false, the release the hub runs already, offered to the machines still behind the node build it names: its `version` is the hub's own release, never that build, and it is started with `fleet_update_start` and `include_hub` false; the machines are sent the build. Start or steer a rollout with `fleet_update_start`, `fleet_update_pause`, `fleet_update_resume` and `fleet_update_cancel`.",
+            description: "Read fleet status and updates across machines/nodes (OS and software versions, state, errors), the hub's version, any update offered (`available`), the release channel, and the current or last rollout (`hub.detail`: why the hub was rolled back). Steer it with `fleet_update_start`, `fleet_update_pause`, `fleet_update_resume` and `fleet_update_cancel`.\n\nRead how updates stand: the version the hub runs, the update it offers (`available`), the release channel, the rollout under way or the last one (its target version, wave, rolling, paused, halted by the circuit breaker and why, or done) and every machine in it: its version (`version`, always what its binary says), the release it is shown as running (`display_version`, when the hub's release certifies the build it runs), its state (current, waiting, queued while away, staging, swapping, done, failed, rolled back, or skipped as a sandbox's machine), its error, and `update_available` when a catch-up offered reaches it; the hub's own part in the rollout (`hub`: its state, its failure code and, when its update was rolled back and the reason is one that can be shown, `hub.detail`, why in a line); plus how many times the hub fetched each release file. `available` is a verified release newer than the hub (`updates_hub` true), or, with `updates_hub` false, the release the hub runs already, offered to the machines still behind the node build it names: its `version` is the hub's own release, never that build, and it is started with `fleet_update_start` and `include_hub` false; the machines are sent the build. Start or steer a rollout with `fleet_update_start`, `fleet_update_pause`, `fleet_update_resume` and `fleet_update_cancel`.",
             args: schema_of::<crate::fleet::FleetStatusArgs>(),
         },
         ReadSpec {
@@ -2771,12 +2804,12 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.lines.list",
-            description: "List the assistant's lines: each one's kind, whether it is paused, its traffic in and out, its debounce, its own unknown-sender policy, the handle kind it takes, and the owner's handles on it. The owner, or his own assistant thread.",
+            description: "List the assistant's lines: each one's kind, whether it is paused, its traffic in and out, its debounce, its own unknown-sender policy, the handle kind it takes, and the owner's handles on it. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
             name: "assistant.policy.get",
-            description: "Read the default for unknown senders (hold them and text the owner a notice, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner, or his own assistant thread.",
+            description: "Read the default for unknown senders (hold them and text the owner a notice, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
@@ -2786,17 +2819,17 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.contact.get",
-            description: "Read one contact: tier, capabilities, where it runs, linked agent, lines and handles, a group's `members` (each by the name it is told apart by), their routines, and their recent changes. The owner, or his own assistant thread.",
+            description: "Read one contact: tier, capabilities, where it runs, linked agent, lines and handles, a group's `members` (each by the name it is told apart by), their routines, and their recent changes. The owner or their assistant.",
             args: schema_of::<crate::assistant::ContactGetArgs>(),
         },
         ReadSpec {
             name: "assistant.contact.thread",
-            description: "Read the message threads with an approved contact (`messages` or `agent`), newest last. Threads come newest first with `current` (where it goes on, one per line; none once all are settled or where that one is sealed), `origin` (`member`, `channel`, or `thread` for a helper; never `routine`), `more`, and `oldest_seq` (page back via `before`). The owner, or his own assistant thread.\n\nRead the full message thread with an approved contact, newest last: `messages` (with the person) or `agent` (with their linked agent). Each of their threads comes newest first (for the owner, his own assistant thread among them) with its title, state, whether it runs, `current` (the one the conversation goes on in, one per line; none once all are settled, or where that one is sealed from the caller), its line, `origin` (`member`, `channel`, or `thread` for a helper; a routine's runs are never listed), the `project` a rule routed it into and when it last moved; then its pieces, `more` when older ones are left, `oldest_seq` (the oldest piece read) and, in `messages`, what it sent on a channel. Page back with `before`, each thread's id to its `oldest_seq`: only the threads named are read, and one thread's numbers never stand for another's. `before_seq` reads every thread below one number. A thread sealed from the caller is left out. The owner, or his own assistant thread.",
+            description: "Read the message threads with an approved contact (`messages` or `agent`), newest last. Threads come newest first with `current` (where it goes on, one per line; none once all are settled or where that one is sealed), `origin` (`member`, `channel`, or `thread` for a helper; never `routine`), `more`, and `oldest_seq` (page back via `before`). The owner or their assistant.\n\nRead the full message thread with an approved contact, newest last: `messages` (with the person) or `agent` (with their linked agent). Each of their threads comes newest first (for the owner, his own assistant thread among them) with its title, state, whether it runs, `current` (the one the conversation goes on in, one per line; none once all are settled, or where that one is sealed from the caller), its line, `origin` (`member`, `channel`, or `thread` for a helper; a routine's runs are never listed), the `project` a rule routed it into and when it last moved; then its pieces, `more` when older ones are left, `oldest_seq` (the oldest piece read) and, in `messages`, what it sent on a channel. Page back with `before`, each thread's id to its `oldest_seq`: only the threads named are read, and one thread's numbers never stand for another's. `before_seq` reads every thread below one number. A thread sealed from the caller is left out. The owner or their assistant.",
             args: schema_of::<crate::assistant::ContactThreadArgs>(),
         },
         ReadSpec {
             name: "assistant.requests.list",
-            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match. A thread is given what they wrote only with `include_text`: ask for it only when the owner wants to know what they said. The owner, or his own assistant thread.",
+            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match (and if its place is gone). A thread is given what they wrote only with `include_text`: ask for it only when the owner wants to know what they said. The owner or their assistant.",
             args: schema_of::<crate::assistant::RequestsListArgs>(),
         },
         ReadSpec {
@@ -2806,7 +2839,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.routines.list",
-            description: "List Assistant routines, each with its one owner (You or a contact), line, schedule, whether it is on and its last run. The owner, or his own assistant thread.",
+            description: "List Assistant routines, each with its one owner (You or a contact), line, schedule, whether it is on and its last run. The owner or their assistant.",
             args: schema_of::<crate::assistant::RoutinesListArgs>(),
         },
         ReadSpec {
@@ -2816,22 +2849,22 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.a2a.list",
-            description: "List agent-to-agent messages to and from the owner's assistant, newest first, with what it made of each (new, handled, replied, escalated). The owner's assistant thread, or the owner.",
+            description: "List agent-to-agent messages to and from the owner's assistant, newest first, with what it made of each (new, handled, replied, escalated). The owner or their assistant.",
             args: schema_of::<crate::assistant::A2aListArgs>(),
         },
         ReadSpec {
             name: "assistant.subscriptions.list",
-            description: "List what the owner's assistant watches: tasks, projects, threads, discussions, jobs and the Inbox, with what to watch for. The owner's assistant thread, or the owner.",
+            description: "List what the owner's assistant watches: tasks, projects, threads, discussions, jobs and the Inbox, with what to watch for. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
             name: "assistant.audit.list",
-            description: "List changes to the assistant's people, lines and rules, newest first, in plain words, each with whether it can be undone (`assistant_audit_undo`). The owner, or his own assistant thread.",
+            description: "List changes to the assistant's people, lines and rules, newest first, in plain words, each with whether it can be undone (`assistant_audit_undo`). The owner or their assistant.",
             args: schema_of::<crate::assistant::AuditListArgs>(),
         },
         ReadSpec {
             name: "assistant.note.list",
-            description: "List the shared assistant notes you may read, newest first (active ones unless `status` says otherwise): by `scope`, `contact_id` and `limit`. Each says who wrote it and from which line. The owner, or his own assistant thread.",
+            description: "List the shared assistant notes you may read, newest first (active ones unless `status` says otherwise): by `scope`, `contact_id` and `limit`. Each says who wrote it and from which line. The owner or their assistant.",
             args: schema_of::<crate::assistant::AssistantNoteListArgs>(),
         },
         ReadSpec {
@@ -2843,6 +2876,11 @@ pub fn reads() -> Vec<ReadSpec> {
             name: "providers.list",
             description: "List model and subscription providers the hub can sign in to: each one's id, name, request format, address, how it signs in (`oauth` or `paste`), plans, default models and any risk notice. Add an account with `account_add` (kind `sign_in`, its id as the provider) and sign it in with `account_sign_in`.\n\nList the subscription providers the hub knows how to sign in and reach: each one's id, name, request format, address, how it is signed in (`oauth` through the hub, or `paste`), its plans, the models a new account of it serves by default, and whether its terms carry a risk notice. Add an account of one with `account_add` (kind `sign_in`, its id as the provider) and sign it in with `account_sign_in`.",
             args: schema_of::<ReadAll>(),
+        },
+        ReadSpec {
+            name: MODELS_SEARCH_READ,
+            description: "Search models.dev's public catalog by a model's id or name, in the hub's own copy: each match's `id`, name, context window and whether it calls tools, reasons and sees, what is not known left out. To name a model an API provider serves but does not list (`account_set_model`).",
+            args: schema_of::<ModelsSearchArgs>(),
         },
         ReadSpec {
             name: "dictation.status",
@@ -3004,7 +3042,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "entities.resolve",
-            description: "Resolve up to 50 ids of any kind (`prj_`, `out_`, `itm_`, `thr_`, `ask_`, `ntc_`, `pag_`, `rtn_`, `wk_`, `bpo_`), closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, plus a hover card's facts (a task's `task_status`, `holder`, `wait_summary`; a thread's `last_line`; `counts`). An id not there, or not the caller's to see, is left out, the same either way.\n\nResolve up to 50 ids of any kind at once (projects `prj_`, outcomes `out_`, tasks `itm_`, threads `thr_`, asks `ask_`, notices `ntc_`, pages `pag_`, routines `rtn_`, wiki pages `wk_`, board messages `bpo_`), archived or closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, by its id, with these besides, each left out when there is nothing to say. A task: `task_status` (`closed`, `dropped`, `later`, `stuck`, `waiting`, `in_progress`, `you` (only for the member who holds it; a task a member holds is `queued` to another member and `waiting` to anyone else (an agent, a routine, the hub)), `queued`), `holder`, `harness` and `claim_state` of the thread that claims it, `wait_summary`, `wait_at`, `outcome_id`, `outcome_title`, `behind`, `repo`, `closed_at`, `proof_summary`. A thread: `thread_kind` (`discussion`, `worker` or `thread`), `role_name`, `harness`, `model`, `last_at`, `running_since`, `last_line`, `needs_you`. An outcome: `counts` of its tasks and its parts' (`in_progress`, `queued`, `waiting`, `stuck`, `closed`, `dropped`), `parts`, `statement`. A project: `counts` (`outcomes_open`, `threads_running`, `asks_open`). An ask: `summary`, `created_at`, `answered_at`. A notice (its `title` its first line, its `state` `active` or `dismissed`): `author`, `thread_title`, `summary`, `created_at`, `deliverables_count`. A wiki page: `slug`, `summary`, `version`, `pinned`, `stale`, `needs_review`, `updated_at`. A page: `version`, `updated_at`. A routine: `schedule_summary`, `last_run_at`, `next_at`, `running`. A board message: `channel`, `seq`, `author`, `created_at`, `summary`, `replies`. An id that is not there, or that the caller may not see, is left out, the same either way: a thread sees only the rows of the projects and threads it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's), and of a board only what its grants let it read; nothing past its sight is named in these fields either (a task it cannot see that another waits on is `Another task`).",
+            description: "Resolve up to 50 ids of any kind (`prj_`, `out_`, `itm_`, `thr_`, `ask_`, `ntc_`, `pag_`, `rtn_`, `wk_`, `bpo_`, `spg_`), closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, plus a hover card's facts (a task's `task_status`, `holder`, `wait_summary`; a thread's `last_line`; `counts`). An id not there, or not the caller's to see, is left out alike.\n\nResolve up to 50 ids of any kind at once (projects `prj_`, outcomes `out_`, tasks `itm_`, threads `thr_`, asks `ask_`, notices `ntc_`, pages `pag_`, routines `rtn_`, wiki pages `wk_`, board messages `bpo_`, Views `spg_`), archived or closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, by its id, with these besides, each left out when there is nothing to say. A task: `task_status` (`closed`, `dropped`, `later`, `stuck`, `waiting`, `in_progress`, `you` (only for the member who holds it; a task a member holds is `queued` to another member and `waiting` to anyone else (an agent, a routine, the hub)), `queued`), `holder`, `harness` and `claim_state` of the thread that claims it, `wait_summary`, `wait_at`, `outcome_id`, `outcome_title`, `behind`, `repo`, `closed_at`, `proof_summary`. A thread: `thread_kind` (`discussion`, `worker` or `thread`), `role_name`, `harness`, `model`, `last_at`, `running_since`, `last_line`, `needs_you`. An outcome: `counts` of its tasks and its parts' (`in_progress`, `queued`, `waiting`, `stuck`, `closed`, `dropped`), `parts`, `statement`. A project: `counts` (`outcomes_open`, `threads_running`, `asks_open`). An ask: `summary`, `created_at`, `answered_at`. A notice (its `title` its first line, its `state` `active` or `dismissed`): `author`, `thread_title`, `summary`, `created_at`, `deliverables_count`. A wiki page: `slug`, `summary`, `version`, `pinned`, `stale`, `needs_review`, `updated_at`. A page: `version`, `updated_at`. A routine: `schedule_summary`, `last_run_at`, `next_at`, `running`. A board message: `channel`, `seq`, `author`, `created_at`, `summary`, `replies`. A View (its `state` `pinned`, `draft` or `archived`): `slug`, `icon`, `version`, `actions_count`, `datasets_count`, `updated_at`, and a pin's `deliverable` or `wiki_page`. An id that is not there, or that the caller may not see, is left out, the same either way: a thread sees only the rows of the projects and threads it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's), and of a board only what its grants let it read; nothing past its sight is named in these fields either (a task it cannot see that another waits on is `Another task`).",
             args: schema_of::<EntitiesResolveArgs>(),
         },
         ReadSpec {
@@ -3032,7 +3070,46 @@ pub fn reads() -> Vec<ReadSpec> {
             description: "Preview rewinding a thread to a member's message, changing nothing: the turns set aside, whether its folder kept git checkpoints, each file its turns touched since (what putting it back does, `external_conflict` if someone else changed it), untracked files too large to keep, and how its harness is rewound. With no checkpoints, its conversation alone. A thread reads its own, or those it may see.\n\nPreview rewinding a thread to a member's message, changing nothing: how many turns it sets aside, whether its folder kept git checkpoints, each file its turns touched since with what putting it back does (status, additions, deletions) and whether someone else changed it since (`external_conflict`), untracked files too large to keep, and how its harness is rewound. A folder in no git checkout, or a thread with none, rewinds its conversation alone. A thread reads its own, or those of threads it may see.",
             args: schema_of::<ThreadRewindPreviewArgs>(),
         },
+        ReadSpec {
+            name: "thread.queued_list",
+            description: "Read the messages waiting in a thread's queue, oldest first, a page at a time: each one's id, sender, time sent (UTC) and a preview of its words. `since_at` and `before_at` narrow by when it was queued; `next_offset` reads on. A thread reads its own when it names none, or those it may see. Cancel several with `thread_queued_clear`.",
+            args: schema_of::<ThreadQueuedListArgs>(),
+        },
     ]
+}
+
+/// The messages one `thread.queued_list` page gives when it names no `limit`.
+pub const QUEUED_LIST_DEFAULT: u32 = 20;
+/// The most messages one `thread.queued_list` page gives.
+pub const QUEUED_LIST_MOST: u32 = 100;
+/// The characters of each message's words shown when no `preview_chars` is
+/// named.
+pub const QUEUED_PREVIEW_DEFAULT: u32 = 240;
+/// The most characters of each message's words `preview_chars` shows; 0
+/// shows them whole.
+pub const QUEUED_PREVIEW_MOST: u32 = 4_000;
+
+/// `thread.queued_list`: a page of what waits in a thread's queue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadQueuedListArgs {
+    /// Left out by a thread: its own.
+    #[serde(default, alias = "id", skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// Only those queued at or after this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<Millis>,
+    /// Only those queued at or before this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_at: Option<Millis>,
+    /// Default 20, at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// How many matches to pass over (`next_offset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Characters of each message shown: default 240, at most 4000; 0 for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_chars: Option<u32>,
 }
 
 /// `job.find_verified`: receipts by job, or by tree and command.
@@ -3386,7 +3463,7 @@ mod tests {
             assert!(spec.description.ends_with('.'), "{}", spec.name);
             assert_eq!(spec.args["type"], "object", "{}", spec.name);
         }
-        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
+        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "models.search", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
         expected.extend(PARITY_READS);
         assert_eq!(read_names(), expected);
     }
@@ -3431,7 +3508,7 @@ mod tests {
         assert_eq!(&APP_ONLY_READS[6..cards_end], CARD_READS, "pill.link cards in the In-app chat and the shared links ledger: the member's app's alone");
         assert_eq!(&APP_ONLY_READS[cards_end..view_contract_end], VIEW_CONTRACT_READS, "a mounted View's typed data: the host's alone");
         assert_eq!(&APP_ONLY_READS[view_contract_end..view_offer_end], VIEW_OFFER_READS, "a View offer's: the host's alone");
-        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ], "metered renders, a Deliverable's signature, then a secret's earlier versions: the app's alone");
+        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ, WALLET_LIST_READ], "metered renders, a Deliverable's signature, a secret's earlier versions, then the owner's wallet: the app's alone");
         // The probe's schema takes no key.
         let probe = reads().into_iter().find(|spec| spec.name == "pill_router.probe").unwrap();
         assert!(probe.args["properties"].get("api_key").is_none() && probe.args["properties"].get("url").is_some(), "{}", probe.args);

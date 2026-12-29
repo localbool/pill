@@ -143,9 +143,9 @@ test("an iPad's Shortcuts Bar (data-u-kb-bar): sheets stand on it, the composer'
   const sync = bare(read("shell/sync.css"));
   const gate = 'html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn';
   assert.ok(sync.includes(`${gate}>.uphr[data-at="dock"] .uphc{top:auto;bottom:calc(var(--u-dock,0px) + 12px)}`), "the card over the dock");
-  assert.ok(sync.includes(`${gate}.dock:has(>.uphr[data-at="dock"] .uph),`), "the page's room for it");
-  assert.ok(sync.includes(`${gate}.dock:not(.side):has(>.uphr[data-at="dock"] .uph){padding-bottom:calc(var(--u-dock,0px) + 76px)}`));
-  assert.equal(sync.match(/\.uphr\[data-at="dock"\]/g)?.length, 3, "three rules, each gated");
+  assert.ok(sync.includes(`${gate}.dock.uph-on,`), "the page's room for it");
+  assert.ok(sync.includes(`${gate}.dock:not(.side).uph-on{padding-bottom:calc(var(--u-dock,0px) + 76px)}`));
+  assert.equal(sync.match(/\.uphr\[data-at="dock"\]|\.uph-on/g)?.length, 3, "three rules, each gated");
   assert.doesNotMatch(sync, /html:not\(\[data-u-kb\]\) \.bd/, "none gated on the keys alone");
   // A centred sheet on a tablet's frame stands in what the bar leaves, as in what the keys leave (M5).
   assert.match(unified, /html\[data-u-at="desk"\]:is\(\[data-u-kb\], \[data-u-kb-bar\]\) dialog\.u-sheet \{\s*top: var\(--vv-top, 0px\);\s*bottom: var\(--kb, 0px\);/);

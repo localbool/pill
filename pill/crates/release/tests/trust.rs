@@ -213,7 +213,7 @@ fn rotated_root(revoke_backup: bool) -> Root {
     let mut root = test::root();
     root.root_version = 2;
     root.keys.retain(|k| k.id == "test-primary");
-    root.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false });
+    root.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false, device: None });
     if revoke_backup {
         root.revoked.push(PublicKey::Ed25519(test::backup().verifying_key().to_bytes()).fingerprint());
     }
@@ -267,6 +267,7 @@ fn a_yubikey_root_takes_only_touched_signatures_with_the_pin() {
             id: "yubikey-primary".into(),
             key: PublicKey::SkEd25519 { key: yk.verifying_key().to_bytes(), application: "ssh:pill-release".into() }.to_openssh(),
             require_uv: true,
+            device: None,
         }],
         revoked: vec![],
         test: false,
@@ -302,7 +303,7 @@ fn a_signature_made_by_ssh_keygen_verifies() {
         schema: 1,
         root_version: 1,
         threshold: 1,
-        keys: vec![RootKey { id: "maintainer".into(), key: PublicKey::parse_openssh(&public).unwrap().to_openssh(), require_uv: false }],
+        keys: vec![RootKey { id: "maintainer".into(), key: PublicKey::parse_openssh(&public).unwrap().to_openssh(), require_uv: false, device: None }],
         revoked: vec![],
         test: false,
     };
@@ -330,8 +331,8 @@ fn real_root(version: u64) -> Root {
         root_version: version,
         threshold: 1,
         keys: vec![
-            RootKey { id: "yubikey-primary".into(), key: sk(&yubikey("primary")), require_uv: true },
-            RootKey { id: "yubikey-backup".into(), key: sk(&yubikey("backup")), require_uv: true },
+            RootKey { id: "yubikey-primary".into(), key: sk(&yubikey("primary")), require_uv: true, device: None },
+            RootKey { id: "yubikey-backup".into(), key: sk(&yubikey("backup")), require_uv: true, device: None },
         ],
         revoked: vec![],
         test: false,
@@ -417,7 +418,7 @@ fn a_saved_root_older_than_the_pinned_one_gives_way_and_keeps_its_floors() {
     state.seen.insert("stable".into(), pill_release::trust::Seen { seq: 12, sha256: "ab".repeat(32), version: "0.5.0".into() });
     let (dir, path) = saved("v1-to-v2", &state);
     let mut pinned = real_root(2);
-    pinned.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false });
+    pinned.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false, device: None });
     let back = TrustState::load_with(&path, &pinned).unwrap();
     assert_eq!(back.root, pinned);
     assert_eq!(back.seen, state.seen, "the replay floors outlive a root rotation");
@@ -435,7 +436,7 @@ fn a_saved_root_newer_than_the_pinned_one_is_kept() {
 #[test]
 fn another_root_at_the_pinned_version_gives_way() {
     let mut other = real_root(1);
-    other.keys.push(RootKey { id: "stranger".into(), key: test::openssh(&test::stranger()), require_uv: false });
+    other.keys.push(RootKey { id: "stranger".into(), key: test::openssh(&test::stranger()), require_uv: false, device: None });
     let (dir, path) = saved("same-version", &TrustState::with_root(other));
     let back = TrustState::load_with(&path, &real_root(1)).unwrap();
     assert_eq!(back.root, real_root(1));

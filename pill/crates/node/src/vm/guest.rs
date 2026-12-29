@@ -12,6 +12,10 @@
 //! there as long as the VM is; its sessions outlive it (`super::sessions`): Pi's
 //! are in the scratch folder, the others' are copied there and back.
 //!
+//! On a Windows machine the run's home is made in the scratch folder too, and is
+//! copied to the VM's own disk before the harness starts ([`HOMES`]): a guest
+//! makes no link in a folder such a machine shares, and Antigravity's home has some.
+//!
 //! A credential this module knows no way to keep on the machine is refused
 //! (`Plan::refused`, `Plan::without`), and the run with it.
 
@@ -29,6 +33,9 @@ const KEPT: &str = "/home/pill/.pill-harness";
 /// The start of the name of a run's own home there. (`exec::sweep_guest_homes`
 /// takes every one away.)
 pub const GUEST_HOME: &str = "pill-harness-home";
+/// Where the guest of a Windows machine has the run's own home: the last run's
+/// goes as the next one's comes, as one runs at a time (the VM's proxy lock).
+const HOMES: &str = "/home/pill/.pill-harness-homes";
 
 /// What stands in a file for the port of the guest's own way to the proxy,
 /// which is known only once the run is there ([`Guest::prepare`]).
@@ -39,6 +46,8 @@ const PORT: &str = "@PILL_LOOPBACK_PORT@";
 pub struct Guest {
     /// The run's own home, a new folder of the scratch folder.
     pub dir: String,
+    /// Where the harness has it: there, or its copy in [`HOMES`].
+    pub home: String,
     /// Its files, by their place in it.
     pub files: Vec<(String, String)>,
     /// The guest's arguments, the program first.
@@ -180,6 +189,11 @@ struct Run<'a> {
 /// this module knows ([`knows`]). `tmp`: the VM's scratch folder as the guest
 /// sees it. `mcp`: the tool servers the turn was given.
 pub fn plan(argv: &[String], vars: &BTreeMap<String, String>, tmp: &str, mcp: Option<&egress::McpRoute>) -> (Plan, Guest) {
+    plan_with_home(argv, vars, tmp, mcp, cfg!(windows))
+}
+
+/// [`plan`]; `on_disk`: the run's home is copied to the VM's own disk ([`HOMES`]).
+fn plan_with_home(argv: &[String], vars: &BTreeMap<String, String>, tmp: &str, mcp: Option<&egress::McpRoute>, on_disk: bool) -> (Plan, Guest) {
     let program = egress::program_of(argv.first().map(String::as_str).unwrap_or_default()).to_owned();
     // Antigravity takes no plain HTTP off its own loopback.
     let loopback = matches!(program.as_str(), "antigravity" | "agy_acp_server");
@@ -188,13 +202,15 @@ pub fn plan(argv: &[String], vars: &BTreeMap<String, String>, tmp: &str, mcp: Op
         false => (egress::GUEST_ENDPOINT.to_owned(), egress::GUEST_ENDPOINT.to_owned()),
     };
     let tools = mcp.map(|route| route.for_guest(&in_files).into_iter().map(|(name, url, authorization)| Tool { name, url, authorization }).collect()).unwrap_or_default();
+    let dir = format!("{GUEST_HOME}-{}", uuid::Uuid::new_v4().simple());
+    let home = if on_disk { format!("{HOMES}/{dir}") } else { super::paths::below_in_guest(Path::new(tmp), &[&dir]) };
     let mut run = Run {
         vars,
         endpoint,
         tmp,
         tools,
         plan: Plan::default(),
-        guest: Guest { dir: format!("{GUEST_HOME}-{}", uuid::Uuid::new_v4().simple()), argv: argv.to_vec(), loopback, ..Guest::default() },
+        guest: Guest { dir, home, argv: argv.to_vec(), loopback, ..Guest::default() },
     };
     if tmp.is_empty() {
         run.plan.without = Some("the VM has no scratch folder for its settings".to_owned());
@@ -234,7 +250,7 @@ impl Run<'_> {
 
     /// Where `place` of the run's home is in the guest.
     fn home(&self, place: &str) -> String {
-        super::paths::below_in_guest(Path::new(self.tmp), &[&self.guest.dir, place])
+        super::paths::below_in_guest(Path::new(&self.guest.home), &[place])
     }
 
     fn file(&mut self, place: &str, body: impl Into<String>) {
@@ -570,19 +586,66 @@ impl Guest {
     /// readies the run's home and becomes it (and says so where there is none, as
     /// the agent does of a harness it starts itself).
     pub fn launch(&self, tmp: &str) -> Vec<String> {
-        if self.prepare.is_empty() {
+        let made = super::paths::below_in_guest(Path::new(tmp), &[&self.dir]);
+        let moved = made != self.home;
+        if self.prepare.is_empty() && !moved {
             return self.argv.clone();
         }
+        let moves = if moved { format!("rm -rf {HOMES}\nmkdir -p {HOMES} && cp -R \"$1\" {home} || exit 126\nshift\nset -- {home} \"$@\"\n", home = quoted(&self.home)) } else { String::new() };
         // (Looked for first: nothing is readied for one that is not there.)
-        let script = format!("command -v \"$2\" >/dev/null 2>&1 || {{ echo \"pill: $2 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n{}shift\nexec \"$@\"\n", self.prepare);
-        let home = super::paths::below_in_guest(Path::new(tmp), &[&self.dir]);
-        ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned(), home].into_iter().chain(self.argv.iter().cloned()).collect()
+        let script = format!("command -v \"$2\" >/dev/null 2>&1 || {{ echo \"pill: $2 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n{moves}{}shift\nexec \"$@\"\n", self.prepare);
+        ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned(), made].into_iter().chain(self.argv.iter().cloned()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the guest of a Windows machine starts one: its home is on the VM's own
+    /// disk, whole, and every place it is told is there; the last run's is gone,
+    /// and what it keeps is not. (Run here with the guest's own home moved.)
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_guests_home_is_on_the_vms_own_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("pill-guest-{}", uuid::Uuid::new_v4().simple()));
+        let (tmp, bin, disk) = (base.join("t m'p"), base.join("bin"), base.join("disk"));
+        for made in [&tmp, &bin, &disk] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let scratch = tmp.to_str().unwrap();
+        let vars: BTreeMap<String, String> = [("AGY_LLM_GATEWAY_API_KEY", "turn-token"), ("AGY_LLM_GATEWAY_URL", "http://100.64.0.9:8790")].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        std::fs::write(bin.join("antigravity"), "#!/bin/sh\ncat \"$3/antigravity-acp/settings.json\"; echo x >> \"$3/antigravity-cli/brain/kept\"; echo; cat \"$3/antigravity-cli/brain/kept\"\n").unwrap();
+        std::fs::set_permissions(bin.join("antigravity"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut last = String::new();
+        for run in 1..=2 {
+            let (plan, guest) = plan_with_home(&["antigravity", "acp", "--gemini-dir", r"C:\Users\ada\homes\agy"].map(str::to_owned), &vars, scratch, None, true);
+            assert_eq!(plan.without, None);
+            assert!(guest.home.starts_with(HOMES) && guest.argv[3] == format!("{}/.gemini", guest.home) && plan.guest_env["GEMINI_HOME"] == guest.argv[3]);
+            super::super::exec::write_guest_tree(&tmp, &guest.dir, guest.files.iter()).unwrap();
+            // Its folder of homes, where this test may write.
+            let here = |text: String| text.replace(HOMES, disk.join("homes").to_str().unwrap());
+            let argv: Vec<String> = guest.launch(scratch).into_iter().map(here).collect();
+            let said = std::process::Command::new(&argv[0]).args(&argv[1..]).env_clear().env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("HOME", &disk).output().unwrap();
+            assert!(said.status.success(), "{said:?}");
+            let said = String::from_utf8(said.stdout).unwrap();
+            assert!(said.contains("always-proceed") && said.ends_with(&format!("}}\n{}", "x\n".repeat(run))), "{said}");
+            let homes: Vec<_> = std::fs::read_dir(disk.join("homes")).unwrap().map(|one| one.unwrap().file_name().into_string().unwrap()).collect();
+            assert_eq!(homes, [guest.dir.as_str()]);
+            assert_ne!(std::mem::replace(&mut last, guest.dir), homes[0]);
+            // No link was made in what the machine shares.
+            fn links(at: &Path) -> bool {
+                std::fs::read_dir(at).unwrap().any(|one| {
+                    let one = one.unwrap();
+                    let kind = one.file_type().unwrap();
+                    kind.is_symlink() || kind.is_dir() && links(&one.path())
+                })
+            }
+            assert!(!links(&tmp));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// What OpenCode's driver says of a run's access goes in whole: 2.x reads its
     /// agents' rules from `agents` (`zeron_harness::opencode`'s `access_config`

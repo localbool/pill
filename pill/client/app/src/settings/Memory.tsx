@@ -18,7 +18,10 @@ import { Picker } from "../thread/Picker";
 import { pillRouterSwitches, runsBare } from "./harnessAuth";
 import { lagWords } from "../shell/lag";
 import { plainWords } from "../shell/refusals";
-import { harnessName } from "../usage/price";
+import { hasFeature } from "../features";
+import { hubIsThisComputer } from "../shell/link";
+import { addsOf, foundRows, harnessLabel, lineOf, rowNow, severalMachines, titleOf } from "../memory/found";
+import type { FoundRow as Found, RowNow } from "../memory/found";
 import { modelWords } from "../thread/modelWords";
 import { WHENS, WHEN_LABEL, askedOf, day, hitsOf, whenArgs } from "./memoryWords";
 import type { Asked, Hit, When } from "./memoryWords";
@@ -30,25 +33,20 @@ import { BATCH_BYTES_MOST, FILES_MOST, FILE_BYTES_MOST, agentPrompt, batches, co
 import type { Checked, FormatInfo } from "./sessionFormat";
 import "../design/memory.css";
 import "../design/r5b-ops.css";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/memory";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 type Folder = { folder?: string; exists?: boolean; count?: number; bytes?: number; newest?: number | null };
 type Harness = { harness?: string; installed?: boolean; sessions?: Folder | null; usage_only?: boolean; error?: string | null };
 type Machine = { node?: string; name?: string; connected?: boolean; harnesses?: Harness[]; error?: string | null };
 type Detected = { machines?: Machine[]; uploaded?: number; format?: FormatInfo };
 
-// Gemini CLI is retired; its names stay so memories it made still read as its.
-const NAMES: Record<string, string> = { pi: "Pi", "pi-coding-agent": "Pi", gemini: "Gemini CLI", "gemini-cli": "Gemini CLI" };
-/** A harness as a person names it. */
-export function harnessLabel(h: string): string {
-  const k = h.trim().toLowerCase();
-  if (NAMES[k]) return NAMES[k];
-  const n = harnessName(k);
-  return n === k ? h.charAt(0).toUpperCase() + h.slice(1) : n;
-}
-
 const count = (n: number, one: string) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : `${one}s`}`;
 const REACH = /no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|closed/i;
-const SOURCE_STATE: Record<string, string> = { indexing: "Reading", offline: "Offline", failed: "Not read" };
+const SOURCE_STATE: Record<string, string> = { get indexing() { return t("memory.memory.reading"); }, get offline() { return t("memory.memory.offline"); }, get failed() { return t("memory.memory.notRead"); } };
 
 function stateOf(s: Row) {
   const st = (s.state ?? {}) as Row;
@@ -61,9 +59,9 @@ function progress(s: Row): string {
   const st = stateOf(s);
   const n = Number(s.sessions ?? 0);
   const done = Number(s.indexed ?? 0);
-  if (st.kind === "indexing") return n ? `Reading ${done.toLocaleString("en-GB")} of ${n.toLocaleString("en-GB")}` : "Reading";
+  if (st.kind === "indexing") return n ? t("memory.memory.reading2", { done: done.toLocaleString("en-GB"), n: n.toLocaleString("en-GB") }) : t("memory.memory.reading");
   if (st.word) return st.word;
-  return n ? count(n, "session") : "Imported";
+  return n ? t(n === 1 ? "memory.count.moreSessions.noOne" : "memory.count.moreSessions.noMany", { n }) : t("memory.memory.imported");
 }
 
 /** A problem as the hub writes it, its fields and values in code. */
@@ -100,9 +98,9 @@ type Told = { accepted: number; refused: Array<{ name: string; problems: string[
 
 const uploadRefusal = (e: unknown): string => {
   const m = e instanceof Error ? e.message : str(e);
-  if (REACH.test(m)) return "Couldn't reach your hub. Try again.";
-  if (/at most/i.test(m)) return "Too much for one upload. Pick fewer files.";
-  return "Couldn't upload. Try again.";
+  if (REACH.test(m)) return t("memory.memory.couldntReachHubTryAgain");
+  if (/at most/i.test(m)) return t("memory.memory.tooMuchOneUploadPick");
+  return t("memory.memory.couldntUploadTryAgain");
 };
 
 /** Session files picked on this device: checked here, then the right ones uploaded. */
@@ -142,7 +140,7 @@ function Upload(props: { format: FormatInfo | undefined; uploaded: () => void })
       }
       const text = await file.text().catch(() => null);
       if (mine !== pick) return;
-      const c = text === null ? { name: file.name, ok: false, entries: 0, problems: ["the file couldn't be read on this device"] } : check(file.name, text);
+      const c = text === null ? { name: file.name, ok: false, entries: 0, problems: [t("memory.memory.fileCouldntReadDevice")] } : check(file.name, text);
       checked.push({ name: c.name, ok: c.ok, id: c.id, entries: c.entries, problems: c.problems, file, bytes: file.size });
     }
     if (mine !== pick) return;
@@ -174,7 +172,7 @@ function Upload(props: { format: FormatInfo | undefined; uploaded: () => void })
         const a = await read<{ accepted?: number; files?: Array<{ name?: string; accepted?: boolean; problems?: string[] }> }>("memory.import_sessions", { files: sent });
         for (const f of a.files ?? []) {
           if (f.accepted) out.accepted += 1;
-          else out.refused.push({ name: str(f.name), problems: f.problems?.length ? f.problems : ["not taken"] });
+          else out.refused.push({ name: str(f.name), problems: f.problems?.length ? f.problems : [t("memory.memory.notTaken")] });
         }
       } catch (e) {
         // Nothing dropped: this batch and every one after it are kept for Retry.
@@ -192,13 +190,13 @@ function Upload(props: { format: FormatInfo | undefined; uploaded: () => void })
     if (out.accepted) props.uploaded();
   };
   const summary = () => {
-    const parts = [`${count(good().length, "session")} ready`];
-    if (bad().length) parts.push(`${bad().length.toLocaleString("en-GB")} can't be read`);
-    if (skipped()) parts.push(`${count(skipped(), "other file")} skipped`);
-    return parts.join(", ");
+    const parts = [t(good().length === 1 ? "memory.memory.sessionsReady.one" : "memory.memory.sessionsReady.many", { n: good().length })];
+    if (bad().length) parts.push(t("memory.memory.cantRead", { n: bad().length.toLocaleString("en-GB") }));
+    if (skipped()) parts.push(t(skipped() === 1 ? "memory.memory.otherFilesSkipped.one" : "memory.memory.otherFilesSkipped.many", { n: skipped() }));
+    return parts.join(factComma());
   };
   return (
-    <LSection name="Session files" id="mm-ul" class="mmul">
+    <LSection find="Session files" name={t("memory.memory.sessionFiles")} id="mm-ul" class="mmul">
       <input
         ref={(el: HTMLInputElement) => {
           folderIn = el;
@@ -214,15 +212,15 @@ function Upload(props: { format: FormatInfo | undefined; uploaded: () => void })
         <LActs>
           <button type="button" class="u-btn" disabled={checking()} onClick={() => folderIn.click()}>
             <Ic i="i-folder" class="ic s" />
-            Choose folder
+            {t("memory.memory.chooseFolder")}
           </button>
           <button type="button" class="u-btn" disabled={checking()} onClick={() => filesIn.click()}>
             <Ic i="i-doc" class="ic s" />
-            Choose files
+            {t("memory.memory.chooseFiles")}
           </button>
           <Show when={checking()}>
             <span class="q" role="status">
-              Checking
+              {t("memory.memory.checking")}
             </span>
           </Show>
         </LActs>
@@ -233,39 +231,39 @@ function Upload(props: { format: FormatInfo | undefined; uploaded: () => void })
             {summary()}
           </p>
           <Show when={bad().length}>
-            <Refused files={bad()} label="Files that can't be read" />
+            <Refused files={bad()} label={t("memory.memory.filesCantRead")} />
           </Show>
           <LActs>
             <button type="button" class="u-btn pri" disabled={!good().length || !!sending()} onClick={() => void upload()}>
-              <Show when={sending()} fallback={good().length ? `Upload ${count(good().length, "session")}` : "Upload"}>
-                {(s) => `Uploading ${s().done.toLocaleString("en-GB")} of ${s().of.toLocaleString("en-GB")}`}
+              <Show when={sending()} fallback={good().length ? t(good().length === 1 ? "memory.memory.uploadSessions.one" : "memory.memory.uploadSessions.many", { n: good().length }) : t("memory.memory.upload")}>
+                {(s) => t("memory.memory.uploading", { done: s().done.toLocaleString("en-GB"), of: s().of.toLocaleString("en-GB") })}
               </Show>
             </button>
             <button type="button" class="u-btn" disabled={!!sending()} onClick={clear}>
-              Cancel
+              {t("memory.memory.cancel")}
             </button>
           </LActs>
         </div>
       </Show>
       <Show when={told()}>
-        {(t) => (
+        {(one) => (
           <div class="mmdone">
             <p class="mmsum" role="status">
-              {[t().accepted ? `${count(t().accepted, "session")} imported` : "", t().refused.length ? `${t().refused.length.toLocaleString("en-GB")} refused` : "", t().left.length ? `${t().left.length.toLocaleString("en-GB")} not sent` : ""].filter(Boolean).join(", ") || (t().why ? "" : "Nothing imported")}
+              {[one().accepted ? t(one().accepted === 1 ? "memory.memory.sessionsImported.one" : "memory.memory.sessionsImported.many", { n: one().accepted }) : "", one().refused.length ? t("memory.memory.refused", { n: one().refused.length.toLocaleString("en-GB") }) : "", one().left.length ? t("memory.memory.notSent", { n: one().left.length.toLocaleString("en-GB") }) : ""].filter(Boolean).join(factComma()) || (one().why ? "" : t("memory.memory.nothingImported"))}
             </p>
-            <Show when={t().refused.length}>
-              <Refused files={t().refused} label="Files the hub refused" />
+            <Show when={one().refused.length}>
+              <Refused files={one().refused} label={t("memory.memory.filesHubRefused")} />
             </Show>
-            <Why why={t().why} />
-            <Show when={t().left.length}>
+            <Why why={one().why} />
+            <Show when={one().left.length}>
               <LActs>
                 <button type="button" class="u-btn pri" disabled={!!sending()} onClick={() => void upload(true)}>
-                  <Show when={sending()} fallback={`Retry ${count(t().left.length, "session")}`}>
-                    {(s) => `Uploading ${s().done.toLocaleString("en-GB")} of ${s().of.toLocaleString("en-GB")}`}
+                  <Show when={sending()} fallback={t(one().left.length === 1 ? "memory.memory.retrySessions.one" : "memory.memory.retrySessions.many", { n: one().left.length })}>
+                    {(s) => t("memory.memory.uploading", { done: s().done.toLocaleString("en-GB"), of: s().of.toLocaleString("en-GB") })}
                   </Show>
                 </button>
                 <button type="button" class="u-btn" disabled={!!sending()} onClick={() => setTold(null)}>
-                  Cancel
+                  {t("memory.memory.cancel")}
                 </button>
               </LActs>
             </Show>
@@ -311,14 +309,14 @@ function CopyPrompt(props: { format: FormatInfo | undefined }): JSX.Element {
   };
   return (
     <div class="mmcp">
-      <span class="q">Sessions in another format?</span>
-      <button type="button" class="u-btn" data-copied={state() === "copied" ? "" : undefined} aria-label={state() === "copied" ? "Prompt copied" : "Copy prompt"} onClick={() => void copy()}>
+      <span class="q">{t("memory.memory.sessionsAnotherFormat")}</span>
+      <button type="button" class="u-btn" data-copied={state() === "copied" ? "" : undefined} aria-label={state() === "copied" ? t("memory.memory.promptCopied") : t("memory.memory.copyPrompt")} onClick={() => void copy()}>
         <Ic i={state() === "copied" ? "i-check" : "i-copy"} class="ic s" />
-        {state() === "copied" ? "Copied" : "Copy prompt"}
+        {state() === "copied" ? t("memory.memory.copied") : t("memory.memory.copyPrompt")}
       </button>
       <Show when={state() === "failed"}>
         <label class="mmpt">
-          <span class="sr">Prompt</span>
+          <span class="sr">{t("memory.memory.prompt")}</span>
           <textarea readonly rows={6} value={text()} onFocus={(e) => e.currentTarget.select()} />
         </label>
       </Show>
@@ -346,7 +344,7 @@ function HitRow(props: { hit: Hit }): JSX.Element {
         <CollapsibleTrigger class="mmht" disabled={!more()}>
           <span class="mmhn">
             <b class="one">{props.hit.title}</b>
-            <span class="q one">{[props.hit.source, day(props.hit.at)].filter(Boolean).join(", ")}</span>
+            <span class="q one">{[props.hit.source, day(props.hit.at)].filter(Boolean).join(factComma())}</span>
           </span>
           <Show when={more()}>
             <Ic i="i-chev" class="ic s mmhv" />
@@ -398,7 +396,7 @@ function RecallSearch(): JSX.Element {
         setAsked(askedOf(a));
       }
     } catch (e) {
-      if (mine === n) setWhy(plainWords(e, mode() === "search" ? "Couldn't search. Try again." : "Couldn't ask. Try again."));
+      if (mine === n) setWhy(plainWords(e, mode() === "search" ? t("memory.memory.couldntSearchTryAgain") : t("memory.memory.couldntAskTryAgain")));
     } finally {
       if (mine === n) setBusy(false);
     }
@@ -417,11 +415,11 @@ function RecallSearch(): JSX.Element {
     if (mode() === "ask") setAsked(null);
   };
   return (
-    <LSection name="Search or ask" id="mm-q" class="mmq">
+    <LSection find="Search or ask" name={t("memory.memory.searchAsk")} id="mm-q" class="mmq">
       <div class="mmqm">
-        <SegmentedControl class="u-seg" aria-label="Search or ask" value={mode()} onValueChange={(v: string | null) => v && switchTo(v as "search" | "ask")}>
-          <SegmentedControlItem value="search">Search</SegmentedControlItem>
-          <SegmentedControlItem value="ask">Ask</SegmentedControlItem>
+        <SegmentedControl class="u-seg" aria-label={t("memory.memory.searchAsk")} value={mode()} onValueChange={(v: string | null) => v && switchTo(v as "search" | "ask")}>
+          <SegmentedControlItem value="search">{t("memory.memory.search")}</SegmentedControlItem>
+          <SegmentedControlItem value="ask">{t("memory.memory.ask")}</SegmentedControlItem>
         </SegmentedControl>
       </div>
       <form
@@ -434,27 +432,27 @@ function RecallSearch(): JSX.Element {
       >
         <label class="fld srch">
           <Ic i={mode() === "search" ? "i-search" : "i-memory"} class="ic s" />
-          <span class="sr">{mode() === "search" ? "Search memory" : "Ask memory"}</span>
-          <input type="search" value={q()} placeholder={mode() === "search" ? "Words, names, files" : "What did we decide about…"} autocorrect={mode() === "search" ? "off" : undefined} spellcheck="false" autocomplete="off" onInput={(e) => setQ(e.currentTarget.value)} />
+          <span class="sr">{mode() === "search" ? t("memory.memory.searchMemory") : t("memory.memory.askMemory")}</span>
+          <input type="search" value={q()} placeholder={mode() === "search" ? t("memory.memory.wordsNamesFiles") : t("memory.memory.whatDidWeDecideAbout")} autocorrect={mode() === "search" ? "off" : undefined} spellcheck="false" autocomplete="off" onInput={(e) => setQ(e.currentTarget.value)} />
         </label>
         <button type="submit" class="u-btn pri" disabled={busy() || !q().trim()}>
-          {mode() === "search" ? "Search" : "Ask"}
+          {mode() === "search" ? t("memory.memory.search") : t("memory.memory.ask")}
         </button>
       </form>
       <div class="mmqw">
-        <SegmentedControl class="u-seg" aria-label="When" value={when()} onValueChange={(v: string | null) => v && rescope({ when: v as When })}>
+        <SegmentedControl class="u-seg" aria-label={t("memory.memory.when")} value={when()} onValueChange={(v: string | null) => v && rescope({ when: v as When })}>
           <For each={WHENS}>{(w) => <SegmentedControlItem value={w}>{WHEN_LABEL[w]}</SegmentedControlItem>}</For>
         </SegmentedControl>
         <Show when={when() === "dates"}>
           <div class="mmqds">
             <label class="mmqd">
-              <span class="kl">From</span>
+              <span class="kl">{t("memory.memory.from")}</span>
               <span class="fld num">
                 <input type="date" value={from()} max={to() || undefined} onChange={(e) => rescope({ from: e.currentTarget.value })} />
               </span>
             </label>
             <label class="mmqd">
-              <span class="kl">To</span>
+              <span class="kl">{t("memory.memory.to")}</span>
               <span class="fld num">
                 <input type="date" value={to()} min={from() || undefined} onChange={(e) => rescope({ to: e.currentTarget.value })} />
               </span>
@@ -464,14 +462,14 @@ function RecallSearch(): JSX.Element {
       </div>
       <Show when={busy()}>
         <p class="q mmqb" role="status">
-          {mode() === "search" ? "Searching" : "Reading what Memory holds"}
+          {mode() === "search" ? t("memory.memory.searching") : t("memory.memory.readingWhatMemoryHolds")}
         </p>
       </Show>
       <Why why={why()} />
       <Show when={!busy() && mode() === "search" && hits()}>
         {(list) => (
-          <Show when={list().length} fallback={<p class="q nil">Nothing found</p>}>
-            <ul class="mmhl" aria-label="Results">
+          <Show when={list().length} fallback={<p class="q nil">{t("memory.memory.nothingFound")}</p>}>
+            <ul class="mmhl" aria-label={t("memory.memory.results")}>
               <For each={list()} keyed={(h) => h.key}>
                 {(h) => <HitRow hit={h()} />}
               </For>
@@ -482,18 +480,18 @@ function RecallSearch(): JSX.Element {
       <Show when={!busy() && mode() === "ask" && asked()}>
         {(a) => (
           <div class="mman">
-            <Show when={a().answer} fallback={<p class="q nil">Memory has nothing on this</p>}>
-              <Show when={!(a().snippets && a().evidence.length)} fallback={<p class="mmant mmnone">{a().why ? `No summary this time (${a().why}).` : "No summary this time."} Here’s what Memory found.</p>}>
+            <Show when={a().answer} fallback={<p class="q nil">{t("memory.memory.memoryHasNothing")}</p>}>
+              <Show when={!(a().snippets && a().evidence.length)} fallback={<p class="mmant mmnone">{a().why ? t("memory.memory.noSummaryWhyFound", { why: a().why! }) : t("memory.memory.noSummaryFound")}</p>}>
                 <p class="mmant">{a().answer}</p>
               </Show>
             </Show>
             <Show when={a().evidence.length}>
-              <h3 class="mmanh">Sources</h3>
+              <h3 class="mmanh">{t("memory.memory.sources")}</h3>
               <ol class="mmev">
                 <For each={a().evidence}>
                   {(e) => (
                     <li>
-                      <span class="q one">{[e.who, e.source, day(e.at)].filter(Boolean).join(", ")}</span>
+                      <span class="q one">{[e.who, e.source, day(e.at)].filter(Boolean).join(factComma())}</span>
                       <span class="mmevt">{e.text}</span>
                     </li>
                   )}
@@ -534,7 +532,7 @@ export function sourceTitle(id: string): string {
   const listed = sourcesNow();
   const row = listed.rows().find((x) => sourceKey(x) === id);
   if (row) return str(row.name) || str(row.path);
-  return listed.loaded() ? "Not found" : "";
+  return listed.loaded() ? notFound() : "";
 }
 
 /** What `memory.detect` found on the machines, looked at once and again on "Look again". */
@@ -554,7 +552,7 @@ function useDetect() {
       setWhy("");
     } catch (e) {
       if (mine !== n) return;
-      setWhy(REACH.test(e instanceof Error ? e.message : str(e)) ? "Couldn't reach your hub" : "Couldn't look");
+      setWhy(REACH.test(e instanceof Error ? e.message : str(e)) ? t("memory.memory.couldntReachHub") : t("memory.memory.couldntLook"));
     } finally {
       if (mine === n) setLooking(false);
     }
@@ -567,10 +565,10 @@ function useDetect() {
 export function indexWord(r: Row): string {
   const pending = Number(r.pending ?? 0);
   const state = str(r.state) || (pending ? "behind" : "ok");
-  if (r.known !== true) return "Checking";
-  if (state === "error") return r.answering === false ? "Not answering" : `${lagWords(Number(r.behind_s ?? 0))} behind`;
-  if (pending > 0) return Number(r.behind_s ?? 0) > 0 ? `Indexing, ${lagWords(Number(r.behind_s ?? 0))} behind` : "Indexing";
-  return "Up to date";
+  if (r.known !== true) return t("memory.memory.checking");
+  if (state === "error") return r.answering === false ? t("memory.memory.notAnswering") : t("memory.memory.behind", { lagWords: lagWords(Number(r.behind_s ?? 0)) });
+  if (pending > 0) return Number(r.behind_s ?? 0) > 0 ? t("memory.memory.indexingBehind", { lagWords: lagWords(Number(r.behind_s ?? 0)) }) : t("memory.memory.indexing");
+  return t("memory.memory.upDate");
 }
 
 // The health row, read once for the list of areas (Memory's line there is read outside any page of Memory's).
@@ -578,7 +576,7 @@ let health: (() => Row | null | undefined) | null = null;
 const recallNow = (): Row => (((health ??= runWithOwner(null, () => createRoot(() => useHealth()))!)()?.recall ?? {}) as Row) || {};
 
 /** What Memory says of itself on the list of areas: "{n} not sent" while an upload waits, else the index's state. */
-export const memorySays = (): string => (notSent() > 0 ? `${notSent()} not sent` : indexWord(recallNow()));
+export const memorySays = (): string => (notSent() > 0 ? t("memory.memory.notSent2", { notSent: notSent() }) : indexWord(recallNow()));
 /** What waits for the member in Memory: an upload with sessions not sent counts 1. */
 export const memoryWaits = (): number => (notSent() > 0 ? 1 : 0);
 
@@ -590,18 +588,18 @@ function IndexSection(): JSX.Element {
   const pending = () => Number(r().pending ?? 0);
   const state = () => str(r().state) || (pending() ? "behind" : "ok");
   const word = () => indexWord(r());
-  const error = () => (state() === "error" ? plainWords(r().error, r().answering === false ? "Memory's search isn't answering." : "") : "");
+  const error = () => (state() === "error" ? plainWords(r().error, r().answering === false ? t("memory.memory.memorysSearchIsntAnswering") : "") : "");
   return (
-    <LSection name="Index" class="mmix">
+    <LSection find="Index" name={t("memory.memory.index")} class="mmix">
       <LRows>
-        <LRow name="Status" line={error() || undefined} value={word()} fault={known() && state() === "error"} />
+        <LRow find="Status" name={t("memory.memory.status")} line={error() || undefined} value={word()} fault={known() && state() === "error"} />
         <Show when={known()}>
-          <LRow name="Indexed" value={num(Number(r().indexed ?? 0))} />
+          <LRow find="Indexed" name={t("memory.memory.indexed")} value={num(Number(r().indexed ?? 0))} />
           <Show when={pending() > 0}>
-            <LRow name="Waiting" value={num(pending())} />
+            <LRow find="Waiting" name={t("memory.memory.waiting")} value={num(pending())} />
           </Show>
           <Show when={Number(r().failed ?? 0) > 0}>
-            <LRow name="Not read" value={num(Number(r().failed ?? 0))} fault />
+            <LRow find="Not read" name={t("memory.memory.notRead")} value={num(Number(r().failed ?? 0))} fault />
           </Show>
         </Show>
       </LRows>
@@ -634,7 +632,7 @@ function MemoryModelRow(): JSX.Element {
   const autoLine = () => {
     const p = defaults()?.in_use ?? defaults()?.auto ?? null;
     // The model as the workspace lists it, else its slug in words (`claude-haiku-5-5` is Claude Haiku 5.5), never the slug.
-    return p?.model ? `Auto uses ${modelWords(p.model, m.models())}` : "Auto uses the default model";
+    return p?.model ? t("memory.memory.autoUses", { modelWords: modelWords(p.model, m.models()) }) : t("memory.memory.autoUsesDefaultModel");
   };
   const change = async (c: { model: string | null; harness: string | null; effort: string | null }) => {
     const r = role();
@@ -647,22 +645,22 @@ function MemoryModelRow(): JSX.Element {
           ? { role: str(r.id), model: c.model, ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}) }
           : { role: str(r.id), clear: ["model", "harness"], ...(c.effort ? { effort: c.effort } : {}) },
       ).answer;
-      if (!a.ok) toast({ text: "Not changed", tone: "fault" });
+      if (!a.ok) toast({ text: t("memory.memory.notChanged"), tone: "fault" });
     } catch {
-      toast({ text: "Couldn't reach your hub. Try again.", tone: "fault" });
+      toast({ text: t("memory.memory.couldntReachHubTryAgain"), tone: "fault" });
     }
   };
   return (
-    <Show when={role()} fallback={<LRow name="Memory model" value={autoLine()} />}>
+    <Show when={role()} fallback={<LRow find="Memory model" name={t("memory.memory.memoryModel")} value={autoLine()} />}>
       {(r) => (
-        <LModel name="Memory model" line={auto() ? autoLine() : undefined}>
+        <LModel find="Memory model" name={t("memory.memory.memoryModel")} line={auto() ? autoLine() : undefined}>
             {/* Standard only: memory's cleanup is a system job, never faster than Standard. */}
             <Picker
               placeless
               allowSpeed={false}
-              none="Auto"
-              clear="Auto"
-              label={auto() ? "Memory model: auto" : `Memory model: ${str(r().model)}`}
+              none={t("memory.memory.auto")}
+              clear={t("memory.memory.auto")}
+              label={auto() ? t("memory.memory.memoryModelAuto") : t("memory.memory.memoryModel2", { model: str(r().model) })}
               harnesses={runsBare}
               value={{ model: auto() ? null : str(r().model) || null, harness: auto() ? null : str(r().harness) || null, effort: str(r().effort) || null, place: null }}
               onChange={(c) => void change(c)}
@@ -673,37 +671,42 @@ function MemoryModelRow(): JSX.Element {
   );
 }
 
-/** One folder found on a machine and not imported: the harness over the machine and its sessions, then Import. */
-function FoundRow(props: { m: Machine; h: Harness; many: boolean; go: GoTo }): JSX.Element {
-  const harnesses = useRows("harness", () => ({ kind: "harness" }));
-  const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-  // A machine names a harness its own way ("Claude Code"); the record by its id (`claude-code`): sent as the record's.
-  const record = () => harnesses().find((r) => squash(str(r.name)) === squash(str(props.h.harness)));
-  const name = () => harnessLabel(str(props.h.harness));
-  const { why, busy, act } = useAct("Not imported", (r) => (REACH.test(r) ? "Couldn't reach your hub. Try again." : /not a harness the record knows/.test(r) ? "Add this harness in Harnesses first." : /exists|already/.test(r) ? "Already imported." : ""));
+/** Sessions found on a machine and not all imported: the harness over the machine and its sessions, then Import. */
+function FoundRow(props: { r: Found; now: RowNow; many: boolean; extra: boolean; go: GoTo }): JSX.Element {
+  const name = () => titleOf(props.r);
+  const { why, busy, act, rejected, setWhy } = useAct(() => t("memory.memory.notImported"), (r) => (REACH.test(r) ? t("memory.memory.couldntReachHubTryAgain") : /not a harness the record knows/.test(r) ? t("memory.memory.addHarnessHarnessesFirst") : /exists|already/.test(r) ? t("memory.memory.alreadyImported") : ""));
   const add = async () => {
-    const ok = await act("source.add", {
-      node: str(props.m.node),
-      path: str(props.h.sessions?.folder),
-      name: props.many ? `${name()} on ${str(props.m.name)}` : name(),
-      format: { kind: "harness", harness: str(record()?.name) || str(props.h.harness) },
-    });
-    if (ok) toast(`${name()} imported`);
+    for (const a of addsOf(props.r, props.now.missing, props.many)) {
+      if (await act("source.add", a)) continue;
+      // One of several there already (another device was first): the rest go on.
+      if (!props.extra || rejected() !== "exists") return;
+      setWhy("");
+    }
+    toast(t("memory.memory.imported2", { name: name() }));
   };
-  const line = () => `${str(props.m.name)}, ${props.h.usage_only ? "usage only" : count(Number(props.h.sessions?.count ?? 0), "session")}`;
+  const facts = () => lineOf(props.r, { machine: true, more: props.now.had > 0 ? props.now.left : 0 });
+  // Whose they are (`~/.claude-work`) goes to the next line whole, never broken at its hyphen; one longer than a line wraps.
+  const line = (): JSX.Element =>
+    props.r.via ? (
+      <bdi>
+        {facts().map((x, i, all) => [i ? " " : "", <span class={x === props.r.via ? "mm-via" : undefined}>{i < all.length - 1 ? `${x},` : x}</span>])}
+      </bdi>
+    ) : (
+      facts().join(factComma())
+    );
   return (
     <>
       <Show
-        when={record()}
-        fallback={<LRow lead={<Pg harness={str(props.h.harness)} />} name={name()} line={line()} value="Not installed" onOpen={() => props.go("models")} label={`${name()}: not installed. Open Models`} />}
+        when={props.r.known}
+        fallback={<LRow lead={<Pg harness={props.r.said} />} name={name()} line={line()} value={t("settingsInline.harnesses.notInstalled")} onOpen={() => props.go("models")} label={t("memory.memory.notInstalledOpenModels", { name: name() })} />}
       >
         <LRow
-          lead={<Pg harness={str(props.h.harness)} />}
-          name={name()}
+          lead={<Pg harness={props.r.said} />}
+          name={props.r.name}
           line={line()}
           end={
-            <button type="button" class="u-btn pri" disabled={busy()} aria-label={`Import ${name()} from ${str(props.m.name)}`} onClick={() => void add()}>
-              Import
+            <button type="button" class="u-btn pri" disabled={busy()} aria-label={t("memory.memory.import", { name: name(), machine: props.r.machine })} onClick={() => void add()}>
+              {t("memory.memory.import2")}
             </button>
           }
         />
@@ -721,58 +724,56 @@ function FoundRow(props: { m: Machine; h: Harness; many: boolean; go: GoTo }): J
 function MemoryPage(props: { go: GoTo }): JSX.Element {
   const d = useDetect();
   const sources = useRows("source", () => ({ kind: "source", order: [{ field: "name" }] }));
-  const imported = (node: string, path: string) => sources().some((s) => s.node === node && s.path === path);
-  const found = createMemo(() =>
-    (d.detected()?.machines ?? []).flatMap((m) =>
-      (m.harnesses ?? [])
-        .filter((h) => h.sessions?.exists && Number(h.sessions.count ?? 0) > 0 && str(h.sessions.folder) && !imported(str(m.node), str(h.sessions!.folder)))
-        .map((h) => ({ m, h, key: `${str(m.node)}:${str(h.sessions!.folder)}` })),
-    ),
-  );
+  const harnesses = useRows("harness", () => ({ kind: "harness" }));
+  // The same rows as the setup guide's Memory step, with the folders besides each harness's own, where the hub offers it.
+  const extra = () => hasFeature("onboarding_memory_import");
+  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
+  const first = () => (hubIsThisComputer() ? str(workspaces()[0]?.local_node) : "");
+  const all = createMemo(() => foundRows((d.detected()?.machines ?? []) as Row[], harnesses(), { extra: extra(), first: first() }));
+  const found = createMemo(() => all().map((r) => ({ r, now: rowNow(r, sources(), extra()) })).filter((x) => x.now.state === "new"));
   const unseen = createMemo(() => (d.detected()?.machines ?? []).filter((m) => m.error && !(m.harnesses ?? []).length));
-  const many = createMemo(() => new Set((d.detected()?.machines ?? []).map((m) => str(m.node))).size > 1);
+  const many = createMemo(() => severalMachines((d.detected()?.machines ?? []) as Row[]));
   const listed = () => found().length > 0 || unseen().length > 0;
-  const anyFound = () => (d.detected()?.machines ?? []).some((m) => (m.harnesses ?? []).some((h) => h.sessions?.exists && Number(h.sessions.count ?? 0) > 0));
   const uploaded = () => Number(d.detected()?.uploaded ?? 0);
   createEffect(sources, (list) => {
     setSourceNames(Object.fromEntries(list.map((s) => [sourceKey(s), str(s.name) || str(s.path)])));
   });
   return (
-    <LPage lead="Grows on its own from your threads and discussions.">
+    <LPage lead={t("memory.memory.growsOwnThreadsDiscussions")}>
       <IndexSection />
-      <LSection name="Search">
+      <LSection find="Search" name={t("memory.memory.search")}>
         <LRows>
-          <LRow name="Search memory" onOpen={() => props.go("memory", ["search"])} detailKey="memory:search" />
+          <LRow find="Search memory" name={t("memory.memory.searchMemory")} onOpen={() => props.go("memory", ["search"])} detailKey="memory:search" />
           <MemoryModelRow />
         </LRows>
       </LSection>
       {/* "Looking" is said by the action that looks (K21): the button stays where it is, the focus with it, drawn as a
           quiet status while it waits (UX-25, memory.css), never a dimmed button. Its live region is always there, empty
           until it looks, so a screen reader hears it start. The empty line waits for what it finds. */}
-      <LSection name="On your machines" class="mmdt" action={{ label: "Look again", busy: d.looking() ? "Looking" : undefined, onPress: () => void d.load(true) }}>
+      <LSection find="On your machines" name={t("memory.memory.machines")} class="mmdt" action={{ label: t("memory.memory.lookAgain"), busy: d.looking() ? t("memory.memory.looking") : undefined, onPress: () => void d.load(true) }}>
         <span class="sr" role="status">
-          {d.looking() ? "Looking" : ""}
+          {d.looking() ? t("memory.memory.looking") : ""}
         </span>
         <Show
           when={listed()}
-          fallback={<Show when={!d.looking()}><LEmpty text={d.why() || (anyFound() ? "Nothing new found" : "No past sessions found")} /></Show>}
+          fallback={<Show when={!d.looking()}><LEmpty text={d.why() || (all().length ? t("memory.memory.nothingNewFound") : t("memory.memory.noPastSessionsFound"))} /></Show>}
         >
-          <LRows label="Past sessions found">
-            <For each={found()} keyed={(f) => f.key}>
-              {(f) => <FoundRow m={f().m} h={f().h} many={many()} go={props.go} />}
+          <LRows label={t("memory.memory.pastSessionsFound")}>
+            <For each={found()} keyed={(f) => f.r.key}>
+              {(f) => <FoundRow r={f().r} now={f().now} many={many()} extra={extra()} go={props.go} />}
             </For>
-            <For each={unseen()}>{(m) => <LRow name={str(m.name)} value={m.connected === false ? "Offline" : "Not checked"} onOpen={() => props.go("places", [str(m.node)])} />}</For>
+            <For each={unseen()}>{(m) => <LRow name={str(m.name)} value={m.connected === false ? t("memory.memory.offline") : t("memory.memory.notChecked")} onOpen={() => props.go("places", [str(m.node)])} />}</For>
           </LRows>
         </Show>
       </LSection>
-      <LSection name="Imported" action={{ label: "Upload sessions", onPress: () => props.go("memory", ["upload"]) }}>
-        <Show when={sources().length || uploaded() || notSent()} fallback={<LEmpty text="Nothing imported yet" />}>
+      <LSection find="Imported" name={t("memory.memory.imported")} action={{ label: t("memory.memory.uploadSessions2"), onPress: () => props.go("memory", ["upload"]) }}>
+        <Show when={sources().length || uploaded() || notSent()} fallback={<LEmpty text={t("memory.memory.nothingImportedYet")} />}>
           <LRows>
             <For each={sources()} keyed={(s) => sourceKey(s)}>
               {(s) => <LRow name={str(s().name) || str(s().path)} value={progress(s())} fault={stateOf(s()).bad} onOpen={() => props.go("memory", ["source", sourceKey(s())])} detailKey={`memory:${sourceKey(s())}`} />}
             </For>
             <Show when={uploaded() || notSent()}>
-              <LRow name="Uploaded" value={notSent() ? `${notSent()} not sent` : count(uploaded(), "session")} fault={notSent() > 0} onOpen={() => props.go("memory", ["upload"])} />
+              <LRow find="Uploaded" name={t("memory.memory.uploaded")} value={notSent() ? t("memory.memory.notSent2", { notSent: notSent() }) : t(uploaded() === 1 ? "memory.count.moreSessions.noOne" : "memory.count.moreSessions.noMany", { n: uploaded() })} fault={notSent() > 0} onOpen={() => props.go("memory", ["upload"])} />
             </Show>
           </LRows>
         </Show>
@@ -792,9 +793,9 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
     setSourceNames(Object.fromEntries(list.map((x) => [sourceKey(x), str(x.name) || str(x.path)])));
   });
   const [asking, setAsking] = createSignal(false);
-  const { why, busy, act } = useAct("Not removed");
+  const { why, busy, act } = useAct(() => t("memory.memory.notRemoved"));
   return (
-    <Show when={s()} fallback={<LEmpty text="Nothing at this address" action={{ label: "Open Memory", onPress: () => props.go("memory") }} />}>
+    <Show when={s()} fallback={<LEmpty text={t("memory.memory.nothingAddress")} action={{ label: t("memory.memory.openMemory"), onPress: () => props.go("memory") }} />}>
       {(src) => {
         const name = () => str(src().name) || str(src().path);
         const machine = () => str(nodes().find((n) => n.id === src().node)?.name) || str(src().node);
@@ -802,7 +803,7 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
         const reason = () => str(((src().state ?? {}) as Row).reason);
         const format = () => {
           const f = (src().format ?? {}) as Row;
-          return f.kind === "harness" ? harnessLabel(str(f.harness)) : "Open format";
+          return f.kind === "harness" ? harnessLabel(str(f.harness)) : t("memory.memory.openFormat");
         };
         const sessions = () => Number(src().sessions ?? 0);
         const remove = async () => {
@@ -812,31 +813,31 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
           setAsking(false);
           if (await act("source.remove", { node: str(src().node), path: str(src().path) })) {
             props.go("memory");
-            toast(`${n} removed`);
-          } else toast({ text: "Not removed", tone: "fault" });
+            toast(t("memory.memory.removed", { n }));
+          } else toast({ text: t("memory.memory.notRemoved"), tone: "fault" });
         };
         return (
           <LPage>
             <LRows>
               <Show when={st().word}>
-                <LRow name="Status" line={st().bad ? reason() || undefined : undefined} value={progress(src())} fault={st().bad} />
+                <LRow find="Status" name={t("memory.memory.status")} line={st().bad ? reason() || undefined : undefined} value={progress(src())} fault={st().bad} />
               </Show>
               <Show when={sessions() > 0 && st().kind !== "indexing"}>
-                <LRow name="Sessions" value={num(sessions())} />
+                <LRow find="Sessions" name={t("memory.memory.sessions")} value={num(sessions())} />
               </Show>
-              <LRow name="Machine" value={machine()} onOpen={() => props.go("places", [str(src().node)])} />
-              <LRow name="Folder" value={<span class="mono">{str(src().path)}</span>} />
-              <LRow name="Format" value={format()} />
+              <LRow find="Machine" name={t("memory.memory.machine")} value={machine()} onOpen={() => props.go("places", [str(src().node)])} />
+              <LRow find="Folder" name={t("memory.memory.folder")} value={<span class="mono">{str(src().path)}</span>} />
+              <LRow find="Format" name={t("memory.memory.format")} value={format()} />
               <Show when={str(src().project)}>
-                <LRow name="Project" value={str(projects().find((p) => p.id === src().project)?.name)} />
+                <LRow find="Project" name={t("memory.memory.project")} value={str(projects().find((p) => p.id === src().project)?.name)} />
               </Show>
             </LRows>
-            <LDanger label={`Remove ${name()}`} onPress={() => setAsking(true)} why={why()} />
+            <LDanger label={t("memory.memory.remove", { name: name() })} onPress={() => setAsking(true)} why={why()} />
             <Confirm
               open={asking()}
-              title={`Remove ${name()}?`}
-              lead={`Memory forgets these sessions. The files stay on ${machine()}.`}
-              ok="Remove"
+              title={t("memory.memory.remove2", { name: name() })}
+              lead={t("memory.memory.memoryForgetsTheseSessionsFiles", { machine: machine() })}
+              ok={t("memory.memory.remove3")}
               strong
               busy={busy()}
               onOk={() => void remove()}
@@ -853,7 +854,7 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
 function UploadPage(): JSX.Element {
   const d = useDetect();
   return (
-    <LPage lead="A session is a file ending in .session.jsonl, in Pill's open format.">
+    <LPage lead={t("memory.memory.sessionFileEndingSessionJsonl")}>
       <Upload format={d.detected()?.format} uploaded={() => void d.load(false)} />
     </LPage>
   );
@@ -862,11 +863,11 @@ function UploadPage(): JSX.Element {
 /** The title of a Memory page, for the bar. */
 export function memoryTitle(path: string[]): string {
   // `source` alone is no page of its own: it is Memory's, where the sources are listed (P1-3).
-  if (!path.length || (path[0] === "source" && path.length === 1)) return "Memory";
-  if (path[0] === "search" && path.length === 1) return "Search memory";
-  if (path[0] === "upload" && path.length === 1) return "Upload sessions";
+  if (!path.length || (path[0] === "source" && path.length === 1)) return t("memory.memory.memory");
+  if (path[0] === "search" && path.length === 1) return t("memory.memory.searchMemory");
+  if (path[0] === "upload" && path.length === 1) return t("memory.memory.uploadSessions2");
   if (path[0] === "source" && path.length === 2) return sourceTitle(path[1] ?? "");
-  return "Not found";
+  return notFound();
 }
 
 /** Where Back leads from a Memory page: a source's page and the others lead to Memory's own page. */
@@ -893,8 +894,8 @@ export function MemoryArea(props: { path: string[]; go: GoTo }): JSX.Element {
       <Show when={page() === "source" && props.path.length === 2 ? props.path[1] : null} keyed>
         {(id) => <SourcePage id={id} go={props.go} />}
       </Show>
-      <Show when={memoryTitle(props.path) === "Not found" && !(page() === "source" && props.path.length === 2)}>
-        <LEmpty text="Nothing at this address" action={{ label: "Open Memory", onPress: () => props.go("memory") }} />
+      <Show when={memoryTitle(props.path) === notFound() && !(page() === "source" && props.path.length === 2)}>
+        <LEmpty text={t("memory.memory.nothingAddress")} action={{ label: t("memory.memory.openMemory"), onPress: () => props.go("memory") }} />
       </Show>
     </div>
   );

@@ -7,6 +7,8 @@
 // Pure but for one signal, so it is tested with no page.
 
 import { createSignal } from "solid-js";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** The fields an older hub does not know. */
 export const HOLD_FIELDS = ["hold_wake", "edits_from", "return_edits"] as const;
@@ -233,7 +235,7 @@ export async function sendRepliesAware(
   const one = async () => {
     // No hub takes files or references on a reply without taking a batch's replies: said in plain words before
     // anything is written, never a reopen or a plain reply left behind with what it carried dropped.
-    if (replies.some((r) => r.files?.length || r.refs?.length)) throw new Error(ATTACH_UNTAKEN);
+    if (replies.some((r) => r.files?.length || r.refs?.length)) throw new Error(attachUntaken());
     for (const r of replies) {
       if (r.reopen) await send("deliverable.note_update", { note: r.note, status: "open" });
       await send("deliverable.note_update", { note: r.note, reply: r.body, ...(r.voice ? { voice: true } : {}) });
@@ -251,7 +253,7 @@ export async function sendRepliesAware(
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     // A hub that takes a batch's replies but not what they carry: said in plain words, never sent again without them.
-    if (replies.some((r) => r.files?.length || r.refs?.length) && unknownAttachField(name, reason)) throw new Error(ATTACH_UNTAKEN);
+    if (replies.some((r) => r.files?.length || r.refs?.length) && unknownAttachField(name, reason)) throw new Error(attachUntaken());
     if (!unknownRepliesField(name, reason)) throw e;
     state.set(false);
     return one();
@@ -327,7 +329,7 @@ export async function readNotesThreadAware<T>(args: Record<string, unknown>, rea
 // edit that took its last file or reference off (`[]` clears them).
 
 /** Said when the hub on this line does not take files or references on a note. */
-export const ATTACH_UNTAKEN = "This hub can't take attachments on notes yet. Update Pill to attach files.";
+export const attachUntaken = (): string => t("deliverables.refused.attachments");
 
 /**
  * Whether a refusal of `name` says `files`, `refs` or `stored` is a field the hub does not know: on a note or a reply,
@@ -360,7 +362,7 @@ export function carriesAttach(args: unknown): boolean {
 }
 
 /**
- * Sends a note as it is; a hub that refuses its `files` or `refs` as unknown is said in plain words (`ATTACH_UNTAKEN`),
+ * Sends a note as it is; a hub that refuses its `files` or `refs` as unknown is said in plain words (`attachUntaken`),
  * never sent the note again without them. Any other refusal, or any other command, is the caller's as it was.
  */
 export async function sendAttachAware<T>(name: string, args: unknown, send: (name: string, args: unknown) => Promise<T>): Promise<T> {
@@ -368,7 +370,7 @@ export async function sendAttachAware<T>(name: string, args: unknown, send: (nam
     return await send(name, args);
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
-    if (carriesAttach(args) && unknownAttachField(name, reason)) throw new Error(ATTACH_UNTAKEN);
+    if (carriesAttach(args) && unknownAttachField(name, reason)) throw new Error(attachUntaken());
     throw e;
   }
 }

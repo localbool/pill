@@ -379,6 +379,8 @@ struct CodexPackageManifest {
 /// Held for the complete standalone install so Zeron cannot race the Codex
 /// installer (which uses the same lock file) or another Zeron process.
 struct InstallFileLock {
+    // Off Unix it is only held open.
+    #[cfg_attr(not(unix), allow(dead_code))]
     file: File,
 }
 
@@ -4359,10 +4361,11 @@ fn prerelease_is_newer(latest: Option<&str>, installed: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        LatestSource, activate_codex_release, codex_standalone_install, extract_latest_version,
-        extract_version, installed_version, opencode_1_install, provider,
-        validate_codex_package, version_is_newer,
+        LatestSource, extract_latest_version, extract_version, installed_version,
+        opencode_1_install, provider, version_is_newer,
     };
+    #[cfg(unix)]
+    use super::{activate_codex_release, codex_standalone_install, validate_codex_package};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
@@ -4834,6 +4837,7 @@ esac
         assert_eq!(*watch.borrow(), coordinator.snapshot());
     }
 
+    #[cfg(unix)]
     async fn wait_for_phase(
         coordinator: &super::HarnessUpdateCoordinator,
         harness: HarnessId,

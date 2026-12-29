@@ -102,12 +102,12 @@ test("a slot only when it is full: a held turn says what holds it, one with room
   assert.deepEqual(slotWords(entry({ kind: "place", place: place.id }, { project: "prj_1" }), facts()).reason, "Waiting for a slot", "an active project holds nothing");
   // A place with room, a role with no limit, a model that is up: not a slot it waits for.
   const roomy = facts({ running: Array.from({ length: 3 }, (_, i) => ({ id: `thr_${i}`, state: "running", place: place.id })) });
-  assert.deepEqual(slotWords(onPlace, roomy), { reason: WAITING, what: "", runNext: false });
-  assert.deepEqual(slotWords(entry({ kind: "role", role: open.id }), facts()), { reason: WAITING, what: "", runNext: false });
-  assert.deepEqual(slotWords(entry({ kind: "model", model: "Haiku 5.5" }), facts()), { reason: WAITING, what: "", runNext: false });
+  assert.deepEqual(slotWords(onPlace, roomy), { reason: WAITING(), what: "", runNext: false });
+  assert.deepEqual(slotWords(entry({ kind: "role", role: open.id }), facts()), { reason: WAITING(), what: "", runNext: false });
+  assert.deepEqual(slotWords(entry({ kind: "model", model: "Haiku 5.5" }), facts()), { reason: WAITING(), what: "", runNext: false });
   // A project's Hive: a turn the member talks in takes none of Hive's room, as the hub counts it.
   const talking = facts({ running: [{ id: "thr_a", state: "running", role: hive.id, turn_by: { kind: "member", member: "mem_1" } }, { id: "thr_b", state: "running", role: hive.id, turn_by: { kind: "member", member: "mem_1" } }] });
-  assert.deepEqual(slotWords(entry({ kind: "role", role: hive.id }), talking), { reason: WAITING, what: "", runNext: false });
+  assert.deepEqual(slotWords(entry({ kind: "role", role: hive.id }), talking), { reason: WAITING(), what: "", runNext: false });
   const working = facts({ running: [{ id: "thr_a", state: "running", role: hive.id, turn_by: { kind: "member", member: "mem_1" } }, { id: "thr_c", state: "running", role: hive.id, turn_by: { kind: "hub" } }] });
   assert.deepEqual(slotWords(entry({ kind: "role", role: hive.id }), working), { reason: "Waiting for a slot", what: "Hive (1 of 1)", runNext: true });
 });
@@ -134,9 +134,9 @@ test("a role's wait counts what the Roles page counts: one source for a role's r
   const zero = { id: "rol_z", name: "odd", at_once: 0 };
   const withZero = facts({ roles: new Map([[zero.id, zero]]), running: [{ id: "thr_z", state: "running", role: zero.id }] });
   assert.equal(roleLoads([zero], withZero.running, []).get(zero.id).atOnce, null);
-  assert.deepEqual(slotWords(entry({ kind: "role", role: zero.id }), withZero), { reason: WAITING, what: "", runNext: false });
+  assert.deepEqual(slotWords(entry({ kind: "role", role: zero.id }), withZero), { reason: WAITING(), what: "", runNext: false });
   // A role the device has no row for: nothing to say it is full of.
-  assert.deepEqual(slotWords(entry({ kind: "role", role: "rol_gone" }), facts()), { reason: WAITING, what: "", runNext: false });
+  assert.deepEqual(slotWords(entry({ kind: "role", role: "rol_gone" }), facts()), { reason: WAITING(), what: "", runNext: false });
 });
 
 test("a steer refused as a conflict is sent as a message; any other refusal comes back", () => {
@@ -205,7 +205,7 @@ test("a queued thread keeps its wait through a moment its entry is missing, neve
   try {
     const f = facts();
     Object.assign(rowsOf, { place: [...f.places.values()], role: [...f.roles.values()], model: f.models, thread: f.running, workspace: [{ hub_state: "running" }], project: [] });
-    const unknown = { entry: undefined, reason: WAITING, what: "", runNext: false, place: 0 };
+    const unknown = { entry: undefined, reason: WAITING(), what: "", runNext: false, place: 0 };
     let id = "thr_me";
     let queued = true;
     const wait = useSlotWait(() => id, () => queued);

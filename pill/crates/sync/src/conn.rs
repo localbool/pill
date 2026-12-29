@@ -14,12 +14,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use pill_proto::client::{FeedFrame, LiveScreenHeld, LiveScreenReceived, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST};
 use pill_proto::{MemberId, Revision, ThreadId};
 use tokio::sync::Notify;
 
+use crate::codec::Packing;
 use crate::mirror::Batch;
 
 /// What a queued message is, which decides whether it may be dropped.
@@ -30,6 +32,9 @@ pub(crate) enum Kind {
     /// A board frame or gap from seq `from` on: bounded, collapsed into
     /// one gap when the client falls behind.
     Board { from: u64 },
+    /// What changed among the deliverables watched: bounded, collapsed into
+    /// one frame that says anything may have when there is no room.
+    Deliverables,
     /// A batch of live changes to rows.
     Rows { from: Revision },
     /// Live pieces of a thread. `after`: the last piece the client had
@@ -40,8 +45,13 @@ pub(crate) enum Kind {
     /// no room.
     /// `slot`: the picture's source within the thread (empty for computer
     /// use, an integration session's id): only one of the same source is
-    /// replaced.
-    Pip { thread: ThreadId, slot: String },
+    /// replaced. `picture`: the number of the picture it is; none for the
+    /// address of a live view, which is small and never held back.
+    Pip { thread: ThreadId, slot: String, picture: Option<u64> },
+    /// What a live picture held back from the line shows, in words
+    /// ([`Conn::hold_screen`]): only the last of a source waits, and one
+    /// dropped is said again once there is room ([`State::settle_screens`]).
+    ScreenHeld { thread: ThreadId, slot: String },
     /// The `caught_up` that ends a catch-up: kept as [`Kind::Kept`] is.
     /// Once it is written, the catch-up has left (`State::catch_up_unsent`).
     CaughtUp,
@@ -116,7 +126,152 @@ pub(crate) struct Cursor {
     /// The last piece the client said in its hello it has. Counts once,
     /// when the thread is first sent warm.
     pub claim: u64,
+    /// Live pieces of it were gathered for a slow line, and it was not sent
+    /// them yet: they go before the tail lets them go ([`Conn::waits_for`]).
+    pub waits: bool,
 }
+
+/// How a line on a slow link is paced
+/// ([`pill_proto::client::SLOW_LINK_TUNING_FEATURE`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Slow {
+    /// What is live is gathered this long into one frame. What comes after
+    /// a quiet spell goes at once, and begins such a spell of gathering.
+    pub every: Duration,
+    /// How its frames are written.
+    pub packing: Packing,
+}
+
+/// The most live screens a line's held pictures and words are kept of, and
+/// the most whose pictures it is owed.
+const HELD_SCREENS_MOST: usize = 32;
+
+/// The live screens of a line that asked for their pictures to be held back
+/// ([`pill_proto::client::CUA_FRAME_DEFERRAL_FEATURE`]).
+#[derive(Default)]
+struct Screens {
+    /// Pictures are held back, but those of `shown`.
+    deferring: bool,
+    /// The threads whose pictures the client asked for all the same: at most
+    /// [`LIVE_SCREEN_THREADS_MOST`], each let go as the client closes it.
+    shown: Vec<ThreadId>,
+    /// The pictures of those the client said it has
+    /// ([`Conn::screens_received`]).
+    received: Vec<LiveScreenReceived>,
+    /// Of threads the client has open alone, the source heard of longest ago
+    /// first. Those whose pictures are held back ([`Screens::holds`]), and
+    /// those *owed*: held back until the client asked, and not written to it
+    /// yet. Each kind is bounded on its own ([`Screens::bound`]), so what is
+    /// held back never takes the place of what was asked for.
+    held: VecDeque<HeldScreen>,
+}
+
+struct HeldScreen {
+    thread: ThreadId,
+    slot: String,
+    /// What the newest picture shows.
+    words: Arc<ScreenWords>,
+    /// The words last queued for the client; none once they were dropped, or
+    /// the picture was asked for.
+    told: Option<Arc<ScreenWords>>,
+    /// The newest picture, sent at once when the client asks for the
+    /// thread's: a screen at rest makes no other. Kept as it came, never
+    /// packed unless it is owed.
+    picture: Option<ScreenPicture>,
+    /// The picture as it is sent, once it is owed and packed: queued as there
+    /// is room, and again if it was dropped, until it is written.
+    packed: Option<Bytes>,
+}
+
+/// One live picture, as every line it goes to shares it.
+#[derive(Clone)]
+pub(crate) struct ScreenPicture {
+    pub frame: Arc<FeedFrame>,
+    /// Its bytes, near enough: those of its base64.
+    pub size: usize,
+    /// Its number, of its source's.
+    pub seq: u64,
+}
+
+/// What a live picture shows, in words, and those packed as they are sent.
+pub(crate) struct ScreenWords {
+    pub words: LiveScreenHeld,
+    pub bytes: Bytes,
+}
+
+/// A picture held back that its client may have now ([`Conn::set_screens`]).
+pub(crate) struct Released {
+    thread: ThreadId,
+    slot: String,
+    pub picture: ScreenPicture,
+}
+
+impl Screens {
+    fn holds(&self, thread: &ThreadId) -> bool {
+        self.deferring && !self.shown.contains(thread)
+    }
+
+    fn take(&mut self, thread: &ThreadId, slot: &str) -> Option<HeldScreen> {
+        let at = self.held.iter().position(|held| &held.thread == thread && held.slot == slot)?;
+        self.held.remove(at)
+    }
+
+    /// Keeps `held` as the newest held back, with `picture` in place of its
+    /// last one, the oldest pictures held back of others let go for the room
+    /// (`most` bytes). One that is owed neither counts nor goes.
+    fn keep(&mut self, mut held: HeldScreen, picture: &ScreenPicture, most: usize) {
+        (held.picture, held.packed) = (None, None);
+        if picture.size <= most {
+            let (deferring, shown) = (self.deferring, &self.shown);
+            let holds = |other: &HeldScreen| deferring && !shown.contains(&other.thread);
+            let mut kept: usize = self.held.iter().filter(|other| holds(other)).filter_map(|other| other.picture.as_ref()).map(|picture| picture.size).sum();
+            for other in self.held.iter_mut().filter(|other| holds(other)) {
+                if kept + picture.size <= most {
+                    break;
+                }
+                kept -= other.picture.take().map_or(0, |picture| picture.size);
+            }
+            held.picture = Some(picture.clone());
+        }
+        self.held.push_back(held);
+        self.bound(most);
+    }
+
+    /// Lets go of the oldest past the bounds: [`HELD_SCREENS_MOST`] held
+    /// back, and as many owed, the pictures of those within `most` bytes.
+    fn bound(&mut self, most: usize) {
+        let (mut held, mut owed, mut bytes) = (0usize, 0usize, 0usize);
+        let mut within: VecDeque<bool> = VecDeque::with_capacity(self.held.len());
+        for screen in self.held.iter().rev() {
+            within.push_front(if self.holds(&screen.thread) {
+                held += 1;
+                held <= HELD_SCREENS_MOST
+            } else {
+                owed += 1;
+                bytes += screen.picture.as_ref().map_or(0, |picture| picture.size);
+                owed <= HELD_SCREENS_MOST && bytes <= most
+            });
+        }
+        self.held.retain(|_| within.pop_front().unwrap_or(true));
+    }
+
+    /// The writer took picture `seq` of a source: it is owed no more.
+    fn written(&mut self, thread: &ThreadId, slot: &str, seq: u64) {
+        if !self.holds(thread) {
+            self.held.retain(|held| !(&held.thread == thread && held.slot == slot && held.picture.as_ref().is_some_and(|picture| picture.seq == seq)));
+        }
+    }
+}
+
+/// The most JSON of batches sent as one that is deflated as a slow line's
+/// frames are ([`Batch::merged`]).
+const MERGED_HARD_MOST: usize = 32 * 1024;
+/// Live pieces a slow line gathers are sent before their time once there
+/// are this many, or this many bytes of them in JSON, as a tail counts them:
+/// well within what one keeps (`Config::screen_pieces`,
+/// `Config::screen_bytes`).
+const GATHERED_PIECES_MOST: usize = 100;
+const GATHERED_PIECE_BYTES_MOST: usize = 32 * 1024;
 
 /// The bounds of one client's queue.
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +310,36 @@ pub(crate) struct State {
     /// (see `stalled`). Counted, so one catch-up's end leaving does not
     /// clear it for a later one still queued behind it.
     pub catch_up_unsent: u32,
+    /// It takes the counts of items in no outcome
+    /// ([`pill_proto::client::OTHER_ITEM_COUNTS_FEATURE`]), as its welcome
+    /// said: here, under the one lock its batches are queued with.
+    pub other_item_counts: bool,
+    /// The line is on a slow link: what is live is gathered.
+    slow: Option<Slow>,
+    /// Until when what is live is gathered rather than sent (`slow`).
+    gather_until: Option<Instant>,
+    /// Batches gathered, not queued yet. Only while the client is live, and
+    /// counted in what it has (`RowsState::Live`), as what is queued is.
+    gathered: Vec<Arc<Batch>>,
+    /// Batches that were gathered are being packed off this lock, the first
+    /// from here ([`Conn::flush`]): not queued yet, and counted in what the
+    /// client has as those gathered are. None again once they are queued, or
+    /// were let go meanwhile.
+    flushing: Option<Revision>,
+    /// Live pieces came that the client was not sent, and how many and how
+    /// many bytes since it was last seen to: read from the tails when sent.
+    pieces_wait: bool,
+    pieces_waiting: usize,
+    piece_bytes_waiting: usize,
+    /// Answers read from the copy that are being packed off its lock: no
+    /// batch goes ahead of them ([`Conn::hold_rows`]).
+    holds: u32,
+    /// The writer writes what it last took. Once that is out it looks
+    /// whether the client is to be caught up ([`Conn::wants_catch_up`]), and
+    /// again before it waits for more ([`Conn::next`]).
+    writing: bool,
+    /// The live screens whose pictures are held back from it.
+    screens: Screens,
 }
 
 /// How many threads let go are remembered.
@@ -185,6 +370,104 @@ impl State {
         self.bytes = 0;
         self.terminal_frames = 0;
         self.terminal_bytes = 0;
+        self.gathered.clear();
+        self.flushing = None;
+        self.pieces_wait = false;
+        self.screens.held.clear();
+    }
+
+    /// The client closed a thread: what was held back of its live screens
+    /// goes, what waits of them in the queue too, and its asking for them.
+    pub(crate) fn forget_screens(&mut self, thread: &ThreadId) {
+        self.screens.shown.retain(|shown| shown != thread);
+        self.screens.received.retain(|received| &received.thread_id != thread);
+        self.screens.held.retain(|held| &held.thread != thread);
+        self.unqueue(|kind| matches!(kind, Kind::ScreenHeld { thread: of, .. } | Kind::Pip { thread: of, picture: Some(_), .. } if of == thread));
+    }
+
+    /// Queues what the client lacks of the screens held back, the newest
+    /// first and as there is room: the words of one it was not told, and the
+    /// picture of one it asked for. Looked at as either changes, and before
+    /// each write, so what found no room or was dropped goes once the line
+    /// takes it. Returns whether any was queued.
+    fn settle_screens(&mut self, limits: &Limits) -> bool {
+        if self.closed || self.ending || self.screens.held.is_empty() {
+            return false;
+        }
+        let mut screens = std::mem::take(&mut self.screens);
+        let mut queued = false;
+        for at in (0..screens.held.len()).rev() {
+            let holds = screens.holds(&screens.held[at].thread);
+            let HeldScreen { thread, slot, words, told, picture, packed } = &mut screens.held[at];
+            if holds {
+                if told.as_ref().is_some_and(|told| told.words.says_as(&words.words)) || !self.has_room(limits) {
+                    continue;
+                }
+                self.unqueue(|kind| matches!(kind, Kind::ScreenHeld { thread: of, slot: at } if of == thread && at == slot));
+                self.push(Entry { bytes: words.bytes.clone(), kind: Kind::ScreenHeld { thread: thread.clone(), slot: slot.clone() }, born: None });
+                *told = Some(words.clone());
+                queued = true;
+            } else if let (Some(picture), Some(packed)) = (picture, packed) {
+                let waits = |entry: &Entry| matches!(&entry.kind, Kind::Pip { thread: of, slot: at, picture: Some(seq) } if of == thread && at == slot && *seq == picture.seq);
+                if self.queue.iter().any(waits) {
+                    continue;
+                }
+                self.unqueue(|kind| matches!(kind, Kind::Pip { thread: of, slot: at, .. } if of == thread && at == slot));
+                // Into an empty queue whatever its size, as a batch goes:
+                // it was within the bound before it was packed.
+                let anyway = self.queue.is_empty();
+                queued |= self.push_pip(limits, thread, slot, packed.clone(), Some(picture.seq), anyway);
+            }
+        }
+        self.screens = screens;
+        queued
+    }
+
+    /// Lets go of what waits in the queue and `gone` says.
+    fn unqueue(&mut self, gone: impl Fn(&Kind) -> bool) {
+        let mut freed = 0usize;
+        self.queue.retain(|entry| {
+            let gone = gone(&entry.kind);
+            if gone {
+                freed += entry.bytes.len();
+            }
+            !gone
+        });
+        self.bytes -= freed;
+    }
+
+    /// Queues a live picture in place of the source's last ([`Conn::push_pip`]).
+    /// `anyway`: whatever its size.
+    fn push_pip(&mut self, limits: &Limits, thread: &ThreadId, slot: &str, bytes: Bytes, picture: Option<u64>, anyway: bool) -> bool {
+        if self.closed || self.ending || !self.threads.get(thread).is_some_and(|cursor| cursor.open) {
+            return false;
+        }
+        self.unqueue(|kind| matches!(kind, Kind::Pip { thread: of, slot: at, .. } if of == thread && at == slot));
+        // Half the queue at most, so a picture never takes the room
+        // live rows and pieces need.
+        if !anyway && (!self.has_room(limits) || self.bytes + bytes.len() > limits.bytes / 2) {
+            return false;
+        }
+        self.push(Entry { bytes, kind: Kind::Pip { thread: thread.clone(), slot: slot.to_owned(), picture }, born: None });
+        true
+    }
+
+    /// Whether what is live is gathered now, not sent.
+    fn gathers(&self, now: Instant) -> bool {
+        self.slow.is_some() && self.gather_until.is_some_and(|until| now < until)
+    }
+
+    /// Something live was sent: on a slow line, what follows is gathered.
+    fn sent_live(&mut self, now: Instant) {
+        self.gather_until = self.slow.map(|slow| now + slow.every);
+    }
+
+    /// Queues batches that follow on from one another as one frame.
+    fn push_merged(&mut self, batches: &[Arc<Batch>], member: &MemberId) -> bool {
+        let merged = Batch::merged(batches, member, self.other_item_counts, self.slow.map(|slow| slow.packing), MERGED_HARD_MOST, usize::MAX);
+        let (Some(first), Some(bytes)) = (batches.first(), merged) else { return false };
+        self.push(Entry { bytes, kind: Kind::Rows { from: first.from }, born: None });
+        true
     }
 
     /// Whether terminal output of `len` bytes fits: the line's queue has
@@ -219,6 +502,22 @@ impl State {
         self.drop_live(soft, member, limits)
     }
 
+    /// [`State::lag`], and whether the line's own task is to be nudged to
+    /// catch the client up: with no write under way, none ends that would
+    /// see to it, and nothing may be left queued for another. A client that
+    /// takes nothing yet is caught up once it does, as ever.
+    fn lag_now(&mut self, member: &MemberId, limits: &Limits) -> (bool, bool) {
+        let wake = self.lag(member, limits);
+        (wake, !self.writing && self.wants_catch_up(limits))
+    }
+
+    /// Whether the client is behind and little enough waits that it should
+    /// be caught up. An answer still being packed was read before the
+    /// catch-up would be.
+    fn wants_catch_up(&self, limits: &Limits) -> bool {
+        matches!(self.rows, RowsState::Behind { .. }) && self.bytes <= limits.low && self.holds == 0
+    }
+
     /// Moves batches held behind a catch-up into the queue, oldest first,
     /// up to three quarters of its bound in frames and in bytes: the last
     /// quarter is kept for what the client asks meanwhile (answers, pages,
@@ -228,6 +527,10 @@ impl State {
     fn drain(&mut self, member: &MemberId, limits: &Limits) -> bool {
         let (frames_most, bytes_most) = (limits.frames / 4 * 3 + limits.frames % 4 * 3 / 4, limits.bytes / 4 * 3);
         let mut queued = false;
+        // An answer read from the copy goes before any batch after it.
+        if self.holds > 0 {
+            return false;
+        }
         loop {
             let RowsState::Draining { at, held } = &mut self.rows else {
                 return queued;
@@ -240,7 +543,26 @@ impl State {
                 held.pop_front();
                 continue;
             }
-            let bytes = batch.frame(member);
+            // A slow line is sent those that wait as few frames, not one each.
+            if self.slow.is_some() {
+                if !self.queue.is_empty() && (self.queue.len() + 1 > frames_most || self.bytes >= bytes_most) {
+                    return queued;
+                }
+                let mut size = 0;
+                let run = held.iter().take_while(|batch| {
+                    let first = size == 0;
+                    size += batch.size_for(member).max(1);
+                    first || size <= MERGED_HARD_MOST
+                });
+                let run = run.count();
+                let batches: Vec<Arc<Batch>> = held.drain(..run).collect();
+                if let Some(last) = batches.last() {
+                    *at = last.to;
+                }
+                queued |= self.push_merged(&batches, member);
+                continue;
+            }
+            let bytes = batch.frame(member, self.other_item_counts);
             if !self.queue.is_empty() && (self.queue.len() + 1 > frames_most || self.bytes + bytes.len() > bytes_most) {
                 return queued;
             }
@@ -261,7 +583,7 @@ impl State {
         let mut kept = VecDeque::with_capacity(self.queue.len());
         for entry in self.queue.drain(..) {
             match &entry.kind {
-                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Ping | Kind::Last { .. } | Kind::Terminal => {
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Ping | Kind::Last { .. } | Kind::Terminal => {
                     kept.push_back(entry);
                     continue;
                 }
@@ -269,8 +591,15 @@ impl State {
                     kept.push_back(entry);
                     continue;
                 }
-                // A live picture is worth nothing late: dropped.
+                // A live picture is worth nothing late: dropped. One the
+                // client asked for is queued again ([`State::settle_screens`]).
                 Kind::Pip { .. } => {}
+                // Said again once the line takes it.
+                Kind::ScreenHeld { thread, slot } => {
+                    if let Some(held) = self.screens.held.iter_mut().find(|held| &held.thread == thread && &held.slot == slot) {
+                        held.told = None;
+                    }
+                }
                 Kind::Rows { from } => {
                     first_from.get_or_insert(*from);
                 }
@@ -285,6 +614,13 @@ impl State {
             self.bytes -= entry.bytes.len();
         }
         self.queue = kept;
+        if !soft {
+            // Gathered after all that was queued, those being packed first.
+            if let Some(first) = self.flushing.take().or(self.gathered.first().map(|first| first.from)) {
+                first_from.get_or_insert(first);
+            }
+            self.gathered.clear();
+        }
         if soft {
             return self.drain(member, limits);
         }
@@ -344,8 +680,14 @@ pub(crate) struct Conn {
     /// The device's access was taken away, and why: the line is to end.
     cut: Mutex<Option<String>>,
     state: Mutex<State>,
+    /// Held while batches gathered are packed and queued ([`Conn::flush`]),
+    /// so two runs of them never pass each other. Taken before the copy's
+    /// lock and before `state`, never with either held.
+    flush: Mutex<()>,
     /// Something waits to be written.
     readable: Notify,
+    /// Something live is gathered, to be sent when its time comes.
+    gathering: Notify,
     /// Room appeared in the queue.
     room: Notify,
     /// The connection's own task has something to do: catch the client up
@@ -362,6 +704,9 @@ pub(crate) struct Conn {
     /// The board the client has on screen: it is told when that board
     /// changes, and pushed the messages that change in its scope.
     pub board: Mutex<Option<BoardSub>>,
+    /// The list of deliverables the client has on screen: it is told when
+    /// what that lists changes.
+    pub deliverables: Mutex<Option<DeliverablesSub>>,
     /// The line asked for a live usage dashboard: it is sent each
     /// `usage_tick`.
     pub usage_live: std::sync::atomic::AtomicBool,
@@ -369,6 +714,14 @@ pub(crate) struct Conn {
     /// frame of a feature it does not have is never sent to it), then the
     /// parts of the app the hub offers (`feat:<id>`), which gate no frame.
     pub features: Mutex<Vec<String>>,
+}
+
+/// A list of deliverables on a client's screen
+/// ([`pill_proto::client::DeliverablesWatch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliverablesSub {
+    /// The project whose it is; none for the whole workspace's.
+    pub project: Option<pill_proto::ProjectId>,
 }
 
 /// A board on a client's screen (`board.sub`).
@@ -405,8 +758,21 @@ impl Conn {
                 left: VecDeque::new(),
                 lagged: 0,
                 catch_up_unsent: 0,
+                other_item_counts: false,
+                slow: None,
+                gather_until: None,
+                gathered: Vec::new(),
+                flushing: None,
+                pieces_wait: false,
+                pieces_waiting: 0,
+                piece_bytes_waiting: 0,
+                holds: 0,
+                writing: false,
+                screens: Screens::default(),
             }),
+            flush: Mutex::new(()),
             readable: Notify::new(),
+            gathering: Notify::new(),
             room: Notify::new(),
             nudge: Notify::new(),
             ended: Notify::new(),
@@ -414,6 +780,7 @@ impl Conn {
             caught: AtomicBool::new(false),
             catch_ups: AtomicU64::new(0),
             board: Mutex::new(None),
+            deliverables: Mutex::new(None),
             usage_live: std::sync::atomic::AtomicBool::new(false),
             features: Mutex::new(Vec::new()),
         }
@@ -489,6 +856,157 @@ impl Conn {
 
     pub(crate) async fn ended(&self) {
         self.ended.notified().await;
+    }
+
+    /// Paces the line for a slow link, or (`None`) as any other from now on.
+    /// Returns whether live pieces were waiting, which its caller then
+    /// sends: nothing gathered is left waiting on a line paced as any other.
+    pub(crate) fn pace(&self, slow: Option<Slow>) -> bool {
+        let pieces = {
+            let mut state = self.lock();
+            if state.closed || state.ending {
+                return false;
+            }
+            state.slow = slow;
+            if slow.is_some() {
+                return false;
+            }
+            state.gather_until = None;
+            std::mem::take(&mut state.pieces_wait)
+        };
+        self.flush(&self.flush_turn(), MERGED_HARD_MOST, usize::MAX);
+        pieces
+    }
+
+    /// How a slow line's frames are written; none on any other.
+    pub(crate) fn slow_packing(&self) -> Option<Packing> {
+        self.lock().slow.map(|slow| slow.packing)
+    }
+
+    /// Waits until something live is gathered, and then for its time.
+    pub(crate) async fn gathered(&self) {
+        loop {
+            self.gathering.notified().await;
+            let until = {
+                let state = self.lock();
+                if state.gathered.is_empty() && !state.pieces_wait {
+                    continue;
+                }
+                state.gather_until
+            };
+            if let Some(until) = until {
+                tokio::time::sleep_until(until.into()).await;
+            }
+            return;
+        }
+    }
+
+    /// Sends the batches gathered. Returns whether live pieces wait too,
+    /// which its caller then sends from their tails.
+    pub(crate) fn flush_gathered(&self) -> bool {
+        let turn = self.flush_turn();
+        let pieces = {
+            let mut state = self.lock();
+            state.pieces_waiting = 0;
+            state.piece_bytes_waiting = 0;
+            std::mem::take(&mut state.pieces_wait)
+        };
+        if self.flush(&turn, MERGED_HARD_MOST, usize::MAX) || pieces {
+            self.lock().sent_live(Instant::now());
+        }
+        pieces
+    }
+
+    /// Sends the batches gathered now, ahead of an answer about to be read
+    /// from the copy. Called before the copy is locked, so they are packed
+    /// off its lock; none is sent but by the caller ([`Conn::flush_rest`])
+    /// while what is given back is kept.
+    pub(crate) fn flush_first(&self) -> MutexGuard<'_, ()> {
+        let turn = self.flush_turn();
+        self.flush(&turn, MERGED_HARD_MOST, usize::MAX);
+        turn
+    }
+
+    /// Sends the batches that came since [`Conn::flush_first`], a moment ago.
+    /// Called with the copy locked, so past `deflate_most` bytes they go
+    /// plain, and past `hard_most` they are deflated as on any other line.
+    pub(crate) fn flush_rest(&self, turn: &MutexGuard<'_, ()>, hard_most: usize, deflate_most: usize) {
+        self.flush(turn, hard_most, deflate_most);
+    }
+
+    fn flush_turn(&self) -> MutexGuard<'_, ()> {
+        self.flush.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Queues the batches gathered as one, unless an answer from the copy
+    /// must go first ([`State::holds`]). They are packed with the queue not
+    /// locked, as the pump, which holds the copy's lock, waits for that one.
+    /// Returns whether they were queued.
+    fn flush(&self, _turn: &MutexGuard<'_, ()>, hard_most: usize, deflate_most: usize) -> bool {
+        let Some((batches, packing)) = self.begin_flush() else { return false };
+        let with_counts = self.lock().other_item_counts;
+        let bytes = Batch::merged(&batches, &self.member, with_counts, packing, hard_most, deflate_most);
+        bytes.is_some_and(|bytes| self.end_flush(bytes))
+    }
+
+    /// Takes the batches gathered, to be packed: those that come meanwhile
+    /// are gathered behind them. With no room the client falls behind from
+    /// the first of them, as with any batch. None when there is none to pack.
+    fn begin_flush(&self) -> Option<(Vec<Arc<Batch>>, Option<Packing>)> {
+        let mut state = self.lock();
+        if state.holds > 0 {
+            return None;
+        }
+        let first = state.gathered.first()?.from;
+        if !state.has_room(&self.limits) {
+            self.lagged(state);
+            return None;
+        }
+        state.flushing = Some(first);
+        Some((std::mem::take(&mut state.gathered), state.slow.map(|slow| slow.packing)))
+    }
+
+    /// Queues what [`Conn::begin_flush`] gave, packed: nothing when the
+    /// client fell behind or the line ended meanwhile.
+    fn end_flush(&self, bytes: Bytes) -> bool {
+        let mut state = self.lock();
+        let Some(from) = state.flushing else { return false };
+        if !state.has_room(&self.limits) {
+            self.lagged(state);
+            return false;
+        }
+        state.flushing = None;
+        state.push(Entry { bytes, kind: Kind::Rows { from }, born: None });
+        drop(state);
+        self.readable.notify_one();
+        true
+    }
+
+    /// There was no room: the client lags, and whoever is to act on it is
+    /// told once the lock is let go.
+    fn lagged(&self, mut state: MutexGuard<'_, State>) {
+        let (wake, nudge) = state.lag_now(&self.member, &self.limits);
+        drop(state);
+        if wake {
+            self.readable.notify_one();
+        }
+        if nudge {
+            self.nudge.notify_one();
+        }
+    }
+
+    /// An answer was read from the copy, and is packed off its lock: until
+    /// what is given back is let go, no batch after it is queued, so none
+    /// goes ahead of the answer. Called with the copy locked. None when
+    /// `most` are being packed already.
+    pub(crate) fn hold_rows(self: &Arc<Conn>, most: u32) -> Option<HeldRows> {
+        let mut state = self.lock();
+        if state.holds >= most {
+            return None;
+        }
+        state.holds += 1;
+        drop(state);
+        Some(HeldRows(self.clone()))
     }
 
     /// Asks the connection's own task to look at what the client lacks.
@@ -584,6 +1102,20 @@ impl Conn {
         true
     }
 
+    /// [`Conn::push_kept`] while the client has `thread` on screen: nothing
+    /// is queued for one that closed it meanwhile.
+    pub(crate) fn push_open(&self, thread: &ThreadId, bytes: Bytes) -> bool {
+        {
+            let mut state = self.lock();
+            if state.closed || state.ending || !state.threads.get(thread).is_some_and(|cursor| cursor.open) {
+                return false;
+            }
+            state.push(Entry { bytes, kind: Kind::Kept, born: None });
+        }
+        self.readable.notify_one();
+        true
+    }
+
     /// Queues a board frame. Past the client's bound (frames or bytes),
     /// every board frame still queued and this one are dropped for one gap
     /// from the oldest seq among them, made by `gap`, so a slow client's
@@ -617,12 +1149,43 @@ impl Conn {
         true
     }
 
+    /// Queues what changed among the deliverables the client watches. Past
+    /// the client's bound (frames or bytes), every such frame still queued
+    /// and this one are dropped for `any`, the one that says anything it
+    /// watches may have changed, so a slow client's queue never grows
+    /// without end and it reads its list again when it can.
+    pub(crate) fn push_deliverables(&self, bytes: Bytes, any: impl FnOnce() -> Bytes) -> bool {
+        {
+            let mut state = self.lock();
+            if state.closed || state.ending {
+                return false;
+            }
+            if state.has_room(&self.limits) {
+                state.push(Entry { bytes, kind: Kind::Deliverables, born: None });
+            } else {
+                let mut freed = 0usize;
+                state.queue.retain(|entry| {
+                    let dropped = matches!(entry.kind, Kind::Deliverables);
+                    if dropped {
+                        freed += entry.bytes.len();
+                    }
+                    !dropped
+                });
+                state.bytes -= freed;
+                state.push(Entry { bytes: any(), kind: Kind::Deliverables, born: None });
+            }
+        }
+        self.readable.notify_one();
+        true
+    }
+
     /// Queues a live picture of the desktop `thread` drives, in place of
     /// one of the same thread's still waiting. Dropped when the client has
     /// the thread on screen no longer, or it would fill more than half the
     /// queue: a picture is
     /// never waited for, never makes the client fall behind, and the next
     /// one is sent whole. Returns whether it was queued.
+    #[cfg(test)]
     pub(crate) fn push_pip(&self, thread: &ThreadId, bytes: Bytes) -> bool {
         self.push_pip_slot(thread, "", bytes)
     }
@@ -632,29 +1195,232 @@ impl Conn {
     /// source is replaced, so two live sources of one thread never drop
     /// each other's frames.
     pub(crate) fn push_pip_slot(&self, thread: &ThreadId, slot: &str, bytes: Bytes) -> bool {
+        let queued = self.lock().push_pip(&self.limits, thread, slot, bytes, None, false);
+        if queued {
+            self.readable.notify_one();
+        }
+        queued
+    }
+
+    /// Queues a live picture of a screen as [`Conn::push_pip_slot`] does,
+    /// unless the line's are held back ([`Conn::hold_screen`]), as they may
+    /// be since it was packed: false, and nothing queued. In place of one
+    /// owed to the client, it is owed in its stead.
+    pub(crate) fn push_screen(&self, thread: &ThreadId, slot: &str, picture: &ScreenPicture, words: &Arc<ScreenWords>, bytes: Bytes) -> bool {
+        let queued = {
+            let mut state = self.lock();
+            if state.screens.holds(thread) {
+                return false;
+            }
+            let owed = state.screens.take(thread, slot);
+            let queued = state.push_pip(&self.limits, thread, slot, bytes.clone(), Some(picture.seq), false);
+            let most = self.limits.bytes / 2;
+            if let Some(owed) = owed.filter(|_| picture.size <= most) {
+                state.screens.held.push_back(HeldScreen { words: words.clone(), told: None, picture: Some(picture.clone()), packed: Some(bytes), ..owed });
+                state.screens.bound(most);
+            }
+            queued
+        };
+        if queued {
+            self.readable.notify_one();
+        }
+        queued
+    }
+
+    /// Holds a live picture back when the client asked for that: kept in
+    /// place of the source's last one, and its words queued if the client was
+    /// not told the same. Returns whether it was held; false: the picture is
+    /// the client's to have, or not open there.
+    pub(crate) fn hold_screen(&self, thread: &ThreadId, slot: &str, picture: &ScreenPicture, words: &Arc<ScreenWords>) -> bool {
+        let says = {
+            let mut state = self.lock();
+            if state.closed || state.ending || !state.screens.holds(thread) || !state.threads.get(thread).is_some_and(|cursor| cursor.open) {
+                return false;
+            }
+            let told = state.screens.take(thread, slot).and_then(|held| held.told);
+            let held = HeldScreen { thread: thread.clone(), slot: slot.to_owned(), words: words.clone(), told, picture: None, packed: None };
+            state.screens.keep(held, picture, self.limits.bytes / 2);
+            state.settle_screens(&self.limits)
+        };
+        if says {
+            self.readable.notify_one();
+        }
+        true
+    }
+
+    /// The newest picture of a screen from before this line had its thread
+    /// open ([`crate::screens::KeptScreens`]), for a line that has them held
+    /// back: held back from it too, or, when the client asks for the thread's
+    /// (it did on the line before), given back to be packed and sent
+    /// ([`Conn::push_released`]), unless it said it has it
+    /// ([`Conn::screens_received`]). Nothing when the line has one of that
+    /// screen already.
+    pub(crate) fn resume_screen(&self, thread: &ThreadId, slot: &str, picture: &ScreenPicture, words: &Arc<ScreenWords>) -> Option<Released> {
+        let mut state = self.lock();
+        let open = state.threads.get(thread).is_some_and(|cursor| cursor.open);
+        if state.closed || state.ending || !state.screens.deferring || !open || state.screens.held.iter().any(|held| &held.thread == thread && held.slot == slot) {
+            return None;
+        }
+        let most = self.limits.bytes / 2;
+        let mut held = HeldScreen { thread: thread.clone(), slot: slot.to_owned(), words: words.clone(), told: None, picture: None, packed: None };
+        if state.screens.holds(thread) {
+            state.screens.keep(held, picture, most);
+            if state.settle_screens(&self.limits) {
+                self.readable.notify_one();
+            }
+            return None;
+        }
+        if picture.size > most || state.screens.received.iter().any(|received| received.is_of(&words.words)) {
+            return None;
+        }
+        held.picture = Some(picture.clone());
+        state.screens.held.push_back(held);
+        state.screens.bound(most);
+        Some(Released { thread: thread.clone(), slot: slot.to_owned(), picture: picture.clone() })
+    }
+
+    /// The live pictures the client says it has, in place of what it said
+    /// before: those are not sent again as it opens their threads
+    /// ([`Conn::resume_screen`]).
+    pub(crate) fn screens_received(&self, mut received: Vec<LiveScreenReceived>) {
+        received.truncate(LIVE_SCREENS_RECEIVED_MOST);
+        self.lock().screens.received = received;
+    }
+
+    /// Whether the line has live pictures held back.
+    pub(crate) fn defers_screens(&self) -> bool {
+        self.lock().screens.deferring
+    }
+
+    /// The threads the client has on screen now.
+    pub(crate) fn open_threads(&self) -> Vec<ThreadId> {
+        self.lock().threads.iter().filter(|(_, cursor)| cursor.open).map(|(thread, _)| thread.clone()).collect()
+    }
+
+    /// Whether the line's live pictures are held back from now on, and the
+    /// threads whose are not. Pictures that wait in the queue and are now
+    /// held back go, and so do words of those that no longer are. Returns
+    /// those held back that the client may have now, the newest first, for
+    /// its caller to pack off this lock and send ([`Conn::push_released`]):
+    /// owed from here on, until written or a newer one takes their place.
+    pub(crate) fn set_screens(&self, deferring: bool, shown: Vec<ThreadId>) -> Vec<Released> {
+        let mut released = Vec::new();
+        let says = {
+            let mut state = self.lock();
+            if state.closed || state.ending {
+                return Vec::new();
+            }
+            let mut screens = std::mem::take(&mut state.screens);
+            screens.deferring = deferring;
+            screens.shown.clear();
+            if deferring {
+                for thread in shown.into_iter().take(LIVE_SCREEN_THREADS_MOST) {
+                    if !screens.shown.contains(&thread) {
+                        screens.shown.push(thread);
+                    }
+                }
+            }
+            state.unqueue(|kind| match kind {
+                Kind::Pip { thread, picture: Some(_), .. } => screens.holds(thread),
+                Kind::ScreenHeld { thread, .. } => !screens.holds(thread),
+                _ => false,
+            });
+            let all = std::mem::take(&mut screens.held);
+            for mut held in all {
+                if screens.holds(&held.thread) {
+                    held.packed = None;
+                } else if held.picture.is_some() {
+                    held.told = None;
+                } else {
+                    // Asked for, with no picture kept to send.
+                    continue;
+                }
+                screens.held.push_back(held);
+            }
+            screens.bound(self.limits.bytes / 2);
+            for held in screens.held.iter().rev().filter(|held| held.packed.is_none() && !screens.holds(&held.thread)) {
+                if let Some(picture) = held.picture.clone() {
+                    released.push(Released { thread: held.thread.clone(), slot: held.slot.clone(), picture });
+                }
+            }
+            state.screens = screens;
+            state.settle_screens(&self.limits)
+        };
+        if says {
+            self.readable.notify_one();
+        }
+        released
+    }
+
+    /// A picture that was held back, packed: sent as there is room, and again
+    /// if it is dropped before it is written. Nothing when a newer one took
+    /// its place, the thread was closed, the screen ended, or it is held back
+    /// again meanwhile. Returns whether it is to be sent.
+    pub(crate) fn push_released(&self, released: &Released, bytes: Bytes) -> bool {
+        let queued = {
+            let mut state = self.lock();
+            if state.screens.holds(&released.thread) {
+                return false;
+            }
+            let owed = state.screens.held.iter_mut().find(|held| {
+                held.thread == released.thread
+                    && held.slot == released.slot
+                    && held.packed.is_none()
+                    && held.picture.as_ref().is_some_and(|picture| Arc::ptr_eq(&picture.frame, &released.picture.frame))
+            });
+            let Some(owed) = owed else { return false };
+            owed.packed = Some(bytes);
+            state.settle_screens(&self.limits)
+        };
+        if queued {
+            self.readable.notify_one();
+        }
+        true
+    }
+
+    /// The screen `slot` (of `thread`, or of whichever it is) is no more:
+    /// what was held back of it goes, and what waits of it in the queue of a
+    /// line that has any held back. Returns the threads whose client may
+    /// still list it as held back, to be told ([`Conn::push_screen_ended`]).
+    pub(crate) fn end_screen(&self, thread: Option<&ThreadId>, slot: &str) -> Vec<ThreadId> {
+        let mut state = self.lock();
+        let mut ended = Vec::new();
+        state.screens.held.retain(|held| {
+            let gone = held.slot == slot && thread.is_none_or(|thread| &held.thread == thread);
+            if gone {
+                ended.push(held.thread.clone());
+            }
+            !gone
+        });
+        let deferring = state.screens.deferring;
+        state.unqueue(|kind| match kind {
+            Kind::Pip { thread: of, slot: at, picture: Some(_) } | Kind::ScreenHeld { thread: of, slot: at } => {
+                at == slot && (ended.contains(of) || deferring && thread.is_none_or(|thread| of == thread))
+            }
+            _ => false,
+        });
+        if deferring { ended } else { Vec::new() }
+    }
+
+    /// Tells the client a screen it was told of is no more, unless one took
+    /// its place meanwhile.
+    pub(crate) fn push_screen_ended(&self, thread: &ThreadId, slot: &str, bytes: Bytes) {
         {
             let mut state = self.lock();
-            if state.closed || state.ending || !state.threads.get(thread).is_some_and(|cursor| cursor.open) {
-                return false;
+            let open = state.threads.get(thread).is_some_and(|cursor| cursor.open);
+            if state.closed || state.ending || !open || state.screens.held.iter().any(|held| &held.thread == thread && held.slot == slot) {
+                return;
             }
-            let mut freed = 0usize;
-            state.queue.retain(|entry| {
-                let stale = matches!(&entry.kind, Kind::Pip { thread: of, slot: at } if of == thread && at == slot);
-                if stale {
-                    freed += entry.bytes.len();
-                }
-                !stale
-            });
-            state.bytes -= freed;
-            // Half the queue at most, so a picture never takes the room
-            // live rows and pieces need.
-            if !state.has_room(&self.limits) || state.bytes + bytes.len() > self.limits.bytes / 2 {
-                return false;
-            }
-            state.push(Entry { bytes, kind: Kind::Pip { thread: thread.clone(), slot: slot.to_owned() }, born: None });
+            state.push(Entry { bytes, kind: Kind::Kept, born: None });
         }
         self.readable.notify_one();
-        true
+    }
+
+    /// The live pictures held back, by thread and source, with their bytes:
+    /// for tests.
+    #[cfg(test)]
+    pub(crate) fn screens_held(&self) -> Vec<(ThreadId, String, usize)> {
+        self.lock().screens.held.iter().filter_map(|held| held.picture.as_ref().map(|picture| (held.thread.clone(), held.slot.clone(), picture.size))).collect()
     }
 
     /// The live pictures queued, by thread: for tests.
@@ -723,19 +1489,24 @@ impl Conn {
             Nothing,
             Send,
             Lag,
+            Gather,
             Hold,
             Lose,
         }
         let mut wake = false;
         let mut nudge = false;
+        let mut gathers = false;
         {
             let mut state = self.lock();
             if state.closed || state.ending {
                 return;
             }
+            let now = Instant::now();
             let room = state.has_room(&self.limits);
             let what = match &state.rows {
                 RowsState::Live { at } if batch.to <= *at => Do::Nothing,
+                RowsState::Live { .. } if state.gathered.len() >= self.limits.held => Do::Lag,
+                RowsState::Live { .. } if state.holds > 0 || state.flushing.is_some() || state.gathers(now) || !state.gathered.is_empty() => Do::Gather,
                 RowsState::Live { .. } if room => Do::Send,
                 RowsState::Live { .. } => Do::Lag,
                 RowsState::Catching { at, lost, .. } if batch.to <= *at || *lost => Do::Nothing,
@@ -750,12 +1521,18 @@ impl Conn {
                 Do::Nothing => {}
                 Do::Send => {
                     state.rows = RowsState::Live { at: batch.to };
-                    let bytes = batch.frame(&self.member);
+                    let bytes = batch.frame(&self.member, state.other_item_counts);
                     state.push(Entry { bytes, kind: Kind::Rows { from: batch.from }, born: None });
+                    state.sent_live(now);
                     wake = true;
                 }
+                Do::Gather => {
+                    state.rows = RowsState::Live { at: batch.to };
+                    state.gathered.push(batch.clone());
+                    gathers = true;
+                }
                 Do::Lag => {
-                    wake = state.lag(&self.member, &self.limits);
+                    (wake, nudge) = state.lag_now(&self.member, &self.limits);
                 }
                 Do::Hold => match &mut state.rows {
                     RowsState::Catching { held, .. } => held.push(batch.clone()),
@@ -785,6 +1562,9 @@ impl Conn {
                 }
             }
         }
+        if gathers {
+            self.gathering.notify_one();
+        }
         if wake {
             self.readable.notify_one();
         }
@@ -799,6 +1579,9 @@ impl Conn {
     pub(crate) fn begin_catching(&self, at: Revision) {
         let mut state = self.lock();
         if !state.closed && !state.ending {
+            // None is gathered but while live, and the catch-up holds them.
+            state.gathered.clear();
+            state.flushing = None;
             state.rows = RowsState::Catching { at, held: Vec::new(), lost: false };
         }
     }
@@ -871,16 +1654,25 @@ impl Conn {
         state.catch_up_unsent = state.catch_up_unsent.saturating_sub(count);
     }
 
-    /// One live piece of an open thread. Called with the thread's tail
+    /// Whether live pieces of a thread up to `upto` are gathered for this
+    /// line, which was not sent them yet: its tail is about to let them go.
+    pub(crate) fn waits_for(&self, thread: &ThreadId, upto: u64) -> bool {
+        self.lock().threads.get(thread).is_some_and(|cursor| cursor.open && cursor.waits && cursor.sent < upto)
+    }
+
+    /// One live piece of an open thread: `frame` as it is sent, `size` its
+    /// bytes in JSON, as its tail counts them. Called with the thread's tail
     /// locked. Never waits.
-    pub(crate) fn offer_piece(&self, thread: &ThreadId, seq: u64, frame: &Bytes, born: Instant) {
+    pub(crate) fn offer_piece(&self, thread: &ThreadId, seq: u64, frame: &Bytes, size: usize, born: Instant) {
         let mut wake = false;
         let mut nudge = false;
+        let mut gathers = false;
         {
             let mut state = self.lock();
             if state.closed || state.ending {
                 return;
             }
+            let now = Instant::now();
             let room = state.has_room(&self.limits);
             let Some(cursor) = state.threads.get(thread).copied() else {
                 return;
@@ -888,7 +1680,21 @@ impl Conn {
             if !cursor.open || cursor.sent >= seq {
                 return;
             }
-            if cursor.sent + 1 == seq && room {
+            if state.gathers(now) {
+                // Sent with those that follow, from the tail, joined.
+                if let Some(cursor) = state.threads.get_mut(thread) {
+                    cursor.waits = true;
+                }
+                state.pieces_wait = true;
+                state.pieces_waiting += 1;
+                state.piece_bytes_waiting += size;
+                if state.pieces_waiting >= GATHERED_PIECES_MOST || state.piece_bytes_waiting >= GATHERED_PIECE_BYTES_MOST {
+                    state.pieces_waiting = 0;
+                    state.piece_bytes_waiting = 0;
+                    nudge = true;
+                }
+                gathers = true;
+            } else if cursor.sent + 1 == seq && room {
                 if let Some(cursor) = state.threads.get_mut(thread) {
                     cursor.sent = seq;
                 }
@@ -897,14 +1703,18 @@ impl Conn {
                     kind: Kind::Pieces { thread: thread.clone(), after: seq - 1 },
                     born: Some(born),
                 });
+                state.sent_live(now);
                 wake = true;
             } else if !room {
-                wake = state.lag(&self.member, &self.limits);
+                (wake, nudge) = state.lag_now(&self.member, &self.limits);
             } else {
                 // It lacks earlier pieces: its own task sends them from
                 // the tail, this one among them.
                 nudge = true;
             }
+        }
+        if gathers {
+            self.gathering.notify_one();
         }
         if wake {
             self.readable.notify_one();
@@ -935,6 +1745,7 @@ impl Conn {
             let had = if cursor.sent == 0 && cursor.claim <= last { cursor.claim } else { cursor.sent };
             if let Some(cursor) = state.threads.get_mut(thread) {
                 cursor.claim = 0;
+                cursor.waits = false;
                 cursor.sent = had.max(last);
             }
             if last <= had {
@@ -959,7 +1770,15 @@ impl Conn {
                 if state.closed {
                     return None;
                 }
-                if !state.queue.is_empty() {
+                let limits = self.limits;
+                state.settle_screens(&limits);
+                state.writing = !state.queue.is_empty();
+                if state.queue.is_empty() {
+                    // It fell behind since the last write was looked at.
+                    if state.wants_catch_up(&self.limits) {
+                        self.nudge.notify_one();
+                    }
+                } else {
                     let mut out = Vec::new();
                     let mut taken = 0usize;
                     while out.len() < most {
@@ -974,10 +1793,12 @@ impl Conn {
                         };
                         taken += entry.bytes.len();
                         state.left_queue(&entry);
+                        if let Kind::Pip { thread, slot, picture: Some(seq) } = &entry.kind {
+                            state.screens.written(thread, slot, *seq);
+                        }
                         out.push(entry);
                     }
                     // Room was made: batches held behind a catch-up take it.
-                    let limits = self.limits;
                     state.drain(&self.member, &limits);
                     drop(state);
                     self.room.notify_waiters();
@@ -991,8 +1812,40 @@ impl Conn {
     /// After a write went out: whether the client, having been behind, is
     /// reading again and should be caught up.
     pub(crate) fn wants_catch_up(&self) -> bool {
-        let state = self.lock();
-        matches!(state.rows, RowsState::Behind { .. }) && state.bytes <= self.limits.low
+        self.lock().wants_catch_up(&self.limits)
+    }
+}
+
+/// While kept, no batch is queued for the line ([`Conn::hold_rows`]). Let
+/// go, those that waited go: gathered still, when it is not yet their time.
+/// Never let go with the line's `flush` held, which it takes.
+pub(crate) struct HeldRows(Arc<Conn>);
+
+impl Drop for HeldRows {
+    fn drop(&mut self) {
+        let conn = &self.0;
+        let (wake, behind, waits, later) = {
+            let mut state = conn.lock();
+            state.holds = state.holds.saturating_sub(1);
+            if state.holds > 0 || state.closed || state.ending {
+                return;
+            }
+            let wake = state.drain(&conn.member, &conn.limits);
+            (wake, matches!(state.rows, RowsState::Behind { .. }), !state.gathered.is_empty(), state.gathers(Instant::now()))
+        };
+        if wake {
+            conn.readable.notify_one();
+        }
+        if behind {
+            conn.nudge.notify_one();
+        }
+        if waits && later {
+            // Their time may have come while they were held, and what woke
+            // for it found nothing it could send: it is to look again.
+            conn.gathering.notify_one();
+        } else if waits && conn.flush(&conn.flush_turn(), MERGED_HARD_MOST, usize::MAX) {
+            conn.lock().sent_live(Instant::now());
+        }
     }
 }
 
@@ -1037,6 +1890,35 @@ impl Counts {
 
     pub(crate) fn get(counter: &AtomicU64) -> u64 {
         counter.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod deliverables_bound {
+    use super::*;
+
+    #[test]
+    fn a_slow_clients_deliverables_frames_collapse_into_one_that_says_anything_may_have_changed() {
+        let limits = Limits { frames: 4, bytes: 1 << 20, held: 16, low: 2 };
+        let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, limits);
+        let queued = |conn: &Conn| conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Deliverables)).map(|e| e.bytes.clone()).collect::<Vec<_>>();
+        assert!(conn.push_kept(Bytes::from_static(b"answer")));
+        for _ in 0..3 {
+            assert!(conn.push_deliverables(Bytes::from_static(b"frame"), || panic!("room is left")));
+        }
+        assert_eq!(queued(&conn).len(), 3);
+        // Full: however many more arrive, one frame stands for them all, and
+        // what must arrive stays.
+        for _ in 0..1_000 {
+            assert!(conn.push_deliverables(Bytes::from_static(b"frame"), || Bytes::from_static(b"any")));
+            let state = conn.lock();
+            assert!(state.queue.len() <= limits.frames, "{}", state.queue.len());
+            assert_eq!(state.bytes, state.queue.iter().map(|e| e.bytes.len()).sum::<usize>(), "the bytes counted are those queued");
+        }
+        assert_eq!(queued(&conn)[0], Bytes::from_static(b"any"));
+        assert_eq!(conn.lock().queue.front().map(|e| e.bytes.clone()), Some(Bytes::from_static(b"answer")));
+        conn.close();
+        assert!(!conn.push_deliverables(Bytes::from_static(b"frame"), || Bytes::from_static(b"any")), "a closed line takes nothing");
     }
 }
 
@@ -1117,6 +1999,297 @@ mod pip_bound {
         assert!(conn.push_pip_slot(&a, "ise_1", Bytes::from_static(b"sim1b")));
         assert_eq!(conn.pips_queued().len(), 3, "one waiting picture per source");
     }
+
+    fn words(thread: &ThreadId, app: &str) -> Arc<ScreenWords> {
+        let words = LiveScreenHeld { thread_id: thread.clone(), session_id: None, seq: 1, timestamp_ms: 0, active_app: Some(app.into()), last_action_label: None, url: None, ended: false };
+        Arc::new(ScreenWords { words, bytes: Bytes::from_static(b"words") })
+    }
+
+    fn screen(size: usize) -> ScreenPicture {
+        numbered(1, size)
+    }
+
+    fn numbered(seq: u64, size: usize) -> ScreenPicture {
+        ScreenPicture { frame: Arc::new(FeedFrame::Unknown), size, seq }
+    }
+
+    fn line(limits: Limits, open: &[&ThreadId]) -> Conn {
+        let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, limits);
+        for thread in open {
+            opened(&conn, thread);
+        }
+        conn
+    }
+
+    fn words_queued(conn: &Conn) -> usize {
+        conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::ScreenHeld { .. })).count()
+    }
+
+    /// What the writer takes next: each picture's source and number, and
+    /// `words` for what one shows.
+    async fn written(conn: &Conn) -> Vec<String> {
+        let taken = tokio::time::timeout(Duration::from_secs(5), conn.next(64, 1 << 20)).await.expect("something waits").expect("the line is open");
+        taken.iter().map(|e| match &e.kind { Kind::Pip { slot, picture, .. } => format!("{slot}#{}", picture.unwrap_or(0)), Kind::ScreenHeld { .. } => "words".into(), _ => "other".into() }).collect()
+    }
+
+    #[test]
+    fn pictures_held_back_stay_within_their_bounds_and_leave_the_queue() {
+        let limits = Limits { frames: 64, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        assert!(!conn.hold_screen(&a, "", &screen(10), &words(&a, "Safari")), "nothing is held back unless asked");
+        // One waits as the line turns slow: it goes, a live view's address does not.
+        assert!(conn.push_screen(&a, "", &screen(10), &words(&a, "Safari"), Bytes::from_static(b"a1")));
+        assert!(conn.push_pip_slot(&a, "live:ise_1", Bytes::from_static(b"url")));
+        assert!(conn.set_screens(true, vec![b.clone(), b.clone()]).is_empty());
+        assert_eq!(conn.pips_queued().len(), 1);
+        assert_eq!(conn.lock().bytes, 3, "and its bytes with it");
+        assert_eq!(conn.lock().screens.shown, std::slice::from_ref(&b));
+        // Packed before the line turned slow: refused.
+        assert!(!conn.push_screen(&a, "", &screen(10), &words(&a, "Safari"), Bytes::from_static(b"a2")));
+        assert!(!conn.hold_screen(&b, "", &screen(10), &words(&b, "Safari")), "asked for");
+
+        // Half the queue's bytes at most, the oldest let go; the words stay said.
+        for (slot, size) in [("one", 200), ("two", 200), ("three", 200), ("huge", 600)] {
+            assert!(conn.hold_screen(&a, slot, &screen(size), &words(&a, "Safari")));
+        }
+        let kept = |conn: &Conn| conn.screens_held().into_iter().map(|(_, slot, _)| slot).collect::<Vec<_>>();
+        assert_eq!(kept(&conn), ["two", "three"], "one too large is not kept, and lets none go");
+        assert_eq!(words_queued(&conn), 4);
+        for slot in ["one", "two", "three"] {
+            assert!(conn.hold_screen(&a, slot, &screen(200), &words(&a, "Safari")));
+        }
+        assert_eq!(kept(&conn), ["two", "three"]);
+        assert_eq!(words_queued(&conn), 4, "said already");
+        for n in 0..100 {
+            assert!(conn.hold_screen(&a, &format!("slot {n}"), &screen(1), &words(&a, "Safari")));
+        }
+        assert_eq!(conn.lock().screens.held.len(), HELD_SCREENS_MOST);
+        // A longer list than may be asked for is cut.
+        conn.set_screens(true, (10..60).map(thread).collect());
+        assert_eq!(conn.lock().screens.shown.len(), LIVE_SCREEN_THREADS_MOST);
+        // Closed, nothing of the thread is kept or waits; ended, nothing at all.
+        assert!(words_queued(&conn) > 0);
+        conn.lock().forget_screens(&a);
+        assert!(conn.lock().screens.held.is_empty());
+        assert_eq!(words_queued(&conn), 0);
+        assert_eq!(conn.pips_queued().len(), 1, "a live view's address is no picture");
+        assert_eq!(conn.lock().bytes, 3);
+        assert!(conn.hold_screen(&a, "", &screen(10), &words(&a, "Safari")));
+        conn.close();
+        assert!(conn.lock().screens.held.is_empty());
+        assert!(!conn.hold_screen(&a, "", &screen(10), &words(&a, "Safari")));
+    }
+
+    #[test]
+    fn a_released_picture_never_takes_a_newer_ones_place() {
+        let limits = Limits { frames: 8, bytes: 1 << 10, held: 16, low: 2 };
+        let a = thread(1);
+        let conn = line(limits, &[&a]);
+        let release = |conn: &Conn| {
+            conn.set_screens(true, Vec::new());
+            assert!(conn.hold_screen(&a, "", &screen(10), &words(&a, "Safari")));
+            let mut released = conn.set_screens(true, vec![a.clone()]);
+            assert_eq!(released.len(), 1);
+            released.remove(0)
+        };
+        let first = release(&conn);
+        assert!(conn.push_released(&first, Bytes::from_static(b"held")));
+        assert!(!conn.push_released(&first, Bytes::from_static(b"held")), "once");
+        assert_eq!(conn.pips_queued().len(), 1);
+        // A newer one went while it was packed.
+        let second = release(&conn);
+        assert!(conn.push_screen(&a, "", &numbered(2, 10), &words(&a, "Safari"), Bytes::from_static(b"newer")));
+        assert!(!conn.push_released(&second, Bytes::from_static(b"held")));
+        assert_eq!(conn.lock().queue.back().map(|e| e.bytes.clone()), Some(Bytes::from_static(b"newer")));
+        // Closed, held back again, or its screen gone, meanwhile.
+        let third = release(&conn);
+        conn.lock().forget_screens(&a);
+        assert!(!conn.push_released(&third, Bytes::from_static(b"held")));
+        let fourth = release(&conn);
+        conn.set_screens(true, Vec::new());
+        assert!(!conn.push_released(&fourth, Bytes::from_static(b"held")));
+        let fifth = release(&conn);
+        assert_eq!(conn.end_screen(None, ""), std::slice::from_ref(&a));
+        assert!(!conn.push_released(&fifth, Bytes::from_static(b"held")));
+        assert!(conn.pips_queued().is_empty());
+    }
+
+    #[tokio::test]
+    async fn words_dropped_with_a_backlog_are_said_again() {
+        let limits = Limits { frames: 8, bytes: 1 << 10, held: 16, low: 2 };
+        let a = thread(1);
+        let conn = line(limits, &[&a]);
+        conn.set_screens(true, Vec::new());
+        assert!(conn.hold_screen(&a, "", &screen(10), &words(&a, "Safari")));
+        assert!(conn.hold_screen(&a, "", &screen(10), &words(&a, "Mail")));
+        assert_eq!(words_queued(&conn), 1, "the last of a screen's");
+        conn.lock().lag(&conn.member, &limits);
+        assert_eq!(words_queued(&conn), 0);
+        // With no other picture: a screen at rest makes none.
+        assert_eq!(written(&conn).await, ["words"]);
+        assert!(conn.hold_screen(&a, "", &screen(10), &words(&a, "Mail")));
+        assert_eq!(words_queued(&conn), 0, "told of it");
+        assert_eq!(conn.lock().lagged, 0, "nor does it make the client fall behind");
+    }
+
+    /// Asked for once, a screen at rest makes no other picture: the one held
+    /// is owed until the writer takes it, through a stall and a full queue.
+    #[tokio::test]
+    async fn a_picture_asked_for_is_owed_until_it_is_written() {
+        let limits = Limits { frames: 8, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        conn.set_screens(true, Vec::new());
+        assert!(conn.hold_screen(&a, "one", &numbered(1, 300), &words(&a, "Safari")));
+        assert!(conn.hold_screen(&a, "two", &numbered(2, 200), &words(&a, "Mail")));
+        let released = conn.set_screens(true, vec![a.clone()]);
+        assert_eq!(released.iter().map(|r| r.slot.as_str()).collect::<Vec<_>>(), ["two", "one"], "the newest first");
+        assert_eq!(words_queued(&conn), 0, "what was said of them goes: they come");
+
+        // Others held back meanwhile count without them, and let none go.
+        for (slot, seq) in [("x", 3), ("y", 4)] {
+            assert!(conn.hold_screen(&b, slot, &numbered(seq, 250), &words(&b, "Notes")));
+        }
+        for n in 0..100 {
+            assert!(conn.hold_screen(&b, &format!("slot {n}"), &screen(1), &words(&b, "Notes")));
+        }
+        assert_eq!(conn.screens_held().iter().filter(|(thread, ..)| thread == &a).count(), 2);
+
+        conn.lock().unqueue(|kind| matches!(kind, Kind::ScreenHeld { .. }));
+        conn.lock().screens.held.retain(|held| held.thread == a);
+        // Queued, then dropped as the socket takes nothing: queued again.
+        for released in &released {
+            assert!(conn.push_released(released, Bytes::from(vec![0u8; released.picture.size])));
+        }
+        assert_eq!(conn.pips_queued().len(), 2);
+        conn.stalled();
+        assert!(conn.pips_queued().is_empty());
+        // No room for them: they wait for it.
+        assert!(conn.push_kept(Bytes::from(vec![0u8; 900])));
+        assert_eq!(written(&conn).await, ["other"]);
+        assert_eq!(written(&conn).await, ["two#2", "one#1"]);
+        // Written: owed no more, and nothing is left of them.
+        assert!(conn.lock().screens.held.is_empty());
+        conn.stalled();
+        assert!(conn.pips_queued().is_empty());
+
+        // Held back again, it is told of anew.
+        conn.set_screens(true, Vec::new());
+        assert!(conn.hold_screen(&a, "one", &numbered(5, 10), &words(&a, "Safari")));
+        assert_eq!(words_queued(&conn), 1);
+    }
+
+    /// A newer picture is owed in place of the one asked for.
+    #[tokio::test]
+    async fn a_newer_picture_is_owed_in_its_stead() {
+        let limits = Limits { frames: 8, bytes: 1 << 10, held: 16, low: 2 };
+        let a = thread(1);
+        let conn = line(limits, &[&a]);
+        conn.set_screens(true, Vec::new());
+        assert!(conn.hold_screen(&a, "", &numbered(1, 10), &words(&a, "Safari")));
+        let released = conn.set_screens(false, Vec::new());
+        assert!(conn.push_released(&released[0], Bytes::from_static(b"held")));
+        assert!(conn.push_kept(Bytes::from(vec![0u8; 900])));
+        assert!(!conn.push_screen(&a, "", &numbered(2, 20), &words(&a, "Safari"), Bytes::from_static(b"newer")), "no room now");
+        conn.stalled();
+        assert_eq!(written(&conn).await, ["other"]);
+        assert_eq!(written(&conn).await, ["#2"]);
+        // Any other live picture is dropped as ever.
+        assert!(conn.push_screen(&a, "", &numbered(3, 20), &words(&a, "Safari"), Bytes::from_static(b"third")));
+        conn.stalled();
+        assert!(conn.push_kept(Bytes::from_static(b"kept")));
+        assert_eq!(written(&conn).await, ["other"]);
+        assert!(conn.pips_queued().is_empty());
+    }
+
+    /// Words that wait of a picture that is held back no more would list it
+    /// as held after it came.
+    #[test]
+    fn words_that_wait_go_as_the_picture_is_held_back_no_more() {
+        let limits = Limits { frames: 64, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        let hold = || {
+            conn.set_screens(true, Vec::new());
+            for thread in [&a, &b] {
+                // Too large to keep: there are its words alone.
+                assert!(conn.hold_screen(thread, "", &screen(600), &words(thread, "Safari")));
+            }
+            assert_eq!(words_queued(&conn), 2);
+        };
+        hold();
+        assert!(conn.set_screens(true, vec![a.clone()]).is_empty());
+        assert_eq!(words_queued(&conn), 1, "asked for: the other's stay");
+        hold();
+        assert!(conn.set_screens(false, Vec::new()).is_empty());
+        assert_eq!((words_queued(&conn), conn.lock().bytes), (0, 0));
+        assert!(conn.lock().screens.held.is_empty());
+        hold();
+        conn.lock().forget_screens(&b);
+        assert_eq!(words_queued(&conn), 1, "closed");
+    }
+
+    /// What the client says it has is what it said last, bounded, and of the
+    /// threads it has open.
+    #[test]
+    fn what_a_client_says_it_has_is_not_given_back() {
+        let limits = Limits { frames: 64, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        let has = |thread: &ThreadId, seq: u64| LiveScreenReceived { thread_id: thread.clone(), session_id: None, seq, timestamp_ms: 0 };
+        // The picture its words are said of is numbered 1.
+        let back = |thread: &ThreadId| {
+            let back = conn.resume_screen(thread, "", &screen(10), &words(thread, "Safari")).is_some();
+            conn.lock().screens.held.clear();
+            back
+        };
+        conn.set_screens(true, vec![a.clone(), b.clone()]);
+        assert!(back(&a), "it said nothing");
+        conn.screens_received(vec![has(&a, 1), has(&b, 2)]);
+        assert!(!back(&a) && back(&b), "it has one, and another picture of the other");
+        conn.lock().forget_screens(&a);
+        assert_eq!(conn.lock().screens.received, [has(&b, 2)], "closed");
+        conn.set_screens(true, vec![a.clone(), b.clone()]);
+        assert!(back(&a));
+        conn.screens_received((0..100).map(|_| has(&b, 2)).chain([has(&a, 1)]).collect());
+        assert_eq!(conn.lock().screens.received.len(), LIVE_SCREENS_RECEIVED_MOST);
+        assert!(back(&a), "past the most it may say");
+        conn.screens_received(Vec::new());
+        assert!(conn.lock().screens.received.is_empty());
+        // Held back, it is told in words all the same: it may ask for it.
+        conn.screens_received(vec![has(&a, 1)]);
+        conn.set_screens(true, Vec::new());
+        assert!(!back(&a));
+        assert_eq!(words_queued(&conn), 1);
+    }
+
+    #[test]
+    fn a_screen_that_ends_is_held_back_no_more() {
+        let limits = Limits { frames: 64, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        // A line that holds none back keeps what waits: it is sent each.
+        assert!(conn.push_screen(&a, "ise_1", &screen(10), &words(&a, "Safari"), Bytes::from_static(b"a")));
+        assert!(conn.end_screen(None, "ise_1").is_empty());
+        assert_eq!(conn.pips_queued().len(), 1);
+
+        conn.set_screens(true, vec![b.clone()]);
+        for (thread, slot) in [(&a, ""), (&a, "ise_1")] {
+            assert!(conn.hold_screen(thread, slot, &screen(10), &words(thread, "Safari")));
+        }
+        assert!(conn.push_screen(&b, "", &screen(10), &words(&b, "Safari"), Bytes::from_static(b"b")));
+        assert_eq!(conn.end_screen(None, "ise_1"), std::slice::from_ref(&a));
+        assert!(conn.end_screen(Some(&b), "").is_empty(), "never told of");
+        assert!(conn.pips_queued().is_empty(), "what waited of it goes");
+        assert_eq!(conn.screens_held(), [(a.clone(), String::new(), 10)], "the desktop's of another thread stays");
+        assert_eq!(words_queued(&conn), 1);
+        // One that began again meanwhile is not said to be no more.
+        conn.push_screen_ended(&a, "", Bytes::from_static(b"ended"));
+        assert_eq!(conn.lock().queue.len(), 1);
+        conn.push_screen_ended(&a, "ise_1", Bytes::from_static(b"ended"));
+        assert_eq!(conn.lock().queue.len(), 2);
+    }
 }
 
 #[cfg(test)]
@@ -1176,7 +2349,7 @@ mod slow_lines {
         assert!(conn.push_kept(Bytes::from_static(b"catch-up rows")));
         conn.offer_rows(&Arc::new(Batch::empty(Revision(10), Revision(11))));
         conn.offer_rows(&Arc::new(Batch::empty(Revision(11), Revision(12))));
-        conn.offer_piece(&open, 8, &Bytes::from_static(b"piece 8"), Instant::now());
+        conn.offer_piece(&open, 8, &Bytes::from_static(b"piece 8"), 8, Instant::now());
         assert!(conn.push_pip(&open, Bytes::from_static(b"picture")));
 
         // The socket took nothing for `stall`.
@@ -1263,7 +2436,7 @@ mod slow_lines {
         // The catch-up fills the queue.
         assert!(conn.push_wait(Bytes::from_static(b"rows 1")).await);
         assert!(conn.push_wait(Bytes::from_static(b"rows 2")).await);
-        conn.offer_piece(&open, 6, &Bytes::from_static(b"piece 6"), Instant::now());
+        conn.offer_piece(&open, 6, &Bytes::from_static(b"piece 6"), 8, Instant::now());
         assert_eq!(rows_state(&conn), "catching", "the catch-up goes on: nothing lost");
         assert_eq!(conn.lock().lagged, 0);
         assert_eq!(conn.lock().threads[&open].sent, 5, "the piece is not counted as sent");
@@ -1363,7 +2536,7 @@ mod slow_lines {
         }
         // A live piece meanwhile leaves the rows as they are.
         conn.lock().threads.insert(thread(1), Cursor { open: true, wanted: true, sent: 1, ..Cursor::default() });
-        conn.offer_piece(&thread(1), 2, &Bytes::from(vec![0u8; 1 << 10]), Instant::now());
+        conn.offer_piece(&thread(1), 2, &Bytes::from(vec![0u8; 1 << 10]), 1 << 10, Instant::now());
         assert_eq!(rows_state(&conn), "draining");
         let froms = write_until_live(&conn, 100).await;
         assert_eq!(rows_state(&conn), "live");
@@ -1434,7 +2607,7 @@ mod slow_lines {
             assert!(conn.push_kept(Bytes::from_static(b"an answer")));
         }
         assert!(!conn.lock().has_room(&conn.limits));
-        conn.offer_piece(&open, 2, &Bytes::from_static(b"piece 2"), Instant::now());
+        conn.offer_piece(&open, 2, &Bytes::from_static(b"piece 2"), 8, Instant::now());
         assert_eq!(rows_state(&conn), "behind");
         assert_eq!(conn.lock().behind_from(), Some(Revision(13)));
         assert_eq!(queued_froms(&conn), [Revision(10), Revision(11), Revision(12)]);
@@ -1492,7 +2665,7 @@ mod slow_lines {
         assert_eq!(conn.lock().queue.len(), 48, "three quarters of 64");
         let answered = tokio::time::timeout(Duration::from_millis(50), conn.push_wait(Bytes::from_static(b"an answer"))).await;
         assert_eq!(answered.ok(), Some(true), "queued at once, not after the backlog");
-        conn.offer_piece(&open, 2, &Bytes::from_static(b"piece 2"), Instant::now());
+        conn.offer_piece(&open, 2, &Bytes::from_static(b"piece 2"), 8, Instant::now());
         assert_eq!(conn.lock().threads[&open].sent, 2, "a live piece is queued too");
         // The writer takes some: held batches take the room again, to three
         // quarters, and an answer still goes in at once.
@@ -1640,5 +2813,220 @@ mod terminal_budget {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         conn.close();
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.unwrap().unwrap(), Queued::Ended);
+    }
+}
+
+#[cfg(test)]
+mod gathering {
+    use super::*;
+    use futures_util::FutureExt;
+
+    const LIMITS: Limits = Limits { frames: 4, bytes: 1 << 20, held: 16, low: 1 << 20 };
+
+    /// A line on a slow link, caught up at 1, its live changes gathered for good once one went.
+    fn slow() -> Arc<Conn> {
+        let conn = Arc::new(Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, LIMITS));
+        conn.begin_catching(Revision(1));
+        conn.finish_catching();
+        conn.pace(Some(Slow { every: Duration::from_secs(3_600), packing: Packing { level: 6, ..Packing::default() } }));
+        conn
+    }
+
+    fn batch(from: u64) -> Arc<Batch> {
+        Arc::new(Batch::empty(Revision(from), Revision(from + 1)))
+    }
+
+    /// Where each batch queued starts.
+    fn queued(conn: &Conn) -> Vec<u64> {
+        conn.lock().queue.iter().filter_map(|e| match e.kind { Kind::Rows { from } => Some(from.0), _ => None }).collect()
+    }
+
+    #[test]
+    fn the_first_batch_goes_at_once_and_those_after_it_as_one() {
+        let conn = slow();
+        for from in 1..5 {
+            conn.offer_rows(&batch(from));
+        }
+        assert_eq!(queued(&conn), [1]);
+        conn.flush_gathered();
+        assert_eq!(queued(&conn), [1, 2], "2 to 5 as one");
+        conn.offer_rows(&batch(5));
+        assert_eq!(queued(&conn), [1, 2], "gathered again");
+        conn.pace(None);
+        assert_eq!(queued(&conn), [1, 2, 5]);
+        conn.offer_rows(&batch(6));
+        assert_eq!(queued(&conn), [1, 2, 5, 6]);
+    }
+
+    /// With no room for them the client is behind from the first gathered,
+    /// though it counts as having them.
+    #[test]
+    fn batches_gathered_with_no_room_for_them_are_what_it_is_behind_from() {
+        let conn = slow();
+        conn.offer_rows(&batch(1));
+        for from in 2..4 {
+            conn.offer_rows(&batch(from));
+        }
+        for _ in 0..3 {
+            conn.push_kept(Bytes::from_static(b"an answer"));
+        }
+        // Its first batch went out.
+        {
+            let mut state = conn.lock();
+            let entry = state.queue.pop_front().unwrap();
+            state.left_queue(&entry);
+        }
+        conn.push_kept(Bytes::from_static(b"an answer"));
+        conn.flush_gathered();
+        assert_eq!(conn.lock().behind_from(), Some(Revision(2)));
+        assert!(conn.lock().gathered.is_empty());
+        assert!(nudged(&conn));
+    }
+
+    /// While an answer read from the copy is packed, no batch goes, on a
+    /// line slow or no longer; and one that fell behind is not caught up.
+    #[test]
+    fn no_batch_goes_ahead_of_an_answer_being_packed() {
+        let conn = slow();
+        conn.offer_rows(&batch(1));
+        conn.offer_rows(&batch(2));
+        let held = conn.hold_rows(2).unwrap();
+        let second = conn.hold_rows(2).unwrap();
+        assert!(conn.hold_rows(2).is_none(), "as many as may be");
+        conn.flush_gathered();
+        conn.pace(None);
+        conn.offer_rows(&batch(3));
+        assert_eq!(queued(&conn), [1]);
+        drop(held);
+        assert_eq!(queued(&conn), [1], "one is packed still");
+        drop(second);
+        assert_eq!(queued(&conn), [1, 2], "2 and 3 as one");
+
+        let held = conn.hold_rows(1).unwrap();
+        conn.fall_behind();
+        assert!(!conn.wants_catch_up(), "a catch-up would go ahead of it");
+        drop(held);
+        assert!(conn.wants_catch_up());
+    }
+
+    fn nudged(conn: &Conn) -> bool {
+        conn.nudged().now_or_never().is_some()
+    }
+
+    /// The batches gathered while an answer was packed go though their time
+    /// came meanwhile, and a live piece began another spell of gathering.
+    #[tokio::test]
+    async fn batches_whose_time_came_while_an_answer_was_packed_are_not_left() {
+        let conn = slow();
+        conn.pace(Some(Slow { every: Duration::from_millis(100), packing: Packing::default() }));
+        let open = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        conn.lock().threads.insert(open.clone(), Cursor { open: true, wanted: true, sent: 1, ..Cursor::default() });
+        let task = tokio::spawn({
+            let conn = conn.clone();
+            async move {
+                loop {
+                    conn.gathered().await;
+                    conn.flush_gathered();
+                }
+            }
+        });
+        conn.offer_rows(&batch(1));
+        let held = conn.hold_rows(1).unwrap();
+        conn.offer_rows(&batch(2));
+        // Its time comes, and nothing may go yet.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(queued(&conn), [1]);
+        conn.offer_piece(&open, 2, &Bytes::from_static(b"piece 2"), 8, Instant::now());
+        assert!(conn.lock().gathers(Instant::now()), "another spell began");
+        drop(held);
+        let sent = async {
+            while queued(&conn) != [1, 2] {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), sent).await.expect("they go once the spell ends");
+        task.abort();
+    }
+
+    /// Too many gathered, with nothing queued: no write follows that would
+    /// see that the client is behind, so its own task is told at once.
+    #[test]
+    fn a_line_that_gathers_too_many_is_caught_up_though_nothing_is_queued() {
+        let conn = slow();
+        conn.offer_rows(&batch(1));
+        conn.lock().empty();
+        for from in 2..2 + LIMITS.held as u64 {
+            conn.offer_rows(&batch(from));
+        }
+        assert!(!nudged(&conn));
+        assert_eq!(conn.lock().behind_from(), None);
+        conn.offer_rows(&batch(2 + LIMITS.held as u64));
+        assert_eq!(conn.lock().behind_from(), Some(Revision(2)));
+        assert!(conn.lock().queue.is_empty());
+        assert!(conn.wants_catch_up() && nudged(&conn));
+    }
+
+    /// While a write is under way its end sees to a client that fell behind,
+    /// and one that falls behind just after that is seen to before the
+    /// writer waits.
+    #[test]
+    fn a_client_that_falls_behind_during_a_write_is_caught_up_after_it() {
+        let conn = slow();
+        conn.offer_rows(&batch(1));
+        assert_eq!(conn.next(16, 1 << 20).now_or_never().flatten().map(|taken| taken.len()), Some(1));
+        for from in 2..3 + LIMITS.held as u64 {
+            conn.offer_rows(&batch(from));
+        }
+        assert!(conn.wants_catch_up() && !nudged(&conn), "it takes nothing yet");
+        assert!(conn.next(16, 1 << 20).now_or_never().is_none(), "nothing to write");
+        assert!(nudged(&conn));
+    }
+
+    /// Batches are packed with the queue not locked: those that come
+    /// meanwhile go after them, and what is let go meanwhile is not queued.
+    #[test]
+    fn batches_being_packed_keep_their_place_or_are_let_go() {
+        let conn = slow();
+        for from in 1..4 {
+            conn.offer_rows(&batch(from));
+        }
+        let packed = |(batches, packing): (Vec<Arc<Batch>>, Option<Packing>)| Batch::merged(&batches, &conn.member, false, packing, MERGED_HARD_MOST, usize::MAX).unwrap();
+        let bytes = packed(conn.begin_flush().unwrap());
+        conn.pace(Some(Slow { every: Duration::ZERO, packing: Packing::default() }));
+        conn.lock().gather_until = None;
+        conn.offer_rows(&batch(4));
+        assert_eq!(queued(&conn), [1], "the one that came does not pass them");
+        assert!(conn.end_flush(bytes));
+        assert_eq!(queued(&conn), [1, 2]);
+        conn.flush_gathered();
+        assert_eq!(queued(&conn), [1, 2, 4]);
+
+        conn.lock().empty();
+        conn.offer_rows(&batch(5));
+        conn.lock().empty();
+        conn.lock().gather_until = Some(Instant::now() + Duration::from_secs(3_600));
+        conn.offer_rows(&batch(6));
+        let bytes = packed(conn.begin_flush().unwrap());
+        conn.offer_rows(&batch(7));
+        conn.fall_behind();
+        assert_eq!(conn.lock().behind_from(), Some(Revision(6)), "those being packed were not sent");
+        assert!(!conn.end_flush(bytes));
+        assert!(queued(&conn).is_empty());
+    }
+
+    /// Batches held behind a catch-up wait for an answer being packed too.
+    #[test]
+    fn batches_behind_a_catch_up_wait_for_an_answer_being_packed() {
+        let conn = slow();
+        conn.begin_catching(Revision(5));
+        for from in 5..8 {
+            conn.offer_rows(&batch(from));
+        }
+        let held = conn.hold_rows(1).unwrap();
+        conn.finish_catching();
+        assert!(queued(&conn).is_empty());
+        drop(held);
+        assert_eq!(queued(&conn), [5], "as one");
+        assert!(matches!(conn.lock().rows, RowsState::Live { at: Revision(8) }));
     }
 }

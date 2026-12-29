@@ -89,11 +89,30 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     EventKind::NodePaired,
     EventKind::NodeJoined,
     EventKind::NodeRemoteCommandsSet,
+    // When a device was paired, and what it was called: rare, and its row
+    // keeps no time of either. A device in use writes `device.seen` every
+    // few minutes, which would push both out of its newest events.
+    EventKind::DevicePaired,
+    EventKind::DeviceRenamed,
+    // And what a machine was called, for the same reason: one connected
+    // writes `node.seen` as often.
+    EventKind::NodeRenamed,
     // A scope's blanket approval for public card links, turned on or off:
     // rare, and what tells an *Always* given before the member set it
     // himself from one that still counts (the hub's `cards::keep_always`).
     // His "off" let go of, a very old *Always* would turn it on again.
     EventKind::CardPublicLinksSet,
+    // Who handed an item on last, when and with what words (the check-in's
+    // `last_handed_on_by`, `hub::last_hold`): a busy item's hand-on let go
+    // of, a worker's hand-back would read as placed by Hive. With it, what
+    // says the hold it told of is over: the item came back from its park
+    // (`hub::park_over`), or a wait went off it whole (`hub::outlived`).
+    // Without those, its note would place it again, or the hand-on's old
+    // words be said again. A few an item, and a purge scrubs their words
+    // all the same.
+    EventKind::ItemHeld,
+    EventKind::ItemWoken,
+    EventKind::WaitRemoved,
 ];
 
 /// Where compaction's walk over the rows' histories goes on from: the row

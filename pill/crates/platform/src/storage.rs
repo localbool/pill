@@ -514,7 +514,7 @@ pub mod windows {
     /// here reach it past `MAX_PATH`, as std's own do. Anything else is left
     /// as it is: a short path, a relative or drive-relative one, one that is
     /// verbatim already, a UNC share or a device path.
-    pub(super) fn long_path(path: &Path) -> Cow<'_, Path> {
+    pub(crate) fn long_path(path: &Path) -> Cow<'_, Path> {
         if path.as_os_str().encode_wide().count() < LONG_PATH {
             return Cow::Borrowed(path);
         }

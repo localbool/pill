@@ -260,6 +260,7 @@ async fn sandboxd(here: &Path) -> Sandboxd {
                     update: None,
                     tool_catalogs: Vec::new(),
                     threads_dir: None,
+                    home: None,
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
@@ -539,10 +540,15 @@ struct Setup {
     node_dir: PathBuf,
 }
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// Runs git as a person would: its output.
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -550,6 +556,13 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    sh(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    sh(at, &["config", "receive.autogc", "false"]);
 }
 
 fn commit(repo: &Path, name: &str, body: &str, message: &str) -> String {
@@ -600,7 +613,7 @@ async fn setup_with(name: &str, tweak: impl FnOnce(&mut Config)) -> Setup {
     let git = scratch.dir.join("git");
     std::fs::create_dir_all(&git).unwrap();
     let origin = git.join("origin.git");
-    sh(&git, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    init_bare(&origin);
     let dev = git.join("dev");
     sh(&git, &["clone", "-q", &format!("file://{}", origin.display()), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -1180,6 +1193,8 @@ async fn a_removed_thread_lets_its_unpushed_backups_go_and_keeps_what_was_publis
             new: backup.commit.clone(),
             at: s.clock.now(),
             any_branch: Some(false),
+            pusher_seen: false,
+            item_seen: false,
         })
         .unwrap();
     s.member.done("thread.remove", json!({ "thread": pushed }));

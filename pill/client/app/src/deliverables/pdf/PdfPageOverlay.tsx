@@ -21,6 +21,9 @@ import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fill
 import { FSHEET_INPUT } from "./PdfFormFieldSheet";
 import { NOTE_SIZE, PDF_OBJECT_WORDS, TEXT_LEADING, TEXT_PAD, boxOf, canMove, handlesOf, hasWords, objectWord, resized, shownHandles, stampMetrics, translated, typedWords, unsupportedChar, type PdfHandle, type PdfObject } from "./pdfObjects";
 import type { PdfFieldWidget, PdfFormField, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { activeLocale } from "../../i18n/store";
+import { t, t as tr } from "../../i18n/t";
 
 type Draft =
   | { kind: "ink"; points: Point[] }
@@ -32,18 +35,32 @@ type Draft =
 type Screen = { x: number; y: number; touch: boolean };
 
 export const PDF_OVERLAY_WORDS = {
-  hiddenRedactions: (n: number) => `Redact · ${n} ${n === 1 ? "area" : "areas"} not shown after the page change · applied on Save`,
-  edit: "Edit text",
-  editNote: "Edit",
-  duplicate: "Duplicate",
-  delete: "Delete",
-  markup: "Mark selected text",
-  highlight: "Highlight",
-  underline: "Underline",
-  strike: "Strike through",
-  copy: "Copy",
-  notSaved: ", not saved",
+  hiddenRedactions: (n: number) => t(n === 1 ? "deliverables.pdf.hiddenOne" : "deliverables.pdf.hiddenMany", { n: String(n) }),
+  get edit() { return t("deliverables.ed.editText"); },
+  get editNote() { return t("deliverables.edit"); },
+  get duplicate() { return t("deliverables.ed.duplicate"); },
+  get delete() { return t("deliverables.ed.delete"); },
+  get markup() { return t("deliverables.pdf.markSelectedText"); },
+  get highlight() { return t("deliverables.pdf.tool.highlight"); },
+  get underline() { return t("deliverables.ed.underline"); },
+  get strike() { return t("deliverables.pdf.tool.strike"); },
+  get copy() { return t("deliverables.copy"); },
+  get notSaved() { return t("deliverables.pdf.notSavedSaid"); },
 } as const;
+
+/** What a mark the file has is, read aloud; a kind with no word here is said as the PDF names it. */
+const MARK_KINDS = {
+  Highlight: "deliverables.pdf.tool.highlight",
+  Underline: "deliverables.ed.underline",
+  StrikeOut: "deliverables.pdf.tool.strike",
+  Text: "deliverables.pdf.tool.note",
+  FreeText: "deliverables.ed.text",
+  Ink: "deliverables.pdf.tool.ink",
+  Square: "deliverables.pdf.tool.box",
+  Line: "deliverables.ed.line",
+  Stamp: "deliverables.pdf.tool.stamp",
+} as const;
+const markKind = (subtype: string): string => (activeLocale() !== "en" && Object.hasOwn(MARK_KINDS, subtype) ? t(MARK_KINDS[subtype as keyof typeof MARK_KINDS]) : subtype);
 
 /** The floating bar's inks: Acrobat's first four (a highlighter's yellow, then green, blue and red). */
 const MARKUP_INKS = ["yellow", "green", "blue", "red"] as const;
@@ -817,7 +834,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
             const word = () => objectWord(op());
             const label = () => {
               const x = op();
-              return x.op === "note" ? `Note: ${x.contents}` : x.op === "text_box" ? `Text box: ${x.text}` : word()[0]!.toUpperCase() + word().slice(1);
+              return x.op === "note" ? t("deliverables.pdf.noteSays", { text: x.contents }) : x.op === "text_box" ? t("deliverables.pdf.textBoxSays", { text: x.text }) : word()[0]!.toUpperCase() + word().slice(1);
             };
             return (
               <div
@@ -841,7 +858,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
         </For>
         <For each={marks()}>
           {(a) => (
-            <div class="pdfe-mark" data-mark={a.id} data-selected={c.selected() === a.id ? "" : undefined} style={boxStyle(a.rect, size())} role="button" tabindex="0" aria-label={`${a.subtype} mark`} aria-pressed={c.selected() === a.id ? "true" : "false"} title={wordsOf(a) || undefined} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), c.setSelected(a.id))} />
+            <div class="pdfe-mark" data-mark={a.id} data-selected={c.selected() === a.id ? "" : undefined} style={boxStyle(a.rect, size())} role="button" tabindex="0" aria-label={t("deliverables.pdf.markOf", { kind: markKind(a.subtype) })} aria-pressed={c.selected() === a.id ? "true" : "false"} title={wordsOf(a) || undefined} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), c.setSelected(a.id))} />
           )}
         </For>
         {/* The file's own mark chosen: its quick actions over it (Edit for a note's or a text box's words, Delete). */}
@@ -854,17 +871,17 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                   class="pdfe-pop"
                   data-below={below() ? "" : undefined}
                   role="toolbar"
-                  aria-label={`${a().subtype} mark actions`}
+                  aria-label={t("deliverables.pdf.markActions", { kind: markKind(a().subtype) })}
                   ref={(el) => measurePop(el, setMarkPopH)}
                   style={{ left: `clamp(var(--pdfe-half,40px), ${pct((a().rect[0] + a().rect[2]) / 2, W())}, calc(100% - var(--pdfe-half,40px)))`, top: pct(below() ? a().rect[3] : a().rect[1], H()) }}
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   <Show when={a().editable && (a().subtype === "Text" || a().subtype === "FreeText")}>
-                    <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.editNote} title={`${PDF_OVERLAY_WORDS.editNote} (Enter)`} onClick={() => c.editWords(a().id)}>
+                    <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.editNote} title={t("deliverables.pdf.withEnter", { word: PDF_OVERLAY_WORDS.editNote })} onClick={() => c.editWords(a().id)}>
                       <Ic i="i-edit" class="pdfe-ic" />
                     </button>
                   </Show>
-                  <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={`${PDF_OVERLAY_WORDS.delete} (Del)`} onClick={() => c.deleteSelected()}>
+                  <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={t("deliverables.pdf.withDel", { word: PDF_OVERLAY_WORDS.delete })} onClick={() => c.deleteSelected()}>
                     <Ic i="i-trash" class="pdfe-ic" />
                   </button>
                 </div>
@@ -893,7 +910,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                     class="pdfe-sel-actions"
                     data-below={atTop() ? "" : undefined}
                     role="toolbar"
-                    aria-label={`${objectWord(op())} actions`}
+                    aria-label={t("deliverables.pdf.actionsOf", { what: objectWord(op()) })}
                     // Kept inside the page however near its edge the mark is (a margin note's actions never clip).
                     style={{
                       "--n": String((hasWords(op()) ? 1 : 0) + (canMove(op()) ? 1 : 0) + 1),
@@ -903,7 +920,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     <Show when={hasWords(op())}>
-                      <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.edit} title={`${PDF_OVERLAY_WORDS.edit} (Enter)`} onClick={() => c.editWords(o().oid)}>
+                      <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.edit} title={t("deliverables.pdf.withEnter", { word: PDF_OVERLAY_WORDS.edit })} onClick={() => c.editWords(o().oid)}>
                         <Ic i="i-text" class="pdfe-ic" />
                       </button>
                     </Show>
@@ -912,7 +929,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                         <Ic i="i-copy" class="pdfe-ic" />
                       </button>
                     </Show>
-                    <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={`${PDF_OVERLAY_WORDS.delete} (Del)`} onClick={() => c.deleteSelected()}>
+                    <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={t("deliverables.pdf.withDel", { word: PDF_OVERLAY_WORDS.delete })} onClick={() => c.deleteSelected()}>
                       <Ic i="i-trash" class="pdfe-ic" />
                     </button>
                   </div>
@@ -974,14 +991,17 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                   el.value = untrack(text);
                 };
                 type Box = HTMLInputElement | HTMLTextAreaElement;
-                /** The value on its way to the engine: the same one submitted again meanwhile waits for that answer. */
+                /**
+                 * The value on its way to the engine: the same one submitted again meanwhile waits for that answer, unless a
+                 * Revert took it back (nothing is on its way for the field then): that answer says nothing.
+                 */
                 let sending: { value: string; done: Promise<void> } | null = null;
                 const draftOf = (el: Box) => ({ stage: () => stageText(el), drop: () => void (el.value = untrack(text)), op: () => ({ op: "set_field" as const, name: f.name, value: el.value }), field: f.name });
                 const typedIn = (el: Box) => c.setDraft(el, sending || c.unstaged(f.name, el.value) ? draftOf(el) : null);
                 /** Submits what the field holds: its draft until the engine answers, and after only when nothing kept it. */
                 const stageText = (el: Box): Promise<void> | undefined => {
                   const value = el.value;
-                  if (sending?.value === value) return sending.done;
+                  if (sending?.value === value && c.filling(f.name) !== undefined) return sending.done;
                   // Nothing typed in it, only passed through: it may show an older value than the field's (typed in the
                   // field's other box on the page, answered or refused since), which is no entry. It shows the field's now.
                   // What it refused is tried again (Enter, or the field left), unless a newer value is on its way or
@@ -1047,7 +1067,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                       data-refused={refused()}
                       data-filled={filled()}
                       title={why()}
-                      aria-label={`${shownText() ? `${label}: ${shownText()}` : label}${why() ? PDF_OVERLAY_WORDS.notSaved : ""}`}
+                      aria-label={`${shownText() ? t("deliverables.list.is", { name: label, value: shownText() }) : label}${why() ? PDF_OVERLAY_WORDS.notSaved : ""}`}
                       aria-haspopup="dialog"
                       aria-expanded={editing() ? "true" : "false"}
                       style={style()}
@@ -1103,8 +1123,8 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
             data-kind={t.kind}
             // A note runs as its words do (the page round it is left to right); a text box as Save draws it, from the left.
             dir={t.kind === "note" ? "auto" : undefined}
-            aria-label={t.kind === "note" ? "Note" : "Text box"}
-            placeholder={t.kind === "note" ? "Note" : "Text"}
+            aria-label={t.kind === "note" ? tr("deliverables.pdf.tool.note") : tr("deliverables.ed.textBox")}
+            placeholder={t.kind === "note" ? tr("deliverables.pdf.tool.note") : tr("deliverables.ed.text")}
             style={typingLook(t)}
             rows={1}
             ref={(el) => {
@@ -1180,7 +1200,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                 <Ic i="i-copy" class="pdfe-ic" />
               </button>
               <span class="pdfe-pop-sep" aria-hidden="true" />
-              <div class="pdfe-pop-inks" role="radiogroup" aria-label="Colour">
+              <div class="pdfe-pop-inks" role="radiogroup" aria-label={t("deliverables.sheet.colour")}>
                 <For each={MARKUP_INKS}>
                   {(id) => {
                     const k = PDF_COLORS.find((x) => x.id === id)!;
@@ -1207,7 +1227,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
 
       <Show when={textTool() && chosenWords()}>
         <button type="button" class="pdfe-mark-words" onPointerDown={(e) => e.stopPropagation()} onClick={markWords}>
-          {tool() === "highlight" ? "Highlight" : tool() === "underline" ? "Underline" : "Strike through"}
+          {tool() === "highlight" ? t("deliverables.pdf.tool.highlight") : tool() === "underline" ? t("deliverables.ed.underline") : t("deliverables.pdf.tool.strike")}
         </button>
       </Show>
     </div>

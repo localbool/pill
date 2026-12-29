@@ -11,11 +11,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const R = await load("settings/resourceReach", { "@pill/sync": 'import { isEverywhere, tidy } from "../../../sync/src/reach";' });
 const T = await load("settings/tabs");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const RAW_ID = /\b[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{20,}\b/;
 
 test("reach.set names a resource by its id, the reach tidied as the record keeps it", () => {
@@ -95,6 +96,8 @@ test("a resource's row says how much of it is held, and its stock", () => {
   assert.equal(R.resourceUse({ at_once: 3, holders: [] }), "Free");
   assert.equal(R.resourceUse({ at_once: 3, holders: [{}, {}] }), "2 of 3 in use");
   assert.equal(R.resourceUse({ at_once: 2, stock: { amount: 40, unit: "GB" }, holders: [{}] }), "1 of 2 in use, 40 GB left");
+  // A plain number, as it was written before the words were said by key: no comma in it.
+  assert.equal(R.resourceUse({ at_once: 1, stock: { amount: 1500 }, holders: [] }), "Free, 1500 left");
   assert.equal(R.resourceUse({}), "Free", "a row with nothing said: free");
   // `at_once` lowered under its holders (`resource.update`): the true count, never clamped.
   assert.equal(R.resourceUse({ at_once: 2, holders: [{}, {}, {}] }), "3 of 2 in use");

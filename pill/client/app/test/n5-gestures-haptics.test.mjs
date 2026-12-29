@@ -11,10 +11,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -272,6 +273,68 @@ test("swipe back on a phone: the list's own dock comes in with it and is left cl
   }
 });
 
+test("swipe back on a phone: the row it was opened from is lit under the pane once the list is drawn, until the swipe is off the page, whichever way it ends", () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v };
+  try {
+    for (const how of ["landed", "held", "let go short", "refused", "cancelled", "overtaken", "undone", "undone mid-spring"]) {
+      const page = phoneDoc();
+      const row = { dataset: {} };
+      let drawn = false;
+      page.app.querySelector = (q) => (drawn && q === ':scope > .col li[data-row-id="thr_1"] > .row' ? row : null);
+      const lit = () => "txLeft" in row.dataset;
+      const frames = [];
+      if (how === "held") Object.assign(page.doc.defaultView, { location: { hash: "#/t" }, requestAnimationFrame: (fn) => frames.push(fn) });
+      const { said, off } = installOn(page, {
+        peekSide: () => true,
+        onPeek: (on) => ((drawn = on || drawn), page.onPeek(on)),
+        leftRow: () => "thr_1",
+        ...(how === "refused" ? { back: () => false } : {}),
+      });
+      page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 0));
+      assert.equal(lit(), false, "a finger down is no swipe");
+      page.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
+      assert.equal(lit(), true, `${how}: from the swipe's first frame, its list drawn`);
+      const to = how === "let go short" ? 50 : 205;
+      page.doc.fire("touchmove", touchEv("touchmove", to, 400, 300));
+      assert.equal(lit(), true);
+      if (how === "undone") off();
+      else {
+        page.doc.fire(how === "cancelled" ? "touchcancel" : "touchend", touchEv(how === "cancelled" ? "touchcancel" : "touchend", to, 400, 600));
+        assert.deepEqual([page.app.dataset.swbActive, lit()], ["settle", true], `${how}: while it springs`);
+        if (how === "undone mid-spring") off();
+        else if (how === "overtaken") page.doc.fire("touchstart", touchEv("touchstart", 200, 400, 620));
+        else page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
+        if (how === "held") {
+          assert.deepEqual([page.app.dataset.swbActive, lit()], ["hold", true], "and while its Back is on its way");
+          page.pane.isConnected = false;
+          frames.splice(0).forEach((f) => f());
+        }
+      }
+      assert.deepEqual([page.app.dataset.swbActive, row.dataset], [undefined, {}], `${how}: put out with the rest of it`);
+      assert.equal(said.back, ["landed", "held", "overtaken"].includes(how) ? 1 : 0, how);
+    }
+    // Back to any other screen, a screen with no row, and a question that throws: none lit, and the swipe goes on.
+    for (const [what, over, peeks] of [["no peek", { peekSide: () => false, leftRow: () => "thr_1" }, false], ["no row", { peekSide: () => true, leftRow: () => null }, true], ["a throw", { peekSide: () => true, leftRow: () => { throw new Error("x"); } }, true]]) {
+      const page = phoneDoc();
+      const row = { dataset: {} };
+      page.app.querySelector = () => row;
+      const { error } = console;
+      console.error = () => {};
+      try {
+        installOn(page, { onPeek: page.onPeek, ...over });
+        page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 0));
+        page.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
+      } finally {
+        console.error = error;
+      }
+      assert.deepEqual([row.dataset, page.app.dataset.swbActive], [{}, peeks ? "drag" : undefined], what);
+    }
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
 test("swipe back on a phone on its side: past a cutout the sheet still goes the window's whole width, so none of it is left at the edge", () => {
   for (const rtl of [false, true]) {
     const page = phoneDoc({ box: { left: 59, top: 0, width: 726, height: 390 }, wide: 844, rtl });
@@ -508,7 +571,7 @@ test("swipe back: a strip marked data-scroll-x keeps the touch only scrolled awa
   assert.equal(SB.mayStart(10, rtlStrip, doc, { getComputedStyle: () => ({ overflowX: "auto" }) }, true), false);
   assert.match(source("shell/swipeBack.ts"), /const KEEPS_TOUCH = `\$\{FIELDS\}, \[role="slider"\], \[data-sw="open"\], \[data-no-swipe-back\]`;/);
   // The shell's wiring: IM-3's Back and lock, and where Back goes (#45371): the list peeked only when it is Back's.
-  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek \}\)/);
+  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
 });
 
 test("swipe back's styles: the pane on the GPU, the phone's list peeking with a parallax under a scrim, right to left by the attribute, still under less motion", () => {
@@ -955,8 +1018,8 @@ test("swipe row's call sites: the sidebar's rows, Home's, Agent Activity's, a ro
     const s = source(p);
     assert.match(s, /full: \(\) => \(settled\(\) \? restore\(thread\(\)\) : snoozeFirst\(\)\)/, `${p}: a long swipe left snoozes, never settles`);
     assert.match(s, /const p = presets\(Date\.now\(\)\)\[0\];\s*if \(p && thread\(\)\) snoozeSaid\(\[thread\(\)\], p\.until, threadName\(\)\);/);
-    assert.match(s, /<SwipeLead thread=\{thread\(\)\} name=\{threadName\(\)\} pinned=\{pinnedNow\(\)\} row=\{t\(\)\} canRead=\{false\} \/>/);
-    assert.match(s, /const pinnedNow = \(\): boolean \| undefined => \(t\(\) \? t\(\)\?\.pinned === true : undefined\);/, `${p}: no Pin until the thread's row has come`);
+    assert.match(s, /<SwipeLead thread=\{thread\(\)\} name=\{threadName\(\)\} pinned=\{pinnedNow\(\)\} row=\{each\(\)\} canRead=\{false\} \/>/);
+    assert.match(s, /const pinnedNow = \(\): boolean \| undefined => \(each\(\) \? each\(\)\?\.pinned === true : undefined\);/, `${p}: no Pin until the thread's row has come`);
     assert.doesNotMatch(s, /settleSaid/, `${p}: no settle from an ask's row`);
   }
   assert.match(source("asks/MobileInbox.tsx"), /if \(t !== untrack\(tab\)\) hapticTick\(\);/);
@@ -1107,9 +1170,9 @@ async function loadAskCard() {
       release: "(a, p) => void globalThis.__held.delete(a + '/' + p)",
       refusedAsRewritten: "(a, p, why) => void globalThis.__held.set(a + '/' + p, { why })",
     },
-    "./noteWords": { NOTE_UPLOADING: '"Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
+    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
     "./askEditSend": { confirms: "(v) => !!v && (v.kind === 'yes' || v.kind === 'always')", flushEdits: "(...a) => globalThis.__flush(...a)", markGoing: "() => {}" },
-    "./refusal": { refusalWords: "(r) => String(r || 'refused')", isRewrittenRefusal: "(r) => /rewritten/.test(String(r))" },
+    "./refusalWords": { refusalWords: "(r) => String(r || 'refused')", isRewrittenRefusal: "(r) => /rewritten/.test(String(r))" },
     "./askNotes": { askNotesFor: "() => []", askNotesText: "() => ''", clearAskNotes: "() => {}" },
     "./lead": { noteWith: "(_v, n) => n", joinWords: "(a, b) => [a, b].filter(Boolean).join(' ')" },
     "./dictatedAnswer": { signAnswer: "(_d, value, note) => ({ value, note })" },
@@ -1326,9 +1389,9 @@ test("a draft's Send is felt as its yes goes out, before the hub answers; a warn
     "./askRow": "const answering = (_ids, p) => p;",
     "../ui": "const Ic = null, str = (v) => (v == null ? '' : String(v));",
     "./held": "const heldNow = () => ({}), heldOf = () => ({}), hold = () => {}, refusedAsRewritten = () => {};",
-    "./noteWords": 'const NOTE_UPLOADING = "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
+    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
     "./noteAttach": "const clearNoteCarried = () => {};",
-    "./refusal": "const REWRITTEN = 'rewritten', isRewrittenRefusal = (r) => /rewritten/.test(String(r));",
+    "./refusalWords": "const REWRITTEN = 'rewritten', isRewrittenRefusal = (r) => /rewritten/.test(String(r));",
     "./lead": "const noteWith = () => undefined;",
     "./dictatedAnswer": "const signAnswer = (_d, value, note) => ({ value, note });",
     "./expect": "const expectRev = () => ({});",
@@ -1431,7 +1494,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   assert.equal((view.match(/const end = await carried\([^\n]*\);\s*if \(end !== true\) return void stoppedCarry\(end\);/g) ?? []).length, 2, "both carries felt when refused");
   // Before a part with its own controls (`ensureActive`): refused, felt and said by that part; What changes? opened, neither
   // that part's answer nor any other goes.
-  assert.match(view, /const end = await carried\([^\n]*\);\s*\/\/[^\n]*\n\s*if \(end === "prompted"\) return ANSWER_EARLIER;\s*if \(!end\) return refuse\(/);
+  assert.match(view, /const end = await carried\([^\n]*\);\s*\/\/[^\n]*\n\s*if \(end === "prompted"\) return ANSWER_EARLIER\(\);\s*if \(!end\) return refuse\(/);
   assert.equal((view.match(/await carried\(/g) ?? []).length, 3, "no carry refused in silence");
 
   // An outward draft's Send whose edit is refused first (refused, rewritten under it, or lost: `save` says why) sends
@@ -1442,7 +1505,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   // Every way `save` refuses says why, so each is felt: the hub's refusal, a rewrite under it, a throw, a step refused.
   const saveFn = od.slice(od.indexOf("const save = async"), od.indexOf("const onSave = async"));
   assert.match(saveFn, /if \(step\.kind === "refuse"\) return \{ why: step\.why, rev: \{\} \};/);
-  assert.match(saveFn, /return \{ why: REWRITTEN, rev: \{\} \};/);
+  assert.match(saveFn, /return \{ why: REWRITTEN\(\), rev: \{\} \};/);
   assert.match(saveFn, /return \{ why: plainWords\(reason, "Edits not saved"\) \|\| "Edits not saved", rev: \{\} \};/);
   assert.match(saveFn, /\} catch \{\s*return \{ why: "Edits not saved", rev: \{\} \};/);
   assert.equal((saveFn.match(/why: ""/g) ?? []).length, 3, "only its three saved/skip paths say no why");
@@ -1464,7 +1527,7 @@ test("native haptics: iOS keeps its generators made and prepared and plays at on
   assert.match(swift, /PillLinks\.shared\.plugin = self\s*\/\/[^\n]*\n\s*warmHaptics\(\)/, "warmed on load");
   assert.match(swift, /@objc private func didBecomeActive\(_ note: Notification\) \{[^}]*\/\/[^\n]*\n\s*warmHaptics\(\)\s*\}/, "and on return to the front");
 
-  const kt = readFileSync(resolve(here, "../../../mobile/android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"), "utf8");
+  const kt = asEnglish(readFileSync(resolve(here, "../../../mobile/android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"), "utf8"));
   assert.match(kt, /@PluginMethod\s*fun hapticsSelection\(call: PluginCall\) \{\s*onMain \{\s*haptic\(HapticFeedbackConstants\.CLOCK_TICK\)/);
   assert.match(kt, /private fun onMain\(work: \(\) -> Unit\) \{\s*if \(Looper\.myLooper\(\) == Looper\.getMainLooper\(\)\) work\(\) else bridge\.executeOnMainThread \{ work\(\) \}/);
   const ktHaptics = kt.slice(kt.indexOf("fun hapticsImpact("), kt.indexOf("private fun haptic(constant: Int)"));
@@ -1633,7 +1696,7 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
       await sleep(16);
     }
     await sleep(60);
-    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh > .sh-back').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: p && new DOMMatrix(getComputedStyle(p).transform).m41, own: a.getAttribute('style'), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
+    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh [aria-label^=Back]').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: p && new DOMMatrix(getComputedStyle(p).transform).m41, own: a.getAttribute('style'), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
     assert.equal(mid.active, "drag", J(mid));
     assert.equal(mid.peek, "side", `Back goes to the list: it peeks (${J(mid)})`);
     assert.ok(Math.abs(mid.top - scrolled) <= 1, `the list peeks where it was scrolled, not at its top: ${J({ scrolled, mid })}`);
@@ -1651,7 +1714,7 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
     // Opened (and gone back from): read, and the unread mark let go.
     assert.notEqual(await app.run(`JSON.parse(localStorage.getItem('pill.seen.threads')).at[${J(tid)}]?.unread ?? false`), true);
     // The phone's list, a root: no Back left of the lockup (#53300), and nothing behind it, though Home was open before (#62368).
-    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh > .sh-back').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: false });
+    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh [aria-label^=Back]').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: false });
 
     // Thread A, then thread B: a swipe back never shows the list under it (Back goes to thread A, not the list): the
     // pane stays, the edge's pill says "‹ <thread A>", and let go, thread A at once.

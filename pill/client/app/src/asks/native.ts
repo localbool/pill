@@ -6,6 +6,8 @@
 import type { Row } from "@pill/sync";
 import { remoteWhat } from "../settings/remoteCommands";
 import { accessAskLabel, isFolderAccess } from "../settings/folderAccess";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -21,11 +23,15 @@ export function hasTruncated(part: Row | null | undefined): boolean {
 /**
  * Whether a part's blocks stand for its plain words: only on an ask the record raised itself, whose blocks it built
  * from those words, and only when none was cut. An agent's blocks never hide what its ask says; the record's never
- * hide what lies past a cut.
+ * hide what lies past a cut. A plugin's stand for them cut or not: its ask draws what was cut whole, from the words
+ * themselves, among what it folds away (`PluginAsk.tsx`).
  */
 export function nativeStructured(ask: Row | null | undefined, part: Row | null | undefined): boolean {
-  return Boolean(ask?.record_raised) && Array.isArray(part?.blocks) && (part!.blocks as unknown[]).length > 0 && !hasTruncated(part);
+  return Boolean(ask?.record_raised) && Array.isArray(part?.blocks) && (part!.blocks as unknown[]).length > 0 && (!hasTruncated(part) || pluginAsked(part) !== null);
 }
+
+/** The part, where it is one of the record's own asks to add or approve a plugin of the member's own: else null. */
+export const pluginPart = (ask: Row | null | undefined, part: Row): Row | null => (ask?.record_raised && pluginAsked(part) ? part : null);
 
 /** The command a change part carries for the member's yes, as the record writes it: its name and its arguments. */
 export function commandOf(part: Row): { name: string; args: Row } | null {
@@ -48,27 +54,42 @@ export function jobCommandWords(part: Row, words: string): { command: string; re
   return { command, rest: words.slice(command.length).replace(/^\n/, "") };
 }
 
-/** What a rule's or a role's change asks: a bundle's parts each say which they are. */
+/** The commands of an ask to add or approve one of the member's own plugins. */
+const PLUGIN_ADD = "integration.plugin_add";
+const PLUGIN_APPROVE = "integration.plugin_approve";
+
+/**
+ * Which of the two a part asks: to add a plugin of the member's own in test, or to approve one. Null for any other part.
+ * Its ask folds the plugin's technical details away (`PluginAsk.tsx`).
+ */
+export function pluginAsked(part: Row | null | undefined): "add" | "approve" | null {
+  const name = part ? commandOf(part)?.name : undefined;
+  return name === PLUGIN_ADD ? "add" : name === PLUGIN_APPROVE ? "approve" : null;
+}
+
+/** What a rule's, a role's or a plugin's change asks: a bundle's parts each say which they are. */
 const QUESTIONS: Record<string, string> = {
-  "rule.add": "Add this rule?",
-  "rule.edit": "Update this rule?",
-  "rule.remove": "Remove this rule?",
-  "role.create": "Create this role?",
-  "role.update": "Update this role?",
-  "role.remove": "Remove this role?",
+  get [PLUGIN_ADD]() { return t("inbox.q.addPlugin"); },
+  get [PLUGIN_APPROVE]() { return t("inbox.q.approvePlugin"); },
+  get "rule.add"() { return t("inbox.q.addRule"); },
+  get "rule.edit"() { return t("inbox.q.updateRule"); },
+  get "rule.remove"() { return t("inbox.q.removeRule"); },
+  get "role.create"() { return t("inbox.q.createRole"); },
+  get "role.update"() { return t("inbox.q.updateRole"); },
+  get "role.remove"() { return t("inbox.q.removeRole"); },
 };
 
 /**
  * The question a record's own change asks, where its command says it better than "Make this change?": a remote
  * command to run, a machine's remote commands (and threads, where the hub holds those back too, `remoteWhat`) to allow
- * or turn off, a rule or a role to add, change or remove, the folders agents
+ * or turn off, a rule or a role to add, change or remove, a plugin to add or approve, the folders agents
  * may use. Null for any other change.
  */
 export function changeQuestion(part: Row): string | null {
   const c = commandOf(part);
-  if (c?.name === "job.start") return "Run this command?";
-  if (c?.name === "node.remote_commands_configure") return `${c.args.enabled === false ? "Turn off" : "Allow"} ${remoteWhat()}?`;
-  if (c && isFolderAccess(c.name)) return "Change folder access?";
+  if (c?.name === "job.start") return t("inbox.q.run");
+  if (c?.name === "node.remote_commands_configure") return t(c.args.enabled === false ? "inbox.q.turnOff" : "inbox.q.allow", { what: remoteWhat() });
+  if (c && isFolderAccess(c.name)) return t("inbox.q.folder");
   return QUESTIONS[c?.name ?? ""] ?? null;
 }
 
@@ -83,24 +104,27 @@ function changeKind(part: Row): string | null {
 }
 
 const LABELS: Record<string, string> = {
-  "wiki.write": "Update wiki",
-  "connection.make": "Create integration",
-  "connection.update": "Update integration",
-  "routine.create": "Create routine",
-  "routine.update": "Update routine",
-  "rule.add": "Add rule",
-  "rule.edit": "Update rule",
-  "rule.remove": "Remove rule",
-  "role.create": "Create role",
-  "role.update": "Update role",
-  "role.remove": "Remove role",
-  "playbook.create": "Save playbook",
-  "playbook.update": "Save playbook",
-  "job.start": "Run command",
-  outcome: "Create outcome",
-  routine: "Create routine",
-  "project.create": "Create project",
-  project_setup: "Create project",
+  get "wiki.write"() { return t("inbox.do.updateWiki"); },
+  get "connection.make"() { return t("inbox.do.createIntegration"); },
+  get "connection.update"() { return t("inbox.do.updateIntegration"); },
+  get "routine.create"() { return t("inbox.do.createRoutine"); },
+  get "routine.update"() { return t("inbox.do.updateRoutine"); },
+  get "rule.add"() { return t("inbox.do.addRule"); },
+  get "rule.edit"() { return t("inbox.do.updateRule"); },
+  get "rule.remove"() { return t("inbox.do.removeRule"); },
+  get "role.create"() { return t("inbox.do.createRole"); },
+  get "role.update"() { return t("inbox.do.updateRole"); },
+  get "role.remove"() { return t("inbox.do.removeRole"); },
+  get "playbook.create"() { return t("inbox.do.savePlaybook"); },
+  get "playbook.update"() { return t("inbox.do.savePlaybook"); },
+  get "job.start"() { return t("inbox.do.run"); },
+  // Its title names the plugin: the button is what the yes does, alone.
+  get [PLUGIN_ADD]() { return t("inbox.do.addPlugin"); },
+  get [PLUGIN_APPROVE]() { return t("inbox.w.approve"); },
+  get outcome() { return t("inbox.do.createOutcome"); },
+  get routine() { return t("inbox.do.createRoutine"); },
+  get "project.create"() { return t("inbox.createProject"); },
+  get project_setup() { return t("inbox.createProject"); },
 };
 
 /** What the main button of a part says: what a yes does, else `fallback` ("Make it", "Approve"). */
@@ -110,43 +134,45 @@ export function primaryLabel(part: Row, fallback: string): string {
     const action = str(spec.action);
     if (action.startsWith("channel.send:")) {
       const does = str(spec.does);
-      if (does.startsWith("React")) return "Send reaction";
-      if (does.startsWith("Change the message")) return "Send the change";
-      return "Send message";
+      if (does.startsWith("React")) return t("inbox.do.reaction");
+      if (does.startsWith("Change the message")) return t("inbox.do.sendChange");
+      return t("inbox.do.sendMessage");
     }
-    if (action === "Run it once more") return "Run once more";
+    if (action === "Run it once more") return t("inbox.do.runOnce");
     return fallback;
   }
   if (str(spec.kind) !== "change") return fallback;
   const kind = changeKind(part);
   if (!kind) return fallback;
   if (kind === "memory") {
-    return (spec.of as Row).on ? "Turn memory on" : "Turn memory off";
+    return (spec.of as Row).on ? t("inbox.do.memoryOn") : t("inbox.do.memoryOff");
   }
-  if (kind === "wiki.pin") return commandOf(part)?.args.pinned === false ? "Unpin wiki doc" : "Pin wiki doc";
+  if (kind === "wiki.pin") return commandOf(part)?.args.pinned === false ? t("inbox.do.unpinWiki") : t("inbox.do.pinWiki");
   // Its title and question say what is allowed or turned off (`changeQuestion`): the button is the verb alone, so it
   // keeps one line beside Not now on a phone, and an Inbox row never says its title twice.
-  if (kind === "node.remote_commands_configure") return commandOf(part)?.args.enabled === false ? "Turn off" : "Allow";
+  if (kind === "node.remote_commands_configure") return commandOf(part)?.args.enabled === false ? t("inbox.do.turnOff") : t("inbox.w.allow");
   if (isFolderAccess(kind)) return accessAskLabel(commandOf(part)?.args);
   return LABELS[kind] ?? fallback;
 }
 
-const CATEGORIES: Array<[RegExp, string]> = [
-  [/^wiki\./, "Wiki"],
-  [/^connection\./, "Integration"],
-  [/^(routine\.|routine$)/, "Routine"],
-  [/^outcome$/, "Outcome"],
-  [/^rule\./, "Rule"],
-  [/^role\./, "Role"],
-  [/^playbook\./, "Playbook"],
-  [/^job\./, "Command"],
-  [/^(workspace|node|project)\.set_folder_access$/, "Folder access"],
-  [/^node\./, "Machine"],
-  [/^memory$/, "Memory"],
-  [/^(project\.create|project_setup)$/, "Project"],
+const CATEGORIES = (): Array<[RegExp, string]> => [
+  [/^wiki\./, t("inbox.cat.wiki")],
+  // One of the member's own, as its row in the Inbox calls it (`PLUGIN_ROW`).
+  [/^integration\.plugin_/, t("inbox.row.plugin")],
+  [/^(connection|integration)\./, t("inbox.cat.integration")],
+  [/^(routine\.|routine$)/, t("inbox.cat.routine")],
+  [/^outcome$/, t("inbox.w.outcome")],
+  [/^rule\./, t("inbox.cat.rule")],
+  [/^role\./, t("inbox.w.role")],
+  [/^playbook\./, t("inbox.cat.playbook")],
+  [/^job\./, t("inbox.cat.command")],
+  [/^(workspace|node|project)\.set_folder_access$/, t("inbox.cat.folder")],
+  [/^node\./, t("inbox.cat.machine")],
+  [/^memory$/, t("inbox.cat.memory")],
+  [/^(project\.create|project_setup)$/, t("inbox.w.project")],
 ];
 
-const category = (kind: string): string => CATEGORIES.find(([re]) => re.test(kind))?.[1] ?? "Setting";
+const category = (kind: string): string => CATEGORIES().find(([re]) => re.test(kind))?.[1] ?? t("inbox.cat.setting");
 
 /** A quiet word for what one of the record's own asks is about: none for any other ask. */
 export function categoryOf(ask: Row): string | null {
@@ -154,20 +180,20 @@ export function categoryOf(ask: Row): string | null {
   const parts = (ask.parts as Row[] | undefined) ?? [];
   for (const part of parts) {
     const spec = isObj(part.spec) ? part.spec : {};
-    if (str(spec.kind) === "approve" && str(spec.action).startsWith("channel.send:")) return "Message";
-    if (str(spec.kind) === "approve" && str(spec.action) === "Run it once more") return "Task";
-    if (str(spec.kind) === "connect") return "Account";
+    if (str(spec.kind) === "approve" && str(spec.action).startsWith("channel.send:")) return t("inbox.cat.message");
+    if (str(spec.kind) === "approve" && str(spec.action) === "Run it once more") return t("inbox.w.task");
+    if (str(spec.kind) === "connect") return t("inbox.cat.account");
     // The record's own choices: which integration a thread uses; a held routine kept held or turned off.
-    if (str(spec.kind) === "choice" && str(part.id) === "which") return "Integration";
+    if (str(spec.kind) === "choice" && str(part.id) === "which") return t("inbox.cat.integration");
     if (str(spec.kind) === "choice") {
       const ids = ((spec.options as Row[] | undefined) ?? []).map((o) => str(o.id)).sort().join(",");
-      if (ids === "off,wait") return "Routine";
+      if (ids === "off,wait") return t("inbox.cat.routine");
     }
     const kind = changeKind(part);
     if (!kind) continue;
     // A bundle of several kinds (a rule and the role that keeps it) is about none of them alone.
     const all = new Set(parts.map(changeKind).filter((k) => k !== null).map(category));
-    return all.size > 1 ? "Settings" : category(kind);
+    return all.size > 1 ? t("inbox.w.settings") : category(kind);
   }
   return null;
 }

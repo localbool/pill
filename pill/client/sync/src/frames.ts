@@ -8,6 +8,7 @@
 
 import { DICTATION_CHUNKED_AUDIO } from "./dictation.js";
 import type { ThreadSearchKind } from "./uiPrefs.js";
+import type { SecretKind } from "./vault.js";
 
 export const VERSION = 1;
 /** The oldest version of the frames this client still speaks; the hello says the range, the welcome the one picked. */
@@ -63,6 +64,12 @@ export const THREADS_PAGE_QUERY_MAX = 500;
  */
 export const TERMINAL_PTY = "terminal_pty";
 /**
+ * The feature a hub says when it reads a machine's clipboard for the owner (`terminal_clipboard_read`). Whether the
+ * machine's node does is on each of its terminals (`TerminalSessionInfo.clipboard_read`): it is asked for only where both
+ * say so.
+ */
+export const TERMINAL_CLIPBOARD = "terminal_clipboard";
+/**
  * The feature a hub says when a proposed project is a name, an icon and a team alone, and its yes makes nothing else. A
  * hub from before it also makes the sections its proposal holds (folders, gates, rules): a screen that draws the team
  * alone shows those too, and never confirms them unseen, unless the hub said this.
@@ -105,7 +112,57 @@ export const NOTICE_REF = "notice_ref";
  * machine its connection names, so the app names one only to a hub that did.
  */
 export const EXTENSION_PAIR_NODE = "extension_pair_node";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE];
+/**
+ * The feature a hub says when it sends an integration's sign-in back to the app's own page (`bounce_origin`) for a
+ * client the member made and for a program's own sign-in too. One that did not say so sends its loopback address there,
+ * so the page's address is shown, and asked for, only on a hub that did.
+ */
+export const INTEGRATION_CONNECTED_REDIRECT = "integration_connected_redirect";
+/**
+ * The feature that says how many open items of each project are in no outcome (the sidebar's "Other"), which a working
+ * set does not hold all of: every project's on a catch-up's first `caught_up`, then those that changed on each batch
+ * (`other_items`). A hub that did not say it sends none, and a screen counts what the device holds.
+ */
+export const OTHER_ITEM_COUNTS = "other_item_counts";
+/**
+ * The feature a hub says when it narrows a page of `items_page` to the items in no outcome (`no_outcome`). A hub that
+ * did not say so answers the whole project's: a screen asks it only of one that did (`Status.itemsPageNoOutcome`).
+ */
+export const ITEMS_PAGE_NO_OUTCOME = "items_page_no_outcome";
+/**
+ * The feature a hub says when it takes `deliverables` (a list of them came on screen, or left it) and tells the line that
+ * watches what changed in it. A hub that did not say so knows no such frame, so it is never sent one: the list there is
+ * read again on its timer alone.
+ */
+export const DELIVERABLES_WATCH = "deliverables_watch";
+/**
+ * The feature a hub says when it paces a line for a slow link once its client says it is on one (`pace`, and the hello's
+ * `low_bandwidth`): live changes gathered into fewer frames, smaller frames in a catch-up, everything deflated harder.
+ * Either is said only to a hub whose welcome said this.
+ */
+export const SLOW_LINK_TUNING = "slow_link_tuning";
+/**
+ * The hub takes a View (`spg_…`) as a reference: in `thread.send_attached`'s `refs`, as an inline chip and in
+ * `entities.resolve`. One that did not say so refuses a message that names one, so none is offered there.
+ */
+export const VIEW_REF = "view_ref";
+/**
+ * The feature a hub says when it can hold back the live pictures of screens (`cua_pip`, `integration_pip`) from a line on
+ * a slow link: only once its client asks for that (`Pace.defer_live_screens`), and then it says what they show in words
+ * (`live_screen_held`) until the client asks for a thread's (`Pace.live_screen_threads`). Asked only of a hub whose
+ * welcome said this and `slow_link_tuning`.
+ */
+export const CUA_FRAME_DEFERRAL = "cua_frame_deferral";
+/** The most threads a line may ask the live pictures of while the rest are held back (`Pace.live_screen_threads`). */
+export const LIVE_SCREEN_THREADS_MOST = 16;
+/** The most pictures a line may say its client has (`Pace.live_screens_received`). */
+export const LIVE_SCREENS_RECEIVED_MOST = 32;
+/**
+ * The feature a hub says when it keeps which machine a device runs on (`Device.node`, `device.set_node`). A hub that did
+ * not say so knows neither, so no link is shown or sent there.
+ */
+export const DEVICE_NODE_LINK = "device_node_link";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -357,6 +414,8 @@ export interface Hello {
   min_version?: number;
   max_version?: number;
   features?: string[];
+  /** The line is on a slow link (`Pace`): said here too, so the catch-up after the hello is paced for it. Only to a hub that said `slow_link_tuning` before. */
+  low_bandwidth?: boolean;
 }
 export interface View { t: "view"; project?: string | null }
 export interface Open { t: "open"; thread: string; have: number }
@@ -395,8 +454,8 @@ export type Get =
     }
   /** A page of notices, newest first, as `threads_page`. */
   | { t: "get"; req: number; what: "notices_page"; project?: string; home_only?: boolean; after?: string; limit?: number }
-  /** A page of open items a working set does not hold: `project`'s (Home's alone with `home_only`; every project's when neither), of `outcome` when named, in their order (`rank`, then the oldest made), each with its `item_thing` links. */
-  | { t: "get"; req: number; what: "items_page"; project?: string; home_only?: boolean; outcome?: string; after?: string; limit?: number }
+  /** A page of open items a working set does not hold: `project`'s (Home's alone with `home_only`; every project's when neither), of `outcome` when named (those in none with `no_outcome`, to a hub that said `items_page_no_outcome` alone), in their order (`rank`, then the oldest made), each with its `item_thing` links. */
+  | { t: "get"; req: number; what: "items_page"; project?: string; home_only?: boolean; outcome?: string; no_outcome?: boolean; after?: string; limit?: number }
   /** Open items by id (200 at most), each with its `item_thing` links: answered by `got`. */
   | { t: "get"; req: number; what: "items"; items: string[] }
   | { t: "get"; req: number; what: "folder"; node?: string | null; place?: string | null; project?: string | null; path: string; after?: string | null; limit?: number | null }
@@ -466,7 +525,9 @@ export type TerminalGet =
   | { t: "get"; req: number; what: "terminal_input"; node: string; terminal_id: string; viewer_id: string; seq: number; data_b64: string }
   | { t: "get"; req: number; what: "terminal_resize"; node: string; terminal_id: string; cols: number; rows: number }
   | { t: "get"; req: number; what: "terminal_close"; node: string; terminal_id: string }
-  | { t: "get"; req: number; what: "terminal_status"; node: string; terminal_id: string };
+  | { t: "get"; req: number; what: "terminal_status"; node: string; terminal_id: string }
+  /** The text on a machine's clipboard, for a control the owner pressed: never for anything a terminal printed. */
+  | { t: "get"; req: number; what: "terminal_clipboard_read"; node: string };
 export type UsageRangeName = "24h" | "7d" | "30d" | "90d" | "all";
 export type UsageRange = UsageRangeName | { custom: { from: number; to: number } };
 /** What the series is split by: a dim the rollups keep, or (read from the hub's events) a thread or an outcome. */
@@ -550,12 +611,31 @@ export interface UsageDim { id: number; kind: number; name: string; display?: st
 export interface Expect { row: RowRef; rev: Rev }
 export interface Cmd { t: "cmd"; id: string; name: string; args: Json; expect?: Expect[] }
 export interface Ping { t: "ping"; n: number }
+/** Whether the line is on a slow link now, to a hub that said `slow_link_tuning`: never answered. */
+export interface Pace {
+  t: "pace";
+  low_bandwidth: boolean;
+  /** While on a slow link, live pictures of screens are held back and said in words. Only to a hub that said `cua_frame_deferral`. */
+  defer_live_screens?: boolean;
+  /** The open threads whose pictures are sent all the same: all of them, each time. Only with `defer_live_screens`. */
+  live_screen_threads?: string[];
+  /** The newest picture this client has of each screen of those threads: one kept from a line before is sent again unless said here. */
+  live_screens_received?: LiveScreenReceived[];
+}
+/** A live picture this client has: by its number and its time, as a desktop's numbers begin again at 1 each time a thread takes one. */
+export interface LiveScreenReceived { thread_id: string; session_id?: string; seq: number; timestamp_ms: Millis }
 /**
  * The board on screen (`board.sub`), or none: while it is, the hub pushes the messages that change in `scope`
  * (`*`, `dev/`, `dev/hub`) as `board_frame`s, resuming after the seq `after` and, with `rev` (the revision of the
  * client's own read), every message changed after it too; and says which channels changed.
  */
 export interface BoardWatch { t: "board"; project?: string | null; scope?: string; after?: number; rev?: number }
+/**
+ * A list of deliverables on screen (`watch`), or none any more: while it is, the hub says which changed (`deliverables`).
+ * `project` absent: the whole workspace's, every project's and those outside projects. One scope a line. Only to a hub
+ * that said `DELIVERABLES_WATCH`.
+ */
+export interface DeliverablesWatch { t: "deliverables"; watch: boolean; project?: string }
 /** In place of a hello, from a screen with a pairing link: answered `paired`, then the line closes. */
 export interface PairAsk { t: "pair"; token: string; name: string; hub_key?: string; os?: string; client?: string }
 /**
@@ -578,7 +658,7 @@ export interface RegisterPushFrame {
 }
 /** This device takes no more pushes. */
 export interface UnregisterPushFrame { t: "unregister_push" }
-export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | BoardWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
+export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | Pace | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
 
 // ------------------------------------------------------------------ the hub's
 
@@ -613,10 +693,18 @@ export interface Rows {
   catch_up_total?: number;
   /** How many rows the part of a catch-up this frame starts sends: on each part's first `rows` frame only. */
   part_total?: number;
+  /** How many open items each project has in no outcome as of `to`, of those whose count this batch changed alone (0: none left). */
+  other_items?: Record<string, number>;
 }
 /** `part`: what is whole in a catch-up taken in parts. None: everything, and the catch-up is over. */
 export type Part = "core" | "first" | "threads";
-export interface CaughtUp { t: "caught_up"; rev: Rev; part?: Part }
+export interface CaughtUp {
+  t: "caught_up";
+  rev: Rev;
+  part?: Part;
+  /** How many open items each project has in no outcome as of `rev`, in place of all said before (one left out: none). On a catch-up's first `caught_up` alone. */
+  other_items?: Record<string, number>;
+}
 
 /**
  * The fields of a thread row a list draws: what a thread row holds when a
@@ -699,6 +787,16 @@ export interface HealthFrame { t: "health"; row: Row }
  * nowhere (not in the copy). The account's sign-in row says how it stands.
  */
 export interface SignInLink { t: "sign_in_link"; account: string; link: string; code?: string }
+/**
+ * An open thread's turn failed on an account its person must verify (`pill_proto::verification`): the address to do it
+ * at carries a one-time sign-in, so it is only for a thread this client has open, never kept, and offered until
+ * `expires_at`. `credentials_cleared`: the harness is signed out too.
+ */
+export interface VerificationRequiredFrame {
+  t: "verification_required"; thread: string; harness: string; reason: string; verification_url: string; credentials_cleared?: boolean; expires_at: Millis;
+}
+/** An open thread's verification stands no longer: a turn of it completed, or the account was signed in again. */
+export interface VerificationClearedFrame { t: "verification_cleared"; thread: string }
 /**
  * How the catchers of a sign-in's return stand (`OauthCaptureSaid`): `none`, `starting`, `listening`, `port_in_use`,
  * `unavailable` or `caught`; open, for a newer hub's.
@@ -802,6 +900,12 @@ export interface BoardGap { t: "board_gap"; project: string; rev: Rev; from: num
  */
 export interface BoardChanged { t: "board"; project: string; rev: Rev; channels: string[]; schedules?: boolean; tasks?: boolean }
 /**
+ * Deliverables or agents' pages of a watched scope changed at `rev`, in one place (`project` absent: outside projects).
+ * `deliverables`: those that changed, themselves or in a revision or a note, at most 64. `pages`: pages changed there.
+ * With neither, more changed than a frame names: anything in the scope watched may have.
+ */
+export interface DeliverablesChanged { t: "deliverables"; rev: Rev; project?: string; deliverables?: string[]; pages?: boolean }
+/**
  * A subscription provider the hub knows: how its accounts are reached and signed in (`oauth` through the hub,
  * `paste`), its plans, the models a new account serves by default, and whether its terms carry a risk notice.
  */
@@ -882,8 +986,8 @@ export type VaultUnlockAction = "card_fill" | "login_fill" | "totp" | "secret_en
 export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json; unlocked_until?: number | null; denied?: boolean; recovery_key?: string | null }
 /** The workspace row's `vault_lock` (`VaultLockSettings`): left out while no Vault password is on. */
 export interface VaultLockSettings { enabled: boolean; channels_may_unlock: boolean }
-/** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). */
-export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null }
+/** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). `secret_kind`: the item's, as the hub stamps it; none from an older hub. */
+export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null; secret_kind?: SecretKind | null }
 /** The Vault password's commands and what each carries, as `pill_proto::vault` has them. None is ever kept on the device (`ALWAYS_SECRET`). */
 export interface VaultPasswordCommands {
   "vault.lock_status": { settings_token?: string };
@@ -949,6 +1053,8 @@ export interface HarnessUpdatesGot { t: "harness_updates"; req: number; harness:
 export interface TerminalSessionInfo {
   id: string; node: string; cwd: string; shell: string; cols: number; rows: number; title?: string; program?: string;
   busy: boolean; exited: boolean; exit_code?: number; created_at: number; host_replies: boolean;
+  /** Its node reads its machine's clipboard for the owner; left out by a node or hub from before that. */
+  clipboard_read?: boolean;
 }
 /**
  * What happened in a terminal (`pill_proto::terminal::TerminalEventKind`): output (raw PTY bytes in base64, numbered by
@@ -971,6 +1077,8 @@ export interface TerminalOpenedGot { t: "terminal_opened"; req: number; session:
 export interface TerminalListedGot { t: "terminal_listed"; req: number; sessions: TerminalSessionInfo[]; notes?: TerminalNodeNote[] }
 export interface TerminalSubscribedGot { t: "terminal_subscribed"; req: number; session: TerminalSessionInfo }
 export interface TerminalStatusGot { t: "terminal_status"; req: number; session: TerminalSessionInfo }
+/** The text on a machine's clipboard, to the line that asked for it alone: kept nowhere, and in no log. */
+export interface TerminalClipboardGot { t: "terminal_clipboard"; req: number; text: string }
 export interface TerminalAckGot { t: "terminal_ack"; req: number }
 /** One event of a terminal this line watches: sent only to it, kept nowhere. */
 export interface TerminalEventFrame { t: "terminal_event"; node: string; terminal_id: string; event: TerminalEventKind }
@@ -981,6 +1089,17 @@ export interface CuaPipFrame {
   t: "cua_pip"; thread_id: string; seq: number; timestamp_ms: number; mime_type: string; width: number; height: number;
   data_base64: string; active_app?: string; last_action_label?: string; cursor?: Json;
 }
+/**
+ * A live screen of an open thread whose pictures the hub holds back from this line (`pill_proto::client::LiveScreenHeld`):
+ * what the newest shows, in words. `session_id`: the metered session whose screen it is; none, the desktop the thread
+ * drives. `seq` is the number of the picture the words were first said of: the one that comes once asked for has this
+ * number or a later one. `ended`: the screen is no more, nothing of it is held back, and there are no words.
+ */
+export interface LiveScreenHeldFrame {
+  t: "live_screen_held"; thread_id: string; session_id?: string; seq: number; timestamp_ms: Millis;
+  active_app?: string; last_action_label?: string; url?: string; ended?: boolean;
+}
+export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t" | "ended">;
 /** What a metered integration session is (`pill_proto::integration_sessions::IntegrationSessionKind`); open, for a newer one's. */
 export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
 export type IntegrationSessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
@@ -1036,15 +1155,15 @@ export interface Unknown { t: "unknown" }
 export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
-  | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
-  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
-  | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | Unknown;
+  | Pong | Bye | HealthFrame | SignInLink | VerificationRequiredFrame | VerificationClearedFrame | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
+  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
+  | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
 // ------------------------------------------------------------ reading, writing
 
 /** The fields of each frame, in the order the hub writes them. */
 export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>> = {
-  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features"],
+  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features", "low_bandwidth"],
   pair: ["token", "name", "hub_key", "os", "client"],
   secret_intake: ["op", "token", "hub_key", "label", "payload", "deny", "use_recovery_key"],
   view: ["project"],
@@ -1052,10 +1171,12 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   close: ["thread"],
   page: ["req", "thread", "before", "after", "around", "limit"],
   detail: ["req", "thread", "seq"],
-  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
+  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
+  pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads", "live_screens_received"],
   board: ["project", "scope", "after", "rev"],
+  deliverables: ["watch", "project"],
   focus: ["focused", "surface"],
   register_push: ["provider", "environment", "device_token", "push_public_key", "topic"],
   unregister_push: [],
@@ -1067,8 +1188,8 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   pair_waiting: ["request", "expires_at"],
   secret_intake_reply: ["ok", "spec", "kept", "error"],
   read_got: ["req", "answer"],
-  rows: ["from", "to", "reset", "changes", "slim", "catch_up_total", "part_total"],
-  caught_up: ["rev", "part"],
+  rows: ["from", "to", "reset", "changes", "slim", "catch_up_total", "part_total", "other_items"],
+  caught_up: ["rev", "part", "other_items"],
   behind: ["from"],
   done: ["id", "rev", "output", "again"],
   refused: ["id", "reason", "rejected"],
@@ -1086,6 +1207,8 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   bye: ["why", "reason", "to"],
   health: ["row"],
   sign_in_link: ["account", "link", "code"],
+  verification_required: ["thread", "harness", "reason", "verification_url", "credentials_cleared", "expires_at"],
+  verification_cleared: ["thread"],
   oauth_capture: ["account", "flow_id", "state", "port"],
   found: ["req", "found"],
   changes: ["req", "thread", "branch", "files", "additions", "deletions", "truncated", "notes"],
@@ -1095,6 +1218,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   board_frame: ["project", "rev", "from", "to", "msgs"],
   board_gap: ["project", "rev", "from", "to"],
   board: ["project", "rev", "channels", "schedules", "tasks"],
+  deliverables: ["rev", "project", "deliverables", "pages"],
   providers: ["req", "providers"],
   usage_dashboard: ["req", "view"],
   usage_tick: ["from", "watermark", "at", "deltas", "dims", "importing", "changed"],
@@ -1104,6 +1228,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   harness_sign_in: ["req", "harness", "nodes"],
   harness_updates: ["req", "harness", "nodes"],
   cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor"],
+  live_screen_held: ["thread_id", "session_id", "seq", "timestamp_ms", "active_app", "last_action_label", "url", "ended"],
   integration_pip: ["session_id", "thread_id", "kind", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "last_action_label", "url"],
   integration_session_frames: ["req", "session_id", "frames", "live_url", "live_url_seq"],
   integration_session_live_url: ["session_id", "thread_id", "seq", "live_url"],
@@ -1122,6 +1247,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   terminal_status: ["req", "session"],
   terminal_ack: ["req"],
   terminal_event: ["node", "terminal_id", "event"],
+  terminal_clipboard: ["req", "text"],
 };
 
 export const PIECE_FIELDS: readonly string[] = ["seq", "first", "at", "block", "open", "entry", "turn", "ask", "retract", "sent_seq"];

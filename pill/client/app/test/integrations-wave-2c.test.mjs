@@ -15,10 +15,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -89,6 +90,15 @@ test("Last error says a server not reached or a certificate not verified, never 
   assert.equal(row("its test failed: Could not reach Acme. Start it first.").line, "Could not reach Acme. Start it first.");
   assert.deepEqual(row("its test failed: could not reach Acme at http://10.0.0.5:8080"), { line: "Could not reach Acme at http://10.0.0.5:8080", details: "" });
   assert.equal(row("its test failed: ACME_URL gave connection refused").line, "Could not reach the server");
+  // The sentence left out was the one that said it: the fallback, never the vague words beside it alone.
+  for (const [said, line] of [
+    ["Something went wrong. Could not reach Acme (SSL_ERROR_SYSCALL).", "Could not reach the server"],
+    ["Something went wrong. Please check your setup. Could not reach Acme (SSL_ERROR_SYSCALL).", "Could not reach the server"],
+    ["Something went wrong. ACME_URL gave certificate verify failed.", "Could not verify the server's TLS certificate"],
+    ["Something went wrong (ConnectError).", "Could not reach the server"],
+  ]) assert.deepEqual(row(`its test failed: ${said}`), { line, details: said }, said);
+  // One left that still says it stays, whatever was left out beside it.
+  assert.equal(row("its test failed: Something went wrong. Could not reach Acme. Check ACME_URL.").line, "Something went wrong. Could not reach Acme.");
   // Any other failure keeps its words, a variable's name and all.
   for (const said of ["Check ACME_TOKEN (HTTP 401)", "Bad reply (ValueError)", "Check timed out after 30s"]) assert.equal(row(said).line, said);
   // A traceback or code alone: what kept it from its server, the whole under Details.
@@ -102,7 +112,7 @@ test("Last error says a server not reached or a certificate not verified, never 
     assert.ok(got.details.length > line.length, `the whole under Details: ${said}`);
   }
   // Any other failure with nothing plain in it: the fallback, as before.
-  for (const said of ['its test failed: {"message":"Bad credentials"}', "pill_node::integrations::probe failed", 'its test failed: {"code":401,"message":"connection refused"}']) assert.equal(row(said).line, C.HEALTH_ERROR_FALLBACK, said);
+  for (const said of ['its test failed: {"message":"Bad credentials"}', "pill_node::integrations::probe failed", 'its test failed: {"code":401,"message":"connection refused"}']) assert.equal(row(said).line, C.HEALTH_ERROR_FALLBACK(), said);
   assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, dojo), true);
   assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, "Could not reach DefectDojo"), false);
 });
@@ -302,7 +312,7 @@ test("a check that failed on its JSON is never said in the check's own terms: th
     const sheet = F.failureCopy(said, "Cloudflare did not accept the token.").summary;
     if (!plain) assert.equal(sheet, "Cloudflare did not accept the token.", said);
     const row = C.healthError({ last_health_error: said });
-    if (!plain) assert.equal(row, C.HEALTH_ERROR_FALLBACK, said);
+    if (!plain) assert.equal(row, C.HEALTH_ERROR_FALLBACK(), said);
     for (const line of [sheet, row]) assert.doesNotMatch(line, /JSON|tokenValid|authenticated|`/, said);
   }
 });
@@ -459,7 +469,7 @@ test("a Mac's permission check that failed in no words of its own says so, and C
 test("Design polish: a permission's state is on its row, and a check that failed never says it is not allowed", () => {
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const body = KINDS.slice(KINDS.indexOf("export function LocalKind"));
-  assert.match(body, /notInstalled\(\) \? "Install first" : allowed\(\)\[id\] \? "Allowed" : unknown\(\) \? AUTH_STATE_WORD\.unchecked : answered\(\) \? "Not allowed yet" : undefined/);
+  assert.match(body, /notInstalled\(\) \? \(notFound\(\) \? AUTH_STATE_WORD\.unchecked : "Install first"\) : allowed\(\)\[id\] \? "Allowed" : unknown\(\) \? AUTH_STATE_WORD\.unchecked : answered\(\) \? "Not allowed yet" : undefined/);
   assert.match(body, /if \(ready\(\) \|\| unknown\(\) \|\| notInstalled\(\)\) return "";/, "the fault's own way on stands alone, as Install & check does");
   // Review 2 m1: known only where the check passed or macOS refused it (driven in integrations-wave-b-setup.test.mjs).
   assert.match(body, /setAnswered\(a\.ok \|\| isPermissionReason\(a\.reason\)\);/);
@@ -476,7 +486,9 @@ test("Design polish: flat tone steps, 44px to a finger, and the code on one plat
   assert.match(rule("\n.um-int-code"), /--u-step: var\(--u-panel\);[\s\S]*border-radius: var\(--u-r-panel\);\s*background: var\(--u-control\);/);
   assert.match(CSS, /\.um-int-why > \.um-int-why-t,\s*\.um-int-code > \.u-btn \{[^}]*height: 44px;[^}]*background-clip: padding-box;/);
   assert.ok(CSS.indexOf(".um-int-why > .um-int-why-t,") > CSS.indexOf(".um-int-err-x :is(.um-int-why-t, .um-int-why-raw)"), "after the ground's background, which sets the clip back");
-  assert.match(source(`${DIR}/SetupKinds.tsx`), /<div class="um-int-code-m">/, "where it goes and how long it lasts, a fact on each edge");
+  assert.match(rule("\n.um-int-code:has(> .um-int-code-v)"), /padding: 16px;/, "even room round a code");
+  assert.match(rule("\n.um-int-code-wait"), /justify-content: space-between;/, "whom it waits on and how long it lasts, a fact on each edge");
+  assert.match(rule("\n.um-int-code-wait > .um-int-say"), /margin-inline-start: auto;/, "the clock keeps its edge while a pasted code is checked");
 });
 
 // ------------------------------------------------------------------ Uber: the companion added for a called-off sheet goes
@@ -527,7 +539,7 @@ test("a suggested integration whose profiles are all Unchecked is listed with it
 
 // ------------------------------------------------------------------ GitLab's device code and a QR's wayfinding
 
-test("GitLab's browser way signs in with a device code, and the code's wait sits at the foot as a QR's does", () => {
+test("GitLab's browser way signs in with a device code, and the code's wait is said once, beside its clock", () => {
   const gitlab = BUNDLED_MANIFESTS.find((m) => m.id === "dev.pill.gitlab");
   assert.ok(gitlab, "gitlab is bundled");
   assert.equal(gitlab.auth.providers.find((w) => w.id === "browser")?.flow, "device_code");
@@ -536,8 +548,12 @@ test("GitLab's browser way signs in with a device code, and the code's wait sits
   assert.equal(browser.oauth?.device_url, "https://{host}/oauth/authorize_device");
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const device = KINDS.slice(KINDS.indexOf("function DeviceKind"), KINDS.indexOf("// ---", KINDS.indexOf("function DeviceKind")));
-  assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/, "short at the foot: one line beside two buttons");
-  assert.match(device, /<Show when=\{phone\(\) && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/, "a phone says it under the code");
+  assert.match(device, /<div class="um-int-code-wait">\s*<Show when=\{working\(x\) && !paste\.sent\(\)\}>\s*<Wait>Waiting for \{who\}\.<\/Wait>\s*<\/Show>\s*\{lasts\(\)\}\s*<\/div>/, "whom it waits on, then how long it lasts, right under the address");
+  // Never at the foot, nor under the code on a phone, as well: a link with no code keeps those.
+  assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !found\(\)\.code && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/);
+  assert.match(device, /<Show when=\{phone\(\) && !found\(\)\.code && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/);
+  // The address is said whole for a code, which is typed on another device; a Link phrase is approved in its app.
+  assert.match(device, /const site = \(\) => \(link \? siteOf\(found\(\)\.url\) : pageOf\(found\(\)\.url\)\);/);
 });
 
 test("a QR's wayfinding is the manifest's own (`auth.scan_hint`), never one integration's words in the sheet", () => {

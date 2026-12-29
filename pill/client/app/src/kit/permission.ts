@@ -6,6 +6,9 @@
 // Never red: needing a permission is not a fault, so no word here carries the fault colour except "Can't be read" in
 // Files, the one place it uses it (spec 7.6). A Linux or Windows machine never reads a macOS word.
 
+import { t } from "../i18n/t";
+import { wordsBy } from "./wordsBy";
+
 export type PermissionKind = "macos_removable_volumes" | "macos_full_disk_access" | "macos_files_and_folders" | "os_denied" | "tccd_interrupted";
 export type PlaceStatus = "ready" | "needs_permission" | "unreadable" | "unmounted";
 export type PlaceKind = "home" | "internal" | "external" | "removable" | "network" | "folder";
@@ -55,21 +58,21 @@ export interface Machine {
 const isMac = (os: string) => /^mac/i.test(os.trim()) || os.trim().toLowerCase() === "darwin";
 const isWindows = (os: string) => /^win/i.test(os.trim());
 const leaf = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+const listed = (names: string[]) => (names.length < 2 ? names.join("") : t("common.kit.listLast", { list: names.slice(0, -1).join(t("common.kit.listComma")), last: names[names.length - 1]! }));
 
 /** The words of a place's state (ruling 18). */
-export const PLACE_WORDS = { ready: "Allowed", needs_permission: "Needs access", unreadable: "Can't be read", unmounted: "Not connected", checking: "Checking", unasked: "Not asked yet" } as const;
+export const PLACE_WORDS = wordsBy({ ready: "common.kit.perm.allowed", needs_permission: "common.kit.perm.needsAccess", unreadable: "common.kit.perm.cantRead", unmounted: "common.kit.perm.notConnected", checking: "common.kit.perm.checking", unasked: "common.kit.perm.notAsked" });
 /** The words of a computer use permission (ruling 18). */
-export const CUA_WORDS = { granted: "Granted", needed: "Needed", not_granted: "Not granted", checking: "Checking", restart: "Restart required", signed_in: "Signed in", not_found: "Not found" } as const;
+export const CUA_WORDS = wordsBy({ granted: "common.kit.perm.granted", needed: "common.kit.perm.needed", not_granted: "common.kit.perm.notGranted", checking: "common.kit.perm.checking", restart: "common.kit.perm.restart", signed_in: "common.kit.perm.signedIn", not_found: "common.kit.perm.notFound" });
 
 /** A drive's or a folder's kind, as its row's second line says it while it can be read. */
 export function placeKindWords(kind: PlaceKind | string | undefined, os: string): string {
-  if (kind === "home") return "Home folder";
-  if (kind === "internal") return isMac(os) ? "This Mac's disk" : isWindows(os) ? "System drive" : "System disk";
-  if (kind === "removable") return "USB drive";
-  if (kind === "network") return "Network drive";
-  if (kind === "folder") return "Pill can read this folder";
-  return "External drive";
+  if (kind === "home") return t("common.kit.perm.home");
+  if (kind === "internal") return isMac(os) ? t("common.kit.perm.macDisk") : isWindows(os) ? t("common.kit.perm.systemDrive") : t("common.kit.perm.systemDisk");
+  if (kind === "removable") return t("common.kit.perm.usb");
+  if (kind === "network") return t("common.kit.perm.network");
+  if (kind === "folder") return t("common.kit.perm.canRead");
+  return t("common.kit.perm.external");
 }
 
 /** The icon of a place by its kind: the house, a drive, a USB drive, a network drive, a folder. */
@@ -104,40 +107,40 @@ export function placeSays(p: Place, m: Machine): PermissionSays {
   const mac = isMac(os);
   const app = (p.permission_subject ?? "").trim() || "pill-node";
   const icon = placeIcon(p.kind);
-  const again: Press = { label: "Check again", name: `Check ${p.name} again`, busy: PLACE_WORDS.checking };
+  const again: Press = { label: t("common.kit.perm.checkAgain"), name: t("common.kit.perm.checkAgainName", { name: p.name }), busy: PLACE_WORDS.checking };
   if (p.busy) return { word: PLACE_WORDS.checking, stands: false, icon, line: placeKindWords(p.kind, os), text: "", steps: [], press: again };
   if (p.status === "ready") return { word: PLACE_WORDS.ready, stands: false, icon, line: placeKindWords(p.kind, os), text: "", steps: [] };
   if (p.status === "unmounted")
-    return { word: PLACE_WORDS.unmounted, stands: true, icon: "i-plug", line: `${p.name} is not connected`, text: `Plug it into ${m.name}, then check again.`, steps: [], press: again };
+    return { word: PLACE_WORDS.unmounted, stands: true, icon: "i-plug", line: t("common.kit.perm.gone", { name: p.name }), text: t("common.kit.perm.goneText", { machine: m.name }), steps: [], press: again };
   if (p.status === "unreadable") {
     const net = p.kind === "network";
     return {
       word: PLACE_WORDS.unreadable,
       stands: true,
       icon,
-      line: net ? `${p.name} did not answer` : `${p.name} could not be read`,
-      text: net ? `${p.name} did not answer. Check the network on ${m.name}, then check again.` : `${p.name} could not be read. Check that the drive is connected and working, then check again.`,
+      line: net ? t("common.kit.perm.silent", { name: p.name }) : t("common.kit.perm.unread", { name: p.name }),
+      text: net ? t("common.kit.perm.silentText", { name: p.name, machine: m.name }) : t("common.kit.perm.unreadText", { name: p.name }),
       steps: [],
       fault: true,
       press: again,
     };
   }
   // Needs access: a lock, never red.
-  const first = `Open System Settings on ${m.name}.`;
+  const first = t("common.kit.perm.openOn", { machine: m.name });
   const base = { word: PLACE_WORDS.needs_permission, stands: true, icon: "i-lock", press: again };
   const kind = p.permission_kind ?? "";
   if (mac && kind === "macos_removable_volumes")
-    return { ...base, line: "Turn on Removable Volumes under Files and Folders to let Pill read this drive", text: `Allow ${app} to read removable drives on ${m.name}.`, steps: [first, "Go to Privacy & Security, then Files and Folders.", `Under ${app}, turn on Removable Volumes.`] };
+    return { ...base, line: t("common.kit.perm.volumesLine"), text: t("common.kit.perm.volumesText", { app, machine: m.name }), steps: [first, t("common.kit.perm.goFolders"), t("common.kit.perm.volumesUnder", { app })] };
   if (mac && kind === "macos_files_and_folders") {
     const what = p.denied?.length ? listed(p.denied.map((d) => leaf(d.path))) : leaf(p.path || p.name);
-    return { ...base, line: `Turn on ${what} under Files and Folders to let Pill read it`, text: `Allow ${app} to read ${what} on ${m.name}.`, steps: [first, "Go to Privacy & Security, then Files and Folders.", `Under ${app}, turn on ${what}.`] };
+    return { ...base, line: t("common.kit.perm.foldersLine", { what }), text: t("common.kit.perm.foldersText", { app, what, machine: m.name }), steps: [first, t("common.kit.perm.goFolders"), t("common.kit.perm.foldersUnder", { app, what })] };
   }
-  if (mac && kind === "macos_full_disk_access") return { ...base, line: "Turn on Full Disk Access to let Pill read it", text: `Give ${app} Full Disk Access on ${m.name}.`, steps: [first, "Go to Privacy & Security, then Full Disk Access.", `Turn on ${app}.`] };
+  if (mac && kind === "macos_full_disk_access") return { ...base, line: t("common.kit.perm.diskLine"), text: t("common.kit.perm.diskText", { app, machine: m.name }), steps: [first, t("common.kit.perm.goDisk"), t("common.kit.perm.turnOn", { app })] };
   // Ruling 17: "Needs access" in both places, though macOS has not answered.
-  if (mac && kind === "tccd_interrupted") return { ...base, line: "macOS has not answered yet", text: `macOS did not say whether this can be read. Check again. If it keeps happening, restart ${m.name}.`, steps: [] };
-  if (isWindows(os)) return { ...base, line: "The account Pill runs under is not allowed to read this", text: `Windows did not let Pill read ${p.name} on ${m.name}. Give this account access to the drive, or sign in to the share, then check again.`, steps: [] };
+  if (mac && kind === "tccd_interrupted") return { ...base, line: t("common.kit.perm.quietLine"), text: t("common.kit.perm.quietText", { machine: m.name }), steps: [] };
+  if (isWindows(os)) return { ...base, line: t("common.kit.perm.accountLine"), text: t("common.kit.perm.windowsText", { name: p.name, machine: m.name }), steps: [] };
   // `os_denied`, a macOS kind on another system, or no kind at all: the account's own permissions.
-  return { ...base, line: "The account Pill runs under is not allowed to read this", text: `The account Pill runs under on ${m.name} is not allowed to read ${p.path || p.name}. Change the folder's permissions or the drive's mount options, then check again.`, steps: [] };
+  return { ...base, line: t("common.kit.perm.accountLine"), text: t("common.kit.perm.accountText", { machine: m.name, path: p.path || p.name }), steps: [] };
 }
 
 /** A computer use permission, as the machine reports it. */
@@ -147,13 +150,13 @@ export interface CuaPermission {
 }
 
 /** The computer use permissions: their names, what each is for, and what the member does about one on a Mac. */
-export const CUA_PERMISSIONS: Readonly<Record<string, { name: string; what: string; need?: boolean; press?: "open" | "allow"; how?: string }>> = {
-  accessibility: { name: "Accessibility", what: "For clicking, typing and reading windows", need: true, press: "open" },
-  screen_recording: { name: "Screen Recording", what: "For seeing the screen", need: true, press: "open" },
-  automation: { name: "Automation", what: "For faster app actions, like switching apps", press: "allow" },
-  full_disk_access: { name: "Full Disk Access", what: "For files macOS protects, like Documents", press: "open" },
-  desktop_session: { name: "Desktop session", what: "For reaching the screen, mouse and keyboard", need: true, how: "Run Pill in a signed-in Windows desktop" },
-  administrator_apps: { name: "Administrator apps", what: "For controlling apps that run as administrator", how: "Run Pill as administrator to control them" },
+export const CUA_PERMISSIONS: Readonly<Record<string, { readonly name: string; readonly what: string; need?: boolean; press?: "open" | "allow"; readonly how?: string }>> = {
+  accessibility: Object.assign(wordsBy({ name: "common.kit.perm.access.name", what: "common.kit.perm.access.what" }), { need: true, press: "open" as const }),
+  screen_recording: Object.assign(wordsBy({ name: "common.kit.perm.screen.name", what: "common.kit.perm.screen.what" }), { need: true, press: "open" as const }),
+  automation: Object.assign(wordsBy({ name: "common.kit.perm.automation.name", what: "common.kit.perm.automation.what" }), { press: "allow" as const }),
+  full_disk_access: Object.assign(wordsBy({ name: "common.kit.perm.disk.name", what: "common.kit.perm.disk.what" }), { press: "open" as const }),
+  desktop_session: Object.assign(wordsBy({ name: "common.kit.perm.desktop.name", what: "common.kit.perm.desktop.what", how: "common.kit.perm.desktop.how" }), { need: true }),
+  administrator_apps: wordsBy({ name: "common.kit.perm.admin.name", what: "common.kit.perm.admin.what", how: "common.kit.perm.admin.how" }),
 };
 
 /**
@@ -176,7 +179,7 @@ export function cuaSays(p: CuaPermission, m: Machine, on = true): PermissionSays
   if (win) return { ...base, line: k.how ?? k.what, word: p.id === "desktop_session" ? CUA_WORDS.not_found : k.need ? CUA_WORDS.needed : CUA_WORDS.not_granted, stands, icon: stands ? "i-lock" : "i-minus" };
   if (p.state === "unknown" && k.need) return { ...base, word: CUA_WORDS.checking, stands: false, icon: "i-minus" };
   const open = k.press === "open" || p.state !== "unknown";
-  const press: Press = open ? { label: "Open System Settings", name: `Open System Settings for ${k.name}`, after: "Opened" } : { label: "Allow", name: `Allow ${k.name}`, after: "Asked" };
+  const press: Press = open ? { label: t("common.kit.perm.openSettings"), name: t("common.kit.perm.openSettingsFor", { name: k.name }), after: t("common.kit.perm.opened") } : { label: t("common.allow"), name: t("common.kit.perm.allowName", { name: k.name }), after: t("common.kit.perm.asked") };
   return { ...base, word: k.need ? CUA_WORDS.needed : CUA_WORDS.not_granted, stands, icon: stands ? "i-lock" : "i-minus", press };
 }
 
@@ -187,8 +190,8 @@ export function cuaSays(p: CuaPermission, m: Machine, on = true): PermissionSays
 export function leadLine(m: Machine, subject?: string | null): string {
   if (!isMac(m.os ?? "")) return "";
   const name = (subject ?? "").trim();
-  if (!name) return `System Settings opens on ${m.name}.`;
-  return m.here ? `In System Settings, turn on ${name}.` : `In System Settings on ${m.name}, turn on ${name}.`;
+  if (!name) return t("common.kit.perm.leadOpens", { machine: m.name });
+  return m.here ? t("common.kit.perm.leadHere", { app: name }) : t("common.kit.perm.leadOn", { machine: m.name, app: name });
 }
 
 // ── What is pressed in System Settings, by macOS version ──
@@ -197,11 +200,11 @@ export function leadLine(m: Machine, subject?: string | null): string {
 export type MacPermission = "notifications" | "screen_recording" | "accessibility" | "full_disk_access";
 
 /** Each by what it lets Pill do: macOS has renamed Accessibility twice in a year, and what it does has not changed. */
-export const MAC_PERMISSIONS: Readonly<Record<MacPermission, { name: string; line: string; icon: string }>> = {
-  notifications: { name: "Send notifications", line: "To tell you when an agent is waiting on you", icon: "i-bubble" },
-  screen_recording: { name: "See the screen", line: "To read what your apps show", icon: "i-eye" },
-  accessibility: { name: "Click and type", line: "To use your apps for you", icon: "i-pick" },
-  full_disk_access: { name: "Open protected files", line: "To reach Documents, Messages and Mail", icon: "i-folder" },
+export const MAC_PERMISSIONS: Readonly<Record<MacPermission, { readonly name: string; readonly line: string; icon: string }>> = {
+  notifications: Object.assign(wordsBy({ name: "common.kit.perm.notify.does", line: "common.kit.perm.notify.why" }), { icon: "i-bubble" }),
+  screen_recording: Object.assign(wordsBy({ name: "common.kit.perm.screen.does", line: "common.kit.perm.screen.why" }), { icon: "i-eye" }),
+  accessibility: Object.assign(wordsBy({ name: "common.kit.perm.access.does", line: "common.kit.perm.access.why" }), { icon: "i-pick" }),
+  full_disk_access: Object.assign(wordsBy({ name: "common.kit.perm.disk.does", line: "common.kit.perm.disk.why" }), { icon: "i-folder" }),
 };
 
 /**
@@ -219,22 +222,22 @@ export function addedByHand(macos: string | null | undefined): boolean {
 export function overrideSteps(id: string, macos: string | null | undefined, app: string): string[] {
   if (!addedByHand(macos)) return [];
   const it = app.trim() || "Pill";
-  if (id === "accessibility") return [`Click +, then ${it}.`, "Click Override System Protections.", "Click OK beside each item, then Allow."];
-  if (id === "full_disk_access") return ["Click Full Disk Access.", `Click +, then choose ${it} in Applications.`, "Click Bypass System Protections.", "Click OK beside each item, then Turn On."];
+  if (id === "accessibility") return [t("common.kit.perm.plusThen", { app: it }), t("common.kit.perm.override"), t("common.kit.perm.overrideOk")];
+  if (id === "full_disk_access") return [t("common.kit.perm.clickDisk"), t("common.kit.perm.plusChoose", { app: it }), t("common.kit.perm.bypass"), t("common.kit.perm.bypassOk")];
   return [];
 }
 
 /** What is left where Accessibility is allowed for some apps alone: the app is in macOS's list by then, so it is not added. */
-export const allAppsLine = (app: string): string => `In System Settings, let ${app.trim() || "Pill"} use all apps.`;
+export const allAppsLine = (app: string): string => t("common.kit.perm.allApps", { app: app.trim() || "Pill" });
 
 /** What is left to do once a permission was asked for: one sentence, or the steps in order. `as`: macOS was answered no
  *  (`refused`), or allowed it for some apps alone (`some`). */
 export function macHow(id: MacPermission, macos: string | null | undefined, app: string, as?: "refused" | "some"): string[] {
   const it = app.trim() || "Pill";
   if (as === "some") return [allAppsLine(app)];
-  if (id === "notifications") return [as === "refused" ? `In System Settings, under Notifications, turn on ${it}.` : "Answer macOS at the top right of your screen."];
+  if (id === "notifications") return [as === "refused" ? t("common.kit.perm.notifyRefused", { app: it }) : t("common.kit.perm.notifyAnswer")];
   const steps = overrideSteps(id, macos, app);
-  return steps.length ? steps : [`In System Settings, turn on ${it}.`];
+  return steps.length ? steps : [t("common.kit.perm.leadHere", { app: it })];
 }
 
 /** Every word a permission row can say on a machine that is not a Mac must not name macOS: a check for the tests. */

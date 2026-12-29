@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(unix)]
 use super::super::muse::OWN_LOGIN;
 use super::super::*;
 use crate::registry::RunEnvironment;

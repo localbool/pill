@@ -12,6 +12,8 @@ import type { Row } from "@pill/sync";
 import { read, send } from "../sync";
 import { str } from "../ui";
 import type { FailureCode } from "./words";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 export type { FailureCode } from "./words";
 
@@ -219,17 +221,17 @@ export interface FleetCheck {
 
 /** How a node stands in a rollout, in words. */
 export const NODE_STATE: Readonly<Record<NodeUpdateState, string>> = {
-  current: "Up to date",
-  waiting: "Waiting",
-  queued_offline: "Update queued (offline)",
-  staging: "Updating",
-  draining: "Waiting for work to finish",
-  swapping: "Updating",
-  done: "Updated",
-  failed: "Failed",
-  rolled_back: "Rolled back",
-  skipped: "Not updated",
-  unknown: "Updating",
+  get current() { return t("fleet.data.upDate"); },
+  get waiting() { return t("fleet.progress.waiting"); },
+  get queued_offline() { return t("fleet.data.updateQueuedOffline"); },
+  get staging() { return t("fleet.progress.updating"); },
+  get draining() { return t("fleet.data.waitingWorkFinish"); },
+  get swapping() { return t("fleet.progress.updating"); },
+  get done() { return t("fleet.progress.updated"); },
+  get failed() { return t("fleet.progress.failed"); },
+  get rolled_back() { return t("fleet.data.rolledBack"); },
+  get skipped() { return t("fleet.progress.notUpdated"); },
+  get unknown() { return t("fleet.progress.updating"); },
 };
 
 /** A state as this app knows it: one a newer hub says is `unknown`, under way as far as this app can tell. */

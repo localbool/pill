@@ -1,0 +1,17 @@
+3. Three-Year Written Offer for Corresponding Source (GPL-2.0 § 3(b) / LGPL-2.1 § 6)
+
+For any component licensed under GPL-2.0 or LGPL-2.1 distributed with this release,
+Pill Technologies OÜ hereby offers, valid for at least three (3) years from the date
+of our last distribution of release <RELEASE_VERSION>, to provide any third party
+with a complete machine-readable copy of the Corresponding Source code (including
+exact kernel configurations, patches, and build scripts) at no charge via electronic
+download, or on a physical medium for a charge no more than our reasonable cost of
+physically performing source distribution.
+
+To request Corresponding Source, contact:
+
+  Pill Technologies OÜ (Estonian Registry Code 17658519)
+  Attn: Open Source Compliance / Legal
+  Harju maakond, Tallinn, Kesklinna linnaosa, Ahtri tn 12, 15551, Estonia
+  Email: legal@pill.dev
+  Subject: OSS Source Request — Pill <RELEASE_VERSION>

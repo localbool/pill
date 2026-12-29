@@ -17,6 +17,10 @@
 //! - The run is never laundered by it: the item stays the run's, any other
 //!   item the answer readies is told of as its own run's, and a routine's own
 //!   thread is told his answer with none of his word.
+//! - What the item waited on is gone (an item dropped, another's ask
+//!   withdrawn): the worker is told that the wait resolved, as the run's,
+//!   before it is told that; only its own ask's answer, or the note that
+//!   dismissed it, stands in for that line.
 //! - That an answer no longer holds (taken back, or undone by a later one) is
 //!   the exception: it joins every message that still waits to tell the
 //!   answer, whatever run either is, so no turn acts on it unheard. That
@@ -104,8 +108,13 @@ const TITLE: &str = "Ship the invites?";
 
 /// `thread` asks the member himself (`to`: a worker's ask is Hive's else).
 fn asks_of(w: &mut World, thread: &ThreadId, title: &str, parts: serde_json::Value) -> AskId {
+    asks_about(w, thread, None, title, parts)
+}
+
+/// [`asks_of`], about `item` where one is given.
+fn asks_about(w: &mut World, thread: &ThreadId, item: Option<&ItemId>, title: &str, parts: serde_json::Value) -> AskId {
     let Actor::Member { member } = w.member() else { panic!("the member") };
-    let raise = command("ask.raise", json!({ "title": title, "to": member, "context": "The invites are ready to go out, and the thread needs a yes before it sends them.", "parts": parts }));
+    let raise = command("ask.raise", json!({ "item": item, "title": title, "to": member, "context": "The invites are ready to go out, and the thread needs a yes before it sends them.", "parts": parts }));
     match w.ok(World::agent(thread), raise).output {
         Output::Raised { ask } => ask.id.clone(),
         other => panic!("nothing asked: {other:?}"),
@@ -389,10 +398,89 @@ fn another_item_of_the_routines_waiting_on_the_answer_is_told_of_as_the_routines
     assert_eq!(said[0].0, next_worker, "the other item's own worker");
     assert!(said[0].1.text.contains("Book the venue"), "{}", said[0].1.text);
     lab.is_the_runs(&said[0].1);
+    assert_eq!(told(&lab.w, &next_worker).len(), 1, "told once, never beside it as nobody's: {:?}", told(&lab.w, &next_worker));
     assert_eq!(turns(&mut lab.w, &next_worker).turn_routine.as_ref(), Some(&lab.routine), "invariant 9: that turn is the run's");
     for item in [&item, &next] {
         assert_eq!(lab.w.item(item).from_routine.as_ref(), Some(&lab.routine), "neither is laundered");
     }
+}
+
+/// What a routine's run's item waited on will never come: an item the member
+/// dropped, another thread's ask he withdrew, or the worker's own ask, which
+/// went with the item it was about. Its worker is told that the wait resolved,
+/// as the run's and first, so the turn that takes the item up is the run's,
+/// and what it files is too; then that what it waited on is gone, on the
+/// member's doing. Never that its item is unblocked beside them. The same with
+/// a wait on the member left open (one on another item alone is the record's
+/// to end, and nobody is told that a wait beside it resolved).
+#[test]
+fn what_a_routines_item_waited_on_is_gone_and_its_turn_is_still_the_routines() {
+    #[derive(Clone, Copy, Debug)]
+    enum Gone {
+        Item,
+        OthersAsk,
+        OwnAsk,
+    }
+    for (what, more) in [Gone::Item, Gone::OthersAsk, Gone::OwnAsk].into_iter().flat_map(|what| [(what, false), (what, true)]) {
+        let case = format!("{what:?}, another wait {more}");
+        let mut lab = lab();
+        let (item, worker) = lab.worked_on("Send the invites");
+        let other = lab.w.hive(&lab.ops);
+        let holder = Some(Holder::Member { member: lab.w.owner.clone() });
+        let venue = lab.w.file(lab.w.member(), ItemFile { holder, auto_dispatch: Some(false), ..item_under(&lab.outcome, "Book the venue") }).0;
+        let drops = command("item.drop", json!({ "item": venue, "note": "Not needed" }));
+        let (event, gone, ends_it) = match what {
+            Gone::Item => (format!("item.closed:{venue}"), "was dropped and will never close", drops),
+            Gone::OthersAsk => {
+                let others = asks(&mut lab.w, &other, Asked::Choice);
+                (format!("ask.answered:{others}"), "was withdrawn", command("ask.withdraw", json!({ "ask": others, "note": "" })))
+            }
+            Gone::OwnAsk => {
+                let own = asks_about(&mut lab.w, &worker, Some(&venue), TITLE, json!([Asked::Choice.part()]));
+                (format!("ask.answered:{own}"), "was withdrawn: its item was dropped", drops)
+            }
+        };
+        let mut on = vec![WaitOn::Event { pattern: event }];
+        if more {
+            let open = asks_of(&mut lab.w, &other, "Print them too?", json!([Asked::Choice.part()]));
+            on.push(WaitOn::Event { pattern: format!("ask.answered:{open}") });
+        }
+        let on = on.into_iter().map(|on| NewWait { on, stuck_after: None, when: None, on_skip: Default::default() }).collect();
+        lab.w.ok(World::agent(&worker), Command::ItemWait(ItemWait { item: item.clone(), on, replace: false }));
+        ends(&mut lab.w, &worker);
+        assert!(told(&lab.w, &worker).is_empty(), "{case}: the premise: {:?}", told(&lab.w, &worker));
+
+        lab.w.ok(lab.w.member(), ends_it);
+        assert_eq!(lab.w.item(&item).open_waits().count(), usize::from(more), "{case}: the premise: that wait resolved");
+        let waiting = told(&lab.w, &worker);
+        assert_eq!(waiting.len(), 2, "{case}: {waiting:?}");
+        lab.is_the_runs(&waiting[0]);
+        assert!(waiting[0].text.contains(&format!("{RESOLVED}Send the invites")), "{case}: {}", waiting[0].text);
+        assert_eq!(waiting[1].from_routine, None, "{case}: the member's doing: {:?}", waiting[1]);
+        assert!(waiting[1].text.contains(gone), "{case}: {}", waiting[1].text);
+        assert!(waiting.iter().all(|message| !message.text.contains("Unblocked: ")), "{case}: {waiting:?}");
+
+        assert_eq!(turns(&mut lab.w, &worker).turn_routine.as_ref(), Some(&lab.routine), "{case}: the first turn is the run's");
+        let (follow_up, _) = lab.w.file(World::agent(&worker), item_under(&lab.outcome, "Thank the guests"));
+        assert_eq!(lab.w.item(&follow_up).from_routine.as_ref(), Some(&lab.routine), "{case}: and so is what it files");
+    }
+}
+
+/// A worker whose own ask the member dismisses with a note hears his note
+/// alone, as it hears his answer.
+#[test]
+fn a_note_that_dismisses_the_workers_own_ask_is_all_it_hears() {
+    let mut lab = lab();
+    let (item, worker) = lab.worked_on("Send the invites");
+    let ask = asks(&mut lab.w, &worker, Asked::Choice);
+    waits_on_answers(&mut lab.w, &worker, &item, &[&ask], false);
+    ends(&mut lab.w, &worker);
+    let member = lab.w.member();
+    dismisses(&mut lab.w, &member, &ask, "Send them by post");
+    let waiting = told(&lab.w, &worker);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert!(waiting[0].text.contains("Send them by post"), "{}", waiting[0].text);
+    assert_eq!(waiting[0].from_routine, None, "{waiting:?}");
 }
 
 /// A routine's own thread that asks is told his answer with none of his word,

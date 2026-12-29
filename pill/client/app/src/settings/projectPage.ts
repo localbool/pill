@@ -3,19 +3,28 @@
 // notify you" as the record keeps them (on unless turned off), the memory interests in a few words, the confirms that
 // list what stops. `ProjectParts.tsx` draws them.
 
+import { folderUnsupported, pathKey } from "./projectFolders";
+import type { SentFolder } from "./projectFolders";
+
+export { folderOf, folderShownOn, folderUnsupported, foldersOf, projectFolders } from "./projectFolders";
+export type { SentFolder } from "./projectFolders";
+
 /** "Stuck if silent for", in minutes. */
+
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 export const QUIET = [10, 30, 60, 120] as const;
 /** Hive check-in, in minutes apart; 0 is off. */
 export const CHECK_INS = [0, 5, 10, 30, 60] as const;
 
-export const mins = (n: number) => (n % 60 ? `${n} min` : `${n / 60} h`);
-export const checkInName = (n: number) => (n === 0 ? "Off" : mins(n));
+export const mins = (n: number) => (n % 60 ? t("settingsInline.projectPage.min", { n }) : t("settingsInline.projectPage.h", { n: n / 60 }));
+export const checkInName = (n: number) => (n === 0 ? t("settingsInline.advancedWords.off") : mins(n));
 
 /** A choice's options, with a saved value the list does not have put in its place. */
 export const withSaved = (list: readonly number[], n: number): number[] => (list.includes(n) ? [...list] : [...list, n].sort((a, b) => a - b));
 
 /** The row "State": "Running", "Paused" or "Stopped". */
-export const stateWord = (state: unknown) => (state === "paused" ? "Paused" : state === "stopped" ? "Stopped" : "Running");
+export const stateWord = (state: unknown) => (state === "paused" ? t("settingsInline.projectPage.paused") : state === "stopped" ? t("settingsInline.projectPage.stopped") : t("settingsInline.projectPage.running"));
 
 /** A switch the record keeps only when it is off: none kept reads as on ("Disable when inactive", "Can notify you"). */
 export const onUnlessOff = (v: unknown) => v !== false;
@@ -32,25 +41,24 @@ export function projectCanNotify(project: { settings?: unknown } | null | undefi
 
 /** The help marks and lines of the page, in the spec's words. */
 export const WORDS = {
-  canNotify: "Off silences notifications from this project. Questions still appear in your Inbox.",
-  agentPings: "Its agents may ask for your attention.",
-  checkIn: "Hive looks over open work, failed routines and outcomes ready to close.",
-  checkInSkip:
-    "Skips a check-in while the project is inactive: no open or queued tasks, and since the last check-in no routine ran or tried to, no discussion ran and no outcome became ready to close.",
-  events: "Also checks in when several tasks close, room frees up, sandbox jobs fail or an ask for Hive arrives.",
-  review: "Hive reads the wiki and fixes what is out of date.",
-  reviewSkip: "Skips a scheduled review while the project is inactive: no open or queued tasks, no page flagged or changed, and since the last review no routine ran or tried to and no discussion ran.",
-  stuck: "A task whose agent says nothing for this long is marked stuck, and Hive looks at it.",
-  memory: "Off: its sessions aren't remembered or found, and its threads don't use memory.",
-  filterOut: "Other projects and the Assistant skip its memory unless they ask for it.",
-  interests: "Where its threads look when they recall.",
-  onePlace: "One place stays on.",
+  get canNotify() { return t("settingsInline.projectPage.offSilencesNotificationsProjectQuestions"); },
+  get agentPings() { return t("settingsInline.projectPage.agentsMayAskAttention"); },
+  get checkIn() { return t("settingsInline.projectPage.hiveLooksOverOpenWork"); },
+  get checkInSkip() { return t("settingsInline.projectPage.skipsCheckWhileProjectInactive"); },
+  get events() { return t("settingsInline.projectPage.alsoChecksWhenSeveralTasks"); },
+  get review() { return t("settingsInline.projectPage.hiveReadsWikiFixesWhat"); },
+  get reviewSkip() { return t("settingsInline.projectPage.skipsScheduledReviewWhileProject"); },
+  get stuck() { return t("settingsInline.projectPage.taskWhoseAgentSaysNothing"); },
+  get memory() { return t("settingsInline.projectPage.offSessionsArentRememberedFound"); },
+  get filterOut() { return t("settingsInline.projectPage.otherProjectsAssistantSkipMemory"); },
+  get interests() { return t("settingsInline.projectPage.whereThreadsLookWhenThey"); },
+  get onePlace() { return t("settingsInline.projectPage.onePlaceStays"); },
 } as const;
 
-export const INTEREST_MODES: ReadonlyArray<readonly [string, string]> = [
-  ["all", "All projects"],
-  ["only", "Only selected"],
-  ["except", "All except selected"],
+export const INTEREST_MODES = (): ReadonlyArray<readonly [string, string]> => [
+  ["all", t("settingsInline.projectPage.allProjects")],
+  ["only", t("settingsInline.projectPage.onlySelected")],
+  ["except", t("settingsInline.projectPage.allExceptSelected")],
 ];
 
 /**
@@ -58,45 +66,45 @@ export const INTEREST_MODES: ReadonlyArray<readonly [string, string]> = [
  * is not a project: it is named beside the count, never counted.
  */
 export function pickedWords(projects: string[], home = false): string {
-  const named = [...projects, ...(home ? ["Personal & Home"] : [])];
-  if (!named.length) return "None";
+  const named = [...projects, ...(home ? [t("settingsInline.projectPage.personalHome")] : [])];
+  if (!named.length) return t("settingsInline.projectPage.none");
   if (named.length === 1) return named[0]!;
-  if (named.length === 2) return `${named[0]} and ${named[1]}`;
-  return home ? `${projects.length} projects and Personal & Home` : `${projects.length} projects`;
+  if (named.length === 2) return t("settingsInline.projectPage.and", { named: named[0]!, named2: named[1]! });
+  return home ? t("settingsInline.projectPage.projectsPersonalHome", { n: projects.length }) : t("settingsInline.projectPage.projects", { n: projects.length });
 }
 
 /** Memory switched off or on, asked in the section's last row. */
 export function memoryAsk(name: string, turningOff: boolean, threads?: number): { title: string; lead: string; yes: string; no: string } {
   return turningOff
     ? {
-        title: `Memory off for ${name}?`,
+        title: t("settingsInline.projectPage.memoryOff", { name }),
         lead: threads
-          ? `What is remembered of its ${threads === 1 ? "thread" : `${threads} threads`} is forgotten, and nothing more is kept across ${threads === 1 ? "it" : "them"}.`
-          : "Nothing more is kept across its threads.",
-        yes: "Forget",
-        no: "Keep on",
+          ? t(threads === 1 ? "settingsInline.projectPage.whatRememberedForgotten.one" : "settingsInline.projectPage.whatRememberedForgotten.many", { n: threads })
+          : t("settingsInline.projectPage.nothingMoreKeptAcrossThreads"),
+        yes: t("settingsInline.projectPage.forget"),
+        no: t("settingsInline.projectPage.keep"),
       }
-    : { title: `Memory on for ${name}?`, lead: "What its threads do from now on is remembered.", yes: "Turn on", no: "Keep off" };
+    : { title: t("settingsInline.projectPage.memory", { name }), lead: t("settingsInline.projectPage.whatThreadsDoNowRemembered"), yes: t("settingsInline.projectPage.turn"), no: t("settingsInline.projectPage.keepOff") };
 }
 
 /** The three confirms of the page; each lists what stops under its sentence. */
 export type Life = "pause" | "stop" | "archive";
 export const LIFE_PAGE: Record<Life, { title: (name: string) => string; lead: string; ok: string; danger: boolean }> = {
-  pause: { title: (n) => `Pause ${n}?`, lead: "Running turns finish cleanly, nothing new starts, and you can resume anytime.", ok: "Pause", danger: false },
-  stop: { title: (n) => `Stop ${n}?`, lead: "Interrupts active threads immediately, parks running work, and releases active leases and claims.", ok: "Stop", danger: true },
-  archive: { title: (n) => `Archive ${n}?`, lead: "Archives this project, hides it from your active sidebar, and stops new work.", ok: "Archive", danger: true },
+  pause: { title: (n) => t("settingsInline.projectPage.pause", { n }), get lead() { return t("settingsInline.projectPage.runningTurnsFinishCleanlyNothing"); }, get ok() { return t("settingsInline.projectPage.pause2"); }, danger: false },
+  stop: { title: (n) => t("settingsInline.projectPage.stop", { n }), get lead() { return t("settingsInline.projectPage.interruptsActiveThreadsImmediatelyParks"); }, get ok() { return t("settingsInline.projectPage.stop2"); }, danger: true },
+  archive: { title: (n) => t("settingsInline.projectPage.archive", { n }), get lead() { return t("settingsInline.projectPage.archivesProjectHidesActiveSidebar"); }, get ok() { return t("settingsInline.projectPage.archive2"); }, danger: true },
 };
-export const archivedToast = (name: string) => `${name} archived`;
+export const archivedToast = (name: string) => t("settingsInline.projectPage.archived", { name });
 
 /** A project's name, as its text refuses an empty one. */
-export const nameFault = (v: string) => (v.trim() ? "" : "Enter a name.");
+export const nameFault = (v: string) => (v.trim() ? "" : t("settingsInline.projectPage.enterName"));
 
 /** The most a project's description holds, in characters, as the hub counts them (`PROJECT_DESCRIPTION_MAX`). */
 export const DESCRIPTION_MAX = 300;
 /** A project's description's words: what its field asks for, and why it matters. */
 export const DESCRIPTION = {
-  placeholder: "What this project covers",
-  hint: "Other projects read this to know when to work with this one.",
+  get placeholder() { return t("settingsInline.projectPage.whatProjectCovers"); },
+  get hint() { return t("settingsInline.projectPage.otherProjectsReadKnowWhen"); },
 } as const;
 /** A description as typed: one line, a line break or tab pasted or typed in it a space (the hub keeps one line). */
 export const oneLine = (v: string) => v.replace(/[\r\n\t\u2028\u2029]+/g, " ");
@@ -107,7 +115,7 @@ export const descriptionLength = (v: string) => [...descriptionSent(v)].length;
 /** What is wrong with a description as typed: empty is fine (none), over the most is not. */
 export const descriptionFault = (v: string) => {
   const n = descriptionLength(v);
-  return n > DESCRIPTION_MAX ? `At most ${DESCRIPTION_MAX} characters (${n}).` : "";
+  return n > DESCRIPTION_MAX ? t("settingsInline.projectPage.mostCharacters", { descriptionMax: String(DESCRIPTION_MAX), n: String(n) }) : "";
 };
 
 /**
@@ -134,37 +142,16 @@ function hasProperty(schema: unknown, field: string, depth: number): boolean {
 
 // ------------------------------------------------------------ folders sent with the work (RF-2)
 
-/**
- * One folder a project sends with its work (`settings.sent.folders`): its path and the machine
- * it is bound to, or none for any machine. On the wire a bare path when unbound, `{ path, node }` when bound.
- */
-export type SentFolder = { path: string; node: string | null };
 /** A folder entry as the wire holds it. */
 export type SentFolderWire = string | { path: string; node: string };
 
 /** The words of the Folders section and its sheet. */
 export const FOLDER_WORDS = {
-  anyMachine: "Any machine",
-  unavailable: "Unavailable machine",
-  unsupported: "Unsupported",
+  get anyMachine() { return t("settingsInline.projectPage.anyMachine"); },
+  get unavailable() { return t("settingsInline.projectPage.unavailableMachine"); },
+  get unsupported() { return t("settingsInline.projectPage.unsupported"); },
   placeholder: "~/work/app",
 } as const;
-
-/** A folder entry as the wire holds it, read: a bare path, or `{ path, node }` (`node` absent or null: any machine). */
-export function folderOf(raw: unknown): SentFolder | null {
-  if (typeof raw === "string") return raw.trim() ? { path: raw, node: null } : null;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const o = raw as { path?: unknown; node?: unknown };
-  if (typeof o.path !== "string" || !o.path.trim()) return null;
-  return { path: o.path, node: typeof o.node === "string" && o.node ? o.node : null };
-}
-
-/** A list of folder entries read, any unreadable one left out. */
-export const foldersOf = (raw: unknown): SentFolder[] => (Array.isArray(raw) ? raw.map(folderOf).filter((f): f is SentFolder => !!f) : []);
-
-/** A project's folders sent with its work. */
-export const projectFolders = (project: { settings?: unknown } | null | undefined): SentFolder[] =>
-  foldersOf((((project?.settings ?? {}) as { sent?: { folders?: unknown } | null }).sent ?? {}).folders);
 
 /** A folder as sent: its path trimmed, a bare path when unbound. */
 export const folderWire = (f: SentFolder): SentFolderWire => (f.node ? { path: f.path.trim(), node: f.node } : f.path.trim());
@@ -176,7 +163,7 @@ export const isMachine = (n: { revoked?: unknown; sandbox?: unknown; agent_manag
 export function machineChoices(nodes: ReadonlyArray<Record<string, unknown>>): Array<{ value: string; name: string }> {
   return nodes
     .filter(isMachine)
-    .map((n) => ({ value: String(n.id ?? ""), name: String(n.name ?? "") || "Machine" }))
+    .map((n) => ({ value: String(n.id ?? ""), name: String(n.name ?? "") || t("settingsInline.projectPage.machine") }))
     .filter((c) => c.value)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -190,23 +177,11 @@ export function folderWord(f: SentFolder, nodes: ReadonlyArray<Record<string, un
 export function machineWord(node: string | null, nodes: ReadonlyArray<Record<string, unknown>>): { word: string; fault: boolean } {
   if (!node) return { word: FOLDER_WORDS.anyMachine, fault: false };
   const n = nodes.find((x) => x.id === node);
-  return n && isMachine(n) ? { word: String(n.name ?? "") || "Machine", fault: false } : { word: FOLDER_WORDS.unavailable, fault: true };
+  return n && isMachine(n) ? { word: String(n.name ?? "") || t("settingsInline.projectPage.machine"), fault: false } : { word: FOLDER_WORDS.unavailable, fault: true };
 }
 
 /** The machine a new folder starts on: the one machine when there is only one, else any machine (""). */
 export const firstMachine = (choices: ReadonlyArray<{ value: string }>) => (choices.length === 1 ? choices[0]!.value : "");
-
-/** A path as compared, as `normal_path` in `crates/proto/src/node_files.rs` puts it: trimmed, `\` as `/`, `//`, `/./` and a trailing `/` gone (but `/` itself). */
-const pathKey = (p: string) => {
-  const t = p.trim().replace(/\\/g, "/");
-  const lead = t.startsWith("/") ? "/" : t.startsWith("~/") ? "~/" : "";
-  const rest = t
-    .slice(lead.length)
-    .split("/")
-    .filter((part) => part && part !== ".")
-    .join("/");
-  return rest || lead !== "~/" ? lead + rest : "~";
-};
 
 /**
  * What is wrong with a folder as typed, before it is sent (the hub says the rest): empty, not absolute nor under `~`,
@@ -214,10 +189,10 @@ const pathKey = (p: string) => {
  */
 export function folderFault(path: string, node: string | null, list: ReadonlyArray<SentFolder>, at: number | null): string {
   const p = path.trim();
-  if (!p) return "Enter a folder.";
-  if (!(p.startsWith("/") || p === "~" || p.startsWith("~/"))) return "Start with / or ~/.";
-  if (p.split("/").includes("..")) return "No .. in the path.";
-  if (list.some((f, i) => i !== at && pathKey(f.path) === pathKey(p) && (f.node ?? null) === (node ?? null))) return "Already in the list.";
+  if (!p) return t("settingsInline.projectPage.enterFolder");
+  if (!(p.startsWith("/") || p === "~" || p.startsWith("~/"))) return t("settingsInline.projectPage.start");
+  if (p.split("/").includes("..")) return t("settingsInline.projectPage.noPath");
+  if (list.some((f, i) => i !== at && pathKey(f.path) === pathKey(p) && (f.node ?? null) === (node ?? null))) return t("settingsInline.projectPage.alreadyList");
   return "";
 }
 
@@ -246,28 +221,6 @@ export function folderResnap(row: Record<string, unknown>, folders: ReadonlyArra
   return at < 0 ? null : folderSnap(row, folders, at);
 }
 
-/** Whole folders no task may name, and the parts of a path that hold secrets: as `crates/proto/src/node_files.rs` has them. */
-const BROAD = new Set(["/", "~", "~/library", "/users", "/home", "/root", "/etc", "/var", "/private", "/private/etc", "/private/var", "/system", "/library", "/usr", "/bin", "/sbin", "/opt", "/volumes", "/system/volumes", "/mnt", "/srv", "/applications"]);
-const SECRET = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/glab-cli", ".local/share/pill", ".local/share/opencode/auth.json", ".codex/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json", ".netrc", ".git-credentials", ".npmrc", "library/keychains", "library/application support/pill", "library/launchagents", "library/launchdaemons", ".git/hooks", ".config/systemd/user"];
-
-/**
- * Whether a folder an older record holds is one no work reads now (a whole home or system folder, one that holds keys):
- * the hub leaves it out everywhere (`sent_folders_kept`) and lets it go with the next save, so its row says so.
- */
-export function folderUnsupported(path: string): boolean {
-  const p = pathKey(path).toLowerCase();
-  if (!(p.startsWith("/") || p === "~" || p.startsWith("~/")) || p.split("/").includes("..")) return true;
-  let parts = p.split("/").filter(Boolean);
-  // A Mac's data volume by its other names (`/System/Volumes/Data/Users`, `/Volumes/<disk>/Users`).
-  while (p.startsWith("/") && ((parts[0] === "system" && parts[1] === "volumes" && parts[2] === "data" && parts.length > 3) || (parts[0] === "volumes" && parts.length > 2))) parts = parts.slice(parts[0] === "system" ? 3 : 2);
-  const on = p.startsWith("/") ? `/${parts.join("/")}` : p;
-  if (BROAD.has(p) || BROAD.has(on)) return true;
-  if (/^\/(users|home)\/[^/]+(\/library)?$/.test(on) || /^(\/private)?(\/var)?\/root\/library$/.test(on)) return true;
-  if (/^(\/private)?\/etc\/(shadow|sudoers|master\.passwd)/.test(on)) return true;
-  if (/^(~|\/(users|home)\/[^/]+|\/root)\/\.pill(\/|$)/.test(on)) return true;
-  return SECRET.some((secret) => `/${parts.join("/")}/`.includes(`/${secret}/`));
-}
-
 /** What `project.set_sent` is sent: `next`, with the credentials and connections the row held, as held. */
 export function sentWire(row: Record<string, unknown>, next: ReadonlyArray<SentFolder>): { folders: SentFolderWire[]; credentials: unknown[]; connections: unknown[] } {
   const sent = (((row.settings ?? {}) as { sent?: unknown }).sent ?? {}) as { credentials?: unknown; connections?: unknown };
@@ -281,23 +234,13 @@ export function sentWire(row: Record<string, unknown>, next: ReadonlyArray<SentF
 /** A refusal of `project.set_sent`, in the folder's words where the record's are about a task's path. */
 export function folderRefusal(reason: string): string {
   const r = reason.toLowerCase();
-  if (r.includes("too broad")) return "Too broad. Pick a project folder.";
-  if (r.includes("keys, logins") || r.includes("pill's own state")) return "Holds keys, logins or Pill's own state.";
-  if (r.includes("climbs out")) return "No .. in the path.";
-  if (r.includes("absolute")) return "Start with / or ~/.";
-  if (r.includes("control characters")) return "No control characters.";
-  if (/at most \d+ (paths|folders)/.test(r)) return "At most 32 folders.";
-  if (/at most \d+ characters/.test(r)) return "At most 1024 characters.";
-  if (r.includes("machine") || r.includes("node")) return "Machine not available.";
+  if (r.includes("too broad")) return t("settingsInline.projectPage.tooBroadPickProjectFolder");
+  if (r.includes("keys, logins") || r.includes("pill's own state")) return t("settingsInline.projectPage.holdsKeysLoginsPillsOwn");
+  if (r.includes("climbs out")) return t("settingsInline.projectPage.noPath");
+  if (r.includes("absolute")) return t("settingsInline.projectPage.start");
+  if (r.includes("control characters")) return t("settingsInline.projectPage.noControlCharacters");
+  if (/at most \d+ (paths|folders)/.test(r)) return t("settingsInline.projectPage.most32Folders");
+  if (/at most \d+ characters/.test(r)) return t("settingsInline.projectPage.most1024Characters");
+  if (r.includes("machine") || r.includes("node")) return t("settingsInline.projectPage.machineNotAvailable");
   return "";
-}
-
-/**
- * Whether a project's folder is offered on a machine's Files root: a bound folder only on its own machine; an unbound
- * one wherever the project runs (its target's machine), or on any machine when it names none.
- */
-export function folderShownOn(f: SentFolder, target: string, node: string): boolean {
-  if (f.node) return f.node === node;
-  const on = /^(node|vm):(.+)$/.exec(target);
-  return !on || on[2] === node;
 }

@@ -10,6 +10,10 @@
 import type { ListSpec, Row, ThreadsPageQuery } from "@pill/sync";
 import { hubCheckIn, promoted } from "./messageable";
 import { isOutcomeId } from "../ids";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -135,7 +139,7 @@ export function workerScope(row: Row | null | undefined): WorkerScope | null {
 
 /** The badge a scope shows: the words the app uses for it. */
 export function scopeLabel(kind: ScopeKind): string {
-  return kind === "item" ? "Task" : kind === "outcome" ? "Outcome" : "Project";
+  return kind === "item" ? t("thread.hive.scope.item") : kind === "outcome" ? t("thread.hive.scope.outcome") : t("thread.hive.scope.project");
 }
 
 export type WorkerStatus = "running" | "queued" | "waiting" | "failed" | "done";
@@ -158,10 +162,16 @@ export function workerStatus(row: Row): WorkerStatus {
   return "waiting";
 }
 
+const WORKER_SAYS = {
+  running: "threadBoot.note.state.running",
+  queued: "threadBoot.note.state.queued",
+  waiting: "threadBoot.note.state.idle",
+  failed: "threadBoot.note.state.failed",
+  done: "threadBoot.note.state.settled",
+} as const satisfies Record<WorkerStatus, Key>;
+
 /** A worker's state in words (UNIFIED_SPEC 7.5): "Idle" for one open with nothing running, "Settled" for one done. */
-export function statusLabel(status: WorkerStatus): string {
-  return status === "running" ? "Running" : status === "queued" ? "Queued" : status === "waiting" ? "Idle" : status === "failed" ? "Failed" : "Settled";
-}
+export const workerSaid = (status: WorkerStatus): string => t(WORKER_SAYS[status]);
 
 /** When a worker last did anything: its last progress, its turn's start, or when it was opened. */
 export function workerAt(row: Row): number | null {
@@ -231,9 +241,8 @@ export function runningCount(rows: Row[]): number {
 
 /** The check-ins fold's line (UNIFIED_SPEC 7.10): "1 check-in", "4 check-ins, 1 running"; the running part only while one runs. */
 export function checkInsSummary(total: number, running: number): string {
-  const n = total.toLocaleString("en-US");
-  const head = `${n} ${total === 1 ? "check-in" : "check-ins"}`;
-  return running > 0 ? `${head}, ${running.toLocaleString("en-US")} running` : head;
+  if (total === 1) return running > 0 ? t("thread.hive.checkIns.oneRunning", { m: running }) : t("thread.hive.checkIns.one");
+  return running > 0 ? t("thread.hive.checkIns.manyRunning", { n: total, m: running }) : t("thread.hive.checkIns.many", { n: total });
 }
 
 /**
@@ -242,8 +251,8 @@ export function checkInsSummary(total: number, running: number): string {
  */
 export function checkInFor(row: Row, outcome: string): string {
   const scope = workerScope(row);
-  if (scope?.kind === "outcome") return scope.id === outcome ? "For this outcome" : "For a part";
-  return scope?.kind === "item" ? "For a task" : "For this project";
+  if (scope?.kind === "outcome") return scope.id === outcome ? t("thread.hive.for.outcome") : t("thread.hive.for.part");
+  return scope?.kind === "item" ? t("thread.hive.for.task") : t("thread.hive.for.project");
 }
 
 // ------------------------------------------------------------------ agent discussions
@@ -386,7 +395,7 @@ export function agentDiscussionRows(keys: readonly string[], picked: Readonly<Re
 
 /** A row's title, or what it is when it has none yet. */
 export function agentTitle(row: Row): string {
-  return plainWords(s(row.title)).replace(/^Hive:\s+(?=\S)/, "") || (isCheckIn(row) ? "Hive check-in" : "Agent discussion");
+  return plainWords(s(row.title)).replace(/^Hive:\s+(?=\S)/, "") || (isCheckIn(row) ? t("thread.hive.checkIn") : t("thread.hive.agentDiscussion"));
 }
 
 /** An id as the record writes them (`thr_01M9…`): never shown as words. */
@@ -427,11 +436,11 @@ export function agentSource(row: Row, from: string | null | undefined): AgentSou
   const kind = s(origin.kind);
   if (kind === "thread") {
     const title = plainWords(s(from));
-    return { badge: null, text: title ? `From ${title}` : "From another thread" };
+    return { badge: null, text: title ? t("thread.hive.fromNamed", { title }) : t("thread.hive.fromThread") };
   }
   const why = plainWords(s(origin.why));
   const said = why.toLowerCase();
   const distinct = why && said !== agentTitle(row).toLowerCase() && said !== HIVE_CHECK_IN_WHY ? why : "";
   if (isHiveWorker(row)) return { badge: scopeLabel(workerScope(row)?.kind ?? "project"), text: distinct };
-  return { badge: null, text: distinct || "Opened by hub" };
+  return { badge: null, text: distinct || t("thread.hive.byHub") };
 }

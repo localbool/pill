@@ -114,7 +114,9 @@ fn has_word(text: &str, word: &str) -> bool {
 /// out-of-memory kill among them), crashed, its stream to the node was cut,
 /// or it wedged on a prompt sent right after a cancel and was retired
 /// ([`post_cancel_stall`]). Never a usage, rate or quota limit ([`retryable`], held and waited
-/// out instead), a refused sign-in, an MCP server that failed to start, a
+/// out instead), a refused sign-in, an account Google wants verified
+/// ([`crate::grant_broker::validation_required`]: Antigravity exits on it
+/// mid-prompt, and says so beside why), an MCP server that failed to start, a
 /// context the provider rejects, a harness that is not there, an Isolated VM
 /// that cannot run it as the machine is set up ([`VM_REFUSED`]), a
 /// configuration or model refused, or a stop someone asked for. A reply
@@ -122,6 +124,9 @@ fn has_word(text: &str, word: &str) -> bool {
 /// ([`stream_chunk_headline`]).
 pub(crate) fn is_unplanned_crash(error: &str) -> bool {
     let error = stream_chunk_headline(error).unwrap_or(error);
+    if crate::grant_broker::validation_required(error) {
+        return false;
+    }
     let error = error.to_lowercase();
     if error.trim().is_empty() || is_context_poison_or_refusal(&error) || VM_REFUSED.iter().any(|said| error.contains(said)) {
         return false;
@@ -222,7 +227,9 @@ pub(super) struct CrashLimits {
 ///
 /// `marks_end`: the thread is run again from the end at `seq` the way a
 /// passing provider fault is (B69), so `seq` is kept as that end
-/// ([`KeptResume::seq`]) and a reconcile knows it ends nothing. A cut, a
+/// ([`KeptResume::seq`]) and a reconcile knows it ends nothing; what an
+/// earlier end was run again for ([`KeptResume::kind`]) is not this one's,
+/// and goes. A cut, a
 /// node back without its turn or a turn ended while its node was away is
 /// taken up through its own paths, and leaves it as it was.
 pub(super) fn crash_step(kept: Option<KeptResume>, seq: u64, progress: Option<u64>, limits: CrashLimits, now: u64, marks_end: bool) -> CrashStep {
@@ -238,6 +245,7 @@ pub(super) fn crash_step(kept: Option<KeptResume>, seq: u64, progress: Option<u6
     next.total_crashes = next.total_crashes.saturating_add(1);
     if marks_end {
         next.seq = seq;
+        next.kind = None;
     }
     next.last_crash_at = now;
     CrashStep::Resume(next)
@@ -350,7 +358,7 @@ pub(super) fn unhandled_cut_end(view: &ThreadView, turn: Option<&pill_proto::Tur
 /// The hub's own message that takes a thread up again: `Actor::Hub`, so
 /// its node and its list read it as the hub's system message.
 pub(super) fn recovery_message(id: String, text: String, at: Millis) -> QueuedMessage {
-    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false }
+    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() }
 }
 
 /// A turn the record ended before its node began it, at a member's word
@@ -432,10 +440,26 @@ pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> 
 /// The hub's carry-ons, as `config` says them ([`Runner::carry_ons`]): what
 /// a cut, a crash or a restart's pickup, a passing provider fault, a
 /// refused sign-in, a file its provider could not decode
-/// ([`FILE_DECODE_AGAIN`]), a blocked reply ([`CONTENT_BLOCKED_AGAIN`]) and
-/// a turn never answered ([`SILENCE_AGAIN`]) are told.
-pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 6] {
-    [config.carry_on.clone(), config.transient_again.clone(), config.signin_again.clone(), FILE_DECODE_AGAIN.to_owned(), CONTENT_BLOCKED_AGAIN.to_owned(), SILENCE_AGAIN.to_owned()]
+/// ([`FILE_DECODE_AGAIN`]), a blocked reply ([`CONTENT_BLOCKED_AGAIN`]), a
+/// turn never answered ([`SILENCE_AGAIN`]), Pill's gateway relay or its
+/// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a lease
+/// moved off ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+/// ([`LEASE_EXPIRED_AGAIN`]) and an MCP server that failed to start
+/// ([`MCP_INIT_AGAIN`]) are told.
+pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 11] {
+    [
+        config.carry_on.clone(),
+        config.transient_again.clone(),
+        config.signin_again.clone(),
+        FILE_DECODE_AGAIN.to_owned(),
+        CONTENT_BLOCKED_AGAIN.to_owned(),
+        SILENCE_AGAIN.to_owned(),
+        GATEWAY_RELAY_AGAIN.to_owned(),
+        GATEWAY_AUTH_AGAIN.to_owned(),
+        LEASE_ROTATED_AGAIN.to_owned(),
+        LEASE_EXPIRED_AGAIN.to_owned(),
+        MCP_INIT_AGAIN.to_owned(),
+    ]
 }
 
 /// Whether `message` is the hub's carry-on ([`hub_prompt_rest`]), with
@@ -616,6 +640,10 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     "it exited 141",
     "it exited 143",
     "it was ended by a signal",
+    // One its plugin stopped past its time (`crate::sandbox_bin`): its
+    // words, and its exit where they are not said.
+    "the command ran past",
+    "it exited 124",
 ];
 
 /// HTTP statuses of a sandbox start that failed for now, as words of their
@@ -656,13 +684,29 @@ fn has_status(text: &str, code: &str) -> bool {
     })
 }
 
-/// Each reason a sandbox start failed, lowercase: those of every provider
-/// tried, where none of several could make it, else the one it said.
+/// `said` with what follows each `://` left out, up to a space or a quote:
+/// an address (a repository's, say `https://github.com/acme/billing.git`)
+/// holds a name, never why a start failed.
+fn without_addresses(said: &str) -> String {
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        rest = tail.find(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"')).map_or("", |end| &tail[end..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Each reason a sandbox start failed, lowercase and with no address in it
+/// ([`without_addresses`]): those of every provider tried, where none of
+/// several could make it, else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
     let why = why.trim().to_lowercase();
     match why.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => each.split("; ").map(str::trim).filter(|said| !said.is_empty()).map(str::to_owned).collect(),
-        None => vec![why],
+        Some(each) => each.split("; ").map(str::trim).filter(|said| !said.is_empty()).map(without_addresses).collect(),
+        None => vec![without_addresses(&why)],
     }
 }
 
@@ -1652,9 +1696,13 @@ impl Runner {
     /// fault ([`Config::transient_again`]), a refused sign-in
     /// ([`Config::signin_again`]), a file its provider could not decode
     /// ([`FILE_DECODE_AGAIN`]), a blocked reply
-    /// ([`CONTENT_BLOCKED_AGAIN`]) and a turn never answered
-    /// ([`SILENCE_AGAIN`]) are told.
-    pub(super) fn carry_ons(&self) -> [String; 6] {
+    /// ([`CONTENT_BLOCKED_AGAIN`]), a turn never answered
+    /// ([`SILENCE_AGAIN`]), Pill's gateway relay or its sign-in away
+    /// ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a lease moved off
+    /// ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+    /// ([`LEASE_EXPIRED_AGAIN`]) and an MCP server that failed to start
+    /// ([`MCP_INIT_AGAIN`]) are told.
+    pub(super) fn carry_ons(&self) -> [String; 11] {
         carry_ons_of(&self.config)
     }
 
@@ -3598,6 +3646,35 @@ mod tests {
         assert!(!is_transient_sandbox_start_error("endpoint: something odd") && !is_permanent_sandbox_start_error("endpoint: something odd"));
     }
 
+    /// A repository's address is no reason: one named for a word of a
+    /// refusal, or of a failure for now, or for a status, is read by what
+    /// is said beside it.
+    #[test]
+    fn a_repositorys_address_never_says_why_a_start_failed() {
+        for repo in ["https://github.com/acme/billing.git", "https://github.com/acme/Disabled", "https://git.corp.invalid/scm/authentication/401.git"] {
+            for why in [
+                format!("{repo} could not be seeded: its checkout failed: it exited 124"),
+                format!("{repo} could not be seeded: its checkout failed: Updating files (it exited 124)"),
+                format!("{repo} could not be seeded: its clone failed: fatal: unable to access '{repo}/': the requested URL returned error: 503"),
+                format!("no sandbox provider could make this thread's sandbox: Lab: {repo} could not be seeded: seeding ran out of time (timed out); Mock: unauthorized: create: no"),
+                // Its address last, before the next provider's.
+                format!("no sandbox provider could make this thread's sandbox: Lab: timed out on {repo}; Mock: unauthorized: create: no"),
+                format!("no sandbox provider could make this thread's sandbox: Lab: something odd on {repo}; Mock: network: create: no"),
+            ] {
+                assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+            }
+            let refused = format!("{repo} could not be seeded: its clone failed: fatal: Authentication failed for '{repo}/' (timed out)");
+            assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+            let other = format!("{repo} could not be seeded: its checkout failed: No space left on device");
+            assert!(!is_transient_sandbox_start_error(&other) && !is_permanent_sandbox_start_error(&other), "neither: {other}");
+        }
+        let named = "https://github.com/acme/rate_limit.git could not be seeded: its checkout failed: No space left on device";
+        assert!(!is_transient_sandbox_start_error(named), "{named}");
+        assert_eq!(without_addresses("a `https://x.invalid/billing` b http://y.invalid/401"), "a `https://` b http://");
+        assert_eq!(without_addresses("the plugin gave no https:// address"), "the plugin gave no https:// address");
+    }
+
     /// #44807: a sandbox server reached whose handshake stalled or broke,
     /// or whose dial took too long, failed only for now, each as the hub
     /// says it; a first frame that was not a hello, or one refused for good
@@ -3694,6 +3771,26 @@ mod tests {
         for said in ["it exited 1", "it exited 127", "it exited 134", "it exited 139"] {
             let why = unsent(said);
             assert!(!is_transient_sandbox_start_error(&why), "never for now: {why}");
+        }
+    }
+
+    /// #itm_01MAWPV6W2RY5YNEKKRMWQNX76: a push of pill-node whose `exec` its
+    /// plugin stopped past its time (124: a slow host as a release rolled
+    /// out) failed only for now: its turn parks and is tried again. A
+    /// refusal for good beside it still wins.
+    #[test]
+    fn a_push_of_pill_node_stopped_past_its_time_passes() {
+        for said in ["pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)", "pill-sandbox-home: the command ran past 57 s and was stopped", "it exited 124"] {
+            let part = format!("part 2 of 26 could not be sent: {said}");
+            let unsent = format!("the sandbox server could not be started in Proxmox Threads 1's sandbox: pill-node 1.0.2-redpill.5 could not be sent into the sandbox in place of its 1.0.2-redpill.4: pill-node could not be put into Proxmox Threads 1's sandbox (release 1.0.2-redpill.5): {part}");
+            for why in [part, unsent] {
+                assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+                assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
+                let refused = format!("{why}; auth: exec: 401 unauthorized");
+                assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+                assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
+            }
         }
     }
 

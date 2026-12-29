@@ -330,6 +330,26 @@ fn agent_managed(w: &mut World, owner: &ProjectId) -> NodeId {
     made(&w.hub(Command::HubNodeJoined(NodeJoined { digest, id: None, name: "ubuntu-4gb-fsn1-1".into(), os: "Ubuntu 24.04".into(), public_key: format!("sha256:{}", "b2".repeat(32)) })).unwrap())
 }
 
+/// An Agent-Managed server is one project's own, never a machine of the
+/// workspace's: no device runs on it, said as one is paired or since, and
+/// when it was seen is not kept, for no device is told by it.
+#[test]
+fn an_agent_managed_server_is_no_devices_machine() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let server = agent_managed(&mut w, &shop);
+    let paired = |node: Option<&NodeId>| Command::DevicePair(DevicePair { id: None, name: "Screen".into(), public_key: format!("sha256:{}", "c3".repeat(32)), node: node.cloned() });
+    let why = w.refused(w.member(), paired(Some(&server)));
+    assert!(why.to_string().contains("a server an agent manages"), "{why}");
+    assert!(w.store.all::<Device>().unwrap().is_empty(), "none is paired without the machine it named");
+    let screen: DeviceId = made(&w.ok(w.member(), paired(None)));
+    let why = w.refused(w.member(), Command::DeviceSetNode(DeviceSetNode { device: screen.clone(), node: Some(server.clone()) }));
+    assert!(why.to_string().contains("a server an agent manages"), "{why}");
+    assert_eq!(w.store.find::<Device>(screen.as_str()).unwrap().unwrap().node, None);
+    assert!(matches!(w.hub(Command::HubNodeSeen(NodeSeen { node: server.clone(), at: 1_000, force: true })).unwrap().output, Output::Skipped { .. }));
+    assert_eq!(w.store.find::<Node>(server.as_str()).unwrap().unwrap().last_seen, None);
+}
+
 /// An Agent-Managed server is never a task's target, so no move carries
 /// one: only a thread of its project naming it as its own runs there
 /// (`AgentManagedNode::admits`), and a task is checked as its project's

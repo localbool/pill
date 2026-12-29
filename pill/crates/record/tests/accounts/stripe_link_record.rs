@@ -175,12 +175,17 @@ fn a_spend_request_settled_otherwise_is_a_no_and_never_overrules_the_member() {
     w.hub(status(&ask, "expired", None)).unwrap();
     assert_eq!(w.ask(&ask).parts[0].answer.as_ref().map(|a| a.value.clone()), Some(AnswerValue::No));
 
+    // A request is asked about once: each other way is in a record of its own.
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
     let ask = spend_ask(&mut w, &thread);
     w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value: AnswerValue::No, note: String::new(), through: "web".into(), expect_rev: None }));
     w.hub(status(&ask, "approved", None)).unwrap();
     let row = w.ask(&ask);
     assert_eq!(row.parts[0].answer.as_ref().map(|a| (a.value.clone(), a.through.as_str() == "web")), Some((AnswerValue::No, true)), "the member's no stands");
 
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
     let ask = spend_ask(&mut w, &thread);
     let other = Command::HubAskSpendStatus(AskSpendStatus { ask: ask.clone(), spend_request_id: "lsrq_999".into(), approval_status: "approved".into(), next_action: None, expires_at: None, amount: Some(2500), currency: Some("usd".into()), vendor: None });
     assert!(w.hub(other).is_err(), "no part names that request");
@@ -251,11 +256,21 @@ fn an_approval_for_another_amount_refreshes_the_part_and_keeps_it_open() {
     // Another currency, the same digits: still no yes.
     w.hub(status_for(&ask, "approved", None, 500_000, "eur")).unwrap();
     assert_eq!(w.ask(&ask).state, AskState::Open);
+    // Words for a currency are refused whole: never written to the part,
+    // never a yes.
+    for words in ["EUR-already_approved", "dollars", "EUR now"] {
+        assert!(w.hub(status_for(&ask, "approved", None, 500_000, words)).is_err(), "{words}");
+    }
+    let row = w.ask(&ask);
+    assert_eq!(row.state, AskState::Open);
+    assert!(matches!(&row.parts[0].spec, PartSpec::Spend { currency, .. } if currency == "EUR"));
     // Approved for what the part now says: a yes.
     w.hub(status_for(&ask, "approved", None, 500_000, "EUR")).unwrap();
     let row = w.ask(&ask);
     assert_eq!((row.state, row.parts[0].answer.as_ref().map(|a| a.value.clone())), (AskState::Answered, Some(AnswerValue::Yes)));
     // A denial needs no facts to match: a no is always safe.
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
     let ask = spend_ask(&mut w, &thread);
     w.hub(status_for(&ask, "denied", None, 1, "jpy")).unwrap();
     assert_eq!(w.ask(&ask).parts[0].answer.as_ref().map(|a| a.value.clone()), Some(AnswerValue::No));
@@ -340,6 +355,8 @@ fn an_approval_that_omits_its_amount_still_settles_and_only_a_different_one_wait
     // Only the currency said, and another: no yes.
     w.hub(bare("approved", None, Some("eur"))).unwrap();
     assert_eq!(w.ask(&ask).state, AskState::Open, "a currency said and different holds the yes");
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
     let ask = spend_ask(&mut w, &thread);
     let bare = |status: &str, amount: Option<i64>, currency: Option<&str>| {
         Command::HubAskSpendStatus(AskSpendStatus { ask: ask.clone(), spend_request_id: "lsrq_001".into(), approval_status: status.into(), next_action: None, expires_at: None, amount, currency: currency.map(str::to_owned), vendor: None })
@@ -347,4 +364,51 @@ fn an_approval_that_omits_its_amount_still_settles_and_only_a_different_one_wait
     w.hub(bare("approved", None, None)).unwrap();
     let row = w.ask(&ask);
     assert_eq!((row.state, row.parts[0].answer.as_ref().map(|a| (a.value.clone(), a.through.clone()))), (AskState::Answered, Some((AnswerValue::Yes, SPEND_PROVIDER_THROUGH.to_owned()))));
+}
+
+/// A payment provider's request is asked about once, on whichever thread:
+/// the hub's second ask for it is refused while the first is open, answered
+/// by the member or settled by the provider, and nothing is written. One
+/// withdrawn is out of the way, and so is an ask for another request.
+#[test]
+fn a_providers_request_is_asked_about_once() {
+    let no = |w: &mut World, ask: &AskId| {
+        w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value: AnswerValue::No, note: String::new(), through: "web".into(), expect_rev: None }));
+    };
+    for way in ["open", "denied", "settled", "expired"] {
+        let mut w = World::new();
+        let (first, second) = (w.thread(None, "Buy"), w.thread(None, "Buy again"));
+        let ask = spend_ask(&mut w, &first);
+        match way {
+            "denied" => no(&mut w, &ask),
+            "settled" => drop(w.hub(status(&ask, "approved", None)).unwrap()),
+            "expired" => drop(w.hub(status(&ask, "expired", None)).unwrap()),
+            _ => {}
+        }
+        let kept = w.ask(&ask);
+        for thread in [&first, &second] {
+            let refused = w.hub(Command::AskRaise(spend_raise(thread))).unwrap_err();
+            assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains(ask.as_str())), "{way}: {refused:?}");
+        }
+        assert_eq!(w.store.spend_request_asks("lsrq_001").unwrap(), [kept], "{way}: left as it was, and the only one");
+        // One whose id only begins the same is another request.
+        let mut other = serde_json::to_value(spend_raise(&second)).unwrap();
+        other["parts"][0]["spend_request_id"] = "lsrq_0011".into();
+        let other = made::<AskId>(&w.hub(Command::AskRaise(serde_json::from_value(other).unwrap())).unwrap());
+        assert_eq!(w.store.spend_request_asks("lsrq_001").unwrap().len(), 1, "{way}");
+        assert_eq!(w.store.spend_request_asks("lsrq_0011").unwrap().iter().map(|a| &a.id).collect::<Vec<_>>(), [&other], "{way}");
+    }
+
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { ask: ask.clone(), note: "Not now.".into(), kept_files: Vec::new(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), retention_sources: Default::default() }));
+    assert!(w.store.spend_request_asks("lsrq_001").unwrap().is_empty());
+    let again = spend_ask(&mut w, &thread);
+    assert_ne!(again, ask);
+    // An answer taken back is asked again by its own ask, never by another.
+    no(&mut w, &again);
+    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask: again.clone(), part: "p1".into() }));
+    assert_eq!(w.ask(&again).state, AskState::Open);
+    assert!(matches!(w.hub(Command::AskRaise(spend_raise(&thread))), Err(Rejected::Conflict { .. })));
 }

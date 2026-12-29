@@ -12,6 +12,8 @@ import { LOST_TARGET } from "./lostTarget";
 import { displayPlaceTargets, machineLabel } from "../settings/placesWords";
 import { failoverChain, offeredChain } from "./failover";
 import type { FailoverChain } from "./failover";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 export { LOST_TARGET };
 
@@ -83,7 +85,7 @@ export function unlistedTarget(targets: PlaceTargets | null | undefined, target:
   if (allTargets(targets).some((t) => t.target === target)) return null;
   if (target.startsWith("sandbox:")) {
     const rest = target.slice(8).trim();
-    if ((rest === "auto" || rest.includes(",")) && runsInOwnSandbox(target, workspace)) return CLOUD_SANDBOX.name;
+    if ((rest === "auto" || rest.includes(",")) && runsInOwnSandbox(target, workspace)) return cloudSandbox().name;
   }
   return LOST_TARGET;
 }
@@ -266,6 +268,7 @@ function targetsFromRows(nodes: readonly Row[], workspace: Row | null | undefine
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const machines = nodes.filter(isMachine).sort((a, b) => first(a) - first(b) || by(str(a.name).toLowerCase(), str(b.name).toLowerCase()) || by(str(a.id), str(b.id)));
   const covers = (n: Row) => !reached || reached(places.find((p) => p && str(p.node) === str(n.id)));
+  // In the hub's own words, as its answer will say them: `Picker.tsx` says them in the app's language as it draws them.
   const groups: PlaceTargets["groups"] = [
     {
       kind: "sandbox",
@@ -332,7 +335,7 @@ export interface ExecInputs {
 function providerName(id: string, workspace: Row | null | undefined, targets: PlaceTargets | null | undefined): string {
   const p = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).find((x) => x && str(x.id) === id);
   const fromTargets = targets ? allTargets(targets).find((t) => t.target === `sandbox:${id}`)?.label : "";
-  return str(p?.name) || str(fromTargets) || "Cloud sandbox";
+  return str(p?.name) || str(fromTargets) || cloudSandbox().name;
 }
 
 /**
@@ -350,28 +353,28 @@ const sandboxAt = (label: string, live: boolean): ExecLocation => ({
   icon: "i-cloud",
   label,
   live,
-  detail: label === "Cloud sandbox" ? (live ? "Running in a cloud sandbox" : "Runs in a cloud sandbox") : `${live ? "Running" : "Runs"} in ${label} cloud sandbox`,
+  detail: label === cloudSandbox().name ? say(live ? "composer.place.runningCloud" : "composer.place.runsCloud") : say(live ? "composer.place.runningCloudOf" : "composer.place.runsCloudOf", { name: label }),
 });
 
 const vmAt = (host: string, live: boolean): ExecLocation => ({
   kind: "vm",
   icon: "i-shield",
-  label: "Isolated VM",
+  label: say("composer.place.vm"),
   live,
-  detail: host ? `${live ? "Running" : "Runs"} in Isolated VM on ${host}` : live ? "Running in an Isolated VM" : "Runs in an Isolated VM",
+  detail: host ? say(live ? "composer.place.runningVmOn" : "composer.place.runsVmOn", { name: host }) : say(live ? "composer.place.runningVm" : "composer.place.runsVm"),
 });
 
 const localAt = (name: string, live: boolean): ExecLocation => ({
   kind: "local",
   icon: "i-laptop",
-  label: "Local",
+  label: say("composer.place.local"),
   live,
-  detail: name ? `Local (${name})` : live ? "Running locally" : "Runs locally",
+  detail: name ? say("composer.place.localOf", { name }) : say(live ? "composer.place.runningLocal" : "composer.place.runsLocal"),
 });
 
 const nodeAt = (name: string, live: boolean): ExecLocation => {
-  const label = name || "Remote machine";
-  return { kind: "node", icon: "i-server", label, live, detail: `${live ? "Running" : "Runs"} on ${label}` };
+  const label = name || say("composer.place.remote");
+  return { kind: "node", icon: "i-server", label, live, detail: say(live ? "composer.place.runningOn" : "composer.place.runsOn", { name: label }) };
 };
 
 /**
@@ -380,15 +383,15 @@ const nodeAt = (name: string, live: boolean): ExecLocation => {
  */
 export function agentManagedAt(node: Row, live: boolean): ExecLocation {
   const m = (node.agent_managed ?? {}) as Row;
-  const label = str(m.label) || str(node.name) || "Cloud server";
-  const integrationName = str(m.integration_name) || "Cloud";
+  const label = str(m.label) || str(node.name) || say("composer.place.server");
+  const integrationName = str(m.integration_name) || say("composer.place.cloudName");
   const on = live && !node.revoked;
   return {
     kind: "node",
     icon: "i-cloud",
     label,
     live: on,
-    detail: `${on ? "Running" : "Runs"} on ${label}, an Agent Managed ${integrationName} server`,
+    detail: say(on ? "composer.place.runningManaged" : "composer.place.runsManaged", { name: label, app: integrationName }),
     agentManaged: { integrationName, integrationId: str(m.integration_id), label },
   };
 }
@@ -670,12 +673,12 @@ export interface RunningSandbox {
   name: string;
 }
 
-const CLOUD_SANDBOX: RunningSandbox = { key: "sandbox", name: "Cloud sandbox" };
+const cloudSandbox = (): RunningSandbox => ({ key: "sandbox", name: say("composer.place.cloud") });
 
 /** A named provider's group, or the one "Cloud sandbox" group when the id names none with a name. */
 function sandboxGroup(id: string, workspace: Row | null | undefined): RunningSandbox {
   const p = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).find((x) => x && str(x.id) === id);
-  return id && p && str(p.name) ? { key: `sandbox:${str(p.id)}`, name: str(p.name) } : { ...CLOUD_SANDBOX };
+  return id && p && str(p.name) ? { key: `sandbox:${str(p.id)}`, name: str(p.name) } : cloudSandbox();
 }
 
 /**
@@ -698,7 +701,7 @@ export function runningSandboxOf(i: {
   const target = effectiveTarget(i);
   if (!target.startsWith("sandbox:")) return null;
   const rest = target.slice(8).trim();
-  return rest && rest !== "auto" && !rest.includes(",") ? sandboxGroup(rest, i.workspace) : { ...CLOUD_SANDBOX };
+  return rest && rest !== "auto" && !rest.includes(",") ? sandboxGroup(rest, i.workspace) : cloudSandbox();
 }
 
 /**
@@ -758,7 +761,7 @@ export function mobilityLock(i: { thread?: Row | null; inherited?: string | null
     const local = str(i.workspace?.local_node);
     // The hub's own machine named by its container reads "Pill hub" here too, as a pin naming it does (`targetWords`).
     const on = machineLabel(str(node?.name), !!local && local === str(node?.id));
-    return { kind: "contact", label: words(pin) || on || "Contact", reason: CONTACT_LOCK_REASON };
+    return { kind: "contact", label: words(pin) || on || say("composer.place.contact"), reason: CONTACT_LOCK_REASON };
   }
   const target = str(t.target) || str(i.inherited);
   const node = nodeIn(i.nodes, str(t.node));
@@ -768,7 +771,7 @@ export function mobilityLock(i: { thread?: Row | null; inherited?: string | null
   // The machine it is (or will be) in: the node it lives on while a VM there runs it, else its target's.
   const vm = inVm ? `vm:${str(node!.id)}` : target;
   const named = targetWords(vm, i.nodes, i.workspace)?.words;
-  return { kind: "vm", label: named || "Isolated VM", reason: VM_LOCK_REASON };
+  return { kind: "vm", label: named || say("composer.place.vm"), reason: VM_LOCK_REASON };
 }
 
 // ------------------------------------------------------------ a task's one-off target
@@ -785,20 +788,20 @@ export function targetWords(target: string | null | undefined, nodes: ReadonlyMa
   if (!m) return null;
   const rest = m[2]!.trim();
   if (m[1] === "sandbox") {
-    if (rest === "auto") return { kind: "sandbox", icon: "i-cloud", words: "Cloud sandbox" };
+    if (rest === "auto") return { kind: "sandbox", icon: "i-cloud", words: cloudSandbox().name };
     const providers = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).filter(Boolean);
     const names = rest
       .split(",")
       .map((x) => x.trim())
       .filter(Boolean)
       .map((id) => str(providers.find((p) => str(p.id) === id)?.name));
-    if (!names.length || !names.every(Boolean)) return { kind: "sandbox", icon: "i-cloud", words: "Cloud sandbox" };
+    if (!names.length || !names.every(Boolean)) return { kind: "sandbox", icon: "i-cloud", words: cloudSandbox().name };
     const chain = failoverChain(names);
     return { kind: "sandbox", icon: "i-cloud", words: chain?.full ?? names[0]!, ...(chain ? { chain } : {}) };
   }
   const local = str(workspace?.local_node);
   // The hub's own machine named by its container reads "Pill hub", as Places says it (#36979).
   const name = machineLabel(str(nodeIn(nodes, rest)?.name), !!local && local === rest);
-  if (m[1] === "vm") return { kind: "vm", icon: "i-shield", words: name ? `${name} · Isolated VM` : "Isolated VM" };
-  return { kind: local && local === rest ? "local" : "node", icon: local && local === rest ? "i-laptop" : "i-server", words: name || "Machine" };
+  if (m[1] === "vm") return { kind: "vm", icon: "i-shield", words: name ? say("composer.place.vmAt", { name }) : say("composer.place.vm") };
+  return { kind: local && local === rest ? "local" : "node", icon: local && local === rest ? "i-laptop" : "i-server", words: name || say("composer.place.machine") };
 }

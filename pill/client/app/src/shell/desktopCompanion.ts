@@ -5,7 +5,11 @@
 // checks it (a key and Command, Control, Alt or Super, or a bare F1–F12; nothing the system keeps), and drawn as keycaps
 // (`⌥ Space` on a Mac, `Ctrl Alt K` elsewhere). Both off by default: nothing here turns either on.
 //
-// No page imports: the unit tests (`desktopCompanion.test.mjs`) read it as it is.
+// Of the app it imports its words alone: the unit tests (`desktopCompanion.test.mjs`) read it with no page.
+
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 
 export type CompanionPlatform = "macos" | "linux" | "windows";
 export type HotkeyAction = "quick_capture" | "summon";
@@ -336,21 +340,41 @@ export function acceleratorCaps(text: string | null | undefined, p: CompanionPla
 // ------------------------------------------------------------------------------------------------ what rows say
 
 /** Why the shortcut cannot work here, in a few words. */
-const UNSUPPORTED: Record<string, string> = { wayland: "Unsupported: Wayland", windows: "Unsupported: Windows", no_display: "Unsupported: No display", no_x11: "Unsupported: No X11" };
+const UNSUPPORTED = { wayland: "shell.companion.unsupportedWayland", windows: "shell.companion.unsupportedWindows", no_display: "shell.companion.unsupportedNoDisplay", no_x11: "shell.companion.unsupportedNoX11" } as const satisfies Record<string, Key>;
+
+/** What the system keeps a shortcut for, by the name the shell and the lists above have for it. A name of its own (Spotlight, an app's) is said as it is. */
+const OWNERS = {
+  "Input Sources": "shell.companion.owner.inputSources",
+  "Emoji & Symbols": "shell.companion.owner.emoji",
+  "App Switcher": "shell.companion.owner.appSwitcher",
+  Quit: "shell.companion.owner.quit",
+  Hide: "common.hide",
+  Minimize: "shell.companion.owner.minimize",
+  "Close Window": "shell.companion.owner.closeWindow",
+  Copy: "common.copy",
+  Paste: "shell.companion.owner.paste",
+  Cut: "shell.companion.owner.cut",
+  Undo: "common.undo",
+  "Lock Screen": "shell.companion.owner.lockScreen",
+  Screenshot: "shell.companion.owner.screenshot",
+  "Window Switcher": "shell.companion.owner.windowSwitcher",
+  System: "shell.companion.owner.system",
+} as const satisfies Record<string, Key>;
+const ownerSaid = (owner: string): string => (Object.hasOwn(OWNERS, owner) ? t(OWNERS[owner as keyof typeof OWNERS]) : owner);
 
 /** A problem as a token: `Conflict: Spotlight`, `Needs a modifier`, `Not set`. */
 export function problemWords(problem: Problem): string {
   switch (problem.code) {
     case "empty":
-      return "Not set";
+      return t("shell.companion.notSet");
     case "no_key":
-      return "Needs a key";
+      return t("shell.companion.needsKey");
     case "needs_modifier":
-      return "Needs a modifier";
+      return t("shell.companion.needsModifier");
     case "reserved":
-      return `Conflict: ${problem.owner}`;
+      return t("shell.companion.conflict", { owner: ownerSaid(problem.owner) });
     case "invalid":
-      return "Not a shortcut";
+      return t("shell.companion.notShortcut");
   }
 }
 
@@ -364,20 +388,20 @@ export function statusWords(st: CompanionState): string {
   const s = st.hotkey;
   switch (s.state) {
     case "off":
-      return "Off";
+      return t("shell.companion.off");
     case "active":
-      return "Active";
+      return t("shell.companion.active");
     case "paused":
-      return "Paused";
+      return t("common.paused");
     case "invalid":
       return problemWords(s.problem);
     case "conflict":
-      return `Conflict: ${s.owner || "Another app"}`;
+      return t("shell.companion.conflict", { owner: s.owner ? ownerSaid(s.owner) : t("shell.companion.anotherApp") });
     case "unsupported":
-      return UNSUPPORTED[s.reason] ?? "Unsupported";
+      return t(Object.hasOwn(UNSUPPORTED, s.reason) ? UNSUPPORTED[s.reason as keyof typeof UNSUPPORTED] : "shell.companion.unsupported");
     case "error":
       // macOS 15.0–15.1 refuses a shortcut with neither Command nor Control (`hotkey::classify_macos_register_status`).
-      return s.reason === MACOS_MODIFIER_REQUIRED ? "Requires ⌘ or ⌃" : "Not registered";
+      return t(s.reason === MACOS_MODIFIER_REQUIRED ? "shell.companion.requiresMod" : "shell.companion.notRegistered");
   }
 }
 
@@ -392,9 +416,9 @@ export function needsMacModifier(s: HotkeyStatus): boolean {
 /** The Global shortcut row's line: said only when the shortcut cannot work (the keys' own row says a conflict). */
 export function shortcutLine(st: CompanionState): string {
   if (st.hotkey.state === "unsupported") return statusWords(st);
-  if (!st.hotkey_supported) return "Unsupported";
+  if (!st.hotkey_supported) return t("shell.companion.unsupported");
   // Refused for want of ⌘ or ⌃: the Shortcut key row says it. Nothing twice.
-  if (st.hotkey_enabled && st.hotkey.state === "error" && !needsMacModifier(st.hotkey)) return "Not registered";
+  if (st.hotkey_enabled && st.hotkey.state === "error" && !needsMacModifier(st.hotkey)) return t("shell.companion.notRegistered");
   return "";
 }
 
@@ -403,9 +427,9 @@ export function shortcutLine(st: CompanionState): string {
  * could not be made (`tray_reason: "failed"`, at launch or as it was turned on).
  */
 export function trayWords(st: CompanionState): string {
-  if (!st.tray_enabled && st.tray_reason === "failed") return "Tray unavailable";
+  if (!st.tray_enabled && st.tray_reason === "failed") return t("shell.companion.trayUnavailable");
   if (!st.tray_enabled || st.tray_active) return "";
-  return st.tray_reason === "no_tray_host" ? "No tray host" : "Tray unavailable";
+  return t(st.tray_reason === "no_tray_host" ? "shell.companion.noTrayHost" : "shell.companion.trayUnavailable");
 }
 
 /** An address the shell takes to open the main window at (`tray::valid_route`). */

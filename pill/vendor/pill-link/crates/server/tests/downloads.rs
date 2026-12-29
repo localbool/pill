@@ -5,7 +5,8 @@
 //! never wake the hub, the opt-in apart from cards, where they are served
 //! (the downloads origin, else the relay's own), the non-executable attachment headers, a body
 //! past a card's 64 MiB cap streamed under the window, the download cap on
-//! declared and streamed bytes, HEAD, the lifetime, and cleanup.
+//! declared and streamed bytes, a body held to exactly its declared length,
+//! HEAD, the lifetime, and cleanup.
 
 mod common;
 
@@ -54,13 +55,19 @@ async fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str
 /// One exchange read whole: the status, the head (lower case) and the raw
 /// body (still chunked, if it was).
 async fn http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
+    split(&raw_http(addr, method, path, headers).await)
+}
+
+/// As [`http`], but what came as it came: a body cut off at once may take the
+/// head, not yet written out, with it.
+async fn raw_http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> Vec<u8> {
     let mut stream = send(addr, method, path, headers).await;
     let mut raw = Vec::new();
     // A body cut off may end in a reset: what came before it is the answer.
     let _ = tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut raw))
         .await
         .expect("an answer in time");
-    split(&raw)
+    raw
 }
 
 fn split(raw: &[u8]) -> (u16, String, Vec<u8>) {
@@ -94,7 +101,11 @@ fn assert_download_headers(head: &str) {
     assert_eq!(header(head, "x-content-type-options"), Some("nosniff"), "{head}");
     assert_eq!(header(head, "referrer-policy"), Some("no-referrer"), "{head}");
     assert_eq!(header(head, "x-robots-tag"), Some("noindex, nofollow"), "{head}");
-    assert_eq!(header(head, "cache-control"), Some("private, no-store"), "{head}");
+    assert_eq!(
+        header(head, "cache-control"),
+        Some("private, no-store, no-transform"),
+        "{head}"
+    );
     assert_eq!(head.matches("cache-control:").count(), 1, "{head}");
     assert_eq!(header(head, "x-frame-options"), Some("deny"), "{head}");
     for stripped in [
@@ -203,6 +214,19 @@ async fn answer(request: CardRequest, seen: Arc<Seen>) {
         Some("over.bin") => {
             // Declares nothing, then sends past the cap.
             stream_bytes(reply, CardResponseHead::default(), 2 * MIB, &seen).await;
+        }
+        // `{declared}-{sent}.len`: declares one length, sends another, and
+        // ends normally.
+        Some(name) if name.ends_with(".len") => {
+            let (declared, sent) = name.trim_end_matches(".len").split_once('-').unwrap();
+            let head = answer_head(&[("content-length", declared)]);
+            stream_bytes(reply, head, sent.parse().unwrap(), &seen).await;
+        }
+        Some("aborted.bin") => {
+            let mut reply = reply;
+            let _ = reply.head(200, &answer_head(&[("content-length", "1000")])).await;
+            let _ = reply.body(&[7; 400]).await;
+            reply.abort("the file went away");
         }
         Some("trickle.bin") => {
             let mut reply = reply;
@@ -328,7 +352,7 @@ async fn a_hub_without_downloads_is_offline_to_them() {
     // Not connected at all.
     let (status, head, body) = http(relay.addr(), "GET", &link(&identity, "/app.zip"), &[]).await;
     assert_eq!(status, 503);
-    assert_eq!(header(&head, "retry-after"), Some("30"));
+    assert_eq!(header(&head, "retry-after"), Some("5"));
     assert_eq!(header(&head, "content-type"), Some("text/plain; charset=utf-8"));
     assert!(String::from_utf8_lossy(&body).contains("offline"));
     assert_download_headers(&head);
@@ -860,6 +884,62 @@ async fn streamed_bytes_past_the_cap_are_cut_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_is_exactly_its_declared_length_or_fails() {
+    let mut config = download_config();
+    config.metrics_token = Some(METRICS_TOKEN.into());
+    let relay = relay(config).await;
+    let identity = Arc::new(HubIdentity::generate());
+    let (_seen, _hub) = hub(&relay, &identity, false, true).await;
+    let get = |name: &str| {
+        let path = link(&identity, &format!("/{name}"));
+        let addr = relay.addr();
+        async move { http(addr, "GET", &path, &[]).await }
+    };
+
+    // Exactly it, over one frame, several, or none at all.
+    for length in ["1000", "200000", "0"] {
+        let (status, head, body) = get(&format!("{length}-{length}.len")).await;
+        assert_eq!(status, 200, "{head}");
+        assert_eq!(header(&head, "content-length"), Some(length), "{head}");
+        assert_eq!(body.len().to_string(), length);
+    }
+    assert_eq!(count(&relay, "protocol_errors_total").await, 0);
+
+    // Short of it though the hub ended normally, past it, or cut off by the
+    // hub: never an answer that reads as whole. Past it, the frame that
+    // crosses is not passed on even in the part that would fit.
+    let mut errors = 0;
+    for (name, declared, most, breaks) in [
+        ("200000-100000.len", 200_000, 100_000, true),
+        ("1000-0.len", 1000, 0, true),
+        ("100000-1000000.len", 100_000, 99_999, true),
+        ("aborted.bin", 1000, 400, false),
+    ] {
+        let raw = raw_http(relay.addr(), "GET", &link(&identity, &format!("/{name}")), &[]).await;
+        if !raw.is_empty() {
+            let (status, head, body) = split(&raw);
+            assert_eq!(status, 200, "{name}: {head}");
+            let length = declared.to_string();
+            assert_eq!(header(&head, "content-length"), Some(length.as_str()), "{name}");
+            assert!(body.len() <= most, "{name}: {} bytes", body.len());
+        }
+        errors += u64::from(breaks);
+        assert_eq!(count(&relay, "protocol_errors_total").await, errors, "{name}");
+    }
+
+    // HEAD declares a length and carries nothing.
+    let path = link(&identity, "/1000-0.len");
+    let (status, head, body) = http(relay.addr(), "HEAD", &path, &[]).await;
+    assert_eq!((status, body.len()), (200, 0));
+    assert_eq!(header(&head, "content-length"), Some("1000"), "{head}");
+    assert_eq!(count(&relay, "protocol_errors_total").await, errors);
+
+    eventually("their slots are free", || relay.relay().cards_open() == 0).await;
+    eventually("nothing held", || relay.relay().card_buffered_bytes() == 0).await;
+    assert_eq!(relay.relay().hubs_online(), 1, "the hub's connection is untouched");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_get_answered_without_a_body_claims_no_length() {
     let relay = relay(download_config()).await;
     let identity = Arc::new(HubIdentity::generate());
@@ -954,7 +1034,7 @@ async fn downloads_are_rate_limited_with_cards_before_the_hub_id_is_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_downloads_never_crowd_out_the_hubs_other_cards() {
     // Three callers that read nothing each hold a full download window at
-    // the relay; at an eighth of the hub's card share apiece they never cut
+    // the relay; sharing the hub's card share they never cut
     // each other off (4029), and a card on the same hub is still served.
     let mut config = download_config();
     config.card_drain_timeout = Duration::from_secs(120);
@@ -976,17 +1056,18 @@ async fn slow_downloads_never_crowd_out_the_hubs_other_cards() {
         slow.push(stream);
     }
     let share = download_config().card_buffer_per_hub;
-    let window = share / 8;
+    // 512, 384 and 288 KiB of the default 2 MiB.
+    let windows = share / 4 + share * 3 / 16 + share * 9 / 64;
     // Each caller's socket buffers fill, then its window waits at the relay.
     let mut held = 0;
     for _ in 0..600 {
         held = relay.relay().card_buffered_bytes();
-        if held >= 3 * window * 3 / 4 {
+        if held >= windows * 3 / 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(held >= 3 * window * 3 / 4, "three windows held: {held}");
+    assert!(held >= windows * 3 / 4, "three windows held: {held}");
     assert!(held <= share, "within the hub's card share: {held}");
     assert_eq!(relay.relay().cards_open(), 3);
     assert_eq!(seen.cut.load(Ordering::SeqCst), 0, "no download cut off another");
@@ -1006,6 +1087,107 @@ async fn slow_downloads_never_crowd_out_the_hubs_other_cards() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eight_slow_downloads_and_a_fast_one_all_arrive_whole() {
+    // Eight callers that read nothing at first, their windows full at the
+    // relay, then a fast one while they read on: 1,907 KiB of windows in the
+    // default 2 MiB share. At a quarter of it apiece five would not fit.
+    const LENGTH: u64 = 12 * MIB;
+    let mut config = download_config();
+    config.card_drain_timeout = Duration::from_secs(120);
+    let relay = relay(config).await;
+    let identity = Arc::new(HubIdentity::generate());
+    let (seen, _hub) = hub(&relay, &identity, true, true).await;
+    let mut slow = Vec::new();
+    for _ in 0..8 {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let mut stream = socket.connect(relay.addr()).await.unwrap();
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            link(&identity, &format!("/{LENGTH}-{LENGTH}.len")),
+            relay.addr()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        slow.push(stream);
+    }
+    let share = download_config().card_buffer_per_hub;
+    let mut held = 0;
+    for _ in 0..600 {
+        held = relay.relay().card_buffered_bytes();
+        if held >= share * 3 / 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(held >= share * 3 / 4, "their windows are full: {held}");
+    assert!(held <= share, "within it: {held}");
+    assert_eq!(seen.cut.load(Ordering::SeqCst), 0, "none cut off another");
+    let readers: Vec<_> = slow
+        .into_iter()
+        .map(|mut stream| {
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                tokio::time::timeout(Duration::from_secs(120), stream.read_to_end(&mut raw))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                raw
+            })
+        })
+        .collect();
+    let fast = link(&identity, &format!("/{LENGTH}-{LENGTH}.len"));
+    let (status, head, body) = http(relay.addr(), "GET", &fast, &[]).await;
+    assert_eq!((status, body.len() as u64), (200, LENGTH), "{head}");
+    for reader in readers {
+        let raw = reader.await.unwrap();
+        let (status, head, body) = split(&raw);
+        assert_eq!((status, body.len() as u64), (200, LENGTH), "{head}");
+    }
+    assert_eq!(seen.cut.load(Ordering::SeqCst), 0);
+    eventually("slots given back", || relay.relay().cards_open() == 0).await;
+    eventually("nothing held", || relay.relay().card_buffered_bytes() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_caller_is_never_taken_for_an_idle_hub() {
+    // The hub is out of credit while its caller reads nothing: the caller's
+    // (drain) clock runs then, never the hub's (idle) one.
+    let mut config = download_config();
+    config.card_idle_timeout = Duration::from_millis(400);
+    config.card_drain_timeout = Duration::from_secs(60);
+    let relay = relay(config).await;
+    let identity = Arc::new(HubIdentity::generate());
+    let (seen, _hub) = hub(&relay, &identity, false, true).await;
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut stream = socket.connect(relay.addr()).await.unwrap();
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        link(&identity, "/huge.bin"),
+        relay.addr()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let window = download_config().card_buffer_per_hub / 4;
+    eventually("the hub is out of credit", || {
+        relay.relay().card_buffered_bytes() >= window * 3 / 4
+    })
+    .await;
+    // Several idle timeouts with nothing from the hub.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(seen.cut.load(Ordering::SeqCst), 0);
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(120), stream.read_to_end(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, head, body) = split(&raw);
+    assert_eq!(status, 200, "{head}");
+    assert_eq!(body.len() as u64, HUGE, "whole");
+    assert_eq!(seen.cut.load(Ordering::SeqCst), 0);
+    eventually("nothing held", || relay.relay().card_buffered_bytes() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn downloads_count_against_the_hubs_card_cap() {
     let mut config = download_config();
     config.max_cards_per_hub = 1;
@@ -1021,7 +1203,7 @@ async fn downloads_count_against_the_hubs_card_cap() {
     let (status, head, body) = http(relay.addr(), "GET", &link(&identity, "/app.zip"), &[]).await;
     assert_eq!(status, 503, "{head}");
     assert!(String::from_utf8_lossy(&body).contains("busy"));
-    assert_eq!(header(&head, "retry-after"), Some("30"));
+    assert_eq!(header(&head, "retry-after"), Some("5"));
     let (status, _, _) = http(relay.addr(), "GET", &card(&identity), &[]).await;
     assert_eq!(status, 503, "cards share the cap");
     drop(held);

@@ -11,6 +11,8 @@ import { DeliverableView, type DeliverableLoaded } from "../DeliverableView";
 import { useNearViewport } from "../viewport";
 import { Ic } from "../../ui";
 import { CropWait } from "../../thread/DeliverableCard";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./pr-card.css";
 
 export interface PrLiveCardProps {
@@ -38,7 +40,7 @@ export function PrLiveCard(props: PrLiveCardProps): JSX.Element {
           <span class="dlc-rev">{props.status}</span>
         </Show>
         <Show when={props.onOpen}>
-          <button type="button" class="btn dlc-act" aria-label="Open" title="Open" onClick={() => props.onOpen?.()}>
+          <button type="button" class="btn dlc-act" aria-label={t("deliverables.open")} title={t("deliverables.open")} onClick={() => props.onOpen?.()}>
             <Ic i="i-full" class="u-ic" />
           </button>
         </Show>

@@ -112,6 +112,12 @@ pub fn runtime_of(store: &SqliteStore, thread: &Thread) -> Result<Option<Effecti
     pill_record::runtime_of(store, thread)
 }
 
+/// [`runtime_of`] by the thread's own row alone
+/// ([`pill_record::runtime_of_its_own`]).
+pub fn runtime_of_its_own(store: &SqliteStore, thread: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
+    pill_record::runtime_of_its_own(store, thread)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,7 +264,7 @@ mod tests {
         let machine = pair(&mut store, &mut send, "Studio", "1a");
         let boxed = pair(&mut store, &mut send, "bt-1f2e", "2b");
         let gone = pair(&mut store, &mut send, "Old laptop", "3c");
-        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None }));
+        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None, home: None }));
         send(&mut store, me.clone(), Command::NodeRevoke(OnNode { node: gone.clone() }));
 
         let known = |runtime: EffectiveRuntime| known_runtime(&store, &runtime).unwrap();

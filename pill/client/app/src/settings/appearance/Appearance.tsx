@@ -9,6 +9,7 @@ import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { CODE_STEPS, READING_STEPS, TEXT_STEPS } from "../../appearance/device";
 import { CODE_FACES, READING_FACES, SPECIMEN, UI_FACES } from "../../appearance/faces";
+import { activeLocale } from "../../i18n/store";
 import { PALETTES, paletteFor, paletteOfCustom } from "../../appearance/palettes";
 import type { ThemeDraft } from "../../appearance/importExport";
 import { THEMES_MOST } from "../../appearance/prefs";
@@ -19,7 +20,7 @@ import { Btn } from "../../kit/Button";
 import { Empty, Skeleton } from "../../kit/States";
 import { getPlatform } from "../../platform";
 import { isApplePlatform } from "../../shell/newShortcut";
-import { THEMES, mode, setTheme, shownTheme, theme } from "../../theme";
+import { mode, setTheme, shownTheme, theme } from "../../theme";
 import type { Theme } from "../../theme";
 import { LActs, LPage, LRow, LRows, LSection } from "../DetailParts";
 import { LChoice, LSwitch } from "../Form";
@@ -31,25 +32,30 @@ import { choose, deleteTheme, deviceIsDefault, duplicateTheme, matchCode, readTe
 import { AccentRow, FacePicker, PaletteGrid, SizeStep } from "./parts";
 import type { Tile } from "./parts";
 import "../../design/appearance-settings.css";
+import { notFound } from "../shared";
+import "../../i18n/catalogs/en/appearance";
+import "../../i18n/catalogs/en/fleet";
+import { t, tIn } from "../../i18n/t";
+import { modeChoices, modeWords } from "../../appearance/modeWords";
 
 const DENSITIES: Array<{ value: Density; name: string }> = [
-  { value: "compact", name: "Compact" },
-  { value: "default", name: "Default" },
-  { value: "comfortable", name: "Comfortable" },
+  { value: "compact", get name() { return t("appearance.appearance.compact"); } },
+  { value: "default", get name() { return t("appearance.appearance.default"); } },
+  { value: "comfortable", get name() { return t("appearance.appearance.comfortable"); } },
 ];
 const WIDTHS: Array<{ value: ReadingWidth; name: string }> = [
-  { value: "narrow", name: "Narrow" },
-  { value: "default", name: "Default" },
-  { value: "wide", name: "Wide" },
-  { value: "full", name: "Full" },
+  { value: "narrow", get name() { return t("appearance.appearance.narrow"); } },
+  { value: "default", get name() { return t("appearance.appearance.default"); } },
+  { value: "wide", get name() { return t("appearance.appearance.wide"); } },
+  { value: "full", get name() { return t("appearance.appearance.full"); } },
 ];
 const MOTIONS: Array<{ value: MotionChoice; name: string }> = [
-  { value: "system", name: "System" },
-  { value: "full", name: "Full" },
-  { value: "reduced", name: "Reduced" },
+  { value: "system", get name() { return t("appearance.faces.system"); } },
+  { value: "full", get name() { return t("appearance.appearance.full2"); } },
+  { value: "reduced", get name() { return t("appearance.appearance.reduced"); } },
 ];
 /** A size of its own, or the text's: "" is the latter. */
-const sizes = (steps: readonly number[]) => [{ value: "", name: "Same as text size" }, ...steps.map((n) => ({ value: String(n), name: `${n}%` }))];
+const sizes = (steps: readonly number[]) => [{ value: "", name: t("appearance.appearance.sameTextSize") }, ...steps.map((n) => ({ value: String(n), name: `${n}%` }))];
 const sizeOf = (v: string): number | null => (v ? Number(v) : null);
 
 /** Whether Cmd or Ctrl with + and − steps the text here: a browser tab keeps those keys for its own zoom (`main.tsx`). */
@@ -87,72 +93,72 @@ function AppearancePage(props: { go: GoTo }): JSX.Element {
       <div class="ap-pin" ref={(el) => (pin = el)}>
         <Preview palette={tryPalette() ?? palette()} accent={tryAccent() === undefined ? accent() : tryAccent()} shade={shade()} wrap={p().code_wrap === true} />
       </div>
-      <LSection name="Theme" note="Synced">
+      <LSection find="Theme" name={t("appearance.appearance.theme")} note={t("appearance.appearance.synced")}>
         <LRows>
-          <LChoice seg name="Mode" line="This device" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+          <LChoice seg find="Mode" name={t("appearance.appearance.mode")} line={t("appearance.appearance.device")} value={shownTheme()} options={modeChoices()} onChange={(v) => (setTheme(v as Theme), true)} />
           <li class="ap-pal">
             <PaletteGrid tiles={tiles()} value={palette().id} onPick={pick} onTry={setTryPalette} onMore={more} full={themesFull()} disabled={!syncedLive()} />
             <div class="ap-new">
               <Btn disabled={themesFull() || !syncedLive()} onClick={() => props.go("appearance", ["builder"])}>
-                New theme
+                {t("appearance.appearance.newTheme")}
               </Btn>
               <Btn disabled={themesFull() || !syncedLive()} onClick={() => setImporting(true)}>
-                Import
+                {t("appearance.appearance.import")}
               </Btn>
               <Show when={themesFull()}>
-                <span class="ap-full">{`${THEMES_MOST} of ${THEMES_MOST}`}</span>
+                <span class="ap-full">{t("appearance.appearance.themesFull", { n: String(THEMES_MOST), most: String(THEMES_MOST) })}</span>
               </Show>
             </div>
           </li>
           <AccentRow value={accent()} palette={palette()} shade={shade()} onPick={(a) => void choose({ accent: a })} onTry={setTryAccent} disabled={!syncedLive()} />
         </LRows>
       </LSection>
-      <LSection name="Fonts" note="Synced">
+      <LSection find="Fonts" name={t("appearance.appearance.fonts")} note={t("appearance.appearance.synced")}>
         <LRows>
-          <FacePicker name="Interface" value={p().ui_font ?? "instrument_sans"} faces={UI_FACES} specimen={SPECIMEN.ui} disabled={!syncedLive()} onPick={(v) => void choose({ ui_font: v })} />
-          <FacePicker name="Reading" value={p().reading_font ?? "same"} faces={READING_FACES} specimen={SPECIMEN.read} disabled={!syncedLive()} onPick={(v) => void choose({ reading_font: v })} />
-          <FacePicker name="Code" value={p().code_font ?? "jetbrains_mono"} faces={CODE_FACES} specimen={SPECIMEN.code} disabled={!syncedLive()} onPick={(v) => void choose({ code_font: v })} />
+          <FacePicker name={t("appearance.appearance.interface")} value={p().ui_font ?? "instrument_sans"} faces={UI_FACES} specimen={SPECIMEN[activeLocale()].ui} disabled={!syncedLive()} onPick={(v) => void choose({ ui_font: v })} />
+          <FacePicker name={t("appearance.appearance.reading")} value={p().reading_font ?? "same"} faces={READING_FACES} specimen={SPECIMEN[activeLocale()].read} disabled={!syncedLive()} onPick={(v) => void choose({ reading_font: v })} />
+          <FacePicker name={t("appearance.appearance.code")} value={p().code_font ?? "jetbrains_mono"} faces={CODE_FACES} specimen={SPECIMEN[activeLocale()].code} disabled={!syncedLive()} onPick={(v) => void choose({ code_font: v })} />
         </LRows>
       </LSection>
-      <LSection name="Size and layout" note="This device">
+      <LSection find="Size and layout" name={t("appearance.appearance.sizeLayout")} note={t("appearance.appearance.device")}>
         <LRows>
-          <SizeStep name="Text size" value={d().fontScale} steps={TEXT_STEPS} keys={keys} onPick={(fontScale) => changeDevice({ fontScale })} />
-          <LChoice name="Reading size" value={String(d().readingScale ?? "")} options={sizes(READING_STEPS)} onChange={(v) => (changeDevice({ readingScale: sizeOf(v) }), true)} />
-          <LChoice seg name="Density" value={d().density} options={DENSITIES} onChange={(v) => (changeDevice({ density: v as Density }), true)} />
+          <SizeStep name={t("appearance.appearance.textSize")} value={d().fontScale} steps={TEXT_STEPS} keys={keys} onPick={(fontScale) => changeDevice({ fontScale })} />
+          <LChoice find="Reading size" name={t("appearance.appearance.readingSize")} value={String(d().readingScale ?? "")} options={sizes(READING_STEPS)} onChange={(v) => (changeDevice({ readingScale: sizeOf(v) }), true)} />
+          <LChoice seg find="Density" name={t("appearance.appearance.density")} value={d().density} options={DENSITIES} onChange={(v) => (changeDevice({ density: v as Density }), true)} />
           <Show when={!phone()}>
-            <LChoice seg name="Reading width" value={d().readingWidth} options={WIDTHS} onChange={(v) => (changeDevice({ readingWidth: v as ReadingWidth }), true)} />
+            <LChoice seg find="Reading width" name={t("appearance.appearance.readingWidth")} value={d().readingWidth} options={WIDTHS} onChange={(v) => (changeDevice({ readingWidth: v as ReadingWidth }), true)} />
           </Show>
         </LRows>
       </LSection>
-      <LSection name="Code and Terminal" note="Synced">
+      <LSection find="Code and Terminal" name={t("appearance.appearance.codeTerminal")} note={t("appearance.appearance.synced")}>
         <LRows>
-          <LChoice name="Code size" line="This device" value={String(d().codeScale ?? "")} options={sizes(CODE_STEPS)} onChange={(v) => (changeDevice({ codeScale: sizeOf(v) }), true)} />
+          <LChoice find="Code size" name={t("appearance.appearance.codeSize")} line={t("appearance.appearance.device")} value={String(d().codeScale ?? "")} options={sizes(CODE_STEPS)} onChange={(v) => (changeDevice({ codeScale: sizeOf(v) }), true)} />
           <Show when={terminalSize()}>
             {(pct) => (
               <LRow
-                name="Terminal size"
-                line="This device"
+                find="Terminal size" name={t("appearance.appearance.terminalSize")}
+                line={t("appearance.appearance.device")}
                 value={`${pct()}%`}
-                end={<Btn onClick={matchCode}>Match code</Btn>}
+                end={<Btn onClick={matchCode}>{t("appearance.appearance.matchCode")}</Btn>}
               />
             )}
           </Show>
-          <LSwitch name="Wrap long lines" disabled={!syncedLive()} checked={p().code_wrap === true} onChange={(on) => (void choose({ code_wrap: on ? true : null }), true)} />
-          <LSwitch name="Match Terminal to theme" disabled={!syncedLive()} checked={p().terminal_sync !== false} onChange={(on) => (void choose({ terminal_sync: on ? null : false }), true)} />
+          <LSwitch find="Wrap long lines" name={t("appearance.appearance.wrapLongLines")} disabled={!syncedLive()} checked={p().code_wrap === true} onChange={(on) => (void choose({ code_wrap: on ? true : null }), true)} />
+          <LSwitch find="Match Terminal to theme" name={t("appearance.appearance.matchTerminalTheme")} disabled={!syncedLive()} checked={p().terminal_sync !== false} onChange={(on) => (void choose({ terminal_sync: on ? null : false }), true)} />
         </LRows>
       </LSection>
-      <LSection name="Motion" note="This device">
+      <LSection find="Motion" name={t("appearance.appearance.motion")} note={t("appearance.appearance.device")}>
         <LRows>
-          <LChoice seg name="Motion" value={d().motion} options={MOTIONS} onChange={(v) => (changeDevice({ motion: v as MotionChoice }), true)} />
+          <LChoice seg find="Motion" name={t("appearance.appearance.motion")} value={d().motion} options={MOTIONS} onChange={(v) => (changeDevice({ motion: v as MotionChoice }), true)} />
         </LRows>
       </LSection>
-      <LSection name="Reset">
+      <LSection find="Reset" name={t("appearance.appearance.reset")}>
         <LActs>
           <Btn disabled={deviceIsDefault(d(), theme(), terminalSize())} onClick={resetDevice}>
-            Reset this device
+            {t("appearance.appearance.resetDevice")}
           </Btn>
           <Btn disabled={!syncedLive() || syncedIsDefault(p())} onClick={resetSynced}>
-            Reset synced
+            {t("appearance.appearance.resetSynced")}
           </Btn>
         </LActs>
       </LSection>
@@ -164,7 +170,7 @@ function AppearancePage(props: { go: GoTo }): JSX.Element {
 
 /** An address that names no theme: the bar says "Not found", and this is the way back. */
 const NoTheme = (props: { go: GoTo }): JSX.Element => (
-  <Empty title="No such theme" icon="i-search" actions={<Btn onClick={() => props.go("appearance", [])}>Open Appearance</Btn>} />
+  <Empty title={t("appearance.appearance.noSuchTheme")} icon="i-search" actions={<Btn onClick={() => props.go("appearance", [])}>{t("appearance.appearance.openAppearance")}</Btn>} />
 );
 
 function AppearanceArea(props: { path: string[]; go: GoTo }): JSX.Element {
@@ -202,9 +208,18 @@ function AppearanceArea(props: { path: string[]; go: GoTo }): JSX.Element {
 }
 
 function title(path: string[]): string {
-  if (!path.length || !appearanceListed()) return "Appearance";
+  if (!path.length || !appearanceListed()) return t("appearance.appearance.appearance");
   const key = keyOf(path);
-  return key ? builderTitle(key) : "Not found";
+  return key ? builderTitle(key) : notFound();
+}
+
+/** The app's own names among the themes' and their modes'. */
+const NAMED = ["fleet.palettes.pillDefault", "fleet.palettes.trueBlack", "fleet.palettes.highContrast", "fleet.palettes.dark", "fleet.palettes.light"] as const;
+/** What a theme is found by beside its name: its modes' names, and in another language the English of each it is shown by. */
+function paletteFinds(x: Palette): string {
+  const shown = [x.name, x.variants.dark, x.variants.light];
+  const english = activeLocale() === "en" ? [] : NAMED.filter((k) => shown.includes(t(k))).map((k) => tIn("en", k));
+  return [x.variants.dark, x.variants.light, ...english].join(" ");
 }
 
 const FINDS: ReadonlyArray<readonly [name: string, words: string]> = [
@@ -228,14 +243,14 @@ const FINDS: ReadonlyArray<readonly [name: string, words: string]> = [
 function index(): Array<{ name: string; words: string; path: string[]; run?: () => void }> {
   return [
     ...FINDS.filter(([name]) => name !== "Reading width" || !phone()).map(([name, words]) => ({ name, words, path: [] })),
-    ...PALETTES.map((x) => ({ name: x.name, words: `theme palette ${x.variants.dark} ${x.variants.light}`, path: [] })),
+    ...PALETTES.map((x) => ({ name: x.name, words: `theme palette ${paletteFinds(x)}`, path: [] })),
     ...(synced().custom_themes ?? []).map((t) => ({ name: t.name, words: "theme palette custom", path: ["custom", t.id] })),
     { name: "Reset appearance", words: "reset defaults theme font size", path: [], run: resetAll },
   ];
 }
 
 /** What the list of areas says of it on the phone: `Dark · Nord`. */
-const says = (): string => `${THEMES.find(([t]) => t === shownTheme())?.[1] ?? "Dark"} · ${paletteFor(synced()).name}`;
+const says = (): string => `${modeWords(shownTheme())} · ${paletteFor(synced()).name}`;
 
 export const appearanceArea: AreaDef = {
   Area: AppearanceArea,

@@ -1,5 +1,5 @@
 // The Inbox on a phone (16 Dec 2026): its own screen, not the desktop's table
-// pressed into a card. A root screen's bar (no Back, at Home and in a project, but in a pop-out: `rootBack`),
+// pressed into a card. A root screen's bar (no trail over it but a project's, and a pop-out's: `useTrail`),
 // two tabs under it, Asks and Notices, each with its exact count (Asks is the Dock's), and a flat list of rows on the
 // ground, one hairline between them. Every row reads the same three lines on one 13px scale: who and when, the title (two
 // lines at most), then the answer its tick would send or why none (an ask), or the rest of its words (a notice).
@@ -22,10 +22,10 @@ import type { PageHandle } from "../sync";
 import { go } from "../route";
 import { Btn } from "../kit/Button";
 import { Page } from "../kit/Page";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { folded as foldOf } from "../kit/say";
 import { Ic, cap, str } from "../ui";
 import { SnoozeMenu, ThreadActions, presets, snoozeSaid, snoozedUntil, wakeLabel, restore } from "../shell/settle";
-import { rootBack, rootBackTo } from "../shell/wideBack";
 import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { hapticTick } from "../platform/haptics";
 import { swipeable } from "../shell/swipe";
@@ -34,7 +34,7 @@ import { madeAt } from "../seen";
 import { AskMoreMenu } from "./DismissAsk";
 import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
-import { CONNECT_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
+import { CONNECT_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
 import { UNLOCK_ROW } from "./vaultLocked";
 import type { RowAnswer } from "./rowAnswer";
 import { noticeLead } from "./rowAnswer";
@@ -70,6 +70,9 @@ import { tabKeyStep } from "./inboxHistory";
 import "./mobile-inbox.css";
 import { useViews } from "../views/data";
 import { pageAttribution, viaWords } from "../views/model";
+import { labelled } from "../i18n/join";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** A group never hides a single row behind "Show N more" (as the desktop's). */
 const LEAST = 2;
@@ -202,40 +205,40 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
 
   return (
     <div class="main akn mbi">
-      <Page title="Inbox" root={!!rootBack()} back={rootBack()} backLabel={rootBackTo()} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} layout="full" class="mbi-page">
+      <Page title={t("asks.inbox")} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} trail={<ScreenTrail />} layout="full" class="mbi-page">
         {/* The tabs stand still under the bar; only the list under them scrolls (the kit's `.u-body`, on its column). The
             picked tab's own action is at their end: beside the tab list, never in it (a tab list holds tabs alone). */}
         <div class="mbi-body">
         <div class="mbi-tabs">
-          <div class="mbi-tabl" role="tablist" aria-label="Inbox" onKeyDown={onTabKey}>
+          <div class="mbi-tabl" role="tablist" aria-label={t("asks.inbox")} onKeyDown={onTabKey}>
             <For each={tabs}>
-              {(t) => (
+              {(x) => (
                 <button
                   type="button"
                   role="tab"
-                  id={`mbi-tab-${t}`}
+                  id={`mbi-tab-${x}`}
                   class="mbi-tab"
-                  aria-selected={tab() === t ? "true" : "false"}
-                  aria-controls={tab() === t ? `mbi-panel-${t}` : undefined}
-                  tabindex={tab() === t ? 0 : -1}
-                  aria-label={tabLabel(t, t === "asks" ? counts().asks : counts().notices)}
-                  ref={(el: HTMLButtonElement) => (tabEls[t] = el)}
-                  onClick={() => pick(t)}
+                  aria-selected={tab() === x ? "true" : "false"}
+                  aria-controls={tab() === x ? `mbi-panel-${x}` : undefined}
+                  tabindex={tab() === x ? 0 : -1}
+                  aria-label={tabLabel(x, x === "asks" ? counts().asks : counts().notices)}
+                  ref={(el: HTMLButtonElement) => (tabEls[x] = el)}
+                  onClick={() => pick(x)}
                 >
-                  <span class="mbi-tab-w">{t === "asks" ? "Asks" : "Notices"}</span>
-                  <span class="mbi-tab-n num">{t === "asks" ? counts().asks : counts().notices}</span>
+                  <span class="mbi-tab-w">{x === "asks" ? t("asks.view.asks") : t("asks.notices")}</span>
+                  <span class="mbi-tab-n num">{x === "asks" ? counts().asks : counts().notices}</span>
                 </button>
               )}
             </For>
           </div>
           <Show when={tab() === "asks" && waits() > 0}>
             <Btn kind="quiet" class="mbi-rq" onClick={startQueue}>
-              Quick review
+              {t("asks.queue.quick")}
             </Btn>
           </Show>
           <Show when={tab() === "notices" && props.notices.length > 0}>
             <Btn kind="quiet" class="mbi-clear" onClick={clearAll}>
-              Clear all
+              {t("asks.clearAll")}
             </Btn>
           </Show>
         </div>
@@ -277,7 +280,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
               <Show when={props.requests.length > 0}>
                 <section class="gp mbi-g" data-group="access" aria-labelledby="mbi-g-access">
                   <h2 class="mbi-h" id="mbi-g-access">
-                    Access requests<span class="mbi-hn num">{props.requests.length}</span>
+                    {t("asks.accessRequests")}<span class="mbi-hn num">{props.requests.length}</span>
                   </h2>
                   <ul class="mbi-l" data-reflow="">
                     <For each={props.requests} keyed={(r) => r.id}>
@@ -291,10 +294,10 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
               </For>
             </Show>
             <Show when={props.snoozed.length > 0}>
-              <AskGroup {...props} k="snoozed" title="Snoozed" asks={props.snoozed} away="snoozed" />
+              <AskGroup {...props} k="snoozed" title={t("asks.snoozed")} asks={props.snoozed} away="snoozed" />
             </Show>
             <Show when={props.settled.length > 0}>
-              <AskGroup {...props} k="settled" title="Settled" asks={props.settled} away="settled" />
+              <AskGroup {...props} k="settled" title={t("asks.settled")} asks={props.settled} away="settled" />
             </Show>
           </Show>
         </div>
@@ -344,7 +347,7 @@ function AskGroup(props: MobileInboxProps & { k: string; title: string; asks: Ro
           </ul>
           <Show when={fold().hidden > 0}>
             <button type="button" class="lk sa num mbi-more" onClick={() => showWhole(props.where, props.k)}>
-              Show {fold().hidden} more
+              {t("asks.showN", { n: fold().hidden })}
             </button>
           </Show>
         </div>
@@ -358,20 +361,20 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   const m = useModel();
   const a = () => props.ask;
   const id = () => str(a().id);
-  const t = () => m.askThreads().get(str(a().thread));
-  const role = useRow("role", () => str(t()?.role) || null);
+  const each = () => m.askThreads().get(str(a().thread));
+  const role = useRow("role", () => str(each()?.role) || null);
   // An ask a View raised is the View's (Sidebar Pages S4): no thread, no role, its title said instead.
   const views = useViews();
   const viaPage = () => pageAttribution(a().raised as Row | null | undefined, views());
-  const who = () => (viaPage() ? viaWords(viaPage()!.title) : cap(str(role()?.name)) || (t()?.project ? "Hive" : ""));
+  const who = () => (viaPage() ? viaWords(viaPage()!.title) : cap(str(role()?.name)) || (each()?.project ? "Hive" : ""));
   const pid = () => m.projectOf(a());
-  const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || "Project" : "Home");
-  const wake = () => snoozedUntil(t(), wakeNow());
+  const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || t("asks.w.project") : t("asks.home"));
+  const wake = () => snoozedUntil(each(), wakeNow());
   const thread = () => str(a().thread);
-  const threadName = () => str(t()?.title) || str(a().title);
+  const threadName = () => str(each()?.title) || str(a().title);
   const settled = () => props.away === "settled";
   /** Its thread pinned now; unknown (no Pin offered) until the thread's row has come, so Undo never unpins a pin. */
-  const pinnedNow = (): boolean | undefined => (t() ? t()?.pinned === true : undefined);
+  const pinnedNow = (): boolean | undefined => (each() ? each()?.pinned === true : undefined);
   /** A long swipe left on an open ask's row: its thread snoozed by Snooze's first preset, said with Undo. */
   const snoozeFirst = () => {
     const p = presets(Date.now())[0];
@@ -394,11 +397,11 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   const gist = createMemo(() => (settled() ? "" : pickSays(choices()) ?? gistOf(a(), spendAmount)));
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
-  const meta = () => metaWords(!props.where && projName(), rowWho(who() || (props.where && !wake() ? unnamedWho(a(), t(), settled()) : ""), !props.where && !!pid()), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : "");
+  const meta = () => metaWords(!props.where && projName(), rowWho(who() || (props.where && !wake() ? unnamedWho(a(), each(), settled()) : ""), !props.where && !!pid()), wake() ? t("asks.until", { time: wakeLabel(wake()!, wakeNow()) }) : "");
   const fresh = () => madeAt(a()) > props.before(pid());
   // Why nothing is ready: a Settled row names its thread (both of its actions are about it); else the answer's why.
   const why = () => {
-    if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
+    if (settled()) return thread() && str(each()?.title) ? t("asks.inThread", { thread: str(each()?.title) }) : "";
     const r = ans();
     return r && !r.ok && !choices() ? r.why : "";
   };
@@ -458,7 +461,7 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
         swipeable(li, {
           off: () => !thread() || fromAction || swept(),
           full: () => (settled() ? restore(thread()) : snoozeFirst()),
-          fullLead: () => (settled() ? undefined : swipeLeadFull({ thread: thread(), name: threadName(), pinned: pinnedNow(), row: t(), canRead: false })),
+          fullLead: () => (settled() ? undefined : swipeLeadFull({ thread: thread(), name: threadName(), pinned: pinnedNow(), row: each(), canRead: false })),
         });
       }}
     >
@@ -472,7 +475,7 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
         <span class="mbi-at num" id={`mbi-a-${id()}`}>
           {/* Passed over by a sweep, it says so in the time's place: the row keeps its height under the finger. */}
           <Show when={passed()} fallback={<bdi>{shortAgo(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null)}</bdi>}>
-            One at a time
+            {t("asks.oneAtATime")}
           </Show>
         </span>
       </div>
@@ -482,14 +485,14 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
             <bdi>{titleOf(a())}</bdi>
           </span>
           <Show when={fresh()}>
-            <span class="sr">, new</span>
+            <span class="sr">{t("asks.newSr")}</span>
           </Show>
           <Show when={waiting()}>
             <span class="mbi-wt num">
               <bdi>
-                <Show when={updated()}>Updated</Show>
+                <Show when={updated()}>{t("asks.updated")}</Show>
                 <Show when={updated() && behind(a()) > 0}>{", "}</Show>
-                <Show when={behind(a()) > 0}>{behind(a())} behind</Show>
+                <Show when={behind(a()) > 0}>{t("asks.behind", { n: behind(a()) })}</Show>
               </bdi>
             </span>
           </Show>
@@ -507,14 +510,17 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
               // Drawn only when there is a why: an empty one would hold line 3 open.
               <Show when={why()}>
                 <span class="mbi-why">
-                  <Show when={why() === SECRET_ROW}>
+                  <Show when={why() === SECRET_ROW()}>
                     <Ic i="i-key" class="ic s akr-key" />
                   </Show>
-                  <Show when={why() === CONNECT_ROW || why() === UNLOCK_ROW}>
+                  <Show when={why() === CONNECT_ROW() || why() === UNLOCK_ROW()}>
                     <Ic i="i-lock" class="ic s akr-key" />
                   </Show>
-                  <Show when={why() === SHARE_ROW}>
+                  <Show when={why() === SHARE_ROW()}>
                     <Ic i="i-link" class="ic s akr-key" />
+                  </Show>
+                  <Show when={why() === PLUGIN_ROW()}>
+                    <Ic i="i-plugin" class="ic s akr-key" />
                   </Show>
                   {why()}
                 </span>
@@ -548,22 +554,22 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
       {/* The swipe's room: Snooze on an open row; Copy ID and Restore on a Settled one (a long swipe restores). */}
       {/* Swiped right: Pin and Unread for the ask's thread (never on a Settled row). */}
       <Show when={thread() && !settled()}>
-        <SwipeLead thread={thread()} name={threadName()} pinned={pinnedNow()} row={t()} canRead={false} />
+        <SwipeLead thread={thread()} name={threadName()} pinned={pinnedNow()} row={each()} canRead={false} />
       </Show>
       <Show when={thread()}>
         <Show when={!settled()} fallback={<ThreadActions id={thread()} project={pid() || null} name={threadName()} wake={wake()} settled />}>
           <span class="ra">
-            <SnoozeMenu thread={thread()} until={wake() ?? null} label={`Snooze ${threadName()}`} tile />
+            <SnoozeMenu thread={thread()} until={wake() ?? null} label={t("asks.snoozeWhat", { name: threadName() })} tile />
           </span>
         </Show>
       </Show>
       {/* A Settled row's More, in the tick's place: Restore thread, then Dismiss ask. */}
       <Show when={settled()}>
-        <AskMoreMenu ask={a()} thread={t()} role={role()} settled restore={thread() || undefined} label={`More: ${str(a().title)}`} class="mbi-more-menu" onOpen={noteNeighbours} onDone={focusNeighbour} onRestore={focusAfterRestore} focuses={() => true} />
+        <AskMoreMenu ask={a()} thread={each()} role={role()} settled restore={thread() || undefined} label={t("asks.moreWhat", { title: str(a().title) })} class="mbi-more-menu" onOpen={noteNeighbours} onDone={focusNeighbour} onRestore={focusAfterRestore} focuses={() => true} />
       </Show>
       <Show when={settled() ? null : ready()}>
         {(r) => (
-          <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={`${r().label}: ${str(a().title)}`} title={r().label} disabled={props.answering.has(id())} onPointerDown={(e) => props.sweep.down(key(), e)} onClick={(e) => props.sweep.tick(key(), e)}>
+          <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={labelled(r().label, str(a().title))} title={r().label} disabled={props.answering.has(id())} onPointerDown={(e) => props.sweep.down(key(), e)} onClick={(e) => props.sweep.tick(key(), e)}>
             <Ic i="i-check" class="ic s" />
           </button>
         )}
@@ -583,10 +589,10 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const entry = createMemo(() => namedEntry(catalog(), r().integration_id));
   const profile = createMemo(() => (r().profile && !r().all_profiles ? profilesOf(rows.profiles(), r().integration_id).find((p) => p.id === r().profile) : undefined));
   const place = () => placeWord(r().place, m.projects());
-  const title = () => requestTitle(place(), entry()?.name ?? "An integration", profile()?.name);
+  const title = () => requestTitle(place(), entry()?.name ?? t("asks.anIntegration"), profile()?.name);
   const pid = () => (r().place?.kind === "project" ? (r().place as { project: string }).project : "");
-  const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || "Project" : "Home");
-  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || str(thread()?.title).trim() || "The agent");
+  const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || t("asks.w.project") : t("asks.home"));
+  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || str(thread()?.title).trim() || t("asks.theAgent"));
   const quiet = () => str(r().reason).trim().split("\n")[0];
   const grant = () => answerWord("grant_to_project", place());
   return (
@@ -617,7 +623,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
           </span>
         </span>
       </button>
-      <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={`${grant()}: ${title()}`} title={grant()} disabled={answeringRequests().has(r().id)} onPointerDown={(e) => props.onTickDown(e)} onClick={(e) => props.onTick(e)}>
+      <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={labelled(grant(), title())} title={grant()} disabled={answeringRequests().has(r().id)} onPointerDown={(e) => props.onTickDown(e)} onClick={(e) => props.onTick(e)}>
         <Ic i="i-check" class="ic s" />
       </button>
     </li>
@@ -631,7 +637,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: (proj
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
   return (
-    <section class="gp mbi-g" data-group={k} aria-label="Notices">
+    <section class="gp mbi-g" data-group={k} aria-label={t("asks.notices")}>
       <ul class="mbi-l" data-reflow="">
         <For each={shown()} keyed={(n) => str(n.id)}>
           {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={props.onDismiss} onRead={props.onRead} />}
@@ -639,7 +645,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: (proj
       </ul>
       <Show when={fold().hidden > 0}>
         <button type="button" class="lk sa num mbi-more" onClick={() => showWhole(props.where, k)}>
-          Show {fold().hidden} more
+          {t("asks.showN", { n: fold().hidden })}
         </button>
       </Show>
       {/* Every notice read is shown and the hub holds older ones (a working set): the next page. */}
@@ -686,7 +692,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
         <span class="mbi-at num" id={`mbi-a-${id()}`}>
           <bdi>{shortAgo(Number(n().at ?? 0) || null)}</bdi>
         </span>
-        <button type="button" class="mbi-dx" aria-label={`Dismiss: ${noticeLead(n())}`} title="Dismiss" data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
+        <button type="button" class="mbi-dx" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
@@ -694,7 +700,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
         <span class="mbi-t">
           <bdi>{parts().title || noticeLead(n())}</bdi>
           <Show when={fresh()}>
-            <span class="sr">, new</span>
+            <span class="sr">{t("asks.newSr")}</span>
           </Show>
         </span>
         <Show when={parts().preview}>
@@ -706,7 +712,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
       <Show when={att()}>
         {(a) => (
           // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice.
-          <button type="button" class="mbi-att" aria-label={pin() ? `Open ${a().name}` : noticeTitleWords() ? `Open notice: ${noticeTitleWords()}` : "Open notice"} onClick={open}>
+          <button type="button" class="mbi-att" aria-label={pin() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
             <Ic i={a().icon} class="ic s mbi-att-i" />
             <span class="mbi-att-n">{a().name}</span>
             <Show when={a().meta}>

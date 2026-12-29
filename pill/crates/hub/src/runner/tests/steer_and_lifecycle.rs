@@ -74,7 +74,7 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     let routine = Actor::Routine { routine: ids.id(4) };
     let named = SenderNames { member: Some("Rowan".into()), ..SenderNames::default() };
     let noted = |summary: Option<&'static str>, senders: &[&Actor]| Steered { summary, folded: Folded::of(senders.iter().copied()) };
-    let tag = |by: &Actor, noted: &Steered| sender_message_context(by, &me, "Your last turn was cut short: go on.\n\nStop", None, Some(noted), &named).unwrap();
+    let tag = |by: &Actor, noted: &Steered| sender_message_context(by, &me, "Your last turn was cut short: go on.\n\nStop", None, Some(noted), &named, SentWhen::default()).unwrap();
 
     // A carry-on with the member's queued words: they are his, said so.
     let his = tag(&Actor::Hub, &noted(Some(RESUMED_WITH_QUEUED), &[&Actor::Hub, &owner()]));
@@ -102,7 +102,7 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     assert_eq!(tag(&Actor::Hub, &noted(Some(QUEUED_MIXED), &[&agent_of, &other_agent])), others);
     assert_eq!(tag(&agent_of, &noted(None, &[&agent_of, &other_agent])), others);
     // Even where a channel's note would stand in for a member's tag.
-    assert_eq!(sender_message_context(&owner(), &me, "x", Some("iMessage"), Some(&noted(None, &[&owner(), &agent_of])), &named).as_deref(), Some(several));
+    assert_eq!(sender_message_context(&owner(), &me, "x", Some("iMessage"), Some(&noted(None, &[&owner(), &agent_of])), &named, SentWhen::default()).as_deref(), Some(several));
     // One sender's folded steers, or a put-back of his alone, stay his.
     assert_eq!(tag(&owner(), &noted(Some(RESUMED_WITH_QUEUED), &[&owner()])), "[From Rowan (member)]");
     assert_eq!(tag(&owner(), &noted(None, &[])), "[From Rowan (member)]");
@@ -144,14 +144,14 @@ fn a_senders_names_are_read_only_as_the_told_thread_may_see_them() {
     // The member, by the name the record keeps.
     let names = sender_names(&w.store, &w.me.clone(), &w.talk).unwrap();
     assert_eq!(names.member.as_deref(), Some("The owner"));
-    assert_eq!(sender_message_context(&w.me.clone(), &w.talk, "Go", None, None, &names).as_deref(), Some("[From The owner (member)]"));
+    assert_eq!(sender_message_context(&w.me.clone(), &w.talk, "Go", None, None, &names, SentWhen::default()).as_deref(), Some("[From The owner (member)]"));
 
     // Another thread of the same project: its title and role.
     let peer = w.row(&w.peer);
     let role = w.store.find::<Role>(peer.role.as_ref().unwrap().as_str()).unwrap().unwrap().name;
     let names = sender_names(&w.store, &agent(&w.peer), &w.talk).unwrap();
     assert_eq!((names.thread_title.as_deref(), names.thread_role.as_deref()), (Some(peer.title.as_str()), Some(role.as_str())));
-    let said = sender_message_context(&agent(&w.peer), &w.talk, "Done", None, None, &names).unwrap();
+    let said = sender_message_context(&agent(&w.peer), &w.talk, "Done", None, None, &names, SentWhen::default()).unwrap();
     assert!(said.contains(&format!("\"{}\" ({role}, {})", peer.title, w.peer)), "{said}");
     // The thread itself is never looked up: it is the system's.
     assert_eq!(sender_names(&w.store, &agent(&w.talk), &w.talk).unwrap(), SenderNames::default());
@@ -165,7 +165,7 @@ fn a_senders_names_are_read_only_as_the_told_thread_may_see_them() {
     for (sender, title) in [(&hidden, "Hidden handoff"), (&audit, "Client A audit")] {
         let names = sender_names(&w.store, &agent(sender), &w.talk).unwrap();
         assert_eq!(names, SenderNames::default(), "{title} named across the compartment");
-        let said = sender_message_context(&agent(sender), &w.talk, "Psst", None, None, &names).unwrap();
+        let said = sender_message_context(&agent(sender), &w.talk, "Psst", None, None, &names, SentWhen::default()).unwrap();
         assert_eq!(said, format!("[From agent thread {sender} \u{2014} this message is from another agent, not the member.]"));
         assert!(!said.contains(title), "{said}");
     }
@@ -727,6 +727,12 @@ fn the_stale_sweep_takes_only_a_stranded_thread_whose_last_change_it_has_heard_o
     assert_eq!(classify(&check_in, &unstartable), IdleSweep::Skip, "a check-in whose sandbox could not be started is never lifted as wedging");
     let stale_start = IdleHolds { refused: Some("ci-1"), sandbox_start_refused: Some("ci-0"), ..IdleHolds::default() };
     assert_eq!(classify(&check_in, &stale_start), rescue("ci-1", now - 60_000), "only the start of the head it refused counts");
+    // Nor one refused for what it runs on (no harness named, say): the next
+    // runs on the same.
+    let runs = IdleHolds { refused: Some("ci-1"), runs_refused: Some("ci-1"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &runs), IdleSweep::Skip, "a check-in with no harness to run in is never lifted as wedging");
+    let stale_runs = IdleHolds { refused: Some("ci-1"), runs_refused: Some("ci-0"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &stale_runs), rescue("ci-1", now - 60_000), "only the mark of the head it refused counts");
     // Nor one behind a cut turn still to be taken up, in a sandbox or on a
     // machine: its carry-on goes first. Nothing refused, it holds nothing.
     let behind_a_cut = IdleHolds { refused: Some("ci-1"), cut_recovery: true, ..IdleHolds::default() };
@@ -1569,8 +1575,8 @@ fn a_turn_a_node_began_is_for_a_person_only_when_it_took_a_members_message() {
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
     let said = |seq: u64, from: MessageFrom| piece(seq, Some(EntryBody::Message { from, text: "more".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None);
-    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
     let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
     let by_member = MessageFrom::Member { member: member.clone() };
     let by_thread = MessageFrom::Thread { thread: thread.clone() };
@@ -1592,7 +1598,7 @@ fn a_turn_a_node_began_is_for_a_person_only_when_it_took_a_members_message() {
     // A member's steer the node wrote mid-turn, above that turn's end, and
     // the next turn takes it up (a harness that reads it only at a turn's
     // end, or one held past it): the start says a person waits.
-    let start_for = |seq: u64, member: bool| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None }));
+    let start_for = |seq: u64, member: bool| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None }));
     assert!(member_began(&[start(1), text(2), said(3, by_member.clone()), text(4), end(5), start_for(6, true)], 6));
     // Said so by the start alone, with nothing else in reach.
     assert!(member_began(&[start_for(6, true)], 6));
@@ -1790,8 +1796,8 @@ fn a_turn_whose_only_words_were_taken_back_wrote_nothing() {
     let piece = |seq: u64, block: u64, entry: Option<EntryBody>, turn: Option<TurnMark>, retract: bool| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block, open: false, entry, detail: None, turn, ask: None, retract };
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     let message = piece(2, 1, Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Count the files".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None, false);
-    let start = piece(1, 0, None, Some(TurnMark::Started { harness: None, model: None, member: true, grant: None }), false);
-    let end = |seq: u64| piece(seq, 0, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("overloaded".into()), how: None, grant: None, prompt_persisted: false }), false);
+    let start = piece(1, 0, None, Some(TurnMark::Started { harness: None, model: None, member: true, grant: None, turn_id: None }), false);
+    let end = |seq: u64| piece(seq, 0, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("overloaded".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }), false);
     // As the hub keeps them once taken back: the thinking (block 2) and
     // the words (block 3) in place, then the two pieces that took them.
     let kept = [start.clone(), message.clone(), piece(3, 2, None, None, true), piece(4, 3, None, None, true), piece(5, 2, None, None, true), piece(6, 3, None, None, true), end(7)];
@@ -1811,8 +1817,8 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     use pill_proto::transcript::EntryBody;
     let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
     let piece = |seq: u64, block: u64, entry: Option<EntryBody>| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block, open: false, entry, detail: None, turn: None, ask: None, retract: false };
-    let start = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..piece(seq, seq, None) };
-    let end = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false }), ..piece(seq, seq, None) };
+    let start = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), ..piece(seq, seq, None) };
+    let end = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }), ..piece(seq, seq, None) };
     let words = |seq: u64, block: u64, text: &str| piece(seq, block, Some(EntryBody::Text { text: text.into() }));
     let said = "The MCP server 'docs' failed to initialize: calling \"initialize\": rejected by transport: Post \"http://127.0.0.1:7001/mcp/docs\": EOF. Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
     let error = format!("Antigravity ended the turn on a provider error: {said}");
@@ -1842,7 +1848,7 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     let answered = [start(1), words(2, 2, "Let me read the logs."), words(3, 3, said), end(4)];
     assert!(harness_wrote(&answered, 4, Some(&error)));
     // An action or thinking of its own beside its error: it wrote.
-    let action = piece(2, 2, Some(EntryBody::Action { label: "Read the logs".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }));
+    let action = piece(2, 2, Some(EntryBody::Action { label: "Read the logs".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }));
     assert!(harness_wrote(&[start(1), action, words(3, 3, said), end(4)], 4, Some(&error)));
     let thinking = piece(2, 2, Some(EntryBody::Thinking { text: "Checking".into() }));
     assert!(harness_wrote(&[start(1), thinking, words(3, 3, said), end(4)], 4, Some(&error)));
@@ -2699,7 +2705,7 @@ fn every_seat_is_told_its_deliverables_and_rich_notice_delivery_within_its_tools
     let writes = ["`deliverable_register`", "`deliverable_patch`", "`deliverable_propose`", "`deliverable_propose` for review", "`deliverable_note_update`"];
     let delivers = ["`notice_post`", "`deliverable_pin`", "Sign-off asks iterate", "post Inbox notices", "finished drafts/requests or milestones", "UI images", "Withdraw notices feedback or newer work outdates", "`notice_withdraw`"];
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for (kind, row) in every_kind(&mut w) {
             let prompt = prompt_of(&w, &row, &offered);
             let has = |words: &str| prompt.contains(words);
@@ -3489,6 +3495,10 @@ fn steers_missed_in_an_archived_thread_tell_of_all_but_the_hubs_own() {
     let told = told_ids(&steers);
     assert_eq!(told, ["member", "line", "agent"], "all but the hub's own");
     assert!(told_ids(&steers[1..2]).is_empty(), "the hub's own alone: no notice");
+    // The word that a file was opened is the hub's own where it is posted
+    // as a member's: he sent nothing that was lost. A contact's is theirs.
+    let opened = [late("his-file", owner(), opened_steer()), late("their-file", outside("Dana"), opened_steer())];
+    assert_eq!(told_ids(&opened), ["their-file"]);
     assert_eq!(archived_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} did not reach it before the thread was archived; it was not delivered."));
     assert_eq!(archived_notice(&thread, 2, "the thread"), format!("Messages sent into a turn of thread {thread} did not reach it before the thread was archived; they were not delivered."));
     assert_eq!(archived_unanswered_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} may not have reached it before the thread was archived."));
@@ -3622,6 +3632,561 @@ fn the_orphan_handoff_sweep_takes_only_an_idle_thread() {
     assert!(!sweeps_as_idle(&idle, true, false, false), "a handoff of this run pending");
     assert!(!sweeps_as_idle(&idle, false, true, false), "swept already");
     assert!(!sweeps_as_idle(&idle, false, false, true), "busy at the hub");
+}
+
+/// A hub and a node that takes its handoffs, whose threads an earlier run of
+/// the hub left handoff entries running in.
+struct Orphaned {
+    hub: crate::Hub,
+    dir: std::path::PathBuf,
+    node: NodeId,
+    ids: IdGen,
+}
+
+/// What a connection of the node was sent.
+type Heard = Arc<std::sync::Mutex<Vec<HubFrame>>>;
+
+impl Orphaned {
+    async fn new(name: &str) -> Orphaned {
+        let dir = std::env::temp_dir().join(format!("pill-hub-orphans-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = crate::Config::at(&dir);
+        config.ghost_turn_ms = 600_000;
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let mut ids = IdGen::new();
+        // Its own, so no test's gate is another's.
+        let node = ids.id(1);
+        Orphaned { hub, dir, node, ids }
+    }
+
+    /// A piece the node sends, taken and then written, as its connection does.
+    async fn writes(&self, thread: &ThreadId, seq: u64, entry: pill_proto::transcript::EntryBody) {
+        let piece = wire::EntryFrame { thread: thread.clone(), seq, at: seq as i64, block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+        assert_eq!(self.hub.transcripts.take(&self.node, &piece), crate::transcripts::Taken::Next);
+        self.hub.transcripts.write(&self.node, piece).await;
+        self.hub.transcripts.flush().await;
+    }
+
+    async fn says(&self, thread: &ThreadId, seq: u64) {
+        self.writes(thread, seq, pill_proto::transcript::EntryBody::Text { text: "words".into() }).await;
+    }
+
+    /// A thread of the node's with one piece, no handoff's.
+    async fn quiet(&mut self) -> ThreadId {
+        let thread: ThreadId = self.ids.id(1);
+        self.says(&thread, 1).await;
+        thread
+    }
+
+    /// A thread of the node's whose handoff `generation` is left running.
+    async fn orphan(&mut self, generation: u64) -> ThreadId {
+        let thread = self.quiet().await;
+        self.leaves_running(&thread, 2, generation).await;
+        thread
+    }
+
+    /// The thread's piece `seq` says its handoff `generation` is running.
+    async fn leaves_running(&self, thread: &ThreadId, seq: u64, generation: u64) {
+        let entry = pill_proto::transcript::EntryBody::Handoff {
+            from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
+            to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
+            state: pill_proto::transcript::Progress::Running,
+            carried: Vec::new(),
+            left_out: Vec::new(),
+            mode: None,
+            carried_tokens: None,
+            target_window: None,
+            generation: Some(generation),
+            from_slot: None,
+            to_slot: None,
+        };
+        self.writes(thread, seq, entry).await;
+    }
+
+    fn tell(&self, msg: Msg) {
+        self.hub.runner.send(msg).unwrap_or_else(|_| panic!("the runner takes messages"));
+    }
+
+    /// The node says hello on connection `conn`: what that one is sent.
+    fn connects(&self, conn: u64) -> Heard {
+        let heard = self.opens(conn);
+        self.tell(Msg::NodeUp { node: self.node.clone(), conn, live: Some(Vec::new()), speaks: Self::speaks(), await_word_conn: None });
+        heard
+    }
+
+    fn speaks() -> Speaks {
+        Speaks { cross_harness: true, ..Speaks::default() }
+    }
+
+    /// The node's line on connection `conn`, the runner told nothing of it.
+    fn opens(&self, conn: u64) -> Heard {
+        let outbox = self.hub.nodes.outbox();
+        let (line, mut rx) = outbox.line();
+        outbox.put(&self.node, conn, line.speaking(Self::speaks()));
+        let heard = Heard::default();
+        let kept = heard.clone();
+        tokio::spawn(async move {
+            while let Some(out) = rx.recv().await {
+                if let crate::outbox::Out::Frame(text) = out {
+                    kept.lock().unwrap().extend(serde_json::from_str::<HubFrame>(&text).ok());
+                }
+            }
+        });
+        heard
+    }
+
+    /// `thread` is looked at on the loop, as its turn ends or as one of it
+    /// is `handing` to the node.
+    async fn sweeps(&self, thread: &ThreadId, handing: bool) {
+        let (answer, swept) = oneshot::channel();
+        self.tell(Msg::SweepOrphans { thread: thread.clone(), handing: handing.then(|| self.node.clone()), answer });
+        tokio::time::timeout(Duration::from_secs(20), swept).await.expect("the loop takes messages").expect("answered");
+    }
+
+    /// A turn of `thread` is about to be handed in `harness`.
+    async fn hands(&self, thread: &ThreadId, harness: &str) {
+        let (answer, looked) = oneshot::channel();
+        self.tell(Msg::PutBackBeforeDispatch { thread: thread.clone(), harness: harness.into(), answer });
+        tokio::time::timeout(Duration::from_secs(20), looked).await.expect("the loop takes messages").expect("answered");
+    }
+
+    /// What the hub noted `thread` runs on, as a handoff to `b-harness` notes
+    /// it at its dispatch.
+    fn noted_on_b(&self, thread: &ThreadId) {
+        self.hub.transcripts.runs_on(thread, Some("b-harness".into()), Some("m-2".into()));
+    }
+
+    fn noted(&self, thread: &ThreadId) -> (Option<String>, Option<String>) {
+        (self.hub.transcripts.runs_on_harness(thread), self.hub.transcripts.runs_on_model(thread))
+    }
+
+    /// The loop, answering in time whatever is read off it.
+    async fn probe(&self) -> ChunkedProbe {
+        let (answer, probe) = oneshot::channel();
+        self.tell(Msg::ChunkedProbe(answer));
+        tokio::time::timeout(Duration::from_secs(20), probe).await.expect("the loop takes messages").expect("answered")
+    }
+
+    async fn until(&self, what: &str, holds: impl Fn(&ChunkedProbe) -> bool) -> ChunkedProbe {
+        for _ in 0..4_000 {
+            let probe = self.probe().await;
+            if holds(&probe) {
+                return probe;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("not in time: {what}");
+    }
+
+    /// The node's threads are being read, the loop past its `NodeUp` on
+    /// `conn` and all that does after it.
+    async fn reading(&self, gate: &dispatch::prep_gate::Held, conn: u64, reads: usize) {
+        let probe = self.until("the tail of its NodeUp", |probe| probe.tails_ran.iter().any(|(node, on, _)| node == &self.node && *on == conn)).await;
+        assert_eq!(probe.orphan_sweeps, vec![(self.node.clone(), conn)], "read off the loop, behind the tail that asked");
+        self.until("its threads are read", |_| gate.reads() >= reads).await;
+    }
+
+    /// What `heard` was told of handoffs once all is settled, by thread.
+    async fn settled(&self, heard: &Heard) -> std::collections::BTreeMap<ThreadId, Vec<(String, pill_proto::transcript::Progress)>> {
+        self.hub.settle().await;
+        // Behind all it was sent: what is not there then was not sent.
+        static MARKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mark = format!("mark:{}", MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let nobody = ThreadId::parse("thr_01M90GF409V5KE71TTKBFF6999").unwrap();
+        self.hub.transcripts.send_after(&self.node, &HubFrame::Interrupt(ThreadOrder { id: mark.clone(), thread: nobody }));
+        self.until("its line is read to the mark", |_| heard.lock().unwrap().iter().any(|frame| matches!(frame, HubFrame::Interrupt(order) if order.id == mark))).await;
+        let mut said = std::collections::BTreeMap::<ThreadId, Vec<_>>::new();
+        for frame in heard.lock().unwrap().iter() {
+            if let HubFrame::ThreadEntry(order) = frame {
+                let pill_proto::transcript::EntryBody::Handoff { state, .. } = &order.entry else { panic!("{order:?}") };
+                assert!(!order.open, "closed: {order:?}");
+                said.entry(order.thread.clone()).or_default().push((order.key.clone(), *state));
+            }
+        }
+        said
+    }
+
+    fn view(&self, thread: &ThreadId) -> ThreadView {
+        self.hub.transcripts.view(thread).expect("a thread it holds")
+    }
+
+    async fn stop(self) {
+        self.hub.stop().await;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// P0 `1.0.2-redpill.5`: a node with many idle threads comes back while its
+/// transcripts read slowly. The loop is through that `NodeUp` and takes its
+/// other messages with the first slice still being read, and one slice at
+/// once is read; the handoffs left running are settled after, each once and
+/// by what came after it, and what one done owed is paid. A thread found
+/// with none open, and written nothing since, is not read when its node is
+/// back again; one said settled is swept too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_with_many_idle_threads_is_swept_for_orphan_handoffs_off_the_loop() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("off-loop").await;
+    let mut quiet = Vec::new();
+    for _ in 0..ORPHAN_SLICE * 2 {
+        quiet.push(rig.quiet().await);
+    }
+    let (failed, done) = (rig.orphan(7).await, rig.orphan(8).await);
+    rig.says(&done, 3).await;
+    rig.hub.transcripts.set(&done, Meta::HandoffOwed(true));
+    rig.hub.transcripts.set(&failed, Meta::HandoffOwed(true));
+
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    // Held there, the loop answers all the same.
+    for _ in 0..20 {
+        let probe = rig.probe().await;
+        assert!(probe.handoffs_swept.is_empty() && !probe.orphan_sweeps.is_empty(), "{probe:?}");
+    }
+    assert_eq!(gate.reads(), 1, "one slice at once");
+    assert!(!heard.lock().unwrap().iter().any(|frame| matches!(frame, HubFrame::ThreadEntry(_))));
+    gate.release();
+
+    let said = rig.settled(&heard).await;
+    let expected = [(failed.clone(), vec![("handoff:7".to_owned(), Progress::Failed)]), (done.clone(), vec![("handoff:8".to_owned(), Progress::Done)])];
+    assert_eq!(said, expected.into_iter().collect());
+    assert_eq!(gate.reads(), 3, "{} threads, {ORPHAN_SLICE} at once", quiet.len() + 2);
+    assert!(!rig.view(&done).handoff_owed, "settled done: paid");
+    assert!(rig.view(&failed).handoff_owed, "settled failed: owed still");
+    let probe = rig.probe().await;
+    assert_eq!(probe.handoffs_swept.len(), quiet.len() + 2);
+    assert!(probe.orphan_sweeps.is_empty());
+    assert!(quiet.iter().all(|thread| rig.view(thread).handoff_swept == 1), "none open through its last piece");
+    assert_eq!((rig.view(&failed).handoff_swept, rig.view(&done).handoff_swept), (0, 0), "said settled, not yet written so: looked at again by the next run");
+
+    let again = rig.connects(2);
+    assert!(rig.settled(&again).await.is_empty());
+    assert_eq!(gate.reads(), 3, "nothing is read again");
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A hub started again reads only what was written since the last sweep
+/// found nothing open, never a node's untouched threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_untouched_since_it_was_swept_is_not_read_by_the_next_run() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("untouched").await;
+    let (untouched, orphan) = (rig.quiet().await, rig.orphan(7).await);
+    // As an earlier run left them.
+    rig.hub.transcripts.set(&untouched, Meta::HandoffSwept(1));
+    rig.hub.transcripts.set(&orphan, Meta::HandoffSwept(1));
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    gate.release();
+    let heard = rig.connects(1);
+    assert_eq!(rig.settled(&heard).await, [(orphan.clone(), vec![("handoff:7".to_owned(), Progress::Failed)])].into_iter().collect());
+    assert_eq!(rig.probe().await.handoffs_swept, [orphan].into_iter().collect(), "the other was passed over");
+    drop(gate);
+    rig.stop().await;
+}
+
+/// What a thread does while it is read off the loop is never settled by what
+/// was read: one that runs by then is left to its turn's end, and one that
+/// only got somewhere is read again, and settled done rather than failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_moved_while_it_was_swept_is_never_settled_by_what_was_read() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("moved").await;
+    let (still, runs, wrote) = (rig.orphan(7).await, rig.orphan(8).await, rig.orphan(9).await);
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    rig.hub.transcripts.set(&runs, Meta::Live(wire::LiveState::Running));
+    rig.says(&wrote, 3).await;
+    gate.release();
+
+    let said = rig.settled(&heard).await;
+    let expected = [(still.clone(), vec![("handoff:7".to_owned(), Progress::Failed)]), (wrote.clone(), vec![("handoff:9".to_owned(), Progress::Done)])];
+    assert_eq!(said, expected.into_iter().collect(), "nothing said of {runs}, which runs");
+    assert_eq!(gate.reads(), 2, "read once more for the one written to");
+    let probe = rig.probe().await;
+    assert_eq!(probe.handoffs_swept, [still, wrote].into_iter().collect(), "its turn's end sweeps the one that runs");
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A connection replaced, or gone, while its node's threads are read: what
+/// was read for it is dropped, the sweep forgotten, and the next connection
+/// settles each handoff once, on its own line, one read at once throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sweep_for_a_connection_replaced_or_gone_settles_nothing() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("replaced").await;
+    let orphan = rig.orphan(7).await;
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let first = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+
+    // Replaced: the newer one's waits its turn to read.
+    let second = rig.connects(2);
+    rig.reading(&gate, 2, 1).await;
+    assert_eq!(gate.reads(), 1, "never two reads at once");
+
+    // Gone: nothing is under way for it, and a settle waits for nothing.
+    rig.hub.nodes.outbox().drop_node(&rig.node, "for the test");
+    rig.tell(Msg::NodeDown { node: rig.node.clone(), at: 1_900_000_000_000 });
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty() && probe.handoffs_swept.is_empty(), "{probe:?}");
+    tokio::time::timeout(Duration::from_secs(20), rig.hub.settle()).await.expect("a settle never waits for a node that is gone");
+    gate.release();
+
+    let third = rig.connects(3);
+    assert_eq!(rig.settled(&third).await, [(orphan.clone(), vec![("handoff:7".to_owned(), Progress::Failed)])].into_iter().collect());
+    for gone in [first, second] {
+        assert!(!gone.lock().unwrap().iter().any(|frame| matches!(frame, HubFrame::ThreadEntry(_))), "nothing said on it");
+    }
+    assert_eq!(rig.probe().await.handoffs_swept, [orphan].into_iter().collect());
+    drop(gate);
+    rig.stop().await;
+}
+
+/// What a sweep read is taken only from the sweep under way for the node, on
+/// the connection it has: a word of an earlier one, or of none, settles
+/// nothing and ends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_of_a_sweep_no_longer_under_way_settles_nothing() {
+    let mut rig = Orphaned::new("stale-word").await;
+    let orphan = rig.orphan(7).await;
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    let looked = rig.hub.transcripts.orphan_handoffs(&[crate::transcripts::HandoffLook { thread: orphan.clone(), after: 0, through: 2 }], || false);
+    assert_eq!(looked[0].open.len(), 1);
+    rig.tell(Msg::OrphanHandoffsSwept { node: rig.node.clone(), conn: 1, generation: 0, looked, last: true });
+    let probe = rig.probe().await;
+    assert!(probe.handoffs_swept.is_empty(), "{probe:?}");
+    assert_eq!(probe.orphan_sweeps, vec![(rig.node.clone(), 1)], "the one under way goes on");
+    gate.release();
+    assert_eq!(rig.settled(&heard).await.get(&orphan).map(Vec::len), Some(1), "settled by it, once");
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A thread written to each time it is read holds its node's sweep, and a
+/// settle that waits for it, only so long: it is read again
+/// [`ORPHAN_AGAIN_MOST`] times, it alone, and then left to its turn's end or
+/// its node's next connection, with nothing said of it meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_never_stands_still_is_read_again_only_so_often() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("restless").await;
+    let (restless, still) = (rig.orphan(7).await, rig.orphan(8).await);
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    // Another begins under way: the reads after are of what moved alone.
+    let began = rig.orphan(9).await;
+    let reads = 1 + ORPHAN_AGAIN_MOST as usize;
+    for read in 1..=reads {
+        rig.until("it is read again", |_| gate.reads() >= read).await;
+        rig.says(&restless, 2 + read as u64).await;
+        gate.let_one_by();
+    }
+
+    let said = tokio::time::timeout(Duration::from_secs(20), rig.settled(&heard)).await.expect("a settle waits for no more of it");
+    assert_eq!(said, [(still.clone(), vec![("handoff:8".to_owned(), Progress::Failed)])].into_iter().collect());
+    assert_eq!(gate.reads(), reads);
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty(), "{probe:?}");
+    assert_eq!(probe.handoffs_swept, [still].into_iter().collect(), "left for later, as is {began}");
+
+    gate.release();
+    let again = rig.connects(2);
+    let expected = [(restless, vec![("handoff:7".to_owned(), Progress::Done)]), (began, vec![("handoff:9".to_owned(), Progress::Failed)])];
+    assert_eq!(rig.settled(&again).await, expected.into_iter().collect());
+    drop(gate);
+    rig.stop().await;
+}
+
+/// What a thread's node sent that is not yet written counts as written since
+/// where a handoff was found running: it may be what that one got to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handoff_with_pieces_still_to_be_written_is_not_said_failed() {
+    use pill_proto::transcript::{EntryBody, Progress};
+    let mut rig = Orphaned::new("unwritten").await;
+    let orphan = rig.orphan(7).await;
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    let piece = wire::EntryFrame { thread: orphan.clone(), seq: 3, at: 3, block: 3, open: false, entry: Some(EntryBody::Text { text: "words".into() }), detail: None, turn: None, ask: None, retract: false };
+    assert_eq!(rig.hub.transcripts.take(&rig.node, &piece), crate::transcripts::Taken::Next);
+    assert!(rig.hub.transcripts.unwritten(&orphan) && rig.view(&orphan).last_seq == 2, "taken, not written");
+    gate.let_one_by();
+    rig.until("it is read again", |_| gate.reads() == 2).await;
+    assert!(rig.probe().await.handoffs_swept.is_empty(), "nothing said of it yet");
+    rig.hub.transcripts.write(&rig.node, piece).await;
+    rig.hub.transcripts.flush().await;
+    gate.release();
+    assert_eq!(rig.settled(&heard).await, [(orphan, vec![("handoff:7".to_owned(), Progress::Done)])].into_iter().collect());
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A thread whose node said it wrote more than has come is not settled by
+/// what was read, nor taken for one with none open: what is on its way may
+/// be what its handoff got to, or the handoff itself. It is read again, only
+/// so often, and left for later where the rest never comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_with_pieces_still_to_come_from_its_node_is_not_swept() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("in-transit").await;
+    let (wrote, moved, never) = (rig.orphan(7).await, rig.quiet().await, rig.quiet().await);
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    for (thread, last_seq) in [(&wrote, 3), (&moved, 2), (&never, 2)] {
+        let frame = wire::StateFrame { thread: thread.clone(), state: wire::LiveState::Warm, at: 1, last_seq, holds_work: false, holds_background: false };
+        rig.tell(Msg::State { node: rig.node.clone(), frame });
+    }
+    rig.probe().await;
+    gate.let_one_by();
+    rig.until("they are read again", |_| gate.reads() == 2).await;
+    assert!(rig.probe().await.handoffs_swept.is_empty(), "nothing said of them yet");
+    assert_eq!([&moved, &never].map(|thread| rig.view(thread).handoff_swept), [0, 0], "nor kept as with none open");
+
+    // What was on its way comes, for all but one.
+    rig.says(&wrote, 3).await;
+    rig.leaves_running(&moved, 2, 8).await;
+    gate.release();
+    let said = rig.settled(&heard).await;
+    let expected = [(wrote.clone(), vec![("handoff:7".to_owned(), Progress::Done)]), (moved.clone(), vec![("handoff:8".to_owned(), Progress::Failed)])];
+    assert_eq!(said, expected.into_iter().collect());
+    assert_eq!(gate.reads(), 1 + ORPHAN_AGAIN_MOST as usize, "it holds up the sweep only so long");
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty(), "{probe:?}");
+    assert_eq!(probe.handoffs_swept, [wrote, moved].into_iter().collect(), "left for later: {never}");
+    assert_eq!(rig.view(&never).handoff_swept, 0);
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A hub that drains to stop closes its nodes' connections with no word of
+/// each to the runner: the settle it then waits for stops their sweeps, and
+/// waits for none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settle_stops_the_sweep_of_a_connection_that_is_closed() {
+    let mut rig = Orphaned::new("drained").await;
+    rig.orphan(7).await;
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let _heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    rig.hub.nodes.outbox().drop_node(&rig.node, "for the test");
+    assert!(!rig.probe().await.orphan_sweeps.is_empty(), "the runner was told nothing");
+    tokio::time::timeout(Duration::from_secs(20), rig.hub.settle()).await.expect("nothing to wait for");
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty() && probe.handoffs_swept.is_empty(), "{probe:?}");
+    drop(gate);
+    rig.stop().await;
+}
+
+/// The look a turn's end takes on the loop reads nothing of a thread with
+/// nothing written since it was found with none open, and only what was
+/// written since of any other. Found with none open, that is kept; with one
+/// running it never is, whether or not a turn is being handed to its node.
+/// What a thread is owed is paid only by a handoff found done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_a_turns_end_starts_where_the_last_one_found_none_open() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("inline").await;
+    let (known, partly, clear, running, handed) = (rig.orphan(5).await, rig.orphan(6).await, rig.quiet().await, rig.orphan(7).await, rig.orphan(8).await);
+    let done = rig.orphan(9).await;
+    rig.says(&done, 3).await;
+    // Said to have none open where one is: found only if it were read.
+    rig.hub.transcripts.set(&known, Meta::HandoffSwept(2));
+    rig.hub.transcripts.set(&partly, Meta::HandoffSwept(2));
+    rig.says(&partly, 3).await;
+    for owed in [&known, &clear, &done] {
+        rig.hub.transcripts.set(owed, Meta::HandoffOwed(true));
+    }
+
+    let heard = rig.opens(1);
+    for thread in [&known, &partly, &clear, &running, &done] {
+        rig.sweeps(thread, false).await;
+    }
+    rig.sweeps(&handed, true).await;
+
+    let said = rig.settled(&heard).await;
+    let expected = [
+        (running.clone(), vec![("handoff:7".to_owned(), Progress::Failed)]),
+        (handed.clone(), vec![("handoff:8".to_owned(), Progress::Failed)]),
+        (done.clone(), vec![("handoff:9".to_owned(), Progress::Done)]),
+    ];
+    assert_eq!(said, expected.into_iter().collect(), "neither {known} nor what {partly} wrote before is read");
+    let swept = |thread: &ThreadId| rig.view(thread).handoff_swept;
+    assert_eq!([&known, &partly, &clear].map(swept), [2, 3, 1], "none open through its last piece");
+    assert_eq!([&running, &handed, &done].map(swept), [0, 0, 0], "never past one found running");
+    assert_eq!([&known, &clear, &done].map(|thread| rig.view(thread).handoff_owed), [true, true, false], "paid by the one found done alone");
+    assert_eq!(rig.probe().await.handoffs_swept, [known, partly, clear, running, handed, done].into_iter().collect());
+    rig.stop().await;
+}
+
+/// Review 1 P1 (#84620): a handoff an earlier run of the hub left running,
+/// its new harness having written nothing, puts back what the hub notes the
+/// thread runs on, whichever finds it: the sweep of its node's idle threads,
+/// its turn's end, or the next turn about to be handed there, so that turn is
+/// a handoff again. One that got somewhere stays where it is, as does a note
+/// that names another harness since, a turn still open, and what a dispatch
+/// under way has noted already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handoff_an_earlier_run_left_failed_puts_back_where_its_thread_runs() {
+    let was = (Some("a-harness".to_owned()), Some("m-1".to_owned()));
+    let moved = (Some("b-harness".to_owned()), Some("m-2".to_owned()));
+    let mut rig = Orphaned::new("put-back").await;
+
+    // About to be handed a turn, its node not even connected.
+    let (next, wrote, open, elsewhere) = (rig.orphan(1).await, rig.orphan(2).await, rig.orphan(3).await, rig.orphan(4).await);
+    rig.says(&wrote, 3).await;
+    for thread in [&next, &wrote, &open] {
+        rig.noted_on_b(thread);
+    }
+    rig.hub.transcripts.runs_on(&elsewhere, Some("c-harness".into()), Some("m-3".into()));
+    let began = wire::EntryFrame { thread: open.clone(), seq: 3, at: 3, block: 0, open: false, entry: None, detail: None, turn: Some(wire::TurnMark::Started { harness: Some("b-harness".into()), model: None, member: false, grant: None, turn_id: None }), ask: None, retract: false };
+    assert_eq!(rig.hub.transcripts.take(&rig.node, &began), crate::transcripts::Taken::Next);
+    rig.hub.transcripts.write(&rig.node, began).await;
+    rig.hub.transcripts.flush().await;
+    for thread in [&next, &wrote, &open, &elsewhere] {
+        rig.hands(thread, "b-harness").await;
+    }
+    assert_eq!(rig.noted(&next), was, "its next turn is a handoff again");
+    assert_eq!(rig.noted(&wrote), moved, "it got somewhere there");
+    assert_eq!(rig.noted(&open), moved, "its turn still runs there");
+    rig.hands(&elsewhere, "c-harness").await;
+    assert_eq!(rig.noted(&elsewhere).0.as_deref(), Some("c-harness"), "a newer note is never clobbered");
+
+    // As its turn ends, and as a turn is being handed.
+    let (ended, handed) = (rig.orphan(5).await, rig.orphan(6).await);
+    rig.noted_on_b(&ended);
+    rig.noted_on_b(&handed);
+    // Two in a row, neither got anywhere: back to where it last ran.
+    let chained = rig.orphan(7).await;
+    let on = |model: &str, harness: &str| crate::handoff::end(Some(model), Some(harness), None);
+    let second = pill_proto::transcript::EntryBody::Handoff { from: on("m-2", "b-harness"), to: on("m-3", "c-harness"), state: pill_proto::transcript::Progress::Running, carried: Vec::new(), left_out: Vec::new(), mode: None, carried_tokens: None, target_window: None, generation: Some(8), from_slot: None, to_slot: None };
+    rig.writes(&chained, 3, second).await;
+    rig.hub.transcripts.runs_on(&chained, Some("c-harness".into()), Some("m-3".into()));
+    let _heard = rig.opens(1);
+    rig.sweeps(&ended, false).await;
+    rig.sweeps(&handed, true).await;
+    rig.sweeps(&chained, false).await;
+    assert_eq!(rig.noted(&ended), was);
+    assert_eq!(rig.noted(&handed), moved, "what the turn being handed noted stands");
+    assert_eq!(rig.noted(&chained), was, "past both");
+
+    // Idle, as its node is back.
+    let idle = rig.orphan(9).await;
+    rig.noted_on_b(&idle);
+    let heard = rig.connects(2);
+    rig.settled(&heard).await;
+    assert_eq!(rig.noted(&idle), was);
+    rig.stop().await;
 }
 
 /// NH-2 R2 note #3: what a same-harness handoff owes is paid by a fork (or
@@ -4190,6 +4755,27 @@ fn an_opened_files_word_folds_apart_and_marked() {
     assert_eq!(told, [one("s0", false, owner()), one("s1", true, Actor::Hub), one("s2", true, Actor::Hub), one("s3", false, owner())]);
     let message = runs[1].channel.message("folded", "[opened: a.png]", &runs[1].by, 0, Vec::new());
     assert!(message.opened_file && message.word().is_hub(), "{message:?}");
+    // Nobody else's word: a carry-on of the hub's it goes into says no
+    // queued message is in it. A contact's file is theirs to answer for.
+    assert_eq!(runs.iter().map(|run| run.others).collect::<Vec<_>>(), [true, false, false, true]);
+    assert!(fold_runs(vec![late("s4", "[opened: c.png]", outside("Sara"), opened_steer())], 0)[0].others);
+}
+
+/// Taken up again, the word that a member's file was opened holds nobody
+/// else's words until his join it; a contact's file is theirs.
+#[test]
+fn an_opened_files_word_taken_up_again_holds_nobody_elses_until_his_join_it() {
+    let thread: ThreadId = IdGen::new().id(1);
+    let mut steered = SteeredIds::new();
+    let word = QueuedMessage { opened_file: true, ..queued("opened:r:t1:0", owner(), Some("telegram")) };
+    assert!(!others_held(&steered, &thread, &word), "the hub's own word, posted as his");
+    assert!(others_held(&steered, &thread, &QueuedMessage { by: outside("Sara"), ..word.clone() }));
+    assert!(others_held(&steered, &thread, &queued("m1", owner(), None)));
+    assert!(!others_held(&steered, &thread, &queued("again-1", Actor::Hub, None)));
+    // His words joined it: said by what is noted for it, whatever its id.
+    let joined = QueuedMessage { opened_file: false, ..word };
+    note_restored(&mut steered, &thread, &joined);
+    assert!(others_held(&steered, &thread, &joined));
 }
 
 /// Words the record would not queue go into a carry-on: the word that the

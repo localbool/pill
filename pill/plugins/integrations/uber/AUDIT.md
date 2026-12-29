@@ -22,6 +22,13 @@
   `killswitch` is left alone.
 - **Sessions.** Sealed with AES-256-GCM per profile; the key is in the
   macOS Keychain. Profiles use the CLI's own `--profile`.
+- **Test.** `uber auth status --json` exits 0 signed in or not, so it is
+  held to what it says: `test_json_match` `{"result.signedIn": true}`. With
+  no session saved, 0.1.0 prints `signedIn: false`, `savedAt: null` and no
+  surfaces (`dist/main.js`). It asks Uber live, and prints `signedIn:
+  false` too where none of Uber's surfaces answered, the session still
+  saved: Pill's background check counts that as an outage, never as signed
+  out, while the member's own `Test connection` fails on it.
 - **Output.** `UBER_MAP=off` and `NO_COLOR=1`: no map rendering (and no
   OpenFreeMap tile fetches); piped calls print one JSON envelope.
 - **Telemetry and updates.** None found in `dist/main.js` (no analytics

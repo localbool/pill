@@ -12,6 +12,9 @@ import { linkedTask, originOf, sourceThread } from "./lead";
 import { useViews, viewPlace } from "../views/data";
 import { pageAttribution, viaWords } from "../views/model";
 import "./ask-origin.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import { nameGap } from "../i18n/join";
 
 /**
  * A link in the line: a real address (a new tab, a copied link), the app's own way there on a plain click. A link, not
@@ -42,6 +45,7 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
   const task = () => linkedTask(props.ask, props.item);
   // Who asked: the role of the thread that raised it, or Hive in a project.
   const o = () => originOf({ who: cap(str(props.role?.name)) || (props.thread?.project ? "Hive" : ""), thread: src()?.id, item: str(props.item?.title), inThread: props.inThread });
+  const threadName = () => str(props.thread?.title).trim() || t("inbox.from.itsThread");
   const near = () => {
     const s = src();
     if (s) warm(s.id);
@@ -61,9 +65,9 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
             <Show when={a().view} fallback={<span class="ask-from-v">{viaWords("")}</span>}>
               {(v) => (
                 <span class="ask-from-v">
-                  {"via view “"}
+                  {t("inbox.from.viaOpen")}
                   <To to={viewPlace(v())}>{a().title}</To>
-                  {"”"}
+                  {t("inbox.from.viaShut")}
                 </span>
               )}
             </Show>
@@ -75,22 +79,22 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
         <Show when={!viaPage() && o().thread && src()}>
           {(s) => (
             <>
-              <span>{o().who ? " in " : ""}</span>
+              <span>{o().who ? `${nameGap(o().who, t("inbox.from.in"))}${t("inbox.from.in")}${nameGap(t("inbox.from.in"), threadName())}` : ""}</span>
               <To to={{ project: s().project, screen: { kind: "thread", id: s().id } }} onNear={near}>
-                {str(props.thread?.title).trim() || "its thread"}
+                {threadName()}
               </To>
             </>
           )}
         </Show>
         <Show when={o().item && o().item!.trim() !== str(props.ask.title).trim()}>
-          <span>{o().who || o().thread || viaPage() ? ", about " : ""}</span>
+          <span>{o().who || o().thread || viaPage() ? `${t("inbox.from.about")}${nameGap(t("inbox.from.about"), o().item!)}` : ""}</span>
           <Show when={task()} fallback={<span class="ask-from-i">{o().item}</span>}>
             {(t) => <To to={t()}>{o().item}</To>}
           </Show>
         </Show>
         {/* A Home View's ask is the member's own: no project, no one else sees it. Its own line, in the same element. */}
         <Show when={viaPage() && !str(props.ask.project)}>
-          <span class="ask-from-note">Raised from a Home view, visible only to you</span>
+          <span class="ask-from-note">{t("inbox.from.homeView")}</span>
         </Show>
       </p>
     </Show>
@@ -107,8 +111,8 @@ export function OpenThread(props: { thread: string; project: string | null; clas
     <button
       type="button"
       class={props.class}
-      aria-label={props.bare ? "Open thread" : undefined}
-      title={props.bare ? "Open thread" : undefined}
+      aria-label={props.bare ? t("inbox.w.openThread") : undefined}
+      title={props.bare ? t("inbox.w.openThread") : undefined}
       onPointerEnter={near}
       onPointerDown={near}
       onFocus={near}
@@ -117,7 +121,7 @@ export function OpenThread(props: { thread: string; project: string | null; clas
       <Show when={props.bare} fallback={<Ic i="i-open" class="ic s" />}>
         <Ic i="i-open" />
       </Show>
-      <Show when={!props.bare}>Open thread</Show>
+      <Show when={!props.bare}>{t("inbox.w.openThread")}</Show>
     </button>
   );
 }

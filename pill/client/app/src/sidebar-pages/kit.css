@@ -574,7 +574,7 @@ html[data-frame="phone"] .u-tl-ev { grid-template-columns: minmax(0, 1fr); row-g
 .u-split[data-fill] { align-items: stretch; }
 /* A page that ends in a filling split is the frame's height and scrolls in its panes alone, whatever stands over them. */
 html:has(.u-page > .u-split[data-fill]:not([data-stack])), html:has(.u-page > .u-split[data-fill]:not([data-stack])) body { height: 100%; }
-.u-page:has(> .u-split[data-fill]:not([data-stack])) { height: 100%; padding-bottom: 0; }
+.u-page:not(:where(.tm-page)):has(> .u-split[data-fill]:not([data-stack])) { height: 100%; padding-bottom: 0; }
 .u-page > .u-split[data-fill]:not([data-stack]) { flex: 1 1 0; min-height: 240px; }
 .u-split[data-fill]:not([data-stack]) { grid-template-rows: minmax(0, 1fr); }
 /* Each pane scrolls on its own. Its bar keeps its room but is drawn only while the pane is pointed at or has the focus,

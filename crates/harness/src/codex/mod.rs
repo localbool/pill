@@ -402,8 +402,8 @@ fn bare_thread_params(system: &str, keep: bool) -> serde_json::Map<String, Value
 /// never a warm consult's kept session ([`keeps_session`], a bare or a
 /// read-only one: its earlier turns would be lost while it reads as going
 /// on), and never a slash command.
-fn may_start_fresh_after_lost_resume(request: &RunRequest, title_only: bool, resume: &str) -> Result<bool, HarnessError> {
-    Ok(!(title_only || keeps_session(request) || command_request(&request.prompt, resume)?.is_some()))
+fn may_start_fresh_after_lost_resume(asker: &str, request: &RunRequest, title_only: bool, resume: &str) -> Result<bool, HarnessError> {
+    Ok(!(title_only || keeps_session(request) || command_request(asker, &request.prompt, resume)?.is_some()))
 }
 
 /// Whether a bare run keeps its thread between turns (a warm consult): the
@@ -770,6 +770,9 @@ pub struct CodexHarness {
     /// composed driver's isolated home ([`crate::codex_security`]). Empty
     /// for Codex itself.
     probe_env: std::collections::BTreeMap<String, String>,
+    /// Who its approvals, questions and errors name ([`ASKER`]): a composed
+    /// driver's own name ([`crate::codex_security`]).
+    asker: &'static str,
     /// Which thread each of this harness's sessions has open, held until
     /// its app-server is reaped ([`writers`]).
     writers: writers::Writers,
@@ -778,9 +781,13 @@ pub struct CodexHarness {
     writer_wait: Duration,
 }
 
-/// Codex as people read it: the harness's display name, and the turn
-/// watchdog's copy ("Codex stopped responding for 10 min, …").
+/// The harness's display name, as the registry's descriptor has it.
 const CODEX_NAME: &str = "Codex";
+
+/// Codex by the name Pill shows it by: who asks, in an approval or a question
+/// a person answers ("ChatGPT wants to run `cargo test`. Allow it?"), and who
+/// a run's errors name ("ChatGPT stopped responding for 10 min, …").
+const ASKER: &str = "ChatGPT";
 
 /// How long a turn stop (`TurnControl::stop_turn`) may go without the
 /// stopped turn's end (`turn/completed`, failed or aborted): then the turn
@@ -800,6 +807,7 @@ impl Default for CodexHarness {
             stop_deadline: DEFAULT_STOP_DEADLINE,
             watchdog: WatchdogConfig::default(),
             probe_env: std::collections::BTreeMap::new(),
+            asker: ASKER,
             writers: writers::Writers::default(),
             writer_wait: DEFAULT_WRITER_WAIT,
         }
@@ -896,6 +904,12 @@ impl CodexHarness {
     /// ([`crate::apply_run_env`]).
     pub(crate) fn with_probe_env(mut self, env: std::collections::BTreeMap<String, String>) -> Self {
         self.probe_env = env;
+        self
+    }
+
+    /// Ask, and say what went wrong, in `asker`'s name (see [`ASKER`]).
+    pub(crate) fn with_asker(mut self, asker: &'static str) -> Self {
+        self.asker = asker;
         self
     }
 
@@ -1783,6 +1797,8 @@ impl crate::BareStandby for CodexStandby {
             executable: exe,
             // A bare run's edits are declined, whatever the version.
             codex_version: None,
+            // It asks nobody anything.
+            asker: ASKER,
             child,
             client,
             incoming,
@@ -1847,21 +1863,23 @@ impl CodexHarness {
         let native = if title_only {
             None
         } else {
-            command_request(&request.prompt, "")?
+            command_request(self.asker, &request.prompt, "")?
         };
         if native
             .as_ref()
             .is_some_and(|(method, _)| *method == "thread/compact/start")
             && request.resume.is_none()
         {
-            return Err(HarnessError::Protocol(
-                "/compact needs an existing Codex conversation".into(),
-            ));
+            return Err(HarnessError::Protocol(format!(
+                "/compact needs an existing {} conversation",
+                self.asker
+            )));
         }
         if native.is_some() && !request.attachments.is_empty() {
-            return Err(HarnessError::Protocol(
-                "Codex commands cannot include attachments; send them in a separate prompt".into(),
-            ));
+            return Err(HarnessError::Protocol(format!(
+                "{} commands cannot include attachments; send them in a separate prompt",
+                self.asker
+            )));
         }
         // Pin the physical release for this process and its voice helper: an
         // installer may move the current symlink while this runtime stays warm.
@@ -1912,6 +1930,7 @@ impl CodexHarness {
             prepared: None,
             executable: exe,
             codex_version,
+            asker: self.asker,
             child,
             client,
             incoming,
@@ -2162,9 +2181,9 @@ fn resume_unrecoverable(error: &HarnessError) -> Option<&'static str> {
 /// The note shown when a stored thread can no longer be reopened: ACP's words,
 /// with [`resume_unrecoverable`]'s plain reason. No thread id or raw error:
 /// those go to the log.
-fn restore_notice_for(reason: &str) -> String {
+fn restore_notice_for(asker: &str, reason: &str) -> String {
     format!(
-        "Codex couldn't restore the earlier session ({reason}), so this reply starts a new one \
+        "{asker} couldn't restore the earlier session ({reason}), so this reply starts a new one \
          without the conversation so far"
     )
 }
@@ -2354,6 +2373,8 @@ struct Session {
     executable: PathBuf,
     /// `executable`'s, if it is known.
     codex_version: Option<semver::Version>,
+    /// Who its approvals, questions and errors name ([`ASKER`]).
+    asker: &'static str,
     title_only: bool,
     /// A read-only consult ([`is_read_only_consult`]), read off the request
     /// as it came, before its sandbox became the access mode's; never a
@@ -2493,7 +2514,7 @@ fn prompt_input(text: &str, images: &[String]) -> Value {
             input.push(json!({"type": "skill", "name": name, "path": path}));
         }
     }
-    if !images.is_empty() && matches!(command_request(text, ""), Ok(None)) {
+    if !images.is_empty() && matches!(command_request(ASKER, text, ""), Ok(None)) {
         input.extend(local_images(images).into_iter().map(|path| json!({"type": "localImage", "path": path})));
         // Codex's app server has no input item for a PDF, audio or video:
         // one routed here natively is told of, never dropped in silence.
@@ -2551,8 +2572,10 @@ fn image_by_magic(file: &std::path::Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
-/// Map supported leading commands to native app-server operations.
+/// Map supported leading commands to native app-server operations. A refusal
+/// names `asker` ([`ASKER`]).
 fn command_request(
+    asker: &str,
     text: &str,
     thread_id: &str,
 ) -> Result<Option<(&'static str, Value)>, HarnessError> {
@@ -2570,9 +2593,9 @@ fn command_request(
                 )
             })
     {
-        return Err(HarnessError::Protocol(
-            "Codex commands cannot include skill selections; send them in a separate prompt".into(),
-        ));
+        return Err(HarnessError::Protocol(format!(
+            "{asker} commands cannot include skill selections; send them in a separate prompt"
+        )));
     }
     match name {
         "compact" if args.is_empty() => Ok(Some((
@@ -2596,28 +2619,28 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Pill's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in Pill's {asker} integration. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),
     }
 }
 
-async fn start_turn(client: &RpcClient, params: Value) -> Result<String, HarnessError> {
+async fn start_turn(client: &RpcClient, asker: &str, params: Value) -> Result<String, HarnessError> {
     let text = params
         .pointer("/input/0/text")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let thread_id = params["threadId"].as_str().unwrap_or_default();
-    let native = command_request(text, thread_id)?;
+    let native = command_request(asker, text, thread_id)?;
     if native.is_some()
         && params["input"]
             .as_array()
             .is_some_and(|input| input.len() > 1)
     {
-        return Err(HarnessError::Protocol(
-            "Codex commands cannot include skill selections; send them in a separate prompt".into(),
-        ));
+        return Err(HarnessError::Protocol(format!(
+            "{asker} commands cannot include skill selections; send them in a separate prompt"
+        )));
     }
     let (method, params) = native.unwrap_or(("turn/start", params));
     let started = client.request(method, params).await?;
@@ -2734,6 +2757,7 @@ async fn run_session(session: Session) {
     let Session {
         executable,
         codex_version,
+        asker,
         title_only,
         consult,
         idle,
@@ -3010,13 +3034,13 @@ async fn run_session(session: Session) {
                             forked
                         }
                         Err(fork_err) => match resume_unrecoverable(&fork_err) {
-                            Some(reason) if may_start_fresh_after_lost_resume(&request, title_only, resume)? => {
+                            Some(reason) if may_start_fresh_after_lost_resume(asker, &request, title_only, resume)? => {
                                 tracing::warn!(
                                     target: "zeron_harness::codex",
                                     session = %resume,
                                     "thread/fork failed (starting fresh): {fork_err}"
                                 );
-                                restore_notice = Some(restore_notice_for(reason));
+                                restore_notice = Some(restore_notice_for(asker, reason));
                                 client
                                     .request("thread/start", Value::Object(start_params.clone()))
                                     .await?
@@ -3029,7 +3053,7 @@ async fn run_session(session: Session) {
                 // thread — visibly: the reply will not know the earlier
                 // conversation. The log keeps Codex's own words.
                 Err((Some(reason), e)) => {
-                    if !may_start_fresh_after_lost_resume(&request, title_only, resume)? {
+                    if !may_start_fresh_after_lost_resume(asker, &request, title_only, resume)? {
                         return Err(e);
                     }
                     tracing::warn!(
@@ -3037,7 +3061,7 @@ async fn run_session(session: Session) {
                         session = %resume,
                         "thread/resume failed (starting fresh): {e}"
                     );
-                    restore_notice = Some(restore_notice_for(reason));
+                    restore_notice = Some(restore_notice_for(asker, reason));
                     client
                         .request("thread/start", Value::Object(start_params.clone()))
                         .await?
@@ -3233,7 +3257,7 @@ async fn run_session(session: Session) {
                 .await
                 .map(|started| started["turn"]["id"].as_str().unwrap_or("").to_owned())
         } else {
-            start_turn(&client, turn_params(&live, &request.prompt, &request.attachments)).await
+            start_turn(&client, asker, turn_params(&live, &request.prompt, &request.attachments)).await
         };
         match first {
             Ok(id) => router.adopt_started(id),
@@ -3346,7 +3370,7 @@ async fn run_session(session: Session) {
     // A Done has been emitted for the turn currently/last in flight.
     let mut done_current = idle;
     let mut current_native = !title_only
-        && command_request(&request.prompt, &thread_id)
+        && command_request(asker, &request.prompt, &thread_id)
             .ok()
             .flatten()
             .is_some();
@@ -3396,9 +3420,10 @@ async fn run_session(session: Session) {
                 if let Some(next) = config {
                     live = *next;
                 }
-                current_native = command_request(&text, &thread_id).ok().flatten().is_some();
+                current_native = command_request(asker, &text, &thread_id).ok().flatten().is_some();
                 steer_as_new_turn(
                     &client,
+                    asker,
                     turn_params(&live, &text, &images),
                     &mut router,
                     &event_tx,
@@ -3897,7 +3922,7 @@ async fn run_session(session: Session) {
                                         ),
                                         retried_upstream,
                                     ),
-                                    None => held.unwrap_or_else(|| "Codex turn failed".into()),
+                                    None => held.unwrap_or_else(|| "No reason given".into()),
                                 }),
                                 session_id: Some(thread_id.clone()),
                             },
@@ -4161,6 +4186,7 @@ async fn run_session(session: Session) {
                             workspace: &live.cwd,
                             fence: &edit_fence,
                             names_every_file,
+                            asker,
                             context: &run_context,
                         },
                         &request_input,
@@ -4188,7 +4214,7 @@ async fn run_session(session: Session) {
                         && (!queued_steers.is_empty()
                             || current_native
                             || msg.config.is_some()
-                            || !matches!(command_request(&text, &thread_id), Ok(None)))
+                            || !matches!(command_request(asker, &text, &thread_id), Ok(None)))
                     {
                         queued_steers.push_back((text, msg.config, images, message_id));
                         continue 'main;
@@ -4222,18 +4248,18 @@ async fn run_session(session: Session) {
                                 {
                                     queued_steers.push_back((text, None, images, message_id));
                                 } else {
-                                    current_native = command_request(&text, &thread_id).ok().flatten().is_some();
+                                    current_native = command_request(asker, &text, &thread_id).ok().flatten().is_some();
                                     if !steer_as_new_turn(
-                                        &client, turn_params(&live, &text, &images), &mut router, &event_tx,
+                                        &client, asker, turn_params(&live, &text, &images), &mut router, &event_tx,
                                         &mut assistant_message_id, &mut done_current, message_id,
                                     ).await { break 'main; }
                                 }
                             }
                         }
                     } else {
-                        current_native = command_request(&text, &thread_id).ok().flatten().is_some();
+                        current_native = command_request(asker, &text, &thread_id).ok().flatten().is_some();
                         if !steer_as_new_turn(
-                            &client, turn_params(&live, &text, &images), &mut router, &event_tx,
+                            &client, asker, turn_params(&live, &text, &images), &mut router, &event_tx,
                             &mut assistant_message_id, &mut done_current, message_id,
                         ).await { break 'main; }
                     }
@@ -4512,7 +4538,7 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
-                let _ = send(&event_tx, AgentEvent::Error { message: fired.said(CODEX_NAME) }).await;
+                let _ = send(&event_tx, AgentEvent::Error { message: fired.said(asker) }).await;
                 done_current = true;
                 wd.disarm();
                 let _ = send(
@@ -4520,7 +4546,7 @@ async fn run_session(session: Session) {
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
-                        error: Some(fired.ended(CODEX_NAME)),
+                        error: Some(fired.ended(asker)),
                         session_id: Some(thread_id.clone()),
                     },
                 )
@@ -4816,8 +4842,10 @@ type QueuedSteer = (String, Option<Box<RunRequest>>, Vec<String>, Option<String>
 /// leg of the steer race, and the between-turns delivery path). Returns false
 /// when the loop should end (turn/start failed or the consumer hung up).
 /// `message_id`: the user message it carries, named on its `Steered`.
+#[allow(clippy::too_many_arguments)]
 async fn steer_as_new_turn(
     client: &RpcClient,
+    asker: &str,
     params: Value,
     router: &mut TurnRouter,
     event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
@@ -4825,7 +4853,7 @@ async fn steer_as_new_turn(
     done_current: &mut bool,
     message_id: Option<String>,
 ) -> bool {
-    match start_turn(client, params).await {
+    match start_turn(client, asker, params).await {
         Ok(id) => {
             router.adopt_started(id);
             *done_current = false;
@@ -4882,6 +4910,8 @@ struct ApprovingRun<'a> {
     fence: &'a plain_read::EditFence,
     /// Whether this Codex says of an edit all it changes.
     names_every_file: bool,
+    /// Who an approval or a question says is asking ([`ASKER`]).
+    asker: &'static str,
     context: &'a Arc<plain_read::RunContext>,
 }
 
@@ -4908,6 +4938,7 @@ fn handle_server_request(
     slots: &RequestSlots,
 ) {
     let access = run.access;
+    let asker = run.asker;
     let slot = {
         let (client, slots, id, method) = (client.clone(), slots.clone(), id.clone(), method.to_owned());
         move || {
@@ -4926,7 +4957,7 @@ fn handle_server_request(
     // question, never auto-approvable — route it to the input bridge and
     // answer keyed by question id, `{ answers: { <id>: { answers: [..] } } }`.
     if method == "item/tool/requestUserInput" {
-        let questions = user_input_questions(params);
+        let questions = user_input_questions(asker, params);
         if questions.is_empty() {
             client.respond(&id, json!({ "answers": {} }));
             return;
@@ -5014,13 +5045,13 @@ fn handle_server_request(
     if covered && let Some(mut edit) = edit {
         let named = run.fence.files(params).filter(|_| run.names_every_file);
         let workspace = run.workspace.to_owned();
-        let asked_beside_git = approval_question(method, params);
+        let asked_beside_git = approval_question(asker, method, params);
         let (params, client, request_input) = (params.clone(), client.clone(), Arc::clone(request_input));
         if !edit.is_clear {
             edit.ask();
         }
         tokio::spawn(async move {
-            let outside = edits::Reach::of(named.as_ref(), &workspace).await.question(&params);
+            let outside = edits::Reach::of(named.as_ref(), &workspace).await.question(asker, &params);
             if outside.is_none() && edit.is_clear {
                 edit.accept();
                 client.respond(&id, reply(&params, true));
@@ -5054,7 +5085,7 @@ fn handle_server_request(
         edit.ask();
         edit
     });
-    let question = approval_question(method, params);
+    let question = approval_question(asker, method, params);
     let params = params.clone();
     let client = client.clone();
     let request_input = Arc::clone(request_input);
@@ -5103,7 +5134,7 @@ async fn ask_edit(edit: plain_read::AskedEdit, question: UserInputQuestion, requ
 
 /// Parse `item/tool/requestUserInput` questions into (wire id, question)
 /// pairs, tolerant of field spellings; answers key by the WIRE id.
-fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
+fn user_input_questions(asker: &str, params: &Value) -> Vec<(String, UserInputQuestion)> {
     params
         .get("questions")
         .and_then(Value::as_array)
@@ -5128,7 +5159,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                 header: {
                     let h = field(["header", "title", "label"]);
                     if h.is_empty() {
-                        "Codex question".into()
+                        format!("{asker} question")
                     } else {
                         h
                     }
@@ -5164,8 +5195,8 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
 
 /// Synthesize the yes/no question an approval request surfaces to the user
 /// (the shared [`crate::approval`] wording; permissions spell out what
-/// they grant).
-fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
+/// they grant), `asker` asking it ([`ASKER`]).
+fn approval_question(asker: &str, method: &str, params: &Value) -> UserInputQuestion {
     if method.contains("commandExecution") {
         let command = match params.get("command") {
             Some(Value::String(s)) => s.clone(),
@@ -5176,7 +5207,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
                 .join(" "),
             _ => String::new(),
         };
-        crate::approval::command("Codex", &command)
+        crate::approval::command(asker, &command)
     } else if method.contains("permissions") {
         let permissions = &params["permissions"];
         let mut asks = Vec::new();
@@ -5215,7 +5246,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
             .unwrap_or_default();
         crate::approval::question(
             "Approve permissions",
-            format!("Codex wants {what}{why}. Allow it?"),
+            format!("{asker} wants {what}{why}. Allow it?"),
         )
     } else {
         // Every file it would change, a moved one by where it moves to too,
@@ -5235,7 +5266,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
                 paths.push(path);
             }
         }
-        crate::approval::edit("Codex", &paths)
+        crate::approval::edit(asker, &paths)
     }
 }
 
@@ -5620,6 +5651,7 @@ mod tests {
                 workspace: work.to_str().unwrap(),
                 fence: &fence,
                 names_every_file: true,
+                asker: ASKER,
                 context: &context,
             };
             handle_server_request(&client, json!(id), method, &params, &run, &request_input, &slots);
@@ -5647,7 +5679,7 @@ mod tests {
         serve(2, "item/commandExecution/requestApproval", git("g1"));
         let first = tokio::time::timeout(Duration::from_secs(20), decisions(2)).await.expect("both answered");
         assert_eq!(first, [(1, true), (2, false)].into());
-        assert_eq!(*asked.lock().unwrap(), ["Codex wants to run `/bin/bash -lc 'git status'`. Allow it?"]);
+        assert_eq!(*asked.lock().unwrap(), ["ChatGPT wants to run `/bin/bash -lc 'git status'`. Allow it?"]);
         // Once the edit has ended the same read is let through.
         fence.note("item/completed", &json!({ "threadId": "t", "item": edit }));
         serve(3, "item/commandExecution/requestApproval", git("g2"));
@@ -5698,15 +5730,17 @@ mod tests {
     #[test]
     fn approval_questions_are_yes_no() {
         let q = approval_question(
+            ASKER,
             "item/commandExecution/requestApproval",
             &json!({"itemId": "c1", "command": "rm -rf /tmp/x"}),
         );
         assert_eq!(q.header, "Approve command");
-        assert_eq!(q.question, "Codex wants to run `rm -rf /tmp/x`. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to run `rm -rf /tmp/x`. Allow it?");
         assert_eq!(q.options, vec!["Yes".to_string(), "No".to_string()]);
         assert!(!q.multi_select);
 
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [{"path": "/a.rs"}, {"path": "/b.rs"}]}),
         );
@@ -5714,36 +5748,41 @@ mod tests {
         assert!(q.question.contains("/a.rs, /b.rs"));
         // A v2 move names where the file moves to as well.
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [{"path": "/a.rs", "kind": {"type": "update", "move_path": "/c.rs"}}, {"kind": "add"}]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /a.rs, /c.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /a.rs, /c.rs. Allow it?");
         // A file named twice (a move onto a file it also changes, or a swap) is listed once.
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [
                 {"path": "/b.rs", "kind": {"type": "update", "move_path": "/c.rs"}},
                 {"path": "/c.rs", "kind": {"type": "update"}}
             ]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /b.rs, /c.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /b.rs, /c.rs. Allow it?");
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [
                 {"path": "/a.rs", "kind": {"type": "update", "move_path": "/b.rs"}},
                 {"path": "/b.rs", "kind": {"type": "update", "move_path": "/a.rs"}}
             ]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /a.rs, /b.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /a.rs, /b.rs. Allow it?");
 
         // Command as argv array joins with spaces.
         let q = approval_question(
+            ASKER,
             "item/commandExecution/requestApproval",
             &json!({"command": ["git", "push", "--force"]}),
         );
         assert!(q.question.contains("git push --force"));
 
         let q = approval_question(
+            ASKER,
             "item/permissions/requestApproval",
             &json!({"reason": "install deps", "permissions": {
                 "network": {"enabled": true},
@@ -5756,7 +5795,7 @@ mod tests {
         assert_eq!(q.header, "Approve permissions");
         assert_eq!(
             q.question,
-            "Codex wants network access; write access to /repo/.cache; read access to /etc/hosts (install deps). Allow it?"
+            "ChatGPT wants network access; write access to /repo/.cache; read access to /etc/hosts (install deps). Allow it?"
         );
     }
 
@@ -6305,16 +6344,16 @@ mod mcp_injection_tests {
             bare_system_prompt: None,
             extra_mcp: Vec::new(),
         };
-        assert!(may_start_fresh_after_lost_resume(&run, false, "t-1").unwrap(), "an ordinary thread's run, visibly");
-        assert!(!may_start_fresh_after_lost_resume(&run, true, "t-1").unwrap(), "a bare run");
+        assert!(may_start_fresh_after_lost_resume(ASKER, &run, false, "t-1").unwrap(), "an ordinary thread's run, visibly");
+        assert!(!may_start_fresh_after_lost_resume(ASKER, &run, true, "t-1").unwrap(), "a bare run");
         let home = "/data/ephemeral/ws-1/home";
         run.env.insert("CODEX_HOME".into(), home.into());
         run.env.insert(crate::KEEP_SESSION_ENV.into(), home.into());
         run.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         assert!(keeps_session(&run));
-        assert!(!may_start_fresh_after_lost_resume(&run, false, "t-1").unwrap(), "a read-only warm consult's kept session");
+        assert!(!may_start_fresh_after_lost_resume(ASKER, &run, false, "t-1").unwrap(), "a read-only warm consult's kept session");
         run.env.insert("CODEX_HOME".into(), "/home/me/.codex".into());
-        assert!(may_start_fresh_after_lost_resume(&run, false, "t-1").unwrap(), "a mark naming another home keeps nothing");
+        assert!(may_start_fresh_after_lost_resume(ASKER, &run, false, "t-1").unwrap(), "a mark naming another home keeps nothing");
     }
 
     #[test]
@@ -6663,13 +6702,13 @@ mod skill_discovery_tests {
             name: "review".into(),
         };
         assert_eq!(
-            command_request(&format!("  {} check", command.link()), "t")
+            command_request(ASKER, &format!("  {} check", command.link()), "t")
                 .unwrap()
                 .unwrap()
                 .0,
             "review/start"
         );
-        assert!(command_request(&format!("/review {}", a.link()), "t").is_err());
+        assert!(command_request(ASKER, &format!("/review {}", a.link()), "t").is_err());
     }
 
     /// Staged images follow the text (and any skill) as `localImage`
@@ -6764,7 +6803,7 @@ mod skill_discovery_tests {
     #[test]
     fn commands_map_arguments_and_leave_inline_mentions_literal() {
         assert!(
-            command_request("please /review this", "t")
+            command_request(ASKER, "please /review this", "t")
                 .unwrap()
                 .is_none()
         );
@@ -6776,13 +6815,13 @@ mod skill_discovery_tests {
             "`/review`",
             "```\n/review\n```",
         ] {
-            assert!(command_request(code, "t").unwrap().is_none());
+            assert!(command_request(ASKER, code, "t").unwrap().is_none());
         }
-        assert!(command_request("/tmp/file.rs", "t").unwrap().is_none());
-        assert!(command_request("/tmp", "t").unwrap().is_none());
-        assert!(command_request("/compact extra", "t").is_err());
-        assert!(command_request("/model", "t").is_err());
-        let (method, params) = command_request("/review check errors", "t")
+        assert!(command_request(ASKER, "/tmp/file.rs", "t").unwrap().is_none());
+        assert!(command_request(ASKER, "/tmp", "t").unwrap().is_none());
+        assert!(command_request(ASKER, "/compact extra", "t").is_err());
+        assert!(command_request(ASKER, "/model", "t").is_err());
+        let (method, params) = command_request(ASKER, "/review check errors", "t")
             .unwrap()
             .unwrap();
         assert_eq!(method, "review/start");

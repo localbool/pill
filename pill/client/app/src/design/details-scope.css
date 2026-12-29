@@ -1,14 +1,18 @@
-/* What the boards give a `<details>` and the parts inside it, said again outside their scope.
+/* What the boards give a `<details>`, the parts inside it and a field, said again outside their scope.
 
    The boards' rules sit in `@scope (.bd)`. WebKit from Safari 26 until Safari 27, and WebKitGTK until 2.54 (the Linux app
-   on a machine not yet updated), applies no scoped rule to a `<details>`, which has a shadow tree of its own, nor to
-   anything slotted into it, its summary and its body: https://bugs.webkit.org/show_bug.cgi?id=308330. A chevron there was
-   300x150 and black, a button and a field the system's own, a card's box wider than its column.
+   on a machine not yet updated), applies no scoped rule to an element with a shadow tree of its own, nor to anything in
+   that tree or slotted into it: https://bugs.webkit.org/show_bug.cgi?id=308330. The browser gives one to a `<details>`,
+   whose summary and body are slotted into it, and to every `<input>` but a check box and a radio, `<textarea>`,
+   `<progress>`, `<meter>`, `<video>` and `<audio>`, whose placeholder and buttons are in it. A chevron in a `<details>` was
+   300x150 and black, a button the system's own, a card's box wider than its column; Search was the system's own field, 165px
+   wide in a pill of 470.
 
    Each rule here has the weight and the words of the scoped one it stands in for, which wins over it (a scope beats a tie)
-   wherever scopes work: this file draws nothing there. A part newly put in a `<details>` that leans on a board's rule needs
-   its line here; test/portaled-overlays-and-icons.test.mjs draws every `<details>` with and without the scopes and names
-   what differs. Goes once Safari 27 and WebKitGTK 2.54 are the oldest the app runs on. */
+   wherever scopes work: this file draws nothing there, but for one placeholder (below). A part newly put in a `<details>`
+   that leans on a board's rule needs its line here, and so does a board's new rule for a field:
+   test/portaled-overlays-and-icons.test.mjs draws both with and without the scopes and names what differs. Goes once
+   Safari 27 and WebKitGTK 2.54 are the oldest the app runs on. */
 
 /* ---------- the resets ---------- */
 :where(.bd details),
@@ -20,7 +24,7 @@
 .scr.pd :where(details) :is(.pfn-p,.kl){font-variant-numeric:tabular-nums}
 .scr :where(.s10g details,.s10g details *){font-variant-numeric:tabular-nums!important}
 :where(.bd details) button{font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
-:where(.bd details) :where(h1,h2,h3,h4,input,select,textarea,output,legend){font:inherit;letter-spacing:inherit}
+:where(.bd details) :where(h1,h2,h3,h4,select,output,legend){font:inherit;letter-spacing:inherit}
 :where(.bd details) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre,blockquote,fieldset,legend){margin:0;padding:0}
 :where(.bd details) :where(ul,ol){list-style:none}
 :where(.bd details) :where(b){font-weight:600}
@@ -64,8 +68,6 @@
 :where(.bd details) .seg{display:inline-flex;flex:none;max-width:100%;padding:2px 4px;border-radius:999px;background:var(--step)}
 :where(.bd details) .fld{display:flex;align-items:center;gap:8px;min-width:0;height:32px;padding:0 12px;border-radius:999px;background:var(--step);cursor:text}
 :where(.bd .s10g details) .fld{background:var(--ctl,var(--step));color:var(--text-2);white-space:nowrap}
-:where(.bd details) .fld input{flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);-webkit-appearance:none;appearance:none}
-:where(.bd details) .fld input::placeholder{color:var(--text-2);opacity:1}
 :where(.bd .s10g details) .kl{display:flex;align-items:center;min-height:32px;white-space:nowrap}
 .scr :where(.s10g details) .kl{color:var(--text-2)}
 :where(.bd details) .sel{position:relative;display:inline-flex;max-width:100%}
@@ -89,14 +91,66 @@
   .scr :where(details,details *)::after{transition:none!important;animation:none!important}
 }
 
+/* ---------- a field itself ---------- */
+/* Wherever it stands, in a `<details>` or not. `:where(...)` after a field says how far the board it is copied from
+   reaches: 9a and 9c stop at the places they name, an ask's (ask.css) and each screen's (screens.css) hold inside theirs.
+   Where two reach one field the later wins, as on the boards: 9c after 9a, a task's screen after Search's (Roles is both).
+   The boards' rules for what can
+   only be a check box or a radio (`.md`, `.seg`, `.op`, `.bt`, `.ck`) reach it, so they are not here. */
+:where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){box-sizing:border-box}
+.scr :where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *))[hidden]{display:none!important}
+/* (How far off its ring stands, where High Contrast draws one; no-focus-outline.css takes every other away.) */
+.scr :where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)):focus-visible{outline-offset:2px}
+.sr:where(.bd :is(input,textarea)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:where(.bd :is(input,textarea)):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){font:inherit;letter-spacing:inherit}
+.scr.pd :where(.bd :is(input,textarea)):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)),
+/* (These named: their own sheets come later, weigh as much, and would win the tie the scope won.) */
+.scr.pd :is(.onb-in,.onb-cpt,.pm-t,.pdfe-field,.pdfe-fsheet-input,.dlv-rl-field,.dlv-tab-input):where(.bd :is(input,textarea)):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){font-variant-numeric:tabular-nums}
+.scr :where(.bd :is(.s10h,.s10g) :is(input,textarea)){font-variant-numeric:tabular-nums!important}
+
+/* 9a */
+.comp textarea:where(.bd *):where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){display:block;flex:1;min-width:0;height:32px;margin:0 4px;padding:5px 0;border:0;outline:0;resize:none;background:transparent;color:inherit;font:var(--t-read)}
+.phn .comp textarea:where(.bd *):where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){height:44px;margin:0;padding:11px 0}
+.th .comp textarea:where(.bd *):where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){flex:1 1 120px;min-width:120px}
+/* Search, and what is drawn as it is */
+.comp textarea:where(.bd .s10h *){display:block;flex:1;min-width:0;height:auto;min-height:32px;max-height:142px;margin:0 4px;padding:5px 0;border:0;outline:0;resize:none;field-sizing:content;background:transparent;color:inherit;caret-color:var(--text);font:var(--t-read)}
+.scr:is(.phn,.sht) .comp textarea:where(.bd .s10h *){height:auto;min-height:44px;max-height:154px;margin:0;padding:11px 0}
+.scr:is(.phn,.sht) .comp .comp-t>textarea:first-child:where(.bd .s10h *){margin:0 12px}
+.fld input:where(.bd .s10h *),
+.pf input:where(.bd .s10h *),
+:is(.pal,.pgh)>.pf input:where(.bd .s10h *){flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);caret-color:var(--text);font:var(--t-ui)}
+.fld input:where(.bd .s10h *){width:100%}
+/* 9c, an ask in a thread and a task's screen, which say the same but for an ask's ink */
+.comp textarea:where(.bd *):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){display:block;flex:1;min-width:0;height:20px;margin:6px 0;padding:0;border:0;outline:0;resize:none;background:transparent;color:inherit}
+.phn .comp textarea:where(.bd *):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){margin:12px 0}
+:is(.fld,.srch) input:where(.bd *):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){flex:1;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);-webkit-appearance:none;appearance:none}
+:is(.fld,.srch) input:where(.bd .th .ask *){color:var(--u-text)}
+/* A task's screen */
+.cmp textarea:where(.bd .s10e *){display:block;flex:1;min-width:0;width:0;height:32px;margin:0 4px;padding:5px 0;border:0;outline:0;resize:none;background:transparent;color:inherit;font:var(--t-read)}
+.phn .cmp textarea:where(.bd .s10e *){height:44px;padding:11px 0}
+/* A diff's own field, in what @pierre/diffs draws */
+.pz-d input:where(.bd *):where(.th .ask *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){font-family:inherit;font-size:inherit;line-height:inherit}
+/* A list of settings */
+.fld input:where(.bd .s10g *){flex:1;min-width:0;width:100%;height:42px;padding:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;letter-spacing:inherit}
+:is(.fld.sm,.gkv .fld) input:where(.bd .s10g *){height:30px}
+.phn :is(.fld.sm,.gkv .fld) input:where(.bd .s10g *){height:42px}
+
+/* ---------- less motion asked for, in a field ---------- */
+@media (prefers-reduced-motion:reduce){
+  .scr :where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){transition:none!important;animation:none!important}
+}
+
 /* ---------- inside a field ---------- */
-/* A placeholder and a search field's own clear button are in the field's shadow tree, so there no scoped rule reaches them
-   in any field, in a `<details>` or not: a placeholder was the browser's own pale grey. No weight, so any other rule wins;
-   and only where a board says it, each line one board's reach: screens.css, ask.css, then 9c's and 9a's up to their limits. */
+/* A placeholder and a search field's own clear button, in any field, in a `<details>` or not: a placeholder was the
+   browser's own pale grey. No weight, so any other rule wins; and only where a board says it, each line one board's reach:
+   screens.css, ask.css, then 9c's and 9a's up to their limits. */
 :where(.bd :is(.s10g,.s10h) .fld input,.bd .s10h .pf input,.bd :is(.s10h,.s10e) .comp textarea,.bd .s10e .srch input,.bd .s10e .cmp textarea)::placeholder{color:var(--text-2);opacity:1}
 :where(.bd .th .ask .comp textarea,.bd .th .ask .srch input)::placeholder{color:var(--u-text-2);opacity:1}
 :where(.bd .comp textarea,.bd .srch input):where(:not(:is(.th,.s10h,.s10e,.s10g) *))::placeholder{color:var(--text-2);opacity:1}
 :where(.bd .comp textarea):where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *))::placeholder{color:var(--text-2);opacity:1}
+/* The one line that draws where scopes work too: in a `<details>`, a hint no board names (Models' "ID and capabilities") is
+   the ink of the hints around it, not the browser's grey. */
+:where(.bd details) .fld input::placeholder{color:var(--text-2);opacity:1}
 :where(.bd :is(.s10e,.th .ask) .srch input)::-webkit-search-cancel-button{-webkit-appearance:none}
 :where(.bd .srch input):where(:not(:is(.th,.s10h,.s10e,.s10g) *))::-webkit-search-cancel-button{-webkit-appearance:none}
 

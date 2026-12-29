@@ -21,6 +21,10 @@ import type { ModelPick } from "./askEdits";
 import { contextOf } from "./lead";
 import { TRUNCATED, commandOf } from "./native";
 import { effortWord, pickedSpeed, speedWord } from "../kit/modelPick";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts } from "../i18n/join";
+import { factValue } from "./factWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -164,8 +168,15 @@ export function bundleLead(block: Row): { what: string; why: string } | null {
   return { what: str(items[0]!.value), why: str(items.find((i) => str(i.label) === "Why")?.value) };
 }
 
+/**
+ * Whether a card says whose rule or role it is: where that is not the ask's own project's (`foreign`, any ask's); always,
+ * its own project's and the workspace's too (an ask whose changes are in several places, `bundleScope.ts`); or not at
+ * all, under the name of the place it is in (`headed`).
+ */
+export type Placing = "foreign" | "always" | "headed";
+
 /** What a proposed rule or role says beside its fields. `project`: the ask's own, which goes without saying. */
-export function cardFacts(part: Row, project: string | null | undefined): CardFacts {
+export function cardFacts(part: Row, project: string | null | undefined, placing: Placing = "foreign"): CardFacts {
   const c = commandOf(part);
   const args = c?.args ?? {};
   const making = c?.name === "role.create" || c?.name === "rule.add";
@@ -174,7 +185,7 @@ export function cardFacts(part: Row, project: string | null | undefined): CardFa
   const model = fields.includes("model");
   const pick = p?.kind === "role" && model ? p.model : null;
   const drawn = (key: string) => (RUNS_ON.has(key) ? !!chipSays(pick, key) : fields.includes(FIELD_OF[key] ?? ""));
-  const here = (key: string) => key === "scope" && isObj(args.scope) && !!project && str(args.scope.project) === project;
+  const here = (key: string) => key === "scope" && (placing === "headed" || (placing === "foreign" && isObj(args.scope) && !!project && str(args.scope.project) === project));
   const cleared = rowsCleared(args);
   const out: CardFacts = { what: "", why: "", facts: [], now: {}, was: {}, diff: null, rest: [] };
   /** The fields said, and the halves of what it may use, each by itself. */
@@ -313,9 +324,9 @@ export function modelWas(f: CardFacts, nameOf: (model: string) => string, harnes
   const then = (l: string) => (f.was[l] && f.was[l] !== f.now[l] && !BY_ITSELF.test(f.was[l]) ? f.was[l] : "");
   // The same model as now, where its row says so; with no row, only what changes is said.
   const model = f.was.Model || f.now.Model || "";
-  const name = !model ? "" : NO_MODEL.test(model) ? "Default model" : NOTHING.test(model) ? "No model" : nameOf(model);
+  const name = !model ? "" : NO_MODEL.test(model) ? t("asks.fact.defaultModel") : NOTHING.test(model) ? t("asks.fact.noModel") : nameOf(model);
   const harness = then("Harness");
-  return [name, harness && harnessOf(harness), effortWord(then("Effort")), then("Speed")].filter(Boolean).join(", ");
+  return joinFacts([name, harness && harnessOf(harness), effortWord(then("Effort")), speedWord(then("Speed")) || factValue(then("Speed"))].filter(Boolean));
 }
 
 /**
@@ -338,10 +349,10 @@ export function factsEdited(facts: readonly Fact[], proposed: ModelPick | null, 
  * scope. By its row (`about`), as a new one says where it belongs (`scope`); while that is not read, or its project has
  * no name here, in the hub's own line, which names both (`what`).
  */
-export function whose(f: CardFacts, about: Row | null | undefined, project: string | null | undefined, nameOf: (project: string) => string): { scope: string; what: string } {
+export function whose(f: CardFacts, about: Row | null | undefined, project: string | null | undefined, nameOf: (project: string) => string, placing: Placing = "foreign"): { scope: string; what: string } {
   const at = isObj(about?.scope) ? about.scope : {};
   const own = str(at.project);
-  if (own && own === project) return { scope: "", what: "" };
+  if (placing === "headed" ? !!about : placing === "foreign" && own && own === project) return { scope: "", what: "" };
   const scope = own ? nameOf(own) : str(at.kind) === "workspace" ? "Workspace" : "";
   return scope ? { scope, what: "" } : { scope: "", what: f.what };
 }

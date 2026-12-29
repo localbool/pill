@@ -6,6 +6,8 @@ import { askFirst, kitState, reportedItems, someAppsOnly } from "../../cua/acces
 import type { AccessPress } from "../../cua/access";
 import type { MacPermission } from "../../kit/permission";
 import type { PermissionState } from "../../platform/types";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 type Rec = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -106,5 +108,5 @@ export const allowedOf = (rows: readonly MacRow[]): { on: number; of: number } =
 /** Ready's words for them; "" while none is. */
 export function allowedWords(rows: readonly MacRow[]): string {
   const { on, of } = allowedOf(rows);
-  return !on ? "" : on === of ? "All allowed" : `${on} of ${of} allowed`;
+  return !on ? "" : on === of ? t("onboarding.mac.all") : t("onboarding.mac.allowed", { n: on, of });
 }

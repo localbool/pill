@@ -11,14 +11,14 @@
 import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
-import { HEALTH_KEY, MIN_VERSION, VERSION } from "./frames.js";
-import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
-import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
+import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
+import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
+import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo, VerificationRequiredFrame } from "./frames.js";
 import { rowId, ulid } from "./ids.js";
 import { decode, encode } from "./wire.js";
 import { specKey } from "./lists.js";
 import type { ListSpec } from "./lists.js";
-import type { Answer, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ViewContractChange, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ToPage, ToWorker, UsageAsk, Value, Want, Window } from "./protocol.js";
+import type { Answer, FilesAsk, ItemsPageQuery, LowBandwidth, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ViewContractChange, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ToPage, ToWorker, UsageAsk, Value, Want, Window } from "./protocol.js";
 import { foldPicks, isPicksDelta } from "./protocol.js";
 import type { RouteSnapshot } from "./multiline.js";
 import type { PlainWay } from "./plainWay.js";
@@ -87,6 +87,8 @@ export interface StartOptions {
    * tell: in the Android app, whose page is `https://localhost`, it is false.
    */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link from the start (`setLowBandwidth`): `auto`, as measured, by default. The app keeps the choice. */
+  lowBandwidth?: LowBandwidth;
   /** The Android app's bridge to a hub over plain `http` and `ws` (`plainWay.ts`), for the worker's own requests. */
   plainWay?: PlainWay;
   /**
@@ -132,6 +134,9 @@ export interface ThreadWatch {
   stop(): void;
 }
 
+/** What the hub says of an account an open thread's person must verify. Its address is a one-time sign-in: kept in memory alone. */
+export type VerificationRequiredGiven = Omit<VerificationRequiredFrame, "t">;
+
 /** A sign-in address for an account, as the hub sent it. */
 export interface SignInLinkGiven {
   account: string;
@@ -176,6 +181,17 @@ export type BoardEvent =
    * newest seq sent; past `to` when only older messages changed, which only the newest page answers.
    */
   | { kind: "gap"; project: string; rev: number; from: number; to: number };
+
+/** Deliverables or agents' pages changed in one place: what to read again, never what it now is. */
+export interface DeliverablesEvent {
+  rev: number;
+  /** The project; null outside projects. */
+  project: string | null;
+  /** Those that changed, themselves or in a revision or a note. With none and no `pages`, anything watched may have. */
+  deliverables: string[];
+  /** Agents' pages changed there. */
+  pages?: boolean;
+}
 
 /** Where a board is watched from: its scope, the newest seq held, and the revision of the read that holds it. */
 export interface BoardAt {
@@ -360,9 +376,14 @@ export class Pill {
   private refusalListeners = new Set<(answer: Answer & { ok: false }) => void>();
   private signInListeners = new Set<(link: SignInLinkGiven) => void>();
   private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
+  private verificationListeners = new Set<(required: VerificationRequiredGiven) => void>();
+  private verificationClearedListeners = new Set<(thread: string) => void>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
+  /** How many open items each project has in no outcome, as the worker last said (`other_item_counts`); null: the hub does not say. */
+  private otherCounts: Record<string, number> | null = null;
+  private otherCountListeners = new Set<(counts: Readonly<Record<string, number>> | null) => void>();
   private usageListeners = new Set<(tick: Omit<UsageTickFrame, "t">) => void>();
   private cuaListeners = new Set<(frame: Omit<CuaPipFrame, "t">) => void>();
   private terminalListeners = new Set<(event: TerminalEvent) => void>();
@@ -372,15 +393,22 @@ export class Pill {
    * node's window (its listeners told `lagged` first, to reset their screens) when output could not be sent whole.
    */
   private terminalsWatched = new Map<string, TerminalWatched>();
+  private liveScreenListeners = new Set<(thread: string) => void>();
+  /** The live screens the worker last said of each thread on screen (`liveScreen`). */
+  private liveScreens = new Map<string, { allowed: boolean; held: LiveScreenHeld[] }>();
   private integrationPipListeners = new Set<(frame: IntegrationPipFrameEvent) => void>();
   private integrationLiveUrlListeners = new Set<(frame: IntegrationSessionLiveUrlEvent) => void>();
   private notifyListeners = new Set<(frame: Omit<NotifyFrame, "t">) => void>();
   private notifyDismissListeners = new Set<(frame: Omit<NotifyDismissFrame, "t">) => void>();
   private boardListeners = new Map<string, Set<(event: BoardEvent) => void>>();
+  /** Who hears of deliverables that changed, each with the project it watches (null: the whole workspace's). */
+  private deliverablesWatches = new Set<{ project: string | null; fn: (event: DeliverablesEvent) => void }>();
+  /** What the engine was last told to watch: a project's, the whole workspace's (null), or nothing. */
+  private deliverablesSaid: string | null | undefined = undefined;
   /** What each board is watched with, moved on by each frame and gap delivered: put on screen again, it resumes from there. */
   private boardScope = new Map<string, BoardAt>();
   /** The state of the line and the copy. */
-  status: Status = { line: "offline", ready: false, whole: false, caughtUp: false, first: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
+  status: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: false, whole: false, caughtUp: false, first: false, core: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
   /** Values the page was sent, and messages that carried them; messages the page posted, and subscriptions in them. */
   readonly counts = { values: 0, messages: 0, woken: 0, busy: 0, posted: 0, subs: 0 };
   /** Subscriptions made and let go since the last post: they go together, in one message. */
@@ -444,6 +472,7 @@ export class Pill {
       ...(opts.e2eKey ? { e2eKey: opts.e2eKey } : {}),
       ...(opts.workingSet ? { workingSet: true } : {}),
       ...(typeof opts.pageSecure === "boolean" ? { pageSecure: opts.pageSecure } : {}),
+      ...(opts.lowBandwidth ? { lowBandwidth: opts.lowBandwidth } : {}),
       ...(opts.plainWay ? { plainWay: opts.plainWay } : {}),
     });
     pill.watchPage();
@@ -564,13 +593,7 @@ export class Pill {
       if (doc?.visibilityState === "hidden") return;
       this.sayShown();
     };
-    const away = () => {
-      // Put away: a show owed is not, and the next show is told however soon it comes.
-      this.wasHidden = true;
-      this.shownOwed = false;
-      this.shownAt = -Infinity;
-      this.post({ op: "shown", visible: false });
-    };
+    const away = () => this.sayAway();
     if (doc) on(doc as unknown as Target, "visibilitychange", () => (doc.visibilityState === "visible" ? shown() : away()));
     on(g, "online", () => {
       if (this.status.ready) this.post({ op: "online" });
@@ -605,6 +628,32 @@ export class Pill {
     }
     this.wasHidden = true;
     this.sayShown();
+  }
+
+  /**
+   * The page is shown again, as the app says before any of its screens hears it: the worker checks the line before it is
+   * handed what they then ask. Told once with the page's own events, which may come after it.
+   */
+  shown(): void {
+    this.sayShown();
+  }
+
+  /**
+   * The app was put away, as the native shell says (`platform.onBackground`): told as the page's own `visibilitychange` or
+   * `pagehide` is, for a web view that says it late, or not at all (one still hidden from before the app came back).
+   * Nothing more is told once either said it.
+   */
+  backgrounded(): void {
+    if (this.wasHidden && !this.shownOwed) return;
+    this.sayAway();
+  }
+
+  /** Tells the worker the page is put away: a show owed is not, and the next show is told however soon it comes. */
+  private sayAway() {
+    this.wasHidden = true;
+    this.shownOwed = false;
+    this.shownAt = -Infinity;
+    this.post({ op: "shown", visible: false });
   }
 
   /** Back from under something that lay over the app (`resumed`). An outage said already is not made quiet by it. */
@@ -713,11 +762,27 @@ export class Pill {
         this.boardMoved(message.project, message.to, message.rev);
         for (const fn of this.boardListeners.get(message.project) ?? []) fn({ kind: "gap", project: message.project, rev: message.rev, from: message.from, to: message.to });
         break;
+      case "other_item_counts":
+        this.otherCounts = message.counts;
+        for (const fn of [...this.otherCountListeners]) fn(message.counts);
+        break;
+      case "deliverables": {
+        const event: DeliverablesEvent = { rev: message.rev, project: message.project, deliverables: message.deliverables, ...(message.pages ? { pages: true } : {}) };
+        // One that names nothing, of no project, may speak for the whole workspace: everyone hears it.
+        const any = message.project === null && !message.deliverables.length && !message.pages;
+        for (const watch of [...this.deliverablesWatches]) if (any || watch.project === null || watch.project === message.project) watch.fn(event);
+        break;
+      }
       case "usage_tick":
         for (const fn of this.usageListeners) fn(message.tick);
         break;
       case "cua_pip":
         for (const fn of this.cuaListeners) fn(message.frame);
+        break;
+      case "live_screen":
+        if (message.allowed || message.held.length) this.liveScreens.set(message.thread, { allowed: message.allowed, held: message.held });
+        else this.liveScreens.delete(message.thread);
+        for (const fn of [...this.liveScreenListeners]) fn(message.thread);
         break;
       case "terminal_event":
         this.terminalEvent(message.frame);
@@ -736,6 +801,12 @@ export class Pill {
         break;
       case "sign_in_link":
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
+        break;
+      case "verification_required":
+        for (const fn of this.verificationListeners) fn({ ...message.frame });
+        break;
+      case "verification_cleared":
+        for (const fn of this.verificationClearedListeners) fn(message.thread);
         break;
       case "oauth_capture":
         for (const fn of this.captureListeners) fn({ ...message.said });
@@ -1055,6 +1126,40 @@ export class Pill {
     return () => this.cuaListeners.delete(fn);
   }
 
+  /**
+   * Whether live pictures of the screens threads drive are held back while the line is on a slow link
+   * (`status.liveScreensDeferred`), on a hub that can: off until said. A page says so only if it draws what is held back
+   * (`liveScreen`) and a way to ask for it (`allowLiveScreen`). Kept for the session, not beyond it.
+   */
+  setDeferLiveScreens(defer: boolean): void {
+    this.post({ op: "defer_live_screens", defer });
+  }
+
+  /**
+   * Asks for a thread's live pictures while others are held back, or lets them be held back again. The hub sends the
+   * newest at once. Only of a thread this client has open, and until it closes it: a thread opened again is held back
+   * again.
+   */
+  allowLiveScreen(thread: string, allow: boolean): void {
+    this.post({ op: "live_screen", thread, allow });
+  }
+
+  /**
+   * How a thread's live screens stand: `deferred`, its pictures are held back now; `allowed`, they were asked for;
+   * `held`, what each screen shows in words (the app, the step, the page), until its picture comes. One with no
+   * `session_id` is the desktop the thread drives, any other a metered session's.
+   */
+  liveScreen(thread: string): { deferred: boolean; allowed: boolean; held: readonly LiveScreenHeld[] } {
+    const said = this.liveScreens.get(thread);
+    return { deferred: this.status.liveScreensDeferred === true && !said?.allowed, allowed: said?.allowed === true, held: said?.held ?? [] };
+  }
+
+  /** Says a thread whose `liveScreen` changed. `deferred` also goes by the status (`status.liveScreensDeferred`). */
+  onLiveScreen(fn: (thread: string) => void): () => void {
+    this.liveScreenListeners.add(fn);
+    return () => this.liveScreenListeners.delete(fn);
+  }
+
   // ------------------------------------------------------------------ terminals
   //
   // Standalone terminals (`pill_proto::terminal`): real login shells on the
@@ -1240,6 +1345,26 @@ export class Pill {
     return this.request({ op: "get", req: this.nextReq++, ask: { what: "terminal_close", node: req.node, terminal_id: req.terminalId } }) as Promise<void>;
   }
 
+  /**
+   * The text on a machine's clipboard, because the owner pressed for it: never because of anything a terminal printed.
+   * Refused where its remote commands are off, where it has none to read, with none or more than 1 MiB on it. Asked only
+   * where `terminalClipboardOffered` says so.
+   */
+  terminalClipboardRead(req: { node: string }): Promise<string> {
+    return this.request({ op: "get", req: this.nextReq++, ask: { what: "terminal_clipboard_read", node: req.node } }) as Promise<string>;
+  }
+
+  /** Whether the hub, and `session`'s node, read a machine's clipboard. */
+  terminalClipboardOffered(session: Pick<TerminalSessionInfo, "node" | "clipboard_read">): boolean {
+    return session.clipboard_read === true && this.hasFeature(TERMINAL_CLIPBOARD);
+  }
+
+  /** A watched terminal whose machine was away, asked for again now rather than at its next try. */
+  terminalRetry(req: { node: string; terminalId: string }): void {
+    const watched = this.terminalsWatched.get(terminalKey(req.node, req.terminalId));
+    if (watched && this.status.line === "open") this.resubscribe(watched, 0);
+  }
+
   /** How a terminal stands: `busy` when closing it would end a program running in it. */
   terminalStatus(req: { node: string; terminalId: string }): Promise<TerminalSessionInfo> {
     return this.request({ op: "get", req: this.nextReq++, ask: { what: "terminal_status", node: req.node, terminal_id: req.terminalId } }) as Promise<TerminalSessionInfo>;
@@ -1390,6 +1515,21 @@ export class Pill {
   }
 
   /**
+   * Each account an open thread's person must verify, as the hub says it: when its turn fails, and again as the thread
+   * is opened while it stands. Never kept here.
+   */
+  onVerificationRequired(fn: (required: VerificationRequiredGiven) => void): () => void {
+    this.verificationListeners.add(fn);
+    return () => this.verificationListeners.delete(fn);
+  }
+
+  /** Each open thread whose verification is over. */
+  onVerificationCleared(fn: (thread: string) => void): () => void {
+    this.verificationClearedListeners.add(fn);
+    return () => this.verificationClearedListeners.delete(fn);
+  }
+
+  /**
    * How the catchers of a sign-in's return stand, each time the hub says it: of an account's sign-in or of an
    * integration's flow. Kept nowhere; the return itself never comes here.
    */
@@ -1495,6 +1635,35 @@ export class Pill {
   }
 
   /**
+   * Whether the hub narrows a page of items to those in no outcome (`ItemsPageQuery` `noOutcome`): its welcome said
+   * `items_page_no_outcome`. False until welcomed with it.
+   */
+  get itemsPageNoOutcome(): boolean {
+    return this.status.itemsPageNoOutcome === true;
+  }
+
+  /**
+   * How many open items (those put off for later too) `project` has in no outcome, as the hub counts them, whether or
+   * not this device holds them, with what its waiting commands change. Null when the hub does not say (one from before
+   * `other_item_counts`, or before its first catch-up): count what the device holds.
+   */
+  otherItemCount(project: string): number | null {
+    const counts = this.otherCounts;
+    return counts ? (Object.hasOwn(counts, project) ? counts[project]! : 0) : null;
+  }
+
+  /** Every project's `otherItemCount`, one left out has none; null, as there. */
+  get otherItemCounts(): Readonly<Record<string, number>> | null {
+    return this.otherCounts;
+  }
+
+  /** Each time any project's `otherItemCount` changes: every project's, one left out has none; null, as there. */
+  watchOtherItemCounts(fn: (counts: Readonly<Record<string, number>> | null) => void): () => void {
+    this.otherCountListeners.add(fn);
+    return () => void this.otherCountListeners.delete(fn);
+  }
+
+  /**
    * A page of threads the working set does not hold (`threads_page`): a project's (Home's alone with `homeOnly`; every
    * place when neither), of `bucket` (`settled`: archived discussions; `agent`: workers, check-ins, routine runs;
    * `listed`: discussions not archived, as a list orders them; `all`), after a page's `nextCursor`. Its rows (thread rows
@@ -1514,8 +1683,8 @@ export class Pill {
 
   /**
    * A page of open items the working set does not hold (`items_page`): a project's (Home's alone with `homeOnly`; every
-   * project's when neither), of `outcome`
-   * when named, in their order (`rank`, then the oldest made), each with its links to things, taken into the copy.
+   * project's when neither), of `outcome` when named or in none with `noOutcome` (`itemsPageNoOutcome`), in their order
+   * (`rank`, then the oldest made), each with its links to things, taken into the copy.
    */
   itemsPage(query: ItemsPageQuery = {}): Promise<PageResult> {
     return this.request({ op: "items_page", req: this.nextReq++, query }) as Promise<PageResult>;
@@ -1902,6 +2071,31 @@ export class Pill {
     };
   }
 
+  /**
+   * Puts a list of deliverables on screen: `fn` hears which changed in `project` (null: anywhere, projects and outside
+   * them), and whether agents' pages did, until the function returned is called. Nothing is said of what changed before,
+   * or while the line was down: read the list after this, and again as the line comes back. A hub that did not say
+   * `deliverables_watch` tells nothing, so a list is read again now and then too. The hub watches one scope for this
+   * line: lists of different ones share the whole workspace's, each still told only of its own.
+   */
+  watchDeliverables(project: string | null, fn: (event: DeliverablesEvent) => void): () => void {
+    const watch = { project, fn };
+    this.deliverablesWatches.add(watch);
+    this.sayDeliverablesWatch();
+    return () => {
+      if (this.deliverablesWatches.delete(watch)) this.sayDeliverablesWatch();
+    };
+  }
+
+  /** Tells the engine what is watched now, when that is another scope than it was told. */
+  private sayDeliverablesWatch(): void {
+    const scopes = new Set([...this.deliverablesWatches].map((watch) => watch.project));
+    const scope = scopes.size === 0 ? undefined : scopes.size === 1 ? [...scopes][0]! : null;
+    if (scope === this.deliverablesSaid) return;
+    this.deliverablesSaid = scope;
+    this.post({ op: "deliverables", watch: scope !== undefined, project: scope ?? null });
+  }
+
   /** A frame or gap delivered: the board resumes past it. */
   private boardMoved(project: string, to: number, rev: number): void {
     const at = this.boardScope.get(project);
@@ -1921,6 +2115,14 @@ export class Pill {
   /** Use only this way, by its id (`null`: every way again, best first). */
   selectRoute(id: string | null): void {
     this.post({ op: "select_route", id });
+  }
+
+  /**
+   * Whether the line is taken as on a slow link (`status.slowLink`): as measured (`auto`), or always or never. Kept for
+   * the session: the app keeps the choice, and gives it back at the next start (`StartOptions.lowBandwidth`).
+   */
+  setLowBandwidth(mode: LowBandwidth): void {
+    this.post({ op: "low_bandwidth", mode });
   }
 
   /** Trusts the key the paired hub says now (`status.hubKeyChanged`): it is pinned in place of the old, and the line dials again. */

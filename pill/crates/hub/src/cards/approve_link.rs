@@ -119,13 +119,20 @@ pub(crate) struct Links {
 
 impl Links {
     /// The links let go: the send surely did not go out.
-    pub(crate) fn drop_unsent(self, way: &WayIn) {
-        self.drop_but(way, &[]);
+    pub(crate) async fn drop_unsent(self, way: &WayIn) {
+        self.drop_but(way, &[]).await;
     }
 
     /// The links let go but those in the messages that went out, or may
     /// have (`gone`).
-    pub(crate) fn drop_but(self, way: &WayIn, gone: &[String]) {
+    ///
+    /// Not while a move copies the hub, nor once it has moved: nobody was
+    /// given one let go here, and each lapses by itself.
+    pub(crate) async fn drop_but(self, way: &WayIn, gone: &[String]) {
+        let _writing = match way.vault_writing().await {
+            Ok(writing) => writing,
+            Err(refused) => return eprintln!("pill-hub: cards: links that were not sent were left to lapse: {refused}"),
+        };
         for (n, token) in self.tokens.iter().enumerate() {
             if self.wire.get(n).is_none_or(|(placeholder, _)| !gone.iter().any(|text| text.contains(placeholder))) {
                 let _ = way.keys.burn_intake_token(token, way.clock.now());
@@ -170,7 +177,7 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
         let ticket: Ticket = serde_json::from_str(&spec).map_err(|_| NO_GOOD)?;
         let Some(ask) = ticket.ask.filter(|_| ticket.mode == SecretIntakeMode::CardApprove) else { return Err(NO_GOOD.into()) };
         let Some(waiting) = super::app::waiting(way, &cards, &ask).await? else {
-            super::burn_links(way, &ask);
+            super::burn_links(way, &ask).await;
             return Err(NO_GOOD.into());
         };
         if waiting.row.to.as_ref().is_some_and(|to| *to != owner) {
@@ -191,7 +198,10 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
         let made = async {
             let token = format!("{INTAKE_TOKEN_PREFIX}{}", crate::keys::random_hex(32)?);
             let digest = crate::keys::digest(&token);
-            way.keys.put_intake_token(&digest, &spec, &minter_of(&id), now, expires_at)?;
+            {
+                let _writing = way.vault_writing().await.map_err(|refused| crate::secret_intake::said(&refused))?;
+                way.keys.put_intake_token(&digest, &spec, &minter_of(&id), now, expires_at)?;
+            }
             Ok::<_, String>((digest, way.intake_address(&token).await))
         }
         .await;
@@ -201,13 +211,13 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
                 match url {
                     Ok(url) => links.wire.push((placeholder(&id), url)),
                     Err(why) => {
-                        links.drop_unsent(way);
+                        links.drop_unsent(way).await;
                         return Err(why);
                     }
                 }
             }
             Err(why) => {
-                links.drop_unsent(way);
+                links.drop_unsent(way).await;
                 return Err(why);
             }
         }
@@ -216,7 +226,7 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
     let most = manifest.capabilities.limits.text_length.map_or(usize::MAX, |most| most as usize);
     let whole = shaped.iter().all(|text| ids_in(text).is_some() && pill_plugin::host::at_the_wire(text, &links.wire).chars().count() <= most);
     if !whole || shaped.is_empty() {
-        links.drop_unsent(way);
+        links.drop_unsent(way).await;
         return Err("the message is too long with its approval link: send the link in a short message of its own. Nothing was sent".into());
     }
     Ok(links)
@@ -327,6 +337,32 @@ pub(crate) fn scrubbed(mut received: Received) -> Received {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The links of a send that did not go are let go, but not while a move
+    /// copies the hub, nor on the copy it left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn links_are_not_let_go_as_a_move_copies_the_hub() {
+        let dir = crate::nodes::door_tests::scratch("links-moving");
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let now = hub.way.clock.now();
+        hub.keys.put_intake_token("a-digest", "{}", "me", now, now + 60_000).unwrap();
+        let links = || Links { wire: vec![("a placeholder".into(), "an address".into())], tokens: vec!["a-digest".into()] };
+        let kept = || hub.keys.intake_spec("a-digest", now).is_some();
+        hub.record.freeze(true).await;
+        links().drop_unsent(&hub.way).await;
+        links().drop_but(&hub.way, &["other words".into()]).await;
+        assert!(kept(), "left to lapse");
+        hub.record.freeze(false).await;
+        links().drop_but(&hub.way, &["with a placeholder in it".into()]).await;
+        assert!(kept(), "it went out");
+        links().drop_unsent(&hub.way).await;
+        assert!(!kept());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn link() -> String {
         format!("https://secrets.pill.link/abcdefghijklmnopqrstuvwxyz234567#k={}&t=sit_{}", "A".repeat(43), "0123456789abcdef".repeat(4))

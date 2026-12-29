@@ -8,26 +8,33 @@
 //
 //   open        the reason, the facts, "Grant to <place>" (the primary), "Allow once", "Deny"
 //   answered    one line: the title and "Answered". Open, the facts, "You answered", and after a grant a row to the
-//               profile's page in Settings
+//               profile's page in Settings. In Inbox, "You answered" is the last of the facts, and the way there a link
 //
 // The thread's card has no "Dismiss" beside "Deny" (Ruling 2): "Deny" is the way to say no, and leaving the card alone
 // is the way to say nothing; folding it is its chevron's. Where the request comes from a thread on another machine or
 // in a sandbox, for an integration whose owner turned "Other machines and sandboxes" off, the facts say so ("Other
 // machines: Off, Mac Studio only"), and the switch beside them turns it on with the grant, in one write (`enable_proxy`).
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Btn, Toggle, toast } from "../../kit";
 import { Ic, cap } from "../../ui";
 import { ago } from "../../kit/say";
 import { goBack, hashOf, openThread, phone, previousPlace, settingsAt } from "../../route";
-import { backLabelFor, liveNames, placeLabel } from "../../shell/backLabel";
-import { wideDetailBack } from "../../shell/wideBack";
+import { climb, type Crumb } from "../../shell/breadcrumbs";
+import { ScreenTrail } from "../../shell/ScreenTrail";
+import { trailThread } from "../../shell/useTrail";
 import { useRow } from "../../sync";
 import { useModel } from "../../model";
+import { Options } from "../../asks/Options";
+import { sameContent } from "../../asks/sameContent";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
+import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
+import { escapeTaken } from "../../asks/PinFrame";
+import { inboxBeside, inboxWide } from "../../shell/inboxSplit";
+import { shownScreen } from "../../shell/shownPlace";
 import { matchesInboxScope } from "../../asks/inboxScope";
 import type { InboxScopeId } from "../../asks/inboxScope";
 import { sweepableTick } from "../../asks/inboxSweep";
@@ -43,6 +50,9 @@ import { openIntegrations } from "./launch";
 import { runsWhere } from "./ThreadSuggestCard";
 import type { AccessDecision, AccessPolicyRow, AccessRequestRow, Entry, Level, Machine, Place, ProfileRow } from "./types";
 import "../../design/integrations.css";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { colon, factComma, nameComma } from "../commas";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -53,20 +63,20 @@ export const isAccessRequestId = (id: string | null | undefined): boolean => str
 
 /** The place a request is for, in words: its project's name, or Personal & Home. */
 export function placeWord(place: Place | null | undefined, projects: readonly Row[]): string {
-  if (!place || place.kind !== "project") return "Personal & Home";
-  return str(projects.find((p) => str(p.id) === place.project)?.name) || "this project";
+  if (!place || place.kind !== "project") return t("settingsInline.projectPage.personalHome");
+  return str(projects.find((p) => str(p.id) === place.project)?.name) || t("settingsInline.folderAccess.project");
 }
 
 /** The title, made from the record: "Let Atlas use GitHub's Personal profile", or "Let Atlas use GitLab". */
 export function requestTitle(place: string, integration: string, profile: string | null | undefined): string {
-  return `Let ${place} use ${profile ? `${integration}'s ${profile} profile` : integration}`;
+  return t("settingsInline.accessRequestCard.letUse", { place, v: profile ? t("settingsInline.accessRequestCard.sProfile", { integration, profile }) : integration });
 }
 
 /** What each answer reads: the first always names the place. */
 export function answerWord(d: AccessDecision | string | null | undefined, place: string): string {
-  if (d === "grant_to_project") return `Grant to ${place}`;
-  if (d === "allow_once") return "Allow once";
-  if (d === "deny") return "Deny";
+  if (d === "grant_to_project") return t("settingsInline.accessRequestCard.grant", { place });
+  if (d === "allow_once") return t("settingsInline.accessRequestCard.allowOnce");
+  if (d === "deny") return t("settingsInline.accessRequestCard.deny");
   return "";
 }
 
@@ -75,14 +85,14 @@ export const DECISIONS: readonly AccessDecision[] = ["grant_to_project", "allow_
 
 /** What an answer does, said under it in Inbox (the thread's card has no room: its labels carry it). */
 export function answerSays(d: AccessDecision, place: string, level: Level | undefined, who: string): string {
-  if (d === "grant_to_project") return `Every thread in ${place} can ${level === "read_only" ? "read with it" : "use it"} from now on.`;
-  if (d === "allow_once") return "This thread only.";
-  return `${who} carries on without it.`;
+  if (d === "grant_to_project") return t(level === "read_only" ? "settingsInline.accessRequestCard.everyThreadCanReadNow.yes" : "settingsInline.accessRequestCard.everyThreadCanReadNow.no", { place });
+  if (d === "allow_once") return t("settingsInline.accessRequestCard.threadOnly");
+  return t("settingsInline.accessRequestCard.carriesWithout", { who });
 }
 
 /** The profile fact: "Personal, okafor-at-home", or "Every profile" for the whole integration. */
 export function profileSays(p: Pick<ProfileRow, "name" | "account_label"> | null | undefined): string {
-  return p ? [p.name, p.account_label].filter(Boolean).join(", ") : "Every profile";
+  return p ? [p.name, p.account_label].filter(Boolean).join(factComma()) : t("settingsInline.accessRequestCard.everyProfile");
 }
 
 /**
@@ -90,7 +100,7 @@ export function profileSays(p: Pick<ProfileRow, "name" | "account_label"> | null
  * "Off, Mac Studio only", or "Off" where its machine is not listed (gone, or not come yet).
  */
 export function onlyOnSays(machine: string): string {
-  return machine ? `Off, ${machine} only` : "Off";
+  return machine ? t("settingsInline.accessRequestCard.offOnly", { machine }) : t("settingsInline.advancedWords.off");
 }
 
 /**
@@ -116,13 +126,13 @@ export function enableCannot(e: Pick<Entry, "auth" | "raw">, hosts: readonly str
   const blocked = gate.cannot.map((id) => {
     const m = machines.find((x) => x.id === id);
     const gone = !m && loaded;
-    return { name: m?.name ?? (gone ? machineIn(machines, id) : UNHEARD_HOST), why: gone ? ("gone" as const) : why(id, m) };
+    return { name: m?.name ?? (gone ? machineIn(machines, id) : UNHEARD_HOST()), why: gone ? ("gone" as const) : why(id, m) };
   });
   return othersCannot(e, blocked, hosts.flatMap((id) => machines.find((m) => m.id === id)?.name ?? []));
 }
 
 /** The switch's hint (m5): what turning it on reaches, beyond the thread that asked. */
-export const enableHint = (name: string): string => `Turns ${name} on for every thread with access, not only this one`;
+export const enableHint = (name: string): string => t("settingsInline.accessRequestCard.turnsEveryThreadAccessNot", { name });
 
 /** Whether an answer turns other machines on with it: asked for, and never with a Deny. */
 export const enablesProxy = (d: AccessDecision, asked: boolean): boolean => asked && d !== "deny";
@@ -175,7 +185,7 @@ function useRequest(id: () => string) {
   const role = useRow("role", () => str(thread()?.role) || null);
   const node = useRow("node", () => str(thread()?.node) || null);
   const entry = createMemo((): Entry | undefined => namedEntry(catalog(), row()?.integration_id));
-  const name = () => entry()?.name ?? "An integration";
+  const name = () => entry()?.name ?? t("settingsInline.accessRequestCard.integration");
   const profile = createMemo((): ProfileRow | undefined => {
     const r = row();
     if (!r?.profile || r.all_profiles) return undefined;
@@ -184,7 +194,7 @@ function useRequest(id: () => string) {
   const place = () => placeWord(row()?.place, m.projects());
   const title = () => requestTitle(place(), name(), profile()?.name);
   const named = () => cap(str(role()?.name));
-  const who = () => named() || "The agent";
+  const who = () => named() || t("settingsInline.accessRequestCard.agent");
   const conn = () => connectionOf(rows.connections(), str(entry()?.id));
   // The asking thread runs elsewhere than the machine that keeps it (P2-4), whatever the owner's switch says.
   const remote = createMemo((): boolean => {
@@ -227,10 +237,10 @@ type Request = ReturnType<typeof useRequest>;
 type Told = { [K in "row" | "entry" | "name" | "profile" | "profiles" | "place" | "projectId"]: () => ReturnType<Request[K]> };
 
 /** Said when an answer is refused with no reason a member can read. */
-const SEND_FAILED = "Pill couldn't send your answer. Try again.";
+const SEND_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntSendAnswerTry");
 
 /** Said when an Undo is refused: the answer stands. */
-const UNDO_FAILED = "Pill couldn't undo that. Try again.";
+const UNDO_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntUndoTryAgain");
 
 /** Writes a place's access to an integration as it was (`was`) before a grant. */
 function putBack(r: AccessRequestRow, e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[]) {
@@ -254,9 +264,9 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
   const path = settingsPathOf(e, p);
   // Read now: an Inbox row is gone once answered, and its reads with it.
   const profiles = q.profiles();
-  const failed = (a: { ok: boolean }) => void (a.ok || toast({ text: UNDO_FAILED, tone: "fault" }));
+  const failed = (a: { ok: boolean }) => void (a.ok || toast({ text: UNDO_FAILED(), tone: "fault" }));
   if (d === "deny") {
-    toast({ text: `${q.name()} access denied`, actions: thread ? [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(thread, project, { under: null }) }] : [] });
+    toast({ text: t("settingsInline.accessRequestCard.accessDenied", { name: q.name() }), actions: thread ? [{ label: t("settingsInline.agentManagedSandboxes.openThread"), phoneLabel: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, project, { under: null }) }] : [] });
     return;
   }
   const undo =
@@ -268,14 +278,14 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
           failed(grant ? await revokeOnce(grant) : { ok: false });
         };
   toast({
-    text: d === "allow_once" ? `${q.name()} allowed once` : `${q.name()} granted to ${q.place()}`,
-    subtitle: d === "allow_once" ? "This thread only" : levelWord(r.requested_tier) || undefined,
+    text: d === "allow_once" ? t("settingsInline.accessRequestCard.allowedOnce", { name: q.name() }) : t("settingsInline.accessRequestCard.granted", { name: q.name(), place: q.place() }),
+    subtitle: d === "allow_once" ? t("settingsInline.accessRequestCard.threadOnly2") : levelWord(r.requested_tier) || undefined,
     actions: [
-      ...(path.length ? [{ label: "Manage", primary: true, run: () => openIntegrations(...path) }] : []),
-      ...(thread ? [{ label: "Thread", quiet: true, run: () => openThread(thread, project, { under: null }) }] : []),
+      ...(path.length ? [{ label: t("settingsInline.multiSource.manage"), primary: true, run: () => openIntegrations(...path) }] : []),
+      ...(thread ? [{ label: t("settingsInline.sandboxes.thread"), quiet: true, run: () => openThread(thread, project, { under: null }) }] : []),
       // A grant's Undo writes back the access read before it: only when that read had come, never an empty guess
       // that would wipe the place's other grants (M7). Allow once's Undo revokes its own grant, whatever was read.
-      ...(d === "allow_once" || known ? [{ label: "Undo", undo: true, run: undo }] : []),
+      ...(d === "allow_once" || known ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : []),
     ],
   });
 }
@@ -294,24 +304,26 @@ function useAnswer(id: () => string, onDone?: (d: AccessDecision) => void, proxy
     setWhy("");
     const a = await resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) });
     setBusy(null);
-    if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED) || SEND_FAILED);
+    if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());
     setGiven(d);
     onDone?.(d);
   };
   return { busy, why, given, answer };
 }
 
+/** Where an answer that gives access now shows in Settings; nowhere after a Deny, or for one with no page there. */
+const grantedAt = (e: Entry | undefined, p: ProfileRow | undefined, d: AccessDecision | null | undefined): string[] => (e && (d === "grant_to_project" || d === "allow_once") ? settingsPathOf(e, p) : []);
+
 /** After an answer that gives access, a row to where it now shows in Settings, with the level given. */
 function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined; decision: AccessDecision | null | undefined; level: Level | undefined }): JSX.Element {
   const r = createMemo(() => {
     const e = props.entry;
-    if (!e || (props.decision !== "grant_to_project" && props.decision !== "allow_once")) return null;
     const p = props.profile;
-    const path = settingsPathOf(e, p);
-    if (!path.length) return null;
+    const path = grantedAt(e, p, props.decision);
+    if (!e || !path.length) return null;
     return {
-      name: p?.account_label ? `${e.name} as ${p.account_label}` : p ? `${e.name} as ${p.name}` : e.name,
-      side: props.decision === "allow_once" ? "This thread only" : levelWord(props.level),
+      name: p?.account_label ? t("settingsInline.accessRequestCard.as", { name: e.name, accountLabel: p.account_label }) : p ? t("settingsInline.accessRequestCard.as2", { name: e.name, name2: p.name }) : e.name,
+      side: props.decision === "allow_once" ? t("settingsInline.accessRequestCard.threadOnly2") : levelWord(props.level),
       href: hashOf(settingsAt("integrations", ...path)),
       go: () => openIntegrations(...path),
     };
@@ -345,23 +357,23 @@ function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined
 /**
  * The facts of what is asked: Integration, Profile (or "Every profile"), Level, and Other machines where its owner
  * turned them off for a thread that runs elsewhere (with its Remote cap, where its manifest holds calls from elsewhere
- * to a level). The title names the place.
+ * to a level); and, on its page once answered, the answer (`answer`). The title names the place.
  */
-function Asked(props: { name: string; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string }): JSX.Element {
+function Asked(props: { name: string; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string; answer?: string }): JSX.Element {
   return (
     <dl class="u-facts um-int-asked">
       <div>
-        <dt>Integration</dt>
+        <dt>{t("settingsInline.integrations.integration")}</dt>
         <dd>{props.name}</dd>
       </div>
       <div>
-        <dt>Profile</dt>
+        <dt>{t("settingsInline.accessRequestCard.profile")}</dt>
         <dd>{profileSays(props.profile)}</dd>
       </div>
       <Show when={levelWord(props.level)}>
         {(w) => (
           <div>
-            <dt>Level</dt>
+            <dt>{t("settingsInline.profile.level")}</dt>
             <dd>{w()}</dd>
           </div>
         )}
@@ -369,7 +381,7 @@ function Asked(props: { name: string; profile: ProfileRow | undefined; level: Le
       <Show when={props.others}>
         {(o) => (
           <div>
-            <dt>Other machines</dt>
+            <dt>{t("settingsInline.places.otherMachines")}</dt>
             <dd>{o()}</dd>
           </div>
         )}
@@ -378,8 +390,16 @@ function Asked(props: { name: string; profile: ProfileRow | undefined; level: Le
       <Show when={props.cap}>
         {(c) => (
           <div>
-            <dt>Remote cap</dt>
+            <dt>{t("settingsInline.accessRequestCard.remoteCap")}</dt>
             <dd>{c()}</dd>
+          </div>
+        )}
+      </Show>
+      <Show when={props.answer}>
+        {(w) => (
+          <div>
+            <dt>{t("settingsInline.accessRequestCard.answered2")}</dt>
+            <dd class="um-int-answer">{w()}</dd>
           </div>
         )}
       </Show>
@@ -397,12 +417,12 @@ function OnlyOn(props: { says: string; entry: Entry | undefined; on: boolean; on
     <Show when={props.says}>
       <div class="um-int-only">
         <Show when={!props.cannot} fallback={<p class="um-int-say um-int-cannot">{props.cannot}</p>}>
-          <Toggle class="um-int-only-on" label="Other machines and sandboxes" hint={enableHint(props.entry?.name ?? "it")} checked={props.on} disabled={props.busy} onChange={props.onChange} />
+          <Toggle class="um-int-only-on" label={t("settingsInline.setupSheet.otherMachinesSandboxes")} hint={enableHint(props.entry?.name ?? "it")} checked={props.on} disabled={props.busy} onChange={props.onChange} />
         </Show>
         <Show when={settingsPathOf(props.entry).length ? props.entry : undefined}>
           {(e) => (
             <button type="button" class="lk um-int-only-go" onClick={() => openIntegrations(e().id)}>
-              Open {e().name}
+              {t("settingsInline.setupSheet.open", { name: e().name })}
             </button>
           )}
         </Show>
@@ -448,16 +468,16 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
           <summary class="ue-card-h" ref={(el: HTMLElement) => (head = el)}>
             <Ic i="i-ask" class="ic s ue-card-i" />
             <span class="ue-card-t">
-              <span class="u-sr">Question for you: </span>
-              Asked you: {q.title()}
+              <span class="u-sr">{t("settingsInline.accessRequestCard.question")}{" "}</span>
+              {t("settingsInline.accessRequestCard.askedYou", { title: q.title() })}
             </span>
             <Show when={!open()}>
-              <span class="ue-card-s">Answered</span>
+              <span class="ue-card-s">{t("settingsInline.accessRequestCard.answered")}</span>
             </Show>
             <Ic i="i-chev" class="ic s ue-chev" />
           </summary>
           <div class="ue-card-b">
-            <p class="ue-card-meta">Question for you</p>
+            <p class="ue-card-meta">{t("settingsInline.accessRequestCard.question2")}</p>
             <Show when={str(r().reason).trim()}>
               {(t) => (
                 <div class="ue-qa-t">
@@ -471,7 +491,7 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
             </Show>
             <Show when={!open() && decision()}>
               <div class="ue-qa">
-                <span class="ue-k">You answered</span>
+                <span class="ue-k">{t("settingsInline.accessRequestCard.answered2")}</span>
                 <div class="ue-qa-t">
                   <p>{answerWord(decision(), q.place())}</p>
                 </div>
@@ -523,7 +543,7 @@ function toldOf(r: AccessRequestRow, ctx: GrantContext): Told {
   const profiles = profilesOf(ctx.rows.profiles(), r.integration_id);
   const profile = r.profile && !r.all_profiles ? profiles.find((p) => p.id === r.profile) : undefined;
   const place = placeWord(r.place, ctx.projects());
-  return { row: () => r, entry: () => entry, name: () => entry?.name ?? "An integration", profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
+  return { row: () => r, entry: () => entry, name: () => entry?.name ?? t("settingsInline.accessRequestCard.integration"), profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
 }
 
 /** The writes to one place's access to one integration, each after the last: two at once could each undo the other's. */
@@ -539,7 +559,7 @@ function inLane<T>(key: string, run: () => Promise<T>): Promise<T> {
 /** What was granted, by name: "Resend, GitLab, GitHub"; past three, the first two and how many more. */
 export function grantedNames(names: readonly string[]): string {
   const each = [...new Set(names)];
-  return each.length <= 3 ? each.join(", ") : `${each.slice(0, 2).join(", ")} +${each.length - 2}`;
+  return each.length <= 3 ? each.join(nameComma()) : `${each.slice(0, 2).join(nameComma())} +${each.length - 2}`;
 }
 
 /**
@@ -570,7 +590,7 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
         for (const q of asked) {
           const a = await resolveAccessRequest(q.row()!.id, "grant_to_project");
           if (a.ok) granted.push(q);
-          else refused.push({ id: q.row()!.id, why: plainWords(a.reason, SEND_FAILED) || SEND_FAILED });
+          else refused.push({ id: q.row()!.id, why: plainWords(a.reason, SEND_FAILED()) || SEND_FAILED() });
         }
         return { key, was, known, granted, refused };
       }),
@@ -585,7 +605,7 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
   // As they stood in the list, not as their answers came.
   const at = new Map(todo.map((r, i) => [r.id, i]));
   const granted = took.flatMap((l) => l.granted).sort((a, b) => at.get(a.row()!.id)! - at.get(b.row()!.id)!);
-  if (refused.length) toast({ text: refused.length === 1 ? refused[0]!.why : `${refused.length} access requests not granted`, subtitle: refused.length === 1 ? undefined : refused[0]!.why, tone: "fault" });
+  if (refused.length) toast({ text: refused.length === 1 ? refused[0]!.why : t("settingsInline.accessRequestCard.accessRequestsNotGranted", { n: refused.length }), subtitle: refused.length === 1 ? undefined : refused[0]!.why, tone: "fault" });
   const one = granted.length === 1 ? granted[0]! : null;
   if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", took[0]!.was, took[0]!.known);
   else if (granted.length) {
@@ -593,23 +613,23 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
     const places = new Set(granted.map((q) => placeKey(q.row()!.place))).size > 1;
     const undo = async () => {
       const back = await Promise.all(took.map((l) => inLane(l.key, () => putBack(l.granted[0]!.row()!, l.granted[0]!.entry(), l.was, l.granted[0]!.profiles()))));
-      if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED, tone: "fault" });
+      if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED(), tone: "fault" });
     };
     toast({
-      text: one ? `${one.name()} granted to ${one.place()}` : `Granted ${granted.length} access requests`,
+      text: one ? t("settingsInline.accessRequestCard.granted", { name: one.name(), place: one.place() }) : t("settingsInline.accessRequestCard.grantedAccessRequests", { n: granted.length }),
       subtitle: one ? levelWord(one.row()!.requested_tier) || undefined : grantedNames(granted.map((q) => q.name())),
       details: {
         items: granted.map((q) => {
           const r = q.row()!;
           const thread = str(r.thread);
           return {
-            label: [q.name(), levelWord(r.requested_tier), places && q.place()].filter(Boolean).join(", "),
-            actions: thread ? [{ label: "Thread", run: () => openThread(thread, q.projectId() || null, { under: null }) }] : [],
+            label: [q.name(), levelWord(r.requested_tier), places && q.place()].filter(Boolean).join(factComma()),
+            actions: thread ? [{ label: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, q.projectId() || null, { under: null }) }] : [],
           };
         }),
       },
       // As one grant's: only when what each place had was read (M7).
-      actions: took.every((l) => l.known) ? [{ label: "Undo", undo: true, run: undo }] : [],
+      actions: took.every((l) => l.known) ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : [],
     });
   }
 }
@@ -619,10 +639,15 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const q = useRequest(() => props.request.id);
   const from = () => {
     const title = str(q.thread()?.title).trim();
-    return q.named() ? [q.named(), title && `in ${title}`].filter(Boolean).join(", ") : title || q.who();
+    return q.named() ? [q.named(), title && t("settingsInline.accessRequestCard.in", { title })].filter(Boolean).join(factComma()) : title || q.who();
+  };
+  // Open beside the list, its row is marked as an ask's is (NeedsYou.tsx).
+  const openHere = () => {
+    const s = shownScreen();
+    return s.kind === "needs" && s.ask === props.request.id;
   };
   return (
-    <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }} data-request-id={props.request.id}>
+    <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept, "akr-op": openHere() }} data-request-id={props.request.id}>
       <button type="button" class="ar akr" onClick={() => openAsk(props.request.id)}>
         <span class="akr-pi" aria-hidden="true">
           <Ic i="i-plug" class="ic s" />
@@ -658,7 +683,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
         class="u-ib ib apr"
         data-hold=""
         ref={(el: HTMLButtonElement) => sweepableTick(el)}
-        aria-label={`${answerWord("grant_to_project", q.place())}: ${q.title()}`}
+        aria-label={`${answerWord("grant_to_project", q.place())}${colon()}${q.title()}`}
         title={answerWord("grant_to_project", q.place())}
         disabled={answeringRequests().has(props.request.id)}
         onPointerDown={(e) => props.onTickDown(e)}
@@ -682,7 +707,7 @@ export function AccessRequestGroup(props: { where: InboxScopeId; showProject: bo
           <button type="button" class="fw" aria-expanded={folded() ? "false" : "true"} aria-controls="g-access" onClick={() => setFolded(!folded())}>
             <Ic i="i-chev" class="ic s" />
             <span class="one">
-              Access requests
+              {t("settingsInline.accessRequestCard.accessRequests")}
               <span class="q num">{listed().length}</span>
             </span>
           </button>
@@ -726,15 +751,59 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   const open = () => !!q.row() && isOpen(q.row()!) && !a.given();
   const decision = () => q.row()?.decision ?? a.given();
   const group = `irq-${props.id}`;
-  /** Where Back lands: the screen the request was opened from (its thread's card, a search), else its Inbox. */
-  const backTo = () => previousPlace() ?? listPlace();
-  /** Back to where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
+  const asks = () => t("settingsInline.accessRequestCard.giveAccess", { place: q.place() });
+  // By what they say: any project's row written makes the projects anew, and a list of new objects would draw the
+  // answers again, the one under the keyboard with them.
+  const choices = createMemo(() => DECISIONS.map((d) => ({ id: d, label: answerWord(d, q.place()), consequence: answerSays(d, q.place(), q.row()?.requested_tier, q.who()) })), { equals: sameContent });
+  const manage = () => grantedAt(q.entry(), q.profile(), decision());
+  /** A crumb pressed: the Inbox as its own ways out go back to it (its row takes the keyboard). */
+  const goUp = (c: Crumb) => {
+    if (c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
+    climb(c);
+  };
+  // ---- Beside the Inbox's list, or expanded from there to the full column (`askExpand.ts`), as an ask is ----
+  let rootEl: HTMLDivElement | undefined;
+  const expanded = () => isAskExpanded(props.id);
+  const besideAgain = () => expanded() && expandedFromSplit() && inboxWide();
+  /** After a press took its own button away: the focus on `sel`, never lost. */
+  let focusFrame = 0;
+  const keepFocus = (sel: string) => {
+    // The last press has it: one still waiting for its frame is dropped.
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body) rootEl?.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true });
+    });
+  };
+  const expand = () => {
+    expandAsk(props.id, { fromSplit: true });
+    keepFocus(".akv-t");
+  };
+  const showBeside = () => {
+    collapseExpandedAsk();
+    keepFocus(".akv-exp");
+  };
+  /** Where Escape goes from the expanded request: where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
   const back = () => {
     const prev = previousPlace();
     if (prev && hashOf(prev) !== hashOf(listPlace())) return void goBack(listPlace());
     backToList();
   };
-  const backName = () => backLabelFor(backTo(), liveNames);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || !expanded()) return;
+    const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
+    // A field's Escape is its own (a picked answer is no field); so is a menu's, a toast's, or that of a dialog over the page.
+    if (t && (t.isContentEditable || t.matches?.('textarea, select, input:not([type="radio"], [type="checkbox"])'))) return;
+    if (escapeTaken(e, rootEl)) return;
+    e.preventDefault();
+    if (besideAgain()) return showBeside();
+    collapseExpandedAsk();
+    back();
+  };
+  onSettled(() => {
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   // Not found only once the row has had time to come: never said while it is on its way.
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), 1500);
@@ -742,38 +811,51 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   /** Open thread, in the title's row as every ask's (`AskView.tsx`). */
   const actions = () => (
     <Show when={str(q.row()?.thread)}>
-      {(t) => (
-        <span class="akv-acts" role="group" aria-label="This ask">
-          <button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick={() => openThread(t(), q.projectId() || null)}>
+      {(one) => (
+        <span class="akv-acts" role="group" aria-label={t("settingsInline.accessRequestCard.ask")}>
+          <button type="button" class="btn ask-src" aria-label={t("settingsInline.agentManagedSandboxes.openThread")} title={t("settingsInline.agentManagedSandboxes.openThread")} onClick={() => openThread(one(), q.projectId() || null)}>
             <Ic i="i-open" class="ic s" />
-            <span class="akv-al">Open thread</span>
+            <span class="akv-al">{t("settingsInline.agentManagedSandboxes.openThread")}</span>
           </button>
         </span>
       )}
     </Show>
   );
   return (
-    <div class="main nar akv um-int-rqp" data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv um-int-rqp" data-single-expand={expanded() ? "" : undefined} data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
       <Show
         when={phone()}
         fallback={
-          // Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479).
-          <Show when={wideDetailBack()}>
-            <nav class="akv-nav" aria-label="Back">
-              <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-                <Ic i="i-back" class="ic s" />
-                <span class="akv-bkw">{placeLabel(backTo(), liveNames)}</span>
+          <div class="akv-nav" data-trail-host>
+            {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
+            <Show
+              when={!inboxBeside()}
+              fallback={
+                <>
+                  <button type="button" class="ib akv-x" aria-label={t("settingsInline.setupSheet.close")} title={t("settingsInline.setupSheet.close")} onClick={() => backToList()}>
+                    <Ic i="i-x" />
+                  </button>
+                  <button type="button" class="ib akv-exp" aria-label={t("settingsInline.accessRequestCard.expand")} title={t("settingsInline.accessRequestCard.expand")} onClick={expand}>
+                    <Ic i="i-full" class="ic s" />
+                  </button>
+                </>
+              }
+            >
+              <ScreenTrail shape="stacked" onGo={goUp} />
+            </Show>
+            <Show when={besideAgain()}>
+              <button type="button" class="btn akv-col" aria-label={t("settingsInline.accessRequestCard.showBesideInbox")} title={t("settingsInline.accessRequestCard.showBesideInboxEsc")} onClick={showBeside}>
+                <Ic i="i-beside" class="ic s" />
+                <span class="akv-col-w">{t("settingsInline.accessRequestCard.showBesideInbox")}</span>
               </button>
-            </nav>
-          </Show>
+            </Show>
+          </div>
         }
       >
-        <header class="pgh">
-          <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-            <Ic i="i-back" />
-          </button>
-          <h1 class="tt who one akv-t" tabindex="-1" title={q.row() ? q.title() : undefined}>
-            <bdi>{q.row() ? q.title() : "Ask"}</bdi>
+        <header class="pgh u-trail-h">
+          <ScreenTrail shape="stacked" onGo={goUp} />
+          <h1 class="tt who one akv-t u-trail-who" tabindex="-1" title={q.row() ? q.title() : undefined}>
+            <bdi>{q.row() ? q.title() : t("settingsInline.accessRequestCard.ask2")}</bdi>
           </h1>
           {actions()}
         </header>
@@ -782,9 +864,9 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
         when={q.row()}
         fallback={
           <div class="akv-nf" hidden={!late()}>
-            <p class="nil">Ask not found</p>
-            <button type="button" class="btn" onClick={back}>
-              {backName()}
+            <p class="nil">{t("settingsInline.accessRequestCard.askNotFound")}</p>
+            <button type="button" class="btn" onClick={backToList}>
+              {t("settingsInline.accessRequestCard.backToInbox")}
             </button>
           </div>
         }
@@ -801,73 +883,72 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                 </div>
               </Show>
               <div class="akv-m">
+                <Show when={!open()}>
+                  <span class="akv-st" data-state="answered">
+                    {t("settingsInline.accessRequestCard.answered")}
+                  </span>
+                </Show>
                 <ProjectTag project={q.projectId() || null} />
-                <span class="q akv-from">{[q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ")}</span>
+                <span class="q akv-from">{[q.who(), str(q.thread()?.title) && trailThread() !== str(q.row()?.thread) ? t("settingsInline.accessRequestCard.in", { title: str(q.thread()?.title) }) : ""].filter(Boolean).join(factComma())}</span>
               </div>
             </header>
             <div class="akv-b">
               <Show when={str(r().reason).trim()}>
-                {(t) => (
+                {(one) => (
                   <section class="um-int-why" aria-labelledby={`${group}-why`}>
                     <h2 class="akq-h" id={`${group}-why`}>
-                      Why
+                      {t("settingsInline.accessRequestCard.why")}
                     </h2>
-                    <p>{t()}</p>
+                    <p>{one()}</p>
                   </section>
                 )}
               </Show>
-              <section class="akv-pt akq um-int-q" aria-labelledby={`${group}-q`}>
+              {/* An ask's question card (`.akq-card`, asks-focus.css): the facts and the three answers in it. */}
+              <section class="akv-pt akq akq-card um-int-q" aria-labelledby={`${group}-q`}>
                 <h2 class="akq-h" id={`${group}-q`}>
-                  Give {q.place()} this access?
+                  <span class="akv-q">{asks()}</span>
                 </h2>
-                <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} />
-                <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
-                <Show
-                  when={open()}
-                  fallback={
-                    <>
-                      <div class="ue-qa">
-                        <span class="ue-k">You answered</span>
-                        <div class="ue-qa-t">
-                          <p>{answerWord(decision(), q.place())}</p>
-                        </div>
-                      </div>
-                      <Made entry={q.entry()} profile={q.profile()} decision={decision()} level={r().requested_tier} />
-                    </>
-                  }
-                >
-                  <div class="um-int-picks" role="radiogroup" aria-labelledby={`${group}-q`}>
-                    <For each={DECISIONS}>
-                      {(d) => (
-                        <label class="um-int-pick" data-picked={pick() === d ? "" : undefined}>
-                          <input type="radio" name={group} value={d} checked={pick() === d} onChange={() => setPick(d)} />
-                          <span class="um-int-pick-t">
-                            <span class="um-int-pick-n">
-                              {answerWord(d, q.place())}
-                              <Show when={d === "grant_to_project"}>
-                                <span class="q"> Recommended</span>
-                              </Show>
-                            </span>
-                            <span class="um-int-pick-s">{answerSays(d, q.place(), r().requested_tier, q.who())}</span>
-                          </span>
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                  <div class="ue-acts">
-                    <Btn kind="pri" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
-                      {answerWord(pick(), q.place())}
-                    </Btn>
-                  </div>
-                  <Show when={a.why()}>
-                    <p class="ask-err" role="alert">
-                      <Ic i="i-fault" class="ic s" />
-                      <span>{a.why()}</span>
-                    </p>
+                <div class="akq-b">
+                  <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} answer={open() ? "" : answerWord(decision(), q.place())} />
+                  <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
+                  <Show
+                    when={open()}
+                    fallback={
+                      <Show when={manage().length > 0}>
+                        <button type="button" class="lk um-int-only-go" onClick={() => openIntegrations(...manage())}>
+                          {t("settingsInline.accessRequestCard.open", { name: q.name() })}
+                        </button>
+                      </Show>
+                    }
+                  >
+                    <Options
+                      name={group}
+                      legend={asks()}
+                      choices={choices()}
+                      recommended="grant_to_project"
+                      picked={[pick()]}
+                      onPick={([d]) => d && setPick(d as AccessDecision)}
+                    />
                   </Show>
-                </Show>
+                </div>
               </section>
             </div>
+            {/* The ask's answer bar, docked as any ask's (asks-focus.css, ask-view.css). */}
+            <Show when={open()}>
+              <div class="akb" role="group" aria-label={t("settingsInline.accessRequestCard.yourAnswer")}>
+                <Show when={a.why()}>
+                  <p class="ask-err" role="alert">
+                    <Ic i="i-fault" class="ic s" />
+                    <span>{a.why()}</span>
+                  </p>
+                </Show>
+                <div class="acts akb-acts">
+                  <button type="button" class="btn pri" data-hold="" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
+                    {answerWord(pick(), q.place())}
+                  </button>
+                </div>
+              </div>
+            </Show>
           </article>
         )}
       </Show>

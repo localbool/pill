@@ -91,22 +91,13 @@
    anywhere else on it. */
 .bd .app.r27:not(.phn)>.sft>.hm:not(:has(.fw2)){position:relative;z-index:3}
 
-/* Back through the session's screens, beside Search and New thread (desktop and iPad; never the phone's, whose screens
-   carry their own Back): one button, drawn only with somewhere to go (Sidebar.tsx), 4px apart as the row's buttons are
-   and 4px more before Search so it reads as its own. Forward is the keyboard's and the browser's. */
-.bd .app.r27:not(.phn)>.sh>.sh-back{flex:none;margin-inline-end:4px}
-
 /* The header at a narrow column. The lockup's link is 132 (4 before the drawing, so its buddy lands on the rail icons'
-   16, and 8 after it) and every button 32, 4px apart: the lockup, search and New thread need 204; Back (32, and its 4
-   before search) 40 more, 244. The steps below were set for a 136 link and kept, so narrower than that, with 8px to
-   spare, the lockup gives way to the buddy alone, the brand's small cut (pill-dev-brand: the buddy alone in small
-   spaces, the small cut below 48px), 32px with the link's 4 and 8 round it, drawn at the lockup's own height so the row
-   never moves. The row's width is what is left once the strip's room is kept, so it holds for either pointer, with or
-   without the tablet's gap. At 1440 the default column (a fifth of the window, 288) leaves the row about 324: the
-   lockup stays with Back. A drag goes down to MIN_COL_W, 180 (sidebarResize.ts), where the row is 216 at 1440 and 244
-   on the tablet: the buddy, Back, search and New thread need about 150, so Back is drawn at every width. The header
-   says whether it holds Back (`data-sh-back`, Sidebar.tsx): a `:has()` left of the lockup's `svg` re-ran for every node
-   a streaming reply appended (css-has-perf.test.mjs). */
+   16, and 8 after it) and every button 32, 4px apart: the lockup, search and New thread need 204. The step below was set
+   for a 136 link and kept, so narrower than that, with 8px to spare, the lockup gives way to the buddy alone, the brand's
+   small cut (pill-dev-brand: the buddy alone in small spaces, the small cut below 48px), 32px with the link's 4 and 8
+   round it, drawn at the lockup's own height so the row never moves. The row's width is what is left once the strip's
+   room is kept, so it holds for either pointer, with or without the tablet's gap. A drag goes down to MIN_COL_W, 180
+   (sidebarResize.ts), where the row is 216 at 1440 and 244 on the tablet. */
 /* The steps read the head's own width, as a container query would, from tokens on it (`data-pw`, shell/viewport.ts
    `watchPane`, flipped only when a step is crossed): a query container is restyled whole by WebKit on every resize, so
    a drag of the column's edge would restyle the head every frame (waves/active #30331). Its containment stays. */
@@ -114,21 +105,11 @@
 .bd .app.r27:not(.phn)>.sh>.wmk::before{content:none;display:block;width:32px;height:calc(120px * 331.4 / 1011.07);background:url("./pill-dev-mascot-small.svg") center/contain no-repeat}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk>svg{display:none}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk::before{content:""}
-/* A mouse's step with Back alone: a finger's wider buttons have their own (below). */
-@media not all and (pointer:coarse){
-  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt252"])[data-sh-back]>.wmk>svg{display:none}
-  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt252"])[data-sh-back]>.wmk::before{content:""}
-}
-/* Under a finger every button is 44 (above), 12 more than the mouse's: the lockup, search and New thread need 228, with
-   Back 280; so the buddy takes over below 236, 288 with Back (steps set for the 136 link and kept: 8px to spare). The
-   tablet's default 232 column and its gap give the row 296: the lockup stays there with Back. A drag goes down to
-   MIN_COL_W, 180 (sidebarResize.ts), where the row is 244 on the tablet and 204 at 1440 (no gap, the strip's 20px
-   kept): the buddy, Back, search and New thread need 192, so Back is drawn at every width here too. */
+/* Under a finger every button is 44 (above), 12 more than the mouse's: the lockup, search and New thread need 228, so the
+   buddy takes over below 236 (a step set for the 136 link and kept: 8px to spare). */
 @media (pointer:coarse){
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk>svg{display:none}
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk::before{content:""}
-  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt288"])[data-sh-back]>.wmk>svg{display:none}
-  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt288"])[data-sh-back]>.wmk::before{content:""}
 }
 
 /* Windows' High Contrast paints the page in the system's own dark or light whatever Pill's mode is, and leaves a drawing's
@@ -288,8 +269,8 @@
 .bd .app.r27:not(.phn,.sb-off){padding-inline-start:var(--u-safe-start)}
 .bd .app.r27:not(.phn)>.sh{box-sizing:border-box;height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:8px var(--side-end);align-items:center}
 /* The lockup inside the bar: board9c's `.sh .wmk` (8px all round, -6px top and bottom) was a 55px box in the old 52px
-   head; in this 45px bar it ran 5px above the window and 5px over the first control under the head (Settings' list
-   Back took the lockup's taps there). 2px above and below keeps the drawing where it was and the box inside the bar. */
+   head; in this 45px bar it ran 5px above the window and 5px over the first control under the head (it took
+   the lockup's taps there). 2px above and below keeps the drawing where it was and the box inside the bar. */
 .bd .app.r27:not(.phn)>.sh>.wmk{margin-block:0;padding-block:2px}
 /* The lockup's start on the rail's icons (owner report, 21 Dec 2026): the drawing has about 4px of empty viewBox before
    the buddy, so the link keeps 4px at its start (8 at its end): its box starts at 8 (the mouse's 36px tile's edge), the
@@ -713,8 +694,8 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27:not(.phn)>.rail::-webkit-scrollbar{display:none}
 /* Said here as well as in board9c.css, which a re-pull of the board (tools/boards.py) writes over. */
 .bd .app.r27:not(.phn)>.rail button{flex:none}
-/* A scroller clips what stands past its edge, so Home's and Files' tip is not drawn on the button: the rail's tip
-   (shell/Sidebar.tsx) opens in the top layer beside it, on hover and on keyboard focus. Drawn as board 9c's pill was. */
+/* A scroller clips what stands past its edge, so Home's and Files' tip is not drawn on the button: the app's tooltip
+   (kit/tooltip.ts) opens in the top layer beside it, on hover and on keyboard focus. */
 .bd .app.r27>.rail .hmi::after{content:none}
 /* IM-2: away from Home, Home's button carries a count of the assistant's unread In-app messages (`1`..`99+`), as the
    phone's dock says it on Home: ink on its own pill at the button's top corner, a ring of the rail's ground round it,
@@ -727,9 +708,6 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .app.phn .rail .fxr{display:none}
 /* The Roles row while a role is starved: the layers mark in ink, beside the turns waiting. */
 :is(.col,.srl) li>.row>.mk.lyr{color:var(--text)}
-.bd .rail-tip{position:fixed;inset:auto;z-index:20;width:auto;height:auto;margin:0;padding:6px 10px;border:0;border-radius:12px;overflow:visible;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
-.bd .rail-tip:not([data-open]){display:none}
-.bd .app.r27:is(.phn,.sb-off)>.rail-tip{display:none}
 
 /* A row taller than its words (a min-height over its padding and its lines) keeps its one track of words on its
    middle, never stretched from its top: what the row ends with (`align-self:start`, on the first line) then stands

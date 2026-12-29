@@ -260,8 +260,13 @@ pub(crate) fn plugin_remove(ctx: &mut Ctx, a: &OnPlugin) -> R<Output> {
 // ----------------------------------------------------------------- channels
 
 pub(crate) fn plugin_of(ctx: &Ctx, channel: &Channel) -> R<Option<Plugin>> {
+    plugin_on(ctx.conn, channel)
+}
+
+/// [`plugin_of`], read from the record outside a change.
+pub(crate) fn plugin_on(conn: &rusqlite::Connection, channel: &Channel) -> R<Option<Plugin>> {
     match &channel.plugin {
-        Some(id) => ctx.get::<Plugin>(id),
+        Some(id) => ctx::get::<Plugin>(conn, id),
         None => Ok(None),
     }
 }
@@ -1980,6 +1985,8 @@ fn deliver(
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     let mut message = message;
     // The member's own word on his line carries his direct instruction; a
@@ -4083,6 +4090,8 @@ mod tests {
             local_key: false,
             attached: None,
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
         }
     }
 

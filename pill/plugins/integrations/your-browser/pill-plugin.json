@@ -17,7 +17,7 @@
   },
   "tags": ["browser", "logged-in", "extension", "automation", "forms", "screenshots", "tabs", "website", "logins", "cookies", "bsk", "browserskill", "chrome", "edge", "microsoft", "accounts", "dia", "brave", "arc", "vivaldi", "opera", "chromium", "helium", "comet"],
   "setup_url": "https://github.com/Tencent/BrowserSkill#quick-start",
-  "setup_note": "Pick a browser to pair its extension or allow local access. Agents work in a window of their own you can watch or close.",
+  "setup_note": "Pick a browser to pair its extension or allow local access.",
   "category": "web_media_design",
   "subcategory": "web",
   "tier": "open_source_cli",
@@ -26,20 +26,20 @@
   "binary_name": "bsk",
   "install": {
     "strategy": "github_release",
-    "version": "0.6.0",
+    "version": "0.7.1",
     "download_urls": {
-      "darwin_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-apple-darwin.tar.gz",
-      "darwin_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-apple-darwin.tar.gz",
-      "linux_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-unknown-linux-musl.tar.gz",
-      "linux_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-unknown-linux-musl.tar.gz",
-      "windows_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-pc-windows-msvc.zip"
+      "darwin_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-x86_64-unknown-linux-musl.tar.gz",
+      "linux_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-unknown-linux-musl.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.7.1-pill.1/bsk-v0.7.1-x86_64-pc-windows-msvc.zip"
     },
     "sha256": {
-      "darwin_arm64": "e79ccbf61ba91bc430418938435026d6c18a27386b202d717a42084ddd5d8828",
-      "darwin_x86_64": "ffc4b1108a81048d8779900b7915e1235b495366babf2fe73c100eebd5b3201d",
-      "linux_x86_64": "59a4ead3ef8ec6e9239a71dd2afc5dd8c8f6a455e08881d78f28778be3ecedb7",
-      "linux_arm64": "4466b7f663fcb68309422d3f3b401e6e615108a2893558eb3b1deefb0435029d",
-      "windows_x86_64": "0eced2d87fc33a9abb072544eb983d5155f6ab3a81bcd78c10f3ad07bf0d4541"
+      "darwin_arm64": "5b5a8232db2f60f32a19fee5c06d744869ee2ec336c77bb028ce4e14335b3fe2",
+      "darwin_x86_64": "be3a72a407d47af1eeaa1d8168ada10fba514ee1ddedc267ac0bd6fcb07b74b4",
+      "linux_x86_64": "79e1ef6d86752585430c9baf49abbc3dbce35a6a29b77254c6701be8e49540fe",
+      "linux_arm64": "cba170d571fed0cd468fa1e0694f88d659b52dc8d4eeabbb2107bc3bc4723e00",
+      "windows_x86_64": "73a129e255257a750624a3337562ae4ea88b07d45133b413c24fab00c64818e6"
     },
     "no_auto_update": true
   },
@@ -50,15 +50,15 @@
       "BSK_AUTO_UPDATE": "off",
       "BSK_UPDATE_MANIFEST_URL": ""
     },
-    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["mcp"]],
-    "blocked_flags": [{ "flag": "--browser" }, { "subcommand": ["session", "stop"], "flag": "--all" }],
+    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["logs"], ["ledger"], ["record"], ["mcp"], ["browser"]],
+    "blocked_flags": [{ "flag": "--browser" }, { "flag": "--scope" }, { "subcommand": ["session", "stop"], "flag": "--all" }, { "subcommand": ["close"], "flag": "--all" }, { "subcommand": ["status"], "flag": "--json" }],
     "os_support": ["macos", "linux", "windows"],
     "execution_locality": "local_host_only",
     "capability_tiers": ["read_only", "standard"],
     "proxy_allowed": false,
     "per_machine": true,
     "tier_subcommands": {
-      "read_only": [["status"], ["doctor"], ["browsers"], ["session", "start"], ["session", "stop"], ["tab", "list"], ["snapshot"], ["read"], ["get-html"], ["extract"], ["screenshot"], ["console"], ["network"], ["wait-for-element"], ["wait-for-navigation"], ["wait-ms"], ["logs"], ["ledger", "status"]]
+      "read_only": [["status"], ["doctor"], ["browsers"], ["session", "start"], ["session", "stop"], ["tab", "list"], ["snapshot"], ["read"], ["get-html"], ["extract"], ["screenshot"], ["console"], ["network"], ["wait-for-element"], ["wait-for-navigation"], ["wait-ms"]]
     }
   },
   "profiles": {
@@ -67,11 +67,16 @@
     "config_dir_env": "BSK_HOME",
     "default_profile": "default",
     "config_dir_scope": "per_machine",
+    "session_scope_env": "BSK_SCOPE",
     "arg_bindings": [
       { "subcommand": ["session", "start"], "flag": "--browser", "field": "browser_id" },
-      { "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
-      { "subcommand": ["record", "start"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
-      { "subcommand": ["recipe", "run"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" }
+      { "subcommand": ["open"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["recipe", "run"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
+      { "subcommand": ["video", "status"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "stop"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "save"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "list"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "discard"], "flag": "--browser", "field": "browser_id" }
     ]
   },
   "auth": {
@@ -121,7 +126,7 @@
     "recommend_when": "Use when you need the member's logged-in Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Opera and more): sites behind their sign-ins, accounts, carts or forms, in an agent window they can watch. Not for anonymous browsing (Agent Browser) or test suites (Playwright).",
     "capability_tags": ["browser", "logged-in", "forms", "screenshots", "tabs", "automation"],
     "quick_examples": ["bsk session start --no-focus --json", "bsk navigate --session <id> https://example.com", "bsk read --session <id>", "bsk screenshot --session <id>", "bsk session stop <id>"],
-    "safety_notes": ["This is the member's real browser and logins: never buy, send, post, delete or change settings without asking first.", "Always stop the sessions you start (bsk session stop <id>); a stopped session returns borrowed tabs and closes its Agent Window.", "Borrow an existing tab only when the member asks, and give it back when done.", "Never turn verification off (daemon trust-local, Skip local verification) to get past an authentication failure: ask the member to pair again."]
+    "safety_notes": ["This is the member's real browser and logins: never buy, send, post, delete or change settings without asking first.", "Always stop the sessions you start (bsk session stop <id>); a stopped session returns borrowed tabs and closes its Agent Window.", "Borrow an existing tab only when the member asks, and give it back when done.", "Never turn verification off (daemon trust-local, Skip local verification) to get past an authentication failure: ask the member to pair again.", "Workflow recording (bsk record) is off: BrowserSkill keeps one recording for the whole machine, so one browser's agent could end another's and read its pages."]
   },
   "permissions": {
     "network": []

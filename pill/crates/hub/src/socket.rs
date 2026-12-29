@@ -23,18 +23,27 @@
 //!
 //! The local key is a file any program of the hub's user can read, so it
 //! says less than a paired device's token does. Once an owner has a device
-//! paired, a member shown by the local key alone may not do what would hand
-//! the workspace to whoever holds it: pair another device, open the hub to
-//! the outside, turn a machine's remote commands on or run a command on
-//! another machine, answer an ask or make a standing approval
-//! ([`asks_a_device`]), change or use the Vault ([`HELD_BY_NAME`]) or hand
-//! a kept secret on ([`uses_a_kept_secret`]), or make another's messages arrive as the owner's, let
-//! a machine in, or widen what threads, MCP servers or cards reach
+//! paired, a member shown by the local key alone may not put a device's
+//! token in with no screen waiting (`device.pair`), turn a machine's remote
+//! commands on or run a command on another machine, answer an ask or make a
+//! standing approval ([`asks_a_device`]), change or use the Vault
+//! ([`HELD_BY_NAME`]) or hand a kept secret on ([`uses_a_kept_secret`]), or
+//! make another's messages arrive as the owner's, let a machine in, or widen
+//! what threads, MCP servers or cards reach
 //! (`SqliteStore::asks_for_a_device`). Nor does it read, list, search or send
 //! on a file of any machine but the hub's own
-//! ([`crate::registry::Machines`]). Those are done from a signed-in
-//! device, whose commands come in by `clients` and never here. With no device paired yet
-//! (a first launch, or after `pill-hub reset-devices`) all of it is open.
+//! ([`crate::registry::Machines`]). Those are done from a signed-in device,
+//! whose commands come in by `clients` and never here. With no device paired
+//! yet (a first launch, or after `pill-hub reset-devices`) all of it is open.
+//!
+//! What the terminal's setup and pairing screens (`pill`) do is open to the
+//! local key all the same, by the owner's decision: make a pairing link, let
+//! the screen that shows it in or turn it away, and choose how screens reach
+//! the hub (`device.pair_link`, `device.approve_pairing`,
+//! `device.deny_pairing`, `workspace.set_connection`). So a program of the
+//! hub's user can pair a device of its own and do the rest from there: what
+//! is held above stops a command sent here, not that. `SECURITY.md` says so,
+//! and what keeps such a program out (a user of the hub's own).
 //!
 //! A query offered beside the commands (`pill_proto::reads`) is
 //! `{"do":"read","as":…,"name":"board.read","args":{…}}`.
@@ -73,6 +82,14 @@
 //! own: a page may hold fewer than `limit`, or none, and still say
 //! `has_more`, and a gap may show that something was held back, never what
 //! or whose.
+//!
+//! Nor is the name of an item the Vault password locks told here by the list
+//! of what is kept or by its policy: `secrets` lists none, the workspace's row
+//! leaves its policy out wherever it is read, and an event that one was set
+//! says `locked` for its name and nothing of the command that set it
+//! ([`NamesTold`]). Not every way to such a name is closed: a thread's own
+//! token still lists them with `secrets.list`, to ask for the one it needs,
+//! and another row may say one (a project's `sent.credentials`, an ask).
 
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -82,9 +99,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pill_proto::command::{Expect, GitAccountAdd};
-use pill_proto::places::HubConnection;
 use pill_proto::{
-    git_forge_of, registry, Actor, AnyRow, Applied, Change, Command, Device, GitSignIn, IntegrationConnectionRow,
+    git_forge_of, registry, Actor, AnyRow, Applied, Change, Command, Device, EventKind, GitSignIn, IntegrationConnectionRow,
     IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine, RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown,
     SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
@@ -99,6 +115,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::way_in::WayIn;
 
 use crate::clock::Clock;
+use crate::keys::vault_lock::NamesTold;
 use crate::keys::Keys;
 use crate::nodes::Nodes;
 use crate::outbox::Outbox;
@@ -108,6 +125,9 @@ use crate::runner::Msg;
 use crate::tokens::Tokens;
 use crate::transcripts::Transcripts;
 
+/// The longest `connection_refresh` waits on Tailscale's program, each of
+/// whose answers has a bound of its own (`places`).
+const REFRESH_WAIT: Duration = Duration::from_secs(30);
 /// How long changes are gathered before a follower is sent them.
 const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// The most pieces one request for a thread's list returns.
@@ -164,12 +184,25 @@ fn paired_refused(data: &Path) -> String {
     format!("a device is already paired with this hub, so this is done in Pill on a signed-in device, not from this machine's command line. If every paired device is lost, stop the hub and run `pill-hub reset-devices --data \"{}\"`", data.display())
 }
 
+/// [`paired_refused`], for `name`: a device's token put in by hand has a way
+/// that is open here, a pairing link.
+fn refused_for(name: &str, data: &Path) -> String {
+    let why = paired_refused(data);
+    match name {
+        "device.pair" => format!("{why}. To pair another device from here, make it a link: `pill-hub cmd device.pair_link '{{}}' --data \"{}\"`", data.display()),
+        _ => why,
+    }
+}
+
 /// Whether `command`, from a member shown by the local key alone, is one
 /// that asks for a paired device while an owner has one: it would let its
-/// sender in for good, open the hub to the outside, let another machine's
-/// commands run, or say yes in the member's name, now or from then on. What
-/// closes a way in, or changes nothing (`connection` is how the hub is
-/// reached now), is not.
+/// sender in with nobody shown a screen waiting, let another machine's
+/// commands run, or say yes in the member's name, now or from then on.
+///
+/// Pairing by a link and how screens reach the hub are not: the terminal's
+/// screens do them here (`device.pair_link`, `device.approve_pairing`,
+/// `device.deny_pairing`, `workspace.set_connection`; see the module's own
+/// words for what that lets in).
 ///
 /// What the record weighs itself, as it makes the change, is not here
 /// (`reduce::direct`): what would let another speak as the owner, or widens
@@ -181,24 +214,18 @@ fn paired_refused(data: &Path) -> String {
 ///
 /// Nor may that key use a secret the hub keeps ([`uses_a_kept_secret`]).
 fn asks_a_device(store: &SqliteStore, command: &Command) -> Result<bool, StoreError> {
-    let connection = store.find::<Workspace>(WORKSPACE_KEY)?.map(|row| row.connection).unwrap_or_default();
-    Ok(opens_or_says_yes(command, &connection) || uses_a_kept_secret(store, command)?)
+    Ok(lets_in_or_says_yes(command) || uses_a_kept_secret(store, command)?)
 }
 
 /// [`asks_a_device`], but for the secrets.
-fn opens_or_says_yes(command: &Command, connection: &HubConnection) -> bool {
-    // An address as the record keeps it; an empty one clears it.
-    let moves = |given: &Option<String>, now: &Option<String>| given.as_deref().is_some_and(|given| given.trim().trim_end_matches('/') != now.as_deref().unwrap_or_default());
+fn lets_in_or_says_yes(command: &Command) -> bool {
     match command {
-        Command::DevicePair(_) | Command::DevicePairLink(_) | Command::DeviceApprovePairing(_) => true,
+        Command::DevicePair(_) => true,
         // `ask.answer`, and the two other commands that answer an ask.
         Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) => true,
         Command::NodeRemoteCommandsConfigure(set) => set.enabled,
         // A standing approval answers asks before they are raised.
         Command::RuleAdd(_) | Command::RuleEdit(_) => pill_proto::sets_standing_rule(command),
-        Command::WorkspaceSetConnection(set) => {
-            (set.relay == Some(true) && !connection.relay.on) || moves(&set.relay_url, &connection.relay.url) || moves(&set.custom, &connection.custom)
-        }
         _ => false,
     }
 }
@@ -287,13 +314,10 @@ fn reads_with_a_kept_secret(name: &str, args: &Value) -> bool {
 /// sent on without a look at the record.
 pub(crate) const WEIGHED: &[&str] = &[
     "device.pair",
-    "device.pair_link",
-    "device.approve_pairing",
     "ask.answer",
     "ask.answer_many",
     "thread.respond",
     "node.remote_commands_configure",
-    "workspace.set_connection",
     "rule.add",
     "rule.edit",
     "assistant.contact.add_owner_line",
@@ -736,7 +760,7 @@ impl Socket {
             "command" => match Box::pin(self.command(actor.clone(), request)).await {
                 Ok(mut applied) => {
                     // A thread removed lets every member's draft in it go.
-                    applied.events.retain(|event| given_to(&actor, &event.row));
+                    self.hold_events(&actor, &mut applied.events);
                     ok(applied)
                 }
                 Err(rejected) => refused(&rejected),
@@ -809,7 +833,7 @@ impl Socket {
                 };
                 match self.page(FeedAt::from(rev), collections_of(request), false, limit).await {
                     Ok(page) => {
-                        let page = page.given_to(&actor);
+                        let page = self.held_for(&actor, page);
                         ok(json!({ "rev": page.changes_to, "changes": page.changes, "has_more": page.more_changes, "head_rev": page.head }))
                     }
                     Err(err) => no(err),
@@ -838,7 +862,7 @@ impl Socket {
                     Ok((mut events, more)) => {
                         // Where the page ended, whatever is held back of it.
                         let next = events.last().filter(|_| more).map(|last| (last.rev, last.seq));
-                        events.retain(|event| given_to(&actor, &event.row));
+                        self.hold_events(&actor, &mut events);
                         let mut answer = ok(events);
                         answer["has_more"] = json!(more);
                         if let Some((rev, seq)) = next {
@@ -928,12 +952,38 @@ impl Socket {
                     return no(format!("names that begin `{}` are hosted MCP servers' sign-ins, kept by the hub: sign in or out in Settings → Integrations", crate::remote_mcp::TOKEN_PREFIX));
                 }
                 // One the Vault password locks is let go, or written over,
-                // only from Settings where the owner unlocked it.
-                if self.keys.vault_sealed(name) {
-                    return no(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault"));
-                }
+                // only from Settings where the owner unlocked it. Asked with
+                // the vault held, so a password set meanwhile locks it first
+                // or finds it written.
+                let unsealed = || match self.keys.vault_sealed(name) {
+                    true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
+                    false => Ok(()),
+                };
+                // One under a password manager's names is let go here only
+                // where no source has it (`keep_items`), as `secret.delete`
+                // lets it go: its manager's names held until its policy is
+                // gone too, so a pull that takes the name next is granted
+                // nothing of it. A source's own is refused: dropped here
+                // alone, its manager is owed no delete, and the next pull
+                // brings it back.
                 if request["drop"].as_bool() == Some(true) {
-                    return match self.way.one_secret(name, Box::pin(async { self.keys.drop_secret(name) })).await {
+                    let gone = async {
+                        let provider = pill_proto::vault::VaultProvider::of_name(name);
+                        let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
+                        if provider.is_some() && self.way.is_a_sources_item(name).await.map_err(|why| why.to_string())? {
+                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault"));
+                        }
+                        let was = {
+                            let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
+                            unsealed()?;
+                            self.keys.drop_secret(name)?
+                        };
+                        if provider.is_some() {
+                            self.way.clear_policies_as_owner(&[name.to_owned()]).await;
+                        }
+                        Ok(was)
+                    };
+                    return match self.way.one_secret(name, Box::pin(gone)).await {
                         Ok(was) => ok(json!({ "name": name, "dropped": was })),
                         Err(err) => no(err),
                     };
@@ -944,6 +994,8 @@ impl Socket {
                 // As one kept in the vault: with a Vault password on, locked
                 // with the rest unless it is the hub's own.
                 let kept = async {
+                    let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
+                    unsealed()?;
                     self.way.stale_policy_dropped(name).await.map_err(|why| why.to_string())?;
                     let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await?;
                     self.keys.put_typed_secret_as(name, value, self.clock.now(), None, &crate::keys::Typed::default(), false, infra.as_ref()).map(Option::unwrap_or_default)
@@ -1196,11 +1248,16 @@ impl Socket {
             "status" => ok(json!({
                 "revision": self.record.revision(),
                 "nodes_address": self.node_address.to_string(),
+                // Why no node is taken there yet: null once they are.
+                "nodes_waiting": self.way.places.nodes_waiting(),
                 "connected": self.outbox.nodes(),
                 "transcripts": self.transcripts.tally(),
                 "unread_frames": self.nodes.unread(),
                 "models_address": self.gateway.as_ref().map(|gateway| gateway.address().to_string()),
-                "clients_address": self.clients.as_ref().map(|clients| clients.address().to_string()),
+                "clients_address": self.clients_address(),
+                // How the relay's connection is now, live: null on a hub
+                // that runs none.
+                "relay": self.relay_now(),
                 // Whether cloud sandboxes' threads reach the gateway, and
                 // why not when they cannot.
                 "sandbox_model_access": self.way.places.sandbox_links.get().map(|links| links.model_access()),
@@ -1209,6 +1266,26 @@ impl Socket {
                 "sandbox_node": self.way.places.sandbox_links.get().map(|links| links.node_versions()),
                 "up_ms": self.started.elapsed().as_millis() as u64,
             })),
+            // Looks again at how screens reach the hub (a `tailscale serve`
+            // set up since it started), and says how they do now: the
+            // workspace's `connection`, the relay as `status` says it, and
+            // where screens dial.
+            "connection_refresh" => {
+                if !matches!(actor, Actor::Member { .. }) {
+                    return no("looking again at how screens reach the hub is a member's to do");
+                }
+                let looked = Box::pin(self.way.places.refresh(self.clients.as_ref().map(|clients| clients.address())));
+                match tokio::time::timeout(REFRESH_WAIT, looked).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(rejected)) => return refused(&rejected),
+                    Err(_) => return no(format!("Tailscale on this machine did not answer within {} seconds: try again", REFRESH_WAIT.as_secs())),
+                }
+                match self.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await {
+                    Ok(Some(row)) => ok(json!({ "connection": row.connection, "relay": self.relay_now(), "clients_address": self.clients_address() })),
+                    Ok(None) => no("this hub has no workspace yet"),
+                    Err(err) => no(err.to_string()),
+                }
+            }
             // The devices that were paired. A device's token is never kept:
             // what is shown is its digest.
             "devices" => ok(self.keys.devices()),
@@ -1317,9 +1394,51 @@ impl Socket {
         }
     }
 
+    /// How the relay's connection is now; none on a hub that runs none.
+    fn relay_now(&self) -> Option<crate::relay::RelayStatus> {
+        self.way.places.relay.get().map(|relay| relay.status())
+    }
+
+    /// Where screens dial on this machine; none when no client is let in.
+    fn clients_address(&self) -> Option<String> {
+        self.clients.as_ref().map(|clients| clients.address().to_string())
+    }
+
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
-        self.transcripts.current(row)
+        match self.way.lines.current(self.transcripts.current(row)) {
+            AnyRow::Workspace(mut workspace) if !workspace.vault_policies.is_empty() => {
+                self.names_told().hold_policies(&mut workspace);
+                AnyRow::Workspace(workspace)
+            }
+            row => row,
+        }
+    }
+
+    /// Which kept secrets' names are told here: none the Vault password
+    /// locks, as `secrets` lists none. A paired device's screen, where
+    /// Settings is unlocked, reads by `clients`.
+    fn names_told(&self) -> NamesTold {
+        if seats_open() { NamesTold::EVERY } else { self.keys.names_told() }
+    }
+
+    /// `events` as `actor` is given them: none about a row that is not its to
+    /// be given ([`given_to`]), and no name the Vault password locks.
+    fn hold_events(&self, actor: &Actor, events: &mut Vec<pill_proto::Event>) {
+        events.retain(|event| given_to(actor, &event.row));
+        if events.iter().any(|event| event.kind == EventKind::VaultPolicySet) {
+            let told = self.names_told();
+            events.iter_mut().for_each(|event| told.hold_event(event));
+        }
+    }
+
+    /// `page` as `actor` is sent it. Where it ends ([`Page::next`],
+    /// [`Page::whole_to`]) is asked of it before: that is by all that was
+    /// read.
+    fn held_for(&self, actor: &Actor, mut page: Page) -> Page {
+        page.changes.retain(|change| given_to(actor, &change.row_ref()));
+        self.hold_events(actor, &mut page.events);
+        page
     }
 
     /// The machines `actor` may have asked or read here
@@ -1418,6 +1537,19 @@ impl Socket {
                 if let Some(field) = raise.parts.iter().find_map(|p| p.spec.names_hub_only()) {
                     return Err(Rejected::not_allowed(format!("the hub's seat never names `{field}`: the hub's alone")));
                 }
+                // Nor an item to unlock: whether the vault has it and its use,
+                // and what kind it is, are the way in's to check and stamp
+                // (`WayIn::check_vault_unlock_parts`), which this goes past.
+                // Nor a secret to lend: whether its target could take it is
+                // the way in's to check too (`vault_lease::check_targets`).
+                let vaults = raise.parts.iter().find_map(|p| match p.spec {
+                    pill_proto::PartSpec::VaultUnlock { .. } => Some("vault_unlock"),
+                    pill_proto::PartSpec::SecretLease { .. } => Some("secret_lease"),
+                    _ => None,
+                });
+                if let Some(kind) = vaults {
+                    return Err(Rejected::not_allowed(format!("the hub's seat never raises a `{kind}` part: a thread's own ask does")));
+                }
             }
             _ => return Err(Rejected::not_allowed(format!("the hub's seat raises a payment provider's ask or says what a profile's check found, never `{name}`"))),
         }
@@ -1450,6 +1582,13 @@ impl Socket {
         // The record's own refusal, with the way back in for this hub.
         self.way.send_shown(shown, actor, id, name, args.clone(), expect).await.map_err(|refused| match refused {
             Rejected::NotAllowed { reason } if reason == DEVICE_ONLY => Rejected::not_allowed(paired_refused(&self.data)),
+            // The rows it expected, as they are now: read as any here is.
+            Rejected::Expect { mut current } => {
+                for row in &mut current {
+                    row.now = row.now.take().map(|now| self.current(now));
+                }
+                Rejected::Expect { current }
+            }
             other => other,
         })
     }
@@ -1481,7 +1620,7 @@ impl Socket {
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
         if refused {
-            return Err(Rejected::not_allowed(paired_refused(&self.data)));
+            return Err(Rejected::not_allowed(refused_for(name, &self.data)));
         }
         Ok(())
     }
@@ -1543,7 +1682,7 @@ impl Socket {
                 let read_to = page.head;
                 if first || was_more || page.head != head {
                     let whole_to = page.whole_to();
-                    let page = page.given_to(actor);
+                    let page = self.held_for(actor, page);
                     let mut line = json!({ "ok": true, "rev": whole_to, "changes": page.changes, "has_more": more });
                     if events {
                         line["events"] = json!(page.events);
@@ -1750,15 +1889,6 @@ impl Page {
             None => self.changes_to,
         }
     }
-
-    /// The page as `actor` is sent it ([`given_to`]). Where it ends
-    /// ([`Page::next`], [`Page::whole_to`]) is asked of it before: that is
-    /// by all that was read.
-    fn given_to(mut self, actor: &Actor) -> Page {
-        self.changes.retain(|change| given_to(actor, &change.row_ref()));
-        self.events.retain(|event| given_to(actor, &event.row));
-        self
-    }
 }
 
 /// A refusal as a tool call gives it (`tools::refusal`: the reason in
@@ -1888,46 +2018,40 @@ mod tests {
     const RULE: &str = "rul_01M9A5T4XQ0S44Q5BAK8ENDVZC";
 
     #[test]
-    fn what_lets_its_sender_in_asks_for_a_device_and_what_closes_a_way_in_does_not() {
-        let mut now = HubConnection::default();
-        now.relay.url = Some("https://relay.example.com".into());
-        now.custom = Some("https://hub.example.com".into());
+    fn a_yes_a_token_and_remote_commands_ask_for_a_device_and_the_terminals_screens_do_not() {
         let yes = json!({ "kind": "yes" });
         let standing = json!({ "kind": "standing", "standing": { "gate": "deploy" } });
-        let connection = |args: Value| read("workspace.set_connection", args);
         for command in [
             read("device.pair", json!({ "name": "x", "public_key": "sha256:0" })),
-            read("device.pair_link", json!({})),
-            read("device.approve_pairing", json!({ "request": "prq_01M9A5T4XQ0S44Q5BAK8ENDVZC" })),
             read("ask.answer", json!({ "ask": ASK, "part": "p1", "value": yes })),
             read("ask.answer_many", json!({ "answers": [{ "ask": ASK, "part": "p1", "value": yes }] })),
             read("thread.respond", json!({ "thread": THREAD, "request": ASK, "response": yes })),
             read("node.remote_commands_configure", json!({ "node": NODE, "enabled": true })),
-            connection(json!({ "relay": true })),
-            connection(json!({ "relay_url": "https://other.example.com" })),
-            connection(json!({ "relay_url": "" })),
-            connection(json!({ "custom": "https://other.example.com" })),
-            connection(json!({ "custom": " " })),
-            connection(json!({ "relay": false, "custom": "https://other.example.com" })),
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Go on", "kind": standing })),
             read("rule.edit", json!({ "rule": RULE, "standing": standing["standing"] })),
         ] {
-            assert!(opens_or_says_yes(&command, &now), "{command:?}");
+            assert!(lets_in_or_says_yes(&command), "{command:?}");
         }
-        let same = connection(json!({ "relay_url": " https://relay.example.com/ ", "custom": "https://hub.example.com" }));
         for command in [
             read("node.remote_commands_configure", json!({ "node": NODE, "enabled": false })),
-            connection(json!({ "relay": false })),
-            connection(json!({ "tailscale": true, "lan": false, "prefer_tailnet": true })),
-            same.clone(),
             read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Write short commits" })),
             read("rule.edit", json!({ "rule": RULE, "text": "Write shorter commits" })),
         ] {
-            assert!(!opens_or_says_yes(&command, &now), "{command:?}");
+            assert!(!lets_in_or_says_yes(&command), "{command:?}");
         }
-        assert!(opens_or_says_yes(&same, &HubConnection::default()), "new here");
-        now.relay.on = true;
-        assert!(!opens_or_says_yes(&connection(json!({ "relay": true })), &now), "on already");
+        // Pairing by a link and how screens reach the hub: these four, and
+        // no other pairing command, are sent on without a look.
+        let request = json!({ "request": "prq_01M9A5T4XQ0S44Q5BAK8ENDVZC" });
+        for (name, args) in [
+            ("device.pair_link", json!({})),
+            ("device.approve_pairing", request.clone()),
+            ("device.deny_pairing", request),
+            ("workspace.set_connection", json!({ "relay": true, "relay_url": "https://other.example.com", "custom": "https://hub.example.com" })),
+        ] {
+            assert!(!WEIGHED.contains(&name), "`{name}`");
+            let command = crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("`{name}`: {why}"));
+            assert!(!lets_in_or_says_yes(&command), "{command:?}");
+        }
     }
 
     #[test]

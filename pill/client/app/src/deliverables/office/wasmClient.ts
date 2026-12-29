@@ -7,11 +7,13 @@
 
 import type { WasmMethod } from "./wasmProtocol";
 import type { DocumentInspection, CapabilityMap, OfficeChangeSet, OperationBatch, OperationOutcome, RefusalCode, RefusalShape } from "./officeTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** The engine's instance stopped (a trap, an error, no answer in time): the call may be tried again on a fresh one. */
 export class WasmWorkerCrashedError extends Error {
   readonly crashed = true;
-  constructor(message = "The Office engine stopped") {
+  constructor(message = t("deliverables.engine.stopped")) {
     super(message);
     this.name = "WasmWorkerCrashedError";
   }
@@ -71,9 +73,9 @@ type EndKind = "error" | "startTrap" | "trap" | "timeout" | "messageerror";
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> | null };
 
 export const WASM_WORDS = {
-  unavailable: "The Office engine couldn't start. Check the connection and try again.",
-  keepsStopping: "The Office engine keeps stopping. Try again in a moment.",
-  noAnswer: "The Office engine did not answer in time",
+  get unavailable() { return t("deliverables.engine.unavailable"); },
+  get keepsStopping() { return t("deliverables.engine.keepsStopping"); },
+  get noAnswer() { return t("deliverables.engine.noAnswer"); },
 } as const;
 
 /** The engine could not start (its script or module would not load, or it trapped on every start): tried again after a pause. */

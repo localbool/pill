@@ -962,7 +962,7 @@ async fn a_stopped_turn_for_a_wakes_notice_holds_it_until_the_member_acts() {
 }
 
 fn failed_with(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 const INVALID: &str = "Request contains an invalid argument.";

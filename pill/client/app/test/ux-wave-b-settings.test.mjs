@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src", rel), "utf8"));
 
 const C = await load("usage/cents");
 const A = await load("themeChoice");
@@ -152,7 +153,7 @@ test("UX-37(2): Appearance names what the page draws when the address asks for a
   assert.equal(A.resolveMode("system", "paper"), "paper");
   // One shownTheme for every picker: Settings reads theme.ts's, as onboarding does; no second copy of the rule.
   const settings = source("settings/Settings.tsx");
-  assert.match(settings, /import \{ THEMES, setTheme, shownTheme \} from "\.\.\/theme";/);
+  assert.match(settings, /import \{ setTheme, shownTheme \} from "\.\.\/theme";/);
   assert.match(settings, /<LChoice seg name="Appearance" value=\{shownTheme\(\)\} /);
   assert.doesNotMatch(settings, /from "\.\/appearance"/);
   assert.doesNotMatch(settings, /prefers-color-scheme/);
@@ -165,7 +166,7 @@ test("UX-15: Approved lists you once, Owner once, and your channels once on your
   assert.doesNotMatch(list, /<For each=\{yours\(\)\}/);
   assert.equal((list.match(/<Pic name="You" \/>/g) ?? []).length, 1);
   assert.equal((list.match(/Owner\s*<\/Badge>/g) ?? []).length, 1);
-  assert.match(list, /yours\(\)\.map\(\(y\) => ctx\.label\(str\(y\.a\.channel\)\)\)\.join\(", "\)/);
+  assert.match(list, /joinList\(yours\(\)\.map\(\(y\) => ctx\.label\(str\(y\.a\.channel\)\)\)\)/);
   // Your page: Channels once; no "Your channels" list beside it; adding another sits under Channels.
   assert.doesNotMatch(ap, /<h3>Your channels<\/h3>/);
   assert.doesNotMatch(ap, /class="aolines"/);

@@ -17,6 +17,7 @@ import { reachOf, tidy } from "@pill/sync";
 import type { Reach, ReachTarget, Row } from "@pill/sync";
 import { Ic, iso } from "../ui";
 import { Help, LWords, Why, uid, useAct } from "./Form";
+import { findOf } from "./find";
 import { ReachPicker, UsedBy } from "./Reach";
 import { Confirm } from "./Overlay";
 import { plainWords } from "../shell/refusals";
@@ -24,6 +25,10 @@ import { phone } from "../kit/frame";
 import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
 import "../design/detail-pages.css";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { andNames, manyOf } from "./listWords";
+import { factComma } from "./commas";
 
 /** A row that opens an item's own page: one card, its name and state, a summary, and a chevron on the right. */
 export function NavRow(props: {
@@ -76,7 +81,7 @@ export function NavRow(props: {
 export function StatePill(props: { word: string; bad?: boolean; ok?: boolean }): JSX.Element {
   return (
     <span class={{ dps: true, bad: !!props.bad, ok: !!props.ok }} data-health={props.word}>
-      <span class="sr">State: </span>
+      <span class="sr">{t("settingsInline.detailParts.state")}{" "}</span>
       {props.word}
     </span>
   );
@@ -169,14 +174,14 @@ export const siteName = (url: string) => {
   try {
     host = new URL(url).hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
   } catch {
-    return "the provider's";
+    return t("settingsInline.detailParts.providers");
   }
   const named = SITE_HOSTS.get(host);
   if (named) return named;
   const labels = host.split(".");
   while (labels.length >= 3 && SITE_SERVICES.has(labels[0]!)) labels.shift();
   const stem = labels[0] ?? "";
-  if (!stem) return "the provider's";
+  if (!stem) return t("settingsInline.detailParts.providers");
   return SITE_STEMS.get(stem) ?? stem[0]!.toUpperCase() + stem.slice(1);
 };
 
@@ -188,7 +193,7 @@ export function OutLink(props: { href: string; children: JSX.Element; class?: st
       <a class={props.class ?? "olk"} href={href()} target="_blank" rel="noopener noreferrer">
         {props.children}
         <Ic i="i-open" class="ic s" />
-        <span class="sr"> (opens in a new tab)</span>
+        <span class="sr">{" "}{t("settingsInline.detailParts.opensNewTab")}</span>
       </a>
     </Show>
   );
@@ -218,15 +223,15 @@ export function SaveBar(props: { dirty: boolean; busy: boolean; can?: boolean; w
     <>
       <Why why={props.why} />
       <Show when={props.dirty}>
-        <div class="dsv" role="group" aria-label={`${props.label}: unsaved changes`}>
-          <span class="q">Unsaved changes</span>
+        <div class="dsv" role="group" aria-label={t("settingsInline.detailParts.unsavedChanges", { label: props.label })}>
+          <span class="q">{t("settingsInline.detailParts.unsavedChanges2")}</span>
           <span class="sp" />
           {props.extra}
           <button type="button" class="btn ton" disabled={props.busy} onClick={() => props.onReset()}>
-            Reset
+            {t("settingsInline.settings.reset")}
           </button>
           <button type="submit" class="btn pri" disabled={props.busy || props.can === false} onClick={(e) => (e.preventDefault(), props.onSave())}>
-            Save
+            {t("settingsInline.settings.save")}
           </button>
         </div>
       </Show>
@@ -249,7 +254,7 @@ export function AccessSection(props: { target: ReachTarget; row: Row; name: stri
   const [draft, setDraft] = createSignal<Reach | null>(null);
   const value = () => draft() ?? reachOf(props.row);
   const dirty = () => !!draft() && !same(draft()!, reachOf(props.row));
-  const { why, busy, act, setWhy, rejected } = useAct("Not changed", (r) => plainWords(r.replace(/\s*\([a-z]+_[0-9A-Za-z]{10,}\)/g, ""), "Not changed"));
+  const { why, busy, act, setWhy, rejected } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r.replace(/\s*\([a-z]+_[0-9A-Za-z]{10,}\)/g, ""), t("settingsInline.form.notChanged")));
   const [stranded, setStranded] = createSignal(false);
   const edit = (r: Reach) => {
     setDraft(r);
@@ -267,14 +272,14 @@ export function AccessSection(props: { target: ReachTarget; row: Row; name: stri
     else setStranded(!force && rejected() === "stranded");
   };
   return (
-    <Section title="Access" help="Which projects, Personal & Home threads and channels may use it." class="dsa">
+    <Section title={t("settingsInline.detailParts.access")} help={t("settingsInline.detailParts.whichProjectsPersonalHomeThreads")} class="dsa">
       <p class="dsn">
-        <span class="kl">Used by</span>
+        <span class="kl">{t("settingsInline.detailParts.used")}</span>
         <UsedBy row={props.row} />
       </p>
       <form
         class="stf dsf"
-        aria-label={`Who uses ${props.name}`}
+        aria-label={t("settingsInline.detailParts.whoUses", { name: props.name })}
         onSubmit={(e) => {
           e.preventDefault();
           if (dirty() && complete(value()) && !busy()) void save(false);
@@ -284,7 +289,7 @@ export function AccessSection(props: { target: ReachTarget; row: Row; name: stri
           <ReachPicker value={value()} onChange={edit} />
         </div>
         <SaveBar
-          label="Access"
+          label={t("settingsInline.detailParts.access")}
           dirty={dirty()}
           busy={busy()}
           can={complete(value())}
@@ -294,7 +299,7 @@ export function AccessSection(props: { target: ReachTarget; row: Row; name: stri
           extra={
             <Show when={stranded()}>
               <button type="button" class="btn ton" disabled={busy()} onClick={() => void save(true)}>
-                Unbind them and save
+                {t("settingsInline.detailParts.unbindThemSave")}
               </button>
             </Show>
           }
@@ -323,7 +328,7 @@ export function DangerZone(props: {
   const [asking, setAsking] = createSignal(false);
   const press = () => (props.confirm === false ? props.onAct() : setAsking(true));
   return (
-    <section class="sec dsx dz" aria-label="Danger zone">
+    <section class="sec dsx dz" aria-label={t("settingsInline.detailParts.dangerZone")}>
       <div class="dzr">
         <span class="dzt">
           <b>{props.action}</b>
@@ -332,16 +337,16 @@ export function DangerZone(props: {
           </Show>
         </span>
         <button type="button" class="btn dng" aria-label={props.label} disabled={props.busy} onClick={press}>
-          Remove
+          {t("settingsInline.settings.remove3")}
         </button>
       </div>
       <Why why={props.why ?? ""} />
       <Show when={props.confirm !== false}>
         <Confirm
           open={asking()}
-          title={props.confirmTitle ?? `Remove ${props.name ?? "this"}?`}
+          title={props.confirmTitle ?? (props.name === undefined ? t("settingsInline.detailParts.removeThis") : t("settingsInline.detailParts.remove", { name: props.name }))}
           lead={props.consequence ?? ""}
-          ok="Remove"
+          ok={t("settingsInline.settings.remove3")}
           strong
           busy={props.busy}
           onOk={() => {
@@ -387,14 +392,14 @@ export interface LAction {
   busy?: string;
   /** The button's own name where its label does not say what it changes ("Change Studio server" for "Edit"). */
   name?: string;
-  /** Whether it adds, so the phone draws it as the last row behind a plus: by default only "Add …" and "New …". */
+  /** Whether it adds, so the phone draws it as the last row behind a plus. Said, never read off its label. */
   add?: boolean;
   /** The page's main action ("Update"): the head's button takes the primary fill. At most one on a page. */
   primary?: boolean;
 }
 
-/** Whether an action adds something, unless it says otherwise: the phone's last row, led by a plus. Any other stays in the head. */
-const showPlus = (a: LAction) => a.add ?? /^(Add|New)\b/i.test(a.label);
+/** Whether an action adds something, as it says: the phone's last row, led by a plus. Any other stays in the head. */
+const showPlus = (a: LAction) => a.add === true;
 
 /** A name in capitals (the desktop's heads) keeps the small s of "VMs": its words are the same. */
 const headWords = (name: string): JSX.Element =>
@@ -412,6 +417,8 @@ const headWords = (name: string): JSX.Element =>
 /** A section: its name over a hairline, an optional note ("Not synced", a count) and one action, then what it holds. */
 export function LSection(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
   id?: string;
   note?: JSX.Element | string;
   action?: LAction;
@@ -425,7 +432,7 @@ export function LSection(props: {
   // While what it sent is out the action waits (K21): its busy word, dimmed, the focus kept, a press doing nothing.
   const press = (a: LAction) => !a.busy && !a.disabled && a.onPress();
   return (
-    <section {...(props.data ?? {})} class={props.class ? `us-sec ${props.class}` : "us-sec"} aria-labelledby={hid} data-sec-name={props.name} data-sec-action={act() ? (showPlus(act()!) ? "add" : "head") : undefined}>
+    <section {...(props.data ?? {})} class={props.class ? `us-sec ${props.class}` : "us-sec"} aria-labelledby={hid} data-sec-name={findOf(props)} data-find={findOf(props)} data-sec-action={act() ? (showPlus(act()!) ? "add" : "head") : undefined}>
       <div class="us-sec-h">
         <h2 id={hid}>{headWords(props.name)}</h2>
         <Show when={props.note !== undefined && props.note !== ""}>
@@ -473,6 +480,8 @@ export function LRows(props: { label?: string; class?: string; ref?: (el: HTMLUL
  */
 export function LRow(props: {
   name: JSX.Element | string;
+  /** What the search of Settings finds it by, where its name is translated or is no plain words. */
+  find?: string;
   line?: JSX.Element | string;
   lineFault?: boolean;
   value?: JSX.Element | string;
@@ -521,7 +530,7 @@ export function LRow(props: {
   // A row that opens its page and has a More: the row's press and the More side by side, never one inside the other.
   const cls = () => [props.class, props.onOpen && !props.help && props.more ? "us-more-r" : ""].filter(Boolean).join(" ") || undefined;
   return (
-    <li {...(props.data ?? {})} class={cls()}>
+    <li {...(props.data ?? {})} class={cls()} data-find={findOf(props)}>
       {props.grip}
       <Show
         when={props.onOpen && !props.help}
@@ -529,7 +538,7 @@ export function LRow(props: {
           <div class={both() ? "us-row us-press" : "us-row"} onClick={(e) => both() && !(e.target as Element).closest(".inf, button, a") && props.onOpen!()}>
             {inner(false)}
             <Show when={both()}>
-              <button type="button" class="u-ib us-row-go" aria-label={props.label ?? (typeof props.name === "string" ? props.name : "Open")} data-detail-key={props.detailKey} onClick={() => props.onOpen!()}>
+              <button type="button" class="u-ib us-row-go" data-tip={t("settingsInline.detailParts.open")} aria-label={props.label ?? (typeof props.name === "string" ? props.name : t("settingsInline.detailParts.open"))} data-detail-key={props.detailKey} onClick={() => props.onOpen!()}>
                 <Ic i="i-chev" class="ic s" />
               </button>
               <Show when={props.more}>{(mo) => <LMore {...mo()} />}</Show>
@@ -550,12 +559,12 @@ export function LRow(props: {
  * A row that leads out of the app: one link (https only, in a new tab or the system browser), its name, an optional
  * value, and the open mark at its end where another row's chevron stands.
  */
-export function LLink(props: { name: string; href: string; value?: string }): JSX.Element {
+export function LLink(props: { name: string; find?: string; href: string; value?: string }): JSX.Element {
   const href = () => safeHref(props.href);
   return (
     <Show when={href()}>
-      <li>
-        <a class="us-row" href={href()} target="_blank" rel="noopener noreferrer" aria-label={`${[props.name, props.value].filter(Boolean).join(", ")} (opens in a new tab)`}>
+      <li data-find={findOf(props)}>
+        <a class="us-row" href={href()} target="_blank" rel="noopener noreferrer" aria-label={t("settingsInline.detailParts.opensNewTab2", { v: [props.name, props.value].filter(Boolean).join(factComma()) })}>
           <LWords name={props.name} />
           <span class="us-row-e">
             <Show when={props.value}>
@@ -628,9 +637,9 @@ export function LDanger(props: { label: string; onPress: () => void; disabled?: 
  * column. While something is in the way of the chosen model's harness the second line says so in the picker's words,
  * in the fault colour unless it passes by itself.
  */
-export function LModel(props: { name: string; line?: string; lineFault?: boolean; help?: string; children: JSX.Element }): JSX.Element {
+export function LModel(props: { name: string; find?: string; line?: string; lineFault?: boolean; help?: string; children: JSX.Element }): JSX.Element {
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row us-model">
         <LWords name={props.name} line={props.line} lineFault={props.lineFault} help={props.help} />
         <span class="us-row-e">{props.children}</span>
@@ -721,6 +730,6 @@ export function LTable(props: { label: string; class?: string; cols: Array<{ nam
 
 /** A few names as words: "Atlas", "Atlas and Northwind", then "3 projects" (`many`) or "Atlas, Northwind and 2 more". */
 export function saidOf(names: string[], many = ""): string {
-  if (names.length < 3) return names.join(" and ");
-  return many ? `${names.length} ${many}` : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+  if (names.length < 3) return andNames(names);
+  return many ? manyOf(names.length, many) : t("settingsInline.detailParts.more", { names: names[0]!, names2: names[1]!, n: names.length - 2 });
 }

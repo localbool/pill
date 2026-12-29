@@ -11,8 +11,9 @@
 //! Needs `PILL_TEST_VM_IMAGE` (a folder with a guest image: one whose manifest
 //! names `claude` among its `harnesses`, or one that names none, where the
 //! test is that nothing is any different for other threads, and then that the
-//! node fetches the real Claude Code and Codex and runs them in the VM, on a
-//! machine that has neither, against a stand-in model) and a machine that can run a VM, with
+//! node fetches the real harnesses and runs them in the VM, on a machine that has
+//! none, against a stand-in model: Claude Code and Codex in `fetched`, every other
+//! one Pill ships in `fetched-others`) and a machine that can run a VM, with
 //! the VM's helpers beside the node; without the first it does nothing.
 //! `PILL_NODE_BIN` names the node to run.
 //!
@@ -60,9 +61,12 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use std::io::{BufRead, Write};
+    use std::panic::AssertUnwindSafe;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use futures::FutureExt;
+    use pill_node::vm::sockets::Sockets;
     use pill_node::vm::{exec, image, paths};
     use pill_proto::sandbox_jobs::sh_quote;
     use pill_proto::vm::{Isolation, VmSettings, exec::Request};
@@ -73,6 +77,11 @@ mod windows {
     use super::stand_in_model::Model;
 
     const SOON: Duration = Duration::from_secs(90);
+
+    /// The heartbeat a node has outside a test. The tests' own gives the hub up
+    /// after 2.9 s of silence, which this machine keeps while real harnesses are
+    /// unpacked and read through.
+    const AS_SHIPPED: (&str, &str) = ("PILL_HEARTBEAT_MS", "15000");
 
     /// Claude Code as far as the engine needs it, on the machine: writes down
     /// that it ran and for which thread, beside itself.
@@ -122,6 +131,8 @@ EOF
     struct World {
         hub: Hub,
         node: NodeProcess,
+        /// The node's `%LOCALAPPDATA%`.
+        local: PathBuf,
         ran: PathBuf,
         /// The machine's `claude`.
         claude: String,
@@ -142,9 +153,14 @@ EOF
             self.node.data.join("threads").join(thread.as_str())
         }
 
-        /// The one VM there is, by its folder.
+        /// Where the node has its VMs' sockets.
+        fn sockets(&self) -> Sockets {
+            Sockets::beside(&self.node.data, Some(&self.local))
+        }
+
+        /// The one VM there is, by its folder and what the node keeps of it.
         fn vm(&self) -> Option<String> {
-            let mut all: Vec<String> = std::fs::read_dir(image::instances_dir(&self.node.data)).ok()?.flatten().filter(|dir| dir.path().join("vm.json").exists()).map(|dir| dir.file_name().to_string_lossy().into_owned()).collect();
+            let mut all: Vec<String> = std::fs::read_dir(image::instances_dir(&self.node.data)).ok()?.flatten().map(|dir| dir.file_name().to_string_lossy().into_owned()).filter(|id| image::meta_path(&self.node.data, id).exists()).collect();
             assert!(all.len() < 2, "{all:?}");
             all.pop()
         }
@@ -228,7 +244,7 @@ EOF
         fn in_vm(&self, vm: &str, script: &str) -> String {
             let request = Request { vm: vm.into(), argv: vec!["/bin/bash".into(), "-c".into(), script.into()], cwd: String::new(), env: Default::default() };
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let exit = exec::run(&self.node.data.join("vm").join("exec.sock"), &request, std::io::empty(), &mut out, &mut err).unwrap();
+            let exit = exec::run(&self.sockets().exec(), &request, std::io::empty(), &mut out, &mut err).unwrap();
             assert_eq!(exit.shell_code(), 0, "{}", String::from_utf8_lossy(&err));
             String::from_utf8_lossy(&out).into_owned()
         }
@@ -277,7 +293,7 @@ EOF
     pub fn parts(image: &Path) -> &'static [&'static str] {
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(image.join("manifest.json")).unwrap()).unwrap();
         match manifest.get("harnesses") {
-            None => &["carries-nothing", "fetched"],
+            None => &["carries-nothing", "fetched", "fetched-others"],
             Some(carried) => {
                 assert_eq!(*carried, serde_json::json!(["claude"]), "the image to test with");
                 &["installed-later", "moved", "stopped", "turned-off", "started-again", "others"]
@@ -292,6 +308,9 @@ EOF
         let scratch = Scratch { dir: root };
         if part == "fetched" {
             return fetched(&scratch.dir, &image).await;
+        }
+        if part == "fetched-others" {
+            return fetched_others(&scratch.dir, &image).await;
         }
         let mut w = World::new(&scratch.dir, (part != "installed-later").then_some(&*image)).await;
         match part {
@@ -334,10 +353,10 @@ EOF
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
-        let node = NodeProcess::start(root, &hub.address(), free_port(), &[("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+        let node = NodeProcess::start(root, &hub.address(), free_port(), &[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
         hub.hellos(1, SOON).await;
         let tables = vec![table(include_str!("../../../harnesses/claude-code.json")), table(include_str!("../../../harnesses/codex.json"))];
-        let mut w = World { hub, node, ran: root.join("ran.log"), claude: String::new(), tables, address: model.address.clone(), asked: 0.into() };
+        let mut w = World { hub, node, local: PathBuf::from(&home), ran: root.join("ran.log"), claude: String::new(), tables, address: model.address.clone(), asked: 0.into() };
         assert!(!w.launchers().exists());
         let asked = Instant::now();
         w.set_vms(true).await;
@@ -414,7 +433,7 @@ EOF
             }
             w.node.kill();
             let (hellos, since) = (w.hub.seen(|seen| seen.hellos.len()), Instant::now());
-            w.node.start_again(&[("PILL_VM_AUTO_FETCH", "0"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+            w.node.start_again(&[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "0"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
             w.hub.hellos(hellos + 1, SOON).await;
             let said = w.hub.seen(|seen| seen.hellos.last().unwrap().microvm.clone()).expect("what it says of its VM");
             println!("started again with Isolated VMs {}: at the hub after {:.1} s, available: {}, {:?}", if off { "off" } else { "on" }, since.elapsed().as_secs_f64(), said.available, said.reason);
@@ -424,7 +443,7 @@ EOF
                 let refused = w.run(&thread, true).await;
                 assert!(refused.is_err(), "{refused:?}");
                 // (The socket of the node that was ended may still lie there.)
-                assert!(pill_node::vm::af_unix::connect(&w.node.data.join("vm").join("exec.sock")).await.is_err(), "it listens while they are off");
+                assert!(pill_node::vm::af_unix::connect(&w.sockets().exec()).await.is_err(), "it listens while they are off");
                 let since = Instant::now();
                 w.set_vms(true).await;
                 println!("turned on again in {:.1} s", since.elapsed().as_secs_f64());
@@ -439,6 +458,136 @@ EOF
             println!("node.log: {line}");
         }
         w.node.stop();
+    }
+
+    /// Every harness Pill ships beside Claude Code and Codex, each its maker's own
+    /// build that the node fetches: a turn runs whole in the VM, its command in the
+    /// guest, asked for with the machine's key alone; the next goes on with its
+    /// session in a VM just made. None of it is on the machine, before or after,
+    /// and no other thread's run is started by a launcher. All are tried, whatever
+    /// becomes of one. `PILL_TEST_HARNESSES` names those to try alone.
+    async fn fetched_others(root: &Path, built: &Path) {
+        let data = root.join("node");
+        std::fs::create_dir_all(&data).unwrap();
+        image::install(&data, built).unwrap();
+        let (model, hub, home) = (Model::start().await, Hub::start().await, root.join("home"));
+        std::fs::create_dir_all(&home).unwrap();
+        let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
+        let node = NodeProcess::start(root, &hub.address(), free_port(), &[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+        hub.hellos(1, SOON).await;
+        // As the hub sends it (`with_bodies`): marked to be written as it is.
+        let body = serde_json::json!(format!("{}{}", pill_proto::wire::VERBATIM, include_str!("../../../harnesses/pi/pill.ts")));
+        let pi = include_str!("../../../harnesses/pi.json").replace(r#""body_from": "pi/pill.ts""#, &format!(r#""body": {body}"#));
+        // Each with its launchers, and where its sessions are kept as its VM stops.
+        let all: [(&str, HarnessSettings, &[&str], &str); 5] = [
+            ("opencode", table(include_str!("../../../harnesses/opencode.json")), &["opencode"], "pill-opencode-sessions"),
+            ("pi", table(&pi), &["pi"], "pill-pi-sessions"),
+            ("muse", table(include_str!("../../../harnesses/muse.json")), &["muse"], "pill-muse-sessions"),
+            ("antigravity", table(include_str!("../../../harnesses/antigravity.json")), &["antigravity", "agy_acp_server"], "pill-antigravity-sessions"),
+            ("codex-security", table(include_str!("../../../harnesses/codex-security.json")), &["codex-security"], "pill-codex-sessions"),
+        ];
+        let only = std::env::var("PILL_TEST_HARNESSES").unwrap_or_default();
+        let tried: Vec<_> = all.into_iter().filter(|(name, ..)| only.is_empty() || only.split(',').any(|one| one == *name)).collect();
+        let mut w = World { hub, node, local: PathBuf::from(&home), ran: root.join("ran.log"), claude: String::new(), tables: tried.iter().map(|(_, table, ..)| table.clone()).collect(), address: model.address.clone(), asked: 0.into() };
+        let since = Instant::now();
+        w.set_vms(true).await;
+        let there = |name: &str| w.launchers().join(format!("{name}.exe")).is_file();
+        let log = || std::fs::read_to_string(root.join("node.log")).unwrap_or_default();
+        while !tried.iter().all(|(_, _, launchers, _)| launchers.iter().all(|name| there(name))) {
+            assert!(since.elapsed() < Duration::from_secs(1800), "not fetched:\n{}", log().lines().rev().take(30).collect::<Vec<_>>().join("\n"));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        println!("all fetched, checked and set up {:.0} s after Isolated VMs were turned on", since.elapsed().as_secs_f64());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut failed = Vec::new();
+        for (name, _, launchers, sessions) in &tried {
+            assert!(launchers.iter().all(|launcher| !w.launchers().join(format!("{launcher}.json")).exists()), "{name}: its launcher names a program of the machine's");
+            let thread = w.hub.create("Isolated", name).await;
+            let from = model.asked();
+            // One that panics (its turn never ends) hides nothing of the next.
+            let went = AssertUnwindSafe(async {
+                let (file, since) = (model.arm(), Instant::now());
+                let came_to = w.run(&thread, true).await;
+                println!("{name}: its first turn took {:.1} s: {came_to:?}, its command ran in the guest: {}", since.elapsed().as_secs_f64(), w.wrote(&thread, &file));
+                if came_to != Ok(TurnOutcome::Completed) || !w.wrote(&thread, &file) {
+                    return false;
+                }
+                World::asked_with_the_machines_key(name, &model.since(from));
+                w.take_away(false).await;
+                let kept = w.node.data.join("vm").join("sessions").join(thread.as_str()).join(sessions).is_dir();
+                let from = model.asked();
+                let came_to = w.run(&thread, true).await;
+                let went_on = model.went_on(from);
+                println!("{name}: its sessions were kept: {kept}; its next turn, in a VM just made: {came_to:?}, with the session it had: {went_on}");
+                kept && came_to == Ok(TurnOutcome::Completed) && went_on
+            })
+            .catch_unwind()
+            .await
+            .unwrap_or(false);
+            let asked = model.since(from);
+            w.nothing_here(&thread, name);
+            if !went {
+                println!("{name}: what the model was asked: {asked:#?}\n{name}: node.log:\n{}", log().lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
+                failed.push(*name);
+            }
+            if w.vm().is_some() {
+                w.take_away(false).await;
+            }
+        }
+        w.node.stop();
+        assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
+    /// A Codex in the guest that makes so many pictures (`pictures=<n>`), and keeps and
+    /// says each as Codex 0.180.0 does. That one draws on a ChatGPT sign-in alone, and
+    /// so for no stand-in model of a test's.
+    const DRAWS: &str = r#"#!/bin/sh
+for said in "$@"; do case "$said" in pictures=*) pictures="${said#pictures=}";; esac; done
+folder="$CODEX_HOME/generated_images/019a9f3c-1d2e-7f40-8a5b-6c7d8e9f0a1b"
+mkdir -p "$folder" || exit 1
+n=0
+while [ "$n" -lt "$pictures" ]; do
+  at="$folder/call_1_$n.png"
+  echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg== | base64 -d > "$at" || exit 1
+  printf '{"method":"item/completed","params":{"item":{"type":"imageGeneration","id":"call_1_%s","status":"completed","result":"","failure":null,"savedPath":"%s"}}}\n' "$n" "$at"
+  n=$((n + 1))
+done
+cat > /dev/null
+"#;
+
+    /// The pictures `command`, a Codex in the guest ([`DRAWS`]), makes come out of it:
+    /// each is said to be in the run's own home (`own`), and the engine takes it from
+    /// there as soon as it is told.
+    async fn codex_draws(mut command: tokio::process::Command, own: &Path, uploads: &Path, pictures: usize) {
+        use tokio::io::AsyncBufReadExt;
+        let uploads = zeron_engine::uploads::Uploads::from_root(uploads);
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut taken = Vec::new();
+        let said = tokio::time::timeout(SOON, async {
+            while taken.len() < pictures {
+                let line = lines.next_line().await.unwrap()?;
+                let said: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let at = said["params"]["item"]["savedPath"].as_str().map(PathBuf::from);
+                let (uploads, own, key) = (uploads.clone(), own.to_path_buf(), format!("{pictures} {}", taken.len()));
+                taken.push(tokio::task::spawn_blocking(move || (uploads.import_own_generated_image("a-chat", at.as_deref().unwrap_or(Path::new("")), &own, &key).map(|image| image.mime_type).map_err(|err| err.to_string()), at)));
+            }
+            Some(())
+        })
+        .await;
+        drop((input, lines));
+        let out = tokio::time::timeout(SOON, child.wait_with_output()).await.expect("it ends with its input").unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said, Ok(Some(())), "every picture was said: {err}");
+        let mut came = 0;
+        for taken in taken {
+            let (image, at) = taken.await.unwrap();
+            println!("a picture of codex's: {image:?}, from {at:?}");
+            came += usize::from(image.as_deref() == Ok("image/png"));
+        }
+        println!("codex's pictures: {came} of {pictures} came out of the guest");
+        assert_eq!(came, pictures, "{err}");
     }
 
     impl World {
@@ -527,7 +676,7 @@ EOF
         async fn codex_by_its_launcher(&self, thread: &ThreadId, model: &Model, root: &Path) {
             let vm = self.vm().expect("the thread's VM");
             let at = image::instances_dir(&self.node.data).join(&vm);
-            let proxy = at.join("egress").join("proxy.sock");
+            let proxy = self.sockets().egress(&vm);
             // One run at a time has the VM's proxy: Claude Code, still up between
             // its turns, is ended first.
             self.in_vm(&vm, "pkill claude; true");
@@ -551,7 +700,7 @@ EOF
                     .args(args)
                     .current_dir(self.folder(thread))
                     .env("PILL_VM", &vm)
-                    .env("PILL_VM_SOCKET", self.node.data.join("vm").join("exec.sock"))
+                    .env("PILL_VM_SOCKET", self.sockets().exec())
                     .env("PILL_VM_EGRESS", &proxy)
                     .env("PILL_VM_MODE_FILE", &mode)
                     .env("PILL_VM_HARNESS_PATH", layers.join(":"))
@@ -577,6 +726,14 @@ EOF
                 self.ran_in_the_guest(thread, &file, &format!("codex with {what}: {said}"), &asked);
             }
             self.codex_app_server(&vm, started(&["app-server"]), &at.join("tmp")).await;
+            self.in_vm(&vm, &format!("mkdir -p /home/pill/draws; printf %s {} > /home/pill/draws/codex; chmod +x /home/pill/draws/codex", sh_quote(DRAWS)));
+            // The second run's right after one another: the engine reads the first as
+            // the next is taken.
+            for pictures in [1, 2] {
+                let mut command = started(&["app-server", &format!("pictures={pictures}")]);
+                command.env("PILL_VM_HARNESS_PATH", "/home/pill/draws");
+                codex_draws(command, &home.join("generated_images"), &root.join("uploads"), pictures).await;
+            }
             // What it may not do, of which a turn that goes well says nothing.
             // Its folder is not under /tmp, where `workspace-write` lets a
             // command write whatever its folder.
@@ -651,7 +808,8 @@ EOF
             let node = NodeProcess::start(root, &hub.address(), free_port(), &ON_THE_MACHINE.map(|var| (var, claude.as_str())));
             hub.hellos(1, SOON).await;
             let tables = vec![table(include_str!("../../../harnesses/claude-code.json"))];
-            let w = World { hub, node, ran: real.join("ran.log"), claude, tables, address: "http://127.0.0.1:9".into(), asked: 0.into() };
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+            let w = World { hub, node, local, ran: real.join("ran.log"), claude, tables, address: "http://127.0.0.1:9".into(), asked: 0.into() };
             w.set_vms(true).await;
             w
         }

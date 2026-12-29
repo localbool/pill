@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load, loadMany } from "./ts.mjs";
+import { englishWords } from "./i18n-english.mjs";
 
 const [L, W] = await loadMany(["shell/link", "shell/workspace"]);
 const PAGE = "http://127.0.0.1:7640";
@@ -146,7 +147,10 @@ test("what stops here, a line for each kind there is", async () => {
   const from = src.indexOf("const names = "), to = src.indexOf("/** Signed out of the hub this browser is on");
   const ts = (await import("typescript")).default;
   const js = ts.transpileModule(src.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-  const { stopsHere } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+  // Its words in English, as the catalog has them, and the names one after another as `listOf` joins them.
+  const words = Object.fromEntries([...englishWords()].filter(([key]) => /^onboarding\.(?:stops|list)\.|^common\.routines$/.test(key)));
+  const says = `const words = ${JSON.stringify(words)}; const t = (key, given = {}) => words[key].replace(/\\{(\\w+)\\}/g, (_, p) => given[p]); const listOf = (names) => names.join(t("onboarding.list.sep"));`;
+  const { stopsHere } = await import(`data:text/javascript,${encodeURIComponent(`${says}\n${js}`)}`);
   const nothing = { working: 0, routines: 0, channels: [], devices: [] };
   assert.deepEqual(stopsHere(nothing), []);
   assert.deepEqual(stopsHere({ working: 3, routines: 5, channels: ["Telegram", "WhatsApp", "Telegram"], devices: ["iPhone", "iPad"] }), [

@@ -31,6 +31,8 @@ import type { PalClip } from "../board/pillPal/Stage";
 import { widthFor } from "../board/pillPal/cut";
 import { deskOver, deskPlace } from "./deskState";
 import type { DeskState } from "./deskState";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export { deskBandStatus, deskCovers, deskOver, deskPlace, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./deskState";
 export type { DeskPlace, DeskPlaceFacts, DeskState, ErrorAtEndFacts } from "./deskState";
@@ -222,7 +224,7 @@ export function Desk(props: DeskProps): JSX.Element {
             </p>
           </Show>
           <Show when={props.away}>
-            <button type="button" class="ib desk-dn" aria-label="Jump to latest" title="Jump to latest" onClick={() => props.onJump()}>
+            <button type="button" class="ib desk-dn" aria-label={t("thread.desk.toLatest")} title={t("thread.desk.toLatest")} onClick={() => props.onJump()}>
               <Ic i="i-down" />
             </button>
           </Show>

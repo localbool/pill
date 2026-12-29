@@ -145,7 +145,7 @@ What each strategy checks:
 
 | `strategy` | Fields | What pill checks |
 |---|---|---|
-| `github_release` | `download_urls`, `sha256`, `asset_pattern` and `asset_patterns` (optional) | Downloads the platform's `https://` file and checks its SHA-256 before anything runs. A mismatch is refused, not retried. Every platform in `download_urls` has a sum in `sha256`, and every sum has a download. `asset_pattern` is the program's path inside an archive: never absolute, never `..`, and never starting with `-`. It may hold placeholders, filled in per platform before the archive is read: `{version}` (the pin, as written, `v` and all), `{os}` (`darwin`, `linux`, `windows`), `{arch}` and its alias `{goarch}` (Go's CPU names, `arm64` or `amd64`, as most release archives write them: `{os}-{arch}/helm` is `darwin-arm64/helm`) and `{platform}` (pill's own target, `darwin_arm64`, `linux_x86_64`). Any other `{name}`, or a brace that is unbalanced, is refused, and the filled-in path must still be a plain path inside the archive. `asset_patterns` gives one platform its own path where its archive lays the program out differently (`{"darwin_arm64": "aws-cli/aws"}` beside `"asset_pattern": "aws/dist/aws"`): on a platform it names it replaces `asset_pattern`, under the same rules, and it names only platforms in `download_urls`. An archive is a tar, tar.gz, tar.xz, tar.zst or zip, or a macOS flat installer package (`.pkg`) of one component: only its `Payload` is unpacked, through the same checks, and its scripts are never read or run. A release with no `asset_pattern` whose program (`binary_name`) ends `.jar` is a bare JAR: put in place as it was downloaded, a regular `0644` file, never unpacked although a JAR is a zip (a JAR shipped inside an archive names its path in `asset_pattern`). A download URL carries no user name, password or spaces. A program that is a script whose `#!` line names an interpreter the node does not have (WP-CLI's `#!/usr/bin/env php`) is put in place, but its install and its check fail saying what to install (`wp-cli needs PHP installed on this machine: ...`), never `env: php: No such file or directory`. |
+| `github_release` | `download_urls`, `sha256`, `asset_pattern` and `asset_patterns` (optional) | Downloads the platform's `https://` file and checks its SHA-256 before anything runs. A mismatch is refused, not retried. Every platform in `download_urls` has a sum in `sha256`, and every sum has a download. `asset_pattern` is the program's path inside an archive: never absolute, never `..`, and never starting with `-`. It may hold placeholders, filled in per platform before the archive is read: `{version}` (the pin, as written, `v` and all), `{os}` (`darwin`, `linux`, `windows`), `{arch}` and its alias `{goarch}` (Go's CPU names, `arm64` or `amd64`, as most release archives write them: `{os}-{arch}/helm` is `darwin-arm64/helm`) and `{platform}` (pill's own target, `darwin_arm64`, `linux_x86_64`). Any other `{name}`, or a brace that is unbalanced, is refused, and the filled-in path must still be a plain path inside the archive. `asset_patterns` gives one platform its own path where its archive lays the program out differently (`{"darwin_arm64": "aws-cli/aws"}` beside `"asset_pattern": "aws/dist/aws"`): on a platform it names it replaces `asset_pattern`, under the same rules, and it names only platforms in `download_urls`. An archive is a tar, tar.gz, tar.xz, tar.zst or zip, or a macOS flat installer package (`.pkg`) of one component: only its `Payload` is unpacked, through the same checks, and its scripts are never read or run. A release with no `asset_pattern` whose program (`binary_name`) ends `.jar` is a bare JAR: put in place as it was downloaded, a regular `0644` file, never unpacked although a JAR is a zip (a JAR shipped inside an archive names its path in `asset_pattern`). A download URL carries no user name, password or spaces. A program that is a script whose `#!` line names an interpreter the node does not have (WP-CLI's `#!/usr/bin/env php`) is put in place, but its install and its check fail saying what to install (`wp-cli needs PHP installed on this machine: ...`), never `env: php: No such file or directory`. On Windows a program is found, and a bare one written, as `<binary_name>.exe`, in any case, where no path is given; one that cannot start for want of a library (Microsoft's Visual C++ runtime) is put in place, but its install fails naming what to install. |
 | `npm` | `package_spec`, `allow_scripts` (optional) | Installs exactly `package_spec@version` with install scripts off unless `allow_scripts` is `true` (audited packages pill ships only: a `custom` manifest may not set it). The registry's integrity check applies; pill keeps no SHA-256 of its own. npm runs with an `.npmrc` of the install's own, never the host's `~/.npmrc` or global npmrc, so a mirror, CA file or `min-release-age` quarantine set only there is not read; the host's proxy and extra TLS roots still pass through (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`). |
 | `uv` | `package_spec`, `allow_scripts` (optional), `constraints` (optional), `git_url` + `git_rev` (optional, together), `python` (optional) | Every uv install's environment is made with one pinned Python, `uv tool install --python 3.12` (a managed Python where the machine has none), never whatever newest Python uv finds (a 3.14 a package's wheels or startup do not support yet); `python` (`"3.13"`, a minor version, 3.11 or later) pins a newer one for a package that needs it. The pin is never older than 3.11, the first whose `PYTHONSAFEPATH` keeps a call's working folder off `sys.path`: a package that needs an older Python does not install, and one installed on an older Python before (its `pyvenv.cfg` says so) is installed again rather than reused. `package_spec` is a PyPI name with optional PEP 508 extras, `name[extra1,extra2]` (`edgartools[ai]`): no spaces, no empty or trailing extra, no extra twice (compared in lower case, with `-`, `_` and `.` alike), at most 16, and never a version, marker (`;`), URL (`@`) or path. Installs exactly `package_spec==version` (`edgartools[ai]==6.6.0`), from prebuilt wheels only unless `allow_scripts` is `true` (building from source runs the package's build code; audited packages pill ships only: a `custom` manifest may not set it). `constraints` bounds the versions of the package's dependencies: pill writes the entries, one per line, to `constraints.txt` in the version's own install folder and passes `--constraints <install_dir>/constraints.txt` before the package (`["mcp<2"]` installs with `uv tool install --no-cache --python 3.12 --no-build --constraints '<install_dir>/constraints.txt' 'inbody-api-mcp==0.1.0'`). A constraint only bounds what the package installs anyway: one naming a package it does not depend on installs nothing. Each is a PyPI name and one or more comma-separated PEP 440 comparators (`mcp<2`, `mcp>=1.0,<2`, `pydantic~=2.9.0`; `~=` takes two release segments at least), at most 16, each at most 128 characters. Never a bare name, URL (`@`), path, marker (`;`), extras or wildcard (`*`); one entry per package (names compared as PEP 503 says: give `mcp>=1.0,<2` once, not two entries), and never the package itself, which `version` already pins. uv only. The install's folder is keyed by its `constraints` too, `<id>/<version>+c-<digest12>`: `<digest12>` is the first 12 lowercase hex characters of the SHA-256 over the entries in their order, each as its length in bytes (8 bytes, little-endian) then its bytes. A tightened bound (a security fix in a transitive dependency) under the same `version` is a new folder, installed anew on every node; extras in `package_spec` do not change it. `with` installs other PyPI packages beside the package, for one its program imports but does not declare (CiteURL 12.0.4 imports `markdown`, which it never names): each a PyPI name pinned to one exact PEP 440 version (`markdown==3.11.4`), passed as `--with <entry>` after any `--constraints` and before the package (`uv tool install --no-cache --python 3.12 --no-build --with 'markdown==3.11.4' 'citeurl==12.0.4'`), wheels only as the package itself. Never a bare name, range, wildcard, extras, URL, path or marker; one entry per package (PEP 503 names), never the package itself and never a package `constraints` bounds; at most 8, each at most 128 characters. Only in audited packages pill ships (`built_in`, not `custom`): any other manifest installs only what its package declares, refused both by the manifest's checks and by the install planner. Its folder is keyed by it too, `<id>/<version>+w-<digest12>` (the same length-prefixed SHA-256 as `constraints`, over the entries in their order, after `c-` and `e-` and before `s`), so another pin is installed anew; `uv tool list` is still held to the package's own `version`. `scripts/audit-integrations.mjs` checks the same rules and that the integration's `AUDIT.md` says each pin as written, with its wheel's SHA-256 on the line naming the wheel. `git_url` and `git_rev` install a package that is not on PyPI from one commit of its upstream's own repository: `git_url` is a plain public `https://` address with a path (`https://github.com/chigwell/telegram-mcp.git`; no user or second ref `@`, query `?`, fragment `#`, percent-escape `%`, `+`, port, backslash, whitespace, control or non-ASCII character; each path segment is non-empty, starts with a letter, digit or `_` and holds only letters, digits, `.`, `_` and `-`, with no trailing `/`; at most 256 characters). The node itself fetches it, so it is held as an address pill is sent to: a dotted host name or a public IPv4 address, never `localhost`, a host ending `.local`, `.internal`, `.localhost` or `.home.arpa`, a single-label host or one ending in a dot, a cloud metadata name (`metadata.google.internal`, `instance-data`), an IPv6 address, an all-numeric host that is not a plain IPv4 address (`1.2.3`, `0x7f.1`), or a private, loopback, link-local, shared (`100.64.0.0/10`), documentation, benchmarking (`198.18.0.0/15`), multicast, broadcast or reserved address. `git_rev` is that commit's full SHA-1, 40 lowercase hex characters (never a branch, a tag, `HEAD` or a short SHA). They go together, with `allow_scripts: true` (uv builds a git checkout with the package's own build backend, so a wheels-only install of one cannot work and is never claimed), and only in audited packages pill ships: a `custom` manifest may not set them. Pill installs `<package_spec> @ git+<git_url>@<git_rev>` (`uv tool install --no-cache --python 3.12 'telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1'`), `package_spec`'s extras and `constraints` work as for a PyPI pin, and `version` is still required: it is the version `uv tool list` must show once installed. A node keeps a git-pinned install in a folder keyed by its commit as well as its version, `<id>/<version>+<rev12>` (the first 12 characters of `git_rev`; `<id>/<version>+<rev12>.c-<digest12>` with `constraints`), and checks it with `uv tool list`, which reads the version alone: a new `git_rev` under the same `version` is a new folder, installed anew on every node. Still, a new commit comes with a new `version`, the upstream release tag it is, and `version` names a tag of `upstream_repo` (`v<version>` or `<version>`) whose commit is `git_rev`. `scripts/audit-integrations.mjs` checks that `git_url` is the manifest's `upstream_repo` (`.git` aside) and that its `AUDIT.md` repeats `git_rev`; online, it resolves that tag (dereferencing an annotated tag) and fails unless it is `git_rev`, looks for newer releases on the repository's GitHub Releases rather than PyPI (where the name may belong to another project), and asks OSV about the commit, never the PyPI name. |
 | `cargo` | `package_spec` | Installs exactly `version` of `package_spec`, with `--locked`. Where `cargo` is rustup's and rustup has no default toolchain, the node runs the same install once more as `cargo +stable install ...`; with no `stable` toolchain either, the install says to run `rustup default stable`. |
@@ -548,7 +548,7 @@ keeps the defaults.
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
   `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, `run_folder`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
@@ -598,7 +598,16 @@ keeps the defaults.
   (`session_vault`) or using this machine's own permission
   (`local_permission`) that offers `read_only` needs this list, or its
   tool's own switch in `tier_runtime`: it can do all the member can, so
-  nothing else holds Read-only.
+  nothing else holds Read-only. So does one that signs in to nothing
+  (`none`) and can change something of the member's: Docker, Helm, WP-CLI,
+  NotesMD and marimo list their reads. So does one whose key may be a full
+  one, as Pill cannot tell (Alibaba Cloud, Resend), unless the manifest
+  says so in `auth.permissions.read_only`. A tool with too little that only
+  reads offers no `read_only` at all (Agent Browser, Baku, OpenTofu,
+  Playwright, vdirsyncer). Run each listed command before listing it: a
+  flag may still write a file, start a program or print a secret on it, and
+  is then kept from Read-only in `blocked_flags` with
+  `"tier": "read_only"`.
 - `allow_read_only_stdin` (a `cli` only): a call held to `read_only` may
   pipe its own standard input (`integration_exec`'s `stdin`). Left out
   (`false`), a read-only call given any `stdin`, an empty one included, is
@@ -631,7 +640,52 @@ keeps the defaults.
   Pill keeps integrations in. A thread that may write no files, and a
   Windows machine, start it in an empty folder as ever. It needs a node
   that says `integration_run_folder`; to an older one the run is sent
-  without a folder, and a call that names one is told to update it.
+  without a folder, and a call that names one is told to update it. Never
+  with `allow_input_files`.
+- `remote_browser` (a `cli` only, and only an audited built-in Pill ships):
+  a call from another machine or a sandbox drives a browser held on the
+  hosting node, in a sandbox made for one. Every other such call opens no
+  socket of its own, runs no program but its own and ends with it; a browser
+  needs each of those, so this one is kept between calls, ends when it is
+  closed or left alone, and is held to its own files, its own sockets and the
+  public web: 80 and 443, by name, never a private, loopback, link-local or
+  tailnet address, nor one of the machine's own networks, whatever
+  `permissions.network` names. Never beside triggers, `config_dir_scope`
+  `per_machine`, `isolation` `keychain_namespace`, `os_permissions`,
+  `run_folder`, `allow_input_files` or `network_cidrs`: a call that drives a
+  held browser is given no files. It needs a node that says
+  `integration_remote_browser` (macOS, or Linux 6.12 or later with
+  unprivileged user namespaces), which holds only the integrations it knows; the hub sends such
+  a call to no other. It says nothing of the machine's own runs.
+- `allow_input_files` (a `cli` only): a call may give its run files
+  (`integration_exec`'s `input_files`), put in the folder it starts in.
+  Left out (`false`), a call given any is refused on the hub before one is
+  read, and again on the hosting node. That folder is otherwise empty, and
+  much rests on it: a tool that runs a configuration file it finds there,
+  or expands an argument from one (Azure's `@file`, ImageMagick's
+  `policy.xml`), would undo every block above. Set it only for a CLI whose
+  work is files (Cloudflare deploys a build), once you have looked at what
+  it reads from its working folder by itself, and at every flag that names
+  a file it then runs. A call given any runs in the OS's own sandbox as one
+  from elsewhere does, on the machine that keeps the integration too: it
+  names no path of that machine's, reaches only `permissions.network`, and
+  starts no shell, package manager or other program but its own and its
+  `exec_helpers`. A machine that cannot hold it there refuses the files.
+  `proxy_max_tier` does not apply to it there. `true` needs `capability_tiers` to offer a level
+  above `read_only` when it names levels: a read-only call is given none,
+  nor is one with a secret lease or one that waits on a member's approval,
+  since both are given for its words. Never with `run_folder`: a run given
+  files starts in the folder they are put in, so a call that names a
+  `folder` too is refused, and the hosting node refuses a run sent both.
+  Never with `remote_browser`, which the hub and the hosting node hold too.
+  Never on a `stdio_mcp` or `remote_mcp`.
+- `blocked_input_files` (with `allow_input_files: true`): files no call may
+  give its run, at most 64, any letters' case and never a wildcard. A bare
+  name (`cloudflare.config.ts`) is blocked at any depth; a path from `/`
+  (`/package.json`) at the top of the run's folder alone. Either blocks a
+  folder of that name with all it holds. The hub and the hosting node both
+  hold it. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
+  `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,
@@ -681,8 +735,13 @@ Each variable is set by the first of these that names it:
 4. **A short safe list inherited from the node**: `PATH`, `HOME`, `USER`,
    `LANG`, `TZ`, `TMPDIR` and the TLS certificate variables. Nothing else
    from the node's environment reaches the program. (`HOME` is the
-   profile's own folder on Linux, and on macOS too with
-   `profiles.isolate_home`.)
+   profile's own folder on Linux and Windows, and on macOS too with
+   `profiles.isolate_home`.) On Windows also where the system is
+   (`SYSTEMROOT`, which looking up any host name needs, `WINDIR`,
+   `SYSTEMDRIVE`, `PROGRAMDATA`, `PROGRAMFILES`, `PATHEXT`, `COMSPEC`);
+   `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`, which
+   programs there read in place of `HOME` and `TMPDIR`, are the profile's
+   own folders, never the person's.
 
 So an override can never move a profile's folders, replace a secret or turn
 telemetry back on.
@@ -693,17 +752,18 @@ names, `config_dir_env`, `profile_env_var`, `vault.session_env`,
 a variable that changes what program runs or loads, where its traffic goes,
 which certificates it trusts, or where a profile lives:
 
-- **Programs and loaders:** `PATH`, `PATHEXT`, `COMSPEC`, `IFS`, `SHELL`,
-  `BASH_ENV`, `ENV`, `ZDOTDIR`, `PS4`, `PROMPT_COMMAND`, `BASH_FUNC_*`,
-  `LD_*`, `DYLD_*`, `GCONV_PATH`, `BROWSER`, `GH_BROWSER`, `LESS`,
-  `LESSOPEN`, `LESSCLOSE`.
+- **Programs and loaders:** `PATH`, `PATHEXT`, `COMSPEC`, `PSMODULEPATH`
+  (where PowerShell loads modules from), `IFS`, `SHELL`, `BASH_ENV`, `ENV`,
+  `ZDOTDIR`, `PS4`, `PROMPT_COMMAND`, `BASH_FUNC_*`, `LD_*`, `DYLD_*`,
+  `GCONV_PATH`, `BROWSER`, `GH_BROWSER`, `LESS`, `LESSOPEN`, `LESSCLOSE`.
 - **Runtimes:** `NODE_OPTIONS`, `NODE_PATH`, `PYTHONSTARTUP`, `PYTHONPATH`,
   `PYTHONHOME`, `PYTHONUSERBASE`, `PERL5OPT`, `PERL5LIB`, `PERLLIB`,
   `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
   `JDK_JAVA_OPTIONS`, `CLASSPATH`, `IBM_JAVA_OPTIONS`,
   `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`,
   `DOTNET_STARTUP_HOOKS`, `LUA_INIT`, `LUA_INIT_*`,
-  `LUA_PATH`, `LUA_CPATH`, `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
+  `LUA_PATH`, `LUA_PATH_*`, `LUA_CPATH`, `LUA_CPATH_*`,
+  `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
   `BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_*`, `NPM_CONFIG_*`.
   (`BUN_BE_BUN=1` turns any Bun-compiled standalone CLI into a full `bun`,
   so not even an opt-out value may set it; `BUN_INSPECT` and
@@ -750,9 +810,12 @@ which certificates it trusts, or where a profile lives:
 - **Kept by pill-node:** what the node keeps as the person's own or loads
   code from, and what it sets itself on every run, refused even when
   emptied: bare `EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`,
-  `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, `PILL_THREAD_ID`, and every name
-  starting `GIT_CONFIG` or `BUN_INSPECT`. A tool's own `*PAGER`, `*EDITOR`
-  or `*VISUAL` (`AWS_PAGER`) is not one of these; see **Values**.
+  `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, `PILL_THREAD_ID`, Windows' own
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`,
+  `TEMP`, `TMP`, `SYSTEMROOT`, `WINDIR`, `SYSTEMDRIVE`, `PROGRAMDATA` and
+  `PROGRAMFILES` (on every system: one manifest runs on all), and every
+  name starting `GIT_CONFIG` or `BUN_INSPECT`. A tool's own `*PAGER`,
+  `*EDITOR` or `*VISUAL` (`AWS_PAGER`) is not one of these; see **Values**.
 - **Folders pill-node isolates:** `TMPDIR` and `BAKU_RUNTIME_DIR`, which
   the node points into the profile's own folder on every run. Only a
   profile's `config_dir_env` may name one (Blender's `BAKU_RUNTIME_DIR`);
@@ -813,8 +876,11 @@ runs in would not let it write:
 "profiles": { "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }
 ```
 
-It is for a `cli` alone: a manifest with `stdio_mcp` or `remote_mcp` is
-refused. So is one that also has any of these:
+It is for a `cli`, or a built-in's `stdio_mcp` server (WHOOP's reads its
+sign-in from `~/.whoop-mcp` and nowhere else; Telegram's keeps its session
+locks in `~/.local/state`). A plugin's own `stdio_mcp` server that asks for it
+is refused, and so is a `remote_mcp`, which runs no program. So is one that
+also has any of these:
 
 - `profiles.isolation` `keychain_namespace`
 - `profiles.config_dir_scope` `per_machine`
@@ -825,7 +891,10 @@ refused. So is one that also has any of these:
 
 Nothing else is checked: leave it out for any other tool that needs the
 login Keychain or `~/Library`. It needs a node that says
-`integration_isolate_home`; an older one is never sent the run.
+`integration_isolate_home`, or a Linux one; an older Mac is never sent the
+run, nor a call of the server. The one exception is the owner's Telegram
+sign-out: it only removes the kept session, launching no program and touching
+no `$HOME`, so an older Mac can still sign out.
 
 `config_dir_scope` says whose that config folder is: each profile's own
 (`per_profile`, left out), or one per machine that every profile there
@@ -834,6 +903,21 @@ for a tool that runs one service per machine and tells its profiles apart
 itself: Your Browser's `bsk` service listens on port 52800 unless it is
 started with another (`daemon start`, which agents may not run), so each
 machine runs one, and each profile is one browser paired with it.
+
+`session_scope_env` names a variable set to a name no other profile has,
+for such a service that keeps each caller's session under the name it gives:
+
+```jsonc
+"session_scope_env": "BSK_SCOPE"
+```
+
+It is `pill.<integration id>.<profile>`, and on an agent's call its thread's
+id after it, so a call that names no session finds its own thread's, never
+another profile's or another thread's. A thread that means another's names
+the session. It is for a `cli` alone, and a variable no one else owns: not
+pill's, not a secret's, a field's, a folder's, a file's or an override. Block
+any flag that says the name instead (`bsk`'s `--scope`) in
+`runtime.blocked_flags`.
 
 `extra_dir_envs` points more variables at folders of the profile's own,
 by a relative path under it, made `0700` before every run:
@@ -877,10 +961,15 @@ Your Browser keeps each profile's paired browser (`browser_id`, with
 be one `runtime.blocked_flags` keeps from callers on that subcommand (a
 caller never names another profile's), the subcommand one agents may run,
 and the value a plain id (letters, digits, `.`, `_`, `:`, `-`), never a
-secret. `unless_flag` leaves the binding out when the caller passes that
-flag (`"unless_flag": "--session"`: a session it names already has its
-browser). A profile with no value kept binds nothing. The host's own
-setup steps are never bound.
+secret. `unless_flag` leaves the binding out when the caller gives that
+flag a value (`"unless_flag": "--session"`: a session it names already has
+its browser); one given none (`--session=`, `--session ""`) names nothing,
+so the argument is still bound, and it stays bound for the flag in another
+case (`--SESSION`). Leave `unless_flag` out where the CLI takes both flags and
+checks one against the other, as `bsk open` does: the call is then held to
+the profile's value too. A profile with no value kept is refused a
+call that would be bound. At most 16. The host's own setup steps are never
+bound.
 
 `seed_files` writes non-secret files into the profile's folder before its
 first run: a tool's telemetry-off config, or a config file rendered from
@@ -1362,7 +1451,7 @@ chip:
 |---|---|---|
 | `open_source_cli` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
 | `open_source_mcp` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
-| `official_remote_mcp` | Nothing | **What runs**: **Server** (the address its profiles reach, "2 servers" where they reach several, "Hosted" where a service has no one address, or "Your server"), **Sign-in kept on** once it has a profile, and **Source: Pill cannot inspect it**, never who runs it. The list of connected integrations says the same server under **Runs on** ("Hosted server" where there is no one address); the sign-in sheet says where the server runs and that Pill cannot inspect its code |
+| `official_remote_mcp` | Nothing | **What runs**: **Server** (the address its profiles reach, "2 servers" where they reach several, "Hosted" where a service has no one address, or "Your server"), **Sign-in kept on** once it has a profile that signs in, and **Source: Pill cannot inspect it**, never who runs it. The list of connected integrations says the same server under **Runs on** ("Hosted server" where there is no one address); the sign-in sheet says where the server runs and that Pill cannot inspect its code |
 | `custom` | A **Custom** chip, outlined, beside its name | Its page's **Technical details** (see [Adding your own](#adding-your-own)) |
 
 Search still finds a hosted server by "Official Remote MCP". pill prefers
@@ -1397,7 +1486,11 @@ sheet.
   checks the whole argument list it is about to run (the profile's own
   arguments, `args` and the call's), and refuses it when the entry's words
   appear there in order:
-  - Words are compared without regard to case.
+  - Words are compared without regard to case, or to whitespace around
+    them: some CLIs (urfave/cli v3: OSV-Scanner, OpenTofu, Forgejo's `tea`)
+    trim each word before they read it, so `" listen"` and `"listen\n"` are
+    `listen`. That is any Unicode whitespace, at the word's ends alone:
+    `"listen to this"` is another word.
   - Flags are skipped wherever they are: `-x`, `--flag` and `--flag=value`.
     Any number of the words after a flag, `--flag=value` included, may be
     that flag's values (commander `<x...>`, argparse `nargs`, yargs arrays,
@@ -1410,9 +1503,9 @@ sheet.
     (Go's `flag`: `-- extension -v install`), or, under cobra's
     `TraverseChildren` (docker), take the next word itself
     (`docker -- x login`). All of these are blocked.
-  - An empty word and a lone `-` are skipped, as cobra skips them looking
-    for a subcommand, and close no flag's values: `stripe - listen` and
-    `-f "" F migrate` are blocked.
+  - An empty word, one of whitespace alone and a lone `-` are skipped, as
+    cobra skips an empty word and a `-` looking for a subcommand, and close
+    no flag's values: `stripe - listen` and `-f "" F migrate` are blocked.
 
   So `["listen"]` blocks `stripe listen`, `stripe --live listen` and
   `stripe --api-key sk_x listen`, and `["status"]` blocks
@@ -1438,14 +1531,24 @@ sheet.
     `=`, without regard to case: `--webhook`, `--WEBHOOK=x`, but not
     `--webhook-secret`; and `-rc` is not `--rc`. List both spellings if
     the program takes both.
-  - `--` hides no flag: every word of the call that starts with `-`
-    (other than `-` and `--`) is read as a flag, before or after a `--`.
+  - Whitespace around a word hides no flag: each word is read as written
+    and trimmed, and refused when either is the flag (`" --webhook"`,
+    `"--webhook "`, `"\t-sL"`). Only the whole word's ends are trimmed, and
+    a flag's name must follow its dashes at once, so text given as a value
+    (`"\n- fix the login"`, `" -- a note"`, front matter) still runs.
+  - `--` hides no flag, with whitespace around it or not: every word of
+    the call that starts with `-` (other than `-` and `--`) is read as a
+    flag, before or after a `--`.
     A `--` may be a flag's value (`wacli sync --format -- --webhook`),
     may end only the parent's options of a CLI that parses each
     subcommand's flags itself (`wacli -- sync --webhook x` under Go's
     `flag`), or may follow a flag `args` ends with. So
     `wacli sync -- --webhook` is refused too. A file whose name starts
     with `-` is passed as `./-L`, which is never read as a flag.
+  - Where a flag or a word *allows* something instead (`unless_flag`, a
+    level's list of subcommands, a value of `non_path_flags` or
+    `non_path_positionals`), whitespace around it earns nothing, and an
+    `unless_flag` after a `--`, padded or not, is not read.
 
   Not seen: a program's own abbreviations of long flags (`--web` for
   `--webhook`), `@file` response files, flags set through the environment
@@ -1657,8 +1760,9 @@ These `oauth` keys are for `oauth_pkce` only, each optional:
 | `extra_params` | Up to 8 more query parameters for the authorization address (`"access_type": "offline"`, `"prompt": "consent"`). Keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token` or `access_token`. |
 | `scope_delimiter` | What the scopes are joined with in the authorization address: `" "` (left out, RFC 6749) or `","` (Zoho). |
 | `scope_in_token_request` | `true`: the scopes are sent in each token request too (the code's and a renewal's), for a server that grants its own default where that request names none (Zendesk's `read write`). A sign-in or a renewal granted more than them, or whose answer does not say what it granted, is refused at every level, not Read-only alone. Needs `scopes` at every level offered. Left out: `false`. |
-| `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else a loopback address pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
-| `token_format` | What `token_env` carries, for a way Pill signs in itself (`authorize_url` and `token_env`, no `login_args`). `access_token` (left out): the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private `0600` file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials and renews its own access token (Google Analytics, Google Search Console). It needs `client_id`, and a `client_secret` naming one `required` text secret. The refresh token and client secret then reach the machine that keeps the profile, kept with its secrets and scrubbed from output. |
+| `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return (a tab there, or the phone apps), else a loopback address caught on the member's machine or pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
+| `fallback_redirect_uri` | A built-in's alone. The loopback address used where neither the hub's callback nor the app's page can take the return, for a vendor held to one of its own: `http://localhost` or `http://127.0.0.1`, a port of 1024 or more and a path. Its host is what the vendor calls this machine, so the hub's own callback on this machine is sent under it too. Left out: `http://127.0.0.1:51180/`. |
+| `token_format` | What `token_env` carries, for a way Pill signs in itself (`authorize_url` and `token_env`, no `login_args`). `access_token` (left out): the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private `0600` file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials and renews its own access token (Google Analytics, Google Search Console). It needs `client_id`, and a `client_secret` naming one `required` text secret. The refresh token and client secret then reach the machine that keeps the profile, kept with its secrets and scrubbed from output. `whoop_tokens_file`, a built-in's alone: the access token and when it runs out, written `0600` to `.whoop-mcp/tokens.json` in the profile's own `HOME` before each run and removed with the sign-in. The hub alone renews it: the file's refresh token renews nothing, and the client secret never reaches the machine. Needs `client_id`, and a Mac or Linux node that says `integration_home_secret_files`. |
 | `use_pkce` | `false` for a confidential client whose server takes no PKCE (Intuit): no `code_challenge` is sent and no `code_verifier` traded. Needs `client_secret` or `broker_url`, and `false` is a built-in's alone. Left out: `true`. |
 | `discovery_url` | A built-in's alone. The server's OpenID discovery document; a `{select.part}` may name one per environment. Its `authorization_endpoint`, `token_endpoint` and `revocation_endpoint` are used over the addresses written here, each `https://` on a host `permissions.network` names. |
 | `broker_url` | A built-in's alone. The broker that keeps the client's secret, for a vendor that takes confidential clients alone. The hub calls it with small JSON bodies: `GET /client?env=`, `POST /token`, `/refresh` and `/revoke`. Needs `redirect_uri`, and never stands beside `client_id`, `client_secret` or `redirect`. |
@@ -1715,6 +1819,12 @@ hands back its own error as an ordinary answer (InBody's
 The tool's text blocks, joined, are read as one JSON value, and held to
 the check only once the call is neither a JSON-RPC error nor an
 `isError` answer.
+
+A `browser_session` way in's test asks the site itself, and may say it is
+not signed in only because the site did not answer (`uber auth status`
+prints `"signedIn": false` in an outage too). So its flag fails the
+member's own `Test connection`, and in the background counts as not
+reached, never as signed out.
 
 It fails closed: output cut short, not one JSON object or list, a path
 missing or any other value (`"true"`, `1` and null are not `true`) fails
@@ -1859,12 +1969,15 @@ it out never runs `gcloud`: Pill's copy goes, with the profile's folder and kept
 secrets, and the machine's own sign-in stays. Signed in again as the same
 account, it is marked still, for a new token is revoked with the old. Once it
 has signed in as another account, the shared one is taken out of the profile,
-then the mark, and its sign-out revokes as any does. No other built-in's
+the log SQLite keeps beside its database emptied, then the mark goes, and its
+sign-out revokes as any does. While another program reads that database its log
+cannot be emptied: the mark stays until the next sign-in. No other built-in's
 sign-out is held back this way.
 
 Where the machine is gone or silent before it says how an adoption went, the
 profile may have either sign-in: it is kept as not checked yet, under no
-account's name, until a check says.
+account's name, until a check says. Not where it was signed in another way
+meanwhile, or where the order was never sent.
 
 Only a hub that offers `feat:local_signin_adopt`
 asks, and only a machine whose Pill says `integration_local_signin_adopt`.
@@ -2203,9 +2316,10 @@ its tools are held to these rules, whatever the server says:
   Workspace's Gmail, Drive, Calendar... servers share one Google grant).
   Each is a server of its own to a thread, named `<integration>_<id>`
   (`google-workspace_gmail`). Ids are a lowercase letter, then lowercase
-  letters, digits and `-`, at most 24; ids and addresses are each named
-  once; each address is held as `remote_mcp_url` is, and each host written
-  out is in `permissions.network`, since every one is sent the sign-in.
+  letters and digits (no `-` or `_`, so no two profiles' servers read as
+  one name), at most 24; ids and addresses are each named once; each
+  address is held as `remote_mcp_url` is, and each host written out is in
+  `permissions.network`, since every one is sent the sign-in.
   The sign-in is found at the first. Before the browser is opened, every
   other server's RFC 9728 metadata is read (its `resource` its own
   address) and must name that same authorization server, or the sign-in
@@ -2251,7 +2365,8 @@ its tools are held to these rules, whatever the server says:
 | `cimd_url` | The document's address, which is the client id: a public `https://` address with a path, no query, no fragment. `cimd` takes no secret and no other client id. |
 | `client_id` | Written out, or one field whole (`{client_id}`). `byo_client` needs it. |
 | `client_secret` | One text secret whole (`{client_secret}`), never a secret written out. Needs `client_id`. |
-| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Written here, it is the only one used. Left out: the hub's own callback, or a pasted-back `http://127.0.0.1:51180/`; where the server refuses to register one, the next is tried, `http://localhost:51180/callback` last. |
+| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Written here, it is the only one used. Left out: the hub's own callback, or a pasted-back `http://127.0.0.1:51180/`; where the server refuses to register one, the next is tried, `http://localhost:51180/callback` last. A client the member made (`client_id`) is sent one address: the hub's own callback where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else `fallback_redirect_uri`. |
+| `fallback_redirect_uri` | A built-in's alone, with `client_id` and no `redirect_uri`: as `oauth.fallback_redirect_uri` (Xero: `http://localhost:51122/`, since it takes no `127.0.0.1`). |
 | `token_endpoint_auth_method` | `none`, `client_secret_basic` or `client_secret_post`. Left out: agreed with the server, and refused where it takes none of them. A declared `none` (a public PKCE app) is taken even where the server lists only secret methods, as Xero does: the sign-in still needs PKCE `S256` and never sends a secret. |
 | `scopes` | One list, or a list per level, as `oauth.scopes`. Left out: the server's own. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`), `oauth_scopes` (a sign-in with the `read_only` scopes alone, checked against what was granted) or `both`. `oauth_scopes` and `both` need `read_only` in `runtime.capability_tiers` and a `read_only` list in `scopes`. |
@@ -2416,6 +2531,33 @@ whole sign-in of its own flow, with the keys above:
   is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
 
+### What a removed profile leaves
+
+A machine keeps a profile's folder and secrets under its slug, so a profile of
+the same slug added later must find nothing of the one before. The hub notes
+each machine a profile is used on before the first order that may leave anything
+there, and keeps that list across its own restarts.
+
+- **Removed, or its integration disconnected:** what it kept goes from every one
+  of those machines, the ones it was moved off included. So does what the profile
+  made for a Git account kept, as that account is removed.
+- **Given another slug:** what it kept under the old one goes the same way. It is
+  not checked any more, and signs in again under the new one. A sign-in the hub
+  itself keeps stays, and is handed over again.
+- **Moved to another machine:** its sign-in stays on the machine it left until
+  the profile is removed. Nothing runs there under it any more, but for what ends
+  or asks after something it began there (a cloud session, a spend request).
+- **A machine away, or that refuses:** it is asked twice more, then the owner's
+  assistant is told, once for each integration and machine. Until that machine
+  says it is done, no order, trigger or MCP server of a profile added under that
+  slug starts there: its first one has the old sign-in wiped first, or is refused.
+- **A part the machine could not delete** (a program shut its user out of it, and
+  it was moved aside) is told to the owner's assistant and holds nobody up:
+  nothing of it is under the profile's name any more.
+
+Not covered: a machine a profile had left before the hub kept this list, and one
+that is no longer paired.
+
 ### Browser extensions
 
 `flow: "extension_pair"` is for a tool driven through a browser extension
@@ -2431,7 +2573,7 @@ until a real round trip works. Everything is described in
 | `stores`, `stores_label` | One per browser: `{ browser, name, label, url }`. `name` is the choice ("Chrome"), `label` the store's button ("Chrome Web Store"), `url` its page, opened in that browser. `browser` is one of `chrome`, `edge`, `brave`, `chromium`, `opera`, `vivaldi`, `firefox`, `safari`, each once. `stores_label` names the choice ("Browser" left out). A store's page is on that browser's own store: the Chrome Web Store for Chrome (and Brave, Chromium and Vivaldi), Edge Add-ons for Edge, Opera's, Mozilla's and Apple's for theirs. |
 | `trust_disclosure` | What the member trusts, said before anything runs: one entry per paragraph, the first the one they agree to. May name `{browser}` and `{machine}`. |
 | `enable_instructions` | Said while the extension is awaited: "Add the extension to {browser}, then turn on its connection." |
-| `daemon_args`, `stop_args` | Start the helper's local service when it is not running (`["daemon", "start"]`; left out, `pair_args` starts it), and stop it for a cancelled setup (`["daemon", "stop"]`; left out, only a service the hosting machine started itself is ended). On Linux the service is started in a systemd scope of its own where there is a user session, so restarting the node leaves it running. |
+| `daemon_args`, `stop_args` | Start the helper's local service when it is not running (`["daemon", "start"]`; left out, `pair_args` starts it), and stop it (`["daemon", "stop"]`). `stop_args` runs for a cancelled setup; left out, only a service the hosting machine started itself is ended. It also runs after Pill updates the program, where `profiles.config_dir_scope` is `per_machine` and there is no `daemon_args`: once every browser `browsers_args` lists says `"session_count": 0` and no call of Pill's is running, the old version's service is stopped, and `verify_args` must start it from the new one. A service whose version Pill never noted is stopped once too, if a browser is paired. On Linux the service is started in a systemd scope of its own where there is a user session, so restarting the node leaves it running. |
 | `pair_args`, `pair_link_regex` | The program's own command that prints a one-time pairing link (`["daemon", "pair"]`), and how the link is found in its output. The link is a secret: it is never shown, logged or kept. The machine that made it puts it on its own clipboard; only where the member is at that machine and its clipboard tool fails does the page they have open there copy it. It never goes to another device. |
 | `pair_ttl_secs` | How long a link lasts: 30 to 3600 seconds, 300 left out. |
 | `pair_instructions` | Where in the extension the link is pasted. |
@@ -2439,7 +2581,7 @@ until a real round trip works. Everything is described in
 | `pair_optional` | Whether an unpaired connection may still finish setup. Left out, `false`: pairing is part of connecting. |
 | `pair_replace_args` | Prints a link that replaces one browser's pairing, for "Pair again": holds `{browser_id}`. |
 | `verify_args`, `verify_poll_ms` | A read-only health check, polled while setup waits (500 to 60000 ms, 2000 left out). |
-| `browsers_args` | Lists the connected browsers. |
+| `browsers_args` | Lists the connected browsers, as JSON (`["browsers", "--json"]`): an array, or an object with the array under `browsers`, `items`, `data` or `connected`. Give each its `session_count`, the number of sessions open in it: `stop_args` runs after an update only while every one says `0`, and a count left out is taken for one open. |
 | `devices_args` | Lists the pairings kept, as JSON (`["daemon", "devices", "--json"]`): each with its browser's id (`browser_id`) and its `status`, `active` once the browser proved it. Give it where `browsers_args` does not say which browsers are paired; left out, only what `browsers_args` says counts. |
 | `smoke_test_args`, `smoke_cleanup_args` | A short live round trip, and what undoes it: a smoke test always has its cleanup, so the session is always stopped. `smoke_test_args` may hold `{browser_id}`, to test one paired browser; `smoke_cleanup_args` may hold `{session_id}`, the session the smoke test started. |
 | `revoke_args`, `revoke_one_args` | Revoke every pairing (when the integration is disconnected), and one browser's (when its profile is removed; holds `{browser_id}`). |
@@ -2937,6 +3079,7 @@ An MCP server's trigger calls one of its tools every `poll_interval_secs`:
 | `empty_text_match` | | Up to 8 texts (128 bytes each). An answer that is no JSON and holds one means nothing was found. |
 | `error_text_match` | | Up to 8 texts. An answer that is no JSON and holds one means the tool failed. Looked for first. |
 | `error_field` | | A dotted path in the tool's JSON that is there only when it failed. A flag works too (`truncated`): `true` is a failure, said by the field's name. |
+| `text_format` | `json` | What the tool's text answers are written in. `indented`: laid out as YAML is, with texts unquoted; for a `remote_mcp` only, since a machine on an older Pill reads JSON alone. JSON is read whichever it is. |
 
 It takes no `command_args` or `empty_exit`, and none of these fields is taken
 by the other kinds. `items_path`, `order`, `cursor_field`, `dedupe_key`,
@@ -2965,7 +3108,9 @@ in an argument's name:
 - Within a longer text (`"after:{cursor}"`) it is put in as text. A `string`
   parameter used so needs a `pattern`: the tool may read that text as a query.
 - A value whose parameter is not set, or that reads `{cursor}` on a first poll,
-  is left out with its name. One text never fills both.
+  is left out with its name. One text never fills both. An object left with
+  nothing in it for that goes too (`"assignee": { "$is": "{param:assignee}" }`);
+  one you write empty, and a list, stay.
 - Values are put into the JSON itself, never pasted into its text, so none can
   add an argument, close a string or change a type. They are held to `type`,
   `pattern` and `max_len` as any parameter; there are no flags, so an `integer`
@@ -2978,13 +3123,24 @@ interval that a busy hour does not outrun, since what falls between is missed.
 
 **Reading the answer.** JSON is read from `structuredContent`, else from the
 first text in `content` that is JSON, or is JSON after a first blank line (a
-server that heads its answer with the request it made). Then:
+server that heads its answer with the request it made). With
+`text_format: "indented"`, only the first text in `content` is read, as JSON
+whole or as objects and lists laid out as in YAML: one field a line, a list's
+items each under a `-`, a text of several lines under a `|` (or `|2`, which says
+how much further in it is). A text is taken as it stands, quotes, colons and all
+(`title: Fix: the login`), so a real YAML document may not read. `null`, `true`,
+`false`, whole numbers, `[]` and `{}` are what they say, even where someone wrote
+one as a title. A line that fits nowhere makes the whole answer a failure. Then:
 
 - `isError: true` is always a failure. So are an empty answer, and words that
   neither list names. A failure moves no cursor and changes no baseline.
 - The two text lists read only an answer with no JSON in it (and what stands
   before the blank line), never the JSON: a message someone wrote may say
-  "An error occurred".
+  "An error occurred". For the same reason, an `indented` answer of several
+  lines that does not read is a failure whatever it says.
+- An `indented` answer of plain fields alone that names an error
+  (`Error: Unauthorized`) or a `Retry-After` is a failure or a wait, with no
+  `error_field` needed.
 - An answer that says it is rate limited, and a `429`, make the trigger wait,
   as long as `Retry-After` says where it does.
 - What the server says is scrubbed of the profile's secrets before it is read,
@@ -2998,8 +3154,9 @@ server that allows a single session at a time stays the threads'. A
 `remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
 as a thread's is.
 
-A hub offers this by the product feature `integration_mcp_triggers`, which no hub
-does yet unless told to by name (`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
+A hub offers this by the product feature `integration_mcp_triggers`. A Redpill
+hub does by default; a Stable hub does not yet, unless told to by name
+(`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
 subscription that asks for one is refused. A machine on an older Pill is never
 sent one: the trigger waits, and says to update it.
 
@@ -3181,9 +3338,17 @@ notes that only what the script prints goes on.
   node runs it as argv, in the profile's environment, and streams back
   scrubbed output.
 - **No credentials leave the hosting node.** The sandbox gets output, never
-  a key, a token or a config folder.
+  a key, a token or a config folder. Scrubbing holds what a program prints,
+  not what code of a caller's does with a key it can read: so a program is
+  given a caller's files only where its manifest takes them
+  (`runtime.allow_input_files`), never those its manifest says it would run
+  as code (`runtime.blocked_input_files`), and only in the sandbox below,
+  whichever machine the call comes from: no list of names covers all a
+  build tool runs, and there it starts no package manager or shell to run
+  them.
 - **A call from elsewhere runs in the OS's own sandbox.** On the hosting
-  node it runs in an empty folder of its own, and the OS holds it there:
+  node it runs in a folder of its own, empty but for the files its caller
+  gave it, and the OS holds it there:
   `sandbox-exec` on macOS (writes only to its own run and profile folders;
   no reads of pill's data or the person's private folders such as `~/.ssh`,
   `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is moved there
@@ -3706,7 +3871,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   server** where a profile gives the server's host), and where it is
   listed. Everything its manifest says it runs and reaches is under
   **Technical details**, closed until it is opened. **What it runs**: its
-  program and fixed arguments, the variables set on
+  program and fixed arguments, or a hosted server's address with what the
+  manifest gives any setup field it names (every value of a `select`, so
+  every host it can lead to is read there; the default of a field, or of a
+  `host` field's `port`), the variables set on
   every run, what installing it downloads or installs, each trigger's
   arguments, the files and variables each profile adds (**More variables**:
   `profiles.config_dir_env`, `.extra_dir_envs`, `.file_envs`, each
@@ -3721,7 +3889,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   page `auth.oauth` opens and where it gets tokens from, with what the
   manifest gives any setup field an address names, or for a device
   sign-in its machine runs where it gets a code and tokens from and where
-  it signs out; **Parameters**: the `extra_params` of `auth.oauth` or
+  it signs out, or for a hosted server the hosts besides the server's own
+  its sign-in may use: those `permissions.network` names that its address
+  leads to by no choice, a `*.` as it is written (at a company's typed
+  subdomain, only those written out whole); **Parameters**: the `extra_params` of `auth.oauth` or
   `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
   are specified there, so the server grants its default or, for a hosted
   server, Pill asks for what the server lists; its client's id; and for a
@@ -3782,12 +3953,15 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     `level_commands`, `blocked` (a line removed is allowed from now on),
     `triggers`, `install`, `variables`, `more_variables`,
     `secret_variables`, `setup` and `sign_ins`; anything else is named by
-    its place alone, under `other` (`agent_hints.safety_notes`).
+    its place alone, under `other` (`agent_hints.safety_notes`). What a
+    setup field gives a hosted server's address is said under `server`, as
+    the address is.
   - **Held to a new plugin's checks**, and refused where what is kept would
     no longer mean what it did: how it runs (`runtime.mode`); and for the
     profiles it has, the way in each uses (its flow, OAuth client,
     addresses and scopes), a secret's name, variable or kind, a field's
-    type, variable or the value it is left to, a hosted server's address,
+    type, variable or the value it is left to, a hosted server's address
+    (the same one too, where a profile's choice now leads to another host),
     and how profiles are kept apart (`isolation`, their folders' variables
     and paths). The refusal names each. Remove the plugin, then add it
     again. One in test, or that no longer passes its checks, is not
@@ -3812,6 +3986,11 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   lets them (**Approve** is not offered while the machine is offline or
   gone). If its connection cannot be made, it stays in
   test.
+- **When an agent asks.** An agent asking to add or approve a plugin
+  raises an ask in the Inbox, with the same few facts and the same closed
+  **Technical details**, pinned to the file as it was read. What the agent
+  says of where the plugin came from is said as its own word. Approving
+  always means opening the ask: its row in the list has no tick.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in
   Settings with an error and why, as an MCP server or command-line tool as
@@ -3822,5 +4001,6 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   access can be removed. A built-in's connection, or one of another tier,
   never is.
 - **Removing it** takes away its connection with every profile, access
-  and grant of it, and wipes each profile's secrets on its machine. The
-  package's own files stay where they are.
+  and grant of it, and wipes each profile's secrets on every machine it was
+  used on ([What a removed profile leaves](#what-a-removed-profile-leaves)).
+  The package's own files stay where they are.

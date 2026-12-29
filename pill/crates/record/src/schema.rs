@@ -835,6 +835,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     mark_folder_access(conn)?;
     create_composer(conn)?;
     create_job_columns(conn)?;
+    ensure_rollback_tables(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -869,6 +870,24 @@ pub(crate) fn mark_sent_folder_nodes(_conn: &Connection) -> rusqlite::Result<()>
 /// untouched.
 pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
+}
+
+/// What a hub puts right after its watchdog put the record back to an
+/// earlier copy: the seq each project's board had reached before it
+/// (`board_seq_floor`, read by `board::head`, so no seq lost is given to
+/// another message), the rollbacks put right already
+/// (`rollback_reconciled`), and the revisions each rollback left dead, which
+/// no change is given again (`rollback_rev_gaps`, those between
+/// `restored_rev` and `floor_rev`, neither among them; read by the store's
+/// `last`). Made on every open and no step of its own: a build before reads
+/// none of them and may open the record all the same, as the one a rollback
+/// puts back must.
+pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS board_seq_floor (project TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;\n\
+         CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;\n\
+         CREATE TABLE IF NOT EXISTS rollback_rev_gaps (rollback_id TEXT PRIMARY KEY, restored_rev INTEGER NOT NULL, floor_rev INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
+    )
 }
 
 /// The upgrade tests' step (schema version 21, the `next-schema` feature):
@@ -1462,6 +1481,9 @@ const CORE_TABLES: &[(&str, &[(&str, &str)])] = &[
         "retention_provenance",
         &[("row_kind", "TEXT"), ("row_id", "TEXT"), ("integration_id", "TEXT"), ("profile_id", "TEXT"), ("at", "INTEGER")],
     ),
+    ("board_seq_floor", &[("project", "TEXT"), ("seq", "INTEGER")]),
+    ("rollback_reconciled", &[("rollback_id", "TEXT"), ("at", "INTEGER")]),
+    ("rollback_rev_gaps", &[("rollback_id", "TEXT"), ("restored_rev", "INTEGER"), ("floor_rev", "INTEGER"), ("at", "INTEGER")]),
 ];
 
 /// The indexes beside the rows, with their columns.
@@ -3435,8 +3457,9 @@ mod tests {
                     assert!(read.contains(&lead), "{what}: {lead}: {joined}");
                     assert!(read.iter().any(|step| step.starts_with("SEARCH g USING PRIMARY KEY (thread_id=?)")), "{what}: {joined}");
                     let history: Vec<&String> = read.iter().filter(|step| step.contains(" h ")).collect();
-                    assert_eq!(history.len(), 2, "{what}: the latest reason and who wrote one: {joined}");
+                    assert_eq!(history.len(), 3, "{what}: the latest reason, who wrote one and who its description: {joined}");
                     assert!(history.iter().all(|step| step.starts_with("SEARCH h USING PRIMARY KEY (thread_id=?)")), "{what}: {joined}");
+                    assert!(read.iter().any(|step| step.starts_with("SEARCH p USING PRIMARY KEY (thread_id=? AND seq=?)")), "{what}: the revision before: {joined}");
                     assert!(!joined.contains("TEMP B-TREE"), "{what}: a sort: {joined}");
                 }
             }

@@ -24,8 +24,9 @@
 // waves, sandboxes, roles, record ids, internal wiki pages, people or
 // machines): AUDIT_JARGON, with upstream's look-alikes exempted phrase by
 // phrase in AUDIT_JARGON_ALLOWED.
-// A download comes from a GitHub release, or from the vendor's own release
-// host this integration was audited with (OFFICIAL_DOWNLOADS). An icon that is there is held to a
+// A download comes from a GitHub release of its upstream, or from the vendor's
+// release host or mirror this integration was audited with
+// (OFFICIAL_DOWNLOADS). An icon that is there is held to a
 // strict SVG allowlist; a missing one is a warning unless --require-icons
 // (icons for some catalog slices land in a later wave). The same manifests
 // are read by the Rust validator
@@ -247,7 +248,7 @@ function validate(root, schema, value, path = '$') {
 // traffic goes, which certificates it trusts or whether it checks them, or
 // where a profile lives.
 const DANGEROUS_ENV = new Set([
-  'PATH', 'PATHEXT', 'COMSPEC', 'IFS', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'PS4', 'PROMPT_COMMAND', 'HOME', 'SHELL', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME',
+  'PATH', 'PATHEXT', 'COMSPEC', 'PSMODULEPATH', 'IFS', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'PS4', 'PROMPT_COMMAND', 'HOME', 'SHELL', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME',
   'PYTHONUSERBASE', 'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'LUA_INIT', 'LUA_PATH', 'LUA_CPATH', 'GCONV_PATH',
   'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_EXTERNAL_DIFF', 'GIT_PROXY_COMMAND',
   'GIT_TEMPLATE_DIR', 'BROWSER', 'GH_BROWSER', 'LESS', 'LESSOPEN', 'LESSCLOSE', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
@@ -270,7 +271,7 @@ const DANGEROUS_ENV = new Set([
   // Never a `SHOPIFY_` prefix: a profile's store is `SHOPIFY_FLAG_STORE`.
   'SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY',
 ]);
-const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
 
 function dangerousEnv(name) {
@@ -288,7 +289,7 @@ function dangerousEnv(name) {
 // still an override's to say its tool's own way (`DISABLE_TELEMETRY:
 // "true"`), and a profile's config folder may be one the node isolates
 // itself (Blender's `BAKU_RUNTIME_DIR`).
-const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME']);
+const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMDATA', 'PROGRAMFILES']);
 // What the node sets itself on every run (`HOST_SET_ENV`): the thread a run
 // belongs to, which a manifest must never forge.
 const HOST_SET_ENV = new Set(['PILL_THREAD_ID']);
@@ -343,6 +344,7 @@ function envNames(m) {
   for (const s of m.auth?.secrets ?? []) if (s.env) out.push([`auth.secrets ${s.name}`, s.env]);
   if (m.profiles?.config_dir_env) out.push(['profiles.config_dir_env', m.profiles.config_dir_env]);
   if (m.profiles?.profile_env_var) out.push(['profiles.profile_env_var', m.profiles.profile_env_var]);
+  if (m.profiles?.session_scope_env) out.push(['profiles.session_scope_env', m.profiles.session_scope_env]);
   if (m.auth?.vault?.session_env) out.push(['auth.vault.session_env', m.auth.vault.session_env]);
   // Every way in: its fields', vault's and OAuth token's variables.
   for (const [at, way] of [['auth', m.auth], ...(m.auth?.providers ?? []).map((p) => [`auth.providers[${p.id}]`, p])]) {
@@ -901,7 +903,11 @@ const POLICIES = {
     if (!has(m.runtime?.blocked_subcommands, ['config', 'server'])) err('Bitwarden must block ["config", "server"]');
   },
   'dev.pill.openbao': (m, err) => {
-    if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it writes the shared ~/.vault-token)');
+    // Given no token, `bao` uses the one in `~/.vault-token`, or what the
+    // token helper named in `~/.bao` prints: in the person's own HOME, their
+    // sign-in, with no approval asked.
+    if (m.profiles?.isolate_home !== true) err("OpenBao falls back to the person's own ~/.vault-token: profiles.isolate_home true, so no run finds it on macOS either");
+    if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it keeps a token in ~/.vault-token, which every later run would use)');
   },
   // Heroku, Netlify and Railway keep a browser sign-in in a file under HOME
   // (`~/.netrc`, macOS's `~/Library/Preferences/netlify`, `~/.railway`), and
@@ -968,7 +974,12 @@ const POLICIES = {
     if (m.tier !== 'official_remote_mcp') err('Notion is an Official Remote MCP');
   },
   'dev.pill.agent-browser': (m, err) => {
-    for (const words of [['plugin'], ['plugins'], ['upgrade']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    for (const words of [['plugin'], ['plugins'], ['upgrade'], ['stream'], ['dashboard']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    // It starts with none of the member's sign-ins: nothing a caller says
+    // copies, lists, opens or attaches to their own Chrome, at any level
+    // (AUDIT.md, "The member's own Chrome").
+    for (const words of [['connect'], ['profiles'], ['mcp']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}: it reaches the member's own Chrome`);
+    for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`Agent Browser must block ${flag} on every call: it reaches the member's own Chrome`);
     if (m.display_name !== 'Web Browser' || m.summary !== 'Gives agents their own browser, separate from yours') err('Agent Browser is "Web Browser": "Gives agents their own browser, separate from yours" (beside Your Browser)');
     if (m.instead?.id !== 'dev.pill.your-browser') err('Web Browser points at Your Browser for the member\'s own browser (instead)');
   },
@@ -984,13 +995,28 @@ const POLICIES = {
     if (m.runtime?.env_overrides?.BSK_UPDATE_MANIFEST_URL !== '') err('bsk fetches its update manifest from Tencent COS and GitHub every 30 minutes unless BSK_UPDATE_MANIFEST_URL is set empty');
     const readOnly = m.runtime?.tier_subcommands?.read_only ?? [];
     if (!readOnly.length) err('Your Browser\'s Read-only level lists what it may run (runtime.tier_subcommands.read_only, ruling 34)');
-    const acts = ['click', 'fill', 'type', 'press', 'evaluate', 'navigate', 'open', 'goto', 'upload', 'download', 'cookies', 'storage', 'close', 'daemon', 'mcp', 'hover', 'drag', 'select', 'focus', 'blur', 'wheel', 'scroll-to', 'reload', 'navigate-back', 'navigate-forward', 'record', 'video', 'cooperate', 'step', 'plan', 'recipe', 'dialog', 'operation', 'emulate', 'window', 'request-help', 'debug', 'sync', 'update', 'install-skill'];
+    const acts = ['click', 'fill', 'type', 'press', 'evaluate', 'navigate', 'open', 'goto', 'upload', 'download', 'cookies', 'storage', 'close', 'daemon', 'mcp', 'hover', 'drag', 'select', 'focus', 'blur', 'wheel', 'scroll-to', 'reload', 'navigate-back', 'navigate-forward', 'eval', 'js', 'back', 'forward', 'scroll', 'browser', 'record', 'video', 'cooperate', 'step', 'plan', 'recipe', 'dialog', 'operation', 'emulate', 'window', 'request-help', 'debug', 'sync', 'update', 'install-skill'];
     for (const prefix of readOnly) if (acts.includes(prefix[0]) || (prefix[0] === 'tab' && prefix[1] !== 'list')) err(`Read-only may not run ${JSON.stringify(prefix)}: it acts`);
     if (m.profiles?.multi_profile !== true || m.profiles?.config_dir_scope !== 'per_machine') err('Your Browser pairs another browser as another profile, all on one bsk service per machine: multi_profile true, config_dir_scope per_machine');
     if (m.category !== 'web_media_design' || m.subcategory !== 'web') err('Your Browser sits on Web, Media & Design, Web');
     if (m.runtime?.execution_locality !== 'local_host_only' || m.runtime?.proxy_allowed !== false || m.runtime?.per_machine !== true) err('Your Browser is one machine\'s browser: local_host_only, proxy_allowed false, per_machine true');
     if (m.runtime?.env_overrides?.BSK_AUTO_UPDATE !== 'off') err('bsk updates itself unless BSK_AUTO_UPDATE=off');
-    for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
+    for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local'], ['browser']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
+    // One bsk service holds every profile's sessions: no call names
+    // another's browser or scope, ends them all, or lists their ids
+    // (AUDIT.md, "Sessions across profiles").
+    for (const [flag, subcommand] of [['--browser'], ['--scope'], ['--all', ['session', 'stop']], ['--all', ['close']], ['--json', ['status']]]) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.tier && deepEqual(f.subcommand ?? null, subcommand ?? null))) err(`Your Browser must block ${flag} on ${subcommand ? subcommand.join(' ') : 'every call'}: it reaches another profile's sessions`);
+    for (const words of [['session', 'list'], ['logs'], ['ledger']]) {
+      if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}: it names every profile's sessions`);
+      for (const prefix of readOnly) if (words.every((word, i) => prefix[i] === word)) err(`Read-only may not run ${JSON.stringify(prefix)}: it names every profile's sessions`);
+    }
+    // One recording for the machine, and `record stop` names no browser or
+    // session: both are blocked until upstream tells them apart.
+    if (!has(m.runtime?.blocked_subcommands, ['record'])) err('Your Browser must block ["record"]: record stop ends any profile\'s recording and is given its trace');
+    if (m.profiles?.session_scope_env !== 'BSK_SCOPE') err('Your Browser keeps each profile\'s sessions under its own name: profiles.session_scope_env BSK_SCOPE');
+    const bound = (m.profiles?.arg_bindings ?? []).map((b) => [b.subcommand.join(' '), b.flag, b.field, b.unless_flag ?? null]);
+    const binds = [['session start', null], ['open', null], ['recipe run', '--session'], ...['status', 'stop', 'save', 'list', 'discard'].map((sub) => [`video ${sub}`, null])].map(([sub, unless]) => [sub, '--browser', 'browser_id', unless]);
+    if (!deepEqual(bound, binds)) err(`Your Browser binds the profile's browser_id to --browser on every command that picks one: ${binds.map(([sub]) => sub).join(', ')}`);
     if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
     const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
     const CWS = 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi';
@@ -1147,6 +1173,8 @@ const POLICIES = {
     const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
     for (const flag of ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--h', '--port', '--por', '--po', '--p']) if (!flags.has(flag)) err(`Telegram must block ${flag} on every run (argparse reads it as --transport, --host or --port)`);
     for (const prefix of ['/', '~', '.', '\\']) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`Telegram must block words starting ${JSON.stringify(prefix)}: a positional word becomes a file root`);
+    // singleton.py locks each session under Path.home(), whatever XDG_STATE_HOME says: macOS's sandbox lets a held session write there only in the profile's own home.
+    if (m.profiles?.isolate_home !== true) err('Telegram keeps its session locks in ~/.local/state/telegram-mcp/locks: profiles.isolate_home true, so a held session can write them on macOS too');
     // Two ways in: Pill's own sign-in first, and the pasted session string every profile from before it keeps.
     const ways = m.auth?.providers ?? [];
     if (!deepEqual(ways.map((w) => w.id), ['telegram_login', 'session_string']) || m.auth?.legacy_provider !== 'session_string') err('Telegram signs in with telegram_login, then session_string, which a profile from before them keeps: auth.legacy_provider "session_string"');
@@ -1199,8 +1227,8 @@ const POLICIES = {
     if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Flighty is the open-source flighty-mcp over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
     if (m.install?.strategy !== 'uv' || m.install?.package_spec !== 'pill-flighty-mcp') err('Flighty installs Pill\'s vetted PyPI mirror: install.strategy uv, install.package_spec "pill-flighty-mcp"');
     if (m.binary_name !== 'flighty-mcp' || m.runtime?.command !== 'flighty-mcp') err('Flighty runs flighty-mcp, never the wheel\'s flighty-token: binary_name and runtime.command "flighty-mcp"');
-    // 0.1.1 needs the system time zone database, which Windows lacks (no tzdata dependency).
-    if (!deepEqual(m.runtime?.os_support, ['macos', 'linux'])) err('Flighty 0.1.1 runs on macOS and Linux only: runtime.os_support ["macos", "linux"] (Windows has no time zone database without tzdata)');
+    // 0.3.0 needs the system time zone database, which Windows lacks (no tzdata dependency).
+    if (!deepEqual(m.runtime?.os_support, ['macos', 'linux'])) err('Flighty 0.3.0 runs on macOS and Linux only: runtime.os_support ["macos", "linux"] (Windows has no time zone database without tzdata)');
     if (!deepEqual(m.runtime?.args, ['--transport', 'stdio'])) err('Flighty pins runtime.args ["--transport", "stdio"]: no HTTP listener');
     const env = m.runtime?.env_overrides ?? {};
     for (const name of ['FLIGHTY_ALLOW_WRITES', 'FLIGHTY_ALLOW_ACCOUNT_DELETION', 'FLIGHTY_ALLOW_TELEMETRY']) if (env[name] !== 'false') err(`Flighty is read-only, never deletes the account and sends no app telemetry: env_overrides.${name} "false"`);
@@ -1709,9 +1737,10 @@ function legalPolicy({ group, read_only: reads, network }) {
 }
 for (const [folder, spec] of Object.entries(LEGAL)) POLICIES[`dev.pill.${folder}`] = legalPolicy(spec);
 
-// Downloads from a vendor's own release host rather than GitHub, by
-// integration: each was audited with the vendor's published sums or
-// signatures (see its AUDIT.md, which must name the host).
+// Downloads from somewhere other than a GitHub release of upstream_repo, by
+// integration: a vendor's own release host, audited with the vendor's
+// published sums or signatures (see its AUDIT.md, which must name the host),
+// or a mirror's GitHub releases, audited as its AUDIT.md says.
 const OFFICIAL_DOWNLOADS = {
   'dev.pill.aws': ['https://awscli.amazonaws.com/'],
   'dev.pill.docker': ['https://download.docker.com/'],
@@ -1726,6 +1755,9 @@ const OFFICIAL_DOWNLOADS = {
   // (`@stripe/link-cli@1.7.1`) holds a slash, so the address has one more
   // path part than the GitHub rule above reads.
   'dev.pill.stripe-link': ['https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%40'],
+  // Its Windows program alone: Pill's build of upstream's unchanged sources
+  // with the C runtime linked in (upstream's needs VCRUNTIME140.dll).
+  'dev.pill.your-browser': ['https://github.com/pill-tech/pill-browserskill/releases/download/'],
 };
 
 // A release of `upstream_repo` itself (owner/repo, lower case), or null.
@@ -1738,9 +1770,9 @@ function githubRepo(url) {
 // It is read exactly as it is written (a `..` or `%2e%2e` that a URL parser
 // folds away, a default port, upper-case host: all refused), carries no
 // user, port, query or fragment, and is either a GitHub release of the
-// manifest's own upstream_repo or under the vendor's own release address
-// this integration was audited with (OFFICIAL_DOWNLOADS), compared by
-// origin and path, never by text prefix.
+// manifest's own upstream_repo or under a release address this integration
+// was audited with (OFFICIAL_DOWNLOADS: the vendor's own host, or a mirror's
+// GitHub releases), compared by origin and path, never by text prefix.
 function downloadProblem(manifest, url) {
   let u;
   try {
@@ -1752,18 +1784,20 @@ function downloadProblem(manifest, url) {
   if (u.protocol !== 'https:') return 'is not https';
   if (u.username || u.password || u.port || u.search || u.hash) return 'carries a user name, a port, a query or a fragment';
   if (/%(2e|2f|5c)/i.test(u.pathname)) return 'has an encoded dot or slash in its path';
+  let other = null;
   if (u.origin === 'https://github.com') {
     const parts = u.pathname.split('/');
     if (parts.length === 7 && parts[3] === 'releases' && parts[4] === 'download' && parts[5] && parts[6]) {
       const repo = `${parts[1]}/${parts[2]}`.toLowerCase();
-      return repo === githubRepo(manifest.upstream_repo) ? null : `is a release of ${parts[1]}/${parts[2]}, not of its upstream_repo`;
+      if (repo === githubRepo(manifest.upstream_repo)) return null;
+      other = `is a release of ${parts[1]}/${parts[2]}, neither its upstream_repo nor a mirror this integration was audited with`;
     }
   }
   for (const prefix of OFFICIAL_DOWNLOADS[manifest.id] ?? []) {
     const p = new URL(prefix);
     if (u.origin === p.origin && u.pathname.startsWith(p.pathname)) return null;
   }
-  return "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
+  return other ?? "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
 }
 
 function hostOf(url) {
@@ -2469,7 +2503,7 @@ function shopifyTriggerProblems(t) {
   return out;
 }
 
-const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field'];
+const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field', 'text_format'];
 
 /** Every text in a trigger's `tool_args`, however deep; `names` gathers the arguments' own names. */
 function toolTexts(value, names = [], out = []) {
@@ -2599,6 +2633,7 @@ function toolTriggerProblems(m) {
     else if (lists.length && !lists.every((tools) => tools.includes(t.tool_name))) out.push(`${at}: tool_name ${t.tool_name} is not among read_only_tools: a trigger calls only what reads`);
     else if (!lists.length && writesByName(t.tool_name) && !AUDITED_READS.get(m.id)?.has(t.tool_name)) out.push(`${at}: tool_name ${t.tool_name} reads as one that changes something: a trigger calls only a tool that reads`);
     if (servers.length ? !servers.some((s) => s.id === t.server_id) : t.server_id !== undefined) out.push(`${at}: server_id names one of runtime.remote_mcp_servers, and only where there are several`);
+    if (mode === 'stdio_mcp' && (t.text_format ?? 'json') !== 'json') out.push(`${at}: text_format is json on a stdio_mcp: a machine on an older Pill reads no other`);
     if (!t.cursor_field && !t.dedupe_key && !t.diff_fields?.length) out.push(`${at}: an mcp_poll trigger needs cursor_field, dedupe_key or diff_fields`);
     const names = [];
     const texts = toolTexts(t.tool_args ?? {}, names);
@@ -2633,7 +2668,7 @@ const GROWTHBOOK_POLLED = [
 // The tools a trigger of each may poll, as its AUDIT.md (Triggers) read them: by name, by argument and by the shape of
 // the answer. `holds` says what else that audit rests on. None (`tools: []`): why nothing there can be polled yet.
 const AUDITED_POLLS = {
-  'dev.pill.linear': { tools: ['list_issues', 'get_issue', 'list_comments'] },
+  'dev.pill.linear': { tools: ['ListIssues', 'RetrieveEntities', 'QueryIssueActivity'], holds: (t) => t.text_format === 'indented' || 'reads answers that are no JSON: text_format "indented"' },
   'dev.pill.sentry': { tools: ['search_issues', 'get_issue_details'] },
   'dev.pill.jira': { tools: ['searchJiraIssuesUsingJql'], holds: (t) => t.items_path === 'issues.nodes' || 'reads its issues at items_path "issues.nodes"' },
   // One tool reads all of Stripe: only its event list is polled.
@@ -3153,7 +3188,7 @@ const MIRRORED_UPSTREAMS = {
   'dev.pill.flighty': {
     repo: 'swiftyspiffy/flighty-mcp',
     branch: 'main',
-    commit: '71e6c258e9485599c93b424d909f5642b1d7aee0',
+    commit: '9a013a393d3555d21d388ccb7a62bbae9e5d254e',
   },
 };
 
@@ -3162,12 +3197,15 @@ function repoOf(url) {
   return m?.[1] ?? null;
 }
 
-function releaseTagOf(install) {
-  const url = Object.values(install.download_urls ?? {})[0];
+function releaseTag(url) {
   // Everything between `download/` and the asset: a changesets tag
   // (`%40stripe/link-cli%401.7.1`) spans two path parts.
   const m = /\/releases\/download\/(.+)\/[^/]+$/.exec(url ?? '');
   return m ? decodeURIComponent(m[1]) : null;
+}
+
+function releaseTagOf(install) {
+  return releaseTag(Object.values(install.download_urls ?? {})[0]);
 }
 
 async function latestUpstream(m, http = request) {
@@ -3766,38 +3804,57 @@ async function releaseFiles(ctx, repo, tag) {
   return release.assets.map((a) => a.name);
 }
 
+// The GitHub release a pinned file is on: its own, which may be a mirror's
+// rather than upstream's. A vendor's own host has none, and is looked up in
+// upstream's repository.
+function releaseOf(m, url) {
+  const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//.exec(url ?? '')?.[1];
+  return repo ? { repo, tag: releaseTag(url) } : { repo: repoOf(m.upstream_repo), tag: null };
+}
+
 async function githubProvenance(m, ctx) {
   const install = m.install;
   const urls = Object.entries(install.download_urls ?? {});
-  const from = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//.exec(urls[0]?.[1] ?? '')?.[1] ?? null;
-  const repo = from ?? repoOf(m.upstream_repo);
+  const { repo } = releaseOf(m, urls[0]?.[1]);
   if (!repo) return { status: 'not_applicable', summary: `released on ${hostOf(urls[0]?.[1]) ?? 'no known host'}, not GitHub`, errors: [] };
   if (!urls.length) return { status: 'unknown', summary: 'no pinned files to look up', errors: ['install.download_urls is empty'] };
   const errors = [];
-  // A vendor's own host has no release file list to read.
-  let names = [];
-  if (from) {
-    try {
-      names = await releaseFiles(ctx, repo, releaseTagOf(install));
-    } catch (err) {
-      errors.push(err.message);
+  // Each release's file list, read once however many pinned files are on it.
+  const releases = new Map();
+  const releaseAt = async ({ repo: from, tag }) => {
+    const key = `${from}@${tag}`;
+    if (!releases.has(key)) {
+      // A vendor's own host has no release file list to read.
+      let names = [];
+      let unread = false;
+      if (tag) {
+        try {
+          names = await releaseFiles(ctx, from, tag);
+        } catch (err) {
+          errors.push(err.message);
+          unread = true;
+        }
+      }
+      const files = names.filter((n) => !SIDECAR.test(n));
+      releases.set(key, { unread, sidecarFiles: names.filter((n) => SIDECAR.test(n)).map((name) => ({ name, about: sidecarNames(name, files), sums: null })) });
     }
-  }
-  const unread = errors.length > 0;
-  const files = names.filter((n) => !SIDECAR.test(n));
-  const sidecarFiles = names.filter((n) => SIDECAR.test(n)).map((name) => ({ name, about: sidecarNames(name, files), sums: null }));
+    return releases.get(key);
+  };
   const assets = [];
   for (const [platform, url] of urls) {
+    const at = releaseOf(m, url);
+    const { unread, sidecarFiles } = await releaseAt(at);
     const sha256 = install.sha256?.[platform];
     const file = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
-    const a = /^[0-9a-f]{64}$/.test(sha256 ?? '') ? await assetAttestations(ctx, repo, sha256) : { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [`${platform} has no pinned SHA-256`] };
+    const problem = !at.repo ? `${platform} is on ${hostOf(url)}, with no GitHub repository to look it up in` : /^[0-9a-f]{64}$/.test(sha256 ?? '') ? null : `${platform} has no pinned SHA-256`;
+    const a = problem ? { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [problem] } : await assetAttestations(ctx, at.repo, sha256);
     const attested = a.predicate_types.some((t) => t.startsWith(SLSA_PROVENANCE));
     const sidecars = sidecarFiles.filter((x) => x.about.includes(file)).map((x) => x.name);
     // Read what no name settles, once for the release and only if it matters.
     if (!attested && !a.errors.length && !sidecars.length) {
       for (const x of sidecarFiles.filter((y) => !y.about.length)) {
         try {
-          x.sums ??= readSidecar(ctx, repo, releaseTagOf(install), x.name);
+          x.sums ??= readSidecar(ctx, at.repo, at.tag, x.name);
           if ((await x.sums).has(sha256)) sidecars.push(x.name);
         } catch (err) {
           a.errors.push(err.message);
@@ -3806,7 +3863,7 @@ async function githubProvenance(m, ctx) {
     }
     const status = attested ? 'attested' : a.errors.length ? 'unknown' : sidecars.length ? 'sigstore_asset' : unread ? 'unknown' : 'none';
     errors.push(...a.errors);
-    assets.push({ platform, file, sha256, status, attestations: a.attestations, predicate_types: a.predicate_types, workflows: a.workflows, signers: a.signers, issuers: a.issuers, sidecars });
+    assets.push({ platform, file, repo: at.repo, tag: at.tag, sha256, status, attestations: a.attestations, predicate_types: a.predicate_types, workflows: a.workflows, signers: a.signers, issuers: a.issuers, sidecars });
   }
   // The integration is as good as its worst pinned file.
   const count = (s) => assets.filter((a) => a.status === s).length;
@@ -4209,6 +4266,7 @@ async function selfTest() {
   ok(reservedAt('runtime.env_overrides', 'PILL_THREAD_ID') && reservedAt('runtime.env_overrides', 'pill_thread_id'), 'an override never forges the thread pill-node sets');
   ok(reservedAt('auth.secrets s', 'PILL_THREAD_ID'), 'a secret never takes the thread pill-node sets');
   ok(reservedAt('profiles.config_dir_env', 'PILL_THREAD_ID'), 'a config folder never takes the thread pill-node sets');
+  ok(envNames({ profiles: { session_scope_env: 'PILL_THREAD_ID' } }).some(([where, n]) => where === 'profiles.session_scope_env' && reservedAt(where, n)) && !reservedAt('profiles.session_scope_env', 'BSK_SCOPE'), 'a session scope takes no reserved variable');
   ok(!reservedAt('profiles.config_dir_env', 'BAKU_RUNTIME_DIR') && reservedAt('profiles.config_dir_env', 'XDG_CONFIG_HOME') && reservedAt('profiles.config_dir_env', 'GEM_HOME'), 'a config folder may be one the node isolates, nothing else it reserves');
   {
     const notes = JSON.parse(readFileSync(join(ROOT, 'apple-notes', 'pill-plugin.json'), 'utf8'));
@@ -4273,6 +4331,24 @@ async function selfTest() {
     ['windows claimed', (m) => { m.runtime.os_support = ['macos', 'linux', 'windows']; }],
     ['--transport open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transport'); }],
   ]) ok(flightyErrors(mutate).length > 0, `Flighty's policy refuses: ${what}`);
+  // Web Browser's policy passes the shipped manifest and catches each way
+  // back to the member's own Chrome.
+  const webBrowser = JSON.parse(readFileSync(join(ROOT, 'agent-browser', 'pill-plugin.json'), 'utf8'));
+  const webBrowserErrors = (mutate) => {
+    const m = structuredClone(webBrowser);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.agent-browser'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(webBrowserErrors(() => {}).length === 0, "Web Browser's policy passes the shipped manifest");
+  for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) {
+    const entry = (m) => m.runtime.blocked_flags.find((f) => f.flag === flag);
+    ok(webBrowserErrors((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); }).length === 1, `Web Browser's policy refuses ${flag} open`);
+    ok(webBrowserErrors((m) => { entry(m).tier = 'standard'; }).length === 1, `Web Browser's policy refuses ${flag} open at Admin`);
+    ok(webBrowserErrors((m) => { entry(m).subcommand = ['open']; }).length === 1, `Web Browser's policy refuses ${flag} blocked under one command alone`);
+  }
+  for (const word of ['connect', 'profiles', 'mcp']) ok(webBrowserErrors((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((words) => words[0] !== word); }).length === 1, `Web Browser's policy refuses ${word} open`);
   // Microsoft 365's policy passes the shipped manifest and catches each weakening.
   const m365 = JSON.parse(readFileSync(join(ROOT, 'microsoft-365', 'pill-plugin.json'), 'utf8'));
   const m365Errors = (mutate) => {
@@ -4396,7 +4472,7 @@ async function selfTest() {
   };
   const flightyOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
   await osvAdvisories([flightyOsv], osvMock);
-  ok(osvBodies.sort().join() === 'PyPI:flighty-mcp@0.1.1,PyPI:pill-flighty-mcp@0.1.1', `OSV is asked for both Flighty packages (${osvBodies.join()})`);
+  ok(osvBodies.sort().join() === 'PyPI:flighty-mcp@0.3.0,PyPI:pill-flighty-mcp@0.3.0', `OSV is asked for both Flighty packages (${osvBodies.join()})`);
   ok(flightyOsv.advisory.hits.map((h) => h.id).join() === 'PYSEC-FLIGHTY-1' && !flightyOsv.advisory.errors.length && flightyOsv.advisory.sources.join() === 'OSV', `an upstream OSV record is Flighty's (${JSON.stringify(flightyOsv.advisory)})`);
   const failedOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
   await osvAdvisories([failedOsv], async () => ({ ok: false, status: 503, json: null }));
@@ -4428,7 +4504,7 @@ async function selfTest() {
   ok(up.update === false && up.latest === audited.slice(0, 12) && up.source === `https://github.com/swiftyspiffy/flighty-mcp/commit/${audited}` && !up.error, `upstream at the audited commit is current (${JSON.stringify(up)})`);
   const moved = 'abcdef0123456789abcdef0123456789abcdef01';
   up = await latestUpstream(flighty, head(moved));
-  ok(up.update === true && up.latest === 'abcdef012345' && up.source === 'https://github.com/swiftyspiffy/flighty-mcp/compare/71e6c258e948...abcdef012345', `upstream that moved is an update (${JSON.stringify(up)})`);
+  ok(up.update === true && up.latest === 'abcdef012345' && up.source === 'https://github.com/swiftyspiffy/flighty-mcp/compare/9a013a393d35...abcdef012345', `upstream that moved is an update (${JSON.stringify(up)})`);
   for (const [what, http] of [
     ['HTTP 500', async () => ({ ok: false, status: 500, json: null })],
     ['no sha', async () => ({ ok: true, status: 200, json: {} })],
@@ -4675,6 +4751,8 @@ async function selfTest() {
     ['transport by env', (m) => { m.runtime.env_overrides.MCP_TRANSPORT = 'stdio'; }],
     ['an abbreviation open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transp'); }],
     ['a root prefix open', (m) => { m.runtime.blocked_arg_prefixes = ['~', '.', '\\']; }],
+    ['no home of its own', (m) => { delete m.profiles.isolate_home; }],
+    ['the person\'s own home', (m) => { m.profiles.isolate_home = false; }],
     ['positional args', (m) => { m.runtime.args = ['/']; }],
     ['no python-socks', (m) => { delete m.install.with; }],
     ['another python-socks', (m) => { m.install.with = ['python-socks==3.2.1']; }],
@@ -5071,6 +5149,19 @@ async function selfTest() {
     for (const scope of ['payments:read', 'timesheets:write', 'time-tracking:write', 'milestones:write', 'ic-payment-items:write', 'pay-and-bill:read', 'payment-statements:write', 'contracts:write', 'webhooks:write', 'tokens:write']) ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push(scope); }).some((x) => x.includes(scope)), `Deel never asks for ${scope}`);
     ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('time-off:write'); }).length > 0, "Deel's Read-only asks for *:read alone");
   }
+  // OpenBao's runs find no token kept on the machine, and keep none there.
+  {
+    const says = (change) => {
+      const m = JSON.parse(readFileSync(join(ROOT, 'openbao', 'pill-plugin.json'), 'utf8'));
+      change(m);
+      const out = [];
+      POLICIES[m.id](m, (why) => out.push(why));
+      return out;
+    };
+    ok(says(() => {}).length === 0, 'the shipped openbao manifest passes its policy');
+    ok(says((m) => { delete m.profiles.isolate_home; }).some((x) => x.includes('profiles.isolate_home')), "openbao: a run in the person's own HOME is caught");
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }).some((x) => x.includes('["login"]')), 'openbao: an agent signing in is caught');
+  }
   // The five hosting CLIs that sign in through the browser: each shipped
   // manifest passes its policy, and losing what keeps a profile's sign-in its
   // own, or lets an agent change it, fails it.
@@ -5229,6 +5320,67 @@ async function selfTest() {
   ok(downloadProblem(gh, 'https://github.com/cli/cli/releases/download/v2/../../../evil/x/releases/download/v1/y') !== null, 'a release path that folds elsewhere is refused');
   ok(downloadProblem({ id: 'dev.pill.helm' }, 'https://user@get.helm.sh/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh:8443/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh/helm.tar.gz?x=1') !== null, 'no user, port or query');
   ok(downloadProblem({ id: 'dev.pill.blender' }, 'https://get.helm.sh/helm.tar.gz') !== null, 'official hosts are per integration');
+  // A mirror's GitHub releases: the one audited for this integration alone.
+  const bsk = { id: 'dev.pill.your-browser', upstream_repo: 'https://github.com/Tencent/BrowserSkill' };
+  const bskZip = 'cli-v0.7.1-pill.1/bsk-v0.7.1-x86_64-pc-windows-msvc.zip';
+  const bskMirror = `https://github.com/pill-tech/pill-browserskill/releases/download/${bskZip}`;
+  ok(downloadProblem(bsk, bskMirror) === null, 'a release of the mirror it was audited with');
+  ok(downloadProblem(bsk, 'https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-apple-darwin.tar.gz') === null, 'a release of its own repo beside a mirror');
+  ok(downloadProblem(gh, bskMirror)?.includes('pill-tech/pill-browserskill'), "another integration's mirror is refused, by name");
+  for (const [what, url] of [
+    ['an unlisted repo', `https://github.com/evil/pill-browserskill/releases/download/${bskZip}`],
+    ['another repo of the same owner', `https://github.com/pill-tech/pill-browserskill-x/releases/download/${bskZip}`],
+    ['a path that folds out of the mirror', `https://github.com/pill-tech/pill-browserskill/releases/download/../../../../evil/x/releases/download/${bskZip}`],
+    ['an encoded slash in the mirror', 'https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.7.1-pill.1/..%2f..%2fx'],
+    ['a query on the mirror', `${bskMirror}?x=1`],
+    ['a file of the mirror outside its releases', 'https://github.com/pill-tech/pill-browserskill/raw/main/bsk.zip'],
+    ['the mirror over http', bskMirror.replace('https:', 'http:')],
+  ]) ok(downloadProblem(bsk, url) !== null, `${what} is refused`);
+  // The shipped manifest: Windows from the mirror (upstream's program there
+  // needs the Visual C++ Redistributable), every other platform from upstream.
+  const bskPath = join(ROOT, 'your-browser', 'pill-plugin.json');
+  if (existsSync(bskPath)) {
+    for (const [platform, url] of Object.entries(JSON.parse(readFileSync(bskPath, 'utf8')).install.download_urls)) {
+      const want = platform.startsWith('windows_') ? 'pill-tech/pill-browserskill' : 'Tencent/BrowserSkill';
+      ok(downloadProblem(bsk, url) === null && releaseOf(bsk, url).repo === want, `Your Browser's ${platform} program is a release of ${want} (${url})`);
+    }
+  }
+  // The Your Browser rule: the shipped manifest passes; each way back into
+  // another profile's sessions is caught.
+  if (existsSync(bskPath)) {
+    const shipped = JSON.parse(readFileSync(bskPath, 'utf8'));
+    const says = (m) => {
+      const out = [];
+      POLICIES['dev.pill.your-browser'](m, (why) => out.push(why));
+      return out;
+    };
+    ok(says(shipped).length === 0, `the shipped Your Browser manifest holds its rule: ${says(shipped).join('; ')}`);
+    const unflag = (flag, sub) => (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag || (f.subcommand ?? []).join(' ') !== sub); };
+    const unblock = (words) => (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((p) => p.join(' ') !== words); };
+    for (const [what, why, weaken] of [
+      ['a caller names a browser', 'must block --browser on every call', unflag('--browser', '')],
+      ['a caller names a scope', 'must block --scope on every call', unflag('--scope', '')],
+      ['a scope blocked at one level alone', 'must block --scope on every call', (m) => { m.runtime.blocked_flags.find((f) => f.flag === '--scope').tier = 'read_only'; }],
+      ['close --all', 'must block --all on close', unflag('--all', 'close')],
+      ['session stop --all', 'must block --all on session stop', unflag('--all', 'session stop')],
+      ['status --json', 'must block --json on status', unflag('--json', 'status')],
+      ['session list', 'must block ["session","list"]', unblock('session list')],
+      ['logs', 'must block ["logs"]', unblock('logs')],
+      ['ledger', 'must block ["ledger"]', unblock('ledger')],
+      ['ledger blocked in part', 'must block ["ledger"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'ledger' ? ['ledger', 'status'] : p)); }],
+      ['Read-only ledger status', 'Read-only may not run ["ledger","status"]', (m) => { m.runtime.tier_subcommands.read_only.push(['ledger', 'status']); }],
+      ['record', 'must block ["record"]', unblock('record')],
+      ...['start', 'stop'].map((sub) => [`only record ${sub} blocked`, 'must block ["record"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'record' ? ['record', sub] : p)); }]),
+      ['one scope for every profile', 'session_scope_env BSK_SCOPE', (m) => { delete m.profiles.session_scope_env; }],
+      ['a video command left unbound', 'on every command that picks one', (m) => { m.profiles.arg_bindings = m.profiles.arg_bindings.filter((b) => b.subcommand.join(' ') !== 'video list'); }],
+      ["open's binding let go by a flag", 'on every command that picks one', (m) => { m.profiles.arg_bindings.find((b) => b.subcommand[0] === 'open').unless_flag = '--session'; }],
+      ...['eval', 'js', 'back', 'forward', 'scroll', 'browser'].map((word) => [`Read-only ${word}`, `Read-only may not run ["${word}"]`, (m) => { m.runtime.tier_subcommands.read_only.push([word]); }]),
+    ]) {
+      const m = JSON.parse(JSON.stringify(shipped));
+      weaken(m);
+      ok(says(m).some((said) => said.includes(why)), `Your Browser: ${what} is refused (${says(m).join('; ') || 'nothing said'})`);
+    }
+  }
   // The ElevenLabs rule: the shipped manifest passes; each weakening is caught.
   const elevenPath = join(ROOT, 'elevenlabs', 'pill-plugin.json');
   if (existsSync(elevenPath)) {
@@ -5721,11 +5873,14 @@ async function selfTest() {
     const ask = { kind: 'mcp_poll', id: 'a.b', tool_name: 'list_items', dedupe_key: 'id', tool_args: { q: '{param:q}' }, params: { q: { type: 'string', description: 'x' } } };
     const asks = (mode, over = {}, more = {}) => toolTriggerProblems({ runtime: { mode, ...more.runtime }, auth: more.auth, triggers: [{ ...ask, ...over }] });
     for (const mode of ['stdio_mcp', 'remote_mcp']) ok(asks(mode).length === 0, `an mcp_poll on ${mode} passes: ${asks(mode).join('; ')}`);
+    ok(asks('remote_mcp', { text_format: 'indented' }).length === 0 && asks('stdio_mcp', { text_format: 'json' }).length === 0, 'a text format whoever polls it knows passes');
     ok(toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, command_args: ['x'] }] }).length === 0, 'a poll on a cli passes');
     for (const [what, got, words] of [
       ['on a cli', asks('cli'), 'runtime.mode is cli'],
       ['a poll on an MCP server', toolTriggerProblems({ runtime: { mode: 'remote_mcp' }, triggers: [poll] }), 'runs no command'],
       ['a tool field on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, tool_name: 'x' }] }), "mcp_poll trigger's alone"],
+      ['a text format on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, text_format: 'json' }] }), "mcp_poll trigger's alone"],
+      ['a text format a machine may not know', asks('stdio_mcp', { text_format: 'indented' }), 'text_format is json on a stdio_mcp'],
       ['a command', asks('stdio_mcp', { command_args: ['x'] }), 'takes no command_args'],
       ['no tool', asks('stdio_mcp', { tool_name: undefined }), 'needs tool_name'],
       ['a tool that writes', asks('stdio_mcp', { tool_name: 'send_message' }), 'changes something'],
@@ -6396,6 +6551,25 @@ async function selfTest() {
     const vendor = () => gh({ download_urls: { linux_x86_64: 'https://get.example.com/tool.tar.gz' }, sha256: { linux_x86_64: SHA } });
     p = await look(vendor(), github(listed(bundle(slsa))));
     ok(p.status === 'attested' && p.repo === 'o/tool', "a vendor's download is looked up in its GitHub repository");
+    // A mirror beside upstream: each file is looked up on its own release.
+    const mirrorAt = 'https://github.com/m/tool-mirror/releases/download/v1.0.0-m.1/';
+    const mixed = () => gh({ download_urls: { linux_x86_64: `${at}tool-linux.tar.gz`, linux_arm64: `${at}tool-arm.tar.gz`, windows_x86_64: `${mirrorAt}tool-win.zip` }, sha256: { linux_x86_64: SHA, linux_arm64: 'c'.repeat(64), windows_x86_64: SHA2 } });
+    const two = ({ upstream = ['tool-linux.tar.gz', 'tool-arm.tar.gz'], mirror = () => yes([{ tag_name: 'v1.0.0-m.1', assets: [{ name: 'tool-win.zip' }] }]), attest = () => no(404) } = {}) => async (url) => {
+      asked.push(url);
+      if (url.includes('/attestations/')) return attest(url);
+      if (url.startsWith('https://api.github.com/repos/m/tool-mirror/releases')) return mirror(url);
+      return url.startsWith('https://api.github.com/repos/o/tool/releases?') ? yes([{ tag_name: 'v1.0.0', assets: upstream.map((name) => ({ name })) }]) : no(500);
+    };
+    const on = (platform) => p.assets.find((a) => a.platform === platform);
+    asked = [];
+    p = await look(mixed(), two({ attest: (url) => (url.includes(`/repos/m/tool-mirror/attestations/sha256:${SHA2}`) ? yes({ attestations: [{ bundle: bundle(slsa, [SHA2]) }] }) : no(404)) }));
+    ok(p.status === 'none' && p.summary.startsWith('1/3 files') && p.assets.map((a) => a.status).join() === 'none,none,attested' && !p.errors.length, `a mirror's attestation counts for its own file alone (${JSON.stringify(p)})`);
+    ok(on('windows_x86_64').repo === 'm/tool-mirror' && on('windows_x86_64').tag === 'v1.0.0-m.1' && on('linux_arm64').repo === 'o/tool' && on('linux_arm64').tag === 'v1.0.0' && p.repo === 'o/tool', 'each file says the release it is on');
+    ok(asked.filter((u) => u.includes('/releases')).length === 2 && asked.filter((u) => u.includes('/repos/m/tool-mirror/attestations/')).length === 1, `each release is read once (${asked.join(' ')})`);
+    p = await look(mixed(), two({ upstream: ['tool-linux.tar.gz', 'tool-arm.tar.gz', 'checksums.txt.sigstore.json'] }));
+    ok(p.assets.map((a) => a.status).join() === 'sigstore_asset,sigstore_asset,none', `upstream's checksum signature never covers a mirror's file (${JSON.stringify(p.assets)})`);
+    p = await look(mixed(), two({ mirror: () => no(500) }));
+    ok(p.status === 'unknown' && p.assets.map((a) => a.status).join() === 'none,none,unknown', `an unread mirror leaves only its own file unknown (${JSON.stringify(p.assets)})`);
     const lab = vendor();
     lab.manifest.upstream_repo = 'https://gitlab.com/o/tool';
     ok((await look(lab, down)).status === 'not_applicable', 'a release outside GitHub has no GitHub attestations to ask for');

@@ -22,6 +22,8 @@ import FallbackCard from "../FallbackCard";
 import { hubFeaturesSaid, hubSupportsPrCardActions, prCardHidden } from "./prFeature";
 import { newestOf, notePrSnapshot } from "./prStore";
 import { isPullRequestMediaType, parsePullRequestSnapshot, prDeltas, refusalWords, type MergeMethod, type PrAction, type PullRequestSnapshotV1 } from "./prTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./pr-card.css";
 
 /** The most of a snapshot read: a hundred files, sixty checks and thirty reviews are well under it. */
@@ -36,10 +38,10 @@ function useSnapshot(url: () => string): () => Read {
     const b = bytes();
     if (b.s === "wait") return { s: "wait" };
     // As a build's details are (`ReleaseAdapter`): anything this long was never made as one.
-    if (b.s === "big" || b.s === "stopped") return { s: "no", why: "This pull request's details couldn't be read" };
+    if (b.s === "big" || b.s === "stopped") return { s: "no", why: t("deliverables.pr.unreadable") };
     if (b.s === "no") return { s: "no", why: b.why };
     const snap = parsePullRequestSnapshot(b.bytes);
-    return snap ? { s: "ok", snap } : { s: "no", why: "This pull request's details couldn't be read" };
+    return snap ? { s: "ok", snap } : { s: "no", why: t("deliverables.pr.unreadable") };
   });
 }
 
@@ -152,7 +154,7 @@ function PullRequestView(props: DeliverableAdapterProps): JSX.Element {
 /** The card's stand-in while its snapshot is read: the bars the surface shows while a file opens. */
 function PrWait(): JSX.Element {
   return (
-    <div class="dlv-state fpr-wait" role="status" aria-label="Opening">
+    <div class="dlv-state fpr-wait" role="status" aria-label={t("deliverables.pr.opening")}>
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />

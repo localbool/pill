@@ -349,7 +349,7 @@ fn profile_var(name: &str) -> Result<(), RunnerError> {
 ///    profile or secret variable, refused otherwise),
 /// 2. the zero-telemetry baseline (a manifest's equal `"true"` kept),
 /// 3. the profile's isolation (`XDG_*`, `config_dir_env`,
-///    `profile_env_var`), its own Git config (`GIT_CONFIG_GLOBAL`), its
+///    `profile_env_var`), its `session_scope_env`, its own Git config (`GIT_CONFIG_GLOBAL`), its
 ///    `extra_dir_envs` folders, its `file_envs` files (only their folders
 ///    made: the file is the tool's to write), its `seed_files` variables,
 ///    and flags,
@@ -426,6 +426,14 @@ pub fn resolve_profile_env(manifest: &IntegrationManifest, profiles_root: &Path,
         profile_var(name)?;
         env.insert(name.clone(), path_text(&profile_dir));
     }
+    // The name its calls' sessions go under in a service profiles share.
+    if let Some(name) = &profiles.session_scope_env {
+        profile_var(name)?;
+        if env.contains_key(name) {
+            return Err(RunnerError::Invalid(format!("profiles.session_scope_env {name} is already set for the profile")));
+        }
+        env.insert(name.clone(), format!("pill.{}.{}", manifest.id, profile));
+    }
     // Git's global config is the profile's own, whatever `HOME` is
     // (`#11803`): a tool that runs `git` never reads or writes the person's
     // `~/.gitconfig`. The manifest may never name it (`DANGEROUS_ENV`).
@@ -496,7 +504,7 @@ pub fn resolve_profile_env(manifest: &IntegrationManifest, profiles_root: &Path,
     }
 
     let declared = manifest.secret_envs();
-    let profile_vars: BTreeSet<&String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).chain(profiles.extra_dir_envs.keys()).chain(profiles.file_envs.keys()).chain(seeded.into_keys()).collect();
+    let profile_vars: BTreeSet<&String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).chain(profiles.session_scope_env.iter()).chain(profiles.extra_dir_envs.keys()).chain(profiles.file_envs.keys()).chain(seeded.into_keys()).collect();
     let mut secret_names = BTreeSet::new();
     for (name, value) in secrets {
         if !env_name().is_match(name) {
@@ -680,6 +688,13 @@ pub fn blocked_flag<'a>(blocked: &'a [BlockedFlag], argv: &[String]) -> Option<&
 /// (`-- sync --webhook x` under Go's `flag`), or may follow a flag
 /// `runtime.args` ends with. A file named like a flag is passed as
 /// `./-L`, which is never read as one.
+///
+/// Whitespace around a word hides no flag either: `" --webhook"`,
+/// `"\t-L"` and `"--webhook "` are refused as their trimmed selves are, since
+/// some parsers trim each word first (`urfave/cli` v3); a list item given as
+/// a value (`"\n- fix it"`) is no flag. Subcommands
+/// ([`check_blocked_subcommands`]) and the other caller-word rules read a
+/// word the same way.
 ///
 /// Not seen: a CLI's own abbreviations of long flags (`--web` for
 /// `--webhook`), `@file` response files, a flag set through the

@@ -12,9 +12,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+/** A source in English; `say` is the toast's name for `t`, which is its card there. */
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 const css = read("design/unified.css");
 const T = await load("kit/toastModel");
 const { letterIs } = await load("shell/shortcuts");
@@ -302,7 +304,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(src, /offsetHeight/, "unscaled heights");
   assert.match(src, /new ResizeObserver\(/, "a card that grows (Details, a morph) lays the deck out again");
   assert.match(src, /const rawTy = front - h \* scale \+ n \* PEEK;/, "each card's foot 10px under the one in front");
-  assert.match(src, /Clear all \(\{live\(\)\.length\}\)/);
+  assert.match(src, /\{`Clear all \(\$\{live\(\)\.length\}\)`\}/);
   assert.match(src, /role="region"\s+aria-label="Notifications"/);
   assert.match(src, /aria-label="Dismiss"/);
   assert.match(src, /if \(e\.key === "Escape" && !e\.isComposing\) \{\s*if \(!host\?\.contains\(document\.activeElement\)\) return;/, "Escape only from inside the toasts: the page keeps its own (P2-1)");
@@ -769,6 +771,7 @@ test("an open ask under a toast that stays: the ask starts clear of the deck, th
   assert.match(ruleOf(view, ".bd .main.akv[data-ask]"), /--akv-lead:calc\(12px \+ 32px \+ 16px\)/);
   assert.match(view, /@media \(any-hover:none\),\(pointer:coarse\)\{\.bd \.main\.akv\[data-ask\]\{--akv-lead:calc\(12px \+ 44px \+ 16px\)\}\}/);
   assert.match(ruleOf(view, 'html[data-u-at="phone"] .bd .main.akv[data-ask]'), /--akv-lead:calc\(50px \+ 16px\)/);
+  assert.match(view, /html\[data-u-at="phone"\] \.bd \.main\.akv\[data-ask\]>\.pgh\[data-trail=stacked\]~:is\(\.akv-a,\.akv-ld,\.akv-nf\)\{--akv-lead:calc\(78px \+ 16px\)\}/, "a phone's bar with a trail over its title: its own height");
   // No nav row over the ask on a desktop or an iPad (its own Back gone beside the sidebar's, #40091 P2-3): the pane's 12px.
   assert.match(view, /\.bd \.app\.r27:not\(\.phn,\.popout\)>\.main\.akv\[data-ask\]:not\(:has\([^)]*\.akv-end\),[^)]*\)\)\{--akv-lead:12px\}/);
   // The deck that stays keeps its place under the bar, with a dismissal's toast in front of it too: unified.css never
@@ -1005,7 +1008,7 @@ test("P2-2: a batch's Details list five rows at most, then how many more; the li
   assert.equal(v.more, 7);
   assert.deepEqual(T.detailsShown(rows.slice(0, 3)), { shown: rows.slice(0, 3), more: 0 });
   const src = read("kit/Toast.tsx");
-  assert.match(src, /<For each=\{view\(\)\.shown\}>[\s\S]*?<li class="u-toast-det-row u-toast-det-more">and \{view\(\)\.more\} more<\/li>/);
+  assert.match(src, /<For each=\{view\(\)\.shown\}>[\s\S]*?<li class="u-toast-det-row u-toast-det-more">\{`and \$\{view\(\)\.more\} more`\}<\/li>/);
 });
 
 test("M14: past four parts, those still asked come first; four or fewer keep their order", () => {

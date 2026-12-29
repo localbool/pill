@@ -12,6 +12,9 @@
 // catalog read (`integration.catalog` answers `{ entries, node_capabilities }`, read in `api.ts`, which also holds
 // `CatalogEntryWire` and `NodeCapabilities`); and the owner-only calls that answer in `done.output`.
 
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+
 /** A level, as the record names it (`CapabilityTier`). */
 export type Level = "read_only" | "standard" | "admin";
 export const LEVELS: readonly Level[] = ["read_only", "standard", "admin"];
@@ -108,16 +111,19 @@ export interface RawWay {
   extension_pair?: RawExtensionPair;
   account_from?: string;
   /**
-   * A hosted MCP server's own sign-in (`auth.remote_mcp_oauth`): the member's own client, where it pins its redirect, and
-   * what holds a Read-only grant to reading (left out: `tool_annotations`, the hub's default).
+   * A hosted MCP server's own sign-in (`auth.remote_mcp_oauth`): the member's own client, where it pins its redirect or
+   * has a loopback address of its own to fall back to, and what holds a Read-only grant to reading (left out:
+   * `tool_annotations`, the hub's default).
    */
-  remote_mcp_oauth?: { registration?: string; client_id?: string; redirect_uri?: string; read_only_enforcement?: "tool_annotations" | "oauth_scopes" | "both" };
+  remote_mcp_oauth?: { registration?: string; client_id?: string; redirect_uri?: string; fallback_redirect_uri?: string; read_only_enforcement?: "tool_annotations" | "oauth_scopes" | "both" };
   /** A hosted MCP server's API key (`auth.remote_mcp_api_key`): `allow_custom_host`, its server is the member's own. */
   remote_mcp_api_key?: { allow_custom_host?: boolean };
   /** `oauth_pkce`'s endpoints, as a plugin's own manifest gives them (the built-ins' roster says `hub_signin` instead). */
-  oauth?: { authorize_url?: string; discovery_url?: string; broker_url?: string; token_env?: string; client_id?: string; redirect?: string };
+  oauth?: { authorize_url?: string; discovery_url?: string; broker_url?: string; token_env?: string; client_id?: string; redirect?: string; fallback_redirect_uri?: string };
   /** The roster's word for `oauth.redirect`: `loopback` pins the pasted-back loopback address, `broker` is Pill's own client (`oauth.broker_url`). */
   oauth_redirect?: string;
+  /** The roster's word for `oauth.fallback_redirect_uri`. */
+  oauth_fallback?: string;
   login_args?: string[];
   /** `oauth_pkce`: the program waits for the code its page shows (`gcloud`); the member pastes it into the live sign-in. */
   login_stdin_code?: boolean;
@@ -242,8 +248,11 @@ export interface RawManifest {
 
 export interface Category {
   id: CategoryId;
+  /** As the app says it. */
   name: string;
-  groups: Array<{ id: string; name: string }>;
+  /** In English, whatever the app speaks: a search finds it by either. */
+  en: string;
+  groups: Array<{ id: string; name: string; en: string }>;
 }
 
 export interface Trigger {
@@ -465,6 +474,8 @@ export interface PluginRuns {
   remote_mcp_url?: string;
   /** Every address of several servers behind one sign-in, each sent it; none for one server. */
   remote_mcp_servers?: string[];
+  /** What the manifest gives each setup field a hosted server's address names; none from a hub that does not say it. */
+  remote_mcp_values?: PluginSetupValue[];
   /** Variables set on every run. */
   env_overrides: Record<string, string>;
   /** Variables a way in sets on every run of its own profiles, by the way's id. Their names are in `extra_envs` too. */
@@ -509,6 +520,13 @@ export interface PluginEgressPort {
   security: string;
 }
 
+/** What a manifest gives one setup field an address or a client names in braces: the only choices (`chosen`), or what fills it in. */
+export interface PluginSetupValue {
+  name: string;
+  chosen: boolean;
+  values: string[];
+}
+
 /** What a plugin's manifest sets of one browser sign-in, as written (never a secret); each left out where it is. */
 export interface PluginSignIn {
   /** The way in it belongs to, where there are several. */
@@ -523,8 +541,8 @@ export interface PluginSignIn {
   token_url?: string;
   /** Where a device sign-in's token is sent as it is signed out. */
   revoke_url?: string;
-  /** What the manifest gives each setup field named above: the only choices (`chosen`), or what fills it in. */
-  setup_values: { name: string; chosen: boolean; values: string[] }[];
+  /** What the manifest gives each setup field named above. */
+  setup_values: PluginSetupValue[];
   /** Added to the address the sign-in opens. */
   extra_params: Record<string, string>;
   /** The scopes asked for: one entry for every level (no `level`), or one a level; of none, the server's default, or whatever a hosted one lists. */
@@ -541,6 +559,8 @@ export interface PluginSignIn {
   /** Read-only is refused where the server does not say what it granted. */
   require_granted_scope: boolean;
   token_audiences: string[];
+  /** The hosts a hosted one may use besides the server's own (a `*.` as written); none from a hub that does not say it. */
+  sign_in_hosts?: string[];
 }
 
 /** A member's own plugin, as the area lists it. */
@@ -632,10 +652,10 @@ export type PairStep = "open_store" | "start" | "test" | "revoke" | "cancel";
  * approval") is said in the row's second line or on its page (`Health.status`, `Health.why`), never as the state itself.
  */
 export const STATUS_WORD = {
-  connected: "Connected",
-  attention: "Needs attention",
-  disconnected: "Disconnected",
-} as const;
+  get connected(): string { return t("settingsInline.types.connected"); },
+  get attention(): string { return t("settingsInline.types.attention"); },
+  get disconnected(): string { return t("settingsInline.types.disconnected"); },
+};
 export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
 
 /**
@@ -643,10 +663,10 @@ export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
  * has left the catalog (`REMOVED`), and one made before its integration was held back from it (`UNLISTED`). No integration
  * the catalog offers ever says either.
  */
-export const RETIRED_WORD = "Retired";
-export const UNLISTED_WORD = "Unlisted";
+export const RETIRED_WORD = (): string => t("settingsInline.types.retired");
+export const UNLISTED_WORD = (): string => t("settingsInline.types.unlisted");
 
-/** A labelled fact a page draws as a row of its own: "Last seen", "12 minutes ago". */
+/** A labelled fact a page draws as a row of its own: "Last seen", "12 min ago". */
 export interface Fact {
   name: string;
   value: string;
@@ -656,7 +676,7 @@ export interface Fact {
 /** A connection's or a plugin's state (section 4): one of the three words, whether it is a fault, why, and its fix. */
 export interface Health {
   /** One of the three (or `RETIRED_WORD`, `UNLISTED_WORD`); "" only where there is no connection to speak of. */
-  word: StatusWord | typeof RETIRED_WORD | typeof UNLISTED_WORD | "";
+  word: StatusWord;
   fault: boolean;
   why: string;
   /** One short line a page keeps under Status, where the word and the rows leave the member asking why. */

@@ -2,6 +2,7 @@
 // project and never anywhere else, never sent: the member reads it above the composer, adds their words and presses
 // Send. The bridge has already held the brief to its keys and caps (`sidebar-pages/bridge.ts`).
 
+import { inEnglish } from "../deliverables/inEnglish";
 import type { Brief } from "../route";
 import type { DiscussBrief } from "../sidebar-pages/types";
 import { titleOf, type ViewRow } from "./model";
@@ -10,7 +11,7 @@ import { titleOf, type ViewRow } from "./model";
 export function viewDiscussion(v: Pick<ViewRow, "project" | "title" | "slug" | "deliverable" | "wiki_page">, b: DiscussBrief): Brief {
   return {
     project: v.project ?? null,
-    kind: b.kind ?? titleOf(v),
+    kind: b.kind ?? titleOf(v, inEnglish),
     ...(b.subject ? { subject: b.subject } : {}),
     title: b.title,
     facts: (b.facts ?? []).map(([k, val]) => [k, val] as [string, string]),

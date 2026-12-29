@@ -20,8 +20,10 @@ import { createSignal, untrack } from "solid-js";
 import type { VaultPolicy, VaultSource } from "@pill/sync";
 import { plainWords } from "../shell/refusals";
 import type { Wrote } from "./Form";
-import { NO_LINE, lineUp } from "./vaultParts";
+import { noLine, lineUp } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** Something kept in the workspace's row, as the copy has it, and that row's own revision: the two come together. */
 export interface RowAt<S> {
@@ -64,7 +66,7 @@ function writesOf<S, C>(apply: (now: S, change: C) => S) {
     },
     /** Makes `edit` to the row `read` reads, sent by `out`: true once the hub took it, else why not, in plain words. */
     make(id: string, read: () => RowAt<S> | null, edit: (now: S) => C, out: (change: C) => ReturnType<typeof vaultSend>["answer"], fallback: string): Promise<Wrote> {
-      if (!lineUp()) return Promise.resolve(NO_LINE);
+      if (!lineUp()) return Promise.resolve(noLine());
       const l = lineOf(id);
       l.waiting.push(edit);
       touch();
@@ -78,7 +80,7 @@ function writesOf<S, C>(apply: (now: S, change: C) => S) {
           l.taken.push({ change, rev: Number((a as { rev?: unknown }).rev) || 0 });
           return true;
         } catch {
-          return "Couldn't reach your hub. Try again.";
+          return t("settingsInline.settings.couldntReachHubTryAgain");
         } finally {
           l.waiting.splice(l.waiting.indexOf(edit), 1);
           touch();
@@ -105,7 +107,7 @@ const sources = writesOf<VaultSource, SourcePatch>((now, patch) => ({ ...now, ..
 export const sourceAhead = (at: RowAt<VaultSource>): VaultSource => sources.ahead(at.row.id, at);
 
 /** Makes `edit` to the source `read` reads: true once the hub took it, else why not, in plain words. */
-export function editSource(read: () => RowAt<VaultSource> | null, edit: SourceEdit, fallback = "Not saved"): Promise<Wrote> {
+export function editSource(read: () => RowAt<VaultSource> | null, edit: SourceEdit, fallback = t("settingsInline.settings.notSaved")): Promise<Wrote> {
   const id = untrack(read)?.row.id;
   if (!id) return Promise.resolve(fallback);
   return sources.make(id, read, edit, (patch) => vaultSend("vault.source_update", { id, ...patch }).answer, fallback);
@@ -129,7 +131,7 @@ const policies = writesOf<PolicyStand, VaultPolicy>((now, next) => (next.clear ?
 export const policyAhead = (secret: string, at: RowAt<PolicyStand>): PolicyStand => policies.ahead(secret, at);
 
 /** Makes `edit` to the policy of `secret` that `read` reads: true once the hub took it, else why not, in plain words. */
-export const editPolicy = (secret: string, read: () => RowAt<PolicyStand> | null, edit: PolicyEdit, fallback = "Not saved"): Promise<Wrote> =>
+export const editPolicy = (secret: string, read: () => RowAt<PolicyStand> | null, edit: PolicyEdit, fallback = t("settingsInline.settings.notSaved")): Promise<Wrote> =>
   policies.make(secret, read, (now) => edit(now.policy), (next) => vaultSend("secret.set_policy", next as unknown as Record<string, unknown>).answer, fallback);
 
 /** A source just connected, until its row is in: its page opens on it at once, and is not yet one that is not found. */

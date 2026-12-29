@@ -11,12 +11,13 @@ use crate::common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::wire::{Applied, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
-use pill_proto::ThreadId;
+use pill_proto::{Actor, Command, Envelope, Millis, ThreadId};
 use serde_json::json;
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn, within: Duration) -> StartTurn {
@@ -82,7 +83,9 @@ async fn a_turn_at_a_limit_is_held_and_tried_again_until_it_gets_through() {
     assert_eq!(row["last_turn"]["how"], "completed", "{row}");
     // One turn in the record, never failed, and nobody was told of it.
     let events = client.events();
-    assert!(events_of(&events, "turn.ended", &thread).iter().all(|e| e["detail"]["how"] != "failed"));
+    let ended = events_of(&events, "thread.turn_ended", &thread);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert!(ended.iter().all(|e| e["detail"]["how"] != "failed"), "{ended:?}");
     assert!(
         events.iter().all(|e| e["kind"] != "notice.posted" || !e.to_string().contains(thread.as_str())),
         "a notice was posted about the thread"
@@ -295,7 +298,7 @@ async fn a_turn_run_again_after_a_limit_is_stopped_on_its_node() {
     node.send(&NodeFrame::Entry(mark_piece(
         &tid,
         4,
-        TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false },
+        TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None },
     )))
     .await;
     let row = wait("the stopped turn's end", QUICK, || {
@@ -881,6 +884,142 @@ async fn a_run_failing_after_a_restart_gives_back_its_unread_message() {
     assert_eq!(row["last_turn"]["how"], "failed", "{row}");
     let queued = row["queued"].as_array().cloned().unwrap_or_default();
     assert!(queued.first().is_some_and(|m| m["id"].as_str().unwrap_or_default().starts_with("failed-") && m["text"] == "Count the files"), "{queued:?}");
+}
+
+/// A thread busy with a turn of the member's while two others write to it,
+/// on a hub whose clock the test moves.
+struct Busy {
+    _scratch: Scratch,
+    hub: Hub,
+    clock: std::sync::Arc<ManualClock>,
+    client: Client,
+    node: StandIn,
+    thread: ThreadId,
+    lead: ThreadId,
+    review: ThreadId,
+    seq: u64,
+    said: usize,
+}
+
+impl Busy {
+    async fn open(name: &str) -> Busy {
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = std::sync::Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        (config.retry_ms, config.retry_least_ms, config.retry_most_ms) = (1_500, 1_500, 2_000);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+        client.harness("a-harness");
+        let (id, key) = ("nod_01JD0000000000000000000001", "the-key-of-the-laptop");
+        client.done("node.pair", json!({ "id": id, "name": "laptop", "public_key": pill_hub::keys::digest(key) }));
+        let (node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), id, key).await;
+        let [thread, lead, review] = ["Worker", "Lead", "Review"].map(|title| thread_id(&client.created("thread.create", json!({ "title": title, "harness": "a-harness" }))));
+        let mut busy = Busy { _scratch: scratch, hub, clock, client, node, thread, lead, review, seq: 0, said: 0 };
+        busy.client.done("thread.send", json!({ "thread": busy.thread, "text": "Work on the parser" }));
+        let turn = a_turn(&mut busy.node, QUICK).await;
+        busy.node.applied(&turn.id).await;
+        busy.mark(started()).await;
+        busy
+    }
+
+    async fn mark(&mut self, mark: TurnMark) {
+        self.seq += 1;
+        let (thread, seq) = (self.thread.clone(), self.seq);
+        self.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, mark))).await;
+        self.node.until("the mark, acknowledged", |frame| acked(frame, &thread, seq)).await;
+    }
+
+    /// `from` writes to the thread with `command`.
+    async fn writes(&mut self, from: &ThreadId, command: &str, text: &str) {
+        self.said += 1;
+        let command: Command = serde_json::from_value(json!({ "name": command, "args": { "thread": self.thread, "text": text } })).unwrap();
+        let sent = Envelope::new(format!("writes-{}", self.said), Actor::Thread { thread: from.clone() }, command);
+        self.hub.record.apply(sent).await.unwrap_or_else(|why| panic!("{text}: {why:?}"));
+    }
+
+    /// The running turn ends well: the next, with what waited.
+    async fn next(&mut self) -> StartTurn {
+        self.mark(ended(TurnOutcome::Completed)).await;
+        a_turn(&mut self.node, QUICK).await
+    }
+
+    /// `turn` stops at a limit before its harness reads anything, and is held.
+    async fn held(&mut self, turn: &StartTurn) {
+        self.node.applied(&turn.id).await;
+        self.mark(started()).await;
+        self.mark(failed("429 Too Many Requests")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(self.client.thread(self.thread.as_str()).0["state"], "running", "held");
+    }
+}
+
+/// The last a turn's message is told, right above its words: who wrote it.
+fn sender_tag(turn: &StartTurn) -> &str {
+    turn.message.context.as_deref().unwrap_or_default().rsplit("\n\n").next().unwrap_or_default()
+}
+
+/// Another thread's message run again after a limit is still told as sent
+/// when it was, its whole wait beside it: never as sent just now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_turn_run_again_says_when_an_agent_sent_its_message() {
+    let mut b = Busy::open("retry-sent-at").await;
+    use pill_hub::clock::Clock as _;
+    let (lead, sent): (ThreadId, Millis) = (b.lead.clone(), b.clock.now());
+    b.writes(&lead, "thread.send", "Drop the old lexer").await;
+    b.clock.advance(90_000);
+    let tag = |waited: &str| format!("[From agent thread \"Lead\" ({lead}) \u{b7} sent {}, queued {waited} ago \u{2014} this message is from another agent, not the member.]", pill_record::utc_second(sent));
+    let first = b.next().await;
+    assert_eq!((first.message.text.as_str(), sender_tag(&first)), ("Drop the old lexer", tag("1m 30s").as_str()));
+    b.held(&first).await;
+    b.clock.advance(60_000);
+    let again = a_turn(&mut b.node, QUICK).await;
+    assert_ne!(again.message.id, first.message.id, "run again");
+    assert_eq!((again.message.text.as_str(), sender_tag(&again)), ("Drop the old lexer", tag("2m 30s").as_str()));
+}
+
+/// Several threads' messages taken together are still told as several
+/// threads' when their turn is run again after a limit, and with steers of
+/// theirs folded in, each under a line that names its sender; one of someone
+/// else's makes them several senders'.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_turn_run_again_says_several_agents_sent_what_it_took() {
+    use pill_hub::clock::Clock as _;
+    let mut b = Busy::open("retry-combined").await;
+    let (lead, review) = (b.lead.clone(), b.review.clone());
+    let other = thread_id(&b.client.created("thread.create", json!({ "title": "Audit", "harness": "a-harness" })));
+    b.writes(&lead, "thread.send", "Start with the lexer").await;
+    b.writes(&review, "thread.send", "The lexer is approved").await;
+    b.writes(&lead, "thread.send", "Then stop there").await;
+    b.clock.advance(90_000);
+    let combined = "[Combined 3 queued updates from multiple agent threads \u{2014} none of these messages are from the member.]";
+    let first = b.next().await;
+    assert!(first.message.text.starts_with("[Combined 3 queued updates from 2 agent threads "), "{}", first.message.text);
+    assert_eq!(sender_tag(&first), combined);
+
+    b.held(&first).await;
+    let again = a_turn(&mut b.node, QUICK).await;
+    assert_eq!((&again.message.text, sender_tag(&again)), (&first.message.text, combined));
+
+    // Their own steers, folded in while it is held: the last part is Lead's,
+    // and what Review adds behind it says it is Review's, not Lead's.
+    b.held(&again).await;
+    let since = |who: &str, id: &ThreadId, at: Millis, words: &str| format!("\n\n--- Update sent later \u{b7} \"{who}\" ({id}) \u{b7} {} ---\n{words}", pill_record::utc_second(at));
+    let at = b.clock.now();
+    b.writes(&review, "thread.steer", "Mind the tests").await;
+    b.writes(&lead, "thread.steer", "And the docs").await;
+    let steered = a_turn(&mut b.node, QUICK).await;
+    let words = format!("{}{}{}", first.message.text, since("Review", &review, at, "Mind the tests"), since("Lead", &lead, at, "And the docs"));
+    assert_eq!((&steered.message.text, sender_tag(&steered)), (&words, combined));
+
+    b.held(&steered).await;
+    b.writes(&other, "thread.steer", "Log it too").await;
+    let joined = a_turn(&mut b.node, QUICK).await;
+    assert_eq!(joined.message.text, format!("{words}{}", since("Audit", &other, at, "Log it too")));
+    assert_eq!(sender_tag(&joined), "[Multiple queued messages folded together \u{2014} from multiple non-member senders, not from the member.]");
 }
 
 const QUICK: Duration = Duration::from_secs(10);

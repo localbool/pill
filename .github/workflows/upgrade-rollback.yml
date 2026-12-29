@@ -28,10 +28,17 @@
 #   crash mid-migration, a stall and a failed /healthz each put back to
 #   exactly the databases the old hub left), and its snapshot and restore
 #   (unit tests);
-# - pill-node's own update and rollback (pill/crates/node, a workspace of
-#   its own);
+# - pill-node's own update, cancel and rollback, and its guest image's fetch
+#   (pill/crates/node, a workspace of its own);
+# - the desktop app's self-update and its AppImage's swap (pill/desktop, a
+#   workspace of its own);
 # - the real pill-hub swapped under the real pill-watchdog, migrated, and a
 #   release that dies after it migrated put back (pill-hub upgrade).
+#
+# A release's SLSA provenance is held to on every surface that takes one (the
+# hub, the node, its guest image, the desktop app), and the check itself and
+# the rotation of Sigstore's root (pill-release slsa), all with
+# PILL_SLSA_VERIFY=enforce: what a build does once that is its default.
 #
 # Also run on changes to what it covers, and by hand.
 #
@@ -48,13 +55,13 @@
 # and always on the release tag (release.yml calls this workflow) and on
 # main.
 #
-# Cargo runs from pill/ (pill-node's step from pill/crates/node), as in
-# ci.yml, so pill/.cargo/config.toml applies: the bundled SQLite is built
-# with the flags pill.dev ships (no shared page cache, no memory counting),
-# and links go through pill/scripts/fast-link, which uses mold (installed
-# under Tools, as in ci.yml). Run from the repository root with
-# --manifest-path, cargo never reads that file; a change to it is run here
-# too.
+# Cargo runs from pill/ (pill-node's step from pill/crates/node, the desktop
+# app's from pill/desktop), as in ci.yml, so pill/.cargo/config.toml applies:
+# the bundled SQLite is built with the flags pill.dev ships (no shared page
+# cache, no memory counting), and links go through pill/scripts/fast-link,
+# which uses mold (installed under Tools, as in ci.yml). Run from the
+# repository root with --manifest-path, cargo never reads that file; a change
+# to it is run here too.
 
 name: upgrade-rollback
 
@@ -77,7 +84,9 @@ on:
       - "pill/crates/files/**"
       - "pill/crates/release/**"
       - "pill/crates/node/**"
+      - "pill/desktop/**"
       - "pill/crates/build_version.rs"
+      - "pill/crates/win_versioninfo.rs"
       - ".github/workflows/upgrade-rollback.yml"
       - ".github/workflows/release.yml"
   push:
@@ -97,7 +106,9 @@ on:
       - "pill/crates/files/**"
       - "pill/crates/release/**"
       - "pill/crates/node/**"
+      - "pill/desktop/**"
       - "pill/crates/build_version.rs"
+      - "pill/crates/win_versioninfo.rs"
       - ".github/workflows/upgrade-rollback.yml"
       - ".github/workflows/release.yml"
 
@@ -117,7 +128,7 @@ env:
   LANG: C.UTF-8
   LC_ALL: C.UTF-8
   # The toolchain release.yml builds with.
-  RUSTUP_TOOLCHAIN: "1.100.1"
+  RUSTUP_TOOLCHAIN: "1.101.0"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"
@@ -155,6 +166,11 @@ jobs:
           # The watchdog's stand-in hub reads and writes with Python's sqlite3.
           python3 -c 'import sqlite3, sys; print("python", sys.version.split()[0], "sqlite", sqlite3.sqlite_version)'
 
+      - name: Release SLSA provenance and Sigstore root rotation
+        env:
+          PILL_SLSA_VERIFY: enforce
+        run: cargo test --locked -p pill-release --test slsa
+
       - name: The record's schema steps
         run: cargo test --locked -p pill-record --test schema_versions --test migrate_progress
 
@@ -184,6 +200,14 @@ jobs:
       - name: The other databases' own steps
         run: cargo test --locked -p pill-hub --lib -- a_store_from_ a_token_table_from_before_sealing
 
+      # A release's files, and a node build a newer hub-only release carries,
+      # each held to its own release's provenance; and a newer Sigstore root
+      # taken with the release that brings it.
+      - name: The hub's hold on a release's SLSA provenance
+        env:
+          PILL_SLSA_VERIFY: enforce
+        run: "cargo test --locked -p pill-hub --lib -- release::tests::"
+
       - name: The watchdog's swap and rollback, on live databases
         run: cargo test --locked -p pill-watchdog --lib --test swap --test live_state_rollback
 
@@ -191,17 +215,38 @@ jobs:
       # there too); pill/.cargo/config.toml still applies from below pill/.
       - name: The node's update and rollback
         working-directory: pill/crates/node
-        run: cargo test --locked --test update
+        env:
+          PILL_SLSA_VERIFY: enforce
+        run: |
+          set -euo pipefail
+          cargo test --locked --test update --test update_cancel_resume
+          cargo test --locked --lib -- vm::fetch
+
+      # A workspace of its own too. tauri-build wants the sidecars and the web
+      # app in place: placeholders do.
+      - name: The desktop app's self-update, swap and SLSA provenance
+        env:
+          PILL_SLSA_VERIFY: enforce
+        run: |
+          set -euo pipefail
+          bash scripts/ci/apt-install.sh libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
+          bash desktop/scripts/placeholders.sh
+          (cd desktop && cargo test --locked --bin pill-desktop -- update:: appimage::)
 
       # The real pill-hub swapped under the real pill-watchdog: a signed
       # release found, rolled out, staged and self-checked; exit 76; the
       # snapshot; a real 14 -> 15 migration (a hub the test builds with
       # next-schema); and a release that dies after it migrated put back.
+      # The release is held to its build provenance strictly
+      # (PILL_SLSA_VERIFY=enforce), one of the two by a Sigstore whose keys
+      # changed since the hub was built.
       # The test signs with the test keys, so every build in it (the hub
       # under test and the one it builds) is given the test root at compile
       # time, whatever keys/root.json holds once the YubiKeys are enrolled.
       # Last, since the root it is given rebuilds what links pill-release.
       - name: The real hub and watchdog, swapped and rolled back
+        env:
+          PILL_SLSA_VERIFY: enforce
         run: |
           set -euo pipefail
           cargo build --locked -p pill-release

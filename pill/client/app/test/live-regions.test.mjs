@@ -184,7 +184,7 @@ test("the composer's setup notice is said by the announcer, and its button is no
     await app.run(`document.querySelector('.sub-setup .btn').click()`);
     await app.until(`location.hash === '#/settings/models' && document.querySelector('.us-page #us-t')?.textContent === 'Models'`, 15_000);
     // The sidebar header's Back: with somewhere to go back to, the list of areas has no Back of its own beside it.
-    await app.run(`document.querySelector('header.sh .sh-back').click()`);
+    await app.run(`__pillRoute.back()`);
     await app.until(`!document.querySelector('.us-page') && !location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
   } finally {
     await app.close();

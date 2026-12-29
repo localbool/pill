@@ -380,7 +380,7 @@ test("route: each move is said synchronously, before its screen is set, and the 
   assert.match(r, /function putUp\(next: Place, step: number, at = cursor\): void \{[\s\S]*?navigated\(parse\(shown\), next, \{ step, at \}\);\s*show\(next\);\s*\}/, "a step, the browser's or the app's: said, then set");
   assert.match(r, /putUp\(next, was \+ step - on, on\);\s*uaTransition = false;\s*landed\(\);/, "the browser's lands with its screen");
   assert.match(r, /traversedAt = Date\.now\(\);\s*putUp\(parse\(to\), cursor \+ by - on, on\);\s*\}[\s\S]*?history\.go\(by\);/, "RC3: the app's own puts its screen up before the history is asked to step");
-  assert.match(r, /navigated\(place\(\), next, \{ back: true \}\);\s*show\(next\);/, "closeTo over a flow pops");
+  assert.match(r, /navigated\(place\(\), next, \{ back: true, at: on \}\);\s*show\(next\);/, "closeTo over a flow pops");
   assert.match(r, /if \(\(swiped \|\| drawn\) && dir === "pop"\) dir = "none";/, "a swipe's Back, or the browser's own, is not played twice");
   assert.match(r, /isRoot\(from\), toRoot: isRoot\(to\)/, "the dock's peers");
   assert.doesNotMatch(r, /setTimeout\([^)]*navigated/, "never delayed");
@@ -395,11 +395,306 @@ test("swipe back: marked committed right before its Back (cleared if it went now
 test("App and main: the phone's observer on the frame; the transitions' styles before no-focus-outline", () => {
   const app = source("App.tsx");
   // Told of every move: what comes up where nothing slides (Wave N9d-2), then the phone's slide.
-  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\);\s*\}\),\s*\);/);
+  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*\/\/[^\n]*\s*left: [^\n]+,\s*\}\);\s*\}\),\s*\);/);
   assert.match(app, /onSettled\(\(\) => startPressTint\(\)\);/);
   assert.match(app, /data-screen=\{hashOf\(\{ project: shownProject\(\), screen: shown\(\) \}\)\}/, "RC2: the frame says which screen it draws");
   const m = source("main.tsx");
   assert.ok(m.indexOf('import "./design/transitions.css";') > 0 && m.indexOf('import "./design/transitions.css";') < m.indexOf('import "./design/no-focus-outline.css";'));
+});
+
+test("the row a Back lights, tapped or swiped, is the thread's or the outcome's it left; never this list's Other for another project's, as each has that one id (Review 1 Minor 1, #79685)", () => {
+  const OTHER_OUTCOME = /export const OTHER_OUTCOME = "([^"]+)";/.exec(source("route.ts"))?.[1];
+  assert.ok(OTHER_OUTCOME);
+  assert.match(source("route.ts"), /export function isOtherOutcome\([^)]*\): boolean \{\s*return id === OTHER_OUTCOME;\s*\}/);
+  const isOtherOutcome = (id) => id === OTHER_OUTCOME;
+  // The app's own function, as written: this page has no app to ask.
+  const bridge = source("shell/BridgeRuntime.tsx");
+  const said = /export (function leftRowOf\(from: Place, to: Place\): string \| null \{[\s\S]*?\n\})/.exec(bridge)?.[1];
+  assert.ok(said, "BridgeRuntime.tsx says whose row it is");
+  const left = new Function("isOtherOutcome", `${ts.transpileModule(said, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return leftRowOf;`)(isOtherOutcome);
+  const at = (project, kind, id) => ({ project, screen: { kind, ...(id ? { id } : {}) } });
+  const list = (project) => at(project, "none");
+  const to = (from, project) => left(from, list(project));
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_a"), OTHER_OUTCOME, "its own project's Other");
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_b"), null, "another project's Other");
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), null), null, "nor on Home");
+  for (const project of ["prj_a", "prj_b"]) {
+    assert.equal(to(at("prj_a", "outcome", "out_1"), project), "out_1", "an outcome's id is its own");
+    assert.equal(to(at("prj_a", "thread", "thr_1"), project), "thr_1");
+    assert.equal(to(at("prj_a", "wiki"), project), null, "no row of its own");
+  }
+  // One answer for both: the tapped Back's slide, and the swipe's list under the finger.
+  assert.match(source("App.tsx"), /\n\s*left: leftRowOf\(from, to\),\n/);
+  assert.match(bridge, /export function swipeLeftRow\(\): string \| null \{\s*const to = backTarget\(\);\s*return to \? leftRowOf\(place\(\), to\) : null;\s*\}/);
+  assert.match(bridge, /installSwipeBack\(\{[^\n]*leftRow: swipeLeftRow \}\)/);
+});
+
+/** The list's rows as `lightLeftRow` asks for them: one row, `id`'s, and every selector asked. */
+function litRow(id) {
+  const row = { dataset: {} };
+  const asked = [];
+  return { row, asked, querySelector: (q) => (asked.push(q), q === `:scope > .col li[data-row-id="${id}"] > .row` ? row : null) };
+}
+
+test("lightLeftRow: lights the one row of the list with that id and puts it out again; nothing for no id or no row", () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v.replace(/"/g, '\\"') };
+  try {
+    const app = litRow("thr_1");
+    const out = T.lightLeftRow(app, "thr_1");
+    assert.deepEqual(app.row.dataset, { txLeft: "" });
+    out();
+    assert.deepEqual(app.row.dataset, {});
+    out();
+    assert.deepEqual(app.row.dataset, {}, "twice is once");
+    app.asked.length = 0;
+    for (const none of [null, undefined, ""]) T.lightLeftRow(app, none)();
+    assert.deepEqual(app.asked, [], "no id: the page is not even asked");
+    T.lightLeftRow(app, "thr_2")();
+    T.lightLeftRow(app, 'a"]b')();
+    assert.deepEqual(app.asked.at(-1), ':scope > .col li[data-row-id="a\\"]b"] > .row', "an id is never read as a selector");
+    assert.deepEqual(app.row.dataset, {});
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
+test("a tapped Back to the list lights its row until the list has landed, or the move is cut short; never over a screen that is no list", async () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v };
+  try {
+    for (const how of ["landed", "cut short", "no list"]) {
+      const f = phoneFrame();
+      try {
+        const { row, querySelector } = litRow("thr_1");
+        f.app.querySelector = querySelector;
+        f.app.parentElement = f.node("bd", { kids: [] });
+        f.app.screens = [f.node("th")];
+        T.playPhoneTransition("pop", f.app, { left: "thr_1" });
+        assert.deepEqual(row.dataset, {}, "not before the list is drawn");
+        queueMicrotask(() => f.draw("#/list", how === "no list" ? [f.node("main")] : [], how !== "no list"));
+        await turn();
+        assert.deepEqual(row.dataset, how === "no list" ? {} : { txLeft: "" }, how);
+        if (how === "cut short") T.cancelPhoneTransition();
+        else f.end();
+        assert.deepEqual(row.dataset, {}, `${how}: put out`);
+      } finally {
+        f.done();
+      }
+    }
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
+/** The pages of Settings whose name is given the keyboard, each by the step that does: an area's, and a project's. */
+const NAMED = { "an area's page": ["settings/Settings.tsx", "SettingsAt", "pagePath"], "a project's settings": ["settings/ProjectParts.tsx", "ProjectPage", "pid"] };
+
+/**
+ * The step of a page of Settings that gives its name the keyboard (`NAMED`), as written, with the asking they share
+ * (`settings/nameFocus.ts`), on a made-up page: `w.seen` says whether the name can take it now, `at()` what holds it, and
+ * `frame(ms)` plays one frame.
+ */
+function nameFocus(which, { inert = false } = {}) {
+  const [file, component, key] = NAMED[which];
+  const all = ts.createSourceFile(file, source(file), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const src = all.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === component);
+  assert.ok(src, component);
+  let apply = null;
+  let onFrame = null;
+  const look = (n) => {
+    if (ts.isCallExpression(n) && n.expression.getText() === "createEffect" && n.arguments[0]?.getText() === key) apply = n.arguments[1].getText();
+    if (ts.isVariableDeclaration(n) && n.name.getText() === "onFrame") onFrame = n.initializer.getText();
+    ts.forEachChild(n, look);
+  };
+  look(src);
+  assert.ok(apply && onFrame, `${component} gives its page's name the keyboard as its address changes`);
+  const js = (code) => ts.transpileModule(`(${code})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.replace(/^\s*"use strict";/, "").trim().replace(/;$/, "");
+  const el = (name, more = {}) => ({ name, isConnected: true, closest: () => null, contains: () => false, ...more });
+  const body = el("body");
+  const bar = el("bar");
+  const page = el("page", { querySelector: (q) => (q === ".u-bar" ? bar : null) });
+  const w = { t: 1000, seen: true, inert, overlay: false, active: body, asks: 0, frames: new Map(), last: 0 };
+  const heading = el("heading", {
+    closest: (q) => (q === ".us-page" || q === ".u-page" ? page : q === "[inert]" && w.inert ? page : null),
+    focus: () => (w.asks++, w.seen && !w.inert && (w.active = heading)),
+  });
+  const inside = new Set([heading, bar]);
+  page.contains = (e) => inside.has(e);
+  const inPage = (name) => {
+    const e = el(name);
+    inside.add(e);
+    return e;
+  };
+  bar.contains = (e) => e === heading;
+  const doc = { body, get activeElement() { return w.active; }, querySelector: () => (w.overlay ? el("overlay") : null) };
+  const shared = ts.transpileModule(source("settings/nameFocus.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "");
+  const made = new Function(
+    "document", "performance", "requestAnimationFrame", "cancelAnimationFrame", "openers", "openerOn", "heading",
+    `${shared}
+     let shownPath = null, asking = 0; const title = heading, pid = () => shownPath, queueMicrotask = (fn) => fn();
+     const onFrame = ${js(onFrame)}; const apply = ${js(apply)};
+     return { open: (at) => { ${key === "pid" ? "shownPath = at;" : ""} apply(at); }, leave: () => cancelAnimationFrame(asking), elsewhere: () => { shownPath = "other"; } };`,
+  )(doc, { now: () => w.t }, (fn) => (w.frames.set(++w.last, fn), w.last), (id) => void w.frames.delete(id), new Map(), () => null, heading);
+  const frame = (ms = 16) => {
+    w.t += ms;
+    const now = [...w.frames.values()];
+    w.frames.clear();
+    for (const fn of now) fn();
+  };
+  return { ...made, w, el, inPage, body, heading, frame, at: () => w.active.name, waiting: () => w.frames.size };
+}
+
+for (const which of Object.keys(NAMED)) test(`Settings, ${which}: one not to be seen yet as it is drawn (its code came in part way through a phone's slide) has its name given the keyboard as soon as it is (#80428 Minor 1)`, () => {
+  // Seen at once: asked for once, and no frame after it.
+  const plain = nameFocus(which);
+  plain.open("channels");
+  plain.frame();
+  assert.deepEqual([plain.at(), plain.w.asks, plain.waiting()], ["heading", 1, 0]);
+
+  const late = nameFocus(which);
+  late.w.seen = false;
+  late.open("channels");
+  for (let i = 0; i < 3; i++) late.frame();
+  assert.equal(late.at(), "body", "nobody has it while the page is not seen");
+  late.w.seen = true;
+  late.frame();
+  assert.deepEqual([late.at(), late.waiting()], ["heading", 0], "then the name has it, and no more is asked");
+
+  // From a control outside the page (a phone's own Back) that keeps it meanwhile: the name's all the same.
+  const from = nameFocus(which);
+  from.w.active = from.el("head's Back");
+  from.w.seen = false;
+  from.open("channels");
+  from.frame();
+  from.frame();
+  from.w.seen = true;
+  from.frame();
+  assert.equal(from.at(), "heading");
+});
+
+for (const which of Object.keys(NAMED)) test(`Settings, ${which}: the name asks for the keyboard no longer than a moment, and never takes it from where the member moved it, from an overlay, or for a page left (#80428 Minor 1)`, () => {
+  const held = (over) => {
+    const f = nameFocus(which, over);
+    f.w.seen = false;
+    f.open("channels");
+    f.frame();
+    f.frame();
+    assert.equal(f.waiting(), 1, "still asking");
+    return f;
+  };
+  const ends = (f, at, why) => {
+    const { asks } = f.w;
+    f.w.seen = true;
+    f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], [at, asks, 0], why);
+  };
+  const moved = held();
+  moved.w.active = moved.el("a field");
+  ends(moved, "a field", "moved elsewhere: theirs");
+  const over = held();
+  over.w.overlay = true;
+  ends(over, "body", "an overlay opened");
+  const other = held();
+  other.elsewhere();
+  ends(other, "body", "another page shown");
+  const gone = held();
+  gone.heading.isConnected = false;
+  ends(gone, "body", "the name off the page");
+  const left = held();
+  left.leave();
+  assert.equal(left.waiting(), 0, "the page left: no frame waits");
+  // Never for ever: a second and a half, or fifteen under an inert frame.
+  for (const [inert, least, most] of [[false, 1400, 1600], [true, 14_900, 15_100]]) {
+    const f = held({ inert });
+    const t0 = f.w.t;
+    while (f.waiting() && f.w.t - t0 < 30_000) f.frame();
+    assert.ok(f.w.t - t0 >= least && f.w.t - t0 <= most, `${inert ? "inert" : "unseen"}: ${f.w.t - t0}ms`);
+  }
+  const back = held({ inert: true });
+  for (let i = 0; i < 200; i++) back.frame();
+  Object.assign(back.w, { inert: false, seen: true });
+  back.frame();
+  assert.equal(back.at(), "heading", "3s under the first sync's screen, then the name has it");
+});
+
+test("Settings, a project's settings: an overlay open already as the page is drawn keeps the keyboard; once it closes the name takes it, wherever the overlay gave it back to (#81543 Minor 1)", () => {
+  const under = () => {
+    const f = nameFocus("a project's settings");
+    f.w.active = f.el("the overlay's field");
+    f.w.overlay = true;
+    f.open("prj_one");
+    for (let i = 0; i < 3; i++) f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["the overlay's field", 0, 1], "never asked for while it is open");
+    return f;
+  };
+  // Closed, it gives the keyboard back to what opened it (a menu's button), or to nothing.
+  for (const back of ["the menu's button", null]) {
+    const f = under();
+    f.w.overlay = false;
+    f.w.active = back ? f.el(back) : f.body;
+    f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["heading", 1, 0], `given back to ${back ?? "nothing"}`);
+  }
+  // Closed while the name cannot take it yet: a control the member moves to meanwhile is theirs.
+  const moved = under();
+  moved.w.overlay = false;
+  moved.w.seen = false;
+  moved.w.active = moved.el("the menu's button");
+  moved.frame();
+  assert.equal(moved.waiting(), 1);
+  moved.w.active = moved.el("a field");
+  moved.w.seen = true;
+  moved.frame();
+  assert.deepEqual([moved.at(), moved.waiting()], ["a field", 0]);
+  // A field of the page itself, drawn under the overlay, which the member closed by pressing there: theirs at once.
+  const pressed = under();
+  pressed.w.overlay = false;
+  pressed.w.active = pressed.inPage("the page's own field");
+  pressed.frame();
+  assert.deepEqual([pressed.at(), pressed.w.asks, pressed.waiting()], ["the page's own field", 0, 0]);
+  // Another opened after it closed ends the asking, as ever.
+  const again = under();
+  again.w.overlay = false;
+  again.w.seen = false;
+  again.frame();
+  again.w.overlay = true;
+  again.frame();
+  assert.equal(again.waiting(), 0);
+  // Left open however long, it keeps the keyboard, and the name's moment starts as it closes: long enough for a page not
+  // seen yet, and no longer than any other's.
+  const long = (seen) => {
+    const f = under();
+    for (let t = 0; t < 20_000; t += 16) f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["the overlay's field", 0, 1], "20s open: still waited for");
+    Object.assign(f.w, { overlay: false, active: f.el("the menu's button"), seen });
+    f.frame();
+    return f;
+  };
+  assert.deepEqual([long(true).at()], ["heading"], "closed after 20s: the name has it");
+  const late = long(false);
+  for (let t = 0; t < 1200; t += 16) late.frame();
+  assert.equal(late.waiting(), 1);
+  late.w.seen = true;
+  late.frame();
+  assert.equal(late.at(), "heading");
+  const never = long(false);
+  const t0 = never.w.t;
+  while (never.waiting() && never.w.t - t0 < 30_000) never.frame();
+  assert.ok(never.w.t - t0 >= 1400 && never.w.t - t0 <= 1600, `closed, and never to be seen: ${never.w.t - t0}ms`);
+  // One closed over an inert page has the longer while from then.
+  const inert = long(false);
+  inert.w.inert = true;
+  for (let t = 0; t < 10_000; t += 16) inert.frame();
+  assert.equal(inert.waiting(), 1);
+  Object.assign(inert.w, { inert: false, seen: true });
+  inert.frame();
+  assert.equal(inert.at(), "heading");
+});
+
+test("Settings: each page calls off the frame it waits for as it is taken away, and asks once a project, never at each of its row's updates", () => {
+  assert.match(source("settings/ProjectParts.tsx"), /const pid = createMemo\(id\);[\s\S]{0,400}onCleanup\(\(\) => asking && cancelAnimationFrame\(asking\)\);\s*createEffect\(pid, /);
+  assert.match(source("settings/Settings.tsx"), /onCleanup\(\(\) => \{\s*if \(asking\) cancelAnimationFrame\(asking\);/);
 });
 
 test("Inbox: the guard's measure reads true layout first (moves stopped), calls moved(), then the reflow commits in the same frame", () => {
@@ -1206,7 +1501,7 @@ test("Minor 1: a push to a screen with a dock, from one with none: the dock come
   }
 });
 
-test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone) gets on it, on the pane's own clock once that runs, and never before it is drawn", async () => {
+test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone) gets on it, on its sheet's own clock once that runs, never before it is drawn, and is seen a frame after", async () => {
   /** A push from a thread to a wiki page, sliding, its dock not up yet. */
   const sliding = async (f) => {
     f.played.length = 0;
@@ -1216,31 +1511,33 @@ test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone)
     T.playPhoneTransition("push", f.app);
     queueMicrotask(() => f.draw("#/wiki", [f.node("wiki")]));
     await turn();
-    const pane = f.played.find((a) => a.el === "wiki");
-    assert.ok(pane, "the pane slides");
+    assert.ok(f.played.some((a) => a.el === "wiki"), "the pane slides");
     assert.equal(f.app.dataset.txDock, "wait");
-    return pane;
+    return f.played.find((a) => a.el === "u-tx-plate");
   };
   const f = phoneFrame();
   try {
     const dock = f.node("dock");
     const on = () => f.played.filter((a) => a.el === "dock");
-    const pane = await sliding(f);
-    // Up, but the pane's clock is not running yet (a null start copied would leave the dock off the screen for good).
+    const sheet = await sliding(f);
+    // Up, but the sheet's clock is not running yet (a null start copied would leave the dock off the screen for good).
     f.app.docks = [dock];
     f.frame(8);
-    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before the pane's clock runs");
+    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before the sheet's clock runs");
     // Running, but the dock is not drawn (WebKit holds a move begun then where it first shows).
-    pane.startTime = 1016;
+    sheet.startTime = 1016;
     dock.drawn = false;
     f.frame(8);
     f.frame(100);
     assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before it is drawn");
     dock.drawn = true;
     f.frame(8);
-    assert.equal(f.app.dataset.txDock, "in");
     assert.deepEqual(movesOf(f, "dock"), [IN]);
-    assert.deepEqual([on()[0].startTime, on()[0].opts], [1016, pane.opts], "where the pane is by then: its clock, its time, its curve");
+    assert.deepEqual([on()[0].startTime, on()[0].opts], [1016, sheet.opts], "where the sheet is by then: its clock, its time, its curve");
+    // WebKit shows a move begun part way only from the page's next update: seen before that, the dock would stand still.
+    assert.equal(f.app.dataset.txDock, "wait", "its move is handed over before it is seen");
+    f.frame(8);
+    assert.equal(f.app.dataset.txDock, "in");
     assert.equal(f.queued(), 0, "looked for no more");
     f.frame(8);
     assert.equal(on().length, 1, "once");
@@ -1264,6 +1561,84 @@ test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone)
     assert.deepEqual([on().length, f.queued(), f.app.dataset.txDock], [0, 0, undefined]);
   } finally {
     f.done();
+  }
+});
+
+test("a pane swapped for another part way in (its screen's code came late) slides on from where its sheet is, seen a frame after; not one swapped once it is home, nor after a cancel", async () => {
+  const f = phoneFrame();
+  const was = globalThis.MutationObserver;
+  const heard = [];
+  globalThis.MutationObserver = class {
+    constructor(tell) { this.tell = tell; }
+    observe(on, what) { assert.deepEqual([on, what], [f.app, { childList: true }]); heard.push(this); }
+    disconnect() { this.gone = true; }
+  };
+  try {
+    /** A push onto the empty pane that stands in for a screen still on its way. */
+    const sliding = async () => {
+      f.played.length = 0;
+      const stand = f.node("stand-in", { isConnected: true });
+      f.app.screens = [f.node("th")];
+      f.app.dataset.screen = "#/t";
+      T.playPhoneTransition("push", f.app);
+      queueMicrotask(() => f.draw("#/wiki", [stand]));
+      await turn();
+      const sheet = f.played.find((a) => a.el === "u-tx-plate");
+      sheet.startTime = 1016;
+      return { stand, sheet, sees: heard.at(-1) };
+    };
+    const swap = (stand, to) => ((stand.isConnected = false), (f.app.screens = to ? [to] : []));
+
+    const { stand, sheet, sees } = await sliding();
+    // Something else in the frame changed (a layer, the dock): nothing begins again.
+    sees.tell();
+    assert.equal(movesOf(f, "stand-in").length, 1);
+    // The old one gone, the new one not in yet; then in.
+    swap(stand, null);
+    sees.tell();
+    const wiki = f.node("wiki", { isConnected: true });
+    swap(stand, wiki);
+    sees.tell();
+    assert.deepEqual(movesOf(f, "wiki"), [IN]);
+    const on = f.played.find((a) => a.el === "wiki");
+    assert.deepEqual([on.startTime, on.opts], [1016, sheet.opts], "where its sheet is by then: its clock, its time, its curve");
+    assert.equal(wiki.dataset.txIn, "wait", "not seen until its move is handed over: the sheet's own ground is");
+    f.frame(8);
+    assert.equal(wiki.dataset.txIn, "");
+    sees.tell();
+    assert.equal(movesOf(f, "wiki").length, 1, "once");
+    f.end();
+    assert.deepEqual([wiki.dataset.txIn, f.app.layers.length, T.phoneTransitionRunning(), sees.gone], [undefined, 0, false, true]);
+
+    // In before its sheet's clock runs: it waits for that clock, unseen, never on one of its own.
+    const early = await sliding();
+    early.sheet.startTime = null;
+    const soon = f.node("wiki", { isConnected: true });
+    swap(early.stand, soon);
+    early.sees.tell();
+    f.frame(8);
+    f.frame(8);
+    assert.equal(soon.dataset.txIn, "wait", "unseen while there is no clock to be on");
+    assert.deepEqual(movesOf(f, "wiki"), [], "nor begun: WebKit leaves a move already begun a frame behind, whatever start it is given");
+    early.sheet.startTime = 1048;
+    f.frame(8);
+    assert.deepEqual([f.played.find((a) => a.el === "wiki").startTime, soon.dataset.txIn], [1048, "wait"], "on its sheet's clock once that runs");
+    f.frame(8);
+    assert.equal(soon.dataset.txIn, "");
+    f.end();
+
+    // Cut short between the swap and the frame it is seen on: nothing is left on it.
+    const cut = await sliding();
+    const next = f.node("wiki", { isConnected: true });
+    swap(cut.stand, next);
+    cut.sees.tell();
+    T.cancelPhoneTransition();
+    f.frame(8);
+    assert.deepEqual([next.dataset.txIn, cut.sees.gone], [undefined, true]);
+  } finally {
+    f.done();
+    if (was) globalThis.MutationObserver = was;
+    else delete globalThis.MutationObserver;
   }
 });
 

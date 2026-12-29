@@ -15,9 +15,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { accountFields } from "../tools/gen-integrations-roster.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 const DIR = "settings/integrations";
 const FILES = ["SetupSheet", "SetupFields", "SetupKinds", "ExtensionPairSetup"].map((f) => `${DIR}/${f}.tsx`);
 const SHEET = source(`${DIR}/SetupSheet.tsx`);
@@ -164,6 +165,25 @@ test("addresses outside Pill open only in a new tab, only where they are https",
 
 // ------------------------------------------------------------------ QR (rulings 6) and a machine's settings (ruling 7)
 
+test("a code's page is said whole, as it is typed on another device, with nothing a person would not type", () => {
+  for (const [url, page] of [
+    ["https://github.com/login/device", "github.com/login/device"],
+    ["https://github.com/login/device/", "github.com/login/device"],
+    ["https://dash.cloudflare.com/oauth2/device/verify", "dash.cloudflare.com/oauth2/device/verify"],
+    ["https://device.sso.eu-central-1.amazonaws.com/?user_code=ABCD-EFGH", "device.sso.eu-central-1.amazonaws.com"],
+    // AWS's access portal keeps its code page behind the `#`: without it, the address opens the portal instead.
+    ["https://d-1234567890.awsapps.com/start/#/device?user_code=ABCD-EFGH", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/device", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/device/", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/?user_code=ABCD-EFGH", "d-1234567890.awsapps.com/start"],
+    ["https://vercel.com/oauth/device?user_code=ABCD-EFGH#x", "vercel.com/oauth/device"],
+    ["https://example.com:8443/activate", "example.com:8443/activate"],
+  ])
+    assert.equal(K.pageOf(url), page, url);
+  // Only what a press would open: never another scheme, never what is no address.
+  for (const bad of ["http://github.com/login/device", "javascript:alert(1)", "github.com/login/device", "", undefined]) assert.equal(K.pageOf(bad), "", String(bad));
+});
+
 test("a QR drawn in text is read back into modules, and a dark terminal's code is turned over", () => {
   const art = ["█▀▀█", "█▄▄█"].join("\n");
   // Its edge is all ink, so it was printed for a dark terminal: it is turned over.
@@ -212,8 +232,17 @@ test("#25712: what LocalKind draws while the tool is missing, and that only its 
   assert.doesNotMatch(effect, /installAndCheck|x\.install\(/, "never installed on open or on a switch of machine");
   assert.equal((body.match(/installAndCheck\(\)/g) ?? []).length, 1, "installAndCheck runs from the button alone");
   // Truthful structured values while it is missing, never "Not allowed yet" or the System Settings words.
-  for (const w of ['value="Not installed"', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "`Installing the tool for ${name} on ${x.hostName()}.`", '"its check did not pass"'])
+  for (const w of ['value={notFound() ? "Not found" : "Not installed"}', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "Installing the tool for {name} on {x.hostName()}.", '"its check did not pass"'])
     assert.ok(body.includes(w), w);
+  // "Not found" is the check after an install's alone: let go as the next install ends (never as it starts, under the line
+  // that still says so), the tool is found or another machine is chosen, so an install that failed reads "Not installed"
+  // (both seen: your-browser-unified-e2e).
+  assert.equal((body.match(/setNotFound\(true\)/g) ?? []).length, 1);
+  assert.match(body, /if \(o\.afterInstall\) \{\s*setNotFound\(true\);\s*x\.to\("failed", /);
+  assert.match(body, /if \(found\) setNotFound\(false\);/);
+  assert.match(body, /setInstalling\(true\);\s*setProbeError\(""\);/, "not as it starts");
+  assert.match(body, /setNotFound\(false\);\s*if \(err\) \{\s*setNotInstalled\(true\);/, "as it ends, either way");
+  assert.match(body, /setNotInstalled\(false\);\s*setNotFound\(false\);\s*setProbeError\(""\);\s*setAnswered\(false\);/, "another machine");
   assert.ok(body.includes('if (ready() || unknown() || notInstalled()) return "";'), "the rows and the button say it: no sentence under them, nor System Settings words, while it is missing");
 });
 
@@ -373,7 +402,7 @@ test("#25712 P1-1 C: a retry after a failed install keeps its check, and still m
     assert.equal(r.probes.length, 2, "the check after the install is not dropped by the stage turning idle");
     r.probes[1].done(NOT_THERE);
     await r.settle();
-    const still = "Dia Browser was installed, but still could not be found on MacBook.";
+    const still = "The tool for Dia Browser was installed, but still could not be found on MacBook.";
     assert.deepEqual(r.stages.at(-1), ["failed", still]);
     assert.equal(r.stages.filter(([, w]) => w === still).length, 1, "said once");
     await r.heartbeat();
@@ -425,6 +454,38 @@ test("#25712 P1-1 E: another machine mid-install starts over, drops the last one
     await r.settle();
     assert.ok(!r.act().disabled);
   });
+});
+
+test("installed and still not found: its permissions read Unchecked, through the next install, and Install first once that one fails", async () => {
+  let row;
+  globalThis.__wbsSeen = (t, p, kids) => void (t === SOLID.For && p?.each?.[0] === "automation" && (row = kids[0]));
+  try {
+    await onRig(async (r) => {
+      const said = () => {
+        let value;
+        const was = globalThis.__wbsSeen;
+        globalThis.__wbsSeen = (_, p) => void (p && "value" in p && (value = p.value));
+        row("automation");
+        globalThis.__wbsSeen = was;
+        return value;
+      };
+      await missing(r);
+      assert.equal(said(), "Install first", "never installed");
+      await r.press(r.act());
+      r.installs[0].done("");
+      await r.settle();
+      r.probes.at(-1).done(NOT_THERE);
+      await r.settle();
+      assert.equal(said(), "Unchecked", "installed, and not found: nothing to install first");
+      await r.press(r.act());
+      assert.equal(said(), "Unchecked", "while it installs again, under the line that says it was not found");
+      r.installs[1].done("Dia Browser could not be added to MacBook.");
+      await r.settle();
+      assert.equal(said(), "Install first", "that install failed");
+    });
+  } finally {
+    delete globalThis.__wbsSeen;
+  }
 });
 
 test("Review 2 m1: a check that failed for a reason of its own leaves a permission Unchecked; only macOS's refusal says Not allowed yet", async () => {
@@ -680,7 +741,7 @@ test("Wave 4C: only a press that has macOS ask waits for an answer; any other is
   const deps = { ...real, "solid-js": SOLID, "../../kit": { phone: () => false }, "../../kit/permission": PERMISSION, "../../features": { hasFeature: () => nativeNow }, "./api": { ownerStep: (a) => ownerStepNow(a), openPrivacyPane: (i, n, p) => openPaneNow(i, n, p) } };
   const { LocalKind } = await loadTsx(`${DIR}/SetupKinds`, deps, { patch });
   assert.equal(found, 1, "the line is found");
-  assert.match(KINDS, /<Wait label="Checking">\{`Checking \$\{x\.hostName\(\)\}\.`\}<\/Wait>\}>\s*<Wait label="Waiting">\{`Waiting for your answer on \$\{x\.hostName\(\)\}\.`\}/);
+  assert.match(KINDS, /<Wait label="Checking">Checking \{x\.hostName\(\)\}\.<\/Wait>\}>\s*<Wait label="Waiting">Waiting for your answer on \{x\.hostName\(\)\}\./);
   try {
     for (const native of [true, false])
       for (const [reason, press, waits] of [
@@ -960,7 +1021,7 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual([field.permissions.read_only.length, field.permissions.standard.length], [4, 8]);
   const picks = ({ read_only, standard }) => ({ label: "Give it these permissions", more: [], read_only, standard });
   assert.deepEqual(drawn(zoom), ["step", picks(field.permissions), "step"], "the app's page and its field, then its scopes as step 2");
-  assert.match(field.create_note, /http:\/\/127\.0\.0\.1:51138\/callback as its redirect URL .* the ones in step 2\.$/, "the address to add, whole, and where the scopes are");
+  assert.match(field.create_note, /the address Pill shows as its redirect URL .* the ones in step 3\.$/, "which address to add, and where the scopes are");
   // Under the guide, whose first step opens that page: no step of the fields' own, the scopes still listed.
   // The same where its app is made already, and the guide is not drawn.
   const bare = { ...zoom, fields: [{ ...field, create_url: undefined }] };
@@ -1123,7 +1184,7 @@ test("the frame's parts, title and words", () => {
   assert.equal(S.titleOf({ name: "Your Browser", kind: "extension_pair", more: true }), "Pair another browser");
   for (const w of ["Runs on", "Sign-in kept on", "Can do", "Profile name", "Set access", "Done", "Add a machine", "Your own threads can use it. Projects cannot until you give them access.", "Only threads on that machine can use it."])
     assert.ok(SHEET.includes(w), w);
-  assert.ok(SHEET.includes('needs ${needs(e)}${screen() ? " with a screen" : ""} that is connected. None is.'));
+  assert.ok(SHEET.includes('needs ${needs(e)} with a screen that is connected. None is.'));
 });
 
 test("a new profile's name, and what stops it", () => {
@@ -1188,7 +1249,7 @@ test("Ruling 36: the switch is offered from a remote thread only where the machi
   assert.match(SHEET, /const \[proxyPick, setProxyPick\] = createSignal<boolean \| null>\(null, \{ ownedWrite: true \}\);/);
   assert.match(SHEET, /const proxyOn = \(\) => proxyPick\(\) \?\? conn\(\)\?\.proxy_allowed !== false;/, "on by default");
   // Turned off: proxy_allowed false; left on: nothing written (setupEnd.ts `saveOthers`, driven in integrations-proxy-default.test.mjs).
-  assert.match(SHEET, /const w = await finishOthers\(ends, \{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}, \(\) => live\(my\)\);/);
+  assert.match(SHEET, /const w = await saveOthers\(\{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}\);/);
   assert.doesNotMatch(SHEET, /proxy_allowed: true \}\)/, "never a write of on that was not a flip");
   // #19691 N1: written, and said, only where the machine still holds calls from elsewhere in its own sandbox: a word
   // that turned to no while the sheet was open never lets others in.
@@ -1496,7 +1557,7 @@ test("NI-W4: a vault's sheet says it unlocks per lease in Inbox, as one fact, ne
   // Bitwarden's server, client_id and client_secret, OpenBao's address and namespace: the manifest's own inputs.
   assert.match(body, /const f = useInputs\(x, \{ onEnter: signIn \}\);/);
   // OpenBao's one-time verify token: sealed, `Not saved`, read once at the press and emptied before the sign-in runs.
-  assert.match(body, /Verify token \(optional\) <span class="u-chip">Not saved<\/span>/);
+  assert.match(body, /Verify token \(optional\)\{" "\}<span class="u-chip">Not saved<\/span>/);
   assert.match(body, /<SealedSecretField name=\{`Verify token for \$\{x\.entry\.name\}`\}/);
   assert.match(body, /onCleanup\(\(\) => verify\?\.clear\(false\)\)/);
   assert.ok(body.indexOf("verify?.clear(false);") < body.indexOf("void x.run("), "emptied before the sign-in runs");
@@ -1558,7 +1619,7 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   // from the catalog has no page: Close alone, and what is lost with no page named.
   assert.match(SHEET, /const gonePage = \(\) => settingsPathOf\(goneTo\(\)\)\.length > 0;/);
   assert.match(SHEET, /if \(!gonePage\(\)\) return lost;\s*switch \(c\) \{/);
-  assert.match(g, /if \(gonePage\(\) && !goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{close\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*\{`Open \$\{goneTo\(\)\.name\}`\}/);
+  assert.match(g, /if \(gonePage\(\) && !goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{close\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*Open \{goneTo\(\)\.name\}/);
   assert.match(g, /if \(!gonePage\(\) \|\| goneCase\(\) !== "move"\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
   assert.match(g, /<Btn kind="pri" onClick=\{showRunsOn\}>\s*Show machine\s*<\/Btn>/);
   assert.doesNotMatch(g.replace(/\/\/.*$/gm, ""), /openIntegrations\(|\bgo\(/, "no address written from the gone foot itself");
@@ -1567,16 +1628,19 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   assert.match(show, /close\(\);[\s\S]*document\.getElementById\("int-host"\)\?\.closest\("section"\)[\s\S]*scrollIntoView\(\{ block: "center" \}\)[\s\S]*select:not\(:disabled\), button:not\(:disabled\), \[role=switch\][\s\S]*\.focus\(/);
   assert.doesNotMatch(show, /go\(|openIntegrations\(/);
   // The body: why, in the kind's place; no way choice, list of ways, Runs on or what it says under it (M3).
-  assert.match(SHEET, /<Show when=\{gone\(\)\}>\s*<Note fault>\{goneSays\(\)\}<\/Note>\s*<\/Show>\s*(?:\{\/\*[^{}]*\*\/\}\s*)?<Show when=\{guide\(\)\}>\s*<SetupGuide [^>]*\/>\s*<\/Show>\s*<Show when=\{wayGone && !gone\(\)\}>\s*<Note>\{wayGone\}<\/Note>\s*<\/Show>\s*<Show when=\{stage\(\) !== "done" && !gone\(\) && !wayGone\}>\s*<For each=\{wayKey\(\)\}>/);
+  assert.match(SHEET, /<Show when=\{gone\(\)\}>\s*<Note fault>\{goneSays\(\)\}<\/Note>\s*<\/Show>\s*(?:\{\/\*[^{}]*\*\/\}\s*)?<Show when=\{guide\(\)\}>\s*<SetupGuide [^>]*\/>\s*<\/Show>\s*<Show when=\{wayGone\(\) && !gone\(\)\}>\s*<Note>\{wayGone\(\)\}<\/Note>\s*<\/Show>\s*<Show when=\{stage\(\) !== "done" && !gone\(\) && !wayGone\(\)\}>\s*<For each=\{wayKey\(\)\}>/);
   assert.match(SHEET, /const guide = \(\) => \(listing\(\) \|\| stage\(\) === "done" \|\| gone\(\)[^?]*\? "" : guideOnSheet\(/, "and goes with them");
   assert.match(SHEET, /<Show when=\{fault\(\) && !gone\(\)\}>/);
   assert.match(SHEET, /ways && !listing\(\) && idle\(\) && !gone\(\) \? \(\s*linkScoped \?[\s\S]*?<LinkScopes[\s\S]*?<WaysChoice/);
   assert.match(SHEET, /<Show when=\{listing\(\) && !gone\(\)\}>\s*<WaysList/);
-  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone && host\(\)\}>\s*<div class="um-int-setup-on">/);
-  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone && last\(\)\}>/);
+  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone\(\) && host\(\) && !keepsNone\(\)\}>\s*<div class="um-int-setup-on">/);
+  // CoinGecko and Kiwi, hosted with nothing to sign in to: never "with no sign-in", then where the sign-in is kept.
+  assert.match(SHEET, /const keepsNone = \(\) => e\.tier === "remote" && !profileSignsIn\(e, \{ provider: provider\(\) \}\);/);
+  for (const id of ["coingecko", "kiwi"]) assert.deepEqual([byId(id).tier, byId(id).auth], ["remote", "none"], id);
+  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone\(\) && last\(\)\}>/);
   // A profile whose way in this hub stopped offering: said the same way, with Close alone, and never for a new profile.
-  assert.match(SHEET, /const wayGone = again\?\.provider && !ways \? `\$\{again\.name\} signed in a way this Pill does not offer now\./);
-  assert.match(foot, /^const foot = \(\) => \{\s*ver\(\);\s*if \(wayGone\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
+  assert.match(SHEET, /const wayGone = \(\) => again\?\.provider && !ways \? `\$\{again\.name\} signed in a way this Pill does not offer now\./);
+  assert.match(foot, /^const foot = \(\) => \{\s*ver\(\);\s*if \(wayGone\(\)\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
 });
 
 test("Layer-4 (#22465, Review 1 M2, N4): focus is handed on when the switch or the sign-in goes, and why is said", () => {
@@ -1659,7 +1723,7 @@ test("#24889 N3: a picked machine gone mid-sheet is let go before rows are made;
   // (The take-back is `madeRows.ts`'s, given the sheet's own `host()`, read as each take-back begins.)
   assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
   assert.match(SHEET, /const ours = madeRows\(\{[^]*?\n\s+host: \(\) => host\(\),\n\s+\}\);/);
-  const made = readFileSync(resolve(SRC, "settings/integrations/madeRows.ts"), "utf8");
+  const made = asEnglish(readFileSync(resolve(SRC, "settings/integrations/madeRows.ts"), "utf8"), {}, AS_MARKUP);
   const undo = made.slice(made.indexOf("undo: () => {"), made.indexOf("takeBack: async"));
   assert.match(undo, /const at = d\.host\(\);/);
   // rowsMade is never set back: once made, the pick is never cleared under a retry or a take-back.
@@ -1719,9 +1783,9 @@ test("#38746 N4: no machine left to keep it (nowhere) mid-sheet is said as its n
   assert.match(fx, /if \(now === was\) return;\s*if \(now\) \{[^}]*\}\s*handOn\(\);/);
   assert.equal((SHEET.match(/let goneWas = 0;/g) ?? []).length, 1, "one effect, so nowhere and stranded never both say");
   // The note and what is said are one sentence, in one place; stranded's adds why first.
-  assert.match(SHEET, /const nowhereSays = \(\) => `\$\{e\.name\} needs \$\{needs\(e\)\}\$\{screen\(\) \? " with a screen" : ""\} that is connected\. None is\.`;/);
+  assert.match(SHEET, /const nowhereSays = \(\) => \(screen\(\) \? `\$\{e\.name\} needs \$\{needs\(e\)\} with a screen that is connected\. None is\.` : `\$\{e\.name\} needs \$\{needs\(e\)\} that is connected\. None is\.`\);/);
   assert.match(SHEET, /<Show when=\{nowhere\(\)\}>\s*<Note fault>\{nowhereSays\(\)\}<\/Note>/);
-  assert.equal((SHEET.match(/that is connected\. None is\./g) ?? []).length, 1);
+  assert.equal((SHEET.match(/that is connected\. None is\./g) ?? []).length, 2, "both in nowhereSays");
   assert.ok(SHEET.indexOf("const nowhereSays = ") < SHEET.indexOf("const goneSays = "), "declared before goneSays reads it");
   // handOn never takes a focus still in the sheet, nor moves it during a wait: safe on every change of the key.
   const h = SHEET.slice(SHEET.indexOf("const handOn = () =>"), SHEET.indexOf("let switchWas = false;"));
@@ -1792,7 +1856,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
   const { failureCopy } = await load(`${DIR}/failureCopy`);
   const { couldNotFinish } = await load(`${DIR}/remoteWords`);
   const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": { couldNotFinish } }, { tail: "export { OauthKind };" });
-  for (const [id, who, way] of [["whoop", "WHOOP", shipped("whoop").setup], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
+  for (const [id, who, way] of [["gcp", "Google Cloud", { flow: "oauth_pkce", login_args: ["login"] }], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
     let parts;
     let run;
     SOLID.createRoot((dispose) => {
@@ -1806,7 +1870,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
     // As the sheet reads each failure (`run`, then `words`): the program ended (its exit code or signal alone is left
     // out first), refused, crashed.
     const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
-    for (const reason of ["whoop-ai-mcp ended with exit code 1", "whoop-ai-mcp was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
+    for (const reason of ["gcloud ended with exit code 1", "gcloud was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
     for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
     assert.equal(said(""), unfinished);
     assert.equal(said("`login` failed: os error 111"), unfinished);
@@ -1887,6 +1951,7 @@ const FR = await loadTsx(
     "./profileWrites": await load(`${DIR}/profileWrites`),
     "./inFlight": await load(`${DIR}/inFlight`),
     "../../shell/refusals": await load("shell/refusals"),
+    "./sentence": await load(`${DIR}/sentence`),
     "./failureCopy": await load(`${DIR}/failureCopy`),
     "./remoteWords": await load(`${DIR}/remoteWords`),
     // Which way a sheet starts on, for real: a stand-in here would give an integration of one way a provider it has not.
@@ -2186,7 +2251,7 @@ test("#40777 Note a: the sheet's live region stays drawn while it says nothing, 
   // The column is the frame's `body()`, drawn in its own sheet or in Your Browser's (`embed`): either way its last child.
   assert.match(SHEET, /<Live text=\{said\(\)\} \/>\s*<\/div>\s*\);/);
   assert.match(SHEET, /foot=\{foot\(\)\}\s*>\s*\{body\(\)\}\s*<\/SheetShell>/);
-  const kit = readFileSync(resolve(SRC, "kit/States.tsx"), "utf8");
+  const kit = asEnglish(readFileSync(resolve(SRC, "kit/States.tsx"), "utf8"), {}, AS_MARKUP);
   assert.match(kit, /export function Live[\s\S]*?class="u-sr"[^>]*aria-live=/);
   // `.u-sr` is out of flow, so the region being drawn adds no gap to the column.
   const unified = readFileSync(resolve(SRC, "design/unified.css"), "utf8");
@@ -3064,7 +3129,7 @@ const WAYS = readdirSync(resolve(SRC, "../../../plugins/integrations"), { withFi
   .map((d) => [d.name, resolve(SRC, `../../../plugins/integrations/${d.name}/pill-plugin.json`)])
   .filter(([, file]) => existsSync(file))
   .flatMap(([id, file]) => {
-    const m = JSON.parse(readFileSync(file, "utf8"));
+    const m = JSON.parse(asEnglish(readFileSync(file, "utf8"), {}, AS_MARKUP));
     const ways = m.auth?.providers ?? [m.auth ?? {}];
     return ways.map((way) => ({ at: way.id ? `${id} (${way.id})` : id, tiers: m.runtime?.capability_tiers ?? [], way, runtime: m.runtime ?? {} }));
   });
@@ -3171,8 +3236,7 @@ test("Read-only is put in words only where something holds it to reading", () =>
   const holds = ({ way, runtime }) =>
     runtime.mode !== "cli" || !!runtime.tier_subcommands?.read_only || !!runtime.tier_runtime?.read_only || !!way.oauth?.scopes || (way.secrets ?? []).some((s) => s.permissions?.read_only);
   const loose = WAYS.filter((w) => w.tiers.includes("read_only") && w.tiers.includes("admin") && !holds(w));
-  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], ["agent-browser", "alibaba-cloud", "docker", "helm", "opentofu", "resend", "wp-cli"]);
-  for (const { at, way } of loose) assert.equal(way.permissions?.read_only, undefined, `${at}: nothing holds Read-only to these words`);
+  assert.deepEqual([...new Set(loose.map((w) => w.at.split(" ")[0]))], []);
   // Held by its key alone, which Pill cannot check: it says what a key that is not read-only lets it do.
   const byKey = WAYS.filter(({ tiers, way, runtime }) => tiers.includes("read_only") && tiers.includes("admin") && runtime.mode === "cli" && !runtime.tier_subcommands?.read_only && !runtime.tier_runtime?.read_only && way.permissions?.read_only);
   assert.deepEqual(byKey.map((w) => w.at), ["digitalocean", "hetzner-cloud", "huggingface", "linode", "proxmox", "sanity"]);
@@ -3479,6 +3543,101 @@ test("a token that did not work, then the browser instead: a new profile takes t
   }
 });
 
+// ------------------------------------------------------------------ after the sign-in answers: its writes (#61423)
+
+/** Fly.io's token from a remote thread, "Other machines" turned off: `over` answers the hub's calls a test is about. */
+async function tokenSignIn(over, fn) {
+  const ok = { ok: true, output: {} };
+  const ended = [];
+  let n = 0;
+  const hub = {
+    ...Object.fromEntries(["install", "updateConnection", "disconnect", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest"].map((name) => [name, () => ok])),
+    connect: () => ({ ok: true, output: { id: "icn_1" } }),
+    profileAdd: () => ({ ok: true, output: { id: `ipf_${++n}` } }),
+    ...over,
+  };
+  await onFrame(
+    async (r) => {
+      r.toggle.onChange(false);
+      await r.settle();
+      const token = (account) => r.sheet.run({ secrets: () => ({ TOKEN: "made-up" }), clear: () => {}, account: () => account, fail: () => "It did not sign in." });
+      /** The foot's Try again, where it offers one. */
+      const again = () => {
+        r.seen.length = 0;
+        r.sheet.foot();
+        return r.seen.find((x) => x.kids[0] === "Try again")?.p;
+      };
+      await fn({ r, token, again, ended });
+    },
+    { entry: "flyctl", hub, request: { provider: "api_token", onDone: (m) => ended.push(["onDone", m.account]), onCancel: () => ended.push(["onCancel"]) } },
+  );
+}
+const BUSY = { ok: false, reason: "The hub is busy." };
+
+test("#61423: an Off refused, then another try that fails first: the first one's Try again is gone", async () => {
+  let good = true;
+  await tokenSignIn({ updateConnection: () => BUSY, profileTest: () => (good ? { ok: true, output: {} } : { ok: false, reason: "That token was not accepted." }) }, async ({ r, token, again }) => {
+    await token("first@northfield.example");
+    await r.settle();
+    assert.equal(r.sheet.stage(), "failed");
+    assert.ok(again(), "offered while the refused Off is what failed");
+    good = false;
+    await token("second@northfield.example");
+    await r.settle();
+    assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", "That token was not accepted"]);
+    assert.equal(again(), undefined, "never the first account's, behind the second's failure");
+    assert.equal(callsOf("updateConnection").length, 1);
+  });
+});
+
+test("#61423: an Off refused, then another way chosen, or stopped: a failure there offers no Try again of the first", async () => {
+  for (const next of [(r) => r.sheet.choose("browser"), (r) => r.sheet.to("idle")])
+    await tokenSignIn({ updateConnection: () => BUSY }, async ({ r, token, again }) => {
+      await token("first@northfield.example");
+      await r.settle();
+      assert.ok(again());
+      next(r);
+      await r.settle();
+      // A tool that did not install fails the sheet with no try begun (LocalKind's own install).
+      r.sheet.to("failed", "It did not install.");
+      await r.settle();
+      assert.equal(again(), undefined);
+    });
+});
+
+test("#61423: Try again itself still finishes the sign-in, and is offered again where the Off is refused again", async () => {
+  const answers = [BUSY, BUSY, { ok: true, output: {} }];
+  await tokenSignIn({ updateConnection: () => answers.shift() }, async ({ r, token, again, ended }) => {
+    await token("first@northfield.example");
+    for (const stage of ["failed", "done"]) {
+      await r.settle();
+      again().onClick();
+      await r.settle();
+      assert.equal(r.sheet.stage(), stage);
+    }
+    assert.equal(callsOf("profileAdd").length, 1, "nothing signed in twice");
+    r.sheet.close();
+    assert.deepEqual(ended, [["onDone", "first@northfield.example"]]);
+  });
+});
+
+test("#61423: Cancel while the account's name is saved takes back what the sheet made, and says it was cancelled", async () => {
+  let named;
+  await tokenSignIn({ profileUpdate: (a) => (a.account_label ? new Promise((done) => (named = done)) : { ok: true, output: {} }) }, async ({ r, token, ended }) => {
+    const run = token("first@northfield.example");
+    for (let i = 0; i < 20 && !named; i++) await r.settle();
+    assert.ok(named, "the name is on its way");
+    assert.equal(r.sheet.stage(), "working");
+    r.sheet.close();
+    named({ ok: true, output: {} });
+    await run;
+    await r.settle();
+    assert.deepEqual(ended, [["onCancel"]], "never kept with nobody told");
+    assert.deepEqual(callsOf("removeProfile").map(([, p]) => p.id), ["ipf_1"]);
+    assert.deepEqual(callsOf("disconnect"), [["icn_1"]]);
+  });
+});
+
 // ------------------------------------------------------------------ a way in recommends another integration (#57499)
 
 /** The catalog with Microsoft 365 in it: its own once it ships, else a stand-in made of Google Workspace's manifest. */
@@ -3513,7 +3672,7 @@ test("#57499: Gmail and Google recommend Google Workspace, Outlook's two ways Mi
       assert.ok(drawn, "the sheet draws it as it opens");
       r.seen.length = 0;
       drawn.kids[0](() => i);
-      const said = r.seen.flatMap((s) => s.kids).filter((k) => typeof k === "string");
+      const said = r.seen.map((s) => s.kids.filter((k) => typeof k === "string").join("")).filter(Boolean);
       assert.deepEqual(said, [`Use ${name} instead`, i.says, "Set up"]);
       assert.ok(r.seen.some((s) => s.p.id === id && s.p.size === 20), "its own mark");
       const btn = r.seen.find((s) => s.kids[0] === "Set up");
@@ -4008,7 +4167,7 @@ test("a Google client the hub keeps comes from Google Workspace or Email, whiche
   // Google's personal client takes no other account and says so on its own page alone: said while that page waits.
   for (const s of found) assert.match(s.hint, /^Approve Calendar, then Contacts, with the Google account that made this client\.$/, s.from.id);
   const body = KINDS.slice(KINDS.indexOf("function OauthKind("), KINDS.indexOf("function PasteKind("));
-  assert.match(body, /<Wait>\{`Waiting for you to approve at [^`]*`\}<\/Wait>[\s\S]{0,300}<Show when=\{copied\(\)\?\.hint\}>\{\(hint\) => <Note>\{hint\(\)\}<\/Note>\}<\/Show>/);
+  assert.match(body, /<Wait>Waiting for you to approve at [^<]*<\/Wait>[\s\S]{0,300}<Show when=\{copied\(\)\?\.hint\}>\{\(hint\) => <Note>\{hint\(\)\}<\/Note>\}<\/Show>/);
   // Not signed in, the hub has no secret to give.
   assert.deepEqual(sources("google", { profiles: profiles.map((p) => ({ ...p, auth_state: "unchecked" })) }), []);
 });
@@ -4192,5 +4351,5 @@ test("Google's sheet: the machine is named where its page comes back to it, and 
   assert.equal(K.endsOnItsMachine(page), true);
   const kind = KINDS.slice(KINDS.indexOf("function OauthKind("), KINDS.indexOf("function PasteKind("));
   assert.match(kind, /const where = \(\) => \(!x\.here\(\) && endsOnItsMachine\(found\(\)\.url\) \? ` on \$\{x\.hostName\(\)\}` : ""\);/);
-  assert.match(kind, /`Waiting for you to approve at \$\{at\(\)\}\$\{where\(\)\}\.`/);
+  assert.match(kind, /Waiting for you to approve at \{at\(\)\}\{where\(\)\}\./);
 });

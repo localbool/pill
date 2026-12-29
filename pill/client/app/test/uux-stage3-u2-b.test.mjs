@@ -10,9 +10,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+/** `say`: `t` by another name, where a source has a `t` of its own. */
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 
 const L = await load("thread/lineage");
 const C = await load("thread/cua");
@@ -186,12 +188,11 @@ test("T8: the inspector dialog is gone, and Open thread opens the run at …/in/
   assert.doesNotMatch(source("thread/SubagentCard.tsx"), /opensDialog\n/, "no card says a dialog opens");
 });
 
-test("T8: the run's screen: Back to what started it, its task as the title, Asked by first, no Try again, Stop or composer", () => {
+test("T8: the run's screen: under what started it, its task as the title, Asked by first, no Try again, Stop or composer", () => {
   const th = source("thread/Thread.tsx");
   const view = th.slice(th.indexOf("function RunView("), th.indexOf("export function ThreadPane("));
-  // Back says where it goes: the screen the run was opened from, else what started it (spec #31374).
-  assert.match(view, /aria-label=\{backSays\(\)\}/);
-  assert.match(view, /return !prev \|\| isParentRun\(prev\) \? `Back to \$\{parentName\(\)\}` : backLabelFor\(prev, liveNames\);/);
+  assert.match(view, /<ScreenTrail shape="stacked" frame=\{\(\) => \(\{ split: props\.split \}\)\} \/>/, "its trail, over its title");
+  assert.match(th, /return sayAbove\(at\(way\.run\), \[\.\.\.way\.up\.map\(\(r\) => \(\{ to: at\(r\.run\) \}\)\), \{ to: at\(\) \}\]\);/, "the runs above it, then its thread");
   assert.match(view, /\{run\(\)\.task \|\| "Sub-agent"\}/);
   assert.match(view, /`Asked by \$\{parentName\(\)\}`/);
   assert.match(view, /The start of this trace was not kept\./);
@@ -215,9 +216,9 @@ test("T8: the run an address names is found in the turns, the card's own or one 
 
 // ── T9: the phone's Lineage screen ───────────────────────────────────────────────────────────────────────────────────
 
-test("T9: one pushed screen, Lineage, its Back named Back to and the thread's title; a row inside steps back first", () => {
+test("T9: one pushed screen, Lineage, under the thread by its trail; a row inside steps back first", () => {
   const scr = source("thread/LineageScreen.tsx");
-  assert.match(scr, /aria-label=\{`Back to \$\{props\.title\}`\}/);
+  assert.match(scr, /<header class="lns-bar">\s*<ScreenTrail \/>/);
   assert.match(scr, />\s*Lineage\s*</);
   assert.match(scr, /onShow=\{props\.onShow\}/);
   assert.doesNotMatch(scr, /localStorage|PANEL_KEY/, "the phone saves no choice");
@@ -313,7 +314,7 @@ test("C4: the recovery card names the driven machine and draws the shipped permi
   assert.match(panel, /import \{ PermissionList \} from "\.\.\/settings\/PermissionRow";/);
   assert.match(source("cua/access.ts"), /export function permissionPress\(p: Rec\)/);
   assert.match(panel, /go\(settingsAt\("places", str\(props\.node\), "computer-use"\)\)/);
-  assert.match(source("cua/access.ts"), /settings: "Computer use settings"/);
+  assert.match(source("cua/access.ts"), /get settings\(\) \{\s*return "Computer use settings";/);
 });
 
 // ── C5: the live frame ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -339,7 +340,7 @@ test("C5: the head keeps CU's words on every machine: the app in the head, Offli
   assert.doesNotMatch(pv, /is offline"|` on \$\{props\.machine\}`/, "no head or pill names the machine");
   assert.match(pv, /onCuaPip\(/);
   assert.match(source("sync.ts"), /export function onCuaPip\(/);
-  assert.match(readFileSync(resolve(SRC, "../../sync/src/engine.ts"), "utf8"), /case "cua_pip":/, "the worker hands the frame to the page");
+  assert.match(asEnglish(readFileSync(resolve(SRC, "../../sync/src/engine.ts"), "utf8")), /case "cua_pip":/, "the worker hands the frame to the page");
   assert.match(source("thread/cua-preview.css"), /\.th\.pane\{isolation:isolate\}/);
 });
 
@@ -478,7 +479,7 @@ test("C5 (Slice 5 QA): the phone fold names the machine once while no app is kno
   const pv = source("thread/CuaPreview.tsx");
   assert.match(pv, /const second = \(\) => foldSecond\(head\(\), props\.machine, props\.here\)/);
   assert.match(pv, /<Show when=\{second\(\)\}>\s*<span class="one q">\{second\(\)\}<\/span>/, "the second line is the helper's");
-  assert.match(pv, /aria-label=\{`\$\{head\(\)\}\$\{second\(\) \? `, \$\{second\(\)\}` : ""\}\./, "and so is the fold's name");
+  assert.match(pv, /aria-label=\{foldOpen\(\) \? `\$\{second\(\) \? `\$\{head\(\)\}, \$\{second\(\)\}` : head\(\)\}\. Hide preview`/, "and so is the fold's name");
   assert.doesNotMatch(pv, /<Show when=\{!props\.here && props\.machine\}>/, "never the machine under a head that already names it");
 });
 
@@ -513,10 +514,10 @@ test("N5: a script approval in a thread answers through N4's card, the same answ
   assert.match(card, /scriptApproval\(ask\(\)\)/);
   assert.match(card, /<ScriptCard routine=\{props\.routine\} programs=\{props\.programs\}/);
   // #17930: the label gives way to the comment's upload while a file of it is on its way up.
-  assert.match(card, /\{going\(\) \? NOTE_UPLOADING : "Approve and turn on"\}/);
+  assert.match(card, /\{going\(\) \? NOTE_UPLOADING\(\) : "Approve and turn on"\}/);
   assert.match(card, />\s*Decline\s*</);
   const part = card.slice(card.indexOf("function ScriptPart("), card.indexOf("export function AskCard("));
-  assert.match(part, /<button type="button" class="btn pri" disabled=\{busy\(\) \|\| going\(\)\} onClick=\{\(\) => void submit\("yes"\)\}>\s*\{going\(\) \? NOTE_UPLOADING : "Approve and turn on"\}/, "on from the start: only off while sending or a comment's file is going up");
+  assert.match(part, /<button type="button" class="btn pri" disabled=\{busy\(\) \|\| going\(\)\} onClick=\{\(\) => void submit\("yes"\)\}>\s*\{going\(\) \? NOTE_UPLOADING\(\) : "Approve and turn on"\}/, "on from the start: only off while sending or a comment's file is going up");
   assert.match(part, /if \(busy\(\) \|\| going\(\)\) return;/);
   for (const gone of ["readingReason", "aria-disabled", "notRead", "readKey", "akv-scr", "Read the script to answer"]) assert.ok(!part.includes(gone), gone);
   assert.match(part, /\{question\(props\.part\) \|\| "Approve routine"\}/, "the heading's fallback");
@@ -532,7 +533,7 @@ test("U3-N1 note 1: Restore thread is sent whether or not anyone listens for its
 
 // ── Step 4: Review 1 (#10635) and Hive's audit (#10649) ─────────────────────────────────────────────────────────────
 
-const css = (path) => readFileSync(resolve(SRC, path), "utf8");
+const css = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 test("P1-1: the frame's subscription and the stop's reset are keyed on memos, so a row or a step never clears them", () => {
   const pv = source("thread/CuaPreview.tsx");
@@ -623,11 +624,8 @@ test("P1 (owner, #15422): the enlarged view never opens on a band measured while
   assert.match(pv, /const bigBox = \(\) => fitBand\(props\.band, slotLeft\(\) === undefined \? undefined : \{ slotLeft: slotLeft\(\)!, pane: props\.pane \}\);/);
 });
 
-test("P1-4: a run's screen draws its Back on both frames", () => {
-  // Where the sidebar's own Back is not beside it (`detailBack`'s `.bk-on`, #38479).
-  assert.match(css("design/app.css"), /\.th \.bk\.bk-on\{display:inline-grid\}/);
-  assert.doesNotMatch(css("thread/thread-lineage.css"), /\.th-run>\.bk/, "never forced on");
-  assert.match(css("design/app.css"), /\.th \.bk\{display:none\}/, "the rule it answers");
+test("P1-4: a run's screen draws its trail on both frames, and no sheet hides or forces a Back", () => {
+  for (const f of ["design/app.css", "thread/thread-lineage.css"]) assert.doesNotMatch(css(f), /\.th[^{},]*\.bk\b/, f);
 });
 
 test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settle are in More on both frames", () => {
@@ -678,31 +676,15 @@ test("Minors: memos for the T7 read, the inert pane and the run's interval; one 
   assert.match(lay, /c\?\.isConnected && c\.offsetParent !== null/);
   const th = source("thread/Thread.tsx");
   assert.match(th, /const running = createMemo\(live\);\s*createEffect\(running,/);
-  // Unified Back (#31374): a run's Back goes where it was opened from (origin first), else up to its parent, written
-  // over its entry; its words say which.
-  assert.match(th, /\(\{ project, screen: \{ kind: "thread", id: props\.thread, \.\.\.\(up \? \{ run: up \} : \{\}\) \} \}\);/);
-  // Off the phone the lineage panel is latched by its visit, so the header's Back goes straight up with it open (#36323 M2).
-  assert.match(th, /const back = \(\) => void goBack\(parentPlace\(\)\);/);
-  assert.doesNotMatch(th, /lineageOpen\(\) \? ownPlace\(\)/);
-  assert.match(th, /!prev \|\| isParentRun\(prev\) \? `Back to \$\{parentName\(\)\}` : backLabelFor\(prev, liveNames\)/);
+  // What stands above a run is its card's: the runs over it, named by their tasks, then the thread; said while shown, and
+  // again only when it changes.
+  assert.match(th, /const runWay = createMemo\(/);
+  assert.match(th, /\{ equals: \(a, b\) => JSON\.stringify\(a\) === JSON\.stringify\(b\) \},\s*\);\s*createEffect\(runWay, \(way\) => \{/);
+  assert.match(th, /for \(const r of \[\{ run: way\.run, task: way\.task \}, \.\.\.way\.up\]\) nameCrumb\(at\(r\.run\), r\.task\);/);
+  assert.doesNotMatch(th, /setUpPlace|backLabelFor/);
   assert.match(th, /<Show when=\{runNow\(\) && !\(phone\(\) && lineageAddr\(\)\) \? runParam\(\) : null\} keyed>/);
   assert.match(th, /control=\{lineageControl\(true\)\}/);
-  // RunView's up-place (#36323 M1): said again only when what it says changes, a memo kept by its four values.
-  assert.match(th, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project && a\.lineage === b\.lineage && a\.run === b\.run && a\.name === b\.name\) \}/);
-  assert.match(th, /createEffect\(upSaid, \(up\) => \{/);
-  // Every Back with nothing behind it climbs straight up from the run's screen, `/lineage` in the address or not (#49607):
-  // said while shown, its parent run named by its task, both taken back on its way out.
-  assert.match(th, /createEffect\(upSaid, \(up\) => \{\s*if \(!up\) return;\s*const at: Place = [^\n]*;\s*setUpPlace\(parentIn\(up\.project, up\.run\), at\);\s*const unname = up\.run \? nameRun\(props\.thread, up\.run, up\.name\) : undefined;\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*unname\?\.\(\);\s*\};\s*\}\);/);
-  assert.doesNotMatch(th, /if \(!up\.lineage\) setUpPlace/);
-  // A thread's `/lineage` off the phone (#49607): ThreadPane says its project (or Home) is above it, never from the
-  // second pane, and takes it back on its way out.
-  assert.match(th, /const threadLineageUp = createMemo\(\s*\(\) => \{\s*if \(secondPane\(\) \|\| phone\(\)\) return null;/);
-  // Its own thread's lineage with no run, kept by the project alone: dropping `!s.run` or the equality fails here (#49726 m-1).
-  assert.match(th, /if \(secondPane\(\) \|\| phone\(\)\) return null;\s*const \{ project, screen: s \} = shownPlace\(\);\s*return s\.kind === "thread" && s\.id === props\.id && !!s\.lineage && !s\.run \? \{ project \} : null;/);
-  assert.match(th, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project\) \}/);
-  assert.match(th, /createEffect\(threadLineageUp, \(up\) => \{\s*if \(!up\) return;\s*const at: Place = \{ project: up\.project, screen: \{ kind: "thread", id: props\.id, lineage: true \} \};\s*setUpPlace\(\{ project: up\.project, screen: \{ kind: "none" \} \}, at\);\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*\};\s*\}\);/);
   // Only this screen's own run (#36323 M3): the keyed Show's address, never any run of the thread.
-  assert.match(th, /s\.kind === "thread" && s\.id === props\.thread && s\.run === props\.address \? s : null/);
   assert.match(th, /\{\(address\) => <RunView thread=\{props\.id\} address=\{address\}/);
   assert.match(th, /str\(run\(\)\.state\) === "stopped"\) return \{ bad: false, text: "It was stopped\."/);
   // Slice 6B: the recovery card's rows are the shared access panel's (`cua/access.ts`, `cua/CuaAccessPanel.tsx`).

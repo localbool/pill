@@ -11,11 +11,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const said = await inEnglish("thread");
+const read = (f) => said(readFileSync(resolve(SRC, f), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
 const P = await load("thread/deliverablePlacement");
@@ -38,7 +40,7 @@ const C = await load("thread/DeliverableCard", {
   "../deliverables/DeliverableSignatureBadge": "const SignatureToken = () => null, useSignature = () => () => null;",
 });
 const B = await load("deliverables/hubBridge", {
-  "../sync": "const read = (...a) => globalThis.__dlp.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({}); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const the = () => null;",
+  "../sync": "const read = (...a) => globalThis.__dlp.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({}); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false; const the = () => null;",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); class ReadStopped extends Error {}",
   "../md/imageRef": "const SVG_MOST = 4 << 20;",
   "../files/threadFile": "const readKept = async () => { throw new Error('none'); }; const readWholeBlob = async () => { throw new Error('none'); };",
@@ -485,10 +487,10 @@ describe("the wiring", () => {
     assert.match(thread, /<For each=\{placed\(\)\.all\.slice\(0, QUICK_MOST\)\} keyed=\{\(d\) => d\.id\}>/);
     assert.match(thread, /value=\{`deliverable:\$\{d\(\)\.id\}`\}/);
     assert.match(thread, /if \(v\.startsWith\("deliverable:"\)\) openDeliverable\(props\.id, v\.slice\("deliverable:"\.length\), layout\.host\);/);
-    const head = thread.slice(thread.indexOf('<header class="thh">'), thread.indexOf("</header>", thread.indexOf('<header class="thh">')));
+    const head = thread.slice(thread.indexOf('<header class="thh u-trail-h">'), thread.indexOf("</header>", thread.indexOf('<header class="thh u-trail-h">')));
     const menu = head.slice(head.indexOf("<Menu"));
     const before = head.slice(0, head.indexOf("<Menu"));
-    // Outside the More menu the head draws Back, the title, the Deliverables and files control (Wave N13, owner-approved,
+    // Outside the More menu the head draws its trail, the title, the Deliverables and files control (Wave N13, owner-approved,
     // shown only once the thread has any) and Lineage: no other button for files.
     const tools = before.slice(before.indexOf("</div>"));
     assert.doesNotMatch(tools, /<button/);

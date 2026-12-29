@@ -10,11 +10,13 @@ import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untra
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { read, status, the, useRow, useRows } from "../sync";
-import { act } from "../assistant/data";
+import { act } from "../assistant/act";
 import { announce } from "../shell/Announcer";
 import type { DictationHandle } from "../dictation/session";
 import { EMPTY_FEED, feedKey, inAppOn, isInAppChannel, laterMark, markWhenInUse, readFeed, refetchOn, unreadKey, unreadNow, withPending } from "./inApp";
 import type { Feed, FeedFile, FeedMessage, FeedReaction, Tapback, UnreadRead } from "./inApp";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
 
@@ -346,9 +348,9 @@ async function pump(channel: string): Promise<void> {
       line.shift();
       if (h?.state() === "error") {
         spokenFailed.set(q.cid, q);
-        const why = h.error() ?? "Not written down";
+        const why = h.error() ?? t("chat.notWritten");
         patchPending(q.cid, (m) => ({ ...m, transcribing: undefined, failed: why, spokenFailed: { retryable: h.canRetry() } }));
-        announce(`Not sent. ${why}`);
+        announce(t("chat.notSentWhy", { why }));
         q.settle(why);
         continue;
       }
@@ -364,7 +366,7 @@ async function pump(channel: string): Promise<void> {
       try {
         why = await deliver(channel, ready);
       } catch {
-        why = "Not sent";
+        why = t("chat.notSent");
       }
       q.settle(why);
     }
@@ -531,8 +533,8 @@ export function resetInApp(): void {
 
 /**
  * Whether the In-app chat is in use on this screen (`chatInUse`: on screen, not under a phone's root list, not behind
- * the App lock, the screen in front, focused and visible). Said by the app's runtime (`shell/BridgeRuntime.tsx`), the
- * same truth it tells the hub with the focus; the stand-in's tests and screenshots set it themselves.
+ * the App lock, the app in front and focused). Said by the app's runtime (`shell/BridgeRuntime.tsx`), the same truth it
+ * tells the hub with the focus; the stand-in's tests and screenshots set it themselves.
  */
 const [inUseSig, setInUseSig] = createSignal(false, { ownedWrite: true });
 export const inAppInUse = (): boolean => inUseSig();

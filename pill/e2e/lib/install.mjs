@@ -5,7 +5,7 @@
 // and every way a release can be bad shown refused with nothing written.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,7 +18,7 @@ export const INSTALL_PS1 = join(PILL_ROOT, "scripts/install.ps1");
 export const CHECK_KEYS = join(PILL_ROOT, "scripts/check-install-keys.sh");
 export const BINARIES = ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /** Cua Driver: a release's cua/ folder, installed to share/pill/cua/, never beside the binaries. */
-export const CUA = ["cua-driver", "cua-cursor-theme"];
+export const CUA = ["cua-driver"];
 
 /** The pill-release under test: PILL_RELEASE_BIN, beside the binaries, or pill/target/release. */
 export function locateReleaseBin(env = process.env, binDir = null) {
@@ -94,7 +94,7 @@ export class FakeMirror {
   }
 
   /** Builds, sums and signs one release; `channel: true` also points the channel at it. */
-  release(version, { seq, key = "primary", now, expiresDays, says = version, channel = true, bins = BINARIES, pillBin = null, cua = true } = {}) {
+  release(version, { seq, key = "primary", now, expiresDays, says = version, channel = true, bins = BINARIES, pillBin = null, cua = true, desktop = false } = {}) {
     const { os, arch } = hostTarget();
     const top = `pill-v${version}-${os}-${arch}`;
     const dist = join(this.root, `v${version}`);
@@ -124,6 +124,12 @@ export class FakeMirror {
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
+    if (desktop) {
+      for (const [file, body] of Object.entries(desktopInstallers(version))) {
+        writeFileSync(join(dist, file), body);
+        chmodSync(join(dist, file), 0o755);
+      }
+    }
     const sums = sh(this.releaseBin, ["sums", "--dist", dist]);
     if (sums.code !== 0) throw new Error(`pill-release sums: ${sums.stderr}`);
     const args = ["sign", `v${version}`, "--dist", dist, "--seq", String(seq), "--test-key", key, "--no-attestation", "--base-url", this.base, "--root", this.testRoot];
@@ -149,6 +155,20 @@ export class FakeMirror {
   }
 }
 
+/**
+ * Stand-ins for a release's desktop installers, named as release.yml names
+ * them: the .dmg, and each Linux arch's .deb, .rpm and .AppImage (a program,
+ * as one is, that has no icon to give).
+ */
+export function desktopInstallers(version) {
+  const files = { [`Pill-v${version}-macos-universal.dmg`]: `disk image ${version}\n` };
+  for (const arch of ["x86_64", "aarch64"]) {
+    for (const ext of ["deb", "rpm"]) files[`Pill-v${version}-linux-${arch}.${ext}`] = `${ext} ${arch} ${version}\n`;
+    files[`Pill-v${version}-linux-${arch}.AppImage`] = `#!/bin/sh\n# ${arch} ${version}\nexit 1\n`;
+  }
+  return files;
+}
+
 /** One machine to install on: its own HOME, PILL_HOME and install dir. */
 export class Target {
   constructor(root) {
@@ -161,7 +181,8 @@ export class Target {
   env(base, extra = {}) {
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("PILL_")) env[k] = v;
-    return { ...env, HOME: this.home, XDG_DATA_HOME: join(this.home, ".local", "share"), PILL_HOME: this.pillHome, PILL_INSTALL_DIR: this.installDir, PILL_BASE_URL: base, ...extra };
+    // Never asked what to install, whatever terminal the tests run on.
+    return { ...env, PILL_NONINTERACTIVE: "1", HOME: this.home, XDG_DATA_HOME: join(this.home, ".local", "share"), PILL_HOME: this.pillHome, PILL_INSTALL_DIR: this.installDir, PILL_BASE_URL: base, ...extra };
   }
   installed() {
     return existsSync(this.installDir) ? readdirSync(this.installDir).filter((f) => !f.startsWith(".")) : [];
@@ -216,9 +237,9 @@ export function installerFor(kind, releaseBin, dir) {
 }
 
 /** Runs one installer: `sh` (install.sh under bash) or `ps1` (install.ps1 under pwsh). */
-export function runInstaller(kind, env, { allowDowngrade = false, script = null } = {}) {
+export function runInstaller(kind, env, { allowDowngrade = false, script = null, args = [] } = {}) {
   if (kind === "ps1") return sh("pwsh", ["-NoProfile", "-NonInteractive", "-File", script ?? INSTALL_PS1, ...(allowDowngrade ? ["-AllowDowngrade"] : [])], { env });
-  return sh("bash", [script ?? INSTALL_SH, ...(allowDowngrade ? ["--allow-downgrade"] : [])], { env });
+  return sh("bash", [script ?? INSTALL_SH, ...(allowDowngrade ? ["--allow-downgrade"] : []), ...args], { env });
 }
 
 /**
@@ -249,7 +270,6 @@ export const CASES = {
     }
     if (!existsSync(join(t.home, ".local", "share", "pill", "cua", "LICENSE-cua-driver"))) throw new Error("cua/LICENSE-cua-driver was not installed");
     if (readFileSync(theirs, "utf8") !== "#!/bin/sh\necho their own cua-driver\n") throw new Error("the person's own cua-driver on PATH was overwritten");
-    if (t.installed().includes("cua-cursor-theme")) throw new Error("cua-cursor-theme was installed on PATH");
     const seq = t.seq();
     if (seq !== `1 ${sha256(m.channelManifest)}`) throw new Error(`manifest_seq records ${seq}`);
     const again = m.install(kind, t.env(m.base));
@@ -365,6 +385,75 @@ export const CASES = {
     return "an http:// mirror is refused";
   },
 };
+
+/**
+ * install.sh alone (install.ps1 installs the programs and nothing else):
+ * what its one line installs, against manifests the real pill-release signs.
+ * tests/installers.sh has every package manager, macOS, the menu and the
+ * services; this holds install.sh to the manifest pill-release writes.
+ */
+export const SH_CASES = {
+  "cli-only": (work, rel) => {
+    const m = new FakeMirror(join(work, "mirror"), rel);
+    m.release("0.2.0", { seq: 1, desktop: true });
+    for (const args of [["--cli-only"], ["--non-interactive"], []]) {
+      const t = new Target(join(work, `t${args.join("")}`));
+      expectOk(m.install("sh", t.env(m.base), { args }), args.join(" ") || "PILL_NONINTERACTIVE=1");
+      if (t.version() !== "pill 0.2.0") throw new Error(`${args}: installed pill says ${t.version()}`);
+      if (existsSync(join(t.home, ".config")) || existsSync(join(t.installDir, "Pill.AppImage"))) throw new Error(`${args}: more than the programs was installed`);
+    }
+    return "--cli-only, --non-interactive and PILL_NONINTERACTIVE=1 install the programs alone";
+  },
+  "desktop": (work, rel) => {
+    const { os, arch } = hostTarget();
+    if (os !== "linux") return `skipped on ${os}: tests/installers.sh has its case`;
+    const m = new FakeMirror(join(work, "mirror"), rel);
+    const { dist } = m.release("0.2.0", { seq: 1, desktop: true });
+    const t = new Target(join(work, "t"));
+    // A PATH with no package manager in it: the AppImage is the one that fits.
+    const env = t.env(m.base, { PATH: pathWithout(join(work, "bin"), ["dpkg", "rpm"]) });
+    const file = join(dist, `Pill-v0.2.0-linux-${arch}.AppImage`);
+    const good = readFileSync(file);
+    const flipped = Buffer.from(good);
+    flipped[flipped.length - 2] ^= 0x01;
+    writeFileSync(file, flipped);
+    expectRefused(m.install("sh", env, { args: ["--desktop"] }), /SHA-256/, t);
+    writeFileSync(file, Buffer.concat([good, Buffer.from("x")]));
+    expectRefused(m.install("sh", env, { args: ["--desktop"] }), /size/, t);
+    writeFileSync(file, good);
+    expectOk(m.install("sh", env, { args: ["--desktop"] }), "--desktop");
+    if (!readFileSync(join(t.installDir, "Pill.AppImage")).equals(good)) throw new Error("the AppImage installed is not the release's");
+    if (t.installed().join() !== "Pill.AppImage") throw new Error(`--desktop also installed ${t.installed().join(", ")}`);
+    if (t.seq() !== `1 ${sha256(m.channelManifest)}`) throw new Error(`manifest_seq records ${t.seq()}`);
+    m.release("0.1.0", { seq: 2, desktop: true });
+    const older = m.install("sh", env, { args: ["--desktop"] });
+    if (older.code === 0 || !/older/.test(older.stderr)) throw new Error(`an older desktop app was taken: ${older.stderr}`);
+    return "the AppImage, held to the signed manifest's size and SHA-256; an older one refused";
+  },
+  "no-desktop": (work, rel) => {
+    const m = new FakeMirror(join(work, "mirror"), rel);
+    m.release("0.2.0", { seq: 1 });
+    const t = new Target(join(work, "t"));
+    expectRefused(m.install("sh", t.env(m.base), { args: ["--desktop"] }), /has no desktop app/, t);
+    return "a release with no desktop app says so, and nothing is written";
+  },
+};
+
+/** A folder of links to every program on PATH but those named, as a PATH. */
+function pathWithout(dir, names) {
+  mkdirSync(dir, { recursive: true });
+  for (const from of (process.env.PATH ?? "").split(":").filter((p) => p && existsSync(p))) {
+    for (const f of readdirSync(from)) {
+      if (names.includes(f)) continue;
+      try {
+        symlinkSync(join(from, f), join(dir, f));
+      } catch (err) {
+        if (err.code !== "EEXIST") throw err; // a link there already that leads nowhere
+      }
+    }
+  }
+  return dir;
+}
 
 /**
  * The real `pill` (crates/plugin's bin, `pillBin`) shipped in a release and

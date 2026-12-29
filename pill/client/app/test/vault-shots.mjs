@@ -89,6 +89,11 @@ const SHOTS = [
   ["entry-code", { surface: "vault", path: "AWS_ROOT_TOTP" }],
   ["entry-api-key", { surface: "vault", path: "STRIPE_SECRET_KEY" }],
   ["project-cards", { surface: "project" }],
+  // "Available to projects" off: the one always allowed stands, set back to asking it still does; one that waits for the
+  // Vault password.
+  ["project-cards-unlisted", { surface: "project", unlisted: "1" }],
+  ["project-cards-kept", { surface: "project", unlisted: "1", asks: "1" }],
+  ["project-cards-paused", { surface: "project", unlisted: "1", lock: "1" }],
   // A synced login's: in conflict, following its source, with a policy of its own; Edit; a conflict of a pull-only one.
   ["login-synced", { surface: "vault", path: "1p/github" }],
   ["login-from-source", { surface: "vault", path: "apw/stripe-0" }],

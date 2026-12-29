@@ -47,6 +47,7 @@ use crate::helper::{self, ByRecord, HelperAnswer, HelperAsk};
 use crate::keys::Keys;
 use crate::limit_watch::BackScope;
 use crate::outbox::{Link, Outbox, Speaks};
+use crate::reads::built_on_heap;
 use crate::record::Record;
 use crate::settings::NodeSettings;
 use crate::tokens::Tokens;
@@ -140,13 +141,15 @@ pub use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{from_of, project_turn_context_in};
-pub use dispatch::{LeaseHold, WantHold};
+pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
+#[cfg(test)]
+pub(crate) use recovery::is_unplanned_crash;
 pub use lifecycle::{
     stuck_reason,
     HeldNudge,
 };
-pub use retry::MAX_TRANSIENT_RESUMES;
+pub use retry::{HoldFor, MAX_TRANSIENT_RESUMES};
 pub use steer::{
     Order,
     SentSteer,
@@ -266,8 +269,9 @@ pub enum Msg {
     /// The late end, at `seq`, of a turn the hub cut (its node away,
     /// `settle`, stuck) is safely written. Nobody is told of it as an end
     /// ([`Msg::Mark`] is never sent for it); only a refusal of that turn its
-    /// node's word never lifted is let go of (B50 R2).
-    CutEnded { thread: ThreadId, seq: u64 },
+    /// node's word never lifted is let go of (B50 R2). `turn_id`: the turn
+    /// that end names, if it names one.
+    CutEnded { thread: ThreadId, seq: u64, turn_id: Option<pill_proto::TurnId> },
     /// What a harness asked, or how its ask closed, is safely written.
     Asked { thread: ThreadId, ask: AskId, detail: AskDetail },
     /// A node said hello. `live`: the threads whose turns it says are live,
@@ -458,6 +462,11 @@ pub enum Msg {
     /// The next slice of the stale sweep under way ([`Runner::start_stale_sweep`]),
     /// if it is still `generation`'s.
     StaleSweepStep { generation: u64 },
+    /// Some of `node`'s idle threads were read, off the loop, for handoff
+    /// entries an earlier run of the hub left running
+    /// ([`Runner::sweep_idle_orphan_handoffs`]), by the sweep `generation`
+    /// of its connection `conn`. `last`: that sweep has read them all.
+    OrphanHandoffsSwept { node: NodeId, conn: u64, generation: u64, looked: Vec<crate::transcripts::HandoffLooked>, last: bool },
     /// For tests alone: a reconcile asked as a batch of events (`node`
     /// none) or a node back on `conn` asks it.
     #[cfg(test)]
@@ -473,6 +482,16 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     SweepIdle { row: Box<Thread>, answer: oneshot::Sender<Option<String>> },
+    /// For tests alone: `thread` looked at for handoffs left running, as at
+    /// its turn's end, or as a turn of it is `handing` to its node.
+    #[cfg(test)]
+    #[doc(hidden)]
+    SweepOrphans { thread: ThreadId, handing: Option<NodeId>, answer: oneshot::Sender<()> },
+    /// For tests alone: a turn of `thread` is about to be handed in
+    /// `harness` ([`Runner::put_back_before_dispatch`]).
+    #[cfg(test)]
+    #[doc(hidden)]
+    PutBackBeforeDispatch { thread: ThreadId, harness: String, answer: oneshot::Sender<()> },
     /// For tests alone: how many turns were prepared off the loop so far,
     /// and which are now.
     #[cfg(test)]
@@ -561,12 +580,17 @@ impl Msg {
             Msg::Canary(_) => "msg:canary",
             Msg::ReconcileStep { .. } => "msg:reconcile_step",
             Msg::StaleSweepStep { .. } => "msg:stale_sweep_step",
+            Msg::OrphanHandoffsSwept { .. } => "msg:orphan_handoffs_swept",
             #[cfg(test)]
             Msg::Reconcile { .. } => "msg:reconcile",
             #[cfg(test)]
             Msg::ChunkedProbe(_) => "msg:chunked_probe",
             #[cfg(test)]
             Msg::SweepIdle { .. } => "msg:sweep_idle",
+            #[cfg(test)]
+            Msg::SweepOrphans { .. } => "msg:sweep_orphans",
+            #[cfg(test)]
+            Msg::PutBackBeforeDispatch { .. } => "msg:put_back_before_dispatch",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
             #[cfg(test)]
@@ -584,7 +608,7 @@ impl Msg {
                 let high = events.iter().map(|event| event.rev).max()?;
                 Some(format!("revs {low}..{high} n={}", events.len()))
             }
-            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } => Some(format!("node {node}")),
+            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } | Msg::OrphanHandoffsSwept { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
             Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
@@ -718,6 +742,10 @@ pub(crate) struct Runner {
     /// The message a thread's turn could not be started with. It is not
     /// tried again until something changes.
     pub refused: HashMap<ThreadId, String>,
+    /// The new projects' setup discussions whose opening waits for something
+    /// to run on ([`Runner::wake_setups_held`]), with that opening. Never
+    /// among `refused`: no turn of theirs was tried.
+    pub setups_held: HashMap<ThreadId, String>,
     /// Of `refused`, the messages refused for where their thread's target
     /// says it runs, in a way that lasts ([`crate::targets::Unplaced`]):
     /// held through a change of a model, an account, the routing or a
@@ -758,6 +786,22 @@ pub(crate) struct Runner {
     /// it: of the routing, an account or a model, of a provider or of where
     /// it may run. Honoured only while `refused` names the same message.
     pub sandbox_start_refused: HashMap<ThreadId, String>,
+    /// Of `refused`, the messages refused for what their thread runs on
+    /// ([`Runner::refuse_runs`]): no harness named for it, a model
+    /// Antigravity cannot run (B129), or one Codex Security may not. Held
+    /// through a node or a sandbox link coming back (each would only fail it
+    /// again, without end), a hub's own line and a limit that ended; let go
+    /// by someone's message, an edit of it, a change to the thread itself,
+    /// or one of what it runs on: the routing, an account set up otherwise
+    /// ([`account_config_changed`]), or its own role, model or harness
+    /// ([`runs_on_lifts_refusal`]). pill-router answering again, serving a
+    /// model again or having one turned on lets go only of one that may have
+    /// been judged by it ([`RunsRefusalKind::PolicyOrRouter`]); routing one
+    /// otherwise, of one no harness was named for too. Never a provider that
+    /// gave no answer, which is held instead
+    /// ([`Runner::hold_provider_answer`]). Honoured only while `refused`
+    /// names the same message.
+    pub runs_refused: HashMap<ThreadId, RunsRefused>,
     /// What a turn that was cut under its harness was told, read from its
     /// transcript, to be run again ahead of the thread's queue.
     pub again: HashMap<ThreadId, QueuedMessage>,
@@ -1220,10 +1264,15 @@ pub(crate) struct Runner {
     /// Turns waiting to ask again for a lease the broker could not give
     /// yet: by thread.
     pub lease_held: HashMap<ThreadId, LeaseHold>,
-    /// Turns that could not start because the record did not answer what
-    /// they start from (their sign-in, where heavy jobs run): each waits and
-    /// reads again ([`Runner::hold_signin`], [`Msg::SigninRetry`]), within
-    /// the tries and time any held turn is given. Apart from B69's
+    /// Turns that could not start yet, each for what its
+    /// [`LeaseHold::hold`] says: the record did not answer what they start
+    /// from (their sign-in, where heavy jobs run; [`Runner::hold_signin`]),
+    /// Pill's gateway is not connected to the hub
+    /// ([`Runner::hold_gateway_link`]), or the API provider of a turn of
+    /// Codex Security is being asked whether it is a pill-router, or did not
+    /// answer ([`Runner::hold_provider_answer`]). Each waits and is
+    /// dispatched again ([`Msg::SigninRetry`]), within the time any held
+    /// turn is given (and, for the record, its tries). Apart from B69's
     /// `resume_after`: nothing ran, and nothing is run again.
     pub signin_held: HashMap<ThreadId, LeaseHold>,
     /// Threads whose message the record could not be asked to run, because
@@ -1633,6 +1682,10 @@ fn queued_sent_id(thread: &ThreadId, turn: Option<&str>, message: &str) -> Strin
     }
 }
 
+/// Why a turn someone stopped while it waited to run again after a passing
+/// fault ([`Runner::resume_after`]) is ended.
+pub(super) const RESUME_STOPPED: &str = "it was stopped while it waited to run again after a passing fault";
+
 /// The record's id for the end of a turn stopped while it waited to run
 /// again ([`Runner::resume_after`]): named for that turn, so it never takes
 /// the id an end its node wrote is told under (`turn-ended:{thread}:{seq}`,
@@ -1737,6 +1790,10 @@ impl Runner {
         Box::pin(self.reconcile(node))
     }
 
+    /// The loop: one message at a time, each done before the next is taken.
+    /// Its frame is under everything the runner does, and an unoptimised
+    /// build gives it room for each future it builds, `Box::pin`ned or not.
+    /// The biggest are made with [`built_on_heap`], outside this frame.
     pub(crate) async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
         // Each step of the start, then each message, is held as a stage:
         // one held too long is a stall the watch says, with its name.
@@ -1809,6 +1866,9 @@ impl Runner {
                     // debug build marks the batch, and a reconcile polled
                     // inside it fails at once ([`in_event_batch`]).
                     let batch_rev = events.iter().map(|event| event.rev).max();
+                    // Read before the batch is handed over; asked for after
+                    // it, outside it, as what a batch lifts is.
+                    let setups_may_run = !self.setups_held.is_empty() && events.iter().any(limits::may_end_a_setups_wait);
                     sub.switch("msg:events:on_events");
                     let batch = Box::pin(self.on_events(events));
                     #[cfg(debug_assertions)]
@@ -1833,6 +1893,10 @@ impl Runner {
                         }
                         AfterBatch::Nothing => {}
                     }
+                    if setups_may_run {
+                        sub.switch("msg:events:setups_held");
+                        Box::pin(self.wake_setups_held()).await;
+                    }
                     drop(sub);
                     // Taken in: the stale sweep may act on rows up to here.
                     if let Some(rev) = batch_rev {
@@ -1846,9 +1910,12 @@ impl Runner {
                 Msg::Mark { thread, seq, mark } => Box::pin(self.delegation_mark(thread, seq, mark)).await,
                 Msg::FirstOutput { thread } => self.name_now(&thread, None),
                 Msg::NamingDue { thread, message } => self.name_now(&thread, Some(&message)),
-                Msg::CutEnded { thread, seq } => {
+                Msg::CutEnded { thread, seq, turn_id } => {
+                    // A compaction lost with its node is cut as a turn is,
+                    // and may name the turn it was handed ahead of.
+                    let compaction = self.lost_compactions.get(&thread).is_some_and(|began| *began < seq);
                     self.lost_compactions.retain(|of, began| *of != thread || *began >= seq);
-                    self.tokens.lift_refusal(&thread, seq);
+                    Box::pin(self.lift_late_ends_refusal(&thread, seq, turn_id.as_ref(), compaction)).await;
                     // A cut turn's end is an end of its node's all the same:
                     // the turn the hub refused there, if it is that one, is
                     // over (#48821 M1).
@@ -1874,6 +1941,9 @@ impl Runner {
                 }
                 Msg::NodeUp { node, conn, live, speaks, await_word_conn } => {
                     self.up_on.insert(node.clone(), conn);
+                    // What an earlier connection's sweep still reads is
+                    // this one's to look at, once its threads are.
+                    self.chunked.orphan_sweeps.remove(&node);
                     // It says again how each folder stands. Its index or
                     // clock may have begun anew: nothing it said on an
                     // earlier connection makes that old.
@@ -1979,9 +2049,9 @@ impl Runner {
                     // is never cut for it.
                     let mut sub = health.enter("msg:node_up:settle", None);
                     if let Some(live) = &live {
-                        Box::pin(self.settle(&node, conn, live)).await;
+                        built_on_heap(|| self.settle(&node, conn, live)).await;
                     } else {
-                        Box::pin(self.recover_pending(&node, 0)).await;
+                        built_on_heap(|| self.recover_pending(&node, 0)).await;
                     }
                     // What could not be said of its threads' consults while
                     // it was away is said now; one nobody runs any longer is
@@ -2017,6 +2087,8 @@ impl Runner {
                     // that sandbox's link or what runs it: tried again at
                     // each node of the workspace coming up, it would fail
                     // each time, without end.
+                    // Nor one refused for what its thread runs on: no node
+                    // coming back names it a harness, or a model it may run.
                     let cut = Box::pin(self.refused_for_cut_recovery()).await;
                     let watch = &self.limit_watch;
                     let placed = &self.placement_refused;
@@ -2025,11 +2097,13 @@ impl Runner {
                     // back gives it its claim again.
                     let fenced = &self.fenced_refused;
                     let unstarted = &self.sandbox_start_refused;
+                    let runs = &self.runs_refused;
                     let (transcripts, links) = (&self.transcripts, self.sandbox_links.as_deref());
                     self.refused.retain(|thread, head| {
                         watch.is_watching(thread)
                             || placed.get(thread) == Some(head)
                             || fenced.get(thread) == Some(head)
+                            || runs.get(thread).is_some_and(|runs| runs.head == *head)
                             || ((parked.get(thread) == Some(head) || unstarted.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
                     });
                     let refused = &self.refused;
@@ -2037,6 +2111,7 @@ impl Runner {
                     self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
                     self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
+                    self.runs_refused.retain(|thread, runs| refused.get(thread) == Some(&runs.head));
                     // Its threads are looked at now, settled and sent what
                     // was kept above first (Track C), a slice at a time
                     // ([`Runner::request_reconcile`]): only those still on
@@ -2076,6 +2151,7 @@ impl Runner {
                         self.closing_nodes.remove(&node);
                         self.back_live.remove(&node);
                         self.up_on.remove(&node);
+                        self.chunked.orphan_sweeps.remove(&node);
                         // What it said its threads run or hold is kept
                         // served for now: a link that drops for a moment
                         // leaves their harness working there, asking the
@@ -2115,9 +2191,9 @@ impl Runner {
                         self.request_reconcile(ReconcileScope::of(Some(node), conn), None).await;
                     }
                 }
-                Msg::AwayCheck { node, since } => Box::pin(self.on_away(node, since)).await,
+                Msg::AwayCheck { node, since } => built_on_heap(|| self.on_away(node, since)).await,
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
-                Msg::NoNodeCheck { thread, since } => Box::pin(self.on_no_node(thread, since)).await,
+                Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
                 Msg::Applied { node: _, applied } => Box::pin(self.on_applied(applied)).await,
                 Msg::State { node, frame } => {
@@ -2241,7 +2317,7 @@ impl Runner {
                 Msg::QuietDecided { thread, turn, stuck, decided } => Box::pin(self.on_quiet_decided(thread, turn, stuck, decided)).await,
                 Msg::ActionJudged { thread, ask, detail, judged } => Box::pin(self.on_action_judged(thread, ask, detail, judged)).await,
                 Msg::Helper { node, frame } => Box::pin(self.on_helper(node, frame)).await,
-                Msg::HelperWithdrawn { node, frame } => Box::pin(self.on_helper_withdrawn(node, frame)).await,
+                Msg::HelperWithdrawn { node, frame } => built_on_heap(|| self.on_helper_withdrawn(node, frame)).await,
                 Msg::Gap { node: _, thread, at } => {
                     let text = format!(
                         "Piece {at} of thread {thread} never reached the hub and its node no longer holds it. The thread's list stops before it."
@@ -2254,10 +2330,12 @@ impl Runner {
                 }
                 Msg::Settle(done) => {
                     // A turn-end probe still running, a turn being prepared,
-                    // or a reconcile or a stale sweep under way a slice at a
+                    // or a reconcile, a stale sweep or a connected node's
+                    // sweep of handoffs left running under way a slice at a
                     // time: what was told before this is handled once it is
                     // done.
-                    if self.delegation_busy() || self.reconcile_in_flight() || self.stale_sweep_in_flight() || !self.chunked.preps.flight.is_empty() {
+                    self.stop_orphan_sweeps_cut_off();
+                    if self.delegation_busy() || self.reconcile_in_flight() || self.stale_sweep_in_flight() || self.orphan_sweep_in_flight() || !self.chunked.preps.flight.is_empty() {
                         self.later(Duration::from_millis(5), Msg::Settle(done));
                     } else {
                         let _ = done.send(());
@@ -2287,6 +2365,7 @@ impl Runner {
                 Msg::StaleSweep => Box::pin(self.start_stale_sweep()).await,
                 Msg::StaleSweepStep { generation } => Box::pin(self.stale_sweep_step(generation)).await,
                 Msg::ReconcileStep { generation } => Box::pin(self.reconcile_step(generation)).await,
+                Msg::OrphanHandoffsSwept { node, conn, generation, looked, last } => self.on_orphan_handoffs_swept(&node, conn, generation, looked, last),
                 #[cfg(test)]
                 Msg::Reconcile { node, conn } => self.request_reconcile(ReconcileScope::of(node, conn), None).await,
                 #[cfg(test)]
@@ -2298,6 +2377,17 @@ impl Runner {
                     let id = row.id.clone();
                     Box::pin(self.sweep_idle_thread(*row)).await;
                     let _ = answer.send(self.swept_idle.get(&id).cloned());
+                }
+                #[cfg(test)]
+                Msg::SweepOrphans { thread, handing, answer } => {
+                    let link = handing.as_ref().and_then(|node| self.outbox.link(node));
+                    Box::pin(self.sweep_orphan_handoffs(&thread, handing.as_ref().zip(link))).await;
+                    let _ = answer.send(());
+                }
+                #[cfg(test)]
+                Msg::PutBackBeforeDispatch { thread, harness, answer } => {
+                    Box::pin(self.put_back_before_dispatch(&thread, &harness)).await;
+                    let _ = answer.send(());
                 }
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
@@ -2318,32 +2408,32 @@ impl Runner {
                         _ => false,
                     };
                     if current {
-                        Box::pin(self.want(&thread)).await;
+                        built_on_heap(|| self.want(&thread)).await;
                     }
                 }
-                Msg::Retry { thread, seq } => Box::pin(self.on_retry(thread, seq, false)).await,
-                Msg::Wake { thread, seq } => Box::pin(self.on_retry(thread, seq, true)).await,
+                Msg::Retry { thread, seq } => built_on_heap(|| self.on_retry(thread, seq, false)).await,
+                Msg::Wake { thread, seq } => built_on_heap(|| self.on_retry(thread, seq, true)).await,
                 Msg::Leased { node, request, result } => Box::pin(self.on_leased(node, request, result)).await,
                 Msg::LeaseRetry { thread, message } => Box::pin(self.on_lease_retry(thread, message)).await,
                 Msg::SigninRetry { thread, message } => Box::pin(self.on_signin_retry(thread, message)).await,
                 Msg::WantRetry { thread, message, generation } => Box::pin(self.on_want_retry(thread, message, generation)).await,
                 Msg::HandoffBrief { thread, key, brief } => Box::pin(self.on_handoff_brief(thread, key, brief)).await,
-                Msg::GhostCheck { thread, since } => Box::pin(self.on_ghost_check(thread, since)).await,
+                Msg::GhostCheck { thread, since } => built_on_heap(|| self.on_ghost_check(thread, since)).await,
                 Msg::StopCheck { thread, turn, started_seq } => Box::pin(self.on_stop_check(thread, turn, started_seq)).await,
                 Msg::RefusedTurnCheck { thread, started, seq, token } => Box::pin(self.on_refused_turn_check(thread, started, seq, token)).await,
-                Msg::RewindEnded { thread, applied } => Box::pin(self.on_rewind_ended(thread, applied)).await,
+                Msg::RewindEnded { thread, applied } => built_on_heap(|| self.on_rewind_ended(thread, applied)).await,
                 Msg::HoldsWorkClearDue { thread, token } => Box::pin(self.on_holds_work_clear_due(thread, token)).await,
-                Msg::LimitWatch { harness, generation, periodic, back } => Box::pin(self.on_limit_watch(harness, generation, periodic, back)).await,
-                Msg::LimitProbe { harness, generation, node, model, request, result } => Box::pin(self.on_limit_probe(harness, generation, node, model, request, result)).await,
-                Msg::LimitResume { thread, epoch } => Box::pin(self.on_limit_resume(thread, epoch)).await,
-                Msg::ResumeDue { thread, epoch } => Box::pin(self.on_resume_due(thread, epoch)).await,
-                Msg::ParkedWake { thread, wakes } => Box::pin(self.wake_parked(&thread, wakes)).await,
+                Msg::LimitWatch { harness, generation, periodic, back } => built_on_heap(|| self.on_limit_watch(harness, generation, periodic, back)).await,
+                Msg::LimitProbe { harness, generation, node, model, request, result } => built_on_heap(|| self.on_limit_probe(harness, generation, node, model, request, result)).await,
+                Msg::LimitResume { thread, epoch } => built_on_heap(|| self.on_limit_resume(thread, epoch)).await,
+                Msg::ResumeDue { thread, epoch } => built_on_heap(|| self.on_resume_due(thread, epoch)).await,
+                Msg::ParkedWake { thread, wakes } => built_on_heap(|| self.wake_parked(&thread, wakes)).await,
                 Msg::SandboxReady { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
                 Msg::SandboxStatus { thread, status } => self.on_sandbox_status(&thread, status).await,
                 Msg::SandboxFailed { thread, why } => {
                     if let Some(since) = self.waiting.get(&thread).copied() {
                         self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true });
-                        Box::pin(self.on_no_node(thread, since)).await;
+                        built_on_heap(|| self.on_no_node(thread, since)).await;
                     }
                 }
                 Msg::SandboxFull { thread, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, provider, limits, why)).await,
@@ -2770,8 +2860,22 @@ impl Runner {
         // role, its model, its harness) lifts it.
         let routing_moved = events.iter().any(|event| matches!(event.kind, pill_proto::EventKind::WorkspaceRoutingSet | pill_proto::EventKind::PillRouterSet));
         let runs_on: Vec<&Event> = events.iter().filter(|event| runs_on_changed(event)).collect();
-        let repaired = routing_moved || !runs_on.is_empty() || pill_router_ok || events.iter().any(account_usable_again);
-        if repaired && !self.refused.is_empty() {
+        // A model up again repairs only a refusal on what its role fell back
+        // on (`runs_refused`), never one of another kind: a limit's end says
+        // so too, over and over.
+        let repaired = routing_moved || runs_on.iter().any(|event| event.kind != EventKind::ModelStateSet) || pill_router_ok || events.iter().any(account_usable_again);
+        // One refused for what its thread runs on (`runs_refused`) is let go
+        // only by a change that may repair that: the routing, an account set
+        // up otherwise (never a limit that ended), what that thread itself
+        // runs on, or, where pill-router's word may have refused it,
+        // pill-router serving again or otherwise. Tried again at any of the
+        // rest, it would only fail again, each time.
+        let runs_config_moved = !self.runs_refused.is_empty() && (routing_moved || events.iter().any(account_config_changed));
+        let runs_lifted = match runs_config_moved || self.runs_refused.is_empty() {
+            true => Default::default(),
+            false => self.runs_refused_lifted_by(&runs_on, &events).await,
+        };
+        if (repaired || runs_config_moved || !runs_lifted.is_empty()) && !self.refused.is_empty() {
             let parked: Vec<ThreadId> = self.refused.keys().filter(|thread| self.limit_watch.is_outage_parked(thread)).cloned().collect();
             let mut lifted = Vec::new();
             if !runs_on.is_empty() {
@@ -2799,14 +2903,21 @@ impl Runner {
             let placed = &self.placement_refused;
             let parked = &self.sandbox_parked;
             let fenced = &self.fenced_refused;
+            let runs = &self.runs_refused;
             self.refused.retain(|thread, head| {
-                (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || fenced.get(thread) == Some(head) || cut.contains(thread)
+                let stays = match runs.get(thread).is_some_and(|runs| runs.head == *head) {
+                    true => !runs_config_moved && !runs_lifted.contains(thread),
+                    // Of another kind: only what may repair those lets it go.
+                    false => !repaired,
+                };
+                stays || (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || fenced.get(thread) == Some(head) || cut.contains(thread)
             });
             let refused = &self.refused;
             self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
             self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
+            self.runs_refused.retain(|thread, runs| refused.get(thread) == Some(&runs.head));
             // Every thread is looked at again, once the rest of the batch
             // is taken up: by the caller, at the depth a node coming back
             // looks at its own (#25070). The refusals go now, so what the
@@ -2910,9 +3021,7 @@ impl Runner {
                 }
                 // A harness a node knows and has not installed is ordered.
                 for node in self.outbox.nodes() {
-                    for order in self.settings.orders(&node) {
-                        self.outbox.send(&node, &HubFrame::Harness(order));
-                    }
+                    self.settings.send_orders(&self.outbox, &node, None);
                 }
             }
         }
@@ -3054,11 +3163,24 @@ impl Runner {
                 }
                 // Its harness's background work is done: a turn held for it
                 // (a handoff its node refused while that work ran) is tried
-                // again, never one its worker's fence left queued.
+                // again, never one its worker's fence left queued, nor one
+                // refused for what the thread runs on: neither is for that.
                 (EventKind::ThreadHoldsWorkSet, Some(thread)) if event.detail["holds_work"] == false => {
-                    if !self.fence_holds(&thread) && self.unrefuse(&thread).is_some() {
+                    if !self.fence_holds(&thread) && !self.runs_refusal_holds(&thread) && self.unrefuse(&thread).is_some() {
                         self.want(&thread).await;
                     }
+                }
+                // Handed on, as someone picks a model or a harness for a
+                // thread refused for having none it can run on: its refused
+                // message is tried on what it runs on now. The event is said
+                // too for another effort, speed or place alone, and by the
+                // record itself as a turn starts on what its message names:
+                // the first costs at most one more try, the second comes
+                // before that turn is refused, so neither goes round. Never
+                // any other refusal: this says nothing of those.
+                (EventKind::ThreadHandedOff, Some(thread)) if self.runs_refusal_holds(&thread) => {
+                    self.unrefuse(&thread);
+                    self.want(&thread).await;
                 }
                 // The message refused, cancelled: what waits behind it runs.
                 (EventKind::ThreadQueuedCancelled, Some(thread)) => {
@@ -3088,6 +3210,10 @@ impl Runner {
                     }
                     if was_gathering {
                         self.gathering.remove(&thread);
+                    }
+                    // A setup's opening held for a model waits no more.
+                    if self.setups_held.get(&thread).map(String::as_str) == Some(message) {
+                        self.setups_held.remove(&thread);
                     }
                     if self.refused.get(&thread).map(String::as_str) == Some(message) {
                         // Behind a cut turn still to be taken up, the
@@ -3400,11 +3526,12 @@ impl Runner {
                 (EventKind::ThreadInterruptAsked, Some(thread))
                     if self.signin_held.contains_key(&thread) && !self.handed.contains_key(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) =>
                 {
-                    // Held while the record could not say how its turn
-                    // starts: nothing was sent to its node, so the stop ends
-                    // the turn here, and its message leaves the queue for
-                    // good, as a stop before a turn began takes it: never
-                    // run once the record answers again.
+                    // Held until the record says how its turn starts, Pill's
+                    // gateway connects or its provider answers: nothing was
+                    // sent to its node, so the stop ends the turn here, and
+                    // its message leaves the queue for good, as a stop
+                    // before a turn began takes it: never run once what it
+                    // waited for is there.
                     let Some(held) = self.signin_held.remove(&thread) else { continue };
                     if held.message.starts_with(AGAIN) {
                         if self.again.get(&thread).is_some_and(|m| m.id == held.message) {
@@ -3422,7 +3549,11 @@ impl Runner {
                         }
                     }
                     self.drain_kept(&thread).await;
-                    let why = if held.for_gateway { "it was stopped while it waited for Pill's gateway to connect" } else { "it was stopped while it waited for the record to say how it starts" };
+                    let why = match held.hold {
+                        HoldFor::Record => "it was stopped while it waited for the record to say how it starts",
+                        HoldFor::GatewayLink => "it was stopped while it waited for Pill's gateway to connect",
+                        HoldFor::ProviderAnswer => "it was stopped while it waited for its provider to answer",
+                    };
                     self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
                     self.end_turn(&thread, format!("turn-ended:{thread}:signin-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
                 }
@@ -3440,7 +3571,7 @@ impl Runner {
                     self.end_turn(&thread, format!("turn-ended:{thread}:rewind-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
                 }
                 (EventKind::ThreadInterruptAsked, Some(thread)) if self.resume_after.contains_key(&thread) => {
-                    // Run again after a passing provider fault and waiting
+                    // Run again after a passing fault and waiting
                     // to be handed to its node (B69): nothing runs there,
                     // so the stop ends the turn here, and what it would
                     // have been run again with goes too, so it does not
@@ -3464,7 +3595,7 @@ impl Runner {
                         self.stop_drops_put_back(&thread, head, turn).await;
                     }
                     self.drain_kept(&thread).await;
-                    let why = "it was stopped while it waited to run again after a passing provider error";
+                    let why = RESUME_STOPPED;
                     // Ended under an id of this turn's own, never the one
                     // its node's last end is told under
                     // (`turn-ended:{thread}:{seq}`): a cut that left no end
@@ -3617,6 +3748,7 @@ impl Runner {
         // reacted to; and its channel is shown it was read once
         // its turn has it.
         let mut channel = ChannelSteer::of_detail(&event.detail);
+        channel.sent_at = channel.sent_at.or(Some(event.at).filter(|at| *at > 0));
         let (said, signal, on_assistant) = match channel.via.is_some() {
             true => {
                 let steered = channel.message(&message, &text, &by, self.clock.now(), Vec::new());
@@ -3627,8 +3759,13 @@ impl Runner {
         // A contact's message on the owner's own assistant
         // leaves the thread answering him, as the record keeps
         // its reply his: the turn is not said to answer their
-        // line.
-        channel.keeps_reply = on_assistant && matches!(by, Actor::Outside { .. });
+        // line. Nor does the word that a file of the member's was
+        // opened move it to that file's line: he wrote nothing there.
+        channel.keeps_reply = match &by {
+            Actor::Outside { .. } => on_assistant,
+            Actor::Member { .. } => channel.opened_file,
+            _ => false,
+        };
         let context = join_context(said.as_deref(), tagged);
         // A person steering in (in the app, or on a line, a
         // promoted channel steer included) is told of the
@@ -3646,8 +3783,9 @@ impl Runner {
         // passing provider fault after this has the whole
         // budget again (B69). The end it was last run again
         // from is kept: a reconcile never ends the run again
-        // for it.
-        if matches!(by, Actor::Member { .. }) {
+        // for it. The word that a file of his was opened is the
+        // hub's, posted as his: nobody is back.
+        if matches!(by, Actor::Member { .. }) && !channel.opened_file {
             self.restart_resumes(thread);
         }
         (turn, Order::Steer { id: message, thread: thread.clone(), by, text, mentions, context, ephemeral, channel, signal })

@@ -32,6 +32,9 @@ import { showSources } from "./vaultPlace";
 import { VaultList } from "./VaultList";
 import { VaultEntryPage } from "./VaultEntry";
 import { VaultSourcePage } from "./VaultSources";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export { ProjectCards } from "./VaultAccess";
 
@@ -98,8 +101,8 @@ const beside = (path: string[]): boolean => !phone() && !!path[0] && path[0] !==
 export function vaultTitle(path: string[]): string {
   const name = path[0];
   // Shut, the page says nothing of what it is a page of.
-  if (!name || vaultShut() || beside(path)) return "Vault";
-  if (name === "sources" && (!path[1] || (vaultSyncKnown() && !vaultSyncEnabled()))) return "Vault";
+  if (!name || vaultShut() || beside(path)) return t("settingsInline.detail.vault");
+  if (name === "sources" && (!path[1] || (vaultSyncKnown() && !vaultSyncEnabled()))) return t("settingsInline.detail.vault");
   if (name === "sources" && path[1]) {
     // Read where the model is in reach (the Settings page's title); elsewhere the page's own name.
     let ws: Row | undefined;
@@ -108,7 +111,7 @@ export function vaultTitle(path: string[]): string {
     } catch {
       ws = undefined;
     }
-    return vaultSourcesOf(ws).find((s) => s.id === path[1])?.label ?? "Source";
+    return vaultSourcesOf(ws).find((s) => s.id === path[1])?.label ?? t("settingsInline.harnesses.source");
   }
   const e = (vaultEntries() ?? []).find((x) => x.name === name);
   return e ? entryTitle(e) : name;
@@ -135,6 +138,6 @@ export const vaultArea: AreaDef = {
     if (!all) return "";
     const c = cards(all).length;
     const s = all.length - c;
-    return `${c} ${c === 1 ? "card" : "cards"}, ${s} ${s === 1 ? "secret" : "secrets"}`;
+    return t(c === 1 ? (s === 1 ? "settings.vaultSection.cardsSecrets.oneOne" : "settings.vaultSection.cardsSecrets.oneMany") : (s === 1 ? "settings.vaultSection.cardsSecrets.manyOne" : "settings.vaultSection.cardsSecrets.manyMany"), { c, s });
   },
 };

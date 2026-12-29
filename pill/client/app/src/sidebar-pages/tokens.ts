@@ -2,6 +2,8 @@
 // palette of board 9c (`--pd-ink*` / `--pd-paper*`); no orange anywhere. Density follows the frame the app is drawn in
 // (`desk` / `phone`) and the pointer (`fine` / `coarse`), never the width.
 
+import { activeLocale } from "../i18n/store";
+import { cjkTail } from "../viz/cjkFonts";
 import { withAlpha } from "../appearance/color";
 import { fontPx } from "../appearance/typeScale";
 import type { AccentFill, Palette } from "../appearance/types";
@@ -91,6 +93,7 @@ export function tokensFor(s: ThemeState): Record<string, string> {
   const phone = s.frame === "phone";
   const coarse = s.pointer === "coarse";
   const scale = s.scale ?? 1;
+  const tail = cjkTail(activeLocale());
   return {
     ...colorsFor(s.mode, s.palette, s.accent),
     "--u-safe-b": px(s.safeB),
@@ -101,6 +104,8 @@ export function tokensFor(s: ThemeState): Record<string, string> {
     "--u-fs": `${fontPx(phone ? 15 : 13, scale)}px`,
     // The frame's own size: the app's viewport never scales (index.html), so iOS never zooms into a field on focus.
     "--u-fs-input": `${fontPx(phone ? 15 : 13, scale)}px`,
+    // The kit's own two lists (kit.css) end in the system's Chinese faces while the app speaks Chinese.
+    ...(tail ? { "--u-sans": `"Instrument Sans", ${tail.sans}`, "--u-mono": `"JetBrains Mono", ${tail.mono}` } : {}),
   };
 }
 

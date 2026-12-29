@@ -7,6 +7,9 @@
 
 import { percent, size } from "../fleet/progress";
 import { plainVersion } from "../fleet/words";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 
 /** Where the update stands (`update::Phase`). */
 export type UpdaterPhase = "idle" | "checking" | "available" | "downloading" | "verifying" | "ready" | "restarting" | "error";
@@ -106,22 +109,22 @@ export function readUpdater(v: unknown): UpdaterState | null {
 export const DOWNLOAD_PAGE = { href: "https://pill.dev/download", value: "pill.dev/download" } as const;
 
 /** Each code in words, as the row "Reason" says it. */
-export const FAULT_WORDS: Readonly<Record<UpdaterFault, string>> = {
-  offline: "No connection",
-  fetch_failed: "Download failed",
-  verify_failed: "Failed verification",
-  no_space: "Not enough free disk space",
-  no_desktop_build: "No desktop build yet",
-  read_only: "Pill can't be replaced where it is",
-  package_manager: "Updates with the package manager",
-  signature_invalid: "Release not signed by Pill",
-  expired: "Release expired",
-  downgrade: "Older than this version",
-  cancelled: "Cancelled",
-  swap_failed: "Couldn't install",
-};
+export const FAULT_WORDS = {
+  offline: "shell.update.fault.offline",
+  fetch_failed: "shell.update.fault.fetch",
+  verify_failed: "shell.update.fault.verify",
+  no_space: "shell.update.fault.noSpace",
+  no_desktop_build: "shell.update.fault.noDesktopBuild",
+  read_only: "shell.update.fault.readOnly",
+  package_manager: "shell.update.fault.packageManager",
+  signature_invalid: "shell.update.fault.signature",
+  expired: "shell.update.fault.expired",
+  downgrade: "shell.update.fault.downgrade",
+  cancelled: "shell.update.fault.cancelled",
+  swap_failed: "shell.update.fault.swap",
+} as const satisfies Record<UpdaterFault, Key>;
 /** A code's words; one this app does not know is said as plainly as can be. */
-export const faultWords = (code: unknown): string => (typeof code === "string" && Object.hasOwn(FAULT_WORDS, code) ? FAULT_WORDS[code as UpdaterFault] : "Update failed");
+export const faultWords = (code: unknown): string => t(typeof code === "string" && Object.hasOwn(FAULT_WORDS, code) ? FAULT_WORDS[code as UpdaterFault] : "shell.update.fault.other");
 
 /** A download, a check of it or a restart that is under way. */
 export const underWay = (s: UpdaterState | null | undefined): boolean => s?.phase === "downloading" || s?.phase === "verifying" || s?.phase === "restarting";
@@ -131,11 +134,11 @@ export const actionable = (s: UpdaterState | null | undefined): boolean => !!s &
 
 /** The bar of an update under way: its word, and its whole percent (none while Pill restarts: the bar sweeps). */
 export function updaterBar(s: UpdaterState): { label: string; pct: number | null } {
-  if (s.phase === "restarting") return { label: "Installing", pct: null };
-  if (s.phase === "verifying") return { label: "Verifying", pct: 100 };
+  if (s.phase === "restarting") return { label: t("shell.update.installing"), pct: null };
+  if (s.phase === "verifying") return { label: t("shell.update.verifying"), pct: 100 };
   // 100 is the check's to say: a download's last bytes are 99.
   const pct = s.bytes_total ? Math.min(99, percent((s.bytes_done ?? 0) / s.bytes_total)) : null;
-  return { label: "Downloading", pct };
+  return { label: t("shell.update.downloading"), pct };
 }
 
 /** `206 MB / 490 MB`; what has come alone while the whole is not known; nothing before either is. */
@@ -151,20 +154,20 @@ export function bytesWords(s: Pick<UpdaterState, "bytes_done" | "bytes_total">):
  */
 export function installWords(mode: InstallMode, on: "macos" | "linux" | "windows"): string {
   if (mode === "self_update" || on === "windows") return "";
-  if (on === "macos") return "Drag to Applications";
-  return mode === "read_only" ? "Move Pill to your home folder" : "Package manager";
+  if (on === "macos") return t("shell.update.dragToApplications");
+  return t(mode === "read_only" ? "shell.update.moveToHome" : "shell.update.packageManager");
 }
 
 /** Why a restart was refused, by what the shell said (`update::UNPROVEN`): the update is as ready as before. */
-export const restartRefused = (code: string | null): string => (code === "settling" ? "Last update still finishing" : "Update not installed");
+export const restartRefused = (code: string | null): string => t(code === "settling" ? "shell.update.stillFinishing" : "shell.update.notInstalled");
 
 /**
  * What the update's section is called: "{v} available" while it waits to be taken, "Update to {v}" from then on, so the
  * name stands still while the update moves; with no version known (a look that failed), "Desktop app".
  */
 export function updaterTitle(s: Pick<UpdaterState, "phase" | "version">): string {
-  const v = plainVersion(s.version);
-  if (!v) return "Desktop app";
-  if (s.phase === "ready") return `${v} ready`;
-  return s.phase === "available" || s.phase === "idle" || s.phase === "checking" ? `${v} available` : `Update to ${v}`;
+  const version = plainVersion(s.version);
+  if (!version) return t("shell.update.desktopApp");
+  if (s.phase === "ready") return t("shell.update.versionReady", { version });
+  return t(s.phase === "available" || s.phase === "idle" || s.phase === "checking" ? "shell.update.versionAvailable" : "shell.update.updateTo", { version });
 }

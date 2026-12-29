@@ -28,14 +28,13 @@
 # program signed, or `none` for no entitlements at all. Ad hoc, no program
 # gets entitlements (and no hardened runtime), so its bytes stay the same.
 #
-# Cua Driver (cua-driver and cua-cursor-theme, bundled from trycua/cua:
+# Cua Driver (cua-driver, bundled from trycua/cua:
 # pill/packaging/cua-driver.json) comes Developer ID signed by Cua, with the
 # hardened runtime. With an identity it is re-signed as Pill's
-# (dev.pill.cua-driver, dev.pill.cua-cursor-theme), cua-driver with
-# pill/packaging/cua-driver.entitlements, so Pill.app's nested code is all
+# (dev.pill.cua-driver) with pill/packaging/cua-driver.entitlements, so Pill.app's nested code is all
 # one team's before the app is signed and notarized. That plist holds
 # exactly the two keys upstream signs cua-driver with (codesign -d
-# --entitlements on its release binary; cua-cursor-theme has none):
+# --entitlements on its release binary):
 # com.apple.security.automation.apple-events, without which the hardened
 # runtime denies it Apple Events (driving apps by AppleScript), and
 # com.apple.security.device.screen-capture, kept to match upstream: it is
@@ -49,9 +48,8 @@
 #
 #   pill/scripts/macos-sign.sh --cua-in <Pill.app>
 #
-# signs Pill.app's Contents/Helpers/cua-driver and cua-cursor-theme (where
-# the desktop app carries them: tauri.macos.conf.json), and fails when
-# either is missing: a release's app always carries Cua Driver.
+# signs Pill.app's Contents/Helpers/cua-driver (where the desktop app
+# carries it: tauri.macos.conf.json), and fails when it is missing: a release's app always carries Cua Driver.
 #
 #   pill/scripts/macos-sign.sh --node-app <PillNode.app>
 #
@@ -66,9 +64,21 @@
 # own entitlements); ad hoc they keep what their builds gave them, and only
 # one that came unsigned is signed. Ends with codesign --verify --strict
 # --deep.
+#
+#   pill/scripts/macos-sign.sh --vm-helpers <folder>
+#
+# signs the Isolated VM's programs that are loose in a folder, outside any
+# app (<folder>/pill-vm-net, pill-vm-darwin, pill-vm-krun, and the libkrun it
+# loads, <folder>/lib/libkrun.1.dylib; one that is not there is passed over),
+# each program with its own entitlements. The identity is
+# PILL_VM_SIGN_IDENTITY, else PILL_MACOS_SIGN_IDENTITY, with the hardened
+# runtime. A secure timestamp is asked for as for every other program, by
+# PILL_MACOS_SIGN_TIMESTAMP=1, unless PILL_VM_SIGN_TIMESTAMP says otherwise for
+# these alone (none: no timestamp; anything else: one). Ad hoc, each keeps what
+# its build gave it, the same bytes on every build.
 set -euo pipefail
 
-[ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app>" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app> | --vm-helpers <folder>" >&2; exit 2; }
 command -v codesign >/dev/null 2>&1 || { echo "macos-sign.sh: codesign is macOS's; nothing signed" >&2; exit 2; }
 if [ "$1" = --node-app ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --node-app <PillNode.app>" >&2; exit 2; }
@@ -133,13 +143,43 @@ if [ "$1" = --node-app ]; then
   echo "signed $app as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity")$([ -z "$ents" ] || echo ", entitlements from $(basename "$ents")"))"
   exit 0
 fi
+if [ "$1" = --vm-helpers ]; then
+  [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --vm-helpers <folder>" >&2; exit 2; }
+  dir="$2"
+  [ -d "$dir" ] || { echo "macos-sign.sh: no folder at $dir" >&2; exit 1; }
+  export PILL_MACOS_SIGN_IDENTITY="${PILL_VM_SIGN_IDENTITY:-${PILL_MACOS_SIGN_IDENTITY:--}}"
+  if [ "$PILL_MACOS_SIGN_IDENTITY" = - ]; then
+    echo "kept the signatures of $dir's VM helpers (ad hoc builds leave them as built)"
+    exit 0
+  fi
+  case "${PILL_VM_SIGN_TIMESTAMP:-}" in
+    '') export PILL_MACOS_SIGN_TIMESTAMP="${PILL_MACOS_SIGN_TIMESTAMP:-0}" ;;
+    none) export PILL_MACOS_SIGN_TIMESTAMP=0 ;;
+    *) export PILL_MACOS_SIGN_TIMESTAMP=1 ;;
+  esac
+  # Their own entitlements, never another plist: without them they start no VM.
+  unset PILL_MACOS_SIGN_ENTITLEMENTS
+  # libkrun first, by the same team: the hardened runtime loads no other's.
+  if [ -f "$dir/lib/libkrun.1.dylib" ]; then
+    lflags=(--force --sign "$PILL_MACOS_SIGN_IDENTITY" --options runtime)
+    if [ "$PILL_MACOS_SIGN_TIMESTAMP" = 1 ]; then lflags+=(--timestamp); else lflags+=(--timestamp=none); fi
+    [ -z "${PILL_MACOS_SIGN_KEYCHAIN:-}" ] || lflags+=(--keychain "$PILL_MACOS_SIGN_KEYCHAIN")
+    codesign "${lflags[@]}" "$dir/lib/libkrun.1.dylib"
+    codesign --verify --strict "$dir/lib/libkrun.1.dylib" || { echo "macos-sign.sh: $dir/lib/libkrun.1.dylib does not verify" >&2; exit 1; }
+    echo "signed $dir/lib/libkrun.1.dylib ($PILL_MACOS_SIGN_IDENTITY)"
+  fi
+  helpers=()
+  for helper in pill-vm-net pill-vm-darwin pill-vm-krun; do
+    [ ! -f "$dir/$helper" ] || helpers+=("$dir/$helper")
+  done
+  [ "${#helpers[@]}" -eq 0 ] || bash "$0" "${helpers[@]}"
+  exit 0
+fi
 if [ "$1" = --cua-in ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --cua-in <app>" >&2; exit 2; }
   [ -d "$2/Contents" ] || { echo "macos-sign.sh: $2 is not an app bundle" >&2; exit 1; }
-  for f in cua-driver cua-cursor-theme; do
-    [ -f "$2/Contents/Helpers/$f" ] || { echo "macos-sign.sh: $2 has no Contents/Helpers/$f: the desktop app bundles Cua Driver (pill/scripts/sync-cua-driver.sh --fetch --out-dir pill/desktop/cua)" >&2; exit 1; }
-  done
-  set -- "$2/Contents/Helpers/cua-driver" "$2/Contents/Helpers/cua-cursor-theme"
+  [ -f "$2/Contents/Helpers/cua-driver" ] || { echo "macos-sign.sh: $2 has no Contents/Helpers/cua-driver: the desktop app bundles Cua Driver (pill/scripts/sync-cua-driver.sh --fetch --out-dir pill/desktop/cua)" >&2; exit 1; }
+  set -- "$2/Contents/Helpers/cua-driver"
 fi
 
 identity="${PILL_MACOS_SIGN_IDENTITY:--}"
@@ -190,7 +230,7 @@ entitlements_of() {
 }
 
 # Whether a program is Cua Driver's (bundled, Developer ID signed upstream).
-is_cua() { case "$(basename "${1%.exe}")" in cua-driver | cua-cursor-theme) return 0 ;; *) return 1 ;; esac; }
+is_cua() { [ "$(basename "${1%.exe}")" = cua-driver ]; }
 
 # A signed program's entitlements as XML: `-d --entitlements - --xml`, else
 # the older `:-` form for a codesign without --xml. When both fail it says

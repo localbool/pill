@@ -672,7 +672,7 @@ test("spoken words land where the caret stood at Send, spaced as typed words are
 // ------------------------------------------------------------------------------------------------- the outgoing store
 
 const STUBS = {
-  "../sync": "const lineTakesBytes = () => false, mayCrossRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
+  "../sync": "const lineTakesBytes = () => false, mayCrossRelay = () => false, isSlowRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
   "../files/stream": "const directUpload = () => ({ origin: null, ticket: async () => null }), hubPipelinesUploads = () => false, relayFragment = () => 0;",
   "../attach/format": "const plainReason = (r, f) => (typeof r === 'string' && r ? r : f);",
   "../attach/transfer":
@@ -804,7 +804,7 @@ test("a message sent while its words are written down waits on them in its lane,
 
 const INAPP_STUBS = {
   "../sync": "const read = async () => ({}), status = () => null, the = () => ({}), useRow = () => () => null, useRows = () => () => [];",
-  "../assistant/data": "const act = (...a) => globalThis.__act(...a);",
+  "../assistant/act": "const act = (...a) => globalThis.__act(...a);",
   "../shell/Announcer": "const announce = (t) => void (globalThis.__said ??= []).push(t);",
   "../times": "const hm = () => '';",
 };

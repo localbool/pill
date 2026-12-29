@@ -530,15 +530,35 @@ struct EntrySummary {
     kinds: Option<PartKinds>,
 }
 
+/// The files a chat's own messages name ([`SessionDoc::read_media_paths`]),
+/// as they were written: whatever wrote the doc chose them, so a reader
+/// checks each before it touches a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatMediaPaths {
+    /// Its images' ([`MessagePart::Image`]).
+    pub images: Vec<String>,
+    /// Its visuals' scripts ([`MessagePart::Visual`]).
+    pub visuals: Vec<String>,
+}
+
+impl ChatMediaPaths {
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.visuals.is_empty()
+    }
+}
+
 /// The part kinds an entry may hold that a lookup looks for: `false` means
 /// no part parses as one; `true` where a part's `kind` says so, or only
-/// its whole parse can tell.
+/// its whole parse can tell. `seam` is `true` for a fork's part that lost
+/// its `kind` too ([`PartKinds::of_no_kind`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PartKinds {
     /// A switch or fork seam (`MessagePart::Switch`, `MessagePart::Fork`).
     seam: bool,
     /// An image (`MessagePart::Image`).
     image: bool,
+    /// A visual (`MessagePart::Visual`).
+    visual: bool,
 }
 
 impl PartKinds {
@@ -546,12 +566,24 @@ impl PartKinds {
     const ANY: Self = Self {
         seam: true,
         image: true,
+        visual: true,
     };
 
     fn of_kind(kind: &str) -> Self {
         Self {
             seam: seam_kind(kind),
             image: kind == "image",
+            visual: kind == "visual",
+        }
+    }
+
+    /// A part whose `kind` is missing or no text, which parses as none of
+    /// these: a damaged fork's still, when it has the chat one was made from
+    /// (`source`, its `sourceChatId`, whatever that holds).
+    fn of_no_kind(source: bool) -> Self {
+        Self {
+            seam: source,
+            ..Self::default()
         }
     }
 
@@ -561,6 +593,9 @@ impl PartKinds {
             image: parts
                 .iter()
                 .any(|part| matches!(part, MessagePart::Image { .. })),
+            visual: parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::Visual { .. })),
         }
     }
 
@@ -568,6 +603,7 @@ impl PartKinds {
         Self {
             seam: self.seam || other.seam,
             image: self.image || other.image,
+            visual: self.visual || other.visual,
         }
     }
 }
@@ -575,7 +611,7 @@ impl PartKinds {
 /// Each transcript entry's [`EntrySummary`], by its map's container, kept
 /// between scans: a scan reads again only the entries the doc's change
 /// events name, and those it hasn't seen. `None` for an item no entry
-/// parses from (a container that is no map). Small: an id and two flags
+/// parses from (a container that is no map). Small: an id and a few flags
 /// an entry, never the entries themselves.
 #[derive(Default)]
 struct EntryIndex {
@@ -592,6 +628,16 @@ fn seam_kind(kind: &str) -> bool {
 
 fn part_is_seam(part: &MessagePart) -> bool {
     matches!(part, MessagePart::Switch { .. } | MessagePart::Fork { .. })
+}
+
+/// How many parts of an entry's stored `value` say they are a seam; `None`
+/// when that cannot be told of every part (no list of them, or one whose
+/// `kind` is no text).
+fn stored_seams(value: &serde_json::Value) -> Option<usize> {
+    value.get("parts")?.as_array()?.iter().try_fold(0, |seams, part| {
+        let kind = part.get("kind")?.as_str()?;
+        Some(seams + usize::from(seam_kind(kind)))
+    })
 }
 
 /// An entry map's [`EntrySummary`] from its own fields (no part read).
@@ -625,7 +671,7 @@ fn plain_part_kinds(part: &LoroValue) -> PartKinds {
             Some(LoroValue::String(kind)) => PartKinds::of_kind(kind),
             // (A container in a plain value: the whole parse decides.)
             Some(LoroValue::Container(_)) => PartKinds::ANY,
-            _ => PartKinds::default(),
+            _ => PartKinds::of_no_kind(fields.get("sourceChatId").is_some()),
         },
         LoroValue::Container(_) => PartKinds::ANY,
         _ => PartKinds::default(),
@@ -641,17 +687,21 @@ struct EntrySlot<'a> {
 }
 
 impl EntrySlot<'_> {
+    /// The whole entry as it is stored, before any parse.
+    fn value(&self) -> Option<serde_json::Value> {
+        use loro::Container;
+        match self.item {
+            LoroValue::Container(id) => match self.doc.doc.get_container(id.clone()) {
+                Some(Container::Map(map)) => Some(map.get_deep_value().to_json_value()),
+                _ => None,
+            },
+            plain => Some(plain.to_json_value()),
+        }
+    }
+
     /// The whole entry, parsed as `read_entries` parses it.
     fn entry(&self) -> Option<SessionMessageEntry> {
-        use loro::Container;
-        let value = match self.item {
-            LoroValue::Container(id) => match self.doc.doc.get_container(id.clone()) {
-                Some(Container::Map(map)) => map.get_deep_value().to_json_value(),
-                _ => return None,
-            },
-            plain => plain.to_json_value(),
-        };
-        self.doc.parse_entry(value)
+        self.doc.parse_entry(self.value()?)
     }
 
     fn id(&self) -> Option<String> {
@@ -1725,6 +1775,48 @@ impl SessionDoc {
         Ok(found)
     }
 
+    /// The files this chat's own images and visuals name, in transcript
+    /// order: those after its latest fork seam ([`MessagePart::Fork`]).
+    /// What is above that seam was copied from the chat it was forked from,
+    /// whose files they are. A switch seam ends nothing: the chat is the
+    /// same. Only the entries whose parts' `kind` may be one of these are
+    /// read whole. One that may hold a seam and does not read, or not every
+    /// seam of it does (a damaged one is salvaged as something else, or
+    /// dropped), is taken for a fork's, and nothing of it is named: so no
+    /// other chat's files ever are.
+    pub fn read_media_paths(&self) -> Result<ChatMediaPaths, DocError> {
+        let mut media = ChatMediaPaths::default();
+        self.scan_entries_back(|slot| {
+            let kinds = slot.kinds();
+            if !(kinds.image || kinds.visual || kinds.seam) {
+                return None;
+            }
+            let value = slot.value();
+            let stored = value.as_ref().and_then(stored_seams);
+            let Some(entry) = value.and_then(|value| slot.doc.parse_entry(value)) else {
+                return kinds.seam.then_some(());
+            };
+            if kinds.seam {
+                let read = entry.parts.iter().filter(|part| part_is_seam(part)).count();
+                if stored.is_none_or(|stored| read < stored) {
+                    return Some(());
+                }
+            }
+            for part in entry.parts.into_iter().rev() {
+                match part {
+                    MessagePart::Image { path, .. } => media.images.push(path),
+                    MessagePart::Visual { path, .. } => media.visuals.push(path),
+                    MessagePart::Fork { .. } => return Some(()),
+                    _ => {}
+                }
+            }
+            None
+        });
+        media.images.reverse();
+        media.visuals.reverse();
+        Ok(media)
+    }
+
     /// The id of the newest entry that isn't the user's: what
     /// `read_entries()?.iter().rposition(|e| e.role != MessageRole::User)`
     /// finds, read from the entry index.
@@ -1858,7 +1950,9 @@ impl SessionDoc {
                                 Some(ValueOrContainer::Value(LoroValue::String(kind))) => {
                                     PartKinds::of_kind(&kind)
                                 }
-                                Some(ValueOrContainer::Value(_)) | None => PartKinds::default(),
+                                Some(ValueOrContainer::Value(_)) | None => {
+                                    PartKinds::of_no_kind(part.get("sourceChatId").is_some())
+                                }
                                 Some(ValueOrContainer::Container(_)) => PartKinds::ANY,
                             },
                             Some(_) => PartKinds::ANY,
@@ -3447,7 +3541,7 @@ mod tests {
         let now = a.doc().state_frontiers();
         a.doc().checkout(&before).unwrap();
         same(&a, "checkout");
-        a.doc().checkout_to_latest();
+        a.doc().try_checkout_to_latest().unwrap();
         assert_eq!(a.doc().state_frontiers(), now);
         same(&a, "back to latest");
 
@@ -5729,6 +5823,147 @@ mod entry_index_tests {
         }
     }
 
+    fn with_parts(id: &str, parts: Vec<MessagePart>) -> SessionMessageEntry {
+        SessionMessageEntry {
+            parts,
+            ..text(id, MessageRole::Assistant)
+        }
+    }
+
+    fn image_at(path: &str) -> MessagePart {
+        MessagePart::Image {
+            id: format!("{path}:image"),
+            path: path.into(),
+            name: "i.png".into(),
+            mime_type: "image/png".into(),
+        }
+    }
+
+    fn visual_at(path: &str) -> MessagePart {
+        MessagePart::Visual {
+            id: format!("{path}:visual"),
+            path: path.into(),
+            title: "V".into(),
+        }
+    }
+
+    fn media(images: &[&str], visuals: &[&str]) -> ChatMediaPaths {
+        let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+        ChatMediaPaths {
+            images: owned(images),
+            visuals: owned(visuals),
+        }
+    }
+
+    /// A chat's media is every image and visual its messages name, through
+    /// its provider switches, in transcript order.
+    #[test]
+    fn media_paths_are_the_whole_chats_across_its_switches() {
+        let doc = SessionDoc::init("media").unwrap();
+        assert_eq!(doc.read_media_paths().unwrap(), ChatMediaPaths::default());
+        doc.push_message(&text("u1", MessageRole::User)).unwrap();
+        doc.push_message(&with_parts("a1", vec![image_at("/u/1"), visual_at("/u/2"), image_at("/u/3")])).unwrap();
+        doc.push_message(&switch("s1", "codex")).unwrap();
+        doc.push_message(&with_parts("a2", vec![visual_at("/u/4")])).unwrap();
+        assert_eq!(doc.read_media_paths().unwrap(), media(&["/u/1", "/u/3"], &["/u/2", "/u/4"]));
+        // As read from a saved doc, with nothing indexed yet.
+        let loaded = LoroDoc::new();
+        loaded.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(SessionDoc::from_doc(loaded).read_media_paths().unwrap(), doc.read_media_paths().unwrap());
+    }
+
+    /// What a fork copied from its source is the source's: only what comes
+    /// after the latest fork seam is named, in the seam's own entry too.
+    #[test]
+    fn media_paths_stop_at_the_latest_fork() {
+        let doc = SessionDoc::init("forked").unwrap();
+        doc.push_message(&with_parts("a1", vec![image_at("/u/source"), visual_at("/u/source-v")])).unwrap();
+        doc.push_message(&fork("f1")).unwrap();
+        assert_eq!(doc.read_media_paths().unwrap(), ChatMediaPaths::default());
+        doc.push_message(&with_parts("a2", vec![image_at("/u/own")])).unwrap();
+        doc.push_message(&switch("s1", "codex")).unwrap();
+        doc.push_message(&with_parts("a3", vec![visual_at("/u/own-v")])).unwrap();
+        assert_eq!(doc.read_media_paths().unwrap(), media(&["/u/own"], &["/u/own-v"]));
+        // A fork of the fork: what was its own is its source's now.
+        let seam = fork("f2").parts.remove(0);
+        doc.push_message(&with_parts("f2", vec![image_at("/u/before"), seam, image_at("/u/after")])).unwrap();
+        assert_eq!(doc.read_media_paths().unwrap(), media(&["/u/after"], &[]));
+    }
+
+    /// A seam that does not read as one ends the chat's own media all the
+    /// same, for its entry too, though the entry itself is salvaged: what is
+    /// above it may be another chat's. A healthy entry after it is named.
+    #[test]
+    fn media_paths_stop_at_a_damaged_seam() {
+        let image = |path: &str| serde_json::json!({ "id": path, "kind": "image", "path": path, "name": "i.png", "mimeType": "image/png" });
+        let switch = serde_json::json!({ "id": "s", "kind": "switch", "fromProvider": "Old", "toProvider": "New" });
+        let good = serde_json::json!({ "id": "f", "kind": "fork", "sourceChatId": "source", "sourceTitle": "Source" });
+        let idless = serde_json::json!({ "kind": "fork", "sourceChatId": "source", "sourceTitle": "Source" });
+        let mistyped = serde_json::json!({ "id": "f", "kind": "fork", "sourceChatId": "source", "sourceTitle": 7 });
+        let worded = serde_json::json!({ "id": "f", "kind": "fork", "sourceChatId": "source", "sourceTitle": 7, "text": "words" });
+        let unkind = serde_json::json!({ "id": "p", "kind": 7 });
+        let stops_as = |name: &str, parts: Vec<serde_json::Value>, plain: bool| {
+            let doc = SessionDoc::init("damaged").unwrap();
+            doc.push_message(&with_parts("a1", vec![image_at("/u/source"), visual_at("/u/source-v")])).unwrap();
+            let messages = doc.doc().get_list("messages");
+            let entry = messages.insert_container(messages.len(), LoroMap::new()).unwrap();
+            for (key, value) in [("id", "seam"), ("role", "system"), ("deviceId", "dev")] {
+                entry.insert(key, value).unwrap();
+            }
+            entry.insert("createdAt", 2).unwrap();
+            if plain {
+                entry.insert("parts", loro_value_from_json(&parts.into())).unwrap();
+            } else {
+                let list = entry.insert_container("parts", LoroList::new()).unwrap();
+                for part in parts {
+                    let map = list.insert_container(list.len(), LoroMap::new()).unwrap();
+                    for (key, value) in part.as_object().unwrap() {
+                        map.insert(key, loro_value_from_json(value)).unwrap();
+                    }
+                }
+            }
+            doc.commit();
+            agrees(&doc, &[]);
+            let whole = doc.read_entries_whole().unwrap();
+            assert_eq!(whole.last().map(|entry| entry.id.as_str()), Some("seam"), "{name}: the entry itself reads");
+            let found = doc.read_media_paths().unwrap();
+            doc.push_message(&with_parts("a2", vec![image_at("/u/own")])).unwrap();
+            assert!(doc.read_media_paths().unwrap().images.ends_with(&["/u/own".to_owned()]), "{name}: what came since is named");
+            found
+        };
+        // The same whether its parts are maps of their own or plain values.
+        let stops = |name: &str, parts: Vec<serde_json::Value>| {
+            let found = stops_as(name, parts.clone(), false);
+            assert_eq!(stops_as(name, parts, true), found, "{name}: as plain values");
+            found
+        };
+        let nothing = ChatMediaPaths::default();
+        assert_eq!(stops("no id", vec![idless.clone()]), nothing);
+        assert_eq!(stops("a title of another type", vec![mistyped.clone(), image("/u/beside")]), nothing);
+        assert_eq!(stops("kept as its words", vec![worded, image("/u/beside")]), nothing);
+        assert_eq!(stops("beside a good switch", vec![switch.clone(), idless]), nothing);
+        assert_eq!(stops("before a good fork", vec![mistyped, good.clone(), image("/u/beside")]), nothing);
+        assert_eq!(stops("a part of no known kind", vec![switch.clone(), unkind.clone()]), nothing);
+        // A fork's part that lost its `kind`, told by the chat it names.
+        for (name, kind) in [("no kind", None), ("a null kind", Some(serde_json::Value::Null)), ("a kind that is a number", Some(7.into()))] {
+            let with_kind = |mut part: serde_json::Value| {
+                let fields = part.as_object_mut().unwrap();
+                fields.remove("kind");
+                fields.extend(kind.clone().map(|kind| ("kind".to_owned(), kind)));
+                part
+            };
+            assert_eq!(stops(name, vec![with_kind(good.clone())]), nothing);
+            assert_eq!(stops(name, vec![image("/u/before"), with_kind(good.clone()), image("/u/beside")]), nothing);
+            // Any other part without one ends nothing.
+            let other = with_kind(serde_json::json!({ "id": "p", "text": "words" }));
+            assert_eq!(stops(name, vec![other, image("/u/after")]), media(&["/u/source", "/u/after"], &["/u/source-v"]));
+        }
+        // Whole ones are read as before, and one of no seam ends nothing.
+        assert_eq!(stops("a good fork", vec![image("/u/before"), good, image("/u/after")]), media(&["/u/after"], &[]));
+        assert_eq!(stops("a good switch", vec![switch, image("/u/after")]), media(&["/u/source", "/u/after"], &["/u/source-v"]));
+        assert_eq!(stops("no seam", vec![unkind, image("/u/after")]), media(&["/u/source", "/u/after"], &["/u/source-v"]));
+    }
+
     #[test]
     fn an_empty_transcript_has_nothing() {
         let doc = SessionDoc::init("empty").unwrap();
@@ -6120,7 +6355,9 @@ mod entry_index_tests {
             "a sample of every variant"
         );
         let covers =
-            |by: PartKinds, of: PartKinds| (by.seam || !of.seam) && (by.image || !of.image);
+            |by: PartKinds, of: PartKinds| {
+                (by.seam || !of.seam) && (by.image || !of.image) && (by.visual || !of.visual)
+            };
         let doc = SessionDoc::init("kinds").unwrap();
         for (ix, part) in parts.iter().enumerate() {
             let kind = to_doc_part(part).unwrap().kind;

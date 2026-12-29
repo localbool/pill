@@ -321,11 +321,24 @@ pub struct CodeModeStepSummary {
     /// When it started, said again unchanged while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<Millis>,
+    /// The pictures it returned (a screenshot), as
+    /// [`EntryBody::Action::images`] names the call's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// The most steps of one Code Mode call an entry keeps
-/// ([`EntryBody::Action::inner_calls`]); the detail keeps as many.
+/// ([`EntryBody::Action::inner_calls`]); the detail keeps as many. Its
+/// first; those after them are counted ([`EntryBody::Action::inner_past`]).
 pub const CODE_MODE_STEPS_KEPT: usize = 32;
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The most pictures one Code Mode call's entry names, its steps' and its
+/// own together ([`EntryBody::Action::images`]).
+pub const CODE_MODE_IMAGES_KEPT: usize = 12;
 
 /// The tools through which a harness runs a script that calls its other
 /// tools (Code Mode): Pi's `codemode`, OpenCode's `execute`, Claude Code's
@@ -491,6 +504,18 @@ pub enum EntryBody {
         /// once without reading the detail.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         created_entities: Vec<String>,
+        /// How many steps a Code Mode call's script took after the last of
+        /// `inner_calls` ([`CODE_MODE_STEPS_KEPT`]): counted, so a long
+        /// script never looks shorter than it was. Left out when none.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        inner_past: u32,
+        /// The pictures a Code Mode call's script itself returned (Pi's
+        /// `image()`), and those of steps past the ones kept: each the path
+        /// of the copy its machine keeps, read as any file of the thread's
+        /// is. One a step returned is that step's
+        /// ([`CodeModeStepSummary::images`]), never said twice.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
     },
     /// What a turn changed, and a point the thread can be restored to.
     Changes {
@@ -787,10 +812,10 @@ mod tests {
     #[test]
     fn an_actions_code_mode_fields_are_additive() {
         let old: EntryBody = serde_json::from_value(serde_json::json!({ "kind": "action", "label": "Ran a script", "state": "done" })).unwrap();
-        let EntryBody::Action { inner_tools, inner_calls, created_entities, .. } = &old else { panic!("{old:?}") };
-        assert!(inner_tools.is_empty() && inner_calls.is_empty() && created_entities.is_empty());
+        let EntryBody::Action { inner_tools, inner_calls, created_entities, inner_past, images, .. } = &old else { panic!("{old:?}") };
+        assert!(inner_tools.is_empty() && inner_calls.is_empty() && created_entities.is_empty() && *inner_past == 0 && images.is_empty());
         let written = serde_json::to_value(&old).unwrap();
-        for key in ["inner_tools", "inner_calls", "created_entities"] {
+        for key in ["inner_tools", "inner_calls", "created_entities", "inner_past", "images"] {
             assert!(written.get(key).is_none(), "{key}: {written}");
         }
         let step = CodeModeStepSummary { id: "c1".into(), tool_id: "read".into(), label: "Read a.rs".into(), category: Some(ActionCategory::Read), ok: Some(true), duration_ms: Some(3), path: Some("a.rs".into()), ..CodeModeStepSummary::default() };
@@ -807,11 +832,14 @@ mod tests {
             inner_tools: vec!["read".into()],
             inner_calls: vec![step],
             created_entities: vec!["itm_1".into()],
+            inner_past: 8,
+            images: vec!["/n/uploads/a.png".into()],
         };
         let value = serde_json::to_value(&new).unwrap();
         assert_eq!(value["inner_calls"][0]["toolId"], "read");
         assert_eq!(value["inner_calls"][0]["durationMs"], 3);
         assert_eq!(value["created_entities"][0], "itm_1");
+        assert_eq!((&value["inner_past"], &value["images"][0]), (&serde_json::json!(8), &serde_json::json!("/n/uploads/a.png")));
         assert_eq!(serde_json::from_value::<EntryBody>(value).unwrap(), new);
     }
 
@@ -823,7 +851,7 @@ mod tests {
         let old: CodeModeStepSummary = serde_json::from_value(serde_json::json!({ "id": "c1", "toolId": "read", "label": "Read a.rs", "ok": true })).unwrap();
         assert_eq!((old.visibility, old.integration.as_deref(), old.created_entities.len(), old.started_at), (None, None, 0, None));
         let bare = serde_json::to_value(&old).unwrap();
-        for key in ["visibility", "integration", "createdEntities", "startedAt"] {
+        for key in ["visibility", "integration", "createdEntities", "startedAt", "images"] {
             assert!(bare.get(key).is_none(), "{key} left out: {bare}");
         }
         let step = CodeModeStepSummary {
@@ -834,6 +862,7 @@ mod tests {
             integration: Some("cloudflare".into()),
             created_entities: vec!["itm_1".into()],
             started_at: Some(42),
+            images: vec!["/n/uploads/a.png".into()],
             ..CodeModeStepSummary::default()
         };
         let value = serde_json::to_value(&step).unwrap();
@@ -841,6 +870,7 @@ mod tests {
         assert_eq!(value["integration"], "cloudflare");
         assert_eq!(value["createdEntities"][0], "itm_1");
         assert_eq!(value["startedAt"], 42);
+        assert_eq!(value["images"][0], "/n/uploads/a.png");
         assert_eq!(serde_json::from_value::<CodeModeStepSummary>(value).unwrap(), step);
     }
 
@@ -901,7 +931,7 @@ mod tests {
         assert!(matches!(&old, EntryBody::Action { subagent: None, .. }));
         assert!(serde_json::to_value(&old).unwrap().get("subagent").is_none(), "no subagent, no field");
         let run = SubagentRun { task: "Scan the repo".into(), steps: 3, failed: 1, last: Some("Read src/lib.rs".into()), ..SubagentRun::default() };
-        let new = EntryBody::Action { label: "Agent: Scan the repo".into(), state: ActionState::Running, output: None, job: None, subagent: Some(run), category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() };
+        let new = EntryBody::Action { label: "Agent: Scan the repo".into(), state: ActionState::Running, output: None, job: None, subagent: Some(run), category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
         let json = serde_json::to_value(&new).unwrap();
         assert_eq!(json["subagent"]["task"], "Scan the repo");
         assert_eq!(json["subagent"]["steps"], 3);
@@ -933,7 +963,7 @@ mod tests {
             integration: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
-            created_entities: Vec::new(),
+            created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
         };
         let json = serde_json::to_value(&new).unwrap();
         assert_eq!(json["category"], "read");
@@ -953,7 +983,7 @@ mod tests {
             integration: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
-            created_entities: Vec::new(),
+            created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
         };
         let json = serde_json::to_value(&mcp).unwrap();
         assert_eq!((json["category"].as_str(), json["visibility"].as_str()), (Some("integration"), Some("normal")));
@@ -961,7 +991,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<EntryBody>(json).unwrap(), mcp);
         // The integration it used, said and read back.
         let EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, .. } = mcp else { unreachable!() };
-        let with = EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration: Some("better-stack".into()), inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() };
+        let with = EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration: Some("better-stack".into()), inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
         let json = serde_json::to_value(&with).unwrap();
         assert_eq!(json["integration"], "better-stack");
         assert_eq!(serde_json::from_value::<EntryBody>(json).unwrap(), with);

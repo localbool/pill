@@ -48,7 +48,7 @@
 //! split across two pieces held back until it is whole. A sandbox job's go
 //! to its sandbox on the start's stdin (`sandboxes::start_line`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -86,6 +86,37 @@ const START_WITHIN: Duration = Duration::from_secs(20);
 const NODE_REATTACH_GRACE: Duration = Duration::from_secs(60);
 /// Why a job the hub's restart lost failed.
 const LOST: &str = "The hub restarted while it ran";
+/// As [`LOST`], for a job open in the databases the watchdog put back after
+/// an update that failed: it may have ended since that copy was made.
+const LOST_ROLLBACK: &str = "The hub rolled its database back to an earlier copy while this job was open: it may have finished, failed or been stopped before the rollback";
+/// As [`LOST_ROLLBACK`], where why it could not go on is said after it.
+const LOST_IN_ROLLBACK: &str = "The hub rolled its database back to an earlier copy while it ran";
+
+/// Why a job that was running as the hub stopped was lost, where why it
+/// could not go on is said after it: `reopened` by a rollback, or not.
+fn lost(reopened: bool) -> &'static str {
+    if reopened { LOST_IN_ROLLBACK } else { LOST }
+}
+
+/// Why a job whose command exited 0 failed, its files never brought back.
+fn pull_lost(reopened: bool) -> String {
+    let why = if reopened { "the hub rolled its database back" } else { "the hub restarted" };
+    format!("It exited 0, and {why} before its files were brought back to its machine")
+}
+/// How long before the copy a rollback put back a job may say it was asked
+/// for and still be one the copy does not hold: the copy is made just before
+/// the time it is known by.
+const ROLLBACK_COPY_SLACK: pill_proto::Millis = 60_000;
+/// Said in a job's output where a rollback lost some of what it printed.
+const ROLLBACK_GAP_LINE: &str = "sandbox: hub database rolled back; output printed during the failed update before reattach may be missing\n";
+/// How much a rollback's wake says in all before it leaves out why each job
+/// ended; every job is named, however many there are.
+const ROLLBACK_WAKE_WHYS: usize = 8 * 1024;
+/// How soon what a rollback left that could not be put right as the hub
+/// started is tried again, and the longest between two tries, each twice as
+/// long after the last ([`retry_rollback`]).
+const ROLLBACK_RETRY_FIRST: Duration = Duration::from_secs(5);
+const ROLLBACK_RETRY: Duration = Duration::from_secs(5 * 60);
 /// How long a thread's machine may take to pack a folder for a sandbox,
 /// counted from once the pack has its turn ([`PACKS_PER_NODE`]).
 const PACK_WITHIN: Duration = Duration::from_secs(15 * 60);
@@ -129,15 +160,50 @@ const PRE_SLOT_SPOOL_PERMITS: usize = 16;
 const NODE_SAID_MOST: usize = 4 * 1024;
 /// How many pieces of what a sandbox job brought back are sent to its
 /// thread's machine at once.
-const PULL_SENDS_AT_ONCE: usize = 4;
+const PULL_SENDS_AT_ONCE: usize = 8;
+/// An archive sent in more pieces than this (1 MiB) has its hand-over's
+/// start and unpack said too; a smaller one is there in a moment.
+const PULL_SAID_PARTS: u64 = 16;
+/// An archive of at least this many bytes is said checked by the hub before
+/// it is made again: a smaller one takes no time to.
+const PULL_VERIFY_SAID: u64 = 4 * 1024 * 1024;
+/// How a piece its machine could not write begins what it says.
+const PIECE_FAILED: &str = "writing a piece of it there ";
+
+/// Whether a hand-over's failure ends in how much of it was sent.
+fn says_sent(why: &str) -> bool {
+    why.starts_with(PIECE_FAILED) || why.starts_with("it took more than ")
+}
+
+/// A hand-over's failure without how much of it was sent, which differs at
+/// every try: two alike but for that are one reason.
+fn without_sent(why: &str) -> &str {
+    why.strip_suffix(')').filter(|_| says_sent(why)).and_then(|cut| cut.rsplit_once(" (")).filter(|(_, sent)| sent.contains(" / ")).map_or(why, |(reason, _)| reason)
+}
+
 /// How long a thread's machine has to write one such piece.
 const PULL_PIECE_WITHIN: Duration = Duration::from_secs(60);
+/// How many times, at most, one such piece is sent in one hand-over, when
+/// its machine does not start or finish writing it in time on a connection
+/// that is still up ([`piece_is_sent_again`]).
+const PULL_PIECE_ATTEMPTS: u32 = 3;
+/// What an order its machine did not start in time ([`START_WITHIN`]) fails
+/// with.
+const NOT_STARTED: &str = "Its machine did not start it";
+
+/// Whether a piece that failed for `why` may be sent again on the same
+/// connection: its machine was slow to start or to finish writing it, never
+/// where it said why it could not.
+fn piece_is_sent_again(why: &str) -> bool {
+    why == NOT_STARTED || why.starts_with("it took more than ")
+}
+
 /// How long it has to put them together, check and unpack them.
 const PULL_UNPACK_WITHIN: Duration = Duration::from_secs(15 * 60);
 /// How many times, at least, what a sandbox job brought back is handed to
 /// its thread's machine, from the archive kept whole on the hub, when its
-/// machine (or its cloud sandbox's link) goes away meanwhile, or cannot be
-/// woken for now.
+/// machine (or its cloud sandbox's link) goes away meanwhile, does not start
+/// what it is sent, or cannot be woken for now.
 const DELIVER_ATTEMPTS: u32 = 3;
 /// How many times, at most, a job's folder is packed when its files change
 /// as they are read ([`FetchOnceErr::Retryable`]), counted apart from the
@@ -374,20 +440,135 @@ fn pulled_on_hub(setup: &SandboxSetup, job: &JobId) -> PathBuf {
 /// job that runs, or ended: never fails one that still runs), and only of
 /// the sandbox the record says it keeps, on the provider it keeps it on:
 /// one that broke before its job failed over is not the one it keeps.
-async fn said_kept_destroyed(record: &Record, destroyed: Vec<crate::sandboxes::Leased>) {
+/// Noted in the hub's journal too (`setup`), so no rollback has it kept again.
+async fn said_kept_destroyed(record: &Record, setup: Option<&SandboxSetup>, destroyed: Vec<crate::sandboxes::Leased>) {
     for kept in destroyed.into_iter().filter(|l| l.kept) {
         let Ok(job) = JobId::parse(&kept.job) else { continue };
         let of = job.clone();
         let (sandbox, provider) = (kept.sandbox.clone(), kept.provider.clone());
-        let keeps = record.read(move |store| Ok(store.find::<Job>(of.as_str())?.is_some_and(|row| row.sandbox_id.as_deref() == Some(sandbox.as_str()) && row.placement.as_ref().is_none_or(|p| p.provider.as_str() == provider)))).await.unwrap_or(false);
-        if !keeps {
-            continue;
+        let keeps = record.read(move |store| Ok(store.find::<Job>(of.as_str())?.filter(|row| row.sandbox_id.as_deref() == Some(sandbox.as_str()) && row.placement.as_ref().is_none_or(|p| p.provider.as_str() == provider)))).await.ok().flatten();
+        let Some(row) = keeps else { continue };
+        if let Some(setup) = setup {
+            let now = setup.clock.now();
+            setup.journaling(move |journal| journal.note_kept_destroyed(&row, now)).await;
         }
         let command = Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Running, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: true });
         if let Err(err) = record.hub(format!("job-sandbox-destroyed:{job}"), command).await {
             eprintln!("pill-hub: job {job}'s kept sandbox was destroyed, and the record could not be told: {err:?}");
         }
     }
+}
+
+/// A sandbox job a rollback of the hub's databases left no row of
+/// ([`Jobs::undone_jobs`]): started since the copy put back was made.
+struct Undone {
+    /// The thread it ran for; none where no note says.
+    thread: Option<String>,
+    /// The thread its end was to wake; none where it wakes nobody, or no
+    /// note says.
+    wakes: Option<String>,
+    /// How it stood, in the hub's own words.
+    stood: String,
+    /// Why it ended, in its own.
+    why: Option<String>,
+    /// The sandbox it kept once it had ended: nobody's now.
+    kept: Option<crate::sandboxes::JournaledKept>,
+}
+
+/// A rollback of the hub's databases whose jobs this start is to put right
+/// ([`Jobs::rollback_to_reconcile`]).
+struct Rollback {
+    restore: pill_proto::wire::HubRestored,
+    /// What the notes kept outside the databases say of it: nothing, on a
+    /// hub that runs no sandbox jobs.
+    plan: crate::sandboxes::RollbackPlan,
+    /// Those could not be read (or written): how the jobs it has open again
+    /// ended is not known now, but may be when it is tried again
+    /// ([`retry_rollback`]). Nothing that cannot be taken back is done for
+    /// it until then.
+    unread: bool,
+}
+
+/// What a look at a rollback's jobs could not put right
+/// ([`Jobs::sweep_once`]): all the next looks at, as the hub runs jobs of
+/// its own by then.
+#[derive(Default)]
+struct RollbackLeft {
+    /// The jobs it has open again that are not known to be put right.
+    jobs: HashSet<JobId>,
+    /// Those reattached to whose row could not be told where they run.
+    unsaid: HashMap<JobId, Keeps>,
+    /// Those noted to run and open in the record no more.
+    noted: HashSet<String>,
+}
+
+impl RollbackLeft {
+    fn holds(&self, job: &str) -> bool {
+        self.noted.contains(job) || self.jobs.iter().any(|left| left.as_str() == job)
+    }
+}
+
+/// How a sandbox job ended, where the record would not take it: told it
+/// again, as it was, by the next look at what a rollback left
+/// ([`Jobs::sweep_once`]), whether or not the journal could note it.
+#[derive(Clone)]
+struct EndRefused {
+    state: JobState,
+    exit_code: Option<i32>,
+    reason: Option<String>,
+    sandbox_destroyed: bool,
+    keeps: Keeps,
+}
+
+/// What the record is told a job keeps and where it runs, beside its state:
+/// what its row lost to a rollback, or was never told.
+#[derive(Clone, Default)]
+struct Keeps {
+    sandbox: Option<String>,
+    placement: Option<pill_proto::sandbox_jobs::JobPlacement>,
+}
+
+impl Keeps {
+    /// What `row` does not say of a job that runs, or ran, on `provider`,
+    /// and made the sandbox `kept` there to keep.
+    fn missing(row: &Job, asked: &JobSandbox, provider: &str, kept: Option<&str>, providers: &[SandboxProvider]) -> Keeps {
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let elsewhere = row.placement.as_ref().is_none_or(|placed| placed.provider.as_str() != provider);
+        let placement = pill_proto::SandboxProviderId::parse(provider).ok().filter(|_| elsewhere).map(|provider| {
+            // Why it went there is not noted: as its order, and where it was
+            // before, say it now.
+            let first = providers.iter().find(|p| p.use_for_heavy_jobs).is_some_and(|p| p.id == provider);
+            let reason = match (asked.provider.is_some() || asked.sandbox.is_some(), &row.placement) {
+                (true, _) => PlacementReason::Pinned,
+                (false, Some(_)) => PlacementReason::Failover,
+                (false, None) if first => PlacementReason::Primary,
+                (false, None) => PlacementReason::Overflow,
+            };
+            JobPlacement { provider, reason }
+        });
+        Keeps { sandbox: kept.filter(|_| asked.keep && row.sandbox_id.is_none()).map(str::to_owned), placement }
+    }
+}
+
+/// What a job's row says of an end the databases put back had not heard of
+/// ([`crate::sandboxes::JobRollbackJournal`]).
+fn rollback_ended_reason(ended: &crate::sandboxes::JournaledJobEnd) -> String {
+    let why = ended.reason.as_deref().map(str::trim).filter(|why| !why.is_empty() && !why.eq_ignore_ascii_case("stopped"));
+    let said = match ended.state {
+        JobState::Done => "Completed before a hub database rollback restored this job's record: what it printed since the restored copy was made may be missing",
+        JobState::Stopped => "Stopped before a hub database rollback restored this job's record",
+        _ => "Failed before a hub database rollback restored this job's record",
+    };
+    match why {
+        Some(why) => format!("{said}: {why}"),
+        None => said.to_owned(),
+    }
+}
+
+/// Whether a command refused so may be taken when it is sent again: the
+/// record failed, was full or is being copied. Any other refusal is final.
+fn may_pass(refused: &pill_proto::Rejected) -> bool {
+    matches!(refused, pill_proto::Rejected::Failed { .. } | pill_proto::Rejected::Full { .. }) || crate::record::is_frozen_out(refused)
 }
 
 /// Sandboxes whose destroy failed (doomed in the ledger) destroyed again for
@@ -426,7 +607,24 @@ async fn retry_doomed(setup: Arc<SandboxSetup>, record: Record) {
                 continue;
             }
         };
-        said_kept_destroyed(&record, crate::sandboxes::destroy_leftovers(&setup.sandboxes, &providers, &setup.ledger, true).await).await;
+        said_kept_destroyed(&record, Some(&*setup), crate::sandboxes::destroy_leftovers(&setup.sandboxes, &providers, &setup.ledger, true).await).await;
+    }
+}
+
+/// What a rollback `left` that could not be put right as the hub started (its
+/// journal not read, a write the record did not take) tried again while the
+/// hub runs, never left for a restart that may not come in the day it is told
+/// of: soon, then after twice as long each time, until none is left, that
+/// day is over ([`Jobs::rollback_to_reconcile`]), or a move demotes this
+/// hub: its jobs and their sandboxes are another's to put right then.
+async fn retry_rollback(jobs: std::sync::Weak<Jobs>, mut left: RollbackLeft) {
+    let Some((mut wait, most)) = jobs.upgrade().map(|jobs| *jobs.rollback_retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) else { return };
+    loop {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(most);
+        let Some(jobs) = jobs.upgrade().filter(|jobs| !jobs.stopped_dead() && !jobs.record.is_demoted()) else { return };
+        let Some(still) = jobs.sweep_once(Some(left)).await else { return };
+        left = still;
     }
 }
 
@@ -623,7 +821,13 @@ const GIVEN_LEAST: usize = 4;
 /// Why a sandbox job the hub reattached to failed, where nothing it prints
 /// may be shown (one of its secrets was set again since it was asked for,
 /// or could not be read again): never its own words, which may hold one.
-const BLIND_SANDBOX_REASON: &str = "It failed in its sandbox (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)";
+/// Nor any of one given a login's password too short to hide
+/// ([`login_forms`]).
+const BLIND_SANDBOX_REASON: &str = "It failed in its sandbox (why is not shown: a password it was given is too short to hide, or after the hub restarted its secrets could not be read again, or one was set again since it was asked for)";
+/// As [`BLIND_SANDBOX_REASON`], for a job on a machine.
+const BLIND_MACHINE_REASON: &str = "It failed on its machine (why is not shown: a password it was given is too short to hide, or after the hub restarted its secrets could not be read again, or one was set again since it was asked for)";
+/// All that is shown of what a job given such a password prints.
+const TOO_SHORT_TO_HIDE: &str = "pill: nothing this command prints is shown: a password it was given is too short to hide\n";
 
 /// Why a remote command, or one in a folder named, never ran on a machine
 /// whose Pill node is from before it could (`REMOTE_JOB_FEATURE`): a
@@ -776,8 +980,9 @@ fn go_on(chunks: &VecDeque<Chunk>, stdout: &mut Redactor, stderr: &mut Redactor)
 /// stream's [`Redactor`] (a secret split across two pieces held back until
 /// it is whole), and the secrets themselves for why it failed. `blind`:
 /// the hub kept it again after a restart and its secrets could not be read
-/// again, or one was set again since it was asked for, so nothing it
-/// prints is shown, and why it failed is not said.
+/// again, or one was set again since it was asked for, or it was given a
+/// password too short to hide ([`login_forms`]), so nothing it prints is
+/// shown, and why it failed is not said.
 struct Scrub {
     stdout: Redactor,
     stderr: Redactor,
@@ -804,9 +1009,43 @@ struct StagedLease {
 struct Given {
     env: Vec<(String, String)>,
     hidden: Vec<String>,
-    /// The owner's unlocks its secrets came from, with a Vault password on:
-    /// used up once it is handed them, given back if it never is.
+    /// One is too short to be hidden: nothing it prints may be shown.
+    blind: bool,
+    /// What its secrets were let out on: used up once it is handed them,
+    /// given back if it never is.
+    unlocks: LetOut,
+}
+
+/// What a job's secrets were let out on: held from when the job is taken
+/// until its command is handed over ([`LetOut::spend`]), asked again before
+/// that where it waited ([`Jobs::let_out_stands`]), and given back where it is
+/// dropped before that.
+#[derive(Default)]
+struct LetOut {
+    /// The vaulted logins among them, by name, whatever each was let out on:
+    /// an unlock where `unlocks` is some, else its own of `approvals`, else a
+    /// grant.
+    logins: Vec<String>,
+    /// The owner's unlocks, with a Vault password on.
     unlocks: Option<crate::vault_unlock::JobUnlocks>,
+    /// His yes to the asks naming its logins, one for each that is on one.
+    approvals: Vec<crate::vault::JobApproval>,
+    /// Set as the command is handed over, where `unlocks` keep none of their
+    /// own: what `approvals` read.
+    handed_over: Arc<AtomicBool>,
+}
+
+impl LetOut {
+    /// The job's command is being handed over: it is used up.
+    fn spend(&self) {
+        self.spent_flag().store(true, Ordering::Release);
+    }
+
+    /// What is set in place of [`LetOut::spend`] by what hands the secrets
+    /// over itself (a sandbox job's start).
+    fn spent_flag(&self) -> Arc<AtomicBool> {
+        self.unlocks.as_ref().map_or_else(|| self.handed_over.clone(), crate::vault_unlock::JobUnlocks::spent_flag)
+    }
 }
 
 /// The secret leases a job names, found held for it, and the way in they
@@ -842,6 +1081,17 @@ fn leased_forms(env: &[(String, String)]) -> Vec<String> {
     forms.extend(values.into_iter().filter(|value| value.len() >= GIVEN_LEAST));
     longest_first(&mut forms);
     forms
+}
+
+/// The forms a job's logins' passwords are hidden in from what it prints:
+/// as [`leased_forms`], for one as short as it is hidden at all
+/// ([`GIVEN_LEAST`]) too. And whether one is shorter: hidden, it would take
+/// every other word with it and still tell itself by what is missing, so
+/// nothing the job prints may be shown.
+fn login_forms(env: &[(String, String)]) -> (Vec<String>, bool) {
+    let mut forms: Vec<String> = env.iter().filter(|(_, value)| value.len() >= GIVEN_LEAST).flat_map(|(_, value)| pill_proto::integrations_exec::secret_forms_from(value, GIVEN_LEAST)).collect();
+    longest_first(&mut forms);
+    (forms, env.iter().any(|(_, value)| value.len() < GIVEN_LEAST))
 }
 
 /// What is hidden, the longest first and each once: one that begins another
@@ -938,9 +1188,10 @@ struct Out {
     /// yet noted in the hub's journal: noted once its output up to that
     /// version is on disk ([`Jobs::read_to`], [`Jobs::saved`]).
     reads: VecDeque<(u64, u64, crate::sandboxes::ReadFrom)>,
-    /// For a sandbox job reattached to after a restart that can no longer
-    /// be hidden from (its secrets set again, or not read again): nothing
-    /// it prints, nor anything said of it, is shown.
+    /// For a sandbox job that cannot be hidden from (a password it was given
+    /// is too short; or, reattached to after a restart, its secrets were set
+    /// again, or not read again): nothing it prints, nor anything said of it,
+    /// is shown.
     blind: bool,
 }
 
@@ -2035,6 +2286,10 @@ struct SandboxSetup {
     /// The sandbox jobs this hub runs, noted so a hub that starts again
     /// reattaches to each ([`crate::sandboxes::ActiveJobs`]).
     active: Arc<crate::sandboxes::ActiveJobs>,
+    /// The sandbox jobs this hub took on and how each ended, kept outside
+    /// its databases for when a failed update has them put back
+    /// ([`crate::sandboxes::JobRollbackJournal`]).
+    rollbacks: Arc<crate::sandboxes::JobRollbackJournal>,
     state_dir: String,
     look_every: Duration,
     /// How long a sandbox has to be running once made or woken
@@ -2075,6 +2330,14 @@ impl SandboxSetup {
     /// [`SandboxSetup::made`], held.
     fn made(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
         self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `f` done with [`SandboxSetup::rollbacks`], a file, off the hub's
+    /// async threads, and waited on: what is told after it comes after it.
+    /// None: it was cut off.
+    async fn journaling<T: Send + 'static>(&self, f: impl FnOnce(&crate::sandboxes::JobRollbackJournal) -> T + Send + 'static) -> Option<T> {
+        let journal = self.rollbacks.clone();
+        tokio::task::spawn_blocking(move || f(&journal)).await.ok()
     }
 }
 
@@ -2455,8 +2718,10 @@ struct Placed {
     /// The values hidden from what it prints ([`hidden_for`]), beside each
     /// provider's own key.
     hidden: Vec<String>,
-    /// The owner's unlocks its secrets came from ([`Given::unlocks`]).
-    unlocks: Option<crate::vault_unlock::JobUnlocks>,
+    /// [`Given::blind`].
+    blind: bool,
+    /// What its secrets were let out on ([`Given::unlocks`]).
+    unlocks: LetOut,
     /// Its thread's work as a reach sees it, read with the providers as
     /// the hub takes the job: a provider whose reach leaves it out is never
     /// one it runs on ([`pill_proto::sandbox_jobs::job_providers_for`]).
@@ -2531,6 +2796,12 @@ struct Handing<'a> {
     lands_in: Option<&'a str>,
     roots: &'a [String],
     isolated: bool,
+    /// Whether its start is said (a large one's): not again at each try of
+    /// a parked one at the same machine.
+    say_start: bool,
+    /// Set as its unpack is sent: from then on that unpack may run, and
+    /// removes what goes by its archive's name as it ends.
+    unpacking: &'a AtomicBool,
 }
 
 pub struct Jobs {
@@ -2551,6 +2822,15 @@ pub struct Jobs {
     /// How long a job open when the hub restarted waits for its node
     /// ([`NODE_REATTACH_GRACE`]).
     node_reattach_grace: Mutex<Duration>,
+    /// How soon what a rollback left is tried again, and the longest
+    /// between two tries ([`ROLLBACK_RETRY_FIRST`], [`ROLLBACK_RETRY`]).
+    rollback_retry: Mutex<(Duration, Duration)>,
+    /// The ends of sandbox jobs the record would not take, open there still
+    /// ([`EndRefused`]).
+    ends_refused: Mutex<HashMap<JobId, EndRefused>>,
+    /// Nodes are let in: a job that waits for its node from now on has its
+    /// deadline set as it starts to ([`Jobs::arm_reattach_deadlines`]).
+    nodes_let_in: AtomicBool,
     /// The hub's order of sends of jobs and of nodes' hellos. From 1: a job
     /// sent before the hub restarted stands at 0, before every hello.
     sends: AtomicU64,
@@ -2585,6 +2865,8 @@ pub struct Jobs {
     /// The hub's keys: the secrets a job is given, and those redacted from
     /// what it prints.
     keys: OnceLock<Arc<Keys>>,
+    /// The way in, whose vault gives a job a login's password.
+    way: OnceLock<std::sync::Weak<crate::way_in::WayIn>>,
     /// Which nodes said they give a job its secrets
     /// ([`pill_proto::wire::JOB_ENV_FEATURE`]), as each last said.
     job_env: Mutex<HashMap<NodeId, bool>>,
@@ -2618,6 +2900,18 @@ pub struct Jobs {
     /// ([`Jobs::sweep`]).
     #[cfg(test)]
     open_unread: AtomicBool,
+    /// In tests alone: how many more reads of the node a job runs on fail
+    /// ([`Jobs::node_of`]).
+    #[cfg(test)]
+    node_unread: AtomicUsize,
+    /// In tests alone: how many more reads of whether an ended job keeps its
+    /// sandbox fail ([`Jobs::ended_kept`]).
+    #[cfg(test)]
+    kept_unread: AtomicUsize,
+    /// In tests alone: the thread whose wake after a rollback the record
+    /// does not take now ([`Jobs::wake_for_undone`]).
+    #[cfg(test)]
+    wake_refused: Mutex<Option<ThreadId>>,
     /// In tests alone: how many reads were noted in the journal.
     #[cfg(test)]
     reads_written: AtomicUsize,
@@ -2667,6 +2961,9 @@ impl Jobs {
             pull_within,
             pull_retry,
             node_reattach_grace: Mutex::new(NODE_REATTACH_GRACE),
+            rollback_retry: Mutex::new((ROLLBACK_RETRY_FIRST, ROLLBACK_RETRY)),
+            ends_refused: Mutex::default(),
+            nodes_let_in: AtomicBool::new(false),
             sends: AtomicU64::new(1),
             sandboxes: OnceLock::new(),
             reads: OnceLock::new(),
@@ -2682,6 +2979,7 @@ impl Jobs {
             deliver_pace: Mutex::new(DeliverPace::default()),
             output_store: OnceLock::new(),
             keys: OnceLock::new(),
+            way: OnceLock::new(),
             job_env: Mutex::default(),
             lanes: Mutex::default(),
             remote_job: Mutex::default(),
@@ -2694,6 +2992,12 @@ impl Jobs {
             #[cfg(test)]
             open_unread: AtomicBool::new(false),
             #[cfg(test)]
+            node_unread: AtomicUsize::new(0),
+            #[cfg(test)]
+            kept_unread: AtomicUsize::new(0),
+            #[cfg(test)]
+            wake_refused: Mutex::default(),
+            #[cfg(test)]
             reads_written: AtomicUsize::new(0),
         })
     }
@@ -2701,6 +3005,12 @@ impl Jobs {
     /// Gives jobs their secrets (`Job::secrets`) from the hub's keys.
     pub fn use_keys(&self, keys: Arc<Keys>) {
         let _ = self.keys.set(keys);
+    }
+
+    /// Gives jobs their logins' passwords through the vault
+    /// ([`crate::way_in::WayIn::vault_password_for_job`]).
+    pub(crate) fn use_way(&self, way: &Arc<crate::way_in::WayIn>) {
+        let _ = self.way.set(Arc::downgrade(way));
     }
 
     /// What a node said it can do, at its welcome: whether it gives a job
@@ -2751,6 +3061,12 @@ impl Jobs {
     /// another job: it is refused, and what it prints is not shown
     /// (`scrub_again`, failed closed). A lease is never among them: it is
     /// lent by its own yes, from another vault.
+    ///
+    /// A vaulted login among them gives its password alone, as the vault
+    /// lets it out ([`crate::way_in::WayIn::vault_password_for_job`]): on a
+    /// blanket grant, on the yes to the ask the job names (`Job::secret_ask`,
+    /// held here for its one start too), or on the owner's unlock. It is
+    /// hidden as base64, a URL or JSON would write it besides.
     async fn given_kept(&self, row: &Job, kept: &std::collections::BTreeMap<String, String>, hide: bool, first: bool) -> Result<Given, String> {
         if kept.is_empty() && !hide {
             return Ok(Given::default());
@@ -2764,14 +3080,54 @@ impl Jobs {
             Err(_) if kept.is_empty() => return Ok(Given::default()),
             Err(why) => return Err(format!("its secrets could not be read: {why}")),
         };
-        let unlocks = if first && !kept.is_empty() && keys.vault_lock_on() {
-            Some(crate::vault_unlock::take_for_job(&self.record, keys, &row.thread, kept).await?)
-        } else {
-            None
-        };
-        let env: Vec<(String, String)> = crate::routines::secret_env(keys, &reached, &[], kept, unlocks.as_ref())?.into_iter().collect();
-        let hidden = if hide { hidden_for(keys, &env, &reached) } else { Vec::new() };
-        Ok(Given { env, hidden, unlocks })
+        // Each variable's and each secret's name, whatever its kind: the
+        // logins are apart from the rest from here on, where this hub gives a
+        // job one; elsewhere each is refused as any other vaulted secret is.
+        pill_proto::validate_env_secrets(&[], kept)?;
+        let gives_logins = keys.gives_logins_anywhere();
+        let (logins, plain): (BTreeMap<String, String>, BTreeMap<String, String>) = kept
+            .iter()
+            .map(|(env, name)| (env.clone(), name.clone()))
+            .partition(|(_, name)| gives_logins && !crate::way_in::hub_reserved_name(name) && keys.secret_typed(name).is_some_and(|typed| typed.kind == pill_proto::vault::SecretKind::Password));
+        let mut let_out = LetOut::default();
+        if first && !kept.is_empty() && keys.vault_lock_on() {
+            let_out.unlocks = Some(crate::vault_unlock::take_for_job(&self.record, keys, &row.thread, kept, row.secret_ask.as_ref()).await?);
+        }
+        let mut env: Vec<(String, String)> = crate::routines::secret_env(keys, &reached, &[], &plain, let_out.unlocks.as_ref())?.into_iter().collect();
+        let mut login_env = Vec::new();
+        if !logins.is_empty() {
+            login_env = Box::pin(self.logins_given(row, &logins, &mut let_out, first)).await?;
+        }
+        env.extend(login_env.iter().cloned());
+        if env.iter().map(|(name, value)| name.len() + value.len() + 2).sum::<usize>() > crate::routines::ENV_MAX {
+            return Err(format!("its secrets come to more than {} KiB, the most a job is given in all", crate::routines::ENV_MAX / 1024));
+        }
+        let mut hidden = if hide { hidden_for(keys, &env, &reached) } else { Vec::new() };
+        let (forms, blind) = login_forms(&login_env);
+        if hide && !login_env.is_empty() {
+            hidden.extend(forms);
+            longest_first(&mut hidden);
+        }
+        Ok(Given { env, hidden, blind, unlocks: let_out })
+    }
+
+    /// The passwords of a job's `logins` (its variables to their names), each
+    /// login read once however many variables have it; and in `let_out` their
+    /// names, and the approved uses they are on, all held for this one job.
+    async fn logins_given(&self, row: &Job, logins: &BTreeMap<String, String>, let_out: &mut LetOut, first: bool) -> Result<Vec<(String, String)>, String> {
+        let way = self.way.get().and_then(std::sync::Weak::upgrade).ok_or("this hub gives a job no vaulted login")?;
+        let handed_over = let_out.handed_over.clone();
+        let mut read: BTreeMap<&str, zeroize::Zeroizing<String>> = BTreeMap::new();
+        for name in logins.values() {
+            if read.contains_key(name.as_str()) {
+                continue;
+            }
+            let (password, held) = way.vault_password_for_job(&row.thread, name, row.secret_ask.as_ref(), let_out.unlocks.as_ref(), first.then_some(&handed_over)).await?;
+            let_out.approvals.extend(held);
+            let_out.logins.push(name.clone());
+            read.insert(name, password);
+        }
+        Ok(logins.iter().filter_map(|(var, name)| Some((var.clone(), read.get(name.as_str())?.to_string()))).collect())
     }
 
     /// The approved secret leases a job of `thread` names (each with when it
@@ -2814,9 +3170,12 @@ impl Jobs {
     }
 
     /// The leases held for the job the command `by` was to start, let go: the
-    /// record refused it, so the member's yes may still be used.
+    /// record refused it, so the member's yes may still be used. An empty
+    /// `by` ([`Jobs::started_by`]) is no command, and lets go of nothing.
     pub(crate) fn unstage_by(&self, by: &str) {
-        self.staged().retain(|_, held| held.by != by);
+        if !by.is_empty() {
+            self.staged().retain(|_, held| held.by != by);
+        }
     }
 
     /// Those of `leases` held for the job the command `by` was to start, let
@@ -2847,10 +3206,7 @@ impl Jobs {
     /// The leases `row` names, held for it no more: it ended, having taken
     /// them or not. Those held for another job stay.
     async fn unstage_job(&self, row: &Job) {
-        let by = self.started_by(row).await;
-        if !by.is_empty() {
-            self.unstage_by(&by);
-        }
+        self.unstage_by(&self.started_by(row).await);
     }
 
     /// The leases a job names (`leased`: its variables to `lease:<id>`), each
@@ -2921,6 +3277,7 @@ impl Jobs {
             return Some(blind());
         }
         let scrub = match self.given(&row, true).await {
+            Ok(given) if given.blind => blind(),
             Ok(given) => Scrub { stdout: Redactor::new(&given.hidden), stderr: Redactor::new(&given.hidden), hidden: given.hidden, blind: false },
             Err(why) => {
                 eprintln!("pill-hub: job {job}'s secrets could not be read again, so nothing it prints is shown: {why}");
@@ -2973,6 +3330,7 @@ impl Jobs {
             clock,
             made: Mutex::default(),
             active: Arc::new(crate::sandboxes::ActiveJobs::new(data.join("sandbox-active-jobs.json"))),
+            rollbacks: Arc::new(crate::sandboxes::JobRollbackJournal::new(data.join("sandbox-job-journal.json"))),
             state_dir: state_dir.to_owned(),
             look_every,
             running_within,
@@ -3585,12 +3943,13 @@ impl Jobs {
     /// nothing is kept on disk; else once [`Jobs::saved`] says it is), so a
     /// hub that restarts reads on from exactly what it kept: nothing lost,
     /// nothing shown twice, its output's offsets one run.
-    fn read_to(&self, job: &JobId, read: crate::sandboxes::ReadFrom) {
+    fn read_to(&self, job: &JobId, mut read: crate::sandboxes::ReadFrom) {
         let saving = self.output_store.get().is_some();
         let order = self.read_order.fetch_add(1, Ordering::AcqRel);
         let now = {
             let mut inner = self.inner();
             let Some(out) = inner.jobs.get_mut(job) else { return };
+            read.kept_end = Some(out.end);
             if !saving || out.version <= out.saved.version {
                 out.reads.clear();
                 true
@@ -3735,13 +4094,14 @@ impl Jobs {
     /// Ends an open job as `state`, its node told to stop it. In this order:
     /// a hello taken as it ends either finds it ended in memory
     /// ([`Jobs::claimed`]) or came on a line already up, which the stop
-    /// then reaches, so its node never runs on a job that ended here.
-    async fn end_open(&self, job: &JobId, node: Option<&NodeId>, state: JobState, reason: &str) {
+    /// then reaches, so its node never runs on a job that ended here. False
+    /// where the record may take it when it is sent again ([`may_pass`]).
+    async fn end_open(&self, job: &JobId, node: Option<&NodeId>, state: JobState, reason: &str) -> bool {
         self.finish(job).await;
         if let Some(node) = node {
             self.outbox.send(node, &HubFrame::StopJob(StopJob { job: job.clone() }));
         }
-        self.state(job, state, None, Some(reason.to_owned())).await;
+        self.state_destroyed(job, state, None, Some(reason.to_owned()), false, Keeps::default()).await
     }
 
     /// The node an open job of a stopped hub runs on, if it may still come
@@ -3755,6 +4115,10 @@ impl Jobs {
     async fn node_of(&self, row: &Job) -> Result<Option<NodeId>, crate::record::RecordError> {
         if row.sandbox.is_some() || self.job_owner_gone(row).await {
             return Ok(None);
+        }
+        #[cfg(test)]
+        if self.node_unread.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok() {
+            return Err(crate::record::RecordError::Stopped);
         }
         if let Some(node) = &row.node {
             return Ok(Some(node.clone()));
@@ -3806,21 +4170,41 @@ impl Jobs {
     /// with nothing heard. Called once nodes can connect, never before: the
     /// rest of a slow start is not time a node had to come back in.
     pub fn arm_reattach_deadlines(&self) {
-        let waiting: Vec<(JobId, NodeId)> = self.inner().jobs.iter().filter(|(_, out)| out.reattaching && !out.ended).filter_map(|(job, out)| Some((job.clone(), out.node.clone()?))).collect();
+        // Before those that wait are looked for: one that starts to after
+        // that look finds this set ([`Jobs::await_node_late`]).
+        self.nodes_let_in.store(true, Ordering::SeqCst);
+        let waiting: Vec<JobId> = self.inner().jobs.iter().filter(|(_, out)| out.reattaching && !out.ended).map(|(job, _)| job.clone()).collect();
+        for job in waiting {
+            self.arm_reattach_deadline(&job);
+        }
+    }
+
+    /// `job`, if it waits for its node, fails once its grace from now is up
+    /// with nothing heard.
+    fn arm_reattach_deadline(&self, job: &JobId) {
+        let Some(node) = self.inner().jobs.get(job).filter(|out| out.reattaching && !out.ended).and_then(|out| out.node.clone()) else { return };
         let grace = *self.node_reattach_grace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (job, node) in waiting {
-            // Held weakly: a hub that stops meanwhile fails nothing.
-            let me = self.me.clone();
-            let run = tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(grace).await;
-                    let Some(jobs) = me.upgrade() else { return };
-                    if jobs.reattach_expired(&job, &node).await {
-                        return;
-                    }
+        // Held weakly: a hub that stops meanwhile fails nothing.
+        let (me, job) = (self.me.clone(), job.clone());
+        let run = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(grace).await;
+                let Some(jobs) = me.upgrade() else { return };
+                if jobs.reattach_expired(&job, &node).await {
+                    return;
                 }
-            });
-            self.note_run(&run);
+            }
+        });
+        self.note_run(&run);
+    }
+
+    /// [`Jobs::await_node`] of a job looked at again once the hub runs
+    /// ([`retry_rollback`]): its grace is counted from now where nodes are
+    /// let in already, and from when they are where not.
+    async fn await_node_late(&self, row: &Job, node: NodeId) {
+        self.await_node(row, node).await;
+        if self.nodes_let_in.load(Ordering::SeqCst) {
+            self.arm_reattach_deadline(&row.id);
         }
     }
 
@@ -4032,13 +4416,87 @@ impl Jobs {
     }
 
     async fn state(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>) {
-        self.state_destroyed(job, state, exit_code, reason, false).await;
+        self.state_destroyed(job, state, exit_code, reason, false, Keeps::default()).await;
     }
 
     /// As [`Jobs::state`], and (`sandbox_destroyed`) its kept sandbox said
     /// destroyed in the same write: a job's end never leaves the record
-    /// naming a sandbox already gone as one it still keeps.
-    async fn state_destroyed(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>, sandbox_destroyed: bool) {
+    /// naming a sandbox already gone as one it still keeps. `keeps`: what
+    /// its row may not say yet of where it ran. False where the record may
+    /// take it when it is sent again ([`may_pass`]).
+    async fn state_destroyed(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>, sandbox_destroyed: bool, keeps: Keeps) -> bool {
+        // Before the record is told, and before it is let go of anywhere:
+        // were the databases put back, this alone would say how it ended.
+        if state.ended() {
+            self.journal_end(job, state, exit_code, reason.clone(), sandbox_destroyed, &keeps).await;
+        }
+        self.record_state(job, state, exit_code, reason, sandbox_destroyed, keeps).await
+    }
+
+    /// The ends of sandbox jobs the record has yet to take.
+    fn ends_refused(&self) -> std::sync::MutexGuard<'_, HashMap<JobId, EndRefused>> {
+        self.ends_refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the record has `job` ended and keeping its sandbox.
+    async fn ended_kept(&self, job: &str) -> Result<bool, crate::record::RecordError> {
+        #[cfg(test)]
+        if self.kept_unread.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok() {
+            return Err(crate::record::RecordError::Stopped);
+        }
+        let of = job.to_owned();
+        self.record.read(move |store| Ok(store.find::<Job>(&of)?.is_some_and(|row| row.state.ended() && !row.sandbox_destroyed))).await
+    }
+
+    /// Notes how a sandbox job ended outside the hub's databases
+    /// ([`crate::sandboxes::JobRollbackJournal`]): as the record has it,
+    /// where it ended there already (a stop of one still queued).
+    async fn journal_end(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>, sandbox_destroyed: bool, keeps: &Keeps) {
+        let Some(setup) = self.sandboxes.get() else { return };
+        let id = job.clone();
+        let row = match self.record.read(move |store| store.find::<Job>(id.as_str())).await {
+            Ok(row) => row.filter(|row| row.sandbox.is_some()),
+            Err(err) => {
+                eprintln!("pill-hub: job {job} could not be read, so its end is noted in the record alone: {err:?}");
+                None
+            }
+        };
+        let Some(row) = row else { return };
+        let now = setup.clock.now();
+        // The one it keeps, as the record or its caller has it: noted before
+        // too, by a hub that kept this journal as it was made.
+        let (sandbox, placed) = (keeps.sandbox.clone().or_else(|| row.sandbox_id.clone()), keeps.placement.as_ref().or(row.placement.as_ref()));
+        let kept = sandbox.zip(placed).map(|(sandbox, placed)| crate::sandboxes::JournaledKept { provider: placed.provider.to_string(), sandbox });
+        setup
+            .journaling(move |journal| {
+                if row.state.ended() {
+                    journal.note_ended(&row, row.state, row.exit_code, row.log.as_deref(), sandbox_destroyed || row.sandbox_destroyed, kept, now);
+                } else {
+                    journal.note_ended(&row, state, exit_code, reason.as_deref(), sandbox_destroyed, kept, now);
+                }
+            })
+            .await;
+    }
+
+    /// The sandbox `job` kept was destroyed, as someone asked: no rollback
+    /// gives it back, nor has its row say it is kept.
+    pub(crate) async fn kept_destroyed(&self, job: &Job) {
+        let Some(setup) = self.sandboxes.get() else { return };
+        let (job, now) = (job.clone(), setup.clock.now());
+        setup.journaling(move |journal| journal.note_kept_destroyed(&job, now)).await;
+    }
+
+    /// The record ended `job` itself, stopped before it started
+    /// (`job.stop`, `queue.cancel`): noted as any end is, whether or not
+    /// this hub holds it, before whoever stopped it is told. A rollback that
+    /// has it queued again then says it was stopped.
+    pub(crate) async fn stopped_unstarted(&self, job: &JobId) {
+        self.journal_end(job, JobState::Stopped, None, None, false, &Keeps::default()).await;
+    }
+
+    /// [`Jobs::state_destroyed`]'s write to the record. False where it may
+    /// be taken when it is sent again ([`may_pass`]).
+    async fn record_state(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>, sandbox_destroyed: bool, keeps: Keeps) -> bool {
         let id = format!("job-state:{job}:{}", serde_json::to_string(&state).unwrap_or_default().trim_matches('"'));
         // Every end says how much it printed, and a failure the last of it,
         // for the wake its thread gets: one that never started (a folder
@@ -4051,15 +4509,19 @@ impl Jobs {
         if state.ended() {
             self.touch_job_sandbox(job).await;
         }
-        let command = Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason, placement: None, output_bytes, output_tail, sandbox_id: None, sandbox_destroyed });
+        let command = Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason, placement: keeps.placement, output_bytes, output_tail, sandbox_id: keeps.sandbox, sandbox_destroyed });
         match self.record.hub(id, command).await {
             // The record has it ended now (this end, or one before it):
             // those waiting on it wake. Not on a write that failed: they
             // would read it again and find it running.
             Ok(_) if state.ended() => self.notify_ended(job),
             Ok(_) => {}
-            Err(err) => eprintln!("pill-hub: job {job} could not be recorded: {err:?}"),
+            Err(err) => {
+                eprintln!("pill-hub: job {job} could not be recorded: {err:?}");
+                return !may_pass(&err);
+            }
         }
+        true
     }
 
     /// The cloud sandbox of the thread a job ended for (and of the thread
@@ -4112,11 +4574,12 @@ impl Jobs {
     /// Where a sandbox job made its own sandbox to keep is told which one
     /// it keeps, right before its command's start is asked
     /// ([`JobRun::on_kept`]): `recorded` set, and the record told
-    /// ([`Jobs::kept_sandbox`], its placement the `n`th).
-    fn kept_sink(&self, job: &JobId, n: u32, recorded: &Arc<AtomicBool>) -> crate::sandboxes::KeptSink {
-        let (me, job, recorded) = (self.me.clone(), job.clone(), recorded.clone());
+    /// ([`Jobs::kept_sandbox`], its placement the `n`th, on `provider`), as
+    /// the journal kept beside it is, first.
+    fn kept_sink(&self, job: &JobId, provider: &SandboxProvider, n: u32, recorded: &Arc<AtomicBool>) -> crate::sandboxes::KeptSink {
+        let (me, job, provider, recorded) = (self.me.clone(), job.clone(), provider.id.to_string(), recorded.clone());
         Arc::new(move |sandbox| {
-            let (me, job, recorded) = (me.clone(), job.clone(), recorded.clone());
+            let (me, job, provider, recorded) = (me.clone(), job.clone(), provider.clone(), recorded.clone());
             Box::pin(async move {
                 recorded.store(true, Ordering::Release);
                 let Some(jobs) = me.upgrade() else { return };
@@ -4125,6 +4588,10 @@ impl Jobs {
                 #[cfg(test)]
                 if let Some(setup) = jobs.sandboxes.get() {
                     kept_probe::seen(&setup.ledger, &sandbox);
+                }
+                if let Some(setup) = jobs.sandboxes.get() {
+                    let (job, kept, now) = (job.to_string(), crate::sandboxes::JournaledKept { provider, sandbox: sandbox.clone() }, setup.clock.now());
+                    setup.journaling(move |journal| journal.note_kept(&job, kept, now)).await;
                 }
                 jobs.kept_sandbox(&job, &sandbox, n).await;
             })
@@ -4206,7 +4673,31 @@ impl Jobs {
     /// known or that nobody waits for), saying so, its end waking whoever
     /// waits for it. What the disk kept of their output stays readable. A
     /// job this hub runs already is left as it is.
+    ///
+    /// The first time after the watchdog put the databases back to the copy
+    /// made before an update that failed
+    /// ([`Jobs::rollback_to_reconcile`]), the record and the notes of
+    /// sandbox jobs beside it, which are never put back, say different
+    /// things. A job open in the record and run no more ends as it did
+    /// before the rollback ([`crate::sandboxes::JobRollbackJournal`]), or,
+    /// where nothing says how, fails naming the rollback ([`LOST_ROLLBACK`]).
+    /// One the record has no row of ([`Jobs::undone_jobs`]) is ended where
+    /// it runs, its sandbox destroyed, and the thread that waits for its end
+    /// told not to ([`Jobs::wake_for_undone`]). Done once for each rollback:
+    /// a later start is any other. What could not be done for it now is
+    /// tried again while the hub runs ([`retry_rollback`]).
     pub async fn sweep(self: &Arc<Self>) {
+        if let Some(left) = self.sweep_once(None).await {
+            let run = tokio::spawn(retry_rollback(Arc::downgrade(self), left));
+            self.note_run(&run);
+        }
+    }
+
+    /// [`Jobs::sweep`]'s look at the jobs, and what it could not put right
+    /// of a rollback (none: all of it is, or there was none). `again`: what
+    /// an earlier look left, tried again as the hub runs. That alone is
+    /// looked at then: any other open job is this hub's, or about to be.
+    async fn sweep_once(self: &Arc<Self>, again: Option<RollbackLeft>) -> Option<RollbackLeft> {
         // Not read: nothing is known to be open, so nothing is failed, let
         // go or destroyed for it (all of it would be, read as none open).
         let open = self.record.read(|store| Ok(store.all::<Job>()?.into_iter().filter(|job| !job.state.ended()).collect::<Vec<_>>())).await;
@@ -4216,6 +4707,9 @@ impl Jobs {
             Ok(open) => open,
             Err(err) => {
                 eprintln!("pill-hub: the open jobs could not be read, so none is swept: {err:?}");
+                if again.is_some() {
+                    return again;
+                }
                 // Sandboxes whose destroy failed (as a job ran, or ended,
                 // from here on) need no open job to be destroyed again:
                 // tried again every so often all the same, never left
@@ -4224,7 +4718,7 @@ impl Jobs {
                     tokio::spawn(retry_doomed(setup.clone(), self.record.clone()));
                     tokio::spawn(watch_creates(Arc::downgrade(self), setup, HashSet::new()));
                 }
-                return;
+                return None;
             }
         };
         let setup = self.sandboxes.get().cloned();
@@ -4235,11 +4729,14 @@ impl Jobs {
             Ok(workspace) => workspace,
             Err(err) => {
                 eprintln!("pill-hub: the workspace could not be read, so no open job is swept: {err:?}");
+                if again.is_some() {
+                    return again;
+                }
                 if let Some(setup) = setup {
                     tokio::spawn(retry_doomed(setup.clone(), self.record.clone()));
                     tokio::spawn(watch_creates(Arc::downgrade(self), setup, HashSet::new()));
                 }
-                return;
+                return None;
             }
         };
         // Jobs this hub runs already (started, sent to a node, or reattached
@@ -4249,7 +4746,7 @@ impl Jobs {
             let inner = self.inner();
             inner.stops.keys().cloned().chain(inner.jobs.iter().filter(|(_, out)| !out.ended && (out.sent.is_some() || out.started)).map(|(job, _)| job.clone())).collect()
         };
-        if let Some(store) = self.output_store.get().cloned() {
+        if let Some(store) = self.output_store.get().cloned().filter(|_| again.is_none()) {
             if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.sweep(crate::job_output::now_ms())).await {
                 eprintln!("pill-hub: jobs' kept output could not be swept: {err}");
             }
@@ -4261,6 +4758,17 @@ impl Jobs {
         let providers: Vec<SandboxProvider> = workspace.as_ref().map(|w| w.sandbox_providers.clone()).unwrap_or_default();
         let noted: HashMap<String, crate::sandboxes::ActiveJob> = setup.as_ref().map(|s| s.active.all().into_iter().map(|a| (a.job.clone(), a)).collect()).unwrap_or_default();
         let leased = setup.as_ref().map(|s| s.ledger.all()).unwrap_or_default();
+        // The rollback this start is the first after, if any; and whether all
+        // it left was put right, so no later start looks at it again.
+        let rollback = self.rollback_to_reconcile(setup.as_deref()).await;
+        if again.is_some() && rollback.is_none() {
+            if let Some(restore) = self.transcripts.last_restore().filter(|restore| restore.recent_at(self.record.now()).is_none()) {
+                eprintln!("pill-hub: what rollback {} left of the hub's jobs was never put right, and is tried no more: it is over a day ago", restore.id);
+            }
+            return None;
+        }
+        let mut left = RollbackLeft::default();
+        let mut settled = !rollback.as_ref().is_some_and(|rollback| rollback.unread);
         // Sandboxes never destroyed now: those of jobs reattached to, those
         // a job that started its command keeps (the member's once its end is
         // recorded), and those of jobs this hub runs already. What it brought
@@ -4269,24 +4777,84 @@ impl Jobs {
         let mut pulled: HashSet<PathBuf> = HashSet::new();
         let mut reattach = Vec::new();
         for row in &open {
-            if here.contains(&row.id) {
+            // It ended on this hub since, and the record would not take it:
+            // told again. Refused again, the rollback waits for it, below.
+            let refused = rollback.as_ref().filter(|rollback| row.at <= rollback.restore.at).and_then(|_| self.ends_refused().get(&row.id).cloned());
+            if let Some(end) = refused {
+                if self.record_state(&row.id, end.state, end.exit_code, end.reason, end.sandbox_destroyed, end.keeps).await {
+                    self.ends_refused().remove(&row.id);
+                }
                 continue;
+            }
+            if here.contains(&row.id) {
+                if let (Some(keeps), Some(rollback)) = (again.as_ref().and_then(|again| again.unsaid.get(&row.id)), &rollback) {
+                    if !self.say_where_again(row, keeps, &rollback.restore.id).await {
+                        settled = false;
+                        left.unsaid.insert(row.id.clone(), keeps.clone());
+                    }
+                }
+                continue;
+            }
+            if again.as_ref().is_some_and(|again| !again.jobs.contains(&row.id)) {
+                continue;
+            }
+            // Open again for the rollback, never one asked for since it.
+            let rollback = rollback.as_ref().filter(|rollback| row.at <= rollback.restore.at);
+            let (reopened, unread) = (rollback.is_some(), rollback.is_some_and(|rollback| rollback.unread));
+            // Until it is reattached to: looked at again, one put right is
+            // open no more.
+            if reopened {
+                left.jobs.insert(row.id.clone());
             }
             let (Some(asked), Some(setup)) = (row.sandbox.as_ref(), setup.as_ref()) else {
                 match self.node_of(row).await {
                     // Left as it is: taken up as its node names it.
-                    Err(err) => eprintln!("pill-hub: where job {} runs could not be read, so it is left open: {err:?}", row.id),
+                    Err(err) => {
+                        eprintln!("pill-hub: where job {} runs could not be read, so it is left open: {err:?}", row.id);
+                        settled = false;
+                    }
                     // Asked to stop before the hub did, the word perhaps
                     // never at its node: never taken up again.
-                    Ok(node) if row.stopped_by.is_some() => self.end_open(&row.id, node.as_ref(), JobState::Stopped, "Stopped").await,
+                    Ok(node) if row.stopped_by.is_some() => settled &= self.end_open(&row.id, node.as_ref(), JobState::Stopped, "Stopped").await || !reopened,
+                    Ok(Some(node)) if again.is_some() => self.await_node_late(row, node).await,
                     Ok(Some(node)) => self.await_node(row, node).await,
                     // Its node, if it runs one, is told to stop it when it
                     // says hello, naming a job the record says ended.
+                    Ok(None) if unread => {}
+                    Ok(None) if reopened => {
+                        self.finish(&row.id).await;
+                        settled &= self.record_state(&row.id, JobState::Failed, None, Some(LOST_ROLLBACK.into()), false, Keeps::default()).await;
+                    }
                     Ok(None) => self.fail(&row.id, None, LOST).await,
                 }
                 continue;
             };
+            // It ended before the rollback: the record is told again how, and
+            // which sandbox it keeps, whatever its note says of how far it
+            // got (the hub stopped before it let go of that). Never noted as
+            // an end of its own: what is noted is how it truly ended.
+            let journaled = rollback.and_then(|rollback| rollback.plan.jobs.get(row.id.as_str()));
+            // The one its row says it keeps, destroyed since the copy.
+            let gone = journaled.is_some_and(|job| job.destroyed_kept_of(row));
+            if let Some((ended, job)) = journaled.and_then(|job| Some((job.ended.as_ref()?, job))) {
+                let kept = job.kept.as_ref().filter(|_| !ended.sandbox_destroyed);
+                let keeps = kept.map(|kept| Keeps::missing(row, asked, &kept.provider, Some(&kept.sandbox), &providers)).unwrap_or_default();
+                // The member's, as a sandbox of any job that ended and keeps it.
+                skip.extend(kept.map(|kept| (kept.provider.clone(), kept.sandbox.clone())));
+                if self.record_state(&row.id, ended.state, ended.exit_code, Some(rollback_ended_reason(ended)), ended.sandbox_destroyed || gone, keeps).await {
+                    setup.ledger.forget_kept(row.id.as_str());
+                    setup.active.remove(row.id.as_str());
+                } else {
+                    settled = false;
+                }
+                continue;
+            }
             let Some(noted) = noted.get(row.id.as_str()) else {
+                // How it ended may be read when it is looked at again.
+                if unread {
+                    eprintln!("pill-hub: sandbox job {} is left open: how it ended before the rollback could not be read", row.id);
+                    continue;
+                }
                 // Its command's start never asked here (queued, waiting,
                 // its sandbox on its way up, or from a hub before the
                 // journal): failed. A command that may run in a sandbox it
@@ -4296,10 +4864,18 @@ impl Jobs {
                 if let (None, Some(placement)) = (asked.sandbox.as_ref(), row.placement.as_ref()) {
                     let provider = placement.provider.to_string();
                     if !leased.iter().any(|l| l.job == row.id.as_str() && l.provider == provider) {
-                        setup.creating.add(crate::sandboxes::PendingCreate { provider, job: row.id.to_string(), thread: row.thread.to_string(), at_ms: row.started.unwrap_or(row.at), gen: 0 });
+                        setup.creating.add(crate::sandboxes::PendingCreate { provider, job: row.id.to_string(), thread: row.thread.to_string(), at_ms: row.started.unwrap_or(row.at), gen: 0, notify_thread: crate::sandboxes::woken_by(row), notify_on_end: Some(row.notify_on_end) });
                     }
                 }
-                self.state(&row.id, JobState::Failed, None, Some(LOST.into())).await;
+                if reopened {
+                    // One that ended in a way this hub cannot read keeps its
+                    // sandbox all the same.
+                    let kept = journaled.filter(|job| job.ended_unread).and_then(|job| job.kept.as_ref());
+                    let keeps = kept.map(|kept| Keeps::missing(row, asked, &kept.provider, Some(&kept.sandbox), &providers)).unwrap_or_default();
+                    settled &= self.record_state(&row.id, JobState::Failed, None, Some(LOST_ROLLBACK.into()), gone, keeps).await;
+                } else {
+                    self.state(&row.id, JobState::Failed, None, Some(LOST.into())).await;
+                }
                 if let (JobState::Running, Some(sandbox), Some(placement)) = (row.state, asked.sandbox.as_ref(), row.placement.as_ref()) {
                     if let Some(provider) = providers.iter().find(|p| p.id == placement.provider) {
                         self.end_left(setup, provider.clone(), sandbox.clone(), setup.state_dir.clone(), &row.id);
@@ -4311,8 +4887,21 @@ impl Jobs {
             if !asked.destroys() {
                 skip.insert(pair.clone());
             }
-            match self.reattachable(setup, row, asked, noted, &providers, &leased).await {
+            let made = (noted.made && noted.keep).then_some(noted.sandbox_id.as_str());
+            match self.reattachable(setup, row, asked, noted, &providers, &leased, reopened).await {
                 Ok(provider) => {
+                    // Said with its end too, whatever comes of saying it now.
+                    let mut keeps = Keeps::missing(row, asked, &noted.provider_id, made, &providers);
+                    match rollback {
+                        Some(rollback) => {
+                            left.jobs.remove(&row.id);
+                            if !self.say_where_again(row, &keeps, &rollback.restore.id).await {
+                                settled = false;
+                                left.unsaid.insert(row.id.clone(), keeps.clone());
+                            }
+                        }
+                        None => keeps.placement = None,
+                    }
                     // Its command runs there still. One handing on what it
                     // brought back needs its sandbox no more: one made for it
                     // alone and not destroyed yet (the hub stopped first) is
@@ -4328,7 +4917,14 @@ impl Jobs {
                             pulled.insert(pulled_on_hub(setup, &row.id));
                         }
                     }
-                    reattach.push((row.clone(), asked.clone(), noted.clone(), provider));
+                    reattach.push((row.clone(), asked.clone(), noted.clone(), provider, keeps, reopened));
+                }
+                // It may have ended before the rollback, and how may be read
+                // when it is looked at again: all it has is left for it.
+                Err(why) if unread => {
+                    eprintln!("pill-hub: sandbox job {} is left open, as how it ended before the rollback could not be read: {why}", row.id);
+                    skip.insert(pair);
+                    pulled.insert(pulled_on_hub(setup, &row.id));
                 }
                 Err(why) => {
                     // Its command may still run in a sandbox that outlives
@@ -4341,31 +4937,106 @@ impl Jobs {
                     }
                     // Its command exited 0 before: said so, though it fails.
                     let exit_code = (noted.phase == crate::sandboxes::ActivePhase::DeliveringPull).then_some(0);
-                    self.state(&row.id, JobState::Failed, exit_code, Some(why)).await;
+                    if !reopened {
+                        self.state(&row.id, JobState::Failed, exit_code, Some(why)).await;
+                    } else if !self.record_state(&row.id, JobState::Failed, exit_code, Some(why), gone, Keeps::missing(row, asked, &noted.provider_id, made, &providers)).await {
+                        // Said when it is looked at again, as it is now: all
+                        // that says so is left as it is.
+                        settled = false;
+                        skip.insert(pair);
+                        pulled.insert(pulled_on_hub(setup, &row.id));
+                        continue;
+                    }
                     setup.ledger.forget_kept(row.id.as_str());
                     setup.active.remove(row.id.as_str());
                 }
             }
         }
-        let Some(setup) = setup else { return };
+        let Some(setup) = setup else { return (rollback.is_some() && !settled).then_some(left) };
+        // Those the rollback left no row of. Not read: none is taken for
+        // one, nor let go, nor its sandbox destroyed, until a look that can.
+        let undone = match &rollback {
+            Some(rollback) if rollback.unread => None,
+            Some(rollback) => self.undone_jobs(&setup, rollback, &noted, &leased, |job| open.iter().any(|row| row.id.as_str() == job) || here.iter().any(|h| h.as_str() == job)).await.map_err(|err| eprintln!("pill-hub: which sandbox jobs the rollback undid could not be read: {err:?}")).ok(),
+            None => Some(std::collections::BTreeMap::new()),
+        };
+        settled &= undone.is_some();
         // Noted, and no longer open (its end recorded, the hub stopped
         // before it let go of the note), or gone from the record: let go.
         // One whose end was recorded and that made and keeps its sandbox,
         // not destroyed: the sandbox is the member's (the hub stopped before
         // it let go of its note in the ledger too), never destroyed for it.
-        let closed: Vec<String> = noted.keys().filter(|job| !open.iter().any(|row| row.id.as_str() == job.as_str()) && !here.iter().any(|h| h.as_str() == job.as_str())).cloned().collect();
+        let closed: Vec<String> = noted.keys().filter(|job| !open.iter().any(|row| row.id.as_str() == job.as_str()) && !here.iter().any(|h| h.as_str() == job.as_str()) && again.as_ref().is_none_or(|again| again.holds(job))).cloned().collect();
+        left.noted.extend(closed.iter().cloned());
         for job in closed {
+            match &undone {
+                None => {
+                    skip.extend(noted.get(&job).map(|a| (a.provider_id.clone(), a.sandbox_id.clone())));
+                    continue;
+                }
+                // Let go of below, once its thread is told. A sandbox it was
+                // to keep is nobody's now, and is destroyed with what jobs
+                // left.
+                Some(undone) if undone.contains_key(&job) => continue,
+                Some(_) => {}
+            }
             if noted.get(&job).is_some_and(|a| a.keep && a.made) {
-                let of = job.clone();
-                let ended_kept = self.record.read(move |store| Ok(store.find::<Job>(&of)?.is_some_and(|row| row.state.ended() && !row.sandbox_destroyed))).await.unwrap_or(false);
-                if ended_kept {
-                    setup.ledger.forget_kept(&job);
-                    if let Some(a) = noted.get(&job) {
-                        skip.insert((a.provider_id.clone(), a.sandbox_id.clone()));
+                let kept = self.ended_kept(&job).await;
+                if !matches!(kept, Ok(false)) {
+                    skip.extend(noted.get(&job).map(|a| (a.provider_id.clone(), a.sandbox_id.clone())));
+                }
+                match kept {
+                    Ok(true) => setup.ledger.forget_kept(&job),
+                    Ok(false) => {}
+                    // Not known to be nobody's: all that says whose it is is
+                    // left for the next look.
+                    Err(err) => {
+                        eprintln!("pill-hub: whether job {job} keeps its sandbox could not be read, so it is left as it is: {err:?}");
+                        settled = false;
+                        continue;
                     }
                 }
             }
             setup.active.remove(&job);
+        }
+        if let (Some(rollback), Some(undone)) = (&rollback, &undone) {
+            // One whose command may still run in a sandbox it was given,
+            // which outlives it: ended there, best effort.
+            for a in undone.keys().filter_map(|job| noted.get(job)).filter(|a| !a.made && a.phase == crate::sandboxes::ActivePhase::Running && a.exited.is_none()) {
+                if let (Some(provider), Ok(job)) = (providers.iter().find(|p| p.id.as_str() == a.provider_id), JobId::parse(&a.job)) {
+                    self.end_left(&setup, provider.clone(), a.sandbox_id.clone(), a.state_dir.clone(), &job);
+                }
+            }
+            // One kept by a job that ended: nothing but the journal names it
+            // any more, so it is noted to be destroyed before that lets go.
+            for (job, kept) in undone.iter().filter_map(|(job, how)| Some((job, how.kept.as_ref()?))) {
+                setup.ledger.add(crate::sandboxes::Leased { provider: kept.provider.clone(), sandbox: kept.sandbox.clone(), job: job.clone(), doomed: true, kept: false });
+            }
+            settled &= self.say_destroyed_again(rollback).await;
+            let untold = self.wake_for_undone(&setup, rollback, undone).await;
+            // Let go only once told: a hub that stops before tells them.
+            for job in undone.keys().filter(|job| !untold.contains(*job)) {
+                setup.active.remove(job);
+            }
+            // Last: one that ended as this looked, and was refused, too.
+            settled &= {
+                let refused = self.ends_refused();
+                !open.iter().any(|row| row.at <= rollback.restore.at && refused.contains_key(&row.id))
+            };
+            if settled && untold.is_empty() {
+                let (id, now) = (rollback.restore.id.clone(), setup.clock.now());
+                setup.journaling(move |journal| journal.reconcile(&id, now)).await;
+            }
+            settled &= untold.is_empty();
+        }
+        // The sandboxes made for those put right only now, passed over as
+        // the hub started: destroyed soon, as any whose destroy failed
+        // ([`retry_doomed`]), and no other is.
+        if let Some(again) = &again {
+            let of_undone = |job: &str| undone.as_ref().is_some_and(|undone| undone.contains_key(job));
+            for l in leased.iter().filter(|l| !l.doomed && (again.holds(&l.job) || of_undone(&l.job)) && !skip.contains(&(l.provider.clone(), l.sandbox.clone()))) {
+                setup.ledger.doom(&l.provider, &l.sandbox);
+            }
         }
         // Archives on their way, and what jobs brought back, but what a job
         // reattached to still hands on, and what jobs this hub runs already
@@ -4377,15 +5048,22 @@ impl Jobs {
                 if pulled.contains(&path) || here.iter().any(|job| name.starts_with(&format!("{job}."))) {
                     continue;
                 }
+                // Since the hub started, only what one left then had there.
+                if again.as_ref().is_some_and(|again| !name.split('.').next().is_some_and(|job| again.holds(job))) {
+                    continue;
+                }
                 let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
             }
         }
         // Each job reattached to: what the disk kept of its output kept
         // again (and open there again), stoppable, and on its way.
-        for (row, asked, noted, provider) in reattach {
+        for (row, asked, mut noted, provider, keeps, reopened) in reattach {
             let job = row.id.clone();
             self.keep_again(&job, None).await;
             self.reopen_output(&job).await;
+            if reopened {
+                self.read_again(&setup, &job, &mut noted);
+            }
             self.set_git(&job, noted.git.clone());
             let stopped = {
                 let mut inner = self.inner();
@@ -4401,8 +5079,13 @@ impl Jobs {
                 }
                 _ => None,
             };
-            let run = tokio::spawn(self.clone().reattached(row, asked, noted, provider, grant, stopped));
+            let run = tokio::spawn(self.clone().reattached(row, asked, noted, provider, grant, stopped, keeps, reopened));
             self.note_run(&run);
+        }
+        let left = (rollback.is_some() && !settled).then_some(left);
+        // What follows is set going once, as the hub starts.
+        if again.is_some() {
+            return left;
         }
         // What sandbox jobs left: sandboxes made and not destroyed, which
         // are destroyed now, but those of jobs reattached to and those a job
@@ -4414,10 +5097,285 @@ impl Jobs {
         let jobs = Arc::downgrade(self);
         tokio::spawn(async move {
             if !setup.ledger.all().is_empty() {
-                said_kept_destroyed(&record, crate::sandboxes::destroy_leftovers_skipping(&setup.sandboxes, &providers, &setup.ledger, false, &skip).await).await;
+                said_kept_destroyed(&record, Some(&*setup), crate::sandboxes::destroy_leftovers_skipping(&setup.sandboxes, &providers, &setup.ledger, false, &skip).await).await;
             }
             tokio::join!(retry_doomed(setup.clone(), record), watch_creates(jobs, setup, skip));
         });
+        left
+    }
+
+    /// The watchdog's restore of the hub's databases this start is to put
+    /// its jobs right after: a recent one ([`Transcripts::last_restore`];
+    /// its marker stays on disk until the next), not put right already.
+    async fn rollback_to_reconcile(&self, setup: Option<&SandboxSetup>) -> Option<Rollback> {
+        let restore = self.transcripts.last_restore()?;
+        restore.recent_at(self.record.now())?;
+        // Those before it that no hub started whole after, perhaps.
+        let mut earlier = self.transcripts.earlier_restores();
+        earlier.retain(|one| one.recent_at(self.record.now()).is_some());
+        let Some(setup) = setup else {
+            return Some(Rollback { restore, plan: Default::default(), unread: false });
+        };
+        let (of, now) = (restore.clone(), setup.clock.now());
+        match setup.journaling(move |journal| journal.begin(&of, &earlier, now)).await.unwrap_or_else(|| Err("it was cut off".into())) {
+            Ok(plan) => plan.map(|plan| Rollback { restore, plan, unread: false }),
+            Err(err) => {
+                eprintln!("pill-hub: the journal of sandbox jobs could not be read or written, so they are not put right after rollback {} yet: {err}", restore.id);
+                Some(Rollback { restore, plan: Default::default(), unread: true })
+            }
+        }
+    }
+
+    /// A job reattached to whose row the rollback `id` put back to before
+    /// its command started, before it went to another provider, or before
+    /// the sandbox it keeps was made: the record is told again where it runs
+    /// and what it keeps, by a name no earlier word of it had. False where
+    /// that may be taken when it is sent again ([`may_pass`]).
+    async fn say_where_again(&self, row: &Job, keeps: &Keeps, id: &str) -> bool {
+        if row.state != JobState::Queued && keeps.sandbox.is_none() && keeps.placement.is_none() {
+            return true;
+        }
+        let command = Command::HubJobState(JobStateSet { job: row.id.clone(), state: JobState::Running, exit_code: None, reason: None, placement: keeps.placement.clone(), output_bytes: 0, output_tail: None, sandbox_id: keeps.sandbox.clone(), sandbox_destroyed: false });
+        match self.record.hub(format!("job-state:{}:running:rollback:{id}", row.id), command).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("pill-hub: where job {} runs could not be recorded again: {err:?}", row.id);
+                !may_pass(&err)
+            }
+        }
+    }
+
+    /// Each job that had ended in the copy `rollback` put back, and keeps a
+    /// sandbox there that was destroyed since: the record is told again it is
+    /// gone. False where that may be taken when it is sent again
+    /// ([`may_pass`]).
+    async fn say_destroyed_again(&self, rollback: &Rollback) -> bool {
+        let gone: Vec<crate::sandboxes::JournaledJob> = rollback.plan.jobs.values().filter(|job| job.destroyed.is_some()).cloned().collect();
+        if gone.is_empty() {
+            return true;
+        }
+        let read = self
+            .record
+            .read(move |store| {
+                let mut kept = Vec::new();
+                for job in gone {
+                    kept.extend(store.find::<Job>(&job.job)?.filter(|row| row.state.ended() && !row.sandbox_destroyed && job.destroyed_kept_of(row)).map(|row| row.id));
+                }
+                Ok(kept)
+            })
+            .await;
+        let kept = match read {
+            Ok(kept) => kept,
+            Err(err) => {
+                eprintln!("pill-hub: which jobs a rollback has keep a sandbox that is gone could not be read: {err:?}");
+                return false;
+            }
+        };
+        let mut said = true;
+        for job in kept {
+            let command = Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Running, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: true });
+            if let Err(err) = self.record.hub(format!("job-sandbox-destroyed:{job}:rollback:{}", rollback.restore.id), command).await {
+                eprintln!("pill-hub: job {job}'s kept sandbox is gone, and the record could not be told again: {err:?}");
+                said &= !may_pass(&err);
+            }
+        }
+        said
+    }
+
+    /// `job`, kept again from a disk a rollback put back, reads its output
+    /// on from where that has it: from its start where the disk has none of
+    /// it, so all it printed is shown. Where it has some, what came between
+    /// cannot be told from what is there: said to be missing, as it is of a
+    /// command that left nothing to read again.
+    fn read_again(&self, setup: &SandboxSetup, job: &JobId, noted: &mut crate::sandboxes::ActiveJob) {
+        let Some(restored) = self.inner().jobs.get(job).map(|out| out.end) else { return };
+        let read = &noted.read;
+        if restored >= read.kept_end.unwrap_or_else(|| read.out_at.saturating_add(read.err_at)) {
+            return;
+        }
+        if restored == 0 && noted.phase == crate::sandboxes::ActivePhase::Running && noted.exited.is_none() {
+            noted.read = Default::default();
+            // On disk too, before any of it is: a hub that stops now reads
+            // it from there as well.
+            setup.active.update(job.as_str(), |a| a.read = Default::default());
+            return;
+        }
+        self.printed(job, JobStream::Stderr, ROLLBACK_GAP_LINE.into());
+    }
+
+    /// The sandbox jobs `rollback` left no row of, by their ids: those
+    /// started after the copy it put back was made, as the notes it never
+    /// touches name them (`noted`, the sandboxes asked for and not
+    /// answered, `leased`, and the journal). So are those an earlier
+    /// rollback undid, where what was done for them then is gone with this
+    /// one ([`crate::sandboxes::RollbackPlan::undone`]). `known`: the jobs
+    /// open in the record, or run by this hub. Never one of another time: an
+    /// old job's row is let go of for its age, and one asked for since is
+    /// the record's to say.
+    async fn undone_jobs(&self, setup: &SandboxSetup, rollback: &Rollback, noted: &HashMap<String, crate::sandboxes::ActiveJob>, leased: &[crate::sandboxes::Leased], known: impl Fn(&str) -> bool) -> Result<std::collections::BTreeMap<String, Undone>, crate::record::RecordError> {
+        use crate::sandboxes::ActivePhase;
+        let (restore, journaled) = (&rollback.restore, &rollback.plan.jobs);
+        let since = |at: pill_proto::Millis| rollback.plan.undone.iter().any(|(copied, back)| at >= copied.saturating_sub(ROLLBACK_COPY_SLACK) && at <= *back);
+        // An end noted tells more than any note of how far it got.
+        let ended = |job: &str| {
+            let job = journaled.get(job)?;
+            if job.ended_unread {
+                return Some(("had already ended before the rollback".to_owned(), None));
+            }
+            job.ended.as_ref().map(|end| {
+                let state = serde_json::to_value(end.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                let code = end.exit_code.map_or_else(|| "none".to_owned(), |code| code.to_string());
+                (format!("had already ended as {state} (exit_code {code}) before the rollback"), end.reason.clone())
+            })
+        };
+        // Destroyed with its end, or by whom asked since: none is kept.
+        let kept_of = |job: &str| journaled.get(job).filter(|job| job.ended_unread || job.ended.as_ref().is_some_and(|end| !end.sandbox_destroyed)).and_then(|job| job.kept.clone());
+        // Not known to have ended, and noted nowhere it may have run: how
+        // far it got, as far as its sandbox says.
+        let setting_up = |job: &str| leased.iter().any(|l| l.job == job).then(|| ("was having its sandbox set up; stopped, and its sandbox cleaned up".to_owned(), None));
+        let mut found = std::collections::BTreeMap::new();
+        for a in noted.values().filter(|a| !known(&a.job) && a.created_at_ms.is_none_or(since)) {
+            let kept = journaled.get(&a.job);
+            let (stood, why) = ended(&a.job).unwrap_or_else(|| {
+                let stood = match (a.phase, a.exited) {
+                    (ActivePhase::Running, Some(code)) => format!("had exited {code}"),
+                    (ActivePhase::DeliveringPull, _) => "had exited 0; the files it was bringing back were not handed over".to_owned(),
+                    (ActivePhase::Running, None) if a.made => "was still running; stopped, and its sandbox cleaned up".to_owned(),
+                    (ActivePhase::Running, None) => "was still running; stopped in the sandbox it was given".to_owned(),
+                };
+                (stood, None)
+            });
+            let thread = a.thread.clone().or_else(|| kept.map(|job| job.thread.clone()));
+            let wakes = a.notify_thread.clone().or_else(|| kept.and_then(|job| job.notify_thread.clone()));
+            found.insert(a.job.clone(), Undone { thread, wakes, stood, why, kept: kept_of(&a.job) });
+        }
+        // The rest only where the copy's time is known: with none, a job of
+        // any age the record let go of would pass for one.
+        if restore.copy_at > 0 {
+            for p in setup.creating.unanswered().into_iter().filter(|p| p.job != p.thread && !known(&p.job) && since(p.at_ms)) {
+                let wakes = match (p.notify_thread, p.notify_on_end) {
+                    (Some(thread), _) => Some(thread),
+                    (None, Some(false)) => None,
+                    (None, _) => journaled.get(&p.job).map_or_else(|| Some(p.thread.clone()), |job| job.notify_thread.clone()),
+                };
+                let (stood, why) = ended(&p.job).or_else(|| setting_up(&p.job)).unwrap_or_else(|| ("was creating its sandbox; aborted".to_owned(), None));
+                let kept = kept_of(&p.job);
+                found.entry(p.job).or_insert(Undone { thread: Some(p.thread), wakes, stood, why, kept });
+            }
+            for job in journaled.values().filter(|job| !known(&job.job) && since(job.created_at_ms)) {
+                let (stood, why) = ended(&job.job).or_else(|| setting_up(&job.job)).unwrap_or_else(|| ("was queued; aborted".to_owned(), None));
+                found.entry(job.job.clone()).or_insert_with(|| Undone { thread: Some(job.thread.clone()), wakes: job.notify_thread.clone(), stood, why, kept: kept_of(&job.job) });
+            }
+        }
+        let ids: Vec<String> = found.keys().cloned().collect();
+        let there: HashSet<String> = self
+            .record
+            .read(move |store| {
+                let mut there = HashSet::new();
+                for id in ids {
+                    if store.find::<Job>(&id)?.is_some() {
+                        there.insert(id);
+                    }
+                }
+                Ok(there)
+            })
+            .await?;
+        found.retain(|job, _| !there.contains(job));
+        Ok(found)
+    }
+
+    /// Tells each thread that waits for the end of a job `rollback` undid
+    /// that no end is coming: one message a thread for all its jobs, sent
+    /// once for a rollback however often it is asked, as each told is noted
+    /// at once. A thread archived (or its project) or gone, itself undone
+    /// say, is told nothing, nor is one of a job across a wall gone up
+    /// since. The jobs whose thread could not be told now, and is to be told
+    /// when this is tried again.
+    async fn wake_for_undone(&self, setup: &SandboxSetup, rollback: &Rollback, undone: &std::collections::BTreeMap<String, Undone>) -> HashSet<String> {
+        let restore = &rollback.restore;
+        let mut by_thread: std::collections::BTreeMap<&str, Vec<(&String, &Undone)>> = std::collections::BTreeMap::new();
+        for (job, how) in undone {
+            match &how.wakes {
+                Some(thread) => by_thread.entry(thread).or_default().push((job, how)),
+                None => eprintln!("pill-hub: sandbox job {job}, which the rollback {} undid, {}; no note says of a thread that waits for it", restore.id, how.stood),
+            }
+        }
+        let mut untold = HashSet::new();
+        for (target, jobs) in by_thread.into_iter().filter(|(target, _)| !rollback.plan.woken.contains(*target)) {
+            let Ok(target) = ThreadId::parse(target) else { continue };
+            // What it may be told of each thread its jobs ran for: nothing
+            // across a wall; of one gone, whose walls nothing says any more,
+            // never a job's own words.
+            let (to, of) = (target.clone(), jobs.iter().filter_map(|(_, how)| how.thread.clone()).collect::<HashSet<String>>());
+            let read = self
+                .record
+                .read(move |store| {
+                    let Some(row) = store.find::<Thread>(to.as_str())?.filter(|row| row.state != pill_proto::ThreadState::Archived) else { return Ok(None) };
+                    if let Some(project) = &row.project {
+                        if store.find::<Project>(project.as_str())?.is_some_and(|project| project.state == pill_proto::ProjectState::Archived) {
+                            return Ok(None);
+                        }
+                    }
+                    let (mut seen, mut walled) = (HashSet::new(), HashSet::new());
+                    for thread in of {
+                        let Ok(id) = ThreadId::parse(&thread) else { continue };
+                        if id == to || store.thread_sees(&to, &id)? {
+                            seen.insert(thread);
+                        } else if store.find::<Thread>(id.as_str())?.is_some() {
+                            walled.insert(thread);
+                        }
+                    }
+                    Ok(Some((seen, walled)))
+                })
+                .await;
+            let (seen, walled) = match read {
+                Ok(Some(read)) => read,
+                Ok(None) => continue,
+                Err(err) => {
+                    eprintln!("pill-hub: thread {target} could not be read, so it is not told yet of the jobs a rollback undid: {err:?}");
+                    untold.extend(jobs.iter().map(|(job, _)| (*job).clone()));
+                    continue;
+                }
+            };
+            let jobs: Vec<_> = jobs.into_iter().filter(|(_, how)| how.thread.as_ref().is_none_or(|thread| !walled.contains(thread))).collect();
+            if jobs.is_empty() {
+                continue;
+            }
+            let mut text = format!("The hub's database was rolled back to an earlier copy (rollback `{}`) after an update failed, and it no longer has these sandbox jobs, started since that copy was made. Do not wait for `job_ended` on them, and `job_output` cannot read them: start again any you still need.", restore.id);
+            for (job, how) in &jobs {
+                text.push_str(&format!("\n- `{job}`: {}", how.stood));
+                let why = how.why.as_deref().filter(|_| text.len() < ROLLBACK_WAKE_WHYS && how.thread.as_ref().is_some_and(|thread| seen.contains(thread)));
+                if let Some(why) = why.map(|why| why.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|why| !why.is_empty()) {
+                    text.push_str(&format!(": {why}"));
+                }
+                if how.kept.is_some() {
+                    text.push_str("; the sandbox it kept is being destroyed");
+                }
+            }
+            // Its cloud sandbox noted used first, so the wake finds it awake.
+            if let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) {
+                links.touch_for_thread(&target);
+            }
+            let say = Command::ThreadSend(pill_proto::command::ThreadText { thread: target.clone(), text, mentions: Vec::new(), execution_target: None, draft: None });
+            let sent = self.record.hub(format!("job-rollback-wake:{}:{target}", restore.id), say);
+            #[cfg(test)]
+            let sent = async {
+                if self.wake_refused.lock().unwrap().as_ref() == Some(&target) {
+                    return Err(crate::record::frozen_out());
+                }
+                sent.await
+            };
+            if let Err(err) = sent.await {
+                eprintln!("pill-hub: thread {target} was not told of the jobs a rollback undid: {err:?}");
+                if may_pass(&err) {
+                    untold.extend(jobs.iter().map(|(job, _)| (*job).clone()));
+                    continue;
+                }
+            }
+            let (id, now) = (restore.id.clone(), setup.clock.now());
+            setup.journaling(move |journal| journal.note_woken(&id, target.as_str(), now)).await;
+        }
+        untold
     }
 
     /// Looks for every sandbox asked for whose answer never came (the hub
@@ -4587,8 +5545,11 @@ impl Jobs {
     /// Whether a sandbox job this hub's journal notes (`noted`) can be
     /// reattached to now: its provider, as the record has it now (none for
     /// one handing on what it brought back: its sandbox is no longer
-    /// needed). Why not, else, as the job is to say it failed.
-    async fn reattachable(&self, setup: &SandboxSetup, row: &Job, asked: &JobSandbox, noted: &crate::sandboxes::ActiveJob, providers: &[SandboxProvider], leased: &[crate::sandboxes::Leased]) -> Result<Option<SandboxProvider>, String> {
+    /// needed). Why not, else, as the job is to say it failed: a job
+    /// `reopened` by a rollback names that, never a restart ([`lost`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn reattachable(&self, setup: &SandboxSetup, row: &Job, asked: &JobSandbox, noted: &crate::sandboxes::ActiveJob, providers: &[SandboxProvider], leased: &[crate::sandboxes::Leased], reopened: bool) -> Result<Option<SandboxProvider>, String> {
+        let lost = lost(reopened);
         let provider = providers.iter().find(|p| p.id.as_str() == noted.provider_id);
         // Its command exited before the hub stopped (its files were being
         // dropped): it ends as it exited, nothing looked at again, its exit
@@ -4598,24 +5559,24 @@ impl Jobs {
             return Ok(provider.cloned());
         }
         if self.job_owner_gone(row).await {
-            return Err(format!("{LOST}, and nobody waits for it any more"));
+            return Err(format!("{lost}, and nobody waits for it any more"));
         }
         if noted.phase == crate::sandboxes::ActivePhase::DeliveringPull {
             if (asked.pull.is_some() && noted.node_id.is_none()) || !pulled_on_hub(setup, &row.id).is_file() {
-                return Err("It exited 0, and the hub restarted before its files were brought back to its machine".into());
+                return Err(pull_lost(reopened));
             }
             return Ok(provider.cloned());
         }
         let Some(provider) = provider else {
-            return Err(format!("{LOST}, and its sandbox provider is gone"));
+            return Err(format!("{lost}, and its sandbox provider is gone"));
         };
-        let program = crate::sandboxes::program_of(provider).map_err(|why| format!("{LOST}, and {}: {why}", provider.name))?;
+        let program = crate::sandboxes::program_of(provider).map_err(|why| format!("{lost}, and {}: {why}", provider.name))?;
         if !crate::sandboxes::runnable(&program) {
-            return Err(format!("{LOST}, and {}'s plugin cannot be run on the hub's machine any more", provider.name));
+            return Err(format!("{lost}, and {}'s plugin cannot be run on the hub's machine any more", provider.name));
         }
         if let Some(name) = provider.credential.as_deref().filter(|c| !c.is_empty()) {
             if setup.keys.secret(name).is_none() {
-                return Err(format!("{LOST}, and {}'s secret `{name}` is no longer kept", provider.name));
+                return Err(format!("{lost}, and {}'s secret `{name}` is no longer kept", provider.name));
             }
         }
         // A sandbox made for it alone and no longer noted: destroyed as its
@@ -4623,7 +5584,7 @@ impl Jobs {
         // One doomed (its destroy failed) is as good as gone: destroyed again
         // soon, whatever looks at it.
         if noted.made && asked.destroys() && !leased.iter().any(|l| l.provider == noted.provider_id && l.sandbox == noted.sandbox_id && !l.doomed) {
-            return Err(format!("{LOST}: it ended as the hub stopped, and its sandbox is gone"));
+            return Err(format!("{lost}: it ended as the hub stopped, and its sandbox is gone"));
         }
         Ok(Some(provider.clone()))
     }
@@ -4679,7 +5640,7 @@ impl Jobs {
             match self.given(row, true).await {
                 Ok(given) => {
                     hidden.extend(given.hidden);
-                    false
+                    given.blind
                 }
                 Err(why) => {
                     eprintln!("pill-hub: sandbox job {}'s secrets could not be read again, so nothing it prints is shown: {why}", row.id);
@@ -4696,8 +5657,11 @@ impl Jobs {
     /// once it started again ([`Jobs::sweep`]): looked at in its sandbox
     /// from where its output was read to, holding a slot on its provider
     /// the while, its files brought back and handed on, its end and receipt
-    /// recorded as a job's that ran here from its start.
-    async fn reattached(self: Arc<Self>, row: Job, asked: JobSandbox, noted: crate::sandboxes::ActiveJob, provider: Option<SandboxProvider>, grant: Option<crate::placement::Grant>, mut stop: watch::Receiver<bool>) {
+    /// recorded as a job's that ran here from its start. `keeps`: what its
+    /// row may not say of where it runs, said with its end; `reopened`: a
+    /// rollback of the hub's databases has it open again ([`lost`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn reattached(self: Arc<Self>, row: Job, asked: JobSandbox, noted: crate::sandboxes::ActiveJob, provider: Option<SandboxProvider>, grant: Option<crate::placement::Grant>, mut stop: watch::Receiver<bool>, keeps: Keeps, reopened: bool) {
         use crate::sandboxes::ActivePhase;
         // Running already: its thread's own sandbox kept awake for it until
         // its end is recorded.
@@ -4738,12 +5702,12 @@ impl Jobs {
                 }
             }
             (ActivePhase::Running, Some(provider)) => {
-                let end = self.reattach_run(&setup, &row, &asked, &noted, provider, hidden.clone(), blind, &group, &pull_held, &stop).await;
+                let end = self.reattach_run(&setup, &row, &asked, &noted, provider, hidden.clone(), blind, &group, &pull_held, &stop, reopened).await;
                 setup.sandboxes.forget_lists(provider);
                 drop(grant);
                 end
             }
-            (ActivePhase::Running, None) => JobEnd::failed("The hub restarted while it ran, and its sandbox provider is gone".into()),
+            (ActivePhase::Running, None) => JobEnd::failed(format!("{}, and its sandbox provider is gone", lost(reopened))),
             // Its command exited 0 and what it brought back is on the hub:
             // handed on from there. Its command's files in a sandbox that
             // outlives it are dropped, best effort.
@@ -4757,7 +5721,7 @@ impl Jobs {
         let node = noted.node_id.as_deref().and_then(|n| NodeId::parse(n).ok());
         let end = match (&asked.pull, &node) {
             (Some(_), Some(node)) if end.state == JobState::Done => self.pull_handed(&row, node, &asked, noted.isolated, &setup, &pull_held, &hide, &mut stop, end, &mut verified).await,
-            (Some(_), None) if end.state == JobState::Done => JobEnd { exit_code: Some(0), ..JobEnd::failed("It exited 0, and the hub restarted before its files were brought back to its machine".into()) },
+            (Some(_), None) if end.state == JobState::Done => JobEnd { exit_code: Some(0), ..JobEnd::failed(pull_lost(reopened)) },
             _ => end,
         };
         for path in [pulled_on_hub(&setup, &row.id), remade_on_hub(&setup, &row.id)] {
@@ -4769,13 +5733,13 @@ impl Jobs {
             failed @ JobEnd { state: JobState::Failed, timed_out: false, reason: Some(_), .. } if blind => JobEnd { reason: Some(BLIND_SANDBOX_REASON.into()), ..failed },
             end => end,
         };
-        self.sandbox_job_ended(&row, end, &mut verified).await;
+        self.sandbox_job_ended_as(&row, end, &mut verified, true, keeps).await;
     }
 
     /// A reattached job's command in its sandbox ([`crate::sandboxes::reattach_in_reached`]),
     /// run as it was given, by its provider's plugin as the hub has it now.
     #[allow(clippy::too_many_arguments)]
-    async fn reattach_run(self: &Arc<Self>, setup: &Arc<SandboxSetup>, row: &Job, asked: &JobSandbox, noted: &crate::sandboxes::ActiveJob, provider: &SandboxProvider, hidden: Vec<String>, blind: bool, group: &str, pull_held: &Arc<Mutex<Option<Box<dyn Send>>>>, stop: &watch::Receiver<bool>) -> JobEnd {
+    async fn reattach_run(self: &Arc<Self>, setup: &Arc<SandboxSetup>, row: &Job, asked: &JobSandbox, noted: &crate::sandboxes::ActiveJob, provider: &SandboxProvider, hidden: Vec<String>, blind: bool, group: &str, pull_held: &Arc<Mutex<Option<Box<dyn Send>>>>, stop: &watch::Receiver<bool>, reopened: bool) -> JobEnd {
         let (program, env, create) = match setup.sandboxes.job_env(provider).await {
             Ok(got) => got,
             Err(why) => {
@@ -4785,7 +5749,7 @@ impl Jobs {
                     setup.ledger.doom(&noted.provider_id, &noted.sandbox_id);
                 }
                 let why = crate::sandboxes::redact(&why, &hidden.iter().map(String::as_str).collect::<Vec<_>>());
-                return JobEnd::failed(format!("The hub restarted while it ran, and {} could not be reached again: {why}", provider.name));
+                return JobEnd::failed(format!("{}, and {} could not be reached again: {why}", lost(reopened), provider.name));
             }
         };
         let run = JobRun {
@@ -4835,13 +5799,23 @@ impl Jobs {
 
     /// The record took a job: it is sent to the node that holds its
     /// thread, and failed if there is none or the node never starts it.
+    /// One given a login its manager keeps waits for that manager on its
+    /// own, minutes at most: whoever asked for the job is answered now.
     pub async fn start(self: &Arc<Self>, job: JobId) {
         // On the heap: its job's row, held across its awaits, would grow
         // every caller's future (the way in's `beside` among them).
-        Box::pin(self.start_unboxed(job)).await
+        let mut waits = false;
+        Box::pin(self.start_unboxed(job.clone(), Some(&mut waits))).await;
+        if waits {
+            let jobs = self.clone();
+            let run = tokio::spawn(async move { Box::pin(jobs.start_unboxed(job, None)).await });
+            self.note_run(&run);
+        }
     }
 
-    async fn start_unboxed(self: &Arc<Self>, job: JobId) {
+    /// [`Jobs::start`]. `waits`, where given, is set in place of starting a
+    /// job whose secrets are fetched live, which nothing was done for yet.
+    async fn start_unboxed(self: &Arc<Self>, job: JobId, waits: Option<&mut bool>) {
         let of = job.clone();
         let read = self
             .record
@@ -4870,18 +5844,13 @@ impl Jobs {
                     (None, None, Some(place)) if own != Some(place) => NamedPlace { named: true, node: store.find::<Place>(place.as_str())?.map(|p| p.node), thread_sandboxed: thread.sandbox_provider.is_some() },
                     _ => NamedPlace::default(),
                 };
-                // Where the thread runs now (its own target, else its
-                // role's, else its project's, else the workspace's, as the
-                // record admitted the job by): in an Isolated VM, the node
-                // is told so, and refuses it.
-                let project = match &thread.project {
-                    Some(p) => store.find::<Project>(p.as_str())?.and_then(|p| p.target),
-                    None => None,
-                };
+                // Where the thread runs now, as the record admitted the job
+                // by: held to an Isolated VM (its target, its turn, or its
+                // last one, in it, or the thread it helps), the node is told
+                // so, and refuses it.
+                let isolated = crate::file_write::runs_in_vm(store, &thread)?;
                 let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
                 let providers = workspace.as_ref().map(|w| w.sandbox_providers.clone()).unwrap_or_default();
-                let default = workspace.as_ref().and_then(|w| w.default_target.as_ref());
-                let isolated = crate::targets::effective_of(store, &thread, project.as_ref(), default)?.is_some_and(|t| t.isolated());
                 // A remote command, weighed again as the record stands now:
                 // its machine may have been turned off for them, revoked,
                 // or put out of the thread's reach since it was asked.
@@ -4903,6 +5872,12 @@ impl Jobs {
                 self.unstage_by(&leased_by);
             }
             return;
+        }
+        // Noted before it waits for anything (a secret, a slot, its folder):
+        // were the databases put back, its thread could still be told.
+        if let (true, Some(setup)) = (row.sandbox.is_some(), self.sandboxes.get()) {
+            let (row, now) = (row.clone(), setup.clock.now());
+            setup.journaling(move |journal| journal.note_started(&row, now)).await;
         }
         // A sandbox job whose thread is gone has no work for a provider's
         // reach to weigh: it fails, saying so, before anything is read or
@@ -4942,8 +5917,33 @@ impl Jobs {
         // last, once every check that could still turn the job away passed.
         let in_sandbox = row.sandbox.is_some();
         let (leased, kept) = if in_sandbox || !isolated { leased_and_kept(&row) } else { Default::default() };
-        let given = if in_sandbox || !isolated { self.given_kept(&row, &kept, in_sandbox || !row.secrets.is_empty(), true).await } else { Ok(Given::default()) };
-        let Given { env: mut secret_env, mut hidden, unlocks } = match given {
+        let live = !kept.is_empty() && self.keys.get().is_some_and(|keys| keys.gives_logins_anywhere()) && self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| kept.values().any(|name| way.is_synced_jit(name, workspace.as_ref())));
+        if let (true, Some(waits)) = (live, waits) {
+            *waits = true;
+            return;
+        }
+        let mut given = if in_sandbox || !isolated { self.given_kept(&row, &kept, in_sandbox || !row.secrets.is_empty(), true).await } else { Ok(Given::default()) };
+        if live {
+            // Stopped while its manager was asked: never run, and what it
+            // was let out on goes back.
+            if self.states(vec![job.clone()]).await.get(&job).copied().flatten().is_none_or(|state| state.ended()) {
+                drop(given);
+                self.unstage_by(&leased_by);
+                self.keep(&job, None);
+                self.journal_end(&job, JobState::Stopped, None, Some("Stopped".into()), false, &Keeps::default()).await;
+                self.finish(&job).await;
+                return;
+            }
+            // Nor is it given what the owner took back meanwhile.
+            let gone = match &given {
+                Ok(given) => self.let_out_stands(&row.thread, &given.unlocks).await.err(),
+                Err(_) => None,
+            };
+            if let Some(why) = gone {
+                given = Err(why);
+            }
+        }
+        let Given { env: mut secret_env, mut hidden, blind, unlocks } = match given {
             Ok(given) => given,
             Err(why) => {
                 if row.sandbox.is_some() && self.inner().stops.contains_key(&job) {
@@ -4971,7 +5971,7 @@ impl Jobs {
                 stopped
             };
             self.keep(&job, None);
-            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, unlocks, reaching, leased, leased_by }, stopped));
+            let run = tokio::spawn(self.clone().run_in_sandbox(row, asked, Placed { providers, project, isolated, workspace, secret_env, hidden, blind, unlocks, reaching, leased, leased_by }, stopped));
             self.note_run(&run);
             return;
         }
@@ -5066,11 +6066,7 @@ impl Jobs {
             // Reading them may take a while: an unlock its kept secrets came
             // from may have ended meanwhile (taken back, lapsed, the
             // password changed). Asked before any lease is spent.
-            let gone = match &unlocks {
-                Some(unlocks) => unlocks.stand(&self.record).await.err(),
-                None => None,
-            };
-            if let Some(why) = gone {
+            if let Err(why) = self.let_out_stands(&row.thread, &unlocks).await {
                 drop(unlocks);
                 self.fail(&job, None, &not_given(why)).await;
                 return;
@@ -5096,7 +6092,7 @@ impl Jobs {
         }
         if !secret_env.is_empty() {
             if let Some(out) = self.inner().jobs.get_mut(&job) {
-                out.scrub = Some(Box::new(Scrub { stdout: Redactor::new(&hidden), stderr: Redactor::new(&hidden), hidden, blind: false }));
+                out.scrub = Some(Box::new(Scrub { stdout: Redactor::new(&hidden), stderr: Redactor::new(&hidden), hidden, blind }));
             }
         }
         // Its thread may have moved off that machine as its secrets were read.
@@ -5112,8 +6108,9 @@ impl Jobs {
             self.fail(&job, None, "Its machine is away").await;
             return;
         }
-        if let Some(unlocks) = &unlocks {
-            unlocks.spend();
+        unlocks.spend();
+        if blind {
+            self.printed(&job, JobStream::Stderr, TOO_SHORT_TO_HIDE.into());
         }
         // Marked only once sent: a hello marked before this went to an
         // earlier connection, or to this one before the order did.
@@ -5174,7 +6171,9 @@ impl Jobs {
         if self.heard_again(job) {
             if let Some(jobs) = self.me.upgrade() {
                 let job = job.clone();
-                let run = tokio::spawn(async move { jobs.end_open(&job, node.as_ref(), JobState::Stopped, "Stopped").await });
+                let run = tokio::spawn(async move {
+                    jobs.end_open(&job, node.as_ref(), JobState::Stopped, "Stopped").await;
+                });
                 self.note_run(&run);
             }
             return;
@@ -5390,7 +6389,7 @@ impl Jobs {
     /// Why a node job failed, redacted as what it prints is.
     fn scrubbed_reason(&self, job: &JobId, reason: String) -> String {
         match self.inner().jobs.get(job).and_then(|out| out.scrub.as_ref()) {
-            Some(scrub) if scrub.blind => "It failed on its machine (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)".to_owned(),
+            Some(scrub) if scrub.blind => BLIND_MACHINE_REASON.to_owned(),
             Some(scrub) => pill_proto::link_tokens::redact_with(&reason, &scrub.hidden),
             None => pill_proto::link_tokens::redact(&reason),
         }
@@ -5416,35 +6415,59 @@ impl Jobs {
             (true, Some(why)) => (JobEnd::failed(why), false),
             (true, None) => (self.sandbox_job(&row, &asked, &placed, &mut stop, &mut verified).await, true),
         };
+        // Nothing its command prints is shown: nor why it failed, in its
+        // words, once it had a password too short to hide.
+        let end = match end {
+            failed @ JobEnd { state: JobState::Failed, timed_out: false, reason: Some(_), .. } if placed.blind && placed.unlocks.spent_flag().load(Ordering::Acquire) => JobEnd { reason: Some(BLIND_SANDBOX_REASON.into()), ..failed },
+            end => end,
+        };
         // Its start never asked, its unlocks go back before its thread is
         // told how it ended.
-        drop(placed.unlocks.take());
-        self.sandbox_job_ended_as(&row, end, &mut verified, sandbox_side).await;
+        drop(std::mem::take(&mut placed.unlocks));
+        self.sandbox_job_ended_as(&row, end, &mut verified, sandbox_side, Keeps::default()).await;
     }
 
-    /// Whether a sandbox job that waited may still be given its secrets:
-    /// every unlock they came from stands ([`JobUnlocks::stand`]). Why not,
-    /// else.
+    /// Whether a job of `thread` that waited may still be given its secrets:
+    /// every unlock they were let out on stands ([`JobUnlocks::stand`]), and
+    /// every login among them is one it would be given now, on what it was
+    /// let out on ([`WayIn::job_login_stands`]). Why not, else.
     ///
     /// [`JobUnlocks::stand`]: crate::vault_unlock::JobUnlocks::stand
-    async fn unlocks_stand(&self, placed: &Placed) -> Result<(), String> {
-        match &placed.unlocks {
-            Some(unlocks) => unlocks.stand(&self.record).await,
+    /// [`WayIn::job_login_stands`]: crate::way_in::WayIn::job_login_stands
+    async fn let_out_stands(&self, thread: &ThreadId, let_out: &LetOut) -> Result<(), String> {
+        if !let_out.logins.is_empty() {
+            let way = self.way.get().and_then(std::sync::Weak::upgrade).ok_or("the hub is stopping")?;
+            for name in &let_out.logins {
+                let held = let_out.approvals.iter().find(|held| held.login == *name);
+                Box::pin(way.job_login_stands(thread, name, held, let_out.unlocks.is_some())).await?;
+            }
+        }
+        // Last: what was opened is the value kept as this is answered.
+        match &let_out.unlocks {
+            Some(unlocks) => unlocks.stand(&self.record, &let_out.logins).await,
             None => Ok(()),
         }
     }
 
-    /// A sandbox job's end, written to the record: one this hub ran from
-    /// its start, or one it reattached to after it restarted.
-    async fn sandbox_job_ended(self: &Arc<Self>, row: &Job, end: JobEnd, verified: &mut Verified) {
-        self.sandbox_job_ended_as(row, end, verified, true).await;
+    /// From here on nothing sandbox job `job` prints is shown, which it is
+    /// told once.
+    fn shows_nothing_more(&self, job: &JobId) {
+        if self.inner().jobs.get(job).is_none_or(|out| out.blind) {
+            return;
+        }
+        self.printed(job, JobStream::Stderr, TOO_SHORT_TO_HIDE.into());
+        if let Some(out) = self.inner().jobs.get_mut(job) {
+            out.blind = true;
+        }
     }
 
-    /// As [`Jobs::sandbox_job_ended`]; `sandbox_side` false for a job the
-    /// workspace's settings refused before any provider was asked, whose
-    /// failure is never noted as a sandbox's. Nor is that of one not given
-    /// its secrets ([`JobEnd::not_given`]).
-    async fn sandbox_job_ended_as(self: &Arc<Self>, row: &Job, end: JobEnd, verified: &mut Verified, sandbox_side: bool) {
+    /// A sandbox job's end, written to the record: one this hub ran from
+    /// its start, or one it reattached to after it restarted. `sandbox_side`
+    /// false for a job the workspace's settings refused before any provider
+    /// was asked, whose failure is never noted as a sandbox's. Nor is that
+    /// of one not given its secrets ([`JobEnd::not_given`]). `keeps`: what
+    /// its row may not say yet of where it ran.
+    async fn sandbox_job_ended_as(self: &Arc<Self>, row: &Job, end: JobEnd, verified: &mut Verified, sandbox_side: bool, keeps: Keeps) {
         let job = row.id.clone();
         // Its leases, taken or not, are held for it no more.
         self.unstage_job(row).await;
@@ -5461,7 +6484,12 @@ impl Jobs {
         // A sandbox it was to keep, destroyed before its command started,
         // was never told to the record: said with its end, it changes
         // nothing there.
-        self.state_destroyed(&job, end.state, end.exit_code, end.reason, end.sandbox_destroyed).await;
+        let refused = EndRefused { state: end.state, exit_code: end.exit_code, reason: end.reason.clone(), sandbox_destroyed: end.sandbox_destroyed, keeps: keeps.clone() };
+        if !self.state_destroyed(&job, end.state, end.exit_code, end.reason, end.sandbox_destroyed, keeps).await {
+            // Before it is let go of below: a rollback it is still open for
+            // is not put right until the record has it.
+            self.ends_refused().insert(job.clone(), refused);
+        }
         // Its end is recorded: a sandbox it keeps is the member's from now
         // on, never destroyed at the hub's next start; and no hub that
         // starts again reattaches to it.
@@ -6064,7 +7092,7 @@ impl Jobs {
                     hidden: hidden.clone(),
                     secret_env: placed.secret_env.clone(),
                     plain_env: job_git.as_ref().map(pill_proto::sandbox_jobs::PackGit::env_vars).unwrap_or_default(),
-                    start_asked: placed.unlocks.as_ref().map(crate::vault_unlock::JobUnlocks::spent_flag),
+                    start_asked: Some(placed.unlocks.spent_flag()),
                     state_dir: setup.state_dir.clone(),
                     look_every: setup.look_every,
                     running_within: setup.running_within,
@@ -6096,6 +7124,9 @@ impl Jobs {
                             git: job_git.clone(),
                             read: Default::default(),
                             exited: None,
+                            thread: Some(row.thread.to_string()),
+                            notify_thread: crate::sandboxes::woken_by(row),
+                            created_at_ms: Some(row.at),
                         },
                         read_to: Some(self.read_sink(&row.id)),
                         flush: Some(self.flush_sink(&row.id)),
@@ -6105,7 +7136,7 @@ impl Jobs {
                     // previewed, run in again and destroyed while the job
                     // still runs. Never before: one that breaks on its way up
                     // is destroyed, and the job may go on in another.
-                    on_kept: (asked.keep && asked.sandbox.is_none()).then(|| self.kept_sink(&row.id, placements, &kept_recorded)),
+                    on_kept: (asked.keep && asked.sandbox.is_none()).then(|| self.kept_sink(&row.id, provider, placements, &kept_recorded)),
                 };
                 // The point of no return: nothing is made, nor run in a
                 // sandbox kept, for a job nobody waits for any more (its
@@ -6118,7 +7149,7 @@ impl Jobs {
                 }
                 // Nor for one whose secrets the owner took back, or whose
                 // unlock lapsed, while it waited.
-                if let Err(why) = self.unlocks_stand(placed).await {
+                if let Err(why) = self.let_out_stands(&row.thread, &placed.unlocks).await {
                     grant.discard_unstarted();
                     break JobEnd::not_given(&why);
                 }
@@ -6422,8 +7453,12 @@ impl Jobs {
                 return Err(JobEnd::stopped());
             }
         }
-        self.unlocks_stand(placed).await.map_err(not_given)?;
-        self.leases_given(row, placed, taken, hidden, run).await.map_err(not_given)
+        self.let_out_stands(&row.thread, &placed.unlocks).await.map_err(not_given)?;
+        self.leases_given(row, placed, taken, hidden, run).await.map_err(not_given)?;
+        if placed.blind {
+            self.shows_nothing_more(&row.id);
+        }
+        Ok(())
     }
 
     /// A sandbox job's leased values (NI-W4) given to `run`, whose sandbox is
@@ -6571,10 +7606,14 @@ impl Jobs {
     /// ([`Jobs::ensure_delivery_link`]: a cloud sandbox woken and pinned
     /// awake, one gone replaced ([`LinkRoute::SandboxOrNext`]), a machine
     /// waited for). A hand-over its machine went away
-    /// from (or that could not wake it for now) is tried again
-    /// [`DELIVER_ATTEMPTS`] times, its pauses growing
-    /// ([`DeliverPace::backoff`]), from the same archive on the hub, never
-    /// made again. One failing for a known passing reason
+    /// from, or did not start ([`NOT_STARTED`]: a line stalled and not yet
+    /// dropped looks so; never parked for that alone), or that could not
+    /// wake it for now, is tried again [`DELIVER_ATTEMPTS`] times, its
+    /// pauses growing ([`DeliverPace::backoff`]), from the same archive on
+    /// the hub, never made again. Once an unpack was sent, the next try goes
+    /// by a name of its own there ([`pill_proto::sandbox_jobs::pull_archive`]):
+    /// that unpack, given up on, may still run, and removes its pieces by
+    /// name as it ends. One failing for a known passing reason
     /// ([`delivery_waits_out`]: its provider paused by its operator, out of
     /// room or busy, its machine away) is then parked (once parked, given
     /// up on for a reason not known to pass only once [`DELIVER_ATTEMPTS`]
@@ -6587,7 +7626,7 @@ impl Jobs {
     /// `Err(None)` when the job was stopped.
     #[allow(clippy::too_many_arguments)]
     async fn deliver_pull(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, setup: &SandboxSetup, pull_held: &Mutex<Option<Box<dyn Send>>>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
-        use pill_proto::sandbox_jobs::{pull_clean_line, PULL_PIECE};
+        use pill_proto::sandbox_jobs::{pull_archive, pull_clean_line, PULL_PIECE};
         let (raw, remade) = (pulled_on_hub(setup, &row.id), remade_on_hub(setup, &row.id));
         // Where it goes and lands, once the record is read for it; and what
         // was made again for where it lands. Made before any try, and once
@@ -6603,7 +7642,12 @@ impl Jobs {
             let passes = again && delivery_waits_out(&why, false);
             (why, again, passes)
         };
-        let archive = format!("sandbox-{}.pull.tgz", row.id);
+        // The try its name on the machine is after: a new one only once an
+        // unpack was sent under the last. A try whose pieces alone failed
+        // leaves them to the next, which writes over them (each moved into
+        // place whole), so many tries never fill the machine's disk.
+        let mut named = 1u32;
+        let unpacking = AtomicBool::new(false);
         let pace = self.deliver_pace();
         // Where the last try handed it, and its pin there: kept for the
         // clean-up after the last try alone.
@@ -6619,8 +7663,9 @@ impl Jobs {
         // passing one starts the count again), never on the first one an
         // unpause brings.
         let mut unrecognized = 0u32;
-        // When a retry was last said, and why it was: a parked one says so
-        // again only on a new reason, or after PARKED_SAY_EVERY.
+        // When a retry was last said, and why it was ([`without_sent`]): a
+        // parked one says so again only on a new reason, or after
+        // PARKED_SAY_EVERY.
         let mut said: Option<(tokio::time::Instant, String)> = None;
         // The sandbox in place of the thread's, last said to be handed to.
         let mut next_said: Option<NodeId> = None;
@@ -6641,7 +7686,7 @@ impl Jobs {
                         };
                         if let Some(at) = known {
                             let dest = self.landing_at(lands, asked, &row.thread, &at).dest;
-                            match self.pull_remade(&raw, &remade, dest.clone(), stop).await {
+                            match self.pull_remade(&row.id, &raw, &remade, dest.clone(), stop).await {
                                 Ok(archived) => made = Some((dest, archived)),
                                 Err(why) => break Err(why),
                             }
@@ -6667,22 +7712,33 @@ impl Jobs {
                             let landing = self.landing_at(lands, asked, &works, &at);
                             let archived = match made.take() {
                                 Some((dest, archived)) if dest == landing.dest => archived,
-                                _ => match self.pull_remade(&raw, &remade, landing.dest.clone(), stop).await {
+                                _ => match self.pull_remade(&row.id, &raw, &remade, landing.dest.clone(), stop).await {
                                     Ok(archived) => archived,
                                     Err(why) => break Err(why),
                                 },
                             };
                             let parts = archived.size.div_ceil(PULL_PIECE as u64).max(1);
-                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated };
+                            let say_start = !(parked && last.as_ref().is_some_and(|(was, _)| *was == at));
+                            if unpacking.swap(false, Ordering::AcqRel) {
+                                named = attempt;
+                            }
+                            let archive = pull_archive(row.id.as_str(), named);
+                            let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start, unpacking: &unpacking };
                             let sent_on = self.outbox.connection(&at);
-                            let got = self.hand_over(row, &at, &handing, stop).await;
+                            let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
                             let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
                             last = Some((at, pin));
                             match got {
                                 Ok(said) => break Ok(said),
                                 Err(None) => break Err(None),
-                                Err(Some(why)) => (why, went_away, went_away),
+                                // Not started on a connection still up: its
+                                // line may be about to drop, so tried again
+                                // quickly, but never parked for it.
+                                Err(Some(why)) => {
+                                    let again = went_away || why == NOT_STARTED;
+                                    (why, again, went_away)
+                                }
                             }
                         }
                     }
@@ -6730,7 +7786,7 @@ impl Jobs {
             }
             let next = attempt + 1;
             let reason = hide(&why);
-            let say = next <= DELIVER_ATTEMPTS || said.as_ref().is_none_or(|(at, was)| *was != reason || at.elapsed() >= PARKED_SAY_EVERY);
+            let say = next <= DELIVER_ATTEMPTS || said.as_ref().is_none_or(|(at, was)| *was != without_sent(&reason) || at.elapsed() >= PARKED_SAY_EVERY);
             if say {
                 let trying = if extended {
                     format!("try {next}; its files are kept on the hub, tried for {} more", spoken(pace.give_up_after.saturating_sub(failing_for)))
@@ -6738,7 +7794,7 @@ impl Jobs {
                     format!("{next} of {DELIVER_ATTEMPTS}")
                 };
                 self.printed(&row.id, JobStream::Stderr, format!("sandbox: bringing back its files stopped ({reason}); trying again ({trying})\n"));
-                said = Some((tokio::time::Instant::now(), reason));
+                said = Some((tokio::time::Instant::now(), without_sent(&reason).to_owned()));
             }
             tokio::select! {
                 _ = tokio::time::sleep(pace.backoff(attempt)) => {}
@@ -6747,15 +7803,16 @@ impl Jobs {
         };
         // Removed however it went, once every try is done, where the last
         // one went: the pieces, the archive and any folder it was being
-        // unpacked into. Its sandbox kept awake until then. Not on an
-        // Agent-Managed server its thread has left: it is sent nothing more.
+        // unpacked into, under every name its tries took. Its sandbox kept
+        // awake until then. Not on an Agent-Managed server its thread has
+        // left: it is sent nothing more.
         let went = last.as_ref().map(|(at, _)| at.clone());
         let left = match went {
             Some(at) => crate::runner::server_refuses(&self.record, &row.thread, &at).await,
             None => false,
         };
         if let Some((at, pin)) = last.filter(|_| !left) {
-            let clean = pull_clean_line(&archive);
+            let clean = pull_clean_line(&pull_archive(row.id.as_str(), 1));
             let (jobs, thread) = (self.clone(), row.thread.clone());
             tokio::spawn(async move {
                 let _pin = pin;
@@ -6796,8 +7853,13 @@ impl Jobs {
 
     /// What a job brought back (`raw`) made again as `remade`, checked
     /// against `dest` ([`crate::sandboxes::remake_pulled`]), in place of any
-    /// made before. `Err(None)` when the job was stopped.
-    async fn pull_remade(&self, raw: &Path, remade: &Path, dest: Option<String>, stop: &watch::Receiver<bool>) -> Result<crate::sandboxes::PulledArchive, Option<String>> {
+    /// made before; said, for one that takes a while
+    /// ([`PULL_VERIFY_SAID`]). `Err(None)` when the job was stopped.
+    async fn pull_remade(&self, job: &JobId, raw: &Path, remade: &Path, dest: Option<String>, stop: &watch::Receiver<bool>) -> Result<crate::sandboxes::PulledArchive, Option<String>> {
+        let size = tokio::fs::metadata(raw).await.map(|m| m.len()).unwrap_or(0);
+        if size >= PULL_VERIFY_SAID {
+            self.printed(job, JobStream::Stderr, format!("sandbox: verifying pulled archive ({}) on the hub\n", sized(size)));
+        }
         let (raw, remade, stopped) = (raw.to_path_buf(), remade.to_path_buf(), stop.clone());
         let made = tokio::task::spawn_blocking(move || crate::sandboxes::remake_pulled(&raw, &remade, dest.as_deref(), || *stopped.borrow()))
             .await
@@ -6810,16 +7872,26 @@ impl Jobs {
         made.map_err(Some)
     }
 
+    /// The name `node` goes by, as said in a job's output.
+    async fn machine_named(&self, node: &NodeId) -> String {
+        let id = node.clone();
+        let row = self.record.read(move |store| store.find::<Node>(id.as_str())).await;
+        row.ok().flatten().map(|row| row.name).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "its machine".into())
+    }
+
     /// One try at handing what a job brought back (`handing`) to its
     /// thread's machine over `node`, under its turn there
     /// ([`Jobs::deliver_turn`], taken here, after any wake or wait for
     /// it): sent in pieces ([`pill_proto::sandbox_jobs::pull_piece_line`],
     /// [`PULL_SENDS_AT_ONCE`] at once), each overwriting its own on the
-    /// machine, put together there, checked again by its size and SHA-256
-    /// and unpacked where it lands
-    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]). Leaves the clean-up
-    /// to its caller. `Err(None)` when the job was stopped.
-    async fn hand_over(self: &Arc<Self>, row: &Job, node: &NodeId, handing: &Handing<'_>, stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
+    /// machine and sent again there, at most [`PULL_PIECE_ATTEMPTS`] times,
+    /// when it is slow to take it ([`piece_is_sent_again`]), put together
+    /// there, checked again by its size and SHA-256 and unpacked where it
+    /// lands
+    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]), saying how far it
+    /// got as it goes. Leaves the clean-up to its caller. `Err(None)` when
+    /// the job was stopped.
+    async fn hand_over(self: &Arc<Self>, row: &Job, node: &NodeId, handing: &Handing<'_>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
         use futures_util::stream::{self, StreamExt};
         use pill_proto::sandbox_jobs::{pull_piece_line, pull_unpack_line, pulled_said, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, PULL_PIECE, PULL_REFUSED};
         let isolated = handing.isolated;
@@ -6829,28 +7901,56 @@ impl Jobs {
         if crate::runner::server_refuses(&self.record, &row.thread, node).await {
             return Err(Some(ON_NO_MACHINE.into()));
         }
+        // The connection its pieces go on: one is sent again only while it
+        // is up. Gone, its caller reaches the machine again first.
+        let piece_conn = self.outbox.connection(node);
+        let pace = self.deliver_pace();
+        let large = handing.parts > PULL_SAID_PARTS;
+        let machine = if large { self.machine_named(node).await } else { String::new() };
+        if large && handing.say_start {
+            self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: delivering pulled files ({} in {} pieces) to {machine}\n", sized(handing.size), handing.parts)));
+        }
+        // How many bytes its machine took; and when it last said how far it
+        // got, and at how many.
+        let taken = Arc::new(Mutex::new((0u64, 0u64, tokio::time::Instant::now())));
         // Each piece read from the hub's disk as its turn comes, never the
         // whole archive in memory. Once one fails no other is begun; those
         // under way end on their own, so none is let go of half way.
         let failed = Arc::new(AtomicBool::new(false));
         let sent: Vec<Result<(), Option<String>>> = {
-            let (jobs, thread, archive, remade) = (self.clone(), row.thread.clone(), handing.archive.to_owned(), handing.remade.to_path_buf());
+            let (jobs, job, thread, archive, remade, size) = (self.clone(), row.id.clone(), row.thread.clone(), handing.archive.to_owned(), handing.remade.to_path_buf(), handing.size);
             stream::iter(0..handing.parts)
                 .map(|n| {
-                    let (jobs, thread, node, archive, remade, failed, mut stop) = (jobs.clone(), thread.clone(), node.clone(), archive.clone(), remade.clone(), failed.clone(), stop.clone());
+                    let (jobs, job, thread, node, archive, remade, failed, taken, mut stop) = (jobs.clone(), job.clone(), thread.clone(), node.clone(), archive.clone(), remade.clone(), failed.clone(), taken.clone(), stop.clone());
                     async move {
                         if failed.load(Ordering::Acquire) {
                             return Err(None);
                         }
                         let piece = read_piece(&remade, n * PULL_PIECE as u64, PULL_PIECE).await.map_err(|err| Some(format!("the hub could not read it: {err}")));
                         let done = match piece {
-                            Ok(piece) => match jobs.node_command(&thread, &node, pull_piece_line(&archive, n, &crate::pictures::base64_encode(&piece)), isolated, PULL_PIECE_WITHIN, &mut stop).await {
-                                Ok((_, _, Some(0))) => Ok(()),
+                            Ok(piece) => match jobs.send_piece(&thread, &node, pull_piece_line(&archive, n, &crate::pictures::base64_encode(&piece)), isolated, piece_conn, pace, &failed, &mut stop).await {
+                                Ok((_, _, Some(0))) => {
+                                    // Said once the lock is let go.
+                                    let now_sent = {
+                                        let mut taken = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        let (sent, said_at, said_when) = &mut *taken;
+                                        *sent += piece.len() as u64;
+                                        let due = *sent < size && (*sent - *said_at >= PULL_PROGRESS_BYTES || said_when.elapsed() >= PULL_PROGRESS_EVERY);
+                                        if due {
+                                            (*said_at, *said_when) = (*sent, tokio::time::Instant::now());
+                                        }
+                                        due.then_some(*sent)
+                                    };
+                                    if let Some(sent) = now_sent {
+                                        jobs.printed(&job, JobStream::Stderr, format!("sandbox: delivering pulled files ({} / {})\n", sized(sent), sized(size)));
+                                    }
+                                    Ok(())
+                                }
                                 // Refused (a node too old to stage it outside
                                 // where it lands): says why, shown as it is,
                                 // as the unpack's and the pack's are.
                                 Ok((_, err, Some(PACK_REFUSED))) if !err.trim().is_empty() => Err(Some(err.trim().chars().take(NODE_SAID_MOST).collect())),
-                                Ok((_, err, code)) => Err(Some(format!("writing a piece of it there {}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), err.trim().chars().take(NODE_SAID_MOST).collect::<String>()))),
+                                Ok((_, err, code)) => Err(Some(format!("{PIECE_FAILED}{}: {}", code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into()), err.trim().chars().take(NODE_SAID_MOST).collect::<String>()))),
                                 Err(why) => Err(why),
                             },
                             Err(why) => Err(why),
@@ -6867,8 +7967,16 @@ impl Jobs {
         };
         // The first failure that says why; else a stop.
         if let Some(why) = sent.into_iter().filter_map(Result::err).reduce(|a, b| a.or(b)) {
-            return Err(why);
+            // How far it got, after what a piece's own failure says; never
+            // after the words its caller knows a machine gone away by
+            // ([`Jobs::link_went_away`] reads how a time run out begins).
+            let taken = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            return Err(why.map(|why| if says_sent(&why) { format!("{why} ({} / {})", sized(taken), sized(handing.size)) } else { why }));
         }
+        if large {
+            self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: unpacking pulled files on {machine}\n")));
+        }
+        handing.unpacking.store(true, Ordering::Release);
         match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, handing.roots), isolated, PULL_UNPACK_WITHIN, stop).await {
             Ok((out, _, Some(0))) => match pulled_said(&out) {
                 Some((files, at)) => Ok(format!("brought back {files} file{} to {at}", if files == 1 { "" } else { "s" })),
@@ -6885,6 +7993,36 @@ impl Jobs {
                 }))
             }
             Err(why) => Err(why),
+        }
+    }
+
+    /// One piece of a hand-over (`command`, the line that writes it) run on
+    /// its thread's machine, sent again after a pause ([`DeliverPace::backoff`])
+    /// when it is slow to take it ([`piece_is_sent_again`]), at most
+    /// [`PULL_PIECE_ATTEMPTS`] times: only while the connection the hand-over
+    /// began on (`conn`) is up, no other piece has `failed` and the job is
+    /// not stopped (`Err(None)`).
+    #[allow(clippy::too_many_arguments)]
+    async fn send_piece(&self, thread: &ThreadId, node: &NodeId, command: String, isolated: bool, conn: Option<u64>, pace: DeliverPace, failed: &AtomicBool, stop: &mut watch::Receiver<bool>) -> NodeSaid {
+        let goes_on = || self.outbox.connected(node) && self.outbox.connection(node) == conn && !failed.load(Ordering::Acquire);
+        let mut attempt = 1;
+        loop {
+            let why = match self.node_command(thread, node, command.clone(), isolated, PULL_PIECE_WITHIN, stop).await {
+                Err(Some(why)) if attempt < PULL_PIECE_ATTEMPTS && piece_is_sent_again(&why) && goes_on() => why,
+                got => return got,
+            };
+            // A stop first: never sent again once stopped, however short the
+            // pause.
+            tokio::select! {
+                biased;
+                _ = crate::sandboxes::stop_asked(stop) => return Err(None),
+                _ = tokio::time::sleep(pace.backoff(attempt)) => {}
+            }
+            // Its line gone, or another piece failed, as it waited.
+            if !goes_on() {
+                return Err(Some(why));
+            }
+            attempt += 1;
         }
     }
 
@@ -7711,7 +8849,7 @@ impl Jobs {
                     None => break Err(Some("Its machine is away".into())),
                 },
                 _ = crate::sandboxes::stop_asked(stop) => break Err(None),
-                _ = tokio::time::sleep_until(start_by), if !started => break Err(Some("Its machine did not start it".into())),
+                _ = tokio::time::sleep_until(start_by), if !started => break Err(Some(NOT_STARTED.into())),
                 _ = tokio::time::sleep_until(until) => break Err(Some(format!("it took more than {} minutes on its machine", within.as_secs() / 60))),
             }
         };
@@ -7983,6 +9121,9 @@ mod tests {
         runs: VecDeque<RunJob>,
         /// The record's clock, moved by the test alone.
         clock: Arc<ManualClock>,
+        /// How long its machine has to start an order of the jobs
+        /// [`World::sandboxed`] makes.
+        start_within: Duration,
     }
 
     impl World {
@@ -8001,7 +9142,7 @@ mod tests {
             let node: NodeId = IdGen::new().id(7);
             let (line, rx) = outbox.line();
             outbox.put(&node, 1, line);
-            World { dir, record, outbox, transcripts, owner, node, rx, n: 0, runs: VecDeque::new(), clock }
+            World { dir, record, outbox, transcripts, owner, node, rx, n: 0, runs: VecDeque::new(), clock, start_within: START_WITHIN }
         }
 
         fn jobs(&self, start_within: Duration) -> Arc<Jobs> {
@@ -8191,6 +9332,17 @@ mod tests {
             let reported = Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: mac.parse().unwrap(), report });
             self.record.hub("vm-reported", reported).await.unwrap();
             mac
+        }
+
+        /// A turn of `thread` the hub places on `node`, in its Isolated VM or
+        /// not.
+        async fn turn_at(&mut self, thread: &ThreadId, node: &str, in_vm: bool) {
+            let wanted = Command::HubTurnWanted(pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+            self.record.hub(format!("wanted-{in_vm}"), wanted).await.unwrap();
+            let of = thread.clone();
+            let turn = self.record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().unwrap().turn.expect("a turn");
+            let started: Command = serde_json::from_value(json!({ "name": "hub.turn_started", "args": { "thread": thread, "turn": turn, "node": node, "in_vm": in_vm } })).unwrap();
+            self.record.hub(format!("started-{in_vm}"), started).await.unwrap();
         }
 
         /// A row made by the member, by its command's name and arguments.
@@ -8604,6 +9756,12 @@ mod tests {
         assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::RunJob(r) if r.job == job)), "never sent");
         assert!(jobs.holds_lease(&lent.leases[0].lease_id), "still held for the one it was");
         assert_eq!(lent.statuses().await, vec![Some(pill_proto::SecretLeaseStatus::Active)]);
+        // Held for a command not known, it is let go of by none: no job's
+        // ([`Jobs::started_by`] says nothing of one) is that one.
+        jobs.unstage_by("another command");
+        jobs.stage_leases(&lent.way, &thread, "", lent.staged()).unwrap();
+        drop(LetGo { jobs: &jobs, by: String::new() });
+        assert!(jobs.holds_lease(&lent.leases[0].lease_id), "an empty command lets go of nothing");
         lent.end();
     }
 
@@ -9806,6 +10964,36 @@ mod tests {
         assert!(order.as_ref().is_some_and(|r| r.isolated), "the order goes out marked isolated: {sent:?}");
     }
 
+    /// So is one for a thread whose turn runs in the VM, or whose last one
+    /// did, though it is set to run on the machine since: its target alone
+    /// says nothing of the VM. Once a turn of it is placed on the machine, a
+    /// job is sent as any.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_for_a_thread_whose_turn_was_in_a_vm_is_sent_isolated() {
+        for (how, isolated) in [("its turn there", true), ("its last turn there", true), ("its next on the machine", false)] {
+            let mut w = World::new(&format!("was-isolated-{}", how.replace(' ', "-"))).await;
+            let mac = w.vm_node().await;
+            let (thread, job) = w.thread_job(None).await;
+            w.set("thread.set_target", json!({ "thread": thread, "target": format!("vm:{mac}") })).await;
+            w.turn_at(&thread, &mac, true).await;
+            if how != "its turn there" {
+                w.record.hub("ended", Command::HubTurnEnded(pill_proto::command::OnThread { thread: thread.clone() })).await.unwrap();
+            }
+            w.set("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") })).await;
+            if !isolated {
+                w.turn_at(&thread, &mac, false).await;
+            }
+            let jobs = w.jobs(START_WITHIN);
+            jobs.start(job.clone()).await;
+            let sent = w.sent();
+            let order = sent.iter().find_map(|f| match f {
+                HubFrame::RunJob(r) if r.job == job => Some(r.clone()),
+                _ => None,
+            });
+            assert_eq!(order.map(|r| r.isolated), Some(isolated), "{how}: {sent:?}");
+        }
+    }
+
     /// A job taken for a thread whose role was then pinned to an Isolated
     /// VM is sent marked isolated, as the record would now refuse it: the
     /// role's target counts below the thread's own and above its project's
@@ -10255,7 +11443,7 @@ esac
 
     /// What `read` holds once it is let go of, within bounds: a sandbox
     /// job's note in the ledger (a sandbox it keeps) and in the journal are
-    /// let go of just after its end is recorded (`sandbox_job_ended`), so
+    /// let go of just after its end is recorded (`sandbox_job_ended_as`), so
     /// `World::ended` may return while they are still held. Gives what it
     /// last read: empty, or what was never let go of.
     async fn emptied<T>(read: impl Fn() -> Vec<T>) -> Vec<T> {
@@ -10371,7 +11559,7 @@ esac
             let out = self.member(add).await;
             assert!(matches!(out, pill_proto::Output::Done | pill_proto::Output::Created { .. }), "{out:?}");
             let keys = Arc::new(Keys::open(&self.dir.join("keys.db"), &self.dir.join("local.key")).unwrap());
-            let jobs = self.jobs(START_WITHIN);
+            let jobs = self.jobs(self.start_within);
             jobs.use_sandboxes_with(keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
@@ -10701,6 +11889,68 @@ esac
         assert!(packs.is_dir(), "its pieces were staged beside the thread's packs: {}", packs.display());
         assert!(names_in(&packs).is_empty(), "left on the machine: {:?}", names_in(&packs));
         assert!(!folder.join(".pill").exists(), "nothing is written in the thread's folder");
+    }
+
+    #[cfg(unix)]
+    /// A large pull says each stage it goes through on its way to its
+    /// thread's machine, in order: checked by the hub, sent (and how far
+    /// it got), unpacked. A small one says none of them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_large_pull_says_how_far_its_hand_over_got() {
+        let mut w = World::new("sandbox-pull-says").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 5242880 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::metadata(to.join("dist/big.bin")).unwrap().len(), 5 * 1024 * 1024);
+        // 81 pieces: what does not compress is no larger made again.
+        let mut from = 0;
+        for line in [
+            "sandbox: command exited 0; packing pulled files (dist) in ",
+            "sandbox: pulling dist (5.0 MiB) from ",
+            "sandbox: fetched dist (5.0 MiB) from ",
+            "sandbox: verifying pulled archive (5.0 MiB) on the hub\n",
+            "sandbox: delivering pulled files (5.0 MiB in 81 pieces) to ",
+            " MiB / 5.0 MiB)\n",
+            "sandbox: unpacking pulled files on ",
+            "sandbox: brought back 1 file to ",
+        ] {
+            from += text[from..].find(line).unwrap_or_else(|| panic!("no {line:?} in its place: {text}"));
+        }
+
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let text = all_text(&jobs, &job);
+        assert!(text.contains("sandbox: brought back 1 file to "), "{text}");
+        for quiet in ["verifying pulled", "delivering pulled", "unpacking pulled", "sandbox: pulling "] {
+            assert!(!text.contains(quiet), "{quiet}: {text}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// A piece its machine could not write fails the pull, saying how much
+    /// of it got there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_piece_is_not_written_says_how_far_it_got() {
+        let mut w = World::new("sandbox-pull-piece-fails").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let folder = machine.folder.clone();
+        let job = w.sandbox_job("mkdir -p dist && head -c 153600 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": folder.join("landed") } })).await;
+        jobs.start(job.clone()).await;
+        answer_until_pulled_but(&mut w, &jobs, &job, &folder, is_piece, (Some(1), false, "No space left on device")).await;
+        let row = w.ended(&job).await;
+        let log = row.log.unwrap_or_default();
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{log}");
+        assert!(log.contains("writing a piece of it there exited 1: No space left on device (0 B / 15") && log.contains(" KiB)"), "{log}");
+        assert!(!folder.join("landed").exists());
     }
 
     #[cfg(unix)]
@@ -11138,7 +12388,7 @@ esac
         assert_eq!(lists(&plugin), 0, "nothing to look for");
         // Two noted, neither there.
         let creating = crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json"));
-        let pending = |provider: &str| crate::sandboxes::PendingCreate { provider: provider.into(), job: done.to_string(), thread: "thr_01JD0000000000000000000009".into(), at_ms: w.clock.now(), gen: 0 };
+        let pending = |provider: &str| crate::sandboxes::PendingCreate { provider: provider.into(), job: done.to_string(), thread: "thr_01JD0000000000000000000009".into(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
         creating.add(pending(&noted.provider_id));
         creating.add(pending("sbx_01JD00000000000000000000ZZ"));
         listed_again(&plugin, 3).await;
@@ -11211,7 +12461,7 @@ esac
         let again = w.sandboxed_again(&machine).await;
         assert!(emptied(|| crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json")).all()).await.is_empty() && again.sandboxes.get().unwrap().made().is_empty(), "the record alone knows of it");
         assert_eq!(again.owns_or_creating_sandbox(&noted.sandbox_id, &thread).await, Some(true));
-        let asked = crate::sandboxes::PendingCreate { provider: "sbx_01JD00000000000000000000ZZ".into(), job: job.to_string(), thread: thread.clone(), at_ms: w.clock.now(), gen: 0 };
+        let asked = crate::sandboxes::PendingCreate { provider: "sbx_01JD00000000000000000000ZZ".into(), job: job.to_string(), thread: thread.clone(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
         let asking = again.creating_for_tests().note(asked);
         assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", &thread).await, None, "it may be the one being made");
         assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", "thr_01JD0000000000000000000009").await, Some(false));
@@ -11384,7 +12634,7 @@ esac
         assert!(setup.made().contains(&(noted.provider_id.clone(), noted.sandbox_id.clone())));
         // As a full disk would leave it.
         std::fs::remove_file(w.dir.join("data/sandbox-jobs.json")).unwrap();
-        crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json")).add(crate::sandboxes::PendingCreate { provider: noted.provider_id.clone(), job: job.to_string(), thread: w.row(&job).await.thread.to_string(), at_ms: w.clock.now(), gen: 0 });
+        crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json")).add(crate::sandboxes::PendingCreate { provider: noted.provider_id.clone(), job: job.to_string(), thread: w.row(&job).await.thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None });
         listed_again(&plugin, 3).await;
         assert_eq!(left_creating(&w).len(), 1);
         w.settles();
@@ -13186,9 +14436,9 @@ esac
         assert_eq!(w.ended(&job).await.state, JobState::Done);
         let kept = lines(&secondary.join("made")).remove(0);
         let leased = |provider: &pill_proto::SandboxProviderId| crate::sandboxes::Leased { provider: provider.to_string(), sandbox: kept.clone(), job: job.to_string(), doomed: true, kept: true };
-        said_kept_destroyed(&w.record, vec![leased(&first)]).await;
+        said_kept_destroyed(&w.record, None, vec![leased(&first)]).await;
         assert!(!w.row(&job).await.sandbox_destroyed, "another provider's");
-        said_kept_destroyed(&w.record, vec![leased(&second)]).await;
+        said_kept_destroyed(&w.record, None, vec![leased(&second)]).await;
         assert!(w.row(&job).await.sandbox_destroyed, "the one it keeps");
     }
 
@@ -20522,9 +21772,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// that `drop_on` picks is never run: its machine goes away with it and
     /// comes back, saying it runs nothing.
     async fn answer_dropping_once(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool) -> Vec<String> {
+        answer_dropping(w, jobs, job, folder, line, drop_on, 1).await
+    }
+
+    /// [`answer_dropping_once`], for the first `drops` orders it picks.
+    async fn answer_dropping(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool, drops: usize) -> Vec<String> {
         let home = w.dir.clone();
         let mut ran = Vec::new();
-        let mut dropped = false;
+        let mut dropped = 0;
         let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
         for _ in 0..1_500 {
             let orders: Vec<RunJob> = w.sent().into_iter().filter_map(|f| match f {
@@ -20532,8 +21787,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 _ => None,
             }).collect();
             for order in orders {
-                if !dropped && drop_on(&order.command) {
-                    dropped = true;
+                if dropped < drops && drop_on(&order.command) {
+                    dropped += 1;
                     ran.push(format!("dropped: {}", order.command));
                     gone_away(w);
                     // Its order noted as sent before its machine is welcomed back.
@@ -20545,7 +21800,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 w.run_on_the_machine(jobs, &order, folder, &home).await;
             }
             if ran.contains(&clean) && w.row(job).await.state.ended() {
-                assert!(dropped, "the order to drop never came: {ran:?}");
+                assert_eq!(dropped, drops, "the orders to drop never came: {ran:?}");
                 return ran;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -20630,9 +21885,386 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert_eq!(cleans.len(), 1, "{ran:?}");
             assert!(cleans[0] > last_unpack, "never cleaned under the try that lands: {ran:?}");
             assert!(ran.iter().filter(|c| is_unpack(c)).count() >= 1);
+            // A name of its own only after a try whose unpack was sent: one
+            // whose pieces alone failed is written over.
+            let second = pill_proto::sandbox_jobs::pull_archive(job.as_str(), 2);
+            assert_eq!(ran.iter().any(|c| c.contains(&second)), n == 1, "{ran:?}");
             let left: Vec<String> = std::fs::read_dir(w.machine_packs(&row.thread)).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
             assert!(left.is_empty(), "left on the machine: {left:?}");
             nothing_left_on_the_hub(&w, &jobs);
+        }
+    }
+
+    /// Answers every order as [`answer_until_pulled`] does, each said
+    /// started as it comes, but those `never` picks: its machine, on the
+    /// same connection all along, says nothing of them, kept here as `not
+    /// started: <command>`.
+    async fn answer_not_starting(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, mut never: impl FnMut(&str) -> bool) -> Vec<String> {
+        let home = w.dir.clone();
+        let conn = w.outbox.connection(&w.node);
+        let mut ran = Vec::new();
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
+        for _ in 0..1_500 {
+            let mut starts: Vec<RunJob> = Vec::new();
+            for frame in w.sent() {
+                let HubFrame::RunJob(order) = frame else { continue };
+                if never(&order.command) {
+                    ran.push(format!("not started: {}", order.command));
+                } else {
+                    jobs.out(&w.node, said(&order.job, JobOutKind::Started)).await;
+                    starts.push(order);
+                }
+            }
+            for order in starts {
+                ran.push(order.command.clone());
+                w.run_on_the_machine(jobs, &order, folder, &home).await;
+            }
+            if ran.iter().any(|c| c.ends_with(&clean)) && w.row(job).await.state.ended() {
+                assert_eq!(w.outbox.connection(&w.node), conn, "its connection was up all along");
+                return ran;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the job's pull never ended and was cleaned up: {ran:?}");
+    }
+
+    #[cfg(unix)]
+    /// One piece of many its machine does not start, its connection up all
+    /// along: that piece alone is sent again, the hand-over going on.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pulls_piece_its_machine_did_not_start_is_sent_again_alone() {
+        let mut w = World::new("pull-piece-unstarted").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 307200 /dev/urandom > dist/big.bin && sha256sum < dist/big.bin > dist/sum", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let mut held = 0;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |c| {
+            let hold = held == 0 && is_piece(c);
+            held += usize::from(hold);
+            hold
+        })
+        .await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        let big = std::fs::read(to.join("dist/big.bin")).unwrap();
+        assert_eq!(big.len(), 300 * 1024);
+        assert!(std::fs::read_to_string(to.join("dist/sum")).unwrap().starts_with(&sha256_hex(&big)), "byte for byte");
+        // The piece not started was sent once more, every other once.
+        let unstarted: Vec<&str> = ran.iter().filter_map(|c| c.strip_prefix("not started: ")).collect();
+        assert_eq!(unstarted.len(), 1);
+        let pieces: Vec<&str> = ran.iter().map(String::as_str).filter(|c| is_piece(c) && !c.starts_with("not started: ")).collect();
+        assert!(pieces.len() > 1, "a pull of many pieces");
+        assert_eq!(pieces.iter().filter(|c| **c == unstarted[0]).count(), 1);
+        assert_eq!(pieces.iter().collect::<std::collections::HashSet<_>>().len(), pieces.len(), "no other piece is sent again");
+        assert_eq!(ran.iter().filter(|c| is_unpack(c)).count(), 1);
+        assert!(!text.contains("trying again"), "one hand-over: {text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+        assert!(names_in(&w.machine_packs(&row.thread)).is_empty());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// Its machine does not start the unpack, its connection up all along:
+    /// handed over again from the archive the hub keeps, never made again,
+    /// and cleaned up once, after the try that lands.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_whose_unpack_its_machine_did_not_start_is_handed_over_again() {
+        let mut w = World::new("pull-unpack-unstarted").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let mut held = 0;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |c| {
+            let hold = held == 0 && is_unpack(c);
+            held += usize::from(hold);
+            hold
+        })
+        .await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(text.matches("sandbox: bringing back its files stopped (Its machine did not start it); trying again (2 of 3)\n").count(), 1, "{text}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&format!("sandbox-{job}.pull.tgz"));
+        assert_eq!(ran.iter().filter(|c| **c == clean).count(), 1);
+        assert_eq!(ran.last(), Some(&clean), "cleaned once, after the try that landed");
+        assert!(names_in(&w.machine_packs(&row.thread)).is_empty());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// An unpack its machine started, the hub never told so: given up on,
+    /// it runs on as the next try's pieces are written, and is stopped once
+    /// they all are, removing what is its own as it ends. The next try goes
+    /// by another name, so it lands whole; one clean-up removes what both
+    /// left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pulls_unpack_stopped_late_never_takes_the_next_trys_pieces() {
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+        let mut w = World::new("pull-unpack-late").await;
+        w.start_within = Duration::from_secs(1);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let home = w.dir.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 307200 /dev/urandom > dist/big.bin && sha256sum < dist/big.bin > dist/sum", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        // The first unpack stays at its check of the archive until stopped.
+        let (bin, held) = (w.dir.join("slow-bin"), w.dir.join("unpack-held"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("sha256sum"), format!("#!/bin/sh\n: > '{}'\nexec sleep 600\n", held.display())).unwrap();
+        std::fs::set_permissions(bin.join("sha256sum"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let slow_path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let [first, second] = [1, 2].map(|k| pill_proto::sandbox_jobs::pull_archive(job.as_str(), k));
+        let clean = pill_proto::sandbox_jobs::pull_clean_line(&first);
+        jobs.start(job.clone()).await;
+
+        let mut late: Option<(JobId, std::process::Child)> = None;
+        let (mut unpacks, mut told_to_stop, mut ran) = (0, false, Vec::new());
+        let (mut second_unpack, mut there) = (String::new(), Vec::new());
+        for _ in 0..1_500 {
+            for frame in w.sent() {
+                let order = match frame {
+                    HubFrame::RunJob(order) => order,
+                    HubFrame::StopJob(stop) => {
+                        told_to_stop |= late.as_ref().is_some_and(|(id, _)| *id == stop.job);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let packs = w.machine_packs(&order.thread);
+                if is_unpack(&order.command) {
+                    unpacks += 1;
+                }
+                if is_unpack(&order.command) && unpacks == 1 {
+                    // Run, in a group of its own as a node runs it; the hub
+                    // hears nothing of it.
+                    assert!(order.command.contains(&first), "{}", order.command);
+                    let mut sh = w.machine_command(&order, &folder, &home);
+                    let child = sh.env("PATH", &slow_path).process_group(0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+                    for _ in 0..400 {
+                        if held.exists() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert!(held.exists() && packs.join(&first).exists(), "it put its pieces together: {:?}", names_in(&packs));
+                    late = Some((order.job.clone(), child));
+                    continue;
+                }
+                if is_unpack(&order.command) {
+                    // Every piece of the second try is there: only now is
+                    // the first unpack stopped, as a node stops one.
+                    second_unpack = order.command.clone();
+                    assert!(told_to_stop, "the hub gave it up");
+                    let (_, mut child) = late.take().expect("the first unpack runs on");
+                    assert!(child.try_wait().unwrap().is_none(), "the first unpack ran on until now");
+                    // SAFETY: a signal to the group this test started and
+                    // has not waited for; no memory is touched.
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                    assert_eq!(child.wait().unwrap().code(), Some(pill_proto::sandbox_jobs::PACK_SIGNALLED_TERM), "its trap ran");
+                    there = names_in(&packs);
+                }
+                if order.command == clean {
+                    // As tries killed before their traps ran leave them.
+                    for archive in [&first, &second] {
+                        std::fs::write(packs.join(format!("{archive}.0.part")), "x").unwrap();
+                        std::fs::write(packs.join(format!("{archive}.files")), "x").unwrap();
+                        std::fs::create_dir_all(packs.join(format!("{archive}.unpack.Ab12Cd/dist"))).unwrap();
+                    }
+                }
+                ran.push(order.command.clone());
+                w.run_on_the_machine(&jobs, &order, &folder, &home).await;
+            }
+            if ran.contains(&clean) && w.row(&job).await.state.ended() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        let big = std::fs::read(to.join("dist/big.bin")).unwrap();
+        assert_eq!(big.len(), 300 * 1024);
+        assert!(std::fs::read_to_string(to.join("dist/sum")).unwrap().starts_with(&sha256_hex(&big)), "byte for byte");
+        assert_eq!(unpacks, 2);
+        assert!(second_unpack.contains(&second), "{second_unpack}");
+        assert!(there.len() > 1 && there.iter().all(|name| name.starts_with(&format!("{second}.")) && name.ends_with(".part")), "the first try's are gone, the second's all there: {there:?}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        assert_eq!(ran.iter().filter(|c| **c == clean).count(), 1, "cleaned once");
+        assert_eq!(ran.last(), Some(&clean));
+        assert_eq!(names_in(&w.machine_packs(&row.thread)), Vec::<String>::new(), "of both tries");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    #[cfg(unix)]
+    /// Its machine starts nothing it is sent, its connection up all along:
+    /// given up after its quick tries, never parked though there is a
+    /// window to be, and nothing of it is left on the hub.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_to_a_machine_that_starts_nothing_is_given_up_after_its_quick_tries() {
+        let mut w = World::new("pull-wedged").await;
+        w.start_within = Duration::from_millis(200);
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(10), Duration::from_secs(120));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let ran = answer_not_starting(&mut w, &jobs, &job, &folder, |_| true).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{text}");
+        assert!(row.log.as_deref().unwrap_or_default().ends_with("could not be brought back to its machine: Its machine did not start it"), "{row:?}");
+        assert_eq!(ran.iter().filter(|c| is_piece(c)).count(), (DELIVER_ATTEMPTS * PULL_PIECE_ATTEMPTS) as usize, "{ran:?}");
+        assert!(!ran.iter().any(|c| is_unpack(c)), "{ran:?}");
+        assert!(text.contains("trying again (2 of 3)") && text.contains("trying again (3 of 3)"), "{text}");
+        assert_eq!(text.matches("trying again").count(), DELIVER_ATTEMPTS as usize - 1, "never parked: {text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1);
+        assert!(!to.exists());
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// A piece its machine is slow to take is sent again only while the
+    /// connection its hand-over began on is up and no other piece failed,
+    /// and never once the job is stopped; what its machine said of one is
+    /// never tried again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_is_sent_again_only_on_its_own_connection() {
+        assert!(piece_is_sent_again(NOT_STARTED) && piece_is_sent_again("it took more than 1 minutes on its machine"));
+        for said in [format!("{PIECE_FAILED}exited 1: no room"), "Its machine is away".into(), "Its machine lost it while it was away".into(), pill_proto::wire::JOB_DRAINING_REFUSED.into()] {
+            assert!(!piece_is_sent_again(&said), "{said}");
+        }
+        let mut w = World::new("piece-again").await;
+        let jobs = w.jobs(Duration::from_millis(50));
+        let _line = relined(&mut w);
+        let thread: ThreadId = IdGen::new().id(9);
+        let conn = w.outbox.connection(&w.node);
+        let quick = DeliverPace { retry_backoff: Duration::from_millis(5), ..DeliverPace::default() };
+        let (stopping, mut stop) = watch::channel(false);
+        for (on, failed, sends) in [(conn, false, PULL_PIECE_ATTEMPTS as usize), (Some(1), false, 1), (conn, true, 1)] {
+            let got = jobs.send_piece(&thread, &w.node, "true".into(), false, on, quick, &AtomicBool::new(failed), &mut stop).await;
+            assert_eq!(got, Err(Some(NOT_STARTED.into())));
+            let sent = w.sent();
+            assert_eq!(sent.iter().filter(|f| matches!(f, HubFrame::RunJob(_))).count(), sends, "{on:?} {failed}");
+            assert_eq!(sent.iter().filter(|f| matches!(f, HubFrame::StopJob(_))).count(), sends, "its machine is told to run none of them late");
+        }
+        // Stopped as it waits to be sent again: at once.
+        let slow = DeliverPace { retry_backoff: Duration::from_secs(600), ..DeliverPace::default() };
+        let going = {
+            let (jobs, node) = (jobs.clone(), w.node.clone());
+            tokio::spawn(async move { jobs.send_piece(&thread, &node, "true".into(), false, conn, slow, &AtomicBool::new(false), &mut stop).await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!going.is_finished(), "it waits to be sent again");
+        stopping.send(true).unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), going).await.expect("a stop is not waited out").unwrap(), Err(None));
+    }
+
+    /// A piece its machine starts and does not finish in time is stopped
+    /// there and sent again, and is written by the try that does.
+    #[tokio::test]
+    async fn a_piece_its_machine_does_not_finish_in_time_is_sent_again() {
+        let mut w = World::new("piece-times-out").await;
+        let jobs = w.jobs(START_WITHIN);
+        let _line = relined(&mut w);
+        let thread: ThreadId = IdGen::new().id(9);
+        let (conn, node) = (w.outbox.connection(&w.node), w.node.clone());
+        tokio::time::pause();
+        for finishes_at in [Some(2), None] {
+            let begun = tokio::time::Instant::now();
+            let sending = {
+                let (jobs, node, thread) = (jobs.clone(), node.clone(), thread.clone());
+                tokio::spawn(async move {
+                    let (_keep, mut stop) = watch::channel(false);
+                    jobs.send_piece(&thread, &node, "true".into(), false, conn, DeliverPace::default(), &AtomicBool::new(false), &mut stop).await
+                })
+            };
+            let (mut sends, mut stops) = (0, 0);
+            while !sending.is_finished() {
+                for frame in w.sent() {
+                    match frame {
+                        HubFrame::RunJob(order) => {
+                            sends += 1;
+                            jobs.out(&node, said(&order.job, JobOutKind::Started)).await;
+                            if finishes_at == Some(sends) {
+                                jobs.out(&node, said(&order.job, JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
+                            }
+                        }
+                        HubFrame::StopJob(_) => stops += 1,
+                        _ => {}
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            stops += w.sent().iter().filter(|f| matches!(f, HubFrame::StopJob(_))).count();
+            let got = sending.await.unwrap();
+            if finishes_at.is_some() {
+                assert_eq!(got, Ok((String::new(), String::new(), Some(0))));
+                assert_eq!((sends, stops), (2, 1));
+                assert!(begun.elapsed() >= PULL_PIECE_WITHIN);
+            } else {
+                assert_eq!(got, Err(Some("it took more than 1 minutes on its machine".into())));
+                assert_eq!((sends, stops), (PULL_PIECE_ATTEMPTS as usize, PULL_PIECE_ATTEMPTS as usize));
+                assert!(begun.elapsed() >= PULL_PIECE_WITHIN * PULL_PIECE_ATTEMPTS);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    /// A large pull parked, its machine going away at every try: past its
+    /// quick tries, neither its start nor why it is tried again is said
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_large_pull_parked_says_its_start_and_reason_no_more() {
+        let mut w = World::new("pull-parked-quiet").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace_within(Duration::from_secs(5), Duration::from_millis(10), Duration::from_secs(60));
+        let folder = machine.folder.clone();
+        let line = relined(&mut w);
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && head -c 1200000 /dev/urandom > dist/big.bin", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let tries = DELIVER_ATTEMPTS as usize + 3;
+        let ran = answer_dropping(&mut w, &jobs, &job, &folder, &line, is_unpack, tries - 1).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert_eq!(std::fs::metadata(to.join("dist/big.bin")).unwrap().len(), 1_200_000);
+        assert_eq!(ran.iter().filter(|c| is_unpack(c)).count(), tries);
+        assert_eq!(text.matches(" pieces) to ").count(), DELIVER_ATTEMPTS as usize, "{text}");
+        assert_eq!(text.matches("trying again").count(), DELIVER_ATTEMPTS as usize - 1, "{text}");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// How much was sent is left out of a hand-over's reason, and nothing
+    /// else is.
+    #[test]
+    fn a_hand_overs_reason_is_the_same_however_much_was_sent() {
+        let piece = format!("{PIECE_FAILED}exited 1: No space left (on /dev/sda1)");
+        for why in ["it took more than 60 s", piece.as_str()] {
+            assert_eq!(without_sent(&format!("{why} (1.0 MiB / 5.0 MiB)")), why);
+            assert_eq!(without_sent(why), why);
+        }
+        for why in ["Its machine is away", "refused (1 / 2)", ""] {
+            assert_eq!(without_sent(why), why);
         }
     }
 
@@ -21619,6 +23251,1289 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
     }
 
+    // ---------------------------- after a rollback of the hub's databases
+
+    /// The hub's jobs' journal, as a test reads it.
+    fn rollbacks(w: &World) -> crate::sandboxes::JobRollbackJournal {
+        crate::sandboxes::JobRollbackJournal::new(w.dir.join("data/sandbox-job-journal.json"))
+    }
+
+    impl World {
+        /// The watchdog's copy of the hub's databases, made between two hubs
+        /// as an update is put in place, and when. What was asked for before
+        /// it is well before it, and what is after, after.
+        fn copied(&self) -> (std::path::PathBuf, pill_proto::Millis) {
+            let at = self.clock.advance(600_000);
+            let copy = pill_watchdog::snapshot(&self.dir, &format!("0.2.{at}")).unwrap();
+            self.clock.advance(1_000);
+            (copy, at)
+        }
+
+        /// The update failed: the watchdog puts `copy`, made at `copy_at`,
+        /// back and says so as rollback `id`, and the hub's record and
+        /// transcripts are opened again on it, told of it as its start does.
+        /// Its notes outside its databases stay as they are.
+        fn rolled_back(&mut self, id: &str, (copy, copy_at): &(std::path::PathBuf, pill_proto::Millis)) {
+            let at = self.clock.advance(60_000);
+            let aside = pill_watchdog::failed_folder(&self.dir, "0.2.0", at);
+            pill_watchdog::restore_into(&self.dir, copy, &aside).unwrap();
+            let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at, "rollback_id": id })).unwrap();
+            let said = pill_watchdog::restored_path(&self.dir);
+            std::fs::create_dir_all(said.parent().unwrap()).unwrap();
+            let before = std::fs::read(&said).ok().map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap());
+            std::fs::write(&said, pill_watchdog::restored_marker(&pending, at, before.as_ref()).to_string()).unwrap();
+            self.clock.advance(1_000);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+            self.transcripts = Transcripts::open(&self.dir.join("transcripts.db"), grouping, self.outbox.clone(), tx.clone()).unwrap();
+            self.transcripts.restored_in_turn(crate::transcripts::read_restores(&self.dir));
+            assert_eq!(self.transcripts.last_restore().expect("the watchdog's marker").id, id);
+            self.record = Record::open(&self.dir.join("record.db"), self.transcripts.said().unwrap(), self.clock.clone(), tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        }
+
+        /// What waits in `thread`'s queue.
+        async fn queued(&self, thread: &ThreadId) -> Vec<pill_proto::QueuedMessage> {
+            let of = thread.clone();
+            self.record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().map(|row| row.queued).unwrap_or_default()
+        }
+
+        /// What `thread` was told of a rollback, message by message.
+        async fn told_of_rollback(&self, thread: &ThreadId) -> Vec<String> {
+            self.queued(thread).await.into_iter().map(|m| m.text).filter(|text| text.contains("was rolled back to an earlier copy")).collect()
+        }
+
+        /// Waits until the hub put its jobs right after rollback `id`.
+        async fn put_right(&self, id: &str) {
+            for _ in 0..400 {
+                if rollbacks(self).reconciled(id).unwrap_or(false) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("rollback {id} was never put right: {:?}", rollbacks(self).jobs());
+        }
+
+        /// Whether the record has a row of `job`.
+        async fn has_row(&self, job: &JobId) -> bool {
+            let of = job.clone();
+            self.record.read(move |store| store.find::<Job>(of.as_str())).await.unwrap().is_some()
+        }
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: a job open in the copy a rollback
+    /// put back that ended while the update was tried ends in the record as
+    /// it did then, its exit code kept and the rollback named, never as one
+    /// a restart lost; and one that runs still is reattached to and goes on.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_that_ended_before_a_rollback_ends_as_it_did_and_a_running_one_goes_on() {
+        let mut w = World::new("rollback-ended").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gates: Vec<_> = ["passes", "fails", "stops", "runs"].iter().map(|name| w.dir.join(format!("gate-{name}"))).collect();
+        let mut asked = Vec::new();
+        for (gate, then) in gates.iter().zip(["true", "exit 3", "true", "echo after"]) {
+            std::fs::write(gate, "").unwrap();
+            let job = w.sandbox_job_as(&thread, &thread, &format!("echo up; {}; {then}", held_while(gate)), json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            noted_running(&w, &jobs, &job, "up").await;
+            asked.push(job);
+        }
+        let [passes, fails, stops, runs] = <[JobId; 4]>::try_from(asked).unwrap();
+        // Taken by the hub, and not begun, as the copy is made.
+        let queued = w.sandbox_job_as(&thread, &thread, "echo ran; exit 4", json!({ "upload": false, "keep": true })).await;
+        jobs.crash();
+        let copy = w.copied();
+
+        // The new hub, on probation: all but one end, the one not begun as
+        // it starts.
+        let probation = w.sandboxed_again(&machine).await;
+        assert_eq!(w.row(&queued).await.log.as_deref(), Some(LOST));
+        std::fs::remove_file(&gates[0]).unwrap();
+        std::fs::remove_file(&gates[1]).unwrap();
+        probation.stop(&stops);
+        for (job, state) in [(&passes, JobState::Done), (&fails, JobState::Failed), (&stops, JobState::Stopped)] {
+            assert_eq!(w.ended(job).await.state, state);
+        }
+        for _ in 0..200 {
+            if journal(&w).all().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(journal(&w).all().into_iter().map(|a| a.job).collect::<Vec<_>>(), [runs.to_string()], "the premise: let go of as they ended");
+        probation.crash();
+        w.rolled_back("r1", &copy);
+        for job in [&passes, &fails, &stops, &runs] {
+            assert_eq!(w.row(job).await.state, JobState::Running, "the premise: open again");
+        }
+        let destroyed = lines(&plugin.join("destroyed"));
+
+        let again = w.sandboxed_again(&machine).await;
+        for (job, state, code, said) in [(&passes, JobState::Done, Some(0), "Completed before"), (&fails, JobState::Failed, Some(3), "Failed before"), (&stops, JobState::Stopped, None, "Stopped before"), (&queued, JobState::Failed, None, "Failed before")] {
+            let row = w.row(job).await;
+            assert_eq!((row.state, row.exit_code), (state, code), "{row:?}");
+            let log = row.log.unwrap_or_default();
+            assert!(log.starts_with(&format!("{said} a hub database rollback restored this job's record")) && !log.starts_with(LOST), "{log}");
+        }
+        assert_eq!(w.row(&runs).await.state, JobState::Running, "reattached to, never failed");
+        std::fs::remove_file(&gates[3]).unwrap();
+        let row = w.ended(&runs).await;
+        let text = all_text(&again, &runs);
+        assert_eq!((row.state, row.exit_code, row.log), (JobState::Done, Some(0), None), "{text}");
+        assert!(text.contains("after\n"), "{text}");
+        // Each end told as any is, and nothing said of a job undone.
+        let ends: HashSet<String> = w.queued(&thread).await.iter().flat_map(|m| m.job_ended.iter().map(|e| e.job.to_string())).collect();
+        assert_eq!(ends, [&passes, &fails, &stops, &queued, &runs].map(ToString::to_string).into());
+        assert!(w.told_of_rollback(&thread).await.is_empty());
+        assert!(lines(&plugin.join("destroyed")).starts_with(&destroyed) && lines(&plugin.join("destroyed")).len() == destroyed.len() + 1, "nothing of the ended ones destroyed again");
+        assert!(rollbacks(&w).reconciled("r1").unwrap());
+        let _ = std::fs::remove_file(&gates[2]);
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: a job open in the copy put back that
+    /// nothing says the end of (the update tried noted none) fails naming
+    /// the rollback, never a restart it did not run under; so does one that
+    /// cannot be reattached to. Whether the hub runs sandbox jobs or not.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_whose_end_no_note_says_fails_naming_the_rollback() {
+        let mut w = World::new("rollback-unsaid").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            noted_running(&w, &jobs, &job, "up").await;
+            asked.push(job);
+        }
+        let [unsaid, gone] = <[JobId; 2]>::try_from(asked).unwrap();
+        jobs.crash();
+        let copy = w.copied();
+        // A hub from before the journal ended one, and what the other ran on
+        // was taken away.
+        journal(&w).remove(unsaid.as_str());
+        journal(&w).update(gone.as_str(), |a| a.provider_id = "sbx_01JD00000000000000000000ZZ".into());
+        std::fs::remove_file(w.dir.join("data/sandbox-job-journal.json")).unwrap();
+        w.rolled_back("r1", &copy);
+
+        let later = w.sandbox_job("true", json!({ "upload": false })).await;
+        // The record takes nothing at first: what says why is kept for the
+        // next start, which says it as this one would have.
+        w.record.freeze(true).await;
+        let refused = w.sandboxed_again(&machine).await;
+        w.record.freeze(false).await;
+        assert_eq!((w.row(&gone).await.state, journal(&w).get(gone.as_str()).is_some()), (JobState::Running, true));
+        refused.crash();
+        let _again = w.sandboxed_again(&machine).await;
+        let said = |row: Job| (row.state, row.log.unwrap_or_default());
+        assert_eq!(said(w.row(&unsaid).await), (JobState::Failed, LOST_ROLLBACK.to_owned()));
+        assert_eq!(said(w.row(&gone).await), (JobState::Failed, format!("{LOST_IN_ROLLBACK}, and its sandbox provider is gone")));
+        assert_eq!(said(w.row(&later).await), (JobState::Failed, LOST.to_owned()), "asked for since: an ordinary restart lost it");
+        std::fs::remove_file(&gate).unwrap();
+
+        // The same copy put back under a hub that runs no sandbox jobs, and
+        // so notes nothing: only what was asked for since is an ordinary
+        // restart's.
+        w.rolled_back("r2", &copy);
+        let later = w.sandbox_job("true", json!({ "upload": false })).await;
+        w.jobs(START_WITHIN).sweep().await;
+        assert_eq!(said(w.row(&unsaid).await), (JobState::Failed, LOST_ROLLBACK.to_owned()));
+        assert_eq!(said(w.row(&later).await), (JobState::Failed, LOST.to_owned()));
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: jobs started since the copy a
+    /// rollback put back are gone from the record, however far each got: what
+    /// they left running is ended and destroyed, a sandbox one was to keep
+    /// too, and the thread that waits for their ends is told once, of all of
+    /// them, not to. Never one whose end wakes nobody, nor a thread archived
+    /// in that copy, or not in it. Swept again, nobody is told again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_a_rollback_undid_are_cleaned_up_and_their_thread_told_once() {
+        let mut w = World::new("rollback-undone").await;
+        let (jobs, plugin, machine) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        let (thread, shelved) = (w.thread_on_the_node().await, w.thread_on_the_node().await);
+        let keeper = w.sandbox_job_as(&thread, &thread, "true", json!({ "upload": false, "keep": true })).await;
+        jobs.start(keeper.clone()).await;
+        let given = w.ended(&keeper).await.sandbox_id.expect("kept");
+        let on = |name: &str, thread: &ThreadId| -> Command { serde_json::from_value(json!({ "name": name, "args": { "thread": thread } })).unwrap() };
+        w.member(on("thread.archive", &shelved)).await;
+        let copy = w.copied();
+
+        // The update tried, its hub the same one here.
+        w.member(on("thread.unarchive", &shelved)).await;
+        let new = w.thread_on_the_node().await;
+        let fails = w.sandbox_job_as(&thread, &thread, "exit 3", json!({ "upload": false })).await;
+        let unheard = w.job_as(&thread, json!({ "thread": thread, "command": "true", "sandbox": { "upload": false }, "notify_on_end": false })).await;
+        let of_shelved = w.sandbox_job_as(&shelved, &shelved, "true", json!({ "upload": false })).await;
+        let of_new = w.sandbox_job_as(&new, &new, "true", json!({ "upload": false })).await;
+        for job in [&fails, &unheard, &of_shelved, &of_new] {
+            jobs.start(job.clone()).await;
+            w.ended(job).await;
+        }
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let held = format!("echo up; {}", held_while(&gate));
+        let keeps = w.sandbox_job_as(&thread, &thread, &held, json!({ "upload": false, "keep": true })).await;
+        jobs.start(keeps.clone()).await;
+        let kept = noted_running(&w, &jobs, &keeps, "up").await;
+        assert_eq!((kept.made, kept.keep, kept.notify_thread.as_deref()), (true, true, Some(thread.as_str())));
+        let reuses = w.sandbox_job_as(&thread, &thread, &held, json!({ "upload": false, "sandbox": given })).await;
+        jobs.start(reuses.clone()).await;
+        assert!(!noted_running(&w, &jobs, &reuses, "up").await.made);
+        let made = lines(&plugin.join("made")).len();
+        std::fs::write(plugin.join("create-held"), "").unwrap();
+        let creates = w.sandbox_job_as(&thread, &thread, "true", json!({ "upload": false })).await;
+        jobs.start(creates.clone()).await;
+        let orphan = lines_of(&plugin.join("made"), made + 1).await.pop().unwrap();
+        assert_eq!(left_creating(&w).into_iter().map(|p| (p.job, p.notify_thread, p.notify_on_end)).collect::<Vec<_>>(), [(creates.to_string(), Some(thread.to_string()), Some(true))]);
+        // Taken by the hub, and waiting yet: all that is noted of it. Its
+        // command its own: asked for again, the last would be answered.
+        let waits = w.sandbox_job_as(&thread, &thread, "echo waits", json!({ "upload": false })).await;
+        let row = w.row(&waits).await;
+        assert_eq!(row.state, JobState::Queued);
+        rollbacks(&w).note_started(&row, w.clock.now());
+        jobs.crash();
+        std::fs::remove_file(plugin.join("create-held")).unwrap();
+        // One of long before, its row let go of for its age.
+        let old = JobId::parse("job_01JD0000000000000000000077").unwrap();
+        rollbacks(&w).note_started(&serde_json::from_value(json!({ "id": old, "thread": thread, "command": "true", "state": "running", "at": copy.1 - 300_000, "notify_on_end": true, "rev": 1, "created_rev": 1 })).unwrap(), w.clock.now());
+        w.rolled_back("r1", &copy);
+        for job in [&fails, &unheard, &of_shelved, &of_new, &keeps, &reuses, &creates, &waits] {
+            assert!(!w.has_row(job).await, "the premise: undone");
+        }
+        assert!(w.told_of_rollback(&thread).await.is_empty());
+
+        let again = w.sandboxed_again(&machine).await;
+        let told = w.told_of_rollback(&thread).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("`r1`") && told[0].contains("Do not wait for `job_ended`"), "{told:?}");
+        for (job, stood) in [
+            (&fails, "had already ended as failed (exit_code 3) before the rollback"),
+            (&keeps, "was still running; stopped, and its sandbox cleaned up"),
+            (&reuses, "was still running; stopped in the sandbox it was given"),
+            (&creates, "was creating its sandbox; aborted"),
+            (&waits, "was queued; aborted"),
+        ] {
+            assert_eq!(told[0].matches(&format!("- `{job}`: {stood}")).count(), 1, "{job} {stood}: {}", told[0]);
+        }
+        for job in [&unheard, &of_shelved, &of_new, &old] {
+            assert!(!told[0].contains(job.as_str()), "{job}: {}", told[0]);
+        }
+        assert!(w.queued(&shelved).await.is_empty() && w.queued(&new).await.is_empty());
+
+        // What they left: ended, and destroyed, but the sandbox given.
+        let left = w.dir.join("state").join(format!("pill-job-{reuses}"));
+        for _ in 0..400 {
+            let destroyed = lines(&plugin.join("destroyed"));
+            if !left.exists() && [&kept.sandbox_id, &orphan].iter().all(|id| destroyed.contains(id)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let destroyed = lines(&plugin.join("destroyed"));
+        assert!(!left.exists(), "its command ended where it ran");
+        assert!([&kept.sandbox_id, &orphan].iter().all(|id| destroyed.contains(id)) && !destroyed.contains(&given), "{destroyed:?}");
+        assert!(journal(&w).all().is_empty(), "let go once told");
+        assert!(rollbacks(&w).reconciled("r1").unwrap());
+
+        // Swept again, by this hub's next start.
+        again.crash();
+        let _third = w.sandboxed_again(&machine).await;
+        assert_eq!(w.told_of_rollback(&thread).await, told);
+        std::fs::remove_file(&gate).unwrap();
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: the record taking nothing as the hub
+    /// starts after a rollback, whoever waits is told at the next start, and
+    /// once. From then on a restart is a restart: a job it loses says so,
+    /// one from before the rollback too, though its marker is there still.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rollback_is_put_right_once_and_a_later_restart_is_never_taken_for_it() {
+        let mut w = World::new("rollback-once").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let held = format!("echo up; {}", held_while(&gate));
+        let before = w.sandbox_job_as(&thread, &thread, &held, json!({ "upload": false })).await;
+        jobs.start(before.clone()).await;
+        noted_running(&w, &jobs, &before, "up").await;
+        jobs.crash();
+        let copy = w.copied();
+        let probation = w.sandboxed_again(&machine).await;
+        let undone = w.sandbox_job_as(&thread, &thread, &held, json!({ "upload": false })).await;
+        probation.start(undone.clone()).await;
+        noted_running(&w, &probation, &undone, "up").await;
+        probation.crash();
+        w.rolled_back("r1", &copy);
+
+        w.record.freeze(true).await;
+        let refused = w.sandboxed_again(&machine).await;
+        w.record.freeze(false).await;
+        assert!(w.told_of_rollback(&thread).await.is_empty());
+        assert!(!rollbacks(&w).reconciled("r1").unwrap(), "not put right yet");
+        assert!(journal(&w).get(undone.as_str()).is_some(), "kept until its thread is told");
+        refused.crash();
+
+        let again = w.sandboxed_again(&machine).await;
+        let told = w.told_of_rollback(&thread).await;
+        assert_eq!((told.len(), told[0].matches(undone.as_str()).count()), (1, 1), "{told:?}");
+        assert!(rollbacks(&w).reconciled("r1").unwrap() && journal(&w).get(undone.as_str()).is_none());
+        assert_eq!(w.row(&before).await.state, JobState::Running);
+
+        // An ordinary restart, the marker on disk and recent still: neither
+        // is to be found again.
+        let after = w.sandbox_job_as(&thread, &thread, &held, json!({ "upload": false })).await;
+        again.start(after.clone()).await;
+        noted_running(&w, &again, &after, "up").await;
+        again.crash();
+        for job in [&before, &after] {
+            journal(&w).remove(job.as_str());
+        }
+        assert!(w.transcripts.last_restore().is_some_and(|restore| restore.recent_at(w.clock.now()).is_some()));
+        let _last = w.sandboxed_again(&machine).await;
+        for job in [&before, &after] {
+            assert_eq!(w.row(job).await.log.as_deref(), Some(LOST));
+        }
+        assert_eq!(w.told_of_rollback(&thread).await, told);
+        std::fs::remove_file(&gate).unwrap();
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: a sandbox job is noted for a
+    /// rollback as the hub takes it, before it has a slot, with the thread
+    /// its end wakes; and its end as it comes, one stopped in line too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_job_is_noted_for_a_rollback_while_it_waits_for_its_slot() {
+        let mut w = World::new("rollback-noted-waiting").await;
+        let (jobs, _plugin, _machine) = w.sandboxed_with(1, false).await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let runs = w.sandbox_job_as(&thread, &thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+        jobs.start(runs.clone()).await;
+        noted_running(&w, &jobs, &runs, "up").await;
+        let waits = w.sandbox_job_as(&thread, &thread, "true", json!({ "upload": false })).await;
+        jobs.start(waits.clone()).await;
+        assert_eq!(w.row(&waits).await.state, JobState::Queued);
+        let noted = rollbacks(&w).jobs().unwrap();
+        for job in [&runs, &waits] {
+            let noted = &noted[job.as_str()];
+            assert_eq!((noted.notify_thread.as_deref(), noted.created_at_ms, noted.ended.as_ref()), (Some(thread.as_str()), w.row(job).await.at, None));
+        }
+        jobs.stop(&waits);
+        assert_eq!(w.ended(&waits).await.state, JobState::Stopped);
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&runs).await.state, JobState::Done);
+        let noted = rollbacks(&w).jobs().unwrap();
+        let ends = [&waits, &runs].map(|job| noted[job.as_str()].ended.as_ref().map(|end| (end.state, end.exit_code)));
+        assert_eq!(ends, [Some((JobState::Stopped, None)), Some((JobState::Done, Some(0)))]);
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y: a job queued in the copy put back
+    /// that runs by the time of the rollback is reattached to, and the
+    /// record told again where it runs and which sandbox it keeps: its end
+    /// leaves that sandbox its thread's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_queued_in_the_copy_put_back_and_running_since_says_where_it_runs() {
+        let mut w = World::new("rollback-queued-runs").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        let copy = w.copied();
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        assert!(noted.read.kept_end.is_some_and(|end| end > 0), "{noted:?}");
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        assert_eq!(w.row(&job).await.state, JobState::Queued, "the premise");
+        let again = w.sandboxed_again(&machine).await;
+        let row = w.row(&job).await;
+        assert_eq!((row.state, row.sandbox_id.as_deref()), (JobState::Running, Some(noted.sandbox_id.as_str())));
+        assert_eq!(row.placement.unwrap().provider.as_str(), noted.provider_id);
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&again, &job);
+        assert_eq!((row.state, row.sandbox_destroyed), (JobState::Done, false), "{text}");
+        assert!(lines(&plugin.join("destroyed")).is_empty());
+        // The copy had none of its output: all of it is read again, once.
+        assert!(text.matches("up\n").count() == 1 && !text.contains(ROLLBACK_GAP_LINE), "{text}");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B1): a sandbox kept by a job that
+    /// ended before a rollback, which its row knows nothing of any more, is
+    /// its job's again where the job is still there, and destroyed, its
+    /// thread told, where it is not. One someone destroyed since is given
+    /// back to nobody.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_kept_before_a_rollback_is_given_back_or_destroyed() {
+        let mut w = World::new("rollback-kept").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let kept = json!({ "upload": false, "keep": true });
+        let before = w.sandbox_job_as(&thread, &thread, "echo before", kept.clone()).await;
+        let dropped = w.sandbox_job_as(&thread, &thread, "echo dropped", kept.clone()).await;
+        let unknown = w.sandbox_job_as(&thread, &thread, "echo unknown", kept.clone()).await;
+        let copy = w.copied();
+        let since = w.sandbox_job_as(&thread, &thread, "echo since", kept).await;
+        let mut sandboxes = Vec::new();
+        for job in [&before, &dropped, &since, &unknown] {
+            jobs.start(job.clone()).await;
+            sandboxes.push(w.ended(job).await.sandbox_id.expect("kept"));
+        }
+        let provider = w.row(&before).await.placement.unwrap().provider;
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        assert!(emptied(|| ledger.all()).await.is_empty() && emptied(|| journal(&w).all()).await.is_empty(), "the premise: nothing else names them");
+        jobs.kept_destroyed(&w.row(&dropped).await).await;
+        jobs.crash();
+        // As a later hub may have noted an end.
+        let at = w.dir.join("data/sandbox-job-journal.json");
+        let mut noted: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+        noted["jobs"].as_array_mut().unwrap().iter_mut().find(|job| job["job"] == unknown.as_str()).unwrap()["ended"]["state"] = json!("a_later_state");
+        std::fs::write(&at, noted.to_string()).unwrap();
+        w.rolled_back("r1", &copy);
+        let row = w.row(&before).await;
+        assert_eq!((row.state, row.sandbox_id, row.placement), (JobState::Queued, None, None), "the premise");
+
+        let _again = w.sandboxed_again(&machine).await;
+        let row = w.row(&before).await;
+        assert_eq!((row.state, row.sandbox_id.as_deref(), row.sandbox_destroyed), (JobState::Done, Some(sandboxes[0].as_str()), false), "{row:?}");
+        assert!(row.keeps_sandbox(&provider, &sandboxes[0]), "{row:?}");
+        let row = w.row(&dropped).await;
+        assert_eq!((row.state, row.sandbox_id), (JobState::Done, None));
+        let row = w.row(&unknown).await;
+        assert!(row.keeps_sandbox(&provider, &sandboxes[3]) && row.log.as_deref() == Some(LOST_ROLLBACK), "{row:?}");
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains(&format!("- `{since}`: had already ended as done (exit_code 0) before the rollback; the sandbox it kept is being destroyed")), "{told:?}");
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, [sandboxes[2].clone()]);
+        assert!(emptied(|| ledger.all()).await.is_empty());
+        assert_eq!(lines(&plugin.join("destroyed")).len(), 1, "the others are left alone");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B2): where the journal cannot be read
+    /// as the hub starts after a rollback, nothing is guessed: a job whose
+    /// end it may hold stays open, no sandbox noted is destroyed, no thread
+    /// told; what still runs is reattached to. Once it can be read, this
+    /// same hub puts all of it right, and touches no job asked for since.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_journal_that_cannot_be_read_puts_off_what_a_rollback_left() {
+        let mut w = World::new("rollback-unread").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gates = [w.dir.join("gate-ends"), w.dir.join("gate-runs")];
+        for gate in &gates {
+            std::fs::write(gate, "").unwrap();
+        }
+        let before = |gate: &std::path::Path| format!("echo up; {}", held_while(gate));
+        let ends = w.sandbox_job_as(&thread, &thread, &before(&gates[0]), json!({ "upload": false })).await;
+        let runs = w.sandbox_job_as(&thread, &thread, &before(&gates[1]), json!({ "upload": false })).await;
+        for job in [&ends, &runs] {
+            jobs.start(job.clone()).await;
+            noted_running(&w, &jobs, job, "up").await;
+        }
+        jobs.crash();
+        let copy = w.copied();
+        let probation = w.sandboxed_again(&machine).await;
+        std::fs::remove_file(&gates[0]).unwrap();
+        assert_eq!(w.ended(&ends).await.state, JobState::Done);
+        let undone = w.sandbox_job_as(&thread, &thread, &format!("echo undone; {}", held_while(&gates[1])), json!({ "upload": false })).await;
+        probation.start(undone.clone()).await;
+        let noted = noted_running(&w, &probation, &undone, "undone").await;
+        probation.crash();
+        w.rolled_back("r1", &copy);
+        let at = w.dir.join("data/sandbox-job-journal.json");
+        let destroyed = lines(&plugin.join("destroyed"));
+
+        // Not a file to read, until the journal is moved back over it.
+        let held = w.dir.join("data/held-journal");
+        std::fs::rename(&at, &held).unwrap();
+        std::os::unix::fs::symlink(&w.dir, &at).unwrap();
+        let unread = w.sandboxed_again_with(&machine, |jobs| *jobs.rollback_retry.lock().unwrap() = (Duration::from_millis(50), Duration::from_millis(100))).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        for job in [&ends, &runs] {
+            assert_eq!(w.row(job).await.state, JobState::Running, "neither is failed");
+        }
+        assert!(unread.inner().stops.contains_key(&runs) && !unread.inner().stops.contains_key(&ends), "what runs is reattached to");
+        assert!(w.told_of_rollback(&thread).await.is_empty());
+        assert_eq!(lines(&plugin.join("destroyed")), destroyed, "no sandbox noted is destroyed");
+        assert!(journal(&w).get(undone.as_str()).is_some());
+        assert!(std::fs::symlink_metadata(&at).unwrap().is_symlink(), "left as it is");
+
+        // One the record has and this hub has yet to start, and one it runs.
+        let asked = w.sandbox_job_as(&thread, &thread, "echo asked", json!({ "upload": false })).await;
+        let later = w.sandbox_job_as(&thread, &thread, &format!("echo later; {}", held_while(&gates[1])), json!({ "upload": false })).await;
+        unread.start(later.clone()).await;
+        let of_later = noted_running(&w, &unread, &later, "later").await.sandbox_id;
+        std::fs::rename(&held, &at).unwrap();
+        w.put_right("r1").await;
+        let row = w.row(&ends).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{row:?}");
+        assert!(w.told_of_rollback(&thread).await.iter().any(|told| told.contains(undone.as_str())));
+        assert!(lines_of(&plugin.join("destroyed"), destroyed.len() + 1).await.contains(&noted.sandbox_id));
+        assert_eq!(w.told_of_rollback(&thread).await.len(), 1);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!((w.row(&asked).await.state, w.row(&later).await.state), (JobState::Queued, JobState::Running), "neither is the rollback's");
+        assert!(!lines(&plugin.join("destroyed")).contains(&of_later));
+        std::fs::remove_file(&gates[1]).unwrap();
+        for job in [&runs, &later] {
+            assert_eq!(w.ended(job).await.state, JobState::Done);
+        }
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: a journal cut short is mended by no
+    /// wait, so what reads of it is gone on with at once: a job whose end is
+    /// before the cut ends as it did, what runs is reattached to, and what
+    /// its notes alone say of a job undone is told and cleaned up.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_journal_cut_short_is_gone_on_with_as_the_hub_starts() {
+        let mut w = World::new("rollback-salvaged").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let ends = w.sandbox_job_as(&thread, &thread, "exit 3", json!({ "upload": false })).await;
+        let runs = w.sandbox_job_as(&thread, &thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+        let copy = w.copied();
+        jobs.start(ends.clone()).await;
+        assert_eq!(w.ended(&ends).await.state, JobState::Failed);
+        jobs.start(runs.clone()).await;
+        noted_running(&w, &jobs, &runs, "up").await;
+        let undone = w.sandbox_job_as(&thread, &thread, &format!("echo undone; {}", held_while(&gate)), json!({ "upload": false })).await;
+        jobs.start(undone.clone()).await;
+        let noted = noted_running(&w, &jobs, &undone, "undone").await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let at = w.dir.join("data/sandbox-job-journal.json");
+        let whole = std::fs::read(&at).unwrap();
+        let cut = whole.windows(undone.as_str().len()).position(|part| part == undone.as_str().as_bytes()).expect("noted last");
+        std::fs::write(&at, &whole[..cut]).unwrap();
+
+        let _again = w.sandboxed_again(&machine).await;
+        let row = w.row(&ends).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(3)), "{row:?}");
+        assert!(row.log.unwrap_or_default().starts_with("Failed before a hub database rollback"));
+        assert_eq!(w.row(&runs).await.state, JobState::Running);
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains(undone.as_str()), "{told:?}");
+        assert!(rollbacks(&w).reconciled("r1").unwrap());
+        assert_eq!(std::fs::read(at.with_extension("json.broken")).unwrap(), whole[..cut], "kept to look at");
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&runs).await.state, JobState::Done);
+        assert!(lines_of(&plugin.join("destroyed"), 3).await.contains(&noted.sandbox_id));
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: the record taking nothing as the hub
+    /// starts after a rollback, all of it is put right once it does, with no
+    /// other start: an end told as it was, where a job reattached to runs,
+    /// and whoever waits on one undone, once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_the_record_would_not_take_after_a_rollback_is_told_it_again() {
+        let mut w = World::new("rollback-retried").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let ends = w.sandbox_job_as(&thread, &thread, "exit 3", json!({ "upload": false })).await;
+        let runs = w.sandbox_job_as(&thread, &thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        let copy = w.copied();
+        for job in [&ends, &runs] {
+            jobs.start(job.clone()).await;
+        }
+        w.ended(&ends).await;
+        let noted = noted_running(&w, &jobs, &runs, "up").await;
+        let undone = w.sandbox_job_as(&thread, &thread, "echo undone", json!({ "upload": false })).await;
+        jobs.start(undone.clone()).await;
+        w.ended(&undone).await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+
+        w.record.freeze(true).await;
+        let again = w.sandboxed_again_with(&machine, |jobs| *jobs.rollback_retry.lock().unwrap() = (Duration::from_millis(50), Duration::from_millis(100))).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!rollbacks(&w).reconciled("r1").unwrap());
+        assert_eq!((w.row(&ends).await.state, w.row(&runs).await.state), (JobState::Queued, JobState::Queued), "the premise");
+        w.record.freeze(false).await;
+        w.put_right("r1").await;
+        let row = w.row(&ends).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(3)), "{row:?}");
+        let row = w.row(&runs).await;
+        assert_eq!((row.state, row.sandbox_id.as_deref()), (JobState::Running, Some(noted.sandbox_id.as_str())), "said while it runs");
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains(undone.as_str()), "{told:?}");
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&runs).await.state, JobState::Done, "{}", all_text(&again, &runs));
+        assert_eq!(w.told_of_rollback(&thread).await, told);
+    }
+
+    /// The jobs' next hub tries again what a rollback left, soon.
+    #[cfg(target_os = "linux")]
+    fn retried_soon(jobs: &Arc<Jobs>) {
+        *jobs.rollback_retry.lock().unwrap() = (Duration::from_millis(50), Duration::from_millis(100));
+    }
+
+    /// Waits until `job` runs on `jobs` no more, whatever the record took.
+    #[cfg(target_os = "linux")]
+    async fn let_go(jobs: &Jobs, job: &JobId) {
+        for _ in 0..400 {
+            if !jobs.inner().stops.contains_key(job) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{job} runs still: {}", all_text(jobs, job));
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY (Review 1, P2-1): a job reattached to
+    /// that ends while the record takes nothing yet, as its command exits or
+    /// had before, keeps its rollback from being put right until the record
+    /// has its end: exit code, kept sandbox and all, on the same hub, and
+    /// as it is after the next start.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_reattached_to_whose_end_the_record_refuses_is_ended_once_it_takes_it() {
+        let mut w = World::new("rollback-refused-end").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let mut ran = Vec::new();
+        for _ in 0..2 {
+            ran.push(w.sandbox_job_as(&thread, &thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await);
+        }
+        let copy = w.copied();
+        let mut noted = Vec::new();
+        for job in &ran {
+            jobs.start(job.clone()).await;
+            noted.push(noted_running(&w, &jobs, job, "up").await);
+        }
+        jobs.crash();
+        // The second's command had exited as its hub stopped.
+        journal(&w).put(crate::sandboxes::ActiveJob { exited: Some(0), ..noted[1].clone() });
+        w.rolled_back("r1", &copy);
+
+        w.record.freeze(true).await;
+        let again = w.sandboxed_again_with(&machine, retried_soon).await;
+        std::fs::remove_file(&gate).unwrap();
+        for job in &ran {
+            let_go(&again, job).await;
+        }
+        // Looked at again and again meanwhile.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!rollbacks(&w).reconciled("r1").unwrap(), "never put right while one is open");
+        for job in &ran {
+            assert_eq!(w.row(job).await.state, JobState::Queued, "the premise");
+        }
+        w.record.freeze(false).await;
+        w.put_right("r1").await;
+        for next in [false, true] {
+            let _next = if next {
+                again.crash();
+                Some(w.sandboxed_again(&machine).await)
+            } else {
+                None
+            };
+            for (job, noted) in ran.iter().zip(&noted) {
+                let row = w.row(job).await;
+                assert_eq!((row.state, row.exit_code, row.sandbox_id.as_deref(), row.sandbox_destroyed), (JobState::Done, Some(0), Some(noted.sandbox_id.as_str()), false), "started again {next}: {row:?}");
+            }
+        }
+        assert!(again.ends_refused().is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(lines(&plugin.join("destroyed")).is_empty(), "what they keep is the member's");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: as above, of a job the record was
+    /// told runs again, and whose end the journal could not note either.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_end_neither_the_record_nor_the_journal_took_is_told_again() {
+        let mut w = World::new("rollback-refused-twice").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}; exit 3", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        let copy = w.copied();
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let (at, held) = (w.dir.join("data/sandbox-job-journal.json"), w.dir.join("data/held-journal"));
+        std::fs::rename(&at, &held).unwrap();
+        std::os::unix::fs::symlink(&w.dir, &at).unwrap();
+
+        let again = w.sandboxed_again_with(&machine, retried_soon).await;
+        assert_eq!(w.row(&job).await.state, JobState::Running, "the premise: said to run");
+        w.record.freeze(true).await;
+        std::fs::remove_file(&gate).unwrap();
+        let_go(&again, &job).await;
+        std::fs::rename(&held, &at).unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!rollbacks(&w).reconciled("r1").unwrap(), "never put right while it is open");
+        w.record.freeze(false).await;
+        w.put_right("r1").await;
+        let row = w.row(&job).await;
+        assert_eq!((row.state, row.exit_code, row.sandbox_id.as_deref()), (JobState::Failed, Some(3), Some(noted.sandbox_id.as_str())), "{row:?}");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY (Step 3, P2-1 and Minor 1): a job a
+    /// rollback left open, noted still, and stopped by the member before it
+    /// was looked at again is let go of then, and the sandbox it keeps is
+    /// never destroyed for it: nor where whether it keeps one cannot be
+    /// read at first, when all that says so stays until it can.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_left_by_a_rollback_and_stopped_before_the_next_look_is_let_go_of() {
+        for unread in [0, 2] {
+            let mut w = World::new(&format!("rollback-left-stopped-{unread}")).await;
+            let (jobs, plugin, machine) = w.sandboxed().await;
+            let gate = w.dir.join("gate");
+            std::fs::write(&gate, "").unwrap();
+            let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+            let copy = w.copied();
+            jobs.start(job.clone()).await;
+            let noted = noted_running(&w, &jobs, &job, "up").await;
+            std::fs::remove_file(&gate).unwrap();
+            w.ended(&job).await;
+            assert!(emptied(|| journal(&w).all()).await.is_empty());
+            jobs.crash();
+            // As they stood just before its hub let go of them.
+            journal(&w).put(noted.clone());
+            let ledger = || crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+            ledger().add(crate::sandboxes::Leased { provider: noted.provider_id.clone(), sandbox: noted.sandbox_id.clone(), job: job.to_string(), doomed: false, kept: true });
+            w.rolled_back("r1", &copy);
+
+            w.record.freeze(true).await;
+            let again = w
+                .sandboxed_again_with(&machine, |jobs| {
+                    // Long enough for the stop below to come first.
+                    *jobs.rollback_retry.lock().unwrap() = (Duration::from_secs(3), Duration::from_secs(1));
+                    jobs.kept_unread.store(unread, Ordering::Release);
+                })
+                .await;
+            w.record.freeze(false).await;
+            w.member(Command::JobStop(pill_proto::command::OnJob { job: job.clone() })).await;
+            again.stop(&job);
+            assert_eq!(w.row(&job).await.state, JobState::Stopped, "the premise");
+            assert!(journal(&w).get(job.as_str()).is_some() && !rollbacks(&w).reconciled("r1").unwrap(), "the premise: left");
+            w.put_right("r1").await;
+            assert_eq!(again.kept_unread.load(Ordering::Acquire), 0);
+            assert!(journal(&w).all().is_empty() && crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json")).all().is_empty(), "{unread}: let go of");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(lines(&plugin.join("destroyed")).is_empty(), "{unread}: the one it keeps is the member's");
+        }
+    }
+
+    /// A remote command that ran on its machine before its hub was rolled
+    /// back to a copy that has it running (and, `stopped`, asked to stop).
+    #[cfg(target_os = "linux")]
+    async fn remote_rolled_back(w: &mut World, stopped: bool) -> (JobId, Remote) {
+        let mac = w.remote("MacBook Pro", true).await;
+        let job = JobId::parse(&w.made("job.start", json!({ "thread": mac.thread, "command": "make", "node": mac.node })).await).unwrap();
+        let first = w.kept_jobs();
+        first.note_features(&mac.node, &[pill_proto::wire::REMOTE_JOB_FEATURE.to_owned()]);
+        first.start(job.clone()).await;
+        says(&first, &mac.node, &job, vec![JobOutKind::Started]).await;
+        assert_eq!(w.state(&job).await, JobState::Running);
+        if stopped {
+            w.member(Command::JobStop(pill_proto::command::OnJob { job: job.clone() })).await;
+            assert_eq!(w.state(&job).await, JobState::Running, "the premise: its machine has yet to stop it");
+        }
+        drop(first);
+        let copy = w.copied();
+        w.rolled_back("r1", &copy);
+        (job, mac)
+    }
+
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY (Step 3, P2-2): a node's job whose
+    /// node could not be read as the hub started is kept for it once it can
+    /// be, for its grace and no longer: counted from then where nodes are
+    /// let in already, and where not, from when they are.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_job_taken_up_late_after_a_rollback_waits_its_grace_and_no_longer() {
+        for let_in in [true, false] {
+            let mut w = World::new(&format!("rollback-node-late-{let_in}")).await;
+            let (job, _mac) = remote_rolled_back(&mut w, false).await;
+            let again = w.kept_jobs();
+            retried_soon(&again);
+            again.set_node_reattach_grace(Duration::from_millis(300));
+            again.node_unread.store(1, Ordering::Release);
+            again.sweep().await;
+            assert!(!again.inner().jobs.get(&job).is_some_and(|out| out.reattaching), "the premise: not taken up yet");
+            if !let_in {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                assert!(again.inner().jobs.get(&job).unwrap().reattaching, "its grace is not counted yet");
+                assert_eq!(w.state(&job).await, JobState::Running);
+            }
+            again.arm_reattach_deadlines();
+            let row = w.ended(&job).await;
+            assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(LOST)), "{let_in}");
+        }
+    }
+
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY (Step 3, P2-2): a node's job asked to
+    /// stop before a rollback, its end refused as the hub starts, is ended
+    /// once the record takes it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_node_job_the_record_refuses_after_a_rollback_is_told_it_again() {
+        let mut w = World::new("rollback-node-stopped").await;
+        let (job, _mac) = remote_rolled_back(&mut w, true).await;
+        let again = w.kept_jobs();
+        retried_soon(&again);
+        w.record.freeze(true).await;
+        again.sweep().await;
+        assert_eq!(w.state(&job).await, JobState::Running, "the premise");
+        w.record.freeze(false).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Stopped);
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY (Review 1, M4): a hub a move demotes
+    /// tries what a rollback left no more, and destroys nothing for it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_demoted_hub_tries_what_a_rollback_left_no_more() {
+        let mut w = World::new("rollback-demoted").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let job = w.sandbox_job("exit 3", json!({ "upload": false })).await;
+        let copy = w.copied();
+        jobs.start(job.clone()).await;
+        w.ended(&job).await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let to = "https://hub.example.com";
+        w.member(Command::WorkspaceMoveHub(pill_proto::command::HubMoveTo { to: Some(to.into()), keep_node: None, dest: None, old_node: None, digest: String::new() })).await;
+        w.record.freeze(true).await;
+        let again = w.sandboxed_again_with(&machine, retried_soon).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let trying = || again.inner().runs.iter().any(|run| !run.is_finished());
+        assert!(trying(), "the premise: tried again while it is frozen");
+        w.record.hub("demoted:x", Command::HubDemoted(pill_proto::command::HubDemoted { to: to.into(), export_id: "x".into() })).await.unwrap();
+        for _ in 0..200 {
+            if !trying() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!trying(), "no more once it is demoted");
+        assert!(!rollbacks(&w).reconciled("r1").unwrap(), "left for the hub it moved to");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: two rollbacks with no hub started
+    /// whole between them (the next build stopped before it looked): what
+    /// the first left is put right with the second, and both are done with.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rollback_no_hub_looked_at_is_put_right_after_the_next() {
+        let mut w = World::new("rollback-back-to-back").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let ends = w.sandbox_job_as(&thread, &thread, "exit 3", json!({ "upload": false })).await;
+        let copy = w.copied();
+        let undone = w.sandbox_job_as(&thread, &thread, "echo undone", json!({ "upload": false })).await;
+        for job in [&ends, &undone] {
+            jobs.start(job.clone()).await;
+            w.ended(job).await;
+        }
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let copy = w.copied();
+        w.rolled_back("r2", &copy);
+        assert_eq!(w.transcripts.earlier_restores().into_iter().map(|one| one.id).collect::<Vec<_>>(), ["r1"]);
+
+        let again = w.sandboxed_again(&machine).await;
+        let row = w.row(&ends).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(3)), "{row:?}");
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains("`r2`") && told[0].contains(undone.as_str()), "{told:?}");
+        assert!(["r1", "r2"].iter().all(|id| rollbacks(&w).reconciled(id).unwrap()));
+
+        // One to a copy made since names both, and tells nobody again.
+        again.crash();
+        let copy = w.copied();
+        w.rolled_back("r3", &copy);
+        assert_eq!(w.transcripts.earlier_restores().len(), 2);
+        let _third = w.sandboxed_again(&machine).await;
+        assert_eq!(w.told_of_rollback(&thread).await, told);
+        assert!(rollbacks(&w).reconciled("r3").unwrap());
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: a sandbox the copy put back says a job
+    /// keeps, destroyed since that copy was made, is said to be gone: of a
+    /// job that had ended in it, and of one that ended since. One nobody
+    /// destroyed is kept still.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_kept_sandbox_destroyed_before_a_rollback_is_not_said_to_be_kept() {
+        let mut w = World::new("rollback-kept-gone").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let keep = json!({ "upload": false, "keep": true });
+        let ended = w.sandbox_job("echo ended", keep.clone()).await;
+        let stays = w.sandbox_job("echo stays", keep.clone()).await;
+        for job in [&ended, &stays] {
+            jobs.start(job.clone()).await;
+            w.ended(job).await;
+        }
+        let runs = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), keep).await;
+        jobs.start(runs.clone()).await;
+        noted_running(&w, &jobs, &runs, "up").await;
+        jobs.crash();
+        let copy = w.copied();
+        // One from before the hub kept a journal: none of it is noted.
+        std::fs::remove_file(w.dir.join("data/sandbox-job-journal.json")).unwrap();
+        let probation = w.sandboxed_again(&machine).await;
+        std::fs::remove_file(&gate).unwrap();
+        w.ended(&runs).await;
+        assert!(emptied(|| journal(&w).all()).await.is_empty());
+        for job in [&ended, &runs] {
+            probation.kept_destroyed(&w.row(job).await).await;
+        }
+        probation.crash();
+        w.rolled_back("r1", &copy);
+        for job in [&ended, &stays, &runs] {
+            let row = w.row(job).await;
+            assert!(row.sandbox_id.is_some() && !row.sandbox_destroyed, "the premise: {row:?}");
+        }
+
+        // The record taking nothing at first, it is said when it does.
+        w.record.freeze(true).await;
+        let _again = w.sandboxed_again_with(&machine, |jobs| *jobs.rollback_retry.lock().unwrap() = (Duration::from_millis(50), Duration::from_millis(100))).await;
+        w.record.freeze(false).await;
+        w.put_right("r1").await;
+        for (job, gone) in [(&ended, true), (&stays, false), (&runs, true)] {
+            let row = w.row(job).await;
+            assert_eq!((row.state, row.sandbox_id.is_some(), row.sandbox_destroyed), (JobState::Done, true, gone), "{row:?}");
+        }
+        assert!(lines(&plugin.join("destroyed")).is_empty(), "nothing is destroyed for it");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAX5DWVPWK6QFGC3R2FPV9BY: a job the copy put back has queued
+    /// that was stopped before any hub started it ends as stopped, by whom,
+    /// never as one the rollback lost.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_stopped_in_the_queue_before_a_rollback_stays_stopped() {
+        let mut w = World::new("rollback-stopped-queued").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let stopped = w.sandbox_job("echo never", json!({ "upload": false })).await;
+        let lost = w.sandbox_job("echo lost", json!({ "upload": false })).await;
+        let copy = w.copied();
+        w.member(Command::JobStop(pill_proto::command::OnJob { job: stopped.clone() })).await;
+        jobs.stopped_unstarted(&stopped).await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        assert_eq!(w.row(&stopped).await.state, JobState::Queued, "the premise");
+        let _again = w.sandboxed_again(&machine).await;
+        let row = w.row(&stopped).await;
+        assert_eq!(row.state, JobState::Stopped);
+        assert_eq!(row.log.as_deref(), Some("Stopped before a hub database rollback restored this job's record: stopped before it started by the member"));
+        let row = w.row(&lost).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(LOST_ROLLBACK)));
+        assert!(lines(&plugin.join("made")).is_empty(), "neither ran");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B2): one thread told of a rollback
+    /// and another not yet, as the record would not take it: at the next
+    /// start the other is told, of all its jobs, and the first not again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_thread_not_told_of_a_rollback_is_told_at_the_next_start_and_no_other_again() {
+        let mut w = World::new("rollback-half-told").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let (first, second) = (w.thread_on_the_node().await, w.thread_on_the_node().await);
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let copy = w.copied();
+        let mut undone = Vec::new();
+        for thread in [&first, &second] {
+            let job = w.sandbox_job_as(thread, thread, &format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            noted_running(&w, &jobs, &job, "up").await;
+            undone.push(job);
+        }
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let half = w.sandboxed_again_with(&machine, |jobs| *jobs.wake_refused.lock().unwrap() = Some(second.clone())).await;
+        let told = w.told_of_rollback(&first).await;
+        assert!(told.len() == 1 && told[0].contains(undone[0].as_str()), "{told:?}");
+        assert!(w.told_of_rollback(&second).await.is_empty() && !rollbacks(&w).reconciled("r1").unwrap());
+        assert_eq!(journal(&w).all().into_iter().map(|a| a.job).collect::<Vec<_>>(), [undone[1].to_string()], "kept for the one not told");
+        half.crash();
+
+        let _again = w.sandboxed_again(&machine).await;
+        assert_eq!(w.told_of_rollback(&first).await, told);
+        let told = w.told_of_rollback(&second).await;
+        assert!(told.len() == 1 && told[0].contains(undone[1].as_str()) && !told[0].contains(undone[0].as_str()), "{told:?}");
+        assert!(rollbacks(&w).reconciled("r1").unwrap() && journal(&w).all().is_empty());
+        std::fs::remove_file(&gate).unwrap();
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B3): a job that ended just before its
+    /// hub stopped, its note of how far it got not let go of yet, ends after
+    /// a rollback as it did: never reattached to, nor failed for files
+    /// handed over since.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_noted_still_that_ended_before_a_rollback_ends_as_it_did() {
+        use crate::sandboxes::{ActiveJob, ActivePhase};
+        let mut w = World::new("rollback-noted-ended").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let mut noted = Vec::new();
+        for keep in [false, true] {
+            let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": keep })).await;
+            jobs.start(job.clone()).await;
+            noted.push((noted_running(&w, &jobs, &job, "up").await, job));
+        }
+        jobs.crash();
+        let copy = w.copied();
+        let probation = w.sandboxed_again(&machine).await;
+        let (delivered, stopped) = (&noted[0], &noted[1]);
+        probation.stop(&stopped.1);
+        assert_eq!(w.ended(&stopped.1).await.state, JobState::Stopped);
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&delivered.1).await.state, JobState::Done);
+        assert!(emptied(|| journal(&w).all()).await.is_empty());
+        probation.crash();
+        // As they stood between the two.
+        journal(&w).put(ActiveJob { phase: ActivePhase::DeliveringPull, exited: Some(0), ..delivered.0.clone() });
+        journal(&w).put(stopped.0.clone());
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        ledger.add(crate::sandboxes::Leased { provider: stopped.0.provider_id.clone(), sandbox: stopped.0.sandbox_id.clone(), job: stopped.1.to_string(), doomed: false, kept: true });
+        w.rolled_back("r1", &copy);
+
+        let again = w.sandboxed_again(&machine).await;
+        assert!(again.inner().stops.is_empty(), "neither is reattached to");
+        let row = w.row(&delivered.1).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{row:?}");
+        let row = w.row(&stopped.1).await;
+        assert_eq!((row.state, row.sandbox_id.as_deref(), row.sandbox_destroyed), (JobState::Stopped, Some(stopped.0.sandbox_id.as_str()), false), "{row:?}");
+        assert!(row.log.unwrap_or_default().starts_with("Stopped before a hub database rollback"));
+        assert!(journal(&w).all().is_empty() && ledger.all().is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!lines(&plugin.join("destroyed")).contains(&stopped.0.sandbox_id), "the one it keeps is the member's");
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B4): a second rollback, to a copy
+    /// made before the first was put right, takes with it what was said for
+    /// the first: whoever waited on the jobs that one undid is told again,
+    /// under the second's name. A third, to a copy made after, tells nobody.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rollback_that_undoes_an_earlier_ones_wakes_sends_them_again() {
+        let mut w = World::new("rollback-twice").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        let copy = w.copied();
+        let undone = w.sandbox_job_as(&thread, &thread, "true", json!({ "upload": false })).await;
+        jobs.start(undone.clone()).await;
+        w.ended(&undone).await;
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        let copy = w.copied();
+        let first = w.sandboxed_again(&machine).await;
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains("`r1`") && told[0].contains(undone.as_str()), "{told:?}");
+        first.crash();
+
+        w.rolled_back("r2", &copy);
+        assert!(w.told_of_rollback(&thread).await.is_empty(), "the premise: gone with the record");
+        let second = w.sandboxed_again(&machine).await;
+        let told = w.told_of_rollback(&thread).await;
+        assert!(told.len() == 1 && told[0].contains("`r2`") && told[0].contains(undone.as_str()), "{told:?}");
+        second.crash();
+
+        let copy = w.copied();
+        w.rolled_back("r3", &copy);
+        let _third = w.sandboxed_again(&machine).await;
+        assert_eq!(w.told_of_rollback(&thread).await, told, "what was said is in that copy");
+        assert!(rollbacks(&w).reconciled("r3").unwrap());
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B6): a job the copy put back has
+    /// running on one provider, which went to another since, is said to run
+    /// on that one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_that_moved_provider_before_a_rollback_is_said_to_run_where_it_does() {
+        use pill_proto::sandbox_jobs::PlacementReason;
+        let mut w = World::new("rollback-moved").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        // Another provider, whose sandboxes are the first's.
+        std::fs::copy(plugin.join("pill-sandbox-mock"), plugin.join("pill-sandbox-second")).unwrap();
+        w.set("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.join("pill-sandbox-second"), "name": "Second", "fields": {}, "use_for_heavy_jobs": true })).await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        jobs.crash();
+        let copy = w.copied();
+        let providers = w.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers;
+        let other = providers.into_iter().find(|p| p.id.as_str() != noted.provider_id).unwrap().id;
+        // As it stands once it went there: its notes name that one alone.
+        journal(&w).update(job.as_str(), |a| a.provider_id = other.to_string());
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        ledger.remove(&noted.provider_id, &noted.sandbox_id);
+        ledger.add(crate::sandboxes::Leased { provider: other.to_string(), sandbox: noted.sandbox_id.clone(), job: job.to_string(), doomed: false, kept: true });
+        w.rolled_back("r1", &copy);
+        assert_eq!(w.row(&job).await.placement.unwrap().provider.as_str(), noted.provider_id, "the premise");
+        let again = w.sandboxed_again(&machine).await;
+        let placed = w.row(&job).await.placement.unwrap();
+        assert_eq!((placed.provider, placed.reason), (other, PlacementReason::Failover));
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&job).await.state, JobState::Done, "{}", all_text(&again, &job));
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (B7): what a job reattached to after a
+    /// rollback printed since the copy was made, which its output put back
+    /// has none of, is said to be missing, and what it prints after is not.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn output_lost_to_a_rollback_is_said_to_be_missing() {
+        let mut w = World::new("rollback-output-gap").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let gates = [w.dir.join("gate-1"), w.dir.join("gate-2")];
+        for gate in &gates {
+            std::fs::write(gate, "").unwrap();
+        }
+        let job = w.sandbox_job(&format!("echo first; {}; echo second; {}; echo third", held_while(&gates[0]), held_while(&gates[1])), json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        noted_running(&w, &jobs, &job, "first").await;
+        saved_all(&w, &jobs, &job).await;
+        jobs.crash();
+        let copy = w.copied();
+        let restored = JobOutputStore::open(&w.output_path()).unwrap().stands(job.as_str()).unwrap().unwrap().total_end;
+        let probation = w.sandboxed_again(&machine).await;
+        std::fs::remove_file(&gates[0]).unwrap();
+        said_line(&probation, &job, "second").await;
+        for _ in 0..400 {
+            if journal(&w).get(job.as_str()).unwrap().read.kept_end.is_some_and(|end| end > restored) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(journal(&w).get(job.as_str()).unwrap().read.kept_end.is_some_and(|end| end > restored), "the premise");
+        probation.crash();
+        w.rolled_back("r1", &copy);
+        let again = w.sandboxed_again(&machine).await;
+        std::fs::remove_file(&gates[1]).unwrap();
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+        let text = all_text(&again, &job);
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
+        assert!(at("first\n") < at(ROLLBACK_GAP_LINE) && at(ROLLBACK_GAP_LINE) < at("third\n") && !text.contains("second"), "{text}");
+        assert_eq!(text.matches(ROLLBACK_GAP_LINE).count(), 1);
+    }
+
+    #[cfg(unix)]
+    /// itm_01MAW89HFDECPTGX0K41F5E16Y (M2, M4): who is told of a job a
+    /// rollback undid, and what. Of one that ran for a thread across a
+    /// sealed wall, nothing; of one whose thread is gone too, how it stood
+    /// and never why; and nothing in an archived project's thread.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_thread_is_told_of_undone_jobs_only_what_it_may_know() {
+        let mut w = World::new("rollback-told-what").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let asker = w.thread_on_the_node().await;
+        let mut of = Vec::new();
+        let wall = w.made("compartment.create", json!({ "name": "S", "sealed": true })).await;
+        for name in ["Sealed", "Over"] {
+            let project = w.made("project.create", json!({ "name": name })).await;
+            if of.is_empty() {
+                w.set("project.set_compartment", json!({ "project": project, "compartment": wall })).await;
+            }
+            let thread = w.made("thread.create", json!({ "title": "Build", "project": project })).await;
+            of.push((project, ThreadId::parse(&thread).unwrap()));
+        }
+        w.set("project.archive", json!({ "project": of[1].0 })).await;
+        jobs.crash();
+        let copy = w.copied();
+        let gone: ThreadId = IdGen::new().id(9);
+        let at = w.clock.now();
+        let undone = |thread: &ThreadId, wakes: &ThreadId, ended: bool| {
+            let row: Job = serde_json::from_value(json!({ "id": IdGen::new().id::<JobId>(9), "thread": thread, "command": "true", "sandbox": {}, "state": "running", "at": at, "notify_on_end": true, "notify_thread": wakes, "rev": 1, "created_rev": 1 })).unwrap();
+            rollbacks(&w).note_started(&row, at);
+            if ended {
+                rollbacks(&w).note_ended(&row, JobState::Failed, Some(3), Some("in its own words"), false, None, at);
+            }
+            row.id
+        };
+        let own = undone(&asker, &asker, true);
+        let walled = undone(&of[0].1, &asker, true);
+        let orphaned = undone(&gone, &asker, true);
+        let archived = undone(&of[1].1, &of[1].1, true);
+        let setting_up = undone(&asker, &asker, false);
+        let provider = w.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.to_string();
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        ledger.add(crate::sandboxes::Leased { provider, sandbox: "sbx-setting-up".into(), job: setting_up.to_string(), doomed: false, kept: false });
+        w.rolled_back("r1", &copy);
+
+        let _again = w.sandboxed_again(&machine).await;
+        let told = w.told_of_rollback(&asker).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let line = |job: &JobId| told[0].lines().find(|line| line.contains(job.as_str())).map(str::to_owned);
+        assert_eq!(line(&own), Some(format!("- `{own}`: had already ended as failed (exit_code 3) before the rollback: in its own words")));
+        assert_eq!(line(&orphaned), Some(format!("- `{orphaned}`: had already ended as failed (exit_code 3) before the rollback")));
+        assert_eq!(line(&setting_up), Some(format!("- `{setting_up}`: was having its sandbox set up; stopped, and its sandbox cleaned up")));
+        assert_eq!((line(&walled), line(&archived)), (None, None));
+        for (_, thread) in &of {
+            assert!(w.queued(thread).await.is_empty());
+        }
+        assert!(rollbacks(&w).reconciled("r1").unwrap(), "nobody else is to be told");
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, ["sbx-setting-up"]);
+    }
+
+    /// Why a job ended is kept in what its row says of it after a rollback,
+    /// but where it says nothing more than its state does.
+    #[test]
+    fn an_end_before_a_rollback_keeps_why_it_ended() {
+        let ended = |state, reason: Option<&str>| rollback_ended_reason(&crate::sandboxes::JournaledJobEnd { state, exit_code: None, reason: reason.map(str::to_owned), sandbox_destroyed: false, ended_at_ms: 1 });
+        assert_eq!(ended(JobState::Failed, Some("It ran past its 60 s")), "Failed before a hub database rollback restored this job's record: It ran past its 60 s");
+        assert_eq!(ended(JobState::Failed, None), "Failed before a hub database rollback restored this job's record");
+        assert_eq!(ended(JobState::Stopped, Some("Stopped")), "Stopped before a hub database rollback restored this job's record");
+        assert!(ended(JobState::Done, None).contains("may be missing"));
+    }
+
     #[cfg(unix)]
     /// #39173 Review 1 P2-1: a sweep never takes a job this hub runs
     /// already for one a stopped hub left: its state, its archive on the
@@ -22344,6 +25259,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             git: None,
             read: Default::default(),
             exited: Some(0),
+            thread: None,
+            notify_thread: None,
+            created_at_ms: None,
         });
         jobs.sweep().await;
     }

@@ -30,16 +30,21 @@
 //!   (`content`), so another new card of the same title is not taken for it;
 //!   and one whose *Always* was carried out keeps which answer said it
 //!   (`always_given`), so an *Always* pressed again later, which turned
-//!   nothing on, is not taken for one that did.
+//!   nothing on, is not taken for one that did. One not used is held to the
+//!   link the member was asked about: a write that puts its card's link out,
+//!   moves its end later, or gives it a password of his, spends every other
+//!   about that card ([`Store::put_ending`]); so does the member's own
+//!   change in the app that moves its end sooner, or hides its preview
+//!   ([`Word::by_member`]).
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
 //!   said so ([`Word::yes_at`]), never when the agent took it up: that is
 //!   what tells a yes given after *Keep in-app only* from the one it
 //!   replaced. One kept is never put out by blanket approval, and what
-//!   else was asked about it opens nothing; where its link was off already
-//!   as that was carried out, what was asked by the time he said so
-//!   ([`Store::say_kept`]).
+//!   else was asked about it opens nothing; where the hub carries that out
+//!   from the answer itself, what was asked by the time he said so
+//!   ([`Word::kept_at`], [`Store::say_kept`]).
 //! - **Room, hub-wide.** The blobs cards name take at most
 //!   [`Store::blobs_most`] together, each blob counted once however many
 //!   cards name it. A write that would grow them past it first lets go of
@@ -55,7 +60,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pill_proto::cards::{Card, CardStatus, CardVisibility};
+use pill_proto::cards::{Card, CardOgMode, CardStatus, CardVisibility};
 use pill_proto::{AskId, CardId, Millis, ProjectId, ThreadId};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -173,10 +178,18 @@ pub struct Word<'a> {
     /// answer, in his own turn, or in the app. None where blanket approval
     /// opened it.
     pub yes_at: Option<Millis>,
+    /// When he said to keep the card this takes into Pill there: only what
+    /// was asked about it by then is spent with `approval`. None: as this is
+    /// written, and all of it is.
+    pub kept_at: Option<Millis>,
     /// Approvals whose asks were withdrawn as the link opened without them,
     /// spent with it. One spent already is no fault: another card of the
     /// same terms took it.
     pub over: &'a [AskId],
+    /// The member's own change, made in the app: an end it moves sooner, or
+    /// a preview it hides, is the member's newest word on it, which no older
+    /// yes undoes. Never so of an agent's change, whatever yes it goes on.
+    pub by_member: bool,
 }
 
 /// A card sent as a native app card on a line (PC-4): where, to whom,
@@ -208,6 +221,8 @@ pub enum PutError {
     Full { used: u64, most: u64 },
     /// The card's files were let go to make room, after it expired.
     Released,
+    /// A card kept in Pill ([`super::blocks::stays`]) was to be public.
+    StaysInPill,
     Store(String),
 }
 
@@ -218,6 +233,7 @@ impl std::fmt::Display for PutError {
             PutError::ApprovalUsed => f.write_str("that approval was used for a card already: an approval opens one card"),
             PutError::Full { used, most } => f.write_str(&full_words(*used, *most)),
             PutError::Released => f.write_str("this card expired and its files were let go to make room for newer cards: make a new card"),
+            PutError::StaysInPill => f.write_str(super::blocks::STAYS_FOR_MEMBER),
             PutError::Store(why) => f.write_str(why),
         }
     }
@@ -251,8 +267,10 @@ fn full_words(used: u64, most: u64) -> String {
 }
 
 /// Whether a card's row (`c`) has expired by `?2`: as [`Card::status`]
-/// says, an expiry at or before now. (One revoked keeps no files.)
-const EXPIRED: &str = "json_extract(c.body, '$.expires_at') <= ?2";
+/// says, an expiry at or before now. (One revoked keeps no files.) Null for
+/// a damaged row, whose expiry is not known: its files stay, and it keeps no
+/// other card's from being written.
+const EXPIRED: &str = "CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.expires_at') <= ?2 END";
 
 /// Bytes the blobs cards name take, each blob once.
 fn named_bytes(conn: &Connection) -> rusqlite::Result<u64> {
@@ -402,11 +420,46 @@ fn say(conn: &Connection, card: &CardId, word: &str, at: Millis) -> rusqlite::Re
 
 const SPEND: &str = "UPDATE card_approval SET used_by = ?1, password_hash = NULL, password_command = NULL WHERE used_by IS NULL AND";
 
-/// The member kept `card` in Pill: said so, and every other approval that
-/// asked about it is spent, answered or not, so none puts it out again.
-fn keep_in(conn: &Connection, card: &CardId, at: Millis) -> rusqlite::Result<()> {
+/// The member kept `card` in Pill at `at`: said so, and every other approval
+/// that asked about it by `asked_by` is spent, answered or not, so none of
+/// them puts it out again.
+fn keep_in(conn: &Connection, card: &CardId, at: Millis, asked_by: Millis) -> rusqlite::Result<()> {
     say(conn, card, KEPT, at)?;
-    conn.execute(&format!("{SPEND} card = ?1"), [card.as_str()]).map(|_| ())
+    conn.execute(&format!("{SPEND} card = ?1 AND created_at <= ?2"), params![card.as_str(), asked_by]).map(|_| ())
+}
+
+/// Whether a link's end `after` is later than `before` (none: it never ends).
+pub(crate) fn ends_later(before: Option<Millis>, after: Option<Millis>) -> bool {
+    before.is_some_and(|old| after.is_none_or(|new| new > old))
+}
+
+/// Whether a write of a card puts its link out, or leaves it out for longer.
+fn outlasts(before: &Card, after: &Card) -> bool {
+    after.visibility == CardVisibility::PublicLink && after.revoked_at.is_none() && (before.visibility != CardVisibility::PublicLink || ends_later(before.expires_at, after.expires_at))
+}
+
+/// Whether a card's link is out both before and after a write of it.
+fn stays_out(before: &Card, after: &Card) -> bool {
+    [before, after].iter().all(|card| card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none())
+}
+
+/// Whether a write of a card moves the end of its link, out before and after,
+/// sooner.
+fn cuts_short(before: &Card, after: &Card) -> bool {
+    stays_out(before, after) && ends_later(after.expires_at, before.expires_at)
+}
+
+/// Whether a write of a card hides the preview of its link, out before and
+/// after, that was shown.
+fn hides_preview(before: &Card, after: &Card) -> bool {
+    stays_out(before, after) && before.og_mode == CardOgMode::Rich && after.og_mode == CardOgMode::Minimal
+}
+
+/// Whether a write of a card gives it a password of the member's: its first,
+/// or another in place of the last (each hash has a salt of its own, so the
+/// same words set again count too), or the agent's made the member's as it is.
+fn sets_his_password(before: &Card, after: &Card) -> bool {
+    after.password_by_member && after.password_hash.is_some() && (!before.password_by_member || after.password_hash != before.password_hash)
 }
 
 /// The approvals where `cond` holds, oldest first, and who asked each.
@@ -529,11 +582,12 @@ impl Store {
 
     /// The cards with a native send on `channel` that shows an older version
     /// than the card has now: what changed, or was turned off, while the
-    /// line could not be told.
+    /// line could not be told. One whose row is damaged is left out till it
+    /// is mended.
     pub fn behind(&self, channel: &str) -> Result<Vec<CardId>, String> {
         let conn = self.conn();
         let mut stmt = conn
-            .prepare("SELECT DISTINCT s.card FROM card_send s JOIN card c ON c.id = s.card WHERE s.channel = ?1 AND s.version < json_extract(c.body, '$.version') ORDER BY s.card")
+            .prepare("SELECT DISTINCT s.card FROM card_send s JOIN card c ON c.id = s.card WHERE s.channel = ?1 AND s.version < CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.version') END ORDER BY s.card")
             .map_err(sql)?;
         let rows = stmt.query_map([channel], |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
         Ok(rows.iter().filter_map(|id| CardId::parse(id).ok()).collect())
@@ -557,6 +611,26 @@ impl Store {
 
     /// [`Store::put_checked`], on the member's `word`.
     pub fn put_over(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<Card, PutError> {
+        self.put_ending(card, expected, files, word).map(|(kept, _)| kept)
+    }
+
+    /// [`Store::put_over`], and the approvals it ended, with who asked each.
+    /// Where it puts the card's link out, moves its end later, or gives it a
+    /// password of the member's, or is the member's own change in the app that
+    /// moves its end sooner or hides its preview ([`Word::by_member`]), those
+    /// are all others about the card not used yet, answered or not: each was
+    /// asked while the link had another end, or another password, which their
+    /// terms do not always say, or while it showed the preview he has hidden
+    /// since, so none is ever used on this one. An agent's change that moves
+    /// the end sooner, or hides the preview, ends none. Spent, never
+    /// forgotten: *Keep in-app only* said on one later still takes the link
+    /// down.
+    pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
+        // Every way to a public link ends here: the last word on a card that
+        // has none, whoever asked and whatever was answered.
+        if card.visibility == CardVisibility::PublicLink && super::blocks::stays(&card.payload) {
+            return Err(PutError::StaysInPill);
+        }
         let mut conn = self.conn();
         let tx = writing(&mut conn)?;
         let before: Option<String> = tx.query_row("SELECT body FROM card WHERE id = ?1", [card.id.as_str()], |row| row.get(0)).optional()?;
@@ -598,7 +672,13 @@ impl Store {
                 }
             }
         } else if word.approval.is_some() {
-            keep_in(&tx, &kept.id, kept.updated_at)?;
+            let (at, asked_by) = word.kept_at.map_or((kept.updated_at, Millis::MAX), |at| (at, at));
+            keep_in(&tx, &kept.id, at, asked_by)?;
+        }
+        let mut ended = Vec::new();
+        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept) || (word.by_member && (cuts_short(before, &kept) || hides_preview(before, &kept)))) {
+            ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL", [kept.id.as_str()])?;
+            tx.execute(&format!("{SPEND} card = ?1"), [kept.id.as_str()])?;
         }
         let body = serde_json::to_string(&kept).map_err(|err| PutError::Store(err.to_string()))?;
         tx.execute(
@@ -630,7 +710,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(kept)
+        Ok((kept, ended))
     }
 
     /// Keeps an approval ask the gate raised. `card`: the card there is
@@ -657,14 +737,18 @@ impl Store {
 
     /// Every approval whose answer may still take a card's link down: one
     /// not spent that asked about a card there is already, and one spent on
-    /// a card whose link is out.
+    /// a card whose link is out. Whether the link of a card whose row is
+    /// damaged is out is not known: one spent on it is left out, and listed
+    /// again once the row is mended; one not spent is listed all the same,
+    /// and an answer that takes the link down waits for that
+    /// ([`Store::get_sure`]).
     pub fn asked_about_cards(&self) -> Result<Vec<AskId>, String> {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
                 "SELECT a.ask FROM card_approval a LEFT JOIN card c ON c.id = a.used_by
                  WHERE (a.used_by IS NULL AND a.card IS NOT NULL)
-                    OR (json_extract(c.body, '$.visibility') = 'public_link' AND json_extract(c.body, '$.revoked_at') IS NULL)
+                    OR CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.visibility') = 'public_link' AND json_extract(c.body, '$.revoked_at') IS NULL ELSE 0 END
                  ORDER BY a.created_at, a.ask",
             )
             .map_err(sql)?;
@@ -732,6 +816,11 @@ impl Store {
     /// The approvals about `card` not spent yet, and who asked each.
     pub fn unspent_about(&self, card: &CardId) -> Result<Vec<(AskId, ThreadId)>, String> {
         approvals_about(&self.conn(), "card = ?1 AND used_by IS NULL", [card.as_str()]).map_err(sql)
+    }
+
+    /// Those of [`Store::unspent_about`] asked by `at`.
+    pub fn unspent_by(&self, card: &CardId, at: Millis) -> Result<Vec<(AskId, ThreadId)>, String> {
+        approvals_about(&self.conn(), "card = ?1 AND used_by IS NULL AND created_at <= ?2", params![card.as_str(), at]).map_err(sql)
     }
 
     /// Keeps the password the member sets with an approval, in place of any
@@ -838,6 +927,21 @@ impl Store {
     pub fn get(&self, id: &CardId) -> Result<Option<Card>, String> {
         let body: Option<String> = self.conn().query_row("SELECT body FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
         Ok(body.and_then(Self::card_of))
+    }
+
+    /// The project of a card there is (none: of no project), as its row says
+    /// beside its body: told of one whose body is damaged too.
+    pub fn project_of(&self, id: &CardId) -> Result<Option<Option<ProjectId>>, String> {
+        let project: Option<Option<String>> = self.conn().query_row("SELECT project FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
+        project.map(|project| project.map(|project| ProjectId::parse(&project).map_err(|why| format!("{id}'s project is not read: {why}"))).transpose()).transpose()
+    }
+
+    /// [`Store::get`], where a card not found must be told from one whose row
+    /// is there but damaged: an error, so what is to be done on it is tried
+    /// again, never taken as done.
+    pub fn get_sure(&self, id: &CardId) -> Result<Option<Card>, String> {
+        let body: Option<String> = self.conn().query_row("SELECT body FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
+        body.map(|body| serde_json::from_str(&body).map_err(|why| format!("{id}'s row is damaged: {why}"))).transpose()
     }
 
     /// The card a link's token names.
@@ -1018,7 +1122,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::cards::{CardOgMode, CardPayload, CardTemplate};
+    use pill_proto::cards::{CardPayload, CardTemplate};
     use pill_proto::Actor;
 
     fn dir(name: &str) -> PathBuf {
@@ -1037,7 +1141,7 @@ mod tests {
             created_by: Actor::Hub,
             created_at: at,
             updated_at: at,
-            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None },
+            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() },
             visibility: CardVisibility::PublicLink,
             og_mode: CardOgMode::Rich,
             password_hash: None,
@@ -1091,7 +1195,7 @@ mod tests {
         store.put(&c, Some(&[])).unwrap();
         let mut a = c.clone();
         a.version = 2;
-        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         assert_eq!(store.put_checked(&a, Some(1), None, None).unwrap().version, 2);
         let mut b = c.clone();
         b.version = 2;
@@ -1153,7 +1257,7 @@ mod tests {
         // A write that does not grow what is kept goes ahead over the room.
         store.set_blobs_most(10);
         let mut renamed = store.get(&one.id).unwrap().unwrap();
-        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         store.put_checked(&renamed, Some(1), None, None).unwrap();
         with_files(&store, renamed, &[("index", bytes(b'a', 60))]).unwrap();
         let _ = std::fs::remove_dir_all(dir);
@@ -1469,6 +1573,149 @@ mod tests {
         store.put_over(&taken_in, Some(3), None, Word { approval: Some(&ask(3)), again: true, ..Word::default() }).unwrap();
         assert!(store.kept_in(&other.id).unwrap());
         assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(5), ask(7)], "none of a card in Pill");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Taken in on what he said at 20: what was asked about the card by then
+    /// is spent, what was asked since waits, and the word is dated then.
+    #[test]
+    fn a_link_taken_in_late_spends_only_what_was_asked_by_the_time_he_spoke() {
+        let dir = dir("kept-at");
+        let store = Store::open(&dir).unwrap();
+        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: true, keeps_expiry: false };
+        let out = card(1, None, 10);
+        store.put(&out, Some(&[])).unwrap();
+        for (n, at) in [(1, 11), (2, 20), (3, 21)] {
+            store.record_approval(&ask(n), &thread, "digest", &asked, Some(&out.id), None, at).unwrap();
+        }
+        assert_eq!(store.unspent_by(&out.id, 20).unwrap(), [(ask(1), thread.clone()), (ask(2), thread.clone())]);
+        let inside = Card { visibility: CardVisibility::InAppOnly, version: 2, updated_at: 90, ..out.clone() };
+        store.put_over(&inside, Some(1), None, Word { approval: Some(&ask(1)), again: true, kept_at: Some(20), ..Word::default() }).unwrap();
+        assert_eq!(store.spent_about(&out.id).unwrap(), [(ask(1), thread.clone()), (ask(2), thread.clone())]);
+        assert_eq!(store.unspent_about(&out.id).unwrap(), [(ask(3), thread.clone())]);
+        assert!(store.kept_since(&out.id, 19).unwrap() && !store.kept_since(&out.id, 20).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a write of a card ends of the approvals about it not used yet: all
+    /// of them as its link goes out, ends later or gets a password of the
+    /// member's, and as the member ends it sooner, or hides its preview, in
+    /// the app; none as an agent does, nor where nothing of that changes.
+    #[test]
+    fn a_write_ends_older_approvals_by_what_it_changes_and_who_makes_it() {
+        let dir = dir("ends");
+        let store = Store::open(&dir).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: true, keeps_expiry: false };
+        let ends = |at: Option<Millis>| Card { expires_at: at, ..card(1, None, 10) };
+        let guarded = |hash: &str, by_member: bool| Card { password_hash: Some(hash.into()), password_by_member: by_member, ..ends(Some(110)) };
+        let inside = Card { visibility: CardVisibility::InAppOnly, ..ends(Some(50)) };
+        let revoked = Card { revoked_at: Some(20), ..ends(Some(50)) };
+        let shown = ends(Some(110));
+        let hidden = Card { og_mode: CardOgMode::Minimal, ..ends(Some(110)) };
+        let cases = [
+            ("a sooner end", ends(Some(110)), ends(Some(50)), false, true),
+            ("an end where it had none", ends(None), ends(Some(50)), false, true),
+            ("the end it had", ends(Some(110)), ends(Some(110)), false, false),
+            ("none, as it had", ends(None), ends(None), false, false),
+            ("taken in, with a sooner end", ends(Some(110)), inside, false, false),
+            ("turned off, with a sooner end", ends(Some(110)), revoked, false, false),
+            ("a later end", ends(Some(50)), ends(Some(110)), true, true),
+            ("no end any more", ends(Some(50)), ends(None), true, true),
+            ("put out, to end sooner", Card { visibility: CardVisibility::InAppOnly, ..ends(Some(110)) }, ends(Some(50)), true, true),
+            ("the member's first password", ends(Some(110)), guarded("a", true), true, true),
+            ("another of the member's", guarded("a", true), guarded("b", true), true, true),
+            ("the agent's, made the member's as it is", guarded("a", false), guarded("a", true), true, true),
+            ("the member's, as it was", guarded("a", true), guarded("a", true), false, false),
+            ("another of the agent's", guarded("a", false), guarded("b", false), false, false),
+            ("its preview hidden", shown.clone(), hidden.clone(), false, true),
+            ("its preview shown again", hidden.clone(), shown.clone(), false, false),
+            ("its preview hidden, as it was", hidden.clone(), hidden.clone(), false, false),
+            ("taken in, its preview hidden", shown.clone(), Card { visibility: CardVisibility::InAppOnly, ..hidden.clone() }, false, false),
+            ("turned off, its preview hidden", shown, Card { revoked_at: Some(20), ..hidden }, false, false),
+        ];
+        let mut n = 0u8;
+        for (what, before, after, by_agent, by_member) in cases {
+            for (by_member, over) in [(false, by_agent), (true, by_member)] {
+                n += 1;
+                let id = CardId::parse(&format!("crd_01JD00000000000000000000{n:02}")).unwrap();
+                let ask = AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+                let as_card = |card: &Card, version: u32| Card { id: id.clone(), token: format!("token-of-card-number-{n:02}"), version, ..card.clone() };
+                store.put(&as_card(&before, 1), Some(&[])).unwrap();
+                store.record_approval(&ask, &thread, "digest", &asked, Some(&id), None, 11).unwrap();
+                let (_, ended) = store.put_ending(&as_card(&after, 2), Some(1), None, Word { by_member, ..Word::default() }).unwrap();
+                let expected = if over { vec![(ask, thread.clone())] } else { Vec::new() };
+                assert_eq!(ended, expected, "{what}, by the member: {by_member}");
+                assert_eq!(store.spent_about(&id).unwrap(), expected, "{what}, by the member: {by_member}: spent, never forgotten");
+                assert_eq!(store.unspent_about(&id).unwrap().is_empty(), over, "{what}, by the member: {by_member}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One damaged card's row is passed over, and mended it is listed again.
+    #[test]
+    fn a_damaged_card_keeps_no_other_approval_from_being_listed() {
+        let dir = dir("damaged");
+        let store = Store::open(&dir).unwrap();
+        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
+        for n in 1..=2 {
+            store.record_approval(&ask(n), &thread, "digest", &asked, None, None, i64::from(n)).unwrap();
+            store.put_checked(&card(n, None, 10), None, Some(&[]), Some(&ask(n))).unwrap();
+        }
+        // Not used yet: of a card there is, whatever its row says.
+        store.record_approval(&ask(3), &thread, "digest", &asked, Some(&card(1, None, 10).id), None, 3).unwrap();
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3)]);
+        let whole = serde_json::to_string(&card(1, None, 10)).unwrap();
+        for damaged in ["damaged", "", &whole[..whole.len() / 2]] {
+            store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![damaged, card(1, None, 10).id.as_str()]).unwrap();
+            assert_eq!(store.asked_about_cards().unwrap(), [ask(2), ask(3)], "{damaged:?}");
+        }
+        store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![whole, card(1, None, 10).id.as_str()]).unwrap();
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One damaged card's row keeps no other card's files from being kept,
+    /// no expired one's from being let go, and no line from being told what
+    /// it missed. Its own files stay: whether it expired is not known.
+    #[test]
+    fn a_damaged_card_holds_up_no_other_card() {
+        let dir = dir("damaged-files");
+        let clock = Arc::new(crate::clock::ManualClock::at(0));
+        let store = Store::open_with(&dir, clock.clone()).unwrap();
+        store.set_blobs_most(100);
+        // Both expired by 500; the damaged one unchanged the longest.
+        let (damaged, expired) = (card(1, None, 10), card(2, None, 20));
+        for (c, of) in [(&damaged, b'a'), (&expired, b'b')] {
+            with_files(&store, c.clone(), &[("index", bytes(of, 40))]).unwrap();
+            store.record_send(&CardSend { card: c.id.clone(), channel: "iMessage".into(), kind: "phone".into(), address: "+15550001".into(), provider_id: format!("p-{of}"), version: 0, at: 20 }).unwrap();
+        }
+        assert_eq!(store.behind("iMessage").unwrap(), [damaged.id.clone(), expired.id.clone()]);
+        clock.set(500);
+        let whole = serde_json::to_string(&damaged).unwrap();
+        let put = |body: &str| store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![body, damaged.id.as_str()]).unwrap();
+        let new = card(3, None, 500);
+        for body in ["damaged", "", &whole[..whole.len() / 2]] {
+            put(body);
+            assert_eq!(store.behind("iMessage").unwrap(), std::slice::from_ref(&expired.id), "{body:?}");
+            // The damaged card's 40 stay, the expired one's would go.
+            assert!(store.keep_for(&new.id, "index", &bytes(b'c', 61), "text/html", &mut Pending::default()).is_err(), "{body:?}");
+            store.keep_for(&new.id, "index", &bytes(b'c', 60), "text/html", &mut Pending::default()).unwrap();
+        }
+        with_files(&store, new.clone(), &[("index", bytes(b'c', 60))]).unwrap();
+        assert!(store.released(&expired.id).unwrap() && !store.released(&damaged.id).unwrap());
+        assert_eq!((store.files(&damaged.id).unwrap().len(), store.files(&new.id).unwrap().len()), (1, 1));
+        // Told from a card that is not there; mended, it is as it was.
+        assert!(store.get_sure(&damaged.id).unwrap_err().contains("damaged"));
+        assert_eq!(store.get_sure(&card(9, None, 0).id), Ok(None));
+        put(&whole);
+        assert_eq!(store.get_sure(&damaged.id).unwrap().unwrap(), damaged);
+        assert_eq!(store.behind("iMessage").unwrap(), [damaged.id.clone(), expired.id.clone()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

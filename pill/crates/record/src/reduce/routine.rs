@@ -209,6 +209,15 @@ fn check_in(
             if name.starts_with("outward.") {
                 return invalid(format!("a routine never runs on `{name}`: outward actions are read with `outward_list`"));
             }
+            // Nor by a device's coming and going, written as often as every
+            // few minutes for each one in use.
+            if name == EventKind::DeviceSeen.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only when a device was last connected"));
+            }
+            // Nor by a machine's, written as often.
+            if name == EventKind::NodeSeen.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only when a machine was last connected"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {
@@ -2046,6 +2055,11 @@ pub(crate) fn set_state(ctx: &mut Ctx, a: &OnRoutine, state: RoutineState, kind:
         if let Some(watch) = &mut row.watch {
             *watch = RoutineWatchHealth { updated_at: ctx.now, ..Default::default() };
         }
+    }
+    // In test, it is live no more: turned off from there, it reads as one
+    // that never ran (`hub::may_delegate_routine_placement`).
+    if state == RoutineState::Test {
+        row.since_on = 0;
     }
     if !matches!(state, RoutineState::On | RoutineState::Test) {
         // Off, what was folded into its next run is dropped.
@@ -3968,7 +3982,12 @@ fn end_run(ctx: &mut Ctx, a: &RunEnd, outcome: Option<RoutineRunOutcome>, counts
         }
         _ => {}
     }
-    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra {
+    // One started live that ends once its routine is in test never counts:
+    // the test began it over ([`set_state`]). Turned off from test before
+    // that run ends, it does: the run was live, none in test goes beside it,
+    // and a test run's result (`RunResult::Test`) never counts
+    // (`hub::may_delegate_routine_placement`).
+    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra && row.state != RoutineState::Test {
         row.since_on += 1;
     }
     let mut ended: Option<String> = None;
@@ -6107,7 +6126,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
         }
     };
     let send = ThreadText { thread: thread.clone(), text: message, mentions: Vec::new(), execution_target: None, draft: None };
-    if !matches!(super::run(ctx, &Command::ThreadSend(send))?, Output::Done) {
+    if !matches!(super::run(ctx, &Command::ThreadSend(send))?, Output::MessageQueued { .. }) {
         let named: Thread = ctx.need(thread.as_str())?;
         return Ok(Dispatched::said(format!("A test run: it would have said in {}: {}", thread_title(&named), gist(text))));
     }
@@ -6226,15 +6245,17 @@ fn to_task(
 fn maker(ctx: &Ctx, command: &str) -> R<Option<ThreadId>> {
     // A connection is checked on a machine: a program looked for there, an
     // MCP server started, a health probe run, and what they said kept on
-    // its row. None of it for a thread inside an Isolated VM, its running
-    // turn there whatever it is set to since. A calling thread the record does not have is left to what is looked up for it
-    // next (`connection_seen`, `thread_project`), which refuses it before
+    // its row. None of it for a thread held to an Isolated VM
+    // (`targets::caller_in_vm`): its running turn there, or its last, whatever
+    // it is set to since, or the thread it helps in one. A calling thread the
+    // record does not have is left to what is looked up for it next
+    // (`connection_seen`, `thread_project`), which refuses it before
     // anything is written, in words that tell it nothing.
     let caller = match &ctx.actor {
         Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
         _ => None,
     };
-    if caller.map(|row| super::targets::in_isolated_vm(ctx, &row)).transpose()?.unwrap_or(false) {
+    if caller.map(|row| super::targets::caller_in_vm(ctx, &row)).transpose()?.unwrap_or(false) {
         return not_allowed(format!("a thread inside an Isolated VM never sends `{command}`: a connection is checked on a machine outside the VM. Ask your project's Hive (or the member)"));
     }
     match &ctx.actor {
@@ -7316,11 +7337,16 @@ pub(crate) fn reshown_proposal(ctx: &mut Ctx, ask: &Ask, at: usize, routine: &Ro
     let by = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: asker });
     let shown = proposal_part(ctx, routine, Some(&ask.id));
     ctx.actor = by;
-    let (_, part) = shown?;
+    let (title, part) = shown?;
     let PartSpec::Change { after, .. } = part.spec else {
         return crate::ctx::invalid("only a proposed routine is shown again");
     };
-    Ok((after, part.blocks))
+    let project = match &routine.scope {
+        Scope::Project { project } => Some(project),
+        Scope::Workspace => None,
+    };
+    let blocks = super::setting::header_kept(ctx, ask, at, title, project, part.blocks)?;
+    Ok((after, blocks))
 }
 
 /// Whether two `when`s run the same program: a watcher's, if either has one.

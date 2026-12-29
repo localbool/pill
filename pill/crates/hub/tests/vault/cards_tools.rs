@@ -19,7 +19,7 @@
 use crate::common;
 
 use common::*;
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::command::*;
 use pill_proto::*;
 use serde_json::{json, Value};
@@ -302,7 +302,7 @@ async fn keep_in_app_only_on_a_loosening_takes_the_link_in() {
 }
 
 /// The card as the hub keeps it.
-fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
+pub(crate) fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
     let cards = pill_hub::cards::Cards::open(&s.hub.config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     cards.store().get(&CardId::parse(card).unwrap()).unwrap().unwrap()
 }
@@ -312,7 +312,7 @@ pub(crate) fn is_public(s: &Started, card: &str) -> bool {
 }
 
 /// Whether the approval was spent.
-async fn spent(s: &Started, ask: &str) -> bool {
+pub(crate) async fn spent(s: &Started, ask: &str) -> bool {
     app_read(s, &Actor::Member { member: s.owner.clone() }, "cards.approval", json!({ "ask": ask })).await.unwrap()["used"] == true
 }
 
@@ -604,9 +604,835 @@ async fn a_late_try_leaves_an_ask_made_since_the_agent_took_the_link_in() {
     }
 }
 
+/// #80465 Minor 2: a yes to a newer ask, not used yet as the hub's late try
+/// takes the link down: what was asked by the time the member spoke ends with
+/// it, that yes does not. The agent's call on it is never passed over in
+/// silence, and puts the card out as soon as it says to. So for *Keep in-app
+/// only*, and for a yes taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_try_leaves_a_newer_yes_not_used_yet() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-late-try-newer-yes", clock.clone()).await;
+    for undone in [false, true] {
+        let atlas = project(&s, if undone { "Undone" } else { "Kept" }).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let yes = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        clock.advance(1_000);
+        let older = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30 })).await;
+        let keep = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 60 })).await;
+        clock.advance(1_000);
+        let db = take_downs_refused(&s.hub.config);
+        if undone {
+            take_back(&s, &yes).await;
+        } else {
+            answer(&s, &keep, "in_app_only").await;
+        }
+        tried_and_failed(&s);
+        assert!(is_public(&s, &card), "the first try failed");
+        clock.advance(1_000);
+        let longer = json!({ "card": card, "no_expiry": true });
+        let newer = asked(&s, &worker, "card_update", longer.clone()).await;
+        answer(&s, &newer, "allow_once").await;
+        db.execute_batch("DROP TRIGGER refused").unwrap();
+        none_tried_again(&s);
+        assert!(!is_public(&s, &card), "down at a later try (undone: {undone})");
+        assert_eq!(ask_row(&s, &older).await.state, pill_proto::ask::AskState::Withdrawn, "asked before he spoke");
+        assert!(spent(&s, &older).await && !spent(&s, &newer).await, "undone: {undone}");
+        let down = kept_card(&s, &card).version;
+        let on_it = merge(longer, json!({ "approval": newer }));
+        let told = call(&s, &worker, "card_update", on_it.clone()).await.unwrap_err();
+        assert!(told.contains("is not used yet") && told.contains("`visibility: public_link`"), "{told}");
+        assert_eq!(kept_card(&s, &card).version, down, "nothing changed");
+        assert!(!spent(&s, &newer).await);
+        call(&s, &worker, "card_update", merge(on_it, json!({ "visibility": "public_link" }))).await.unwrap();
+        assert!(is_public(&s, &card) && spent(&s, &newer).await);
+        assert_eq!(kept_card(&s, &card).expires_at, None, "on the terms he allowed");
+    }
+}
+
+/// The card, *Payroll* and out, kept in Pill by a late try of the hub's, and
+/// an ask for `change` made meanwhile, which waits still.
+async fn asked_before_a_late_try(s: &Started, clock: &ManualClock, worker: &ThreadId, card: &str, change: &Value) -> String {
+    let keep = asked(s, worker, "card_update", json!({ "card": card, "no_expiry": true })).await;
+    clock.advance(1_000);
+    let db = take_downs_refused(&s.hub.config);
+    answer(s, &keep, "in_app_only").await;
+    tried_and_failed(s);
+    clock.advance(1_000);
+    let newer = asked(s, worker, "card_update", change.clone()).await;
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    none_tried_again(s);
+    assert!(!is_public(s, card) && !spent(s, &newer).await, "the premise");
+    newer
+}
+
+/// #81517 P2: a yes to a change of a link that keeps its end, shown to the
+/// member as ending in a day, puts no link out: the card was taken in and its
+/// end dropped since, with nobody asked. Named, it is refused; with a password
+/// of his on it, which the hub finds unnamed, he is asked anew, on terms that
+/// say when the link ends. So too where what he was asked cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_to_a_link_that_keeps_its_end_puts_no_link_out() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-kept-end", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let days = async |ask: &str| app_read(&s, &member, "cards.approval", json!({ "ask": ask })).await.unwrap()["terms"]["expires_in_days"].clone();
+    let (never, month) = (json!({ "no_expiry": true }), json!({ "expires_in_days": 30 }));
+    for (name, ends, guarded, unread) in [("Never", &never, false, false), ("Month", &month, false, false), ("Never, guarded", &never, true, false), ("Month, guarded", &month, true, false), ("Unread", &month, false, true), ("Unread, guarded", &month, true, true)] {
+        let atlas = project(&s, name).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let create = merge(merge(stat("Payroll"), json!({ "password": "hunter22" })), ends.clone());
+        let yes = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let change = json!({ "card": card, "clear_password": true });
+        let ask = asked(&s, &worker, "card_update", change.clone()).await;
+        // Sooner is nobody's to allow: it is what he is shown.
+        call(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 1 })).await.unwrap();
+        assert_eq!(days(&ask).await, 1, "{name}: the premise");
+        if guarded {
+            approve(&s, &ask, "allow_once", "open sesame").await.unwrap();
+        } else {
+            answer(&s, &ask, "allow_once").await;
+        }
+        if unread {
+            cards_db(&s.hub.config).execute("UPDATE card_approval SET asked = 'damaged' WHERE ask = ?1", [&ask]).unwrap();
+        }
+        for unasked in [json!({ "visibility": "in_app_only" }), json!({ "no_expiry": true })] {
+            call(&s, &worker, "card_update", merge(json!({ "card": card }), unasked)).await.unwrap();
+        }
+        let before = kept_card(&s, &card);
+        assert_eq!(before.expires_at, None, "{name}: the premise");
+        let out = merge(change, json!({ "visibility": "public_link" }));
+        let told = call(&s, &worker, "card_update", merge(out.clone(), json!({ "approval": ask }))).await.unwrap_err();
+        assert!(told.contains("puts no link out") && told.contains("no `approval`"), "{name}: {told}");
+        let anew = asked(&s, &worker, "card_update", out.clone()).await;
+        assert_ne!(anew, ask, "{name}");
+        assert_eq!(kept_card(&s, &card), before, "{name}: nothing changed");
+        // As he is told now, so the link ends.
+        assert_eq!(days(&anew).await, 7, "{name}");
+        answer(&s, &anew, "allow_once").await;
+        call(&s, &worker, "card_update", merge(out, json!({ "approval": anew }))).await.unwrap();
+        assert!(is_public(&s, &card) && spent(&s, &anew).await, "{name}");
+        assert_eq!(kept_card(&s, &card).expires_at, Some(T0 + 7 * 86_400_000), "{name}");
+    }
+}
+
+/// #82348 P2: a yes to a change of a link that keeps its end put none out, and
+/// the member was asked anew and allowed that. The older ask is in his Inbox
+/// still: changed to *Keep in-app only*, it takes the link down, whether or
+/// not he had set a password on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keep_in_app_only_on_a_yes_that_put_no_link_out_takes_the_newer_link_down() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-kept-end-keep-in", clock.clone()).await;
+    for (name, guarded) in [("Guarded", true), ("Plain", false)] {
+        let atlas = project(&s, name).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let yes = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let change = json!({ "card": card, "clear_password": true });
+        let older = asked(&s, &worker, "card_update", change.clone()).await;
+        if guarded {
+            approve(&s, &older, "allow_once", "open sesame").await.unwrap();
+        } else {
+            answer(&s, &older, "allow_once").await;
+        }
+        assert!(is_public(&s, &card), "{name}: the premise");
+
+        call(&s, &worker, "card_update", json!({ "card": card, "visibility": "in_app_only" })).await.unwrap();
+        clock.advance(ASKED_ANEW);
+        let out = merge(change, json!({ "visibility": "public_link" }));
+        let anew = asked(&s, &worker, "card_update", out.clone()).await;
+        assert_ne!(anew, older, "{name}");
+        assert!(!is_public(&s, &card), "{name}: nothing goes out while it waits");
+        if guarded {
+            assert!(spent(&s, &older).await, "{name}: it opens nothing any more");
+        }
+        answer(&s, &anew, "allow_once").await;
+        call(&s, &worker, "card_update", merge(out, json!({ "approval": anew }))).await.unwrap();
+        let before = kept_card(&s, &card);
+        assert!(is_public(&s, &card) && before.password_hash.is_none(), "{name}: as the newer yes allowed");
+
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+        let down = kept_card(&s, &card);
+        assert_eq!((down.version, down.revoked_at), (before.version + 1, None), "{name}");
+        assert!(down.password_epoch > before.password_epoch, "{name}: every unlock ended");
+        assert!(spent(&s, &older).await, "{name}");
+    }
+}
+
+/// Asked to take the member's own password off a link that was to end within
+/// days, he said yes, and the link was then put out, or given a later end, for
+/// a year without that yes: by blanket approval, by another yes, or by himself
+/// in the app. It takes no password off that link, named or found for the
+/// password he set with it; asked anew, he is told how long the link lasts.
+/// *Keep in-app only* said on it since still takes the link down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_its_link_is_put_out_or_given_a_later_end() {
+    const YEAR: i64 = 365 * 86_400_000;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-ends", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let days = async |ask: &str| app_read(&s, &member, "cards.approval", json!({ "ask": ask })).await.unwrap()["terms"]["expires_in_days"].clone();
+    // `dated`: the yes was to put the card out without it, for seven days.
+    for (by, dated) in [("blanket", false), ("another yes", false), ("the member", false), ("blanket", true), ("another yes", true), ("the member", true)] {
+        for guarded in [false, true] {
+            let name = format!("{by}, dated {dated}, guarded {guarded}");
+            let atlas = project(&s, &name).await;
+            let worker = thread(&s, Some(&atlas), "Worker").await;
+            let create = merge(stat("Payroll"), json!({ "expires_in_days": 1 }));
+            let first = asked(&s, &worker, "card_create", create.clone()).await;
+            approve(&s, &first, "allow_once", "open sesame").await.unwrap();
+            let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+            let card = made["card"]["id"].as_str().unwrap().to_owned();
+            let take_in = json!({ "card": card, "visibility": "in_app_only" });
+            let bare = json!({ "card": card, "clear_password": true });
+            if dated {
+                call(&s, &worker, "card_update", take_in.clone()).await.unwrap();
+            }
+            let older = asked(&s, &worker, "card_update", if dated { merge(bare.clone(), json!({ "visibility": "public_link" })) } else { bare.clone() }).await;
+            assert_eq!(days(&older).await, if dated { 7 } else { 1 }, "{name}: the premise");
+            if guarded {
+                approve(&s, &older, "allow_once", "another one").await.unwrap();
+            } else {
+                answer(&s, &older, "allow_once").await;
+            }
+
+            let year = json!({ "card": card, "visibility": "public_link", "expires_in_days": 365 });
+            match by {
+                "blanket" => {
+                    blanket(&s, &atlas).await;
+                    if !dated {
+                        call(&s, &worker, "card_update", take_in).await.unwrap();
+                    }
+                    let out = call(&s, &worker, "card_update", year).await.unwrap();
+                    assert!(out["note"].as_str().unwrap().contains(&older), "{name}: {out}");
+                }
+                "another yes" => {
+                    let longer = asked(&s, &worker, "card_update", year.clone()).await;
+                    answer(&s, &longer, "allow_once").await;
+                    let out = call(&s, &worker, "card_update", merge(year, json!({ "approval": longer }))).await.unwrap();
+                    assert!(out["note"].as_str().unwrap().contains(&older), "{name}: {out}");
+                }
+                _ => {
+                    app_read(&s, &member, "cards.share", json!({ "card": card, "expires_in_days": 365 })).await.unwrap();
+                }
+            }
+            let before = kept_card(&s, &card);
+            assert!(is_public(&s, &card) && before.expires_at == Some(clock.now() + YEAR), "{name}: the premise");
+            assert!(spent(&s, &older).await, "{name}");
+
+            let told = call(&s, &worker, "card_update", merge(bare.clone(), json!({ "approval": older }))).await.unwrap_err();
+            assert!(told.contains("opens nothing any more") && told.contains("without `approval`"), "{name}: {told}");
+            let anew = asked(&s, &worker, "card_update", bare.clone()).await;
+            assert_ne!(anew, older, "{name}");
+            assert_eq!(days(&anew).await, 365, "{name}: told as the link is now");
+            assert_eq!(kept_card(&s, &card), before, "{name}: nothing changed");
+            assert!(opens_with(&s, &card, "open sesame"), "{name}: his password still guards it");
+
+            clock.advance(1_000);
+            take_back(&s, &older).await;
+            answer(&s, &older, "in_app_only").await;
+            wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+            assert_eq!(kept_card(&s, &card).version, before.version + 1, "{name}");
+        }
+    }
+}
+
+/// What was asked about a card and waits still is withdrawn as its link is
+/// given a later end without it, and each thread that asked is told: the one
+/// whose change it was in its answer, any other by a message. An agent's change
+/// that leaves the link no longer out, and gives it no password of the
+/// member's, ends nothing; nor does the member's own that leaves its end be
+/// and hides nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asks_that_wait_are_withdrawn_as_their_link_is_given_a_later_end() {
+    use pill_proto::ask::AskState;
+    let s = start("cards-older-asks-end").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for shared in [false, true] {
+        let atlas = project(&s, if shared { "Shared" } else { "Allowed" }).await;
+        let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let first = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let own = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        let theirs = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        let longer = json!({ "card": card, "expires_in_days": 30 });
+        let yes = asked(&s, &worker, "card_update", longer.clone()).await;
+
+        for same in [json!({ "expires_in_days": 3 }), json!({ "data": { "value": 80 } }), json!({ "password": "agents-next" })] {
+            let out = call(&s, &worker, "card_update", merge(json!({ "card": card }), same)).await.unwrap();
+            assert!(!out.to_string().contains(&own), "{out}");
+        }
+        app_read(&s, &member, "cards.share", json!({ "card": card, "hide_preview_metadata": false })).await.unwrap();
+        for ask in [&own, &theirs, &yes] {
+            assert!(ask_row(&s, ask).await.state == AskState::Open && !spent(&s, ask).await, "it still waits for him");
+        }
+
+        if shared {
+            app_read(&s, &member, "cards.share", json!({ "card": card, "expires_in_days": 30 })).await.unwrap();
+            assert!(told_by_hub(&s, &worker, &own).await.text.contains("was withdrawn"));
+        } else {
+            answer(&s, &yes, "allow_once").await;
+            let out = call(&s, &worker, "card_update", merge(longer, json!({ "approval": yes }))).await.unwrap();
+            let note = out["note"].as_str().unwrap();
+            assert!(note.contains(&own) && !note.contains(&theirs), "{out}");
+        }
+        for ask in [&own, &theirs] {
+            assert!(ask_row(&s, ask).await.state == AskState::Withdrawn && spent(&s, ask).await, "shared: {shared}");
+        }
+        assert!(told_by_hub(&s, &peer, &theirs).await.text.contains("was withdrawn"));
+    }
+}
+
+/// *Always* on an ask about a card whose link another yes gave a later end:
+/// that ask opens nothing, and what he allowed the project stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_that_ends_with_its_link_still_counts_for_the_project() {
+    let s = start("cards-older-always").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    allowed_once(&s, &worker).await;
+    let card = kept_titled(&s, "Early");
+    let always = asked(&s, &worker, "card_update", json!({ "card": card, "no_expiry": true })).await;
+    let month = json!({ "card": card, "expires_in_days": 30 });
+    let yes = asked(&s, &worker, "card_update", month.clone()).await;
+    answer(&s, &always, "always").await;
+    answer(&s, &yes, "allow_once").await;
+    assert!(!blanket_on(&s, &atlas).await, "not used yet");
+    call(&s, &worker, "card_update", merge(month, json!({ "approval": yes }))).await.unwrap();
+    assert!(blanket_on(&s, &atlas).await && spent(&s, &always).await);
+    assert_eq!(kept_card(&s, &card).expires_at, Some(T0 + 30 * 86_400_000), "as the other allowed");
+    // Taken back, it is what blanket approval stood on.
+    take_back(&s, &always).await;
+    blanket_turns(&s, &atlas, false).await;
+    assert!(is_public(&s, &card), "it let no link out");
+}
+
+/// Asked to take the member's password off a link that is out, or to put
+/// another in its place, he said yes, and then set a new one before that yes
+/// was used: in the app, the link's end as it was or sooner, or with another
+/// yes. The older yes takes the new password off no more, named or found for
+/// the password he set with it, and an ask that waited is withdrawn. *Keep
+/// in-app only* said on it since still takes the link down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_the_member_sets_another_password() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-password", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for by in ["the app", "the app, a sooner end", "another yes"] {
+        for (clear, guarded) in [(true, false), (true, true), (false, false)] {
+            let name = format!("{by}, clear {clear}, guarded {guarded}");
+            let atlas = project(&s, &name).await;
+            let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+            let first = asked(&s, &worker, "card_create", stat("Payroll")).await;
+            approve(&s, &first, "allow_once", "open sesame").await.unwrap();
+            let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": first }))).await.unwrap();
+            let card = made["card"]["id"].as_str().unwrap().to_owned();
+            let bare = if clear { json!({ "card": card, "clear_password": true }) } else { json!({ "card": card, "password": "agents-own" }) };
+            let older = asked(&s, &worker, "card_update", bare.clone()).await;
+            if guarded {
+                approve(&s, &older, "allow_once", "another one").await.unwrap();
+            } else {
+                answer(&s, &older, "allow_once").await;
+            }
+            let waiting = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+            let end = kept_card(&s, &card).expires_at.unwrap();
+
+            match by {
+                "the app" => {
+                    app_read(&s, &member, "cards.share", json!({ "card": card, "password": "fresh words" })).await.unwrap();
+                }
+                "the app, a sooner end" => {
+                    app_read(&s, &member, "cards.share", json!({ "card": card, "password": "fresh words", "expires_in_days": 3 })).await.unwrap();
+                }
+                _ => {
+                    // On other terms than the older's, so it is another ask.
+                    let change = json!({ "card": card, "password": "agents-next", "hide_preview_metadata": !clear });
+                    let newer = asked(&s, &worker, "card_update", change.clone()).await;
+                    approve(&s, &newer, "allow_once", "fresh words").await.unwrap();
+                    let out = call(&s, &worker, "card_update", merge(change, json!({ "approval": newer }))).await.unwrap();
+                    assert!(out["note"].as_str().unwrap().contains(&older), "{name}: {out}");
+                }
+            }
+            let before = kept_card(&s, &card);
+            assert!(is_public(&s, &card) && before.expires_at.unwrap() <= end && opens_with(&s, &card, "fresh words"), "{name}: the premise");
+            assert!(spent(&s, &older).await && spent(&s, &waiting).await, "{name}");
+            assert!(ask_row(&s, &waiting).await.state == AskState::Withdrawn, "{name}");
+            assert!(told_by_hub(&s, &peer, &waiting).await.text.contains("was withdrawn"));
+
+            let told = call(&s, &worker, "card_update", merge(bare.clone(), json!({ "approval": older }))).await.unwrap_err();
+            assert!(told.contains("opens nothing any more") && told.contains("without `approval`"), "{name}: {told}");
+            let anew = asked(&s, &worker, "card_update", bare).await;
+            assert_ne!(anew, older, "{name}");
+            assert_eq!(kept_card(&s, &card), before, "{name}: his new password still guards it");
+
+            clock.advance(1_000);
+            take_back(&s, &older).await;
+            answer(&s, &older, "in_app_only").await;
+            wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+        }
+    }
+}
+
+/// Allowed to let a link last longer, an agent has not used that yes when the
+/// link is given a sooner end. By the member, in the app: the older yes undoes
+/// it no more, named or found for the password set with it, an ask that waited
+/// is withdrawn, and *Keep in-app only* said on that yes since still takes the
+/// link down. By the agent's own change: nothing ends, and the yes still opens
+/// what it allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_the_member_gives_the_link_a_sooner_end() {
+    use pill_proto::ask::AskState;
+    const DAY: i64 = 86_400_000;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-sooner", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let week = json!({ "expires_in_days": 7 });
+    let never = json!({ "no_expiry": true });
+    for (start, change, days) in [(&week, never.clone(), None), (&week, json!({ "expires_in_days": 30 }), Some(30)), (&never, merge(never.clone(), json!({ "clear_password": true })), None)] {
+        for (by_member, guarded) in [(true, false), (true, true), (false, false)] {
+            let name = format!("{start} to {change}, by the member {by_member}, guarded {guarded}");
+            let atlas = project(&s, "Atlas").await;
+            let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+            let create = merge(merge(stat("Payroll"), json!({ "password": "hunter22" })), start.clone());
+            let first = asked(&s, &worker, "card_create", create.clone()).await;
+            answer(&s, &first, "allow_once").await;
+            let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+            let card = made["card"]["id"].as_str().unwrap().to_owned();
+            let change = merge(json!({ "card": card }), change.clone());
+            let older = asked(&s, &worker, "card_update", change.clone()).await;
+            if guarded {
+                approve(&s, &older, "allow_once", "another one").await.unwrap();
+            } else {
+                answer(&s, &older, "allow_once").await;
+            }
+            let waiting = asked(&s, &peer, "card_update", json!({ "card": card, "clear_password": true })).await;
+
+            let sooner = json!({ "card": card, "expires_in_days": 1 });
+            if !by_member {
+                call(&s, &worker, "card_update", sooner).await.unwrap();
+                assert_eq!(kept_card(&s, &card).expires_at, Some(clock.now() + DAY), "{name}: the premise");
+                assert!(!spent(&s, &older).await && !spent(&s, &waiting).await, "{name}");
+                assert!(ask_row(&s, &waiting).await.state == AskState::Open, "{name}: it still waits");
+                call(&s, &worker, "card_update", merge(change, json!({ "approval": older }))).await.unwrap();
+                assert_eq!(kept_card(&s, &card).expires_at, days.map(|days| clock.now() + days * DAY), "{name}: as allowed");
+                continue;
+            }
+            app_read(&s, &member, "cards.share", sooner).await.unwrap();
+            let before = kept_card(&s, &card);
+            assert!(is_public(&s, &card) && before.expires_at == Some(clock.now() + DAY), "{name}: the premise");
+            assert!(spent(&s, &older).await && spent(&s, &waiting).await, "{name}");
+            assert!(ask_row(&s, &waiting).await.state == AskState::Withdrawn, "{name}");
+            assert!(told_by_hub(&s, &peer, &waiting).await.text.contains("was withdrawn"));
+
+            let told = call(&s, &worker, "card_update", merge(change.clone(), json!({ "approval": older }))).await.unwrap_err();
+            assert!(told.contains("opens nothing any more") && told.contains("without `approval`"), "{name}: {told}");
+            let anew = asked(&s, &worker, "card_update", change).await;
+            assert_ne!(anew, older, "{name}");
+            assert_eq!(kept_card(&s, &card), before, "{name}: it ends as the member said");
+
+            clock.advance(1_000);
+            take_back(&s, &older).await;
+            answer(&s, &older, "in_app_only").await;
+            wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+        }
+    }
+}
+
+/// Allowed a change while the link's preview was shown, an agent has not used
+/// that yes when the preview is hidden. By the member, in the app: the older
+/// yes shows it no more, named or found for the password set with it, an ask
+/// that waited is withdrawn, and *Keep in-app only* said on that yes since
+/// still takes the link down. By the agent's own change: nothing ends, and the
+/// yes still opens what it allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_the_member_hides_the_links_preview() {
+    use pill_proto::ask::AskState;
+    use pill_proto::cards::CardOgMode;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-preview", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for (by_member, guarded) in [(true, false), (true, true), (false, false)] {
+        let name = format!("by the member {by_member}, guarded {guarded}");
+        let atlas = project(&s, "Atlas").await;
+        let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let first = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: the premise");
+        let older = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        if guarded {
+            approve(&s, &older, "allow_once", "another one").await.unwrap();
+        } else {
+            answer(&s, &older, "allow_once").await;
+        }
+        let waiting = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        // The terms he said yes to, now that the preview is hidden.
+        let shows = json!({ "card": card, "clear_password": true, "hide_preview_metadata": false });
+
+        let hide = json!({ "card": card, "hide_preview_metadata": true });
+        if !by_member {
+            call(&s, &worker, "card_update", hide).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Minimal, "{name}: the premise");
+            assert!(!spent(&s, &older).await && !spent(&s, &waiting).await, "{name}");
+            assert!(ask_row(&s, &waiting).await.state == AskState::Open, "{name}: it still waits");
+            call(&s, &worker, "card_update", merge(shows, json!({ "approval": older }))).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: as allowed");
+            continue;
+        }
+        app_read(&s, &member, "cards.share", hide).await.unwrap();
+        let before = kept_card(&s, &card);
+        assert!(is_public(&s, &card) && before.og_mode == CardOgMode::Minimal, "{name}: the premise");
+        assert!(spent(&s, &older).await && spent(&s, &waiting).await, "{name}");
+        assert!(ask_row(&s, &waiting).await.state == AskState::Withdrawn, "{name}");
+        assert!(told_by_hub(&s, &peer, &waiting).await.text.contains("had its preview hidden"), "{name}");
+
+        // Not named, a yes with a password of his is looked for all the same.
+        if guarded {
+            let found = asked(&s, &worker, "card_update", shows.clone()).await;
+            assert_ne!(found, older, "{name}");
+            assert_eq!(kept_card(&s, &card), before, "{name}: found, it shows nothing");
+        }
+        let told = call(&s, &worker, "card_update", merge(shows.clone(), json!({ "approval": older }))).await.unwrap_err();
+        assert!(told.contains("opens nothing any more") && told.contains("had its preview hidden") && told.contains("without `approval`"), "{name}: {told}");
+        assert_eq!(kept_card(&s, &card), before, "{name}: its preview stays hidden");
+
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+    }
+}
+
+/// What is over with a card's change is told to the agent that asked, to ask
+/// again: never what the member said no to, nor what it withdrew itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_declined_or_withdrawn_is_never_offered_to_be_asked_again() {
+    let s = start("cards-older-declined").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+    let first = asked(&s, &worker, "card_create", create.clone()).await;
+    answer(&s, &first, "allow_once").await;
+    let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    let ask = async |change: Value| asked(&s, &worker, "card_update", merge(json!({ "card": card }), change)).await;
+    let declined = ask(json!({ "clear_password": true })).await;
+    let withdrawn = ask(json!({ "no_expiry": true })).await;
+    let waits = ask(json!({ "expires_in_days": 60 })).await;
+    let yes = ask(json!({ "expires_in_days": 30 })).await;
+    answer(&s, &declined, "decline").await;
+    apply(&s.hub, Actor::Thread { thread: worker.clone() }, "ask.withdraw", json!({ "ask": withdrawn, "note": "Not needed." })).await;
+    answer(&s, &yes, "allow_once").await;
+    heard().await;
+    assert!(!spent(&s, &declined).await && !spent(&s, &withdrawn).await, "the premise");
+
+    let out = call(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30, "approval": yes })).await.unwrap();
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains(&waits) && !note.contains(&declined) && !note.contains(&withdrawn), "{out}");
+    for ask in [&declined, &withdrawn, &waits] {
+        assert!(spent(&s, ask).await, "over all the same");
+    }
+}
+
+/// *Keep in-app only*, not carried out yet as another yes changes the card, is
+/// a no as well: never offered to be asked again. An ask whose row cannot be
+/// read is told as over all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_kept_in_app_is_never_offered_again_and_one_not_read_is_told() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-kept-unread", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+    let first = asked(&s, &worker, "card_create", create.clone()).await;
+    answer(&s, &first, "allow_once").await;
+    let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    let ask = async |change: Value| asked(&s, &worker, "card_update", merge(json!({ "card": card }), change)).await;
+    let keep = ask(json!({ "clear_password": true })).await;
+    let unread = ask(json!({ "no_expiry": true })).await;
+    let yes = ask(json!({ "expires_in_days": 30 })).await;
+    let cards = take_downs_refused(&s.hub.config);
+    answer(&s, &keep, "in_app_only").await;
+    tried_and_failed(&s);
+    clock.advance(1_000);
+    answer(&s, &yes, "allow_once").await;
+    assert!(!spent(&s, &keep).await && !spent(&s, &unread).await, "the premise");
+
+    let record = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+    record.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let row: String = record.query_row("SELECT body FROM r_ask WHERE id = ?1", [&unread], |row| row.get(0)).unwrap();
+    let write = |body: &str| assert_eq!(record.execute("UPDATE r_ask SET body = ?1 WHERE id = ?2", [body, &unread]).unwrap(), 1);
+    write("{}");
+    let id = AskId::parse(&unread).unwrap();
+    assert!(s.hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.is_err(), "the premise: not read");
+    let out = call(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30, "approval": yes })).await.unwrap();
+    write(&row);
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains(&unread) && !note.contains(&keep), "{out}");
+    assert!(spent(&s, &keep).await && spent(&s, &unread).await, "over all the same");
+    cards.execute_batch("DROP TRIGGER refused").unwrap();
+    none_tried_again(&s);
+    assert!(is_public(&s, &card), "the later yes stands");
+}
+
+/// *Keep in-app only* on one ask about a card while two others wait, and
+/// *Always* pressed on the second as the first is being withdrawn: it counts
+/// for the project, whether the hub or the agent's own call carried the answer
+/// out, and the card stays in Pill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_pressed_as_a_kept_cards_asks_are_withdrawn_counts() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-kept-always-late", clock.clone()).await;
+    let pause = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    for by_agent in [false, true] {
+        let atlas = project(&s, if by_agent { "By the agent" } else { "By the hub" }).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let first = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        // The hub's own tries are refused; the agent's call names another title.
+        let change = json!({ "card": card, "no_expiry": true, "title": "Pay" });
+        let keep = asked(&s, &worker, "card_update", change.clone()).await;
+        let one = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30 })).await;
+        // Asked later, so its turn to be withdrawn comes after the other's.
+        clock.advance(1_000);
+        let two = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 60 })).await;
+        let cards = take_downs_refused(&s.hub.config);
+        answer(&s, &keep, "in_app_only").await;
+        tried_and_failed(&s);
+
+        // The record's writer held off, so the first withdrawal waits in its
+        // queue, and the *Always* behind it.
+        let db = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let taking_in = by_agent.then(|| {
+            let (way, thread) = (s.hub.way.clone(), worker.clone());
+            let args = merge(change, json!({ "approval": keep }));
+            tokio::spawn(async move { pill_hub::cards::call(&way, &thread, "card_update", &args).await })
+        });
+        if !by_agent {
+            cards.execute_batch("DROP TRIGGER refused").unwrap();
+        }
+        let mut tries = 0;
+        while !spent(&s, &two).await {
+            tries += 1;
+            assert!(tries < 300, "by the agent {by_agent}: never taken in");
+            pause(10).await;
+        }
+        pause(200).await;
+        tokio::join!(answer(&s, &two, "always"), async {
+            pause(100).await;
+            db.execute_batch("ROLLBACK").unwrap();
+        });
+        blanket_turns(&s, &atlas, true).await;
+        if let Some(taking_in) = taking_in {
+            let (_, error) = taking_in.await.unwrap();
+            assert_eq!(error, None);
+            cards.execute_batch("DROP TRIGGER refused").unwrap();
+        }
+        none_tried_again(&s);
+        assert!(ask_row(&s, &one).await.state == AskState::Withdrawn, "by the agent {by_agent}");
+        assert!(!is_public(&s, &card) && blanket_on(&s, &atlas).await, "by the agent {by_agent}");
+    }
+}
+
+/// The member shares a card anew in the app while two asks about it wait, and
+/// answers the second *Always* as the first is being withdrawn: it counts for
+/// the project, whether or not his line drops meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_pressed_as_older_asks_are_withdrawn_counts_though_the_line_drops() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-always-late", clock.clone()).await;
+    let pause = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    for dropped in [false, true] {
+        let atlas = project(&s, if dropped { "Dropped" } else { "Stayed" }).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let first = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let one = asked(&s, &worker, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        // Asked later, so its turn to be withdrawn comes after the other's.
+        clock.advance(1_000);
+        let two = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 60 })).await;
+
+        // The record's writer held off, so the first withdrawal waits in its
+        // queue, and his answer behind it.
+        let db = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (way, actor) = (s.hub.way.clone(), Actor::Member { member: s.owner.clone() });
+        let args = json!({ "card": card, "expires_in_days": 30 });
+        let sharing = tokio::spawn(async move { pill_hub::cards::app::read(&way, &actor, "cards.share", args).await });
+        let mut tries = 0;
+        while !spent(&s, &two).await {
+            tries += 1;
+            assert!(tries < 300, "dropped {dropped}: never shared");
+            pause(10).await;
+        }
+        pause(200).await;
+        if dropped {
+            sharing.abort();
+        }
+        tokio::join!(answer(&s, &two, "always"), async {
+            pause(100).await;
+            db.execute_batch("ROLLBACK").unwrap();
+        });
+        blanket_turns(&s, &atlas, true).await;
+        assert!(ask_row(&s, &one).await.state == AskState::Withdrawn, "dropped {dropped}");
+        assert!(told_by_hub(&s, &worker, &one).await.text.contains("was withdrawn"));
+        assert_eq!(sharing.await.is_err(), dropped, "the premise");
+    }
+}
+
+/// *Keep in-app only* takes a card's link down though the project its row
+/// names is not read: only the project's blanket approval waits for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_not_read_never_keeps_a_link_out() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-project-damaged", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let ask = asked(&s, &worker, "card_create", stat("Plan")).await;
+    answer(&s, &ask, "always").await;
+    let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    assert!(blanket_on(&s, &atlas).await && is_public(&s, &card), "the premise");
+    assert_eq!(cards_db(&s.hub.config).execute("UPDATE card SET project = 'damaged' WHERE id = ?1", [&card]).unwrap(), 1);
+    clock.advance(1_000);
+    take_back(&s, &ask).await;
+    answer(&s, &ask, "in_app_only").await;
+    wait("the link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+    // The write that took it down names the project anew, for the next try.
+    blanket_turns(&s, &atlas, false).await;
+    none_tried_again(&s);
+}
+
+/// #82469 note 1: a yes with a password, changed to *Decline*, or taken back
+/// and given again without one, is over as the agent asks anew. The older ask
+/// is in his Inbox still: changed to *Keep in-app only*, it takes down the
+/// link the newer yes changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keep_in_app_only_on_a_yes_whose_password_went_takes_the_newer_link_down() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-password-went-keep-in", clock.clone()).await;
+    for then in ["decline", "allow_once"] {
+        let atlas = project(&s, then).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let yes = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let change = json!({ "card": card, "clear_password": true });
+        let older = asked(&s, &worker, "card_update", change.clone()).await;
+        approve(&s, &older, "allow_once", "open sesame").await.unwrap();
+        take_back(&s, &older).await;
+        answer(&s, &older, then).await;
+        clock.advance(ASKED_ANEW);
+        let anew = asked(&s, &worker, "card_update", change.clone()).await;
+        assert_ne!(anew, older, "{then}");
+        assert!(spent(&s, &older).await, "{then}: over");
+        answer(&s, &anew, "allow_once").await;
+        call(&s, &worker, "card_update", merge(change, json!({ "approval": anew }))).await.unwrap();
+        assert!(is_public(&s, &card) && kept_card(&s, &card).password_hash.is_none(), "{then}: as the newer yes allowed");
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{then}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+    }
+}
+
+/// An *Always* taken back while its card's row is damaged turns the project's
+/// blanket approval off at once: only that card's link waits to be mended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_taken_back_on_a_damaged_card_turns_blanket_approval_off() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-always-damaged", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let ask = asked(&s, &worker, "card_create", stat("Plan")).await;
+    answer(&s, &ask, "always").await;
+    let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    assert!(blanket_on(&s, &atlas).await);
+    let db = cards_db(&s.hub.config);
+    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card WHERE id = '{card}'; UPDATE card SET body = 'damaged' WHERE id = '{card}'")).unwrap();
+    clock.advance(1_000);
+    take_back(&s, &ask).await;
+    blanket_turns(&s, &atlas, false).await;
+    tried_and_failed(&s);
+    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) WHERE id = '{card}'")).unwrap();
+    none_tried_again(&s);
+    assert!(!is_public(&s, &card), "down once it is mended");
+}
+
+/// A yes not used yet to change the member's own password, on a card kept in
+/// Pill since: the agent is told to ask anew for the link, which ends that
+/// change, not that the password is the member's alone, which it is told with
+/// no such yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_to_change_the_members_password_is_not_passed_over_in_pill() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-late-members-password", clock.clone()).await;
+    for change in [json!({ "clear_password": true }), json!({ "password": "agents-own" })] {
+        let atlas = project(&s, "Atlas").await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let yes = asked(&s, &worker, "card_create", stat("Payroll")).await;
+        approve(&s, &yes, "allow_once", "open sesame").await.unwrap();
+        let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        clock.advance(1_000);
+        let change = merge(json!({ "card": card }), change);
+        let newer = asked_before_a_late_try(&s, &clock, &worker, &card, &change).await;
+        answer(&s, &newer, "allow_once").await;
+        let on_it = merge(change.clone(), json!({ "approval": newer }));
+        let told = call(&s, &worker, "card_update", on_it.clone()).await.unwrap_err();
+        assert!(told.contains("is not used yet") && told.contains("`visibility: public_link` and no `approval`"), "{told}");
+        for without in [change.clone(), merge(on_it.clone(), json!({ "visibility": "in_app_only" }))] {
+            let told = call(&s, &worker, "card_update", without).await.unwrap_err();
+            assert!(told.contains("only the member changes it"), "{told}");
+        }
+        assert!(opens_with(&s, &card, "open sesame") && !spent(&s, &newer).await, "nothing changed");
+        // As it was told to.
+        let out = merge(change, json!({ "visibility": "public_link" }));
+        let anew = asked(&s, &worker, "card_update", out.clone()).await;
+        assert_ne!(anew, newer);
+        answer(&s, &anew, "allow_once").await;
+        call(&s, &worker, "card_update", merge(out, json!({ "approval": anew }))).await.unwrap();
+        assert!(is_public(&s, &card) && !opens_with(&s, &card, "open sesame"));
+    }
+}
+
 /// #79709 Minor 3: an *Always* whose place among those blanket approval
-/// stands on could not be told as it turned it on is looked at again, with no
-/// other answer to set that off: taken back meanwhile, it goes off.
+/// stands on could not be told as it turned it on is to be looked at again,
+/// by a try of its own, before any other answer sets one off. Taken back
+/// meanwhile, that answer's own try fails too and waits beside it: once both
+/// are carried out, neither the link nor blanket approval is left on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_always_not_checked_as_it_was_kept_is_checked_again() {
     let s = start("cards-always-unchecked").await;
@@ -629,10 +1455,10 @@ async fn an_always_not_checked_as_it_was_kept_is_checked_again() {
     .unwrap();
     let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
     let card = made["card"]["id"].as_str().unwrap().to_owned();
-    tried_and_failed(&s);
+    assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 1, "its own, with no answer heard since");
     assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await, "made, and turned on");
     take_back(&s, &ask).await;
-    heard().await;
+    wait("the answer's own try, beside it", SOON, || (pill_hub::cards::tries_waiting(&s.hub.way) == 2).then_some(()));
     assert!(is_public(&s, &card) && blanket_on(&s, &atlas).await, "nothing carried out yet");
     db.execute_batch(&format!("DROP TRIGGER unread; UPDATE card_approval SET used_by = CAST(used_by AS TEXT) WHERE ask = '{ask}'; UPDATE card_approval SET always_given = NULL WHERE ask = '{early}'")).unwrap();
     none_tried_again(&s);
@@ -1060,8 +1886,9 @@ fn kept_titled(s: &Started, title: &str) -> String {
 }
 
 /// #59442 M5: an older yes that decides a share withdraws a newer ask for
-/// the same share that still waits, named or not, and the agent is told; one
-/// for other terms still waits.
+/// the same share that still waits, named or not, and the agent is told. One
+/// for other terms still waits where the card is new, and ends with the rest
+/// where it is of the card whose link went out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_yes_leaves_no_newer_ask_for_the_same_share() {
     use pill_proto::ask::AskState;
@@ -1083,7 +1910,12 @@ async fn an_older_yes_leaves_no_newer_ask_for_the_same_share() {
         assert!(made["note"].as_str().unwrap().contains("was withdrawn"), "{made}");
         assert_eq!(ask_row(&s, &newer).await.state, AskState::Withdrawn, "{tool}");
         assert!(spent(&s, &newer).await, "{tool}: it opens nothing");
-        assert_eq!(ask_row(&s, &other).await.state, AskState::Open, "{tool}: other terms");
+        // On other terms: of a new card, maybe another's, so it waits still. Of
+        // the card there is, it was asked before this link was out, and ends.
+        let of_the_card = tool == "card_update";
+        assert_eq!(ask_row(&s, &other).await.state, if of_the_card { AskState::Withdrawn } else { AskState::Open }, "{tool}: other terms");
+        assert_eq!(spent(&s, &other).await, of_the_card, "{tool}: other terms");
+        assert_eq!(made["note"].as_str().unwrap().contains(other.as_str()), of_the_card, "{tool}: told of it: {made}");
     }
 }
 
@@ -1731,19 +2563,18 @@ async fn stopped_with_blanket_left_on(s: Started, project: &ProjectId, worker: &
 }
 
 /// #79709 Minor 1: a hub that starts while the approvals about cards cannot
-/// be listed (one damaged card, of any project) turns off a blanket approval
-/// taken back all the same, and lists them again later.
+/// be listed (one whose id is not read, of any project) turns off a blanket
+/// approval taken back all the same, and lists them again later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blanket_approval_taken_back_goes_off_at_a_start_that_cannot_list_the_approvals() {
     let clock = std::sync::Arc::new(ManualClock::at(T0));
     let s = start_on("cards-start-unlisted", clock.clone()).await;
     let (atlas, borealis) = (project(&s, "Atlas").await, project(&s, "Borealis").await);
     let (worker, other) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&borealis), "Other").await);
-    let damaged = allowed_once(&s, &other).await;
+    let unread = allowed_once(&s, &other).await;
     let (_scratch, config, owner, card) = stopped_with_blanket_left_on(s, &atlas, &worker).await;
     let db = cards_db(&config);
-    let of_damaged = format!("WHERE id = (SELECT used_by FROM card_approval WHERE ask = '{damaged}')");
-    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card {of_damaged}; UPDATE card SET body = 'damaged' {of_damaged}")).unwrap();
+    assert_eq!(db.execute("UPDATE card_approval SET ask = CAST(ask AS BLOB) WHERE ask = ?1", [&unread]).unwrap(), 1);
     let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, clock.clone()).unwrap();
     assert!(cards.store().asked_about_cards().is_err() && cards.store().always_in(Some(&atlas)).is_ok(), "the premise");
     drop(cards);
@@ -1752,9 +2583,74 @@ async fn blanket_approval_taken_back_goes_off_at_a_start_that_cannot_list_the_ap
     blanket_turns(&s, &atlas, false).await;
     tried_and_failed(&s);
     assert!(is_public(&s, &card), "its link waits for the list");
-    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) {of_damaged}")).unwrap();
+    db.execute_batch("UPDATE card_approval SET ask = CAST(ask AS TEXT) WHERE typeof(ask) = 'blob'").unwrap();
     none_tried_again(&s);
     assert!(!is_public(&s, &card));
+}
+
+/// #80465 Minor 1: one damaged card, of any project, holds up no other's
+/// answer: what the hub missed while it was stopped is carried out at its
+/// start, with nothing left to try again. Mended, that card is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_card_holds_up_no_other_answer_at_a_start() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-start-damaged", clock.clone()).await;
+    let (atlas, borealis) = (project(&s, "Atlas").await, project(&s, "Borealis").await);
+    let (worker, other) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&borealis), "Other").await);
+    allowed_once(&s, &other).await;
+    let early = kept_titled(&s, "Early");
+    let (_scratch, config, owner, card) = stopped_with_blanket_left_on(s, &atlas, &worker).await;
+    let db = cards_db(&config);
+    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card WHERE id = '{early}'; UPDATE card SET body = 'damaged' WHERE id = '{early}'")).unwrap();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let s = Started { _scratch, hub, owner };
+    blanket_turns(&s, &atlas, false).await;
+    wait("the link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+    heard().await;
+    // Nor any other card, made or changed meanwhile.
+    call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": 1 } })).await.unwrap();
+    assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 0, "nothing left to try again");
+    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) WHERE id = '{early}'")).unwrap();
+    assert!(is_public(&s, &early), "what he allowed stands");
+}
+
+/// *Keep in-app only* on a card whose row is damaged as the hub starts: the
+/// answer is not spent on it, and once the row is mended, with the link out
+/// still, a later try takes the link down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keep_in_app_only_on_a_damaged_card_is_carried_out_once_it_is_mended() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-start-damaged-kept", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    allowed_once(&s, &worker).await;
+    let card = kept_titled(&s, "Early");
+    clock.advance(1_000);
+    let ask = asked(&s, &worker, "card_update", json!({ "card": card, "no_expiry": true })).await;
+    // Answered while no approval is kept for the ask: heard, and nothing done.
+    let db = cards_db(&s.hub.config);
+    db.execute_batch("CREATE TABLE aside AS SELECT * FROM card_approval; DELETE FROM card_approval").unwrap();
+    clock.advance(1_000);
+    answer(&s, &ask, "in_app_only").await;
+    heard().await;
+    assert_eq!(pill_hub::cards::tries_waiting(&s.hub.way), 0);
+    let Started { _scratch, hub, owner } = s;
+    let config = (*hub.config).clone();
+    hub.stop().await;
+    db.execute_batch(&format!(
+        "INSERT INTO card_approval SELECT * FROM aside; DROP TABLE aside;
+         CREATE TABLE whole AS SELECT body FROM card WHERE id = '{card}'; UPDATE card SET body = 'damaged' WHERE id = '{card}'"
+    ))
+    .unwrap();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let s = Started { _scratch, hub, owner };
+    tried_and_failed(&s);
+    let unspent: bool = db.query_row("SELECT used_by IS NULL FROM card_approval WHERE ask = ?1", [&ask], |row| row.get(0)).unwrap();
+    assert!(unspent, "his answer is not carried out yet");
+    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) WHERE id = '{card}'")).unwrap();
+    assert!(is_public(&s, &card), "the premise: mended, its link is out still");
+    none_tried_again(&s);
+    assert!(!is_public(&s, &card) && spent(&s, &ask).await);
 }
 
 /// #79709 Minor 2: while a project's blanket approval cannot be turned off,
@@ -1955,10 +2851,60 @@ async fn a_schema_that_refuses_its_cards_actions_is_refused_and_can_be_replaced(
     assert!(refused.contains("`action_schema` refuses `vote`"), "{refused}");
     call(&s, &worker, "card_update", change(json!({ "action_schema": {} }))).await.unwrap();
     app_read(&s, &member, "cards.action", press(json!({ "action": "vote", "choice": "maybe" }))).await.unwrap();
-    // A card of another kind has none to change.
-    let stat = call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": "71 kg" } })).await.unwrap();
-    let refused = call(&s, &worker, "card_update", json!({ "card": stat["card"]["id"], "action_schema": {} })).await.unwrap_err();
-    assert!(refused.contains("a structured card changes by"), "{refused}");
+    // A preview has none to change.
+    let table = call(&s, &worker, "card_create", json!({ "title": "Q3", "preview": "data", "source": { "kind": "inline", "data": { "rows": [[1]] } } })).await.unwrap();
+    let refused = call(&s, &worker, "card_update", json!({ "card": table["card"]["id"], "action_schema": {} })).await.unwrap_err();
+    assert!(refused.contains("a preview changes by"), "{refused}");
+}
+
+/// Cards v2 V3: a structured card declares `actions` and an `action_schema`
+/// by the very rules a mini-app does, as it is made and as it changes, and a
+/// visitor's press on its link takes those alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structured_card_declares_its_actions_as_a_mini_app_does() {
+    let s = start("cards-structured-actions").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    apply(&s.hub, member.clone(), "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    let public = json!({ "visibility": "public_link" });
+    let vote = json!({ "type": "object", "properties": { "action": { "const": "vote" } }, "additionalProperties": false });
+    let many: Vec<String> = (0..33).map(|n| format!("a{n}")).collect();
+    let bad = [
+        (json!({ "actions": ["not a name"] }), "each of `actions` is a name"),
+        (json!({ "actions": ["vote", "vote"] }), "names `vote` twice"),
+        (json!({ "actions": many }), "at most 32 `actions`"),
+        (json!({ "action_schema": { "type": "strnig" } }), "not a JSON Schema the hub can check"),
+        (json!({ "action_schema": { "$ref": "https://example.com/s.json" } }), "each `$ref` in it names a part of it"),
+        (json!({ "actions": ["pay"], "action_schema": vote }), "`action_schema` refuses `pay`"),
+    ];
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_create", merge(stat("Weight"), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    let note = |answer: &Value| answer["note"].as_str().unwrap_or_default().contains("declares no `actions`");
+    // One that only shows something is made as ever, and takes nothing.
+    let shown = call(&s, &worker, "card_create", merge(stat("Weight"), public.clone())).await.unwrap();
+    let id = shown["card"]["id"].as_str().unwrap().to_owned();
+    assert!(!note(&shown), "{shown}");
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_update", merge(json!({ "card": id }), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    assert_eq!(kept_card(&s, &id).version, 1, "the refused ones changed nothing");
+    // Given some, it takes those; given none again, nothing.
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": ["vote"], "action_schema": vote })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 202);
+    app_read(&s, &member, "cards.action", json!({ "card": id, "payload": { "action": "vote", "more": 1 } })).await.unwrap_err();
+    let told = told_by_hub(&s, &worker, "Card actions").await;
+    assert_eq!(told.directed_by, None, "on nobody's word");
+    assert!(told.text.contains("untrusted data from outside") && told.text.contains("\"action\":\"vote\""), "{}", told.text);
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": [] })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    // Made to be pressed, yet declaring none: said as its link is made.
+    let vain = call(&s, &worker, "card_create", merge(merge(stat("Weight"), public), json!({ "action_schema": vote }))).await.unwrap();
+    assert!(note(&vain), "{vain}");
 }
 
 /// SEC-7C: a schema whose `$ref`s fan out, 2^30 errors from 2 KB, is refused
@@ -2587,7 +3533,7 @@ async fn an_agent_changes_a_members_password_only_with_a_yes() {
 
 /// The thread's turn made the member's own: a message of the member's, its
 /// turn running on a paired machine (as `agent_parity` starts one).
-async fn members_turn(s: &Started, thread: &ThreadId) {
+pub(crate) async fn members_turn(s: &Started, thread: &ThreadId) {
     let mut member = Client::connect(&s.hub.config.socket, json!({ "kind": "member", "member": s.owner.to_string(), "key": s.hub.keys.local_key() }));
     member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
     member.done("thread.send", json!({ "thread": thread, "text": "Go ahead" }));
@@ -2917,7 +3863,7 @@ async fn contact_thread(s: &Started, name: &str, phone: &str, tier: Tier) -> (Co
     s.hub.record.apply(Envelope::new(format!("hi-{name}"), Actor::Hub, Command::HubChannelReceived(hello))).await.unwrap();
     let from = phone.to_owned();
     let request = s.hub.record.read(move |store| Ok(store.all::<AssistantRequest>()?.into_iter().find(|r| r.from.address == from).unwrap().id)).await.unwrap();
-    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
     s.hub.record.apply(Envelope::new(format!("approve-{name}"), me, Command::AssistantContactApprove(approve))).await.unwrap();
     let who = name.to_owned();
     s.hub
@@ -3058,9 +4004,20 @@ async fn a_contacts_public_cards_are_its_own_permission_never_the_blankets() {
     let inside = call(&s, &trusted, "card_create", json!({ "title": "Height", "template": "stat", "data": { "value": 180 } })).await.unwrap();
     assert_eq!(inside["card"]["visibility"], "in_app_only");
     // Back on: public again.
-    apply(&s.hub, me, "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
     let again = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
     assert_eq!(again["card"]["visibility"], "public_link", "{again}");
+    // Each turn is in Noor's Changes, and its undo is what the next card goes by.
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": false })).await;
+    assert_eq!(call(&s, &trusted, "card_create", stat("Height")).await.unwrap_err(), pill_hub::cards::CONTACT_PUBLIC_REFUSED);
+    let about = noor.to_string();
+    let changes = s.hub.record.read(move |store| Ok(store.all::<AuditEntry>()?.into_iter().filter(|e| e.command == "contact.update" && e.subject.id == about).collect::<Vec<_>>())).await.unwrap();
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    let off = changes.into_iter().max_by_key(|e| e.created_rev).unwrap();
+    assert_eq!(off.summary, "Noor: sharing public pill.link cards turned off");
+    apply(&s.hub, me, "assistant.audit.undo", json!({ "entry": off.id })).await;
+    let undone = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
+    assert_eq!(undone["card"]["visibility"], "public_link", "{undone}");
 }
 
 /// #56268 Minor-1: an approval the member gave a password and then declined,

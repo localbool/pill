@@ -54,6 +54,9 @@
 .aop .aop-r{display:inline-block;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);font:var(--u-t-small);line-height:20px;color:var(--u-text);white-space:nowrap}
 .aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{background:color-mix(in srgb,var(--u-text) 8%,var(--step))}
 .aop .aop-c{font:var(--u-t-ui);color:var(--u-text-2);text-wrap:pretty;overflow-wrap:anywhere}
+/* An option's name and what it leads to each read their own way, whichever way the page does (an English one keeps its
+   full stop at its right, an Arabic one at its left), on the row's start edge by `match-parent`. Words alone: no uneven room of their own, whose sides WebKit would swap. */
+.aop :is(.aop-l>b,.aop-c){unicode-bidi:plaintext;text-align:-webkit-match-parent;text-align:match-parent}
 /* Answer in words, in Quick view: its field under its row, where the option's words start. */
 .aop .aop-f{display:grid;margin:4px 0 4px 40px;min-width:0}
 .aop .aop-f>textarea{display:block;width:100%;min-height:44px;margin:0;padding:10px 12px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);font:var(--u-t-read);resize:none;overflow:hidden}

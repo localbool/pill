@@ -847,6 +847,21 @@ test("the native shell's resume is a wake even when the web view never said it w
   });
 });
 
+test("the app's word that its page is shown, said before the page's own events reach the client, is the one show of that return", () => {
+  withPage(({ fire, doc, posted, pill, ready }) => {
+    ready();
+    doc.visibilityState = "hidden";
+    fire("visibilitychange");
+    doc.visibilityState = "visible";
+    pill.shown();
+    assert.deepEqual(posted, [HIDDEN, SHOWN], "at once");
+    fire("visibilitychange");
+    fire("focus");
+    pill.resumed();
+    assert.deepEqual(posted, [HIDDEN, SHOWN], "once");
+  });
+});
+
 test("woken in the back by the OS, the line is checked with the page still hidden; the grace ending saves the copy", () => {
   withPage(({ fire, doc, posted, ready }) => {
     fire(SYNC_WAKE_EVENT);
@@ -862,6 +877,40 @@ test("woken in the back by the OS, the line is checked with the page still hidde
     doc.visibilityState = "visible";
     fire("visibilitychange");
     assert.deepEqual(posted, [HIDDEN, SHOWN]);
+  });
+});
+
+test("the native shell's word that the app was put away is a hide, said once, even with the page hidden all along", () => {
+  withPage(({ fire, doc, posted, pill, ready }) => {
+    ready();
+    // Hidden, back as the app alone says it, and put away again: the page has nothing new to say.
+    doc.visibilityState = "hidden";
+    fire("visibilitychange");
+    pill.resumed({ fromBackground: true });
+    assert.deepEqual(posted, [HIDDEN, SHOWN]);
+    pill.backgrounded();
+    assert.deepEqual(posted, [HIDDEN, SHOWN, HIDDEN], "said at once");
+    pill.backgrounded();
+    assert.deepEqual(posted, [HIDDEN, SHOWN, HIDDEN], "once");
+    fire(BACKGROUND_EXPIRING_EVENT);
+    assert.deepEqual(posted, [HIDDEN, SHOWN, HIDDEN, HIDDEN], "the grace ending still saves the copy");
+    pill.resumed({ fromBackground: false });
+    assert.deepEqual(posted.at(-1), SHOWN, "put away since: back all the same");
+    // The page's own word first: the shell's adds nothing.
+    posted.length = 0;
+    fire("pagehide");
+    pill.backgrounded();
+    assert.deepEqual(posted, [HIDDEN]);
+  });
+});
+
+test("put away again before the engine was ready, a show owed is not said once it is", () => {
+  withPage(({ posted, pill, ready }) => {
+    pill.resumed();
+    pill.backgrounded();
+    assert.deepEqual(posted, [HIDDEN]);
+    ready();
+    assert.deepEqual(posted, [HIDDEN], "nobody is there to be shown anything");
   });
 });
 

@@ -9,7 +9,7 @@
 //    never steps on into the Inbox's other asks.
 // 3. There too: Back lands on the turn the thread was being read at, unless the ask was left for another screen; words
 //    picked in the ask or its page are cited in the thread's message, never those in a field, nor where the thread takes
-//    no messages, and the ask waits for a comment on them being spoken; a pop-out window's ask has Back only over the screen it was opened from.
+//    no messages, and the ask waits for a comment on them being spoken; a pop-out window's ask has a trail only over the screen it was opened from.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,12 +17,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
 const J = JSON.stringify;
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const step = (what) => console.log(`step: ${what}`);
 
 // ------------------------------------------------------------------ 1. the source
@@ -103,9 +104,8 @@ for (const d of CELLS) {
         const askHash = project ? `#/p/${project}/inbox/${ask}` : `#/inbox/${ask}`;
         const card = `[...document.querySelectorAll('.th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${J(title)})`;
         const view = `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})`;
-        // One Back (#38479): the ask's own on a phone, the sidebar's beside it elsewhere.
-        const ways = `[${view}?.querySelector('.akv-bk'), document.querySelector('.app.r27 > .sh > .sh-back')].filter((e) => e?.getClientRects().length)`;
-        const way = `${ways}[0]`;
+        // Its thread stands right above it, on every frame.
+        const way = `${view}?.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`;
         const old = `document.querySelectorAll('.rpg, .sheet.lgs, .scrim').length`;
         const openCard = async () => {
           await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })})`);
@@ -116,9 +116,8 @@ for (const d of CELLS) {
             throw new Error(`${tag}, ${how}: ${e.message}: ${J(await app.run(`({ hash: location.hash, main: document.querySelector('.main')?.className ?? null })`))}`);
           });
           assert.equal(await app.run(old), 0, `${tag}, ${how}: no pane beside the thread, no sheet over it`);
-          const back = d.name === "phone" ? "ask" : "sidebar";
-          await app.until(`${ways}.map((e) => e.matches('.akv-bk') ? 'ask' : 'sidebar').join() === ${J(back)}`, 5_000).catch(async (e) => {
-            throw new Error(`${tag}, ${how}: one Back, the ${back}'s: ${e.message}: ${J(await app.run(`${ways}.map((e) => e.className)`))}`);
+          await app.until(`${way}?.getAttribute("href") === ${J(threadHash)}`, 5_000).catch(async (e) => {
+            throw new Error(`${tag}, ${how}: up to its thread: ${e.message}: ${J(await app.run(`document.querySelector('nav.u-cr')?.textContent ?? null`))}`);
           });
         };
         const backToThread = async (how) => {
@@ -390,7 +389,7 @@ for (const d of CELLS) {
       }
 
       step(`${d.name}: words of a page it brings`);
-      assert.equal(await app.run(`${backsOf(ask)}.map((e) => (e.matches('.akv-bk') ? 'ask' : 'sidebar')).join()`), d.name === "phone" ? "ask" : "sidebar", `${d.name}: one Back`);
+      assert.equal(await app.run(`${backsOf(ask)}.length`), 1, `${d.name}: one way up`);
       await app.run(`${backOf(ask)}.click()`);
       await app.until(`!!${cardOf(title)}?.querySelector('.ask-att-c')`, 15_000);
       await app.run(`[...${cardOf(title)}.querySelectorAll('.ask-att-c')].find((b) => b.textContent.trim() === ${J(pageName)}).click()`);
@@ -523,7 +522,7 @@ for (const d of CELLS) {
   });
 }
 
-test("a pop-out's ask has Back only when it was opened over another screen there, wide and narrow", { skip: NO_CHROME, timeout: 480_000 }, async (t) => {
+test("a pop-out's ask has a trail only when it was opened over another screen there, wide and narrow", { skip: NO_CHROME, timeout: 480_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { BAR_ICON, askView, barIconWrong, cardOf, device, hubOf, openAt, raiseAsk } = await import("./ask-cite-lib.mjs");
   const app = await openApp({ width: 960, height: 780, hover: true, signal: t.signal });
@@ -537,11 +536,11 @@ test("a pop-out's ask has Back only when it was opened over another screen there
     const { ask } = raiseAsk(hub, { project, thread, title });
     const threadHash = `#/p/${project}/t/${thread}`;
     const askHash = `#/p/${project}/inbox/${ask}`;
-    const drawn = `(() => { const v = ${askView(ask)}; const b = v.querySelector('.akv-bk'); const r = b?.getBoundingClientRect(); return {
+    const drawn = `(() => { const v = ${askView(ask)}; const n = v.querySelector('nav.u-cr'), b = n?.querySelector('.u-cr-it[data-parent]>.u-cr-a'); const r = b?.getBoundingClientRect(); return {
       popout: !!document.querySelector('.app.popout'),
       title: Math.round(v.querySelector('.akv-t').getBoundingClientRect().left - v.querySelector('.akv-m').getBoundingClientRect().left),
       bar: (() => { const p = document.querySelector('.pob').getBoundingClientRect(), m = document.querySelector('.pob-main').getBoundingClientRect(); return { in: m.top >= p.top + 1 && m.bottom <= p.bottom - 1, h: Math.round(m.height), bar: Math.round(p.height) }; })(),
-      back: b ? { in: b.parentElement.className, name: b.getAttribute('aria-label'), w: Math.round(r.width), h: Math.round(r.height), first: b === b.parentElement.firstElementChild, radius: parseFloat(getComputedStyle(b).borderTopLeftRadius), border: getComputedStyle(b).borderTopWidth } : null,
+      back: b ? { in: n.parentElement.classList[0], name: b.querySelector('.u-cr-l').textContent, w: Math.round(r.width), h: Math.round(r.height), first: n === n.parentElement.firstElementChild, border: getComputedStyle(b).borderTopWidth } : null,
       more: v.querySelectorAll('.akv-sp, .rq-bar, .akv-x, .akv-end').length,
       over: document.documentElement.scrollWidth - innerWidth,
     }; })()`;
@@ -556,7 +555,7 @@ test("a pop-out's ask has Back only when it was opened over another screen there
       await openAt(app, askHash, { pop: true });
       await app.until(`!!${askView(ask)}?.querySelector('.akq')`, 20_000);
       const alone = await app.run(drawn);
-      assert.deepEqual([alone.popout, alone.back, alone.more], [true, null, 0], `${c.name}: popped out itself, no Back, stepper or queue: ${J(alone)}`);
+      assert.deepEqual([alone.popout, alone.back, alone.more], [true, null, 0], `${c.name}: popped out itself, no trail, stepper or queue: ${J(alone)}`);
       assert.ok(Math.abs(alone.title) <= 1, `${c.name}: its title starts where its words do: ${J(alone)}`);
       assert.ok(alone.bar.in && alone.bar.h === (c.finger ? 44 : 28) && alone.bar.bar === (c.finger ? 48 : 36), `${c.name}: Open in main inside its bar, clear of its edges: ${J(alone)}`);
       assert.equal(barIconWrong(await app.run(BAR_ICON)), "", `${c.name}: its project's picture`);
@@ -566,11 +565,11 @@ test("a pop-out's ask has Back only when it was opened over another screen there
       await app.run(`${cardOf(title)}.querySelector('.rdl .lk').click()`);
       await app.until(`!!${askView(ask)}?.querySelector('.akq')`, 20_000);
       const over = await app.run(drawn);
-      assert.ok(over.back, `${c.name}: Back to the thread: ${J(over)}`);
-      assert.deepEqual([over.popout, over.back.in, over.back.first, over.back.name, over.back.border, over.more], [true, c.in, true, "Back to Launch planning", "0px", 0], `${c.name}: ${J(over)}`);
+      assert.ok(over.back, `${c.name}: up to the thread: ${J(over)}`);
+      assert.deepEqual([over.popout, over.back.in, over.back.first, over.back.name, over.back.border, over.more], [true, c.in, true, "Launch planning", "0px", 0], `${c.name}: ${J(over)}`);
       assert.ok(over.over <= 1, `${c.name}: nothing past the window: ${J(over)}`);
       if (c.finger) assert.ok(over.back.w >= 44 && over.back.h >= 44, `${c.name}: a finger's 44: ${J(over.back)}`);
-      await app.run(`${askView(ask)}.querySelector('.akv-bk').click()`);
+      await app.run(`${askView(ask)}.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click()`);
       await app.until(`location.hash === ${J(threadHash)} && !!${cardOf(title)} && !document.querySelector('.main.akv')`, 15_000);
     }
 

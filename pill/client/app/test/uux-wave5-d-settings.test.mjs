@@ -16,10 +16,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const C = await load("settings/channelPlugins", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), {}, AS_MARKUP);
 
 // ------------------------------------------------------------ R1: the channel row's words
 
@@ -141,7 +142,7 @@ test("Settings 13 (A21): a project's places rows end in their controls, the name
   const places = parts.slice(parts.indexOf("export function PlacesPart("), parts.indexOf("// ------------------------------------------------------------ integrations"));
   assert.match(places, /<li class=\{l\(\)\.on \? "ppr" : "ppr off"\} data-a21="">/);
   assert.doesNotMatch(places, /<b class="one">/, "the name takes a second line when it must");
-  assert.match(places, /<span class="ppst">\s*<span class="ppb">\{l\(\)\.badge\}<\/span>/, "what it is goes under its name (its .ppb kept for the shipped tests), not between it and its controls");
+  assert.match(places, /<span class="ppst">\s*<span class="ppb">\{badgeWord\(l\(\)\.badge\)\}<\/span>/, "what it is goes under its name (its .ppb kept for the shipped tests), not between it and its controls");
   const li = places.slice(places.indexOf("<li class="), places.indexOf("</li>"));
   const [ppn, pmv] = [li.indexOf('class="ppn"'), li.indexOf('class="pmv"')];
   assert.ok(ppn > 0 && pmv > ppn, "the name first, the controls at the row's end");
@@ -338,14 +339,13 @@ test("Settings 13: one page holds both shipped tabs, every row ending in its con
   assert.match(parts, /onPick\(v, \{ el, now: \(\) => props\.value \}\)/);
   // The choices' lists are made once (static) or memoized on their number, and the numbers memoized: a change
   // elsewhere in the project's row hands no select a new list or value to draw again over a pick on its way.
-  assert.match(parts, /^const CADENCE_OPTIONS = CADENCES\.map\(\(\[value, name\]\) => \(\{ value, name \}\)\);$/m);
-  assert.match(parts, /^const INTEREST_OPTIONS = INTEREST_MODES\.map\(\(\[value, name\]\) => \(\{ value, name \}\)\);$/m);
+  assert.match(parts, /^const INTEREST_OPTIONS = \(\) => INTEREST_MODES\(\)\.map\(\(\[value, name\]\) => \(\{ value, name \}\)\);$/m);
   assert.match(page, /const quiet = createMemo\(\(\) => Number\(s\(\)\.stuck_if_silent \?\? s\(\)\.quiet_after \?\? 30\)\);/);
   assert.match(page, /const quietOptions = createMemo\(\(\) => withSaved\(QUIET, quiet\(\)\)\.map\(/);
   assert.match(page, /const checkIn = createMemo\(\(\) => Number\(s\(\)\.hive_heartbeat_mins \?\? 10\)\);/);
   assert.match(page, /const checkInOptions = createMemo\(\(\) => withSaved\(CHECK_INS, checkIn\(\)\)\.map\(/);
-  for (const o of ["quietOptions()", "checkInOptions()", "CADENCE_OPTIONS"]) assert.ok(page.includes(`options={${o}}`), o);
-  assert.doesNotMatch(parts, /options=\{(withSaved|CADENCES|INTEREST_MODES)[^}]*\.map\(/, "no list made anew on each read");
+  for (const o of ["quietOptions()", "checkInOptions()", "cadenceOptions()"]) assert.ok(page.includes(`options={${o}}`), o);
+  assert.doesNotMatch(parts, /options=\{(withSaved|CADENCES|INTEREST_MODES\(\))[^}]*\.map\(/, "no list made anew on each read");
   assert.match(section, /aria-haspopup="dialog"/);
   // The kit's switch.
   assert.match(section, /<Toggle class="u-switch"[^]*?>\s*<i \/>\s*<\/Toggle>/);

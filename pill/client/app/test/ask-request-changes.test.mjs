@@ -14,12 +14,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { upFrom } from "./crumbs-up.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = process.env.PILL_SHOTS || "";
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
@@ -587,7 +589,7 @@ for (const [width, height] of [
           await check("Expanded foot, open", foot);
           await shoot(app, `${tag}-expanded-composer`);
           await app.run(clickText(`${foot}`, ".akp-req-acts > button", "Cancel"));
-          await app.run(`(document.querySelector('.akp-file [aria-label^="Back"], .akp-file .dlv-back')?.click(), true)`);
+          await upFrom(app, ".akp-file .dlv-bar");
           await sleep(400);
         }
 
@@ -601,7 +603,7 @@ for (const [width, height] of [
             await app.until(`!!${foot}.querySelector('.akp-req textarea')`, 5_000);
             await check("Expanded foot, open", foot);
             await shoot(app, `${tag}-expanded-composer`);
-            await app.run(`(document.querySelector('.akp-file [aria-label^="Back"], .akp-file .dlv-back')?.click(), true)`);
+            await upFrom(app, ".akp-file .dlv-bar");
           } else console.log(`${tag}: no Expand on the phone's pin; Expanded shot skipped`);
           // A page ask's bar: What changes? unfolded.
           const pg = await seedPageAsk(app.hub, tag);

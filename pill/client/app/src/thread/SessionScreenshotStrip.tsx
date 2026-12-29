@@ -16,6 +16,9 @@ import { STRIP_MOST, clockOf, frameNo, isDevice, kindName, stepSelection } from 
 import type { SessionRow } from "./liveSession";
 import { hydrateFrames, useFramesOnWake, useSessionFrames } from "./sessionStore";
 import { paneOwnsKey } from "./paneScope";
+import { stepSaid } from "./CuaPreview";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./session-strip.css";
 
 export interface SessionScreenshotStripProps {
@@ -118,16 +121,16 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
       <Show when={mode() !== "beside"}>
         <div class="lnp-scrim ssp-scrim" aria-hidden="true" onClick={() => props.onClose()} />
       </Show>
-      <div class="lnp ssp" ref={(el) => (box = el)} id={`ssp-${id()}`} data-mode={mode()} role="complementary" aria-label="Screenshots" style={mode() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
+      <div class="lnp ssp" ref={(el) => (box = el)} id={`ssp-${id()}`} data-mode={mode()} role="complementary" aria-label={t("thread.live.screenshots")} style={mode() === "sheet" ? undefined : { width: `${PANEL_WIDTH}px` }}>
         <div class="ssp-hd">
-          <h2 class="ssp-t one">Screenshots</h2>
+          <h2 class="ssp-t one">{t("thread.live.screenshots")}</h2>
           <span class="ssp-n num q">{frames().length}</span>
-          <button type="button" class="ib ssp-x" aria-label="Close screenshots" title="Close screenshots" onClick={() => props.onClose()}>
+          <button type="button" class="ib ssp-x" aria-label={t("thread.live.closeScreenshots")} title={t("thread.live.closeScreenshots")} onClick={() => props.onClose()}>
             <Ic i="i-x" class="ic s" />
           </button>
         </div>
         <div class="ssp-bd">
-          <Show when={selected()} fallback={<p class="ssp-none q">No screenshots yet</p>}>
+          <Show when={selected()} fallback={<p class="ssp-none q">{t("thread.live.noScreenshots")}</p>}>
             {(f) => (
               <div class="ssp-stage">
                 <div class="ssp-pic" data-device={isDevice(props.session.kind) ? "" : undefined}>
@@ -135,18 +138,18 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
                 </div>
                 <div class="ssp-meta">
                   <span class="ssp-no num">{frameNo(selected()?.seq ?? 0)}</span>
-                  <span class="ssp-lb one" title={f().label}>
-                    {f().label || name()}
+                  <span class="ssp-lb one" title={stepSaid(f().label)}>
+                    {stepSaid(f().label) || name()}
                   </span>
                   <span class="ssp-at num q">{clockOf(f().at)}</span>
                 </div>
                 <div class="ssp-acts">
                   <button type="button" class="btn" ref={(el) => (expandEl = el)} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={openBig}>
-                    Expand
+                    {t("thread.live.expand")}
                   </button>
                   <Show when={!following()}>
                     <button type="button" class="btn ssp-latest" onClick={() => pick(frames().length - 1)}>
-                      Jump to latest
+                      {t("thread.live.latest")}
                     </button>
                   </Show>
                 </div>
@@ -154,7 +157,7 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
             )}
           </Show>
           <Show when={frames().length > 0}>
-            <ol class="ssp-film" role="listbox" aria-label="Frames" ref={(el) => (filmEl = el)} onKeyDown={onFilmKey}>
+            <ol class="ssp-film" role="listbox" aria-label={t("thread.live.frames")} ref={(el) => (filmEl = el)} onKeyDown={onFilmKey}>
               <For each={frames()} keyed={(f) => f.seq}>
                 {(f, i) => (
                   <li
@@ -169,7 +172,7 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
                     </span>
                     <span class="ssp-fw">
                       <span class="ssp-fn num">{frameNo(f().seq)}</span>
-                      <span class="ssp-fl one">{f().label || name()}</span>
+                      <span class="ssp-fl one">{stepSaid(f().label) || name()}</span>
                     </span>
                     <span class="ssp-fa num q">{clockOf(f().at)}</span>
                   </li>
@@ -184,9 +187,9 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
           <div class="ssp-big" role="dialog" aria-modal="false" aria-label={`${name()} ${frameNo(selected()?.seq ?? 0)}`} ref={(el) => (bigEl = el)}>
             <div class="ssp-big-hd">
               <span class="ssp-no num">{frameNo(selected()?.seq ?? 0)}</span>
-              <span class="ssp-lb one">{f().label || name()}</span>
+              <span class="ssp-lb one">{stepSaid(f().label) || name()}</span>
               <span class="ssp-at num q">{clockOf(f().at)}</span>
-              <button type="button" class="ib ssp-big-x" aria-label="Close expanded screenshot" title="Close expanded screenshot" onClick={closeBig}>
+              <button type="button" class="ib ssp-big-x" aria-label={t("thread.live.closeScreenshot")} title={t("thread.live.closeScreenshot")} onClick={closeBig}>
                 <Ic i="i-x" class="ic s" />
               </button>
             </div>

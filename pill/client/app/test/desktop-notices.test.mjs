@@ -13,9 +13,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 // A rule inside an `@media (hover:hover)` block, however many rules (or selector lists) that block holds; comments never count.
 const underHover = (css, sel, decl) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@media \(hover:hover\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)].some(([, body]) =>
@@ -79,10 +80,10 @@ test("the desktop's notice row: one button, plain words, its file as one line, D
   assert.ok(!/pinned:/.test(fn(needs, "NoticeRow")), "no class nothing reads");
 });
 
-test("Notices stand first in the list, above the access requests and the asks, and J and K step through them first", () => {
+test("Notices stand first in the list, above All clear, the access requests and the asks, and J and K step through them first", () => {
   // Owner, 24 Dec 2026: "Always keep notice at the top".
   const screen = fn(code(read("asks/NeedsYou.tsx")), "NeedsYou");
-  assert.match(screen, /<div class="ng">\s*(?:\{\}\s*)?<Show when=\{notices\(\)\.length > 0\}>\s*<NoticeGroup [^>]*\/>\s*<\/Show>\s*<AccessRequestGroup [^>]*\/>\s*<For each=\{waits\(\) > 0 \? groups\(\) : \[\]\} keyed=\{\(g\) => g\.k\}>\s*\{\(g\) => <GroupList /);
+  assert.match(screen, /<div class="ng">\s*(?:\{\}\s*)?<Show when=\{notices\(\)\.length > 0\}>\s*<NoticeGroup [^>]*\/>\s*<\/Show>\s*(?:\{\}\s*)?<Show when=\{cleared\(\)\}>[\s\S]*?<ReviewQueueComplete\b[\s\S]*?<\/Show>\s*<Show when=\{clear\(\) && !cleared\(\)\}>\s*<AllClear alone=\{bare\(\)\} \/>\s*<\/Show>\s*<AccessRequestGroup [^>]*\/>\s*<For each=\{waits\(\) > 0 \? groups\(\) : \[\]\} keyed=\{\(g\) => g\.k\}>\s*\{\(g\) => <GroupList /);
   assert.equal((screen.match(/<NoticeGroup /g) ?? []).length, 1, "drawn in one place");
   assert.match(screen, /const ids = \[\.\.\.shownNotices\(\), \.\.\.shownAsks\(\)\];/, "the keys in the list's own order");
   // Only what the list shows: a group folded away is passed over, never unfolded by a key.

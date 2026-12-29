@@ -32,7 +32,14 @@
 #
 # Linux x86_64's build and rebuild each pack the mobile apps' signed web UI too
 # (pill-web-ui-v<version>.zip, pill/scripts/pack-web-ui.py), each from its own
-# build of the web app: reproduce compares it with the tarballs.
+# build of the web app: reproduce compares it with the tarballs. The app job
+# holds that web app first to the oldest iOS and Android app it is offered to
+# (pill/mobile/ota-compat.json's min_native_version, by
+# pill/scripts/check-mobile-ota-compat.mjs). CI signs no manifest, so the run's
+# summary and the draft say that version, for the maintainer to sign with
+# (pill-release-sign takes it from the commit itself, and refuses a lower one).
+# Both also say what the release needs of the apps since the last stable one:
+# the web UI alone, or new apps in the stores (classify-mobile-release.mjs).
 #
 # reproduce is the one way through: it has no condition of its own, so it
 # is skipped when any build failed, and every job that signs, sums, attests or
@@ -166,9 +173,13 @@ concurrency:
 
 env:
   # The toolchain every build uses, overriding rust-toolchain.toml's channel.
-  RUSTUP_TOOLCHAIN: "1.100.1"
+  RUSTUP_TOOLCHAIN: "1.101.0"
   NODE_VERSION: "24.22.3"
   TAURI_CLI_VERSION: "2.13.0"
+  # 1: the apps' native parts in Chinese too, where the system picks the words:
+  # here, macOS's permission prompts (pill/desktop/chinese). Off until
+  # `i18n_chinese` is out.
+  PILL_I18N_CHINESE: "0"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"
@@ -212,6 +223,14 @@ jobs:
       # offers a reload whenever the two differ, so none is set alone.
       git_sha: ${{ steps.version.outputs.git_sha }}
       app_version: ${{ steps.version.outputs.app_version }}
+      # The oldest mobile app its web UI is offered to: signed in the manifest.
+      min_native_version: ${{ steps.mobile.outputs.min_native_version }}
+      # What it needs of the mobile apps, since the stable release before it:
+      # the web UI alone, or a new app in the stores too. Said, never acted on.
+      mobile_since: ${{ steps.mobile-release.outputs.since }}
+      mobile_classification: ${{ steps.mobile-release.outputs.classification }}
+      native_required: ${{ steps.mobile-release.outputs.native_required }}
+      foss_store_update_required: ${{ steps.mobile-release.outputs.foss_store_update_required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -285,6 +304,61 @@ jobs:
             echo "source_date_epoch=$(git log -1 --pretty=%ct)"
           } >>"$GITHUB_OUTPUT"
           echo "Release $version (dry run: $dry) of $(git rev-parse HEAD)"
+
+      - name: The oldest mobile app its web UI is offered to
+        id: mobile
+        run: |
+          set -euo pipefail
+          min="$(python3 -I -c 'import json; print(json.load(open("pill/mobile/ota-compat.json"))["min_native_version"])')"
+          [[ "$min" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::pill/mobile/ota-compat.json: min_native_version is not a version (X.Y.Z)"; exit 1; }
+          echo "min_native_version=$min" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      # Against the last stable release before it, by version: a release branch's
+      # tag is on no other branch, so history alone would miss it. With none to
+      # compare with it says so; one it cannot compare stops the release.
+      - name: What the release needs of the mobile apps
+        id: mobile-release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          since="$(git tag --list 'v*' | VERSION="$VERSION" python3 -I -c '
+          import os, re, sys
+          core = lambda v: tuple(map(int, re.split(r"[-+]", v)[0].split(".")))
+          stable = [t.strip()[1:] for t in sys.stdin if re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", t.strip())]
+          before = [v for v in stable if core(v) < core(os.environ["VERSION"])]
+          print("v" + max(before, key=core) if before else "")
+          ')"
+          classification=unknown native_required=unknown foss_store_update_required=unknown
+          said="no stable release before $VERSION to compare with"
+          if [ -n "$since" ]; then
+            node pill/scripts/classify-mobile-release.mjs --base "refs/tags/$since" --head "$GITHUB_SHA" --json >"$RUNNER_TEMP/mobile-release.json" \
+              || { echo "::error::pill/scripts/classify-mobile-release.mjs could not compare $since with $GITHUB_SHA"; exit 1; }
+            field() { python3 -I -c 'import json, sys; v = json.load(open(sys.argv[1]))[sys.argv[2]]; print(v if isinstance(v, str) else json.dumps(v))' "$RUNNER_TEMP/mobile-release.json" "$1"; }
+            classification="$(field classification)"
+            native_required="$(field native_required)"
+            foss_store_update_required="$(field foss_store_update_required)"
+            said="$(node pill/scripts/classify-mobile-release.mjs --base "refs/tags/$since" --head "$GITHUB_SHA")"
+          fi
+          {
+            echo "since=$since"
+            echo "classification=$classification"
+            echo "native_required=$native_required"
+            echo "foss_store_update_required=$foss_store_update_required"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo "### Mobile apps"; echo
+            echo "| Since ${since:-none} | |"
+            echo "|---|---|"
+            echo "| classification | \`$classification\` |"
+            echo "| native_required (App Store, Google Play and the other stores) | \`$native_required\` |"
+            echo "| foss_store_update_required (F-Droid) | \`$foss_store_update_required\` |"
+            echo; echo '```'; printf '%s\n' "$said"; echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
 
       # pill/changelog/stable.json is the release's What's New and its GitHub
       # Release notes: a tag build needs the tag's version in it. A dry run of
@@ -436,6 +510,9 @@ jobs:
               exit 1
             fi
           fi
+          # Nor any root but this commit's own: one given at build time (a
+          # PILL_*_ROOT_JSON left set) is refused, a real one too.
+          "$pr" root as-committed pill/crates/release/keys
 
       - name: The stable What's New validates and renders
         env:
@@ -522,6 +599,18 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+      # The web UI goes to apps installed long before it: every native method it
+      # calls is one the oldest of them has, or it does without. Before anything
+      # is built or packed of it (pack-web-ui.py, in build and rebuild).
+      - name: The mobile apps its web UI is offered to
+        env:
+          PILL_MIN_NATIVE_VERSION: ${{ needs.prepare.outputs.min_native_version }}
+        run: |
+          set -euo pipefail
+          node pill/scripts/check-mobile-ota-compat.mjs
+          [ "$(node pill/scripts/check-mobile-ota-compat.mjs --print-min-native-version)" = "$PILL_MIN_NATIVE_VERSION" ] \
+            || { echo "::error::prepare read another min_native_version, $PILL_MIN_NATIVE_VERSION"; exit 1; }
+          { echo "### Mobile web UI"; echo; echo "Sign with \`--min-native-version $PILL_MIN_NATIVE_VERSION\`: the oldest iOS and Android app this web UI runs in (\`PILL_MIN_NATIVE_VERSION\`, pill/mobile/ota-compat.json)."; } >>"$GITHUB_STEP_SUMMARY"
       - name: Build
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
@@ -537,6 +626,9 @@ jobs:
         with:
           name: app-dist
           path: pill/client/app/dist
+          # `.well-known/`, which the action leaves out unless told: rebuild
+          # copies its own dist/ whole, and reproduce compares the two.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 35
 
@@ -1396,21 +1488,19 @@ jobs:
           # (tauri.macos.conf.json), never Contents/MacOS, where a program
           # that starts AppKit is taken for the app itself. Linux:
           # /usr/lib/pill/, beside libkrun (tauri.linux.conf.json).
-          for b in cua-driver cua-cursor-theme; do
-            src="$RUNNER_TEMP/bin/$ARCH/cua/$b"
-            dest="pill/desktop/cua/$b"
-            mkdir -p "$(dirname "$dest")"
-            if [ -f "$src" ]; then
-              cp "$src" "$dest"
-            elif [ "$DRY_RUN" = true ]; then
-              echo "::warning::$b is not staged; this dry run's desktop app ships without it"
-              printf '#!/bin/sh\nexit 1\n' >"$dest"
-            else
-              echo "::error::$b is not staged for $ARCH: a release's desktop app bundles Cua Driver"
-              exit 1
-            fi
-            chmod +x "$dest"
-          done
+          src="$RUNNER_TEMP/bin/$ARCH/cua/cua-driver"
+          dest="pill/desktop/cua/cua-driver"
+          mkdir -p "$(dirname "$dest")"
+          if [ -f "$src" ]; then
+            cp "$src" "$dest"
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning::cua-driver is not staged; this dry run's desktop app ships without it"
+            printf '#!/bin/sh\nexit 1\n' >"$dest"
+          else
+            echo "::error::cua-driver is not staged for $ARCH: a release's desktop app bundles Cua Driver"
+            exit 1
+          fi
+          chmod +x "$dest"
           if [ -n "$vm" ]; then
             mkdir -p pill/desktop/lib
             if [ -d "$RUNNER_TEMP/bin/$ARCH/lib" ]; then
@@ -1454,7 +1544,13 @@ jobs:
           # macOS: the app alone; its disk image is made around the signed
           # app below (pill/scripts/make-macos-dmg.sh).
           case "$RUNNER_OS" in macOS) bundles=app ;; Linux) bundles=appimage,deb,rpm ;; esac
-          cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" -- --locked
+          # linuxdeploy's patchelf, kept off the static sidecars: an rpath set
+          # on a static-pie program (pill-node on x86_64) breaks it.
+          export PATCHELF="$GITHUB_WORKSPACE/pill/scripts/appimage-patchelf.sh"
+          # Expanded as it is for macOS's bash 3.2, where an empty list is unset.
+          chinese=()
+          if [ "$RUNNER_OS" = macOS ] && [ "${PILL_I18N_CHINESE:-}" = 1 ]; then chinese=(--config chinese/tauri.macos.json); fi
+          cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" ${chinese[@]+"${chinese[@]}"} -- --locked
       - name: Inspect the macOS app
         if: runner.os == 'macOS'
         env:
@@ -1468,7 +1564,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         # What each of the .deb, .rpm and .AppImage holds and asks for: the
         # app, every sidecar, libkrun, the AppArmor profile and its scripts,
-        # and no libssl.
+        # and no libssl; and that the .AppImage's static sidecars are the
+        # .deb's and run.
         run: bash pill/scripts/check-linux-packages.sh "pill/desktop/target/$TARGET/release/bundle"
       - name: Disk image (macOS, dry run)
         if: runner.os == 'macOS' && needs.prepare.outputs.dry_run == 'true'
@@ -1594,7 +1691,7 @@ jobs:
           find "$app/Contents" -type f -perm -u+x ! -path "*/Contents/MacOS/Pill" ! -name pill-vm-krun ! -name pill-vm-darwin -print0 | while IFS= read -r -d '' f; do
             case "$(basename "$f")" in
               pill-*) PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" PILL_MACOS_SIGN_TIMESTAMP=1 bash pill/scripts/macos-sign.sh "$f" ;;
-              cua-driver | cua-cursor-theme) ;; # below, with their entitlements
+              cua-driver) ;; # below, with its entitlements
               *) sign "$f" ;;
             esac
           done
@@ -1910,6 +2007,8 @@ jobs:
           for arch in aarch64 x86_64 universal; do
             [ -f "dist/pill-v$VERSION-macos-$arch.tar.gz" ] || { echo "::error::no pill-v$VERSION-macos-$arch.tar.gz to release"; exit 1; }
           done
+          # The mobile apps' over-the-air update.
+          [ -f "dist/pill-web-ui-v$VERSION.zip" ] || { echo "::error::no pill-web-ui-v$VERSION.zip to release"; exit 1; }
           # What the signed ones hashed to before they were signed: a dry
           # run's are not signed.
           [ "$DRY_RUN" = true ] || [ -f "dist/pill-v$VERSION-macos-unsigned.sha256" ] || { echo "::error::no pill-v$VERSION-macos-unsigned.sha256 to release"; exit 1; }
@@ -2067,12 +2166,17 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+          PILL_MIN_NATIVE_VERSION: ${{ needs.prepare.outputs.min_native_version }}
+          MOBILE_SINCE: ${{ needs.prepare.outputs.mobile_since }}
+          MOBILE_CLASSIFICATION: ${{ needs.prepare.outputs.mobile_classification }}
+          NATIVE_REQUIRED: ${{ needs.prepare.outputs.native_required }}
+          FOSS_STORE_UPDATE_REQUIRED: ${{ needs.prepare.outputs.foss_store_update_required }}
         run: |
           set -euo pipefail
           chmod +x "$RUNNER_TEMP/tools/pill-release"
           [ -s dist/slsa-provenance.sigstore.json ] || { echo "::error::no provenance bundle to release"; exit 1; }
           [ "$COMMIT_SHA" = "$GITHUB_SHA" ] || { echo "::error::prepare checked $COMMIT_SHA, this run is of $GITHUB_SHA"; exit 1; }
-          banner="Built by .github/workflows/release.yml from $GITHUB_SHA. Not yet signed: a maintainer verifies the attestations and signs the manifest on a YubiKey (pill-release sign $TAG, or pill-release-sign in a browser), then publishes."
+          banner="Built by .github/workflows/release.yml from $GITHUB_SHA. Not yet signed: a maintainer verifies the attestations and signs the manifest on a YubiKey (pill-release sign $TAG --min-native-version $PILL_MIN_NATIVE_VERSION, or pill-release-sign in a browser at /r/$VERSION?min_native_version=$PILL_MIN_NATIVE_VERSION), then publishes. Mobile apps since ${MOBILE_SINCE:-no earlier release}: $MOBILE_CLASSIFICATION (native_required=$NATIVE_REQUIRED, foss_store_update_required=$FOSS_STORE_UPDATE_REQUIRED)."
           notes_file="$RUNNER_TEMP/release-notes.md"
           # A release only (this job skips dry runs): prepare has checked
           # the version's entry already. The draft's banner first, then the

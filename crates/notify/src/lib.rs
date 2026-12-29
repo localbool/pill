@@ -440,14 +440,34 @@ fn applescript_escape(text: &str) -> String {
         .replace(['\n', '\r'], " ")
 }
 
+/// `notify-send` with one banner, looked for in the absolute entries of
+/// `search` (a `PATH`) alone: never one in the folder the engine stands in.
+#[cfg(target_os = "linux")]
+fn notify_send(title: &str, body: &str, search: &std::ffi::OsStr) -> std::process::Command {
+    let mut command = pill_git_confine::system_program("notify-send", search);
+    // `--` ends option parsing: session titles are model-generated, so a
+    // `-`-leading one must land as the summary, not as a flag.
+    command.args(["--app-name=Zeron", "--", title, body]);
+    command
+}
+
 #[cfg(target_os = "linux")]
 fn post_impl(title: &str, body: &str, _target: Option<&str>) {
-    let (title, body) = (title.to_string(), body.to_string());
+    post_found_in(title, body, || std::env::var_os("PATH").unwrap_or_default());
+}
+
+/// Posts by the `notify-send` of the `PATH` that `search` gives, on a thread
+/// of its own from the lookup on: the caller may be an async task, and an
+/// entry on a network mount that hangs would hold it up.
+#[cfg(target_os = "linux")]
+fn post_found_in(
+    title: &str,
+    body: &str,
+    search: impl FnOnce() -> std::ffi::OsString + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let (title, body) = (title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
-        // `--` ends option parsing: session titles are model-generated, so a
-        // `-`-leading one must land as the summary, not as a flag.
-        let result = std::process::Command::new("notify-send")
-            .args(["--app-name=Zeron", "--", &title, &body])
+        let result = notify_send(&title, &body, &search())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -456,7 +476,7 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
             Ok(status) => tracing::debug!(?status, "notify-send failed"),
             Err(err) => tracing::debug!(error = %err, "notify-send unavailable"),
         }
-    });
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -475,6 +495,65 @@ mod tests {
         );
         // Raw newlines would end the AppleScript statement mid-literal.
         assert_eq!(applescript_escape("two\nlines\r\n"), "two lines  ");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_banner_is_posted_by_no_program_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        // A folder of this process's own current one, so a relative entry
+        // names it.
+        let name = format!("target/zeron-notify-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        write_program(&planted.join("notify-send"), "echo planted");
+        write_program(
+            &host.join("notify-send"),
+            "pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"",
+        );
+        let h = host.display();
+        for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+            let out = notify_send("-t", "a b", std::ffi::OsStr::new(&search))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("/\n{h}\n--app-name=Zeron\n--\n-t\na b\n"),
+                "{search}"
+            );
+        }
+        let nowhere = notify_send("t", "b", std::ffi::OsStr::new(&name));
+        assert_eq!(nowhere.get_program(), "/usr/bin/notify-send");
+        std::fs::remove_dir_all(&planted).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_banner_is_looked_up_and_posted_off_the_callers_thread() {
+        use pill_git_confine::testing::write_program;
+        let dir = std::env::temp_dir().join(format!("zeron-notify-thread-{}", std::process::id()));
+        let said = dir.join("said");
+        write_program(
+            &dir.join("notify-send"),
+            &format!("printf '%s\\n' \"$@\" >'{}'", said.display()),
+        );
+        // A `PATH` that answers only once the caller has gone on.
+        let (go_on, gone_on) = std::sync::mpsc::channel::<()>();
+        let search = dir.clone();
+        let posting = post_found_in("t", "b", move || {
+            gone_on
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the caller waited for the lookup");
+            search.into()
+        });
+        assert!(!said.exists());
+        go_on.send(()).unwrap();
+        posting.join().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&said).unwrap(),
+            "--app-name=Zeron\n--\nt\nb\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

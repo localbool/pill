@@ -37,6 +37,10 @@
 //!   Cliq's token requests name none, as before.
 //! - A profile lowered while it signs in stays lowered, and the broader
 //!   sign-in is neither kept nor handed over.
+//! - A thread's for the owner (TP-4): of a profile and on a machine it may
+//!   set up, with the client the owner's sign-in kept, back to the hub's own
+//!   address alone, polled and called off by that thread only; a level
+//!   lowered while it waits stays lowered.
 //! - A profile kept at a level its manifest has since dropped signs in at
 //!   the nearest offered under it, as a hosted server's does; that level
 //!   asked for outright is refused.
@@ -62,6 +66,11 @@
 //!   said to be gone; and a machine away (a hub restarted meanwhile or not)
 //!   gives them back when it returns, or on a tick after it refused to.
 //!
+//! - A program's sign-in comes back to the app's own page where its screen
+//!   can have the return and the hub's name is one no vendor takes.
+//! - WHOOP, whose server reads its sign-in from the profile's own home: handed
+//!   the access token and its end alone, only to a machine that keeps it there.
+//!
 //! Every name, address and secret here is synthetic.
 //!
 //! Run with `cargo test -p pill-hub --test oauth_pkce_cli`.
@@ -77,7 +86,7 @@ use common::*;
 use pill_hub::mcp_proxy::{integration_server_id, NOT_GIVEN, SIGNED_OUT};
 use pill_hub::remote_mcp::{token_key, DynTransport, HttpRequest, HttpResponse, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
 use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, HUB_MCP_PROXY_FEATURE, OAUTH_CAPTURE_FEATURE};
 use pill_proto::{IntegrationProfileRow, McpProxyReply, ProfileAuthState, MCP_ACCESS_DENIED};
 use serde_json::{json, Value};
@@ -103,6 +112,7 @@ fn plugins() -> &'static PathBuf {
             ("zoho-cliq", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-cliq/pill-plugin.json")),
             ("zendesk", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zendesk/pill-plugin.json")),
             (GA, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-analytics/pill-plugin.json")),
+            (WHOOP, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/whoop/pill-plugin.json")),
         ] {
             let to = root.join("integrations").join(name);
             std::fs::create_dir_all(&to).unwrap();
@@ -335,6 +345,12 @@ impl World {
     async fn profile(&self) -> IntegrationProfileRow {
         let id = self.work.clone();
         self.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap()
+    }
+
+    /// The profile's sign-in found to have ended, as a check of it would.
+    async fn ended(&self) {
+        let found = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(self.work.parse().unwrap(), ProfileAuthState::Expired, None));
+        self.hub.record.hub(format!("ended-{}", self.hub.record.revision()), found).await.unwrap();
     }
 
     /// A sign-in started at `tier`, its return pasted back, the studio
@@ -772,6 +788,28 @@ async fn a_programs_return_caught_on_a_machine_is_finished_by_the_owners_poll() 
     }
 }
 
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a program's sign-in comes back to the
+/// app's own page from a hub on a name no vendor takes, and is finished with
+/// that page's return as the browser sent it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_sign_in_comes_back_to_the_apps_own_page() {
+    const PAGE: &str = "https://app.pill.link/oauth/callback";
+    let zoho = Arc::new(Zoho::default());
+    let mut w = World::open_offering("oauth-pkce-cli-page", zoho.clone(), zoho, Some("oauth_loopback_capture")).await;
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "secrets": { "client_secret": SECRET }, "callback_origin": "https://hub.tail", "bounce_origin": "https://app.pill.link", "connected_redirect": true }))["output"].clone();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("bounce"), Some(PAGE)), "{started}");
+    let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+    assert_eq!(param(started["authorize_url"].as_str().unwrap(), "redirect_uri"), PAGE);
+    let query = format!("state={state}&code=1000.code-page&location=eu&iss=https%3A%2F%2Faccounts.zoho.eu");
+    let elsewhere = w.member.cmd("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("https://evil.example.com/oauth/callback?{query}") })).unwrap_err().to_string();
+    assert!(elsewhere.contains("not the address this sign-in sends you back to") && !elsewhere.contains("code-page"), "{elsewhere}");
+    let done = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PAGE}?{query}") }));
+    w.keeps().await;
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    let traded = w.zoho.bodies();
+    assert!(traded.len() == 1 && traded[0].contains("code=1000.code-page") && traded[0].contains("redirect_uri=https%3A%2F%2Fapp.pill.link%2Foauth%2Fcallback"), "{traded:?}");
+}
+
 /// A sign-in kept while a renewal is in flight (the renewal's write refused
 /// as stale, what is kept read again): a hosted MCP server's is refused,
 /// never handed to the machine and never let go; a program's is the one
@@ -941,6 +979,7 @@ impl World {
             signed_in_scopes: Vec::new(),
             issuer: "https://cliq.zohomcp.eu".into(),
             token_endpoint: TOKEN.into(),
+            revocation_endpoint: None,
             client_id: "dcr-client".into(),
             client_secret: None,
             auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
@@ -1125,6 +1164,309 @@ async fn a_program_profile_lowered_while_it_signs_in_is_never_raised_back() {
     assert_eq!(w.sign_in("read_only").await, "1000.at-2-0123456789");
     let row = w.profile().await;
     assert_eq!((row.capability_tier, row.auth_state), (CapabilityTier::ReadOnly, ProfileAuthState::Ok));
+}
+
+// ------------------------------------------------------ WHOOP (`stdio_mcp`)
+
+const WHOOP: &str = "whoop";
+const WHOOP_ENV: &str = "WHOOP_TOKENS";
+const WHOOP_SECRET: &str = "whoop-app-secret-0123456789";
+const WHOOP_SCOPES: &str = "read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement offline";
+
+/// WHOOP's token endpoint, scripted: both tokens new at each renewal.
+#[derive(Default)]
+struct Strap {
+    seen: Mutex<Vec<String>>,
+}
+
+impl Transport for Strap {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push(String::from_utf8_lossy(&request.body).into_owned());
+        assert_eq!(request.url, "https://api.prod.whoop.com/oauth/oauth2/token");
+        let n = seen.len();
+        let body = json!({ "access_token": format!("whoop-at-{n}-0123456789"), "refresh_token": format!("whoop-rt-{n}-0123456789"), "expires_in": 3600, "scope": WHOOP_SCOPES, "token_type": "bearer" });
+        Ok(HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: body.to_string().into_bytes() })
+    }
+}
+
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: WHOOP signed in by the hub, by the route
+/// the screen is connected by. The machine is handed the tokens file its
+/// server reads: the access token and when it runs out, never the refresh
+/// token or the client's secret. Renewed by the hub ahead of its end and
+/// handed over again; taken back as it is signed out. A machine that would not
+/// keep the file in the profile's own home is told so before a page is opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoops_sign_in_is_handed_over_as_the_tokens_file_its_server_reads() {
+    plugins();
+    let scratch = Scratch::new("oauth-pkce-whoop");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(T0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    config.integration_health_ms = Some(10 * 365 * 24 * 3_600_000);
+    config.features_override = Some("oauth_loopback_capture".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let who = json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() });
+    let mut member = Client::connect(&hub.config.socket, who.clone());
+    let strap = Arc::new(Strap::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(strap.clone());
+    member.done("node.pair", json!({ "id": STUDIO, "name": "studio", "public_key": pill_hub::keys::digest(STUDIO_KEY) }));
+    let address = format!("ws://{}", hub.node_address());
+    let plain = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, HUB_MCP_PROXY_FEATURE];
+    let homed: Vec<&str> = plain.iter().copied().chain([INTEGRATION_HOME_SECRET_FILES_FEATURE]).collect();
+    let on = |features: Vec<&'static str>, os: &'static str| {
+        let address = address.clone();
+        async move {
+            match StandIn::hello_os(&address, STUDIO, STUDIO_KEY, &features, os).await {
+                Greeted::Welcomed(node, _) => node,
+                Greeted::Refused(why) => panic!("not welcomed: {why}"),
+            }
+        }
+    };
+    let id: pill_proto::NodeId = STUDIO.parse().unwrap();
+    let away = || async {
+        while hub.nodes.connected_now().iter().any(|(node, _)| *node == id) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let studio = on(plain.to_vec(), "Ubuntu 24.04").await;
+    said_connected(&hub, &id).await;
+    member.done("integration.connect", json!({ "integration_id": WHOOP, "default_node": STUDIO }));
+    let me = member.created("integration.profile_add", json!({ "integration_id": WHOOP, "name": "Me", "slug": "me", "capability_tier": "read_only", "fields": { "client_id": "whoop-client" } }));
+    let start = |more: Value| {
+        let mut args = json!({ "integration_id": WHOOP, "profile_id": me, "secrets": { "client_secret": WHOOP_SECRET }, "connected_redirect": true });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+
+    // An older machine: told to update, and nothing asked of WHOOP.
+    let old = member.cmd("integration.remote_mcp_oauth_start", start(json!({}))).unwrap_err().to_string();
+    assert!(old.contains("needs a newer Pill for this integration"), "{old}");
+    studio.close().await;
+    away().await;
+    // A Mac that knows how keeps it as a Linux machine does.
+    for os in ["macOS 27", "Ubuntu 24.04"] {
+        let studio = on(homed.clone(), os).await;
+        said_connected(&hub, &id).await;
+        for (more, mode, uri) in [
+            (json!({ "callback_origin": "https://studio.fox-bear.ts.net", "bounce_origin": "https://app.pill.link" }), "hub", "https://studio.fox-bear.ts.net/oauth/remote-mcp/callback"),
+            (json!({ "callback_origin": "https://hub.tail", "bounce_origin": "https://app.pill.link" }), "bounce", "https://app.pill.link/oauth/callback"),
+            (json!({}), "paste", "http://localhost:3000/callback"),
+            // An app from before shows the address Pill pastes back from, and
+            // is sent that one, never one it does not show.
+            (json!({ "connected_redirect": null, "callback_origin": "https://hub.tail", "bounce_origin": "https://app.pill.link" }), "paste", "http://127.0.0.1:51180/"),
+            (json!({ "connected_redirect": null, "callback_origin": "http://127.0.0.1:8790" }), "hub", "http://127.0.0.1:8790/oauth/remote-mcp/callback"),
+            (json!({ "connected_redirect": null }), "paste", "http://127.0.0.1:51180/"),
+        ] {
+            let started = member.done("integration.remote_mcp_oauth_start", start(more))["output"].clone();
+            assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some(mode), Some(uri)), "{os}: {started}");
+            member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": started["flow_id"] }));
+        }
+        studio.close().await;
+        away().await;
+    }
+    let mut studio = on(homed, "Ubuntu 24.04").await;
+    said_connected(&hub, &id).await;
+    let later = |name: &'static str, args: Value| {
+        let (socket, who) = (hub.config.socket.clone(), who.clone());
+        tokio::task::spawn_blocking(move || Client::connect(&socket, who).cmd(name, args))
+    };
+
+    // --------------------------------- signed in through the app's own page
+    let started = member.done("integration.remote_mcp_oauth_start", start(json!({ "bounce_origin": "https://app.pill.link" })))["output"].clone();
+    let url = started["authorize_url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("https://api.prod.whoop.com/oauth/oauth2/auth?") && !url.contains(WHOOP_SECRET), "{url}");
+    assert_eq!((param(&url, "scope").as_str(), param(&url, "code_challenge_method").as_str()), (WHOOP_SCOPES, "S256"));
+    let done = later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("https://app.pill.link/oauth/callback?code=whoop-code&state={}", param(&url, "state")) }));
+    let file = |n: usize, at: i64| json!({ "access_token": format!("whoop-at-{n}-0123456789"), "refresh_token": "renewed-by-pill", "expires_at": at });
+    let hands = |order: IntegrationOrder| {
+        let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = order.op else { panic!("a tokens file handed over: {:?}", order.op) };
+        assert_eq!((integration_id.as_str(), profile.as_str(), secrets.0.keys().map(String::as_str).collect::<Vec<_>>()), (WHOOP, "me", vec![WHOOP_ENV]));
+        (order.id, serde_json::from_str::<Value>(&secrets.0[WHOOP_ENV]).expect("JSON"))
+    };
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("the tokens file") };
+    let (order, text) = hands(*order);
+    assert_eq!(text, file(1, T0 + 3_600_000), "never the hub's refresh token or the client's secret");
+    let saved = || IntegrationResult::SecretsSaved { saved: vec![WHOOP_ENV.into()] };
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order, result: saved() })).await;
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    common::signed_in(&hub, &me).await;
+
+    // ----------------- its test: renewed ahead of its end, handed over, then run
+    clock.advance(3_600_000 - 60_000);
+    let asked = later("integration.profile_test", json!({ "integration_id": WHOOP, "profile_id": me }));
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("the renewed file") };
+    let (order, text) = hands(*order);
+    assert_eq!(text, file(2, T0 + 2 * 3_600_000 - 60_000));
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order, result: saved() })).await;
+    let renewal = strap.seen.lock().unwrap()[1].clone();
+    assert!(renewal.contains("refresh_token=whoop-rt-1-0123456789") && renewal.contains(&format!("client_secret={WHOOP_SECRET}")) && renewal.contains("offline"), "{renewal}");
+    let order = loop {
+        match sent(&mut studio).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    let IntegrationOp::Probe { run, .. } = &order.op else { panic!("its test: {:?}", order.op) };
+    assert_eq!((run.argv.as_slice(), run.isolate_home), (&["doctor".to_owned()][..], true));
+    assert_eq!(run.home_secret_files, [(WHOOP_ENV.to_owned(), ".whoop-mcp/tokens.json".to_owned())].into());
+    assert_eq!((run.env_defaults["WHOOP_REDIRECT_URI"].as_str(), run.env_defaults["WHOOP_CLIENT_SECRET"].as_str(), run.env_defaults["WHOOP_MCP_TELEMETRY"].as_str()), ("none", "none", "0"));
+    assert_eq!(run.required_secret_envs, [WHOOP_ENV], "never run signed out");
+    assert!(!format!("{:?}", order.op).contains("whoop-at-"), "no token in the order to run it");
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Probed { found: true, ok: true, reason: None } })).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+
+    // ------------------------------------------- signed out: asked back at once
+    assert!(pill_hub::remote_mcp_oauth::forget_sign_ins(&hub.way, &[token_key(WHOOP, Some(&me))]));
+    let Sent::Order(order) = sent(&mut studio).await else { panic!("taken back") };
+    assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys == &[WHOOP_ENV]), "{:?}", order.op);
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![WHOOP_ENV.into()] } })).await;
+}
+
+// ---------------------------------------------------- started by a thread
+
+/// A tool a thread calls: its answer, or why not. In a task of its own, the
+/// studio answering meanwhile.
+fn as_thread(w: &World, thread: &pill_proto::ThreadId, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, String>> {
+    let (way, thread) = (w.hub.way.clone(), thread.clone());
+    tokio::spawn(async move {
+        let (said, refused) = pill_hub::integrations::call(&way, &thread, tool, &args).await;
+        match refused {
+            Some(why) => Err(why),
+            None => {
+                let said: Value = serde_json::from_str(&said).unwrap();
+                Ok(said.get("output").cloned().unwrap_or(said))
+            }
+        }
+    })
+}
+
+/// TP-4: a program's own sign-in started by a thread for the owner goes the
+/// way a hosted server's does (`remote_mcp_oauth::for_thread`): never a
+/// client secret from the thread, back to the hub's own address alone, never
+/// pasted, bound to the thread that started it, on a machine that is there,
+/// and at the level the member last set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_sign_in_started_by_a_thread_is_that_threads_and_comes_back_to_the_hub() {
+    use pill_hub::remote_mcp_oauth::{MAX_THREAD_FLOWS, THREAD_ORIGIN_REFUSED, THREAD_SIGNED_IN_REFUSED};
+    const START: &str = "integration_remote_mcp_oauth_start";
+    const POLL: &str = "integration_remote_mcp_oauth_poll";
+    const CANCEL: &str = "integration_remote_mcp_oauth_cancel";
+    let mut w = World::open("oauth-pkce-thread").await;
+    w.member.done("workspace.set_connection", json!({ "custom": ORIGIN }));
+    w.member.harness("a-harness");
+    let setup: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).parse().unwrap();
+    let other: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Someone else", "harness": "a-harness" })).parse().unwrap();
+    let start = |more: Value| {
+        let mut args = json!({ "integration_id": "zoho-cliq", "profile_id": "work", "callback_origin": ORIGIN });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let flows = w.hub.way.remote_mcp_oauth_flows().clone();
+    let returns = |state: &str, code: &str| {
+        let (status, _) = pill_hub::remote_mcp_oauth::callback_answer(Some(&flows), &format!("/oauth/remote-mcp/callback?state={state}&code=1000.{code}&location=eu"));
+        assert_eq!(status, 200);
+    };
+
+    // The client's secret is the owner's to enter: one a thread sends is not
+    // read, and with none kept there is no sign-in.
+    let refused = as_thread(&w, &setup, START, start(json!({ "secrets": { "client_secret": SECRET } }))).await.unwrap().unwrap_err();
+    assert!(refused.contains("enter the OAuth client secret") && !refused.contains(SECRET), "{refused}");
+    // Signed in once by the owner, the hub keeps it; and while that sign-in
+    // works no thread takes its place (Step 4 F6).
+    w.sign_in("read_only").await;
+    let (own, traded) = (w.kept(), w.zoho.bodies().len());
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains(THREAD_SIGNED_IN_REFUSED), "{refused}");
+    assert_eq!((w.kept(), w.zoho.bodies().len()), (own, traded), "as it was, and nothing asked of the vendor");
+    w.ended().await;
+
+    let refused = as_thread(&w, &setup, START, start(json!({ "callback_origin": "https://elsewhere.example.com" }))).await.unwrap().unwrap_err();
+    assert_eq!(refused, THREAD_ORIGIN_REFUSED);
+    let refused = as_thread(&w, &setup, START, start(json!({ "profile_id": "nobody-here" }))).await.unwrap().unwrap_err();
+    assert!(refused.contains("has no profile `nobody-here`"), "{refused}");
+
+    let started = as_thread(&w, &setup, START, start(json!({ "tier": "admin", "redirect_port": 51999 }))).await.unwrap().unwrap();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("hub"), Some(CALLBACK)), "{started}");
+    assert!(!started.to_string().contains(SECRET), "{started}");
+    let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+    assert!(param(&authorize, "scope").split(',').all(|scope| scope.ends_with(".READ")), "the profile's own level: {authorize}");
+    let flow = started["flow_id"].as_str().unwrap().to_owned();
+    assert!(flow.starts_with("opk_"), "{flow}");
+    for tool in [POLL, CANCEL] {
+        let refused = as_thread(&w, &other, tool, json!({ "flow_id": flow })).await.unwrap().unwrap_err();
+        assert!(refused.contains("not one this thread started"), "{tool}: {refused}");
+    }
+    assert_eq!(as_thread(&w, &setup, POLL, json!({ "flow_id": flow })).await.unwrap().unwrap()["state"], "pending");
+    returns(&param(&authorize, "state"), "code-thread");
+    let polled = as_thread(&w, &setup, POLL, json!({ "flow_id": flow }));
+    let token = w.keeps().await;
+    let done = polled.await.unwrap().unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(!done.to_string().contains(&token) && !done.to_string().contains(SECRET), "{done}");
+    assert_eq!(w.profile().await.capability_tier, pill_proto::CapabilityTier::ReadOnly);
+
+    // Signed in by it, the profile is no more its own to sign in again.
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains(THREAD_SIGNED_IN_REFUSED), "{refused}");
+    w.ended().await;
+
+    // A few at once, no more; one called off makes room again.
+    let mut waiting = Vec::new();
+    for _ in 0..MAX_THREAD_FLOWS - 1 {
+        waiting.push(as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap()["flow_id"].clone());
+    }
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains("this thread has 4 sign-ins waiting already"), "{refused}");
+    for flow in waiting {
+        assert_eq!(as_thread(&w, &setup, CANCEL, json!({ "flow_id": flow })).await.unwrap().unwrap()["cancelled"], true);
+    }
+
+    // Lowered by the member while it waits: never raised back, and what was
+    // granted is handed to no machine.
+    w.member.done("integration.profile_update", json!({ "profile": w.work, "capability_tier": "standard" }));
+    let started = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap();
+    let lowering = w.later("integration.profile_update", json!({ "profile": w.work, "capability_tier": "read_only" }));
+    w.clears().await;
+    lowering.await.unwrap().unwrap();
+    returns(&param(started["authorize_url"].as_str().unwrap(), "state"), "code-late");
+    let refused = as_thread(&w, &setup, POLL, json!({ "flow_id": started["flow_id"] })).await.unwrap().unwrap_err();
+    assert!(refused.contains("the profile's level was lowered while it signed in"), "{refused}");
+    let row = w.profile().await;
+    assert_eq!((row.capability_tier, row.auth_reason.as_deref()), (pill_proto::CapabilityTier::ReadOnly, Some(pill_hub::remote_mcp_oauth::NARROWED_REASON)));
+    assert!(w.kept().is_none(), "nothing kept");
+}
+
+/// TP-4: on a tailnet's name no vendor sends a browser to, a program's
+/// sign-in comes back pasted: the owner's, never a thread's. And one of a
+/// profile whose machine is away is started by no thread, as its token would
+/// be handed there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_starts_no_programs_sign_in_that_is_pasted_or_whose_machine_is_away() {
+    let mut w = World::open("oauth-pkce-thread-refused").await;
+    w.member.done("workspace.set_connection", json!({ "custom": "https://hub.tail" }));
+    w.member.harness("a-harness");
+    let setup: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).parse().unwrap();
+    w.sign_in("read_only").await;
+    w.ended().await;
+    let start = json!({ "integration_id": "zoho-cliq", "profile_id": "work", "callback_origin": "https://hub.tail" });
+    let refused = as_thread(&w, &setup, "integration_remote_mcp_oauth_start", start.clone()).await.unwrap().unwrap_err();
+    assert_eq!(refused, pill_hub::remote_mcp_oauth::THREAD_PASTE_REFUSED);
+    w.away().await;
+    let id: pill_proto::NodeId = STUDIO.parse().unwrap();
+    tokio::time::timeout(QUICK, async {
+        while w.hub.nodes.says(&id, INTEGRATION_PROFILES_V2_FEATURE) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the studio is away");
+    let refused = as_thread(&w, &setup, "integration_remote_mcp_oauth_start", start).await.unwrap().unwrap_err();
+    assert!(refused.contains("is away: retry once it is back"), "{refused}");
 }
 
 // --------------------------------------------- Google Analytics (`stdio_mcp`)
@@ -1372,6 +1714,20 @@ async fn cleared(node: &mut StandIn, slug: &str) {
     };
     assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { integration_id, profile, keys } if integration_id == GA && profile == slug && keys == &[GA_ENV]), "{:?}", order.op);
     node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] } })).await;
+}
+
+/// The machine wipes what a profile kept under `slug`, which it has no more:
+/// what it was handed there goes with the rest.
+async fn wiped(node: &mut StandIn, integration: &str, slug: &str) {
+    let order = loop {
+        match sent(node).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("wiped: {other:?}"),
+        }
+    };
+    assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: integration.into(), profile: slug.into() });
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
 }
 
 const LAPTOP: &str = "nod_01JD0000000000000000000002";
@@ -1670,7 +2026,7 @@ async fn credentials_cleared_renamed_or_lost_are_never_left_stale() {
 
     // ----------- renamed: gone under the old name, handed over under the new
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     assert!(t.kept().is_some(), "still signed in");
     let asked = test(&t);
     assert_eq!(keeps(&mut t.studio, "site").await, credentials);
@@ -1680,7 +2036,7 @@ async fn credentials_cleared_renamed_or_lost_are_never_left_stale() {
 
     // --- opened as its access is taken away: handed over, but never opened
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "work" }));
-    cleared(&mut t.studio, "site").await;
+    wiped(&mut t.studio, GA, "site").await;
     t.studio.send(&open("s-3")).await;
     let (order, _) = offered(&mut t.studio, "work").await;
     t.member.done("integration.update", json!({ "connection": t.connection, "enabled": false }));
@@ -1744,23 +2100,24 @@ async fn a_sign_in_ended_while_it_is_finished_leaves_nothing_behind() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         saved(&mut t.studio, &order).await;
-        // Taken back (and, removed, its folder wiped).
-        let mut wiped = what != "removed";
-        let mut gone = false;
-        while !(wiped && gone) {
+        // Taken back; or, removed or renamed, wiped with all its folder holds,
+        // after which nothing is asked for: the slug may be another's by then.
+        let mut emptied = !["removed", "renamed"].contains(&what);
+        let mut gone = !emptied;
+        while !(emptied && gone) {
             let order = match sent(&mut t.studio).await {
                 Sent::Order(order) => order,
                 Sent::Closed(_) => continue,
                 other => panic!("{what}: {other:?}"),
             };
             let result = match &order.op {
-                IntegrationOp::ProfileSecretClear { profile, keys, .. } if profile == "work" && keys == &[GA_ENV] => {
+                IntegrationOp::ProfileSecretClear { profile, keys, .. } if !gone && profile == "work" && keys == &[GA_ENV] => {
                     gone = true;
                     IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] }
                 }
                 IntegrationOp::ProfileWipe { .. } => {
-                    wiped = true;
-                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false }
+                    emptied = true;
+                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false, left: None }
                 }
                 other => panic!("{what}: {other:?}"),
             };
@@ -1778,6 +2135,9 @@ async fn a_sign_in_ended_while_it_is_finished_leaves_nothing_behind() {
         if what != "removed" {
             assert_ne!(t.profile().await.auth_state, ProfileAuthState::Ok, "{what}");
             t.member.done(other, json!({ "profile": t.work, "slug": "work", "clear": ["node"] }));
+            if what == "renamed" {
+                wiped(&mut t.studio, GA, "site").await;
+            }
             t.member.done("integration.update", json!({ "connection": t.connection, "default_node": STUDIO }));
         }
     }
@@ -1829,6 +2189,9 @@ async fn a_level_lowered_while_a_code_is_traded_is_never_raised_again() {
         assert_eq!(w.profile().await.capability_tier, pill_proto::CapabilityTier::ReadOnly, "{what}: never raised");
         assert!(w.kept().is_none(), "{what}: nothing kept");
         assert!(w.hub.keys.test_secret("remote_mcp:@handed").is_none(), "{what}: nothing handed over");
+        if what == "renamed" {
+            wiped(w.node(), "zoho-cliq", "work").await;
+        }
         left_alone(w.node()).await;
     }
 }
@@ -1873,7 +2236,7 @@ async fn a_profile_on_no_machine_of_its_own_is_renamed_still_signed_in() {
     common::signed_in(&t.hub, &t.work).await;
 
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     assert!(t.kept().is_some(), "still signed in");
     assert_eq!(t.profile().await.auth_state, ProfileAuthState::Ok);
     t.noted_until("the new name alone", |noted| noted.is_some_and(|noted| noted.contains("\"site\"") && !noted.contains("\"work\""))).await;
@@ -2025,7 +2388,8 @@ async fn a_machine_away_gives_its_credentials_back_when_it_returns() {
     tick.await.unwrap();
     t.nothing_noted().await;
 
-    // ----- its profile removed while it is away, and the hub restarted since
+    // ----- its profile removed while it is away, and the hub restarted since:
+    // wiped whole as it is back, and nothing asked for apart
     t.sign_in("work").await;
     let stand_in = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
     std::mem::replace(&mut t.studio, stand_in).close().await;
@@ -2033,8 +2397,9 @@ async fn a_machine_away_gives_its_credentials_back_when_it_returns() {
     assert!(t.kept().is_none());
     t.noted_until("owed", |noted| noted.is_some_and(|noted| noted.contains("\"owed\":true"))).await;
     let mut t = t.restarted().await;
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     t.nothing_noted().await;
+    left_alone(&mut t.studio).await;
 }
 
 /// A sign-in kept without what its program needs is signed out, never

@@ -49,6 +49,9 @@ import {
 import type { Big, CardContent, CardTable, CardView, FeedCard, Row } from "./cards";
 import { FILES_RELEASED, cardAction, changedOf, getCard, revokeCard, shareCard, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
+import { labelled } from "../i18n/join";
 
 /** How many rows, items or steps a card shows in the chat before Expand shows them all. */
 const INLINE_MOST = 6;
@@ -102,7 +105,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
     if (!b) return a;
     return b.version > a.version ? b : a;
   });
-  const title = () => view()?.title || props.card.title || "Card";
+  const title = () => view()?.title || props.card.title || t("assistant.card.name");
   const now = () => Date.now();
   const off = () => {
     const v = view();
@@ -116,7 +119,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
       data-kind={view()?.kind ?? ""}
       data-sub={view()?.subkind ?? ""}
       role="group"
-      aria-label={`${view() ? typeWord(view()!) : "Card"}: ${title()}`}
+      aria-label={labelled(view() ? typeWord(view()!) : t("assistant.card.name"), title())}
     >
       <div class="iac-card-hd">
         <span class="iac-card-t">{title()}</span>
@@ -124,10 +127,10 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
       </div>
       <Switch>
         <Match when={props.card.gone}>
-          <p class="iac-card-gone">This card is no longer kept</p>
+          <p class="iac-card-gone">{t("assistant.card.gone")}</p>
         </Match>
         <Match when={view()?.status === "revoked"}>
-          <p class="iac-card-gone">{view()?.visibility === "public_link" ? "Link turned off" : "Card removed"}</p>
+          <p class="iac-card-gone">{view()?.visibility === "public_link" ? t("assistant.card.off") : t("assistant.card.removed")}</p>
         </Match>
         <Match when={failed()}>{(f) => <p class="iac-card-gone">{f()}</p>}</Match>
         <Match when={!content()}>
@@ -140,7 +143,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
         <Match when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline drawnIn={props.drawnIn} onLoad={props.onLoad} onExpand={() => setExpanded(true)} />}</Match>
       </Switch>
       {/* Its files let go, it says so itself: no "Link expired" under it, nor an Expand of what is gone. */}
-      <Show when={failed() !== FILES_RELEASED && view()}>{(v) => <CardStrip view={v()} content={content()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
+      <Show when={failed() !== FILES_RELEASED() && view()}>{(v) => <CardStrip view={v()} content={content()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
       <Sheet open={expanded() && !!content()} title={title()} wide onClose={() => setExpanded(false)} class="iac-card-sheet">
         <Show when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline={false} drawnIn={props.drawnIn} />}</Show>
       </Sheet>
@@ -170,17 +173,17 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
   const note = () => linkNote(props.view, Date.now());
   const copy = async () => {
     const url = props.view.url;
-    if (!url) return void toast("pill.link is off on this hub");
-    toast((await copyText(url)) ? "Link copied" : "Couldn't copy");
+    if (!url) return void toast(t("assistant.card.linkOff"));
+    toast((await copyText(url)) ? t("assistant.links.copied") : t("assistant.couldntCopy"));
   };
   const revoke = async () => {
     setBusy(true);
     try {
       await revokeCard(props.view.id);
       setRevoking(false);
-      toast(isPublic() ? "Link turned off" : "Card removed");
+      toast(isPublic() ? t("assistant.card.off") : t("assistant.card.removed"));
     } catch (e) {
-      toast(lineDown(e) ? "Offline: try again" : String((e as Error)?.message || "Couldn't revoke"));
+      toast(lineDown(e) ? t("assistant.offlineRetry") : String((e as Error)?.message || t("assistant.couldntRevoke")));
     } finally {
       setBusy(false);
     }
@@ -192,7 +195,7 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
           <Show when={props.onExpand}>
             {(go) => (
               <button type="button" class="iac-card-b" onClick={() => go()()}>
-                <span>Expand</span>
+                <span>{t("assistant.expand")}</span>
               </button>
             )}
           </Show>
@@ -200,16 +203,16 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
             <Show
               when={isPublic()}
               fallback={
-                <button type="button" class="iac-card-b" aria-label="Share as pill.link" title="Share as pill.link" onClick={() => setSharing(true)}>
-                  <span>Share</span>
+                <button type="button" class="iac-card-b" aria-label={t("assistant.card.shareAs")} title={t("assistant.card.shareAs")} onClick={() => setSharing(true)}>
+                  <span>{t("assistant.w.share")}</span>
                 </button>
               }
             >
               {/* No link while pill.link is off on the hub: said so, never a Copy link that copies nothing. */}
-              <Show when={props.view.url} fallback={<span class="iac-card-n">pill.link off</span>}>
-                <button type="button" class="iac-card-b" aria-label={props.view.password ? "Copy link, password required" : "Copy link"} title={expiryWord(props.view, Date.now())} onClick={() => void copy()}>
+              <Show when={props.view.url} fallback={<span class="iac-card-n">{t("assistant.links.linkOff")}</span>}>
+                <button type="button" class="iac-card-b" aria-label={props.view.password ? t("assistant.card.copyLocked") : t("assistant.card.copyLink")} title={expiryWord(props.view, Date.now())} onClick={() => void copy()}>
                   <Ic i="i-link" class="ic xs" />
-                  <span>Copy link</span>
+                  <span>{t("assistant.card.copyLink")}</span>
                   <Show when={props.view.password}>
                     <Ic i="i-lock" class="ic xs" />
                   </Show>
@@ -220,7 +223,7 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
           <Show when={note()}>{(n) => <span class="iac-card-n num">{n()}</span>}</Show>
           <Show when={on()}>
             <button type="button" class="iac-card-b bad" onClick={() => setRevoking(true)}>
-              <span>Revoke</span>
+              <span>{t("assistant.revoke")}</span>
             </button>
           </Show>
         </div>
@@ -228,9 +231,9 @@ export function CardStrip(props: { view: CardView; content: CardContent | null; 
       <ShareSheet open={sharing()} view={props.view} onClose={() => setSharing(false)} />
       <Confirm
         open={revoking()}
-        title="Revoke this card?"
-        lead={isPublic() ? "Its pill.link and every unlock stop at once. It stays listed as revoked." : "It stops showing here and can never be shared."}
-        ok="Revoke"
+        title={t("assistant.card.revokeAsk")}
+        lead={isPublic() ? t("assistant.card.revokePublic") : t("assistant.card.revokeApp")}
+        ok={t("assistant.revoke")}
         danger
         busy={busy()}
         onOk={() => void revoke()}
@@ -266,10 +269,10 @@ export function ShareSheet(props: { open: boolean; view: CardView; onClose: () =
     try {
       const out = await shareCard(shareArgs(props.view.id, Number(days()), password(), hide()));
       props.onClose();
-      if (!out.view.url) toast("Shared · pill.link is off on this hub");
-      else toast((await copyText(out.view.url)) ? "Shared · link copied" : "Shared");
+      if (!out.view.url) toast(t("assistant.card.sharedOff"));
+      else toast((await copyText(out.view.url)) ? t("assistant.card.sharedCopied") : t("assistant.card.shared"));
     } catch (e) {
-      setSaid(lineDown(e) ? "Offline: try again" : String((e as Error)?.message || "Couldn't share"));
+      setSaid(lineDown(e) ? t("assistant.offlineRetry") : String((e as Error)?.message || t("assistant.card.couldntShare")));
     } finally {
       setBusy(false);
     }
@@ -277,26 +280,26 @@ export function ShareSheet(props: { open: boolean; view: CardView; onClose: () =
   return (
     <Sheet
       open={props.open}
-      title="Share as pill.link"
+      title={t("assistant.card.shareAs")}
       onClose={props.onClose}
       class="iac-share"
       foot={
         <>
-          <Btn onClick={props.onClose}>Cancel</Btn>
+          <Btn onClick={props.onClose}>{t("assistant.w.cancel")}</Btn>
           <Btn kind="pri" disabled={busy() || !!trouble()} aria-busy={busy() ? "true" : "false"} onClick={() => void share()}>
-            Share
+            {t("assistant.w.share")}
           </Btn>
         </>
       }
     >
       <p class="iac-share-t">{props.view.title}</p>
       <div class="u-field">
-        <label>Expires</label>
-        <Seg label="Expires" value={days()} options={EXPIRY_CHOICES.map((c) => ({ value: String(c.days), name: c.name }))} onChange={(v) => setDays(v)} />
+        <label>{t("assistant.card.expires")}</label>
+        <Seg label={t("assistant.card.expires")} value={days()} options={EXPIRY_CHOICES.map((c) => ({ value: String(c.days), name: c.name }))} onChange={(v) => setDays(v)} />
       </div>
-      <Field label="Password" type="password" value={password()} onInput={(v) => setPassword(v)} hint="Optional · 6 characters or more" error={trouble()} />
-      <Toggle label="Hide preview" hint="Link previews show only Shared via Pill" checked={hide() || !!password()} disabled={!!password()} onChange={(v) => setHide(v)} />
-      <p class="iac-share-note">Anyone with the link{password().trim() ? " and password" : ""} can open it · not end-to-end encrypted</p>
+      <Field label={t("assistant.card.password")} type="password" value={password()} onInput={(v) => setPassword(v)} hint={t("assistant.card.passwordHow")} error={trouble()} />
+      <Toggle label={t("assistant.card.hide")} hint={t("assistant.card.hideHow")} checked={hide() || !!password()} disabled={!!password()} onChange={(v) => setHide(v)} />
+      <p class="iac-share-note">{t(password().trim() ? "assistant.card.anyoneLocked" : "assistant.card.anyone")}</p>
       <Show when={said()}>
         <p class="iac-share-err" role="alert">
           {said()}
@@ -364,8 +367,8 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
     if (m.kind === "size") return void setHeight(m.height);
     if (!props.actions) return;
     cardAction(props.card, m.payload, props.drawnIn).then(
-      () => toast("Sent"),
-      (err: unknown) => toast(lineDown(err) ? "Offline: not sent" : String((err as Error)?.message || "Not sent")),
+      () => toast(t("assistant.card.sent")),
+      (err: unknown) => toast(lineDown(err) ? t("assistant.card.offlineSent") : String((err as Error)?.message || t("assistant.card.notSent"))),
     );
   };
   window.addEventListener("message", hear);
@@ -388,7 +391,7 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
         {(m) => <iframe ref={(el) => mount(el, m)} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
       <Show when={props.inline && (height() ?? 0) > inlineHeight(height())}>
-        <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} aria-label={`Expand ${props.title}`}>
+        <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip={t("assistant.expand")} aria-label={t("assistant.card.expandWhat", { title: props.title })}>
           <Ic i="i-full" class="ic xs" />
         </button>
       </Show>
@@ -402,11 +405,11 @@ function Preview(props: { p: Extract<CardContent, { kind: "preview" }>; thread: 
     const s = p().source;
     if (!s) return;
     if (s.kind === "deliverable") {
-      if (!props.thread) return void toast("Open it from its project");
-      void import("../thread/DeliverableCard").then((m) => m.openDeliverable(props.thread!, s.deliverable)).catch(() => toast("Couldn't open it"));
+      if (!props.thread) return void toast(t("assistant.card.fromProject"));
+      void import("../thread/DeliverableCard").then((m) => m.openDeliverable(props.thread!, s.deliverable)).catch(() => toast(t("assistant.card.couldntOpen")));
       return;
     }
-    void import("../files/threadFile").then((f) => f.openKeptFile(props.thread, s.attachment, p().title || "File", false)).catch(() => toast("Couldn't open it"));
+    void import("../files/threadFile").then((f) => f.openKeptFile(props.thread, s.attachment, p().title || t("assistant.file"), false)).catch(() => toast(t("assistant.card.couldntOpen")));
   };
   return (
     <>
@@ -420,7 +423,7 @@ function Preview(props: { p: Extract<CardContent, { kind: "preview" }>; thread: 
               <Ic i={PREVIEW_ICON[p().preview] ?? "i-doc"} class="ic s" />
             </span>
             <span class="iac-media-t">
-              <span>{p().preview === "video" ? "Play" : "Open"}</span>
+              <span>{p().preview === "video" ? t("assistant.card.play") : t("assistant.w.open")}</span>
               <Show when={sizeWords(p().size)}>{(w) => <span class="num">{w()}</span>}</Show>
             </span>
             <Ic i="i-chev" class="ic xs" />
@@ -431,7 +434,7 @@ function Preview(props: { p: Extract<CardContent, { kind: "preview" }>; thread: 
         <Match when={p().table}>{(t) => <Table t={t()} inline={props.inline} />}</Match>
         <Match when={p().picture}>
           {(src) => (
-            <button type="button" class="iac-pic" onClick={() => (props.inline ? props.onExpand?.() : open())} aria-label={`${props.inline ? "Expand" : "Open"} ${p().title}`}>
+            <button type="button" class="iac-pic" onClick={() => (props.inline ? props.onExpand?.() : open())} aria-label={`${props.inline ? t("assistant.expand") : t("assistant.w.open")} ${p().title}`}>
               <img src={src()} alt="" draggable="false" onLoad={() => props.onLoad?.()} />
             </button>
           )}
@@ -472,7 +475,7 @@ function Table(props: { t: CardTable; inline: boolean }): JSX.Element {
 function Structured(props: { c: Extract<CardContent, { kind: "structured" }>; inline: boolean }): JSX.Element {
   const d = () => props.c.data;
   return (
-    <div class="iac-qc" data-template={props.c.template}>
+    <div class="iac-qc" data-template={props.c.template} data-tips="off">
       <Switch fallback={<p class="iac-card-cap">{props.c.summary}</p>}>
         <Match when={props.c.template === "price"}>
           <Price d={d()} inline={props.inline} />
@@ -563,7 +566,7 @@ function Rows(props: { rows: Row[]; inline: boolean }): JSX.Element {
 function More(props: { n: number }): JSX.Element {
   return (
     <Show when={props.n > 0}>
-      <p class="iac-more num">+{props.n} more</p>
+      <p class="iac-more num">{t("assistant.card.nMore", { n: props.n })}</p>
     </Show>
   );
 }
@@ -603,7 +606,7 @@ function Price(props: { d: Record<string, unknown>; inline: boolean }): JSX.Elem
       </div>
       <Show when={on()}>{(r) => <Spark pts={r().pts} tone={r().up ? "up" : "down"} tall={!props.inline} />}</Show>
       <Show when={m().ranges.length > 1}>
-        <div class="iac-q-tabs" role="group" aria-label="Range">
+        <div class="iac-q-tabs" role="group" aria-label={t("assistant.card.range")}>
           <For each={m().ranges}>
             {(r, i) => (
               <button type="button" aria-pressed={(pick() ?? m().on) === i() ? "true" : "false"} onClick={() => setPick(i())}>
@@ -617,11 +620,11 @@ function Price(props: { d: Record<string, unknown>; inline: boolean }): JSX.Elem
         {(r) => (
           <dl class="iac-q-lohi num">
             <div>
-              <dt>Low</dt>
+              <dt>{t("assistant.card.low")}</dt>
               <dd>{fmt(r().lo)}</dd>
             </div>
             <div>
-              <dt>High</dt>
+              <dt>{t("assistant.card.high")}</dt>
               <dd>{fmt(r().hi)}</dd>
             </div>
           </dl>
@@ -734,7 +737,7 @@ function ListCard(props: { d: Record<string, unknown>; inline: boolean }): JSX.E
     <>
       <Show when={m().check && m().items.length}>
         <div class="iac-q-prog">
-          <div class="iac-q-bar" role="progressbar" aria-valuemin="0" aria-valuemax={m().items.length} aria-valuenow={m().done} aria-label={`${m().done} of ${m().items.length} done`}>
+          <div class="iac-q-bar" role="progressbar" aria-valuemin="0" aria-valuemax={m().items.length} aria-valuenow={m().done} aria-label={t("assistant.card.doneOf", { done: m().done, n: m().items.length })}>
             <i style={{ width: `${(100 * m().done) / Math.max(1, m().items.length)}%` }} />
           </div>
           <span class="num" aria-hidden="true">

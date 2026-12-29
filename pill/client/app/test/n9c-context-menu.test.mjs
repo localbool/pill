@@ -11,12 +11,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hubEvents } from "./hub-events.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const src = (p) => readFileSync(join(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(join(SRC, p), "utf8"));
 const M = await load("kit/contextMenuModel");
 
 // ── The model ─────────────────────────────────────────────────────────────────────────────────────────────────────

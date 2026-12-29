@@ -723,7 +723,7 @@
       "pattern": "^[A-Z_][A-Z0-9_]*$"
     },
     "safe_env_name": {
-      "description": "An environment variable a manifest may name: upper-case ASCII, and never one that changes what program runs or loads, where its traffic goes, which certificates it trusts, or where a profile lives. Refused: `PATH`, `HOME`, `SHELL`, `IFS`, `LD_*`, `DYLD_*`, `XDG_*`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*`, `BROWSER`, `LESSOPEN`, the proxy and CA-bundle variables, `NPM_CONFIG_*`, and every TLS downgrade (`NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`, `*SKIP_VERIFY*`, `*NO_VERIFY*`, `*TLS_REJECT_UNAUTHORIZED*`, `*DISABLE_SSL*`, `*INSECURE*`, `*SKIP_TLS_VERIFY*`, `*SSL_VERIFY*`, `*TLS_VERIFY*`, `*VERIFY_SSL*`, `*STRICT_SSL*`, `*CHECK_CERTIFICATE*`, ...), TLS key logging (`*SSLKEYLOG*`), `GOSUMDB` and `PYTHONSAFEPATH`, which switch off a module checksum or import-path guard (the node sets `PYTHONSAFEPATH=1` itself on every call from another machine or a sandbox), and what pill-node keeps as the person's own or loads code from (`EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`, `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, every `GIT_CONFIG*` and `BUN_INSPECT*`) or sets itself on every run (`PILL_THREAD_ID`), even when emptied: a tool's own switch (`AWS_PAGER`) is fine.",
+      "description": "An environment variable a manifest may name: upper-case ASCII, and never one that changes what program runs or loads, where its traffic goes, which certificates it trusts, or where a profile lives. Refused: `PATH`, `HOME`, `SHELL`, `IFS`, `LD_*`, `DYLD_*`, `XDG_*`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*`, `BROWSER`, `LESSOPEN`, the proxy and CA-bundle variables, `NPM_CONFIG_*`, and every TLS downgrade (`NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`, `*SKIP_VERIFY*`, `*NO_VERIFY*`, `*TLS_REJECT_UNAUTHORIZED*`, `*DISABLE_SSL*`, `*INSECURE*`, `*SKIP_TLS_VERIFY*`, `*SSL_VERIFY*`, `*TLS_VERIFY*`, `*VERIFY_SSL*`, `*STRICT_SSL*`, `*CHECK_CERTIFICATE*`, ...), TLS key logging (`*SSLKEYLOG*`), `GOSUMDB` and `PYTHONSAFEPATH`, which switch off a module checksum or import-path guard (the node sets `PYTHONSAFEPATH=1` itself on every call from another machine or a sandbox), and what pill-node keeps as the person's own or loads code from (`EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`, `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, every `GIT_CONFIG*` and `BUN_INSPECT*`) or sets itself on every run (`PILL_THREAD_ID`, and on Windows `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `SYSTEMROOT`, `WINDIR`, `SYSTEMDRIVE`, `PROGRAMDATA`, `PROGRAMFILES`), even when emptied: a tool's own switch (`AWS_PAGER`) is fine.",
       "type": "string",
       "allOf": [
         {
@@ -732,7 +732,7 @@
         {
           "not": {
             "type": "string",
-            "pattern": "^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
+            "pattern": "^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
           }
         }
       ]
@@ -825,6 +825,11 @@
       "description": "An interpreter's file name, any case, with or without `.exe`, `.com` or a version suffix (`python3.12`, `node18`, `node-20`, `guile-3.0`). An integration or place may name one only when its args start with the script it runs in the package (`./main.js`), for Python `-m <module>`, or for Java `-jar ./<name>.jar` (no JVM flag before it), which the loader checks; a sandbox provider never does. TypeScript runners are `unsafe_program`s: ship built JavaScript (`node ./dist/main.js`). So are `R`, `erl`, `jshell`, `kotlin`, `kotlinr`, `scala` and `scala-cli`, which read code from options after the script, and `javaw`, `jrunscript`, `jjs` and `jdb` (only `java` itself pins a JAR); `Rscript`, `java`, `escript` and the rest stay interpreters.",
       "type": "string",
       "pattern": "^(.*/)?([nN][oO][dD][eE]|[nN][oO][dD][eE][jJ][sS]|[pP][yY][tT][hH][oO][nN]|[pP][yY][pP][yY]|[pP][eE][rR][lL]|[rR][uU][bB][yY]|[iI][rR][bB]|[pP][hH][pP]|[dD][eE][nN][oO]|[bB][uU][nN]|[lL][uU][aA]|[lL][uU][aA][jJ][iI][tT]|[tT][cC][lL][sS][hH]|[wW][iI][sS][hH]|[rR][sS][cC][rR][iI][pP][tT]|[jJ][aA][vV][aA]|[aA][wW][kK]|[gG][aA][wW][kK]|[mM][aA][wW][kK]|[nN][aA][wW][kK]|[jJ][uU][lL][iI][aA]|[eE][lL][iI][xX][iI][rR]|[eE][sS][cC][rR][iI][pP][tT]|[gG][uU][iI][lL][eE]|[rR][aA][cC][kK][eE][tT]|[oO][cC][aA][mM][lL]|[sS][wW][iI][fF][tT]|[gG][rR][oO][oO][vV][yY]|[dD][oO][tT][nN][eE][tT])(-[0-9][0-9.]*|[0-9.]*)(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
+    },
+    "fallback_redirect_uri": {
+      "type": "string",
+      "pattern": "^http://(127\\.0\\.0\\.1|localhost):(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/[^\\s{}#?\\\\]*$",
+      "description": "The loopback address a return is pasted back from (`http://localhost:<port>/callback`, a port of 1024 or more), for the member's own client where neither the hub's own callback nor `https://app.pill.link/oauth/callback` can take it. Its host is the name the vendor takes this machine by, so the hub's callback on this machine is sent under it too."
     },
     "nonblank": {
       "description": "Text with something in it besides spaces.",
@@ -1855,6 +1860,9 @@
           "tier_subcommands",
           "allow_read_only_stdin",
           "run_folder",
+          "remote_browser",
+          "allow_input_files",
+          "blocked_input_files",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -1896,8 +1904,8 @@
             "properties": {
               "id": {
                 "type": "string",
-                "pattern": "^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$",
-                "description": "Its id within the bundle: a lowercase letter, then lowercase letters, digits and `-`, at most 24, not ending in `-`."
+                "pattern": "^[a-z][a-z0-9]{0,23}$",
+                "description": "Its id within the bundle: a lowercase letter, then lowercase letters and digits, at most 24 (no `-` or `_`, so no two profiles' servers read as one name)."
               },
               "name": {
                 "type": "string",
@@ -2025,7 +2033,7 @@
             "$ref": "#/$defs/safe_env_name"
           },
           "patternProperties": {
-            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
+            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
             "(PAGER|EDITOR|VISUAL)$": {
               "const": ""
             },
@@ -2435,10 +2443,35 @@
           ],
           "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): an agent's run starts in the calling thread's own folder on the thread's own machine, or in the one inside it the call names (`integration_exec`'s `folder`), in place of an empty folder made for the run and removed as it ends. `thread_or_profile`: a call from another machine or a sandbox starts in a folder the profile keeps from one such call to the next, for a tool whose own store is where it starts (MLflow's `mlflow.db`); under `thread` such a call starts in an empty folder as ever. A program reads what it finds where it starts (a `.env`, a config file, a plugin), so only one whose AUDIT.md shows it runs nothing and sends nothing on such a file's word names it. The node follows the folder's links and holds it inside the thread's own; never on Windows, never on an owner's setup step, never on an MCP server."
         },
+        "remote_browser": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): a call from another machine or a sandbox drives a browser held on the hosting node in a sandbox made for one. It is kept between calls, reaches the public web alone (80 and 443, by name, never a private, loopback, link-local or tailnet address, nor one of the machine's own networks) whatever `permissions.network` names, and reads and writes none of the machine's files but its own. The node holds only the integrations it knows, and says `integration_remote_browser` only on macOS and on Linux 6.12 or later with unprivileged user namespaces. Never beside triggers, `config_dir_scope` `per_machine`, `isolation` `keychain_namespace`, `os_permissions`, `run_folder`, `allow_input_files` or `network_cidrs`. Nothing on the machine's own runs."
+        },
         "allow_read_only_stdin": {
           "type": "boolean",
           "default": false,
           "description": "For `mode: cli` alone: a call held to `read_only` (its grant, its profile, or a call from elsewhere held down by `proxy_max_tier`) may pipe its own standard input (`integration_exec`'s `stdin`). Left out, a read-only call given any `stdin`, an empty one included, is refused on the hub and again on the hosting node before anything runs: a tool reading a script, a query or a request body from its standard input would act on words no `tier_subcommands.read_only` prefix ever saw. Only for a CLI whose read-only subcommands read their input as data (Betterleaks' `stdin` and `redact`); `true` needs `capability_tiers` to offer `read_only` when it names levels. Never on an MCP server."
+        },
+        "allow_input_files": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone: a call may give its run files (`integration_exec`'s `input_files`), put in the folder it starts in. Left out, a call given any is refused on the hub before one is read and again on the hosting node: a CLI that runs a configuration file it finds in its working folder, or expands an argument from one (`@file`), would undo every block above. Only for a CLI whose work is files (a build deployed), once what it reads from that folder by itself was looked at, with what must stay out in `blocked_input_files`. Never at `read_only`, never beside a secret lease or a call that waits on a member's approval. `true` needs `capability_tiers` to offer a level above `read_only` when it names levels. Never with `run_folder`, as the run starts where its files are put, and never on an MCP server."
+        },
+        "blocked_input_files": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "With `allow_input_files: true` alone: files no call may give its run, any letters' case. `cloudflare.config.ts`, a bare name, is blocked at any depth; `/package.json`, a path from the top of the run's folder, there alone. Either blocks a folder of that name with all it holds. No wildcards. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^([^/\\\\:*?\\[\\]{}\\x00-\\x1f]*[^/\\\\:*?\\[\\]{}\\s\\x00-\\x1f]|(/[^/\\\\:*?\\[\\]{}\\x00-\\x1f]*[^/\\\\:*?\\[\\]{}\\s\\x00-\\x1f])+)$",
+            "not": {
+              "pattern": "(^|/)\\.+(/|$)|^/?~"
+            }
+          }
         },
         "tier_runtime": {
           "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
@@ -2645,7 +2678,10 @@
                   "env_overrides": false,
                   "output_redaction": false,
                   "allow_read_only_stdin": false,
-                  "run_folder": false
+                  "run_folder": false,
+                  "remote_browser": false,
+                  "allow_input_files": false,
+                  "blocked_input_files": false
                 }
               }
             ]
@@ -2737,7 +2773,86 @@
               "non_path_flags": false,
               "non_path_positionals": false,
               "allow_read_only_stdin": false,
-              "run_folder": false
+              "run_folder": false,
+              "remote_browser": false,
+              "allow_input_files": false,
+              "blocked_input_files": false
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "blocked_input_files"
+            ],
+            "properties": {
+              "blocked_input_files": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "allow_input_files"
+            ],
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              }
+            },
+            "required": [
+              "allow_input_files"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "run_folder": false,
+              "remote_browser": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "allow_input_files": {
+                "const": true
+              },
+              "capability_tiers": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "allow_input_files",
+              "capability_tiers"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "capability_tiers": {
+                "contains": {
+                  "enum": [
+                    "standard",
+                    "admin"
+                  ]
+                }
+              }
             }
           }
         },
@@ -2829,6 +2944,7 @@
           "config_dir_env",
           "default_profile",
           "config_dir_scope",
+          "session_scope_env",
           "extra_dir_envs",
           "file_envs",
           "seed_files",
@@ -3002,10 +3118,14 @@
             ]
           }
         },
+        "session_scope_env": {
+          "$ref": "#/$defs/secret_env_name",
+          "description": "A variable set to a name no other profile has (`pill.<integration id>.<profile>`, and on an agent's call its thread after it), for a tool whose one service keeps each caller's session under the name it gives (Your Browser: `BSK_SCOPE`): a call that names no session finds its own, never another profile's. Only for a `cli`; a variable no secret, field, folder, file or override has. Block any flag that says the name instead (`--scope`) in `runtime.blocked_flags`."
+        },
         "arg_bindings": {
           "type": "array",
           "description": "Arguments a profile's own value fills on an agent's call: on `subcommand`, `flag` and the profile's `field` (Your Browser: `{ \"subcommand\": [\"session\", \"start\"], \"flag\": \"--browser\", \"field\": \"browser_id\" }`, the browser that profile is paired with), put right after the subcommand. The flag must be one `runtime.blocked_flags` keeps from callers there, so no call reaches another profile's; the value is a plain id, never a secret.",
-          "maxItems": 8,
+          "maxItems": 16,
           "items": {
             "type": "object",
             "propertyNames": {
@@ -3036,7 +3156,7 @@
               "unless_flag": {
                 "type": "string",
                 "pattern": "^--?[^\\s=-][^\\s=]*$",
-                "description": "Not bound when the caller passes this flag (`--session`: a session it names already has its browser)."
+                "description": "Not bound when the caller gives this flag a value (`--session s-1`: a session it names already has its browser). An empty one (`--session=`) names none: still bound."
               }
             },
             "required": [
@@ -3124,7 +3244,7 @@
         "isolate_home": {
           "type": "boolean",
           "default": false,
-          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli` that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`."
+          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli`, or a built-in's `stdio_mcp` server, that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`, or a Linux one."
         }
       },
       "required": [
@@ -3565,6 +3685,7 @@
           "broker_url",
           "broker_env",
           "redirect_uri",
+          "fallback_redirect_uri",
           "return_params"
         ]
       },
@@ -3620,13 +3741,17 @@
           "default": "auto",
           "description": "`oauth_pkce` only: where the browser comes back. `auto`: the hub's own callback on the screen's `https://` origin where its name is a public one, else a loopback address (`http://127.0.0.1:51180/`) pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients)."
         },
+        "fallback_redirect_uri": {
+          "$ref": "#/$defs/fallback_redirect_uri"
+        },
         "token_format": {
           "enum": [
             "access_token",
-            "google_authorized_user_file"
+            "google_authorized_user_file",
+            "whoop_tokens_file"
           ],
           "default": "access_token",
-          "description": "A way Pill signs in itself only (`oauth_pkce` with `authorize_url` and `token_env`, no `login_args`): what `token_env` carries. `access_token`: the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials. It needs `client_id`, and a `client_secret` naming a `required` text secret."
+          "description": "A way Pill signs in itself only (`oauth_pkce` with `authorize_url` and `token_env`, no `login_args`): what `token_env` carries. `access_token`: the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials. It needs `client_id`, and a `client_secret` naming a `required` text secret. `whoop_tokens_file`, a built-in's alone: the tokens file `whoop-ai-mcp` reads, written `0600` to `.whoop-mcp/tokens.json` in the profile's own `HOME` with no refresh token that works, since the hub alone renews the sign-in. It needs `client_id`, and a node that says `integration_home_secret_files`."
         },
         "scope_delimiter": {
           "enum": [
@@ -3751,6 +3876,7 @@
           "client_id",
           "client_secret",
           "redirect_uri",
+          "fallback_redirect_uri",
           "token_endpoint_auth_method",
           "scopes",
           "read_only_enforcement",
@@ -3789,6 +3915,9 @@
           "type": "string",
           "pattern": "^(\\{[a-z][a-z0-9_]*\\}|https://[^\\s{}#\\\\]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]{1,5})?(/[^\\s{}#?\\\\]*)?)$",
           "description": "Where the browser comes back: a loopback address on this machine (`http://127.0.0.1[:port][/path]`, `localhost`, `[::1]`) or a public `https://` address, or one non-secret field of this way whole. Left out: `http://127.0.0.1:<port>/`."
+        },
+        "fallback_redirect_uri": {
+          "$ref": "#/$defs/fallback_redirect_uri"
         },
         "token_endpoint_auth_method": {
           "enum": [
@@ -3872,6 +4001,27 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "fallback_redirect_uri": true
+            },
+            "required": [
+              "fallback_redirect_uri"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "client_id": true,
+              "redirect_uri": false
+            },
+            "required": [
+              "client_id"
+            ]
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -4329,7 +4479,7 @@
         "stop_args": {
           "$ref": "#/$defs/argv",
           "minItems": 1,
-          "description": "Stops the helper's local service, for a cancelled setup: `[\"daemon\", \"stop\"]`. Left out, only a service the hosting machine started is ended."
+          "description": "Stops the helper's local service: `[\"daemon\", \"stop\"]`. Run for a cancelled setup, and after Pill updates the program, so that `verify_args` starts the service from the new version. The second only with `profiles.config_dir_scope` `per_machine` and no `daemon_args`, and once every browser `browsers_args` lists says `\"session_count\": 0`. Left out, a cancelled setup ends only a service the hosting machine started, and an update stops none."
         },
         "pair_args": {
           "$ref": "#/$defs/argv",
@@ -4388,7 +4538,7 @@
         "browsers_args": {
           "$ref": "#/$defs/argv",
           "minItems": 1,
-          "description": "Lists the connected browsers."
+          "description": "Lists the connected browsers, as JSON: `[\"browsers\", \"--json\"]`. Each one's `session_count`, the sessions open in it, is what lets `stop_args` run after an update: a count left out is taken for one open."
         },
         "devices_args": {
           "$ref": "#/$defs/argv",
@@ -6175,6 +6325,7 @@
           "empty_text_match",
           "error_text_match",
           "error_field",
+          "text_format",
           "accepted_exit_codes",
           "empty_stdout",
           "items_key_field",
@@ -6310,7 +6461,7 @@
         },
         "tool_args": {
           "type": "object",
-          "description": "An `mcp_poll`'s: the tool's arguments. `{cursor}` and `{param:<name>}` are filled in its text values, never its names; a text that is one parameter whole becomes it in its own type. A value whose parameter is not set, or that reads `{cursor}` before there is one, is left out with its name. At most 4 KiB, nested at most 8 deep."
+          "description": "An `mcp_poll`'s: the tool's arguments. `{cursor}` and `{param:<name>}` are filled in its text values, never its names; a text that is one parameter whole becomes it in its own type. A value whose parameter is not set, or that reads `{cursor}` before there is one, is left out with its name, as is an object left with nothing in it for that. At most 4 KiB, nested at most 8 deep."
         },
         "empty_text_match": {
           "$ref": "#/$defs/trigger_texts",
@@ -6325,6 +6476,14 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$",
           "description": "An `mcp_poll`'s: the dotted path that is in the tool's JSON only when it failed, where its server does not say `isError` (`error`)."
+        },
+        "text_format": {
+          "enum": [
+            "json",
+            "indented"
+          ],
+          "default": "json",
+          "description": "An `mcp_poll`'s: what the tool's text answers are written in. `indented`: objects and lists laid out as in YAML, one field a line, with texts unquoted (Linear); a remote MCP server's alone. JSON is read whichever it is."
         },
         "accepted_exit_codes": {
           "type": "array",
@@ -6442,7 +6601,8 @@
               "tool_args": false,
               "empty_text_match": false,
               "error_text_match": false,
-              "error_field": false
+              "error_field": false,
+              "text_format": false
             },
             "required": [
               "command_args"
@@ -7733,9 +7893,14 @@
                       "broker_url": false,
                       "broker_env": false,
                       "use_pkce": { "const": true },
-                      "token_format": { "not": { "const": "google_authorized_user_file" } }
+                      "fallback_redirect_uri": false,
+                      "token_format": { "not": { "enum": ["google_authorized_user_file", "whoop_tokens_file"] } }
                     },
                     "description": "What moves a sign-in off the addresses its manifest writes out, which its owner is shown, is a built-in's alone, and so are one with no PKCE and one that hands the program what renews it."
+                  },
+                  "remote_mcp_oauth": {
+                    "type": "object",
+                    "properties": { "fallback_redirect_uri": false }
                   },
                   "providers": {
                     "type": "array",
@@ -7749,8 +7914,13 @@
                             "broker_url": false,
                             "broker_env": false,
                             "use_pkce": { "const": true },
-                            "token_format": { "not": { "const": "google_authorized_user_file" } }
+                            "fallback_redirect_uri": false,
+                            "token_format": { "not": { "enum": ["google_authorized_user_file", "whoop_tokens_file"] } }
                           }
+                        },
+                        "remote_mcp_oauth": {
+                          "type": "object",
+                          "properties": { "fallback_redirect_uri": false }
                         }
                       }
                     }
@@ -7774,7 +7944,8 @@
               "runtime": {
                 "type": "object",
                 "properties": {
-                  "run_folder": false
+                  "run_folder": false,
+                  "remote_browser": false
                 }
               }
             }
@@ -8388,11 +8559,86 @@
               "profiles": {
                 "type": "object",
                 "properties": {
-                  "secret_config_file": false,
-                  "isolate_home": {
-                    "const": false
-                  }
+                  "secret_config_file": false
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "const": "stdio_mcp" } },
+                "required": ["mode"]
+              }
+            },
+            "required": ["runtime"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": { "text_format": { "const": "json" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "not": { "const": "cli" } } },
+                "required": ["mode"]
+              }
+            },
+            "required": ["runtime"],
+            "not": {
+              "type": "object",
+              "description": "A built-in's own `stdio_mcp` server.",
+              "properties": {
+                "built_in": { "const": true },
+                "tier": { "not": { "const": "custom" } },
+                "runtime": { "type": "object", "properties": { "mode": { "const": "stdio_mcp" } } }
+              },
+              "required": ["built_in"]
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "properties": { "isolate_home": { "const": false } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "required": ["session_scope_env"]
+              }
+            },
+            "required": ["profiles"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "const": "cli" } }
               }
             }
           }

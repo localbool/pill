@@ -10,6 +10,9 @@
 import { Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/panels";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { openThread, place } from "../route";
 import { send, useRow, useRows, useThread } from "../sync";
 import { useModel } from "../model";
@@ -27,7 +30,7 @@ import {
   cycleCorner,
   dismissMiniPill,
   mini,
-  miniToken,
+  miniToken, miniTokenSaid,
   nearestCorner,
   openInSplitPane,
   primary,
@@ -72,10 +75,10 @@ export function MiniActivityPill(): JSX.Element {
     return nodes().find((n) => leaseFromNode(n.computer_use, t)?.state === "active") ?? null;
   });
   const cua = createMemo(() => !!cuaNode());
-  const title = () => str(row()?.title) || "New thread";
+  const title = () => str(row()?.title) || t("common.untitledThread");
   const project = () => {
     const p = str(row()?.project) || mini()?.project || null;
-    return p ? str(m.projects().find((x) => x.id === p)?.name) || "Project" : "Home";
+    return p ? str(m.projects().find((x) => x.id === p)?.name) || t("common.project") : t("common.home");
   };
   const token = () => {
     const r = row();
@@ -107,17 +110,17 @@ export function MiniActivityPill(): JSX.Element {
   const [stopping, setStopping] = createSignal(false, { ownedWrite: true });
   createEffect(cua, (on) => void (!on && setStopping(false)));
   const stopCua = () => {
-    const t = id();
+    const thread = id();
     const n = cuaNode();
-    if (!t || !n || stopping()) return;
+    if (!thread || !n || stopping()) return;
     setStopping(true);
     const on = str(n.id) && str(n.id) !== str(row()?.node) ? str(n.id) : null;
-    const answer = (on ? send("thread.cua_stop", { thread: t, node: on }) : send("thread.cua_stop", { thread: t }))?.answer;
+    const answer = (on ? send("thread.cua_stop", { thread: thread, node: on }) : send("thread.cua_stop", { thread: thread }))?.answer;
     void answer?.then(
       (a) => {
         if (a.ok) return;
         setStopping(false);
-        toast({ text: plainWords((a as { reason?: unknown }).reason, "Couldn't stop computer use."), icon: "i-warn" });
+        toast({ text: plainWords((a as { reason?: unknown }).reason, t("panels.mini.notStopped")), icon: "i-warn" });
       },
       () => setStopping(false),
     );
@@ -213,7 +216,7 @@ export function MiniActivityPill(): JSX.Element {
 
   const tokenEl = () => (
     <span class="map-tok" data-tone={token() === "Failed" ? "bad" : token() === "Live screen" || token() === "Running" ? "live" : undefined}>
-      {token()}
+      {miniTokenSaid(token())}
     </span>
   );
 
@@ -286,7 +289,7 @@ export function MiniActivityPill(): JSX.Element {
           soon();
         }}
         class="map"
-        aria-label={`Mini pill, ${title()}`}
+        aria-label={t("panels.mini.named", { title: title() })}
         data-corner={corner()}
         data-collapsed={collapsed() ? "" : undefined}
         data-cua={cua() ? "" : undefined}
@@ -303,7 +306,7 @@ export function MiniActivityPill(): JSX.Element {
             type="button"
             class="map-tog"
             aria-expanded={collapsed() ? "false" : "true"}
-            aria-label={`${title()}, ${token()}`}
+            aria-label={[title(), miniTokenSaid(token())].join(t("common.kit.comma"))}
             aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
             title={title()}
             draggable="false"
@@ -323,7 +326,7 @@ export function MiniActivityPill(): JSX.Element {
             <Show when={collapsed()}>{tokenEl()}</Show>
             <Ic i="i-down" class="ic s map-chev" />
           </button>
-          <button type="button" class="ib map-ib" aria-label="Dismiss mini pill" title="Dismiss" onClick={dismiss}>
+          <button type="button" class="ib map-ib" aria-label={t("panels.mini.dismiss")} title={t("common.dismiss")} onClick={dismiss}>
             <Ic i="i-x" class="ic s" />
           </button>
         </div>
@@ -339,13 +342,13 @@ export function MiniActivityPill(): JSX.Element {
             <Show when={cua()}>
               <div class="map-cua">
                 <div class="map-pic">
-                  <Show when={frame()} fallback={<span class="map-none">No picture yet</span>}>
-                    {(f) => <img src={f().src} width={f().width} height={f().height} alt={f().app || "Live screen"} draggable="false" />}
+                  <Show when={frame()} fallback={<span class="map-none">{t("panels.mini.noPicture")}</span>}>
+                    {(f) => <img src={f().src} width={f().width} height={f().height} alt={f().app || t("shell.mini.live")} draggable="false" />}
                   </Show>
                 </div>
                 {/* The app and its newest step, read as one caption under the picture. */}
                 <div class="map-cap">
-                  <span class="map-app one">{frame()?.app || str(cuaNode()?.name) || "Computer use"}</span>
+                  <span class="map-app one">{frame()?.app || str(cuaNode()?.name) || t("panels.mini.computerUse")}</span>
                   <Show when={snippet()}>
                     <p class="map-snip">{snippet()}</p>
                   </Show>
@@ -361,17 +364,17 @@ export function MiniActivityPill(): JSX.Element {
               <Show when={cua()}>
                 <button type="button" class="btn map-stop" aria-busy={stopping() ? "true" : undefined} aria-disabled={stopping() ? "true" : undefined} onClick={stopCua}>
                   <Ic i="i-stop" class="ic s" />
-                  <span>{stopping() ? "Stopping" : STOP_CUA}</span>
+                  <span>{stopping() ? t("panels.mini.stopping") : STOP_CUA}</span>
                 </button>
               </Show>
               <button type="button" class="btn map-btn map-exp" onClick={expand}>
                 <Ic i="i-full" class="ic s" />
-                <span>Expand</span>
+                <span>{t("panels.mini.expand")}</span>
               </button>
               <Show when={canOpenSplit()}>
                 <button type="button" class="btn map-btn" onClick={openSplit}>
                   <Ic i="i-beside" class="ic s" />
-                  <span>Open in split</span>
+                  <span>{t("panels.mini.openSplit")}</span>
                 </button>
               </Show>
             </div>

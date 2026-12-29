@@ -197,6 +197,10 @@ pub const STABLE_CHECK_MS: u64 = crate::config::DEFAULT_RELEASE_CHECK_MS;
 /// minutes. Its channel file is a tiny JSON the CDN caches for a minute, and
 /// a dogfood build is wanted soon after it is published.
 pub const REDPILL_CHECK_MS: u64 = 10 * 60_000;
+/// How long after a failed look the hub looks again by itself: by how many
+/// failed in a row on that channel, the last step for every one after. Never
+/// longer than the channel's own interval ([`check_retry_ms_for`]).
+pub const CHECK_RETRY_SCHEDULE_MS: [u64; 4] = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 /// The env that sets how often the hub looks, on every channel alike (0:
 /// never by itself).
 pub const CHECK_MS_ENV: &str = "PILL_HUB_RELEASE_CHECK_MS";
@@ -437,6 +441,11 @@ pub struct HubEntry {
     /// restarting): only while it is [`busy`], cleared once it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<UpdateProgress>,
+    /// Why it was rolled back, in the watchdog's own fixed words
+    /// ([`pill_watchdog::rollback_detail`]): never a path or an OS error.
+    /// None when it was not, or the reason given is only fit for the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// The release a rollout is of, pinned when the rollout first had it: its
@@ -1241,7 +1250,7 @@ pub fn swap_stop(book: &Book, now: Option<&FleetRollout>, staged_for: &FleetRoll
 fn settle_stopped(book: &mut Book, why: SwapStop, staged_for: &FleetRollout, at: Millis) {
     if book_matches(book, staged_for) {
         book.hub = match why {
-            SwapStop::Cancelled => HubEntry { state: NodeUpdateState::Current, code: None, at, halted: false, progress: None },
+            SwapStop::Cancelled => HubEntry { state: NodeUpdateState::Current, code: None, at, halted: false, progress: None, detail: None },
             SwapStop::Replaced | SwapStop::Unreadable => HubEntry::default(),
         };
     }
@@ -1272,7 +1281,7 @@ pub fn stop_before_swap(book: &mut Book, now: Option<&FleetRollout>, staged_for:
             Some(why)
         }
         None => {
-            book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)) };
+            book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)), detail: None };
             None
         }
     }
@@ -1303,7 +1312,7 @@ pub fn record_hub_failure(book: &mut Book, rollout: &FleetRollout, code: Failure
         return false;
     }
     let state = if matches!(code, FailureCode::DesktopManaged | FailureCode::NoWatchdog) { NodeUpdateState::Skipped } else { NodeUpdateState::Failed };
-    book.hub = HubEntry { state, code: Some(code), at, halted: false, progress: None };
+    book.hub = HubEntry { state, code: Some(code), at, halted: false, progress: None, detail: None };
     true
 }
 
@@ -1609,9 +1618,9 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
         // target, failed a deadline after its last word.
         if busy(book.hub.state) {
             if at_or_past(hub.running, &target) {
-                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None };
             } else if now - book.hub.at > deadline_ms {
-                book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None, detail: None };
             }
         }
     }
@@ -1711,7 +1720,7 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
         }
         if state == RolloutState::Rolling && wave == HUB_WAVE {
             if at_or_past(hub.running, &target) {
-                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None };
                 state = RolloutState::Done;
             } else if hub.desktop_managed || hub.no_watchdog || book.hub.state == NodeUpdateState::Skipped {
                 // The desktop app updates its own hub, and a hub no watchdog
@@ -1719,19 +1728,19 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                 // and never halts for it.
                 if book.hub.state != NodeUpdateState::Skipped {
                     let code = if hub.desktop_managed { FailureCode::DesktopManaged } else { FailureCode::NoWatchdog };
-                    book.hub = HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: now, halted: false, progress: None, detail: None };
                 }
                 state = RolloutState::Done;
             } else {
                 if busy(book.hub.state) && now - book.hub.at > deadline_ms {
-                    book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None, detail: None };
                 }
                 // Its download failed (the network, not the release): begun
                 // again a while later, longer each time, before the rollout
                 // halts for it. It waits from the failure's time.
                 if book.hub.state == NodeUpdateState::Failed && book.hub.code == Some(FailureCode::FetchFailed) && book.hub_retries < HUB_FETCH_RETRIES {
                     book.hub_retries += 1;
-                    book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: book.hub.at, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: book.hub.at, halted: false, progress: None, detail: None };
                 }
                 if matches!(book.hub.state, NodeUpdateState::RolledBack | NodeUpdateState::Failed) {
                     // Halted until the member resumes it: then it is tried again.
@@ -1739,7 +1748,8 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                     state = RolloutState::Halted;
                     let rolled_back = book.hub.state == NodeUpdateState::RolledBack;
                     halted = Some(if rolled_back {
-                        "The hub's update was rolled back: its new version did not start".into()
+                        let why = book.hub.detail.as_deref().unwrap_or("its new version did not start, or did not stay healthy");
+                        format!("The hub's update was rolled back: {why}")
                     } else if book.hub.code == Some(FailureCode::FetchFailed) {
                         format!("The hub's update could not be downloaded in {} tries", HUB_FETCH_RETRIES + 1)
                     } else {
@@ -1749,7 +1759,7 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                 } else if hub_retry_pending(&book.hub) && now < book.hub.at.saturating_add(hub_fetch_backoff_ms(book.hub_retries)) {
                     // Its wait is not over: still rolling, nothing begun.
                 } else if !busy(book.hub.state) {
-                    book.hub = HubEntry { state: NodeUpdateState::Staging, code: None, at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Staging, code: None, at: now, halted: false, progress: None, detail: None };
                     out.hub_due = true;
                 }
             }
@@ -1867,6 +1877,23 @@ struct Look {
     /// The release server answered (a release or none): a failed look is
     /// never the answer to one asked for after it.
     ok: bool,
+    /// How many looks in a row failed on this channel, this one included: 0
+    /// when it got an answer ([`Look::after`]).
+    failures: u32,
+}
+
+impl Look {
+    /// A look on `channel` that ended at `at`, after `prev`: a failure adds
+    /// to the ones in a row on the same channel; an answer, or another
+    /// channel, starts the count again.
+    fn after(prev: Option<&Look>, at: tokio::time::Instant, channel: String, ok: bool) -> Look {
+        let failures = match prev {
+            _ if ok => 0,
+            Some(prev) if !prev.ok && prev.channel == channel => prev.failures.saturating_add(1),
+            _ => 1,
+        };
+        Look { at, channel, ok, failures }
+    }
 }
 
 impl Fleet {
@@ -2917,7 +2944,8 @@ impl Fleet {
     /// `done`, `rolled_back` or `refused`, `reason`, `at`). A swap the
     /// watchdog refused, or one of another version, fails the hub's part;
     /// one it rolled back is rolled back, even when the new hub had marked
-    /// itself done before it died. Either halts the rollout until the
+    /// itself done before it died, with why where that can be shown
+    /// ([`HubEntry::detail`]). Either halts the rollout until the
     /// member resumes it. A stage cut short by the restart is begun again.
     pub fn settle_hub(&self) {
         // A warm snapshot left by an update cut short, or by a swap a
@@ -2960,12 +2988,12 @@ impl Fleet {
         eprintln!("pill-hub: the watchdog said of the hub's update to {to}: {result}: {}", last["reason"].as_str().unwrap_or("no reason given"));
         let now = crate::now_ms();
         book.hub = if !same_version(to, &book.target) {
-            HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None }
+            HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None }
         } else {
             match result {
-                "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None },
-                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None },
-                _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None },
+                "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None },
+                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: pill_watchdog::rollback_detail(&last) },
+                _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None },
             }
         };
         self.keep_book(&mut book);
@@ -3072,13 +3100,18 @@ impl Fleet {
     /// at once when the hub has not looked yet, or the workspace follows
     /// another channel than the one last looked on (a switch of tracks the
     /// hub was not told of); else once the interval of the channel followed
-    /// ([`Fleet::check_every`]) has passed since the last look. Told from
-    /// the channel last seen ([`Fleet::channel_seen`]): it reads nothing.
+    /// ([`Fleet::check_every`]) has passed since the last look, or sooner
+    /// when that look failed ([`check_retry_ms_for`]). Told from the channel
+    /// last seen ([`Fleet::channel_seen`]): it reads nothing.
     fn check_due(&self, now: tokio::time::Instant) -> bool {
         let Some(channel) = self.channel_seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return false };
         let Some(last) = self.looked_at() else { return true };
-        let elapsed = now.saturating_duration_since(last.at).as_millis() as u64;
-        channel != last.channel || elapsed >= self.check_every(&channel)
+        if channel != last.channel {
+            return true;
+        }
+        let every = self.check_every(&channel);
+        let wait = if last.ok { every } else { check_retry_ms_for(last.failures, every) };
+        now.saturating_duration_since(last.at).as_millis() as u64 >= wait
     }
 
     /// One look, under [`Fleet::checking`]. Answers whether it looked (not
@@ -3092,7 +3125,7 @@ impl Fleet {
         let Some(ws) = self.workspace().await else { return false };
         let channel = ws.release_channel.clone();
         let found = self.releases.check_latest(&channel).await;
-        let look = Look { at: tokio::time::Instant::now(), channel: channel.clone(), ok: found.is_ok() };
+        let look = Look::after(self.looked_at().as_ref(), tokio::time::Instant::now(), channel.clone(), found.is_ok());
         let local = ws.local_node.as_ref().map(|n| n.to_string());
         let available = match &found {
             Ok(latest) if self.releases.newer_than_running(&latest.manifest.version) => {
@@ -3298,7 +3331,7 @@ impl Fleet {
     }
 
     /// The node line's relay: a paired node fetches a release file the
-    /// hub holds, checked, from disk. The node is checked as its hello is
+    /// hub holds, checked, from disk, or what proves where it was built. The node is checked as its hello is
     /// ([`crate::node_admitted`]): one revoked in the record is refused
     /// even while the nodes held say it is live, and one that could not be
     /// checked just now is told to try again (503), never that it is not
@@ -3334,6 +3367,11 @@ impl Fleet {
                 return respond(&mut stream, 503, "text/plain", &[("retry-after", "5")], b"the hub could not check this node just now: try again", false).await;
             }
         }
+        // What proves where a file was built, beside it: `v<version>/<file>`.
+        if let Some(bytes) = self.releases.held_provenance(&name) {
+            let kind = if name.ends_with(".sig") { "text/plain" } else { "application/json" };
+            return respond(&mut stream, 200, kind, &[], &bytes, false).await;
+        }
         let Some((path, artifact)) = self.releases.held_file(&name) else {
             return respond(&mut stream, 404, "text/plain", &[], b"not a release file this hub holds", false).await;
         };
@@ -3354,8 +3392,21 @@ impl Fleet {
     /// never a sandbox's node. Failures are codes, never what a node or the hub
     /// said in its own words.
     pub async fn status(&self, args: &pill_proto::fleet::FleetStatusArgs, told: Option<&HashSet<NodeId>>) -> Value {
-        let ws = self.workspace().await;
+        self.status_with(args, told, std::future::ready(())).await
+    }
+
+    /// [`Fleet::status`], with `between` awaited between its two reads: the
+    /// tests' way to have a step land there.
+    async fn status_with(&self, args: &pill_proto::fleet::FleetStatusArgs, told: Option<&HashSet<NodeId>>, between: impl std::future::Future<Output = ()>) -> Value {
+        // The book first, then the record. A step tells the record its counts
+        // before a machine's fetch ([`Fleet::fetching_for`]) or the hub's own
+        // update ([`Fleet::update_hub`]) writes its progress into the book, so
+        // progress read here is never shown beside counts from before it. The
+        // other way round it could be. A record newer than the book is allowed
+        // for below (`of_rollout`, [`shown`]).
         let book = self.lock().clone();
+        between.await;
+        let ws = self.workspace().await;
         let limit = args.limit.unwrap_or(500).min(5000) as usize;
         let rollout = ws.as_ref().and_then(|w| w.fleet.clone());
         let local = ws.as_ref().and_then(|w| w.local_node.as_ref()).map(|n| n.to_string());
@@ -4303,8 +4354,34 @@ pub async fn check(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
 
 /// The read beside the reads: `fleet.status`. The member's and the
 /// hub's, and a thread's, which sees what `places.list` shows it: the
-/// machines its work reaches, never a sandbox's node.
+/// machines its work reaches, never a sandbox's node, and the start of a
+/// long release's notes ([`bound_notes`]).
 pub async fn status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let mut said = status_whole(record, with, actor, args).await?;
+    if matches!(actor, Actor::Thread { .. }) {
+        bound_notes(&mut said);
+    }
+    Ok(said)
+}
+
+/// The most bytes, as sent, of the notes of the update offered a thread's
+/// `fleet.status` says.
+const NOTES_TOLD_BYTES: usize = 512;
+
+/// The notes of the update offered (`available`) held to
+/// [`NOTES_TOLD_BYTES`], with how long they were (`notes_bytes`) and that
+/// they were cut (`notes_truncated`): neither where they fit.
+fn bound_notes(said: &mut Value) {
+    let Some(notes) = said.pointer("/available/notes").and_then(Value::as_str) else { return };
+    let (whole, (cut, true)) = (notes.len(), crate::projection::truncate_json_bytes(notes, NOTES_TOLD_BYTES)) else { return };
+    let available = &mut said["available"];
+    available["notes"] = json!(cut);
+    available["notes_bytes"] = json!(whole);
+    available["notes_truncated"] = json!(true);
+}
+
+/// [`status`], its notes whole whoever reads.
+async fn status_whole(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     updates_reader(record, actor).await?;
     let args: pill_proto::fleet::FleetStatusArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.status`: {err}"))?;
     if let Some(fleet) = with.places.and_then(|p| p.fleet.get()) {
@@ -4410,12 +4487,21 @@ pub fn check_every_ms_for(channel: &str, override_ms: Option<u64>) -> u64 {
     }
 }
 
+/// How long after the last of `failures` failed looks in a row the hub looks
+/// again by itself: [`CHECK_RETRY_SCHEDULE_MS`], never longer than
+/// `check_every_ms`, the interval after a look that got an answer.
+pub fn check_retry_ms_for(failures: u32, check_every_ms: u64) -> u64 {
+    let step = (failures.max(1) as usize - 1).min(CHECK_RETRY_SCHEDULE_MS.len() - 1);
+    CHECK_RETRY_SCHEDULE_MS[step].min(check_every_ms)
+}
+
 /// Ticks the rollout, and looks for a release now and then: every ten
 /// minutes on `redpill`, six hours on `stable` (`PILL_HUB_RELEASE_CHECK_MS`
-/// for any channel; 0 never, as `Config::at` defaults to), and at the next
-/// tick after the workspace switched tracks. The look runs beside the
-/// rollout, never in its way: a release server slow to answer never holds a
-/// step, a wake or a cancel.
+/// for any channel; 0 never, as `Config::at` defaults to), sooner after a
+/// look that failed ([`check_retry_ms_for`]), and at the next tick after the
+/// workspace switched tracks. The look runs beside the rollout, never in its
+/// way: a release server slow to answer never holds a step, a wake or a
+/// cancel.
 pub fn run(fleet: Arc<Fleet>) -> tokio::task::JoinHandle<()> {
     let tick = Duration::from_millis(std::env::var("PILL_HUB_FLEET_TICK_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1000).max(10));
     tokio::spawn(async move {
@@ -4451,6 +4537,27 @@ pub(crate) mod tests {
     /// [`fetched`], of a connection still let in or not (`free`), and whether
     /// it was asked to be.
     async fn fetched_held(fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>, free: bool) -> ((u16, String), bool) {
+        let (all, asked) = answered_held("pill-9.9.9-linux-x86_64.tar.gz", fleet, keys, record, auth, free).await;
+        (status_and_body(&all), asked)
+    }
+
+    async fn fetched_file(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> (u16, String) {
+        status_and_body(&answered(name, fleet, keys, record, auth).await)
+    }
+
+    fn status_and_body(all: &str) -> (u16, String) {
+        let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        (status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned())
+    }
+
+    /// The relay's whole answer, its head and all.
+    async fn answered(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> String {
+        answered_held(name, fleet, keys, record, auth, true).await.0
+    }
+
+    /// [`answered`], of a connection still let in or not (`free`), and
+    /// whether it was asked to be.
+    async fn answered_held(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>, free: bool) -> (String, bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
@@ -4468,14 +4575,12 @@ pub(crate) mod tests {
         });
         let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
         let auth = auth.map(|(id, key)| format!("authorization: Pill-Node {id} {key}\r\n")).unwrap_or_default();
-        let request = format!("GET /fleet/artifact/pill-9.9.9-linux-x86_64.tar.gz HTTP/1.1\r\nhost: hub\r\n{auth}connection: close\r\n\r\n");
+        let request = format!("GET /fleet/artifact/{name} HTTP/1.1\r\nhost: hub\r\n{auth}connection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut all = Vec::new();
         stream.read_to_end(&mut all).await.unwrap();
         let asked = serving.await.unwrap();
-        let all = String::from_utf8_lossy(&all).into_owned();
-        let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-        ((status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned()), asked)
+        (String::from_utf8_lossy(&all).into_owned(), asked)
     }
 
     #[tokio::test]
@@ -4484,6 +4589,8 @@ pub(crate) mod tests {
         let dir = scratch("relay-revoked");
         let keys = Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         let (record, owner, node, _transcripts) = with_a_node(&dir).await;
+        std::fs::create_dir_all(dir.join("fleet")).unwrap();
+        pill_release::keys::test::seed_trust(&dir.join("fleet")).unwrap();
         let fleet = Fleet::new(&dir.join("fleet"), "0.1.0");
 
         // Let in (read on the fetch, never read before): past the check,
@@ -4500,6 +4607,23 @@ pub(crate) mod tests {
         assert!(!fetched_held(&fleet, &keys, &record, Some((&node, "not its key")), true).await.1);
         assert!(!fetched_held(&fleet, &keys, &record, None, true).await.1);
         assert_eq!(fetched_held(&fleet, &keys, &record, Some((&node, KEY)), false).await, ((0, String::new()), true));
+        // What proves where a release it holds was built, for a paired node alone.
+        let held = kept_release(&fleet.data, "9.9.9");
+        // As it was signed: `kept_release` names files in it after.
+        std::fs::write(held.join("manifest.json"), signed_redpill("9.9.9", 1, "9.9.9", u64::MAX / 2).0).unwrap();
+        std::fs::write(held.join(pill_release::slsa::BUNDLE), b"the bundle").unwrap();
+        fleet.releases.stored_release("9.9.9", "redpill").expect("held");
+        let bundle = format!("v9.9.9/{}", pill_release::slsa::BUNDLE);
+        assert_eq!(fetched_file(&bundle, &fleet, &keys, &record, Some((&node, KEY))).await, (200, "the bundle".to_owned()));
+        assert_eq!(fetched_file(&bundle, &fleet, &keys, &record, None).await.0, 401);
+        // Each as what it is: a signature is text, the rest JSON.
+        let signature = format!("{}.sig", pill_release::slsa::ROOT_UPDATE);
+        std::fs::write(held.join(pill_release::slsa::ROOT_UPDATE), b"{}").unwrap();
+        std::fs::write(held.join(&signature), b"-----BEGIN").unwrap();
+        for (name, kind) in [(bundle, "application/json"), (format!("v9.9.9/{signature}"), "text/plain")] {
+            let head = answered(&name, &fleet, &keys, &record, Some((&node, KEY))).await.to_ascii_lowercase();
+            assert!(head.starts_with("http/1.1 200") && head.contains(&format!("content-type: {kind}\r\n")), "{head}");
+        }
 
         // Revoked in the record with no read after: what is held says live,
         // the relay believes the record.
@@ -4585,7 +4709,7 @@ pub(crate) mod tests {
     fn swapping(fleet: &Fleet, target: &str) {
         let mut book = fleet.lock();
         book.target = target.into();
-        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None };
+        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None, detail: None };
     }
 
     #[test]
@@ -4607,6 +4731,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// Why the watchdog rolled the hub back is kept with its part and said
+    /// where the rollout halts; a reason in any other words (a path, an OS
+    /// error) is neither, and the halt says no more than it knows.
+    #[test]
+    fn a_hub_rolled_back_says_why_but_never_a_path_or_an_error() {
+        let body = json!({ "status": 503, "ok": false, "phase": "healthy", "version": "0.2.0", "gateway_upgrade": "draining", "local_node": true, "runner": "stalled", "runner_lag_ms": 60_186, "runner_rev_lag": 3 });
+        let stalled = "/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186, runner_rev_lag 3 while the gateway was draining";
+        for (reason, detail) in [
+            (format!("/healthz said {body} while the gateway was draining"), Some(stalled)),
+            ("it exited (101) before it was healthy".to_owned(), Some("it exited (101) before it was healthy")),
+            ("the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)".to_owned(), None),
+        ] {
+            let dir = scratch("rolled-back-why");
+            let fleet = Fleet::new(&dir, FROM);
+            swapping(&fleet, TO);
+            std::fs::write(dir.join("upgrade/last.json"), json!({ "from": FROM, "to": TO, "result": "rolled_back", "reason": reason }).to_string()).unwrap();
+            fleet.settle_hub();
+            let hub = fleet.lock().hub.clone();
+            assert_eq!((hub.state, hub.code, hub.detail.as_deref()), (NodeUpdateState::RolledBack, Some(FailureCode::StartFailed), detail), "{reason}");
+            let said = serde_json::to_value(&hub).unwrap();
+            assert_eq!(said.get("detail").and_then(Value::as_str), detail, "{said}");
+            assert_eq!(serde_json::from_value::<HubEntry>(said).unwrap(), hub, "kept in the book as it is");
+
+            let (rollout, mut book) = hub_turn();
+            book.hub = hub;
+            let (_, progress) = hub_step(&mut book, &rollout, crate::now_ms());
+            assert_eq!((progress.state, progress.halted_code), (RolloutState::Halted, Some(FailureCode::StartFailed)));
+            let why = detail.unwrap_or("its new version did not start, or did not stay healthy");
+            assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {why}")));
+            assert_eq!(book.hub.detail.as_deref(), detail, "still said once the rollout has halted");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn a_hub_rolled_back_after_it_marked_itself_done_is_rolled_back() {
         let dir = scratch("done-then-back");
@@ -4614,7 +4772,7 @@ pub(crate) mod tests {
         {
             let mut book = fleet.lock();
             book.target = "0.2.0".into();
-            book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None, detail: None };
         }
         let last = json!({ "from": "0.1.0", "to": "0.2.0", "result": "rolled_back", "reason": "it died in its probation", "at": crate::now_ms() });
         std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
@@ -4665,6 +4823,72 @@ pub(crate) mod tests {
         let status = status(&record, &with, &Actor::Hub, Value::Null).await.unwrap();
         assert_eq!(status["redpill_enabled"], json!(false), "{status}");
         assert_eq!(status["channel"], json!("stable"), "{status}");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave 24A: a thread's `fleet.status` says the start of a long release's
+    /// notes, by their size as sent, how long they were and that they were
+    /// cut; notes that fit, or none, as they are. The member's answer is as
+    /// it ever was.
+    #[tokio::test]
+    async fn a_threads_fleet_status_says_the_start_of_long_notes() {
+        use crate::projection::json_bytes;
+        let dir = scratch("notes-cut");
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let me = Actor::Member { member: owner };
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Release check" })).unwrap();
+        let made = record.apply(pill_proto::Envelope::new("thread", me.clone(), pill_proto::Command::ThreadCreate(create))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread = Actor::Thread { thread: row.id.parse().unwrap() };
+        assert!(status(&record, &with, &thread, Value::Null).await.unwrap()["available"].is_null(), "nothing offered");
+
+        let fits = "\"\n".repeat(128);
+        let long = "## What's New\n\n- \"Faster\" caf\u{e9} \u{1F980}\n".repeat(300);
+        for (n, notes, cut) in [(2, String::new(), false), (3, "Fixes".into(), false), (4, fits.clone(), false), (5, fits + "x", true), (6, "\u{1F980}".repeat(129), true), (7, long, true)] {
+            let version = format!("0.{n}.0");
+            let found = UpdateAvailable { notes: notes.clone(), ..offer(&version, false, true, true) };
+            let checked = UpdateChecked { available: Some(found), running: "0.1.0".into(), channel: None };
+            record.apply(pill_proto::Envelope::new(format!("found-{n}"), Actor::Hub, pill_proto::Command::HubUpdateChecked(checked))).await.unwrap();
+            // The member's, byte for byte.
+            let mut want = json!({
+                "running": "0.1.0",
+                "channel": "stable",
+                "available": { "version": version, "manifest_seq": 1, "published_at": 1, "notes": notes, "checked_at": 1, "interrupts_threads": false, "updates_nodes": true, "updates_hub": true },
+                "rollout": null,
+                "hub": HubEntry::default(),
+                "nodes": [],
+                "total": 0,
+                "artifacts": { "fetches": {} },
+                "checked_at": null,
+                "check_code": null,
+                "redpill_enabled": false,
+                "auto_update": "off",
+                "auto_update_schedule": pill_proto::fleet::AutoUpdateSchedule::default(),
+                "auto_update_download": false,
+                "download": null,
+            });
+            if notes.is_empty() {
+                want["available"].as_object_mut().unwrap().remove("notes");
+            }
+            assert_eq!(status(&record, &with, &me, Value::Null).await.unwrap().to_string(), want.to_string(), "{version}");
+            let mut told = status(&record, &with, &thread, Value::Null).await.unwrap();
+            if cut {
+                let said = told["available"]["notes"].as_str().unwrap().to_owned();
+                assert!(json_bytes(&json!(said)) - 2 <= NOTES_TOLD_BYTES && notes.starts_with(said.strip_suffix('…').unwrap()) && said.len() > 200, "{version}: {said}");
+                let available = told["available"].as_object_mut().unwrap();
+                assert_eq!((available.remove("notes_bytes"), available.remove("notes_truncated")), (Some(json!(notes.len())), Some(json!(true))), "{version}");
+                available["notes"] = json!(notes);
+            }
+            assert_eq!(told.to_string(), want.to_string(), "{version}: the rest as the member's");
+        }
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4920,7 +5144,7 @@ pub(crate) mod tests {
     #[test]
     fn the_hubs_own_progress_is_kept_only_while_its_part_is_under_way() {
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let mut book = Book { target: TO.into(), started_at: rollout.started_at, hub: staging, ..Book::default() };
 
         assert!(set_hub_progress(&mut book, &rollout, UpdateProgress::at(UpdateStage::FetchingManifest), 2_000), "a new stage: written");
@@ -5141,7 +5365,7 @@ pub(crate) mod tests {
     fn the_hubs_own_update_under_way_is_settled_on_a_cancelled_rollout() {
         let rollout = cancelled_rollout();
         let mut book = Book { target: TO.into(), started_at: 10, ..Book::default() };
-        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 1_000, halted: false, progress: None };
+        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let mut swapped = book.clone();
         step(&mut swapped, &rollout, &[], None, &HubSide { running: TO, ..hub_side() }, 2_000, DEADLINE);
         assert_eq!(swapped.hub.state, NodeUpdateState::Done);
@@ -5428,9 +5652,9 @@ pub(crate) mod tests {
     #[test]
     fn the_hubs_swap_is_asked_only_while_its_rollout_is_still_the_one_under_way() {
         let staged_for = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |started_at| Book { target: TO.into(), started_at, hub: staging.clone(), ..Book::default() };
-        let swapping = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 2_000, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)) };
+        let swapping = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 2_000, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)), detail: None };
 
         // Still under way, rolling, paused, halted: the swap goes ahead,
         // and the hub's part is swapping.
@@ -5445,7 +5669,7 @@ pub(crate) mod tests {
         let mut book = book_of(10);
         let now = FleetRollout { state: RolloutState::Cancelled, ..staged_for.clone() };
         assert_eq!(stop_before_swap(&mut book, Some(&now), &staged_for, 2_000), Some(SwapStop::Cancelled));
-        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Current, code: None, at: 2_000, halted: false, progress: None });
+        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Current, code: None, at: 2_000, halted: false, progress: None, detail: None });
 
         // Called off and started again while it staged, of the same
         // version or another: rolling, but not the rollout it staged for.
@@ -5506,7 +5730,7 @@ pub(crate) mod tests {
     #[test]
     fn the_hub_never_stages_for_a_rollout_called_off_or_replaced_while_it_waited() {
         let staged_for = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |started_at| Book { target: TO.into(), started_at, hub: staging.clone(), ..Book::default() };
 
         let mut book = book_of(10);
@@ -5570,7 +5794,7 @@ pub(crate) mod tests {
             let (due, progress) = hub_step(&mut book, &rollout, now);
             assert!(!due, "not before its wait is over: {now}");
             assert_eq!((progress.state, progress.wave, progress.halted, progress.halted_code), (RolloutState::Rolling, HUB_WAVE, None, None), "{now}");
-            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None });
+            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None });
             assert_eq!(book.hub_retries, 1);
         }
         let (due, progress) = hub_step(&mut book, &rollout, 2_000 + HUB_FETCH_FIRST_MS);
@@ -5657,7 +5881,7 @@ pub(crate) mod tests {
             // Rolled back by the watchdog.
             let (rollout, mut book) = hub_turn();
             book.hub_retries = retries;
-            book.hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: false, progress: None, detail: None };
             let (due, progress) = hub_step(&mut book, &rollout, 2_000);
             assert!(!due);
             assert_eq!((progress.state, progress.halted_code), (RolloutState::Halted, Some(FailureCode::StartFailed)));
@@ -5675,7 +5899,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_rollout_or_a_resume_while_the_hub_waits_starts_its_tries_again() {
         let waiting = |book: &mut Book| {
-            book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None };
             book.hub_retries = 3;
         };
         let (rollout, mut book) = hub_turn();
@@ -5714,17 +5938,17 @@ pub(crate) mod tests {
     #[test]
     fn a_hub_failure_lands_only_in_the_book_of_its_own_rollout() {
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |target: &str, started_at| Book { target: target.into(), started_at, hub: staging.clone(), ..Book::default() };
 
         let mut book = book_of(TO, 10);
         assert!(record_hub_failure(&mut book, &rollout, FailureCode::FetchFailed, 2_000));
-        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None });
+        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None });
 
         for code in [FailureCode::DesktopManaged, FailureCode::NoWatchdog] {
             let mut book = book_of(TO, 10);
             assert!(record_hub_failure(&mut book, &rollout, code, 2_000));
-            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: 2_000, halted: false, progress: None }, "{code:?}");
+            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: 2_000, halted: false, progress: None, detail: None }, "{code:?}");
         }
 
         // A `v`-prefixed target is the same rollout.
@@ -5897,6 +6121,17 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_look_is_tried_again_later_each_time_and_never_past_the_interval() {
+        const MIN: u64 = 60_000;
+        let failures = [0, 1, 2, 3, 4, u32::MAX];
+        let waits = |every: u64| failures.map(|n| check_retry_ms_for(n, every));
+        assert_eq!(waits(STABLE_CHECK_MS), [MIN, MIN, 5 * MIN, 15 * MIN, 60 * MIN, 60 * MIN]);
+        assert_eq!(waits(REDPILL_CHECK_MS), [MIN, MIN, 5 * MIN, 10 * MIN, 10 * MIN, 10 * MIN]);
+        assert_eq!(waits(check_every_ms_for("stable", Some(5_000))), [5_000; 6], "an override shorter than a step wins");
+        assert_eq!(waits(0), [0; 6]);
+    }
+
     /// The workspace, switched to `channel` by its owner.
     async fn follow(record: &Record, owner: &pill_proto::MemberId, channel: &str) {
         let switch = Command::WorkspaceSetReleaseChannel(pill_proto::fleet::SetReleaseChannel { release_channel: channel.into() });
@@ -5904,7 +6139,12 @@ pub(crate) mod tests {
     }
 
     fn looked(fleet: &Fleet, at: tokio::time::Instant, channel: &str) {
-        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: true });
+        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: true, failures: 0 });
+    }
+
+    /// The last look kept as the `failures`th in a row to fail on `channel`.
+    fn look_failed(fleet: &Fleet, at: tokio::time::Instant, channel: &str, failures: u32) {
+        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: false, failures });
     }
 
     #[tokio::test]
@@ -5957,6 +6197,50 @@ pub(crate) mod tests {
         assert!(fleet.check_due(t0 + Duration::from_secs(5)));
         *fleet.release_check_ms.lock().unwrap() = Some(0);
         assert!(fleet.checks_off());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_look_is_due_again_by_its_backoff_until_one_gets_an_answer() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("check-due-failed");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let fleet = Fleet::new(&dir.join("fleet"), "0.1.0").with_release_check(None);
+        let _ = fleet.record.set(record.clone());
+        let t0 = tokio::time::Instant::now();
+        // Due once `ms` passed since the last look, and not a moment before.
+        let due_at = |ms: u64| !fleet.check_due(t0 + Duration::from_millis(ms - 1)) && fleet.check_due(t0 + Duration::from_millis(ms));
+        const MIN: u64 = 60_000;
+
+        let _ = fleet.workspace().await;
+        for (failures, wait) in [(0, MIN), (1, MIN), (2, 5 * MIN), (3, 15 * MIN), (4, 60 * MIN), (u32::MAX, 60 * MIN)] {
+            look_failed(&fleet, t0, "stable", failures);
+            assert!(due_at(wait), "stable, {failures} failed: {wait} ms");
+        }
+        // An answer: six hours again.
+        looked(&fleet, t0, "stable");
+        assert!(due_at(STABLE_CHECK_MS));
+
+        // A switch of tracks never waits out the other channel's backoff.
+        look_failed(&fleet, t0, "stable", 4);
+        follow(&record, &owner, "redpill").await;
+        let _ = fleet.workspace().await;
+        assert!(fleet.check_due(t0), "due at once on the channel switched to");
+
+        // Redpill: never longer than its ten minutes.
+        for (failures, wait) in [(1, MIN), (2, 5 * MIN), (3, 10 * MIN), (4, 10 * MIN)] {
+            look_failed(&fleet, t0, "redpill", failures);
+            assert!(due_at(wait), "redpill, {failures} failed: {wait} ms");
+        }
+        looked(&fleet, t0, "redpill");
+        assert!(due_at(REDPILL_CHECK_MS));
+
+        // Nor longer than the override.
+        *fleet.release_check_ms.lock().unwrap() = Some(5_000);
+        for failures in [1, 4] {
+            look_failed(&fleet, t0, "redpill", failures);
+            assert!(due_at(5_000), "override, {failures} failed");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6350,7 +6634,7 @@ pub(crate) mod tests {
         let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
         let fleet = Fleet::new(&dir.join("fleet"), FROM);
         let _ = fleet.record.set(record.clone());
-        let skipped = HubEntry { state: NodeUpdateState::Skipped, code: Some(FailureCode::DesktopManaged), at: 1_000, halted: false, progress: None };
+        let skipped = HubEntry { state: NodeUpdateState::Skipped, code: Some(FailureCode::DesktopManaged), at: 1_000, halted: false, progress: None, detail: None };
         *fleet.lock() = Book { target: TO.into(), started_at: 1_000, hub: skipped, ..Book::default() };
         let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some(TO.into()), include_hub: true });
         record.apply(pill_proto::Envelope::new("again", Actor::Member { member: owner }, start)).await.unwrap();
@@ -6362,6 +6646,11 @@ pub(crate) mod tests {
         fleet.lock().started_at = started_at;
         let hub = fleet.status(&Default::default(), None).await["hub"].clone();
         assert_eq!((&hub["state"], &hub["code"]), (&json!("skipped"), &json!("desktop_managed")));
+        assert!(hub.get("detail").is_none(), "{hub}");
+        // Rolled back: why, too.
+        fleet.lock().hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: true, progress: None, detail: Some("it exited (3) before it was healthy".into()) };
+        let hub = fleet.status(&Default::default(), None).await["hub"].clone();
+        assert_eq!((&hub["state"], &hub["detail"]), (&json!("rolled_back"), &json!("it exited (3) before it was healthy")));
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6419,6 +6708,82 @@ pub(crate) mod tests {
         assert_eq!(order.await.unwrap().expect("the order").version, NEXT);
         let entry = w.fleet.lock().nodes[w.node.as_str()].clone();
         assert_eq!((entry.state, entry.progress, entry.moved_at), (NodeUpdateState::Staging, None, None));
+        w.end().await;
+    }
+
+    /// A step landing between the two reads of `fleet.status` never has it
+    /// show the hub's fetch beside the counts from before that fetch: begun
+    /// before the step, it shows no progress; begun during the fetch, its
+    /// progress and the counts told before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fetch_is_never_shown_beside_the_counts_from_before_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const NEXT: &str = "0.2.0-redpill.4";
+        let w = WithMachine::start("status-reads", true).await;
+        let bytes: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+        // Half the file, then the rest once the test says so: the fetch is
+        // under way for as long as the test needs it, however slow the machine.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let body = bytes.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            let (first, rest) = body.split_at(body.len() / 2);
+            socket.write_all(first).await.unwrap();
+            finished.await.unwrap();
+            socket.write_all(rest).await.unwrap();
+        });
+        publish_artifact(&w.mirror, NEXT, 4, pill_release::Artifact { url, ..cli(NEXT, "linux", "x86_64", &bytes, &w.mirror) });
+        w.by_version(NEXT);
+        w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+        let _line = w.connect("0.1.0").await;
+        let started = w.start_rollout("go", NEXT).await;
+        assert_eq!((started.counts.nodes, started.counts.updating), (0, 0));
+
+        let fetching = || w.fleet.lock().nodes.get(w.node.as_str()).and_then(|e| e.progress.as_ref()).and_then(|p| p.bytes_done).is_some();
+        let counts = |status: &Value| (status["rollout"]["counts"]["nodes"].clone(), status["rollout"]["counts"]["updating"].clone());
+
+        // Begun before the step: between the reads it tells the counts, and
+        // the fetch begins.
+        let mut step = None;
+        let status = w
+            .fleet
+            .status_with(&Default::default(), None, async {
+                let fleet = w.fleet.clone();
+                step = Some(tokio::spawn(async move { fleet.tick().await }));
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while !fetching() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the fetch begins");
+            })
+            .await;
+        assert_eq!((&status["nodes"][0]["node"], &status["nodes"][0]["progress"]), (&json!(w.node), &Value::Null));
+        assert_eq!(counts(&status), (json!(1), json!(1)));
+
+        // Begun during the fetch: between the reads the step ends, and the
+        // fetch's progress is gone from the book.
+        let step = step.expect("the step was begun");
+        assert!(fetching() && !step.is_finished());
+        let status = w
+            .fleet
+            .status_with(&Default::default(), None, async {
+                finish.send(()).unwrap();
+                step.await.unwrap();
+                assert!(!fetching());
+            })
+            .await;
+        assert!(status["nodes"][0]["progress"]["bytes_done"].is_u64(), "{status}");
+        assert_eq!(counts(&status), (json!(1), json!(1)));
+        server.await.unwrap();
         w.end().await;
     }
 
@@ -6662,7 +7027,7 @@ pub(crate) mod tests {
         let release = Release { manifest, bytes: Vec::new(), signatures: vec![sig] };
 
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         *fleet.lock() = Book { target: TO.into(), started_at: rollout.started_at, hub: staging, ..Book::default() };
 
         let ahead = {
@@ -7036,6 +7401,48 @@ pub(crate) mod tests {
         let retried = fleet.check_now().await;
         assert_eq!(retried["looked"], true, "{retried}");
         assert!(retried["check_code"].is_null(), "{retried}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn looks_that_fail_in_a_row_are_counted_until_an_answer_or_another_channel() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("check-failures");
+        let data = dir.join("fleet");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        // Nothing published there yet: every look fails.
+        let mirror = dir.join("mirror");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let mut fleet = Fleet::new(&data, "0.1.0").with_release_check(None);
+        Arc::get_mut(&mut Arc::get_mut(&mut fleet).unwrap().releases).unwrap().on_mirror(format!("file://{}", mirror.display()));
+        let _ = fleet.record.set(record.clone());
+        let last = || {
+            let look = fleet.looked_at().unwrap();
+            (look.channel, look.ok, look.failures)
+        };
+
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("stable".into(), false, 1));
+        // One asked for counts too, and is never held back by the backoff.
+        assert_eq!(fleet.check_now().await["looked"], true);
+        assert_eq!(last(), ("stable".into(), false, 2));
+        let at = fleet.looked_at().unwrap().at;
+        assert!(!fleet.check_due(at + Duration::from_secs(5 * 60 - 1)));
+        assert!(fleet.check_due(at + Duration::from_secs(5 * 60)));
+
+        // Another channel starts its own count.
+        follow(&record, &owner, "redpill").await;
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), false, 1));
+
+        // An answer clears it, and the next failure is the first again.
+        publish_redpill(&mirror, "0.2.0-redpill.4", 4);
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), true, 0));
+        std::fs::remove_dir_all(&mirror).unwrap();
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), false, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

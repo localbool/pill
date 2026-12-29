@@ -106,7 +106,7 @@ fn a_sandbox_has_no_folder_access_of_its_own() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = pair(&mut w, "bt-9a9a", 3);
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None, home: None }));
     w.refused(w.member(), on_node(&boxed, Some(FineGrained)));
     w.refused(w.member(), on_project(&p, Some(&boxed), Some(FineGrained)));
 }
@@ -365,7 +365,7 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
     w.ok(w.member(), sends(&p, vec![SentFolder::unbound("/srv/film")]));
     let worker = on_machine(&mut w, &p, "Cut the trailer", Some("/srv/cuts"), &studio);
     w.ok(w.member(), allow(&worker, "/srv/luts", Some(&studio)));
-    let job = |folder: Option<&str>| Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: folder.map(str::to_owned), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+    let job = |folder: Option<&str>| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: folder.map(str::to_owned), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
     let asked = |w: &mut World, by: &ThreadId, folder: Option<&str>| matches!(w.ok(World::agent(by), job(folder)).output, Output::Raised { .. });
     for by in [&hive, &worker] {
         assert!(!asked(&mut w, by, Some("/srv/private")), "every folder allowed: as before");
@@ -397,7 +397,7 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
     assert!(row(&w, &worker).directed_by.is_some(), "the premise: his word");
     assert!(asked(&mut w, &worker, Some("/srv/private")));
     // One it applies on that word is kept as his, its folder as the thread's.
-    let keeps = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/srv/luts".into()), keep: true, ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+    let keeps = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/srv/luts".into()), keep: true, ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
     let Output::Created { row: kept } = w.ok(World::agent(&worker), keeps).output else { panic!("asked") };
     let kept = w.store.find::<Job>(&kept.id).unwrap().unwrap();
     assert_eq!((kept.by, kept.folder_out), (Some(w.member()), Some(FolderOut { folder: "/srv/luts".into(), asker: Some(worker.clone()) })));
@@ -430,7 +430,7 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
     // A thread in a cloud sandbox sends from there, off no machine.
     let cloud = w.thread(Some(&p), "In the cloud");
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: cloud.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
-    let sent = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: cloud.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/workspace/film".into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+    let sent = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: cloud.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/workspace/film".into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
     assert!(!matches!(w.ok(World::agent(&cloud), sent).output, Output::Raised { .. }));
 }
 
@@ -444,7 +444,7 @@ fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
     let studio = pair(&mut w, "Studio", 1);
     let threads = "/srv/pill-node/data/threads";
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None }));
     assert_eq!(w.store.find::<Node>(studio.as_str()).unwrap().unwrap().threads_dir.as_deref(), Some(threads), "the premise");
     let p = w.project("Film");
     let hive = w.hive(&p);
@@ -452,7 +452,7 @@ fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
     let other = on_machine(&mut w, &p, "Grade it", Some("/srv/grade"), &studio);
     w.ok(w.member(), allow(&worker, "/srv/pill-node", Some(&studio)));
     let asked = |w: &mut World, by: &ThreadId, folder: &str| {
-        let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
         matches!(w.ok(World::agent(by), job).output, Output::Raised { .. })
     };
     for mode in [AllFolders, FineGrained] {

@@ -11,9 +11,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const TIMES = { "../times": "const hm = (at) => { const d = new Date(at); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };" };
 
 const VIEW = {
@@ -308,7 +309,7 @@ test("wired: the chat draws a card message; Project settings and the Assistant's
   // (its name for a screen reader alone), no media type, and the current step or the pick never said twice.
   assert.doesNotMatch(card, /In-app only|iac-card-k|iac-chip|media_type|>Now</);
   assert.equal((card.match(/typeWord\(/g) ?? []).length, 1, "the type in the card's accessible name alone");
-  assert.match(card, /aria-label=\{`\$\{view\(\) \? typeWord\(view\(\)!\) : "Card"\}: \$\{title\(\)\}`\}/);
+  assert.match(card, /aria-label=\{labelled\(view\(\) \? typeWord\(view\(\)!\) : "Card", title\(\)\)\}/);
   assert.doesNotMatch(card, /class="iac-q"/, "never the reply quote's class (in-app.css)");
   const css = source("design/cards.css");
   // The kit's reset (`:is(.u-page, .u-sheet, .u-kit) :is(p, ...)`) outweighs one class: a card's paragraphs are held under the card.

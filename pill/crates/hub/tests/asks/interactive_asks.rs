@@ -28,12 +28,18 @@ struct World {
 
 impl World {
     async fn start(name: &str) -> World {
+        Self::start_with(name, None).await
+    }
+
+    /// [`World::start`], on a hub told to offer `features` too.
+    async fn start_with(name: &str, features: Option<&str>) -> World {
         let scratch = Scratch::new(name);
         let data = scratch.dir.join("hub");
         std::fs::create_dir_all(&data).unwrap();
         let clock = Arc::new(ManualClock::at(T0));
         let mut config = Config::at(&data);
         config.tick_ms = 50;
+        config.features_override = features.map(str::to_owned);
         let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
         let hub = Hub::start(config, clock).await.unwrap();
         let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
@@ -249,4 +255,37 @@ async fn a_bundled_routine_is_held_to_the_catalog() {
         .expect_err("a bundled routine the catalog refuses is refused");
     assert!(refused.to_string().contains("no integration `no-such-tool`"), "{refused}");
     assert!(w.member.asks_of(&thread).is_empty(), "nothing was asked");
+}
+
+/// What a project's Hive is told `settings_propose` takes is as its hub
+/// offers it: several projects and thirty-two changes on a hub told nothing,
+/// one project and twelve where bundles across them are left out. The record
+/// takes such a bundle on either, and says where each change is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hive_is_told_of_bundles_across_projects_only_where_they_are_offered() {
+    for (name, features, most) in [("asks-bundle-stable", None, 32), ("asks-bundle-left-out", Some("-cross_project_settings_propose"), 12)] {
+        let mut w = World::start_with(name, features).await;
+        let hive = w.discussion("Audits");
+        // In no list a thread opens with: found with `tool_find`, whole.
+        let (found, why) = w.hub.tools.call_as_thread(&ThreadId::parse(&hive).unwrap(), "find-bundle", "tool_find", json!({ "query": "settings_propose" })).await;
+        assert_eq!(why, None, "{found}");
+        let found: Value = serde_json::from_str(&found).unwrap();
+        let tool = found["matches"].as_array().unwrap().iter().find(|tool| tool["name"] == "settings_propose").unwrap_or_else(|| panic!("the Hive's: {found}"));
+        let said = tool.to_string();
+        assert!(said.contains(&format!("\"maxItems\":{most}")), "{name}: {said}");
+        assert_eq!(said.contains("one or more projects"), most == 32, "{name}: {said}");
+        assert_eq!(said.contains("All in one project"), most == 12, "{name}: {said}");
+
+        let other = w.member.created("project.create", json!({ "name": "Books" }));
+        let rule = |scope: Value| json!({ "change": { "name": "rule.add", "args": { "scope": scope, "text": "Audits name their commit" } }, "why": "" });
+        let asked = w.as_thread(&hive).done(
+            "settings.propose",
+            json!({ "title": "Say how audits go", "context": CONTEXT, "changes": [rule(json!({ "kind": "project", "project": other })), rule(json!({ "kind": "workspace" }))] }),
+        );
+        let ask = raised(&asked);
+        assert!(!ask.is_empty(), "{asked}");
+        let said: Vec<&str> = asked["output"]["ask"]["parts"].as_array().unwrap().iter().filter_map(|part| part["blocks"][0]["items"][0]["value"].as_str()).collect();
+        assert_eq!(said, ["Add a rule in Books", "Add a rule in Workspace"], "{asked}");
+        w.hub.stop().await;
+    }
 }

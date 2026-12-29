@@ -29,6 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { factsMisread } from "./plugin-ask-world.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
@@ -113,12 +114,20 @@ const RELAYNOTES = "com.example.relaynotes";
 const MAILROOM = "com.example.mailroom";
 const REGIONDESK = "com.example.regiondesk";
 const LONGFORM = "com.example.longform";
+/** Hosted, at an address a region fills in; and at each company's own. Both sign in elsewhere too (itm_01MAS6EYAC467GECEYCXX9KKEQ). */
+const REGIONBOOKS = "com.example.regionbooks";
+const STAFFDESK = "com.example.staffdesk";
+/** Hosted on the member's own server, whose port is given; signed in to with a key, so it has no sign-in facts. */
+const LOGHOUSE = "com.example.loghouse";
 /** Signed in with a device code by its machine: it opens no address of the manifest's, and calls three. */
 const DEVICEDECK = "com.example.devicedeck";
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
 const IN_TEST = [
   [RELAYNOTES, "Relay Notes", "Team notes, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://mcp.relaynotes.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], scopes: [...HOSTED_MCP.sign_ins[0].scopes, { level: "admin", scopes: [] }] }] }],
+  [REGIONBOOKS, "Region Books", "Books in your region, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://books.example.{region.tld}/mcp", remote_mcp_values: [{ name: "region.tld", chosen: true, values: ["com", "eu", "com.au", "co.in", "co.jp"] }], sign_ins: [{ ...HOSTED_MCP.sign_ins[0], sign_in_hosts: ["accounts.example.org", "*.example.net"] }] }],
+  [LOGHOUSE, "Loghouse", "Your own server's logs, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{host}:{port}/services/mcp", remote_mcp_values: [{ name: "port", chosen: false, values: ["8089"] }], secret_envs: ["LOGHOUSE_MCP_TOKEN"], sign_ins: [] }],
+  [STAFFDESK, "Staffdesk", "Your company's people, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{subdomain}.staffdesk.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], sign_in_hosts: ["login.staffdesk.example", "accounts.identity.example"] }] }],
   [
     MAILROOM,
     "Mailroom",
@@ -312,6 +321,11 @@ async function folded(app, scope, name, tag) {
   for (const w of wrong ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
 }
 
+/** Its facts read as they do on a plugin's ask, on a phone as on a desktop (plugin-ask-world.mjs). */
+async function agreedTo(app, el, name, tag) {
+  for (const w of (await app.run(factsMisread(el))) ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
+}
+
 /**
  * Each word of a command, and each part of an address or a path, is whole on its line (`.arg`): one that spans two is
  * wider than its column, never split at a hyphen where it would fit on the next (`--status`). And it is in the
@@ -455,6 +469,7 @@ async function walk(app, tag) {
   await shot(app, "a-add-plugin-checked", `!!document.querySelector('${ADD} ${TRIGGER}')`, tag);
   await folded(app, ADD, "a-add-plugin-checked", tag);
   await unfold(app, ADD, "a-add-plugin-open", tag);
+  await agreedTo(app, `document.querySelector('${ADD}')`, "a-add-plugin-open", tag);
   if (await scrollTo(app, ADD)) await shot(app, "a-add-plugin-open", null, tag);
   await app.run(`(() => { const b = [...document.querySelectorAll('.um-int-add-out .us-acts button')].at(-1); b?.scrollIntoView({ block: 'end' }); return !!b; })()`);
   await shot(app, "a-add-plugin-open-end", null, tag);
@@ -482,6 +497,7 @@ async function walk(app, tag) {
   await shot(app, "c-plugin-page-end", null, tag);
   await unfold(app, PAGE, "c-plugin-open", tag);
   await shot(app, "c-plugin-opened", null, tag);
+  await agreedTo(app, `document.querySelector('${PAGE} .um-int-tech')`, "c-plugin-open", tag);
   if (await scrollTo(app, `${PAGE} .um-int-tech`)) await shot(app, "c-plugin-open", null, tag);
   await declared(app, PAGE, "c-plugin", tag, { others: "Cannot use it until approved" });
   // Approve, over the page as it is met: its own details shut.
@@ -493,6 +509,7 @@ async function walk(app, tag) {
     const says = await app.run(approveOthers);
     if (!/^Can use it through [^|]+$/.test(says ?? "")) failed.push(`c-plugin-approve-${tag}: Other machines says ${says}`);
     await unfold(app, APPROVE, "c-plugin-approve-open", tag);
+    await agreedTo(app, `document.querySelector('${APPROVE}')`, "c-plugin-approve-open", tag);
     await shot(app, "c-plugin-approve-open", null, tag);
     await declared(app, APPROVE, "c-plugin-approve", tag, { others: "Can use it through " });
     // Its end: the ports, the file and the checksum.
@@ -673,6 +690,11 @@ async function signIns(app, tag) {
     await app.until(`!!document.querySelector('${PAGE} ${TRIGGER}') && document.querySelector('.us-page #us-t')?.textContent.includes(${J(name)})`, 12_000).catch(() => {});
     await folded(app, PAGE, `i-${slug}-page`, tag);
     await unfold(app, PAGE, `i-${slug}-open`, tag);
+    if (execution.remote_mcp_values) {
+      await scrollTo(app, `${PAGE} .um-int-tech`);
+      await shot(app, `i-${slug}-address`, `document.querySelector('${PAGE} .um-int-tech').textContent.includes(${J(execution.remote_mcp_values[0].chosen ? "is one of" : "starts as")})`, tag);
+    }
+    if (hosted && !execution.sign_ins.length) continue;
     if (!(await factAt(app, hosted ? "Parameters" : "Addresses"))) missed.push(`i-${slug}-${tag}: no sign-in facts`);
     await scrollTo(app, `${PAGE} .um-int-tech-g[aria-label="Sign-in"]`);
     await shot(app, `i-${slug}-sign-in`, null, tag);

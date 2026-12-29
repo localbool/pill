@@ -113,7 +113,7 @@ test("opened before the catalogue, it fills in place as if opened after it: the 
       await letGo(app);
       const late = await look(app);
       console.log(`${s.name}: ${J({ ...late, rows: late.rows.length })}`);
-      assert.equal(late.on, "Codex", `${s.name}: the chosen model's harness: ${J(late)}`);
+      assert.equal(late.on, "ChatGPT", `${s.name}: the chosen model's harness: ${J(late)}`);
       assert.ok(late.rows.length >= LAB.length && late.chosen?.endsWith(CHOSEN) && late.inSight, `${s.name}: its rows, the chosen one in sight: ${J(late)}`);
       assert.ok(late.scroll > 0, `${s.name}: a row the list's top would not show: ${J(late)}`);
       assert.ok(late.dock && late.stops === 2, `${s.name}: the dock with its efforts: ${J(late)}`);
@@ -190,7 +190,7 @@ test("words typed before the catalogue came are kept, and find their rows; clear
       await search(app, "");
       await settle(app, MP);
       const cleared = await look(app);
-      assert.deepEqual([cleared.on, cleared.rows.length >= LAB.length], ["Codex", true], `${s.name}: ${J(cleared)}`);
+      assert.deepEqual([cleared.on, cleared.rows.length >= LAB.length], ["ChatGPT", true], `${s.name}: ${J(cleared)}`);
       // The box while searching is the one a search in a picker opened with the catalogue has.
       await reopened(app, s);
       await search(app, "lab 1");

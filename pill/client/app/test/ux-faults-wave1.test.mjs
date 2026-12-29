@@ -457,7 +457,7 @@ test("a view made again (Unified to Split, writing to code and back): its plain 
   }
 });
 
-test("a phone: a screen's own Back goes to the screen before it, seen; never a drawer over a ghost address", { skip: !live && "CHROME is not set" }, async (t) => {
+test("a phone: up from a screen by its trail, and the system's Back: each seen; never a drawer over a ghost address", { skip: !live && "CHROME is not set" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
@@ -466,13 +466,13 @@ test("a phone: a screen's own Back goes to the screen before it, seen; never a d
     const seen = `(() => { const m = document.querySelector('.app.phn > .main'); return !document.querySelector('.app.side') && !!m && getComputedStyle(m).display !== 'none'; })()`;
     await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
     await app.until(`location.hash === '#/inbox' && ${seen}`, 15_000);
-    // The Queue is a screen pushed over the list: its Back is the app's one Back, back to where it was opened from.
-    const BACK = `document.querySelector('.main .pgh button[aria-label^="Back"]')`;
+    // The Queue is a screen pushed over the list: the system's Back goes to where it was opened from.
+    const BACK = `document.querySelector('.main .pgh .u-cr .u-cr-it[data-parent]>.u-cr-a')`;
     await app.run(`__pill.go({ project: null, screen: { kind: "queue" } })`);
     await app.until(`location.hash === '#/queue' && ${seen} && !!${BACK}`, 15_000);
-    assert.equal(await app.run(`${BACK}.getAttribute('aria-label')`), "Back to Inbox", "it says where it goes");
-    step("the screen's own Back: the Inbox, seen, with its own address");
-    await app.run(`${BACK}.click()`);
+    assert.ok(await app.run(`${BACK}.textContent.trim()`), "its trail says where it stands");
+    step("Back: the Inbox, seen, with its own address");
+    await app.run(`history.back()`);
     await app.until(`location.hash === '#/inbox' && ${seen}`, 10_000).catch(async () =>
       assert.fail(`Back left a ghost address or the drawer up: ${JSON.stringify(await app.run(`({ hash: location.hash, side: !!document.querySelector('.app.side') })`))}`),
     );

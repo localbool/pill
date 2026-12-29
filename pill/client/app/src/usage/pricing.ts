@@ -6,6 +6,9 @@
 
 import type { ContextTier, ContextTierView, ModelRates, PeakWindow, PeakWindowView, PriceRulesView, PriceView, UsageChange, UsageSettings, WeekDay } from "@pill/sync";
 import { plainWords } from "../shell/refusals";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
+import { localeNow } from "../i18n/current";
 
 /** One model of `modelPricing`, as the usage read gives it (camelCase). */
 export interface ModelPricing {
@@ -65,14 +68,14 @@ export const MAX_ABOVE = 100_000_000;
 export const MAX_MULTIPLIER = 100;
 /** An own price for a model with none counts for all of its usage: from a day before any turn was kept. */
 export const SINCE = "2020-01-01";
-export const DAYS: ReadonlyArray<readonly [WeekDay, string, string]> = [
-  ["mon", "Mo", "Monday"],
-  ["tue", "Tu", "Tuesday"],
-  ["wed", "We", "Wednesday"],
-  ["thu", "Th", "Thursday"],
-  ["fri", "Fr", "Friday"],
-  ["sat", "Sa", "Saturday"],
-  ["sun", "Su", "Sunday"],
+export const DAYS = (): ReadonlyArray<readonly [WeekDay, string, string]> => [
+  ["mon", t("usage.pricing.mo"), t("usage.pricing.monday")],
+  ["tue", t("usage.pricing.tu"), t("usage.pricing.tuesday")],
+  ["wed", t("usage.pricing.we"), t("usage.pricing.wednesday")],
+  ["thu", t("usage.pricing.th"), t("usage.pricing.thursday")],
+  ["fri", t("usage.pricing.fr"), t("usage.pricing.friday")],
+  ["sat", t("usage.pricing.sa"), t("usage.pricing.saturday")],
+  ["sun", t("usage.pricing.su"), t("usage.pricing.sunday")],
 ];
 
 // ------------------------------------------------------------ the list
@@ -255,17 +258,17 @@ export function minuteOf(time: string, end = false): number | null {
 /** The days a window runs on, in words: `Every day`, `Weekdays`, `Weekends`, or `Mon, Wed`. */
 export function daysWords(days: WeekDay[] | undefined): string {
   const set = new Set(days ?? []);
-  if (!set.size || set.size === 7) return "Every day";
-  const key = DAYS.filter(([d]) => set.has(d)).map(([d]) => d).join(",");
-  if (key === "mon,tue,wed,thu,fri") return "Weekdays";
-  if (key === "sat,sun") return "Weekends";
-  return DAYS.filter(([d]) => set.has(d)).map(([d]) => d[0]!.toUpperCase() + d.slice(1)).join(", ");
+  if (!set.size || set.size === 7) return t("usage.pricing.everyDay");
+  const key = DAYS().filter(([d]) => set.has(d)).map(([d]) => d).join(",");
+  if (key === "mon,tue,wed,thu,fri") return t("usage.pricing.weekdays");
+  if (key === "sat,sun") return t("usage.pricing.weekends");
+  return DAYS().filter(([d]) => set.has(d)).map(([d, , long]) => (localeNow() === "en" ? d[0]!.toUpperCase() + d.slice(1) : long)).join(localeNow() === "en" ? ", " : "、");
 }
 
 /** What a price's list row says beside its name: its base rates in and out. */
 export function rowSummary(r: PriceRow): string {
-  if (!r.rates) return "No price";
-  return `${rateWords(r.rates[0])} in, ${rateWords(r.rates[1])} out`;
+  if (!r.rates) return t("usage.pricing.noPrice");
+  return t("usage.usageSettings.out", { rateWords: rateWords(r.rates[0]), rateWords2: rateWords(r.rates[1]) });
 }
 
 // ------------------------------------------------------------ the draft
@@ -403,13 +406,13 @@ export interface DraftProblem {
 
 /** The rates a set sends: the 1-hour cache write only when split (else the 5-minute rate goes for both). */
 const sent = (r: RateSet, split: boolean) => [r.in, r.out, r.read, r.write5m, ...(split ? [r.write1h] : [])];
-const RATES_WORDS = `Rates are $0 to $${usd.format(MAX_RATE)} per million`;
-const NUMBER_WORDS = "Write each rate as a number, like 2.5";
+const RATES_WORDS = () => t("usage.pricing.rates0PerMillion", { format: usd.format(MAX_RATE) });
+const NUMBER_WORDS = () => t("usage.pricing.writeEachRateNumberLike");
 /** What is wrong with a set's rates, in words, or "". Text that is not a number is said apart from a rate out of range. */
 function ratesBad(r: RateSet, split: boolean): string {
   const vs = sent(r, split).filter((v): v is number => v !== null);
-  if (vs.some((v) => Number.isNaN(v))) return NUMBER_WORDS;
-  return vs.some((v) => !Number.isFinite(v) || v < 0 || v > MAX_RATE) ? RATES_WORDS : "";
+  if (vs.some((v) => Number.isNaN(v))) return NUMBER_WORDS();
+  return vs.some((v) => !Number.isFinite(v) || v < 0 || v > MAX_RATE) ? RATES_WORDS() : "";
 }
 
 /**
@@ -418,34 +421,34 @@ function ratesBad(r: RateSet, split: boolean): string {
  * replace that price, so it is refused; the price being edited keeps its own day.
  */
 export function checkDraft(d: PriceDraft, taken: readonly string[] = d.owns): DraftProblem | null {
-  if (d.base.in === null || d.base.out === null) return { at: "base", words: "Give an input and an output rate" };
+  if (d.base.in === null || d.base.out === null) return { at: "base", words: t("usage.pricing.giveInputOutputRate") };
   const baseBad = ratesBad(d.base, d.split);
   if (baseBad) return { at: "base", words: baseBad };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.from) || Number.isNaN(Date.parse(`${d.from}T00:00:00Z`))) return { at: "from", words: "Pick the day it starts" };
-  if (d.from !== d.own?.from && taken.includes(d.from)) return { at: "from", words: "Another price starts that day" };
-  if (d.tiers.length > MAX_TIERS) return { at: "tiers", words: `Up to ${MAX_TIERS} context tiers` };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.from) || Number.isNaN(Date.parse(`${d.from}T00:00:00Z`))) return { at: "from", words: t("usage.pricing.pickDayStarts") };
+  if (d.from !== d.own?.from && taken.includes(d.from)) return { at: "from", words: t("usage.pricing.anotherPriceStartsDay") };
+  if (d.tiers.length > MAX_TIERS) return { at: "tiers", words: t("usage.pricing.upContextTiers", { maxTiers: MAX_TIERS }) };
   const seen = new Set<number>();
-  for (const t of d.tiers) {
-    const above = parseTokens(t.above);
-    if (above === null || above < 1 || above > MAX_ABOVE) return { at: t.key, words: "Write the threshold as tokens, like 200K" };
-    if (seen.has(above)) return { at: t.key, words: "Each threshold once" };
+  for (const one of d.tiers) {
+    const above = parseTokens(one.above);
+    if (above === null || above < 1 || above > MAX_ABOVE) return { at: one.key, words: t("usage.pricing.writeThresholdTokensLike200k") };
+    if (seen.has(above)) return { at: one.key, words: t("usage.pricing.eachThresholdOnce") };
     seen.add(above);
-    if (t.rates.in === null || t.rates.out === null) return { at: t.key, words: "Give this tier an input and an output rate" };
-    const bad = ratesBad(t.rates, d.split);
-    if (bad) return { at: t.key, words: bad };
+    if (one.rates.in === null || one.rates.out === null) return { at: one.key, words: t("usage.pricing.giveTierInputOutputRate") };
+    const bad = ratesBad(one.rates, d.split);
+    if (bad) return { at: one.key, words: bad };
   }
-  if (d.windows.length > MAX_WINDOWS) return { at: "windows", words: `Up to ${MAX_WINDOWS} peak windows` };
+  if (d.windows.length > MAX_WINDOWS) return { at: "windows", words: t("usage.pricing.upPeakWindows", { maxWindows: MAX_WINDOWS }) };
   for (const w of d.windows) {
     const start = minuteOf(w.start);
     const end = minuteOf(w.end, true);
-    if (start === null || end === null) return { at: w.key, words: "Give a start and an end time" };
-    if (start === end) return { at: w.key, words: "Start and end at different times" };
-    if (w.label.length > 64) return { at: w.key, words: "64 characters at most" };
+    if (start === null || end === null) return { at: w.key, words: t("usage.pricing.giveStartEndTime") };
+    if (start === end) return { at: w.key, words: t("usage.pricing.startEndDifferentTimes") };
+    if (w.label.length > 64) return { at: w.key, words: t("usage.pricing.n64CharactersMost") };
     if (w.mode === "multiplier") {
-      if (w.multiplier !== null && Number.isNaN(w.multiplier)) return { at: w.key, words: "Write the multiplier as a number, like 1.5" };
-      if (w.multiplier === null || !Number.isFinite(w.multiplier) || w.multiplier < 0 || w.multiplier > MAX_MULTIPLIER) return { at: w.key, words: `Pick a multiplier from 0 to ${MAX_MULTIPLIER}` };
+      if (w.multiplier !== null && Number.isNaN(w.multiplier)) return { at: w.key, words: t("usage.pricing.writeMultiplierNumberLike1") };
+      if (w.multiplier === null || !Number.isFinite(w.multiplier) || w.multiplier < 0 || w.multiplier > MAX_MULTIPLIER) return { at: w.key, words: t("usage.pricing.pickMultiplier0", { maxMultiplier: MAX_MULTIPLIER }) };
     } else {
-      if (sent(w.rates, d.split).every((v) => v === null)) return { at: w.key, words: "Give at least one rate" };
+      if (sent(w.rates, d.split).every((v) => v === null)) return { at: w.key, words: t("usage.pricing.giveLeastOneRate") };
       const bad = ratesBad(w.rates, d.split);
       if (bad) return { at: w.key, words: bad };
     }
@@ -474,7 +477,7 @@ export function changeOf(d: PriceDraft): Extract<UsageChange, { op: "price" }> {
   const windows: PeakWindow[] = d.windows.map((w) => {
     const out: PeakWindow = {
       ...(w.label.trim() ? { label: w.label.trim() } : {}),
-      days: DAYS.map(([day]) => day).filter((day) => w.days.includes(day)),
+      days: DAYS().map(([day]) => day).filter((day) => w.days.includes(day)),
       start_minute: minuteOf(w.start) ?? 0,
       end_minute: minuteOf(w.end, true) ?? 1440,
       tz: w.tz || "UTC",
@@ -536,9 +539,9 @@ const FIELDS: Array<[RegExp, string]> = [
 ];
 
 /** A refused price in the member's words: the hub's sentence with its field names said plainly, else `fallback`. */
-export function priceRefusal(reason: unknown, fallback = "Not saved"): string {
+export function priceRefusal(reason: unknown, fallback = t("usage.usageSettings.notSaved")): string {
   let raw = typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
-  if (/a price needs a model/i.test(raw)) return "Pick the day it starts";
+  if (/a price needs a model/i.test(raw)) return t("usage.pricing.pickDayStarts");
   for (const [re, words] of FIELDS) raw = raw.replace(re, words);
   raw = raw.replace(/`([^`]*)`/g, "$1").replace(/\s*[\u2014\u00b7]\s*/g, ", ");
   return plainWords(raw, fallback);

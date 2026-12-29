@@ -1064,7 +1064,7 @@ fn the_nodes_mcp_servers_reach_claude_code_by_its_run_alone_and_never_in_an_isol
     std::fs::create_dir_all(instance.join("tmp")).unwrap();
     std::fs::write(instance.join("overlay.img"), b"").unwrap();
     let meta = serde_json::json!({ "id": "vm-1", "key": isolated.as_str(), "compartment": null, "label": "a", "folder": fixture.work, "started_at": 1, "driver": null });
-    std::fs::write(instance.join("vm.json"), meta.to_string()).unwrap();
+    pill_node::vm::image::write_meta(&fixture.data, "vm-1", meta.to_string().as_bytes()).unwrap();
     // Whose image has Claude Code, and its launcher made as a node starts.
     let built = fixture.root.join("built-image");
     std::fs::create_dir_all(&built).unwrap();
@@ -1317,6 +1317,14 @@ fn nothing_the_node_does_lands_outside_its_own_folder_with_the_home_read_only() 
     eprintln!("driven under bwrap with the home read-only: passed");
     eprintln!("bwrap sandbox: OK");
     assert_untouched(&fixture, &before);
+    // Its own output is the one place that is not looked at there. The node's
+    // own folder for the computer-use driver's socket is no run's: it is kept
+    // there when the node's is too long a path for one (`cua::discover`), and
+    // no driver ran, so nothing is in it.
+    let entries = |dir: &Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let sockets = |path: &Path| path.file_name().unwrap().to_string_lossy().starts_with("pill-cua-") && path.is_dir() && entries(path).is_empty();
+    let left: Vec<_> = entries(&temporary).into_iter().filter(|path| !sockets(path)).collect();
+    assert!(left.is_empty(), "a run's private files outlived it: {left:?}");
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 

@@ -67,18 +67,18 @@ test("on, paused, on test already, left on test: one test run, and each as it wa
 
 test("with no line nothing is sent, so nothing waits on the device to be sent later", async () => {
   const h = hub({}, { online: false });
-  assert.equal(await h.go(), T.OFFLINE);
+  assert.equal(await h.go(), T.OFFLINE());
   assert.deepEqual([h.sent, h.row.state], [[], "on"]);
 });
 
 test("resumed, paused or removed elsewhere before the run: no real run, and theirs stands", async () => {
   for (const [was, theirs] of [["on", "on"], ["on", "off"], ["off", "on"], ["off", "off"]]) {
     const h = hub({ state: was, next_at: null }, { between: { "routine.run_now": (x) => x.change({ state: theirs }) } });
-    assert.equal(await h.go(), T.CHANGED);
+    assert.equal(await h.go(), T.CHANGED());
     assert.deepEqual([h.runs, h.row.state], [[], theirs], `${was}, then ${theirs}`);
   }
   const gone = hub({}, { between: { "routine.run_now": (x) => void (x.row = null) } });
-  assert.equal(await gone.go(), T.CHANGED);
+  assert.equal(await gone.go(), T.CHANGED());
   assert.deepEqual(gone.runs, []);
 });
 
@@ -92,7 +92,7 @@ test("shown on here and paused elsewhere a moment before: not tested, and not re
   const h = hub();
   const seen = h.row;
   h.change({ state: "off" });
-  assert.equal(await h.go(false, seen), T.CHANGED);
+  assert.equal(await h.go(false, seen), T.CHANGED());
   assert.deepEqual([h.sent, h.runs, h.row.state], [["test"], [], "off"]);
 });
 
@@ -105,7 +105,7 @@ test("a change that leaves it as it stands (an event joined its next run) stops 
 
 test("changed into one that cannot be tested once: left alone", async () => {
   const h = hub({}, { between: { "routine.test": (x) => x.change({ does: { kind: "check" } }) } });
-  assert.equal(await h.go(), T.CHANGED);
+  assert.equal(await h.go(), T.CHANGED());
   assert.deepEqual([h.runs, h.row.state], [[], "on"]);
 });
 
@@ -133,23 +133,23 @@ test("a run refused, or any answer lost: put back all the same; what could not b
 });
 
 test("its next run under a minute off: refused, as the hub would miss that run for the test's sake", async () => {
-  for (const [next, said] of [[1, T.STARTING], [30_000, T.STARTING], [59_999, T.STARTING], [2 * MIN, ""]]) {
+  for (const [next, said] of [[1, T.STARTING()], [30_000, T.STARTING()], [59_999, T.STARTING()], [2 * MIN, ""]]) {
     const h = hub({ when: { kind: "at", at: { times: [540] } }, next_at: NOW + next });
     assert.equal(await h.go(), said, `${next} ms`);
     assert.equal(h.sent.length, said ? 0 : 3);
   }
   // A long interval would only start over, but its run was due; one of a minute is never further off.
-  assert.equal(T.heldUp({ state: "on", when: { kind: "every", interval: DAY }, next_at: NOW + 30_000 }, NOW), T.STARTING);
+  assert.equal(T.heldUp({ state: "on", when: { kind: "every", interval: DAY }, next_at: NOW + 30_000 }, NOW), T.STARTING());
   assert.equal(T.heldUp({ state: "on", when: { kind: "every", interval: MIN }, next_at: NOW + 30_000 }, NOW), "");
   // Events folded into its next run would be the test's.
-  assert.equal(T.heldUp({ state: "on", when: { kind: "on", event: "item.filed" }, pending: { event: "item.filed" }, next_at: NOW + 10 * MIN }, NOW), T.GATHERING);
+  assert.equal(T.heldUp({ state: "on", when: { kind: "on", event: "item.filed" }, pending: { event: "item.filed" }, next_at: NOW + 10 * MIN }, NOW), T.GATHERING());
   // Paused, nothing is due.
   assert.equal(T.heldUp({ state: "off", next_at: NOW + 1 }, NOW), "");
 });
 
 test("a slow line: its next run has come near by the time it is on test, so it is put back and not run", async () => {
   const h = hub({ when: { kind: "at", at: { times: [540] } }, next_at: NOW + 90_000 }, { after: { "routine.test": (x) => void (x.now += 40_000) } });
-  assert.equal(await h.go(), T.STARTING);
+  assert.equal(await h.go(), T.STARTING());
   assert.deepEqual([h.sent, h.runs, h.row.state], [["test", "turn_on"], [], "on"]);
 });
 

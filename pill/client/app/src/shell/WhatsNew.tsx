@@ -15,6 +15,8 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { Btn, Sheet } from "../kit";
 import { useModel } from "../model";
 import { updateFields } from "../fleet/data";
@@ -24,7 +26,7 @@ import { read, send, status, useRow } from "../sync";
 import { Ic, str } from "../ui";
 import { HUB_KEY } from "./link";
 import { typingIn } from "./typing";
-import { FEED_MS, compareVersions, composeWhatsNew, dayLabel, liveFeed, newerVersion, normalizeVersion, readFeed, releaseHeadline, releaseNotes, seenKey, subtitle, vLabel } from "./whatsNewLogic";
+import { FEED_MS, MORE_HIGHLIGHTS_ID, compareVersions, composeWhatsNew, dayLabel, liveFeed, newerVersion, normalizeVersion, readFeed, releaseHeadline, releaseNotes, seenKey, subtitle, vLabel } from "./whatsNewLogic";
 import type { ComposedSection, ReleaseChannel, WhatsNewFeedResponse, WhatsNewOutcome, WhatsNewRelease, WhatsNewView } from "./whatsNewLogic";
 import { INPUT_QUIET_MS, assumeRunning, onInputReleased, runningNow, updatedFrom, whatsNewHeld } from "./whatsNewState";
 export { INPUT_QUIET_MS, whatsNewHeld };
@@ -283,14 +285,14 @@ function Items(props: { items: Array<{ id: string; title: string; description: s
 }
 
 /** A section of the rest of the notes, folded: shown only when Settings opens the sheet by hand. */
-function Folded(props: { title: string; count: number; unit: [string, string]; children: JSX.Element }): JSX.Element {
+function Folded(props: { title: string; count: number; unit: "items" | "releases"; children: JSX.Element }): JSX.Element {
   return (
     <details class="wnx-s">
       <summary>
         <span class="wnx-st">{props.title}</span>
         <span class="wnx-n num">
           <span aria-hidden="true">{props.count}</span>
-          <span class="u-sr">{`, ${props.count} ${props.count === 1 ? props.unit[0] : props.unit[1]}`}</span>
+          <span class="u-sr">{t(`panels.whatsNew.${props.unit}.${props.count === 1 ? "one" : "many"}`, { n: String(props.count) })}</span>
         </span>
         <Ic i="i-chev" class="u-ic wnx-cv" />
       </summary>
@@ -340,10 +342,10 @@ function Body(props: { open: Open }): JSX.Element {
           <span class="wnx-sub">{sub()}</span>
         </Show>
       </p>
-      <Show when={v()} fallback={<p class="wnx-sum">No release notes yet for this track.</p>}>
+      <Show when={v()} fallback={<p class="wnx-sum">{t("panels.whatsNew.none")}</p>}>
         {(view) => (
           <>
-            <h3 class="wnx-h">{releaseHeadline(view().title) || "Highlights"}</h3>
+            <h3 class="wnx-h">{releaseHeadline(view().title) || t("panels.whatsNew.highlights")}</h3>
             <Show when={view().summary}>
               <p class="wnx-sum">{view().summary}</p>
             </Show>
@@ -356,7 +358,7 @@ function Body(props: { open: Open }): JSX.Element {
                 <div class="wnx-ss">
                   <For each={view().sections}>
                     {(sec) => (
-                      <Folded title={sec.title} count={sec.count} unit={["item", "items"]}>
+                      <Folded title={sec.id === MORE_HIGHLIGHTS_ID ? t("panels.whatsNew.moreHighlights") : sec.title} count={sec.count} unit="items">
                         <Items items={sec.items} />
                       </Folded>
                     )}
@@ -364,7 +366,7 @@ function Body(props: { open: Open }): JSX.Element {
                 </div>
               </Show>
               <Show when={view().earlierReleases.length}>
-                <Folded title="Earlier updates" count={view().earlierReleases.length} unit={["release", "releases"]}>
+                <Folded title={t("panels.whatsNew.earlier")} count={view().earlierReleases.length} unit="releases">
                   <ul class="wnx-ers">
                     <For each={view().earlierReleases}>{(r) => <Earlier release={r} />}</For>
                   </ul>
@@ -433,7 +435,7 @@ export function WhatsNewHost(): JSX.Element {
   return (
     <Sheet
       open={!!open()}
-      title="What's new"
+      title={t("panels.whatsNew.title")}
       class="wnx-sheet"
       onClose={() => closeWhatsNew()}
       foot={
@@ -441,13 +443,13 @@ export function WhatsNewHost(): JSX.Element {
           when={open()?.view && open()?.auto}
           fallback={
             <Btn kind="pri" class="wnx-ok" onClick={() => closeWhatsNew()}>
-              Done
+              {t("common.done")}
             </Btn>
           }
         >
           {/* Opening the page marks the update seen: the address changes, and the sheet closes with it (K18). */}
           <a class="u-btn pri wnx-go" href={changesPage(open()?.view?.version, updateFields(m.workspace()).available)} onClick={() => closeWhatsNew()}>
-            <span>See all changes</span>
+            <span>{t("panels.whatsNew.seeAll")}</span>
           </a>
         </Show>
       }

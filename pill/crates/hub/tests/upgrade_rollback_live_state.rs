@@ -418,7 +418,7 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
         send(&mut w, member.clone(), Command::ContactAdd(ContactAdd { id: None, name: name.into(), addresses: vec![address], place: None, projects: Vec::new() }), &mut refused);
     }
     let studio = send(&mut w, member.clone(), Command::NodePair(NodePair { id: None, name: "Studio laptop".into(), public_key: format!("sha256:{}", "7a".repeat(32)) }), &mut refused).map(|a| made::<NodeId>(&a));
-    send(&mut w, member.clone(), Command::DevicePair(DevicePair { id: None, name: "Studio tablet".into(), public_key: format!("sha256:{}", "5d".repeat(32)) }), &mut refused);
+    send(&mut w, member.clone(), Command::DevicePair(DevicePair { id: None, name: "Studio tablet".into(), public_key: format!("sha256:{}", "5d".repeat(32)), node: None }), &mut refused);
     for (term, aliases) in [("Kubernetes", vec!["kube"]), ("Northwind", vec!["north wind"]), ("pill.dev", vec!["pill dev"])] {
         let vocab: Command = serde_json::from_value(json!({ "name": "dictation.vocab_add", "args": { "term": term, "aliases": aliases, "note": "synthetic" } })).unwrap();
         send(&mut w, member.clone(), vocab, &mut refused);
@@ -446,7 +446,7 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
         w.close(&closed, "Agreed with the member on a call");
         // Jobs that ended, each its own way.
         for (thread, state) in [(&worker, JobState::Done), (&worker, JobState::Failed), (&reviewer, JobState::Stopped)] {
-            let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make figures".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
+            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make figures".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
             let Some(job) = send(&mut w, member.clone(), Command::JobStart(start), &mut refused).map(|a| made::<JobId>(&a)) else { continue };
             for state in [JobState::Running, state] {
                 let set = JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false };

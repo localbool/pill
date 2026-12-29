@@ -12,6 +12,10 @@ import type { Row } from "@pill/sync";
 import { isStuck, isWaiting, runsNow, snoozedUntil } from "../shell/grouping";
 import { hubCheckIn, listedThread } from "../thread/messageable";
 import type { ListedRoles } from "../thread/messageable";
+import "../i18n/catalogs/en/search";
+import { localeNow } from "../i18n/current";
+import { t, tIn } from "../i18n/t";
+import type { Key } from "../i18n/types";
 
 /** The thread shown now, as the palette reads it. */
 export interface PaletteThread {
@@ -99,6 +103,8 @@ export interface PaletteCommand {
   id: string;
   /** Its name, as a row says it: a short imperative, never a sentence. */
   title: string;
+  /** Its name in English, where `title` is in another language: words find it by either. */
+  english?: string | undefined;
   /** More words it is found by (`theme` finds "Switch theme to Dark"). */
   keywords?: readonly string[];
   /** An icon of the app's sprite (`i-pin`), drawn before the name. */
@@ -191,46 +197,55 @@ export const newShortcut = (apple: boolean): readonly string[] => (apple ? ["⌘
 /** The key caps of Back and Forward (`shell/navKeys.ts`): ⌘[ and ⌘] on an Apple device, Alt with an arrow elsewhere. */
 export const historyShortcut = (way: "back" | "forward", apple: boolean): readonly string[] => (apple ? ["⌘", way === "back" ? "[" : "]"] : ["Alt", way === "back" ? "←" : "→"]);
 
-const THEME_NAMES = { dark: "Dark", light: "Light", system: "System" } as const;
-
 /** How many waiting Asks, as a token. */
-export const waitingWord = (n: number): string => (n > 0 ? `${n} waiting` : "Inbox clear");
+export const waitingWord = (n: number): string => (n > 0 ? t("search.meta.waiting", { n: String(n) }) : t("search.meta.inboxClear"));
 /** How many idle threads, as a token. */
-export const idleWord = (n: number): string => (n > 0 ? `${n} idle` : "None idle");
+export const idleWord = (n: number): string => (n > 0 ? t("search.meta.idle", { n: String(n) }) : t("search.meta.noneIdle"));
 /**
  * How many idle threads in the place a settle acts on, as a token (`2 in Cobalt`): the place named, since the scope pick
  * beside it may read All projects while Settle idle threads only ever settles the place shown. No name: `idleWord`.
  */
 export const idleInWord = (n: number, place: string | null | undefined): string => {
   const name = place?.trim();
-  return n > 0 && name ? `${n} in ${name}` : idleWord(n);
+  return n > 0 && name ? t("search.meta.idleIn", { n: String(n), place: name }) : idleWord(n);
 };
+
+/** What a built-in command is called, and the words it is found by. */
+type Said = Extract<Key, `search.cmd.${string}` | "common.newDiscussion" | "common.newThread">;
+const named = (key: Said): Pick<PaletteCommand, "title" | "english"> => ({ title: t(key), english: localeNow() === "en" ? undefined : tIn("en", key) });
+/** A built-in command, its words read as they are asked for: they follow the app's language. English ones find it in any. */
+const said = (title: Said, words: Said, rest: Omit<PaletteCommand, "title" | "english" | "keywords">): PaletteCommand => ({
+  ...rest,
+  get title() {
+    return named(title).title;
+  },
+  get english() {
+    return named(title).english;
+  },
+  get keywords() {
+    return (localeNow() === "en" ? t(words) : `${tIn("en", words)} ${t(words)}`).split(" ");
+  },
+});
 
 /** The built-in commands, in their default order. */
 export const BUILT_IN: readonly PaletteCommand[] = [
-  {
+  said("search.cmd.pin", "search.cmd.pin.words", {
     id: "thread.pin",
-    title: "Pin current thread",
-    keywords: ["pin", "unpin", "thread", "keep", "top"],
     icon: "i-pin",
     contextual: true,
     when: (c) => !!c.thread,
     run: (c, fx) => c.thread && fx.pin(c.thread.id, !c.thread.pinned),
-  },
-  {
+  }),
+  said("search.cmd.move", "search.cmd.move.words", {
     id: "thread.move",
-    title: "Move thread to…",
-    keywords: ["move", "thread", "project", "home", "place"],
     icon: "i-forward",
     contextual: true,
     keepOpen: true,
     when: (c) => !!c.thread?.movable,
     run: (_c, fx) => fx.moveThread(),
-  },
-  {
+  }),
+  said("search.cmd.panelOpen", "search.cmd.panel.words", {
     id: "deliverable.panel",
-    title: "Open Deliverable panel",
-    keywords: ["deliverable", "panel", "beside", "file", "toggle", "open", "close"],
     icon: "i-beside",
     contextual: true,
     when: (c) => !!c.thread || c.deliverable.screen,
@@ -240,84 +255,72 @@ export const BUILT_IN: readonly PaletteCommand[] = [
       if (c.deliverable.beside) fx.closeDeliverablePanel(c.thread.id);
       else fx.openDeliverablePanel(c.thread.id);
     },
-  },
-  {
+  }),
+  said("search.cmd.nextAsk", "search.cmd.nextAsk.words", {
     id: "asks.next",
-    title: "Jump to next waiting Ask",
-    // Never "inbox": typing it opens Go to's Inbox, as it always has.
-    keywords: ["ask", "asks", "next", "waiting", "answer", "jump"],
+    // Its words are never "inbox": typing it opens Go to's Inbox, as it always has.
     icon: "i-ask",
     run: (c, fx) => fx.openAsk(c.asks.first?.project ?? c.project, c.asks.first?.id ?? null),
-  },
-  {
+  }),
+  said("common.newDiscussion", "search.cmd.new.words", {
     id: "new",
-    title: "New discussion",
-    keywords: ["new", "discussion", "thread", "start", "compose", "write"],
     icon: "i-compose",
     run: (c, fx) => fx.newDiscussion(c.project),
-  },
-  {
+  }),
+  said("search.cmd.vaultAdd", "search.cmd.vaultAdd.words", {
     id: "vault.add",
-    title: "Add item to vault",
-    keywords: ["vault", "secret", "password", "card", "api", "key", "totp", "otp", "add", "new", "credential"],
     icon: "i-lock",
     when: (c) => c.vaultAdd === true,
     run: (_c, fx) => fx.addToVault(),
-  },
-  {
+  }),
+  said("search.cmd.settleIdle", "search.cmd.settleIdle.words", {
     id: "threads.settle-idle",
-    title: "Settle idle threads",
-    // Bulk: never "threads", "clean" or "archive", which look for a thread or name another thing done to one.
-    keywords: ["settle", "idle", "tidy", "sweep"],
+    // Bulk: its words are never "threads", "clean" or "archive", which look for a thread or name another thing done to one.
     icon: "i-check",
     bulk: true,
     // Always the hub's call: it settles what is idle there, never what a copy behind it thinks is.
     run: (c, fx) => fx.settleIdle(c.project, c.thread ? [c.thread.id] : []),
-  },
-  {
+  }),
+  said("search.cmd.toLight", "search.cmd.themeToggle.words", {
     id: "theme.toggle",
-    title: "Switch to Light theme",
-    keywords: ["theme", "appearance"],
     icon: "i-theme",
     offer: "empty",
     run: (c, fx) => fx.setTheme(c.shown === "dark" ? "light" : "dark"),
-  },
-  ...(["dark", "light", "system"] as const).map(
-    (t): PaletteCommand => ({
-      id: `theme.${t}`,
-      title: `Switch theme to ${THEME_NAMES[t]}`,
-      keywords: ["theme", "appearance", "mode", "colour", "color", THEME_NAMES[t].toLowerCase(), ...(t === "dark" ? ["night"] : t === "light" ? ["day"] : ["device", "auto"])],
+  }),
+  ...(
+    [
+      ["dark", "search.cmd.themeDark", "search.cmd.themeDark.words"],
+      ["light", "search.cmd.themeLight", "search.cmd.themeLight.words"],
+      ["system", "search.cmd.themeSystem", "search.cmd.themeSystem.words"],
+    ] as const
+  ).map(([theme, title, words]) =>
+    said(title, words, {
+      id: `theme.${theme}`,
       icon: "i-theme",
       offer: "query",
-      run: (_c, fx) => fx.setTheme(t),
+      run: (_c, fx) => fx.setTheme(theme),
     }),
   ),
-  {
+  said("search.cmd.settings", "search.cmd.settings.words", {
     id: "settings",
-    title: "Open Settings",
-    keywords: ["settings", "preferences", "options", "configure"],
     icon: "i-gear",
     run: (c, fx) => fx.openSettings(c.project),
-  },
+  }),
   // Found by their names, never on an empty open: with no Back drawn beside the sidebar, the way back from a jump.
-  {
+  said("search.cmd.back", "search.cmd.back.words", {
     id: "nav.back",
-    title: "Back",
-    keywords: ["previous", "return"],
     icon: "i-back",
     offer: "query",
     when: (c) => c.canBack === true,
     run: (_c, fx) => fx.back(),
-  },
-  {
+  }),
+  said("search.cmd.forward", "search.cmd.forward.words", {
     id: "nav.forward",
-    title: "Forward",
-    keywords: ["ahead"],
     icon: "i-forward",
     offer: "query",
     when: (c) => c.canForward === true,
     run: (_c, fx) => fx.forward(),
-  },
+  }),
 ];
 
 /**
@@ -327,13 +330,13 @@ export const BUILT_IN: readonly PaletteCommand[] = [
 export function describe(cmd: PaletteCommand, ctx: PaletteContext): PaletteCommand {
   switch (cmd.id) {
     case "thread.pin":
-      return ctx.thread?.pinned ? { ...cmd, title: "Unpin current thread" } : cmd;
+      return ctx.thread?.pinned ? { ...cmd, ...named("search.cmd.unpin") } : cmd;
     case "deliverable.panel":
-      return ctx.deliverable.screen || ctx.deliverable.beside ? { ...cmd, title: "Close Deliverable panel" } : cmd;
+      return ctx.deliverable.screen || ctx.deliverable.beside ? { ...cmd, ...named("search.cmd.panelClose") } : cmd;
     case "asks.next":
       return { ...cmd, meta: waitingWord(ctx.asks.count) };
     case "new":
-      return { ...cmd, title: ctx.project ? "New discussion" : "New thread", ...(ctx.newShortcutWorks ? { shortcut: newShortcut(ctx.apple) } : {}) };
+      return { ...cmd, ...named(ctx.project ? "common.newDiscussion" : "common.newThread"), ...(ctx.newShortcutWorks ? { shortcut: newShortcut(ctx.apple) } : {}) };
     case "threads.settle-idle":
       // A count only for what the copy sees idle: none seen is no promise the hub has none. The place is named: the
       // scope pick above may read All projects, yet only the place shown is settled.
@@ -342,11 +345,11 @@ export function describe(cmd: PaletteCommand, ctx: PaletteContext): PaletteComma
     case "nav.forward":
       return { ...cmd, shortcut: historyShortcut(cmd.id === "nav.back" ? "back" : "forward", ctx.apple) };
     case "theme.toggle":
-      return { ...cmd, title: ctx.shown === "dark" ? "Switch to Light theme" : "Switch to Dark theme" };
+      return { ...cmd, ...named(ctx.shown === "dark" ? "search.cmd.toLight" : "search.cmd.toDark") };
     case "theme.dark":
     case "theme.light":
     case "theme.system":
-      return ctx.theme === cmd.id.slice("theme.".length) ? { ...cmd, meta: "Current" } : cmd;
+      return ctx.theme === cmd.id.slice("theme.".length) ? { ...cmd, meta: t("search.meta.current") } : cmd;
     default:
       return cmd;
   }
@@ -387,14 +390,20 @@ const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).
 /**
  * How well `query` finds a command: 0 for not at all. Each word typed must start a word of its name or keywords, or
  * failing that be held in the name; a word starting the name's words counts most, then a keyword's start, then a part
- * of the name. The whole query starting the name counts more again.
+ * of the name. The whole query starting the name counts more again. A command with an English name beside its own counts
+ * by the one that finds it best.
  */
-export function scoreCommand(cmd: Pick<PaletteCommand, "title" | "keywords">, query: string): number {
+export function scoreCommand(cmd: Pick<PaletteCommand, "title" | "english" | "keywords">, query: string): number {
+  const own = scoreNamed(cmd.title, cmd.keywords ?? [], query);
+  return cmd.english ? Math.max(own, scoreNamed(cmd.english, cmd.keywords ?? [], query)) : own;
+}
+
+function scoreNamed(name: string, keywords: readonly string[], query: string): number {
   const q = words(query);
   if (!q.length) return 0;
-  const title = cmd.title.toLowerCase();
-  const tw = words(cmd.title);
-  const kw = (cmd.keywords ?? []).flatMap((k) => words(k));
+  const title = name.toLowerCase();
+  const tw = words(name);
+  const kw = keywords.flatMap((k) => words(k));
   let score = 0;
   for (const w of q) {
     if (tw.some((t) => t.startsWith(w))) score += 3;

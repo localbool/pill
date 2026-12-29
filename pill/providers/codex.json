@@ -1,7 +1,7 @@
 {
   "id": "codex",
   "aliases": ["openai", "codex", "chatgpt"],
-  "name": "ChatGPT (Codex)",
+  "name": "ChatGPT",
   "format": "responses",
   "dialect": "codex",
   "address": "https://chatgpt.com/backend-api/codex",

@@ -1774,12 +1774,293 @@ fn what_a_thread_runs_on_changes_only_with_its_role_default_model_or_harness() {
     assert!(runs_on_changed(&event(EventKind::ModelAdded, RowKind::Model)));
     assert!(runs_on_changed(&event(EventKind::ModelUpdated, RowKind::Model)));
     assert!(runs_on_changed(&event(EventKind::HarnessAdded, RowKind::Harness)));
+    assert!(runs_on_changed(&event(EventKind::HarnessRemoved, RowKind::Harness)), "one fewer may leave the only one that runs its model");
+    assert!(runs_on_changed(&event(EventKind::ThreadModelCleared, RowKind::Thread)), "it runs on its role's, or the default, again");
     assert!(!runs_on_changed(&event(EventKind::HarnessUpdated, RowKind::Harness)), "an icon or a version");
     assert!(!runs_on_changed(&event(EventKind::HarnessSettingsSet, RowKind::Harness)));
     assert!(!runs_on_changed(&event(EventKind::RoleCreated, RowKind::Role)));
-    assert!(!runs_on_changed(&event(EventKind::ModelStateSet, RowKind::Model)), "a model's state wakes what waits on it, not what was refused");
+    let state = |to: serde_json::Value| Event { detail: serde_json::json!({ "from": { "state": "off" }, "to": to }), ..event(EventKind::ModelStateSet, RowKind::Model) };
+    assert!(runs_on_changed(&state(serde_json::json!({ "state": "up" }))), "a role's own model back, for one refused on its fallback");
+    for to in [serde_json::json!({ "state": "off" }), serde_json::json!({ "state": "sign_in" }), serde_json::json!({ "state": "limited", "until": null }), serde_json::json!({ "state": "down", "since": 1 })] {
+        assert!(!runs_on_changed(&state(to.clone())), "{to}");
+    }
+    let turned = |enabled: bool| Event { detail: serde_json::json!({ "model": "m", "enabled": enabled }), ..event(EventKind::PillRouterModelSet, RowKind::Workspace) };
+    assert!(runs_on_changed(&turned(true)) && !runs_on_changed(&turned(false)), "turned on at pill-router, never off");
     assert!(!runs_on_changed(&event(EventKind::ThreadRenamed, RowKind::Thread)));
     assert!(!runs_on_changed(&event(EventKind::RoleUpdated, RowKind::Thread)), "only on a role's row");
+    // A new project's setup, held with nothing to run on, is looked at again
+    // for those, and for what a refused turn is not tried again for.
+    for (kind, row) in [
+        (EventKind::RoleUpdated, RowKind::Role),
+        (EventKind::WorkspaceDefaultModelSet, RowKind::Workspace),
+        (EventKind::WorkspaceRoutingSet, RowKind::Workspace),
+        (EventKind::ModelAdded, RowKind::Model),
+        (EventKind::ModelStateSet, RowKind::Model),
+        (EventKind::HarnessAdded, RowKind::Harness),
+        (EventKind::HarnessRemoved, RowKind::Harness),
+        (EventKind::HarnessSettingsSet, RowKind::Harness),
+        (EventKind::AccountAdded, RowKind::Account),
+        (EventKind::AccountRemoved, RowKind::Account),
+        (EventKind::ThreadHandedOff, RowKind::Thread),
+        (EventKind::ThreadModelCleared, RowKind::Thread),
+    ] {
+        assert!(may_end_a_setups_wait(&event(kind, row)), "{kind:?}");
+    }
+    assert!(!may_end_a_setups_wait(&event(EventKind::ThreadRenamed, RowKind::Thread)));
+    assert!(!may_end_a_setups_wait(&event(EventKind::TurnEnded, RowKind::Thread)));
+}
+
+/// A turn refused for what its thread runs on is tried again by an account
+/// set up otherwise (added, removed, switched on or off, signed in to, its
+/// API, address, format, models or harnesses changed), never by a limit of
+/// one over: that comes and goes by itself, and names no harness; nor by
+/// what is only read of it (a test, a listing).
+#[test]
+fn only_an_account_set_up_otherwise_changes_what_a_refused_turn_may_run_on() {
+    let account = |kind: EventKind, detail: serde_json::Value| watch_event(kind, RowKind::Account, "ag-1", Actor::Hub, detail);
+    for (kind, detail) in [
+        (EventKind::AccountAdded, serde_json::json!({})),
+        (EventKind::AccountRemoved, serde_json::json!({})),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "ok" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "api": { "preset": "custom" } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "models": ["everyday"] })),
+        (EventKind::AccountUpdated, serde_json::json!({ "harnesses": ["pi"] })),
+        (EventKind::AccountUpdated, serde_json::json!({ "address": "https://models.invalid" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "format": "messages" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "off" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "why": "signed in" })),
+    ] {
+        assert!(account_config_changed(&account(kind, detail.clone())), "{kind:?} {detail}");
+    }
+    let limit_over = account(EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "why": "a limit of its ended" }));
+    assert!(account_usable_again(&limit_over) && !account_config_changed(&limit_over), "a limit that ended");
+    for (kind, detail) in [
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "cause": "429" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "limited", "cause": "429" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "off", "why": "signed in" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "locked": "Opus", "until": 9, "cause": "429" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "warm_up": true })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "limited" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "sign_in" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "tested": { "ok": true } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "discovery": { "at": 1 } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "catalog": { "tried_again": 1 } })),
+        (EventKind::AccountRead, serde_json::json!({ "state": "ok", "was": "limited" })),
+    ] {
+        assert!(!account_config_changed(&account(kind, detail.clone())), "{kind:?} {detail}");
+    }
+    assert!(!account_config_changed(&watch_event(EventKind::AccountAdded, RowKind::Model, "m", Actor::Hub, serde_json::json!({}))), "only on an account's row");
+}
+
+/// A turn refused for what its thread runs on is tried again only by a
+/// change of what that thread runs on: never its role's for one put on a
+/// model of its own, nor another role's, model's or harness's.
+#[test]
+fn a_refusal_for_what_a_thread_runs_on_lifts_only_by_what_that_thread_runs_on() {
+    let w = HiveWorld::new();
+    let event = |kind: EventKind, row: RowKind, id: &str| watch_event(kind, row, id, Actor::Hub, serde_json::json!({}));
+    let mut row = w.row(&w.task);
+    let (id, role) = (row.id.to_string(), row.role.clone().expect("a role").to_string());
+    let role_updated = event(EventKind::RoleUpdated, RowKind::Role, &role);
+    let default_set = event(EventKind::WorkspaceDefaultModelSet, RowKind::Workspace, WORKSPACE_KEY);
+    let assistant_set = event(EventKind::WorkspaceAssistantModelSet, RowKind::Workspace, WORKSPACE_KEY);
+    let model = |kind: EventKind, name: &str| event(kind, RowKind::Model, name);
+    let harness = |kind: EventKind, name: &str| event(kind, RowKind::Harness, name);
+
+    // On a model of its own that decides no harness.
+    (row.chosen, row.model, row.harness, row.follows_assistant) = (true, Some("shared".into()), None, None);
+    assert!(!runs_on_lifts_refusal(&role_updated, &row, None, None), "it takes nothing from its role");
+    assert!(!runs_on_lifts_refusal(&default_set, &row, None, None), "nor from the default");
+    assert!(!runs_on_lifts_refusal(&assistant_set, &row, None, None));
+    for kind in [EventKind::ModelAdded, EventKind::ModelUpdated] {
+        assert!(runs_on_lifts_refusal(&model(kind, "shared"), &row, None, None), "{kind:?}");
+        assert!(!runs_on_lifts_refusal(&model(kind, "another"), &row, None, None), "{kind:?}");
+    }
+    for kind in [EventKind::HarnessAdded, EventKind::HarnessRemoved] {
+        assert!(runs_on_lifts_refusal(&harness(kind, "codex"), &row, None, None), "{kind:?}: with none named, any may decide it");
+    }
+    assert!(runs_on_lifts_refusal(&event(EventKind::ThreadModelCleared, RowKind::Thread, &id), &row, None, None));
+    assert!(!runs_on_lifts_refusal(&event(EventKind::ThreadModelCleared, RowKind::Thread, "thr_01M97WB894DPXTHJX8MZNCYCZY"), &row, None, None), "another thread's");
+
+    // In a harness of its own (a model it may not run there).
+    row.harness = Some("Codex".into());
+    assert!(runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "codex"), &row, None, None));
+    assert!(!runs_on_lifts_refusal(&harness(EventKind::HarnessRemoved, "pi"), &row, None, None), "another harness");
+
+    // On its role's, or the default.
+    (row.chosen, row.model, row.harness) = (false, None, None);
+    assert!(runs_on_lifts_refusal(&role_updated, &row, None, None));
+    assert!(!runs_on_lifts_refusal(&event(EventKind::RoleUpdated, RowKind::Role, "rol_01M97WB894DPXTHJX8MZNCYCZY"), &row, None, None), "another role");
+    assert!(runs_on_lifts_refusal(&default_set, &row, None, None) && runs_on_lifts_refusal(&assistant_set, &row, None, None));
+    assert!(runs_on_lifts_refusal(&model(EventKind::ModelUpdated, "any"), &row, None, None), "naming none, any may decide it");
+    row.model = Some("shared".into());
+    assert!(!runs_on_lifts_refusal(&default_set, &row, None, None), "it names its own model");
+
+    // One of the Assistant's that follows its model, only outside a project.
+    (row.chosen, row.follows_assistant) = (true, Some(true));
+    assert!(row.project.is_some() && !runs_on_lifts_refusal(&assistant_set, &row, None, None), "a project's work follows nothing");
+    row.project = None;
+    assert!(runs_on_lifts_refusal(&assistant_set, &row, None, None));
+
+    // The hub's own harness stands for none named: only that one counts.
+    row.harness = None;
+    assert!(runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "codex"), &row, None, Some("Codex")));
+    assert!(!runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "pi"), &row, None, Some("Codex")), "another than the default");
+
+    // Never by what says nothing of what it runs on.
+    for kind in [EventKind::ThreadRenamed, EventKind::ThreadQueuedEdited] {
+        assert!(!runs_on_lifts_refusal(&event(kind, RowKind::Thread, &id), &row, None, None), "{kind:?}");
+    }
+}
+
+/// A model turned on at pill-router lifts a refusal of a thread on that
+/// model, or on none; turned off, or another, it lifts nothing.
+#[test]
+fn a_model_turned_on_at_pill_router_lifts_a_refusal_on_that_model_alone() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    let turned = |model: &str, enabled: bool| watch_event(EventKind::PillRouterModelSet, RowKind::Workspace, WORKSPACE_KEY, w.me.clone(), serde_json::json!({ "model": model, "enabled": enabled }));
+    for chosen in [true, false] {
+        (row.chosen, row.model) = (chosen, Some("gpt-6-sol".into()));
+        assert!(runs_on_lifts_refusal(&turned("gpt-6-sol", true), &row, None, None), "chosen: {chosen}");
+        assert!(!runs_on_lifts_refusal(&turned("gpt-6-sol", false), &row, None, None), "turned off");
+        assert!(!runs_on_lifts_refusal(&turned("glm-5", true), &row, None, None), "another model");
+        row.model = None;
+        assert!(runs_on_lifts_refusal(&turned("glm-5", true), &row, None, None), "naming none, any may be what it lacked");
+        assert!(!runs_on_lifts_refusal(&turned("glm-5", false), &row, None, None));
+    }
+}
+
+/// A turn refused on what its role fell back on is tried again once a model
+/// the role puts first is up: never the model it was refused on, one the
+/// role puts after it, another's, one in any state but up, nor for a thread
+/// on a model of its own.
+#[test]
+fn a_refusal_on_a_fallback_lifts_once_a_model_its_role_prefers_is_up() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    let mut role = w.store.find::<Role>(row.role.as_ref().expect("a role").as_str()).unwrap().expect("its role");
+    let fallback = |model: &str| -> pill_proto::Fallback { serde_json::from_value(serde_json::json!({ "model": model })).unwrap() };
+    role.model = Some("first".into());
+    role.fallbacks = vec![fallback("second"), fallback("third")];
+    let state = |model: &str, to: serde_json::Value| watch_event(EventKind::ModelStateSet, RowKind::Model, model, Actor::Hub, serde_json::json!({ "from": { "state": "off" }, "to": to }));
+    let up = |model: &str| state(model, serde_json::json!({ "state": "up" }));
+    (row.chosen, row.model) = (false, Some("second".into()));
+    let lifts = |event: &Event, row: &Thread| runs_on_lifts_refusal(event, row, Some(&role), None);
+    assert!(lifts(&up("first"), &row), "its role's own model is back");
+    assert!(!lifts(&up("second"), &row), "the model it was refused on");
+    assert!(!lifts(&up("third"), &row), "one it would run on only later");
+    assert!(!lifts(&up("elsewhere"), &row), "none of its role's");
+    for to in [serde_json::json!({ "state": "off" }), serde_json::json!({ "state": "limited", "until": 9 })] {
+        assert!(!lifts(&state("first", to.clone()), &row), "{to}");
+    }
+    assert!(!runs_on_lifts_refusal(&up("first"), &row, None, None), "no role to prefer it");
+    row.model = Some("third".into());
+    assert!(lifts(&up("first"), &row) && lifts(&up("second"), &row), "either fallback before it");
+    row.model = Some("first".into());
+    for model in ["first", "second", "third"] {
+        assert!(!lifts(&up(model), &row), "refused on the role's own model: {model}");
+    }
+    (row.chosen, row.model) = (true, Some("second".into()));
+    assert!(!lifts(&up("first"), &row), "on a model of its own, it takes nothing from its role");
+}
+
+/// pill-router serves again when it answers after it did not, or serves a
+/// model anew: never by an answer like the last one, nor by a failed look.
+#[test]
+fn pill_router_serves_again_only_when_something_came_back() {
+    let synced = |recovered: bool, again: serde_json::Value| watch_event(EventKind::PillRouterSynced, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, serde_json::json!({ "ok": true, "recovered": recovered, "available_again": again }));
+    assert!(pill_router_serves_again(&synced(true, serde_json::json!([]))));
+    assert!(pill_router_serves_again(&synced(false, serde_json::json!(["gpt-6-sol"]))));
+    assert!(!pill_router_serves_again(&synced(false, serde_json::json!([]))));
+    let said = |kind: EventKind, detail: serde_json::Value| watch_event(kind, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, detail);
+    assert!(!pill_router_serves_again(&said(EventKind::PillRouterSynced, serde_json::json!({ "ok": false, "recovered": false }))));
+    // Saying what it serves where it did not, or routing a model otherwise:
+    // the second alone may name a harness.
+    let gained = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "capabilities_gained": true }));
+    assert!(pill_router_serves_again(&gained) && !pill_router_routes_otherwise(&gained));
+    let routed = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "routing_changed": ["gpt-6-sol"] }));
+    assert!(pill_router_serves_again(&routed) && pill_router_routes_otherwise(&routed));
+    for detail in [serde_json::json!({ "ok": true, "capabilities_gained": false }), serde_json::json!({ "ok": true, "routing_changed": [] })] {
+        let same = said(EventKind::PillRouterSynced, detail.clone());
+        assert!(!pill_router_serves_again(&same) && !pill_router_routes_otherwise(&same), "{detail}");
+    }
+    let other_kind = said(EventKind::PillRouterSet, serde_json::json!({ "capabilities_gained": true, "routing_changed": ["gpt-6-sol"] }));
+    assert!(!pill_router_serves_again(&other_kind) && !pill_router_routes_otherwise(&other_kind));
+}
+
+/// A turn held for its provider to answer never asks again while the last
+/// silence is still kept, and never waits past a minute.
+#[test]
+fn a_turn_held_for_its_provider_asks_again_once_no_answer_is_kept_no_more() {
+    let kept = crate::codex_security::PROBE_UNVERIFIED_KEPT;
+    let waits: Vec<Duration> = (1..=5).map(|attempt| signin_wait(attempt, kept, PROVIDER_ANSWER_WAIT_MOST)).collect();
+    assert_eq!(waits, [15, 30, 60, 60, 60].map(Duration::from_secs));
+    assert!(waits.iter().all(|wait| *wait >= kept));
+}
+
+/// The wait of a turn held for its provider is told of once, as it has
+/// lasted long enough: never one held for anything else, nor again once
+/// told, through each time its provider is asked meanwhile.
+#[test]
+fn a_wait_for_a_provider_is_told_of_once_and_only_when_long() {
+    let asked = held_while_asked(None, "m-1", 1_000, 5_000);
+    assert_eq!((asked.message.as_str(), asked.attempts, asked.since, asked.until, asked.hold, asked.noticed), ("m-1", 0, 1_000, 5_000, HoldFor::ProviderAnswer, false));
+    let held = LeaseHold { attempts: 3, ..asked };
+    assert!(!provider_wait_untold(&held, 180_999, 180_000));
+    assert!(provider_wait_untold(&held, 181_000, 180_000));
+    assert!(!provider_wait_untold(&held, 0, 1), "a clock that stepped back");
+    for hold in [HoldFor::Record, HoldFor::GatewayLink] {
+        assert!(!provider_wait_untold(&LeaseHold { hold, ..held.clone() }, 181_000, 180_000), "{hold:?}");
+    }
+    let told = LeaseHold { noticed: true, ..held };
+    assert!(!provider_wait_untold(&told, 9_000_000, 180_000));
+    let again = held_while_asked(Some(told), "m-1", 200_000, 204_000);
+    assert_eq!((again.attempts, again.since, again.until, again.noticed), (3, 1_000, 204_000, true), "asked again: the same wait, told of already");
+}
+
+/// What the notice of that wait says: the thread by its title, how long,
+/// why, and what happens next, with no code of the hub's own.
+#[test]
+fn the_notice_of_a_wait_for_a_provider_is_plain() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    row.title = "Scan the site".into();
+    let said = provider_wait_notice(Some(&row), 200_000, &crate::codex_security::unverified_router_refusal());
+    assert!(said.starts_with("\"Scan the site\" has waited 3m to start because its provider does not answer. Codex Security cannot confirm"), "{said}");
+    assert!(said.ends_with(" Pill keeps asking until the provider answers or the thread is stopped."), "{said}");
+    assert!(!said.contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED) && !said.contains("://"), "{said}");
+}
+
+/// Why a turn has no harness says what its thread names: a role that names
+/// one is never said to name none, nor a thread with no role to have one.
+#[test]
+fn why_a_thread_has_no_harness_says_what_it_does_name() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    assert!(row.role.is_some());
+    let gemini = Some("gemini-3.1-pro-preview");
+    let said = |row: &Thread, role_harness: Option<&str>, model: Option<&str>| {
+        let why = no_harness_why(row, role_harness, model);
+        why.strip_prefix("no harness is named for this thread: ").unwrap_or_else(|| panic!("{why}")).to_owned()
+    };
+    row.chosen = true;
+    let overrides = said(&row, Some("antigravity"), gemini);
+    assert_eq!(overrides, "it chose model `gemini-3.1-pro-preview` without a harness (overriding its role's harness `antigravity`), and `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    assert!(!overrides.contains("its role names none"), "{overrides}");
+    assert_eq!(said(&row, None, gemini), "it chose model `gemini-3.1-pro-preview` without a harness, and `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    assert_eq!(said(&row, Some("antigravity"), None), "its chosen configuration names neither a harness nor a model that decides one");
+    // Nothing named at all: what to do, in none of the hub's own words.
+    let nothing = "there is no model to run it on. Connect a harness or pick a model";
+    assert_eq!(no_harness_why(&row, None, None), nothing);
+    row.chosen = false;
+    assert_eq!(said(&row, Some("codex"), gemini), "its role's harness `codex` was not applied to model `gemini-3.1-pro-preview` and `gemini-3.1-pro-preview` does not uniquely decide another harness");
+    assert_eq!(said(&row, Some("codex"), None), "its role's harness `codex` could not be paired and no model decides another harness");
+    assert_eq!(said(&row, None, gemini), "its role names none and model `gemini-3.1-pro-preview` does not uniquely decide one");
+    assert_eq!(no_harness_why(&row, None, None), nothing);
+    row.role = None;
+    assert_eq!(said(&row, None, gemini), "it has no role and model `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    assert_eq!(no_harness_why(&row, None, None), nothing);
 }
 
 /// What the gateway is told of the accounts is worked out from the
@@ -2198,8 +2479,8 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
         )
     };
     let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
-    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true }));
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true, turn_id: None }));
     let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."));
 
     assert!(untouched(&[start(1), end(2)], 1, 2), "its opener not shown");
@@ -2225,6 +2506,41 @@ fn the_silence_run_again_prompt_is_one_of_the_hubs_own() {
     assert!(coalesces_run_again(&prompts, &config.transient_again, None, &hubs("again-1", SILENCE_AGAIN), true));
     assert!(pure_run_again(&prompts, &hubs("failed-req-1", SILENCE_AGAIN), &Folded::of([&Actor::Hub])));
     assert!(is_hub_carry_on(&hubs("again-1", SILENCE_AGAIN), &carry_ons_of(&config)));
+}
+
+/// Pill's own gateway relay or its sign-in away, an Antigravity lease moved
+/// off or lapsed on its node, or an MCP server that failed to start, is told
+/// as that when its turn runs again, never blamed on its model's provider,
+/// and each prompt is one of the hub's own everywhere the others are.
+#[test]
+fn a_fault_of_pills_own_is_never_told_as_its_providers() {
+    let config = crate::config::Config::at("/nowhere");
+    let prompts = run_again_prompts_of(&config);
+    let carry_ons = carry_ons_of(&config);
+    for (kind, said, why) in [
+        (ResumeKind::GatewayRelay, GATEWAY_RELAY_AGAIN, "Pill's gateway relay was briefly unavailable"),
+        (ResumeKind::GatewayAuth, GATEWAY_AUTH_AGAIN, "Pill's gateway auth was briefly unavailable"),
+        (ResumeKind::LeaseRotated, LEASE_ROTATED_AGAIN, "its node's Antigravity lease moved to another account"),
+        (ResumeKind::LeaseExpired, LEASE_EXPIRED_AGAIN, "its node's Antigravity lease lapsed before renewal"),
+        (ResumeKind::McpInit, MCP_INIT_AGAIN, "an MCP server failed to start"),
+    ] {
+        let text = run_again_words(kind, &config);
+        assert_eq!(text, said, "{kind:?}");
+        assert_ne!(text, config.transient_again, "{kind:?}");
+        assert!(text.starts_with(&format!("Your last turn failed before it finished: {why}")), "{kind:?}: {text}");
+        assert!(!text.to_ascii_lowercase().contains("provider"), "{kind:?}: {text}");
+        assert_eq!(system_summary(text), "Thread was resumed after error", "{kind:?}");
+        assert!(is_run_again_prompt(&prompts, text), "{kind:?}");
+        assert!(coalesces_run_again(&prompts, &config.transient_again, None, &hubs("again-1", text), true), "{kind:?}");
+        assert!(coalesces_run_again(&prompts, text, None, &hubs("again-1", &config.transient_again), true), "{kind:?}");
+        assert!(pure_run_again(&prompts, &hubs("failed-req-1", text), &Folded::of([&Actor::Hub])), "{kind:?}");
+        assert!(is_hub_carry_on(&hubs("again-1", text), &carry_ons), "{kind:?}");
+        assert_eq!(hub_prompt_rest(&format!("{text}\n\nShip it"), &carry_ons).as_deref(), Some("Ship it"), "{kind:?}");
+    }
+    // What is its provider's fault still says so.
+    for kind in [ResumeKind::Provider, ResumeKind::PoisonedHistory] {
+        assert_eq!(run_again_words(kind, &config), config.transient_again, "{kind:?}");
+    }
 }
 
 /// bugs #55601: the gateway failure agy streamed after its tool calls, as
@@ -2440,7 +2756,7 @@ fn pills_own_mcp_proxy_away_runs_the_turn_again() {
         // Pill's own `pill` too, which no engine leaves out.
         for server in ["better-stack", "pill"] {
             let said = error(server, cause);
-            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::Provider), "{said}");
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::McpInit), "{said}");
             assert!(!retryable(&said) && !signin_refused(&said) && !is_unplanned_crash(&said), "{said}");
             assert!(!outage_stop(&said) && !limit_stop(&said) && stop_kind_of(&said).is_none(), "{said}");
             assert!(crate::grant_broker::outcome_of(&said).is_none() && !crate::grant_broker::invalid_argument(&said), "{said}");
@@ -2773,15 +3089,15 @@ fn a_refused_history_reads_permanent_statuses_as_the_engine_does() {
 #[test]
 fn a_refused_history_beside_another_passing_cause_runs_again_as_that_cause() {
     const BELOW: &str = "messages.4: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01A";
-    for said in [
-        format!("502 Bad Gateway\n{BELOW}"),
-        format!("Internal server error\n{BELOW}"),
-        format!("stream error: unexpected EOF\n{BELOW}"),
-        format!("upstream connect error or disconnect/reset before headers.\n{BELOW}"),
-        format!("{MCP_EOF}\n{BELOW}"),
+    for (said, kind) in [
+        (format!("502 Bad Gateway\n{BELOW}"), ResumeKind::Provider),
+        (format!("Internal server error\n{BELOW}"), ResumeKind::Provider),
+        (format!("stream error: unexpected EOF\n{BELOW}"), ResumeKind::Provider),
+        (format!("upstream connect error or disconnect/reset before headers.\n{BELOW}"), ResumeKind::Provider),
+        (format!("{MCP_EOF}\n{BELOW}"), ResumeKind::McpInit),
     ] {
         assert!(transient_resume(&said), "runs again: {said}");
-        assert_eq!(ResumeKind::of(&said), ResumeKind::Provider, "waits as its other cause: {said}");
+        assert_eq!(ResumeKind::of(&said), kind, "waits as its other cause: {said}");
     }
     // Below a provider fault's own headline, it is watched as that outage too
     // (Review 2, m1); an MCP server's start never is.
@@ -4078,6 +4394,39 @@ fn a_parked_threads_unread_message_on_disk_is_taken_only_for_its_own_turn() {
     assert!(parked_unread(Some(&read), Some("trn_1")).is_none(), "its harness had read it");
 }
 
+/// The word that a file was opened, kept on disk under its own id, is taken
+/// up after a restart as it was marked: the hub's while nothing of the
+/// member's joined it; once his words did, his, and noted as holding them,
+/// as it was before the restart, though its id reads as the hub's word.
+#[test]
+fn an_opened_files_word_kept_on_disk_is_taken_up_as_it_was_marked() {
+    let me: ThreadId = pill_proto::IdGen::new().id(1);
+    let word = QueuedMessage { opened_file: true, ..queued("opened:r:t1:0", owner(), Some("iMessage")) };
+    let taken_up = |unread: &QueuedMessage| {
+        let on_disk = serde_json::to_value(KeptRetry { turn: "trn_1".into(), unread: Some(unread.clone()), ..KeptRetry::default() }).unwrap();
+        let kept: KeptRetry = serde_json::from_value(on_disk).unwrap();
+        let message = parked_unread(Some(&kept), Some("trn_1")).expect("its own turn").message;
+        let mut steered = SteeredIds::new();
+        note_restored(&mut steered, &me, &message);
+        (message.opened_file, steered_noted(&steered, &me, &message.id).cloned())
+    };
+    assert_eq!(taken_up(&word), (true, None));
+
+    let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "[opened: a.png]\n\nMore".into(), opened_file: false, ..word.clone() };
+    let mut steered = SteeredIds::new();
+    let noted = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&Actor::Hub, &owner()]) };
+    steered_put(&mut steered, &me, &again.id, noted.clone());
+    let mut unread = word.clone();
+    unread_with_run_again(&mut steered, &me, &mut unread, &again);
+    assert_eq!(steered_noted(&steered, &me, &unread.id), Some(&noted), "before the restart");
+    assert_eq!(taken_up(&unread), (false, Some(noted)));
+
+    // Any other message is told by its sender alone.
+    assert_eq!(taken_up(&queued("m1", owner(), None)), (false, None));
+    let theirs = QueuedMessage { by: outside("Sara"), ..word };
+    assert_eq!(taken_up(&theirs), (true, None), "a contact's file is theirs");
+}
+
 /// itm_01MA9VZ5H518FJAC5P9WB2ZFE4: a parked thread keeps what its put-back
 /// heads were tried (the held message put back as it parks, a `failed-`
 /// head waiting), for when it is taken up again; an archived one forgets
@@ -4356,12 +4705,13 @@ fn a_reboot_stagger_keeps_a_run_agains_epoch() {
 #[test]
 fn a_run_again_after_a_passing_fault_keeps_the_crash_counters() {
     use crate::transcripts::KeptResume;
-    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3, rotations: 1, total_rotations: 2 };
-    let kept = transient_resume_kept(Some(crashed), 2, 7);
+    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3, rotations: 1, total_rotations: 2, kind: None };
+    let kept = transient_resume_kept(Some(crashed), 2, 7, ResumeKind::McpInit);
     assert_eq!((kept.count, kept.seq), (2, 7), "the run again's count and end");
     assert_eq!((kept.crash_count, kept.progress_seq, kept.last_crash_at, kept.total_crashes), (2, 3, 1_800_000_000_000, 3), "the crash counters kept");
     assert_eq!((kept.rotations, kept.total_rotations), (1, 2), "the rotations too");
-    assert_eq!(transient_resume_kept(None, 1, 7), KeptResume { count: 1, seq: 7, ..KeptResume::default() }, "none before: a fresh count");
+    assert_eq!(kept.kind, Some(ResumeKind::McpInit), "what it was run again for");
+    assert_eq!(transient_resume_kept(None, 1, 7, ResumeKind::Provider), KeptResume { count: 1, seq: 7, kind: Some(ResumeKind::Provider), ..KeptResume::default() }, "none before: a fresh count");
 }
 
 /// Only words that say the context was too long count as a handoff's
@@ -5508,8 +5858,9 @@ fn a_lease_waits_reason_is_one_safe_short_line_and_its_kind_is_named() {
 /// before renewal (HTTP 401).`, answered `401`) and newer ones (`… before
 /// renewal.`, answered `410`), as agy streams it: never a sign-in refused,
 /// never the account's `unauthorized`, never held as a limit, and the turn
-/// runs again on a fresh process as a provider's passing fault. Its lease is
-/// invalidated first on a failed end alone, never a stopped or cut one.
+/// runs again on a fresh process as that, no fault of its provider's. Its
+/// lease is invalidated first on a failed end alone, never a stopped or cut
+/// one.
 #[test]
 fn a_lease_lapsed_on_the_node_runs_again_and_is_never_the_accounts_refusal() {
     const LEGACY: &str = concat!(
@@ -5528,7 +5879,7 @@ fn a_lease_lapsed_on_the_node_runs_again_and_is_never_the_accounts_refusal() {
     for error in [LEGACY, GONE, BARE_LEGACY, BARE, shouted.as_str()] {
         assert!(crate::grant_broker::is_local_lease_expired(error), "{error}");
         assert!(!signin_refused(error), "no sign-in refused: {error}");
-        assert_eq!(transient_resume_kind(error), Some(ResumeKind::Provider), "runs again: {error}");
+        assert_eq!(transient_resume_kind(error), Some(ResumeKind::LeaseExpired), "runs again: {error}");
         assert!(transient_resume(error), "{error}");
         assert!(!retryable(error), "no limit held: {error}");
         assert_eq!(crate::grant_broker::outcome_of(error), None, "never the account's: {error}");
@@ -5601,7 +5952,109 @@ fn runs_again_off_rotated_out_leases_are_bounded_apart_from_other_faults() {
     assert_eq!(rotated_step(kept, 99, Some(true)), None, "spent in all");
     // The others' counts stand.
     let before = KeptResume { count: 2, seq: 4, crash_count: 1, progress_seq: 3, last_crash_at: 7, total_crashes: 2, ..Default::default() };
-    assert_eq!(rotated_step(Some(before), 8, Some(true)), Some(KeptResume { seq: 8, rotations: 1, total_rotations: 1, ..before }));
+    assert_eq!(rotated_step(Some(before), 8, Some(true)), Some(KeptResume { seq: 8, rotations: 1, total_rotations: 1, kind: Some(ResumeKind::LeaseRotated), ..before }));
+    // What an earlier end was run again for is not this one's.
+    let provider = KeptResume { kind: Some(ResumeKind::Provider), ..before };
+    assert_eq!(rotated_step(Some(provider), 8, None).and_then(|kept| kept.kind), Some(ResumeKind::LeaseRotated));
+}
+
+/// A run again whose carry-on a restart lost is told again as what it was
+/// kept as, whatever its end's words say now; one an earlier hub kept with no
+/// kind is read from them, in the order a turn's end is: a sign-in refused
+/// through Pill's gateway first, as it was when it was run again.
+#[test]
+fn a_run_again_lost_with_a_restart_is_told_as_the_kind_it_was_kept_as() {
+    const REFUSED: &str = "Authentication failed \u{2014} sign in to Claude again. Not logged in \u{b7} Please run /login";
+    const INVALID: &str = "Request contains an invalid argument.";
+    const LAPSED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased token expired before renewal.";
+    const ROTATED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
+    const MCP: &str = "Antigravity ended the turn on a provider error: The MCP server 'docs' failed to initialize: EOF";
+    const UNDECODED: &str = "Antigravity ended the turn on a provider error: The provided file is malformed or corrupted and could not be decoded.";
+    const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: the reply was blocked";
+    for kind in [
+        ResumeKind::Provider,
+        ResumeKind::GatewayRelay,
+        ResumeKind::GatewayAuth,
+        ResumeKind::PoisonedHistory,
+        ResumeKind::FileDecode,
+        ResumeKind::ContentBlocked,
+        ResumeKind::LeaseRotated,
+        ResumeKind::LeaseExpired,
+        ResumeKind::McpInit,
+        ResumeKind::Silence,
+    ] {
+        for error in [None, Some(INVALID), Some(REFUSED), Some(LAPSED)] {
+            assert_eq!(reconcile_resume_kind(Some(kind), error), kind, "{error:?}");
+        }
+    }
+
+    // Both a gateway's refused sign-in and Pill's own relay away.
+    let both = format!("{REFUSED}\nthe hub's gateway could not be reached");
+    assert!(gateway_transient_auth_refusal(&both) && local_gateway_relay_fault(&both), "{both}");
+    assert_eq!(transient_resume_kind(&both), Some(ResumeKind::GatewayRelay), "its other reading");
+    for (error, kind) in [
+        (Some(both.as_str()), ResumeKind::GatewayAuth),
+        (Some(REFUSED), ResumeKind::GatewayAuth),
+        (Some("the hub's gateway could not be reached"), ResumeKind::GatewayRelay),
+        (Some(LAPSED), ResumeKind::LeaseExpired),
+        (Some(ROTATED), ResumeKind::LeaseRotated),
+        (Some(MCP), ResumeKind::McpInit),
+        (Some(UNDECODED), ResumeKind::FileDecode),
+        (Some(BLOCKED), ResumeKind::ContentBlocked),
+        (Some(INVALID), ResumeKind::Provider),
+        (Some("something else"), ResumeKind::Provider),
+        (None, ResumeKind::Provider),
+    ] {
+        assert_eq!(reconcile_resume_kind(None, error), kind, "{error:?}");
+    }
+}
+
+/// A run again let go while it waits says so of any passing fault: Pill's
+/// gateway, a lease or an MCP server is never called its provider's.
+#[test]
+fn a_run_again_let_go_while_it_waits_blames_no_provider() {
+    for (why, said) in [(RESUME_FENCED, "claim was settled or taken back"), (RESUME_STOPPED, "stopped while it waited to run again")] {
+        assert!(why.contains(said), "{why}");
+        assert!(!why.to_lowercase().contains("provider"), "{why}");
+    }
+}
+
+/// A carry-on lost with a restart is told to pick up after a cut, always,
+/// and after a crash only where its end was kept with no kind: one run again
+/// for a passing fault stays that, though its words read as a crash.
+#[test]
+fn a_lost_carry_on_is_a_crashs_only_with_no_kind_kept() {
+    const CRASH: &str = "killed by signal 9";
+    const PASSING: &str = "502 Bad Gateway";
+    const UNDECODED: &str = "Antigravity ended the turn on a provider error: The provided file is malformed or corrupted and could not be decoded.";
+    const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: the reply was blocked";
+    assert!(is_unplanned_crash(CRASH) && transient_resume(PASSING) && file_decode_refusal(UNDECODED) && content_blocked(BLOCKED));
+    let failed = Some(TurnOutcome::Failed);
+    for kind in [ResumeKind::Provider, ResumeKind::GatewayAuth, ResumeKind::LeaseExpired, ResumeKind::McpInit, ResumeKind::Silence] {
+        for error in [None, Some(CRASH), Some(PASSING)] {
+            assert!(reconcile_carry_on_is_crash(Some(TurnOutcome::Interrupted), Some(kind), error), "cut: {kind:?} {error:?}");
+            assert!(!reconcile_carry_on_is_crash(failed, Some(kind), error), "kept as {kind:?}: {error:?}");
+        }
+    }
+    assert!(reconcile_carry_on_is_crash(Some(TurnOutcome::Interrupted), None, None), "a cut");
+    assert!(reconcile_carry_on_is_crash(failed, None, Some(CRASH)), "a crash");
+    for error in [None, Some(PASSING), Some(UNDECODED), Some(BLOCKED), Some("something else")] {
+        assert!(!reconcile_carry_on_is_crash(failed, None, error), "{error:?}");
+    }
+}
+
+/// A crash run again from its own end forgets what an earlier end was run
+/// again for; one taken up through its own paths leaves that end, and what
+/// it was run again for, as they were.
+#[test]
+fn a_crash_never_carries_an_earlier_ends_kind() {
+    use crate::transcripts::KeptResume;
+    let limits = CrashLimits { in_a_row: 3, in_all: 9 };
+    let kept = KeptResume { count: 1, seq: 4, kind: Some(ResumeKind::LeaseRotated), ..Default::default() };
+    let CrashStep::Resume(marked) = crash_step(Some(kept), 9, None, limits, 7, true) else { panic!("taken up") };
+    assert_eq!((marked.count, marked.seq, marked.kind), (1, 9, None));
+    let CrashStep::Resume(beside) = crash_step(Some(kept), 9, None, limits, 7, false) else { panic!("taken up") };
+    assert_eq!((beside.count, beside.seq, beside.kind), (1, 4, Some(ResumeKind::LeaseRotated)));
 }
 
 /// #44174 Review 1 P2-3: the lease leased for a node back to a restarted
@@ -6201,8 +6654,8 @@ fn a_held_turns_runs_are_read_back_over_its_own_ends_alone() {
         ask: None,
         retract: false,
     };
-    let started = |seq: u64| piece(seq, Some(wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }), None);
-    let ended = |seq: u64, outcome: TurnOutcome, prompt_persisted: bool| piece(seq, Some(wire::TurnMark::Ended { outcome, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted }), None);
+    let started = |seq: u64| piece(seq, Some(wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), None);
+    let ended = |seq: u64, outcome: TurnOutcome, prompt_persisted: bool| piece(seq, Some(wire::TurnMark::Ended { outcome, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted, turn_id: None }), None);
     let failed = |seq: u64| ended(seq, TurnOutcome::Failed, false);
     // The first run wrote; the two after it wrote nothing.
     let wrote = [started(1), piece(2, None, Some("Looking.")), failed(3), started(4), failed(5), started(6), failed(7)];

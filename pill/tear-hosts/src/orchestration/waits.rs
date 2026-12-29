@@ -26,7 +26,9 @@
 //!   [`ObligationLedger`] holds each wake to firing or being cancelled
 //!   exactly once (`obligation-resolved-once`), never left pending once its
 //!   ask is answered or its timeout passed at a tick (`wake-not-lost`), even
-//!   when set after the answer; an archived thread is never woken
+//!   when set after the answer; the very same wake set again while it is
+//!   pending is that one wake, and any other is a new one (`wake-set-once`,
+//!   `run::pending_same_wake`); an archived thread is never woken
 //!   (`wake-not-to-dead`: a wake into one is cancelled only when it would
 //!   fire, `fire_wake_as`); a thread with a pending wake or an open ask is
 //!   never settled by the sweep (`auto-settle-held`, judged on what was
@@ -470,6 +472,9 @@ impl WaitApp {
             WaitAct::WakeOn { a, minutes } => {
                 let answered = self.ask_state(a) == Some(AskState::Answered);
                 let due = (minutes > 0).then(|| self.rec.now + Millis::from(minutes) * MINUTE);
+                let due_ms = due.map(|d| d - START);
+                // The same wake, still pending: said again, it is that one.
+                let same = (0..self.wakes.len()).find(|&w| self.wakes[w].ask == a && self.wakes[w].due_ms == due_ms && self.wake_state(w) == Some(WakeState::Pending));
                 let mut args = json!({ "target": { "kind": "thread", "thread": self.worker }, "event": format!("ask.answered:{}", self.asks[a]) });
                 if let Some(due) = due {
                     args["due_at"] = json!(due);
@@ -477,10 +482,17 @@ impl WaitApp {
                 match self.rec.send(worker, scene(command("wake.set", args))?) {
                     Ok(applied) => {
                         let id: WakeId = made(&applied).map_err(|e| Failure::assert("scene", scrub(&e)))?;
-                        let w = self.wakes.len();
-                        self.wakes.push(SetWake { id, ask: a, due_ms: due.map(|d| d - START), fired_by: None });
-                        if let Err(v) = self.ledger.open(format!("w{}", w + 1), "wake") {
-                            breaks(&mut broken, v.assertion(), v.to_string());
+                        let known = self.wakes.iter().position(|set| set.id == id);
+                        if known != same {
+                            let name = |w: Option<usize>| w.map_or_else(|| "a new wake".to_owned(), |w| format!("w{}", w + 1));
+                            breaks(&mut broken, "wake-set-once", format!("a wake set on a{} came back as {}, not {}", a + 1, name(known), name(same)));
+                        }
+                        let w = known.unwrap_or(self.wakes.len());
+                        if known.is_none() {
+                            self.wakes.push(SetWake { id, ask: a, due_ms, fired_by: None });
+                            if let Err(v) = self.ledger.open(format!("w{}", w + 1), "wake") {
+                                breaks(&mut broken, v.assertion(), v.to_string());
+                            }
                         }
                         self.heard(&applied.events, &mut broken, &mut reached, "set");
                         if answered && self.wakes[w].fired_by.is_some() {
@@ -767,6 +779,29 @@ mod tests {
         rec.pass(20 * MINUTE);
         let ticked = rec.tick().unwrap();
         assert_eq!(of_kind(&ticked, EventKind::WakeFired).count(), 0, "a fired wake never fires again at its timeout");
+    }
+
+    /// The very same wake set twice is one wake, which fires once; with
+    /// another timeout it is a wake of its own.
+    #[test]
+    fn the_same_wake_set_again_is_one_wake() {
+        let (mut rec, worker, hive) = worker_scene();
+        let ask = raise(&mut rec, &worker);
+        let set = |rec: &mut Rec, due: Option<Millis>| -> WakeId {
+            let mut args = json!({ "target": { "kind": "thread", "thread": worker }, "event": format!("ask.answered:{ask}") });
+            if let Some(due) = due {
+                args["due_at"] = json!(due);
+            }
+            let applied = rec.send(Rec::agent(&worker), command("wake.set", args).unwrap()).unwrap_or_else(|r| panic!("the worker's wake was refused: {r}"));
+            made(&applied).unwrap()
+        };
+        let due = rec.now + 10 * MINUTE;
+        let first = set(&mut rec, None);
+        assert_eq!(set(&mut rec, None), first);
+        assert_ne!(set(&mut rec, Some(due)), first);
+        let answer = command("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "chosen", "options": ["left"] } })).unwrap();
+        let answered = rec.send(Rec::agent(&hive), answer).unwrap();
+        assert_eq!(of_kind(&answered.events, EventKind::WakeFired).count(), 2);
     }
 
     /// A wake on an ask's answer, with no timeout, goes with the ask: it is

@@ -94,6 +94,26 @@ pub const SELECTOR_KEY_MOST: usize = 1024;
 pub const DELIVERABLE_LIST_DEFAULT: u32 = 50;
 /// The most rows a list gives.
 pub const DELIVERABLE_LIST_MOST: u32 = 500;
+/// The most changed deliverables one place names at a time
+/// ([`DeliverablesTouched`]): past it, it says only that more changed.
+pub const DELIVERABLES_TOUCHED_MOST: usize = 64;
+
+/// What changed among one place's deliverables and pages after a revision,
+/// as the record reads it for the feed
+/// ([`crate::client::DeliverablesChanged`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeliverablesTouched {
+    /// The project; none outside projects.
+    pub project: Option<ProjectId>,
+    /// The deliverables whose row, revision or note changed, each once, in
+    /// order; empty with `more`.
+    pub deliverables: Vec<DeliverableId>,
+    /// Agents' pages changed there.
+    pub pages: bool,
+    /// More than [`DELIVERABLES_TOUCHED_MOST`] deliverables changed: none
+    /// is named.
+    pub more: bool,
+}
 /// How many lines a notice may run to before it opens as a full page.
 pub const NOTICE_FOCUS_LINES: usize = 3;
 /// The most drafts one author keeps on one deliverable's pending tray.

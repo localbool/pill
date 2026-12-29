@@ -10,6 +10,8 @@ import { pickFallback, unsent } from "../settings/effortPick";
 import type { FallbackPick, FallbackSession, Picked } from "../settings/effortPick";
 import { Picker } from "../thread/Picker";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
 
 /** A change to a role's fallbacks, made to the list as it stands when the change goes: one just taken off never comes back with it. */
 export type FallbackEdit = (from: readonly FallbackPick[]) => FallbackPick[];
@@ -23,7 +25,7 @@ export function FallbackList(props: { label: string; list: readonly FallbackPick
   return (
     <span class="rp-fb">
       <Show when={props.list.length > 0}>
-        <ol aria-label={`Fallbacks for ${props.label}, in order`}>
+        <ol aria-label={t("roles.fallbacksFor", { role: props.label })}>
           <For each={props.list} keyed={(f) => `${f.harness ?? ""}/${f.model}`}>
             {(f, i) => (
               <li>
@@ -33,7 +35,7 @@ export function FallbackList(props: { label: string; list: readonly FallbackPick
                 <HarnessMark harness={f().harness} />
                 <span class="rp-fb-m">{f().model}</span>
                 <Show when={[effortWord(f().effort), speedWord(f().speed)].filter(Boolean).join(" ")}>{(w) => <span class="rp-fb-e">{w()}</span>}</Show>
-                <button type="button" class="u-ib" aria-label={`Remove fallback ${f().model}`} onClick={() => take(f())}>
+                <button type="button" class="u-ib" data-tip={t("roles.w.remove")} aria-label={t("roles.removeFallback", { model: f().model })} onClick={() => take(f())}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>
@@ -45,8 +47,8 @@ export function FallbackList(props: { label: string; list: readonly FallbackPick
         <span class="cr mc">
           <Picker
             placeless
-            none="Add fallback"
-            label={`Add a fallback for ${props.label}`}
+            none={t("roles.addFallback")}
+            label={t("roles.addFallbackFor", { role: props.label })}
             value={{ model: shown()?.model ?? null, harness: shown()?.harness ?? null, effort: shown()?.effort ?? null, speed: shown()?.speed ?? null, place: null }}
             onChange={(c) => {
               const before = session;

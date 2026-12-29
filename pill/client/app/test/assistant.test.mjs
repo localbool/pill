@@ -26,10 +26,8 @@ const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
 const asId = (prefix, n) => `${prefix}_01JDAS${String(n).padStart(20, "0")}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** The bar's Back, named for where it goes ("Back to Requests", `backLabelFor`), so matched on its first word. */
-const BACK = `.asx .amh .ib[aria-label^="Back"]`;
-/** The sidebar's one Back (desktop and iPad): with it beside what is open, the bar has no Back of its own (#38479). */
-const SH_BACK = `.app.r27 > .sh > .sh-back`;
+/** The way up from what is open on its own: the bar's crumb to the Assistant's list. */
+const BACK = `.asx .amh nav.u-cr .u-cr-it[data-parent]>.u-cr-a`;
 
 // ------------------------------------------------------------------ the rules, on their own
 
@@ -65,6 +63,37 @@ test("the stand-in's clock: every row's time in the past and in the order it rea
   assert.throws(() => c935.today(9, 47), /after its latest/, "a time past LATEST could land after now");
 });
 
+test("a place that is gone is told as the hub tells it: removed, or on a machine that was; never one only switched off", () => {
+  const nodes = [{ id: "n1", name: "Mac", microvm: { available: true } }, { id: "n2", name: "Old", revoked: true }, { id: "n3", name: "Plain" }, { id: "n4", name: "Box", sandbox: "sbx_1" }, { id: "n5", name: "Theirs", agent_managed: { project: "p" } }];
+  const places = [{ id: "p1", kind: "node", node: "n1", state: "off" }, { id: "p2", kind: "node", node: "n2", state: "off" }, { id: "p3", kind: "hub" }, { id: "p4", kind: "node" }, { id: "p5", kind: "node", node: "nx" }, { id: "p6", kind: "node", node: "n5" }];
+  const providers = [{ id: "sbx_1", name: "E2B", kind: "integrated", plugin: "e2b.dev" }, { id: "sbx_3", name: "Jobs", kind: "custom" }];
+  const groups = L.targetGroups(providers, nodes);
+  const gone = (v) => L.targetGone(v, groups, places, nodes);
+  assert.equal(gone("sandbox:sbx_3"), true, "one that only runs jobs answers no one, as the hub has it");
+  for (const v of [null, "", "sandbox:sbx_1", "node:n1", "vm:n1", "node:n3", "vm:n3", "node:n4", "place:p1", "place:p4"]) assert.equal(gone(v), false, String(v));
+  for (const v of ["sandbox:sbx_2", "node:n2", "vm:n2", "node:n5", "vm:n5", "node:nx", "place:p2", "place:p3", "place:p5", "place:p6", "place:px"]) assert.equal(gone(v), true, v);
+});
+
+test("where a contact runs: only a sandbox provider the hub takes for it is offered, never one that only runs jobs", () => {
+  const offered = (p, places) => L.targetGroups([{ id: "sbx_1", name: "Pool", ...p }], [], null, places).flatMap((g) => g.items.map((t) => t.value)).length === 1;
+  const custom = (capabilities) => ({ kind: "custom", plugin: "pill-sandbox-pool", ...(capabilities ? { capabilities } : {}) });
+  assert.equal(offered(custom({ endpoint: true, isolated: true })), true);
+  assert.equal(offered(custom()), false, "one that said nothing is for jobs alone");
+  assert.equal(offered(custom({ endpoint: false, isolated: true })), false);
+  assert.equal(offered(custom({ endpoint: true, isolated: false })), false, "the owner's own threads, never a contact's");
+  // An integrated one is what pill.dev knows of it, whatever its row says; in lockstep with the hub's own table.
+  const rust = readFileSync(resolve(HERE, "../../../crates/proto/src/places.rs"), "utf8");
+  const body = rust.slice(rust.indexOf("pub fn integrated_capabilities"), rust.indexOf("pub fn integrated_binds_all"));
+  const known = [...body.matchAll(/^\s*((?:"[a-z0-9.]+"\s*\|?\s*)+)=>[^\n]*caps\((true|false), (?:true|false), (true|false)\)/gm)].flatMap((m) => [...m[1].matchAll(/"([a-z0-9.]+)"/g)].map((id) => [id[1], m[2] === "true" && m[3] === "true"]));
+  assert.ok(known.length >= 9 && known.some(([, takes]) => takes) && known.some(([, takes]) => !takes), J(known));
+  for (const [plugin, takes] of [...known, ["unknown.dev", false]]) assert.equal(offered({ kind: "integrated", plugin, capabilities: { endpoint: !takes, isolated: !takes } }), takes, plugin);
+  // One with a place of its own from before is taken while that place is on.
+  const place = { id: "plc_1", kind: "node", provider: "sbx_1", state: "on" };
+  assert.equal(offered(custom(), [place]), true);
+  for (const p of [{ ...place, state: "off" }, { ...place, kind: "hub" }, { ...place, provider: "sbx_2" }, { ...place, provider: "" }]) assert.equal(offered(custom(), [p]), false, J(p));
+  assert.equal(L.defaultTarget(L.targetGroups([{ id: "sbx_1", ...custom() }, { id: "sbx_2", kind: "integrated", plugin: "boat.dev" }], [])), "sandbox:sbx_2", "nor is it the safest");
+});
+
 test("access: two presets, Fine-tune seeded from the one it came from, and what a command takes", () => {
   assert.deepEqual(L.capsOf("read_only"), { auto_reply: true, public_lookups: true, memory: "off", run_tools: false, a2a_enabled: false, wiki: "own", hive_mind: "off", private_from_contacts: false });
   assert.deepEqual(L.capsOf("trusted"), { auto_reply: true, public_lookups: true, memory: "read_store", run_tools: true, a2a_enabled: true, wiki: "all_read_own_write", hive_mind: "trusted_circle", private_from_contacts: false });
@@ -81,10 +110,10 @@ test("access: two presets, Fine-tune seeded from the one it came from, and what 
   assert.equal(L.tierOf({ access: { tier: "blocked" } }), "blocked");
   assert.equal(L.capsFrom({ memory: "everything" }).memory, "off");
   // The three choices, in the owner's words.
-  assert.deepEqual(L.ACCESS_CHOICES.map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
-  assert.equal(L.CAPS_META.find((m) => m.key === "memory").sub, "Sessions tagged by contact");
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
+  assert.deepEqual(L.ACCESS_CHOICES().map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
+  assert.equal(L.CAPS_META().find((m) => m.key === "memory").sub, "Sessions tagged by contact");
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
 });
 
 test("a line's name as it reads: a bare service word in its spelling, a provider's line by its own name", () => {
@@ -188,7 +217,7 @@ test("a line's handle: the field it asks for, and what it takes", () => {
 });
 
 test("where it runs: Places' three classes by name, the safest first, and never a raw target", () => {
-  const providers = [{ id: "sbx_01JDAS00000000000000000001", name: "boat.dev", kind: "boat" }];
+  const providers = [{ id: "sbx_01JDAS00000000000000000001", name: "boat.dev", kind: "integrated", plugin: "boat.dev" }];
   // A node offers a VM by its Isolated VM report (`microvm`) or what it carries (`carries.isolation`); nothing else counts.
   const nodes = [
     { id: "nod_01JDAS00000000000000000001", name: "Alex's Mac", carries: { isolation: ["vm"] } },
@@ -934,6 +963,7 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     const confirm = await lastSent(app);
     assert.equal(confirm.name, "assistant.contact.approve");
     assert.equal(confirm.args.confirm_preapproval, true);
+    assert.equal(confirm.args.preapproval, asId("apv", 1), "the one shown, for the hub to confirm no other");
     assert.deepEqual(confirm.args.access, { tier: "read_only" });
     // The hub gives the pre-approval's own access there, so that is what the page and its toast say.
     const TOLD = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].at(-1)?.textContent`;
@@ -1004,13 +1034,76 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
     assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
-    assert.deepEqual(await lastSent(app), { name: "assistant.request.dismiss_match", args: { request: asId("arq", 4) } });
+    assert.deepEqual(await lastSent(app), { name: "assistant.request.dismiss_match", args: { request: asId("arq", 4), preapproval: asId("apv", 1) } });
     await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .alp [data-id="${asId("arq", 4)}"] .atb.k-claim')`);
+
+    step("another match took its place since the page read it: Not them is refused, and the other is shown with why");
+    // The reason is under what was pressed, in sight without scrolling: the page's foot is out of it here.
+    const SAID = `(() => { const e = document.querySelectorAll('.asx .adp .aerr'); const r = e[0]?.getBoundingClientRect(); return e.length ? { n: e.length, said: e[0].textContent.trim(), flag: !!e[0].closest('.aflag'), seen: !!r && e[0].contains(document.elementFromPoint(r.left + 8, r.top + r.height / 2)) } : null; })()`;
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await fresh(app, { width, height, opts: { claim: true, claimMoves: true }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara.')`);
+      assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+      await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
+      assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "This could be someone else now. Look again.", flag: true, seen: true }), `at ${width}`);
+      assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+      await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .adp .aerr')`);
+      assert.equal((await lastSent(app)).args.preapproval, asId("apv", 3));
+    }
+
+    step("while the hub is asked, neither Not them nor Yes can be pressed again; refused, the focus is back on Not them, and taken, on the heading");
+    const FLAG = `[...document.querySelectorAll('.asx .adp .aflag .aacts button')]`;
+    const enterOn = async (words) => {
+      assert.equal(await app.run(`(() => { const b = ${FLAG}.find((b) => b.textContent.trim() === ${J(words)}); b?.focus(); return !!b && document.activeElement === b; })()`), true, words);
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    };
+    await fresh(app, { opts: { claim: true, claimMoves: true, slow: 1500 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await enterOn("Not them");
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.request.dismiss_match' && ${FLAG}.length === 2 && ${FLAG}.every((b) => b.disabled)`, 1_400);
+    await app.until(`!!document.querySelector('.asx .adp .aflag .aerr') && ${FLAG}.every((b) => !b.disabled)`);
+    await app.until(`${FOCUSED} === 'button:Not them'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await enterOn("Not them");
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.until(`${FOCUSED}.startsWith('h2:')`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await fresh(app, { opts: { claim: true, claimMoves: true, slow: 300 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await enterOn("Yes, it's Sara");
+    await app.until(`!!document.querySelector('.asx .adp .aflag .aerr')`);
+    await app.until(`${FOCUSED} === "button:Yes, it's Sara B"`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await fresh(app, { opts: { claim: true, slow: 1500 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`${FLAG}.length === 2 && ${FLAG}.every((b) => b.disabled)`, 1_400);
+    assert.equal(await press(app, ".asx .adp .aflag", "Not them"), false, "never against a Yes on its way");
+    await app.until(`document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim() === 'Sara approved as Trusted'`);
+    assert.equal((await lastSent(app)).name, "assistant.contact.approve");
+
+    step("Yes refused says why there too; Approve, below, says it at the foot");
+    await fresh(app, { opts: { claim: true, claimMoves: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
+    assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "This could be someone else now. Look again.", flag: true, seen: true }));
+    await fresh(app, { opts: { claim: true, noProviders: true, noVm: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`document.querySelector('.asx .adp [data-act="approve"]').click()`);
+    await app.until(`document.querySelector('.asx .adp [data-sec="answer"] .aerr')?.textContent === 'Choose where it runs.' && !document.querySelector('.asx .adp .aflag .aerr')`);
+
+    step("a sandbox provider that only runs jobs is offered nowhere: not to a stranger, a pre-approval or a contact");
+    for (const [tab, sel, opts] of [["requests", asId("arq", 4), { claim: "exact", lostPlace: true }], ["requests", asId("apv", 1), {}], ["approved", asId("ctc", 2), {}]]) {
+      await fresh(app, { opts, tab, sel });
+      await app.until(`[...document.querySelectorAll('.asx .adp select option')].some((o) => o.value.startsWith('sandbox:'))`);
+      const names = await app.run(`[...document.querySelectorAll('.asx .adp select option')].map((o) => o.textContent.trim())`);
+      assert.ok(names.includes("Home Offbox") && !names.includes("Job pool"), J(names));
+    }
 
     step("matched by a plain handle: two senders have it, each told apart by what they write from");
     for (const [n, kind] of [[4, "username"], [5, "account ID"]]) {
       await fresh(app, { opts: { claim: "handle" }, tab: "requests", sel: asId("arq", n) });
-      await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+      // This sender's own: the one before may still be on the page, with a banner alike.
+      await app.until(`document.querySelector('.asx .adp .aflag dl>div')?.textContent.includes(${J(`From ${kind}`)})`).catch(() => {});
       assert.ok((await claimSays()).includes("Could be Sara. Yes gives them Trusted access."), await claimSays());
       assert.deepEqual(await factsSaid(), [[`From ${kind}`, "100002"], ["You pre-approved", "100002, kind not given"], runsOn]);
       // Said in the list too, where both read "Could be Sara", and never bare in the page's head as well.
@@ -1028,15 +1121,91 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     assert.match(await claimSays(), /^Could be Sara\. This came by SMS from their number\. Anyone can send an SMS in their name\. Yes gives them Trusted access and lets in their later SMS\./);
     assert.deepEqual(await factsSaid(), [["From phone number", "+1 555 010 0188"], ["You pre-approved", "+15550100188, kind not given"], runsOn]);
 
-    step("where the pre-approval runs is gone from Places: said, never left out");
-    await fresh(app, { opts: { claim: true, lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+    step("Not them hides that match alone: another found since is shown with the page still open");
+    await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
-    assert.deepEqual(await factsSaid(), [["If yes, runs on", "No longer available"]]);
+    assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`__pill.assistant.fixture({ claim: "second" })`);
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.')`);
+    // The very one, offered again by the hub since it went: shown too.
+    assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`__pill.assistant.fixture({ claim: "second" })`);
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.')`);
+
+    step("where the pre-approval runs is gone from Places: said, and Yes waits for another place, sent with it in one step");
+    await app.until(`Array.isArray(__pill.the().status.features)`, 30_000);
+    const YES = `[...document.querySelectorAll('.asx .adp .aflag button')].find((b) => b.textContent.trim() === "Yes, it's Sara")`;
+    const PICK = `document.querySelector('.asx .adp .aflag dd select')`;
+    const said = { true: "You pre-approved them by name only.", exact: "You pre-approved this phone number.", username: "You pre-approved @sara_k." };
+    for (const claim of [true, "exact", "username"]) {
+      await fresh(app, { opts: { claim, lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`!!${PICK}`);
+      assert.equal((await claimSays()).split("\n")[0].trim(), `Could be Sara. ${said[claim]} Yes gives them Trusted access. The place chosen for them is no longer available.`);
+      assert.deepEqual(await app.run(`[${PICK}.selectedOptions[0].textContent.trim(), ${PICK}.closest('.pd-sel').hasAttribute('data-fault')]`), ["Choose another", true]);
+      assert.equal(await app.run(`${YES}.disabled`), true, "never into a place that is gone");
+      for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+      const to = await app.run(`(() => { const s = ${PICK}; const o = [...s.querySelectorAll('option')].find((x) => x.value.startsWith('sandbox:') && !x.disabled); s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return o.value; })()`);
+      await app.until(`${YES}.disabled === false`);
+      assert.doesNotMatch(await claimSays(), /no longer available|Choose another/, "chosen: no more asked for");
+      assert.equal(await app.run(`${PICK}.closest('.pd-sel').hasAttribute('data-fault')`), false);
+      const before = (await sent(app)).length;
+      await app.run(`${YES}.click()`);
+      await app.until(`${TOLD} === 'Sara approved as Trusted'`);
+      const [yes, ...more] = (await sent(app)).slice(before);
+      assert.deepEqual([yes.name, yes.args.request, yes.args.preapproval, yes.args.runs_at, more.length], ["assistant.contact.approve", asId("arq", 4), asId("apv", 1), to, 0]);
+    }
+
+    step("a place gone that is still known by name is named; with nowhere else to choose, the way to add one stands in the picker's place");
+    await fresh(app, { opts: { claim: "exact", lostPlace: "named" }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!${PICK}`);
+    assert.equal((await claimSays()).split("\n")[0].trim(), "Could be Sara. You pre-approved this phone number. Yes gives them Trusted access. The place chosen for them, Studio Mac, is no longer available.");
+    await fresh(app, { opts: { claim: "exact", noPlaces: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag dd button')`);
+    assert.equal((await claimSays()).split("\n")[0].trim(), "Could be Sara. You pre-approved this phone number. Yes gives them Trusted access. The place chosen for them is no longer available.");
+    assert.deepEqual(await factsSaid(), [["If yes, runs on", "Add a place"]]);
+    assert.deepEqual(await app.run(`[!!${PICK}, ${YES}.disabled]`), [false, true]);
+    for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+    assert.ok(await press(app, ".asx .adp .aflag", "Add a place"));
+    await app.until(`location.hash.startsWith('#/settings/places')`);
+
+    step("the machines and places not read yet: loading, and never said to be gone, on a request, a pre-approval and a contact");
+    const GONE = `/no longer available/i.test(document.querySelector('.asx .adp').innerText) || [...document.querySelectorAll('.asx .adp option')].some((o) => o.textContent.includes('No longer available'))`;
+    for (const [tab, sel] of [["requests", asId("arq", 4)], ["requests", asId("apv", 1)], ["approved", asId("ctc", 2)]]) {
+      await fresh(app, { opts: { claim: true, lostPlace: true, placesUnread: true }, tab, sel });
+      await app.until(`!!document.querySelector('.asx .adp h2')`);
+      assert.equal(await app.run(GONE), false, `${tab} ${sel}`);
+      if (sel === asId("arq", 4)) assert.equal(await app.run(`${YES}.disabled`), true);
+      else assert.equal(await app.run(`document.querySelector('.asx .adp [data-sec="place"] .awir').dataset.state`), "loading");
+      await app.run(`__pill.assistant.fixture({ claim: true, lostPlace: true })`);
+      await app.until(GONE);
+    }
 
     step("her pre-approval was given another handle since: a sender with only her name is no match");
     for (const sms of [false, true]) {
       await fresh(app, { opts: { claim: "moved", sms }, tab: "requests", sel: asId("arq", 4) });
       assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0, sms ? "nor by SMS" : "");
+    }
+
+    step("her pre-approval, by name only, was given another name since: a sender with the old one is no match");
+    await fresh(app, { opts: { claim: "renamed" }, tab: "requests", sel: asId("arq", 4) });
+    assert.equal(await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent.trim()`), "Sara");
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
+    step("a pre-approval by a blank name is no one's, not even who gives none");
+    await fresh(app, { opts: { claim: "blank" }, tab: "requests", sel: asId("arq", 4) });
+    // This sender's own: with no name, their number stands for it, on the page and in the list. The one before, Sara, has no banner either.
+    await app.until(`['.adp .adh h2', '.alp [data-id="${asId("arq", 4)}"] .anm'].every((at) => document.querySelector('.asx ' + at)?.textContent.trim() === '+1 555 010 0188')`);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
+    step("Not them stands though the request still names the match, unless said of an SMS, and they wrote from the handle itself since");
+    for (const [claim, notThem, shown] of [["exact", "sms", false], ["exact", "since", true], ["exact", "proven", false], ["username", "since", true], [true, "since", false]]) {
+      await fresh(app, { opts: { claim, notThem }, tab: "requests", sel: asId("arq", 4) });
+      const flags = `['.asx .adp .aflag', '.asx .alp .atb.k-claim'].map((s) => document.querySelectorAll(s).length)`;
+      const want = shown ? [1, 1] : [0, 0];
+      await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent.trim() === 'Sara' && ${flags}.join() === ${J(want.join())}`).catch(() => {});
+      assert.deepEqual(await app.run(flags), want, `${claim}, ${notThem}`);
     }
 
     step("a match gone while its page is open: the banner and the badge go, and the page still follows");
@@ -1125,9 +1294,9 @@ test("a line's opaque ids never shown in Requests, and two lines that would read
   }
 });
 
-test("a hub from before SMS from my number: no switch and no word of one, the rest of New senders as ever", async (t) => {
+test("a hub from before SMS from my number and another place sent with Yes: the place is given to the pre-approval first; no switch and no word of one, the rest of New senders as ever", async (t) => {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-owner_sms_policy" });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-owner_sms_policy,-preapproval_new_place" });
   const app = await openApp({ signal: t.signal }).finally(() => {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -1148,6 +1317,17 @@ test("a hub from before SMS from my number: no switch and no word of one, the re
     await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
     assert.match(await pane(), /These came by SMS from your number\./);
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp [data-act="add-one"]').length`), 0, "it would release them all");
+    // One pre-approved whose place is gone: that hub drops a place sent with Yes, so the pre-approval is moved first.
+    await fresh(app, { opts: { claim: "exact", lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`Array.isArray(__pill.the().status.features) && !!document.querySelector('.asx .adp .aflag dd select')`, 30_000);
+    const to = await app.run(`(() => { const s = document.querySelector('.asx .adp .aflag dd select'); const o = [...s.querySelectorAll('option')].find((x) => x.value.startsWith('sandbox:') && !x.disabled); s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return o.value; })()`);
+    await app.until(`[...document.querySelectorAll('.asx .adp .aflag button')].some((b) => b.textContent.trim() === "Yes, it's Sara" && !b.disabled)`);
+    const before = (await sent(app)).length;
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.contact.approve'`);
+    const [move, yes] = (await sent(app)).slice(before);
+    assert.deepEqual(move, { name: "assistant.contact.update_preapproval", args: { preapproval: asId("apv", 1), runs_at: to } });
+    assert.equal(yes.name, "assistant.contact.approve");
     await go(app, "approved", asId("ctc", 2));
     await app.until(`!!document.querySelector('.asx .adp [data-sec="access"]')`);
     assert.doesNotMatch(await pane(), /SMS/);
@@ -1700,8 +1880,7 @@ test("the Assistant on a phone: the list, then what it opens, and Back", async (
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth`), true, "nothing wider than the screen");
     const small = await app.run(`[...document.querySelectorAll('.asx button, .asx select, .asx input:not([type=radio]):not([type=checkbox]), .asx [role=switch]')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.height < 44 && !e.closest('.acapl'); }).map((e) => e.getAttribute('aria-label') || e.textContent.trim()).slice(0, 5)`);
     assert.deepEqual(small, [], "44px targets");
-    // Named for the list it was opened from (#31374), so the absence checks below match the same button.
-    assert.equal(await app.run(`document.querySelector(${J(BACK)})?.getAttribute('aria-label')`), "Back to Requests");
+    assert.equal(await app.run(`document.querySelector(${J(BACK)})?.textContent.trim()`), "Assistant");
     await app.run(`document.querySelector(${J(BACK)}).click()`);
     await app.until(`getComputedStyle(document.querySelector('.asx .alp')).display !== 'none' && !document.querySelector('.asx.adet')`);
     // Pre-approve's Close is a phone's 44px target too.
@@ -1775,13 +1954,11 @@ test("the Assistant at an iPad's width beside the sidebar: the list, then what i
         await go(app, tab, sel);
         assert.deepEqual(await app.run(sideways), [], `${tab}/${sel}`);
       }
-      // Back goes where the page was opened from (#31374): opened from the list's row, Back is to the list. Beside the
-      // sidebar it is the sidebar's one Back, never a second in the bar (#38479).
+      // What is open on its own stands under the list it was opened from: its trail goes back to it.
       await go(app, "requests");
       await app.run(`document.querySelector('.asx .alp .ait[data-id="${asId("arq", 1)}"]').click()`);
       await app.until(`!!document.querySelector('.asx.astk.adet') && document.querySelector('.asx .adh h2')?.textContent === '+44 7700 900418'`);
-      assert.equal(await app.run(`!!document.querySelector(${J(BACK)})`), false, "no Back in the bar beside the sidebar's");
-      await app.run(`document.querySelector(${J(SH_BACK)}).click()`);
+      await app.run(`document.querySelector(${J(BACK)}).click()`);
       await app.until(`${shown(".asx .alp")} && !document.querySelector('.asx.adet')`);
 
       step(`${mode} 1440: side by side again, the first one open and marked`);
@@ -1859,7 +2036,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       await app.until(`${FOCUSED} === 'h2:+44 7700 900418'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
 
       step(`${mode} 834: the sidebar's Back by keyboard returns to the list, focus on the row it came from (#38479)`);
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === ${J("row:" + req)}`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -1869,7 +2046,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       await enter();
       await app.until(`!!document.querySelector('.asx.astk.adet') && !!document.querySelector('.asx .adp .adh h2')`);
       await app.until(`${FOCUSED}.startsWith('h2:')`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === 'row:new-senders'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -1894,7 +2071,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       assert.equal(await focusOn(`.asx .alp .chrow[data-id="line:Telegram"]`), true);
       await enter();
       await app.until(`${FOCUSED} === 'h2:Telegram'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === 'row:line:Telegram'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -1943,33 +2120,6 @@ for (const [width, height] of [[834, 1112], [390, 844]]) {
   });
 }
 
-test("the Assistant at an iPad's 834 as the session's first screen: the sidebar's Back, gone with its own press, still returns focus to the row", async (t) => {
-  const app = await openApp({ width: 834, height: 1112, signal: t.signal });
-  try {
-    await fresh(app, { width: 834, height: 1112, tab: "requests" });
-    // The list written over the session's one entry: nothing is behind it, so Back to it takes the sidebar's Back out.
-    for (let i = 0; i < 8 && (await app.run(`__pillRoute.canGoBackHistory()`)); i++) {
-      await app.run(`document.querySelector(${J(SH_BACK)}).click()`);
-      await sleep(250);
-    }
-    await app.run(`__pill.go({ project: null, screen: { kind: "assistant", tab: "requests" } }, { replace: true })`);
-    const row = `.asx .alp .ait[data-id="${asId("arq", 1)}"]`;
-    await app.until(`!!document.querySelector(${J(row)}) && !document.querySelector(${J(SH_BACK)})`);
-    await app.run(`document.querySelector(${J(row)}).click()`);
-    await app.until(`!!document.querySelector('.asx.astk.adet') && !!document.querySelector(${J(SH_BACK)})`);
-    await sleep(200);
-    await app.run(`document.querySelector(${J(SH_BACK)}).focus()`);
-    await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-    await app.until(`!document.querySelector('.asx.adet') && !document.querySelector(${J(SH_BACK)})`);
-    await app.until(`${FOCUSED} === ${J("row:" + asId("arq", 1))}`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-    await sleep(200);
-    assert.equal(await app.run(FOCUSED), "row:" + asId("arq", 1), "and stays there");
-  } finally {
-    await app.close();
-  }
-});
-
 test("the Assistant at an iPad's 834: Back whose step through the history lands late still returns focus to its row", async (t) => {
   const app = await openApp({ width: 834, height: 1112, signal: t.signal });
   const enter = async () => {
@@ -2002,7 +2152,7 @@ test("the Assistant at an iPad's 834: Back whose step through the history lands 
       return true;
     })()`);
     try {
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await app.run(`window.__focusLog = []`);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`, 5_000);
@@ -2422,8 +2572,8 @@ test("the first visit, before any channel: what Pill-E is and the way to a first
         await app.run(`document.querySelector('.asx .uw .uw-leave').click()`);
       } else {
         // A pushed screen on the phone: Back from the first step is the way out.
-        await app.until(`!!document.querySelector('.asx .uw .u-bar-back')`, 15_000);
-        await app.run(`document.querySelector('.asx .uw .u-bar-back').click()`);
+        await app.until(`!!document.querySelector('.asx .uw .u-cr-it[data-parent]>.u-cr-a')`, 15_000);
+        await app.run(`document.querySelector('.asx .uw .u-cr-it[data-parent]>.u-cr-a').click()`);
       }
       await app.until(`!document.querySelector('.asx .uw') && location.hash.endsWith('/assistant/lines')`);
       // The first channel in: the walkthrough gives way to Channels & routines, whatever tab the address had.
@@ -2653,8 +2803,8 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
 
     step("Attach a plugin: the form in the wizard's place, its title, Back to Add a channel on the desktop, no Cancel tool");
     await openForm();
-    assert.equal(await app.run(`${WZ}.querySelector('.u-bar-back')?.getAttribute('aria-label')`), "Back to Add a channel");
-    assert.ok(await app.run(`(() => { const b = ${WZ}.querySelector('.u-bar-back'); const r = b?.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0 && getComputedStyle(b).visibility !== 'hidden'; })()`), "Back shows on the desktop");
+    assert.equal(await app.run(`${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "Add a channel");
+    assert.ok(await app.run(`(() => { const b = ${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a'); const r = b?.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0 && getComputedStyle(b).visibility !== 'hidden'; })()`), "its trail shows on the desktop");
     assert.equal(await app.run(`!!${WZ}.querySelector('.uw-leave')`), false, "no Cancel tool over the form");
     assert.equal(await app.run(`!!${WZ}.querySelector('.uw-steps')`), false, "the steps give way to the form");
 
@@ -2663,7 +2813,7 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
     await app.until(`!${FORM} && ${WZ}.querySelector('.u-bar-t')?.textContent === 'Add a channel'`);
     await app.until(`document.activeElement === ${ROW}`, 5_000);
     await openForm();
-    await app.run(`${WZ}.querySelector('.u-bar-back').click()`);
+    await app.run(`${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!${FORM} && ${WZ}.querySelector('.u-bar-t')?.textContent === 'Add a channel'`);
     await app.until(`document.activeElement === ${ROW}`, 5_000);
 

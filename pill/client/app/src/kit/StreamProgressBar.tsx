@@ -8,6 +8,7 @@ import { Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { BAR_DELAY_MS, fractionOf, readoutOf } from "../files/progress";
 import type { StreamProgress } from "../files/progress";
+import { t } from "../i18n/t";
 import "./stream-progress.css";
 
 /** The track and what is in of it; `label` names it. */
@@ -62,12 +63,12 @@ export function StreamProgressBar(props: {
             <span class="u-stream-acts">
               <Show when={props.onDownload}>
                 <button type="button" class="u-stream-b" data-download="" aria-disabled={props.downloading ? "true" : undefined} onClick={() => !props.downloading && props.onDownload?.()}>
-                  Download
+                  {t("common.kit.download")}
                 </button>
               </Show>
               <Show when={props.onCancel}>
                 <button type="button" class="u-stream-b" data-cancel="" onClick={() => props.onCancel?.()}>
-                  {props.cancelLabel ?? "Cancel"}
+                  {props.cancelLabel ?? t("common.cancel")}
                 </button>
               </Show>
             </span>

@@ -130,21 +130,21 @@ fn secrets_and_noise_are_never_indexed_and_dot_names_only_when_asked() {
         assert!(found.hits.iter().all(|h| h.name != secret && !h.path.contains("/.ssh") && !h.path.contains("/.aws")), "{secret}: {:?}", found.hits);
     }
     let example = index.find(&FindFiles { id: "f".into(), query: ".env.example".into(), include_hidden: true, ..FindFiles::default() });
-    assert_eq!(names(&example), vec![".env.example"]);
+    assert_eq!(named_for(&example, ".env.example"), vec![".env.example"], "{:?}", example.hits);
     // Kind, root and volume filters.
     let folders = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::Folder, ..FindFiles::default() });
-    assert_eq!(names(&folders), vec!["components"]);
-    assert_eq!(folders.hits[0].kind, HitKind::Folder);
+    assert_eq!(named_for(&folders, "components"), vec!["components"], "{:?}", folders.hits);
+    assert!(folders.hits.iter().all(|h| h.kind == HitKind::Folder), "{:?}", folders.hits);
     let files_only = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::File, ..FindFiles::default() });
     assert!(files_only.hits.iter().all(|h| h.kind == HitKind::File), "{:?}", files_only.hits);
     let rooted = index.find(&FindFiles { id: "f".into(), query: "sidebar".into(), root: Some(home.join("notes").to_string_lossy().into_owned()), include_hidden: true, ..FindFiles::default() });
-    assert_eq!(names(&rooted), vec!["Sidebar-draft.md"]);
+    assert_eq!(named_for(&rooted, "sidebar"), vec!["Sidebar-draft.md"], "{:?}", rooted.hits);
     let elsewhere = index.find(&FindFiles { id: "f".into(), query: "sidebar".into(), volume: Some("vol:other-1".into()), ..FindFiles::default() });
     assert!(elsewhere.hits.is_empty());
     // The system's own folders at the top of a home are listed, not entered.
     let library = ask(&index, "Library");
     assert_eq!(names(&library).first().map(String::as_str), Some("Library"));
-    assert!(ask(&index, "Sidebar.plist").hits.is_empty());
+    assert!(named_for(&ask(&index, "Sidebar.plist"), "sidebar.plist").is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -159,7 +159,7 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
     ask(&index, "");
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "report");
-    assert_eq!(names(&found), vec!["report.md"], "{:?}", found.hits);
+    assert_eq!(named_for(&found, "report"), vec!["report.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // Its matches are counted by thread, for the hub to hold back.
     assert_eq!(found.thread_matches.get(A), Some(&1), "{:?}", found.thread_matches);
@@ -174,13 +174,13 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
     let jump = folders_only.path_jump.unwrap();
     assert!(folders_only.hits.iter().all(|h| h.path != report));
     assert_eq!(jump.thread_id.as_deref(), Some(A), "said whose it is even when its hit is held back");
-    assert!(ask(&index, ".env").hits.is_empty());
+    assert!(named_for(&ask(&index, ".env"), ".env").is_empty());
     // Written a moment ago, the watcher says so: found at once after.
     write(&threads.join(A).join("fresh-note.md"), "n");
     index.mark_dirty(&threads.join(A).join("fresh-note.md"));
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "fresh-note");
-    assert_eq!(names(&found), vec!["fresh-note.md"]);
+    assert_eq!(named_for(&found, "fresh-note"), vec!["fresh-note.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // Within seconds even unsaid: the threads' segment is good for 3 s.
     write(&threads.join(A).join("later.md"), "n");
@@ -191,6 +191,109 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
     let later = ask(&index, "later");
     assert_eq!(names(&later).first().map(String::as_str), Some("later.md"), "{:?}", later.hits);
     assert_eq!(later.hits[0].thread_id.as_deref(), Some(A));
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&threads);
+}
+
+#[test]
+fn changes_the_watcher_lost_are_found_with_no_path_named() {
+    let home = scratch("lost-home", line!());
+    let threads = scratch("lost-threads", line!());
+    write(&home.join("notes.md"), "n");
+    write(&threads.join(A).join("report.md"), "r");
+    let index = index_of(&home, Some(&threads), 10_000);
+    // Watched: looked at again on a timer only once a minute, so what is
+    // found sooner was found because it was marked.
+    index.set_watched(vec![threads.clone()]);
+    ask(&index, "");
+    assert!(index.settle(Duration::from_secs(10)));
+    write(&threads.join(A).join("lost-note.md"), "n");
+    let marked = Instant::now();
+    index.mark_lost(None);
+    let until = marked + Duration::from_secs(10);
+    while named_for(&ask(&index, "lost-note"), "lost-note").is_empty() {
+        assert!(Instant::now() < until, "the lost change is found");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&threads);
+}
+
+/// The roots marked to be walked again by `mark`, by path, each unmarked
+/// after. No planner goes (nothing was asked), so nothing else marks one.
+fn marked(index: &QuickIndex, mark: impl FnOnce(&QuickIndex)) -> Vec<String> {
+    mark(index);
+    let mut state = index.shared.state();
+    let mut out: Vec<String> = state.slots.iter_mut().filter_map(|slot| std::mem::take(&mut slot.dirty).then(|| slot.root.path.to_string_lossy().into_owned())).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_rescan_marks_only_watched_roots_at_under_or_around_its_folder() {
+    let home = scratch("rescan-home", line!());
+    let index = index_of(&home, Some(Path::new("/m/data/threads")), 10_000);
+    let root = |kind: RootKind, path: &str| Root { kind, path: PathBuf::from(path), volume_id: None };
+    for root in [
+        root(RootKind::Home, "/m"),
+        root(RootKind::Volume, "/drive"),
+        root(RootKind::Cloud, "/m/work/app/cloud"),
+        root(RootKind::Place, "/m/work/app"),
+        root(RootKind::Place, "/m/work/site"),
+        // Named, but its watch could not start: on its own timer.
+        root(RootKind::Place, "/m/unwatched"),
+        root(RootKind::Threads, "/m/data/threads"),
+    ] {
+        index.install(root, &[]);
+    }
+    index.set_watched(["/m/work/app", "/m/work/site", "/m/data/threads"].map(PathBuf::from).to_vec());
+    let lost = |under: Option<&str>| marked(&index, |index| index.mark_lost(under.map(Path::new)));
+    let all = vec!["/m/data/threads", "/m/work/app", "/m/work/site"];
+    // Nowhere named: every watched root, never Home, a drive or a cloud folder.
+    assert_eq!(lost(None), all);
+    // A folder above: the watched roots under it.
+    assert_eq!(lost(Some("/")), all);
+    assert_eq!(lost(Some("/m")), all);
+    assert_eq!(lost(Some("/m/work")), vec!["/m/work/app", "/m/work/site"]);
+    // A root, or a folder in one: that one alone.
+    assert_eq!(lost(Some("/m/work/app")), vec!["/m/work/app"]);
+    assert_eq!(lost(Some("/m/work/app/src")), vec!["/m/work/app"]);
+    // Folders never walked into: nothing in them is indexed.
+    for pruned in ["/m/work/app/target", "/m/work/app/target/debug/deps", "/m/work/site/node_modules/pkg", "/m/work/app/.git"] {
+        assert!(lost(Some(pruned)).is_empty(), "{pruned}");
+    }
+    // Where nothing is watched, or a name that only starts the same.
+    for elsewhere in ["/m/notes", "/drive/x", "/m/unwatched/x", "/m/work/application", "/m/work/app/cloud/x"] {
+        assert!(lost(Some(elsewhere)).is_empty(), "{elsewhere}");
+    }
+    // Nothing marked wakes nothing.
+    let nudged = index.shared.state().nudged;
+    index.mark_lost(Some(Path::new("/m/work/app/target")));
+    assert_eq!(index.shared.state().nudged, nudged);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_rescan_in_one_threads_folder_looks_at_that_thread_alone() {
+    const B: &str = "thr_01JD0000000000000000000002";
+    let home = scratch("rescan-threads-home", line!());
+    let threads = scratch("rescan-threads", line!());
+    write(&threads.join(A).join("one.md"), "1");
+    write(&threads.join(B).join("one.md"), "1");
+    let index = index_of(&home, Some(&threads), 10_000);
+    let cache = index.shared.threads.clone().unwrap();
+    index.install(Root { kind: RootKind::Threads, path: threads.clone(), volume_id: None }, &[]);
+    index.set_watched(vec![threads.clone()]);
+    let held = |thread: &str| cache.scan(thread, 100).unwrap().entries.len();
+    assert_eq!((held(A), held(B)), (1, 1));
+    write(&threads.join(A).join("two.md"), "2");
+    write(&threads.join(B).join("two.md"), "2");
+    // Watched: each look stands until the watcher says otherwise.
+    assert_eq!((held(A), held(B)), (1, 1));
+    index.mark_lost(Some(&threads.join(A)));
+    assert_eq!((held(A), held(B)), (2, 1), "its thread alone");
+    index.mark_lost(Some(&threads));
+    assert_eq!((held(A), held(B)), (2, 2), "every thread");
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&threads);
 }
@@ -208,12 +311,14 @@ fn a_project_folder_named_is_indexed_on_its_own_and_left_out_of_homes_walk() {
     let kinds: Vec<RootKind> = index.roots().iter().map(|r| r.kind).collect();
     assert_eq!(kinds, vec![RootKind::Home, RootKind::Place, RootKind::Place]);
     let found = index.find(&order("billing"));
-    assert_eq!(names(&found), vec!["Billing.tsx"]);
+    assert_eq!(named_for(&found, "billing"), vec!["Billing.tsx"], "{:?}", found.hits);
     // Inside home, indexed once: by its own root, not again by home's.
     let found = index.find(&order("ledger"));
-    assert_eq!(names(&found), vec!["Ledger.md"]);
-    assert_eq!(found.total_matched, 1);
+    assert_eq!(named_for(&found, "ledger"), vec!["Ledger.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].volume_id.as_deref(), Some(HOME_ID));
+    // Counted once too, held to its folder, where nothing else can match.
+    let found = index.find(&FindFiles { root: Some(home.join("inside").to_string_lossy().into_owned()), ..order("ledger") });
+    assert_eq!((names(&found), found.total_matched), (vec!["Ledger.md".to_owned()], 1), "{:?}", found.hits);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&outside);
 }
@@ -310,7 +415,9 @@ fn a_root_past_its_share_is_partial_and_said_so() {
     assert_eq!((state, count, indexing), (VolumeIndexState::Partial, 20, false));
     assert_eq!(index.volume_state("vol:none").0, VolumeIndexState::Off);
     // Breadth first: the folders near the top were indexed before files deep down.
-    assert!(ask(&index, "d4").hits.iter().any(|h| h.kind == HitKind::Folder));
+    // By name too: the temporary folder's own path can spell `d4` ([`named_for`]).
+    let found = ask(&index, "d4");
+    assert!(found.hits.iter().any(|h| h.kind == HitKind::Folder && h.name == "d4"), "{:?}", found.hits);
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -468,10 +575,10 @@ fn icloud_drive_and_cloud_storage_are_indexed_beside_home() {
     assert_eq!(kinds.iter().filter(|k| **k == RootKind::Cloud).count(), 2, "{kinds:?}");
     for (query, name) in [("plans", "Plans.pages"), ("budget", "Budget.xlsx")] {
         let found = ask(&index, query);
-        assert_eq!(names(&found), vec![name], "{query}");
+        assert_eq!(named_for(&found, query), vec![name], "{query}: {:?}", found.hits);
         assert_eq!(found.hits[0].volume_id.as_deref(), Some(HOME_ID));
     }
-    assert!(ask(&index, "Hidden.plist").hits.is_empty());
+    assert!(named_for(&ask(&index, "Hidden.plist"), "hidden.plist").is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -502,7 +609,7 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
     ask(&index, "");
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "latest-draft");
-    assert_eq!(names(&found), vec!["latest-draft"], "{:?}", found.hits);
+    assert_eq!(named_for(&found, "latest-draft"), vec!["latest-draft"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // A looser match by name may follow; the link out never does.
     let other = ask(&index, "other-draft");

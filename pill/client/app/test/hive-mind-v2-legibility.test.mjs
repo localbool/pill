@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { cmd as hubCmd, rows as hubRows } from "./deliverables-seed.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const J = JSON.stringify;
 
 const D = await load("hive/decisions");
@@ -52,7 +53,7 @@ test("the Decisions screen and the project page's strip are gone: no file, route
   const project = source("project/Project.tsx");
   assert.doesNotMatch(project, /DecisionsStrip|hv-strip/);
   const search = source("search/Search.tsx");
-  assert.doesNotMatch(search, /\["Decisions"|kind === "decisions"|kind: "decisions"/, "never offered as a screen");
+  assert.doesNotMatch(search, /\["(?:Decisions|\w+\.decisions)"|kind === "decisions"|kind: "decisions"/, "never offered as a screen");
   const css = source("hive/legibility.css");
   assert.doesNotMatch(css, /\.hv-strip|\.hv-all\b/, "the strip's styles left with it");
   assert.doesNotMatch(css, /\.hv-ovl\b/, "no look-alike cue of its own");
@@ -863,7 +864,7 @@ test("the strip's fades and room, in its styles and its component", () => {
   assert.equal(ui.match(/<SourceWords /g)?.length, 2, "linked or not, a chip's words are the same body");
   assert.match(ui, /<bdi class="hv-src-n" dir=\{nameDir\(props\.name\)\}>/, "a right-to-left name never pulls the time's number across it, and is cut by its own direction");
   assert.equal(ui.match(/sourceName\(/g)?.length, 2, "linked or not, a chip's name is cleaned once, by the one rule its tooltip uses");
-  assert.match(ui, /\{"from '"\}<\/span>/, "the opening quote is the sentence's");
+  assert.match(ui, /<span class="hv-src-w">from '<\/span>/, "the opening quote is the sentence's");
   assert.match(ui, /\{props\.when \? `', \$\{props\.when\}` : "'"\}<\/span>/, "and the closing one, with a time or without");
   assert.doesNotMatch(ui, /chipWords\(/, "every tooltip says its words through chipTitle (isolated)");
   assert.equal(ui.match(/title=\{chipTitle\(/g)?.length, 2, "the linked chip's tooltip and the unlinked one's");

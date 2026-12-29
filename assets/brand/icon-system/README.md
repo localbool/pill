@@ -7,8 +7,8 @@ The brand already says it: every stroke is a pill, one capsule, one dose of red.
 | Folder | What it holds |
 | --- | --- |
 | `hallmarks/` | Seven masters: Hive, Outcome, Inbox, Deliverable, Vault, Sandbox, Wiki |
-| `ui/` | 111 line icons on the same law |
-| `glyphs/` | 33 bare signs: arrows, chevrons, letters, dots |
+| `ui/` | 116 line icons on the same law |
+| `glyphs/` | 34 bare signs: arrows, chevrons, letters, dots |
 | `editor/` | 88 icons of the PDF, Docs, Sheets and Slides editors, the data grids and the tapbacks |
 | `editions/` | Built from the masters: `tone`, `signal-on-dark`, `signal-on-light` |
 | `inventory/` | Every icon Pill drew before the system (`INVENTORY.md`, `icons.json`), the first round's drawings the proof sheet compares with, the maps from master to symbol, `foreign-symbols.json`: the 14 drawings in the sprite that are not Pill's, each by its id and its drawing, `outside-sprite.json`: what may be drawn outside the sprite, and why; and `icon-weights.json`: the few line weights a stylesheet may set for itself, and why |
@@ -113,7 +113,16 @@ CI's "Icon system" step (`.github/workflows/ci.yml`, the web job) runs all of th
 
 **To add an icon:** draw `ui/<name>.svg` (or `glyphs/`, `editor/`), name its symbol in the map, run `build.mjs --sprite`, then both phone generators.
 
-**The map** is `inventory/symbol-map.json`. Until there is one, it is `track1-map.json` and `track2-map.json` over the first 28, listed in `build.mjs`. Its `views` name the icons a View may use, and `build.mjs --sprite` writes their copies into `sidebar-pages/icons.ts`, as it does the releases site's:
+**The map** is `inventory/symbol-map.json`. Until there is one, it is `track1-map.json` and `track2-map.json` over the first 28, listed in `build.mjs`. It names a View's icons in two lists, and `build.mjs --sprite` writes a copy of each into `sidebar-pages/icons.ts`, as it does the releases site's:
+
+| List | Holds | Used by |
+| --- | --- | --- |
+| `views` | 27 | A View's row on the sidebar, its picker and its badge; `<pill-icon>` too |
+| `views_kit` | 54 more | `<pill-icon>` inside a View, alone |
+
+They stay two: a chevron is no View's identity. The record keeps the same two (`SIDEBAR_PAGE_ICONS` and `SIDEBAR_PAGE_KIT_ICONS`), so a name added here is added there.
+
+A map is written so:
 
 ```json
 { "masters": { "ui/bolt": ["i-bolt"], "glyphs/chev": ["i-chev"] }, "retired": { "i-new": "nothing uses it" } }

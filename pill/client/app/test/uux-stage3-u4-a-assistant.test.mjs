@@ -14,9 +14,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const PARTS = source("assistant/parts.tsx");
 const REQUESTS = source("assistant/Requests.tsx");
 const APPROVED = source("assistant/Approved.tsx");
@@ -44,7 +45,7 @@ const fn = (text, head) => {
 // ------------------------------------------------------------ the words
 
 test("Assistant 3: a group is told apart and never named by one member's number", () => {
-  assert.equal(G.GROUP_CHAT, "Group chat");
+  assert.equal(G.GROUP_CHAT(), "Group chat");
   assert.equal(G.groupLine("Telegram", 4), "Telegram group, 4 people");
   assert.equal(G.groupLine("WhatsApp", 1), "WhatsApp group, 1 person");
   assert.equal(G.groupLine("Telegram", null), "Telegram group", "no count on a hub that sends no members");
@@ -75,15 +76,15 @@ test("R3 the answer: one filled button that names the choice", () => {
 });
 
 test("R3 the comparison: seven capabilities, Yes read out, every other cell a word", () => {
-  assert.equal(W.CMP_CAPTION, "What Read only and Trusted allow");
+  assert.equal(W.CMP_CAPTION(), "What Read only and Trusted allow");
   assert.deepEqual(
-    W.CMP_ROWS.map((r) => r.name),
+    W.CMP_ROWS().map((r) => r.name),
     ["Auto-reply", "Public lookups", "Memory", "Run tools and tasks", "Agent-to-agent communication", "Contact wiki", "Hive mind"],
   );
   // The rows follow the capabilities Fine-tune keeps, so a row stays where it is when the choice changes; Keep private
   // from other contacts is Fine-tune's alone (no preset keeps a contact private, AHM-S1), so it has no row.
-  assert.deepEqual(W.CMP_ROWS.map((r) => r.key), L.CAPS_META.map((m) => m.key).filter((k) => k !== "private_from_contacts"));
-  const col = (tier) => W.CMP_ROWS.map((r) => W.cmpCell(r.key, L.PRESETS[tier][r.key]).text);
+  assert.deepEqual(W.CMP_ROWS().map((r) => r.key), L.CAPS_META().map((m) => m.key).filter((k) => k !== "private_from_contacts"));
+  const col = (tier) => W.CMP_ROWS().map((r) => W.cmpCell(r.key, L.PRESETS[tier][r.key]).text);
   assert.deepEqual(col("read_only"), ["Yes", "Yes", "Off", "No", "No", "Own wiki", "Off"]);
   assert.deepEqual(col("trusted"), ["Yes", "Yes", "Read and store", "Yes", "Yes", "Trusted wikis, edit own", "Trusted circle"]);
   assert.equal(W.cmpCell("auto_reply", true).yes, true, "Yes is drawn as a check");
@@ -103,6 +104,8 @@ test("R3 Where it runs: loading, failed, none and ready, with their words", () =
   // The locked glossary: Place, Machine, Folder, never Node, in what Where it runs says.
   for (const [k, v] of Object.entries(W.PLACES_WORDS)) assert.doesNotMatch(v, /\bnodes?\b/i, `PLACES_WORDS.${k} never says node`);
   assert.equal(W.PLACES_WORDS.choose, "Choose");
+  assert.equal(W.PLACES_WORDS.another, "Choose another");
+  assert.equal(W.PLACES_WORDS.add, "Add a place");
   assert.equal(W.PLACES_WORDS.manage, "Manage in Places");
   assert.equal(W.PLACES_WORDS.unset, "Choose where it runs.");
 });
@@ -111,7 +114,7 @@ test("R3 a pre-approval: its head, its expiry buttons and the refusal that names
   assert.equal(W.preapprovedLine(L.left(Date.now() + 6.2 * 86_400_000)), "Pre-approved, 6 d left");
   assert.equal(W.preapprovedLine(L.left(null)), "Pre-approved, no expiry");
   assert.deepEqual(
-    L.EXPIRY_OPTIONS.map((o) => W.expiryWord(o[1], o[2])),
+    L.EXPIRY_OPTIONS().map((o) => W.expiryWord(o[1], o[2])),
     ["48 hours from now", "7 days from now", "No expiry"],
   );
   assert.equal(W.noHandleWords("phone"), "Add a phone number or a name.");
@@ -124,8 +127,8 @@ test("R3 a pre-approval: its head, its expiry buttons and the refusal that names
 test("Assistant 4: each chat row's name; the blocked contact's line", () => {
   assert.equal(W.openChatName("Mara", "Telegram"), "Open chat with Mara on Telegram");
   assert.equal(W.openChatName("You", "iMessage", true), "Open your chat on iMessage");
-  assert.equal(W.NO_CHAT, "No chat to open");
-  assert.equal(W.PEOPLE_HINT, "A name here only labels them in this group. It does not let them message your assistant one to one.");
+  assert.equal(W.NO_CHAT(), "No chat to open");
+  assert.equal(W.PEOPLE_HINT(), "A name here only labels them in this group. It does not let them message your assistant one to one.");
 });
 
 test("Assistant 3: who a handle in a group is, in the spec's order (the one whoIs, the chat's)", () => {
@@ -146,7 +149,7 @@ test("R3 Access: one segmented control over a real table; the phone shows seven 
   assert.match(access, /<SegmentedControl/, "one segmented control");
   assert.doesNotMatch(access, /role="radiogroup"/, "the three cards are gone");
   assert.match(access, /<table class="us-table acmt">/, "the UUX table, never the legacy .acmp (layout-lint's uux-legacy-container)");
-  assert.match(access, /<caption class="u-sr">\{CMP_CAPTION\}<\/caption>/);
+  assert.match(access, /<caption class="u-sr">\{CMP_CAPTION\(\)\}<\/caption>/);
   assert.match(access, /scope="col"/);
   assert.match(access, /scope="row"/);
   assert.match(access, /, chosen/);
@@ -177,14 +180,14 @@ test("R3 Where it runs: a native select in three groups, Manage in Places after 
   assert.match(where, /PLACES_WORDS\.none/);
   assert.match(where, /openSystem\("Places"\)/, "Manage in Places opens Places, as shipped");
   assert.doesNotMatch(where, /role="radiogroup"/);
-  assert.equal(L.targetGroups([{ id: "e2b", name: "E2B" }], [{ id: "n1", name: "Mac", microvm: { available: true } }]).map((g) => g.name).join(", "), "Sandbox providers, Isolated VMs on machines, Machines (direct)");
+  assert.equal(L.targetGroups([{ id: "e2b", name: "E2B", kind: "integrated", plugin: "e2b.dev" }], [{ id: "n1", name: "Mac", microvm: { available: true } }]).map((g) => g.name).join(", "), "Sandbox providers, Isolated VMs on machines, Machines (direct)");
   // The locked glossary reaches the select's groups and each place's line too.
-  for (const g of L.targetGroups([{ id: "e2b", name: "E2B" }], [{ id: "n1", name: "Mac", microvm: { available: true } }])) for (const w of [g.name, ...g.items.map((t) => t.sub)]) assert.doesNotMatch(w, /\bnodes?\b/i, w);
+  for (const g of L.targetGroups([{ id: "e2b", name: "E2B", kind: "integrated", plugin: "e2b.dev" }], [{ id: "n1", name: "Mac", microvm: { available: true } }])) for (const w of [g.name, ...g.items.map((t) => t.sub)]) assert.doesNotMatch(w, /\bnodes?\b/i, w);
 });
 
 test("R3 a request: every shipped control, in order, with one filled button", () => {
   const req = fn(REQUESTS, "function Request(");
-  const order = ["Could be {preName(matched()!)}.", "You pre-approved them by name only.", "Yes gives them", "From {kindOf(props.r)}", "kind not given", "If yes, runs on", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
+  const order = ["Could be ${preName(matched()!)}.", "You pre-approved them by name only.", "Yes gives them", "The place chosen for them", "From ${kindOf(props.r)}", "kind not given", "If yes, runs on", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
   let at = 0;
   for (const word of order) {
     const i = req.indexOf(word, at);
@@ -361,7 +364,8 @@ test("R3 Approved: the filter is the list's first row, then You, Trusted, Read o
   assert.match(list, /All channels/);
   assert.match(list, /label=\{`Channel: /);
   assert.ok(list.indexOf("<Menu") < list.indexOf("GROUPS"), "the filter comes first");
-  assert.match(APPROVED, /\["owner", "You"\],\s*\["trusted", "Trusted"\],\s*\["read_only", "Read only"\],\s*\["custom", "Fine-tuned"\],\s*\["blocked", "Blocked"\]/);
+  assert.match(APPROVED, /\["owner", "assistant\.w\.you"\],\s*\["trusted", "assistant\.tier\.trusted"\],\s*\["read_only", "assistant\.tier\.readOnly"\],\s*\["custom", "assistant\.tier\.tuned"\],\s*\["blocked", "assistant\.tier\.blocked"\]/);
+  assert.deepEqual(["w.you", "tier.trusted", "tier.readOnly", "tier.tuned", "tier.blocked"].map((k) => englishWords().get(`assistant.${k}`)), ["You", "Trusted", "Read only", "Fine-tuned", "Blocked"]);
 });
 
 test("R3 + Assistant 4: a contact's page draws the facts, Open chat on every channel, then Settings | Chat; Block sits beside Remove", () => {
@@ -377,7 +381,7 @@ test("R3 + Assistant 4: a contact's page draws the facts, Open chat on every cha
   assert.match(c, /openChatName\(nameOf\(props\.c\), ctx\.label\(channel\(\)\), owner\(\)\)/);
   assert.match(c, /onClick=\{\(\) => openChat\(channel\(\), id\(\)\)\}/, "every channel opens its chat, with or without messages");
   assert.match(c, /Open chat\s*<Ic i="i-chev"/);
-  assert.match(c, /fallback=\{<p class="aq anochat">\{NO_CHAT\}<\/p>\}/, "a blocked contact has no chat to open");
+  assert.match(c, /fallback=\{<p class="aq anochat">\{NO_CHAT\(\)\}<\/p>\}/, "a blocked contact has no chat to open");
   // Nothing floats above Settings | Chat: Block is in the row with Remove, under Changes.
   const seg = c.indexOf('<div class="ads aviewh">');
   assert.ok(seg > 0);
@@ -432,7 +436,7 @@ test("Assistant 3: a name renamed in place; the owner never", () => {
 
 test("Assistant 3: a group's People, named only where the hub takes member_names (G44)", () => {
   const people = fn(APPROVED, "function People(");
-  assert.match(people, /\{PEOPLE_HINT\}/);
+  assert.match(people, /\{PEOPLE_HINT\(\)\}/);
   assert.match(people, /namesMembers\(props\.c\)/, "gated on the hub's field");
   assert.match(people, /member_names: names/);
   assert.match(people, /memberShown\(/, "whoIs, and a provider's id never shown (memberShown, chat/parts.ts)");

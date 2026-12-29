@@ -24,13 +24,15 @@ import { brandMarkTables, brandsFor } from "./brands";
 import { markOn } from "./markInk";
 import { iconWords, type ViewOwnIcon } from "./model";
 import { ViewIcon, seedOwnMarks } from "./ViewIcon";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 import "./icon-choice.css";
 
 type Tab = "icons" | "brands" | "custom";
 const TABS: ReadonlyArray<{ value: Tab; name: string }> = [
-  { value: "icons", name: "Icons" },
-  { value: "brands", name: "Brands" },
-  { value: "custom", name: "Custom" },
+  { value: "icons", get name() { return t("views.icon.icons"); } },
+  { value: "brands", get name() { return t("views.icon.brands"); } },
+  { value: "custom", get name() { return t("views.icon.custom"); } },
 ];
 const tabOf = (own: ViewOwnIcon | null): Tab => (!own ? "icons" : own.kind === "brand" ? "brands" : "custom");
 
@@ -108,19 +110,19 @@ function Brands(props: { icon: string; chosen: string | null; onPick: (slug: str
   };
   return (
     <>
-      <Search value={typed()} onInput={find} label="Find a brand" controls="vw-brands" />
+      <Search value={typed()} onInput={find} label={t("views.icon.findABrand")} controls="vw-brands" />
       <div class="vw-brands" id="vw-brands" ref={(el) => (box = el)}>
-        <Show when={found().length} fallback={<p class="vw-quiet">No brands found</p>}>
-          <Choices label="Brands" choices={found()} chosen={props.chosen} onPick={props.onPick} />
+        <Show when={found().length} fallback={<p class="vw-quiet">{t("views.icon.noBrandsFound")}</p>}>
+          <Choices label={t("views.icon.brands")} choices={found()} chosen={props.chosen} onPick={props.onPick} />
         </Show>
       </div>
     </>
   );
 }
 
-const NOT_READ = "That SVG can't be used as an icon. Use one of plain shapes, or a picture.";
-const TOO_LONG = `Use an SVG under ${PLUGIN_ICON_MOST / 1024} KB, or a picture.`;
-const NOT_SENT = "That picture didn't upload. Try again.";
+const notRead = () => t("views.icon.notRead");
+const tooLong = () => t("views.icon.tooLong", { n: String(PLUGIN_ICON_MOST / 1024) });
+const notSent = () => t("views.icon.notSent");
 
 /**
  * The choice: the stroke (`icon`), or one of the View's own (`own`) in its place. Taking a stroke lets `own` go. `onBusy`
@@ -155,16 +157,16 @@ export function IconChoice(props: { icon: string; own: ViewOwnIcon | null; onIco
     const late = () => mine !== turn;
     setWhy("");
     if (f.type === "image/svg+xml" || /\.svg$/i.test(f.name)) {
-      if (f.size >= PLUGIN_ICON_MOST) return refuse(TOO_LONG);
+      if (f.size >= PLUGIN_ICON_MOST) return refuse(tooLong());
       busy(true);
       const def = parsePluginIcon((await f.text().catch(() => "")).trim());
       if (late()) return;
       busy(false);
-      if (!def) return refuse(NOT_READ);
+      if (!def) return refuse(notRead());
       const svg = pluginIconSvg(def);
       // Plain text alone, as the hub reads it: a space of another kind between two numbers is refused there.
-      if (/[^\x20-\x7e\t\r\n]/.test(svg)) return refuse(NOT_READ);
-      return svg.length >= PLUGIN_ICON_MOST ? refuse(TOO_LONG) : props.onOwn({ kind: "svg", svg });
+      if (/[^\x20-\x7e\t\r\n]/.test(svg)) return refuse(notRead());
+      return svg.length >= PLUGIN_ICON_MOST ? refuse(tooLong()) : props.onOwn({ kind: "svg", svg });
     }
     busy(true);
     try {
@@ -173,25 +175,25 @@ export function IconChoice(props: { icon: string; own: ViewOwnIcon | null; onIco
       if (late()) return;
       if (!kept.ok) return refuse(kept.reason);
       const at = str((kept.output as Row).at);
-      if (!at) return refuse(NOT_SENT);
+      if (!at) return refuse(notSent());
       // Drawn from what was sent: the hub is not asked for it again.
       const type = detectPictureMediaType(prepared.data);
       if (type) seedPicture(at, type, prepared.data);
       props.onOwn({ kind: "picture", at });
     } catch (e) {
-      if (!late()) refuse(e instanceof Error ? e.message : NOT_SENT);
+      if (!late()) refuse(e instanceof Error ? e.message : notSent());
     } finally {
       if (!late()) busy(false);
     }
   };
   return (
     <fieldset class="vw-icons vw-choice">
-      <legend>Icon</legend>
-      <Seg label="Kind of icon" value={tab()} options={TABS} onChange={(t) => (setTab(t), setWhy(""))} class="vw-choice-seg" />
+      <legend>{t("views.icon.icon")}</legend>
+      <Seg label={t("views.icon.kindOfIcon")} value={tab()} options={TABS} onChange={(t) => (setTab(t), setWhy(""))} class="vw-choice-seg" />
       {/* One height for all three, so the switch over it and the sheet's foot stay where they are. */}
       <div class="vw-choice-b">
         <Show when={tab() === "icons"}>
-          <Choices label="Icons" choices={STROKES} chosen={props.own ? null : props.icon} onPick={(name) => choose(() => props.onIcon(name))} />
+          <Choices label={t("views.icon.icons")} choices={STROKES} chosen={props.own ? null : props.icon} onPick={(name) => choose(() => props.onIcon(name))} />
         </Show>
         <Show when={tab() === "brands"}>
           <Brands icon={props.icon} chosen={brand()} onPick={(slug) => choose(() => props.onOwn({ kind: "brand", brand: slug }))} />
@@ -203,11 +205,11 @@ export function IconChoice(props: { icon: string; own: ViewOwnIcon | null; onIco
             </span>
             <span class="vw-own-a">
               <Btn icon="i-upl" disabled={sending()} aria-busy={sending() ? "true" : undefined} onClick={() => file?.click()}>
-                {sending() ? "Uploading" : ownFile() ? "Replace" : "Upload"}
+                {sending() ? t("views.icon.uploading") : ownFile() ? t("views.icon.replace") : t("views.icon.upload")}
               </Btn>
               <Show when={ownFile()}>
                 <Btn kind="quiet" onClick={() => choose(() => props.onOwn(null))}>
-                  Remove
+                  {t("views.icon.remove")}
                 </Btn>
               </Show>
             </span>

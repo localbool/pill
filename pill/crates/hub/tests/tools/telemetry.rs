@@ -216,11 +216,24 @@ const VAULT_MARKS: &str = "client/app/src/settings/vaultMarks.tsx";
 /// of the icons a saved key is shown with, by the first word of its name.
 const VAULT_NAMED_ALSO: &str = "\nconst named_also = [\"resend\", \"sentry\", \"posthog\", \"datadog\", \"airtable\", \"asana\", \"clickup\", \"zoom\", \"firebase\", \"netlify\", \"launchdarkly\", \"mixpanel\", \"amplitude\", \"replicate\", \"dropbox\", \"trello\", \"miro\", \"canva\", \"zendesk\", \"klaviyo\", \"splunk\", \"honeycomb\", \"buildkite\", \"circleci\", \"openbao\"] as const;\n";
 
+/// The public v1.0.1 release's manifest, frozen as it was signed (its
+/// provenance is checked against these bytes), whose changelog may name the
+/// catalog's PostHog entry: in the two phrases that say its sign-in is back.
+const V1_0_1_MANIFEST: &str = "crates/release/tests/fixtures/sigstore/v1.0.1.manifest.json";
+
+/// Those phrases, exactly (lowercase, as the scan compares): the summary's,
+/// then its highlight's.
+const V1_0_1_NOTES: &[&str] = &[
+    "plus one-click browser sign-in for posthog, datadog, neon, todoist, stripe, linear, sentry, and supabase, plain-english permission levels",
+    "restores posthog (including its read-only permission level), datadog, neon, todoist, and stripe with hosted browser sign-in",
+];
+
 /// What a source file's scan passes over: in Codex's harness file, the line
 /// that switches its remote feature gates off; in the node's action labels,
 /// the line that spells the name of PostHog's catalog entry; in the Vault's
-/// brand marks, the line that lists the services known by name alone; and
-/// nothing else. Elsewhere, nothing.
+/// brand marks, the line that lists the services known by name alone; in the
+/// v1.0.1 release's manifest, its changelog's two phrases on PostHog's
+/// sign-in; and nothing else. Elsewhere, nothing.
 fn passed_over(rel: &Path) -> Vec<String> {
     if rel == Path::new(CODEX_HARNESS) {
         vec![CODEX_GATES_OFF.to_owned()]
@@ -228,6 +241,8 @@ fn passed_over(rel: &Path) -> Vec<String> {
         vec![POSTHOG_LABEL.to_owned()]
     } else if rel == Path::new(VAULT_MARKS) {
         vec![VAULT_NAMED_ALSO.to_owned()]
+    } else if rel == Path::new(V1_0_1_MANIFEST) {
+        V1_0_1_NOTES.iter().map(|phrase| (*phrase).to_owned()).collect()
     } else {
         Vec::new()
     }
@@ -511,6 +526,56 @@ fn only_the_vault_s_marks_list_posthog_and_mixpanel_as_services() {
     let text = std::fs::read_to_string(pill().join(VAULT_MARKS)).unwrap();
     assert_eq!(text.to_ascii_lowercase().matches(VAULT_NAMED_ALSO).count(), 1, "NAMED_ALSO changed: copy its line to VAULT_NAMED_ALSO, or drop this once it names neither");
     assert!(named(&text, &banned, &passed_over(marks)).is_empty());
+}
+
+/// The v1.0.1 release's manifest may name PostHog in its changelog's two
+/// exact phrases, and in no other way; no other file, another release's
+/// manifest included, may hold them.
+#[test]
+fn only_the_v1_0_1_manifest_s_changelog_names_posthog_s_sign_in() {
+    let banned = source_banned();
+    let manifest = Path::new(V1_0_1_MANIFEST);
+    for phrase in V1_0_1_NOTES {
+        assert!(named(phrase, &banned, &passed_over(manifest)).is_empty(), "its changelog's phrase: {phrase}");
+        for (still, vendor) in [
+            ("{\"notes\":\"Set up PostHog from Settings\"}", "posthog"),
+            ("Restores PostHog", "posthog"),
+            ("one-click browser sign-in for PostHog", "posthog"),
+            ("import posthog from \"posthog-js\";", "posthog-js"),
+            ("posthog_rs::capture(event)", "posthog_rs"),
+            ("posthog.init(key, { api_host: host })", "posthog.init("),
+            ("{\"url\":\"https://us.i.posthog.com/capture/\"}", "posthog.com"),
+            ("mixpanel.track(\"signup\")", "mixpanel.track("),
+            ("{\"notes\":\"Statsig\"}", "statsig"),
+        ] {
+            // Alone, and right after the phrase itself.
+            for text in [still.to_owned(), format!("{phrase}{still}")] {
+                let hits = named(&text, &banned, &passed_over(manifest));
+                assert!(hits.iter().any(|hit| hit == vendor), "found even in the v1.0.1 manifest: {text}: {hits:?}");
+            }
+        }
+        // The phrase worded any other way is not that phrase.
+        let reworded = phrase.replace("neon, ", "");
+        assert_eq!(named(&reworded, &banned, &passed_over(manifest)), ["posthog"], "{reworded}");
+        for elsewhere in [
+            "crates/release/tests/fixtures/sigstore/v1.0.2.manifest.json",
+            "crates/release/tests/fixtures/v1.0.1.manifest.json",
+            "crates/release/src/v1.0.1.manifest.json",
+            "v1.0.1.manifest.json",
+            NODE_ACTION_LABELS,
+            VAULT_MARKS,
+            CODEX_HARNESS,
+        ] {
+            assert_eq!(named(phrase, &banned, &passed_over(Path::new(elsewhere))), ["posthog"], "found outside the v1.0.1 manifest: {elsewhere}");
+        }
+    }
+    // The real file holds each phrase once, and nothing else of the vendor.
+    let text = std::fs::read_to_string(pill().join(V1_0_1_MANIFEST)).unwrap();
+    let lower = text.to_ascii_lowercase();
+    for phrase in V1_0_1_NOTES {
+        assert_eq!(lower.matches(phrase).count(), 1, "in its notes: {phrase}");
+    }
+    assert!(named(&text, &banned, &passed_over(manifest)).is_empty());
 }
 
 fn harness(name: &str) -> serde_json::Value {

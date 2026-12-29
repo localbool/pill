@@ -5,9 +5,12 @@
 // made (`sealed`) is never one a member keeps or adds here. Pure: no page, no sync.
 
 import type { Row } from "@pill/sync";
+import { lastSince } from "./since";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+import { awaySaid } from "./placesWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 /** What a remote command's standing approval names as its gate, before its machine and where it holds. */
 export const REMOTE_GATE = "job.remote";
@@ -72,7 +75,7 @@ export function remoteRuleHit(rule: Row, machines: readonly Row[], projects: rea
   if (!r) return null;
   const machine = machines.find((n) => str(n.id) === r.node);
   if (!machine) return null;
-  return { name: `Remote commands on ${str(machine.name) || "Remote machine"}`, second: remotePlaceName(r.place, projects), node: r.node, outside: r.place === OUTSIDE };
+  return { name: t("fleet.remoteCommands.remoteCommands", { name: str(machine.name) || t("fleet.remoteCommands.remoteMachine") }), second: remotePlaceName(r.place, projects), node: r.node, outside: r.place === OUTSIDE };
 }
 
 /** The active standing approvals for remote commands, every machine's or one's (`node`), oldest first as the rules come. */
@@ -95,7 +98,7 @@ export function remoteThreadsSaidBy(ask: () => boolean): void {
 /** Whether a machine's switch covers threads as well as commands on this hub. */
 export const remoteThreads = (): boolean => threadsToo();
 /** What a machine's switch, and the ask for it, allows or turns off: never threads on a hub that would not hold them back. */
-export const remoteWhat = (): string => (threadsToo() ? "remote commands and threads" : "remote commands");
+export const remoteWhat = (): string => (threadsToo() ? t("fleet.remoteCommands.remoteCommandsThreads") : t("fleet.remoteCommands.remoteCommands2"));
 
 /**
  * Whether a machine takes remote commands (and threads, `remoteThreads`), as its row says. One that says nothing is off:
@@ -107,41 +110,43 @@ export const remoteCommandsOn = (n: Row | null | undefined): boolean => n?.remot
 export interface RemoteFacts {
   on: boolean;
   /** Whether threads at other places may work there: On or Off. */
-  remote: "On" | "Off";
+  remote: string;
   /** How many standing approvals it keeps (approvals outlive Off, so they stay countable and revocable). */
   approvals: number;
   /** The same count in words, for a line with no column name: "2 approvals", "No approvals". */
   approvalWords: string;
   online: boolean;
-  connection: "Online" | "Offline";
+  /** "Online", else why it is away, as its row on Places says it ("Offline", "Updating"). */
+  connection: string;
 }
 
 /** A machine's remote commands, fact by fact, as the list's columns and a machine's page say them. */
-export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number): RemoteFacts {
+export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number, away?: string): RemoteFacts {
   const on = remoteCommandsOn(n);
   const approvals = Math.max(0, ruleCount);
-  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : "Offline" };
+  return { on, remote: on ? t("fleet.notificationsModel.on") : t("fleet.placesWords.off"), approvals, approvalWords: approvals ? t(approvals === 1 ? "fleet.remoteCommands.approvals.one" : "fleet.remoteCommands.approvals.many", { n: approvals }) : t("fleet.remoteCommands.noApprovals"), online, connection: online ? t("fleet.remoteCommands.online") : awaySaid(away) };
 }
 
 /** The row "Remote commands" on Places: on how many machines they are on, or Off. */
 export function remoteCommandsSummary(nodes: readonly Row[]): string {
   const on = nodes.filter(remoteCommandsOn).length;
-  return on ? `On ${plural(on, "machine")}` : "Off";
+  return on ? t(on === 1 ? "fleet.remoteCommands.machines.one" : "fleet.remoteCommands.machines.many", { n: on }) : t("fleet.placesWords.off");
 }
 
 /** Where an approval holds, by name: a project's, "Outside projects" for `-`, never an id. */
 export function remotePlaceName(place: string, projects: readonly Row[]): string {
-  if (place === OUTSIDE) return "Outside projects";
-  return str(projects.find((p) => str(p.id) === place)?.name) || "Removed project";
+  if (place === OUTSIDE) return t("fleet.remoteCommands.outsideProjects");
+  return str(projects.find((p) => str(p.id) === place)?.name) || t("fleet.remoteCommands.removedProject");
 }
 
 /**
  * How much an approval was used, as two facts drawn apart: its runs ("3 runs", or "Unused"), and when it last ran
- * (`ago`, already said: "2 h ago"), null when it never has.
+ * (`ago`: "2 h ago"), null when it never has. A date beside the runs is "last 13 Dec": alone, "3 runs" and "13 Dec"
+ * would read as three runs on that day.
  */
-export function ruleUse(uses: number, ago?: string | null): { runs: string; ago: string | null } {
-  if (!(uses > 0)) return { runs: "Unused", ago: null };
-  return { runs: plural(uses, "run"), ago: ago || null };
+export function ruleUse(uses: number, lastUsed: number | null, now: number): { runs: string; ago: string | null } {
+  if (!(uses > 0)) return { runs: t("fleet.remoteCommands.unused"), ago: null };
+  return { runs: t(uses === 1 ? "fleet.remoteCommands.runs.one" : "fleet.remoteCommands.runs.many", { n: String(uses) }), ago: (lastUsed && lastSince(lastUsed, now)) || null };
 }
 
 /**
@@ -151,8 +156,8 @@ export function ruleUse(uses: number, ago?: string | null): { runs: string; ago:
 export function approvalOptions(projects: readonly Row[], kept: readonly RemoteRule[]): Array<{ value: string; name: string }> {
   const have = new Set(kept.map((r) => r.place));
   const live = projects.filter((p) => str(p.state) !== "archived" && str(p.id) && !have.has(str(p.id)));
-  const out = live.map((p) => ({ value: str(p.id), name: str(p.name) || "Untitled project" }));
-  if (!have.has(OUTSIDE)) out.push({ value: OUTSIDE, name: "Outside projects" });
+  const out = live.map((p) => ({ value: str(p.id), name: str(p.name) || t("fleet.remoteCommands.untitledProject") }));
+  if (!have.has(OUTSIDE)) out.push({ value: OUTSIDE, name: t("fleet.remoteCommands.outsideProjects") });
   return out;
 }
 

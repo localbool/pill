@@ -5,7 +5,7 @@
 
 import type { Row } from "@pill/sync";
 import { PROJECT_TABS, SYSTEM_TABS } from "./tabs";
-import { APPLICATIONS, agentsDrawn, generalDrawn, wordsFound } from "./find";
+import { APPLICATIONS, LANGUAGE, agentsDrawn, generalDrawn, wordsFound } from "./find";
 import type { PageFind } from "./find";
 import { AGENTS_ADVANCED_FINDS, CHECK_IN_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
 import { CATEGORIES, buildCatalog, withoutStaged } from "./integrations/catalog";
@@ -24,7 +24,7 @@ const onTab = (list: Row[], tab: string) => list.filter((s) => str(s.scope) !== 
  */
 const FINDS: Record<string, string[]> = {
   // System and Memory are General's and Memory's pages now: each is found by its area's own index (`areas`).
-  Harnesses: ["Harnesses", "Accounts", "Claude Code", "Codex", "OpenCode", "Gemini", "Antigravity", "Muse Code", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add a provider", "Models", "Refresh models"],
+  Harnesses: ["Harnesses", "Accounts", "Claude", "ChatGPT", "OpenCode", "Gemini", "Antigravity", "Muse", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add provider", "Add a provider", "Models", "Refresh models"],
   Dictation: ["Dictation", "Transcription", "Cleanup", "Vocabulary", "Read aloud", "Voice"],
   Places: ["Hub", "Machines", "Cloud sandboxes", "Updates", "How screens reach the hub", "Where new runs start"],
   // Integrations (spec 2): the area, Add custom plugin, each category and each built-in, from the bundled catalog; one
@@ -34,6 +34,8 @@ const FINDS: Record<string, string[]> = {
   Assistant: ["Runs on"],
   Devices: ["Devices", "Pair a device"],
 };
+/** The names some harnesses went by before: typed, each still finds its line. */
+const FORMERLY: Readonly<Record<string, string>> = { Claude: "Claude Code", ChatGPT: "Codex", Muse: "Muse Code" };
 const PROJECT_FINDS: Record<string, string[]> = {
   Project: ["Name", "Description", "Icon", "Stuck if silent for", "Hive check-in", "Memory", "Filter out by default", "Memory interests", "Wiki review", "Integrations", "Add integration with agent", "Pause", "Stop", "Archive"],
   Places: ["Places", "Isolated VM", "Cloud sandbox"],
@@ -54,12 +56,14 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
  * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `appearance`: whether it draws the
  * mode's row: not where the hub has an Appearance area. `appimage`: whether it draws "Applications"
- * (Pill's own AppImage alone).
+ * (Pill's own AppImage alone). `language`: the Language row's name as it is drawn, null where it is not.
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean; appimage?: boolean } = {}): PageFind[] {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean; appimage?: boolean; language?: string | null } = {}): PageFind[] {
   const d = generalDrawn(list);
   const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
+  // In every language it may be looked for in: someone who cannot read this page looks in their own.
+  if (opts.language) out.push({ name: opts.language, key: LANGUAGE, words: "language locale 语言 語言 english chinese 中文 简体 繁體 简体中文 繁體中文 yuyan", path: [] });
   out.push({ name: "Assistant name", words: "assistant name", path: [] });
   if (d.assistantPicture) out.push({ name: "Assistant picture", words: "assistant picture photo avatar profile image", path: [] });
   if (d.mergeDrafts) out.push({ name: "Merge drafts", words: "merge drafts to send one ask", path: [] });
@@ -159,7 +163,7 @@ export function findSettings(query: string, project: boolean, list: Row[] = [], 
   for (const a of areas) for (const e of a.entries) add("system", a.tab, e.name, e.words, { area: a.area, path: e.path });
   if (project) for (const t of PROJECT_FOUND) add("project", t, t);
   const offered = (n: string) => !UNFOUND.test(n) && !MOVED.has(n) && (showDefaultTarget || !DEFAULT_TARGET.test(n));
-  for (const t of tabs.filter((t) => !byArea.has(t))) for (const w of [...(FINDS[t] ?? []), ...onTab(list, t).map((s) => str(s.name))].filter(offered)) add("system", t, w);
+  for (const t of tabs.filter((t) => !byArea.has(t))) for (const w of [...(FINDS[t] ?? []), ...onTab(list, t).map((s) => str(s.name))].filter(offered)) add("system", t, w, FORMERLY[w]);
   if (project) for (const t of PROJECT_FOUND) for (const w of PROJECT_FINDS[t] ?? []) add("project", t, w);
   return out;
 }

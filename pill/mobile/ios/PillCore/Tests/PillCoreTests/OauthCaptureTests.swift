@@ -42,10 +42,10 @@ private func assertRefusal(_ response: String, file: StaticString = #filePath, l
         XCTAssertFalse(response.contains("Allow:"), file: file, line: line)
         XCTAssertTrue(body.contains("<title>Sign-in failed</title>"), file: file, line: line)
         XCTAssertTrue(body.contains("<h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p>"), file: file, line: line)
-        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#), file: file, line: line)
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"#), file: file, line: line)
     }
     for header in [
-        "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: \(body.utf8.count)",
     ] {
         XCTAssertTrue(head.contains(header), header, file: file, line: line)
@@ -128,7 +128,7 @@ final class OauthCaptureRulesTests: XCTestCase {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: \(body.utf8.count)",
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ] {
             XCTAssertTrue(head.contains(header), header)
         }
@@ -139,7 +139,7 @@ final class OauthCaptureRulesTests: XCTestCase {
         XCTAssertFalse(body.contains("style=") || body.contains("onload"))
         XCTAssertEqual(try pinned("style", in: body), OauthHTTP.pageStyleSha256)
         XCTAssertEqual(try pinned("script", in: body), OauthHTTP.scrubUrlScriptSha256)
-        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"#))
+        XCTAssertTrue(body.hasSuffix(#"</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"#))
     }
 
     /// The SHA-256 of what the page's one `tag` holds, in base64, as the policy pins it: a browser drops any that differs.
@@ -199,6 +199,45 @@ final class OauthCaptureRulesTests: XCTestCase {
         }
         for link in ["pill://oauth-done", "pill://oauth-done/", "Pill://OAuth-Callback?code=1"] { XCTAssertTrue(OauthLink.isReturn(link), link) }
         for link in ["pill://inbox", "pill://oauth", "pill://oauth-done2", "pill://thread/oauth-done", "pill://oauth-callbac\u{212A}"] { XCTAssertFalse(OauthLink.isReturn(link), link) }
+    }
+
+    func testTheAppsOwnPageIsAReturnAtItsExactAddress() {
+        let page = OauthLink.appCallback
+        XCTAssertEqual(page, "https://app.pill.link/oauth/callback")
+        // As it came: nothing decoded, `iss` with it.
+        let query = "code=a%2Fb&state=s&iss=https%3A%2F%2Fauth.example.com"
+        XCTAssertEqual(OauthLink.returned("\(page)?\(query)", state: "s"), query)
+        XCTAssertEqual(OauthLink.returned("HTTPS://App.Pill.Link/oauth/callback?error=access_denied&state=s#_=_", state: "s"), "error=access_denied&state=s")
+        for link in ["\(page)?code=1&state=t", "\(page)?code=1", "\(page)?code=1&state=s&state=s", page, "\(page)/?code=1&state=s", "https://app.pill.link/OAuth/callback?code=1&state=s",
+                     "https://app.pill.link:8443/oauth/callback?code=1&state=s", "https://u@app.pill.link/oauth/callback?code=1&state=s", "http://app.pill.link/oauth/callback?code=1&state=s",
+                     "https://app.pill.link.evil.example/oauth/callback?code=1&state=s", "https://pill.link/oauth/callback?code=1&state=s", "https://app.pill.link/x/oauth/callback?code=1&state=s"] {
+            XCTAssertNil(OauthLink.returned(link, state: "s"), link)
+        }
+        // That very address alone is a return, never the page's link: no other host, port or path.
+        for link in [page, "\(page)?code=1&state=s", "\(page)#x", "HTTPS://APP.PILL.LINK/oauth/callback?code=1"] { XCTAssertTrue(OauthLink.isReturn(link), link) }
+        for link in ["https://pill.link/pair/x", "https://app.pill.link/threads/1", "https://app.pill.link/oauth", "\(page)/?code=1", "https://app.pill.link:8443/oauth/callback?code=1",
+                     "https://app.pill.link.evil.example/oauth/callback?code=1", "https://app.pill.link/x/oauth/callback?code=1", "https://app.pill.link/OAUTH/CALLBACK?code=1",
+                     "http://app.pill.link/oauth/callback?code=1"] { XCTAssertFalse(OauthLink.isReturn(link), link) }
+        // One begun in the browser goes back there whole; a scheme's never does.
+        XCTAssertEqual(OauthLink.browsers("\(page)?\(query)"), "\(page)?\(query)")
+        for link in [page, "\(page)?", "\(page)/?code=1", "pill://oauth-callback?code=1&state=s", "https://evil.example/oauth/callback?code=1"] { XCTAssertNil(OauthLink.browsers(link), link) }
+    }
+
+    func testAPageIOSNeverShowedIsNoCancel() {
+        let domain = "com.apple.AuthenticationServices.WebAuthenticationSession"
+        let isClosed = { (domain: String, code: Int, info: [String: Any]) in
+            OauthLink.isClosed(NSError(domain: domain, code: code, userInfo: info), domain: "com.apple.AuthenticationServices.WebAuthenticationSession", cancelled: 1)
+        }
+        // The person closed it: the code alone.
+        XCTAssertTrue(isClosed(domain, 1, [:]))
+        XCTAssertTrue(isClosed(domain, 1, [NSLocalizedFailureReasonErrorKey: ""]))
+        XCTAssertTrue(isClosed(domain, 1, [NSLocalizedDescriptionKey: "The operation couldn’t be completed."]))
+        // The same code with a reason: the app is not the address's own, so the page never came up.
+        XCTAssertFalse(isClosed(domain, 1, [NSLocalizedFailureReasonErrorKey: "Application with identifier dev.pill.app is not associated with domain app.pill.link."]))
+        // Any other end is a failure too.
+        XCTAssertFalse(isClosed(domain, 2, [:]))
+        XCTAssertFalse(isClosed("NSURLErrorDomain", 1, [:]))
+        XCTAssertFalse(OauthLink.isClosed(nil, domain: domain, cancelled: 1))
     }
 }
 

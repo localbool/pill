@@ -1,10 +1,10 @@
 // The sidebar's header fits its column at every width the column takes near its narrowest, and on a wide window at the
 // wider ones up to the widest a drag goes (the responsive defaults among them), for a mouse and a finger, in Dark and
-// Light, on a desktop and a tablet, with nowhere back to go (no Back drawn) and with somewhere (the one Back drawn): the
-// lockup (or, where it does not fit, the buddy alone), Back at every width, Search and New thread all end inside the
+// Light, on a desktop and a tablet, with screens behind it (no Back is drawn for them: the way up is each screen's trail):
+// the lockup (or, where it does not fit, the buddy alone), Search and New thread all end inside the
 // column, before a finger's strip and the main pane, each wholly its own to a pointer, and the main pane's first control
 // beside them (the Board's, at the main pane's very edge) wholly its own too. The row never moves as the lockup gives
-// way. There is no Forward button, and no count beside search (#45478): the header draws none even while Personal & Home
+// way. There is no Back and no Forward button, and no count beside search (#45478): the header draws none even while Personal & Home
 // has an open ask (the seeded "Which brunch place?").
 // Widths are swept by setting the column's `--col-w` directly: layout only, measured in the page. Real drags, clicks and
 // taps at the narrowest column follow.
@@ -31,8 +31,7 @@ const homeAsks = (hub) => {
 
 const SPLIT = `document.querySelector('.app.r27 > .sb-split')`;
 // New thread, or New discussion in a project: the header's last button.
-const NEW = `document.querySelector('.app.r27 > .sh > .tn:not([aria-label=Search]):not(.sh-back)')`;
-const BACK = `document.querySelector('.app.r27 > .sh > .sh-back')`;
+const NEW = `document.querySelector('.app.r27 > .sh > .tn:not([aria-label=Search])')`;
 // The count beside search that the header no longer draws (#45478): never anywhere in the header.
 const NP = `document.querySelector('.app.r27 > .sh .np')`;
 const BOARD_BTN = `document.querySelector('.app.r27 > .main .ab-bar button')`;
@@ -66,7 +65,6 @@ const SWEEP = (widths, coarse) => `(async () => {
     }
     return out;
   };
-  const drawn = (el) => !!el && el.getClientRects().length > 0;
   const rows = [];
   try {
     for (const w of ${J(widths)}) {
@@ -76,10 +74,8 @@ const SWEEP = (widths, coarse) => `(async () => {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const wmk = sh.querySelector(':scope > .wmk');
       const search = sh.querySelector(':scope > [aria-label=Search]');
-      const add = sh.querySelector(':scope > .tn:not([aria-label=Search]):not(.sh-back)');
+      const add = sh.querySelector(':scope > .tn:not([aria-label=Search])');
       const board = app.querySelector(':scope > .main .ab-bar button');
-      const back = sh.querySelector(':scope > .sh-back');
-      const history = [['Back', back]].filter(([, el]) => drawn(el));
       const svgs = [...wmk.querySelectorAll(':scope > svg')];
       const shown = svgs.map((s) => getComputedStyle(s).display !== 'none');
       const buddy = getComputedStyle(wmk, '::before');
@@ -92,12 +88,11 @@ const SWEEP = (widths, coarse) => `(async () => {
         split: box(app.querySelector(':scope > .sb-split')),
         sh: box(sh),
         room: sh.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
-        parts: [['lockup', wmk], ...history, ['Search', search], ['New thread', add]].map(([n, el]) => [n, box(el)]),
-        hasBack: !!back, back: drawn(back), backLabel: back ? back.getAttribute('aria-label') : null,
-        forward: !!sh.querySelector(':scope > .sh-nav, :scope [aria-label^=Forward]'),
+        parts: [['lockup', wmk], ['Search', search], ['New thread', add]].map(([n, el]) => [n, box(el)]),
+        history: !!sh.querySelector(':scope > .sh-nav, :scope [aria-label^=Forward], :scope [aria-label^=Back]'),
         shown,
         buddy: buddy.content === 'none' ? null : { width: parseFloat(buddy.width), height: parseFloat(buddy.height), image: buddy.backgroundImage.slice(0, 22) },
-        lost: { lockup: lost(wmk), ...Object.fromEntries(history.map(([n, el]) => [n, lost(el)])), Search: lost(search), 'New thread': lost(add), board: board ? lost(board) : null },
+        lost: { lockup: lost(wmk), Search: lost(search), 'New thread': lost(add), board: board ? lost(board) : null },
       });
     }
   } finally {
@@ -106,17 +101,13 @@ const SWEEP = (widths, coarse) => `(async () => {
   return { mode, rows };
 })()`;
 
-/**
- * The row's width below which the buddy stands for the lockup (sidebar-ux.css): the lockup, search and New thread, with
- * Back where there is somewhere to go; a mouse's buttons 32, a finger's 44.
- */
-const lockupNeed = (coarse, back) => (coarse ? [236, 288] : [212, 252])[back ? 1 : 0];
+/** The row's width below which the buddy stands for the lockup (sidebar-ux.css): a mouse's buttons 32, a finger's 44. */
+const lockupNeed = (coarse) => (coarse ? 236 : 212);
 
-/** Asserts every row of a sweep: see the file's header. `def`: the window's default column; `back`: somewhere to go. */
-function checkSweep(sweep, { coarse, def, what, back }) {
+/** Asserts every row of a sweep: see the file's header. `def`: the window's default column. */
+function checkSweep(sweep, { coarse, def, what }) {
   assert.equal(sweep.error, undefined, `${what}: ${sweep.error}`);
   const { mode, rows } = sweep;
-  what = `${what} ${back ? "with somewhere back to go" : "with nowhere back to go"}`;
   const at = (r) => `${what} ${mode}, column ${r.w}px`;
   const heights = new Set(rows.map((r) => Math.round(r.sh.height * 100)));
   const tops = new Set(rows.map((r) => Math.round(r.col.top * 100)));
@@ -136,15 +127,10 @@ function checkSweep(sweep, { coarse, def, what, back }) {
       assert.ok(b.right <= end + 0.5, `${where}: ${n} ends inside the column, by ${end} (${b.right}): ${J({ col: r.col, main: r.main, split: r.split })}`);
       prev = b.right;
     }
-    // No Forward button, ever; Back in the header exactly when there is somewhere to go.
-    assert.equal(r.forward, false, `${where}: no Forward button`);
-    assert.equal(r.hasBack, back, `${where}: Back ${back ? "in" : "out of"} the header`);
-    // Back at every width the column takes, under a mouse and a finger alike (sidebar-ux.css).
-    assert.equal(r.back, back, `${where}: Back drawn ${back ? "at every width" : "never"} (${r.room}px)`);
-    if (r.back) assert.match(r.backLabel, /^Back to \S/, `${where}: Back says where it goes`);
+    assert.equal(r.history, false, `${where}: no Back, no Forward button`);
     // One drawing: the mode's lockup, or the buddy alone at the lockup's height, and the buddy only where the lockup
-    // has no room (Back allowed for).
-    const need = lockupNeed(coarse, r.back);
+    // has no room.
+    const need = lockupNeed(coarse);
     assert.equal(!!r.buddy, r.room < need, `${where}: the buddy exactly where the lockup has no room (${r.room}px of ${need})`);
     if (r.buddy) {
       assert.deepEqual(r.shown, [false, false], `${where}: with the buddy, neither lockup drawing shows`);
@@ -158,15 +144,12 @@ function checkSweep(sweep, { coarse, def, what, back }) {
       assert.deepEqual(out.slice(0, 12), [], `${where}: points of ${n} reached something else (${out.length} in all)`);
     }
   }
-  // The full lockup wherever the row has room for it with Back beside it, and such widths swept.
-  const most = lockupNeed(coarse, true);
+  // The full lockup wherever the row has room for it, and such widths swept.
+  const most = lockupNeed(coarse);
   const wide = rows.filter((r) => r.room >= most);
-  assert.ok(wide.length >= 4, `${what} ${mode}: some column wide enough for the lockup with Back is swept`);
+  assert.ok(wide.length >= 4, `${what} ${mode}: some column wide enough for the lockup is swept`);
   assert.ok(wide.every((r) => !r.buddy), `${what} ${mode}: the lockup from ${most}px: ${J(wide.filter((r) => r.buddy).map((r) => r.w))}`);
-  // Back at the window's default column whenever there is somewhere to go.
-  const deflt = rows.filter((r) => r.w === def);
-  assert.equal(deflt.length, 1, `${what} ${mode}: the default column ${def}px swept`);
-  assert.equal(deflt[0].back, back, `${what} ${mode}: Back ${back ? "drawn" : "not drawn"} at the default ${def}px`);
+  assert.equal(rows.filter((r) => r.w === def).length, 1, `${what} ${mode}: the default column ${def}px swept`);
   // The narrowest column a drag gives is swept (each part inside it: the loop above).
   assert.ok(rows.some((r) => r.w === 180), `${what} ${mode}: the narrowest column, 180px, swept`);
   return rows;
@@ -179,9 +162,9 @@ async function coarsen(app) {
 const touch = (app, type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
 const mouse = (app, type, [x, y], buttons = 0) => app.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" && !buttons ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
 
-/** Keeps what each pointerdown and click reached: Back, New thread, the board's first button, the edge, or something else. */
+/** Keeps what each pointerdown and click reached: New thread, the board's first button, the edge, or something else. */
 const LOG = `(() => {
-  const names = [['.sh > .sh-back', 'back'], ['.sh > .tn:not([aria-label=Search]):not(.sh-back)', 'new'], ['.main .ab-bar button', 'board'], ['.sb-split', 'split']];
+  const names = [['.sh > .tn:not([aria-label=Search])', 'new'], ['.main .ab-bar button', 'board'], ['.sb-split', 'split']];
   const name = (t) => (t instanceof Element ? (names.find(([s]) => t.closest(s))?.[1] ?? t.tagName.toLowerCase() + '.' + t.className) : String(t));
   window.__hit = [];
   if (!window.__hitOn) for (const type of ['pointerdown', 'click']) document.addEventListener(type, (e) => window.__hit.push([type, name(e.target)]), { capture: true });
@@ -266,7 +249,7 @@ for (const [width, height, gap, def] of [[1440, 900, 0, 288], [834, 1194, 20, 23
     const pointer = coarse ? "coarse" : "fine";
     const wide = WIDE(width, gap);
     const span = wide.length ? ` and ${wide[0]} to ${wide.at(-1)}px` : "";
-    test(`${pointer} pointer at ${width}x${height}: the header fits the column from 180 to 260px${span}, with no count beside search even with a Personal & Home ask open, with and without Back, Dark and Light`, async (t) => {
+    test(`${pointer} pointer at ${width}x${height}: the header fits the column from 180 to 260px${span}, with no count beside search even with a Personal & Home ask open, Dark and Light`, async (t) => {
       const app = await openApp({ width, height, signal: t.signal });
       try {
         if (coarse) await coarsen(app);
@@ -285,45 +268,42 @@ for (const [width, height, gap, def] of [[1440, 900, 0, 288], [834, 1194, 20, 23
         await synced(app, askId, { kind: "ask" });
         assert.equal(await app.run(`!${NP}`), true, "no count beside search with Personal & Home's ask open");
         for (const mode of ["ink", "paper"]) {
-          for (const back of [false, true]) {
-            // A fresh load each time (its own address), so the session's stack starts at one: the board written over
-            // its entry leaves nowhere back to go; the board opened from Home leaves Home behind it.
-            await app.send("Page.navigate", { url: `${base}?${mode === "paper" ? "mode=paper&" : ""}h=${++load}#/` });
-            await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
-            await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "board" } }${back ? "" : ", { replace: true }"})`);
-            await app.until(`!!${SPLIT} && !!${NEW} && !!${BOARD_BTN} && !!${BACK} === ${back}`, 20_000);
-            await synced(app, askId, { kind: "ask" });
-            assert.equal(await app.run(`!${NP}`), true, `${mode}${back ? ", Back" : ""}: no count beside search once the ask is on the page`);
-            const sweep = await app.run(SWEEP([...WIDTHS, ...wide], coarse));
-            const rows = checkSweep(sweep, { coarse, def, what: `${pointer} ${width}`, back });
-            // The responsive defaults up to the widest a drag goes, every one swept.
-            assert.equal(sweep.rows.filter((r) => r.w >= 288).length, wide.length, `${pointer} ${width}: every wide column swept`);
-            assert.equal(await app.run(COL_W), def, "the sweep put the width back");
-            // The defaults the spec names (#35548): at 1440 with a mouse and on the 834 tablet under a finger, the lockup
-            // beside Back (where there is somewhere to go) and search.
-            const named = rows.find((r) => r.w === def);
-            if ((width === 1440 && !coarse) || (width === 834 && coarse)) assert.ok(!named.buddy && named.back === back, `${width} ${pointer} default: the lockup beside ${back ? "Back" : "search"}`);
+          // A fresh load each time (its own address), the board opened from Home, which leaves Home behind it.
+          await app.send("Page.navigate", { url: `${base}?${mode === "paper" ? "mode=paper&" : ""}h=${++load}#/` });
+          await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+          await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "board" } })`);
+          await app.until(`!!${SPLIT} && !!${NEW} && !!${BOARD_BTN}`, 20_000);
+          await synced(app, askId, { kind: "ask" });
+          assert.equal(await app.run(`!${NP}`), true, `${mode}: no count beside search once the ask is on the page`);
+          const sweep = await app.run(SWEEP([...WIDTHS, ...wide], coarse));
+          const rows = checkSweep(sweep, { coarse, def, what: `${pointer} ${width}` });
+          // The responsive defaults up to the widest a drag goes, every one swept.
+          assert.equal(sweep.rows.filter((r) => r.w >= 288).length, wide.length, `${pointer} ${width}: every wide column swept`);
+          assert.equal(await app.run(COL_W), def, "the sweep put the width back");
+          // The defaults the spec names (#35548): at 1440 with a mouse and on the 834 tablet under a finger, the lockup
+          // beside search.
+          const named = rows.find((r) => r.w === def);
+          if ((width === 1440 && !coarse) || (width === 834 && coarse)) assert.ok(!named.buddy, `${width} ${pointer} default: the lockup beside search`);
 
-            // One line across the divider (#35548 sign-off): every drawn control of the sidebar's header and of the
-            // board's bar's first row stands on the same middle line, within a pixel, at the default column.
-            const line = await app.run(LINE);
-            assert.ok(line.sh.length >= 2 && line.bar.length >= 1, `${pointer} ${width} ${mode}: the header's and the bar's controls measured: ${J(line)}`);
-            const mids = [...line.sh, ...line.bar].map(([, y]) => y);
-            assert.ok(Math.max(...mids) - Math.min(...mids) <= 1, `${pointer} ${width} ${mode} ${back ? "with" : "without"} Back: the header's and the board bar's controls on one middle line: ${J(line)}`);
+          // One line across the divider (#35548 sign-off): every drawn control of the sidebar's header and of the
+          // board's bar's first row stands on the same middle line, within a pixel, at the default column.
+          const line = await app.run(LINE);
+          assert.ok(line.sh.length >= 2 && line.bar.length >= 1, `${pointer} ${width} ${mode}: the header's and the bar's controls measured: ${J(line)}`);
+          const mids = [...line.sh, ...line.bar].map(([, y]) => y);
+          assert.ok(Math.max(...mids) - Math.min(...mids) <= 1, `${pointer} ${width} ${mode}: the header's and the board bar's controls on one middle line: ${J(line)}`);
 
-            if (process.env.SB_HEADER_SHOTS) {
-              // The whole top line, the sidebar's header and the board's bar beside it, at the default column.
-              const full = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width, height: 64, scale: 1 } });
-              await writeFile(join(process.env.SB_HEADER_SHOTS, `fullbar-${pointer}-${width}-${mode}-${back ? "back" : "noback"}.png`), Buffer.from(full.data, "base64"));
-              // Evidence for the eye: the header and the main pane's edge, at the narrowest and the default widths.
-              for (const w of [180, 188, 216, 232, 244, 260, def]) {
-                await app.run(`(document.querySelector('.app.r27').style.setProperty('--col-w', '${w}px'), true)`);
-                await sleep(100);
-                const g = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 52 + gap + w + 96, height: 64, scale: 1 } });
-                await writeFile(join(process.env.SB_HEADER_SHOTS, `${pointer}-${width}-${mode}-${back ? "back" : "noback"}-col${w}.png`), Buffer.from(g.data, "base64"));
-              }
-              await app.run(`(document.querySelector('.app.r27').style.removeProperty('--col-w'), true)`);
+          if (process.env.SB_HEADER_SHOTS) {
+            // The whole top line, the sidebar's header and the board's bar beside it, at the default column.
+            const full = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width, height: 64, scale: 1 } });
+            await writeFile(join(process.env.SB_HEADER_SHOTS, `fullbar-${pointer}-${width}-${mode}.png`), Buffer.from(full.data, "base64"));
+            // Evidence for the eye: the header and the main pane's edge, at the narrowest and the default widths.
+            for (const w of [180, 188, 216, 232, 244, 260, def]) {
+              await app.run(`(document.querySelector('.app.r27').style.setProperty('--col-w', '${w}px'), true)`);
+              await sleep(100);
+              const g = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 52 + gap + w + 96, height: 64, scale: 1 } });
+              await writeFile(join(process.env.SB_HEADER_SHOTS, `${pointer}-${width}-${mode}-col${w}.png`), Buffer.from(g.data, "base64"));
             }
+            await app.run(`(document.querySelector('.app.r27').style.removeProperty('--col-w'), true)`);
           }
         }
 
@@ -333,7 +313,7 @@ for (const [width, height, gap, def] of [[1440, 900, 0, 288], [834, 1194, 20, 23
         await app.send("Page.navigate", { url: `${base}?h=${++load}#/` });
         await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === 'ink'`, 30_000);
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "board" } })`);
-        await app.until(`!!${SPLIT} && !!${NEW} && !!${BOARD_BTN} && !!${BACK}`, 20_000);
+        await app.until(`!!${SPLIT} && !!${NEW} && !!${BOARD_BTN}`, 20_000);
         await synced(app, askId, { kind: "ask" });
         assert.equal(await app.run(`!${NP}`), true, "no count beside search once the ask is on the page");
         await app.run(LOG);
@@ -356,13 +336,6 @@ for (const [width, height, gap, def] of [[1440, 900, 0, 288], [834, 1194, 20, 23
         assert.deepEqual(tries.at(-1), [["pointerdown", "new"], ["click", "new"]], `the press on New thread at its narrowest: ${J(tries)}`);
         assert.equal(await app.run(`document.documentElement.dataset.resizing ?? null`), null, "no resize began");
         await app.until(`location.hash.includes('new')`, 5_000);
-        // Back at the narrowest column, between the buddy and search: a press on its middle is Back's alone, and goes
-        // back to the board.
-        const backAt = mid(await app.run(RECT(BACK)));
-        const backs = [];
-        for (let i = 0; i < 3 && !backs.at(-1)?.some(([t]) => t === "click"); i++) backs.push(await press(app, coarse, backAt));
-        assert.deepEqual(backs.at(-1), [["pointerdown", "back"], ["click", "back"]], `the press on Back at its narrowest: ${J(backs)}`);
-        await app.until(`!location.hash.includes('new') && !!${BOARD_BTN}`, 5_000);
         assert.equal(await app.run(COL_W), 180, "the column stays at its narrowest");
       } finally {
         await app.close();
@@ -401,49 +374,6 @@ test("a phone by touch, 390x844: the board's bar is the pane's bar, its controls
         await writeFile(join(process.env.SB_HEADER_SHOTS, `fullbar-phone-390-${mode}.png`), Buffer.from(g.data, "base64"));
       }
     }
-  } finally {
-    await app.close();
-  }
-});
-
-// Back taken out by its own press (#35548 M1, N4): from the board opened from Home, a click on Back lands on Home with
-// nowhere left to go back to, and Back is out of the header (not only hidden); pressed from the keyboard on a screen
-// that takes no focus of its own, the focus it held goes to Search beside it, never dropped to the page.
-test("Back's own press back to the first screen takes it out of the header, and a focus it held goes to Search", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
-  try {
-    const project = app.world.projects[0];
-    const base = (await app.run(`location.origin`)) + "/";
-    let load = 0;
-    const SEARCH = `document.querySelector('.app.r27 > .sh > [aria-label=Search]')`;
-    const fresh = async () => {
-      await app.send("Page.navigate", { url: `${base}?h=back${++load}#/` });
-      await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && !${BACK}`, 30_000);
-      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "board" } })`);
-      await app.until(`!!${BACK} && !!${BOARD_BTN}`, 20_000);
-    };
-
-    // A click.
-    await fresh();
-    const b = await app.run(RECT(BACK));
-    await press(app, false, mid(b));
-    await app.until(`!location.hash.includes('board') && !${BACK}`, 5_000).catch(async () => assert.fail(`a click on Back lands on Home and takes Back out: ${await app.run(`({ hash: location.hash, back: !!${BACK} })`)}`));
-    assert.equal(await app.run(`document.querySelectorAll('.app.r27 > .sh .sh-back').length`), 0, "Back is out of the header, not only hidden");
-
-    // The keyboard: Back focused, Enter. Home's composer takes the focus as Home opens, so the first screen here is a
-    // project's board (written over the load's entry), and Back from another project's board goes there.
-    await app.send("Page.navigate", { url: `${base}?h=back${++load}#/` });
-    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
-    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "board" } }, { replace: true })`);
-    await app.until(`!!${BOARD_BTN} && !${BACK}`, 20_000);
-    await app.run(`__pill.go({ project: ${J(app.world.projects[1])}, screen: { kind: "board" } })`);
-    await app.until(`!!${BACK} && !!${BOARD_BTN}`, 20_000);
-    await app.run(`(${BACK}.focus(), true)`);
-    assert.equal(await app.run(`document.activeElement === ${BACK}`), true, "Back holds the focus");
-    await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r" });
-    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-    await app.until(`__pillRoute.place().project === ${J(project)} && !${BACK}`, 5_000).catch(async () => assert.fail(`Enter on Back lands on the first board and takes Back out: ${await app.run(`({ hash: location.hash, back: !!${BACK} })`)}`));
-    await app.until(`document.activeElement === ${SEARCH}`, 3_000).catch(async () => assert.fail(`the focus Back held goes to Search: ${await app.run(`(() => { const a = document.activeElement; return a ? a.tagName + '.' + a.className + ' ' + (a.getAttribute('aria-label') ?? '') : null; })()`)}`));
   } finally {
     await app.close();
   }

@@ -106,5 +106,7 @@ html:not([data-capsule]) .th .comp.desk-in{position:relative;padding-left:56px}
 .gsd .gsd-pal{width:auto;height:auto;place-items:end center;margin:16px 0 8px}
 
 /* ---------- a turn from another model tagged into the thread: its own pal in the header ---------- */
-.hd.hd-g{align-items:flex-end}
-.hd.hd-g>.hd-pal{display:inline-flex;align-items:flex-end;flex:none;margin-top:-4px}
+/* On the line's middle, as the name, the time and Read aloud are, in a header as tall as any turn's (assistant-avatar.css):
+   the pal in the middle of its own 28px too, not on its floor. */
+.hd.hd-g>.hd-pal{display:inline-flex;align-items:center;flex:none}
+.hd.hd-g>.hd-pal>.ab-av{place-items:center}

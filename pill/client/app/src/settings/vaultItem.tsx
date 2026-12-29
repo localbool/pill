@@ -10,6 +10,8 @@ import { Ic } from "../ui";
 import { toast } from "../kit/Toast";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { agentMade, namedEntry } from "./vaultParts";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** One fact under an item's name: `code`, the name agents ask for it by; `num`, figures. */
 export interface ItemFact {
@@ -35,7 +37,7 @@ export function itemFacts(e: VaultEntry): ItemFact[] {
 export const ItemFacts = (props: { e: VaultEntry; made?: boolean }): JSX.Element => (
   <span class="vi-s">
     <Show when={props.made && agentMade(props.e)}>
-      <span class="vi-made">Agent-created</span>
+      <span class="vi-made">{t("settingsInline.vaultList.agentCreated")}</span>
     </Show>
     <For each={itemFacts(props.e)}>{(f) => (f.code ? <code>{f.text}</code> : <span class={f.num ? "num" : undefined}>{f.text}</span>)}</For>
   </span>
@@ -82,23 +84,23 @@ export const FromMark = (props: { e: VaultEntry; sources: readonly VaultSource[]
 /** One press copies `text`: a pill that says so, or (`icon`) the mark alone. Said on itself for a moment, never in a toast. */
 export function CopyBtn(props: { text: string; label: string; icon?: boolean }): JSX.Element {
   const [done, setDone] = createSignal(false, { ownedWrite: true });
-  let t: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(t));
+  let one: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(one));
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(props.text);
     } catch {
-      return void toast({ text: "Not copied", tone: "fault" });
+      return void toast({ text: t("settingsInline.vaultItem.notCopied"), tone: "fault" });
     }
     setDone(true);
-    clearTimeout(t);
-    t = setTimeout(() => setDone(false), 1600);
+    clearTimeout(one);
+    one = setTimeout(() => setDone(false), 1600);
   };
   return (
-    <button type="button" class={props.icon ? "u-ib vi-copy" : "u-btn vi-copy"} aria-label={done() ? "Copied" : props.label} title={props.label} onClick={() => void copy()}>
+    <button type="button" class={props.icon ? "u-ib vi-copy" : "u-btn vi-copy"} aria-label={done() ? t("settingsInline.auth.copied") : props.label} title={props.label} onClick={() => void copy()}>
       <Ic i={done() ? "i-check" : "i-copy"} class="u-ic" />
       <Show when={!props.icon}>
-        <span>{done() ? "Copied" : "Copy"}</span>
+        <span>{done() ? t("settingsInline.auth.copied") : t("settingsInline.form.copy")}</span>
       </Show>
     </button>
   );

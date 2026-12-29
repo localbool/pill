@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use pill_proto::client::Wanted;
+use pill_proto::deliverable::DeliverablesTouched;
 use pill_proto::wire::{ActionDetail, EntryFrame, FilePiece, FolderPage};
 use pill_proto::{AnyRow, Applied, BoardChannelId, Change, Envelope, MemberId, Note, Page, PageId, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use tokio::sync::{mpsc, watch};
@@ -32,6 +33,24 @@ pub enum Since {
     /// The record no longer knows what left a collection that long ago.
     /// The reader takes the collections whole instead.
     TooFar,
+}
+
+/// The revisions a rollback of the record left dead: those after `restored`
+/// and before `floor`. Each was given to a change the record no longer has,
+/// or may have been, and is given to none again: a client that has one holds
+/// rows of a record that is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevGap {
+    /// The last revision the record kept: as good as ever.
+    pub restored: Revision,
+    /// Where the record went on from: a client may well be at it.
+    pub floor: Revision,
+}
+
+impl RevGap {
+    pub fn contains(self, rev: Revision) -> bool {
+        rev > self.restored && rev < self.floor
+    }
 }
 
 /// The rows of the record that clients hold.
@@ -61,6 +80,13 @@ pub trait Rows: Send + Sync + 'static {
     /// moves it.
     fn follow(&self) -> watch::Receiver<Revision>;
 
+    /// The revisions rollbacks of the record left dead, as they are when the
+    /// feed starts: none is added while it runs. A record never rolled back
+    /// has none.
+    fn rev_gaps(&self) -> Fut<'_, Result<Vec<RevGap>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// The items of a project that are no longer owed and changed after
     /// `since`. Asked for on demand; no client always holds them.
     fn closed_items(&self, project: ProjectId, since: Revision) -> Fut<'_, Result<Whole, String>>;
@@ -80,6 +106,15 @@ pub trait Rows: Send + Sync + 'static {
     /// says none changed.
     fn board_schedules_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<ProjectId>, String>> {
         let _ = (projects, since);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// What changed among deliverables and pages after `since`, by project:
+    /// what the feed tells the clients that have a list of them on screen.
+    /// Asked for only while one does. A hub that keeps none says none
+    /// changed.
+    fn deliverables_touched(&self, since: Revision) -> Fut<'_, Result<Vec<DeliverablesTouched>, String>> {
+        let _ = since;
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -287,6 +322,24 @@ pub trait Devices: Send + Sync + 'static {
     /// too. Never waits.
     fn greet(&self, member: &MemberId, push: &mut dyn FnMut(&pill_proto::client::FeedFrame)) {
         let _ = (member, push);
+    }
+
+    /// What a member's device that just put `thread` on screen is told beside
+    /// its pieces, of things kept in no row: each frame goes to its line
+    /// alone, while it still has the thread open. Its line is among those the
+    /// thread is told to by now ([`crate::Feed::to_viewers`]), so what
+    /// changes from here on reaches it too.
+    fn opened(&self, member: MemberId, thread: ThreadId) -> Fut<'_, Vec<pill_proto::client::FeedFrame>> {
+        let _ = (member, thread);
+        Box::pin(async { Vec::new() })
+    }
+
+    /// A device's line had something from it: the device is in use now. Said
+    /// at most once every [`crate::Config::seen_every`] for a line, and never
+    /// for its hello, which [`Devices::who`] is asked of. Never waits. A hub
+    /// that keeps no such time lets it go.
+    fn seen(&self, device: &str) {
+        let _ = device;
     }
 
     /// What a device's line says of its notifications: whether it is in

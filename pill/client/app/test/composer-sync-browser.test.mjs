@@ -96,6 +96,17 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     await other.run(type("From the second device"));
     await app.until(`${words} === "From the second device"`, 8_000);
 
+    step("changed there while a run of it is selected here: here in place, whole, and nothing said back");
+    await sleep(1_600);
+    await app.run(`(document.querySelector('#msg').focus(), document.getSelection().selectAllChildren(document.querySelector('#msg')), true)`);
+    await sleep(100);
+    const puts = await app.run(`${sent("composer_draft.")}.length`);
+    await other.run(type("From the second device, and more"));
+    await app.until(`${words} === "From the second device, and more"`, 8_000);
+    await sleep(1_500);
+    assert.deepEqual([await app.run(words), await other.run(words)], ["From the second device, and more", "From the second device, and more"]);
+    assert.equal(await app.run(`${sent("composer_draft.")}.length`), puts);
+
     step("a word being composed here is not touched by what is typed there, and stands once it is in");
     await sleep(1_600);
     await app.run(`(document.querySelector('#msg').focus(), true)`);
@@ -193,7 +204,18 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     assert.deepEqual(await app.run(`[document.querySelector('.snp-sheet .snp-b').getAttribute('aria-invalid'), document.querySelector('.snp-sheet .snp-comp').dataset.state ?? null]`), [null, null]);
     await app.run(`(document.querySelector('.snp-sheet .snp-cancel').click(), true)`);
     await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
-    await app.run(`([...document.querySelectorAll('.snp-sheet .snp-row')].find((r) => r.querySelector('.snp-t').textContent === 'Refused').querySelector('.snp-rm').click(), true)`);
+    // Back in the list it is said not to be synced; its form, opened again, says why. The one beside it says neither.
+    const row = (refused) => `[...document.querySelectorAll('.snp-sheet .snp-row')].find((r) => (r.querySelector('.snp-t').textContent === 'Refused') === ${refused})`;
+    for (const [refused, token, why] of [[true, "Not synced", "Snippet limit reached"], [false, null, null]]) {
+      assert.equal(await app.run(`${row(refused)}.querySelector('.snp-ns')?.textContent ?? null`), token);
+      await app.run(`(${row(refused)}.querySelector('.snp-ed').click(), true)`);
+      await app.until(`!!document.querySelector('.snp-sheet .snp-b')`, 5_000);
+      await app.until(`document.activeElement === document.querySelector('.snp-sheet .snp-title input')`, 2_000);
+      assert.deepEqual(await app.run(`['.snp-why', '.snp-slugf [role=alert]'].map((s) => document.querySelector('.snp-sheet ' + s)?.textContent ?? null)`), [why, null]);
+      await app.run(`(document.querySelector('.snp-sheet .snp-cancel').click(), true)`);
+      await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
+    }
+    await app.run(`(${row(true)}.querySelector('.snp-rm').click(), true)`);
     await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 1`, 5_000);
 
     await app.run(`(document.querySelector('.snp-sheet .snp-new').click(), true)`);

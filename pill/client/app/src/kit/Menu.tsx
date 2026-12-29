@@ -9,6 +9,7 @@ import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Menu as UiMenu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { onAddressChange, phone } from "./frame";
 
 /** One choice. `sub`: its second line (K15). `checked`: the one in force, with a check at the row's end. */
@@ -51,6 +52,8 @@ export interface MenuProps {
   /** Where it opens beside its button. */
   side?: "top" | "bottom";
   align?: "start" | "end";
+  /** The box it opens beside, where its button's own is not what is seen (a target that reaches past its glyph). */
+  anchor?: { getBoundingClientRect(): DOMRect };
   disabled?: boolean;
   /** A class of its own on what opens, beside the kit's. */
   menuClass?: string;
@@ -74,11 +77,11 @@ export function Menu(props: MenuProps): JSX.Element {
       <span class="u-menu-l">
         {it().label}
         <Show when={it().sub}>
-          <span class="u-sr">, </span>
+          <span class="u-sr">{t("common.kit.comma")}</span>
           <small class="u-menu-s">{it().sub}</small>
         </Show>
         <Show when={it().checked}>
-          <span class="u-sr">, chosen</span>
+          <span class="u-sr">{`${t("common.kit.comma")}${t("common.kit.chosen")}`}</span>
         </Show>
       </span>
       <Show when={it().hint}>
@@ -94,7 +97,7 @@ export function Menu(props: MenuProps): JSX.Element {
       <MenuTrigger class={props.triggerClass ?? "u-ib"} aria-label={props.label} title={props.label} disabled={props.disabled}>
         {props.trigger}
       </MenuTrigger>
-      <MenuContent class={`${phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"}${props.menuClass ? ` ${props.menuClass}` : ""}`} side={props.side ?? "bottom"} align={props.align ?? "start"} sideOffset={4} collisionPadding={8}>
+      <MenuContent class={`${phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"}${props.menuClass ? ` ${props.menuClass}` : ""}`} side={props.side ?? "bottom"} align={props.align ?? "start"} anchor={props.anchor} sideOffset={4} collisionPadding={8}>
         {/* Rows by position, not by the line's identity: items computed again (a status that moved) keep each row, so the
             focused one is never destroyed under the keyboard. */}
         <For each={props.items ?? []} keyed={false}>

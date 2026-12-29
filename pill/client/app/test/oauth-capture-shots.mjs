@@ -12,7 +12,7 @@
 //   acc-timeout    its time ran out                    acc-closed     the page closed (a phone's or tablet's app)
 //   acc-in-use     1455 taken here, no machine         acc-web        a browser, and no machine that listens
 //   acc-off        a hub that does not offer it: as it was
-// PagerDuty's sheet (its address pinned to 51130; the four sign-in calls answered in the page):
+// PagerDuty's sheet (its loopback address, 51130, with no line straight to the hub; the four sign-in calls answered in the page):
 //   int-idle, int-listening, int-late, int-help, int-help-miss, int-finishing, int-refused, int-closed (a phone's or
 //   tablet's app), int-in-use, int-none (a browser), int-machine (a machine of the member's listens, by the hub's word: a
 //   desktop's alone), int-hub-help (a return to the hub), int-bounce-late, int-bounce-help (to the app's page), int-off
@@ -530,13 +530,13 @@ async function program(app, tag, mode, offered) {
   await press(app, "/^(Connect|Continue to) /");
   if (!(await waitsFor(app, "__oac.install.length === 1"))) throw new Error("the install was not asked for");
   const EARLY = ["Waiting for sign-in", "Waiting for Google", "Not working?", "Paste the link", COPY, "Signing in"];
-  await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "First-time setup"]);
+  await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "may take a few minutes"]);
   await app.run("(__oac.slowly.splice(0).forEach((f) => f()), true)");
-  await shot(app, "setup-slow", tag, { chip: "", paste: false, says: ["Setting up Google Analytics", "First-time setup on", "may take a few minutes."], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, EARLY);
+  await shot(app, "setup-slow", tag, { chip: "", paste: false, says: ["Setting up Google Analytics", "This may take a few minutes on"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, EARLY);
   const s = await app.run("({ starts: __oac.starts.length, begun: __oac.cmds.filter(([n]) => n === 'integration.remote_mcp_oauth_start').length, pages: __oac.windows.length, waits: document.querySelectorAll('.u-sheet .u-setup').length })");
   check(`setup-${tag}`, "nothing is listened for, begun or opened meanwhile, and one wait is drawn", s.starts === 0 && s.begun === 0 && s.pages === 0 && s.waits === 1, s);
   await app.run("(__oac.install.splice(0).forEach((f) => f()), true)");
-  await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "First-time setup"]);
+  await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "may take a few minutes"]);
   await press(app, "/^Stop waiting$/");
 }
 
@@ -545,7 +545,7 @@ const IPAD = "Mozilla/5.0 (iPad; CPU OS 19_0 like Mac OS X) AppleWebKit/605.1.15
 const only = (env, name) => !process.env[env] || process.env[env].split(",").includes(name);
 const VIEWS = [["desktop", 1440, 900, ""], ["tablet", 834, 1194, IPAD], ["phone", 390, 844, IPHONE]].filter(([view]) => only("SHOTS_VIEWS", view));
 for (const offered of [true, false]) {
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "oauth_loopback_capture,onboarding_flow" : " " });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "oauth_loopback_capture,onboarding_flow" : "-oauth_loopback_capture" });
   for (const [view, width, height, ua] of offered ? VIEWS : VIEWS.slice(0, 1)) {
     const finger = !!ua;
     const app = await openApp({ width, height, hover: !finger, plugins: true });

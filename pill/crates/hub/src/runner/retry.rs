@@ -8,14 +8,24 @@ use super::*;
 /// and a hub that ticks wakes it sooner still.
 pub(super) const GATEWAY_LINK_WAIT_MOST: Duration = Duration::from_secs(10);
 
+/// The longest a turn held for its API provider to answer waits before the
+/// provider is asked again ([`Runner::hold_provider_answer`]), whatever the
+/// hub's most is. The least is as long as no answer is kept
+/// ([`crate::codex_security::PROBE_UNVERIFIED_KEPT`]): sooner would only
+/// read it again.
+pub(super) const PROVIDER_ANSWER_WAIT_MOST: Duration = Duration::from_secs(60);
+
 /// What a turn that could not start waits for ([`Runner::hold_start`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HoldFor {
+pub enum HoldFor {
     /// The record to say how it starts: watched by its harness's limit
     /// watch too.
     Record,
     /// Pill's gateway to connect to the hub.
     GatewayLink,
+    /// Its API provider to answer whether it is a pill-router, asked before
+    /// a turn of Codex Security starts there.
+    ProviderAnswer,
 }
 
 /// How long a turn held for a record that did not answer waits before its
@@ -23,6 +33,34 @@ pub(super) enum HoldFor {
 pub(super) fn signin_wait(attempt: u32, least: Duration, most: Duration) -> Duration {
     let least = least.min(most);
     least.saturating_mul(1u32 << attempt.saturating_sub(1).min(16)).min(most)
+}
+
+/// `message`'s turn held until `until` while its API provider is asked
+/// whether it is a pill-router: no try of its own, so what was held of it
+/// `before` (its tries, since when, whether its wait was told of) goes on.
+pub(super) fn held_while_asked(before: Option<LeaseHold>, message: &str, now: Millis, until: Millis) -> LeaseHold {
+    let (attempts, since, noticed) = before.map_or((0, now, false), |held| (held.attempts, held.since, held.noticed));
+    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed }
+}
+
+/// Whether the hub's one notice of a held turn's wait is due: it waits for
+/// its provider to answer, has for `after` (in milliseconds) by `now`, and
+/// none was posted of it yet.
+pub(super) fn provider_wait_untold(held: &LeaseHold, now: Millis, after: u64) -> bool {
+    held.hold == HoldFor::ProviderAnswer && !held.noticed && u64::try_from(now.saturating_sub(held.since)).unwrap_or(0) >= after
+}
+
+/// The hub's own notice of a turn that has waited `held_for` milliseconds
+/// for its API provider to answer: the thread by its title, and `why` it
+/// waits, which names no address and no key.
+pub(super) fn provider_wait_notice(row: Option<&Thread>, held_for: Millis, why: &str) -> String {
+    let prefix = format!("{}: ", crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED);
+    let why = why.strip_prefix(&prefix).unwrap_or(why);
+    format!(
+        "{} has waited {} to start because its provider does not answer. {why} Pill keeps asking until the provider answers or the thread is stopped.",
+        thread_label(row),
+        crate::session_rotation::span(held_for)
+    )
 }
 
 /// Whether the record's refusal to admit a thread's turn (`HubTurnWanted`)
@@ -755,10 +793,26 @@ pub(super) fn gateway_no_room(error: &str) -> Option<NoRoom> {
 /// ([`Runner::run_again_prompts`]): after a limit, a passing fault, a
 /// refused sign-in, a cut, a file its provider could not decode
 /// ([`FILE_DECODE_AGAIN`]), a reply its content safety filters blocked
-/// ([`CONTENT_BLOCKED_AGAIN`]), and a turn never answered
-/// ([`SILENCE_AGAIN`]).
-pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 7] {
-    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN, CONTENT_BLOCKED_AGAIN, SILENCE_AGAIN]
+/// ([`CONTENT_BLOCKED_AGAIN`]), a turn never answered ([`SILENCE_AGAIN`]),
+/// Pill's gateway relay or its sign-in away ([`GATEWAY_RELAY_AGAIN`],
+/// [`GATEWAY_AUTH_AGAIN`]), a lease moved off ([`LEASE_ROTATED_AGAIN`]) or
+/// lapsed on its node ([`LEASE_EXPIRED_AGAIN`]), and an MCP server that
+/// failed to start ([`MCP_INIT_AGAIN`]).
+pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 12] {
+    [
+        config.retry_text.as_str(),
+        config.transient_again.as_str(),
+        config.signin_again.as_str(),
+        config.carry_on.as_str(),
+        FILE_DECODE_AGAIN,
+        CONTENT_BLOCKED_AGAIN,
+        SILENCE_AGAIN,
+        GATEWAY_RELAY_AGAIN,
+        GATEWAY_AUTH_AGAIN,
+        LEASE_ROTATED_AGAIN,
+        LEASE_EXPIRED_AGAIN,
+        MCP_INIT_AGAIN,
+    ]
 }
 
 /// Whether `text`, trimmed, is one of `prompts` (the hub's own prompts for
@@ -877,10 +931,26 @@ pub(super) fn parked_again(id: &str) -> ParkedAgain {
 /// it from memory (a restart before it was held again,
 /// [`Runner::restore_unread`]): only where the turn it was kept for is the
 /// one the park ended (`last_turn`, the row's last turn now). Else none.
+/// Marked as it was kept ([`note_restored`]).
 pub(super) fn parked_unread(kept: Option<&KeptRetry>, last_turn: Option<&str>) -> Option<InFlight> {
     let kept = kept?;
-    let message = kept.unread.clone()?.taken();
+    let message = kept.unread.clone()?;
     (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues })
+}
+
+/// A held turn's unread message (`message`) taken up again from disk after
+/// a restart ([`KeptRetry::unread`]). It was marked as it left the queue
+/// ([`QueuedMessage::taken`]), so `opened_file` alone says what it is: the
+/// word that a file was opened keeps its id once the member's own words
+/// joined it, and is his message then, never the hub's by that id. That his
+/// words are in it was noted in memory alone, so it is noted again here
+/// (`steered`), or what reads whose words it holds ([`Runner::folded_in`],
+/// [`Runner::holds_others`]) would go by the id.
+pub(super) fn note_restored(steered: &mut SteeredIds, thread: &ThreadId, message: &QueuedMessage) {
+    if !message.opened_file && *message.word() != message.by {
+        let folded = Folded::of([&Actor::Hub, &message.by]);
+        steered_put(steered, thread, &message.id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded });
+    }
 }
 
 /// A held turn's run again (`gone`, `retry-`) made with no unread message
@@ -1063,6 +1133,11 @@ pub(crate) fn signin_refused(error: &str) -> bool {
         Some(_) => return false,
         None => {}
     }
+    // Google wants the account verified: a node from before says so behind
+    // `isn't signed in`, and no fresh sign-in gets past it.
+    if crate::grant_broker::validation_required(error) {
+        return false;
+    }
     let error = error.to_lowercase();
     // A context its provider refused, whose fallback model then failed on a
     // 401: a fresh sign-in meets the same refusal.
@@ -1188,8 +1263,10 @@ pub(crate) fn gateway_transient_auth_refusal(error: &str) -> bool {
 }
 
 /// How a passing fault a turn is run again from ([`Runner::resume_transient`])
-/// came about: said as such in the cut's reason, and waited for so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// came about: said as such in the cut's reason, and waited for so. Kept on
+/// disk with the end it was run again from ([`KeptResume`]), by these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ResumeKind {
     /// Its model's provider ([`transient_resume`]).
     Provider,
@@ -1224,6 +1301,16 @@ pub(crate) enum ResumeKind {
     /// rotation after another, hours apart, and a run that wrote anything of
     /// its own ran on a good lease.
     LeaseRotated,
+    /// Its node's own Cloud Code proxy refused an Antigravity lease that
+    /// lapsed there before the hub's renewal reached it
+    /// ([`crate::grant_broker::is_local_lease_expired`]): no fault of the
+    /// provider's. The hub drops the lapsed lease first, so the run again is
+    /// leased afresh.
+    LeaseExpired,
+    /// An MCP server failed to start as its harness did, for a passing
+    /// reason ([`mcp_init_failure`], [`transient_mcp_init`]): its transport
+    /// cut, refused or timed out, no fault of the provider's.
+    McpInit,
     /// Its harness never answered: the node's turn-silence watchdog ended
     /// it with nothing out of it at all ([`never_answered`]).
     Silence,
@@ -1242,6 +1329,28 @@ const SILENCE_ENDED: &str = ", so the turn was ended.";
 /// it runs again and has no message of its own to send again: no provider
 /// is blamed, as nothing says one failed.
 pub(crate) const SILENCE_AGAIN: &str = "Your last turn failed before it finished: nothing came back for so long that it was ended, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn cut off by Pill's own relay to the hub's gateway being away
+/// ([`ResumeKind::GatewayRelay`]) is told when it runs again, its harness
+/// having read its message already: Pill's fault, so no provider is blamed.
+pub(crate) const GATEWAY_RELAY_AGAIN: &str = "Your last turn failed before it finished: Pill's gateway relay was briefly unavailable (for example during a hub reconnect or restart), and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn refused a sign-in through Pill's gateway while the gateway
+/// was away ([`ResumeKind::GatewayAuth`]) is told likewise: neither a
+/// provider nor a sign-in of its own is blamed.
+pub(crate) const GATEWAY_AUTH_AGAIN: &str = "Your last turn failed before it finished: Pill's gateway auth was briefly unavailable while the hub or gateway reconnected, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn whose node's Antigravity lease was moved off under it
+/// ([`ResumeKind::LeaseRotated`]) is told likewise: no provider is blamed.
+pub(crate) const LEASE_ROTATED_AGAIN: &str = "Your last turn failed before it finished: its node's Antigravity lease moved to another account, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn whose node's Antigravity lease lapsed before the hub renewed
+/// it ([`ResumeKind::LeaseExpired`]) is told likewise: no provider is blamed.
+pub(crate) const LEASE_EXPIRED_AGAIN: &str = "Your last turn failed before it finished: its node's Antigravity lease lapsed before renewal, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn an MCP server failed to start for ([`ResumeKind::McpInit`]) is
+/// told likewise: no provider is blamed.
+pub(crate) const MCP_INIT_AGAIN: &str = "Your last turn failed before it finished: an MCP server failed to start, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
 /// Whether a turn's error (lowercase) is its harness's watchdog ending a
 /// prompt nothing at all came back on (`Antigravity didn't respond for 10
@@ -1323,7 +1432,7 @@ pub(crate) fn rotated_step(kept: Option<KeptResume>, seq: u64, wrote: Option<boo
     if in_a_row >= MAX_TRANSIENT_RESUMES || kept.total_rotations >= MAX_ROTATED_RESUMES {
         return None;
     }
-    Some(KeptResume { seq, rotations: in_a_row + 1, total_rotations: kept.total_rotations + 1, ..kept })
+    Some(KeptResume { seq, rotations: in_a_row + 1, total_rotations: kept.total_rotations + 1, kind: Some(ResumeKind::LeaseRotated), ..kept })
 }
 
 /// How long the `attempt`th run again in a row after a passing provider
@@ -1379,14 +1488,23 @@ pub(crate) const FILE_DECODE_AGAIN: &str = "Your last turn failed before it fini
 pub(crate) const CONTENT_BLOCKED_AGAIN: &str = "Your last turn failed before it finished: its model's content safety filters blocked its last reply (often a false positive), and it now runs on a fresh process. Carry on from where it stopped, but do not send the same reply again: word it differently, and sum up raw output or quoted text rather than repeat it. If you cannot help with the request, say so briefly. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
 /// What a turn run again for `kind` is told, when its harness read its
-/// message already: a file, a blocked reply or a turn never answered as what
-/// it was, anything else as a passing error ([`crate::config::Config::transient_again`]).
+/// message already: a file, a blocked reply, a turn never answered, Pill's
+/// gateway away, a lease moved off or lapsed, or an MCP server that failed to
+/// start as what it was; only a fault of its provider's as a passing error
+/// ([`crate::config::Config::transient_again`]).
+/// Every kind is named, so a new one is never told as its provider's fault
+/// unless that is chosen here.
 pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) -> &str {
     match kind {
         ResumeKind::FileDecode => FILE_DECODE_AGAIN,
         ResumeKind::ContentBlocked => CONTENT_BLOCKED_AGAIN,
         ResumeKind::Silence => SILENCE_AGAIN,
-        _ => &config.transient_again,
+        ResumeKind::GatewayRelay => GATEWAY_RELAY_AGAIN,
+        ResumeKind::GatewayAuth => GATEWAY_AUTH_AGAIN,
+        ResumeKind::LeaseRotated => LEASE_ROTATED_AGAIN,
+        ResumeKind::LeaseExpired => LEASE_EXPIRED_AGAIN,
+        ResumeKind::McpInit => MCP_INIT_AGAIN,
+        ResumeKind::Provider | ResumeKind::PoisonedHistory => &config.transient_again,
     }
 }
 
@@ -1541,10 +1659,10 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 }
 
 /// What [`transient_resume`] runs a turn again for, or `None` when it does
-/// not, read in this order: an MCP server's start ([`ResumeKind::Provider`]),
+/// not, read in this order: an MCP server's start ([`ResumeKind::McpInit`]),
 /// the node's own Cloud Code proxy refusing a lease that lapsed there, in
 /// the headline ([`crate::grant_broker::is_local_lease_expired`]:
-/// [`ResumeKind::Provider`]), Pill's own relay away
+/// [`ResumeKind::LeaseExpired`]), Pill's own relay away
 /// ([`ResumeKind::GatewayRelay`]), the hub's vetoes,
 /// the session's own history refused in the harness's headline
 /// ([`ResumeKind::PoisonedHistory`]), a file or image the provider could
@@ -1578,7 +1696,7 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     }
     let first = error.lines().next().unwrap_or_default();
     if mcp_init_failure(first) {
-        return transient_mcp_init(&error).then_some(ResumeKind::Provider);
+        return transient_mcp_init(&error).then_some(ResumeKind::McpInit);
     }
     // The node's own Cloud Code proxy refusing a lease that lapsed before
     // the hub's renewal reached it, said in the headline: a passing fault
@@ -1587,7 +1705,7 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     // so the turn run again is leased afresh. Said lower down only, the
     // headline's own cause (a limit, a refusal, a ban) is read below.
     if crate::grant_broker::is_local_lease_expired(first) {
-        return Some(ResumeKind::Provider);
+        return Some(ResumeKind::LeaseExpired);
     }
     // Pill's own relay away for a moment (a hub disconnect or restart):
     // run again on a fresh process, never held as a limit.
@@ -2058,11 +2176,45 @@ pub(super) const RELAY_PROXY_AWAY: &[&str] = &[
 /// A sandbox's gateway tunnel's (`pill-node`'s `gateway_tunnel`) words for a
 /// hub it cannot carry a request to now. Lowercase. Never a tunnel full
 /// for a moment ([`RELAY_TUNNEL_FULL`]): that is load, not a disconnect.
+/// The last two are the hub's end of the tunnel's, of a request whose body
+/// did not reach it whole.
 pub(super) const RELAY_TUNNEL_AWAY: &[&str] = &[
     "the sandbox is not connected to its hub",
     "the sandbox's connection to its hub dropped",
     "the gateway tunnel is stopping",
+    pill_proto::sandbox_tunnel::BODY_STALLED,
+    pill_proto::sandbox_tunnel::BODY_CUT,
 ];
+
+/// `pill-gateway`'s words, beside `pill.dev gateway`, for a request it gave
+/// up waiting for the rest of: a `400` `bad_request`, though nothing is wrong
+/// with the request ([`gateway_arrival_timeout`]). Lowercase.
+pub(super) const GATEWAY_ARRIVAL_TIMEOUT: &str = "the request did not arrive within";
+
+/// Whether an error (lowercase, any escaping taken out; `first` its first
+/// line) is `pill-gateway` giving a request up because it stopped coming on
+/// its way there: a relay that stalled, before any provider was asked. Its
+/// words count in the headline; or below one that names no cause of its own
+/// ([`BARE_REFUSAL`]), as the first message of the JSON there, beside the
+/// gateway's `"origin":"gateway"` (its answer, printed over several lines).
+/// Never where a provider's own refusal, an agent or a tool merely quotes it.
+fn gateway_arrival_timeout(flat: &str, first: &str) -> bool {
+    if first.contains("pill.dev gateway") && first.contains(GATEWAY_ARRIVAL_TIMEOUT) {
+        return true;
+    }
+    let bare = first.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).all(|word| BARE_REFUSAL.contains(&word));
+    let Some((_, below)) = flat.split_once('\n').filter(|_| bare) else { return false };
+    let is_its_message = below
+        .split_once("\"message\"")
+        .and_then(|(_, said)| said.trim_start_matches([':', ' ']).strip_prefix("\"pill.dev gateway: "))
+        .is_some_and(|said| said.starts_with(GATEWAY_ARRIVAL_TIMEOUT));
+    is_its_message && ["\"origin\":\"gateway\"", "\"origin\": \"gateway\""].iter().any(|origin| below.contains(origin))
+}
+
+/// The words of a headline that says only that a request was refused with a
+/// `400` (`API Error: 400 {`, `unexpected status 400 Bad Request:`), and
+/// nothing of why. Lowercase.
+const BARE_REFUSAL: &[&str] = &["api", "error", "http", "unexpected", "status", "code", "400", "bad", "request"];
 
 /// `pill-gateway`'s words for the hub away (`hub_away`) or itself stopping
 /// (`stopping`), read only beside `pill.dev gateway`. Lowercase, JSON with
@@ -2122,10 +2274,12 @@ pub(super) const RELAY_REFUSED_STATUSES: &[&str] = &["400", "401", "402", "403",
 
 /// Whether a failed turn's error is Pill's own relay to the hub's gateway
 /// away for a moment, not the provider: the node's loopback proxy or a
-/// sandbox's tunnel with no hub (or its connection dropped, or stopping),
-/// or `pill-gateway` with the hub away (`hub_away`) or stopping. Read by
-/// its words, whatever status it carries: `502` now, or `503` from a node
-/// or a gateway from before (a rolling upgrade).
+/// sandbox's tunnel with no hub (or its connection dropped, or stopping, or
+/// a request's body stalled or cut on its way), or `pill-gateway` with the
+/// hub away (`hub_away`), stopping, or giving up on the rest of a request
+/// ([`gateway_arrival_timeout`]). Read by its words, whatever status it
+/// carries: `502` now, or `503` from a node or a gateway from before (a
+/// rolling upgrade).
 /// Claude Code reads a run of these as "Repeated 529 Overloaded errors",
 /// and they are no limit nor overload of the provider's: such a turn runs
 /// again on a fresh process at once ([`transient_resume`]), never held as a
@@ -2134,7 +2288,8 @@ pub(super) const RELAY_REFUSED_STATUSES: &[&str] = &["400", "401", "402", "403",
 /// Never a context rejected ([`is_context_poison_or_refusal`]), the
 /// gateway's `no_room` ([`gateway_no_room`], read as it always was), a
 /// relay's refusal of the request itself (a `4xx` in the first line: a bad
-/// path or method, a body too large), a limit or an overload in the first
+/// path or method, a body too large; but for the gateway's `400` of a request
+/// that did not arrive in time), a limit or an overload in the first
 /// line (a `429` or `529`, [`LIMIT_FIRST_LINE`]) whatever relay words a
 /// tool's output below it holds, or a tunnel full for a moment
 /// ([`RELAY_TUNNEL_FULL`]: load, held and backed off). Claude Code's `check your inference
@@ -2151,7 +2306,12 @@ pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
         return false;
     }
     let first = lower.lines().next().unwrap_or_default();
-    if RELAY_REFUSED_STATUSES.iter().any(|code| status_code(first, code)) {
+    // JSON a harness quoted inside a string of its own (`\"type\":…`).
+    let flat = lower.replace('\\', "");
+    let late = gateway_arrival_timeout(&flat, first);
+    // The gateway says a request that did not arrive is a `400`: that status
+    // alone is let by, and only for it.
+    if RELAY_REFUSED_STATUSES.iter().any(|code| status_code(first, code) && !(late && *code == "400")) {
         return false;
     }
     // A limit or an overload in the harness's own headline is that, whatever
@@ -2159,10 +2319,11 @@ pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
     if ["429", "529"].iter().any(|code| status_code(first, code)) || LIMIT_FIRST_LINE.iter().any(|said| first.contains(said)) {
         return false;
     }
-    // JSON a harness quoted inside a string of its own (`\"type\":…`).
-    let flat = lower.replace('\\', "");
     if flat.contains(RELAY_TUNNEL_FULL) {
         return false;
+    }
+    if late {
+        return true;
     }
     let said = |words: &[&str]| words.iter().any(|w| flat.contains(w));
     if said(RELAY_PROXY_AWAY) || said(RELAY_TUNNEL_AWAY) {
@@ -3168,11 +3329,18 @@ impl Runner {
         if outside {
             channel = plain.into_iter().chain(channel).collect();
         } else {
+            // Onto several threads' messages taken together, each says whose
+            // it is: with no line of its own it would read as the last's.
+            let several = self.joins_several(&thread);
             for steer in plain {
                 steered |= !matches!(steer.by, Actor::Hub);
                 senders.join(&steer.by);
                 words_join(&mut opened_file, &mut by, &Folded::of([&steer.by]));
-                text = format!("{text}\n\n{}", steer.text);
+                let words = match several {
+                    true => self.joined_words(&thread, vec![(steer.word().clone(), steer.channel.sent_at, steer.text.clone())]).await,
+                    false => steer.text.clone(),
+                };
+                text = format!("{text}\n\n{words}");
                 attached = pill_proto::joined_attached(attached, steer.channel.attached);
                 local_key |= steer.channel.local_key;
                 merge_tags(&mut mentions, &steer.mentions);
@@ -3184,8 +3352,10 @@ impl Runner {
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
         let mut message = match &unread {
-            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
+            // Another thread's keeps when it was sent, and several taken
+            // together whose they are: its turn is told both again.
+            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone() },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new() },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {
@@ -3206,9 +3376,13 @@ impl Runner {
     /// ([`Config::transient_again`]), a refused sign-in
     /// ([`Config::signin_again`]), a cut ([`Config::carry_on`]), a file
     /// its provider could not decode ([`FILE_DECODE_AGAIN`]), a reply its
-    /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), and a
-    /// turn never answered ([`SILENCE_AGAIN`]).
-    pub(super) fn run_again_prompts(&self) -> [&str; 7] {
+    /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), a turn
+    /// never answered ([`SILENCE_AGAIN`]), Pill's gateway relay or its
+    /// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a
+    /// lease moved off ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+    /// ([`LEASE_EXPIRED_AGAIN`]), and an MCP server that failed to start
+    /// ([`MCP_INIT_AGAIN`]).
+    pub(super) fn run_again_prompts(&self) -> [&str; 12] {
         run_again_prompts_of(&self.config)
     }
 
@@ -3353,11 +3527,12 @@ impl Runner {
             return;
         }
         let Some(kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
-        let Some(message) = kept.unread.clone().map(QueuedMessage::taken) else { return };
+        let Some(message) = kept.unread.clone() else { return };
         let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
         if turn.to_string() != kept.turn || self.ended_run_wrote(thread, seq, None).await {
             return;
         }
+        note_restored(&mut self.again_steered, thread, &message);
         self.in_flight.insert(thread.clone(), InFlight { turn: Some(turn), message, requeued: None, held: true, requeues: kept.requeues });
     }
 
@@ -3416,6 +3591,9 @@ impl Runner {
         if flight.is_none() && unread_kept && detail["was"].as_str() == Some("running") {
             let last = self.thread(thread).await.and_then(|row| row.last_turn).map(|last| last.turn.to_string());
             flight = parked_unread(view.as_ref().and_then(|view| view.retry.as_ref()), last.as_deref());
+            if let Some(flight) = &flight {
+                note_restored(&mut self.again_steered, thread, &flight.message);
+            }
         }
         // What its run again carried, not handed to its node or not
         // answered by it yet.
@@ -3662,29 +3840,77 @@ impl Runner {
         self.hold_start(thread, message, "Pill's gateway is not connected to the hub yet", HoldFor::GatewayLink).await;
     }
 
-    /// [`Runner::hold_signin`] and [`Runner::hold_gateway_link`].
+    /// A turn of Codex Security whose API provider did not answer whether it
+    /// is a pill-router ([`crate::codex_security::TurnCheck::Defer`]) waits
+    /// as a turn held for the record does ([`Runner::hold_signin`]), its
+    /// message where it waits, and the provider is asked again after as long
+    /// as no answer is kept, doubled each try up to
+    /// [`PROVIDER_ANSWER_WAIT_MOST`]. Neither refused nor failed meanwhile,
+    /// so no node coming up tries it sooner. It is held for as long as any
+    /// held turn is, whatever its tries, and is not watched for a limit.
+    /// Past that it fails, not marked as lasting: whatever tries it again
+    /// holds it as long again, so it never fails often. Held for the hub's
+    /// `provider_notice_after_ms`, it is told of once
+    /// ([`Runner::tell_provider_wait`]).
+    pub(super) async fn hold_provider_answer(&mut self, thread: &ThreadId, message: &str, why: &str) {
+        self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
+    }
+
+    /// [`Runner::hold_signin`], [`Runner::hold_gateway_link`] and
+    /// [`Runner::hold_provider_answer`].
     pub(super) async fn hold_start(&mut self, thread: &ThreadId, message: &str, why: &str, kind: HoldFor) {
         let now = self.clock.now();
         let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();
         let attempts = before.as_ref().map_or(0, |held| held.attempts) + 1;
         let since = before.as_ref().map_or(now, |held| held.since);
         let held_for = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
-        let for_gateway = kind == HoldFor::GatewayLink;
-        if (!for_gateway && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
+        if (kind == HoldFor::Record && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
             self.signin_held.remove(thread);
             let why = format!("the turn could not start: {why} (tried {} times over {}s)", attempts - 1, held_for / 1_000);
             eprintln!("pill-hub: warning: thread {thread}: {why}");
             self.fail_turn(thread, message, &why).await;
             return;
         }
-        let most = Duration::from_millis(self.config.retry_most_ms);
-        let most = if for_gateway { most.min(GATEWAY_LINK_WAIT_MOST) } else { most };
-        let wait = signin_wait(attempts, Duration::from_millis(self.config.retry_least_ms), most);
-        self.signin_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, for_gateway });
+        let (least, most) = (Duration::from_millis(self.config.retry_least_ms), Duration::from_millis(self.config.retry_most_ms));
+        let wait = match kind {
+            HoldFor::Record => signin_wait(attempts, least, most),
+            HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
+            HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
+        };
+        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.is_some_and(|held| held.noticed) };
+        let untold = provider_wait_untold(&held, now, self.config.provider_notice_after_ms);
+        self.signin_held.insert(thread.clone(), held);
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());
         self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
-        if !for_gateway {
+        if kind == HoldFor::Record {
             self.watch_held(thread).await;
+        }
+        if untold && self.tell_provider_wait(thread, message, now.saturating_sub(since), why).await {
+            if let Some(held) = self.signin_held.get_mut(thread).filter(|held| held.message == message) {
+                held.noticed = true;
+            }
+        }
+    }
+
+    /// One notice of a turn that waits for its API provider to answer
+    /// ([`Runner::hold_provider_answer`]), kept in the record under its
+    /// thread's project for Hive and diagnostics (as
+    /// [`quiet_undecided_notice`] is), keyed by the thread and the message
+    /// held, so the record posts it once however often the hub restarts. An
+    /// operational alert (`Actor::Hub`): never listed in the member's Inbox.
+    /// Whether the record has it: not, it is posted at the next try.
+    async fn tell_provider_wait(&self, thread: &ThreadId, message: &str, held_for: Millis, why: &str) -> bool {
+        let row = self.thread(thread).await;
+        let text = provider_wait_notice(row.as_ref(), held_for, why);
+        let key = format!("provider-wait:{thread}:{message}");
+        let project = row.and_then(|row| row.project);
+        let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project, thread: Some(thread.clone()), supersedes: Vec::new() });
+        match self.record.hub(format!("notice:{key}"), post).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("pill-hub: a notice could not be posted: {err}");
+                false
+            }
         }
     }
 
@@ -3696,7 +3922,7 @@ impl Runner {
             return;
         }
         let now = self.clock.now();
-        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.for_gateway && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
+        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.hold == HoldFor::GatewayLink && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
         for (thread, message) in due {
             self.on_signin_retry(thread, message).await;
         }
@@ -3926,5 +4152,101 @@ mod reset_after_tests {
         assert_eq!(retry_after("Your limit will reset in 51 minutes, 9 seconds."), Some(Duration::from_secs(51 * 60 + 9)));
         assert_eq!(retry_after("please retry after 2m"), Some(Duration::from_secs(120)));
         assert_eq!(retry_after("resets in 2d"), Some(Duration::from_secs(2 * 86_400)));
+    }
+}
+
+#[cfg(test)]
+mod relay_arrival_tests {
+    use super::*;
+
+    /// What the gateway answered in production (`bugs/triage` 80773).
+    const INCIDENT: &str = r#"{"error":{"code":"bad_request","message":"pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long","origin":"gateway","param":null,"type":"invalid_request_error"}}"#;
+
+    /// A request that stalled on its way to the gateway, as the gateway or
+    /// the tunnel says it, is Pill's own relay away: run again on a fresh
+    /// process, never held, watched nor blamed on the provider's account.
+    #[test]
+    fn a_request_that_stalled_on_its_way_runs_again_as_the_relays_fault() {
+        let slowly = INCIDENT.replace("nothing more of it came for that long", "it came too slowly to be waited for");
+        let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(INCIDENT).unwrap()).unwrap();
+        for said in [
+            INCIDENT.to_owned(),
+            slowly.clone(),
+            format!("HTTP 400: {INCIDENT}"),
+            format!("API Error: 400 {slowly}"),
+            format!("unexpected status 400 Bad Request: {INCIDENT}, url: http://127.0.0.1:4100/v1/responses"),
+            format!("API Error: 400 {}", INCIDENT.replace('"', "\\\"")),
+            format!("API Error: 400 {printed}"),
+            format!("unexpected status 400 Bad Request:\n{printed}"),
+            printed.clone(),
+            "API Error: 400 pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long".to_owned(),
+            "no more of the sandbox's request body came for 25 s".to_owned(),
+            "the gateway did not answer: client error (SendRequest): the sandbox's request body was cut off".to_owned(),
+            r#"{"type":"error","error":{"type":"gateway_tunnel","origin":"gateway","message":"no more of the sandbox's request body came for 25 s"}}"#.to_owned(),
+            r#"API Error: 502 {"type":"error","error":{"type":"gateway_tunnel","origin":"gateway","message":"no more of the sandbox's request body came for 25 s"}}"#.to_owned(),
+            format!("API Error: 400 prompt is too long (compacting the conversation to recover failed: API Error: 400 {INCIDENT})"),
+        ] {
+            assert!(local_gateway_relay_fault(&said), "{said}");
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::GatewayRelay), "{said}");
+            assert_eq!(failure_class(&said), FailureClass::Terminal, "{said}");
+            assert!(!retryable(&said), "{said}");
+            assert!(!limit_stop(&said) && !outage_stop(&said) && !limit_of_account(&said) && !signin_refused(&said), "{said}");
+        }
+    }
+
+    /// Every other refusal is what it was: a `400` of the request itself,
+    /// the gateway's own too; and a headline with a cause of its own,
+    /// whatever is quoted below it.
+    #[test]
+    fn a_refusal_that_is_no_late_request_is_read_as_before() {
+        let bad = r#"{"error":{"code":"bad_request","message":"pill.dev gateway: the request's body could not be read","origin":"gateway","param":null,"type":"invalid_request_error"}}"#;
+        for refused in [
+            r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}"#.to_owned(),
+            bad.to_owned(),
+            format!("API Error: 400 {bad}"),
+            // The words with nothing of the gateway's beside them.
+            "API Error: 400 the request did not arrive within 30 s".to_owned(),
+            "API Error: 400 Bad Request\ngrep: pill.dev gateway: the request did not arrive within 30 s".to_owned(),
+            // The tunnel's words below a refusal.
+            "API Error: 400 Bad Request\nno more of the sandbox's request body came for 25 s".to_owned(),
+        ] {
+            assert!(!local_gateway_relay_fault(&refused), "{refused}");
+            assert_eq!(transient_resume_kind(&refused), None, "{refused}");
+        }
+        for headline in ["401 Unauthorized", "402 Payment Required", "403 Forbidden", "404 Not Found", "405 Method Not Allowed", "413 Payload Too Large", "422 Unprocessable Entity", "429 Too Many Requests", "529 Overloaded", "Claude AI usage limit reached"] {
+            // Read as with any other `400` of the gateway's quoted there.
+            let (other, over) = (format!("API Error: {headline}\n{bad}"), format!("API Error: {headline}\n{INCIDENT}"));
+            assert!(!local_gateway_relay_fault(&over), "{over}");
+            assert_eq!(transient_resume_kind(&over), None, "{over}");
+            assert_eq!(failure_class(&over), failure_class(&other), "{over}");
+            assert_eq!(limit_stop(&over), limit_stop(&other), "{over}");
+        }
+        // A `400` that says its own cause, on its first line or printed over
+        // several, is read by that cause, whatever it quotes below.
+        let overflow = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
+        let history = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.3: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01"}}"#;
+        assert_eq!(transient_resume_kind(&format!("API Error: 400 {history}")), Some(ResumeKind::PoisonedHistory));
+        for own in [overflow, history] {
+            let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(own).unwrap()).unwrap();
+            for headline in [format!("API Error: 400 {own}"), format!("API Error: 400 {printed}")] {
+                let (other, over) = (format!("{headline}\n$ cat triage.md\n{bad}"), format!("{headline}\n$ cat triage.md\n{INCIDENT}"));
+                assert!(!local_gateway_relay_fault(&over), "{over}");
+                assert_ne!(transient_resume_kind(&over), Some(ResumeKind::GatewayRelay), "{over}");
+                assert_eq!(transient_resume_kind(&over), transient_resume_kind(&other), "{over}");
+                assert_eq!(failure_class(&over), failure_class(&other), "{over}");
+            }
+        }
+        // An overflow is one still, and is not run again as it is.
+        let over = format!("API Error: 400 {overflow}\n{INCIDENT}");
+        assert!(context_overflow(&over), "{over}");
+        assert_eq!(transient_resume_kind(&over), None, "{over}");
+        // Nor a context refused, or no account with room, said beside it.
+        for vetoed in [
+            format!("upstream returned an empty completion on 2 targets; not trying further targets\n{INCIDENT}"),
+            format!("{INCIDENT}\npill.dev gateway: every account that serves `m` is at a limit"),
+            format!("{INCIDENT}\nmore than 64 gateway requests in flight"),
+        ] {
+            assert!(!local_gateway_relay_fault(&vetoed), "{vetoed}");
+        }
     }
 }

@@ -25,6 +25,8 @@ use common::*;
 use pill_proto::terminal::{
     HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_EVENT_BYTES_MOST, TERMINAL_NOT_FOUND, TERMINAL_PTY_FEATURE, TERMINAL_REMOTE_OFF,
 };
+#[cfg(target_os = "linux")]
+use pill_proto::terminal::{TERMINAL_CLIPBOARD_EMPTY, TERMINAL_CLIPBOARD_FEATURE, TERMINAL_CLIPBOARD_UNAVAILABLE};
 use pill_proto::wire::{HubFrame, Settings};
 
 const SOON: Duration = Duration::from_secs(60);
@@ -204,6 +206,21 @@ async fn replayed(hub: &Hub, id: &str, after_seq: Option<u64>, needle: &str) -> 
         assert!(began.elapsed() < SOON, "the replay never held `{needle}`; it ends: {end}");
         tokio::time::sleep(AGAIN).await;
     }
+}
+
+/// What the node starts is given its loader variables without an empty or
+/// relative entry: a library would be loaded from the folder it is started in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_looks_for_no_library_in_its_folder() {
+    let scratch = Scratch::new("terminals-loader");
+    let hub = Hub::start().await;
+    let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("LD_LIBRARY_PATH", "/none::/other:."), ("LD_PRELOAD", "./none.so")]);
+    hub.hellos(1, SOON).await;
+    remote_commands(&hub, "settings-term-on", true).await;
+    let opened = session(ask(&hub, |req| HubTerminalFrame::Open { req, cwd: Some("~".into()), cols: 200, rows: 24, shell: Some("/bin/sh".into()) }).await);
+    Keys::new("viewer-a").type_in(&hub, &opened.id, "echo \"said-$((40+2)) [$LD_LIBRARY_PATH] [${LD_PRELOAD-none}] end-$((40+2))\"\r");
+    let text = text_of(&replayed(&hub, &opened.id, None, "end-42").await);
+    assert!(text.contains("said-42 [/none:/other] [none] end-42"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -555,4 +572,46 @@ async fn a_flood_on_a_slow_line_lags_and_recovers_cleanly() {
     }
     assert!(live, "the flood never ended, or its terminal never went on live");
     assert_eq!(hub.seen(|seen| seen.hellos.len()), 1, "the line was given up after it backed up");
+}
+
+/// A machine's clipboard: read by its own tool for the hub that asks, only
+/// while remote commands are on (a machine that is watched alone is never
+/// read, its tool never started), and every failure one of the fixed
+/// reasons.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machines_clipboard_is_read_only_while_remote_commands_are_on() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("terminals-clipboard");
+    let hub = Hub::start().await;
+    std::fs::create_dir_all(scratch.dir.join("home")).unwrap();
+    // An `xclip` of the test's own: it says each time it is started, and
+    // gives what is in a file, or fails in words of its own.
+    let bin = scratch.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (started, held) = (scratch.dir.join("started"), scratch.dir.join("held"));
+    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n[ -f '{held}' ] || {{ echo \"Error: Can't open display: private\" >&2; exit 1; }}\nexec cat '{held}'\n", started.display(), held = held.display());
+    std::fs::write(bin.join("xclip"), script).unwrap();
+    std::fs::set_permissions(bin.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PATH", path.as_str()), ("DISPLAY", ":97"), ("WAYLAND_DISPLAY", "")]);
+    hub.hellos(1, SOON).await;
+    assert!(hub.seen(|seen| seen.hellos[0].features.iter().any(|f| f == TERMINAL_CLIPBOARD_FEATURE)), "no `terminal_clipboard` in its hello");
+    std::fs::write(&held, "echo one\necho $(two) `three`\n").unwrap();
+
+    remote_commands(&hub, "settings-clipboard-off", false).await;
+    assert_eq!(ask(&hub, |req| HubTerminalFrame::ClipboardRead { req }).await, TerminalReply::Failed { error: TERMINAL_REMOTE_OFF.into() });
+    assert!(!started.exists(), "the clipboard's tool ran on a machine that is only watched");
+
+    remote_commands(&hub, "settings-clipboard-on", true).await;
+    let opened = session(ask(&hub, |req| HubTerminalFrame::Open { req, cwd: Some("~".into()), cols: 80, rows: 24, shell: Some("/bin/sh".into()) }).await);
+    assert!(opened.clipboard_read, "a machine's terminal does not say its clipboard is read");
+    let TerminalReply::Clipboard { text } = ask(&hub, |req| HubTerminalFrame::ClipboardRead { req }).await else { panic!("no clipboard") };
+    assert_eq!(text.0, "echo one\necho $(two) `three`\n");
+    assert_eq!(std::fs::read_to_string(&started).unwrap(), "-selection clipboard -o\n");
+
+    std::fs::write(&held, "").unwrap();
+    assert_eq!(ask(&hub, |req| HubTerminalFrame::ClipboardRead { req }).await, TerminalReply::Failed { error: TERMINAL_CLIPBOARD_EMPTY.into() });
+    std::fs::remove_file(&held).unwrap();
+    assert_eq!(ask(&hub, |req| HubTerminalFrame::ClipboardRead { req }).await, TerminalReply::Failed { error: TERMINAL_CLIPBOARD_UNAVAILABLE.into() });
 }

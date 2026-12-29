@@ -312,7 +312,8 @@ pub enum LocalKeyHold {
 }
 
 /// Whether `command` widens what the workspace lets others reach or run: a
-/// card's public links turned on, the folders threads read, what is sent
+/// card's public links turned on, or a contact let share public cards again,
+/// by an undo too; the folders threads read, what is sent
 /// with a project's work, another machine let in or taken over by the hub,
 /// an MCP server's command, address, secrets or audience, or one run on
 /// another machine than the hub's; a View published, whose page runs in the
@@ -333,6 +334,22 @@ pub enum LocalKeyHold {
 fn widens(conn: &Connection, command: &Command) -> R<bool> {
     Ok(match command {
         Command::CardSetPublicLinks(a) => a.allow,
+        // One contact's own switch for them, turned back on.
+        Command::ContactUpdate(a) if a.cards_public_links == Some(true) => ctx::get::<Contact>(conn, a.contact.as_str())?.is_some_and(|row| !row.may_share_public_cards()),
+        Command::AssistantAuditUndo(a) => match ctx::get::<AuditEntry>(conn, a.entry.as_str())?.and_then(|entry| entry.undo) {
+            Some(undo) => {
+                let mut opens = false;
+                for row in undo.rows.iter().filter(|row| row.row.kind == RowKind::Contact) {
+                    let Some(before) = &row.before else { continue };
+                    let now = ctx::get::<Contact>(conn, &row.row.id)?;
+                    // One that cannot be read is taken for one that would.
+                    opens |= serde_json::from_value::<Contact>(before.clone())
+                        .map_or(true, |was| was.may_share_public_cards() && now.as_ref().is_none_or(|now| !now.may_share_public_cards()));
+                }
+                opens
+            }
+            None => false,
+        },
         // Whichever way it is set: cleared, it takes the wider one's, which
         // may be every folder.
         Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) | Command::ThreadAllowPaths(_) => true,
@@ -823,7 +840,7 @@ pub(crate) fn down_unmade(ctx: &Ctx, parent: &Thread, helper: &Thread) -> R<Opti
 /// child by where its next turn runs, which takes the word: not the sandbox
 /// it still lives in once it is set to run elsewhere.
 fn as_kept(ctx: &Ctx, parent: &Thread, child: &Thread) -> R<bool> {
-    let parent = super::containment::kept(ctx, parent)?;
+    let parent = super::containment::kept_for_caller(ctx, parent)?;
     Ok(parent.is_none() || super::containment::placed(ctx, child)? >= parent)
 }
 
@@ -838,7 +855,7 @@ pub(crate) struct Held {
 /// How `row` holds the member's word now, before it is moved or set to run
 /// elsewhere ([`moved`]).
 pub(crate) fn held(ctx: &Ctx, row: &Thread) -> R<Held> {
-    Ok(Held { asks_first: asks_first(ctx, row)?, kept: super::containment::kept(ctx, row)? })
+    Ok(Held { asks_first: asks_first(ctx, row)?, kept: super::containment::kept_for_caller(ctx, row)? })
 }
 
 /// `row` as it is where it was moved to, or set to run (its target, its pin,
@@ -1186,7 +1203,7 @@ pub(crate) fn joined<'a>(mut each: impl Iterator<Item = Option<&'a DirectAuth>>)
 pub(crate) fn of_caller(ctx: &Ctx, project: Option<&ProjectId>) -> R<Option<DirectAuth>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(None) };
-    match super::containment::kept(ctx, &row)? {
+    match super::containment::kept_for_caller(ctx, &row)? {
         Some(super::containment::Kept::Vm) => Ok(None),
         Some(super::containment::Kept::Sandbox) if project.is_none() || row.project.as_ref() != project => Ok(None),
         _ => effective_direct_auth(ctx, &row),
@@ -1203,7 +1220,7 @@ pub(crate) fn of_caller_in(ctx: &Ctx, project: Option<&ProjectId>) -> R<Option<D
     let Some(auth) = effective_direct_auth(ctx, &row)? else { return Ok(None) };
     let mine = super::reach::reaching(ctx, &row)?;
     let sealed = mine.sealed() || super::setting::straddles(&mine);
-    let in_vm = super::containment::kept(ctx, &row)? == Some(super::containment::Kept::Vm);
+    let in_vm = super::containment::kept_for_caller(ctx, &row)? == Some(super::containment::Kept::Vm);
     let ok = match project {
         _ if in_vm && (project.is_none() || row.project.as_ref() != project) => false,
         Some(project) if sealed => row.project.as_ref() == Some(project) && !super::setting::straddles(&mine),

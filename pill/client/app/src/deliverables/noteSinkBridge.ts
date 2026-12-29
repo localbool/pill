@@ -18,6 +18,8 @@ import { isWholeRegion } from "./types";
 import { imageNoteLabel } from "./imageNoteLabel";
 export { imageNoteLabel };
 import type { Actor, DeliverableCommandName, DeliverableNoteRecord, DeliverableSelector, NormalizedRect } from "./types";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /**
  * Where notes on a file that is no deliverable go. `subjectName`: what they are on, as the anchor names it (a path, a
@@ -319,7 +321,7 @@ export function bridgedNotes(sink: DeliverableNoteSink, ctx: BridgeContext, stor
 }
 
 /** Why a command that needs the hub's own notes is refused here. */
-export const NOT_HERE = "Not available for this file";
+export const notHere = (): string => t("deliverables.refused.notHere");
 
 /**
  * The surface's commands, kept in the sink instead of the hub: a note added, its words changed, a draft discarded.
@@ -333,7 +335,7 @@ export function bridgeSendCommand(sink: DeliverableNoteSink, store: NoteStore = 
       case "deliverable.note_add": {
         const sel = a.selector as DeliverableSelector | undefined;
         const body = typeof a.body === "string" ? a.body : "";
-        if (!sel || !body.trim()) throw new Error("A note needs words");
+        if (!sel || !body.trim()) throw new Error(t("deliverables.note.aNoteNeedsWords"));
         // Spoken words keep their mark where the note goes (the ask's answer, the thread's message: "(said aloud)").
         const id = await store.add(selectorToAnchor(sel, sink.subjectName, !!opts.picture), body.trim(), sink.title, a.voice === true);
         if (id) made.set(id, { selector: sel, name: sink.subjectName });
@@ -361,7 +363,7 @@ export function bridgeSendCommand(sink: DeliverableNoteSink, store: NoteStore = 
         // not go either (`TEXT_UNSENT`): the surface sends them on their own, never dropped.
         return { notes: [], by_kind: {}, summary: "", ...(typeof a.text === "string" && a.text.trim() ? { [TEXT_UNSENT]: true } : {}) };
       default:
-        throw new Error(NOT_HERE);
+        throw new Error(notHere());
     }
   };
 }
@@ -378,7 +380,7 @@ function deliverableSend(sink: Extract<DeliverableNoteSink, { kind: "deliverable
     switch (name) {
       case "deliverable.note_add": {
         const sel = a.selector as DeliverableSelector | undefined;
-        if (!sel) throw new Error("A note needs a place");
+        if (!sel) throw new Error(t("deliverables.note.aNoteNeedsAPlace"));
         const out: Record<string, unknown> = { ...a, deliverable: sink.deliverable, selector: toDeliverableSelector(sel, sink.label) };
         if (sink.revision) out.revision = sink.revision;
         else delete out.revision;
@@ -387,12 +389,12 @@ function deliverableSend(sink: Extract<DeliverableNoteSink, { kind: "deliverable
       case "deliverable.note_update":
       case "deliverable.note_discard":
         // Only a note on this picture, never another of the deliverable's.
-        if (!mine(a.note)) throw new Error(NOT_HERE);
+        if (!mine(a.note)) throw new Error(notHere());
         return sink.send(name, { ...a, ...(a.deliverable !== undefined ? { deliverable: sink.deliverable } : {}) });
       case "deliverable.note_send_batch":
         return { notes: [], by_kind: {}, summary: "", ...(typeof a.text === "string" && a.text.trim() ? { [TEXT_UNSENT]: true } : {}) };
       default:
-        throw new Error(NOT_HERE);
+        throw new Error(notHere());
     }
   };
 }

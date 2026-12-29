@@ -248,13 +248,12 @@ for (const [width, height] of [
       await app.until(`(() => { const c = ${bigHere}; if (!c) return false; c.scrollIntoView({ block: 'center' }); return !!c.querySelector('.rdl .lk'); })()`, 20_000);
       await app.run(`${bigHere}.querySelector('.rdl .lk').click()`);
       const full = `document.querySelector(${J(`.main.akv[data-ask="${ids.big}"]`)})`;
-      const own = await app.until(`(() => { const o = ${full} && ${origin(full)}; return o && o.links.length === 2 && o; })()`, 15_000);
-      assert.deepEqual(own.links, [threadTitle, itemTitle], `where it comes from, as however it is opened: ${J(own)}`);
-      // One Back (#38479): the ask's own on a phone, the sidebar's beside it elsewhere.
-      const ways = `[${full}.querySelector('.akv-bk'), document.querySelector('.app.r27 > .sh > .sh-back')].filter((e) => e?.getClientRects().length)`;
-      assert.deepEqual(await app.run(`${ways}.map((e) => e.matches('.akv-bk') ? 'ask' : 'sidebar')`), [width <= 600 ? "ask" : "sidebar"], "one Back");
-      assert.ok((await app.run(`${ways}[0].getAttribute('aria-label')`)).includes(threadTitle), "Back names the thread");
-      await app.run(`${ways}[0].click()`);
+      const own = await app.until(`(() => { const o = ${full} && ${origin(full)}; return o && o.links.length === 1 && o; })()`, 15_000);
+      assert.deepEqual(own.links, [itemTitle], `its task: the thread is in the trail right over it: ${J(own)}`);
+      // Its thread stands right above it: one press, on every frame.
+      const way = `${full}.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`;
+      assert.equal(await app.run(`${way}?.textContent.trim()`), threadTitle, "its trail names the thread");
+      await app.run(`${way}.click()`);
       await app.until(`location.hash === ${J(inProject)} && !document.querySelector('.main.akv')`, 15_000);
 
       step(`${tag} a recommended ask is a row like any other; opened, Open thread goes to its thread`);

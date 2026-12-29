@@ -68,3 +68,9 @@ No sign-in was made and no app was created during the audit, so the annotations 
 ## Re-audit
 
 Re-read the protected resource and authorization server metadata when Asana changes its MCP docs, and switch to dynamic registration or Client ID Metadata Documents if Asana starts offering either.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51137/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Asana takes `https://` (enforced for registrations) and loopback with PKCE, compared exactly (https://developers.asana.com/docs/oauth). An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

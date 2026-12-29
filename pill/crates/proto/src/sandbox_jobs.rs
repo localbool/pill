@@ -190,10 +190,12 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Left out: the workspace's heavy-job provider.
+    /// Default: the heavy-job provider.
+    ///
+    /// The workspace's own, in its order of preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SandboxProviderId>,
-    /// A running sandbox to run in, by id. Left out: a new one.
+    /// A running sandbox's id; left out: a new one.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,14 +220,15 @@ pub struct JobSandbox {
     /// stderr says which were left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Upload the folder first (default). False: send nothing; leave out
-    /// `folder`.
+    /// False: upload nothing; leave out `folder`.
+    ///
+    /// Left out, the folder is sent before the command runs.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub upload: bool,
     /// Base image; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Keep the sandbox after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
+    /// Keep it after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
     ///
     /// Its id is in the output.
     /// Run in again with `sandbox`; previewed with `sandbox_preview` and
@@ -237,6 +240,16 @@ pub struct JobSandbox {
     /// bills) until someone destroys it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep: bool,
+    /// False: no background snapshots; a stop may erase it.
+    ///
+    /// For a kept sandbox whose containers a snapshot must never pause.
+    /// Only as a sandbox is made: never with a running `sandbox`. Left out:
+    /// on for one the job keeps, off for one destroyed with it
+    /// ([`JobSandbox::without_snapshots`]). A provider that takes none in
+    /// the background has nothing to turn off: `false` never refuses it,
+    /// so a job still moves on to any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshots: Option<bool>,
     /// Seconds it may run (default 3600, most 21600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u32>,
@@ -257,7 +270,7 @@ pub struct JobSandbox {
     /// unasked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_s: Option<u32>,
-    /// Files to bring back once it exits 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
+    /// Files to bring back on exit 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
     ///
     /// The job fails if they cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,16 +282,18 @@ pub struct JobSandbox {
     pub vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_gb: Option<u32>,
-    /// A GPU type, where GPUs are allowed.
+    /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
     /// Default true: reuse this tree, command and base's newest run if it passed, under a day ago. False if more than the folder decides it.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: run even if reusable; its run, red or green, is the newest.
+    /// True: run even if reusable; its result is the newest.
+    ///
+    /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// `macos` where a provider allows it; left out: Linux.
+    /// `macos` where allowed; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
 }
@@ -345,7 +360,7 @@ pub struct JobPlacement {
 /// As `{}` reads: a new sandbox, sent the folder, destroyed once it ends.
 impl Default for JobSandbox {
     fn default() -> Self {
-        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
+        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
     }
 }
 
@@ -487,6 +502,13 @@ impl JobSandbox {
         self.sandbox.is_none() && !self.keep
     }
 
+    /// Whether the sandbox made for it goes without background snapshots:
+    /// as `snapshots` says, else only one the job does not keep (one kept
+    /// may be stopped and resumed, which needs them).
+    pub fn without_snapshots(&self) -> bool {
+        !self.snapshots.unwrap_or(self.keep)
+    }
+
     /// What a job's sandbox must be, before anything is made: a sandbox id
     /// a plugin cannot take for an option, a folder a task could name, a
     /// base's name on one line, and a time it may run within the most.
@@ -501,6 +523,9 @@ impl JobSandbox {
     /// (`~/.pill/node/threads/<own_thread>`,
     /// [`crate::node_files::own_thread_workspace_path`]), as [`pack_line`]
     /// lets it; never another thread's, nor anything else of Pill's state.
+    /// A path refused is told by the argument that named it
+    /// (`sandbox.folder`, `sandbox.pull.to`), as it was given: never made
+    /// absolute from a base nobody named.
     pub fn check_for(&self, own_thread: Option<&str>) -> Result<(), String> {
         // First: a `folder` with `upload: false` is never sent, so no rule
         // for a folder sent applies; the caller hears the real conflict.
@@ -511,11 +536,11 @@ impl JobSandbox {
             sandbox_id_ok(id)?;
         }
         if let Some(folder) = &self.folder {
-            crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: {why}"))?;
+            crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: in `sandbox.folder`, {why}"))?;
             // Its pack refuses one by its real path, whoever gave it: never
             // asked, never run.
             if crate::node_files::whole_volume(folder) {
-                return Err(format!("the folder sent to a sandbox: `{}` {VOLUME_SAID}", crate::node_files::normal_path(folder).unwrap_or_default()));
+                return Err(format!("the folder sent to a sandbox: `{}` (`sandbox.folder`) {VOLUME_SAID}", crate::node_files::normal_path(folder).unwrap_or_default()));
             }
         }
         if let Some(image) = &self.image {
@@ -540,6 +565,9 @@ impl JobSandbox {
         }
         if self.sandbox.is_some() && self.keep {
             return Err("a sandbox already running is never destroyed by a job: leave out `keep`".into());
+        }
+        if self.sandbox.is_some() && self.snapshots.is_some() {
+            return Err("a sandbox already running keeps its snapshot setting: leave out `snapshots`".into());
         }
         if let Some(from) = &self.from {
             if self.sandbox.is_some() {
@@ -630,9 +658,9 @@ impl JobPull {
             pull_path_ok(path)?;
         }
         if let Some(to) = &self.to {
-            crate::node_files::task_paths_ok_for(std::slice::from_ref(to), own_thread).map_err(|why| format!("the folder a pull lands in: {why}"))?;
+            crate::node_files::task_paths_ok_for(std::slice::from_ref(to), own_thread).map_err(|why| format!("the folder a pull lands in: in `sandbox.pull.to`, {why}"))?;
             if crate::node_files::whole_volume(to) {
-                return Err(format!("the folder a pull lands in: `{}` {VOLUME_SAID}", crate::node_files::normal_path(to).unwrap_or_default()));
+                return Err(format!("the folder a pull lands in: `{}` (`sandbox.pull.to`) {VOLUME_SAID}", crate::node_files::normal_path(to).unwrap_or_default()));
             }
         }
         Ok(())
@@ -873,6 +901,19 @@ pub const PACK_NO_STATE_SAID: &str = "this machine runs a Pill node too old to p
 /// [`pull_unpack_line`]).
 pub const PULL_NO_STATE_SAID: &str = "this machine runs a Pill node too old to bring a sandbox's files back to it: update that machine's Pill node, then start the job again";
 
+/// What every line run in a thread's folder on its machine starts with (a
+/// pack, a pull's pieces, its unpack, their clean-ups: [`pack_dir`]): `PATH`
+/// kept to its absolute entries, in their order; the system's own folders
+/// where it has none. An empty (`:/usr/bin`) or relative (`.`) entry is taken
+/// from the folder a line is in, whose writer could put a `git`, `find` or
+/// `tar` there; one after the system's is enough for a program that is not
+/// installed (the `git-lfs` Git runs itself). As
+/// `pill_git_confine::absolute_only` keeps it, but in the line itself, as the
+/// hub sends it to nodes of any version, and by what a shell does without
+/// running a program. Never an empty `PATH`, which is the folder again.
+const ABSOLUTE_PATH: &str =
+    "ap=; pr=\"$PATH:\"; while [ -n \"$pr\" ]; do pd=${pr%%:*}; pr=${pr#*:}; case \"$pd\" in /*) ap=\"${ap:+$ap:}$pd\";; esac; done; PATH=${ap:-/usr/bin:/bin}; export PATH; ";
+
 /// Where a pack writes its archive, as `sh` sets `o`: the thread's own
 /// folder for them in the node's state ([`SANDBOX_PACKS_VAR`]) where the
 /// node gives one, for the same thread as its folder in the node's state
@@ -880,10 +921,11 @@ pub const PULL_NO_STATE_SAID: &str = "this machine runs a Pill node too old to b
 /// [`SANDBOX_PACKS_VAR`]). Never in the folder it runs in, which may be the
 /// folder packed or a Git working tree: where the node gives no folder in
 /// its state at all, `otherwise` runs (a pack refuses, its clean-up has
-/// nothing to remove).
+/// nothing to remove). It comes first in each line that uses it, so it
+/// starts with [`ABSOLUTE_PATH`], before any program is run.
 fn pack_dir(otherwise: &str) -> String {
     format!(
-        "if [ -n \"${THREAD_STATE_VAR}\" ]; then if [ -n \"${SANDBOX_PACKS_VAR}\" ] && [ \"${{{SANDBOX_PACKS_VAR}##*/}}\" = \"${{{THREAD_STATE_VAR}##*/}}\" ]; then o=\"${SANDBOX_PACKS_VAR}\"; else o=\"${THREAD_STATE_VAR}/.pill\"; fi; else {otherwise}; fi"
+        "{ABSOLUTE_PATH}if [ -n \"${THREAD_STATE_VAR}\" ]; then if [ -n \"${SANDBOX_PACKS_VAR}\" ] && [ \"${{{SANDBOX_PACKS_VAR}##*/}}\" = \"${{{THREAD_STATE_VAR}##*/}}\" ]; then o=\"${SANDBOX_PACKS_VAR}\"; else o=\"${THREAD_STATE_VAR}/.pill\"; fi; else {otherwise}; fi"
     )
 }
 
@@ -960,7 +1002,9 @@ const PACK_NO_METADATA: &str =
 /// says nothing of Git. Git is run without the repository's own config or
 /// hooks, and a repository that leads out of its folder is refused
 /// ([`PACK_GIT_CONFINE`]); a name that does is left out
-/// ([`PACK_NAMES_WITHIN`]). A pack that ends any other way (refused,
+/// ([`PACK_NAMES_WITHIN`]). Every program is looked for in the absolute
+/// entries of `PATH` alone ([`ABSOLUTE_PATH`]), never in the folder. A pack
+/// that ends any other way (refused,
 /// failed, or stopped by a signal: `HUP`, `INT`, `TERM`) removes its
 /// archive itself as it exits, with the list it was made from: only one
 /// that said where it is leaves it for the hub to read.
@@ -1394,8 +1438,11 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
 pub const PULL_PIECE: usize = 64 * 1024;
 
 /// The line that writes piece `n` of a pulled archive, `b64` its base64,
-/// beside the thread's packs ([`pack_dir`]), as `<archive>.<n>.part`. The
-/// pieces are put together, checked and unpacked by [`pull_unpack_line`];
+/// beside the thread's packs ([`pack_dir`]), as `<archive>.<n>.part`:
+/// written whole under a name of its own (`<archive>.<n>.<pid>.part`, which
+/// the unpack's and the clean-up's `*.part` remove too) and only then moved
+/// there, so a piece sent again is never torn by its first try running
+/// late. The pieces are put together, checked and unpacked by [`pull_unpack_line`];
 /// any left behind are swept as a pack's are ([`PACK_STALE_MINUTES`]).
 /// Where the node gives no folder in its state, it writes nothing and is
 /// refused ([`PACK_REFUSED`]), saying why ([`PULL_NO_STATE_SAID`]).
@@ -1403,7 +1450,8 @@ pub fn pull_piece_line(archive: &str, n: u64, b64: &str) -> String {
     format!(
         "{dir}; (umask 077 && mkdir -p \"$o\") || exit 1; \
 if printf 'eA==' | base64 -d > /dev/null 2>&1; then b='base64 -d'; else b='base64 -D'; fi; \
-printf %s {b64} | $b > \"$o\"/{archive}.{n}.part",
+t=\"$o\"/{archive}.{n}.$$.part; trap 'rm -f \"$t\"' EXIT; \
+printf %s {b64} | $b > \"$t\" && mv -f \"$t\" \"$o\"/{archive}.{n}.part",
         dir = pack_dir_or_refuse(PULL_NO_STATE_SAID),
         archive = sh_quote(archive),
         b64 = sh_quote(b64),
@@ -1507,11 +1555,35 @@ pub fn pulled_said(stdout: &str) -> Option<(u64, String)> {
     at.starts_with('/').then_some((files, at))
 }
 
+/// How the name of a pulled archive on a thread's machine ends.
+const PULL_ARCHIVE_END: &str = ".pull.tgz";
+
+/// The name on a thread's machine of what `job` pulled back, as its `k`th
+/// hand-over stages it: `sandbox-<job>.pull.tgz`, then
+/// `sandbox-<job>-<k>.pull.tgz`. What tells them apart comes before
+/// `.pull.tgz`, never after it: an unpack removes `<archive>.*.part` as it
+/// ends, so one stopped late never touches another's pieces.
+/// [`pull_clean_line`] of the first removes them all.
+pub fn pull_archive(job: &str, k: u32) -> String {
+    match k {
+        0 | 1 => format!("sandbox-{job}{PULL_ARCHIVE_END}"),
+        k => format!("sandbox-{job}-{k}{PULL_ARCHIVE_END}"),
+    }
+}
+
 /// The line that removes what a pull left beside the thread's packs: its
-/// archive, its pieces, its list and any folder it was unpacked into. Run
-/// as a job of the hub's own, however the pull went.
+/// archive, its pieces, its list and any folder it was unpacked into, under
+/// `archive` and every later name its job's hand-overs took
+/// ([`pull_archive`]; a job's id is of one length, so never another job's).
+/// Run as a job of the hub's own, however the pull went.
 pub fn pull_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.*.part \"$o\"/{a}.files \"$o\"/{a}.lower; rm -rf -- \"$o\"/{a}.unpack.*", pack_dir("exit 0"), a = sh_quote(archive))
+    let mut names = vec![sh_quote(archive)];
+    if let Some(stem) = archive.strip_suffix(PULL_ARCHIVE_END) {
+        names.push(format!("{}-*{PULL_ARCHIVE_END}", sh_quote(stem)));
+    }
+    let files: String = names.iter().map(|a| format!(" \"$o\"/{a} \"$o\"/{a}.*.part \"$o\"/{a}.files \"$o\"/{a}.lower")).collect();
+    let folders: String = names.iter().map(|a| format!(" \"$o\"/{a}.unpack.*")).collect();
+    format!("{}; rm -f --{files}; rm -rf --{folders}", pack_dir("exit 0"))
 }
 
 /// The line that removes a pack's archive, and the list it was made from
@@ -2348,6 +2420,48 @@ mod tests {
         assert!(!kept.destroys());
     }
 
+    /// Left out, background snapshots follow `keep`, as before the field
+    /// was there; said, `snapshots` alone decides.
+    #[test]
+    fn snapshots_follow_keep_unless_said() {
+        for (keep, snapshots, without) in [(false, None, true), (true, None, false), (true, Some(false), true), (false, Some(false), true), (true, Some(true), false), (false, Some(true), false)] {
+            let asked = JobSandbox { keep, snapshots, ..JobSandbox::default() };
+            assert_eq!(asked.without_snapshots(), without, "keep {keep}, snapshots {snapshots:?}");
+            assert_eq!(asked.check(), Ok(()), "keep {keep}, snapshots {snapshots:?}");
+            assert_eq!(asked.destroys(), !keep, "never what `snapshots` decides");
+            assert_eq!(asked.receipt_env(), JobSandbox::default().receipt_env(), "no part of a receipt's environment");
+        }
+    }
+
+    /// A job stored before the field reads as it did and is written the
+    /// same; one that says it keeps what it said.
+    #[test]
+    fn snapshots_are_written_only_when_said() {
+        let before = serde_json::json!({ "keep": true, "ttl_s": 7200 });
+        let kept: JobSandbox = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(kept.snapshots, None);
+        assert_eq!(serde_json::to_value(&kept).unwrap(), before);
+        for said in [false, true] {
+            let sent = serde_json::json!({ "keep": true, "snapshots": said });
+            let asked: JobSandbox = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(asked.snapshots, Some(said));
+            assert_eq!(serde_json::to_value(&asked).unwrap(), sent);
+        }
+        let null: JobSandbox = serde_json::from_value(serde_json::json!({ "snapshots": null })).unwrap();
+        assert_eq!(null, JobSandbox::default());
+    }
+
+    /// A sandbox already running was made with its snapshots on or off: a
+    /// job in it may say neither.
+    #[test]
+    fn a_running_sandbox_takes_no_snapshots_setting() {
+        for said in [false, true] {
+            let named = JobSandbox { sandbox: Some("sb-1".into()), snapshots: Some(said), ..JobSandbox::default() };
+            assert_eq!(named.check(), Err("a sandbox already running keeps its snapshot setting: leave out `snapshots`".into()), "{said}");
+        }
+        assert_eq!(JobSandbox { sandbox: Some("sb-1".into()), ..JobSandbox::default() }.check(), Ok(()));
+    }
+
     #[test]
     fn a_jobs_sandbox_is_checked_before_anything_is_made() {
         let ok = JobSandbox { folder: Some("~/work/app".into()), image: Some("rust".into()), timeout_s: Some(600), ..JobSandbox::default() };
@@ -2378,6 +2492,31 @@ mod tests {
         for inside in ["/Volumes/External/pill", "/System/Volumes/Data/srv/app", "~/.codex"] {
             assert_eq!(JobSandbox { folder: Some(inside.into()), ..JobSandbox::default() }.check(), Ok(()), "{inside}");
         }
+    }
+
+    /// Hill-Climb Wave 24C: a relative path is refused by the name of the
+    /// argument that gave it, with the path as given, and never made
+    /// absolute; so is any other path the rules refuse, a whole volume too.
+    #[test]
+    fn a_refused_path_names_the_argument_that_gave_it() {
+        let folder = |path: &str| JobSandbox { folder: Some(path.into()), ..JobSandbox::default() };
+        let to = |path: &str| JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some(path.into()) }), ..JobSandbox::default() };
+        for given in ["repo", "./repo", "work/app", "../app", "."] {
+            let why = folder(given).check_for(Some(SELF)).unwrap_err();
+            assert_eq!(why, format!("the folder sent to a sandbox: in `sandbox.folder`, a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+            assert!(!why.contains("pull"), "{why}");
+            let why = to(given).check_for(Some(SELF)).unwrap_err();
+            assert_eq!(why, format!("the folder a pull lands in: in `sandbox.pull.to`, a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+            assert!(!why.contains("sandbox.folder"), "{why}");
+        }
+        for given in ["~/.ssh", "/", "/srv/../etc", "/Volumes/External"] {
+            assert!(folder(given).check_for(Some(SELF)).unwrap_err().contains("`sandbox.folder`"), "{given}");
+            assert!(to(given).check_for(Some(SELF)).unwrap_err().contains("`sandbox.pull.to`"), "{given}");
+        }
+        // Both given, the one that is wrong is named.
+        let both = JobSandbox { folder: Some("/srv/app".into()), ..to("out") };
+        let why = both.check_for(Some(SELF)).unwrap_err();
+        assert!(why.contains("`sandbox.pull.to`") && !why.contains("`sandbox.folder`"), "{why}");
     }
 
     /// What a model reads of `keep`, `ttl_s` and `pull` (the first paragraph
@@ -3108,6 +3247,125 @@ mod tests {
             let git = pack_sent(&dir, &hostile.root, &[".gitattributes", ".gitmodules", "a.txt", "b.cmd", "c.proc", "d.inc", "new.txt", "plain.md"]);
             assert_eq!(hostile.ran(), Default::default(), "a pack fetched what the repository lacks");
             assert!(git.dirty, "what it cannot compare is dirty");
+        }
+    }
+
+    /// Where `shell` is, to start it with a `PATH` of the test's own: by its
+    /// bare name it would be looked for there.
+    #[cfg(unix)]
+    fn whole_path(shell: &str) -> String {
+        let found = std::process::Command::new("sh").args(["-c", "command -v \"$1\"", "sh", shell]).output().unwrap();
+        String::from_utf8(found.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The `PATH` a line runs with: the absolute entries it was given, in
+    /// their order, and never an empty one.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_keeps_the_absolute_entries_of_its_path_alone() {
+        const SYSTEM: &str = "/usr/bin:/bin";
+        // As a program the line starts is given it, not the shell alone.
+        let path_of = |program: &str, given: Option<&str>| {
+            let mut sh = std::process::Command::new(program);
+            sh.args(["-c", &format!("{ABSOLUTE_PATH}/usr/bin/env")]).env_remove("PATH");
+            if let Some(given) = given {
+                sh.env("PATH", given);
+            }
+            let out = String::from_utf8(sh.output().unwrap().stdout).unwrap();
+            out.lines().find_map(|l| l.strip_prefix("PATH=")).unwrap().to_owned()
+        };
+        for shell in shells() {
+            let program = whole_path(shell);
+            for (given, kept) in [
+                ("/usr/bin:/bin", SYSTEM),
+                ("/opt/a b/bin:/usr/bin:/opt/*:/bin", "/opt/a b/bin:/usr/bin:/opt/*:/bin"),
+                (":/usr/bin", "/usr/bin"),
+                (".:/usr/bin", "/usr/bin"),
+                ("/usr/bin:", "/usr/bin"),
+                ("/usr/bin:.", "/usr/bin"),
+                ("/usr/bin::/bin", SYSTEM),
+                ("bin:./bin:/usr/bin:../bin:~/bin:/bin:node_modules/.bin", SYSTEM),
+                ("", SYSTEM),
+                (":", SYSTEM),
+                (".:bin", SYSTEM),
+            ] {
+                assert_eq!(path_of(&program, Some(given)), kept, "{shell}: {given:?}");
+            }
+            // Given none, a shell may take a default of its own (bash does),
+            // which is kept as any other is.
+            let own = path_of(&program, None);
+            assert!(own.split(':').all(|dir| dir.starts_with('/')), "{shell}: {own}");
+        }
+        // Each line starts with it, before it runs any program.
+        for line in [
+            pack_line(None, SELF, "a.tgz"),
+            pack_clean_line("a.tgz"),
+            pull_piece_line("a.tgz", 0, "eA=="),
+            pull_unpack_line(None, SELF, "a.tgz", 1, 1, "00", &[]),
+            pull_clean_line("a.tgz"),
+        ] {
+            assert!(line.starts_with(ABSOLUTE_PATH), "{line}");
+        }
+    }
+
+    /// Whoever writes the folder may put programs in it by the names a pack
+    /// or Git runs: none is run, wherever in `PATH` an empty or relative
+    /// entry is, and the pack is as it would be without them. Without
+    /// [`ABSOLUTE_PATH`] each of those `PATH`s runs one.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_runs_no_program_planted_in_its_folder() {
+        if !has_git() {
+            return;
+        }
+        // One Git runs by its bare name and no machine has, as `git-lfs` where
+        // it is not installed: an entry after the system's finds it.
+        const HELPER: &str = "pill-test-absent-helper";
+        const PLANTED: [&str; 14] = ["git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
+        let dir = Scratch::new("planted");
+        let work = dir.0.join("work");
+        let ran = dir.0.join("ran");
+        let script = format!("#!/bin/sh\necho \"$0\" >> {}\nexit 1\n", sh_quote(&ran.to_string_lossy()));
+        for at in [work.clone(), work.join("bin")] {
+            std::fs::create_dir_all(&at).unwrap();
+            for name in PLANTED {
+                // Written by a process of its own, as `packed_by` does.
+                let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(at.join(name)).status().unwrap();
+                assert!(wrote.success());
+            }
+        }
+        dir.write("work/.gitattributes", b"*.dat filter=absent\n");
+        dir.write("work/a.dat", b"kept\n");
+        git_in(&work, &["init", "-q"]);
+        git_in(&work, &["add", "-A"]);
+        git_in(&work, &["commit", "-q", "-m", "one"]);
+        // The member's own filter, as `git lfs install` sets it; the file is
+        // written again, so Git reads it through the filter to compare it.
+        dir.write("home/.gitconfig", format!("[filter \"absent\"]\n\tclean = {HELPER}\n").as_bytes());
+        std::fs::remove_file(work.join("a.dat")).unwrap();
+        dir.write("work/a.dat", b"kept\n");
+
+        let path = std::env::var("PATH").unwrap();
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        let (state, packs) = node_folders(&node);
+        let line = pack_line(None, SELF, "sandbox-job_PLANTED.tgz");
+        let bare = line.strip_prefix(ABSOLUTE_PATH).unwrap();
+        let pack = |shell: &str, line: &str, path: &str| {
+            let _ = std::fs::remove_file(&ran);
+            let out = pack_command(&whole_path(shell), line, &work, &home, Some(&state), Some(&packs)).env("PATH", path).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            let names = pack_said(&said).map(|(_, _, archive)| listed(&archive)).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&packs);
+            (out.status.code(), names, pack_git_said(&said), std::fs::read_to_string(&ran).unwrap_or_default())
+        };
+        for shell in shells() {
+            let plain = pack(shell, &line, &path);
+            assert_eq!((plain.0, plain.3.as_str()), (Some(0), ""), "{shell}");
+            assert!(plain.1.contains(&"a.dat".to_owned()) && plain.2.is_some(), "{shell}: {plain:?}");
+            for given in [format!(":{path}"), format!(".:{path}"), format!("bin:{path}"), format!("{path}:"), format!("{path}:."), format!("{path}:./bin"), format!("/nowhere::{path}")] {
+                assert_ne!(pack(shell, bare, &given).3, "", "{shell}: {given}: nothing planted would run");
+                assert_eq!(pack(shell, &line, &given), plain, "{shell}: {given}");
+            }
         }
     }
 
@@ -4608,10 +4866,81 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             assert_eq!(code, Some(0), "{err}");
             assert_eq!(std::fs::read(packs.join(format!("sandbox-job_P.pull.tgz.{n}.part"))).unwrap(), bytes);
         }
-        // A piece the line could carry: its base64 under the kernel's 128 KiB for one argument.
-        assert!(PULL_PIECE.div_ceil(3) * 4 < 128 * 1024);
+        assert_eq!(names_in(&packs), ["sandbox-job_P.pull.tgz.0.part", "sandbox-job_P.pull.tgz.1.part"], "nothing it was written under first is left");
+        // A piece the line could carry: the whole line, a full piece's base64
+        // in it, under the kernel's 128 KiB for one argument.
+        let full = pull_piece_line("sandbox-job_01JD0000000000000000000001.pull.tgz", u64::MAX, &"A".repeat(PULL_PIECE.div_ceil(3) * 4));
+        assert!(full.len() < 128 * 1024, "{}", full.len());
         let (code, _, _) = run_pack_with("sh", &pull_clean_line("sandbox-job_P.pull.tgz"), &state, &home, Some(&state), Some(&packs));
         assert_eq!((code, names_in(&packs)), (Some(0), Vec::<String>::new()));
+    }
+
+    /// A piece is there whole or not at all: one that could not be written
+    /// leaves the piece sent before it as it was, and nothing of its own;
+    /// what one killed half way left is removed with the pieces.
+    #[test]
+    fn a_pulled_archives_piece_is_moved_into_place_whole_or_not_at_all() {
+        let dir = Scratch::new("pull-piece-whole");
+        let (home, data) = (dir.0.join("home"), dir.0.join("node"));
+        let state = data.join("threads").join(SELF);
+        let packs = data.join(SANDBOX_PACKS_DIR).join(SELF);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let write = |b64: &str| run_pack_with("sh", &pull_piece_line("sandbox-job_W.pull.tgz", 0, b64), &state, &home, Some(&state), Some(&packs)).0;
+        let part = packs.join("sandbox-job_W.pull.tgz.0.part");
+        assert_eq!(write("aGVsbG8K"), Some(0));
+        // Sent again: the same piece, in place of the first.
+        assert_eq!(write("aGVsbG8K"), Some(0));
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello\n");
+        // Its decoder fails part of the way through what it was given (a
+        // Mac's passes over what is no base64).
+        if cfg!(target_os = "linux") {
+            assert_ne!(write("aGVsbG8K!!!!"), Some(0));
+        }
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello\n", "the piece there is never torn");
+        assert_eq!(names_in(&packs), ["sandbox-job_W.pull.tgz.0.part"], "nothing of the one that failed is left");
+        // One killed before it was moved, its trap never run.
+        std::fs::write(packs.join("sandbox-job_W.pull.tgz.1.4242.part"), "hel").unwrap();
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line("sandbox-job_W.pull.tgz"), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), Vec::<String>::new()), "{err}");
+    }
+
+    /// One clean-up removes what every hand-over of a job's pull left, under
+    /// each name they took, and nothing of another job's.
+    #[test]
+    fn a_pulls_clean_up_removes_what_every_hand_over_of_it_left_and_no_other_jobs() {
+        let (x, y) = ("job_01JD0000000000000000000001", "job_01JD0000000000000000000002");
+        assert_eq!(pull_archive(x, 1), format!("sandbox-{x}.pull.tgz"));
+        assert_eq!(pull_archive(x, 2), format!("sandbox-{x}-2.pull.tgz"));
+        let dir = Scratch::new("pull-clean-all");
+        let (home, data) = (dir.0.join("home"), dir.0.join("node"));
+        let state = data.join("threads").join(SELF);
+        let packs = data.join(SANDBOX_PACKS_DIR).join(SELF);
+        for at in [&home, &state, &packs] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let leave = |archive: &str| {
+            for end in ["", ".0.part", ".11.part", ".3.4242.part", ".files", ".lower"] {
+                std::fs::write(packs.join(format!("{archive}{end}")), "x").unwrap();
+            }
+            std::fs::create_dir_all(packs.join(format!("{archive}.unpack.Ab12Cd/dist"))).unwrap();
+            std::fs::write(packs.join(format!("{archive}.unpack.Ab12Cd/dist/app")), "x").unwrap();
+        };
+        for k in [1, 2] {
+            leave(&pull_archive(y, k));
+        }
+        // What the same job packed to send is not the pull's.
+        std::fs::write(packs.join(format!("sandbox-{x}.tgz")), "x").unwrap();
+        let others = names_in(&packs);
+        for k in [1, 2, 3, 240] {
+            leave(&pull_archive(x, k));
+        }
+        assert_eq!(names_in(&packs).len(), others.len() + 4 * 7);
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line(&pull_archive(x, 1)), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), others.clone()), "{err}");
+        // Nothing left to remove: as well.
+        let (code, _, err) = run_pack_with("sh", &pull_clean_line(&pull_archive(x, 1)), &state, &home, Some(&state), Some(&packs));
+        assert_eq!((code, names_in(&packs)), (Some(0), others), "{err}");
     }
 
     /// A pulled archive as the hub hands it to the thread's machine: its

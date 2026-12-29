@@ -182,6 +182,7 @@ pub struct Seen {
     pub cua_reports: Vec<pill_proto::cua::ComputerUseStatus>,
     /// Live computer-use frames, as the node sent them.
     pub cua_pips: Vec<pill_proto::cua::CuaPipFrameEvent>,
+    pub verifications: Vec<pill_proto::verification::VerificationRequiredFrame>,
     /// Remote computer use's frames, as they came.
     pub cua_remote: Vec<NodeFrame>,
     /// Every draining slot the node said is done, lost or kept (NH-3).
@@ -1283,6 +1284,7 @@ impl Shared {
             NodeFrame::PageActionResult(_) => {}
             NodeFrame::Cua(status) => seen.cua_reports.push(status),
             NodeFrame::CuaPip(frame) => seen.cua_pips.push(frame),
+            NodeFrame::VerificationRequired(frame) => seen.verifications.push(frame),
             frame @ (NodeFrame::CuaRpcReq(_) | NodeFrame::CuaRpcCancel(_) | NodeFrame::CuaRpcReply(_) | NodeFrame::CuaEntry(_)) => seen.cua_remote.push(frame),
             NodeFrame::HarnessModels(frame) => seen.harness_models.push(frame),
             NodeFrame::CodexSecurityScan(_) => {}
@@ -1451,6 +1453,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::PageActionResult(ran) => format!("page action {}: ok {}", ran.id, ran.ok),
         NodeFrame::Cua(status) => format!("computer use: {} available, generation {}", if status.available { "is" } else { "not" }, status.generation),
         NodeFrame::CuaPip(frame) => format!("live frame {} of {}", frame.seq, frame.thread_id),
+        NodeFrame::VerificationRequired(frame) => format!("{frame:?}"),
         NodeFrame::CuaRpcReq(req) => format!("remote computer use {} of {}", req.req_id, req.thread),
         NodeFrame::CuaRpcCancel(cancel) => format!("remote computer use {} cancelled", cancel.req_id),
         NodeFrame::CuaRpcReply(reply) => format!("remote computer use {} answered: {}", reply.req_id, reply.ok),

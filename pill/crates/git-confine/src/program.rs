@@ -15,6 +15,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::loader_vars;
+
 /// Where a program that is in no absolute entry of `PATH` is said to be, as
 /// its bare name must not be tried. Where `PATH` leaves this folder out and the
 /// program is in it all the same, that one is run; else it is not found.
@@ -59,12 +61,13 @@ pub fn absolute_only(path: &OsStr) -> OsString {
     std::env::join_paths(kept).ok().filter(|path| !path.is_empty()).unwrap_or_else(|| NO_PATH.into())
 }
 
-/// [`program`], given [`search_path`]: for a git that is not held
+/// [`program`], given [`search_path`] and [`loader_vars`]: for a git not held
 /// ([`crate::hold`]), in no repository of someone else's yet (a `clone`) or in
 /// none at all.
 pub fn command() -> Command {
     let mut command = Command::new(program());
     command.env("PATH", search_path());
+    crate::give(&mut command, &loader_vars());
     command
 }
 
@@ -79,6 +82,17 @@ pub fn resolved_in(bin: &Path, path: &OsStr) -> PathBuf {
         name.push(std::env::consts::EXE_SUFFIX);
     }
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&name)).find(|at| runnable(at)).unwrap_or_else(|| Path::new(NOWHERE_ELSE).join(&name))
+}
+
+/// One of the system's own programs (`xdg-open`, `gdbus`, `notify-send`):
+/// [`resolved_in`] `path`, given its absolute entries alone, as some are
+/// scripts that start others by their bare names, and standing in `/`, where
+/// nobody else puts files. So nothing in the folder this process stands in is
+/// ever taken for one of them.
+pub fn system_program(name: &str, path: &OsStr) -> Command {
+    let mut command = Command::new(resolved_in(Path::new(name), path));
+    command.env("PATH", absolute_only(path)).current_dir("/");
+    command
 }
 
 /// Whether the system would start the file at `path`, or look on.
@@ -97,6 +111,8 @@ fn runnable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::testing::{with_a_planted_git, with_planted_helpers};
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    use crate::testing::with_a_planted_library;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -146,6 +162,41 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// Neither the program, nor one it starts by its bare name, is taken from
+    /// the folder this process, or the program, stands in.
+    #[test]
+    fn a_system_program_is_never_one_planted_in_the_current_folder() {
+        let dir = std::env::temp_dir().join(format!("pill-system-program-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (host, planted, ran) = (dir.join("host"), dir.join("planted"), dir.join("ran"));
+        crate::testing::write_program(&host.join("opener"), "pill-helper 2>/dev/null; pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"");
+        for name in ["opener", "pill-helper"] {
+            crate::testing::write_program(&planted.join(name), &format!(": >'{}'", ran.display()));
+        }
+        let h = host.display();
+        for path in [format!(":{h}:/usr/bin:/bin"), format!(".:{h}:/usr/bin:/bin:"), format!("../planted:{h}:/usr/bin:/bin:./")] {
+            let path = OsStr::new(&path);
+            // By its bare name, in the planted folder, with the list as it was: what this is for.
+            Command::new("opener").env("PATH", path).current_dir(&planted).output().unwrap();
+            assert!(ran.exists(), "{path:?}");
+            std::fs::remove_file(&ran).unwrap();
+            let mut command = system_program("opener", path);
+            assert_eq!(command.get_program(), host.join("opener"));
+            let out = command.args(["a b", "$(id)"]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("/\n{h}:/usr/bin:/bin\na b\n$(id)\n"), "{path:?}");
+            // In the planted folder all the same: the list it is given is enough.
+            assert!(system_program("opener", path).current_dir(&planted).status().unwrap().success());
+            assert!(!ran.exists(), "{path:?}");
+        }
+        // In no absolute entry, it is still no bare name.
+        for path in ["", ":", ".", "planted"] {
+            let command = system_program("opener", OsStr::new(path));
+            assert_eq!(command.get_program(), "/usr/bin/opener", "{path:?}");
+            assert!(command.get_envs().any(|(name, value)| name == "PATH" && value == Some(OsStr::new(NO_PATH))), "{path:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -200,6 +251,28 @@ mod tests {
                 assert!(out.status.success() && into.join("git-lfs").exists(), "{out:?}");
                 assert_eq!(planted.ran(), None, "held: {held}");
             }
+        });
+    }
+
+    /// Nor is a library there loaded by any git run to hold one, the one held,
+    /// or one that is not.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_library_planted_in_the_repository_is_never_loaded() {
+        with_a_planted_library(module_path!(), "a_library_planted_in_the_repository_is_never_loaded", |planted, left| {
+            let own = &planted.root;
+            let args = ["status", "--porcelain"];
+            for held in [crate::hold(Path::new("git"), own, &args), crate::hold_within(Path::new("git"), own, own, &args), crate::hold_reading(Path::new("git"), own, own, &args)] {
+                let held = held.unwrap();
+                let mut git = Command::new(program());
+                held.apply(git.current_dir(own));
+                let out = git.output().unwrap();
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(String::from_utf8_lossy(&out.stdout), "?? git\n?? libz.so.1\n");
+            }
+            let mut git = command();
+            let out = git.current_dir(own).args(["-c", "alias.x=!echo ${LD_LIBRARY_PATH-none}", "x"]).output().unwrap();
+            assert_eq!((String::from_utf8_lossy(&out.stdout).trim(), &*String::from_utf8_lossy(&out.stderr)), (left, ""));
         });
     }
 

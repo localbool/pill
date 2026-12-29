@@ -66,6 +66,7 @@ pub(crate) mod setting;
 pub(crate) mod setup;
 pub(crate) mod spotlight;
 pub(crate) mod storage;
+pub(crate) mod swept;
 pub(crate) mod sight;
 pub(crate) mod targets;
 pub(crate) mod wait;
@@ -73,6 +74,8 @@ pub(crate) mod upkeep;
 pub(crate) mod wiki;
 #[cfg(test)]
 mod unknown_wall_tests;
+
+pub use project::PROJECT_SETUP_OPENING;
 
 pub(crate) fn created<T: Stored>(row: &T) -> Output {
     Output::Created {
@@ -386,6 +389,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }),
         C::HubAskSpendStatus(a) => ask::spend_status(ctx, a),
         C::HubAskSecretLeaseStatus(a) => ask::secret_lease_status(ctx, a),
+        C::HubAskUnlockKind(a) => ask::unlock_kind(ctx, a),
         C::NoticePost(a) => ask::notice_post(ctx, a),
         C::NoticeDismiss(a) => ask::notice_dismiss(ctx, a),
         C::NoticeWithdraw(a) => ask::notice_withdraw(ctx, a),
@@ -413,6 +417,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::ThreadQueuedEdit(a) => run::queued_edit(ctx, a),
         C::ThreadQueuedMove(a) => run::queued_move(ctx, a),
         C::ThreadQueuedCancel(a) => run::queued_cancel(ctx, a),
+        C::ThreadQueuedClear(a) => run::queued_clear(ctx, a),
         C::ThreadArchive(a) => run::thread_archive(ctx, a),
         C::ThreadUnarchive(a) => run::thread_unarchive(ctx, a),
         C::ThreadsSettleIdle(a) => auto_settle::settle_idle(ctx, a),
@@ -438,6 +443,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::NodeRevoke(a) => pairing::node_revoke(ctx, a),
         C::DevicePair(a) => pairing::device_pair(ctx, a),
         C::DeviceRename(a) => pairing::device_rename(ctx, a),
+        C::DeviceSetNode(a) => pairing::device_set_node(ctx, a),
         C::DeviceRevoke(a) => pairing::device_revoke(ctx, a),
         C::ThreadSeen(a) => run::thread_seen(ctx, a),
         C::MemberSeen(a) => run::list_seen(ctx, a),
@@ -685,6 +691,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubPairingRequested(a) => places::pairing_requested(ctx, a),
         C::HubReviewPairing(a) => places::review_pairing(ctx, a),
         C::HubPairingEnded(a) => places::pairing_ended(ctx, a),
+        C::HubDeviceSeen(a) => pairing::hub_device_seen(ctx, a),
+        C::HubNodeSeen(a) => pairing::hub_node_seen(ctx, a),
         C::HubConnectionFound(a) => places::connection_found(ctx, a),
         C::HubNodeReported(a) => places::node_reported(ctx, a),
         C::HubSandboxCounted(a) => places::sandbox_counted(ctx, a),

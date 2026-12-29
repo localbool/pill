@@ -9,6 +9,7 @@
 import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { hasFeature } from "../features";
 import { Select } from "../Select";
 import type { SelectOption } from "../Select";
@@ -35,11 +36,13 @@ import { APPROVALS, approvalArgs, factsOf, inheritedApprovals } from "./facts";
 import type { Fact, Tuned } from "./facts";
 import { RoleNow } from "./RoleNow";
 import { inheritedAt } from "./where";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
 
 /** What a role with no words of its own is for: a project's Hive and Workhorse. */
 export const ROLE_HELP: Record<string, string> = {
-  hive: "The thread you talk to. It starts, hands out and tracks the project's other threads.",
-  workhorse: "Takes the tasks Hive hands out when no other role fits.",
+  get hive() { return t("roles.does.hive"); },
+  get workhorse() { return t("roles.does.workhorse"); },
 };
 
 /** A group of a role's rows under its name. */
@@ -115,10 +118,10 @@ export function TuningRows(props: { id: string; of?: string; label: string; ttl?
   return (
     <Advanced id={props.id} of={props.of} says={roleAdvancedSays(props.ttl?.value ?? "", props.rotate.value)}>
       <Show when={props.ttl}>
-        {(ttl) => <Choice name="Prompt cache lifetime" label={props.label} why={ttl().why} value={ttl().value} usual="" options={CACHE_TTLS} set={(v) => ttl().set(v)} />}
+        {(ttl) => <Choice name={t("roles.cacheLifetime")} label={props.label} why={ttl().why} value={ttl().value} usual="" options={CACHE_TTLS} set={(v) => ttl().set(v)} />}
       </Show>
       <Choice
-        name="Fresh session when idle over"
+        name={t("roles.freshOver")}
         label={props.label}
         why={props.rotate.why}
         value={String(props.rotate.value)}
@@ -136,7 +139,7 @@ function Choice(props: { name: string; label: string; why?: string; value: strin
   return (
     <Line name={props.name} why={props.why}>
       <span class="rx-at" data-inherit={props.value === props.usual ? "" : undefined} data-ptr={pointed()} onPointerDown={onPointerDown}>
-        <Select aria-label={`${props.name} for ${props.label}`} value={props.value} options={props.options} onChange={props.set} />
+        <Select aria-label={t("roles.settingFor", { setting: props.name, role: props.label })} value={props.value} options={props.options} onChange={props.set} />
       </span>
     </Line>
   );
@@ -155,7 +158,7 @@ export function RolePage(props: { role: Row; project: string; load: RoleLoad; wh
           <Rename role={props.role} done={props.renamed} />
         </Show>
         <WhenToUse role={props.role} label={label()} />
-        <Group name="Engine">
+        <Group name={t("roles.engine")}>
           <Model role={props.role} label={label()} />
           <FallsBack role={props.role} label={label()} />
           <FactLines list={facts().engine} />
@@ -163,17 +166,17 @@ export function RolePage(props: { role: Row; project: string; load: RoleLoad; wh
             <EngineAdvanced role={props.role} label={label()} caches={tuning.caches()} />
           </Show>
         </Group>
-        <Group name="Execution">
-          <Line name="Runs on" sub={props.role.target ? undefined : inheritedAt(props.where.inherited())}>
+        <Group name={t("roles.execution")}>
+          <Line name={t("roles.runsOn")} sub={props.role.target ? undefined : inheritedAt(props.where.inherited())}>
             <RunsAt role={props.role} label={label()} where={props.where} order />
           </Line>
-          <Line name="At once">
+          <Line name={t("roles.atOnce")}>
             <AtOnce role={props.role} used={props.load.used} label={label()} />
           </Line>
           <AutoStart role={props.role} />
           <FactLines list={facts().execution} />
         </Group>
-        <Group name="Access">
+        <Group name={t("roles.access")}>
           <Files role={props.role} label={label()} />
           <Approvals role={props.role} label={label()} />
           <FactLines list={facts().access} />
@@ -187,7 +190,7 @@ export function RolePage(props: { role: Row; project: string; load: RoleLoad; wh
 /** Its new name, over its page while Rename is on. */
 function Rename(props: { role: Row; done: () => void }): JSX.Element {
   const [name, setName] = createSignal(str(props.role.name));
-  const { why, busy, act } = useAct("Not renamed");
+  const { why, busy, act } = useAct(t("roles.notRenamed"));
   const save = async () => {
     const next = name().trim();
     if (busy() || !next) return;
@@ -207,7 +210,7 @@ function Rename(props: { role: Row; done: () => void }): JSX.Element {
     >
       <input
         class="rp-in"
-        aria-label="Name"
+        aria-label={t("roles.w.name")}
         value={name()}
         autocomplete="off"
         autocapitalize="off"
@@ -231,10 +234,10 @@ function Foot(props: { why: string; busy: boolean; can: boolean; cancel: () => v
         </span>
       </Show>
       <button type="button" class="u-btn quiet" onClick={() => props.cancel()}>
-        Cancel
+        {t("roles.w.cancel")}
       </button>
       <button type="submit" class="u-btn pri" disabled={!props.can} aria-busy={props.busy ? "true" : undefined}>
-        Save
+        {t("roles.w.save")}
       </button>
     </span>
   );
@@ -251,7 +254,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
   const [draft, setDraft] = createSignal<string | null>(null);
   const words = () => draft() ?? saved();
   const changed = () => draft() !== null && draft()!.trim() !== saved().trim();
-  const { why, busy, change, setWhy } = useLatest("Not saved");
+  const { why, busy, change, setWhy } = useLatest(t("roles.w.notSaved"));
   // The words of the last save still out. A save is drawn at once and answered later, much later with no line, and the
   // field stays the member's meanwhile: what is typed after it is kept, and saved by its own Save without waiting.
   let out: string | null = null;
@@ -270,7 +273,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
   };
   return (
     <section class="rp-g" aria-labelledby={id}>
-      <h2 id={id}>When to use</h2>
+      <h2 id={id}>{t("roles.whenToUse")}</h2>
       <form
         class="rp-when"
         onSubmit={(e) => {
@@ -278,7 +281,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
           void save();
         }}
         onKeyDown={(e) => {
-          if (e.isComposing) return;
+          if (isImeComposing(e)) return;
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             void save();
@@ -293,7 +296,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
           rows={2}
           spellcheck="true"
           value={words()}
-          placeholder={(props.role.project_role && ROLE_HELP[str(props.role.name).toLowerCase()]) || "The work other agents should hand to this role."}
+          placeholder={(props.role.project_role && ROLE_HELP[str(props.role.name).toLowerCase()]) || t("roles.whenHint")}
           onInput={(e) => setDraft(e.currentTarget.value)}
         />
         <Show when={changed()}>
@@ -308,7 +311,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
 function Model(props: { role: Row; label: string }): JSX.Element {
   const on = useRunsOn(() => props.role);
   return (
-    <Line name="Model" why={on.why()}>
+    <Line name={t("roles.w.model")} why={on.why()}>
       <span class="rxm">
         <RunsOn on={on} label={props.label} />
       </span>
@@ -322,7 +325,7 @@ function Model(props: { role: Row; label: string }): JSX.Element {
  * shows every change still out: two made in a row both stand, and one refused goes back alone.
  */
 function FallsBack(props: { role: Row; label: string }): JSX.Element {
-  const { why, act, rev } = useAct("Not saved");
+  const { why, act, rev } = useAct(t("roles.w.notSaved"));
   const id = untrack(() => str(props.role.id));
   const lane = wholeWriter<FallbackPick[]>(`fallbacks:${id}`, () => Number(props.role.rev ?? 0), () => fallbacksOf(props.role));
   const [out, setOut] = createSignal<readonly FallbackEdit[]>([], { ownedWrite: true });
@@ -339,7 +342,7 @@ function FallsBack(props: { role: Row; label: string }): JSX.Element {
     }
   };
   return (
-    <Line name="Fallbacks" sub={list().length ? "Tried in order" : "None"} why={why()} stack={list().length > 0}>
+    <Line name={t("roles.fallbacks")} sub={list().length ? t("roles.triedInOrder") : t("roles.w.none")} why={why()} stack={list().length > 0}>
       <FallbackList label={props.label} list={list()} put={put} />
     </Line>
   );
@@ -362,7 +365,7 @@ function EngineAdvanced(props: { role: Row; label: string; caches: boolean }): J
   return (
     <TuningRows
       id={id}
-      of="Engine"
+      of={t("roles.engine")}
       label={props.label}
       ttl={props.caches ? { value: ttl.shown() ?? "", set: (v) => void ttl.pick(v || null), why: ttl.why() } : undefined}
       rotate={{ value: Number(rotate.shown() ?? 0), set: (v) => void rotate.pick(v ? String(v) : null), why: rotate.why() }}
@@ -372,11 +375,11 @@ function EngineAdvanced(props: { role: Row; label: string; caches: boolean }): J
 
 /** Who starts its ready tasks: the hub by itself, or Hive, each. */
 function AutoStart(props: { role: Row }): JSX.Element {
-  const { why, act } = useAct("Not changed");
+  const { why, act } = useAct(t("roles.w.notChanged"));
   const on = () => startsItself(props.role);
   return (
     <div class="rp-l rp-sw">
-      <Toggle label="Auto start" hint={on() ? "Ready tasks start by themselves" : "Hive starts each task"} checked={on()} onChange={(v) => void act("role.update", { role: str(props.role.id), auto_dispatch: v })} />
+      <Toggle label={t("roles.autoStart")} hint={on() ? t("roles.autoStartOn") : t("roles.autoStartOff")} checked={on()} onChange={(v) => void act("role.update", { role: str(props.role.id), auto_dispatch: v })} />
       <Show when={why()}>
         <span class="rp-why" role="alert">
           {why()}
@@ -388,16 +391,16 @@ function AutoStart(props: { role: Row }): JSX.Element {
 
 /** What its threads may do to the project's files, and so where each works. */
 function Files(props: { role: Row; label: string }): JSX.Element {
-  const { why, act } = useAct("Not changed");
+  const { why, act } = useAct(t("roles.w.notChanged"));
   const reads = () => !!props.role.reads_only;
   return (
-    <Line name="Files" sub={reads() ? "Shares the project folder" : "A worktree for each thread"} why={why()}>
+    <Line name={t("roles.files")} sub={reads() ? t("roles.sharesFolder") : t("roles.ownWorktree")} why={why()}>
       <Seg
-        label={`What ${props.label} may do to files`}
+        label={t("roles.fileAccessOf", { role: props.label })}
         value={reads() ? "read" : "edit"}
         options={[
-          { value: "edit", name: "Edits" },
-          { value: "read", name: "Read only" },
+          { value: "edit", name: t("roles.edits") },
+          { value: "read", name: t("roles.readOnly") },
         ]}
         onChange={(v) => void act("role.update", { role: str(props.role.id), reads_only: v === "read" })}
       />
@@ -415,13 +418,13 @@ function Approvals(props: { role: Row; label: string }): JSX.Element {
   );
   const { pointed, onPointerDown } = usePointed();
   return (
-    <Line name="Approvals" sub={shown() ? undefined : inheritedApprovals(m.workspace())} why={why()}>
+    <Line name={t("roles.approvals")} sub={shown() ? undefined : inheritedApprovals(m.workspace())} why={why()}>
       <span class="rx-at" data-inherit={shown() ? undefined : ""} data-ptr={pointed()} onPointerDown={onPointerDown}>
         <Select
-          aria-label={`Approvals for ${props.label}`}
+          aria-label={t("roles.approvalsFor", { role: props.label })}
           value={shown() ?? ""}
-          none="Workspace default"
-          options={APPROVALS.map(([value, name]) => ({ value, name }))}
+          none={t("roles.w.workspaceDefault")}
+          options={APPROVALS.map(([value, name]) => ({ value, name: t(name) }))}
           onChange={(v) => void pick(v || null)}
         />
       </span>

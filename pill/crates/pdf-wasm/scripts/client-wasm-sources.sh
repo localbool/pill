@@ -7,8 +7,9 @@
 #                                                                 # fingerprint
 #   bash crates/pdf-wasm/scripts/client-wasm-sources.sh --check  # fail when the
 #       sources changed since the last sync (SOURCES no longer matches), a
-#       prebuilt file is not the one SHA256SUMS names, or SHA256SUMS does not
-#       list exactly the prebuilt files (prebuilt_files below)
+#       prebuilt file is not the one SHA256SUMS names, SHA256SUMS does not
+#       list exactly the prebuilt files (prebuilt_files below), or the map of
+#       function names in symbols/ is not the one made with the module
 #   bash crates/pdf-wasm/scripts/client-wasm-sources.sh --list   # the lines the
 #       fingerprint is the hash of, to see what moved
 #
@@ -31,6 +32,7 @@ pill_dir="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$pill_dir"
 crate="crates/pdf-wasm"
 dest="client/app/src/deliverables/pdf/wasm"
+symbols="$crate/symbols"
 
 # sha256sum where it is (Linux), else shasum -a 256 (macOS): the same output.
 sha256() {
@@ -80,6 +82,14 @@ file_set_check() {
   return "$rc"
 }
 
+# Fails unless SHA256SUMS in symbols/ is two well-formed lines, the map and the
+# module it is the map of, and both files are the ones it names. A malformed line
+# keeps its hash here, so it is never the line wanted: `sha256sum -c` skips one.
+map_check() {
+  [ "$(sed -E 's/^[0-9a-f]{64}  //' "$symbols/SHA256SUMS")" = "pill_pdf_wasm.symbols.txt.xz
+../../../$dest/pill_pdf_wasm_bg.wasm" ] && (cd "$symbols" && sha256_check SHA256SUMS)
+}
+
 # `<sha256>  <path from pill/>` of every input, sorted by path. A missing one
 # (the toolchain pin, a manifest, a folder) is an error, never left out.
 listing() {
@@ -117,6 +127,10 @@ else
     echo "FAIL: $dest/SHA256SUMS does not list exactly the prebuilt files: run crates/pdf-wasm/scripts/sync-client-wasm.sh (on Boat), and update prebuilt_files in client-wasm-sources.sh if the build's files changed" >&2
     fail=1
   fi
+fi
+if ! map_check; then
+  echo "FAIL: $symbols is not the map of $dest/pill_pdf_wasm_bg.wasm: run crates/pdf-wasm/scripts/sync-client-wasm.sh (on Boat)" >&2
+  fail=1
 fi
 want="$(cat "$dest/SOURCES" 2>/dev/null || true)"
 have="$(fingerprint)"

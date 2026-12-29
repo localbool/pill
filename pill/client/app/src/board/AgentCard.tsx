@@ -9,13 +9,15 @@ import { Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverTitle
 import type { PopoverController } from "@ui-sdk/solid/popover";
 import { go } from "../route";
 import { the, useRow } from "../sync";
-import { str } from "../ui";
+import { harnessName, str } from "../ui";
 import type { Agent } from "./Row";
 import { useModel } from "../model";
 import { hueColor } from "./RoleBotAvatar";
 import { PalStage, palClip } from "./pillPal/Stage";
 import { palSeedOf } from "./pillPal/traits";
 import { num, threadHash } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
 
 /** `postedAt`: when it last posted on the board in view, in ms (its pal plays the post clip just after). */
 export type CardFor = Agent & { anchor: HTMLElement; postedAt?: number | null };
@@ -25,12 +27,12 @@ export function makeCard(): PopoverController<CardFor> {
 }
 
 const STATES: Record<string, string> = {
-  running: "Running a turn",
-  warm: "Idle",
-  asleep: "Idle",
-  queued: "Waiting",
-  parked: "Paused",
-  archived: "Archived",
+  get running() { return t("board.state.running"); },
+  get warm() { return t("board.state.idle"); },
+  get asleep() { return t("board.state.idle"); },
+  get queued() { return t("board.state.waiting"); },
+  get parked() { return t("board.state.paused"); },
+  get archived() { return t("board.state.archived"); },
 };
 
 function CardBody(props: { project: string; at: CardFor; onOnly: (handle: string) => void; close: () => void }): JSX.Element {
@@ -72,21 +74,21 @@ function CardBody(props: { project: string; at: CardFor; onOnly: (handle: string
         </div>
       </div>
       <dl class="ab-kv">
-        <dt>Role</dt>
+        <dt>{t("board.w.role")}</dt>
         <dd>{roleName()}</dd>
         <Show when={str(thread()?.harness)}>
-          <dt>Harness</dt>
-          <dd>{str(thread()?.harness)}</dd>
+          <dt>{t("board.harness")}</dt>
+          <dd>{harnessName(str(thread()?.harness))}</dd>
         </Show>
         <Show when={str(thread()?.model)}>
-          <dt>Model</dt>
+          <dt>{t("board.w.model")}</dt>
           <dd>{str(thread()?.model)}</dd>
         </Show>
         <Show when={str(thread()?.state)}>
-          <dt>Status</dt>
+          <dt>{t("board.status")}</dt>
           <dd>{STATES[str(thread()?.state)] ?? str(thread()?.state)}</dd>
         </Show>
-        <dt>Posts</dt>
+        <dt>{t("board.posts")}</dt>
         <dd class="num">{posts()}</dd>
       </dl>
       <div class="ab-acts">
@@ -100,10 +102,10 @@ function CardBody(props: { project: string; at: CardFor; onOnly: (handle: string
             go({ project: props.project, screen: { kind: "thread", id: props.at.thread } });
           }}
         >
-          Open thread
+          {t("board.w.openThread")}
         </a>
         <PopoverClose class="ab-btn sec" onClick={() => props.onOnly(props.at.handle)}>
-          Only {props.at.handle}
+          {t("board.only", { who: props.at.handle })}
         </PopoverClose>
       </div>
     </>

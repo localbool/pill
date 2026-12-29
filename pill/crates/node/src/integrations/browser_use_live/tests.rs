@@ -168,7 +168,7 @@ fn spec() -> IntegrationRunSpec {
 }
 
 async fn ran_with(w: &World, api: Api<'_>, run: &IntegrationRunSpec, raw: bool) -> IntegrationRunOutput {
-    match w.runner.exec_with(run, 20_000, 64 * 1024, None, raw, &Leased::new(), api).await {
+    match w.runner.exec_with(run, 20_000, 64 * 1024, None, raw, &Leased::new(), Default::default(), 0, api).await {
         IntegrationResult::Ran(out) => out,
         other => panic!("{other:?}"),
     }
@@ -220,9 +220,9 @@ async fn a_leased_value_never_reaches_the_look_up() {
     let holding = with(browser("a"), "liveUrl", json!(live(VALUE)));
     let mock = Mock::replying(vec![page(&[browser("a")]), page(std::slice::from_ref(&holding)), page(&[holding])]).await;
     let lent = |name: &str| Leased::from([(name.to_owned(), SecretString::new(VALUE))]);
-    let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), mock.api()).await else { panic!() };
+    let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), Default::default(), 0, mock.api()).await else { panic!() };
     assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", Some(live("a").as_str()), 1));
-    let refused = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent(KEY_ENV), mock.api()).await;
+    let refused = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent(KEY_ENV), Default::default(), 0, mock.api()).await;
     assert!(matches!(refused, IntegrationResult::Refused { .. }), "{refused:?}");
     assert_eq!(mock.asks(), 1, "nothing asked with it");
     let head = mock.asked.lock().unwrap()[0].clone();
@@ -230,7 +230,7 @@ async fn a_leased_value_never_reaches_the_look_up() {
     // A live view whose address holds it is withheld: given to a run lent
     // nothing, never to the one lent that very value.
     assert_eq!(said(&ran_with(&driving(&daemons("a")), mock.api(), &spec(), false).await), Some(live(VALUE).as_str()));
-    let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), mock.api()).await else { panic!() };
+    let IntegrationResult::Ran(out) = w.runner.exec_with(&spec(), 20_000, 64 * 1024, None, false, &lent("LEASED_TOKEN"), Default::default(), 0, mock.api()).await else { panic!() };
     assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 3));
     assert!(!mock.asked.lock().unwrap()[2].contains(VALUE));
 }
@@ -256,6 +256,48 @@ async fn a_daemon_that_never_says_is_waited_on_so_long_alone() {
     let out = ran_with(&w, mock.api(), &spec(), false).await;
     assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 0));
     assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+}
+
+/// Its profile removed while its daemon is asked, the program asking it is
+/// ended and reaped before the removal goes on to the folder; while Browser
+/// Use is asked, that is let go of at once. The run, over by then, is answered
+/// with no view.
+#[tokio::test]
+async fn a_removal_waits_for_the_program_that_asks_the_daemon_alone() {
+    let mock = Mock::replying(vec![Reply::Hangs]).await;
+    let asks = "trap '' TERM; echo $$ > \"$0.new\"; mv \"$0.new\" \"$0.pid\"; while :; do sleep 0.05; done";
+    let w = world(OPENS, asks, &keyed());
+    let pid = w.runner.bin().join("agent-browser.pid");
+    let removed = |w: &World| {
+        let runner = w.runner.clone();
+        async move {
+            let started = Instant::now();
+            let left = super::super::owner_step::end_removed(&runner, "agent-browser", "default").await;
+            assert!(left == 0 && started.elapsed() < Duration::from_millis(2500), "{left} {:?}", started.elapsed());
+        }
+    };
+    let run = spec();
+    let (out, ()) = tokio::join!(ran_with(&w, mock.api(), &run, false), async {
+        let pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid).ok().and_then(|pid| pid.trim().parse().ok()) {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        removed(&w).await;
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(unsafe { libc::kill(pid, 0) } != 0, "not reaped as the removal goes on");
+    });
+    assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 0));
+
+    let w = driving(&daemons("a"));
+    let (out, ()) = tokio::join!(ran_with(&w, mock.api(), &run, false), async {
+        while mock.asks() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        removed(&w).await;
+    });
+    assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 1));
 }
 
 #[tokio::test]

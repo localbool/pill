@@ -14,6 +14,7 @@
 // in the app's frame.
 
 import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
@@ -28,7 +29,7 @@ import {
   madeWords,
   moveOutcome,
   moveToast,
-  newSubProblem,
+  newSubFault,
   pickProblem,
   planMove,
   resolveAdd,
@@ -46,6 +47,9 @@ import type { Place } from "./words";
 import { folderOf } from "./wikiLinks";
 import { projectOnly, scopeArgs, wikiPlace } from "./scope";
 import type { WikiScope } from "./scope";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+import { joinList } from "../i18n/join";
 
 /** The rows of a wiki's pages, archived ones too: a project's, or a contact's. */
 export const wikiRows = (s: WikiScope) => ({ kind: "wiki_page", where: scopeArgs(s) });
@@ -78,7 +82,7 @@ export function land(id: string, tries = 20): void {
   });
 }
 
-const FAILED = (folder: boolean) => `${folder ? "The docs did not move" : "The doc did not move"}. Check the connection and try again.`;
+const FAILED = (folder: boolean) => t(folder ? "wiki.move.docsNotLong" : "wiki.move.docNotLong");
 
 function Move(props: { m: Moving; close: () => void }): JSX.Element {
   const pages = useRows("wiki_page", () => wikiRows(props.m.scope));
@@ -124,11 +128,11 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
   });
   const moveCount = () => (props.m.folder ? pages().filter((p) => p.slug === props.m.from || String(p.slug).startsWith(`${props.m.from}/`)).length : 1);
   const problem = createMemo(() => pickProblem(props.m.from, chosen(), name(), pages(), props.m.folder, rules));
-  const chosenName = () => (chosen() ? subName(chosen()) : "the top of the wiki");
+  const chosenName = () => (chosen() ? subName(chosen()) : t("wiki.move.theTop"));
   // The third check is said as soon as the field shows under a place five deep already; the other two once Add is pressed.
   const addWhy = () => {
-    const p = newSubProblem(typed(), chosen());
-    return p.startsWith("A sub-wiki can sit") || addTried() ? p : "";
+    const p = newSubFault(typed(), chosen());
+    return p && (p.kind === "deep" || addTried()) ? p.why : "";
   };
 
   /**
@@ -143,7 +147,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
     if (r.path === null) return null;
     if (r.existing) setLine(alreadyWords(r.existing.name));
     else {
-      const p: Place = { path: r.path, name: subName(r.path), depth: placeNames(r.path).length, within: up ? `In ${placeNames(up).join(", ")}` : "" };
+      const p: Place = { path: r.path, name: subName(r.path), depth: placeNames(r.path).length, within: up ? t("wiki.move.in", { places: joinList(placeNames(up)) }) : "" };
       setMade((m) => [...m, p]);
       setLine(madeWords(p.name, props.m.folder));
     }
@@ -162,9 +166,9 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
   const sentToast = (ask: string | null) => {
     const where = project ? str(the().row("project", project)?.name).trim() : "";
     return {
-      text: "Move sent to Inbox for approval",
-      subtitle: where ? `${props.m.title} in ${where}` : props.m.title,
-      actions: [{ label: ask ? "View ask" : "Open Inbox", run: () => toInbox(ask) }],
+      text: t("wiki.move.sentSaid"),
+      subtitle: where ? t("wiki.move.titleIn", { title: props.m.title, place: where }) : props.m.title,
+      actions: [{ label: ask ? t("wiki.move.viewAsk") : t("wiki.move.openInbox"), run: () => toInbox(ask) }],
     };
   };
 
@@ -231,9 +235,9 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
         <div class="wkm-sent" role="status">
           <p class="wkm-st" tabindex="-1" ref={(el) => (sentHeading = el)}>
             <Ic i="i-ask" class="ic" />
-            Sent to Inbox
+            {t("wiki.move.sent")}
           </p>
-          <p class="wkm-d">It touches a pinned doc, so it waits for approval. It stays where it is until then.</p>
+          <p class="wkm-d">{t("wiki.move.sentWhy")}</p>
           <div class="wk-acts end">
             <Show when={asked()}>
               {(ask) => (
@@ -245,12 +249,12 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                     toInbox(ask());
                   }}
                 >
-                  Open in Inbox
+                  {t("wiki.move.openIn")}
                 </button>
               )}
             </Show>
             <button type="button" class="wk-btn pri wkm-done" onClick={() => props.close()}>
-              Done
+              {t("wiki.w.done")}
             </button>
           </div>
         </div>
@@ -269,11 +273,11 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
         <Show when={places().length > PLACES_SEARCH_FROM}>
           <label class="wkm-find">
             <Ic i="i-search" class="ic" />
-            <input type="search" autocorrect="off" spellcheck="false" aria-label="Search places" placeholder="Search places" autocomplete="off" value={find()} disabled={sending()} onInput={(e) => setFind(e.currentTarget.value)} />
+            <input type="search" autocorrect="off" spellcheck="false" aria-label={t("wiki.move.search")} placeholder={t("wiki.move.search")} autocomplete="off" value={find()} disabled={sending()} onInput={(e) => setFind(e.currentTarget.value)} />
           </label>
         </Show>
         <fieldset class="wkm-places" disabled={sending()}>
-          <legend class="sr">Place</legend>
+          <legend class="sr">{t("wiki.place")}</legend>
           <For each={shown()} keyed={(p) => p.path}>
             {(p) => {
               const isHere = () => p().path === here && !made().includes(p());
@@ -285,7 +289,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                     class="wkm-r"
                     value={p().path}
                     checked={chosen() === p().path}
-                    aria-label={isHere() ? `${placeLabel(p())}, here now` : placeLabel(p())}
+                    aria-label={isHere() ? t("wiki.move.hereNow", { place: placeLabel(p()) }) : placeLabel(p())}
                     onChange={() => {
                       setChosen(p().path);
                       setLine("");
@@ -295,7 +299,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                   <span class="wkm-pt">
                     <span class="wkm-pn">{p().name}</span>
                     <Show when={isHere() || (phone() && p().within)}>
-                      <span class="wkm-ps">{isHere() ? (phone() && p().within ? `Here now, ${p().within.charAt(0).toLowerCase()}${p().within.slice(1)}` : "Here now") : p().within}</span>
+                      <span class="wkm-ps">{isHere() ? (phone() && p().within ? t("wiki.move.hereNowIn", { place: `${p().within.charAt(0).toLowerCase()}${p().within.slice(1)}` }) : t("wiki.move.here")) : p().within}</span>
                     </Show>
                   </span>
                   <Show when={chosen() === p().path}>
@@ -310,7 +314,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
             fallback={
               <button type="button" class="wkm-pl wkm-new" onClick={() => (setAdding(true), setAddTried(false))}>
                 <span class="wkm-pt">
-                  <span class="wkm-pn">New sub-wiki</span>
+                  <span class="wkm-pn">{t("wiki.move.newSub")}</span>
                 </span>
                 <Ic i="i-plus" class="ic" />
               </button>
@@ -318,7 +322,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
           >
             <div class="wkm-add">
               <label class="wk-fld">
-                <span class="wk-lb">Name</span>
+                <span class="wk-lb">{t("wiki.w.name")}</span>
                 <span class="wkm-addr">
                   <input
                     name="sub"
@@ -333,6 +337,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                       setAddTried(false);
                     }}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         add();
@@ -344,11 +349,11 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                     }}
                   />
                   <button type="button" class="wk-btn sec wkm-addb" onClick={() => add()}>
-                    Add
+                    {t("wiki.add")}
                   </button>
                 </span>
                 <span id={`${uid}-goes`} class="wkm-goes">
-                  It goes in {chosenName()}.
+                  {t("wiki.move.goesIn", { place: chosenName() })}
                 </span>
                 <span id={`${uid}-ae`} class="wk-err" aria-live="polite">
                   {addWhy()}
@@ -358,7 +363,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
           </Show>
         </fieldset>
         <label class="wk-fld">
-          <span class="wk-lb">Name in the address</span>
+          <span class="wk-lb">{t("wiki.move.addressName")}</span>
           <input
             name="name"
             class="wk-mono"
@@ -389,7 +394,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
         </p>
         <div class="wk-acts end wkm-foot">
           <button type="button" class="wk-btn sec wkm-cancel" onClick={() => props.close()}>
-            Cancel
+            {t("wiki.w.cancel")}
           </button>
           <button
             type="submit"
@@ -398,7 +403,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
             aria-disabled={sending() || problem().off ? "true" : undefined}
             data-count={moveCount()}
           >
-            {sending() ? "Moving" : "Move"}
+            {sending() ? t("wiki.move.moving") : t("wiki.move.do")}
           </button>
         </div>
       </form>
@@ -419,7 +424,7 @@ export function WikiMoveDialog(): JSX.Element {
     <Sheet
       open={!!moving()}
       title={pickerTitle(!!moving()?.folder, count())}
-      label={moving() ? `${moving()!.folder ? `Move ${moving()!.title} and its docs` : `Move ${moving()!.title}`} to` : undefined}
+      label={moving() ? t(moving()!.folder ? "wiki.move.docsTo" : "wiki.move.docTo", { title: moving()!.title }) : undefined}
       onClose={close}
       class="wkm"
       initialFocus=".wkm-pl[data-chosen] input"

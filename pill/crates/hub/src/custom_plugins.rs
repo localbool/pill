@@ -31,7 +31,7 @@ use std::sync::{Arc, RwLock};
 
 use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationInstead, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
-use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
+use pill_proto::{CapabilityTier, NodeId, PluginAskPreview, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -188,7 +188,7 @@ fn setup_of(manifest: &IntegrationManifest) -> Vec<PluginSetupStep> {
             }
         }
         if let Some(tool) = way.test_mcp_tool {
-            let args = if tool.arguments.is_empty() { Vec::new() } else { vec![Value::Object(tool.arguments.clone()).to_string()] };
+            let args = if tool.arguments.is_empty() { Vec::new() } else { vec![spaced(&tool.arguments)] };
             steps.push(PluginSetupStep { step: "test".to_owned(), provider: provider.clone(), args, mcp_tool: Some(tool.name.clone()) });
         }
     }
@@ -210,6 +210,7 @@ fn extra_envs_of(manifest: &IntegrationManifest) -> Vec<String> {
         if profiles.isolation.sets_profile_env_var() {
             names.extend(profiles.profile_env_var.iter().cloned());
         }
+        names.extend(profiles.session_scope_env.iter().cloned());
         names.extend(profiles.extra_dir_envs.keys().cloned());
         names.extend(profiles.file_envs.keys().cloned());
         names.extend(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()));
@@ -232,32 +233,49 @@ fn seed_paths_of(manifest: &IntegrationManifest) -> Vec<String> {
 }
 
 /// What the manifest gives each setup field that `named` (a sign-in's
-/// addresses, client id and redirect address) say in braces, once each: a
-/// select's options (or the part of each that is named), else what fills a
-/// field in, its default and what a chosen option sets it to. An address
-/// says no host of its own where one of these does, so the owner is shown
-/// them.
-fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSetupValue> {
+/// addresses, client id and redirect address, or a hosted server's address)
+/// say in braces, once each: a select's options (or the part of each that is
+/// named), else what fills a field, or a host field's port, in: its default
+/// and what a chosen option sets it to. An address says no host of its own
+/// where one of these does, so the owner is shown them.
+fn setup_values_of(way: &AuthWay<'_>, named: &[Option<&str>]) -> Vec<PluginSetupValue> {
     let mut out: Vec<PluginSetupValue> = Vec::new();
-    for (input, part) in named.iter().filter_map(|text| text.as_deref()).flat_map(placeholders) {
+    for (input, part) in named.iter().copied().flatten().flat_map(placeholders) {
         let name = part.as_ref().map_or_else(|| input.clone(), |part| format!("{input}.{part}"));
-        let Some(field) = way.fields.iter().find(|field| field.name == input).filter(|_| out.iter().all(|said| said.name != name)) else { continue };
-        let chosen = field.field_type == FieldType::Select;
+        if out.iter().any(|said| said.name == name) {
+            continue;
+        }
+        let field = way.fields.iter().find(|field| field.name == input);
+        let port = way.fields.iter().filter_map(|field| field.port.as_ref()).find(|port| port.name == input);
+        if field.is_none() && port.is_none() {
+            continue;
+        }
+        let select = field.filter(|field| field.field_type == FieldType::Select);
         let mut values: Vec<String> = Vec::new();
-        if chosen {
+        if let Some(field) = select {
             values.extend(field.options.iter().filter_map(|option| part.as_ref().map_or_else(|| Some(option.value.clone()), |part| option.vars.get(part).cloned())));
         } else {
-            values.extend(field.default.clone());
+            values.extend(field.map_or_else(|| port.map(|port| port.default.to_string()), |field| field.default.clone()));
             let sets = way.fields.iter().flat_map(|other| &other.options).filter_map(|option| option.set.get(&input));
             values.extend(sets.map(|value| value.as_str().map_or_else(|| value.to_string(), str::to_owned)));
         }
         let mut once = std::collections::BTreeSet::new();
         values.retain(|value| !value.is_empty() && once.insert(value.clone()));
         if !values.is_empty() {
-            out.push(PluginSetupValue { name, chosen, values });
+            out.push(PluginSetupValue { name, chosen: select.is_some(), values });
         }
     }
     out
+}
+
+/// What the manifest gives each setup field a hosted server's address names
+/// ([`setup_values_of`]), so the owner is shown every host a choice sends it
+/// to. Its one way in asks for them: a hosted server has no
+/// `auth.providers` (`IntegrationManifest::check`).
+fn remote_mcp_values_of(manifest: &IntegrationManifest) -> Vec<PluginSetupValue> {
+    let runtime = &manifest.runtime;
+    let urls: Vec<Option<&str>> = std::iter::once(runtime.remote_mcp_url.as_deref()).chain(runtime.remote_mcp_servers.iter().map(|server| Some(server.url.as_str()))).collect();
+    manifest.auth.ways().first().map(|way| setup_values_of(way, &urls)).unwrap_or_default()
 }
 
 /// What the manifest sets of each browser sign-in Pill makes, each way in's
@@ -272,7 +290,9 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSe
 /// `login_args` is never used, and saying it would show the owner addresses
 /// and scopes that are not the sign-in's. `device_url` and `revoke_url` are
 /// a device sign-in's alone: nothing else calls them. A level offered that
-/// names no scopes is said with none, never passed over.
+/// names no scopes is said with none, never passed over. The hosts a hosted
+/// server may sign in at besides its own are said as the hub holds the
+/// sign-in to them ([`IntegrationManifest::sign_in_hosts`]).
 fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
         None => vec![PluginSignInScopes::default()],
@@ -285,7 +305,7 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let mut sign_ins = Vec::new();
     for way in manifest.auth.ways() {
         let mut said = if way.flow == AuthFlow::RemoteMcpOauth {
-            let mut said = PluginSignIn { hosted: true, scopes: scopes_of(way.remote_mcp_oauth.map(|hosted| &hosted.scopes)), ..PluginSignIn::default() };
+            let mut said = PluginSignIn { hosted: true, scopes: scopes_of(way.remote_mcp_oauth.map(|hosted| &hosted.scopes)), sign_in_hosts: manifest.sign_in_hosts(), ..PluginSignIn::default() };
             if let Some(hosted) = way.remote_mcp_oauth {
                 said.extra_params = hosted.extra_params.clone();
                 said.registration = (hosted.registration != RemoteMcpClientRegistration::Auto).then(|| hosted.registration.as_str().to_owned());
@@ -319,7 +339,7 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
         } else {
             continue;
         };
-        said.setup_values = setup_values_of(&way, &[&said.authorize_url, &said.token_url, &said.client_id, &said.redirect_uri]);
+        said.setup_values = setup_values_of(&way, &[said.authorize_url.as_deref(), said.token_url.as_deref(), said.client_id.as_deref(), said.redirect_uri.as_deref()]);
         said.provider = way.provider.map(str::to_owned);
         sign_ins.push(said);
     }
@@ -374,8 +394,8 @@ fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
 }
 
 /// What a plugin runs, from its checked manifest: its program and fixed
-/// arguments, a hosted server's address and the fixed headers sent to it,
-/// the variables set on every run, whether other machines may
+/// arguments, a hosted server's address, what fills it in and the fixed
+/// headers sent to it, the variables set on every run, whether other machines may
 /// call it, which hosts and ports they may reach and which helper programs
 /// a command-line tool may start for them, what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
@@ -397,6 +417,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         args: runtime.args.clone(),
         remote_mcp_url: runtime.remote_mcp_url.clone().or_else(|| runtime.remote_mcp_servers.first().map(|server| server.url.clone())),
         remote_mcp_servers: runtime.remote_mcp_servers.iter().map(|server| server.url.clone()).collect(),
+        remote_mcp_values: remote_mcp_values_of(manifest),
         remote_mcp_headers: runtime.remote_mcp_headers.clone(),
         env_overrides: runtime.env_overrides.clone(),
         provider_env_overrides: manifest.auth.providers.iter().filter(|provider| !provider.env_overrides.is_empty()).map(|provider| (provider.id.clone(), provider.env_overrides.clone())).collect(),
@@ -419,12 +440,44 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
     }
 }
 
+/// JSON on one line as a person reads it: a space after each `,`, so a long
+/// one breaks between its fields, each with its value.
+struct Spaced;
+
+impl serde_json::ser::Formatter for Spaced {
+    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, out: &mut W, first: bool) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            out.write_all(b", ")
+        }
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, out: &mut W, first: bool) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            out.write_all(b", ")
+        }
+    }
+}
+
+/// What a tool is passed, as [`Spaced`] writes it.
+fn spaced(passes: &serde_json::Map<String, Value>) -> String {
+    let mut out = Vec::new();
+    // A map of JSON written to memory: neither can fail.
+    let _ = serde::Serialize::serialize(passes, &mut serde_json::Serializer::with_formatter(&mut out, Spaced));
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// What a trigger runs, for whoever approves the plugin: its command's own
 /// words, or the tool it calls (on which of a bundle's servers) and what it
 /// passes, as JSON. JSON a command passes (`json_args`) is said where it goes.
+/// The ask (`trigger_call`, `plain.rs`) and Settings (`triggerCall`,
+/// `PluginRuns.tsx`) read a tool's back in this order.
 fn trigger_words(trigger: &pill_plugin::integration::TriggerSpec) -> Vec<String> {
     match &trigger.tool_name {
-        Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), serde_json::to_string(&trigger.tool_args).unwrap_or_default()]).collect(),
+        Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), spaced(&trigger.tool_args)]).collect(),
         None => trigger.command_args.iter().map(|word| trigger.json_args.iter().fold(word.clone(), |word, (name, json)| word.replace(&format!("{}{name}}}", pill_proto::integrations_exec::JSON_PLACEHOLDER_START), &json.to_string()))).collect(),
     }
 }
@@ -526,6 +579,11 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
     }
     if manifest.install.as_ref().is_some_and(|install| install.allow_scripts) {
         return Err("install.allow_scripts is only for audited packages pill ships: a plugin of your own installs with scripts off".into());
+    }
+    // Held again here, whatever the checks above come to say: a plugin of the
+    // owner's own is never given the whole web and a service of its own.
+    if manifest.runtime.remote_browser {
+        return Err(pill_plugin::integration::REMOTE_BROWSER_BUILT_IN_ONLY.into());
     }
     if built_ins.get(&id).is_some() || built_ins.iter().any(|entry| entry.manifest.id == id) {
         return Err(format!("{id} is a built-in integration's id: give your plugin an id of its own"));
@@ -788,10 +846,14 @@ impl CustomPlugins {
     /// Why `manifest`'s install may not link its program into Pill's
     /// installs beside the owner's kept plugins (one of them links or looks
     /// for that name there), if it may not; never itself
-    /// ([`crate::integrations::bin_collision`]).
-    pub fn program_taken(&self, manifest: &IntegrationManifest) -> Option<String> {
+    /// ([`crate::integrations::bin_collision`]). Said to a thread
+    /// (`to_agents`) of the approved ones alone, as [`Self::for_agents`]
+    /// has it: one in test is never named to it, and the owner's add of the
+    /// file still refuses it.
+    pub fn program_taken(&self, manifest: &IntegrationManifest, to_agents: bool) -> Option<String> {
         let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::integrations::bin_collision(manifest, inner.kept.entries.values())
+        let said = |id: &str| !to_agents || inner.kept.stored.get(id).is_some_and(|plugin| plugin.state == CustomPluginState::Ok);
+        crate::integrations::bin_collision(manifest, inner.kept.entries.iter().filter(|(id, _)| said(id)).map(|(_, entry)| entry))
     }
 
     /// Keeps a new plugin, checked again first; refused when one of that
@@ -973,6 +1035,50 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The most a plugin may do of the levels it offers; none where it offers
+/// none.
+fn most_offered(entry: &Entry) -> Option<CapabilityTier> {
+    entry.offered_tiers().into_iter().max()
+}
+
+/// The host of each of a hosted server's addresses, as the hub calls it: in
+/// small letters, its port where it is not 443's, each once, in order. One a
+/// setup field is part of, or that names no plain host, as it is written.
+fn hosts_of(run: &PluginExecution) -> Vec<String> {
+    let servers: Vec<&String> = if run.remote_mcp_servers.is_empty() { run.remote_mcp_url.iter().collect() } else { run.remote_mcp_servers.iter().collect() };
+    let mut hosts: Vec<String> = Vec::new();
+    for url in servers {
+        let written = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or_default();
+        let called = url.parse::<hyper::Uri>().ok().and_then(|uri| uri.authority().filter(|authority| !authority.as_str().contains('@')).map(|authority| match authority.port_u16().filter(|port| *port != 443) {
+            Some(port) => format!("{}:{port}", authority.host().to_ascii_lowercase()),
+            None => authority.host().to_ascii_lowercase(),
+        }));
+        let host = called.unwrap_or_else(|| written.to_owned());
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// What a member's ask to add or approve a plugin says of it, as the hub
+/// read it: its name, where its file is and what it runs, and the level and
+/// the network the owner's list says of it ([`plugin_row`]).
+pub fn ask_preview(entry: &Entry, node: NodeId, file: String, manifest_sha256: String) -> PluginAskPreview {
+    let execution = execution_of(&entry.manifest);
+    PluginAskPreview {
+        name: entry.manifest.name.clone(),
+        id: entry.id.clone(),
+        node,
+        file,
+        manifest_sha256,
+        level: most_offered(entry),
+        offline: crate::integrations::runs_offline(&entry.manifest),
+        hosts: hosts_of(&execution),
+        execution,
+    }
+}
+
 /// One plugin as `integration.catalog`'s `plugins[]` gives it, as Settings
 /// reads it (`PluginRow`): its words from its kept manifest, where it is,
 /// how it stands, and the levels it offers.
@@ -980,11 +1086,7 @@ pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Va
     let manifest = &entry.manifest;
     let raw = &entry.raw.read();
     let levels: Vec<&'static str> = entry.offered_tiers().iter().map(|tier| tier.as_str()).collect();
-    let most = entry.offered_tiers().into_iter().max_by_key(|tier| match tier {
-        CapabilityTier::ReadOnly => 0,
-        CapabilityTier::Standard => 1,
-        CapabilityTier::Admin => 2,
-    });
+    let most = most_offered(entry);
     let mut row = json!({
         "id": plugin.id,
         "name": manifest.name,
@@ -1163,6 +1265,18 @@ mod tests {
         let mut scripts = good.clone();
         scripts["install"] = json!({ "strategy": "npm", "package_spec": "weatherdesk", "version": "1.0.0", "allow_scripts": true, "no_auto_update": true });
         assert!(refused(&scripts).contains("allow_scripts"), "{}", refused(&scripts));
+        // Nor is one given a browser's sandbox, the whole public web in it,
+        // kept or new, whoever it says it is.
+        for (tier, built_in) in [("custom", false), ("open_source_cli", false), ("open_source_cli", true)] {
+            let mut browser = good.clone();
+            browser["runtime"]["remote_browser"] = json!(true);
+            browser["tier"] = json!(tier);
+            browser["built_in"] = json!(built_in);
+            for leniency in [Leniency::New, Leniency::Kept] {
+                let why = custom_entry_as(&browser.to_string(), &built_ins, leniency).unwrap_err();
+                assert!(why.contains("runtime.remote_browser is only for audited built-in packages Pill ships"), "{tier} {built_in}: {why}");
+            }
+        }
         // A release's own caps are an audited built-in's alone: a plugin of
         // the owner's keeps a machine's defaults, however modest its ask.
         for (field, bytes) in [("max_download_bytes", 768u64 * 1024 * 1024), ("max_unpacked_bytes", 2048 * 1024 * 1024)] {
@@ -1188,7 +1302,7 @@ mod tests {
 
     /// A hosted MCP server of the owner's: Notion's manifest, made a
     /// custom one under `id`.
-    fn remote_manifest(id: &str) -> Value {
+    pub(crate) fn remote_manifest(id: &str) -> Value {
         let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json");
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
         manifest["id"] = json!(id);
@@ -1613,6 +1727,31 @@ mod tests {
 
         assert!(mcp_run.sign_ins.is_empty() && run.sign_ins.is_empty(), "no browser sign-in, none said");
 
+        // An MCP server's trigger: the tool it calls and what it passes, in
+        // the order the ask and Settings read them back.
+        let mut polls = mcp_manifest("com.example.askdesk");
+        for none in ["triggers_policy", "triggers_none_reason"] {
+            polls.as_object_mut().unwrap().remove(none);
+        }
+        polls["triggers"] = json!([{ "kind": "mcp_poll", "id": "answers.new", "name": "New answer", "tool_name": "list_answers", "tool_args": { "limit": 50, "tags": ["a,b", "c"], "to": { "x": 1, "y": {} } }, "poll_interval_secs": 60, "dedupe_key": "id" }]);
+        polls["auth"]["test_mcp_tool"] = json!({ "name": "whoami", "arguments": { "a": 1, "b": 2 } });
+        let polls = custom_entry(&polls.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&polls.manifest);
+        let said = &run.triggers[0];
+        // A space after each comma of the JSON's own, never in a value.
+        assert_eq!((said.kind.as_str(), said.every_secs, said.args.clone()), ("mcp_poll", Some(60), ["tools/call", "list_answers", r#"{"limit":50, "tags":["a,b", "c"], "to":{"x":1, "y":{}}}"#].map(str::to_owned).to_vec()));
+        assert_eq!(serde_json::from_str::<Value>(&said.args[2]).unwrap(), json!({ "limit": 50, "tags": ["a,b", "c"], "to": { "x": 1, "y": {} } }), "the same JSON");
+        let check = run.setup.iter().find(|s| s.step == "test").unwrap();
+        assert_eq!((check.mcp_tool.as_deref(), check.args.clone()), (Some("whoami"), vec![r#"{"a":1, "b":2}"#.to_owned()]));
+        // Of several servers behind one sign-in, which one stands before the
+        // tool: a built-in's alone (the owner's own names one server).
+        let mut bundle = remote_manifest("com.example.notes");
+        bundle["runtime"].as_object_mut().unwrap().remove("remote_mcp_url");
+        bundle["runtime"]["remote_mcp_servers"] = json!([{ "id": "notes", "url": "https://mcp.notion.com/mcp" }, { "id": "tasks", "url": "https://mcp.example.com/mcp" }]);
+        bundle["triggers"] = json!([{ "kind": "mcp_poll", "id": "tasks.new", "name": "New task", "server_id": "tasks", "tool_name": "list_tasks", "tool_args": { "limit": 50 }, "poll_interval_secs": 60, "dedupe_key": "id" }]);
+        let said = execution_of(&IntegrationManifest::from_json(&bundle.to_string()).unwrap()).triggers.remove(0);
+        assert_eq!(said.args, ["tools/call", "tasks", "list_tasks", r#"{"limit":50}"#]);
+
         // Left out in the manifest: other machines call it all the same (`#26009`), until its owner turns that off.
         let plain = custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap();
         assert!(execution_of(&plain.manifest).proxy_allowed);
@@ -1767,6 +1906,74 @@ mod tests {
         cli["auth"]["oauth"]["extra_params"] = json!({});
         cli["auth"]["oauth"]["authorize_url"] = json!("https://api.example.com/authorize?request_uri=x");
         assert!(custom_entry(&cli.to_string(), &built_ins).unwrap_err().contains("auth.oauth.authorize_url has a query or a fragment"));
+    }
+
+    /// `itm_01MAS6EYAC467GECEYCXX9KKEQ`: an address that takes part of its
+    /// host from a choice says every value the manifest gives that choice;
+    /// and each says which other hosts its sign-in may use.
+    #[test]
+    fn a_hosted_servers_address_says_what_fills_it_in_and_where_else_it_signs_in() {
+        let built_ins = Catalog::default();
+        let run = |manifest: &Value| execution_of(&custom_entry(&manifest.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}")).manifest);
+        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: values.iter().map(|value| (*value).to_owned()).collect() };
+        let region = json!([{ "name": "region", "label": "Region", "type": "select", "options": [{ "value": "us", "label": "United States", "vars": { "tld": "com" } }, { "value": "eu", "label": "Europe", "vars": { "tld": "eu" } }] }]);
+
+        // An address with nothing to fill in says nothing more.
+        let plain = remote_manifest("com.example.books");
+        let said = run(&plain);
+        assert!(said.remote_mcp_values.is_empty() && said.sign_ins.iter().all(|sign_in| sign_in.sign_in_hosts.is_empty()), "{said:?}");
+
+        // A part of the option chosen, then the option itself.
+        let mut books = plain.clone();
+        books["runtime"]["remote_mcp_url"] = json!("https://books.example.{region.tld}/mcp");
+        books["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": region });
+        books["permissions"]["network"] = json!(["books.example.com", "books.example.eu"]);
+        let said = run(&books);
+        assert_eq!(said.remote_mcp_values, [value("region.tld", true, &["com", "eu"])]);
+        assert!(said.sign_ins[0].sign_in_hosts.is_empty(), "its regions' hosts are its own: {said:?}");
+        // Any other host `permissions.network` names is one its sign-in may
+        // use, and the hosts a call reaches are said nowhere else of it.
+        books["permissions"]["network"] = json!(["books.example.com", "books.example.eu", "accounts.example.org", "*.example.net"]);
+        assert_eq!(run(&books).sign_ins[0].sign_in_hosts, ["accounts.example.org", "*.example.net"]);
+        let mut whole = books.clone();
+        whole["runtime"]["remote_mcp_url"] = json!("https://{region}.example.com/mcp");
+        assert_eq!(run(&whole).remote_mcp_values, [value("region", true, &["us", "eu"])]);
+
+        // A company's own subdomain: typed, so only a default is said of it;
+        // its sign-in's other hosts are those written out whole.
+        let mut staff = plain.clone();
+        staff["runtime"]["remote_mcp_url"] = json!("https://{subdomain}.example.com/mcp");
+        staff["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": [{ "name": "subdomain", "label": "Company subdomain", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }] });
+        staff["permissions"]["network"] = json!(["*.example.com", "login.example.net", "id.example.org"]);
+        let said = run(&staff);
+        assert!(said.remote_mcp_values.is_empty(), "the member's to type: {said:?}");
+        assert_eq!(said.sign_ins[0].sign_in_hosts, ["login.example.net", "id.example.org"]);
+        staff["auth"]["fields"][0]["default"] = json!("acme");
+        assert_eq!(run(&staff).remote_mcp_values, [value("subdomain", false, &["acme"])]);
+
+        // The member's own server: its port, where the manifest gives one.
+        let mut own = plain.clone();
+        for polled in ["triggers", "triggers_policy"] {
+            own.as_object_mut().unwrap().remove(polled);
+        }
+        own["runtime"]["remote_mcp_url"] = json!("https://{host}:{port}/mcp");
+        own["profiles"]["isolation"] = json!("keychain_namespace");
+        own["auth"] = json!({
+            "flow": "api_key_guided",
+            "fields": [{ "name": "host", "label": "Server", "type": "host", "port": { "name": "port", "default": 8089 } }],
+            "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }],
+            "test_mcp_tool": { "name": "get_info", "arguments": {} },
+            "remote_mcp_api_key": { "allow_custom_host": true, "read_only_enforcement": "tool_annotations" }
+        });
+        let said = run(&own);
+        assert_eq!(said.remote_mcp_values, [value("port", false, &["8089"])]);
+        assert!(said.sign_ins.is_empty(), "it signs in with a key: {said:?}");
+
+        // The owner's row says both; nobody else's does.
+        let text = staff.to_string();
+        let (plugin, entry) = (stored("com.example.books", &text), custom_entry(&text, &built_ins).unwrap());
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["sign_ins"][0]["sign_in_hosts"], json!(["login.example.net", "id.example.org"]));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
     }
 
     /// Review 2 P1-1, P1-2: what is said of a sign-in is what it does. A
@@ -2002,6 +2209,9 @@ mod tests {
         m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::OauthTokenSet;
         assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));
         m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::KeychainNamespace;
+        m.profiles.as_mut().unwrap().session_scope_env = Some("EXAMPLE_SCOPE".into());
+        assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE", "EXAMPLE_SCOPE"]));
+        m.profiles.as_mut().unwrap().session_scope_env = None;
         m.auth.oauth = Some(serde_json::from_value(json!({ "token_url": "https://example.com/oauth/token", "token_env": "EXAMPLE_ACCESS_TOKEN" })).unwrap());
         let run = execution_of(&m);
         assert_eq!(run.extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));
@@ -2236,9 +2446,14 @@ mod tests {
         // M2 (#41958): said before it is added, and told from a hub that
         // failed to keep it by its end.
         let shadow = custom_entry(&second.to_string(), catalog()).unwrap();
-        assert!(plugins.program_taken(&shadow.manifest).is_some_and(|why| why.contains("Weatherdesk")));
+        assert!(plugins.program_taken(&shadow.manifest, false).is_some_and(|why| why.contains("Weatherdesk")));
+        // To a thread, one in test is not there; approved, it is.
+        assert_eq!(plugins.program_taken(&shadow.manifest, true), None, "one in test is never named to a thread");
+        plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Ok).unwrap().expect("kept");
+        assert!(plugins.program_taken(&shadow.manifest, true).is_some_and(|why| why.contains("Weatherdesk")));
+        plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Test).unwrap().expect("kept");
         let ghost = plugins.kept_as("com.example.ghost").unwrap().unwrap().entry(catalog()).unwrap();
-        assert!(plugins.program_taken(&ghost.manifest).is_none(), "never itself");
+        assert!(plugins.program_taken(&ghost.manifest, false).is_none(), "never itself");
         let why = plugins.add(stored("com.example.shadow", &second.to_string())).unwrap_err();
         assert!(why.contains("Weatherdesk") && why.ends_with(crate::integrations::BIN_COLLISION_FIX), "{why}");
         assert!(plugins.get("com.example.shadow").is_none());
@@ -2325,5 +2540,19 @@ mod tests {
             assert_eq!(plugins.for_agents().get(ID).unwrap().manifest.runtime.args, ["--quiet"]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A member's ask says the level and the network the owner's list says,
+    /// and the hosts a hosted server's addresses are called at.
+    #[test]
+    fn an_asks_preview_says_what_the_owners_list_does() {
+        let hosted = |url: Option<&str>, servers: &[&str]| hosts_of(&PluginExecution { remote_mcp_url: url.map(Into::into), remote_mcp_servers: servers.iter().map(|url| (*url).to_owned()).collect(), ..PluginExecution::default() });
+        assert_eq!(hosted(Some("https://MCP.Weather.example/mcp"), &[]), ["mcp.weather.example"]);
+        assert_eq!(hosted(Some("https://mcp.weather.example:443/mcp"), &[]), ["mcp.weather.example"]);
+        assert_eq!(hosted(Some("https://mcp.weather.example:8443"), &[]), ["mcp.weather.example:8443"]);
+        assert_eq!(hosted(Some("https://github.com@elsewhere.example/mcp"), &[]), ["github.com@elsewhere.example"], "whole, never the name it poses as");
+        assert_eq!(hosted(Some("https://{endpoint}/mcp"), &[]), ["{endpoint}"]);
+        assert_eq!(hosted(Some("https://a.example/1"), &["https://a.example/1", "https://a.example/2", "https://b.example/"]), ["a.example", "b.example"], "each once");
+        assert_eq!(hosted(None, &[]), Vec::<String>::new());
     }
 }

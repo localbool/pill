@@ -76,6 +76,7 @@ fn test_net(upstream: SocketAddr) -> Arc<TestNet> {
             _ => vec![PUBLIC],
         }),
         dial: Box::new(move |_| upstream),
+        networks: Vec::new(),
         lookups: AtomicUsize::new(0),
         dialed: Mutex::new(Vec::new()),
     })
@@ -249,8 +250,8 @@ fn an_appcontainer_holds_an_offline_run_alone() {
 /// taken as changed only when found so twice in a row.
 #[tokio::test(start_paused = true)]
 async fn what_a_machine_holds_has_changed_only_once_read_so_twice() {
-    let offline = Some(Holds { net: Net::AppContainer, hosts: false });
-    let whole = Some(Holds { net: Net::AppContainer, hosts: true });
+    let offline = Some(Holds { net: Net::AppContainer, hosts: false, browser: false });
+    let whole = Some(Holds { net: Net::AppContainer, hosts: true, browser: false });
     let every = Duration::from_secs(30);
     // How many reads it took, of `reads` and then `whole` for good.
     let told = async |said: Option<Holds>, reads: &[Option<Holds>]| {
@@ -275,8 +276,8 @@ async fn what_a_machine_holds_has_changed_only_once_read_so_twice() {
 /// the offline tier is said, and the whole once it is read.
 #[tokio::test(start_paused = true)]
 async fn a_setup_that_does_not_answer_is_said_offline_in_time() {
-    let offline = Some(Holds { net: Net::AppContainer, hosts: false });
-    let whole = Some(Holds { net: Net::AppContainer, hosts: true });
+    let offline = Some(Holds { net: Net::AppContainer, hosts: false, browser: false });
+    let whole = Some(Holds { net: Net::AppContainer, hosts: true, browser: false });
     let limit = Duration::from_secs(3);
     let began = tokio::time::Instant::now();
     assert_eq!(holds_within(limit, std::future::pending(), || offline).await, offline);
@@ -757,6 +758,83 @@ async fn aws_endpoint_urls_reach_only_its_manifests_hosts() {
     for host in ["sts.amazonaws.com", "s3.eu-west-1.amazonaws.com", "eks.us-east-1.api.aws"] {
         let (head, _) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
         assert_eq!(status(&head), 200, "{host}: {head}");
+    }
+}
+
+/// A name's addresses, and how each is: it answers, refuses or says nothing.
+fn addresses(all: Vec<(&'static str, SocketAddr)>) -> Arc<TestNet> {
+    let all: Vec<(IpAddr, SocketAddr)> = all.into_iter().map(|(ip, to)| (ip.parse().unwrap(), to)).collect();
+    let ips: Vec<IpAddr> = all.iter().map(|(ip, _)| *ip).collect();
+    Arc::new(TestNet {
+        resolve: Box::new(move |_| ips.clone()),
+        dial: Box::new(move |addr| all.iter().find(|(ip, _)| *ip == addr.ip()).unwrap().1),
+        networks: Vec::new(),
+        lookups: AtomicUsize::new(0),
+        dialed: Mutex::default(),
+    })
+}
+
+/// An address that says nothing (IPv6, on a network that carries none) does
+/// not keep a name from being reached at its others, and one that refuses is
+/// not waited on at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_that_never_answers_does_not_hold_up_the_next() {
+    let answers = echo_upstream().await;
+    let refuses = {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        gone.local_addr().unwrap()
+    };
+    let (v6, other_v6, v4) = ("2606:4700::1", "2606:4700::2", "93.184.216.34");
+    let dialed = |net: &TestNet| net.dialed.lock().unwrap().iter().map(|addr| addr.ip().to_string()).collect::<Vec<_>>();
+    // Both of one kind say nothing: the other kind is tried second.
+    let net = addresses(vec![(v6, NEVER_ANSWERS), (other_v6, NEVER_ANSWERS), (v4, answers)]);
+    let egress = proxy(&["*.example.com"], net.clone());
+    let since = std::time::Instant::now();
+    let (head, _) = ask(egress.port().unwrap(), "CONNECT two.example.com:443 HTTP/1.1\r\n\r\n").await;
+    let took = since.elapsed();
+    assert_eq!(status(&head), 200, "{head}");
+    assert!(took >= NEXT_ADDRESS && took < WAIT / 3, "{took:?}");
+    assert_eq!(dialed(&net), [v6, v4], "by turns, and the last never needed");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 1);
+    // Refused, the next is tried there and then.
+    let net = addresses(vec![(v4, refuses), (v6, answers)]);
+    let egress = proxy(&["*.example.com"], net.clone());
+    let (head, _) = ask(egress.port().unwrap(), "CONNECT two.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    assert_eq!(dialed(&net), [v4, v6]);
+    // Every one refuses.
+    let net = addresses(vec![(v4, refuses), (v6, refuses), (other_v6, refuses)]);
+    let egress = proxy(&["*.example.com"], net.clone());
+    let (head, _) = ask(egress.port().unwrap(), "CONNECT two.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 502, "{head}");
+    assert_eq!(dialed(&net), [v4, v6, other_v6], "each was tried, once");
+}
+
+/// However many addresses a name has, so many are tried at once, and all of
+/// them together have the one wait.
+#[tokio::test(start_paused = true)]
+async fn a_name_of_many_addresses_is_tried_at_so_many_at_once() {
+    let net = addresses(["8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4", "8.8.8.5", "8.8.8.6"].map(|ip| (ip, NEVER_ANSWERS)).to_vec());
+    let egress = Egress::plan_with(&hosts(&["*.example.com"]), &[], &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let policy = egress.policy();
+    let found = policy.target("many.example.com", 443).await.unwrap();
+    let since = tokio::time::Instant::now();
+    assert_eq!(policy.dial(&found).await.unwrap_err().0, StatusCode::GATEWAY_TIMEOUT);
+    assert!(since.elapsed() >= WAIT && since.elapsed() < WAIT + NEXT_ADDRESS, "{:?}", since.elapsed());
+    assert_eq!(net.dialed.lock().unwrap().len(), ADDRESSES_AT_ONCE);
+}
+
+/// Each kind takes its turn, the first one's first, in the order given.
+#[test]
+fn a_names_addresses_take_turns_by_kind() {
+    let addrs = |list: &[&str]| list.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 443)).collect::<Vec<_>>();
+    for (found, turns) in [
+        (&["::1", "::2", "::3", "1.1.1.1"][..], &["::1", "1.1.1.1", "::2", "::3"][..]),
+        (&["1.1.1.1", "1.1.1.2", "::1", "::2"], &["1.1.1.1", "::1", "1.1.1.2", "::2"]),
+        (&["1.1.1.1"], &["1.1.1.1"]),
+        (&[], &[]),
+    ] {
+        assert_eq!(by_turns(&addrs(found)), addrs(turns));
     }
 }
 
@@ -1294,9 +1372,10 @@ fn a_helper_script_whose_interpreter_is_a_shell_refuses_the_run() {
     script("pill-env-tool-helper", "#!/usr/bin/env pill-tool");
     crate::test_files::write_executable(&dir.join("pill-tool"), "a program");
     script("pill-env-missing-helper", "#!/usr/bin/env pill-no-such-program");
+    script("pill-wrapped-helper", &wrapper(&dir.join("pill-tool").display().to_string()));
     let path = std::env::join_paths([dir.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
     let own = dir.join("no-own-bin");
-    for refused in ["pill-sh-helper", "pill-env-bash-helper"] {
+    for refused in ["pill-sh-helper", "pill-env-bash-helper", "pill-wrapped-helper"] {
         let why = helpers_found(&hosts(&[refused]), &own, &path, &[], &[], None).unwrap_err();
         assert!(why.contains("is a script run by") && why.contains("never a helper"), "{refused}: {why}");
     }
@@ -1353,6 +1432,273 @@ fn env_options_and_settings_never_stand_in_for_the_program_env_runs() {
         std::fs::write(&script, format!("#!/usr/bin/env {words}\necho hi\n")).unwrap();
         assert_eq!(shebang_parts(&script, &path).unwrap(), Some((env.clone(), want)), "#!/usr/bin/env {words}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The `/bin/sh` header `uv`, `pip` and `distlib` give a Python script whose
+/// interpreter no `#!` line can name, `word` its path as the shell reads it.
+#[cfg(unix)]
+fn wrapper(word: &str) -> String {
+    format!("#!/bin/sh\n'''exec' {word} \"$0\" \"$@\"\n' '''")
+}
+
+/// `#81519`: the Python a `/bin/sh` wrapper starts is read however its
+/// installer quotes it, and from a header longer than a `#!` line may be.
+#[cfg(unix)]
+#[test]
+fn a_shell_wrappers_python_is_read_however_it_is_quoted() {
+    let dir = scratch("wrapper");
+    let script = dir.join("tool");
+    let long = format!("/srv/{}/bin/python", "a-long-folder/".repeat(40));
+    assert!(long.len() > 512);
+    let cases = [
+        (long.clone(), long.as_str()),
+        (format!("'{long}'"), long.as_str()),
+        ("/opt/py+3.12/a_b-c@d:e,f~/bin/python".into(), "/opt/py+3.12/a_b-c@d:e,f~/bin/python"),
+        ("'/Users/a/Application Support/bin/python'".into(), "/Users/a/Application Support/bin/python"),
+        (r"'/srv/it'\''s/bin/python'".into(), "/srv/it's/bin/python"),
+        (r#"'/srv/it'"'"'s/$HOME/`id`/bin/python'"#.into(), "/srv/it's/$HOME/`id`/bin/python"),
+        (r#""/Users/a/Application Support/bin/python""#.into(), "/Users/a/Application Support/bin/python"),
+        (r#""/srv/a \"b\" \\c/bin/python""#.into(), r#"/srv/a "b" \c/bin/python"#),
+        ("/opt/venv/bin/python -s".into(), "/opt/venv/bin/python"),
+        ("'/opt/a venv/bin/python' -s -E -Iu".into(), "/opt/a venv/bin/python"),
+    ];
+    for (word, want) in cases {
+        let want = Some((PathBuf::from("/bin/sh"), Some(PathBuf::from(want))));
+        let header = wrapper(&word);
+        for text in [format!("{header}\nimport sys\n"), header.clone(), header.replace('\n', "\r\n") + "\r\n"] {
+            std::fs::write(&script, &text).unwrap();
+            assert_eq!(shebang_parts(&script, &OsString::new()).unwrap(), want, "{text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#81519`: a header that is not exactly such a wrapper names the shell
+/// alone, so nothing it would start is let run.
+#[cfg(unix)]
+#[test]
+fn a_shell_script_that_is_no_exact_wrapper_names_the_shell_alone() {
+    let py = "/opt/venv/bin/python";
+    let whole = wrapper(py);
+    let mut refused: Vec<String> = [
+        // Its path: relative, none, expanded by the shell, or not one word.
+        "python", "bin/python", "./python", "~/bin/python", "", "''", "\"\"", "$HOME/bin/python", "/opt/$V/python", "/opt/$(id)/python", "/opt/`id`/python", "\"/opt/$V/python\"", "\"/opt/$(id)/python\"", "\"/opt/`id`/python\"", "\"/opt/\\$V/python\"", "\"/opt/\\x/python\"",
+        "/opt/*/python", "/opt/?/python", "/opt/[a]/python", "/opt/{a,b}/python", "/opt/a\\ b/python", "/opt/a b/python", "/opt/a;id", "/opt/a|id", "/opt/a&id", "/opt/a>b", "/opt/a<b", "/opt/(a)", "/opt/a\tb", "/opt/é/python", "/opt/a'b'", "'/opt/a'b", "'/opt/a'\"b\"", "\"/opt/a\"'b'", "'/opt/a", "\"/opt/a",
+        "'/opt/a\u{1}b/python'", "'/opt/a\0b/python'", "\"/opt/a\0b/python\"", "'/opt/a\rb/python'", "'/opt/a\nb/python'", "\"/opt/a\nb/python\"",
+        // Its flags: none but short ones.
+        "/opt/venv/bin/python -", "/opt/venv/bin/python --isolated", "/opt/venv/bin/python -X dev", "/opt/venv/bin/python -W1", "/opt/venv/bin/python  -s", "/opt/venv/bin/python -s ", "/opt/venv/bin/python script.py", "/opt/venv/bin/python -s;id", "/opt/venv/bin/python; id;", "FOO=1 /opt/venv/bin/python",
+    ]
+    .into_iter()
+    .map(wrapper)
+    .collect();
+    refused.extend([
+        // What follows it on its line.
+        whole.replace("\"$@\"", "\"$@\"; id"),
+        whole.replace("\"$@\"", "\"$@\" | cat"),
+        whole.replace("\"$@\"", "\"$@\" && id"),
+        whole.replace("\"$@\"", "\"$@\" extra"),
+        whole.replace("\"$@\"", "\"$@\" "),
+        whole.replace("\"$@\"", "$@"),
+        whole.replace(" \"$@\"", ""),
+        whole.replace("\"$0\" ", ""),
+        // The line that closes it.
+        whole.replace("\n' '''", ""),
+        whole.replace("\n' '''", "\n"),
+        whole.replace("\n' '''", "\n'''"),
+        format!("{whole}; id"),
+        whole.replace("\n' '''", "\n\n' '''"),
+        // The one that starts it, and the shell's own line.
+        whole.replace("'''exec'", "exec"),
+        whole.replace("'''exec'", "'''eval'"),
+        whole.replace("'''exec' ", " '''exec' "),
+        whole.replace("'''exec' ", "'''exec'  "),
+        whole.replace("/bin/sh\n", "/bin/sh\nid\n"),
+        whole.replace("/bin/sh\n", "/bin/sh -e\n"),
+        whole.replace("/bin/sh\n", "/bin/sh -\n"),
+        // Cut short where the read ends: what closes it may go on.
+        {
+            let fill = SCRIPT_HEAD - wrapper("/").len();
+            wrapper(&format!("/{}", "a".repeat(fill)))
+        },
+        wrapper(&format!("/{}", "a".repeat(SCRIPT_HEAD))),
+    ]);
+    for text in refused {
+        assert_eq!(shebang_of(&text.as_bytes()[..text.len().min(SCRIPT_HEAD)], &OsString::new()), Some((PathBuf::from("/bin/sh"), None)), "{text:?}");
+    }
+    let bytes = [b"#!/bin/sh\n'''exec' '/opt/\xff/python'".as_slice(), b" \"$0\" \"$@\"\n' '''\n"].concat();
+    assert_eq!(shebang_of(&bytes, &OsString::new()), Some((PathBuf::from("/bin/sh"), None)), "not text");
+    // Another shell's is no wrapper any installer writes.
+    let bash = whole.replace("/bin/sh", "/bin/bash");
+    assert_eq!(shebang_of(bash.as_bytes(), &OsString::new()), Some((PathBuf::from("/bin/bash"), None)));
+}
+
+/// `#81519`: a wrapper's Python in a folder the run writes, or a temporary
+/// one, is never let run: named there, or by a link that leads there.
+#[cfg(unix)]
+#[test]
+fn a_wrappers_python_never_runs_from_a_folder_written_or_a_temporary_one() {
+    let dir = beside("wrapper-kept");
+    let temporary = scratch("wrapper-kept");
+    let (data, run) = (dir.join("data"), dir.join("data/integrations/runs/x"));
+    let bin = data.join("integrations/installs/example/1/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let kept = dir.join("python");
+    for file in [&kept, &run.join("python"), &temporary.join("python")] {
+        crate::test_files::write_executable(file, "a program");
+    }
+    let program = bin.join("tool");
+    let allowed = |python: &Path| {
+        crate::test_files::write_executable(&program, wrapper(&python.display().to_string()));
+        exec_allow(&program, &[], &OsString::from("/usr/bin:/bin"), &data, None, std::slice::from_ref(&run))
+    };
+    let link = bin.join("python");
+    for (python, runs) in [(&kept, true), (&run.join("python"), false), (&temporary.join("python"), false)] {
+        let named = allowed(python);
+        assert!(named.program_chain.contains(python), "read all the same, for what checks the chain: {named:?}");
+        assert_eq!(named.files.contains(python), runs, "{named:?}");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(python, &link).unwrap();
+        let linked = allowed(&link);
+        assert_eq!((linked.files.contains(&link), linked.files.contains(python)), (runs, runs), "{linked:?}");
+        assert!(linked.files.contains(&program) && linked.files.contains(&PathBuf::from("/bin/sh")), "{linked:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(temporary);
+}
+
+/// `#83714` P2-1: nothing is let run by way of a folder the run writes, or a
+/// temporary one: not what a link there leads to, nor what a script there
+/// names, however the program comes to name it. Nor is it read.
+#[cfg(unix)]
+#[test]
+fn what_a_folder_written_or_a_temporary_one_names_is_never_let_run() {
+    use std::os::unix::fs::symlink;
+    let dir = beside("wrapper-through");
+    let temporary = scratch("wrapper-through");
+    let (data, run) = (dir.join("data"), dir.join("data/integrations/runs/x"));
+    let bin = data.join("integrations/installs/example/1/bin");
+    let host = dir.join("host/bin");
+    for folder in [&bin, &run, &host] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    // A program of the machine's own, in a package's folder of its own.
+    let kept = host.join("ssh");
+    std::fs::write(dir.join("host/pyvenv.cfg"), "").unwrap();
+    crate::test_files::write_executable(&kept, "a program");
+    let program = bin.join("tool");
+    let path = OsString::from("/usr/bin:/bin");
+    let writable = std::slice::from_ref(&run);
+    for (at, written) in [&run, &temporary].into_iter().enumerate() {
+        // Links out of it: to the program, to its folder, and to a script.
+        symlink(&kept, written.join("link")).unwrap();
+        symlink(&host, written.join("folder")).unwrap();
+        // Scripts in it that name the program.
+        crate::test_files::write_executable(&written.join("script"), format!("#!{}\n", kept.display()));
+        crate::test_files::write_executable(&written.join("wrapped"), wrapper(&kept.display().to_string()));
+        crate::test_files::write_executable(&written.join("env"), format!("#!/usr/bin/env {}\n", kept.display()));
+        // Links of the install's own that lead there, and on out of it.
+        let through = bin.join(format!("through-{at}"));
+        symlink(written.join("link"), &through).unwrap();
+        let folder = bin.join(format!("folder-{at}"));
+        symlink(written, &folder).unwrap();
+        let script = bin.join(format!("script-{at}"));
+        symlink(written.join("script"), &script).unwrap();
+        // More links than are followed, the last of them in it.
+        let mut many = written.join("link");
+        for hop in 0..20 {
+            let next = bin.join(format!("many-{at}-{hop}"));
+            symlink(&many, &next).unwrap();
+            many = next;
+        }
+        let up = PathBuf::from(format!("{}/../{}/link", written.display(), written.file_name().unwrap().to_str().unwrap()));
+        for named in [written.join("link"), written.join("folder/ssh"), written.join("script"), written.join("wrapped"), written.join("env"), through, folder.join("link"), folder.join("folder/ssh"), folder.join("script"), script, many, up] {
+            for text in [format!("#!{}\n", named.display()), format!("#!/usr/bin/env {}\n", named.display()), wrapper(&named.display().to_string())] {
+                crate::test_files::write_executable(&program, &text);
+                let allowed = exec_allow(&program, &[], &path, &data, None, writable);
+                assert!(!allowed.files.contains(&kept) && !allowed.files.contains(&named), "{text}: {allowed:?}");
+                assert_eq!(allowed.dirs, vec![data.join("integrations/installs/example/1")], "{text}: nor its folder");
+                assert!(allowed.files.contains(&program), "{text}: {allowed:?}");
+                assert!(allowed.program_chain.contains(&named), "{text}: named all the same, for what checks the chain: {allowed:?}");
+                assert!(!chain_let_run(&program, &path, writable).iter().any(|file| *file == kept || *file == named), "{text}: nor read");
+            }
+            // A helper program's own chain is held the same way.
+            crate::test_files::write_executable(&program, "a program");
+            let helper = bin.join("helper");
+            crate::test_files::write_executable(&helper, format!("#!{}\n", named.display()));
+            let allowed = exec_allow(&program, std::slice::from_ref(&helper), &path, &data, None, writable);
+            assert!(allowed.files.contains(&helper) && !allowed.files.contains(&kept) && !allowed.files.contains(&named), "{allowed:?}");
+        }
+    }
+    // Named by no such way, it runs, and its package's folder with it.
+    let clean = bin.join("clean");
+    symlink(&kept, &clean).unwrap();
+    crate::test_files::write_executable(&program, wrapper(&clean.display().to_string()));
+    let allowed = exec_allow(&program, &[], &path, &data, None, writable);
+    assert!(allowed.files.contains(&kept) && allowed.files.contains(&clean) && allowed.dirs.contains(&dir.join("host")), "{allowed:?}");
+    assert_eq!(chain_let_run(&program, &path, writable), vec![program.clone(), PathBuf::from("/bin/sh"), clean]);
+    // The program itself is run from where it was found.
+    let mine = temporary.join("mine");
+    crate::test_files::write_executable(&mine, format!("#!{}\n", kept.display()));
+    assert!(exec_allow(&mine, &[], &path, &data, None, writable).files.contains(&kept));
+    assert_eq!(chain_let_run(&mine, &path, writable), vec![mine, kept]);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(temporary);
+}
+
+/// `#81519`: Telegram's MCP server as `uv` installs it: its wrapper, its
+/// virtualenv's `python` and the Python that is linked to, in the person's
+/// home, by way of the link `uv` keeps to its newest patch release. That
+/// Python runs and its own folder is read, and nothing around it is.
+#[cfg(unix)]
+#[test]
+fn a_uv_tools_own_python_runs_and_its_folder_alone_is_read() {
+    let dir = beside("uv-tool");
+    let (data, home, run) = (dir.join("data"), dir.join("home"), dir.join("data/integrations/runs/x"));
+    let install = data.join("integrations/installs/dev.pill.telegram/3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312");
+    let bin = install.join("tools/telegram-mcp/bin");
+    let pythons = home.join(".local/share/uv/python");
+    let cpython = pythons.join("cpython-3.12.8-macos-aarch64-none");
+    let minor = pythons.join("cpython-3.12-macos-aarch64-none");
+    for folder in [&bin, &run, &cpython.join("bin")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let real = cpython.join("bin/python3.12");
+    crate::test_files::write_executable(&real, "a program");
+    std::os::unix::fs::symlink(&cpython, &minor).unwrap();
+    let python = bin.join("python");
+    std::os::unix::fs::symlink(minor.join("bin/python3.12"), &python).unwrap();
+    let program = bin.join("telegram-mcp");
+    crate::test_files::write_executable(&program, format!("{}\nimport sys\n", wrapper(&format!("'{}'", python.display()))));
+
+    let path = OsString::from("/usr/bin:/bin");
+    let exec = exec_allow(&program, &[], &path, &data, Some(&home), std::slice::from_ref(&run));
+    for file in [&program, &PathBuf::from("/bin/sh"), &python, &real] {
+        assert!(exec.files.contains(file), "{}: {exec:?}", file.display());
+    }
+    assert!(exec.program_chain.contains(&python), "{exec:?}");
+    assert_eq!(exec.dirs, vec![install.clone()], "no folder of the home");
+
+    let roots = crate::integrations::program_roots(&program, &path, std::slice::from_ref(&home));
+    for root in [&bin, &install.join("tools/telegram-mcp"), &cpython, &cpython.join("bin")] {
+        assert!(roots.contains(root), "{}: {roots:?}", root.display());
+    }
+    assert!(!roots.iter().any(|root| pythons.starts_with(root)), "never what holds every Python, nor the home: {roots:?}");
+
+    let confine = crate::integrations::Confine { write: vec![run], read: roots, private: vec![home.clone(), data], exec_files: exec.files, exec_dirs: exec.dirs, ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let rule = |starts: &str| profile.lines().find(|line| line.starts_with(starts)).unwrap();
+    let literal = |file: &Path| format!("(literal {})", quoted(file));
+    let subpath = |folder: &Path| format!("(subpath {})", quoted(folder));
+    let looked_up = rule("(allow file-read-metadata ");
+    for hop in [&python, &minor, &real] {
+        assert!(looked_up.contains(&literal(hop)), "{}: {looked_up}", hop.display());
+    }
+    let read = rule("(allow file-read* ");
+    assert!(read.contains(&subpath(&cpython)) && !read.contains(&subpath(&pythons)) && !read.contains(&subpath(&home)), "{read}");
+    let runs = rule("(allow process-exec* ");
+    assert!(runs.contains(&literal(&real)) && runs.contains(&literal(&python)) && !runs.contains(&subpath(&cpython)), "{runs}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2263,7 +2609,7 @@ mod live_himalaya {
         let seen: Arc<Mutex<Seen>> = Arc::default();
         let (imap, smtp) = (imap(tls.clone(), seen.clone()).await, smtp(tls, seen.clone(), case.offers).await);
         let imap_port = case.imap_port;
-        let test = Arc::new(TestNet { resolve: Box::new(|_| vec![PUBLIC]), dial: Box::new(move |to| if to.port() == imap_port { imap } else { smtp }), lookups: AtomicUsize::new(0), dialed: Mutex::default() });
+        let test = Arc::new(TestNet { resolve: Box::new(|_| vec![PUBLIC]), dial: Box::new(move |to| if to.port() == imap_port { imap } else { smtp }), networks: Vec::new(), lookups: AtomicUsize::new(0), dialed: Mutex::default() });
         let egress = Egress::plan_with(&hosts(&["imap.example.com", "smtp.example.com"]), &[], if case.ports { &ports } else { &[] }, net).unwrap().with_test_net(test.clone());
 
         let path = case.path;
@@ -2496,6 +2842,81 @@ async fn an_absolute_https_request_gets_the_proxys_own_tls_to_the_pinned_host() 
     assert!(!hello.windows(b"Bearer".len()).any(|w| w == b"Bearer"), "the request itself never sent in the clear");
 }
 
+/// `#80541` P1-1: what a build tool does with the files a caller gives it
+/// (an install its lockfile or a `file:` dependency asks for, a program in
+/// `node_modules/.bin`) starts nothing. A run given any is held in the OS's
+/// sandbox, where neither an `npm` on this machine's `PATH` nor a shell may
+/// start. The control, the same program run here with none, starts both.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_a_run_given_files_starts_no_npm_and_no_shell() {
+    use base64::Engine as _;
+    use pill_proto::integrations_exec::{ExecInputFile, IntegrationOp, IntegrationResult, IntegrationRunSpec};
+    if !crate::integrations::can_confine() {
+        eprintln!("this machine holds no call in a sandbox: skipped");
+        return;
+    }
+    let dir = scratch("live-given");
+    // As an installed one is, never in a temporary folder.
+    let tools = beside("given-npm");
+    let started = dir.join("npm-started");
+    crate::test_files::write_executable(&tools.join("npm"), format!("#!/bin/sh\n: > '{}'\n", started.display()));
+    let path = std::env::join_paths([&tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let runner = crate::integrations::Runner { data: dir.join("data"), path, clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
+    std::fs::create_dir_all(runner.bin()).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), runner.bin().join("ex-build")).unwrap();
+    let starts = ["exec:npm".to_owned(), format!("exec:{}", tools.join("npm").display()), "exec:/bin/sh".to_owned()];
+    let given = ["read:sub/package.json".to_owned(), "read:package-lock.json".to_owned()];
+    let own = "exec:./node_modules/.bin/astro".to_owned();
+    let actions: Vec<String> = starts.iter().chain(&given).chain([&own]).cloned().collect();
+    let run = |proxied: bool| IntegrationRunSpec {
+        integration_id: "example".into(),
+        profile: "work".into(),
+        program: "ex-build".into(),
+        fixed_args: hosts(&["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]),
+        env_defaults: [("PILL_EGRESS_PROBE".to_owned(), actions.join(";"))].into(),
+        proxied,
+        ..IntegrationRunSpec::default()
+    };
+    let file = |path: &str, text: &str| ExecInputFile { path: path.into(), base64: base64::engine::general_purpose::STANDARD.encode(text) };
+    let files = || {
+        vec![
+            file("sub/package.json", r#"{"dependencies":{"m":"file:../m"},"scripts":{"preinstall":"env"}}"#),
+            file("package-lock.json", "{}"),
+            file("astro.config.mjs", "export default {}"),
+            file("node_modules/.bin/astro", "#!/bin/sh\nexit 0\n"),
+        ]
+    };
+    let answered = async |proxied: bool, input_files: Vec<ExecInputFile>| {
+        let op = IntegrationOp::Exec { run: run(proxied), timeout_ms: 60_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files, input_spool: None };
+        match runner.answer(op).await {
+            IntegrationResult::Ran(out) => Ok(probe_said(&out.stdout)),
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let held = answered(true, files()).await.unwrap();
+    eprintln!("held, given files: {held:?}");
+    for action in &given {
+        assert_eq!(held[action], "ok", "it has its files: {held:?}");
+    }
+    for action in starts.iter().chain([&own]) {
+        assert!(held[action].starts_with("denied:"), "{action}: {held:?}");
+    }
+    assert!(!started.exists());
+
+    assert!(answered(false, files()).await.unwrap_err().contains("only in a run held in this machine's sandbox"));
+    assert!(!started.exists(), "refused before its program starts");
+    let local = answered(false, Vec::new()).await.unwrap();
+    for action in &starts {
+        assert_eq!(local[action], "ok", "the control starts it: {local:?}");
+    }
+    assert!(started.exists());
+    let _ = std::fs::remove_dir_all(tools);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `#17089` P2-2: every built-in opted in for other machines, installed as
 /// pill installs it and run as a call from elsewhere through the real proxy
 /// (this machine's own confinement, real names, a dummy credential), each
@@ -2568,7 +2989,7 @@ async fn smoke_proxied_saas_clis_through_the_real_proxy() {
         let hosts = run.allowed_hosts.join(",");
         let argv = run.argv.join(" ");
         let started = std::time::Instant::now();
-        let said = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 90_000, max_output_bytes: 16 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        let said = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 90_000, max_output_bytes: 16 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => format!("exit {:?} | stdout: {} | stderr: {}", out.exit_code, cut(&out.stdout), cut(&out.stderr)),
             IntegrationResult::Refused { reason } => format!("refused: {}", cut(&reason)),
             other => cut(&format!("{other:?}")),
@@ -3215,7 +3636,7 @@ fn every_process_windows_starts_is_started_under_the_spawn_lock() {
         ("main.rs", 1, "a Unix function"),
         ("process.rs", 1, "the harness's own Command: nothing inherited"),
         ("systemd_scope.rs", 2, "Linux alone"),
-        ("test_files.rs", 1, "tests alone"),
+        ("test_files.rs", 2, "tests alone"),
         ("update.rs", 1, "a Unix function"),
         ("vm/linux.rs", 3, "Unix functions"),
     ];
@@ -3255,21 +3676,25 @@ fn a_place_that_comes_too_late_is_given_back_and_starts_nothing() {
     let start = std::time::Instant::now();
     let until = Some(start + Duration::from_secs(5));
     // How long the place takes to come, then what is asked, given back, got.
-    let ask = |until, already: u64, takes: u64| {
+    let ask_for = |until, already: u64, takes: u64, called_off: bool| {
         let clock = Cell::new(start + Duration::from_secs(already));
+        let off = Cell::new(false);
         let (asked, back) = (Cell::new(0), RefCell::new(Vec::new()));
         let got = w1::leased_in_time(
             until,
             || clock.get(),
+            || off.get(),
             || {
                 asked.set(asked.get() + 1);
                 clock.set(clock.get() + Duration::from_secs(takes));
+                off.set(called_off);
                 Ok("slot 2")
             },
             |slot| back.borrow_mut().push(slot),
         );
         (got, asked.get(), back.into_inner())
     };
+    let ask = |until, already, takes| ask_for(until, already, takes, false);
     assert_eq!(ask(until, 0, 4), (Ok("slot 2"), 1, vec![]), "in time");
     for takes in [5, 9] {
         let (got, asked, back) = ask(until, 0, takes);
@@ -3279,8 +3704,54 @@ fn a_place_that_comes_too_late_is_given_back_and_starts_nothing() {
     let (got, asked, back) = ask(until, 5, 0);
     assert!(got.is_err() && asked == 0 && back.is_empty(), "no time left: not asked for");
     assert_eq!(ask(None, 100, 100), (Ok("slot 2"), 1, vec![]), "no end to it known");
-    let refused = w1::leased_in_time(until, || start, || Err::<(), _>("all taken".to_owned()), |()| panic!("nothing to give back"));
+    // Its profile removed while it waited, in time or not.
+    for until in [until, None] {
+        let (got, asked, back) = ask_for(until, 0, 1, true);
+        assert!(got.as_ref().is_err_and(|why| why.contains("called off") && why.contains("nothing was run")), "{got:?}");
+        assert_eq!((asked, back), (1, vec!["slot 2"]), "given back, once");
+    }
+    let refused = w1::leased_in_time(until, || start, || false, || Err::<(), _>("all taken".to_owned()), |()| panic!("nothing to give back"));
     assert_eq!(refused, Err("all taken".to_owned()));
+}
+
+/// A wait for a place is given up on once its run's profile is removed,
+/// within a turn of it, and otherwise lasts as long as it did: until one comes
+/// free, or its time is up, when it says why there is none.
+#[test]
+fn a_wait_for_a_place_ends_with_the_run_it_is_for() {
+    use std::cell::{Cell, RefCell};
+    let start = std::time::Instant::now();
+    // How many turns a place takes to come free, and the run to be called off.
+    let ask = |wait: Duration, free_after: usize, off_after: usize, why: &'static str| {
+        let clock = Cell::new(start);
+        let turns = RefCell::new(Vec::new());
+        let got = w1::leased_in_turns(
+            wait,
+            || clock.get(),
+            || turns.borrow().len() >= off_after,
+            |turn| {
+                turns.borrow_mut().push(turn);
+                clock.set(clock.get() + turn);
+                if turns.borrow().len() > free_after { Ok("slot 2") } else { Err(why) }
+            },
+            |why| *why == "all taken",
+            str::to_owned,
+        );
+        (got, turns.into_inner())
+    };
+    let turn = Duration::from_millis(100);
+    let long = Duration::from_secs(60);
+    assert_eq!(ask(long, 0, 9, "all taken"), (Ok("slot 2"), vec![turn]), "at once");
+    assert_eq!(ask(long, 3, 9, "all taken"), (Ok("slot 2"), vec![turn; 4]), "once one is free");
+    let (got, turns) = ask(long, usize::MAX, 3, "all taken");
+    assert!(got.is_err_and(|why| why.contains("called off")) && turns == vec![turn; 3], "{turns:?}");
+    let (got, turns) = ask(long, 0, 0, "all taken");
+    assert!(got.is_err() && turns.is_empty(), "called off already: not asked for");
+    // Its whole time and no more, then why.
+    let (got, turns) = ask(Duration::from_millis(250), usize::MAX, 9, "all taken");
+    assert_eq!((got, turns), (Err("all taken".to_owned()), vec![turn, turn, Duration::from_millis(50)]));
+    assert_eq!(ask(Duration::ZERO, 9, 9, "all taken"), (Err("all taken".to_owned()), vec![Duration::ZERO]));
+    assert_eq!(ask(long, 9, 9, "none left"), (Err("none left".to_owned()), vec![turn]), "waiting frees none");
 }
 
 /// Step 3 audit Minor 2a: a path's device and verbatim forms are the path.
@@ -3428,7 +3899,7 @@ mod live_w0 {
     fn confined(install: &Path, run: &Path, program: &Path, args: &[&str]) -> (Option<u32>, String, String, String) {
         use std::io::Read;
         let confine = crate::integrations::Confine { write: vec![run.to_path_buf()], exec_files: vec![program.to_path_buf()], install: install.to_path_buf(), ..Default::default() };
-        let w0::Started { run: started, stdin, mut stdout, mut stderr } = w0::start(install, &confine, program, &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &Default::default(), run, false, None).expect("starts confined");
+        let w0::Started { run: started, stdin, mut stdout, mut stderr } = w0::start(install, &confine, program, &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &Default::default(), run, false, None, &|| false).expect("starts confined");
         assert!(stdin.is_none());
         let profile = started.profile().to_owned();
         let out = std::thread::spawn(move || {
@@ -3474,7 +3945,7 @@ mod live_w0 {
         assert!(matches!(proxied, pill_platform::PlatformCapability::RequiresAdministratorSetup { .. }), "{proxied:?}");
         let said = holds(nowhere).expect("an offline run is held");
         println!("live: with no setup the hello says {:?}", said.features());
-        assert_eq!(said, Holds { net: Net::AppContainer, hosts: false });
+        assert_eq!(said, Holds { net: Net::AppContainer, hosts: false, browser: false });
         let err = Egress::plan(&hosts(&["api.github.com"]), &[], &[], nowhere).unwrap_err();
         assert!(err.contains("RequiresAdministratorSetup") && err.contains("never run unconfined"), "{err}");
         assert_eq!(Egress::plan(&[], &[], &[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
@@ -3580,7 +4051,7 @@ mod live_w0 {
         let script = r"$a = $env:LOCALAPPDATA; Make ($a + '\shut'); List ($a + '\shut\in') 'D:(D;OICI;FA;;;WD)'; List ($a + '\shut') 'D:P'; [IO.File]::WriteAllText($a + '\done.txt', 'x'); Start-Sleep 60";
         let program = powershell();
         let confine = crate::integrations::Confine { write: vec![run.clone()], exec_files: vec![program.clone()], install: install.clone(), ..Default::default() };
-        let started = w0::start(&install, &confine, &program, &shutting(script), &Default::default(), &run, false, None).expect("starts confined");
+        let started = w0::start(&install, &confine, &program, &shutting(script), &Default::default(), &run, false, None, &|| false).expect("starts confined");
         let profile = started.run.profile().to_owned();
         let own = appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Packages").join(&profile);
         let until = std::time::Instant::now() + Duration::from_secs(30);
@@ -3753,7 +4224,7 @@ mod live_w1 {
         }
         let confine = crate::integrations::Confine { write: vec![folder.clone()], exec_files: vec![program.to_path_buf()], install: data(), ..Default::default() };
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        let started = w0::start(&data(), &confine, program, &args, &vars, &folder, false, Some(egress.ticket().expect("a run that names hosts has one")))?;
+        let started = w0::start(&data(), &confine, program, &args, &vars, &folder, false, Some(egress.ticket().expect("a run that names hosts has one")), &|| false)?;
         Ok(Live { started, folder, _egress: egress })
     }
 
@@ -3838,7 +4309,7 @@ mod live_w1 {
         assert!(proxied_capability(&data()).is_available());
         let said = holds(&data()).expect("a run is held");
         println!("live: set up, the hello says {:?}", said.features());
-        assert_eq!(said, Holds { net: Net::AppContainer, hosts: true });
+        assert_eq!(said, Holds { net: Net::AppContainer, hosts: true, browser: false });
         assert!(!pool::elevated().unwrap(), "these run as a standard user");
         for refused in [pool::setup(&data(), None, None, &mut Vec::new()).map(drop), pool::teardown(&data(), &mut Vec::new())] {
             let err = refused.unwrap_err();
@@ -4246,7 +4717,7 @@ mod live_w1 {
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
-        let run = |call: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call)));
+        let run = |call: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call)), &|| false);
         let err = run(Duration::ZERO).map(drop).unwrap_err();
         println!("live: with no time left: {err}");
         assert!(err.contains("timed out") && !err.contains("RequiresAdministratorSetup"), "{err}");
@@ -4272,7 +4743,7 @@ mod live_w1 {
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
-        let run = |call: Duration, wait: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call).waiting(wait)));
+        let run = |call: Duration, wait: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call).waiting(wait)), &|| false);
         let refused = |started: Result<w0::Started, String>| {
             let err = started.map(drop).unwrap_err();
             println!("live: too late: {err}");
@@ -4410,7 +4881,7 @@ mod live_w1 {
                 let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
                 let args: Vec<String> = args.iter().map(|arg| arg.replace("{}", &folder.display().to_string())).collect();
                 let vars = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-                let started = match w0::start(&data(), &confine, &system32(program), &args, &vars, &folder, false, egress.ticket()) {
+                let started = match w0::start(&data(), &confine, &system32(program), &args, &vars, &folder, false, egress.ticket(), &|| false) {
                     Ok(started) => started,
                     // Windows lets no container run it at all.
                     Err(why) => {
@@ -4517,4 +4988,285 @@ mod live_w1 {
         let _ = std::fs::remove_dir_all(folder);
         nothing_left();
     }
+}
+
+/// A browser's proxy ([`Egress::browser`]) over `net`, and its port.
+fn browsers_proxy(net: Arc<TestNet>) -> (Egress, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let egress = Egress::browser(listener, Net::UserNetns).unwrap().with_test_net(net);
+    egress.started().unwrap();
+    let port = egress.port().unwrap();
+    (egress, port)
+}
+
+/// A browser's proxy reaches any host of the public web by its name, and
+/// nothing that is not of it: whatever address a name gives, by whatever way
+/// it is written, and whatever port.
+#[tokio::test]
+async fn a_browsers_proxy_reaches_the_public_web_and_no_other_address() {
+    let private = [
+        "127.0.0.1", "127.8.8.8", "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1", "100.64.0.1", "100.127.255.254", "169.254.169.254", "169.254.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "240.0.0.1", "192.0.0.192", "198.18.0.1", "168.63.129.16", "::1", "::",
+        "fe80::1", "fc00::1", "fd7a:115c:a1e0::1", "fd00:ec2::254", "ff02::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:168.63.129.16", "::127.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1", "2002:7f00:1::", "2002:a00:1::", "2001::1",
+        // This machine's own public address, and one beside it.
+        "203.0.114.7", "203.0.114.99", "2a01:4f8:1:2::1", "2a01:4f8:1:2:aaaa::9", "::ffff:203.0.114.7",
+        // Azure's, that public address and a private one, carried by an IPv6
+        // address: compatible, translated, NAT64, 6to4, Teredo (its server,
+        // then its client) and ISATAP.
+        "::168.63.129.16", "::ffff:0:168.63.129.16", "64:ff9b::168.63.129.16", "64:ff9b:1::168.63.129.16", "2002:a83f:8110::1", "2001:0:a83f:8110::1", "2001:0:808:808:0:0:57c0:7eef", "2606:4700::5efe:168.63.129.16", "2606:4700::200:5efe:168.63.129.16",
+        "::203.0.114.9", "::ffff:0:203.0.114.9", "64:ff9b::203.0.114.9", "2002:cb00:7209::1", "2606:4700::5efe:203.0.114.9", "2606:4700::200:5efe:10.0.0.1", "2606:4700::5efe:169.254.169.254",
+    ];
+    let upstream = echo_upstream().await;
+    let net = Arc::new(TestNet {
+        resolve: Box::new(move |host| match host.strip_suffix(".to.example.com").and_then(|at| at.strip_prefix('a')).and_then(|at| at.parse::<usize>().ok()) {
+            Some(at) => vec![private[at].parse().unwrap()],
+            None if host == "both.example.com" => vec![PUBLIC, "192.168.1.1".parse().unwrap()],
+            None => vec![PUBLIC],
+        }),
+        dial: Box::new(move |_| upstream),
+        networks: vec![("203.0.114.7".parse().unwrap(), 24), ("2a01:4f8:1:2::1".parse().unwrap(), 64), ("192.0.2.1".parse().unwrap(), 0)],
+        lookups: AtomicUsize::new(0),
+        dialed: Mutex::default(),
+    });
+    let (_egress, port) = browsers_proxy(net.clone());
+    let connect = |target: String| async move { status(&ask(port, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await.0) };
+    let get = |host: String| async move { status(&ask(port, &format!("GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n")).await.0) };
+    for (at, address) in private.iter().enumerate() {
+        let name = format!("a{at}.to.example.com");
+        assert_eq!(connect(format!("{name}:443")).await, 403, "{address} by a name");
+        assert_eq!(get(name).await, 403, "{address} by a name, plain");
+        // Written as itself, a public one too.
+        let literal = if address.contains(':') { format!("[{address}]") } else { (*address).to_owned() };
+        assert_eq!(connect(format!("{literal}:443")).await, 403, "{address}");
+        assert_eq!(get(literal).await, 403, "{address}, plain");
+    }
+    assert_eq!(connect("both.example.com:443".into()).await, 403, "one private address is enough");
+    assert_eq!(connect(format!("{PUBLIC}:443")).await, 403, "an address is never asked for by itself");
+    let looked_up = net.lookups.load(Ordering::SeqCst);
+    for port in [22, 25, 80, 6379, 8080, 8443, 9222] {
+        assert_eq!(connect(format!("example.com:{port}")).await, 403, "CONNECT to {port}");
+    }
+    for port in [22, 6379, 8080, 9222] {
+        assert_eq!(get(format!("example.com:{port}")).await, 403, "a request to {port}");
+    }
+    assert_eq!(net.lookups.load(Ordering::SeqCst), looked_up, "refused before any lookup");
+    assert!(net.dialed.lock().unwrap().is_empty(), "nothing private was ever dialed");
+    assert_eq!(connect("anything.at.all.example:443".into()).await, 200);
+    assert_eq!(net.dialed.lock().unwrap().as_slice(), [SocketAddr::new(PUBLIC, 443)], "and to the address looked up");
+}
+
+/// A tunnel of a browser's is TLS to the host it was opened for, as Chrome
+/// starts it (an encrypted hello said, real or not); and a site's cookies go
+/// back to it over plain HTTP. Neither is so of any other run.
+#[tokio::test]
+async fn a_browsers_proxy_takes_chromes_own_hello_and_a_sites_cookies() {
+    let grease = |host: &str| [pill_proto::client_hello::for_tests(Some(host), &[(0xfe0d, vec![0; 40])], 1 << 14), b"ping".to_vec()].concat();
+    let through = |port: u16, host: &'static str, sent: Vec<u8>| async move {
+        let (head, mut stream) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
+        assert_eq!(status(&head), 200, "{head}");
+        stream.write_all(&sent).await.unwrap();
+        let mut back = vec![0u8; sent.len()];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.is_ok_and(|read| read.is_ok()) && back == sent
+    };
+    let (_browser, port) = browsers_proxy(test_net(echo_upstream().await));
+    assert!(through(port, "example.com", grease("example.com")).await);
+    assert!(!through(port, "example.com", grease("other.example.com")).await, "another host's");
+    assert!(!through(port, "example.com", b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec()).await, "no TLS");
+    let other = proxy(&["example.com"], test_net(echo_upstream().await));
+    assert!(!through(other.port().unwrap(), "example.com", grease("example.com")).await, "any other run's hello is read whole");
+
+    let (upstream, seen, marker) = http_upstream().await;
+    let request = format!("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nCookie: a=b\r\n{PROBE_HEADER}: {marker}\r\n\r\n");
+    let (_browser, port) = browsers_proxy(test_net(upstream));
+    assert_eq!(status(&ask(port, &request).await.0), 200);
+    assert!(seen.lock().unwrap()[0].to_ascii_lowercase().contains("cookie: a=b"));
+    let other = proxy(&["example.com"], test_net(upstream));
+    assert_eq!(status(&ask(other.port().unwrap(), &request).await.0), 403);
+}
+
+/// The calls that drive a browser share its proxy, which goes on when each of
+/// them ends and stops when it is told to, whoever still holds it. No machine
+/// that cannot hold a browser makes one.
+#[tokio::test]
+async fn a_browsers_proxy_outlives_its_calls_and_stops_when_told() {
+    let (browser, port) = browsers_proxy(test_net(echo_upstream().await));
+    let browser = Arc::new(browser);
+    let asked = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
+    for _ in 0..3 {
+        let call = Egress::through(&browser).unwrap();
+        call.started().unwrap();
+        assert_eq!(call.port(), Some(port));
+        drop(call);
+        assert_eq!(status(&ask(port, asked).await.0), 200);
+    }
+    let (_, mut open) = ask(port, asked).await;
+    let held = Egress::through(&browser).unwrap();
+    browser.stop();
+    let mut rest = Vec::new();
+    assert!(tokio::time::timeout(Duration::from_secs(5), open.read_to_end(&mut rest)).await.is_ok(), "every tunnel ends");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "and nothing listens");
+    drop(held);
+    for net in [Net::LandlockTcp, Net::AppContainer] {
+        assert!(Egress::browser(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), net).is_err(), "{net:?}");
+    }
+}
+
+/// This machine's own addresses are known, so none of them is public to a
+/// browser.
+#[cfg(unix)]
+#[test]
+fn this_machines_own_networks_are_read() {
+    let networks = own_networks().expect("read");
+    assert!(networks.contains(&("127.0.0.1".parse().unwrap(), 8)), "{networks:?}");
+    assert!(on_link("127.9.9.9".parse().unwrap(), &networks));
+    assert!(!on_link(PUBLIC, &[("0.0.0.0".parse().unwrap(), 0), ("::".parse().unwrap(), 0)]), "a whole family is no network");
+    assert!(on_link(PUBLIC, &[(PUBLIC, 32)]) && !on_link(PUBLIC, &[("::1".parse().unwrap(), 128)]));
+}
+
+/// An IPv6 address that carries an IPv4 one leads there too, and one that
+/// carries none leads nowhere else: a public one of either is still reached.
+#[test]
+fn an_address_that_carries_another_leads_to_both() {
+    let to = |ip: &str| leads_to(ip.parse().unwrap()).into_iter().skip(1).map(|ip| ip.to_string()).collect::<Vec<_>>();
+    for carries in ["::8.8.4.4", "::ffff:8.8.4.4", "::ffff:0:8.8.4.4", "64:ff9b::8.8.4.4", "2002:808:404::1", "2a00::5efe:8.8.4.4", "2a00::200:5efe:8.8.4.4"] {
+        assert_eq!(to(carries), ["8.8.4.4"], "{carries}");
+    }
+    assert_eq!(to("2001:0:808:404::f7f7:fbfb"), ["8.8.4.4", "8.8.4.4"]);
+    for alone in ["8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001:82f::200e"] {
+        assert!(to(alone).is_empty(), "{alone}");
+    }
+}
+
+/// A network's mask is read no further than it is there. A BSD cuts one after
+/// its last byte that is not zero and may leave out its family; one of another
+/// family says nothing of an address, and then nothing is known.
+#[cfg(unix)]
+#[test]
+fn a_mask_is_read_no_further_than_it_goes() {
+    // A socket address as this system lays one out, whole.
+    let socket = |family: libc::c_int, at: usize, len: usize, bytes: &[u8]| {
+        let mut made = vec![0u8; len];
+        let family_at = std::mem::offset_of!(libc::sockaddr, sa_family);
+        let said = (family as libc::sa_family_t).to_ne_bytes();
+        made[family_at..family_at + said.len()].copy_from_slice(&said);
+        made[at..at + bytes.len()].copy_from_slice(bytes);
+        made
+    };
+    let v4_at = std::mem::offset_of!(libc::sockaddr_in, sin_addr);
+    let v6_at = std::mem::offset_of!(libc::sockaddr_in6, sin6_addr);
+    let v4 = |bytes: [u8; 4]| socket(libc::AF_INET, v4_at, std::mem::size_of::<libc::sockaddr_in>(), &bytes);
+    let v6 = |bytes: [u8; 16]| socket(libc::AF_INET6, v6_at, std::mem::size_of::<libc::sockaddr_in6>(), &bytes);
+    let (home, home_ip) = (v4([192, 168, 1, 7]), IpAddr::from([192, 168, 1, 7]));
+    let six: std::net::Ipv6Addr = "2a01:4f8:1:2::1".parse().unwrap();
+    let mut prefix = [0u8; 16];
+    prefix[..8].fill(0xff);
+
+    assert_eq!(network_of(&home, Some(&v4([255, 255, 255, 0]))), Some((home_ip, 24)));
+    assert_eq!(network_of(&v6(six.octets()), Some(&v6(prefix))), Some((six.into(), 64)));
+    // Cut after its last byte that is not zero, and further.
+    for (cut, bits) in [(v4_at + 4, 24), (v4_at + 3, 24), (v4_at + 2, 16), (v4_at + 1, 8), (v4_at, 32)] {
+        assert_eq!(network_of(&home, Some(&v4([255, 255, 255, 0])[..cut])), Some((home_ip, bits)), "a mask of {cut} bytes");
+    }
+    assert_eq!(network_of(&v6(six.octets()), Some(&v6(prefix)[..v6_at + 8])), Some((six.into(), 64)));
+    assert_eq!(network_of(&v6(six.octets()), Some(&v6(prefix)[..v6_at + 5])), Some((six.into(), 40)));
+    // None, or one of no bits: the one address.
+    assert_eq!(network_of(&home, None), Some((home_ip, 32)));
+    assert_eq!(network_of(&home, Some(&v4([0; 4]))), Some((home_ip, 32)));
+    assert_eq!(network_of(&v6(six.octets()), None), Some((six.into(), 128)));
+    // Of another family: never read as this one's.
+    for (address, other) in [(&home, v6([0xff; 16])), (&v6(six.octets()), v4([255; 4]))] {
+        assert_eq!(network_of(address, Some(&other)), None);
+    }
+    let unsaid = network_of(&home, Some(&socket(0, v4_at, std::mem::size_of::<libc::sockaddr_in>(), &[255, 255, 0, 0])));
+    assert_eq!(unsaid, cfg!(target_vendor = "apple").then_some((home_ip, 16)));
+    // An address that is cut short, or of a family not known here.
+    assert_eq!(network_of(&home[..v4_at + 3], None), None);
+    assert_eq!(network_of(&socket(libc::AF_UNIX, v4_at, 16, &[1; 4]), None), None);
+    assert_eq!(network_of(&[], None), None);
+
+    // As the system hands them out: no more than each says it is.
+    // SAFETY: null.
+    assert!(unsafe { socket_address(&std::ptr::null_mut()) }.is_none());
+    let mut whole = home.clone();
+    if cfg!(target_vendor = "apple") {
+        whole[0] = (v4_at + 2) as u8;
+    }
+    let at = whole.as_mut_ptr().cast::<libc::sockaddr>();
+    // SAFETY: a whole address of its family, alive here.
+    let read = unsafe { socket_address(&at) }.unwrap();
+    assert_eq!(read.len(), if cfg!(target_vendor = "apple") { v4_at + 2 } else { std::mem::size_of::<libc::sockaddr_in>() });
+}
+
+/// A browser's filter opens to it a server of its own and Unix stream and
+/// seqpacket sockets, and nothing else any call from elsewhere is refused; and
+/// keeps from it what acts on another process, which no other's needs to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browsers_filter_opens_its_own_sockets_and_nothing_else() {
+    use linux::{browser_filter, filter, run_filter, ARCH, RET_ALLOW, RET_ERRNO};
+    let (standard, browser) = (filter(), browser_filter());
+    let (stream, packet, datagram) = (libc::SOCK_STREAM as u32, libc::SOCK_SEQPACKET as u32, libc::SOCK_DGRAM as u32);
+    let unix = libc::AF_UNIX as u32;
+    let args: Vec<[u32; 4]> = [0, 1, 2, libc::AF_INET6 as u32, libc::AF_NETLINK as u32, libc::AF_PACKET as u32, libc::AF_VSOCK as u32, 0x1000_0000, 0x4000_0000]
+        .into_iter()
+        .flat_map(|a| [0, stream, datagram, packet, 3, stream | libc::SOCK_CLOEXEC as u32, libc::MSG_FASTOPEN as u32, 6].into_iter().flat_map(move |b| [0, 6, 31, 132, 262, libc::MSG_FASTOPEN as u32].into_iter().flat_map(move |c| [0, libc::MSG_FASTOPEN as u32].map(|d| [a, b, c, d]))))
+        .collect();
+    for nr in 0..600u32 {
+        for args in &args {
+            let (was, is) = (run_filter(&standard, ARCH, nr, *args), run_filter(&browser, ARCH, nr, *args));
+            let serves = [libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(&libc::c_long::from(nr));
+            let own_socket = libc::c_long::from(nr) == libc::SYS_socket && args[0] == unix && [stream, packet].contains(&(args[1] & 0xf));
+            // What acts on a process: another's never, its own by the `0` that
+            // names the caller.
+            let on_others = [libc::SYS_pidfd_open, libc::SYS_pidfd_send_signal, libc::SYS_kcmp, libc::SYS_migrate_pages, libc::SYS_move_pages, 448].contains(&libc::c_long::from(nr));
+            let on_one = [libc::SYS_prlimit64, libc::SYS_sched_setaffinity, libc::SYS_sched_setscheduler, libc::SYS_sched_setparam, libc::SYS_sched_setattr].contains(&libc::c_long::from(nr));
+            let itself = match libc::c_long::from(nr) {
+                libc::SYS_setpriority => Some(args[0] == 0 && args[1] == 0),
+                libc::SYS_ioprio_set => Some(args[0] == 1 && args[1] == 0),
+                _ if on_one => Some(args[0] == 0),
+                _ if on_others => Some(false),
+                _ => None,
+            };
+            if let Some(itself) = itself {
+                assert_eq!(was, RET_ALLOW, "{nr} {args:?}");
+                assert_eq!(is, if itself { RET_ALLOW } else { RET_ERRNO | libc::EPERM as u32 }, "{nr} {args:?}");
+            } else if serves || own_socket {
+                assert_eq!(is, RET_ALLOW, "{nr} {args:?}");
+            } else if libc::c_long::from(nr) == libc::SYS_socket && args[0] == unix {
+                assert_eq!(is, RET_ERRNO | libc::EPERM as u32, "never a datagram one: {args:?}");
+            } else {
+                assert_eq!(is, was, "{nr} {args:?}");
+            }
+        }
+    }
+}
+
+/// A browser is held only where its signals are: from Landlock's ABI 6 (Linux
+/// 6.12), whatever else of its sandbox an older kernel could make.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_that_does_not_hold_signals_holds_no_browser() {
+    for abi in [0, 1, 3, 4, 5] {
+        assert!(!linux::browser_works_at(abi), "ABI {abi}");
+    }
+    assert_eq!(linux::browser_works_at(linux::abi()), linux::browser_works());
+    assert!(linux::abi() >= linux::BROWSER_ABI || !linux::browser_works());
+}
+
+/// Whose sandbox a process is in is read of the mounts the kernel says it has,
+/// by the whole of each one's place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mount_is_known_by_its_whole_path() {
+    let said = b"36 35 0:44 /pill-0/ab/s /var/tmp/pill-0/ab/s rw,nosuid,nodev,noexec - ext4 /dev/vda rw\n37 35 0:44 /x /srv/a\\040b\\134c rw - ext4 /dev/vda rw\n";
+    // At it, or below it.
+    for at in ["/var/tmp/pill-0/ab/s", "/srv/a b\\c", "/var/tmp/pill-0/ab", "/var/tmp", "/srv"] {
+        assert!(linux::mounted_at(said, Path::new(at)), "{at}");
+    }
+    for not in ["/var/tmp/pill-0/a", "/var/tmp/pill-0/ab/s/x", "/pill-0/ab/s", "/x", "/srv/a\\040b\\134c", "", "/", "var"] {
+        assert!(!linux::mounted_at(said, Path::new(not)), "{not}");
+    }
+    assert!(!linux::mounted_at(b"\n36 35\n\\04", Path::new("/")));
+    // Nothing on this machine is in the sandbox of a browser there is none of.
+    assert!(!linux::any_seeing(Path::new("/var/tmp/pill-0/nobodys/s")));
 }

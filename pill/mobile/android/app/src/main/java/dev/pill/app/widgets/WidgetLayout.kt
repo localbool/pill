@@ -1,5 +1,6 @@
 package dev.pill.app.widgets
 
+import dev.pill.app.Say
 import dev.pill.app.widgets.WidgetText.CountFamily
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -45,14 +46,20 @@ enum class WidgetState { BUSY, QUIET, FULL }
 
 /**
  * Text as a TextView draws it at the phone's font scale (clamped at 1: a smaller scale only frees room): a line is about
- * 1.35 em with Roboto's font padding; a digit is about 0.56 em wide (0.58 here), a word's letters 0.52 on average.
+ * 1.35 em with Roboto's font padding; a digit is about 0.56 em wide (0.58 here), a word's letters 0.52 on average, a
+ * Chinese character 1. With the widgets in Chinese ([cjk]) a line of words is Noto Sans CJK's 1.448 em (1.45 here); a
+ * count's figures are Roboto's still.
  */
-data class TextMetrics(val fontScale: Float = 1f) {
+data class TextMetrics(val fontScale: Float = 1f, val cjk: Boolean = false) {
     private val scale = max(1f, fontScale)
 
-    fun line(sp: Int): Int = ceil(sp * 1.35f * scale).toInt()
+    /** A line of words. */
+    fun line(sp: Int): Int = ceil(sp * (if (cjk) 1.45f else 1.35f) * scale).toInt()
 
-    fun width(text: String, sp: Int): Int = ceil(text.sumOf { if (it.isDigit() || it == '+') 0.58 else 0.52 } * sp * scale).toInt()
+    /** A line of a count's figures alone. */
+    fun figures(sp: Int): Int = ceil(sp * 1.35f * scale).toInt()
+
+    fun width(text: String, sp: Int): Int = ceil(text.sumOf { if (Say.isWide(it)) 1.0 else if (it.isDigit() || it == '+') 0.58 else 0.52 } * sp * scale).toInt()
 
     /** The height of a capital, for a redaction bar standing in for a line of `sp` text. */
     fun cap(sp: Int): Int = max(4, ceil(sp * 0.72f * scale).toInt())
@@ -110,14 +117,14 @@ data class WidgetPlan(
         /** The capsule's seam: 7% of its height, to the nearest 0.5. */
         fun seam(height: Int): Float = Math.round(height * 0.07f * 2f) / 2f
 
-        fun plan(kind: WidgetKind, w: Float, h: Float, snapshot: WidgetSnapshot?, fontScale: Float = 1f): WidgetPlan {
+        fun plan(kind: WidgetKind, w: Float, h: Float, snapshot: WidgetSnapshot?, fontScale: Float = 1f, words: WidgetWords = WidgetWords.ENGLISH): WidgetPlan {
             val cls = WidgetSizeClass.of(w, h)
             val aw = max(0, floor(w).toInt() - 2 * INSET)
             val ah = max(0, floor(h).toInt() - 2 * INSET)
-            val m = TextMetrics(fontScale)
+            val m = TextMetrics(fontScale, words.cjk)
             return when (kind) {
-                WidgetKind.INBOX -> inbox(cls, m, aw, ah, h, snapshot)
-                WidgetKind.RUNNING -> running(cls, m, aw, ah, h, snapshot)
+                WidgetKind.INBOX -> inbox(cls, m, aw, ah, h, snapshot, words)
+                WidgetKind.RUNNING -> running(cls, m, aw, ah, h, snapshot, words)
                 WidgetKind.CAPTURE -> capture(cls, m, aw, ah, w)
             }
         }
@@ -136,7 +143,7 @@ data class WidgetPlan(
             if (stack) {
                 for (s in sizes(start)) {
                     if (s < 24 && inline) break
-                    val ch = m.line(s)
+                    val ch = m.figures(s)
                     val cw = m.width(text, s)
                     if (ch + wordH <= height && max(cw, wordW) <= width) {
                         val g = min(gap, height - ch - wordH)
@@ -146,7 +153,7 @@ data class WidgetPlan(
             }
             if (inline) {
                 for (s in sizes(start)) {
-                    val ch = m.line(s)
+                    val ch = m.figures(s)
                     val g = min(gap, 9)
                     val cw = m.width(text, s) + g + wordW
                     if (ch <= height && cw <= width) return CountBlock(s, true, true, g, ch, cw)
@@ -154,17 +161,17 @@ data class WidgetPlan(
             }
             if (stack) {
                 for (s in sizes(start)) {
-                    val ch = m.line(s)
+                    val ch = m.figures(s)
                     val cw = m.width(text, s)
                     if (ch + wordH <= height && max(cw, wordW) <= width) return CountBlock(s, true, false, 0, ch + wordH, max(cw, wordW))
                 }
             }
             for (s in sizes(start)) {
-                val ch = m.line(s)
+                val ch = m.figures(s)
                 if (ch <= height && m.width(text, s) <= width) return CountBlock(s, false, false, 0, ch, m.width(text, s))
             }
             val s = sizes(start).last()
-            return CountBlock(s, false, false, 0, min(m.line(s), height), min(m.width(text, s), width))
+            return CountBlock(s, false, false, 0, min(m.figures(s), height), min(m.width(text, s), width))
         }
 
         /** Rows of a Large Inbox: group head, rows `rowH` tall with a hairline between, 10 above the second group. */
@@ -197,7 +204,7 @@ data class WidgetPlan(
             return h
         }
 
-        private fun inbox(cls: WidgetSizeClass, m: TextMetrics, aw: Int, ah: Int, h: Float, s: WidgetSnapshot?): WidgetPlan {
+        private fun inbox(cls: WidgetSizeClass, m: TextMetrics, aw: Int, ah: Int, h: Float, s: WidgetSnapshot?, words: WidgetWords): WidgetPlan {
             val waiting = s?.waitingCount ?: 0
             val quiet = waiting == 0 || s?.asks.isNullOrEmpty()
             val start = WidgetText.countSize(cls.family, waiting)
@@ -209,7 +216,7 @@ data class WidgetPlan(
                     val buddy = if (quiet) min(62, ah) else 0
                     val trailing = if (quiet) ceil(buddy * 330f / 466f).toInt() else MARK_W
                     val budget = if (cls == WidgetSizeClass.NARROW_BAR || quiet) aw - trailing - 10 else min(aw / 2, aw - trailing - 10 - 18 - 60)
-                    val c = countBlock(m, start, waiting, "waiting", budget, ah, 8, inline = true)
+                    val c = countBlock(m, start, waiting, words.waiting, budget, ah, 8, inline = true)
                     if (quiet) {
                         WidgetPlan(WidgetKind.INBOX, cls, m, aw, ah, c, showMark = false, buddyHeight = buddy, contentHeight = max(c.height, buddy))
                     } else if (cls == WidgetSizeClass.NARROW_BAR) {
@@ -224,7 +231,7 @@ data class WidgetPlan(
                 }
                 WidgetSizeClass.SMALL -> {
                     val markShown = !three && !quiet
-                    val c = countBlock(m, start, waiting, "waiting", aw - if (markShown) MARK_W + 10 else 0, ah, 7, inline = true, stack = false)
+                    val c = countBlock(m, start, waiting, words.waiting, aw - if (markShown) MARK_W + 10 else 0, ah, 7, inline = true, stack = false)
                     val head = max(c.height, if (markShown) MARK_H else 0)
                     if (quiet) {
                         val buddy = min(68, max(0, ah - head - 8))
@@ -251,12 +258,12 @@ data class WidgetPlan(
                 }
                 WidgetSizeClass.MEDIUM -> {
                     // Leading column, 76 or the count's width: count over its word (9 apart), `Notices n` at the bottom.
-                    val noticesW = m.width("Notices ${WidgetText.countText(s?.noticesCount ?: 0)}", 12) + 4
+                    val noticesW = m.width("${words.notices} ${WidgetText.countText(s?.noticesCount ?: 0)}", 12) + 4
                     var token = true
-                    var c = countBlock(m, start, waiting, "waiting", max(76, aw / 3), ah - meta - 8, 9, inline = false)
+                    var c = countBlock(m, start, waiting, words.waiting, max(76, aw / 3), ah - meta - 8, 9, inline = false)
                     if (c.height + 8 + meta > ah || !c.word) {
                         token = false
-                        c = countBlock(m, start, waiting, "waiting", max(76, aw / 3), ah, 9, inline = false)
+                        c = countBlock(m, start, waiting, words.waiting, max(76, aw / 3), ah, 9, inline = false)
                     }
                     val leadingW = max(76, max(c.width, if (token) noticesW else 0))
                     val leading = c.height + if (token) 8 + meta else 0
@@ -285,9 +292,9 @@ data class WidgetPlan(
                     )
                 }
                 WidgetSizeClass.LARGE -> {
-                    val noticesW = m.width("Notices ${WidgetText.countText(s?.noticesCount ?: 0)}", 12) + 4
+                    val noticesW = m.width("${words.notices} ${WidgetText.countText(s?.noticesCount ?: 0)}", 12) + 4
                     val markShown = !quiet
-                    val c = countBlock(m, start, waiting, "waiting", aw - noticesW - 10 - if (markShown) MARK_W + 10 else 0, ah, 9, inline = true, stack = false)
+                    val c = countBlock(m, start, waiting, words.waiting, aw - noticesW - 10 - if (markShown) MARK_W + 10 else 0, ah, 9, inline = true, stack = false)
                     val head = max(c.height, if (markShown) MARK_H else 0)
                     if (quiet) {
                         val buddy = min(150, max(0, ah - head - 12))
@@ -303,7 +310,7 @@ data class WidgetPlan(
             }
         }
 
-        private fun running(cls: WidgetSizeClass, m: TextMetrics, aw: Int, ah: Int, h: Float, s: WidgetSnapshot?): WidgetPlan {
+        private fun running(cls: WidgetSizeClass, m: TextMetrics, aw: Int, ah: Int, h: Float, s: WidgetSnapshot?, words: WidgetWords): WidgetPlan {
             val count = s?.runningCount ?: 0
             val start = WidgetText.countSize(cls.family, count)
             val three = WidgetText.countText(count).length >= 3
@@ -311,11 +318,11 @@ data class WidgetPlan(
             return when (cls) {
                 WidgetSizeClass.NARROW_BAR -> {
                     // 2x1: the count alone (over its word).
-                    val c = countBlock(m, start, count, "running", aw - MARK_W - 10, ah, 8, inline = true)
+                    val c = countBlock(m, start, count, words.running, aw - MARK_W - 10, ah, 8, inline = true)
                     WidgetPlan(WidgetKind.RUNNING, cls, m, aw, ah, c, contentHeight = max(c.height, min(MARK_H, ah)))
                 }
                 WidgetSizeClass.BAR -> {
-                    val c = countBlock(m, start, count, "running", min(aw / 3, 120), ah, 8, inline = true)
+                    val c = countBlock(m, start, count, words.running, min(aw / 3, 120), ah, 8, inline = true)
                     val laneH = max(28, m.line(13) + 4)
                     val lanes = min(2, max(0, (ah + 6) / (laneH + 6)))
                     WidgetPlan(
@@ -324,7 +331,7 @@ data class WidgetPlan(
                     )
                 }
                 WidgetSizeClass.SMALL -> {
-                    val c = countBlock(m, start, count, "running", aw - if (!three) MARK_W + 10 else 0, ah, 7, inline = true, stack = false)
+                    val c = countBlock(m, start, count, words.running, aw - if (!three) MARK_W + 10 else 0, ah, 7, inline = true, stack = false)
                     val head = max(c.height, if (!three) MARK_H else 0)
                     val laneH = max(28, m.line(13) + 4)
                     val fit = (ah - head - 8 + 4) / (laneH + 4)
@@ -332,7 +339,7 @@ data class WidgetPlan(
                     WidgetPlan(WidgetKind.RUNNING, cls, m, aw, ah, c, showMark = !three, lanes = lanes, laneHeight = laneH, laneGap = 4, contentHeight = head + if (lanes > 0) 8 + lanes * (laneH + 4) - 4 else 0)
                 }
                 WidgetSizeClass.MEDIUM -> {
-                    val c = countBlock(m, start, count, "running", max(76, aw / 3), ah, 9, inline = false)
+                    val c = countBlock(m, start, count, words.running, max(76, aw / 3), ah, 9, inline = false)
                     val top = max(MARK_H, m.line(12))
                     val laneH = max(32, m.line(13) + 6)
                     val fit = (ah - top - 8 + 6) / (laneH + 6)
@@ -341,8 +348,8 @@ data class WidgetPlan(
                     WidgetPlan(WidgetKind.RUNNING, cls, m, aw, ah, c, lanes = lanes, laneHeight = laneH, laneGap = 6, leadingWidth = max(76, c.width), contentHeight = max(c.height, trailing))
                 }
                 WidgetSizeClass.LARGE -> {
-                    val queuedW = m.width("Queued ${WidgetText.countText(s?.queuedCount ?: 0)}", 12) + 4
-                    val c = countBlock(m, start, count, "running", aw - queuedW - 10 - MARK_W - 10, ah, 9, inline = true, stack = false)
+                    val queuedW = m.width("${words.queued} ${WidgetText.countText(s?.queuedCount ?: 0)}", 12) + 4
+                    val c = countBlock(m, start, count, words.running, aw - queuedW - 10 - MARK_W - 10, ah, 9, inline = true, stack = false)
                     val head = max(c.height, MARK_H)
                     val laneH = max(48, m.line(14) + m.line(12) + 6)
                     val fit = (ah - head - 12 + 6) / (laneH + 6)

@@ -2,7 +2,7 @@
 //! read out of a screenshot the driver gave.
 
 use base64::Engine as _;
-use pill_proto::cua::{CuaActionKind, PIP_MAX_BASE64};
+use pill_proto::cua::{CuaActionKind, PIP_MAX_BASE64, given_steps, isolated_browser, packed_tool};
 use serde_json::Value;
 
 /// The only kinds of live frame sent.
@@ -62,7 +62,7 @@ pub fn plain_app(said: &str) -> Option<String> {
 
 /// The app a call names, when it names one, by the name people know.
 pub fn app_of(args: &Value) -> Option<String> {
-    text(args, &["app_name", "app", "application", "bundle_id"]).and_then(|said| plain_app(&said))
+    text(args, &["app_name", "app", "application", "bundle_id", "launch"]).and_then(|said| plain_app(&said))
 }
 
 /// The site a web address is on (`github.com`), never the rest of it: a
@@ -103,6 +103,9 @@ pub fn coords_of(args: &Value) -> Option<(f32, f32)> {
 /// know, never a bundle id, a path, raw coordinates, what was typed, or the
 /// driver's program.
 pub fn summary(tool: &str, kind: CuaActionKind, args: &Value) -> String {
+    if packed_tool(tool) {
+        return packed_summary(tool, args);
+    }
     let app = app_of(args);
     let in_app = app.as_deref().map(|app| format!(" in {app}")).unwrap_or_default();
     // What was pressed, by its label: a click with none says where it was
@@ -164,6 +167,192 @@ pub fn summary(tool: &str, kind: CuaActionKind, args: &Value) -> String {
             _ => format!("Used {}", plain_tool(tool)),
         },
     }
+}
+
+/// [`summary`] of a packed tool's call. A step says what it did, never what
+/// it was given: a typed value, a script and an address's path are the
+/// agent's, and may be secret.
+fn packed_summary(tool: &str, args: &Value) -> String {
+    let steps = |key: &str| args.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    match tool.trim().to_ascii_lowercase().as_str() {
+        "apps" if args.get("launch").is_some_and(|name| !name.is_null()) => format!("Opened {}", app_of(args).as_deref().unwrap_or("an app")),
+        "apps" if args.get("select").is_some_and(|pid| !pid.is_null()) => {
+            if args.get("focus") == Some(&Value::Bool(true)) { "Focused an app" } else { "Selected an app" }.to_owned()
+        }
+        "apps" => "Listed open apps".to_owned(),
+        "computer" if stops(args) => "Stopped controlling the window".to_owned(),
+        "computer" if !given_steps(args, "actions") => "Looked at the window".to_owned(),
+        "computer" => match steps("actions") {
+            [] => "Ran actions".to_owned(),
+            [one] => match one.as_object().and_then(|step| step.keys().next()).map(String::as_str) {
+                Some("click") => "Clicked",
+                Some("double_click") => "Double-clicked",
+                Some("right_click") => "Right-clicked",
+                Some("key") => "Pressed a key",
+                Some("shortcut") => "Pressed a shortcut",
+                Some("menu") => "Chose a menu item",
+                Some("insert" | "set" | "type") => "Typed text",
+                Some("scroll") => "Scrolled",
+                Some("hover") => "Moved the cursor",
+                Some("drag") => "Dragged",
+                Some("expect") => "Checked the window",
+                _ => "Ran 1 action",
+            }
+            .to_owned(),
+            many => format!("Ran {} actions", many.len()),
+        },
+        _ if !given_steps(args, "steps") => if isolated_browser(args) { "Opened an isolated browser" } else { "Read the browser page" }.to_owned(),
+        _ => match steps("steps") {
+            [] => "Ran browser steps".to_owned(),
+            [one] => match one.get("navigate").and_then(Value::as_str) {
+                Some(url) => site_of(url).map_or_else(|| "Opened a page".to_owned(), |site| format!("Opened {site}")),
+                None => "Ran 1 browser step".to_owned(),
+            },
+            many => format!("Ran {} browser steps", many.len()),
+        },
+    }
+}
+
+/// Whether a `computer` call lets go of the app (`stop: true`).
+pub fn stops(args: &Value) -> bool {
+    args.get("stop") == Some(&Value::Bool(true))
+}
+
+/// The app a successful `apps` call left selected for `computer`: its
+/// process, and its name as people know it. The driver says it in words
+/// (`Selected Notes (pid 42). …`), for a launch the only place the process
+/// is named; none when the call only listed apps, or launched one that has
+/// no window yet.
+pub fn selected_app(args: &Value, result: &Value) -> Option<(u32, Option<String>)> {
+    let asked = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) || !(asked("select") || asked("launch")) {
+        return None;
+    }
+    let said = result.get("content").and_then(Value::as_array).and_then(|parts| parts.iter().find_map(|part| part.get("text").and_then(Value::as_str)));
+    let named = said.and_then(|said| {
+        // The app names itself, so its name may hold anything: the driver's
+        // own `(pid …)` is the last one.
+        let (name, rest) = said.strip_prefix("Selected ")?.rsplit_once(" (pid ")?;
+        let pid = rest.split_once(')')?.0.parse::<u32>().ok()?;
+        Some((pid, plain_app(name)))
+    });
+    named.or_else(|| Some((id_of(args, &["select"])?, None)))
+}
+
+/// Whether a call may leave another app selected for `computer`: `apps`, or
+/// `browser` given which browser to use (its process, its app, or one of the
+/// driver's own), which selects that one as `apps` does. So does one that
+/// failed after it: what the driver has selected is then not known.
+pub fn selects_app(tool: &str, args: &Value) -> bool {
+    let asked = |keys: &[&str]| keys.iter().any(|key| args.get(*key).is_some_and(|value| !value.is_null()));
+    match tool.trim().to_ascii_lowercase().as_str() {
+        "apps" => asked(&["select", "launch"]),
+        "browser" => asked(&["pid", "app"]) || isolated_browser(args),
+        _ => false,
+    }
+}
+
+/// The process a window is of, and its app as people know it, from the
+/// driver's list of windows.
+pub fn window_owner(listed: &Value, window_id: u32) -> Option<(u32, Option<String>)> {
+    let windows = listed.get("structuredContent")?.get("windows")?.as_array()?;
+    let window = windows.iter().find(|window| id_of(window, &["window_id"]) == Some(window_id))?;
+    Some((id_of(window, &["pid"])?, app_of(window)))
+}
+
+/// Why a packed tool's call failed, from its result, for the thread's list
+/// and for telling a permission missing. The driver puts how many steps ran
+/// first, then a block for each thing it says: steps that went well, with
+/// what a script gave, the window's or the page's text, and somewhere among
+/// them the failure. Only a block the driver words as a failure is taken,
+/// never one that holds what is on the screen or a script's result; none
+/// told apart, how many steps ran.
+pub fn packed_failure(tool: &str, result: &Value) -> Option<String> {
+    let parts = result.get("content")?.as_array()?;
+    let texts: Vec<&str> = parts.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect();
+    let first = *texts.first()?;
+    let counts = first.starts_with("No actions sent.") || first.split_once(" OK, ").is_some_and(|(ran, _)| ran.split_once('/').is_some_and(|(done, of)| digits(done) && digits(of)));
+    let said = if counts { &texts[1..] } else { &texts[..] };
+    let failure = match tool.trim().to_ascii_lowercase().as_str() {
+        "browser" => said.iter().find_map(|text| browser_failure(text, result)),
+        "computer" => said.iter().find(|text| failed_step(text)).or_else(|| said.iter().find(|text| !shows(text))).map(|text| (*text).to_owned()),
+        _ => return Some(first.to_owned()),
+    };
+    failure.or_else(|| counts.then(|| first.to_owned())).or_else(|| Some("The call failed.".to_owned()))
+}
+
+fn digits(said: &str) -> bool {
+    !said.is_empty() && said.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `computer`'s `2. click error: …`, `refused` and `partial`.
+fn failed_step(text: &str) -> bool {
+    text.split_once(". ")
+        .filter(|(step, _)| digits(step))
+        .and_then(|(_, rest)| rest.split_once(": "))
+        .and_then(|(head, _)| head.split_once(' '))
+        .is_some_and(|(_, how)| matches!(how, "error" | "refused" | "partial"))
+}
+
+/// Whether a block of `computer`'s is no failure: a step that went well,
+/// advice, or what the window shows (which alone takes several lines).
+fn shows(text: &str) -> bool {
+    const SHOWN: [&str; 12] = [
+        "Windows: ",
+        "Current view ",
+        "Window ",
+        "Showing the ",
+        "Choose ",
+        "Native tooltip",
+        "Accessibility timed out",
+        "Partial accessibility",
+        "Image for observation",
+        "Preview unavailable",
+        "Sent = ",
+        "Outcome unconfirmed",
+    ];
+    text.contains('\n') || SHOWN.iter().any(|shown| text.starts_with(shown)) || text.split_once(". ").is_some_and(|(step, _)| digits(step))
+}
+
+/// `browser`'s `Step 2 (click): …`, `attach: …`, `tab: …` or `observe: …`.
+/// A script's or a raw command's own error may hold what the page does, and
+/// `observe`'s starts with the page's address and title: of those only which
+/// failed, and the driver's code for it, is said.
+fn browser_failure(text: &str, result: &Value) -> Option<String> {
+    let (label, _) = text.split_once(": ")?;
+    let step = label.strip_prefix("Step ").and_then(|rest| rest.strip_suffix(')')).and_then(|rest| rest.split_once(" (")).filter(|(step, _)| digits(step));
+    let phase = match (step, label) {
+        (Some((_, name)), _) => name,
+        (None, "attach" | "tab" | "observe") => label,
+        _ => return None,
+    };
+    if !matches!(phase, "eval" | "cdp" | "observe") {
+        return Some(text.to_owned());
+    }
+    // The code is the first failure's, which this is.
+    let code = result.pointer("/_meta/ai.cua~1live/error/code").and_then(Value::as_str);
+    let code = code.filter(|code| *code != phase && code.len() <= QUOTED_MOST && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+    Some(code.map_or_else(|| format!("{label} failed"), |code| format!("{label} failed: {code}")))
+}
+
+/// What is kept of the driver's refusal of a packed call it could not read:
+/// that nothing was sent, never the words after it, which quote what the
+/// agent gave (`invalid type: string "…"`), as it may be what was to be typed.
+pub fn kept_refusal(tool: &str, why: &str) -> String {
+    const UNREAD: &str = "nothing sent";
+    match why.find(UNREAD).filter(|_| packed_tool(tool)) {
+        Some(at) => why[..at + UNREAD.len()].to_owned(),
+        None => why.to_owned(),
+    }
+}
+
+/// The window of the selected app a `computer` call left the agent at, by
+/// its id: what the driver says of its view (`_meta["ai.cua/live"].window`),
+/// else, when the call did not fail, the window the call asked for.
+pub fn live_window(args: &Value, result: &Value) -> Option<u32> {
+    let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+    let said = result.get("_meta").and_then(|meta| meta.get("ai.cua/live")).and_then(|live| id_of(live, &["window"]));
+    said.or_else(|| id_of(args, &["window"]).filter(|_| !failed))
 }
 
 /// Where a call says the agent works: one window (`pid`, `window_id`), or
@@ -416,6 +605,124 @@ mod tests {
         assert_eq!(script, "Ran a script in Notes");
         assert!(!script.contains("s3cret") && !script.contains("420"), "a script's text is never said");
         assert_eq!(summary("health_report", kind("health_report"), &json!({})), "Used health report", "other tools read as before");
+    }
+
+    #[test]
+    fn a_packed_call_says_what_it_did_never_what_it_was_given() {
+        let said = |tool: &str, args: Value| summary(tool, CuaActionKind::of_call(tool, &args), &args);
+        for (tool, args, words) in [
+            ("apps", json!({}), "Listed open apps"),
+            ("apps", json!({ "launch": "com.apple.Notes" }), "Opened Notes"),
+            ("apps", json!({ "launch": "" }), "Opened an app"),
+            ("apps", json!({ "select": 42 }), "Selected an app"),
+            ("apps", json!({ "select": 42, "focus": true }), "Focused an app"),
+            ("computer", json!({}), "Looked at the window"),
+            ("computer", json!({ "stop": true }), "Stopped controlling the window"),
+            ("computer", json!({ "actions": [{ "click": { "name": "s3cret" } }] }), "Clicked"),
+            ("computer", json!({ "actions": [{ "type": { "row": 3, "value": "s3cret" } }] }), "Typed text"),
+            ("computer", json!({ "actions": [{ "key": "s3cret" }] }), "Pressed a key"),
+            ("computer", json!({ "actions": [{ "s3cret": 1 }] }), "Ran 1 action"),
+            (" Computer ", json!({ "actions": [{ "insert": "s3cret" }, { "key": "enter" }] }), "Ran 2 actions"),
+            ("computer", json!({ "actions": "s3cret" }), "Ran actions"),
+            ("browser", json!({}), "Read the browser page"),
+            ("browser", json!({ "query": "s3cret" }), "Read the browser page"),
+            ("browser", json!({ "profile": "isolated:s3cret" }), "Opened an isolated browser"),
+            ("browser", json!({ "steps": [{ "navigate": "https://me:s3cret@www.GitHub.com/s3cret?token=s3cret#s3cret" }] }), "Opened github.com"),
+            ("browser", json!({ "steps": [{ "navigate": "about:blank" }] }), "Opened a page"),
+            ("browser", json!({ "steps": [{ "eval": "login('s3cret')" }] }), "Ran 1 browser step"),
+            ("browser", json!({ "steps": [{ "navigate": "https://x.example/s3cret" }, { "type": { "text": "s3cret" } }] }), "Ran 2 browser steps"),
+        ] {
+            assert_eq!(said(tool, args.clone()), words, "{tool} {args}");
+            // The transcript's own label reads a tool's name alone.
+            assert_eq!(summary(tool, CuaActionKind::of_tool(tool), &args), words, "{tool} {args}");
+        }
+        assert_eq!(app_of(&json!({ "launch": "/Applications/Notes.app" })).as_deref(), Some("Notes"));
+        assert_eq!(app_of(&json!({ "app": "Google Chrome", "steps": [] })).as_deref(), Some("Google Chrome"));
+    }
+
+    #[test]
+    fn the_app_and_window_a_packed_call_leaves_are_read() {
+        let said = |text: &str| json!({ "content": [{ "type": "text", "text": text }], "isError": false });
+        let select = json!({ "select": 42 });
+        let launch = json!({ "launch": "Notes" });
+        let app = |name: &str| Some(name.to_owned());
+        assert_eq!(selected_app(&launch, &said("Selected Notes (pid 77). Observe it with computer({}).")), Some((77, app("Notes"))));
+        assert_eq!(selected_app(&select, &said("Selected Odd (pid 9). App (pid 42). Observe it with computer({}).")), Some((42, app("Odd (pid 9). App"))), "the driver's pid, never one in the app's name");
+        assert_eq!(selected_app(&select, &said("words of a newer driver")), Some((42, None)));
+        assert_eq!(selected_app(&launch, &said("Launched. No process to select yet. Call apps to list apps.")), None);
+        assert_eq!(selected_app(&json!({}), &said("Selected Notes (pid 77).")), None, "a list selects nothing");
+        let failed = json!({ "content": [{ "type": "text", "text": "Selected Notes (pid 77)." }], "isError": true });
+        assert_eq!(selected_app(&select, &failed), None);
+
+        let live = |window: Value, failed: bool| json!({ "content": [], "isError": failed, "_meta": { "ai.cua/live": { "view": 1, "window": window } } });
+        assert_eq!(live_window(&json!({}), &live(json!(9), false)), Some(9));
+        assert_eq!(live_window(&json!({ "window": 5 }), &live(json!(9), false)), Some(9), "where it is, not where it was asked to be");
+        assert_eq!(live_window(&json!({ "window": 5 }), &live(Value::Null, false)), Some(5));
+        assert_eq!(live_window(&json!({ "window": 5 }), &live(Value::Null, true)), None, "a refused window is nowhere");
+        assert_eq!(live_window(&json!({}), &live(json!(9), true)), Some(9), "a step failed; the view stands");
+        assert_eq!(live_window(&json!({}), &live(json!(u64::MAX), false)), None);
+        assert!(stops(&json!({ "stop": true })) && !stops(&json!({ "stop": false })) && !stops(&json!({})));
+    }
+
+    #[test]
+    fn a_browser_call_selects_the_browser_it_names() {
+        for (tool, args, selects) in [
+            ("apps", json!({}), false),
+            ("apps", json!({ "select": 42 }), true),
+            ("apps", json!({ "launch": "Notes" }), true),
+            ("browser", json!({}), false),
+            ("browser", json!({ "steps": [{ "eval": "1" }], "pid": null }), false),
+            ("browser", json!({ "profile": "existing" }), false),
+            (" Browser ", json!({ "profile": "isolated" }), true),
+            ("browser", json!({ "profile": "isolated:work" }), true),
+            ("browser", json!({ "pid": 42 }), true),
+            ("browser", json!({ "app": "Google Chrome" }), true),
+            ("computer", json!({ "window": 7 }), false),
+            ("click", json!({ "pid": 42 }), false),
+        ] {
+            assert_eq!(selects_app(tool, &args), selects, "{tool} {args}");
+        }
+        let listed = json!({ "structuredContent": { "windows": [{ "pid": 7, "window_id": 88, "app_name": "Notes" }, { "pid": 9, "window_id": 91, "app_name": "" }] } });
+        assert_eq!(window_owner(&listed, 88), Some((7, Some("Notes".to_owned()))));
+        assert_eq!(window_owner(&listed, 91), Some((9, None)));
+        assert_eq!(window_owner(&listed, 90), None);
+        assert_eq!(window_owner(&json!({}), 88), None);
+    }
+
+    /// Blocks in the order and the words cua-driver 0.87.0 gives them.
+    #[test]
+    fn a_failed_batch_says_what_failed_never_what_was_read() {
+        let result = |texts: &[&str], error: Value| json!({ "content": texts.iter().map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>(), "isError": true, "_meta": { "ai.cua/live": { "window": null, "error": error } } });
+        let view = "Current view 4 \u{b7} window 88\n[0] button \"s3cret\"";
+        let page = "Tabs: *t1\nURL: https://x.example/?t=s3cret\nTitle: s3cret";
+        const NONE: &str = "No actions sent.";
+        const SOME: &str = "1/2 OK, 0 unattempted. Check effects before retrying.";
+        for (tool, texts, error, said) in [
+            ("computer", vec!["0/1 OK, 0 unattempted. Check effects before retrying.", "1. click error: no element named \"Go\"", view], Value::Null, "1. click error: no element named \"Go\""),
+            ("computer", vec![SOME, "Sent = outcome unconfirmed. Check the attached view.", "1. set [3] sent", "2. click refused: target_occluded", view], Value::Null, "2. click refused: target_occluded"),
+            ("computer", vec![NONE, "stale or missing view", "Windows: {\"88\":{\"title\":\"s3cret\"}}"], Value::Null, "stale or missing view"),
+            ("computer", vec![SOME, "1. type sent", "Stopped before action 2: window changed."], Value::Null, "Stopped before action 2: window changed."),
+            ("computer", vec!["Windows: {\"88\":{\"title\":\"s3cret\"}}", "Windows are still changing. Observe again before continuing."], Value::Null, "Windows are still changing. Observe again before continuing."),
+            (" Computer ", vec!["No app selected. Use apps to select an app."], Value::Null, "No app selected. Use apps to select an app."),
+            ("computer", vec![SOME, "1. click ok", view], Value::Null, SOME),
+            ("computer", vec![view], Value::Null, "The call failed."),
+            ("browser", vec![SOME, "1. eval: s3cret", "Step 2 (click): No element matches selector \"#go\"", page], json!({ "code": "click", "step": 2 }), "Step 2 (click): No element matches selector \"#go\""),
+            ("browser", vec![SOME, "1. eval: Step 9 (click): s3cret", "Step 2 (eval): Uncaught Error: s3cret", page], json!({ "code": "command_failed", "step": 2 }), "Step 2 (eval) failed: command_failed"),
+            ("browser", vec![SOME, "1. eval: s3cret", "Step 2 (cdp): s3cret"], json!({ "code": "cdp", "step": 2 }), "Step 2 (cdp) failed"),
+            ("browser", vec![SOME, "Step 1 (eval): s3cret"], json!({ "code": "s3cret here", "step": 1 }), "Step 1 (eval) failed"),
+            ("browser", vec!["1/1 OK, 0 unattempted. Check effects before retrying.", "1. eval: s3cret", "observe: Tabs: *t1 URL: https://x.example/?t=s3cret denied"], json!({ "code": "permission_denied", "step": null }), "observe failed: permission_denied"),
+            ("browser", vec!["Selected tab closed. Switched to t2.", "attach: No visible supported browser window matches that pid or app. Check apps."], json!({ "code": "attach", "step": null }), "attach: No visible supported browser window matches that pid or app. Check apps."),
+            ("browser", vec![SOME, "1. eval: s3cret", "words of a newer driver s3cret"], Value::Null, SOME),
+            ("browser", vec!["1. eval: s3cret"], Value::Null, "The call failed."),
+            ("apps", vec!["use either select or launch"], Value::Null, "use either select or launch"),
+        ] {
+            assert_eq!(packed_failure(tool, &result(&texts, error)).as_deref(), Some(said), "{tool} {texts:?}");
+        }
+        assert_eq!(packed_failure("computer", &json!({ "content": [], "isError": true })), None);
+        // A call the driver could not read: its words quote what was given.
+        assert_eq!(kept_refusal("computer", "Invalid program, nothing sent: invalid type: string \"s3cret\", expected a sequence"), "Invalid program, nothing sent");
+        assert_eq!(kept_refusal("computer", "unknown tool"), "unknown tool");
+        assert_eq!(kept_refusal("click", "nothing sent: bad x"), "nothing sent: bad x", "another tool's as before");
     }
 
     #[test]

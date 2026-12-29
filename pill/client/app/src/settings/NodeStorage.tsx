@@ -18,10 +18,13 @@ import { LActs, LRow, LRows, LSection } from "./DetailParts";
 import { LChoice, LSwitch, LWords, PressPill, Why, uid, useAct } from "./Form";
 import type { Wrote } from "./Form";
 import { since, useSecond } from "./Overlay";
-import { NO_LINE, lineUp } from "./vaultParts";
-import { ASKS, LIMITS, WORK_ASK, WORK_TITLE, answered, automaticOn, counted, customOf, defaultOf, effectiveHarnesses, heldFacts, limitArgs, limitOptions, limitValue, machineWords, markOf, partsOf, reportOf, retentionOf, rulesSaid, sharedCap, sizeSaid, sweepSaid, workSaid } from "./nodeStorageModel";
+import { noLine, lineUp } from "./vaultParts";
+import { ASKS, LIMITS, WORK_ASK, WORK_TITLE, answered, automaticOn, customOf, defaultOf, effectiveHarnesses, heldFacts, limitArgs, limitOptions, limitValue, machineAwayWord, machineWords, markOf, partsOf, reportOf, retentionOf, rulesSaid, sharedCap, sizeSaid, sweepSaid, workSaid } from "./nodeStorageModel";
 import type { Asked, HarnessUse, LimitGroup, Mark, Part, Retention, Said, StorageReport, WorkSaid } from "./nodeStorageModel";
 import "./node-storage.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** How long a cleanup's result is news: said to a screen reader, and "Last cleanup" marked as just in. */
 const RESULT_MS = 10_000;
@@ -56,7 +59,7 @@ function Stat(props: { name: string; value: string; more?: string; fresh?: boole
 function Glance(props: { report: StorageReport; now: number; fresh: boolean }): JSX.Element {
   const r = () => props.report;
   // The same words again are not drawn again: an alert drawn anew is read aloud anew, at every report.
-  const fault = createMemo(() => r().error && machineWords(plainWords(r().error, "The last cleanup or check didn't finish")));
+  const fault = createMemo(() => r().error && machineWords(plainWords(r().error, t("settings.nodeStorage.lastCleanupCheckDidntFinish"))));
   return (
     <>
       {/* The rows say all of it in words. */}
@@ -66,12 +69,12 @@ function Glance(props: { report: StorageReport; now: number; fresh: boolean }): 
         </For>
       </div>
       <dl class="nsto-stats">
-        <Stat name="Used" value={sizeSaid(r().total)} />
-        <Stat name="Reclaimable" value={sizeSaid(r().reclaimable)} />
+        <Stat name={t("settings.nodeStorage.used")} value={sizeSaid(r().total)} />
+        <Stat name={t("settings.nodeStorage.reclaimable")} value={sizeSaid(r().reclaimable)} />
         <Show when={r().diskTotal > 0}>
-          <Stat name="Disk free" value={sizeSaid(r().diskFree)} more={`of ${sizeSaid(r().diskTotal)}`} />
+          <Stat name={t("settings.nodeStorage.diskFree")} value={sizeSaid(r().diskFree)} more={t("settings.nodeStorage.of", { sizeSaid: sizeSaid(r().diskTotal) })} />
         </Show>
-        <Show when={r().sweep}>{(s) => <Stat name="Last cleanup" value={sweepSaid(s())} more={since(s().at, props.now)} fresh={props.fresh} />}</Show>
+        <Show when={r().sweep}>{(s) => <Stat name={t("settings.nodeStorage.lastCleanup")} value={sweepSaid(s())} more={since(s().at, props.now)} fresh={props.fresh} />}</Show>
       </dl>
       <Show when={fault()}>
         <p class="us-none fault" role="alert">
@@ -92,16 +95,16 @@ function Parts(props: { report: StorageReport; set: Retention }): JSX.Element {
     !p.bytes
       ? []
       : p.id === "threads"
-        ? [counted(r().folders, "folder"), counted(r().worktrees, "worktree")]
+        ? [t(r().folders === 1 ? "settings.nodeStorage.folders.one" : "settings.nodeStorage.folders.many", { n: r().folders }), t(r().worktrees === 1 ? "settings.nodeStorage.worktrees.one" : "settings.nodeStorage.worktrees.many", { n: r().worktrees })]
         : p.id === "harnesses"
-          ? [counted(harnesses().reduce((a, h) => a + h.sessions, 0), "session"), ...(cap() ? [`Cap ${sizeSaid(cap()!)} each`] : [])]
+          ? [t(harnesses().reduce((a, h) => a + h.sessions, 0) === 1 ? "settings.nodeStorage.sessions.one" : "settings.nodeStorage.sessions.many", { n: harnesses().reduce((a, h) => a + h.sessions, 0) }), ...(cap() ? [t("settings.nodeStorage.capEach", { sizeSaid: sizeSaid(cap()!) })] : [])]
           : p.id === "engine"
-            ? [`Engine ${sizeSaid(r().engine)}`, `Database ${sizeSaid(r().database)}`]
+            ? [t("settings.nodeStorage.engine", { sizeSaid: sizeSaid(r().engine) }), t("settings.nodeStorage.database", { sizeSaid: sizeSaid(r().database) })]
             : [];
   /** Its own cap only where they differ, and only while it is within it: past it, the badge says by how much, and these why. */
-  const harnessFacts = (h: HarnessUse) => [counted(h.sessions, "session"), ...(cap() === null && h.cap && !h.over ? [`Cap ${sizeSaid(h.cap)}`] : []), ...heldFacts(h)];
+  const harnessFacts = (h: HarnessUse) => [t(h.sessions === 1 ? "settings.nodeStorage.sessions.one" : "settings.nodeStorage.sessions.many", { n: h.sessions }), ...(cap() === null && h.cap && !h.over ? [t("settings.nodeStorage.cap", { sizeSaid: sizeSaid(h.cap) })] : []), ...heldFacts(h)];
   return (
-    <LRows label="Storage by kind">
+    <LRows label={t("settings.nodeStorage.storageKind")}>
       <For each={partsOf(r())} keyed={(p) => p.id}>
         {(p) => (
           <>
@@ -123,7 +126,7 @@ function Parts(props: { report: StorageReport; set: Retention }): JSX.Element {
                     end={
                       <>
                         <Show when={h().over > 0}>
-                          <span class="u-chip num nsto-over">{iso(`Over cap +${sizeSaid(h().over)}`)}</span>
+                          <span class="u-chip num nsto-over">{iso(t("settings.nodeStorage.overCap", { sizeSaid: sizeSaid(h().over) }))}</span>
                         </Show>
                         <span class="us-row-v">{iso(sizeSaid(h().bytes))}</span>
                       </>
@@ -159,12 +162,12 @@ function WorkSheet(props: { open: boolean; said: WorkSaid; onClose: () => void }
   return (
     <Sheet
       open={props.open}
-      title={iso(WORK_TITLE)}
+      title={iso(WORK_TITLE())}
       class="nsto-work"
       onClose={props.onClose}
       foot={
         <Btn kind="pri" onClick={props.onClose}>
-          Got it
+          {t("settings.nodeStorage.got")}
         </Btn>
       }
     >
@@ -213,8 +216,8 @@ function WorkSheet(props: { open: boolean; said: WorkSaid; onClose: () => void }
   );
 }
 
-/** `hub`: the hub runs on this machine. */
-export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean; hub?: boolean }): JSX.Element {
+/** `away`: why the machine is not online, as its State says it. `hub`: the hub runs on this machine. */
+export function NodeStorage(props: { node: Row; online: boolean; away: string; hubUp: boolean; hub?: boolean }): JSX.Element {
   const now = useSecond();
   const id = () => str(props.node.id);
   const report = createMemo(() => reportOf(props.node.storage));
@@ -225,7 +228,7 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   // The hub's answer says only that the machine was told: a press is done once the machine's own report has moved on,
   // or it is refused. PressPill lets go of it by itself after 15 seconds (a large folder takes longer); a cleanup's
   // result is still said whenever it comes.
-  const live = useAct("Not started");
+  const live = useAct(() => t("settings.updates.notStarted"));
   const [result, setResult] = createSignal("", { ownedWrite: true });
   let resultTimer: ReturnType<typeof setTimeout> | undefined;
   const out: Partial<Record<Asked, { from: Mark; done: () => void }>> = {};
@@ -243,7 +246,7 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   };
   /** Sent only on an open line: with it down the app would hold the order and send it later, with nobody watching. */
   const ask = (asked: Asked): Promise<void> | void => {
-    if (!lineUp()) return void live.setWhy(NO_LINE);
+    if (!lineUp()) return void live.setWhy(noLine());
     return new Promise<void>((done) => {
       // One is running there: waited on again, never asked for twice.
       if (asked === "cleanup" && cleaning() && out.cleanup) return void (out.cleanup.done = done);
@@ -262,7 +265,7 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   };
   // A refusal goes with its cause: a fresh measure has come, or the line it had none of is back.
   let measured = 0;
-  createEffect(() => status()?.line === "open", (up) => void (up && live.why() === NO_LINE && live.setWhy("")));
+  createEffect(() => status()?.line === "open", (up) => void (up && live.why() === noLine() && live.setWhy("")));
   createEffect(report, (r) => {
     const { measuredAt } = markOf(r);
     if (measuredAt !== measured) live.setWhy("");
@@ -289,11 +292,11 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   createEffect(away, (gone) => void (gone && settle("cleanup")));
 
   // ---------------------------------------------------------- how its cleanup is set
-  const own = useAct("Not changed");
-  const reset = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
+  const reset = useAct(() => t("settingsInline.form.notChanged"));
   const [open, setOpen] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
-  const said = createMemo(() => workSaid(set(), report(), { online: props.online, hubUp: props.hubUp, hub: !!props.hub }));
+  const said = createMemo(() => workSaid(set(), report(), { online: props.online, away: props.away, hubUp: props.hubUp, hub: !!props.hub }));
   const rules = uid("nsto-r");
   const custom = createMemo(() => customOf(set()));
   let fold: HTMLButtonElement | undefined;
@@ -325,25 +328,25 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   return (
     <>
       <LSection
-        name="Storage"
+        find="Storage" name={t("settings.nodeStorage.storage")}
         class="nsto"
         data={{ "data-storage": id() }}
         note={
           <span class="nsto-note">
-            <Show when={report()?.measuredAt}>{(at) => <span class="num">{iso(`Updated ${since(at(), now())}`)}</span>}</Show>
+            <Show when={report()?.measuredAt}>{(at) => <span class="num">{iso(t("settings.nodeStorage.updated", { since: since(at(), now()) }))}</span>}</Show>
             <Show when={!props.online}>
-              <span class="u-chip">Offline</span>
+              <span class="u-chip">{machineAwayWord(props.away)}</span>
             </Show>
             <Show when={!automatic()}>
-              <span class="u-chip">Automatic off</span>
+              <span class="u-chip">{t("settings.nodeStorage.automaticOff")}</span>
             </Show>
             <Show when={cleaning()}>
-              <span class="u-chip">Cleaning</span>
+              <span class="u-chip">{t("settings.nodeStorage.cleaning")}</span>
             </Show>
           </span>
         }
       >
-        <Show when={report()} fallback={<p class="us-none">No storage report yet</p>}>
+        <Show when={report()} fallback={<p class="us-none">{t("settings.nodeStorage.noStorageReportYet")}</p>}>
           {(r) => <Glance report={r()} now={now()} fresh={!!result()} />}
         </Show>
         {/* Right under the figures they change, over the rows: in reach on a phone however many harnesses there are.
@@ -351,9 +354,9 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
         <Show when={report() || props.online}>
           <LActs>
             <Show when={report()}>
-              <PressPill label="Run cleanup" busy="Cleaning…" disabled={away()} onPress={() => ask("cleanup")} />
+              <PressPill label={t("settings.nodeStorage.runCleanup")} busy={t("settings.nodeStorage.cleaning2")} disabled={away()} onPress={() => ask("cleanup")} />
             </Show>
-            <PressPill label="Refresh" busy="Refreshing…" disabled={away()} onPress={() => ask("refresh")} />
+            <PressPill label={t("settings.nodeStorage.refresh")} busy={t("settings.nodeStorage.refreshing")} disabled={away()} onPress={() => ask("refresh")} />
             <span class="u-sr nsto-result" role="status">
               {result()}
             </span>
@@ -363,29 +366,29 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
         <Show when={report()}>{(r) => <Parts report={r()} set={set()} />}</Show>
       </LSection>
       <LSection
-        name="Disk cleanup"
+        find="Disk cleanup" name={t("settings.nodeStorage.diskCleanup")}
         class="nsto"
         data={{ "data-retention": id() }}
         note={
           <span class="nsto-note">
             <Show when={!props.online}>
-              <span>Applies when online</span>
+              <span>{t("settings.nodeStorage.appliesWhenOnline")}</span>
             </Show>
             {/* A button beside the name it is asked of, before anything here is set: small, and never one among the settings. */}
             <Btn icon="i-tip" class="nsto-ask" aria-haspopup="dialog" onClick={() => setAsking(true)}>
-              {iso(WORK_ASK)}
+              {iso(WORK_ASK())}
             </Btn>
           </span>
         }
       >
         <LRows>
-          <LSwitch name="Automatic cleanup" checked={automatic()} onChange={(enabled) => configure({ enabled })} />
+          <LSwitch find="Automatic cleanup" name={t("settings.nodeStorage.automaticCleanup")} checked={automatic()} onChange={(enabled) => configure({ enabled })} />
           <li>
             <button type="button" class="us-row nsto-fold" ref={(b) => (fold = b)} aria-expanded={open() ? "true" : "false"} aria-controls={rules} onClick={() => setOpen(!open())}>
-              <LWords name="Retention rules" line={<Facts of={rulesSaid(set(), report())} />} />
+              <LWords name={t("settings.nodeStorage.retentionRules")} line={<Facts of={rulesSaid(set(), report())} />} />
               <span class="us-row-e">
                 <span class="us-row-v" data-custom={custom().length ? "" : undefined}>
-                  {iso(custom().length ? `${custom().length} custom` : "Defaults")}
+                  {iso(custom().length ? t("settings.nodeStorage.custom", { n: custom().length }) : t("settings.nodeStorage.defaults"))}
                 </span>
                 <Ic i="i-down" class="ic s" />
               </span>
@@ -394,13 +397,13 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
         </LRows>
         <div id={rules} class="nsto-rules" hidden={!open()}>
           <Show when={open()}>
-            <LRows label="Size">{limits("size")}</LRows>
-            <LRows label="Idle">{limits("idle")}</LRows>
-            <LRows label="Archived">{limits("archived")}</LRows>
+            <LRows label={t("settings.updates.size")}>{limits("size")}</LRows>
+            <LRows label={t("settings.nodeStorageModel.idle")}>{limits("idle")}</LRows>
+            <LRows label={t("settings.nodeStorage.archived")}>{limits("archived")}</LRows>
             {/* Under the rows, not in the head: it comes with the first limit set, and never moves the row just pressed. */}
             <Show when={custom().length}>
               <LActs>
-                <PressPill label="Reset defaults" busy="Resetting…" ref={(b) => (resetPill = b)} onPress={giveBack} />
+                <PressPill label={t("settings.nodeStorage.resetDefaults")} busy={t("settings.nodeStorage.resetting")} ref={(b) => (resetPill = b)} onPress={giveBack} />
               </LActs>
             </Show>
           </Show>

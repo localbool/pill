@@ -19,12 +19,14 @@ import { captureGhostFilePaste } from "../attach/webkitImagePaste";
 import { UploadError, UploadStopped, uploadWikiImage } from "./assetUpload";
 import { CALLOUT, GALLERY_PICK, IMAGE_ACCEPT, NOT_A_PICTURE, PALETTE, asBlock, assetsIn, gallerySnippet, hasFiles, imageFiles, imageMarkdown, insertAt, linkSnippet, pastedName } from "./editing";
 import type { Snippet } from "./editing";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 export type EditMode = "write" | "split" | "preview";
-const MODES: ReadonlyArray<[EditMode, string]> = [
-  ["write", "Write"],
-  ["split", "Split"],
-  ["preview", "Preview"],
+const MODES = (): ReadonlyArray<[EditMode, string]> => [
+  ["write", t("wiki.ed.write")],
+  ["split", t("wiki.ed.split")],
+  ["preview", t("wiki.ed.preview")],
 ];
 /** Where the member's last choice of Write, Split or Preview is kept on this device. */
 const MODE_KEY = "pill.wiki.editor";
@@ -210,14 +212,14 @@ export function MarkdownField(props: {
     return Array.from({ length: count }, (_, i) => {
       const key = ++uploads;
       const name = nameOf(key, i);
-      const mark = `![Uploading ${name}…](#uploading-${key})`;
+      const mark = t("wiki.ed.uploadingMark", { name, key });
       const b = asBlock(now().slice(0, from) + now().slice(to), from, mark);
       put(from, to, b.text);
       from = to = from + b.text.length;
       return { key, name, mark };
     });
   };
-  const failed = (e: unknown) => (e instanceof UploadError ? e.message : "The picture didn’t upload. Try again.");
+  const failed = (e: unknown) => (e instanceof UploadError ? e.message : t("wiki.pic.notUploaded"));
 
   /**
    * Pictures sent to the wiki, each said in the text where the caret was until its Markdown takes its place. A paste
@@ -234,7 +236,7 @@ export function MarkdownField(props: {
       setList((l) => [...l, { key, name, why: "" }]);
       void Promise.resolve(f)
         .then((file) => {
-          if (!file) throw new UploadError("That picture couldn’t be read");
+          if (!file) throw new UploadError(t("wiki.pic.unreadable"));
           if (!(f instanceof File)) name = pastedName(file, key);
           return uploadWikiImage(scopeKey(props.scope), file, name, { stopped });
         })
@@ -292,7 +294,7 @@ export function MarkdownField(props: {
     // A gallery: one line for all its pictures where the caret is, swapped for the block once every one is in.
     picking = "image";
     const chosen = files.slice(0, GALLERY_PICK);
-    const name = chosen.length === 1 ? chosen[0]!.name : `${chosen.length} pictures`;
+    const name = chosen.length === 1 ? chosen[0]!.name : t("wiki.pic.many", { n: chosen.length });
     const { key, mark } = place(1, () => name)[0]!;
     setList((l) => [...l, { key, name, why: "" }]);
     const done = await Promise.allSettled(chosen.map((f) => uploadWikiImage(scopeKey(props.scope), f, f.name, { stopped })));
@@ -304,7 +306,7 @@ export function MarkdownField(props: {
   };
 
   /** Files that are no picture the wiki keeps: said under the field, nothing sent. */
-  const refuse = (name: string) => setList((l) => [...l, { key: ++uploads, name, why: NOT_A_PICTURE }]);
+  const refuse = (name: string) => setList((l) => [...l, { key: ++uploads, name, why: NOT_A_PICTURE() }]);
 
   // A link in the page beside the words is never followed: the draft would be left behind.
   const stay = (el: HTMLElement) => {
@@ -345,34 +347,35 @@ export function MarkdownField(props: {
         const all = filesOf(e.dataTransfer);
         const files = imageFiles(all);
         if (files.length) upload(files);
-        else refuse(all[0]?.name ?? "That file");
+        else refuse(all[0]?.name ?? t("wiki.pic.thatFile"));
       }}
     >
       <div class="wk-mdbar">
-        <div class="wk-seg" role="group" aria-label="View">
-          <For each={MODES.filter(([m]) => m !== "split" || wide())}>
-            {([m, words]) => (
-              <button type="button" class="wk-sg" data-mode={m} aria-pressed={mode() === m ? "true" : "false"} onClick={() => choose(m)}>
-                {words}
+        <div class="wk-seg" role="group" aria-label={t("wiki.ed.view")}>
+          {/* By its mode: Split comes and goes with the width, and the button in use keeps its place and the focus. */}
+          <For each={MODES().filter(([m]) => m !== "split" || wide())} keyed={([m]) => m}>
+            {(x) => (
+              <button type="button" class="wk-sg" data-mode={x()[0]} aria-pressed={mode() === x()[0] ? "true" : "false"} onClick={() => choose(x()[0])}>
+                {x()[1]}
               </button>
             )}
           </For>
         </div>
         <Show when={mode() !== "preview"}>
-          <div class="wk-tbs" role="group" aria-label="Insert">
-            <button type="button" class="wk-tb" data-insert="image" aria-label="Upload image" title="Upload image" onClick={() => ((picking = "image"), picker?.click())}>
+          <div class="wk-tbs" role="group" aria-label={t("wiki.ed.insert")}>
+            <button type="button" class="wk-tb" data-insert="image" aria-label={t("wiki.ed.image")} title={t("wiki.ed.image")} onClick={() => ((picking = "image"), picker?.click())}>
               <Ic i="i-image" class="ic" />
             </button>
-            <button type="button" class="wk-tb" data-insert="link" aria-label="Link to a doc" title="Link to a doc" onClick={() => insert(linkSnippet())}>
+            <button type="button" class="wk-tb" data-insert="link" aria-label={t("wiki.ed.link")} title={t("wiki.ed.link")} onClick={() => insert(linkSnippet())}>
               <Ic i="i-link" class="ic" />
             </button>
-            <button type="button" class="wk-tb" data-insert="callout" aria-label="Callout" title="Callout" onClick={() => insert(CALLOUT)}>
+            <button type="button" class="wk-tb" data-insert="callout" aria-label={t("wiki.ed.callout")} title={t("wiki.ed.callout")} onClick={() => insert(CALLOUT())}>
               <Ic i="i-note" class="ic" />
             </button>
-            <button type="button" class="wk-tb" data-insert="palette" aria-label="Palette swatches" title="Palette swatches" onClick={() => insert(PALETTE)}>
+            <button type="button" class="wk-tb" data-insert="palette" aria-label={t("wiki.ed.palette")} title={t("wiki.ed.palette")} onClick={() => insert(PALETTE())}>
               <Ic i="i-draw" class="ic" />
             </button>
-            <button type="button" class="wk-tb" data-insert="gallery" aria-label="Image gallery" title="Image gallery" onClick={gallery}>
+            <button type="button" class="wk-tb" data-insert="gallery" aria-label={t("wiki.ed.gallery")} title={t("wiki.ed.gallery")} onClick={gallery}>
               <Ic i="i-img" class="ic" />
             </button>
           </div>
@@ -399,9 +402,9 @@ export function MarkdownField(props: {
             name="body"
             id={`${props.id}-in`}
             class="wk-mono wk-body-in"
-            aria-label="Body"
+            aria-label={t("wiki.body")}
             spellcheck="true"
-            placeholder="Markdown. Drop or paste pictures here."
+            placeholder={t("wiki.ed.bodyHint")}
             value={props.value()}
             onInput={(e) => props.onInput(e.currentTarget.value)}
             onPaste={(e) => {
@@ -421,8 +424,8 @@ export function MarkdownField(props: {
           />
         </Show>
         <Show when={mode() !== "write"}>
-          <div class="wk-pv" ref={stay} aria-label="Preview" role="region" tabindex="0">
-            <Show when={shown().trim()} fallback={<p class="wk-nil">Nothing to preview yet</p>}>
+          <div class="wk-pv" ref={stay} aria-label={t("wiki.ed.preview")} role="region" tabindex="0">
+            <Show when={shown().trim()} fallback={<p class="wk-nil">{t("wiki.ed.nothing")}</p>}>
               <WikiBody scope={props.scope} slug={props.slug()} body={shown()} pages={props.pages} id={`${props.id}-pv`} backlinks={false} />
             </Show>
           </div>
@@ -433,13 +436,13 @@ export function MarkdownField(props: {
           <For each={list()} keyed={(u) => u.key}>
             {(u) => (
               <li class="wk-up" data-failed={u().why ? "" : undefined} role={u().why ? "alert" : "status"}>
-                <Show when={u().why} fallback={<span>Uploading {u().name}…</span>}>
+                <Show when={u().why} fallback={<span>{t("wiki.ed.uploading", { name: u().name })}</span>}>
                   <Ic i="i-warn" class="ic" />
                   <span>
                     {u().name}: {u().why}
                   </span>
                   <button type="button" class="wk-lk" onClick={() => setList((l) => l.filter((x) => x.key !== u().key))}>
-                    Dismiss
+                    {t("wiki.w.dismiss")}
                   </button>
                 </Show>
               </li>

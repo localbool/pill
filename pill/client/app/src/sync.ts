@@ -3,7 +3,7 @@
 // nothing else. Nothing here waits on the network.
 
 import { Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
-import type { Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
+import type { DeliverablesEvent, Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { lineageWalk } from "./thread/lineage";
@@ -11,8 +11,6 @@ import { createWarmer } from "./hive/warm";
 import { NO_PARENTS, parentIdOf, reachSignature } from "./settings/threadReach";
 import { resetWriteLanes, sessionWatch } from "./settings/writeLane";
 import type { ReachParents } from "./settings/threadReach";
-import { FIND_LIMIT, RECENT_LIMIT, filesTrouble, homeOnly, isJumpQuery, latestOnly, olderMachineTrouble, typedJump } from "./files/explorer";
-import type { FilesSurface, FilesTrouble, FindAnswer, ReadFailure, RecentAnswer, Volume, VolumesAnswer } from "./files/explorer";
 import { IDLE, createHydrator, createPaging, loadMoreLabel, offersMore } from "./paging";
 import type { PageKind, PageQuery, PageState } from "./paging";
 import { isThreadId, isTypedId } from "./ids";
@@ -20,6 +18,7 @@ import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
 import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
+import { t } from "./i18n/t";
 
 let pill: Pill | null = null;
 
@@ -48,6 +47,9 @@ export function the(): Pill {
   if (!pill) throw new Error("not started");
   return pill;
 }
+
+/** As `the`, null before `start`. */
+export const started = (): Pill | null => pill;
 
 const [status, setStatus] = createSignal<Status | null>(null, { ownedWrite: true });
 export { status };
@@ -118,6 +120,61 @@ export function mayCrossRelay(): boolean {
   return crossesRelay(pairedByRelay, untrack(status));
 }
 
+/** How this device spares a slow line: as the line is found (`auto`), always (`on`), or never (`off`). */
+export type LowBandwidth = "auto" | "on" | "off";
+
+/** What this device keeps of it, beside its ways to the hub (`HubConfig.lowBandwidth`): `auto` where nothing is. */
+export function lowBandwidthMode(): LowBandwidth {
+  return hub()?.lowBandwidth ?? "auto";
+}
+
+/** Keeps it, and hands it to the engine (`applyWays`), in every tab. Refused as any change to what is kept is (`editHub`). */
+export function setLowBandwidthMode(mode: LowBandwidth): HubEdit {
+  return editHub((c) => {
+    if ((c.lowBandwidth ?? "auto") === mode) return c;
+    const { lowBandwidth: _was, ...rest } = c;
+    return mode === "auto" ? rest : { ...rest, lowBandwidth: mode };
+  });
+}
+
+/** Told to the engine, where it takes it (`setLowBandwidth`): one without it paces the line as ever. */
+function tellLowBandwidth(mode: LowBandwidth): void {
+  (pill as { setLowBandwidth?: (m: string) => void } | null)?.setLowBandwidth?.(mode);
+}
+
+/**
+ * From how long a relay's way took to open, in ms, its line counts as slow while the engine does not say (`slowLink`).
+ * `RouteStatus.rttMs` is the whole open, not a round trip: TCP, TLS, the WebSocket's upgrade and the hub's answer to the
+ * hello are a round trip each, four at least, so this is a line of about 450 ms a round trip. A healthy relay of 110 ms
+ * opens in some 450 ms.
+ */
+export const SLOW_RELAY_OPEN_MS = 1_800;
+
+/**
+ * Whether a line is a slow one through a pill.link relay, by its `status` and what the member set (`mode`). On `auto`:
+ * what the engine says, either way (`slowLink`, measured as the line goes); where it says nothing, whether the way in use
+ * is a relay's that took `SLOW_RELAY_OPEN_MS` or more to open. A relay only kept beside the way in use is no part of it.
+ */
+export function slowRelayOf(
+  status: { activeRouteId?: string | null; routes?: ReadonlyArray<{ id?: string; kind: string; rttMs?: number }> } | null | undefined,
+  mode: LowBandwidth,
+): boolean {
+  if (mode !== "auto") return mode === "on";
+  const said = (status as { slowLink?: unknown } | null | undefined)?.slowLink;
+  if (typeof said === "boolean") return said;
+  const id = status?.activeRouteId;
+  const way = id ? status?.routes?.find((r) => r.id === id) : undefined;
+  return way?.kind === "relay" && way.rttMs !== undefined && way.rttMs >= SLOW_RELAY_OPEN_MS;
+}
+
+/**
+ * `slowRelayOf`, for this device's line now: what the mic hears goes as compact speech (`dictation/record`), and each file
+ * in small pieces, two of it at a time (`attach/transfer`). Asked again before each.
+ */
+export function isSlowRelay(): boolean {
+  return slowRelayOf(untrack(status), untrack(lowBandwidthMode));
+}
+
 /**
  * Whether the line now carries a file's bytes as they are (its welcome said `binary_bytes`): pieces go up, and kept
  * files come back, with no base64 (`attach/transfer`). Asked again before each piece.
@@ -171,12 +228,39 @@ export function deliverablesPaged(): boolean {
 }
 
 /**
+ * Hears of deliverables and agents' pages as they change in `project` (null: anywhere), until the function returned is
+ * called. A hub from before `deliverables_watch` says nothing (it is never asked), so a list keeps its timer too.
+ */
+export function watchDeliverables(project: string | null, onChanged: (event: DeliverablesEvent) => void): () => void {
+  return the().watchDeliverables(project, onChanged);
+}
+
+/**
  * Whether the hub reads a new browser's checklist on a machine named outright (its welcome said `extension_pair_node`).
  * One from before leaves the name unread and answers for its connection's machine, so it is never sent one
  * (`settings/integrations/SetupSheet`).
  */
 export function linePairsByNode(): boolean {
   return untrack(status)?.features?.includes("extension_pair_node") === true;
+}
+
+/**
+ * Whether the hub sends a client the member made back by how the screen is connected (its welcome said
+ * `integration_connected_redirect`). One from before sends the one address its manifest pins, so it is never shown
+ * another (`settings/integrations`). Tracked: a sheet drawn before the hub said so is put right as it does.
+ */
+export function hubConnectsRedirects(): boolean {
+  return status()?.features?.includes("integration_connected_redirect") === true;
+}
+
+/**
+ * Whether what this screen knows of its hub is of now: the line is open and its welcome has come. While it is dialled
+ * again the hub's own address is not known (`Status.directHttpOrigin`), which says nothing of how the screen is connected.
+ * Tracked.
+ */
+export function hubHeard(): boolean {
+  const s = status();
+  return s?.line === "open" && Array.isArray(s.features);
 }
 
 /**
@@ -221,7 +305,7 @@ function configText(c: HubConfig | null): string {
 const waysOf = (c: HubConfig | null) => (c && racesWays(c) ? JSON.stringify(routesFor(c)) : "");
 
 /**
- * Hands the ways and the pin to the engine when they changed: the ways only once more than the paired way is on or
+ * Hands the ways, the pin and how a slow line is spared to the engine when they changed: the ways only once more than the paired way is on or
  * one is pinned, and only when what the engine is given is different (a change to anything else, such as the keys,
  * tells it nothing, and sends it nothing).
  */
@@ -229,6 +313,7 @@ function applyWays(c: HubConfig, was: HubConfig | null) {
   if (!pill) return;
   if (waysOf(c) !== waysOf(was)) pill.setRoutes(routesFor(c));
   if ((was?.pinned ?? null) !== c.pinned) pill.selectRoute(c.pinned);
+  if (was?.lowBandwidth !== c.lowBandwidth) tellLowBandwidth(c.lowBandwidth ?? "auto");
 }
 
 /** What a change to the kept ways came to: the config now, or why nothing was changed, in plain words. */
@@ -242,10 +327,10 @@ export type HubEdit = { c: HubConfig } | { why: string };
  */
 export function editHub(change: (c: HubConfig) => HubConfig): HubEdit {
   const kept = keptNow();
-  if (kept.at === "gone") return { why: "Not saved. This device was signed out in another tab. Reload the page to sign in again." };
-  if (kept.at === "other") return { why: "Not saved. Another tab signed in again. Reload the page." };
+  if (kept.at === "gone") return { why: t("common.app.signedOutElsewhere") };
+  if (kept.at === "other") return { why: t("common.app.signedInElsewhere") };
   const was = kept.at === "ours" ? kept.c : hub();
-  if (!was) return { why: "Not saved. Reload the page and try again." };
+  if (!was) return { why: t("common.app.reloadAndRetry") };
   const next = change(was);
   const before = hub();
   if (next === was) {
@@ -356,6 +441,8 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   });
   fresh(pill.status);
   if (c.pinned && races) pill.selectRoute(c.pinned);
+  // What this device keeps of it: an engine starts on `auto`.
+  if (c.lowBandwidth) tellLowBandwidth(c.lowBandwidth);
   // The keys the engine was given, then the ones it last said: what it learns or is told to trust is kept when it
   // says something new, never because the kept config changed under it (another tab), and never while the hub's key
   // changed undecided.
@@ -372,6 +459,9 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     setLink((n) => n + 1);
     paging.relink();
   });
+  // Said before this could listen, or of the hub before this one: as it stands now, then each time it changes.
+  setOtherItemCounts(() => pill?.otherItemCounts ?? null);
+  pill.watchOtherItemCounts((counts) => setOtherItemCounts(() => counts));
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
@@ -456,6 +546,26 @@ export function workingSetActive(): boolean {
   return status()?.workingSetActive === true;
 }
 
+/** Whether the hub pages a project's items in no outcome alone (`ItemsPageQuery` `noOutcome`): false on an older one, and before the welcome. */
+export function itemsPageNoOutcome(): boolean {
+  return status()?.itemsPageNoOutcome === true;
+}
+
+/** Every project's open items in no outcome, counted by the hub (`Pill.watchOtherItemCounts`); null: it does not say. */
+const [otherItemCounts, setOtherItemCounts] = createSignal<Readonly<Record<string, number>> | null>(null, { ownedWrite: true });
+
+/**
+ * How many open items (those put off for later too) a project has in no outcome, its "Other", as the hub counts them
+ * whether or not this device holds them. Null with no project, and on a hub that does not say: count what is held.
+ */
+export function useOtherItemCount(project: () => string | null | undefined): Accessor<number | null> {
+  return createMemo(() => {
+    const p = project();
+    const counts = p ? otherItemCounts() : null;
+    return p && counts ? (Object.hasOwn(counts, p) ? counts[p]! : 0) : null;
+  });
+}
+
 // The engine's own status (`pill.status`), never the page's quieted signal: reads wait for the line to be ready.
 const wsNow = () => pill?.status.workingSetActive === true;
 const readyNow = () => !!pill && rawReady(pill.status);
@@ -507,10 +617,11 @@ export interface PageHandle {
  * page once per line as the screen shows it (`pages` more on their own, while the hub has more), then a page at each
  * "Load more". `eager: false` reads nothing until the first "Load more". `held`: how many of the list's rows the screen
  * shows already (a working set holds some before any page): the count says what a press adds, a press reads past them,
- * and "Load more" goes once the screen shows them all. Its rows go into the copy, so the screen's own lists draw them;
- * on an older hub nothing is asked and nothing is offered.
+ * and "Load more" goes once the screen shows them all. `past`: how many of those a press reads past, when some came by
+ * another list's pages and may stand further down this one (left out: all of `held`). Its rows go into the copy, so the
+ * screen's own lists draw them; on an older hub nothing is asked and nothing is offered.
  */
-export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number } = {}): PageHandle {
+export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number; past?: () => number } = {}): PageHandle {
   // Through a memo, so a query built from busier rows that asks the same list does not ask again.
   const asked = createMemo(() => query() ?? null, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const on = createMemo(workingSetActive);
@@ -536,14 +647,14 @@ export function usePage(kind: PageKind, query: () => PageQuery | null | undefine
     state,
     active: on,
     hasMore: () => offersMore(on(), state(), opts.held?.() ?? 0),
-    label: () => (state().loading ? "Loading" : loadMoreLabel(state(), opts.held?.() ?? 0)),
+    label: () => (state().loading ? t("common.loading") : loadMoreLabel(state(), opts.held?.() ?? 0)),
     first: () => {
       const q = untrack(asked);
       if (q) void paging.ensure(kind, q);
     },
     more: () => {
       const q = untrack(asked);
-      if (q) void paging.more(kind, q, { atLeast: untrack(() => opts.held?.() ?? 0) + 1 });
+      if (q) void paging.more(kind, q, { atLeast: untrack(() => (opts.past ?? opts.held)?.() ?? 0) + 1 });
     },
   };
 }
@@ -749,6 +860,31 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
     return !!status()?.caughtUp && k !== undefined && rows().length >= k.length;
   };
   return { rows, loaded };
+}
+
+/**
+ * Whether the copy holds every row of the kinds every screen reads (the accounts, the models, the harnesses, the
+ * workspace: the hub's core rows), so a list of them can be read as all there is: as the engine says (`Status.core`), be
+ * the tasks and the threads still on their way or not. A status that does not say (a test's stand-in) is read by the
+ * rest of it: caught up; or whole with the first screen in, which the core rows come before; or a whole copy kept from
+ * before (at `rev` 0 a collection of it may have come in part), not emptied since (`resent`).
+ */
+export function copyWhole(s: Status | null = status()): boolean {
+  if (!s) return false;
+  if (typeof s.core === "boolean") return s.core;
+  if (s.caughtUp) return true;
+  return s.whole && (s.first || (!s.resent && !s.sync?.initial && s.rev > 0));
+}
+
+/**
+ * Every row a list holds like `useRows`, and whether they are all in: the copy holds the hub's core rows (`copyWhole`),
+ * the worker has given the list, and it has said how each member stands. Unlike `useRowsLoaded`, true with no network
+ * over a copy kept from before, and a member deleted as the list comes holds nothing up. For the core kinds alone.
+ */
+export function useRowsIn(kind: string, spec: () => ListSpec | null): { rows: Accessor<Row[]>; loaded: Accessor<boolean> } {
+  const keys = useListLoaded(spec);
+  const { rows, settled } = useRowsSettled(kind, () => keys() ?? []);
+  return { rows, loaded: () => copyWhole() && keys() !== undefined && settled() };
 }
 
 /**
@@ -1195,193 +1331,6 @@ export async function asked<T = Record<string, unknown>>(name: string, args: Rec
   if (!a.ok) throw new Error(String((a as { reason?: unknown }).reason ?? "") || "Refused");
   return (a.output ?? {}) as T;
 }
-
-// ------------------------------------------------------------------ Files: volumes, Go to file and recent files
-
-/** A typed read of Files: its answer, or what went wrong in the app's words (`filesTrouble`), never the hub's text. */
-export type FilesRead<T> = { ok: true; answer: T } | { ok: false; trouble: FilesTrouble };
-
-/** What the Files reads ask the hub through: the named reads and the shipped folder and file reads. */
-export interface FilesWire {
-  read<T>(name: string, args: Record<string, unknown>): Promise<T>;
-  files(ask: Record<string, unknown>): Promise<{ page: Record<string, unknown> | null; piece: Record<string, unknown> | null }>;
-  /** Counts the hub's lines: a new line may reach a newer hub, so what was learned of the last one is learned again. */
-  line(): number;
-  /** A message for a client bug, never shown. */
-  log?(message: string): void;
-}
-
-const said = (err: unknown) => String((err as Error)?.message ?? err ?? "");
-const text = (v: unknown) => (typeof v === "string" ? v : "");
-
-/** A folder or file read's failure fields, flattened beside `error` (`ReadFailure`): absent from an older node. */
-export function readFailureOf(row: Record<string, unknown> | null | undefined): ReadFailure | null {
-  if (!row || typeof row.status !== "string") return null;
-  return {
-    status: row.status,
-    permission_kind: text(row.permission_kind) || null,
-    permission_subject: text(row.permission_subject) || null,
-    volume_id: text(row.volume_id) || null,
-    hint: text(row.hint) || null,
-  };
-}
-
-/**
- * The three reads of the Files contract (`files.volumes`, `files.find`, `files.recent`), typed, with the soft fallback:
- * a hub without them gives Home alone (a folder read of `~`), no "Recent", and Go to file a typed path only (a folder
- * read, then a file read). A machine from before them is learned once and not asked again on its line, until "Check
- * again" (`fresh`) asks. `machine` names the machine in the app's words. Each machine's last volumes list is kept, so
- * a read that names a drive that is gone only by its id can still name it.
- */
-export function filesReads(wire: FilesWire) {
-  /** The line on which the hub said it has no such reads; none while it may. */
-  let olderHub: number | null = null;
-  /** Each machine from before the reads, by the line it was learned on. */
-  const olderMachine = new Map<string, number>();
-  const kept = new Map<string, VolumesAnswer>();
-  const finds = latestOnly();
-
-  const older = (node: string) => olderHub === wire.line() || olderMachine.get(node) === wire.line();
-  const refused = (err: unknown, node: string, machine: string, where: FilesSurface): FilesTrouble => {
-    const reason = said(err);
-    const trouble = filesTrouble(reason, machine, where);
-    if (trouble.kind === "older_hub") olderHub = wire.line();
-    if (trouble.kind === "older_machine") olderMachine.set(node, wire.line());
-    if (trouble.log) wire.log?.(`files: ${reason}`);
-    return trouble;
-  };
-  /** A fallback read's failure in the app's words; one answered with the failure line is logged. */
-  const fallbackTrouble = (reason: string, machine: string, where: FilesSurface): FilesTrouble => {
-    const trouble = filesTrouble(reason, machine, where);
-    if (trouble.log) wire.log?.(`files: ${reason}`);
-    return trouble;
-  };
-
-  /** Home alone, from a folder read of `~`: where the node resolves it. */
-  async function homeFallback(node: string, machine: string): Promise<FilesRead<VolumesAnswer>> {
-    try {
-      const page = (await wire.files({ what: "folder", node, path: "~", limit: 1 })).page ?? {};
-      if (text(page.error)) return { ok: false, trouble: fallbackTrouble(text(page.error), machine, "root") };
-      return { ok: true, answer: homeOnly(node, text(page.path) || "~") };
-    } catch (err) {
-      return { ok: false, trouble: fallbackTrouble(said(err), machine, "root") };
-    }
-  }
-
-  return {
-    /** The locations of `node`: `fresh` looks again now ("Check again"), and asks a machine learned as older again too. */
-    async volumes(node: string, machine: string, opts: { fresh?: boolean } = {}): Promise<FilesRead<VolumesAnswer> & { trouble?: FilesTrouble }> {
-      if (older(node) && !(opts.fresh && olderHub !== wire.line())) {
-        const home = await homeFallback(node, machine);
-        // An older hub falls back without a word; an older machine says again that it needs an update.
-        return home.ok && olderHub !== wire.line() ? { ...home, trouble: olderMachineTrouble(machine, "root") } : home;
-      }
-      try {
-        const answer = await wire.read<VolumesAnswer>("files.volumes", { node, ...(opts.fresh ? { fresh: true } : {}) });
-        olderMachine.delete(node);
-        const typed: VolumesAnswer = { ...answer, volumes: (answer.volumes ?? []) as Volume[] };
-        kept.set(node, typed);
-        return { ok: true, answer: typed };
-      } catch (err) {
-        const trouble = refused(err, node, machine, "root");
-        if (!trouble.fallback) return { ok: false, trouble };
-        const home = await homeFallback(node, machine);
-        // An older hub falls back without a word; an older machine says it needs an update beside its Home.
-        return home.ok ? { ...home, ...(trouble.kind === "older_machine" ? { trouble } : {}) } : home;
-      }
-    },
-
-    /** The last volumes list `node` answered, for naming a drive a read names by id alone. */
-    kept(node: string): VolumesAnswer | undefined {
-      return kept.get(node);
-    },
-
-    /**
-     * Go to file: `files.find`, numbered, so only the latest request's answer comes back (an older one resolves to
-     * `null`, to be dropped). On a hub or machine without it, a typed path only. An empty query warms the index.
-     */
-    async find(node: string, machine: string, ask: { query: string; volume?: string | null; hidden?: boolean; fresh?: boolean; home?: string }): Promise<FilesRead<FindAnswer> | null> {
-      const n = finds.next();
-      const query = ask.query.trim();
-      const late = <T>(v: T): T | null => (finds.isLatest(n) ? v : null);
-      const typed = async (): Promise<FilesRead<FindAnswer>> => {
-        if (!isJumpQuery(query)) return { ok: true, answer: typedJump(query, ask.home ?? "", {}) };
-        const path = query;
-        let folder: Record<string, unknown> | null = null;
-        let file: Record<string, unknown> | null = null;
-        // A refusal of the read itself (not a node's answer that the path is not there) is logged when it gets the
-        // failure line; this device or the machine being away is said as such, never "Nothing at that path".
-        const away: { trouble: FilesTrouble | null } = { trouble: null };
-        const refuse = (err: unknown) => {
-          const trouble = fallbackTrouble(said(err), machine, "goto");
-          if (trouble.kind === "offline") away.trouble = trouble;
-          return { error: said(err) };
-        };
-        try {
-          folder = (await wire.files({ what: "folder", node, path, limit: 1 })).page;
-        } catch (err) {
-          folder = refuse(err);
-        }
-        if (away.trouble) return { ok: false, trouble: away.trouble };
-        if (!folder || text(folder.error)) {
-          try {
-            file = (await wire.files({ what: "file", node, path, offset: 0, length: 1 })).piece;
-          } catch (err) {
-            file = refuse(err);
-          }
-        }
-        if (away.trouble) return { ok: false, trouble: away.trouble };
-        const gone = text(file?.error) && !readFailureOf(file) && !readFailureOf(folder) ? filesTrouble(text(file?.error), machine, "goto") : null;
-        if (gone && gone.kind === "offline") return { ok: false, trouble: gone };
-        return {
-          ok: true,
-          answer: typedJump(query, ask.home ?? "", {
-            folder: folder ? { path: text(folder.path), error: text(folder.error) || null, failure: readFailureOf(folder) } : null,
-            file: file ? { path: text(file.path), size: Number(file.size) || 0, error: text(file.error) || null, failure: readFailureOf(file) } : null,
-          }),
-        };
-      };
-      // As with the volumes: Try again asks an older machine again, never a hub already known to lack the read.
-      if (older(node) && !(ask.fresh && olderHub !== wire.line())) return late(await typed());
-      try {
-        const answer = await wire.read<FindAnswer>("files.find", {
-          node,
-          query,
-          ...(ask.volume ? { volume: ask.volume } : {}),
-          ...(ask.hidden ? { include_hidden: true } : {}),
-          ...(ask.fresh ? { fresh: true } : {}),
-          limit: FIND_LIMIT,
-        });
-        olderMachine.delete(node);
-        return late({ ok: true, answer: { ...answer, hits: answer.hits ?? [], volumes_indexed: answer.volumes_indexed ?? [], path_jump: answer.path_jump ?? null } });
-      } catch (err) {
-        const trouble = refused(err, node, machine, "goto");
-        if (!trouble.fallback) return late({ ok: false, trouble });
-        return late(await typed());
-      }
-    },
-
-    /** The root's "Recent" and Go to file's empty field. `null` where the hub or machine has none: "Recent" is left out. */
-    async recent(node: string, machine: string): Promise<FilesRead<RecentAnswer> | null> {
-      if (older(node)) return null;
-      try {
-        const answer = await wire.read<RecentAnswer>("files.recent", { node, scope: "all", limit: RECENT_LIMIT });
-        return { ok: true, answer: { node: answer.node ?? node, threads: answer.threads ?? [], files: answer.files ?? [] } };
-      } catch (err) {
-        const trouble = refused(err, node, machine, "recent");
-        return trouble.fallback ? null : { ok: false, trouble };
-      }
-    },
-  };
-}
-
-/** The Files reads over this device's line to the hub. */
-export const filesOnNode = filesReads({
-  read: <T,>(name: string, args: Record<string, unknown>) => read<T>(name, args),
-  files: (ask) => the().files(ask as never) as Promise<{ page: Record<string, unknown> | null; piece: Record<string, unknown> | null }>,
-  line: () => untrack(link),
-  log: (message) => console.warn(message),
-});
 
 // ------------------------------------------------------------------ The lineage read and computer use's live frames
 

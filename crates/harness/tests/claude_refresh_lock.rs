@@ -67,6 +67,17 @@ async fn a_probe_is_retired_only_once_no_login_refresh_is_in_flight() {
 /// own environment, so it shares nothing with the probe test's.
 #[tokio::test]
 async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
+    torn_down_once_no_refresh_is_in_flight(false).await;
+}
+
+/// So it is where its home's settings name that dir, over its environment's:
+/// the CLI goes by them, and refreshes there.
+#[tokio::test]
+async fn a_run_waits_out_a_refresh_in_the_dir_its_settings_name() {
+    torn_down_once_no_refresh_is_in_flight(true).await;
+}
+
+async fn torn_down_once_no_refresh_is_in_flight(by_settings: bool) {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("run-config");
     std::fs::create_dir_all(&config).unwrap();
@@ -76,6 +87,17 @@ async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
     let events = dir.path().join("events");
     let [held, _] = refresh_lock::lock_paths(&config);
     std::fs::create_dir(&held).unwrap();
+    const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+    let at = |dir: &std::path::Path| dir.display().to_string();
+    let env = if by_settings {
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let settings = serde_json::json!({ "env": { SIGN_IN: config } });
+        std::fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+        [("CLAUDE_CONFIG_DIR", at(&home)), (SIGN_IN, at(&home))].to_vec()
+    } else {
+        vec![(SIGN_IN, at(&config))]
+    };
 
     let request = RunRequest {
         prompt: "hello".into(),
@@ -94,11 +116,10 @@ async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
         worktree: None,
         mcp: None,
         bare_system_prompt: None,
-        env: [(
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR".to_owned(),
-            config.display().to_string(),
-        )]
-        .into(),
+        env: env
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
         extra_mcp: Vec::new(),
     };
     let (_steer, steering) = tokio::sync::mpsc::channel(1);

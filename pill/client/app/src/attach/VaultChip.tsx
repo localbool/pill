@@ -5,6 +5,8 @@ import type { JSX } from "@solidjs/web";
 import { asJump, go, settingsAt } from "../route";
 import { Ic } from "../ui";
 import { KIND_ICON, useVaultKind } from "../settings/vaultParts";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export function VaultChip(props: { name: string; label: string }): JSX.Element {
   const kind = useVaultKind(() => props.name);
@@ -14,7 +16,7 @@ export function VaultChip(props: { name: string; label: string }): JSX.Element {
       class="ech"
       data-vault={props.name}
       title={props.name === props.label ? undefined : props.name}
-      aria-label={`${props.label}, vault item`}
+      aria-label={t("thread.attach.vaultItem", { name: props.label })}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -1010,6 +1010,91 @@ fn a_sealed_threads_folder_is_read_as_if_it_were_not_there() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An agent's listing held to its places ([`list_in_walled`]): in the folder
+/// its node gave it, or a place it may read, dot folders and a build's own
+/// named like the rest, links as links; nothing outside those places, no
+/// folder that holds secrets, no sealed thread's and nothing of Pill's own.
+#[test]
+fn a_held_listing_names_dot_folders_and_never_leaves_its_places() {
+    let (data, root) = walled_state("walls-held-list");
+    let own = data.join("threads").join(WALL_OPEN);
+    for made in [".cloudflare/output/v1/config.json", "dist/app.js", "node_modules/x/i.js", ".ssh/id_ed25519"] {
+        std::fs::create_dir_all(own.join(made).parent().unwrap()).unwrap();
+        std::fs::write(own.join(made), "x").unwrap();
+    }
+    std::fs::write(own.join("empty"), "").unwrap();
+    let walls = Walls::of(&data, &[WALL_OPEN.to_owned()]);
+    let list_from = |path: &Path, within: &[&Path], own: Option<&Path>, after: Option<&str>, limit: Option<u32>| {
+        let order = ListFolder { id: "l".into(), path: text(path), within: within.iter().map(|place| text(place)).collect(), after: after.map(str::to_owned), limit, ..ListFolder::default() };
+        list_in_walled(&order, own, Some(&data.join("threads")), Some(&walls))
+    };
+    let names = |page: &FolderPage| page.entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+    let page = list_from(&own, &[], Some(&own), None, None);
+    assert_eq!((page.error.as_deref(), names(&page)), (None, [".cloudflare", "dist", "empty", "node_modules", "notes.txt"].map(str::to_owned).to_vec()), "every entry but the one that holds secrets");
+    assert!(page.withheld, "and says one was left out, never which: {page:?}");
+    let first = list_from(&own, &[], Some(&own), None, Some(2));
+    assert_eq!((names(&first).len(), first.after.as_deref()), (2, Some("dist")));
+    assert_eq!(names(&list_from(&own, &[], Some(&own), Some("dist"), None)), ["empty", "node_modules", "notes.txt"]);
+    let deep = list_from(&own.join(".cloudflare/output/v1"), &[], Some(&own), None, None);
+    assert_eq!((names(&deep), deep.entries[0].kind, deep.entries[0].size), (vec!["config.json".to_owned()], FileKind::File, 1));
+
+    // Outside its places, whoever it lets see what.
+    let elsewhere = root.join("elsewhere");
+    for (path, within, own) in [(elsewhere.as_path(), &[][..], Some(own.as_path())), (own.as_path(), &[elsewhere.as_path()][..], None), (data.as_path(), &[elsewhere.as_path()][..], Some(own.as_path()))] {
+        assert!(list_from(path, within, own, None, None).error.is_some(), "{}", path.display());
+    }
+    assert_eq!(names(&list_from(&elsewhere, &[&elsewhere], Some(&own), None, None)), ["plain.txt"]);
+    assert!(list_from(&own.join(".ssh"), &[], Some(&own), None, None).error.is_some(), "a folder of keys");
+    assert!(list_from(&own.join("notes.txt"), &[], Some(&own), None, None).error.is_some(), "a file is no folder");
+    // Pill's own data and a sealed thread's, though a place would hold them.
+    for walled in [data.join("threads").join(WALL_SEALED), data.clone()] {
+        let page = list_from(&walled, &[&root], None, None, None);
+        assert!(page.entries.is_empty() && page.error.is_some(), "{}: {page:?}", walled.display());
+    }
+    assert!(!names(&list_from(&root, &[&root], None, None, None)).contains(&"data".to_owned()), "nor named beside the rest");
+
+    // A link is named as one, wherever it leads, and never listed through to
+    // a place it may not read.
+    #[cfg(unix)]
+    {
+        for (link, to) in [("out", elsewhere.clone()), ("sealed", data.join("threads").join(WALL_SEALED)), ("record", data.join("node.sqlite3"))] {
+            std::os::unix::fs::symlink(&to, own.join("dist").join(link)).unwrap();
+            let page = list_from(&own.join("dist"), &[], Some(&own), None, None);
+            assert_eq!(page.entries.iter().find(|entry| entry.name == link).map(|entry| entry.kind), Some(FileKind::Link), "{link}: {page:?}");
+            assert!(list_from(&own.join("dist").join(link), &[], Some(&own), None, None).error.is_some(), "{link}");
+        }
+        // A record file by another name is left out by what it really is.
+        std::fs::hard_link(data.join("node.sqlite3"), own.join("dist/copy.bin")).unwrap();
+        assert!(!names(&list_from(&own.join("dist"), &[], Some(&own), None, None)).contains(&"copy.bin".to_owned()));
+    }
+    // Pill's own data and a sealed thread's are never told of, not even that
+    // something was left out: beside the rest, or a link or a hard link.
+    for (folder, own) in [(root.as_path(), None), (own.join("dist").as_path(), Some(own.as_path()))] {
+        let page = list_from(folder, &[&root], own, None, None);
+        assert!(page.error.is_none() && !page.withheld, "{}: {page:?}", folder.display());
+    }
+    // One of both kinds: only the secret is told of.
+    std::fs::write(root.join(".npmrc"), "x").unwrap();
+    assert!(list_from(&root, &[&root], None, None, None).withheld);
+    std::fs::remove_file(root.join(".npmrc")).unwrap();
+    // On whichever page it falls, a page before it says nothing of it.
+    let paged = root.join("paged");
+    std::fs::create_dir_all(&paged).unwrap();
+    for name in ["+a", "+b", "+c", ".npmrc", "z"] {
+        std::fs::write(paged.join(name), "x").unwrap();
+    }
+    let (first, last) = (list_from(&paged, &[&root], None, None, Some(1)), list_from(&paged, &[&root], None, Some("+b"), None));
+    assert!(!first.withheld && first.after.as_deref() == Some("+a"), "{first:?}");
+    assert!(last.withheld && names(&last) == ["+c", "z"] && !format!("{last:?}").contains("npmrc"), "never its name: {last:?}");
+    let gone = list_from(&root.join("missing"), &[&root], None, None, None);
+    assert!(gone.error.is_some() && !gone.withheld);
+
+    // Held to no walls: as a listing by its places always was.
+    let order = ListFolder { id: "l".into(), path: text(&elsewhere), within: vec![text(&elsewhere)], ..ListFolder::default() };
+    assert_eq!(list_in_walled(&order, None, None, None).entries, list_in(&order, None).entries);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A harness's home in a thread's own folder, a sign-in of the node's linked
 /// into it by a hard link as Windows has it: an agent that sees the thread
 /// never reads, lists, searches or writes there, by any name for it; the

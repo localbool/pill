@@ -11,9 +11,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 import { SRC, labServer } from "./cua-lab.mjs";
 
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A file's source without its comments. */
 const code = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -82,7 +83,7 @@ test("the words: the title names another machine, never this computer; red only 
   for (const p of ["unknown", "offline", "off", "checking", "no_driver", "needs", "restart", "ready"]) assert.equal(A.phaseHead(p, "Mac Studio", false).fault, undefined, p);
   assert.equal(A.phaseLine("ready", "Mac Studio"), "The agent can use the screen now", "never the button's own words (V-P2-2)");
   assert.equal(A.phaseLine("restart", "Mac Studio"), "", "said once, beside its button");
-  assert.equal(A.RESTART_LINE, "Restart computer use to apply the new access");
+  assert.equal(A.RESTART_LINE(), "Restart computer use to apply the new access");
   assert.equal(A.CUA_ACT.restart, "Restart computer use");
   assert.equal(A.CUA_ACT.restarting, "Restarting");
   assert.equal(A.CUA_ACT.settings, "Computer use settings");
@@ -92,10 +93,10 @@ test("the words: none says Node or Needs you, none has a mid-dot or a full stop 
   const all = [
     ...["unknown", "offline", "off", "checking", "no_driver", "restart", "driver_error", "needs", "ready"].flatMap((p) => [A.phaseHead(p, "Mac Studio", false).title, A.phaseLine(p, "Mac Studio")]),
     ...Object.values(A.CUA_ACT),
-    A.RESTART_LINE,
-    A.ASKED_LINE,
-    A.DRIVER_FALLBACK,
-    RA.CUA_ROW,
+    A.RESTART_LINE(),
+    A.ASKED_LINE(),
+    A.DRIVER_FALLBACK(),
+    RA.CUA_ROW(),
     RA.cuaRowWords("Mac Studio"),
   ].filter(Boolean);
   for (const w of all) {
@@ -306,13 +307,13 @@ test("the ask: drawn by its own part on the card and on the page, never through 
 test("the ask's row: a laptop and Computer use on its Machine where the answer would be, never a tick (C-P2-7)", () => {
   const ask = F.cuaAsk("open");
   const r = RA.rowAnswer(ask, () => ({}));
-  assert.deepEqual(r, { ok: false, why: RA.CUA_ROW });
-  assert.equal(RA.CUA_ROW, "Computer use");
+  assert.deepEqual(r, { ok: false, why: RA.CUA_ROW() });
+  assert.equal(RA.CUA_ROW(), "Computer use");
   assert.equal(RA.cuaRowWords("Mac Studio"), "Computer use on Mac Studio");
   assert.equal(RA.cuaRowWords(""), "Computer use", "a machine not read yet");
   assert.equal(A.askMachineNode(ask), F.CUA_NODE);
   const ny = code("asks/NeedsYou.tsx");
-  assert.match(ny, /if \(r && !r\.ok && r\.why === CUA_ROW\)\s*return \(\s*<>\s*<Ic i="i-laptop" class="ic s akr-key" \/>\s*\{cuaRowWords\(str\(cuaMachine\(\)\?\.name\)\)\}/);
+  assert.match(ny, /if \(r && !r\.ok && r\.why === CUA_ROW\(\)\)\s*return \(\s*<>\s*<Ic i="i-laptop" class="ic s akr-key" \/>\s*\{cuaRowWords\(str\(cuaMachine\(\)\?\.name\)\)\}/);
 });
 
 test("Accept all and a drag across ticks pass over computer use, as the record does (`outside_or_deleting`)", () => {

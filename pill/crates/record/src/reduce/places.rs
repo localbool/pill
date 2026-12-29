@@ -180,10 +180,12 @@ pub(crate) fn turn_off_hub(ctx: &mut Ctx) -> R<Output> {
     set_hub_state(ctx, HubState::Off)
 }
 
-/// What the hub found at start. A hub that was turned off runs again.
-pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> {
-    // Each time the hub starts: a project made before every project had
-    // its fixed rules page is given one.
+/// What an earlier hub left in the record, put right each time the hub
+/// starts: how many rows changed. It reads whole tables and the jobs'
+/// events, so it is a start's alone, never a refresh's on a hub at work.
+fn put_right_at_start(ctx: &mut Ctx) -> R<usize> {
+    // A project made before every project had its fixed rules page is given
+    // one.
     let seeded = super::wiki::seed_missing_rules(ctx)?;
     // An account an older record kept as held by a node is the hub's now:
     // one with no credential here needs signing in again, and says so.
@@ -219,6 +221,14 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
     // And one an earlier hub's enrichment wrote onto a subwiki entry by a
     // sibling entry or a page elsewhere (a film's page by another film's).
     crate::curated::clear_cross_entry_edges(ctx.conn)?;
+    Ok(seeded)
+}
+
+/// What the hub found at start, or when it was asked to look again
+/// ([`ConnectionFound::refresh`]). A hub that was turned off runs again at
+/// its start.
+pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> {
+    let seeded = if a.refresh { 0 } else { put_right_at_start(ctx)? };
     let mut row = workspace(ctx)?;
     let before = (row.hub_host.clone(), row.connection.clone(), row.hub_state);
     if let Some(host) = a.host.clone().filter(|h| !h.name.trim().is_empty()) {
@@ -253,7 +263,7 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
         relay_hub_key(key)?;
         row.connection.relay.hub_key = Some(key.to_owned());
     }
-    if row.hub_state == HubState::Off {
+    if row.hub_state == HubState::Off && !a.refresh {
         row.hub_state = HubState::Running;
     }
     if (row.hub_host.clone(), row.connection.clone(), row.hub_state) == before {
@@ -313,7 +323,7 @@ pub(crate) fn set_connection(ctx: &mut Ctx, a: &SetConnection) -> R<Output> {
         return skipped("it is that already");
     }
     ctx.put(&mut row)?;
-    ctx.emit(EventKind::ConnectionSet, ctx::row_ref(&row), json!({ "connection": row.connection }));
+    ctx.emit_shown(EventKind::ConnectionSet, ctx::row_ref(&row), json!({ "connection": row.connection }));
     Ok(Output::Done)
 }
 
@@ -462,7 +472,7 @@ fn make_enrollment_for(ctx: &mut Ctx, kind: EnrollKind, digest: &str, multi: boo
     prune(&mut row, ctx.now);
     row.enrollments.push(e.clone());
     ctx.put(&mut row)?;
-    ctx.emit(
+    ctx.emit_shown(
         EventKind::EnrollmentMade,
         ctx::row_ref(&row),
         json!({ "enrollment": e.id, "for": kind, "multi": multi, "expires_at": e.expires_at, "max_uses": max_uses, "agent_managed": e.agent_managed.as_ref().map(|m| json!({ "integration_id": m.integration_id, "label": m.label, "project": m.owner_project, "thread": m.owner_thread, "transport": m.transport })) }),
@@ -526,7 +536,7 @@ pub(crate) fn device_pair_link(ctx: &mut Ctx, a: &DevicePairLink) -> R<Output> {
         if let Some(e) = replaced.filter(|e| e.usable(now).is_ok() && !held) {
             e.revoked = true;
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::EnrollmentRevoked, ctx::row_ref(&row), json!({ "enrollment": old, "why": "a new link took its place" }));
+            ctx.emit_shown(EventKind::EnrollmentRevoked, ctx::row_ref(&row), json!({ "enrollment": old, "why": "a new link took its place" }));
         }
     }
     let e = make_enrollment(ctx, EnrollKind::Device, &a.digest, false, JOIN_TOKEN_MS, None, Some(via))?;
@@ -981,7 +991,7 @@ pub(crate) fn device_joined(ctx: &mut Ctx, a: &DeviceJoined) -> R<Output> {
         return invalid("this pairing link has no member to pair the device to");
     };
     let about = super::pairing::About { os: &a.os, client: &a.client };
-    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about)?;
+    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about, None)?;
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&row), json!({ "name": row.name }));
     Ok(super::created(&row))
 }
@@ -1109,9 +1119,9 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     held.device = Some(id.clone());
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about)?;
-    ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
-    ctx.emit(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
+    ctx.emit_shown(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
+    ctx.emit_shown(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
     Ok(super::created(&device))
 }
 
@@ -1151,7 +1161,7 @@ pub(crate) fn deny_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     let Some((row, request)) = close_request(ctx, &a.request, PairingState::Denied, Some(member.clone()))? else {
         return skipped("it was answered already");
     };
-    ctx.emit(EventKind::PairingDenied, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": request.enrollment, "by": member }));
+    ctx.emit_shown(EventKind::PairingDenied, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": request.enrollment, "by": member }));
     Ok(Output::Done)
 }
 
@@ -1185,7 +1195,7 @@ fn revoke_joined(ctx: &mut Ctx, joined: &[String]) -> R<()> {
     Ok(())
 }
 
-fn is_owner(ctx: &Ctx, member: &MemberId) -> R<bool> {
+pub(super) fn is_owner(ctx: &Ctx, member: &MemberId) -> R<bool> {
     Ok(ctx.get::<Member>(member.as_str())?.is_some_and(|m| m.role == MemberRole::Owner && !m.revoked))
 }
 
@@ -1227,7 +1237,7 @@ fn review_approved(ctx: &mut Ctx, mut row: Workspace, enrollment: EnrollmentId, 
     row.pairing_requests.push(request.clone());
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about)?;
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
     ctx.emit(EventKind::PairingRequested, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": enrollment, "name": request.name, "os": request.os, "client": request.client, "expires_at": request.expires_at, "review": true }));
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id, "review": true }));
     ctx.emit(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member, "review": true }));
@@ -1369,14 +1379,17 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
     // Where its threads' own folders are, as it says now: one it no longer
     // says, or one not taken, is none.
     let threads_dir = a.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok);
+    // Its home folder, the same way.
+    let home = a.home.as_deref().and_then(pill_proto::home_ok);
     // A machine that joined by a token is given its place once it has said
     // it is no provider's sandbox, unless it is the hub's own machine.
     let local = workspace(ctx)?.local_node;
     let place_now = !row.placed && !row.revoked && sandbox.is_none() && row.agent_managed.is_none() && local.as_ref() != Some(&row.id);
-    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && threads_dir == row.threads_dir && !place_now {
+    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && threads_dir == row.threads_dir && home == row.home && !place_now {
         return skipped("it is that already");
     }
     row.threads_dir = threads_dir;
+    row.home = home;
     let fitted = vm != row.vm;
     row.vm = vm;
     if !os.is_empty() {
@@ -1399,8 +1412,10 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
         super::pairing::fit_node_place(ctx, &row, was)?;
     }
     // A provider's sandbox is no machine of its own: no place of its own.
-    // One still in use is switched off and let go of the sandbox.
+    // One still in use is switched off and let go of the sandbox. No device
+    // runs on it either: one linked before it said so stands alone again.
     if became_sandbox {
+        super::pairing::each_linked_device(ctx, &row.id, |device| device.node = None)?;
         let standing = super::pairing::drop_node_place(ctx, &row.id, None)?;
         super::pairing::switch_off_places(ctx, standing, true)?;
     }

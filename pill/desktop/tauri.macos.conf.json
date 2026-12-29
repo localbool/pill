@@ -8,7 +8,6 @@
       "frameworks": ["lib/libkrun.1.dylib"],
       "files": {
         "Helpers/cua-driver": "cua/cua-driver",
-        "Helpers/cua-cursor-theme": "cua/cua-cursor-theme",
         "Resources/LICENSE-cua-driver": "../packaging/cua-driver.LICENSE",
         "Resources/THIRD_PARTY_NOTICES-cua-driver.md": "../packaging/cua-driver.THIRD_PARTY_NOTICES.md",
         "Resources/LICENSE": "../../LICENSE",

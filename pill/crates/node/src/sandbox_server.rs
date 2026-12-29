@@ -669,11 +669,43 @@ pub struct HarnessInstalls {
     locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// A place in line for a harness's installs ([`HarnessInstalls::line_up`]),
+/// given up when it is dropped.
+pub struct InstallPlace {
+    /// Whether another install was ahead of it, which may have put the
+    /// harness there.
+    pub waited: bool,
+    /// Its turn: the lock, held until the guard is dropped.
+    pub turn: futures::future::BoxFuture<'static, tokio::sync::OwnedMutexGuard<()>>,
+}
+
 impl HarnessInstalls {
     /// The lock of `harness`'s installs.
     pub fn of(&self, harness: &str) -> Arc<tokio::sync::Mutex<()>> {
         let id = pill_proto::api::harness_id(harness);
         self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().clone()
+    }
+
+    /// A place in line for `harness`'s lock, taken by the time this
+    /// returns: those lined up one after another have their turns in that
+    /// order, whichever is awaited first.
+    pub fn line_up(&self, harness: &str) -> InstallPlace {
+        let lock = self.of(harness);
+        if let Ok(one) = lock.clone().try_lock_owned() {
+            return InstallPlace { waited: false, turn: Box::pin(std::future::ready(one)) };
+        }
+        // The lock gives a place at the first poll, so it is polled here.
+        // Unconstrained: a task whose budget is spent would be told to come
+        // back later, with no place given. No waker yet: whoever awaits the
+        // turn gives its own, and finds one that came before then.
+        let mut turn: futures::future::BoxFuture<'static, _> = Box::pin(tokio::task::unconstrained(lock.lock_owned()));
+        let first = turn.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        match first {
+            // Let go since it was tried: whoever held it may still have
+            // installed the harness.
+            std::task::Poll::Ready(one) => InstallPlace { waited: true, turn: Box::pin(std::future::ready(one)) },
+            std::task::Poll::Pending => InstallPlace { waited: true, turn },
+        }
     }
 
     /// Install `harness` with `install` unless `installed` says it is
@@ -875,6 +907,8 @@ pub fn install_harness_cli(args: impl IntoIterator<Item = String>) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
+
     use super::*;
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1088,6 +1122,46 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
+    /// Places in line are had in the order they were taken, though the last
+    /// is awaited first and the task that took them had no budget left.
+    #[tokio::test]
+    async fn places_in_line_are_had_in_the_order_they_were_taken() {
+        let installs = HarnessInstalls::default();
+        let first = installs.line_up("codex");
+        assert!(!first.waited);
+        let first = first.turn.await;
+        std::future::poll_fn(|cx| {
+            while std::pin::pin!(tokio::task::coop::consume_budget()).poll(cx).is_ready() {}
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(!tokio::task::coop::has_budget_remaining());
+        let places: Vec<_> = (0..4).map(|n| (n, installs.line_up("codex"))).collect();
+        assert!(installs.line_up("pi").turn.now_or_never().is_some(), "another harness's line is its own");
+        let had = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for (n, place) in places.into_iter().rev() {
+            assert!(place.waited);
+            let had = had.clone();
+            tasks.push(tokio::spawn(async move {
+                let _one = place.turn.await;
+                had.lock().unwrap().push(n);
+                tokio::task::yield_now().await;
+            }));
+            // Awaited, and waiting, before the one taken ahead of it.
+            tokio::task::yield_now().await;
+        }
+        // One given up holds up nobody behind it.
+        drop(installs.line_up("codex"));
+        let last = installs.line_up("codex");
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(5), last.turn).await.expect("the last has its turn");
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(*had.lock().unwrap(), [0, 1, 2, 3]);
+    }
+
     /// Another harness's install never waits for this one's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn each_harness_installs_apart() {
@@ -1137,7 +1211,7 @@ mod tests {
         // Each why in the member's words: an account harness with no grant from Pill is told how to get one.
         assert_eq!(
             sandbox_refusal(&settings, "claude-code", Some(&TurnAuth::Account { grant: None }), false).unwrap(),
-            "Claude Code can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
+            "Claude can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
         );
         // One added later whose settings never route it through Pill, with
         // no account kind: it runs only where it is signed in, and is never
@@ -1156,7 +1230,7 @@ mod tests {
         let unrouted = Settings { harnesses: vec![unrouted], ..Settings::default() };
         assert_eq!(
             sandbox_refusal(&unrouted, "codex", Some(&TurnAuth::Api), false).unwrap(),
-            "Codex can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router."
+            "ChatGPT can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router."
         );
         // A harness the hub sent no settings for (a stand-in, the engine's own) is left to run.
         assert_eq!(sandbox_refusal(&settings, "mock", Some(&TurnAuth::Api), false), None);
@@ -1164,7 +1238,7 @@ mod tests {
         // from before its API route) is refused, saying why.
         let bare = Settings { harnesses: vec![HarnessSettings { harness: "muse".into(), ..HarnessSettings::default() }], ..Settings::default() };
         let why = sandbox_refusal(&bare, "muse", Some(&TurnAuth::Api), false).expect("no settings name the gateway");
-        assert_eq!(why, "Muse Code can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router.");
+        assert_eq!(why, "Muse can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router.");
         assert!(!why.contains('`'), "no raw names: {why}");
         // One added later whose settings point it at the gateway runs.
         let mut added = shipped("muse");

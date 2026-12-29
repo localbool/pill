@@ -139,7 +139,33 @@ fn total_ram_bytes() -> Option<u64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn total_ram_bytes() -> Option<u64> {
+    /// Win32's `MEMORYSTATUSEX`, whole, as the call fills it.
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    }
+    let mut status = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, ..Default::default() };
+    // SAFETY: a live struct of the size its `length` says, written only during the call.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.total_phys)
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 fn total_ram_bytes() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb: u64 = text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
@@ -706,8 +732,13 @@ mod tests {
         assert!(big.check().is_ok() && big.fits(None).is_ok());
         assert!(VmSettings { max_vms: 0, ..VmSettings::default() }.check().unwrap_err().contains("max_vms"));
         assert!(VmSettings { cpus: 65, ..VmSettings::default() }.check().unwrap_err().contains("cpus"));
-        let here = HostCapacity::of_this_machine();
-        assert!(here.is_none_or(|h| h.total_ram_mb > 0 && h.total_cpus > 0));
+    }
+
+    /// macOS, Linux and Windows each say what they have.
+    #[test]
+    fn this_machine_says_its_memory_and_cpus() {
+        let here = HostCapacity::of_this_machine().expect("this machine's memory and CPUs");
+        assert!(here.total_ram_mb > 0 && here.total_cpus > 0, "{here:?}");
     }
 
     #[test]

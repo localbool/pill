@@ -75,7 +75,7 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     assert_eq!((version, created), (1, true));
     let made = page(&w, &id);
     assert_eq!(made.project.as_ref(), Some(&launch));
-    assert_eq!((made.status, made.layout, made.kit_version), (SidebarPageStatus::Pinned, SidebarPageLayout::Wide, SIDEBAR_PAGE_KIT_VERSION));
+    assert_eq!((made.status, made.layout, made.kit_version), (SidebarPageStatus::Pinned, SidebarPageLayout::Wide, SIDEBAR_PAGE_KIT_LEAST));
     assert_eq!(made.created_by_thread.as_ref(), Some(&worker));
     assert_eq!(made.versions.len(), 1);
     assert!(events_of(&first.events, EventKind::SidebarPagePublished).len() == 1);
@@ -129,6 +129,83 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     ] {
         assert!(matches!(w.refused(me.clone(), Command::SidebarPageUpsert(bad.clone())), Rejected::Invalid { .. }), "{bad:?}");
     }
+}
+
+/// A View is stamped with the kit it needs, never the newest: each version
+/// keeps its own, and a revert takes the version's back.
+#[test]
+fn a_sidebar_page_version_keeps_the_kit_it_needs_and_a_revert_takes_its_own() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds the board");
+    let me = World::agent(&worker);
+    let up = |bundle: u64, kit: Option<u32>| Command::SidebarPageUpsert(SidebarPageUpsert { kit, ..publish(Some(&launch), "board", bundle) });
+    let id = page_of(&w.ok(me.clone(), up(1, None))).0;
+    let kits = |w: &World| {
+        let now = page(w, &id);
+        (now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>())
+    };
+    assert_eq!(kits(&w), (2, vec![Some(2)]), "nobody said: the least");
+    w.ok(me.clone(), up(2, Some(3)));
+    assert_eq!(kits(&w), (3, vec![Some(2), Some(3)]));
+    w.ok(me.clone(), up(3, Some(2)));
+    assert_eq!(kits(&w), (2, vec![Some(2), Some(3), Some(2)]));
+    // Back to each: its own kit, whatever the live one's.
+    let back = |version: u32| Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(version) });
+    w.ok(me.clone(), back(2));
+    assert_eq!(kits(&w), (3, vec![Some(2), Some(3), Some(2), Some(3)]));
+    w.ok(me.clone(), back(1));
+    assert_eq!(kits(&w), (2, vec![Some(2), Some(3), Some(2), Some(3), Some(2)]));
+    // The bundle it has, with other slots: a kit read before the live
+    // version was published never lowers the live one's.
+    w.ok(me.clone(), back(2));
+    let slot = ViewContractSlot { slot: "rows".into(), contract: "finance.transactions@1".into(), mode: Default::default(), optional: false, fallback: None };
+    w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { kit: Some(2), bundle_sha256: String::new(), contracts: Some(vec![slot]), ..publish(Some(&launch), "board", 2) }));
+    let now = page(&w, &id);
+    assert_eq!((now.version, now.bundle_sha256.clone(), now.kit_version), (7, blob(2), 3));
+    // Told again under its id, with the kit the hub reads by then: the first
+    // answer, and nothing written.
+    let told = |kit| Envelope::new("told-again", me.clone(), up(8, kit));
+    let first = w.store.apply(&told(None), w.now).unwrap();
+    let again = w.store.apply(&told(Some(3)), w.now).unwrap();
+    assert_eq!((again.replayed, page_of(&again)), (true, page_of(&first)));
+    let now = page(&w, &id);
+    assert_eq!((now.version, now.kit_version), (8, 2));
+    // A kit this build does not know is no kit.
+    for bad in [0, 1, 4] {
+        let why = w.refused(me.clone(), up(9, Some(bad)));
+        assert!(matches!(&why, Rejected::Invalid { reason } if reason.contains("`kit` is 2 to 3")), "{why:?}");
+    }
+    assert_eq!(page(&w, &id), now);
+}
+
+/// A version kept before versions said their kit reads as it was, and
+/// brought back is kit 2's.
+#[test]
+fn a_sidebar_page_version_from_before_kits_were_kept_is_brought_back_at_the_least() {
+    let (mut w, path) = on_disk("page-kits");
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds the board");
+    let me = World::agent(&worker);
+    let id = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "board", 1)))).0;
+    w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { kit: Some(3), ..publish(Some(&launch), "board", 2) }));
+    // The row as a build from before wrote it: kit 1, its versions saying none.
+    let mut row = serde_json::to_value(page(&w, &id)).unwrap();
+    row["kit_version"] = json!(1);
+    for version in row["versions"].as_array_mut().unwrap() {
+        version.as_object_mut().unwrap().remove("kit_version");
+    }
+    let before: SidebarPage = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!((before.kit_version, before.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (1, vec![None, None]));
+    assert_eq!(serde_json::to_value(&before).unwrap(), row, "written again as it was");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE r_sidebar_page SET body = ?1 WHERE id = ?2", rusqlite::params![row.to_string(), id.as_str()]).unwrap();
+    drop(conn);
+    assert_eq!(page(&w, &id), before);
+
+    w.ok(me.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
+    let now = page(&w, &id);
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![None, None, Some(2)]));
 }
 
 /// `expected_version` is compared with the View `page` names, or the publish
@@ -789,7 +866,7 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
     let node = pair(&mut w, owner.clone(), "Studio", 1);
     let provider = cloud(&mut w);
     let boxed = pair(&mut w, owner, "bt-1f2e", 2);
-    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None, home: None })).unwrap();
     let launch = w.project("Spring launch");
     let thread = w.thread(Some(&launch), "On the sandbox's node");
     turn_on(&mut w, &thread, Some(&boxed), None);
@@ -802,7 +879,7 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
 /// A node a sandbox of `provider` runs, joined as the hub reports it.
 fn sandbox_node(w: &mut World, name: &str, key: u64, provider: &SandboxProviderId) -> NodeId {
     let node = pair(w, w.member(), name, key);
-    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None, home: None })).unwrap();
     node
 }
 
@@ -1263,6 +1340,45 @@ fn a_helpers_helper_approves_in_a_sandbox_only_while_each_it_helps_is_there() {
         let under = helper_runs(&mut w, &middle, None, None);
         for helper in [&middle, &under] {
             assert_eq!(approved_on(&mut w, &launch, helper, &[&first, &machine], &mut closure), [true, false], "placed there, whom it helps {case}");
+        }
+    }
+}
+
+/// Placed there by the hub in the very turn it was asked for in, it approves
+/// there only where no thread further up is in an Isolated VM: one between that
+/// names no VM itself is looked past.
+#[test]
+fn a_helpers_helper_placed_in_a_sandbox_approves_nothing_there_under_an_isolated_vm() {
+    for in_vm in [false, true] {
+        let mut w = World::new();
+        let owner = w.member();
+        let machine = pair(&mut w, owner, "Studio", 1);
+        let provider = cloud(&mut w);
+        let first = sandbox_node(&mut w, "bt-1f2e", 2, &provider);
+        let launch = w.project("Spring launch");
+        // Made while none is in a VM, so none is set to run in one.
+        let top = w.thread(Some(&launch), "In the sandbox");
+        turn_on(&mut w, &top, Some(&first), None);
+        let middle = helper_runs(&mut w, &top, None, None);
+        let under = helper_runs(&mut w, &middle, None, None);
+        for thread in [&under, &middle, &top] {
+            turn_ends(&mut w, thread);
+        }
+        turn_on(&mut w, &top, Some(&first), None);
+        if in_vm {
+            said_in_vm(&mut w, &top, &first);
+        }
+        for (up, helper) in [(&top, &middle), (&middle, &under)] {
+            helper_runs(&mut w, up, None, Some(helper));
+            turn_on(&mut w, helper, Some(&first), None);
+        }
+        for (helper, up) in [(&middle, &top), (&under, &middle)] {
+            let row = thread_row(&w, helper);
+            assert!(row.helper_of_turn == thread_row(&w, up).turn && row.turn_node.as_ref() == Some(&first) && row.turn_placed_in_vm.is_none(), "the premise, in a VM {in_vm}: {row:?}");
+        }
+        let mut closure = 0;
+        for helper in [&middle, &under] {
+            assert_eq!(approved_on(&mut w, &launch, helper, &[&first, &machine], &mut closure), [!in_vm, false], "the top in a VM {in_vm}");
         }
     }
 }
@@ -2883,7 +2999,7 @@ fn a_pin_is_seen_only_by_who_sees_its_deliverable_and_never_crosses_a_sealed_wal
     w.ok(member.clone(), Command::SidebarPageDelete(SidebarPageOn { page: probe }));
     // The owner's own pin's slug never comes from its name.
     let taxes_slug = page(&w, &taxes_pin).slug;
-    assert!(taxes_slug.starts_with("del-") && !taxes_slug.contains("tax"), "{taxes_slug}");
+    assert_eq!(taxes_slug, format!("del-{}", taxes.as_str().trim_start_matches("del_").to_ascii_lowercase()));
     let by_slug = w.store.sidebar_page_read(&home, &SidebarPageReadArgs { slug: Some(taxes_slug.clone()), home: true, ..Default::default() }, w.now);
     assert!(matches!(by_slug, Err(pill_record::StoreError::Refused(ref r)) if says(r, "no page has the slug")), "{by_slug:?}");
     assert!(not_found(&w.refused(home.clone(), Command::SidebarPageArchive(SidebarPageOn { page: taxes_pin.clone() })), RowKind::SidebarPage));
@@ -2900,7 +3016,7 @@ fn a_pin_is_seen_only_by_who_sees_its_deliverable_and_never_crosses_a_sealed_wal
     let forecast = deliverable(&mut w, Some(&open), "Forecast.xlsx", SHEET);
     let (forecast_pin, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(None, &forecast))));
     let forecast_slug = page(&w, &forecast_pin).slug;
-    assert!(forecast_slug.starts_with("del-"), "another project's on Home: {forecast_slug}");
+    assert_eq!(forecast_slug, format!("del-{}", forecast.as_str().trim_start_matches("del_").to_ascii_lowercase()), "another project's on Home: {forecast_slug}");
     assert_eq!(listed(&w, &here, SidebarPageListArgs { home: true, ..Default::default() }), vec![forecast_slug.clone()]);
     assert!(listed(&w, &there, SidebarPageListArgs { home: true, ..Default::default() }).is_empty());
     assert!(unseen(read_of(&w, &there, &forecast_pin)));
@@ -4112,4 +4228,75 @@ fn a_page_wears_an_icon_of_its_own_beside_its_standard_one() {
     assert!(page(&w, &pinned).icon_custom.is_some());
     w.ok(me, Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { custom_icon: Some(Input::None), ..meta(&pinned) }));
     assert_eq!(page(&w, &pinned).icon_custom, None);
+}
+
+/// A pin is named in a message only to a thread that sees what it pins, as
+/// it is read; and no View at all to a contact's conversation. Each refused
+/// as one that is not there, so its title is told to nobody it is kept from.
+#[test]
+fn a_reference_names_a_pin_only_to_who_sees_it_and_nothing_to_a_contact() {
+    use pill_proto::attach::{RefKind, Reference, SendAttached};
+    let (mut w, path) = on_disk("view-refs");
+    let shop = w.project("Shop");
+    let other = w.project("Ops");
+    let worker = w.thread(Some(&shop), "Builds the shop");
+    let elsewhere = w.thread(Some(&other), "Runs the servers");
+    let contact = w.thread(None, "Maya on iMessage");
+    rewrite_thread(&w, &path, &contact, |row| row.assistant = Some(session("Maya")));
+    let mut registered = |project: Option<&ProjectId>, name: &str| -> DeliverableId {
+        let args = DeliverableRegister {
+            project: project.cloned(),
+            name: Some(name.into()),
+            media_type: Some("text/markdown".into()),
+            source: Some(DeliverableSource::Artifact { attachment: AttachmentId::from_ulid(ulid::Ulid::new()) }),
+            ..Default::default()
+        };
+        match w.ok(w.member(), Command::DeliverableRegister(args)).output {
+            Output::Deliverable { deliverable: DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("not a registration: {other:?}"),
+        }
+    };
+    let plan = registered(Some(&shop), "Shop plan.md");
+    let private = registered(None, "Owner's private plan.md");
+    let mut pinned = |project: Option<&ProjectId>, deliverable: &DeliverableId| page_of(&w.ok(w.member(), Command::SidebarPageUpsert(SidebarPageUpsert { deliverable: Some(deliverable.clone()), project: project.cloned(), home: project.is_none(), ..Default::default() }))).0;
+    let plan_pin = pinned(Some(&shop), &plan);
+    let private_pin = pinned(None, &private);
+    let errands = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(None, "errands", 4)))).0;
+    let spec = wiki_doc(&mut w, &shop, "spec", "Spec");
+    let spec_pin = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(wiki_pin(&spec)))).0;
+    let named = |w: &mut World, to: &ThreadId, id: &SidebarPageId| -> bool {
+        let send = SendAttached {
+            thread: to.clone(),
+            text: "See".into(),
+            notes: Vec::new(),
+            refs: vec![Reference { kind: RefKind::View, id: id.to_string() }],
+            events: Vec::new(),
+            steer: false,
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            files: Vec::new(),
+            stored: Vec::new(),
+            promoted_files: Vec::new(),
+            execution_target: None,
+            draft: None,
+        };
+        match w.send(w.member(), Command::ThreadSendAttached(send)) {
+            Ok(_) => true,
+            Err(refused) => {
+                assert!(not_found(&refused, RowKind::SidebarPage), "{refused:?}");
+                false
+            }
+        }
+    };
+    for (to, want, whose) in [(&worker, [true, false, true, true], "the project's own"), (&elsewhere, [false, false, true, false], "another project's"), (&contact, [false; 4], "a contact's")] {
+        for (id, want) in [&plan_pin, &private_pin, &errands, &spec_pin].into_iter().zip(want) {
+            assert_eq!(named(&mut w, to, id), want, "{} to {whose} thread", page(&w, id).title);
+            // The hub resolves a chip of it for that thread by the same word.
+            assert_eq!(w.store.sidebar_page_named_to(&World::agent(to), &page(&w, id)).unwrap(), want, "{} as {whose} thread", page(&w, id).title);
+        }
+    }
+    for id in [&plan_pin, &private_pin, &errands, &spec_pin] {
+        assert!(w.store.sidebar_page_named_to(&w.member(), &page(&w, id)).unwrap(), "the member is told of every page");
+        assert!(!w.store.sidebar_page_named_to(&Actor::Outside { name: "ci".into() }, &page(&w, id)).unwrap());
+    }
 }

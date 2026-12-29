@@ -242,7 +242,7 @@ FAKE
 chmod 755 "$fake/codesign" "$fake/xcrun" "$fake/spctl" "$fake/ditto" "$fake/lipo" "$fake/sleep"
 
 # -------------------------------------------------- the unsigned tarballs
-programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver cua/cua-cursor-theme"
+programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver"
 macho() { # <arch> <path> <name>: a stand-in Mach-O file, thin or universal
   mkdir -p "$(dirname "$2")"
   if [ "$1" = universal ]; then printf '\312\376\272\276\000\000\000\002\n' >"$2"; else printf '\317\372\355\376\014\000\000\001\n' >"$2"; fi
@@ -467,7 +467,7 @@ for arch in aarch64 x86_64 universal; do
   r="$tmp/x/$t"
   show() { "$fake/codesign" -dvv "$1" 2>&1; "$fake/codesign" -d --entitlements - --xml "$1"; }
   for want in "pill cli" "pill-hub hub" "pill-node node com.apple.security.automation.apple-events" "pill-vm-darwin vm-darwin com.apple.security.virtualization" \
-    "pill-vm-net vm-net" "cua/cua-driver cua-driver com.apple.security.device.screen-capture" "cua/cua-cursor-theme cua-cursor-theme" "PillNode.app node com.apple.security.automation.apple-events" \
+    "pill-vm-net vm-net" "cua/cua-driver cua-driver com.apple.security.device.screen-capture" "PillNode.app node com.apple.security.automation.apple-events" \
     "PillNode.app/Contents/MacOS/pill-vm-darwin vm-darwin com.apple.security.virtualization" "PillNode.app/Contents/Helpers/cua-driver cua-driver com.apple.security.device.screen-capture" \
     "pill-vm-krun vm-krun com.apple.security.hypervisor" "PillNode.app/Contents/MacOS/pill-vm-krun vm-krun com.apple.security.hypervisor"; do
     IFS=' ' read -r f id ent <<<"$want"
@@ -497,7 +497,7 @@ has "  ... libkrun in its" "$log.sent" "./lib/libkrun.1.dylib"
 has "  ... PillNode.app" "$log.sent" "./PillNode.app/Contents/MacOS/pill-node"
 if grep -Eq '^\./(app|plugins)/|LICENSE$|README' "$log.sent"; then bad "  ... and files that are not code"; else ok "  ... nothing that is not code"; fi
 # The audit reads every Mach-O file, in the app and out of it.
-for f in pill-sandbox-morph lib/libkrun.1.dylib PillNode.app/Contents/MacOS/pill-shim PillNode.app/Contents/MacOS/pill-printenv PillNode.app/Contents/Frameworks/libkrun.1.dylib PillNode.app/Contents/Helpers/cua-cursor-theme; do
+for f in pill-sandbox-morph lib/libkrun.1.dylib PillNode.app/Contents/MacOS/pill-shim PillNode.app/Contents/MacOS/pill-printenv PillNode.app/Contents/Frameworks/libkrun.1.dylib PillNode.app/Contents/Helpers/cua-driver; do
   if grep -q "^codesign -dvv .*/pill-v$version-macos-aarch64/$f\$" "$tmp/log.all" && grep -q "^codesign --verify --strict .*/pill-v$version-macos-aarch64/$f\$" "$tmp/log.all"; then ok "audited: $f"; else bad "not audited: $f"; fi
 done
 for f in pill-hub lib/libkrun.1.dylib PillNode.app/Contents/MacOS/pill-node; do
@@ -689,7 +689,7 @@ exits "sums: one source for the macOS tarballs, and its condition in every state
 import itertools, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 needs = re.search(r"^    needs: \[(.*)\]$", text, re.M).group(1).split(", ")
-want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke", "connect-matrix"}
+want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke", "brand-icons", "connect-matrix"}
 assert set(needs) == want, needs
 
 def evaluate(expr, results, dry, cancelled=False):
@@ -741,6 +741,10 @@ mkdir -p "$tmp/sums/dist" "$tmp/rt/tools"
 printf '#!/bin/sh\n[ "$*" = "sums --dist dist" ] && ls dist >dist/SHA256SUMS\n' >"$tmp/rt/tools/pill-release"
 sums() { (cd "$tmp/sums" && RUNNER_TEMP="$tmp/rt" GITHUB_STEP_SUMMARY="$tmp/summary" VERSION="$version" DRY_RUN="${1:-false}" "$BASH" -e "$tmp/sums.sh"); }
 cp "$signed"/* "$tmp/sums/dist/"
+exits "sums: without the mobile apps' web UI" 1 sums
+has "  ... naming it" "$tmp/out" "no pill-web-ui-v$version.zip"
+exits "sums: without it, in a dry run" 1 sums true
+echo ui >"$tmp/sums/dist/pill-web-ui-v$version.zip"
 exits "sums: with all three" 0 sums
 has "  ... and the unsigned ones' SHA-256" "$tmp/sums/dist/SHA256SUMS" "pill-v$version-macos-unsigned.sha256"
 rm "$tmp/sums/dist/pill-v$version-macos-unsigned.sha256"

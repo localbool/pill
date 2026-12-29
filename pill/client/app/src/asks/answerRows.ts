@@ -7,7 +7,7 @@ import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { useModel } from "../model";
 import { str } from "../ui";
-import { faultKindOf } from "./refusal";
+import { faultKindOf } from "./refusalWords";
 import { askNotesFor } from "./askNotes";
 import { aboutAsk } from "./askToast";
 import { moved, showToast, toastText } from "./focusQueue";
@@ -20,6 +20,8 @@ import { sendRow, sendRowNow } from "./sendRow";
 import { armSetup, otherAnswer } from "./setupPush";
 import type { Settled } from "./sendRow";
 import { sayFault, unsay } from "./UndoToast";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /**
  * What a row's tick would send, as the member's picks and the page notes stand now: a page's notes as read for this
@@ -48,7 +50,7 @@ export function nameAsksWith(m: ReturnType<typeof useModel>): void {
       // Its thread's project when the ask names none: Open thread goes there, never Home.
       project,
       threadTitle: str(m.askThreads().get(str(a.thread))?.title) || undefined,
-      projectName: project ? str(m.projects().find((x) => str(x.id) === project)?.name) || undefined : "Home",
+      projectName: project ? str(m.projects().find((x) => str(x.id) === project)?.name) || undefined : t("inbox.home"),
     };
   };
 }

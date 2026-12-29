@@ -13,11 +13,12 @@ const importsOf = (file, from) => [...readFileSync(resolve(SRC, file), "utf8").m
 const AHEAD_OF = [
   ["design/fonts.css", ["design/oauth-capture.css"]],
   ["design/settings2.css", ["design/memory.css", "design/accounts.css", "design/places2.css"]],
+  ["design/r5a-core.css", ["design/r5a-settings.css", "design/r5a-assistant.css"]],
   ["design/r5c-polish.css", ["design/r5b-accounts-usage.css"]],
   ["design/slot-wait.css", ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
   ["design/copy-id.css", ["design/roles.css", "design/roles-ux.css", "design/stepper.css"]],
   ["design/entity-hover.css", ["design/whats-new.css"]],
-  ["design/views.css", ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css", "design/vault-list.css", "design/vault-item.css"]],
+  ["design/views.css", ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css", "design/vault-list.css", "design/vault-item.css"]],
   ["design/context-menu.css", ["design/cards.css"]],
   [null, ["design/appimage.css"]],
 ];

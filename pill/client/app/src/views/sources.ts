@@ -8,6 +8,9 @@
 // (`step_up`: its integration and profile, signed in again at a higher level only on an explicit press). Both are the
 // sheet's alone: never handed to the frame.
 
+import "../i18n/catalogs/en/views";
+import { t as tr } from "../i18n/t";
+
 export type SourceKind = "kept_in_pill" | "integration" | "synthetic";
 export type SlotMode = "read_only" | "read_write";
 
@@ -119,12 +122,12 @@ export function slotLabel(slot: string): string {
 
 /** A source's kind, as the sheet names it. */
 export function sourceWord(kind: SourceKind): string {
-  return kind === "kept_in_pill" ? "Kept in Pill" : kind === "integration" ? "Connection" : "Test source";
+  return kind === "kept_in_pill" ? tr("views.source.keptInPill") : kind === "integration" ? tr("views.source.connection") : tr("views.source.testSource");
 }
 
 /** A mode, as the sheet names it. */
 export function modeWord(mode: SlotMode): string {
-  return mode === "read_write" ? "Read & write" : "Read-only";
+  return mode === "read_write" ? tr("views.source.readWrite") : tr("views.source.readOnly");
 }
 
 /** Whether a choice is the one that fills the slot now: by the opaque choice the hub bound it with, never its words. */
@@ -151,10 +154,10 @@ export function modesOffered(slot: SourceSlot, choice: SourceChoice): SlotMode[]
 /** A slot's facts, as labelled tokens: its contract, what fills it, its mode, and whether it must be filled. */
 export function slotFacts(slot: SourceSlot): Array<{ k: string; v: string }> {
   return [
-    { k: "Contract", v: slot.contract },
-    { k: "Source", v: slot.bound ? slot.bound.label : "Unbound" },
-    { k: "Mode", v: slot.bound ? modeWord(slot.bound.mode) : modeWord(slot.declared) },
-    { k: slot.optional ? "Optional" : "Required", v: slot.bound ? "Bound" : "Unbound" },
+    { k: tr("views.source.contract"), v: slot.contract },
+    { k: tr("views.source.source"), v: slot.bound ? slot.bound.label : tr("views.source.unbound") },
+    { k: tr("views.source.mode"), v: slot.bound ? modeWord(slot.bound.mode) : modeWord(slot.declared) },
+    { k: slot.optional ? tr("views.sources.optional") : tr("views.sources.required"), v: slot.bound ? tr("views.source.bound") : tr("views.source.unbound") },
   ];
 }
 
@@ -199,5 +202,5 @@ export function stepUpAsk(s: StepUp, project: string | null): SetupAsk {
 export function refusalWords(err: unknown): string {
   const m = typeof (err as { message?: unknown })?.message === "string" ? (err as { message: string }).message : String(err ?? "");
   const t = m.replace(/\b(?:spg|prj|mem|thr|lea|vcl)_[0-9A-Za-z]+\b/g, "").replace(/\s+/g, " ").trim();
-  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "Not changed";
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : tr("views.source.notChanged");
 }

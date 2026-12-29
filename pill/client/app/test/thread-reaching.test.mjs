@@ -235,6 +235,7 @@ function fakePill() {
     status: { line: "open", caughtUp: true },
     onStatus() {},
     onLineOpen() {},
+    watchOtherItemCounts() {},
     onCaughtUp() {},
     // The engine's raw status edges (`watchReady`): never ready here, so nothing is read by page or by id.
     until() {
@@ -281,6 +282,7 @@ function workerPill(copy) {
     status: { line: "open", caughtUp: true },
     onStatus() {},
     onLineOpen() {},
+    watchOtherItemCounts() {},
     onCaughtUp() {},
     // The engine's raw status edges (`watchReady`): never ready here, so nothing is read by page or by id.
     until() {

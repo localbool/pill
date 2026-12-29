@@ -1,33 +1,37 @@
 // The engine's refusals and failures in the words a person reads: short, no codes, no part names, no hashes.
 
 import type { OfficeKind, RefusalCode } from "./officeTypes";
+import { refusedByChange } from "./redlineModel";
 import { isEngineUnavailable, isRefusal, isWasmCrash } from "./wasmClient";
+import "../../i18n/catalogs/en/deliverables";
+import { activeLocale } from "../../i18n/store";
+import { t } from "../../i18n/t";
 
 export const REFUSAL_WORDS: Readonly<Record<RefusalCode, string>> = {
-  stale_hash: "This part changed meanwhile. Try the edit again.",
-  precondition_failed: "This part no longer reads as it did. Try the edit again.",
-  target_not_found: "That change or comment isn't there anymore.",
-  unsupported: "This part can't be edited here. It's kept as it is.",
-  invalid: "That edit isn't possible here.",
-  protected: "This file is protected, so it opens read-only.",
-  kind_mismatch: "That edit doesn't fit this file.",
-  preservation_failed: "That edit would change more than it should, so it wasn't made.",
-  unreadable: "This file can't be read.",
-  write_failed: "That edit couldn't be written.",
-  limit_exceeded: "That edit goes past what Pill Office can open again.",
+  get stale_hash() { return t("deliverables.refusal.stale"); },
+  get precondition_failed() { return t("deliverables.refusal.precondition"); },
+  get target_not_found() { return t("deliverables.refusal.targetGone"); },
+  get unsupported() { return t("deliverables.refusal.unsupported"); },
+  get invalid() { return t("deliverables.refusal.invalid"); },
+  get protected() { return t("deliverables.office.protected"); },
+  get kind_mismatch() { return t("deliverables.refusal.kind"); },
+  get preservation_failed() { return t("deliverables.refusal.preserve"); },
+  get unreadable() { return t("deliverables.refusal.unreadable"); },
+  get write_failed() { return t("deliverables.refusal.write"); },
+  get limit_exceeded() { return t("deliverables.refusal.limit"); },
 };
 
 export const SESSION_WORDS = {
-  crashed: "That edit couldn't be applied. Your other edits are kept.",
-  restored: "Edits restored.",
-  tooMany: "Give it a moment to finish saving before adding more edits.",
-  conflict: "A newer version was saved meanwhile. Your edits are kept here until you discard them.",
-  saveFailed: "Couldn't save.",
-  editFailed: "That edit couldn't be applied.",
-  openFailed: "This file could not be opened",
-  openCrashed: "The Office engine stopped while opening this file. Try again.",
-  held: "Your edits are kept, but couldn't be applied just now.",
-  notKept: "Edits here aren't kept if the page reloads.",
+  get crashed() { return t("deliverables.session.crashed"); },
+  get restored() { return t("deliverables.session.restored"); },
+  get tooMany() { return t("deliverables.session.tooMany"); },
+  get conflict() { return t("deliverables.save.conflict"); },
+  get saveFailed() { return t("deliverables.session.saveFailed"); },
+  get editFailed() { return t("deliverables.session.editFailed"); },
+  get openFailed() { return t("deliverables.office.thisFileCouldNotBeOpened"); },
+  get openCrashed() { return t("deliverables.session.openCrashed"); },
+  get held() { return t("deliverables.session.held"); },
+  get notKept() { return t("deliverables.session.notKept"); },
 } as const;
 
 /**
@@ -36,12 +40,12 @@ export const SESSION_WORDS = {
  */
 export type UnopenedWhy = "password" | "foreign" | "large" | "unreadable";
 
-/** The program each kind of file is made in, and what a person calls one. */
-const PROGRAM: Readonly<Record<Exclude<OfficeKind, "unknown">, { name: string; file: string }>> = {
-  xlsx: { name: "Excel", file: "an Excel file" },
-  docx: { name: "Word", file: "a Word file" },
-  pptx: { name: "PowerPoint", file: "a PowerPoint file" },
-};
+/** The program each kind of file is made in, and what is said of a file that is not one. */
+const PROGRAM = {
+  xlsx: { name: "Excel", not: "deliverables.office.anExcel" },
+  docx: { name: "Word", not: "deliverables.office.aWord" },
+  pptx: { name: "PowerPoint", not: "deliverables.office.aPowerPoint" },
+} as const satisfies Record<Exclude<OfficeKind, "unknown">, { name: string; not: string }>;
 
 /**
  * The engine's own limits (`crates/office` `PackageLimits`, `OfficeError`), by its words: it refuses a file past one
@@ -73,18 +77,17 @@ export function unopenedBy(e: unknown): "large" | "unreadable" | null {
  * extension it is saved with.
  */
 export function unopenedWords(why: UnopenedWhy, kind: Exclude<OfficeKind, "unknown">, ext: string, upload: boolean): { why: string; next: string } {
-  const { name, file } = PROGRAM[kind];
+  const { name, not } = PROGRAM[kind];
   const as = `.${ext || kind}`;
-  const then = (step: string) => (upload ? `${step}, then upload the revised file.` : `${step}.`);
   switch (why) {
     case "password":
-      return { why: "Locked with a password", next: then(`Remove the password in ${name}`) };
+      return { why: t("deliverables.office.lockedWithAPassword"), next: t(upload ? "deliverables.office.dropPasswordUp" : "deliverables.office.dropPassword", { name }) };
     case "foreign":
-      return { why: `This isn't ${file}`, next: then(`Export it as ${as} from the app that made it`) };
+      return { why: t(not), next: t(upload ? "deliverables.office.exportAsUp" : "deliverables.office.exportAs", { as }) };
     case "large":
-      return { why: `Opens in ${name}`, next: "" };
+      return { why: t("deliverables.office.opensIn", { name }), next: "" };
     case "unreadable":
-      return { why: "This file can't be read", next: then(`Open it in ${name} and save it as ${as}`) };
+      return { why: t("deliverables.office.thisFileCantBeRead"), next: t(upload ? "deliverables.office.saveAsUp" : "deliverables.office.saveAs", { name, as }) };
   }
 }
 
@@ -106,7 +109,11 @@ export function failureWords(e: unknown, doing: "edit" | "save" | "open" = "edit
   if (isRefusal(e)) {
     const base = REFUSAL_WORDS[e.code] ?? REFUSAL_WORDS.write_failed;
     if (e.code === "unsupported") {
-      const reason = reasonOf(e.message);
+      const said = reasonOf(e.message);
+      // The engine gives its reason in English alone: in another language what is said of any such part stands, but for
+      // a tracked change in the way, which has words of its own (`redlineModel.ts` `refusedByChange`).
+      const reason = activeLocale() === "en" ? said : null;
+      if (said && !reason && refusedByChange(said)) return t("deliverables.redline.settleFirst");
       if (reason) {
         const r = reason.replace(/^the (paragraph|cell|shape|slide|target|table) /i, "").replace(/\.$/, "");
         // "holds tracked changes" reads after "it"; "the deck has no notes master" stands on its own.

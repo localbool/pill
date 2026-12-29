@@ -19,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { hubEvents } from "./hub-events.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -113,7 +114,7 @@ const SAVE_NAME = `([...document.querySelectorAll('.u-sheet .u-sheet-f button')]
 const THREADS = rowValue("Threads");
 
 test("Move hub with no other machine paired: one line says so, never Choose a machine over an empty list", () => {
-  const src = readFileSync(resolve(here, "../src/settings/Places.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(here, "../src/settings/Places.tsx"), "utf8"));
   const wiz = src.slice(src.indexOf("function MoveHub("), src.indexOf("export function BuildWithAgent("));
   const guard = wiz.indexOf('<Show when={others().length} fallback={<p class="q pwz-empty">No other machine is paired yet. Choose New machine to pair one for this hub.</p>}>');
   assert.ok(guard > 0, "the empty case is guarded");
@@ -124,7 +125,7 @@ test("Move hub with no other machine paired: one line says so, never Choose a ma
   assert.ok(guard < label && label < list && list < close, J({ guard, label, list, close }));
   assert.equal(wiz.split("Choose a machine").length, 2, "Choose a machine said once, inside the guard");
   // And the destination's own word still counts what there is: "0 machines paired".
-  assert.ok(wiz.includes('sub={plural(others().length, "machine") + " paired"}'));
+  assert.match(wiz, /value="node" current=\{dest\(\)\} title="Existing machine" sub=\{others\(\)\.length === 1 \? `[^`]*machine paired` : `[^`]*machines paired`\}/);
 });
 
 test("Places: the hub and its page, node and hub confirmations, Add node's tokens, and the Move hub wizard", async (t) => {
@@ -191,7 +192,8 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     assert.match(await app.run(`${fact("Studio server", "beat")}`), /^\d+ s ago$|^\d+ min ago$/);
     const home = nodes.find((n) => n.name === "Home server");
     if (home) {
-      await app.until(`${fact("Home server", "state")} === 'Offline'`);
+      // Reconnecting for the hub's first 15 s, then Offline.
+      await app.until(`${fact("Home server", "state")} === 'Offline'`, 25_000);
       assert.match(await app.run(`${fact("Home server", "beat")}`), /^$|^Seen /, "the State says Offline; the heartbeat only when it was last seen");
       assert.equal(await app.run(`${nodeRow("Home server")}.querySelectorAll('.pac button').length`), 0, "an offline node offers nothing");
     }
@@ -213,7 +215,7 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     // Every section is the column's own child (its rhythm and hairlines), in this order; nothing of the old details.
     // Its Isolated VMs are an area of their own: here, the Machine section's last row leads to them.
     const secs = await app.run(`[...${NODE}.querySelectorAll(':scope > section.us-sec')].map((x) => x.dataset.secName)`);
-    assert.deepEqual(secs, ["Machine", "Work", "Access", "Screen and files"], J(secs));
+    assert.deepEqual(secs, ["Machine", "Work", "Access", "Storage", "Disk cleanup", "Screen and files"], J(secs));
     assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Machine"] .us-row-n')].at(-1).textContent`), "Isolated VMs");
     assert.equal(await app.run(`!!${NODE}.querySelector('.ndd, .ndp, .kv, .fld.nrn, .pvm, .set > .lk')`), false, "the old details' markup");
     assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Node"]')].length`), 0, "a section named Node");
@@ -889,7 +891,7 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     step("Back from the machine's page, after its rows were set and their sheets opened, is Places itself");
     assert.equal(await app.run(`location.hash`), `#/settings/places/${studio.id}`);
     // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
-    await app.run(`(document.querySelector('.us-page .u-bar-back') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`document.querySelector('.us-page > .u-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
     await titled(app, "Places");
     assert.equal(await app.run(`location.hash`), "#/settings/places");
 

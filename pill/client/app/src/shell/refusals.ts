@@ -2,52 +2,62 @@
 // own sentence: the hub words it for its logs (with ids and command names),
 // so each place maps the ones it can meet and says something plain otherwise.
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
+
 const s = (v: unknown): string => (typeof v === "string" ? v : v instanceof Error ? v.message : "");
 
-const REACH: readonly [RegExp, string] = [/no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|signed out/i, "Couldn't reach your hub. Try again."];
+/** The words of a refusal, by key: said in the app's language as it is shown. */
+type Words = Extract<Key, `shell.refusal.${string}`>;
+
+const REACH: readonly [RegExp, Words] = [/no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|signed out/i, "shell.refusal.hub"];
+
+/** What a hub that did not answer is said as. */
+const hubUnreached = (): string => t("shell.refusal.hub");
 
 /** The words for the first pattern the reason matches, or `fallback`. */
-function plainly(reason: unknown, known: ReadonlyArray<readonly [RegExp, string]>, fallback: string): string {
+function plainly(reason: unknown, known: ReadonlyArray<readonly [RegExp, Words]>, fallback: string): string {
   const raw = s(reason).trim();
   if (!raw) return fallback;
-  for (const [re, words] of known) if (re.test(raw)) return words;
+  for (const [re, words] of known) if (re.test(raw)) return t(words);
   return fallback;
 }
 
-const EDIT: ReadonlyArray<readonly [RegExp, string]> = [
-  [/edits only a message he sent|not allowed|member's alone|members? only/i, "You can only edit your own messages."],
-  [/no message a member sent/i, "This message can't be edited."],
-  [/has no version|does not show piece|changed since/i, "This message changed. Try again."],
-  [/not there|does not exist|archived|removed/i, "This thread is gone."],
-  [/cannot be empty/i, "Write a message first."],
+const EDIT: ReadonlyArray<readonly [RegExp, Words]> = [
+  [/edits only a message he sent|not allowed|member's alone|members? only/i, "shell.refusal.edit.own"],
+  [/no message a member sent/i, "shell.refusal.edit.never"],
+  [/has no version|does not show piece|changed since/i, "shell.refusal.edit.changed"],
+  [/not there|does not exist|archived|removed/i, "shell.refusal.gone"],
+  [/cannot be empty/i, "shell.refusal.edit.empty"],
   REACH,
 ];
 
 /** A refused edit (`thread.edit`), as the member reads it. */
 export function editRefusal(reason: unknown): string {
-  return plainly(reason, EDIT, "That didn't go through. Try again.");
+  return plainly(reason, EDIT, t("shell.refusal.edit.other"));
 }
 
-const FORK: ReadonlyArray<readonly [RegExp, string]> = [
-  [/channel's conversation|never forked/i, "Conversations on a channel can't be forked."],
-  [/past the end|does not show piece|has no version|changed since/i, "This part of the thread changed. Try again."],
-  [/project is archived/i, "This project is archived."],
-  [/members? only|member's alone|not allowed/i, "Only you can fork a thread."],
-  [/too long to copy/i, "This thread is too long to fork."],
-  [/not there|does not exist|not found|removed|is gone/i, "This thread is gone."],
+const FORK: ReadonlyArray<readonly [RegExp, Words]> = [
+  [/channel's conversation|never forked/i, "shell.refusal.fork.channel"],
+  [/past the end|does not show piece|has no version|changed since/i, "shell.refusal.fork.changed"],
+  [/project is archived/i, "shell.refusal.fork.archived"],
+  [/members? only|member's alone|not allowed/i, "shell.refusal.fork.own"],
+  [/too long to copy/i, "shell.refusal.fork.long"],
+  [/not there|does not exist|not found|removed|is gone/i, "shell.refusal.gone"],
   REACH,
 ];
 
 /** A refused fork (`thread.fork`), as the member reads it. */
 export function forkRefusal(reason: unknown): string {
-  return plainly(reason, FORK, "Couldn't fork this thread. Try again.");
+  return plainly(reason, FORK, t("shell.refusal.fork.other"));
 }
 
-const STOPS: ReadonlyArray<readonly [RegExp, string]> = [[/not there|does not exist/i, "This is no longer there."], REACH];
+const STOPS: ReadonlyArray<readonly [RegExp, Words]> = [[/not there|does not exist/i, "shell.refusal.stops.gone"], REACH];
 
 /** What stops could not be read (`lifecycle.preflight`): said plainly, and going ahead is still offered. */
 export function stopsRefusal(reason: unknown): string {
-  return plainly(reason, STOPS, "Couldn't check what stops.");
+  return plainly(reason, STOPS, t("shell.refusal.stops.other"));
 }
 
 // A record id (`thr_01JQ…`), or a bare ULID. Shared with a failed turn's line (thread/blocks.ts).
@@ -85,7 +95,7 @@ export const endStop = (said: string): string => (/[.!?]$/.test(said) && !SENTEN
  */
 export function plainWords(reason: unknown, fallback: string): string {
   const raw = s(reason).trim().replace(/\s+/g, " ").replace(ID_AFTER, "").trim();
-  if (HUB_UNREACHED.test(raw) || (!TOOL_TEST.test(raw) && /timed? ?out/i.test(raw))) return REACH[1];
+  if (HUB_UNREACHED.test(raw) || (!TOOL_TEST.test(raw) && /timed? ?out/i.test(raw))) return hubUnreached();
   if (!raw || RAW_ID.test(raw) || STACK.test(raw)) return fallback;
   // Read with its paths set aside: what is left is what has to be plain.
   const rest = raw.replace(PATH, "$1/p");
@@ -144,7 +154,7 @@ function npmReason(text: string): string {
  */
 export function toolFailureWords(reason: unknown, fallback: string): string {
   const raw = s(reason).trim().replace(/\s+/g, " ").replace(ID_AFTER, "").trim();
-  if (HUB_UNREACHED.test(raw)) return REACH[1];
+  if (HUB_UNREACHED.test(raw)) return hubUnreached();
   // `plainWords` reads any timeout as the hub's; a tool's own timeout keeps its words on the path below.
   if (!/timed? ?out/i.test(raw)) {
     const plain = plainWords(reason, "");
@@ -375,8 +385,8 @@ export function checkFailureWords(reason: unknown, fallback: string): string {
   if (!raw || raw.endsWith(":")) return fallback;
   const said = toolFailureWords(raw, fallback) || fallback;
   // What follows `its test failed:` is the tool's, a `timed out …` it printed too: never the hub out of reach.
-  if (tool && said === REACH[1]) return toolFailureWords(`Check failed: ${raw}`, fallback) || fallback;
-  if (said === fallback || said === REACH[1]) return said;
+  if (tool && said === hubUnreached()) return toolFailureWords(`Check failed: ${raw}`, fallback) || fallback;
+  if (said === fallback || said === hubUnreached()) return said;
   // A program's own first letter (`gh: not found`, `gh auth login`) is never capitalised.
   const first = raw.match(PROGRAM_FIRST)?.[0] ?? "";
   return first && said[0] !== raw[0] && said[0] === raw[0]!.toUpperCase() && said.slice(1).startsWith(first.slice(1)) ? raw[0] + said.slice(1) : said;

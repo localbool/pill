@@ -5,6 +5,12 @@
 // (`https://appdrop.app/d/<id>`): never a manage or claim link, a fragment, a query, or another host's. Pure: no page,
 // no Solid, so the tests read it as it is.
 
+import { around } from "../around";
+import "../../i18n/catalogs/en/deliverables";
+import { localeNow } from "../../i18n/current";
+import { t } from "../../i18n/t";
+import { timeWords } from "../../i18n/timeWords";
+
 /** The media type the hub keeps a release snapshot under. */
 export const RELEASE_MEDIA_TYPE = "application/vnd.pill.release+json";
 
@@ -343,17 +349,17 @@ function parseWebDeploy(v: Record<string, unknown>): WebDeployReleaseV1 | null {
 
 /** `Prod`, `Preview`, `Staging`. */
 export function webDeployEnvLabel(e: WebDeployEnvironment): string {
-  return e === "production" ? "Prod" : e === "staging" ? "Staging" : "Preview";
+  return e === "production" ? t("deliverables.deploy.prod") : e === "staging" ? t("deliverables.deploy.staging") : t("deliverables.deploy.preview");
 }
 
 /** `Ready`, `Building`, `Queued`, `Failed`, `Canceled`, `Rolled back`. */
 export function webDeployStatusLabel(s: WebDeployStatus): string {
-  return s === "rolled_back" ? "Rolled back" : s.charAt(0).toUpperCase() + s.slice(1);
+  return s === "rolled_back" ? t("deliverables.deploy.rolledBack") : t(`deliverables.deploy.status.${s}`);
 }
 
 /** `Deploy #N`: the deliverable's revision. */
 export function deployBadgeLabel(revision: number): string {
-  return `Deploy #${revision}`;
+  return t("deliverables.deploy.number", { n: String(revision) });
 }
 
 /** A commit as people read one: its first 7 hex digits. */
@@ -365,8 +371,10 @@ export function shortCommit(c: string | null | undefined): string {
 export function formatDeployDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
   const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
+  const say = timeWords(localeNow());
+  if (say) return s < 60 ? say("seconds", { n: s }) : m < 60 ? say("minutes", { n: m }) + say("seconds", { n: s % 60 }) : say("hours", { n: Math.floor(m / 60) }) + say("minutes", { n: m % 60 });
+  if (s < 60) return `${s}s`;
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
@@ -393,6 +401,9 @@ export function offersRollback(r: Pick<WebDeployReleaseV1, "can_rollback" | "pre
   return r.can_rollback && !!r.previous_healthy_deploy_id;
 }
 
+/** `1 warning`, `3 warnings`. */
+const warningsWord = (n: number): string => t(n === 1 ? "deliverables.build.warningOne" : "deliverables.build.warningMany", { n: String(n) });
+
 /** One line of a web deploy's Compare ledger. */
 export interface WebDeployDelta {
   key: "environment" | "status" | "domain" | "url" | "branch" | "commit" | "revision" | "warnings";
@@ -404,17 +415,17 @@ export interface WebDeployDelta {
 
 /** The fields Compare sets side by side, earlier deploy first: Environment, Status, Domain, URL, Branch, Commit, Revision, Warnings. */
 export function webDeployDeltas(before: WebDeployReleaseV1, after: WebDeployReleaseV1): WebDeployDelta[] {
-  const none = "None";
-  const warn = (r: WebDeployReleaseV1) => (r.warnings.length ? `${r.warnings.length} ${r.warnings.length === 1 ? "warning" : "warnings"}` : none);
+  const none = t("deliverables.pr.none");
+  const warn = (r: WebDeployReleaseV1) => (r.warnings.length ? warningsWord(r.warnings.length) : none);
   const rows: WebDeployDelta[] = [
-    { key: "environment", label: "Environment", before: webDeployEnvLabel(before.environment), after: webDeployEnvLabel(after.environment), changed: false },
-    { key: "status", label: "Status", before: webDeployStatusLabel(before.status), after: webDeployStatusLabel(after.status), changed: false },
-    { key: "domain", label: "Domain", before: before.target_domain ?? none, after: after.target_domain ?? none, changed: false },
-    { key: "url", label: "URL", before: urlLabel(before.url), after: urlLabel(after.url), changed: false },
-    { key: "branch", label: "Branch", before: before.branch ?? none, after: after.branch ?? none, changed: false },
-    { key: "commit", label: "Commit", before: shortCommit(before.commit) || none, after: shortCommit(after.commit) || none, changed: false },
-    { key: "revision", label: "Revision", before: deployBadgeLabel(before.revision), after: deployBadgeLabel(after.revision), changed: false },
-    { key: "warnings", label: "Warnings", before: warn(before), after: warn(after), changed: false },
+    { key: "environment", label: t("deliverables.deploy.environment"), before: webDeployEnvLabel(before.environment), after: webDeployEnvLabel(after.environment), changed: false },
+    { key: "status", label: t("deliverables.deploy.status"), before: webDeployStatusLabel(before.status), after: webDeployStatusLabel(after.status), changed: false },
+    { key: "domain", label: t("deliverables.deploy.domain"), before: before.target_domain ?? none, after: after.target_domain ?? none, changed: false },
+    { key: "url", label: t("deliverables.deploy.url"), before: urlLabel(before.url), after: urlLabel(after.url), changed: false },
+    { key: "branch", label: t("deliverables.deploy.branch"), before: before.branch ?? none, after: after.branch ?? none, changed: false },
+    { key: "commit", label: t("deliverables.deploy.commit"), before: shortCommit(before.commit) || none, after: shortCommit(after.commit) || none, changed: false },
+    { key: "revision", label: t("deliverables.deploy.revision"), before: deployBadgeLabel(before.revision), after: deployBadgeLabel(after.revision), changed: false },
+    { key: "warnings", label: t("deliverables.build.warnings"), before: warn(before), after: warn(after), changed: false },
   ];
   for (const r of rows) r.changed = r.before !== r.after;
   return rows;
@@ -455,7 +466,7 @@ export function formatBuildSize(n: number | null | undefined): string {
 export function versionSummary(r: Pick<AppBuildReleaseV1, "version" | "short_version">): string {
   if (r.short_version && r.short_version !== r.version) return `${r.short_version} (${r.version})`;
   if (r.short_version) return r.short_version;
-  return `Build ${r.version}`;
+  return t("deliverables.build.version", { version: r.version });
 }
 
 /**
@@ -473,7 +484,7 @@ export function liveLinkOf(
 
 /** `Build #1` for a link's first build, `Update #N` for each later one. */
 export function updateBadgeLabel(revision: number): string {
-  return revision > 1 ? `Update #${revision}` : "Build #1";
+  return revision > 1 ? t("deliverables.build.update", { n: String(revision) }) : t("deliverables.build.first");
 }
 
 /** A build file's kind as its extension (`.ipa`, `.apk`); "" when unknown. */
@@ -485,7 +496,7 @@ export function artifactLabel(type: string): string {
 export function sizeDelta(before: number | null, after: number | null): string {
   if (before === null || after === null) return "";
   const d = after - before;
-  if (d === 0) return "No change";
+  if (d === 0) return t("deliverables.build.noChange");
   return `${d > 0 ? "+" : "−"}${formatBuildSize(Math.abs(d))}`;
 }
 
@@ -502,14 +513,14 @@ export interface ReleaseDelta {
 
 /** The fields Compare sets side by side, previous build first: Version, Size (with its change), Revision, Label, Warnings. */
 export function releaseDeltas(before: AppBuildReleaseV1, after: AppBuildReleaseV1): ReleaseDelta[] {
-  const size = (r: AppBuildReleaseV1) => formatBuildSize(r.size_bytes) || "Unknown";
-  const warn = (r: AppBuildReleaseV1) => (r.warnings.length ? `${r.warnings.length} ${r.warnings.length === 1 ? "warning" : "warnings"}` : "None");
+  const size = (r: AppBuildReleaseV1) => formatBuildSize(r.size_bytes) || t("deliverables.build.unknown");
+  const warn = (r: AppBuildReleaseV1) => (r.warnings.length ? warningsWord(r.warnings.length) : t("deliverables.pr.none"));
   const rows: ReleaseDelta[] = [
-    { key: "version", label: "Version", before: versionSummary(before), after: versionSummary(after), changed: false },
-    { key: "size", label: "Size", before: size(before), after: size(after), delta: sizeDelta(before.size_bytes, after.size_bytes), changed: false },
-    { key: "revision", label: "Revision", before: updateBadgeLabel(before.revision), after: updateBadgeLabel(after.revision), changed: false },
-    { key: "label", label: "Label", before: before.label ?? "None", after: after.label ?? "None", changed: false },
-    { key: "warnings", label: "Warnings", before: warn(before), after: warn(after), changed: false },
+    { key: "version", label: t("deliverables.build.versionAgain"), before: versionSummary(before), after: versionSummary(after), changed: false },
+    { key: "size", label: t("deliverables.build.size"), before: size(before), after: size(after), delta: sizeDelta(before.size_bytes, after.size_bytes), changed: false },
+    { key: "revision", label: t("deliverables.deploy.revision"), before: updateBadgeLabel(before.revision), after: updateBadgeLabel(after.revision), changed: false },
+    { key: "label", label: t("deliverables.build.label"), before: before.label ?? t("deliverables.pr.none"), after: after.label ?? t("deliverables.pr.none"), changed: false },
+    { key: "warnings", label: t("deliverables.build.warnings"), before: warn(before), after: warn(after), changed: false },
   ];
   for (const r of rows) r.changed = r.key === "size" ? before.size_bytes !== after.size_bytes : r.before !== r.after;
   return rows;
@@ -558,35 +569,43 @@ export function webOsOf(nav: { userAgent?: string; platform?: string; maxTouchPo
 
 /** The one-line hint under a build's actions, by its platform: none for iOS, whose first-time setup says more. */
 export function platformHint(p: AppPlatform): string {
-  return p === "android" ? "Tap to download & install" : p === "macos" ? "Download & open on Mac" : "";
+  return p === "android" ? t("deliverables.build.tapToDownloadInstall") : p === "macos" ? t("deliverables.build.downloadOpenOnMac") : "";
 }
 
 /** The hint an Apple Vision Pro build stands under in place of iPhone's setup and relay. */
-export const VISION_HINT = "Open the link in Safari on Apple Vision Pro";
+const visionHint = (): string => t("deliverables.build.vision");
 
 /** A build's one-line hint: Apple Vision Pro's for a visionOS build, else its platform's (`platformHint`). */
 export function releaseHint(r: Pick<AppBuildReleaseV1, "platform" | "build">): string {
-  return isVisionBuild(r) ? VISION_HINT : platformHint(r.platform);
+  return isVisionBuild(r) ? visionHint() : platformHint(r.platform);
 }
 
+/** One step of iOS's setup: a part of it said in bold where it has one, and a note under it. */
+export interface SetupStep {
+  text: string;
+  strong?: string;
+  after?: string;
+  note?: string;
+}
+
+const stepWith = (whole: string, strong: string): SetupStep => {
+  const { before, after } = around(whole, strong);
+  return { text: before, strong, after };
+};
+
 /** iOS's one-time setup, as AppDrop asks for it: Tuft once, an Apple ID in Safari, then Developer Mode. */
-export const IOS_SETUP_TITLE = "First time on iPhone? (1-time setup)";
-export const IOS_SETUP_STEPS: readonly { text: string; strong?: string; after?: string; note?: string }[] = [
-  { text: "Open the link in Safari on your iPhone and pair once with ", strong: "Tuft", after: "." },
-  { text: "Sign in with your Apple ID in Safari.", note: "With a free Apple ID, apps renew every 7 days on their own; a paid Apple Developer account lasts about a year. Pill never sees your Apple ID." },
-  { text: "Turn on ", strong: "Developer Mode", after: " when iOS asks. After that, every app and update is 1 tap." },
-];
+export function iosSetupSteps(): readonly SetupStep[] {
+  const mode = t("deliverables.build.iosDevMode");
+  return [
+    stepWith(t("deliverables.build.iosPair", { app: "Tuft" }), "Tuft"),
+    { text: t("deliverables.build.iosSignIn"), note: t("deliverables.build.iosSignInNote") },
+    stepWith(t("deliverables.build.iosDev", { mode }), mode),
+  ];
+}
 
 /** The Tailscale relay, for an iPhone that keeps Tailscale on (iOS runs one VPN at a time). */
-export const RELAY_TITLE = "Install over Tailscale relay";
 export const RELAY_COMMAND = "npx appdrop relay";
 export const RELAY_RELINK_COMMAND = "npx appdrop relay --relink";
-export const RELAY_REASON = "iOS runs one VPN at a time, so with Tailscale on, a relay on a computer in your tailnet stands in for AppDrop's.";
-export const RELAY_STEPS: readonly string[] = [
-  "Run the command on a computer in your tailnet.",
-  "Scan the QR code it shows with your iPhone, then tap Allow in the browser you set up AppDrop in.",
-  "Keep it running: installs and updates go through it.",
-];
+export const relaySteps = (): readonly string[] => [t("deliverables.build.relayRun"), t("deliverables.build.relayScan"), t("deliverables.build.relayKeep")];
 /** The relay's note for another iPhone, around its command. */
-export const RELAY_RELINK_BEFORE = "For a different iPhone, run ";
-export const RELAY_RELINK_AFTER = ".";
+export const relayRelink = (): { before: string; after: string } => around(t("deliverables.build.relayOther", { command: RELAY_RELINK_COMMAND }), RELAY_RELINK_COMMAND);

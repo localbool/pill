@@ -2300,6 +2300,13 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
             taken.seal_text(output);
             any = true;
         }
+        // So may a picture show it, its own or any step's, and no value can
+        // be taken out of one.
+        if let Some(EntryBody::Action { images, inner_calls, .. }) = &mut piece.entry {
+            for images in std::iter::once(images).chain(inner_calls.iter_mut().map(|step| &mut step.images)) {
+                any |= !std::mem::take(images).is_empty();
+            }
+        }
     }
     let scrubber = taken.scrubber();
     if !scrubber.is_empty() {
@@ -2682,6 +2689,7 @@ fn scrub_piece(piece: &mut EntryFrame, scrubber: &Scrubber<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::transcript::CodeModeStepSummary;
     use crate::wire::{AskAnswer, AskQuestion, CodeModeCallDetail, SubagentTraceItem};
     use serde_json::json;
 
@@ -2788,6 +2796,26 @@ mod tests {
         let Some(EntryBody::Action { inner_tools, .. }) = &mut ended.entry else { unreachable!() };
         inner_tools.push("secret_store".into());
         assert!(seal_piece(&mut ended) && ended.detail.unwrap().output.as_deref() == Some(SEALED));
+
+        // The pictures it showed go too, its own and every step's, on a
+        // piece with no detail as well (one said while it runs), and once.
+        let shot = || vec!["/n/uploads/tool-1-image.png".to_owned()];
+        let pictured = |tool: &str| {
+            let mut piece = action("Ran code", ActionDetail::default());
+            piece.detail = None;
+            let Some(EntryBody::Action { inner_calls, images, .. }) = &mut piece.entry else { unreachable!() };
+            *images = shot();
+            *inner_calls = ["browser_screenshot", tool].map(|tool| CodeModeStepSummary { tool_id: tool.into(), images: shot(), ..Default::default() }).into();
+            piece
+        };
+        let mut ended = pictured("secret_store");
+        assert!(seal_piece(&mut ended));
+        let Some(EntryBody::Action { inner_calls, images, .. }) = &ended.entry else { unreachable!() };
+        assert!(images.is_empty() && inner_calls.len() == 2 && inner_calls.iter().all(|step| step.images.is_empty()), "{ended:?}");
+        assert!(!seal_piece(&mut ended), "nothing left to take");
+        let mut same = pictured("wiki_read");
+        assert!(!seal_piece(&mut same));
+        assert_eq!(same, pictured("wiki_read"));
 
         let other = action("Ran code", ActionDetail { tool: "codemode".into(), input: Some(json!({ "code": "await tools.pill.wiki_read({ slug: 'rules' })" })), output: Some("the rules".into()), ..Default::default() });
         let mut same = other.clone();
@@ -3916,7 +3944,7 @@ mod tests {
             assert_eq!(text, ERROR_HIDDEN);
             assert!(!seal_error(&mut text), "once");
             // As the end of a turn, alone in its piece.
-            let ended = |error: &str| TurnMark::Ended { outcome: crate::wire::TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false };
+            let ended = |error: &str| TurnMark::Ended { outcome: crate::wire::TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false, turn_id: None };
             let mut piece = action("x", ActionDetail::default());
             (piece.entry, piece.detail, piece.turn) = (None, None, Some(ended(&said)));
             assert!(seal_piece(&mut piece), "{said}");

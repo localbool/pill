@@ -91,7 +91,7 @@ fn release_of(version: &str, seq: u64, tarball: Vec<u8>, tweak: impl FnOnce(&mut
         published_at: now,
         expires_at: now + 86_400,
         root_version: pill_release::keys::pinned_root().root_version,
-        commit: "test".into(),
+        commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: 1 },
         min_node_version: "0.1.0".into(),
         min_native_version: None,
@@ -271,6 +271,7 @@ impl Install {
             secrets: Vec::new(),
             restart: RestartStrategy::ExecInPlace,
             codesign: None,
+            slsa: pill_release::slsa::Mode::Enforce,
         }
     }
 
@@ -384,6 +385,144 @@ async fn a_signed_release_is_staged_swapped_and_done_once_the_hub_welcomes_it() 
     assert!(update::welcomed(&install.data, NEW, Some(&outcome)).is_none());
     assert!(update::take_outcome(&install.data).is_none());
     assert!(matches!(update::on_start(&install.data, NEW), Boot::Normal));
+}
+
+// --- its provenance --------------------------------------------------------------
+
+/// An install that holds a stable release to its provenance, and a relay that
+/// serves `files` of `/fleet/artifact/v<NEW>/` beside the release.
+async fn held_setup(name: &str, rel: &Release, files: &[(&str, Vec<u8>)]) -> (Install, Relay) {
+    held_setup_at(name, rel, files.iter().map(|(file, bytes)| (format!("v{NEW}/{file}"), bytes.clone())).collect()).await
+}
+
+/// [`held_setup`], the relay serving `files` by their whole name under
+/// `/fleet/artifact/`: of any version.
+async fn held_setup_at(name: &str, rel: &Release, files: Vec<(String, Vec<u8>)>) -> (Install, Relay) {
+    let install = Install::new(name, script(&format!("pill-node {}", old()), "exit 0"));
+    install.put("pill-shim", b"the old shim");
+    let mut trust = pill_release::keys::test::seeded_trust();
+    pill_release::slsa::test::require_provenance(&mut trust);
+    trust.save(&install.data.join(update::TRUST_FILE)).unwrap();
+    let mut served = HashMap::from([(path(rel), rel.tarball.clone())]);
+    served.extend(files.into_iter().map(|(file, bytes)| (format!("/fleet/artifact/{file}"), bytes)));
+    let relay = start_relay(served, Some("Pill-Node nod_test the-node-key".into())).await;
+    (install, relay)
+}
+
+fn bundle_of(rel: &Release, by: pill_release::slsa::test::Sigstore) -> Vec<u8> {
+    let manifest = Manifest::parse(rel.manifest.as_bytes()).unwrap();
+    pill_release::slsa::test::Provenance::of(&manifest, 1_800_000_000).signed_by(by).bundle()
+}
+
+/// Its trust state now: which Sigstore root it holds, and the seq it has taken.
+fn trusted(install: &Install) -> (u64, Option<u64>) {
+    let trust: pill_release::TrustState = serde_json::from_slice(&std::fs::read(install.data.join(update::TRUST_FILE)).unwrap()).unwrap();
+    (trust.sigstore_root().sigstore_version, trust.seen.get("stable").map(|seen| seen.seq))
+}
+
+#[tokio::test]
+async fn a_stable_release_is_taken_only_with_the_provenance_the_hub_hands_on() {
+    use pill_release::slsa::{BUNDLE, Mode, test::{SIGSTORE, STRANGER}};
+    let rel = release(NEW, 7, &good_files());
+    let ordered = |id: &str| order(id, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel));
+    for (name, files, code, kind) in [
+        ("update-unproven", vec![], "no_provenance", FailureCode::FetchFailed),
+        ("update-badly-proven", vec![(BUNDLE, bundle_of(&rel, STRANGER))], "bad_provenance", FailureCode::VerifyFailed),
+    ] {
+        let (install, relay) = held_setup(name, &rel, &files).await;
+        let before = install.read("pill-node").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &ordered(name)).await;
+        assert!(plan.is_none() && failed_with(&said, code), "{name}: {said:?}");
+        assert_eq!(last_kind(&said), Some(kind));
+        assert!(!relay.asked.lock().unwrap().iter().any(|(asked, _)| *asked == path(&rel)), "{name}: nothing of it was fetched");
+        assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (before, true, (1, None)));
+
+        // Only to be warned of: it goes on, on its signature.
+        let (install, relay) = held_setup(&format!("{name}-warned"), &rel, &files).await;
+        let ctx = Ctx { slsa: Mode::Warn, ..install.ctx(&relay) };
+        assert!(run(&ctx, &ordered(&format!("{name}-warned"))).await.1.is_some(), "{name}");
+    }
+    let (install, relay) = held_setup("update-proven", &rel, &[(BUNDLE, bundle_of(&rel, SIGSTORE))]).await;
+    let (said, plan) = run(&install.ctx(&relay), &ordered("update-proven")).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(trusted(&install), (1, Some(7)));
+    assert!(relay.asked.lock().unwrap().iter().all(|(_, auth)| auth.as_deref() == Some("Pill-Node nod_test the-node-key")));
+}
+
+/// A hub older than this node hands on no provenance: it is had from where the
+/// signed manifest says the file is published, and the node's key never is
+/// sent there.
+#[tokio::test]
+async fn provenance_an_older_hub_has_none_of_is_had_where_the_release_is_published() {
+    use pill_release::slsa::{BUNDLE, test::SIGSTORE};
+    let bundle = bundle_of(&release(NEW, 7, &good_files()), SIGSTORE);
+    let published = start_relay(HashMap::from([(format!("/v{NEW}/{BUNDLE}"), bundle)]), None).await;
+    let rel = release_with(NEW, 7, &good_files(), |m| m.artifacts[0].url = format!("http://127.0.0.1:{}/v{NEW}/{}", published.port, m.artifacts[0].name));
+    let (install, relay) = held_setup("update-published", &rel, &[]).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("published", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    let asked = published.asked.lock().unwrap();
+    assert!(!asked.is_empty() && asked.iter().all(|(_, auth)| auth.is_none()), "{asked:?}");
+}
+
+/// A lagging node ordered to the node build (`NEW`) that a newer hub-only
+/// release carries: it asks the hub's relay for that build's provenance, never
+/// the hub's own release's, and with that alone refuses, nothing fetched and
+/// nothing changed.
+#[tokio::test]
+async fn a_carried_node_build_is_held_to_its_own_provenance_and_not_the_hubs() {
+    use pill_release::slsa::{BUNDLE, test::SIGSTORE};
+    const HUB: &str = "99.3.0";
+    // As the hub carries it: signed again, to expire with the hub's release.
+    let rel = release_with(NEW, 8, &good_files(), |m| m.node_version = NEW.into());
+    let hub = release_with(HUB, 9, &[("pill-hub", b"a newer hub".to_vec())], |m| {
+        m.commit = "1".repeat(40);
+        m.interrupts_threads = Some(false);
+        m.node_version = NEW.into();
+    });
+    assert!(Manifest::parse(hub.manifest.as_bytes()).unwrap().names_older_node_build());
+    let (own, hubs) = (format!("v{NEW}/{BUNDLE}"), format!("v{HUB}/{BUNDLE}"));
+    let asked = |relay: &Relay| -> Vec<String> { relay.asked.lock().unwrap().iter().map(|(asked, _)| asked.trim_start_matches("/fleet/artifact/").to_owned()).collect() };
+    let hub_bundle = bundle_of(&hub, SIGSTORE);
+    for (name, files, code, kind) in [
+        ("update-carried-unproven", vec![(hubs.clone(), hub_bundle.clone())], "no_provenance", FailureCode::FetchFailed),
+        // Served as the build's own, it attests another commit and file.
+        ("update-carried-misproven", vec![(hubs.clone(), hub_bundle.clone()), (own.clone(), hub_bundle.clone())], "bad_provenance", FailureCode::VerifyFailed),
+    ] {
+        let (install, relay) = held_setup_at(name, &rel, files).await;
+        let before = install.read("pill-node").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &order(name, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+        assert!(plan.is_none() && failed_with(&said, code), "{name}: {said:?}");
+        assert_eq!(last_kind(&said), Some(kind));
+        let asked = asked(&relay);
+        assert!(asked.contains(&own) && !asked.contains(&hubs) && !asked.contains(&rel.name), "{name}: {asked:?}");
+        assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (before, true, (1, None)));
+    }
+
+    let (install, relay) = held_setup_at("update-carried", &rel, vec![(hubs.clone(), hub_bundle), (own.clone(), bundle_of(&rel, SIGSTORE))]).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("carried", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(states(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Swapping]);
+    let asked = asked(&relay);
+    assert!(asked.contains(&own) && asked.contains(&rel.name) && !asked.contains(&hubs), "{asked:?}");
+    assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (good_files()[0].1.clone(), true, (1, Some(8))));
+    let Boot::Trial(_) = update::on_start(&install.data, NEW) else { panic!("a trial") };
+    assert_eq!(update::welcomed(&install.data, NEW, None).expect("done").state, NodeUpdateState::Done);
+}
+
+/// Sigstore changed its keys since this node was built: the hub hands on the
+/// root signed by the release keys, and the node keeps it once it commits.
+#[tokio::test]
+async fn a_node_older_than_sigstores_keys_takes_the_release_that_brings_the_new() {
+    use pill_release::slsa::{BUNDLE, ROOT_UPDATE, test::{ROTATED, signed_root}};
+    let rel = release(NEW, 7, &good_files());
+    let next = ROTATED.root(3);
+    let signature = format!("{ROOT_UPDATE}.sig");
+    let files = [(BUNDLE, bundle_of(&rel, ROTATED)), (ROOT_UPDATE, next.clone().into_bytes()), (signature.as_str(), signed_root(&next).into_bytes())];
+    let (install, relay) = held_setup("update-rotated", &rel, &files).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("rotated", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(trusted(&install), (3, Some(7)));
 }
 
 type Progressed = Vec<(NodeUpdateState, UpdateProgress)>;
@@ -903,7 +1042,6 @@ fn runtime_files(version: &str) -> Vec<(&'static str, Vec<u8>)> {
         ("lib/LICENSE-libkrun", format!("libkrun licence {version}").into_bytes()),
         ("lib/NOTICE-libkrun", format!("libkrun notice {version}").into_bytes()),
         ("cua/cua-driver", format!("cua-driver {version}").into_bytes()),
-        ("cua/cua-cursor-theme", format!("cursor {version}").into_bytes()),
         ("cua/LICENSE-cua-driver", format!("cua licence {version}").into_bytes()),
         ("cua/THIRD_PARTY_NOTICES-cua-driver.md", format!("cua notices {version}").into_bytes()),
         // Never the node's to install.
@@ -942,7 +1080,6 @@ const RUNTIME: &[&str] = &[
     "lib/LICENSE-libkrun",
     "lib/NOTICE-libkrun",
     "cua/cua-driver",
-    "cua/cua-cursor-theme",
     "cua/LICENSE-cua-driver",
     "cua/THIRD_PARTY_NOTICES-cua-driver.md",
 ];
@@ -1075,12 +1212,67 @@ async fn a_rollback_removes_the_runtime_files_the_update_added_and_puts_back_the
     for name in RUNTIME {
         assert!(!exists(&update::runtime_target(&install.dir, &format!("{name}.prev"))), "{name}.prev");
     }
-    for name in ["pill-vm-krun", "pill-vm-darwin", "LICENSES-pill-vm-net.txt", "lib/libkrun.so.1", "lib/libkrun.1.dylib", "lib/LICENSE-libkrun", "lib/NOTICE-libkrun", "cua/cua-cursor-theme", "cua/LICENSE-cua-driver", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
+    for name in ["pill-vm-krun", "pill-vm-darwin", "LICENSES-pill-vm-net.txt", "lib/libkrun.so.1", "lib/libkrun.1.dylib", "lib/LICENSE-libkrun", "lib/NOTICE-libkrun", "cua/LICENSE-cua-driver", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
         assert!(!exists(&target(&install, name)), "{name} was added, and is removed");
     }
     assert!(incoming_left(&install).is_empty());
     let outcome = update::take_outcome(&install.data).unwrap();
     assert_eq!((outcome.id.as_str(), outcome.state), ("u41", NodeUpdateState::RolledBack));
+}
+
+/// [`runtime_files`] of a release whose cua-driver is before 0.87.0: it has
+/// its cursor helper beside it, which later ones do not.
+fn older_runtime_files(version: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let mut files = runtime_files(version);
+    files.push(("cua/cua-cursor-theme", format!("cursor {version}").into_bytes()));
+    files
+}
+
+/// A node whose Cua Driver came with its cursor helper takes a release that
+/// has none: the helper is no part of the update, so a rollback finds the old
+/// driver's own still beside it.
+#[tokio::test]
+async fn an_update_without_the_cursor_helper_leaves_the_old_drivers_for_a_rollback() {
+    let rel = release(NEW, 1, &runtime_files(NEW));
+    for (id, rolls_back) in [("u46", true), ("u47", false)] {
+        let (install, relay) = runtime_setup(&format!("update-runtime-cursor-{id}"), &rel).await;
+        let theme = target(&install, "cua/cua-cursor-theme");
+        std::fs::write(&theme, b"the old cursor helper").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &order(id, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+        assert!(plan.is_some(), "a release without it is whole: {said:?}");
+        let pending = update::read_pending(&install.data).unwrap();
+        assert!(!pending.binaries.iter().any(|name| name.contains("cursor")), "{:?}", pending.binaries);
+        assert_eq!(file(&install, "cua/cua-driver").unwrap(), format!("cua-driver {NEW}").into_bytes());
+        assert!(matches!(update::on_start(&install.data, NEW), Boot::Trial(_)));
+        if rolls_back {
+            assert!(update::trial_expired(&install.data, id, NEW).is_some());
+            assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
+        } else {
+            assert!(update::welcomed(&install.data, NEW, None).is_some());
+            assert_eq!(file(&install, "cua/cua-driver").unwrap(), format!("cua-driver {NEW}").into_bytes());
+        }
+        assert_eq!(std::fs::read(&theme).unwrap(), b"the old cursor helper", "the pair is whole again (rolled back: {rolls_back})");
+        assert!(!exists(&theme.with_file_name("cua-cursor-theme.prev")) && incoming_left(&install).is_empty());
+    }
+}
+
+/// An older release installed over a newer one (Beta left for Stable) brings
+/// its driver's cursor helper to a node that has none, and a rollback takes
+/// it away again.
+#[tokio::test]
+async fn an_older_release_brings_its_drivers_cursor_helper() {
+    let rel = release(NEW, 1, &older_runtime_files(NEW));
+    let (install, relay) = runtime_setup("update-runtime-older", &rel).await;
+    let theme = target(&install, "cua/cua-cursor-theme");
+    let (_, plan) = run(&install.ctx(&relay), &order("u48", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some());
+    assert_eq!(std::fs::read(&theme).unwrap(), format!("cursor {NEW}").into_bytes());
+    assert_eq!(mode(&theme), 0o755);
+    assert!(update::read_pending(&install.data).unwrap().added.contains(&"cua/cua-cursor-theme".to_owned()));
+    assert!(matches!(update::on_start(&install.data, NEW), Boot::Trial(_)));
+    assert!(update::trial_expired(&install.data, "u48", NEW).is_some());
+    assert!(!exists(&theme), "added, and removed");
+    assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
 }
 
 #[tokio::test]
@@ -1125,7 +1317,7 @@ async fn a_runtime_swap_cut_short_removes_what_it_added_and_what_it_brought_in()
     assert_eq!(install.read("pill-node").unwrap(), old_node);
     assert_eq!(install.read("pill-shim").unwrap(), b"the old shim");
     assert_eq!(file(&install, "cua/cua-driver").unwrap(), b"the old cua-driver");
-    for name in ["pill-vm-krun", "lib/libkrun.so.1", "cua/cua-cursor-theme", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
+    for name in ["pill-vm-krun", "lib/libkrun.so.1", "cua/THIRD_PARTY_NOTICES-cua-driver.md"] {
         assert!(!exists(&target(&install, name)), "{name}");
     }
     assert!(incoming_left(&install).is_empty(), "{:?}", incoming_left(&install));
@@ -2181,6 +2373,7 @@ impl AppInstall {
             secrets: Vec::new(),
             restart: RestartStrategy::ExitForSupervisor { label: Some("dev.pill.node".into()) },
             codesign: Some(self.scratch.dir.join("codesign")),
+            slsa: pill_release::slsa::Mode::Enforce,
         }
     }
 

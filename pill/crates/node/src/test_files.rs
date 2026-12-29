@@ -97,6 +97,34 @@ pub(crate) fn on_a_workers_stack<T: Send + 'static>(work: impl FnOnce() -> T + S
     std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(work).unwrap().join().unwrap()
 }
 
+/// Whether this process follows no junction an ordinary person made (error
+/// 448, `ERROR_UNTRUSTED_MOUNT_POINT`): Windows' redirection guard, which
+/// `sshd` turns on for all it starts. Git is run through such junctions
+/// ([`pill_git_confine`]) and can read no repository then, so a test of what
+/// it does there proves nothing, and says that it was skipped.
+pub(crate) fn guarded() -> bool {
+    #[cfg(windows)]
+    {
+        let dir = std::env::temp_dir().join(format!("pill-guard-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let made = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(dir.join("link")).arg(dir.join("to")).output().unwrap();
+        assert!(made.status.success(), "mklink /J: {made:?}");
+        let followed = std::fs::metadata(dir.join("link"));
+        let _ = std::fs::remove_dir_all(&dir);
+        match followed {
+            Ok(_) => false,
+            Err(err) if err.raw_os_error() == Some(448) => {
+                let test = std::thread::current().name().unwrap_or("a test").to_owned();
+                eprintln!("SKIPPED {test}: this process follows no junction (error 448): run it from the desktop or a scheduled task, not over SSH");
+                true
+            }
+            Err(err) => panic!("a junction could not be followed: {err}"),
+        }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Sets when a file was last changed. `File::open` alone cannot on
 /// Windows: times are set only through a handle with
 /// `FILE_WRITE_ATTRIBUTES`, which one opened to read lacks.

@@ -25,13 +25,14 @@
 //!   `~/Library` and the login Keychain are found from it) and each
 //!   manifest's config flag or variable keeps a profile apart there, unless
 //!   the manifest opts in to the profile's own `HOME` there too
-//!   (`profiles.isolate_home`, [`IntegrationRunSpec::isolate_home`]: a CLI
-//!   that needs neither). No variable the hub sends may move any of them
-//!   ([`env_reserved`]).
+//!   (`profiles.isolate_home`, [`IntegrationRunSpec::isolate_home`]: a CLI,
+//!   or a built-in's `stdio_mcp` server, that needs neither). No variable the
+//!   hub sends may move any of them ([`env_reserved`]).
 //! - **A call from elsewhere is contained** ([`IntegrationRunSpec::proxied`]):
-//!   it runs in an empty folder made for it alone (or, for a tool that keeps
-//!   its own files beside it, one its profile keeps, [`RunFolder::Profile`]),
-//!   and no word of the caller's may name a path out of it ([`escapes`]).
+//!   it runs in a folder made for it alone, empty but for the files the
+//!   caller gave it ([`ExecInputFile`]) (or, for a tool that keeps its own
+//!   files beside it, one its profile keeps, [`RunFolder::Profile`]), and no
+//!   word of the caller's may name a path out of it ([`escapes`]).
 //! - **Extension pairing** ([`ExtensionPairSpec`]): the three live steps of
 //!   an `extension_pair` sign-in (Your Browser's `bsk`) run on the machine
 //!   whose browser it is, for the owner on that machine alone. The one-time
@@ -145,6 +146,26 @@ pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
 /// ports goes only to a node that says it: one from before would refuse
 /// every connection to them, so the hub says to update it.
 pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
+
+/// The feature that says a node holds a browser for a call from elsewhere
+/// ([`IntegrationRunSpec::remote_browser`], an audited built-in's
+/// `runtime.remote_browser`): Agent Browser's service and its Chrome kept
+/// between calls, with files, sockets and a network of their own that reaches
+/// the public web alone. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`], by macOS and by a Linux machine
+/// that can make namespaces and holds a sandbox's signals (Landlock's ABI 6,
+/// Linux 6.12) ([`crate::wire::HOST_FEATURES`]); never by Windows, nor by Linux
+/// held by Landlock's TCP rules alone. A node without it would
+/// drop the ask without a word and run the program where no browser starts:
+/// the hub says so, and never sends it the call
+/// ([`IntegrationRunSpec::needs_remote_browser_feature`]).
+pub const INTEGRATION_REMOTE_BROWSER_FEATURE: &str = "integration_remote_browser";
+
+/// The product feature a hub sends such a call under
+/// ([`crate::features::PRODUCT_FEATURES`]): where it is not offered, none is
+/// marked [`IntegrationRunSpec::remote_browser`]. Apart from what a machine can
+/// hold ([`INTEGRATION_REMOTE_BROWSER_FEATURE`]).
+pub const REMOTE_BROWSER_PRODUCT_FEATURE: &str = "integration_remote_browser_calls";
 
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
@@ -1323,7 +1344,11 @@ pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_con
 /// such a run: an older node would drop the ask without a word, and on
 /// macOS the tool would read and write its owner's own home
 /// (`~/.cache/cntb/token`) in its place. The hub says to update that
-/// machine.
+/// machine. The one exception is a Telegram sign-out
+/// ([`OwnerStep::Logout`] of an [`IntegrationRunSpec::telegram_auth`] run):
+/// the node only removes the kept session, launching no program and
+/// touching no `HOME`, so an older Mac is still sent it
+/// ([`IntegrationOp::needs_isolate_home_feature`]).
 pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 
 /// The feature that says a node starts a run in the folder it names
@@ -1334,6 +1359,15 @@ pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 /// tool keeps is deleted as it ends. A call that names its `folder` is told
 /// to update that machine; any other runs there as it always has.
 pub const INTEGRATION_RUN_FOLDER_FEATURE: &str = "integration_run_folder";
+
+/// The feature that says a node writes a profile's kept secret to a file
+/// under the profile's own `HOME`, for a program that reads it there and
+/// nowhere else ([`IntegrationRunSpec::home_secret_files`]:
+/// `.whoop-mcp/tokens.json`), and takes the file away with the secret. A
+/// node without it is never handed that sign-in: an older one would put it
+/// in the program's environment, and leave the program to open a sign-in of
+/// its own on that machine. The hub says to update that machine.
+pub const INTEGRATION_HOME_SECRET_FILES_FEATURE: &str = "integration_home_secret_files";
 
 /// The feature that says a node pipes an agent's run its own standard input
 /// ([`IntegrationOp::Exec`]'s `stdin`, at most [`EXEC_STDIN_MOST`] bytes),
@@ -1362,6 +1396,16 @@ pub const INTEGRATION_EXEC_OUTPUT_FILE_FEATURE: &str = "integration_exec_output_
 /// without it is never asked for more than the inline most, nor for a
 /// piece: an older node would cut the output at 8 MiB.
 pub const INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE: &str = "integration_exec_output_file_stream";
+
+/// `integration_exec_input_files`: the node puts files of the calling
+/// thread's in a run's own folder before its program starts
+/// (`integration_exec`'s `input_files`): up to [`EXEC_INPUT_INLINE_MOST`] in
+/// the order itself ([`IntegrationOp::Exec`]'s `input_files`), more staged a
+/// piece at a time first ([`IntegrationOp::StageInputPiece`]) and named by
+/// its `input_spool`. A node without it is never sent any of them: an older
+/// node would drop the files without a word and run the program in an empty
+/// folder.
+pub const INTEGRATION_EXEC_INPUT_FILES_FEATURE: &str = "integration_exec_input_files";
 
 /// The most entries a run's secret config file holds.
 pub const SECRET_CONFIG_ENTRIES_MOST: usize = 32;
@@ -1421,6 +1465,31 @@ pub const EXEC_OUTPUT_FILE_MOST: usize = 64 * 1024 * 1024;
 pub const EXEC_OUTPUT_PIECE_MOST: u64 = 1 << 20;
 /// A run written to a file, its size not asked: all it may give.
 pub const EXEC_OUTPUT_FILE_DEFAULT: usize = EXEC_OUTPUT_FILE_MOST;
+/// The most entries `integration_exec`'s `input_files` names.
+pub const EXEC_INPUT_ENTRIES_MOST: usize = 64;
+/// The most files a run is given in all, folders gone into.
+pub const EXEC_INPUT_FILES_MOST: usize = 512;
+/// How many folders deep one of them may lie, in the folder it is read from
+/// and in the run's own.
+pub const EXEC_INPUT_DEPTH_MOST: usize = 16;
+/// The longest path of one in the run's folder, in bytes.
+pub const EXEC_INPUT_PATH_MOST: usize = 1024;
+/// The longest one part of it, in bytes.
+pub const EXEC_INPUT_SEGMENT_MOST: usize = 255;
+/// The most bytes of files a run's order carries itself: 4 MiB, whose base64
+/// (about 5.4 MiB) beside [`EXEC_STDIN_MOST`] and [`ARGV_BYTES_MOST`] stays
+/// under a node line's 16 MiB frame. More is staged a piece at a time first
+/// ([`IntegrationOp::StageInputPiece`]).
+pub const EXEC_INPUT_INLINE_MOST: usize = 4 * 1024 * 1024;
+/// The most a run is given at all: as much as it may write to an
+/// `output_file` ([`EXEC_OUTPUT_FILE_MOST`]).
+pub const EXEC_INPUT_TOTAL_MOST: usize = 64 * 1024 * 1024;
+/// The most one [`IntegrationOp::StageInputPiece`] carries, before base64.
+pub const EXEC_INPUT_PIECE_MOST: usize = 1 << 20;
+/// How long reading and staging a run's files may take in all before it is
+/// given up on, with nothing run: the hub's bound, which the node that
+/// waits on the call waits past, so no run starts once its caller has gone.
+pub const EXEC_INPUT_STAGE_MOST_MS: u64 = 600_000;
 /// The most arguments a caller may pass.
 pub const ARGV_MOST: usize = 256;
 /// The most bytes all of a caller's arguments may hold together.
@@ -1500,6 +1569,19 @@ pub const GIT_CONFIG_GLOBAL: (&str, &str) = ("GIT_CONFIG_GLOBAL", "config/gitcon
 /// The only ambient variables a program inherits from the node.
 pub const PASSTHROUGH_ENV: &[&str] = &["PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 
+/// The ones it inherits on Windows too: where the system is, which Winsock
+/// needs to look up any name (`SYSTEMROOT`), where programs are installed
+/// for everyone (`PROGRAMFILES`: Docker finds Compose and Buildx by it), and
+/// what runs there by which extension. None holds anything of the person's or the node's own. Where
+/// the person's folders are ([`WINDOWS_HOME_ENV`]) is the profile's, never
+/// inherited.
+pub const WINDOWS_PASSTHROUGH_ENV: &[&str] = &["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PATHEXT", "COMSPEC"];
+
+/// What a Windows program finds the person's folders by, and where each is
+/// inside the profile's own home ([`ISOLATED_HOME`]), folder by folder: laid
+/// out as Windows lays out a person's.
+pub const WINDOWS_HOME_ENV: &[(&str, &[&str])] = &[("USERPROFILE", &[]), ("APPDATA", &["AppData", "Roaming"]), ("LOCALAPPDATA", &["AppData", "Local"])];
+
 // ------------------------------------------------------------------ orders
 
 /// What one run is, as the hub worked it out from the manifest and the
@@ -1528,7 +1610,8 @@ pub struct IntegrationRunSpec {
     /// The caller is not on the hosting machine (another machine, a cloud
     /// sandbox, an Isolated VM): the run is held in an empty folder of its
     /// own, and no word of the caller's may name a path out of it
-    /// ([`escapes`]).
+    /// ([`escapes`]). Set too, wherever the caller is, on a run given files
+    /// (`input_files`): the node gives them to no other.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub proxied: bool,
     /// The manifest's opt-out switches (`GH_PROMPT_DISABLED=1`): the
@@ -1727,11 +1810,30 @@ pub struct IntegrationRunSpec {
     pub secret_config_file: Option<SecretConfigFileSpec>,
     /// `HOME` is the profile's own folder ([`ISOLATED_HOME`]) on macOS too
     /// (`profiles.isolate_home`: Contabo's `cntb` keeps its token cache
-    /// under `~/.cache` whatever `XDG_CACHE_HOME` says). Never for a program
+    /// under `~/.cache` whatever `XDG_CACHE_HOME` says, and Telegram's
+    /// `stdio_mcp` server its lock under `~`). Never for a CLI or a server
     /// that needs the Keychain or `~/Library`. Only to a node with
-    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
+    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`], but for a Telegram sign-out,
+    /// which runs nothing in any `HOME`
+    /// ([`IntegrationOp::needs_isolate_home_feature`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
+    /// It drives a browser this machine holds for a call from elsewhere
+    /// (`runtime.remote_browser`, an audited built-in's alone): it reaches the
+    /// public web and not [`IntegrationRunSpec::allowed_hosts`]. Said of a
+    /// [`IntegrationRunSpec::proxied`] run alone, and nothing on any other.
+    /// Only to a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`], which holds
+    /// it to the one integration it knows, whatever the hub says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_browser: bool,
+    /// Those of [`Self::secret_envs`] the node writes to a `0600` file under
+    /// the profile's own [`ISOLATED_HOME`] (variable, path from there,
+    /// [`home_secret_files_check`]), kept out of the program's environment:
+    /// `whoop-ai-mcp`'s `.whoop-mcp/tokens.json`. Written anew before each
+    /// run and gone with its secret. Never where `HOME` is the person's.
+    /// Only to a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub home_secret_files: BTreeMap<String, String>,
     /// The profile signs in to AWS IAM Identity Center (`auth.aws_sso`):
     /// the node mints the role's short-lived credentials into
     /// [`AWS_SSO_CREDENTIAL_ENVS`] before the program runs, and runs the
@@ -1781,6 +1883,21 @@ pub struct IntegrationRunSpec {
     /// `stdin`, an empty one included. Left out (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disallow_stdin: bool,
+    /// The run may be given no files at all (`input_files`, `input_spool`):
+    /// every run of an integration whose manifest does not opt in
+    /// (`runtime.allow_input_files`), since a tool's own configuration read
+    /// from its working folder can undo what the manifest blocks, and every
+    /// run at read-only, by its grant or by its profile's own level,
+    /// whatever its manifest says. The hub refuses such a call before a file
+    /// is read; the node refuses it again. Left out (`false`) by an older
+    /// hub, which sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disallow_input_files: bool,
+    /// Files its manifest lets no caller put in the run's folder
+    /// (`runtime.blocked_input_files`), beside those no run is ever given:
+    /// see [`exec_input_allowed`], which holds both, on the hub and here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_input_files: Vec<String>,
     /// Whether the node looks up, once the run has ended well, the live view
     /// of the Browser Use cloud browser its Agent Browser session drives
     /// (`agent-browser` keeps it to itself) and gives it back in [`IntegrationRunOutput::live_view_url`]:
@@ -1792,7 +1909,9 @@ pub struct IntegrationRunSpec {
     /// Where an agent's run starts, for a tool that works on files beside it
     /// or keeps its own there (`runtime.run_folder`: Bruno, MLflow). Left
     /// out: an empty folder of its own, removed as it ends, as every other
-    /// run has. Never honoured on an owner's step. Only to a node with
+    /// run has. Never honoured on an owner's step, and never beside a call's
+    /// own files (`input_files`, `input_spool`), which go in the run's own
+    /// folder: the hub and the node each refuse both. Only to a node with
     /// [`INTEGRATION_RUN_FOLDER_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolder>,
@@ -2351,10 +2470,23 @@ impl IntegrationRunSpec {
         self.isolate_home
     }
 
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may run
+    /// it: a call from elsewhere that drives a browser. This machine's own runs
+    /// open one as they always did, so they need nothing new.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.proxied && self.remote_browser
+    }
+
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may run
     /// it: a run that starts in a folder it names.
     pub fn needs_run_folder_feature(&self) -> bool {
         self.run_folder.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`] may
+    /// run it.
+    pub fn needs_home_secret_files_feature(&self) -> bool {
+        !self.home_secret_files.is_empty()
     }
 }
 
@@ -2698,7 +2830,9 @@ pub struct ExtensionPairSpec {
     /// How the helper says how it stands, as JSON: `["doctor", "--json"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify_args: Vec<String>,
-    /// The browsers connected to it, as JSON: `["browsers", "--json"]`.
+    /// The browsers connected to it, as JSON: `["browsers", "--json"]`. One
+    /// that leaves out its `session_count` is taken to have a session open
+    /// (see `stop_args`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
     /// Which browsers are paired, as JSON: `["daemon", "devices", "--json"]`.
@@ -2725,7 +2859,10 @@ pub struct ExtensionPairSpec {
     /// Revokes one browser's, [`BROWSER_ID`] standing for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoke_one_args: Vec<String>,
-    /// Stops the helper's local service, for a cancelled setup.
+    /// Stops the helper's local service: for a cancelled setup, and after Pill
+    /// updates a helper whose profiles share one folder ([`SHARED_DIR`])
+    /// and that has no `daemon_args`, once every browser `browsers_args`
+    /// lists says `"session_count": 0`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_args: Vec<String>,
 }
@@ -2770,6 +2907,19 @@ pub enum IntegrationOp {
         /// [`INTEGRATION_VAULT_LEASE_FEATURE`].
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         ephemeral_secrets: BTreeMap<String, SecretString>,
+        /// Files put in the run's own folder before its program starts, each
+        /// at its `path` there: at most [`EXEC_INPUT_INLINE_MOST`] bytes and
+        /// [`EXEC_INPUT_FILES_MOST`] files in all. Never beside an
+        /// `input_spool`. Only to a node with
+        /// [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`]. Never logged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        input_files: Vec<ExecInputFile>,
+        /// Or the files staged for it already
+        /// ([`IntegrationOp::StageInputPiece`]), by their token
+        /// ([`input_spool_token_check`]): used once, and gone however the
+        /// run ends, one refused before it starts included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_spool: Option<String>,
     },
     /// Is the program here, and does its test (`run.argv`, none: found is
     /// enough) pass: answered [`IntegrationResult::Probed`]. The host's own
@@ -3133,6 +3283,29 @@ pub enum IntegrationOp {
         #[serde(default)]
         release: bool,
     },
+    /// A piece of a file staged for a run to come: at most
+    /// [`EXEC_INPUT_PIECE_MOST`] bytes of `path`, from `offset`, each file's
+    /// pieces in turn and one file after another. No `token`: the first of
+    /// all, which the answer names one for ([`IntegrationResult::InputStaged`]).
+    /// `last`: the file's end, with the whole file's SHA-256, lowercase hex,
+    /// which the node holds what it wrote to. Refused, everything staged
+    /// under the token is let go of. The hub's alone; only to a node with
+    /// [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`].
+    StageInputPiece {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        path: String,
+        offset: u64,
+        base64: String,
+        #[serde(default)]
+        last: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+    },
+    /// Staged files let go of, there or not: the run they were for is not to
+    /// be. Answered [`IntegrationResult::InputReleased`]. The hub's alone;
+    /// only to a node with [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`].
+    ReleaseInputSpool { token: String },
     /// An op from a newer hub: answered refused.
     #[serde(other)]
     Unknown,
@@ -3336,6 +3509,16 @@ impl IntegrationOp {
         }
     }
 
+    /// Whether only a node with [`INTEGRATION_EXEC_INPUT_FILES_FEATURE`] may
+    /// be sent it: a run given files, or files staged for one or let go of.
+    pub fn needs_exec_input_files_feature(&self) -> bool {
+        match self {
+            Self::StageInputPiece { .. } | Self::ReleaseInputSpool { .. } => true,
+            Self::Exec { input_files, input_spool, .. } => !input_files.is_empty() || input_spool.is_some(),
+            _ => false,
+        }
+    }
+
     /// Whether only a node with [`INTEGRATION_MCP_JSON_PROBE_FEATURE`] may
     /// be sent it: a stdio MCP server's test tool whose answer must say
     /// what `expect_json` says.
@@ -3492,9 +3675,20 @@ impl IntegrationOp {
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may be
     /// sent it: any run (an agent's call, a probe, an owner's step) whose
     /// `HOME` is the profile's own, never dropped by a node that does not
-    /// know to move it.
+    /// know to move it. A Telegram sign-out alone needs none: the node
+    /// forgets the session itself (`telegram_auth`) and runs nothing in any
+    /// `HOME`, so an older one can still sign out.
     pub fn needs_isolate_home_feature(&self) -> bool {
-        self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
+        match self {
+            IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.telegram_auth.is_some() => false,
+            other => other.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature),
+        }
+    }
+
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may be
+    /// sent it: any run of a call from elsewhere that drives a browser.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_remote_browser_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may be
@@ -3502,6 +3696,12 @@ impl IntegrationOp {
     /// node that does not know one.
     pub fn needs_run_folder_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_run_folder_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`] may
+    /// be sent it.
+    pub fn needs_home_secret_files_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_home_secret_files_feature)
     }
 }
 
@@ -3768,6 +3968,14 @@ pub fn home_is_the_profiles(said: &str) -> bool {
     os_kind_of(said) == Some("linux")
 }
 
+/// Whether a machine of the system it said (`macOS 27`, `Ubuntu 24.04`) can
+/// keep a secret in a profile's own home
+/// ([`IntegrationRunSpec::home_secret_files`]): a Mac or a Linux one. A program
+/// on Windows finds its home from `USERPROFILE`, the person's own.
+pub fn keeps_home_secret_files(said: &str) -> bool {
+    matches!(os_kind_of(said), Some("linux" | "macos"))
+}
+
 /// What a member reads where an integration does not run on a machine's
 /// system: "Runs on Macs only", "Runs on Linux only", "Runs on Macs and
 /// Linux only".
@@ -3841,6 +4049,189 @@ pub struct OutputSpool {
 /// lowercase hex characters, so it is never a path. Checked on both sides.
 pub fn output_spool_token_check(token: &str) -> bool {
     token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A file put in a run's own folder ([`IntegrationOp::Exec`]'s
+/// `input_files`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecInputFile {
+    /// Where, in that folder ([`exec_input_rel_path_check`]).
+    pub path: String,
+    /// Its bytes, as standard base64; empty for an empty file.
+    pub base64: String,
+}
+
+/// Whether `token` names staged files ([`IntegrationOp::StageInputPiece`]):
+/// exactly 32 lowercase hex characters, as [`output_spool_token_check`], so
+/// it is never a path. Checked on both sides.
+pub fn input_spool_token_check(token: &str) -> bool {
+    output_spool_token_check(token)
+}
+
+/// A file's path in a run's own folder, as it is written there: strictly
+/// inside it, whatever system it runs on. Plain parts between single `/`,
+/// none empty, `.` or `..`, each at most [`EXEC_INPUT_SEGMENT_MOST`] bytes;
+/// never from `/` or `~`, never with a `\`, a `:` (a drive, a stream) or a
+/// control character, and no part ending in a space, which a path loses on
+/// its way to a disk (another file would be read for it); at most
+/// [`EXEC_INPUT_PATH_MOST`] bytes. Checked on both sides; what it gives is
+/// the path, as it was.
+pub fn exec_input_rel_path_check(path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("a path in the run's folder is empty".into());
+    }
+    if path.len() > EXEC_INPUT_PATH_MOST {
+        return Err(format!("a path in the run's folder is {} bytes: at most {EXEC_INPUT_PATH_MOST}", path.len()));
+    }
+    if path.chars().any(char::is_control) {
+        return Err("a path in the run's folder holds a control character".into());
+    }
+    if path.contains(['\\', ':']) {
+        return Err(format!("{path:?} may hold no `\\` or `:`"));
+    }
+    if path.starts_with(['/', '~']) {
+        return Err(format!("{path:?} is not a relative path inside the run's folder"));
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("{path:?} is not a plain path inside the run's folder: no empty, `.` or `..` part"));
+        }
+        if part.ends_with(char::is_whitespace) {
+            return Err(format!("{path:?} has a part that ends in a space: rename it first"));
+        }
+        if part.len() > EXEC_INPUT_SEGMENT_MOST {
+            return Err(format!("a part of a path in the run's folder is {} bytes: at most {EXEC_INPUT_SEGMENT_MOST}", part.len()));
+        }
+    }
+    Ok(path.to_owned())
+}
+
+/// The most entries a manifest's `runtime.blocked_input_files` names.
+pub const BLOCKED_INPUT_FILES_MOST: usize = 64;
+
+/// One part of a path as any disk may take it: letters' case folded, as
+/// macOS and Windows do (`\u{17f}` is an `s` there, `\u{fb02}` an `fl`), what
+/// a disk passes over left out (HFS+'s ignorable characters, Windows'
+/// trailing dots), so no spelling of a name is another name.
+fn folded_part(part: &str) -> String {
+    let folded: String = part
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
+    folded.trim_end_matches(['.', ' ']).to_owned()
+}
+
+/// Whether `name`, one part of a path, is one of `names` (lower case) on any
+/// disk ([`folded_part`]).
+pub fn input_name_is(name: &str, names: &[&str]) -> bool {
+    names.contains(&folded_part(name).as_str())
+}
+
+/// Files and folders no run is ever given, whatever its manifest says: a
+/// program, or one it starts, takes them as its own configuration, and they
+/// make it run commands, load code or talk to another server (`.git/config`
+/// names programs Git runs, `bunfig.toml` code Bun loads, `.npmrc` and
+/// `.yarnrc` where packages come from, `.env` any variable).
+fn never_given(folded: &str) -> bool {
+    matches!(folded, ".git" | ".npmrc" | "bunfig.toml" | ".yarnrc" | ".yarnrc.yml" | ".env" | ".envrc") || folded.starts_with(".env.")
+}
+
+/// Whether one entry of `runtime.blocked_input_files` can be read. Two
+/// forms, neither with a wildcard:
+///
+/// - `cloudflare.config.ts`: a bare name, blocked at any depth;
+/// - `/package.json`, `/conf/a.toml`: a path from the top of the run's
+///   folder, blocked there alone.
+///
+/// Either blocks a folder of that name with all it holds.
+pub fn blocked_input_file_check(entry: &str) -> Result<(), String> {
+    let path = entry.strip_prefix('/').unwrap_or(entry);
+    exec_input_rel_path_check(path)?;
+    if path.contains(['*', '?', '[', ']', '{', '}']) {
+        return Err(format!("{entry:?} holds a wildcard: name each file"));
+    }
+    if !entry.starts_with('/') && path.contains('/') {
+        return Err(format!("{entry:?} is neither one name, blocked at any depth, nor a path from the top of the run's folder, which starts with `/`"));
+    }
+    if path.split('/').any(|part| folded_part(part).is_empty()) {
+        return Err(format!("{entry:?} has a part that names nothing"));
+    }
+    Ok(())
+}
+
+/// Whether a run may be given a file (or a folder) at `path` of its own
+/// folder: none of those no run is given ([`never_given`]), nor of its
+/// manifest's own `blocked` ([`blocked_input_file_check`]), by any spelling
+/// a disk takes for them ([`folded_part`]). The one copy: the hub's check
+/// before it reads any, and the node's before it writes any.
+pub fn exec_input_allowed(path: &str, blocked: &[String]) -> Result<(), String> {
+    exec_input_rel_path_check(path)?;
+    let parts: Vec<String> = path.split('/').map(folded_part).collect();
+    if parts.iter().any(|part| never_given(part)) {
+        return Err(format!("{path:?} is never put in a run's folder: programs read Git, package manager and environment files (.git, .npmrc, .yarnrc, bunfig.toml, .env) as their own configuration"));
+    }
+    for entry in blocked {
+        blocked_input_file_check(entry)?;
+        let hit = match entry.strip_prefix('/') {
+            Some(top) => {
+                let top: Vec<String> = top.split('/').map(folded_part).collect();
+                parts.starts_with(&top)
+            }
+            None => parts.contains(&folded_part(entry)),
+        };
+        if hit {
+            return Err(format!("{path:?} is blocked for this integration (`runtime.blocked_input_files`: {entry})"));
+        }
+    }
+    Ok(())
+}
+
+/// The files a run is given, by where each goes, taken one at a time and
+/// held together: each a path of the run's folder
+/// ([`exec_input_rel_path_check`]) at most [`EXEC_INPUT_DEPTH_MOST`] folders
+/// deep, at most [`EXEC_INPUT_FILES_MOST`] of them, and no two at one place:
+/// not the same path twice, nor two a disk that takes `A` for `a` would put
+/// at one, nor a file where another needs a folder. The hub's check before
+/// it sends any and the node's before it writes any, the one copy.
+#[derive(Clone, Debug, Default)]
+pub struct ExecInputPaths {
+    /// Each file, and each folder one lies in, letters' case folded.
+    files: std::collections::HashSet<String>,
+    folders: std::collections::HashSet<String>,
+}
+
+impl ExecInputPaths {
+    pub fn insert(&mut self, path: &str) -> Result<(), String> {
+        exec_input_rel_path_check(path)?;
+        let folded = path.to_ascii_lowercase();
+        let above: Vec<&str> = folded.match_indices('/').map(|(at, _)| &folded[..at]).collect();
+        if above.len() > EXEC_INPUT_DEPTH_MOST {
+            return Err(format!("{path:?} is more than {EXEC_INPUT_DEPTH_MOST} folders deep"));
+        }
+        if self.files.len() >= EXEC_INPUT_FILES_MOST {
+            return Err(format!("a run is given at most {EXEC_INPUT_FILES_MOST} files"));
+        }
+        if self.files.contains(&folded) {
+            return Err(format!("two files would land at {path:?} (letters' case aside)"));
+        }
+        if self.folders.contains(&folded) || above.iter().any(|folder| self.files.contains(*folder)) {
+            return Err(format!("{path:?} would land where another file needs a folder, or a folder a file"));
+        }
+        self.folders.extend(above.into_iter().map(str::to_owned));
+        self.files.insert(folded);
+        Ok(())
+    }
+
+    /// How many files.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
 }
 
 /// How a refusal starts whose program ran to its end, but whose output
@@ -3983,7 +4374,8 @@ pub struct ExtensionPairStatus {
     pub browsers: Vec<ConnectedBrowser>,
     /// The ids of every browser whose pairing the helper keeps active,
     /// connected now or not, where it lists them (`devices_args`). None: it
-    /// does not say, or the machine is from before it was asked.
+    /// does not say, its list was asked for and could not be read, or the
+    /// machine is from before it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_ids: Option<Vec<String>>,
     /// The browsers the extension's stores serve that are installed on the
@@ -4106,8 +4498,20 @@ pub enum IntegrationResult {
     LocalSigninCancelled { stopped: bool },
     /// The variables just forgotten (those it kept).
     SecretsCleared { cleared: Vec<String> },
-    /// What of a removed profile was there and is gone.
-    ProfileWiped { removed_secrets: bool, removed_profile_dir: bool },
+    /// A removed profile is gone, and what of it was there. `left`: what of
+    /// its files is still on the machine all the same, and where, in words
+    /// (moved out of a folder this user may not delete from, or a sign-in cut
+    /// short whose record does not read). Nothing under its name is, and a new
+    /// profile of that name starts clean: it is told to the owner, never waited
+    /// for. A refusal is for a profile that is, or may be, there still. A node
+    /// from before says such a rest as a refusal, and a hub from before passes
+    /// over the field.
+    ProfileWiped {
+        removed_secrets: bool,
+        removed_profile_dir: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<String>,
+    },
     /// Threads' sessions purged now (or with none here to purge), and
     /// those deferred until their turn or live work ends.
     ThreadSessionsPurged { purged: Vec<crate::ThreadId>, deferred: Vec<crate::ThreadId> },
@@ -4177,6 +4581,12 @@ pub enum IntegrationResult {
     /// where it starts, the whole file's size, and its bytes as standard
     /// base64. All empty for one only released.
     OutputPiece { offset: u64, size: u64, base64: String },
+    /// A piece staged ([`IntegrationOp::StageInputPiece`]): the token its
+    /// files go by, and how many bytes are staged under it so far, every
+    /// file's together.
+    InputStaged { token: String, bytes: u64 },
+    /// Staged files let go of ([`IntegrationOp::ReleaseInputSpool`]).
+    InputReleased,
     /// Not run: why, in words.
     Refused { reason: String },
     /// A result from a newer node.
@@ -5266,7 +5676,7 @@ pub fn env_name_ok(name: &str) -> bool {
 /// traffic goes, which certificates it trusts (or whether it checks them at
 /// all), or where a profile lives.
 pub const DANGEROUS_ENV: &[&str] = &[
-    "PATH", "PATHEXT", "COMSPEC", "IFS", "BASH_ENV", "ENV", "ZDOTDIR", "PS4", "PROMPT_COMMAND", "HOME", "SHELL", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
+    "PATH", "PATHEXT", "COMSPEC", "PSMODULEPATH", "IFS", "BASH_ENV", "ENV", "ZDOTDIR", "PS4", "PROMPT_COMMAND", "HOME", "SHELL", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
     "PYTHONUSERBASE", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_PATH", "LUA_CPATH", "GCONV_PATH",
     "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
     "GIT_TEMPLATE_DIR", "BROWSER", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
@@ -5308,7 +5718,7 @@ pub const DANGEROUS_ENV: &[&str] = &[
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
 /// traffic goes (one more set per account, by suffix): the node alone says
 /// it, on a call from elsewhere.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -5337,9 +5747,14 @@ pub const HOST_SET_ENV: &[&str] = &["PILL_THREAD_ID"];
 
 /// Beyond the manifest's lists, exact names [`env_reserved`] refuses: what
 /// the node keeps as the person's (`USER`, `EDITOR`, ...) or loads code from
-/// (`GEM_*`, `CLASSPATH`). `scripts/audit-integrations.mjs`
+/// (`GEM_*`, `CLASSPATH`), and where Windows and the run's own folders are
+/// there ([`WINDOWS_PASSTHROUGH_ENV`], [`WINDOWS_HOME_ENV`], `TEMP`).
+/// `scripts/audit-integrations.mjs`
 /// (`ENV_RESERVED_EXTRA`) and the schema's `safe_env_name` list them too.
-pub const NODE_RESERVED_ENV: &[&str] = &["GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME"];
+pub const NODE_RESERVED_ENV: &[&str] = &[
+    "GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES",
+];
 
 /// Prefixes [`env_reserved`] refuses, wider than the manifest's: every
 /// `GIT_CONFIG*` (the profile's own Git config is the node's to set) and
@@ -5416,6 +5831,34 @@ pub fn ephemeral_env_reserved(run: &IntegrationRunSpec, name: &str) -> bool {
         || run.secret_envs.iter().chain(&run.file_secret_envs).chain(&run.required_secret_envs).any(|said| said.eq_ignore_ascii_case(name))
         || run.profile_env.keys().chain(run.env_defaults.keys()).chain(run.profile_dirs.keys()).chain(run.profile_files.keys()).any(|said| said.eq_ignore_ascii_case(name))
         || !(says_a_credential(name) || (says_a_value(name) && !of_the_programs_own(run, name)))
+}
+
+/// Whether a leased value may not go in `name` in a `job_start`, in any
+/// case: what [`env_reserved`] holds, and what the record and the machine
+/// refuse of any job's variables ([`crate::validate_env_keys`]: every
+/// `PILL_*`, `PYTHON*`, `GIT_PAGER`). Unlike a program's
+/// ([`ephemeral_env_reserved`]), it need not say what it holds: a job's
+/// command is the agent's own, and reads what it names.
+pub fn job_lease_env_reserved(name: &str) -> bool {
+    env_reserved(name) || crate::validate_env_keys(&[name.to_owned()]).is_err()
+}
+
+/// Whether no run could ever be given a leased value in `name`, so a lease
+/// naming it is refused as it is asked for, never approved in vain. Only
+/// what is refused whatever the run:
+///
+/// - lent to one integration (`target`), it goes to that one's
+///   `integration_exec` alone, never a job: [`ephemeral_env_reserved`] of a
+///   run that sets nothing. All a real run sets only adds to what that
+///   refuses: what the integration's manifest sets on every run the hub
+///   checks as the ask is raised, the rest as the run is made.
+/// - lent to none, either may take it: only what both an
+///   `integration_exec` and a `job_start` ([`job_lease_env_reserved`])
+///   refuse. `CLOUDFLARE_ZONE` is fine in a job, `PYTHON_TOKEN` in a
+///   program.
+pub fn lease_env_never_taken(target: Option<&str>, name: &str) -> bool {
+    let bare = IntegrationRunSpec { integration_id: target.unwrap_or_default().to_owned(), ..IntegrationRunSpec::default() };
+    ephemeral_env_reserved(&bare, name) && (target.is_some() || job_lease_env_reserved(name))
 }
 
 /// Whether `server` may be set as a Bitwarden profile's own server: an
@@ -6800,6 +7243,13 @@ fn same_word(a: &str, b: &str) -> bool {
 /// list --search listen` runs no `listen`. So a caller who wants a flag
 /// near a blocked word puts it after the subcommand.
 ///
+/// Each word is read past the whitespace around it ([`padded_flag`] says
+/// why): `" listen"` is `listen`, any word whose first character past its
+/// blanks is `-` opens a value list (`" --pair"`, `" -- "`, `" - x"`: what
+/// it is to the CLI is not known, so it hides nothing), and a word of blanks
+/// alone is skipped as an empty one is. This only ever runs more prefixes
+/// than the words as written do, never fewer.
+///
 /// The manifest's words are its own: a bare flag at the end of
 /// `runtime.args` never takes the caller's words as its values. The
 /// profile's own flag and value (`Role::Fixed`) never match and take
@@ -6832,14 +7282,17 @@ fn matches(prefix: &[String], words: &[(&str, Role)]) -> bool {
             close(&mut plain, &mut after_flag);
             continue;
         }
-        // An empty word or a lone `-` (stdin) is skipped, as cobra skips
-        // them looking for a subcommand; it never closes an open value list.
-        if token.is_empty() || token == "-" {
+        // An empty (or blank) word or a lone `-` (stdin) is skipped, as cobra
+        // skips them looking for a subcommand; it never closes an open value
+        // list.
+        let text = token.trim();
+        if text.is_empty() || token == "-" {
             continue;
         }
         // Every flag word opens a value list, `--flag=value` too: click
-        // `nargs=N` and yargs arrays read further words after the `=`.
-        if token.starts_with('-') && token.len() > 1 {
+        // `nargs=N` and yargs arrays read further words after the `=`. A
+        // padded lone `-` or `--` does too: read as the stricter of the two.
+        if text.starts_with('-') {
             for (p, a) in plain.iter_mut().zip(after_flag.iter_mut()) {
                 *a |= *p;
                 *p = false;
@@ -6848,7 +7301,7 @@ fn matches(prefix: &[String], words: &[(&str, Role)]) -> bool {
         }
         // Highest first, so one word never advances two steps.
         for k in (0..m).rev() {
-            if (plain[k] || after_flag[k]) && same_word(token, &prefix[k]) {
+            if (plain[k] || after_flag[k]) && same_word(text, &prefix[k]) {
                 if k + 1 == m {
                     return true;
                 }
@@ -6886,13 +7339,13 @@ pub fn blocked_prefix<'a>(prefixes: &'a [Vec<String>], fixed: &[String], manifes
 }
 
 /// Whether the caller's words start with a flag: its first word that is
-/// not empty and not a lone `-` (skipped, as [`blocked_prefix`] skips
-/// them) is one (`-v`, `--flag=value`, `--`). Such a flag may take the
+/// not blank and not a lone `-` (skipped, as [`blocked_prefix`] skips
+/// them) is one (`-v`, `--flag=value`, `--`, `" -v"`). Such a flag may take the
 /// next words as its values, so [`blocked_prefix`] errs toward blocking,
 /// and [`blocked_subcommand_reason`] then says to put flags after the
 /// subcommand.
 pub fn starts_with_flag(caller: &[String]) -> bool {
-    caller.iter().find(|w| !w.is_empty() && w.as_str() != "-").is_some_and(|w| w.starts_with('-') && w.len() > 1)
+    caller.iter().find(|w| !w.trim().is_empty() && w.as_str() != "-").is_some_and(|w| w.trim_start().starts_with('-'))
 }
 
 /// What a refused subcommand ([`blocked_prefix`]) is said as. With
@@ -7007,13 +7460,17 @@ pub fn flag_key(word: &str) -> Option<String> {
 
 /// Each value `flag` takes in `argv`, in order: `--flag value` or
 /// `--flag=value`, in any spelling ([`flag_key`]). Only the words before a
-/// lone `--`: a CLI reads every word after it as a word, never a flag.
+/// lone `--`, whitespace around it or not ([`ends_flags`]): a CLI reads
+/// every word after it as a word, never a flag. A flag with whitespace
+/// around it (`" --output-file"`) is not read: most CLIs do not read it
+/// either, and a caller of this trusts what it finds (that a card's number
+/// goes to a file).
 pub fn flag_values<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
     let Some(want) = flag_key(flag) else { return Vec::new() };
     let mut out = Vec::new();
     let mut it = argv.iter();
     while let Some(word) = it.next() {
-        if word == "--" {
+        if ends_flags(word) {
             break;
         }
         if flag_key(word).as_deref() != Some(want.as_str()) {
@@ -7031,20 +7488,21 @@ pub fn flag_values<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
     out
 }
 
-/// Whether `argv` names `flag` at all, in any spelling, before a lone `--`.
+/// Whether `argv` names `flag` at all, in any spelling, before a lone `--`,
+/// whitespace around it or not ([`ends_flags`]).
 pub fn names_flag(argv: &[String], flag: &str) -> bool {
     let Some(want) = flag_key(flag) else { return false };
-    argv.iter().take_while(|w| *w != "--").any(|w| flag_key(w).as_deref() == Some(want.as_str()))
+    argv.iter().take_while(|w| !ends_flags(w)).any(|w| flag_key(w).as_deref() == Some(want.as_str()))
 }
 
 /// Whether a call asks for a card's number: `--include card`,
 /// `--include=card`, `card` in a list (`--include card,shipping`), in any
-/// spelling of the flag and anywhere in `argv` (a lone `--` included: read
-/// as asking, never as not).
+/// spelling of the flag, whitespace around it or not (`" --include"`), and
+/// anywhere in `argv` (a lone `--` included: read as asking, never as not).
 pub fn includes_card(argv: &[String]) -> bool {
     let mut it = argv.iter().peekable();
     while let Some(word) = it.next() {
-        if flag_key(word).as_deref() != Some("include") {
+        if flag_key(word.trim()).as_deref() != Some("include") {
             continue;
         }
         let value = match word.split_once('=') {
@@ -7078,11 +7536,62 @@ pub fn private_output_path_ok(path: &str) -> bool {
 /// drops them as separators (`--allow-\nnet` is `allowNet`).
 pub const FLAG_LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
+/// The flag a caller's `word` is to a CLI that trims each word before it
+/// decides what the word is; `None` for a word with no whitespace around it
+/// (it is read as written) and for one that is no flag trimmed.
+///
+/// `urfave/cli` v3 (OSV-Scanner, `tea`, OpenTofu) reads a word through Go's
+/// `strings.TrimSpace`, so `" --serve"`, `"\t-serve"`, `"--serve "` and
+/// `"\u{a0}--serve=true"` are all `--serve` to it. `str::trim` drops the same
+/// characters (Unicode `White_Space`: `U+0085`, `U+00A0`, `U+2003`, `U+3000`
+/// and the rest among them).
+///
+/// The invariants every rule on a caller's words keeps:
+///
+/// 1. **Both readings.** A word is read as written and as this, and refused
+///    when either is: trimming only ever adds a refusal. Where a rule *lets*
+///    something by for what a word says ([`allowlisted`], a binding's
+///    `unless_flag`, [`flag_values`], a `non_path_flags` value), a padded
+///    word never earns it.
+/// 2. **Only the whole word's ends.** What is inside a word is not trimmed,
+///    as the CLI does not: the name must follow its dashes at once. So a
+///    list item or a comment given as a value (`"\n- fix login"`,
+///    `" -- note"`, `"\n---\ntitle: x"`) is no flag, and runs.
+/// 3. **A `--` only ever takes leave away**, bare or padded (`" -- "`, which
+///    ends the flags of a CLI that trims its words and is a plain word to
+///    any other). A rule that refuses never stops at one ([`blocked_flag`]):
+///    a flag after it is refused still. A rule that lets something by for a
+///    flag (`unless_flag`, [`flag_values`], [`names_flag`]) does stop at one
+///    ([`ends_flags`]): a flag after it earns nothing.
+fn padded_flag(word: &str) -> Option<&str> {
+    let text = word.trim();
+    if text.len() == word.len() || !text.starts_with('-') {
+        return None;
+    }
+    text.trim_start_matches('-').starts_with(|c: char| !c.is_whitespace()).then_some(text)
+}
+
+/// Whether `word` ends the flags for a rule that lets something by: a lone
+/// `--`, whitespace around it or not (invariant 3 of [`padded_flag`]). Never
+/// for a rule that refuses, which reads past it.
+fn ends_flags(word: &str) -> bool {
+    word.trim() == "--"
+}
+
+/// `word` from its first dash where it is a flag behind leading whitespace
+/// ([`padded_flag`]), else as it is: always a tail of `word`, its own
+/// trailing whitespace kept, for a reader of the values inside it.
+fn from_flag(word: &str) -> &str {
+    if padded_flag(word).is_some() { word.trim_start() } else { word }
+}
+
 /// Whether `token` is one of a caller's flag words the blocked-flag rules
 /// read: it starts with `-` and is longer than one character, and is not
-/// `--` itself (which hides nothing after it).
+/// `--` itself (which hides nothing after it); or it is one once the
+/// whitespace around it is dropped (`" --serve"`, never `" - item"`:
+/// [`padded_flag`]).
 pub fn is_flag_word(token: &str) -> bool {
-    token != "--" && token.starts_with('-') && token.len() > 1
+    (token != "--" && token.starts_with('-') && token.len() > 1) || padded_flag(token).is_some()
 }
 
 /// The letter of a one-letter short flag (`-L`), `None` for any other
@@ -7120,14 +7629,19 @@ fn short_letter(flag: &str) -> Option<char> {
 /// `--process-command`, as do `--CONFIG-PATH:x` and
 /// `--process-command\n:sh`. A one-letter flag's cluster already reads
 /// the whole name before `=` (`-L:x` passes `-L`).
+///
+/// A word with whitespace around it is read without it too
+/// ([`padded_flag`]): `" --sandbox"`, `"\t--sandbox=1"`, `"--sandbox "` and
+/// `" -sL"` pass as their trimmed selves do.
 pub fn passes_flag(token: &str, flag: &str) -> bool {
-    passes_flag_cut(token, flag, !flag.contains(':'))
+    let at_colon = !flag.contains(':');
+    passes_flag_cut(token, flag, at_colon) || padded_flag(token).is_some_and(|text| passes_flag_cut(text, flag, at_colon))
 }
 
 /// [`passes_flag`], a longer flag's name cut at `=` alone, or at `=` and
 /// `:` (`at_colon`: `--process-command:sh` is `--process-command`, as
 /// `aliyun` splits a flag word at either). A one-letter flag's cluster is
-/// read up to `=` either way.
+/// read up to `=` either way. The word is read as written alone.
 fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
     let name = token.split('=').next().unwrap_or(token);
     match short_letter(flag) {
@@ -7137,6 +7651,61 @@ fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
             let before_lt = name.split(FLAG_LINE_TERMINATORS).next().unwrap_or(name);
             name.eq_ignore_ascii_case(flag) || before_lt.eq_ignore_ascii_case(flag)
         }
+    }
+}
+
+/// Whether `caller` gives the flag `unless` a value, so a binding is left
+/// out for it: every time it is passed before a `--` ([`earns_unless`]), in
+/// its own word (`--session=s-1`, `-ss-1`) or in the next one. One with no
+/// value (`--session=`, `--session ""`, a blank one, `--session --json`, or
+/// nothing after it) names nothing: `bsk` reads an empty `--session` as none
+/// given and falls back on whatever session it finds, so the binding holds.
+/// So it does beside the flag in another case (`--session s-1 --SESSION=`):
+/// a CLI that reads both as one flag may take either.
+fn gives_unless(caller: &[String], unless: &str) -> bool {
+    let words = &caller[..caller.iter().position(|word| ends_flags(word)).unwrap_or(caller.len())];
+    let mut given = false;
+    for (i, word) in words.iter().enumerate() {
+        let name = word.split('=').next().unwrap_or(word);
+        if !earns_unless(word, unless) {
+            if short_letter(unless).is_none() && name.eq_ignore_ascii_case(unless) {
+                return false;
+            }
+            continue;
+        }
+        // What a one-letter flag's cluster holds after the letter is its value.
+        let attached = short_letter(unless).and_then(|letter| name.split_once(letter)).map_or("", |(_, rest)| rest);
+        let named = match word.split_once('=') {
+            _ if !attached.is_empty() => true,
+            Some((_, value)) => !value.trim().is_empty(),
+            None => words.get(i + 1).is_some_and(|next| !next.trim().is_empty() && !next.trim_start().starts_with('-')),
+        };
+        if !named {
+            return false;
+        }
+        given = true;
+    }
+    given
+}
+
+/// Whether the caller's `word` is the flag `unless`, for a rule that lets
+/// something by for it (a binding's `unless_flag`). The strict counterpart
+/// of [`passes_flag`], which refuses and so reads a word every way a CLI
+/// may: here only a word every CLI reads as the flag counts. Its name is
+/// what is before `=` alone (`--session:x` is no `--session`), never cut at
+/// a line terminator (`--session\n`, `--session\u{2028}=s-1`), and a word
+/// with whitespace around it or in its name (`" --session"`, `"-s "`,
+/// `"-s\t=x"`) is none. A one-letter flag is found in a single-dash cluster,
+/// a longer one is its whole name, each in its own case (`--SESSION` is no
+/// `--session`: most CLIs tell them apart).
+fn earns_unless(word: &str, unless: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    if word.trim().len() != word.len() || name.chars().any(char::is_whitespace) {
+        return false;
+    }
+    match short_letter(unless) {
+        Some(letter) => name.strip_prefix('-').is_some_and(|body| !body.starts_with('-') && body.contains(letter)),
+        None => name == unless,
     }
 }
 
@@ -7268,7 +7837,15 @@ fn deburred(ch: char) -> Option<&'static str> {
 ///   case-sensitively, before `=`, `:` or a line terminator (`--L`,
 ///   `--L=x`, `--L:x`, `--L\u{2028}x`; never `--l` or `--lua-filter`):
 ///   `yargs` reads `--L` as `-L`.
+///
+/// A word with whitespace around it is read without it too, as
+/// [`passes_flag`] reads it.
 pub fn passes_normalized_flag(token: &str, flag: &str) -> bool {
+    passes_normalized_flag_as_written(token, flag) || padded_flag(token).is_some_and(|text| passes_normalized_flag_as_written(text, flag))
+}
+
+/// [`passes_normalized_flag`], the word read as written alone.
+fn passes_normalized_flag_as_written(token: &str, flag: &str) -> bool {
     if let Some(letter) = short_letter(flag) {
         let Some(body) = token.strip_prefix("--") else {
             return false;
@@ -7320,6 +7897,16 @@ pub fn blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String 
     }
 }
 
+/// [`blocked_flag_reason`] for a caller held to `held`, where the higher
+/// level `allowed_at` lets the same call pass its flags: says both, so a
+/// flag blocked at a lower level alone is not read as blocked for good.
+/// Only for a level found to let it: a flag blocked at every level is
+/// [`blocked_flag_reason`]'s.
+pub fn blocked_flag_reason_at(rule: &BlockedFlagRule, integration: &str, held: CapabilityTier, allowed_at: CapabilityTier) -> String {
+    let said = |tier: CapabilityTier| tier.as_str().replace('_', "-");
+    format!("{} at {}: the {} level allows it", blocked_flag_reason(rule, integration), said(held), said(allowed_at))
+}
+
 // ------------------------------------------------- secret config files
 
 /// Whether `key` may be one of a secret config file's keys: 1 to
@@ -7353,6 +7940,24 @@ pub fn secret_config_flag_token(flag: &str) -> Result<String, String> {
         return Err(format!("{flag:?} is not a config file flag (`--name`, `--name=` or `-c`)"));
     }
     Ok(token.to_owned())
+}
+
+/// Whether a run's `home_secret_files` may be written: each one of its
+/// secrets, none a file made for the run alone too, at a file of its own in a
+/// folder of its own under the profile's `HOME` (`.whoop-mcp/tokens.json`,
+/// [`profile_file_check`]).
+pub fn home_secret_files_check(run: &IntegrationRunSpec) -> Result<(), String> {
+    let mut paths = std::collections::BTreeSet::new();
+    for (var, path) in &run.home_secret_files {
+        if !run.secret_envs.contains(var) || run.file_secret_envs.contains(var) {
+            return Err(format!("{var} is not a secret a file in the profile's home is written from"));
+        }
+        profile_file_check(path)?;
+        if !path.contains('/') || !paths.insert(path.to_ascii_lowercase()) {
+            return Err(format!("{path:?} is not a file of its own in a folder of the profile's home"));
+        }
+    }
+    Ok(())
 }
 
 /// A secret config file's own shape, as the hub plans it and the node
@@ -7527,6 +8132,8 @@ pub fn render_secret_config(format: SecretConfigFormat, values: &BTreeMap<String
 /// (`--Body-FILE:/etc/passwd`: PowerShell's and some Go and .NET parsers'
 /// way to attach a value) also has what follows that `:` as a part, its
 /// leading blanks dropped (`#19020` P1-2).
+/// A flag behind leading whitespace is read from its dash ([`from_flag`]):
+/// `" -l|cmd"` has the parts `-l|cmd` has.
 /// So a long word is read in time linear in its length. [`escapes`] and
 /// [`blocked_arg_prefix`] both read words this way.
 fn value_parts(arg: &str) -> Vec<&str> {
@@ -7542,10 +8149,11 @@ fn value_parts_tagged(arg: &str) -> Vec<(&str, bool)> {
         .chain(arg.char_indices().filter(|(_, c)| *c == '=' || *c == '@').map(|(at, _)| &arg[at + 1..]))
         .map(|part| (without_leading_blanks(part), true))
         .collect();
+    let flag = from_flag(arg);
     if let Some(value) = long_colon_value(arg) {
         parts.push((without_leading_blanks(value), true));
-    } else if arg.starts_with('-') && !arg.starts_with("--") {
-        parts.extend(arg.char_indices().skip(1).map(|(at, _)| (&arg[at..], false)));
+    } else if flag.starts_with('-') && !flag.starts_with("--") {
+        parts.extend(flag.char_indices().skip(1).map(|(at, _)| (&flag[at..], false)));
     }
     parts
 }
@@ -7561,9 +8169,10 @@ fn without_leading_blanks(text: &str) -> &str {
 /// What follows a double-dash word's flag name when that name (any
 /// characters but whitespace, `:`, `=`, `/` and `\`) ends at a `:`
 /// (`--Body-FILE:/etc/passwd` gives `/etc/passwd`), as it is. None for any
-/// other word (`--:x`, `--/a:/b`, `-- :/x`, `-o:x`).
+/// other word (`--:x`, `--/a:/b`, `-- :/x`, `-o:x`). Whitespace ahead of
+/// the flag is passed over ([`from_flag`]).
 fn long_colon_value(arg: &str) -> Option<&str> {
-    let flag = arg.strip_prefix("--")?;
+    let flag = from_flag(arg).strip_prefix("--")?;
     let name = flag.find(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '/' | '\\')).unwrap_or(flag.len());
     (name > 0 && flag[name..].starts_with(':')).then(|| &flag[name + 1..])
 }
@@ -7714,6 +8323,8 @@ pub struct FlagValueSuffixHit<'a, 'w> {
 ///   it does not (`-twlua`, `-st./wlua`, `-t=wlua`). Every place it appears
 ///   in the word is read, so a cluster holding the letter fails safe
 ///   (`-Vtitle=wlua`: write `-V title=wlua`).
+/// - A flag with whitespace around it is read without it ([`padded_flag`]):
+///   `" -t"` and `"--to "` take the next word as `-t` and `--to` do.
 /// - A value breaks the rule when it, or it with trailing whitespace
 ///   dropped, ends in `suffix` (any ASCII case), or does so before any
 ///   occurrence of a `strip_after` delimiter in it, overlapping ones
@@ -7730,29 +8341,32 @@ pub fn blocked_flag_value_suffix<'a, 'w>(rules: &'a [BlockedFlagValueSuffixRule]
     }
     for (i, word) in caller.iter().enumerate() {
         let next = caller.get(i + 1);
+        // A value's own trailing whitespace is dropped by `max_suffix_end`
+        // either way, so the trimmed word breaks whatever the written one does.
+        let text = padded_flag(word).unwrap_or(word);
         for &rule in &rules {
             let breaks = |value: &str| max_suffix_end(value, &rule.suffix, &rule.strip_after).is_some();
             let hit = |word: &'w String, attached_short: bool| Some(FlagValueSuffixHit { rule, word, attached_short });
             if rule.flag.starts_with("--") {
-                if word.eq_ignore_ascii_case(&rule.flag) {
+                if text.eq_ignore_ascii_case(&rule.flag) {
                     if let Some(value) = next.filter(|value| breaks(value.as_str())) {
                         return hit(value, false);
                     }
-                } else if let Some((lhs, rhs)) = word.split_once('=') {
+                } else if let Some((lhs, rhs)) = text.split_once('=') {
                     if lhs.eq_ignore_ascii_case(&rule.flag) && breaks(rhs) {
                         return hit(word, false);
                     }
                 }
-            } else if word.starts_with('-') && !word.starts_with("--") && word.len() >= 2 {
+            } else if text.starts_with('-') && !text.starts_with("--") && text.len() >= 2 {
                 // `non_path_flag_ok`: `-` then one ASCII letter or digit.
                 let letter = rule.flag.as_bytes()[1];
-                let bytes = word.as_bytes();
+                let bytes = text.as_bytes();
                 // The first place the letter starts an attached value is the
                 // widest: any later one's value is a tail of it, so one
                 // furthest suffix end decides them all.
                 if let Some(at) = bytes[1..bytes.len() - 1].iter().position(|b| *b == letter) {
                     let after = 1 + at + 1;
-                    if max_suffix_end(word, &rule.suffix, &rule.strip_after).is_some_and(|end| end >= after + rule.suffix.len()) {
+                    if max_suffix_end(text, &rule.suffix, &rule.strip_after).is_some_and(|end| end >= after + rule.suffix.len()) {
                         return hit(word, true);
                     }
                 }
@@ -7835,10 +8449,12 @@ pub fn blocked_flag_value_suffix_reason(rule: &BlockedFlagValueSuffixRule, attac
 ///   attached dotted value (`-ab.c`, `-d1.5`) is refused too: pass the
 ///   value as its own word (`-d 1.5`). Only a negative number (`-1.5`,
 ///   `-.5`), which the parser leaves as one, passes.
+/// - A flag with whitespace around it is read without it too
+///   ([`padded_flag`]): `" --sandbox.x=1"` is dotted, `" -1.5"` is a number.
 ///
 /// One rule for the plugin runner, the hub and the node.
 pub fn dotted_flag(caller: &[String]) -> Option<&String> {
-    caller.iter().find(|word| is_dotted_flag(word))
+    caller.iter().find(|word| is_dotted_flag(word) || padded_flag(word).is_some_and(is_dotted_flag))
 }
 
 fn is_dotted_flag(word: &str) -> bool {
@@ -7895,14 +8511,16 @@ impl IntegrationTierRules {
 /// and an unknown subcommand is never allowed: a `--flag=value` may still
 /// take the next words as values (click `nargs=N`, yargs arrays), so
 /// `--pair=a status listen` runs `listen`, not `status`. A caller puts its
-/// flags after the subcommand.
+/// flags after the subcommand. A first word that starts with `-` once its
+/// leading whitespace is dropped (`" -v"`, `" --"`) is read as such a flag.
 fn allowlist_start(caller: &[String]) -> Option<usize> {
     let first = caller.first()?;
-    (!first.starts_with('-')).then_some(0)
+    (!first.trim_start().starts_with('-')).then_some(0)
 }
 
 /// Whether `caller` starts with one of `allowed`, word for word (case and
-/// spacing exact), the subcommand first with no flag before it
+/// spacing exact: `" list"` is never `list` here, as no padded word may earn
+/// a level's leave), the subcommand first with no flag before it
 /// ([`allowlist_start`]). The one copy: the hub's [`tier_allows`] and the
 /// plugin runtime's `tier_allows`
 /// (`pill_plugin::integration::IntegrationRuntime::tier_allows`) call
@@ -8020,15 +8638,17 @@ pub fn arg_id_check(what: &str, id: &str) -> Result<(), String> {
 }
 
 /// Where in `caller` a binding's subcommand ends: after its last word, as
-/// the matcher reads it (flags skipped); none when it is not there.
+/// the matcher reads it (flags skipped, whitespace around a word dropped);
+/// none when it is not there.
 fn subcommand_end(subcommand: &[String], caller: &[String]) -> Option<usize> {
     let mut want = subcommand.iter().peekable();
     for (i, word) in caller.iter().enumerate() {
         let Some(next) = want.peek() else { break };
-        if word.starts_with('-') {
+        let text = word.trim();
+        if text.starts_with('-') {
             continue;
         }
-        if same_word(word, next) {
+        if same_word(text, next) {
             want.next();
             if want.peek().is_none() {
                 return Some(i + 1);
@@ -8041,8 +8661,9 @@ fn subcommand_end(subcommand: &[String], caller: &[String]) -> Option<usize> {
 /// `caller` with each binding the vector runs filled in (`profiles.arg_bindings`):
 /// on a call that runs its subcommand (the matcher's own reading of
 /// `fixed ++ manifest ++ caller`), its flag and the profile's value, right
-/// after the subcommand (before any `--`). A caller passing the flag itself
-/// is refused here too: it would name another profile's. A value is a
+/// after the subcommand (before any `--`, whitespace around it or not: a CLI
+/// that trims its words would read what follows as no flag). A caller
+/// passing the flag itself is refused here too: it would name another profile's. A value is a
 /// plain id ([`arg_id_check`]), and a binding that applies with no value
 /// (a profile not bound yet) refuses the call; a flag is one flag word, no
 /// `=`.
@@ -8060,10 +8681,11 @@ pub fn bind_args(bindings: &[ArgBinding], fixed: &[String], manifest: &[String],
             if !(unless.len() > 1 && unless.starts_with('-') && !unless.contains('=')) {
                 return Err("a bound argument's `unless_flag` is not one flag".into());
             }
-            // Read up to `=` alone: a skip never widens with the colon
-            // form a blocked flag is read by (`--session:x` is no
-            // `--session`, and its binding still applies).
-            if caller.iter().take_while(|word| *word != "--").any(|word| passes_flag_cut(word, unless, false)) {
+            // A skip never widens with the forms a blocked flag is read by
+            // (a colon, a line terminator, whitespace), nor with a flag
+            // after a `--`, bare or padded, nor with one given no value: the
+            // binding still applies.
+            if gives_unless(caller, unless) {
                 continue;
             }
         }
@@ -8076,7 +8698,7 @@ pub fn bind_args(bindings: &[ArgBinding], fixed: &[String], manifest: &[String],
             return Err(format!("`{}` needs this profile's own `{}`, and it has none yet: the owner pairs (or binds) it in Settings, Integrations, then retry", binding.subcommand.join(" "), binding.flag));
         }
         arg_id_check(&binding.flag, &binding.value)?;
-        let end = out.iter().position(|word| word == "--").unwrap_or(out.len());
+        let end = out.iter().position(|word| ends_flags(word)).unwrap_or(out.len());
         let at = subcommand_end(&binding.subcommand, &out[..end]).unwrap_or(end);
         out.splice(at..at, [binding.flag.clone(), binding.value.clone()]);
     }
@@ -8176,10 +8798,22 @@ pub fn escapes(arg: &str) -> bool {
 /// path: `fi\tle:///etc/passwd`, `.\t./etc/passwd` and `x://\t/etc/passwd`
 /// are held to exactly what they are without the tab. Every part is read
 /// past its leading blanks, control characters among them
-/// ([`without_leading_blanks`]): `\x01/etc/passwd` is `/etc/passwd`. Linear
-/// in the word's length.
+/// ([`without_leading_blanks`]): `\x01/etc/passwd` is `/etc/passwd`. And the
+/// word is read without the whitespace it ends with too, as a CLI that trims
+/// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
+/// and `wait... ` are not). Linear in the word's length.
 pub fn escapes_with(arg: &str, opts: EscapeOptions) -> bool {
-    word_escapes(arg, opts) || without_tabs_and_breaks(arg).is_some_and(|joined| word_escapes(&joined, opts))
+    any_spelling(arg, |word| word_escapes(word, opts))
+}
+
+/// Whether `escapes` holds for any way a program may read a caller's `word`:
+/// as written, without the whitespace it ends with, and either with its tabs
+/// and line breaks dropped ([`without_tabs_and_breaks`]). What it starts with
+/// is each check's own to pass over ([`without_leading_blanks`]).
+fn any_spelling(word: &str, escapes: impl Fn(&str) -> bool) -> bool {
+    let read = |word: &str| escapes(word) || without_tabs_and_breaks(word).is_some_and(|joined| escapes(&joined));
+    let text = word.trim_end();
+    read(word) || (text.len() != word.len() && read(text))
 }
 
 /// [`escapes_with`] on one spelling of a word.
@@ -8277,10 +8911,11 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 /// `/..`). Under the plain reading (both off), exactly
 /// [`escapes_non_path_value`]. Like [`escapes_with`], the value is read as
 /// written and with its tabs and line breaks dropped, and refused when
-/// either names such a path (`@fi\tle:/x`, `/\t/host/x`); a filter or a
-/// template over several lines names none either way. Linear in its length.
+/// either names such a path (`@fi\tle:/x`, `/\t/host/x`), and without the
+/// whitespace it ends with (`".. "`); a filter or a template over several
+/// lines names none either way. Linear in its length.
 pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
-    non_path_value_escapes(val, opts, reading) || without_tabs_and_breaks(val).is_some_and(|joined| non_path_value_escapes(&joined, opts, reading))
+    any_spelling(val, |val| non_path_value_escapes(val, opts, reading))
 }
 
 /// [`escapes_non_path_value_with`] on one spelling of a value.
@@ -8402,11 +9037,12 @@ impl<'r> PositionalReading<'r> {
 
     /// Whether `word` is a flag with its value attached, so it takes no
     /// other word: any long one with an `=` (`--limit=30`), or a short value
-    /// flag (`-L30`), never a cluster only holding it (`-wL`).
+    /// flag (`-L30`), never a cluster only holding it (`-wL`), nor one with
+    /// only whitespace after it (`"-L "`: `-L` to a CLI that trims it).
     fn attached(&self, word: &str) -> bool {
         match word.strip_prefix("--") {
             Some(rest) => rest.find('=').is_some_and(|at| at > 0),
-            None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.len() > 2 && word.starts_with(flag)),
+            None => self.value_flags.iter().any(|flag| flag.len() == 2 && word.strip_prefix(flag).is_some_and(|value| !value.trim().is_empty())),
         }
     }
 }
@@ -8429,6 +9065,12 @@ impl<'r> PositionalReading<'r> {
 /// always are. After a standalone `--`, a word is positional unless it
 /// starts with `-` or the full check already holds; a `--` in a flag's
 /// value place puts every word after it under that check.
+///
+/// Whitespace around a word earns it no relaxed reading, here or for what
+/// follows it: `" --input"` ([`padded_flag`]) is an unknown flag, so is a
+/// short flag with only whitespace attached (`"-L "`, `"-q\t"`), and
+/// `" -- "`, which ends the flags of a CLI that trims its words and is a
+/// plain word to any other, puts every word from it on under the full check.
 pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, non_path_flags: &[NonPathFlagRule], non_path_positionals: &[NonPathPositionalRule]) -> Option<&'a String> {
     let mut active: Vec<(&str, NonPathReading)> = Vec::new();
     for rule in non_path_flags.iter().filter(|rule| {
@@ -8454,6 +9096,7 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
     // Sticky: a flag that may or may not take the next word was passed, so
     // which later words are positional is not known.
     let mut unknown_flag = false;
+    let dashed = |word: &str| word.starts_with('-') || padded_flag(word).is_some();
     let reading_of = |name: &str| active.iter().find(|(flag, _)| *flag == name).map(|(_, reading)| *reading);
     let mut i = 0;
     while i < argv.len() {
@@ -8467,16 +9110,19 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
         }
         let positional = positionals.as_ref().filter(|_| !unknown_flag).map(|positionals| positionals.reading);
         let positional_escapes = |word: &str| match positional {
-            Some(reading) if !word.starts_with('-') => escapes_non_path_value_with(word, opts, reading),
+            Some(reading) if !dashed(word) => escapes_non_path_value_with(word, opts, reading),
             _ => escapes_with(word, opts),
         };
         if word == "--" {
             return argv[i..].iter().find(|word| positional_escapes(word));
         }
+        if word.trim() == "--" {
+            return argv[i..].iter().find(|word| escapes_with(word, opts));
+        }
         let reading = reading_of(word);
         if let Some(reading) = reading.filter(|reading| reading.multiple) {
             let mut j = i + 1;
-            while let Some(value) = argv.get(j).filter(|value| !value.starts_with('-')) {
+            while let Some(value) = argv.get(j).filter(|value| !dashed(value) && value.trim() != "--") {
                 if escapes_non_path_value_with(value, opts, reading) {
                     return Some(value);
                 }
@@ -8486,14 +9132,14 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
             continue;
         }
         if let Some((value, reading)) = argv.get(i + 1).zip(reading) {
-            if value == "--" {
+            if value.trim() == "--" {
                 return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
             }
-            let escapes = if value.starts_with('-') { escapes_with(value, opts) } else { escapes_non_path_value_with(value, opts, reading) };
+            let escapes = if dashed(value) { escapes_with(value, opts) } else { escapes_non_path_value_with(value, opts, reading) };
             if escapes {
                 return Some(value);
             }
-            unknown_flag |= value.starts_with('-');
+            unknown_flag |= dashed(value);
             i += 2;
             continue;
         }
@@ -8502,13 +9148,13 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
                 return Some(word);
             }
             if let Some(value) = argv.get(i + 1) {
-                if value == "--" {
+                if value.trim() == "--" {
                     return argv[i + 2..].iter().find(|word| escapes_with(word, opts));
                 }
                 if escapes_with(value, opts) {
                     return Some(value);
                 }
-                unknown_flag |= value.starts_with('-');
+                unknown_flag |= dashed(value);
             }
             i += 2;
             continue;
@@ -8517,14 +9163,14 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
             Some((name, value)) if name.starts_with("--") => reading_of(name).map(|reading| (value, reading)),
             _ => None,
         };
-        let short = active.iter().filter(|(flag, _)| flag.len() == 2).find_map(|(flag, reading)| word.strip_prefix(*flag).map(|value| (value, *reading))).filter(|(value, _)| !value.is_empty());
+        let short = active.iter().filter(|(flag, _)| flag.len() == 2).find_map(|(flag, reading)| word.strip_prefix(*flag).map(|value| (value, *reading))).filter(|(value, _)| !value.trim().is_empty());
         let escapes = match (long, short) {
             (Some((value, reading)), _) => escapes_non_path_value_with(value, opts, reading),
             (None, Some((value, reading))) => {
                 escapes_non_path_value_with(value, opts, reading) || without_leading_blanks(value).strip_prefix(['=', ':']).is_some_and(|rest| escapes_non_path_value_with(rest, opts, reading))
             }
             (None, None) => {
-                if word.starts_with('-') && word != "-" {
+                if dashed(word) && word != "-" {
                     unknown_flag |= !positionals.as_ref().is_some_and(|positionals| positionals.attached(word));
                 }
                 positional_escapes(word)
@@ -8756,7 +9402,8 @@ fn expands_to_path(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// way through: a space after the `:`.
 pub fn escape_reason(word: &str) -> String {
     let mut reason = format!("`{word}` names a path outside this run's own folder: a call from another machine or a sandbox never reaches the host's files");
-    if word.starts_with('-') && !word.starts_with("--") {
+    let flag = from_flag(word);
+    if flag.starts_with('-') && !flag.starts_with("--") {
         reason.push_str(". If it is a flag with its value attached, pass a flag's value as its own word (`-R owner/repo`)");
     }
     if word.contains(tab_or_break) {
@@ -9026,8 +9673,8 @@ pub fn whole_value_pattern(pattern: &str) -> String {
 /// What a parameter's value must be whoever declares it: not empty (one
 /// not set is left out), at most [`TRIGGER_PARAM_LEN_MAX`] bytes, on one
 /// line with no control character (a tab or a NUL included), and never
-/// starting with `-`, where it would read as a flag, but for a whole
-/// number.
+/// starting with `-`, whitespace before it or not (a CLI may trim it),
+/// where it would read as a flag, but for a whole number.
 pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("the parameter `{name}` is empty: leave it out instead"));
@@ -9038,7 +9685,7 @@ pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err(format!("the parameter `{name}` holds no line break, tab, NUL or other control character"));
     }
-    if value.starts_with('-') && !whole_number(value) {
+    if value.trim_start().starts_with('-') && !whole_number(value) {
         return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
     }
     Ok(())
@@ -9070,7 +9717,7 @@ impl TriggerParamSpec {
             TriggerParamKind::Boolean if value != "true" && value != "false" => return Err(format!("the parameter `{name}` is `true` or `false`")),
             _ => {}
         }
-        if !in_json && value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
+        if !in_json && value.trim_start().starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
             return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
         }
         if self.kind == TriggerParamKind::String {
@@ -9275,7 +9922,7 @@ pub fn fill_trigger_args(
     specs: &BTreeMap<String, TriggerParamSpec>,
     json_args: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<String>, String> {
-    if cursor.starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
+    if cursor.trim_start().starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
         return Err(format!("cursor {cursor:?} starts with - or holds a line break or NUL"));
     }
     let mut out: Vec<String> = Vec::with_capacity(args.len());
@@ -9416,7 +10063,7 @@ impl TriggerHow {
         for template in self.json_args.values() {
             json_params(template, self.cursor_start.is_some())?;
         }
-        if self.cursor_start.as_deref().is_some_and(|start| start.is_empty() || start.len() > crate::TRIGGER_KEY_MAX || start.starts_with('-') || start.chars().any(char::is_control)) {
+        if self.cursor_start.as_deref().is_some_and(|start| start.is_empty() || start.len() > crate::TRIGGER_KEY_MAX || start.trim_start().starts_with('-') || start.chars().any(char::is_control)) {
             return Err("cursor_start is one line, not empty, and starts with no `-`".into());
         }
         Ok(())
@@ -9469,6 +10116,25 @@ pub const TOOL_ARGS_FILLED_MOST: usize = 16 * 1024;
 pub const TRIGGER_TEXT_MATCHES_MAX: usize = 8;
 pub const TRIGGER_TEXT_MATCH_LEN_MAX: usize = 128;
 
+/// What an `mcp_poll`'s tool writes its data in where it answers in a text
+/// alone (no `structuredContent`). JSON is read whichever it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolTextFormat {
+    #[default]
+    Json,
+    /// Objects and lists by indentation, as YAML lays them out, but with each
+    /// text left as it is, unquoted (`title: Fix: the login`), which no YAML
+    /// reader takes: Linear's.
+    Indented,
+}
+
+impl ToolTextFormat {
+    pub fn is_json(&self) -> bool {
+        *self == ToolTextFormat::Json
+    }
+}
+
 /// What an `mcp_poll` trigger calls and how its answer reads, as its
 /// manifest says it: one tool of the integration's own MCP server that only
 /// reads. Nothing in it is secret.
@@ -9495,6 +10161,10 @@ pub struct McpPollRun {
     /// The dotted path in its JSON answer that is there only when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+    /// What its text answers are written in. A machine on an older Pill reads
+    /// JSON alone, and says the answer is none.
+    #[serde(default, skip_serializing_if = "ToolTextFormat::is_json")]
+    pub text_format: ToolTextFormat,
     /// The manifest's own list of reads (`read_only_tools`) names the tool:
     /// what stands in for a server that annotates none of its tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -9616,7 +10286,9 @@ fn exact_param(text: &str) -> Option<&str> {
 /// cursor is always text.
 ///
 /// Left out whole, with the name it is given under: a value whose parameter
-/// is not set, and one that reads `{cursor}` while there is none yet. A
+/// is not set, one that reads `{cursor}` while there is none yet, and an
+/// object left with nothing in it for that (`{"$is": "{param:assignee}"}`),
+/// which a tool may refuse; one written empty stays, as a list does. A
 /// required parameter not set, or one no one declared, is an error, as is
 /// more than [`TOOL_ARGS_FILLED_MOST`] bytes. The values are the caller's to
 /// have checked ([`check_tool_params`]).
@@ -9675,7 +10347,13 @@ pub fn fill_tool_args(
             Ok(Some(match value {
                 Value::String(text) => return self.text(text),
                 Value::Array(items) => Value::Array(items.iter().filter_map(|item| self.fill(item, depth + 1).transpose()).collect::<Result<_, _>>()?),
-                Value::Object(map) => Value::Object(self.map(map, depth)?),
+                Value::Object(map) => {
+                    let filled = self.map(map, depth)?;
+                    if filled.is_empty() && !map.is_empty() {
+                        return Ok(None);
+                    }
+                    Value::Object(filled)
+                }
                 other => other.clone(),
             }))
         }
@@ -9754,6 +10432,13 @@ fn url_encoded_as(bytes: &[u8], lower: bool, keep: &[u8], plus: bool) -> String 
 /// hub, the node and the plugin runner (`SecretScrubber`) scrub by
 /// (`#19020` P1-3).
 pub fn secret_forms(secret: &str) -> Vec<String> {
+    secret_forms_from(secret, MIN_SECRET_LEN)
+}
+
+/// As [`secret_forms`], those of at least `least` bytes, for a secret that
+/// is hidden however common its shortest form is: one of `least` bytes (4 or
+/// more) has no form left out.
+pub fn secret_forms_from(secret: &str, least: usize) -> Vec<String> {
     let mut forms = vec![secret.to_owned()];
     let json = serde_json::to_string(secret).unwrap_or_default();
     // The outer quotes alone: a secret ending in `"` keeps its `\"`.
@@ -9794,7 +10479,7 @@ pub fn secret_forms(secret: &str) -> Vec<String> {
             }
         }
     }
-    forms.retain(|form| form.len() >= MIN_SECRET_LEN);
+    forms.retain(|form| form.len() >= least);
     forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     forms.dedup();
     forms
@@ -10297,10 +10982,17 @@ fn browser_id_of(item: &Value, keys: &[&str]) -> Option<String> {
     text_of(item, keys).filter(|id| arg_id_check("browser", id).is_ok())
 }
 
-/// The browsers a helper's `browsers --json` lists: an array, or one under
-/// `browsers`, `items` or `data`; each a name, or an object naming it.
-pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
+/// The list a helper's `browsers --json` prints, each browser as it says it:
+/// an array, or one under `browsers`, `items`, `data` or `connected`. None
+/// where the answer is no list.
+pub fn browser_list(value: &Value) -> Option<&Vec<Value>> {
     list_of(value, &["browsers", "items", "data", "connected"])
+}
+
+/// The browsers a helper lists ([`browser_list`]): each a name, or an object
+/// naming it.
+pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
+    browser_list(value)
         .into_iter()
         .flatten()
         .filter_map(|item| match item {
@@ -11533,6 +12225,11 @@ mod tests {
             json!({ "query": "ada", "limit": -5, "live": true, "since": "c9", "search": "after:c9", "deep": { "all": ["from:ada", -5, 7, null] }, "fixed": true, "braces": "{x} {" })
         );
         assert_eq!(fill("", &[("q", "ada")]).unwrap(), json!({ "query": "ada", "deep": { "all": ["from:ada", 7, null] }, "fixed": true, "braces": "{x} {" }), "not set, and no cursor yet: left out by name");
+        // An object left with nothing goes too; one written empty, and a list, stay.
+        let narrow = tool_args(json!({ "filter": { "since": "-P1D", "who": { "$is": "{param:n}" }, "deep": { "er": { "on": "{param:on}" } } }, "all": {}, "of": ["{param:n}"], "each": [{ "n": "{param:n}" }] }));
+        let narrowed = |given: &[(&str, &str)]| fill_tool_args(&narrow, "", &given.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), &specs).map(serde_json::Value::Object).unwrap();
+        assert_eq!(narrowed(&[]), json!({ "filter": { "since": "-P1D" }, "all": {}, "of": [], "each": [] }));
+        assert_eq!(narrowed(&[("n", "3")]), json!({ "filter": { "since": "-P1D", "who": { "$is": 3 } }, "all": {}, "of": [3], "each": [{ "n": 3 }] }));
         for hostile in ["\", \"admin\": true, \"x\": \"", "\"}", "{cursor}", "{param:n}", "\\\"", "null", "7", "[1]"] {
             let got = fill("SECRET", &[("q", hostile), ("n", "3")]).unwrap();
             assert_eq!((&got["query"], &got["deep"]["all"][0]), (&json!(hostile), &json!(format!("from:{hostile}"))), "read once, as text");
@@ -11617,7 +12314,7 @@ mod tests {
         for good in ["octo/app", "a b; rm -rf", "$(id)", "x=1", "naïve", "{cursor}", "a-b"] {
             assert!(check(&a_param(String), good).is_ok(), "one argument, never a shell's: {good:?}");
         }
-        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
+        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", " -x", "\u{a0}--hostname=evil", "\u{2003}-1", " - x", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
             assert!(check(&a_param(String), bad).is_err(), "{bad:?}");
         }
         // Its length, in bytes: the default, its own, and never past the most.
@@ -11632,7 +12329,7 @@ mod tests {
         let flagged = TriggerParamSpec { flag: Some("--offset".into()), ..a_param(Integer) };
         assert!(check(&flagged, "-5").is_ok() && check(&flagged, "42").is_ok());
         assert!(check(&a_param(Integer), "-5").is_err(), "a word of its own would read as a flag");
-        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", "99999999999999999999"] {
+        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", " -4", "99999999999999999999"] {
             assert!(check(&flagged, bad).is_err(), "{bad:?}");
         }
         assert!(check(&a_param(Boolean), "true").is_ok() && check(&a_param(Boolean), "false").is_ok());
@@ -11753,6 +12450,8 @@ mod tests {
             serde_json::json!({ "json_args": { "Body": {} } }),
             serde_json::json!({ "json_args": { "body": { "a": "{param:x} {cursor}" } } }),
             serde_json::json!({ "cursor_start": "-1" }),
+            serde_json::json!({ "cursor_start": " -1" }),
+            serde_json::json!({ "cursor_start": "\u{a0}--all" }),
             serde_json::json!({ "cursor_start": "" }),
         ] {
             assert!(how(bad.clone()).check().is_err(), "{bad}");
@@ -11957,6 +12656,15 @@ mod tests {
         assert_eq!(blocked_flag(&rules, &none, &v(&["--webhook"]), &v(&["sync"])), None, "a manifest's own flag is never refused");
         assert_eq!(blocked_flag(&rules, &none, &none, &v(&["--webhook-secret"])), None);
         assert!(blocked_flag_reason(&rules[1], "Tool").contains("`sync`"));
+        assert_eq!(blocked_flag_reason(&rules[0], "Tool"), "the flag `--webhook` is blocked for Tool", "blocked at every level: no level is named");
+        assert_eq!(
+            blocked_flag_reason_at(&rules[0], "Tool", CapabilityTier::ReadOnly, CapabilityTier::Standard),
+            "the flag `--webhook` is blocked for Tool at read-only: the standard level allows it"
+        );
+        assert_eq!(
+            blocked_flag_reason_at(&rules[1], "Tool", CapabilityTier::Standard, CapabilityTier::Admin),
+            "the flag `-L` is blocked for `sync` in Tool at standard: the admin level allows it"
+        );
     }
 
     #[test]
@@ -12173,9 +12881,9 @@ mod tests {
         }
         // The ones Review 1 (#13527) found the node's backstop missing.
         for name in [
-            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH", "GCONV_PATH", "PYTHONUSERBASE",
+            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "GCONV_PATH", "PYTHONUSERBASE",
             "PYTHONSAFEPATH", "GOSUMDB", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "RCLONE_NO_CHECK_CERTIFICATE", "NPM_STRICT_SSL", "DOCKER_TLS_VERIFY", "PIP_VERIFY_SSL", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION",
-            "PYTHONHTTPSVERIFY", "PATHEXT", "COMSPEC", "ZDOTDIR", "PERLLIB", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "LOCALDOMAIN",
+            "PYTHONHTTPSVERIFY", "PATHEXT", "COMSPEC", "PSMODULEPATH", "ZDOTDIR", "PERLLIB", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "LOCALDOMAIN",
             "HOSTALIASES", "RES_OPTIONS",
         ] {
             assert!(env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
@@ -12285,6 +12993,8 @@ mod tests {
         // `"` keeps its escaped one.
         let quoted = "abc123\"".to_owned();
         assert!(secret_forms(&quoted).contains(&"abc123\\\"".to_owned()), "{:?}", secret_forms(&quoted));
+        // One hidden from four bytes on has those under six too.
+        assert!(secret_forms_from("q\"/z", 4).contains(&"q\\\"/z".to_owned()) && secret_forms("q\"/z").iter().all(|form| form.len() >= MIN_SECRET_LEN));
         assert_eq!(scrub("{\"k\":\"abc123\\\"\"}", std::slice::from_ref(&quoted)), format!("{{\"k\":\"{REDACTED}\"}}"));
         let html = "a<b>c&d\"e/F12".to_owned();
         for form in ["a<b>c&d\\\"e/F12", "a\\u003cb\\u003ec\\u0026d\\\"e/F12", "a\\u003cb\\u003ec\\u0026d\\\"e\\/F12", "a<b>c&d\\\"e\\/F12"] {
@@ -12424,6 +13134,7 @@ mod tests {
             "-temporary-account.x=1",
             "-ab.c",
             "-d1.5",
+            " --a.b",
         ] {
             let call = v(&["run", "req.bru", bad]);
             assert_eq!(dotted_flag(&call).map(String::as_str), Some(bad), "{bad} passed");
@@ -12444,7 +13155,7 @@ mod tests {
             "-.5",
             "-x=a.b",
             "-d",
-            " --a.b",
+            " - see a.b",
             "",
         ] {
             assert!(dotted_flag(&v(&["run", ok])).is_none(), "{ok:?} refused");
@@ -12537,6 +13248,336 @@ mod tests {
             assert!(check_argv(&argv).is_ok(), "{why}: a caller passes it");
         }
         assert!(!passes_flag("--sandboxed\nx", "--sandbox") && !passes_flag("--sand\nbox", "--sandbox"), "the exact rule folds nothing");
+    }
+
+    /// The whitespace a CLI that trims its words (Go's `strings.TrimSpace`)
+    /// drops around one: ASCII and Unicode, alone and mixed.
+    const PADS: [&str; 12] = [" ", "\t", "\n", "\r", "\r\n", "\u{b}", "\u{85}", "\u{a0}", "\u{2003}", "\u{2028}", "\u{3000}", " \t\u{a0}\u{3000}"];
+
+    /// `word` with each of [`PADS`] before it, after it and on both sides.
+    fn padded(word: &str) -> Vec<String> {
+        PADS.iter().flat_map(|pad| [format!("{pad}{word}"), format!("{word}{pad}"), format!("{pad}{word}{pad}")]).collect()
+    }
+
+    /// Text given as a value that starts with a dash past its blanks and is
+    /// no flag to any CLI: a dash, then whitespace, or dashes alone.
+    const PADDED_TEXT: [&str; 10] = [" - fix the login flag", "\n- serve\n- login", "\n--- \ntitle: x", "\n---\nserve: true\n---", " -- serve the page", " -\u{a0}serve", " -", " --", "\t---", "  "];
+
+    /// A blocked flag with whitespace around it is what `urfave/cli` v3
+    /// reads as the flag itself: refused in every form its bare self is, by
+    /// the exact and the normalized rule, before or after a `--`.
+    #[test]
+    fn a_blocked_flag_with_whitespace_around_it_is_refused_as_its_bare_self() {
+        let none: Vec<String> = Vec::new();
+        let rules = flag_rules(&["--serve", "-install-autocomplete", "--login", "-l"]);
+        for (word, flag) in [
+            ("--serve", "--serve"),
+            ("--SERVE", "--serve"),
+            ("--serve=true", "--serve"),
+            ("--serve= x", "--serve"),
+            ("--serve:x", "--serve"),
+            ("--serve\u{2028}x", "--serve"),
+            ("-install-autocomplete", "-install-autocomplete"),
+            ("-install-autocomplete=true", "-install-autocomplete"),
+            ("--login", "--login"),
+            ("--login=other", "--login"),
+            ("-l", "-l"),
+            ("-l=other", "-l"),
+            ("-lother", "-l"),
+            ("-al", "-l"),
+        ] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(is_flag_word(&spelt), "{spelt:?}");
+                for call in [vec![spelt.clone()], vec!["scan".into(), spelt.clone(), "x".into()], vec!["--".into(), spelt.clone()], vec![" -- ".into(), spelt.clone()], vec!["\u{a0}--".into(), "scan".into(), spelt.clone()]] {
+                    let hit = blocked_flag(&rules, &none, &none, &call).unwrap_or_else(|| panic!("{call:?} runs"));
+                    // `-install-autocomplete` and `-login` hold an `l` too:
+                    // whichever rule is first, never none.
+                    assert!(hit.flag == flag || hit.flag == "-l", "{call:?}: {}", hit.flag);
+                }
+            }
+        }
+        // A one-letter flag keeps its case, and its value is not read.
+        for word in ["-L", "-s=l", "--l", "--lo", "--serve-dir", "--xserve", "-"] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(blocked_flag(&rules, &none, &none, std::slice::from_ref(&spelt)).is_none(), "{spelt:?}");
+            }
+        }
+        let folded = flag_rules(&["--allow-net", "-L"]);
+        for word in ["--allowNet", "--allow_net=x", "-allownet", "--ALLOW.NET:x", "--L", "--L=x"] {
+            for spelt in padded(word) {
+                assert!(normalized_blocked_flag(&folded, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        // A run's own config file flag is held by the same rule.
+        let config = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
+        for spelt in padded("--config=/tmp/x") {
+            assert!(secret_config_flag_override(&config, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+        }
+    }
+
+    /// Whitespace inside a word is the word's own: text that only starts
+    /// like a flag past its blanks (a list item, front matter) is none, and
+    /// neither is a word holding a flag's name further in.
+    #[test]
+    fn padded_text_that_is_no_flag_still_runs() {
+        let none: Vec<String> = Vec::new();
+        let rules = flag_rules(&["--serve", "-serve", "--login", "-l", "-f", "-s", "-t"]);
+        for text in PADDED_TEXT.into_iter().chain([" fix --serve", "the --login flag ", "\nserve -l\n", " a-l", "\u{200b}--serve"]) {
+            assert!(!is_flag_word(text), "{text:?}");
+            for call in [v(&["commit", "-m", text]), v(&["commit", "--message", text, "--", text]), v(&[text])] {
+                assert!(blocked_flag(&rules, &none, &none, &call).is_none(), "{call:?}");
+                assert!(normalized_blocked_flag(&rules, &none, &none, &call).is_none(), "{call:?}");
+                assert!(dotted_flag(&call).is_none(), "{call:?}");
+            }
+        }
+        // A value attached to another flag is never read for one.
+        assert!(blocked_flag(&rules, &none, &none, &v(&["--body= --serve", "--title=\n-l"])).is_none());
+        assert!(dotted_flag(&v(&["\n- see report.json", " -1.5", "\t-.5 ", " --env=prod.env"])).is_none());
+        // As written, a word starting with a dash is read as it ever was.
+        assert!(is_flag_word("- item") && is_flag_word("-- note") && !is_flag_word("--") && !is_flag_word("-"));
+    }
+
+    /// Reading a word trimmed only ever adds a refusal: whatever a vector
+    /// runs or passes as written, it does with whitespace around any word.
+    #[test]
+    fn whitespace_around_a_word_never_hides_a_blocked_subcommand() {
+        let none: Vec<String> = Vec::new();
+        let blocked = vec![v(&["listen"]), v(&["pr", "checkout"])];
+        for call in [
+            v(&["listen"]),
+            v(&["LISTEN", "x"]),
+            v(&["--live", "listen"]),
+            v(&["--pair", "a", "b", "listen"]),
+            v(&["--pair=a", "b", "listen"]),
+            v(&["--", "listen"]),
+            v(&["-", "listen"]),
+            v(&["", "listen"]),
+            v(&["pr", "checkout", "3"]),
+            v(&["pr", "-R", "o/r", "checkout"]),
+            v(&["-v", "x", "pr", "checkout"]),
+        ] {
+            assert!(blocked_prefix(&blocked, &none, &none, &call).is_some(), "{call:?}");
+            for at in 0..call.len() {
+                for spelt in padded(&call[at]) {
+                    let mut call = call.clone();
+                    call[at] = spelt;
+                    assert!(blocked_prefix(&blocked, &none, &none, &call).is_some(), "{call:?}");
+                }
+            }
+        }
+        // A blank word is skipped as an empty one is.
+        assert!(blocked_prefix(&blocked, &none, &none, &v(&[" ", "\u{a0}", "listen"])).is_some());
+        assert!(blocked_prefix(&blocked, &none, &none, &v(&["pr", "\t", "checkout"])).is_some());
+        // Only a word in a subcommand's place: another word before it, or
+        // one that only holds its name, runs.
+        for call in [v(&["pr", "list", " listen "]), v(&["note", "add", "\nlisten\n"]), v(&[" listen to this"]), v(&["pr", "view", " checkout"]), v(&["\u{a0}listeners"])] {
+            assert!(blocked_prefix(&blocked, &none, &none, &call).is_none(), "{call:?}");
+        }
+        // A flag's scope is read the same way, and so is what the hub follows.
+        let scoped = [BlockedFlagRule { subcommand: Some(v(&["alias", "set"])), flag: "--shell".into() }];
+        assert!(blocked_flag(&scoped, &none, &none, &v(&["alias", " set", "\t--shell"])).is_some());
+        assert!(blocked_flag(&scoped, &none, &none, &v(&["alias", "list", " --shell"])).is_none());
+        assert!(runs_subcommand(&v(&[" spend-request", "create\n"]), &["spend-request", "create"]));
+        assert!(starts_with_flag(&v(&[" ", "\t-v", "listen"])) && !starts_with_flag(&v(&[" listen", "-v"])));
+    }
+
+    /// A level's list is earned by the exact words alone: whitespace around
+    /// one never makes it a listed one, nor hides a flag ahead of it.
+    #[test]
+    fn a_padded_word_never_earns_a_levels_leave() {
+        let allowed = vec![v(&["scan"]), v(&["pr", "list"])];
+        assert!(allowlisted(&allowed, &v(&["scan", "."])) && allowlisted(&allowed, &v(&["pr", "list", " text "])));
+        for word in padded("scan") {
+            assert!(!allowlisted(&allowed, &[word.clone(), ".".into()]), "{word:?}");
+        }
+        for word in padded("list") {
+            assert!(!allowlisted(&allowed, &["pr".into(), word.clone()]), "{word:?}");
+        }
+        for word in padded("-v").into_iter().chain(padded("--")).chain(padded("-")).chain(PADS.map(str::to_owned)) {
+            assert_eq!(allowlist_start(std::slice::from_ref(&word)).is_none(), !word.trim().is_empty(), "{word:?}");
+            assert!(!allowlisted(&allowed, &[word.clone(), "scan".into()]), "{word:?}");
+        }
+        let rules = IntegrationTierRules { read_only: Some(allowed), ..IntegrationTierRules::default() };
+        assert!(tier_allows(&rules, CapabilityTier::ReadOnly, CapabilityTier::Standard, &v(&[" scan"])).is_err());
+    }
+
+    /// The values inside a padded flag word are read as its bare self's:
+    /// prefixes, suffixes, dotted names and host paths.
+    #[test]
+    fn a_padded_flags_values_and_dots_are_read_as_its_bare_selfs() {
+        let prefixes = v(&["|", "https://"]);
+        for word in ["-l|cmd", "-jl|cmd", "--list=|cmd", "--list:|cmd", "-uhttps://x.example"] {
+            for spelt in padded(word) {
+                assert!(blocked_arg_prefix(&prefixes, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        for text in [" - a|b", "\n- see https://x.example", " a|b"] {
+            assert!(blocked_arg_prefix(&prefixes, &v(&["--pattern", text])).is_none(), "{text:?}");
+        }
+        let suffix = |flag: &str| BlockedFlagValueSuffixRule { flag: flag.into(), suffix: "lua".into(), strip_after: v(&["+", "-"]) };
+        let suffixes = [suffix("-t"), suffix("--to")];
+        for (word, next) in [("-t", "./wlua"), ("-st", "wlua+smart"), ("--to", "wlua"), ("--TO", "wlua "), ("--to=wlua", "x"), ("-twlua", "x"), ("-t=wlua+smart", "x")] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(blocked_flag_value_suffix(&suffixes, &[spelt.clone(), next.into()]).is_some(), "{spelt:?} {next:?}");
+            }
+        }
+        assert!(blocked_flag_value_suffix(&suffixes, &v(&[" - about t", "wlua", " -T", "wlua", " --title=wlua"])).is_none());
+        for word in ["--sandbox.x=1", "--no-analytics.x", "-s.x", "-ab.c"] {
+            for spelt in padded(word) {
+                assert!(dotted_flag(std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            }
+        }
+        assert!(dotted_flag(&v(&["-1.5 "])).is_some(), "as written it is no number, as before");
+        let opts = EscapeOptions::default();
+        for word in ["-o/etc/passwd", "-rf/etc/passwd", "--out=/etc/passwd", "--Body-FILE:/etc/passwd", "-o${a.b:-/etc/passwd}"] {
+            for spelt in padded(word) {
+                assert!(escapes_with(&spelt, opts), "{spelt:?}");
+            }
+        }
+        assert!(!escapes_with(" - owner/repo and a/b", opts), "text is no cluster");
+        // A program given the word trimmed opens the parent folder. As the
+        // value of a filter flag it is held to the same.
+        let relaxed = NonPathReading { allow_leading_slash: true, multiple: true };
+        for word in ["..", "a/..", "./..", "-chdir=..", "--dir=..", "-C=.."] {
+            for spelt in std::iter::once(word.to_owned()).chain(padded(word)) {
+                assert!(escapes_with(&spelt, opts), "{spelt:?}");
+            }
+        }
+        assert!(escapes_with(".\t. ", opts) && escapes_non_path_value(".\n. ", opts), "trimmed, then joined");
+        for word in ["..", "a/..", "@..", "/a/.."] {
+            for spelt in padded(word) {
+                assert!(escapes_non_path_value(&spelt, opts), "{spelt:?}");
+                assert!(escapes_non_path_value_with(&spelt, opts, relaxed), "{spelt:?}");
+            }
+        }
+        for text in [".. | .name", ".. | .name ", "wait... ", "a..b ", "...\n", " .. and on ", ". . "] {
+            assert!(!escapes_with(text, opts), "{text:?}");
+            assert!(!escapes_non_path_value(text, opts) && !escapes_non_path_value_with(text, opts, relaxed), "{text:?}");
+        }
+    }
+
+    /// Whitespace around a flag never loosens how the words after it are
+    /// read for a host path.
+    #[test]
+    fn a_padded_flag_earns_no_relaxed_path_reading() {
+        let opts = EscapeOptions::default();
+        let jq = |multiple: bool| [NonPathFlagRule { subcommand: Some(v(&["search", "code"])), flag: "--jq".into(), allow_leading_slash: true, multiple }];
+        let positional = [NonPathPositionalRule { subcommand: v(&["search", "code"]), allow_leading_slash: true, value_flags: v(&["--owner"]) }];
+        let refused = |argv: &[&str], multiple: bool| proxied_escaping_word_with(&v(argv), opts, &jq(multiple), &positional).cloned();
+        assert_eq!(refused(&["search", "code", "/tx/info", "--jq", "/x"], false), None);
+        assert_eq!(refused(&["search", "code", " - item", "/tx/info"], false), None, "text is a positional word");
+        for multiple in [false, true] {
+            for call in [
+                &["search", "code", " --input", "/etc/passwd"][..],
+                &["search", "code", "\t-F", "/etc/passwd"],
+                &["search", "code", " --jq", "/etc/passwd"],
+                &["search", "code", " --jq=/etc/passwd"],
+                &["search", "code", "--jq", " --input", "/etc/passwd"],
+                &["search", "code", "--jq", " -- ", "/etc/passwd"],
+                &["search", "code", "--owner", " -- ", "/etc/passwd"],
+                &["search", "code", "--owner", "\u{a0}--input", "/etc/passwd"],
+                &["search", "code", " -- ", "--jq", "/etc/passwd"],
+                &["search", "code", "--jq", "x", " -- ", "/etc/passwd"],
+            ] {
+                assert!(refused(call, multiple).is_some(), "{call:?} {multiple}");
+            }
+        }
+        // Whitespace alone is no attached value: the next word may be the
+        // flag's, of a rule's value flags and of its filter flags alike.
+        let short_jq = [NonPathFlagRule { subcommand: Some(v(&["search", "code"])), flag: "-q".into(), allow_leading_slash: false, multiple: false }];
+        let short_value = [NonPathPositionalRule { subcommand: v(&["search", "code"]), allow_leading_slash: true, value_flags: v(&["-L"]) }];
+        let refused = |argv: &[&str]| proxied_escaping_word_with(&v(argv), opts, &short_jq, &short_value).cloned();
+        for flag in ["-L", "-q"] {
+            for pad in PADS {
+                let spelt = format!("{flag}{pad}");
+                assert_eq!(refused(&["search", "code", &spelt, "/etc/passwd"]).as_deref(), Some("/etc/passwd"), "{spelt:?}");
+            }
+        }
+        for attached in ["-L30", "-L30 ", "-q.x", "-q .x"] {
+            assert_eq!(refused(&["search", "code", attached, "/tx/info"]), None, "{attached:?}");
+        }
+    }
+
+    /// A binding holds against a padded spelling of its own flag, its
+    /// subcommand or a `--`, and no padded `unless_flag` lifts it.
+    #[test]
+    fn a_padded_word_never_unbinds_a_profiles_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["session", "start"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        let bound = |argv: &[&str]| bind_args(&bind, &[], &[], &v(argv));
+        for spelt in padded("--browser").into_iter().chain(padded("--browser=b-9")) {
+            assert!(bound(&["session", "start", &spelt, "b-9"]).is_err(), "{spelt:?}");
+        }
+        assert_eq!(bound(&["session", " start", "x"]).unwrap(), v(&["session", " start", "--browser", "b-2", "x"]));
+        assert_eq!(bound(&["session", "start", " -- ", "x"]).unwrap(), v(&["session", "start", "--browser", "b-2", " -- ", "x"]));
+        assert_eq!(bound(&[" -- ", "session", "start"]).unwrap(), v(&["--browser", "b-2", " -- ", "session", "start"]), "never behind what may end the flags");
+        assert_eq!(bound(&["session", "start", " --session", "s-1"]).unwrap(), v(&["session", "start", "--browser", "b-2", " --session", "s-1"]));
+        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session=a b"]] {
+            let call = [&["session", "start"][..], named].concat();
+            assert_eq!(bound(&call).unwrap(), v(&call), "the flag itself lifts it");
+        }
+        let holds = |bind: &[ArgBinding], rest: &[&str]| {
+            let call = [&["session", "start"][..], rest].concat();
+            let want = [&["session", "start", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        };
+        // No spelling a CLI may not read as the flag lifts it.
+        for spelt in padded("--session").into_iter().chain(padded("--session=s-1")) {
+            holds(&bind, &[&spelt, "s-1"]);
+        }
+        for spelt in ["--session\n=s-1", "--session\r=s-1", "--session\u{2028}=s-1", "--session\u{2029}x", "--session =s-1", "--session:s-1", "--sess\nion"] {
+            holds(&bind, &[spelt, "s-1"]);
+        }
+        // Nor the flag behind a `--`, bare or padded.
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            holds(&bind, &[&end, "--session", "s-1"]);
+            holds(&bind, &[&end, "--session=s-1"]);
+        }
+        // A one-letter flag, alone or in a cluster.
+        let short = vec![ArgBinding { unless_flag: Some("-s".into()), ..bind[0].clone() }];
+        for named in [&["-s", "s-1"][..], &["-s=s-1"], &["-vs", "s-1"], &["-ss-1"]] {
+            let call = [&["session", "start"][..], named].concat();
+            assert_eq!(bind_args(&short, &[], &[], &v(&call)).unwrap(), v(&call));
+        }
+        for spelt in padded("-s").into_iter().chain(padded("-vs")).chain(["-s\n=s-1", "-v\ns", "-v s", "-S", "--s", "-v=s"].map(str::to_owned)) {
+            holds(&short, &[&spelt, "s-1"]);
+        }
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            holds(&short, &[&end, "-s", "s-1"]);
+        }
+    }
+
+    /// A refused short flag is told to pass its value as its own word, with
+    /// whitespace around it or not; a refused path is not.
+    #[test]
+    fn a_padded_short_flag_keeps_its_attached_value_hint() {
+        const HINT: &str = "pass a flag's value as its own word";
+        for word in std::iter::once("-Rowner/repo".to_owned()).chain(padded("-Rowner/repo")) {
+            assert!(escapes(&word) && escape_reason(&word).contains(HINT), "{word:?}");
+        }
+        for word in ["../secret", " /etc/passwd", "--out=/etc/x", " --out=/etc/x", " - see a/../x"] {
+            assert!(escapes(word) && !escape_reason(word).contains(HINT), "{word:?}");
+        }
+    }
+
+    /// Asking for a card is read past whitespace; naming the private file it
+    /// goes to is not, as the CLI may not read it.
+    #[test]
+    fn a_padded_include_asks_for_a_card_and_a_padded_output_file_names_none() {
+        for spelt in padded("--include") {
+            assert!(includes_card(&[spelt.clone(), "card".into()]), "{spelt:?}");
+        }
+        for spelt in padded("--include=shipping,card") {
+            assert!(includes_card(std::slice::from_ref(&spelt)), "{spelt:?}");
+        }
+        assert_eq!(output_file(&v(&["--include", "card", " --output-file", "/tmp/c.json"])), None);
+        // Nor is one behind a `--`, bare or padded, which may end the flags.
+        for end in std::iter::once("--".to_owned()).chain(padded("--")) {
+            let call = v(&["--include", "card", &end, "--output-file", "/tmp/c.json"]);
+            assert_eq!(output_file(&call), None, "{end:?}");
+            assert!(!names_flag(&call, "--output-file") && names_flag(&call, "--include"), "{end:?}");
+            assert_eq!(output_file(&v(&["--output-file", "/tmp/c.json", &end, "x"])), Some("/tmp/c.json"), "{end:?}");
+            assert!(includes_card(&v(&[&end, "--include", "card"])), "asking is read past it: {end:?}");
+        }
     }
 
     /// `aliyun` splits a flag word at `=` or `:` (`--process-command:sh`
@@ -13758,7 +14799,7 @@ mod tests {
         assert_eq!(wire["required_secret_envs"], json!(["HEROKU_API_KEY"]));
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), required);
         assert!(required.needs_profiles_v2_feature() && !required.needs_sandbox_feature() && !required.needs_runtime_v3_feature());
-        let op = IntegrationOp::Exec { run: required, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run: required, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(op.needs_profiles_v2_feature(), "an older node would drop the check");
     }
 
@@ -13974,17 +15015,17 @@ mod tests {
     #[test]
     fn a_runs_standard_input_round_trips_and_needs_its_feature() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: v(&["api", "graphql", "--input", "-"]), ..IntegrationRunSpec::default() };
-        let bare = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&bare).unwrap();
         assert!(wire.get("stdin").is_none(), "no input, no key: an older node reads it unchanged");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), bare);
         assert!(!bare.needs_exec_stdin_feature());
-        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: Some("{\"query\":\"{ viewer { login } }\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default() };
+        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: Some("{\"query\":\"{ viewer { login } }\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&piped).unwrap();
         assert_eq!(wire["stdin"], "{\"query\":\"{ viewer { login } }\"}");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), piped);
         assert!(piped.needs_exec_stdin_feature());
-        let empty = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 10, stdin: Some(String::new()), raw_stdout: false, ephemeral_secrets: Default::default() };
+        let empty = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 10, stdin: Some(String::new()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(empty.needs_exec_stdin_feature(), "an empty input is still one an older node would drop");
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EXEC_STDIN_FEATURE));
         assert_eq!(EXEC_STDIN_MOST, 512 * 1024);
@@ -13999,12 +15040,12 @@ mod tests {
     #[test]
     fn a_run_written_to_a_file_asks_for_bytes_only_of_a_node_that_gives_them() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: vec!["run".into(), "download".into()], ..IntegrationRunSpec::default() };
-        let inline = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let inline = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&inline).unwrap();
         assert!(wire.get("raw_stdout").is_none(), "inline, no key: an older node reads it unchanged");
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), inline);
         assert!(!inline.needs_exec_output_file_feature());
-        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let wire = serde_json::to_value(&raw).unwrap();
         assert_eq!(wire["raw_stdout"], true);
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), raw);
@@ -14031,7 +15072,7 @@ mod tests {
     /// than 8 MiB or for a piece, and an answer without one says nothing.
     #[test]
     fn an_output_past_its_answer_is_read_a_piece_at_a_time() {
-        let exec = |raw_stdout: bool, max_output_bytes: usize| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes, stdin: None, raw_stdout, ephemeral_secrets: BTreeMap::new() };
+        let exec = |raw_stdout: bool, max_output_bytes: usize| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes, stdin: None, raw_stdout, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(true, EXEC_OUTPUT_FILE_INLINE_MOST).needs_exec_output_file_stream_feature());
         assert!(exec(true, EXEC_OUTPUT_FILE_INLINE_MOST + 1).needs_exec_output_file_stream_feature());
         assert!(exec(true, EXEC_OUTPUT_FILE_MOST).needs_exec_output_file_stream_feature());
@@ -14065,6 +15106,153 @@ mod tests {
         assert_eq!(wire["stdout_spool_error"], "no room");
         assert_eq!(serde_json::from_value::<IntegrationRunOutput>(wire).unwrap(), lost);
         assert!(serde_json::to_value(IntegrationRunOutput::default()).unwrap().get("stdout_spool_error").is_none());
+    }
+
+    /// `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`): a run says them on
+    /// the wire only when it has some, and only a node that puts them in its
+    /// folder is sent them, or anything staged for one.
+    #[test]
+    fn a_run_given_files_says_so_and_needs_its_feature() {
+        let exec = |input_files: Vec<ExecInputFile>, input_spool: Option<String>| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files, input_spool };
+        let back = |op: &IntegrationOp| assert_eq!(&serde_json::from_value::<IntegrationOp>(serde_json::to_value(op).unwrap()).unwrap(), op);
+        let token = "0123456789abcdef0123456789abcdef".to_owned();
+
+        let bare = exec(Vec::new(), None);
+        let wire = serde_json::to_value(&bare).unwrap();
+        assert!(wire.get("input_files").is_none() && wire.get("input_spool").is_none(), "none, no key: an older node reads it unchanged");
+        assert!(!bare.needs_exec_input_files_feature());
+        back(&bare);
+
+        let inline = exec(vec![ExecInputFile { path: ".cloudflare/output/v1/config.json".into(), base64: "e30=".into() }, ExecInputFile { path: "empty".into(), base64: String::new() }], None);
+        assert_eq!(serde_json::to_value(&inline).unwrap()["input_files"], json!([{ "path": ".cloudflare/output/v1/config.json", "base64": "e30=" }, { "path": "empty", "base64": "" }]));
+        let spooled = exec(Vec::new(), Some(token.clone()));
+        assert_eq!(serde_json::to_value(&spooled).unwrap()["input_spool"], json!(token));
+
+        let first = IntegrationOp::StageInputPiece { token: None, path: "dist/a.js".into(), offset: 0, base64: "AP8=".into(), last: false, sha256: None };
+        assert_eq!(serde_json::to_value(&first).unwrap(), json!({ "op": "stage_input_piece", "path": "dist/a.js", "offset": 0, "base64": "AP8=", "last": false }));
+        let last = IntegrationOp::StageInputPiece { token: Some(token.clone()), path: "dist/a.js".into(), offset: 2, base64: String::new(), last: true, sha256: Some("ab".repeat(32)) };
+        let release = IntegrationOp::ReleaseInputSpool { token: token.clone() };
+        assert_eq!(serde_json::to_value(&release).unwrap(), json!({ "op": "release_input_spool", "token": token }));
+        for op in [inline, spooled, first, last, release] {
+            assert!(op.needs_exec_input_files_feature() && !op.needs_exec_stdin_feature() && !op.needs_exec_output_file_feature(), "{op:?}");
+            back(&op);
+        }
+
+        let staged = IntegrationResult::InputStaged { token: token.clone(), bytes: 9 };
+        assert_eq!(serde_json::to_value(&staged).unwrap(), json!({ "kind": "input_staged", "token": token, "bytes": 9 }));
+        for result in [staged, IntegrationResult::InputReleased] {
+            assert_eq!(serde_json::from_value::<IntegrationResult>(serde_json::to_value(&result).unwrap()).unwrap(), result);
+        }
+
+        let plain = IntegrationRunSpec::default();
+        assert!(serde_json::to_value(&plain).unwrap().get("disallow_input_files").is_none(), "off is never sent");
+        let held = IntegrationRunSpec { disallow_input_files: true, ..plain };
+        let wire = serde_json::to_value(&held).unwrap();
+        assert_eq!(wire["disallow_input_files"], true);
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), held);
+        assert!(serde_json::to_value(&held).unwrap().get("blocked_input_files").is_none(), "none, no key");
+        let blocks = IntegrationRunSpec { blocked_input_files: v(&["/package.json"]), ..IntegrationRunSpec::default() };
+        let wire = serde_json::to_value(&blocks).unwrap();
+        assert_eq!(wire["blocked_input_files"], json!(["/package.json"]));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), blocks);
+
+        // One order's files, input and arguments stay under a line's frame.
+        const { assert!(EXEC_INPUT_INLINE_MOST.div_ceil(3) * 4 + EXEC_STDIN_MOST * 6 + ARGV_BYTES_MOST * 6 + EXEC_INPUT_FILES_MOST * (EXEC_INPUT_PATH_MOST * 2 + 32) < 16 << 20) };
+        const { assert!(EXEC_INPUT_TOTAL_MOST == EXEC_OUTPUT_FILE_MOST && EXEC_INPUT_PIECE_MOST < EXEC_INPUT_INLINE_MOST) };
+    }
+
+    /// Where a run's file goes is strictly inside its own folder, on any
+    /// system, and is never changed on the way.
+    #[test]
+    fn a_runs_file_lands_strictly_inside_its_folder() {
+        for good in ["a", ".cloudflare/output/v1/config.json", ".vercel/output/static/index.html", "dist/a b/c-d_e.js", "..a/b..", "a/.b", " a/ b", "caf\u{e9}/\u{65e5}.txt"] {
+            assert_eq!(exec_input_rel_path_check(good).as_deref(), Ok(good));
+        }
+        let (longest, long) = (vec!["a".repeat(127); 8].join("/"), "a".repeat(1025));
+        assert_eq!(longest.len(), 1023);
+        assert!(exec_input_rel_path_check(&longest).is_ok());
+        assert!(exec_input_rel_path_check(&"a".repeat(255)).is_ok());
+        let (over, wide) = (format!("{longest}/a"), "a".repeat(256));
+        for bad in ["", ".", "..", "/", "/etc/passwd", "~", "~/x", "a/../b", "../a", "a/..", "./a", "a/./b", "a/", "a//b", "a\\b", "..\\a", "C:/x", "a:b", "a\nb", "a\0b", "a\u{85}b", long.as_str(), over.as_str(), wide.as_str()] {
+            assert!(exec_input_rel_path_check(bad).is_err(), "{bad:?}");
+        }
+        // A machine trims a path it reads: `a ` would be filled from `a`.
+        for bad in ["a ", "a\t", "a /b", "a/b ", "a/b\t", "a/b \u{a0}", "a\u{3000}"] {
+            assert!(exec_input_rel_path_check(bad).is_err(), "{bad:?}");
+        }
+        assert!(exec_input_rel_path_check("dist/a ").unwrap_err().contains("ends in a space"));
+    }
+
+    /// Files a program takes as its own configuration are given to no run,
+    /// at any depth and by any spelling a disk takes for theirs.
+    #[test]
+    fn no_run_is_given_git_package_manager_or_environment_files() {
+        for bad in [
+            ".git", ".git/config", "a/.git/hooks/post-checkout", ".GIT/config", "sub/.Git", ".npmrc", "a/.NPMRC", "bunfig.toml", "x/Bunfig.TOML", ".yarnrc", ".yarnrc.yml", ".env", "a/b/.env", ".env.local", ".env.production", ".ENV.Local", ".envrc",
+            // As HFS+, APFS and Windows would open them.
+            ".g\u{200c}it/config", ".git./config", ".env.", "bunfig\u{feff}.toml", ".G\u{131}T/config",
+        ] {
+            let why = exec_input_allowed(bad, &[]).unwrap_err();
+            assert!(why.contains("never put in a run's folder"), "{bad:?}: {why}");
+        }
+        for good in [".cloudflare/output/v1/config.json", "site/index.html", "wrangler.toml", "wrangler.jsonc", ".gitignore", ".github/workflows/ci.yml", "git/config", "env", ".environment", "npmrc", ".vercel/output/config.json", "package.json", "cloudflare.config.ts"] {
+            assert_eq!(exec_input_allowed(good, &[]), Ok(()), "{good}");
+        }
+        assert!(exec_input_allowed("../.env", &[]).is_err() && exec_input_allowed("", &[]).is_err(), "never past the path's own check");
+    }
+
+    /// A manifest's own blocks: a bare name at any depth, a path from `/` at
+    /// the top alone, whatever the case; anything else is no entry, and one
+    /// that cannot be read lets nothing through.
+    #[test]
+    fn a_manifests_blocked_input_files_are_names_or_paths_from_the_top() {
+        let blocked = v(&["cloudflare.config.ts", "/package.json", "/conf/a.toml"]);
+        for bad in ["cloudflare.config.ts", "sub/cloudflare.config.ts", "a/b/CloudFlare.Config.TS", "cloudflare.config.t\u{17f}", "cloud\u{fb02}are.config.ts", "cloudflare.config.ts/x", "package.json", "PACKAGE.json", "package.json/x", "conf/a.toml", "Conf/A.toml"] {
+            assert!(exec_input_allowed(bad, &blocked).unwrap_err().contains("runtime.blocked_input_files"), "{bad:?}");
+        }
+        for good in ["sub/package.json", ".cloudflare/output/v1/worker/package.json", "a.toml", "x/conf/a.toml", "conf/b.toml", "cloudflare.config.json", "my-cloudflare.config.ts", "wrangler.toml"] {
+            assert_eq!(exec_input_allowed(good, &blocked), Ok(()), "{good}");
+        }
+        for ok in ["a", ".a", "/a", "/a/b.c", "with space.txt"] {
+            assert_eq!(blocked_input_file_check(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "/", "//a", "a/", "a/b", "./a", "../a", "/../a", "/a/../b", "..", ".", "*", "*.ts", "/a/*", "a?", "{a,b}", "[a]", "~/a", "a\\b", "c:a", "a ", "...", "a\nb"] {
+            assert!(blocked_input_file_check(bad).is_err(), "{bad:?}");
+            assert!(exec_input_allowed("ok.txt", &[bad.to_owned()]).is_err(), "{bad:?}: fails closed");
+        }
+    }
+
+    /// A run's files are held together: no two at one place, on a disk that
+    /// tells no letters' case apart either, and no more than its bounds.
+    #[test]
+    fn a_runs_files_never_meet_at_one_place() {
+        let take = |paths: &[&str]| {
+            let mut taken = ExecInputPaths::default();
+            paths.iter().try_for_each(|path| taken.insert(path)).map(|()| taken.len())
+        };
+        assert_eq!(take(&["a/b", "a/c", "A/d", "ab", "a.b"]), Ok(5));
+        assert!(ExecInputPaths::default().is_empty());
+        for met in [["a/b", "a/b"], ["dist/App.js", "dist/app.js"], ["a/b", "a/b/c"], ["a/b/c", "a/b"], ["a", "A/b"], ["X/y/z", "x/Y"]] {
+            assert!(take(&met).is_err(), "{met:?}");
+        }
+        assert!(take(&["ok", "../x"]).is_err());
+        let deep = vec!["d"; EXEC_INPUT_DEPTH_MOST].join("/");
+        assert_eq!(take(&[&format!("{deep}/f")]), Ok(1));
+        assert!(take(&[&format!("{deep}/d/f")]).unwrap_err().contains("16 folders deep"));
+        let mut full = ExecInputPaths::default();
+        for n in 0..EXEC_INPUT_FILES_MOST {
+            full.insert(&format!("f{n}")).unwrap();
+        }
+        assert!(full.insert("one-more").unwrap_err().contains("at most 512 files"));
+    }
+
+    /// Staged files' token is 32 lowercase hex characters and nothing else.
+    #[test]
+    fn staged_files_token_is_never_a_path() {
+        assert!(input_spool_token_check("0123456789abcdef0123456789abcdef"));
+        for bad in ["", "..", "../3456789abcdef0123456789abcdef", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0"] {
+            assert!(!input_spool_token_check(bad), "{bad:?}");
+        }
     }
 
     /// A refusal is told from one made before the program started by its
@@ -14205,7 +15393,7 @@ mod tests {
     #[test]
     fn orders_and_answers_round_trip_and_newer_ones_read_as_unknown() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), argv: v(&["pr", "list"]), ..IntegrationRunSpec::default() };
-        let order = IntegrationOrder { id: "o1".into(), op: IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() } };
+        let order = IntegrationOrder { id: "o1".into(), op: IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 10, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None } };
         let wire = serde_json::to_value(&order).unwrap();
         assert_eq!(wire["op"], "exec");
         assert_eq!(serde_json::from_value::<IntegrationOrder>(wire).unwrap(), order);
@@ -14527,7 +15715,7 @@ mod tests {
     #[test]
     fn only_a_call_from_elsewhere_needs_a_sandbox_and_a_profiles_new_parts_a_newer_node() {
         let plain = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(plain.clone()).needs_sandbox_feature() && !exec(plain.clone()).needs_profiles_v2_feature());
         let proxied = exec(IntegrationRunSpec { proxied: true, ..plain.clone() });
         assert!(proxied.needs_sandbox_feature() && !proxied.needs_profiles_v2_feature());
@@ -14675,6 +15863,73 @@ mod tests {
         assert!(bind_args(&bind, &[], &[], &v(&["open", "--browser:b-9", "https://x.example"])).is_err());
     }
 
+    /// `#84271` P2-3: `bsk` reads an empty `--session` as none given, so one
+    /// lifts no binding, however it is spelled and whatever else is passed.
+    #[test]
+    fn an_unless_flag_given_no_value_never_unbinds_an_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["open"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        let short = vec![ArgBinding { unless_flag: Some("-s".into()), ..bind[0].clone() }];
+        let holds = |bind: &[ArgBinding], rest: &[&str]| {
+            let call = [&["open"][..], rest].concat();
+            let want = [&["open", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        };
+        for rest in [
+            &["--session="][..],
+            &["--session= "],
+            &["--session=\t", "https://x.example"],
+            &["--SESSION="],
+            &["--session", "", "https://x.example"],
+            &["--session", " \n", "https://x.example"],
+            &["--session"],
+            &["https://x.example", "--session"],
+            &["--session", "--json", "https://x.example"],
+            &["--session", "--", "s-1"],
+            // Given twice, once empty: never read as the one that is not.
+            &["--session", "s-1", "--session="],
+            &["--session=", "--session", "s-1"],
+            &["--session", "s-1", "--session", ""],
+        ] {
+            holds(&bind, rest);
+        }
+        for rest in [&["-s="][..], &["-s", ""], &["-vs"], &["-s", "-v"], &["-vs= "]] {
+            holds(&short, rest);
+        }
+        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session", "s-1", "--session=s-2"]] {
+            let call = v(&[&["open"][..], named].concat());
+            assert_eq!(bind_args(&bind, &[], &[], &call).unwrap(), call, "a session is named");
+        }
+    }
+
+    /// `#84626` Minor 1: a flag is refused in any case (`--BROWSER`), but only
+    /// the `unless_flag` as it is written lifts a binding.
+    #[test]
+    fn an_unless_flag_in_another_case_never_unbinds_an_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["open"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        for rest in [
+            &["--SESSION", "s-1", "https://x.example"][..],
+            &["--Session=s-1"],
+            &["--sessioN", "s-1"],
+            // Beside the flag itself, a CLI that folds case may read either.
+            &["--session", "s-1", "--SESSION="],
+            &["--SESSION", "", "--session=s-1"],
+            &["--session=s-1", "--SESSION", "s-9"],
+        ] {
+            let call = [&["open"][..], rest].concat();
+            let want = [&["open", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(&bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        }
+        // Behind a `--` it is no flag, so it takes nothing from the one before.
+        let named = v(&["open", "--session", "s-1", "--", "--SESSION"]);
+        assert_eq!(bind_args(&bind, &[], &[], &named).unwrap(), named);
+        assert!(bind_args(&bind, &[], &[], &v(&["open", "--BROWSER", "b-9"])).is_err(), "refused in any case");
+        // A manifest that writes its flag in capitals is read as it writes it.
+        let capitals = vec![ArgBinding { unless_flag: Some("--SESSION".into()), ..bind[0].clone() }];
+        let named = v(&["open", "--SESSION", "s-1"]);
+        assert_eq!(bind_args(&capitals, &[], &[], &named).unwrap(), named);
+        assert_eq!(bind_args(&capitals, &[], &[], &v(&["open", "--session", "s-1"])).unwrap(), v(&["open", "--browser", "b-2", "--session", "s-1"]));
+    }
+
     #[test]
     fn a_seed_file_is_static_as_it_is_or_its_parts_filled_once() {
         let fixed = SeedFile { path: "c.json".into(), content: "{profile_dir}".into(), ..SeedFile::default() };
@@ -14733,7 +15988,7 @@ mod tests {
             ..IntegrationRunSpec::default()
         };
         let lowered = IntegrationRunSpec { exec_helpers: v(&["node", "printenv"]), seed_files: vec![seed(SeedPart::Text("printenv".into())), fixed], ..run.clone() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let pair = || ExtensionPairSpec { run: run.clone(), ..ExtensionPairSpec::default() };
         let ops = vec![
             exec(run.clone()),
@@ -14791,7 +16046,7 @@ mod tests {
         assert_eq!(substitute_cursor(&words(&["list", "{cursor}"]), "").unwrap(), words(&["list"]), "a subcommand is never dropped");
         assert_eq!(substitute_cursor(&words(&["search", "--created", ">{cursor}", "--limit", "100"]), "").unwrap(), words(&["search", "--limit", "100"]));
         assert_eq!(substitute_cursor(&words(&["api", "--raw-field", "created_after={cursor}", "--raw-field", "per_page=100"]), "").unwrap(), words(&["api", "--raw-field", "per_page=100"]));
-        for bad in ["-x", "--all", "a\nb", "a\rb", "a\0b"] {
+        for bad in ["-x", "--all", " -x", "\t--all", "\u{a0}--all", "a\nb", "a\rb", "a\0b"] {
             assert!(substitute_cursor(&args, bad).is_err(), "{bad:?}");
         }
     }
@@ -15061,7 +16316,7 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..local.clone() };
         assert!(proxied.needs_egress_cidrs_feature() && proxied.reaches_network());
         assert!(!IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..bare }.needs_egress_cidrs_feature());
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(exec(proxied.clone()).needs_egress_cidrs_feature() && exec(proxied).reaches_network() && !exec(local).needs_egress_cidrs_feature());
         assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "said only where the node can hold it");
         assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "a hub takes it from a node's hello");
@@ -15210,9 +16465,9 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..helped.clone() };
         assert!(proxied.needs_exec_helpers_feature());
         assert!(!IntegrationRunSpec { proxied: true, ..bare.clone() }.needs_exec_helpers_feature());
-        let op = IntegrationOp::Exec { run: proxied, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run: proxied, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(op.needs_exec_helpers_feature() && op.needs_sandbox_feature());
-        let local = IntegrationOp::Exec { run: helped, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: helped, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!local.needs_exec_helpers_feature());
         for feature in [
             INTEGRATION_EXEC_HELPERS_FEATURE,
@@ -15249,7 +16504,7 @@ mod tests {
         let proxied = IntegrationRunSpec { proxied: true, ..named.clone() };
         assert!(proxied.needs_egress_ports_feature());
         assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_egress_ports_feature());
-        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(exec(proxied).needs_egress_ports_feature() && !exec(named).needs_egress_ports_feature());
     }
 
@@ -15331,7 +16586,7 @@ mod tests {
     fn an_op_says_whether_it_runs_once_and_reaches_the_network() {
         let offline = IntegrationRunSpec { proxied: true, ..IntegrationRunSpec::default() };
         let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..offline.clone() };
-        let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let probe = |run: &IntegrationRunSpec, mcp: Option<McpProbe>| IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp, expect_json: BTreeMap::new() };
         let asks = |op: IntegrationOp| (op.runs_once(), op.reaches_network());
         assert_eq!(asks(exec(&offline)), (true, false));
@@ -15351,7 +16606,7 @@ mod tests {
     fn the_third_runtime_waves_parts_go_only_to_a_node_that_runs_them() {
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_RUNTIME_V3_FEATURE), "every node that runs them says so");
         let plain = IntegrationRunSpec { integration_id: "stripe-link".into(), profile: "work".into(), program: "link-cli".into(), ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!exec(plain.clone()).needs_runtime_v3_feature());
         let filed = IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() };
         assert!(exec(filed.clone()).needs_runtime_v3_feature() && !exec(filed.clone()).needs_profiles_v2_feature());
@@ -15747,7 +17002,7 @@ mod tests {
         for folder in [RunFolder::Thread { thread: thread.clone(), root: Some("/work/app".into()), within: Some("api".into()) }, RunFolder::Thread { thread, root: None, within: None }, RunFolder::Profile] {
             let run = IntegrationRunSpec { run_folder: Some(folder), ..plain.clone() };
             assert!(run.needs_run_folder_feature() && !run.needs_isolate_home_feature() && !run.needs_runtime_v3_feature());
-            assert!(IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_run_folder_feature());
+            assert!(IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_run_folder_feature());
             assert_eq!(serde_json::from_value::<IntegrationRunSpec>(serde_json::to_value(&run).unwrap()).unwrap(), run);
         }
         let wire = serde_json::to_value(&plain).unwrap();
@@ -15788,6 +17043,25 @@ mod tests {
         assert!(run_folder_within_check(&"a".repeat(RUN_FOLDER_WITHIN_MOST + 1)).is_err());
     }
 
+    /// A call from elsewhere that drives a browser goes only to a node that
+    /// says `integration_remote_browser`; a machine's own run needs nothing
+    /// new. Left out of the wire when off, and off when left out.
+    #[test]
+    fn an_integration_exec_remote_browser_run_needs_its_own_feature() {
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE) && !crate::wire::WIRE_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "agent-browser".into(), profile: DEFAULT_PROFILE.into(), program: "agent-browser".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let held = IntegrationRunSpec { remote_browser: true, ..plain.clone() };
+        let own = IntegrationRunSpec { proxied: false, ..held.clone() };
+        assert!(held.needs_remote_browser_feature() && !plain.needs_remote_browser_feature() && !own.needs_remote_browser_feature());
+        let op = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(op(&held).needs_remote_browser_feature() && !op(&plain).needs_remote_browser_feature() && !op(&own).needs_remote_browser_feature());
+        assert!(!IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() }.needs_remote_browser_feature());
+        assert_eq!(serde_json::to_value(&held).unwrap()["remote_browser"], json!(true));
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("remote_browser").is_none());
+        assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().remote_browser);
+    }
+
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's
     /// own goes only to a node that says `integration_isolate_home`, an
     /// agent's call, a probe and an owner's step alike, by no other
@@ -15802,7 +17076,7 @@ mod tests {
         assert!(!IntegrationRunSpec { secret_config_file: Some(contabo()), ..plain.clone() }.needs_isolate_home_feature());
         let ops = |run: &IntegrationRunSpec| {
             [
-                IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+                IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
                 IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
                 IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
                 IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
@@ -15819,6 +17093,55 @@ mod tests {
         assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().isolate_home, "off when an older hub leaves it out");
     }
 
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a Telegram sign-out runs nothing in
+    /// any `HOME`, so a node from before `integration_isolate_home` is sent
+    /// it; every other order of the same run, and any other integration's
+    /// sign-out, still needs one that says it.
+    #[test]
+    fn an_isolate_home_telegram_sign_out_alone_needs_no_isolate_home_feature() {
+        let homed = IntegrationRunSpec { integration_id: "telegram".into(), profile: DEFAULT_PROFILE.into(), program: "telegram-mcp".into(), isolate_home: true, ..IntegrationRunSpec::default() };
+        let telegram = IntegrationRunSpec { telegram_auth: Some(TelegramAuthRun::default()), ..homed.clone() };
+        let step = |run: &IntegrationRunSpec, step: OwnerStep| IntegrationOp::OwnerStep { run: run.clone(), step, timeout_ms: 1, code: None };
+        let start = |step: OwnerStep| IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: telegram.clone(), step, timeout_ms: 1, stdin_pipe: false };
+        assert!(!step(&telegram, OwnerStep::Logout).needs_isolate_home_feature());
+        assert!(telegram.needs_isolate_home_feature(), "the run itself still asks for it");
+        for op in [
+            step(&homed, OwnerStep::Logout),
+            step(&telegram, OwnerStep::Login),
+            step(&telegram, OwnerStep::LoginComplete),
+            step(&telegram, OwnerStep::Probe),
+            start(OwnerStep::Login),
+            start(OwnerStep::Logout),
+            IntegrationOp::Exec { run: telegram.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
+            IntegrationOp::Probe { run: telegram.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
+        ] {
+            assert!(op.needs_isolate_home_feature(), "{op:?}");
+        }
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a run that reads a secret from a
+    /// file in its profile's home goes only to a node that writes one, names
+    /// the variable alone, and never a path out of a folder of its own.
+    #[test]
+    fn a_home_secret_file_needs_its_own_feature_and_names_a_file_of_the_profiles_own() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_HOME_SECRET_FILES_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_HOME_SECRET_FILES_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "whoop".into(), profile: "default".into(), program: "whoop-ai-mcp".into(), secret_envs: v(&["WHOOP_TOKENS"]), ..IntegrationRunSpec::default() };
+        let at = |path: &str| IntegrationRunSpec { home_secret_files: [("WHOOP_TOKENS".to_owned(), path.to_owned())].into(), ..plain.clone() };
+        let homed = at(".whoop-mcp/tokens.json");
+        assert!(homed.needs_home_secret_files_feature() && !plain.needs_home_secret_files_feature() && !homed.needs_isolate_home_feature());
+        assert!(IntegrationOp::Probe { run: homed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() }.needs_home_secret_files_feature());
+        let wire = serde_json::to_value(&homed).unwrap();
+        assert_eq!(wire["home_secret_files"], json!({ "WHOOP_TOKENS": ".whoop-mcp/tokens.json" }));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), homed);
+        assert!(serde_json::to_value(&plain).unwrap().get("home_secret_files").is_none(), "left out when there is none");
+        assert_eq!(home_secret_files_check(&homed), Ok(()));
+        for bad in ["tokens.json", "../tokens.json", ".whoop-mcp/../../x", "/etc/passwd", "a//b", ""] {
+            assert!(home_secret_files_check(&at(bad)).is_err(), "{bad:?}");
+        }
+        assert!(home_secret_files_check(&IntegrationRunSpec { secret_envs: Vec::new(), ..homed.clone() }).is_err(), "a secret of the profile's alone");
+        assert!(home_secret_files_check(&IntegrationRunSpec { file_secret_envs: v(&["WHOOP_TOKENS"]), ..homed }).is_err(), "one place or the other");
+    }
+
     /// Wave AMN-1b: a run with a secret config file goes only to a node
     /// that says `integration_secret_config_file`, an agent's call, a probe
     /// and an owner's step alike; `runtime_v3` alone never carries it, and
@@ -15831,13 +17154,13 @@ mod tests {
         assert!(!plain.needs_secret_config_file_feature() && filed.needs_secret_config_file_feature());
         assert!(!filed.needs_runtime_v3_feature() && !filed.needs_profiles_v2_feature(), "its own feature, never another's");
         for op in [
-            IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::OwnerStep { run: filed.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
             IntegrationOp::Probe { run: filed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
         ] {
             assert!(op.needs_secret_config_file_feature(), "{op:?}");
         }
-        assert!(!IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_secret_config_file_feature());
+        assert!(!IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }.needs_secret_config_file_feature());
         let wire = serde_json::to_value(&filed).unwrap();
         assert_eq!(wire["secret_config_file"], json!({ "flag": "--config", "format": "yaml", "entries": { "oauth2-client-secret": { "secret_env": "CNTB_OAUTH2_CLIENT_SECRET" }, "oauth2-clientid": { "literal": "INT-1234567" }, "oauth2-password": { "secret_env": "CNTB_OAUTH2_PASSWORD" }, "oauth2-user": { "literal": "ops@example.com" } } }));
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), filed);
@@ -16770,10 +18093,10 @@ mod tests {
         let printed = format!("{unlock:?}");
         assert!(!printed.contains("correct horse"), "{printed}");
         assert_eq!(serde_json::to_value(&lock).unwrap()["vault_kind"], "openbao");
-        let plain = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new() };
+        let plain = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None };
         assert!(!plain.needs_vault_lease_feature());
         assert!(serde_json::to_value(&plain).unwrap().get("ephemeral_secrets").is_none(), "an older node reads it as before");
-        let leased = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::from([("CF_API_TOKEN".to_owned(), SecretString::new("cf-leased-value-123"))]) };
+        let leased = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::from([("CF_API_TOKEN".to_owned(), SecretString::new("cf-leased-value-123"))]), input_files: Vec::new(), input_spool: None };
         assert!(leased.needs_vault_lease_feature());
         assert!(!format!("{leased:?}").contains("cf-leased-value-123"));
         let item = IntegrationResult::VaultItem { value: SecretString::new("hunter2-leased") };
@@ -17032,6 +18355,42 @@ mod tests {
         let cloudflare = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), ..IntegrationRunSpec::default() };
         for (name, taken) in [("CLOUDFLARE_API_TOKEN", true), ("CF_API_KEY", true), ("CLOUDFLARE_BASE_URL", false), ("CLOUDFLARE_COMPAT", false), ("CLOUDFLARE_ACCOUNT_ID", false)] {
             assert_eq!(!ephemeral_env_reserved(&cloudflare, name), taken, "{name}");
+        }
+    }
+
+    /// `#85100`: what no run could take is known as a lease is asked for, by
+    /// where it may go: an integration's own lease only to its program, any
+    /// other to a program or a job. Nothing a run could take is refused.
+    #[test]
+    fn a_lease_no_run_could_take_is_told_by_where_it_may_go() {
+        // (name, never for `cloudflare`, never for any, never in a job)
+        for (name, targeted, untargeted, job) in [
+            ("PATH", true, true, true),
+            ("HOME", true, true, true),
+            ("LD_PRELOAD", true, true, true),
+            ("DYLD_INSERT_LIBRARIES", true, true, true),
+            ("HTTPS_PROXY", true, true, true),
+            ("PILL_FOO", true, true, true),
+            ("PILL_API_TOKEN", true, true, true),
+            ("GIT_PAGER", true, true, true),
+            // No program's, but a job's command may read any name.
+            ("CLOUDFLARE_ZONE", true, false, false),
+            ("DATABASE_URL", true, false, false),
+            // The program's own family: its sign-in's name, never a lease's.
+            ("CLOUDFLARE_EMAIL", true, false, false),
+            // No job's, but a program may be given it.
+            ("PYTHON_TOKEN", false, false, true),
+            // Not refused here, where no manifest is read: a real run of
+            // Cloudflare's signs in with it, and refuses it (below).
+            ("CLOUDFLARE_API_TOKEN", false, false, false),
+            ("CF_API_KEY", false, false, false),
+            ("LEASED_VALUE", false, false, false),
+            ("DB_USER", false, false, false),
+        ] {
+            assert_eq!((lease_env_never_taken(Some("cloudflare"), name), lease_env_never_taken(None, name), job_lease_env_reserved(name)), (targeted, untargeted, job), "{name}");
+            // A real run refuses all that the bare one does.
+            let run = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), secret_envs: vec!["CLOUDFLARE_API_TOKEN".into()], ..IntegrationRunSpec::default() };
+            assert_eq!(ephemeral_env_reserved(&run, name), targeted || name == "CLOUDFLARE_API_TOKEN", "{name}");
         }
     }
 

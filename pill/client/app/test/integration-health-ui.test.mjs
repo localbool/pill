@@ -18,9 +18,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -158,8 +159,13 @@ test("Last checked: the newest of a test and a passing check, or Not yet", () =>
   assert.equal(C.checkedAt({}), 0);
   assert.equal(C.checkedAt({ last_tested_at: 5, health_last_ok_at: 9 }), 9);
   assert.equal(C.checkedSays(0, now), "Not yet");
-  assert.equal(C.checkedSays(now - 4 * 60_000, now), "4 minutes ago");
-  assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof({ health_last_ok_at: now - 2 * 3_600_000 })], now), "2 hours ago");
+  assert.equal(C.checkedSays(now - 30_000, now), "Just now");
+  assert.equal(C.checkedSays(now - 4 * 60_000, now), "4 min ago");
+  assert.equal(C.checkedSays(now - 26 * 3_600_000, now), "1 d ago");
+  assert.equal(C.checkedSays(now - 7 * 86_400_000, now), "12 Dec", "from a week on, the date");
+  assert.equal(C.checkedSays(now - 365 * 86_400_000, now), "19 Dec 2025");
+  for (const at of [-1, Number.NaN, Infinity]) assert.equal(C.checkedSays(at, now), "Not yet", String(at));
+  assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof({ health_last_ok_at: now - 2 * 3_600_000 })], now), "2 h ago");
   assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof()], now), "Not yet");
 });
 
@@ -177,7 +183,7 @@ test("Last error: short, one line, named by its profile where there are several"
   const hinted = D.lastErrorOf([prof({ auth_state: "expired", last_health_error: "You are not logged into any GitHub hosts. To log in, run: gh auth login" })]);
   assert.equal(hinted.text, "You are not logged into any GitHub hosts");
   assert.match(hinted.details, /gh auth login/);
-  assert.equal(C.healthError({ last_health_error: "To get started with GitHub CLI, please run:  gh auth login" }), C.HEALTH_ERROR_FALLBACK, "nothing plain left: said as a failed check");
+  assert.equal(C.healthError({ last_health_error: "To get started with GitHub CLI, please run:  gh auth login" }), C.HEALTH_ERROR_FALLBACK(), "nothing plain left: said as a failed check");
 });
 
 test("Last error never shows the node's raw HTTP body, docs link, ids or code (itm_01MAD0VGE81JJTW3RSH5FKSFTF)", () => {
@@ -190,12 +196,12 @@ test("Last error never shows the node's raw HTTP body, docs link, ids or code (i
   assert.match(details, /documentation_url/);
   // A docs link outside the JSON is taken off too; a lead-in with only JSON after it is never left dangling.
   assert.equal(C.healthError({ last_health_error: "its test failed: gh: Bad credentials (HTTP 401) https://docs.github.com/rest" }), "gh: Bad credentials (HTTP 401)");
-  assert.equal(C.healthError({ last_health_error: 'its test failed: gh: {"message":"Bad credentials"}' }), C.HEALTH_ERROR_FALLBACK);
+  assert.equal(C.healthError({ last_health_error: 'its test failed: gh: {"message":"Bad credentials"}' }), C.HEALTH_ERROR_FALLBACK());
   // A tool's own test timeout is said as the tool's, never as the hub out of reach.
   assert.equal(C.healthError({ last_health_error: "its test timed out after 30s" }), "Check timed out after 30s");
   // Nothing plain left: the row still says the check failed, and the profile is still the failing one.
   for (const raw of ['{"message":"Bad credentials"}', "pill_node::integrations::probe failed", "failed for ipr_01JQ4ZK3G5M8N2P6R9S7T1V3W5"]) {
-    assert.equal(C.healthError({ last_health_error: raw }), C.HEALTH_ERROR_FALLBACK, raw);
+    assert.equal(C.healthError({ last_health_error: raw }), C.HEALTH_ERROR_FALLBACK(), raw);
     assert.equal(D.lastErrorOf([prof({ auth_state: "expired", last_health_error: raw })])?.text, "Check did not pass", raw);
   }
   // Every Last error row reads it through healthError: Health, Sign-in and Inbox's sign-in part.
@@ -412,16 +418,16 @@ test("its one action, in Settings' own words: sign, allow or pair again; open th
   assert.deepEqual(["local_permission", "extension_pair", "session_vault", "browser_session", ""].map((a) => C.stateWordFor(a, "expired")), ["Not allowed", "Not paired", "Signed out", "Signed out", "Signed out"]);
   assert.equal(C.stateWordFor("local_permission", "missing_binary"), "Not installed");
   const part = code("asks/ConnectPart.tsx");
-  assert.ok(part.includes("openSetup({ integration: t.integration, again: t.profile })"), "signs in over the page it is on");
-  assert.ok(part.includes("openIntegrations(t.integration, profile()?.slug || t.profile)"), "the integration's own page for its profile");
-  assert.ok(part.includes("openIntegrations(t.connection)"), "a connection's own page");
+  assert.ok(part.includes("openSetup({ integration: x.integration, again: x.profile })"), "signs in over the page it is on");
+  assert.ok(part.includes("openIntegrations(x.integration, profile()?.slug || x.profile)"), "the integration's own page for its profile");
+  assert.ok(part.includes("openIntegrations(x.connection)"), "a connection's own page");
 });
 
 test("Not now: one ask.answer of its own, no, with the revision read and the rewrite guard", () => {
   const part = code("asks/ConnectPart.tsx");
   // One `ask.answer` of its own, felt as it goes (`answerFelt`, #51394 n4).
   assert.ok(part.includes('answerFelt(ask, part, { kind: "no" }, expectRev(ask, part))'));
-  assert.ok(part.includes("isRewrittenRefusal(reason)") && part.includes("refusedAsRewritten(ask, part, REWRITTEN)"));
+  assert.ok(part.includes("isRewrittenRefusal(reason)") && part.includes("refusedAsRewritten(ask, part, REWRITTEN())"));
   assert.ok(part.includes("if (props.beforeSend && !props.beforeSend(e)) return;"), "the ask's hold");
   assert.ok(part.includes('data-hold=""'), "a held key never repeats it");
 });
@@ -459,8 +465,8 @@ test("wired where every other part of its own is: the ask's page, a card, the ro
   assert.ok(card.includes("when={!drawsAsConnect(props.part) || props.pending}") && card.includes("<ConnectPart ask={props.askRow ?? { id: props.ask }} part={props.part} inline heading={false} live={props.live} ensureActive={props.ensureActive} trail={props.trail?.()} />"));
   assert.ok(card.includes('s === "connect"') && card.includes("connectAnswerLine(p.answer)"));
   const rows = code("asks/rowAnswer.ts");
-  assert.ok(rows.includes('export const CONNECT_ROW = "Account";') && rows.includes('if (k === "connect") return CONNECT_ROW;'));
-  assert.ok(code("asks/NeedsYou.tsx").includes("r.why === CONNECT_ROW") && code("asks/MobileInbox.tsx").includes("why() === CONNECT_ROW"));
+  assert.ok(rows.includes('export const CONNECT_ROW = (): string => "Account";') && rows.includes('if (k === "connect") return CONNECT_ROW();'));
+  assert.ok(code("asks/NeedsYou.tsx").includes("r.why === CONNECT_ROW()") && code("asks/MobileInbox.tsx").includes("why() === CONNECT_ROW()"));
   const q = code("asks/Questions.tsx");
   assert.ok(q.includes('"Sign in again"') && q.includes("`Sign in to ${str(s.account)}`"), "a legacy account keeps its own heading");
 });

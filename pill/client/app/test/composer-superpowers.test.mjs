@@ -501,9 +501,11 @@ test("composer wiring: the hub's word gates the two ways in alone, never a chip 
 // The app.
 
 const FEATURE = "feat:composer_superpowers";
-const OFFERED = { PILL_HUB_FEATURES: "composer_superpowers,sent_paste_chips" };
+/** What is typed and kept here is this device's alone: sharing it between devices is composer-sync-browser.test.mjs's. */
+const UNSYNCED = "-synced_snippets,-synced_drafts";
+const OFFERED = { PILL_HUB_FEATURES: `composer_superpowers,sent_paste_chips,${UNSYNCED}` };
 /** A hub from before sent chips: it offers Smart Paste, and does not say it reads a sent paste's marks. */
-const BEFORE_SENT_CHIPS = { PILL_HUB_FEATURES: "composer_superpowers,-sent_paste_chips" };
+const BEFORE_SENT_CHIPS = { PILL_HUB_FEATURES: `composer_superpowers,-sent_paste_chips,${UNSYNCED}` };
 /** The app on a demo hub started with `env` more (features-live.test.mjs's own). */
 async function appOn(t, env, opts = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
@@ -880,15 +882,15 @@ test("in the app: the snippets' modal: a card says a snippet's words, the filter
     assert.equal(await app.run(lit), false);
     assert.equal(await nameOf(app, ".snp-sheet"), "Snippets Project · 1");
 
-    step("Edit, and the title's arrow back to it with nothing changed");
+    step("Edit, and its trail back to it with nothing changed");
     await press(".snp-ed");
     await app.until(focused(".snp-title input"));
     assert.equal(await nameOf(app, ".snp-sheet"), "Edit snippet", "the way back is no part of it");
-    assert.equal(await nameOf(app, ".snp-sheet .u-sheet-bk"), "Back to snippets");
+    assert.equal(await text(".u-sheet-h .u-cr-a"), "Snippets");
     assert.equal(await text(".snp-will"), "", "its own slug is not another's");
-    await press(".u-sheet-bk");
+    await press(".u-sheet-h .u-cr-a");
     await app.until(focused(".snp-ins"));
-    assert.equal(await app.run(has(".u-sheet-bk")), false, "the list is no step of another");
+    assert.equal(await app.run(has(".u-sheet-h .u-cr")), false, "the list is no step of another");
 
     step("New: an empty prompt is refused, a command's slug says what it gets instead, Ctrl+Enter saves; then it has the focus");
     await press(".snp-new");
@@ -1095,7 +1097,7 @@ const ctrlSpace = async (app) => {
 
 test("on a hub that does not offer it: / is a character, a long paste is words, and a draft's chip from before still opens and goes with its words", async (t) => {
   // Every hub offers it unless told to leave it out.
-  const app = await appOn(t, { PILL_HUB_FEATURES: "-composer_superpowers" });
+  const app = await appOn(t, { PILL_HUB_FEATURES: `-composer_superpowers,${UNSYNCED}` });
   const fail = async (e, what) => {
     throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}.slice(0, 300), open: ${listOpen}, chips: ${chipCount} })`))} ${what ?? ""}`);
   };

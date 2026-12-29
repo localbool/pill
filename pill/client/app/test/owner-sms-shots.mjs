@@ -1,15 +1,19 @@
 // Pictures of SMS sent in someone's name, in the running app. On the Assistant's stand-in: one held in the owner's name
 // (`owner-one`, and `owner-several` with an Add beside each), in a contact's (`contact`, `contact-several`), from the
 // number someone was pre-approved by (`preapproved`; `preapproved-name`, by name only), from someone new once Trusted is
-// picked (`new-sender`), the switches that let them in (`senders`, `senders-on`,
-// `contact-switch`, `contact-switch-on`), and a group's chat with two nothing proves (`group`). On the demo's own hub:
-// the same in a group's channel chat (`live-group`, one under a name too long for a phone's line), and one in the owner's
-// name, posted to its iMessage channel as a provider would, and held (`live-owner`). At a computer's 1440x900 with a mouse, a
-// tablet's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and Paper (light). Each is read for words cut or
-// run over, anything past its pane, controls under 44px for a finger, a mark on an SMS cut from its name, and the part
-// it is of being in sight, clear of the bars: what is found is in notes.json and the script exits 1.
+// picked (`new-sender`), the switches that let them in (`senders`, `senders-on`, `contact-switch`, `contact-switch-on`),
+// and a group's chat with two nothing proves (`group`). Someone pre-approved, where they were to run gone: `gone`;
+// `gone-name`, by name only; `gone-username`, by the username Telegram vouched for; `gone-sms`, by SMS from a number given
+// with no kind, which says the most; `gone-named`, that place's name still known; `gone-chosen`, another chosen;
+// `gone-none`, no other to choose. Not them said of a match another has replaced: `moved`. One by a name
+// the pre-approval has no more, so none: `renamed`. On the demo's own hub: the same in a group's channel chat (`live-group`, one under a
+// name too long for a phone's line), and one in the owner's name, posted to its iMessage channel as a provider would, and
+// held (`live-owner`). At a computer's 1440x900 with a mouse, a tablet's 834x1194 and a phone's 390x844 with a finger, in
+// Ink (dark) and Paper (light). Each is read for words cut or run over, anything past its pane, controls under 44px for a
+// finger, a mark on an SMS cut from its name, and the part it is of being in sight, clear of the bars: what is found is in
+// notes.json and the script exits 1.
 //
-//   CHROME=… node test/owner-sms-shots.mjs <folder>
+//   CHROME=… node test/owner-sms-shots.mjs <folder> [the start of the states' names]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -44,6 +48,15 @@ const STATES = [
   { name: "contact-several", opts: { stale: true, sms: 2 }, screen: ask(asId("arq", 5)), part: HELD, also: at('[data-sec="held"]') },
   { name: "preapproved", opts: { claim: true, sms: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
   { name: "preapproved-name", opts: { claim: "name", sms: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone", opts: { claim: "exact", lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-name", opts: { claim: true, lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-username", opts: { claim: "username", lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-sms", opts: { claim: "handle", sms: true, lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-named", opts: { claim: "exact", lostPlace: "named" }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-none", opts: { claim: "exact", noPlaces: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "gone-chosen", opts: { claim: "exact", lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')`, choose: at(".aflag dd select") },
+  { name: "moved", opts: { claim: true, claimMoves: true }, screen: ask(asId("arq", 4)), pick: `[...document.querySelectorAll('.asx .adp .aflag button')].find((b) => b.textContent.trim() === 'Not them')`, part: `${at(".aflag")}?.closest('.ads')`, until: `!!${at(".aflag .aerr")} && ${at(".aflag")}.innerText.includes('Sara B.')` },
+  { name: "renamed", opts: { claim: "renamed" }, screen: ask(asId("arq", 4)), part: at(".adh"), until: `!${at(".aflag")}` },
   // Trusted picked, then nothing scrolled on a phone: what Approve lets in is in sight over it.
   { name: "new-sender", opts: { sms: true }, screen: ask(asId("arq", 1)), pick: `[...document.querySelectorAll('.asx .adp .aacs [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'Trusted')`, part: at('[data-note="sms"]'), also: at('[data-act="approve"]') },
   { name: "senders", opts: { stale: true, sms: true }, screen: ask("new-senders"), part: `${MINE}?.closest('.ads')` },
@@ -53,7 +66,7 @@ const STATES = [
   { name: "group", opts: { sms: true }, screen: known(asId("ctc", 4)), chat: true, part: `[...document.querySelectorAll('.asx .athr .atm:has(.amark)')].at(-1)` },
   { name: "live-owner", live: (w) => ask(w.held), part: HELD },
   { name: "live-group", live: (w) => ({ kind: "chat", channel: "iMessage", contact: w.group }), pane: "section.cc", part: `[...document.querySelectorAll('section.cc .rn:has(>.by.sms)')].at(-1)`, until: `document.querySelectorAll('section.cc .rn>.by.sms').length >= 3` },
-];
+].filter((s) => s.name.startsWith(process.argv[3] ?? ""));
 
 /** What is wrong with the pane as drawn, and what its part measures. */
 const READ = (s, finger) => `(() => {
@@ -71,6 +84,8 @@ const READ = (s, finger) => `(() => {
       if (e.closest('.sr, .u-sr, svg, .by.sms')) continue;
       const b = e.getBoundingClientRect();
       if (!b.width || !b.height) continue;
+      // Kept for a screen reader alone: a phone's bar shows the name instead.
+      if (getComputedStyle(e).clipPath === 'inset(50%)') continue;
       if (b.left < p.left - 1 || b.right > p.right + 1) bad.push('past the pane: ' + e.className);
       if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') bad.push('cut: ' + e.textContent.trim().slice(0, 40));
     }
@@ -181,6 +196,9 @@ for (const d of DEVICES) {
             await app.run(`((b) => { b.scrollIntoView({ block: 'center' }); b.click(); return true; })(${s.pick})`);
           }
           await app.until(`!!(${s.part}) && (${s.until ?? "true"})`, 60_000);
+          if (s.choose) {
+            await app.run(`((el) => { el.value = [...el.querySelectorAll('option')].find((o) => !o.disabled && o.value).value; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })(${s.choose})`);
+          }
           if (s.on) {
             await app.run(`(${s.on}.click(), true)`);
             await app.until(`${s.on}.getAttribute('aria-checked') === 'true'`, 10_000);

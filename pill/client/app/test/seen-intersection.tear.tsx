@@ -290,6 +290,9 @@ class Engine {
     this.openFns.add(fn);
     return () => this.openFns.delete(fn);
   }
+  watchOtherItemCounts() {
+    return () => {};
+  }
   onCaughtUp(fn: () => void) {
     this.caughtFns.add(fn);
     return () => this.caughtFns.delete(fn);

@@ -13,8 +13,10 @@ import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { AreaDef, GoTo } from "./Settings";
 import { SettingsAt } from "./Settings";
-import { Ic } from "../ui";
+import { Crumbs } from "../kit/Crumbs";
 import { shared, titleOf } from "./shared";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 export type { AreaDef, GoTo };
 export { shared, titleOf };
@@ -45,18 +47,15 @@ export function HostedSettings(props: { start: string[]; home: string; areas: ()
   const [path, setPath] = createSignal<string[]>(untrack(() => props.start), { ownedWrite: true });
   const go: GoTo = (area, sub = []) => setPath(area ? [area, ...sub] : [props.home]);
   onCleanup(setLeave(() => props.close?.()));
-  const homeName = () => untrack(() => props.areas()[props.home]?.title([]) ?? "Back");
+  const homeName = () => untrack(() => props.areas()[props.home]?.title([]) ?? t("fleet.overlay.back"));
   // Another area's own page: nothing above it in that area, so the way back is to the tab's area.
   const away = () => path()[0] !== props.home && path().length === 1;
   return (
     <div class="uap-host" data-area={path()[0]}>
       <Show when={away()}>
-        <button type="button" class="u-btn uap-home" onClick={() => go(props.home)}>
-          <Ic i="i-back" class="ic s" />
-          {homeName()}
-        </button>
+        <Crumbs trail={[{ key: "home", to: null, run: () => go(props.home), label: homeName(), icon: { kind: "sprite", i: "i-gear" }, pending: false }]} />
       </Show>
-      <SettingsAt path={path()} go={go} leave={() => props.close?.()} areas={props.areas()} />
+      <SettingsAt path={path()} go={go} areas={props.areas()} />
     </div>
   );
 }

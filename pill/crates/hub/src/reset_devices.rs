@@ -2,9 +2,9 @@
 //! paired device is lost, on the hub's own machine and with the hub
 //! stopped.
 //!
-//! Once an owner has a device paired, the local key alone pairs no other
-//! (`socket`): the hub that runs never takes this from its socket either,
-//! and no command asks for it. It is done here, on the record itself, by a
+//! The local key alone never revokes the last device (`socket`): the hub
+//! that runs does not take this from its socket either, and no command asks
+//! for it. It is done here, on the record itself, by a
 //! program that first makes sure no hub runs on the folder:
 //!
 //! - nothing answers on the hub's socket;

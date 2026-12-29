@@ -146,7 +146,13 @@ export function seeScreens(frame: Element, project: string | null): Screens {
   return { project, roots: new Set(roots), held };
 }
 
-const shows = (el: Element): boolean => drawn(el) && !el.matches(`${OVER}, .sr, [popover], [data-u-mark], [data-u-leave], script, style`) && !/fixed|absolute/.test(getComputedStyle(el).position);
+/** (A trail's names are changed where they stand: they never come up.) */
+const shows = (el: Element): boolean => {
+  if (!drawn(el) || el.matches(`${OVER}, .u-cr, .sr, [popover], [data-u-mark], [data-u-leave], script, style`)) return false;
+  // What only keeps its room (a wiki bar's name while the doc's own heading is on screen) has nothing to bring up.
+  const s = getComputedStyle(el);
+  return s.visibility !== "hidden" && !/fixed|absolute/.test(s.position);
+};
 
 /** What came to stand in `root` since `held`: each new part, outermost only; a part most of whose rows are new, whole. */
 export function newIn(root: Element, held: Screens["held"]): Element[] {

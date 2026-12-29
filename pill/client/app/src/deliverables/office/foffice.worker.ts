@@ -1,4 +1,4 @@
-// F-Office (`@f-office/core` 0.9.1, MIT) in a worker of its own: a `.docx` laid out as Word for Windows prints it and
+// F-Office (`@f-office/core` 0.14.0, MIT) in a worker of its own: a `.docx` laid out as Word for Windows prints it and
 // painted page by page, for the document editor's Pages view (`PaginatedDocView.tsx`). Single-threaded WebAssembly with
 // unshared memory: no `SharedArrayBuffer`, no COOP/COEP. The `.wasm` and the fonts are content-hashed files of the build
 // (`?url`), fetched only once this worker starts, which only Pages does, and only from this page's origin: the worker's
@@ -31,7 +31,7 @@ import intosDisplayCf from "./fonts/IntosDisplayCF-Regular.ttf?url";
 import liberationMono from "./fonts/LiberationMono-Regular.woff2?url";
 import tinosCf from "./fonts/TinosCF-Regular.ttf?url";
 import { clampDpi, fontGaps, isWasmTrap, serveFoffice, STALE_DOC, type FofficeEngine, type FofficeOpened, type FofficeRendered, type FofficeScope } from "./fofficeProtocol";
-import { blankGlyphGaps, createOfficeFontSource, officeFontPlan, sameOrigin, workerOrigin, type OfficeFontNeed } from "./officeFonts";
+import { createOfficeFontSource, officeFontPlan, sameOrigin, workerOrigin, type OfficeFontNeed } from "./officeFonts";
 
 interface Scope extends FofficeScope {
   fetch: typeof fetch;
@@ -135,13 +135,7 @@ const engine: FofficeEngine = {
         stale.free?.();
         d = r.openDocx(bytes, options);
       }
-      // F-Office draws a pack face's empty glyph as a space and says nothing: said here for the nine characters of
-      // OFFICE_BLANK_GLYPHS (٪, ۔, ؉, ؊, ؍, ؞, ﷺ, ﷻ, ₿ in Arimo CF and Tinos CF), at most nine searches and only when one of
-      // them drew. Their ~200 other empty glyphs (Armenian, …) are locked on disk by the test, not searched for here.
-      const laidOut: Document = d;
-      const warned = laidOut.warnings();
-      const count = (char: string) => laidOut.search(char, { caseSensitive: true, maxResults: 999 }).length;
-      gaps = [...fontGaps(warned), ...blankGlyphGaps(warned, count)].slice(0, 8);
+      gaps = fontGaps(d.warnings()).slice(0, 8);
     } catch (e) {
       // A trapped instance's objects are dropped, not freed (`forget`).
       if (!isWasmTrap(e)) d?.free?.();

@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::ThreadId;
+use pill_proto::{ThreadId, TurnId};
 use pill_proto::transcript::{ActionState, MessageFrom, Progress};
 use zeron_proto::QuestionOrigin;
 use pill_proto::wire::{AskAnswer, AskQuestion, ContextFrame, HeldFrame, LiveState, NodeFrame, QuietFrame, StateFrame, TurnEnd, TurnOutcome};
@@ -190,10 +190,21 @@ pub enum Note {
     /// A turn the hub asked for with this message never began: the node
     /// stopped first (`why` is `None`), and it is ended as cut; or the
     /// engine refused its run, and it is ended as failed, with why.
-    NeverBegan { message: String, why: Option<String> },
+    /// `turn_id`: the record's turn it was asked for in, if one.
+    NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId> },
     /// The hub asked again for a turn whose message a turn had answered:
-    /// nothing is run again, and that turn ends at once.
-    AnsweredAlready { message: String },
+    /// nothing is run again, and that turn (`turn_id`, the one asked for
+    /// now, never the one that answered it) ends at once.
+    AnsweredAlready { message: String, turn_id: Option<TurnId> },
+    /// `message` is about to be given to the engine, to begin the record's
+    /// turn `turn_id` ([`Merge::note_waiting_turn`]).
+    TurnWaits { message: String, turn_id: Option<TurnId> },
+    /// The hub asked for `message`, which the engine has already, in the
+    /// record's turn `now` rather than `was` ([`Merge::turn_now`]).
+    TurnNow { message: String, was: Option<TurnId>, now: TurnId },
+    /// The record's turn `turn_id` that `message` was to begin was let go
+    /// unbegun ([`Merge::turn_gone`]).
+    TurnGone { message: String, turn_id: TurnId },
     /// Something may have changed: look again.
     Look,
     /// An entry the hub says into the transcript (`HubFrame::ThreadEntry`):
@@ -244,11 +255,18 @@ pub struct TurnGiven {
     /// without having read it ([`Merge::next_start_of`]).
     into_running: bool,
     at: Instant,
+    /// What the turn it begins was given to run on, as the thread stood then.
+    on: Option<crate::entries::RunsOn>,
 }
 
 impl TurnGiven {
     pub(crate) fn new(chat: &str, message: &str, command: String, after: u64) -> Self {
-        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now() }
+        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now(), on: None }
+    }
+
+    /// One given to run on `harness`, on `model` where one is named.
+    pub(crate) fn on(self, harness: &str, model: Option<&str>) -> Self {
+        Self { on: Some(crate::entries::RunsOn { harness: harness.to_owned(), model: model.map(str::to_owned) }), ..self }
     }
 
     /// One given into a turn that ran.
@@ -320,7 +338,7 @@ pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i6
                 // Shown running before it is resolved: over by now, what it
                 // said is still to be read, and opens it.
                 if live && running() {
-                    merge.live_turn_began(now, who);
+                    merge.live_turn_began(now, given.on.clone(), who);
                     began = true;
                 }
                 false
@@ -2768,7 +2786,7 @@ fn hub_message_of(row: MessageRow) -> Option<HubMessage> {
     let mentions = serde_json::from_str(&row.mentions).unwrap_or_default();
     let files = serde_json::from_str(&row.files).unwrap_or_default();
     let via_from = row.via_from.as_deref().and_then(|from| serde_json::from_str(from).ok());
-    Some(HubMessage { from, text: row.text, steer: row.steer, mentions, files, via: row.via, in_app: row.in_app, via_from, sender_name: row.sender_name, silent: row.silent, attached: row.attached })
+    Some(HubMessage { from, text: row.text, steer: row.steer, mentions, files, via: row.via, in_app: row.in_app, via_from, sender_name: row.sender_name, silent: row.silent, attached: row.attached, turn_id: row.turn_id })
 }
 
 struct Who<'a> {
@@ -2832,6 +2850,15 @@ impl Senders for Who<'_> {
 
     fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
         crate::grants::active_turn_grant(self.chat)
+    }
+
+    /// The row's: each turn's harness and model are written there before its
+    /// run is given ([`crate::store::Store::set_turn_settings`]). Not where
+    /// the thread's foreground is another chat by now (NH-3): a turn of the
+    /// one it left is that harness's own.
+    fn runs_on(&self) -> Option<crate::entries::RunsOn> {
+        let row = self.node.store().thread(self.thread).ok().flatten().filter(|row| row.chat == self.chat)?;
+        Some(crate::entries::RunsOn { harness: row.harness, model: row.model })
     }
 
     fn integration_of_server(&self, server: &str) -> Option<String> {
@@ -3273,7 +3300,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         holding = true;
                         channel_bypass = true;
                     }
-                    Some(Note::NeverBegan { message, why }) => {
+                    Some(Note::NeverBegan { message, why, turn_id }) => {
                         // Not while the engine runs a turn, or events of one
                         // are still waiting to be read: that turn ends itself.
                         if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) {
@@ -3281,16 +3308,38 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 Some(why) => (why, TurnEnd::Failed),
                                 None => (NEVER_BEGAN.to_owned(), TurnEnd::Cut),
                             };
-                            if merge.never_began(&message, &why, how, now_ms(), &who) {
+                            if merge.never_began(&message, &why, how, now_ms(), &who, turn_id) {
                                 tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
                             }
+                        } else if why.is_some() {
+                            merge.refused_behind(&message, turn_id);
                         }
                     }
-                    Some(Note::AnsweredAlready { message }) => {
-                        if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) && merge.answered_already(now_ms()) {
+                    Some(Note::AnsweredAlready { message, turn_id }) => {
+                        if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
+                            merge.ends_for(&message, turn_id);
+                        } else if merge.answered_already(&message, now_ms(), turn_id) {
                             tracing::info!(%thread, %message, "a turn asked again for a message already answered: ended, nothing run again");
                         }
                     }
+                    Some(Note::TurnWaits { message, turn_id }) => merge.note_waiting_turn(&message, turn_id),
+                    Some(Note::TurnNow { message, was, now }) => {
+                        if merge.turn_now(&message, was.as_ref(), now.clone()) {
+                            // Its turn ended as the hub asked for it again. What
+                            // is still to be read opens a turn that ends for it;
+                            // with nothing, it is ended here, as one asked for
+                            // after its end is: every end read so far is kept.
+                            if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
+                                merge.ends_for(&message, Some(now));
+                            } else if node.store().may_run_again(&thread, &message).unwrap_or(false) {
+                                merge.cut_already(&message, NEVER_BEGAN, now_ms(), Some(now));
+                            } else {
+                                merge.answered_already(&message, now_ms(), Some(now));
+                            }
+                            tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
+                        }
+                    }
+                    Some(Note::TurnGone { message, turn_id }) => merge.turn_gone(&message, &turn_id),
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
@@ -3499,7 +3548,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             // A turn begun by the node or the harness itself is in its
             // checkout from now, for what other threads do there.
             if batch.turn_started {
-                crate::checkpoints::turn_began(&row);
+                crate::checkpoints::turn_began(node, &row);
             }
             if batch.turn_started || batch.turn_ended.is_some() {
                 message_since_turn = false;
@@ -3695,7 +3744,7 @@ mod unconfirmed {
     }
 
     fn message(id: &str) -> MessageRow {
-        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// The agent's word retires the oldest steer given its turn, in the
@@ -3804,7 +3853,7 @@ mod ephemeral {
     use super::*;
 
     fn message(sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// Who of a group wrote a channel message, and the name its line
@@ -4156,7 +4205,7 @@ mod tokenless {
     fn a_members_message_that_misses_its_turn_is_durable() {
         let thread = thread();
         let member = MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
-        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         assert!(!is_ephemeral(&thread, &message(&member, Some(false))));
         assert!(!turn_only(&thread, &message(&member, Some(false))), "kept for the next turn unless the frame says only_running");
         assert!(!from_the_hub(&thread, &message(&member, Some(false))));
@@ -4850,7 +4899,7 @@ mod release_held_queue {
     }
 
     fn message(id: &str, sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     fn hubs(fake: &Fake) -> MessageFrom {

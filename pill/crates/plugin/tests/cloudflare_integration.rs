@@ -121,6 +121,37 @@ fn no_flag_takes_its_value_from_a_file() {
     }
 }
 
+/// A run is given a caller's files, and none `cf` runs as code with the
+/// profile's sign-in in reach (AUDIT.md, "Files given to a run"): the
+/// owner's `block_js_configs`. No list of names holds `workers types
+/// --config <any file>`, so that command is blocked.
+#[test]
+fn a_run_is_given_a_build_and_never_a_config_cf_runs_as_code() {
+    use pill_proto::integrations_exec::exec_input_allowed;
+    let manifest = load();
+    assert!(manifest.runtime.allow_input_files());
+    let allowed = |path: &str| exec_input_allowed(path, &manifest.runtime.blocked_input_files);
+    for good in [".cloudflare/output", ".cloudflare/output/v1/config.json", ".cloudflare/output/v1/worker/package.json", "site/index.html", "dist/app.js", "wrangler.toml", "wrangler.jsonc", "secrets.json"] {
+        assert_eq!(allowed(good), Ok(()), "{good}");
+    }
+    for ext in ["ts", "mts", "cts", "js", "mjs", "cjs"] {
+        for bad in [format!("cloudflare.config.{ext}"), format!("sub/dir/cloudflare.config.{ext}"), format!("CloudFlare.Config.{}", ext.to_uppercase())] {
+            assert!(allowed(&bad).is_err(), "{bad}");
+        }
+    }
+    for bad in ["package.json", "Package.JSON", ".git/config", ".npmrc", "bunfig.toml", ".env", ".env.local"] {
+        assert!(allowed(bad).is_err(), "{bad}");
+    }
+    for line in ["workers types -c notes.ts", "workers types --config=notes.ts", "workers types --c=notes.ts", "workers types", "--quiet workers types -c x", "WORKERS types -cx.ts"] {
+        assert!(matches!(check_blocked_subcommands(&manifest, &words(line)), Err(RunnerError::Blocked { .. })), "{line}");
+    }
+    for line in ["deploy --prebuilt", "workers versions create --prebuilt", "workers deployments list --worker types"] {
+        assert!(check_blocked_subcommands(&manifest, &words(line)).is_ok(), "{line}");
+    }
+    let notes = manifest.agent_hints.safety_notes.join(" ");
+    assert!(notes.contains("--prebuilt") && notes.contains(".cloudflare/output") && !notes.contains("[\"cloudflare.config.ts\""), "agents are sent to the build, never to give the config: {notes}");
+}
+
 /// A token an agent made would be printed into its thread and outlive the
 /// profile's sign-out: none is made, rolled or changed, at any level.
 #[test]

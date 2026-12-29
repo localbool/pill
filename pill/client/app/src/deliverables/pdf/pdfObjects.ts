@@ -6,7 +6,10 @@
 // Framework-free geometry, in page space (points from the page's top-left, y down): each object's box, its handles,
 // and the move, resize, nudge, restyle and duplicate that make its next op. Tested with no page.
 
+import { sentences } from "../around";
 import { LIVE_OBJECT_OPS, PAGE_STRUCTURE_OPS, type PdfLiveOp, type PdfOp, type PdfStagedOp, type Point, type Rect, type Rgb } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** A live object: its name, the op that makes it as it stands now, and its page. */
 export interface PdfObject {
@@ -523,12 +526,11 @@ export function unsupportedChar(text: string): string | null {
 /** Typed words as a text box keeps them: tabs as spaces, every line break one `\n`. */
 export const typedWords = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
 
-const USE_NOTE = "Use a note for it instead.";
 export const PDF_OBJECT_WORDS = {
-  unsupported: (ch: string) => `A text box can't hold “${ch}”. ${USE_NOTE}`,
+  unsupported: (ch: string): string => sentences(t("deliverables.pdf.cantHold", { ch }), PDF_OBJECT_WORDS.useNote),
   /** What `unsupported` suggests: left unsaid where no note can be placed (a conflict). */
-  useNote: USE_NOTE,
-  shortArrow: "An arrow needs two different ends.",
+  get useNote(): string { return t("deliverables.pdf.useNote"); },
+  get shortArrow() { return t("deliverables.pdf.shortArrow"); },
 } as const;
 
 /** Why the engine would refuse this mark, said before it is staged (null: it takes it). */
@@ -570,28 +572,28 @@ export function steppedSize(now: number, up: boolean): number {
 export function objectWord(o: PdfLiveOp): string {
   switch (o.op) {
     case "text_box":
-      return "text box";
+      return t("deliverables.pdf.object.textBox");
     case "note":
-      return "note";
+      return t("deliverables.pdf.object.note");
     case "ink":
-      return "drawing";
+      return t("deliverables.pdf.object.drawing");
     case "rect":
-      return "box";
+      return t("deliverables.pdf.object.box");
     case "arrow":
-      return "arrow";
+      return t("deliverables.pdf.object.arrow");
     case "stamp":
-      return "stamp";
+      return t("deliverables.pdf.object.stamp");
     case "signature":
-      return "signature";
+      return t("deliverables.pdf.object.signature");
     case "redact":
-      return "redaction";
+      return t("deliverables.pdf.object.redaction");
     case "highlight":
-      return "highlight";
+      return t("deliverables.pdf.object.highlight");
     case "underline":
-      return "underline";
+      return t("deliverables.pdf.object.underline");
     case "strike":
-      return "strike through";
+      return t("deliverables.pdf.object.strike");
     default:
-      return "mark";
+      return t("deliverables.pdf.object.mark");
   }
 }

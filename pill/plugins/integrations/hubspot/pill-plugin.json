@@ -91,7 +91,7 @@
         "code": true,
         "create_url": "https://app.hubspot.com/l/mcp-auth-apps/",
         "create_label": "Create an MCP connector in HubSpot",
-        "create_note": "Click Create MCP connector, add http://localhost:51129/callback as its redirect URI, then copy the Client ID and secret."
+        "create_note": "Click Create MCP connector, add the redirect URI Pill shows, then copy the Client ID and secret."
       }
     ],
     "secrets": [
@@ -106,7 +106,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost:51129/callback",
+      "fallback_redirect_uri": "http://localhost:51129/callback",
       "token_endpoint_auth_method": "client_secret_post",
       "read_only_enforcement": "tool_annotations"
     }

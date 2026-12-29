@@ -114,7 +114,7 @@ async function open(app, v, s, { mode = "ink", dir = "ltr", current = SETTLED } 
   await app.until(`!!document.querySelector('.th .thh')`, 30_000);
   await sleep(600);
   if (v.phone) {
-    await app.run(`(document.querySelector('.th .thh .ib.bk')?.click(), true)`);
+    await app.run(`(document.querySelector('.th .thh .u-cr-it[data-parent]>.u-cr-a')?.click(), true)`);
     await app.until(`!!document.querySelector('.app.r27.side > .col li.trw')`, 20_000);
   }
   await app.until(`(() => { for (const b of document.querySelectorAll('${COL} .tfl > .cl > .fh[aria-expanded=false]')) b.click(); return document.querySelectorAll('${COL} .tfl-body li.trw').length >= 4 && !!document.querySelector('${COL} .run.mv') && !!document.querySelector('${COL} .tfl-body li.cpw'); })()`, 20_000);

@@ -28,12 +28,25 @@
 #            pill-vm-krun) stay this runner's glibc
 #   macos    aarch64 and x86_64, and universal (lipo) of the two; or one
 #            Mac's arch alone (PILL_MACOS_ARCHES, Redpill builds alone)
-#   windows  x86_64 (MSVC); not in v1's release
+#   windows  x86_64 (MSVC), cross-built on Linux with cargo-xwin and Clang 19
+#            (pins: pill/scripts/ci/check-windows-msvc.sh, whose setup is run
+#            here): private pre-releases alone (pill-redpill-release
+#            --include-windows), in no public release. Every program, the
+#            Isolated VM's (pill/crates/node/vm/krun/build-windows.sh) among
+#            them, links the C runtime in (+crt-static): one that imports its
+#            DLLs, or whose imports cannot be read, fails the build
+#            (check-windows-crt.py, held to llvm-readobj). Beside the tarball
+#            it makes the desktop app's installer
+#            (pill/scripts/build-windows-desktop.sh):
+#            <out-dir>/dist/pill-desktop-v<version>-windows-x86_64.exe, and
+#            the SHA-256 of both in pill-v<version>-windows-x86_64.sums. The
+#            tarball is a .tar.gz as every other: install.ps1 takes no other
+#            name and unpacks it with Windows' own tar.exe
 #
 # Writes <out-dir>/bin/<arch>/ (the binaries, for the desktop app's sidecars)
 # and <out-dir>/dist/pill-v<version>-<os>-<arch>.tar.gz.
 #
-# Cua Driver (cua-driver and cua-cursor-theme, from trycua/cua, MIT) is not
+# Cua Driver (cua-driver, from trycua/cua, MIT) is not
 # built: the release pinned in pill/packaging/cua-driver.json is fetched for
 # each target, checked against its pinned SHA-256 and put in
 # <out-dir>/bin/<arch>/cua/ (pill/scripts/sync-cua-driver.sh --fetch; a warm
@@ -53,7 +66,14 @@
 # app (pill/packaging/macos-node): made from that arch's binaries once
 # everything is built (pill/scripts/make-macos-node-app.sh), signed inside
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
-# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh).
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
+# VM's helpers outside it are signed with that Developer ID too
+# (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
+# Developer ID, every program and library in it, inside PillNode.app and out,
+# must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
+# it all: a PILL_VM_SIGN_IDENTITY that is not PILL_MACOS_SIGN_IDENTITY, word
+# for word, is refused before anything is built, and so is
+# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1.
 #
 # Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
@@ -204,6 +224,21 @@ if [ -n "$mac_part" ]; then
   [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is for macos builds alone, not $os" >&2; exit 2; }
   [ "$mode" = reproducible ] && [ "$mac_arches" = all ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is one part of a reproducible release of every arch: not with PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches" >&2; exit 2; }
 fi
+# One identity signs a macOS release: check-macos-signatures.sh refuses a
+# tarball whose helpers are another's, or lack the app's timestamp. Said here,
+# before anything is compiled or notarized, not after.
+if [ "$os" = macos ]; then
+  mac_identity="${PILL_MACOS_SIGN_IDENTITY:--}"
+  [ "${PILL_VM_SIGN_IDENTITY:-$mac_identity}" = "$mac_identity" ] || { echo "build-release.sh: PILL_VM_SIGN_IDENTITY ($PILL_VM_SIGN_IDENTITY) is not PILL_MACOS_SIGN_IDENTITY ($mac_identity; - is ad hoc): one identity signs the whole release. Unset PILL_VM_SIGN_IDENTITY: the Isolated VM's helpers are signed with PILL_MACOS_SIGN_IDENTITY" >&2; exit 2; }
+  if [ "$mac_identity" != - ] && [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ] && [ "${PILL_VM_SIGN_TIMESTAMP:-}" = none ]; then
+    echo "build-release.sh: PILL_VM_SIGN_TIMESTAMP=none leaves the Isolated VM's helpers without the secure timestamp PILL_MACOS_SIGN_TIMESTAMP=1 gives the rest: unset one of them" >&2; exit 2
+  fi
+  # The helpers' own builds sign ad hoc; macos-sign.sh --vm-helpers then signs
+  # the loose ones as the rest, with a timestamp when PILL_MACOS_SIGN_TIMESTAMP=1
+  # asks for one on everything, or PILL_VM_SIGN_TIMESTAMP=1 on these alone (the
+  # check lets them have one PillNode.app lacks, never the reverse).
+  unset PILL_VM_SIGN_IDENTITY
+fi
 # The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
 # other, it is not read, and the plan says so.
 libkrun_cache_use=""
@@ -265,6 +300,9 @@ fi
 RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path-prefix=$src_link=/build }--remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
 export RUSTFLAGS
 
+case "$os" in
+  windows) [ "$(uname -s)" = Linux ] || [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ] || { echo "build-release.sh: windows is cross-built on Linux (cargo-xwin), not on $(uname -s)" >&2; exit 2; } ;;
+esac
 case "$os" in
   linux)
     case "$(uname -m)" in x86_64) linux_arch=x86_64 ;; aarch64 | arm64) linux_arch=aarch64 ;; *) echo "build-release.sh: no linux target for $(uname -m)" >&2; exit 2 ;; esac
@@ -351,6 +389,13 @@ if [ "$os" = linux ]; then
   # hub's workspace.
   static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-dropbox-sign pill-quickbooks)
 fi
+# Windows: the C runtime linked in, and no PDB named in what is shipped. In
+# the target's own flags, which cargo-xwin adds its linker's to: RUSTFLAGS
+# would take their place, so it is not set.
+if [ "$os" = windows ]; then
+  export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE ${RUSTFLAGS% }"
+  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+fi
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
 gnu_tar() {
@@ -404,11 +449,12 @@ if [ "$os" = macos ] && [ "$mac_arches" = all ] && [ "${#targets[@]}" -eq 2 ]; t
 # arch, joined by +: libkrun runs on Linux and on Apple silicon (its macOS
 # backend is arm64 only), so a Mac's is aarch64's alone; pill-vm-darwin is
 # built for each Mac, and pill-vm-net (each VM's network process, Go,
-# static) for every one. Nothing for windows.
+# static) for every one. Windows' libkrun is its own build (WHP).
 vm_parts() { # arch
   case "$os" in
     linux) echo "libkrun+net" ;;
     macos) if [ "$1" = aarch64 ]; then echo "libkrun+darwin+net"; else echo "darwin+net"; fi ;;
+    windows) echo "libkrun+net" ;;
     *) echo "" ;;
   esac
 }
@@ -416,7 +462,9 @@ vm_parts() { # arch
 exe=""
 [ "$os" = windows ] && exe=".exe"
 bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
-cua_bins=("cua/cua-driver$exe" "cua/cua-cursor-theme$exe")
+cua_bins=("cua/cua-driver$exe")
+# The hub workspace's packages that build those of bins that are Windows'.
+windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
@@ -495,7 +543,12 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   echo "vm: ${vm:-none}"
   echo "cua-driver: $(jq -r '.tag // "none"' "$cua_pin" 2>/dev/null || echo none)"
   echo "cua-driver provenance: $cua_sigstore"
-  echo "RUSTFLAGS=$RUSTFLAGS"
+  if [ "$os" = windows ]; then
+    echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+    echo "desktop installer: pill-desktop-v$version-windows-x86_64.exe"
+  else
+    echo "RUSTFLAGS=$RUSTFLAGS"
+  fi
   if [ "$os" != windows ]; then
     for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
       for v in CFLAGS CXXFLAGS; do var="${v}_${t//-/_}"; echo "$var=${!var}"; done
@@ -661,6 +714,46 @@ for lock in "$pill/Cargo.lock" "$pill/crates/node/Cargo.lock" "$pill/desktop/Car
   fi
 done
 
+# Windows' tools: Rust's target, Clang 19, lld and cargo-xwin as the compile
+# ratchet sets them up and pins them, then the installer's (makensis, 7z, the
+# Tauri CLI release.yml has) and the Go pill-vm-net is built with.
+TAURI_CLI_VERSION=2.13.0
+if [ "$os" = windows ]; then
+  bash "$here/ci/check-windows-msvc.sh" --setup-only
+  if [ -r "$HOME/.cargo/env" ]; then
+    # shellcheck disable=SC1091 # rustup's own, on a box that installed it
+    . "$HOME/.cargo/env"
+  fi
+  for v in XWIN_VERSION XWIN_CRT_VERSION XWIN_SDK_VERSION; do
+    pin="$(sed -n "s/^$v=//p" "$here/ci/check-windows-msvc.sh")"
+    [ -n "$pin" ] || { echo "build-release.sh: check-windows-msvc.sh sets no $v" >&2; exit 1; }
+    export "$v=$pin"
+  done
+  export XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64
+  export XWIN_CACHE_DIR="${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}/vs$XWIN_VERSION-crt$XWIN_CRT_VERSION-sdk$XWIN_SDK_VERSION"
+  llvm_bin="${PILL_LLVM_BIN:-/usr/lib/llvm-19/bin}"
+  export PATH="$llvm_bin:$PATH" PILL_READOBJ="$llvm_bin/llvm-readobj"
+  [ -x "$PILL_READOBJ" ] || { echo "build-release.sh: no llvm-readobj in $llvm_bin to read what the Windows programs import" >&2; exit 1; }
+  # The tray's library is Linux's and nothing of it goes to Windows, but the
+  # Tauri CLI on Linux asks pkg-config for it whatever it packs, and dies
+  # without it once the app is built.
+  bash "$here/ci/apt-install.sh" nsis p7zip-full jq python3 pkg-config libayatana-appindicator3-dev >&2
+  if [ "$(cargo tauri --version 2>/dev/null | awk '{ print $NF }')" != "$TAURI_CLI_VERSION" ]; then
+    cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked --force >&2
+  fi
+  bash "$here/ci/setup-go.sh" >&2
+  if ! command -v go >/dev/null 2>&1; then export PATH="$HOME/.local/go/bin:$PATH"; fi
+  GOTOOLCHAIN="$(sed -n 's/^toolchain \(go[0-9.]*\)$/\1/p' "$pill/crates/node/vm/net/go.mod")"
+  export GOTOOLCHAIN
+  # cargo finds what `cargo install` put there; Tauri, which runs cargo-xwin
+  # itself, only looks on PATH. Last on it: no toolchain is chosen by this.
+  export PATH="$PATH:$cargo_home/bin"
+  # Said here, not once every program is built.
+  for tool in jq makensis 7z cargo-tauri cargo-xwin go; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
+  done
+  pkg-config --exists ayatana-appindicator3-0.1 || { echo "build-release.sh: pkg-config finds no ayatana-appindicator3-0.1, which the Tauri CLI does not pack without on Linux" >&2; exit 1; }
+fi
 if [ "$mac_part" != join ]; then
   rustc --version
   cargo --version
@@ -755,12 +848,13 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
       exit 1
     fi
   done
-  # pill/Cargo.toml uses lto=false: CGU=16 is bit-for-bit reproducible on
-  # rustc 1.100.1 (verified identical SHA-256 across independent checkouts)
-  # and keeps pill-hub peak RSS at ~9.4-10.5 GiB instead of >16 GiB OOM on
-  # public 16 GB Linux runners at CGU=1. Cap Linux builds at 2 jobs so
-  # pill-hub never shares 16 GB RAM with 3 peers. pill-node (lto="thin",
-  # below) keeps CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
+  # pill/Cargo.toml uses lto=false: CGU=16 was bit-for-bit reproducible on
+  # rustc 1.100.1 (identical SHA-256 across independent checkouts; not
+  # checked again on 1.101.0) and keeps pill-hub peak RSS at ~9.4-10.5 GiB
+  # instead of >16 GiB OOM on public 16 GB Linux runners at CGU=1. Cap Linux
+  # builds at 2 jobs so pill-hub never shares 16 GB RAM with 3 peers.
+  # pill-node (lto="thin", below) keeps
+  # CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
   (
     export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
     if [ "$os" = linux ]; then
@@ -782,11 +876,24 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
         fi
       fi
     fi
+    # Windows: the packages whose programs are shipped, alone (the others,
+    # the maintainers' own tools among them, are not built for it).
+    if [ "$os" = windows ]; then
+      pkgs=()
+      for p in "${windows_pkgs[@]}"; do pkgs+=(-p "$p"); done
+      cd "$pill" && exec cargo xwin build --release --locked --target "$t" "${pkgs[@]}" --bins --manifest-path "$src/pill/Cargo.toml"
+    fi
     # Without pill-workspace-hack (.config/hakari.toml): picked, it would give
     # these programs the features only tests ask for.
     (cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-workspace-hack --bins --manifest-path "$src/pill/Cargo.toml")
   )
-  if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
+  node_built=1
+  if [ "$os" = windows ]; then
+    (cd "$pill" && cargo xwin build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml") || node_built=0
+  elif ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
+    node_built=0
+  fi
+  if [ "$node_built" = 0 ]; then
     # A dry run packs what builds; a release needs every program.
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
     echo "build-release.sh: warning: pill-node's workspace does not build for $nt; left out (dry run)" >&2
@@ -839,6 +946,15 @@ vm_helpers() {
   for t in "${targets[@]}"; do
     a="$(arch_of "$t")"
     parts="+$(vm_parts "$a")+"
+    case "$os$parts" in windows*+libkrun+*)
+      # libkrun's own build for Windows: its DLLs beside the helper, where
+      # Windows looks for them, and its notices in lib/ as elsewhere.
+      mkdir -p "$out/libkrun/$a" "$out/bin/$a/lib"
+      bash "$krun/build-windows.sh" --out "$out/libkrun/$a" || return 1
+      cp "$out/libkrun/$a/pill-vm-krun.exe" "$out/libkrun/$a/krun.dll" "$out/libkrun/$a/libkrunfw.dll" "$out/bin/$a/" || return 1
+      cp "$out/libkrun/$a/LICENSE-libkrun" "$out/libkrun/$a/NOTICE-libkrun" "$out/bin/$a/lib/" || return 1
+      parts="+net+" ;;
+    esac
     case "$parts" in *+libkrun+*)
       # Never an inherited cache (--cache-dir alone, and for a fast
       # Redpill build alone), and never libkrun.sh's test stand-ins for
@@ -859,7 +975,7 @@ vm_helpers() {
     esac
     case "$parts" in *+darwin+*) PILL_VM_DARWIN_ARCH="$a" bash "$pill/crates/node/vm/darwin/build.sh" --out "$out/bin/$a" ;; esac
     case "$parts" in *+net+*)
-      if [ "$os" = macos ]; then goos=darwin; else goos=linux; fi
+      case "$os" in macos) goos=darwin ;; windows) goos=windows ;; *) goos=linux ;; esac
       bash "$net/build.sh" --out "$out/bin/$a" --goos "$goos" --goarch "$(goarch "$a")" ;;
     esac
   done
@@ -867,6 +983,14 @@ vm_helpers() {
 if [ "$mac_part" != join ] && ! vm_helpers; then
   [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
   echo "build-release.sh: warning: the Isolated VM's helpers did not build; left out (dry run)" >&2
+fi
+# With a Developer ID, the helpers are signed with it as the other programs
+# are; ad hoc, each keeps the signature its build gave it. Never left out for
+# want of one: a dry run fails here too.
+if [ "$os" = macos ] && [ "$mac_part" != join ]; then
+  for t in "${targets[@]}"; do
+    [ ! -d "$out/bin/$(arch_of "$t")" ] || bash "$here/macos-sign.sh" --vm-helpers "$out/bin/$(arch_of "$t")"
+  done
 fi
 # pill-vm-net's notices also go in lib/, beside libkrun's licence: the
 # desktop app's bundle takes its licence files from lib/
@@ -924,16 +1048,15 @@ if [ "$universal" = 1 ]; then
   done
   # pill-vm-darwin and pill-vm-net for both; libkrun's helper is Apple
   # silicon's alone (an Intel Mac's pill-node never asks for it). lipo
-  # drops each half's signature: the universal file is signed again, with
-  # the identity the halves had (PILL_VM_SIGN_IDENTITY; ad hoc without one).
-  identity="${PILL_VM_SIGN_IDENTITY:--}"
+  # drops each half's signature: the universal file is signed again, ad hoc
+  # here, then with the Developer ID when there is one (--vm-helpers, below).
   if [ -f "$out/bin/aarch64/pill-vm-darwin" ] && [ -f "$out/bin/x86_64/pill-vm-darwin" ]; then
     lipo -create -output "$out/bin/universal/pill-vm-darwin" "$out/bin/aarch64/pill-vm-darwin" "$out/bin/x86_64/pill-vm-darwin"
-    codesign --force --options runtime --sign "$identity" --entitlements "$pill/crates/node/vm/darwin/pill-vm-darwin.entitlements" "$out/bin/universal/pill-vm-darwin"
+    codesign --force --options runtime --sign - --entitlements "$pill/crates/node/vm/darwin/pill-vm-darwin.entitlements" "$out/bin/universal/pill-vm-darwin"
   fi
   if [ -f "$out/bin/aarch64/pill-vm-net" ] && [ -f "$out/bin/x86_64/pill-vm-net" ]; then
     lipo -create -output "$out/bin/universal/pill-vm-net" "$out/bin/aarch64/pill-vm-net" "$out/bin/x86_64/pill-vm-net"
-    codesign --force --options runtime --sign "$identity" "$out/bin/universal/pill-vm-net"
+    codesign --force --options runtime --sign - "$out/bin/universal/pill-vm-net"
     cp "$out/bin/aarch64/LICENSES-pill-vm-net.txt" "$out/bin/universal/LICENSES-pill-vm-net.txt"
   fi
   # Cua Driver: each arch's is upstream's thin program for that arch, so the
@@ -951,12 +1074,13 @@ if [ "$universal" = 1 ]; then
     cp "$out/bin/aarch64/pill-vm-krun" "$out/bin/universal/pill-vm-krun"
     cp -R "$out/bin/aarch64/lib" "$out/bin/universal/lib"
   fi
+  bash "$here/macos-sign.sh" --vm-helpers "$out/bin/universal"
 fi
 
 # PillNode.app, for each arch packed, from that arch's finished binaries.
 if [ "$os" = macos ]; then
   for a in "${arches[@]}"; do
-    if [ -f "$out/bin/$a/pill-node" ] && [ -f "$out/bin/$a/cua/cua-driver" ] && [ -f "$out/bin/$a/cua/cua-cursor-theme" ]; then
+    if [ -f "$out/bin/$a/pill-node" ] && [ -f "$out/bin/$a/cua/cua-driver" ]; then
       bash "$here/make-macos-node-app.sh" "$out/bin/$a" "$out/bin/$a" --version "$version"
       bash "$here/macos-sign.sh" --node-app "$out/bin/$a/PillNode.app"
       # Notarized and stapled before it is packed, when it is signed with a
@@ -973,6 +1097,35 @@ if [ "$os" = macos ]; then
   done
 fi
 
+# Nothing for Windows needs a C runtime DLL: what was built, and Cua Driver,
+# which was not. And each program built says that Pill made it, what it is and
+# its version (pill/crates/win_versioninfo.rs).
+if [ "$os" = windows ]; then
+  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo "$out/bin/x86_64" || exit 1
+fi
+
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  # What is shipped, not what was signed: with a Developer ID, no program or
+  # library left ad hoc or another's, beside PillNode.app or inside it.
+  if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
+    bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
+  fi
 done
+
+# The desktop app's installer, around the same programs.
+if [ "$os" = windows ]; then
+  tarball="pill-v$version-windows-x86_64.tar.gz" installer="pill-desktop-v$version-windows-x86_64.exe"
+  rm -f "$out/dist/$installer"
+  if ! bash "$here/build-windows-desktop.sh" "$version" "$out/bin/x86_64" "$app_dist" "$out/dist"; then
+    [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
+    echo "build-release.sh: warning: no Windows installer; left out (dry run)" >&2
+  fi
+  (
+    cd "$out/dist"
+    echo "# updates from ${PILL_DESKTOP_RELEASES_BASE:-https://releases.pill.dev}"
+    sha256sum "$tarball"
+    [ ! -f "$installer" ] || sha256sum "$installer"
+  ) >"$out/dist/pill-v$version-windows-x86_64.sums"
+  cat "$out/dist/pill-v$version-windows-x86_64.sums"
+fi

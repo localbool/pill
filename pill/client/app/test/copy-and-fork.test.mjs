@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
 import { SYNC_FRAMES, load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -198,8 +199,8 @@ test("the confirm's lead: up to this point from a message or a reply, a copy of 
   for (const whole of [undefined, null, 0, -1, Number.NaN]) assert.equal(forkConfirmLead(whole), "Starts a new thread with a copy of this conversation.", String(whole));
 });
 
-test("every Fork asks through the one confirm; its box is kept only once a fork is made", () => {
-  const actions = readFileSync(resolve(SRC, "thread/MessageActions.tsx"), "utf8");
+test("every Fork asks through the one confirm; its box is kept only once a fork is made", async () => {
+  const actions = (await inEnglish("thread"))(readFileSync(resolve(SRC, "thread/MessageActions.tsx"), "utf8"));
   const thread = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   // Fork from here (a reply's row, a message's: Versions.tsx draws the same ForkButton) and More's Fork thread.
   assert.match(actions, /onClick=\{\(\) => requestFork\(props\.at\(\)\)\}/);

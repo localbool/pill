@@ -10,9 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 const M = await load("asks/mobileInbox");
@@ -498,10 +499,10 @@ test("the notices are counted for the landing once in; an empty scope only once 
   assert.match(needs, /noticesLoaded=\{noticesReady\(\)\}/);
 });
 
-test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, and no row takes it down again", () => {
+test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, the desktop's down again by what shows them alone, and no row takes it down", () => {
   const needs = code(read("asks/NeedsYou.tsx"));
   assert.match(needs, /const saysClear = \(\) => clear\(\) \|\| !!cleared\(\);/, "either of them");
-  assert.match(needs, /\(\) => \(!saysClear\(\) \? "none" : clearInView\(\) \? "seen" : "unseen"\),\s*\(clear\) => \{\s*if \(clear === "seen" && !clearSeen\) kept\.drop\(\);\s*clearSeen = clear === "seen" \|\| \(clearSeen && clear === "unseen"\);/, "come back to with it said, or as it comes, once (`list-scroll.test.mjs` has what drop does)");
+  assert.match(needs, /\(\) => \(!saysClear\(\) \? "none" : clearInView\(\) \? "seen" : "unseen"\),\s*\(clear\) => \{\s*if \(clear === "seen" && !clearSeen\) kept\.drop\(untrack\(phone\) \? undefined : \(list\) => list\.querySelector\("\.rq-done"\)\);\s*clearSeen = clear === "seen" \|\| \(clearSeen && clear === "unseen"\);/, "come back to with it said, or as it comes, once (`list-scroll.test.mjs` has what drop does)");
   assert.match(needs, /const clearInView = \(\) => !props\.away && \(!phone\(\) \|\| phoneTab\(\) === "asks"\);/, "only where it can be seen: never a list out of sight, nor the phone's Notices tab (`inbox-split`, `mobile-inbox-e2e`)");
   assert.match(needs, /onTab=\{setPhoneTab\}/);
   assert.match(code(read("asks/MobileInbox.tsx")), /createEffect\(tab, \(t\) => \{\s*props\.onTab\?\.\(t\);\s*\}\);/, "the phone says which tab it shows");
@@ -543,10 +544,10 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   // Its plain notice's sheet is the shared one (`NoticeDetailSheet`), the desktop's and the tablet's too.
   const src = code(read("asks/MobileInbox.tsx")) + code(read("asks/NoticeDetailSheet.tsx"));
   assert.match(code(read("asks/MobileInbox.tsx")), /import \{ Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins \} from "\.\/NoticeDetailSheet";/);
-  // The kit's page, a root the dock opens (#62368): no Back of its own, never out to a drawer over a ghost address. Only
-  // `rootBack`'s, which a pop-out alone has (phone-root-back.test.mjs).
-  assert.match(src, /<Page title="Inbox" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\} titleEnd=/);
-  assert.equal(src.match(/\bback=|backLabel=/g).length, 2);
+  // The kit's page, a root the dock opens (#62368): no Back of its own, never out to a drawer over a ghost address. A
+  // project's stands under the project, and a pop-out's under the screen it was opened on (phone-root-back.test.mjs).
+  assert.match(src, /<Page title="Inbox" titleEnd=[^\n]* trail=\{<ScreenTrail \/>\} /);
+  assert.doesNotMatch(src, /\bback=|backLabel=/);
   assert.doesNotMatch(src, /goBack\(/);
   assert.doesNotMatch(src, /setDrawer/);
   assert.ok(!/class="np/.test(src), "no combined count beside the title");
@@ -561,7 +562,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   // A tab list, its tabs and its panel.
   assert.match(src, /role="tablist"/);
   assert.match(src, /role="tab"/);
-  assert.match(src, /aria-selected=\{tab\(\) === t \? "true" : "false"\}/);
+  assert.match(src, /aria-selected=\{tab\(\) === x \? "true" : "false"\}/);
   assert.match(src, /role="tabpanel"/);
   // The bar holds History's clock alone; the picked tab's own action stands at the tabs' end, beside the tab list and
   // never in it (a tab list holds tabs alone).
@@ -572,7 +573,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   const after = strip.slice(strip.indexOf("</For>"));
   assert.match(after, /<\/div>\s*<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq"/);
   assert.match(after, /<Show when=\{tab\(\) === "notices" && props\.notices\.length > 0\}>\s*<Btn kind="quiet" class="mbi-clear"/);
-  for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "Show {fold().hidden} more"]) assert.ok(src.includes(w), w);
+  for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "{`Show ${fold().hidden} more`}"]) assert.ok(src.includes(w), w);
   // Flat rows: no legacy card, no file drawn in the list, nothing from the desktop's row grid.
   assert.ok(!/class="[^"]*\bsec\b/.test(src), "no .sec");
   assert.ok(!/\bng\b"/.test(src), "no .ng");

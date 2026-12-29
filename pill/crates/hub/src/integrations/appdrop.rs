@@ -646,6 +646,9 @@ async fn publish_build(site: &dyn BuildSite, keys: &crate::keys::Keys, scope: &s
     // app here waits, then finds the drop this one kept.
     let lock = app_lock(scope, &meta.bundle_id, &meta.platform);
     let _held = lock.lock().await;
+    // Before AppDrop is asked for anything: a link made as a move copies the
+    // hub would have its manage key kept nowhere.
+    keys.stays()?;
 
     // The drop it goes to: the one named, else the one kept for this app
     // and platform here (unless a new one is asked for), else a new one.

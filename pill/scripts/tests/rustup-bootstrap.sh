@@ -133,6 +133,12 @@ stopped "$n" "$tmp/$c/err"
 desktop_box() {
   box "$1" Linux aarch64 pill/desktop/scripts/check.sh
   printf '#!/bin/sh\necho placeholders >>"$BOX/log"\n' | exe "$tree/pill/desktop/scripts/placeholders.sh"
+  # With no DISPLAY it runs its tests under xvfb-run -a: here, as they are.
+  exe "$tmp/$c/bin/xvfb-run" <<'EOF'
+#!/bin/sh
+while [ "$1" = -a ] || [ "$1" = --auto-servernum ]; do shift; done
+exec "$@"
+EOF
 }
 n=desktop/scripts/check.sh
 desktop_box desktop

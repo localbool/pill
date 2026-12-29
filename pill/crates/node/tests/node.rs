@@ -549,6 +549,76 @@ async fn an_engine_killed_mid_turn_leaves_no_orphan_and_the_thread_comes_back() 
     assert_nothing_marked(&mark);
 }
 
+/// Each mark of a turn names the record's turn the hub asked for it in, on a
+/// real node: run to its end; asked for again once answered, in the new
+/// turn's name; asked for in another turn while it runs, in that one's, a
+/// crash of the node after it included; and run again after that crash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_marks_name_the_records_turn_it_was_last_asked_for_in() {
+    let scratch = Scratch::new("named-marks");
+    let hub = Hub::start().await;
+    let fast = [("ZERON_MOCK_DELAY_MS", "5")];
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &fast);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Named marks", STAND_IN).await;
+    let mut ids = pill_proto::IdGen::new();
+    let turns: [pill_proto::TurnId; 5] = std::array::from_fn(|n| ids.id(1_900_000_000_000 + n as i64));
+    let ask = async |turn: usize, message: &str, text: &str| {
+        let (_, mut frame) = hub.turn_frame(&thread, text, None);
+        let id = format!("turn:{thread}:{}:{message}", turns[turn]);
+        if let HubFrame::StartTurn(order) = &mut frame {
+            order.id = id.clone();
+            order.message.id = message.to_owned();
+        }
+        let applied = hub.order(&id, &frame).await;
+        assert!(applied.ok, "turn {turn}: {:?}", applied.error);
+    };
+    // The turn each start and each end names, by its place in `turns`.
+    let marks = || {
+        hub.seen(|seen| {
+            let place = |turn: &Option<pill_proto::TurnId>| turn.as_ref().and_then(|turn| turns.iter().position(|known| known == turn));
+            let mut named = (Vec::new(), Vec::new());
+            for piece in seen.list(&thread) {
+                match &piece.turn {
+                    Some(TurnMark::Started { turn_id, .. }) => named.0.push(place(turn_id)),
+                    Some(TurnMark::Ended { turn_id, .. }) => named.1.push(place(turn_id)),
+                    None => {}
+                }
+            }
+            named
+        })
+    };
+
+    ask(0, "m1", "Say something").await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    ask(1, "m1", "Say something").await;
+    let ended = hub.turns_ended(&thread, 2, SOON).await;
+    assert_eq!(ended, [TurnOutcome::Completed; 2]);
+    assert_eq!(marks(), (vec![Some(0), Some(1)], vec![Some(0), Some(1)]));
+    node.kill();
+
+    node.start_again(&[("ZERON_MOCK_DELAY_MS", "200"), ("ZERON_MOCK_REPEAT", "40")]);
+    hub.hellos(2, SOON).await;
+    ask(2, "m2", "Start the long work").await;
+    hub.wait("the long turn's start", SOON, |seen| (turn_starts(seen.list(&thread)) == 3).then_some(())).await;
+    ask(3, "m2", "Start the long work").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(marks(), (vec![Some(0), Some(1), Some(2)], vec![Some(0), Some(1)]), "still running, not begun twice");
+    node.kill();
+    node.start_again(&fast);
+    hub.hellos(3, SOON).await;
+    let ended = hub.turns_ended(&thread, 3, SOON).await;
+    assert_eq!(ended[2], TurnOutcome::Interrupted, "the crash cut it");
+    assert_eq!(marks().1[2], Some(3), "its end is of the turn it was last asked for in");
+
+    ask(4, "m2", "Start the long work").await;
+    let ended = hub.turns_ended(&thread, 4, SOON).await;
+    assert_eq!(ended[3], TurnOutcome::Completed);
+    let (starts, ends) = marks();
+    assert_eq!((starts.last(), ends.last()), (Some(&Some(4)), Some(&Some(4))), "{starts:?} {ends:?}");
+    node.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_the_engine_lost_in_a_crash_is_put_back() {
     let scratch = Scratch::new("lost");
@@ -3215,7 +3285,14 @@ async fn a_helper_is_reported_with_its_parent_and_answers_once() {
     assert!(why.contains("goes back by itself"), "{why}");
     // A thread that is not a helper of the receiver is not in the way.
     let other = from_thread("Somebody else", "11111111-2222-4333-8444-555555555555", "Hello from elsewhere");
-    engine.call("QueueCommand", run(helper_engine_id, other)).await.expect("a message from an unrelated thread goes through");
+    // An agent's bridge that does not say which thread it serves is refused,
+    // whatever sender the text names: the hub could not be asked for it.
+    let why = engine.call("QueueCommand", run(helper_engine_id, other.clone())).await.expect_err("an agent that names no thread is refused");
+    assert!(why.contains("the thread that asked is not one the hub knows"), "{why}");
+    assert!(engine.thread_by_id(helper_engine_id).await.is_some(), "the thread it was meant for is left as it is");
+    // The app itself needs no leave.
+    let mut app = EngineSocket::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token"), None).await;
+    app.call("QueueCommand", run(helper_engine_id, other)).await.expect("a message from an unrelated thread goes through");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(hub.seen(|seen| seen.ended(&parent).len()), turns_before, "the refused message started no turn");
     assert_eq!(message_texts(&hub.seen(|seen| seen.list(&parent).to_vec())), ["Begin"]);
@@ -3245,7 +3322,7 @@ async fn a_helper_is_reported_with_its_parent_and_answers_once() {
         .await
         .unwrap();
     assert!(engine.thread_by_id(untitled).await.unwrap()["title"].is_null());
-    engine.call("QueueCommand", run(untitled, "Count the files in this folder and say how many".into())).await.unwrap();
+    app.call("QueueCommand", run(untitled, "Count the files in this folder and say how many".into())).await.unwrap();
     let named = engine.thread_by_id(untitled).await.unwrap();
     assert_eq!(named["title"], "Count the files in this folder and", "{named}");
 

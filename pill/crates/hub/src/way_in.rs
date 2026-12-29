@@ -79,6 +79,9 @@ pub struct WayIn {
     pub(crate) record: Record,
     pub(crate) transcripts: Transcripts,
     pub(crate) keys: Arc<Keys>,
+    /// Whether the start's own [`WayIn::vault_orphans_swept`] is done.
+    #[cfg(test)]
+    pub(crate) start_swept: tokio::sync::watch::Sender<bool>,
     pub(crate) tokens: Arc<Tokens>,
     pub(crate) outbox: Outbox,
     pub(crate) runner: mpsc::UnboundedSender<Msg>,
@@ -95,6 +98,9 @@ pub struct WayIn {
     /// Made the first time a key is tried: reading the system's
     /// certificates takes a while.
     pub(crate) trier: OnceLock<Result<Trier, String>>,
+    /// What models.dev says of models, for API providers that say little of
+    /// theirs and for `models.search`.
+    pub(crate) models_dev: crate::models_dev::ModelsDev,
     /// Clients' open lines, by device.
     pub(crate) lines: crate::clients::Lines,
     /// The live sign-in sessions the hub started (§15.3): which member
@@ -105,7 +111,7 @@ pub struct WayIn {
     pub(crate) secret_leases: crate::secret_leases::SecretLeaseRegistry,
     /// What approved asks have paid for and signed in with, counted: in
     /// `keys.db`, across restarts, never the record's.
-    pub(crate) approved_uses: crate::vault::ApprovedUses,
+    pub(crate) approved_uses: Arc<crate::vault::ApprovedUses>,
     /// The metered media renders the hub tracks (NI-W7): kept in
     /// `<data>/media_renders.sqlite`, never the record's.
     pub(crate) media_renders: Arc<crate::integrations::media_render::MediaRenderRegistry>,
@@ -274,6 +280,10 @@ pub struct WayIn {
     /// DocuSign envelopes sent under a pre-flight approval (NI-W6), set once
     /// at start: what `deliverables.signature_status` reads.
     pub(crate) envelopes: OnceLock<Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
+    /// Connected built-ins kept at their pinned versions: the leader's
+    /// follow owns it (held weakly here, as the node welcome holds it), read
+    /// for `integration.catalog`'s `pinned_installs`.
+    pub(crate) integration_reconciler: OnceLock<std::sync::Weak<crate::integrations::reconcile::IntegrationReconciler>>,
 }
 
 /// What a finished sign-in the hub holds hands on: the account, what to
@@ -322,7 +332,7 @@ struct Settled {
     page_icon: Option<Vec<u8>>,
     promotion: Option<Promotion>,
     /// The asks it answers, held until the record took (or refused) it.
-    answering: Vec<tokio::sync::OwnedMutexGuard<()>>,
+    answering: AsksHeld,
     /// A shipped harness's add as the record may have taken it first.
     told_again_as: Option<Command>,
     may_drop: bool,
@@ -341,8 +351,31 @@ struct Settled {
     promoted_now: Vec<pill_proto::AttachmentId>,
 }
 
+/// The asks a command answers, held as [`WayIn::hold_asks`] holds them.
+type AsksHeld = Vec<tokio::sync::OwnedMutexGuard<()>>;
+
+/// The vault held as [`WayIn::vault_writing`] holds it.
+pub(crate) type Writing<'a> = tokio::sync::RwLockReadGuard<'a, ()>;
+
+/// What came of a command told to the record, before what follows from it
+/// ([`WayIn::tell_record`], [`WayIn::follow`]).
+pub(crate) enum Told {
+    Answered(Box<Applied>),
+    Taken(Box<Taken>),
+}
+
+impl Told {
+    /// What the record said of it, where it said something else than no.
+    pub(crate) fn done(&self) -> Option<&Applied> {
+        match self {
+            Told::Answered(done) => Some(done),
+            Told::Taken(taken) => taken.3.as_ref().ok(),
+        }
+    }
+}
+
 /// The command's id, its sender and the command as the record took it, with
-/// the record's answer: what `apply_now` hands on to `beside`.
+/// the record's answer: what `apply_now` hands on to `after_taken`.
 type Taken = (String, Actor, Command, Result<Applied, Rejected>);
 
 /// What `finish_held` does once the setting it applies again as the member
@@ -572,6 +605,14 @@ impl WayIn {
     /// thread's own files (`channel_send` attachments by path).
     pub fn files(&self) -> Option<&Arc<crate::files::Files>> {
         self.files.get()
+    }
+
+    /// Where each connected built-in's pinned install stands on its
+    /// machines ([`crate::integrations::reconcile::IntegrationReconciler::status`]):
+    /// none where the reconciler is off (`PILL_HUB_INTEGRATION_RECONCILE`),
+    /// on a hub that is not the leader, or once a demotion ended it.
+    pub fn pinned_installs(&self) -> Option<Vec<crate::integrations::reconcile::PinStatus>> {
+        self.integration_reconciler.get().and_then(std::sync::Weak::upgrade).map(|reconciler| reconciler.status())
     }
 
     /// The member's own sign-ins for a View (`pill.auth`, through
@@ -899,6 +940,9 @@ impl WayIn {
         let dictation = self.places.dictation.clone();
         // The name a key was kept under, and what was kept there before.
         let mut kept_key: Option<(String, Before)> = None;
+        // Held from before that until the record took the change, or the key
+        // is put back.
+        let mut writing = None;
         let member = matches!(envelope.actor, Actor::Member { .. });
         if let Command::DictationSetTranscription(set) = &mut envelope.command {
             let key = set.key.take().map(|k| k.0.trim().to_owned()).filter(|k| !k.is_empty());
@@ -920,6 +964,7 @@ impl WayIn {
                 if !pill_proto::dictation::key_ref_ok(&name) || crate::oauth::reserved(&name) {
                     return Err(Rejected::invalid("that provider's key cannot be kept under its name: name the key otherwise"));
                 }
+                writing = Some(self.vault_writing().await?);
                 let prior = self.keys.secret(&name).map(|(value, _)| value);
                 if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
@@ -948,19 +993,19 @@ impl WayIn {
                 return Err(Rejected::invalid(format!("{} is not downloaded on the hub yet: download it first", local.trim())));
             }
         }
-        let applied = self.apply_now(envelope).await;
+        let (told, writing) = self.tell_record(envelope, writing).await;
         // A key kept for a change that was refused is taken back: what was
         // kept under its name before is kept again, so a refusal never
         // costs a working key.
         // A download or a removal is the hub's to do once the record says
         // so: `Dictation::follow` acts on its events, whether the command
         // was applied now or once the member approved it.
-        if applied.is_err() {
-            if let Some((name, before)) = kept_key {
-                self.put_back(&name, &before);
-            }
+        if told.as_ref().ok().and_then(Told::done).is_none() {
+            self.put_back_all(kept_key.into_iter().collect(), writing).await;
+        } else {
+            drop(writing);
         }
-        applied
+        self.follow(told).await
     }
 
     /// A `secret` part answered by the member (B28): the value pasted in
@@ -1115,9 +1160,16 @@ impl WayIn {
             _ => None,
         };
         drop(ask);
-        // Until this is settled the vault's key stays the one a locked item
-        // is put back under, should the record refuse the answer.
-        let _same_key = self.keys.vault_rekey.read().await;
+        // The ask first, then the vault, as every answer takes them
+        // (`hold_asks`): an answer that holds this ask may be waiting for the
+        // vault itself (`record_and_after`), behind a move or a change of the
+        // Vault password that waits for whoever holds the vault now.
+        let answering = self.hold_asks(&envelope.command).await;
+        // Until the record takes the answer the vault's key stays the one a
+        // locked item is put back under should it refuse, and a hub move
+        // copies nothing of a write that may be put back. One that is being
+        // copied already, or has moved, is written nothing.
+        let mut same_key = Some(self.vault_writing().await?);
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened.
@@ -1218,11 +1270,34 @@ impl WayIn {
         // the answer lends is read back from it (`kept_secret_answers`), not
         // from the ask's project as a later move re-files it.
         answer.value = pill_proto::AnswerValue::kept_how_for(name.clone(), how, reach.filed_project);
-        let applied = self.apply_now(envelope).await;
-        if applied.is_err() {
-            if let Some(before) = undo {
-                self.put_back(&name, &before);
+        let put_back = || {
+            if let Some(before) = &undo {
+                self.put_back(&name, before);
             }
+        };
+        // As `apply_now`, but for the vault's key let go once the record took
+        // the answer: what follows (a yes of the same ask finished) may wait
+        // on a machine for half a minute. The secret is the answer's by then,
+        // so it stands whatever comes of that; only an answer the record did
+        // not take now has it put back, with the key still held.
+        let applied = match self.settle(envelope, Some(answering)).await {
+            Ok(Settling::Answered(held)) => return Ok(*held),
+            Ok(Settling::Settled(settled)) => match self.record_and_after(*settled, &mut same_key).await {
+                Ok(taken) if taken.3.is_ok() => {
+                    // Taken before, with what that try kept.
+                    if taken.3.as_ref().is_ok_and(|done| done.replayed) {
+                        put_back();
+                    }
+                    drop(same_key);
+                    return self.after_taken(taken).await;
+                }
+                Ok(taken) => self.after_taken(taken).await,
+                Err(refused) => Err(refused),
+            },
+            Err(refused) => Err(refused),
+        };
+        if applied.is_err() {
+            put_back();
         }
         applied
     }
@@ -1244,9 +1319,45 @@ impl WayIn {
     /// is the hub's own, and the address pill-router's was given for, are as
     /// they were too: a secret the member kept is never left marked as the
     /// hub's, which would let it go once no row named it.
-    fn put_back(&self, name: &str, before: &Before) {
+    pub(crate) fn put_back(&self, name: &str, before: &Before) {
         if let Err(err) = self.keys.undo_write(name, before) {
             eprintln!("pill-hub: the secret `{name}` could not be put back as it was: {err}");
+        }
+    }
+
+    /// Every secret `kept` for a command the record did not take, put back as
+    /// it was, the last first: under `writing`, or, where that was let go of
+    /// meanwhile, taken again. While a move copies the hub nothing is put
+    /// back until it is called off; once it has moved, never. On the heap
+    /// (`future_sizes`): a refusal's alone.
+    fn put_back_all<'a>(&'a self, kept: Vec<(String, Before)>, writing: Option<Writing<'a>>) -> OnHeap<'a, ()> {
+        Box::pin(self.put_back_all_unboxed(kept, writing))
+    }
+
+    /// Call only through `put_back_all`.
+    async fn put_back_all_unboxed(&self, kept: Vec<(String, Before)>, writing: Option<Writing<'_>>) {
+        if kept.is_empty() {
+            return;
+        }
+        let held = match writing {
+            Some(writing) => Ok(writing),
+            None => self.vault_writing().await,
+        };
+        match held {
+            Ok(_writing) => kept.iter().rev().for_each(|(name, before)| self.put_back(name, before)),
+            Err(refused) => {
+                eprintln!("pill-hub: {} secret(s) kept for a command that was refused are not put back yet: {refused}", kept.len());
+                let (record, me) = (self.record.clone(), self.me.get().cloned().unwrap_or_default());
+                tokio::spawn(async move {
+                    if !record.thawed().await {
+                        return;
+                    }
+                    let Some(way) = me.upgrade() else { return };
+                    if let Ok(_writing) = way.vault_writing().await {
+                        kept.iter().rev().for_each(|(name, before)| way.put_back(name, before));
+                    };
+                });
+            }
         }
     }
 
@@ -1322,14 +1433,22 @@ impl WayIn {
         }
         let trial = trial_of(add, &key);
         self.try_key(&trial).await?;
+        // Held until the record took the account, or the key is let go again:
+        // a move copies neither one without the other.
+        let writing = self.vault_writing().await?;
         self.keys
             .put_secret(&credential, &key, self.clock.now())
             .map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
-        let applied = self.apply(envelope).await;
-        if applied.is_err() {
+        let (told, writing) = match self.apply_first(envelope).await {
+            Ok(Applying::Onward(envelope)) => self.tell_record(*envelope, Some(writing)).await,
+            Ok(Applying::Answered(done)) => (Ok(Told::Answered(done)), Some(writing)),
+            Err(refused) => (Err(refused), Some(writing)),
+        };
+        if told.as_ref().ok().and_then(Told::done).is_none() {
             let _ = self.keys.drop_secret(&credential);
         }
-        applied
+        drop(writing);
+        self.follow(told).await
     }
 
     /// The gateway's key trier, made the first time a key is tried.
@@ -1355,7 +1474,11 @@ impl WayIn {
         trier.try_key(trial).await.map_err(|refused| {
             // The provider turning the key down is the key's fault; not
             // reaching it, or it not knowing the request, the address's.
+            // One that lists no models wants one named, and one that takes
+            // the request but not the model named says so of that model:
+            // neither says anything against the key or the address.
             let field = match (refused.origin, refused.status) {
+                _ if refused.wants_model() || refused.model => "models",
                 (pill_gateway::error::Origin::Provider, Some(401 | 403 | 429)) => "key",
                 _ => "address",
             };
@@ -1436,9 +1559,10 @@ impl WayIn {
         self.plain_yes_checked(&envelope.command).await?;
         // A spend paid with a vaulted card names a kept card its asker
         // reaches (VC-1 M6), before the record raises it; so does a vault
-        // item's unlock (VP-1).
+        // item's unlock (VP-1), and a secret's lease an integration that
+        // could take it.
         if matches!(envelope.command, Command::AskRaise(_) | Command::AskUpdate(_)) {
-            self.spend_cards_checked(&envelope).await?;
+            self.spend_cards_checked(&mut envelope).await?;
         }
         // An owner's integration setup step a thread asked for
         // (`pill_proto::hub_runs_integration_setup`): the member's yes (or
@@ -1558,6 +1682,13 @@ impl WayIn {
         if matches!(envelope.command, Command::IntegrationProfileUpdate(_) | Command::IntegrationUpdate(_)) {
             built_on_heap(|| self.mark_moves_unchecked(&mut envelope.command)).await?;
         }
+        // A profile given another slug: what it leaves on its machines under
+        // the old one is noted, and wiped once it is renamed, as a removed
+        // one's is.
+        let renaming = match &envelope.command {
+            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await,
+            _ => crate::integrations::Renaming::default(),
+        };
         // A profile whose sign-in the hub hands its machine, moved to
         // another one, renamed or given another way in: where it is signed
         // in is noted before it moves.
@@ -1574,18 +1705,13 @@ impl WayIn {
         // a narrower profile, never a refused change signing it out. A
         // thread's too: made at once on the member's direct word, it lets the
         // sign-in go as his own does; only asked of him, it touches nothing.
+        // Moved or renamed by the same update, it is settled there as well.
+        // Refused where the profile does not read.
         if let Command::IntegrationProfileUpdate(update) = &envelope.command {
             if update.capability_tier.is_some() {
-                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await;
+                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await?;
                 if let Some((profile, key)) = narrowed {
-                    let applied = built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key)).await?;
-                    // The same update may move it as well: whatever sign-in
-                    // it still has then (its level raised, or as it was) is
-                    // settled as any other moved.
-                    if !moving.is_empty() {
-                        built_on_heap(|| crate::integrations::oauth_pkce::settle_moves(self, &applied, moving)).await;
-                    }
-                    return Ok(Applying::Answered(Box::new(applied)));
+                    return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
                 }
             }
         }
@@ -1593,7 +1719,7 @@ impl WayIn {
         // left, never copied to the next; renamed, it is taken back from
         // under its old name.
         if !moving.is_empty() {
-            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving)).await.map(|done| Applying::Answered(Box::new(done)));
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A profile's values changed: where they name another hosted server
         // than the one it is signed in at, it is said to be signed out as
@@ -1605,21 +1731,26 @@ impl WayIn {
                 if matches!(applied.output, pill_proto::Output::Done) {
                     built_on_heap(|| crate::remote_mcp_oauth::signed_out_by_move(self, profile)).await;
                 }
+                built_on_heap(|| crate::integrations::oauth_pkce::settle_changed(self, &applied, Vec::new(), renaming)).await;
                 return Ok(Applying::Answered(Box::new(applied)));
             }
+        }
+        if !renaming.is_empty() {
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, Vec::new(), renaming)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A profile removed, or a connection with its profiles: once kept,
         // each profile's secrets and folder are wiped off its machine (best
         // effort), so a profile of the same slug added later starts clean.
         if matches!(envelope.command, Command::IntegrationProfileRemove(_) | Command::IntegrationDisconnect(_)) {
             let command = envelope.command.clone();
+            let used = self.files().map(|files| files.used_places()).unwrap_or_default();
             // On the heap: the read was `apply`'s largest await (`future_sizes`).
             // Read both wipe targets and hosted MCP sign-ins (Bridge 2) in one
             // snapshot so `apply` never holds a second `Command` across an await.
             let (targets, sign_ins, scope) = built_on_heap(|| {
                 self.record.read(move |store| {
                     Ok((
-                        crate::integrations::wipe_targets(store, &command).unwrap_or_default(),
+                        crate::integrations::wipe_targets(store, &command, &used).unwrap_or_default(),
                         crate::remote_mcp_oauth::sign_in_keys(store, &command).unwrap_or_default(),
                         crate::retention::scope_of(store, &command).map(Box::new),
                     ))
@@ -1633,11 +1764,10 @@ impl WayIn {
             let reserved = if targets.is_empty() { Vec::new() } else { built_on_heap(|| crate::integrations::reserve_wipes(self, targets)).await };
             let applied = self.apply_now(envelope).await?;
             if matches!(applied.output, pill_proto::Output::Done) && !sign_ins.is_empty() {
-                // Read before they are let go here, revoked at their vendor
-                // after.
-                let revoked = crate::integrations::oauth_broker::to_revoke(self, &sign_ins);
-                crate::remote_mcp_oauth::forget_sign_ins(self, &sign_ins);
-                crate::integrations::oauth_broker::spawn_revokes(self, revoked);
+                // Exactly what was let go here is revoked at its vendor: one a
+                // refused lowering keeps again meanwhile is let go by this, or
+                // by that lowering after it.
+                crate::remote_mcp_oauth::let_go_removed(self, &sign_ins);
             }
             // What Pill keeps of a retention-bound integration's data goes
             // with it (its own task, including synced cloud document copies);
@@ -1806,7 +1936,10 @@ impl WayIn {
     /// profile moved to another machine or way in (or its own machine or
     /// way cleared) where its way in, as it is once moved, signs in to
     /// anything ([`crate::integrations::moved_unchecked`]: a hosted
-    /// server's machine moves nothing of its sign-in); and, for a
+    /// server's machine moves nothing of its sign-in); one given another
+    /// slug, whose machine keeps its sign-in under the old one, which is
+    /// wiped, unless the hub keeps that sign-in and hands it over again
+    /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
     /// follows it (no machine of its own) and signs in there. The record
     /// holds it to what moved: a field given as it was moves nothing.
@@ -1817,7 +1950,10 @@ impl WayIn {
             Command::IntegrationProfileUpdate(update) => {
                 update.reset_unchecked = false;
                 let cleared = update.clear.contains(&IntegrationProfileField::Provider);
-                if update.node.is_none() && !update.clear.contains(&IntegrationProfileField::Node) && update.provider.is_none() && !cleared {
+                let to_connections = update.clear.contains(&IntegrationProfileField::Node);
+                let slug = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok());
+                let moves = update.node.is_some() || to_connections || update.provider.is_some() || cleared;
+                if !moves && slug.is_none() {
                     return Ok(());
                 }
                 let id = update.profile.clone();
@@ -1825,10 +1961,17 @@ impl WayIn {
                     // No such profile: the record says so.
                     return Ok(());
                 };
+                let renamed = slug.is_some_and(|slug| slug != row.slug);
+                let same_machine = !to_connections && update.node.as_ref().is_none_or(|node| row.node_id.as_ref() == Some(node));
                 let trimmed = |p: Option<String>| p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
                 let was = trimmed(row.provider.clone());
                 let provider = trimmed(if cleared { None } else { update.provider.clone().or(row.provider) });
-                update.reset_unchecked = crate::integrations::moved_unchecked(&self.custom_plugins.for_owner(), &row.integration_id.to_lowercase(), provider.as_deref(), provider != was);
+                let (known, integration) = (self.custom_plugins.for_owner(), row.integration_id.to_lowercase());
+                let handed = known.get(&integration).is_some_and(|entry| crate::integrations::oauth_pkce::signs_in(entry, provider.as_deref()));
+                // Renamed alone, whatever else is given as it was, one the hub
+                // hands its sign-in stays signed in.
+                let stays = renamed && handed && same_machine && provider == was;
+                update.reset_unchecked = (moves || renamed) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
             }
             Command::IntegrationUpdate(update) => {
                 update.reset_unchecked = Vec::new();
@@ -1888,15 +2031,21 @@ impl WayIn {
         } else {
             false
         };
-        let taken = self.take_pasted(again, &mut envelope.command, &mut kept).await;
-        let applied = match taken {
-            Ok(()) => self.apply_now(envelope).await,
-            Err(refused) => Err(refused),
+        let mut writing = None;
+        let taken = built_on_heap(|| self.take_pasted(again, &mut envelope.command, &mut kept, &mut writing)).await;
+        let (told, writing) = match taken {
+            Ok(()) => self.tell_record(envelope, writing).await,
+            Err(refused) => (Err(refused), writing),
         };
+        // Put back before anything follows, or let go of: the secrets are the
+        // record's by then, whatever comes of that.
+        if told.as_ref().ok().and_then(Told::done).is_none() {
+            self.put_back_all(kept, writing).await;
+        } else {
+            drop(writing);
+        }
+        let applied = self.follow(told).await;
         if applied.is_err() {
-            for (name, before) in kept.into_iter().rev() {
-                self.put_back(&name, &before);
-            }
             if let Some(provider) = provider {
                 self.lock(&self.verified).remove(&provider);
             }
@@ -2248,6 +2397,9 @@ impl WayIn {
         let current = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?.and_then(|ws| ws.pill_router);
         // One that does not open too: it is let go as any other is.
         let held = self.keys.secret_kept(PILL_ROUTER_KEY_SECRET);
+        // Held from before the key is kept until the record took the change,
+        // or the key is put back or let go.
+        let writing = self.vault_writing().await?;
         // What was kept before the key put in its place, once one is.
         let mut kept: Option<Before> = None;
         let mut let_go = false;
@@ -2302,17 +2454,19 @@ impl WayIn {
             }
             _ => unreachable!("only pill_router.connect and .update carry its key"),
         }
-        let applied = self.apply_now(envelope).await;
+        let (told, writing) = self.tell_record(envelope, Some(writing)).await;
         // Refused, or answered from an earlier try or with nothing changed:
         // the key kept before is the one the record's address goes with.
-        if !matches!(&applied, Ok(done) if !done.replayed && matches!(done.output, pill_proto::Output::Done)) {
+        let made = told.as_ref().ok().and_then(Told::done).is_some_and(|done| !done.replayed && matches!(done.output, pill_proto::Output::Done));
+        if !made {
             if let Some(before) = kept {
                 self.put_back(PILL_ROUTER_KEY_SECRET, &before);
             }
         } else if let_go {
             let_go_of_pill_router_key(&self.keys);
         }
-        applied
+        drop(writing);
+        self.follow(told).await
     }
 
     /// Keeps pill-router's key, given for `url`, with that address: what was
@@ -2345,8 +2499,19 @@ impl WayIn {
     }
 
     /// Keeps one pasted secret under `name`, noting what was kept there
-    /// before so a refusal can put it back.
-    fn keep_one(&self, name: &str, value: &str, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
+    /// before so a refusal can put it back, under `writing`: taken before
+    /// the first (never before what its command asks of anyone else), and
+    /// held from there. On the heap: `take_pasted` awaits it for each kind of
+    /// command it takes a secret from (`future_sizes`).
+    fn keep_one<'b, 'a: 'b>(&'a self, name: &'b str, value: &'b str, kept: &'b mut Vec<(String, Before)>, writing: &'b mut Option<Writing<'a>>) -> OnHeap<'b, Result<(), Rejected>> {
+        Box::pin(self.keep_one_unboxed(name, value, kept, writing))
+    }
+
+    /// Call only through `keep_one`.
+    async fn keep_one_unboxed<'a>(&'a self, name: &str, value: &str, kept: &mut Vec<(String, Before)>, writing: &mut Option<Writing<'a>>) -> Result<(), Rejected> {
+        if writing.is_none() {
+            *writing = Some(self.vault_writing().await?);
+        }
         self.may_be_put_over(name)?;
         let before = self.keys.put_hub_secret_over(name, value, self.clock.now()).map_err(secret_not_kept)?;
         match kept.iter_mut().find(|(kept, _)| kept == name) {
@@ -2392,7 +2557,7 @@ impl WayIn {
     /// `again`: the command is one the record took already (only asked of
     /// an MCP server's): its secrets are named as they were the first time
     /// and nothing is kept.
-    async fn take_pasted(&self, again: bool, command: &mut Command, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
+    async fn take_pasted<'a>(&'a self, again: bool, command: &mut Command, kept: &mut Vec<(String, Before)>, writing: &mut Option<Writing<'a>>) -> Result<(), Rejected> {
         match command {
             Command::ChannelAdd(add) => {
                 let taken: std::collections::BTreeSet<String> = self
@@ -2407,7 +2572,7 @@ impl WayIn {
                 for secret in &mut add.secrets {
                     let Some(value) = pasted_value(&mut secret.value) else { continue };
                     let name = self.fresh_name(&format!("channel:{channel}:{}", secret_slug(&secret.name)), &taken);
-                    self.keep_one(&name, &value, kept)?;
+                    self.keep_one(&name, &value, kept, writing).await?;
                     secret.secret_ref = name;
                 }
                 // A sign-in left blank (an optional one) is not given.
@@ -2448,7 +2613,7 @@ impl WayIn {
                         Some(name) => name,
                         None => self.fresh_name(&format!("channel:{slug}:{}", secret_slug(&secret.name)), &taken),
                     };
-                    self.keep_one(&name, &value, kept)?;
+                    self.keep_one(&name, &value, kept, writing).await?;
                     taken.insert(name.clone());
                     secret.secret_ref = name;
                 }
@@ -2480,7 +2645,7 @@ impl WayIn {
                         std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|name| !taken.contains(name)).expect("a free name")
                     } else {
                         let name = self.fresh_name(&base, &taken);
-                        self.keep_one(&name, &value, kept)?;
+                        self.keep_one(&name, &value, kept, writing).await?;
                         name
                     };
                     taken.insert(name.clone());
@@ -2513,7 +2678,7 @@ impl WayIn {
                         None => self.fresh_name(&format!("{prefix}{}", secret_slug(&secret.name)), &taken),
                     };
                     if !again {
-                        self.keep_one(&name, &value, kept)?;
+                        self.keep_one(&name, &value, kept, writing).await?;
                     }
                     taken.insert(name.clone());
                     secret.secret_ref = name;
@@ -2527,7 +2692,7 @@ impl WayIn {
                 let host = crate::git_setup::host_of(add).map_err(Rejected::invalid)?;
                 let taken = self.git_secrets(None).await?;
                 let name = self.fresh_name(&format!("{}{}:{}", crate::git_setup::GIT_SECRET_PREFIX, secret_slug(&host), secret_slug(add.login.trim())), &taken);
-                self.keep_one(&name, &token, kept)?;
+                self.keep_one(&name, &token, kept, writing).await?;
                 if let pill_proto::GitSignIn::App { secret_ref, .. } = &mut add.sign_in {
                     *secret_ref = name;
                 }
@@ -2552,7 +2717,7 @@ impl WayIn {
                     Some(name) => name,
                     None => self.fresh_name(&format!("{}{}:{}", crate::git_setup::GIT_SECRET_PREFIX, secret_slug(&row.host), secret_slug(&login)), &others),
                 };
-                self.keep_one(&name, &token, kept)?;
+                self.keep_one(&name, &token, kept, writing).await?;
                 update.sign_in = Some(pill_proto::GitSignIn::App { secret_ref: name, how });
             }
             Command::ApiProviderAdd(add) => {
@@ -2573,7 +2738,7 @@ impl WayIn {
                 // would be theirs to use.
                 let taken = self.secret_refs_except(None).await?;
                 let name = self.fresh_name(&format!("{API_SECRET_PREFIX}{}", secret_slug(&add.name)), &taken);
-                self.keep_one(&name, &key, kept)?;
+                self.keep_one(&name, &key, kept, writing).await?;
                 add.credential = name;
             }
             Command::ApiProviderUpdate(update) => {
@@ -2601,7 +2766,7 @@ impl WayIn {
                 } else {
                     self.fresh_name(&format!("{API_SECRET_PREFIX}{}", secret_slug(&row.name)), &others)
                 };
-                self.keep_one(&name, &key, kept)?;
+                self.keep_one(&name, &key, kept, writing).await?;
                 update.credential = Some(name);
             }
             Command::SandboxProviderAdd(add) => {
@@ -2613,7 +2778,7 @@ impl WayIn {
                 }
                 let plugin = add.plugin.trim().rsplit('/').next().unwrap_or_default().to_owned();
                 let name = self.fresh_name(&format!("sandbox:{}", secret_slug(&plugin)), &taken);
-                self.keep_one(&name, &key, kept)?;
+                self.keep_one(&name, &key, kept, writing).await?;
                 add.credential = Some(name);
             }
             // A provider's key rotated: always kept under a fresh name, so
@@ -2633,7 +2798,7 @@ impl WayIn {
                 let taken = self.hub_secret_refs().await.map_err(failed)?;
                 let plugin = own.plugin.trim().rsplit('/').next().unwrap_or_default().to_owned();
                 let name = self.fresh_name(&format!("sandbox:{}", secret_slug(&plugin)), &taken);
-                self.keep_one(&name, &key, kept)?;
+                self.keep_one(&name, &key, kept, writing).await?;
                 update.credential = Some(name);
             }
             Command::PluginAttach(attach) => {
@@ -2645,7 +2810,7 @@ impl WayIn {
                 let taken: std::collections::BTreeSet<String> = ws.map(|ws| ws.sandbox_providers.into_iter().filter_map(|p| p.credential).collect()).unwrap_or_default();
                 let plugin = attach.path.trim().trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
                 let name = self.fresh_name(&format!("sandbox:{}", secret_slug(&plugin)), &taken);
-                self.keep_one(&name, &key, kept)?;
+                self.keep_one(&name, &key, kept, writing).await?;
                 attach.credential = Some(name);
             }
             _ => {}
@@ -3119,15 +3284,74 @@ impl WayIn {
     async fn apply_now_unboxed(&self, envelope: Envelope) -> Result<Applied, Rejected> {
         // Each phase on the heap, in its own short-lived frame: what is
         // checked and kept before the record takes the command, then the
-        // record and what follows from its answer. Only what is left here
-        // stays on the stack while `beside` runs, and through it a yes the
-        // hub finishes takes this way in again (`finish_held`): wiki
+        // record, then what follows from its answer (`after_taken`). Only
+        // what is left here stays on the stack while `beside` runs, and
+        // through it a yes the hub finishes takes this way in again
+        // (`finish_held`): wiki
         // `engineering/hub-debug-stack-headroom`.
-        let settled = match self.settle(envelope).await? {
+        let settled = match self.settle(envelope, None).await? {
             Settling::Answered(held) => return Ok(*held),
             Settling::Settled(settled) => settled,
         };
-        let (id, actor, command, applied) = self.record_and_after(*settled).await?;
+        let taken = self.record_and_after(*settled, &mut None).await?;
+        self.after_taken(taken).await
+    }
+
+    /// `tell_record_unboxed`, on the heap.
+    pub(crate) fn tell_record<'a>(&'a self, envelope: Envelope, writing: Option<Writing<'a>>) -> OnHeap<'a, (Result<Told, Rejected>, Option<Writing<'a>>)> {
+        Box::pin(self.tell_record_unboxed(envelope, writing))
+    }
+
+    /// `apply_now` up to the record's answer, for a command a secret was
+    /// written to `keys.db` for first: with `writing`, held since before that
+    /// write and handed back, so that where the record did not take it the
+    /// secret is put back before a move may copy the file. Let go of by the
+    /// caller before what follows ([`WayIn::follow`]), which may wait on a
+    /// machine, or on this very lock; and none is handed back where plugins
+    /// were asked once the record took it ([`WayIn::record_and_after`]).
+    ///
+    /// A command the hub acts on first (`places::acts_before`: a sandbox
+    /// provider's key tried, a plugin run with it) may wait on others too:
+    /// for one, it is let go of over that and taken again to tell the
+    /// record. Every key of those is kept under a name of its own, so one a
+    /// move finds there is over none. Call only through `tell_record`.
+    async fn tell_record_unboxed<'a>(&'a self, envelope: Envelope, writing: Option<Writing<'a>>) -> (Result<Told, Rejected>, Option<Writing<'a>>) {
+        let again = writing.is_some() && crate::places::acts_before(&envelope.command);
+        let mut writing = writing.filter(|_| !again);
+        let settled = match self.settle(envelope, None).await {
+            Ok(Settling::Answered(held)) => return (Ok(Told::Answered(held)), writing),
+            Ok(Settling::Settled(settled)) => settled,
+            Err(refused) => return (Err(refused), writing),
+        };
+        if again {
+            match self.vault_writing().await {
+                Ok(held) => writing = Some(held),
+                Err(refused) => return (Err(refused), None),
+            }
+        }
+        let told = self.record_and_after(*settled, &mut writing).await;
+        (told.map(|taken| Told::Taken(Box::new(taken))), writing)
+    }
+
+    /// The rest of `apply_now` for a command [`WayIn::tell_record`] told: what
+    /// follows from the record's answer.
+    pub(crate) async fn follow(&self, told: Result<Told, Rejected>) -> Result<Applied, Rejected> {
+        match told? {
+            Told::Answered(done) => Ok(*done),
+            Told::Taken(taken) => self.after_taken(*taken).await,
+        }
+    }
+
+    /// `after_taken_unboxed`, on the heap: a yes the hub finishes takes the
+    /// way in again through it.
+    fn after_taken(&self, taken: Taken) -> OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.after_taken_unboxed(taken))
+    }
+
+    /// What `apply_now` does once the record answered: what follows from a
+    /// command taken, a yes of an ask finished. Call only through
+    /// `after_taken`.
+    async fn after_taken_unboxed(&self, (id, actor, command, applied): Taken) -> Result<Applied, Rejected> {
         match applied {
             // The record has no such command yet.
             Err(Rejected::NotYet { .. }) => built_on_heap(|| self.stand_in(id, actor, command)).await,
@@ -3151,14 +3375,17 @@ impl WayIn {
 
     /// `settle_unboxed`, on the heap: its checks and keeps leave the
     /// stack before the record takes the command.
-    fn settle(&self, envelope: Envelope) -> OnHeap<'_, Result<Settling, Rejected>> {
-        Box::pin(self.settle_unboxed(envelope))
+    fn settle(&self, envelope: Envelope, answering: Option<AsksHeld>) -> OnHeap<'_, Result<Settling, Rejected>> {
+        Box::pin(self.settle_unboxed(envelope, answering))
     }
 
     /// Everything `apply_now` checks, fills in and keeps before the record
     /// is told: the command as the record will take it, and what is to be
     /// done once it answers. Call only through `settle`.
-    async fn settle_unboxed(&self, envelope: Envelope) -> Result<Settling, Rejected> {
+    ///
+    /// `answering`: the asks `envelope` answers, where its caller holds them
+    /// already, as one that holds the vault must ([`WayIn::hold_asks`]).
+    async fn settle_unboxed(&self, envelope: Envelope, answering: Option<AsksHeld>) -> Result<Settling, Rejected> {
         if envelope.command.caller() == Caller::Hub || matches!(envelope.actor, Actor::Hub) {
             return Err(Rejected::HubOnly { command: envelope.command.name().to_owned() });
         }
@@ -3546,7 +3773,10 @@ impl WayIn {
             return Ok(Settling::Answered(Box::new(held)));
         }
         // Held until the record took (or refused) it: see `answering`.
-        let answering = self.hold_asks(&envelope.command).await;
+        let answering = match answering {
+            Some(held) => held,
+            None => self.hold_asks(&envelope.command).await,
+        };
         // On the heap: its checks of a thread's files stay out of
         // `apply_now`'s future (`future_sizes`).
         built_on_heap(|| self.fill_stored(&envelope.actor, &mut envelope.command)).await?;
@@ -3708,14 +3938,23 @@ impl WayIn {
 
     /// `record_and_after_unboxed`, on the heap: the record's own future
     /// and what follows from its answer leave the stack before `beside`.
-    fn record_and_after(&self, settled: Settled) -> OnHeap<'_, Result<Taken, Rejected>> {
-        Box::pin(self.record_and_after_unboxed(settled))
+    fn record_and_after<'f, 'a: 'f>(&'a self, settled: Settled, writing: &'f mut Option<Writing<'a>>) -> OnHeap<'f, Result<Taken, Rejected>> {
+        Box::pin(self.record_and_after_unboxed(settled, writing))
     }
 
     /// The command told to the record, and what the hub does once it
     /// answered (or refused), up to what `beside` does. Call only through
     /// `record_and_after`.
-    async fn record_and_after_unboxed(&self, settled: Settled) -> Result<Taken, Rejected> {
+    ///
+    /// `writing`: held by a caller that wrote a secret to `keys.db` for the
+    /// command, and left with it, which may have something to put back or to
+    /// drop by what the record said; but let go of here before sandbox
+    /// providers' plugins are asked (`places::asks_plugins_after`), as there
+    /// is nothing of either by then. A command that may leave a secret with
+    /// no row naming it takes it here itself, where its caller holds none,
+    /// until that secret is dropped: a move copies the row and its secret
+    /// both, or neither.
+    async fn record_and_after_unboxed<'a>(&'a self, settled: Settled, writing: &mut Option<Writing<'a>>) -> Result<Taken, Rejected> {
         let Settled { envelope, held, staged, page_icon, promotion, answering, told_again_as, may_drop, named_before, removing, rotated_from, direct_applied, minted, forked, rewinding, ask_kept, promoted_now } = settled;
         // What the ask an update changes shows of the files kept for asks,
         // before it: what it no longer shows after is noted to be let go.
@@ -3734,9 +3973,23 @@ impl WayIn {
             Some(bytes) => built_on_heap(|| self.keep_page_icon(bytes)).await?,
             None => None,
         };
+        // What the profile of a Git account it may remove, itself or by his
+        // yes to a thread's ask, leaves on its machines: read while the
+        // profile is there to say who may be told of it.
+        let leaving = if may_drop && (matches!(command, Command::GitAccountRemove(_)) || !drops_secrets_direct(&command)) {
+            built_on_heap(|| crate::integrations::leaving_with_git_account(self, &command)).await
+        } else {
+            crate::integrations::Renaming::default()
+        };
         // One of them gone already: refused here, never told to the record,
-        // and what was kept for the command is let go of below.
-        let mut applied = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
+        // and what was kept for the command is let go of below. So is one
+        // that may drop a secret while the hub is copied, or once it moved.
+        let own = writing.is_none() && (named_before.is_some() || removing.is_some() || rotated_from.is_some());
+        let ready = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
+            Ok(()) if own => self.vault_writing().await.map(|held| *writing = Some(held)),
+            ready => ready,
+        };
+        let mut applied = match ready {
             // On the heap: a rewind's is applied with its hold, the files put
             // back again should the record refuse it.
             Ok(()) => Box::pin(self.apply_rewound(rewinding, envelope)).await,
@@ -3758,6 +4011,14 @@ impl WayIn {
         if let (Some(again), Err(Rejected::IdReused { .. })) = (again, &applied) {
             command = again.command.clone();
             applied = self.record.apply(again).await;
+        }
+        // What the command left with no row that names it is dropped with the
+        // record's answer, before a move may copy one without the other.
+        if matches!(&applied, Ok(done) if !done.replayed) {
+            Box::pin(self.drop_what_it_left(command.name(), removing, rotated_from, named_before)).await;
+        }
+        if own {
+            *writing = None;
         }
         // A `Rejected::Failed` keeps it, as a fork's copy: the record may have
         // taken it and lost only its answer.
@@ -3908,6 +4169,12 @@ impl WayIn {
                 return Err(Rejected::Conflict { reason: format!("`{}` from a thread is the member's to allow, and it was not asked of him: nothing was given", command.name()) });
             }
         }
+        // What was written for it is the record's now, with nothing to put
+        // back: a move, or a change of the Vault password, never waits for the
+        // plugins asked next.
+        if matches!(&applied, Ok(done) if !done.replayed && crate::places::asks_plugins_after(&command, &done.output)) {
+            *writing = None;
+        }
         // The token, once, in the first answer alone.
         let applied = match applied {
             Ok(done) if !done.replayed => Ok(self.places.after(&command, minted, done).await),
@@ -3921,21 +4188,6 @@ impl WayIn {
         // is handed in: until then the same code pasted again is refused.
         if let (Some((account, held, plan, under_way)), Ok(taken)) = (held, &applied) {
             self.hold_sign_in(&id, &account, held, plan, &under_way.started, taken).await?;
-        }
-        if let (Some(removed), Ok(done)) = (removing, &applied) {
-            if !done.replayed {
-                self.let_go_of(&removed).await;
-            }
-        }
-        if let (Some(before), Ok(done)) = (rotated_from, &applied) {
-            if !done.replayed {
-                self.let_go_of(&before).await;
-            }
-        }
-        if let (Some(before), Ok(done)) = (named_before, &applied) {
-            if !done.replayed {
-                self.drop_unnamed_secrets(&before, command.name()).await;
-            }
         }
         // A tripwire: a command weighed as dropping no secret that took a
         // row naming one away, or changed what it names (a cascade, or a
@@ -3953,6 +4205,12 @@ impl WayIn {
         // on it is over, and the link it gave out claims nothing.
         if applied.as_ref().is_ok_and(|done| !done.replayed) && pairing_ended(&command) {
             self.end_pairing_of(&command).await;
+        }
+        // A Git account removed, by whatever command did it, takes the
+        // profile made for it: what that left on its machines is wiped, as
+        // any removed profile's is.
+        if let Ok(done) = &applied {
+            crate::integrations::spawn_git_account_wipes(self, done, leaving);
         }
         // A skill deleted, or its files changed (by the member's command or
         // his yes to a thread's ask): files no live skill names any more are
@@ -4001,6 +4259,19 @@ impl WayIn {
             }
         }
         Ok((id, actor, command, applied))
+    }
+
+    /// The secrets a command the record just took left with no row naming
+    /// them: an account's removed, a provider's key rotated, and any the hub
+    /// named itself. Under [`WayIn::vault_writing`], held since before the
+    /// record was told.
+    async fn drop_what_it_left(&self, after: &str, removed: Option<Account>, rotated_from: Option<Account>, named_before: Option<std::collections::BTreeSet<String>>) {
+        for account in removed.iter().chain(&rotated_from) {
+            self.let_go_of(account).await;
+        }
+        if let Some(before) = named_before {
+            self.drop_unnamed_secrets(&before, after).await;
+        }
     }
 
     /// What is handed in to finish a sign-in, taken out of the command.
@@ -4218,6 +4489,8 @@ impl WayIn {
             return Err("this sign-in is finished on the provider's page, with the code it showed: nothing is pasted".into());
         }
         let code = crate::oauth::code_of_for(landed, flow, descriptor)?;
+        // It is good once: never traded for tokens a move would refuse here.
+        self.keys.stays()?;
         let client = self.google.client().await?;
         let held = crate::oauth::exchange(client, descriptor, flow, &code, self.clock.now()).await?;
         self.ready(account, descriptor, held, true).await
@@ -4231,6 +4504,7 @@ impl WayIn {
     async fn ready(&self, account: &Account, descriptor: &crate::providers::Descriptor, mut held: crate::signed_in::Held, must_know: bool) -> Result<(crate::signed_in::Held, Option<String>), String> {
         let now = self.clock.now();
         if held.access == crate::signed_in::PENDING || held.lapsed(now) {
+            self.keys.stays()?;
             held = self.google.renew(&held, now).await.map_err(|why| match why {
                 crate::signed_in::Unrenewed::Refused(why) | crate::signed_in::Unrenewed::Later(why) => format!("it could not be renewed: {why}"),
             })?;
@@ -4445,8 +4719,13 @@ impl WayIn {
             tokio::time::sleep(Duration::from_secs(interval)).await;
             // Called off, started again, or lapsed: no more polling.
             let still = self.flow(&account).is_some_and(|now| now.device_code.as_deref() == Some(device_code.as_str()));
-            if !still {
+            if !still || self.record.is_demoted() {
                 return;
+            }
+            // Its code is good once: approved while a move copies the hub, it
+            // is for the hub that is left standing to trade.
+            if self.keys.not_moving().is_err() {
+                continue;
             }
             let client = match self.google.client().await {
                 Ok(client) => client,
@@ -4566,8 +4845,68 @@ impl WayIn {
         self.models_listed(id, name, listed).await;
     }
 
-    /// What an API provider listed, told to the record.
+    /// What an API provider listed, told to the record at once; and, where
+    /// this hub reads models.dev, with what that knows of each model the
+    /// provider left unsaid, from the copy kept, however old. With none kept
+    /// yet, or an old one, models.dev is read behind and the list told again
+    /// where that says more: nobody waits on another site for a provider's
+    /// own list, and models.dev down takes nothing away.
     async fn models_listed(&self, id: &str, name: &str, listed: Result<Vec<pill_proto::FoundModel>, String>) {
+        let mut listed = listed;
+        let mut later = None;
+        if let Ok(found) = listed.as_mut().map_err(|_| ()) {
+            if !found.is_empty() && self.offers_feature(crate::models_dev::FEATURE) {
+                let bare = found.clone();
+                let known = self.models_known();
+                if let Some((index, _)) = &known {
+                    index.fill(found);
+                }
+                if !known.is_some_and(|(_, current)| current) {
+                    later = Some((bare, found.clone()));
+                }
+            }
+        }
+        self.models_told(id, name, listed).await;
+        let Some((bare, told)) = later else { return };
+        let Some(at) = self.discovered_at(name).await else { return };
+        let (id, name) = (format!("{id}:known"), name.to_owned());
+        self.later(move |me| async move {
+            let Ok(index) = me.models_dev_read().await else { return };
+            let mut known = bare;
+            index.fill(&mut known);
+            // Looked at again meanwhile, or gone: this list is an old one.
+            if known != told && me.discovered_at(&name).await == Some(at) {
+                me.models_told(&id, &name, Ok(known)).await;
+            }
+        });
+    }
+
+    /// models.dev's catalog as kept, however old, and whether it is current.
+    /// One that is not is read again behind, for the next who asks.
+    pub(crate) fn models_known(&self) -> Option<(Arc<crate::models_dev::Index>, bool)> {
+        let known = self.models_dev.ready(&crate::quota::discover::models_dev_url(), self.clock.now())?;
+        if !known.1 {
+            self.later(|me| async move {
+                let _ = me.models_dev_read().await;
+            });
+        }
+        Some(known)
+    }
+
+    /// models.dev's catalog, read now unless the copy kept is current.
+    pub(crate) async fn models_dev_read(&self) -> Result<Arc<crate::models_dev::Index>, String> {
+        self.models_dev.index(&self.trusted, &crate::quota::discover::models_dev_url(), self.clock.now()).await
+    }
+
+    /// When an account's models were last looked for, and the address, key
+    /// and format it was asked in: what a list read from it is of.
+    async fn discovered_at(&self, name: &str) -> Option<(pill_proto::Millis, String, String, String)> {
+        let wanted = name.to_owned();
+        let row = self.record.read(move |store| store.find::<Account>(&wanted)).await.ok().flatten()?;
+        Some((row.catalog.discovery.as_ref()?.at, row.address, row.credential, row.format))
+    }
+
+    async fn models_told(&self, id: &str, name: &str, listed: Result<Vec<pill_proto::FoundModel>, String>) {
         let (models, error) = match listed {
             Ok(found) => (found, None),
             Err(why) => (Vec::new(), Some(why)),
@@ -4796,6 +5135,10 @@ impl WayIn {
             .filter(|theirs| !theirs.is_empty() && !crate::signed_in::provider_matches(theirs, &row.provider))
             .map(|theirs| format!("this sign-in is {}: sign in again", crate::signed_in::foreign_sign_in(theirs, &row.provider)));
         let may = self.may_sign_in_over(&row).await;
+        // Until the record is told how it ended, or what was kept is put back:
+        // a move copies nothing in between, and once it copies, nothing is
+        // kept here.
+        let _writing = self.vault_writing().await?;
         // Started again as this waited its turn: what is kept, waited for and
         // caught now is that one's. The last thing waited for before any of it
         // is changed.
@@ -4822,9 +5165,6 @@ impl WayIn {
             }
             (None, None, Err(why)) => (Self::held_under(&row), Some(why)),
         };
-        // A hub-run sign-in is over: its flow goes, and so do its catchers.
-        let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
-        crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(account.to_owned()));
         let result = pill_proto::command::SignInResult {
             account: account.to_owned(),
             credential: failed.is_none().then(|| credential.clone()),
@@ -4833,22 +5173,39 @@ impl WayIn {
         };
         // Never how one started again since ended.
         let result = Envelope::new(format!("sign-in-held:{id}"), Actor::Hub, Command::HubSignInResult(result)).expecting(RowRef::new(RowKind::SignIn, account.to_owned()), taken.revision);
-        match self.record.apply(result).await {
-            Err(Rejected::Expect { current }) => {
-                // Started again as it was kept: it goes, and what was there
-                // before it is back.
-                if let Some((_, before)) = ours.filter(|(version, _)| self.keys.secret(&credential).is_some_and(|(_, now)| now == *version)) {
-                    let undone = match before {
-                        Some(before) => self.keys.put_secret(&credential, &before, self.clock.now()).map(|_| ()),
-                        None => self.keys.drop_secret(&credential).map(|_| ()),
-                    };
-                    if let Err(err) = undone {
-                        eprintln!("pill-hub: what was kept of a sign-in of `{account}` started again since could not be let go: {err}");
-                    }
+        let told = self.record.apply(result).await;
+        // The record did not take it (a move began, it was started again as it
+        // was kept, or the write failed): it goes, and what was there before
+        // it is back, while a move still waits to copy.
+        if told.is_err() {
+            if let Some((_, before)) = ours.take().filter(|(version, _)| self.keys.secret(&credential).is_some_and(|(_, now)| now == *version)) {
+                let undone = match before {
+                    Some(before) => self.keys.put_secret(&credential, &before, self.clock.now()).map(|_| ()),
+                    None => self.keys.drop_secret(&credential).map(|_| ()),
+                };
+                if let Err(err) = undone {
+                    eprintln!("pill-hub: what was kept of a sign-in of `{account}` the record did not take could not be let go: {err}");
                 }
-                not_kept(current.iter().find_map(sign_in_now))
             }
-            said => said.map(|_| ()),
+        }
+        // A hub-run sign-in is over, or another was started in its place: its
+        // flow goes, and so do its catchers. One started since keeps its own
+        // only once `holding` is let go. Any other refusal leaves the sign-in
+        // under way, its flow with it.
+        if matches!(told, Ok(_) | Err(Rejected::Expect { .. })) {
+            let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
+            crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(account.to_owned()));
+        }
+        match told {
+            Err(Rejected::Expect { current }) => not_kept(current.iter().find_map(sign_in_now)),
+            said => {
+                // Antigravity is signed in again: what its threads were
+                // asked to verify is behind them.
+                if said.is_ok() && ours.is_some() && crate::signed_in::provider_matches(pill_proto::ANTIGRAVITY_PROVIDER, &row.provider) {
+                    self.lines.verifications_over(self.clock.now());
+                }
+                said.map(|_| ())
+            }
         }
     }
 
@@ -5689,7 +6046,11 @@ impl WayIn {
     /// `thread.respond`), each held (`answering`), taken in the order of
     /// their ids so two commands answering several of the same asks never
     /// each hold one the other waits on. None for any other command.
-    async fn hold_asks(&self, command: &Command) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    ///
+    /// Always before the vault ([`WayIn::vault_writing`]), never while it is
+    /// held: an answer that may drop a secret takes the vault with its asks
+    /// held (`record_and_after`).
+    async fn hold_asks(&self, command: &Command) -> AsksHeld {
         let mut asks: Vec<String> = match command {
             Command::AskAnswer(a) => vec![a.ask.as_str().to_owned()],
             Command::AskAnswerMany(a) => a.answers.iter().map(|one| one.ask.as_str().to_owned()).collect(),
@@ -6144,12 +6505,14 @@ impl WayIn {
             // A job not started yet taken out of the queue is stopped by
             // the record (`queue_cancel`): as a stop, its wait for a
             // sandbox slot is let go and those waiting on its end wake.
+            // Noted before this is answered: no rollback has it queued again.
             Command::QueueCancel(pill_proto::command::OnQueued { who: pill_proto::Runner::Job { job } })
                 if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded && event.row == pill_proto::RowRef::new(pill_proto::RowKind::Job, job.as_str())) =>
             {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
                     jobs.stop(job);
                     jobs.notify_ended(job);
+                    built_on_heap(|| jobs.stopped_unstarted(job)).await;
                 }
             }
             // A sandbox job waiting for a slot said to run next: first in
@@ -6169,9 +6532,11 @@ impl WayIn {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
                     jobs.stop(&on.job);
                     // One still queued is ended by the stop itself: those
-                    // waiting on it wake now (`op_wait`).
+                    // waiting on it wake now (`op_wait`), and it is noted,
+                    // as above.
                     if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded) {
                         jobs.notify_ended(&on.job);
+                        built_on_heap(|| jobs.stopped_unstarted(&on.job)).await;
                     }
                 }
             }
@@ -6441,6 +6806,9 @@ impl WayIn {
                 let _ = crate::mirror(&self.record, &self.keys).await;
                 // Its line, and the tokens of the threads it ran.
                 self.outbox.drop_node(&on.node, pill_proto::wire::NODE_REMOVED);
+                if let Some(nodes) = self.places.nodes.get() {
+                    nodes.forget_seen(&on.node);
+                }
                 for (thread, _) in self.transcripts.threads_on(&on.node) {
                     let _ = self.tokens.forget(&thread);
                 }
@@ -6996,8 +7364,13 @@ impl WayIn {
             (applied, _) => applied,
         };
         crate::retention::release_held(&id);
-        if let Some(staged) = &staged {
-            let _ = self.keys.drop_secret(staged);
+        // Never for a yes a move overtook: the hub left standing finishes it,
+        // and needs its secret still.
+        let overtaken = applied.as_ref().is_err_and(crate::record::is_frozen_out);
+        if let Some(staged) = staged.as_ref().filter(|_| !overtaken) {
+            if let Ok(_writing) = self.vault_writing().await {
+                let _ = self.keys.drop_secret(staged);
+            }
         }
         let done = match applied {
             Ok(done) => done,
@@ -7346,7 +7719,7 @@ impl WayIn {
             Err(mut failed) => {
                 failed.why = without_links(&failed.why).into_owned();
                 let gone = (failed.sent + usize::from(failed.uncertain)).min(shaped.len());
-                links.drop_but(self, &shaped[..gone]);
+                links.drop_but(self, &shaped[..gone]).await;
                 Err(failed)
             }
             sent => sent,
@@ -9464,7 +9837,7 @@ pub(crate) fn plain_reason(why: &Rejected) -> String {
         Rejected::MembersOnly { .. } | Rejected::HubOnly { .. } | Rejected::RoleMayNot { .. } => return "it is not allowed now".to_owned(),
         Rejected::Full { .. } => return "there is no room for it now".to_owned(),
         Rejected::ClaimConflict { .. } => return "another thread is working on it now".to_owned(),
-        Rejected::NotAllowed { reason } | Rejected::PinnedPush { reason } | Rejected::Invalid { reason } | Rejected::Conflict { reason } | Rejected::Stranded { reason, .. } => reason.as_str(),
+        Rejected::NotAllowed { reason } | Rejected::PinnedPush { reason } | Rejected::Invalid { reason } | Rejected::Conflict { reason } | Rejected::AskPart { reason, .. } | Rejected::Stranded { reason, .. } => reason.as_str(),
         _ => "",
     };
     let words: Vec<&str> = said
@@ -9630,7 +10003,7 @@ pub(crate) async fn sweep_key_staging_in(record: &Record, keys: &Keys) {
         .await;
     let Ok(wanted) = wanted else { return };
     for name in staged.into_iter().filter(|name| !wanted.contains(name)) {
-        if let Err(err) = keys.drop_secret(&name) {
+        if let Err(err) = keys.write(|keys| keys.drop_secret(&name)).await {
             eprintln!("pill-hub: a provider key staged for an ask that is done was not let go ({name}): {err}");
         }
     }
@@ -11343,7 +11716,10 @@ pub(crate) fn sign_in_from_descriptor(add: &mut AccountAdd) -> Result<(), Reject
         add.format = descriptor.format.clone();
     }
     if add.models.is_empty() {
-        add.models = descriptor.models.clone();
+        // Antigravity's by base name, never its descriptor's slugs and wire
+        // ids: as the grant broker's account and Cloud Code's own list have
+        // them. The record gives each its efforts as the account is added.
+        add.models = if descriptor.id == pill_proto::ANTIGRAVITY_PROVIDER { crate::antigravity_base_models(&descriptor.models).0 } else { descriptor.models.clone() };
     }
     descriptor.may_serve(&add.format, &add.address).map_err(Rejected::invalid)
 }
@@ -12051,6 +12427,25 @@ mod pill_router_key_tests {
             go
         }
 
+        /// A sandbox provider's plugin of that name, which runs `first`
+        /// before it answers.
+        #[cfg(unix)]
+        fn plugin(&self, name: &str, first: &str) -> String {
+            use std::os::unix::fs::PermissionsExt as _;
+            let at = self.dir.join(format!("pill-sandbox-{}", name.to_lowercase()));
+            let text = r#"#!/bin/sh
+FIRST
+case "$1" in
+  describe) echo '{"api":1,"name":"NAME","fields":{"active_count":true},"secrets":[]}' ;;
+  count) echo '{"active":1}' ;;
+  *) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+            std::fs::write(&at, text.replace("FIRST", first).replace("NAME", name)).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            at.display().to_string()
+        }
+
         /// Waits until a change of the two waits for its turn, while the
         /// caller holds one off by reading.
         async fn change_waits(&self) {
@@ -12113,6 +12508,150 @@ mod pill_router_key_tests {
         gone(sent).await;
         drop(go);
         assert_eq!(k.now().await, (NEW.to_owned(), Some("sk-new".to_owned())));
+        k.stop().await;
+    }
+
+    /// A key kept for a change a move overtakes is put back, or let go,
+    /// before the hub is copied: the copy has the change whole or not at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_kept_for_a_change_a_move_overtakes_is_put_back_before_the_copy() {
+        let k = keyed("router-key-moving").await;
+        let keys = &k.hub.keys;
+        for (name, args) in [
+            ("pill_router.update", json!({ "url": NEW, "key": "sk-new", "verify": false })),
+            ("api_provider.add", json!({ "name": "Mine", "preset": "custom", "base_url": "http://127.0.0.1:3/v1", "wire": "anthropic", "key": "sk-mine", "verify": false })),
+            ("dictation.set_transcription", json!({ "mode": "api", "provider": "groq", "base_url": "http://127.0.0.1:3/v1", "model": "whisper-1", "wire_format": "audio_transcriptions", "key": "sk-dictation" })),
+        ] {
+            let (was, router) = (keys.secret_names(), k.key());
+            // Kept, and waiting for the record to take the change.
+            let go = k.writer_held().await;
+            let sent = k.send(&format!("moving-{name}"), name, args.clone());
+            for _ in 0..1_200 {
+                if keys.secret_names() != was {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_ne!(keys.secret_names(), was, "the premise: {name} kept its key");
+            let (record, copying) = (k.hub.record.clone(), keys.clone());
+            let copied = tokio::spawn(async move {
+                record.freeze(true).await;
+                copying.closed_for_copy().await;
+                copying.secret_names()
+            });
+            while !k.hub.record.is_frozen() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(go);
+            let answered = sent.await.unwrap();
+            let in_the_copy = copied.await.unwrap();
+            // Queued before the freeze, it may be taken still: whole then.
+            match answered {
+                Err(refused) => {
+                    assert!(crate::record::is_frozen_out(&refused), "{name}: {refused:?}");
+                    let names = |all: &[(String, u64)]| all.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+                    assert_eq!(names(&in_the_copy), names(&was), "{name}: as it was");
+                    assert_eq!(k.key(), router, "{name}: pill-router's as it was");
+                }
+                Ok(done) => assert!(!done.replayed && in_the_copy != was, "{name}: {done:?}"),
+            }
+            keys.opened_after_copy();
+            k.hub.record.freeze(false).await;
+            // Sent as it is copied: refused before anything is kept.
+            let was = keys.secret_names();
+            k.hub.record.freeze(true).await;
+            let refused = k.send(&format!("copied-{name}"), name, args).await.unwrap().unwrap_err();
+            assert!(crate::record::is_frozen_out(&refused) || matches!(refused, Rejected::Exists { .. }), "{name}: {refused:?}");
+            assert_eq!(keys.secret_names(), was, "{name}");
+            k.hub.record.freeze(false).await;
+        }
+        k.stop().await;
+    }
+
+    /// An account, or anything else a key is kept for, removed right before a
+    /// move copies the hub: the copy has neither the row nor its key. The key
+    /// is dropped with the record's answer, which a move waits for; and none
+    /// is removed once the copy began.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_removal_right_before_a_move_leaves_no_key_in_the_copy() {
+        let k = keyed("removed-before-a-move").await;
+        let keys = k.hub.keys.clone();
+        let plugin = k.plugin("Kept", "");
+        let provider = |k: &Keyed| {
+            let (record, plugin) = (k.hub.record.clone(), plugin.clone());
+            async move { record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.plugin == plugin) }
+        };
+        let router = keys.secret_names();
+        k.send("add-api", "api_provider.add", json!({ "name": "Mine", "preset": "custom", "base_url": "http://127.0.0.1:3/v1", "wire": "anthropic", "key": "sk-mine", "verify": false })).await.unwrap().expect("added");
+        k.send("add-sandboxes", "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "key": "sk-sandboxes" })).await.unwrap().expect("added");
+        assert_eq!(keys.secret_names().len(), router.len() + 2, "the premise: each kept its key: {:?}", keys.secret_names());
+        let id = provider(&k).await.expect("added").id;
+
+        for (name, args) in [("api_provider.remove", json!({ "name": "Mine" })), ("sandbox_provider.remove", json!({ "provider": id }))] {
+            let was = keys.secret_names();
+            // The copy began: nothing is removed.
+            k.hub.record.freeze(true).await;
+            let refused = k.send(&format!("copied-{name}"), name, args.clone()).await.unwrap().unwrap_err();
+            assert!(crate::record::is_frozen_out(&refused), "{name}: {refused:?}");
+            k.hub.record.freeze(false).await;
+            assert_eq!(keys.secret_names(), was, "{name}");
+            // It begins as the record takes the removal.
+            let go = k.writer_held().await;
+            let sent = k.send(&format!("removed-{name}"), name, args);
+            for _ in 0..1_200 {
+                if keys.vault_rekey.try_write().is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(keys.vault_rekey.try_write().is_err() && !sent.is_finished(), "the premise: {name} waits for the record");
+            let copying = keys.clone();
+            let copied = tokio::spawn(async move {
+                copying.closed_for_copy().await;
+                copying.secret_names()
+            });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!copied.is_finished(), "{name}: copied before the record answered");
+            drop(go);
+            let in_the_copy = copied.await.unwrap();
+            assert_eq!(in_the_copy.len(), was.len() - 1, "{name}: its key is not copied: {in_the_copy:?}");
+            keys.opened_after_copy();
+            sent.await.unwrap().unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+        }
+        assert_eq!(keys.secret_names(), router);
+        assert!(provider(&k).await.is_none());
+        k.stop().await;
+    }
+
+    /// A sandbox provider added with its key: once the record took it, every
+    /// provider's plugin is asked about itself, and one may hang. Neither a
+    /// move nor a change of the Vault password waits for that.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_move_never_waits_for_the_plugins_asked_once_a_provider_is_added() {
+        let k = keyed("plugins-asked-after").await;
+        let hang = k.dir.join("hang");
+        let stuck = k.plugin("Stuck", &format!("if [ -f '{}' ]; then exec sleep 60; fi", hang.display()));
+        k.send("add-stuck", "sandbox_provider.add", json!({ "kind": "custom", "plugin": stuck })).await.unwrap().expect("added");
+        std::fs::write(&hang, "").unwrap();
+
+        let plugin = k.plugin("Prompt", "");
+        let sent = k.send("add-prompt", "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "key": "sk-prompt" }));
+        let mut added = None;
+        for _ in 0..2_000 {
+            let ws = k.hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+            added = ws.sandbox_providers.into_iter().find(|p| p.plugin == plugin);
+            if added.is_some() || sent.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let added = added.expect("the record took it");
+        drop(tokio::time::timeout(Duration::from_secs(3), k.hub.keys.vault_rekey.write()).await.expect("held as the plugins are asked"));
+        assert!(!sent.is_finished(), "the premise: a plugin hangs");
+        sent.await.unwrap().expect("added");
+        assert_eq!(k.hub.keys.secret(&added.credential.expect("its key's name")).map(|(key, _)| key).as_deref(), Some("sk-prompt"));
         k.stop().await;
     }
 
@@ -12531,7 +13070,7 @@ mod tests {
         assert!(refused.unwrap_err().contains("already signed in as `Muse`"));
         assert_eq!(super::mint_first_key(&held, "Muse Code", taken, || async { Ok(minted("mk", Some("someone-else"))) }).await.unwrap().api_key, "mk");
         // The mint refused: the sign-in fails with why, and nothing is kept.
-        let failed = super::mint_first_key(&held, "Muse Code", taken, || async { Err(crate::oauth::Unminted::Refused("Muse Code refused the sign-in (401): sign in again".into())) }).await;
+        let failed = super::mint_first_key(&held, "Muse", taken, || async { Err(crate::oauth::Unminted::Refused("Muse refused the sign-in (401): sign in again".into())) }).await;
         assert!(failed.unwrap_err().contains("401"));
         let later = super::mint_first_key(&held, "Muse Code", taken, || async { Err(crate::oauth::Unminted::Later("api.meta.ai answered 503".into())) }).await;
         assert!(later.unwrap_err().contains("503"));
@@ -13231,9 +13770,12 @@ mod senders {
                 () = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
             let id = format!("over-{n}");
+            let queued = hub.record.write_queue_depth();
             let mut finishing = Box::pin(hub.way.hold_sign_in(&id, account, held("the-new", provider), None, &began, &taken));
             let by = std::time::Instant::now() + Duration::from_secs(20);
-            while hub.keys.secret(&flow).is_some() {
+            // Kept, where it is; else its end is told to the record.
+            let kept_new = || kept().is_some_and(|kept| kept.contains("the-new-token"));
+            while !(if provider == "anthropic" { kept_new() } else { hub.record.write_queue_depth() > queued }) {
                 assert!(std::time::Instant::now() < by, "it is kept in time");
                 tokio::select! {
                     biased;
@@ -13249,7 +13791,61 @@ mod senders {
             let now = row().await;
             assert_eq!((now.state, now.rev), (SignInState::Waiting, again.revision), "{n}: the one started since goes on: {now:?}");
             assert_eq!(kept(), before, "{n}");
+            assert!(hub.keys.secret(&flow).is_none(), "{n}: its own flow is over");
         }
+
+        // A move begins as it is kept: the copy has the sign-in under way, its
+        // flow with it, and what was kept before.
+        for (n, before) in [None, Some(old.clone())].into_iter().enumerate() {
+            match &before {
+                Some(before) => drop(hub.keys.put_secret(credential, before, 1_900_000_000_000).unwrap()),
+                None => drop(hub.keys.drop_secret(credential).unwrap()),
+            }
+            start(format!("moving-start-{n}")).await.expect("started");
+            let taken = hub.record.apply(Envelope::new(format!("moving-finish-{n}"), member.clone(), finish(HANDED_IN))).await.expect("handed in");
+            let began = row().await.started;
+            hub.keys.put_secret(&flow, "{}", 1_900_000_000_000).unwrap();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (is_held, holding) = tokio::sync::oneshot::channel();
+            let record = hub.record.clone();
+            tokio::spawn(async move {
+                let hold = move |_: &pill_record::SqliteStore| {
+                    let _ = is_held.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                };
+                record.maintain(hold).await
+            });
+            holding.await.expect("the writer is held");
+            let keeping = {
+                let (way, id, held) = (hub.way.clone(), format!("moving-{n}"), held("the-new", "anthropic"));
+                tokio::spawn(async move { way.hold_sign_in(&id, account, held, None, &began, &taken).await })
+            };
+            let by = std::time::Instant::now() + Duration::from_secs(20);
+            while !kept().is_some_and(|kept| kept.contains("the-new-token")) {
+                assert!(std::time::Instant::now() < by && !keeping.is_finished(), "it is kept in time");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let (record, keys) = (hub.record.clone(), hub.keys.clone());
+            let flow_at = flow.clone();
+            let copied = tokio::spawn(async move {
+                record.freeze(true).await;
+                keys.closed_for_copy().await;
+                [credential, flow_at.as_str()].map(|name| keys.secret(name).map(|(value, _)| value))
+            });
+            while !hub.record.is_frozen() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(go);
+            let refused = keeping.await.unwrap().unwrap_err();
+            assert!(crate::record::is_frozen_out(&refused), "{n}: {refused:?}");
+            assert_eq!(copied.await.unwrap(), [before, Some("{}".to_owned())], "{n}: as it was before it was kept");
+            hub.keys.opened_after_copy();
+            hub.record.freeze(false).await;
+            assert_eq!(row().await.state, SignInState::Checking, "{n}: under way still");
+        }
+        hub.keys.drop_secret(credential).unwrap();
+        start("told-start".into()).await.expect("started");
 
         // Handed in, and its keeping lost: told again it is kept, and told
         // again once more it is done, and kept no second time.
@@ -13911,9 +14507,16 @@ mod future_sizes {
         std::mem::size_of::<Fut>()
     }
 
+    fn of_settle<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a WayIn, Envelope, Option<AsksHeld>) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
     fn of_settled<'a, F, Fut>(_: F) -> usize
     where
-        F: FnOnce(&'a WayIn, Settled) -> Fut,
+        F: FnOnce(&'a WayIn, Settled, &'a mut Option<Writing<'a>>) -> Fut,
     {
         std::mem::size_of::<Fut>()
     }
@@ -13921,6 +14524,13 @@ mod future_sizes {
     fn of_named<'a, F, Fut>(_: F) -> usize
     where
         F: FnOnce(&'a WayIn, Actor, Option<String>, &'a str, Value, Vec<Expect>) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_taken<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a WayIn, Taken) -> Fut,
     {
         std::mem::size_of::<Fut>()
     }
@@ -13959,8 +14569,9 @@ mod future_sizes {
     fn the_way_ins_large_futures_stay_on_the_heap() {
         assert_eq!(of_envelope(WayIn::apply_now), POINTER, "`apply_now` keeps its work on the heap");
         assert_eq!(of_envelope(WayIn::apply_first), POINTER, "`apply_first` keeps `apply`'s checks on the heap");
-        assert_eq!(of_envelope(WayIn::settle), POINTER, "`settle` keeps `apply_now`'s checks on the heap");
+        assert_eq!(of_settle(WayIn::settle), POINTER, "`settle` keeps `apply_now`'s checks on the heap");
         assert_eq!(of_settled(WayIn::record_and_after), POINTER, "`record_and_after` keeps the record and what follows on the heap");
+        assert_eq!(of_taken(WayIn::after_taken), POINTER, "`after_taken` keeps what follows the record's answer on the heap");
         assert_eq!(of_beside(WayIn::beside), POINTER, "`beside` keeps its work on the heap");
         assert_eq!(of_finish(WayIn::finish_approved), POINTER, "`finish_approved` keeps its work on the heap");
         assert_eq!(of_places(places_before), POINTER, "`places_before` keeps `Places::before` on the heap");
@@ -13993,8 +14604,7 @@ mod future_sizes {
         assert!(over.is_empty(), "{}", over.join("; "));
     }
 
-    // Each beside what rust-toolchain.toml's compiler (1.100.1) made of it,
-    // unoptimised, when last set.
+    // Each beside what rustc 1.100.1 made of it, unoptimised, when last set.
     const APPLY_NOW_UNBOXED: usize = 3 * 1024; // 2456
     const BESIDE_UNBOXED: usize = 3 * 1024; // 2672
     const FINISH_APPROVED_UNBOXED: usize = 1536; // 1392
@@ -14119,10 +14729,254 @@ mod staged_sweeps {
             assert!(before.0, "the premise: {name} is locked");
             assert_eq!(hub.way.fresh_name(name, &Default::default()), format!("{name}-2"));
             let mut kept = Vec::new();
-            assert!(matches!(hub.way.keep_one(name, "pasted", &mut kept), Err(Rejected::Invalid { .. })), "{name}");
+            assert!(matches!(hub.way.keep_one(name, "pasted", &mut kept, &mut None).await, Err(Rejected::Invalid { .. })), "{name}");
             assert!(kept.is_empty(), "nothing for a refusal to put back or let go");
             assert_eq!(sealed(name), before, "{name}");
         }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SEC-7A Review 2 and #84908 P2-3: an answer lets go of the vault's key
+    /// once the record took it, though a yes of the same ask is still being
+    /// finished (a machine may take half a minute to), so neither a change of
+    /// the Vault password nor a hub's move waits for that, whatever it wrote
+    /// over. Its secret is the answer's from then on: it stands though that
+    /// yes fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_the_record_took_lets_the_vaults_key_go_and_keeps_its_secret() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kept {
+            Nothing,
+            Open,
+            Locked,
+            /// Under a name of the member's own, which nothing sweeps.
+            Own,
+        }
+        for kept in [Kept::Nothing, Kept::Open, Kept::Locked, Kept::Own] {
+            let dir = std::env::temp_dir().join(format!("pill-way-in-rekey-{kept:?}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+            let member = Actor::Member { member: owner };
+            let ids = std::sync::atomic::AtomicU32::new(0);
+            let record = |actor: &Actor, name: &str, args: Value| {
+                let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+                let envelope = Envelope::new(format!("rekey-{}", ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), actor.clone(), command);
+                let (record, name) = (hub.record.clone(), name.to_owned());
+                async move { record.apply(envelope).await.unwrap_or_else(|refused| panic!("{name}: {refused:?}")).output }
+            };
+            let made = |output: pill_proto::Output| match output {
+                pill_proto::Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            };
+            // Straight into the record: no machine is here to run any of it.
+            record(&member, "integration.connect", json!({ "integration_id": "aws" })).await;
+            let profile = made(record(&member, "integration.profile_add", json!({ "integration_id": "aws", "name": "Work", "account_label": "ops" })).await);
+            let thread = made(record(&member, "thread.create", json!({ "title": "Set up AWS" })).await);
+            let worker = Actor::Thread { thread: thread.parse().unwrap() };
+            let raised = record(&worker, "integration.profile_secret_set", json!({ "integration_id": "aws", "profile_id": profile, "field": "secret_access_key" })).await;
+            let pill_proto::Output::Raised { ask } = raised else { panic!("{raised:?}") };
+            let (secret, mut name) = ask.parts.iter().find_map(|part| match &part.spec {
+                pill_proto::PartSpec::Secret { name, .. } => Some((part.id.clone(), name.clone())),
+                _ => None,
+            }).expect("a secret part");
+            if kept == Kept::Own {
+                // No setting's ask asks for such a name: written so by hand.
+                name = "team-key".to_owned();
+                let at = ask.parts.iter().position(|part| part.id == secret).unwrap();
+                let db = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(db.execute("UPDATE r_ask SET body = json_set(body, ?1, ?2) WHERE id = ?3", rusqlite::params![format!("$.parts[{at}].spec.name"), name, ask.id.as_str()]).unwrap(), 1);
+            }
+            let change = ask.parts.iter().find(|part| part.id != secret).expect("the change").id.clone();
+            record(&member, "ask.answer", json!({ "ask": ask.id, "part": change, "value": { "kind": "yes" } })).await;
+            if kept != Kept::Nothing {
+                hub.keys.put_secret(&name, "kept-before", 1).unwrap();
+            }
+            if kept == Kept::Locked {
+                // No password locks a name staged for a setup, the one kind
+                // an ask with a yes to finish asks for: marked so by hand.
+                let db = rusqlite::Connection::open(hub.config.keys_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(db.execute("UPDATE secret SET vault_sealed = 1 WHERE name = ?1", [&name]).unwrap(), 1);
+            }
+            assert_eq!(hub.keys.vault_sealed(&name), kept == Kept::Locked, "the premise: {kept:?}");
+
+            // The yes is as slow to finish as a machine may be.
+            let finishing = hub.way.lock(&hub.way.finishing).entry(format!("{}:{change}", ask.id)).or_default().clone();
+            let slow = finishing.lock().await;
+            let (way, by) = (hub.way.clone(), member.clone());
+            let args = json!({ "ask": ask.id, "part": secret, "value": { "kind": "given", "secret": "pasted-now-0123456789", "replace": true } });
+            let asked = tokio::spawn(async move { way.send(by, None, "ask.answer", args, vec![]).await });
+            let mut taken = false;
+            for _ in 0..1000 {
+                let (id, part) = (ask.id.clone(), secret.clone());
+                let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap();
+                taken = now.part(&part).is_some_and(|part| part.answer.is_some());
+                if taken || asked.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(taken, "the record took the answer: {kept:?}");
+            drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.unwrap_or_else(|_| panic!("held through what follows: {kept:?}")));
+            assert!(!asked.is_finished(), "the premise: its yes is still being finished: {kept:?}");
+            drop(slow);
+            let finished = tokio::time::timeout(Duration::from_secs(60), asked).await.expect("finished").unwrap();
+            if kept == Kept::Own {
+                assert!(finished.is_err(), "the premise: its yes could not be done: {finished:?}");
+                assert_eq!(hub.keys.secret(&name).expect("kept").0, "pasted-now-0123456789", "the record says it was given");
+            }
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Step 5 P2-1: a secret pasted for one ask, a batch answering another
+    /// part of it and an ask that removes a Git account, and a change of the
+    /// Vault password or a hub's move queued behind them. Each answer takes
+    /// its asks first and the vault after (`hold_asks`), so whoever has the
+    /// ask is never kept from the vault by one that waits for the ask.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pasted_secret_a_batch_and_a_move_never_wait_for_each_other() {
+        const WITHIN: Duration = Duration::from_secs(30);
+        for moving in [false, true] {
+            let dir = std::env::temp_dir().join(format!("pill-way-in-three-ways-{moving}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+            let member = Actor::Member { member: owner };
+            let send = |name: &'static str, args: Value| {
+                let (way, by) = (hub.way.clone(), member.clone());
+                tokio::spawn(async move { way.send(by, None, name, args, vec![]).await })
+            };
+            let raised = |output: pill_proto::Output| match output {
+                pill_proto::Output::Raised { ask } => ask,
+                other => panic!("{other:?}"),
+            };
+
+            let pasted_in = raised(send("ask.raise", json!({ "title": "A key", "parts": [
+                { "id": "key", "kind": "secret", "name": "team-key", "what": "The API key", "secret_kind": "api_key" },
+                { "id": "note", "kind": "text", "question": "What is it for?" },
+            ] })).await.unwrap().expect("raised").output);
+            // Later, so its id sorts after: a batch takes the first ask, then
+            // waits for this one.
+            clock.advance(1_000);
+            send("git_account.add", json!({ "forge": "github", "login": "Ana", "sign_in": { "kind": "app", "how": "token" }, "token": "ghp_pasted0123456789" })).await.unwrap().expect("added");
+            let account = hub.record.read(|store| store.all::<pill_proto::GitAccount>()).await.unwrap().remove(0);
+            let pill_proto::GitSignIn::App { secret_ref: signs_in, .. } = account.sign_in else { panic!("{account:?}") };
+            assert!(hub.keys.hub_owns(&signs_in), "the premise: {signs_in} goes with its account");
+            let straight = |id: &str, actor: &Actor, name: &str, args: Value| {
+                let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+                let (record, envelope) = (hub.record.clone(), Envelope::new(id.to_owned(), actor.clone(), command));
+                async move { record.apply(envelope).await.expect("taken").output }
+            };
+            let pill_proto::Output::Created { row } = straight("three-thread", &member, "thread.create", json!({ "title": "Tidy up" })).await else { panic!("no thread") };
+            let worker = Actor::Thread { thread: row.id.parse().unwrap() };
+            let removes = raised(straight("three-remove", &worker, "git_account.remove", json!({ "git_account": account.id })).await);
+            assert!(asks_drop_secrets(&removes) && pasted_in.id.as_str() < removes.id.as_str(), "the premise: {removes:?}");
+
+            let paste = || send("ask.answer", json!({ "ask": pasted_in.id, "part": "key", "value": { "kind": "given", "secret": "pasted-now-0123456789" } }));
+            let batch = || {
+                send("ask.answer_many", json!({ "answers": [
+                    { "ask": pasted_in.id, "part": "note", "value": { "kind": "text", "text": "The release job" } },
+                    { "ask": removes.id, "part": removes.parts[0].id, "value": { "kind": "yes" } },
+                ] }))
+            };
+            // How many hold the first ask or wait for it, and whether it is held.
+            let of_first = || {
+                let answering = hub.way.lock(&hub.way.answering);
+                answering.get(pasted_in.id.as_str()).map_or((0, false), |one| (one.strong_count(), one.upgrade().is_some_and(|one| one.try_lock().is_err())))
+            };
+            let until = |what: &'static str, so: &dyn Fn() -> bool| {
+                let end = std::time::Instant::now() + WITHIN;
+                while !so() {
+                    assert!(std::time::Instant::now() < end, "the premise: {what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+
+            // The batch has the first ask, and is kept from the vault by the
+            // second, held here.
+            let second = hub.way.hold_asks(&serde_json::from_value(json!({ "name": "ask.answer", "args": { "ask": removes.id, "part": removes.parts[0].id, "value": { "kind": "yes" } } })).unwrap()).await;
+            let batched = batch();
+            until("the batch holds the first ask", &|| of_first() == (1, true));
+            // The secret is on its way in, waiting for the first ask.
+            let pasted = paste();
+            until("the paste waits for the first ask", &|| of_first() == (2, true));
+            // The vault is asked for whole: had at once, or queued ahead of
+            // the batch by one that holds it.
+            let (record, keys) = (hub.record.clone(), hub.keys.clone());
+            let whole = tokio::spawn(async move {
+                if moving {
+                    record.freeze(true).await;
+                    keys.closed_for_copy().await;
+                } else {
+                    drop(keys.vault_rekey.write().await);
+                }
+            });
+            until("the vault is asked for whole", &|| whole.is_finished() || hub.keys.vault_rekey.try_read().is_err());
+            drop(second);
+
+            let ended = tokio::time::timeout(WITHIN, async { (whole.await.unwrap(), batched.await.unwrap(), pasted.await.unwrap()) }).await;
+            let ((), batched, pasted) = ended.unwrap_or_else(|_| panic!("each waits for another (moving: {moving})"));
+            if moving {
+                // Neither is half done in the copy; both are taken once it is called off.
+                for refused in [batched.unwrap_err(), pasted.unwrap_err()] {
+                    assert!(crate::record::is_frozen_out(&refused), "{refused:?}");
+                }
+                assert!(hub.keys.secret("team-key").is_none() && hub.keys.secret(&signs_in).is_some());
+                hub.keys.opened_after_copy();
+                hub.record.freeze(false).await;
+                batch().await.unwrap().expect("answered");
+                paste().await.unwrap().expect("kept");
+            } else {
+                batched.expect("answered");
+                pasted.expect("kept");
+            }
+            assert_eq!(hub.keys.secret("team-key").expect("kept").0, "pasted-now-0123456789");
+            assert!(hub.keys.secret(&signs_in).is_none(), "it went with its account");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A secret staged for a yes goes as the yes is done or refused, but never
+    /// for one a move overtook: the hub left standing finishes that one, and
+    /// is given the secret in the copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yes_a_move_overtakes_keeps_the_secret_staged_for_it() {
+        const STAGED: &str = "integration-setup:ask_01JD0000000000000000000001:key";
+        let dir = std::env::temp_dir().join(format!("pill-way-in-staged-moving-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        hub.keys.put_hub_secret(STAGED, "a staged one", 1).unwrap();
+        let ask: pill_proto::AskId = "ask_01JD0000000000000000000001".parse().unwrap();
+        let after = |refused: Rejected| {
+            let after = AfterYes { id: "a-yes".into(), again: None, staged: Some(STAGED.into()), job: false, spent: false, name: "integration.profile_secret_set", alone: false };
+            hub.way.after_finishing(&ask, "p", true, after, Err(refused))
+        };
+        // Overtaken, and the copy called off by now.
+        after(crate::record::frozen_out()).await.unwrap_err();
+        assert!(hub.keys.secret(STAGED).is_some(), "it is tried again");
+        // Refused for good, as the hub is copied.
+        hub.record.freeze(true).await;
+        after(Rejected::invalid("no such profile")).await.unwrap_err();
+        assert!(hub.keys.secret(STAGED).is_some(), "the yes is not marked used either");
+        hub.record.freeze(false).await;
+        after(Rejected::invalid("no such profile")).await.unwrap_err();
+        assert!(hub.keys.secret(STAGED).is_none());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -18,7 +18,7 @@ fn node(w: &World, id: &NodeId) -> Node {
 /// A machine that said it runs `os`.
 fn machine(w: &mut World, name: &str, n: u8, os: &str) -> NodeId {
     let id: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", format!("{n:02x}").repeat(32)) })));
-    w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: None, home: None })).unwrap();
     id
 }
 

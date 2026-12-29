@@ -158,6 +158,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     update: None,
                     tool_catalogs: Vec::new(),
                     threads_dir: None,
+                    home: None,
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
@@ -263,6 +264,7 @@ impl Conn {
                 exit_code: None,
                 created_at: 1,
                 host_replies: true,
+                clipboard_read: false,
             };
             return self.send(&NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Session { session } })).await;
         }

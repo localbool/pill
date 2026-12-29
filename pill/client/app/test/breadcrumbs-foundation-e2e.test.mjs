@@ -1,12 +1,11 @@
-// What the breadcrumbs' foundation changes in the app before any header draws a trail (wiki ux/structured-breadcrumbs,
-// "Implementation", wave 1), in a real Chrome on the demo hub:
+// What the breadcrumbs stand on (wiki ux/structured-breadcrumbs, "Implementation", wave 1), in a real Chrome on the demo
+// hub; the trails themselves are breadcrumbs-browser.test.mjs's:
 // - a file open in place (in its ask, in a notice, in the Deliverable Overlay) with edits not saved yet: the browser's Back,
 //   and the app's, save them first, once, and only then leave (before, the screen went at once and what was typed a moment
 //   ago went with it); the Overlay goes with the screen it was opened on;
 // - a pick in the sidebar stands under its default parent, whatever screen it was made from;
 // - Back from a helper opened with nothing behind it goes to the thread that started it, not to the project's list;
 // - what an ask was opened under is kept over a reload, and Back and Forward are found in the command palette.
-// And no header changed: nothing draws a trail yet.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -133,7 +132,7 @@ test("live: an unsaved file open in place is saved before its screen is left; a 
       await app.until(`location.hash === ${J(`#/p/${helper.project}/t/${helper.parent.thread}`)}`, 10_000).catch(async () => assert.fail(`Back went to ${await at()}`));
     });
 
-    await t.test("an ask opened from its thread keeps it over a reload; no header draws a trail; Back is in the palette", async () => {
+    await t.test("an ask opened from its thread keeps it over a reload, its trail drawn from it; Back is in the palette", async () => {
       const w = seedDeliverables(app.hub, { proposal: false });
       const askRow = rows(app.hub, "ask").find((a) => a.id === w.ask);
       const thread = { project: w.project, screen: { kind: "thread", id: askRow.thread } };
@@ -148,7 +147,7 @@ test("live: an unsaved file open in place is saved before its screen is left; a 
       await sleep(800);
       await app.until(`typeof __pill !== "undefined" && !!document.querySelector(".akv")`, 60_000);
       assert.deepEqual(await app.run(under), [`#/p/${w.project}/t/${askRow.thread}`]);
-      assert.equal(await app.run(`document.querySelectorAll("nav.u-cr, [data-trail]").length`), 0);
+      await app.until(`[...document.querySelectorAll(".akv nav.u-cr a.u-cr-a")].at(-1)?.getAttribute("href") === ${J(`#/p/${w.project}/t/${askRow.thread}`)}`, 15_000);
       await key("k", "KeyK", 75, 4);
       await app.until(`document.activeElement?.matches(".srw .pcm input")`, 10_000);
       await app.send("Input.insertText", { text: "back" });

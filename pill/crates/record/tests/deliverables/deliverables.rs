@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{migrate_to, user_version, verify_schema, SqliteStore, CURRENT_SCHEMA_VERSION, MIGRATIONS};
+use pill_record::{migrate_to, user_version, verify_schema, RecordStore, SqliteStore, CURRENT_SCHEMA_VERSION, MIGRATIONS};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -2219,7 +2219,7 @@ fn a_thread_registers_a_file_in_its_own_folder_where_its_machine_keeps_it() {
     let actor = World::agent(&me);
     let file = |node: &NodeId, path: String| DeliverableSource::Node { node: node.clone(), place: None, path };
     let say = |w: &mut World, node: &NodeId, threads_dir: Option<&str>| {
-        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned), home: None }));
         w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir
     };
     let refused = |w: &mut World, by: &Actor, node: &NodeId, path: &str, why: &str| {
@@ -4394,4 +4394,143 @@ fn an_open_outward_draft_keeps_its_file_whenever_it_was_raised() {
 
     s.w.ok(s.human.clone(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
     assert!(!s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "nothing open names it");
+}
+
+// ------------------------------------------------------- what changed since
+
+/// What the feed is told changed among deliverables and pages after `rev`.
+fn touched(w: &World, rev: Revision) -> Vec<DeliverablesTouched> {
+    w.store.deliverables_touched(rev).unwrap()
+}
+
+/// Runs `change`, and says what it touched.
+fn touches(w: &mut World, change: impl FnOnce(&mut World)) -> Vec<DeliverablesTouched> {
+    let before = w.store.revision();
+    change(w);
+    assert!(w.store.revision() > before, "the change moved the record");
+    let found = touched(w, before);
+    assert!(touched(w, w.store.revision()).is_empty(), "nothing after it");
+    found
+}
+
+fn one(project: Option<&ProjectId>, id: &DeliverableId) -> Vec<DeliverablesTouched> {
+    vec![DeliverablesTouched { project: project.cloned(), deliverables: vec![id.clone()], pages: false, more: false }]
+}
+
+/// Everything that changes what a list of deliverables shows names the
+/// deliverable once, under its project: itself, its revisions and its notes.
+#[test]
+fn every_change_to_a_deliverable_its_revisions_or_notes_names_it_under_its_project() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let human = w.member();
+    let agent = World::agent(&w.thread(Some(&p), "Forecast agent"));
+    let mut made = None;
+    let found = touches(&mut w, |w| made = Some(register(w, Some(&p), "Q3 forecast.xlsx")));
+    let d = made.unwrap();
+    assert_eq!(found, one(Some(&p), &d), "registered");
+    let named = one(Some(&p), &d);
+    assert_eq!(touches(&mut w, |w| drop(commit(w, human.clone(), &d, 1))), named, "a revision committed");
+
+    // A proposal moves no head, and turned down it moves nothing of the
+    // deliverable itself.
+    let mut proposal = None;
+    assert_eq!(touches(&mut w, |w| proposal = Some(propose(w, agent.clone(), &d, 2))), named, "proposed");
+    let decide = |revision: DeliverableRevisionId, decision, superseded_by| Command::DeliverableResolveProposal(DeliverableResolveProposal { revision, decision, superseded_by });
+    let turned_down = proposal.take().unwrap();
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), decide(turned_down, ProposalDecision::Reject, None)))), named, "rejected");
+    let accepted = propose(&mut w, agent.clone(), &d, 3);
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), decide(accepted, ProposalDecision::Accept, None)))), named, "accepted");
+    let replaced = propose(&mut w, agent.clone(), &d, 4);
+    let head = find(&w, &d).head_revision.unwrap();
+    let merge = revision_of(&w.ok(human.clone(), Command::DeliverableCommitRevision(commit_args(&d, 5, None, Some(vec![head, replaced.clone()]))))).0;
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), decide(replaced, ProposalDecision::Supersede, Some(merge))))), named, "superseded");
+
+    let mut made = None;
+    assert_eq!(touches(&mut w, |w| made = Some(note_of(&w.ok(human.clone(), note_add(&d, DeliverableSelector::Whole, "Check this", false))))), named, "a note added");
+    let draft = made.unwrap();
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), Command::DeliverableNoteUpdate(DeliverableNoteUpdate { body: Some("Check that".into()), ..update(&draft) })))), named, "its words changed");
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), Command::DeliverableNoteDiscard(DeliverableNoteDiscard { note: draft.clone() })))), named, "discarded, though its row is gone");
+    let sent = note_of(&w.ok(human.clone(), note_add(&d, DeliverableSelector::Whole, "And this", true)));
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), Command::DeliverableNoteUpdate(DeliverableNoteUpdate { status: Some(NoteStatus::Resolved), ..update(&sent) })))), named, "resolved");
+
+    let archive = |archived| Command::DeliverableArchive(DeliverableArchive { deliverable: d.clone(), archived });
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), archive(true)))), named, "archived");
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), archive(false)))), named, "restored");
+
+    let asset = Command::DeliverableRegister(DeliverableRegister { project: Some(p.clone()), name: Some("Stem.wav".into()), media_type: Some("audio/wav".into()), source: Some(artifact()), role: Some(DeliverableRole::WorkingAsset), parent_deliverable: Some(d.clone()), ..Default::default() });
+    let asset = deliverable_of(&w.ok(human.clone(), asset)).0;
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), Command::DeliverablePromote(DeliverablePromote { deliverable: asset.clone(), name: None })))), one(Some(&p), &asset), "promoted");
+}
+
+/// Each place is told of once: outside projects first, then each project,
+/// with its pages; other work names nothing.
+#[test]
+fn what_changed_is_told_by_place_with_pages_and_other_work_names_nothing() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let q = w.project("Legal");
+    let human = w.member();
+    let before = w.store.revision();
+    w.thread(Some(&p), "Forecast agent");
+    assert!(touched(&w, before).is_empty(), "a thread is no deliverable");
+
+    let page = |project: Option<&ProjectId>| vec![DeliverablesTouched { project: project.cloned(), deliverables: Vec::new(), pages: true, more: false }];
+    let mut made = String::new();
+    assert_eq!(touches(&mut w, |w| made = page_of(w, Some(&p), None, "Brief", "markdown")), page(Some(&p)));
+    let version = Command::PageAddVersion(PageAddVersion { retention_sources: Default::default(), page: made.parse().unwrap(), content: None, blob: format!("sha256:{}", sha(8)) });
+    assert_eq!(touches(&mut w, |w| drop(w.ok(human.clone(), version))), page(Some(&p)), "a new version of it");
+    let own = w.thread(None, "Own work");
+    assert_eq!(touches(&mut w, |w| drop(page_of(w, None, Some(&own), "Note to self", "markdown"))), page(None));
+
+    let before = w.store.revision();
+    let (a, b) = (register(&mut w, Some(&p), "A.xlsx"), register(&mut w, Some(&p), "B.xlsx"));
+    commit(&mut w, human.clone(), &a, 1);
+    let home = register(&mut w, None, "Home.xlsx");
+    let legal = register(&mut w, Some(&q), "Contract.xlsx");
+    page_of(&mut w, Some(&q), None, "Other brief", "markdown");
+    let mut both = vec![a, b];
+    both.sort();
+    let mut projects = vec![
+        DeliverablesTouched { project: Some(p), deliverables: both, pages: false, more: false },
+        DeliverablesTouched { project: Some(q), deliverables: vec![legal], pages: true, more: false },
+    ];
+    projects.sort_by(|a, b| a.project.cmp(&b.project));
+    projects.insert(0, DeliverablesTouched { project: None, deliverables: vec![home], pages: false, more: false });
+    assert_eq!(touched(&w, before), projects);
+}
+
+/// A place names 64 at most; one more, and it says only that there are more,
+/// while another place still names its own.
+#[test]
+fn a_place_past_its_most_names_none_and_says_there_are_more() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let q = w.project("Legal");
+    let before = w.store.revision();
+    let mut all: Vec<DeliverableId> = (0..DELIVERABLES_TOUCHED_MOST).map(|n| register(&mut w, Some(&p), &format!("Sheet {n}.xlsx"))).collect();
+    all.sort();
+    assert_eq!(touched(&w, before), [DeliverablesTouched { project: Some(p.clone()), deliverables: all, pages: false, more: false }], "as many as it may");
+    register(&mut w, Some(&p), "One more.xlsx");
+    page_of(&mut w, Some(&p), None, "Brief", "markdown");
+    let legal = register(&mut w, Some(&q), "Contract.xlsx");
+    let found = touched(&w, before);
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(&DeliverablesTouched { project: Some(p), deliverables: Vec::new(), pages: true, more: true }), "{found:?}");
+    assert!(found.contains(&one(Some(&q), &legal)[0]), "{found:?}");
+}
+
+/// What the sync feed reads after each batch while a list is on screen walks
+/// each table's `rev` index (what changed), never a table or a temporary
+/// B-tree.
+#[test]
+fn the_deliverables_touched_read_walks_the_rev_indexes() {
+    let w = World::new();
+    let sql = pill_record::deliverables_touched_sql().replace("?1", "41");
+    let plan = w.store.explain(&sql).unwrap();
+    for table in ["r_deliverable", "r_deliverable_revision", "r_deliverable_note", "r_page"] {
+        assert!(plan.contains(&format!("{table}_rev (rev>?)")), "{table}: {plan}");
+    }
+    assert!(!plan.contains("SCAN"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }

@@ -32,6 +32,9 @@ import { SOURCE_OFFLINE, mediaErrorText } from "../asks/askMedia";
 import { IMG_HOST, INLINE_AUTO_MOST, INLINE_MOST, SVG, WIKI_ASSET_SCHEME, dropUrl, imageRef, inlineAutoMost, pictureCaption, pictureLabel, pictureType, readWikiAsset, srcOfMarker, svgUrl } from "./imageRef";
 import type { ImageRef, WikiAssetRead } from "./imageRef";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 // ------------------------------------------------------------------ attachments
 
@@ -435,21 +438,25 @@ function whyFailed(err: unknown): Exclude<Why, "none"> {
   // is read again by itself once the line is back.
   if (lineDown(err)) return "away";
   // The asks' own reading of an away source (askMedia's AWAY), not a second one.
-  return mediaErrorText(err, "image") === SOURCE_OFFLINE ? "away" : "unavailable";
+  return mediaErrorText(err, "image") === SOURCE_OFFLINE() ? "away" : "unavailable";
 }
 
 /** The tile's status token for each reason: two words at most, never a sentence. */
-const WHY_WORDS: Record<Why, string> = {
-  away: SOURCE_OFFLINE,
-  large: "Picture",
-  unavailable: "Preview unavailable",
-  none: "Preview unavailable",
-};
+const WHY_WORDS = {
+  away: "threadBoot.md.sourceOffline",
+  large: "threadBoot.md.picture",
+  unavailable: "threadBoot.md.noPreview",
+  none: "threadBoot.md.noPreview",
+} as const satisfies Record<Why, Key>;
 
 /** A Retry that fails at once stays busy at least this long, so the tap is seen to have done something. */
 const RETRY_HOLD_MS = 380;
 /** What the picture's polite status says while a tapped Retry reads it again; once that fails, the tile's status token. */
-const RETRYING = "Retrying";
+const RETRYING = "threadBoot.md.retrying";
+
+/** A picture with no name of its own: called so where its notes go, which tell it from a name; drawn in the app's language. */
+const PICTURE = "Picture";
+const drawnName = (name: string): string => (name === PICTURE ? t("threadBoot.md.picture") : name);
 
 /** A picture with a stroke through it: what the tile shows in place of the picture. */
 const PictureOff = (): JSX.Element => <Ic i="i-img-off" class="limg-err-i" />;
@@ -467,8 +474,9 @@ const PictureMark = (): JSX.Element => <Ic i="i-img" class="limg-err-i" />;
  * - `noteTo`: where notes made on it once it is opened go, when the words it is in say (an ask's answer, a page's
  *   notes, a Markdown deliverable's own notes, a thread's draft; null: only shown). Left out, a thread's reply's
  *   picture takes notes on the thread's draft where it takes messages, as it always has.
+ * - `title`: what it is called where it opens, for a file whose own name says nothing (a picture an action returned).
  */
-export function LocalImage(props: { thread: string; src: string; alt: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo }): JSX.Element {
+export function LocalImage(props: { thread: string; src: string; alt: string; title?: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo }): JSX.Element {
   const [state, setState] = createSignal<State>({ s: "wait" }, { ownedWrite: true });
   // Each Retry reads the picture again (`fresh`), the tile kept in place, busy, until the read settles.
   const [tries, setTries] = createSignal(0, { ownedWrite: true });
@@ -477,7 +485,11 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
   const [lastWhy, setLastWhy] = createSignal<Why>("none", { ownedWrite: true });
   // What the picture's polite status says to a screen reader: empty until a tapped Retry, then `Retrying`, then why it
   // failed; emptied once the picture is back. A read again by itself (a line come back) says nothing.
-  const [cue, setCue] = createSignal("", { ownedWrite: true });
+  const [cue, setCue] = createSignal<(typeof WHY_WORDS)[Why] | typeof RETRYING | "">("", { ownedWrite: true });
+  const cueSaid = () => {
+    const words = cue();
+    return words && t(words);
+  };
   /** How far the read under way has got, where it is a large one: every place that shows it follows the one read. */
   const [reading, setReading] = createSignal<Accessor<StreamProgress | null> | null>(null, { ownedWrite: true });
   const coming = () => reading()?.() ?? null;
@@ -634,7 +646,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
   /** Its subject as notes name it: the file's path or the kept picture's address, and what it is called on screen. */
   const subjectOf = (r: ImageRef) =>
     r.kind === "file"
-      ? { name: r.path, title: r.name }
+      ? { name: r.path, title: props.title || r.name }
       : r.kind === "wikiAsset"
         ? { name: `${WIKI_ASSET_SCHEME}${r.asset}`, title: caption() || label() }
         : { name: `pill-att://${r.id}`, title: label() };
@@ -679,7 +691,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
     <img
       class="limg-i"
       src={url}
-      alt={label()}
+      alt={drawnName(label())}
       decoding="async"
       draggable="false"
       onError={() => {
@@ -698,11 +710,11 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
     return s.s === "no" ? s.why : lastWhy();
   };
   /** What the tile calls it: its words or its file's name, else "Picture"; never an id, a path or an error. */
-  const tileName = () => caption() || name() || "Picture";
+  const tileName = () => caption() || name() || t("threadBoot.md.picture");
   /** Why, in a word or two; one not read by itself, what it is and how large. */
   const status = () => {
     const s = state();
-    return why() === "large" && s.s === "no" && s.size ? sizeWords(s.size) : WHY_WORDS[why()];
+    return why() === "large" && s.s === "no" && s.size ? sizeWords(s.size) : t(WHY_WORDS[why()]);
   };
   /**
    * Reads the picture again past the cache, the tile kept in place, busy. `tap`: a person's Retry, whose hold starts now
@@ -724,7 +736,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
   };
   /** A tile in place of a picture that could not be shown: its name, why in a word or two, and what can be done. */
   const tile = () => (
-    <span ref={tileEl} class="limg-err" data-note-base={noteLabel()} role="group" aria-label={`${tileName()}, ${status()}`} data-why={why()} aria-busy={retrying() ? "true" : undefined}>
+    <span ref={tileEl} class="limg-err" data-note-base={noteLabel()} role="group" aria-label={t("threadBoot.md.nameStatus", { name: tileName(), status: status() })} data-why={why()} aria-busy={retrying() ? "true" : undefined}>
       <Show when={why() === "large"} fallback={<PictureOff />}>
         <PictureMark />
       </Show>
@@ -748,7 +760,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
                 else if (r?.kind === "att") openWhole(r);
               }}
             >
-              Open
+              {t("threadBoot.md.open")}
             </button>
           </Show>
           <Show when={why() !== "large"}>
@@ -762,7 +774,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
               retry();
             }}
           >
-            Retry
+            {t("threadBoot.md.retry")}
           </button>
           </Show>
         </span>
@@ -798,7 +810,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
                   ref={openEl}
                   type="button"
                   class="limg-b"
-                  aria-label={`Open ${label()}`}
+                  aria-label={t("threadBoot.md.openNamed", { name: drawnName(label()) })}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -815,8 +827,8 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
         <Match when={state().s === "wait" && draws() && !retrying()}>
           <span class="limg-w" data-note-base={noteLabel()}>
             {/* The picture to come; its bar beside it, never inside it: what a picture holds is not read. */}
-            <span class="limg-w-p" role="img" aria-busy="true" aria-label={label()} />
-            <Show when={coming()}>{(p) => <StreamProgressBar class="limg-w-bar" progress={p()} label={label()} compact />}</Show>
+            <span class="limg-w-p" role="img" aria-busy="true" aria-label={drawnName(label())} />
+            <Show when={coming()}>{(p) => <StreamProgressBar class="limg-w-bar" progress={p()} label={drawnName(label())} compact />}</Show>
           </span>
         </Match>
         <Match when={!props.linked && ref()?.kind === "file" && !(ref() as Extract<ImageRef, { kind: "file" }>).picture && (ref() as Extract<ImageRef, { kind: "file" }>)}>
@@ -836,11 +848,11 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
         </Match>
         <Match when={!props.linked && !!ref()}>{tile()}</Match>
         <Match when={ref()?.kind === "file" && !(ref() as Extract<ImageRef, { kind: "file" }>).picture}>
-          <span class="limg-x">{label()}</span>
+          <span class="limg-x">{drawnName(label())}</span>
         </Match>
         <Match when={!!ref()}>
           {/* Inside a link: only words, no button of its own (the link's tap is the link's). */}
-          <span class="limg-x limg-xl" data-note-base={noteLabel()} role="img" aria-label={`${tileName()}, ${status()}`}>
+          <span class="limg-x limg-xl" data-note-base={noteLabel()} role="img" aria-label={t("threadBoot.md.nameStatus", { name: tileName(), status: status() })}>
             <PictureOff />
             <span class="limg-err-n">{tileName()}</span>
             <span class="limg-err-s">{status()}</span>
@@ -852,7 +864,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
           words already said) as the tile and the picture take each other's place. None inside a link: no Retry there. */}
       <Show when={!props.linked}>
         <span class="limg-sr" role="status" aria-live="polite">
-          {cue()}
+          {cueSaid()}
         </span>
       </Show>
     </>

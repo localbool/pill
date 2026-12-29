@@ -65,8 +65,8 @@ fn yubikey_root() -> Root {
         root_version: 1,
         threshold: 1,
         keys: vec![
-            RootKey { id: "yubikey-primary".into(), key: sk(&test::primary(), "ssh:pill-release").to_openssh(), require_uv: true },
-            RootKey { id: "yubikey-backup".into(), key: sk(&test::backup(), "ssh:pill-release").to_openssh(), require_uv: true },
+            RootKey { id: "yubikey-primary".into(), key: sk(&test::primary(), "ssh:pill-release").to_openssh(), require_uv: true, device: None },
+            RootKey { id: "yubikey-backup".into(), key: sk(&test::backup(), "ssh:pill-release").to_openssh(), require_uv: true, device: None },
         ],
         revoked: vec![],
         test: false,

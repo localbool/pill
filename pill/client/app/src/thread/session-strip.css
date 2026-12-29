@@ -22,8 +22,10 @@
 .ssp-at{flex:none}
 .ssp-acts{display:flex;flex-wrap:wrap;gap:8px}
 
-/* The filmstrip: newest last, one row a frame, the selected one on the control's tone. */
-.ssp-film{display:grid;align-content:start;gap:4px;flex:1 1 auto;min-height:0;margin:0;padding:0;overflow-y:auto;list-style:none}
+/* The filmstrip: newest last, one row a frame, the selected one on the control's tone. Each as tall as what it says: with
+   more of them than the strip has room for, `auto` rows gave way to their `min-height`, 8px short of their two lines under
+   a mouse, and the newest, at the strip's end, was cut. */
+.ssp-film{display:grid;grid-auto-rows:max-content;align-content:start;gap:4px;flex:1 1 auto;min-height:0;margin:0;padding:0;overflow-y:auto;list-style:none}
 .ssp-f{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:var(--u-tap,32px);padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer}
 .ssp-f:hover{background:var(--u-control,var(--control))}
 .ssp-f[aria-selected="true"]{background:var(--u-control,var(--control))}
@@ -42,3 +44,21 @@
 .ssp-big-pic{position:relative;flex:1 1 auto;min-height:0;border-radius:8px;background:var(--u-surf,var(--ground))}
 
 @media (pointer:coarse){.ssp-f{min-height:var(--u-tap,44px)}.ssp .btn,.ssp-big .btn{height:auto;min-height:var(--u-tap,44px)}.ssp .ib,.ssp-big .ib{width:var(--u-tap,44px);height:var(--u-tap,44px)}}
+/* Windows' High Contrast drops what lifts the panel and paints it as the thread behind it: from a phone's foot it has a
+   line round it, open there, as Find's linked results have (search/search.css). So has the enlarged frame, its 1px taken
+   from the padding. The frame shown is the system's selection, all its row says in that ink. */
+@media (forced-colors:active){
+  .th>.lnp.ssp[data-mode="sheet"]{box-sizing:border-box;border:1px solid CanvasText;border-bottom:0}
+  .th>.ssp-big{padding:11px 15px;border:1px solid CanvasText}
+  /* Its list's scroll bar as theirs, a solid 4px, in the room the panel leaves past the rows: over them it stood on the
+     shown one's fill. The rows are as wide as they were, and the bar well clear of the panel's edge. */
+  @supports selector(::-webkit-scrollbar){
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film{margin-inline-end:-11px;padding-inline-end:3px;scrollbar-gutter:stable;scrollbar-color:auto;forced-color-adjust:none}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film>:not([aria-selected="true"]){forced-color-adjust:auto}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar{width:8px}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar-button{display:none}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar-track{background:none}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:CanvasText content-box}
+  }
+  .ssp-f[aria-selected="true"]{--text:HighlightText;--text-2:HighlightText;--u-text:HighlightText;--u-text-2:HighlightText;--control:Highlight;--u-control:Highlight;--ground:Canvas;--u-surf:Canvas;forced-color-adjust:none;background:Highlight;color:HighlightText}
+}

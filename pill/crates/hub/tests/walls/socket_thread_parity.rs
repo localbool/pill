@@ -107,7 +107,7 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     for id in [&tracker, &ledger] {
         let refused = worker.ask(json!({ "do": "command", "name": "connection.test", "args": { "connection": id } }));
         assert_eq!(refused["ok"], false, "{refused}");
-        assert!(refused["error"].as_str().unwrap().contains("`connection_test` is not one of this thread's tools"), "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("`connection_test` is a Hive-only tool: finish your task"), "{refused}");
         assert!(!refused.to_string().contains("Private ledger"), "{refused}");
     }
     assert_eq!(connection(&mut member, &tracker), before, "a worker put the tracker in test");
@@ -115,10 +115,10 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     // offered.
     let refused = worker.ask(json!({ "do": "command", "name": "project.rename", "args": { "project": launch, "name": "Renamed" } }));
     assert_eq!(refused["ok"], false, "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("is not one of this thread's tools"), "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("`project_rename` is a Hive-only tool: finish your task"), "{refused}");
     let refused = worker.ask(json!({ "do": "read", "name": "hub.status", "args": {} }));
     assert_eq!(refused["ok"], false, "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("`hub_status` is not one of this thread's tools"), "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("`hub_status` is a Hive-only tool: finish your task"), "{refused}");
     // A read's name sent as a command, or a command's as a read, is not a tool.
     assert_eq!(worker.ask(json!({ "do": "command", "name": "record.rows", "args": { "collection": "projects" } }))["ok"], false);
     assert_eq!(worker.ask(json!({ "do": "read", "name": "board.post", "args": {} }))["ok"], false);
@@ -168,6 +168,15 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     assert_eq!(refused["ok"], false, "on a thread alone: {refused}");
     let raised = hub_seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "thread": worker_id, "title": "Pay Example Shop", "parts": [spend.clone()], "blocking": false } }));
     assert_eq!(raised["ok"], true, "{raised}");
+    // Nor beside it an item to unlock, of a kind it says or none: that is
+    // checked and stamped on the way in, which this seat goes past.
+    for kind in [json!({ "secret_kind": "api_key" }), json!({})] {
+        let mut unlock = json!({ "id": "u", "kind": "vault_unlock", "secret": "GH_LOGIN", "action": "secret_env", "reason": "Sign in" });
+        unlock.as_object_mut().unwrap().extend(kind.as_object().unwrap().clone());
+        let refused = hub_seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "thread": worker_id, "title": "Pay Example Shop", "parts": [spend.clone(), unlock], "blocking": false } }));
+        assert_eq!(refused["rejected"]["why"], "not_allowed", "{refused}");
+        assert!(refused.to_string().contains("never raises a `vault_unlock` part"), "{refused}");
+    }
     // The same ask from the thread's own seat names a request it may not.
     let refused = seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "title": "Pay", "context": "A payment for the shop's order; yes pays it, no stops it.", "parts": [spend] } }));
     assert_eq!(refused["ok"], false, "{refused}");

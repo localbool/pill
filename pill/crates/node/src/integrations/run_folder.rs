@@ -106,11 +106,12 @@ pub(super) fn host_kubeconfig(run: &IntegrationRunSpec, host: impl Fn(&str) -> O
     // Full paths alone: the node was started in one folder, the run in
     // another.
     let said: Vec<PathBuf> = host(KUBECONFIG).map(|said| std::env::split_paths(&said).filter(|path| path.is_absolute()).collect()).unwrap_or_default();
-    let own = || host(ISOLATED_HOME.0).map(PathBuf::from).filter(|home| home.is_absolute()).map(|home| home.join(".kube").join("config"));
+    // Windows sets no `HOME`: the person's is `USERPROFILE` there.
+    let own = || host(ISOLATED_HOME.0).filter(|home| !home.is_empty()).or_else(|| if cfg!(windows) { host("USERPROFILE") } else { None }).map(PathBuf::from).filter(|home| home.is_absolute()).map(|home| home.join(".kube").join("config"));
     let paths = if said.is_empty() { own().into_iter().collect() } else { said };
     let joined = std::env::join_paths(paths).ok().and_then(|joined| joined.into_string().ok()).filter(|joined| !joined.is_empty());
     // No home at all: an empty configuration, never the profile's.
-    Some(joined.unwrap_or_else(|| "/dev/null".to_owned()))
+    Some(joined.unwrap_or_else(|| if cfg!(windows) { "NUL" } else { "/dev/null" }.to_owned()))
 }
 
 #[cfg(all(test, unix))]

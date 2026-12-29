@@ -322,7 +322,7 @@ const film = {
     await s.take(() => s.press(button("/^Compare/")), 900);
     await wait(500);
     await s.hold(400);
-    await s.take(() => s.press(button("/^Back/")), 900);
+    await s.take(() => s.press(`[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1)`), 900);
     await wait(500);
     await s.hold(800);
     s.develop(`3-panel-full-compare-${s.device}-${s.theme}`);

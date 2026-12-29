@@ -24,8 +24,8 @@
 // slugs, scope_reason, confinement }. `scope` is `none` (a skip), `full` (every visible
 // built-in) or `manifests`: every change is inside the folders of built-ins
 // that are still here and offered, or changes none of them (INERT), so the
-// matrix need try only those and the ones that sign in with them, or that they
-// sign in with (`slugs`). Anything else is `full`: shared
+// matrix need try only those and the ones that sign in with them, that they
+// sign in with, or that share their sheet (`slugs`: Dia, under Your Browser). Anything else is `full`: shared
 // code beside a manifest, a file at the manifests' root, a built-in removed,
 // renamed, held back or unknown, a path that cannot be read plainly, --force
 // and --force-full. `confinement` lists the changed files that confine a run on the
@@ -36,7 +36,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { heldBack, trackOf } from "./catalog.mjs";
+import { heldBack, trackOf, unifiedUnder } from "./catalog.mjs";
 
 /** The built-ins' manifests in this checkout, the ones the matrix would run. */
 const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
@@ -113,11 +113,12 @@ function requiredIn(o, out = []) {
 
 /**
  * The built-ins here as a change is scoped by: `{ visible, beside }`, `beside` each one's neighbours: those it signs in
- * with (`requires_integrations`) and those that sign in with it (whose setup installs it, and which its own page
- * names). Throws where any manifest cannot be read, or names one that is not here: then nothing says what a change
- * reaches.
+ * with (`requires_integrations`), those that sign in with it (whose setup installs it, and which its own page names),
+ * and those the app shows under its entry, or it under theirs (`under`, child id to parent id: one page and one sheet,
+ * drawn from both manifests). Throws where any manifest cannot be read, or one names another that is not here: then
+ * nothing says what a change reaches.
  */
-export function builtInCatalog(dir = PLUGINS, held = heldBack()) {
+export function builtInCatalog(dir = PLUGINS, held = heldBack(), under = unifiedUnder()) {
   const slugOf = new Map();
   const needs = new Map();
   for (const slug of readdirSync(dir)) {
@@ -141,6 +142,13 @@ export function builtInCatalog(dir = PLUGINS, held = heldBack()) {
       beside.get(slug).add(other);
       beside.get(other).add(slug);
     }
+  }
+  for (const [child, parent] of Object.entries(under)) {
+    // A folder of other manifests than the app's own has neither.
+    if (!beside.has(child) && !beside.has(parent)) continue;
+    for (const id of [child, parent]) if (!beside.has(id)) throw new Error(`${child} is shown under ${parent}, and ${id} is not here`);
+    beside.get(child).add(parent);
+    beside.get(parent).add(child);
   }
   return { visible: visibleBuiltIns(dir, held), beside };
 }
@@ -206,7 +214,7 @@ export function scopeOf(paths, catalog = null) {
   // A Set grown while it is walked: each neighbour's own neighbours too.
   for (const slug of reached) for (const next of beside.get(slug) ?? []) reached.add(next);
   const tried = [...reached].filter((slug) => visible.has(slug)).sort();
-  return { scope: "manifests", slugs: tried, scope_reason: `only ${changed} built-in folder(s) changed${tried.length > changed ? `, and ${tried.length - changed} more sign in with one or are signed in with` : ""}` };
+  return { scope: "manifests", slugs: tried, scope_reason: `only ${changed} built-in folder(s) changed${tried.length > changed ? `, and ${tried.length - changed} more sign in with one, are signed in with or share its sheet` : ""}` };
 }
 
 /**

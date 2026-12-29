@@ -33,7 +33,7 @@ fn provider_named(w: &World, name: &str) -> SandboxProviderId {
 }
 
 fn in_sandbox(thread: &ThreadId, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
 }
 
 fn kept_for(ttl: u32) -> JobSandbox {
@@ -117,6 +117,34 @@ fn a_sandbox_kept_for_a_bounded_time_on_a_provider_that_ends_it_is_kept_unasked(
     // sandboxes: asked, so a failover never keeps one unbounded.
     custom(&mut w, true);
     assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(7_200)))), "asked");
+}
+
+/// Background snapshots turned off never change whether a kept sandbox is
+/// asked, and the ask says so, under what becomes of the sandbox, only
+/// where the job turned them off on one it keeps.
+#[test]
+fn snapshots_off_change_no_asking_and_are_said_of_a_kept_sandbox_alone() {
+    const OFF: &str = "Background snapshots off (stopping erases the sandbox)";
+    let mut w = World::new();
+    boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let off = |sandbox: JobSandbox| JobSandbox { snapshots: Some(false), ..sandbox };
+    let ran = ran_job(&mut w, &hive, &hive, off(kept_for(7_200)));
+    assert_eq!(ran.sandbox.and_then(|sandbox| sandbox.snapshots), Some(false), "kept for the hub to make it so");
+    let unbounded = JobSandbox { keep: true, ..JobSandbox::default() };
+    for (sandbox, said) in [(unbounded.clone(), false), (off(unbounded.clone()), true), (JobSandbox { snapshots: Some(true), ..unbounded }, false)] {
+        let applied = w.ok(World::agent(&hive), in_sandbox(&hive, sandbox.clone()));
+        let words = asked_words(&raised_ask(&applied));
+        assert_eq!(words.lines().any(|line| line == OFF), said, "{sandbox:?}: {words}");
+    }
+    // One destroyed with its job goes without them anyway: nothing to say.
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let t = w.thread(None, "Build");
+    let words = |w: &mut World, sandbox: JobSandbox| asked_words(&raised_ask(&w.ok(World::agent(&t), in_sandbox(&t, sandbox))));
+    let once = words(&mut w, off(JobSandbox::default()));
+    assert!(!once.contains("snapshots") && once.contains("Destroys the sandbox afterwards"), "{once}");
+    let kept = words(&mut w, off(kept_for(5_400)));
+    assert!(kept.contains(&format!("Keeps the sandbox afterwards, for up to 90 minutes from when it is made\n{OFF}\nStops after ")), "{kept}");
 }
 
 /// Narrows who may use `provider` to the work of `project` alone.
@@ -399,7 +427,7 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
     let pull = |to: &str| JobSandbox { folder: Some("/srv/data/app".into()), pull: Some(JobPull { paths: vec!["stills".into()], to: Some(to.into()) }), ..JobSandbox::default() };
     let own = format!("{threads}/{t}");
     assert_eq!(tried(&mut w, &t, pull(&own)), "asked", "nothing said yet");
-    let say = |w: &mut World, threads_dir: Option<&str>| w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+    let say = |w: &mut World, threads_dir: Option<&str>| w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned), home: None }));
     say(&mut w, Some(threads)).unwrap();
     for to in [own.clone(), format!("{own}/out")] {
         assert_eq!(tried(&mut w, &t, pull(&to)), "ran", "{to}");
@@ -453,7 +481,7 @@ fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_
             create.paths = paths.to_vec();
             Command::ThreadCreate(create)
         };
-        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None }));
         for folder in &beside {
             assert_eq!(tried(&mut w, &t, sends(folder)), "asked", "{folder}");
             match w.refused(World::agent(&t), starts(std::slice::from_ref(folder))) {
@@ -470,7 +498,7 @@ fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_
         let child: ThreadId = made(&w.ok(World::agent(&t), starts(std::slice::from_ref(&given))));
         assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().paths, vec![given]);
         // A machine that no longer says holds none back by it.
-        w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: String::new(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
+        w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: String::new(), sandbox: None, capacity: None, threads_dir: None, home: None })).unwrap();
         assert_eq!(w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir, None);
     }
 }
@@ -1180,7 +1208,7 @@ fn a_pulls_reason_names_the_threads_own_folder_where_its_machine_keeps_it() {
     create.place = Some(w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id);
     let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
     let threads = "/var/lib/pill-hub/local-node/data/threads";
-    w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None })).unwrap();
     let said = why(&mut w, &t, pulls(None, Some("/srv/out")));
     assert!(said.contains(&format!("pass `pull.to: \"{threads}/{t}\"`")) && !said.contains("~/.pill"), "{said}");
     assert_eq!(tried(&mut w, &t, pulls(None, Some(&format!("{threads}/{t}")))), "ran", "as it was told");
@@ -1248,7 +1276,7 @@ fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
     w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
     assert_eq!(why(&mut w, &worker, JobSandbox::default()), "this thread's approval policy requires asking before running sandbox jobs");
     // A job in no sandbox says its own reason.
-    let plain = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
     let applied = w.ok(World::agent(&worker), plain);
     assert_eq!(why_asked(&applied), "approvals for this thread ask before running commands");
 }

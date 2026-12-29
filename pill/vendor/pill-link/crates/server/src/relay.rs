@@ -157,6 +157,9 @@ pub(crate) struct HubHandle {
     pub card_budget: Arc<Semaphore>,
     /// Cards open to this hub now.
     pub cards_open: AtomicUsize,
+    /// The windows of the downloads among them, added up
+    /// ([`crate::download::WindowShare`]).
+    pub download_windows: AtomicUsize,
 }
 
 /// Why a stream could not be opened.
@@ -209,6 +212,7 @@ impl HubHandle {
             downloads: AtomicBool::new(false),
             card_budget: Arc::new(Semaphore::new(max_card_buffer)),
             cards_open: AtomicUsize::new(0),
+            download_windows: AtomicUsize::new(0),
         });
         (handle, rx)
     }

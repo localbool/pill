@@ -93,11 +93,11 @@ final class MainViewController: CAPBridgeViewController {
         super.buildMenu(with: builder)
         guard builder.system == .context else { return }
         if selectionActions.cite {
-            let cite = UICommand(title: "Cite", action: #selector(handleSelectionCite(_:)))
+            let cite = UICommand(title: NSLocalizedString("Cite", comment: "Quotes the selected words"), action: #selector(handleSelectionCite(_:)))
             builder.insertChild(UIMenu(identifier: Self.citeMenu, options: .displayInline, children: [cite]), atStartOfMenu: .standardEdit)
         }
         if selectionActions.vocab {
-            let vocab = UICommand(title: "Add to vocabulary", action: #selector(handleSelectionVocab(_:)))
+            let vocab = UICommand(title: NSLocalizedString("Add to vocabulary", comment: "Teaches dictation the selected words"), action: #selector(handleSelectionVocab(_:)))
             builder.insertSibling(UIMenu(identifier: Self.vocabMenu, options: .displayInline, children: [vocab]), afterMenu: .standardEdit)
         }
     }
@@ -121,9 +121,14 @@ final class MainViewController: CAPBridgeViewController {
     // `MainViewController.parent` is still SwiftUI's `UIHostingController`, crashing UIKit with
     // `UIViewControllerHierarchyInconsistency`. Disabling Element Fullscreen matches iPhone Safari/PWA so Video.js 10 uses
     // native `AVPlayerViewController` fullscreen (`video.webkitSetPresentationMode("fullscreen")`) without detaching `webView`.
+    //
+    // A cloud simulator's or browser's live stream plays in its own frame, in place and with no tap first: both are set
+    // here, never left to what Capacitor happens to give.
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.preferences.isElementFullscreenEnabled = false
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
         return config
     }
 
@@ -188,11 +193,12 @@ final class MainViewController: CAPBridgeViewController {
     }
 
     /// Puts `BridgeMessageGuard` in front of Capacitor's "bridge" script message handler. WebKit hands that handler
-    /// messages from every frame, and Capacitor (pinned at 9.1.1) checks neither the frame nor its origin, so a sandboxed
-    /// `HtmlView` iframe could otherwise call `PillNative`. Capacitor registers the handler on its delegation handler's
-    /// content controller (the web view's own) when it creates it; this swaps it for the guard, which passes on only
-    /// main-frame messages from the app's origin. Should Capacitor's handler ever not be found, the bridge is left with
-    /// no handler at all: closed, never open.
+    /// messages from every frame, and before 9.2.0 Capacitor checked neither the frame nor its origin
+    /// (GHSA-7h4g-wwcm-g79w), so a sandboxed `HtmlView` iframe could call `PillNative`. Capacitor now checks both itself;
+    /// this stays as a second lock that takes no `allowNavigation` host and does not rest on the release pinned.
+    /// Capacitor registers the handler on its delegation handler's content controller (the web view's own) when it
+    /// creates it; this swaps it for the guard, which passes on only main-frame messages from the app's origin. Should
+    /// Capacitor's handler ever not be found, the bridge is left with no handler at all: closed, never open.
     private func guardBridgeMessages() {
         let name = BridgeFrameGuard.handlerName
         guard let capacitor = bridge as? CapacitorBridge else {

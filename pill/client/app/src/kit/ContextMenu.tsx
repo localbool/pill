@@ -10,6 +10,7 @@
 import { For, Show, createEffect, createSignal, onSettled, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { onAddressChange } from "./frame";
 import { leave } from "./motion";
 import { yieldToMenu } from "./Toast";
@@ -215,7 +216,7 @@ function Layer(props: { seq: number }): JSX.Element {
     const d = drill();
     if (d === null) return m.lines;
     const parent = asItem(m.lines[d]);
-    return [{ id: BACK, label: parent?.label ?? "Back", icon: "i-back" }, "-", ...(parent?.sub ?? [])];
+    return [{ id: BACK, label: parent?.label ?? t("common.back"), icon: "i-back" }, "-", ...(parent?.sub ?? [])];
   };
   const subLines = (): CtxLine[] => asItem(m.lines[sub() ?? -1])?.sub ?? [];
 

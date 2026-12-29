@@ -9,6 +9,8 @@
 
 import type { Place } from "../route";
 import type { InboxCounts } from "../shell/inbox";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
 
@@ -60,14 +62,14 @@ export interface InboxScope {
 
 type ProjectLike = { id?: unknown; name?: unknown; icon?: unknown; state?: unknown };
 
-const nameOf = (p: ProjectLike) => str(p.name) || "Project";
+const nameOf = (p: ProjectLike) => str(p.name) || t("inbox.w.project");
 
 /** The scopes offered, narrowed by a search (any part of a name, All's and Home's too). Archived projects are never listed. */
 export function inboxScope(projects: ReadonlyArray<ProjectLike>, counts: InboxCounts, query = ""): InboxScope {
   const q = query.trim().toLowerCase();
   const hit = (name: string) => !q || name.toLowerCase().includes(q);
-  const all: ScopeOption | null = hit("All") ? { id: null, name: "All", asks: counts.total } : null;
-  const home: ScopeOption | null = hit("Home") ? { id: HOME_SCOPE, name: "Home", asks: counts.by.get("") ?? 0 } : null;
+  const all: ScopeOption | null = hit(t("inbox.all")) ? { id: null, name: t("inbox.all"), asks: counts.total } : null;
+  const home: ScopeOption | null = hit(t("inbox.home")) ? { id: HOME_SCOPE, name: t("inbox.home"), asks: counts.by.get("") ?? 0 } : null;
   const open = projects
     .filter((p) => str(p.state) !== "archived" && str(p.id))
     .map((p, index) => ({ index, o: { id: str(p.id), name: nameOf(p), icon: p.icon, asks: counts.by.get(str(p.id)) ?? 0 } as ScopeOption }))
@@ -85,11 +87,11 @@ export function inboxScope(projects: ReadonlyArray<ProjectLike>, counts: InboxCo
  * Inbox reached by its address still says whose it is). A project the device does not hold yet reads as "Project".
  */
 export function scopeHere(projects: ReadonlyArray<ProjectLike>, counts: InboxCounts, id: string | null): ScopeOption {
-  if (!id) return { id: null, name: "All", asks: counts.total };
-  if (isHomeScope(id)) return { id, name: "Home", asks: counts.by.get("") ?? 0 };
+  if (!id) return { id: null, name: t("inbox.all"), asks: counts.total };
+  if (isHomeScope(id)) return { id, name: t("inbox.home"), asks: counts.by.get("") ?? 0 };
   const p = projects.find((x) => str(x.id) === id);
-  return { id, name: p ? nameOf(p) : "Project", icon: p?.icon, asks: counts.by.get(id) ?? 0 };
+  return { id, name: p ? nameOf(p) : t("inbox.w.project"), icon: p?.icon, asks: counts.by.get(id) ?? 0 };
 }
 
 /** What a screen reader hears after a scope's name: its asks, as a count. */
-export const asksSaid = (n: number) => (n === 1 ? ", 1 ask" : `, ${n} asks`);
+export const asksSaid = (n: number) => (n === 1 ? t("inbox.scope.ask1") : t("inbox.scope.asks", { n }));

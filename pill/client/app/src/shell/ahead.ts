@@ -4,6 +4,7 @@
 // come one after another, the page let go between two, never while the member is typing or pressing, and in the app not
 // before its launch is over. What the member reaches for sooner is fetched then, by itself (`wakeOn`).
 
+import { isImeComposing } from "../kit/ime";
 import { LINK_ZONE, NATIVE_ZONE, findTarget, mayHijack } from "../kit/contextMenuTargets";
 
 /** A part from a chunk of its own (`kit/later.tsx`). */
@@ -131,7 +132,7 @@ export function wakeOn(doc: Document, a: Pick<Ahead, "rush" | "busy">, parts: { 
     presses++;
     if (on(e)?.closest(COMPOSER)) {
       // Sent: a new thread opens on its pane.
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) void ask(parts.thread);
+      if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) void ask(parts.thread);
       return;
     }
     // Tab, an arrow, Enter: walking the page. A letter or a modifier alone is not.

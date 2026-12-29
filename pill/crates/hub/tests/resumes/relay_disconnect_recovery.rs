@@ -43,7 +43,7 @@ const LIMIT_429: &str = "429 Too Many Requests: rate limit reached";
 const HELD_LONG: &[(&str, &str)] = &[("PILL_HUB_RETRY_MS", "60000"), ("PILL_HUB_RETRY_LEAST_MS", "60000"), ("PILL_HUB_LIMIT_WATCH_MS", "60000")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -86,8 +86,9 @@ async fn shown(node: &mut StandIn, thread: &ThreadId, seq: u64, end: TurnMark) {
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 1)).await;
 }
 
+/// Told to carry on after Pill's own relay was away, blaming no provider.
 fn carries_on(turn: &StartTurn) -> bool {
-    turn.message.text.contains("passing error") && turn.message.text.contains("Carry on")
+    turn.message.text.contains("Pill's gateway relay was briefly unavailable") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
 }
 
 fn at_rest(client: &mut Client, thread: &str) -> serde_json::Value {
@@ -222,7 +223,7 @@ async fn a_repeated_529_is_held_and_tried_again_but_never_watched() {
     assert_eq!(client.thread(&thread).0["state"], "running", "held");
     let again = a_turn(&mut node).await;
     assert_eq!(again.thread, tid);
-    assert!(!carries_on(&again), "held and tried again, not run again as a passing fault: {:?}", again.message.text);
+    assert!(!carries_on(&again) && !again.message.text.contains("passing error"), "held and tried again, not run again as a passing fault: {:?}", again.message.text);
     node.applied(&again.id).await;
     shown(&mut node, &tid, 3, ended(TurnOutcome::Completed)).await;
     let row = at_rest(&mut client, &thread);

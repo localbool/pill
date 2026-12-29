@@ -256,10 +256,10 @@ test("the New thread model picker hides what is off: no Off word, no off model e
       const end = Date.now() + 15_000;
       for (;;) {
         await openPicker(app, chipOf(".comp"));
-        const has = await app.run(`!!document.querySelector('${MP} .u-mp-view[aria-label=Codex]')`);
+        const has = await app.run(`!!document.querySelector('${MP} .u-mp-view[aria-label=ChatGPT]')`);
         await closePicker(app);
         if (has === want) return;
-        if (Date.now() > end) throw new Error(`Codex ${want ? "never offered" : "still offered"}`);
+        if (Date.now() > end) throw new Error(`ChatGPT ${want ? "never offered" : "still offered"}`);
         await new Promise((r) => setTimeout(r, 300));
       }
     };
@@ -271,8 +271,8 @@ test("the New thread model picker hides what is off: no Off word, no off model e
     assert.ok(shown.includes("Sonnet 5.5"), J(every));
     assert.ok(!shown.includes("Opus 5.5"), J(every));
     assert.ok(!shown.some((n) => n.startsWith("GPT")), J(every));
-    assert.ok(!every.some(([, h]) => h === "Codex"), `no Codex row: ${J(every)}`);
-    assert.equal(await app.run(`!!document.querySelector('${MP} .u-mp-view[aria-label=Codex]')`), false, "no Codex in the strip");
+    assert.ok(!every.some(([, h]) => h === "ChatGPT"), `no ChatGPT row: ${J(every)}`);
+    assert.equal(await app.run(`!!document.querySelector('${MP} .u-mp-view[aria-label=ChatGPT]')`), false, "no ChatGPT in the strip");
     assert.doesNotMatch(await app.run(`document.querySelector('${MP}').innerText`), /\bOff\b/);
 
     step("searching for the off model finds nothing; searching for one that runs finds it");

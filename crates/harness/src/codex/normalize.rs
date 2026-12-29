@@ -193,8 +193,8 @@ pub(crate) fn codex_error_text(error: &Value, limits: Option<&Value>) -> String 
                 .or_else(|| is_gateway_token_refusal(&message).then_some(message))
                 .unwrap_or_else(|| SIGNED_OUT_MESSAGE.to_owned());
         }
-        (Some("usageLimitExceeded"), _) => Some("Codex usage limit reached"),
-        (Some("rateLimitExceeded"), _) | (_, Some(429)) => Some("Codex rate limit reached"),
+        (Some("usageLimitExceeded"), _) => Some("Usage limit reached"),
+        (Some("rateLimitExceeded"), _) | (_, Some(429)) => Some("Rate limit reached"),
         _ => None,
     };
     let text = details.map(str::to_owned).unwrap_or_else(|| {
@@ -394,7 +394,7 @@ pub(crate) fn settle_turn_error(
         }
         Some(error) => (Some(error), None),
         None if failed => (
-            Some(held.unwrap_or_else(|| "Codex turn failed".to_owned())),
+            Some(held.unwrap_or_else(|| "No reason given".to_owned())),
             None,
         ),
         None => (None, held),
@@ -2169,7 +2169,7 @@ mod tests {
             &json!({"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}),
             Some(&limits),
         );
-        assert_eq!(limited, "Codex usage limit reached — it resets in 2h 14m.");
+        assert_eq!(limited, "Usage limit reached — it resets in 2h 14m.");
         assert_eq!(
             provider_problem(&limited),
             Some(ProviderProblem::LimitReached)
@@ -2180,7 +2180,7 @@ mod tests {
                 &json!({"message": "Slow down", "codexErrorInfo": "rateLimitExceeded"}),
                 None
             ),
-            "Codex rate limit reached. Slow down"
+            "Rate limit reached. Slow down"
         );
         // Retries exhausted on a 429 are a rate limit too.
         assert!(
@@ -2188,7 +2188,7 @@ mod tests {
                 &json!({"message": "exceeded retry limit", "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}}),
                 None
             )
-            .starts_with("Codex rate limit reached")
+            .starts_with("Rate limit reached")
         );
         // Prose alone never classifies: a 500 that mentions limits stays as is.
         assert_eq!(
@@ -2386,8 +2386,8 @@ mod tests {
             SIGNED_OUT_MESSAGE
         );
         assert_eq!(
-            prefer_gateway_refusal("Codex rate limit reached.".into(), Some(WORDS.into())),
-            "Codex rate limit reached."
+            prefer_gateway_refusal("Rate limit reached.".into(), Some(WORDS.into())),
+            "Rate limit reached."
         );
         // A turn.error carrying its own words keeps them.
         let worded = json!({"turn": {"id": "t", "status": "failed", "error": {"message": WORDS, "codexErrorInfo": "unauthorized"}}});
@@ -2456,7 +2456,7 @@ mod tests {
     #[test]
     fn a_bare_final_error_gives_way_to_the_routers_words() {
         let said = format!("unexpected status 502 Bad Gateway: {ROUTER_EMPTY}");
-        for bare in ["exceeded retry limit, last status: 502 Bad Gateway", "502 Bad Gateway", "Codex turn failed"] {
+        for bare in ["exceeded retry limit, last status: 502 Bad Gateway", "502 Bad Gateway", "No reason given"] {
             assert_eq!(
                 prefer_terminal_upstream_refusal(bare.into(), Some(said.clone())),
                 said,
@@ -2557,7 +2557,7 @@ mod tests {
         );
         assert_eq!(
             settle_turn_error(&bare, None, None),
-            (Some("Codex turn failed".into()), None)
+            (Some("No reason given".into()), None)
         );
         // A turn that did not fail keeps it as a notice.
         let done = json!({"turn": {"id": "t", "status": "completed"}});

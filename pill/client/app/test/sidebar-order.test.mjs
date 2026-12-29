@@ -253,6 +253,12 @@ test("the full moment for a tooltip", () => {
   const at = new Date(2026, 11, 7, 14, 32).getTime();
   assert.equal(T.lastTurnTitle(at), "Last turn, 7 Dec 14:32");
   assert.equal(T.lastTurnTitle(0), "");
+  assert.equal(T.lastTurnTitle(NaN), "");
+  // As the device's own words for the moment, all through a year and its changes of clock.
+  for (let h = 0; h < 24 * 366; h += 37) {
+    const d = new Date(2026, 0, 1, h, h % 60);
+    assert.equal(T.lastTurnTitle(d.getTime()), `Last turn, ${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`);
+  }
   assert.ok(!T.lastTurnTitle(at).includes("·"));
 });
 

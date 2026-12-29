@@ -313,6 +313,79 @@ fn linked(client: &mut Client, what: &str, wanted: impl Fn(&Value) -> bool) -> V
     })
 }
 
+/// A program that has the port `at`, once it is free.
+#[cfg(unix)]
+async fn takes(at: &str) -> TcpListener {
+    let until = Instant::now() + SOON;
+    loop {
+        match TcpListener::bind(at).await {
+            Ok(listener) => return listener,
+            Err(err) => assert!(Instant::now() < until, "{at} never came free: {err}"),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// The port the hub chose for its gateway, taken by another program: while
+/// the hub runs and no gateway has it, and while a hub starts and finds a
+/// gateway that never had it. Each time the hub moves the gateway to
+/// another port, tells a connected node at once, and model requests are
+/// answered there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the gateway's program: PILL_GATEWAY_BIN, or `pill-gateway` built beside the hub's"]
+async fn a_gateway_whose_port_another_program_took_is_moved_and_its_nodes_told() {
+    let scratch = Scratch::new("gateway-moved");
+    // The gateway, held back from starting while `hold` is there.
+    let hold = scratch.dir.join("hold");
+    let program = scratch.dir.join("pill-gateway");
+    std::fs::write(&program, format!("#!/bin/sh\nwhile [ -e '{}' ]; do sleep 0.05; done\nexec '{}' \"$@\"\n", hold.display(), gateway_program())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &program.to_string_lossy()), ("PILL_HUB_TICK_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let up = linked(&mut client, "the gateway, linked", |process| process["link"]["listeners"]["addrs"][0].is_string());
+    let first = up["process"]["address"].as_str().unwrap().to_owned();
+    let (node_id, node_key) = hub.pair("a machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    let settings = node.until("the settings", settings_of).await;
+    node.applied(&settings.id).await;
+    assert_eq!(settings.address, Some(format!("http://{first}")));
+
+    // While the hub runs.
+    std::fs::write(&hold, "").unwrap();
+    kill_at_once(up["process"]["pid"].as_u64().unwrap());
+    let other = takes(&first).await;
+    std::fs::remove_file(&hold).unwrap();
+    let moved = node.until("the gateway's new address", |frame| settings_of(frame).and_then(|settings| settings.address).filter(|at| *at != format!("http://{first}"))).await;
+    let second = moved.trim_start_matches("http://").to_owned();
+    let up = linked(&mut client, "the gateway, on its new port", |process| process["address"] == json!(second) && process["link"]["listeners"]["addrs"] == json!([second]));
+    assert_eq!(std::fs::read_to_string(hub.data.join("models.addr")).unwrap(), second);
+    assert_eq!(ask(&second, "a-token-nobody-was-given", false).await.0, 401, "the gateway answers at its new address");
+    drop(other);
+
+    // While a hub starts: the hub goes as its gateway is being started
+    // again, held before it binds, and another program takes the port.
+    std::fs::write(&hold, "").unwrap();
+    kill_at_once(up["process"]["pid"].as_u64().unwrap());
+    let starts = up["process"]["starts"].as_u64().unwrap();
+    wait("the gateway, being started again", SOON, || (client.get("gateway", json!({}))["process"]["starts"].as_u64() > Some(starts)).then_some(()));
+    hub.kill();
+    let other = takes(&second).await;
+    hub.start_again();
+    let mut client = hub.client();
+    let taken = wait("the gateway that has not bound its port, taken as it is", SOON, || Some(client.get("gateway", json!({}))["process"].clone()).filter(|process| process["adopted"] == true));
+    assert_eq!(taken["address"], json!(second), "its port is taken for its own");
+    std::fs::remove_file(&hold).unwrap();
+    let up = linked(&mut client, "a gateway on a third port", |process| process["address"] != json!(second) && process["link"]["listeners"]["addrs"][0].is_string());
+    let third = up["process"]["address"].as_str().unwrap().to_owned();
+    assert_eq!(ask(&third, "a-token-nobody-was-given", false).await.0, 401);
+    let (_node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    drop(other);
+    hub.cli(&["gateway", "stop"]);
+}
+
 /// How many times the hub has told the gateway whose a token is changed.
 fn link_changes(client: &mut Client) -> u64 {
     client.get("gateway", json!({}))["process"]["link"]["changes"].as_u64().expect("the link's count of changes")
@@ -1210,7 +1283,7 @@ async fn a_turn_a_jobs_end_woke_keeps_why_with_its_usage_and_the_next_turn_does_
     // Then a turn the node begins by itself on Claude Code, with no member
     // waiting (Claude Code waking itself when its background work is done):
     // the record makes it a turn, and its usage says so (5.1b).
-    let own = TurnMark::Started { harness: Some("claude-code".into()), model: None, member: false, grant: None };
+    let own = TurnMark::Started { harness: Some("claude-code".into()), model: None, member: false, grant: None, turn_id: None };
     piece(&mut node, mark_piece(&id, 7, own)).await;
     let own_turn = wait("the node's own turn, open in the record", QUICK, || {
         client.thread(&thread).0["turn"].as_str().filter(|turn| *turn != woke_turn && *turn != members_turn).map(str::to_owned)

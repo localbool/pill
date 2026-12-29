@@ -1477,12 +1477,12 @@ async fn naming_nothing(name: &str) -> (Scratch, HubProcess, Client, StandIn, St
     (scratch, hub, client, node, laptop, key)
 }
 
-/// A turn refused for having no harness to start in (its role named none,
-/// nor did it, and there was no default model) keeps its message queued.
+/// A turn refused for having no harness to start in (nothing names it a
+/// model either, or the one it is on decides none) keeps its message queued.
 async fn refused_for_no_harness(node: &mut StandIn, client: &mut Client, thread: &str) {
     client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
     let refused = row_once(node, client, thread, "the refusal", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
-    assert!(refused["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("no harness is named")), "{refused}");
+    assert!(refused["last_turn"]["reason"].as_str().is_some_and(|why| why == "there is no model to run it on. Connect a harness or pick a model" || why.starts_with("no harness is named for this thread: ")), "{refused}");
     assert_eq!(refused["queued"][0]["text"], "Plan the trip", "{refused}");
     no_turn(node, Duration::from_millis(500)).await;
 }
@@ -1585,4 +1585,117 @@ fn under_a_hive_naming_nothing(client: &mut Client) -> (String, String) {
     assert_eq!(row["role"].as_str(), Some(role.as_str()), "{row}");
     assert!(row["model"].is_null() && row["harness"].is_null(), "{row}");
     (role, thread)
+}
+
+/// How many turns of `thread` have ended.
+fn turns_ended(client: &mut Client, thread: &str) -> usize {
+    events_of(&client.events(), "thread.turn_ended", thread).len()
+}
+
+/// A thread put on a model two harnesses run, naming neither, under a role
+/// that names one, with a message refused for it once: the role, the thread
+/// and its queued message.
+async fn refused_on_a_shared_model(node: &mut StandIn, client: &mut Client) -> (String, String, String) {
+    client.harness("b-harness");
+    let (role, _) = under_a_hive_naming_nothing(client);
+    client.done("role.update", json!({ "role": role, "harness": "a-harness" }));
+    let project = client.get("rows", json!({ "kind": "role" })).as_array().unwrap().iter().find(|row| row["row"]["id"] == role.as_str()).and_then(|row| row["row"]["scope"]["project"].as_str()).unwrap().to_owned();
+    // Named before the record knows it, as a model's name may be: which
+    // harness runs it is then nobody's word.
+    let thread = client.created("thread.create", json!({ "title": "On a shared model", "project": project, "model": "shared" }));
+    client.done(
+        "model.add",
+        json!({ "name": "shared", "names": { "harnesses": [{ "harness": "a-harness", "name": "shared" }, { "harness": "b-harness", "name": "shared" }], "providers": [] }, "efforts": [], "accounts": [] }),
+    );
+    // Served, so it is up: a thread waits for a model that is not, and is
+    // refused nothing.
+    client.done(
+        "account.add",
+        json!({ "name": "shared-key", "provider": "a-provider", "kind": "key", "format": "messages", "address": "https://models.invalid", "credential": "another-key", "models": { "shared": "shared" } }),
+    );
+    let (row, _) = client.thread(&thread);
+    assert_eq!((row["chosen"].as_bool(), row["model"].as_str(), row["role"].as_str()), (Some(true), Some("shared"), Some(role.as_str())), "{row}");
+    assert!(row["harness"].is_null(), "{row}");
+    refused_for_no_harness(node, client, &thread).await;
+    let (row, _) = client.thread(&thread);
+    let why = row["last_turn"]["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(why.contains("it chose model `shared` without a harness (overriding its role's harness `a-harness`)"), "{why}");
+    assert!(!why.contains("its role names none"), "{why}");
+    assert_eq!(turns_ended(client, &thread), 1, "{row}");
+    let message = row["queued"][0]["id"].as_str().expect("its message, queued").to_owned();
+    (role, thread, message)
+}
+
+/// itm_01MAWSQ01DA4VTDCDK8C6AED66: a thread on a model of its own that
+/// decides no harness is refused once, saying so, and never again for a node
+/// that connects, its role (which it does not run on), another model or an
+/// account that changes nothing of it: each used to fail it again, without
+/// end. Its queued message given a harness, it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_fails_once_however_many_nodes_connect() {
+    let (_scratch, hub, mut client, mut node, laptop, key) = naming_nothing("refused-once").await;
+    let (role, thread, message) = refused_on_a_shared_model(&mut node, &mut client).await;
+    let (first, _) = client.thread(&thread);
+
+    // Another machine connects, twice, and its own again.
+    let (desktop, desktop_key) = hub.pair("My desktop");
+    let (mut other, _) = StandIn::welcomed(&hub.address(), &desktop, &desktop_key).await;
+    no_turn(&mut other, Duration::from_millis(700)).await;
+    other.close().await;
+    let (mut other, _) = StandIn::welcomed(&hub.address(), &desktop, &desktop_key).await;
+    no_turn(&mut other, Duration::from_millis(700)).await;
+    node.close().await;
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    no_turn(&mut node, Duration::from_millis(700)).await;
+    assert_eq!(turns_ended(&mut client, &thread), 1, "a node connecting names it no harness");
+
+    // What it does not run on changes.
+    client.done("role.update", json!({ "role": role, "model": "everyday", "harness": "a-harness" }));
+    client.done("model.update", json!({ "model": "everyday", "efforts": ["low", "high"] }));
+    client.done("workspace.set_default_model", json!({ "model": "everyday", "harness": "a-harness" }));
+    client.done("account.warm_up", json!({ "account": "mine", "on": true }));
+    no_turn(&mut node, Duration::from_millis(700)).await;
+    no_turn(&mut other, Duration::from_millis(300)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(turns_ended(&mut client, &thread), 1, "{row}");
+    assert_eq!(row["last_turn"]["turn"], first["last_turn"]["turn"], "{row}");
+    assert_eq!(row["queued"][0]["id"], message.as_str(), "{row}");
+    assert_eq!(could_not_start(&mut client), 1);
+
+    // Its message told where to run: it does, at once.
+    other.close().await;
+    wait("the other machine, away", QUICK, || {
+        let nodes = client.get("nodes", json!({}));
+        nodes["nodes"].as_array().unwrap().iter().any(|node| node["id"] == desktop.as_str() && node["connected"] == false).then_some(())
+    });
+    client.done("thread.queued_edit", json!({ "thread": thread, "message": message, "text": "Plan the trip", "execution_target": { "harness": "a-harness" } }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+    assert_eq!(turns_ended(&mut client, &thread), 1, "never failed again");
+}
+
+/// The same thread, its model left to one harness alone: its queued message
+/// runs at once, with nothing sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_runs_once_its_own_model_decides_one() {
+    let (_scratch, _hub, mut client, mut node, ..) = naming_nothing("refused-model-decides").await;
+    let (_, thread, _) = refused_on_a_shared_model(&mut node, &mut client).await;
+    client.done("model.update", json!({ "model": "shared", "names": { "harnesses": [{ "harness": "b-harness", "name": "shared" }], "providers": [] } }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!((turn.thread.as_str(), turn.message.text.as_str()), (thread.as_str(), "Plan the trip"));
+    assert_eq!(turns_ended(&mut client, &thread), 1);
+}
+
+/// The same thread, handed to a harness (as one is picked for it on its
+/// screen): its queued message runs at once, with nothing sent. No node
+/// coming back tries it again any more, so this must.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_runs_once_its_thread_is_handed_to_one() {
+    let (_scratch, _hub, mut client, mut node, ..) = naming_nothing("refused-handed-off").await;
+    let (_, thread, _) = refused_on_a_shared_model(&mut node, &mut client).await;
+    client.done("thread.handoff", json!({ "thread": thread, "harness": "b-harness" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!((turn.thread.as_str(), turn.message.text.as_str()), (thread.as_str(), "Plan the trip"));
+    assert_eq!(turns_ended(&mut client, &thread), 1);
 }

@@ -11,12 +11,14 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { trayLine } from "./notesModel";
 import { Refused } from "./Refused";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export interface PendingTrayProps {
   /** `updatesSummary`'s tokens: "Your edits (rev 4 → 6) · 2 notes"; nothing is drawn while it is "". */
   summary: string;
   /** "Send updates to thread" (a thread to send to) or "Start thread" (none yet). */
-  sendWord?: "Send updates to thread" | "Start thread";
+  sendWord?: string;
   /** Sends everything that waits; resolves once the hub took it (then it leaves the tray at once). */
   onSend?: () => Promise<unknown>;
   /** Opens Notes at "Ready to send". */
@@ -65,11 +67,11 @@ export function PendingTray(props: PendingTrayProps) {
   let sendBtn: HTMLButtonElement | undefined;
   return (
     <Show when={props.summary}>
-      <div class={["dlv-tray-foot", { "is-refused": !!why() }]} role="group" aria-label="Ready to send">
+      <div class={["dlv-tray-foot", { "is-refused": !!why() }]} role="group" aria-label={t("deliverables.note.readyToSend")}>
         <Show when={why()}>
           {(w) => (
             <Refused
-              what={props.sendWord === "Start thread" ? "Thread not started" : "Updates not sent"}
+              what={props.sendWord === t("deliverables.startThread") ? t("deliverables.send.threadNotStarted") : t("deliverables.send.updatesNotSent")}
               why={w()}
               onDismiss={(keys) => {
                 setError("");
@@ -90,14 +92,14 @@ export function PendingTray(props: PendingTrayProps) {
             class="dlv-btn is-primary"
             disabled={sending()}
             aria-busy={sending() ? "true" : undefined}
-            aria-label={sending() ? "Sending" : (props.sendWord ?? "Send updates to thread")}
+            aria-label={sending() ? t("deliverables.send.sending") : (props.sendWord ?? t("deliverables.send.updatesToThread"))}
             onClick={() => void send()}
           >
             {/* "Send updates to thread": " to thread" folds away on a phone (#19158 V1); the button's name keeps it. One
                 span round the words: the button's flex gap never opens between "updates" and "to thread". */}
-            <Show when={!sending() && (props.sendWord ?? "Send updates to thread") === "Send updates to thread"} fallback={sending() ? "Sending" : props.sendWord}>
+            <Show when={!sending() && (props.sendWord ?? t("deliverables.send.updatesToThread")) === t("deliverables.send.updatesToThread")} fallback={sending() ? t("deliverables.send.sending") : props.sendWord}>
               <span>
-                Send updates<span class="dlv-send-to"> to thread</span>
+                {t("deliverables.note.sendUpdates")}<span class="dlv-send-to">{t("deliverables.note.toThread")}</span>
               </span>
             </Show>
           </button>

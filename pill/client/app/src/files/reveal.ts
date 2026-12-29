@@ -6,11 +6,15 @@
 // learns it with one read per machine, kept for the line to the hub.
 
 import { createEffect, createSignal, untrack } from "solid-js";
-import { filesOnNode, link, read, useRow } from "../sync";
+import { link, read, useRow } from "../sync";
+import { filesOnNode } from "./filesReads";
 import { toast } from "../kit/Toast";
-import { canReveal, nodeOnline, revealLabel, revealSaid } from "./explorer";
+import { canReveal, nodeOnline, revealLabel, revealSaid, revealWhere } from "./explorer";
 import type { VolumesAnswer } from "./explorer";
 import { desktopFilesAvailable, isLocalAbsolutePath, revealLocalFile } from "./desktopNative";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t } from "../i18n/t";
 
 /**
  * What each machine said of showing files, for a screen that does not poll its volumes: one read per machine on each
@@ -61,8 +65,8 @@ export interface RevealOptions {
 
 /** What is said when the shell could not show a path on this computer, as `revealSaid` says the hub's refusals. */
 export function localRevealSaid(label: string, why: string): string {
-  const where = label.replace(/^Show in /, "");
-  return why === "Try again" ? `Not shown in ${where}. Try again.` : `${why}. Not shown in ${where}.`;
+  const where = revealWhere(label);
+  return why === t("filesScreen.native.tryAgain") ? t("files.reveal.tryAgain", { where }) : t("files.reveal.not", { why, where });
 }
 
 /** Show in Finder / Explorer / Files for one machine: whether a path can be shown, its words, and the action itself. */

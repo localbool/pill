@@ -9,6 +9,9 @@
 // - No card routing (ask_01MAEVZ66A72XBWT3GDZJCTFD4): Settings gives access alone; which account and card a project
 //   pays with belongs in its wiki and rules.
 
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+
 export const LINK_ID = "stripe-link";
 /** The wallet's own page, opened outside Pill. */
 export const LINK_WALLET_URL = "https://app.link.com";
@@ -56,7 +59,7 @@ export const canTurnOff = (way: string | undefined, which: "payments" | "insight
 /** A Link account's scope, as chips. */
 export function scopeChips(way: string | undefined): string[] {
   const s = scopesOf(way);
-  return [s.payments ? "Agentic payments" : "", s.insights ? "Financial insights" : ""].filter(Boolean);
+  return [s.payments ? t("settingsInline.stripeLinkWallet.agenticPayments") : "", s.insights ? t("settingsInline.stripeLinkWallet.financialInsights") : ""].filter(Boolean);
 }
 
 // ------------------------------------------------------------------ the wallet
@@ -161,7 +164,7 @@ export function readWallet(raw: unknown): WalletProfile[] {
       return {
         profile_id: id,
         slug: safeText(r.slug, 64),
-        name: safeText(r.name) || "Link account",
+        name: safeText(r.name) || t("settingsInline.stripeLink.linkAccount"),
         account_label: safeText(r.account_label),
         auth_state: s(r.auth_state),
         provider: s(r.provider),
@@ -195,11 +198,11 @@ export function expiry(month: number | undefined, year: number | undefined): str
 }
 
 /** A bank account's type: Checking, Savings, else its own word. */
-export function accountType(t: string | undefined): string {
-  const w = (t ?? "").trim().toLowerCase();
+export function accountType(one: string | undefined): string {
+  const w = (one ?? "").trim().toLowerCase();
   if (!w) return "";
-  if (w === "checking" || w === "current") return "Checking";
-  if (w === "savings" || w === "saving") return "Savings";
+  if (w === "checking" || w === "current") return t("settingsInline.stripeLink.checking");
+  if (w === "savings" || w === "saving") return t("settingsInline.stripeLink.savings");
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
@@ -220,10 +223,10 @@ const BRANDS: Record<string, string> = { visa: "Visa", mastercard: "Mastercard",
 
 /** What a method is: its card's brand, its bank, or Link Balance. */
 export function methodName(m: PaymentMethod): string {
-  if (m.kind === "link_balance") return "Link Balance";
-  if (m.kind === "bank_account") return m.bank_name || "Bank account";
+  if (m.kind === "link_balance") return t("settingsInline.stripeLink.linkBalance");
+  if (m.kind === "bank_account") return m.bank_name || t("settingsInline.stripeLink.bankAccount");
   const b = (m.brand ?? "").trim();
-  return BRANDS[b.toLowerCase().replace(/[\s-]+/g, "_")] ?? (b ? b.charAt(0).toUpperCase() + b.slice(1) : "Card");
+  return BRANDS[b.toLowerCase().replace(/[\s-]+/g, "_")] ?? (b ? b.charAt(0).toUpperCase() + b.slice(1) : t("settingsInline.vaultList.card"));
 }
 
 /** Its second fact: a card's expiry, a bank account's type, the balance. */
@@ -241,9 +244,9 @@ export function methodLabel(m: PaymentMethod): string {
 /** A nickname as it may be saved, or why not (empty clears it). */
 export function nicknameCheck(raw: string): { ok: true; value: string } | { ok: false; why: string } {
   const v = raw.trim();
-  if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, why: "No line breaks or control characters" };
-  if (v.length > 80) return { ok: false, why: "80 characters at most" };
-  if (PAN.test(v)) return { ok: false, why: "No card numbers" };
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, why: t("settingsInline.stripeLink.noLineBreaksControlCharacters") };
+  if (v.length > 80) return { ok: false, why: t("settingsInline.stripeLink.n80CharactersMost") };
+  if (PAN.test(v)) return { ok: false, why: t("settingsInline.stripeLink.noCardNumbers") };
   return { ok: true, value: v };
 }
 
@@ -251,17 +254,17 @@ export function nicknameCheck(raw: string): { ok: true; value: string } | { ok: 
 export function walletStatusWord(p: Pick<WalletProfile, "status">): { word: string; fault: boolean } {
   switch (p.status) {
     case "ok":
-      return { word: "Signed in", fault: false };
+      return { word: t("settingsInline.devices.signed"), fault: false };
     case "offline":
-      return { word: "Machine offline", fault: true };
+      return { word: t("settingsInline.stripeLink.machineOffline"), fault: true };
     case "expired":
-      return { word: "Signed out", fault: true };
+      return { word: t("settingsInline.deviceConnections.signedOut"), fault: true };
     case "locked":
-      return { word: "Vault locked", fault: true };
+      return { word: t("settingsInline.vaultLockParts.vaultLocked"), fault: true };
     case "permission_revoked":
-      return { word: "Permission revoked", fault: true };
+      return { word: t("settingsInline.stripeLink.permissionRevoked"), fault: true };
     default:
-      return { word: "Not read", fault: true };
+      return { word: t("settingsInline.skills.notRead"), fault: true };
   }
 }
 
@@ -274,9 +277,9 @@ export function walletFix(p: Pick<WalletProfile, "status">): string | null {
   switch (p.status) {
     case "expired":
     case "locked":
-      return "Sign in again";
+      return t("settingsInline.deviceConnections.signAgain");
     case "permission_revoked":
-      return "Allow again";
+      return t("settingsInline.setupSheet.allowAgain2");
     default:
       return null;
   }
@@ -285,6 +288,12 @@ export function walletFix(p: Pick<WalletProfile, "status">): string | null {
 /** Counts, as tokens: `2 cards`, `1 bank account`, `1 balance`. */
 export function methodCounts(ms: readonly PaymentMethod[]): string[] {
   const n = (k: MethodKind) => ms.filter((m) => m.kind === k).length;
-  const say = (c: number, one: string, many: string) => (c ? `${c} ${c === 1 ? one : many}` : "");
-  return [say(n("card"), "card", "cards"), say(n("bank_account"), "bank account", "bank accounts"), say(n("link_balance"), "balance", "balances")].filter(Boolean);
+  const cards = n("card");
+  const banks = n("bank_account");
+  const balances = n("link_balance");
+  return [
+    cards ? t(cards === 1 ? "settingsInline.stripeLink.cards.one" : "settingsInline.stripeLink.cards.many", { n: cards }) : "",
+    banks ? t(banks === 1 ? "settingsInline.stripeLink.banks.one" : "settingsInline.stripeLink.banks.many", { n: banks }) : "",
+    balances ? t(balances === 1 ? "settingsInline.stripeLink.balances.one" : "settingsInline.stripeLink.balances.many", { n: balances }) : "",
+  ].filter(Boolean);
 }

@@ -201,8 +201,8 @@ for (const d of DEVICES) {
         if (d.name === "phone") {
           // Back, focused from the keyboard: its ring drawn inside the 44px button, clear of the screen's edges and the name.
           await key("Tab", "Tab", 9);
-          await app.run(`document.querySelector('.wk .wk-bar .wk-back')?.focus()`);
-          await app.until(`document.activeElement === document.querySelector('.wk .wk-bar .wk-back')`, 5_000);
+          await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a')?.focus()`);
+          await app.until(`document.activeElement === document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a')`, 5_000);
         }
         await shot("folder", mode);
         await app.run(`document.getElementById('wk-ovp')?.scrollIntoView({ block: "center" })`);

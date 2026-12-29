@@ -10,27 +10,29 @@ import { ANNOT_KINDS, OUTLINE_INDENT_MOST, ZOOM_PRESETS, annotationGroups, cssOf
 import type { OutlineItem } from "../adapters/types";
 import { thumbDrawer } from "./pdfThumbs";
 import { yieldToMenu } from "../../kit/Toast";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export type ZoomPick = "width" | "page" | number;
 
 export const PDF_VIEW_WORDS = {
-  zoom: "Zoom",
-  fitWidth: "Fit width",
-  fitPage: "Fit page",
-  thumbnails: "Thumbnails",
-  pages: "Pages",
-  outline: "Outline",
-  annotations: "Annotations",
-  page: (n: number) => `Page ${n}`,
-  remove: "Delete",
-  removeRow: (kind: string, n: number) => `Delete ${kind.toLowerCase()}, page ${n}`,
+  get zoom() { return t("deliverables.zoom.zoom"); },
+  get fitWidth() { return t("deliverables.pdf.fitWidth"); },
+  get fitPage() { return t("deliverables.pdf.fitPage"); },
+  get thumbnails() { return t("deliverables.pdf.thumbnails"); },
+  get pages() { return t("deliverables.pdf.pages"); },
+  get outline() { return t("deliverables.write.outline"); },
+  get annotations() { return t("deliverables.pdf.annotations"); },
+  page: (n: number) => t("deliverables.pdf.pageN", { n: String(n) }),
+  get remove() { return t("deliverables.ed.delete"); },
+  removeRow: (kind: string, n: number) => t("deliverables.pdf.removeRow", { kind: kind.toLowerCase(), n: String(n) }),
 } as const;
 
 type RailPanel = "pages" | "outline" | "annotations";
 const RAIL_TABS: readonly { id: RailPanel; label: string }[] = [
-  { id: "pages", label: PDF_VIEW_WORDS.pages },
-  { id: "outline", label: PDF_VIEW_WORDS.outline },
-  { id: "annotations", label: PDF_VIEW_WORDS.annotations },
+  { id: "pages", get label() { return PDF_VIEW_WORDS.pages; } },
+  { id: "outline", get label() { return PDF_VIEW_WORDS.outline; } },
+  { id: "annotations", get label() { return PDF_VIEW_WORDS.annotations; } },
 ];
 
 const RAIL_THUMB_W = 96;
@@ -308,7 +310,7 @@ export function PdfThumbRail(props: {
         <For each={Array.from({ length: count() }, (_, i) => i)}>
           {(i) => (
             <li class="pdfe-rail-item" data-page={i} data-current={props.page() === i ? "" : undefined}>
-              <button type="button" class="pdfe-rail-page" aria-label={`Page ${i + 1}`} aria-current={props.page() === i ? "page" : undefined} onClick={() => props.go(i)}>
+              <button type="button" class="pdfe-rail-page" aria-label={t("deliverables.pdf.pageN", { n: String(i + 1) })} aria-current={props.page() === i ? "page" : undefined} onClick={() => props.go(i)}>
                 <canvas ref={(el) => thumbs.watch(el.closest(".pdfe-rail-item") ?? el, i, el)} aria-hidden="true" />
               </button>
               <span class="pdfe-rail-n" aria-hidden="true">

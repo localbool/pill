@@ -17,6 +17,8 @@ import { isCardApprovalPart, readTerms } from "../asks/cardApproval";
 import type { ShareTerms } from "../asks/cardApproval";
 import { live, readContent, readView } from "./cards";
 import type { CardContent, CardView } from "./cards";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 export interface Got {
   view: CardView;
@@ -173,17 +175,21 @@ export function forgetThread(thread: string): void {
   for (const key of [...passed]) if (key.split("\u0000")[1] === thread) passed.delete(key);
 }
 
+/** Said of a card that is another thread's, and of one no longer there: a refusal, which takes the card away. */
+export const NOT_OF_THREAD = (): string => t("assistant.card.notOfThread");
+export const NO_LONGER_KEPT = (): string => t("assistant.card.gone");
+
 /** A card past its end whose files the hub let go to make room (`cards::app::page_gone`): there is nothing to load again. */
-export const FILES_RELEASED = "Expired \u00b7 files removed";
+export const FILES_RELEASED = (): string => t("assistant.card.released");
 
 /** Why a card is not drawn, in a few words: not this thread's, gone, its files let go, the line down, or a failure. */
 export function whyNotDrawn(e: unknown): string {
   const words = String((e as Error)?.message ?? e ?? "");
-  if (lineDown(e)) return "Offline";
-  if (/no card of this thread/.test(words)) return "Not a card of this thread";
-  if (/names no card/.test(words)) return "This card is no longer kept";
-  if (/^crd_[0-9A-HJKMNP-TV-Z]{26} expired, files let go$/.test(words)) return FILES_RELEASED;
-  return "Couldn't load this card";
+  if (lineDown(e)) return t("assistant.offline");
+  if (/no card of this thread/.test(words)) return NOT_OF_THREAD();
+  if (/names no card/.test(words)) return NO_LONGER_KEPT();
+  if (/^crd_[0-9A-HJKMNP-TV-Z]{26} expired, files let go$/.test(words)) return FILES_RELEASED();
+  return t("assistant.card.couldnt");
 }
 
 export type Scope = { project: string } | { assistant: true };
@@ -247,7 +253,7 @@ export async function shareCard(args: Record<string, unknown>): Promise<{ view: 
     };
     standIn.cards.set(id, { ...s, view });
     told(view);
-    return { view, note: view.url ? "" : "pill.link is off on this hub" };
+    return { view, note: view.url ? "" : t("assistant.card.linkOff") };
   }
   const a = (await read("cards.share", args)) as Record<string, unknown>;
   const view = readView(a.card);

@@ -126,6 +126,9 @@ test("an edit saved in an ask's pin turns Approve into Approve with my edits (1)
           cell.after(() => app.run(`(window.__dl3bStop?.(), true)`).catch(() => {}));
           await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
           await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+          // A finger's scrollbars lie over the page. A mouse's 15px one, come in as the cue makes the ask a line longer than its
+          // pane, would narrow the whole ask, and every cell with it: at the one height where that line tips it over.
+          await app.send("Emulation.setScrollbarsHidden", { hidden: device.touch });
           await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
           await app.send("Page.reload", { ignoreCache: false });
           await sleep(500);

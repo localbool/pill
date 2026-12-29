@@ -1,4 +1,4 @@
-// PO-2C: a `.docx` as Word prints it (Pages), painted by F-Office (`@f-office/core` 0.9.1) in a worker of its own.
+// PO-2C: a `.docx` as Word prints it (Pages), painted by F-Office (`@f-office/core` 0.14.0) in a worker of its own.
 //
 // With no page, so CI runs it on every change: the protocol and its resolution bounds; the worker's host (one request
 // at a time, superseded opens never laid out, a trap ends the worker); the font pack (the build's hashed addresses on
@@ -7,7 +7,7 @@
 // hard disposal (with fake workers); the sources (what Edit/Text and Pages may and must never do, the worker's frees,
 // the lazy import, no font CDN anywhere); the pack on disk (checksums, licences, sources, lossless WOFF2); and, once
 // built, the split (F-Office, its fonts and its WebAssembly out of the app's first chunks); and, with the package
-// installed, the pack in F-Office 0.9.1 itself (each twin taken as the one that matches its family's metrics, a document
+// installed, the pack in F-Office 0.14.0 itself (each twin taken as the one that matches its family's metrics, a document
 // fetching only what its text is set in). The real app in Chromium and WebKit is office-foffice-browser.test.mjs.
 
 import { describe, test } from "node:test";
@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
 import { zipOf } from "./zip.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "..");
@@ -29,7 +31,7 @@ const J = JSON.stringify;
 const [P, F, C] = await loadMany(["deliverables/office/fofficeProtocol", "deliverables/office/officeFonts", "deliverables/office/fofficeClient"]);
 
 const code = (rel) =>
-  readFileSync(resolve(OFFICE, rel), "utf8")
+  saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" }))
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
@@ -392,45 +394,6 @@ describe("the Office font pack", () => {
     assert.deepEqual([...F.drawnFamilies(["font Arial is drawn with Arimo CF 7.06.1, which has its layout", "font Tahoma is drawn with Caladea as a fallback", "text in font Tahoma is not drawn"])], ["arial"]);
   });
 
-  test("a pack face's blank glyph is said as a font gap, only for a face that drew and a document that holds it", () => {
-    const nine = ["\u066A", "\u06D4", "\u0609", "\u060A", "\u060D", "\u061E", "\uFDFA", "\uFDFB", "\u20BF"];
-    for (const [face, file] of [["Arimo CF", "ArimoCF-Regular.ttf"], ["Tinos CF", "TinosCF-Regular.ttf"]]) {
-      const own = F.OFFICE_BLANK_GLYPHS.filter((b) => b.face === face);
-      assert.deepEqual(own.map((b) => b.char), nine, `${face}: the nine said`);
-      for (const b of own) {
-        assert.equal(b.file, file);
-        assert.ok(b.name.startsWith(`U+${b.char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")} `), b.name);
-      }
-    }
-    assert.equal(F.OFFICE_BLANK_GLYPHS.length, 18, "nothing else said");
-    const asked = [];
-    const count = (have) => (c) => (asked.push(c), have[c] ?? 0);
-    const both = ["font Arial is drawn with Arimo CF 7.06.1, which has its layout", "font Times New Roman is drawn with Tinos CF 7.12.1, which has its layout", "font Calibri is drawn with Carlito"];
-    assert.deepEqual(F.blankGlyphGaps(both, count({ "\u066A": 2 })), [
-      "font Arial is drawn with Arimo CF, which draws U+066A ARABIC PERCENT SIGN blank (2 in the document, in any font)",
-      "font Times New Roman is drawn with Tinos CF, which draws U+066A ARABIC PERCENT SIGN blank (2 in the document, in any font)",
-    ]);
-    assert.deepEqual(asked, nine, "each character searched once, however many faces drew");
-    asked.length = 0;
-    assert.deepEqual(F.blankGlyphGaps(both, count({})), [], "none of them in the document: nothing");
-    asked.length = 0;
-    assert.deepEqual(F.blankGlyphGaps(["font Arial is drawn with Arimo CF 7.06.1, which has its layout"], count({ "\u20BF": 3, "\u06D4": 1 })), [
-      "font Arial is drawn with Arimo CF, which draws U+06D4 ARABIC FULL STOP blank (1 in the document, in any font)",
-      "font Arial is drawn with Arimo CF, which draws U+20BF BITCOIN SIGN blank (3 in the document, in any font)",
-    ]);
-    asked.length = 0;
-    assert.deepEqual(F.blankGlyphGaps(["font Calibri is drawn with Carlito", "font Calibri is drawn with Celeborn CF 6.27.1, which matches its metrics", "font Aptos is drawn with Intos CF 2.01.1, which matches its metrics"], count({ "\u066A": 3 })), [], "no blank face drew (Celeborn CF maps none of them: F-Office says those itself)");
-    assert.deepEqual(asked, [], "and nothing is searched");
-    assert.deepEqual(F.blankGlyphGaps(["font Arial is drawn with Arimo CF Narrow 1.0"], count({ "\u066A": 1 })), [], "another face whose name only begins the same");
-    assert.equal(F.blankGlyphGaps(["font Tahoma is drawn with Tinos CF"], count({ "\u066A": 1 })).length, 1, "a face named without its version");
-    assert.deepEqual(F.blankGlyphGaps(["font Arial is drawn with Arimo CF 7.06.1, which has its layout"], count({ "\u066A": 1 })), ["font Arial is drawn with Arimo CF, which draws U+066A ARABIC PERCENT SIGN blank (1 in the document, in any font)"]);
-    // Said beside F-Office's own gaps, never fed to the plan: a family it drew stays drawn.
-    assert.equal(P.fontGaps(F.blankGlyphGaps(both, count({ "\u066A": 1, "\u06D4": 1 }))).length, 0);
-    const worker = code("foffice.worker.ts");
-    assert.match(worker, /gaps = \[\.\.\.fontGaps\(warned\), \.\.\.blankGlyphGaps\(warned, count\)\]\.slice\(0, 8\)/);
-    assert.match(worker, /fontGaps: gaps \}/);
-  });
-
   test("on disk: every file in SHA256SUMS and matching it, with its licence and its source; WOFF2 files are lossless and whole", () => {
     const sums = readFileSync(join(FONTS, "SHA256SUMS"), "utf8").trim().split("\n").map((l) => l.split(/\s+/));
     const files = readdirSync(FONTS).filter((f) => /\.(ttf|woff2)$/.test(f)).sort();
@@ -459,8 +422,8 @@ describe("the Office font pack", () => {
     for (const lic of LICENSES) assert.ok(readFileSync(resolve(APP, "public/licenses", lic)).equals(readFileSync(join(FONTS, lic))), `public/licenses/${lic} is the pack's`);
     // The Compatifont twins stay the exact files F-Office knows (SOURCES.txt says why): TTFs, by the sha256 F-Office names.
     for (const [f, sum] of [
-      ["ArimoCF-Regular.ttf", "09c491cd3ed9b637a4509045a899c4f39cf3c195e00c84a16016d27d1c89c4e6"],
-      ["TinosCF-Regular.ttf", "414bf33f4d7ba97910b238640e6e1b9269f46a3041d2cb79b94d8489e6729fbf"],
+      ["ArimoCF-Regular.ttf", "54addb14807c8fdc0fa9d8cdcf3a66fec89f326621cefa96d03913ffcf93f032"],
+      ["TinosCF-Regular.ttf", "675e7c0d817a649cb422ed07de489f302a494167d5f77b22a9f578e4456a3e76"],
       ["IntosCF-Regular.ttf", "dbf46881a176be9b05b747da4e8567feab1d9f4ce5f9fad305ea2a09fa3417aa"],
       ["IntosCF-Bold.ttf", "8f98ca7086c6535d7ceb79ae9aea3047dcb445be34a02742889271b3ca5751d1"],
       ["IntosDisplayCF-Regular.ttf", "e61ea3feb16b943008ab5487e3d060493b608556729d27b5730c200616108b81"],
@@ -470,33 +433,25 @@ describe("the Office font pack", () => {
       assert.ok(sums.some(([s, n]) => s === sum && n === f), `${f} is F-Office's own file`);
       assert.ok(sources.includes(sum), `${f}'s sha256 in SOURCES.txt`);
     }
-    // Every visible character each pinned twin maps to an empty glyph no GSUB lookup takes as input is drawn as an empty
-    // space: exactly the ones said (OFFICE_BLANK_GLYPHS) and the ones known and left unsaid (BLANK_UNSAID). A fixed build
-    // fails here, for every entry it fixed, until that entry goes (and its sha256 above, once an F-Office release knows it).
-    for (const [file, unsaid] of Object.entries(BLANK_UNSAID)) {
+    // No Compatifont file maps a visible character to a glyph with no outline: F-Office would draw it as an empty space
+    // and say nothing (Arimo CF and Tinos CF did up to v0.3.0, compatifont/compatifont#98).
+    const hex = (cps) => cps.map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
+    const twins = files.filter((f) => f.endsWith(".ttf"));
+    assert.equal(twins.length, 7, `the Compatifont files: ${twins}`);
+    for (const file of twins) assert.equal(hex(blankDrawn(fontOf(readFileSync(join(FONTS, file))))), "", `${file}: no visible character drawn as an empty space`);
+    for (const file of ["ArimoCF-Regular.ttf", "TinosCF-Regular.ttf"]) {
       const font = fontOf(readFileSync(join(FONTS, file)));
-      const said = F.OFFICE_BLANK_GLYPHS.filter((b) => b.file === file).map((b) => b.char.codePointAt(0));
-      for (const cp of said) {
+      for (const cp of ONCE_BLANK) {
         const gid = font.cmap.get(cp) ?? 0;
-        const u = `U+${cp.toString(16).toUpperCase()}`;
-        assert.ok(gid > 0 && font.advance(gid) > 0, `${file}: ${u} is mapped, with an advance`);
-        assert.equal(font.bytes(gid), 0, `${file}: ${u} (glyph ${gid}) has an outline now: drop its OFFICE_BLANK_GLYPHS entry`);
-        assert.ok(!font.gsubInputs.has(gid), `${file}: ${u} is not shaped into another glyph`);
+        assert.ok(gid > 0 && font.advance(gid) > 0, `${file}: ${hex([cp])} is mapped, with an advance`);
+        assert.ok(font.bytes(gid) > 0, `${file}: ${hex([cp])} (glyph ${gid}) has an outline`);
       }
-      const known = codePoints(unsaid);
-      assert.deepEqual(said.filter((cp) => known.has(cp)), [], `${file}: said or unsaid, never both`);
-      const want = [...said, ...known].sort((x, y) => x - y);
-      const got = blankDrawn(font);
-      const hex = (cps) => cps.map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
-      assert.deepEqual(hex(got), hex(want), `${file}: the empty glyphs drawn as a space (fixed: ${hex(want.filter((cp) => !got.includes(cp)))}; new: ${hex(got.filter((cp) => !want.includes(cp)))})`);
-      console.log(`${file}: ${got.length} characters drawn blank, ${said.length} said`);
+      assert.equal(font.cmap.has(0xfdfd), false, `${file}: U+FDFD, which it has no drawing for, is not mapped (F-Office says it is missing)`);
     }
-    assert.deepEqual(F.OFFICE_BLANK_GLYPHS.filter((b) => b.char === "\u066A").map((b) => [b.file, fontOf(readFileSync(join(FONTS, b.file))).cmap.get(0x066a)]), [["ArimoCF-Regular.ttf", 4419], ["TinosCF-Regular.ttf", 4349]]);
-    assert.match(sources, /compatifont\/compatifont#98/);
-    // Calibri Light and Consolas have no twin in F-Office 0.9.1 (nor 0.12.0): said, not mapped.
+    // Calibri Light and Consolas have no twin in F-Office 0.14.0: said, not mapped.
     assert.match(sources, /Calibri Light: its registry pairs Celeborn CF 6\.27\.1 with Calibri 6\.27 only/);
     assert.match(sources, /Consolas: the registry names Consolas only/);
-    assert.match(sources, /Rechecked with F-Office 0\.12\.0/);
+    assert.match(sources, /Rechecked with F-Office 0\.14\.0/);
     // Celeborn CF maps no character it has no drawing for: F-Office says what it lacks (`missing N glyphs`) itself.
     assert.match(sources, /Celeborn CF maps no character it has no drawing for/);
     // Fetched only as a document asks for each (nothing before it opens), so the pack may outgrow a page: the two
@@ -504,7 +459,7 @@ describe("the Office font pack", () => {
     assert.ok(raw <= 12 * 1024 * 1024, `raw ${raw}`);
     console.log(`font pack: ${files.length} files, ${raw} B (${files.map((f) => `${f} ${statSync(join(FONTS, f)).size}`).join(", ")})`);
     const notices = readFileSync(resolve(APP, "../../../THIRD_PARTY_NOTICES.md"), "utf8");
-    for (const word of ["@f-office/core", "0.9.1", "Carlito", "Celeborn CF", "Lato", "Caladea", "Liberation Mono", "Arimo CF", "Tinos CF", "Intos CF", "Intos Display CF", "Mirza", "Inter", "Noto"]) assert.ok(notices.includes(word), word);
+    for (const word of ["`@f-office/core` 0.14.0", "core-0.14.0.tgz", "Carlito", "Celeborn CF", "Lato", "Caladea", "Liberation Mono", "Arimo CF", "Tinos CF", "Intos CF", "Intos Display CF", "Mirza", "Inter", "Noto", "Bitstream Vera", "Tavmjong Bah", "DejaVu"]) assert.ok(notices.includes(word), word);
   });
 });
 
@@ -719,16 +674,16 @@ describe("the sources", () => {
     const dir = resolve(APP, "src");
     const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
     const files = walk(dir).filter((f) => /\.(ts|tsx)$/.test(f));
-    const importers = files.filter((f) => /from "@f-office\/core/.test(readFileSync(f, "utf8"))).map((f) => f.slice(dir.length + 1));
+    const importers = files.filter((f) => /from "@f-office\/core/.test(asEnglish(readFileSync(f, "utf8"), { tr: "" }))).map((f) => f.slice(dir.length + 1));
     assert.deepEqual(importers, ["deliverables/office/foffice.worker.ts"]);
-    for (const f of files) assert.doesNotMatch(readFileSync(f, "utf8"), /cdn\.compatifont|compatifont\.com|cdn\.jsdelivr|fonts\.googleapis/i, f);
+    for (const f of files) assert.doesNotMatch(asEnglish(readFileSync(f, "utf8"), { tr: "" }), /cdn\.compatifont|compatifont\.com|cdn\.jsdelivr|fonts\.googleapis/i, f);
     const pkg = JSON.parse(readFileSync(resolve(APP, "package.json"), "utf8"));
-    assert.equal(pkg.dependencies["@f-office/core"], "0.9.1", "pinned exactly");
+    assert.equal(pkg.dependencies["@f-office/core"], "0.14.0", "pinned exactly");
     const lock = JSON.parse(readFileSync(resolve(APP, "package-lock.json"), "utf8"));
     const entry = lock.packages["node_modules/@f-office/core"];
-    assert.equal(entry.version, "0.9.1");
+    assert.equal(entry.version, "0.14.0");
     assert.equal(entry.license, "MIT");
-    assert.equal(entry.integrity, "sha512-DDqchtPBNcQ70NWz0c/95WD1zMJQ39rNuwbrxCaxVnJ/B3b66pzq8O7a/2U1o/tw/AP6hGgptl/MoZ57yLT7AQ==");
+    assert.equal(entry.integrity, "sha512-6tz4nLf3ZlRCD+3Dy9kcBMgJIO++kXBy50/Cijc1cKgQdUmMPz9Xw5LmPzb/yiKXdfps1hs0qRLLwE4zHr3/+Q==");
     assert.equal(Object.keys(entry.dependencies ?? {}).length, 0, "no transitive dependencies");
   });
 
@@ -761,31 +716,8 @@ describe("the sources", () => {
   });
 });
 
-/**
- * Each pinned twin's empty glyphs that no GSUB lookup takes as input, besides the nine OFFICE_BLANK_GLYPHS says: known,
- * drawn as an empty space, and not said (one search each per open; compatifont/compatifont#98). Code points and ranges.
- */
-const BLANK_IN_BOTH_UNSAID =
-  "0531-0556 0559-058A 058D-058F 061D 06E5 08AD 20C0-20C1 A7AF A7B8-A7CA A7D0-A7D1 A7D3 A7D5-A7D9 A7F2-A7F6 AB66-AB6B FB00 FB05-FB06 FB13-FB17 FBC0 FDF4 FE73";
-const BLANK_UNSAID = {
-  // Arimo CF: U+05EF and Latin Extended-D (A7CB-A7CD, A7DA-A7DC), -F (10780-107BA) and -G (1DF00-1DF2A) besides.
-  "ArimoCF-Regular.ttf": `${BLANK_IN_BOTH_UNSAID} 05EF A7CB-A7CD A7DA-A7DC 10780-10785 10787-107B0 107B2-107BA 1DF00-1DF1E 1DF25-1DF2A`,
-  // Tinos CF: Number Forms (Roman numerals, fractions) besides.
-  "TinosCF-Regular.ttf": `${BLANK_IN_BOTH_UNSAID} 2150-2152 2155-215A 215F-2183 2185-218B`,
-  // Celeborn CF (Arabic from Mirza too) maps no character it has no drawing for: none, and a build that adds one fails.
-  "CelebornCF-Regular.ttf": "",
-  "CelebornCF-Bold.ttf": "",
-};
-
-/** `"0531-0556 061D"`: its code points. */
-function codePoints(list) {
-  const out = new Set();
-  for (const r of list.split(/\s+/).filter(Boolean)) {
-    const [a, z = a] = r.split("-").map((h) => parseInt(h, 16));
-    for (let cp = a; cp <= z; cp++) out.add(cp);
-  }
-  return out;
-}
+/** What Arimo CF and Tinos CF up to v0.3.0 mapped to empty glyphs and real documents hold most: ٪ ۔ ؉ ؊ ؍ ؞ ﷺ ﷻ ₿. */
+const ONCE_BLANK = [0x066a, 0x06d4, 0x0609, 0x060a, 0x060d, 0x061e, 0xfdfa, 0xfdfb, 0x20bf];
 
 /**
  * The visible code points a font maps to a glyph with no outline and an advance, that no GSUB lookup takes as input (so
@@ -941,13 +873,43 @@ function docxOf(paragraphs, defaults) {
   ]);
 }
 
-describe("the pack in F-Office 0.9.1 itself", { skip: existsSync(FOFFICE_NODE) ? false : "no node_modules/@f-office/core (npm ci)" }, () => {
+/**
+ * How a document's first page draws a character: the dark pixels inside its glyph's own box, for each time it stands
+ * there, painted at 288 dpi (4 pixels a point). An empty glyph keeps its box and has none.
+ */
+function glyphInk(d) {
+  const DPI = 288;
+  const img = d.renderPage(0, DPI);
+  const { width, height } = img;
+  const px = Uint8Array.from(img.pixels);
+  img.free?.();
+  const runs = d.textRuns(0);
+  const at = (pt) => (pt * DPI) / 72;
+  return (char) => {
+    const out = [];
+    for (const run of runs) {
+      for (let i = run.text.indexOf(char); i >= 0; i = run.text.indexOf(char, i + char.length)) {
+        const left = run.glyphLefts[i];
+        let ink = 0;
+        for (let y = Math.max(0, Math.floor(at(run.top))); y < Math.min(height, Math.ceil(at(run.top + run.height))); y++)
+          for (let x = Math.max(0, Math.round(at(left))); x < Math.min(width, Math.round(at(left + run.glyphWidths[i]))); x++) {
+            const o = (y * width + x) * 4;
+            if (px[o + 3] > 127 && px[o] + px[o + 1] + px[o + 2] < 384) ink += 1;
+          }
+        out.push(ink);
+      }
+    }
+    return out;
+  };
+}
+
+describe("the pack in F-Office 0.14.0 itself", { skip: existsSync(FOFFICE_NODE) ? false : "no node_modules/@f-office/core (npm ci)" }, () => {
   let core;
   /**
    * A worker, as foffice.worker.ts is one: the pack's files fetched once each and kept as bytes (`createOfficeFontSource`,
    * here from the files on disk), and each document laid out by a new, empty renderer (the one before freed first), given
    * from those bytes what its rounds of layout miss. `fetched`: the files a document fetched (not those the worker had);
-   * `added`: all its renderer was given.
+   * `added`: all its renderer was given; `inkOf` (asked with `ink`): `glyphInk` of its first page.
    */
   function renderer() {
     const ORIGIN = "https://hub.example";
@@ -959,7 +921,7 @@ describe("the pack in F-Office 0.9.1 itself", { skip: existsSync(FOFFICE_NODE) ?
     let r = null;
     const added = new Set();
     return {
-      async open(bytes) {
+      async open(bytes, { ink = false } = {}) {
         r?.free?.();
         added.clear();
         r = new core.Renderer();
@@ -981,10 +943,10 @@ describe("the pack in F-Office 0.9.1 itself", { skip: existsSync(FOFFICE_NODE) ?
         const fetched = fonts.fetched.slice(from);
         const warnings = d.warnings();
         const needs = d.fontNeeds();
-        const blank = F.blankGlyphGaps(warnings, (c) => d.search(c, { caseSensitive: true, maxResults: 999 }).length);
         const runs = Array.from({ length: d.pageCount() }, (_, p) => d.textRuns(p)).flat();
+        const inkOf = ink ? glyphInk(d) : null;
         d.free?.();
-        return { fetched, warnings, needs, blank, runs, added: [...added].sort() };
+        return { fetched, warnings, needs, runs, inkOf, added: [...added].sort() };
       },
       free: () => r?.free?.(),
     };
@@ -1085,35 +1047,40 @@ describe("the pack in F-Office 0.9.1 itself", { skip: existsSync(FOFFICE_NODE) ?
     assert.deepEqual(third.fetched, [], "each file once per worker");
   });
 
-  test("Arabic and Urdu in Arial and Times New Roman: ٪, ۔ and ₿ are drawn blank by Arimo CF and Tinos CF, F-Office says nothing, Pages says them", async () => {
+  test("Arabic and Urdu in Arial and Times New Roman: ٪, ۔ and ₿ are drawn, by the twins F-Office knows, with no font gap", async () => {
     core ??= await import(FOFFICE_NODE);
     await core.init();
     const r = renderer();
-    const withPercent = await r.open(docxOf([
+    const ARIMO = "font Arial is drawn with Arimo CF 7.06.1, which has its layout";
+    const TINOS = "font Times New Roman is drawn with Tinos CF 7.12.1, which has its layout";
+    const both = await r.open(docxOf([
       { font: "Arial", text: "نمت الإيرادات ١٨٪ هذا العام", rtl: true },
       { font: "Times New Roman", text: "نسبة ٢٥٪ فقط", rtl: true },
     ], "Arial"));
-    const urdu = await r.open(docxOf([{ font: "Arial", text: "قیمت ١٨٪ بڑھی، ₿ بھی۔ یہ کتاب ہے۔", rtl: true }], "Arial"));
-    const without = await r.open(docxOf([{ font: "Arial", text: "نمت الإيرادات ١٨ هذا العام", rtl: true }], "Arial"));
+    assert.deepEqual(both.fetched.sort(), ["ArimoCF-Regular.ttf", "TinosCF-Regular.ttf"], J(both));
+    assert.deepEqual([...both.warnings].sort(), [ARIMO, TINOS], "each the exact file F-Office knows, nothing missing");
+    for (const [font, line, file] of [["Arial", ARIMO, "ArimoCF-Regular.ttf"], ["Times New Roman", TINOS, "TinosCF-Regular.ttf"]]) {
+      const urdu = await r.open(docxOf([{ font, text: "قیمت ١٨٪ بڑھی، ₿ بھی۔ یہ کتاب ہے۔", rtl: true }], font));
+      assert.deepEqual(urdu.added, [file]);
+      assert.deepEqual(urdu.warnings, [line], `${font}: its twin, nothing missing`);
+      assert.equal(P.fontGaps(urdu.warnings).length, 0);
+      // Each alone in its paragraph, so the ink in its box is its own (in a sentence a neighbour may reach into it).
+      const alone = await r.open(docxOf(["٪", "۔", "₿", "\u00A0"].map((text) => ({ font, text, rtl: true })), font), { ink: true });
+      assert.deepEqual(alone.warnings, [line]);
+      for (const char of ["٪", "۔", "₿"]) {
+        const ink = alone.inkOf(char);
+        assert.ok(ink.length === 1 && ink[0] > 0, `${font}: ${char} has ink, not an empty space (${ink} px)`);
+      }
+      assert.deepEqual(alone.inkOf("\u00A0"), [0], `${font}: a space has none, so the count tells them apart`);
+      // What the twin has no drawing for it does not map: F-Office says so, and Pages keeps it as a font gap.
+      const bismillah = await r.open(docxOf([{ font, text: "\uFDFD", rtl: true }], font));
+      assert.equal(P.fontGaps(bismillah.warnings).length, 1, `${font}: U+FDFD is said, never silently blank: ${J(bismillah.warnings)}`);
+    }
+    // After Arimo CF and Tinos CF, Calibri text still asks for its twin: no serif stand-in kept from the documents before.
     const latin = await r.open(docxOf([{ font: "Calibri", text: "A 50% rise" }], "Calibri"));
     r.free();
-    assert.deepEqual(withPercent.fetched.sort(), ["ArimoCF-Regular.ttf", "TinosCF-Regular.ttf"], J(withPercent));
-    assert.equal(P.fontGaps(withPercent.warnings).length, 0, `F-Office itself says nothing: ${J(withPercent.warnings)}`);
-    assert.deepEqual(withPercent.blank, [
-      "font Arial is drawn with Arimo CF, which draws U+066A ARABIC PERCENT SIGN blank (2 in the document, in any font)",
-      "font Times New Roman is drawn with Tinos CF, which draws U+066A ARABIC PERCENT SIGN blank (2 in the document, in any font)",
-    ]);
-    assert.equal(P.fontGaps(urdu.warnings).length, 0, `F-Office itself says nothing: ${J(urdu.warnings)}`);
-    assert.deepEqual(urdu.blank, [
-      "font Arial is drawn with Arimo CF, which draws U+066A ARABIC PERCENT SIGN blank (1 in the document, in any font)",
-      "font Arial is drawn with Arimo CF, which draws U+06D4 ARABIC FULL STOP blank (2 in the document, in any font)",
-      "font Arial is drawn with Arimo CF, which draws U+20BF BITCOIN SIGN blank (1 in the document, in any font)",
-    ], J(urdu));
-    assert.deepEqual(without.blank, [], J(without));
-    // After Arimo CF and Tinos CF, Calibri text still asks for its twin: no serif stand-in kept from the documents before.
     assert.deepEqual(latin.fetched, ["CelebornCF-Regular.ttf"], J(latin));
     assert.deepEqual(latin.warnings, [CELEBORN], J(latin));
-    assert.deepEqual(latin.blank, [], J(latin));
   });
 
   // From a worker's second document on, a face added for an earlier one (Tinos CF, Caladea, Carlito) is not in its

@@ -22,33 +22,37 @@ import { offersUnbind, reachRefusal, reachSetArgs, targetedRefusal, type Targete
 import { oncePending, placeLane, wholeWriter } from "./writeLane";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { useChosenThreads, useReachRows, useReaching } from "./reachRows";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { andNames, manyOf } from "./listWords";
+import { factComma, nameComma } from "./commas";
 
 export { useChosenThreads, useReachRows, useReaching };
 
 /** What sealed means, said once wherever a compartment is sealed or a reach is picked. */
-export const SEALED = "A sealed compartment's projects use only what names it.";
+export const SEALED = () => t("settingsInline.reach.sealedCompartmentsProjectsUseOnly");
 
 /** Threads in no project, as a reach names them. */
-export const PERSONAL = "Personal & Home";
+export const PERSONAL = (): string => t("settingsInline.projectPage.personalHome");
 
 /**
  * A reach in a few words, the way the screens name its parts: "Everywhere", "All projects, Personal & Home", "All projects
  * · −2, Personal & Home", "Personal & Home", "3 projects".
  */
 export function usedByWords(reach: Reach, name: { project: (id: string) => string; compartment: (id: string) => string }): string {
-  if (isEverywhere(reach)) return "Everywhere";
+  if (isEverywhere(reach)) return t("settingsInline.sandboxes.everywhere");
   const p = reach.projects;
   const parts: string[] = [];
   // Projects left out as a count after a minus ("All projects · −2"), or the one by its name: never a sentence.
   const left = reach.except ?? [];
-  if (p.kind === "all") parts.push(left.length ? `all projects · −${left.length === 1 ? name.project(left[0]!) : left.length}` : "all projects");
-  if (p.kind === "only") parts.push(p.projects.length === 1 ? name.project(p.projects[0]!) : `${p.projects.length} projects`);
-  if (p.kind === "compartments") parts.push(p.compartments.map(name.compartment).join(", "));
-  if (reach.threads.kind === "all_outside") parts.push(PERSONAL);
-  if (reach.threads.kind === "only") parts.push(reach.threads.threads.length === 1 ? "1 thread" : `${reach.threads.threads.length} threads`);
-  if (reach.lines?.length) parts.push(reach.lines.join(", "));
-  if (!parts.length) return "Nowhere";
-  const said = parts.join(", ");
+  if (p.kind === "all") parts.push(left.length ? t("settingsInline.reach.allProjects", { project: left.length === 1 ? name.project(left[0]!) : left.length }) : t("settingsInline.reach.allProjects2"));
+  if (p.kind === "only") parts.push(p.projects.length === 1 ? name.project(p.projects[0]!) : t("settingsInline.projectPage.projects", { n: p.projects.length }));
+  if (p.kind === "compartments") parts.push(p.compartments.map(name.compartment).join(nameComma()));
+  if (reach.threads.kind === "all_outside") parts.push(PERSONAL());
+  if (reach.threads.kind === "only") parts.push(reach.threads.threads.length === 1 ? t("settingsInline.reach.n1Thread") : t("settingsInline.places.threads3.many", { n: reach.threads.threads.length }));
+  if (reach.lines?.length) parts.push(reach.lines.join(nameComma()));
+  if (!parts.length) return t("settingsInline.skills.nowhere");
+  const said = parts.join(factComma());
   return said.charAt(0).toUpperCase() + said.slice(1);
 }
 
@@ -62,14 +66,14 @@ export function UsedBy(props: { row: Row }): JSX.Element {
 export function UsedByValue(props: { row: Row }): JSX.Element {
   const { name } = useReachRows();
   const words = () => usedByWords(reachOf(props.row), name);
-  return <span class="vt">{words() === "Everywhere" ? "Everyone" : `Used by ${words()}`}</span>;
+  return <span class="vt">{words() === t("settingsInline.sandboxes.everywhere") ? t("settingsInline.skills.everyone") : t("settingsInline.reach.used", { words: words() })}</span>;
 }
 
 const PROJECTS = [
-  { value: "all", name: "All projects" },
-  { value: "only", name: "Some projects" },
-  { value: "compartments", name: "Compartments" },
-  { value: "none", name: "None" },
+  { value: "all", get name() { return t("settingsInline.projectPage.allProjects"); } },
+  { value: "only", get name() { return t("settingsInline.reach.someProjects"); } },
+  { value: "compartments", get name() { return t("settingsInline.reach.compartments"); } },
+  { value: "none", get name() { return t("settingsInline.projectPage.none"); } },
 ];
 /**
  * Home's listed threads, read a page at a time (Wave S3c) only while a list of them is open ("Which threads"): a picker
@@ -100,9 +104,9 @@ export function listedByHub(t: Row): boolean {
 }
 
 const THREADS = [
-  { value: "all_outside", name: "All" },
-  { value: "only", name: "Some" },
-  { value: "none", name: "None" },
+  { value: "all_outside", get name() { return t("settingsInline.advancedWords.all"); } },
+  { value: "only", get name() { return t("settingsInline.reach.some"); } },
+  { value: "none", get name() { return t("settingsInline.projectPage.none"); } },
 ];
 
 /** The fields of a reach: projects (or compartments), Personal & Home threads, channels, and projects left out. */
@@ -114,16 +118,16 @@ export function ReachPicker(props: { value: Reach; onChange: (r: Reach) => void 
   const live = () => projects().filter((p) => p.state !== "archived");
   const roots = () => outside().filter((t) => t.state !== "archived" && !t.parent);
   const p = () => props.value.projects;
-  const t = () => props.value.threads;
+  const atHome = () => props.value.threads;
   // Home's listed threads a page at a time, only while "Some" threads are picked from (its list drawn).
-  const page = usePage("threads", () => (t().kind === "only" ? HOME_LISTED : null), { held: () => roots().filter(listedByHub).length });
-  const chosen = useChosenThreads(() => (t().kind === "only" ? (t() as { threads: string[] }).threads : []));
+  const page = usePage("threads", () => (atHome().kind === "only" ? HOME_LISTED : null), { held: () => roots().filter(listedByHub).length });
+  const chosen = useChosenThreads(() => (atHome().kind === "only" ? (atHome() as { threads: string[] }).threads : []));
   // The latest threads to pick from, and every thread already named, so one named long ago can be seen and taken out.
   const threadOptions = (named: string[]) => {
     const latest = offeredThreads(roots(), page.state().started);
     const shown = new Set(latest.map((x) => str(x.id)));
     const more = named.filter((n) => !shown.has(n)).map((n) => chosen().get(n) ?? the().row("thread", n) ?? ({ id: n } as Row));
-    return [...latest, ...more].map((x) => ({ value: str(x.id), name: str(x.title) || "Untitled" }));
+    return [...latest, ...more].map((x) => ({ value: str(x.id), name: str(x.title) || t("settingsInline.updates.untitled") }));
   };
   const set = (patch: Partial<Reach>) => props.onChange({ ...props.value, ...patch });
   const setProjects = (kind: string) =>
@@ -135,21 +139,21 @@ export function ReachPicker(props: { value: Reach; onChange: (r: Reach) => void 
   const kinds = () => PROJECTS.filter((k) => k.value !== "compartments" || compartments().length || p().kind === "compartments");
   return (
     <>
-      <FormRow label="Projects" id={`${id}-p`} help={SEALED}>
+      <FormRow label={t("settingsInline.settings.projects")} id={`${id}-p`} help={SEALED()}>
         <SelectIn id={`${id}-p`} value={p().kind} options={kinds()} onChange={setProjects} />
       </FormRow>
       <Show when={p().kind === "only" ? (p() as { projects: string[] }) : null}>
         {(only) => (
-          <FormRow label="Which" id={`${id}-pw`}>
-            <SearchPicks id={`${id}-pw`} what="projects" placeholder="Search projects" value={only().projects} onChange={(v) => set({ projects: { kind: "only", projects: v } })} options={live().map((x) => ({ value: str(x.id), name: str(x.name) }))} />
+          <FormRow label={t("settingsInline.reach.which")} id={`${id}-pw`}>
+            <SearchPicks id={`${id}-pw`} what="projects" placeholder={t("settingsInline.skills.searchProjects")} value={only().projects} onChange={(v) => set({ projects: { kind: "only", projects: v } })} options={live().map((x) => ({ value: str(x.id), name: str(x.name) }))} />
           </FormRow>
         )}
       </Show>
       <Show when={p().kind === "compartments" ? (p() as { compartments: string[] }) : null}>
         {(of) => (
-          <FormRow label="Which" id={`${id}-pc`}>
+          <FormRow label={t("settingsInline.reach.which")} id={`${id}-pc`}>
             <Picks
-              label="Compartments"
+              label={t("settingsInline.reach.compartments")}
               value={of().compartments}
               onChange={(v) => set({ projects: { kind: "compartments", compartments: v } })}
               options={compartments().map((c) => ({ value: str(c.id), name: str(c.name) }))}
@@ -158,18 +162,18 @@ export function ReachPicker(props: { value: Reach; onChange: (r: Reach) => void 
         )}
       </Show>
       <Show when={p().kind === "all" && live().length > 1}>
-        <FormRow label="Except" id={`${id}-x`}>
-          <SearchPicks id={`${id}-x`} what="projects" placeholder="Search projects" value={props.value.except ?? []} onChange={(v) => set({ except: v })} options={live().map((x) => ({ value: str(x.id), name: str(x.name) }))} />
+        <FormRow label={t("settingsInline.reach.except")} id={`${id}-x`}>
+          <SearchPicks id={`${id}-x`} what="projects" placeholder={t("settingsInline.skills.searchProjects")} value={props.value.except ?? []} onChange={(v) => set({ except: v })} options={live().map((x) => ({ value: str(x.id), name: str(x.name) }))} />
         </FormRow>
       </Show>
-      <FormRow label={PERSONAL} id={`${id}-t`}>
-        <SelectIn id={`${id}-t`} value={t().kind} options={THREADS} onChange={setThreads} />
+      <FormRow label={PERSONAL()} id={`${id}-t`}>
+        <SelectIn id={`${id}-t`} value={atHome().kind} options={THREADS} onChange={setThreads} />
       </FormRow>
-      <Show when={t().kind === "only" ? (t() as { threads: string[] }) : null}>
+      <Show when={atHome().kind === "only" ? (atHome() as { threads: string[] }) : null}>
         {(only) => (
-          <FormRow label="Which" id={`${id}-tw`}>
+          <FormRow label={t("settingsInline.reach.which")} id={`${id}-tw`}>
             <Picks
-              label="Threads"
+              label={t("settingsInline.places.threads")}
               value={only().threads}
               onChange={(v) => set({ threads: { kind: "only", threads: v } })}
               options={threadOptions(only().threads)}
@@ -179,8 +183,8 @@ export function ReachPicker(props: { value: Reach; onChange: (r: Reach) => void 
         )}
       </Show>
       <Show when={channels().length}>
-        <FormRow label="Channels" id={`${id}-l`}>
-          <Picks label="Channels" value={props.value.lines ?? []} onChange={(v) => set({ lines: v })} options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} />
+        <FormRow label={t("settingsInline.channels.channels")} id={`${id}-l`}>
+          <Picks label={t("settingsInline.channels.channels")} value={props.value.lines ?? []} onChange={(v) => set({ lines: v })} options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} />
         </FormRow>
       </Show>
     </>
@@ -201,7 +205,7 @@ const complete = (r: Reach) =>
 export function ReachSheet(props: { target: ReachTarget; row: Row; name: string; done: () => void }): JSX.Element {
   const [value, setValue] = createSignal<Reach>(reachOf(props.row));
   // The hub names each thread it would leave out by its title and its id: said by the title alone.
-  const { why, busy, act, setWhy, rejected } = useAct("Not changed", (r) => reachRefusal(r));
+  const { why, busy, act, setWhy, rejected } = useAct(() => t("settingsInline.form.notChanged"), (r) => reachRefusal(r));
   const [stranded, setStranded] = createSignal(false);
   const edit = (r: Reach) => {
     setValue(r);
@@ -214,11 +218,11 @@ export function ReachSheet(props: { target: ReachTarget; row: Row; name: string;
     else setStranded(offersUnbind(rejected(), force));
   };
   return (
-    <Sheet label={`Who uses ${props.name}`} class="rch" ok="Save" why={why()} busy={busy()} can={complete(value())} onSubmit={() => void save(false)} onCancel={props.done}>
+    <Sheet label={t("settingsInline.detailParts.whoUses", { name: props.name })} class="rch" ok={t("settingsInline.settings.save")} why={why()} busy={busy()} can={complete(value())} onSubmit={() => void save(false)} onCancel={props.done}>
       <ReachPicker value={value()} onChange={edit} />
       <Show when={stranded()}>
         <button type="button" class="btn ton" disabled={busy()} onClick={() => void save(true)}>
-          Unbind them and save
+          {t("settingsInline.detailParts.unbindThemSave")}
         </button>
       </Show>
     </Sheet>
@@ -238,9 +242,7 @@ export function ReachSheet(props: { target: ReachTarget; row: Row; name: string;
 /** Names joined as a row says them: "Atlas", "Atlas and Northwind", "3 projects". */
 export function namedWords(names: string[], many: string, none: string): string {
   if (!names.length) return none;
-  if (names.length === 1) return names[0]!;
-  if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  return `${names.length} ${many}`;
+  return names.length < 3 ? andNames(names) : manyOf(names.length, many);
 }
 
 /** A choice: the row's name and, at its end, the pill that opens its list; applied at once. */
@@ -296,7 +298,7 @@ export function SubsetRow(props: {
   onCleanup(() => props.onOpenChange?.(false));
   const [ticked, setTicked] = createSignal<string[]>(props.value);
   const [q, setQ] = createSignal("");
-  const names = () => props.value.map((v) => props.options.find((o) => o.value === v)?.name ?? props.nameOf?.(v) ?? "Untitled");
+  const names = () => props.value.map((v) => props.options.find((o) => o.value === v)?.name ?? props.nameOf?.(v) ?? t("settingsInline.updates.untitled"));
   const shown = () => {
     const w = q().trim().toLowerCase();
     return w ? props.options.filter((o) => o.name.toLowerCase().split(/\s+/).some((x) => x.startsWith(w)) || o.name.toLowerCase().startsWith(w)) : props.options;
@@ -319,17 +321,17 @@ export function SubsetRow(props: {
         onClose={close}
         foot={
           <Btn kind="pri" disabled={!enough()} onClick={done}>
-            Done
+            {t("settingsInline.form.done")}
           </Btn>
         }
       >
         <Show when={props.options.length > 8}>
           <label class="u-set-find">
-            <span class="sr">{props.search ?? "Search"}</span>
-            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={props.search ?? "Search"} onInput={(e) => setQ(e.currentTarget.value)} />
+            <span class="sr">{props.search ?? t("settingsInline.form.search")}</span>
+            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={props.search ?? t("settingsInline.form.search")} onInput={(e) => setQ(e.currentTarget.value)} />
           </label>
         </Show>
-        <Show when={shown().length} fallback={<p class="u-set-none">No match</p>}>
+        <Show when={shown().length} fallback={<p class="u-set-none">{t("settingsInline.form.noMatch")}</p>}>
           <ul class="u-list u-set-ticks" aria-label={props.name}>
             <ForEach each={shown()}>
               {(o) => (
@@ -362,9 +364,9 @@ export function SubsetRow(props: {
  * uses it now…"): a title keeps its own case ("iOS release checklist uses it now…"), as the button says it.
  */
 export function strandedLead(lost: string[]): string {
-  const said = `${namedWords(lost, "threads", "")} ${lost.length === 1 ? "uses" : "use"} it now and would be unbound.`;
+  const said = t(lost.length === 1 ? "settingsInline.reach.usesNowWouldUnbound.one" : "settingsInline.reach.usesNowWouldUnbound.many", { namedWords: namedWords(lost, "threads", "") });
   // Three or more are counted ("3 threads"): no name leads then, so nothing takes the capital.
-  return lost.length <= 2 && lost[0] === "a thread" ? `A${said.slice(1)}` : said;
+  return lost.length <= 2 && lost[0] === t("settingsInline.reach.thread") ? said.charAt(0).toUpperCase() + said.slice(1) : said;
 }
 
 /**
@@ -381,28 +383,28 @@ type Asked = { next: Reach | null; lost: string[]; clears?: boolean; keeps?: "al
  */
 export function askedLead(h: Asked | null): string {
   if (!h?.lost.length) {
-    if (!h?.clears) return "Threads use it now and would be unbound.";
-    if (h.keeps === "all") return "Threads set to run there will stay blocked there until moved.";
-    if (h.keeps === "some") return "Threads set to run there that can move will go back to their default place; the rest will stay blocked there until moved.";
-    return "Threads set to run there would go back to their default place.";
+    if (!h?.clears) return t("settingsInline.reach.threadsUseNowWouldUnbound");
+    if (h.keeps === "all") return t("settingsInline.reach.threadsSetRunThereWill");
+    if (h.keeps === "some") return t("settingsInline.reach.threadsSetRunThereCan");
+    return t("settingsInline.reach.threadsSetRunThereWould");
   }
   if (!h.clears) return strandedLead(h.lost);
   // The hub names at most 8: as many said, the rest may be more.
-  const who = h.lost.length >= TARGETED_AT_MOST ? `${h.lost.length} or more threads` : namedWords(h.lost, "threads", "");
+  const who = h.lost.length >= TARGETED_AT_MOST ? t("settingsInline.reach.moreThreads", { n: h.lost.length }) : namedWords(h.lost, "threads", "");
   const one = h.lost.length === 1;
   const said =
     h.keeps === "all"
-      ? `${who} ${one ? "is" : "are"} set to run there and will stay blocked there until moved.`
+      ? t(one ? "settingsInline.reach.setRunThereWillStay.yes" : "settingsInline.reach.setRunThereWillStay.no", { who })
       : h.keeps === "some"
-        ? `${who} are set to run there. Threads that can move will go back to their default place; the rest will stay blocked there until moved.`
-        : `${who} ${one ? "is" : "are"} set to run there and would go back to ${one ? "its" : "their"} default place.`;
-  return h.lost.length <= 2 && h.lost[0] === "a thread" ? `A${said.slice(1)}` : said;
+        ? t("settingsInline.reach.setRunThereThreadsCan", { who })
+        : t(one ? "settingsInline.reach.setRunThereWouldGo.yes" : "settingsInline.reach.setRunThereWouldGo.no", { who });
+  return h.lost.length <= 2 && h.lost[0] === t("settingsInline.reach.thread") ? said.charAt(0).toUpperCase() + said.slice(1) : said;
 }
 /** The most threads the hub names in a refusal for threads set to run there (`thread_targets_left_out`). */
 export const TARGETED_AT_MOST = 8;
 export function askedOk(h: Asked | null): string {
-  if (h?.clears) return h.keeps ? "Save anyway" : h.lost.length === 1 ? "Clear where it runs" : "Clear where they run";
-  return h?.lost.length === 1 ? `Unbind ${h.lost[0]}` : "Unbind them";
+  if (h?.clears) return h.keeps ? t("settingsInline.reach.saveAnyway") : h.lost.length === 1 ? t("settingsInline.reach.clearWhereRuns") : t("settingsInline.reach.clearWhereTheyRun");
+  return h?.lost.length === 1 ? t("settingsInline.reach.unbind", { lost: h.lost[0]! }) : t("settingsInline.reach.unbindThem");
 }
 
 /**
@@ -425,7 +427,7 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
   // An Isolated VM's or a provider's threads set to run there, which a forced reach clears or keeps blocked there
   // (`targetedRefusal`): null when the refusal is not that one.
   let targeted: TargetedRefusal | null = null;
-  const { why, busy, act, setWhy, rejected, rev: actRev } = useAct("Not changed", (reason) => ((named = strandedNames(reason)), (targeted = targetedRefusal(reason)), reachRefusal(reason)));
+  const { why, busy, act, setWhy, rejected, rev: actRev } = useAct(() => t("settingsInline.form.notChanged"), (reason) => ((named = strandedNames(reason)), (targeted = targetedRefusal(reason)), reachRefusal(reason)));
   // One lane per thing (writeLane.ts): a place's is shared with every other row that writes the place (Work, At once,
   // On). Each change is built on the last reach of this section that held until the row reaches the revision the hub
   // applied it at (its answer's), never on the row as it was, so a later change never undoes the one before it.
@@ -443,31 +445,31 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
   const inheriting = () => !!props.inherit && latest() === null;
   const r = () => latest() ?? props.inherit?.from ?? saved();
   const p = () => r().projects;
-  const t = () => r().threads;
+  const atHome = () => r().threads;
   const live = () => projects().filter((x) => x.state !== "archived").map((x) => ({ value: str(x.id), name: str(x.name) }));
   const comps = () => compartments().map((c) => ({ value: str(c.id), name: str(c.name) }));
   const roots = () => outside().filter((x) => x.state !== "archived" && !x.parent);
   // "Which threads" open (its sheet or the ledger's): only then are Home's listed threads read a page at a time.
   const [threadsOpen, setThreadsOpen] = createSignal(false, { ownedWrite: true });
   const threadsPage = usePage("threads", () => (threadsOpen() ? HOME_LISTED : null), { held: () => roots().filter(listedByHub).length });
-  const chosenThreads = useChosenThreads(() => (t().kind === "only" ? (t() as { threads: string[] }).threads : []));
+  const chosenThreads = useChosenThreads(() => (atHome().kind === "only" ? (atHome() as { threads: string[] }).threads : []));
   const threads = () => {
-    const chosen = t().kind === "only" ? (t() as { threads: string[] }).threads : [];
+    const chosen = atHome().kind === "only" ? (atHome() as { threads: string[] }).threads : [];
     const latest = offeredThreads(roots(), threadsPage.state().started);
     const seen = new Set(latest.map((x) => str(x.id)));
     const more = chosen.filter((n) => !seen.has(n)).map((n) => chosenThreads().get(n) ?? the().row("thread", n) ?? ({ id: n } as Row));
-    return [...latest, ...more].map((x) => ({ value: str(x.id), name: str(x.title) || "Untitled" }));
+    return [...latest, ...more].map((x) => ({ value: str(x.id), name: str(x.title) || t("settingsInline.updates.untitled") }));
   };
   const sealed = () => compartments().some((c) => c.sealed === true);
   const except = () => r().except ?? [];
   const only = () => (p().kind === "only" ? (p() as { projects: string[] }).projects : []);
   const inComps = () => (p().kind === "compartments" ? (p() as { compartments: string[] }).compartments : []);
-  const someThreads = () => (t().kind === "only" ? (t() as { threads: string[] }).threads : []);
+  const someThreads = () => (atHome().kind === "only" ? (atHome() as { threads: string[] }).threads : []);
   const kinds = () => [
-    { value: "all", name: "All projects" },
-    { value: "only", name: "Some projects" },
-    ...(compartments().length || p().kind === "compartments" ? [{ value: "compartments", name: "Compartments" }] : []),
-    { value: "none", name: "None" },
+    { value: "all", name: t("settingsInline.projectPage.allProjects") },
+    { value: "only", name: t("settingsInline.reach.someProjects") },
+    ...(compartments().length || p().kind === "compartments" ? [{ value: "compartments", name: t("settingsInline.reach.compartments") }] : []),
+    { value: "none", name: t("settingsInline.projectPage.none") },
   ];
   // A change the hub refused for what stands on the thing now: held here until it is answered.
   const [held, setHeld] = createSignal<Asked | null>(null);
@@ -530,7 +532,7 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
     // Refused from the question: said in it, which stays open.
     if (held()) return quiet(true);
     putBack();
-    return quiet(why() || "Not changed");
+    return quiet(why() || t("settingsInline.form.notChanged"));
   };
   /**
    * A change, after any still out in its lane: a whole reach (the question's yes), `null` (back to what it inherits), or
@@ -553,13 +555,13 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
   /** A change from a list (Except, Which…, Channels): no choice was picked for it, so none takes the focus back. */
   const patch = (change: Partial<Reach>) => ((picked = null), set((from) => ({ ...from, ...change })));
   const pickProjects = (kind: string): Promise<Wrote> | Wrote => {
-    picked = "Projects";
+    picked = t("settingsInline.settings.projects");
     if (kind === "only") return (setAsking("which"), true);
     if (kind === "compartments") return (setAsking("compartments"), true);
     return set((from) => ({ ...from, projects: { kind } as Reach["projects"], except: kind === "all" ? from.except : [] }));
   };
   const pickHome = (kind: string): Promise<Wrote> | Wrote => {
-    picked = PERSONAL;
+    picked = PERSONAL();
     return kind === "only" ? (setAsking("threads"), true) : set((from) => ({ ...from, threads: { kind } as Reach["threads"] }));
   };
   return {
@@ -570,7 +572,7 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
     inheriting,
     r,
     p,
-    t,
+    atHome,
     live,
     comps,
     threads,
@@ -605,33 +607,33 @@ export function useReachEdit(props: { target: ReachTarget; row: Row; name: strin
 
 /** The section "Access" of a thing the hub binds: who may use it, each row holding at once (`useReachEdit`). */
 export function ReachSection(props: { target: ReachTarget; row: Row; name: string }): JSX.Element {
-  const { name, channels, why, busy, r, p, t, live, comps, threads, threadsPage, setThreadsOpen, sealed, kinds, held, answering, unbind, asking, setAsking, reset, patch, pickProjects, pickHome, dismiss, cancel, root } = useReachEdit(props);
+  const { name, channels, why, busy, r, p, atHome, live, comps, threads, threadsPage, setThreadsOpen, sealed, kinds, held, answering, unbind, asking, setAsking, reset, patch, pickProjects, pickHome, dismiss, cancel, root } = useReachEdit(props);
   // Its rows are no ledger rows (which say a refusal themselves): a refusal is said in a toast ("Writes").
-  const said = (w: Promise<Wrote> | Wrote) => void Promise.resolve(w).then((x) => x === true || toast({ text: typeof x === "string" && x ? x : "Not changed", tone: "fault" }));
+  const said = (w: Promise<Wrote> | Wrote) => void Promise.resolve(w).then((x) => x === true || toast({ text: typeof x === "string" && x ? x : t("settingsInline.form.notChanged"), tone: "fault" }));
   const sid = uid("ra");
   return (
-    <Sec title="Access" id={sid} class="u-set-sec">
+    <Sec title={t("settingsInline.detailParts.access")} id={sid} class="u-set-sec">
       <ul class="u-list" aria-labelledby={sid}>
         <ChoiceRow
-          name="Projects"
-          second={sealed() && (p().kind === "all" || p().kind === "only") ? SEALED : undefined}
+          name={t("settingsInline.settings.projects")}
+          second={sealed() && (p().kind === "all" || p().kind === "only") ? SEALED() : undefined}
           value={asking() === "which" ? "only" : asking() === "compartments" ? "compartments" : p().kind}
           options={kinds()}
           reset={reset()}
           onChange={(v) => said(pickProjects(v))}
         />
         <Show when={p().kind === "all" && live().length > 1}>
-          <SubsetRow name="Except" options={live()} value={r().except ?? []} many="projects" none="None" search="Search projects" nameOf={name.project} onDone={(v) => said(patch({ except: v }))} />
+          <SubsetRow name={t("settingsInline.reach.except")} options={live()} value={r().except ?? []} many="projects" none={t("settingsInline.projectPage.none")} search={t("settingsInline.skills.searchProjects")} nameOf={name.project} onDone={(v) => said(patch({ except: v }))} />
         </Show>
         <Show when={p().kind === "only" || asking() === "which"}>
           <SubsetRow
-            name="Which projects"
+            name={t("settingsInline.reach.whichProjects")}
             options={live()}
             value={p().kind === "only" ? (p() as { projects: string[] }).projects : []}
             many="projects"
-            none="None"
+            none={t("settingsInline.projectPage.none")}
             least={1}
-            search="Search projects"
+            search={t("settingsInline.skills.searchProjects")}
             nameOf={name.project}
             open={asking() === "which"}
             onDone={(v) => (setAsking(""), said(patch({ projects: { kind: "only", projects: v }, except: [] })))}
@@ -640,11 +642,11 @@ export function ReachSection(props: { target: ReachTarget; row: Row; name: strin
         </Show>
         <Show when={p().kind === "compartments" || asking() === "compartments"}>
           <SubsetRow
-            name="Which compartments"
+            name={t("settingsInline.reach.whichCompartments")}
             options={comps()}
             value={p().kind === "compartments" ? (p() as { compartments: string[] }).compartments : []}
             many="compartments"
-            none="None"
+            none={t("settingsInline.projectPage.none")}
             least={1}
             nameOf={name.compartment}
             open={asking() === "compartments"}
@@ -653,23 +655,23 @@ export function ReachSection(props: { target: ReachTarget; row: Row; name: strin
           />
         </Show>
         <ChoiceRow
-          name={PERSONAL}
-          value={asking() === "threads" ? "only" : t().kind}
+          name={PERSONAL()}
+          value={asking() === "threads" ? "only" : atHome().kind}
           options={[
-            { value: "all_outside", name: "All threads" },
-            { value: "only", name: "Some threads" },
-            { value: "none", name: "None" },
+            { value: "all_outside", name: t("settingsInline.reach.allThreads") },
+            { value: "only", name: t("settingsInline.reach.someThreads") },
+            { value: "none", name: t("settingsInline.projectPage.none") },
           ]}
           reset={reset()}
           onChange={(v) => said(pickHome(v))}
         />
-        <Show when={t().kind === "only" || asking() === "threads"}>
+        <Show when={atHome().kind === "only" || asking() === "threads"}>
           <SubsetRow
-            name="Which threads"
+            name={t("settingsInline.reach.whichThreads")}
             options={threads()}
-            value={t().kind === "only" ? (t() as { threads: string[] }).threads : []}
+            value={atHome().kind === "only" ? (atHome() as { threads: string[] }).threads : []}
             many="threads"
-            none="None"
+            none={t("settingsInline.projectPage.none")}
             least={1}
             open={asking() === "threads"}
             more={threadsPage}
@@ -679,12 +681,12 @@ export function ReachSection(props: { target: ReachTarget; row: Row; name: strin
           />
         </Show>
         <Show when={channels().length}>
-          <SubsetRow name="Channels" options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} value={r().lines ?? []} many="channels" none="None" onDone={(v) => said(patch({ lines: v }))} />
+          <SubsetRow name={t("settingsInline.channels.channels")} options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} value={r().lines ?? []} many="channels" none={t("settingsInline.projectPage.none")} onDone={(v) => said(patch({ lines: v }))} />
         </Show>
       </ul>
       <AskFirst
         open={!!held()}
-        title={`${props.name} is in use`}
+        title={t("settingsInline.reach.use", { name: props.name })}
         lead={askedLead(held())}
         ok={askedOk(held())}
         danger
@@ -719,5 +721,5 @@ function choiceIn(section: Element | null, row: string): HTMLSelectElement | nul
 export function strandedNames(reason: string): string[] {
   const id = "[a-z]+_[0-9A-Za-z]{10,}";
   // The untitled shape first: else a title's lazy match would run on over it to the next thread's id.
-  return [...reason.matchAll(new RegExp(`the thread (?:${id} through |(.+?) \\(${id}\\) through )`, "g"))].map((m) => m[1] || "a thread");
+  return [...reason.matchAll(new RegExp(`the thread (?:${id} through |(.+?) \\(${id}\\) through )`, "g"))].map((m) => m[1] || t("settingsInline.reach.thread"));
 }

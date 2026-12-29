@@ -34,7 +34,7 @@ async function bundle() {
     configFile: false,
     logLevel: "silent",
     root: APP,
-    build: { write: false, minify: true, target: "es2022", lib: { entry: resolve(APP, "src/sidebar-pages/index.ts"), formats: ["es"], fileName: "sidebar-pages" } },
+    build: { write: false, minify: true, target: "es2022", lib: { entry: resolve(APP, "src/sidebar-pages/index.ts"), formats: ["es"], fileName: "sidebar-pages" }, rolldownOptions: { output: { codeSplitting: false } } },
   });
   return (Array.isArray(out) ? out[0] : out).output.find((o) => o.type === "chunk").code;
 }

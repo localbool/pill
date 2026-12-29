@@ -77,7 +77,8 @@
 //!   gzip, then the bytes as they are, otherwise.
 //!
 //! On the nodes' address, `GET /fleet/artifact/<name>` gives a paired node
-//! a release file the hub fetched and verified once ([`crate::release`]).
+//! a release file the hub fetched and verified once ([`crate::release`]), and
+//! `/fleet/artifact/v<version>/<file>` what proves where it was built.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -170,10 +171,11 @@ const PUBLIC_JSON: [&str; 3] = ["/pill.json", "/healthz", "/whats-new.json"];
 ///   an address the app rebuilds from the document's id
 ///   (`deliverables/providerUrl.ts`). Those three paths alone: never
 ///   another of Google's pages (a Form), nor any other site. The app's
-///   static host (`public/_headers`) and the desktop app
-///   (`tauri.conf.json`) allow the Browser Use origin above but none of
-///   these three; there a document's live view says it cannot show, and
-///   opens on its panel.
+///   static host (`public/_headers`) allows the Browser Use origin above
+///   but none of these three; there a document's live view says it cannot
+///   show, and opens on its panel. The desktop app's windows are on the
+///   hub's own page, so this policy is theirs too (`tauri.conf.json`'s is
+///   for the page the shell carries itself, which frames nothing).
 /// - `frame-ancestors 'self'`, as every answer: see [`respond`].
 pub const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 
@@ -218,7 +220,7 @@ const SANDBOX_FRAME: [&str; 2] = ["sandbox", "frame.html"];
 /// (`client/app/public/_headers`): its one script and its style, each pinned
 /// by its hash, and nothing else. It connects nowhere either
 /// ([`SANDBOX_FRAME_CONNECTIONS`]).
-pub const OAUTH_BOUNCE_CSP: &str = "default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+pub const OAUTH_BOUNCE_CSP: &str = "default-src 'none'; script-src 'sha256-vUmR7wlSgw0yTNA4FQNdgXAUn0+QH0rBaDxNnjny3r4='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// Where that page is in the app's folder. Answered at `/oauth/callback`
 /// too ([`crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH`]), never the app's
@@ -876,7 +878,12 @@ fn resolve_app_file(root: &Path, path: &str) -> Option<AppFile> {
         return None;
     }
     let relative = decoded.trim_start_matches('/');
-    let bounce = relative == crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH.trim_start_matches('/');
+    let bounce = is_oauth_bounce_path(path);
+    // A sign-in's return written some other way: never the app's own page,
+    // which would keep the one-time code in its address.
+    if !bounce && is_oauth_return_path(path) {
+        return None;
+    }
     let candidate = if bounce { root.join(OAUTH_BOUNCE.join("/")) } else { root.join(relative) };
     // An app built without that page has none: never its own in its place.
     let is_route = !bounce && (relative.is_empty() || Path::new(relative).extension().is_none());
@@ -899,6 +906,48 @@ fn resolve_app_file(root: &Path, path: &str) -> Option<AppFile> {
         None
     };
     Some(AppFile { file: real, hashed, own_policy })
+}
+
+/// Whether a path names the page a sign-in's browser comes back to, at
+/// either of its addresses ([`OAUTH_BOUNCE`]), however it is written
+/// (`//oauth/callback`, `/%6fauth/callback`).
+fn is_oauth_bounce_path(path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    percent_decode(path).is_some_and(|decoded| {
+        let relative = decoded.trim_start_matches('/');
+        relative == crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH.trim_start_matches('/') || relative == OAUTH_BOUNCE.join("/")
+    })
+}
+
+/// Whether a path is one a sign-in comes back to, the hub's own
+/// ([`crate::remote_mcp_oauth::CALLBACK_PATH`]) included, however it is
+/// written: as [`is_oauth_bounce_path`] reads it, and with slashes to spare
+/// anywhere (`/oauth/callback/`) or its ASCII letters in any case
+/// (`/OAuth/callback`). Says only which 404 it gets: a flow takes its return
+/// at the exact path alone.
+fn is_oauth_return_path(path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    percent_decode(path).is_some_and(|decoded| {
+        let parts = || decoded.split('/').filter(|part| !part.is_empty());
+        let is = |known: &str| {
+            let mut known = known.split('/').filter(|part| !part.is_empty());
+            parts().all(|part| known.next().is_some_and(|known| part.eq_ignore_ascii_case(known))) && known.next().is_none()
+        };
+        is(crate::remote_mcp_oauth::CALLBACK_PATH) || is(crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH) || is(&OAUTH_BOUNCE.join("/"))
+    })
+}
+
+/// The 404 for a `path` with no file of the app's behind it: `why`, in plain
+/// text. Where a sign-in comes back it is the page that says the sign-in
+/// failed: a browser titles an answer that has no title by its address, the
+/// one-time code in it, and that page takes it off.
+async fn no_app_file<S: AsyncWrite + Unpin>(stream: &mut S, path: &str, why: &[u8], head_only: bool, keep_alive: bool) -> std::io::Result<()> {
+    if !is_oauth_return_path(path) {
+        return write_response(stream, 404, "text/plain", &[], why, head_only, keep_alive).await;
+    }
+    use pill_proto::oauth_page::{Returned, SCRUB_URL_SCRIPT};
+    let page = Returned::Failed.page(Some(SCRUB_URL_SCRIPT));
+    write_response(stream, 404, "text/html; charset=utf-8", &crate::remote_mcp_oauth::callback_headers_for(404), page.as_bytes(), head_only, keep_alive).await
 }
 
 /// A path or query's `%XX` escapes decoded; none when one is not written
@@ -1072,10 +1121,10 @@ impl Front {
             }
             _ => {
                 let Some(root) = &self.app else {
-                    return write_response(stream, 404, "text/plain", &[], b"This hub serves no app (PILL_HUB_APP)", head_only, keep_alive).await;
+                    return no_app_file(stream, path, b"This hub serves no app (PILL_HUB_APP)", head_only, keep_alive).await;
                 };
                 let Some(AppFile { file, hashed, own_policy }) = resolve_app_file(root, path) else {
-                    return write_response(stream, 404, "text/plain", &[], b"", head_only, keep_alive).await;
+                    return no_app_file(stream, path, b"", head_only, keep_alive).await;
                 };
                 let kind = kind_of(&file);
                 let referrer = ("referrer-policy", "no-referrer");
@@ -1088,7 +1137,7 @@ impl Front {
                 }
                 if !gzips(kind) {
                     let Ok(body) = tokio::fs::read(&file).await else {
-                        return write_response(stream, 404, "text/plain", &[], b"", head_only, keep_alive).await;
+                        return no_app_file(stream, path, b"", head_only, keep_alive).await;
                     };
                     return write_response(stream, 200, kind, &headers, &body, head_only, keep_alive).await;
                 }
@@ -1108,7 +1157,7 @@ impl Front {
                 // chunks out of the cache.
                 let keep = gzip && hashed && file.extension().is_none_or(|ext| ext != "map");
                 match self.app_text(&file, gzip, keep).await {
-                    None => write_response(stream, 404, "text/plain", &[], b"", head_only, keep_alive).await,
+                    None => no_app_file(stream, path, b"", head_only, keep_alive).await,
                     Some(Text::Raw(body)) => write_response(stream, 200, kind, &headers, &body, head_only, keep_alive).await,
                     Some(Text::Gzipped(body)) => {
                         headers.push(GZIPPED);
@@ -1452,12 +1501,18 @@ mod tests {
         let registry = Arc::new(crate::remote_mcp_oauth::waiting_for_tests("state-front-0123456789"));
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: Some(registry.clone()) };
         let back = "/oauth/remote-mcp/callback?code=code-front-987654321&state=state-front-0123456789";
-        const SCRUBS: &str = "history.replaceState(null,\"\",location.pathname)";
+        const SCRUBS: &str = "history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))";
         // As `asked` gives a head: in lower case.
         let policy = |status| format!("content-security-policy: {}", crate::remote_mcp_oauth::callback_csp_for(status)).to_ascii_lowercase();
         // A HEAD takes nothing: the flow still waits for its return.
         let (head, body) = asked(&front, &get("HEAD", back)).await;
         assert!(head.starts_with("http/1.1 200 ") && has(&head, "content-type: text/html; charset=utf-8") && has(&head, &policy(200)) && body.is_empty(), "{head}");
+        // Nor does the return at its path written another way.
+        for odd in [format!("/{back}"), back.replacen("/oauth", "/%6fauth", 1), back.replacen("/oauth", "/OAuth", 1), back.replacen('?', "/?", 1)] {
+            let (head, body) = asked(&front, &get("GET", &odd)).await;
+            assert!(head.starts_with("http/1.1 404 ") && has(&head, &policy(404)), "{odd}: {head}");
+            assert!(body.contains("<title>Sign-in failed</title>") && body.contains(SCRUBS) && !body.contains("BroadcastChannel") && !body.contains("code-front"), "{odd}: {body}");
+        }
         let (head, body) = asked(&front, &get("GET", back)).await;
         assert!(head.starts_with("http/1.1 200 "), "{head}");
         for line in ["cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff"] {
@@ -2108,7 +2163,7 @@ mod tests {
         std::fs::write(dir.join("index.html"), "<html>").unwrap();
         std::fs::write(dir.join("oauth/callback.html"), page).unwrap();
         let front = Front { app: Some(dir.clone()), version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
-        for path in ["/oauth/callback", "/oauth/callback?code=c&state=s", "/oauth/callback.html?error=access_denied"] {
+        for path in ["/oauth/callback", "/oauth/callback?code=c&state=s", "/oauth/callback.html?error=access_denied", "//oauth/callback?code=c&state=s"] {
             let (head, body) = asked(&front, &get("GET", path)).await;
             assert!(head.starts_with("http/1.1 200 "), "{path}: {head}");
             assert_eq!(policies(&head), [OAUTH_BOUNCE_CSP.to_ascii_lowercase()], "{path}: {head}");
@@ -2118,13 +2173,70 @@ mod tests {
         for path in ["/oauth", "/oauth/other", "/oauth/callback/more"] {
             assert_eq!(policies(&asked(&front, &get("GET", path)).await.0), [APP_CSP.to_ascii_lowercase()], "{path}");
         }
-        // An app folder without the page: nothing, never the app's own page
-        // with the code in its address.
-        std::fs::remove_file(dir.join("oauth/callback.html")).unwrap();
-        for path in ["/oauth/callback?code=c&state=s", "/oauth/callback.html?code=c&state=s"] {
-            let (head, body) = asked(&front, &get("GET", path)).await;
-            assert!(head.starts_with("http/1.1 404 ") && body.is_empty(), "{path}: {head}");
+        // The hub's own return written any way but its own, and the page's
+        // with slashes to spare or in another case (which a disk that ignores
+        // case would find), are never the app's page nor this one.
+        let odd = [
+            "//oauth/remote-mcp/callback",
+            "/%6fauth/remote-mcp/callback",
+            "/oauth%2fremote-mcp/callback",
+            "/oauth/remote-mcp/callback/",
+            "/oauth//remote-mcp/callback",
+            "/oauth/callback/",
+            "//oauth/callback//",
+            "/oauth//callback",
+            "/oauth/callback.html/",
+            "/oauth//callback.html",
+            "/OAuth/callback",
+            "/OAuth/callback.html",
+            "/OAuth/remote-mcp/callback",
+            "/%4fauth/remote-mcp/callback",
+        ];
+        for path in odd {
+            assert!(is_oauth_return_path(path) && !is_oauth_bounce_path(path) && app_file(&dir, path).is_none(), "{path}");
         }
+        // Its neighbours are the app's routes, as before.
+        for path in ["/oauth/remote-mcp", "/oauth/remote-mcp/callback/more", "/oauth/remote-mcp/callbacks", "/x/oauth/callback/", "/OAuth", "/OAuth/other", "/OAuth/remote-mcp", "/OAuth/callback/more"] {
+            assert!(!is_oauth_return_path(path), "{path}");
+            let (head, _) = asked(&front, &get("GET", path)).await;
+            assert!(head.starts_with("http/1.1 200 ") && policies(&head) == [APP_CSP.to_ascii_lowercase()], "{path}: {head}");
+        }
+        // An app folder without the page, and a hub with no app at all: the
+        // page that says it failed and takes the code off its address, never
+        // the app's own page, nor an answer with no title.
+        let whole = Front { app: Some(dir.join("whole")), version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        std::fs::create_dir_all(dir.join("whole/oauth")).unwrap();
+        std::fs::write(dir.join("whole/index.html"), "<html>").unwrap();
+        std::fs::rename(dir.join("oauth/callback.html"), dir.join("whole/oauth/callback.html")).unwrap();
+        let bare = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        let failed = pill_proto::oauth_page::Returned::Failed.page(Some(pill_proto::oauth_page::SCRUB_URL_SCRIPT));
+        assert!(failed.contains("<title>Sign-in failed</title>") && !failed.contains("BroadcastChannel"));
+        let sent = "code=the-code-1234&state=the-state-5678";
+        let pages = ["/oauth/callback", "/oauth/callback.html", "//oauth/callback", "///oauth/callback.html", "/%6fauth/callback"];
+        let missing = [&pages[..], &odd[..]].concat();
+        // `whole` has the page, and answers the odd ones alike.
+        for (front, paths) in [(&front, &missing[..]), (&bare, &missing[..]), (&whole, &odd[..])] {
+            for path in paths {
+                for method in ["GET", "HEAD"] {
+                    let (head, body) = asked(front, &get(method, &format!("{path}?{sent}"))).await;
+                    assert!(head.starts_with("http/1.1 404 "), "{method} {path}: {head}");
+                    for line in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", &format!("content-length: {}", failed.len())] {
+                        assert!(has(&head, line), "{method} {path}: {line}: {head}");
+                    }
+                    assert_eq!(policies(&head), [crate::remote_mcp_oauth::callback_csp_for(404).to_ascii_lowercase()], "{method} {path}: {head}");
+                    assert_eq!(body, if method == "HEAD" { "" } else { &failed }, "{method} {path}");
+                    assert!(!head.contains("the-code") && !head.contains("the-state"), "{method} {path}: {head}");
+                }
+            }
+        }
+        // Any other address with nothing behind it is answered as it was.
+        for path in ["/", "/other", "/oauth", "/oauth/callback/more", "/oauth/callback%zz", "/oauth/remote-mcp", "/oauth/remote-mcp/callback/more", "/OAuth/other", "/OAuth/remote-mcp", "/OAuth/callback/more"] {
+            let (head, body) = asked(&bare, &get("GET", path)).await;
+            assert!(head.starts_with("http/1.1 404 ") && has(&head, "content-type: text/plain"), "{path}: {head}");
+            assert_eq!(body, "This hub serves no app (PILL_HUB_APP)", "{path}");
+        }
+        let (head, body) = asked(&front, &get("GET", "/oauth/other.html")).await;
+        assert!(head.starts_with("http/1.1 404 ") && has(&head, "content-type: text/plain") && body.is_empty(), "{head}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

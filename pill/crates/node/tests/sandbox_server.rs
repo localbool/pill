@@ -382,6 +382,24 @@ async fn an_authenticated_hub_is_greeted_and_kept() {
     drop(sandbox);
 }
 
+/// A hub with nothing to say is still heard: the pong to each heartbeat's
+/// ping goes out by itself, past the 8 s (three beats and 2 s) after which
+/// the node gives up a silent line. The beat is slower than the other tests',
+/// so a busy disk's stall is not taken for that silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_with_nothing_to_say_is_kept_by_its_pongs_alone() {
+    let scratch = Scratch::new("sandbox-idle");
+    let sandbox = Sandbox::start(&scratch, &[("PILL_HEARTBEAT_MS", "2000")]).await;
+    let mut hub = HubConn::connected(sandbox.port).await;
+    let idle = Instant::now();
+    let mut beats = 0;
+    while beats < 5 || idle.elapsed() < Duration::from_secs(11) {
+        hub.wait_for("a heartbeat", |frame| matches!(frame, NodeFrame::Heartbeat(_)).then_some(())).await;
+        beats += 1;
+    }
+    assert!(hub.closed.borrow().is_none(), "{:?}", *hub.closed.borrow());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_request_crosses_the_tunnel_and_its_event_stream_comes_back_unbuffered() {
     let scratch = Scratch::new("sandbox-tunnel");
@@ -493,8 +511,11 @@ async fn a_harness_that_goes_away_mid_stream_cancels_its_request_at_the_hub() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hub_that_connects_again_replaces_the_session_and_hears_the_turn_it_missed() {
     let scratch = Scratch::new("sandbox-swap");
-    // A turn long enough to still be running when the hub comes back.
-    let sandbox = Sandbox::start(&scratch, &[("ZERON_MOCK_DELAY_MS", "40"), ("ZERON_MOCK_REPEAT", "120")]).await;
+    // A turn long enough to still be running when the hub comes back. Each piece
+    // is a store commit, and a busy disk can hold one, and the node's runtime
+    // with it, past the 3.5 s of silence a 500 ms beat allows: beat slower.
+    let slow_turn = [("ZERON_MOCK_DELAY_MS", "40"), ("ZERON_MOCK_REPEAT", "120"), ("PILL_HEARTBEAT_MS", "5000")];
+    let sandbox = Sandbox::start(&scratch, &slow_turn).await;
     let gateway = sandbox.gateway();
     let mut first = HubConn::connected(sandbox.port).await;
     let thread = first.create_thread().await;
@@ -782,12 +803,12 @@ fn carries_installed(frame: &str, harness: &str) -> bool {
     carries.harnesses.iter().any(|h| h.name == harness && h.installed)
 }
 
-/// A sandbox install's note in its thread, as the hub reads it: its block,
-/// whether more of it follows, and its words.
+/// A sandbox install's or update's note in its thread, as the hub reads it:
+/// its block, whether more of it follows, and its words.
 fn install_note(frame: &NodeFrame) -> Option<(u64, bool, String)> {
     let NodeFrame::Entry(entry) = frame else { return None };
     match &entry.entry {
-        Some(pill_proto::transcript::EntryBody::Note { text, .. }) if text.contains("in this sandbox") => Some((entry.block, entry.open, text.clone())),
+        Some(pill_proto::transcript::EntryBody::Note { text, .. }) if text.contains("in this sandbox") || text.starts_with("Couldn't update") => Some((entry.block, entry.open, text.clone())),
         _ => None,
     }
 }
@@ -859,18 +880,18 @@ async fn a_turn_installs_its_harness_first_says_so_and_begins() {
     assert!(codex.is_file(), "installed by its own install");
     assert_eq!(std::fs::read_to_string(home.join("installs")).unwrap(), "once\n");
     let said = seen.join("\n");
-    assert!(said.contains("Installing Codex in this sandbox"), "the thread is told while it installs: {said}");
+    assert!(said.contains("Installing ChatGPT in this sandbox"), "the thread is told while it installs: {said}");
     assert!(seen.iter().any(|f| carries_installed(f, "codex")), "the hub hears Codex is carried now");
     // Said over in the same place once it is installed: never left open.
-    let notes = hub.install_notes_until(&seen, "Installed Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Installed Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Installed ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Installed ChatGPT in this sandbox.");
 
     // The next turn: there already, so nothing installed, nothing said.
     let (turn_id, frame) = turn(&thread, "again").await;
     hub.send(&frame);
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(applied.ok, "{:?}", applied.error);
-    assert!(!seen.join("\n").contains("Installing Codex"), "nothing said for one already there");
+    assert!(!seen.join("\n").contains("Installing ChatGPT"), "nothing said for one already there");
     assert_eq!(std::fs::read_to_string(home.join("installs")).unwrap(), "once\n", "never installed twice");
 }
 
@@ -890,11 +911,11 @@ async fn a_harness_that_cannot_be_installed_fails_its_turn_at_once_saying_so() {
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok, "a turn with no harness never begins");
     let why = applied.error.unwrap_or_default();
-    assert!(why.contains("Codex") && why.contains("install"), "{why}");
+    assert!(why.contains("ChatGPT") && why.contains("install"), "{why}");
     // Still missing after its install: the thread is told so where it was
     // told it installs, never left "Installing …".
-    let notes = hub.install_notes_until(&seen, "Couldn't install Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Couldn't install Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Couldn't install ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Couldn't install ChatGPT in this sandbox.");
 }
 
 /// An install that fails fails the turn saying why, and its thread's
@@ -913,10 +934,79 @@ async fn a_failed_install_says_so_in_its_thread_and_fails_the_turn() {
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok, "a turn whose harness failed to install never begins");
     let why = applied.error.unwrap_or_default();
-    assert!(why.contains("Codex") && why.contains("could not be installed"), "the detailed why: {why}");
+    assert!(why.contains("ChatGPT") && why.contains("could not be installed"), "the detailed why: {why}");
     assert!(!seen.iter().any(|f| carries_installed(f, "codex")), "nothing carried that is not there");
-    let notes = hub.install_notes_until(&seen, "Couldn't install Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Couldn't install Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Couldn't install ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Couldn't install ChatGPT in this sandbox.");
+}
+
+/// A sandbox whose Codex runs but is older than its pin, and whose update
+/// never ends: the turn waits a short while for it, is told it updates (not
+/// installs), then runs on the build there. Nothing half-made is left, and
+/// the update is not tried again by the next turn, nor by the sandbox's
+/// server once started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_that_hangs_leaves_its_turn_the_build_there_and_is_not_tried_again() {
+    let scratch = Scratch::new("sandbox-turn-update-hangs");
+    let harnesses = scratch.dir.join("node/engine/harnesses");
+    std::fs::create_dir_all(harnesses.join("bin")).unwrap();
+    common::write_executable(&harnesses.join("bin/codex"), "#!/bin/sh\necho codex-cli 0.0.1\n");
+    // A stand-in for `pill-node install-harness`: stages, then hangs.
+    let installer = scratch.dir.join("installer");
+    common::write_executable(&installer, "#!/bin/sh\necho once >> \"$HOME/installs\"\nmkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-9.9.9-$$-0123456789abcdef0123456789abcdef/pkg\"\nexec sleep 600\n");
+    let mut settings = codex_settings("\"${PILL_NODE:-pill-node}\" install-harness codex");
+    let plan = settings.harnesses[0].setup.as_mut().unwrap().install.as_mut().unwrap();
+    plan.env.insert("PILL_NODE".into(), installer.display().to_string());
+    // Sooner than an update's own limit, to keep the test short.
+    plan.timeout_s = Some(3);
+    let no_image = scratch.dir.join("no-image");
+    // The system's own programs alone: the newest Codex found is the one run,
+    // and the machine may have one of its own.
+    let env = [("PILL_SYSTEM_HARNESSES_DIR", no_image.to_str().unwrap()), ("PATH", "/usr/bin:/bin"), ("ZERON_NO_LOGIN_SHELL", "1")];
+    let installs = || std::fs::read_to_string(scratch.dir.join("home/installs")).unwrap_or_default().lines().count();
+    let kept = "Couldn't update ChatGPT; running on 0.0.1.";
+
+    let sandbox = Sandbox::start(&scratch, &env).await;
+    let mut hub = HubConn::connected(sandbox.port).await;
+    hub.send(&HubFrame::Settings(settings.clone()));
+    hub.applied("settings-codex").await;
+    let notes = first_turn_on_the_build_there(&mut hub, &sandbox, "first", kept).await;
+    said_over(&notes, "Updating ChatGPT in this sandbox…", kept);
+    assert!(!notes.iter().any(|(_, _, said)| said.starts_with("Installing")), "{notes:?}");
+    assert!(sandbox.log().contains("this sandbox's codex is older than its pin: updating it before its turn (timeout 90 s)"), "{}", sandbox.log());
+    assert_eq!(installs(), 1);
+    assert!(!std::fs::read_dir(&harnesses).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-")), "nothing half-made left");
+
+    // The next turn, and one after the server starts again: on the build
+    // there at once.
+    let notes = first_turn_on_the_build_there(&mut hub, &sandbox, "second", kept).await;
+    assert!(notes.iter().all(|(_, _, said)| said == kept), "{notes:?}");
+    drop(hub);
+    drop(sandbox);
+    let sandbox = Sandbox::start(&scratch, &env).await;
+    let mut hub = HubConn::connected(sandbox.port).await;
+    settings.id = "settings-again".into();
+    hub.send(&HubFrame::Settings(settings));
+    hub.applied("settings-again").await;
+    let notes = first_turn_on_the_build_there(&mut hub, &sandbox, "third", kept).await;
+    assert!(notes.iter().all(|(_, _, said)| said == kept), "{notes:?}");
+    assert_eq!(installs(), 1, "never tried again while it waits");
+}
+
+/// The first turn of a new Codex thread, which begins, and its thread's
+/// install notes until `last`. `name`: its ids' own, as the stand-in hub
+/// numbers every first turn alike.
+async fn first_turn_on_the_build_there(hub: &mut HubConn, sandbox: &Sandbox, name: &str, last: &str) -> Vec<(u64, bool, String)> {
+    let thread = hub.create_thread_of("codex", &format!("create-{name}")).await;
+    let (_, frame) = turn(&thread, "hello").await;
+    let HubFrame::StartTurn(mut start) = frame else { panic!("a turn") };
+    start.id = format!("turn-{name}");
+    start.message.id = format!("message-{name}");
+    let id = start.id.clone();
+    hub.send(&HubFrame::StartTurn(start));
+    let (applied, seen) = hub.until_answered(&id).await;
+    assert!(applied.ok, "the {name} turn begins on the build there: {:?}\n{}", applied.error, sandbox.log());
+    hub.install_notes_until(&seen, last).await
 }
 
 /// A thread stopped while its sandbox installs its harness: the turn ends
@@ -937,20 +1027,20 @@ async fn a_turn_stopped_while_its_harness_installs_still_has_the_install_said_do
     let (turn_id, frame) = turn(&thread, "hello").await;
     hub.send(&frame);
     let installing = hub
-        .wait_for("the install's note", |frame| install_note(frame).filter(|(_, open, said)| *open && said == "Installing Codex in this sandbox…").map(|(block, _, _)| block))
+        .wait_for("the install's note", |frame| install_note(frame).filter(|(_, open, said)| *open && said == "Installing ChatGPT in this sandbox…").map(|(block, _, _)| block))
         .await;
     let stop = format!("interrupt:{thread}:1");
     hub.send(&HubFrame::Interrupt(ThreadOrder { id: stop.clone(), thread: thread.clone() }));
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok && applied.stopped, "stopped before it began: {applied:?}");
     assert!(!codex.exists(), "the turn's wait ended before the install did");
-    assert!(!seen.iter().any(|f| f.contains("Installed Codex")), "not said done before it is");
+    assert!(!seen.iter().any(|f| f.contains("Installed ChatGPT")), "not said done before it is");
     // The install goes on, and says itself done.
     let mut carried = false;
     let closed = hub
         .wait_for("the install said done", |frame| {
             carried |= matches!(frame, NodeFrame::Carries(c) if c.harnesses.iter().any(|h| h.name == "codex" && h.installed));
-            install_note(frame).filter(|(_, _, said)| said == "Installed Codex in this sandbox.").map(|(block, open, _)| (block, open))
+            install_note(frame).filter(|(_, _, said)| said == "Installed ChatGPT in this sandbox.").map(|(block, open, _)| (block, open))
         })
         .await;
     assert_eq!(closed, (installing, false), "in place of \"Installing …\", closed");

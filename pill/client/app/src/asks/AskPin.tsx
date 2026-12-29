@@ -29,6 +29,9 @@ import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import { guardInPlace } from "../deliverables/inPlaceLeave";
+import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownScreenOf } from "../shell/useTrail";
 import type { Actor, DeliverablePinRecord, DeliverableRevisionRecord, NoteBatchReplyArgs } from "../deliverables/types";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { PINS_SLOW_MS, SETTLE_PINS_MS, approvalCheck, askPinModel, askPinsWords, carryPlan, livePinOf, pinCarries, pinDraftIds, pinsHoldAnswers, pinsShown, pinsUnsaved, samePin, settlePins, type AskPinModel } from "./askPin";
@@ -37,6 +40,8 @@ import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /**
  * Pins compared from their ask, at the head compared (`<ask>|<deliverable>|<head>`): Approve then names the revision
@@ -368,7 +373,7 @@ export function AskPin(props: {
     try {
       fresh = (await readPins({ ask: props.ask })).deliverables ?? [];
     } catch {
-      toast({ text: "Couldn't check the file is up to date. Try again.", tone: "neutral", icon: "i-warn" });
+      toast({ text: t("asks.pin.couldntCheck"), tone: "neutral", icon: "i-warn" });
       return false;
     }
     // The newest read: it settles the block's own (`reading`), which it took the place of.
@@ -381,7 +386,7 @@ export function AskPin(props: {
     if (!hold) return true;
     const p = fresh.find((x) => x.deliverable === hold.deliverable);
     if (hold.compare && p) compare(p);
-    else toast({ text: "The file changed since it loaded. Review the latest revision, then approve.", tone: "neutral", icon: "i-warn" });
+    else toast({ text: t("asks.pin.changed"), tone: "neutral", icon: "i-warn" });
     return false;
   };
 
@@ -601,7 +606,7 @@ export function AskPin(props: {
   const answers = (oneLine: boolean) => (
     <Show when={answerable() && model()}>
       {(m) => (
-        <div class={["akp-answers", { "is-line": oneLine, "is-req": requesting() && prompts() }]} role="group" aria-label="Your answer">
+        <div class={["akp-answers", { "is-line": oneLine, "is-req": requesting() && prompts() }]} role="group" aria-label={t("asks.yourAnswer")}>
           <Show
             when={requesting() && prompts()}
             fallback={
@@ -650,7 +655,7 @@ export function AskPin(props: {
         </>
       }
     >
-      <section class="akpin" ref={(el) => (section = el)} aria-label={pins().length > 1 ? "Pinned files" : "Pinned file"}>
+      <section class="akpin" ref={(el) => (section = el)} aria-label={pins().length > 1 ? t("asks.pin.files") : t("asks.pin.file")}>
         {/* The cue's place is always drawn, the cue only when there is one: put in ahead of the file, it set off the
             sheets' sibling and `:first-child` rules (`>*+*`, `tr+tr>*`), which mark everything beside it, and the browser
             styled the whole file (a sheet's 1,600 cells) again before the next frame
@@ -741,10 +746,18 @@ function PinnedFile(props: {
   const collapse = () => props.onOpen("panel");
   const expanded = () => !placementCloses(shown(), "panel");
   const escape = async () => {
+    stayOver(shownScreenOf());
     if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
+  /** A crumb pressed over the ask: the ask itself is where the file came from (as Escape); any other leaves both. */
+  const goUp = (c: Crumb) => {
+    const self = shownScreenOf();
+    if (isCrumbOf(c, self)) return void escape();
+    void leaveInPlace(c, { check: () => check, close: () => (expanded() ? collapse() : back()), self });
+  };
+  const trail = (room: () => Room) => <ScreenTrail over={() => props.pin.name ?? ""} room={room()} onGo={goUp} />;
   // Open over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
   onCleanup(guardInPlace({ open: () => props.open !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given. */
@@ -781,10 +794,9 @@ function PinnedFile(props: {
               }}
               // The surface ran its close steps already (Back from Compare): in the column, mounted again.
               onClose={props.open !== "panel" ? back : undefined}
-              onBack={props.open !== "panel" && expanded() ? collapse : undefined}
+              trail={props.open !== "panel" ? trail : undefined}
               closeCheck={closeCheck}
               saveCheck={saveCheck}
-              backLabel="Back to the ask"
               // Expanded and Compare carry the ask's answers in one line; nothing when there are none to give.
               foot={props.open !== "panel" ? props.foot : undefined}
               onLoaded={props.onLoaded}

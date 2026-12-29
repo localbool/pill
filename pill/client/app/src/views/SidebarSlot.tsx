@@ -8,10 +8,12 @@
 // pinned Wiki doc is one of them (never nested under Wiki): it opens its doc in the Wiki, and is the open row while
 // that doc is.
 //
-// Reordered by drag (a mouse after 4px, a finger after a short hold so a scroll stays a scroll) or by Alt+Arrow on a
+// Reordered by drag (a mouse's own, or a finger's after a short hold so a scroll stays a scroll) or by Alt+Arrow on a
 // focused row: each move is one `sidebar_page.update_meta` with `before` or `after` (the record works out the rank).
+// The same drag off the rows is a reference, as a thread's or an outcome's is (`viewDrag.ts`): dropped on a composer, a
+// comment, a project or Home it is attached there, never moved.
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { phone, place } from "../route";
@@ -22,30 +24,13 @@ import { Ic } from "../ui";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
-import { nameDir } from "../hive/provenance";
+import { nameDir } from "../hive/nameDir";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
-
-/**
- * The row a finger holds, once its hold lifts it. A row lets a finger scroll the sidebar (`touch-action: pan-y`), so the
- * first move after the hold would be the browser's pan (it cancels the pointer, and the drag never happens) unless the
- * move is refused as a touch. Chrome settles whether a touch can be refused when it starts, so each row keeps its own
- * non-passive `touchstart` and `touchmove` listener from the moment it is drawn (`noPan`), refusing a move only while
- * it is held: a finger that moves before its hold is up still scrolls.
- */
-let holding: HTMLElement | null = null;
-function noPan(this: HTMLElement, t: TouchEvent): void {
-  if (holding === this && t.cancelable) t.preventDefault();
-}
-/** Nothing done: there so a touch on a row starts blocking (cancelable), which a `touchmove` listener alone does not do. */
-function blocking(): void {}
-const keepNoPan = (el: HTMLElement) => {
-  el.addEventListener("touchstart", blocking, { passive: false });
-  el.addEventListener("touchmove", noPan, { passive: false });
-};
-
-/** How far a mouse goes before a row lifts, and how long a finger holds first. */
-const DRAG_PX = 4;
-const HOLD_MS = 350;
+import { carriesOurs, pointerRefDrag, readRef } from "../attach/drag";
+import type { PointerReorder } from "../attach/drag";
+import { endViewDrag, refOfView, startViewDrag } from "./viewDrag";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
 
 /**
  * The slot's rows, each an `<li>` of the sidebar's nav list. `views` is every View the device holds; the slot reads
@@ -68,15 +53,12 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
   // A drag under way: the row lifted, and where it would land.
   const [lifted, setLifted] = createSignal<string | null>(null);
   const [landing, setLanding] = createSignal<{ id: string; side: "before" | "after" } | null>(null);
-  let ending: ((put: boolean) => void) | null = null;
-  onCleanup(() => ending?.(false));
-
   const moved = async (step: { page: string; before?: string; after?: string } | null, v: ViewRow, focusBack: boolean) => {
     if (!step) return;
     const done = await reorderView(step);
     if (!done.ok) return void toast(done.why);
     const at = order().indexOf(v.id);
-    announce(`${titleOf(v)} moved to ${at + 1} of ${order().length}`);
+    announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
     if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(v.id)}"]`)?.focus({ preventScroll: true }));
   };
 
@@ -86,107 +68,113 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
     void moved(stepOf(order(), v.id, e.key === "ArrowUp" ? -1 : 1), v, true);
   };
 
-  const onDown = (e: PointerEvent, v: ViewRow) => {
-    if (e.button !== 0) return;
-    ending?.(false);
-    const el = e.currentTarget as HTMLElement;
-    const id = e.pointerId;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const finger = e.pointerType === "touch" || e.pointerType === "pen";
-    let live = false;
-    let held = !finger;
-    const timer = finger
-      ? setTimeout(() => {
-          held = true;
-          holding = el;
-        }, HOLD_MS)
-      : undefined;
-    const rows = () => [...document.querySelectorAll<HTMLElement>(".col li.vw-li > [data-view]")];
-    const over = (ev: PointerEvent) => {
-      if (ev.pointerId !== id) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!live) {
-        // A finger that moves before its hold is a scroll: the drag is never armed.
-        if (!held && Math.hypot(dx, dy) > DRAG_PX) return void end(false);
-        if (!held || Math.abs(dy) < DRAG_PX) return;
-        live = true;
-        try {
-          el.setPointerCapture(id);
-        } catch {
-          // an ended pointer: the window still hears it
-        }
-        setLifted(v.id);
-      }
-      ev.preventDefault();
-      let land: { id: string; side: "before" | "after" } | null = null;
-      for (const r of rows()) {
-        const other = r.dataset.view!;
-        if (other === v.id) continue;
-        const box = r.getBoundingClientRect();
-        if (ev.clientY >= box.top && ev.clientY <= box.bottom) land = { id: other, side: ev.clientY < box.top + box.height / 2 ? "before" : "after" };
-      }
-      setLanding(land);
+  /** The lifted row put where its line stands, among the whole order; nowhere, where there is no line. */
+  const put = (id: string) => {
+    const land = landing();
+    const v = slot().rows.find((x) => x.id === id);
+    if (!v || !land || land.id === id) return;
+    const rest = order().filter((x) => x !== id);
+    const at = rest.indexOf(land.id);
+    if (at < 0) return;
+    void moved(reorderOf(order(), id, at + (land.side === "after" ? 1 : 0)), v, false);
+  };
+  const letGo = () => {
+    setLifted(null);
+    setLanding(null);
+  };
+  /** Where the lifted row would land at `y` over a row: above its middle or below; on itself, nowhere. */
+  const landOn = (moving: string, row: HTMLElement | null | undefined, y: number) => {
+    const id = row?.querySelector<HTMLElement>(":scope > [data-view]")?.dataset.view;
+    if (!row || !id) return;
+    const box = row.getBoundingClientRect();
+    setLanding(id === moving ? null : { id, side: y < box.top + box.height / 2 ? "before" : "after" });
+  };
+  // The browser's own drag under this event is one of these rows': the reference it carries, or (a row with none) one of
+  // the page's own that carries none. Never the signal alone, which a lift called off with no `dragend` leaves set, and
+  // never by `VIEW_DRAG` in its `types`, which WebKit may leave out (`Sidebar.tsx` `isDragOf`).
+  const ours = (e: DragEvent): string | null => {
+    const v = slot().rows.find((x) => x.id === lifted());
+    if (!v || !carriesOurs(e)) return null;
+    const [held, own] = [readRef(e), refOfView(v)];
+    return (held ? held.kind === own?.kind && held.id === own.id : !own) ? v.id : null;
+  };
+  // The same order on the pointer (iPadOS, a finger held): over the rows the line shows where it lands, and it is put
+  // there; off them the drag is a reference again.
+  const pointerOrder = (li: HTMLElement, moving: string): PointerReorder | null => {
+    if (order().length < 2) return null;
+    const over = (x: number, y: number): boolean => {
+      const hit = document.elementFromPoint(x, y);
+      const row = hit?.closest<HTMLElement>("li.vw-li:not(.vw-all)");
+      const mine = !!row && row.parentElement === li.parentElement;
+      if (mine) landOn(moving, row, y);
+      else setLanding(null);
+      return mine;
     };
-    const end = (put: boolean) => {
-      if (ending === end) ending = null;
-      clearTimeout(timer);
-      window.removeEventListener("pointermove", over);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("keydown", esc, true);
-      if (holding === el) holding = null;
-      try {
-        if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
-      } catch {
-        // gone with its pointer
-      }
-      const land = landing();
-      const was = live;
-      setLifted(null);
-      setLanding(null);
-      if (!was) return;
-      // The press that lifted the row is no click: it never opens the row as well.
-      // Only the click that press makes: one let go elsewhere (or ended by Escape) makes none, and the next is the row's.
-      const swallow = (c: Event) => (c.preventDefault(), c.stopImmediatePropagation());
-      el.addEventListener("click", swallow, { once: true, capture: true });
-      setTimeout(() => el.removeEventListener("click", swallow, true), 400);
-      if (!put || !land) return;
-      const rest = order().filter((x) => x !== v.id);
-      const at = rest.indexOf(land.id) + (land.side === "after" ? 1 : 0);
-      void moved(reorderOf(order(), v.id, at), v, false);
+    return {
+      start: () => setLifted(moving),
+      move: over,
+      drop: (x, y) => {
+        if (!over(x, y)) return false;
+        put(moving);
+        return true;
+      },
+      cancel: letGo,
+      scroller: () => li.closest<HTMLElement>(".col") ?? null,
     };
-    const up = (ev: PointerEvent) => ev.pointerId === id && end(true);
-    const cancel = (ev: PointerEvent) => ev.pointerId === id && end(false);
-    const esc = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape" || !live) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      end(false);
-    };
-    ending = end;
-    window.addEventListener("pointermove", over, { passive: false });
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("keydown", esc, true);
   };
 
   return (
     <>
       <For each={slot().rows} keyed={(v) => v.id}>
         {(v) => (
-          <li class="vw-li" data-lifted={lifted() === v().id ? "" : undefined} data-drop={landing()?.id === v().id ? landing()!.side : undefined}>
+          // The row drags whole: put in order over the rows, a reference anywhere else (a composer, a comment, a project). One
+          // with neither (alone, on a hub that takes no View) is no drag at all.
+          <li
+            class="vw-li"
+            draggable={order().length > 1 || refOfView(v()) !== null ? "true" : "false"}
+            data-lifted={lifted() === v().id ? "" : undefined}
+            data-drop={landing()?.id === v().id ? landing()!.side : undefined}
+            ref={(li: HTMLLIElement) => pointerRefDrag(li, { ref: () => refOfView(v()), reorder: () => pointerOrder(li, v().id) })}
+            onDragStart={(e) => {
+              startViewDrag(e, v());
+              setLifted(v().id);
+            }}
+            onDragEnd={() => {
+              endViewDrag();
+              letGo();
+            }}
+            onDragOver={(e) => {
+              const moving = ours(e);
+              if (!moving || order().length < 2) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+              landOn(moving, e.currentTarget, e.clientY);
+            }}
+            onDragLeave={(e) => {
+              // Off the rows: no line, the drag a reference again. From one part of a row to another, or on to the next
+              // row (its own `dragover` says where), it stays.
+              if (!(e.relatedTarget as Element | null)?.closest?.("li.vw-li:not(.vw-all)")) setLanding(null);
+            }}
+            onDrop={(e) => {
+              const moving = ours(e);
+              if (!moving) return;
+              e.preventDefault();
+              e.stopPropagation();
+              put(moving);
+              // Put in order, the row may be drawn anew before its `dragend`: the drag is over here too.
+              endViewDrag();
+              letGo();
+            }}
+          >
             <button
               type="button"
               class={viewBadges() ? "row nvw vw-row" : "row vw-row"}
               data-view={v().id}
-              ref={(el: HTMLButtonElement) => keepNoPan(el)}
               aria-current={open() === v().id ? "page" : undefined}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               onClick={() => openView(v(), slugs())}
               onKeyDown={(e) => onKey(e, v())}
-              onPointerDown={(e) => onDown(e, v())}
             >
               <Show when={viewBadges()}>
                 <ViewIcon name={iconOf(v(), ICON_NAMES)} own={v().own} class="ic" place="nvi" />
@@ -212,7 +200,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
             <Show when={viewBadges()}>
               <Ic i="i-layers" class="ic nvi" />
             </Show>
-            <span class="one" dir="ltr">{`All views (${slot().all})`}</span>
+            <span class="one" dir="ltr">{t("viewRows.slot.allCount", { n: String(slot().all) })}</span>
             <Show when={!viewBadges()}>
               <span class="vw-trail" aria-hidden="true">
                 <Ic i="i-layers" class="vw-ic" />

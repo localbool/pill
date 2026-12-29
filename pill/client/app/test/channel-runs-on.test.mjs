@@ -9,11 +9,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const C = await load("settings/channelPlugins", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const W = await load("settings/placesWords", {});
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const lines = readFileSync(resolve(SRC, "assistant/Lines.tsx"), "utf8");
+const lines = asEnglish(readFileSync(resolve(SRC, "assistant/Lines.tsx"), "utf8"));
 const page = lines.slice(lines.indexOf("\nfunction ChannelPage("), lines.indexOf("\nfunction PluginPage("));
 
 const HERE = { name: "iMessage", plugin: "dev.example.channel" };

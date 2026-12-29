@@ -199,7 +199,7 @@ export async function openSeeded({ telegram = false, signal = null } = {}) {
 
 async function openCodePage(app) {
   if (await app.until(`!!document.querySelector('.pz-w [data-markdown=code-block] pre')`, 8_000).then(() => true, () => false)) return;
-  const all = `[...document.querySelectorAll('.wk-ph .wk-back, .wk .wk-back, button')].find((e) => /All docs/.test(e.textContent) && e.getClientRects().length)`;
+  const all = `[...document.querySelectorAll('.wk .wk-bar .u-cr-a, button')].find((e) => /All docs/.test(e.textContent) && e.getClientRects().length)`;
   if (await app.run(`!!(${all})`)) await app.run(`(${all}).click(), true`);
   const row = `[...document.querySelectorAll('.wk-row, .wkm-pl, a, button')].find((e) => e.textContent.trim() === 'Code and words' && e.getClientRects().length)`;
   // Its folder ("Rtl") folded: opened first.

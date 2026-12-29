@@ -77,7 +77,7 @@ fn lab() -> Lab {
         Command::PlaceUpdate(PlaceUpdate { region: None, place: at_mac.clone(), name: None, kind: None, at_once: Some(1), when_full: None, state: None, keeps_idle: None, updates: None, clear_keeps_idle: false }),
     );
     let pool_node = pair(&mut w, "pool-1", "2b");
-    w.hub(Command::HubNodeReported(NodeReported { node: pool_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: pool_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None, threads_dir: None, home: None })).unwrap();
     assert!(w.store.all::<Place>().unwrap().iter().all(|p| p.node.as_ref() != Some(&pool_node)), "the premise: no place of its own");
     let project = w.project("Launch");
     let mut lab = Lab { w, project, mac, at_mac, pool, pool_node, cloud };
@@ -636,7 +636,7 @@ fn sealed_work_is_told_of_a_pool_only_while_one_is_paired() {
     lab.refused_on(&thread, &mac, pill_record::NO_PLACE_SEALED, "none paired");
     lab.ends(&thread);
     let paired = pair(&mut lab.w, "cloud-1", "5e");
-    lab.w.hub(Command::HubNodeReported(NodeReported { node: paired.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud), capacity: None, threads_dir: None })).unwrap();
+    lab.w.hub(Command::HubNodeReported(NodeReported { node: paired.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud), capacity: None, threads_dir: None, home: None })).unwrap();
     lab.refused_on(&thread, &paired, pill_record::POOL_SEALED, "one paired");
     lab.ends(&thread);
     lab.w.ok(lab.w.member(), Command::NodeRevoke(OnNode { node: paired }));
@@ -852,7 +852,7 @@ fn a_contacts_run_in_its_own_sandbox_lets_go_of_the_place_it_was_pinned_at() {
     let runs_at = Some(RunsAt::Sandbox(lab.cloud.clone()));
     let contact: ContactId = made(&lab.w.ok(
         lab.w.member(),
-        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::ReadOnly), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false }),
+        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::ReadOnly), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false }),
     ));
     let maya = lab.w.store.all::<Thread>().unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == contact)).expect("their conversation");
     assert_eq!((maya.place.as_ref(), maya.pinned_place.as_ref()), (Some(&legacy), Some(&legacy)), "the premise: its row names the provider's place");

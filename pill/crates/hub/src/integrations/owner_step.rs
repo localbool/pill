@@ -484,7 +484,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                 None | Some("login") => {}
                 _ => return Err(Rejected::invalid("a live sign-in runs `step: login` alone: a check or a sign-out runs as `integration.owner_step`")),
             }
-            let target = target_of(way, args, false).await?;
+            let target = super::signs_in_default(way, args, target_of(way, args, false).await?).await?;
             if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
                 let own = target.entry.provider_of(target.row.as_ref());
                 if own != Some(given.as_str()) {
@@ -519,7 +519,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let now = Instant::now();
             way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: Handed::No, shown: None, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
-            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
+            match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
                 Ok(IntegrationResult::Refused { reason }) => {
                     let_go(way, &session_id);

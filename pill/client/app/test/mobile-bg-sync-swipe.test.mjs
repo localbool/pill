@@ -627,6 +627,7 @@ function runtimeOver(kind = "ios", over = {}) {
   const log = [];
   const wakes = [];
   const resume = new Set();
+  const background = new Set();
   const docEvents = new Map();
   const winEvents = new Map();
   const doc = { visibilityState: "visible", hasFocus: () => true, addEventListener: (t, fn) => docEvents.set(t, fn), removeEventListener: (t) => docEvents.delete(t) };
@@ -644,6 +645,7 @@ function runtimeOver(kind = "ios", over = {}) {
     share: { pending: async () => null },
     links: { launch: async () => null, onOpen: () => () => {} },
     onResume: (fn) => (resume.add(fn), () => resume.delete(fn)),
+    onBackground: (fn) => (background.add(fn), () => background.delete(fn)),
   };
   const { push, ...deps } = over;
   Object.assign(platform.push, push);
@@ -659,12 +661,13 @@ function runtimeOver(kind = "ios", over = {}) {
     pushWanted: () => null,
     onCaughtUp: () => () => {},
     wake: (info) => (log.push("wake"), wakes.push(info)),
+    backgrounded: () => log.push("away"),
     clock: { now: () => 0, after: () => () => {}, every: () => () => {} },
     doc,
     win: { addEventListener: (t, fn) => winEvents.set(t, fn), removeEventListener: (t) => winEvents.delete(t) },
     ...deps,
   });
-  return { log, wakes, rt, doc, docEvents, winEvents, resume: (info) => [...resume].forEach((fn) => fn(info)) };
+  return { log, wakes, rt, doc, docEvents, winEvents, background: () => [...background].forEach((fn) => fn()), resume: (info) => [...resume].forEach((fn) => fn(info)) };
 }
 const settle = async () => {
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
@@ -739,6 +742,55 @@ test("back from under the shade that took the focus away: in use again, as on an
   rt.stop();
 });
 
+test("put away as the app says it, its page still visible or still hidden: the copy is told, the screen in use no more, and the next resume is a return", async () => {
+  for (const kind of ["ios", "android"]) {
+    for (const page of ["visible", "hidden"]) {
+      const { log, rt, doc, docEvents, winEvents, background, resume } = runtimeOver(kind);
+      await settle();
+      if (page === "hidden") {
+        doc.visibilityState = "hidden";
+        docEvents.get("visibilitychange")();
+        resume({ fromBackground: true });
+        await settle();
+      }
+      log.length = 0;
+      background();
+      assert.equal(log[0], "away", `${kind}, ${page}`);
+      assert.equal(rt.focused(), false, `${kind}, ${page}`);
+      // Nothing the web view says of its focus on the way out puts it back in use.
+      winEvents.get("blur")();
+      rt.refreshFocus();
+      assert.equal(rt.focused(), false, `${kind}, ${page}`);
+      doc.visibilityState = "visible";
+      log.length = 0;
+      // Even one said as a glance: it was put away.
+      resume({ fromBackground: false });
+      await settle();
+      assert.equal(rt.focused(), true, `${kind}, ${page}`);
+      assert.ok(log.includes("focus:true"), `${kind}, ${page}: ${log}`);
+      rt.stop();
+      log.length = 0;
+      background();
+      assert.deepEqual(log, [], "let go with the runtime");
+    }
+  }
+});
+
+test("a home-screen app put away and back with `focus` alone is in use again", async () => {
+  const { rt, doc, docEvents, winEvents, background } = runtimeOver("web");
+  await settle();
+  doc.visibilityState = "hidden";
+  docEvents.get("visibilitychange")();
+  background();
+  assert.equal(rt.focused(), false);
+  winEvents.get("focus")();
+  assert.equal(rt.focused(), false, "not while the page says hidden");
+  doc.visibilityState = "visible";
+  winEvents.get("focus")();
+  assert.equal(rt.focused(), true);
+  rt.stop();
+});
+
 test("a wake that fails (the copy not started yet) never stops the resume's own work", async () => {
   const { log, rt, resume } = runtimeOver("android", { wake: () => {
     throw new Error("not started");
@@ -756,8 +808,11 @@ test("a wake that fails (the copy not started yet) never stops the resume's own 
 test("wiring: the runtime wakes the sync client on resume; Back is mounted from the shell, never from behind the lock", () => {
   const shell = source("shell/BridgeRuntime.tsx");
   assert.match(shell, /wake: \(info\) => p\.resumed\(info\),/);
-  assert.match(shell, /const offResume = platform\.onResume\(\(\) => lock\.front\(\)\);/, "the App lock hears every return, a glance too");
-  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek \}\)/);
+  assert.match(shell, /backgrounded: \(\) => p\.backgrounded\(\),/);
+  // One signal for every screen, from before the first is drawn.
+  assert.match(source("main.tsx"), /\nconst stopForeground = startForeground\(started\);\n/);
+  assert.match(shell, /const offLock = followAppLock\(lock, \{ doc: document, win: window, platform \}\);/, "the App lock hears every return, a glance too, and every word of being put away");
+  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
   assert.match(shell, /installSystemBack\(window, \(\) => !lock\.state\(\)\.locked && systemBack\(document, back\)\)/);
   assert.match(shell, /offSwipe\(\);\n\s+offSystemBack\(\);/, "both undone with the app");
   assert.match(shell, /import "\.\/swipe-back\.css";/);
@@ -790,13 +845,17 @@ test("wiring: iOS keeps the web view's own back gesture off (one way back), runs
   assert.match(plugin, /triggerWindowJSEvent\(eventName: "pillbackgroundexpiring"\)/);
   // How it came back: put away since (`didEnterBackground`), or only inactive under Notification Center.
   assert.match(plugin, /selector: #selector\(enteredBackground\(_:\)\), name: UIApplication\.didEnterBackgroundNotification/);
+  assert.match(plugin, /didEnterBackground = true(?:\s*\/\/[^\n]*)*\s*notifyListeners\("background", data: \[:\]\)/, "and said at once as it is put away");
   assert.match(plugin, /notifyListeners\("resume", data: \["fromBackground": didEnterBackground\]\)\s*didEnterBackground = false/);
 });
 
 test("wiring: iOS gives the page a bounded while on the paired hub's push, and answers iOS exactly once", () => {
   const app = native("ios/App/App/AppDelegate.swift");
-  const push = app.slice(app.indexOf("didReceiveRemoteNotification userInfo"), app.indexOf("private func setBadge"));
-  assert.ok(push.length > 0);
+  const start = app.indexOf("didReceiveRemoteNotification userInfo");
+  assert.notEqual(start, -1, "the push handler is there");
+  const end = app.indexOf("\n    }\n", start); // its own closing brace, at a method's indent
+  assert.ok(end > start, "and its end is found");
+  const push = app.slice(start, end);
   assert.match(push, /guard dismiss != nil \|\| PushInbox\.isFromPairedHub\(userInfo, store: AppGroupKeychain\.shared\) else \{\s*completionHandler\(\.noData\)\s*return\s*\}/, "another hub's push, or none paired: nothing is woken");
   assert.equal((push.match(/completionHandler\(/g) ?? []).length, 2, "answered by the guard, or by the one guarded finish");
   assert.match(push, /let catchesUp = PillLinks\.shared\.plugin != nil && application\.applicationState != \.active/, "in front, the page is awake already: neither woken nor waited for");
@@ -815,7 +874,7 @@ test("wiring: Android takes its system Back into the page, keeps the web view's 
   assert.match(plugin, /activity\.moveTaskToBack\(true\)/);
   assert.match(plugin, /override fun handleOnPause\(\) \{\s*super\.handleOnPause\(\)\s*getBridge\(\)\?\.webView\?\.resumeTimers\(\)/);
   assert.match(plugin, /BackgroundSync\.schedule\(context\)/);
-  assert.match(plugin, /override fun handleOnStop\(\) \{\s*super\.handleOnStop\(\)\s*didStop = true\s*\}/);
+  assert.match(plugin, /override fun handleOnStop\(\) \{\s*super\.handleOnStop\(\)\s*didStop = true\s*inFront = false\s*notifyListeners\("background", JSObject\(\)\)\s*\}/, "put away: said at once");
   assert.match(plugin, /val fromBackground = didStop\s*didStop = false\s*notifyListeners\("resume", JSObject\(\)\.put\("fromBackground", fromBackground\)\)/, "stopped since: put away; only paused: the shade over it");
   assert.doesNotMatch(native("android/app/src/main/java/dev/pill/app/MainActivity.kt"), /pillNativeBack|BackgroundSync/);
   const worker = native("android/app/src/main/java/dev/pill/app/SyncWorker.kt");

@@ -13,9 +13,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { saidAt } from "./product-features.mjs";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src", rel), "utf8"));
 const OFFERED = "feat:telegram_in_app_login";
 const STUBS = {
   "../../sync": `const status = () => globalThis.__tgGate.status; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async (name, args) => ((globalThis.__tgGate.asked ??= []).push([name, args]), globalThis.__tgGate.catalog);
@@ -68,7 +69,7 @@ test("the hub's welcome alone says it is offered", () => {
   assert.match(source("settings/integrations/api.ts"), /createMemo\(\(\) => hasFeature\("telegram_in_app_login"\)\)/, "read as it draws, off the app's one table");
   // The hub's own table: said by every hub, unless it is told to leave it out.
   assert.ok(saidAt("Stable").includes(OFFERED));
-  assert.doesNotMatch(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8"), /"feat:/, "never a feature of the frames");
+  assert.doesNotMatch(asEnglish(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8")), /"feat:/, "never a feature of the frames");
 });
 
 test("without it Telegram has the one way in from before, whichever hub answers; with it, both", () => {
@@ -101,8 +102,8 @@ test("what the screens read waits for the welcome and for the catalog, both", as
   asBefore(before, "said, and the catalog not in yet");
   assert.equal(after.providers.length, 2);
   // It says it draws the sign-in, in the hub's own word for it: a hub gives an app that does not say so the old way in.
-  assert.deepEqual(globalThis.__tgGate.asked[0], ["integration.catalog", { draws: ["telegram_auth"] }]);
-  assert.match(readFileSync(resolve(here, "../../../crates/hub/src/integrations.rs"), "utf8"), /CATALOG_DRAWS_TELEGRAM_AUTH: &str = "telegram_auth";/);
+  assert.deepEqual(globalThis.__tgGate.asked[0], ["integration.catalog", { draws: ["telegram_auth", "connected_redirect"] }]);
+  assert.match(readFileSync(resolve(here, "../../../crates/hub/src/integrations.rs"), "utf8"), /CATALOG_DRAWS_TELEGRAM_AUTH: &str = "telegram_auth";[\s\S]*CATALOG_DRAWS_CONNECTED_REDIRECT: &str = "connected_redirect";/);
 });
 
 test("the sheet sends no way's id where there is one way in", () => {
@@ -226,7 +227,7 @@ test("the password's field keeps its spaces, no other does, and nothing opens a 
   const FIELD = source("kit/SealedSecretField.tsx");
   assert.match(FIELD, /const clean = \(raw: unknown\): string => \(props\.preserveWhitespace \? exactSecretValue\(raw\) : cleanSecretValue\(raw\)\);/);
   assert.match(FIELD, /read: \(\) => clean\(ta\?\.value \?\? ""\)/);
-  assert.match(FIELD, /let t = props\.preserveWhitespace \? clean\(raw\) : normalizeBreaks\(raw\);/);
+  assert.match(FIELD, /let text = props\.preserveWhitespace \? clean\(raw\) : normalizeBreaks\(raw\);/);
   assert.doesNotMatch(KINDS, /Open in Telegram|or open it in|telegramLogin|tg:/);
   assert.doesNotMatch(readFileSync(resolve(here, "../../../desktop/src/main.rs"), "utf8"), /telegram|"tg"/i);
 });
@@ -439,7 +440,7 @@ test("a hub that does not offer the way is said so only once its catalog has com
   r.reads[0].ok(r.answer);
   await settle();
   assert.equal(r.stands(), "frame:one way", "the frame says the way is gone (`wayGone`)");
-  assert.match(source("settings/integrations/SetupSheet.tsx"), /const wayGone = again\?\.provider && !ways \? /);
+  assert.match(source("settings/integrations/SetupSheet.tsx"), /const wayGone = \(\) => again\?\.provider && !ways \? /);
 });
 
 test("a catalog that fails, or never answers, is said, and Try again waits anew", async (t) => {
@@ -449,7 +450,7 @@ test("a catalog that fails, or never answers, is said, and Try again waits anew"
   r.reads[0].no();
   await settle();
   assert.equal(r.stands(), "retry");
-  assert.equal(r.wait.lost, "Sign-in options did not load.");
+  assert.equal(r.wait.lost(), "Sign-in options did not load.");
   assert.equal(r.wait.title(), "Sign in to Telegram again");
   r.wait.again();
   await settle();

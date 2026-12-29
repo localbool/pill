@@ -370,14 +370,14 @@ async function pass(dist, isBefore) {
       ["refused-off-cloud", ...TRANSCRIPTION, { in: "u-set-foot", gap: 8, words: "Not changed", over: /^Turn off$/ }, async () => { await voiceWorld(app, { inUse: true, page: "transcription" }); await press(/^Cloud$/); await press(/^Turn off$/); }],
       ...(harness
         ? [
-            ["refused-source", "#/settings/models/codex", /^Codex$/, { in: "hx-src-b", gap: 12 }, () => press(/^Account$/, ".us-page .hx-seg")],
-            ["refused-switch", "#/settings/models/claude-code", /^Claude Code$/, { in: "li", gap: 8, under: 8 }, () => flip(/^Code mode/)],
+            ["refused-source", "#/settings/models/codex", /^ChatGPT$/, { in: "hx-src-b", gap: 12 }, () => press(/^Account$/, ".us-page .hx-seg")],
+            ["refused-switch", "#/settings/models/claude-code", /^Claude$/, { in: "li", gap: 8, under: 8 }, () => flip(/^Code mode/)],
             // No hint, so its own room is over the refusal: 16 under it, or it reads as the next row's.
-            ["refused-switch-plain", "#/settings/models/claude-code", /^Claude Code$/, { in: "li", gap: 0, under: 16 }, () => flip(/^Background auto-compact/)],
-            ["refused-signout", "#/settings/models/claude-code", /^Claude Code$/, { in: "acx-acct", gap: 12 }, async () => { await press(/^Sign out$/); await press(/^Sign out$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
-            ["refused-remove", "#/settings/models/codex", /^Codex$/, { in: "u-set-danger", gap: 8 }, async () => { await press(/^Remove Codex$/); await press(/^Remove$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
+            ["refused-switch-plain", "#/settings/models/claude-code", /^Claude$/, { in: "li", gap: 0, under: 16 }, () => flip(/^Background auto-compact/)],
+            ["refused-signout", "#/settings/models/claude-code", /^Claude$/, { in: "acx-acct", gap: 12 }, async () => { await press(/^Sign out$/); await press(/^Sign out$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
+            ["refused-remove", "#/settings/models/codex", /^ChatGPT$/, { in: "u-set-danger", gap: 8 }, async () => { await press(/^Remove ChatGPT$/); await press(/^Remove$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
             // A longer name on the button: the refusal lands where it does under a short one.
-            ["refused-remove-long", "#/settings/models/claude-code", /^Claude Code$/, { in: "u-set-danger", gap: 8 }, async () => { await press(/^Remove Claude Code$/); await press(/^Remove$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
+            ["refused-remove-long", "#/settings/models/claude-code", /^Claude$/, { in: "u-set-danger", gap: 8 }, async () => { await press(/^Remove Claude$/); await press(/^Remove$/, DIALOG); await press(/^Cancel$/, DIALOG); }],
           ]
         : []),
       ["refused-model", "#/settings/models/provider/OpenRouter", /^OpenRouter$/, { in: "acx-models", gap: 8 }, async () => { await app.run(`(document.querySelector('.us-page .acx-models .acx-m .u-switch').click(), true)`); }],

@@ -17,12 +17,12 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-
 import { plainWords } from "../shell/refusals";
 import { useModel } from "../model";
 import { Why, uid, useAct } from "./Form";
-import { AccountPanel, AddProviderFlow, ApiPicker, ModelsPanel, ProviderPage, UsageWindows, accountDiscovers, closeModels, links, providerLine, readAccounts, setModelsGo, startSignIn, subFor, useAuthOf } from "./Auth";
+import { whereSays, AccountPanel, AddProviderFlow, ApiPicker, ModelsPanel, ProviderPage, UsageWindows, accountDiscovers, closeModels, links, providerLine, readAccounts, setModelsGo, startSignIn, subFor, useAuthOf } from "./Auth";
 import { harnessItems } from "./Settings";
 import { useSettings } from "./state";
 import { fallbacksOf, fallbacksUpdate, pickFallback, unsent } from "./effortPick";
 import type { FallbackSession, Picked } from "./effortPick";
-import { autoOf, autoWords, isAuto, modelOf } from "./authModel";
+import { autoOf, autoWords, catalogOf, isAuto, modelLabels, modelOf } from "./authModel";
 import { choiceOf } from "../roles/Roles";
 import { Picker } from "../thread/Picker";
 import { chipSpeedWord } from "../kit/modelPick";
@@ -47,10 +47,22 @@ import type { HarnessVersions } from "./authModel";
 import { clearsAny, harnessCascade, onlyIn } from "./harnessCascade";
 import type { HarnessCascade } from "./harnessCascade";
 import { accountAlone, accountCapable, accountLabel, accountPageHarness, apiProvidersFor, harnessId, hasToggle, isApiProvider, offWords, ownSignInOnly, pillRouterCapable, pillRouterMeta, providerLabel, runsBare, setAuthArgs, signedIn, hadSignIn, isLeased, isLeasedSuperseded, LEASED_PROVIDER_LABEL, LEASED_WORDS, providerOf, namedAsProvider, pillRouterSwitches, pillRouterRoutable, runnable, harnessRowWords } from "./harnessAuth";
-import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow } from "./harnessAuth";
+import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow, waysKey } from "./harnessAuth";
 import type { Auth, AuthMode } from "./harnessAuth";
 import { SourceCount, SourceWords, SourcedModels, SourcesSection } from "./MultiSource";
+import { PickModels } from "./PickModels";
+import type { Picking } from "./PickModels";
+import { picksModels } from "./picksModels";
+import { connectProvider } from "./connectProvider";
+import { customWhere } from "./addProvider";
+import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import type { Added } from "./addProvider";
 import { routingRead, sourcesOn } from "./sourcesOn";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 /** Whether a sign-in has anything to show under Usage: its windows, or a banked reset still to be had. */
 const hasUsage = (a: Row | null | undefined) => !!a && (((a.windows as unknown[] | undefined) ?? []).length > 0 || resetsOf(a, now()).length > 0);
@@ -75,7 +87,7 @@ export const clearRemovedNote = (harness: string): void => void setRemoved((r) =
 
 export function HarnessPage(props: { harness: string; label: string; accounts: Row[]; auth: Auth; pillRouter: Row | null; /** `workspace.routing`: each harness's own model switches, read by the pill-router panel's count. */ routing?: Row | null; row: Row | undefined; onAdd: () => void; onOpenPlaces: () => void; models?: JSX.Element; /** It may run on several sources at once, and the hub takes them (`harness.set_sources`). */ several?: boolean; /** Moves inside Settings (Settings 17's "Needs a newer Pill" leads to Updates); left out, that row leads nowhere. */ go?: ModelsGo }): JSX.Element {
   const auth = () => props.auth;
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   // The side shown: the member's pick until the hub's answer agrees, else how it runs now. API with no provider
   // picked yet sends nothing: the picker under it does.
   const shown = () => picked()[props.harness] ?? null;
@@ -205,17 +217,17 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
         <SourcesSection harness={props.harness} label={props.label} accounts={props.accounts} auth={auth()} routing={props.routing ?? null} pillRouter={props.pillRouter} onAdd={props.onAdd} onManage={manageAccount} />
       </Show>
       <Show when={!props.several}>
-      <Sec title="Source" id={ids.src} class="u-set-sec hx-src">
+      <Sec title={t("settingsInline.harnesses.source")} id={ids.src} class="u-set-sec hx-src">
         <div class="hx-src-b">
           <Show when={segmented()}>
             <div class="u-set-mode">
-              <SegmentedControl class="u-seg hx-seg" aria-label={`How ${props.label} gets in`} value={side()} readOnly={busy()} onValueChange={(v: string | null) => v && choose(v as AuthMode)}>
+              <SegmentedControl class="u-seg hx-seg" aria-label={t("settings.harnesses.howGets", { label: props.label })} value={side()} readOnly={busy()} onValueChange={(v: string | null) => v && choose(v as AuthMode)}>
                 <Show when={hasToggle(props.harness)}>
-                  <SegmentedControlItem value="account">Account</SegmentedControlItem>
+                  <SegmentedControlItem value="account">{t("settingsInline.harnesses.account")}</SegmentedControlItem>
                 </Show>
-                <SegmentedControlItem value="api">API Provider</SegmentedControlItem>
+                <SegmentedControlItem value="api">{t("settings.harnesses.apiProvider")}</SegmentedControlItem>
                 <Show when={routerShown()}>
-                  <SegmentedControlItem value="pill_router">pill-router</SegmentedControlItem>
+                  <SegmentedControlItem value="pill_router">{t("settings.harnessAuth.pillRouter")}</SegmentedControlItem>
                 </Show>
               </SegmentedControl>
             </div>
@@ -229,18 +241,18 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
           <Show when={manageAccount && offProvider()}>
             {(name) => (
               <div class="u-set-foot hx-off-act">
-                <Btn onClick={() => manageAccount?.(name())}>Open provider settings</Btn>
+                <Btn onClick={() => manageAccount?.(name())}>{t("settings.harnesses.openProviderSettings")}</Btn>
               </div>
             )}
           </Show>
           <Show when={ownOnly()}>
             <Show
               when={stranded()}
-              fallback={<p class="u-set-lead hx-own">Runs on its own sign-in on each machine.</p>}
+              fallback={<p class="u-set-lead hx-own">{t("settings.harnesses.runsOwnSignEachMachine")}</p>}
             >
               <div class="u-set-foot hx-alone">
                 <Btn disabled={busy()} onClick={ownSignIn}>
-                  Use its own sign-in
+                  {t("settings.harnesses.useOwnSign")}
                 </Btn>
               </div>
             </Show>
@@ -253,7 +265,7 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
               ) : stuck() ? (
                 <div class="u-set-foot hx-alone">
                   <Btn disabled={busy()} onClick={() => choose("account")}>
-                    Use its account
+                    {t("settings.harnesses.useAccount")}
                   </Btn>
                 </div>
               ) : (
@@ -271,7 +283,7 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
       </Show>
       <Show when={hasUsage(usedAccount()) ? usedAccount() : null}>
         {(a) => (
-          <Sec title="Usage" id={ids.use} class="u-set-sec hx-use">
+          <Sec title={t("settings.harnesses.usage")} id={ids.use} class="u-set-sec hx-use">
             {/* A row for each window, then each banked reset (Resets.tsx's rows, laid on the ledger), flush on its edge. */}
             <ul class="u-list acx-rows acx-usage" aria-labelledby={ids.use}>
               <UsageWindows account={a()} />
@@ -312,14 +324,14 @@ const offersBackgroundCompaction = (known: KnownVersions | undefined): boolean =
 function BehaviorSection(props: { harness: string; row: Row; known: KnownVersions | undefined }): JSX.Element {
   const id = uid("hxb");
   return (
-    <Sec title="Behavior" id={id} class="u-set-sec hx-beh">
+    <Sec title={t("settings.harnesses.behavior")} id={id} class="u-set-sec hx-beh">
       <ul class="u-list" aria-labelledby={id}>
         <Show when={offersBackgroundCompaction(props.known)}>
           <BehaviorSwitch
             harness={props.harness}
             row={props.row}
             setting="background_compaction"
-            label="Background auto-compact"
+            label={t("settings.harnesses.backgroundAutoCompact")}
             on={() => backgroundCompactionOn(props.row.settings, props.known?.background_compaction)}
           />
         </Show>
@@ -328,8 +340,8 @@ function BehaviorSection(props: { harness: string; row: Row; known: KnownVersion
             harness={props.harness}
             row={props.row}
             setting="code_mode"
-            label="Code mode"
-            hint="Runs several actions in one go."
+            label={t("settings.harnesses.codeMode")}
+            hint={t("settings.harnesses.runsSeveralActionsOneGo")}
             on={() => codeModeOn(props.row.settings, props.known?.code_mode)}
           />
         </Show>
@@ -353,7 +365,7 @@ function BehaviorSwitch(props: {
   hint?: string;
   on: () => boolean;
 }): JSX.Element {
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   const serverOn = () => props.on();
   const [pending, setPending] = createSignal<boolean | null>(null, { ownedWrite: true });
   const checked = () => pending() ?? serverOn();
@@ -463,11 +475,11 @@ export function shownVersion(said: string | null | undefined): string {
 /** The one thing a machine's row ends with (section 7.12, Models, "A harness on each machine"). */
 export function machineEnd(m: MachineUpdate): MachineEnd {
   const latest = shownVersion(m.latest_version);
-  if (m.state === "offline" || m.online === false) return { kind: "word", words: "Offline" };
+  if (m.state === "offline" || m.online === false) return { kind: "word", words: t("settings.deviceConnections.offline") };
   if (m.state === "unsupported" || m.supported === false) return { kind: "newer" };
   switch (m.state) {
     case "current":
-      return { kind: "word", words: "Up to date" };
+      return { kind: "word", words: t("settings.updates.upDate") };
     case "available":
       if (m.can_apply) return { kind: "apply", version: latest };
       return { kind: "manual", version: latest, command: m.manual_command ?? "" };
@@ -476,14 +488,14 @@ export function machineEnd(m: MachineUpdate): MachineEnd {
     case "updating":
       return { kind: "updating" };
     case "checking":
-      return { kind: "word", words: "Checking" };
+      return { kind: "word", words: t("settingsInline.updates.checking") };
     case "not_installed":
-      return { kind: "word", words: "Not installed" };
+      return { kind: "word", words: t("settingsInline.harnesses.notInstalled") };
     case "error":
-      return { kind: "failed", why: normalizeLegacyBrand((m.error ?? "").trim()) || "It didn't say why." };
+      return { kind: "failed", why: normalizeLegacyBrand((m.error ?? "").trim()) || t("settings.harnesses.didntSayWhy") };
     default:
       // Not checked yet (`unknown`, or nothing read yet), or a state a newer node says that this page does not know.
-      return m.installed === false ? { kind: "word", words: "Not installed" } : { kind: "word", words: "Not checked yet" };
+      return m.installed === false ? { kind: "word", words: t("settingsInline.harnesses.notInstalled") } : { kind: "word", words: t("settingsInline.harnesses.notCheckedYet") };
   }
 }
 
@@ -610,7 +622,7 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       return true;
     } catch (e) {
       if (unknownRead(e)) setUnsupported(true);
-      else setFailed(plainWords(e instanceof Error ? e.message : String(e), "It didn't answer. Try again."));
+      else setFailed(plainWords(e instanceof Error ? e.message : String(e), t("settings.harnesses.didntAnswerTryAgain")));
       return false;
     }
   };
@@ -670,7 +682,7 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
   const runningThere = (m: MachineUpdate) => runningOnMachine(running(), props.harness, m.node);
   const update = (m: MachineUpdate) => (runningThere(m) > 0 ? setAsking(m) : void one(m.node, "apply", "updating"));
   const [manual, setManual] = createSignal<MachineUpdate | null>(null);
-  const machineName = (m: MachineUpdate) => str(m.name) || "This machine";
+  const machineName = (m: MachineUpdate) => str(m.name) || t("settings.places.machine2");
   // What the sheet's machine says to do: Pill's own update, words for a person, or a command to run.
   const manualSays = createMemo(() => (manual() ? classifyManualUpdate(manual()!.manual_command) : null));
   const manualProse = () => {
@@ -687,16 +699,16 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
     setManual(null);
   };
   return (
-    <Sec title="Installation" id={id} class="u-set-sec hx-ver">
+    <Sec title={t("settings.harnesses.installation")} id={id} class="u-set-sec hx-ver">
       <Show when={base()?.length && updatesRead() && !unsupported()}>
         <div class="u-set-head-act">
           <Btn disabled={checking()} onClick={() => void checkAll()}>
-            Check for updates
+            {t("settings.updates.checkUpdates")}
           </Btn>
         </div>
       </Show>
       {/* Still loading: nothing, so no empty list's hairline; none paired: says so. */}
-      <Show when={machines().length} fallback={<Show when={base() !== null}><p class="u-set-none">No machines yet</p></Show>}>
+      <Show when={machines().length} fallback={<Show when={base() !== null}><p class="u-set-none">{t("settings.places.noMachinesYet")}</p></Show>}>
         <ul class="u-list" aria-labelledby={id}>
           <For each={machines()} keyed={(m) => m.node}>
             {(m) => <MachineRow m={m()} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
@@ -706,10 +718,10 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       <Why why={failed()} />
       <Confirm
         open={!!asking()}
-        title={asking() ? `Update ${props.label} on ${machineName(asking()!)}?` : ""}
-        lead="Waits for running threads on it to finish before updating."
-        ok="Update"
-        stops={{ groups: asking() ? [{ name: "Running threads", n: runningThere(asking()!) }] : [] }}
+        title={asking() ? t("settings.harnesses.update", { label: props.label, machineName: machineName(asking()!) }) : ""}
+        lead={t("settings.harnesses.waitsRunningThreadsFinishBefore")}
+        ok={t("settings.updates.update3")}
+        stops={{ groups: asking() ? [{ name: t("settings.updates.runningThreads"), n: runningThere(asking()!) }] : [] }}
         onCancel={() => setAsking(null)}
         onOk={() => {
           const m = asking();
@@ -717,17 +729,17 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
           if (m) void one(m.node, "apply", "updating");
         }}
       />
-      <KitSheet open={!!manual()} title={manual() ? `Update ${props.label} on ${machineName(manual()!)}` : ""} onClose={() => setManual(null)} foot={
+      <KitSheet open={!!manual()} title={manual() ? t("settings.harnesses.update2", { label: props.label, machineName: machineName(manual()!) }) : ""} onClose={() => setManual(null)} foot={
         <>
           <Btn kind={manualSays()?.kind === "needs_pill" && props.go ? "quiet" : ""} onClick={checkAgain}>
-            Check again
+            {t("settingsInline.places.checkAgain")}
           </Btn>
           <Show when={manualSays()?.kind === "needs_pill" && props.go}>
             <Btn onClick={() => {
               setManual(null);
               props.go?.("updates");
             }}>
-              Open Updates
+              {t("settings.harnesses.openUpdates")}
             </Btn>
           </Show>
         </>
@@ -736,13 +748,13 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
           {(m) => (
             <div class="u-set-lack hx-manual">
               <Show when={manualSays()?.kind === "needs_pill"} fallback={
-                <p class="u-set-lead">{`This machine updates ${props.label} with its own installer.${manualSays()?.kind === "command" ? ` Run this on ${machineName(m())}.` : ""}`}</p>
+                <p class="u-set-lead">{manualSays()?.kind === "command" ? t("settings.harnesses.machineUpdatesRunThis", { label: props.label, machine: machineName(m()) }) : t("settings.harnesses.machineUpdatesOwnInstaller", { label: props.label })}</p>
               }>
-                <p class="u-set-lead">{`Update Pill on ${machineName(m())} to install this release of ${props.label}.`}</p>
+                <p class="u-set-lead">{t("settings.harnesses.updatePillInstallRelease", { machineName: machineName(m()), label: props.label })}</p>
               </Show>
               <Show when={manualProse()}>{(text) => <p class="u-set-lead hx-manual-say">{inlineCode(sentence(text()))}</p>}</Show>
               <Show when={manualCommand()}>
-                {(command) => <Code code={command()} bare label={`Update ${props.label} on ${machineName(m())}`} copyLabel="Copy the command" />}
+                {(command) => <Code code={command()} bare label={t("settings.harnesses.update2", { label: props.label, machineName: machineName(m()) })} copyLabel={t("settings.harnesses.copyCommand")} />}
               </Show>
             </div>
           )}
@@ -760,10 +772,10 @@ function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean;
   const second = () => {
     const e = end();
     if (e.kind === "failed") return e.why;
-    if (e.kind === "updating") return normalizeLegacyBrand(str(props.m.wait_reason).trim()) || "May take a few minutes";
+    if (e.kind === "updating") return normalizeLegacyBrand(str(props.m.wait_reason).trim()) || t("settings.harnesses.mayTakeFewMinutes");
     return shownVersion(props.m.installed_version ?? props.m.version);
   };
-  const name = () => str(props.m.name) || "This machine";
+  const name = () => str(props.m.name) || t("settings.places.machine2");
   // The kit's row is a button or not once, as it is drawn: a row whose end leads somewhere is drawn again as one.
   const leads = createMemo(() => (end().kind === "manual" || end().kind === "newer" ? end().kind : ""));
   // Updating is read again every few seconds, each answer a new one: its end is drawn on the kind alone, so the wait
@@ -773,21 +785,21 @@ function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean;
     if (kind() === "updating")
       return (
         <span class="u-set-acts">
-          <SetupWait inline title="Updating" />
+          <SetupWait inline title={t("settings.updates.updating3")} />
           <Btn kind="quiet" disabled={props.sending} onClick={props.onCancel}>
-            Cancel
+            {t("settingsInline.form.cancel")}
           </Btn>
         </span>
       );
     const e = end();
     if (e.kind === "word") return <span class="u-set-v">{e.words}</span>;
-    if (e.kind === "apply") return <Btn onClick={props.onUpdate}>{e.version ? `Update to ${e.version}` : "Update"}</Btn>;
-    if (e.kind === "manual") return <span class="u-set-v">{e.version ? `${e.version} available` : "Update available"}</span>;
-    if (e.kind === "newer") return <span class="u-set-v">Needs a newer Pill</span>;
+    if (e.kind === "apply") return <Btn onClick={props.onUpdate}>{e.version ? t("settings.harnesses.update3", { version: e.version }) : t("settings.updates.update3")}</Btn>;
+    if (e.kind === "manual") return <span class="u-set-v">{e.version ? t("settings.updates.available3", { version: e.version }) : t("settings.updates.updateAvailable")}</span>;
+    if (e.kind === "newer") return <span class="u-set-v">{t("settings.harnesses.needsNewerPill")}</span>;
     return (
       <span class="u-set-acts">
-        <span class="u-set-v fault">Failed</span>
-        <Btn onClick={props.onRetry}>Try again</Btn>
+        <span class="u-set-v fault">{t("settingsInline.updates.failed")}</span>
+        <Btn onClick={props.onRetry}>{t("settingsInline.settings.tryAgain")}</Btn>
       </span>
     );
   };
@@ -806,14 +818,14 @@ function RemoveSection(props: { harness: string; label: string; page: string }):
   const roles = useRows("role", () => ({ kind: "role" }));
   const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
   const dictation = useRow("dictation", () => "dictation");
-  const projectName = (id: string) => str(m.projects().find((p) => p.id === id)?.name) || "a project";
-  const { why, busy, act } = useAct("Not removed");
+  const projectName = (id: string) => str(m.projects().find((p) => p.id === id)?.name) || t("settings.harnesses.project");
+  const { why, busy, act } = useAct(() => t("settingsInline.places.notRemoved"));
   const [asking, setAsking] = createSignal<HarnessCascade | null>(null);
   const removeNow = async () => {
     const took = onlyIn(m.models(), props.harness).length;
     if (await act("harness.remove", { harness: props.harness })) {
       setAsking(null);
-      setRemoved((r) => ({ ...r, [props.page]: took ? `Removed, with the ${took === 1 ? "model" : `${took} models`} only it ran` : "Removed" }));
+      setRemoved((r) => ({ ...r, [props.page]: took ? (took === 1 ? t("settings.harnesses.removedOneRan") : t("settings.harnesses.removedOnlyRan", { v: t("settings.harnesses.models", { took }) })) : t("settings.harnesses.removed") }));
       closeModels();
     }
   };
@@ -825,18 +837,18 @@ function RemoveSection(props: { harness: string; label: string; page: string }):
   return (
     <div class="u-set-danger hx-rm">
       <Btn kind="danger" disabled={busy()} onClick={remove}>
-        {`Remove ${props.label}`}
+        {t("settings.settings.remove", { label: props.label })}
       </Btn>
       <Show when={!asking()}>
         <Why why={why()} />
       </Show>
-      <Confirm open={!!asking()} title={`Remove ${props.label}?`} lead={asking() && clearsAny(asking()!) ? "What runs on it is cleared." : "Nothing else stops."} ok="Remove" strong busy={busy()} why={asking() ? why() : ""} onCancel={() => setAsking(null)} onOk={() => void removeNow()}>
+      <Confirm open={!!asking()} title={t("settings.settings.remove2", { label: props.label })} lead={asking() && clearsAny(asking()!) ? t("settings.harnesses.whatRunsCleared") : t("settings.harnesses.nothingElseStops")} ok={t("settingsInline.settings.remove3")} strong busy={busy()} why={asking() ? why() : ""} onCancel={() => setAsking(null)} onOk={() => void removeNow()}>
         <Show when={asking()}>
           {(c) => (
             <div class="stp-b hnpf">
               <Show when={c().cleared.length}>
                 <section class="stp-g">
-                  <h2>Cleared</h2>
+                  <h2>{t("settings.harnesses.cleared")}</h2>
                   <ul>
                     <For each={c().cleared}>{(w) => <li>{w}</li>}</For>
                   </ul>
@@ -845,13 +857,13 @@ function RemoveSection(props: { harness: string; label: string; page: string }):
               <Show when={c().running}>
                 <section class="stp-g">
                   <h2>
-                    Running threads <span class="num">{c().running}</span>
+                    {t("settings.updates.runningThreads")}{" "}<span class="num">{c().running}</span>
                   </h2>
                 </section>
               </Show>
               <Show when={c().models.length}>
                 <section class="stp-g">
-                  <h2>Models only it runs</h2>
+                  <h2>{t("settings.harnesses.modelsOnlyRuns")}</h2>
                   <ul>
                     <For each={c().models}>{(w) => <li>{w}</li>}</For>
                   </ul>
@@ -885,24 +897,25 @@ const [providerNamesRead, setProviderNamesRead] = createSignal<Array<{ name: str
 /** The bar's name for a page of the area. */
 export function modelsTitle(path: string[]): string {
   const [a, b, c] = path;
-  if (!a) return "Models";
-  if (a === "naming") return "Naming threads";
-  if (a === "prices") return "Model prices";
+  if (!a) return t("settings.harnesses.models2");
+  if (a === "naming") return t("settings.harnesses.namingThreads");
+  if (a === "prices") return t("settings.harnesses.modelPrices");
   if (a === "provider") {
     // `models/provider` alone is where Back from a provider's page lands: the page Models itself.
-    if (!b) return "Models";
-    if (b === "add") return c === "router" ? "Connect pill-router" : "Add provider";
-    if (b === "router") return "pill-router";
-    return providerNamesRead().find((p) => p.name === b)?.label || b || "Provider";
+    if (!b) return t("settings.harnesses.models2");
+    if (b === "add") return c === "router" ? t("settings.harnesses.connectPillRouter") : t("settings.harnesses.addProvider");
+    if (b === "router") return t("settings.harnessAuth.pillRouter");
+    return providerNamesRead().find((p) => p.name === b)?.label || b || t("settingsInline.places.provider");
   }
-  return harnessLabels().find((h) => h.name === a)?.label || a;
+  const label = harnessLabels().find((h) => h.name === a)?.label || a;
+  return b === "add" ? t("settings.harnesses.addProviderTo", { label }) : label;
 }
 
 /** What the search of Settings finds in the area, area-relative. */
 export function modelsIndex(): Array<{ words: string; name: string; path: string[] }> {
   return [
-    { name: "Harnesses", path: [], words: "install claude code codex codex security opencode antigravity pi muse" },
-    ...harnessLabels().map((h) => ({ name: h.label, path: [h.name], words: "harness source models behavior background auto-compact compaction code mode script version remove sign in" })),
+    { name: "Harnesses", path: [], words: "install claude code chatgpt codex codex security opencode antigravity pi muse" },
+    ...harnessLabels().map((h) => ({ name: h.label, path: [h.name], words: `${h.name} harness source models behavior background auto-compact compaction code mode script version remove sign in` })),
     { name: "Add provider", path: ["provider", "add"], words: "api key account sign in openrouter anthropic openai gemini custom" },
     { name: "pill-router", path: ["provider", "router"], words: "router connect sync models certificate" },
     ...providerNamesRead().map((p) => ({ name: p.label, path: ["provider", p.name], words: "provider account api key models usage sign out" })),
@@ -918,9 +931,9 @@ export function modelsIndex(): Array<{ words: string; name: string; path: string
  * pill-router unreachable) is the provider's, counted once on its row (review 2 of U5-B, R2-2).
  */
 export function harnessFault(auth: Auth, label: string, pillRouter: Row | null): string {
-  if (auth.mode === "api") return !auth.provider || auth.provider.state === "off" ? `${label} is off` : "";
-  if (auth.mode === "pill_router") return pillRouter ? "" : `${label} is off`;
-  if (auth.mode === "account") return auth.account?.state === "off" ? `${label} is off` : "";
+  if (auth.mode === "api") return !auth.provider || auth.provider.state === "off" ? t("settings.harnesses.off", { label }) : "";
+  if (auth.mode === "pill_router") return pillRouter ? "" : t("settings.harnesses.off", { label });
+  if (auth.mode === "account") return auth.account?.state === "off" ? t("settings.harnesses.off", { label }) : "";
   return "";
 }
 
@@ -949,14 +962,14 @@ export function modelsFaults(input: { items: Array<{ name: string; label: string
     const faults = (ways.length > 1 ? ways : [input.authOf(input.runName(i))]).map((a) => harnessFault(a, i.label, input.pillRouter));
     if (faults.every(Boolean)) out.push(faults[0]!);
   }
-  if (!input.defaultModel) out.push("No default model");
+  if (!input.defaultModel) out.push(t("settings.harnesses.noDefaultModel"));
   return out;
 }
 /** Models on the list of areas: its one fault, "{n} need attention", or "{n} harnesses" installed. */
 export function modelsSaysOf(faults: string[], installed: number): string {
   if (faults.length === 1) return faults[0]!;
-  if (faults.length > 1) return `${faults.length} need attention`;
-  return installed === 1 ? "1 harness" : `${installed} harnesses`;
+  if (faults.length > 1) return t("settings.harnesses.needAttention", { n: String(faults.length) });
+  return installed === 1 ? t("settings.harnesses.n1Harness") : t("settings.harnesses.harnesses", { installed });
 }
 
 // The rows the list of areas reads Models by, made once, outside any page of Models.
@@ -1025,8 +1038,8 @@ function useModelsData() {
       .filter(({ i, name }) => pillRouterRoutable(name, rowOf(i)?.settings) || authOf(name).mode === "pill_router")
       .map(({ i, name }) => ({ name, label: i.label, auth: authOf(name), ...(several(name) ? { sources: sourcesNow(name, accounts(), routing(), authOf(name)) } : {}) }));
   createEffect(items, (list) => void setHarnessLabels(list.map((i) => ({ name: i.name, label: i.label }))));
-  // A sign-in named only as its provider (`opencode`, `muse`) is said as people know it (OpenCode, Muse Code).
-  createEffect(accounts, (list) => void setProviderNamesRead(list.map((a) => ({ name: str(a.name), label: isApiProvider(a) ? str(a.name) : isLeased(a) ? LEASED_PROVIDER_LABEL : namedAsProvider(str(a.name)) ? accountLabel(a) : providerLabel(a) }))));
+  // A sign-in named only as its provider (`opencode`, `muse`) is said as people know it (OpenCode, Muse).
+  createEffect(accounts, (list) => void setProviderNamesRead(list.map((a) => ({ name: str(a.name), label: isApiProvider(a) ? str(a.name) : isLeased(a) ? LEASED_PROVIDER_LABEL() : namedAsProvider(str(a.name)) ? accountLabel(a) : providerLabel(a) }))));
   return { m, harnesses, accounts, loaded, pillRouter, authOf, items, byName, rowOf, installed, labelOf, runningOn, onPillRouter, routable, routing, several, sourcesOffered, waysOf };
 }
 
@@ -1034,20 +1047,20 @@ function useModelsData() {
 function providerSays(a: Row): { value: string; fault: boolean } {
   if (isApiProvider(a)) {
     const l = providerLine(a);
-    return { value: l.line || "Connected", fault: l.bad };
+    return { value: l.line || t("settingsInline.devices.connected"), fault: l.bad };
   }
   // Leased turn by turn, it has no sign-in of its own to say.
-  if (isLeased(a)) return { value: a.state === "off" ? "Off" : LEASED_WORDS, fault: false };
-  if (a.state === "off") return { value: "Off", fault: false };
-  if (signedIn(a)) return { value: "Signed in", fault: false };
+  if (isLeased(a)) return { value: a.state === "off" ? t("settingsInline.advancedWords.off") : LEASED_WORDS(), fault: false };
+  if (a.state === "off") return { value: t("settingsInline.advancedWords.off"), fault: false };
+  if (signedIn(a)) return { value: t("settingsInline.devices.signed"), fault: false };
   // A first sign-in that never finished (failed, lapsed, called off) is no fault for Models to count; one with a cause
   // the hub gave it (a node's sign-in it retired) is, as its page says it in the fault colour.
-  return hadSignIn(a) || !!str(a.cause).trim() ? { value: "Sign in again", fault: true } : { value: "Not signed in", fault: false };
+  return hadSignIn(a) || !!str(a.cause).trim() ? { value: t("settingsInline.deviceConnections.signAgain"), fault: true } : { value: t("settingsInline.harnesses.notSigned"), fault: false };
 }
 
 /** A harness the hub offers that is not installed: its name and what it is, and Install. */
 function InstallRow(props: { item: { name: string; label: string; desc: string }; row: Row | undefined }): JSX.Element {
-  const { why, busy, act } = useAct("Not changed");
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"));
   return (
     <li class="u-set-install">
       <LRow
@@ -1056,8 +1069,8 @@ function InstallRow(props: { item: { name: string; label: string; desc: string }
         second={removedNote(props.item.name) || props.item.desc || undefined}
         trail={
           <span class="u-set-acts">
-            <Show when={!busy()} fallback={<SetupWait inline title="Setting up" />}>
-              <Btn onClick={() => (clearRemovedNote(props.item.name), void act("harness.add", { name: str(props.row?.name) || props.item.name, version: str(props.row?.version) || "latest" }))}>Install</Btn>
+            <Show when={!busy()} fallback={<SetupWait inline title={t("settingsInline.harnesses.settingUp")} />}>
+              <Btn onClick={() => (clearRemovedNote(props.item.name), void act("harness.add", { name: str(props.row?.name) || props.item.name, version: str(props.row?.version) || "latest" }))}>{t("settings.updates.install")}</Btn>
             </Show>
           </span>
         }
@@ -1085,8 +1098,8 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
   const ids = { h: uid("mh"), p: uid("mp"), d: uid("md"), x: uid("mx") };
   return (
     <div class="u-set-col u-set-models">
-      <Sec title="Harnesses" id={ids.h} class="u-set-sec">
-        <ul class="u-list" aria-label="Harnesses">
+      <Sec title={t("settings.harnesses.harnesses2")} id={ids.h} class="u-set-sec">
+        <ul class="u-list" aria-label={t("settings.harnesses.harnesses2")}>
           <For each={d.items()} keyed={(i) => i.name.toLowerCase()}>
             {(it) => (
               <Show when={d.installed(it())} fallback={<InstallRow item={it()} row={d.rowOf(it())} />}>
@@ -1100,7 +1113,7 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
                   // On several sources the row says how each stands (`SourceWords`), and its page has the sign-in.
                   const out = () => {
                     const a = d.authOf(h());
-                    return !sourced() && a.mode === "account" && a.account && auth().words === "Sign in again" ? str(a.account.name) : "";
+                    return !sourced() && a.mode === "account" && a.account && auth().words === t("fleet.harnessAuth.signAgain") ? str(a.account.name) : "";
                   };
                   const signIn = async () => {
                     const account = out();
@@ -1114,13 +1127,13 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
                         icon={<Pg harness={it().name} />}
                         name={it().label}
                         second={sourced() ? <SourceWords {...several()} /> : undefined}
-                        trail={sourced() ? <SourceCount {...several()} models={models()} /> : <span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{out() ? "Signed out" : auth().words}</span>}
+                        trail={sourced() ? <SourceCount {...several()} models={models()} /> : <span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{out() ? t("settingsInline.deviceConnections.signedOut") : auth().words}</span>}
                         chevron={!out()}
                         onClick={() => props.go("models", [it().name])}
                       />
                       <Show when={out()}>
-                        <Btn aria-label={`Sign in to ${it().label}`} onClick={() => void signIn()}>
-                          Sign in
+                        <Btn aria-label={t("settings.harnesses.sign", { label: it().label })} onClick={() => void signIn()}>
+                          {t("settingsInline.harnesses.sign2")}
                         </Btn>
                       </Show>
                     </li>
@@ -1131,26 +1144,27 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
           </For>
         </ul>
       </Sec>
-      <Sec title="Providers" id={ids.p} class="u-set-sec">
+      <Sec title={t("settings.sandboxes.providers")} id={ids.p} class="u-set-sec">
         <div class="u-set-head-act">
           <Btn icon="i-plus" onClick={() => props.go("models", ["provider", "add"])}>
-            Add provider
+            {t("settings.harnesses.addProvider")}
           </Btn>
         </div>
-        <ul class="u-list" aria-label="Providers">
+        <ul class="u-list" aria-label={t("settings.sandboxes.providers")}>
           <li>
             <Show
               when={pr()}
-              fallback={<LRow name="pill-router" trail={<span class="u-set-v">Not connected</span>} chevron onClick={() => props.go("models", ["provider", "add", "router"])} />}
+              fallback={<LRow name={t("settings.harnessAuth.pillRouter")} trail={<span class="u-set-v">{t("settingsInline.harnesses.notConnected")}</span>} chevron onClick={() => props.go("models", ["provider", "add", "router"])} />}
             >
-              <LRow name="pill-router" trail={<span class={pillRouterMeta(pr()).bad ? "u-set-v fault" : "u-set-v"}>{pillRouterMeta(pr()).words}</span>} chevron onClick={() => props.go("models", ["provider", "router"])} />
+              <LRow name={t("settings.harnessAuth.pillRouter")} trail={<span class={pillRouterMeta(pr()).bad ? "u-set-v fault" : "u-set-v"}>{pillRouterMeta(pr()).words}</span>} chevron onClick={() => props.go("models", ["provider", "router"])} />
             </Show>
           </li>
           <For each={providers()} keyed={(a) => str(a.name)}>
             {(a) => (
               <li data-provider={str(a().name)}>
                 <LRow
-                  name={isApiProvider(a()) ? str(a().name) : isLeased(a()) ? LEASED_PROVIDER_LABEL : providerLabel(a())}
+                  name={isApiProvider(a()) ? str(a().name) : isLeased(a()) ? LEASED_PROVIDER_LABEL() : providerLabel(a())}
+                  second={customWhere(a()).length ? whereSays(a()) : undefined}
                   trail={<span class={providerSays(a()).fault ? "u-set-v fault" : "u-set-v"}>{providerSays(a()).value}</span>}
                   chevron
                   onClick={() => props.go("models", ["provider", str(a().name)])}
@@ -1160,18 +1174,18 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
           </For>
         </ul>
       </Sec>
-      <Sec title="Defaults" id={ids.d} class="u-set-sec">
+      <Sec title={t("settings.nodeStorage.defaults")} id={ids.d} class="u-set-sec">
         <ul class="u-list">
           <li>
             <LRow
-              name="Default model"
-              second="Personal and Home threads, and a new project's roles."
+              name={t("settings.harnesses.defaultModel")}
+              second={t("settings.harnesses.personalHomeThreadsNewProjects")}
               trail={
                 <span class="cr mc">
                   <Picker
                     placeless
-                    none="Choose a model"
-                    label={(v, row) => (dm() ? [`Default model: ${str(dm()!.model)}`, chipSpeedWord(row, v)].filter(Boolean).join(", ") : "Default model: choose a model")}
+                    none={t("settings.settings.chooseModel")}
+                    label={(v, row) => (dm() ? [t("settings.harnesses.defaultModel2", { model: str(dm()!.model) }), chipSpeedWord(row, v)].filter(Boolean).join(factComma()) : t("settings.harnesses.defaultModelChooseModel"))}
                     value={{ model: dm() ? str(dm()!.model) : null, harness: dm() ? str(dm()!.harness) || null : null, effort: dm() ? str(dm()!.effort) || null : null, speed: dm() ? str(dm()!.speed) || null : null, place: null }}
                     // Left out, the speed is Standard: only the member's own pick of a faster one is said.
                     onChange={(c) => c.model && send("workspace.set_default_model", { model: c.model, harness: c.harness, effort: c.effort, ...(c.speed ? { speed: c.speed } : {}) })}
@@ -1181,14 +1195,14 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
             />
           </li>
           <li>
-            <LRow name="Naming threads" trail={<span class="u-set-v">{namingWords(roles())}</span>} chevron onClick={() => props.go("models", ["naming"])} />
+            <LRow name={t("settings.harnesses.namingThreads")} trail={<span class="u-set-v">{namingWords(roles())}</span>} chevron onClick={() => props.go("models", ["naming"])} />
           </li>
         </ul>
       </Sec>
-      <Sec title="Prices" id={ids.x} class="u-set-sec">
+      <Sec title={t("settings.harnesses.prices")} id={ids.x} class="u-set-sec">
         <ul class="u-list">
           <li>
-            <LRow name="Model prices" chevron onClick={() => props.go("models", ["prices"])} />
+            <LRow name={t("settings.harnesses.modelPrices")} chevron onClick={() => props.go("models", ["prices"])} />
           </li>
         </ul>
       </Sec>
@@ -1199,7 +1213,7 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
 /** What "Naming threads" ends in on the page Models: the naming role's model, or "Auto", read from the role itself. */
 export function namingWords(roles: readonly Row[]): string {
   const r = roles.find((x) => str(x.built_in) === "titles");
-  return r && !isAuto(r.model) && str(r.model) ? str(r.model) : "Auto";
+  return r && !isAuto(r.model) && str(r.model) ? str(r.model) : t("settings.harnesses.auto");
 }
 
 /** What the workspace falls back to where nothing is set (`settings.defaults`): the naming model's auto choice. */
@@ -1242,12 +1256,12 @@ function NamingPage(): JSX.Element {
     <Show when={role()} fallback={<p class="u-set-none">{auto()}</p>}>
       {(r) => (
         <div class="u-set-col u-set-models">
-          <Sec title="Model" id={ids.m} class="u-set-sec">
+          <Sec title={t("settings.harnesses.model")} id={ids.m} class="u-set-sec">
             <ul class="u-list">
               <li>
                 <LRow
-                  name="Model"
-                  second="Gives new threads a short name."
+                  name={t("settings.harnesses.model")}
+                  second={t("settings.harnesses.givesNewThreadsShortName")}
                   trail={
                     <span class="cr mc">
                       {/* Standard only: a built-in role's jobs run at the standard speed (the hub refuses another). */}
@@ -1255,8 +1269,8 @@ function NamingPage(): JSX.Element {
                         placeless
                         allowSpeed={false}
                         none={auto()}
-                        clear="Auto"
-                        label={`Naming threads: ${isAuto(r().model) ? auto() : str(r().model)}`}
+                        clear={t("settings.harnesses.auto")}
+                        label={t("settings.harnesses.namingThreads2", { auto: isAuto(r().model) ? auto() : str(r().model) })}
                         harnesses={runsBare}
                         value={isAuto(r().model) ? { ...choiceOf(r()), model: null, harness: null } : choiceOf(r())}
                         onChange={(c) =>
@@ -1269,7 +1283,7 @@ function NamingPage(): JSX.Element {
               </li>
             </ul>
           </Sec>
-          <Sec title="Fallbacks" id={ids.f} class="u-set-sec">
+          <Sec title={t("settings.harnesses.fallbacks")} id={ids.f} class="u-set-sec">
             <NamingFallbacks role={r()} />
           </Sec>
         </div>
@@ -1281,15 +1295,15 @@ function NamingPage(): JSX.Element {
 /** The models the naming role falls back to in turn when its own refuses or is down, each at its effort; none: it waits. */
 function NamingFallbacks(props: { role: Row }): JSX.Element {
   const list = () => fallbacksOf(props.role);
-  const { why, act } = useAct("Not saved");
+  const { why, act } = useAct(() => t("settingsInline.settings.notSaved"));
   const put = (next: ReturnType<typeof fallbacksOf>) => act("role.update", fallbacksUpdate(str(props.role.id), next));
   // What the open picker has picked so far: a later model there takes the place of one it added. Gone when it closes.
   let session: FallbackSession | null = null;
   const [shown, setShown] = createSignal<Picked | null>(null);
   return (
     <>
-      <Show when={list().length} fallback={<p class="u-set-none">No fallbacks. It waits while its model is down.</p>}>
-        <ol class="u-list u-set-num" aria-label="Fallbacks">
+      <Show when={list().length} fallback={<p class="u-set-none">{t("settings.harnesses.noFallbacksWaitsWhileModel")}</p>}>
+        <ol class="u-list u-set-num" aria-label={t("settings.harnesses.fallbacks")}>
           <For each={list()}>
             {(f, i) => (
               <li>
@@ -1297,7 +1311,7 @@ function NamingFallbacks(props: { role: Row }): JSX.Element {
                   name={`${i() + 1}. ${f.model}`}
                   second={f.effort ? cap(f.effort) : undefined}
                   trail={
-                    <button type="button" class="u-ib" aria-label={`Stop falling back to ${f.model}`} onClick={() => void put(list().filter((_, j) => j !== i()))}>
+                    <button type="button" class="u-ib" data-tip={t("settingsInline.settings.remove3")} aria-label={t("settings.harnesses.stopFallingBack", { model: f.model })} onClick={() => void put(list().filter((_, j) => j !== i()))}>
                       <Ic i="i-x" />
                     </button>
                   }
@@ -1313,8 +1327,8 @@ function NamingFallbacks(props: { role: Row }): JSX.Element {
           <Picker
             placeless
             allowSpeed={false}
-            none="Add fallback"
-            label="Add fallback"
+            none={t("settings.harnesses.addFallback")}
+            label={t("settings.harnesses.addFallback")}
             harnesses={runsBare}
             value={{ model: shown()?.model ?? null, harness: shown()?.harness ?? null, effort: shown()?.effort ?? null, place: null }}
             onChange={(c) => {
@@ -1403,14 +1417,15 @@ export function harnessModelOn(word: boolean | undefined, sourceOn: boolean): bo
  * Whether a harness's page draws its Models section: the hub takes its switches, it has a source to run on, and it
  * could run, or has its own word on, at least one model. With none (its provider turned off, whatever its catalog, or
  * pill-router with every model off and no word kept for this harness) the section is left out, as with nothing set up:
- * Models never reads "0 of 0 on" (#28877, #14045).
+ * Models never reads "0 of 0 on" (#28877, #14045). `picks`: its models are picked in the Add models sheet from here,
+ * so the section stays with none on, for the button that opens it.
  */
-export function showsHarnessModels(ready: boolean, source: string | null, listed: number): boolean {
-  return ready && !!source && listed > 0;
+export function showsHarnessModels(ready: boolean, source: string | null, listed: number, picks = false): boolean {
+  return ready && !!source && (listed > 0 || picks);
 }
 
 /** "Models" on a harness's page: a switch for each model its source lists, held for this harness and source alone. */
-function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeof useModelsData> }): JSX.Element {
+function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeof useModelsData>; onPick: () => void }): JSX.Element {
   const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
   const routing = () => props.d.routing();
   const settings = useSettings();
@@ -1426,42 +1441,79 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
       (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || words()[str(m.name)] !== undefined),
     ),
   );
-  const on = (m: Row) => harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter()));
+  const switches = createModelSwitches({
+    lane: () => `harness:${harnessId(props.harness)}:${source() ?? ""}`,
+    command: (model, enabled) => ({ name: "harness.set_model", args: { harness: harnessId(props.harness), source: source(), model, enabled } }),
+    rev: () => rev(),
+    named: (model) => labelOf(models().find((m) => str(m.name) === model) ?? ({ name: model } as Row)),
+  });
+  // On an API provider a model goes by the name the provider's own list gives it, as in the Add models sheet.
+  const labels = createMemo(() => (props.auth.mode === "api" && props.auth.provider ? modelLabels(catalogOf(props.auth.provider).models) : new Map<string, string>()));
+  const labelOf = (m: Row) => labels().get(str(m.name)) || str(m.label) || str(m.name);
+  // Its models are picked from what the provider lists: the way back to that sheet, whatever is on.
+  const picks = () => picksModels() && props.auth.mode === "api" && !!props.auth.provider && runnable(props.auth, props.d.pillRouter());
+  const on = (m: Row) => switches.on(str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter())));
+  // Switched here, a row stays though it is no longer what is shown, until something else is asked for.
+  const [stays, setStays] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
+  // Another source by its key: an effect compares nothing, so on `source` itself every row the hub writes would clear it.
+  const from = createMemo(source);
+  createEffect(from, () => void setStays(new Set<string>()));
   const [q, setQ] = createSignal("");
   const [show, setShow] = createSignal<"on" | "all">("all");
   const shown = () => {
     const w = q().trim().toLowerCase();
-    return listed().filter((m) => (show() === "all" || on(m)) && (!w || str(m.name).toLowerCase().includes(w)));
+    return listed().filter((m) => (show() === "all" || on(m) || stays().has(str(m.name))) && (!w || `${str(m.name)} ${labelOf(m)}`.toLowerCase().includes(w)));
   };
-  const { why, act } = useAct("Not changed", (r) => plainWords(r, ""));
-  const set = (m: Row, enabled: boolean) => void act("harness.set_model", { harness: harnessId(props.harness), source: source(), model: str(m.name), enabled });
+  const rev = () => Number(props.d.m.workspace()?.rev ?? 0);
+  const set = (m: Row, enabled: boolean) => {
+    setStays((was) => new Set(was).add(str(m.name)));
+    switches.press(str(m.name), enabled);
+  };
   const sid = uid("hm");
-  if (props.d.several(props.harness)) return <SourcedModels harness={props.harness} label={props.d.labelOf(props.harness)} accounts={props.d.accounts()} auth={props.auth} routing={routing()} pillRouter={props.d.pillRouter()} models={models()} />;
+  if (props.d.several(props.harness)) return <SourcedModels harness={props.harness} label={props.d.labelOf(props.harness)} accounts={props.d.accounts()} auth={props.auth} routing={routing()} pillRouter={props.d.pillRouter()} models={models()} rev={rev()} onPick={props.onPick} />;
   return (
-    <Show when={showsHarnessModels(ready(), source(), listed().length)}>
-      <Sec title="Models" id={sid} class="u-set-sec">
-        <span class="u-set-note">{`${listed().filter(on).length} of ${listed().length} on`}</span>
+    <Show when={showsHarnessModels(ready(), source(), listed().length, picks())}>
+      <Sec title={t("settings.harnesses.models2")} id={sid} class={picks() ? (listed().length ? "u-set-sec ms-models pr-adds" : "u-set-sec ms-models") : "u-set-sec"}>
+        <Show when={picks()}>
+          <div class="u-set-head-act">
+            <Btn kind="pri" icon="i-plus" aria-haspopup="dialog" onClick={props.onPick}>
+              {t("settings.pillRouter.addModels")}
+            </Btn>
+          </div>
+        </Show>
+        <Show when={listed().length}>
+          <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: listed().filter(on).length, n2: listed().length })}</span>
+        </Show>
         <Show when={listed().length > 8}>
           <div class="u-set-bar">
             <label class="u-set-find">
-              <span class="sr">Search models</span>
-              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder="Search models" onInput={(e) => setQ(e.currentTarget.value)} />
+              <span class="sr">{t("settings.harnesses.searchModels")}</span>
+              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => (setStays(new Set<string>()), setQ(e.currentTarget.value))} />
             </label>
-            <Select aria-label="Show" value={show()} options={[{ value: "on", name: "On" }, { value: "all", name: "All" }]} onChange={(v) => setShow(v as "on" | "all")} />
+            <Select aria-label={t("settings.updates.show")} value={show()} options={[{ value: "on", name: t("settings.places.on") }, { value: "all", name: t("settingsInline.advancedWords.all") }]} onChange={(v) => (setStays(new Set<string>()), setShow(v as "on" | "all"))} />
           </div>
         </Show>
-        <Show when={shown().length} fallback={<p class="u-set-none">{q().trim() ? `No model called ${q().trim()}` : "No model is on"}</p>}>
+        <Show when={shown().length} fallback={<p class="u-set-none">{q().trim() ? t("settings.harnesses.noModelCalled", { q: q().trim() }) : t("settings.harnesses.noModel")}</p>}>
           <ul class="u-list" aria-labelledby={sid}>
             <For each={shown()} keyed={(m) => str(m.name)}>
-              {(m) => (
-                <li>
-                  <Toggle label={str(m().label) || str(m().name)} hint={str(m().label) ? str(m().name) : undefined} checked={on(m())} onChange={(v) => set(m(), v)} />
-                </li>
-              )}
+              {(m) => {
+                const said = uid("hms");
+                return (
+                  <li data-model={str(m().name)}>
+                    <Toggle
+                      label={labelOf(m())}
+                      hint={labelOf(m()) !== str(m().name) ? str(m().name) : undefined}
+                      note={<SwitchSays of={switches} model={str(m().name)} id={said} />}
+                      describedBy={switches.why(str(m().name)) ? said : undefined}
+                      checked={on(m())}
+                      onChange={(v) => set(m(), v)}
+                    />
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>
-        <Why why={why()} />
       </Sec>
     </Show>
   );
@@ -1481,22 +1533,22 @@ export function AccountPage(props: { name: string; d: ReturnType<typeof useModel
   // A ledger like every page of Models (section 7.12, "A page is a ledger"): the account, its models in a section of
   // their own (as an API provider's page and pill-router's), then its usage. Nothing boxed.
   return (
-    <Show when={a()} fallback={<p class="u-set-none">{props.d.loaded() ? "This account is gone." : ""}</p>}>
+    <Show when={a()} fallback={<p class="u-set-none">{props.d.loaded() ? t("settings.harnesses.accountGone") : ""}</p>}>
       {(acct) => (
         <div class="u-set-col u-set-models acx">
-          <Sec title="Account" id={ids.acct} class="u-set-sec hx-acct">
+          <Sec title={t("settingsInline.harnesses.account")} id={ids.acct} class="u-set-sec hx-acct">
             {/* The account row itself goes to the panel (review 2 of U5-B, R2-4): an own sign-in beside a leased one, an
                 older key account and one no harness signs in each act on the account this page names. */}
             <AccountPanel harness={harness() ?? ""} label={harness() ? props.d.labelOf(harness()!) : accountLabel(acct())} accounts={props.d.accounts()} account={str(acct().name)} />
           </Sec>
           {/* Its models once it is signed in: never an empty Models heading and Add a model while a sign-in waits or failed. */}
           <Show when={signedIn(acct())}>
-            <Sec title="Models" id={ids.models} class="u-set-sec acx-models-sec">
+            <Sec title={t("settings.harnesses.models2")} id={ids.models} class="u-set-sec acx-models-sec">
               <ModelsPanel account={acct()} sub={subFor(providerOf(acct()))} discovers={accountDiscovers(acct()) && !isLeased(acct())} labelledBy={ids.models} />
             </Sec>
           </Show>
           <Show when={hasUsage(acct())}>
-            <Sec title="Usage" id={ids.use} class="u-set-sec hx-use">
+            <Sec title={t("settings.harnesses.usage")} id={ids.use} class="u-set-sec hx-use">
               <ul class="u-list acx-rows acx-usage" aria-labelledby={ids.use}>
                 <UsageWindows account={acct()} />
               </ul>
@@ -1523,13 +1575,14 @@ const seenAccounts = new Set<string>();
 function ProviderOrAccount(props: { name: string; d: ReturnType<typeof useModelsData> }): JSX.Element {
   const acct = () => props.d.accounts().find((x) => str(x.name) === props.name) ?? null;
   const isAccount = () => !!acct() && !isApiProvider(acct()!);
-  const arriving = () => !acct() && !!links()[props.name];
+  const adding = () => arrivingOf().has(props.name);
+  const arriving = () => !acct() && (adding() || !!links()[props.name]);
   return (
     <Show when={props.d.loaded()}>
       <Show
         when={isAccount()}
         fallback={
-          <Show when={!arriving()} fallback={<p class="us-none" role="status">Adding this account…</p>}>
+          <Show when={!arriving()} fallback={<p class="us-none" role="status">{adding() ? t("settings.harnesses.addingProvider") : t("settings.harnesses.addingAccount")}</p>}>
             <ProviderPage name={props.name} accounts={props.d.accounts()} harnesses={props.d.runningOn(props.name)} />
           </Show>
         }
@@ -1541,7 +1594,7 @@ function ProviderOrAccount(props: { name: string; d: ReturnType<typeof useModels
 }
 
 /** Which page of Models an address draws. `provider` alone is the page Models: Back from a provider lands there. */
-export type ModelsPageKind = "models" | "naming" | "prices" | "provider-add" | "router-connect" | "router" | "provider" | "harness";
+export type ModelsPageKind = "models" | "naming" | "prices" | "provider-add" | "router-connect" | "router" | "provider" | "harness-add" | "harness";
 export function modelsPageOf(path: readonly string[]): ModelsPageKind {
   const [a, b, c] = path;
   if (!a) return "models";
@@ -1552,7 +1605,7 @@ export function modelsPageOf(path: readonly string[]): ModelsPageKind {
     if (b === "add") return c === "router" ? "router-connect" : "provider-add";
     return b === "router" ? "router" : "provider";
   }
-  return "harness";
+  return b === "add" ? "harness-add" : "harness";
 }
 
 /**
@@ -1572,6 +1625,21 @@ export function modelsUp(path: readonly string[]): string[] {
   return path.length > 1 ? [a!] : [];
 }
 
+/** Providers just added here whose rows are still on their way: their page waits for them, never "gone". */
+const [arrivingOf, setArriving] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
+
+/** A provider added for a harness that is not on it: which, and the one press that tries again. */
+function Unswitched(props: { label: string; provider: string; busy: boolean; onRetry: () => void }): JSX.Element {
+  return (
+    <div class="u-set-col u-set-models hx-missed" role="alert">
+      <p class="u-set-fail">{t("settings.harnesses.didntSwitch", { label: props.label, provider: props.provider })}</p>
+      <Btn disabled={props.busy} onClick={props.onRetry}>
+        {t("settingsInline.settings.tryAgain")}
+      </Btn>
+    </div>
+  );
+}
+
 /** The area Models: the page at `path`, inside Settings (the shell draws the bar from `modelsTitle`). */
 export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element {
   const d = useModelsData();
@@ -1583,6 +1651,36 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
   onCleanupArea(() => setModelsGo(null));
   // A sign-in link names its account: the page of the harness it signs in.
   const at = () => props.path.join("/");
+  // The Add models sheet, drawn once over every page: a page only says which harness it is for.
+  const [picking, setPicking] = createSignal<Picking | null>(null);
+  const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
+  const [missed, setMissed] = createSignal<{ harness: string; added: Added; was: string } | null>(null, { ownedWrite: true });
+  const waysOf = (harness: string) => waysKey(d.authOf(harness), d.several(harness) ? sourcesNow(harness, d.accounts(), d.routing(), d.authOf(harness)) : undefined);
+  // Put on that provider by hand, or on anything else: that it didn't switch is no longer so, or no longer wanted.
+  createEffect(
+    () => !!missed() && waysOf(missed()!.harness) !== missed()!.was,
+    (moved) => void (moved && setMissed(null)),
+  );
+  const [moving, setMoving] = createSignal(false);
+  // A provider added for a harness: its page again, the harness put on the provider, then the provider's models to pick
+  // from, unless the one it has was named by hand (it lists none) or the member has gone elsewhere meanwhile.
+  const connect = async (harness: string, added: Added) => {
+    setMissed(null);
+    setMoving(true);
+    const ok = await connectProvider(harness, added.provider, d.several(harness) ? sourcesNow(harness, d.accounts(), d.routing(), d.authOf(harness)) : undefined);
+    setMoving(false);
+    if (!ok) return void setMissed({ harness, added, was: waysOf(harness) });
+    if (picksModels() && !added.named && at() === harness) setPicking({ harness, label: d.labelOf(harness), added: `api:${added.provider}` });
+  };
+  const addedTo = (harness: string, added: Added) => {
+    props.go("models", [harness], { replace: true });
+    void connect(harness, added);
+  };
+  // Added for none in particular: its own page.
+  const addedAlone = (added: Added) => {
+    setArriving((was) => new Set([...was, added.provider]));
+    props.go("models", ["provider", added.provider], { replace: true });
+  };
   // A thing that is gone (removed here or elsewhere) leaves its page for the area's own, once the rows are in. An
   // account whose sign-in link came before its row (the hub's link opens its page as it is added) is on its way, not
   // gone: it leaves only once it was here and is no longer (kept for the session: a page drawn again knows it too).
@@ -1599,7 +1697,7 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
           seen.add(b);
           return "";
         }
-        return !seen.has(b) && links()[b] ? "" : "gone";
+        return !seen.has(b) && (links()[b] || arrivingOf().has(b)) ? "" : "gone";
       }
       return d.items().some((i) => i.name === a) ? "" : "gone";
     },
@@ -1608,6 +1706,8 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
     (gone) => void (gone && props.go("models", [], { replace: true })),
   );
   return (
+    <>
+    <PickModels picking={picking()} onClose={() => setPicking(null)} accounts={d.accounts()} authOf={d.authOf} routing={d.routing()} pillRouter={d.pillRouter()} models={models()} />
     <Show when={at()} fallback={<ModelsPage go={props.go} d={d} />} keyed>
       {(p) => {
         const [a = "", b] = props.path;
@@ -1622,12 +1722,17 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
         // Connecting: the harnesses it could serve, those not set up chosen to start (none that runs already).
         if (kind === "router-connect") return <PillRouterConnectPage harnesses={d.routable().map((h) => ({ name: h.name, label: h.label, ready: runnable(h.auth, null), words: harnessRowWords(h.auth, null, null, { harness: h.name, accounts: d.accounts() }).words, sources: h.sources }))} />;
         // pill-router first while none is connected: the one way in that serves every harness.
-        if (kind === "provider-add") return <AddProviderFlow done={() => props.go("models")} onPillRouter={d.pillRouter() ? undefined : () => props.go("models", ["provider", "add", "router"])} />;
+        if (kind === "provider-add") return <AddProviderFlow done={() => props.go("models")} onAdded={addedAlone} onPillRouter={d.pillRouter() ? undefined : () => props.go("models", ["provider", "add", "router"])} />;
+        if (kind === "harness-add")
+          return <AddProviderFlow harness={{ id: harnessId(a), label: d.labelOf(a) }} switches={!d.several(a) && runnable(d.authOf(a), d.pillRouter())} done={() => props.go("models", [a], { replace: true })} onAdded={(added) => addedTo(a, added)} />;
         if (kind === "router") return <PillRouterPage harnesses={d.onPillRouter()} routes={d.routable()} accounts={d.accounts()} several={d.sourcesOffered()} />;
         if (kind === "provider") return <ProviderOrAccount name={b ?? ""} d={d} />;
         void p;
         return (
           <>
+          <Show when={missed()?.harness === a && missed()}>
+            {(m) => <Unswitched label={d.labelOf(a)} provider={m().added.provider} busy={moving()} onRetry={() => void connect(a, m().added)} />}
+          </Show>
           <HarnessPage
             harness={a}
             label={d.labelOf(a)}
@@ -1636,13 +1741,13 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
             pillRouter={d.pillRouter()}
             routing={d.routing()}
             row={d.byName().get(a.toLowerCase())}
-            onAdd={() => props.go("models", ["provider", "add"])}
+            onAdd={() => props.go("models", [a, "add"])}
             onOpenPlaces={() => props.go("places")}
             go={props.go}
             several={d.several(a)}
             models={
-              <Show when={d.several(a) ? a : false} keyed fallback={<HarnessModels harness={a} auth={d.authOf(a)} d={d} />}>
-                <HarnessModels harness={a} auth={d.authOf(a)} d={d} />
+              <Show when={d.several(a) ? a : false} keyed fallback={<HarnessModels harness={a} auth={d.authOf(a)} d={d} onPick={() => setPicking({ harness: a, label: d.labelOf(a) })} />}>
+                <HarnessModels harness={a} auth={d.authOf(a)} d={d} onPick={() => setPicking({ harness: a, label: d.labelOf(a) })} />
               </Show>
             }
           />
@@ -1650,5 +1755,6 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
         );
       }}
     </Show>
+    </>
   );
 }

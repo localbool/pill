@@ -110,14 +110,14 @@ html:not([data-u-at="phone"]) .fa-sh .us-rows > li:last-child > .fa-r {
 }
 html[data-u-at="phone"] .fa-o > .us-row {
   position: relative;
-  padding-inline-end: 24px;
+  padding-inline-end: var(--u-row-mark);
 }
 html[data-u-at="phone"] .fa-o .us-row-e {
   margin-inline-start: 0;
 }
 html[data-u-at="phone"] .fa-o .us-row-e > .ic {
   position: absolute;
-  inset-block-start: calc(50% - 8px);
+  inset-block-start: calc(50% - 7px);
   inset-inline-end: 0;
 }
 /* A machine's page: the section stands off the page's first words and the drives off it, as a page's own sections do

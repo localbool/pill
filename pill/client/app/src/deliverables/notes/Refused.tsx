@@ -5,6 +5,8 @@
 
 import { Show } from "solid-js";
 import { Ic } from "../../ui";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./refused.css";
 
 export interface Refusal {
@@ -24,7 +26,7 @@ export function Refused(props: Refusal & { /** `keys`: put away from the keyboar
         </Show>
         <span class="dlv-error">{props.why}</span>
       </p>
-      <button type="button" class="dlv-refused-x" aria-label="Dismiss" title="Dismiss" onClick={(e) => props.onDismiss(e.detail === 0)}>
+      <button type="button" class="dlv-refused-x" aria-label={t("deliverables.dismiss")} title={t("deliverables.dismiss")} onClick={(e) => props.onDismiss(e.detail === 0)}>
         <Ic i="i-x" />
       </button>
     </div>

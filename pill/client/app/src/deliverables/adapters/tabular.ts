@@ -7,6 +7,8 @@
 
 import { mimeOf } from "./routing";
 import { decodeText, encodingOf, isUtf8 } from "./textEdit";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** At most this many rows are read; past it the table says it was cut. */
 export const ROWS_MOST = 200_000;
@@ -357,7 +359,7 @@ export function parseJsonLines(text: string, rowsMost = ROWS_MOST): { records: u
       records.push(JSON.parse(line));
     } catch {
       errors++;
-      records.push({ _error: "This line isn’t JSON", _line: lineNo });
+      records.push({ _error: t("deliverables.grid.thisLineIsntJson"), _line: lineNo });
     }
   }
   return { records, truncated: false, errors };

@@ -7,6 +7,9 @@
 // - The icons sit as one group: 28px centre to centre with a mouse and on the phone; on an iPad 32px, the closest two
 //   44px finger targets can be drawn with the list's 8px gutter (layout-lint: boxes share no more than 4px, never cut).
 // - The words' last line to the icons and the last reply's icons to the composer are a glyph's rhythm, not a gulf.
+// - An earlier reply's hover row stands clear of the next turn's mark (Home's picture, a guest's mark or pal, a project
+//   thread's plain mark), whether that turn runs or has ended, after words and after work, at every density; and every
+//   header is as tall before Read aloud comes to it as after, all of its line on one middle.
 // - A finger's targets keep their 44x44, whole inside the list, and layout-lint's floors and overlap rule find nothing
 //   on these rows. A hover pill is centred on its icon.
 // The stylesheet is read as source; the page is measured in a real browser when CHROME is set.
@@ -18,7 +21,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SIG } from "./dictation-inputs-lib.mjs";
-import { ADD_SYS_ROW, END_IN_WORK, GEOMETRY_EXPR, OPEN_WORK, OVERLAY_EXPR, ROW_CONTROL, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, WORK_ROW_EXPR, bringIn, setView } from "./message-actions-geometry.mjs";
+import { ADD_SYS_ROW, AS_GUEST, AS_LISTENING, END_IN_WORK, GEOMETRY_EXPR, HEAD_EXPR, HIDE_BETWEEN, MARK_UNDER_EXPR, OPEN_WORK, OVERLAY_EXPR, ROW_CONTROL, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, WORK_ROW_EXPR, bringIn, byKey, drawTurn, homeTurns, projectTurns, setView } from "./message-actions-geometry.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -60,6 +63,23 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
   // A reply ending in work: the row's pull-up stops on the fold's edge.
   assert.match(css, /\.msgs \.ag>\.btw\+\.ag-tl,\.phn \.msgs \.ag>\.btw\+\.ag-tl\{margin-top:-8px\}/);
+  // Laid over the gap after work, the row starts on the fold's edge because the turn ends 2px past it, as it does past its
+  // words: never a row pushed down into the next turn. Where turns are closer than the row is tall, the header whose mark
+  // would be under it starts lower.
+  // The work just before the row: the turn says it has one, never a `:has()` asked of the work (css-has-perf.test.mjs).
+  assert.match(css, /^  \.msgs>\.ag\[data-tl\]:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.btw:nth-last-child\(2\)\{margin-bottom:2px\}$/m);
+  const turn = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
+  assert.match(turn, /<article class="ag" data-k=\{props\.turn\.key\} data-tl=\{hasRow\(\) \? "" : undefined\}/);
+  assert.match(turn, /<Show when=\{hasRow\(\)\}>\s*<ReplyActions [^>]*\/>\s*<\/Show>\s*<\/article>/, "said by what draws the row, the turn's last child");
+  assert.doesNotMatch(css, /\.btw\+\.ag-tl\{margin-top:4px\}/);
+  assert.match(css, /^  \.msgs>\.ag>\.hd\{margin-top:max\(0px,18px - var\(--u-gap-turn,20px\)\)\}\n  \.msgs>\.ag>\.hd:is\(\.hd-g,:has\(>\.aav\)\)\{margin-top:max\(0px,22px - var\(--u-gap-turn,20px\)\)\}$/m, "a 16px mark, then a 28px one, which asks for more");
+  // Every turn's header is as tall as Read aloud makes it, whatever its mark, so no mark stands past its turn's top.
+  const picture = readFileSync(resolve(SRC, "design/assistant-avatar.css"), "utf8");
+  assert.match(picture, /^\.ag>\.hd\{min-height:32px\}\n\.phn \.ag>\.hd\{min-height:36px\}\n\.ag>\.hd>\.pll\{margin-block:-2px\}\n\.phn \.ag>\.hd>\.plb\{margin-block:-4px\}\n\.phn \.ag>\.hd>\.pll\{margin-block:-6px\}$/m);
+  assert.doesNotMatch(picture, /\.hd>\.aav\{/, "the picture asks for no room of its own");
+  const pal = readFileSync(resolve(SRC, "design/r5d-pals-desk.css"), "utf8");
+  assert.match(pal, /^\.hd\.hd-g>\.hd-pal\{display:inline-flex;align-items:center;flex:none\}\n\.hd\.hd-g>\.hd-pal>\.ab-av\{place-items:center\}$/m);
+  assert.doesNotMatch(pal, /\.hd\.hd-g[^{]*\{[^}]*(?:flex-end|margin)/, "a guest's header on the line's middle, as every other");
   // The row's first icon on the words' edge, shifted by --ag-tl-x (0 but after work) on every pointer: in the flow with
   // a mouse, a finger's and the phone's, and laid over the gap.
   assert.match(css, /^\.msgs \.ag>\.ag-tl\{justify-self:start;margin:-12px 0 0 calc\(-7px \+ var\(--ag-tl-x,0px\)\)\}$/m);
@@ -93,14 +113,14 @@ test("a member's message draws its words in a bubble of their own (.me-b), its r
   const versions = readFileSync(resolve(SRC, "thread/Versions.tsx"), "utf8");
   // The words (a dictated message's mark under them) or the edit's field in the bubble; the row (time, switcher, Copy,
   // Edit, Fork) after it, outside it, typed or dictated alike.
-  assert.match(versions, /<div class="me-b" data-dict=\{[^{}]*\}>\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl"[^>]*>/);
+  assert.match(versions, /<div class="me-b" data-dict=\{[^{}]*\}[^>]*>\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl"[^>]*>/);
   assert.doesNotMatch(versions, /MeFoot|me-foot/);
   // A message on its way is drawn as it will settle: its words in the same bubble, so nothing moves when it lands.
   const thread = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   // (Its words, or a discussion's first message's brief drawn as its copy's will be: `BriefedWords`, #39137 N1.)
   // Its words come in as the reader sends it: rising under the top of the thread (`me-in`, Prompt-to-Top), or its bubble
   // growing (`arriveSent`, on `.me-b`). Never its own box, which the thread reads its place from.
-  assert.match(thread, /<article class=\{entering \? "me me-snt me-in" : "me me-snt"\} data-bub="" data-pending=\{p\(\)\.id\}>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\} ref=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
+  assert.match(thread, /<article class=\{entering \? "me me-snt me-in" : "me me-snt"\} data-bub="" data-pending=\{p\(\)\.id\}>\s*<h3 class="sr">\{youSaid\(\)\}<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\} lang=\{bodyLang\(raw\(\)\)\} ref=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
   const css = readFileSync(resolve(SRC, "design/message-actions.css"), "utf8");
   assert.match(css, /^article\.me\[data-bub\]\{display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;/m);
   assert.match(css, /^\.me-b\{max-width:100%;min-width:0;padding:12px 16px;border-radius:12px;background:var\(--panel\);/m);
@@ -288,6 +308,8 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
         const w = await app.run(WORK_ROW_EXPR(0));
         console.log(`desktop earlier reply ends in work: ${J(w)}`);
         assert.ok(w && w.overlap <= 0.5 && Math.abs(w.gap) <= 1, `desktop: the hovered row starts on the fold's edge, none of it over the fold (${J(w)})`);
+        const sys = await app.run(OVERLAY_EXPR(R));
+        assert.ok(sys.nextIs.startsWith("sys") && sys.clear >= 1, `desktop: the row after work clear of the system row's words 12px under the turn (${J(sys)})`);
         await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
         await sleep(300);
 
@@ -634,6 +656,138 @@ test("a reply that ends in work: its row's icons in the column of the work's own
     }
   } finally {
     await mouse.app.close();
+    await pad?.app.close();
+  }
+});
+
+/** Each kind of thread: its turns, the marks its headers are drawn with (its own, then a guest's two looks), and how far
+ * under an earlier reply's hover row its own mark stands at the least, by density (a guest's: a picture's, 4px). */
+const THREADS = {
+  Home: { turns: homeTurns, own: "picture", marks: ["picture", "guest mark", "guest pal"], drawn: ".aav > img", clear: { default: 4, compact: 4, comfortable: 10 } },
+  project: { turns: projectTurns, own: "plain", marks: ["plain"], drawn: ".pg", clear: { default: 8, compact: 6, comfortable: 16 } },
+};
+
+for (const [kind, K] of Object.entries(THREADS)) test(`an earlier reply's hover row stands clear of the next turn's mark, running or ended, in a ${kind} thread, against a real hub`, { skip: !live && "CHROME is not set", timeout: 900_000 }, async (t) => {
+  const { openAppWithRoom: openApp } = await import("./browser.mjs");
+  const { AUDIT_EXPR } = await import("./layout-lint.mjs");
+  let mouse = null, pad = null;
+  // The densities are Appearance's, drawn only on a hub that offers it (appearance/store.ts).
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "appearance_customization" });
+  const open = async (opts) => {
+    const app = await openApp({ ...opts, signal: t.signal });
+    await app.until("typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true", 30_000);
+    return { app, keys: await K.turns(app, (name, args) => cmd(app.hub, name, args)) };
+  };
+  const away = async (app) => {
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    await sleep(300);
+  };
+  try {
+    step(`marks: a ${kind} thread, its last turn at work`);
+    mouse = await open({ hover: true });
+    for (const view of VIEWS) {
+      if (view.trackpad && !pad) {
+        step("marks: the iPad with its trackpad, its own Chrome and thread");
+        pad = await open({ chrome: TRACKPAD_FLAGS });
+      }
+      const { app, keys } = view.trackpad ? pad : mouse;
+      const hovers = !view.touch || !!view.trackpad;
+      await setView(app, view, { trackpad: !!view.trackpad });
+      /** The thread drawn afresh at a density, its running turn on the page. */
+      const fresh = async (density) => {
+        await app.run(`(localStorage.setItem('pill.appearance.device', ${J(J({ density }))}), location.reload(), true)`);
+        await sleep(600);
+        await app.until(`typeof __pill !== 'undefined' && !!${byKey(keys.live)}?.querySelector(':scope > .hd > ${K.drawn}')`, 30_000);
+        // Drawn at it, not only kept: a hub that offers no Appearance leaves every density at its default.
+        await app.until(`document.documentElement.getAttribute('data-u-density') === ${density === "default" ? "null" : J(density)}`, 10_000);
+        for (let i = 0; i < 4; i++) (await app.run(TO_END), await sleep(200));
+      };
+
+      step(`marks: ${view.name}, a header before and after Read aloud comes to it`);
+      await fresh("default");
+      assert.ok(await drawTurn(app, keys.done), `${view.name}: the finished turn drawn`);
+      const L = byKey(keys.live), D = byKey(keys.done);
+      for (const mark of K.marks) {
+        if (mark !== K.own) for (const x of [L, D]) await app.run(AS_GUEST(x, mark));
+        const running = await app.run(HEAD_EXPR(L)), ended = await app.run(HEAD_EXPR(D));
+        console.log(`${view.name} ${kind} header, ${mark}: ${J({ running, ended })}`);
+        assert.deepEqual([running.mark, running.voice, ended.mark, ended.voice], [mark, false, mark, true], `${view.name}: a turn at work has no Read aloud, a finished one has`);
+        assert.equal(running.height, view.width <= 600 ? 36 : 32, `${view.name}: ${mark}: the header's one height`);
+        assert.ok(running.markTop >= 2, `${view.name}: a running turn's ${mark} stands inside its turn, 2px in at least (${running.markTop})`);
+        for (const k of ["markTop", "markBottom", "name", "height"]) near(running[k], ended[k], 0.5, `${view.name}: ${mark}: a running turn's header as a finished one's (${k})`);
+        for (const [what, off] of Object.entries(ended.off)) near(off, 0, 1, `${view.name}: ${mark}: the ${what} on the line's middle`);
+        // The very turn, as it ends: Read aloud comes to its header and nothing in it moves.
+        await app.run(`(${L}).querySelector(':scope > .hd').append((${D}).querySelector(':scope > .hd > .plb').cloneNode(true))`);
+        const now = await app.run(HEAD_EXPR(L));
+        assert.deepEqual({ ...now, off: null }, { ...running, voice: true, off: null }, `${view.name}: ${mark}: Read aloud comes and nothing moves`);
+        // And as it listens for an answer, a taller pill in the same line. Not at a phone's width, where the pill is
+        // squeezed and wraps (canvas.css `.pll`), so what it measures there is only said.
+        await app.run(AS_LISTENING(L));
+        const listening = await app.run(HEAD_EXPR(L));
+        console.log(`${view.name} ${kind} header, ${mark}, listening: ${J(listening)}`);
+        if (view.width > 600) for (const k of ["markTop", "markBottom", "name", "height"]) near(listening[k], ended[k], 0.5, `${view.name}: ${mark}: listening, the header as with Read aloud (${k})`);
+        await app.run(`(${L}).querySelector(':scope > .hd > .pll').remove()`);
+      }
+
+      if (!hovers) {
+        step(`marks: ${view.name}, Read aloud's target and the rows' around it`);
+        await fresh("default");
+        assert.ok(await drawTurn(app, keys.done) && (await bringIn(app, `${byKey(keys.done)}.querySelector(':scope > .hd')`)), `${view.name}: the finished turn's header on screen`);
+        const said = (await app.run(AUDIT_EXPR)).filter((i) => i.rule === "overlapping-controls" && (ROW_CONTROL.test(i.detail) || /Read aloud/.test(i.detail)));
+        assert.deepEqual(said, [], `${view.name}: Read aloud shares no more than 4px with what is over and under it`);
+        continue;
+      }
+
+      for (const density of ["default", "compact", "comfortable"])
+        for (const [from, to] of [["text", "done"], ["work", "done"], ["text", "live"], ["work", "live"]]) {
+          await fresh(density);
+          assert.ok(await drawTurn(app, keys[from]), `${view.name}: the earlier reply drawn`);
+          const T = byKey(keys[from]), N = byKey(keys[to]);
+          // Its next neighbour drawn too (the thread is short enough that both are near), what is between them away.
+          assert.equal(await app.run(HIDE_BETWEEN(keys[from], keys[to])), true, `${view.name}: both turns on the page`);
+          for (const mark of K.marks) {
+            if (mark !== K.own) await app.run(AS_GUEST(N, mark));
+            const what = `${view.name} ${density}: a reply ending in ${from === "work" ? "work" : "words"} over a ${to === "live" ? "running" : "finished"} turn's ${mark}`;
+            await away(app);
+            assert.ok(await bringIn(app, `(${T}).querySelector(':scope > .ag-tl')`), `${what}: its row on screen`);
+            const rest = await app.run(MARK_UNDER_EXPR(T));
+            const said = `(${T}).querySelector(':scope > .ag-tl').previousElementSibling`;
+            const at = await app.run(`(() => { const r = (${said}).getBoundingClientRect(); return { x: r.left + 40, y: r.bottom - 10 }; })()`);
+            await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+            await sleep(300);
+            const m = await app.run(MARK_UNDER_EXPR(T));
+            console.log(`${what}: ${J(m)}`);
+            assert.deepEqual([rest.opacity, m.opacity, m.voice], ["0", "1", to === "done"], `${what}: hidden at rest, shown hovered`);
+            assert.equal(m.next, rest.next, `${what}: nothing moves`);
+            assert.ok(m.across > 0, `${what}: the two share a column (${J(m)})`);
+            const want = mark === K.own ? K.clear[density] : 4;
+            assert.ok(m.clear >= want, `${what}: ${want}px clear at least (${J(m)})`);
+            const o = await app.run(OVERLAY_EXPR(T));
+            assert.ok(o.inStrip && o.clear >= 1, `${what}: inside its strip, clear of the next turn's name (${J(o)})`);
+            // The row is the same whatever is under it: walked onto once, over the thread's own mark.
+            if (density !== "comfortable" && mark === K.own) await walkDown(app, T, ".ag-tl", said, `(${T}).querySelector(':scope > .ag-tl > .ib')`, `${what}, walked down onto its row`);
+          }
+        }
+
+      step(`marks: ${view.name}, a member's message hovered over a turn's mark`);
+      await fresh("default");
+      assert.ok(await drawTurn(app, keys.done));
+      const M = `${byKey(keys.done)}.previousElementSibling`;
+      assert.ok(await app.run(`(${M}).matches('article.me[data-bub]')`), "the message that asked for it");
+      assert.ok(await bringIn(app, `(${M}).querySelector(':scope > .me-tl')`));
+      const b = await app.run(`(() => { const r = (${M}).querySelector(':scope > .me-b').getBoundingClientRect(); return { x: r.right - 12, y: r.top + 12 }; })()`);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x, y: b.y });
+      await sleep(300);
+      const m = await app.run(MARK_UNDER_EXPR(M));
+      console.log(`${view.name} ${kind} message over a ${K.own}: ${J(m)}`);
+      assert.ok(m.opacity === "1" && (m.across <= -2 || m.clear >= 2), `${view.name}: a message's row beside the next turn's mark, or clear over it (${J(m)})`);
+      await away(app);
+    }
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+    await mouse?.app.close();
     await pad?.app.close();
   }
 });

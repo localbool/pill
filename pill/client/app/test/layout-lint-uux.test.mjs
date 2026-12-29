@@ -1,5 +1,5 @@
 // The UUX ratchet of layout-lint (UI Quality Gate L1): its baseline's shape, how it holds known debt, fails what is new,
-// says what cleared and writes only one way; the CLI's refusals before any Chrome; each of the six UUX rules on a page
+// says what cleared and writes only one way; the CLI's refusals before any Chrome; each of the seven UUX rules on a page
 // of its own, catching its fault and leaving its exempt controls alone; AUDIT_EXPR and FLOORS_EXPR as the eight
 // suites that read them out of layout-lint.mjs by their text still find them, free of the UUX rules; and the landing
 // every audited view names (auditView's `want`): a view not where it says is a missing view, never measured or shot.
@@ -14,9 +14,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import {
   AUDIT_EXPR,
   COPY_FLOOR,
+  CRUMBS_EXPR,
   FLOORS_EXPR,
   GLOSSARY_FLOOR,
   SCROLLERS_EXPR,
@@ -61,7 +63,7 @@ test("parseUuxDebt takes a well-formed baseline and an empty one", () => {
   const good = { "uux-legacy-container": { 1440: { "Settings > Places": ["section.sec.s10g.plc", "table.ptb.nds"] } }, "uux-glossary": { 390: { Home: ["node:h3.ls-h"] } } };
   assert.deepEqual(parseUuxDebt(JSON.stringify(good)), good);
   assert.deepEqual(parseUuxDebt("{}"), {});
-  assert.equal(UUX_RULES.length, 6);
+  assert.equal(UUX_RULES.length, 7);
   assert.deepEqual(UUX_WIDTHS, [390, 601, 640, 700, 760, 834, 1024, 1194, 1440]);
 });
 
@@ -196,7 +198,7 @@ test("a partial run never writes the baseline", () => {
 test("the UUX debt is said for every rule on every run", () => {
   const r = applyUuxDebt([uux("uux-legacy-container", 1440, "Settings > Places", "table.ptb.nds")], BASE);
   const lines = uuxSummary(BASE, r.seen);
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 7);
   assert.match(lines[0], /uux debt uux-legacy-container: 2 entries in 1 views, 1 findings this run; by width \(entries\): 1440 2/);
   assert.match(lines[1], /uux debt uux-edge-clearance: 0 entries in 0 views, 0 findings this run$/);
   assert.match(lines[4], /uux debt uux-glossary: 1 entries in 1 views, 0 findings this run/);
@@ -304,6 +306,9 @@ async function page(width = 390, height = 844) {
     },
   };
 }
+// The tooltip's own words, as the app gives them to the lint (`__pill.tips`, main.tsx): kit/tipWords.ts itself, which
+// imports nothing, on a page with no app.
+const TIPS = `(() => { ${ts.transpileModule(readFileSync(join(here, "../src/kit/tipWords.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "")}; window.__pill = { tips: { tipFor, isIconControl } }; return true; })()`;
 const keysOf = (found, rule) => found.filter((f) => f.rule === rule).map((f) => f.key).sort();
 // The tests in a page need a Chrome; without one they skip, and the ratchet's own tests above still run.
 const BROWSER = { skip: !process.env.CHROME && "CHROME is not set: the path to a headless Chrome or chrome-headless-shell" };
@@ -332,7 +337,10 @@ test("the self-test probe: every UUX rule catches its fault and leaves its exemp
   const p = await page();
   try {
     await p.run("(document.body.innerHTML = '', true)");
+    // With no app there is nobody to ask for a tooltip's words, and the probe says that rule saw nothing.
     await p.run(UUX_PROBE);
+    assert.deepEqual(uuxProbeVerdict([...(await p.run(UUX_EXPR)), ...(await p.run(GLOSSARY_FLOOR))]).missing, ["uux-icon-tip button.lint-uux-bad.lint-uux-bare", "uux-icon-tip button.lint-uux-bad.lint-uux-row"]);
+    await p.run(TIPS);
     const found = [...(await p.run(UUX_EXPR)), ...(await p.run(GLOSSARY_FLOOR))];
     const v = uuxProbeVerdict(found);
     assert.deepEqual(v.missing, [], JSON.stringify(found, null, 1));
@@ -346,6 +354,29 @@ test("the self-test probe: every UUX rule catches its fault and leaves its exemp
     // And the verdict notices a rule gone deaf, or an exempt control said.
     assert.ok(uuxProbeVerdict(found.filter((f) => f.rule !== "uux-glossary")).missing.some((m) => m.startsWith("uux-glossary")));
     assert.equal(uuxProbeVerdict([...found, { rule: "uux-legacy-container", key: "span.lint-uux-ok.pls", detail: "" }]).wrong.length, 1);
+  } finally {
+    await p.close();
+  }
+});
+
+test("uux-icon-tip: an icon with no words of its own said; one named, titled, tipped, worded, hidden or with a hover surface of its own not", BROWSER, async () => {
+  const p = await page(1440, 900);
+  try {
+    await p.run(TIPS);
+    const svg = `<svg width="12" height="12"></svg>`;
+    const keys = async (html) => keysOf(await p.measure(html), "uux-icon-tip");
+    assert.deepEqual(await keys(`<button class="a">${svg}</button><a class="b" href="#">${svg}</a><div title="Row"><button class="c">${svg}</button></div><button class="d">${svg}<span class="sr">Close</span></button>`), ["a.b", "button.a", "button.c", "button.d"]);
+    for (const ok of [
+      `<button aria-label="Close">${svg}</button>`,
+      `<button title="Close">${svg}</button>`,
+      `<button data-tip="Close">${svg}</button>`,
+      `<button><span title="Close">${svg}</span></button>`,
+      `<button>${svg} Close</button>`,
+      `<button style="visibility:hidden">${svg}</button>`,
+      `<button class="inf">${svg}</button>`,
+      `<div data-tips="off"><button>${svg}</button></div>`,
+    ])
+      assert.deepEqual(await keys(ok), [], ok);
   } finally {
     await p.close();
   }
@@ -408,6 +439,10 @@ test("uux-edge-clearance: flush edges said by edge and pane, 8px and full-bleed 
         '<button class="u-btn foot" style="position:absolute;left:20px;bottom:6px;width:140px;height:32px;border:0;background:#36c">Save</button></footer></div>',
     );
     assert.deepEqual(keysOf(bar, "uux-edge-clearance"), ["button.u-btn.pri@viewport-right", "div.card.top6@viewport-top"]);
+    // Kept laid out and not drawn (`content-visibility: hidden` on what holds it): not said. The same one drawn is.
+    const kept = (how) => p.measure(`<div style="position:fixed;inset:0;content-visibility:${how}"><div role="dialog" style="position:absolute;inset:0"><button class="btn stowed" style="position:absolute;right:2px;top:300px;width:90px;height:32px">Go</button></div></div>`);
+    assert.deepEqual(keysOf(await kept("hidden"), "uux-edge-clearance"), []);
+    assert.deepEqual(keysOf(await kept("visible"), "uux-edge-clearance"), ["button.btn.stowed@viewport-right"]);
     // Only what sits within the bar's own box is the bar's, and never through a popup: ui-sdk renders every popup in
     // place (a descendant of the bar), as [popover] when the browser has showPopover, yet it paints in the top layer.
     // A sheet declared in a foot bar, its action 2px off the bottom and inside the bar's box: said. A menu from a top
@@ -486,7 +521,7 @@ test("uux-edge-clearance: an ask's answer bar docked on its pane's foot not said
     assert.equal(short.geo.foot, 4);
     assert.equal(paneFoot, 0, "flush on its pane's own foot");
     assert.deepEqual(short.keys, ["div.akb.short@viewport-bottom"]);
-    // Not sticky (the phone's bar ends the ask in its flow): said.
+    // Not sticky, off the phone (whose own bar ends the ask in its flow, below): said.
     const still = await atEnd(ask(docked("still", "position:static")));
     assert.deepEqual(still.keys, ["div.akb.still@viewport-bottom"]);
     // Its sides are still measured: a docked bar flush on the window's left edge (its pane at the edge, the bar through
@@ -519,6 +554,19 @@ test("uux-edge-clearance: an ask's answer bar docked on its pane's foot not said
     // Round at the top against the pane's sides, or not sticky: said, as any card there.
     assert.deepEqual((await atEnd(ask(wide("cap", "border-radius:12px 12px 0 0;"), 0))).keys, ["div.akb.cap@viewport-left"]);
     assert.deepEqual((await atEnd(ask(wide("loose", "position:static;"), 0))).keys.sort(), ["div.akb.loose@viewport-bottom", "div.akb.loose@viewport-left"]);
+    // The phone's own bar ends the ask in its flow, edge to edge on the screen's foot, round at the top: not said. One
+    // short of a side, one off the foot and one round at the foot are cards, said; and so is that same bar off the phone.
+    const onPhone = (style, app = "app phn", inner = "") => atEnd(`<div class="${app}"><div class="main akv" style="position:fixed;inset:0;overflow:auto;box-sizing:border-box;padding:0 16px"><div class="akv-a"><div style="height:1600px"></div><div class="akb foot" style="position:static;margin:0 -16px;box-sizing:border-box;height:66px;border-radius:12px 12px 0 0;background:#333;${style}">${inner}</div></div></div></div>`);
+    assert.deepEqual((await onPhone("")).geo, { end: true, foot: 0 });
+    assert.deepEqual((await onPhone("")).keys, []);
+    assert.deepEqual((await onPhone("margin-left:-12px")).keys.sort(), ["div.akb.foot@viewport-bottom", "div.akb.foot@viewport-left"]);
+    assert.ok((await onPhone("margin-bottom:4px")).keys.includes("div.akb.foot@viewport-bottom"));
+    assert.ok((await onPhone("border-radius:12px")).keys.includes("div.akb.foot@viewport-bottom"));
+    assert.ok((await onPhone("", "app")).keys.includes("div.akb.foot@viewport-bottom"));
+    // Its controls are held to the same 8px of its edges: one 16px in is clear, one 4px in is said.
+    const tap = (left) => `<button type="button" class="lint-ctl" style="display:inline-block;vertical-align:top;box-sizing:border-box;width:120px;height:44px;margin:10px 0 0 ${left}px">Approve</button>`;
+    assert.deepEqual((await onPhone("", "app phn", tap(16))).keys, []);
+    assert.deepEqual((await onPhone("", "app phn", tap(4))).keys, ["button.lint-ctl@bar-left"]);
     // A composer in the ask's pane, square-footed and on the foot: never let off.
     const comp = await atEnd(ask('<div class="comp" style="position:sticky;bottom:-24px;margin:36px 0 -24px;height:60px;border:1px solid #888;border-radius:12px 12px 0 0;background:#333"></div>'));
     assert.deepEqual(comp.keys, ["div.comp@viewport-bottom"]);
@@ -930,6 +978,74 @@ test("the scraped AUDIT_EXPR and FLOORS_EXPR still run in a page and hold a plai
   }
 });
 
+// ------------------------------------------------------------------ the trails (CRUMBS_EXPR)
+test("crumb-target, crumb-line, crumb-edge, crumb-title, crumb-current, header-back: a good trail has none; each fault is caught, alone", BROWSER, async () => {
+  const p = await page(1440, 900);
+  // The trail as kit/crumbs.css lays it out, by hand: one crumb a box, its chevron in it, then the title's row and a tool.
+  const crumb = (word, { h = 24, w = "", x = "" } = {}) => `<li style="display:flex${x}"><a class="u-cr-a" href="#/" style="display:inline-flex;align-items:center;height:${h}px;min-width:${w || 0}px"><span class="u-cr-g"><span class="u-cr-l">${word}</span></span><svg width="16" height="16"></svg></a></li>`;
+  const head = ({ items = crumb("Pill") + crumb("Step 1"), list = "display:flex", nav = "", title = "0", tool = "", tag = "header" } = {}) =>
+    `<div class="app"><main class="main" style="position:absolute;inset:0;background:#fff;color:#000"><${tag} ${tag === "header" ? "" : "data-trail-host"} style="position:relative;padding:8px 16px;width:600px;box-sizing:border-box"><nav class="u-cr" data-shape="stacked" style="${nav}"><ol style="${list};margin:0;padding:0;list-style:none">${items}</ol></nav><h1 aria-current="page" style="margin:0;margin-left:${title}px;font:600 18px/26px sans-serif">The title</h1>${tool}</${tag}></main></div>`;
+  const found = async (html, finger = false) => {
+    await p.run(`(document.body.innerHTML = ${JSON.stringify(html)}, true)`);
+    return [...new Set((await p.run(CRUMBS_EXPR(finger))).map((f) => f.rule))];
+  };
+  const finger = { items: crumb("Pill", { h: 44, w: 44 }) + crumb("Step 1", { h: 44, w: 44 }) };
+  try {
+    assert.deepEqual(await found(head()), []);
+    assert.deepEqual(await found(head(finger), true), []);
+    assert.deepEqual(await found(head({ tag: "div" })), [], "a host that is no header");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><h1>Home</h1></header></main></div>`), [], "no trail at all");
+    // Targets.
+    assert.deepEqual(await found(head({ items: crumb("Pill", { h: 20 }) })), ["crumb-target"]);
+    assert.deepEqual(await found(head(), true), ["crumb-target"], "a mouse's crumb under a finger");
+    assert.deepEqual(await found(head({ items: crumb("QA", { h: 44 }) }), true), ["crumb-target"], "a short name, not widened");
+    // Its line.
+    assert.deepEqual(await found(head({ items: crumb("Pill") + crumb("Step 1"), list: "display:block" })), ["crumb-line"], "two lines");
+    assert.deepEqual(await found(head({ items: crumb("Pill", { w: 700 }) })), ["crumb-line"], "past its header");
+    assert.deepEqual(await found(head({ tool: `<button style="position:absolute;left:30px;top:10px;width:32px;height:16px">More</button>` })), ["crumb-line"], "over a tool");
+    // A title's words for a screen reader alone are drawn nowhere: over the trail or not, only those drawn count.
+    const said = (words, cls) => `<div class="app"><main class="main" style="position:absolute;inset:0"><header style="position:relative;display:flex;gap:8px;padding:8px 16px;width:600px"><nav class="u-cr"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill")}</ol></nav><h1 aria-current="page" style="margin:0;font:600 18px/26px sans-serif">${words}<span class="${cls}" style="position:absolute;left:20px;top:12px">, Your wiki</span></h1></header></main></div>`;
+    assert.deepEqual(await found(said("Wiki", "sr")), []);
+    assert.deepEqual(await found(said("Wiki", "")), ["crumb-line"], "the same words, drawn");
+    // Its edge.
+    assert.deepEqual(await found(head({ title: "4" })), ["crumb-edge"], "the title off its line");
+    assert.deepEqual(await found(head({ nav: "margin-left:-8px", title: "-8" })), ["crumb-edge"], "the ground too near the pane's edge");
+    // Over an outcome's own head (`.mh`, no `<header>`): that head's edges and controls, never the whole pane's.
+    const over = (w, extra = "") => `<div class="app"><main class="main" style="position:absolute;inset:0;padding:8px 16px"><nav class="u-cr" data-shape="stacked"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill", { w })}</ol></nav><div class="mh" style="width:500px"><h1 aria-current="page" style="margin:0;font:600 18px/26px sans-serif">The title</h1></div>${extra}</main></div>`;
+    assert.deepEqual(await found(over(0, `<button style="position:absolute;left:16px;top:8px;width:20px;height:20px">In the list</button>`)), [], "a control of the pane, in no header");
+    assert.deepEqual(await found(over(700)), ["crumb-line"], "past the head it stands over");
+    // The title's room: whole where it is short, else 72px of it.
+    const beside = (words, w, inner = words) => `<div class="app"><main class="main" style="position:absolute;inset:0"><header style="display:flex;gap:8px;padding:8px 16px;width:600px"><nav class="u-cr" data-shape="inline"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill")}</ol></nav><h1 aria-current="page" style="margin:0;width:${w}px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:600 18px/26px sans-serif">${inner}</h1></header></main></div>`;
+    assert.deepEqual(await found(beside("Wiki", 24)), ["crumb-title"], "a short name cut");
+    assert.deepEqual(await found(beside("Wiki", 60)), [], "the same, whole");
+    assert.deepEqual(await found(beside("Terminal", 1)), [], "a title for a screen reader alone");
+    assert.deepEqual(await found(beside("Pill Default copy", 0)), ["crumb-title"], "one squeezed to nothing");
+    assert.deepEqual(await found(beside("How a trail is worked out", 120)), [], "a long one cut past 72px");
+    const stem = `<span class="dlv-title-stem" style="display:inline-block;width:20px;overflow:hidden">Q4 budget</span><span>.xlsx</span>`;
+    assert.deepEqual(await found(beside("", 200, stem)), ["crumb-title"], "a file's name, by its stem");
+    // The title says it is the page its trail leads to; with no trail, none does.
+    const mute = (html) => html.replace(' aria-current="page"', "");
+    assert.deepEqual(await found(mute(head())), ["crumb-current"], "a title that does not say it");
+    assert.deepEqual(await found(mute(over(0))), ["crumb-current"], "one in the head under its trail");
+    const leaf = (say) => `<div class="app"><main class="main" style="position:absolute;inset:0;padding:8px 16px"><h1>Files</h1><div data-trail-host><nav class="u-cr"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Exports")}<li class="u-cr-leaf"><span${say}>Reviews</span></li></ol></nav></div></main></div>`;
+    assert.deepEqual(await found(leaf(` aria-current="page"`)), [], "a path's last item");
+    assert.deepEqual(await found(leaf("")), ["crumb-current"], "a path whose last item does not say it");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><h1 aria-current="page">Home</h1></header></main></div>`), ["crumb-current"], "said with no trail");
+    // A back glyph.
+    const back = (at, glyph = "i-back", label = "Back") => `<button aria-label="${label}" style="width:32px;height:32px"><svg width="16" height="16"><use href="#${glyph}"></use></svg></button>${at}`;
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header>${back("")}<h1>Home</h1></header></main></div>`), ["header-back"]);
+    assert.deepEqual(await found(`<div class="app"><main class="main"><div class="akv-nav">${back("")}</div></main></div>`), ["header-back"], "an ask's row");
+    const bar = (glyph, label) => `<div class="app"><main class="main"><header>${back("", glyph, label)}<h1>Home</h1></header></main></div>`;
+    assert.deepEqual(await found(bar("bi-back")), ["header-back"], "the boards' own");
+    assert.deepEqual(await found(bar("i-arrow-l")), ["header-back"], "a plain arrow");
+    assert.deepEqual(await found(bar("i-arrow-l", "Previous")), [], "a gallery's step");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><span class="dlv-stepper">${back("")}</span></header><p>${back("")}</p></main></div>`), [], "a stepper, and one in no header");
+    assert.deepEqual(await found(`<div class="app"><header class="ofl-bar">${back("")}</header></div>`), [], "the setup guide's previous step");
+  } finally {
+    await p.close();
+  }
+});
+
 test("overlapping-controls: the sidebar's header is no modal, so .main and the sidebar's column are read; a sheet laid over is the one surface", BROWSER, async () => {
   const p = await page(1440, 900);
   const at = (x, y, w) => `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:32px`;
@@ -1079,6 +1195,13 @@ test("overlapping-controls: an answer bar docked sticky over the questions scrol
     for (const bar of ["akb", "akn-foot", "um-secret-bar"]) {
       assert.deepEqual(await overlaps(ask(bar)), [], `a field scrolling under a sticky .${bar} is not said`);
     }
+    // A Settings page's bar, held at the top of a phone's pane: a row scrolled under it is cut at its foot; in the flow, met.
+    const under = (position) =>
+      `<div class="app"><main class="main" style="position:relative;height:300px;overflow:auto"><section class="us-page" style="position:relative">` +
+      `<header class="u-bar" style="position:${position};top:0;z-index:3;background:#fff;height:52px"><a class="u-cr-a" href="#/settings" style="position:absolute;left:16px;top:4px;width:80px;height:44px">Settings</a></header>` +
+      `<button style="position:absolute;left:20px;top:20px;width:120px;height:44px">Account</button></section></main></div>`;
+    assert.deepEqual(await overlaps(under("sticky")), [], "a row under Settings' bar is not said");
+    assert.equal((await overlaps(under("relative"))).length, 1, "one over a bar that does not stay is");
     // Two controls in the one bar still meet.
     const inBar = await overlaps(ask("akb", "sticky", `<button style="position:absolute;left:40px;top:14px;width:120px;height:32px">Skip</button>`));
     assert.equal(inBar.length, 1, `two controls in a sticky bar meeting are said: ${JSON.stringify(inBar)}`);
@@ -1181,6 +1304,8 @@ function fakeApp(got) {
     [FLOORS_EXPR(false), { issues: [], taps: { measured: [], cut: [] } }],
     [FLOORS_EXPR(true), { issues: [], taps: { measured: [], cut: [] } }],
     [UUX_EXPR, []],
+    [CRUMBS_EXPR(false), []],
+    [CRUMBS_EXPR(true), []],
     [COPY_FLOOR, []],
     [GLOSSARY_FLOOR, []],
   ]);
@@ -1474,6 +1599,7 @@ const standIn = ({ settle, moves = () => ({ n: 0, running: false }), audit = [],
     if (e === FLOORS_EXPR(false) || e === FLOORS_EXPR(true)) return { issues: [], taps: { measured: [], cut: nth(cut, floors++) } };
     if (e === SCROLLERS_EXPR) return scrollers;
     if (e === UUX_EXPR) return nth(uux, uuxes++);
+    if (e === CRUMBS_EXPR(false) || e === CRUMBS_EXPR(true)) return [];
     if (e === COPY_FLOOR) return copy;
     if (e === GLOSSARY_FLOOR) return glossary;
     // The walk reading where a scroller was left, and scrolling it.
@@ -1704,9 +1830,9 @@ test("M2-M3: updateOfflineViews says a landing that failed and skips it, and say
 
 test("every walk clears its mode's earlier shots as the mode starts, so no skip leaves one behind", () => {
   const text = readFileSync(LINT, "utf8");
-  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, the mobile app's update, Wave B, Permissions and the Terminal's their own.
+  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, the mobile app's update, Wave B, the setup guide's two and the Terminal's their own.
   const starts = [...text.matchAll(/\n(\s*)MODE = mode;\n\s*([^\n]*)/g)].map((m) => m[2]);
-  assert.deepEqual(starts, ["clearModeShots(mode, \"09o-mobile-ota-\");", "clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
+  assert.deepEqual(starts, ["clearModeShots(mode, \"09o-mobile-ota-\");", "clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10e-past-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
   // The mobile app's update's are all `09o-mobile-ota-`, at the two widths it is drawn at, as the main walk takes them:
   // never `09o-` alone, which the setup guide's are too.
   const slugs = (body) => [...body.matchAll(/"(09o-mobile-ota-[^"]*)"\]/g)].map((m) => m[1]);
@@ -1800,7 +1926,7 @@ test("the tighter landmarks: Claude Code's page by its title, the asks thread by
   const text = readFileSync(LINT, "utf8");
   const calls = auditCalls(text);
   // Claude Code's page is audited through Models' page(): its landing is that call's last argument.
-  assert.ok(text.includes('"06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ });'));
+  assert.ok(text.includes('"06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ });'));
   assert.equal(landingOf(calls, "shot && `${shot}-${i}`"), '{ ...AT.thread(id), el: i === 1 ? ".th .msgs > .desk-perched" : ".th #th-title" }');
   assert.match(landingOf(calls, "wikiShot"), /el: "\.asx \.adp:has\(\[data-sec=member-wikis\]\) \.arm \.arw" \}$/);
 });
@@ -1844,8 +1970,8 @@ test("a landing in a page: the address and a shown landmark saying its words, or
     assert.match(threw[0].detail, /the landing threw \(SyntaxError: .*not a valid selector/);
     assert.doesNotMatch(threw[0].detail, /did not answer/);
     // :has() in a landmark (Claude Code's page) is read by the page.
-    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude Code</h1><div class="hx-page">x</div></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ })).landmark, true);
-    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude Code</h1></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ })).landmark, false);
+    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude</h1><div class="hx-page">x</div></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ })).landmark, true);
+    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude</h1></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ })).landmark, false);
     // And auditView on that page: the Queue measured and shot where it is the Queue, a missing view where it is not.
     const dir = mkdtempSync(join(tmpdir(), "pill-lint-shots-"));
     try {

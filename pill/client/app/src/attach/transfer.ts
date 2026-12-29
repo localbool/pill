@@ -6,6 +6,8 @@
 
 import { WIDEST_FRAGMENT, base64Cost } from "../../../sync/src/pace.js";
 import type { OnProgress } from "../files/progress";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 /** The size of one piece: a file at most this is sent whole, one larger in pieces of this; also what a read asks. */
 export const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -94,6 +96,15 @@ export const RELAY_READS_AHEAD_512 = 8;
 export const RELAY_READS_AHEAD_512_MOST = 12;
 
 /**
+ * Through a relay on a slow line (a satellite, a poor cell: `sync.ts` `isSlowRelay`), up and down alike: pieces of
+ * 128 KiB, two of a file on their way. A piece is through quickly even there and one lost costs little to send again. Each
+ * file counts its own: `UPLOADS_AT_ONCE` going up have six on their way between them. Straight to the hub, a line is
+ * never held to these.
+ */
+export const RELAY_SLOW_CHUNK_BYTES = 128 * 1024;
+export const RELAY_SLOW_CONCURRENCY = 2;
+
+/**
  * The smallest file sent by plain HTTP when there is a way (`DirectUpload`): a ticket, the PUT and the command that keeps
  * it are three round trips, where a file this small goes whole in one command.
  */
@@ -148,10 +159,10 @@ async function putWhole(direct: DirectUpload, file: Blob, uploadId: string, name
 /**
  * The size of one piece going up: `RELAY_CHUNK_BYTES` when it may cross a relay, else `CHUNK_BYTES`; on a line that
  * carries bytes as they are (`binary`), less `BINARY_ENVELOPE`, so a piece and its command fill whole fragments: two
- * of a 256 KiB relay's, one of a 512 KiB relay's (`WIDEST_FRAGMENT`).
+ * of a 256 KiB relay's, one of a 512 KiB relay's (`WIDEST_FRAGMENT`). `slow`: through a relay, `RELAY_SLOW_CHUNK_BYTES`.
  */
-export function pieceBytes(relay: boolean, binary = false): number {
-  return (relay ? RELAY_CHUNK_BYTES : CHUNK_BYTES) - (binary ? BINARY_ENVELOPE : 0);
+export function pieceBytes(relay: boolean, binary = false, slow = false): number {
+  return (relay ? (slow ? RELAY_SLOW_CHUNK_BYTES : RELAY_CHUNK_BYTES) : CHUNK_BYTES) - (binary ? BINARY_ENVELOPE : 0);
 }
 
 /**
@@ -313,11 +324,16 @@ export async function uploadFile(
      * (`RELAY_UPLOAD_PIECES_AHEAD_512`). Asked again before each piece.
      */
     fragment?: number | (() => number);
+    /**
+     * The line is a slow one: through a relay, pieces of `RELAY_SLOW_CHUNK_BYTES`, `RELAY_SLOW_CONCURRENCY` on their way,
+     * whatever the relay carries. Asked again before each piece; nothing changes straight to the hub.
+     */
+    slow?: boolean | (() => boolean);
     /** Plain HTTP straight to the hub, when there is a way (`DirectUpload`): tried first, the line after. */
     direct?: DirectUpload;
   } = {},
 ): Promise<Kept> {
-  const fail = (reason: unknown) => new Error(opts.fail ? opts.fail(reason) : `Couldn't upload ${name}`);
+  const fail = (reason: unknown) => new Error(opts.fail ? opts.fail(reason) : t("threadBoot.attach.file.notUploaded", { name }));
   const halt = () => {
     if (opts.stopped?.()) throw new UploadStopped(name);
   };
@@ -325,7 +341,7 @@ export async function uploadFile(
     try {
       return await base64OfBlob(blob);
     } catch {
-      throw new Error(`Couldn't read ${name}`);
+      throw new Error(t("threadBoot.attach.file.notRead", { name }));
     }
   };
   const kept = (a: Answer): Kept => {
@@ -337,13 +353,14 @@ export async function uploadFile(
   const isRelay = () => (typeof opts.relay === "function" ? opts.relay() : opts.relay === true);
   const isBinary = () => (typeof opts.binary === "function" ? opts.binary() : opts.binary === true);
   const isPipelined = () => (typeof opts.pipelined === "function" ? opts.pipelined() : opts.pipelined === true);
+  const isSlow = () => (typeof opts.slow === "function" ? opts.slow() : opts.slow === true);
   const fragmentNow = () => (typeof opts.fragment === "function" ? opts.fragment() : (opts.fragment ?? 0));
   /** A piece's bytes as they are: the page never makes base64 of them. */
   const bytesOfBlob = async (blob: Blob) => {
     try {
       return new Uint8Array(await blob.arrayBuffer());
     } catch {
-      throw new Error(`Couldn't read ${name}`);
+      throw new Error(t("threadBoot.attach.file.notRead", { name }));
     }
   };
   // One piece (or the whole file) read and sent, as bytes or base64 as `binary` says (asked once, by the caller).
@@ -391,7 +408,7 @@ export async function uploadFile(
       return got;
     }
   }
-  if (file.size <= pieceBytes(isRelay(), isBinary())) {
+  if (file.size <= pieceBytes(isRelay(), isBinary(), isSlow())) {
     const got = kept(await up(file, { name, mime }));
     opts.onProgress?.(file.size);
     return got;
@@ -402,7 +419,7 @@ export async function uploadFile(
   let offset = 0;
   let a: Answer;
   if (!isPipelined()) {
-    const piece = pieceBytes(isRelay(), isBinary());
+    const piece = pieceBytes(isRelay(), isBinary(), isSlow());
     const slice = file.slice(0, Math.min(piece, file.size));
     const done = slice.size >= file.size;
     a = await up(slice, { upload_id, offset: 0, done, ...(done ? { name, mime } : {}) }, isBinary());
@@ -411,7 +428,7 @@ export async function uploadFile(
     opts.onProgress?.(offset);
     if (done) return kept(a);
     if ((a.output as { kind?: unknown } | undefined)?.kind !== "done") {
-      throw new Error(`Couldn't upload ${name}: update the hub to send files over ${sizeWords(piece)}`);
+      throw new Error(t("threadBoot.attach.file.oldHub", { name, size: sizeWords(piece) }));
     }
   }
   // The rest: up to UPLOAD_PIECES_AHEAD (RELAY_UPLOAD_PIECES_AHEAD) sent before the oldest is answered where the hub takes
@@ -421,8 +438,9 @@ export async function uploadFile(
   let sent = offset;
   // Pieces answered so far: on a 512 KiB relay, one more on its way for each, up to its most.
   let answeredN = 0;
-  const piecesAhead = (relay: boolean, binary: boolean) => {
+  const piecesAhead = (relay: boolean, binary: boolean, slow: boolean) => {
     if (!relay) return UPLOAD_PIECES_AHEAD;
+    if (slow) return RELAY_SLOW_CONCURRENCY;
     if (!binary) return RELAY_UPLOAD_PIECES_AHEAD;
     if (fragmentNow() >= WIDEST_FRAGMENT) return Math.min(RELAY_UPLOAD_PIECES_AHEAD_512_MOST, RELAY_UPLOAD_PIECES_AHEAD_512 + answeredN);
     return RELAY_UPLOAD_PIECES_AHEAD_BINARY;
@@ -436,9 +454,10 @@ export async function uploadFile(
         // Asked again, once, for each piece: the line may have moved onto a relay (or off one) since the last.
         const relayNow = isRelay();
         const binaryNow = isBinary();
-        if (pipelined && out.length >= piecesAhead(relayNow, binaryNow)) break;
+        const slowNow = isSlow();
+        if (pipelined && out.length >= piecesAhead(relayNow, binaryNow, slowNow)) break;
         halt();
-        const piece = pieceBytes(relayNow, binaryNow);
+        const piece = pieceBytes(relayNow, binaryNow, slowNow);
         const slice = file.slice(sent, Math.min(sent + piece, file.size));
         const done = sent + slice.size >= file.size;
         const answer = up(slice, { upload_id, offset: sent, done, ...(done ? { name, mime } : {}) }, binaryNow);
@@ -530,20 +549,26 @@ export async function readKeptPieces(
      * (`RELAY_READS_AHEAD_512`); it is wide whatever `wide` says.
      */
     fragment?: number | (() => number);
+    /**
+     * The line is a slow one: through a relay, reads of `RELAY_SLOW_CHUNK_BYTES`, `RELAY_SLOW_CONCURRENCY` at once, however
+     * wide it is. Asked again before each piece; nothing changes straight to the hub.
+     */
+    slow?: boolean | (() => boolean);
   } = {},
 ): Promise<KeptRead> {
   const onRelay = () => (typeof opts.relay === "function" ? opts.relay() : !!opts.relay);
   const isBinary = () => (typeof opts.binary === "function" ? opts.binary() : opts.binary === true);
   /** A binary line through a relay that agreed 512 KiB fragments (asked only once the line is known to be on a relay). */
   const onWidest = () => isBinary() && (typeof opts.fragment === "function" ? opts.fragment() : (opts.fragment ?? 0)) >= WIDEST_FRAGMENT;
+  const isSlow = () => (typeof opts.slow === "function" ? opts.slow() : opts.slow === true);
   const onWide = () => (typeof opts.wide === "function" ? opts.wide() : opts.wide === true) || onWidest();
   /**
    * One piece's most now: `RELAY_READ_BYTES` through a relay (`RELAY_READ_BYTES_BINARY` through a wide one on a line
-   * that carries bytes as they are), else `CHUNK_BYTES` (less `BINARY_ENVELOPE` on such a line).
+   * that carries bytes as they are, `RELAY_SLOW_CHUNK_BYTES` on a slow line), else `CHUNK_BYTES` (less `BINARY_ENVELOPE` on such a line).
    */
   const most = () => {
     const binary = isBinary();
-    if (onRelay()) return binary && onWide() ? RELAY_READ_BYTES_BINARY : RELAY_READ_BYTES;
+    if (onRelay()) return isSlow() ? pieceBytes(true, binary, true) : binary && onWide() ? RELAY_READ_BYTES_BINARY : RELAY_READ_BYTES;
     return binary ? CHUNK_BYTES - BINARY_ENVELOPE : CHUNK_BYTES;
   };
   /** Pieces taken once the size is known: on a 512 KiB relay, one more read on its way for each, up to its most. */
@@ -551,12 +576,13 @@ export async function readKeptPieces(
   /**
    * How many reads are on their way at once: through a wide relay RELAY_READS_AHEAD (RELAY_READS_AHEAD_BINARY of the
    * larger reads a binary line asks, RELAY_READS_AHEAD_512 up to RELAY_READS_AHEAD_512_MOST through a 512 KiB one), a
-   * narrow one NARROW_RELAY_READS_AHEAD, straight to the hub READS_AHEAD; one at a time for a caller that does not say
+   * narrow one NARROW_RELAY_READS_AHEAD, a slow line RELAY_SLOW_CONCURRENCY, straight to the hub READS_AHEAD; one at a time for a caller that does not say
    * which way its line goes (it may cross a relay in 4 MiB pieces).
    */
   const readsAhead = () => {
     if (opts.relay === undefined) return 1;
     if (!onRelay()) return READS_AHEAD;
+    if (isSlow()) return RELAY_SLOW_CONCURRENCY;
     if (onWidest()) return Math.min(RELAY_READS_AHEAD_512_MOST, RELAY_READS_AHEAD_512 + takenN);
     if (!onWide()) return NARROW_RELAY_READS_AHEAD;
     return isBinary() ? RELAY_READS_AHEAD_BINARY : RELAY_READS_AHEAD;
@@ -579,7 +605,7 @@ export async function readKeptPieces(
     let bytes: Uint8Array;
     if (got?.bytes instanceof Uint8Array) bytes = got.bytes;
     else if (typeof got?.bytes_b64 === "string") bytes = bytesOfBase64(got.bytes_b64);
-    else throw new Error("File unavailable");
+    else throw new Error(t("threadBoot.attach.file.unavailable"));
     parts.push(bytes);
     total += bytes.length;
     opts.onHeld?.(parts.length);
@@ -595,7 +621,7 @@ export async function readKeptPieces(
   // The first piece alone: it says what the file is, and whether more is wanted.
   const first = take(await read({ ...args, offset: 0, length: Math.min(probe, most()) }), 0);
   if (first.end) complete = true;
-  else if (first.bytes.length === 0) throw new Error("File ended early");
+  else if (first.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
   else if (!opts.more || opts.more(head)) {
     if (parts.length >= BLOB_BATCH) fold();
     let offset = first.bytes.length;
@@ -608,7 +634,7 @@ export async function readKeptPieces(
           complete = true;
           break;
         }
-        if (got.bytes.length === 0) throw new Error("File ended early");
+        if (got.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
         if (parts.length >= BLOB_BATCH) fold();
         offset += got.bytes.length;
       }
@@ -655,7 +681,7 @@ export async function readKeptPieces(
           const got = take(result.piece, a.offset);
           takenN++;
           if (got.end) complete = true;
-          else if (got.bytes.length === 0) throw new Error("File ended early");
+          else if (got.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
           if (parts.length >= BLOB_BATCH) fold();
           offset += got.bytes.length;
           if (complete) break;
@@ -675,7 +701,7 @@ export async function readKeptPieces(
           out.push(ask(asked, length));
           asked += length;
         }
-        if (!out.length) throw new Error("File ended early");
+        if (!out.length) throw new Error(t("threadBoot.attach.file.endedEarly"));
         if (!out[0]!.got) await new Promise<void>((resolve) => (wake = () => resolve()));
         wake = null;
       }

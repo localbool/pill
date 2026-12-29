@@ -69,7 +69,8 @@ pub struct ChannelSteer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<pill_proto::AttachmentMeta>,
     /// It is a contact's, on the owner's own assistant thread, which still
-    /// answers him: the turn's channel (`turn_via`) stays his.
+    /// answers him, or only tells that a file of a member's was opened
+    /// (`opened_file`): the turn's channel (`turn_via`) stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keeps_reply: bool,
     /// The message it answers there, and a preview of what that said
@@ -108,6 +109,11 @@ pub struct ChannelSteer {
     /// it misses its turn, or it would come back as its sender's own words.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opened_file: bool,
+    /// When it was sent: its event's time, so one that reaches its turn late
+    /// (its node away), or misses it and waits in the queue, is still told
+    /// as sent then ([`SteerFolded::sent_at`]). None from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Millis>,
 }
 
 impl ChannelSteer {
@@ -133,6 +139,7 @@ impl ChannelSteer {
             local_key: detail.get("local_key").and_then(serde_json::Value::as_bool).unwrap_or(false),
             attached: detail.get("attached").and_then(serde_json::Value::as_bool),
             opened_file: detail.get("opened_file").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            sent_at: detail.get("sent_at").and_then(serde_json::Value::as_i64).filter(|at| *at > 0),
         }
     }
 
@@ -177,6 +184,8 @@ impl ChannelSteer {
             local_key: self.local_key,
             attached: self.attached,
             opened_file: self.opened_file,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
         }
     }
 }
@@ -222,7 +231,7 @@ impl Late {
     /// Whose words it holds ([`Folded`]): its sender's, or the hub's where
     /// it only tells that a member's file was opened, as
     /// [`QueuedMessage::word`] says of a queued one.
-    fn word(&self) -> &Actor {
+    pub(super) fn word(&self) -> &Actor {
         match &self.by {
             Actor::Member { .. } if self.channel.opened_file => &Actor::Hub,
             by => by,
@@ -257,13 +266,17 @@ pub(super) struct FoldRun {
     pub(super) members: usize,
     /// No line brought them and nobody outside sent them.
     pub(super) plain: bool,
-    /// Someone other than the hub sent one of them: folded into the hub's
-    /// own words, its summary says a queued message is in it
-    /// ([`Runner::again_steered`]).
+    /// One of them is the word of someone other than the hub
+    /// ([`Late::word`]): folded into the hub's own words, its summary says a
+    /// queued message is in it ([`Runner::again_steered`]).
     pub(super) others: bool,
     /// Whose words they are: a stretch told as one sender's ([`plain_by`])
     /// may hold several's, and its agent is told so.
     pub(super) folded: Folded,
+    /// Each steer's words apart, with whose they are and when they were
+    /// sent: what is joined onto several threads' messages taken together
+    /// says so of each ([`Runner::joined_words`]).
+    pub(super) said: Vec<(Actor, Option<Millis>, String)>,
     /// Each message a line brought among them, apart, oldest first: kept
     /// on the folded message once there are two or more.
     pub(super) parts: Vec<pill_proto::ChannelMessagePart>,
@@ -314,10 +327,11 @@ pub(super) fn answered_after_archive(sent: Option<&NodeId>, runner: Option<&Node
 }
 
 /// The ids of the steers of `steers` the member is told of when nothing
-/// takes them in an archived thread: all but the hub's own, whoever else
-/// sent them (a member, a line, an agent, a routine).
+/// takes them in an archived thread: all but the hub's own word
+/// ([`Late::word`]), whoever else sent them (a member, a line, an agent, a
+/// routine).
 pub(super) fn told_ids(steers: &[Late]) -> Vec<&str> {
-    steers.iter().filter(|late| !matches!(late.by, Actor::Hub)).map(|late| late.id.as_str()).collect()
+    steers.iter().filter(|late| !late.word().is_hub()).map(|late| late.id.as_str()).collect()
 }
 
 /// What was archived of a thread let go of, as a notice names it: the
@@ -375,6 +389,7 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
                 plain: key.is_none(),
                 others: false,
                 folded: Folded::default(),
+                said: Vec::new(),
                 parts: Vec::new(),
             };
             runs.push((key, run));
@@ -390,13 +405,15 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             run.parts = pill_proto::joined_parts(std::mem::take(&mut run.parts), own);
         }
         run.folded.join(late.word());
-        run.ids.push(late.id);
+        run.others |= !late.word().is_hub();
         if !late.text.trim().is_empty() {
             if !run.text.is_empty() {
                 run.text.push_str("\n\n");
             }
             run.text.push_str(&late.text);
+            run.said.push((late.word().clone(), late.channel.sent_at, late.text.clone()));
         }
+        run.ids.push(late.id);
         merge_tags(&mut run.mentions, &late.mentions);
         if run.plain {
             if matches!(late.by, Actor::Member { .. }) {
@@ -404,7 +421,6 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             }
             run.by = plain_by(&run.by, &late.by);
         }
-        run.others |= !matches!(late.by, Actor::Hub);
         // The newest message's id stands for them; a message among them
         // makes them one, else they are what the last one was.
         if late.channel.via_id.is_some() {
@@ -428,6 +444,12 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
         }
         // Nor does it take away that one was sent with the local key alone.
         run.channel.local_key |= late.channel.local_key;
+        // Several are told as sent when the first of them was: what they
+        // say is at least that old.
+        run.channel.sent_at = match (run.channel.sent_at, late.channel.sent_at) {
+            (Some(first), Some(then)) => Some(first.min(then)),
+            (first, then) => first.or(then),
+        };
         // Whether `thread.send_attached` wrote it: one steer alone keeps
         // what it was; several joined are so only when each was, else their
         // words are read as typed (fail closed).
@@ -598,6 +620,11 @@ pub(crate) type SteeredIds = HashMap<ThreadId, HashMap<String, Steered>>;
 /// The summary noted for the message `id` of `thread`'s.
 pub(super) fn steered_of(steered: &SteeredIds, thread: &ThreadId, id: &str) -> Option<&'static str> {
     steered.get(thread).and_then(|ids| ids.get(id)).and_then(|noted| noted.summary)
+}
+
+/// [`Runner::holds_others`], of what is noted in `steered`.
+pub(super) fn others_held(steered: &SteeredIds, thread: &ThreadId, message: &QueuedMessage) -> bool {
+    !message.word().is_hub() || steered_of(steered, thread, &message.id).is_some()
 }
 
 /// All that is noted for the message `id` of `thread`'s.
@@ -1314,8 +1341,16 @@ impl Runner {
         // twice. None where its channel's note says. Read before the rest,
         // which waits on nothing from here on.
         let sender = match &order {
-            Order::Steer { by, text, thread, channel, .. } => self.steer_sender_tag(by, thread, text, channel.via.as_deref()).await,
+            Order::Steer { by, text, thread, channel, .. } => self.steer_sender_tag(by, thread, text, channel.via.as_deref(), channel.sent_at).await,
             Order::Interrupt { .. } => None,
+        };
+        // What waits unread in its queue, which this overtakes: said with a
+        // message sent into the turn (another thread's question too, though
+        // it is for this turn alone), never with a line's own or the hub's
+        // passing reminders.
+        let pending = match &order {
+            Order::Steer { by, thread, ephemeral, channel, .. } if channel.is_plain() && (!ephemeral || matches!(by, Actor::Thread { thread: from } if from != thread)) => Box::pin(self.pending_queue_note(thread)).await,
+            _ => None,
         };
         #[cfg(test)]
         self.outbox.paused("steer:ready").await;
@@ -1387,7 +1422,7 @@ impl Runner {
                 let files = message_files(&channel.attachments);
                 let in_app = in_app(&by, channel.via.as_deref());
                 let from = from_of(&by, &thread, &text, speaks.system_message);
-                let context = join_context(context.as_deref(), sender);
+                let context = join_context(join_context(context.as_deref(), pending).as_deref(), sender);
                 // Who of a group wrote it, and the name its line showed for
                 // them as it came: the transcript's ([`turn_sender`]).
                 let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref(), channel.via_unproven);
@@ -1804,10 +1839,10 @@ impl Runner {
     }
 
     /// Whether `message`, taken up again for `thread`, holds the words of
-    /// someone other than the hub: theirs alone, or folded into the hub's
-    /// ([`Runner::again_steered`]).
+    /// someone other than the hub: theirs alone ([`QueuedMessage::word`]),
+    /// or folded into the hub's ([`Runner::again_steered`]).
     pub(super) fn holds_others(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
-        !matches!(message.by, Actor::Hub) || self.steered_summary(thread, &message.id).is_some()
+        others_held(&self.again_steered, thread, message)
     }
 
     /// The summary noted for the message `id` of `thread`'s that holds
@@ -1831,12 +1866,34 @@ impl Runner {
     }
 
     /// Whose words `message` of `thread`'s holds: as noted for it when it
-    /// was folded from several's, else its sender's alone.
+    /// was folded from several's, else everyone's whose messages a turn took
+    /// together as it (`QueuedMessage::coalesced_from`), else its sender's
+    /// alone.
     pub(super) fn folded_in(&self, thread: &ThreadId, message: &QueuedMessage) -> Folded {
         match self.noted(thread, &message.id) {
             Some(noted) if !noted.folded.senders.is_empty() => noted.folded.clone(),
+            _ if message.coalesced_from.len() > 1 => Folded::of(&message.coalesced_from),
             _ => Folded::of([message.word()]),
         }
+    }
+
+    /// Whether what joins `thread`'s next run goes onto several threads'
+    /// messages its turn took together: the last part is one sender's, so
+    /// words with no line of their own would read as that sender's.
+    pub(super) fn joins_several(&self, thread: &ThreadId) -> bool {
+        let several = |message: &QueuedMessage| message.coalesced_from.len() > 1;
+        self.again.get(thread).is_some_and(several) || self.in_flight.get(thread).is_some_and(|flight| several(&flight.message))
+    }
+
+    /// Steers' words (`said`: whose, when sent, the words) as they join
+    /// several threads' messages taken together: each under its own line
+    /// that names its sender ([`pill_record::joined_since`]).
+    pub(super) async fn joined_words(&self, thread: &ThreadId, said: Vec<(Actor, Option<Millis>, String)>) -> String {
+        let (who, at) = (said.iter().map(|(by, ..)| by.clone()).collect::<Vec<_>>(), thread.clone());
+        // One whose names can not be read is still told apart, by its id.
+        let names: Vec<SenderNames> = self.record.read_fast(move |store| Ok(who.iter().map(|by| sender_names(store, by, &at).unwrap_or_default()).collect())).await.unwrap_or_default();
+        let named = |n: usize, by: &Actor| joined_by(by, thread, names.get(n).unwrap_or(&SenderNames::default()));
+        said.iter().enumerate().map(|(n, (by, at, text))| pill_record::joined_since(&named(n, by), *at, text)).collect::<Vec<_>>().join("\n\n")
     }
 
     pub(super) fn clear_steered(&mut self, thread: &ThreadId, id: &str) -> Option<Steered> {
@@ -1869,7 +1926,7 @@ impl Runner {
     /// its words ([`sender_message_context`]): the record is read for the
     /// sender's names only where the tag names them, on the point-lookup
     /// readers ([`Record::read_fast`]), never behind a long read.
-    pub(super) async fn steer_sender_tag(&self, by: &Actor, thread: &ThreadId, text: &str, via: Option<&str>) -> Option<String> {
+    pub(super) async fn steer_sender_tag(&self, by: &Actor, thread: &ThreadId, text: &str, via: Option<&str>, sent_at: Option<Millis>) -> Option<String> {
         let names = match needs_sender_names(by, thread, text, via) {
             true => {
                 let (who, at) = (by.clone(), thread.clone());
@@ -1877,7 +1934,40 @@ impl Runner {
             }
             false => SenderNames::default(),
         };
-        sender_message_context(by, thread, text, via, None, &names)
+        sender_message_context(by, thread, text, via, None, &names, SentWhen::steered(sent_at, self.clock.now()))
+    }
+
+    /// What waits in the queue of `row`, a thread whose turn takes the
+    /// message `taking` ([`pending_queue_note`]).
+    pub(super) async fn pending_behind(&self, row: &Thread, taking: &str, reader: QueueReader) -> Option<String> {
+        if row.contact_conversation() {
+            return None;
+        }
+        let (at, taking) = (row.clone(), taking.to_owned());
+        self.record.read_fast(move |store| Ok(pending_queue_note_of(store, &at, Some(&taking), reader))).await.ok().flatten()
+    }
+
+    /// What waits unread in `thread`'s queue beside the message its running
+    /// turn takes ([`pending_queue_note`]), read on the point-lookup readers
+    /// ([`Record::read_fast`]). None when nothing does, which reads its row
+    /// alone.
+    pub(super) async fn pending_queue_note(&self, thread: &ThreadId) -> Option<String> {
+        let offered = offered_by(&self.tools, thread);
+        let id = thread.clone();
+        self.record
+            .read_fast(move |store| {
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+                let taking = row.may_take().map(str::to_owned);
+                if row.contact_conversation() || !row.queued.iter().any(|m| taking.as_deref() != Some(m.id.as_str())) {
+                    return Ok(None);
+                }
+                let caller = crate::tools::caller_in(store, &id)?;
+                let reader = QueueReader::of(&exposed_for(store, &offered, &id, &caller)?);
+                Ok(pending_queue_note_of(store, &row, taking.as_deref(), reader))
+            })
+            .await
+            .ok()
+            .flatten()
     }
 
     /// A thread's turn ended: what was sent for it has nothing left to
@@ -2068,7 +2158,11 @@ impl Runner {
         // Never into someone else's words, though: they wait behind it.
         let theirs = self.again.get(thread).is_some_and(|message| matches!(message.by, Actor::Outside { .. }));
         if unhanded_again && !theirs {
-            while let Some(run) = runs.next_if(|run| run.plain) {
+            let several = self.joins_several(thread);
+            while let Some(mut run) = runs.next_if(|run| run.plain) {
+                if several {
+                    run.text = self.joined_words(thread, std::mem::take(&mut run.said)).await;
+                }
                 // Someone else's words in the hub's own: its summary says
                 // so, and whose words it holds now is noted.
                 if let Some(again) = self.again.get(thread) {
@@ -2159,6 +2253,9 @@ impl Runner {
                 local_key: channel.local_key,
                 attached: channel.attached,
                 opened_file: channel.opened_file,
+                coalesced_ids: Vec::new(),
+                coalesced_from: Vec::new(),
+                sent_at: channel.sent_at,
             });
             // Queued (its event asks for the thread's turn), or the thread
             // is archived and takes nothing more.
@@ -2264,12 +2361,21 @@ impl Runner {
     /// Folded steers the record does not keep: run next in the thread's
     /// carry-on (`again`), made for them where there is none, with the
     /// channel, the sender and the files of the first that has them.
-    pub(super) async fn carry(&mut self, thread: &ThreadId, runs: Vec<FoldRun>, at: Millis) {
+    pub(super) async fn carry(&mut self, thread: &ThreadId, mut runs: Vec<FoldRun>, at: Millis) {
         // A carry-on its node was handed already has gone: what is added to
         // it would go with it when the node's answer takes it away. A fresh
         // one takes these.
         if self.again_handed(thread) {
             self.again.remove(thread);
+        }
+        // Onto several threads' messages, those in hand of a held turn too
+        // (its run again takes these): each says whose it is. What a line
+        // brought says so by itself, but not once it joins theirs.
+        if self.joins_several(thread) {
+            let onto = self.again.contains_key(thread);
+            for run in runs.iter_mut().filter(|run| run.plain || onto) {
+                run.text = self.joined_words(thread, std::mem::take(&mut run.said)).await;
+            }
         }
         // Whose words it holds once these join it: those it held already,
         // and each run's.

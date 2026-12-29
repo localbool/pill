@@ -11,22 +11,27 @@
 
 import { For, Show, createEffect, createRoot, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { go, drawer, phone, place } from "../route";
 import { setSearching } from "../search/state";
 import { Ic } from "../ui";
 import { hapticTick } from "../platform/haptics";
 import { BEAT, arrive, beat } from "../kit/motion";
-import { useWaiting } from "../assistant/data";
+import { useWaiting } from "../assistant/act";
 import { DOCK_TABS, dockCount, dockState, homeName, homeOf, isRoot, moreCount, moreName, needsName, newName } from "./dock";
 import { useInAppOn, useInAppUnread } from "../chat/inAppData";
 import type { DockTab, MoreSignals } from "./dock";
 import { inboxCountAt } from "./inbox";
 import { useHealthSummary, useHomeRoutinesFailed, useInbox } from "./Sidebar";
-import { MoreSheet } from "./MoreSheet";
+import { later, nothing } from "../kit/later";
 import { dockOn } from "./dockOn";
 import { swipePeeking } from "./swipePeek";
 import "./dock.css";
 import { lessMotion } from "../appearance/motion";
+
+/** More's sheet, fetched after the first screen (`App.tsx`), or as More is pressed sooner. */
+export const MoreSheet = later(() => import("./MoreSheet"), "MoreSheet", nothing);
 
 /** What the dock does now: shown or not, and the place it marks: Home from the first frame of a swipe back to the list. */
 const state = () => dockState(place(), phone() && (drawer() || swipePeeking()));
@@ -121,13 +126,15 @@ function DockBar(): JSX.Element {
     if (tab === "needs") return go({ project: p.project, screen: { kind: "needs" } }, { under: null });
     if (tab === "new") return go({ project: p.project, screen: { kind: "new" } }, { under: null });
     if (tab === "search") return setSearching(true);
+    // Asked for on every press: a load that failed is tried again, though More stands pressed already.
+    void MoreSheet.preload().catch(() => undefined);
     setMore(true);
   };
   const name = (tab: DockTab, label: string) =>
     tab === "home" ? homeName(unread()) : tab === "needs" ? needsName(needs()) : tab === "new" ? newName(place().project) : tab === "more" ? moreName(signals(), { well: well(), fault: faultText() }) : label;
   return (
     <>
-      <nav class="u-dock" aria-label="Main" ref={(el: HTMLElement) => (bar = el)}>
+      <nav class="u-dock" aria-label={t("shell.dock.main")} ref={(el: HTMLElement) => (bar = el)}>
         <For each={[...DOCK_TABS]}>
           {(t) => (
             <button
@@ -177,7 +184,9 @@ function DockBar(): JSX.Element {
           )}
         </For>
       </nav>
-      <MoreSheet open={more()} onClose={() => setMore(false)} summary={summary} signals={signals} />
+      <Show when={more() || MoreSheet.here()}>
+        <MoreSheet open={more()} onClose={() => setMore(false)} summary={summary} signals={signals} />
+      </Show>
     </>
   );
 }

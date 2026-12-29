@@ -387,6 +387,87 @@ fn true_redaction_removes_the_text() {
     assert!(page_text(&out, 1).contains("SECRET2"));
 }
 
+/// `pages` Letter pages, each filled by one and the same grey picture, as a
+/// scan whose pages share an image is.
+fn scan_pdf(pages: usize) -> Vec<u8> {
+    let (w, h) = (20, 20);
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        format!(
+            "<</Type/Pages/Count {pages}/Kids[{}]>>",
+            (0..pages)
+                .map(|i| format!("{} 0 R ", i + 5))
+                .collect::<String>()
+        )
+        .into_bytes(),
+        [
+            format!("<</Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Length {}>>\nstream\n", w * h * 3).into_bytes(),
+            vec![200; w * h * 3],
+            b"\nendstream".to_vec(),
+        ]
+        .concat(),
+        b"<</Length 29>>\nstream\nq 612 0 0 792 0 0 cm /Im Do Q\nendstream".to_vec(),
+    ];
+    for _ in 0..pages {
+        objs.push(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im 3 0 R>>>>/Contents 4 0 R>>".to_vec());
+    }
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut at = vec![];
+    for (i, o) in objs.iter().enumerate() {
+        at.push(out.len());
+        out.extend(format!("{} 0 obj\n", i + 1).bytes());
+        out.extend(o);
+        out.extend(b"\nendobj\n");
+    }
+    let xref = out.len();
+    let size = objs.len() + 1;
+    out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for a in at {
+        out.extend(format!("{a:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<</Size {size}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    out
+}
+
+/// Whether the picture on `page` is black in its top and in its bottom half.
+fn blacked_halves(bytes: &[u8], page: usize) -> [bool; 2] {
+    let d = reopen(bytes);
+    let whole = [(page, vec![[0.0, 0.0, 612.0, 792.0]])];
+    let images = edit::redact::images_under(&d, &whole).unwrap();
+    assert_eq!(images.len(), 1, "one picture on page {page}");
+    let data = &images[0].data;
+    let (top, bottom) = data.split_at(data.len() / 2);
+    [top, bottom].map(|half| {
+        let black = half.iter().filter(|v| **v == 0).count();
+        assert!(
+            black == 0 || black == half.len(),
+            "page {page}: {black} of {} black",
+            half.len()
+        );
+        black > 0
+    })
+}
+
+#[test]
+fn redacting_a_scan_blacks_out_each_page_where_it_was_asked() {
+    let pdf = scan_pdf(3);
+    assert_eq!(blacked_halves(&pdf, 0), [false, false]);
+    let (out, outcome) = apply(
+        &pdf,
+        json!([
+            { "op": "redact", "areas": [
+                { "page": 0, "rects": [[0, 0, 612, 396]] },
+                { "page": 1, "rects": [[0, 396, 612, 792]] },
+            ] },
+        ]),
+    );
+    assert_eq!(outcome["mode"], "rewrite");
+    // The pages share one picture: each loses its own area, never another's.
+    assert_eq!(blacked_halves(&out, 0), [true, false]);
+    assert_eq!(blacked_halves(&out, 1), [false, true]);
+    assert_eq!(blacked_halves(&out, 2), [false, false]);
+}
+
 #[test]
 fn diff_finds_text_and_added_pages() {
     let pdf = text_pdf(2);
@@ -877,6 +958,7 @@ fn free_text(text: &str) -> annots::Markup {
             border_color: None,
             fill_color: None,
             font: None,
+            fit: false,
         },
         color: [0.0; 3],
         opacity: 1.0,
@@ -1036,6 +1118,112 @@ fn text_outside_win_ansi_is_refused_plainly() {
     ));
     assert_eq!(r["op_index"], 0);
     assert!(r["code"] == "invalid" || r["code"] == "op_failed", "{r}");
+    // Native builds have the stamps' faces in, as the browser has after a stamp:
+    // a text box doesn't take their letters then either, new, edited or moved.
+    let (saved, _) = apply(
+        &pdf,
+        json!([
+            { "op": "text_box", "page": 0, "rect": [72, 600, 560, 650], "text": "Reviewed" },
+            { "op": "note", "page": 0, "at": [400, 300], "contents": "Reviewed" },
+        ]),
+    );
+    let i = inspect(&saved);
+    let (tb, note) = (annot_of(&i, "FreeText"), annot_of(&i, "Text"));
+    let every_latin1: String = ('\u{A1}'..='\u{FF}').collect();
+    for (text, first) in [
+        ("Привет", "'П' (U+041F)"),
+        ("100 ₸", "'₸' (U+20B8)"),
+        ("a → b", "'→' (U+2192)"),
+        ("příteľ", "'ř' (U+0159)"),
+        // Every stand-in is taken: nothing left to set œ by.
+        (&format!("{every_latin1} œ"), "'œ' (U+0153)"),
+    ] {
+        // A box that has them already, as another Darkline can have saved it.
+        let mut d = reopen(&pdf);
+        d.apply(Op::AddMarkup {
+            page: 0,
+            markup: free_text(text),
+            id: "reader-1".into(),
+            date: "D:20000101000000Z".into(),
+        })
+        .unwrap();
+        let has_them = d.to_bytes(&SaveOptions::default()).unwrap();
+        let theirs = annot_of(&inspect(&has_them), "FreeText");
+        assert_eq!(theirs["contents"], *text);
+        for (bytes, op) in [
+            (
+                &pdf,
+                json!({ "op": "text_box", "page": 0, "rect": [72, 600, 560, 650], "text": text }),
+            ),
+            (
+                &saved,
+                json!({ "op": "edit_note", "page": 0, "id": tb["id"], "contents": text }),
+            ),
+            (
+                &has_them,
+                json!({ "op": "move_annot", "page": 0, "id": theirs["id"], "rect": [72, 500, 560, 550] }),
+            ),
+        ] {
+            let r = refusal(api::apply_pdf_ops_json(bytes, &json!([op]).to_string()));
+            assert_eq!(
+                r,
+                json!({
+                    "code": "op_failed",
+                    "op_index": 0,
+                    "message": format!("no font on this system has {first} for a text box"),
+                }),
+                "{op}"
+            );
+        }
+        // Words it has put it right, and a note takes any.
+        let (out, _) = apply(
+            &has_them,
+            json!([{ "op": "edit_note", "page": 0, "id": theirs["id"], "contents": "OK š" }]),
+        );
+        assert_eq!(annot_of(&inspect(&out), "FreeText")["contents"], "OK š");
+        let (out, _) = apply(
+            &saved,
+            json!([{ "op": "edit_note", "page": 0, "id": note["id"], "contents": text }]),
+        );
+        assert_eq!(annot_of(&inspect(&out), "Text")["contents"], *text);
+    }
+}
+
+#[test]
+fn a_symbol_text_box_takes_its_own_codes_alone() {
+    // Another Darkline's box in Symbol: its letters are its codes (`a` draws α).
+    let mut d = reopen(&text_pdf(1));
+    let mut markup = free_text("a \u{D7} b");
+    if let annots::Shape::FreeText { font, .. } = &mut markup.shape {
+        *font = Some(edit::FontSpec::Standard(edit::StandardFont::Symbol));
+    }
+    d.apply(Op::AddMarkup {
+        page: 0,
+        markup,
+        id: "reader-1".into(),
+        date: "D:20000101000000Z".into(),
+    })
+    .unwrap();
+    let pdf = d.to_bytes(&SaveOptions::default()).unwrap();
+    let id = annot_of(&inspect(&pdf), "FreeText")["id"].clone();
+    let (out, _) = apply(
+        &pdf,
+        json!([
+            { "op": "move_annot", "page": 0, "id": id, "rect": [72, 500, 372, 550] },
+            { "op": "edit_note", "page": 0, "id": id, "contents": "a \u{D7} g" },
+        ]),
+    );
+    let tb = annot_of(&inspect(&out), "FreeText");
+    assert_eq!(tb["contents"], "a \u{D7} g");
+    near(&tb["rect"], [72.0, 500.0, 372.0, 550.0]);
+    // WinAnsi's own euro and dash aren't Symbol's, nor is a Greek letter as typed.
+    for text in ["€", "a – b", "α", "š"] {
+        let r = refusal(api::apply_pdf_ops_json(
+            &pdf,
+            &json!([{ "op": "edit_note", "page": 0, "id": id, "contents": text }]).to_string(),
+        ));
+        assert_eq!(r["code"], "op_failed", "{text}: {r}");
+    }
 }
 
 // ---------------------------------------------------------------- form fields' words

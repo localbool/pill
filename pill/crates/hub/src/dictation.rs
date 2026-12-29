@@ -2914,14 +2914,15 @@ async fn probe_seconds(ffprobe: &Path, audio: &Path, mime: &str) -> Option<f64> 
     };
     run.args(["-select_streams", "a:0", "-show_entries", "packet=pts_time:format=duration", "-of", "csv=p=0", "-i"]).arg(audio);
     run.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    let deadline = tokio::time::Instant::now() + PROBE_WITHIN;
     let read = async {
-        let mut child = run.spawn().ok()?;
+        let mut child = crate::dictation_runners::spawn_retrying_busy(&mut run, Some(deadline)).await.ok()?;
         let mut said = Vec::new();
         child.stdout.take()?.take(PROBE_READ_MOST).read_to_end(&mut said).await.ok()?;
         let _ = child.kill().await;
         Some(said)
     };
-    let said = tokio::time::timeout(PROBE_WITHIN, read).await.ok()??;
+    let said = tokio::time::timeout_at(deadline, read).await.ok()??;
     String::from_utf8_lossy(&said).split([',', '\n']).filter_map(|part| part.trim().parse::<f64>().ok()).filter(|seconds| seconds.is_finite()).reduce(f64::max)
 }
 
@@ -3839,12 +3840,12 @@ pub fn canonical_data(head: &[u8], total: u64) -> Option<(u64, u64)> {
 /// `audio` (of type `mime`) made a 16 kHz mono WAV at `out` by `ffmpeg`,
 /// given `within`.
 async fn ffmpeg_wav(ffmpeg: PathBuf, audio: &Path, out: &Path, mime: &str, within: Duration) -> Result<PathBuf, String> {
-    let run = tokio::process::Command::new(ffmpeg)
-        .args(ffmpeg_args(audio, out, mime))
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let ran = match tokio::time::timeout(within, run).await {
+    let mut command = tokio::process::Command::new(ffmpeg);
+    command.args(ffmpeg_args(audio, out, mime));
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let deadline = tokio::time::Instant::now() + within;
+    let run = async { crate::dictation_runners::spawn_retrying_busy(&mut command, Some(deadline)).await?.wait_with_output().await };
+    let ran = match tokio::time::timeout_at(deadline, run).await {
         Ok(ran) => ran.map_err(|err| format!("ffmpeg: {err}"))?,
         Err(_) => return Err(format!("ffmpeg took over {} s to read the audio", within.as_secs_f32().ceil() as u64)),
     };
@@ -4212,8 +4213,10 @@ impl LocalSttBackend for RunnerBackend {
                 wav_used = Some(wav.clone());
                 runner_command(runner, &job, &wav, local_stt_threads())?
             };
-            command.kill_on_drop(true).stdin(std::process::Stdio::null());
-            let ran = command.output().await.map_err(|err| format!("the local runner did not start: {err}"))?;
+            command.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let not_started = |err: std::io::Error| format!("the local runner did not start: {err}");
+            let child = crate::dictation_runners::spawn_retrying_busy(&mut command, Some(deadline.into())).await.map_err(not_started)?;
+            let ran = child.wait_with_output().await.map_err(not_started)?;
             let out = String::from_utf8_lossy(&ran.stdout).into_owned();
             let err = String::from_utf8_lossy(&ran.stderr).into_owned();
             if !ran.status.success() {

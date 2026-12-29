@@ -13,11 +13,13 @@ import { ULID_BODY } from "../ids";
 import { send } from "../sync";
 import { plainWords } from "../shell/refusals";
 import type { ViewOwnIcon } from "./model";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
 
 export type Done = { ok: true; output?: unknown } | { ok: false; why: string };
 
 /** A command sent, and what came of it in plain words. */
-export async function act(name: string, args: Record<string, unknown>, fallback = "That did not go through. Try again."): Promise<Done> {
+export async function act(name: string, args: Record<string, unknown>, fallback = t("viewRows.act.thatDidNotGoThroughTry")): Promise<Done> {
   try {
     const a = (await send(name, args).answer) as { ok: boolean; reason?: unknown; output?: unknown };
     if (a.ok) return { ok: true, output: a.output };
@@ -62,16 +64,16 @@ export const reorderView = (step: { page: string; before?: string; after?: strin
 
 /** A Deliverable pinned to a sidebar: the hub keeps one pin per sidebar, so a second pin of it answers the first. */
 export async function pinDeliverable(deliverable: string, project: string | null, title?: string): Promise<Done> {
-  return act("sidebar_page.upsert", { deliverable, ...scopeArgs(project), ...(title ? { title } : {}) }, "Could not pin it to the sidebar. Try again.");
+  return act("sidebar_page.upsert", { deliverable, ...scopeArgs(project), ...(title ? { title } : {}) }, t("viewRows.act.couldNotPinItToThe"));
 }
 
 /** A project's Wiki doc pinned to that project's sidebar: one pin per doc, so a second pin of it answers the first. */
 export async function pinWikiDoc(wikiPage: string, project: string): Promise<Done> {
-  return act("sidebar_page.upsert", { wiki_page: wikiPage, project }, "Could not pin it to the sidebar. Try again.");
+  return act("sidebar_page.upsert", { wiki_page: wikiPage, project }, t("viewRows.act.couldNotPinItToThe"));
 }
 
 /** Unpinned: the pin's own row deleted. The Deliverable (or Wiki doc) and its file stay as they are. */
-export const unpinDeliverable = (page: string) => act("sidebar_page.delete", { page }, "Could not unpin it. Try again.");
+export const unpinDeliverable = (page: string) => act("sidebar_page.delete", { page }, t("viewRows.act.couldNotUnpinItTryAgain"));
 
 /**
  * A file from Files pinned to a sidebar: registered as a Deliverable first (the hub answers the one it keeps for the
@@ -81,11 +83,11 @@ export async function pinFile(file: { node: string; path: string; name: string; 
   const reg = await act(
     "deliverable.register",
     { ...(project ? { project } : {}), name: file.name, media_type: file.media_type || "application/octet-stream", source: { kind: "node", node: file.node, path: file.path } },
-    "Could not pin this file. Try again.",
+    t("viewRows.act.couldNotPinThisFileTry"),
   );
   if (!reg.ok) return reg;
   const deliverable = idIn(reg.output, "del");
-  if (!deliverable) return { ok: false, why: "Could not pin this file. Try again." };
+  if (!deliverable) return { ok: false, why: t("viewRows.act.couldNotPinThisFileTry") };
   const pin = await pinDeliverable(deliverable, project);
   return pin.ok ? { ...pin, deliverable } : pin;
 }

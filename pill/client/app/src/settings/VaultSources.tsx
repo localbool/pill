@@ -30,7 +30,7 @@ import { LText, SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
-import { HubAway, NO_LINE, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
+import { HubAway, noLine, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { vaultLockOn, vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField } from "./vaultForm";
@@ -41,6 +41,11 @@ import { VaultConflictSheet } from "./VaultConflictSheet";
 import { showSourceItems } from "./vaultPlace";
 import { editSource, revOf, sourceAhead, sourceComing } from "./vaultWrites";
 import type { RowAt, SourceEdit } from "./vaultWrites";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { nth } from "./commas";
 
 const reason = (a: unknown, fallback: string) => plainWords(str((a as { reason?: unknown }).reason), fallback) || fallback;
 
@@ -48,9 +53,9 @@ const reason = (a: unknown, fallback: string) => plainWords(str((a as { reason?:
 async function saveCredential(id: string, credential: string): Promise<Wrote> {
   try {
     const a = await vaultSend("vault.source_update", { id, credential }).answer;
-    return a.ok ? true : reason(a, "Not saved");
+    return a.ok ? true : reason(a, t("settingsInline.settings.notSaved"));
   } catch {
-    return "Couldn't reach your hub. Try again.";
+    return t("settingsInline.settings.couldntReachHubTryAgain");
   }
 }
 
@@ -61,13 +66,13 @@ async function saveCredential(id: string, credential: string): Promise<Wrote> {
  */
 export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" = "both", allowMass = false): Promise<boolean> {
   if (!lineUp()) {
-    toast({ text: "Can't reach your hub", tone: "fault" });
+    toast({ text: t("settingsInline.vaultSources.cantReachHub"), tone: "fault" });
     return false;
   }
   try {
     const a = await vaultSend("vault.source_sync", { id: s.id, mode, ...(allowMass ? { allow_mass: true } : {}) }).answer;
     if (!a.ok) {
-      toast({ text: reason(a, "Not synced"), tone: "fault" });
+      toast({ text: reason(a, t("settings.settings.notSynced")), tone: "fault" });
       return false;
     }
     const out = ((a as { output?: unknown }).output ?? {}) as Record<string, unknown>;
@@ -77,7 +82,7 @@ export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" 
     void refreshVault(true);
     return !err;
   } catch {
-    toast({ text: "Couldn't reach your hub. Try again.", tone: "fault" });
+    toast({ text: t("settingsInline.settings.couldntReachHubTryAgain"), tone: "fault" });
     return false;
   }
 }
@@ -91,7 +96,7 @@ export function useOwnerMachines() {
     const h = ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && x.id === n.id);
     return h ? h.up === true : n.online === true;
   };
-  const nameOf = (id: string | undefined) => (id ? str(machines().find((n) => n.id === id)?.name) || "A machine" : "");
+  const nameOf = (id: string | undefined) => (id ? str(machines().find((n) => n.id === id)?.name) || t("settingsInline.skills.machine") : "");
   const isMac = (n: Row) => /mac|darwin/i.test(str(n.os));
   return { machines, online, nameOf, isMac };
 }
@@ -99,33 +104,36 @@ export function useOwnerMachines() {
 /** Where a source syncs from: the cloud, by the hub itself, or its first machine. */
 export function whereWords(s: VaultSource, nameOf: (id: string | undefined) => string): string {
   // One that cannot sync there is only kept there: never promised round the clock.
-  if (s.locality === "hub") return misplacedTo(s) ? "Cloud" : "Cloud 24/7";
+  if (s.locality === "hub") return misplacedTo(s) ? t("settings.dictation.cloud") : t("settings.vaultSources.cloud247");
   const first = nameOf(s.machine_pool[0]);
-  return s.machine_pool.length > 1 ? `${first} +${s.machine_pool.length - 1}` : first || "No machine";
+  return s.machine_pool.length > 1 ? `${first} +${s.machine_pool.length - 1}` : first || t("settings.vaultSources.noMachine");
 }
 /** Where a misplaced source is kept, never read as where it syncs: `Set to cloud`, `From MacBook Pro`. */
-const keptWords = (lead: "Set to" | "From", s: VaultSource, nameOf: (id: string | undefined) => string): string =>
-  s.locality === "hub" ? `${lead} cloud` : s.machine_pool.length ? `${lead} ${whereWords(s, nameOf)}` : "No machine";
+const keptWords = (lead: "set" | "from", s: VaultSource, nameOf: (id: string | undefined) => string): string => {
+  if (s.locality !== "hub" && !s.machine_pool.length) return t("settings.vaultSources.noMachine");
+  const where = s.locality === "hub" ? t("settings.vaultSources.cloudPlace") : whereWords(s, nameOf);
+  return t(lead === "set" ? "settings.vaultSources.setTo" : "settings.vaultSources.fromPlace", { where });
+};
 
 // ---- One source's page ----
 
 export const DIRECTIONS: ReadonlyArray<{ value: SyncDirectionKind; name: string }> = [
-  { value: "pull_only", name: "Pull only" },
-  { value: "two_way", name: "Two-way" },
+  { value: "pull_only", get name() { return t("settings.vaultSources.pullOnly"); } },
+  { value: "two_way", get name() { return t("settings.vaultSources.twoWay"); } },
 ];
 export const SCHEDULES: ReadonlyArray<{ value: SyncEvery; name: string }> = [
-  { value: "daily", name: "Daily" },
-  { value: "6h", name: "Every 6h" },
-  { value: "manual", name: "Manual" },
+  { value: "daily", get name() { return t("settings.vaultSources.daily"); } },
+  { value: "6h", get name() { return t("settings.vaultSources.every6h"); } },
+  { value: "manual", get name() { return t("settings.vaultSources.manual"); } },
 ];
 export const STORAGE: ReadonlyArray<{ value: SyncModeKind; name: string }> = [
-  { value: "mirror", name: "Sealed mirror" },
-  { value: "jit_metadata", name: "Live fetch" },
+  { value: "mirror", get name() { return t("settings.vaultSources.sealedMirror"); } },
+  { value: "jit_metadata", get name() { return t("settings.vaultSources.liveFetch"); } },
 ];
 /** What each way to keep a password comes to, in a line under the choice. */
 export const STORAGE_LINE: Readonly<Record<SyncModeKind, string>> = {
-  mirror: "Kept sealed in your hub",
-  jit_metadata: "Fetched only when used",
+  get mirror() { return t("settings.vaultSources.keptSealedHub"); },
+  get jit_metadata() { return t("settings.vaultSources.fetchedOnlyWhenUsed"); },
 };
 
 /**
@@ -168,17 +176,17 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
     if (plain) secrets[plain.dataset.key ?? "client_id"] = plain.value;
     const built = buildCredential(w, secrets, !!s.settings.keyfile_path);
     if (Object.keys(built.problems).length || !built.credential) {
-      setProblems(Object.keys(built.problems).length ? built.problems : { [fields()[0]?.key ?? "token"]: "Required" });
+      setProblems(Object.keys(built.problems).length ? built.problems : { [fields()[0]?.key ?? "token"]: t("settings.vaultSources.required") });
       return;
     }
     setProblems({});
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     setBusy(true);
     const saved = await saveCredential(s.id, built.credential);
     // Taken, whether or not the sheet is still there to say it.
-    if (saved === true) toast({ text: "Credential updated" });
+    if (saved === true) toast({ text: t("settings.vaultSources.credentialUpdated") });
     if (mine !== session) return;
     if (saved === true) return void close();
     wipe();
@@ -189,15 +197,15 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   return (
     <Sheet
       open={!!props.source}
-      title="Update credential"
+      title={t("settings.vaultSources.updateCredential")}
       onClose={close}
       class="vt-cred"
       initialFocus=".vt-cred input, .vt-cred textarea"
       foot={
         <>
-          <Btn onClick={close}>Cancel</Btn>
+          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" aria-disabled={busy() || !any() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void save()}>
-            {busy() ? "Saving" : "Save"}
+            {busy() ? t("settingsInline.sandboxes.saving") : t("settingsInline.settings.save")}
           </Btn>
         </>
       }
@@ -208,7 +216,7 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
             <p class="vt-whose">
               <ManagerMark provider={s().provider} size={28} />
               <span class="vt-whose-n">{s().label}</span>
-              <span class="vt-whose-s">{s().has_credential ? "Replaces the one kept" : ""}</span>
+              <span class="vt-whose-s">{s().has_credential ? t("settings.vaultSources.replacesOneKept") : ""}</span>
             </p>
           )}
         </Show>
@@ -220,7 +228,7 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
                 fallback={
                   <>
                     <span class="vt-wz-l">{f.label}</span>
-                    <SealedSecretField name={f.label} id={`vt-cred-${f.key}`} placeholder={f.hint ?? "Paste it here"} busy={busy()} handleRef={(h) => sealed.set(f.key, h)} onMetaChange={(m) => (setFilled((x) => ({ ...x, [f.key]: !m.empty })), setProblems((x) => ({ ...x, [f.key]: "" })), setWhy(""))} />
+                    <SealedSecretField name={f.label} id={`vt-cred-${f.key}`} placeholder={f.hint ?? t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(f.key, h)} onMetaChange={(m) => (setFilled((x) => ({ ...x, [f.key]: !m.empty })), setProblems((x) => ({ ...x, [f.key]: "" })), setWhy(""))} />
                   </>
                 }
               >
@@ -297,11 +305,11 @@ export function MachinePicks(props: {
         <div class="vt-pick vt-pick-said" data-vault="no-machine">
           <Ic i={macOnly() ? "i-laptop" : "i-server"} class="u-ic" />
           <span class="vt-pick-t">
-            <span class="vt-pick-n">{macOnly() ? "No Mac paired yet" : "No machine paired yet"}</span>
-            <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use it on" : "Pair the one your file is on"}</span>
+            <span class="vt-pick-n">{macOnly() ? t("settings.vaultSources.noMacPairedYet") : t("settings.vaultSources.noMachinePairedYet")}</span>
+            <span class="vt-pick-l">{macOnly() ? t("settings.vaultSources.pairMacUse") : t("settings.vaultSources.pairOneFile")}</span>
           </span>
           <Show when={props.onPair}>
-            <Btn onClick={() => props.onPair?.()}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
+            <Btn onClick={() => props.onPair?.()}>{macOnly() ? t("settings.vaultSources.pairMac") : t("settingsInline.catalog.pair")}</Btn>
           </Show>
         </div>
       }
@@ -316,13 +324,13 @@ export function MachinePicks(props: {
                 <button type="button" class="vt-pick" role="checkbox" aria-checked={on() ? "true" : "false"} onClick={() => props.onPool(on() ? props.pool.filter((x) => x !== id) : [...props.pool, id])}>
                   <Ic i={isMac(n) ? "i-laptop" : "i-server"} class="u-ic" />
                   <span class="vt-pick-t">
-                    <span class="vt-pick-n">{str(n.name) || "Machine"}</span>
-                    <span class="vt-pick-l">{online(n) ? props.says?.(n) ?? "Online" : "Offline"}</span>
+                    <span class="vt-pick-n">{str(n.name) || t("settingsInline.projectPage.machine")}</span>
+                    <span class="vt-pick-l">{online(n) ? props.says?.(n) ?? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
                   </span>
                   <Tick on={on()} />
                 </button>
                 <Show when={on() && props.way === "keepass_file"}>
-                  <PlainField id={`${props.id}-p-${id}`} label={`Database on ${str(n.name) || "this machine"}`} value={props.paths[id] ?? ""} placeholder="~/Documents/Passwords.kdbx" why={props.problems[`path:${id}`]} mono onInput={(v) => props.onPath(id, v)} />
+                  <PlainField id={`${props.id}-p-${id}`} label={t("settings.vaultSources.database", { name: str(n.name) || t("settings.nodeSignIn.machine") })} value={props.paths[id] ?? ""} placeholder="~/Documents/Passwords.kdbx" why={props.problems[`path:${id}`]} mono onInput={(v) => props.onPath(id, v)} />
                 </Show>
               </div>
             );
@@ -334,7 +342,7 @@ export function MachinePicks(props: {
 }
 
 /** What moves a misplaced source, as its button and its sheet say it. */
-export const moveWords = (s: VaultSource): string => (misplacedTo(s) === "hub" ? "Move to cloud" : PROVIDER_INFO[s.provider].mac ? "Move to a Mac" : "Move to a machine");
+export const moveWords = (s: VaultSource): string => (misplacedTo(s) === "hub" ? t("settings.vaultSources.moveCloud") : PROVIDER_INFO[s.provider].mac ? t("settings.vaultSources.moveMac") : t("settings.vaultSources.moveMachine"));
 
 /**
  * A source kept where its manager does not run (`misplacedTo`), moved to where it does: to the hub, or to the machines
@@ -351,8 +359,8 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
   // Held while its move is on its way: drawn moved already, the sheet still says where it goes.
   const [going, setGoing] = createSignal<{ title: string; to: "hub" | "machine_pool"; from: string } | null>(null);
   const to = () => going()?.to ?? (props.source ? misplacedTo(props.source) : null);
-  const title = () => going()?.title ?? (props.source ? moveWords(props.source) : "Move");
-  const from = (s: VaultSource) => going()?.from ?? keptWords("From", s, nameOf);
+  const title = () => going()?.title ?? (props.source ? moveWords(props.source) : t("settingsInline.detail.move2"));
+  const from = (s: VaultSource) => going()?.from ?? keptWords("from", s, nameOf);
   const way = () => (props.source ? wayOfSource(props.source) : "keepass_file");
   const takes = createMemo(() => machines().filter((n) => machineTakes(way(), isMac(n))));
   /** Until the owner picks: the machines it named before, else the first that takes it, one online before one not. */
@@ -389,12 +397,12 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
     const at = way() === "keepass_file" ? paths() : {};
     const wrong: Record<string, string> = {};
     if (where === "machine_pool") {
-      if (!nodes.length) wrong.machine_pool = PROVIDER_INFO[s.provider].mac ? "Pick a Mac" : "Pick a machine";
-      if (way() === "keepass_file") for (const n of nodes) if (!/\.kdbx$/i.test((at[n] ?? "").trim())) wrong[`path:${n}`] = (at[n] ?? "").trim() ? "A .kdbx file" : "Required";
+      if (!nodes.length) wrong.machine_pool = PROVIDER_INFO[s.provider].mac ? t("settings.vaultSources.pickMac") : t("settings.vaultSources.pickMachine");
+      if (way() === "keepass_file") for (const n of nodes) if (!/\.kdbx$/i.test((at[n] ?? "").trim())) wrong[`path:${n}`] = (at[n] ?? "").trim() ? t("settings.vaultSources.kdbxFile") : t("settings.vaultSources.required");
     }
     setProblems(wrong);
     if (Object.keys(wrong).length) return;
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     const id = s.id;
     setGoing({ title: title(), to: where, from: from(s) });
@@ -402,9 +410,9 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
     setWhy("");
     // Everything the change needs is read before it: it is worked out inside the source this sheet is given (`sourceAhead`),
     // so one that read `props.source` would make the source wait on itself, and the page with it.
-    const w = await editSource(() => keptSource(m, id), (now) => moveSource(now, where, nodes, at), "Not moved");
-    if (w === true) toast({ text: where === "hub" ? "Moved to cloud" : nodes.length === 1 ? `Moved to ${nameOf(nodes[0])}` : `Moved to ${nodes.length} machines` });
-    else if (mine !== session) toast({ text: `${s.label} not moved`, tone: "fault" });
+    const w = await editSource(() => keptSource(m, id), (now) => moveSource(now, where, nodes, at), t("settingsInline.sandboxes.notMoved"));
+    if (w === true) toast({ text: where === "hub" ? t("settings.vaultSources.movedCloud") : nodes.length === 1 ? t("settings.vaultSources.moved", { nameOf: nameOf(nodes[0]) }) : t("settings.vaultSources.movedMachines", { n: nodes.length }) });
+    else if (mine !== session) toast({ text: t("settings.vaultSources.notMoved", { label: s.label }), tone: "fault" });
     if (mine !== session) return;
     if (w === true) return void close();
     setGoing(null);
@@ -419,18 +427,18 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
       class="vt-move"
       foot={
         <>
-          <Btn onClick={close}>Cancel</Btn>
+          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
           {/* With nowhere to move it to yet, pairing one is the one thing to press. */}
           <Show
             when={ready()}
             fallback={
               <Btn kind="pri" class="vt-move-pair" onClick={() => (close(), props.go("places"))}>
-                {machineTakes(way(), false) ? "Pair a machine" : "Pair a Mac"}
+                {machineTakes(way(), false) ? t("settings.vaultSources.pairMachine") : t("settings.vaultSources.pairMac")}
               </Btn>
             }
           >
             <Btn kind="pri" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void move()}>
-              {busy() ? "Moving" : "Move"}
+              {busy() ? t("settings.vaultSources.moving") : t("settingsInline.detail.move2")}
             </Btn>
           </Show>
         </>
@@ -452,7 +460,7 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
             <div class="vt-wz-f vt-wz-pool" data-state={problems().machine_pool ? "error" : undefined}>
               {/* Seen over a choice of several; one alone needs no heading under a title that names it. */}
               <span class={takes().length > 1 ? "vt-wz-l" : "sr"} id="vt-mv-pool-l">
-                {machineTakes(way(), false) ? "Machine" : "Mac"}
+                {machineTakes(way(), false) ? t("settingsInline.projectPage.machine") : t("settings.vaultSources.mac")}
               </span>
               <MachinePicks
                 id="vt-mv"
@@ -470,8 +478,8 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
           <div class="vt-pick vt-pick-said" data-vault="move-hub">
             <Ic i="i-cloud" class="u-ic" />
             <span class="vt-pick-t">
-              <span class="vt-pick-n">Cloud 24/7</span>
-              <span class="vt-pick-l">Your hub</span>
+              <span class="vt-pick-n">{t("settings.vaultSources.cloud247")}</span>
+              <span class="vt-pick-l">{t("settings.vaultSources.hub")}</span>
             </span>
           </div>
         </Show>
@@ -498,15 +506,15 @@ function ProviderSettings(props: { source: VaultSource; edit: (edit: SourceEdit)
   return (
     <>
       <Show when={s().provider === "bitwarden"}>
-        <LText name="Server" value={s().settings.server_url ?? ""} mono placeholder="https://vault.bitwarden.com" check={(v) => (!v || /^https:\/\/[^\s/@]+(\/\S*)?$/i.test(v) ? "" : "Use an https:// address")} onSave={(v) => setSetting("server_url", v.replace(/\/+$/, ""))} />
+        <LText find="Server" name={t("settingsInline.git.server")} value={s().settings.server_url ?? ""} mono placeholder="https://vault.bitwarden.com" check={(v) => (!v || /^https:\/\/[^\s/@]+(\/\S*)?$/i.test(v) ? "" : t("settings.vaultSources.useHttpsAddress"))} onSave={(v) => setSetting("server_url", v.replace(/\/+$/, ""))} />
       </Show>
       <Show when={s().provider === "keepassxc"}>
         <For each={s().machine_pool}>
           {(n) => (
-            <LText name={`Database on ${props.nameOf(n)}`} value={s().node_settings[n]?.database_path ?? ""} mono none="Not set" placeholder="/Users/me/Passwords.kdbx" check={(v) => (!v || /\.kdbx$/i.test(v) ? "" : "A .kdbx file")} onSave={(v) => setNodeSetting(n, "database_path", v)} />
+            <LText find={`Database on ${props.nameOf(n)}`} name={t("settings.vaultSources.database2", { nameOf: props.nameOf(n) })} value={s().node_settings[n]?.database_path ?? ""} mono none={t("settingsInline.form.notSet")} placeholder="/Users/me/Passwords.kdbx" check={(v) => (!v || /\.kdbx$/i.test(v) ? "" : t("settings.vaultSources.kdbxFile"))} onSave={(v) => setNodeSetting(n, "database_path", v)} />
           )}
         </For>
-        <LText name="Key file" value={s().settings.keyfile_path ?? ""} mono none="None" placeholder="/Users/me/Passwords.keyx" onSave={(v) => setSetting("keyfile_path", v)} />
+        <LText find="Key file" name={t("settings.vaultSources.keyFile")} value={s().settings.keyfile_path ?? ""} mono none={t("settingsInline.projectPage.none")} placeholder="/Users/me/Passwords.keyx" onSave={(v) => setSetting("keyfile_path", v)} />
       </Show>
     </>
   );
@@ -523,7 +531,7 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
     return [...inPool, ...rest];
   });
   const write = async (change: ListEdit) => {
-    if (!change(s().machine_pool).length) return void toast({ text: "Keep one machine", tone: "fault" });
+    if (!change(s().machine_pool).length) return void toast({ text: t("settings.vaultSources.keepOneMachine"), tone: "fault" });
     // A machine let go takes its own settings with it, in the same change: the hub refuses settings of a machine not in the pool.
     const w = await props.edit((now) => {
       const pool = change(now.machine_pool);
@@ -540,8 +548,8 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
       return pool;
     });
   return (
-    <Show when={listed().length} fallback={<LEmpty text="No machines paired" />}>
-      <ul class="us-rows vt-set" aria-label="Machines">
+    <Show when={listed().length} fallback={<LEmpty text={t("settings.vaultSources.noMachinesPaired")} />}>
+      <ul class="us-rows vt-set" aria-label={t("settingsInline.updates.machines3")}>
         <For each={listed()}>
           {(n) => {
             const id = str(n.id);
@@ -551,20 +559,20 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
             return (
               <SetRow
                 id={`vt-pool-${id}`}
-                name={str(n.name) || "Machine"}
+                name={str(n.name) || t("settingsInline.projectPage.machine")}
                 line={
                   <span class="vt-pl">
-                    <span>{online(n) ? "Online" : "Offline"}</span>
+                    <span>{online(n) ? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
                     <Show when={inPool() && many()}>
-                      <span>{at() === 0 ? "Tried first" : `Tried ${at() + 1}${["st", "nd", "rd"][at()] ?? "th"}`}</span>
+                      <span>{at() === 0 ? t("settings.vaultSources.triedFirst") : t("settings.vaultSources.triedNth", { nth: nth(at() + 1) })}</span>
                     </Show>
                   </span>
                 }
                 data={{ "data-node": id }}
               >
                 <Show when={inPool() && many()}>
-                  <IconBtn icon="i-up" label={`Move ${str(n.name)} up`} disabled={at() === 0} onClick={() => move(id, -1)} />
-                  <IconBtn icon="i-arrow-d" label={`Move ${str(n.name)} down`} disabled={at() === s().machine_pool.length - 1} onClick={() => move(id, 1)} />
+                  <IconBtn icon="i-up" label={t("settings.vaultSources.moveUp", { name: str(n.name) })} tip={t("settings.deviceConnections.moveUp")} disabled={at() === 0} onClick={() => move(id, -1)} />
+                  <IconBtn icon="i-arrow-d" label={t("settings.vaultSources.moveDown", { name: str(n.name) })} tip={t("settings.deviceConnections.moveDown")} disabled={at() === s().machine_pool.length - 1} onClick={() => move(id, 1)} />
                 </Show>
                 <SwitchIn id={`vt-pool-${id}`} checked={inPool()} onChange={(on) => void write((now) => (on ? [...now.filter((x) => x !== id), id] : now.filter((x) => x !== id)))} />
               </SetRow>
@@ -643,16 +651,16 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const disconnect = async () => {
     const s = source();
     if (!s) return;
-    if (!lineUp()) return void setDelWhy(NO_LINE);
+    if (!lineUp()) return void setDelWhy(noLine());
     const mine = session;
     setDelBusy(true);
     setDelWhy("");
-    let no = "Not disconnected";
+    let no = t("settingsInline.agentManagedSandboxes.notDisconnected");
     try {
       const a = await vaultSend("vault.source_delete", { id: s.id, keep_items: keepItems() && keepItemsAllowed(s) }).answer;
       if (a.ok) {
         void refreshVault(true);
-        if (mine !== session) return void toast({ text: `${s.label} disconnected` });
+        if (mine !== session) return void toast({ text: t("settings.vaultSources.disconnected", { label: s.label }) });
         shut();
         props.go("vault");
         return;
@@ -661,7 +669,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
     } catch {
       /* said below */
     }
-    if (mine !== session) return void toast({ text: `${s.label} not disconnected`, tone: "fault" });
+    if (mine !== session) return void toast({ text: t("settings.vaultSources.notDisconnected", { label: s.label }), tone: "fault" });
     setDelBusy(false);
     setDelWhy(no);
   };
@@ -682,7 +690,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const bad = () => HEALTH_BAD.has(health()) && !stale();
   const words = () => (health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()];
   // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
-  const place = () => (misplacedTo(source()!) ? keptWords("Set to", source()!, nameOf) : whereWords(source()!, nameOf));
+  const place = () => (misplacedTo(source()!) ? keptWords("set", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
   const lead = (): "credential" | "resume" | "move" | "sync" => (source()!.paused ? "resume" : misplacedTo(source()!) ? "move" : source()!.status.halted && credentialFixes(source()!) ? "credential" : "sync");
   const owed = () => source()!.status.pending_writebacks + source()!.status.failed_writebacks;
@@ -696,16 +704,16 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const more = () => [
     ...(source()!.paused && misplacedTo(source()!) ? [{ value: "move", label: moveWords(source()!), icon: misplacedTo(source()!) === "hub" ? "i-cloud" : PROVIDER_INFO[source()!.provider].mac ? "i-laptop" : "i-server" }] : []),
     // Nothing is sent or read where its manager does not run: a sync is offered again once it has moved.
-    ...(lead() === "sync" || source()!.paused || misplacedTo(source()!) ? [] : [{ value: "sync", label: "Sync now", icon: "i-loop" }]),
-    ...(owed() && !source()!.paused && !misplacedTo(source()!) ? [{ value: "push", label: "Send changes now", icon: "i-upl" }] : []),
-    ...(wayHasCredential(way()) && lead() !== "credential" ? [{ value: "credential", label: "Update credential", icon: "i-key" }] : []),
-    ...(source()!.paused ? [] : [{ value: "pause", label: "Pause", icon: "i-pause" }]),
+    ...(lead() === "sync" || source()!.paused || misplacedTo(source()!) ? [] : [{ value: "sync", label: t("settings.pillRouter.syncNow"), icon: "i-loop" }]),
+    ...(owed() && !source()!.paused && !misplacedTo(source()!) ? [{ value: "push", label: t("settings.vaultSources.sendChangesNow"), icon: "i-upl" }] : []),
+    ...(wayHasCredential(way()) && lead() !== "credential" ? [{ value: "credential", label: t("settings.vaultSources.updateCredential"), icon: "i-key" }] : []),
+    ...(source()!.paused ? [] : [{ value: "pause", label: t("settingsInline.projectPage.pause2"), icon: "i-pause" }]),
   ];
   return (
-    <LPage label={source()?.label ?? "Source"} wide>
+    <LPage label={source()?.label ?? t("settingsInline.harnesses.source")} wide>
       <div class="vt-col">
         {/* Not found is said only once it is known: never while the rows are on their way, nor of one just connected. */}
-        <Show when={source()} fallback={<Show when={sourcesIn() && !sourceComing(props.id, revOf(m.workspace()))} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<LEmpty text="Not found" />}</Show>}>
+        <Show when={source()} fallback={<Show when={sourcesIn() && !sourceComing(props.id, revOf(m.workspace()))} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<LEmpty text={notFound()} />}</Show>}>
           {(s) => (
             <>
               <header class="vt-head" data-vault="source-head">
@@ -725,12 +733,12 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 <div class="vt-head-a">
                   <Show when={lead() === "credential"}>
                     <Btn kind="pri" class="vt-cred-b" onClick={() => setCred(true)}>
-                      Update credential
+                      {t("settings.vaultSources.updateCredential")}
                     </Btn>
                   </Show>
                   <Show when={lead() === "resume"}>
                     <Btn kind="pri" icon="i-play" aria-busy={pausing() ? "true" : undefined} aria-disabled={pausing() ? "true" : undefined} onClick={() => void pause()}>
-                      Resume
+                      {t("settings.updates.resume")}
                     </Btn>
                   </Show>
                   <Show when={lead() === "move"}>
@@ -740,33 +748,33 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   </Show>
                   <Show when={lead() === "sync"}>
                     <Btn kind="pri" icon="i-loop" class="vt-sync-b" aria-busy={syncing() ? "true" : undefined} aria-disabled={syncing() ? "true" : undefined} onClick={() => void run("both")}>
-                      {syncing() ? "Syncing" : "Sync now"}
+                      {syncing() ? t("settings.pillRouter.syncing") : t("settings.pillRouter.syncNow")}
                     </Btn>
                   </Show>
                   <Show when={more().length}>
-                    <Menu label={`More for ${s().label}`} triggerClass="u-ib vt-more-b" trigger={<Ic i="i-more" class="u-ic" />} items={more()} onSelect={act} align="end" />
+                    <Menu label={t("settings.deviceConnections.more", { label: s().label })} triggerClass="u-ib vt-more-b" trigger={<Ic i="i-more" class="u-ic" />} items={more()} onSelect={act} align="end" />
                   </Show>
                 </div>
               </header>
 
               <Show when={massHeld(s()) && !s().paused}>
-                <section class="vt-strip" data-vault="held" aria-label="Mass removal held">
+                <section class="vt-strip" data-vault="held" aria-label={t("settings.vaultSources.massRemovalHeld")}>
                   <span class="vt-strip-t">
-                    <span class="vt-strip-n">Most logins missing from its last sync</span>
-                    <span class="vt-strip-s">None removed from Pill</span>
+                    <span class="vt-strip-n">{t("settings.vaultSources.mostLoginsMissingLastSync")}</span>
+                    <span class="vt-strip-s">{t("settings.vaultSources.noneRemovedPill")}</span>
                   </span>
                   <Btn class="vt-strip-b" onClick={() => setRemoving(true)}>
-                    Review
+                    {t("settings.vaultSources.review")}
                   </Btn>
                 </section>
               </Show>
 
-              <dl class="vt-stats" data-vault="source-status" aria-label="Status">
+              <dl class="vt-stats" data-vault="source-status" aria-label={t("settingsInline.updates.status")}>
                 <div>
-                  <dt>Items</dt>
+                  <dt>{t("settings.vaultSources.items")}</dt>
                   <dd class="num">
                     <Show when={s().status.item_count} fallback="0">
-                      <button type="button" class="vt-stat-b" aria-label={`Show ${s().status.item_count} items`} onClick={() => (showSourceItems(s().id), props.go("vault"))}>
+                      <button type="button" class="vt-stat-b" aria-label={t("settings.vaultSources.showItems", { itemCount: String(s().status.item_count) })} onClick={() => (showSourceItems(s().id), props.go("vault"))}>
                         <span class="vt-stat-t">{s().status.item_count}</span>
                         <Ic i="i-chev" class="ic s" />
                       </button>
@@ -774,22 +782,22 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   </dd>
                 </div>
                 <div>
-                  <dt>Last sync</dt>
+                  <dt>{t("settings.vaultSources.lastSync")}</dt>
                   <dd class="num">{lastSyncWords(s().status.last_pull_at, now())}</dd>
                 </div>
                 <div>
-                  <dt>Next sync</dt>
+                  <dt>{t("settings.vaultSources.nextSync")}</dt>
                   <dd class="num">{nextSyncWords(s(), now(), back())}</dd>
                 </div>
                 <div>
-                  <dt>{s().status.failed_writebacks ? "Not sent" : "Pending"}</dt>
+                  <dt>{s().status.failed_writebacks ? t("settings.notifications.notSent") : t("settings.vaultSources.pending")}</dt>
                   <dd class={s().status.failed_writebacks ? "num fault" : "num"}>{s().status.failed_writebacks || s().status.pending_writebacks}</dd>
                 </div>
               </dl>
 
               <Show when={conflicts().length}>
-                <LSection name="Conflicts" class="vt-sec" data={{ "data-vault": "source-conflicts" }}>
-                  <LRows label="Conflicts" class="vt-rows">
+                <LSection find="Conflicts" name={t("settings.vaultSources.conflicts")} class="vt-sec" data={{ "data-vault": "source-conflicts" }}>
+                  <LRows label={t("settings.vaultSources.conflicts")} class="vt-rows">
                     <For each={conflicts()}>
                       {(e) => (
                         <LRow
@@ -797,8 +805,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                           line={entryLine(e) || undefined}
                           lead={<EntryMark entry={e} size={32} />}
                           end={
-                            <Btn class="vt-resolve" aria-label={`Resolve ${entryTitle(e)}`} onClick={() => setResolving(e)}>
-                              Resolve
+                            <Btn class="vt-resolve" aria-label={t("settings.vaultSources.resolve", { entryTitle: entryTitle(e) })} onClick={() => setResolving(e)}>
+                              {t("settings.vaultSources.resolve2")}
                             </Btn>
                           }
                           data={{ "data-conflict": e.name }}
@@ -809,30 +817,30 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 </LSection>
               </Show>
 
-              <LSection name="Sync" class="vt-sec" data={{ "data-vault": "source-sync" }}>
+              <LSection find="Sync" name={t("settings.vaultSources.sync")} class="vt-sec" data={{ "data-vault": "source-sync" }}>
                 <ul class="us-rows vt-set">
-                  <SegRow name="Direction" data="direction" value={locked() ? "pull_only" : s().direction} options={DIRECTIONS} locked={locked()} line={sourceWritesBack(s()) ? info().twoWay : undefined} onChange={(v) => edit(() => ({ direction: v }))} />
-                  <SegRow name="Schedule" data="schedule" value={s().schedule.every} options={SCHEDULES} onChange={(v) => edit((now) => ({ schedule: scheduleWith(now.schedule, v) }))} />
+                  <SegRow name={t("settings.vaultSources.direction")} data="direction" value={locked() ? "pull_only" : s().direction} options={DIRECTIONS} locked={locked()} line={sourceWritesBack(s()) ? info().twoWay : undefined} onChange={(v) => edit(() => ({ direction: v }))} />
+                  <SegRow name={t("settings.vaultSources.schedule")} data="schedule" value={s().schedule.every} options={SCHEDULES} onChange={(v) => edit((now) => ({ schedule: scheduleWith(now.schedule, v) }))} />
                   <Show when={s().locality === "hub" && info().jit}>
-                    <SegRow name="Storage" data="storage" value={s().mode} options={STORAGE} line={STORAGE_LINE[s().mode]} onChange={(v) => edit(() => ({ mode: v }))} />
+                    <SegRow name={t("settings.vaultSources.storage")} data="storage" value={s().mode} options={STORAGE} line={STORAGE_LINE[s().mode]} onChange={(v) => edit(() => ({ mode: v }))} />
                   </Show>
                   <PausedRow when={s().default_policy === "blanket"} />
-                  <SegRow name="Default access" data="access" paused={s().default_policy === "blanket" && vaultLockOn()} value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
+                  <SegRow name={t("settings.vaultSources.defaultAccess")} data="access" paused={s().default_policy === "blanket" && vaultLockOn()} value={s().default_policy} options={ACCESS} onChange={(v) => edit(() => ({ default_policy: v }))} />
                 </ul>
               </LSection>
 
-              <LSection name="What syncs" class="vt-sec" data={{ "data-vault": "source-scope" }}>
+              <LSection find="What syncs" name={t("settings.vaultSources.whatSyncs")} class="vt-sec" data={{ "data-vault": "source-scope" }}>
                 <LRows class="vt-set">
                   {/* A name kept by a way that takes none (an agent's, an older source's) still shows, to be let go. */}
                   <Show when={scopeField() || s().scope.vaults.length}>
                     <li>
-                      <TokenField id="vt-sc-v" name={scopeField()?.name ?? "Vaults"} placeholder={`All ${(scopeField()?.name ?? "vaults").toLowerCase()}`} value={s().scope.vaults} check={(v) => scopeNameProblem(way(), v)} onChange={scope("vaults")} />
+                      <TokenField id="vt-sc-v" name={scopeField()?.name ?? t("settings.vaultSources.vaults")} placeholder={t("settings.vaultSources.all", { name: (scopeField()?.name ?? t("settings.vaultSources.vaults")).toLowerCase() })} value={s().scope.vaults} check={(v) => scopeNameProblem(way(), v)} onChange={scope("vaults")} />
                     </li>
                   </Show>
                   <li>
-                    <Fold name="Filter by website" says={websiteFilterWords(s().scope) || "Off"} open={!!websiteFilterWords(s().scope)} data="websites">
-                      <TokenField id="vt-sc-a" name="Only these websites" domains placeholder="Any website" value={s().scope.allow_domains} onChange={scope("allow_domains")} />
-                      <TokenField id="vt-sc-d" name="Never these websites" domains placeholder="None" value={s().scope.deny_domains} onChange={scope("deny_domains")} />
+                    <Fold name={t("settings.vaultSources.filterWebsite")} says={websiteFilterWords(s().scope) || t("settingsInline.advancedWords.off")} open={!!websiteFilterWords(s().scope)} data="websites">
+                      <TokenField id="vt-sc-a" name={t("settings.vaultSources.onlyTheseWebsites")} domains placeholder={t("settings.vaultSources.anyWebsite")} value={s().scope.allow_domains} onChange={scope("allow_domains")} />
+                      <TokenField id="vt-sc-d" name={t("settings.vaultSources.neverTheseWebsites")} domains placeholder={t("settingsInline.projectPage.none")} value={s().scope.deny_domains} onChange={scope("deny_domains")} />
                     </Fold>
                   </li>
                 </LRows>
@@ -840,17 +848,17 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
 
               {/* No order of machines mends one that syncs on none of them. */}
               <Show when={s().locality === "machine_pool" && !misplacedTo(s())}>
-                <LSection name="Machines" class="vt-sec" data={{ "data-vault": "source-pool" }}>
+                <LSection find="Machines" name={t("settingsInline.updates.machines3")} class="vt-sec" data={{ "data-vault": "source-pool" }}>
                   <MachinePool source={s()} edit={edit} />
                 </LSection>
               </Show>
 
-              <LSection name="Connection" class="vt-sec" data={{ "data-vault": "source-connection" }}>
+              <LSection find="Connection" name={t("settingsInline.devices.connection")} class="vt-sec" data={{ "data-vault": "source-connection" }}>
                 <LRows class="vt-set">
-                  <LText name="Name" value={s().label} most={80} check={(v) => (v.trim() ? "" : "Required")} onSave={(v) => edit(() => ({ label: v.trim() }))} />
+                  <LText find="Name" name={t("settingsInline.devices.name")} value={s().label} most={80} check={(v) => (v.trim() ? "" : t("settings.vaultSources.required"))} onSave={(v) => edit(() => ({ label: v.trim() }))} />
                   {/* A way that unlocks on the machine (1Password's or Dashlane's desktop app) keeps no credential. */}
                   <Show when={wayHasCredential(way())}>
-                    <LRow name="Credential" value={s().has_credential ? "Sealed" : "None"} onOpen={() => setCred(true)} label="Update credential" class="vt-cred-r" />
+                    <LRow find="Credential" name={t("settings.vaultSources.credential")} value={s().has_credential ? t("settings.skills.sealed") : t("settingsInline.projectPage.none")} onOpen={() => setCred(true)} label={t("settings.vaultSources.updateCredential")} class="vt-cred-r" />
                   </Show>
                   <Show when={hasSettings()}>
                     <ProviderSettings source={s()} edit={edit} nameOf={nameOf} />
@@ -860,21 +868,21 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
 
               <Confirm
                 open={removing()}
-                title="Remove the missing logins?"
-                lead={`${s().status.item_count} logins are in Pill, and most were missing from ${info().name} at the last sync. Any still missing stop working now and are deleted after 7 days.`}
-                ok="Sync and remove"
-                safe="Keep them"
+                title={t("settings.vaultSources.removeMissingLogins")}
+                lead={t("settings.vaultSources.loginsPillMostWereMissing", { itemCount: String(s().status.item_count), name: info().name })}
+                ok={t("settings.vaultSources.syncRemove")}
+                safe={t("settings.vaultSources.keepThem")}
                 danger
                 onOk={() => (setRemoving(false), void run("both", true))}
                 onCancel={() => setRemoving(false)}
               />
 
-              <LDanger label="Disconnect" onPress={() => setDisconnecting(true)} />
+              <LDanger label={t("settingsInline.agentManagedSandboxes.disconnect2")} onPress={() => setDisconnecting(true)} />
               <Confirm
                 open={disconnecting()}
-                title={`Disconnect ${s().label}?`}
-                lead={!keepable() ? "Its logins leave the vault: their passwords were never kept here." : keepItems() ? "Its logins stay in the vault as your own." : "Its logins leave the vault with their permissions."}
-                ok="Disconnect"
+                title={t("settings.agentManaged.disconnect", { label: s().label })}
+                lead={!keepable() ? t("settings.vaultSources.loginsLeaveVaultTheirPasswords") : keepItems() ? t("settings.vaultSources.loginsStayVaultOwn") : t("settings.vaultSources.loginsLeaveVaultTheirPermissions")}
+                ok={t("settingsInline.agentManagedSandboxes.disconnect2")}
                 danger
                 busy={delBusy()}
                 why={delWhy()}
@@ -884,7 +892,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 <Show when={keepable()}>
                   <div class="us-row vt-set-r vt-keep">
                     <span class="vt-set-n" id="vt-keep-n">
-                      Keep its logins in the vault
+                      {t("settings.vaultSources.keepLoginsVault")}
                     </span>
                     <SwitchIn id="vt-keep-n" checked={keepItems()} onChange={setKeepItems} />
                   </div>

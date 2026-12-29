@@ -134,6 +134,7 @@ pub mod placement;
 pub mod places;
 pub mod relay;
 pub mod mobility;
+pub mod models_dev;
 pub mod sandboxes;
 pub mod secret_leases;
 pub mod sandbox_git;
@@ -155,6 +156,7 @@ pub mod reach;
 pub mod readers;
 pub mod reads;
 pub mod rewinds;
+pub(crate) mod rollback;
 pub mod secret_intake;
 pub mod vault;
 pub mod vault_store;
@@ -214,6 +216,7 @@ pub mod tools;
 pub mod transcripts;
 pub mod upkeep;
 pub mod usage;
+pub mod verifications;
 pub mod versions;
 pub mod visual_render;
 pub mod view_contracts;
@@ -332,6 +335,9 @@ pub struct Hub {
 /// The file the hub writes the address nodes dial to, for a hub started on
 /// any free port.
 pub const NODES_ADDRESS_FILE: &str = "nodes.addr";
+/// How often a hub whose nodes' address this machine does not have looks
+/// whether it has it now.
+const NODES_LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The file in the hub's folder that holds the address clients dial in on,
 /// where clients are let in.
@@ -553,12 +559,11 @@ impl Hub {
         // less than it acknowledged knows whether that is why. Its marker
         // stays on disk until the next restore: said here only within the
         // window, not on every start after it.
-        if let Some(restore) = transcripts::read_restored(&config.data) {
-            if restore.recent_at(now_ms()).is_some() {
-                eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
-            }
-            transcripts.restored(restore);
+        let restores = transcripts::read_restores(&config.data);
+        for restore in restores.iter().filter(|restore| restore.recent_at(now_ms()).is_some()) {
+            eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
         }
+        transcripts.restored_in_turn(restores.clone());
         // A newer schema's steps run here, each said on the status pipe.
         stages.enter(phase::Phase::Booting { part: "record" });
         let record = Record::open(&config.record_path(), transcripts.said()?, clock.clone(), tx.clone(), config.forced, config.registry_nudge_ms, config.lease_sweep_ms)
@@ -590,23 +595,6 @@ impl Hub {
             Err(err) => eprintln!("pill-hub: the removed hidden threads could not be read: {err}"),
         }
         stages.part("hidden_workers");
-        // The hub's tools, every schema made and compacted: pure, and the
-        // costliest part of a start's own work (HC-1E: 240-380 ms), and
-        // megabytes kept. Made from here on, off the runtime, beside the rest
-        // of the start, only where a turn runs as soon as the hub is up (one
-        // cut or let wait by a stop, or a message queued): the runner would
-        // hold every thread while its first turn made them. Else made once a
-        // thread or a call first asks.
-        let build_tools = {
-            let only = config.tools.clone();
-            let withheld = config.withheld_tools();
-            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
-        };
-        let turn_waits = !shadow
-            && (!transcripts.pending_recoveries().is_empty()
-                || !transcripts.open_turns().is_empty()
-                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
-        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         // A move's export a stop cut short on this machine (TEAR-W8-FU1 F2):
         // finished by whether this copy was demoted, before anything reads
         // the folder it goes to. Never on a shadow, whose files are never
@@ -657,6 +645,36 @@ impl Hub {
         }
 
         stages.part("move_token");
+        // What each restore of the databases undid of the record, but for one
+        // put right already: the boards and the record moved past every seq
+        // and revision given before it, and the threads that wrote since the
+        // copy told. Before anything is served or given a turn, and
+        // only once nothing refuses the start: a copy a move left is not
+        // written. Its notices wait in queues, so before those are looked at.
+        rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
+        // The record may be past the revisions lost with no event at the one
+        // it is at: nothing for the runner to take in, so no lag of its.
+        if !shadow {
+            runner_health.set_seen(record.revision());
+        }
+        stages.part("rollback");
+        // The hub's tools, every schema made and compacted: pure, and the
+        // costliest part of a start's own work (HC-1E: 240-380 ms), and
+        // megabytes kept. Made from here on, off the runtime, beside the rest
+        // of the start, only where a turn runs as soon as the hub is up (one
+        // cut or let wait by a stop, or a message queued): the runner would
+        // hold every thread while its first turn made them. Else made once a
+        // thread or a call first asks.
+        let build_tools = {
+            let only = config.tools.clone();
+            let withheld = config.withheld_tools();
+            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
+        };
+        let turn_waits = !shadow
+            && (!transcripts.pending_recoveries().is_empty()
+                || !transcripts.open_turns().is_empty()
+                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
+        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         if let Some(defaults) = &config.harnesses {
             seed_harnesses(&record, defaults).await;
         }
@@ -668,6 +686,8 @@ impl Hub {
         stages.enter(phase::Phase::Booting { part: "keys" });
         let keys = Arc::new(Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone())?);
         keys.unlocks.use_clock(clock.clone());
+        // Before anything is written there: never on a copy a move left.
+        keys.moves_with(&record);
         // Before anything is asked for the key: the gateway's feed below is.
         settle_pill_router_key(&record, &keys).await;
         move_pairings(&record, &keys).await;
@@ -732,6 +752,7 @@ impl Hub {
                     more: config.gateway_settings.clone(),
                     drain_most: gateway::DRAIN_MOST,
                     probation_most: gateway::PROBATION_MOST,
+                    port_retry: gateway::PORT_RETRY,
                 };
                 let kept = gateway::Kept::start(keeping, feed)?;
                 // `/healthz` says where its replacement after an update is
@@ -804,16 +825,19 @@ impl Hub {
             record: record.clone(),
             transcripts: transcripts.clone(),
             keys: keys.clone(),
+            #[cfg(test)]
+            start_swept: tokio::sync::watch::Sender::new(false),
             tokens: tokens.clone(),
             outbox: outbox.clone(),
             runner: tx.clone(),
             ids: ids.clone(),
             trusted: gateway::trusted_of(config.gateway_settings.as_deref()),
             trier: std::sync::OnceLock::new(),
+            models_dev: models_dev::ModelsDev::default(),
             lines: clients::Lines::default(),
             owner_steps: integrations::OwnerStepRegistry::default(),
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
-            approved_uses: vault::ApprovedUses::open(keys.clone(), clock.now())?,
+            approved_uses: Arc::new(vault::ApprovedUses::open(keys.clone(), clock.now())?),
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
             subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
@@ -824,7 +848,7 @@ impl Hub {
             pictures: pictures::Pictures::new(config.data.join("pictures")),
             wiki_assets: wiki_assets::WikiAssets::new(config.data.join("wiki_assets")),
             skill_blobs: skill_blobs::SkillBlobs::new(config.data.join("skill_blobs")),
-            sidebar_pages: sidebar_pages::SidebarPages::new(config.data.join("sidebar_pages")),
+            sidebar_pages: sidebar_pages::SidebarPages::new(config.data.join("sidebar_pages")).with_kit(&offered),
             page_actions: std::sync::OnceLock::new(),
             channels: std::sync::OnceLock::new(),
             stores: std::sync::OnceLock::new(),
@@ -867,14 +891,19 @@ impl Hub {
             view_offers: Arc::new(view_offers::ViewOffers::open(&config.data)),
             sessions: std::sync::OnceLock::new(),
             envelopes: std::sync::OnceLock::new(),
+            integration_reconciler: std::sync::OnceLock::new(),
         });
         let _ = way.me.set(Arc::downgrade(&way));
+        way.lines.offer_verifications(way.offers_feature(verifications::FEATURE));
         // The record told how the Vault password stands, as `keys.db` has
         // it, before anyone is served (VP-1): a hub that stopped between
         // the two never takes a plain yes for a locked item, nor refuses
         // one for good once the password is off.
         if !shadow {
             way.vault_lock_noted().await;
+            // When each device was last seen, kept from the first that
+            // connects.
+            way.lines.keep_seen(record.clone());
         }
         // The owner's own integration plugins added, changed or removed (no
         // record event says so): Views' leases on one let go at once (m1).
@@ -938,9 +967,14 @@ impl Hub {
             let vault_leases = way.offers_feature(integrations::vault_lease::FEATURE);
             let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
+            let locale = way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
+            let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
+            let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
+            let card_blocks = way.offers_feature(cards::blocks::FEATURE);
+            let models_search = way.offers_feature(models_dev::FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -952,10 +986,20 @@ impl Hub {
                 let catalog = if snippets { catalog } else { catalog.without_synced_snippets() };
                 // Nor of how the app looks, where no screen sets or draws it.
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
+                // Nor of the app's language, where it speaks English alone.
+                let catalog = if locale { catalog } else { catalog.without_locale() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
+                // Nor that a bundle of settings may span projects, where no screen groups one.
+                let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
+                // Nor of a login typed into an app or given to a job.
+                let catalog = if login_anywhere { catalog } else { catalog.without_login_anywhere() };
+                // Nor of cards composed of blocks, which no screen draws.
+                let catalog = if card_blocks { catalog } else { catalog.without_card_blocks() };
+                // Nor is the search of models.dev, where the hub makes none.
+                let catalog = if models_search { catalog } else { catalog.without_models_search() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }
@@ -1006,6 +1050,8 @@ impl Hub {
         let files = files::Files::new(outbox.clone(), keys.clone());
         let jobs = jobs::Jobs::new(record.clone(), outbox.clone(), transcripts.clone());
         jobs.use_shared_sandboxes(places.sandboxes.clone(), keys.clone(), &config.data);
+        jobs.use_way(&way);
+        keys.give_logins_anywhere(way.offers_feature(vault::LOGIN_ANYWHERE));
         let _ = places.jobs.set(jobs.clone());
         if let Err(err) = jobs.use_output_store(&config.job_output_path()) {
             eprintln!("pill-hub: jobs' output is kept in memory alone, lost at a restart: {err}");
@@ -1070,6 +1116,7 @@ impl Hub {
         integrations::sync_catalog_lazy(&record, || way.custom_plugins.for_agents(), &keys).await;
 
         nodes.let_join(record.clone());
+        nodes.seed_seen(&record).await;
         let _ = places.nodes.set(nodes.clone());
 
         stages.enter(phase::Phase::Booting { part: "setup" });
@@ -1077,7 +1124,7 @@ impl Hub {
         // nodes. Their model requests reach this hub's gateway, on this
         // machine, through the sandbox's link: always on loopback, wherever
         // else the gateway listens.
-        let sandbox_gateway = sandbox_gateway_of(gateway.as_ref().map(|g| (g.address(), g.tunnel_address())), config.models_address.as_deref());
+        let sandbox_gateway = sandbox_gateway_of(gateway.as_ref().map(|g| g.tunnel_status()), config.models_address.as_deref());
         let sandbox_links = sandbox_links::SandboxLinks::new(
             sandbox_links::LinksConfig::of(&config, sandbox_gateway),
             &config.data,
@@ -1092,16 +1139,34 @@ impl Hub {
             way.ids.clone(),
         )?;
         // The hub's own gateway says where it listens as it starts, and
-        // again each time it is started: a loopback listener it could not
-        // have (another program holds the port) is sent nothing, and one a
-        // gateway started again has is sent requests again, by every link.
+        // again each time it is started: until it does, and once it is gone
+        // (another program may hold the port), nothing is sent there, and
+        // one started again that has it is sent requests again, by every
+        // link.
         if let Some(kept) = &gateway {
+            sandbox_links.set_kept_gateway(kept);
             let links = Arc::downgrade(&sandbox_links);
             kept.on_tunnel_status(move |status| {
                 if let Some(links) = links.upgrade() {
                     links.set_tunnel(status);
                 }
             });
+            // Moved to another port (another program took the one it had):
+            // no Agent-Managed server's tunnel leads there any more.
+            let agent_nodes = places.agent_nodes.clone();
+            kept.on_address(move |_| agent_nodes.gateway_moved());
+            // And it is at another address for every node too, unless they
+            // reach it by one of their own: told at once.
+            if config.models_address.is_none() {
+                let (settings, outbox) = (settings.clone(), outbox.clone());
+                kept.on_address(move |address| {
+                    if settings.address(Some(format!("http://{address}"))).is_some() {
+                        for node in outbox.nodes() {
+                            settings.send(&outbox, &node);
+                        }
+                    }
+                });
+            }
         }
         // Git accounts, pull requests and the keys a CLI gives for seeding a
         // sandbox: made before any sandbox is, so none is seeded without.
@@ -1291,8 +1356,14 @@ impl Hub {
         nodes.serve_mcp(mcp_hub.clone());
         way.set_mcp(mcp_hub.clone());
         nodes.set_lines(way.lines.clone());
+        way.lines.set_nodes(&nodes);
         files.terminals().set_lines(way.lines.clone());
         files.set_way(Arc::downgrade(&way));
+        // Before any machine is on its line: what removed profiles left on those
+        // that were away is known again.
+        if !shadow {
+            Box::pin(files.settle_used(&way)).await;
+        }
         let stale_pause = Arc::new(runner::StaleWorkPause::default());
         let runner = Runner {
             pill_router_sync,
@@ -1311,10 +1382,12 @@ impl Hub {
             asks: HashMap::new(),
             told: HashMap::new(),
             refused: HashMap::new(),
+            setups_held: HashMap::new(),
             placement_refused: HashMap::new(),
             sandbox_parked: HashMap::new(),
             fenced_refused: HashMap::new(),
             sandbox_start_refused: HashMap::new(),
+            runs_refused: HashMap::new(),
             again: HashMap::new(),
             kept,
             orders,
@@ -1496,12 +1569,36 @@ impl Hub {
         // second fails the start there, after the token is spent. Port 0
         // takes any free port, so it is bound only then. A shadow takes no
         // node: tried, and let go.
+        //
+        // An address this machine does not have now stops nothing: a
+        // tailnet's, with Tailscale signed out or up later than the hub,
+        // would else keep every screen out with the nodes. The hub starts
+        // without it and takes nodes there once it is back (below). Only in
+        // the middle of a move does it still stop the start: the move is not
+        // finished on a hub its nodes cannot reach. A hub that only has an
+        // address of its own, or a token whose move is done, is in no move.
         let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
+        let moving = {
+            let workspace = record
+                .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+                .await
+                .map_err(|err| err.to_string())?;
+            let (at, digest) = (config.address.as_deref().unwrap_or_default(), token.as_deref().map(keys::digest));
+            workspace.as_ref().is_some_and(|workspace| workspace.hub_move.is_some()) && pill_record::hub_move_refused(workspace.as_ref(), at, digest.as_deref(), clock.now()).is_none()
+        };
+        let mut nodes_missing = false;
         let nodes_port = if any_port {
             None
         } else {
-            let held = nodes::HeldPort::hold(&config.nodes).await?;
-            (!shadow).then_some(held)
+            match nodes::HeldPort::hold(&config.nodes).await {
+                Ok(held) => (!shadow).then_some(held),
+                Err(why) if why.address_missing() && !moving && config.nodes.parse::<SocketAddr>().is_ok() => {
+                    eprintln!("pill-hub: nodes on other machines cannot reach this hub yet ({why}): it starts without them, and takes them once this machine has that address");
+                    nodes_missing = true;
+                    None
+                }
+                Err(why) => return Err(why.into()),
+            }
         };
 
         // Started at the address a move was under way to, or with the
@@ -1579,6 +1676,8 @@ impl Hub {
             integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
             secret_leases::listen(&way);
+            // An unlock still waiting is shown as the kind its item is now.
+            vault_unlock::listen(&way);
             // *Keep in-app only* takes a card's live link down from the
             // answer, whether or not its agent takes it up.
             cards::listen(&way);
@@ -1641,6 +1740,10 @@ impl Hub {
         let local_link = Arc::new(front::LocalLink::default());
         let clients = match &config.clients {
             Some(listen) => {
+                // Said before any screen is back: whichever devices this
+                // hub's last run left as connected are not, until they dial.
+                way.lines.say_again().await;
+                tasks.push(tokio::spawn(way.lines.clone().say_again_as_it_thaws()));
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
                 let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()) };
                 // An app of another release than this hub's (an update that
@@ -1990,6 +2093,7 @@ impl Hub {
         if runs_here {
             if let Some(reconcile) = &reconcile {
                 nodes.set_integration_reconciler(reconcile);
+                let _ = way.integration_reconciler.set(Arc::downgrade(reconcile));
             }
         }
         // What the hub does by itself as the record changes: Git accounts,
@@ -2108,6 +2212,11 @@ impl Hub {
                 // What the owner is owed of the Vault password, from a hub
                 // that stopped before it told him.
                 syncing.vault_notices_told().await;
+                // Then what a disconnected password manager left behind, from
+                // a hub that stopped before it was done with it.
+                syncing.vault_orphans_swept().await;
+                #[cfg(test)]
+                syncing.start_swept.send_replace(true);
                 let every = vault_sync::VAULT_SYNC_TICK_EVERY;
                 let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2223,8 +2332,24 @@ impl Hub {
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
         stages.enter(phase::Phase::Binding { part: "nodes" });
+        let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
+        } else if let Some(at) = missing_at {
+            let (nodes, places, address) = (nodes.clone(), places.clone(), config.nodes.clone());
+            places.nodes_wait(Some(format!("{address}: this machine does not have the address")));
+            tasks.push(tokio::spawn(async move {
+                let hold = || nodes::HeldPort::hold(&address);
+                let waits = |why: Option<String>| {
+                    match &why {
+                        Some(why) => eprintln!("pill-hub: nodes wait for the hub's address: {why}"),
+                        None => eprintln!("pill-hub: nodes dial {address} now"),
+                    }
+                    places.nodes_wait(why);
+                };
+                nodes.listen_once_there(NODES_LOOK_AGAIN, hold, waits).await;
+            }));
+            at
         } else {
             let (node_address, listening) = match nodes_port {
                 Some(held) => nodes.listen_on(held)?,
@@ -2623,6 +2748,8 @@ impl Hub {
                 relay.settle().await;
             }
         }
+        // The machines still connected were seen until now.
+        self.nodes.stopping_seen();
         // Every file stream ticket goes, with no clients' address too: a
         // ticket never outlives the hub that made it. Nor does a download
         // link, and a download under way through the relay stops.
@@ -2956,29 +3083,68 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
     pill_proto::catalog::split_effort(name)
 }
 
-/// Antigravity's Gemini models by base name (each its own name there), and
-/// the efforts of those offered in more than one, in
-/// [`pill_proto::catalog::EFFORT_ORDER`].
-fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) -> (std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>) {
+/// Wire ids Cloud Code lists beside the slug that runs as them: never models
+/// of their own, whatever else is listed with them.
+const ANTIGRAVITY_ALIASES: &[&str] = &["gemini-pro-agent"];
+
+/// A model's name without the effort Cloud Code puts in brackets after it
+/// (`gemini-4-neon-high(high)` is `gemini-4-neon-high`), and that effort; any
+/// other name as it is.
+fn split_brackets(name: &str) -> (&str, Option<&str>) {
+    let name = name.trim();
+    match name.strip_suffix(')').and_then(|n| n.split_once('(')) {
+        Some((base, effort)) if !base.trim().is_empty() && pill_proto::catalog::effort_rank(effort).is_some() => (base.trim(), Some(effort.trim())),
+        _ => (name, None),
+    }
+}
+
+/// The base name of one of Antigravity's own agent models and the effort its
+/// name carries, by a dash or in brackets: `gemini-4-neon-high` and
+/// `gemini-4-neon-high(high)` are `gemini-4-neon` at `high`. None for what
+/// Antigravity's picker never offers: another maker's model (Claude, GPT,
+/// GPT-OSS), one that draws, speaks or embeds, an internal one (`tab_...`)
+/// and an alias ([`ANTIGRAVITY_ALIASES`]).
+pub(crate) fn antigravity_base(name: &str) -> Option<(String, Option<usize>)> {
+    let name = name.trim().to_ascii_lowercase();
+    let (slug, bracketed) = split_brackets(&name);
+    if !slug.starts_with("gemini-") || pill_proto::catalog::not_chat(slug) || slug.contains("banana") || ANTIGRAVITY_ALIASES.contains(&slug) {
+        return None;
+    }
+    let (base, dashed) = split_effort(slug);
+    // An effort alone is no model's name (`gemini-high`).
+    if !base.starts_with("gemini-") {
+        return None;
+    }
+    Some((base.to_owned(), dashed.or(bracketed).and_then(pill_proto::catalog::effort_rank)))
+}
+
+/// Antigravity's own Gemini models by base name, and the efforts of those
+/// offered in any, in [`pill_proto::catalog::EFFORT_ORDER`]: what the grant
+/// broker's account, a direct sign-in and a look at Cloud Code's list all
+/// serve. `listed` is each name with what it runs as there. No model is given
+/// an id of its own (`""`, its name): a turn names the slug for its effort
+/// (`harness_route::antigravity_slug`), never Cloud Code's wire id. What
+/// Antigravity never offers is left out ([`antigravity_base`]), as is a name
+/// that is only what another slug runs as.
+pub(crate) fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) -> (std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>) {
     use std::collections::{BTreeMap, BTreeSet};
-    let gemini: Vec<(&str, &str)> = listed.iter().map(|(name, there)| (name.trim(), there.trim())).filter(|(name, _)| name.starts_with("gemini-")).collect();
     // A name another slug runs as, with no effort of its own: an alias.
-    let wire_of_another: BTreeSet<&str> = gemini
+    let wire_of_another: BTreeSet<String> = listed
         .iter()
+        .map(|(name, there)| (name.trim().to_ascii_lowercase(), split_brackets(there).0.to_ascii_lowercase()))
         .filter(|(name, there)| split_effort(name).1.is_some() && name != there)
-        .map(|(_, there)| *there)
+        .map(|(_, there)| there)
         .collect();
     let mut models = BTreeMap::new();
     let mut efforts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for (name, _) in &gemini {
-        let (base, effort) = split_effort(name);
-        if effort.is_none() && wire_of_another.contains(name) {
+    for name in listed.keys() {
+        let Some((base, effort)) = antigravity_base(name) else { continue };
+        if let Some(rank) = effort {
+            efforts.entry(base.clone()).or_default().insert(rank);
+        } else if wire_of_another.contains(&base) {
             continue;
         }
-        models.insert(base.to_owned(), base.to_owned());
-        if let Some(rank) = effort.and_then(pill_proto::catalog::effort_rank) {
-            efforts.entry(base.to_owned()).or_default().insert(rank);
-        }
+        models.insert(base, String::new());
     }
     let efforts = efforts
         .into_iter()
@@ -3243,7 +3409,7 @@ async fn move_pairings(record: &Record, keys: &Keys) {
     }
     for device in devices.iter().filter(|device| !have_devices.iter().any(|row| row.id == device.id)) {
         let actor = pill_proto::Actor::Member { member: device.member.clone() };
-        let pair = DevicePair { id: Some(device.id.clone()), name: device.name.clone(), public_key: device.public_key.clone() };
+        let pair = DevicePair { id: Some(device.id.clone()), name: device.name.clone(), public_key: device.public_key.clone(), node: None };
         apply(format!("moved:{}", device.id), actor.clone(), pill_proto::Command::DevicePair(pair)).await;
         if device.revoked {
             apply(format!("moved-revoked:{}", device.id), actor, pill_proto::Command::DeviceRevoke(OnDevice { device: device.id.clone() })).await;
@@ -3318,15 +3484,14 @@ async fn backfill_origins(record: &Record, transcripts: &Transcripts, uploads: s
 }
 
 /// Where cloud sandboxes' tunnelled model requests go: the hub's own
-/// gateway's loopback address (`managed`: where it listens, and on
-/// loopback), else, where the hub keeps none, the gateway it was told of
+/// gateway's loopback address (`managed`: [`gateway::Kept::tunnel_status`]),
+/// else, where the hub keeps none, the gateway it was told of
 /// (`PILL_HUB_MODELS_ADDRESS`) where that is on loopback or a wildcard
 /// ([`gateway_tunnel::tunnel_base`]). Err says why there is none: the
 /// sandboxes' threads then have no model access, and the hub says so.
-pub(crate) fn sandbox_gateway_of(managed: Option<(std::net::SocketAddr, Option<std::net::SocketAddr>)>, external: Option<&str>) -> Result<String, String> {
+pub(crate) fn sandbox_gateway_of(managed: Option<Result<String, String>>, external: Option<&str>) -> Result<String, String> {
     match (managed, external) {
-        (Some((_, Some(tunnel))), _) => Ok(format!("http://{tunnel}")),
-        (Some((address, None)), _) => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
+        (Some(status), _) => status,
         (None, Some(external)) => gateway_tunnel::tunnel_base(external),
         (None, None) => Err("the hub keeps no gateway for model requests and was told of none (PILL_HUB_MODELS_ADDRESS)".into()),
     }
@@ -3440,21 +3605,17 @@ mod startup_stage_tests {
 mod sandbox_gateway_tests {
     use super::sandbox_gateway_of;
 
-    fn at(text: &str) -> std::net::SocketAddr {
-        text.parse().unwrap()
-    }
-
     #[test]
     fn sandboxes_reach_the_managed_gateway_on_its_loopback_address() {
-        // Loopback, a wildcard, and one tailnet IP with its loopback listener.
-        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("0.0.0.0:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("[::]:7422"), Some(at("[::1]:7422")))), None).unwrap(), "http://[::1]:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("100.64.0.10:7422"), Some(at("127.0.0.1:7422")))), Some("http://100.64.0.10:7422")).unwrap(), "http://127.0.0.1:7422");
-        // The managed gateway wins over an address the nodes are told.
-        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:1"), Some(at("127.0.0.1:1")))), Some("http://127.0.0.1:2")).unwrap(), "http://127.0.0.1:1");
-        let why = sandbox_gateway_of(Some((at("100.64.0.10:7422"), None)), Some("http://127.0.0.1:2")).unwrap_err();
-        assert!(why.contains("100.64.0.10:7422"), "{why}");
+        // Where the managed gateway said it listens, over an address the
+        // nodes are told.
+        let up = || Some(Ok("http://127.0.0.1:7422".to_owned()));
+        assert_eq!(sandbox_gateway_of(up(), None).unwrap(), "http://127.0.0.1:7422");
+        assert_eq!(sandbox_gateway_of(up(), Some("http://127.0.0.1:2")).unwrap(), "http://127.0.0.1:7422");
+        // One that has not said it listens is sent nothing, and nor is the
+        // address the nodes are told in its stead.
+        let why = sandbox_gateway_of(Some(Err("the gateway has not said it listens".into())), Some("http://127.0.0.1:2")).unwrap_err();
+        assert!(why.contains("has not said"), "{why}");
     }
 
     #[test]
@@ -3509,14 +3670,14 @@ mod broker_tests {
     fn the_broker_serves_antigravitys_gemini_models_alone() {
         let pill_proto::Command::HubAntigravityBroker(on) = antigravity_broker_command(true) else { panic!("hub.antigravity_broker") };
         assert!(on.on);
-        let bases = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-3.1-flash-image"];
+        let bases = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro"];
         assert_eq!(on.models.keys().map(String::as_str).collect::<Vec<_>>(), {
             let mut sorted = bases.to_vec();
             sorted.sort();
             sorted
         });
         for base in bases {
-            assert_eq!(on.models[base], base, "{base} is its own name there");
+            assert_eq!(on.models[base], "", "{base} is its own name there");
         }
         let four = ["low", "medium", "high", "xhigh"];
         let three = ["low", "medium", "high"];
@@ -3527,7 +3688,7 @@ mod broker_tests {
             assert_eq!(on.efforts[base], three, "{base}");
         }
         assert_eq!(on.efforts["gemini-3.1-pro"], ["low", "high"]);
-        assert!(!on.efforts.contains_key("gemini-3.1-flash-image"), "no efforts for a model sold in none");
+        assert!(!on.models.contains_key("gemini-3.1-flash-image"), "it draws: never an agent's");
         // No effort slug, and no alias of one, is a model of its own.
         for slug in ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-helium-xhigh", "gemini-4-carbon-medium", "gemini-pro-agent", "gemini-3.1-pro-high"] {
             assert!(!on.models.contains_key(slug), "{slug}: {:?}", on.models.keys());
@@ -3536,6 +3697,53 @@ mod broker_tests {
         assert!(!on.models.keys().any(|m| m.starts_with("claude-") || m.starts_with("gpt-")), "{:?}", on.models.keys());
         let pill_proto::Command::HubAntigravityBroker(off) = antigravity_broker_command(false) else { panic!("hub.antigravity_broker") };
         assert!(!off.on && off.models.is_empty() && off.efforts.is_empty());
+    }
+
+    /// The shipped descriptor's efforts are each model's family's: a direct
+    /// sign-in's rows have them from its first moment
+    /// (`record::reduce::account::add`), before Cloud Code is asked.
+    #[test]
+    fn the_descriptors_efforts_are_each_models_familys() {
+        let descriptor = crate::providers::registry().find(pill_proto::ANTIGRAVITY_PROVIDER).unwrap();
+        let (models, efforts) = super::antigravity_base_models(&descriptor.models);
+        assert!(!models.is_empty());
+        for base in models.keys() {
+            assert_eq!(efforts.get(base).cloned().unwrap_or_default(), pill_proto::catalog::family_efforts(base), "{base}");
+        }
+    }
+
+    /// Only Antigravity's own agent models, whatever form an effort takes:
+    /// other makers', those that draw, internal ones and aliases left out.
+    #[test]
+    fn antigravitys_list_folds_efforts_and_leaves_out_what_is_not_its_own() {
+        let listed = [
+            ("Gemini-4-Neon-High", "gemini-4-neon-high(high)"),
+            ("gemini-4-neon-low(low)", ""),
+            ("gemini-4-neon-xhigh", ""),
+            ("gemini-4-neon-medium", ""),
+            ("gemini-3.7-flash-low", "gemini-3.7-flash-tiered(low)"),
+            ("gemini-3.7-flash-tiered", "gemini-3.7-flash-tiered"),
+            ("gemini-2.5-flash", "gemini-2.5-flash"),
+            ("gemini-pro-agent", "gemini-pro-agent"),
+            ("gemini-3.1-flash-image", ""),
+            ("Gemini-3-Pro-Image-high", ""),
+            ("gemini-nano-banana-3", ""),
+            ("imagen-4", ""),
+            ("tab_flash_lite_preview", ""),
+            ("claude-opus-5-5-high", ""),
+            ("gpt-oss-120b-medium", ""),
+            ("mystery-model", ""),
+            ("gemini-high", ""),
+        ]
+        .into_iter()
+        .map(|(name, there)| (name.to_owned(), there.to_owned()))
+        .collect();
+        let (models, efforts) = super::antigravity_base_models(&listed);
+        assert_eq!(models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-2.5-flash", "gemini-3.7-flash", "gemini-4-neon"]);
+        assert!(models.values().all(String::is_empty), "{models:?}");
+        assert_eq!(efforts["gemini-4-neon"], ["low", "medium", "high", "xhigh"], "each once, in order");
+        assert_eq!(efforts["gemini-3.7-flash"], ["low"]);
+        assert!(!efforts.contains_key("gemini-2.5-flash"));
     }
 
     #[test]

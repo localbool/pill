@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FEATURES_STUB, load } from "./ts.mjs";
+import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // The hub's line, stood in for: each command goes to `globalThis.__osHub(name, args)`, which answers (or waits).
-const api = await load("settings/integrations/api", {
+const HUB = {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__osHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => true;",
@@ -22,7 +23,8 @@ const api = await load("settings/integrations/api", {
   "./roster.gen": "const BUNDLED_MANIFESTS = [];",
   "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
   "./types": "const LEVELS = [];",
-});
+};
+const api = await load("settings/integrations/api", HUB);
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 const A = Array(10).fill("█▀▀▀▀▀█ ▄▄ █▀▀▀▀▀█").join("\n");
@@ -233,6 +235,14 @@ test("a second step the hub gives neither an error nor an exit code was killed, 
   const reason = async (code) => (await api.ownerStepComplete({ integration: "firebase", code })).reason;
   assert.deepEqual([await reason("killed"), await reason("unsaid"), await reason("wrong"), await reason("away")], ["it was ended by a signal", "it was ended by a signal", "", "Studio is away"]);
   assert.equal(api.killed(await reason("killed")), true);
+  // Said in the app's language, it is still known for what it is, and so is the hub's own English.
+  const catalogs = 'import { words as CN } from "./catalogs/zh-CN/index"; import { words as TW } from "./catalogs/zh-TW/index"; const wordsOf = (l, n) => ({ "zh-CN": CN, "zh-TW": TW })[l]?.[n];';
+  const [L, there] = await loadMany(["i18n/current", "settings/integrations/api"], { ...HUB, "./catalogs": catalogs });
+  for (const [locale, words] of [["zh-CN", "因收到信号而终止"], ["zh-TW", "因收到訊號而終止"]]) {
+    L.localeReadBy(() => locale);
+    const said = (await there.ownerStepComplete({ integration: "firebase", code: "killed" })).reason;
+    assert.deepEqual([said, there.killed(said), there.bareExit(said), there.killed("gh was ended by a signal"), there.killed("Studio is away")], [words, true, true, true, false], locale);
+  }
 });
 
 test("a session's short name reaches the sheet only where it reads as one", () => {
@@ -272,7 +282,7 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
     assert.equal((body.match(/waits\.begin\(\)/g) ?? []).length, 1, `${k}: armed there alone`);
   }
   assert.match(KINDS, /<a\s+class="um-int-link"\s+href=\{found\(\)\.url\}\s+target="_blank"\s+rel="noopener noreferrer"/);
-  assert.match(KINDS, /Expires in <span class="um-int-clock">/);
+  assert.match(KINDS, /<Within words=\{`Expires in \$\{clock\(left\(\)\)\}`\} draw=\{\(v\) => <span class="um-int-clock">/);
   // Step 4c: the plate's place holds "Generating QR code…" until the first QR; then "Waiting for scan…" at the foot's
   // start on the desktop and the iPad (`status`), under the copy on a phone; the copy says what to do once.
   assert.match(KINDS, /<span>Generating QR code…<\/span>/);
@@ -300,10 +310,10 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a sign-in already on the machine, and the one-shot step");
   assert.match(run, /if \(!s\.ok\) return fell\(\(\) => noEnd\(s\.reason\)\);/, "a pasted code's second step");
   assert.match(run, /const noEnd = \(r: string\) => no\(bareExit\(r\) \? "" : r, killed\(r\) \? cutOff\(\) : undefined\);/);
-  assert.match(run, /return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), more\)\);/, "the test");
+  assert.match(run, /return fell\(\(\) => no\(one\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), more\)\);/, "the test");
   // A check that never reached its server is said first, with what the server's tool said kept for Details.
-  assert.match(run, /if \(reached\) return fell\(\(\) => fail\(saidAs\(t\.reason, more \? `\$\{reached\.replace\(\/\\\.\$\/, ""\)\}\. \$\{more\}` : reached\)\)\);\n\s*return fell\(\(\) => no\(t\.reason,/, "the test, its server not reached");
-  assert.match(run, /if \(!t\.ok\) \{\n\s*const more = f\.untested\?\.\(\);\n\s*const reached = unreached\(t\.reason\);/);
+  assert.match(run, /if \(reached\) return fell\(\(\) => fail\(saidAs\(one\.reason, more \? `\$\{reached\.replace\(\/\\\.\$\/, ""\)\}\. \$\{more\}` : reached\)\)\);\n\s*return fell\(\(\) => no\(one\.reason,/, "the test, its server not reached");
+  assert.match(run, /if \(!one\.ok\) \{\n\s*const more = f\.untested\?\.\(\);\n\s*const reached = unreached\(one\.reason\);/);
   // The address is what to look at only where the way asks for one.
   assert.match(run, /const hasServer = asksForServer\(wayOf\(provider\(\)\)\.fields\);/);
   // OpenBao's token probe the same: a server not reached never blames the token.

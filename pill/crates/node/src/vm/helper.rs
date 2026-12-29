@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -26,8 +26,42 @@ pub enum Probed {
     Silent(String),
 }
 
-/// Runs `<helper> probe` and reads its one line of JSON.
-pub async fn probe(helper: &Path, clear_env: bool) -> Probed {
+/// How long a helper has to answer whether this machine can run a VM.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many looks in a row may go unanswered in that time before a machine that
+/// could run a VM is said to run none.
+const UNANSWERED: u32 = 2;
+
+/// Asks a driver's helper whether this machine can run a VM. No answer in time
+/// says nothing of that: a machine busy booting another VM is slow to start any
+/// program. So what the helper said last stands for a while. Whatever it says,
+/// and that it does not run at all, counts at once.
+#[derive(Default)]
+pub struct Asker {
+    /// How many more looks may go unanswered: none until it has said yes.
+    spare: AtomicU32,
+}
+
+impl Asker {
+    pub async fn probe(&self, helper: &Path, clear_env: bool) -> Probed {
+        let Some(probed) = ask(helper, clear_env).await else {
+            let spare = self.spare.try_update(Ordering::SeqCst, Ordering::SeqCst, |spare| spare.checked_sub(1));
+            if spare.is_err() {
+                return Probed::Silent("it did not answer".into());
+            }
+            tracing::warn!(helper = %helper.display(), "whether this machine can run a VM was not answered in time: it could when last asked, and is taken to");
+            return Probed::Said(json!({ "available": true, "reason": null, "code": null }));
+        };
+        let can = matches!(&probed, Probed::Said(said) if said["available"] == true);
+        self.spare.store(if can { UNANSWERED } else { 0 }, Ordering::SeqCst);
+        probed
+    }
+}
+
+/// Runs `<helper> probe` and reads its one line of JSON. None: it did not
+/// answer in time.
+async fn ask(helper: &Path, clear_env: bool) -> Option<Probed> {
     let mut command = Command::new(helper);
     command.arg("probe").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
@@ -37,14 +71,13 @@ pub async fn probe(helper: &Path, clear_env: bool) -> Probed {
     }
     // Started under the spawn lock, waited on outside it.
     let probed = async { crate::process::with_spawn_lock(|| command.spawn())?.wait_with_output().await };
-    match tokio::time::timeout(std::time::Duration::from_secs(10), probed).await {
-        Err(_) => Probed::Silent("it did not answer".into()),
-        Ok(Err(err)) => Probed::Silent(format!("it did not run: {err}")),
-        Ok(Ok(out)) => match serde_json::from_slice::<Value>(&out.stdout) {
+    Some(match tokio::time::timeout(ANSWERS_WITHIN, probed).await.ok()? {
+        Err(err) => Probed::Silent(format!("it did not run: {err}")),
+        Ok(out) => match serde_json::from_slice::<Value>(&out.stdout) {
             Ok(said) => Probed::Said(said),
             Err(_) => Probed::Silent(format!("it said nothing readable ({}; {})", out.status, String::from_utf8_lossy(&out.stdout).trim())),
         },
-    }
+    })
 }
 
 /// One helper process.

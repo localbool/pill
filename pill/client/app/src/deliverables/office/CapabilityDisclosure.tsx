@@ -7,6 +7,8 @@ import { For, Show } from "solid-js";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { Ic } from "../../ui";
 import type { DisclosureItem } from "./officeOps";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export interface CapabilityDisclosureProps {
   items: readonly DisclosureItem[];
@@ -16,8 +18,8 @@ export interface CapabilityDisclosureProps {
 
 /** The disclosure's words: its name, its tip and the head of its list. */
 export function disclosureLabel(items: readonly DisclosureItem[], readOnlyWhy?: string | null): string | null {
-  if (readOnlyWhy) return "View only";
-  return items.length ? "Some parts view only" : null;
+  if (readOnlyWhy) return t("deliverables.grid.viewOnly");
+  return items.length ? t("deliverables.office.somePartsViewOnly") : null;
 }
 
 export function CapabilityDisclosure(props: CapabilityDisclosureProps) {
@@ -27,18 +29,18 @@ export function CapabilityDisclosure(props: CapabilityDisclosureProps) {
       {(word) => (
         <Popover>
           {/* What it says is view only, for the stylesheet: the file as a whole, or some parts of it. Its words may change. */}
-          <PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" data-cap-scope={props.readOnlyWhy ? "whole" : "partial"} aria-label={`${word()}: what can be edited`} title={word()}>
+          <PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" data-cap-scope={props.readOnlyWhy ? "whole" : "partial"} aria-label={t("deliverables.office.canEditWhat", { word: word() })} title={word()}>
             <Ic i="i-eye" />
             {/* A finger gets no tip: on a phone the words stand beside the glyph (office.css). */}
             <span class="dlv-cap-word">{word()}</span>
           </PopoverTrigger>
-          <PopoverContent class="upop u-on-float dlv-cap-pop" side="bottom" align="end" sideOffset={6} collisionPadding={8} aria-label="What can be edited">
+          <PopoverContent class="upop u-on-float dlv-cap-pop" side="bottom" align="end" sideOffset={6} collisionPadding={8} aria-label={t("deliverables.office.whatCanBeEdited")}>
             <p class="dlv-cap-head">{word()}</p>
             <Show when={props.readOnlyWhy}>
               <p class="dlv-cap-lead">{props.readOnlyWhy}</p>
             </Show>
             <Show when={props.items.length > 0}>
-              <p class="dlv-cap-lead">{props.readOnlyWhy ? "It also holds:" : "Text, cells and slides edit here. These are kept exactly as they are:"}</p>
+              <p class="dlv-cap-lead">{props.readOnlyWhy ? t("deliverables.office.itAlsoHolds") : t("deliverables.office.keptAsIs")}</p>
               <ul class="dlv-cap-list">
                 <For each={props.items}>
                   {(item) => (

@@ -29,6 +29,10 @@ import { deleteTheme, discardDraft, duplicateTheme, saveTheme, syncedLive, theme
 import { Preview } from "./Preview";
 import { ColorWell, HexField } from "./parts";
 import { ExportSheet } from "./ThemeFiles";
+import { notFound } from "../shared";
+import "../../i18n/catalogs/en/appearance";
+import "../../i18n/catalogs/en/fleet";
+import { t } from "../../i18n/t";
 
 /** A path under Appearance as the theme it is about: `NEW`, what may be a theme's id, or null for one that names nothing. */
 export function keyOf(path: readonly string[]): string | null {
@@ -62,10 +66,10 @@ export function themeAt(key: string): ThemeDraft | null {
   return draftOf(key) ?? savedOf(key) ?? last();
 }
 /** The builder's title: the theme's name as it is typed, or "Not found". */
-export const builderTitle = (key: string): string => themeAt(key)?.name ?? "Not found";
+export const builderTitle = (key: string): string => themeAt(key)?.name ?? notFound();
 export const DraftChip = (props: { of: string }): JSX.Element => (
   <Show when={draftOf(props.of)}>
-    <span class="u-chip ap-draft">Draft</span>
+    <span class="u-chip ap-draft">{t("appearance.builder.draft")}</span>
   </Show>
 );
 
@@ -126,11 +130,11 @@ export function BuilderTools(props: { of: string; leave: () => void; open: (key:
     props.leave();
   };
   const items = (): MenuLine[] => [
-    ...(tight() && draft() ? [{ value: "discard", label: "Discard", icon: "i-undo" }] : []),
-    ...(tight() && low() && can() ? [{ value: "as-is", label: "Save anyway", icon: "i-save" }] : []),
-    ...(isNew() ? [] : [{ value: "duplicate", label: "Duplicate", icon: "i-copy", disabled: themesFull() || !syncedLive() }]),
-    { value: "export", label: "Export", icon: "i-dl" },
-    ...(isNew() ? [] : (["-", { value: "delete", label: "Delete", danger: true, disabled: !syncedLive() }] as MenuLine[])),
+    ...(tight() && draft() ? [{ value: "discard", label: t("appearance.builder.discard"), icon: "i-undo" }] : []),
+    ...(tight() && low() && can() ? [{ value: "as-is", label: t("appearance.builder.saveAnyway"), icon: "i-save" }] : []),
+    ...(isNew() ? [] : [{ value: "duplicate", label: t("appearance.builder.duplicate"), icon: "i-copy", disabled: themesFull() || !syncedLive() }]),
+    { value: "export", label: t("appearance.builder.export"), icon: "i-dl" },
+    ...(isNew() ? [] : (["-", { value: "delete", label: t("appearance.builder.delete"), danger: true, disabled: !syncedLive() }] as MenuLine[])),
   ];
   const act = (v: string) => {
     if (v === "discard") discard();
@@ -141,19 +145,19 @@ export function BuilderTools(props: { of: string; leave: () => void; open: (key:
   };
   return (
     <Show when={now()}>
-      <Menu label="More" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={act} align="end" />
+      <Menu label={t("appearance.builder.more")} trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={act} align="end" />
       <Show when={!tight() && draft()}>
         <Btn kind="quiet" onClick={discard}>
-          Discard
+          {t("appearance.builder.discard")}
         </Btn>
       </Show>
       <Show when={!tight() && low()}>
         <Btn kind="quiet" disabled={!can()} onClick={() => save(false)}>
-          Save anyway
+          {t("appearance.builder.saveAnyway")}
         </Btn>
       </Show>
       <Btn kind="pri" disabled={!can()} onClick={() => save(low())}>
-        {low() ? "Fix and save" : "Save"}
+        {low() ? t("appearance.builder.fixSave") : t("appearance.builder.save")}
       </Btn>
       <ExportSheet theme={out()} onClose={() => setOut(null)} />
     </Show>
@@ -162,19 +166,20 @@ export function BuilderTools(props: { of: string; leave: () => void; open: (key:
 
 /** How a color reads: the lowest of its pairs. A press lists them all. */
 function ContrastChip(props: { name: string; chip: Chip }): JSX.Element {
-  const words = () => [props.chip.level, props.chip.ratio ? `${props.chip.ratio}:1` : ""].filter(Boolean).join(" ");
+  const level = () => (props.chip.level === "Low" ? t("appearance.builder.levelLow") : props.chip.level === "Flat" ? t("appearance.builder.levelFlat") : props.chip.level);
+  const words = () => [level(), props.chip.ratio ? `${props.chip.ratio}:1` : ""].filter(Boolean).join(" ");
   return (
-    <Show when={props.chip.pairs.length} fallback={<span class="ap-chip" data-level={props.chip.level}>{props.chip.level}</span>}>
+    <Show when={props.chip.pairs.length} fallback={<span class="ap-chip" data-level={props.chip.level}>{level()}</span>}>
       <Popover>
-        <PopoverTrigger class="ap-chip" data-level={props.chip.level} aria-label={`${props.name} contrast, ${words()}`}>
-          <b>{props.chip.level}</b> {props.chip.ratio}:1
+        <PopoverTrigger class="ap-chip" data-level={props.chip.level} aria-label={t("appearance.builder.contrast", { name: props.name, words: words() })}>
+          <b>{level()}</b> {props.chip.ratio}:1
         </PopoverTrigger>
-        <PopoverContent class="u-menu u-kit u-on-float ap-pop ap-pop-pairs" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={`${props.name} contrast`}>
+        <PopoverContent class="u-menu u-kit u-on-float ap-pop ap-pop-pairs" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={t("appearance.builder.contrast2", { name: props.name })}>
           <dl>
             <For each={props.chip.pairs}>
               {(p) => (
                 <div data-low={p.low ? "" : undefined}>
-                  <dt>{`on ${p.on}`}</dt>
+                  <dt>{t("appearance.builder.on", { on: p.on })}</dt>
                   <dd>{p.ratio}</dd>
                 </div>
               )}
@@ -203,34 +208,34 @@ function ColorRow(props: { row: ThemeRow; onColor: (c: Hex) => void; onAuto: () 
             <Show
               when={r().auto}
               fallback={
-                <button type="button" class="ap-chip ap-auto" aria-label={`Back to auto, ${r().name}`} title="Back to auto" onClick={(e) => back(e)}>
+                <button type="button" class="ap-chip ap-auto" aria-label={t("appearance.builder.backAuto", { name: r().name })} title={t("appearance.builder.backAuto2")} onClick={(e) => back(e)}>
                   <Ic i="i-undo" class="u-ic" />
-                  Auto
+                  {t("appearance.builder.auto")}
                 </button>
               }
             >
               <span class="ap-chip" data-level="Auto">
-                Auto
+                {t("appearance.builder.auto")}
               </span>
             </Show>
           </Show>
           <Show when={r().chip}>{(c) => <ContrastChip name={r().name} chip={c()} />}</Show>
           <Show when={r().chip?.level === "Low"}>
-            <Btn class="ap-fix" aria-label={`Fix ${r().name}`} onClick={() => props.onFix()}>
-              Fix
+            <Btn class="ap-fix" aria-label={t("appearance.builder.fix", { name: r().name })} onClick={() => props.onFix()}>
+              {t("appearance.builder.fix2")}
             </Btn>
           </Show>
         </span>
         <span class="ap-color-e">
-          <HexField label={`${r().name} hex`} value={r().color} muted={r().auto} onPick={(c) => props.onColor(c)} />
-          <ColorWell label={`${r().name} color`} value={r().color} onDrag={(c) => props.onColor(c)} />
+          <HexField label={t("appearance.builder.hex", { name: r().name })} value={r().color} muted={r().auto} onPick={(c) => props.onColor(c)} />
+          <ColorWell label={t("appearance.builder.color", { name: r().name })} value={r().color} onDrag={(c) => props.onColor(c)} />
         </span>
       </div>
     </li>
   );
 }
 
-const PRESETS = PALETTES.map((p) => ({ value: p.id, name: p.name }));
+const PRESETS = () => PALETTES.map((p) => ({ value: p.id, name: p.name }));
 
 export function Builder(props: { of: string }): JSX.Element {
   const [shade, setShade] = createSignal<Shade>(mode() === "ink" ? "dark" : "light");
@@ -254,10 +259,10 @@ export function Builder(props: { of: string }): JSX.Element {
   };
   const latest = (): ThemeDraft => draftNow(props.of) ?? now();
   /** A change of many colors at once, or one the member did not pick, with the way back. */
-  const undoable = (t: ThemeDraft, said: string) => {
+  const undoable = (one: ThemeDraft, said: string) => {
     const was = draftNow(props.of);
-    put(t);
-    toast({ text: said, actions: [{ label: "Undo", undo: true, run: () => putDraft(props.of, was) }] });
+    put(one);
+    toast({ text: said, actions: [{ label: t("appearance.builder.undo"), undo: true, run: () => putDraft(props.of, was) }] });
   };
   const color = (token: Token, c: Hex | null) => {
     const t = latest();
@@ -271,16 +276,16 @@ export function Builder(props: { of: string }): JSX.Element {
     if (name !== latest().name) put({ ...latest(), name });
   };
   const start = (preset: string) => {
-    const t = latest();
+    const now = latest();
     // A name still the one it was given goes with the preset; one the member typed stays.
-    const given = copyName(baseOf(t).name, themesNow().map((x) => x.name));
-    const name = props.of === NEW && t.name === given ? copyName(presetOf(preset)?.name ?? "Theme", themesNow().map((x) => x.name)) : t.name;
-    undoable(startFrom(preset, name), "Colors replaced");
+    const given = copyName(baseOf(now).name, themesNow().map((x) => x.name));
+    const name = props.of === NEW && now.name === given ? copyName(presetOf(preset)?.name ?? t("appearance.appearance.theme"), themesNow().map((x) => x.name)) : now.name;
+    undoable(startFrom(preset, name), t("appearance.builder.colorsReplaced"));
   };
   const lowWords = () => {
     const [here, there] = [low()[shade()], low()[shade() === "dark" ? "light" : "dark"]];
-    if (here) return `${here} low`;
-    return there ? `${there} low in ${shade() === "dark" ? "Light" : "Dark"}` : "";
+    if (here) return t("appearance.builder.low", { here });
+    return there ? t(shade() === "dark" ? "appearance.builder.lowLight.yes" : "appearance.builder.lowLight.no", { there }) : "";
   };
   return (
     <LPage wide class="ap-page ap-build">
@@ -291,28 +296,28 @@ export function Builder(props: { of: string }): JSX.Element {
         <LRows>
           <li>
             <div class="us-row ap-name">
-              <LWords name="Name" nameId="ap-name-n" />
+              <LWords name={t("appearance.builder.name")} nameId="ap-name-n" />
               <input class="u-input" type="text" aria-labelledby="ap-name-n" value={now().name} maxlength={NAME_MOST} autocomplete="off" autocorrect="off" spellcheck="false" onChange={(e) => rename(e.currentTarget)} />
             </div>
           </li>
-          <LChoice name="Start from" value={now().base ?? ""} none="None" options={PRESETS} onChange={(v) => (start(v), true)} />
+          <LChoice find="Start from" name={t("appearance.builder.start")} value={now().base ?? ""} none={t("appearance.builder.none")} options={PRESETS()} onChange={(v) => (start(v), true)} />
         </LRows>
         <div class="ap-build-m">
-          <Seg label="Mode" value={shade()} options={[{ value: "dark", name: "Dark" }, { value: "light", name: "Light" }]} onChange={setShade} />
+          <Seg label={t("appearance.appearance.mode")} value={shade()} options={[{ value: "dark", name: t("fleet.palettes.dark") }, { value: "light", name: t("fleet.palettes.light") }]} onChange={setShade} />
           <Show when={lowWords()}>
             <span class="ap-build-l" role="status">
               {lowWords()}
             </span>
-            <Btn onClick={() => undoable(fixAll(latest()), "Contrast fixed")}>Fix all</Btn>
+            <Btn onClick={() => undoable(fixAll(latest()), t("appearance.builder.contrastFixed"))}>{t("appearance.builder.fixAll")}</Btn>
           </Show>
         </div>
         <For each={GROUPS}>
           {(g) => (
-            <LSection name={g.name}>
+            <LSection name={t(g.name)}>
               <LRows>
                 <For each={g.rows}>
                   {([token, name]) => (
-                    <ColorRow row={rows().get(token)!} onColor={(c) => color(token, c)} onAuto={() => undoable({ ...latest(), [shade()]: withColor(latest()[shade()], token, null) }, `${name} back to auto`)} onFix={() => undoable(fixRow(latest(), shade(), token), `${name} fixed`)} />
+                    <ColorRow row={rows().get(token)!} onColor={(c) => color(token, c)} onAuto={() => undoable({ ...latest(), [shade()]: withColor(latest()[shade()], token, null) }, t("appearance.builder.backAuto3", { name: t(name) }))} onFix={() => undoable(fixRow(latest(), shade(), token), t("appearance.builder.fixed", { name: t(name) }))} />
                   )}
                 </For>
               </LRows>

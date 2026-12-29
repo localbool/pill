@@ -8,9 +8,11 @@ import type { Anchor, Shape } from "../attach/format";
 import { notePlace, plainReason } from "../attach/format";
 import { send } from "../sync";
 import { isPendingNote, optimisticAddNote, optimisticDismissNote, reconcilePageNote, rollbackPageNote } from "./pageCache";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** Said when a note added a moment ago is dismissed before the hub has it. */
-export const STILL_ADDING = "This note is still being added. Try again in a moment.";
+export const STILL_ADDING = (): string => t("asks.pn.adding");
 
 /** A note as the screens draw it: its number on the page, where it is, what it says and how it stands. */
 export type Shown = { id: string; n: number; anchor: Anchor | null; text: string; kind: string; version: number; state: "open" | "addressed" | "dismissed"; how: string; fixedIn?: number; title?: string };
@@ -52,7 +54,7 @@ function titleOf(raw: string): { title?: string } {
 }
 
 /** A shape's name, as its mark reads. */
-export const SHAPE_NAME: Record<Shape["shape"], string> = { pin: "Pin", box: "Box", circle: "Circle", path: "Drawing" };
+export const SHAPE_NAME: Record<Shape["shape"], string> = { get pin() { return t("asks.pn.pin"); }, get box() { return t("asks.pn.box"); }, get circle() { return t("asks.pn.circle"); }, get path() { return t("asks.pn.drawing"); } };
 
 /** A box over all of what it is on: the whole picture, said as such. */
 export function isWhole(s: Shape): boolean {
@@ -76,29 +78,29 @@ const PICTURE_ADDRESS = /^(pill-att|pill-wiki-asset):\/\//i;
 /** Where a note is on its page, in a few words: its quote, the kind of element, a shape; the whole page for none. */
 export function placeWords(s: Pick<Shown, "anchor" | "kind"> & { title?: string }): string {
   const a = s.anchor;
-  if (!a) return s.kind === "draw" ? "Drawing" : s.kind === "highlight" ? "Highlight" : "Whole deliverable";
+  if (!a) return s.kind === "draw" ? t("asks.pn.drawing") : s.kind === "highlight" ? t("asks.pn.highlight") : t("asks.pn.whole");
   if (a.on === "element") {
     const q = (a.quote ?? "").trim();
     if (q) return `“${short(q, 48)}”`;
     const tag = /^<([a-z0-9-]+)/i.exec(a.html ?? "")?.[1]?.toLowerCase();
-    return tag ? ELEMENT[tag] ?? cap(tag) : "Element";
+    return tag ? ELEMENT[tag] ?? cap(tag) : t("asks.pn.element");
   }
   // A picture in the page (one opened from it and noted in the overlay, its name kept with it): its name and where on
   // it, as tokens. A drawing on the page itself reads as it always has.
   if (a.on === "image" && (s.title || PICTURE_ADDRESS.test(a.name))) return notePlace(a, s.title);
   const shape = shapeOfAnchor(a);
-  if (shape) return isWhole(shape) ? "Whole deliverable" : SHAPE_NAME[shape.shape];
-  if (a.on === "pdf") return `Page ${a.page}`;
-  return "Whole deliverable";
+  if (shape) return isWhole(shape) ? t("asks.pn.whole") : SHAPE_NAME[shape.shape];
+  if (a.on === "pdf") return t("asks.pn.page", { n: String(a.page) });
+  return t("asks.pn.whole");
 }
 
 const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
-const ELEMENT: Record<string, string> = { p: "Paragraph", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading", li: "List item", ul: "List", ol: "List", table: "Table", tr: "Table row", td: "Table cell", th: "Table cell", img: "Picture", a: "Link", pre: "Code", code: "Code", blockquote: "Quote", div: "Block", section: "Section" };
+const ELEMENT: Record<string, string> = { get p() { return t("asks.pn.paragraph"); }, get h1() { return t("asks.pn.heading"); }, get h2() { return t("asks.pn.heading"); }, get h3() { return t("asks.pn.heading"); }, get h4() { return t("asks.pn.heading"); }, get h5() { return t("asks.pn.heading"); }, get h6() { return t("asks.pn.heading"); }, get li() { return t("asks.pn.listItem"); }, get ul() { return t("asks.pn.list"); }, get ol() { return t("asks.pn.list"); }, get table() { return t("asks.pn.table"); }, get tr() { return t("asks.pn.tableRow"); }, get td() { return t("asks.pn.tableCell"); }, get th() { return t("asks.pn.tableCell"); }, get img() { return t("asks.picture"); }, get a() { return t("asks.pn.link"); }, get pre() { return t("asks.pn.code"); }, get code() { return t("asks.pn.code"); }, get blockquote() { return t("asks.pn.quote"); }, get div() { return t("asks.pn.block"); }, get section() { return t("asks.pn.section"); } };
 
 /** How a note stands, in a few words: none while open. */
 export function standing(s: Shown): string {
-  if (s.state === "addressed") return s.fixedIn ? `Fixed in v${s.fixedIn}` : "Fixed";
-  if (s.state === "dismissed") return "Dismissed";
+  if (s.state === "addressed") return s.fixedIn ? t("asks.pn.fixedIn", { n: String(s.fixedIn) }) : t("asks.pn.fixed");
+  if (s.state === "dismissed") return t("asks.dis.dismissed");
   return "";
 }
 
@@ -111,10 +113,10 @@ export function kindFor(anchor: Anchor | null, voice: boolean): "highlight" | "d
 /** Why a note was not taken, as a person reads it. */
 function whyNoteNot(reason: unknown): string {
   const r = String(reason ?? "");
-  if (/at most \d+ open notes/i.test(r)) return "This deliverable has too many open notes. Dismiss some first.";
-  if (/in total/i.test(r)) return "This deliverable has too many notes. Ask for a new deliverable.";
-  if (/archived/i.test(r)) return "This deliverable's project is archived.";
-  return plainReason(r, "The note was not added.");
+  if (/at most \d+ open notes/i.test(r)) return t("asks.pn.tooOpen");
+  if (/in total/i.test(r)) return t("asks.pn.tooMany");
+  if (/archived/i.test(r)) return t("asks.pn.archived");
+  return plainReason(r, t("asks.pn.notAdded"));
 }
 
 /** The notes added on each page that the hub has not answered yet. */
@@ -184,11 +186,11 @@ function addNow(page: string, version: number, anchor: Anchor | null, text: stri
  */
 export function dismissPageNote(page: string, note: string): Promise<string | null> {
   // Added here a moment ago and not named by the hub yet: there is nothing it could dismiss.
-  if (isPendingNote(note)) return Promise.resolve(STILL_ADDING);
+  if (isPendingNote(note)) return Promise.resolve(STILL_ADDING());
   optimisticDismissNote(page, note);
   const refused = (reason: unknown) => {
     rollbackPageNote(page, note, "drop");
-    return plainReason(reason, "The note was not dismissed.");
+    return plainReason(reason, t("asks.pn.notDismissed"));
   };
   let sent: ReturnType<typeof send>;
   try {

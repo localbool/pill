@@ -27,6 +27,8 @@ use serde_json::{json, Value};
 use pill_sync::Read;
 use tokio::sync::oneshot;
 
+use crate::integrations::used_places::{Used, UsedPlaces};
+use crate::integrations::{Errand, LeftAlert, Planned};
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
@@ -38,7 +40,7 @@ use crate::registry::Machines;
 pub(crate) const SIGNS_IN_ON_NODES: &[&str] = &["muse"];
 /// What a sign-in or sign-out on a machine is told while the hub holds the
 /// harness's account.
-pub const HUB_HOLDS_MUSE: &str = "Muse Code is signed in at the hub. Manage it from the Account section above.";
+pub const HUB_HOLDS_MUSE: &str = "Muse is signed in at the hub. Manage it from the Account section above.";
 
 /// Whether the hub holds an account of `harness` (an id) among `accounts`:
 /// one of its provider, not leased, that names a credential, whatever its
@@ -78,8 +80,76 @@ pub enum NotSent {
 enum AskEnded {
     /// The order was never queued for it.
     NotSent,
+    /// Nor was it, for a wipe of what it reads or writes there began since it
+    /// was let go ([`Files::may_go`]): it is looked at again.
+    HeldBack,
     WentAway,
     NoAnswer,
+}
+
+impl AskEnded {
+    fn said(self) -> &'static str {
+        match self {
+            AskEnded::NotSent | AskEnded::HeldBack | AskEnded::WentAway => MACHINE_WENT_AWAY,
+            AskEnded::NoAnswer => MACHINE_DID_NOT_ANSWER,
+        }
+    }
+}
+
+/// What an order was let go on ([`Files::may_go`]): each profile it reads or
+/// writes on its node, none of them being wiped or still to be, and how many
+/// turns to wipe had been taken by then.
+struct PastWipes<'a> {
+    of: &'a [(ProfileOnNode, Planned)],
+    turns: u64,
+}
+
+/// A removed profile not wiped off its node yet ([`Files::mark_unwiped`]).
+struct Unwiped {
+    removal: u64,
+    /// Who is told of what its node says it could not delete, where another's
+    /// first use has it wiped: none where nobody is.
+    alert: Option<LeftAlert>,
+}
+
+/// Whether the record says an order may go ([`Files::may_go`]).
+enum MayGo {
+    Goes,
+    /// What it was planned for is gone: why, in words.
+    Gone(&'static str),
+    /// One gone by now used that place, and it was not wiped since.
+    Owed(Used),
+}
+
+/// Whether what a machine starts by itself, an MCP server or a trigger, may be
+/// started under a profile's slug there ([`Files::starts`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Starts {
+    /// Nothing of another's is there, and the place is noted as used.
+    Clean,
+    /// What another left there is to be wiped first, or is being: whose, where
+    /// that is not known to be to do yet.
+    Owed(Option<Used>),
+    /// It was removed, or is kept elsewhere by now.
+    Gone,
+}
+
+/// A profile's slug on a machine and that profile, or none for its
+/// connection's own use.
+pub(crate) type Starting = (ProfileOnNode, Option<IntegrationProfileId>);
+
+/// How an integration order ended without an answer.
+enum Unanswered {
+    /// It was never queued, and is given back to be looked at again
+    /// ([`AskEnded::HeldBack`]).
+    HeldBack(Box<pill_proto::integrations_exec::IntegrationOp>),
+    Failed(IntegrationCallError),
+}
+
+impl From<IntegrationCallError> for Unanswered {
+    fn from(err: IntegrationCallError) -> Unanswered {
+        Unanswered::Failed(err)
+    }
 }
 
 /// How long a node has to answer before the client is told it did not.
@@ -158,6 +228,12 @@ fn away(name: &str) -> String {
     format!("{name}{IS_AWAY}")
 }
 
+/// What a machine from before `input_files` is said to be, before a file is
+/// read for it.
+pub(crate) fn input_files_refused(name: &str) -> String {
+    format!("{name} runs a pill.dev from before integration input files: update pill.dev on that machine, then retry")
+}
+
 /// What a run asked for more output than its machine, one from before
 /// large outputs, gives back is told: before anything is sent there.
 pub(crate) fn large_output_refused(name: &str) -> String {
@@ -220,13 +296,27 @@ pub struct Files {
     waiting: Mutex<HashMap<(NodeId, String), Waiter>>,
     /// Each profile being wiped off a node now, by the node, its integration
     /// and its slug ([`Files::wipe_turn`]): it ends as its turn is dropped.
+    ///
+    /// Held as an order of a profile's is queued ([`Files::still_past`]), so
+    /// always taken first: then `unwiped`, then the outbox's own, never the
+    /// other way round, and none across an await.
     wiping: Mutex<HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>>,
+    /// How many such turns were ever taken, of any profile: counted, and
+    /// compared, with `wiping` held.
+    wipe_turns: AtomicU64,
     /// Each removed profile whose folder and secrets its node has not said are
     /// gone, by which removal it was: a node addresses both by the slug, so a
     /// profile added since under it is kept from them until they are
     /// ([`Files::ensure_profile_clean`]). Kept while the node is away, for
-    /// they are still on it.
-    unwiped: Mutex<HashMap<ProfileOnNode, u64>>,
+    /// they are still on it, and found again as the hub starts
+    /// ([`Files::settle_used`]).
+    unwiped: Mutex<HashMap<ProfileOnNode, Unwiped>>,
+    /// Where each profile, and each connection's own use, may have left
+    /// something, kept across a restart.
+    used: UsedPlaces,
+    /// How often each profile was signed in anew, since the hub started
+    /// ([`Files::signed_in_anew`]).
+    signed_in: Mutex<HashMap<IntegrationProfileId, u64>>,
     /// The last removal's number.
     removals: AtomicU64,
     /// Jobs run on nodes, and what they print (`crate::jobs`).
@@ -383,6 +473,9 @@ pub struct Files {
     /// Which of them give back one past 8 MiB, a piece at a time
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
     integration_exec_output_file_stream: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes put files in a run's own folder before it starts
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]).
+    integration_exec_input_files: Mutex<HashMap<NodeId, bool>>,
     /// Which cloud sandboxes' links said they save files
     /// ([`pill_proto::wire::FILE_WRITE_FEATURE`]): for `output_file` alone,
     /// written in the sandbox's own folder. Kept apart from
@@ -410,6 +503,13 @@ pub struct Files {
     /// Which nodes said they start a run in the folder it names
     /// ([`pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]).
     integration_run_folder: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they write a kept secret to a file in the profile's
+    /// own home
+    /// ([`pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]).
+    integration_home_secret_files: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes run on a system where a program finds that home
+    /// ([`pill_proto::integrations_exec::keeps_home_secret_files`]).
+    integration_home_secret_system: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes run on a system that gives every profile a `HOME` of its
     /// own whatever they said ([`Files::note_system`]).
     integration_own_home: Mutex<HashMap<NodeId, bool>>,
@@ -544,7 +644,10 @@ impl Files {
             next: AtomicU64::new(1),
             waiting: Mutex::new(HashMap::new()),
             wiping: Mutex::new(HashMap::new()),
+            wipe_turns: AtomicU64::new(0),
             unwiped: Mutex::new(HashMap::new()),
+            used: UsedPlaces::default(),
+            signed_in: Mutex::new(HashMap::new()),
             removals: AtomicU64::new(0),
             jobs: std::sync::OnceLock::new(),
             way: std::sync::OnceLock::new(),
@@ -586,6 +689,7 @@ impl Files {
             integration_exec_stdin: Mutex::new(HashMap::new()),
             integration_exec_output_file: Mutex::new(HashMap::new()),
             integration_exec_output_file_stream: Mutex::new(HashMap::new()),
+            integration_exec_input_files: Mutex::new(HashMap::new()),
             sandbox_file_write: Mutex::new(HashMap::new()),
             integration_owner_step_terminal: Mutex::new(HashMap::new()),
             integration_owner_step_terminal_enter: Mutex::new(HashMap::new()),
@@ -593,6 +697,8 @@ impl Files {
             integration_secret_config_file: Mutex::new(HashMap::new()),
             integration_isolate_home: Mutex::new(HashMap::new()),
             integration_run_folder: Mutex::new(HashMap::new()),
+            integration_home_secret_files: Mutex::new(HashMap::new()),
+            integration_home_secret_system: Mutex::new(HashMap::new()),
             integration_own_home: Mutex::new(HashMap::new()),
             integration_aws_sso: Mutex::new(HashMap::new()),
             integration_telegram_auth: Mutex::new(HashMap::new()),
@@ -979,6 +1085,8 @@ impl Files {
     pub fn note_system(&self, node: &NodeId, os: &str) {
         let own = pill_proto::integrations_exec::home_is_the_profiles(os);
         self.integration_own_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), own);
+        let finds = pill_proto::integrations_exec::keeps_home_secret_files(os);
+        self.integration_home_secret_system.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), finds);
     }
 
     /// What a node said it can do, at its welcome: whether it answers the
@@ -1084,6 +1192,8 @@ impl Files {
         self.integration_exec_output_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file);
         let exec_output_file_stream = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE);
         self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file_stream);
+        let exec_input_files = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE);
+        self.integration_exec_input_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_input_files);
         // A sandbox's link saves files in its own folder for `output_file`
         // alone: never through `self.write`, which stays as it is above.
         let sandbox_saves = sandbox && features.iter().any(|feature| feature == pill_proto::wire::FILE_WRITE_FEATURE);
@@ -1100,6 +1210,8 @@ impl Files {
         self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), isolate_home);
         let run_folder = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE);
         self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), run_folder);
+        let home_secret_files = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE);
+        self.integration_home_secret_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), home_secret_files);
         let aws_sso = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE);
         self.integration_aws_sso.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), aws_sso);
         let telegram_auth = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE);
@@ -1196,6 +1308,7 @@ impl Files {
         drop_from(&self.integration_exec_stdin, node);
         drop_from(&self.integration_exec_output_file, node);
         drop_from(&self.integration_exec_output_file_stream, node);
+        drop_from(&self.integration_exec_input_files, node);
         drop_from(&self.sandbox_file_write, node);
         drop_from(&self.integration_owner_step_terminal, node);
         drop_from(&self.integration_owner_step_terminal_enter, node);
@@ -1203,6 +1316,8 @@ impl Files {
         drop_from(&self.integration_secret_config_file, node);
         drop_from(&self.integration_isolate_home, node);
         drop_from(&self.integration_run_folder, node);
+        drop_from(&self.integration_home_secret_files, node);
+        drop_from(&self.integration_home_secret_system, node);
         drop_from(&self.integration_own_home, node);
         drop_from(&self.integration_aws_sso, node);
         drop_from(&self.integration_telegram_auth, node);
@@ -1271,6 +1386,7 @@ impl Files {
             || has(&self.integration_exec_stdin, node)
             || has(&self.integration_exec_output_file, node)
             || has(&self.integration_exec_output_file_stream, node)
+            || has(&self.integration_exec_input_files, node)
             || has(&self.sandbox_file_write, node)
             || has(&self.integration_owner_step_terminal, node)
             || has(&self.integration_owner_step_terminal_enter, node)
@@ -1284,6 +1400,8 @@ impl Files {
             || has(&self.integration_secret_config_file, node)
             || has(&self.integration_isolate_home, node)
             || has(&self.integration_run_folder, node)
+            || has(&self.integration_home_secret_files, node)
+            || has(&self.integration_home_secret_system, node)
             || has(&self.integration_own_home, node)
             || has(&self.agent_reads, node)
             || has(&self.agent_writes, node)
@@ -2360,6 +2478,7 @@ impl Files {
         match self.ask(&node, id.clone(), order(id)).await? {
             NodeFrame::FolderPage(mut page) => {
                 page.node = Some(node);
+                page.withheld = false;
                 Ok(Read::Page(page))
             }
             NodeFrame::FilePiece(mut piece) => {
@@ -2592,6 +2711,9 @@ impl Files {
                 if let Some(why) = &page.error {
                     return Err(with_hint(why, page.failure.hint.as_deref()));
                 }
+                // That a key or a login was left out is the hub's to know,
+                // where it copies a folder whole ([`Files::input_list`]).
+                page.withheld = false;
                 // Held again here, for a node from before the walls.
                 if matches!(actor, Actor::Thread { .. }) {
                     Box::pin(self.wall_page(record, actor, &asked, &mut page)).await?;
@@ -3296,7 +3418,8 @@ impl Files {
     async fn reveal(&self, record: &Record, actor: &Actor, machines: &Machines, asked: NodeRevealArgs) -> Result<Value, String> {
         // Held to who may show files here as well as to the tool list: a
         // thread only when its tools hold `files_reveal` (the owner's and
-        // Home's), whichever way it calls.
+        // Home's; never a project's Hive, `tools::HIVE_EXCLUDED`), whichever
+        // way it calls.
         if let Actor::Thread { thread } = actor {
             let id = thread.clone();
             let caller = record.read(move |store| crate::tools::caller_in(store, &id)).await.map_err(|err| err.to_string())?;
@@ -3635,6 +3758,94 @@ impl Files {
         Ok((name, bytes))
     }
 
+    /// Where a file or folder `thread` names for a run (`integration_exec`'s
+    /// `input_files`) is read: where [`Files::thread_file`] would read it (a
+    /// cloud sandbox's thread in its sandbox alone), but always held to the
+    /// thread's own folders, on its machine too: never `unrestricted`.
+    pub(crate) async fn input_source(&self, record: &Record, thread: &ThreadId, from: &str, own_only: bool) -> Result<InputSource, FileError> {
+        let mut route = self.thread_route(record, thread, from, own_only).await?;
+        // The folder it works in itself, named `.`.
+        if let Some(folder) = route.path.strip_suffix("/.") {
+            route.path = folder.to_owned();
+        }
+        let sandbox = self.is_sandbox_link(&route.node);
+        Ok(InputSource { thread: thread.clone(), route, sandbox })
+    }
+
+    /// What the next order for `path` of `source` is held to, worked out
+    /// again for each: the places it may read (its folders, or under
+    /// fine-grained folder access those it is allowed), the threads whose
+    /// folders it may see, and the folder policy itself, for what is said of
+    /// a refusal.
+    async fn input_held(&self, record: &Record, source: &InputSource, path: &str, list: bool) -> Result<(Vec<String>, Vec<String>, Option<crate::folder_access::Held>), FileError> {
+        use FileError::{Machine, Said};
+        let InputSource { thread, route, .. } = source;
+        if route.own_only {
+            return Ok((route.within.clone(), vec![thread.to_string()], None));
+        }
+        let actor = Actor::Thread { thread: thread.clone() };
+        let walls = Box::pin(self.piece_walls(record, thread, path, list)).await.map_err(Machine)?;
+        // Still a machine this thread's work reaches.
+        if let Some(node) = route.walls.as_ref().and_then(|walls| walls.node.as_ref()) {
+            self.managed_read_ok(record, &actor, node).await.map_err(Machine)?;
+        }
+        let held = Box::pin(self.held_to(record, &actor, &route.node, &[path])).await.map_err(Said)?;
+        let within = held.as_ref().map_or_else(|| route.within.clone(), |held| held.roots.clone());
+        Ok((within, walls.allowed, held))
+    }
+
+    /// Asks the machine `source` is on, and says a sandbox gone meanwhile is
+    /// away: never asked of any other in its place.
+    async fn input_asked(&self, source: &InputSource, id: String, order: HubFrame) -> Result<NodeFrame, FileError> {
+        let node = &source.route.node;
+        self.ask_on_connection(node, id, order).await.map_err(|why| FileError::Machine(if source.sandbox && !self.outbox.connected(node) { SANDBOX_AWAY.to_owned() } else { why }))
+    }
+
+    /// One page of the folder `path` of `source`, itself alone: dot folders
+    /// and a build's own listed like the rest, and whether a key or a login
+    /// was left out of it ([`pill_proto::wire::FolderPage::withheld`]).
+    /// Inner `Err`: what the machine said, that it is no folder among it.
+    pub(crate) async fn input_list(&self, record: &Record, source: &InputSource, path: &str, after: Option<String>) -> Result<Result<pill_proto::wire::FolderPage, String>, FileError> {
+        let (within, allowed, held) = self.input_held(record, source, path, true).await?;
+        let id = self.order_id("files");
+        let order = ListFolder { id: id.clone(), path: path.to_owned(), within, after, limit: Some(INPUT_PAGE), unrestricted: false, allowed_threads: Some(allowed), thread: Some(source.thread.clone()), ..ListFolder::default() };
+        let mut page = match self.input_asked(source, id, HubFrame::ListFolder(order)).await? {
+            NodeFrame::FolderPage(page) => page,
+            _ => return Err(FileError::Machine("the machine answered something else".into())),
+        };
+        if let Some(why) = page.error.take() {
+            return Ok(Err(held.map_or_else(|| why.clone(), |held| held.said(path, why.clone()))));
+        }
+        source.own_folder_only(&page.path)?;
+        Ok(Ok(page))
+    }
+
+    /// At most `length` bytes of the file `path` of `source`, from `offset`,
+    /// and the whole file's size. An empty file is one like any other.
+    pub(crate) async fn input_piece(&self, record: &Record, source: &InputSource, path: &str, offset: u64, length: u64) -> Result<(u64, Vec<u8>), FileError> {
+        use FileError::Machine;
+        let (within, allowed, held) = self.input_held(record, source, path, false).await?;
+        let id = self.order_id("files");
+        let order = ReadFile { id: id.clone(), path: path.to_owned(), within, offset, length: Some(length), thread: Some(source.thread.clone()), unrestricted: false, allowed_threads: Some(allowed), ..ReadFile::default() };
+        let piece = match self.input_asked(source, id, HubFrame::ReadFile(order)).await? {
+            NodeFrame::FilePiece(piece) => piece,
+            _ => return Err(Machine("the machine answered something else".into())),
+        };
+        if let Some(why) = piece.error {
+            return Err(Machine(held.map_or_else(|| why.clone(), |held| held.said(path, why.clone()))));
+        }
+        source.own_folder_only(&piece.path)?;
+        let bytes = match (piece.text, piece.base64) {
+            (Some(text), _) => text.into_bytes(),
+            (None, Some(data)) => crate::pictures::base64_decode(&data).map_err(Machine)?,
+            (None, None) => Vec::new(),
+        };
+        if bytes.len() as u64 > length {
+            return Err(Machine("the machine gave back more than was asked of a file".into()));
+        }
+        Ok((piece.size, bytes))
+    }
+
     /// A file to be streamed a piece at a time (a download link's,
     /// `files.download_link`), read as `actor`'s own read. A thread naming
     /// no machine reads where it runs, or in its cloud sandbox, a path not
@@ -3699,7 +3910,7 @@ impl Files {
     /// of several asked at once, once another answered). It waits on
     /// through a reconnect of its node.
     pub(crate) async fn ask_within(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration) -> Result<NodeFrame, String> {
-        self.ask_waiting(node, id, order, wait, false).await
+        self.ask_waiting(node, id, &order, wait, false, None).await.map_err(|ended| ended.said().into())
     }
 
     /// As [`Files::ask`], bound to the connection it goes on: should that
@@ -3708,21 +3919,26 @@ impl Files {
     /// once its machine is back (a job's pull's pieces), never for a write
     /// or an action done once.
     pub(crate) async fn ask_on_connection(&self, node: &NodeId, id: String, order: HubFrame) -> Result<NodeFrame, String> {
-        self.ask_waiting(node, id, order, ANSWER, true).await
+        self.ask_waiting(node, id, &order, ANSWER, true, None).await.map_err(|ended| ended.said().into())
     }
 
-    /// [`Files::ask_within`], bound to its connection or not.
-    async fn ask_waiting(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration, on_connection: bool) -> Result<NodeFrame, String> {
+    /// [`Files::ask_within`], bound to its connection or not. `past`: queued
+    /// only while no wipe has begun since the order was let go on it.
+    async fn ask_waiting(&self, node: &NodeId, id: String, order: &HubFrame, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<NodeFrame, AskEnded> {
         // Bound: the connection it goes on; should that end before it is
         // answered, it hears so at once ([`Files::connection_ended`]).
-        let conn = if on_connection { Some(self.outbox.connection(node).ok_or_else(|| MACHINE_WENT_AWAY.to_owned())?) } else { None };
+        let conn = if on_connection { Some(self.outbox.connection(node).ok_or(AskEnded::NotSent)?) } else { None };
         // Bound, looked at again once it waits: one that ended between is
         // never missed.
-        let send = || !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send(node, &order);
-        self.ask_sent(node, id, wait, conn, send).await.map_err(|ended| match ended {
-            AskEnded::NotSent | AskEnded::WentAway => MACHINE_WENT_AWAY.into(),
-            AskEnded::NoAnswer => MACHINE_DID_NOT_ANSWER.into(),
-        })
+        let send = || {
+            // Written out first: a large one holds up no wipe.
+            let text = serde_json::to_string(order).map_err(|_| AskEnded::NotSent)?;
+            // Held until it is queued: no wipe's turn is taken between.
+            let _wiping = past.map(|past| self.still_past(past).ok_or(AskEnded::HeldBack)).transpose()?;
+            let sent = !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send_text(node, text);
+            sent.then_some(()).ok_or(AskEnded::NotSent)
+        };
+        self.ask_sent(node, id, wait, conn, send).await
     }
 
     /// Sends a fill on the machine's present connection, and only where the
@@ -3732,8 +3948,8 @@ impl Files {
     async fn ask_fill(&self, node: &NodeId, id: String, order: HubFrame, takes: impl FnOnce(Speaks) -> Result<(), NotSent>) -> Result<NodeFrame, FillUnanswered> {
         let (conn, speaks) = self.outbox.link(node).ok_or(FillUnanswered::NotSent(NotSent::Away))?;
         takes(speaks).map_err(FillUnanswered::NotSent)?;
-        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order)).await.map_err(|ended| match ended {
-            AskEnded::NotSent => FillUnanswered::NotSent(NotSent::Away),
+        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
+            AskEnded::NotSent | AskEnded::HeldBack => FillUnanswered::NotSent(NotSent::Away),
             AskEnded::WentAway => FillUnanswered::NoAnswer(MACHINE_WENT_AWAY),
             AskEnded::NoAnswer => FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER),
         })
@@ -3741,8 +3957,8 @@ impl Files {
 
     /// Waits for the answer to what `send` queues for `node` under `id`, on
     /// connection `conn` alone where one is given. `send` is called once,
-    /// with the answer already waited for.
-    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> bool) -> Result<NodeFrame, AskEnded> {
+    /// with the answer already waited for, and says why it queued nothing.
+    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
         /// Takes the order off the waiting list when the ask ends.
         struct Waiting<'a> {
             files: &'a Files,
@@ -3757,9 +3973,7 @@ impl Files {
         let key = (node.clone(), id);
         self.waiting().insert(key.clone(), (conn, to));
         let _waiting = Waiting { files: self, key };
-        if !send() {
-            return Err(AskEnded::NotSent);
-        }
+        send()?;
         match tokio::time::timeout(wait, answer).await {
             Ok(Ok(frame)) => Ok(frame),
             Ok(Err(_)) => Err(AskEnded::WentAway),
@@ -3855,14 +4069,16 @@ impl Files {
         }
     }
 
-    /// A vaulted login's field typed into a page on a node, origin-pinned
-    /// (VS-1, `secret.login_fill`). Its value goes to that node alone, in
-    /// memory, and is never logged here.
+    /// A vaulted login's field typed on a node (VS-1, `secret.login_fill`):
+    /// into a page, or by computer use. Its value goes to that node alone, in
+    /// memory, and is never logged here. One kept to no site of its own, or
+    /// for computer use, only to a node that knows of either.
     pub async fn vault_login_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultLoginFill) -> Result<pill_proto::wire::VaultLoginFilled, FillUnanswered> {
         let id = self.order_id("vault-login");
         order.id = id.clone();
         let framed = order.frame_host.is_some();
-        match self.ask_fill(node, id, HubFrame::VaultLoginFill(order), |speaks| takes_fill(speaks.fills_logins, framed, speaks)).await? {
+        let anywhere = order.origins.is_empty() || order.cua.is_some();
+        match self.ask_fill(node, id, HubFrame::VaultLoginFill(order), |speaks| takes_fill(if anywhere { speaks.fills_logins_anywhere } else { speaks.fills_logins }, framed, speaks)).await? {
             NodeFrame::VaultLoginFilled(filled) => Ok(filled),
             _ => Err(FillUnanswered::NoAnswer("the machine answered something else")),
         }
@@ -4138,6 +4354,25 @@ impl Files {
         self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it puts files in a
+    /// run's own folder before it starts (`input_files`)
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE`]).
+    pub fn runs_integration_exec_input_files(&self, node: &NodeId) -> bool {
+        self.integration_exec_input_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` is there and takes files for a run: why not, asked
+    /// before any of them is read.
+    pub(crate) fn takes_input_files(&self, node: &NodeId) -> Result<(), String> {
+        if !self.outbox.connected(node) {
+            return Err(away(&self.name_of(node)));
+        }
+        if !self.runs_integration_exec_input_files(node) {
+            return Err(input_files_refused(&self.name_of(node)));
+        }
+        Ok(())
+    }
+
     /// Whether `node`, a cloud sandbox's link, said at its last welcome that
     /// it saves files ([`pill_proto::wire::FILE_WRITE_FEATURE`]): where a
     /// thread in that sandbox writes its `output_file`. Never true of an
@@ -4181,8 +4416,15 @@ impl Files {
     /// or its system does so for every run ([`Files::note_system`]): an older
     /// Linux machine runs one as it always has.
     pub fn isolates_integration_home(&self, node: &NodeId) -> bool {
-        let yes = |map: &Mutex<HashMap<NodeId, bool>>| map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
-        yes(&self.integration_isolate_home) || yes(&self.integration_own_home)
+        let said = self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
+        said || self.has_own_integration_home(node)
+    }
+
+    /// Whether `node`'s system gives every run a `HOME` of the profile's own,
+    /// whatever its connection said ([`Files::note_system`]): a Linux one.
+    /// Not known is no.
+    pub fn has_own_integration_home(&self, node: &NodeId) -> bool {
+        self.integration_own_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
     /// Whether `node` said, at its last welcome, that it starts a run in the
@@ -4190,6 +4432,19 @@ impl Files {
     /// ([`pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]).
     pub fn starts_integrations_in_a_folder(&self, node: &NodeId) -> bool {
         self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` may be handed a secret its program reads from a file in
+    /// the profile's own home, or why not, in words the sheet shows: it said,
+    /// at its last welcome, that it writes one
+    /// ([`pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]),
+    /// and its system is one where the program finds it
+    /// ([`Files::note_system`]). One that is away is not judged here: it is
+    /// sent nothing, and told as away.
+    pub fn keeps_home_secret_files(&self, node: &NodeId) -> Result<(), String> {
+        let said = |map: &Mutex<HashMap<NodeId, bool>>| map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied();
+        let Some(writes) = said(&self.integration_home_secret_files) else { return Ok(()) };
+        home_secret_files_gate(writes, said(&self.integration_home_secret_system).unwrap_or(false), &self.name_of(node))
     }
 
     /// Whether `node` said, at its last welcome, that it signs a profile in
@@ -4265,7 +4520,7 @@ impl Files {
         self.wiping.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn unwiped(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, u64>> {
+    fn unwiped(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, Unwiped>> {
         self.unwiped.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -4289,6 +4544,7 @@ impl Files {
                 if !wiping.contains_key(key) {
                     let (over, until) = tokio::sync::watch::channel(());
                     wiping.insert(key.clone(), until);
+                    self.wipe_turns.fetch_add(1, Ordering::Relaxed);
                     return over;
                 }
             }
@@ -4308,25 +4564,138 @@ impl Files {
     /// A profile was removed, and what it kept on its node is not wiped yet:
     /// which removal this is. Its turn is held.
     pub(crate) fn mark_unwiped(&self, key: &ProfileOnNode) -> u64 {
+        self.mark_unwiped_telling(key, None)
+    }
+
+    /// [`Files::mark_unwiped`], with who is told of what is left of it. Kept
+    /// too, for a hub started again: one that could not be is said in the log.
+    pub(crate) fn mark_unwiped_telling(&self, key: &ProfileOnNode, alert: Option<LeftAlert>) -> u64 {
         let removal = self.removals.fetch_add(1, Ordering::Relaxed) + 1;
-        self.unwiped().insert(key.clone(), removal);
+        self.unwiped().insert(key.clone(), Unwiped { removal, alert });
+        if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) {
+            if let Err(err) = self.used.owe(&self.keys, way.clock.now(), key) {
+                eprintln!("pill-hub: that {}/{} is still to be wiped could not be kept: {err}", key.1, key.2);
+            }
+        }
         removal
+    }
+
+    /// What `used` left, which the record says is nobody's any more
+    /// ([`crate::integrations::used_places::owed`]), is still to be wiped.
+    /// Unless it was wiped since, as another found it so too: what is there by
+    /// now is the next one's own.
+    async fn mark_owed(&self, used: &Used) -> Result<(), String> {
+        let key = used.place();
+        let _turn = WipeTurn { files: self, key: key.clone(), _over: self.wipe_slot(&key).await };
+        if self.unwiped_since(&key).is_none() && self.used.has(&self.keys, used)? {
+            self.mark_unwiped(&key);
+        }
+        Ok(())
+    }
+
+    /// What a wipe of `key` left beside on its machine
+    /// ([`crate::integrations::tell_left`]).
+    pub(crate) fn tell_left(&self, key: &ProfileOnNode, alert: Option<LeftAlert>, left: &str) {
+        crate::integrations::tell_left(self.way.get().and_then(std::sync::Weak::upgrade).as_deref(), key, alert, left);
     }
 
     /// The removal whose files may still be there, if any.
     pub(crate) fn unwiped_since(&self, key: &ProfileOnNode) -> Option<u64> {
-        self.unwiped().get(key).copied()
+        self.unwiped().get(key).map(|unwiped| unwiped.removal)
     }
 
     /// The node said that `removal`'s files are gone: not so of a later one's.
-    /// Its turn is held, and what waits for it is told as that ends.
-    pub(crate) fn clear_unwiped(&self, key: &ProfileOnNode, removal: u64) -> bool {
-        let mut unwiped = self.unwiped();
-        let same = unwiped.get(key) == Some(&removal);
-        if same {
-            unwiped.remove(key);
+    /// Its turn is held, and what waits for it is told as that ends. Whether it
+    /// was that one.
+    ///
+    /// An error where that could not be kept: it is still to be wiped then, for
+    /// a hub started again would wipe what the next one signed in with.
+    pub(crate) fn clear_unwiped(&self, key: &ProfileOnNode, removal: u64) -> Result<bool, String> {
+        if self.unwiped_since(key) != Some(removal) {
+            return Ok(false);
         }
-        same
+        if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) {
+            let unkept = |err: String| format!("that it was cleared could not be kept: {err}");
+            let gone: Vec<String> = self.used.others(&self.keys, key, None).map_err(unkept)?.into_iter().map(|used| used.by).collect();
+            self.used.wiped(&self.keys, way.clock.now(), key).map_err(unkept)?;
+            crate::integrations::oauth_pkce::wiped(&way, key, &gone);
+        }
+        self.unwiped().remove(key);
+        Ok(true)
+    }
+
+    /// Each place a profile, or a connection's own use, may have left something
+    /// at. None where that could not be read, said in the log: what is known of
+    /// each by the record alone is wiped then.
+    pub(crate) fn used_places(&self) -> Vec<Used> {
+        self.used.all(&self.keys).unwrap_or_else(|err| {
+            eprintln!("pill-hub: the machines profiles were used on could not be read: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Notes places before anything is left at them. One that could not be
+    /// noted is said in the log and stops nothing: it is wiped as its profile is
+    /// removed, unless that has moved by then or the hub starts again first.
+    /// Whether they were.
+    pub(crate) fn note_used(&self, places: Vec<Used>) -> bool {
+        let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return false };
+        let noted = self.used.note(&self.keys, way.clock.now(), places);
+        if let Err(err) = &noted {
+            eprintln!("pill-hub: the machine a profile is used on could not be noted: {err}");
+        }
+        noted.is_ok()
+    }
+
+    /// Whether a place is known to have been used by that one still: no more
+    /// once it is wiped. An error where that could not be read.
+    pub(crate) fn still_used(&self, used: &Used) -> Result<bool, String> {
+        self.used.has(&self.keys, used)
+    }
+
+    /// As the hub starts, before any node is on its line: what removed profiles
+    /// left on machines that never said it was gone is still to be wiped, before
+    /// another of the same slug uses it ([`crate::integrations::used_places`]).
+    pub(crate) async fn settle_used(&self, way: &crate::way_in::WayIn) {
+        let all = self.used_places();
+        if all.is_empty() {
+            return;
+        }
+        let catalog = way.custom_plugins.for_owner();
+        let hosted: HashSet<String> = all.iter().filter(|used| catalog.get(&used.integration).is_some_and(|entry| entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp)).map(|used| used.integration.clone()).collect();
+        // Read as `all` was, just now.
+        let owing = self.used.owing(&self.keys).unwrap_or_default();
+        let known = owing.clone();
+        let found = way.record.read(move |store| crate::integrations::used_places::settled(store, &all, &known, |integration| hosted.contains(integration))).await;
+        let owed = match found {
+            Ok(found) => {
+                for by in &found.anothers {
+                    if let Err(err) = self.used.taken_over(&self.keys, way.clock.now(), by) {
+                        eprintln!("pill-hub: that {}/{} is another profile's by now could not be kept: {err}", by.integration, by.slug);
+                    }
+                }
+                found.owed
+            }
+            // Any other is looked at again as something is to go there.
+            Err(err) => {
+                eprintln!("pill-hub: what removed profiles left on machines could not be read: {err}");
+                owing.into_iter().collect()
+            }
+        };
+        for at in &owed {
+            self.mark_unwiped(at);
+        }
+    }
+
+    /// A profile was signed in anew.
+    pub(crate) fn signed_in_anew(&self, profile: &IntegrationProfileId) {
+        *self.signed_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(profile.clone()).or_default() += 1;
+    }
+
+    /// How often it was, for telling whether it was since: a check of it moves
+    /// nothing here.
+    pub(crate) fn times_signed_in(&self, profile: &IntegrationProfileId) -> u64 {
+        self.signed_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(profile).copied().unwrap_or_default()
     }
 
     /// Whether a removed profile's sign-in may still be under this slug there.
@@ -4334,8 +4703,31 @@ impl Files {
         self.wiping().contains_key(key) || self.unwiped().contains_key(key)
     }
 
-    /// Whether that is so of any profile of `integration` there: asked before
-    /// the record is read for which one.
+    /// Whether nothing is wiped, or still to be, of any of `of`. `wiping` is
+    /// this hub's own, held.
+    fn none_pending(&self, wiping: &HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>, of: &[(ProfileOnNode, Planned)]) -> bool {
+        let unwiped = self.unwiped();
+        !of.iter().any(|(key, _)| wiping.contains_key(key) || unwiped.contains_key(key))
+    }
+
+    /// How many turns to wipe were taken by now, where none of `of` is being
+    /// wiped or still to be: what an order of theirs may be let go on.
+    fn past_wipes(&self, of: &[(ProfileOnNode, Planned)]) -> Option<u64> {
+        let wiping = self.wiping();
+        self.none_pending(&wiping, of).then(|| self.wipe_turns.load(Ordering::Relaxed))
+    }
+
+    /// Whether no wipe began since an order was let go on `past`: not one
+    /// under way, nor one over by now, whose removal the record may not have
+    /// said yet as it was read. None can begin while what is given is held, so
+    /// an order queued under it is ahead of every later wipe.
+    fn still_past(&self, past: &PastWipes<'_>) -> Option<std::sync::MutexGuard<'_, HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>>> {
+        let wiping = self.wiping();
+        (self.none_pending(&wiping, past.of) && self.wipe_turns.load(Ordering::Relaxed) == past.turns).then_some(wiping)
+    }
+
+    /// Tests only: whether that is so of any profile of `integration` there.
+    #[cfg(test)]
     pub(crate) fn wipes_pending_of(&self, node: &NodeId, integration: &str) -> bool {
         let of = |key: &ProfileOnNode| key.0 == *node && key.1 == integration;
         self.wiping().keys().any(of) || self.unwiped().keys().any(of)
@@ -4346,7 +4738,7 @@ impl Files {
     /// Whether it was by this. An error where it could not be: nothing of the
     /// profile may start, for it would start signed in as the one removed.
     pub(crate) async fn ensure_profile_clean(&self, key: &ProfileOnNode) -> Result<bool, IntegrationCallError> {
-        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, PAIR_STEP_MS};
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
         self.wiped(key).await;
         if self.unwiped_since(key).is_none() {
             return Ok(false);
@@ -4355,10 +4747,17 @@ impl Files {
         let Some(removal) = self.unwiped_since(key) else { return Ok(false) };
         let (node, integration, profile) = key;
         let op = IntegrationOp::ProfileWipe { integration_id: integration.clone(), profile: profile.clone() };
-        let not_clean = |why: &str| IntegrationCallError::Other(format!("a removed profile's sign-in is still on {}, under this profile's name, and could not be cleared yet: {why}", self.name_of(node)));
-        match self.integration_asked(node, op, Duration::from_millis(PAIR_STEP_MS), false).await? {
-            IntegrationResult::ProfileWiped { .. } => {
-                self.clear_unwiped(key, removal);
+        // Of whoever had that name there: a profile, or a connection's own use.
+        let not_clean = |why: &str| IntegrationCallError::Other(format!("an earlier sign-in that was removed is still on {}, under the same name, and could not be cleared yet: {why}", self.name_of(node)));
+        match self.integration_asked(node, op, crate::integrations::WIPE_WAIT, false).await? {
+            IntegrationResult::ProfileWiped { left, .. } => {
+                // Told first: the machine says it once, so it would be lost with
+                // a wipe that could not be kept as done.
+                if let Some(left) = left {
+                    let alert = self.unwiped().get(key).and_then(|unwiped| unwiped.alert.clone());
+                    self.tell_left(key, alert, &left);
+                }
+                self.clear_unwiped(key, removal).map_err(|why| not_clean(&why))?;
                 Ok(true)
             }
             IntegrationResult::Refused { reason } => Err(not_clean(&reason)),
@@ -4366,49 +4765,181 @@ impl Files {
         }
     }
 
+    /// Whether what a machine starts by itself may be started under each of `of`
+    /// now, an MCP server or a trigger: no order of it passes
+    /// [`Files::may_go`], so it is held to the same here. Never under a slug
+    /// where what one gone by now left is still there, whether or not that is
+    /// known to be to do ([`crate::integrations::used_places`]); and each that
+    /// may is noted as used first. It waits for no wipe, and begins none
+    /// ([`Files::may_start`] does).
+    ///
+    /// One noted already, where no other is, is told from the list alone: the
+    /// record is read for the rest. An error where either does not answer.
+    pub(crate) async fn starts(&self, of: &[Starting]) -> Result<Vec<Starts>, String> {
+        let way = self.way.get().and_then(std::sync::Weak::upgrade);
+        loop {
+            // Taken since, all of it is looked at again: one removed and wiped
+            // meanwhile would be noted as using what is the next one's.
+            let turns = {
+                let _wiping = self.wiping();
+                self.wipe_turns.load(Ordering::Relaxed)
+            };
+            let (mut starts, mut asked) = (Vec::with_capacity(of.len()), Vec::new());
+            for (key, profile) in of {
+                let by = profile.as_ref().map(|profile| profile.as_str());
+                starts.push(if self.wipe_pending(key) { Starts::Owed(None) } else { Starts::Clean });
+                if way.is_none() || starts.last() != Some(&Starts::Clean) {
+                    continue;
+                }
+                let others = self.used.others(&self.keys, key, by)?;
+                let noted = match by {
+                    Some(by) => self.used.has(&self.keys, &Used::of(key, by))?,
+                    None => false,
+                };
+                if !(noted && others.is_empty()) {
+                    asked.push((starts.len() - 1, key.clone(), profile.clone(), others));
+                }
+            }
+            let Some(way) = way.as_ref().filter(|_| !asked.is_empty()) else { return Ok(starts) };
+            let looked = way.record.read(move |store| {
+                let mut looked = Vec::with_capacity(asked.len());
+                for (at, key, profile, others) in asked {
+                    let planned = match profile {
+                        Some(profile) => Planned::Profile(profile),
+                        None => store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|connection| connection.integration_id == key.1).map_or(Planned::Unconnected, |connection| Planned::Connection(connection.id)),
+                    };
+                    if !crate::integrations::profile_still_on(store, &key, &planned, Errand::Run)? {
+                        looked.push((at, Starts::Gone, None));
+                        continue;
+                    }
+                    let mut owed = None;
+                    for used in others {
+                        if crate::integrations::used_places::owed(store, &used)? {
+                            owed = Some(used);
+                            break;
+                        }
+                    }
+                    looked.push(match owed {
+                        Some(used) => (at, Starts::Owed(Some(used)), None),
+                        None => (at, Starts::Clean, planned.by().map(|by| Used::of(&key, by))),
+                    });
+                }
+                Ok(looked)
+            });
+            let looked = looked.await.map_err(|err| err.to_string())?;
+            let mut places = Vec::new();
+            for (at, found, used) in looked {
+                starts[at] = found;
+                places.extend(used.filter(|used| !self.outbox.is_sandbox_link(&used.node)));
+            }
+            // As an order's is ([`Files::may_go`]): no wipe begins meanwhile.
+            let _wiping = self.wiping();
+            if self.wipe_turns.load(Ordering::Relaxed) != turns || places.iter().any(|used| self.unwiped_since(&used.place()).is_some()) {
+                continue;
+            }
+            self.note_used(places);
+            return Ok(starts);
+        }
+    }
+
+    /// Before an MCP server or a trigger of `profile` (none: its connection's
+    /// own use) starts on its machine: what another left under its slug there
+    /// is wiped first ([`Files::ensure_profile_clean`]), and the place noted as
+    /// used ([`Files::starts`]). Whether a wipe was waited for; none where it
+    /// was removed or moved. An error where it could not be wiped, or that is
+    /// not known: it may not start.
+    pub(crate) async fn may_start(&self, key: &ProfileOnNode, profile: Option<&IntegrationProfileId>) -> Result<Option<bool>, IntegrationCallError> {
+        let of = [(key.clone(), profile.cloned())];
+        let unread = |err: String| IntegrationCallError::NotSent { why: format!("whether an earlier sign-in is still there under the same name could not be read: {err}"), transport: false };
+        let mut waited = false;
+        loop {
+            match self.starts(&of).await.map_err(unread)?.pop() {
+                Some(Starts::Owed(used)) => {
+                    if let Some(used) = used {
+                        self.mark_owed(&used).await.map_err(unread)?;
+                    }
+                    self.ensure_profile_clean(key).await?;
+                    waited = true;
+                }
+                Some(Starts::Clean) => return Ok(Some(waited)),
+                Some(Starts::Gone) | None => return Ok(None),
+            }
+        }
+    }
+
     /// Whether an order may go to its node now: `of` is each profile it reads or
-    /// writes there, with the very one it was `planned` for, or none (a
+    /// writes there, with what it was `planned` for (that very one, a
     /// connection's own use, a setup before there is one). One, but for a copy
     /// between two ([`Files::integration_for_profile_copy`]). What a removed one
     /// left there under a slug is wiped first
     /// ([`Files::ensure_profile_clean`]); then the record must hold each profile
-    /// still ([`crate::integrations::profile_still_on`]), whether or not a wipe
-    /// was pending: an order of a removed one's, sent after its wipe, would
-    /// put back what was wiped, for the next of that name to find. But for one
-    /// that only clears, locks or looks.
-    async fn may_go(&self, of: &[(ProfileOnNode, Option<IntegrationProfileId>)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
+    /// or connection still ([`crate::integrations::profile_still_on`]), whether
+    /// or not a wipe was pending: an order of a removed one's, sent after its
+    /// wipe, would put back what was wiped, for the next of that name to find,
+    /// or open a browser for a connection that is gone. But for one that only
+    /// clears, locks or looks.
+    ///
+    /// Where one gone by now used that place, and it was never wiped (its
+    /// removal did not know of it), that is wiped first too. And before anything
+    /// can be left there, the place is noted as used
+    /// ([`crate::integrations::used_places`]).
+    ///
+    /// Given is what it may go on ([`Files::past_wipes`]): held to that again as
+    /// it is queued ([`Files::still_past`]). Any error is of an order never
+    /// sent ([`IntegrationCallError::not_sent`]), a failed wipe's too.
+    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp, finishing: bool) -> Result<u64, IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
-        // A run is let go to where its profile was before it moved: its own
-        // sign-in is there still, and stops a metered session begun there.
-        let moved_too = matches!(op, IntegrationOp::Exec { .. });
+        let errand = match op {
+            IntegrationOp::Exec { .. } if finishing => Errand::Finish,
+            IntegrationOp::Exec { .. } => Errand::Run,
+            _ => Errand::Setup,
+        };
         loop {
             for (key, _) in of {
                 if self.wipe_pending(key) {
-                    self.ensure_profile_clean(key).await?;
+                    crate::reads::built_on_heap(|| self.ensure_profile_clean(key)).await.map_err(IntegrationCallError::before_sent)?;
                 }
             }
-            if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
-                let of = of.to_vec();
-                let still_on = way.record.read(move |store| {
-                    for (key, planned) in &of {
-                        if !crate::integrations::profile_still_on(store, key, planned.as_ref(), moved_too)? {
-                            return Ok(false);
+            // One removed as another was wiped: each is looked at again.
+            let Some(turns) = self.past_wipes(of) else { continue };
+            let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) else { return Ok(turns) };
+            let unread = |err: &str| IntegrationCallError::NotSent { why: unread(of, err), transport: false };
+            let mut asked = Vec::with_capacity(of.len());
+            for (key, planned) in of {
+                let others = self.used.others(&self.keys, key, planned.by()).map_err(|err| unread(&err))?;
+                asked.push((key.clone(), planned.clone(), others));
+            }
+            let looked = way.record.read(move |store| {
+                for (key, planned, others) in &asked {
+                    if !crate::integrations::profile_still_on(store, key, planned, errand)? {
+                        return Ok(MayGo::Gone(planned.gone()));
+                    }
+                    for used in others {
+                        if crate::integrations::used_places::owed(store, used)? {
+                            return Ok(MayGo::Owed(used.clone()));
                         }
                     }
-                    Ok(true)
-                });
-                match still_on.await {
-                    Ok(true) => {}
-                    Ok(false) => return Err(IntegrationCallError::Other("that profile was removed, or moved to another machine".into())),
-                    Err(err) => return Err(IntegrationCallError::Other(format!("whether that profile was removed could not be read: {err}"))),
+                }
+                Ok(MayGo::Goes)
+            });
+            match looked.await.map_err(|err| unread(&err.to_string()))? {
+                MayGo::Goes => {}
+                MayGo::Gone(why) => return Err(IntegrationCallError::NotSent { why: why.into(), transport: false }),
+                MayGo::Owed(used) => {
+                    self.mark_owed(&used).await.map_err(|err| unread(&err))?;
+                    continue;
                 }
             }
-            // One removed as the record was read, or as another was wiped:
-            // each is looked at again.
-            if !of.iter().any(|(key, _)| self.wipe_pending(key)) {
-                return Ok(());
+            // Under the same hold an order is queued: noted once its wipe is
+            // over, a place would be known as used by one that is gone.
+            let past = PastWipes { of, turns };
+            let Some(_wiping) = self.still_past(&past) else { continue };
+            if errand != Errand::Finish {
+                let places = of.iter().filter(|(key, _)| !self.outbox.is_sandbox_link(&key.0)).filter_map(|(key, planned)| Some(Used::of(key, planned.by()?))).collect();
+                self.note_used(places);
             }
+            return Ok(turns);
         }
     }
 
@@ -4419,17 +4950,24 @@ impl Files {
     /// [`Files::integration_checked`] to tell a machine away or silent from
     /// the rest.
     ///
-    /// One of a profile goes by [`Files::integration_for_profile`] instead.
+    /// One of a profile goes by [`Files::integration_planned`] instead.
     pub async fn integration(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
         self.integration_checked(node, op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
     /// [`Files::integration`] of an order that reads or writes what a profile
-    /// keeps there: `profile` is the very one it was planned for, none where it
-    /// was for none. Refused once that one is removed, whoever has its slug by
-    /// then ([`Files::may_go`]).
+    /// keeps there: `planned` is what it was planned for. Refused once that is
+    /// removed or disconnected, whoever has its slug by then
+    /// ([`Files::may_go`]).
+    pub async fn integration_planned(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_checked_planned(node, planned, op, wait).await.map_err(IntegrationCallError::into_message)
+    }
+
+    /// [`Files::integration_planned`] for a profile by its id. None is what
+    /// nothing is connected for ([`Planned::Unconnected`]), which no disconnect
+    /// refuses: a connection's own use says its connection there instead.
     pub async fn integration_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
-        self.integration_checked_for_profile(node, profile, op, wait).await.map_err(IntegrationCallError::into_message)
+        self.integration_planned(node, &profile.cloned().map_or(Planned::Unconnected, Planned::Profile), op, wait).await
     }
 
     /// [`Files::integration_for_profile`] of a copy between two profiles of one
@@ -4439,7 +4977,16 @@ impl Files {
     /// copy could read one removed profile's secret or be taken by the wipe of
     /// another.
     pub(crate) async fn integration_for_profile_copy(&self, node: &NodeId, from: &IntegrationProfileId, to: &IntegrationProfileId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
-        self.integration_of(node, Some(from), Some(to), op, wait).await.map_err(IntegrationCallError::into_message)
+        self.integration_of(node, Some(from), &Planned::Profile(to.clone()), op, wait, false).await.map_err(IntegrationCallError::into_message)
+    }
+
+    /// [`Files::integration_planned`] of a run that only ends, or asks after,
+    /// what that very profile began on `node` (a metered session, a spend
+    /// waiting on its owner): it goes there after the profile has moved to
+    /// another machine too, where its own sign-in is still. Never once the
+    /// profile is removed. Any other run goes only to the machine that keeps it.
+    pub(crate) async fn integration_finishing(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_of(node, None, planned, op, wait, true).await.map_err(IntegrationCallError::into_message)
     }
 
     /// Whether `node` is there and may be sent `op` now: what
@@ -4454,32 +5001,50 @@ impl Files {
 
     /// As [`Files::integration`], telling apart why it did not run: its
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
-    /// nothing the call itself did), or anything else (a machine from
+    /// nothing the call itself did), never sent for what it was planned for
+    /// ([`IntegrationCallError::NotSent`]), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
-        // Said by whoever plans it, or a removed profile's could not be told.
-        debug_assert!(op.profile_scope().is_none() || self.way.get().is_none(), "an order of a profile says which: `integration_for_profile`");
-        self.integration_checked_for_profile(node, None, op, wait).await
+        // Said by whoever plans it, or a removed profile's could not be told:
+        // taken as for no profile, one of `default` would go whoever has it.
+        if op.profile_scope().is_some() && self.way.get().is_some() {
+            return Err(unsaid("which profile it is for"));
+        }
+        self.integration_checked_planned(node, &Planned::Unconnected, op, wait).await
     }
 
-    /// [`Files::integration_checked`], as [`Files::integration_for_profile`].
-    pub(crate) async fn integration_checked_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// [`Files::integration_checked`], as [`Files::integration_planned`].
+    pub(crate) async fn integration_checked_planned(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, as above.
-        debug_assert!(op.copies_from().is_none() || self.way.get().is_none(), "a copy says which it is from too: `integration_for_profile_copy`");
-        self.integration_of(node, None, profile, op, wait).await
+        if op.copies_from().is_some() && self.way.get().is_some() {
+            return Err(unsaid("which profile it copies from"));
+        }
+        self.integration_of(node, None, planned, op, wait, false).await
     }
 
     /// An order past the wipe of each profile it reads or writes there, never
-    /// beside one, nor on what a removed one left ([`Files::may_go`]). No turn
-    /// is held while it runs: a removal ends it. `from`: the profile a copy
-    /// reads.
-    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
-        let on = |(integration, slug): (&str, &str), planned: Option<&IntegrationProfileId>| ((node.clone(), integration.to_owned(), slug.to_owned()), planned.cloned());
-        let of: Vec<_> = op.copies_from().map(|scope| on(scope, from)).into_iter().chain(op.profile_scope().map(|scope| on(scope, profile))).collect();
-        if !of.is_empty() {
-            Box::pin(self.may_go(&of, &op)).await?;
+    /// beside one, nor on what a removed one left ([`Files::may_go`]): one
+    /// removed between that look and the order being queued has it looked at
+    /// again, not sent. No turn is held while it runs: a removal ends it.
+    /// `from`: the profile a copy reads. `finishing`:
+    /// [`Files::integration_finishing`].
+    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, finishing: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        let on = |(integration, slug): (&str, &str), planned: Planned| ((node.clone(), integration.to_owned(), slug.to_owned()), planned);
+        let from = || from.cloned().map_or(Planned::Unconnected, Planned::Profile);
+        let of: Vec<_> = op.copies_from().map(|scope| on(scope, from())).into_iter().chain(op.profile_scope().map(|scope| on(scope, planned.clone()))).collect();
+        if of.is_empty() {
+            return self.integration_asked(node, op, wait, false).await;
         }
-        self.integration_asked(node, op, wait, false).await
+        loop {
+            let past = PastWipes { of: &of, turns: Box::pin(self.may_go(&of, &op, finishing)).await? };
+            #[cfg(test)]
+            self.outbox.paused(LET_GO).await;
+            match self.integration_queued(node, op, wait, false, Some(&past)).await {
+                Ok(answer) => return Ok(answer),
+                Err(Unanswered::Failed(err)) => return Err(err),
+                Err(Unanswered::HeldBack(held)) => op = *held,
+            }
+        }
     }
 
     /// As [`Files::integration_checked`], bound to the connection it goes on
@@ -4489,10 +5054,19 @@ impl Files {
         self.integration_asked(node, op, wait, true).await
     }
 
-    /// Either, past any wipe of its profile: a wipe itself too.
-    async fn integration_asked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// Either, of no profile's or a wipe itself: nothing holds it back.
+    async fn integration_asked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        self.integration_queued(node, op, wait, on_connection, None).await.map_err(|ended| match ended {
+            Unanswered::Failed(err) => err,
+            Unanswered::HeldBack(_) => unreachable!("only an order let go past a wipe is held back"),
+        })
+    }
+
+    /// Queues `op` and waits for its answer. `past`: given back unsent where a
+    /// wipe began since it was let go on that.
+    async fn integration_queued(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<pill_proto::integrations_exec::IntegrationResult, Unanswered> {
         if !self.outbox.connected(node) {
-            return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+            return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
         }
         // A node without Pill's own secret helper could not read an order
         // that names it: it is sent the system's, as before there was one.
@@ -4502,15 +5076,17 @@ impl Files {
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
             if !self.outbox.connected(node) {
-                return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+                return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
             }
-            return Err(IntegrationCallError::Other(why));
+            return Err(IntegrationCallError::Other(why).into());
         }
         let id = self.order_id("integration");
         let order = HubFrame::Integration(pill_proto::integrations_exec::IntegrationOrder { id: id.clone(), op });
-        match self.ask_waiting(node, id, order, wait, on_connection).await.map_err(IntegrationCallError::Transport)? {
-            NodeFrame::IntegrationAnswer(answer) => Ok(answer.result),
-            _ => Err(IntegrationCallError::Other("the machine answered something else".into())),
+        match (self.ask_waiting(node, id, &order, wait, on_connection, past).await, order) {
+            (Ok(NodeFrame::IntegrationAnswer(answer)), _) => Ok(answer.result),
+            (Ok(_), _) => Err(IntegrationCallError::Other("the machine answered something else".into()).into()),
+            (Err(AskEnded::HeldBack), HubFrame::Integration(order)) => Err(Unanswered::HeldBack(Box::new(order.op))),
+            (Err(ended), _) => Err(IntegrationCallError::Transport(ended.said().into()).into()),
         }
     }
 
@@ -4587,6 +5163,11 @@ impl Files {
         if op.needs_exec_output_file_stream_feature() && !self.streams_integration_exec_output_file(node) {
             return Err(large_output_refused(&self.name_of(node)));
         }
+        // An older node would drop a run's files without a word and run the
+        // program in an empty folder, and knows none staged for one.
+        if op.needs_exec_input_files_feature() && !self.runs_integration_exec_input_files(node) {
+            return Err(input_files_refused(&self.name_of(node)));
+        }
         // An older node would run a sign-in that opens its window only at a
         // terminal on pipes, where it fails at once.
         owner_step_terminal_gate(op, self.runs_owner_step_at_a_terminal(node), &self.name_of(node))?;
@@ -4602,10 +5183,20 @@ impl Files {
         // An older node would drop the ask without a word, and on macOS the
         // tool would read and write its owner's own home.
         isolate_home_gate(op, self.isolates_integration_home(node), &self.name_of(node))?;
+        // One that does not say it holds a browser for a call from elsewhere
+        // is never sent a call for one, however it was planned: a machine may
+        // have come back since as an older pill.dev, or on a kernel that
+        // cannot. Not known is no.
+        crate::integrations::held_browser_gate(op, || self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| way.places.nodes.get().is_some_and(|nodes| nodes.says(node, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE))), &self.name_of(node))?;
         // An older node would drop the folder without a word, and delete
         // what the tool made with its throwaway one.
         if op.needs_run_folder_feature() && !self.starts_integrations_in_a_folder(node) {
             return Err(crate::integrations::run_folder_update(&self.name_of(node)));
+        }
+        // An older node would start the program signed out, to open a
+        // sign-in of its own on that machine.
+        if op.needs_home_secret_files_feature() {
+            self.keeps_home_secret_files(node)?;
         }
         // An older node would run the CLI's own `aws sso login`, whose cache
         // is the person's `~/.aws`, and hand the program no credentials.
@@ -5669,6 +6260,34 @@ struct ThreadRoute {
     in_vm: bool,
 }
 
+/// The entries of a folder asked for at a time ([`Files::input_list`]).
+const INPUT_PAGE: u32 = 1_000;
+
+/// A file or folder a thread names for a run, on the machine it was found
+/// to be read on ([`Files::input_source`]).
+pub(crate) struct InputSource {
+    thread: ThreadId,
+    route: ThreadRoute,
+    /// On its cloud sandbox's link.
+    sandbox: bool,
+}
+
+impl InputSource {
+    /// Its path there.
+    pub(crate) fn path(&self) -> &str {
+        &self.route.path
+    }
+
+    /// Where its machine says it read, for a thread in an Isolated VM: in
+    /// that thread's own folder there alone.
+    fn own_folder_only(&self, read: &str) -> Result<(), FileError> {
+        if self.route.in_vm && !in_own_folder(read, &self.thread) {
+            return Err(FileError::Said(VM_SENDS_ITS_OWN.into()));
+        }
+        Ok(())
+    }
+}
+
 /// A file read a piece at a time as an agent's (or the member's) own read,
 /// on the machine (or cloud sandbox) it was found on ([`Files::agent_pieces`]).
 /// A piece whose machine says the file is another size than it was when
@@ -6494,6 +7113,10 @@ pub(crate) enum IntegrationCallError {
     /// Its machine was away, went away or did not answer: nothing the call
     /// itself did, and it may run once the machine is back.
     Transport(String),
+    /// The hub never sent it: what it was planned for is gone, or what a
+    /// removed profile left there could not be wiped first. `transport`: for
+    /// that wipe's machine was away, went away or did not answer.
+    NotSent { why: String, transport: bool },
     /// Anything else: a machine from before, a refusal, an unexpected
     /// answer.
     Other(String),
@@ -6503,15 +7126,52 @@ impl IntegrationCallError {
     /// Why, in words.
     pub(crate) fn into_message(self) -> String {
         match self {
-            Self::Transport(why) | Self::Other(why) => why,
+            Self::Transport(why) | Self::NotSent { why, .. } | Self::Other(why) => why,
         }
     }
 
-    /// Whether its machine was away, gone or silent.
+    /// Whether its machine was away, gone or silent: before the call was sent
+    /// ([`IntegrationCallError::not_sent`]) or after.
     pub(crate) fn is_transport(&self) -> bool {
-        matches!(self, Self::Transport(_))
+        matches!(self, Self::Transport(_) | Self::NotSent { transport: true, .. })
+    }
+
+    /// Whether the hub is known never to have sent it: it did not run, and may
+    /// be tried again.
+    pub(crate) fn not_sent(&self) -> bool {
+        matches!(self, Self::NotSent { .. })
+    }
+
+    /// What failed before a call was sent, as that call's own error.
+    fn before_sent(self) -> Self {
+        Self::NotSent { transport: self.is_transport(), why: self.into_message() }
     }
 }
+
+/// An order its caller did not say `what` of, never sent: a fault of the hub's
+/// own, and safer refused than sent on another profile's sign-in.
+fn unsaid(what: &str) -> IntegrationCallError {
+    eprintln!("pill-hub: an integration order was refused: its caller did not say {what}");
+    IntegrationCallError::NotSent { why: format!("Pill did not say {what}, so it was not sent: report this"), transport: false }
+}
+
+/// Why an order for `of` was not sent where the record could not say whether
+/// each is there still: a profile named only where one of them is one.
+fn unread(of: &[(ProfileOnNode, Planned)], err: &str) -> String {
+    let what = if of.iter().any(|(_, planned)| matches!(planned, Planned::Profile(_))) {
+        "that profile was removed"
+    } else if of.iter().any(|(_, planned)| matches!(planned, Planned::Connection(_) | Planned::Elsewhere(_))) {
+        "that integration is still connected"
+    } else {
+        "that may still be set up there"
+    };
+    format!("whether {what} could not be read: {err}")
+}
+
+/// Tests only: where an order let go ([`Files::may_go`]) stops, not queued yet
+/// ([`Outbox::pause_at`]).
+#[cfg(test)]
+pub(crate) const LET_GO: &str = "integration-let-go";
 
 /// Whether a node that holds a call from elsewhere in a Windows AppContainer
 /// may be sent `op`, or, truthfully, why not (`#54761` n2): one run to its
@@ -6639,12 +7299,33 @@ mod tests {
     use pill_proto::{ClosesOn, Command, Envelope, Millis, Output};
     use pill_record::RecordStore;
 
+    /// What the record could not say is told of what the order was for: a
+    /// profile only where there was one.
+    #[test]
+    fn what_could_not_be_read_names_a_profile_only_where_there_was_one() {
+        let on = |planned: Planned| ((pill_proto::IdGen::new().id(1), "github".to_owned(), "default".to_owned()), planned);
+        let (profile, connection) = (Planned::Profile("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()), Planned::Connection("icn_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()));
+        let elsewhere = Planned::Elsewhere("icn_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap());
+        let removed = "whether that profile was removed could not be read: disk full";
+        let connected = "whether that integration is still connected could not be read: disk full";
+        for (of, said) in [
+            (vec![profile.clone()], removed),
+            (vec![connection.clone(), profile], removed),
+            (vec![connection], connected),
+            (vec![elsewhere], connected),
+            (vec![Planned::Unconnected], "whether that may still be set up there could not be read: disk full"),
+        ] {
+            let of: Vec<_> = of.into_iter().map(on).collect();
+            assert_eq!(unread(&of, "disk full"), said);
+        }
+    }
+
     /// A fill is sent on the connection whose own node takes it, or not at
     /// all: whatever the machine's node before it did. Never sent, it says
     /// so; sent and not answered, it is never taken for one that was not.
     #[tokio::test(start_paused = true)]
     async fn a_fill_goes_only_to_the_node_that_takes_it_and_says_if_it_was_sent() {
-        use pill_proto::vault::{CardField, LoginField, VAULT_CARD_FILL_FEATURE as CARD, VAULT_FILL_FRAME_HOST_FEATURE as FRAMED, VAULT_LOGIN_FILL_FEATURE as LOGIN};
+        use pill_proto::vault::{CardField, LoginField, VAULT_CARD_FILL_FEATURE as CARD, VAULT_FILL_FRAME_HOST_FEATURE as FRAMED, VAULT_LOGIN_ANYWHERE_FEATURE as ANYWHERE, VAULT_LOGIN_FILL_FEATURE as LOGIN};
         use pill_proto::wire::{VaultCardFill, VaultCardFilled, VaultLoginFill};
         let dir = std::env::temp_dir().join(format!("pill-files-fills-{}", crate::keys::random_hex(8).unwrap()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -6658,9 +7339,14 @@ mod tests {
             async move { files.vault_card_fill(&node, order).await }
         };
         let login = |frame: Option<&str>| {
-            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: Vec::new(), allow_domains: Vec::new(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned) };
+            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: vec!["https://example.com".into()], allow_domains: Vec::new(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned), cua: None };
             let (files, node) = (files.clone(), node.clone());
             async move { files.vault_login_fill(&node, order).await }
+        };
+        let unpinned = |cua: bool| {
+            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: Vec::new(), allow_domains: Vec::new(), thread: None, target: (!cua).then(|| "T1".into()), selector: None, frame_host: None, cua: cua.then(Default::default) };
+            let (files, node) = (files.clone(), node.clone());
+            async move { files.vault_login_fill(&node, order).await.map(drop).unwrap_err() }
         };
         let not_sent = |why| Err(FillUnanswered::NotSent(why));
         assert_eq!((card(None).await, login(None).await.map(drop)), (not_sent(NotSent::Away), Err(FillUnanswered::NotSent(NotSent::Away))));
@@ -6682,6 +7368,13 @@ mod tests {
             let queued = std::iter::from_fn(|| sent.try_recv().ok()).filter(|out| matches!(out, crate::outbox::Out::Frame(_))).count();
             assert_eq!(queued, ended.iter().filter(|ended| **ended == unanswered).count(), "{features:?}: only what it takes");
             assert!(files.waiting().is_empty(), "none is waited for any more");
+        }
+        // One kept to no site, or for computer use, never goes to a node from
+        // before, which knows of neither.
+        for (conn, (features, ended)) in (5..).zip([(&[LOGIN][..], FillUnanswered::NotSent(NotSent::CannotFill)), (&[ANYWHERE][..], FillUnanswered::NotSent(NotSent::CannotFill)), (&[LOGIN, ANYWHERE][..], unanswered)]) {
+            let (line, _sent) = outbox.line();
+            outbox.put(&node, conn, line.speaking(Speaks::of(features)));
+            assert_eq!([unpinned(false).await, unpinned(true).await], [ended; 2], "{features:?}");
         }
 
         // Answered, it is as the machine says.
@@ -7533,7 +8226,7 @@ mod waiting_tests {
         let (line, _sent) = outbox.line();
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
-        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!files.reaches_integration_cidrs(&node), "one that said nothing");
         for (said, reaches) in [
             (&[EXEC, PROFILES, SANDBOX, EGRESS, CIDRS][..], true),
@@ -7578,7 +8271,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "example".into(), profile: "work".into(), program: "example".into(), proxied: true, ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..run.clone() };
         let helped = IntegrationRunSpec { exec_helpers: vec!["node".into()], ..run.clone() };
         let own = IntegrationRunSpec { proxied: false, ..hosted.clone() };
@@ -7642,7 +8335,7 @@ mod waiting_tests {
             seed_files: vec![SeedFile { path: "config/c.toml".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }],
             ..IntegrationRunSpec::default()
         };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(!files.has_integration_secret_env_helper(&node), "not known is no");
         let confines = [EXEC, PROFILES, SANDBOX, EGRESS, HELPERS];
         for (said, proxied, has) in [
@@ -7945,8 +8638,8 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()], ..IntegrationRunSpec::default() };
-        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: Some("{\"query\":\"{viewer{login}}\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default() };
-        let plain = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let piped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: Some("{\"query\":\"{viewer{login}}\"}".into()), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let plain = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned()];
         files.note_features(&node, &older, false);
@@ -8004,7 +8697,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "repos/o/r/tarball".into()], ..IntegrationRunSpec::default() };
-        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(raw.needs_exec_output_file_feature());
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned(), FILE_WRITE_FEATURE.to_owned()];
@@ -8066,7 +8759,7 @@ mod waiting_tests {
         files.note_agent_managed(&node, None);
         outbox.put(&node, 1, line);
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "user".into()], ..IntegrationRunSpec::default() };
-        let raw = |max_output_bytes: usize| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let raw = |max_output_bytes: usize| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let piece = IntegrationOp::ReadOutputPiece { token: "a".repeat(32), offset: 0, length: 1, release: false };
 
         let older = [INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_OUTPUT_FILE_FEATURE.to_owned()];
@@ -8087,6 +8780,53 @@ mod waiting_tests {
         }
         files.forget_node(&node);
         assert!(!files.streams_integration_exec_output_file(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run given files, and files staged for one or let go of, go only to a
+    /// machine that puts them in its folder (`integration_exec_input_files`):
+    /// an older one is told to update, with nothing sent.
+    #[tokio::test]
+    async fn a_run_given_files_goes_only_to_a_machine_that_takes_them() {
+        use pill_proto::integrations_exec::{ExecInputFile, IntegrationOp, IntegrationRunSpec, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE};
+        let dir = std::env::temp_dir().join(format!("pill-files-exec-input-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let row: pill_proto::Node = serde_json::from_value(serde_json::json!({ "id": node, "name": "studio", "public_key": "", "rev": pill_proto::Revision::ZERO, "created_rev": pill_proto::Revision::ZERO })).unwrap();
+        keys.mirror(&[row], &[]);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        files.note_agent_managed(&node, None);
+        assert!(files.takes_input_files(&node).unwrap_err().contains("away"));
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let run = IntegrationRunSpec { integration_id: "cloudflare".into(), profile: "default".into(), program: "cf".into(), argv: vec!["deploy".into()], ..IntegrationRunSpec::default() };
+        let exec = |input_files: Vec<ExecInputFile>, input_spool: Option<String>| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes: 1_024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files, input_spool };
+        let token = "a".repeat(32);
+        let given = [
+            exec(vec![ExecInputFile { path: "a".into(), base64: String::new() }], None),
+            exec(Vec::new(), Some(token.clone())),
+            IntegrationOp::StageInputPiece { token: None, path: "a".into(), offset: 0, base64: String::new(), last: true, sha256: Some("0".repeat(64)) },
+            IntegrationOp::ReleaseInputSpool { token },
+        ];
+        let said = "studio runs a pill.dev from before integration input files: update pill.dev on that machine, then retry";
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        assert_eq!(files.takes_input_files(&node).unwrap_err(), said);
+        for op in &given {
+            assert_eq!(files.integration(&node, op.clone(), Duration::from_secs(5)).await.expect_err("never sent to a machine from before"), said);
+        }
+        assert_eq!(files.integration_gates(&node, &exec(Vec::new(), None)), Ok(()), "one given none runs there as before");
+        assert!(sent.try_recv().is_err(), "nothing went to the machine");
+
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_INPUT_FILES_FEATURE.to_owned()], false);
+        assert_eq!(files.takes_input_files(&node), Ok(()));
+        for op in &given {
+            assert_eq!(files.integration_gates(&node, op), Ok(()));
+        }
+        files.forget_node(&node);
+        assert!(!files.runs_integration_exec_input_files(&node));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9038,6 +9778,19 @@ pub fn isolate_home_gate(op: &pill_proto::integrations_exec::IntegrationOp, isol
     Ok(())
 }
 
+/// Whether a node that writes a kept secret to a file in the profile's own
+/// home (`writes`), on a system where its program finds it (`finds`), or not,
+/// may be handed one ([`Files::keeps_home_secret_files`]).
+pub fn home_secret_files_gate(writes: bool, finds: bool, machine: &str) -> Result<(), String> {
+    if !finds {
+        return Err(format!("{machine} cannot run this integration: choose a Mac or a Linux machine for it"));
+    }
+    if !writes {
+        return Err(format!("{machine} needs a newer Pill for this integration: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_owner_step_terminal` (or not) may
 /// be sent `op`, or, for one from before (or one that cannot open a
 /// terminal), that it must be updated
@@ -9168,7 +9921,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// A sign-in already on a machine: looked for, used and canceled only on
     /// a node that said it can; one from before is told to update.
@@ -9258,9 +10011,9 @@ mod integration_gate_tests {
     #[test]
     fn a_refusal_says_whether_to_update_or_that_the_system_cannot_confine() {
         let plain = IntegrationRunSpec { integration_id: "your-browser".into(), profile: "work".into(), program: "bsk".into(), ..IntegrationRunSpec::default() };
-        let seeded = IntegrationOp::Exec { run: IntegrationRunSpec { seed_files: vec![SeedFile::default()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let proxied = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let seeded = IntegrationOp::Exec { run: IntegrationRunSpec { seed_files: vec![SeedFile::default()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let proxied = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         // Windows, or Linux without Landlock: new enough, cannot confine.
         assert!(integration_gate(&seeded, true, false, false, false, "Studio").is_ok());
         assert!(integration_gate(&bare, true, false, false, false, "Studio").is_ok());
@@ -9284,16 +10037,16 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_needs_the_sandbox_and_egress_confinement_both() {
         let run = IntegrationRunSpec { integration_id: "github".into(), profile: "work".into(), program: "gh".into(), proxied: true, allowed_hosts: vec!["api.github.com".into()], ..IntegrationRunSpec::default() };
-        let proxied = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let proxied = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let old = integration_gate(&proxied, true, true, false, false, "Studio").unwrap_err();
         assert_eq!(old, "Studio runs a pill.dev from before integrations' network egress confinement: update this machine's pill.dev, then retry");
-        let offline = IntegrationOp::Exec { run: IntegrationRunSpec { allowed_hosts: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let offline = IntegrationOp::Exec { run: IntegrationRunSpec { allowed_hosts: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&offline, true, true, false, false, "Studio").unwrap_err().contains("network egress confinement"), "an offline call too: its network is held to none");
         let unsupported = integration_gate(&proxied, true, false, false, false, "Studio").unwrap_err();
         assert!(unsupported.contains("cannot hold a call from another machine") && !unsupported.contains("update"), "{unsupported}");
         assert!(integration_gate(&proxied, true, true, true, false, "Studio").is_ok());
         // The host's own run needs neither.
-        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&local, true, false, false, false, "Studio").is_ok());
     }
 
@@ -9306,15 +10059,15 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_naming_helpers_needs_a_node_that_runs_them() {
         let run = IntegrationRunSpec { integration_id: "example-cli".into(), profile: "default".into(), program: "example-cli".into(), proxied: true, allowed_hosts: vec!["api.example.com".into()], exec_helpers: vec!["node".into()], ..IntegrationRunSpec::default() };
-        let helped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let helped = IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert_eq!(integration_gate(&helped, true, true, true, false, "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' helper programs: update this machine's pill.dev, then retry");
         assert!(integration_gate(&helped, true, true, true, true, "Studio").is_ok());
         let unsupported = integration_gate(&helped, true, false, false, false, "Studio").unwrap_err();
         assert!(unsupported.contains("cannot hold a call from another machine") && !unsupported.contains("update"), "{unsupported}");
         assert!(integration_gate(&helped, true, true, false, false, "Studio").unwrap_err().contains("network egress confinement"), "egress first");
-        let none = IntegrationOp::Exec { run: IntegrationRunSpec { exec_helpers: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let none = IntegrationOp::Exec { run: IntegrationRunSpec { exec_helpers: Vec::new(), ..run.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&none, true, true, true, false, "Studio").is_ok(), "a run naming no helper needs nothing new");
-        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(integration_gate(&local, true, false, false, false, "Studio").is_ok(), "the host's own run is not held");
     }
 
@@ -9327,7 +10080,7 @@ mod integration_gate_tests {
     fn a_call_from_elsewhere_naming_address_ranges_needs_a_node_that_reaches_them() {
         use super::egress_cidrs_gate;
         let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert_eq!(
             egress_cidrs_gate(&exec(run.clone()), false, "Studio").unwrap_err(),
             "Studio runs a pill.dev from before integrations could reach a service by its addresses: update this machine's pill.dev, then retry"
@@ -9344,7 +10097,7 @@ mod integration_gate_tests {
     #[test]
     fn a_call_from_elsewhere_naming_ports_needs_a_node_that_reaches_them() {
         use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity};
-        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let named = |proxied: bool, ports: &[u16]| exec(IntegrationRunSpec { integration_id: "emails".into(), proxied, egress_ports: ports.iter().map(|port| EgressPort { port: *port, security: EgressPortSecurity::Tls }).collect(), ..IntegrationRunSpec::default() });
         assert_eq!(egress_ports_gate(&named(true, &[993]), false, "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' declared network ports: update this machine's pill.dev, then retry");
         assert_eq!(egress_ports_gate(&named(true, &[993]), true, "Studio"), Ok(()));
@@ -9378,8 +10131,8 @@ mod integration_gate_tests {
     fn the_third_runtime_waves_parts_are_never_dropped_by_an_older_node() {
         use pill_proto::integrations_exec::{OutputRedactionRule, OwnerStep, RedactionPreset};
         let plain = IntegrationRunSpec { integration_id: "stripe-link".into(), profile: "work".into(), program: "link-cli".into(), ..IntegrationRunSpec::default() };
-        let filed = IntegrationOp::Exec { run: IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
-        let redacted = IntegrationOp::Exec { run: IntegrationRunSpec { output_redaction: Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: Vec::new() }), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let filed = IntegrationOp::Exec { run: IntegrationRunSpec { profile_files: [("LINK_AUTH_FILE".to_owned(), "link-cli/session.json".to_owned())].into(), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let redacted = IntegrationOp::Exec { run: IntegrationRunSpec { output_redaction: Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: Vec::new() }), ..plain.clone() }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let checked = IntegrationOp::Probe { run: plain.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: [("authenticated".to_owned(), serde_json::json!(true))].into() };
         let logout = IntegrationOp::OwnerStep { run: plain.clone(), step: OwnerStep::Logout, timeout_ms: 1, code: None };
         for op in [&filed, &redacted, &checked, &logout] {
@@ -9388,7 +10141,7 @@ mod integration_gate_tests {
             assert!(runtime_v3_gate(op, true, "Studio").is_ok());
         }
         let login = IntegrationOp::OwnerStep { run: plain.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None };
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for op in [&login, &bare] {
             assert!(runtime_v3_gate(op, false, "Studio").is_ok(), "{op:?} needs nothing new");
         }
@@ -9404,7 +10157,7 @@ mod integration_gate_tests {
         let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), secret_envs: vec!["CNTB_OAUTH2_PASSWORD".into()], ..IntegrationRunSpec::default() };
         let config = SecretConfigFileSpec { flag: "--config".into(), format: SecretConfigFormat::Yaml, entries: [("oauth2-password".to_owned(), SecretConfigValue::SecretEnv("CNTB_OAUTH2_PASSWORD".into()))].into() };
         let filed = IntegrationRunSpec { secret_config_file: Some(config), ..plain.clone() };
-        let exec = IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = IntegrationOp::Exec { run: filed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let probe = IntegrationOp::Probe { run: filed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() };
         let login = IntegrationOp::OwnerStep { run: filed, step: OwnerStep::Login, timeout_ms: 1, code: None };
         for op in [&exec, &probe, &login] {
@@ -9413,7 +10166,7 @@ mod integration_gate_tests {
             assert!(runtime_v3_gate(op, true, "Studio").is_ok(), "runtime_v3 alone says nothing of it");
             assert!(secret_config_file_gate(op, true, "Studio").is_ok());
         }
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(secret_config_file_gate(&bare, false, "Studio").is_ok(), "a run with no file needs nothing new");
     }
 
@@ -9428,7 +10181,7 @@ mod integration_gate_tests {
         let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), ..IntegrationRunSpec::default() };
         let homed = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
         for op in [
-            IntegrationOp::Exec { run: homed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run: homed.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::Probe { run: homed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
             IntegrationOp::OwnerStep { run: homed.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
             IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: homed, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
@@ -9438,8 +10191,58 @@ mod integration_gate_tests {
             assert!(secret_config_file_gate(&op, false, "Studio").is_ok() && runtime_v3_gate(&op, false, "Studio").is_ok(), "no other gate says it");
             assert!(isolate_home_gate(&op, true, "Studio").is_ok());
         }
-        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(isolate_home_gate(&bare, false, "Studio").is_ok(), "a run that asks for none needs nothing new");
+    }
+
+    /// A call for a browser held for elsewhere goes only to a machine that says
+    /// it holds them, however late it is sent; nothing else asks.
+    #[test]
+    fn a_held_browsers_run_is_never_sent_to_a_node_that_holds_none() {
+        use crate::integrations::held_browser_gate;
+        let plain = IntegrationRunSpec { integration_id: "agent-browser".into(), profile: "default".into(), program: "agent-browser".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let op = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let held = op(IntegrationRunSpec { remote_browser: true, ..plain.clone() });
+        let why = held_browser_gate(&held, || false, "Studio").unwrap_err();
+        assert!(why.starts_with("Studio cannot open a browser for another machine or a sandbox") && why.contains("Linux 6.12"), "{why}");
+        assert_eq!(held_browser_gate(&held, || true, "Studio"), Ok(()));
+        // Nor with files, in the order or staged for it, wherever it goes.
+        let file = pill_proto::integrations_exec::ExecInputFile { path: "a.txt".into(), ..Default::default() };
+        for (files, spool) in [(vec![file], None), (Vec::new(), Some("a".repeat(32)))] {
+            let mut given = held.clone();
+            let IntegrationOp::Exec { input_files, input_spool, .. } = &mut given else { unreachable!() };
+            (*input_files, *input_spool) = (files, spool);
+            assert!(held_browser_gate(&given, || true, "Studio").unwrap_err().contains("takes no `input_files`"));
+        }
+        for other in [op(plain.clone()), op(IntegrationRunSpec { remote_browser: true, proxied: false, ..plain })] {
+            assert_eq!(held_browser_gate(&other, || unreachable!("not asked"), "Studio"), Ok(()));
+        }
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a sign-in its program reads from the
+    /// profile's own home is handed only to a machine that writes it there and
+    /// gives every profile a home of its own; one that is away is not judged.
+    #[test]
+    fn a_home_secret_file_is_handed_only_to_a_machine_that_keeps_one() {
+        use pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE;
+        assert_eq!(home_secret_files_gate(true, true, "Studio"), Ok(()));
+        assert_eq!(home_secret_files_gate(false, true, "Studio").unwrap_err(), "Studio needs a newer Pill for this integration: update Pill on that machine, then try again");
+        for writes in [true, false] {
+            assert_eq!(home_secret_files_gate(writes, false, "Studio").unwrap_err(), "Studio cannot run this integration: choose a Mac or a Linux machine for it");
+        }
+        let dir = std::env::temp_dir().join(format!("pill-files-home-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = crate::keys::Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap();
+        let files = super::Files::new(crate::outbox::Outbox::default(), std::sync::Arc::new(keys));
+        let node: pill_proto::NodeId = "nod_01M90GF409V5KE71TTKBFF69GW".parse().unwrap();
+        assert_eq!(files.keeps_home_secret_files(&node), Ok(()), "away: told so by the order itself");
+        for (os, features, kept) in [("Ubuntu 24.04", true, true), ("Ubuntu 24.04", false, false), ("macOS 27", true, true), ("macOS 27", false, false), ("Windows 11", true, false), ("", true, false)] {
+            files.note_system(&node, os);
+            files.note_features(&node, &if features { vec![INTEGRATION_HOME_SECRET_FILES_FEATURE.to_owned()] } else { vec![] }, false);
+            assert_eq!(files.keeps_home_secret_files(&node).is_ok(), kept, "{os}, {features}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that waits for a key at
@@ -9463,7 +10266,7 @@ mod integration_gate_tests {
             assert_eq!(oauth_device_gate(&op, false, "Studio").unwrap_err(), says);
             assert!(oauth_device_gate(&op, true, "Studio").is_ok() && owner_step_terminal_enter_gate(&op, false, "Studio").is_ok());
         }
-        let exec = IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let exec = IntegrationOp::Exec { run: plain.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for op in [live(&plain), out(&plain), exec, IntegrationOp::OwnerStepPoll { session_id: "ostep_01".into(), after_seq: 0, wait_ms: 0 }] {
             assert!(owner_step_terminal_enter_gate(&op, false, "Studio").is_ok() && oauth_device_gate(&op, false, "Studio").is_ok(), "{op:?}");
         }
@@ -9486,7 +10289,7 @@ mod integration_gate_tests {
         let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
         let files = Files::new(crate::outbox::Outbox::default(), std::sync::Arc::new(keys));
         let run = IntegrationRunSpec { integration_id: "railway".into(), profile: "default".into(), program: "railway".into(), isolate_home: true, ..IntegrationRunSpec::default() };
-        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let node = |n: usize| -> NodeId { format!("nod_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap() };
         let sent = |node: &NodeId| isolate_home_gate(&op, files.isolates_integration_home(node), "Studio");
         for (n, os, says, runs) in [(0, "Ubuntu 24.04", false, true), (1, "Debian GNU/Linux 13", false, true), (2, "macOS 27.1", false, false), (3, "", false, false), (4, "macOS 27.1", true, true), (5, "Ubuntu 24.04", true, true)] {
@@ -9494,6 +10297,7 @@ mod integration_gate_tests {
             files.note_system(&node, os);
             files.note_features(&node, &if says { vec![INTEGRATION_ISOLATE_HOME_FEATURE.to_owned()] } else { vec![] }, false);
             assert_eq!(sent(&node).is_ok(), runs, "{os:?}, says {says}: {:?}", sent(&node));
+            assert_eq!(files.has_own_integration_home(&node), n < 2 || n == 5, "{os:?}: by its system alone, whatever it says");
             if !runs {
                 assert!(sent(&node).unwrap_err().contains("update Pill on that machine"), "{os:?}");
             }
@@ -9502,6 +10306,7 @@ mod integration_gate_tests {
         files.note_system(&node(0), "macOS 27.1");
         files.forget_node(&node(1));
         assert!(sent(&node(0)).is_err() && sent(&node(1)).is_err());
+        assert!(!files.has_own_integration_home(&node(0)) && !files.has_own_integration_home(&node(1)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9526,7 +10331,7 @@ mod integration_gate_tests {
         // Every other run, and a poll or cancel, needs nothing new.
         for op in [
             IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
-            IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+            IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
             IntegrationOp::OwnerStepPoll { session_id: "ostep_01".into(), after_seq: 0, wait_ms: 0 },
             IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() },
         ] {

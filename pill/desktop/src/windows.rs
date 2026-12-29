@@ -28,7 +28,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use crate::i18n::{t, T};
 use crate::notify::MAIN;
+use crate::window_bounds::{self, Screen, Sizes};
 use crate::workspace::Page;
 
 /// Every pop-out's label starts so, its number after.
@@ -46,11 +48,14 @@ pub const COMMANDS: &[&str] = &["pill_window_open", "pill_window_focus_main", "p
 const MAX_HASH: usize = 2048;
 /// The longest title a pop-out's window carries (before ` — Pill`).
 const MAX_TITLE: usize = 120;
-/// The smallest and largest a pop-out is opened at, in logical pixels.
+/// The smallest and largest a pop-out is opened at, in logical pixels, where
+/// the monitor has room for it.
 const MIN_W: f64 = 420.0;
 const MAX_W: f64 = 2400.0;
 const MIN_H: f64 = 520.0;
 const MAX_H: f64 = 1800.0;
+/// The smallest a person may make one, where there is room for that.
+pub const SMALLEST: (f64, f64) = (MIN_W, MIN_H);
 
 /// What a pop-out shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +88,9 @@ impl PopoutKind {
     /// Its window's title when the page names none.
     fn default_title(self) -> &'static str {
         match self {
-            PopoutKind::Deliverable => "Deliverable",
-            PopoutKind::Ask => "Inbox Ask",
-            PopoutKind::Thread => "Thread",
+            PopoutKind::Deliverable => t(T::Deliverable),
+            PopoutKind::Ask => t(T::InboxAsk),
+            PopoutKind::Thread => t(T::Thread),
         }
     }
 }
@@ -388,15 +393,9 @@ pub fn popout_url(port: u16, hash: &str) -> Option<Url> {
     (url.host_str() == Some("127.0.0.1") && url.port() == Some(port) && url.path() == "/" && url.query() == Some("popout=1")).then_some(url)
 }
 
-/// The work area of the monitor `main` is on (else the primary one), in logical pixels.
-fn work_area<R: Runtime>(app: &AppHandle<R>) -> Option<Area> {
-    let monitor = app.get_webview_window(MAIN).and_then(|w| w.current_monitor().ok().flatten()).or_else(|| app.primary_monitor().ok().flatten())?;
-    let scale = monitor.scale_factor();
-    if !(scale.is_finite() && scale > 0.0) {
-        return None;
-    }
-    let rect = monitor.work_area();
-    Some(Area { x: f64::from(rect.position.x) / scale, y: f64::from(rect.position.y) / scale, w: f64::from(rect.size.width) / scale, h: f64::from(rect.size.height) / scale })
+/// The monitor `main` is on, else the first.
+fn screen<R: Runtime>(app: &AppHandle<R>) -> Option<Screen> {
+    app.get_webview_window(MAIN).and_then(|main| Screen::of(&main)).or_else(|| Screen::first(app))
 }
 
 /// The labels of the windows open now.
@@ -439,10 +438,17 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
         }
         Plan::New { label, index } => (label, index),
     };
+    // As `main`: all of it inside the monitor's work area, its title bar too.
+    let screen = screen(&app);
+    let sizes = Sizes { opens_at: req.size, smallest: SMALLEST };
+    let (size, smallest) = window_bounds::opening(screen, sizes);
+    let at = screen.map(|screen| cascade_position(index, window_bounds::framed(size), screen.work()));
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .title(&req.title)
-        .inner_size(req.size.0, req.size.1)
-        .min_inner_size(MIN_W, MIN_H)
+        .inner_size(size.0, size.1)
+        .min_inner_size(smallest.0, smallest.1)
+        // Shown once it is fitted to its monitor.
+        .visible(!window_bounds::MEASURED)
         // The system's own window chrome: its title bar, its close button.
         .decorations(true)
         .theme(req.theme)
@@ -450,8 +456,7 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
         .disable_drag_drop_handler()
         // The seed and the bridge, with no machine id: Ruling 44's hooks are `main`'s alone.
         .initialization_script(crate::script::init_script(&page, None));
-    if let Some(area) = work_area(&app) {
-        let (x, y) = cascade_position(index, req.size, area);
+    if let Some((x, y)) = at {
         builder = builder.position(x, y);
     }
     let builder = crate::attach_navigation(builder, port);
@@ -461,6 +466,11 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
             app.state::<PopoutState>().lock().built(&label);
             crate::downloads::hold(&popout, Some(port));
             watch(&popout);
+            if window_bounds::MEASURED {
+                window_bounds::settle(&popout, sizes, screen, screen.zip(at).map(|(screen, at)| screen.physical(at)), None);
+                bring_forward(&popout);
+            }
+            window_bounds::follow(&popout, sizes);
             Ok(Opened { label, reused: false })
         }
         Err(err) => {

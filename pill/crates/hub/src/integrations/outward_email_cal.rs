@@ -1418,8 +1418,8 @@ pub struct McpGated {
 /// an old yes could go out in place of what the call is for. Its arguments
 /// are built from the draft and `schema`, the tool's own `inputSchema`
 /// ([`rewrite_args`]; Microsoft 365's, [`rewrite_m365_args`]). `token_key` tells the session's profile
-/// (`remote_mcp::token_key`). Refused: an
-/// outward send with no such draft, a server-side draft sent by id (its
+/// (`remote_mcp::token_key`). Refused: any outward send by a thread that
+/// only reads, approved or not ([`only_reads`]); one with no such draft, a server-side draft sent by id (its
 /// text is the server's, never the approved one), and any change to an
 /// event already there that may tell its guests.
 pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str, token_key: &str, schema: &Value, message: &Value) -> Result<McpGate, String> {
@@ -1447,6 +1447,11 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
         ));
     }
     let Some(way) = way else { return Err(mcp_refusal(integration, "the hub cannot check it against an approved draft yet: retry")) };
+    // As `integration_outward_send` is held from it, and in the same words:
+    // its role may have been made one that only reads since the yes.
+    if only_reads(way, thread).await {
+        return Err(crate::tools::OUTWARD_SEND_READS_ONLY_REFUSED.to_owned());
+    }
     if kind == McpOutward::Email && words.iter().any(|w| w == "draft") && !words.iter().any(|w| w == "create" || w == "save") {
         return Err(mcp_refusal(integration, "a draft kept on the server is sent as the server holds it, never as approved: call the server's send tool itself"));
     }
@@ -1474,6 +1479,20 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
     let Some(params) = rewritten.pointer_mut("/params").and_then(Value::as_object_mut) else { return Err(mcp_refusal(integration, "the call has no `params`")) };
     params.insert("arguments".into(), Value::Object(built));
     Ok(McpGate::Outward(Box::new(McpGated { approved, message: rewritten })))
+}
+
+/// Whether a thread only reads, as the record has it now
+/// (`runner::reads_only_of`: its role does, or it helps a thread that does).
+/// Unread, or no longer there: it does.
+async fn only_reads(way: &WayIn, thread: &ThreadId) -> bool {
+    let id = thread.clone();
+    way.record
+        .read(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
+            Some(row) => crate::runner::reads_only_of(store, &row),
+            None => Ok(true),
+        })
+        .await
+        .unwrap_or(true)
 }
 
 fn mcp_refusal(integration: &str, why: &str) -> String {
@@ -2177,16 +2196,26 @@ pub fn refused_answer(id: Option<&Value>, why: &str) -> Value {
 
 /// A gated send claimed and on its way to a hosted server: settled from
 /// its answer ([`Settling::finish`]), or, dropped unanswered (the call
-/// failed before any answer, or was stopped), cancelled.
+/// failed before any answer, or was stopped), cancelled: not confirmed,
+/// unless [`Settling::unsent_if_dropped`] last said it was not sent.
 #[derive(Debug)]
 pub struct Settling {
     way: std::sync::Weak<WayIn>,
     approved: Option<ApprovedOutwardDraft>,
+    /// Why it was not sent, should it be dropped now; none: it may have been.
+    unsent: Option<&'static str>,
 }
 
 impl Settling {
     pub fn new(way: &Arc<WayIn>, approved: ApprovedOutwardDraft) -> Settling {
-        Settling { way: Arc::downgrade(way), approved: Some(approved) }
+        Settling { way: Arc::downgrade(way), approved: Some(approved), unsent: None }
+    }
+
+    /// How it is settled if dropped from here on: as not sent, `why` said,
+    /// while its server has it turned away unread, or (none, as at first) as
+    /// not confirmed, from right before it leaves again.
+    pub fn unsent_if_dropped(&mut self, why: Option<&'static str>) {
+        self.unsent = why;
     }
 
     /// Settled as not sent: the server turned the call away before reading
@@ -2224,9 +2253,10 @@ impl Settling {
 impl Drop for Settling {
     fn drop(&mut self) {
         let (Some(approved), Some(way)) = (self.approved.take(), self.way.upgrade()) else { return };
+        let why = self.unsent.map_or_else(|| format!("{UNCONFIRMED}the server gave no answer"), str::to_owned);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = settle(&way, &approved, Err(format!("{UNCONFIRMED}the server gave no answer"))).await;
+                let _ = settle(&way, &approved, Err(why)).await;
             });
         }
     }

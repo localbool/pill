@@ -11,6 +11,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Diff } from "../md/Code";
 import { Words } from "../md/Words";
 import { Ic, cap, str } from "../ui";
@@ -30,7 +31,7 @@ import { filesLabel } from "./fileWords";
 import { takesNote } from "./lead";
 import { NoteChips, NoteClip, noteZone } from "./NoteAttach";
 import { carriesNote } from "./noteWords";
-import { changeQuestion, nativeStructured, primaryLabel } from "./native";
+import { changeQuestion, nativeStructured, pluginPart, primaryLabel } from "./native";
 import { Options } from "./Options";
 import { PageReview } from "./PageReview";
 import { NOTES_NEXT, VERDICT_KINDS, sendNotesLabel } from "./askReviewNotes";
@@ -47,8 +48,11 @@ import { ProposalEditor, ProposalText, blocksBeside, editorShown, editsInPlace }
 import { OWN } from "./ownParts";
 import { ProposalActions, ProposalCard } from "./ProposalCard";
 import { cardKind } from "./proposalFacts";
-import { minorWords } from "./currency";
-import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
+import type { Placing } from "./proposalFacts";
+import { BundleActs } from "./BundleReview";
+import type { Bulk } from "./BundleReview";
+import { currencyCode, minorWords } from "./currency";
+import { SpendApprovalPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { readVaultUnlock, unlockHeading } from "./vaultUnlock";
 import { OutwardDraftPart } from "./OutwardDraftPart";
@@ -62,6 +66,9 @@ import { AskItem } from "../settings/vaultItem";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
 import { sameContent } from "./sameContent";
 import type { Value } from "./when";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinList, labelled } from "../i18n/join";
 
 const spec = (p: Row) => (p.spec ?? {}) as Row;
 const kindOf = (p: Row) => str(spec(p).kind);
@@ -69,8 +76,8 @@ const kindOf = (p: Row) => str(spec(p).kind);
 /** The kinds a yes or a no answers: their verdicts are the bar's buttons on a one-question ask, rows on several. */
 export const VERDICTS = VERDICT_KINDS;
 
-/** A spend's amount, kept in minor units, in its currency: `$12.50`. */
-export const spendAmount = (amount: unknown, currency: string): string => (typeof amount === "number" ? minorWords(amount, currency) : "");
+/** A spend's amount, kept in minor units, in its currency: `$12.50`; the figure alone where that is no code. */
+export const spendAmount = (amount: unknown, currency: string): string => (typeof amount === "number" ? minorWords(amount, currencyCode(currency)) : "");
 
 /** A question's heading: what it asks, or for a part that shows something to judge, what that is. */
 export function headingOf(p: Row): string {
@@ -79,29 +86,29 @@ export function headingOf(p: Row): string {
   const s = spec(p);
   switch (kindOf(p)) {
     case "draft":
-      return `Send this to ${str(s.recipient) || "them"}?`;
+      return t("asks.ques.sendTo", { who: str(s.recipient) || t("asks.ques.them") });
     case "page":
-      return "Is this deliverable right?";
+      return t("asks.ques.right");
     case "sign_off":
-      return "Sign this off?";
+      return t("asks.ques.signOff");
     case "spend":
-      return isLinkSpendPart(p) ? SPEND_PART_HEADING : "Approve this spend?";
+      return isLinkSpendPart(p) ? spendHeading(p) : t("asks.ques.spend");
     case "change":
-      return isProjectSetup(p) ? "Create this project?" : (changeQuestion(p) ?? "Make this change?");
+      return isProjectSetup(p) ? t("asks.ques.project") : (changeQuestion(p) ?? t("asks.ques.change"));
     case "connect":
       // A profile a check found signed out: Sign in again; from before the integrations, the account it names.
-      return str(s.integration_profile) || !str(s.account) ? "Sign in again" : `Sign in to ${str(s.account)}`;
+      return str(s.integration_profile) || !str(s.account) ? t("asks.con.signInAgain") : t("asks.view.signIn", { account: str(s.account) });
     case "private":
-      return "Give the value asked for";
+      return t("asks.ques.value");
     case "secret":
-      return str(s.what) || `Add the secret ${str(s.name)}`;
+      return str(s.what) || t("asks.ques.addSecret", { name: str(s.name) });
     case "computer_use":
-      return "Set up computer use";
+      return t("asks.cua.setUp");
     case "outward_draft":
       return draftHeading(readOutwardDraft(s).channel);
     case "preflight_approval": {
       const a = readPreflight(s).action;
-      return a ? `${a}?` : "Approve this action?";
+      return a ? `${a}?` : t("asks.pre.ask");
     }
     case "secret_lease":
       return leaseHeading(readSecretLease(s));
@@ -110,7 +117,7 @@ export function headingOf(p: Row): string {
       return unlockHeading({ secret: x.secret, label: vaultLabel(x.secret) || x.label });
     }
     default:
-      return "Your answer";
+      return t("asks.yourAnswer");
   }
 }
 
@@ -125,14 +132,14 @@ export function verdictLabels(p: Row, notes = 0, ask?: string): { yes: string; n
 
 function verdictWords(p: Row, ask?: string): { yes: string; no: string } {
   const k = kindOf(p);
-  if (k === "approve") return { yes: primaryLabel(p, "Approve"), no: "Decline" };
+  if (k === "approve") return { yes: primaryLabel(p, t("asks.w.approve")), no: t("asks.w.decline") };
   // A proposed project says whether the member edited it: "Create project (edited)".
-  if (k === "change" && isProjectSetup(p)) return { yes: createProjectLabel(editedByMember(p, ask ? heldOf(ask, str(p.id)).edit : undefined)), no: "Not now" };
-  if (k === "change") return { yes: primaryLabel(p, "Make it"), no: "Not now" };
-  if (k === "sign_off") return { yes: "Sign off", no: "Not now" };
-  if (k === "draft") return { yes: "Send", no: "Not now" };
-  if (k === "page") return { yes: "Approve", no: "Request changes" };
-  return { yes: "Approve", no: "Not now" };
+  if (k === "change" && isProjectSetup(p)) return { yes: createProjectLabel(editedByMember(p, ask ? heldOf(ask, str(p.id)).edit : undefined)), no: t("asks.w.notNow") };
+  if (k === "change") return { yes: primaryLabel(p, t("asks.makeIt")), no: t("asks.w.notNow") };
+  if (k === "sign_off") return { yes: t("asks.signOff"), no: t("asks.w.notNow") };
+  if (k === "draft") return { yes: t("asks.w.send"), no: t("asks.w.notNow") };
+  if (k === "page") return { yes: t("asks.w.approve"), no: t("asks.requestChanges") };
+  return { yes: t("asks.w.approve"), no: t("asks.w.notNow") };
 }
 
 /**
@@ -162,17 +169,17 @@ export function missingOf(q: QState): Missing | null {
 
 /** How one answer reads back in the bar: the option, the verdict, the words, Skipped, or No answer yet. */
 export function readBack(q: QState): string {
-  if (q.skipped) return "Skipped";
+  if (q.skipped) return t("asks.skipped");
   if (q.sendsNotes) return sendNotesLabel(q.notes);
   const v = q.value;
-  if (!v) return "No answer yet";
+  if (!v) return t("asks.ques.none");
   // On one line: a draft's paragraphs read as one run of words.
   if (v.kind === "text") return str(v.text).replace(/\s+/g, " ").trim();
   if (v.kind === "model") return modelAnswerWords(v as Row);
   if (v.kind === "files") return filesLabel(q.files.map((f) => f.name), ((v.files as unknown[] | undefined) ?? []).length);
   if (v.kind === "chosen") {
     const cs = choicesOf(q.part);
-    return ((v.options as string[] | undefined) ?? []).map((id) => cs.find((c) => c.id === id)?.label ?? id).join(", ");
+    return joinList(((v.options as string[] | undefined) ?? []).map((id) => cs.find((c) => c.id === id)?.label ?? id));
   }
   const l = verdictLabels(q.part, q.notes);
   return v.kind === "no" ? l.no : l.yes;
@@ -199,7 +206,7 @@ function Field(props: {
   onKey?: (e: KeyboardEvent) => void;
 }): JSX.Element {
   const h = () => heldOf(props.ask, props.part);
-  const label = () => (props.words ? "Your answer" : (props.prompt ?? "Add a comment"));
+  const label = () => (props.words ? t("asks.yourAnswer") : (props.prompt ?? t("asks.view.addComment")));
   let area: HTMLTextAreaElement | undefined;
   const [own, setOwn] = createSignal("", { ownedWrite: true });
   const said = () => own();
@@ -320,8 +327,8 @@ export function CommentIcon(props: { fold: CommentFold; field: string }): JSX.El
         type="button"
         class="akb-cm"
         ref={(el) => props.fold.button(el)}
-        aria-label="Add a comment"
-        title="Add a comment"
+        aria-label={t("asks.view.addComment")}
+        title={t("asks.view.addComment")}
         aria-expanded={props.fold.open() ? "true" : "false"}
         aria-controls={props.field}
         onClick={() => props.fold.toggle()}
@@ -333,15 +340,15 @@ export function CommentIcon(props: { fold: CommentFold; field: string }): JSX.El
 }
 
 /** What a part rests on, before what it asks: an approval's Does, Where and Undo, a change, a sign-off, a spend. */
-export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: boolean; live?: boolean; words?: boolean }): JSX.Element {
+export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: boolean; live?: boolean; words?: boolean; placing?: Placing }): JSX.Element {
   /** Its proposal drawn as fields: only where it is answered (`live`), never on a part read as it stands. */
   const editing = () => props.live !== false && editorShown(str(props.ask.id), props.part);
   const s = () => spec(props.part);
   const k = () => kindOf(props.part);
   /** The facts a part gives, each under its name. */
   const kv = (rows: () => Array<[string, unknown]>) => createMemo(() => rows().filter(([, v]) => str(v)), { equals: sameContent });
-  const approval = kv(() => [["Does", s().does], ["Where", s().where], ["Undo", s().undo]]);
-  const spend = kv(() => [["Vendor", s().vendor], ["For", s().item], ["Amount", spendAmount(s().amount, str(s().currency))], ["How often", cap(str(s().how_often).replace(/_/g, " "))]]);
+  const approval = kv(() => [[t("asks.does"), s().does], [t("asks.where"), s().where], [t("asks.undoHow"), s().undo]]);
+  const spend = kv(() => [[t("asks.ques.vendor"), s().vendor], [t("asks.ques.for"), s().item], [t("asks.pre.amount"), spendAmount(s().amount, str(s().currency))], [t("asks.ques.often"), cap(str(s().how_often).replace(/_/g, " "))]]);
   const native = () => nativeStructured(props.ask, props.part);
   /** A proposed rule or role: its own card says all of it, read or edited. */
   const card = () => cardKind(props.ask, props.part) !== null;
@@ -349,7 +356,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
     <>
       <Switch>
         <Match when={card()}>
-          <ProposalCard ask={str(props.ask.id)} row={props.ask} part={props.part} id={`${props.id}-pe`} thread={str(props.ask.thread) || null} live={props.live !== false} disabled={props.disabled} />
+          <ProposalCard ask={str(props.ask.id)} row={props.ask} part={props.part} id={`${props.id}-pe`} thread={str(props.ask.thread) || null} live={props.live !== false} disabled={props.disabled} placing={props.placing} />
         </Match>
         <Match when={k() === "approve" && !native()}>
           <Show when={approval().length}>
@@ -372,7 +379,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
           <ProposalEditor ask={str(props.ask.id)} part={props.part} id={`${props.id}-pe`} disabled={props.disabled} />
         </Match>
         <Match when={k() === "change" && !native()}>
-          <Show when={asFields(props.part)} fallback={<Diff name="change.txt" before={str(s().before)} after={str(s().after)} label="Now and after" />}>
+          <Show when={asFields(props.part)} fallback={<Diff name="change.txt" before={str(s().before)} after={str(s().after)} label={t("asks.ques.nowAfter")} />}>
             <ChangeFields part={props.part} id={`${props.id}-cf`} />
           </Show>
         </Match>
@@ -382,7 +389,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
           </Show>
           <Show when={((s().proofs as Row[] | undefined) ?? []).length}>
             <section class="rs" aria-labelledby={`${props.id}-pr`}>
-              <h3 id={`${props.id}-pr`}>Proofs</h3>
+              <h3 id={`${props.id}-pr`}>{t("asks.ques.proofs")}</h3>
               <ul class="lge lge-proofs">
                 <For each={(s().proofs as Row[]) ?? []}>
                   {(pr) => (
@@ -427,7 +434,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
             {/* The vault card it would pay with (VC-3): its brand, last four and label, never more. */}
             <Show when={str(s().card)}>
               <div class="vt-spend-r">
-                <dt>Card</dt>
+                <dt>{t("asks.ques.card")}</dt>
                 <dd>
                   <AskItem name={str(s().card)} kind="card" />
                 </dd>
@@ -475,6 +482,13 @@ export function Question(props: {
   disabled?: boolean;
   /** The member's notes that go with its answer (`askReviewNotes.ts`): a no sends them back. */
   notes?: number;
+  /** A bundle's change (`BundleReview.tsx`): its name, for a screen reader; whether its card says where it is; and the
+   *  heading of the place it stands under. */
+  label?: string;
+  placing?: Placing;
+  under?: string;
+  /** One of a bundle's changes: its comment, while it holds nothing, is one quiet line that opens it. */
+  quiet?: boolean;
   /** The question the Review queue's 1 to 9 pick on (`reviewQueue.ts`): marked for them and for their keys. */
   rqOptTarget?: boolean;
 }): JSX.Element {
@@ -505,8 +519,8 @@ export function Question(props: {
     const base = kind === "choice" || kind === "pick" ? choicesOf(props.part) : VERDICTS.has(kind) && !single() ? verdicts() : [];
     if (!base.length) return [];
     const extra: Choice[] = [];
-    if (words()) extra.push({ id: WORDS, label: "Answer in words", consequence: "", value: { kind: "text" } });
-    if (props.part.required === false) extra.push({ id: SKIP, label: "Skip this one", consequence: "", value: { kind: "skip" } });
+    if (words()) extra.push({ id: WORDS, label: t("asks.inWords"), consequence: "", value: { kind: "text" } });
+    if (props.part.required === false) extra.push({ id: SKIP, label: t("asks.ques.skip"), consequence: "", value: { kind: "skip" } });
     return [...base, ...extra];
   }, { equals: sameContent });
   const picked = () => pickedOf(props.part, h(), notes());
@@ -534,12 +548,13 @@ export function Question(props: {
     // A comment goes beside a pick, beside files once one is up, beside notes sent back, or when carrying files/references.
     return (picked().length || st().sendsNotes || (k() === "file" && st().value) || carriesNote(h())) && takesNote(k()) ? "note" : null;
   };
+  const fold = commentFold({ ask: askId, part: pid, can: () => !!props.quiet && field() === "note" });
   const hid = () => `${props.id}-h`;
   /** A proposed rule or role: the question is its card's head, and Edit stands at the end of its line. */
   const card = createMemo(() => cardKind(props.ask, props.part) !== null);
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={hid()}>
-      <h2 class="akq-h" id={hid()} tabindex="-1">
+    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={props.under ? `${props.under} ${hid()}` : hid()}>
+      <h2 class="akq-h" id={hid()} tabindex="-1" aria-level={props.under ? 3 : undefined}>
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
         </Show>
@@ -550,9 +565,9 @@ export function Question(props: {
       </Show>
       <div class="akq-b">
         <Rewritten ask={askId()} part={props.part} />
-        <PartLead ask={props.ask} part={props.part} id={props.id} disabled={props.disabled} words={false} />
+        <PartLead ask={props.ask} part={props.part} id={props.id} disabled={props.disabled} words={false} placing={props.placing} />
         <Show when={!card() && blocksBeside(askId(), props.part)}>
-          <ReviewBlocks blocks={props.part.blocks} ask={askId()} part={pid()} thread={props.thread} id={`${props.id}-bk`} live watch={props.watch} />
+          <ReviewBlocks blocks={props.part.blocks} ask={askId()} part={pid()} thread={props.thread} id={`${props.id}-bk`} live watch={props.watch} plugin={pluginPart(props.ask, props.part)} />
         </Show>
         {/* Its whole words under what its blocks show, as the Inbox card has them (AskCard). */}
         <Show when={!card() && nativeStructured(props.ask, props.part) && !editorShown(askId(), props.part)}>
@@ -573,7 +588,7 @@ export function Question(props: {
                 <Words text={str(s().quoted)} id={`${props.id}-qt`} class="akm" />
               </blockquote>
             </Show>
-            <DraftEditor ask={askId()} part={props.part} class="rp-p drf" label={`Draft to ${str(s().recipient)}`} />
+            <DraftEditor ask={askId()} part={props.part} class="rp-p drf" label={t("asks.draftTo", { who: str(s().recipient) })} />
           </Match>
           <Match when={OWN.has(k())}>
             <div class="ask akv-ctl">
@@ -589,18 +604,18 @@ export function Question(props: {
             <ModelChoice ask={askId()} part={props.part} id={`${props.id}-mp`} disabled={props.disabled} fault={props.fault === "pick"} />
           </Show>
           <Show when={st().skipped}>
-            <p class="q akfu-note">Skipped</p>
+            <p class="q akfu-note">{t("asks.skipped")}</p>
           </Show>
           <Show when={(words() && !st().skipped) || props.part.required === false}>
             <p class="acts aki-alt">
               <Show when={words() && !st().skipped}>
                 <button type="button" class="lk" onClick={() => hold(askId(), pid(), st().words ? { open: false, picked: [], why: "" } : { open: true, picked: [WORDS], why: "" })}>
-                  {st().words ? "Pick a model instead" : "Answer in words"}
+                  {st().words ? t("asks.ques.pickModel") : t("asks.inWords")}
                 </button>
               </Show>
               <Show when={props.part.required === false}>
                 <button type="button" class="lk" onClick={() => hold(askId(), pid(), { picked: st().skipped ? [] : [SKIP], open: false, why: "" })}>
-                  {st().skipped ? "Answer this one" : "Skip this one"}
+                  {st().skipped ? t("asks.ques.answerThis") : t("asks.ques.skip")}
                 </button>
               </Show>
             </p>
@@ -613,21 +628,21 @@ export function Question(props: {
         {/* A `file` part: the upload control, and its ways out: Answer in words instead, Skip this one. */}
         <Show when={k() === "file"}>
           <Show when={!st().words && !st().skipped}>
-            <FileUpload ask={askId()} part={props.part} id={`${props.id}-up`} disabled={props.disabled} fault={props.fault === "file" && !st().value ? "Upload a file" : undefined} />
+            <FileUpload ask={askId()} part={props.part} id={`${props.id}-up`} disabled={props.disabled} fault={props.fault === "file" && !st().value ? t("asks.up.file") : undefined} />
           </Show>
           <Show when={st().skipped}>
-            <p class="q akfu-note">Skipped</p>
+            <p class="q akfu-note">{t("asks.skipped")}</p>
           </Show>
           <Show when={(words() && !st().skipped) || props.part.required === false}>
             <p class="acts akfu-alt">
               <Show when={words() && !st().skipped}>
                 <button type="button" class="lk" onClick={() => hold(askId(), pid(), { open: !st().words, picked: [], why: "" })}>
-                  {st().words ? "Upload a file instead" : "Answer in words instead"}
+                  {st().words ? t("asks.ques.upload") : t("asks.ques.words")}
                 </button>
               </Show>
               <Show when={props.part.required === false}>
                 <button type="button" class="lk" onClick={() => hold(askId(), pid(), { picked: st().skipped ? [] : [SKIP], open: false, why: "" })}>
-                  {st().skipped ? "Answer this one" : "Skip this one"}
+                  {st().skipped ? t("asks.ques.answerThis") : t("asks.ques.skip")}
                 </button>
               </Show>
             </p>
@@ -635,13 +650,13 @@ export function Question(props: {
         </Show>
         <Show when={props.fault === "pick" && !st().value && !st().skipped}>
           <p class="akq-er" role="alert">
-            Pick one
+            {t("asks.ques.pickOne")}
           </p>
         </Show>
         <Show when={rows().length}>
           <Options
             name={groupName(`aq-${askId()}-${pid()}`)}
-            legend={headingOf(props.part)}
+            legend={props.label ? `${headingOf(props.part)} ${props.label}` : headingOf(props.part)}
             choices={rows()}
             recommended={str(props.part.recommended) || null}
             picked={picked()}
@@ -660,11 +675,23 @@ export function Question(props: {
           />
         </Show>
         <Show when={field()}>
-          {(f) => <Field ask={askId()} part={pid()} words={f() === "words"} id={`${props.id}-f`} class="akq-f" fallback={k() === "text" ? str(props.part.recommended) : undefined} />}
+          {(f) => {
+            const box = (own?: CommentFold) => <Field ask={askId()} part={pid()} words={f() === "words"} id={`${props.id}-f`} class="akq-f" fallback={k() === "text" ? str(props.part.recommended) : undefined} fold={own} />;
+            return (
+              <Show when={props.quiet} fallback={box()}>
+                <Show when={fold.folded()}>
+                  <button type="button" class="lk abn-cm" ref={(el: HTMLButtonElement) => fold.button(el)} onClick={() => fold.toggle()}>
+                    {t("asks.view.addComment")}
+                  </button>
+                </Show>
+                <div hidden={fold.folded()}>{box(fold)}</div>
+              </Show>
+            );
+          }}
         </Show>
         <Show when={props.fault === "words" && !st().value}>
           <p class="akq-er" role="alert">
-            Write your answer
+            {t("asks.ques.write")}
           </p>
         </Show>
         {/* Why the hub did not take this question's answer (a row's tick, a Send), where it is answered again. One
@@ -682,13 +709,13 @@ export function nextLine(q: QState): string {
   const s = spec(q.part);
   const k = kindOf(q.part);
   if (q.skipped) return "";
-  if (q.sendsNotes) return NOTES_NEXT;
+  if (q.sendsNotes) return NOTES_NEXT();
   // What a picked option does is said under it, where it was picked, never again over the button that names it.
   if (q.value?.kind === "chosen") return "";
   // A part a yes or a no answers, with notes of the member's: the no first, sending them back.
-  if (q.notes > 0 && VERDICTS.has(k)) return NOTES_NEXT;
+  if (q.notes > 0 && VERDICTS.has(k)) return NOTES_NEXT();
   // An approval's Does is said once, in its lead (PartLead), never again over the bar.
-  if (k === "draft") return str(s.recipient) ? `Goes to ${str(s.recipient)} as it reads now.` : "";
+  if (k === "draft") return str(s.recipient) ? t("asks.ques.goesTo", { who: str(s.recipient) }) : "";
   return "";
 }
 
@@ -724,17 +751,33 @@ export function AnswerBar(props: {
   /** Sends the one question's verdict, or (with no value) whatever is picked; on several questions, every answer. */
   onSend: (e: MouseEvent, verdict?: "yes" | "no" | "always") => void;
   onJump: (part: string, by: "pointer" | "key") => void;
+  /** Its questions are a bundle's changes (`BundleReview.tsx`): where each is, by part, what is picked for them all, and
+   *  every one approved in one press. */
+  bundle?: { scopeOf: (part: Row) => string; bulk: Bulk; onApproveAll: (e: MouseEvent) => void };
 }): JSX.Element {
   const askId = () => str(props.ask.id);
   const one = () => (props.qs.length === 1 ? props.qs[0]! : null);
   const held = () => props.busy || !!props.uploading || !!props.dictating;
+  // ---- A bundle's changes (`BundleReview.tsx`): nothing to read back while none is picked ----
+  const none = () => props.bundle?.bulk.picks().state === "none";
+  const chipSays = (q: QState) => (props.bundle && !q.value && !q.skipped ? (q.words ? t("asks.ques.inWords") : t("asks.ques.noAnswer")) : readBack(q));
+  // One picked by hand: its chip comes to the line's middle, the page left where it is. A pick for many moves nothing.
+  let chips: HTMLParagraphElement | undefined;
+  const picks = createMemo(() => (props.bundle ? props.qs.map((q) => [str(q.part.id), q.words ? "words" : str(q.value?.kind)] as const) : []), { equals: sameContent });
+  createEffect(picks, (now, was) => {
+    if (!was) return;
+    const before = new Map(was);
+    const changed = now.filter(([id, kind]) => before.get(id) !== kind);
+    const chip = changed.length === 1 && changed[0]![1] ? chips?.querySelector<HTMLElement>(`[data-chip="${CSS.escape(changed[0]![0])}"]`) : null;
+    if (chip) centreChip(chip);
+  });
   /** A page's What changes? is open in the bar (`.is-req`): A and the Review queue's Enter put the caret in it, never send. */
   const [requestPrompt, setRequestPrompt] = createSignal(false, { ownedWrite: true });
   return (
-    <div class={{ akb: true, "is-req": requestPrompt() }} role="group" aria-label="Your answer">
+    <div class={{ akb: true, "is-req": requestPrompt() }} role="group" aria-label={t("asks.yourAnswer")}>
       <Show when={props.uploading}>
         <p class="akb-up" role="status">
-          Uploading…
+          {t("asks.uploading")}
         </p>
       </Show>
       <Show
@@ -742,13 +785,15 @@ export function AnswerBar(props: {
         fallback={
           <>
             {/* One line of chips, however many questions and however long an answer: it scrolls sideways on purpose. */}
-            <p class="akb-rb" data-scroll-x="">
+            <Show when={!none()}>
+            <p class="akb-rb" data-scroll-x="" ref={(el: HTMLParagraphElement) => (chips = el)}>
               <For each={props.qs}>
                 {(q) => (
                   <button
                     type="button"
                     class="lk akb-i"
-                    title={readBack(q)}
+                    data-chip={str(q.part.id)}
+                    title={((at) => (at ? labelled(at, chipSays(q)) : chipSays(q)))(props.bundle?.scopeOf(q.part))}
                     data-empty={!q.value && !q.skipped && !q.sendsNotes ? "" : undefined}
                     onFocus={(e) => clearChip(e.currentTarget)}
                     onClick={(e) => {
@@ -757,17 +802,30 @@ export function AnswerBar(props: {
                     }}
                   >
                     <span class="n num">{props.numbers.get(str(q.part.id))}</span>
-                    <span class="t">{readBack(q)}</span>
+                    <Show when={props.bundle?.scopeOf(q.part)}>{(at) => <span class="abn-s">{at()}</span>}</Show>
+                    <span class="t">{chipSays(q)}</span>
                   </button>
                 )}
               </For>
             </p>
-            <div class="acts akb-acts">
-              <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
-                {((n) => (n === 1 ? "Send 1 answer" : `Send ${n} answers`))(props.qs.filter((q) => q.value).length)}
-              </button>
-              <Refused why={props.why} />
-            </div>
+            </Show>
+            <Show
+              when={props.bundle}
+              fallback={
+                <div class="acts akb-acts">
+                  <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
+                    {((n) => (n === 1 ? t("asks.ques.send1") : t("asks.bundle.send", { n })))(props.qs.filter((q) => q.value).length)}
+                  </button>
+                  <Refused why={props.why} />
+                </div>
+              }
+            >
+              {(b) => (
+                <BundleActs bulk={b().bulk} held={held()} onApproveAll={(e) => b().onApproveAll(e)} onSend={(e) => props.onSend(e)} class="acts akb-acts">
+                  <Refused why={props.why} />
+                </BundleActs>
+              )}
+            </Show>
           </>
         }
       >
@@ -832,7 +890,7 @@ export function AnswerBar(props: {
           };
           /** Escape anywhere in the row (the field, Cancel, the send, the mic) closes the prompt, never the ask behind. */
           const promptKey = (e: KeyboardEvent) => {
-            if (!prompting() || e.isComposing || e.defaultPrevented) return;
+            if (!prompting() || isImeComposing(e) || e.defaultPrevented) return;
             if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
@@ -844,12 +902,12 @@ export function AnswerBar(props: {
           };
           const pickLabel = () => {
             if (q().sendsNotes) return sendNotesLabel(q().notes);
-            if (q().words || k() === "text") return "Send answer";
+            if (q().words || k() === "text") return t("asks.sendAnswer");
             if (k() === "file") return fileSendLabel(q().files.length);
             const v = q().value;
-            if (v?.kind !== "chosen") return "Choose";
+            if (v?.kind !== "chosen") return t("asks.choose");
             const ids = (v.options as string[] | undefined) ?? [];
-            return ids.length > 1 ? `Choose ${ids.length}` : readBack(q());
+            return ids.length > 1 ? t("asks.chooseN", { n: ids.length }) : readBack(q());
           };
           return (
             <>
@@ -867,7 +925,7 @@ export function AnswerBar(props: {
                     fallback={k() === "text" ? str(q().part.recommended) : undefined}
                     chips={{ said: setSaid, area: (el) => (area = el) }}
                     fold={fold}
-                    prompt={prompting() ? "What changes?" : undefined}
+                    prompt={prompting() ? t("asks.whatChanges") : undefined}
                     onKey={promptKey}
                   />
                 </Show>
@@ -887,7 +945,7 @@ export function AnswerBar(props: {
                             cancelPrompt();
                           }}
                         >
-                          Cancel
+                          {t("asks.w.cancel")}
                         </button>
                         <button
                           type="button"
@@ -915,7 +973,7 @@ export function AnswerBar(props: {
                           </button>
                           <Show when={VERDICTS.has(k())}>
                             <button type="button" class="lk" onClick={() => hold(askId(), pid(), { open: false })}>
-                              Use the buttons
+                              {t("asks.ques.useButtons")}
                             </button>
                           </Show>
                         </Show>
@@ -932,7 +990,7 @@ export function AnswerBar(props: {
                       </button>
                       <Show when={always()}>
                         <button type="button" class="btn" data-hold="" disabled={held()} aria-describedby={scopeId} onClick={(e) => props.onSend(e, "always")}>
-                          Always
+                          {t("asks.always")}
                         </button>
                       </Show>
                       <Show when={filled() !== "no"}>
@@ -942,7 +1000,7 @@ export function AnswerBar(props: {
                       </Show>
                       <Show when={wordsTaken(props.ask, q().part)}>
                         <button type="button" class="lk" onClick={() => hold(askId(), pid(), { open: true })}>
-                          Answer in words
+                          {t("asks.inWords")}
                         </button>
                       </Show>
                     </Show>
@@ -997,7 +1055,7 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
   const openedAt = performance.now();
   /** Escape anywhere in it (the field, Cancel, the send, the mic) closes it, never the overlay or the ask behind. */
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing || voice.on()) return;
+    if (isImeComposing(e) || voice.on()) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -1017,8 +1075,8 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
             el.value = props.text;
           }}
           rows={props.line ? 1 : 2}
-          aria-label="What changes?"
-          placeholder="What changes?"
+          aria-label={t("asks.whatChanges")}
+          placeholder={t("asks.whatChanges")}
           onInput={(e) => (grow(e.currentTarget), props.onText(e.currentTarget.value, false), voice.clearNotice())}
         />
         <VoiceButton
@@ -1049,7 +1107,7 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
             props.onCancel();
           }}
         >
-          Cancel
+          {t("asks.w.cancel")}
         </button>
         <button
           type="button"
@@ -1061,7 +1119,7 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
             props.onSend(e);
           }}
         >
-          Request changes
+          {t("asks.requestChanges")}
         </button>
       </div>
       <Refused why={props.why} />

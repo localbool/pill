@@ -14,10 +14,11 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const J = JSON.stringify;
 /** An id as the hub writes one (`del_…`, `rev_…`, `ntc_…`, `nod_…`): never in what the member reads. */
@@ -303,8 +304,8 @@ describe("flushDeliverableCarry", () => {
     }
     // The composer says so in plain words, never silently.
     const c = code(read("thread/Composer.tsx"));
-    assert.match(c, /\.then\(\(r\) => void \(r\.failed && toast\(NOTES_NOT_SENT\)\)\)/);
-    assert.match(c, /const NOTES_NOT_SENT = "Notes not sent\. They're still on the file\.";/);
+    assert.match(c, /\.then\(\(r\) => void \(r\.failed && toast\(notesNotSent\(\)\)\)\)/);
+    assert.match(c, /const notesNotSent = \(\) => "Notes not sent\. They're still on the file\.";/);
   });
 });
 
@@ -733,7 +734,7 @@ describe("briefDeliverable: the sent Deliverable brief's chip", () => {
     assert.match(body, /<span class="acw">\{d\(\)\.name\}<\/span>/);
     assert.doesNotMatch(body, /d\(\)\.id/, "the id opens it, never drawn");
     // M4: its name is its words and its label, never a title too (a screen reader would say it twice).
-    assert.match(body, /aria-label=\{`Open \$\{d\(\)\.kind === "deliverable" \? "deliverable " : ""\}\$\{d\(\)\.name\}`\}/);
+    assert.match(body, /aria-label=\{d\(\)\.kind === "deliverable" \? `Open deliverable \$\{d\(\)\.name\}` : `Open \$\{d\(\)\.name\}`\}/);
     assert.doesNotMatch(body, /\btitle=/, "no title on the chip");
     // The only drawing of the chip: no second copy of its markup anywhere in the thread.
     assert.equal(src.match(/"acs sent brs-c brs-c-solo"/g)?.length, 1);

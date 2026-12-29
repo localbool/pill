@@ -49,6 +49,8 @@ import type { CatalogPlan, PriceDraft, PriceRow, PricingRead, RateSet, TierDraft
 import { ZoneSelect, zoneGroups } from "../settings/zones";
 import "../design/settings-fix.css";
 import "../design/r5b-accounts-usage.css";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
 
 const [presetModel, setPresetModel] = createSignal<string | null>(null, { ownedWrite: true });
 
@@ -109,7 +111,7 @@ function RateIn(props: { label: string; value: number | null; onInput: (v: numbe
         <span class="r5p-cur" aria-hidden="true">
           $
         </span>
-        <DecimalIn value={props.value} onInput={props.onInput} placeholder={props.placeholder} label={`${props.label}, dollars per million tokens`} />
+        <DecimalIn value={props.value} onInput={props.onInput} placeholder={props.placeholder} label={t("usage.usageSettings.dollarsPerMillionTokens", { label: props.label })} />
       </span>
     </label>
   );
@@ -121,20 +123,20 @@ function RateIn(props: { label: string; value: number | null; onInput: (v: numbe
  */
 function Rates(props: { rates: RateSet; split: boolean; onChange: (r: RateSet) => void; optional?: boolean; base?: RateSet }): JSX.Element {
   const set = (k: keyof RateSet) => (v: number | null) => props.onChange({ ...props.rates, [k]: v });
-  const hint = (k: keyof RateSet) => (props.optional ? "Same" : decimalText(props.base?.[k] ?? null));
+  const hint = (k: keyof RateSet) => (props.optional ? t("usage.usageSettings.same") : decimalText(props.base?.[k] ?? null));
   return (
     <div class="r5p-grid">
-      <RateIn label="Input" value={props.rates.in} onInput={set("in")} placeholder={hint("in")} />
-      <RateIn label="Output" value={props.rates.out} onInput={set("out")} placeholder={hint("out")} />
-      <RateIn label="Cache read" value={props.rates.read} onInput={set("read")} placeholder={hint("read")} />
+      <RateIn label={t("usage.usageSettings.input")} value={props.rates.in} onInput={set("in")} placeholder={hint("in")} />
+      <RateIn label={t("usage.usageSettings.output")} value={props.rates.out} onInput={set("out")} placeholder={hint("out")} />
+      <RateIn label={t("usage.usageSettings.cacheRead")} value={props.rates.read} onInput={set("read")} placeholder={hint("read")} />
       <RateIn
-        label={props.split ? "Write 5 min" : "Cache write"}
+        label={props.split ? t("usage.usageSettings.write5Min") : t("usage.usageSettings.cacheWrite")}
         value={props.rates.write5m}
         onInput={(v) => props.onChange(props.split ? { ...props.rates, write5m: v } : { ...props.rates, write5m: v, write1h: v })}
         placeholder={hint("write5m")}
       />
       <Show when={props.split}>
-        <RateIn label="Write 1 hour" value={props.rates.write1h} onInput={set("write1h")} placeholder={hint("write1h")} />
+        <RateIn label={t("usage.usageSettings.write1Hour")} value={props.rates.write1h} onInput={set("write1h")} placeholder={hint("write1h")} />
       </Show>
     </div>
   );
@@ -147,14 +149,14 @@ function TierRow(props: { tier: TierDraft; split: boolean; bad: string; onChange
       <div class="r5p-rh">
         <label class="r5p-f r5p-above">
           <span class="kl" id={id}>
-            Above
+            {t("usage.usageSettings.above")}
           </span>
           <span class="fld num">
-            <input type="text" inputmode="numeric" autocorrect="off" spellcheck="false" placeholder="200K" value={props.tier.above} aria-label={`Tier ${props.n}, above how many prompt tokens`} onInput={(e) => props.onChange({ ...props.tier, above: e.currentTarget.value })} />
+            <input type="text" inputmode="numeric" autocorrect="off" spellcheck="false" placeholder="200K" value={props.tier.above} aria-label={t("usage.usageSettings.tierAboveHowManyPrompt", { n: props.n })} onInput={(e) => props.onChange({ ...props.tier, above: e.currentTarget.value })} />
           </span>
-          <span class="q">tokens</span>
+          <span class="q">{t("usage.usageSettings.tokens")}</span>
         </label>
-        <button type="button" class="ib" aria-label={`Remove tier ${props.n}`} onClick={props.onRemove}>
+        <button type="button" class="ib" data-tip={t("usage.usageSettings.remove")} aria-label={t("usage.usageSettings.removeTier", { n: props.n })} onClick={props.onRemove}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
@@ -179,18 +181,18 @@ function WindowRow(props: { win: WindowDraft; split: boolean; bad: string; onCha
       <div class="r5p-rh">
         <label class="r5p-f r5p-label">
           <span class="kl" id={id}>
-            Name
+            {t("usage.usageSettings.name")}
           </span>
           <span class="fld">
-            <input type="text" maxlength={64} placeholder={`Window ${props.n}`} value={w().label} aria-label={`Window ${props.n} name`} onInput={(e) => put({ label: e.currentTarget.value })} />
+            <input type="text" maxlength={64} placeholder={t("usage.usageSettings.window", { n: props.n })} value={w().label} aria-label={t("usage.usageSettings.windowName", { n: props.n })} onInput={(e) => put({ label: e.currentTarget.value })} />
           </span>
         </label>
-        <button type="button" class="ib" aria-label={`Remove window ${props.n}`} onClick={props.onRemove}>
+        <button type="button" class="ib" data-tip={t("usage.usageSettings.remove")} aria-label={t("usage.usageSettings.removeWindow", { n: props.n })} onClick={props.onRemove}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
-      <div class="r5p-days" role="group" aria-label={`Window ${props.n} days`}>
-        <For each={DAYS}>
+      <div class="r5p-days" role="group" aria-label={t("usage.usageSettings.windowDays", { n: props.n })}>
+        <For each={DAYS()}>
           {([d, short, long]) => (
             <button type="button" class="r5p-day" aria-pressed={w().days.includes(d) ? "true" : "false"} aria-label={long} title={long} onClick={() => flip(d)}>
               {short}
@@ -201,41 +203,41 @@ function WindowRow(props: { win: WindowDraft; split: boolean; bad: string; onCha
       </div>
       <div class="r5p-when">
         <label class="r5p-f">
-          <span class="kl">From</span>
+          <span class="kl">{t("usage.usageSettings.from")}</span>
           <span class="fld num">
-            <input type="time" value={w().start} aria-label={`Window ${props.n} starts`} onInput={(e) => put({ start: e.currentTarget.value })} />
+            <input type="time" value={w().start} aria-label={t("usage.usageSettings.windowStarts", { n: props.n })} onInput={(e) => put({ start: e.currentTarget.value })} />
           </span>
         </label>
         <label class="r5p-f">
-          <span class="kl">To</span>
+          <span class="kl">{t("usage.usageSettings.to")}</span>
           <span class="fld num">
-            <input type="time" value={w().end} aria-label={`Window ${props.n} ends`} onInput={(e) => put({ end: e.currentTarget.value })} />
+            <input type="time" value={w().end} aria-label={t("usage.usageSettings.windowEnds", { n: props.n })} onInput={(e) => put({ end: e.currentTarget.value })} />
           </span>
         </label>
         <label class="r5p-f r5p-tz">
-          <span class="kl">Time zone</span>
+          <span class="kl">{t("usage.usageSettings.timeZone")}</span>
           <Select
-            aria-label={`Window ${props.n} time zone`}
+            aria-label={t("usage.usageSettings.windowTimeZone", { n: props.n })}
             value={w().tz}
             groups={zones()}
             onChange={(v) => put({ tz: v })}
           />
         </label>
       </div>
-      <SegmentedControl class="seg r5p-mode" aria-label={`Window ${props.n} pricing`} value={w().mode} onValueChange={(v: string | null) => v && props.onChange(windowMode(w(), v as WindowDraft["mode"]))}>
-        <SegmentedControlItem value="multiplier">Multiplier</SegmentedControlItem>
-        <SegmentedControlItem value="rates">Own rates</SegmentedControlItem>
+      <SegmentedControl class="seg r5p-mode" aria-label={t("usage.usageSettings.windowPricing", { n: props.n })} value={w().mode} onValueChange={(v: string | null) => v && props.onChange(windowMode(w(), v as WindowDraft["mode"]))}>
+        <SegmentedControlItem value="multiplier">{t("usage.usageSettings.multiplier")}</SegmentedControlItem>
+        <SegmentedControlItem value="rates">{t("usage.usageSettings.ownRates")}</SegmentedControlItem>
       </SegmentedControl>
       <Show
         when={w().mode === "multiplier"}
         fallback={<Rates rates={w().rates} split={props.split} optional onChange={(rates) => put({ rates })} />}
       >
         <label class="r5p-f r5p-mul">
-          <span class="kl">Multiplier</span>
+          <span class="kl">{t("usage.usageSettings.multiplier")}</span>
           <span class="fld num">
-            <DecimalIn value={w().multiplier} onInput={(multiplier) => put({ multiplier })} label={`Window ${props.n} multiplier`} />
+            <DecimalIn value={w().multiplier} onInput={(multiplier) => put({ multiplier })} label={t("usage.usageSettings.windowMultiplier", { n: props.n })} />
           </span>
-          <span class="q">x</span>
+          <span class="q">{t("usage.usageSettings.x")}</span>
         </label>
       </Show>
       <Show when={props.bad}>
@@ -291,7 +293,7 @@ function PriceEditor(props: {
         <div class="r5p-opts">
           <label class="r5p-f r5p-from">
             <span class="kl" id={ids.from}>
-              Starts
+              {t("usage.usageSettings.starts")}
             </span>
             <span class="fld num">
               <input type="date" value={d().from} aria-labelledby={ids.from} onInput={(e) => put({ from: e.currentTarget.value })} />
@@ -299,7 +301,7 @@ function PriceEditor(props: {
           </label>
           <span class="r5p-split">
             <span class="kl" id={ids.split}>
-              Separate 1 hour cache write
+              {t("usage.usageSettings.separate1HourCacheWrite")}
             </span>
             <SwitchIn id={ids.split} checked={d().split} onChange={(on) => setD((x) => splitDraft(x, on))} />
           </span>
@@ -314,7 +316,7 @@ function PriceEditor(props: {
           <details class="r5p-more" open={props.owns.length > 1 || !d().own}>
             <summary>
               <Ic i="i-chev" class="ic s" />
-              <span>Dated prices</span>
+              <span>{t("usage.usageSettings.datedPrices")}</span>
               <span class="num q">{props.owns.length}</span>
             </summary>
             <div class="r5p-body">
@@ -325,15 +327,15 @@ function PriceEditor(props: {
                       <span class="num r5p-dd">{p().from}</span>
                       <span class="q num r5p-dr">
                         <bdi>
-                          {rateWords(p().usdIn)} in, {rateWords(p().usdOut)} out
+                          {t("usage.usageSettings.out", { rateWords: rateWords(p().usdIn), rateWords2: rateWords(p().usdOut) })}
                         </bdi>
                       </span>
                       <Show when={d().own?.from !== p().from}>
-                        <Btn kind="quiet" class="r5p-open" aria-label={`Open the price from ${p().from}`} disabled={props.busy} onClick={() => props.onOpenAt(p().from)}>
-                          Open
+                        <Btn kind="quiet" class="r5p-open" aria-label={t("usage.usageSettings.openPrice", { from: p().from })} disabled={props.busy} onClick={() => props.onOpenAt(p().from)}>
+                          {t("usage.usageSettings.open")}
                         </Btn>
                       </Show>
-                      <button type="button" class="ib" aria-label={`Remove the price from ${p().from}`} disabled={props.busy} onClick={() => props.onDropAt(p().from)}>
+                      <button type="button" class="ib" data-tip={t("usage.usageSettings.remove")} aria-label={t("usage.usageSettings.removePrice", { from: p().from })} disabled={props.busy} onClick={() => props.onDropAt(p().from)}>
                         <Ic i="i-x" class="ic s" />
                       </button>
                     </li>
@@ -342,7 +344,7 @@ function PriceEditor(props: {
               </ul>
               <Show when={d().own}>
                 <button type="button" class="btn ton r5p-add" disabled={props.busy} onClick={() => props.onOpenAt("new")}>
-                  Add a dated price
+                  {t("usage.usageSettings.addDatedPrice")}
                 </button>
               </Show>
             </div>
@@ -352,7 +354,7 @@ function PriceEditor(props: {
         <details class="r5p-more" open={d().tiers.length > 0}>
           <summary>
             <Ic i="i-chev" class="ic s" />
-            <span>Context-length tiers</span>
+            <span>{t("usage.usageSettings.contextLengthTiers")}</span>
             <Show when={d().tiers.length}>
               <span class="num q">{d().tiers.length}</span>
             </Show>
@@ -374,7 +376,7 @@ function PriceEditor(props: {
             </ul>
             <Show when={d().tiers.length < MAX_TIERS}>
               <button type="button" class="btn ton r5p-add" onClick={() => put({ tiers: [...d().tiers, newTier(d().tiers.length ? "" : "200K")] })}>
-                Add tier
+                {t("usage.usageSettings.addTier")}
               </button>
             </Show>
           </div>
@@ -383,7 +385,7 @@ function PriceEditor(props: {
         <details class="r5p-more" open={d().windows.length > 0}>
           <summary>
             <Ic i="i-chev" class="ic s" />
-            <span>Peak and off-peak hours</span>
+            <span>{t("usage.usageSettings.peakOffPeakHours")}</span>
             <Show when={d().windows.length}>
               <span class="num q">{d().windows.length}</span>
             </Show>
@@ -405,7 +407,7 @@ function PriceEditor(props: {
             </ul>
             <Show when={d().windows.length < MAX_WINDOWS}>
               <button type="button" class="btn ton r5p-add" onClick={() => put({ windows: [...d().windows, newWindow("UTC")] })}>
-                Add window
+                {t("usage.usageSettings.addWindow")}
               </button>
             </Show>
           </div>
@@ -419,14 +421,14 @@ function PriceEditor(props: {
         <div class="set stfa r5p-acts">
           <Show when={props.owns.length}>
             <button type="button" class="btn ton r5p-reset" disabled={props.busy} onClick={() => props.onReset(d())}>
-              Reset to default
+              {t("usage.usageSettings.resetDefault")}
             </button>
           </Show>
           <button type="button" class="btn ton" onClick={props.onCancel}>
-            Cancel
+            {t("usage.usageSettings.cancel")}
           </button>
           <button type="submit" class="btn pri" disabled={props.busy}>
-            Save
+            {t("usage.usageSettings.save")}
           </button>
         </div>
       </Tried>
@@ -457,7 +459,7 @@ export function useDaysBeginIn() {
       keep((await the().usageSettings()) as Got);
       setFailed("");
     } catch {
-      setFailed("Not read");
+      setFailed(t("usage.usageSettings.notRead"));
     }
   };
   createEffect(link, () => void read());
@@ -468,7 +470,7 @@ export function useDaysBeginIn() {
       readUsageAgain();
       return true;
     } catch (err) {
-      return plainWords(err, "Not saved");
+      return plainWords(err, t("usage.usageSettings.notSaved"));
     }
   };
   return { got, failed, read, set };
@@ -495,7 +497,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   // re-read that answers late cannot undo a save.
   let asked = 0;
   let shownAt = 0;
-  const change = async (c?: UsageChange, words = "Not saved") => {
+  const change = async (c?: UsageChange, words = t("usage.usageSettings.notSaved")) => {
     const n = ++asked;
     if (c) (setBusy(true), setWhy(""));
     try {
@@ -507,7 +509,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
     } catch (err) {
       if (c?.op === "tz") setReadWhy(plainWords(err, words));
       else if (c) setWhy(priceRefusal(err, words));
-      else if (n > shownAt) setReadWhy(plainWords(err, "Couldn't read the usage settings"));
+      else if (n > shownAt) setReadWhy(plainWords(err, t("usage.usageSettings.couldntReadUsageSettings")));
       return false;
     } finally {
       if (c) setBusy(false);
@@ -561,17 +563,17 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const save = async (d: PriceDraft) => {
     if (!(await change(changeOf(d)))) return;
     const old = movedOf(d);
-    if (old && !(await change(old, `Saved. The price from ${old.from} is still there`))) return;
+    if (old && !(await change(old, t("usage.usageSettings.savedPriceStillThere", { from: old.from })))) return;
     close();
   };
   /** Every own price of the model dropped, one by one: the built-in price applies again. */
   const reset = async (d: PriceDraft) => {
-    for (const drop of resetOf({ ...d, own: null, owns: ownsOf(d.model).map((p) => p.from) })) if (!(await change(drop, "Not reset"))) return;
+    for (const drop of resetOf({ ...d, own: null, owns: ownsOf(d.model).map((p) => p.from) })) if (!(await change(drop, t("usage.usageSettings.notReset")))) return;
     close();
   };
   const dropOne = async (m: string, from: string) => {
     const was = draftOf(m, rowOf(m), at()).own?.from;
-    if (!(await change(dropAt(rowOf(m)?.id ?? m, from), "Not removed"))) return;
+    if (!(await change(dropAt(rowOf(m)?.id ?? m, from), t("usage.usageSettings.notRemoved")))) return;
     if (!ownsOf(m).length) return close();
     if (was === from) openOn(m);
   };
@@ -606,12 +608,12 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         </p>
       </Show>
       <Show when={props.only !== "prices"}>
-        <Sec title="Time zone" id={ids.tz} class="u-set-sec">
+        <Sec title={t("usage.usageSettings.timeZone")} id={ids.tz} class="u-set-sec">
           <ul class="u-list" aria-labelledby={ids.tz}>
             <li class="u-set-choice">
               <LRow
-                name={<span id={`${ids.tz}-v`}>Days begin in</span>}
-                second="Where a day begins, for days, weeks and the rhythm."
+                name={<span id={`${ids.tz}-v`}>{t("usage.usage.daysBegin")}</span>}
+                second={t("usage.usageSettings.whereDayBeginsDaysWeeks")}
                 trail={<ZoneSelect id={`${ids.tz}-v`} name="usage" value={got()?.tz ?? ""} inUse={got()?.machineTz} hubDefault ready={!!got()} onChange={(tz) => void change({ op: "tz", tz })} />}
               />
             </li>
@@ -625,8 +627,8 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
       </Show>
 
       <Show when={shownUnpriced().length}>
-        <Sec title="Unpriced models" id={ids.np} class="u-set-sec uzp">
-          <p class="u-set-lead">Their usage is left out of the totals until they have a price.</p>
+        <Sec title={t("usage.usageSettings.unpricedModels")} id={ids.np} class="u-set-sec uzp">
+          <p class="u-set-lead">{t("usage.usageSettings.theirUsageLeftOutTotals")}</p>
           <ul class="u-list r5p-list" aria-labelledby={ids.np}>
             <For each={shownUnpriced()} keyed={(u) => u.key}>
               {(u) => (
@@ -634,8 +636,8 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                   <LRow
                     name={u().name}
                     trail={
-                      <Btn aria-label={`Set a price for ${u().name}`} onClick={() => openOn(u().name)}>
-                        Set price
+                      <Btn aria-label={t("usage.usageSettings.setPrice", { name: u().name })} onClick={() => openOn(u().name)}>
+                        {t("usage.usageSettings.setPrice2")}
                       </Btn>
                     }
                   />
@@ -648,14 +650,14 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
       </Show>
 
       <Show when={rows().length}>
-        <Sec title="Model prices" id={ids.mp} class="u-set-sec r5p">
-          <p class="u-set-lead">Per million tokens. Your own price replaces the built-in one for every day from the day it starts.</p>
+        <Sec title={t("usage.usage.modelPrices")} id={ids.mp} class="u-set-sec r5p">
+          <p class="u-set-lead">{t("usage.usageSettings.perMillionTokensOwnPrice")}</p>
           <div class="u-set-bar">
             <label class="u-set-find r5p-q">
               <span class="sr" id={ids.s}>
-                Search models
+                {t("usage.usageSettings.searchModels")}
               </span>
-              <input class="u-input" type="search" placeholder="Search models" aria-labelledby={ids.s} value={q()} autocorrect="off" spellcheck="false" onInput={(e) => setQ(e.currentTarget.value)} />
+              <input class="u-input" type="search" placeholder={t("usage.usageSettings.searchModels")} aria-labelledby={ids.s} value={q()} autocorrect="off" spellcheck="false" onInput={(e) => setQ(e.currentTarget.value)} />
             </label>
           </div>
           <ul class="u-list r5p-list" aria-labelledby={ids.mp}>
@@ -664,7 +666,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                 <li class="r5p-row">
                   {/* The row opens its price in place: one button over the row, its name over what sets its price apart
                       (its own, tiers, peak hours, a later one), what it costs at its end. */}
-                  <button type="button" class="u-row r5p-pick" aria-expanded={open() === r().id ? "true" : "false"} aria-label={`Price for ${r().name}`} onClick={() => (open() === r().id ? close() : openOn(r().id))}>
+                  <button type="button" class="u-row r5p-pick" aria-expanded={open() === r().id ? "true" : "false"} aria-label={t("usage.usageSettings.price", { name: r().name })} onClick={() => (open() === r().id ? close() : openOn(r().id))}>
                     <span class="u-row-t">
                       <span class="u-row-n r5p-name">
                         <span class="one">{r().name}</span>
@@ -672,16 +674,16 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       <Show when={r().own || hasTiers(r()) || hasWindows(r()) || scheduled(r())}>
                         <span class="u-row-s r5p-tags">
                           <Show when={r().own}>
-                            <span class="tag r5p-own">Custom</span>
+                            <span class="tag r5p-own">{t("usage.usageSettings.custom")}</span>
                           </Show>
                           <Show when={hasTiers(r())}>
-                            <span class="tag">Tiers</span>
+                            <span class="tag">{t("usage.usageSettings.tiers")}</span>
                           </Show>
                           <Show when={hasWindows(r())}>
-                            <span class="tag">Peak hours</span>
+                            <span class="tag">{t("usage.usageSettings.peakHours")}</span>
                           </Show>
                           <Show when={scheduled(r())}>
-                            <span class="tag">Scheduled</span>
+                            <span class="tag">{t("usage.usageSettings.scheduled")}</span>
                           </Show>
                         </span>
                       </Show>
@@ -690,7 +692,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       <span class="u-set-v num">
                         <bdi>
                           {rowSummary(r())}
-                          <Show when={r().own}>{` from ${r().own!.from}`}</Show>
+                          <Show when={r().own}>{" "}{t("usage.usageSettings.ownFrom", { from: r().own!.from })}</Show>
                         </bdi>
                       </span>
                     </span>
@@ -703,12 +705,12 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
           <Show when={!q().trim() && !all() && found().length > FIRST}>
             <div class="u-set-foot">
               <Btn class="r5p-all" onClick={() => setAll(true)}>
-                {`Show all ${found().length}`}
+                {t("usage.usageSettings.showAll", { n: found().length })}
               </Btn>
             </div>
           </Show>
           <Show when={q().trim() && !found().length}>
-            <p class="u-set-none">No model matches</p>
+            <p class="u-set-none">{t("usage.usageSettings.noModelMatches")}</p>
           </Show>
         </Sec>
       </Show>

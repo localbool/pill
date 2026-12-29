@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atRuleHolding } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -84,21 +85,6 @@ test("UX-17: the rail's open button carries a bar at the rail's edge (a desktop,
   assert.match(readFileSync(resolve(SRC, "shell/sidebar-reorder.css"), "utf8"), /\.rail>button\.dpb::before/);
 });
 
-// ------------------------------------------------------------------ UX-45
-
-test("UX-45 wiki.css: a short trail part's press area is the tap's width too, reaching half a chevron each way", () => {
-  const css = flat(source("wiki/wiki.css"));
-  const { text: coarse } = atRuleHolding(css, "@media (pointer:coarse)", ".wk .wk-tl::before{");
-  assert.match(coarse, /\.wk \.wk-trail ol\{row-gap:calc\(var\(--u-tap\) - 24px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tl\{position:relative;z-index:1;min-width:calc\(var\(--u-tap\) - 16px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tl::before\{content:"";position:absolute;inset:calc\(\(24px - var\(--u-tap\)\) \/ 2\) -8px\}/);
-  // The first part reaches no chevron before it (the column's edge clips there): its box is 8 wider instead.
-  assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl\{min-width:calc\(var\(--u-tap\) - 8px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl::before\{left:0\}/);
-  // The chevron between two parts is 16 wide: two areas reaching 8 each meet over it and never cross.
-  assert.match(css, /\.wk \.wk-tc\{flex:none;width:14px;height:14px;margin-inline:1px;/);
-});
-
 // ------------------------------------------------------------------ the folded residuals
 
 test("Wave A m1: diffs' own bars come back in Chromium only; Firefox keeps Pierre's thin bar colours", () => {
@@ -116,7 +102,7 @@ test("Wave A N1: ChooseStep's header says where a plugin attached by hand goes w
 });
 
 test("Wave B M14: onboarding's Theme reads what the page shows (theme.ts shownTheme), as an address's ?mode= draws it", () => {
-  const onb = source("onboarding/Onboarding.tsx");
+  const onb = asEnglish(source("onboarding/Onboarding.tsx"));
   assert.match(onb, /import \{ THEMES, setTheme, shownTheme \} from "\.\.\/theme";/);
   assert.equal(onb.match(/<Seg label="Theme" value=\{shownTheme\(\)\}/g)?.length, 2);
   assert.doesNotMatch(onb, /value=\{theme\(\)\}/);

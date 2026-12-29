@@ -1,11 +1,14 @@
-// Pictures of the dock going with the screen that has it (board waves/active #58817, Minors 1 to 4), on the running app
+// Pictures of the dock going with the screen that has it (board waves/active #58817, Minors 1 to 4; #73527), on the running app
 // over the demo's hub, each in Ink (dark) and Paper (light):
 // - phone 390x844 (a finger): a thread (no dock) to a wiki page and to an outcome (a dock), and Back; the project's list
-//   to an outcome, and Back, where both have it; a push from a thread on its first frame, each move frozen at 20% of its
+//   to an outcome, and Back, where both have it, the outcome's row lit until the list lands (at 60% too, where the row is
+//   whole beside the page leaving), and Back from Other; a push from a thread on its first frame, each move frozen at 20% of its
 //   time (about half its way), and settled; a thread to a wiki page and Back right to left; the same push with the
-//   keyboard closing as it starts, its dock back late;
-// - phone on its side, 844x390, a 59px cutout at each end: a swipe back from a thread half way and all but off, landed;
-// - tablet 834x1194 (a finger) and desktop 1440x900 (a mouse): a thread and a wiki page, where nothing slides.
+//   keyboard closing as it starts, its dock back late; a thread to an outcome whose code comes in part way;
+// - phone on its side, 844x390, a 59px cutout at each end: a swipe back from a thread half way and all but off, landed; Back
+//   from a wiki page to a thread, the dock going with it clear of the cutouts, left to right and right to left;
+// - tablet 834x1194 (a finger) and desktop 1440x900 (a mouse): a thread, a wiki page and an outcome beside
+//   the project's list, where nothing slides.
 // What each measured is checked beside it: a fault is said at the end, and the script exits 1. `sheet.html` has them all,
 // captioned, on its own (nothing it needs is beside it).
 //
@@ -14,7 +17,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { rows } from "./deliverables-seed.mjs";
+import { cmd, rows } from "./deliverables-seed.mjs";
+import { bootGraph } from "../tools/boot-graph.mjs";
 
 const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "shots/n9b-dock");
@@ -50,9 +54,10 @@ const READ = `(() => {
   const pane = [...app.querySelectorAll(':scope > :is(.main, .th)')].find(drawn);
   const one = (s) => { const e = document.querySelector(s); return e ? at(e) : null; };
   return {
-    pane: pane ? at(pane) : null, sheet: one('.u-tx-ghost.u-tx-pane'), plate: one('.u-swb-plate'),
+    pane: pane ? at(pane) : null, empty: pane ? !pane.childElementCount : null, sheet: one('.u-tx-ghost.u-tx-pane'), plate: one('.u-swb-plate'),
     live: [...app.querySelectorAll(':scope > .u-dock')].filter(drawn).map(at),
     copies: [...document.querySelectorAll(':is(.u-tx-ghost, .u-tx-still, .u-tx-dock) .u-dock')].filter(drawn).map(at),
+    lit: [...document.querySelectorAll('[data-tx-left]')].map((e) => e.closest('li')?.dataset.rowId),
     layers: document.querySelectorAll('[class^=u-tx-], [class^=u-swb-], [data-tx-dock], [data-tx-in]').length,
   };
 })()`;
@@ -75,6 +80,9 @@ for (const [device, width, height, touches, label] of [
     const thread = { project, screen: { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project && t.title && t.state !== "archived").id } };
     const wiki = { project, screen: { kind: "wiki", slug: "architecture" } };
     const outcome = { project, screen: { kind: "outcome", id: rows(app.hub, "outcome").find((o) => o.project === project && !o.parent).id } };
+    // A task in no outcome: the project's list has an Other row.
+    cmd(app.hub, "item.file", { project, title: "Rename the staging bucket", closes_on: { kind: "manual" } });
+    const other = { project, screen: { kind: "outcome", id: "other" } };
     const go = (to) => `(__pill.go(${J(to)}), true)`;
     const BACK = `(__pill.nav.back(), true)`;
 
@@ -99,7 +107,7 @@ for (const [device, width, height, touches, label] of [
       };
       const open = async (to) => (await app.run(go(to)), at(to));
       /** One move: its first frame, part way, and where it lands. */
-      const move = async (name, words, act, to, mid, home, first = null) => {
+      const move = async (name, words, act, to, mid, home, first = null, later = null) => {
         await app.run(HOLD(first ? 0 : 0.2));
         await app.run(act);
         await app.until(`window.__held.length > 0`, 5000);
@@ -110,6 +118,11 @@ for (const [device, width, height, touches, label] of [
           await wait(100);
         }
         await shot(`${name}-2-mid`, `${words}, 20% of its time`, mid);
+        if (later) {
+          await app.run(`(window.__held.forEach((a) => (a.currentTime = a.effect.getTiming().duration * ${later})), true)`);
+          await wait(100);
+          await shot(`${name}-2-at${later * 100}`, `${words}, ${later * 100}% of its time`, mid);
+        }
         await app.run(HOLD(null));
         await at(to);
         await shot(`${name}-3-settled`, `${words}, settled`, home);
@@ -147,7 +160,45 @@ for (const [device, width, height, touches, label] of [
         const stands = (g) => g.live.length === 1 && g.live[0] === 12 && !g.copies.length;
         await open(list);
         await move("shared-push", "Project list to Outcome", go(outcome), outcome, stands, docked);
-        await move("shared-back", "Back from Outcome to the list", BACK, list, stands, docked);
+        await move("shared-back", "Back from Outcome to the list, its row lit", BACK, list, (g) => stands(g) && J(g.lit) === J([outcome.screen.id]), (g) => docked(g) && !g.lit.length, null, 0.6);
+        await open(other);
+        await move("other-back", "Back from Other to the list, its row lit", BACK, list, (g) => stands(g) && J(g.lit) === J(["other"]), (g) => docked(g) && !g.lit.length, null, 0.6);
+        // An outcome opened from a thread before its code is here: the empty page slides, then the outcome on its sheet.
+        const graph = bootGraph(resolve(import.meta.dirname, "../dist"));
+        const boot = new Set([...graph.js, ...graph.css].map((f) => f.file.split("/").pop()));
+        let held = null;
+        app.on("Fetch.requestPaused", ({ requestId, request }) => {
+          const file = request.url.split("/").pop();
+          const pass = () => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+          if (held && /^Outcome-[^/]*\.js$/.test(file) && !boot.has(file)) held.push(pass);
+          else pass();
+        });
+        await app.send("Network.enable");
+        await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/assets/*" }] });
+        held = [];
+        await app.run(`(window.__old = true, location.hash = __pillRoute.hashOf(${J(thread)}), setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+        await app.until(`!window.__old && typeof __pill !== 'undefined' && !!document.querySelector('.app.r27.phn > .th')?.childElementCount`, 40_000);
+        await app.run(`document.fonts.ready.then(() => (globalThis.__PILL_MOTION__ = true))`);
+        await wait(1500);
+        await app.run(HOLD(0.2, true));
+        await app.run(go(outcome));
+        await app.until(`!!document.querySelector('.u-tx-plate') && window.__held.length > 0`, 5000);
+        await wait(150);
+        const rides = (g) => g.pane > 20 && g.live.length === 1 && near(g.live[0] - 12, g.pane) && !g.copies.length;
+        await shot("held-push-1-waiting", "Thread to Outcome, its code not here yet, 20% of its time", (g) => rides(g) && g.empty);
+        if (!held.length) faults.push(`${device} ${theme}: the outcome's code was not held`);
+        const waited = held;
+        held = null;
+        for (const pass of waited) pass();
+        await app.until(`!!document.querySelector('.app.r27 > .main')?.childElementCount`, 10_000);
+        await wait(300);
+        await shot("held-push-2-mid", "Thread to Outcome, its code in part way", (g) => rides(g) && !g.empty);
+        await app.run(HOLD(null));
+        await at(outcome);
+        await shot("held-push-3-settled", "Thread to Outcome, its code in part way, settled", docked);
+        await app.send("Fetch.disable");
+        await app.send("Network.setCacheDisabled", { cacheDisabled: false });
       } else if (device === "landscape") {
         await open(list);
         await open(thread);
@@ -164,6 +215,17 @@ for (const [device, width, height, touches, label] of [
         await finger("touchEnd");
         await at(list);
         await shot("swipe-landed", "Swipe back from Thread, landed", (g) => !g.layers && g.live.length === 1);
+        for (const dir of ["ltr", "rtl"]) {
+          const way = dir === "rtl" ? -1 : 1;
+          await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+          await open(list);
+          await open(thread);
+          await open(wiki);
+          const { live } = await app.run(READ);
+          if (live.length !== 1 || live[0] < 59) faults.push(`${device} ${theme}, ${dir}: the dock at rest: ${J(live)}`);
+          await move(`${dir === "rtl" ? "rtl-" : ""}wiki-back`, `Back from Wiki page to Thread${dir === "rtl" ? ", right to left" : ""}`, BACK, thread, (g) => !g.live.length && g.copies.length === 1 && way * g.sheet > 20 && near(g.copies[0] - live[0], g.sheet), bare);
+        }
+        await app.run(`(document.documentElement.dir = "ltr", true)`);
       } else {
         await open(thread);
         await shot("thread", "Thread", bare);
@@ -172,6 +234,8 @@ for (const [device, width, height, touches, label] of [
         if (now.layers || now.live.length) faults.push(`${device} ${theme}: something slides: ${J(now)}`);
         await at(wiki);
         await shot("wiki", "Wiki page", bare);
+        await open(outcome);
+        await shot("outcome", "Outcome beside the project's list", bare);
       }
     }
   } catch (e) {

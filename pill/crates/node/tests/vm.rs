@@ -268,11 +268,10 @@ async fn a_vm_asleep_with_other_harnesses_than_there_are_boots_cold_once() {
     let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
     run_in(&w.vm, &id, "true").await;
     w.vm.sleep_all().await;
-    let at = image::instances_dir(&w.scratch.0).join(&id).join("vm.json");
-    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    let mut meta: serde_json::Value = serde_json::from_slice(&image::read_meta(&w.scratch.0, &id).unwrap()).unwrap();
     assert_eq!(meta.get("booted_harnesses"), None, "none beside this image");
     meta["booted_harnesses"] = true.into();
-    std::fs::write(&at, meta.to_string()).unwrap();
+    image::write_meta(&w.scratch.0, &id, meta.to_string().as_bytes()).unwrap();
     // The node starts again.
     let driver = MockDriver::new();
     let again = VmManager::new(&w.scratch.0, Arc::new(driver.clone()), w.clock.clone(), PathBuf::from("pill-node"));
@@ -1522,7 +1521,7 @@ async fn a_run_whose_credential_the_proxy_cannot_carry_does_not_run_at_all() {
     // None at all; and a harness of an account, not signed in, whatever other
     // credential the run holds.
     refused(&mut harness_cmd(&w.vm, key, &id, &extra, &["sh", "-c", "echo in the VM"]), "no model credential");
-    for (harness, says) in [("claude", "Claude Code is not signed in"), ("codex", "Codex is not signed in")] {
+    for (harness, says) in [("claude", "Claude is not signed in"), ("codex", "ChatGPT is not signed in")] {
         refused(harness_cmd(&w.vm, key, &id, &extra, &[harness, "-p"]).env("TMPDIR", &env["TMPDIR"]).env("GEMINI_API_KEY", "another-makers"), says);
     }
     // The VM has no network, and so no way to the proxy.

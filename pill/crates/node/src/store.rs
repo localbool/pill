@@ -15,13 +15,39 @@
 //! read by the node's own user only, and the token is taken out of the row
 //! once the turn is done.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
-use pill_proto::ThreadId;
+use pill_proto::{ThreadId, TurnId};
 use pill_proto::wire::{AskBefore, TOOL_CATALOG_MISSING, ToolSpec, tool_catalog_hash};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+
+/// What memory alone says of a thread's parent
+/// ([`Store::thread_parent_cached`]). Three answers, so that nothing being
+/// known of a thread is never taken for its having no parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedParent {
+    /// Nothing is noted of the thread: only its row can tell.
+    Unknown,
+    /// The thread's row names no parent.
+    None,
+    /// The parent the thread's row names.
+    Some(ThreadId),
+}
+
+/// What a thread's row says of its parent ([`Store::thread_parent_lookup`]).
+/// Three answers, so that a row not here is never taken for one that names no
+/// parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadParent {
+    /// No row of the thread is here.
+    Missing,
+    /// The thread's row names no parent.
+    None,
+    /// The parent the thread's row names.
+    Some(ThreadId),
+}
 
 pub struct Store {
     /// A second connection to the same file, read-only, for the reads that
@@ -48,6 +74,21 @@ pub struct Store {
     /// forgotten. Taken only while `db` is held or alone, never `db` while
     /// this is held.
     folders: std::sync::RwLock<HashMap<ThreadId, String>>,
+    /// The parent each thread's row names (`None`: the row names none), so
+    /// whether a thread is under an Isolated VM can be told without waiting
+    /// for `db`. A thread not in here is one nothing is known of, never one
+    /// with no parent ([`CachedParent::Unknown`]).
+    ///
+    /// Kept as `folders` is: written only while `db` is held, from a row just
+    /// made or read there (never from `scan`, whose read may be older than
+    /// the last write), and emptied of a thread forgotten, or that a look by
+    /// its id ([`Store::thread_parent`], [`Store::thread`]) finds not here or
+    /// not readable. A look by its chat ([`Store::thread_of_chat`]) only notes
+    /// what it reads: finding nothing, it has no thread to name. A row's parent is written once, as the row is
+    /// made: no statement changes it after. One that ever does must change or
+    /// remove the thread's entry here too, before it lets go of `db`, or a
+    /// job could run on the machine under a thread kept in a VM.
+    parents: std::sync::RwLock<HashMap<ThreadId, Option<ThreadId>>>,
     /// Counts the writes of pieces to the spool: a writer that read it
     /// before its last read of the spool and sees it unchanged knows no
     /// piece was kept since, and need not read again. Starts at 1, so a
@@ -279,6 +320,48 @@ pub(crate) const THREAD_ID_OF_CHAT_SQL: &str = "SELECT thread FROM threads WHERE
 /// `tools`, so the row's list of tools is never read.
 pub(crate) const THREAD_PARENT_SQL: &str = "SELECT parent FROM threads WHERE thread = ?1";
 
+/// A folder a removed thread's checkpoints were left in
+/// ([`Store::defer_sweeps`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeferredSweep {
+    pub folder: String,
+    /// The threads whose removal left some there, each once: all are to be gone
+    /// from here as it is swept, or what one still here left stays. One alone
+    /// may be kept as `thread`.
+    #[serde(alias = "thread", deserialize_with = "one_or_more")]
+    pub threads: Vec<ThreadId>,
+}
+
+/// A list of threads, or one by itself.
+fn one_or_more<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<ThreadId>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        One(ThreadId),
+        More(Vec<ThreadId>),
+    }
+    Ok(match <Said as serde::Deserialize>::deserialize(from)? {
+        Said::One(thread) => vec![thread],
+        Said::More(threads) => threads,
+    })
+}
+
+/// Every thread's folder and parent, for [`Store::thread_folders_and_parents`].
+/// Each column read is stored before `tools`.
+pub(crate) const THREAD_LINES_SQL: &str = "SELECT thread, folder, parent FROM threads";
+
+/// Where a thread works and which is above it
+/// ([`Store::thread_folders_and_parents`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLine {
+    pub thread: ThreadId,
+    pub folder: String,
+    /// The thread above it, if any. An error, in words, where what is stored
+    /// is no thread's id, as [`Store::thread_parent`]'s: of this thread alone,
+    /// so one such row leaves the others told.
+    pub parent: Result<Option<ThreadId>, String>,
+}
+
 /// What the retention sweep goes by for a thread's own folder: where it
 /// works, when it was archived (none: open), whether it is followed, and
 /// when it last had a turn (when it was made, if it never had one).
@@ -440,6 +523,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_name TEXT,
     silent INTEGER NOT NULL DEFAULT 0,
     attached INTEGER,
+    turn_id TEXT,
     PRIMARY KEY (thread, id)
 );
 CREATE TABLE IF NOT EXISTS reads_only (thread TEXT PRIMARY KEY);
@@ -556,6 +640,31 @@ CREATE TABLE IF NOT EXISTS thread_harness_sessions (
     state TEXT NOT NULL DEFAULT 'idle',
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (thread_id, slot_id)
+);
+-- Every engine chat a thread has run in, its slots' too, those it has left
+-- since as well (a slot's row names only its chat now), until a purge has
+-- taken what is kept of one it has left: what the pictures the engine stored
+-- are found by as the thread is purged or removed.
+-- `images_owed`: a purge could not take the chat's pictures (it was at
+-- work, or a step failed), and they are to go yet; such a row outlives its
+-- thread's removal. Only added to: a binary from before never reads it.
+CREATE TABLE IF NOT EXISTS thread_chats (
+    thread_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    images_owed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_chat ON thread_chats (chat_id);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_owed ON thread_chats (thread_id, chat_id) WHERE images_owed != 0;
+-- The files the engine stored for a chat before their names had it (`kind`:
+-- 'image' or 'visual'), kept as a sweep drops the doc that alone named them
+-- (a sub-agent's too, under its chat), for the chat's purge or removal to
+-- find. A chat of since has none. A binary from before never reads it.
+CREATE TABLE IF NOT EXISTS chat_untagged_media (
+    chat_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (chat_id, kind, path)
 );
 ";
 
@@ -829,6 +938,10 @@ pub struct MessageRow {
     /// ([`pill_proto::wire::TurnMessage::attached`]): `NULL` (None) from an
     /// older hub, or for one kept before it was said.
     pub attached: Option<bool>,
+    /// The record's turn it starts, as the hub named it
+    /// ([`pill_proto::wire::StartTurn::turn_id`]): said on that turn's marks.
+    /// None for a steer, a compaction of no turn's, or one kept before.
+    pub turn_id: Option<TurnId>,
 }
 
 impl Store {
@@ -937,6 +1050,16 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE thread_harness_sessions ADD COLUMN {column} {kind}"))?;
             }
         }
+        // The chats threads run in now, for a file from before the table (or
+        // written since by a binary from before it). Not needed to run: a
+        // purge looks at these rows too; tried again at the next start.
+        if let Err(err) = db.execute_batch(
+            "INSERT OR IGNORE INTO thread_chats (thread_id, chat_id)
+             SELECT thread, chat FROM threads WHERE chat != ''
+             UNION SELECT thread_id, chat_id FROM thread_harness_sessions WHERE chat_id != '';",
+        ) {
+            eprintln!("pill-node: could not note the chats threads run in; tried again at the next start: {err}");
+        }
         let messages_has = |column: &str| -> rusqlite::Result<bool> {
             let mut statement = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1")?;
             statement.exists([column])
@@ -980,6 +1103,11 @@ impl Store {
         // for every message kept before, which the app reads by its sender.
         if !messages_has("attached")? {
             db.execute_batch("ALTER TABLE messages ADD COLUMN attached INTEGER")?;
+        }
+        // The record's turn a message starts: NULL for every one kept before,
+        // whose turn's marks name none, as they always did.
+        if !messages_has("turn_id")? {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN turn_id TEXT")?;
         }
         // Pieces the hub acknowledged are kept a while ([`Store::ack`]): a
         // file from before gains the columns, every row in it still waiting
@@ -1055,6 +1183,20 @@ impl Store {
         if let Err(err) = db.execute_batch("CREATE INDEX IF NOT EXISTS idx_inbox_unfinished ON inbox (at, id) WHERE done = 0") {
             eprintln!("pill-node: could not index the unfinished orders; tried again at the next start: {err}");
         }
+        // The messages whose turn has not ended, or that the engine has not
+        // shown, by thread: a few among every message kept, read at every
+        // start ([`name_turns_as_last_asked`]) and hello
+        // ([`Store::turns_not_ended_anywhere`]) without walking the rest.
+        // Only added to: a binary from before reads and writes the table as
+        // it did. Not needed to run, as the index above.
+        if let Err(err) = db.execute_batch("CREATE INDEX IF NOT EXISTS idx_messages_turns_open ON messages (thread) WHERE steer = 0 AND (answered = 0 OR arrived = 0)") {
+            eprintln!("pill-node: could not index the messages whose turns are open; tried again at the next start: {err}");
+        }
+        // Not needed to run: a message left with the turn before names it
+        // on its marks, which the hub passes over.
+        if let Err(err) = name_turns_as_last_asked(&db) {
+            eprintln!("pill-node: could not look for turns a binary from before asked for again; tried again at the next start: {err}");
+        }
         // The walks over every row get their own connection, once the file
         // is in write-ahead mode and up to date. Not needed to run: where it
         // cannot be opened, `db` does them, as before.
@@ -1080,6 +1222,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1110,6 +1253,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1772,6 +1916,32 @@ impl Store {
         self.folders_mut().entry(thread.clone()).or_insert_with(|| folder.to_owned());
     }
 
+    fn parents(&self) -> std::sync::RwLockReadGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Only while `db` is held.
+    fn parents_mut(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Notes the parent a thread's row names, over whatever was noted: only
+    /// while `db` is held, so a thread forgotten meanwhile is never noted.
+    fn note_parent(&self, thread: &ThreadId, parent: Option<&ThreadId>) {
+        if self.parents().get(thread).is_some_and(|noted| noted.as_ref() == parent) {
+            return;
+        }
+        self.parents_mut().insert(thread.clone(), parent.cloned());
+    }
+
+    /// Takes `thread`'s parent out of memory, as it is after a restart: for a
+    /// test that starts cold, or that wrote the row's parent past the store.
+    #[cfg(test)]
+    pub(crate) fn uncache_parent_for_test(&self, thread: &ThreadId) {
+        let _db = self.db();
+        self.parents_mut().remove(thread);
+    }
+
     /// `db` itself, held by a test for as long as it likes: what a busy
     /// file does to everyone else waiting for it.
     #[cfg(test)]
@@ -1818,6 +1988,120 @@ impl Store {
             .db()
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))
             .optional()?)
+    }
+
+    /// The folders kept by [`Store::defer_sweeps`], oldest first.
+    pub fn deferred_sweeps(&self) -> anyhow::Result<Vec<DeferredSweep>> {
+        Ok(self.meta(DEFERRED_SWEEPS_KEY)?.map(|kept| serde_json::from_str(&kept)).transpose()?.unwrap_or_default())
+    }
+
+    /// Keeps `folders`, where the checkpoints of `thread`, being removed, could
+    /// not be let go ([`crate::checkpoints::forget_for_removal`]), for a later
+    /// sweep: each once, as the newest, [`DEFERRED_SWEEPS_MOST`] in all. One
+    /// kept already for other threads is kept for those too, but for those gone
+    /// from here since: whichever sweep `thread` waits for takes theirs with it.
+    pub fn defer_sweeps(&self, thread: &ThreadId, folders: &[String]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|tx, kept| {
+            let mut is_here = tx.prepare(THREAD_EXISTS_SQL)?;
+            for folder in folders {
+                let before = match kept.iter().position(|other| other.folder == *folder) {
+                    Some(at) => kept.remove(at).threads,
+                    None => Vec::new(),
+                };
+                let mut waits = Vec::with_capacity(before.len() + 1);
+                for other in before {
+                    if other != *thread && is_here.exists([other.as_str()])? {
+                        waits.push(other);
+                    }
+                }
+                waits.push(thread.clone());
+                kept.push(DeferredSweep { folder: folder.clone(), threads: waits });
+            }
+            let over = kept.len().saturating_sub(DEFERRED_SWEEPS_MOST);
+            if over > 0 {
+                tracing::warn!(folders = ?&kept[..over], "too many folders wait to be swept of removed threads' checkpoints: the oldest are left as they are");
+                kept.drain(..over);
+            }
+            Ok(())
+        })
+    }
+
+    /// `folder` was swept of what the threads `gone` left there: it waits for no
+    /// sweep any more, but for the other threads it is kept for.
+    pub fn settle_deferred_sweep(&self, folder: &str, gone: &[ThreadId]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|_, kept| {
+            if let Some(at) = kept.iter().position(|other| other.folder == folder) {
+                kept[at].threads.retain(|thread| !gone.contains(thread));
+                if kept[at].threads.is_empty() {
+                    kept.remove(at);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn change_deferred_sweeps(&self, change: impl FnOnce(&Connection, &mut Vec<DeferredSweep>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        self.change_kept(DEFERRED_SWEEPS_KEY, "the folders waiting to be swept of removed threads' checkpoints do not read: they are forgotten, and what was left there may stay", change)
+    }
+
+    /// The threads kept by [`Store::defer_worktree_removal`], oldest first.
+    pub fn deferred_worktree_removals(&self) -> anyhow::Result<Vec<ThreadId>> {
+        Ok(self.meta(DEFERRED_WORKTREE_REMOVALS_KEY)?.map(|kept| serde_json::from_str(&kept)).transpose()?.unwrap_or_default())
+    }
+
+    /// Keeps `thread`, being removed, whose worktree could not go with it, for a
+    /// later sweep to take ([`crate::retention`]): once, as the newest,
+    /// [`DEFERRED_WORKTREE_REMOVALS_MOST`] in all. That its member removed it is
+    /// said here alone, never in its folder, which a VM may write.
+    pub fn defer_worktree_removal(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.change_deferred_worktree_removals(|kept| {
+            kept.retain(|other| other != thread);
+            kept.push(thread.clone());
+            let over = kept.len().saturating_sub(DEFERRED_WORKTREE_REMOVALS_MOST);
+            if over > 0 {
+                tracing::warn!(threads = ?&kept[..over], "too many removed threads' worktrees wait to go: the oldest go only where nothing in them is lost");
+                kept.drain(..over);
+            }
+        })
+    }
+
+    /// The worktree of `thread`, removed, is gone: it waits for no sweep.
+    pub fn settle_deferred_worktree_removal(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.change_deferred_worktree_removals(|kept| kept.retain(|other| other != thread))
+    }
+
+    fn change_deferred_worktree_removals(&self, change: impl FnOnce(&mut Vec<ThreadId>)) -> anyhow::Result<()> {
+        self.change_kept(DEFERRED_WORKTREE_REMOVALS_KEY, "the removed threads whose worktrees wait to go do not read: they are forgotten, and their worktrees go only where nothing in them is lost", |_, kept| {
+            change(kept);
+            Ok(())
+        })
+    }
+
+    /// Reads the list kept in `meta` under `key`, changes it and writes it back
+    /// in one step. One that does not read is taken as empty, warned of with
+    /// what is `lost` by that, and written over.
+    fn change_kept<T: serde::Serialize + serde::de::DeserializeOwned>(&self, key: &str, lost: &str, change: impl FnOnce(&Connection, &mut Vec<T>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()?;
+        let mut kept: Vec<T> = match said.as_deref().map(serde_json::from_str).transpose() {
+            Ok(kept) => kept.unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "{lost}");
+                Vec::new()
+            }
+        };
+        change(&tx, &mut kept)?;
+        if kept.is_empty() {
+            tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        } else {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+                [key, &serde_json::to_string(&kept)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
@@ -1893,8 +2177,9 @@ impl Store {
     /// so is its first block, so nothing it says is taken for what came
     /// before.
     pub fn add_thread(&self, row: &ThreadRow) -> anyhow::Result<()> {
-        let db = self.db();
-        let base: u64 = db
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let base: u64 = tx
             .query_row("SELECT seq FROM thread_bases WHERE thread = ?1", [row.thread.as_str()], |r| r.get::<_, i64>(0))
             .optional()?
             .map(|seq| seq.max(0) as u64)
@@ -1903,7 +2188,7 @@ impl Store {
             0 => (0, row.merge.clone()),
             base => (base as i64, serde_json::to_string(&crate::entries::MergeState { seq: base, block: base, ..Default::default() })?),
         };
-        let made = db.execute(
+        let made = tx.execute(
             "INSERT OR IGNORE INTO threads (thread, chat, title, harness, model, folder, parent, token, quiet_after_ms, created_at, ask_before, effort, acked, merge, run_auth)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
@@ -1924,11 +2209,26 @@ impl Store {
                 row.run_auth.map(crate::grants::RunAuth::as_str)
             ],
         )?;
-        // Only a row made now: one already here keeps the folder it has.
+        if made > 0 {
+            Self::note_chat(&tx, &row.thread, &row.chat)?;
+        }
+        tx.commit()?;
+        // Only a row made now: one already here keeps the folder and the
+        // parent it has.
         if made > 0 {
             self.folders_mut().insert(row.thread.clone(), row.folder.clone());
+            self.parents_mut().insert(row.thread.clone(), row.parent.clone());
         }
         drop(db);
+        Ok(())
+    }
+
+    /// `thread` runs in `chat` from now ([`Store::chats_of_thread`]), in the
+    /// same step as the row that says so. What is owed of it stays owed.
+    fn note_chat(db: &Connection, thread: &ThreadId, chat: &str) -> rusqlite::Result<()> {
+        if !chat.is_empty() {
+            db.prepare_cached("INSERT OR IGNORE INTO thread_chats (thread_id, chat_id) VALUES (?1, ?2)")?.execute([thread.as_str(), chat])?;
+        }
         Ok(())
     }
 
@@ -1959,17 +2259,27 @@ impl Store {
         })
     }
 
-    /// A thread's whole row by `column`, its folder noted while `db` is
-    /// still held.
-    fn thread_where(&self, column: &str, value: &str) -> anyhow::Result<Option<ThreadRow>> {
+    /// A thread's whole row by `column`, its folder and parent noted while
+    /// `db` is still held. Where there is no row or it does not read, the
+    /// parent noted of `by_thread`, the thread looked for by its id, is
+    /// dropped, as [`Store::thread_parent`] drops it.
+    fn thread_where(&self, column: &str, value: &str, by_thread: Option<&ThreadId>) -> anyhow::Result<Option<ThreadRow>> {
         let sql = format!("SELECT {} FROM threads WHERE {column} = ?1", Self::THREAD_COLUMNS);
         let db = self.db();
-        let row = db.query_row(&sql, [value], Self::read_thread).optional()?;
-        if let Some(row) = &row {
-            self.note_folder(&row.thread, &row.folder);
+        let read = db.query_row(&sql, [value], Self::read_thread).optional();
+        match &read {
+            Ok(Some(row)) => {
+                self.note_folder(&row.thread, &row.folder);
+                self.note_parent(&row.thread, row.parent.as_ref());
+            }
+            Ok(None) | Err(_) => {
+                if let Some(thread) = by_thread {
+                    self.parents_mut().remove(thread);
+                }
+            }
         }
         drop(db);
-        Ok(row)
+        Ok(read?)
     }
 
     /// The folder `thread` works in, from memory alone: `None` when it is
@@ -1999,7 +2309,7 @@ impl Store {
         "thread, chat, title, harness, model, folder, parent, token, merge, quiet_after_ms, created_at, ask_before, effort, run_auth";
 
     pub fn thread(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadRow>> {
-        self.thread_where("thread", thread.as_str())
+        self.thread_where("thread", thread.as_str(), Some(thread))
     }
 
     /// Whether `thread`'s row is here, by the primary key's index alone: no
@@ -2029,7 +2339,7 @@ impl Store {
     }
 
     pub fn thread_of_chat(&self, chat: &str) -> anyhow::Result<Option<ThreadRow>> {
-        self.thread_where("chat", chat)
+        self.thread_where("chat", chat, None)
     }
 
     /// The id of the thread whose engine chat is `chat`, as
@@ -2045,18 +2355,53 @@ impl Store {
 
     /// The parent of `thread`, as [`Store::thread`] reads it, without reading
     /// the rest of its row (nor its list of tools): `None` for a thread not
-    /// here and for one with no parent. A parent stored that is no thread id
-    /// is an error, as it is to [`Store::thread`]. On `db`, as
-    /// [`Store::thread_id_of_chat`]; its folder is not noted.
+    /// here and for one with no parent ([`Store::thread_parent_lookup`] tells
+    /// them apart).
     pub fn thread_parent(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadId>> {
-        let parent = self
-            .db()
+        Ok(match self.thread_parent_lookup(thread)? {
+            ThreadParent::Missing | ThreadParent::None => None,
+            ThreadParent::Some(parent) => Some(parent),
+        })
+    }
+
+    /// What `thread`'s row says of its parent, or that there is no row. A
+    /// parent stored that is no thread id is an error, as it is to
+    /// [`Store::thread`]. Always the row itself, on `db`, as
+    /// [`Store::thread_id_of_chat`], never what is noted; its folder is not
+    /// noted. What the row says is noted for
+    /// [`Store::thread_parent_cached`] while `db` is still held, and what was
+    /// noted is dropped where there is no row or it does not read.
+    pub fn thread_parent_lookup(&self, thread: &ThreadId) -> anyhow::Result<ThreadParent> {
+        let db = self.db();
+        let read = db
             .query_row(THREAD_PARENT_SQL, [thread.as_str()], |row| match row.get::<_, Option<String>>(0)? {
                 Some(_) => Self::read_thread_id(row, 0).map(Some),
                 None => Ok(None),
             })
-            .optional()?;
-        Ok(parent.flatten())
+            .optional();
+        match &read {
+            Ok(Some(parent)) => self.note_parent(thread, parent.as_ref()),
+            Ok(None) | Err(_) => {
+                self.parents_mut().remove(thread);
+            }
+        }
+        drop(db);
+        Ok(match read? {
+            None => ThreadParent::Missing,
+            Some(None) => ThreadParent::None,
+            Some(Some(parent)) => ThreadParent::Some(parent),
+        })
+    }
+
+    /// The parent of `thread`, from memory alone, never a wait on `db`. One
+    /// not noted (yet) is [`CachedParent::Unknown`], which says nothing of
+    /// whether it has a parent: [`Store::thread_parent`] does.
+    pub fn thread_parent_cached(&self, thread: &ThreadId) -> CachedParent {
+        match self.parents().get(thread) {
+            None => CachedParent::Unknown,
+            Some(None) => CachedParent::None,
+            Some(Some(parent)) => CachedParent::Some(parent.clone()),
+        }
     }
 
     /// Every thread's whole row. Reads `effort`, stored after each row's
@@ -2117,6 +2462,35 @@ impl Store {
     /// [`Store::thread_chats`], without reading the lists of tools.
     pub fn thread_folders(&self) -> anyhow::Result<Vec<(ThreadId, String)>> {
         self.thread_pairs("SELECT thread, folder FROM threads")
+    }
+
+    /// Every thread here with the folder it works in and the thread above it,
+    /// in no order, in one read: as [`Store::thread_folders`], without
+    /// reading the lists of tools.
+    pub fn thread_folders_and_parents(&self) -> anyhow::Result<Vec<ThreadLine>> {
+        let db = self.scan();
+        let mut statement = db.prepare(THREAD_LINES_SQL)?;
+        let rows = statement
+            .query_map([], |row| {
+                let parent = match row.get::<_, Option<String>>(2) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(_)) => Self::read_thread_id(row, 2).map(Some),
+                    Err(err) => Err(err),
+                };
+                Ok(ThreadLine { thread: Self::read_thread_id(row, 0)?, folder: row.get(1)?, parent: parent.map_err(|err| err.to_string()) })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A number that is another once anything was written to the file since it
+    /// was last read: while it is the same, a walk over the threads finds
+    /// what it did. None where the walks have no connection of their own
+    /// ([`Store::scan`]): SQLite does not count a connection's own writes.
+    pub fn walks_version(&self) -> anyhow::Result<Option<i64>> {
+        let Some(scan) = &self.scan_db else { return Ok(None) };
+        let scan = scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Some(scan.query_row("PRAGMA data_version", [], |row| row.get(0))?))
     }
 
     fn thread_pairs(&self, sql: &str) -> anyhow::Result<Vec<(ThreadId, String)>> {
@@ -2345,6 +2719,190 @@ impl Store {
         )?)
     }
 
+    /// Whether a thread here other than `thread` runs in `chat`
+    /// ([`Store::has_thread_or_slot_chat`]) or ran in it: what is kept by
+    /// the chat is then not `thread`'s alone to take. One that ran in it and
+    /// only owes its pictures' removal has no claim to them.
+    pub fn other_thread_uses_chat(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE chat = ?1 AND thread != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_harness_sessions WHERE chat_id = ?1 AND thread_id != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1 AND thread_id != ?2 AND images_owed = 0)",
+            params![chat, thread.as_str()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether a thread here runs in `chat`, or ran in it and still has a
+    /// row for it: until it is purged after the thread left it
+    /// ([`Store::images_purged`]) or left to another thread, and while
+    /// anything of it is still to go.
+    pub fn names_chat(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.has_thread_or_slot_chat(chat)? || self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1)", [chat], |row| row.get(0))?)
+    }
+
+    /// Every engine chat `thread` has run in, those it has left included
+    /// until they are purged ([`Store::images_purged`]) or left to another
+    /// thread ([`Store::leave_images_to_others`]).
+    pub fn chats_of_thread(&self, thread: &ThreadId) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT chat_id FROM thread_chats WHERE thread_id = ?1 ORDER BY chat_id")?;
+        let chats = statement.query_map([thread.as_str()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(chats)
+    }
+
+    /// What is still to go of a chat, as bits of its `images_owed`: its
+    /// pictures and visuals. A binary from before knows this one alone, and
+    /// reads any of them as it.
+    pub(crate) const OWED_IMAGES: u8 = 1;
+    /// The engine's copy of its conversation, with its run journal.
+    pub(crate) const OWED_DOC: u8 = 2;
+    pub(crate) const OWED_ALL: u8 = Self::OWED_IMAGES | Self::OWED_DOC;
+
+    /// The pictures of `thread`'s chat `chat` are still to go
+    /// (`crate::retention::retry_owed_images`), beside what else of it is.
+    pub fn owe_images(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe(thread, chat, Self::OWED_IMAGES)
+    }
+
+    /// [`Store::owe_images`], and the chat's doc and journal are too.
+    pub fn owe_chat_purge(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe(thread, chat, Self::OWED_ALL)
+    }
+
+    fn owe(&self, thread: &ThreadId, chat: &str, owed: u8) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO thread_chats (thread_id, chat_id, images_owed) VALUES (?1, ?2, ?3) ON CONFLICT (thread_id, chat_id) DO UPDATE SET images_owed = images_owed | excluded.images_owed",
+            params![thread.as_str(), chat, owed],
+        )?;
+        Ok(())
+    }
+
+    /// [`Store::owe_chat_purge`] of every chat `thread` has run in; of
+    /// `images_alone`, its pictures alone.
+    pub fn owe_thread_purge(&self, thread: &ThreadId, images_alone: Option<&str>) -> anyhow::Result<()> {
+        self.db().execute(
+            "UPDATE thread_chats SET images_owed = images_owed | CASE WHEN chat_id IS ?2 THEN ?3 ELSE ?4 END WHERE thread_id = ?1",
+            params![thread.as_str(), images_alone, Self::OWED_IMAGES, Self::OWED_ALL],
+        )?;
+        Ok(())
+    }
+
+    /// The doc and journal of `thread`'s chat `chat` are gone: its pictures
+    /// alone are still owed, if they were ([`Store::clear_owed`]).
+    pub fn clear_owed_doc(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.clear_owed(thread, chat, Self::OWED_DOC)
+    }
+
+    /// `what` of `thread`'s chat `chat` is gone, and owed no longer. Its row
+    /// stays, left by the thread or not; with nothing owed and the thread
+    /// gone, nothing more is kept of the chat.
+    pub(crate) fn clear_owed(&self, thread: &ThreadId, chat: &str, what: u8) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE thread_chats SET images_owed = images_owed & ~?3 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed & ?3 != 0",
+            params![thread.as_str(), chat, what],
+        )?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed = 0 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
+            [thread.as_str(), chat],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// All that was to go of `thread`'s chat `chat` is gone, its pictures
+    /// last: owed no longer, and unless it runs there still (it may store
+    /// more), nothing more is kept of the chat for it
+    /// ([`Store::owe_nothing`]).
+    pub fn images_purged(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe_nothing(thread, chat)
+    }
+
+    /// The pictures of `chat` are another thread's to take
+    /// ([`Store::other_thread_uses_chat`]), not `thread`'s: it owes them no
+    /// longer, nor its doc and journal, and unless it runs there still,
+    /// nothing more is kept of the chat for it ([`Store::owe_nothing`]).
+    pub fn leave_images_to_others(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe_nothing(thread, chat)
+    }
+
+    /// `thread` owes nothing of `chat` any more. Its row goes too unless it
+    /// runs there still, in its own chat or a slot's: owed nothing, the row
+    /// would be a claim of its own again, and keep the pictures from another
+    /// thread's purge ([`Store::other_thread_uses_chat`]).
+    fn owe_nothing(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2
+                AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1 AND chat = ?2)
+                AND NOT EXISTS (SELECT 1 FROM thread_harness_sessions WHERE thread_id = ?1 AND chat_id = ?2)",
+            [thread.as_str(), chat],
+        )?;
+        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The chats something of which is still to go, with the thread each was
+    /// purged for: `thread`'s, or every thread's, one removed since included.
+    pub fn images_owed(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String)>> {
+        Ok(self.owed_chats(thread)?.into_iter().map(|(thread, chat, _)| (thread, chat)).collect())
+    }
+
+    /// [`Store::images_owed`], with what is ([`Store::OWED_IMAGES`],
+    /// [`Store::OWED_DOC`]).
+    pub fn owed_chats(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String, u8)>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT thread_id, chat_id, images_owed FROM thread_chats WHERE images_owed != 0 AND (?1 IS NULL OR thread_id = ?1) ORDER BY thread_id, chat_id")?;
+        let owed = statement.query_map([thread.map(ThreadId::as_str)], |row| Ok((Self::read_thread_id(row, 0)?, row.get(1)?, row.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(owed)
+    }
+
+    /// Whether anything of `chat` is still to go, whichever thread owes it.
+    pub(crate) fn chat_is_owed(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1 AND images_owed != 0)", [chat], |row| row.get(0))?)
+    }
+
+    /// Keep the files a doc of `chat`'s names that nothing else does, before
+    /// the doc goes: all of them or, on an error, none.
+    pub(crate) fn remember_untagged_media(&self, chat: &str, media: &zeron_doc::ChatMediaPaths) -> anyhow::Result<()> {
+        if media.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO chat_untagged_media (chat_id, kind, path) VALUES (?1, ?2, ?3)")?;
+            for (kind, paths) in [(Self::UNTAGGED_IMAGE, &media.images), (Self::UNTAGGED_VISUAL, &media.visuals)] {
+                for path in paths {
+                    insert.execute([chat, kind, path])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    const UNTAGGED_IMAGE: &str = "image";
+    const UNTAGGED_VISUAL: &str = "visual";
+
+    /// The files [`Store::remember_untagged_media`] kept of `chat`.
+    pub(crate) fn untagged_media(&self, chat: &str) -> anyhow::Result<zeron_doc::ChatMediaPaths> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT path FROM chat_untagged_media WHERE chat_id = ?1 AND kind = ?2 ORDER BY path")?;
+        let mut of = |kind: &str| statement.query_map([chat, kind], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>();
+        Ok(zeron_doc::ChatMediaPaths { images: of(Self::UNTAGGED_IMAGE)?, visuals: of(Self::UNTAGGED_VISUAL)? })
+    }
+
+    /// They are gone from the disk: nothing of them is kept.
+    pub(crate) fn forget_untagged_media(&self, chat: &str) -> anyhow::Result<()> {
+        self.db().execute("DELETE FROM chat_untagged_media WHERE chat_id = ?1", [chat])?;
+        Ok(())
+    }
+
     /// The threads archived before `before_ms` and not followed (`live`).
     /// `archived_at` is stored after a row's list of tools: as
     /// [`Store::lifecycle_dirs`], read on the walks' own connection.
@@ -2485,13 +3043,17 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE thread = ?1"), [thread.as_str()])?;
         }
         tx.execute("DELETE FROM thread_harness_sessions WHERE thread_id = ?1", [thread.as_str()])?;
+        // But for a chat whose pictures are still to go ([`Store::images_owed`]).
+        tx.execute("DELETE FROM thread_chats WHERE thread_id = ?1 AND images_owed = 0", [thread.as_str()])?;
         // What is kept of the thread under its id beside the rows: its API
         // models ([`crate::node::Shared::api_models`]).
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
         tx.commit()?;
-        // Still under `db`: no look at the row can put the folder back.
+        // Still under `db`: no look at the row can put the folder or the
+        // parent back.
         self.folders_mut().remove(thread);
+        self.parents_mut().remove(thread);
         self.held_keys.forget(thread);
         drop(db);
         // Nor is it said again, should a thread of the same id come.
@@ -2881,13 +3443,19 @@ impl Store {
     /// old chat still runs ([`Store::append_following`] keeps this) or had
     /// already ended. False when the thread is not here or already there.
     pub fn set_thread_chat_at(&self, thread: &ThreadId, chat: &str, at: u64) -> anyhow::Result<bool> {
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE threads SET chat = ?2, merge = CASE WHEN json_valid(merge) \
                  THEN json_remove(json_set(merge, '$.journal', ?3, '$.journal_era', COALESCE(json_extract(merge, '$.journal_era'), 0) + 1), '$.journal_restarting') \
                  ELSE json_object('journal', ?3, 'journal_era', 1) END \
              WHERE thread = ?1 AND chat <> ?2",
             params![thread.as_str(), chat, at as i64],
         )?;
+        if changed == 1 {
+            Self::note_chat(&tx, thread, chat)?;
+        }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2896,13 +3464,17 @@ impl Store {
     /// where it runs as they are now, at no older generation than it was.
     #[allow(clippy::too_many_arguments)]
     pub fn note_slot_turn(&self, thread: &ThreadId, slot_id: &str, harness: &str, chat: &str, cwd: &str, fingerprint: &str, incarnation: &str, at: i64) -> anyhow::Result<()> {
-        self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, cwd, state, updated_at, execution_fingerprint, workspace_incarnation) \
              VALUES (?1, ?2, ?3, ?4, ?5, 'foreground', ?6, ?7, ?8) \
              ON CONFLICT (thread_id, slot_id) DO UPDATE SET harness = excluded.harness, chat_id = excluded.chat_id, cwd = excluded.cwd, state = 'foreground', \
              updated_at = excluded.updated_at, execution_fingerprint = excluded.execution_fingerprint, workspace_incarnation = excluded.workspace_incarnation",
             params![thread.as_str(), slot_id, harness, chat, cwd, at, fingerprint, incarnation],
         )?;
+        Self::note_chat(&tx, thread, chat)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2923,7 +3495,9 @@ impl Store {
     /// says so with false.
     pub fn set_harness_session(&self, thread: &ThreadId, slot: &HarnessSlot) -> anyhow::Result<bool> {
         let point = &slot.checkpoint;
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, session_id, cwd, last_seen_seq, used_tokens, generation, state, updated_at, \
              thread_version, covered_through_seq, execution_fingerprint, workspace_incarnation, clean_turn_boundary, left_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
@@ -2954,6 +3528,10 @@ impl Store {
                 point.left_at
             ],
         )?;
+        if changed > 0 {
+            Self::note_chat(&tx, thread, &slot.chat_id)?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -3773,7 +4351,7 @@ impl Store {
 
     pub fn add_message(&self, thread: &ThreadId, message: &MessageRow) -> anyhow::Result<()> {
         self.db().execute(
-            "INSERT OR IGNORE INTO messages (thread, id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT OR IGNORE INTO messages (thread, id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached, turn_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 thread.as_str(),
                 message.id,
@@ -3791,7 +4369,8 @@ impl Store {
                 message.via_from,
                 message.sender_name,
                 message.silent as i64,
-                message.attached.map(i64::from)
+                message.attached.map(i64::from),
+                message.turn_id.as_ref().map(TurnId::as_str)
             ],
         )?;
         Ok(())
@@ -3983,6 +4562,8 @@ impl Store {
             sender_name: row.get(13)?,
             silent: row.get::<_, i64>(14)? != 0,
             attached: row.get::<_, Option<i64>>(15)?.map(|attached| attached != 0),
+            // Unreadable: none, as for one kept before.
+            turn_id: row.get::<_, Option<String>>(16)?.and_then(|turn| TurnId::parse(&turn).ok()),
         })
     }
 
@@ -3990,7 +4571,7 @@ impl Store {
         Ok(self
             .db()
             .query_row(
-                "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached FROM messages WHERE thread = ?1 AND id = ?2",
+                "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached, turn_id FROM messages WHERE thread = ?1 AND id = ?2",
                 params![thread.as_str(), id],
                 Self::read_message,
             )
@@ -4001,7 +4582,7 @@ impl Store {
     /// that started it, in the order they came.
     pub fn turns_not_ended_anywhere(&self) -> anyhow::Result<Vec<(ThreadId, String)>> {
         let db = self.db();
-        let mut statement = db.prepare("SELECT thread, id FROM messages WHERE steer = 0 AND answered = 0 ORDER BY rowid")?;
+        let mut statement = db.prepare(TURNS_NOT_ENDED_ANYWHERE)?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows.into_iter().filter_map(|(thread, id)| Some((ThreadId::parse(&thread).ok()?, id))).collect())
     }
@@ -4013,7 +4594,7 @@ impl Store {
     pub fn turns_not_ended(&self, thread: &ThreadId) -> anyhow::Result<Vec<MessageRow>> {
         let db = self.db();
         let mut statement = db.prepare(
-            "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached FROM messages WHERE thread = ?1 AND steer = 0 AND answered = 0 ORDER BY rowid",
+            "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached, turn_id FROM messages WHERE thread = ?1 AND steer = 0 AND answered = 0 ORDER BY rowid",
         )?;
         let rows = statement
             .query_map([thread.as_str()], Self::read_message)?
@@ -4051,11 +4632,20 @@ impl Store {
 
     /// The hub asks again for a turn that has ended: its message has a
     /// turn to run once more.
-    pub fn turn_asked_again(&self, thread: &ThreadId, id: &str) -> anyhow::Result<()> {
+    /// `turn_id`: the record's turn it is asked for in now, in place of the
+    /// one that ended.
+    pub fn turn_asked_again(&self, thread: &ThreadId, id: &str, turn_id: Option<&TurnId>) -> anyhow::Result<()> {
         self.db().execute(
-            "UPDATE messages SET answered = 0, again = 0 WHERE thread = ?1 AND id = ?2 AND steer = 0",
-            params![thread.as_str(), id],
+            "UPDATE messages SET answered = 0, again = 0, turn_id = ?3 WHERE thread = ?1 AND id = ?2 AND steer = 0",
+            params![thread.as_str(), id, turn_id.map(TurnId::as_str)],
         )?;
+        Ok(())
+    }
+
+    /// The record's turn a message starts is `turn_id` now, whether its turn
+    /// runs or not (none: the hub has ended it). Nothing else of it changes.
+    pub fn set_message_turn(&self, thread: &ThreadId, id: &str, turn_id: Option<&TurnId>) -> anyhow::Result<()> {
+        self.db().execute("UPDATE messages SET turn_id = ?3 WHERE thread = ?1 AND id = ?2 AND steer = 0", params![thread.as_str(), id, turn_id.map(TurnId::as_str)])?;
         Ok(())
     }
 
@@ -4182,7 +4772,7 @@ impl Store {
     pub fn steers_not_arrived(&self, thread: &ThreadId) -> anyhow::Result<Vec<MessageRow>> {
         let db = self.db();
         let mut statement = db.prepare(
-            "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached FROM messages WHERE thread = ?1 AND steer = 1 AND arrived = 0 ORDER BY rowid",
+            "SELECT id, sender, text, prompt, steer, model, mentions, ephemeral, files, via, in_app, attachments, via_from, sender_name, silent, attached, turn_id FROM messages WHERE thread = ?1 AND steer = 1 AND arrived = 0 ORDER BY rowid",
         )?;
         let rows = statement
             .query_map([thread.as_str()], Self::read_message)?
@@ -4224,12 +4814,12 @@ impl Store {
     pub fn steers_to_put_back(&self, thread: &ThreadId) -> anyhow::Result<Vec<(MessageRow, bool)>> {
         let db = self.db();
         let mut statement = db.prepare(
-            "SELECT m.id, m.sender, m.text, CASE WHEN u.id IS NULL THEN m.prompt ELSE u.prompt END, m.steer, m.model, m.mentions, m.ephemeral, m.files, m.via, m.in_app, m.attachments, m.via_from, m.sender_name, m.silent, m.attached, u.id IS NOT NULL \
+            "SELECT m.id, m.sender, m.text, CASE WHEN u.id IS NULL THEN m.prompt ELSE u.prompt END, m.steer, m.model, m.mentions, m.ephemeral, m.files, m.via, m.in_app, m.attachments, m.via_from, m.sender_name, m.silent, m.attached, m.turn_id, u.id IS NOT NULL \
              FROM messages m LEFT JOIN untaken_steers u ON u.thread = m.thread AND u.id = m.id \
              WHERE m.thread = ?1 AND m.steer = 1 AND (m.arrived = 0 OR u.id IS NOT NULL) ORDER BY m.rowid",
         )?;
         let rows = statement
-            .query_map([thread.as_str()], |row| Ok((Self::read_message(row)?, row.get::<_, i64>(16)? != 0)))?
+            .query_map([thread.as_str()], |row| Ok((Self::read_message(row)?, row.get::<_, i64>(17)? != 0)))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -4267,6 +4857,55 @@ fn upto_within(sizes: &[(i64, i64)], max_bytes: usize) -> Option<(i64, usize)> {
         upto = Some(*rowid);
     }
     upto.map(|upto| (upto, bytes))
+}
+
+/// [`Store::turns_not_ended_anywhere`]. `+rowid`: the few there are, found by
+/// their index and then sorted, rather than every message walked in order.
+const TURNS_NOT_ENDED_ANYWHERE: &str = "SELECT thread, id FROM messages WHERE steer = 0 AND answered = 0 ORDER BY +rowid";
+
+/// The messages [`name_turns_as_last_asked`] looks at.
+const TURNS_NAMED_AND_OPEN: &str = "SELECT thread, id, turn_id FROM messages WHERE steer = 0 AND (answered = 0 OR arrived = 0) AND turn_id IS NOT NULL";
+
+/// A message names the record's turn it was last asked for in, also where a
+/// binary from before `messages.turn_id` was asked for it since (this one put
+/// back after a downgrade): that one leaves the name of the turn before, with
+/// or without a write to the row. Every binary keeps the orders it takes by
+/// their ids, and a turn's says which turn and message it is of
+/// ([`pill_proto::wire::StartTurn::turn_id`]): the newest of the message's,
+/// but for one refused, is its turn. Only for rows whose name is read again:
+/// a turn not ended, or a message its engine may yet show. One that names no
+/// turn is left so. A thread's orders are read once for all its messages. How
+/// many named another.
+fn name_turns_as_last_asked(db: &Connection) -> rusqlite::Result<usize> {
+    // By thread, each message with the turn it names and the newest known.
+    let mut open: BTreeMap<String, HashMap<String, (String, Option<TurnId>)>> = BTreeMap::new();
+    let mut rows = db.prepare(TURNS_NAMED_AND_OPEN)?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        let named: String = row.get(2)?;
+        let newest = TurnId::parse(&named).ok();
+        open.entry(row.get(0)?).or_default().insert(row.get(1)?, (named, newest));
+    }
+    // `;` comes right after `:`: every id that starts so, by the key's index.
+    let mut orders = db.prepare("SELECT id FROM inbox WHERE id > 'turn:' || ?1 || ':' AND id < 'turn:' || ?1 || ';' AND (done = 0 OR ok = 1)")?;
+    let mut changed = 0;
+    for (thread, mut messages) in open {
+        let prefix = format!("turn:{thread}:");
+        let mut asked = orders.query([&thread])?;
+        while let Some(order) = asked.next()? {
+            let id: String = order.get(0)?;
+            let Some((turn, of)) = id.strip_prefix(&prefix).and_then(|rest| rest.split_once(':')) else { continue };
+            if let Some((_, newest)) = messages.get_mut(of) {
+                *newest = newest.take().max(TurnId::parse(turn).ok());
+            }
+        }
+        for (message, (named, newest)) in messages {
+            if let Some(turn) = newest.filter(|turn| turn.as_str() != named) {
+                changed += db.execute("UPDATE messages SET turn_id = ?3 WHERE thread = ?1 AND id = ?2", params![thread, message, turn.as_str()])?;
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Messages looked at in one write when the prompts no one reads are blanked.
@@ -4429,6 +5068,21 @@ fn checkpoint_now(db: &Connection) {
 /// The `meta` key a thread's API models are kept under, before its id
 /// ([`crate::node::Shared::api_models`]): let go with the thread.
 pub const API_MODELS_META: &str = "api_models:";
+
+/// The `meta` key the folders still to be swept of removed threads'
+/// checkpoints are kept under ([`Store::defer_sweeps`]).
+const DEFERRED_SWEEPS_KEY: &str = "deferred_checkpoint_sweeps";
+
+/// The most folders [`Store::defer_sweeps`] keeps: past it the oldest go.
+pub const DEFERRED_SWEEPS_MOST: usize = 128;
+
+/// The `meta` key the removed threads whose worktrees are still to go are kept
+/// under ([`Store::defer_worktree_removal`]).
+const DEFERRED_WORKTREE_REMOVALS_KEY: &str = "deferred_worktree_removals";
+
+/// The most threads [`Store::defer_worktree_removal`] keeps: past it the oldest
+/// go.
+pub const DEFERRED_WORKTREE_REMOVALS_MOST: usize = 128;
 
 /// Where the store keeps, by thread, what its next turn is owed of ended
 /// background work ([`Store::note_ended_work`]).
@@ -4966,6 +5620,228 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every chat a thread runs in is kept as one of its own, by each write
+    /// that names one, and stays so once its slot has moved to another; a
+    /// thread removed keeps only those whose pictures are still to go.
+    #[test]
+    fn a_thread_keeps_every_chat_it_has_run_in() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        // Here already: the chat of the row not written is not its.
+        store.add_thread(&ThreadRow { chat: "never".into(), ..made.clone() }).unwrap();
+        let thread = &made.thread;
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 1).unwrap();
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        assert!(!store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-2", "/w", "f", "i", 2).unwrap();
+        let slot = store.harness_session(thread, "fg:claude-code").unwrap().unwrap();
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "c-3".into(), generation: 5, ..slot.clone() }).unwrap());
+        assert!(!store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "stale".into(), generation: 4, ..slot.clone() }).unwrap());
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:pi".into(), chat_id: String::new(), ..slot }).unwrap());
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1", "c-2", "c-3"]);
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        // One it has left is still its own, until all it owes is its end.
+        assert!(store.names_chat("c-1").unwrap() && !store.names_chat("never").unwrap());
+        assert!(!store.has_thread_or_slot_chat("c-1").unwrap());
+        assert!(store.other_thread_uses_chat(&other.thread, "c-1").unwrap() && !store.other_thread_uses_chat(thread, "c-1").unwrap());
+        store.owe_images(thread, "c-1").unwrap();
+        assert!(!store.other_thread_uses_chat(&other.thread, "c-1").unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 3).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(thread.clone(), "c-1".to_owned())], "run in again, it is owed still");
+        store.images_purged(thread, "c-1").unwrap();
+        assert!(store.images_owed(Some(thread)).unwrap().is_empty());
+        assert_eq!(store.chats_of_thread(thread).unwrap().len(), 3, "purged, it is the thread's still");
+        store.owe_images(thread, "c-3").unwrap();
+        store.forget_thread(thread).unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3"], "only what is owed outlives it");
+        assert!(store.images_owed(Some(&other.thread)).unwrap().is_empty());
+        store.images_purged(thread, "c-3").unwrap();
+        assert!(store.chats_of_thread(thread).unwrap().is_empty() && !store.names_chat("c-3").unwrap());
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Leaving a chat's pictures to another thread forgets the chat for one
+    /// that has left it, owing or not, and only its debt for one that runs
+    /// there still, in its own chat or a slot's.
+    #[test]
+    fn pictures_left_to_others_leave_no_claim_of_a_thread_gone_from_the_chat() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-3", "/w", "f", "i", 1).unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.owe_images(thread, chat).unwrap();
+        }
+        store.owe_images(&other.thread, "o-1").unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.leave_images_to_others(thread, chat).unwrap();
+        }
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-2", "c-3"]);
+        assert_eq!(store.images_owed(None).unwrap(), [(other.thread.clone(), "o-1".to_owned())], "another's debt is its own");
+        assert!(!store.other_thread_uses_chat(&other.thread, "o-1").unwrap());
+        assert!(store.set_thread_chat_at(thread, "c-4", 0).unwrap());
+        store.leave_images_to_others(thread, "c-2").unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"], "owing nothing, it goes too");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is owed of a chat is added to, never taken back by owing less;
+    /// its doc's end leaves its pictures owed, and its pictures' end nothing.
+    #[test]
+    fn what_is_owed_of_a_chat_is_kept_apart() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let (made, other) = (ThreadRow { chat: "c-1".into(), ..row(&mut ids) }, ThreadRow { chat: "o-1".into(), ..row(&mut ids) });
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        let owed = |chat: &str| store.owed_chats(Some(thread)).unwrap().into_iter().find(|(_, owed, _)| owed == chat).map(|(_, _, what)| what);
+        assert_eq!((Store::OWED_IMAGES, Store::OWED_DOC, Store::OWED_ALL), (1, 2, 3));
+        assert_eq!(owed("c-1"), None);
+        store.owe_images(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES), "none was owed");
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.owe_images(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_ALL), "its doc still");
+        assert_eq!(store.images_owed(None).unwrap(), [(thread.clone(), "c-1".to_owned())]);
+        assert!(!store.other_thread_uses_chat(&other.thread, "c-9").unwrap());
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.images_purged(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), None);
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1"], "the thread's still");
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.leave_images_to_others(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), None, "left to another, its doc too");
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1"], "it runs there still");
+
+        // Every chat it ran in, one of them its pictures alone; no other
+        // thread's. A slot of its runs in the second, so its row stays once
+        // purged.
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-2", "/w", "f", "i", 1).unwrap();
+        store.owe_images(thread, "c-2").unwrap();
+        store.images_purged(thread, "c-2").unwrap();
+        store.owe_thread_purge(thread, Some("c-1")).unwrap();
+        assert_eq!((owed("c-1"), owed("c-2")), (Some(Store::OWED_IMAGES), Some(Store::OWED_ALL)));
+        store.owe_thread_purge(thread, None).unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_ALL));
+        assert!(store.owed_chats(Some(&other.thread)).unwrap().is_empty());
+
+        // Any of it outlives the thread; the last of it gone, nothing does.
+        store.forget_thread(thread).unwrap();
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.images_purged(thread, "c-1").unwrap();
+        store.db().execute("UPDATE thread_chats SET images_owed = 2 WHERE chat_id = 'c-2'", []).unwrap();
+        store.clear_owed_doc(thread, "c-2").unwrap();
+        assert!(store.chats_of_thread(thread).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The files a dropped doc named are kept by chat and kind, each once,
+    /// and let go of with their chat alone; a chat is owed whoever owes it.
+    #[test]
+    fn a_dropped_docs_files_are_kept_by_chat() {
+        let (store, dir) = store();
+        let media = |images: &[&str], visuals: &[&str]| {
+            let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+            zeron_doc::ChatMediaPaths { images: owned(images), visuals: owned(visuals) }
+        };
+        let rows = || store.db().query_row("SELECT count(*) FROM chat_untagged_media", [], |row| row.get::<_, i64>(0)).unwrap();
+        store.remember_untagged_media("c-1", &media(&[], &[])).unwrap();
+        assert_eq!((rows(), store.untagged_media("c-1").unwrap()), (0, media(&[], &[])));
+        store.remember_untagged_media("c-1", &media(&["/u/b", "/u/a"], &["/u/v"])).unwrap();
+        store.remember_untagged_media("c-1", &media(&["/u/a", "/u/v"], &[])).unwrap();
+        store.remember_untagged_media("c-2", &media(&["/u/a"], &[])).unwrap();
+        assert_eq!(store.untagged_media("c-1").unwrap(), media(&["/u/a", "/u/b", "/u/v"], &["/u/v"]));
+        store.forget_untagged_media("c-1").unwrap();
+        assert!(store.untagged_media("c-1").unwrap().is_empty());
+        assert_eq!(store.untagged_media("c-2").unwrap(), media(&["/u/a"], &[]));
+        // Part of it failing, none of it is.
+        store.db().execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON chat_untagged_media WHEN NEW.kind = 'visual' BEGIN SELECT RAISE(FAIL, 'no'); END").unwrap();
+        assert!(store.remember_untagged_media("c-3", &media(&["/u/c"], &["/u/w"])).is_err());
+        assert!(store.untagged_media("c-3").unwrap().is_empty());
+
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut IdGen::new()) };
+        store.add_thread(&made).unwrap();
+        assert!(!store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("none").unwrap());
+        store.owe_images(&made.thread, "c-1").unwrap();
+        assert!(store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("c-2").unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pictures purged forget the chat for a living thread that has left it,
+    /// owing or not, so it is no claim against one that runs there later;
+    /// one that runs there still, in its own chat or a slot's, keeps it.
+    #[test]
+    fn pictures_purged_leave_no_claim_of_a_thread_gone_from_the_chat() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        assert!(store.set_thread_chat_at(thread, "c-3", 0).unwrap());
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-4", "/w", "f", "i", 1).unwrap();
+        for chat in ["c-1", "c-3", "c-4"] {
+            store.owe_images(thread, chat).unwrap();
+        }
+        // Owed no longer is not purged: a chat it has left stays noted.
+        store.owe_chat_purge(thread, "c-2").unwrap();
+        store.clear_owed(thread, "c-2", Store::OWED_ALL).unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1", "c-2", "c-3", "c-4"]);
+        assert!(!store.images_owed(None).unwrap().iter().any(|(_, chat)| chat == "c-2"));
+        for chat in ["c-1", "c-2", "c-3", "c-4"] {
+            store.images_purged(thread, chat).unwrap();
+        }
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"]);
+        assert!(store.images_owed(None).unwrap().is_empty());
+        for chat in ["c-1", "c-2"] {
+            assert!(!store.names_chat(chat).unwrap() && !store.other_thread_uses_chat(&other.thread, chat).unwrap(), "{chat}");
+        }
+        for chat in ["c-3", "c-4"] {
+            assert!(store.other_thread_uses_chat(&other.thread, chat).unwrap(), "{chat}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file from before the table gains the chats its threads and slots
+    /// name, once each, at its next open; what is owed is kept by each.
+    #[test]
+    fn a_file_from_before_gains_the_chats_its_threads_run_in() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut IdGen::new()) };
+        store.add_thread(&made).unwrap();
+        for (slot, chat) in [("a", "c-1"), ("b", "c-2")] {
+            store.note_slot_turn(&made.thread, slot, "claude-code", chat, "/w", "f", "i", 1).unwrap();
+        }
+        store.db().execute_batch("DROP TABLE thread_chats").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.chats_of_thread(&made.thread).unwrap(), ["c-1", "c-2"]);
+        store.owe_images(&made.thread, "c-2").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(made.thread.clone(), "c-2".to_owned())]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// NH-3, Review 1 P2-3: a draining slot taken up again before its end is
     /// noted is never noted idle (nor its process ended) by that end.
     #[test]
@@ -5254,14 +6130,14 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&a.thread, &message).unwrap();
         assert!(!store.message_answered(&a.thread, "m1").unwrap());
         store.run_refused(&a.thread, "m1").unwrap();
         // Its turn is over: the frame that asks for it again runs it again.
         assert!(store.message_answered(&a.thread, "m1").unwrap());
         assert!(store.may_run_again(&a.thread, "m1").unwrap());
-        store.turn_asked_again(&a.thread, "m1").unwrap();
+        store.turn_asked_again(&a.thread, "m1", None).unwrap();
         assert!(!store.message_answered(&a.thread, "m1").unwrap());
         assert!(!store.may_run_again(&a.thread, "m1").unwrap());
     }
@@ -5273,7 +6149,7 @@ mod tests {
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
         for id in ["ran", "cut"] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
             store.add_message(&a.thread, &message).unwrap();
         }
         // "cut"'s turn was cut; a turn answered both.
@@ -5516,7 +6392,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().mentions, "[]");
         let tags = r#"[{"kind":"model","model":"Opus","harness":"claude"}]"#;
-        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), words: None, steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), words: None, steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&thread, &message).unwrap();
         let back = store.message(&thread, "new").unwrap().unwrap();
         assert_eq!((back.text.as_str(), back.mentions.as_str()), ("Ask @Opus", tags));
@@ -5545,7 +6421,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().ephemeral, None);
         for (id, ephemeral) in [("durable", Some(false)), ("reminder", Some(true))] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().ephemeral, ephemeral);
         }
@@ -5572,7 +6448,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via, old.in_app), (None, false));
-        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&thread, &row("texted", Some("iMessage"), false)).unwrap();
         store.add_message(&thread, &row("typed", None, true)).unwrap();
         let texted = store.message(&thread, "texted").unwrap().unwrap();
@@ -5610,7 +6486,7 @@ mod tests {
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via.as_deref(), old.via_from, old.sender_name), (Some("iMessage"), None, None));
         let from = serde_json::to_string(&pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550199".into() }).unwrap();
-        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None };
+        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None, turn_id: None };
         store.add_message(&thread, &row("named", false, Some(from.clone()), Some("~Maya"))).unwrap();
         store.add_message(&thread, &row("nameless", false, Some(from.clone()), None)).unwrap();
         store.add_message(&thread, &row("steered", true, Some(from.clone()), Some("Maya"))).unwrap();
@@ -5642,7 +6518,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert!(!store.message(&thread, "old").unwrap().unwrap().silent, "none kept before was silent");
-        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None };
+        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None, turn_id: None };
         store.add_message(&thread, &row("compact", true)).unwrap();
         store.add_message(&thread, &row("said", false)).unwrap();
         assert!(store.message(&thread, "compact").unwrap().unwrap().silent);
@@ -5670,7 +6546,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().attached, None, "one kept before says nothing");
-        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached };
+        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached, turn_id: None };
         store.add_message(&thread, &row("yes", false, Some(true))).unwrap();
         store.add_message(&thread, &row("no", false, Some(false))).unwrap();
         store.add_message(&thread, &row("unsaid", false, None)).unwrap();
@@ -5688,6 +6564,166 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A node from before the column ran on the file since, and the hub asked
+    /// it for messages in newer turns: it leaves the name of the turn before,
+    /// whether it writes the row (a turn that ended, run again) or not (one
+    /// not ended yet). Opened again by this one, each names the turn it was
+    /// last asked for in, never the one before.
+    #[test]
+    fn a_turn_an_older_node_was_asked_for_since_is_the_one_its_message_names() {
+        let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.sqlite3");
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mut ids = IdGen::new();
+        let elsewhere: ThreadId = ids.id(1);
+        let [first, second, third]: [TurnId; 3] = std::array::from_fn(|n| ids.id(1 + n as i64));
+        let store = Store::open(&path).unwrap();
+        let asked = |store: &Store, thread: &ThreadId, turn: &str, message: &str, ok: Option<bool>| {
+            let id = format!("turn:{thread}:{turn}:{message}");
+            assert!(matches!(store.take(&id, "{}", 1).unwrap(), Inbox::New));
+            if let Some(ok) = ok {
+                store.finish(&id, ok, None).unwrap();
+            }
+        };
+        let messages = ["again", "running", "unfinished", "twice", "refused", "alone", "late", "unnamed"];
+        for id in messages {
+            let turn_id = (id != "unnamed").then(|| first.clone());
+            store.add_message(&thread, &MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id }).unwrap();
+            asked(&store, &thread, first.as_str(), id, Some(true));
+        }
+        let answered = ["again".to_owned(), "late".to_owned()];
+        store.append(&thread, &[], &answered, &answered[..1], &answered, "{}").unwrap();
+
+        // As the older node does: its own words for a turn asked for again.
+        store.db().execute("UPDATE messages SET answered = 0, again = 0 WHERE thread = ?1 AND id = 'again' AND steer = 0", [thread.as_str()]).unwrap();
+        for (id, ok) in [("again", Some(true)), ("running", Some(true)), ("unfinished", None), ("refused", Some(false)), ("late", Some(true)), ("unnamed", Some(true))] {
+            asked(&store, &thread, second.as_str(), id, ok);
+        }
+        // The newest it was asked for in, in whatever order they are read.
+        asked(&store, &thread, third.as_str(), "twice", Some(true));
+        asked(&store, &thread, second.as_str(), "twice", Some(true));
+        // Another thread's, another message's, and one of no turn: not its.
+        asked(&store, &elsewhere, third.as_str(), "alone", Some(true));
+        asked(&store, &thread, third.as_str(), "alone:more", Some(true));
+        asked(&store, &thread, "", "alone", Some(true));
+        let of = |store: &Store| messages.map(|id| store.message(&thread, id).unwrap().unwrap().turn_id);
+        assert_eq!(of(&store)[0], Some(first.clone()), "the premise: left with the turn before");
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let named = |turn: &TurnId| Some(turn.clone());
+        // A refused start asked for nothing that runs; one that names none
+        // may be any turn's, as an older node's.
+        let now = [named(&second), named(&second), named(&second), named(&third), named(&first), named(&first), named(&second), None];
+        assert_eq!(of(&store), now);
+        assert!(!store.turns_not_ended(&thread).unwrap().iter().any(|message| message.id == "again" && message.turn_id == Some(first.clone())));
+        drop(store);
+        assert_eq!(of(&Store::open(&path).unwrap()), now, "opened once more, nothing moves");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Several messages of one thread wait, asked for since in turns of their
+    /// own, in whatever order: each is named by its own newest, never by
+    /// another's of its thread or of another thread, and only those whose name
+    /// is read again. A second start changes nothing.
+    #[test]
+    fn every_open_message_of_a_thread_is_named_by_its_own_newest_turn() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let (a, b): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+        let turns: [TurnId; 5] = std::array::from_fn(|n| ids.id(10 + n as i64));
+        for thread in [&a, &b] {
+            for id in ["m1", "m2", "m3", "over"] {
+                store.add_message(thread, &MessageRow { turn_id: Some(turns[0].clone()), ..message(id, false) }).unwrap();
+            }
+            let over = ["over".to_owned()];
+            store.append(thread, &[], &over, &over, &over, "{}").unwrap();
+        }
+        for (thread, turn, id) in [(&a, 3, "m2"), (&a, 1, "m1"), (&a, 1, "m2"), (&a, 4, "over"), (&b, 2, "m1"), (&b, 4, "m3"), (&b, 3, "m3")] {
+            let id = format!("turn:{thread}:{}:{id}", turns[turn]);
+            assert!(matches!(store.take(&id, "{}", 1).unwrap(), Inbox::New));
+            store.finish(&id, true, None).unwrap();
+        }
+        assert_eq!(name_turns_as_last_asked(&store.db()).unwrap(), 4);
+        let named = |thread: &ThreadId| ["m1", "m2", "m3", "over"].map(|id| store.message(thread, id).unwrap().unwrap().turn_id.and_then(|turn| turns.iter().position(|known| *known == turn)));
+        assert_eq!(named(&a), [Some(1), Some(3), Some(0), Some(0)]);
+        assert_eq!(named(&b), [Some(2), Some(0), Some(4), Some(0)]);
+        assert_eq!(name_turns_as_last_asked(&store.db()).unwrap(), 0, "nothing more to name");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The messages whose turns are open are found by their index at every
+    /// start and hello, never by walking every message kept, and still in
+    /// the order they came. A file from before gains it.
+    #[test]
+    fn open_turns_are_found_by_their_index() {
+        let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.sqlite3");
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path).unwrap().execute_batch("DROP INDEX idx_messages_turns_open").unwrap();
+        let store = Store::open(&path).unwrap();
+        for sql in [TURNS_NAMED_AND_OPEN, TURNS_NOT_ENDED_ANYWHERE] {
+            let db = store.db();
+            let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = statement.query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert!(plan.iter().any(|step| step.contains("idx_messages_turns_open")), "{sql}: {plan:?}");
+        }
+        let mut ids = IdGen::new();
+        let (a, b): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+        for (thread, id, steer) in [(&b, "m1", false), (&a, "m2", false), (&b, "s1", true), (&b, "over", false), (&b, "m3", false), (&a, "m4", false)] {
+            store.add_message(thread, &message(id, steer)).unwrap();
+        }
+        store.append(&b, &[], &[], &[], &["over".to_owned()], "{}").unwrap();
+        let open: Vec<(ThreadId, String)> = store.turns_not_ended_anywhere().unwrap();
+        assert_eq!(open, [(b.clone(), "m1".to_owned()), (a.clone(), "m2".into()), (b, "m3".into()), (a, "m4".into())]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The record's turn a message starts is kept with it through every read,
+    /// is the one it was last asked for in, and is none for one from before.
+    #[test]
+    fn a_message_keeps_the_records_turn_it_was_last_asked_for_in() {
+        let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.sqlite3");
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        {
+            drop(Store::open(&path).unwrap());
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("ALTER TABLE messages DROP COLUMN turn_id").unwrap();
+            db.execute("INSERT INTO messages (thread, id, sender, text) VALUES (?1, 'old', '{}', 'Before')", [thread.as_str()]).unwrap();
+        }
+        drop(Store::open(&path).unwrap());
+        let store = Store::open(&path).unwrap();
+        let mut ids = IdGen::new();
+        let (first, second): (TurnId, TurnId) = (ids.id(1), ids.id(2));
+        let row = |id: &str, steer: bool, turn_id: Option<TurnId>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id };
+        store.add_message(&thread, &row("m1", false, Some(first.clone()))).unwrap();
+        store.add_message(&thread, &row("s1", true, None)).unwrap();
+        store.note_untaken(&thread, "s1", "s1").unwrap();
+        let of = |id: &str| store.message(&thread, id).unwrap().unwrap().turn_id;
+        assert_eq!((of("old"), of("m1")), (None, Some(first.clone())));
+        let waiting: Vec<_> = store.turns_not_ended(&thread).unwrap().into_iter().map(|m| (m.id, m.turn_id)).collect();
+        assert_eq!(waiting, [("old".to_owned(), None), ("m1".to_owned(), Some(first))]);
+        let back: Vec<_> = store.steers_to_put_back(&thread).unwrap().into_iter().map(|(m, untaken)| (m.id, m.turn_id, untaken)).collect();
+        assert_eq!(back, [("s1".to_owned(), None, true)]);
+
+        store.run_refused(&thread, "m1").unwrap();
+        store.turn_asked_again(&thread, "m1", Some(&second)).unwrap();
+        assert_eq!(of("m1"), Some(second.clone()));
+        assert!(!store.message_answered(&thread, "m1").unwrap());
+        // Its turn alone, not whether it may run again.
+        store.turn_cut(&thread, "m1").unwrap();
+        store.set_message_turn(&thread, "m1", None).unwrap();
+        assert_eq!(of("m1"), None);
+        assert!(store.may_run_again(&thread, "m1").unwrap());
+        store.set_message_turn(&thread, "s1", Some(&second)).unwrap();
+        assert_eq!(of("s1"), None, "a steer starts none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A steer the node put in the list before the engine showed it is seen
     /// but not arrived: a restart still finds it and gives it again. Once
     /// the transcript shows it, it has arrived.
@@ -5697,7 +6733,7 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&a.thread, &message).unwrap();
         store.append(&a.thread, &[(1, 0, "s1 piece".into())], &["s1".into()], &[], &[], r#"{"seq":1,"early_steers":["s1"]}"#).unwrap();
         assert!(store.seen(&a.thread).unwrap().contains("s1"));
@@ -5770,7 +6806,7 @@ mod tests {
         assert!(store.message(&thread, "old").unwrap().unwrap().attachments.is_empty());
         let files = vec!["/n/staged/a.png".to_owned(), "/n/staged/b.jpg".to_owned()];
         for (id, steer) in [("turn", false), ("steer", true)] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().attachments, files, "{id}");
         }
@@ -6675,6 +7711,175 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every thread is read with its folder and the thread above it; one whose
+    /// parent is no thread's id says so for itself alone.
+    #[test]
+    fn every_threads_folder_and_parent_are_read_at_once() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let top = ThreadRow { folder: "/work/top".into(), ..row(&mut ids) };
+        let helper = ThreadRow { folder: "/work/helper".into(), parent: Some(top.thread.clone()), ..row(&mut ids) };
+        let bad = ThreadRow { folder: "/work/bad".into(), ..row(&mut ids) };
+        for row in [&top, &helper, &bad] {
+            store.add_thread(row).unwrap();
+        }
+        store.db().execute("UPDATE threads SET parent = 'not-a-thread' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        let lines = store.thread_folders_and_parents().unwrap();
+        assert_eq!(lines.len(), 3);
+        let of = |row: &ThreadRow| lines.iter().find(|line| line.thread == row.thread).unwrap();
+        assert_eq!(*of(&top), ThreadLine { thread: top.thread.clone(), folder: "/work/top".into(), parent: Ok(None) });
+        assert_eq!(*of(&helper), ThreadLine { thread: helper.thread.clone(), folder: "/work/helper".into(), parent: Ok(Some(top.thread.clone())) });
+        assert_eq!(of(&bad).folder, "/work/bad");
+        assert!(of(&bad).parent.as_ref().unwrap_err().contains("not a thread id: not-a-thread"), "{:?}", of(&bad));
+        store.db().execute("UPDATE threads SET thread = 'nor-this' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        assert!(store.thread_folders_and_parents().is_err(), "a row whose thread cannot be told");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The walks' version stays while nothing is written, and is another once
+    /// something was; with no connection of their own there is none to go by.
+    #[test]
+    fn the_walks_version_changes_with_every_write() {
+        let (mut store, dir) = store();
+        let mut ids = IdGen::new();
+        let at = |store: &Store| store.walks_version().unwrap().expect("the walks have a connection");
+        let first = at(&store);
+        store.thread_folders().unwrap();
+        assert_eq!(at(&store), first);
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let added = at(&store);
+        assert_ne!(added, first);
+        assert_eq!(at(&store), added);
+        store.forget_thread(&a.thread).unwrap();
+        assert_ne!(at(&store), added);
+        store.scan_db = None;
+        assert_eq!(store.walks_version().unwrap(), None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The folders a later sweep is owed: each once, as the newest, the oldest
+    /// let go past the most kept, and there after the node starts again.
+    #[test]
+    fn the_folders_owed_a_sweep_are_kept_once_and_bounded() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let mut ids = IdGen::new();
+        let [first, second]: [ThreadId; 2] = [ids.id(1), ids.id(2)];
+        let named = |range: std::ops::Range<usize>| range.map(|n| format!("/work/{n}")).collect::<Vec<_>>();
+        let of = |thread: &ThreadId, folder: &str| DeferredSweep { folder: folder.into(), threads: vec![thread.clone()] };
+        let settle = |thread: &ThreadId, folder: &str| store.settle_deferred_sweep(folder, std::slice::from_ref(thread)).unwrap();
+        assert!(store.deferred_sweeps().unwrap().is_empty());
+        store.defer_sweeps(&first, &named(0..3)).unwrap();
+        store.defer_sweeps(&second, &named(0..1)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&first, "/work/2"), of(&second, "/work/0")]);
+        settle(&first, "/work/2");
+        settle(&first, "/work/not-kept");
+        // Read before the second's removal left some there too.
+        settle(&first, "/work/0");
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&second, "/work/0")]);
+
+        store.defer_sweeps(&first, &named(10..10 + DEFERRED_SWEEPS_MOST - 1)).unwrap();
+        let kept = store.deferred_sweeps().unwrap();
+        assert_eq!(kept.len(), DEFERRED_SWEEPS_MOST);
+        assert_eq!(kept[..2], [of(&second, "/work/0"), of(&first, "/work/10")], "the oldest went");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), kept);
+
+        // What does not read is said, and written over by the next.
+        store.set_meta(DEFERRED_SWEEPS_KEY, "not a list").unwrap();
+        assert!(store.deferred_sweeps().is_err());
+        store.defer_sweeps(&first, &named(5..6)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/5")]);
+        store.settle_deferred_sweep("/work/5", &[first]).unwrap();
+        assert_eq!(store.meta(DEFERRED_SWEEPS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The removed threads whose worktrees are still to go: each once, as the
+    /// newest, the oldest let go past the most kept, and there after the node
+    /// starts again and once their rows are gone.
+    #[test]
+    fn the_worktrees_owed_a_removal_are_kept_once_and_bounded() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let mut ids = IdGen::new();
+        let row = row(&mut ids);
+        store.add_thread(&row).unwrap();
+        let others: Vec<ThreadId> = (0..DEFERRED_WORKTREE_REMOVALS_MOST).map(|n| ids.id(10 + n as i64)).collect();
+        assert!(store.deferred_worktree_removals().unwrap().is_empty());
+        for thread in [&row.thread, &others[0], &row.thread] {
+            store.defer_worktree_removal(thread).unwrap();
+        }
+        store.forget_thread(&row.thread).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), [others[0].clone(), row.thread.clone()]);
+        store.settle_deferred_worktree_removal(&others[0]).unwrap();
+        store.settle_deferred_worktree_removal(&others[1]).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+
+        for thread in &others {
+            store.defer_worktree_removal(thread).unwrap();
+        }
+        assert_eq!(store.deferred_worktree_removals().unwrap(), others, "the oldest went, and no more");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), others);
+
+        // What does not read is said, and written over by the next.
+        store.set_meta(DEFERRED_WORKTREE_REMOVALS_KEY, r#"["no thread"]"#).unwrap();
+        assert!(store.deferred_worktree_removals().is_err());
+        store.defer_worktree_removal(&row.thread).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+        store.settle_deferred_worktree_removal(&row.thread).unwrap();
+        assert_eq!(store.meta(DEFERRED_WORKTREE_REMOVALS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder is kept for each thread whose removal left some there, while it
+    /// is here: settled for one, it waits for the others. One gone from here is
+    /// dropped as the next comes, so the list grows with no thread long gone.
+    /// One kept for a thread by itself reads.
+    #[test]
+    fn a_folder_owed_a_sweep_waits_for_each_thread_that_left_some() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let [first, second, third] = [(); 3].map(|()| {
+            let row = row(&mut ids);
+            store.add_thread(&row).unwrap();
+            row.thread
+        });
+        let work = ["/work".to_owned()];
+        let waits_for = || store.deferred_sweeps().unwrap().into_iter().map(|left| (left.folder, left.threads)).collect::<Vec<_>>();
+        let kept = |folder: &str, threads: &[&ThreadId]| (folder.to_owned(), threads.iter().map(|thread| (*thread).clone()).collect::<Vec<_>>());
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&first, &["/other".to_owned()]).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first, &second])], "each once, and the folder the newest");
+        store.settle_deferred_sweep("/work", std::slice::from_ref(&second)).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first])]);
+        store.settle_deferred_sweep("/work", &[second.clone(), first.clone()]).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first])]);
+
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.forget_thread(&first).unwrap();
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&second, &third])]);
+
+        store.set_meta(DEFERRED_SWEEPS_KEY, &format!(r#"[{{"folder":"/work","thread":"{second}"}}]"#)).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second])]);
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second, &third])]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Whatever is written through the node's own connection is read at
     /// once by the walks on the other: added, changed and forgotten.
     #[test]
@@ -7181,7 +8386,7 @@ mod tests {
     fn the_startup_walks_read_no_column_at_or_past_the_list_of_tools() {
         let check = |db: &Connection| {
             let tools = tools_at(db);
-            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL] {
+            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL, THREAD_LINES_SQL] {
                 let columns = threads_columns_read(db, sql);
                 assert!(columns.iter().all(|&at| at < tools), "{sql} reads columns {columns:?}, the list of tools is at {tools}");
             }
@@ -7382,6 +8587,170 @@ mod tests {
         let err = store.thread_parent(&bad.thread).expect_err("a parent that is not a thread id");
         assert!(format!("{err:#}").contains("not a thread id: not-a-thread"), "{err:#}");
         assert!(store.thread(&bad.thread).is_err(), "as the whole row's look refuses it");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thread's parent is in memory from the moment its row is made or read
+    /// on `db`, as the row says it, and is unknown (never none) for a thread
+    /// never here, forgotten, not looked at since the store was opened, or
+    /// whose parent does not read. A row already here keeps its own, a walk on
+    /// the other connection notes nothing, and the look never waits on `db`.
+    #[test]
+    fn a_threads_parent_in_memory_is_its_rows_or_unknown() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let unknown = row(&mut ids);
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "never here");
+        assert_eq!(store.thread_parent(&unknown.thread).unwrap(), None);
+        assert!(store.thread(&unknown.thread).unwrap().is_none());
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "a look that finds no row notes none");
+
+        let top = row(&mut ids);
+        store.add_thread(&top).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        let helper = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&helper).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+
+        // Added again under another parent, or none: the row stays, and so
+        // does what is noted; nor is anything noted where nothing was.
+        for parent in [None, Some(unknown.thread.clone())] {
+            store.add_thread(&ThreadRow { parent, ..helper.clone() }).unwrap();
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        }
+        store.uncache_parent_for_test(&helper.thread);
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "what was asked for is not what the row says");
+
+        // Each look on `db` notes what the row says; none on the other
+        // connection, nor one that reads no parent, does.
+        assert!(store.thread_for_follow(&helper.thread).unwrap().is_some());
+        assert!(store.threads().unwrap().iter().any(|row| row.thread == helper.thread));
+        store.startup_threads().unwrap();
+        store.thread_folder(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), Some(top.thread.clone()));
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        for by_chat in [false, true] {
+            for row in [&helper, &top] {
+                store.uncache_parent_for_test(&row.thread);
+                let read = if by_chat { store.thread_of_chat(&row.chat) } else { store.thread(&row.thread) };
+                assert_eq!(read.unwrap().expect("its row").parent, row.parent);
+            }
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+            assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        }
+
+        // A row changed past the store: the next look on `db` puts right what
+        // was noted, and drops it where the parent does not read.
+        let set_parent = |parent: Option<&str>| {
+            assert_eq!(store.db().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", params![helper.thread.as_str(), parent]).unwrap(), 1);
+        };
+        set_parent(None);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+        set_parent(Some(top.thread.as_str()));
+        assert!(store.thread(&helper.thread).unwrap().is_some());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        set_parent(Some("not-a-thread"));
+        assert!(store.thread_parent(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a parent that does not read");
+        set_parent(Some(top.thread.as_str()));
+        store.thread_parent(&helper.thread).unwrap();
+
+        // The whole row's look drops it too, where the parent does not read
+        // or the row is gone past the store; a look by its chat names no
+        // thread to drop.
+        set_parent(Some("not-a-thread"));
+        assert!(store.thread_of_chat(&helper.chat).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()), "looked for by its chat");
+        assert!(store.thread(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a whole row that does not read");
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None, "only the thread looked for goes");
+        set_parent(Some(top.thread.as_str()));
+        let gone = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&gone).unwrap();
+        assert_eq!(store.db().execute("DELETE FROM threads WHERE thread = ?1", [gone.thread.as_str()]).unwrap(), 1);
+        assert_eq!(store.thread_parent_cached(&gone.thread), CachedParent::Some(top.thread.clone()), "not looked at since");
+        assert!(store.thread(&gone.thread).unwrap().is_none());
+        assert_eq!(store.thread_parent_cached(&gone.thread), CachedParent::Unknown, "a whole row not here");
+        store.thread_parent(&helper.thread).unwrap();
+
+        // From memory while `db` is held by someone else.
+        let store_ref = &store;
+        let (thread, parent) = (helper.thread.clone(), top.thread.clone());
+        assert!(done_while_held(store.db(), move || {
+            assert_eq!(store_ref.thread_parent_cached(&thread), CachedParent::Some(parent));
+        }));
+
+        // Forgotten: unknown, and so it stays however it is looked for; made
+        // again, it has the parent it is made with.
+        store.forget_thread(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None, "only the forgotten thread goes");
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+
+        // A row gone past the store.
+        assert_eq!(store.db().execute("DELETE FROM threads WHERE thread = ?1", [helper.thread.as_str()]).unwrap(), 1);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a row not here");
+
+        // Opened again: nothing is known until it is looked at.
+        drop(store);
+        let store = Store::open(&dir.join("node.sqlite3")).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::Unknown);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The three-way look tells a row not here (never, forgotten, or gone past
+    /// the store) from one that names no parent, which `thread_parent` answers
+    /// alike; and notes, or drops, what the row says each time.
+    #[test]
+    fn a_row_not_here_is_told_from_one_with_no_parent() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let looked = |thread: &ThreadId, says: ThreadParent, noted: CachedParent, what: &str| {
+            assert_eq!(store.thread_parent_lookup(thread).unwrap(), says, "{what}");
+            assert_eq!(store.thread_parent_cached(thread), noted, "{what}");
+            let parent = match says {
+                ThreadParent::Some(parent) => Some(parent),
+                ThreadParent::Missing | ThreadParent::None => None,
+            };
+            assert_eq!(store.thread_parent(thread).unwrap(), parent, "{what}");
+            assert_eq!(store.thread_parent_cached(thread), noted, "{what}");
+        };
+        looked(&row(&mut ids).thread, ThreadParent::Missing, CachedParent::Unknown, "never here");
+
+        let top = row(&mut ids);
+        store.add_thread(&top).unwrap();
+        let helper = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&helper).unwrap();
+        for cold in [false, true] {
+            if cold {
+                store.uncache_parent_for_test(&top.thread);
+                store.uncache_parent_for_test(&helper.thread);
+            }
+            looked(&top.thread, ThreadParent::None, CachedParent::None, "no parent");
+            looked(&helper.thread, ThreadParent::Some(top.thread.clone()), CachedParent::Some(top.thread.clone()), "a parent");
+        }
+
+        // The parent forgotten: its helper's row names it still.
+        store.forget_thread(&top.thread).unwrap();
+        looked(&top.thread, ThreadParent::Missing, CachedParent::Unknown, "forgotten");
+        looked(&helper.thread, ThreadParent::Some(top.thread.clone()), CachedParent::Some(top.thread.clone()), "its parent forgotten");
+
+        store.db().execute("UPDATE threads SET parent = 'not-a-thread' WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        assert!(store.thread_parent_lookup(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a parent that does not read");
+        store.db().execute("UPDATE threads SET parent = NULL WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        looked(&helper.thread, ThreadParent::None, CachedParent::None, "no parent now");
+        store.db().execute("DELETE FROM threads WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        looked(&helper.thread, ThreadParent::Missing, CachedParent::Unknown, "gone past the store");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7656,6 +9025,7 @@ mod tests {
             sender_name: Some("Maya".into()),
             silent: false,
             attached: None,
+            turn_id: None,
         }
     }
 
@@ -7697,7 +9067,7 @@ mod tests {
         assert_eq!(prompt_of(&store, &a.thread, "refused"), "");
         assert!(store.message_answered(&a.thread, "refused").unwrap());
         assert!(store.may_run_again(&a.thread, "refused").unwrap());
-        store.turn_asked_again(&a.thread, "refused").unwrap();
+        store.turn_asked_again(&a.thread, "refused", None).unwrap();
         assert!(!store.message_answered(&a.thread, "refused").unwrap());
         // All else stays, in every row.
         for id in ["turn", "steer", "late", "other", "refused"] {

@@ -233,7 +233,8 @@ pub(crate) async fn machines_told(record: &Record, actor: &Actor) -> Result<Opti
 }
 
 /// [`machines_reached`] by reach alone, wherever `row` runs: for a View's
-/// own scope, which runs nowhere.
+/// own scope, which runs nowhere, and a turn not placed yet
+/// ([`crate::file_write::opens_in_vm`]).
 pub fn machines_covered(store: &SqliteStore, row: &Thread) -> Result<std::collections::HashSet<NodeId>, StoreError> {
     let reaching = crate::reach::reaching(store, row)?;
     let places = store.all::<Place>()?;
@@ -985,6 +986,7 @@ mod tests {
             spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
+            home: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -1863,10 +1865,10 @@ mod tests {
             assert_eq!(runs(name), Some(true), "{name}: {said:?}");
         }
         assert_eq!((runs("codex"), runs("muse"), runs("later"), runs("fx")), (Some(false), Some(false), Some(false), None), "{said:?}");
-        assert_eq!(why("codex"), "Codex can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in.");
+        assert_eq!(why("codex"), "ChatGPT can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in.");
         // Muse Code with no sign-in at the hub is told what Codex is: it can be signed in there, or put on an API
         // provider or pill-router (it reaches the gateway now).
-        assert_eq!(why("muse"), "Muse Code can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in.");
+        assert_eq!(why("muse"), "Muse can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in.");
         // One added later whose settings never route it through Pill: only
         // where it is signed in, never told to connect what cannot help it.
         assert_eq!(why("later"), "later can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where later is signed in.");
@@ -1880,7 +1882,7 @@ mod tests {
         let mut answer = serde_json::to_value(&targets).unwrap();
         sandbox_harnesses(&mut answer, &targets, &providers, &harnesses, &routing, &accounts[1..], None);
         let said = listed(&answer);
-        assert!(said.iter().any(|(n, r, w)| n == "claude-code" && !r && w.starts_with("Claude Code can't run in a cloud sandbox without a Pill sign-in.")), "{said:?}");
+        assert!(said.iter().any(|(n, r, w)| n == "claude-code" && !r && w.starts_with("Claude can't run in a cloud sandbox without a Pill sign-in.")), "{said:?}");
     }
 
     fn added(name: &str, settings: &[(&str, &str)]) -> Harness {

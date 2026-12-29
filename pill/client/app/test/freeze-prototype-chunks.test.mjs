@@ -157,11 +157,7 @@ test("a chunk that throws as it is evaluated reloads nothing; one that is gone r
   }
 });
 
-/**
- * A diagram of every kind Mermaid draws, and some whose own words are names the prototype holds. Not a flowchart, sequence,
- * class or state diagram with a node of such a name (`constructor --> B`): Mermaid keeps those on plain objects by their
- * names, so where the prototype is frozen it cannot draw one, and the page shows its source.
- */
+/** A diagram of every kind Mermaid draws, and some whose own words are names the prototype holds. */
 const DIAGRAMS = {
   flowchart: "flowchart TD\n  A[Start] --> B{Ready?}\n  B -- yes --> C((Ship))\n  B -. no .-> D[Wait]\n  classDef hot fill:#f96\n  class C hot",
   elk: "---\nconfig:\n  layout: elk\n---\nflowchart TD\n  A --> B\n  B --> C",
@@ -186,6 +182,23 @@ const DIAGRAMS = {
   c4: 'C4Context\n  title Pill\n  Person(a, "Member")\n  System(b, "Hub")\n  Rel(a, b, "Uses")',
   radar: 'radar-beta\n  axis a["A"], b["B"], c["C"]\n  curve x["X"]{1, 2, 3}',
   treemap: 'treemap-beta\n  "One"\n    "a": 3\n    "b": 5',
+  venn: 'venn-beta\n  set A["Fast"]\n  set B["Small"]\n  union A,B["Both"]',
+  ishikawa: "ishikawa-beta\n  Late\n    People\n      Away\n    Tools",
+  treeView: 'treeView-beta\n  "src"\n    "wiki"\n    "md"',
+  usecase: "usecase-beta\n  actor Member\n  Member --> Read",
+  json: 'json\n{"a": 1, "b": [true, null]}',
+  yaml: "yaml\na: 1\nb:\n  - x",
+  cynefin: 'cynefin-beta\n  title Work\n  clear\n    "Known"\n  complex\n    "Probe"',
+  wardley: "wardley-beta\ntitle Tea\ncomponent Cup [0.8, 0.6]\ncomponent Tea [0.5, 0.4]\nCup -> Tea",
+  railroad: 'railroad-beta\n  a = sequence(terminal("x"), nonterminal("b")) ;',
+  eventmodeling: "eventmodeling\n  tf 01 ui Cart\n  tf 02 cmd AddItem\n  tf 03 evt ItemAdded",
+  swimlane: "swimlane LR\n  subgraph A\n    x --> y\n  end",
+  agentflow: "agentflow\n  A --> B",
+  zenuml: "zenuml\n  A.go() {\n    B.stop()\n  }",
+  heldFlowchart: "flowchart TD\n  constructor --> toString\n  valueOf --> constructor",
+  heldSequence: "sequenceDiagram\n  constructor->>toString: valueOf",
+  heldClass: "classDiagram\n  class constructor\n  constructor <|-- toString",
+  heldState: "stateDiagram-v2\n  constructor --> toString",
   heldEr: "erDiagram\n  constructor ||--o{ valueOf : toString",
   heldMindmap: "mindmap\n  root((constructor))\n    toString\n    valueOf",
 };
@@ -242,7 +255,7 @@ async function drawAll(script, frozen) {
         new Promise((done) => {
           const late = setTimeout(() => done({ ok: false, why: "no answer in 30 s" }), 30_000);
           window.__port.onmessage = (e) => (clearTimeout(late), done({ ok: e.data.ok, why: e.data.why, svg: e.data.svg }));
-          window.__port.postMessage({ token, t: "draw", id, source, config: { startOnLoad: false, securityLevel: "strict", theme: "base", htmlLabels: false, flowchart: { htmlLabels: false }, deterministicIds: true, handDrawnSeed: 1, suppressErrorRendering: true } });
+          window.__port.postMessage({ token, t: "draw", id, source, config: { startOnLoad: false, securityLevel: "stricter", imageLabels: false, theme: "base", output: { cssVariables: false }, suppressErrorRendering: true } });
         }),
       { token, id: `d-${id}`, source },
     );
@@ -251,21 +264,19 @@ async function drawAll(script, frozen) {
   return { ready, drawn, errors };
 }
 
-test("Mermaid draws every kind of diagram in a frame whose Object.prototype is frozen, the same as its own bundle does without", { timeout: 300_000 }, async () => {
+test("Mermaid draws every kind of diagram in a frame whose Object.prototype is frozen, the same as it does without", { timeout: 300_000 }, async () => {
   const own = readFileSync(join(DIST, "../node_modules/mermaid/dist/mermaid.min.js"), "utf8");
-  const broken = await drawAll(own, true);
-  assert.equal(broken.ready, false, "the bundle as published does not load there: once it does, the build need not change it");
+  const built = await builtMermaid();
+  assert.equal(built === own, true, "the build carries the bundle as published");
   const plain = await drawAll(own, false);
-  const frozen = await drawAll(await builtMermaid(), true);
+  const frozen = await drawAll(built, true);
   assert.deepEqual([plain.ready, plain.errors, frozen.ready, frozen.errors], [true, [], true, []]);
-  // An icon's ids hold the time it was drawn at.
-  const picture = (svg) => svg.replace(/IconifyId[0-9a-f]+/g, "IconifyId");
   // Every one that is not, at once.
   const wrong = Object.keys(DIAGRAMS).flatMap((id) => {
     const [was, is] = [plain.drawn[id], frozen.drawn[id]];
     if (!was.ok) return `${id}: not drawn even where nothing is frozen: ${was.why}`;
     if (!is.ok) return `${id}: not drawn: ${is.why}`;
-    return picture(is.svg) === picture(was.svg) ? [] : `${id}: another picture (${was.svg.length} and ${is.svg.length} characters)`;
+    return is.svg === was.svg ? [] : `${id}: another picture (${was.svg.length} and ${is.svg.length} characters)`;
   });
   assert.deepEqual(wrong, []);
 });

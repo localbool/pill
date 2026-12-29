@@ -6,6 +6,9 @@
 
 import { clean, idOf, readFacts } from "./preflightApproval";
 import type { Fact } from "./preflightApproval";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import "../i18n/catalogs/en/asks";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -106,14 +109,14 @@ export const isOutwardDraftSpec = (spec: unknown): boolean => s(o(spec).kind) ==
 export const isOutwardDraftPart = (part: unknown): boolean => isOutwardDraftSpec(o(part).spec);
 
 /** The channel, named where no integration is. */
-export const channelWord = (c: OutwardChannel): string => (c === "calendar_invite" ? "Calendar invite" : c === "message" ? "Message" : "Email");
+export const channelWord = (c: OutwardChannel): string => (c === "calendar_invite" ? t("asks.out.invite") : c === "message" ? t("inbox.cat.message") : t("inbox.out.email"));
 
 /** Its icon, drawn on the integration that sends it. */
 export const channelIcon = (c: OutwardChannel): string => (c === "calendar_invite" ? "i-cal" : c === "message" ? "i-bubble" : "i-mail");
 
 /** The integrations an outward draft names, as the member knows them; any other in words from its id. */
 const INTEGRATION_LABELS: Record<string, string> = {
-  emails: "Email",
+  get emails() { return t("inbox.out.email"); },
   "google-workspace": "Google Workspace",
   fastmail: "Fastmail",
   "apple-calendar": "Apple Calendar",
@@ -142,19 +145,16 @@ export interface FieldLabels {
 }
 export const fieldLabels = (c: OutwardChannel): FieldLabels =>
   c === "calendar_invite"
-    ? { to: "Attendees", cc: "Optional", subject: "Event", body: "Notes" }
+    ? { to: t("asks.out.attendees"), cc: t("asks.out.optional"), subject: t("asks.out.event"), body: t("asks.out.notes") }
     : c === "message"
-      ? { to: "To", cc: "Cc", subject: "Subject", body: "Message" }
-      : { to: "To", cc: "Cc", subject: "Subject", body: "Body" };
+      ? { to: t("asks.out.to"), cc: t("asks.out.cc"), subject: t("asks.out.subject"), body: t("inbox.cat.message") }
+      : { to: t("asks.out.to"), cc: t("asks.out.cc"), subject: t("asks.out.subject"), body: t("asks.out.body") };
 
 /** Its send button. */
-export const sendLabel = (c: OutwardChannel): string => (c === "calendar_invite" ? "Send invite" : c === "message" ? "Send message" : "Send email");
+export const sendLabel = (c: OutwardChannel): string => (c === "calendar_invite" ? t("asks.out.sendInvite") : c === "message" ? t("inbox.do.sendMessage") : t("asks.out.sendEmail"));
 
 /** Its heading where the asker gave no question of their own. */
-export const draftHeading = (c: OutwardChannel): string => (c === "calendar_invite" ? "Send this invite?" : c === "message" ? "Send this message?" : "Send this email?");
-
-/** What a row in Inbox prints for one: no tick, it is read and sent from its ask. */
-export const OUTWARD_ROW = "Review draft";
+export const draftHeading = (c: OutwardChannel): string => (c === "calendar_invite" ? t("asks.out.askInvite") : c === "message" ? t("asks.out.askMessage") : t("asks.out.askEmail"));
 
 /** The member's edit of a draft, as it stands: what each field reads now, and the attachments taken off (by index). */
 export interface DraftEdit {
@@ -335,17 +335,17 @@ export function draftPatch(d: Pick<OutwardDraft, "to" | "cc" | "subject" | "body
  * recipients the hub can send to (a message may go to a name).
  */
 export function editFault(e: DraftEdit, channel: OutwardChannel = "email"): string {
-  if (!e.to.length) return "Add a recipient";
-  if (e.to.length > MOST_RECIPIENTS || e.cc.length > MOST_RECIPIENTS) return `At most ${MOST_RECIPIENTS} recipients`;
-  if ([...e.to, ...e.cc].some((r) => chars(r) > MOST_RECIPIENT)) return "Recipient too long";
+  if (!e.to.length) return t("asks.out.addOne");
+  if (e.to.length > MOST_RECIPIENTS || e.cc.length > MOST_RECIPIENTS) return t("asks.out.most", { n: MOST_RECIPIENTS });
+  if ([...e.to, ...e.cc].some((r) => chars(r) > MOST_RECIPIENT)) return t("asks.out.toLong");
   const bad = channel === "message" ? undefined : [...e.to, ...e.cc].find((r) => !isAddress(r));
-  if (bad !== undefined) return `Not an address: ${bad}`;
+  if (bad !== undefined) return t("asks.out.notAddress", { what: bad });
   const subject = e.subject.trim();
-  if (!subject) return "Add a subject";
-  if (chars(subject) > MOST_SUBJECT) return `Subject over ${MOST_SUBJECT} characters`;
-  if (/[\u0000-\u001f\u007f]/.test(subject)) return "Subject on one line";
-  if (!e.body.trim()) return "Add a message";
-  if (chars(e.body.trim()) > MOST_BODY) return "Message too long";
+  if (!subject) return t("asks.out.addSubject");
+  if (chars(subject) > MOST_SUBJECT) return t("asks.out.subjectLong", { n: MOST_SUBJECT });
+  if (/[\u0000-\u001f\u007f]/.test(subject)) return t("asks.out.subjectLine");
+  if (!e.body.trim()) return t("asks.out.addMessage");
+  if (chars(e.body.trim()) > MOST_BODY) return t("asks.out.messageLong");
   return "";
 }
 
@@ -392,14 +392,14 @@ export interface DraftDone {
 export function draftDone(part: unknown, action?: unknown): DraftDone {
   const a = o(o(part).answer);
   const v = s(o(a.value).kind);
-  if (v === "text") return { word: "Answered in words", tone: "no", logged: false };
-  if ((v !== "yes" && v !== "always") || a.lapsed) return { word: "Not sent", tone: "no", logged: false };
+  if (v === "text") return { word: t("asks.inWordsDone"), tone: "no", logged: false };
+  if ((v !== "yes" && v !== "always") || a.lapsed) return { word: t("inbox.notSent"), tone: "no", logged: false };
   const used = a.used !== undefined && a.used !== null;
   const status = s(o(action).status);
-  if (used && status === "resolved") return { word: "Sent", tone: "ok", logged: true };
-  if (used && status === "cancelled") return { word: s(o(action).summary).startsWith("Not confirmed") ? "Not confirmed" : "Not sent", tone: "no", logged: false };
-  if (used && status === "open") return { word: "Sending", tone: "wait", logged: false };
-  return { word: "Approved", tone: "wait", logged: false };
+  if (used && status === "resolved") return { word: t("asks.sent"), tone: "ok", logged: true };
+  if (used && status === "cancelled") return { word: s(o(action).summary).startsWith("Not confirmed") ? t("inbox.notConfirmed") : t("inbox.notSent"), tone: "no", logged: false };
+  if (used && status === "open") return { word: t("asks.out.sending"), tone: "wait", logged: false };
+  return { word: t("inbox.approved"), tone: "wait", logged: false };
 }
 
 /** Whether a draft the member approved did not go, or is not known to have: theirs to look at, unlike one they declined. */
@@ -420,7 +420,7 @@ export const attachmentsKey = (d: Pick<OutwardDraft, "attachments" | "attachment
   `${d.attachmentCount}|${d.attachments.map((a) => `${a.index}:${a.name}:${a.deliverable}:${a.attachment}`).join("|")}`;
 
 /** Said when the draft's attachments moved under an edit (another device's edit): nothing is removed by a stale place. */
-export const DRAFT_CHANGED = "Draft changed";
+export const DRAFT_CHANGED = (): string => t("asks.out.changed");
 
 /**
  * Whether an edit can still go over the draft as it is now: its attachment removals name places in the list the edit
@@ -460,7 +460,7 @@ export function saveStep(i: {
   if (i.saved && sameEdit(i.edit, i.saved.edit)) return { kind: "skip", rev: i.saved.rev !== undefined ? { expect_rev: i.saved.rev } : {} };
   // Before the patch: a list that moved so far that a removed place no longer exists would drop that removal from the
   // patch, and the draft would go with the attachment the member took off.
-  if (!baseHolds(i.base, i.draft, i.edit)) return { kind: "refuse", why: DRAFT_CHANGED };
+  if (!baseHolds(i.base, i.draft, i.edit)) return { kind: "refuse", why: DRAFT_CHANGED() };
   const patch = draftPatch(i.draft, i.edit);
   if (!patch) return { kind: "none" };
   return { kind: "send", patch, rev: i.base?.rev };

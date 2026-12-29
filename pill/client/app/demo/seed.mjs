@@ -1225,6 +1225,64 @@ export function integrationIconsLive(text, member) {
   ];
 }
 
+/** The message that asks for a turn of Code Mode scripts (code-mode shots), word for word; the pictures' folder follows `in`. */
+export const CODE_MODE_ASK = "show me code mode";
+/** The same words for a long script still at work, held open (`codeModeLive`). */
+export const CODE_MODE_LIVE_ASK = "show me a long script at work";
+/** How long the live one is held open: long enough for every frame's shot. */
+export const CODE_MODE_HOLD_MS = 600_000;
+
+/** A script's reads, as its entry says them: the first 32 of a longer run. */
+const scriptReads = (n) =>
+  Array.from({ length: n }, (_, i) => ({ id: `s${i}`, toolId: "read_file", label: `Read chapter-${String(i + 1).padStart(2, "0")}.md`, category: "read", ok: true, durationMs: 12, path: `docs/chapter-${String(i + 1).padStart(2, "0")}.md` }));
+const scriptOf = (code) => ({ kind: "unknown", name: "codemode", input: { code } });
+
+/**
+ * A turn of Code Mode scripts, as a node says them: one past the 32 steps an entry keeps (`inner_past`), one whose
+ * step took a screenshot and that showed two pictures itself, one that only showed a picture, and one whose picture is
+ * gone. The pictures are real files on the thread's machine, in `<dir>/Application Support` (a folder with a space).
+ */
+export function codeModeWork(text, member) {
+  const t = String(text ?? "");
+  const dir = `${/\bin\s+(\/\S+)/.exec(t)?.[1] ?? "/tmp/pill-code-mode"}/Application Support`;
+  const say = (block, words) => ({ block, wait_ms: 40, entry: { kind: "text", text: words } });
+  const ran = (block, label, category, code, more, calls = []) => ({
+    block,
+    wait_ms: 40,
+    entry: { kind: "action", label, state: "done", category, tool_id: "codemode", ...more },
+    detail: { tool: "unknown", input: scriptOf(code), output: "Script completed\nOutput:\ndone", code_mode_calls: calls },
+  });
+  const steps = [
+    { id: "p1", toolId: "mcp:dia:navigate", label: "Opened the preview", category: "browser", ok: true, durationMs: 420 },
+    { id: "p2", toolId: "mcp:dia:screenshot", label: "Took a screenshot of Home", category: "browser", ok: true, durationMs: 310, images: [`${dir}/tool-1-image.png`] },
+    { id: "p3", toolId: "read_file", label: "Read home.css", category: "read", ok: true, durationMs: 9, path: "src/home.css" },
+  ];
+  return [
+    { block: "m", entry: { kind: "message", from: { kind: "member", member }, text: t } },
+    say("t1", "Reading the whole manual first."),
+    ran("c1", "Read 32 files", "read", "for (const f of files) await tools.read({ path: f });", { inner_tools: ["read_file"], inner_calls: scriptReads(32), inner_past: 9 }, scriptReads(32).map((s) => ({ ...s, input: { kind: "readFile", path: s.path }, output: "# Chapter" }))),
+    say("t2", "Now the preview, on each screen."),
+    ran("c2", "Took a screenshot of Home", "browser", "await tools.dia.navigate({ url });\nconst home = await tools.dia.screenshot();\nimage(tablet);\nimage(phone);", { inner_tools: ["screenshot", "read_file"], inner_calls: steps, images: [`${dir}/tool-2-image.png`, `${dir}/tool-3-image.png`] }, steps),
+    say("t3", "One more look at the finished page."),
+    ran("c3", "Checked the finished page", "browser", "image(await capture());", { images: [`${dir}/tool-1-image.png`] }),
+    say("t4", "And the one from the last build."),
+    ran("c4", "Checked the last build", "browser", "image(old);", { images: [`${dir}/tool-9-image.png`] }),
+    say("t5", "All set."),
+  ];
+}
+
+/** A script past the steps its entry keeps, still at work: its newest steps are the counted ones. */
+export function codeModeLive(text, member) {
+  const run = (more, open) => ({ block: "c1", open, wait_ms: 80, entry: { kind: "action", label: "Reading 32 files", state: "running", category: "read", tool_id: "codemode", inner_tools: ["read_file"], inner_calls: scriptReads(32), ...more }, detail: { tool: "unknown", input: scriptOf("for (const f of files) await tools.read({ path: f });") } });
+  return [
+    { block: "m", entry: { kind: "message", from: { kind: "member", member }, text: String(text ?? "") } },
+    { block: "t1", wait_ms: 40, entry: { kind: "text", text: "Reading the whole manual." } },
+    run({}, true),
+    run({ inner_past: 4 }, true),
+    run({ inner_past: 9 }, true),
+  ];
+}
+
 /** The message that asks for a turn of file actions (action-file-open shots), word for word; the folder follows `in`. */
 export const FILE_OPEN_ASK = "show me file actions";
 

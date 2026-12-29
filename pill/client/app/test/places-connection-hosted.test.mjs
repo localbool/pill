@@ -10,9 +10,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const noComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 /** Every top-level rule of a sheet: its selectors (one per comma) and its declarations, at-rules (and what they hold)
  *  left out. */
@@ -43,7 +44,7 @@ test("Connection is a page of Places: in LPage under the .plc2 root, with no dra
   assert.ok(CONN.length > 500, "Connection's markup");
   assert.doesNotMatch(CONN, /class="[^"]*\bpdr\b/, "no drawer drawn inside it either");
   // One body, as Add machine's: its intro, the ways in and a refusal a gap apart (`.plc2 .pdb`), never touching.
-  assert.match(CONN, /return \(\s*<div class="pdb">\s*<p class="q">How your screens reach the hub\{props\.host === HUB_LABEL \? "" : ` on \$\{props\.host\}`\}\.<\/p>\s*<ul class="pcn">/);
+  assert.match(CONN, /return \(\s*<div class="pdb">\s*<p class="q">\{props\.host === HUB_LABEL\(\) \? "How your screens reach the hub\." : `How your screens reach the hub on \$\{props\.host\}\.`\}<\/p>\s*<ul class="pcn">/);
   assert.match(CONN, /<Why why=\{why\(\)\} \/>\s*<\/div>\s*\);\s*\}/);
   const pdb = rule(".plc2 .pdb");
   assert.equal(pdb.display, "grid");

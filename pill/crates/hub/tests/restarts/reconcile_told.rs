@@ -182,7 +182,7 @@ async fn an_earlier_turns_failure_at_a_limit_never_holds_the_next_turn_after_a_r
     let mut node = with_vm(&hub, &mut client, &node_id, &key).await;
     let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
     let tid = thread_id(&thread);
-    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
 
     // The first turn stops at a limit, is tried again once, and stops at
     // it again: it fails for good, and the record is told.
@@ -236,7 +236,7 @@ async fn a_carry_on_handed_and_not_begun_is_never_ended_by_a_restart() {
     // handed to the node as a turn of its own, which the node takes and
     // has not begun.
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Watching"))).await;
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, cut))).await;
     let carry_on = turn_for(&mut node, &tid).await;
     assert!(carry_on.message.text.contains("Continue where you left off"), "{:?}", carry_on.message.text);
@@ -286,7 +286,7 @@ async fn a_turn_held_at_a_limit_as_an_earlier_end_was_told_is_held_again_after_a
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
     let tid = thread_id(&thread);
-    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
 
     client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
     let first = turn_for(&mut node, &tid).await;
@@ -360,7 +360,7 @@ async fn a_turn_handed_and_not_begun_keeps_its_tags_through_a_reconcile() {
 
     // Its node begins it and its engine cuts it: the carry-on carries the
     // tags its message did.
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     shown_writing(&mut node, &tid, 4, cut).await;
     let carry_on = carry_on_for(&mut node, &tid).await;
     assert_eq!(carry_on.message.mentions, second.message.mentions, "the turn's tags, kept through the reconcile");

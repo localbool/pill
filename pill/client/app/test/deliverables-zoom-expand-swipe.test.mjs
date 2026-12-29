@@ -32,12 +32,13 @@ import { loadMany } from "./ts.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const SRC = resolve(APP, "src");
 const J = JSON.stringify;
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 
 const [FIT, PINCH, SWIPE] = await loadMany(["deliverables/adapters/imageFit", "deliverables/pinch", "deliverables/pdf/pdfSwipe"]);
 

@@ -51,7 +51,8 @@
 //!   inherited descriptor closed on exec. A kernel that can do neither cannot hold a call
 //!   from elsewhere ([`net`] is `None`): the node says so and runs none.
 //! - **Only its own program runs** ([`exec_allow`]): the program, its `#!`
-//!   interpreter (two hops, `/usr/bin/env`'s target included), on Linux the
+//!   interpreter (two hops, `/usr/bin/env`'s target and the Python a
+//!   `/bin/sh` wrapper starts, [`polyglot_target`], included), on Linux the
 //!   dynamic loader those name, on macOS what the system's re-exec shims
 //!   among them run in turn (`/bin/sh`'s selected shell, and the tool
 //!   `xcrun` names for an Xcode shim in `/usr/bin`, [`shim_targets`]), and
@@ -69,6 +70,13 @@
 //!   folder it writes, a temporary folder, or a shared `bin` whole
 //!   (`/usr/bin`, `/bin`, `/opt/homebrew/bin`, pill's own `bin`, any on its
 //!   `PATH`): `ssh`, a shell, `curl` or a script it wrote are refused.
+//!
+//! **A browser's run** (`runtime.remote_browser`, an audited built-in's
+//! alone; [`crate::integrations`]'s `remote_browser`) is held otherwise, and
+//! no other run is: its proxy outlives the call ([`Egress::browser`]) and
+//! lets it reach any host of the public web by its name, on 80 and 443 alone
+//! ([`Policy::public_web`]): every address the name gives public, and none of
+//! this machine's own networks' ([`on_link`]).
 //!
 //! What is left (`SECURITY.md`), said plainly:
 //! - Inside a tunnel's TLS the proxy sees nothing: a request whose `Host`
@@ -102,6 +110,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -124,8 +134,16 @@ pub(crate) const PROXY_PORTS: [u16; 2] = [80, 443];
 const TUNNEL_PORT: u16 = 443;
 /// The most connections one run's proxy holds at once.
 const CONNECTIONS_MOST: usize = 64;
+/// The same of a browser's proxy, which every page open in it shares.
+const BROWSER_CONNECTIONS_MOST: usize = 256;
 /// How long a request's head, a name's resolution and a connection may take.
 const WAIT: Duration = Duration::from_secs(10);
+/// How long a connection to one of a name's addresses is waited on alone
+/// before the next is tried beside it (RFC 8305's own advice).
+const NEXT_ADDRESS: Duration = Duration::from_millis(250);
+/// The most of a name's addresses tried at once: a name anybody chose may have
+/// any number, and each holds a file of this process's.
+const ADDRESSES_AT_ONCE: usize = 4;
 /// How long a tunnel on a `smtp_starttls` port has in all to turn to TLS,
 /// its ClientHello included: a server slow to greet (some wait
 /// on purpose) has all of it, every other step [`WAIT`] at most, and none
@@ -206,6 +224,11 @@ pub(crate) struct Holds {
     /// where that takes the proxied tier's (W1) one-time administrator
     /// setup; without it an offline run alone is held (W0).
     pub(crate) hosts: bool,
+    /// Whether it holds a browser for a call from elsewhere
+    /// ([`crate::integrations::browser_held`]): macOS's Seatbelt, and Linux
+    /// where namespaces of its own can be made whole. Never Windows, nor
+    /// Linux held by Landlock's TCP rules alone.
+    pub(crate) browser: bool,
 }
 
 impl Holds {
@@ -216,7 +239,7 @@ impl Holds {
     pub(crate) fn features(self) -> Vec<&'static str> {
         use pill_proto::integrations_exec::{
             INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE,
-            INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_REMOTE_BROWSER_FEATURE, INTEGRATION_SANDBOX_FEATURE,
         };
         let mut said = Vec::new();
         if self.hosts {
@@ -225,6 +248,9 @@ impl Holds {
         said.extend([INTEGRATION_EXEC_HELPERS_FEATURE, self.net.feature()]);
         if self.hosts && self.net == Net::AppContainer {
             said.push(INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
+        }
+        if self.hosts && self.browser && matches!(self.net, Net::Seatbelt | Net::UserNetns) {
+            said.push(INTEGRATION_REMOTE_BROWSER_FEATURE);
         }
         said
     }
@@ -235,13 +261,13 @@ impl Holds {
 /// the setup is read whole, as before each run ([`proxied_capability`]).
 /// Blocks.
 pub(crate) fn holds(data: &Path) -> Option<Holds> {
-    net().map(|net| Holds { net, hosts: net != Net::AppContainer || proxied_capability(data).is_available() })
+    net().map(|net| Holds { net, hosts: net != Net::AppContainer || proxied_capability(data).is_available(), browser: crate::integrations::browser_held(net) })
 }
 
 /// What this machine holds whatever its setup, with nothing slow read: on
 /// Windows the offline tier alone (its build's number says it).
 pub(crate) fn holds_unread() -> Option<Holds> {
-    net().map(|net| Holds { net, hosts: net != Net::AppContainer })
+    net().map(|net| Holds { net, hosts: net != Net::AppContainer, browser: crate::integrations::browser_held(net) })
 }
 
 /// What `read` finds within `limit`, else `unread`: a hello is not kept
@@ -497,6 +523,12 @@ pub(crate) struct Egress {
     ports: Arc<[EgressPort]>,
     port: Option<u16>,
     net: Net,
+    /// Any host of the public web, for a browser's proxy
+    /// ([`Egress::browser`]) and no other.
+    public_web: bool,
+    /// For one call that drives a browser: the browser's own proxy, which
+    /// serves it and outlives it ([`Egress::through`]).
+    browsers: Option<Arc<Egress>>,
     /// The proxy's listening socket on the host's loopback, until served.
     listener: Mutex<Option<std::net::TcpListener>>,
     /// The node's and the child's ends of the socket the child's own
@@ -576,6 +608,8 @@ impl Egress {
             ports: ports.into(),
             port,
             net,
+            public_web: false,
+            browsers: None,
             listener: Mutex::new(listener),
             #[cfg(target_os = "linux")]
             armed: Mutex::new(None),
@@ -587,6 +621,41 @@ impl Egress {
             #[cfg(test)]
             test: None,
         })
+    }
+
+    /// A browser's own proxy, on `listener` (its loopback's, or the host's,
+    /// as `net` holds it), let to any host of the public web
+    /// ([`Policy::public_web`]). It serves every call that drives the browser
+    /// ([`Egress::through`]) until it is dropped or stopped.
+    pub(crate) fn browser(listener: std::net::TcpListener, net: Net) -> Result<Egress, String> {
+        if !matches!(net, Net::Seatbelt | Net::UserNetns) {
+            return Err("this machine cannot hold a browser for another machine or a sandbox".into());
+        }
+        let port = listener.local_addr().map_err(|err| format!("the browser's network proxy could not listen: {err}"))?.port();
+        let mut egress = Egress::plan_with(&[], &[], &[], net)?;
+        egress.port = Some(port);
+        egress.public_web = true;
+        egress.permits = Arc::new(Semaphore::new(BROWSER_CONNECTIONS_MOST));
+        egress.listener = Mutex::new(Some(listener));
+        Ok(egress)
+    }
+
+    /// The network of one call that drives the browser `browser` is of: that
+    /// proxy and no other, which goes on when the call ends.
+    pub(crate) fn through(browser: &Arc<Egress>) -> Result<Egress, String> {
+        let mut egress = Egress::plan_with(&[], &[], &[], browser.net)?;
+        egress.port = browser.port;
+        egress.browsers = Some(browser.clone());
+        Ok(egress)
+    }
+
+    /// Ends the proxy and every connection through it, whoever still holds
+    /// it.
+    pub(crate) fn stop(&self) {
+        for task in self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+            task.abort();
+        }
+        let _ = self.stop.send(());
     }
 
     /// The port its proxy is named at: none for a run that names no host
@@ -654,6 +723,9 @@ impl Egress {
     /// handed back. A run that names no host starts none. Fails closed: the
     /// caller drops (and so kills) the child.
     pub(crate) fn started(&self) -> Result<(), String> {
+        if let Some(browsers) = &self.browsers {
+            return browsers.started();
+        }
         let Some(_) = self.port else { return Ok(()) };
         let listener = self.listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         #[cfg(target_os = "linux")]
@@ -682,6 +754,7 @@ impl Egress {
             cidrs: self.cidrs.clone(),
             ports: self.ports.clone(),
             permits: self.permits.clone(),
+            public_web: self.public_web,
             stop: self.stop.subscribe(),
             gate: None,
             #[cfg(test)]
@@ -704,12 +777,18 @@ impl Egress {
     }
 }
 
+/// Where a test dials ([`TestNet::dial`]) an address that never answers.
+#[cfg(test)]
+pub(crate) const NEVER_ANSWERS: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+
 /// A test's own network: what a name resolves to, where a pinned address
 /// is really dialed, and every address it was asked to dial.
 #[cfg(test)]
 pub(crate) struct TestNet {
     pub resolve: Resolve,
     pub dial: Box<dyn Fn(SocketAddr) -> SocketAddr + Send + Sync>,
+    /// This machine's own networks, as [`own_networks`] says them.
+    pub networks: Vec<(IpAddr, u8)>,
     pub lookups: std::sync::atomic::AtomicUsize,
     pub dialed: Mutex<Vec<SocketAddr>>,
 }
@@ -727,6 +806,11 @@ struct Policy {
     cidrs: Arc<[NetworkCidr]>,
     ports: Arc<[EgressPort]>,
     permits: Arc<Semaphore>,
+    /// A browser's: any name of the public web is one it may reach, on
+    /// [`PROXY_PORTS`] alone. What a name leads to is held as every run's is,
+    /// and to none of this machine's own networks besides ([`on_link`]); an
+    /// address is still never reached by itself.
+    public_web: bool,
     stop: watch::Receiver<()>,
     /// Who may use it, asked for every request where runs share one broker
     /// ([`w1`]); none for a proxy one run alone can reach.
@@ -787,7 +871,7 @@ impl Policy {
         if host.starts_with('[') || host.parse::<IpAddr>().is_ok() {
             return Err((StatusCode::FORBIDDEN, "pill: an address is never reached, only a host the integration names\n"));
         }
-        if !host_matches_allowlist(host, &self.hosts) {
+        if !self.public_web && !host_matches_allowlist(host, &self.hosts) {
             return Err((StatusCode::FORBIDDEN, "pill: this host is not one the integration may reach\n"));
         }
         let found = self.resolve(host, port).await?;
@@ -796,6 +880,13 @@ impl Policy {
         }
         if found.iter().any(|addr| !ip_is_public(addr.ip())) {
             return Err((StatusCode::FORBIDDEN, "pill: the host resolves to a private, loopback or link-local address\n"));
+        }
+        // A name of anybody's choosing: a machine beside this one, or this one
+        // by its own public address, is not the public web's either, and a
+        // firewall that keeps the web out would not keep this proxy out.
+        // Asked of every address each one leads to, and not only as written.
+        if self.public_web && found.iter().flat_map(|addr| leads_to(addr.ip())).any(|ip| !ip_is_public(ip) || is_platform_host(ip) || self.on_link(ip)) {
+            return Err((StatusCode::FORBIDDEN, "pill: the host resolves to an address of this machine's own network\n"));
         }
         Ok(found)
     }
@@ -810,25 +901,45 @@ impl Policy {
         Ok(SocketAddr::new(ip, TUNNEL_PORT))
     }
 
+    /// Whether `ip` is on one of this machine's own networks ([`on_link`]).
+    fn on_link(&self, ip: IpAddr) -> bool {
+        #[cfg(test)]
+        if let Some(test) = &self.test {
+            return on_link(ip, &test.networks);
+        }
+        // Not known is not public.
+        own_networks().is_none_or(|networks| on_link(ip, &networks))
+    }
+
     /// A connection to one of `found`, the addresses checked: never a name
-    /// resolved again.
+    /// resolved again. The first to answer, whichever it is: one that says
+    /// nothing (an IPv6 one, where this machine's network carries none) holds
+    /// up the next by [`NEXT_ADDRESS`] alone, one that refuses by nothing, and
+    /// all of them together have [`WAIT`]. The rest are let go.
     async fn dial(&self, found: &[SocketAddr]) -> Result<TcpStream, Refusal> {
         let attempt = async {
-            for addr in found {
-                #[cfg(test)]
-                let addr = &match &self.test {
-                    Some(test) => {
-                        test.dialed.lock().unwrap().push(*addr);
-                        (test.dial)(*addr)
-                    }
-                    None => *addr,
-                };
-                if let Ok(stream) = TcpStream::connect(addr).await {
-                    let _ = stream.set_nodelay(true);
-                    return Some(stream);
+            let mut left = by_turns(found).into_iter().peekable();
+            let mut trying = FuturesUnordered::new();
+            loop {
+                if trying.len() < ADDRESSES_AT_ONCE
+                    && let Some(addr) = left.next()
+                {
+                    trying.push(self.connect(addr));
+                }
+                let another = left.peek().is_some() && trying.len() < ADDRESSES_AT_ONCE;
+                tokio::select! {
+                    biased;
+                    went = trying.next() => match went {
+                        Some(Ok(stream)) => {
+                            let _ = stream.set_nodelay(true);
+                            return Some(stream);
+                        }
+                        Some(Err(_)) => {}
+                        None => return None,
+                    },
+                    () = tokio::time::sleep(NEXT_ADDRESS), if another => {}
                 }
             }
-            None
         };
         match tokio::time::timeout(WAIT, attempt).await {
             Ok(Some(stream)) => Ok(stream),
@@ -836,6 +947,196 @@ impl Policy {
             Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "pill: the host could not be reached in time\n")),
         }
     }
+
+    /// A connection to `addr`, one of those checked.
+    async fn connect(&self, addr: SocketAddr) -> std::io::Result<TcpStream> {
+        #[cfg(test)]
+        if let Some(test) = &self.test {
+            test.dialed.lock().unwrap().push(addr);
+            let to = (test.dial)(addr);
+            if to == NEVER_ANSWERS {
+                return std::future::pending().await;
+            }
+            return TcpStream::connect(to).await;
+        }
+        TcpStream::connect(addr).await
+    }
+}
+
+/// `found` in the order it is tried: as the system gave it, but for IPv6 and
+/// IPv4 taking turns, the first one's kind first, so a kind this machine's
+/// network does not carry never comes before all of the other.
+fn by_turns(found: &[SocketAddr]) -> Vec<SocketAddr> {
+    let first = found.first().is_some_and(SocketAddr::is_ipv6);
+    let (one, other): (Vec<SocketAddr>, Vec<SocketAddr>) = found.iter().partition(|addr| addr.is_ipv6() == first);
+    let (mut one, mut other) = (one.into_iter(), other.into_iter());
+    let mut turns = Vec::with_capacity(found.len());
+    while turns.len() < found.len() {
+        turns.extend(one.next());
+        turns.extend(other.next());
+    }
+    turns
+}
+
+/// Every address a connection to `ip` may come out at: itself and, where it is
+/// an IPv6 one that carries an IPv4 one (mapped, compatible, translated,
+/// NAT64's, 6to4's, Teredo's server and client, ISATAP's), that one too, as a
+/// translator or a tunnel on the way would send it there.
+fn leads_to(ip: IpAddr) -> Vec<IpAddr> {
+    let mut all = vec![ip];
+    let IpAddr::V6(v6) = ip else { return all };
+    let part = v6.segments();
+    let v4 = |high: u16, low: u16| IpAddr::from((u32::from(high) << 16 | u32::from(low)).to_be_bytes());
+    let tail = v4(part[6], part[7]);
+    // `::a.b.c.d`, `::ffff:a.b.c.d` and `::ffff:0:a.b.c.d`.
+    let mapped = part[..4] == [0; 4] && matches!(part[4..6], [0, 0] | [0, 0xffff] | [0xffff, 0]);
+    // NAT64's own (`64:ff9b::/96`) and local (`64:ff9b:1::/48`) prefixes. (A
+    // network's own prefix cannot be told from any other address.)
+    let nat64 = part[..2] == [0x64, 0xff9b];
+    // An interface numbered by its IPv4 address, in any network (RFC 5214).
+    let isatap = matches!(part[4], 0 | 0x200) && part[5] == 0x5efe;
+    if mapped || nat64 || isatap {
+        all.push(tail);
+    }
+    if part[0] == 0x2002 {
+        all.push(v4(part[1], part[2]));
+    }
+    if part[..2] == [0x2001, 0] {
+        all.extend([v4(part[2], part[3]), v4(!part[6], !part[7])]);
+    }
+    all
+}
+
+/// An address outside every private range that a cloud answers its own
+/// machines at, with their credentials: Azure's `168.63.129.16`.
+fn is_platform_host(ip: IpAddr) -> bool {
+    ip == IpAddr::from([168, 63, 129, 16])
+}
+
+/// Whether `ip` is in one of `networks`, each an address and how many of its
+/// bits name the network. ([`leads_to`] reads an IPv4 one written as IPv6.)
+fn on_link(ip: IpAddr, networks: &[(IpAddr, u8)]) -> bool {
+    networks.iter().any(|(network, bits)| match (ip, network) {
+        // (A whole family, `/0`, names no network.)
+        (_, _) if *bits == 0 => false,
+        (IpAddr::V4(ip), IpAddr::V4(network)) => (u32::from(ip) ^ u32::from(*network)).checked_shr(32 - u32::from(*bits).min(32)).unwrap_or(0) == 0,
+        (IpAddr::V6(ip), IpAddr::V6(network)) => (u128::from(ip) ^ u128::from(*network)).checked_shr(128 - u32::from(*bits).min(128)).unwrap_or(0) == 0,
+        _ => false,
+    })
+}
+
+/// Every address of this machine's interfaces and how many of its bits name
+/// its network, asked anew each time (a laptop moves). None where they cannot
+/// be read, or one of them not whole: not known is not public.
+#[cfg(unix)]
+fn own_networks() -> Option<Vec<(IpAddr, u8)>> {
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list that is walked, and freed once, below.
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return None;
+    }
+    let mut networks = Some(Vec::new());
+    let mut at = first;
+    while !at.is_null() {
+        // SAFETY: an entry of the list, not freed yet, and its two addresses,
+        // each null or one the system made in it.
+        let (next, address, mask) = unsafe { ((*at).ifa_next, socket_address(&(*at).ifa_addr), socket_address(&(*at).ifa_netmask)) };
+        at = next;
+        // One of another family (a link's own) names no network.
+        if !address.is_some_and(|address| [libc::AF_INET, libc::AF_INET6].contains(&family(address))) {
+            continue;
+        }
+        match (network_of(address.unwrap_or_default(), mask), &mut networks) {
+            (Some(network), Some(networks)) => networks.push(network),
+            _ => networks = None,
+        }
+    }
+    // SAFETY: the list getifaddrs gave, freed once.
+    unsafe { libc::freeifaddrs(first) };
+    networks
+}
+
+/// The bytes of the socket address `at` is of, as many as are there: what it
+/// says of itself on a BSD, whose addresses are often shorter than their
+/// type (a mask is cut after its last byte that is not zero), and never more
+/// than its type holds; elsewhere its type, which is the least the system
+/// makes. None where it is null.
+///
+/// # Safety
+/// `at` is null or a socket address the system made, alive as long as `at` is
+/// borrowed.
+#[cfg(unix)]
+unsafe fn socket_address(at: &*mut libc::sockaddr) -> Option<&[u8]> {
+    if at.is_null() {
+        return None;
+    }
+    let start = at.cast::<u8>().cast_const();
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    // SAFETY: its first byte is its length, the one byte always there.
+    let len = usize::from(unsafe { *start }).min(std::mem::size_of::<libc::sockaddr_in6>()).max(1);
+    #[cfg(not(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+    let len = {
+        // SAFETY: its family, which every one starts with; read unaligned.
+        match libc::c_int::from(unsafe { std::ptr::read_unaligned(start.cast::<libc::sa_family_t>()) }) {
+            libc::AF_INET => std::mem::size_of::<libc::sockaddr_in>(),
+            libc::AF_INET6 => std::mem::size_of::<libc::sockaddr_in6>(),
+            _ => std::mem::size_of::<libc::sa_family_t>(),
+        }
+    };
+    // SAFETY: `len` bytes of it are there, as said above.
+    Some(unsafe { std::slice::from_raw_parts(start, len) })
+}
+
+/// The family a socket address of those bytes says it is of; none (`0`) where
+/// it is cut before that.
+#[cfg(unix)]
+fn family(address: &[u8]) -> libc::c_int {
+    let at = std::mem::offset_of!(libc::sockaddr, sa_family);
+    let mut said = [0u8; std::mem::size_of::<libc::sa_family_t>()];
+    match address.get(at..at + said.len()) {
+        Some(bytes) => said.copy_from_slice(bytes),
+        None => return 0,
+    }
+    libc::c_int::from(libc::sa_family_t::from_ne_bytes(said))
+}
+
+/// The address in the socket address `address`, and how many of its bits name
+/// its network, by the socket address `mask`: each only the bytes that are
+/// there. A mask's missing end is zeros, which is how it was cut; no mask, or
+/// one of no bits, is the one address alone. None where either cannot be what
+/// it is said to be: an address cut short, or a mask of another family (one
+/// of none, `0` or all ones, is how a BSD leaves it out).
+#[cfg(unix)]
+fn network_of(address: &[u8], mask: Option<&[u8]>) -> Option<(IpAddr, u8)> {
+    let family_of = family(address);
+    let (at, len) = match family_of {
+        libc::AF_INET => (std::mem::offset_of!(libc::sockaddr_in, sin_addr), 4),
+        libc::AF_INET6 => (std::mem::offset_of!(libc::sockaddr_in6, sin6_addr), 16),
+        _ => return None,
+    };
+    let bytes = address.get(at..at + len)?;
+    let ip = match <[u8; 4]>::try_from(bytes) {
+        Ok(v4) => IpAddr::from(v4),
+        Err(_) => IpAddr::from(<[u8; 16]>::try_from(bytes).ok()?),
+    };
+    let whole = (len * 8) as u8;
+    let Some(mask) = mask else { return Some((ip, whole)) };
+    let unsaid = cfg!(target_vendor = "apple") && [0, 0xff].contains(&family(mask));
+    if family(mask) != family_of && !unsaid {
+        return None;
+    }
+    let mut bits = [0u8; 16];
+    let there = mask.get(at..).unwrap_or_default();
+    let there = there.get(..len).unwrap_or(there);
+    bits[..there.len()].copy_from_slice(there);
+    let ones = u128::from_be_bytes(bits).leading_ones() as u8;
+    Some((ip, if ones == 0 { whole } else { ones.min(whole) }))
+}
+
+/// No browser is held here ([`Egress::browser`]).
+#[cfg(not(unix))]
+fn own_networks() -> Option<Vec<(IpAddr, u8)>> {
+    None
 }
 
 /// Accepts the run's connections, at most [`CONNECTIONS_MOST`] at once.
@@ -890,7 +1191,11 @@ async fn answer(mut request: Request<Incoming>, policy: Policy, permit: Arc<Owne
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
     }
     let answered = if request.method() == Method::CONNECT { tunnel(request, &policy, permit).await } else { forward(request, &policy, permit).await };
-    answered.unwrap_or_else(|(status, why)| said(status, why))
+    answered.unwrap_or_else(|(status, why)| {
+        // Never what was asked for: only why it was not given.
+        tracing::debug!(status = status.as_u16(), "a run's proxy refused a request: {}", why.trim_end());
+        said(status, why)
+    })
 }
 
 /// The address `host` (a `CONNECT` authority's) is written as, if it is one:
@@ -933,6 +1238,7 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
     let mut upstream = policy.dial(&found).await?;
     let upgrading = hyper::upgrade::on(request);
     let mut stop = policy.stop.clone();
+    let public_web = policy.public_web;
     tokio::spawn(async move {
         let _permit = permit;
         let work = async move {
@@ -948,7 +1254,7 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
             // (MTProto), and passed on as it is.
             let hello = match security {
                 None => Vec::new(),
-                Some(EgressPortSecurity::Tls) => match tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await {
+                Some(EgressPortSecurity::Tls) => match tokio::time::timeout(WAIT, hello_for(&mut client, &host, public_web)).await {
                     Ok(Some(hello)) => hello,
                     _ => return,
                 },
@@ -977,7 +1283,12 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
 
 /// What `client` sent up to the end of its ClientHello (and with it), if that
 /// is for `host`; `None` for anything else, or when it ends first.
-async fn hello_for<S: tokio::io::AsyncRead + Unpin>(client: &mut S, host: &str) -> Option<Vec<u8>> {
+///
+/// `public_web`: a browser's. Chrome says every hello carries an encrypted
+/// one, a real one or not (GREASE), and never which: only the name it shows is
+/// held to `host`. What an encrypted one could reach behind that address is
+/// one more host of the public web, which is what a browser may reach anyway.
+async fn hello_for<S: tokio::io::AsyncRead + Unpin>(client: &mut S, host: &str, public_web: bool) -> Option<Vec<u8>> {
     let mut sent = Vec::new();
     let mut part = [0u8; 4096];
     loop {
@@ -985,7 +1296,8 @@ async fn hello_for<S: tokio::io::AsyncRead + Unpin>(client: &mut S, host: &str) 
             Ok(n) if n > 0 => sent.extend_from_slice(&part[..n]),
             _ => return None,
         }
-        if let Some(hello) = pill_proto::client_hello::read(&sent).ok()? {
+        if let Some(mut hello) = pill_proto::client_hello::read(&sent).ok()? {
+            hello.encrypted &= !public_web;
             return hello.is_for(host).is_ok().then_some(sent);
         }
     }
@@ -1035,7 +1347,9 @@ async fn forward(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedS
     }
     // A credential never goes out in cleartext (`#19020` P1-3): refused
     // before any lookup or connection.
-    if !secure && request.headers().keys().any(credential_header) {
+    // Not a browser's: it holds none of the person's, and a site's own
+    // cookies go back to it as any browser sends them.
+    if !secure && !policy.public_web && request.headers().keys().any(credential_header) {
         return Err((StatusCode::FORBIDDEN, "pill: credential headers are never sent over plain HTTP\n"));
     }
     // A declared port is a tunnel's alone: no request goes to one.
@@ -1198,13 +1512,20 @@ pub(crate) fn shared_bin_dirs(data: &Path, path: &OsString, home: Option<&Path>)
 /// download may run from `/private/var/folders` (App Translocation).
 const TEMPORARY: &[&str] = &["/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/run/user"];
 
-/// How long a program's first line is waited on ([`shebang_parts`]).
+/// How long a program's first lines are waited on ([`shebang_parts`]).
 const SHEBANG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The interpreter a script's `#!` line names, and the program
-/// `/usr/bin/env` is told to run (found on `path`) where it names env.
+/// The most of a program read for what it is run by: room for a
+/// [`polyglot_target`] header naming any path an installer is likely to
+/// give. One that does not fit (Linux takes paths of up to 4096 bytes) is
+/// refused, never read in part.
+const SCRIPT_HEAD: usize = 4096;
+
+/// The interpreter a script's `#!` line names, and the program that one is
+/// told to run: `/usr/bin/env`'s (found on `path`), or the Python a
+/// `/bin/sh` wrapper starts ([`polyglot_target`]).
 ///
-/// Its first line is read off the caller's thread and waited on at most
+/// Its first lines are read off the caller's thread and waited on at most
 /// [`SHEBANG_WAIT`] ([`crate::fs_probe`]): a script on a disk macOS holds
 /// behind its privacy prompt is an error, never waited out, and never taken
 /// as naming no interpreter (each caller fails closed on it).
@@ -1217,14 +1538,15 @@ fn shebang_parts_within(program: &Path, path: &OsString, wait: std::time::Durati
     let reading = program.to_owned();
     let head = crate::fs_probe::probe_bounded(program, wait, move || {
         use std::io::Read;
-        let mut head = [0u8; 256];
-        let read = std::fs::File::open(&reading).and_then(|mut file| file.read(&mut head)).ok()?;
-        Some(head[..read].to_vec())
+        let mut head = Vec::new();
+        std::fs::File::open(&reading).and_then(|file| file.take(SCRIPT_HEAD as u64).read_to_end(&mut head)).ok()?;
+        Some(head)
     })?;
     Ok(head.and_then(|head| shebang_of(&head, path)))
 }
 
-/// The interpreter (and `env`'s program) a file's first bytes name.
+/// The interpreter (and the program `env` or a `/bin/sh` wrapper runs) a
+/// file's first bytes name.
 fn shebang_of(head: &[u8], path: &OsString) -> Option<(PathBuf, Option<PathBuf>)> {
     let line = head.strip_prefix(b"#!")?;
     let line = String::from_utf8_lossy(line.split(|b| *b == b'\n').next()?).into_owned();
@@ -1245,7 +1567,118 @@ fn shebang_of(head: &[u8], path: &OsString) -> Option<(PathBuf, Option<PathBuf>)
         });
         return Some((first, target));
     }
-    Some((first, None))
+    let target = if first.as_os_str() == "/bin/sh" && words.next().is_none() { polyglot_target(head) } else { None };
+    Some((first, target))
+}
+
+/// The Python a `#!/bin/sh` wrapper starts, where `head` is exactly the one
+/// `uv`, `pip` and `distlib` write in place of a `#!` line the system would
+/// not take (its path too long, or with a space in it):
+///
+/// ```sh
+/// #!/bin/sh
+/// '''exec' '/long/path/bin/python' "$0" "$@"
+/// ' '''
+/// ```
+///
+/// The shell runs the second line; Python reads both as one string. The
+/// path is one word, with nothing in it the shell expands, then at most
+/// Python's own short flags. None for anything else, a header cut short
+/// included (fail closed): the shell alone is then let run.
+fn polyglot_target(head: &[u8]) -> Option<PathBuf> {
+    let mut lines = head.splitn(4, |b| *b == b'\n').skip(1).map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let (exec, close) = (std::str::from_utf8(lines.next()?).ok()?, lines.next()?);
+    // Whole: a line ends it, or the file does.
+    if close != b"' '''" || (lines.next().is_none() && head.len() >= SCRIPT_HEAD) {
+        return None;
+    }
+    let (path, rest) = shell_path(exec.strip_prefix("'''exec' ")?)?;
+    let flags = rest.strip_suffix(r#" "$0" "$@""#)?;
+    let flag = |word: &str| word.strip_prefix('-').is_some_and(|letters| !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_alphabetic()));
+    if !flags.is_empty() && !flags.strip_prefix(' ')?.split(' ').all(flag) {
+        return None;
+    }
+    let path = Some(PathBuf::from(path)).filter(|path| path.is_absolute())?;
+    (!path.to_string_lossy().chars().any(char::is_control)).then_some(path)
+}
+
+/// The path the shell word `text` starts with is, and what follows it: in
+/// single quotes (a quote in it as `'\''` or `'"'"'`), in double quotes
+/// (`\"` and `\\` the only escapes), or bare, of characters no shell reads
+/// as more than themselves. None for a word written any other way.
+fn shell_path(text: &str) -> Option<(String, &str)> {
+    let mut path = String::new();
+    if let Some(mut rest) = text.strip_prefix('\'') {
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            path.push_str(part);
+            let Some(more) = [r"\''", r#""'"'"#].iter().find_map(|quote| after.strip_prefix(quote)) else { return Some((path, after)) };
+            path.push('\'');
+            rest = more;
+        }
+    }
+    if let Some(rest) = text.strip_prefix('"') {
+        let mut chars = rest.chars();
+        loop {
+            match chars.next()? {
+                '"' => return Some((path, chars.as_str())),
+                '\\' => path.push(chars.next().filter(|c| matches!(c, '"' | '\\'))?),
+                '$' | '`' => return None,
+                c => path.push(c),
+            }
+        }
+    }
+    let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "/._-+@:,~".contains(c))).unwrap_or(text.len());
+    Some((text[..end].to_owned(), &text[end..]))
+}
+
+/// `root` and what runs it: its `#!` interpreter and the program that one is
+/// told to run ([`shebang_parts`]), two hops.
+pub(crate) fn interpreter_chain(root: &Path, path: &OsString) -> Vec<PathBuf> {
+    let mut chain = vec![root.to_path_buf()];
+    let mut current = root.to_path_buf();
+    for _ in 0..2 {
+        // Not read in time: its interpreter is not let run, so the run
+        // fails closed rather than running unconfined.
+        let parts = shebang_parts(&current, path).unwrap_or_else(|held| {
+            tracing::warn!(program = %current.display(), error = %held, "a program's first lines were not read in time: its interpreter is not let run");
+            None
+        });
+        let Some((interpreter, target)) = parts else { break };
+        chain.push(interpreter.clone());
+        current = match target {
+            Some(target) => {
+                chain.push(target.clone());
+                target
+            }
+            None => interpreter,
+        };
+    }
+    chain
+}
+
+/// The folders nothing a program names is run from: those the run writes
+/// (`writable`) and the temporary ones, each by both its names.
+fn kept_folders(writable: &[PathBuf]) -> Vec<PathBuf> {
+    named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)))
+}
+
+/// Whether `file` is in one of `folders`, leads into one, or is reached by
+/// way of a link in one: whoever writes there chooses what such a link leads
+/// to. A path of more links than are followed is taken as one that is.
+fn reached_through(file: &Path, folders: &[PathBuf]) -> bool {
+    let under = |path: &Path| folders.iter().any(|dir| path.starts_with(dir));
+    let hops = crate::integrations::symlink_hops(file);
+    under(file) || std::fs::canonicalize(file).is_ok_and(|real| under(&real)) || hops.iter().any(|hop| under(hop)) || hops.last().is_some_and(|last| !crate::integrations::symlink_hops(last).is_empty())
+}
+
+/// [`interpreter_chain`] as far as it may run: `root`, then what it names up
+/// to the first in a folder of [`kept_folders`]. That one never runs, so what
+/// it names in turn is not `root`'s to run or read.
+pub(crate) fn chain_let_run(root: &Path, path: &OsString, writable: &[PathBuf]) -> Vec<PathBuf> {
+    let kept = kept_folders(writable);
+    let mut first = true;
+    interpreter_chain(root, path).into_iter().take_while(|file| std::mem::take(&mut first) || !reached_through(file, &kept)).collect()
 }
 
 /// The command `env` runs, as it reads its words (`#19150` Minor 3): its
@@ -1520,6 +1953,15 @@ fn macos_xcrun(tool: &str) -> Option<PathBuf> {
     })
 }
 
+/// The macOS framework's version `file` is in
+/// (`Python3.framework/Versions/3.9`): its `Resources/Python.app` is run by
+/// the program beside it.
+pub(crate) fn framework_version(file: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = file.components().collect();
+    let at = parts.iter().rposition(|part| part.as_os_str().to_string_lossy().ends_with(".framework"))?;
+    (parts.get(at + 1)?.as_os_str() == "Versions" && parts.len() > at + 3).then(|| parts[..at + 3].iter().collect())
+}
+
 /// The dedicated folder a package was installed in, holding `file`: pill's
 /// own install (`<data>/integrations/installs/<id>/<version>`), a Homebrew
 /// keg (`Cellar/<name>/<version>`), a virtualenv (its `pyvenv.cfg`'s
@@ -1538,13 +1980,8 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
     {
         return Some(parts[..at + 3].iter().collect());
     }
-    // A macOS framework's version (`Python3.framework/Versions/3.9`): its
-    // `Resources/Python.app` is run by the program beside it.
-    if let Some(at) = parts.iter().rposition(|part| part.as_os_str().to_string_lossy().ends_with(".framework"))
-        && parts.get(at + 1).is_some_and(|part| part.as_os_str() == "Versions")
-        && parts.len() > at + 3
-    {
-        return Some(parts[..at + 3].iter().collect());
+    if let Some(version) = framework_version(file) {
+        return Some(version);
     }
     if let Some(at) = parts.iter().rposition(|part| part.as_os_str() == "node_modules") {
         let scoped = parts.get(at + 1).is_some_and(|part| part.as_os_str().to_string_lossy().starts_with('@'));
@@ -1557,8 +1994,8 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
 }
 
 /// What a proxied run may run: its program (found, links followed), the
-/// interpreter its `#!` line names and, for `/usr/bin/env`, the program it
-/// runs (two hops), on Linux the dynamic loader each names; and the
+/// interpreter its `#!` line names and the program that one is told to run
+/// ([`interpreter_chain`]), on Linux the dynamic loader each names; and the
 /// dedicated folder a package holding one of them was installed in
 /// ([`package_dir`]). Never a folder it writes (`writable`), a temporary
 /// folder, a shared `bin` ([`shared_bin_dirs`]), the person's home or a
@@ -1575,41 +2012,32 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
     let homes: Vec<PathBuf> = home.map(|home| named_both_ways([home.to_path_buf()])).unwrap_or_default();
     let datas = named_both_ways([data.to_path_buf()]);
     let written: Vec<PathBuf> = named_both_ways(writable.iter().cloned());
-    let kept: Vec<PathBuf> = named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
+    let kept = kept_folders(writable);
     let under_kept = |p: &Path| kept.iter().any(|dir| p.starts_with(dir));
-    // A program's chain: itself, its `#!` interpreter and, for
-    // `/usr/bin/env`, the program it runs (two hops).
-    let chain_of = |root: &Path| {
-        let mut chain = vec![root.to_path_buf()];
-        let mut current = root.to_path_buf();
-        for _ in 0..2 {
-            // Not read in time: its interpreter is not let run, so the run
-            // fails closed rather than running unconfined.
-            let parts = shebang_parts(&current, path).unwrap_or_else(|held| {
-                tracing::warn!(program = %current.display(), error = %held, "a program's first line was not read in time: its interpreter is not let run");
-                None
-            });
-            let Some((interpreter, target)) = parts else { break };
-            chain.push(interpreter.clone());
-            current = match target {
-                Some(target) => {
-                    chain.push(target.clone());
-                    target
-                }
-                None => interpreter,
-            };
-        }
-        chain
-    };
-    let program_chain = chain_of(program);
-    let helper_chains: Vec<PathBuf> = helpers.iter().flat_map(|helper| chain_of(helper)).collect();
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
-    let mut files: Vec<PathBuf> = program_chain.iter().chain(&helper_chains).cloned().collect();
+    // The program itself, wherever it was found (`Runner::find` keeps it
+    // apart from the profiles); anything it names, never from a folder
+    // written or a temporary one.
+    let own = named_both_ways([program.to_path_buf()]);
+    // Pill's own `pill-printenv`, as `helpers_found` gave it (from beside
+    // `pill-node` alone): that very file, never another of its name (a
+    // script's interpreter).
+    let pills = named_both_ways(helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned());
+    let pills_own = |file: &PathBuf| pills.contains(file) && !written.iter().any(|dir| file.starts_with(dir));
+    let let_run = |file: &PathBuf| own.contains(file) || pills_own(file) || !reached_through(file, &kept);
+    // Each chain whole, by name, for what looks for a program in it
+    // (ImageMagick's policy: seeing more is the safe side); but run only up
+    // to the first kept out, whose own `#!` line, links, loader and shim
+    // targets then name nothing (`#83714` P2-1).
+    let program_chain = interpreter_chain(program, path);
+    let helper_chains: Vec<Vec<PathBuf>> = helpers.iter().map(|helper| interpreter_chain(helper, path)).collect();
+    let run_of = |chain: &[PathBuf]| -> Vec<PathBuf> { chain.iter().take_while(|file| let_run(file)).cloned().collect() };
+    let program_run = run_of(&program_chain);
+    let mut files: Vec<PathBuf> = program_run.iter().cloned().chain(helper_chains.iter().flat_map(|chain| run_of(chain))).collect();
     // macOS's re-exec shims: `/bin/sh` runs the shell `/private/var/select/sh`
     // names, an Xcode shim in `/usr/bin` the tool `xcrun` finds.
     #[cfg(target_os = "macos")]
     {
-        let shims = shim_targets(&program_chain, &files, Path::new(SELECT_SH), &macos_xcrun);
+        let shims = shim_targets(&program_run, &files, Path::new(SELECT_SH), &macos_xcrun);
         files.extend(shims);
     }
     #[cfg(target_os = "linux")]
@@ -1628,18 +2056,12 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
         }
         files.extend(loaders);
     }
-    // The program itself, wherever it was found (`Runner::find` keeps it
-    // apart from the profiles); anything it names, never from a folder
-    // written or a temporary one.
-    let own = named_both_ways([program.to_path_buf()]);
-    // Pill's own `pill-printenv`, as `helpers_found` gave it (from beside
-    // `pill-node` alone): that very file, never another of its name (a
-    // script's interpreter).
-    let pills = named_both_ways(helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned());
-    let pills_own = |file: &PathBuf| pills.contains(file) && !written.iter().any(|dir| file.starts_with(dir));
+    // Held to it before each is named where it leads (a loader or shim target
+    // linked out of a folder written) and after (one linked into it).
+    files.retain(&let_run);
     // Regular files alone (`#19150` Minor 3): a folder never enters
     // Landlock's `EXECUTE` nor Seatbelt's `process-exec`.
-    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && (own.contains(file) || !under_kept(file) || pills_own(file))).collect();
+    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && let_run(file)).collect();
     let installs = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()).join(crate::integrations::DIR).join(crate::integrations::INSTALLS);
     let dir_ok = |dir: &Path| {
         dir.is_absolute()
@@ -1649,7 +2071,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             && !kept.iter().any(|w| w.starts_with(dir))
             && !homes.iter().any(|home| home.starts_with(dir) || dir.parent() == Some(home.as_path()))
             && !datas.iter().any(|data| data.starts_with(dir))
-            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::OUTPUTS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
+            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::OUTPUTS, crate::integrations::INPUTS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
     // Pill's own `pill-printenv` is its one file, whatever Pill itself was
@@ -1662,7 +2084,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             dirs.push(dir);
         }
     }
-    ExecAllow { files, dirs, program_chain, helper_chains }
+    ExecAllow { files, dirs, program_chain, helper_chains: helper_chains.concat() }
 }
 
 /// Where `name` is found as a run's helper program, as the node finds its
@@ -1893,9 +2315,18 @@ pub(crate) mod linux {
     /// The command a proxied run starts on Linux: its program, its child
     /// confined as [`enter`] says before it runs it.
     pub(crate) fn command(program: &Path, args: &[String], confine: &Confine, egress: &Egress) -> Result<tokio::process::Command, String> {
-        let plan = child_plan(confine, egress)?;
         let mut command = tokio::process::Command::new(program);
         command.args(args);
+        // A call that drives a browser: in the browser's own namespaces.
+        if let Some(browser) = &confine.browser {
+            let plan = browser.plan(confine)?;
+            // SAFETY: as below.
+            unsafe {
+                command.pre_exec(move || enter_browser(&plan));
+            }
+            return Ok(command);
+        }
+        let plan = child_plan(confine, egress)?;
         // SAFETY: the closure runs in the child between fork and exec, and
         // makes only system calls on data made before the fork: no
         // allocation, no lock.

@@ -18,7 +18,8 @@
 //!   is asked: a public link from now, seven days unless told.
 //! - `cards.revoke {card}`: *Revoke*: the link and every unlock stop.
 //! - `cards.action {card, payload, thread?}`: an interactive card's action
-//!   from the app's frame (`postMessage`), held to the card's schema and
+//!   from the app's frame (`postMessage`), or a press on a structured card
+//!   the app draws, held to the card's schema and
 //!   rate as a `POST /action` is, and handed to the thread or discussion it
 //!   is drawn in (`thread`, behind the same wall as `cards.get`), else to
 //!   the card's own thread.
@@ -53,7 +54,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use super::{expiry_of, http, secret, store, Cards};
+use super::{blocks, expiry_of, http, secret, store, Cards};
 use crate::way_in::WayIn;
 
 pub const GET_READ: &str = "cards.get";
@@ -275,9 +276,18 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
         }
         SHARE_READ => {
             let a: ShareArgs = args_of(name, args)?;
-            let card = share(&cards, a, now).await?;
-            // Wherever it went out as a native app card, it changes in place.
-            super::channel::push_live(way, &card.id);
+            let way = way.me.get().and_then(std::sync::Weak::upgrade).ok_or("the hub is stopping")?;
+            // In a task of its own, which a dropped line does not end: the
+            // approvals it ended are spent with the card, so their asks are
+            // withdrawn, and an *Always* among them counted, now or never.
+            let sharing = async move {
+                let (card, ended) = share_inner(&cards, a, now, async {}).await?;
+                super::end_older(&way, &card.id, ended, None).await;
+                // Wherever it went out as a native app card, it changes in place.
+                super::channel::push_live(&way, &card.id);
+                Ok::<_, String>(card)
+            };
+            let card = tokio::spawn(sharing).await.map_err(|err| format!("the share stopped: {err}"))??;
             let view = card.view(now, base);
             let mut out = json!({ "card": view });
             if view.url.is_none() {
@@ -464,7 +474,7 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
         // all. Else the password is let go; nothing before it is put back,
         // for the share had no answer it could belong to.
         if super::answering_command(way, &a.ask).await?.as_ref() == Some(&command) {
-            super::burn_links(way, &a.ask);
+            super::burn_links(way, &a.ask).await;
             return Ok(());
         }
         if guarded {
@@ -475,21 +485,26 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
     }
     // Before the next answer has its turn: every link that could give one is
     // spent with this one.
-    super::burn_links(way, &a.ask);
+    super::burn_links(way, &a.ask).await;
     Ok(())
 }
 
 /// Why a spent approval takes no password: its ask was over, its card was
-/// kept in Pill, or its link was made with it.
+/// kept in Pill, its link was made with it, or it opened none.
 async fn used_words(cards: &Cards, kept: store::Approval) -> Result<&'static str, String> {
     if kept.retired {
         return Ok("this request was declined or withdrawn, so it is over: the agent has to ask again to share this card");
     }
+    let opened = kept.opened_at.is_some();
     let kept_in = match kept.used_by {
         Some(card) => cards.blocking(move |store| store.kept_in(&card)).await??,
         None => false,
     };
-    Ok(if kept_in { "this card was kept in Pill, so its link is off: the agent has to ask again to share it" } else { "this share was approved already" })
+    Ok(match (kept_in, opened) {
+        (true, _) => "this card was kept in Pill, so its link is off: the agent has to ask again to share it",
+        (false, true) => "this share was approved already",
+        (false, false) => "this request is over: it was used already, or the card's link was changed since. The agent has to ask again if it still needs this",
+    })
 }
 
 /// The project of a thread or a discussion (none: a thread of no project).
@@ -542,29 +557,36 @@ pub(crate) fn list(cards: &Cards, a: ListArgs, now: Millis, base: Option<&str>) 
     Ok(json!({ "cards": views, "counts": counts, "relay": base.is_some() }))
 }
 
-/// *Share as pill.link*: an in-app card made a public link (seven days
-/// unless told), or a public one's password, expiry or preview changed.
-/// A password is hashed (slowly) before anything is written, and the card
-/// is read again after: one revoked or changed meanwhile is never written
-/// over (never revived, never two changes at one version).
+/// [`share_inner`]'s card alone.
+#[cfg(test)]
 pub(crate) async fn share(cards: &Cards, a: ShareArgs, now: Millis) -> Result<Card, String> {
-    share_inner(cards, a, now, async {}).await
+    share_inner(cards, a, now, async {}).await.map(|(card, _)| card)
 }
 
 /// [`share`], with `while_hashing` run to its end while the password is
 /// hashed: after the card is first read, before its lock is taken.
 #[cfg(test)]
 pub(crate) async fn share_while_hashing<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
-    share_inner(cards, a, now, while_hashing).await
+    share_inner(cards, a, now, while_hashing).await.map(|(card, _)| card)
 }
 
-async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
+/// *Share as pill.link*: an in-app card made a public link (seven days
+/// unless told), or a public one's password, expiry or preview changed.
+/// A password is hashed (slowly) before anything is written, and the card
+/// is read again after: one revoked or changed meanwhile is never written
+/// over (never revived, never two changes at one version). Answers the card,
+/// and the approvals about it this ended ([`store::Store::put_ending`]),
+/// whose asks the caller withdraws ([`super::end_older`]).
+async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<(Card, Vec<(AskId, ThreadId)>), String> {
     let id = a.card.clone();
     let before = cards.blocking(move |store| store.get(&id)).await??.ok_or_else(|| format!("{} names no card", a.card))?;
     match before.status(now) {
         CardStatus::Revoked => return Err(format!("{} was revoked: it cannot be shared again", a.card)),
         CardStatus::Expired if a.expires_in_days.is_none() && !a.no_expiry => return Err(format!("{}'s link expired: give it a new expiry to share it again", a.card)),
         _ => {}
+    }
+    if blocks::stays(&before.payload) {
+        return Err(blocks::STAYS_FOR_MEMBER.into());
     }
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
@@ -610,7 +632,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
     cards
         .blocking(move |store| {
             // Later than any answer before it: none takes this link down.
-            store.put_over(&card, Some(read), None, store::Word { yes_at: Some(at), ..store::Word::default() })
+            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), by_member: true, ..store::Word::default() })
         })
         .await?
         .map_err(|err| match err {
@@ -619,7 +641,8 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
         })
 }
 
-/// An interactive card's action from the app's frame: held exactly as
+/// A card's action from the app, an interactive card's from its frame or a
+/// press on a structured one: held exactly as
 /// `POST /action` is (a JSON object within [`http::ACTION_BODY_MOST`], its
 /// strings, keys and depth within theirs, the actions the card declares (a
 /// card kept in Pill need declare none) and its schema, the same
@@ -630,7 +653,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
 /// fit counts too, and the schema check (one compile, one validation) runs
 /// off the runtime.
 pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to: Option<ThreadId>) -> Result<(), String> {
-    let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
+    let Some((actions, action_schema)) = card.payload.actions() else {
         return Err(super::schema::NO_ACTIONS.into());
     };
     if card.status(now) == CardStatus::Revoked {
@@ -652,7 +675,7 @@ pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Mill
     }
     http::action_shape_ok(&payload, 0)?;
     super::schema::declared(&payload, actions, card.visibility)?;
-    let schema = action_schema.clone();
+    let schema = action_schema.cloned();
     let payload = cards.blocking(move |_| http::action_fits(&payload, schema.as_ref()).map(|()| payload)).await??;
     match to {
         Some(thread) => cards.deliver_action_to(card, thread, payload),
@@ -663,12 +686,13 @@ pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Mill
 /// What the app draws for a card, by its kind.
 pub fn content(cards: &Cards, card: &Card) -> Result<Value, String> {
     Ok(match &card.payload {
-        CardPayload::Structured { template, title, subtitle, summary, data, accent } => json!({
+        CardPayload::Structured { template, title, subtitle, summary, data, accent, .. } => json!({
             "kind": "structured",
             "template": template.as_str(),
             "title": title,
             "subtitle": subtitle,
-            "summary": summary,
+            // An app from before blocks draws their card by this alone.
+            "summary": summary.clone().or_else(|| blocks::stays(&card.payload).then(|| blocks::words(data))),
             "data": data,
             "accent": accent,
         }),

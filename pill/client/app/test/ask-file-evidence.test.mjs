@@ -60,13 +60,13 @@ const overlay = `(() => {
   const o = document.querySelector('.dlo');
   if (!o) return null;
   return { title: (o.querySelector('.dlv-title')?.textContent ?? '').trim(), context: o.querySelector('.dlv')?.dataset.context ?? null, notes: !!o.querySelector('.dlo-count'), img: !!o.querySelector('.dla-img'), rvx: !!document.querySelector('.rvx'),
-    over: o.dataset.context ?? null, back: o.querySelector('.dlv-back')?.getAttribute('aria-label') ?? null, drawn: !!o.querySelector('.dlv[data-context]') };
+    over: o.dataset.context ?? null, back: o.querySelector('.dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null, drawn: !!o.querySelector('.dlv[data-context]') };
 })()`;
 /** Waits for the overlay to show `title`, drawn: what it holds. */
 const inOverlay = (app, title) => app.until(`(() => { const o = ${overlay}; return o && o.title === ${J(title)} && o.img ? o : null; })()`, 15_000);
 /** Done (or the bar's Back, while the file still opens): back to the ask. */
 async function closeOverlay(app) {
-  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-back')).click()`);
+  await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
   await app.until(`!document.querySelector('.dlo')`);
 }
 /** In the overlay: a note on the whole picture, with these words, in its Notes field. */
@@ -204,7 +204,7 @@ test("an ask's evidence that names a file opens it where its thread runs; a plai
         });
       console.log(`opened ${label}: ${J(at)}`);
       // Over the ask, its notes for the answer (the overlay's own context, its Back the ask's), drawn or still opening.
-      assert.deepEqual([at.over, at.back, at.rvx], ["ask", "Back to the ask", false], `over the ask: ${J(at)}`);
+      assert.deepEqual([at.over, !!at.back, at.rvx], ["ask", true, false], `over the ask, named in its trail: ${J(at)}`);
       if (at.drawn) assert.deepEqual([at.context, at.notes], ["ask", true], `taking notes for its answer: ${J(at)}`);
       assert.equal(await app.run(`location.hash`), hash, "the ask stays where it is: never Files, never the thread");
       assert.equal(await app.run(`!!document.querySelector('.dlp')`), false, "never beside the thread");
@@ -288,7 +288,7 @@ test("an ask's evidence that names a file opens it where its thread runs; a plai
     assert.deepEqual(await app.run(`${evidence}.map((e) => e.text)`), ["helper-log.md", "helper-shot.png", "The shot, by its path"]);
     await app.run(`${button("helper-log.md")}.click()`);
     const helperAt = await app.until(`(() => { const o = ${overlay}; return o && o.over === "ask" && o.title === "helper-log.md" ? o : null; })()`, 15_000);
-    assert.deepEqual([helperAt.over, helperAt.back], ["ask", "Back to the ask"], `over its ask, notes for the answer: ${J(helperAt)}`);
+    assert.deepEqual([helperAt.over, !!helperAt.back], ["ask", true], `over its ask, notes for the answer: ${J(helperAt)}`);
     await closeOverlay(app);
     const helperKeys = await app.run(draftKeys(helper));
     await app.run(`${button("The shot, by its path")}.click()`);

@@ -140,7 +140,7 @@ impl Bench {
 
     fn tried_as(&mut self, actor: Actor, thread: &ThreadId, sandbox: JobSandbox) -> Came {
         let before = (self.w.store.all::<Job>().unwrap().len(), self.w.store.all::<Ask>().unwrap().len());
-        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None };
         match self.w.send(actor, Command::JobStart(start)) {
             Ok(applied) => match &applied.output {
                 Output::Created { row } if row.kind == RowKind::Job => Came::Ran,

@@ -1042,7 +1042,7 @@ async fn planetscales_own_sign_in_stands_in_for_a_service_token() {
         ..IntegrationRunSpec::default()
     };
     program(&dir, "pscale", "cat \"$HOME/.config/planetscale/access-token\"");
-    let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 20_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 20_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
     assert!(matches!(runner.answer(exec(&run)).await, IntegrationResult::Refused { .. }), "no sign-in yet");
     assert_eq!(adopted(&runner, run.clone(), LocalSigninSource::PlanetscaleLocalConfig, &home).await, (true, vec![], None));
     let IntegrationResult::Ran(out) = runner.answer(exec(&run)).await else { panic!("it runs") };
@@ -1208,7 +1208,7 @@ async fn a_removed_profile_stays_removed_where_the_cleaning_fails() {
     std::fs::remove_dir_all(&copy).unwrap();
     std::fs::write(&copy, "").unwrap();
     let said = removed(&runner).await;
-    assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("never used again") && !reason.contains(runner.data.to_str().unwrap())), "{said:?}");
+    assert!(matches!(&said, IntegrationResult::ProfileWiped { left: Some(left), .. } if left.contains("never used again") && !left.contains(runner.data.to_str().unwrap())), "{said:?}");
     assert!(at.join(BEFORE).join("auth.json").exists() && at.join(BEFORE_SECRETS).exists(), "what was before is still there");
     for _ in 0..2 {
         assert_eq!(sweep(&runner.data), 0);
@@ -1230,8 +1230,9 @@ async fn a_record_that_reads_again_later_brings_no_removed_profile_back() {
         std::fs::write(at.join(RECORD), "{").unwrap();
         let profile = if removed_too { "work" } else { "other" };
         let said = runner.answer(IntegrationOp::ProfileWipe { integration_id: "railway".into(), profile: profile.into() }).await;
-        // Removed, and that something may be left of it is said.
-        assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("was removed") && reason.contains("may be left") && !reason.contains(runner.data.to_str().unwrap())), "{said:?}");
+        // Removed, and that something may be left of it is said: never a
+        // refusal, which a new profile of that name would wait on for good.
+        assert!(matches!(&said, IntegrationResult::ProfileWiped { left: Some(left), .. } if left.contains("may be left") && !left.contains(runner.data.to_str().unwrap())), "{said:?}");
         assert_eq!((live.exists(), file.exists()), (!removed_too, !removed_too));
         assert!(at.join(BEFORE).join("auth.json").exists(), "it may be another's: it is left");
         assert_eq!(sweep(&runner.data), 0, "it still does not read");
@@ -1273,7 +1274,7 @@ async fn a_record_naming_another_profile_as_its_copy_removes_none() {
     put(&other, "auth.json", "mine");
     let record = Record { copy: "other".into(), ..Record::read(&at).unwrap().unwrap() };
     record.write(&at).unwrap();
-    assert!(matches!(removed(&runner).await, IntegrationResult::Refused { .. }));
+    assert!(matches!(removed(&runner).await, IntegrationResult::ProfileWiped { left: Some(_), .. }));
     assert_eq!(sweep(&runner.data), 0);
     assert!(other.join("auth.json").exists() && !live.exists());
 }
@@ -1692,6 +1693,71 @@ async fn a_shared_token_taken_out_is_left_in_no_file() {
         signed_in_anew(&runner, "gcp", "work", &shared);
         assert!(!live.join(SHARED).exists() && !held_token(), "wal: {wal}");
         drop(held);
+    }
+}
+
+/// Another program in the middle of a read of the database: its log cannot be
+/// emptied, and SQLite says so in its answer alone. The mark stays, so nothing
+/// shared is ever revoked, and the next sign-in of its own empties it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_cannot_be_emptied_keeps_a_profile_marked() {
+    let (_dir, runner, live) = shares_gcloud("log-busy").await;
+    let shared = shared_before(&runner, "gcp", "work", OwnerStep::Login).unwrap();
+    gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+    let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    reads.pragma_update(None, "journal_mode", "wal").unwrap();
+    reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
+    signed_in_anew(&runner, "gcp", "work", &shared);
+    assert!(live.join(SHARED).exists(), "its log still has the shared token");
+    reads.execute_batch("COMMIT").unwrap();
+    let shared = shared_before(&runner, "gcp", "work", OwnerStep::Login).unwrap();
+    signed_in_anew(&runner, "gcp", "work", &shared);
+    assert!(!live.join(SHARED).exists());
+}
+
+/// Waiting for another program that reads the database holds up nothing else
+/// this machine does, however the profile signed in: at once, as a live
+/// session, or by a sign-in's second step.
+#[tokio::test]
+async fn a_wait_to_empty_the_log_holds_nothing_else_up() {
+    for way in ["at once", "live", "second step"] {
+        let (_dir, runner, live) = shares_gcloud("log-waits").await;
+        gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+        let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        reads.pragma_update(None, "journal_mode", "wal").unwrap();
+        reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
+        // On the one thread everything here runs on: when it last got a turn,
+        // and the longest it went without one.
+        let turns = std::sync::Arc::new(std::sync::Mutex::new((std::time::Instant::now(), Duration::ZERO)));
+        let ticks = tokio::spawn({
+            let turns = turns.clone();
+            async move {
+                loop {
+                    {
+                        let (last, longest) = &mut *turns.lock().unwrap();
+                        *longest = (*longest).max(last.elapsed());
+                        *last = std::time::Instant::now();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        });
+        let began = std::time::Instant::now();
+        if way == "second step" {
+            let run = gcloud_run(&["auth", "login", pill_proto::integrations_exec::OWNER_STEP_CODE_ARG]);
+            let said = runner.answer(IntegrationOp::OwnerStep { run, step: OwnerStep::LoginComplete, timeout_ms: 20_000, code: Some(pill_proto::integrations_exec::SecretString::new("4/a-code-0001")) }).await;
+            assert!(matches!(&said, IntegrationResult::Ran(out) if out.exit_code == Some(0)), "{said:?}");
+        } else {
+            signs_in(&runner, way == "live", 0).await;
+        }
+        // With the wait it is still in: this may go on before it has its turn.
+        let longest = {
+            let (last, longest) = *turns.lock().unwrap();
+            longest.max(last.elapsed())
+        };
+        ticks.abort();
+        assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited, {way}");
+        assert!(longest < LOG_EMPTIED_WITHIN, "{way}: {longest:?}");
     }
 }
 

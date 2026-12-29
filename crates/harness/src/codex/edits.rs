@@ -107,8 +107,9 @@ impl Reach {
     }
 
     /// What to ask about the change `params` ask for, or `None` when it needs
-    /// no asking: it is inside, and no more than the edit is asked for.
-    pub(super) fn question(&self, params: &Value) -> Option<zeron_proto::UserInputQuestion> {
+    /// no asking: it is inside, and no more than the edit is asked for. `asker`
+    /// is who it says is asking.
+    pub(super) fn question(&self, asker: &str, params: &Value) -> Option<zeron_proto::UserInputQuestion> {
         let grant = &params["grantRoot"];
         let what = match self {
             Self::Inside if grant.is_null() => return None,
@@ -125,7 +126,7 @@ impl Reach {
         };
         Some(crate::approval::question(
             "Approve file change",
-            format!("Codex wants to modify {what}{more}. Allow it?"),
+            format!("{asker} wants to modify {what}{more}. Allow it?"),
         ))
     }
 }
@@ -359,30 +360,30 @@ mod tests {
 
     #[test]
     fn the_question_says_what_is_outside() {
-        let ask = |reach: Reach, params: Value| reach.question(&params).map(|q| q.question);
+        let ask = |reach: Reach, params: Value| reach.question("ChatGPT", &params).map(|q| q.question);
         let outside = || Reach::Outside(vec!["/o/a".into(), "/o/b".into()]);
         let none = || json!({ "grantRoot": null });
         assert_eq!(ask(Reach::Inside, none()), None);
         assert_eq!(
             ask(outside(), none()).unwrap(),
-            "Codex wants to modify /o/a, /o/b, outside this thread's folder. Allow it?"
+            "ChatGPT wants to modify /o/a, /o/b, outside this thread's folder. Allow it?"
         );
         assert_eq!(
             ask(Reach::Unknown, json!({})).unwrap(),
-            "Codex wants to modify files, maybe outside this thread's folder. Allow it?"
+            "ChatGPT wants to modify files, maybe outside this thread's folder. Allow it?"
         );
         assert_eq!(
             ask(Reach::Inside, json!({ "grantRoot": "/o" })).unwrap(),
-            "Codex wants to modify files, and to write anywhere in /o. Allow it?"
+            "ChatGPT wants to modify files, and to write anywhere in /o. Allow it?"
         );
         assert_eq!(
             ask(outside(), json!({ "grantRoot": "/o" })).unwrap(),
-            "Codex wants to modify /o/a, /o/b, outside this thread's folder, and to write anywhere in /o. Allow it?"
+            "ChatGPT wants to modify /o/a, /o/b, outside this thread's folder, and to write anywhere in /o. Allow it?"
         );
         for unnamed in [json!(["/o"]), json!(""), json!(" ")] {
             assert_eq!(
                 ask(Reach::Inside, json!({ "grantRoot": unnamed })).unwrap(),
-                "Codex wants to modify files, and to write in more places. Allow it?"
+                "ChatGPT wants to modify files, and to write in more places. Allow it?"
             );
         }
     }

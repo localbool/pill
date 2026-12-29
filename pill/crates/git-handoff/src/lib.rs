@@ -1722,8 +1722,15 @@ impl Git {
         if isolated {
             command.env_clear();
         }
-        // Nor is a helper of git's (`ssh`, `git-lfs`) looked for in `cwd`.
+        // Nor is a helper of git's (`ssh`, `git-lfs`) looked for in `cwd`, or
+        // a library (isolated, it is given no variable that says where).
         command.env("PATH", pill_git_confine::search_path());
+        for (key, value) in pill_git_confine::loader_vars().into_iter().filter(|_| !isolated) {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
         if let Some(home) = cwd.filter(|_| own) {
             command.env("HOME", home).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
         }
@@ -6749,6 +6756,26 @@ mod tests {
                     assert_eq!(ran.ok, args[0] != "ls-remote", "{how}, {args:?}: {}", ran.stderr);
                     assert_eq!(planted.ran(), None, "{how}, {args:?}, isolated: {isolated}");
                 }
+            }
+        });
+    }
+
+    /// Nor is a library there loaded, by a git in no folder of its own (it is
+    /// in this process's), held in one, or in the hub's own cache.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_library_planted_in_the_folder_is_never_loaded() {
+        pill_git_confine::testing::with_a_planted_library(module_path!(), "a_library_planted_in_the_folder_is_never_loaded", |planted, left| {
+            let own = &planted.root;
+            // (This process runs this test alone.)
+            std::env::set_current_dir(own).unwrap();
+            let said = ["-c", "alias.x=!echo ${LD_LIBRARY_PATH-none}", "x"];
+            for (cwd, isolated, left) in [(None, false, left), (Some(own.as_path()), true, "none")] {
+                let ran = Git::default().run(cwd, &os(&said), Input::Null, Output::Capture, &[], isolated).unwrap();
+                assert_eq!((ran.line(), &*ran.stderr), (left.to_owned(), ""), "isolated: {isolated}");
+            }
+            for git in [Git::default(), Git::default().within(own), Git::default().reading_within(own)] {
+                assert_eq!(git.git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), planted.commit);
             }
         });
     }

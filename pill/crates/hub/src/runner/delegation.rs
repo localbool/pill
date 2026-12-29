@@ -48,6 +48,7 @@ use pill_proto::{
 use pill_record::SqliteStore;
 use serde_json::Value;
 
+use super::lifecycle::mark_matches_turn;
 use super::{Msg, Runner};
 
 /// How often claimed items are looked over for orphans, unless
@@ -1617,10 +1618,14 @@ fn looks_like_path(text: &str) -> bool {
 /// outside Git is never an error.
 ///
 /// Hardened, as the node's and the hub's other Git calls are: no
-/// environment but `PATH`; no system or global config, nor a global
-/// attributes file (`core.attributesfile`); no prompt, no optional locks; it
-/// never looks above the home folder for a repository; only the folder
-/// itself is looked at (`-- .`); and it is killed if it outlives its time.
+/// environment of the hub's but `PATH` and, where a loader's variable had an
+/// empty or relative entry beside ones that are kept, those kept: absolute
+/// ones and, in `LD_PRELOAD` and `LD_AUDIT`, a library's bare name, looked for
+/// where libraries are ([`pill_git_confine::loader_vars`]); no system or global config, nor a
+/// global attributes file (`core.attributesfile`); no prompt, no optional
+/// locks; it never looks above the home folder for a repository; only the
+/// folder itself is looked at (`-- .`); and it is killed if it outlives its
+/// time.
 /// The repository's own config is not read ([`pill_git_confine`]), so no
 /// file watcher, hook, filter or fetch it names is run; nor is a
 /// submodule's, as none is looked into.
@@ -1746,17 +1751,19 @@ impl Runner {
         // A compaction turn of the hub's own is no turn of the record's:
         // nothing it left behind is probed or told. One a restart or a lost
         // connection forgot is held again first.
-        if self.lost_compaction_mark(&thread, seq, &mark) {
+        if Box::pin(self.lost_compaction_mark(&thread, seq, &mark)).await {
             return;
         }
-        Box::pin(self.adopt_compaction_for_mark(&thread, seq)).await;
+        Box::pin(self.adopt_compaction_for_mark(&thread, seq, &mark)).await;
         if self.compacting.contains_key(&thread) && Box::pin(self.compaction_mark(&thread, seq, &mark)).await {
             return;
         }
         if !matches!(mark, TurnMark::Ended { .. }) {
             return Box::pin(self.on_mark(thread, seq, mark)).await;
         }
-        let Some((turn, folder, git_folder)) = Box::pin(self.probe_of(&thread)).await else {
+        // An end of another turn than the one that runs left nothing of this
+        // one's behind: never probed as its.
+        let Some((turn, folder, git_folder)) = Box::pin(self.probe_of(&thread)).await.filter(|(turn, ..)| mark_matches_turn(self.marked_turn(&thread, &mark).as_ref(), Some(turn))) else {
             return Box::pin(self.on_mark(thread, seq, mark)).await;
         };
         self.with_watch(|watch| watch.held.insert(thread.clone(), Vec::new()));

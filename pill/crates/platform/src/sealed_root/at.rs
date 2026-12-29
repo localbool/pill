@@ -197,7 +197,16 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         opened => opened?,
     };
-    let Some(top) = emptying(&dir, name)? else { return Ok(()) };
+    remove_tree_in(&dir, name)
+}
+
+/// [`remove_tree`], of `name` in the folder held open as `dir`: wherever that
+/// one is moved to meanwhile, and whatever is put in its place, only what is in
+/// it goes. For a folder whose own path what wrote the tree may change too.
+/// `name` is one name, as the folder's own listing gives it.
+pub fn remove_tree_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
+    only_a_name(name)?;
+    let Some(top) = emptying(dir, name)? else { return Ok(()) };
     // Names nothing in the tree has: what wrote it could not know them.
     let up = std::hash::RandomState::new().hash_one(name);
     let mut moved = 0u64;
@@ -220,10 +229,61 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         } else if let Some(Emptying { name, held, .. }) = open.pop() {
             // As above: nor is one taken away.
             drop(held);
-            gone(remove_emptied(open.last().map_or(&dir, |above| &above.held), &name))?;
+            gone(remove_emptied(open.last().map_or(dir, |above| &above.held), &name))?;
         }
     }
     Ok(())
+}
+
+/// Refuses what is not one name in a folder: none, `.`, `..`, or a path, which
+/// could lead through a link in that folder and out of it.
+fn only_a_name(name: &OsStr) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?} is not one name in a folder")));
+    }
+    Ok(())
+}
+
+/// Everything in the folder held open as `dir` removed, each name in it as
+/// [`remove_tree_in`] would, however many there are. One that will not go stays
+/// with what is left in it, and the others go all the same: the first of those
+/// errors is given once nothing more goes.
+pub fn empty_in(dir: &Dir) -> io::Result<()> {
+    empty_by(dir, LISTED)
+}
+
+/// The folder `name` in the folder held open as `dir` taken away, read-only or
+/// not: only an empty one, never a file or a link put in its place. `name` is
+/// one name, as for [`remove_tree_in`].
+pub fn remove_empty_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
+    only_a_name(name)?;
+    remove_emptied(dir, name)
+}
+
+/// [`empty_in`], `most` names listed at a time.
+fn empty_by(dir: &Dir, most: usize) -> io::Result<()> {
+    let mut most = most;
+    loop {
+        let (names, more) = some_names(dir, most)?;
+        let (mut stayed, mut first) = (0, None);
+        for name in &names {
+            if let Err(err) = remove_tree_in(dir, name) {
+                stayed += 1;
+                first = first.or(Some(err));
+            }
+        }
+        if !more {
+            return first.map_or(Ok(()), Err);
+        }
+        // Those that stay are listed again: past them, for the others.
+        if stayed > 0 && stayed >= most / 2 {
+            if most >= MAX_NAMES {
+                return Err(first.unwrap_or_else(|| io::Error::other("too much in one folder will not go")));
+            }
+            most = (most * 2).min(MAX_NAMES);
+        }
+    }
 }
 
 /// The folder `name` in `dir`, held open to be emptied. What is no folder is
@@ -767,6 +827,119 @@ mod tests {
         for none in [Path::new(""), Path::new("/"), &w.tree().join("..")] {
             assert_eq!(remove_tree(none).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{}", none.display());
         }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// Every name in a folder goes, however few are listed at a time, and the
+    /// folder stays.
+    #[test]
+    fn a_folder_is_emptied_of_more_names_than_are_listed_at_once() {
+        let w = World::new("empty-wide");
+        let held = open_path(&w.tree()).unwrap();
+        for most in [1, 2, 7, LISTED] {
+            for n in 0..40 {
+                let at = w.tree().join(n.to_string());
+                if n % 5 == 0 { std::fs::create_dir_all(at.join("in/deep")).unwrap() } else { std::fs::write(at, "").unwrap() }
+            }
+            empty_by(&held, most).unwrap();
+            assert_eq!(std::fs::read_dir(w.tree()).unwrap().count(), 0, "{most} at a time");
+        }
+        empty_in(&held).unwrap();
+        drop(held);
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// Only an empty folder goes: never one with something in it, a file, or
+    /// a link, nor what that leads to.
+    #[test]
+    fn only_an_empty_folder_is_taken_away_as_one() {
+        let w = World::new("empty-one");
+        let held = open_path(&w.tree()).unwrap();
+        std::fs::create_dir_all(w.tree().join("full").join("in")).unwrap();
+        std::fs::write(w.tree().join("file"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(w.outside(), w.tree().join("link")).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(w.tree().join("link")).arg(w.outside()).output().unwrap().status.success());
+        for name in ["full", "file", "link"] {
+            assert!(remove_empty_in(&held, name.as_ref()).is_err(), "{name}");
+            assert!(w.tree().join(name).symlink_metadata().is_ok(), "{name}");
+        }
+        // Nor by a name that is a path: neither the folder held itself, nor an
+        // empty one further in or past the link.
+        std::fs::create_dir(w.outside().join("in")).unwrap();
+        let inner = open_path(&w.tree().join("full").join("in")).unwrap();
+        let mut paths = vec!["", ".", "..", "full/in", "link/in", "in/", "/"];
+        if cfg!(windows) {
+            paths.extend([r"full\in", r"link\in", r"in\", r"\", "C:", r"C:\in"]);
+        }
+        for path in paths {
+            for dir in [&held, &inner] {
+                assert_eq!(remove_empty_in(dir, path.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path:?}");
+            }
+        }
+        drop(inner);
+        assert!(w.tree().join("full").join("in").is_dir());
+        std::fs::remove_dir(w.outside().join("in")).unwrap();
+        std::fs::remove_dir(w.tree().join("full").join("in")).unwrap();
+        #[cfg(windows)]
+        {
+            let mut read_only = std::fs::metadata(w.tree().join("full")).unwrap().permissions();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(w.tree().join("full"), read_only).unwrap();
+        }
+        remove_empty_in(&held, "full".as_ref()).unwrap();
+        assert!(w.tree().join("full").symlink_metadata().is_err());
+        drop(held);
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// What will not go (a file another program holds) stays alone: what is
+    /// listed after it goes all the same, and the error is told.
+    #[cfg(windows)]
+    #[test]
+    fn what_will_not_go_keeps_nothing_beside_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let w = World::new("empty-stuck");
+        let held = open_path(&w.tree()).unwrap();
+        for n in 0..40 {
+            std::fs::write(w.tree().join(format!("{n:02}")), "").unwrap();
+        }
+        // (Listed first, more of them than are listed at a time.)
+        let stuck: Vec<_> = (0..5).map(|n| std::fs::OpenOptions::new().read(true).share_mode(0).open(w.tree().join(format!("{n:02}"))).unwrap()).collect();
+        for most in [2, LISTED] {
+            assert!(empty_by(&held, most).is_err());
+            assert_eq!(std::fs::read_dir(w.tree()).unwrap().count(), stuck.len(), "{most} at a time");
+        }
+        drop(stuck);
+        empty_in(&held).unwrap();
+        assert_eq!(std::fs::read_dir(w.tree()).unwrap().count(), 0);
+        drop(held);
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// By the folder held open: what is put at its path meanwhile is not
+    /// touched, and a name that is a path is refused.
+    #[test]
+    fn a_tree_in_a_folder_held_open_goes_from_that_one_wherever_it_is_moved() {
+        let w = World::new("in-held");
+        let was = w.tree().join("was");
+        std::fs::create_dir_all(was.join("in").join("deep")).unwrap();
+        let held = open_path(&was).unwrap();
+        std::fs::rename(&was, w.tree().join("moved")).unwrap();
+        std::fs::create_dir_all(was.join("in")).unwrap();
+        for path in ["", ".", "..", "in/deep", "../was", "/"] {
+            assert_eq!(remove_tree_in(&held, path.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        }
+        remove_tree_in(&held, "in".as_ref()).unwrap();
+        remove_tree_in(&held, "in".as_ref()).unwrap();
+        assert_eq!(std::fs::read_dir(w.tree().join("moved")).unwrap().count(), 0, "gone from the folder held");
+        assert!(was.join("in").is_dir(), "the one in its place is left");
+        drop(held);
         remove_tree(&w.tree()).unwrap();
         w.only_the_tree_went();
     }

@@ -111,6 +111,8 @@ export function configProblems(text) {
   for (const p of ["ios", "android"]) {
     if (config[p]?.webContentsDebuggingEnabled !== false) problems.push(`${p}.webContentsDebuggingEnabled is not false`);
   }
+  // On unless set off, and then in reach of every frame (capacitor.config.ts says more).
+  if (config.displayFeatures?.polyfill !== false) problems.push("displayFeatures.polyfill is not false");
   for (const [name, plugin] of Object.entries(config.plugins ?? {})) {
     if (/update|live|ota|deploy/i.test(name)) problems.push(`plugin ${name} looks like an in-app update: Pill's own is the only one`);
     if (plugin && typeof plugin === "object" && "url" in plugin) problems.push(`plugin ${name} names a url`);

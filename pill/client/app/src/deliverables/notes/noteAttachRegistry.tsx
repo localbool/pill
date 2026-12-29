@@ -6,29 +6,33 @@
 
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { lineTakesBytes, mayCrossRelay, send, useRow } from "../../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send, useRow } from "../../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../../files/stream";
 import { plainReason } from "../../attach/format";
 import { inTurn, uploadFile } from "../../attach/transfer";
 import { RefPicker } from "../../attach/Chips";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../../attach/drag";
 import { openEntity, rememberTitle, titleNow } from "../../attach/entities";
+import { RefMark } from "../../attach/RefMark";
 import { useKeptPicture } from "../../asks/askMedia";
 import { readKept } from "../../files/threadFile";
 import { saveFileData } from "../../files/download";
 import { registerNoteAttach, type NoteAttachHost, type NoteRef, type NoteUploader } from "./noteAttach";
+import "../../i18n/catalogs/en/files";
+import { t } from "../../i18n/t";
 
 /** One file up the hub's line, as an ask's comment's files go (`asks/fileUploads.ts`). */
 export const hubUpload: NoteUploader = (file, o) =>
   inTurn(() =>
     uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, o.name, o.mime, {
-      fail: (reason) => plainReason(reason, `Couldn't upload ${o.name}`),
+      fail: (reason) => plainReason(reason, t("files.attach.notUploaded", { name: o.name })),
       stopped: o.stopped,
       relay: mayCrossRelay,
       binary: lineTakesBytes,
       direct: directUpload(),
       pipelined: hubPipelinesUploads,
       fragment: relayFragment,
+      slow: isSlowRelay,
       onProgress: o.onProgress,
     }),
   );
@@ -57,6 +61,7 @@ export function makeNoteAttachHost(over: Partial<NoteAttachHost> = {}): NoteAtta
     Picker,
     open: (kind, id) => void openEntity(kind, id),
     title: (id) => titleNow(id),
+    Mark: RefMark,
     remember: (id, title) => rememberTitle(id, title),
     picture: (id: Accessor<string>, mime: Accessor<string>, size: Accessor<number | null>) => useKeptPicture(id, mime, size),
     download: async (id, name) => {

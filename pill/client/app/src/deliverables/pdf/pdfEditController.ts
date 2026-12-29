@@ -7,6 +7,7 @@
 
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
 import { AUTOSAVE_MS, keptWords, type SaveState, type SaveStateDetail } from "../adapterContract";
+import { sentences } from "../around";
 import type { CompareChange } from "../notes/notesModel";
 import { confirmDiscard, useDeliverableHost } from "../hostContext";
 import { localFileOf, localRangeOf, readHeldBounded } from "../localBytes";
@@ -17,36 +18,37 @@ import { PdfEditSession, PdfJournal, PDF_MOST_BYTES, PDF_SESSION_WORDS, pdfFailu
 import { PDF_COLORS, STAMP_WORDS, TOOL_GROUPS, changesPages, fieldLabel, fieldValues, groupOf, marksAfter, movable, pdfCompareChanges, shifted, stepLabel, toolForKey, type PdfFormStep, type PdfTool, type PdfToolGroup } from "./pdfEditModel";
 import { PDF_OBJECT_WORDS, canMove, duplicated, hasWords, liveObjects, newOid, objectWord, restyled, styleOf, translated, type PdfObject, type PdfObjectStyle } from "./pdfObjects";
 import type { PdfInspection, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb, SignatureInk } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const PDF_EDIT_WORDS = {
-  redactPreview: "Preview",
-  applyRedactions: "Apply redactions",
-  edit: "Edit",
-  opening: "Opening the editor",
-  undo: "Undo",
-  redo: "Redo",
-  pages: "Pages",
-  keepCopy: "Download my version",
-  keepCopyFailed: "Your version couldn't be downloaded.",
+  get redactPreview() { return t("deliverables.deploy.preview"); },
+  get applyRedactions() { return t("deliverables.pdf.applyRedactions"); },
+  get edit() { return t("deliverables.edit"); },
+  get opening() { return t("deliverables.pdf.openingTheEditor"); },
+  get undo() { return t("deliverables.undo"); },
+  get redo() { return t("deliverables.redo"); },
+  get pages() { return t("deliverables.pdf.pages"); },
+  get keepCopy() { return t("deliverables.save.downloadMyVersion"); },
+  get keepCopyFailed() { return t("deliverables.pdf.copyFailed"); },
   /** The same in a conflict, whose line is all a phone draws of it: what is wrong with the file stays said. */
-  keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded.",
-  discard: "Discard edits",
-  discardAsk: "Drop your unsaved edits?",
-  closeUnsaved: "Your edits couldn't be saved. Close and drop them?",
-  dismiss: "Dismiss",
-  retry: "Retry",
-  tryAgain: "Try again",
-  redactAsk: (n: number) =>
-    `Redact ${n === 1 ? "this area" : `these ${n} areas`}? What's under ${n === 1 ? "it" : "them"} is removed from the new version for good, along with the same words in comments, bookmarks and document properties. Earlier versions keep them.`,
-  redactDropAsk: (n: number) => `Remove ${n === 1 ? "the staged redaction" : `the ${n} staged redactions`}? Nothing under ${n === 1 ? "it" : "them"} is redacted.`,
-  redactPending: "Apply or remove your staged redactions, then send.",
-  readOnlyEncrypted: "This PDF is locked with a password, so it opens read-only.",
-  readOnlySigned: "This PDF is digitally signed. Editing it would break the signature, so it opens read-only.",
-  sendBlocked: "Your edits weren't saved. Retry, then send.",
-  fieldRefused: (field: string) => `${field} not saved.`,
-  leftOut: (what: string) => `${what} isn't in the download.`,
-  revert: "Revert",
-  revertField: (field: string) => `Revert ${field}`,
+  get keepCopyFailedNewer() { return t("deliverables.pdf.copyFailedNewer"); },
+  get discard() { return t("deliverables.save.discardEdits"); },
+  get discardAsk() { return t("deliverables.save.dropYourUnsavedEdits"); },
+  get closeUnsaved() { return t("deliverables.save.closeUnsaved"); },
+  get dismiss() { return t("deliverables.dismiss"); },
+  get retry() { return t("deliverables.retry"); },
+  get tryAgain() { return t("deliverables.tryAgain"); },
+  redactAsk: (n: number): string => (n === 1 ? t("deliverables.pdf.redactOne") : t("deliverables.pdf.redactMany", { n: String(n) })),
+  redactDropAsk: (n: number): string => (n === 1 ? t("deliverables.pdf.dropRedactOne") : t("deliverables.pdf.dropRedactMany", { n: String(n) })),
+  get redactPending() { return t("deliverables.pdf.redactPending"); },
+  get readOnlyEncrypted() { return t("deliverables.pdf.lockedRead"); },
+  get readOnlySigned() { return t("deliverables.pdf.signedRead"); },
+  get sendBlocked() { return t("deliverables.office.unsavedSend"); },
+  fieldRefused: (field: string) => t("deliverables.pdf.fieldRefused", { field }),
+  leftOut: (what: string) => t("deliverables.pdf.leftOut", { what }),
+  get revert() { return t("deliverables.pdf.revert"); },
+  revertField: (field: string) => t("deliverables.pdf.revertField", { field }),
 } as const;
 
 /** What a form field takes: words or a choice, a box ticked or not, several choices. */
@@ -695,7 +697,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   const enter = async () => {
     if (untrack(phase) !== "off" || !untrack(offered)) return;
     const url = untrack(() => props.fileUrl);
-    if (!live && !isReadablePdfUrl(url)) return void setNotice("This file's address can't be opened");
+    if (!live && !isReadablePdfUrl(url)) return void setNotice(t("deliverables.office.thisFilesAddressCantBeOpened"));
     // A revision recorded as larger than the engine opens is refused by its size, before a byte of it is read.
     if (!live && isOversizedPdfRevision(untrack(() => props.revision))) return void setNotice(PDF_SESSION_WORDS.tooLarge);
     setPhase("opening");
@@ -807,10 +809,10 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
 
   /** Why a field's value was refused, the field named in place of "That edit": the engine's own reason follows its name. */
   const whyOf = (message: string) => {
-    const general = `${PDF_SESSION_WORDS.refused} `;
-    return message.startsWith(general) ? message.slice(general.length) : message;
+    const general = PDF_SESSION_WORDS.refused;
+    return message !== general && message.startsWith(general) ? message.slice(general.length).trimStart() : message;
   };
-  const refusedWords = (name: string, why: string) => `${PDF_EDIT_WORDS.fieldRefused(fieldLabel(name))} ${why}`;
+  const refusedWords = (name: string, why: string) => sentences(PDF_EDIT_WORDS.fieldRefused(fieldLabel(name)), why);
   /** Refused fields given another value the engine hasn't answered yet: what they refused before is no longer said. */
   const retrying = new Set<string>();
   /** A notice naming one of `names` goes: the latest other field still refused is named instead, if there is one. */
@@ -1190,17 +1192,17 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       const op = d.op?.();
       if (op) more.push(op);
     }
-    const what = (op: PdfStagedOp) => (op.op === "set_field" ? fieldLabel(op.name) : op.op === "text_box" ? "Your text box" : op.op === "drop" ? "Your deletion" : "Your note");
+    const what = (op: PdfStagedOp) => (op.op === "set_field" ? fieldLabel(op.name) : op.op === "text_box" ? t("deliverables.pdf.yourTextBox") : op.op === "drop" ? t("deliverables.pdf.yourDeletion") : t("deliverables.pdf.yourNote"));
     let bytes: Uint8Array;
     try {
       const made = await s.exportWith(more.map((op) => [op]));
       bytes = made.bytes;
       // No note can be placed now either, so none is suggested; nor is trying again, which the copy did already.
-      const why = (message: string) => (message === PDF_SESSION_WORDS.crashed ? PDF_SESSION_WORDS.stopped : whyOf(message).replace(` ${PDF_OBJECT_WORDS.useNote}`, ""));
-      const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${why(message)}`);
-      if (inConflict) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
+      const why = (message: string) => (message === PDF_SESSION_WORDS.crashed ? PDF_SESSION_WORDS.stopped : whyOf(message).replace(PDF_OBJECT_WORDS.useNote, "").trimEnd());
+      const left = made.left.map(({ at, message }) => sentences(PDF_EDIT_WORDS.leftOut(what(more[at]!)), why(message)));
+      if (inConflict) setNotice(sentences(PDF_SESSION_WORDS.conflict, ...left));
     } catch (e) {
-      setNotice(`${inConflict ? PDF_EDIT_WORDS.keepCopyFailedNewer : PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
+      setNotice(sentences(inConflict ? PDF_EDIT_WORDS.keepCopyFailedNewer : PDF_EDIT_WORDS.keepCopyFailed, pdfFailureWords(e)));
       return;
     }
     if (disposed) return;

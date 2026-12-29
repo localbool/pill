@@ -12,7 +12,8 @@ import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY, otaOff } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import type { WebEnv } from "./web";
+import type { AppNotice, BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -271,6 +272,15 @@ export function captureStartedOf(v: unknown): OauthCaptureStarted {
   return { status: "error", detail: "" };
 }
 
+/** The one address a sign-in's return is a link of the app's at (`OauthLink` on each side): `oauthBounce.ts`'s page. */
+const OAUTH_LINK = "https://app.pill.link/oauth/callback";
+
+/** How a sign-in opened by its page's link ended, as native code says it, checked; anything else is an error. */
+export function linkEndOf(v: unknown): OauthLinkEnd {
+  if (isObj(v) && v.status === "caught" && typeof v.query === "string" && v.query && v.query.length <= 8192 && /^[!-"$-~]+$/.test(v.query)) return { status: "caught", query: v.query };
+  return { status: isObj(v) && v.status === "cancelled" ? "cancelled" : "error" };
+}
+
 /** How a catcher ended, checked; null when it is no such event. A caught one with no query (or too long) is an error. */
 export function captureEventOf(v: unknown): OauthCaptureEvent | null {
   if (!isObj(v) || typeof v.id !== "string" || !v.id) return null;
@@ -460,8 +470,21 @@ export const WIDGETS_CLEARED_EVENT = "pill:widgets-cleared";
 /** How long the app's way to a plain hub may take to start: the page never waits on it for good. */
 const PLAIN_WAY_MOST = 5_000;
 
-/** The bridge on iOS or Android, through `PillNative`. */
-export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePlugin | null): PlatformBridge {
+/** Said on the page by the iOS app as its grace in the back ends (`@pill/sync`'s own name for it, which saves the copy then). */
+const BACKGROUND_EXPIRING_EVENT = "pillbackgroundexpiring";
+
+/** The licence texts an app says it carries; what is not one is left out. */
+function noticesOf(said: unknown): AppNotice[] {
+  if (!Array.isArray(said)) return [];
+  return said.flatMap((n: unknown) => {
+    if (!isObj(n) || typeof n.file !== "string" || typeof n.name !== "string" || typeof n.text !== "string") return [];
+    // The file's name is its page's address too.
+    return /^\w[\w.-]{0,99}\.txt$/.test(n.file) && n.name.trim() && n.text.trim() ? [{ file: n.file, name: n.name, text: n.text }] : [];
+  });
+}
+
+/** The bridge on iOS or Android, through `PillNative`. `page`: where the app's window events are said. */
+export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePlugin | null, page: Pick<WebEnv, "addEventListener" | "removeEventListener"> = globalThis as unknown as WebEnv): PlatformBridge {
   /** The widgets were cleared on this page: final until it loads again. */
   let widgetsCleared = false;
   /** Calls a plugin method; null when there is no plugin, no such method, or it failed. */
@@ -484,6 +507,17 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
       return isObj(out) ? out : {};
     } catch (e) {
       return isBusyRejection(e) ? BUSY : null;
+    }
+  };
+  /** The licence texts the app carries: none where it has no such method. Rejects when it has them and could not read them. */
+  const notices = async (): Promise<AppNotice[]> => {
+    if (typeof plugin?.buildNotices !== "function") return [];
+    try {
+      const said: unknown = await plugin.buildNotices({});
+      return noticesOf(isObj(said) ? said.notices : null);
+    } catch (e) {
+      if ((isObj(e) || e instanceof Error) && (e as { code?: unknown }).code === "UNREADABLE") throw e;
+      return [];
     }
   };
   const webKey = (key: string) => VAULT_KEY.test(key) && !NATIVE_ONLY_KEYS.test(key);
@@ -524,6 +558,7 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
     connectOnly: true,
     // An app from before the bridge has no such method, and lets the page ask by itself.
     ...(kind === "android" && typeof plugin?.hubBridgeInfo === "function" ? { plainWay: async () => plainWayOf(await Promise.race([call("hubBridgeInfo"), new Promise<null>((none) => setTimeout(() => none(null), PLAIN_WAY_MOST))])) } : {}),
+    ...(kind === "android" ? { notices } : {}),
     vault: {
       async get(key) {
         if (!webKey(key)) return null;
@@ -781,6 +816,22 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
           },
         }
       : {}),
+    // As the menu above: an app from before these refuses them, and the page's own clipboard is asked.
+    ...(typeof plugin?.clipboardWrite === "function" && typeof plugin.clipboardRead === "function"
+      ? {
+          clipboard: {
+            async write(text: string, sensitive = false) {
+              const out = await call("clipboardWrite", { text, sensitive });
+              return out ? out.ok === true : null;
+            },
+            async read() {
+              const got = await call("clipboardRead");
+              if (got?.status === "blocked" || got?.status === "empty") return { status: got.status };
+              return typeof got?.text === "string" ? { status: "ok", text: got.text } : null;
+            },
+          },
+        }
+      : {}),
     // `call` answers null where the app has no such method (one from before it): no catcher, never an error.
     async oauthCaptureStart(req) {
       const got = await call("oauthCaptureStart", { ...req });
@@ -796,9 +847,28 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
         if (e) listener(e);
       });
     },
+    ...(typeof plugin?.oauthLinkReady === "function"
+      ? {
+          oauthLink: {
+            ready: async () => (await call("oauthLinkReady"))?.ready === true,
+            open: async (authorize_url: string) => linkEndOf(await call("oauthAuthSessionStart", { authorize_url, callback_url: OAUTH_LINK })),
+          },
+        }
+      : {}),
     onResume(listener) {
       // An app from before it said how is taken as back from the background: the whole wake, as it always was.
       return listen(plugin, "resume", (d) => listener({ fromBackground: Boolean(d?.fromBackground ?? true) }));
+    },
+    onBackground(listener) {
+      // Apps before 1.0.4 never send `background`. The iOS ones say on the page that their grace in the back ends: late,
+      // but said before the app is suspended.
+      const off = listen(plugin, "background", () => listener());
+      const expiring = () => listener();
+      page.addEventListener?.(BACKGROUND_EXPIRING_EVENT, expiring);
+      return () => {
+        off();
+        page.removeEventListener?.(BACKGROUND_EXPIRING_EVENT, expiring);
+      };
     },
     appearance: {
       async setMode(mode, followsSystem, ground) {

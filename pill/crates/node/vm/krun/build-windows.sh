@@ -11,6 +11,10 @@
 #
 #   ./build-windows.sh --out <dir> [--fs-tests]
 #
+# pill-vm-krun.exe carries its name, maker and version
+# (pill/crates/win_versioninfo.rs): PILL_BUILD_VERSION when set, else Pill's
+# own, from pill/Cargo.toml.
+#
 # --fs-tests also builds libkrun's devices and utils tests as patched (the
 # Windows virtio-fs passthrough's and epoll's among them) into
 # <out>/tests/libkrun-{devices,utils}.exe, to run on a Windows
@@ -84,6 +88,13 @@ done
 for v in LIBKRUN_VERSION LIBKRUN_COMMIT LIBKRUN_URL LIBKRUN_SHA256; do
   [ -n "${!v:-}" ] || { echo "build-windows.sh: $lock sets no $v" >&2; exit 1; }
 done
+
+# This crate's own version is no release's.
+if [ -z "${PILL_BUILD_VERSION:-}" ]; then
+  PILL_BUILD_VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' "$here/../../../../Cargo.toml")"
+  [ -n "$PILL_BUILD_VERSION" ] || { echo "build-windows.sh: pill/Cargo.toml names no version" >&2; exit 1; }
+  export PILL_BUILD_VERSION
+fi
 
 # Pill's pinned Rust for every part, libkrun's too: its source is unpacked
 # outside the repository, where rust-toolchain.toml would not reach.

@@ -51,6 +51,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
 
+use crate::i18n::{self, DesktopLocale, T};
 use crate::notify::MAIN;
 
 /// The commands the hub's page may call, as `build.rs` names them.
@@ -878,44 +879,53 @@ const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
 /// What the page runs, and all it runs: it takes the query, the code and the
 /// `state` in it, off the address bar and the tab's current history entry. The
 /// browser's own history on disk may still have the address as it first came.
-/// It reads and sends nothing.
-const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname)}catch(e){}";
+/// A path that begins `//` keeps one: as it is, the browser would read a host
+/// in it and refuse. It reads and sends nothing.
+const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))}catch(e){}";
 
 /// `SCRUB_URL_SCRIPT`'s SHA-256, in base64: the one script the policy lets
 /// the page run, held to it as the style's is.
-const SCRUB_URL_SCRIPT_SHA256: &str = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+const SCRUB_URL_SCRIPT_SHA256: &str = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk=";
 
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
 const WORDMARK: &str = r##"<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
-/// A sign-in that failed: the page's title and heading, and the line under it.
-const FAILED: (&str, &str) = ("Sign-in failed", "You can close this tab and try again in Pill.");
+/// How a sign-in ended, in English: the page's title and heading, and the
+/// line under it. The hub's page and the phones' say the same, and their
+/// tests read these; the Chinese is `i18n`'s.
+pub const RECEIVED: (&str, &str) = ("Sign-in received", "You can close this tab and return to Pill.");
+pub const CANCELLED: (&str, &str) = ("Sign-in cancelled", "You can close this tab and return to Pill.");
+pub const FAILED: (&str, &str) = ("Sign-in failed", "You can close this tab and try again in Pill.");
 
 /// The page the browser is left on, in the hub's words for the same moment
 /// (`callback_page`): the code is only received here, the hub has yet to
 /// exchange it. It says nothing the request sent.
 fn completion_page(query: &str) -> String {
+    completion_page_in(i18n::current(), query)
+}
+
+fn completion_page_in(locale: DesktopLocale, query: &str) -> String {
     let refused = pairs(query).iter().any(|(key, value)| key == "error" && value == "access_denied");
     let (title, line) = if refused {
-        ("Sign-in cancelled", "You can close this tab and return to Pill.")
+        (T::SignInCancelled, T::SignInReturn)
     } else if has_value(query, "error") || !has_value(query, "code") {
-        FAILED
+        (T::SignInFailed, T::SignInAgain)
     } else {
-        ("Sign-in received", "You can close this tab and return to Pill.")
+        (T::SignInReceived, T::SignInReturn)
     };
-    response(200, "text/html", "", &page(title, line))
+    response(200, "text/html", "", &page(locale, title, line))
 }
 
 /// The page of a return refused: the same look, and not why.
 fn failed_page() -> String {
-    let (title, line) = FAILED;
-    page(title, line)
+    page(i18n::current(), T::SignInFailed, T::SignInAgain)
 }
 
-fn page(title: &str, line: &str) -> String {
+fn page(locale: DesktopLocale, title: T, line: T) -> String {
+    let (lang, title, line) = (locale.lang(), title.of(locale), line.of(locale));
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
          <style>{PAGE_STYLE}</style></head><body><main>{WORDMARK}<h1>{title}</h1><p>{line}</p></main><script>{SCRUB_URL_SCRIPT}</script></body></html>"
     )
 }
@@ -1149,6 +1159,7 @@ mod tests {
                 (format!("HEAD {good} HTTP/1.1\r\n{own}\r\n"), 405),
                 (format!("GET /favicon.ico HTTP/1.1\r\n{own}\r\n"), 404),
                 (format!("GET {PATH}/?state={STATE} HTTP/1.1\r\n{own}\r\n"), 404),
+                (format!("GET /{good} HTTP/1.1\r\n{own}\r\n"), 404),
                 (format!("GET http://127.0.0.1:{port}{good} HTTP/1.1\r\n{own}\r\n"), 400),
                 (format!("GET {good} HTTP/1.1\r\n\r\n"), 400),
                 (format!("GET {good} HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n"), 400),
@@ -1679,8 +1690,16 @@ mod tests {
             for loads in ["http", "src=", "href", "url(", "@import", STATE] {
                 assert!(!body.contains(loads), "{loads}");
             }
-            assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname)"));
+            assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))"));
             assert!(body.ends_with(&format!("</main><script>{SCRUB_URL_SCRIPT}</script></body></html>")) && body.matches("<script").count() == 1, "no script but the one pinned");
+        }
+        // In Chinese it is the same page, with its own words and the script they are in.
+        for (locale, lang, received, cancelled) in [(DesktopLocale::ZhCn, "zh-Hans", "已收到登录信息", "已取消登录"), (DesktopLocale::ZhTw, "zh-Hant", "已收到登入資訊", "已取消登入")] {
+            let page = completion_page_in(locale, "code=1");
+            let (head, body) = page.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains(&format!("Content-Length: {}", body.len())), "in bytes, not characters");
+            assert!(body.starts_with(&format!("<!doctype html><html lang=\"{lang}\">")) && body.contains(&format!("<h1>{received}</h1>")), "{body}");
+            assert!(completion_page_in(locale, "error=access_denied").contains(&format!("<title>{cancelled}</title>")));
         }
         for query in ["error=x&code=", "error=x&code=1", "code=1&error=x", "code=", ""] {
             assert!(completion_page(query).contains("<h1>Sign-in failed</h1>"), "{query}");

@@ -52,7 +52,7 @@ export function stampOf(git: (...args: string[]) => string | null, env: Record<s
  * `app_version`, the version the bundle is built as (`APP_VERSION`, empty when none): a release checks it is the one
  * its hub says (`pill/scripts/pill-redpill-release`).
  */
-function buildStamp(): Plugin {
+export function buildStamp(): Plugin {
   const git = (...args: string[]): string | null => {
     try {
       return execFileSync("git", ["-C", fileURLToPath(new URL(".", import.meta.url)), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -287,61 +287,8 @@ function frozenPrototype(): Plugin {
   };
 }
 
-/** `H.valueOf=function(){…}`: such a name assigned on anything named plainly (`a`, `a.prototype`), whatever its value. */
-const HELD_TARGET = /(?<![\w$.\])])((?:[\w$]+\.)*[\w$]+)\.(constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=(?![=>])/g;
-
-/** `Object.assign`, called or handed on: it assigns too, whatever names its sources carry. */
-const ASSIGN = /(?<![\w$.])Object\.assign(?![\w$])/g;
-
-/**
- * `pillOwnName` gives `o` a `k` of its own, with what it reads now, unless it has one, and answers `k`. `pillAssign` is
- * `Object.assign`, a source that carries a held name copied key by key, in the same order.
- */
-const OWN_HELPERS =
-  "const pillOwnName=(o,k)=>(Object.hasOwn(o,k)||Object.defineProperty(o,k,{value:o[k],writable:!0,enumerable:!0,configurable:!0}),k);" +
-  'const pillHeld=["constructor","toString","toLocaleString","valueOf","hasOwnProperty","isPrototypeOf","propertyIsEnumerable"];' +
-  "const pillAssign=(o,...from)=>{o=Object.assign(o);const has=Object.prototype.propertyIsEnumerable;" +
-  "for(const s of from)if(s!=null&&pillHeld.some(k=>has.call(s,k))){for(const k of Reflect.ownKeys(s))if(has.call(s,k))o[pillHeld.includes(k)?pillOwnName(o,k):k]=s[k]}else Object.assign(o,s);return o};";
-
-/**
- * `script` (a classic one) with each such name made the object's own just before it is assigned, so the assignment is
- * made as written where `Object.prototype` is frozen, and does the same where it is not (but for an object that inherits
- * a setter for the name: it gets a property of its own, and the setter is not called). A value may be a whole function,
- * whose end no pattern finds, so only the name's place is rewritten: `H[pillOwnName(H,"valueOf")]=function…`.
- * `ownTargets`, `frozenMermaid` and the own-property helpers they inject are, to the extent they modify elkjs, offered
- * under EPL-2.0 as well as MIT (THIRD_PARTY_NOTICES.md).
- */
-export function ownTargets(script: string): string {
-  const next = script.replace(HELD_TARGET, '$1[pillOwnName($1,"$2")]=').replace(ASSIGN, "pillAssign");
-  if (next === script) return script;
-  // After the directive, which counts only as a script's first statement.
-  const strict = /^\s*(["'])use strict\1;/.exec(next)?.[0] ?? "";
-  return `${strict}${OWN_HELPERS}${next.slice(strict.length)}`;
-}
-
-/**
- * Mermaid's bundle, taken as text (`src/wiki/mermaidScript.ts`) and run in the diagram frame. WebView2 runs the desktop
- * app's `freezePrototype` in every frame, not the page's alone, and there Mermaid's own libraries threw: dayjs, d3 and
- * js-yaml as they loaded, so no diagram was drawn on Windows, and cytoscape as it drew a mindmap. Before Vite's own
- * `?raw`, so the text is still a script. `test/freeze-prototype-chunks.test.mjs` draws every kind of diagram so.
- * THIRD_PARTY_NOTICES.md says what this changes, elkjs (EPL-2.0) by its two places: keep it true.
- */
-function frozenMermaid(): Plugin {
-  return {
-    name: "pill-frozen-mermaid",
-    apply: "build",
-    enforce: "pre",
-    load: {
-      filter: { id: /[\\/]node_modules[\\/]mermaid[\\/]dist[\\/]mermaid\.min\.js\?raw$/ },
-      async handler(id) {
-        return `export default ${JSON.stringify(ownTargets(await readFile(id.slice(0, -"?raw".length), "utf8")))};`;
-      },
-    },
-  };
-}
-
 export default defineConfig({
-  plugins: [cascade(), cascadeInDev(), quietSync(), solid(), frozenPrototype(), frozenMermaid(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
+  plugins: [cascade(), cascadeInDev(), quietSync(), solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
   // `__PILL_LICENSES__`: every text in public/licenses, for Open Source Licenses (src/settings/licenses/catalog.ts).
   define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION), __PILL_LICENSES__: JSON.stringify(licenseIndex(fileURLToPath(new URL("public/licenses", import.meta.url)))) },
   resolve: { alias: SYNC_ALIAS },

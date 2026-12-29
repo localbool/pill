@@ -6,6 +6,8 @@ import { shownHarness } from "../kit/modelPick";
 import { toast } from "../kit/Toast";
 import { sendSaid } from "../shell/sendSaid";
 import { CACHE_TTLS } from "../settings/advancedWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /** The harness whose prompt cache has a lifetime to set. */
 export const CACHE_HARNESS = "claude-code";
@@ -22,11 +24,14 @@ export function runsOnHarness(index: RowIndex, ...picks: Array<Partial<PickValue
 /** What a thread's or a role's row names to run on, for `runsOnHarness`. */
 export const pickOf = (r: Record<string, unknown> | null | undefined): Partial<PickValue> => ({ model: typeof r?.model === "string" ? r.model || null : null, harness: typeof r?.harness === "string" ? r.harness || null : null });
 
+/** A lifetime as it is drawn ("1 hour"); one this app does not know, by the name it is kept under. */
+export const ttlWord = (ttl: string): string => (ttl === "1h" ? t("thread.model.hour") : ttl === "5m" ? t("thread.model.fiveMin") : (CACHE_TTLS.find((x) => x.value === ttl)?.name ?? ttl));
+
 /** "Automatic" as a thread's menu says it: with its role's lifetime where that has one ("Automatic (1 hour)"). */
-export const automaticWord = (roleTtl: string): string => (roleTtl ? `Automatic (${CACHE_TTLS.find((t) => t.value === roleTtl)?.name ?? roleTtl})` : "Automatic");
+export const automaticWord = (roleTtl: string): string => (roleTtl ? t("thread.model.autoOf", { name: ttlWord(roleTtl) }) : t("thread.model.auto"));
 
 /** A thread's own lifetime ("1h", "5m"), or its role's again (""), said at once in a toast; a refusal says so in its place. */
 export function setPromptCacheSaid(thread: string, ttl: string, name: string): void {
-  const said = toast(`Prompt cache: ${name}`);
-  sendSaid("thread.set_prompt_cache_ttl", { thread, prompt_cache_ttl: ttl || null }, "Couldn't change prompt cache", said);
+  const said = toast(t("thread.model.cacheSaid", { name }));
+  sendSaid("thread.set_prompt_cache_ttl", { thread, prompt_cache_ttl: ttl || null }, t("thread.model.cacheLost"), said);
 }

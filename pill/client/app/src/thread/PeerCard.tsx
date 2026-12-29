@@ -13,6 +13,10 @@ import { Ic, cap, str } from "../ui";
 import { formatClock, formatElapsed, formatWait, isRawId } from "./peerConsultBlocks";
 import type { PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
 import { useClamp } from "./useClamp";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import { spaced } from "../i18n/spacing";
+import type { Key } from "../i18n/types";
 
 /** Reads the other session's thread row: the record's, unless a caller (a test, a preview) stands one in. */
 export type ResolvePeer = (thread: string) => Row | null | undefined;
@@ -33,18 +37,18 @@ interface PeerProps {
 let made = 0;
 
 /** Show full question, Show full answer, Show less: only for words cut at six lines, and once opened. */
-function More(props: { clamp: { long: () => boolean }; open: () => boolean; toggle: () => void; controls: string; what: string }): JSX.Element {
+function More(props: { clamp: { long: () => boolean }; open: () => boolean; toggle: () => void; controls: string; what: "question" | "answer" }): JSX.Element {
   return (
     <Show when={props.clamp.long() || props.open()}>
       <button type="button" class="lk peer-more" aria-expanded={props.open() ? "true" : "false"} aria-controls={props.controls} onClick={() => props.toggle()}>
-        {props.open() ? "Show less" : `Show full ${props.what}`}
+        {props.open() ? say("thread.note.showLess") : props.what === "question" ? say("thread.consult.fullQuestion") : say("thread.consult.fullAnswer")}
       </button>
     </Show>
   );
 }
 
 /** What a session is called on a card: its live title, else the name the entry carries, never an id. */
-export function peerTitle(row: Row | null | undefined, label: string, fallback = "another session"): string {
+export function peerTitle(row: Row | null | undefined, label: string, fallback = say("thread.note.anotherSession")): string {
   const t = str(row?.title).trim();
   if (t && !isRawId(t)) return t;
   const l = label.trim();
@@ -74,6 +78,23 @@ function PeerLink(props: { thread: string; title: string; project: string | null
         {props.title}
       </button>
     </Show>
+  );
+}
+
+/** Where the other session's name goes in a sentence: a mark no words hold. */
+const NAME = "\u0001";
+
+/** A sentence with the other session's link in it (`words`, its name given as `NAME`), wherever the language puts it. */
+function Around(props: { words: string; title: string; children: JSX.Element }): JSX.Element {
+  const part = (i: number) => props.words.split(NAME)[i] ?? "";
+  const before = () => `${part(0)}${spaced(part(0), props.title) ? " " : ""}`;
+  const after = () => `${spaced(props.title, part(1)) ? " " : ""}${part(1)}`;
+  return (
+    <>
+      {before()}
+      {props.children}
+      {after()}
+    </>
   );
 }
 
@@ -130,31 +151,30 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
   const clock = () => formatClock(b().at, props.now?.());
   const answered = () => b().state === "answered" && !!b().answer;
   const waits = () => b().state === "waiting" && b().blocking;
-  const ended = () => (b().answeredAt ? ` at ${formatClock(b().answeredAt, props.now?.())}` : "");
-  const noAnswer = () => (b().waitMs ? `No answer in ${formatWait(b().waitMs)}` : "No answer in time");
+  const endedAt = () => (b().answeredAt ? formatClock(b().answeredAt, props.now?.()) : "");
 
   return (
     <Show
       when={b().direction === "incoming"}
       fallback={
-        <div class="peer" role="group" aria-label="A question to another session" data-state={b().state}>
+        <div class="peer" role="group" aria-label={say("thread.peer.toAnother")} data-state={b().state}>
           <p class="xh">
             <Ic i="i-bubble" class="ic s" />
             <span class="pw">
-              <Show when={b().woke} fallback={<>Asked {link()}</>}>
-                Woke {link()} to ask
+              <Show when={b().woke} fallback={<Around words={say("thread.peer.asked", { name: NAME })} title={peer.title()}>{link()}</Around>}>
+                <Around words={say("thread.peer.woke", { name: NAME })} title={peer.title()}>{link()}</Around>
               </Show>
             </span>
             <span class="q num">{clock()}</span>
           </p>
           <Show when={!b().blocking && b().state !== "ended"}>
-            <p class="xt">Not waiting</p>
+            <p class="xt">{say("thread.peer.notWaiting")}</p>
           </Show>
           {asked()}
           <Show when={waits()}>
             <p class="xa q xw" role="status">
               <Run />
-              <span>Waiting for {peer.title()}</span>
+              <span>{say("thread.peer.waitingFor", { name: peer.title() })}</span>
               <Waited from={b().at} now={props.now} />
             </p>
           </Show>
@@ -163,7 +183,7 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
               <Ic i="i-go" class="ic s" />
               {said()}
               <Show when={b().answeredAt && b().answeredAt! >= b().at}>
-                <span class="xn q num">after {formatElapsed(b().answeredAt! - b().at)}</span>
+                <span class="xn q num">{say("thread.peer.after", { time: formatElapsed(b().answeredAt! - b().at) })}</span>
               </Show>
             </div>
             {more()}
@@ -171,21 +191,19 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
           <Show when={b().state === "timed_out"}>
             <p class="xa q">
               <Ic i="i-go" class="ic s" />
-              <span>{noAnswer()}. Went on without it</span>
+              <span>{b().waitMs ? say("thread.consult.noAnswerInWentOn", { time: formatWait(b().waitMs) }) : say("thread.consult.noAnswerInTimeWentOn")}</span>
             </p>
           </Show>
           <Show when={b().state === "ended"}>
             <p class="xa q xe">
               <Ic i="i-help" class="ic s" />
-              <span>
-                Came back: {peer.title()} ended{ended()}
-              </span>
+              <span>{endedAt() ? say("thread.peer.cameBackAt", { name: peer.title(), time: endedAt() }) : say("thread.peer.cameBack", { name: peer.title() })}</span>
             </p>
           </Show>
         </div>
       }
     >
-      <div class="peer in" role="group" aria-label="A question from another session" data-state={b().state}>
+      <div class="peer in" role="group" aria-label={say("thread.peer.fromAnother")} data-state={b().state}>
         <p class="xh">
           <Ic i="i-bubble" class="ic s" />
           <span class="pw">
@@ -193,7 +211,7 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
               <b class="xr">{cap(b().peerRole!)}</b>
               <span class="sr">, </span>
             </Show>
-            {link()} asked
+            <Around words={say("thread.peer.theyAsked", { name: NAME })} title={peer.title()}>{link()}</Around>
           </span>
           <span class="q num">{clock()}</span>
         </p>
@@ -211,22 +229,20 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
         <Show when={b().state === "waiting" || b().state === "sent"}>
           <p class="xa q xw" role="status">
             <Run />
-            <span>Answers after the step it is on</span>
+            <span>{say("thread.peer.afterStep")}</span>
           </p>
         </Show>
         <Show when={b().state === "timed_out"}>
           <p class="xa q">
             <Ic i="i-go" class="ic s" />
-            <span>
-              {noAnswer()}. {peer.title()} went on without it
-            </span>
+            <span>{b().waitMs ? say("thread.peer.noAnswerInTheyWentOn", { time: formatWait(b().waitMs), name: peer.title() }) : say("thread.peer.noAnswerInTimeTheyWentOn", { name: peer.title() })}</span>
           </p>
         </Show>
         <Show when={b().state === "ended"}>
           <p class="xa q xe">
             <Ic i="i-help" class="ic s" />
             {/* The asked side's own session ended: never said as the asker's ending. */}
-            <span>Session ended{ended()}</span>
+            <span>{endedAt() ? say("thread.peer.endedAt", { time: endedAt() }) : say("thread.peer.ended")}</span>
           </p>
         </Show>
       </div>
@@ -235,11 +251,11 @@ export function PeerAskCard(props: PeerProps & { block: PeerAskBlock }): JSX.Ele
 }
 
 /** How an answer reached its asker after the question's card: later in the turn, at its next step, or by waking it. */
-export const ARRIVED: Readonly<Record<PeerAnswerBlock["arrival"], string>> = {
-  late: "Arrived later",
-  async: "Arrived later, at its next step",
-  woke: "Arrived later, woke this session",
-};
+const ARRIVED = {
+  late: "thread.peer.late",
+  async: "thread.peer.lateAtStep",
+  woke: "thread.peer.lateWoke",
+} as const satisfies Record<PeerAnswerBlock["arrival"], Key>;
 
 /** An answer from another session that came after its question's card was drawn. */
 export function PeerAnswerCard(props: PeerProps & { block: PeerAnswerBlock }): JSX.Element {
@@ -250,15 +266,17 @@ export function PeerAnswerCard(props: PeerProps & { block: PeerAnswerBlock }): J
   const a = useClamp(open, () => setOpen(true));
   const peer = usePeer(() => b().peerThread, () => b().peerLabel, props.resolvePeer);
   return (
-    <div class="peer lt" role="group" aria-label="A late answer" data-arrival={b().arrival}>
+    <div class="peer lt" role="group" aria-label={say("thread.peer.lateAnswer")} data-arrival={b().arrival}>
       <p class="xh">
         <Ic i="i-bubble" class="ic s" />
         <span class="pw">
-          Answer from <PeerLink thread={b().peerThread} title={peer.title()} project={peer.project()} onOpen={props.onOpenPeer} />
+          <Around words={say("thread.peer.answerFrom", { name: NAME })} title={peer.title()}>
+            <PeerLink thread={b().peerThread} title={peer.title()} project={peer.project()} onOpen={props.onOpenPeer} />
+          </Around>
         </span>
         <span class="q num">{formatClock(b().at, props.now?.())}</span>
       </p>
-      <p class="xt">{ARRIVED[b().arrival]}</p>
+      <p class="xt">{say(ARRIVED[b().arrival])}</p>
       <div class="xa">
         <Ic i="i-go" class="ic s" />
         <div class="xa-b" id={`${id}-a`} ref={a.ref} data-clamp={open() ? undefined : ""} data-long={a.long() && !open() ? "" : undefined}>

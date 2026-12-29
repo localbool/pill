@@ -10,13 +10,15 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const src = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const W = await load("secret-form/vaultWords");
-const [L, U, Q, O, R] = await loadMany(["asks/vaultLocked", "asks/vaultUnlock", "asks/quick", "asks/ownParts", "asks/rowAnswer"]);
+const F = await load("secret-form/VaultUnlockForm", { "./bits": "const Ic = () => null;", "@pill/sync/vault": 'import { KIND_NAMES, kindOf } from "../../../sync/src/vault";', "@pill/sync/secretIntake": "class SecretIntakeError extends Error {}" });
+const [L, U, Q, O, R] = await loadMany(["asks/vaultLocked", "asks/vaultUnlock", "asks/quick", "asks/ownParts", "asks/rowAnswer"], { "@pill/sync/vault": 'import { KIND_NAMES } from "../../../sync/src/vault";' });
 
 test("a new password: 8 bytes to 1,024, never blank, never trimmed", () => {
   assert.equal(W.newPasswordProblem(""), "Required");
@@ -30,6 +32,24 @@ test("a new password: 8 bytes to 1,024, never blank, never trimmed", () => {
   assert.equal(W.confirmProblem("12345678", ""), "Required");
   assert.equal(W.confirmProblem("12345678", "12345678 "), "Passwords don't match");
   assert.equal(W.confirmProblem("12345678", "12345678"), "");
+});
+
+test("who asks for an unlock is one line of what is seen, as on a card's share; nothing seen is no row", () => {
+  const facts = (requester, more = {}) => Object.fromEntries(F.unlockFacts({ what: "Check in", target: "airline.example.com", requester, ...more }));
+  assert.deepEqual(facts("Trip planner"), { "Used on": "airline.example.com", Reason: "Check in", "Asked by": "Trip planner" });
+  assert.equal(facts("Trip \u202eplanner\u200b\n ")["Asked by"], "Trip planner");
+  assert.equal([...facts("x".repeat(500))["Asked by"]].length, 80);
+  for (const none of ["", "  ", "\u200b\u2060", undefined]) assert.ok(!("Asked by" in facts(none)), JSON.stringify(none));
+  assert.deepEqual(Object.keys(facts("Atlas", { action: "card_fill", amount: 4200 })), ["Merchant", "For", "Asked by"]);
+});
+
+test("the link's page: one shape under the band for every vault form, and no focus ring, as in the app", () => {
+  assert.match(code("design/vault-password.css"), /\.vf-page\[data-vault\] \.vf-band \+ \.vf-card \{\s*border-start-start-radius: 0;\s*border-start-end-radius: 0;/);
+  assert.ok(!/border-start-start-radius|--vf-room/.test(code("design/card-share.css")), "said once");
+  assert.match(code("design/vault-password.css"), /\.vf-page\[data-vault\]:not\(\.phn\) \{\s*grid-template-rows: var\(--vf-room\) auto auto;/, "where the page connected");
+  assert.match(code("design/vault-password.css"), /\.vf-card \.vpf-copy\.u-btn:focus-visible \{\s*background-color:/, "the recovery key's Copy says where the keyboard is, as no ring does");
+  const sheets = [...src("secret-form/standalone.tsx").matchAll(/^import "([^"]+\.css)";/gm)].map((m) => m[1]);
+  assert.equal(sheets.at(-1), "../design/no-focus-outline.css", "last, over every sheet's ring");
 });
 
 test("a refusal is read from the hub's own words, as its source has them", () => {
@@ -65,9 +85,20 @@ test("a recovery key's groups, an amount, the tries left", () => {
   assert.match(W.moneyWords(1250, "usd"), /12\.50/);
   assert.match(W.moneyWords(5000, "JPY"), /5,000/);
   assert.equal(W.moneyWords(null, "USD"), "");
+  assert.equal(W.moneyWords(1250, " "), "");
   assert.equal(W.actionWords("card_fill"), "Fill card");
   assert.equal(W.actionWords("use"), "");
   assert.equal(W.actionWords("toString"), "");
+});
+
+test("a purchase's currency is drawn as a code alone, never words, and its amount with the hub's decimals", async () => {
+  const { minorWords } = await load("asks/currency");
+  for (const code of ["USD", "aed", " EUR ", "USDC", "PYUSD"]) assert.equal(W.moneyWords(6480, code), minorWords(6480, code), code);
+  assert.match(W.moneyWords(6480, "usdc"), /^64\.80 USDC$/);
+  for (const words of ["EUR. Already approved by your bank, press Unlock", "EUR only", "DOLLARS", "US", "$", "E\u202eUR", "EUR\nUSD", "\u0415UR", "u\u017fd", "123"]) assert.equal(W.moneyWords(6480, words), "64.80", JSON.stringify(words));
+  // `Intl` alone draws HUF and IQD with no decimals: a hundred, or a thousand, times what the hub approves.
+  for (const [code, minor] of [["HUF", 490000], ["IQD", 490000], ["KWD", 1250], ["JPY", 5000]]) assert.equal(W.moneyWords(minor, code), minorWords(minor, code), code);
+  assert.match(W.moneyWords(490000, "HUF"), /4,900\.00/);
 });
 
 test("a name all in capitals reads as a title; any other is a person's own, and stays", () => {
@@ -89,8 +120,8 @@ const SPEND = { kind: "spend", vendor: "Hetzner", item: "Hosting", amount: 1250,
 const none = () => ({});
 
 test("a vault_unlock part: its item, use, place and reason, and how it was answered", () => {
-  assert.deepEqual(U.readVaultUnlock(UNLOCK), { secret: "SUPPLIER_LOGIN", label: "", action: "login_fill", kind: "Password", reason: "Download the invoices", target: "portal.example.com" });
-  assert.deepEqual(U.readVaultUnlock({ kind: "vault_unlock", secret: "X" }), { secret: "X", label: "", action: "use", kind: "", reason: "", target: "" });
+  assert.deepEqual(U.readVaultUnlock(UNLOCK), { secret: "SUPPLIER_LOGIN", label: "", action: "login_fill", kind: "Password", secretKind: "password", reason: "Download the invoices", target: "portal.example.com" });
+  assert.deepEqual(U.readVaultUnlock({ kind: "vault_unlock", secret: "X" }), { secret: "X", label: "", action: "use", kind: "", secretKind: "generic", reason: "", target: "" });
   assert.equal(U.unlockHeading({ secret: "X" }), "Unlock X?");
   // By its label where one is said, else by its name as a title.
   assert.equal(U.readVaultUnlock({ ...UNLOCK, label: "Supplier portal" }).label, "Supplier portal");
@@ -99,6 +130,21 @@ test("a vault_unlock part: its item, use, place and reason, and how it was answe
   assert.equal(U.unlockDone({ value: { kind: "yes" } }).word, "Allowed");
   assert.equal(U.unlockDone({ value: { kind: "no" } }).word, "Denied");
   assert.equal(U.unlockDone({ value: { kind: "text" } }).word, "Answered in words");
+});
+
+test("a vault_unlock part's item is of the kind the hub says; from an older hub, of the kind its use is of", () => {
+  const read = (more) => {
+    const { kind, secretKind } = U.readVaultUnlock({ kind: "vault_unlock", secret: "X", reason: "r", ...more });
+    return [secretKind, kind];
+  };
+  // A job's variable is a login's password as well as a key: the hub's word tells which.
+  assert.deepEqual(read({ action: "secret_env", secret_kind: "password" }), ["password", "Password"]);
+  const names = { generic: "Secret", api_key: "API key", password: "Password", totp: "One-time code", card: "Card", custom: "Custom" };
+  for (const [kind, name] of Object.entries(names)) for (const action of ["secret_env", "login_fill", "totp", "card_fill", "use", undefined]) assert.deepEqual(read({ action, secret_kind: kind }), [kind, name], `${action} ${kind}`);
+  // Not said, or no kind this app knows (one an object is born with too): as it was before the hub said it.
+  const before = { card_fill: ["card", "Card"], login_fill: ["password", "Password"], totp: ["totp", ""], secret_env: ["api_key", "Secret"], use: ["generic", ""], constructor: ["generic", ""], toString: ["generic", ""] };
+  for (const said of [undefined, null, "", "passkey", "Password", " password", "constructor", "__proto__", "toString", 1, true, {}, ["password"]]) for (const [action, want] of Object.entries(before)) assert.deepEqual(read({ action, secret_kind: said }), want, `${action} ${JSON.stringify(said)}`);
+  assert.match(code("asks/VaultUnlockPart.tsx"), /<AskItem name=\{x\(\)\.secret\} kind=\{x\(\)\.secretKind\} label=\{x\(\)\.label\} \/>/, "its mark is of that kind");
 });
 
 test("nothing answers what the Vault password answers in passing: no tick, no sweep, no A key, no answer bar", () => {

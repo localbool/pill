@@ -83,7 +83,16 @@
     ],
     "blocked_flags": [
       { "flag": "--exec" },
-      { "flag": "--require" }
+      { "flag": "--require" },
+      { "flag": "--ssh-args" },
+      { "flag": "--field", "tier": "read_only" },
+      { "flag": "--fields", "tier": "read_only" },
+      { "flag": "--meta_key", "tier": "read_only" },
+      { "flag": "--meta_value", "tier": "read_only" },
+      { "flag": "--meta_value_num", "tier": "read_only" },
+      { "flag": "--meta_query", "tier": "read_only" },
+      { "flag": "--context", "tier": "read_only" },
+      { "flag": "--prompt", "tier": "read_only" }
     ],
     "os_support": [
       "macos",
@@ -94,7 +103,72 @@
       "read_only",
       "standard",
       "admin"
-    ]
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["core", "version"],
+        ["core", "is-installed"],
+        ["core", "check-update"],
+        ["core", "check-update-db"],
+        ["core", "verify-checksums"],
+        ["plugin", "list"],
+        ["plugin", "status"],
+        ["plugin", "get"],
+        ["plugin", "path"],
+        ["plugin", "is-installed"],
+        ["plugin", "is-active"],
+        ["plugin", "check-update"],
+        ["plugin", "search"],
+        ["plugin", "verify-checksums"],
+        ["plugin", "auto-updates", "status"],
+        ["theme", "list"],
+        ["theme", "status"],
+        ["theme", "get"],
+        ["theme", "path"],
+        ["theme", "is-installed"],
+        ["theme", "is-active"],
+        ["theme", "check-update"],
+        ["theme", "search"],
+        ["theme", "auto-updates", "status"],
+        ["post", "list"],
+        ["post", "get"],
+        ["post", "exists"],
+        ["post", "url-to-id"],
+        ["post", "term", "list"],
+        ["post-type", "list"],
+        ["post-type", "get"],
+        ["comment", "list"],
+        ["comment", "get"],
+        ["comment", "count"],
+        ["comment", "status"],
+        ["comment", "exists"],
+        ["taxonomy", "list"],
+        ["taxonomy", "get"],
+        ["term", "list"],
+        ["term", "get"],
+        ["menu", "list"],
+        ["menu", "item", "list"],
+        ["menu", "location", "list"],
+        ["sidebar", "list"],
+        ["role", "list"],
+        ["role", "exists"],
+        ["cap", "list"],
+        ["super-admin", "list"],
+        ["rewrite", "list"],
+        ["cron", "event", "list"],
+        ["cron", "schedule", "list"],
+        ["site", "list"],
+        ["site", "get"],
+        ["language", "core", "list"],
+        ["language", "plugin", "list"],
+        ["language", "theme", "list"],
+        ["maintenance-mode", "status"],
+        ["maintenance-mode", "is-active"],
+        ["cli", "version"],
+        ["cli", "info"],
+        ["cli", "has-command"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": false,
@@ -186,14 +260,16 @@
       "themes"
     ],
     "quick_examples": [
-      "wp --path=/srv/site post list --post_type=page --format=json",
-      "wp --path=/srv/site plugin list --update=available --format=json",
-      "wp --path=/srv/site core version"
+      "wp post list --post_type=page --format=json --path=/srv/site",
+      "wp plugin list --update=available --format=json --path=/srv/site",
+      "wp core version --path=/srv/site"
     ],
     "safety_notes": [
+      "Put the subcommand first and `--path=`, `--ssh=` or `--alias=NAME` after it: Read-only refuses a call that starts with a flag or with `@NAME`.",
+      "Read-only reads posts, comments, terms, menus, plugins, themes and roles, each with its usual columns: `--field`, `--fields` and the `--meta_` filters are refused there, as they reach hidden values such as licence keys. `config`, `option`, `user`, `post meta`, `db` and `export` need Standard.",
       "`db reset`, `db import`, `search-replace`, `site empty` and deletes change the live site: export the database and confirm first.",
       "`eval`, `eval-file` and `shell` run arbitrary PHP and are blocked.",
-      "Never pass `--exec=` or `--require=`: they run or load arbitrary PHP on the node."
+      "`--exec=` and `--require=` (they run or load arbitrary PHP on the node) and `--ssh-args=` (its options can start any program there) are blocked."
     ]
   },
   "permissions": {

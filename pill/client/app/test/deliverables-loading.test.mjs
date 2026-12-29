@@ -17,9 +17,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 
 const SVG_MOST = 2 * 1024 * 1024;
 
@@ -294,12 +295,12 @@ describe("every host's reader trouble is given the reason", () => {
   test("ReaderTrouble says a host's reason in place of the connection, only where its own words are \"Can't read this here\"", () => {
     const rt = source("files/ReaderTrouble.tsx");
     assert.match(rt, /reason\?: string \| null;/);
-    assert.match(rt, /return props\.reason && !said\.gone && readError\(props\.why, props\.machine\) === "Can't read this here" \? \{ \.\.\.said, text: props\.reason \} : said;/);
+    assert.match(rt, /return props\.reason && !said\.gone && readFault\(props\.why\) === "unknown" \? \{ \.\.\.said, text: props\.reason \} : said;/);
   });
 
   test("Expanded, Compare and the phone's Full screen (DeliverablePage), the Side Panel and the card (DeliverableView)", () => {
     const page = source("deliverables/DeliverablePage.tsx");
-    assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} back=\{\{ label: backLabel\(\), run: back \}\} \/>\}/);
+    assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} back=\{toParent\(\)\} \/>\}/);
     const view = source("deliverables/DeliverableView.tsx");
     assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), steppedTo\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>\s*\) : tooLargeHere\(why\(\)\) \? \([^]*?<FileTile kind=\{stateKind\(\)\} icon=\{stateIcon\(\)\} size=\{wanted\(\)\?\.byte_size \?\? null\} inline \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
     assert.doesNotMatch(view, /did not load`\}/, "no second title under the bar that names the file");

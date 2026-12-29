@@ -2078,8 +2078,8 @@ impl Copied {
     fn name(self) -> &'static str {
         match self {
             Copied::Antigravity => "Antigravity",
-            Copied::Codex => "Codex",
-            Copied::Muse => "Muse Code",
+            Copied::Codex => "ChatGPT",
+            Copied::Muse => "Muse",
         }
     }
 
@@ -2942,6 +2942,7 @@ pub fn bind_run_grant(paths: &Paths, settings: &Settings, chat: &str, harness: &
     let grant = turn_grant_of(&now);
     started_on(chat, now);
     let name = name_of(settings, harness);
+    note_doubt(chat, mode == RunAuth::Account && may_hold_the_hubs(paths, &name));
     match paths.harness_home(&name) {
         Ok(home) if mode == RunAuth::Account && reads_sign_in_while_starting(harness) => {
             STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat.to_owned(), Starting { harness: name, home, bound_at: journal });
@@ -3040,7 +3041,11 @@ fn drop_drifted(paths: &Paths, settings: &Settings, harness: &str) -> Vec<Drift>
     let Some(file) = sign_in_file(harness) else { return drifted };
     // Only a process on its own account is ever starting ([`bind_run_grant`]).
     let now = signed_in(paths, settings, harness, &file, RunAuth::Account);
+    let doubted = may_hold_the_hubs(paths, harness);
     for chat in starting {
+        if doubted {
+            note_doubt(&chat, true);
+        }
         let unmark = {
             let mut started = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match started.get_mut(&chat) {
@@ -3085,6 +3090,52 @@ fn account_of(signed_in: &SignedIn) -> &str {
 pub fn active_turn_grant(chat: &str) -> Option<TurnGrant> {
     let leased = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).and_then(turn_grant_of);
     leased.or_else(|| MINTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).cloned())
+}
+
+/// Whether `chat`'s harness process is known to run on an account of the
+/// person's own: their sign-in on this machine, or one the hub keeps for
+/// them. Only what was noted as it started says so ([`bind_run_grant`],
+/// [`started_mode`]): never one on a lease of a pool's, one started while
+/// what its home held may have been the hub's ([`DOUBTED`]), one whose
+/// sign-in moved under it ([`SignedIn::Unknown`]), one through the gateway (whose
+/// accounts may be a pool's too, though it reads no grant here), nor one
+/// nothing is noted of. [`active_turn_grant`] says None of all of those but
+/// the first, so its None is no word that an account is the person's.
+pub fn runs_on_own_account(chat: &str) -> bool {
+    if started_mode_of(chat) != Some(RunAuth::Account) || active_turn_grant(chat).is_some() || DOUBTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(chat) {
+        return false;
+    }
+    match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
+        Some(SignedIn::Own) => true,
+        Some(SignedIn::Renewable { account } | SignedIn::Leased { account, .. }) => !is_leased_account(account),
+        Some(SignedIn::Unknown) | None => false,
+    }
+}
+
+/// The threads whose harness process started, by the engine's id for each,
+/// while the sign-in in its home may have been one of the hub's that its
+/// note does not say ([`may_hold_the_hubs`]). Noted apart from
+/// [`STARTED_ON`], which keeps saying [`SignedIn::Own`] of it: that decides
+/// when a process is ended for another sign-in, and a doubt that lasts (a
+/// copy a take-back could not reach) must not end one before every turn.
+static DOUBTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn note_doubt(chat: &str, doubted: bool) {
+    let mut noted = DOUBTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if doubted {
+        noted.insert(chat.to_owned());
+    } else {
+        noted.remove(chat);
+    }
+}
+
+/// Whether the sign-in in `harness`'s home (its name on this node) may be
+/// one the hub granted and only the hub renews, a lease among them: its
+/// note says so, cannot be read, or was only part written
+/// ([`holds_non_renewable_grant`]), or one taken back may be left there
+/// ([`copies_left`]). Read under [`WRITING`].
+fn may_hold_the_hubs(paths: &Paths, harness: &str) -> bool {
+    holds_non_renewable_grant(paths, harness) || copies_left(paths, harness)
 }
 
 /// The key of the hub's grant each thread's next turn runs on, by the
@@ -3149,7 +3200,8 @@ pub fn muse_key_of(text: &str) -> Option<String> {
 }
 
 /// What Muse Code's turn ends with when its provider refused the key it
-/// ran on (its `authRequired` error, as the engine words it).
+/// ran on (its `authRequired` error, as the engine words it: the engine's
+/// name for it, `Muse Code`, not the one Pill shows).
 const MUSE_AUTH_REQUIRED: &str = "Muse Code isn't signed in.";
 
 /// Whether a turn that ran on `grant` and ended with `error` was refused
@@ -3421,6 +3473,7 @@ pub fn forget_started(chat: &str) {
     STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
     STARTED_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
     STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+    note_doubt(chat, false);
 }
 
 /// The mode each thread's harness process was started in, by the engine's
@@ -4763,6 +4816,93 @@ mod tests {
             files: vec![GrantFile { path: "{home}/xdg/config/muse/auth.json".into(), write: GrantWrite::Whole { body } }],
             revoked: false,
         }
+    }
+
+    /// Only a process noted as started on an account of the person's own is
+    /// one: what [`active_turn_grant`] says None of is not (a sign-in that
+    /// moved under it, the gateway, nothing noted at all).
+    #[test]
+    fn only_a_known_sign_in_of_the_persons_is_their_own_account() {
+        let leased = || SignedIn::Leased { account: "pill-router:ag-1".into(), token: digest_of("t"), proxied: false };
+        let cases = [
+            ("own-1", Some(SignedIn::Own), Some(RunAuth::Account), true),
+            ("own-2", Some(SignedIn::Renewable { account: "Antigravity".into() }), Some(RunAuth::Account), true),
+            ("own-3", Some(SignedIn::Own), Some(RunAuth::Api), false),
+            ("own-4", Some(SignedIn::Own), None, false),
+            ("own-5", Some(leased()), Some(RunAuth::Account), false),
+            ("own-6", Some(SignedIn::Renewable { account: "pill-router:ag-1".into() }), Some(RunAuth::Account), false),
+            ("own-7", Some(SignedIn::Unknown), Some(RunAuth::Account), false),
+            ("own-8", None, Some(RunAuth::Account), false),
+            ("own-9", None, None, false),
+        ];
+        for (chat, on, mode, own) in cases {
+            if let Some(on) = on {
+                started_on(chat, on);
+            }
+            if let Some(mode) = mode {
+                started_mode(chat, mode);
+            }
+            assert_eq!(runs_on_own_account(chat), own, "{chat}");
+            forget_started(chat);
+            assert!(!runs_on_own_account(chat), "{chat}: nothing is noted of it any longer");
+        }
+    }
+
+    /// A process started while its home may have held one of the hub's is not
+    /// known to run on the person's own account, though it is noted on no
+    /// lease: the grant's note unreadable, only part written, or a copy of
+    /// one taken back still to be looked for. Nor is one still starting as
+    /// that comes to be. Its next turn ends it for none of that, and a
+    /// process started once it is settled is known again.
+    #[test]
+    fn a_process_started_on_what_the_note_cannot_tell_is_not_their_own_account() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let note = held_path(&paths, "antigravity").unwrap();
+        let starts = |name: &str| {
+            let chat = format!("{name}-{}", uuid::Uuid::new_v4());
+            started_mode(&chat, RunAuth::Account);
+            assert_eq!(bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()), None);
+            assert_eq!(started_as(&chat), Some(SignedIn::Own), "{name}");
+            chat
+        };
+        // Through its setup before any of it: what it read stands.
+        let own = starts("none held");
+        assert!(settle_run_grant(&own, SETTLED_AT));
+        assert!(runs_on_own_account(&own));
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        let held = |held: &Held| std::fs::write(&note, note_of(held).unwrap()).unwrap();
+        let empty = Held { account: String::new(), version: 1, kept: BTreeMap::new(), expires_at: None, unswept: false, granted_digests: BTreeSet::new(), links_left: BTreeSet::new(), taken_back: false };
+        let part = Held { kept: BTreeMap::from([("/a/acp_token.json".to_owned(), Kept::File { body: None, modified: None, unverified: false })]), ..empty.clone() };
+        assert!(part.is_part_written());
+        let unswept = Held { unswept: true, ..empty.clone() };
+        for (case, write) in [
+            ("unreadable", Box::new(|| std::fs::write(&note, "{ not json").unwrap()) as Box<dyn Fn()>),
+            ("part written", Box::new(|| held(&part))),
+            ("unswept", Box::new(|| held(&unswept))),
+        ] {
+            write();
+            let chat = starts(case);
+            assert!(!runs_on_own_account(&chat), "{case}");
+            assert_eq!(active_turn_grant(&chat), None, "{case}: no lease is said for it");
+            // Ended by its next turn for nothing but a sign-in that changed.
+            assert_eq!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || false), Stale::Kept, "{case}");
+            forget_started(&chat);
+
+            // One bound before, still starting as the note came to be so.
+            std::fs::remove_file(&note).unwrap();
+            let starting = starts(case);
+            assert!(runs_on_own_account(&starting), "{case}");
+            write();
+            drop_drifted(&paths, &settings, "antigravity");
+            assert!(!runs_on_own_account(&starting), "{case}: it may have read it since");
+            forget_started(&starting);
+            std::fs::remove_file(&note).unwrap();
+        }
+        let own_again = starts("settled");
+        assert!(runs_on_own_account(&own_again) && runs_on_own_account(&own));
+        forget_started(&own_again);
+        forget_started(&own);
     }
 
     /// Muse Code on the hub's key: its turn is noted as running on that key

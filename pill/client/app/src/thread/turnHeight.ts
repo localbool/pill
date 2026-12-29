@@ -6,6 +6,8 @@
 import { fontPx, linePx } from "../appearance/typeScale";
 import { metrics } from "../appearance/metrics";
 import { mayCarryInline } from "../attach/format";
+import { scriptLangForText } from "../i18n/detect";
+import { chineseOffered } from "../i18n/offered";
 import type { Block, Turn } from "./blocks";
 import { pastesAsLabels } from "./sentPaste";
 
@@ -17,6 +19,21 @@ const GAP = 12;
  */
 const LINE = 23;
 const CHAR = 7.4;
+/** Chinese reading words: a line of 26 where another script's is 24 (`design/cjk.css`), and each character two columns. */
+const ZH_LINE = 26 / 24;
+const WIDE = /[\u2e80-\uffff]/;
+
+/** How many Latin characters wide `text` is: one from U+2E80 on (Chinese, kana, full-width marks, an emoji) is two. */
+export function columns(text: string): number {
+  if (!WIDE.test(text)) return text.length;
+  let n = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    // Half of a pair (an emoji, a rare Hanzi) is one of two units already.
+    if (c >= 0x2e80 && (c < 0xd800 || c > 0xdfff)) n++;
+  }
+  return n;
+}
 /**
  * Code, output: a line's height, and the width of its every character (px; `--t-code`, 13/20, in the mono face). A long
  * line scrolls sideways, or goes on below where the member has long lines wrap (`metrics().wrap`).
@@ -48,10 +65,12 @@ const READ_MAX = 40_000;
 
 /** How tall `text` is drawn as markdown `width` wide (px). */
 export function textHeight(text: string, width: number): number {
-  const [line, codeLine] = [lineNow(), codeLineNow()];
+  const codeLine = codeLineNow();
   const cols = Math.max(16, Math.floor(Math.max(1, width) / charNow()));
   const codeCols = metrics().wrap ? Math.max(8, Math.floor((width - CODE_PAD) / codeCharNow())) : Infinity;
   const cut = text.length > READ_MAX ? text.slice(0, READ_MAX) : text;
+  // As the body is marked (`md/bodyLang.ts`), so only where the languages are offered: a Chinese name in an English text leaves its lines as they are.
+  const line = lineNow() * (WIDE.test(cut) && chineseOffered() && scriptLangForText(cut, "en") ? ZH_LINE : 1);
   let h = 0;
   let code = false;
   let gap = false;
@@ -65,7 +84,7 @@ export function textHeight(text: string, width: number): number {
       continue;
     }
     if (code) {
-      h += Math.max(1, Math.ceil(words.length / codeCols)) * codeLine;
+      h += Math.max(1, Math.ceil(columns(words) / codeCols)) * codeLine;
       continue;
     }
     if (words.trim() === "") {
@@ -76,7 +95,7 @@ export function textHeight(text: string, width: number): number {
     gap = false;
     if (/^\s*#{1,6}\s/.test(words)) h += (30 / LINE) * line;
     else if (/^\s*\|/.test(words)) h += /^\s*\|[\s:|-]+\|?\s*$/.test(words) ? 0 : 36 - LINE + line;
-    else h += Math.max(1, Math.ceil(words.length / cols)) * line;
+    else h += Math.max(1, Math.ceil(columns(words) / cols)) * line;
   }
   if (text.length > cut.length && cut.length > 0) h *= text.length / cut.length;
   return Math.max(line, h);

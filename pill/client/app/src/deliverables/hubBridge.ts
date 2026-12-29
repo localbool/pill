@@ -9,7 +9,7 @@
 // (`attachment.file` for a file the hub keeps, the node's file read for one on a machine) and held on this device
 // (`localBytes.ts`), so a preview shows wherever the app runs.
 
-import { lineTakesBytes, link, mayCrossRelay, read, send, status, the } from "../sync";
+import { isSlowRelay, lineTakesBytes, link, mayCrossRelay, read, send, status, the } from "../sync";
 import { ReadStopped, uploadFile } from "../attach/transfer";
 import { droppedHere } from "../thread/pending";
 import { readKept, readWholeBlob } from "../files/threadFile";
@@ -20,11 +20,11 @@ import { commandDeliverable, notifyDeliverableChanged } from "./deliverableBus";
 export { deliverableSeen, notifyDeliverableChanged, onDeliverableChanged } from "./deliverableBus";
 import { sha256OfBlob } from "./sha256Stream";
 import { holdLocalFile, holdLocalRange, holdLocalStream } from "./localBytes";
-import { RelayRangeSource, keptBackend, nodeBackend } from "../files/relayRange";
+import { RelayRangeSource, SLOW_RANGE, keptBackend, nodeBackend } from "../files/relayRange";
 import { openRelayStream } from "../files/relayStream";
 import { machineAway } from "./viewGuards";
 import { deliverableRefusalWords } from "./hubWords";
-import { readError, tooLargeHere } from "../files/explorer";
+import { readFault, tooLargeHere } from "../files/explorer";
 import { answers, directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { BINARY_DATA_EXT, SVG_EXT, extOf, kindFor, mimeOf } from "./adapters/routing";
 import { CARD_MOST, TEXT_MOST } from "./adapters/safety";
@@ -49,6 +49,8 @@ import type {
   ThreadDeliverableRevision,
   ThreadId,
 } from "./types";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 export { readPins } from "./readPins";
 
@@ -294,7 +296,7 @@ async function sendDeliverableCommandAsIs(name: string, args: unknown): Promise<
     droppedHere(sent.id);
     const r = a as { reason?: unknown; rejected?: { why?: unknown } | null };
     const why = typeof r.rejected?.why === "string" ? r.rejected.why : null;
-    throw new DeliverableRefusal(deliverableRefusalWords(String(r.reason ?? "")) || "Refused", why);
+    throw new DeliverableRefusal(deliverableRefusalWords(String(r.reason ?? "")) || t("deliverables.refused.any"), why);
   }
   return a.output;
 }
@@ -719,6 +721,7 @@ export function isCrossOrigin(origin: string): boolean {
  */
 export async function localCopy(url: string, type?: string, opts: Pick<ReadOpts, "onProgress" | "stopped" | "signal"> = {}): Promise<FileAddress> {
   const res = await fetch(url, { credentials: "omit", ...(opts.signal ? { signal: opts.signal } : {}) });
+  // Reasons, told apart by these words (`transientTrouble`, `loadReason`) and never said on screen as they are.
   if (!res.ok) throw new Error(res.status === 404 || res.status === 410 ? "The file's address ran out. Try again." : `The file did not load (${res.status})`);
   const blob = await readBody(res, opts);
   return { url: holdLocalFile(type && !blob.type ? new Blob([blob], { type }) : blob, { type }), local: true };
@@ -868,13 +871,13 @@ export function rangeKindOf(mediaType: string | null | undefined, file: ArchiveS
   return null;
 }
 
-/** A file over the line as a range source (`files/relayRange.ts`): read a 510 KiB block at a time, kept a while. */
+/** A file over the line as a range source (`files/relayRange.ts`): read a 510 KiB block at a time (126 KiB on a slow line through a relay, as it is when opened), kept a while. */
 export function rangeSourceOf(src: OverLineSource, mediaType?: string | null): RelayRangeSource {
   const backend =
     src.kind === "kept"
       ? keptBackend((args) => read("attachment.file", args), { attachment: src.attachment, thread: src.thread })
       : nodeBackend((ask) => the().files(ask as never) as Promise<{ piece?: unknown }>, { path: src.path, node: src.node, thread: src.thread });
-  return new RelayRangeSource(backend, { mime: mediaType ?? null });
+  return new RelayRangeSource(backend, { mime: mediaType ?? null, ...(isSlowRelay() && mayCrossRelay() ? SLOW_RANGE : {}) });
 }
 
 /**
@@ -1083,16 +1086,16 @@ export async function readOverLine(
 export function loadReason(why: string | null | undefined): string | null {
   const r = (why ?? "").replace(/\s+/g, " ").trim();
   if (!r) return null;
-  if (r === OVER_LINE_REFUSAL) return "This version can only be opened where the hub is reached directly.";
-  if (/address ran out/i.test(r)) return "Its address ran out. Try again.";
-  if (machineAway(r)) return "Its machine is offline. It shows again once the machine is back.";
-  if (/snapshot kept on its machine/i.test(r)) return "This version is a snapshot kept on its machine.";
-  if (/names a file other than the deliverable's own/i.test(r)) return "This version names another file, so it is not shown.";
-  if (/synced copy (?:was removed|(?:is|was) purged)/i.test(r)) return "Its synced copy is no longer kept here.";
-  if (/kept on another machine/i.test(r)) return "This file is kept on another machine.";
-  if (tooLargeHere(r)) return "It is past the hub's size limit.";
-  if (/has no revision|no such file|not found|does not exist|enoent|no file is kept under that id|is no longer kept$/i.test(r)) return "It may have been moved or removed.";
-  if (/permission denied|operation not permitted|eacces|eperm/i.test(r)) return "Its machine refused to read it.";
+  if (r === OVER_LINE_REFUSAL) return t("deliverables.load.overLine");
+  if (/address ran out/i.test(r)) return t("deliverables.load.expired");
+  if (machineAway(r)) return t("deliverables.load.machineAway");
+  if (/snapshot kept on its machine/i.test(r)) return t("deliverables.load.snapshot");
+  if (/names a file other than the deliverable's own/i.test(r)) return t("deliverables.load.otherFile");
+  if (/synced copy (?:was removed|(?:is|was) purged)/i.test(r)) return t("deliverables.load.copyGone");
+  if (/kept on another machine/i.test(r)) return t("deliverables.load.elsewhere");
+  if (tooLargeHere(r)) return t("deliverables.load.tooLarge");
+  if (/has no revision|no such file|not found|does not exist|enoent|no file is kept under that id|is no longer kept$/i.test(r)) return t("deliverables.load.gone");
+  if (/permission denied|operation not permitted|eacces|eperm/i.test(r)) return t("deliverables.load.refused");
   return null;
 }
 
@@ -1101,7 +1104,7 @@ export function loadReason(why: string | null | undefined): string | null {
  * only say the connection ("Can't read this here"). A machine away, a file gone or the line it says itself.
  */
 export function deliverableReason(why: string | null | undefined): string | null {
-  return why && readError(why) === "Can't read this here" ? loadReason(why) : null;
+  return why && readFault(why) === "unknown" ? loadReason(why) : null;
 }
 
 /**
@@ -1112,12 +1115,12 @@ export function deliverableReason(why: string | null | undefined): string | null
 export function troubleDownloads(why: string | null | undefined): boolean {
   if (!why) return false;
   if (tooLargeHere(why)) return true;
-  return readError(why) === "Can't read this here" && (loadReason(why) === null || /address ran out/i.test(why));
+  return readFault(why) === "unknown" && (loadReason(why) === null || /address ran out/i.test(why));
 }
 
 /** A file that did not load, as one line: its name, and why when that says more than the connection. */
 export function loadErrorMessage(name: string | null | undefined, why: string | null | undefined): string {
-  return `${name?.trim() || "This file"} did not load. ${loadReason(why) ?? "Check the connection and try again."}`;
+  return t("deliverables.load.failed", { name: name?.trim() || t("deliverables.open.thisFile"), why: loadReason(why) ?? t("deliverables.open.checkConnection") });
 }
 
 // ----------------------------------------------------------------------------------------------- Office saves
@@ -1163,6 +1166,7 @@ export function deliverableSaveSink(
         pipelined: hubPipelinesUploads,
         direct: directUpload(),
         fragment: relayFragment,
+        slow: isSlowRelay,
       });
       // Hashed by the caller already (an editor's save): not read again.
       const sha256 = info.sha256 ?? (await sha256OfBlob(bytes, (done) => info.onProgress?.(0.9 + 0.1 * done)));
@@ -1191,5 +1195,5 @@ export function deliverableSaveSink(
 /** Sends words to a thread (the foot's steer, Ask again's line): queued if it runs, which wakes it once. */
 export async function sendToThread(thread: ThreadId, text: string): Promise<void> {
   const a = await send("thread.send", { thread, text }).answer;
-  if (!a.ok) throw new Error(String((a as { reason?: unknown }).reason ?? "") || "The message was not sent");
+  if (!a.ok) throw new Error(String((a as { reason?: unknown }).reason ?? "") || t("deliverables.send.notSent"));
 }

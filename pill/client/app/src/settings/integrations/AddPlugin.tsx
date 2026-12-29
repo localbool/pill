@@ -19,10 +19,13 @@ import type { GoTo } from "../areaPage";
 import { PLUGINS_NOT_HERE, hereMachine, pluginAdd, pluginCheck, readRuns, reloadCatalog, useListsPlugins, useMachines } from "./api";
 import { categoryOf, machineIn, machineName } from "./catalog";
 import { TechnicalDetails, runsOn } from "./PluginRuns";
-import { pluginShut } from "./PluginDetail";
+import { pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginRuns } from "./types";
+import "../../i18n/catalogs/en/settings";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** The file a plugin is described by. */
 export const PLUGIN_FILE = "pill-plugin.json";
@@ -30,8 +33,8 @@ export const PLUGIN_FILE = "pill-plugin.json";
 /** What is wrong with a path before it is checked, or "" (5.3). */
 export function pathProblem(path: string): string {
   const p = path.trim();
-  if (!p) return "Give the file's full path.";
-  if (!/(^|[/\\])pill-plugin\.json$/.test(p)) return `The file must be named ${PLUGIN_FILE}.`;
+  if (!p) return t("settings.addPlugin.giveFilesFullPath");
+  if (!/(^|[/\\])pill-plugin\.json$/.test(p)) return t("settings.addPlugin.fileMustNamed", { pluginFile: PLUGIN_FILE });
   return "";
 }
 
@@ -40,25 +43,25 @@ export function pathProblem(path: string): string {
 const missing = (reason: string) => /no (such )?file|not found|does not exist|doesn't exist|enoent/i.test(reason);
 
 /** What the check's hash is for, under it: Add takes the file only as it was checked. */
-export const PIN_SAYS = "Adding it refuses the file if it changes after this check.";
+export const PIN_SAYS = () => t("settings.addPlugin.addingRefusesFileIfChanges");
 
 /** What a screen reader hears when a check lands. */
-export const checkedSays = (name: string): string => `${name} passed the check. What it adds is below.`;
+export const checkedSays = (name: string): string => t("settings.addPlugin.passedCheckWhatAddsBelow", { name });
 
 /** What a refused Add says when the file changed since its check: check it again. */
-export const CHANGED_SAYS = "The file changed after it was checked. Check it again, then add it.";
+export const CHANGED_SAYS = () => t("settings.addPlugin.fileChangedAfterWasChecked");
 
 /** A refused Add, in words: the file changed since its check, or the hub's reason. */
-export const addRefused = (reason: string): string => (/changed since it was checked/i.test(reason) ? CHANGED_SAYS : plainWords(reason, "Not added"));
+export const addRefused = (reason: string): string => (/changed since it was checked/i.test(reason) ? CHANGED_SAYS() : plainWords(reason, t("settingsInline.desktopIntegrationSection.notAdded")));
 
 /** What a plugin page says when the hub has no plugin commands yet: never a fault of the file or its path. */
-export const PLUGINS_NOT_HERE_SAYS = "This hub cannot add your own plugins yet. Update Pill on it, then try again.";
+export const PLUGINS_NOT_HERE_SAYS = () => t("settings.addPlugin.hubCannotAddOwnPlugins");
 
 /** What a refused check says: the hub cannot add plugins; no file there; or the hub's reason, in words. */
 export function checkRefused(reason: string, machine: string): string {
-  if (reason === PLUGINS_NOT_HERE) return PLUGINS_NOT_HERE_SAYS;
-  if (missing(reason)) return `No file at that path on ${machine}.`;
-  return plainWords(reason, "This file did not pass the check.");
+  if (reason === PLUGINS_NOT_HERE) return PLUGINS_NOT_HERE_SAYS();
+  if (missing(reason)) return t("settings.addPlugin.noFilePath", { machine });
+  return plainWords(reason, t("settings.addPlugin.fileDidNotPassCheck"));
 }
 
 /** The brief an agent is sent for a plugin, a paragraph each (5.3): shown before it is sent. */
@@ -110,7 +113,7 @@ function FromFileOrNot(props: { go: GoTo }): JSX.Element {
   const lists = useListsPlugins();
   const [refused, setRefused] = createSignal(false);
   return (
-    <Show when={lists() !== false && !refused()} fallback={<p class="us-none um-int-add-no">{PLUGINS_NOT_HERE_SAYS}</p>}>
+    <Show when={lists() !== false && !refused()} fallback={<p class="us-none um-int-add-no">{PLUGINS_NOT_HERE_SAYS()}</p>}>
       <FromFile go={props.go} notHere={() => setRefused(true)} />
     </Show>
   );
@@ -140,7 +143,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
     setDone(null);
     setWhy("");
     const file = path().trim();
-    const no = pathProblem(file) || (host() ? "" : "Connect a machine first.");
+    const no = pathProblem(file) || (host() ? "" : t("settings.addPlugin.connectMachineFirst"));
     if (no) {
       setError(no);
       return field?.focus();
@@ -160,8 +163,8 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
       // The file as its machine found it (links followed), so Add reads the one that was checked.
       file: o.file || file,
       node,
-      name: o.name || file.split(/[/\\]/).slice(-2, -1)[0] || "Plugin",
-      kind: (o.plugin_kind ?? o.kind) === "mcp" ? "MCP server" : "Command-line tool",
+      name: o.name || file.split(/[/\\]/).slice(-2, -1)[0] || t("settings.attachPlugin.plugin"),
+      kind: (o.plugin_kind ?? o.kind) === "mcp" ? t("settings.addPlugin.mcpServer") : t("settings.addPlugin.commandLineTool"),
       category: categoryOf(o.category)?.name ?? "",
       program: o.program ?? "",
       hash: o.manifest_sha256 ?? "",
@@ -177,10 +180,10 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
     const a = await pluginAdd(d.file, d.node, d.hash || undefined);
     setAdding(false);
     if (!a.ok && a.reason === PLUGINS_NOT_HERE) return props.notHere();
-    if (!a.ok && addRefused(a.reason) === CHANGED_SAYS) {
+    if (!a.ok && addRefused(a.reason) === CHANGED_SAYS()) {
       // What was checked is gone: no Add of it again, only a new check (Check file is the primary once more).
       setDone(null);
-      setError(CHANGED_SAYS);
+      setError(CHANGED_SAYS());
       return field?.focus();
     }
     if (!a.ok) return void setWhy(addRefused(a.reason));
@@ -198,10 +201,10 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
         }}
       >
         <Field
-          label="Plugin file"
+          label={t("settingsInline.pluginRuns.pluginFile")}
           mono
           placeholder={`~/weatherdesk/${PLUGIN_FILE}`}
-          hint={`The ${PLUGIN_FILE} that describes the tool.`}
+          hint={t("settings.addPlugin.describesTool", { pluginFile: PLUGIN_FILE })}
           value={path()}
           error={error() || undefined}
           ref={(el) => (field = el)}
@@ -215,7 +218,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
         <Show when={hosts().length > 1}>
           <LRows>
             <LChoice
-              name="On"
+              find="On" name={t("settings.places.on")}
               value={host()}
               options={hosts().map((m) => ({ value: m.id, name: m.name }))}
               onChange={(v) => {
@@ -228,7 +231,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
         </Show>
         <LActs>
           <Btn type="submit" kind={done() ? "" : "pri"} disabled={checking()} aria-busy={checking() ? "true" : undefined}>
-            {checking() ? "Checking" : "Check file"}
+            {checking() ? t("settingsInline.updates.checking") : t("settings.addPlugin.checkFile")}
           </Btn>
         </LActs>
       </form>
@@ -240,31 +243,31 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
         <Show when={done()}>
           {(d) => (
             <>
-              <LSection name="What it adds">
+              <LSection find="What it adds" name={t("settings.addPlugin.whatAdds")}>
                 <Facts
                   facts={[
-                    { k: "Name", v: d().name },
-                    { k: "Kind", v: d().kind },
+                    { k: t("settingsInline.devices.name"), v: d().name },
+                    { k: t("settings.places.kind"), v: d().kind },
                     // Its own icon, as threads and Settings will show it; without one (or one that cannot be drawn), the default.
                     {
-                      k: "Icon",
+                      k: t("settings.projectParts.icon"),
                       v: (
                         <span class="um-int-add-ic">
                           <IntegrationIcon kind="plugin" svg={d().iconSvg} size={26} />
-                          {parsePluginIcon(d().iconSvg) ? "" : "Default"}
+                          {parsePluginIcon(d().iconSvg) ? "" : t("settings.sandboxes.default3")}
                         </span>
                       ),
                     },
-                    { k: "Runs on", v: runsOn(d().runs, machineName(machines(), d().node)) },
-                    ...(d().category ? [{ k: "Listed under", v: d().category }] : []),
-                    { k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it." },
+                    { k: t("settingsInline.channels.runs"), v: runsOn(d().runs, machineName(machines(), d().node)) },
+                    ...(d().category ? [{ k: t("settings.addPlugin.listedUnder"), v: d().category }] : []),
+                    { k: t("settings.addPlugin.starts"), v: t("settingsInline.nodeSignIn.waitingApproval"), help: t("settings.addPlugin.agentsCannotUseUntilApprove") },
                   ]}
                 />
               </LSection>
-              <TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS} />
+              <TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS()} />
               <LActs>
                 <Btn kind="pri" disabled={adding()} aria-busy={adding() ? "true" : undefined} onClick={() => void add()}>
-                  Add plugin
+                  {t("settings.addPlugin.addPlugin")}
                 </Btn>
               </LActs>
               <Why why={why()} />
@@ -285,7 +288,7 @@ function AskAgent(): JSX.Element {
     const text = ask().trim();
     if (!text) {
       setWritten("");
-      setError("Say what the plugin is for.");
+      setError(t("settings.addPlugin.sayWhatPlugin"));
       return field?.focus();
     }
     setError("");
@@ -301,9 +304,9 @@ function AskAgent(): JSX.Element {
         }}
       >
         <Field
-          label="What should it connect to?"
+          label={t("settings.addPlugin.whatShouldConnect")}
           multiline
-          placeholder="Track my parcels and tell me when one is out for delivery"
+          placeholder={t("settings.addPlugin.trackMyParcelsTellMe")}
           value={ask()}
           error={error() || undefined}
           ref={(el) => (field = el)}
@@ -314,17 +317,17 @@ function AskAgent(): JSX.Element {
         />
         <LActs>
           <Btn type="submit" kind={written() ? "" : "pri"}>
-            Write the brief
+            {t("settings.addPlugin.writeBrief")}
           </Btn>
         </LActs>
       </form>
       <div class="um-int-add-out" role="status">
         <Show when={written()}>
-          {(t) => (
+          {(one) => (
             <>
-              <LSection name="Brief" note="Not sent">
+              <LSection find="Brief" name={t("settings.addPlugin.brief")} note={t("settings.notifications.notSent")}>
                 <div class="um-int-brief">
-                  {pluginBriefLines(t()).map((p) => (
+                  {pluginBriefLines(one()).map((p) => (
                     <p>{p}</p>
                   ))}
                 </div>
@@ -335,12 +338,12 @@ function AskAgent(): JSX.Element {
                   icon="i-compose"
                   onClick={() => {
                     // As `BuildWithAgent` does: Settings closes, and the new thread waits, Not sent, for Start.
-                    const b = pluginBrief(t());
+                    const b = pluginBrief(one());
                     leaveSettings();
                     discussBrief(b);
                   }}
                 >
-                  Open in a new thread
+                  {t("settings.addPlugin.openNewThread")}
                 </Btn>
               </LActs>
             </>
@@ -360,11 +363,11 @@ export function AddPlugin(props: { go: GoTo }): JSX.Element {
     <LPage>
       <Show when={lists() !== false}>
         <Seg
-          label="How to add it"
+          label={t("settings.addPlugin.howAdd")}
           value={how()}
           options={[
-            { value: "file", name: "From a file" },
-            { value: "agent", name: "Ask an agent" },
+            { value: "file", name: t("settings.addPlugin.file") },
+            { value: "agent", name: t("settings.addPlugin.askAgent") },
           ]}
           onChange={setHow}
         />

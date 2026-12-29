@@ -181,6 +181,8 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
 /* More: the kit's sheet from the foot, one 48px row a destination. */
 .u-more .u-more-l {
   display: grid;
+  /* No wider than the sheet, so a long machine name in Health's row is cut, never the row pushed past its edge. */
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -259,6 +261,20 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A fault that names a machine or a harness: the name is what is cut, never the word that says what is wrong. */
+.u-more .u-more-v:has(> .u-more-vn) {
+  display: flex;
+  justify-content: flex-end;
+}
+.u-more .u-more-vn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-more .u-more-ve {
+  flex: none;
+  white-space: pre;
+}
 .u-more .u-more-health > .u-more-v.bad,
 .u-more .u-more-b > .u-ic.fi {
   color: var(--u-fault, var(--fault));
@@ -295,14 +311,8 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   white-space: nowrap;
 }
 
-/* Health, opened from More in the same sheet: Back to More, then the panel the sidebar's mark opens at desktop width,
-   drawn in place (not as a popover) with its 44px Fix and Sign in again. */
-.u-more .u-more-back {
-  width: calc(100% + 24px);
-  min-height: 44px;
-  margin: 0 -12px 4px;
-  color: var(--u-text-2);
-}
+/* Health, opened from More in the same sheet: its trail before the sheet's title, then the panel the sidebar's mark opens
+   at desktop width, drawn in place (not as a popover) with its 44px Fix and Sign in again. */
 .u-more .u-more-hp {
   /* A button's fill (Sign in again) is --step: the step above the sheet, never the sheet's own colour. */
   --step: var(--u-control);
@@ -317,7 +327,7 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   background: none;
   box-shadow: none;
 }
-/* The panel's words start on the sheet's edge (16, the title's and Back's icon's); a row's state ends on its other
+/* The panel's words start on the sheet's edge (16, the title's); a row's state ends on its other
    edge, a Fix just before it (health.css). A row's name drops the boards' `.n` side padding too, so its words, not only
    its box, stand on that edge. */
 .u-more .u-more-hp.hp .hs > h3,

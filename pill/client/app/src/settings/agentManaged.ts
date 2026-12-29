@@ -3,6 +3,10 @@
 // Settings, Places, Cloud sandboxes lists them under their integration, tagged Agent Managed, and hides them while
 // there are none. Read from `places.list`'s `agent_managed_sandboxes`. Pure, so the node tests read it with no page.
 
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+
 type Row = Record<string, unknown>;
 
 export type ServerTransport = "ssh_tunnel" | "outbound_join";
@@ -50,7 +54,7 @@ function serverOf(raw: unknown, group: { id: string; name: string }): ManagedSer
   const state = n.state === "paused" || n.state === "off" ? n.state : "running";
   return {
     id,
-    label: str(n.label) || str(n.name) || "Cloud server",
+    label: str(n.label) || str(n.name) || t("settings.agentManaged.cloudServer"),
     name: str(n.name),
     integrationId: str(n.integration_id) || group.id,
     integrationName: str(n.integration_name) || group.name,
@@ -107,19 +111,19 @@ export function managedGroupsOf(answer: unknown): ManagedGroup[] {
 /** The catalog id an integration's icon is kept under: `dev.pill.hetzner-cloud` is `hetzner-cloud`. */
 export const catalogSlug = (integrationId: string): string => integrationId.replace(/^dev\.pill\./, "");
 
-/** A server's state in one word: Offline while its line is down, else as it is set. */
-export function serverStateWord(s: Pick<ManagedServer, "up" | "state">): "Running" | "Paused" | "Off" | "Offline" {
-  if (!s.up) return "Offline";
-  return s.state === "paused" ? "Paused" : s.state === "off" ? "Off" : "Running";
+/** A server's state in one word, in the language the app speaks: Offline while its line is down, else as it is set. */
+export function serverStateWord(s: Pick<ManagedServer, "up" | "state">): string {
+  if (!s.up) return t("settings.deviceConnections.offline");
+  return s.state === "paused" ? t("settingsInline.projectPage.paused") : s.state === "off" ? t("settingsInline.advancedWords.off") : t("settingsInline.projectPage.running");
 }
 
-export const TRANSPORT_WORDS: Readonly<Record<ServerTransport, string>> = { ssh_tunnel: "SSH tunnel", outbound_join: "Outbound join" };
+export const TRANSPORT_WORDS: Readonly<Record<ServerTransport, string>> = { get ssh_tunnel() { return t("settings.agentManaged.sshTunnel"); }, get outbound_join() { return t("settings.agentManaged.outboundJoin"); } };
 
 /** Kept when its thread is archived (Persistent), else detached with it (Ephemeral). */
-export const lifecycleWord = (s: Pick<ManagedServer, "persistent">): "Persistent" | "Ephemeral" => (s.persistent ? "Persistent" : "Ephemeral");
+export const lifecycleWord = (s: Pick<ManagedServer, "persistent">): string => (s.persistent ? t("settings.agentManaged.persistent") : t("settings.agentManaged.ephemeral"));
 
 /** A group's count, as its row ends: `2 active`. */
-export const activeWords = (n: number): string => `${n} active`;
+export const activeWords = (n: number): string => t("settings.agentManaged.active", { n });
 
 /** A server's CPUs and memory, each its own part (`4 vCPU`, `8 GB`); none it did not say. */
 export function capacityParts(s: Pick<ManagedServer, "cpus" | "ramMb">): string[] {
@@ -133,8 +137,8 @@ export function capacityParts(s: Pick<ManagedServer, "cpus" | "ramMb">): string[
 }
 
 /** Whether Pause or Resume is the server's next action: Resume for any server not running (paused or off). */
-export const pauseAction = (s: Pick<ManagedServer, "state">): { word: "Pause" | "Resume"; command: "node.pause" | "node.resume" } =>
-  s.state === "running" ? { word: "Pause", command: "node.pause" } : { word: "Resume", command: "node.resume" };
+export const pauseAction = (s: Pick<ManagedServer, "state">): { word: string; command: "node.pause" | "node.resume" } =>
+  s.state === "running" ? { word: t("settingsInline.projectPage.pause2"), command: "node.pause" } : { word: t("settings.updates.resume"), command: "node.resume" };
 
 /**
  * The Disconnect confirm: what it ends, and that the server itself stays (and may still be billed, as the hub says it:
@@ -142,9 +146,9 @@ export const pauseAction = (s: Pick<ManagedServer, "state">): { word: "Pause" | 
  */
 export function disconnectSays(s: Pick<ManagedServer, "label">, integrationName: string): { title: string; lead: string; ok: string } {
   return {
-    title: `Disconnect ${s.label}?`,
-    lead: `Pill loses access. The server keeps running and may still be billed until you delete it in ${integrationName}.`,
-    ok: "Disconnect",
+    title: t("settings.agentManaged.disconnect", { label: s.label }),
+    lead: t("settings.agentManaged.pillLosesAccessServerKeeps", { integrationName }),
+    ok: t("settingsInline.agentManagedSandboxes.disconnect2"),
   };
 }
 
@@ -157,6 +161,6 @@ const RAW_ID = /\b(?:nod|thr|prj|sbx|plc|itm|job)_[0-9A-HJKMNP-TV-Z]{10,}\b|\bno
  * ever the server's label and the integration's name (never a raw id, `RAW_ID` scrubbed from either).
  */
 export function disconnectedToast(s: Pick<ManagedServer, "label">, integrationName: string): string {
-  const label = s.label.replace(RAW_ID, "").trim() || "The server";
-  return `${label} disconnected. It may still be billed until you delete it in ${integrationName.replace(RAW_ID, "").trim() || "its integration"}.`;
+  const label = s.label.replace(RAW_ID, "").trim() || t("settings.agentManaged.server");
+  return t("settings.agentManaged.disconnectedMayStillBilledUntil", { label, integrationName: integrationName.replace(RAW_ID, "").trim() || t("settings.agentManaged.integration") });
 }

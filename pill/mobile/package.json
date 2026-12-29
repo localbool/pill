@@ -28,12 +28,12 @@
     "test": "node --test 'scripts/*.test.mjs'"
   },
   "dependencies": {
-    "@capacitor/android": "9.1.1",
-    "@capacitor/core": "9.1.1",
-    "@capacitor/ios": "9.1.1"
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/ios": "9.2.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "9.1.1",
+    "@capacitor/cli": "9.2.1",
     "@types/node": "24.19.2",
     "typescript": "6.0.3"
   }

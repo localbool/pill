@@ -152,6 +152,17 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// forced direct), which would tie the new child to whichever thread spawns
 /// it. Build a fresh `Command` and pass it here instead.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    spawn_with_claude_config(command, None)
+}
+
+/// [`spawn`], for a caller that knows which folder the agent's Claude renews
+/// its sign-in in: `claude_config`, recorded as it is. Its launch settings
+/// and its home's say so too, and `command` shows neither. `None`: worked
+/// out from `command`'s environment.
+pub fn spawn_with_claude_config(
+    command: &mut Command,
+    claude_config: Option<PathBuf>,
+) -> std::io::Result<Child> {
     #[cfg(unix)]
     {
         let cwd = command.as_std().get_current_dir().map(Path::to_path_buf);
@@ -160,7 +171,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
             .get_program()
             .to_string_lossy()
             .into_owned();
-        let claude_config = claude_config_of(command);
+        let claude_config = claude_config.unwrap_or_else(|| claude_config_of(command));
         // A command the spawn hook carries is the hook's to start: a
         // `pre_exec` would force it direct (out of its coalition).
         #[cfg(target_os = "linux")]
@@ -179,13 +190,34 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
         Ok(child)
     }
     #[cfg(not(unix))]
-    command.spawn()
+    {
+        // No ledger to record it in.
+        let _ = claude_config;
+        command.spawn()
+    }
 }
 
-/// The Claude config dir `command` will run with: its own environment over
-/// this process's.
+/// The Claude config dir `command` will lock: an administrator's, else by
+/// its own environment over this process's.
 #[cfg(unix)]
 fn claude_config_of(command: &Command) -> PathBuf {
+    claude_config_over(&crate::claude::refresh_lock::administrators_env(), command)
+}
+
+/// [`claude_config_of`], where an administrator's settings say `managed`:
+/// nothing to a command of an Isolated VM, whose guest has none of their
+/// files.
+#[cfg(unix)]
+fn claude_config_over(
+    managed: &std::collections::BTreeMap<String, String>,
+    command: &Command,
+) -> PathBuf {
+    let in_vm = command
+        .as_std()
+        .get_envs()
+        .any(|(key, value)| key == crate::ISOLATED_VM_ENV && value.is_some());
+    let nothing = Default::default();
+    let managed = if in_vm { &nothing } else { managed };
     let var = |name: &str| match command
         .as_std()
         .get_envs()
@@ -194,10 +226,7 @@ fn claude_config_of(command: &Command) -> PathBuf {
         Some((_, value)) => value.map(std::ffi::OsString::from),
         None => std::env::var_os(name),
     };
-    crate::claude::refresh_lock::config_dir_with(
-        var("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        var("CLAUDE_CONFIG_DIR"),
-    )
+    crate::claude::refresh_lock::config_dir_over(managed, var)
 }
 
 /// This process, as its ledger names it.
@@ -247,6 +276,16 @@ fn record(pid: i32, program: String, cwd: Option<PathBuf>, claude_config: PathBu
         claude_config,
     });
     write_ledgers(&mut state);
+}
+
+/// The record of the running agent launched as `program`.
+#[cfg(all(test, unix))]
+pub(crate) fn recorded_as(program: &Path) -> Option<Record> {
+    let state = state();
+    let mut agents = state.agents.iter();
+    agents
+        .find(|agent| Path::new(&agent.program) == program)
+        .cloned()
 }
 
 /// When `pid` started, as the process table reports it: with its pid, what
@@ -1141,6 +1180,79 @@ mod tests {
         assert_eq!(claude_config_of(&command), PathBuf::from("/tmp/cfg"));
         command.env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure");
         assert_eq!(claude_config_of(&command), PathBuf::from("/tmp/secure"));
+    }
+
+    /// An orphan's refresh is waited out where its CLI saves it: in the
+    /// folder an administrator names, but for a command of an Isolated VM.
+    #[cfg(unix)]
+    #[test]
+    fn the_claude_config_is_an_administrators_but_in_a_vm() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        let named = |name: &str, dir: &str| [(name.to_owned(), dir.to_owned())].into();
+        let (sign_in, config) = (
+            named(SIGN_IN, "/admins"),
+            named("CLAUDE_CONFIG_DIR", "/theirs"),
+        );
+        let mut command = Command::new("claude");
+        command
+            .env("HOME", "/home/ada")
+            .env_remove(SIGN_IN)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        use claude_config_over as at;
+        assert_eq!(
+            at(&Default::default(), &command),
+            PathBuf::from("/home/ada/.claude")
+        );
+        assert_eq!(at(&config, &command), PathBuf::from("/theirs"));
+        command
+            .env(SIGN_IN, "/own")
+            .env("CLAUDE_CONFIG_DIR", "/cfg");
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/admins"));
+        assert_eq!(at(&config, &command), PathBuf::from("/own"));
+        assert_eq!(at(&named(SIGN_IN, " "), &command), PathBuf::from("/own"));
+        command.env(crate::ISOLATED_VM_ENV, "vm_1");
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/own"));
+        command.env_remove(crate::ISOLATED_VM_ENV);
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/admins"));
+    }
+
+    /// A caller's word on where its agent's Claude renews its sign-in is
+    /// recorded as it is, whatever the command's environment says; with none,
+    /// the environment's is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_callers_claude_config_is_recorded_over_the_commands_own() {
+        let data = tempfile::tempdir().unwrap();
+        let attached = attach(data.path());
+        let sleeper = || {
+            let mut command = Command::new("sleep");
+            command
+                .arg("30")
+                .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure")
+                .kill_on_drop(true);
+            command
+        };
+        let by_environment = claude_config_of(&sleeper());
+        for (said, want) in [
+            (Some(PathBuf::from("/tmp/said")), PathBuf::from("/tmp/said")),
+            (None, by_environment),
+        ] {
+            let mut child = match &said {
+                Some(_) => spawn_with_claude_config(&mut sleeper(), said.clone()).unwrap(),
+                None => spawn(&mut sleeper()).unwrap(),
+            };
+            let pid = child.id().unwrap() as i32;
+            // As the next engine on this data dir reads it.
+            let ledger = data
+                .path()
+                .join(LEDGER_DIR)
+                .join(ledger_name(this_engine().unwrap()));
+            let ledger: Ledger = serde_json::from_slice(&std::fs::read(ledger).unwrap()).unwrap();
+            let agent = ledger.agents.iter().find(|agent| agent.pid == pid);
+            assert_eq!(agent.unwrap().claude_config, want, "{said:?}");
+            child.kill().await.unwrap();
+        }
+        drop(attached);
     }
 
     /// A pid reused by a later agent: the earlier agent's late `forget`

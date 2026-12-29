@@ -286,9 +286,12 @@ test("a model's name as a person reads it, and an error only when it is a senten
   assert.equal(B.plainError("the answer was too long to keep."), "The answer was too long to keep");
   // The hub's words for a read-only consult it could not run (consult.rs CODEX_OWN_SIGN_IN, FOLDER_UNREADABLE,
   // READ_ONLY_HARNESS): long, with a backtick and `read_only`, so the card says them in short.
-  assert.equal(B.plainError("A Codex read-only consult cannot use this machine's own Codex sign-in: use the hub's Codex sign-in or the gateway, an API key, or a model on Claude Code, or rerun with `read_only: false`"), "Codex can't use this machine's own sign-in to read the folder");
+  assert.equal(B.plainError("A ChatGPT read-only consult cannot use this machine's own ChatGPT sign-in: use the hub's ChatGPT sign-in or the gateway, an API key, or a model on Claude, or rerun with `read_only: false`"), "ChatGPT can't use this machine's own sign-in to read the folder");
   assert.equal(B.plainError("This thread's folder cannot be read on its machine for a read-only consult: rerun with `read_only: false` and pass the relevant excerpts in `context`"), "This thread's folder can't be read on its machine");
-  assert.equal(B.plainError("Read-only workspace inspection is supported on Claude Code and Codex only: name a model that runs on one of them, or rerun with `read_only: false`."), "Only Claude Code and Codex can read the folder");
+  assert.equal(B.plainError("Read-only workspace inspection is supported on Claude and ChatGPT only: name a model that runs on one of them, or rerun with `read_only: false`."), "Only Claude and ChatGPT can read the folder");
+  // An older hub's words, from when they were Claude Code and Codex: said by the names they have now.
+  assert.equal(B.plainError("A Codex read-only consult cannot use this machine's own Codex sign-in: use the hub's Codex sign-in or the gateway, an API key, or a model on Claude Code, or rerun with `read_only: false`"), "ChatGPT can't use this machine's own sign-in to read the folder");
+  assert.equal(B.plainError("Read-only workspace inspection is supported on Claude Code and Codex only: name a model that runs on one of them, or rerun with `read_only: false`."), "Only Claude and ChatGPT can read the folder");
   assert.equal(B.plainError("API key missing"), "API key missing");
   assert.equal(B.plainError("x".repeat(200)), null);
   assert.equal(B.plainError(""), null);

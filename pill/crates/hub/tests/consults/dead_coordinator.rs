@@ -26,7 +26,7 @@ const KEY: &str = "dead-coordinator:";
 /// and Codex's errors carry.
 fn bad_gateway(n: usize) -> TurnMark {
     let error = format!("502 Bad Gateway (request_id req_011CVa9Lr{n}xYqZ{n}mN8pT3wKd)");
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// The next turn handed for `thread`; any other thread's (a Hive check-in

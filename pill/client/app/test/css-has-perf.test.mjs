@@ -26,6 +26,7 @@ import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(APP, "src");
@@ -189,15 +190,12 @@ export function rules(css) {
 }
 
 /**
- * The frame `:has()` rules kept, by sheet and selector, each with why. The phone dock's room for the "Updating the hub…"
- * banner (shell/sync.css): a subject `:has()` keyed on the banner's own classes (`.uphr[data-at=dock] .uph`), on the
- * phone frame with the dock alone, never a thread's turns. Not this wave's to move (shell/sync.css, the sync banner).
- * And a View's page that ends in a filling split (sidebar-pages/kit.css): its `html` is the View's own iframe's, never
- * the app's document, so nothing the app appends re-tests it (held below: the app never loads kit.css as a sheet).
+ * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split
+ * (sidebar-pages/kit.css): its `html` is the View's own iframe's, never the app's document, so nothing the app appends
+ * re-tests it (held below: the app never loads kit.css as a sheet). The app's own frame has none: once one was asked of
+ * it, Blink asks it again at every change under it, though the rule holds no more (the phone's dock, a Terminal's rows).
  */
 const ALLOW = new Map([
-  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
-  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:not(.side):has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack]))", "a View's own iframe, not the app's document"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack])) body", "a View's own iframe, not the app's document"],
 ]);
@@ -208,7 +206,7 @@ function scan() {
   let hasRules = 0;
   const files = sheets(SRC);
   for (const file of files) {
-    const css = readFileSync(file, "utf8");
+    const css = asEnglish(readFileSync(file, "utf8"), { tr: "" });
     for (const { sel, line } of rules(css)) {
       if (!sel.includes(":has(")) continue;
       hasRules++;
@@ -239,7 +237,7 @@ test("no [aria-busy] left of a combinator unless the rule's rightmost compound n
   const bad = [];
   let busy = 0;
   for (const file of sheets(SRC)) {
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       if (!sel.includes("[aria-busy")) continue;
       busy++;
       if (busyUnkeyed(sel)) bad.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 160)}`);
@@ -302,9 +300,9 @@ export function kitUses(file, text) {
 }
 
 test("kit.css never styles the app's document: only its text is imported, for a View's iframe", () => {
-  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), readFileSync(join(SRC, f), "utf8")).map((s) => `${f}  ${s}`));
+  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), asEnglish(readFileSync(join(SRC, f), "utf8"), { tr: "" })).map((s) => `${f}  ${s}`));
   assert.deepEqual(uses, ["sidebar-pages/index.ts  ./kit.css?raw"], `src/sidebar-pages/kit.css is loaded by ${JSON.stringify(uses)}. Only sidebar-pages/index.ts may, and only as text ("./kit.css?raw"): loaded as a sheet it styles the app's own document, where its html:has() rules are re-tested on every change. Take its text from sidebar-pages (\`kitCss\`) instead`);
-  assert.match(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8"), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
+  assert.match(asEnglish(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8"), { tr: "" }), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
 });
 
 test("the kit.css guard itself: every way to load it, and nothing that only looks like one", () => {
@@ -370,7 +368,7 @@ test("the scan itself", () => {
 // The attributes the rewritten rules read in place of a `:has()`, each set by the very condition that draws what the
 // `:has()` looked for. A guard that drifts from that condition turns a rule on or off where the old one did not, so each
 // is read from the source here (the live probe, test/css-has-shots.mjs EQUIV, shows the same on the running app).
-const src = (path) => readFileSync(join(SRC, path), "utf8");
+const src = (path) => asEnglish(readFileSync(join(SRC, path), "utf8"), { tr: "" });
 /** One function of a module, from its `function name(` to the next top-level function. */
 function fnBody(code, name) {
   const at = code.search(new RegExp(`\\nexport function ${name}\\(|\\nfunction ${name}\\(`));
@@ -581,7 +579,7 @@ test("no :has() on a thread's pane, its list, its composer, a turn or a message'
   const found = [];
   for (const file of sheets(SRC)) {
     const name = relative(SRC, file);
-    const css = readFileSync(file, "utf8");
+    const css = asEnglish(readFileSync(file, "utf8"), { tr: "" });
     // The boards' own sheets are pulled whole (tools/boards.py): not this test's to hold.
     if (css.startsWith("/* Pulled from the boards by tools/boards.py.")) continue;
     for (const { sel, line } of rules(css)) {
@@ -627,7 +625,7 @@ test("no rule asks a :has() of every div or section, or of every element: its ow
   const open = [];
   // Not kit.css: a View's own iframe, never the app's document (above).
   for (const file of sheets(SRC).filter((f) => f !== KIT))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       const last = compounds(sel).at(-1);
       if (last && holdsHas(last) && !gated(last)) open.push(`${relative(SRC, file)}  ${sel.replace(/\s+/g, " ")}`);
     }
@@ -647,7 +645,7 @@ test("no rule asks what stands round an element for the text of its class", () =
   // Name the class, or let what is inside inherit a value (rtl-chevrons.css `--mark-turn`).
   const found = [];
   for (const file of sheets(SRC).filter((f) => f !== KIT))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) if (classTextRound(sel)) found.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ")}`);
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) if (classTextRound(sel)) found.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ")}`);
   assert.deepEqual(found, []);
   for (const s of ['[class^="x"] *', '.a:not(:where([class^="x"], [class*=" x"] *))', '[class*="x"]>.b', '[class*=x]:where(.c) ~ .b']) assert.equal(classTextRound(s), true, s);
   for (const s of ['[class^="x"], [class*=" x"]', '.a [class*=" x"]']) assert.equal(classTextRound(s), false, s);
@@ -659,7 +657,7 @@ test("a turn's words are asked a :has() only once they are said, and only the la
   // browser never reaches it elsewhere.
   const seen = [];
   for (const file of sheets(SRC))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       if (!/\.txb/.test(sel) || !sel.includes(":has(")) continue;
       seen.push(sel);
       const bare = sel.replaceAll(":where([data-last-said]):has(+ .ag-tl:last-child)", "");
@@ -671,19 +669,20 @@ test("a turn's words are asked a :has() only once they are said, and only the la
   assert.match(thread, /<div class="txb" data-b=\{b\(\)\.key\} data-said=\{textOf\(b\(\)\)\.open \? undefined : ""\} data-last-said=\{!props\.turn\.live && b\(\)\.key === lastText\(\) \? "" : undefined\}>/);
   assert.match(thread, /<Show when=\{!textOf\(b\(\)\)\.open\}>\s*<Stamp [^>]*class="txs" \/>/, "said: its time is drawn");
   assert.match(thread, /const lastText = createMemo\(\(\) => props\.turn\.blocks\.filter\(\(b\) => b\.kind === "text"\)\.at\(-1\)\?\.key\);/);
-  assert.match(thread, /<Show when=\{!props\.turn\.live && !failure\(\) && \(words\(\)\.length > 0 \|\| forkHere\(\)\)\}>\s*<ReplyActions/, "the row comes only once the turn has ended");
+  assert.match(thread, /const hasRow = createMemo\(\(\) => !props\.turn\.live && !failure\(\) && \(words\(\)\.length > 0 \|\| forkHere\(\) !== null\)\);/, "the row comes only once the turn has ended");
+  assert.match(thread, /<Show when=\{hasRow\(\)\}>\s*<ReplyActions/);
 });
 
 test("nothing in a turn is styled by the turn's own :hover or :focus-within", () => {
   // Blink keeps one set for every `X:hover Y` of the app: read from the turn, it looks through all the turn holds.
   const found = [];
   for (const file of sheets(SRC))
-    for (const { sel, line } of rules(readFileSync(file, "utf8")))
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" })))
       // Where a rule is held to (`:where(.th .ask *)`) is not what it reads the hover of.
       if (compounds(sel.replace(/:where\([^()]*\)/g, "")).slice(0, -1).some((c) => /\.(?:ag|msgs|th)(?![\w-])/.test(c) && /:(?:hover|focus-within)/.test(c))) found.push(`${relative(SRC, file)}:${line}  ${sel}`);
   assert.deepEqual(found, [], "read `.ag[data-over]` (thread/turnOver.ts)");
   const thread = src("thread/Thread.tsx");
-  assert.match(thread, /<article class="ag" data-k=\{props\.turn\.key\} ref=\{\(el: HTMLElement\) => watchOver\(\(turnEl = el\)\)\}>/);
+  assert.match(thread, /<article class="ag" data-k=\{props\.turn\.key\} data-tl=\{hasRow\(\) \? "" : undefined\} ref=\{\(el: HTMLElement\) => watchOver\(\(turnEl = el\)\)\}>/);
   assert.match(thread, /onCleanup\(\(\) => leaveOver\(turnEl\)\);/);
   // One watch for every turn, and no search of the page in it: a long thread is thousands of elements. That it says what
   // `:hover` and `:focus-within` say, whatever moves them, is held in both engines by turn-over-browser.test.mjs.
@@ -728,7 +727,7 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(versions, /<Show when=\{props\.switcher\}>\{\(s\) => <VersionSwitch/);
   assert.match(versions, /<Show when=\{props\.copy\}>[\s\S]*?<Show when=\{props\.editable\}>[\s\S]*?<Show when=\{props\.fork\}>\{\(at\) => <ForkButton at=\{at\} class="me-fork" \/>\}<\/Show>\s*<\/span>/);
   assert.match(versions, /\(\) => !!props\.switcher && !editing\(\),\s*\(on\) => void props\.onVersions\?\.\(on\)/, "the article says it while the row that holds the switcher is drawn");
-  assert.match(versions, /<div class="me-b" data-dict=\{props\.dictated && !editing\(\) \? "" : undefined\}>/);
+  assert.match(versions, /<div class="me-b" data-dict=\{props\.dictated && !editing\(\) \? "" : undefined\} lang=\{bodyLang\(props\.text\)\}>/);
   // A work line's own words at its end, and Stop on the lease card, the band's words.
   assert.match(thread, /data-as=\{bad\(\) \|\| \(props\.agent && props\.agent\.steps > 0\) \? "" : undefined\}/);
   assert.match(thread, /<Show when=\{bad\(\)\} fallback=\{<Show when=\{props\.agent && props\.agent\.steps > 0\}>/);

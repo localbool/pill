@@ -20,6 +20,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS`, and by SHA-256 in the signed manifest's `installers`. Releases before these were added have none, and older manifests do not name them. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
+| `sigstore-trusted-root.json`, `sigstore-trusted-root.json.sig` | Only once Sigstore has changed its keys: the keys the bundle above is checked against, signed on two different release YubiKeys, for installs from before the change ([the Sigstore root](sigstore-root.md)). Not listed in `SHA256SUMS`. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
 | `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256; for the installers, the SHA-256 alone. |
 
@@ -43,19 +44,22 @@ unchanged. Before it writes anything, it:
      so a signature made for anything else is refused;
 2. refuses an expired manifest, a sequence number below the last one it installed, and an older version
    than the one installed (unless you ask for a downgrade);
-3. checks your platform's tarball against the manifest's size and SHA-256 (and against `PILL_SHA256`, when
+3. checks your platform's tarball (or, for the desktop app, its `.dmg`, `.deb`, `.rpm` or `.AppImage`) against the manifest's size and SHA-256 (and against `PILL_SHA256`, when
    you set it), unpacks it, and checks that `pill --version` is the manifest's version.
 
 To install one exact release and pin its hash as well:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh -o install.sh
-PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh
+PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh --cli-only
 ```
 
 [`install.ps1`](../scripts/install.ps1) checks both formats the same way on Windows, with .NET in place of
 `openssl`. The hub, nodes and the desktop app run the same checks in Rust (`pill_release::TrustState`)
-before they apply an update.
+before they apply an update. For a `stable` one they also check its build provenance, step 3 below, themselves: against
+the Sigstore keys built into them, with no GitHub CLI and no GitHub API. An update whose provenance does not
+check is refused; started with `PILL_SLSA_VERIFY=warn`, they note it in the log and go on, through their own updates
+and restarts, until started again without it ([the Sigstore root](sigstore-root.md)).
 
 ## Checking a download by hand
 
@@ -118,6 +122,14 @@ pill-release verify --manifest manifest.json --sig manifest.json.sig \
   --artifact pill-v1.2.3-linux-x86_64.tar.gz --slsa --bundle slsa-provenance.sigstore.json
 ```
 
+With `--slsa-bundle` in place of `--slsa --bundle`, `pill-release` makes the check itself, as the hub, nodes and
+desktop app do, with no `gh` and no network:
+
+```sh
+pill-release verify --manifest manifest.json --sig manifest.json.sig \
+  --artifact pill-v1.2.3-linux-x86_64.tar.gz --slsa-bundle slsa-provenance.sigstore.json
+```
+
 **4. The signed manifest.** The release keys are the root pinned in
 [`pill/crates/release/keys/root.json`](../crates/release/keys/root.json), the same keys `install.sh`
 carries: `sk-ssh-ed25519@openssh.com` ones for OpenSSH signatures, `webauthn-es256` ones for WebAuthn.
@@ -176,7 +188,9 @@ with the same `gh attestation verify`, each time a release moves on:
   `SHA256SUMS` too, and that all of it was built from that commit.
 - **Publishing.** `pill-release publish` checks every artifact of a stable release again, and `SHA256SUMS`
   where it is beside them, against the commit its signed manifest names, before anything is made public or
-  uploaded to `releases.pill.dev`. It holds `install.sh` and `install.ps1` to the same, to the release keys
+  uploaded to `releases.pill.dev`. A release that updates the hub alone names an older node build: `publish`
+  fetches that build's own `slsa-provenance.sigstore.json` and refuses to go on unless it attests every file
+  of it. It holds `install.sh` and `install.ps1` to the same, to the release keys
   they must carry, and to the SHA-256 the signed manifest gives each, and only once the `stable` channel
   names the release does it move them to `https://releases.pill.dev/channels/stable/`.
 - **The signing console.** `pill-release-sign`, which signs and publishes in a browser, runs both of those
@@ -212,8 +226,9 @@ bash pill/scripts/render-homebrew-cask.sh --dmg "cask/Pill-v$v-macos-universal.d
   --deny-self-hosted-runners --out homebrew-tap/Casks/pill.rb
 ```
 
-`--commit` also requires that commit to be the tag's. It needs `gh` and `pill-release` on `PATH` (or `--pill-release <bin>`). Its other form, `--sha256` or
-`--sums`, takes a checksum on trust and is for tests alone.
+`--commit` also requires that commit to be the tag's. It needs `gh` on `PATH`, and a `pill-release` no older than the
+checkout's version: `--pill-release <bin>`, else the checkout's own (`pill/target/release/pill-release`), else
+the one on `PATH`. Its other form, `--sha256` or `--sums`, takes a checksum on trust and is for tests alone.
 
 ## Reproducing a release from source
 

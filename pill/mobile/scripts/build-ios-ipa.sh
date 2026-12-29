@@ -20,9 +20,11 @@
 # needs no team, Xcode project or web build.
 #
 # In-app UI updates come from one release channel, whose root alone is in the app: stable, unless --ota-channel redpill
-# makes a dogfood build. App Store Connect builds refuse redpill, and a web build that does not say its version
-# (PILL_APP_VERSION), which could never take an update. The archive and the .ipa are checked for it too, as --verify-ipa
+# makes a dogfood build, which App Store Connect builds refuse. Every build refuses a web build that does not say its
+# version (PILL_APP_VERSION), which could never take an update. The archive and the .ipa are checked for it too, as --verify-ipa
 # does: updates on, from releases.pill.dev, on the channel Info.plist names, with that channel's root and no other's.
+#
+# The .ipa's own version and build number are read from it and printed, as an install page's manifest.plist needs them.
 #
 # Signing is Xcode's automatic signing (`-allowProvisioningUpdates`) under the team in PILL_IOS_TEAM_ID, with the
 # account already signed in to Xcode; this script holds no credentials. Optional overrides, as in ios/project.yml:
@@ -34,8 +36,16 @@
 #   PILL_IOS_OUT                                   where the .ipa goes (default build/ios/Pill.ipa, or
 #                                                  build/ios/Pill-AppStore.ipa for App Store Connect)
 #   PILL_IOS_MARKETING_VERSION, PILL_IOS_BUILD_NUMBER
-#                                                  the version (1.2.0) and build number (default: ios/project.yml's);
-#                                                  --upload needs the build number, a new one each time
+#                                                  the version and build number. Every build here is signed and goes to
+#                                                  phones, an ad hoc one too, so its version is current_native_version
+#                                                  (ota-compat.json) and any other is refused; and it stops unless
+#                                                  native-shells.json has that version with the bridge this checkout builds
+#                                                  (check-mobile-ota-compat.mjs --ships).
+#                                                  The build number is ios/project.yml's unless given;
+#                                                  --upload needs one, a new one each time. --ota-channel
+#                                                  redpill's defaults to the time in UTC (YYYYMMDDHHMM), so
+#                                                  each build is newer than the last; it refuses 1, which
+#                                                  every build that gives none has, or a lower one
 #   PILL_ASC_API_KEY_PATH, PILL_ASC_API_KEY_ID, PILL_ASC_API_ISSUER_ID
 #                                                  an App Store Connect API key (.p8) in place of Xcode's account; all
 #                                                  three or none
@@ -57,6 +67,9 @@ fail() {
   echo "build-ios-ipa: $*" >&2
   exit 1
 }
+
+# shellcheck source=pill/mobile/scripts/native-version.sh
+source "$MOBILE/scripts/native-version.sh"
 
 export PILL_IOS_APP_GROUP="${PILL_IOS_APP_GROUP:-group.dev.pill.app}"
 
@@ -118,6 +131,21 @@ print(info.get("PillOtaChannel"))
   echo "==> App.app takes in-app UI updates from $channel, signed under its root alone"
 }
 
+# say_version APP: prints what App.app says its version and build number are. An install page (itms-services) names the
+# build in its manifest.plist: one that is not the .ipa's own, or is an older build's again, may install nothing.
+say_version() {
+  python3 -I -c '
+import plistlib, sys
+with open(sys.argv[1], "rb") as file:
+    info = plistlib.load(file)
+version, build = (info.get(key) or "none" for key in ("CFBundleShortVersionString", "CFBundleVersion"))
+print(f"==> Version {version} ({build})")
+print(f"    CFBundleShortVersionString: {version}")
+print(f"    CFBundleVersion:            {build}")
+print(f"    manifest.plist bundle-version: {build}")
+' "$1/Info.plist" || fail "the Info.plist of $(basename "$1") cannot be read"
+}
+
 # verify_ipa_entitlements IPA [CHANNEL]: the same checks of the app inside an .ipa. A subshell, so its trap removes the unpacked
 # copy however it ends and leaves the script's own exit alone. unzip is given a link with a plain name, not the .ipa's
 # own: it takes [ ] * ? in an archive's name as a pattern, so `Pill [1].ipa` could unpack `Pill 1.ipa` beside it, and it
@@ -133,6 +161,7 @@ verify_ipa_entitlements() (
   [[ -d "$tmp/unpacked/Payload/App.app" ]] || fail "no Payload/App.app in $1"
   verify_app_group_entitlements "$tmp/unpacked/Payload/App.app"
   verify_ota_channel "$tmp/unpacked/Payload/App.app" "$channel"
+  say_version "$tmp/unpacked/Payload/App.app"
 )
 
 method="${PILL_IOS_EXPORT_METHOD:-release-testing}"
@@ -203,12 +232,20 @@ all_or_none() {
 auth=()
 settings=()
 
-if [[ -n "${PILL_IOS_MARKETING_VERSION:-}" ]]; then
-  [[ "$PILL_IOS_MARKETING_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "PILL_IOS_MARKETING_VERSION must be one to three numbers, as 1.2.0"
-  settings+=("MARKETING_VERSION=$PILL_IOS_MARKETING_VERSION")
+newest="$(compat_version current_native_version)" || fail "$MOBILE/ota-compat.json does not say current_native_version"
+# Every build is signed and goes to phones, an ad hoc one too, so it is of the one version whose bridge is written down.
+PILL_IOS_MARKETING_VERSION="${PILL_IOS_MARKETING_VERSION:-$newest}"
+if [[ "$ota_channel" == redpill ]]; then
+  # ios/project.yml's 1 is every build's alike: the phone may keep the app it has.
+  PILL_IOS_BUILD_NUMBER="${PILL_IOS_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 fi
+[[ "$PILL_IOS_MARKETING_VERSION" == "$newest" ]] || fail "$(not_current "$PILL_IOS_MARKETING_VERSION" "$newest" PILL_IOS_MARKETING_VERSION)"
+settings+=("MARKETING_VERSION=$PILL_IOS_MARKETING_VERSION")
 if [[ -n "${PILL_IOS_BUILD_NUMBER:-}" ]]; then
   [[ "$PILL_IOS_BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "PILL_IOS_BUILD_NUMBER must be one to three numbers, as 42"
+  # As iOS reads it: 01, 1.0 and 1.0.0 are 1 too, and 0 is below it.
+  [[ "$ota_channel" == stable ]] || version_below 1 "$PILL_IOS_BUILD_NUMBER" ||
+    fail "--ota-channel redpill needs a build number above the last one's, not $PILL_IOS_BUILD_NUMBER: leave PILL_IOS_BUILD_NUMBER unset for the time"
   settings+=("CURRENT_PROJECT_VERSION=$PILL_IOS_BUILD_NUMBER")
 elif [[ "$upload" == 1 ]]; then
   # Checked before the archive: App Store Connect refuses a build number it already has, and the default never changes.
@@ -256,9 +293,7 @@ require_verify_tools
 
 # An in-app update is a UI newer than the app's own, so the app's own has to say its version (pill/client/app/vite.config.ts).
 if ! grep -Eq '"app_version":"v?[0-9]+\.[0-9]+\.[0-9]+' "$DIST/pill-build.json" 2>/dev/null; then
-  unversioned="the web build does not say its version, so this app would take no in-app UI update: build pill/client/app with PILL_APP_VERSION set"
-  [[ "$ota_channel" == stable && "$method" == release-testing ]] || fail "$unversioned"
-  echo "build-ios-ipa: warning: $unversioned" >&2
+  fail "the web build does not say its version, so this app would take no in-app UI update: build pill/client/app with PILL_APP_VERSION set"
 fi
 
 export PILL_IOS_TEAM_ID
@@ -266,6 +301,9 @@ export PILL_IOS_BUNDLE_ID="${PILL_IOS_BUNDLE_ID:-dev.pill.app}"
 
 echo "==> Checking the brand icons"
 node "$MOBILE/../scripts/check-brand-icons.mjs" || fail "the brand icon gate failed (above): repair it first; no build ships around it"
+
+echo "==> Checking that the bridge of app $newest is written down"
+bridge_written_down "$newest" || fail "$(no_bridge "$newest")"
 
 echo "==> Syncing the web build into the iOS app"
 (cd "$MOBILE" && PILL_OTA_CHANNEL="$ota_channel" npm run sync:ios)

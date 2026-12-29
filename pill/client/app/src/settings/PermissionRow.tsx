@@ -20,6 +20,8 @@ import { StateWord } from "../kit/Health";
 import type { PermissionSays } from "../kit/permission";
 import "../kit/frame";
 import { PressPill } from "./Form";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export interface PermissionItem {
   /** Stable across redraws: the permission's id, the drive's id. */
@@ -65,7 +67,7 @@ export function PermissionRow(props: { item: PermissionItem; full?: boolean }): 
       </Show>
       <Show when={props.full ? s().steps.length > 0 : props.item.how && s().steps.length > 1}>
         <div class="u-perm-how">
-          <Fold summary="How to allow it">
+          <Fold summary={t("settingsInline.permissionRow.howAllow")}>
             <ol class="u-perm-steps">
               <For each={s().steps}>{(step) => <li>{step}</li>}</For>
             </ol>

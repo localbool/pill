@@ -590,6 +590,41 @@ async fn a_registered_device_is_sent_a_signed_sealed_push_and_a_dead_token_is_le
     assert!(w.keys.get_member_push_devices(&w.owner).unwrap().is_empty());
 }
 
+/// A device's registration goes from the vault and the record both, or, while
+/// a move copies the hub, from neither: whoever lets it go, a relay that says
+/// its token is dead or the hub itself.
+#[tokio::test]
+async fn a_registration_is_not_half_let_go_as_a_move_copies_the_hub() {
+    let w = World::new("moving").await;
+    w.keys.moves_with(&w.record);
+    w.register().await;
+    let _watching = w.notifications.start();
+    let device = DeviceId::parse(DEV).unwrap();
+    let kept = || w.keys.get_member_push_devices(&w.owner).unwrap().len();
+    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "the premise");
+
+    w.record.freeze(true).await;
+    w.notifications.unregister(&device).await;
+    w.record.freeze(false).await;
+    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "let go by the hub");
+
+    // The relay's word comes, and waits for the registrations' turn.
+    *w.relay.answer.lock().unwrap() = Some(RelayAnswer { status: 410, drop_token: true, ..Default::default() });
+    let turn = w.notifications.reg_lock.lock().await;
+    w.agent_notice(json!({ "text": "The build is green." })).await;
+    assert_eq!(w.posts(1).await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    w.record.freeze(true).await;
+    drop(turn);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(w.notifications.reg_lock.lock().await);
+    w.record.freeze(false).await;
+    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "let go on the relay's word");
+
+    w.notifications.unregister(&device).await;
+    assert_eq!((kept(), w.device().await.push.is_some()), (0, false), "the copy called off");
+}
+
 #[tokio::test]
 async fn a_blocking_approval_carries_quick_approve_and_its_answer_dismisses_it() {
     let w = World::new("ask").await;

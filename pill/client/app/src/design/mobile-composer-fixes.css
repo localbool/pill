@@ -66,6 +66,8 @@ html[data-u-kb] .bd .rfw .srp.rfs{padding-bottom:8px}
 .bd .rfw .srp.rfs>.pcm>.rfa{padding:0 12px 8px}
 .bd .rfw .rfa>.rfu{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:center;box-sizing:border-box;width:100%;min-height:var(--tap,32px);margin:0;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
 .bd .rfw .rfa>.rfu>.ic{color:var(--text-2)}
+/* A View not pinned yet: said at the row's end, apart from where it is, never cut. */
+.bd .rfw .rr>.rwm{grid-column:3;grid-row:1/-1;align-self:center;color:var(--text-2);white-space:nowrap}
 .bd .rfw .rfa>.rfu:hover{background:var(--ctl,var(--control))}
 .bd .rfw .rfa>.rfu:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .bd .rfw .srp.rfs>.pcm>.rfa>.rfu{min-height:44px}
@@ -93,6 +95,8 @@ html[data-u-kb] .bd .rfw .srp.rfs{padding-bottom:8px}
 .bd .app .col li.trw[data-reading=running]>.row>.one{font-weight:500;color:var(--text-2)}
 .bd .app .col li.trw[data-reading=running-new]>.row>.one{font-weight:600;color:var(--text)}
 .bd .app .col li.trw[data-reading=new]>.row>.one{font-weight:700;color:var(--text)}
-.bd .app .col li.trw>.row[aria-current]>.one{color:var(--text)}
+/* Not the list under a swipe back (shell/swipeBack.ts): there the thread left is still the one open, and its name would
+   turn from full ink to its reading's own as the list lands. The `:where` keeps this rule's weight. */
+.bd .app:not(:where([data-swb-active])) .col li.trw>.row[aria-current]>.one{color:var(--text)}
 /* Show N more never takes an unread thread's weight: how many folded behind it are unread is said on its end edge
    ("2 unread", sidebar-ux.css `.sb-unread`). */

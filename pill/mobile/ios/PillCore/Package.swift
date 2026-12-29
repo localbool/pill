@@ -10,7 +10,7 @@ import PackageDescription
 // is the system's on both: Apple's SDKs have a `zlib` module, and Linux gets one from `CZlib`.
 let package = Package(
     name: "PillCore",
-    platforms: [.iOS(.v16), .macOS(.v13)],
+    platforms: [.iOS("17.4"), .macOS(.v13)],
     products: [
         .library(name: "PillCore", targets: ["PillCore"]),
     ],

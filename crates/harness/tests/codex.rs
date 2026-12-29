@@ -920,18 +920,18 @@ async fn auto_accept_edits_asks_before_an_edit_outside_the_folder() {
     // The last is two: let through, then asked for with the grant.
     assert_eq!(said, "accept ".repeat(3) + &"decline ".repeat(7) + "accept decline ");
     let real = out.canonicalize().unwrap();
-    let whole = |path: std::path::PathBuf| format!("Codex wants to modify {}, outside this thread's folder. Allow it?", path.display());
+    let whole = |path: std::path::PathBuf| format!("ChatGPT wants to modify {}, outside this thread's folder. Allow it?", path.display());
     assert_eq!(
         asked,
         [
             whole(out.join("b")),
             whole(out.join("b")),
             whole(work.join("../out/b")),
-            format!("Codex wants to modify {} (leads to {}), outside this thread's folder. Allow it?", work.join("link/b").display(), real.join("b").display()),
+            format!("ChatGPT wants to modify {} (leads to {}), outside this thread's folder. Allow it?", work.join("link/b").display(), real.join("b").display()),
             whole(out.join("moved")),
             whole(out.join("child")),
-            "Codex wants to modify files, maybe outside this thread's folder. Allow it?".to_owned(),
-            format!("Codex wants to modify files, and to write anywhere in {}. Allow it?", out.display()),
+            "ChatGPT wants to modify files, maybe outside this thread's folder. Allow it?".to_owned(),
+            format!("ChatGPT wants to modify files, and to write anywhere in {}. Allow it?", out.display()),
         ]
     );
 
@@ -1203,7 +1203,7 @@ async fn auto_accept_edits_applies_file_changes_and_asks_before_the_rest() {
     let asked = asked.lock().unwrap();
     let headers: Vec<&str> = asked.iter().map(|q| q.header.as_str()).collect();
     assert_eq!(headers, ["Approve command", "Approve permissions"]);
-    assert_eq!(asked[0].question, "Codex wants to run `git push`. Allow it?");
+    assert_eq!(asked[0].question, "ChatGPT wants to run `git push`. Allow it?");
 }
 
 #[tokio::test]
@@ -1524,7 +1524,7 @@ async fn resume_falls_back_to_fresh_thread() {
         assert_eq!(
             notices[0],
             format!(
-                "Codex couldn't restore the earlier session ({reason}), so this reply starts \
+                "ChatGPT couldn't restore the earlier session ({reason}), so this reply starts \
                  a new one without the conversation so far"
             )
         );
@@ -1727,7 +1727,7 @@ async fn a_cross_mode_fork_of_a_lost_thread_starts_fresh_with_a_notice() {
         .collect();
     assert_eq!(
         notices,
-        ["Codex couldn't restore the earlier session (it isn't saved on this device), so this \
+        ["ChatGPT couldn't restore the earlier session (it isn't saved on this device), so this \
           reply starts a new one without the conversation so far"],
         "{events:?}"
     );
@@ -2108,7 +2108,7 @@ async fn retry_notices_stay_out_of_the_transcript_and_the_final_error_lands_once
     assert_eq!(*status, DoneStatus::Errored);
     let error = error.as_deref().unwrap();
     assert!(
-        error.starts_with("Codex usage limit reached — it resets in 2h 1"),
+        error.starts_with("Usage limit reached — it resets in 2h 1"),
         "{error}"
     );
     assert_eq!(

@@ -127,6 +127,7 @@ async fn a_screen_pairs_and_works_through_the_relay_only_while_the_owner_keeps_i
     let hub_key = kept["hub_key"].as_str().expect("the hub's key").to_owned();
     assert_eq!((hub_id.len(), hub_key.len()), (32, 43));
     assert_eq!(relay_status(&mut client)["state"], "off");
+    assert_eq!(client.get("status", json!({}))["relay"]["state"], "off");
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(hubs_at(&relay).await, 0, "a hub with the relay off dials no relay");
     assert_eq!(relay_status(&mut client)["state"], "off");
@@ -138,6 +139,9 @@ async fn a_screen_pairs_and_works_through_the_relay_only_while_the_owner_keeps_i
     assert_eq!(status["hub_id"], hub_id.as_str(), "{status}");
     assert!(status["connected_since"].as_i64().is_some(), "{status}");
     assert_eq!(hubs_at(&relay).await, 1);
+    // The socket's own status, and a look again, say the same live.
+    assert_eq!(client.get("status", json!({}))["relay"], status);
+    assert_eq!(client.get("connection_refresh", json!({}))["relay"], status);
 
     // 3. A link through the relay: the relay's own form, with the hub's
     // Ed25519 key, which the relay never sees.
@@ -322,7 +326,7 @@ async fn a_public_card_is_served_only_while_the_hub_has_cards_on() {
         created_by: pill_proto::Actor::Thread { thread },
         created_at: 1,
         updated_at: 1,
-        payload: CardPayload::Structured { title: "Weight".into(), subtitle: None, summary: None, template: CardTemplate::Stat, data: json!({ "value": 81.4 }), accent: None },
+        payload: CardPayload::Structured { title: "Weight".into(), subtitle: None, summary: None, template: CardTemplate::Stat, data: json!({ "value": 81.4 }), accent: None, action_schema: None, actions: Vec::new() },
         visibility: CardVisibility::PublicLink,
         og_mode: CardOgMode::Rich,
         password_hash: None,

@@ -80,12 +80,12 @@ const LOST_CONTEXT_NOTICE: &str = "Muse couldn't restore the earlier session, so
 
 /// The run's error when another Muse client holds the stored session
 /// (`-32021` `sessionInUse`).
-const SESSION_IN_USE: &str = "Muse Code has this session open somewhere else, so this message \
+const SESSION_IN_USE: &str = "Muse has this session open somewhere else, so this message \
      wasn't answered. Close it there; the next message tries again";
 /// The turn's error when Muse took a queued message back before it ran.
-const UNQUEUED: &str = "Muse Code took this message off its queue before it ran";
+const UNQUEUED: &str = "Muse took this message off its queue before it ran";
 /// The turn's error when Muse lost the session's live view mid-turn.
-const VIEW_LOST: &str = "Muse Code lost this session's live events, so this reply stopped. The \
+const VIEW_LOST: &str = "Muse lost this session's live events, so this reply stopped. The \
      next message picks the session up again";
 
 /// What Muse Code (1.5.0+) says when a session MCP server shares its name
@@ -173,7 +173,7 @@ fn resume_refused(reason: &str, session: &str) -> String {
 fn prompt_refused(reason: &str, session: &str) -> String {
     let reason = reason.trim().trim_end_matches('.');
     if reason.is_empty() || (!session.is_empty() && reason.contains(session)) {
-        "Muse Code couldn't take the message. Send it again".to_owned()
+        "Muse couldn't take the message. Send it again".to_owned()
     } else {
         format!("Muse could not take the message: {reason}")
     }
@@ -1140,10 +1140,10 @@ impl Runner {
             let _ = self.interrupt_turn(&turn);
         }
         self.emit(AgentEvent::Error {
-            message: trigger.said("Muse Code"),
+            message: trigger.said("Muse"),
         })
         .await?;
-        self.error = Some(trigger.ended("Muse Code"));
+        self.error = Some(trigger.ended("Muse"));
         self.end(DoneStatus::Errored).await
     }
 
@@ -1839,7 +1839,7 @@ impl Runner {
                 });
                 if self.active.is_some() && !unanswered {
                     self.error = Some(format!(
-                        "Muse Code closed this session ({}) before the reply finished. The \
+                        "Muse closed this session ({}) before the reply finished. The \
                          next message picks it up again",
                         closed_reason(&reason)
                     ));
@@ -1883,7 +1883,7 @@ impl Runner {
                 );
                 if self.active.is_some() {
                     self.note(format!(
-                        "Muse Code's current sign-in can't serve {model}, the model this \
+                        "Muse's current sign-in can't serve {model}, the model this \
                          thread uses. Pick another model if replies fail"
                     ))
                     .await?;
@@ -2655,7 +2655,7 @@ mod resume_refused_tests {
         for reason in ["session s-1 is not loaded", "", "  "] {
             assert_eq!(
                 prompt_refused(reason, "s-1"),
-                "Muse Code couldn't take the message. Send it again"
+                "Muse couldn't take the message. Send it again"
             );
         }
     }

@@ -9,7 +9,7 @@ Audit record for the built-in `dev.pill.imagemagick` manifest ([pill-plugin.json
 | Repository | https://github.com/ImageMagick/ImageMagick |
 | License (SPDX) | `ImageMagick` — the ImageMagick License (an Apache-2.0-style permissive license), SPDX id `ImageMagick`. |
 | Program | `magick` |
-| Pinned version | `7.1.2-37` (upstream release 2026-12-06) |
+| Pinned version | `7.1.2-39` (upstream release 2026-12-25) |
 | Why this version | Latest ImageMagick 7 release, the first line that ships official portable macOS arm64 and Linux builds on GitHub. The Q16-HDRI variant is ImageMagick's default build configuration. |
 
 ## Provenance and checksums
@@ -18,17 +18,18 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 
 | Platform | Artifact | SHA-256 |
 |---|---|---|
-| darwin_arm64 | [ImageMagick-7.1.2-37-portable-Q16-HDRI-macos-arm64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-macos-arm64.tar.xz) | `678e004e0edc4c8d18128ea766d8400c1de313aaec5ab049740eb884589d005d` |
-| linux_x86_64 | [ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-x64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-x64.tar.xz) | `db19d840e1d3513103ff076ba84be48cfdabc46555489b46e62155a0425421c1` |
-| linux_arm64 | [ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-arm64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-arm64.tar.xz) | `65919e143d2e890c0415e2a8b9600669b6ce16c4a56cf677a781b46226ef992a` |
+| darwin_arm64 | [ImageMagick-7.1.2-39-portable-Q16-HDRI-macos-arm64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-HDRI-macos-arm64.tar.xz) | `b5d011dbcde9e60d087e384bfe6b2bce37d8a65740739348eff4fafd0298f2ba` |
+| linux_x86_64 | [ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-x64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-x64.tar.xz) | `4fd22d684da51434fa0933cc1efdacd6304395723eb51c2521a867476e50d97e` |
+| linux_arm64 | [ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-arm64.tar.xz](https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-39/ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-arm64.tar.xz) | `871d7937fd7741c75ccec700079cdfb22a88d3e5b2db5fa2e68f9a582f475119` |
 
 - **Where each sum came from:** the release's own asset digest as GitHub publishes it (`digest: sha256:…` on each release asset of the upstream repository).
 - **Recomputed, not copied:** every artifact above was downloaded again in a clean cloud sandbox and its SHA-256 recomputed with `sha256sum`; all matched.
 - **Program inside the archive** (listed in the same sandbox):
-  - `darwin_arm64`: `ImageMagick-7.1.2-37-portable-Q16-HDRI-macos-arm64/bin/magick`
-  - `linux_x86_64`: `ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-x64/bin/magick`
-  - `linux_arm64`: `ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-arm64/bin/magick`
+  - `darwin_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-macos-arm64/bin/magick`
+  - `linux_x86_64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-x64/bin/magick`
+  - `linux_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-arm64/bin/magick`
 - **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+- **macOS links nothing outside the system.** `bin/magick` in the macOS archive loads `/usr/lib/libc++.1.dylib`, `libresolv.9.dylib`, `libiconv.2.dylib` and `libSystem.B.dylib` alone (its Mach-O load commands, read 2026-12-27). 7.1.2-37 also loaded `/opt/homebrew/opt/libomp/lib/libomp.dylib`, so on a Mac without Homebrew's `libomp` every run ended at once (`dyld: Library not loaded`). From 7.1.2-39 OpenMP is linked in. Read the load commands again on every version bump: a path under `/opt/homebrew` or `/usr/local` is a broken pin.
 
 ## Runtime
 
@@ -90,7 +91,8 @@ Run 2026-12-23 on the pinned 7.1.2-37 linux-x64 build (SHA-256 checked) with the
 - **What no longer fits from elsewhere:** a contact sheet that reads 120 photos of 12 MP whole (17 GB of pixels). Read at size, it works and writes no temporary file: `magick montage 'a.jpg[128x128]' 'b.jpg[128x128]' … sheet.png`.
 - **HEIC:** read only. This build lists it `r--` and has no encoder, whatever the policy: `out.heic` warns, holds a PNG and exits 0, so the manifest offers opening HEIC and never writing it. A 4000x3000 HEIC resized to JPEG, PNG and WebP under this policy.
 - **`temporary-path`:** without it, both `-define registry:temporary-path=../../profile/tmp` and the `%[zz]` form put a killed run's 1.1 GB pixel file in the profile's `tmp`, though `MAGICK_TEMPORARY_PATH` named the run's folder. With it, both stayed in the run's folder. Resizes to JPEG, PNG, WebP, AVIF and TIFF, and of a 210 MP image, still worked.
-- **Maintenance:** for a limit the last policy ImageMagick reads wins, and the archive's own `etc/ImageMagick-7/policy.xml` is read after this one. At 7.1.2-37 it sets none. Check `-list resource` again on every version bump.
+- **Maintenance:** for a limit the last policy ImageMagick reads wins, and the archive's own `etc/ImageMagick-7/policy.xml` is read after this one. At 7.1.2-37 and 7.1.2-39 it sets none. Check `-list resource` again on every version bump.
+- **Checked again at 7.1.2-39** (2026-12-27, linux-x64, SHA-256 checked, the shipped policy file, beside 7.1.2-37 on the same machine): the same limits listed; PNG converted to and from JPEG, WebP, TIFF, GIF, BMP and AVIF, `info:`, `xc:` and `mogrify` work; `text:`, `@file`, `msl:`, `mvg:`, `msvg:`, `url:`, `https:`, `8BIM:`, PS and PDF inputs, a 32001-pixel side, 200000x200000, and 31000x31000 with raised `-limit`s are refused on both. `delegates.xml` is the same file; the archive's `policy.xml` differs in comments alone. `label:` and `caption:` were not compared: that machine has no fonts.
 - **Through the node's runner:** a call from elsewhere, held by Landlock, listed these limits and was refused the 200000x200000 and 31000x31000 images; a 4000x3000 resize ran.
 - **`…script`:** `magick-script -`, `MAGICK-SCRIPT -`, `foo-script -` and `x.script -` each ran a script from standard input. `magick-script-im7.q16` and `magick-script.exe` did not on Linux, and are refused all the same. The file a program links to is checked too, since the node starts that one.
 

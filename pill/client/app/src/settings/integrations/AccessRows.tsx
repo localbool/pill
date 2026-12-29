@@ -8,6 +8,9 @@ import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
 import { LWords } from "../Form";
 import type { PlaceRef } from "./AccessSheet";
+import { accessInRow } from "./catalog";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** Fewer places than this are all shown; fewer alike than `ALIKE` are never put together. */
 const MANY = 7;
@@ -34,8 +37,8 @@ export function accessGroups(places: readonly PlaceAccess[]): { apart: PlaceAcce
 const whoWords = (same: ReadonlyArray<{ pl: PlaceRef }>, others: boolean): string => {
   const n = same.filter((x) => x.pl.key !== "home").length;
   const home = same.find((x) => x.pl.key === "home");
-  const projects = `${n}${others ? " other" : ""} project${n === 1 ? "" : "s"}`;
-  return home ? `${projects} and ${home.pl.name}` : projects;
+  const projects = t(others ? (n === 1 ? "settingsInline.accessRows.otherProjects.yesOne" : "settingsInline.accessRows.otherProjects.yesMany") : (n === 1 ? "settingsInline.accessRows.otherProjects.noOne" : "settingsInline.accessRows.otherProjects.noMany"), { n });
+  return home ? t("settingsInline.accessRows.and", { projects, name: home.pl.name }) : projects;
 };
 
 export function AccessRows(props: {
@@ -68,8 +71,9 @@ export function AccessRows(props: {
     <LRow
       name={p.x.pl.name}
       class={p.under ? "um-int-acc-u" : undefined}
-      value={p.x.says}
-      label={`${props.of} in ${p.x.pl.name}`}
+      line={accessInRow(p.x.says).line}
+      value={accessInRow(p.x.says).value}
+      label={t("settingsInline.accessRows.in", { of: props.of, name: p.x.pl.name, says: p.x.says })}
       data={{ "data-acc-place": p.x.pl.key }}
       onOpen={() => {
         const key = p.x.pl.key;
@@ -78,16 +82,16 @@ export function AccessRows(props: {
     />
   );
   return (
-    <LRows label="Access by place" ref={(el) => (list = el)}>
+    <LRows label={t("settingsInline.accessRows.accessPlace")} ref={(el) => (list = el)}>
       <For each={g().apart} keyed={(x) => x.pl.key}>
         {(x) => <Place x={x()} />}
       </For>
       <Show when={g().same.length}>
         <li>
           <button type="button" class="us-row um-int-acc-g" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-            <LWords name={whoWords(g().same, g().apart.length > 0)} />
+            <LWords name={whoWords(g().same, g().apart.length > 0)} line={accessInRow(g().says).line} />
             <span class="us-row-e">
-              <span class="us-row-v">{g().says}</span>
+              <Show when={accessInRow(g().says).value}>{(v) => <span class="us-row-v">{v()}</span>}</Show>
               <Ic i="i-down" class="ic s" />
             </span>
           </button>

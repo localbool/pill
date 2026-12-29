@@ -1,7 +1,7 @@
 // The Discussions reading surface on a real hub, in Chrome.
-//   Two devices of one member's: what was read on one is read on the other. "New" and the head's count stand where the
-//   member had read to on whichever they read last, never over a discussion neither opened, and go once they write, on
-//   either. A window left open says what came while it was out of sight.
+//   Two devices of one member's: what was read on one is read on the other. "New" stands where the member had read to on
+//   whichever they read last, never over a discussion neither opened, and goes once they write, on either. The head never
+//   counts what is new. A window left open says what came while it was out of sight.
 //   One long discussion (demo/discussionTour.mjs): its helpers in one card, the question docked over a long reply, cards
 //   of one width, the open discussion kept in sight under Working, and a command beside a sub-agent said to run.
 //   Answers only (`feat:discussions_answers_only`): the member's choice on both devices, folding what is over and nothing
@@ -60,8 +60,42 @@ const LONG = (name) => `${name}.\n\n${Array.from({ length: 40 }, (_, n) => `Line
 
 const go = (page, id, project = null) => page.run(`(__pill.go({ project: ${J(project)}, screen: ${id ? `{ kind: "thread", id: ${J(id)} }` : `{ kind: "none" }`} }), true)`);
 const drawn = (words) => `[...document.querySelectorAll('.th article.ag')].some((a) => a.textContent.includes(${J(words)}))`;
-/** The seam and the head's count, as they are drawn. */
-const NEW = `(() => { const s = document.querySelector('.th .fsh'); const p = document.querySelector('.th .th-new'); return { seam: s ? s.querySelector('span').textContent : null, under: s?.nextElementSibling?.textContent.replace(/\\s+/g, ' ').slice(0, 200) ?? null, pill: p?.textContent.trim() ?? null, says: p?.getAttribute('aria-label') ?? null }; })()`;
+/** The seam as it is drawn, and what the head says of new replies: nothing, whatever is new. */
+const NEW = `(() => { const s = document.querySelector('.th .fsh'); const p = document.querySelector('.th .th-new'); return { seam: s ? s.querySelector('span').textContent : null, under: s?.nextElementSibling?.textContent.replace(/\\s+/g, ' ').slice(0, 200) ?? null, head: p?.textContent.trim() ?? document.querySelector('.th .thh')?.textContent.match(/\\d+\\+? new\\b/)?.[0] ?? null }; })()`;
+/** The head counts nothing for a while, however late what is new is known. */
+async function headCountsNothing(page, why) {
+  for (let i = 0; i < 12; i++) {
+    const now = await page.run(NEW);
+    assert.equal(now.head, null, `${why}: ${J(now)}`);
+    await sleep(100);
+  }
+}
+/**
+ * Scrolls up as a wheel does, older messages read in on the way, until the seam rests in sight clear of the docked
+ * question, the head counting nothing at any step. How far under the pane's top it then is.
+ */
+async function upToSeam(page, ms = 60_000) {
+  const UP = `(() => {
+    const m = document.querySelector('.th .msgs'), s = document.querySelector('.th .fsh');
+    const top = s ? Math.round(s.getBoundingClientRect().top - m.getBoundingClientRect().top) : null;
+    // At the thread's very start it rests where it stands: there is nothing further up.
+    if (top !== null && (Math.abs(top - 88) <= 12 || (m.scrollTop <= 1 && top >= 0 && top < m.clientHeight - 40))) return top;
+    const by = top !== null ? top - 88 : -m.clientHeight * 0.5;
+    m.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.sign(by) * 40, bubbles: true }));
+    m.scrollTop += by;
+    return null;
+  })()`;
+  let rested = 0;
+  let top = null;
+  for (const end = Date.now() + ms; rested < 4; await sleep(100)) {
+    top = await page.run(UP);
+    rested = top === null ? 0 : rested + 1;
+    const now = await page.run(NEW);
+    assert.equal(now.head, null, `on the way up: ${J(now)}`);
+    if (Date.now() > end) throw new Error(`the seam never came to rest in sight: ${J(now)}`);
+  }
+  return top;
+}
 /** When the hub last heard the member saw a thread. */
 const heardAt = (app, id) => Number(rows(app.hub, "seen").find((r) => r.row?.id === id)?.at ?? 0);
 async function heardAfter(app, id, at, what) {
@@ -81,7 +115,7 @@ async function leave(app, page, id, what) {
 async function nothingNew(page, why) {
   for (let i = 0; i < 12; i++) {
     const now = await page.run(NEW);
-    assert.deepEqual([now.seam, now.pill], [null, null], `${why}: ${J(now)}`);
+    assert.deepEqual([now.seam, now.head], [null, null], `${why}: ${J(now)}`);
     await sleep(100);
   }
 }
@@ -102,14 +136,9 @@ test("two devices: New stands where the member had read to on whichever they rea
     const other = await secondDevice(app, `#/t/${D}`);
     try {
       await other.until(drawn("The third finding"), 20_000);
-      await other.until(`!!document.querySelector('.th .th-new')`, 15_000).catch(async (e) => {
-        throw new Error(`${e.message}: ${J(await other.run(NEW))} ${J(await other.run("location.hash"))}`);
-      });
-      const cold = await other.run(NEW);
-      assert.deepEqual([cold.pill, cold.says], ["2 new", "2 new replies above. Go to the first"], J(cold));
-      step("the count goes to the first of them, and is gone once it is met");
-      await other.run(`(document.querySelector('.th .th-new').click(), true)`);
-      await other.until(`(() => { const s = document.querySelector('.th .fsh')?.getBoundingClientRect(); const m = document.querySelector('.th .msgs').getBoundingClientRect(); return !!s && s.top >= m.top && s.bottom <= m.bottom && !document.querySelector('.th .th-new'); })()`, 10_000);
+      await headCountsNothing(other, "two new above");
+      step("scrolled up to, New stands over the first of them");
+      await upToSeam(other);
       const met = await other.run(NEW);
       assert.equal(met.seam, "2 replies", J(met));
       assert.match(met.under, /The second finding/, "over the first reply not read, under the one that was");
@@ -197,7 +226,7 @@ test("two devices: New stands where the member had read to on whichever they rea
   }
 });
 
-test("more unread than a thread opens with: the count says at least how many, and a press reads back to the first", { timeout: 300_000 }, async (t) => {
+test("more unread than a thread opens with: the head counts none of it, and reading back finds New over the first", { timeout: 300_000 }, async (t) => {
   const app = await appOn(t, {}, { quiet: true });
   try {
     const { id: D } = await ownThread(app, "A long absence");
@@ -208,72 +237,14 @@ test("more unread than a thread opens with: the count says at least how many, an
     for (let n = 1; n <= REPLIES; n++) await say(app, D, ...Array.from({ length: 45 }, (_, i) => `Reply ${n}, part ${i + 1}.`));
     await go(app, D);
     await app.until(drawn(`Reply ${REPLIES}, part 45.`), 20_000);
-    await app.until(`!!document.querySelector('.th .th-new')`, 10_000);
+    await headCountsNothing(app, "more new than the window holds");
     const held = await app.run(`(() => { const w = __pill.the().thread(${J(D)}); return { more: w.more, pieces: w.pieces.length }; })()`);
     const cut = await app.run(NEW);
     assert.equal(held.more, true, `older pieces than the window holds: ${J(held)}`);
     assert.equal(cut.seam, null, "no divider where the first new reply is not");
-    assert.match(cut.pill, /^[2-6]\+ new$/, J(cut));
-    assert.match(cut.says, /^At least [2-6] new replies above\. Go to the first$/);
 
-    step("the reader goes somewhere else while older messages are on their way: that is where they stay");
-    const GAP = `(() => { const m = document.querySelector('.th .msgs'); return Math.round(m.scrollHeight - m.scrollTop - m.clientHeight); })()`;
-    const topOf = (words) => app.run(`(() => { const p = [...document.querySelectorAll('.th .msgs p')].find((e) => e.textContent.trim() === ${J(words)}); return p ? Math.round(p.getBoundingClientRect().top - document.querySelector('.th .msgs').getBoundingClientRect().top) : null; })()`);
-    const wheel = async (deltaY) => {
-      const at = await app.run(`(() => { const r = document.querySelector('.th .msgs').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-      await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX: 0, deltaY });
-    };
-    /** Presses the count with the page's requests for older messages held back, does `other`, then lets them go and gives a jump the time to go on. */
-    const meanwhile = async (other) => {
-      const after = await app.run(`__pill.the().thread(${J(D)}).after`);
-      await app.run(`(() => { const p = __pill.the(), real = p.post, kept = []; p.post = function (m) { if (m.op === 'more') kept.push(m); else real.call(p, m); }; window.__kept = kept; window.__letGo = () => { delete p.post; for (const m of kept) real.call(p, m); }; document.querySelector('.th .th-new').click(); return true; })()`);
-      await app.until(`window.__kept.length > 0`, 5_000);
-      await other();
-      const at = await app.run(`({ gap: ${GAP}, top: document.querySelector('.th .msgs').scrollTop })`);
-      await app.run(`(window.__letGo(), true)`);
-      await app.until(`__pill.the().thread(${J(D)}).after < ${after}`, 15_000);
-      await sleep(1_500);
-      return at;
-    };
-    await meanwhile(async () => {
-      await app.until(`!!document.querySelector('.th .desk-dn')`, 5_000);
-      await app.run(`(document.querySelector('.th .desk-dn').click(), true)`);
-      await app.until(`${GAP} <= 1`, 5_000);
-    });
-    const latest = await app.run(`({ gap: ${GAP}, away: !!document.querySelector('.th .desk-dn') })`);
-    assert.deepEqual([latest.gap <= 1, latest.away], [true, false], `Jump to latest: still at the end: ${J(latest)}`);
-
-    const LINE = `Reply ${REPLIES}, part 30.`;
-    let read = null;
-    await wheel(-300);
-    await sleep(600);
-    await meanwhile(async () => {
-      await wheel(-60);
-      await sleep(600);
-      read = await topOf(LINE);
-    });
-    assert.ok(read !== null, "the line being read is drawn");
-    const still = await topOf(LINE);
-    assert.ok(still !== null && Math.abs(still - read) <= 2, `their own scroll: the line read stays where it was: ${still} for ${read}`);
-
-    const FOUND = `Reply ${REPLIES - 1}, part 7.`;
-    const field = `[...document.querySelectorAll('.tf-in')].find((e) => e.offsetParent !== null)`;
-    const inSight = `(() => { const p = [...document.querySelectorAll('.th .msgs p')].find((e) => e.textContent.trim() === ${J(FOUND)}), m = document.querySelector('.th .msgs').getBoundingClientRect(), r = p?.getBoundingClientRect(); return !!r && r.bottom > m.top && r.top < m.bottom; })()`;
-    await app.run(`(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })), true)`);
-    await app.until(`!!(${field})`, 10_000);
-    await meanwhile(async () => {
-      await app.run(`(() => { const i = ${field}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(FOUND)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-      await app.until(inSight, 20_000);
-    });
-    assert.equal(await app.run(inSight), true, "a match of Find's: still in sight");
-    await app.run(`(${field}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
-    await app.until(`!(${field})`, 10_000);
-
-    step("left alone, the press reads back to the first of them");
-    await app.run(`(document.querySelector('.th .th-new').click(), true)`);
-    await app.until(`(() => { const s = document.querySelector('.th .fsh')?.getBoundingClientRect(); const m = document.querySelector('.th .msgs').getBoundingClientRect(); return !!s && s.top >= m.top && s.bottom <= m.bottom && !document.querySelector('.th .th-new'); })()`, 30_000).catch(async (e) => {
-      throw new Error(`${e.message}: ${J(await app.run(NEW))}`);
-    });
+    step("scrolled up, older messages are read in until the first of them is: New stands there, with how many");
+    await upToSeam(app, 120_000);
     const met = await app.run(NEW);
     assert.equal(met.seam, `${REPLIES} replies`, J(met));
     assert.match(met.under, /Reply 1, part 1\./, "over the first reply not read");
@@ -555,31 +526,19 @@ test("a long discussion: one card of helpers, the question docked, one width, it
     await app.run(`(document.querySelector('.lnp .lnp-x')?.click(), true)`);
     await app.until(`!document.querySelector('.lnp .lnp-x')`, 10_000);
 
-    step("New is met only where it can be read: under the docked question it is not, and its count lands it clear of that");
+    step("two late findings under a docked question: the head counts neither, and New is read clear of the dock");
     await leave(app, app, D, "the first device leaving the long discussion");
     await say(app, D, LONG("The first late finding"));
     await say(app, D, LONG("The second late finding"));
     await go(app, D, project);
-    await app.until(`document.querySelector('.th .th-new')?.textContent.trim() === '2 new' && !!document.querySelector('.th .rdk[data-on]')`, 20_000);
-    // Up in short steps until it is drawn, still above the top; then to where the dock lies over it.
-    for (let i = 0; i < 80 && !(await app.run(`!!document.querySelector('.th .fsh')`)); i++) {
-      await app.run(`(() => { const s = document.querySelector('.th .msgs'); s.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true })); s.scrollTop -= s.clientHeight * 0.25; return true; })()`);
-      await sleep(80);
-    }
-    const SEAM = `(() => { const s = document.querySelector('.th .fsh'), m = document.querySelector('.th .msgs'), d = document.querySelector('.th .rdk[data-on] > .rdk-in'); return { top: s ? Math.round(s.getBoundingClientRect().top - m.getBoundingClientRect().top) : null, dock: d ? parseFloat(getComputedStyle(d, '::before').height) : null, pill: document.querySelector('.th .th-new')?.textContent.trim() ?? null }; })()`;
-    const above = await app.run(SEAM);
-    assert.ok(above.top !== null && above.top < 0 && above.pill === "2 new", J(above));
-    // By the reader's own wheel, as above: it may be drawn from the thread's end already, with no step taken yet, and a
-    // scroll no input made is put back there while the thread opens or just after a turn is drawn again (follow.ts).
-    await app.run(`(() => { const s = document.querySelector('.th .msgs'); s.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true })); s.scrollTop += ${above.top} - 12; return true; })()`);
-    await sleep(500);
-    const under = await app.run(SEAM);
-    assert.ok(under.top >= 0 && under.top < 40 && under.dock > 0 && under.pill === "2 new", `under the dock it is still to be met: ${J(under)}`);
-    await app.run(`(document.querySelector('.th .th-new').click(), true)`);
-    await app.until(`!document.querySelector('.th .th-new')`, 10_000);
-    await sleep(500);
-    const landed = await app.run(SEAM);
-    assert.ok(landed.dock > 0 && landed.top >= landed.dock - 1 && landed.top <= landed.dock + 24, `clear of the dock and its fade: ${J(landed)}`);
+    await app.until(`${drawn("Line 40 of The second late finding")} && !!document.querySelector('.th .rdk[data-on]')`, 20_000);
+    await headCountsNothing(app, "two late findings above");
+    const rests = await upToSeam(app);
+    const late = await app.run(NEW);
+    assert.equal(late.seam, "2 replies", J(late));
+    assert.match(late.under, /The first late finding/, "over the first of them");
+    const fade = await app.run(`(() => { const d = document.querySelector('.th .rdk[data-on] > .rdk-in'); return d ? parseFloat(getComputedStyle(d, '::before').height) : null; })()`);
+    assert.ok(fade > 0 && rests >= fade, `the question stays docked, New clear of it and its fade: ${J({ rests, fade })}`);
 
     step("Lineage: a group's count ends where its rows' states do, on a phone and beside the pane");
     const countEnds = async (page) => {
@@ -624,10 +583,10 @@ test("a long discussion: one card of helpers, the question docked, one width, it
 });
 
 test("answers only on a hub that does not say it: no item, no folding, and nothing written, whatever the member's row keeps", { timeout: 600_000 }, async (t) => {
-  const app = await appOn(t, {}, { rich: true });
+  const app = await appOn(t, { PILL_HUB_FEATURES: `-${FLAG}` }, { rich: true });
   try {
     const { D, project } = await tour(app, 1);
-    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes(${J(`feat:${FLAG}`)})`), false, "a Stable hub");
+    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes(${J(`feat:${FLAG}`)})`), false, "a hub told to leave it out");
     // Chosen on a Redpill hub before this one was put back on Stable.
     cmd(app.hub, "member.set_ui_prefs", { answers_only: true });
     await app.run(`(() => { const p = __pill.the(); const send = p.send; window.__sent = []; p.send = (name, ...rest) => { window.__sent.push(name); return send.call(p, name, ...rest); }; return true; })()`);

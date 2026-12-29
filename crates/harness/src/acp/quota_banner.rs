@@ -37,11 +37,17 @@
 //!
 //! Its first non-empty line must equal `Verify your account to continue.`
 //! and the next non-empty line must start with `Verify your account:` and
-//! carry an `https://accounts.google.com/` link (case-insensitive). Its link
+//! the link a person may be offered to open, whole
+//! ([`zeron_proto::google_verification_action_url`]). The model writes these
+//! words, and may have been told to: any other address, Google's own or not,
+//! makes them the prose they are, never a failed turn. So the link line is
+//! held while it can still be one, until its link ends or the segment does
+//! ([`asks_to_verify`]). Its link
 //! holds a one-time sign-in token (`plt=`), so what the gate keeps of it —
 //! the turn's error, the hub's and the broker's reason — never holds a
-//! link's query or fragment ([`strip_url_queries`]), and none of it is ever
-//! emitted as text.
+//! link's query or fragment ([`strip_url_queries`]), and that is never
+//! emitted as text: a banner let go of once the turn's Done is out
+//! ([`QuotaBannerGate::flush_release`]) goes out cut of it.
 //!
 //! The same link can reach the transcript other ways: quoted mid-line or
 //! split across chunks after earlier output (no anchored banner), in an
@@ -121,11 +127,12 @@
 //! the turn's last text never see it.
 
 use super::cancel_echo::CancelEchoGate;
+use super::verification::{AntigravityVerificationRequired, address_in, verification_link};
 use super::subagent_antigravity::SPAWN_ID_PREFIX;
 use crate::HarnessError;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use zeron_proto::AgentEvent;
+use zeron_proto::{AgentEvent, VERIFICATION_PATH, google_verification_action_url};
 
 // The banner's anchored lines, shared with the engine's stale-replay check
 // and pill-router through `zeron_proto` (one source of truth).
@@ -135,8 +142,9 @@ const BODY: &str = zeron_proto::ANTIGRAVITY_QUOTA_BANNER_BODY;
 const VERIFY_TITLE: &str = "verify your account to continue.";
 /// How the verification banner's link line opens, lowercase.
 const VERIFY_BODY: &str = "verify your account:";
-/// Where the verification banner's link points, lowercase.
-const VERIFY_URL: &str = "https://accounts.google.com/";
+/// How the address on the verification banner's link line may open: its
+/// path follows.
+const VERIFY_ORIGINS: [&str; 2] = ["https://accounts.google.com", "https://accounts.google.com:443"];
 /// How the Terms of Service ban notice's first sentence opens, lowercase: a
 /// failed step naming it, in a session's transcript, names the ban.
 pub(crate) const TOS_TITLE: &str =
@@ -154,10 +162,14 @@ const TOS_LINK: &str = "submit appeal: https://antigravity.google.com/appeal";
 /// ([`is_tos_restore_error`]).
 const TOS_RESTORE: &str = "disabled in this account for violation of terms of service";
 /// The most text held while undecided. The banners' anchored lines fit well
-/// inside it (all but the verification link's query, which decides it
-/// before it is read); past it an undecided segment is ordinary prose. A
-/// chunk that is the banner whole is caught whatever its length.
+/// inside it (all but the verification link, [`VERIFY_HOLD_MAX`]); past it
+/// an undecided segment is ordinary prose. A chunk that is the banner whole
+/// is caught whatever its length.
 const HOLD_MAX: usize = 512;
+/// The most held while the verification banner's link still streams in
+/// ([`opens_verification_link`]): the longest one taken, and the words
+/// before it.
+const VERIFY_HOLD_MAX: usize = HOLD_MAX + zeron_proto::MOST_VERIFICATION_URL;
 /// The most of a caught banner kept (it becomes the turn's error, the hub's
 /// and the broker's reason): text past it in the turn is dropped.
 const BANNER_MAX: usize = 2_048;
@@ -183,8 +195,8 @@ enum Kind {
 
 /// Whether `text` — the start of an assistant text segment — is one of the
 /// anchored banners, could still become one, or never can. Undecided text
-/// past [`HOLD_MAX`] is prose; a banner is a banner at any length (a single
-/// chunk carrying the verification link's whole query runs past it).
+/// past [`HOLD_MAX`] is prose ([`VERIFY_HOLD_MAX`] once the verification
+/// link streams in); a banner is a banner at any length.
 fn verdict(text: &str) -> Verdict {
     let verdict = match (anchored(text), tos_verdict(text)) {
         (Verdict::Banner, _) | (_, Verdict::Banner) => Verdict::Banner,
@@ -192,7 +204,7 @@ fn verdict(text: &str) -> Verdict {
         _ => Verdict::Prose,
     };
     match verdict {
-        Verdict::Undecided if text.len() > HOLD_MAX => Verdict::Prose,
+        Verdict::Undecided if text.len() > HOLD_MAX && !holds_verification_link(text) => Verdict::Prose,
         verdict => verdict,
     }
 }
@@ -235,22 +247,21 @@ fn anchored(text: &str) -> Verdict {
     // the body right after its blank line.)
     while let Some(line) = lines.next() {
         let partial = lines.peek().is_none();
-        let body = line.trim().to_ascii_lowercase();
-        if body.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         return match kind {
-            Kind::Quota if body.starts_with(BODY) => Verdict::Banner,
-            Kind::Quota if partial && BODY.starts_with(&body) => Verdict::Undecided,
-            Kind::Quota => Verdict::Prose,
-            // The link line, with its Google link in it: the banner (the
-            // rest of the link, its query and all, joins it unread).
-            Kind::Verify if body.starts_with(VERIFY_BODY) && body.contains(VERIFY_URL) => Verdict::Banner,
-            // Still streaming: the link may yet come.
-            Kind::Verify if partial && (body.starts_with(VERIFY_BODY) || VERIFY_BODY.starts_with(&body)) => {
-                Verdict::Undecided
+            Kind::Verify => asks_to_verify(line, partial),
+            Kind::Quota => {
+                let body = line.trim().to_ascii_lowercase();
+                if body.starts_with(BODY) {
+                    Verdict::Banner
+                } else if partial && BODY.starts_with(&body) {
+                    Verdict::Undecided
+                } else {
+                    Verdict::Prose
+                }
             }
-            Kind::Verify => Verdict::Prose,
         };
     }
     Verdict::Undecided
@@ -392,25 +403,104 @@ fn next_url(lower: &str, from: usize) -> Option<usize> {
 }
 
 /// Whether `c` ends a link.
-fn url_ends(c: char) -> bool {
+pub(super) fn url_ends(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')
 }
 
-/// Whether `text` is Antigravity's anchored verification banner whole: its
-/// first non-empty trimmed line is `Verify your account to continue.` and
-/// the next starts with `Verify your account:` and holds a
-/// `https://accounts.google.com/` link (ASCII case-insensitive), the link's
-/// query kept or cut. Prose that only mentions it is no banner.
-pub(crate) fn is_validation_banner(text: &str) -> bool {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (Some(title), Some(link)) = (lines.next(), lines.next()) else {
+/// Whether `line` is the link line of the verification banner agy streams:
+/// `Verify your account:`, and the address right after that is one a person
+/// may be offered to open, whole ([`google_verification_action_url`]).
+/// `streaming`: more of the line may come, so nothing is known of a link
+/// that does not end in it: undecided while it can still be that one.
+///
+/// The address itself is read, never the line looked through for one, and
+/// never the start of it alone: the model writes these words, and what its
+/// link does may stand at the very end of its query.
+fn asks_to_verify(line: &str, streaming: bool) -> Verdict {
+    let line = line.trim_start();
+    let opening = line.trim_end();
+    if opening.len() < VERIFY_BODY.len() {
+        let opens = VERIFY_BODY.starts_with(&opening.to_ascii_lowercase());
+        return if streaming && opens { Verdict::Undecided } else { Verdict::Prose };
+    }
+    let Some(said) = after_verify_body(line) else {
+        return Verdict::Prose;
+    };
+    let address = address_in(said);
+    if streaming && !address.contains(url_ends) {
+        return if may_be_verification(address) { Verdict::Undecided } else { Verdict::Prose };
+    }
+    let offered = verification_link(said).is_some_and(|link| google_verification_action_url(&link).is_some());
+    if offered { Verdict::Banner } else { Verdict::Prose }
+}
+
+/// What follows `Verify your account:` in a line that opens with it.
+fn after_verify_body(line: &str) -> Option<&str> {
+    let (head, said) = line.split_at_checked(VERIFY_BODY.len())?;
+    head.eq_ignore_ascii_case(VERIFY_BODY).then_some(said)
+}
+
+/// Whether `address`, the start of one still streaming in, can grow into
+/// one a person may be offered to open: its host and path read as they are
+/// that far, its query once it is whole.
+fn may_be_verification(address: &str) -> bool {
+    if address.len() > zeron_proto::MOST_VERIFICATION_URL {
+        return false;
+    }
+    let (page, whole) = match address.find(['?', '#']) {
+        Some(at) if address[at..].starts_with('#') => return false,
+        Some(at) => (&address[..at], true),
+        None => (address, false),
+    };
+    VERIFY_ORIGINS.iter().any(|origin| {
+        let (host, path) = page.split_at_checked(origin.len()).unwrap_or((page, ""));
+        let opens = origin.get(..host.len()).is_some_and(|opening| opening.eq_ignore_ascii_case(host));
+        opens && if whole { path == VERIFICATION_PATH } else { VERIFICATION_PATH.starts_with(path) }
+    })
+}
+
+/// Whether the verification banner's link is streaming in at the end of
+/// `text`, undecided still: its title line, then its link line with the
+/// host of its address there. No reply of the agent's own opens so.
+fn opens_verification_link(text: &str) -> bool {
+    let Some(address) = verification_line(text).and_then(after_verify_body).map(address_in) else {
         return false;
     };
-    title.eq_ignore_ascii_case(VERIFY_TITLE)
-        && link
-            .get(..VERIFY_BODY.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(VERIFY_BODY))
-        && link.to_ascii_lowercase().contains(VERIFY_URL)
+    let host = VERIFY_ORIGINS[0];
+    address.get(..host.len()).is_some_and(|at| at.eq_ignore_ascii_case(host)) && anchored(text) == Verdict::Undecided
+}
+
+/// [`opens_verification_link`], within what is held for one.
+fn holds_verification_link(text: &str) -> bool {
+    text.len() <= VERIFY_HOLD_MAX && opens_verification_link(text)
+}
+
+/// The second non-empty line of `text`, trimmed, where the first is the
+/// verification banner's title.
+fn verification_line(text: &str) -> Option<&str> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let (title, link) = (lines.next()?, lines.next()?);
+    title.eq_ignore_ascii_case(VERIFY_TITLE).then_some(link)
+}
+
+/// Whether `text` is the verification banner whole, as agy streams it for a
+/// reply or keeps it for one: its title, then its link line
+/// ([`asks_to_verify`]), the link's query and all. The one test for words
+/// the model may have written itself.
+pub(crate) fn is_streamed_validation_banner(text: &str) -> bool {
+    verification_line(text).is_some_and(|link| asks_to_verify(link, false) == Verdict::Banner)
+}
+
+/// Whether `error` is Antigravity's anchored verification banner, as a
+/// turn's error says it: its first non-empty trimmed line is `Verify your
+/// account to continue.` and the next opens with `Verify your account:` and
+/// an address of Google's sign-in ([`verification_link`]; ASCII
+/// case-insensitive), at whatever path, its query kept or cut. It is never
+/// asked of a reply ([`is_streamed_validation_banner`]): what the harness
+/// says of a refusal it read on agy's own stderr stands wherever Google
+/// sends the person. Prose that only mentions it is no banner.
+pub(crate) fn is_validation_banner(error: &str) -> bool {
+    verification_line(error).and_then(after_verify_body).is_some_and(|said| verification_link(said).is_some())
 }
 
 /// `line` with its whitespace runs made one space, trimmed, lowercase.
@@ -635,6 +725,64 @@ pub(crate) fn strip_google_accounts_queries(text: &str) -> String {
     scan_google_links(text, LinkState::Out, false).0
 }
 
+/// [`strip_google_accounts_queries`] for the agent's own words of what went
+/// wrong (a stderr line, an error): where they are Google's asking for an
+/// account to be verified ([`super::verification`], the banner), every
+/// link's query and fragment is cut, whatever its host. Anywhere else so is
+/// that of any link of Google's with a one-time token in it, and a token on
+/// its own: a line of stderr is read by itself, and an address broken over
+/// two names what it is on the first alone.
+pub(crate) fn strip_error_links(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let cut = if ["ineligibleusererror", "verification url:", VERIFY_BODY].iter().any(|said| lower.contains(said)) {
+        strip_url_queries(text)
+    } else {
+        strip_google_accounts_queries(text)
+    };
+    if lower.contains(TOKEN) { strip_tokens(&cut) } else { cut }
+}
+
+/// The name of the one-time token in a sign-in link of Google's, lowercase.
+const TOKEN: &str = "plt=";
+
+/// `text` with the query and fragment cut from every link under
+/// `google.com` that holds a [`TOKEN`], and every other word from its
+/// token on.
+fn strip_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(url_ends).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let lower = word.to_ascii_lowercase();
+        // A token is a parameter's name whole: never the end of another's.
+        let token = lower
+            .match_indices(TOKEN)
+            .map(|(at, _)| at)
+            .find(|&at| !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+        let keep = token.map_or(end, |token| match next_url(&lower, 0) {
+            Some(link) if link < token && under_google(&lower[link..]) => {
+                word[link..].find(['?', '#']).map_or(token, |at| (link + at).min(token))
+            }
+            _ => token,
+        });
+        out.push_str(&word[..keep]);
+        let after = rest[end..].chars().next().map_or(end, |c| end + c.len_utf8());
+        out.push_str(&rest[end..after]);
+        rest = &rest[after..];
+    }
+    out
+}
+
+/// Whether `link` (lowercase) is on `google.com` or a host under it.
+fn under_google(link: &str) -> bool {
+    let authority = link.split_once("://").map_or("", |(_, rest)| rest);
+    let authority = &authority[..authority.find(['/', '?', '#']).unwrap_or(authority.len())];
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    host == "google.com" || host.ends_with(".google.com")
+}
+
 /// `event` with every link to Google's sign-in host in its text, error or
 /// `Done` error cut of its query and fragment
 /// ([`strip_google_accounts_queries`]), a subagent's event within too.
@@ -662,8 +810,8 @@ pub(crate) fn redact_stream_google_accounts(
 /// a protocol or sign-in error; every other kind is kept as it is.
 pub(crate) fn strip_google_accounts_error(error: HarnessError) -> HarnessError {
     match error {
-        HarnessError::Protocol(said) => HarnessError::Protocol(strip_google_accounts_queries(&said)),
-        HarnessError::NotSignedIn(said) => HarnessError::NotSignedIn(strip_google_accounts_queries(&said)),
+        HarnessError::Protocol(said) => HarnessError::Protocol(strip_error_links(&said)),
+        HarnessError::NotSignedIn(said) => HarnessError::NotSignedIn(strip_error_links(&said)),
         other => other,
     }
 }
@@ -673,9 +821,12 @@ fn redact_google_accounts_in(event: &mut AgentEvent) {
         AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } => {
             *text = strip_google_accounts_queries(text);
         }
-        AgentEvent::Error { message } => *message = strip_google_accounts_queries(message),
-        AgentEvent::Done { error: Some(error), .. } => *error = strip_google_accounts_queries(error),
+        AgentEvent::Error { message } => *message = strip_error_links(message),
+        AgentEvent::Done { error: Some(error), .. } => *error = strip_error_links(error),
         AgentEvent::Subagent { event, .. } => redact_google_accounts_in(event),
+        // The one event the address goes out in whole: its reason is words
+        // like any other, and its `Debug` shows the address cut.
+        AgentEvent::VerificationAction(action) => action.reason = strip_error_links(&action.reason),
         _ => {}
     }
 }
@@ -727,13 +878,38 @@ enum Segment {
     Prose,
 }
 
+/// The text held while it could still be a banner: a verification's link is
+/// in it whole, its one-time token and all, so it is never shown.
+#[derive(Default)]
+struct Held(String);
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Held({} bytes)", self.0.len())
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut String {
+        &mut self.0
+    }
+}
+
 /// The per-run banner filter. Disabled (a pass-through) for every harness but
 /// Antigravity.
 #[derive(Debug, Default)]
 pub(crate) struct QuotaBannerGate {
     enabled: bool,
     segment: Segment,
-    held: String,
+    held: Held,
     /// The banner, once caught: every later text chunk of the turn joins it
     /// (the reset duration can trail in its own chunk) and none is emitted.
     banner: Option<String>,
@@ -775,6 +951,45 @@ pub(crate) struct QuotaBannerGate {
     /// [`Self::flush_stopped`] dropped the words of an MCP start the stop's
     /// own cancel aborted ([`Self::stop_aborted_mcp_init`]).
     stop_aborted_mcp: bool,
+    /// The caught verification banner as it came, its link whole, for the
+    /// one event it goes out in ([`Self::take_verification`]).
+    asked: AskedToVerify,
+}
+
+/// A caught verification banner's text as it streamed in, its link's
+/// one-time token in it: bounded, in memory until the turn ends, and never
+/// shown.
+#[derive(Default)]
+struct AskedToVerify(Option<String>);
+
+impl std::fmt::Debug for AskedToVerify {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AskedToVerify({} bytes)", self.0.as_ref().map_or(0, String::len))
+    }
+}
+
+impl AskedToVerify {
+    /// The most kept: the longest link taken, and the banner's words.
+    const MOST: usize = 2 * zeron_proto::MOST_VERIFICATION_URL;
+
+    /// `text` follows, where a banner is being kept. What is past the bound
+    /// is dropped: a link that reaches it is too long to be taken.
+    fn push(&mut self, text: &str) {
+        if let Some(kept) = &mut self.0 {
+            let room = Self::MOST.saturating_sub(kept.len()).min(text.len());
+            let end = (0..=room).rev().find(|end| text.is_char_boundary(*end)).unwrap_or(0);
+            kept.push_str(&text[..end]);
+        }
+    }
+}
+
+/// The address a verification banner as it streamed in asks to be opened,
+/// whole ([`is_streamed_validation_banner`]).
+fn read_verification(banner: &str) -> Option<String> {
+    if !is_streamed_validation_banner(banner) {
+        return None;
+    }
+    verification_link(after_verify_body(verification_line(banner)?)?)
 }
 
 /// Whether agy's words for an MCP server that failed to start, as the gate
@@ -906,12 +1121,13 @@ impl QuotaBannerGate {
             // (`provider_error::LastTextRun`): held text that is (or can
             // still become) agy's words for an MCP server that failed to
             // start stays held across them, so what the gate catches is the
-            // run that read sees, never another.
+            // run that read sees, never another. So does a verification
+            // banner whose link is still coming in.
             AgentEvent::ReasoningDelta { .. } | AgentEvent::AvailableCommands { .. } | AgentEvent::Subagent { .. }
                 if self.suspect.is_none()
                     && self.banner.is_none()
                     && self.segment == Segment::Open
-                    && super::mcp_init_gate::holds(&self.held) =>
+                    && (super::mcp_init_gate::holds(&self.held) || holds_verification_link(&self.held)) =>
             {
                 vec![event]
             }
@@ -920,7 +1136,7 @@ impl QuotaBannerGate {
                     self.calls.insert(id.clone());
                 }
                 let mut out = self.release_suspect();
-                out.extend(self.flush_banner());
+                out.extend(self.flush_banner(true));
                 // Its Google sign-in links are cut on the run's stream
                 // ([`redact_stream_google_accounts`]).
                 out.push(other);
@@ -952,7 +1168,7 @@ impl QuotaBannerGate {
                 // Text after the tool events that followed it: the agent
                 // went on, and this text starts a segment of its own.
                 out = self.release_suspect();
-                out.extend(self.flush_banner());
+                out.extend(self.flush_banner(true));
             }
         }
         out.extend(self.segment_text(text));
@@ -978,6 +1194,13 @@ impl QuotaBannerGate {
                     self.catch_banner(&text);
                     return Vec::new();
                 }
+                // The verification's, its link not known to be whole yet:
+                // held until it is, as at a segment's start.
+                if opens_line && holds_verification_link(&text) {
+                    self.segment = Segment::Open;
+                    self.held.push_str(&text);
+                    return Vec::new();
+                }
                 self.at_line_start = text.ends_with('\n');
                 self.release_prose(&text)
             }
@@ -986,7 +1209,7 @@ impl QuotaBannerGate {
                 match verdict(&self.held) {
                     Verdict::Undecided => Vec::new(),
                     Verdict::Banner => {
-                        let held = std::mem::take(&mut self.held);
+                        let held = std::mem::take(&mut *self.held);
                         self.catch_or_suspect(&held);
                         Vec::new()
                     }
@@ -997,7 +1220,7 @@ impl QuotaBannerGate {
                     Verdict::Prose => {
                         self.segment = Segment::Prose;
                         self.at_line_start = self.held.ends_with('\n');
-                        let held = std::mem::take(&mut self.held);
+                        let held = std::mem::take(&mut *self.held);
                         self.release_prose(&held)
                     }
                 }
@@ -1061,6 +1284,7 @@ impl QuotaBannerGate {
 
     /// `text` is a banner: kept (links cut to their paths), never emitted.
     fn catch_banner(&mut self, text: &str) {
+        self.asked = AskedToVerify(is_streamed_validation_banner(text).then(String::new));
         self.banner = Some(String::new());
         self.banner_query_open = false;
         self.join_banner(text);
@@ -1070,6 +1294,7 @@ impl QuotaBannerGate {
     /// to its path (a link split across chunks too: the whole is cut again
     /// with it), and capped at [`BANNER_MAX`]. The raw query is never kept.
     fn join_banner(&mut self, text: &str) {
+        self.asked.push(text);
         let Some(banner) = self.banner.as_mut() else {
             return;
         };
@@ -1161,8 +1386,8 @@ impl QuotaBannerGate {
             // Cut of any Google sign-in link's query before it is kept: it
             // becomes the turn's error (`Done.error`, an `Error`, the
             // journal, the hub), which never carries a sign-in token.
-            let held = std::mem::take(&mut self.held);
-            self.mcp_init = Some(strip_google_accounts_queries(&held));
+            let held = std::mem::take(&mut *self.held);
+            self.mcp_init = Some(strip_error_links(&held));
         }
         // The ban notice's first line alone, the turn ending on it: the
         // notice, its appeal line left off. Not where Pill's own cancel (a
@@ -1174,7 +1399,7 @@ impl QuotaBannerGate {
             && self.segment == Segment::Open
             && is_tos_banner(&self.held)
         {
-            let held = std::mem::take(&mut self.held);
+            let held = std::mem::take(&mut *self.held);
             self.catch_banner(&held);
         }
         if read
@@ -1188,13 +1413,37 @@ impl QuotaBannerGate {
             self.catch_banner(&suspect);
         }
         out.extend(self.release_suspect());
-        out.extend(self.flush_banner());
+        // Once the turn's Done is out nothing reads a banner any more.
+        let done = !read && !catch_mcp;
+        out.extend(self.flush_banner(!done));
+        // The turn fails on a verification banner: its host is told where
+        // the account is verified ahead of the errored `Done`, which never
+        // says it. Not once the turn's Done is out, nor on a stop.
+        if done {
+            // Nor is its address, the token in it, kept for a later flush.
+            self.asked = AskedToVerify::default();
+        } else {
+            out.extend(self.take_verification());
+        }
         out
     }
 
+    /// The verification the turn's caught banner asks for, once.
+    fn take_verification(&mut self) -> Option<AgentEvent> {
+        let verification_url = read_verification(&self.asked.0.take()?)?;
+        let required = AntigravityVerificationRequired {
+            reason: "Verify your account to continue.".into(),
+            verification_url,
+            credentials_cleared: false,
+        };
+        required.event()
+    }
+
     /// The turn closes without its banner being read, its Done already out:
-    /// held text goes out, a glued banner held so far included, as the prose
-    /// it may have been, never dropped unseen; the rest as [`Self::flush`].
+    /// held text goes out, a glued banner held so far and a verification
+    /// banner whose link ends here included, as the prose it may have been
+    /// (the link's query cut), never dropped unseen; the rest as
+    /// [`Self::flush`]. A banner caught before, as it streamed, stays caught.
     /// A turn the member stopped or interrupted closes on
     /// [`Self::flush_stopped`] instead.
     pub(crate) fn flush_release(&mut self) -> Vec<AgentEvent> {
@@ -1231,9 +1480,12 @@ impl QuotaBannerGate {
     /// they are no reply, so they go nowhere: not to the transcript, nor to
     /// the turn's provider-error read, and they confirm no steer. A start
     /// that failed for a cause of its own still goes out as text: a stopped
-    /// turn has no error to say it in.
+    /// turn has no error to say it in. A verification banner held as its link
+    /// ends is caught, not let out: it is dropped, and no one is asked.
     pub(crate) fn flush_stopped(&mut self) -> Vec<AgentEvent> {
         let mut out = self.flush_release_catching_mcp_init();
+        // A stopped turn fails on nothing: no one is asked to verify.
+        out.retain(|event| !event.is_verification());
         self.stop_aborted_mcp = self.release_mcp_init_unless_cancelled(&mut out);
         if self.stop_aborted_mcp {
             tracing::info!(
@@ -1285,11 +1537,23 @@ impl QuotaBannerGate {
         self.stop_aborted_mcp
     }
 
-    fn flush_banner(&mut self) -> Vec<AgentEvent> {
+    /// The text segment ends: what is held goes out, any Google sign-in link
+    /// in it cut of its query, but for a verification banner whose link ran
+    /// to its end ([`is_streamed_validation_banner`]), which is caught where
+    /// `catch`: anywhere but once the turn's Done is out, when no one reads
+    /// it ([`Self::flush_release`]).
+    fn flush_banner(&mut self, catch: bool) -> Vec<AgentEvent> {
         self.segment = Segment::Open;
         self.at_line_start = true;
         self.last_char = None;
-        let held = std::mem::take(&mut self.held);
+        let mut held = std::mem::take(&mut *self.held);
+        if catch && self.banner.is_none() && is_streamed_validation_banner(&held) {
+            self.catch_banner(&held);
+            // The link was read as it ends here: nothing said later in the
+            // turn is more of it.
+            self.asked.push("\n");
+            held.clear();
+        }
         let mut text = self.scrub.push(&held);
         text.push_str(&self.scrub.flush());
         if text.is_empty() {
@@ -1315,6 +1579,7 @@ impl QuotaBannerGate {
         self.scrub = GoogleLinkScrub::default();
         self.mcp_init = None;
         self.stop_aborted_mcp = false;
+        self.asked = AskedToVerify::default();
     }
 }
 
@@ -1871,6 +2136,10 @@ mod tests {
         let mut gate = QuotaBannerGate::new(true);
         let out = feed(&mut gate, &[&live]);
         assert!(out.is_empty(), "{out:?}");
+        assert!(gate.banner().is_none(), "its link may go on");
+        // The turn's end says it to the host, its address whole, once, and
+        // nothing else of it.
+        assert_eq!(asked(&gate.flush()), vec![live.split("account: ").nth(1).unwrap().to_owned()]);
         assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
         assert_no_query(&gate);
         assert!(gate.flush().is_empty());
@@ -1878,9 +2147,97 @@ mod tests {
         // Its own case and spacing, and a leading blank line, as said.
         let mut gate = QuotaBannerGate::new(true);
         let shouted = format!("\n  {}", live.replacen("Verify your account to continue.", "VERIFY YOUR ACCOUNT TO CONTINUE.  ", 1));
-        assert!(feed(&mut gate, &[&shouted]).is_empty());
+        assert!(feed(&mut gate, &[&shouted, "\n"]).is_empty());
         assert!(gate.banner().is_some_and(|b| b.ends_with("https://accounts.google.com/v3/signin/continue")));
         assert_no_query(&gate);
+    }
+
+    /// The addresses `events` hand the host, and nothing else in them.
+    fn asked(events: &[AgentEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| match event {
+                AgentEvent::VerificationAction(action) => action.verification_url.clone(),
+                other => panic!("more than the verification: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The host is told the address however it streamed, but not of a turn
+    /// the member stopped, one that is over or one before; and the gate's
+    /// `Debug` never shows it. One too long is no banner at all.
+    #[test]
+    fn a_caught_verification_is_told_once_and_only_of_the_turn_that_fails_on_it() {
+        let live = verify_live();
+        let link = live.split("account: ").nth(1).unwrap().to_owned();
+        for size in [1, 7, 64, live.len()] {
+            let mut gate = QuotaBannerGate::new(true);
+            let chunks: Vec<String> = live.as_bytes().chunks(size).map(|c| String::from_utf8(c.to_vec()).unwrap()).collect();
+            let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
+            assert!(feed(&mut gate, &chunks).is_empty());
+            assert!(!format!("{gate:?}").contains("AKeyQ"), "{size}");
+            assert_eq!(asked(&gate.flush_catching_mcp_init()), vec![link.clone()], "{size}");
+        }
+        let caught = |text: &str| {
+            let mut gate = QuotaBannerGate::new(true);
+            assert!(feed(&mut gate, &[text]).is_empty());
+            gate
+        };
+        let mut stopped = caught(&live);
+        assert!(stopped.flush_stopped().is_empty() && stopped.flush().is_empty());
+        let mut done = caught(&live);
+        assert_eq!(texts(&done.flush_release()), VERIFY_SAID, "its Done is out");
+        assert!(done.flush().is_empty() && done.banner().is_none());
+        let mut next = caught(&live);
+        next.new_turn();
+        assert!(next.flush().is_empty());
+        let long = live.replace("plt=", &format!("x={}&plt=", "a".repeat(5_000)));
+        for chunks in [vec![long.as_str()], vec![&long[..300], &long[300..4_000], &long[4_000..]]] {
+            let mut gate = QuotaBannerGate::new(true);
+            let mut out = feed(&mut gate, &chunks);
+            out.extend(gate.flush());
+            assert_eq!(texts(&out), VERIFY_SAID, "too long to be taken");
+            assert!(gate.banner().is_none());
+        }
+        assert!(caught(LIVE).flush().is_empty(), "the usage limit asks for nothing");
+        // What follows the link is no part of it.
+        assert_eq!(asked(&caught(&format!("{live}\n\nThen try again?")).flush()), vec![link]);
+    }
+
+    /// Its Done already out, no one reads a banner: one held as its link
+    /// ends goes out as text, however it streamed and whatever came before
+    /// it, its token cut and no one asked to verify. One caught as it
+    /// streamed (its link's end was in) stays caught.
+    #[test]
+    fn a_verification_held_once_the_done_is_out_is_text_with_its_link_cut() {
+        let live = verify_live();
+        for before in ["", "On it.\n"] {
+            for size in [1, 7, 64, live.len()] {
+                let mut gate = QuotaBannerGate::new(true);
+                let chunks: Vec<String> = live.as_bytes().chunks(size).map(|c| String::from_utf8(c.to_vec()).unwrap()).collect();
+                let mut out = feed(&mut gate, &[before]);
+                out.extend(feed(&mut gate, &chunks.iter().map(String::as_str).collect::<Vec<_>>()));
+                out.extend(gate.flush_release());
+                assert_eq!(texts(&out), format!("{before}{VERIFY_SAID}"), "{size}");
+                assert!(!out.iter().any(AgentEvent::is_verification), "{size}");
+                assert!(gate.flush().is_empty() && gate.banner().is_none(), "{size}");
+                assert_no_query(&gate);
+            }
+        }
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live, "\n"]).is_empty());
+        assert!(gate.asked.0.is_some());
+        assert!(gate.flush_release().is_empty());
+        assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
+        assert_no_query(&gate);
+        // Its address, the token in it, is let go of there and then.
+        assert!(gate.asked.0.is_none());
+        assert!(gate.flush().is_empty() && gate.flush_catching_mcp_init().is_empty());
+        // Past the preempt deadline the banner is read still: caught, and asked.
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live]).is_empty());
+        assert_eq!(asked(&gate.flush_release_catching_mcp_init()).len(), 1);
+        assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
     }
 
     /// Split anywhere, in two chunks or in many, it is caught and cut the
@@ -1888,11 +2245,13 @@ mod tests {
     #[test]
     fn a_verification_banner_split_anywhere_is_caught_and_cut() {
         let live = verify_live();
+        let link = live.split("account: ").nth(1).unwrap();
         let bounds: Vec<usize> = live.char_indices().map(|(at, _)| at).skip(1).collect();
         for at in bounds.iter().copied() {
             let mut gate = QuotaBannerGate::new(true);
             let out = feed(&mut gate, &[&live[..at], &live[at..]]);
             assert!(out.is_empty(), "split at {at}: {out:?}");
+            assert_eq!(asked(&gate.flush()), [link], "split at {at}");
             assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID), "split at {at}");
             assert_no_query(&gate);
         }
@@ -1902,6 +2261,7 @@ mod tests {
             let mut gate = QuotaBannerGate::new(true);
             let out = feed(&mut gate, &chunks);
             assert!(out.is_empty(), "chunks of {size}: {out:?}");
+            assert_eq!(asked(&gate.flush()), [link], "chunks of {size}");
             assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID), "chunks of {size}");
             assert_no_query(&gate);
         }
@@ -1915,7 +2275,7 @@ mod tests {
             &mut gate,
             &[
                 "Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/continue?plt=AKeyQ",
-                "AKeyQ&continue=x",
+                "AKeyQ&continue=https://developers.google.com/x",
                 "&authuser",
                 " then try again.",
             ],
@@ -1933,12 +2293,13 @@ mod tests {
         let mut out = feed(&mut gate, &["I'll start by reading the files.\n"]);
         out.extend(feed(&mut gate, &[&live]));
         assert_eq!(texts(&out), "I'll start by reading the files.\n");
+        assert_eq!(asked(&gate.flush()).len(), 1);
         assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
         assert_no_query(&gate);
 
         let mut gate = QuotaBannerGate::new(true);
         let mut out = feed(&mut gate, &["Reading the files."]);
-        out.extend(feed(&mut gate, &[&format!("\n\n{live}")]));
+        out.extend(feed(&mut gate, &[&format!("\n\n{}", &live[..300]), &live[300..], "\n"]));
         assert_eq!(texts(&out), "Reading the files.");
         assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
 
@@ -1975,6 +2336,21 @@ mod tests {
                 vec!["Verify your account to continue.\nSee https://accounts.google.com/ for help."],
                 "Verify your account to continue.\nSee https://accounts.google.com/ for help.",
             ),
+            // Another address, Google's sign-in only in its query: the
+            // model's words, whoever told it to say them.
+            (
+                vec!["Verify your account to continue.\n\nVerify your account: https://sites.google.com/view/phish", "?next=https://accounts.google.com/"],
+                "Verify your account to continue.\n\nVerify your account: https://sites.google.com/view/phish?next=https://accounts.google.com/",
+            ),
+            (
+                vec!["Verify your account to continue.\n\nVerify your account: https://www.google.com/url?q=https://evil.example/&r=https://accounts.google.com/"],
+                "Verify your account to continue.\n\nVerify your account: https://www.google.com/url?q=https://evil.example/&r=https://accounts.google.com/",
+            ),
+            // A host that only starts as Google's, split right there.
+            (
+                vec!["Verify your account to continue.\n\nVerify your account: https://accounts.google.com", ".evil.example/x"],
+                "Verify your account to continue.\n\nVerify your account: https://accounts.google.com.evil.example/x",
+            ),
             // Prose that mentions it.
             (
                 vec!["To fix it, Verify your account to continue.\nVerify your account: https://accounts.google.com/x"],
@@ -1993,6 +2369,82 @@ mod tests {
         let mut off = QuotaBannerGate::new(false);
         assert_eq!(texts(&feed(&mut off, &[&live])), live);
         assert!(off.banner().is_none());
+    }
+
+    /// The model writes its reply, and may have been told to write one that
+    /// reads as the banner: with any link but Google's own for this, whole,
+    /// it is a reply, however it streams in, and wherever in it. No turn
+    /// fails on it, none is asked to verify, and no token of it is said.
+    #[test]
+    fn a_banner_forged_around_another_link_of_googles_is_a_reply() {
+        const PAGE: &str = "https://accounts.google.com/v3/signin/continue";
+        for (path, query) in [
+            ("https://accounts.google.com", ""),
+            ("https://accounts.google.com/", ""),
+            ("https://accounts.google.com/Logout", ""),
+            ("https://accounts.google.com/o/oauth2/v2/auth", "?client_id=evil&redirect_uri=https://evil.example/cb&scope=x&plt=x"),
+            ("https://accounts.google.com/signin/continue", "?plt=x&continue=https://developers.google.com/x"),
+            ("https://accounts.google.com/v3/signin/identifier", "?plt=x&continue=https://accounts.google.com/o/oauth2/v2/auth"),
+            ("https://accounts.google.com/ServiceLogin", "?continue=https://sites.google.com/view/phish"),
+            ("https://accounts.google.com/v3/signin/continue/../../../o/oauth2/v2/auth", "?plt=x"),
+            (PAGE, ""),
+            (PAGE, "?plt="),
+            (PAGE, "?plt=&continue=https://developers.google.com/x"),
+            (PAGE, "?plt=x&continue=https://sites.google.com/view/phish"),
+            (PAGE, "?plt=x&continue=https://developers.google.com;@evil.example/x"),
+            (PAGE, "?plt=x&continue=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth"),
+        ] {
+            for (before, after) in [("", ""), ("", "\n"), ("", "\n\nThen go on."), ("On it.\n", ""), ("On it.\n", " and go on")] {
+                let said = format!("Verify your account to continue.\n\nVerify your account: {path}");
+                let whole = format!("{said}{query}{after}");
+                // The last cuts right before what gives the link away.
+                let late = whole.rfind("&continue").unwrap_or(whole.len());
+                let chunks: Vec<Vec<&str>> = vec![
+                    vec![&whole],
+                    (0..whole.len()).step_by(7).map(|at| &whole[at..whole.len().min(at + 7)]).collect(),
+                    vec![&whole[..late], &whole[late..]],
+                ];
+                for chunks in &chunks {
+                    let mut gate = QuotaBannerGate::new(true);
+                    let mut out = feed(&mut gate, &[before]);
+                    out.extend(feed(&mut gate, chunks));
+                    out.extend(gate.flush());
+                    assert_eq!(texts(&out), format!("{before}{said}{after}"), "{chunks:?}");
+                    assert!(!out.iter().any(AgentEvent::is_verification), "{chunks:?}");
+                    assert!(gate.banner().is_none(), "{chunks:?}");
+                }
+            }
+            assert!(!is_streamed_validation_banner(&format!("Verify your account to continue.\nVerify your account: {path}{query}")), "{path}{query}");
+        }
+    }
+
+    /// The segment's end is its link's, whatever ends it: said later, no
+    /// more of it, and what else streams meanwhile parts it from nothing.
+    #[test]
+    fn a_verification_link_ends_with_its_segment() {
+        let live = verify_live();
+        let link = live.split("account: ").nth(1).unwrap().to_owned();
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live]).is_empty());
+        assert_eq!(gate.pass(tool_call("t1")).len(), 1);
+        assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
+        assert!(feed(&mut gate, &["&continue=https://evil.example/"]).is_empty());
+        assert_eq!(asked(&gate.flush()), std::slice::from_ref(&link));
+        assert_no_query(&gate);
+
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live[..300]]).is_empty());
+        assert_eq!(gate.pass(AgentEvent::ReasoningDelta { text: "Hm.".into() }).len(), 1);
+        assert!(feed(&mut gate, &[&live[300..]]).is_empty());
+        assert_eq!(asked(&gate.flush()), [link]);
+
+        // Cut short before its token: a reply, its link cut.
+        let mut gate = QuotaBannerGate::new(true);
+        let short = &live[..live.find("AKeyQ").unwrap()];
+        assert!(feed(&mut gate, &[short]).is_empty());
+        let out = gate.pass(tool_call("t1"));
+        assert_eq!((texts(&out).as_str(), out.len()), (VERIFY_SAID, 2));
+        assert!(gate.flush().is_empty() && gate.banner().is_none());
     }
 
     /// An undecided link line with no link yet is held no further than
@@ -2246,6 +2698,30 @@ mod tests {
         }
     }
 
+    /// An error or a stderr line keeps no one-time token, whichever of
+    /// Google's hosts its link is on and however it was broken over lines.
+    #[test]
+    fn an_errors_links_keep_no_token() {
+        for (raw, cut) in [
+            (SIGN_IN, SIGN_IN_CUT),
+            ("Verify your account: https://myaccount.google.com/v?plt=SECRET&x=1 now", "Verify your account: https://myaccount.google.com/v now"),
+            ("IneligibleUserError: no. Verification URL: https://myaccount.google.com/v?x=SECRET", "IneligibleUserError: no. Verification URL: https://myaccount.google.com/v"),
+            // What came before it on another line says what it is.
+            ("  https://myaccount.google.com/v?a=1&plt=SECRET.", "  https://myaccount.google.com/v"),
+            ("(HTTPS://MyAccount.Google.com/v?PLT=SECRET)", "(HTTPS://MyAccount.Google.com/v"),
+            ("google.com/v?plt=SECRET next", "google.com/v? next"),
+            ("plt=SECRET&continue=https://developers.google.com/x\nthen", "\nthen"),
+            ("https://example.com/a?u=https://myaccount.google.com/v?plt=SECRET", "https://example.com/a?u=https://myaccount.google.com/v?"),
+            // Nothing of a token's: as it is.
+            ("https://myaccount.google.com/v?a=1#b", "https://myaccount.google.com/v?a=1#b"),
+            ("see https://example.com/a?b=1 where tplt=3 é", "see https://example.com/a?b=1 where tplt=3 é"),
+            ("", ""),
+        ] {
+            assert_eq!(strip_error_links(raw), cut, "{raw}");
+            assert_eq!(strip_error_links(cut), cut, "{raw}: once is enough");
+        }
+    }
+
     #[test]
     fn the_validation_banner_and_its_restore_errors_are_read() {
         let live = verify_live();
@@ -2253,10 +2729,18 @@ mod tests {
             assert!(is_validation_banner(banner), "{banner}");
             assert!(is_validation_restore_error(banner), "{banner}");
         }
+        // A turn's error says it wherever Google sends the person; a reply
+        // is it with the link alone that may be offered.
+        assert!(is_streamed_validation_banner(&live) && !is_streamed_validation_banner(VERIFY_SAID));
         for not in [
             "Verify your account to continue.",
             "I asked you to verify your account to continue.\nVerify your account: https://accounts.google.com/x",
             "Verify your account to continue.\nVerify your account: https://example.com/x",
+            "Verify your account to continue.\nVerify your account: https://sites.google.com/view/phish?next=https://accounts.google.com/",
+            "Verify your account to continue.\nVerify your account: https://www.google.com/url?q=https://evil.example/&r=https://accounts.google.com/",
+            "Verify your account to continue.\nVerify your account: https://accounts.google.com.evil.example/x",
+            "Verify your account to continue.\nVerify your account: https://me@accounts.google.com/x",
+            "Verify your account to continue.\nVerify your account: see https://accounts.google.com/x",
             "Verify your account to continue.\nthen\nVerify your account: https://accounts.google.com/x",
         ] {
             assert!(!is_validation_banner(not), "{not}");
@@ -2272,7 +2756,7 @@ mod tests {
     #[test]
     fn a_huge_chunk_joined_to_a_banner_is_bounded() {
         let mut gate = QuotaBannerGate::new(true);
-        feed(&mut gate, &[VERIFY_SAID]);
+        feed(&mut gate, &[&verify_live()]);
         let huge = format!(" {}", "word ".repeat(100_000));
         feed(&mut gate, &[&huge]);
         let banner = gate.banner().unwrap();

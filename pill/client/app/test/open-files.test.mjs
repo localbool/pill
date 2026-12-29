@@ -103,7 +103,6 @@ test("a kept file opened with no thread is asked for with none, and the overlay 
   await T.openKeptFile("thr_1", ATT, "shot.png", false, { kind: "ask", ask: "ask_1", part: "p1" });
   assert.deepEqual(ask.opened[0].noteSink, { kind: "ask", ask: "ask_1", part: "p1", subjectName: "shot.png" });
   assert.equal(ask.opened[0].context, "ask");
-  assert.equal(ask.opened[0].backLabel, "Back to the ask");
 });
 
 test("a kept PDF is never read past its first piece: the overlay opens it at once, read by range", async () => {

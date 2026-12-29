@@ -251,7 +251,7 @@ async fn a_profile_made_again_is_never_ahead_of_the_old_ones_wipe() {
     answer(&mut on_studio, &sent, IntegrationResult::SecretsSaved { saved: vec!["VDIRSYNCER_PASSWORD".into()] }).await;
     said(other).await.unwrap();
 
-    answer(&mut on_studio, &wipe, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }).await;
+    answer(&mut on_studio, &wipe, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None }).await;
     let sent = order(&mut on_studio, "the secret, once the wipe is over").await;
     assert!(matches!(&sent.op, IntegrationOp::ProfileSecretSet { profile, .. } if profile == "home"), "{:?}", sent.op);
     answer(&mut on_studio, &sent, IntegrationResult::SecretsSaved { saved: vec!["VDIRSYNCER_PASSWORD".into()] }).await;
@@ -279,7 +279,7 @@ async fn a_copy_waits_for_the_wipe_of_either_profile() {
         *old = w.profile(integration, slug, Some("icloud"), fields.clone(), None);
         let asked = w.ask("integration.profile_import", json!({ "integration_id": "vdirsyncer", "profile_id": calendar, "source_profile_id": mail }));
         no_order(&mut on_studio, "a copy beside the wipe").await;
-        answer(&mut on_studio, &wipe, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }).await;
+        answer(&mut on_studio, &wipe, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None }).await;
         let copy = order(&mut on_studio, "the copy, once the wipe is over").await;
         assert!(matches!(&copy.op, IntegrationOp::ProfileSecretCopy { from_profile, to_profile, .. } if from_profile == "mail" && to_profile == "home"), "{integration}: {:?}", copy.op);
         answer(&mut on_studio, &copy, IntegrationResult::SecretsSaved { saved: vec!["VDIRSYNCER_PASSWORD".into()] }).await;

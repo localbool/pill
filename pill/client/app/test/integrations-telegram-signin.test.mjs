@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const api = await load("settings/integrations/api", {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__tgHub(name, args)) }); const read = async () => ({}); const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
@@ -81,7 +82,7 @@ test("an answer is never sent where this device would keep it", async () => {
 
 test("every word a sign-in can end with is said as it is, never hidden as code", async () => {
   const { plainWords } = await load("shell/refusals", {});
-  const file = (rel) => readFileSync(resolve(SRC, "../../..", rel), "utf8");
+  const file = (rel) => asEnglish(readFileSync(resolve(SRC, "../../..", rel), "utf8"));
   const driver = file("crates/node/src/integrations/telegram-auth-driver.py");
   const known = driver.slice(driver.indexOf("    known = {"), driver.indexOf("async def sign_in("));
   const ends = [...known.matchAll(/"[A-Za-z]+Error": "([^"]+)"/g), ...known.matchAll(/return "([^"]+)"/g), ...driver.matchAll(/raise Stop\("([^"]+)"\)/g)].map((m) => m[1]);

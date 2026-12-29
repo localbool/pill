@@ -206,7 +206,7 @@ first, so a hub over it never touches the budget the others share:
   a frame would spend more than the hub's share or the relay's budget, the
   stream is closed (4029) instead.
 - Every write to a hub or a device must finish within the write timeout
-  (20 s): a hub that stops reading is dropped (4014); a device that stops
+  (45 s): a hub that stops reading is dropped (4014); a device that stops
   reading loses its stream (4008).
 
 So the relay holds at most one window per stream and direction (and one
@@ -488,7 +488,7 @@ counts as `fail`.
 ### Answers
 
 The relay passes on the hub's status and only these headers (any case):
-`content-type`, `content-length` (a plain number), `content-range`,
+`content-type`, `content-length` (the first that is a plain number), `content-range`,
 `accept-ranges`, `content-language`, `content-disposition`, `cache-control`, `etag`, `last-modified`,
 `expires`, `vary`, and `location` and `set-cookie` as rewritten
 below. Everything else is dropped, `x-pill-card-auth` and
@@ -580,6 +580,21 @@ absolute path, or as a full URL on exactly the origin the card is served at
 passes: another card, hub, route or site, a path relative to the page
 (`assets/x`, `./`), a dot segment, a backslash, anything but visible ASCII.
 Of several, the first that passes is the only one kept.
+
+**Body length.** An answer to a card, download or MCP request that declares
+a `content-length` carries exactly that many bytes, or fails:
+
+- past it, the frame that crosses it is not passed on, the caller's body is
+  cut off, and the hub gets `Close` 4000 ("card body exceeded
+  content-length"; `download` or `mcp` for those);
+- short of it when the hub sends `Close` 1000, the caller's body is cut off
+  rather than ended, so a truncated answer never reads as whole. The hub is
+  sent nothing: its stream is over.
+
+A frame that comes once the caller has the whole declared length changes
+nothing for the caller. Without a `content-length` the body is whole at
+`Close` 1000, whatever its length; `HEAD`, `204`, `205` and `304` carry no
+body to count.
 
 **Cookies.** Every hub's cards share one origin, so a hub may only set
 cookies for its own card. With `base` = `/c/<hub_id>/<token>` (as in the
@@ -723,7 +738,7 @@ A hub opts in by dialing with `?downloads=1`, apart from cards
 downloads: true, .. }`). A relay sends a hub a download only if it opted
 in to downloads, and a card only if it opted in to cards; a hub that is
 not connected, or did not opt in, gets `503` (`text/plain`,
-`Retry-After: 30`).
+`Retry-After: 5`: a hub whose connection dropped is back in a second or two).
 
 ### Requests
 
@@ -773,15 +788,18 @@ the redirect setting does nothing.
 
 A download is a card stream: the same `CardOpen`, `CardHead`, `Data`,
 `Window` and `Close` frames, budget and per-hub cap, with a larger window:
-`DOWNLOAD_WINDOW`, 1 MiB (cards: `CARD_WINDOW`, 256 KiB on Cloudflare, the
-relay's `window` on the Rust relay). Either way a hub's card memory
-holds eight slow callers' full windows: Cloudflare gives 1 MiB (eight in
-its 8 MiB), and the Rust relay `min(1 MiB, card_buffer_per_hub / 8)`,
-never below its `window` (256 KiB at the default 2 MiB per-hub share,
-1 MiB from an 8 MiB share). A stream moves at most a
+`DOWNLOAD_WINDOW`, 2 MiB, at most (cards: `CARD_WINDOW`, 256 KiB on
+Cloudflare, the relay's `window` on the Rust relay). A download opens with
+a quarter of the hub's card memory that its other open downloads' windows
+leave, never below a card's window. On Cloudflare (8 MiB) one alone gets
+2 MiB, the next 1.5 MiB, then 1.125 MiB, down to 256 KiB; on the Rust relay
+512 KiB, 384 KiB, 288 KiB, down to 64 KiB at the default 2 MiB per-hub
+share (2 MiB for the first from an 8 MiB share). So the first 11 fit a
+hub's card memory in full, however slowly they are read: slow callers do
+not cut each other off. A window is set as the download opens and does not change. A stream moves at most a
 window per round trip between the relay and the hub, so a download's
-throughput is about `window / RTT`: 1 MiB at 100 ms is about 10 MiB/s, at
-20 ms about 50 MiB/s. The request head's `path` is `/d` (no filename) or `/d/<filename>`
+throughput is about `window / RTT`: 2 MiB at 100 ms is about 20 MiB/s, at
+20 ms about 100 MiB/s. The request head's `path` is `/d` (no filename) or `/d/<filename>`
 (the raw segment), disjoint from every card subpath (`/`, `/og.png`,
 `/unlock`, `/action`, `/assets/…`), so a hub tells them apart by the path
 (`CardRequestHead::is_download`, `download_filename` in
@@ -792,7 +810,8 @@ throughput is about `window / RTT`: 1 MiB at 100 ms is about 10 MiB/s, at
 ```
 
 The hub answers a `CardHead` and streams the file as `Data` frames within
-its credit, then `Close` 1000. A file of gigabytes holds no more than one
+its credit, then `Close` 1000: exactly its `content-length`, when it declares
+one ("Body length" above). A file of gigabytes holds no more than one
 window at the relay at a time: the relay grants credit back only as the
 caller reads.
 
@@ -802,12 +821,12 @@ caller reads.
 | --- | --- |
 | Largest body | `PILL_LINK_MAX_DOWNLOAD_BYTES`: 2 GiB (2,147,483,648 bytes) by default, 1 MiB to 16 GiB, on both relays. A `content-length` past it is refused before any byte (`502`, and `Close` 4029 to the hub); a body that streams past it is cut off (4029, "download body too large") |
 | Lifetime | `PILL_LINK_DOWNLOAD_LIFETIME_SECS`: 30 minutes in all by default (cards: 5), 60 s to 14,400 s (4 h), on both relays; then cut off (4008, "download lifetime") |
-| Window | credit in flight per download (throughput about `window / RTT`): Cloudflare `DOWNLOAD_WINDOW`, 1 MiB; Rust `min(1 MiB, card_buffer_per_hub / 8)`, never below `window` (256 KiB at the default 2 MiB share) |
+| Window | credit in flight per download (throughput about `window / RTT`): a quarter of the card memory the hub's other open downloads' windows leave, at most 2 MiB (`DOWNLOAD_WINDOW`), at least a card's. Alone: 2 MiB on Cloudflare, 512 KiB on Rust at the default 2 MiB share |
 | Head | within 30 s (`504`, 4008) |
-| Idle | 30 s with nothing from the hub (4008) |
+| Idle | 30 s with nothing from the hub while nothing waits for the caller (4008): a slow caller, whose unread window keeps the hub from sending, never counts against the hub |
 | Unread | 30 s with a waiting body the caller does not read (4008) |
 | Per hub | downloads count as cards: at most 64 open, never more than a quarter of the hub's stream cap; past it `503` busy |
-| Memory | the card budgets (Rust: 2 MiB per hub, 16 MiB relay-wide; Cloudflare: 8 MiB), never the tunnels'; eight slow callers' full windows fit a hub's share on either relay |
+| Memory | the card budgets (Rust: 2 MiB per hub, 16 MiB relay-wide; Cloudflare: 8 MiB), never the tunnels'; 11 slow downloads' full windows fit a hub's share on either relay |
 
 On Cloudflare a full 2 GiB download fits the hub's fair-use burst
 (`PILL_LINK_HUB_BYTES_BURST`, 2 GiB, refilled at 100 MiB/s), which still
@@ -822,11 +841,13 @@ Content-Security-Policy: sandbox; default-src 'none'; base-uri 'none'; form-acti
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 X-Robots-Tag: noindex, nofollow
-Cache-Control: private, no-store
+Cache-Control: private, no-store, no-transform
 X-Frame-Options: DENY
 ```
 
-and HSTS over HTTPS, as every route. Of the hub's head only these pass,
+and HSTS over HTTPS, as every route. `no-transform` keeps whatever stands
+between the relay and the caller (Cloudflare's edge, a proxy) from
+compressing a file, which would cost it its `content-length`. Of the hub's head only these pass,
 the first of each, values of visible ASCII, spaces and tabs only:
 
 - `content-length`: plain digits, at most the download cap (past it: the
@@ -945,7 +966,7 @@ All configurable (see the README). The defaults:
 | TCP connections | 5,500 in all; 256 per address, counted before any request (off behind a proxy that names the client) |
 | stream idle timeout | 300 s (answered pings count as activity) |
 | ping interval | 20 s (hubs dropped after 60 s of silence) |
-| write timeout | 20 s |
+| write timeout | 45 s |
 | request headers | 10 s |
 | tunnel opens | 120 a minute per address, bursts of 60 |
 | hub connections | 30 a minute per address, bursts of 10 |
@@ -954,7 +975,7 @@ All configurable (see the README). The defaults:
 | card requests | 60 a minute per address, bursts of 60 |
 | card unlocks | per card and address: locked 60 s at 5 failures, 15 min at 10, 1 h at 15, 24 h from 20; per card: a 15 min cooldown after 30 failures in 15 min |
 | card answers | head within 30 s, body idle at most 30 s, at most 64 MiB |
-| downloads | as card answers, but a larger window (1 MiB on Cloudflare; `min(1 MiB, card share / 8)` on Rust), at most `PILL_LINK_MAX_DOWNLOAD_BYTES` (2 GiB; 1 MiB to 16 GiB) and open at most `PILL_LINK_DOWNLOAD_LIFETIME_SECS` (30 min; 1 min to 4 h) |
+| downloads | as card answers, but a larger window (2 MiB at most, shared among a hub's open downloads), at most `PILL_LINK_MAX_DOWNLOAD_BYTES` (2 GiB; 1 MiB to 16 GiB) and open at most `PILL_LINK_DOWNLOAD_LIFETIME_SECS` (30 min; 1 min to 4 h) |
 | new streams | 600 a minute per address per hub, bursts of 120; ten times that per hub from every address |
 | pings | 10 at once per connection, then one a second |
 
@@ -999,7 +1020,7 @@ API**. What it changes for peers:
   device socket's send buffer (`bufferedAmount`), coalesced into one
   `Window` per half window, so a device that stops reading holds at most
   one window, and loses its stream (4008, "the device is not reading")
-  when nothing drains for the write timeout (20 s). Device frames that
+  when nothing drains for the write timeout (45 s). Device frames that
   arrive without credit, or while the hub socket has 1 MiB unsent, wait
   in the object's memory instead of being held back over TCP, which a
   Worker cannot do: at most 1 MiB per stream, and 4 MiB for everything

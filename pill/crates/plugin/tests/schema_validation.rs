@@ -1153,6 +1153,15 @@ fn a_fields_permissions_are_listed_by_level() {
 }
 
 #[test]
+fn a_fallback_redirect_address_is_a_built_ins_alone() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let own = |spec: Value| move |m: &mut Value| m["auth"]["remote_mcp_oauth"] = spec.clone();
+    let fallback = "http://localhost:51200/callback";
+    cases.refused("an owner's plugin with a fallback address", remote(), own(json!({ "registration": "byo_client", "client_id": "pill", "fallback_redirect_uri": fallback })), "/auth/remote_mcp_oauth/fallback_redirect_uri", "false");
+}
+
+#[test]
 fn require_granted_scope_is_only_for_read_only_held_by_scopes() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
@@ -1496,6 +1505,42 @@ fn a_run_folder_is_an_audited_built_in_clis_word() {
     cases.refused("a run_folder of its own making", pandoc(), |m| m["runtime"]["run_folder"] = json!("/tmp"), "/runtime/run_folder", "enum");
 }
 
+/// `runtime.remote_browser` is an audited built-in CLI's switch, never a
+/// custom plugin's, an MCP server's or a remote one's.
+#[test]
+fn a_remote_browser_is_an_audited_built_in_clis_switch() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let browser = || read_json(&pill_dir().join("plugins/integrations/agent-browser/pill-plugin.json"));
+    cases.valid("the one Pill ships", browser(), |m| assert_eq!(m["runtime"]["remote_browser"], json!(true)));
+    cases.valid("left out", browser(), |m| drop(m["runtime"].as_object_mut().unwrap().remove("remote_browser")));
+    cases.refused("a word", browser(), |m| m["runtime"]["remote_browser"] = json!("yes"), "/runtime/remote_browser", "type");
+    cases.refused("a custom plugin", template(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("a remote MCP", remote(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("given files", browser(), |m| m["runtime"]["allow_input_files"] = json!(true), "/runtime/remote_browser", "const");
+    cases.valid("given none", browser(), |m| m["runtime"]["allow_input_files"] = json!(false));
+}
+
+/// A run given files starts where they are put: `runtime.run_folder` is
+/// never beside `runtime.allow_input_files: true`, which the schema and
+/// `IntegrationManifest::check` refuse alike.
+#[test]
+fn a_run_folder_is_never_beside_input_files() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let pandoc = || read_json(&pill_dir().join("plugins/integrations/pandoc/pill-plugin.json"));
+    for word in ["thread", "thread_or_profile"] {
+        let with = |on: bool| {
+            move |m: &mut Value| {
+                m["runtime"]["run_folder"] = json!(word);
+                m["runtime"]["allow_input_files"] = json!(on);
+            }
+        };
+        cases.valid(&format!("run_folder {word}, given no files"), pandoc(), with(false));
+        cases.refused(&format!("run_folder {word} with allow_input_files"), pandoc(), with(true), "/runtime/run_folder", "false");
+    }
+}
+
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a boolean for a CLI
 /// alone, never an MCP server's either way, and `true` only where the
 /// levels it names offer `read_only` (or it names none); the schema and
@@ -1544,6 +1589,60 @@ fn read_only_stdin_is_a_clis_boolean_at_a_level_it_offers() {
     let betterleaks = read_json(&pill_dir().join("plugins/integrations/betterleaks/pill-plugin.json"));
     assert_eq!(betterleaks["runtime"]["allow_read_only_stdin"], json!(true));
     cases.valid("Betterleaks", betterleaks, |_| {});
+}
+
+/// `runtime.allow_input_files` and `runtime.blocked_input_files`
+/// (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1): a CLI's alone, the second only
+/// with the first; the schema and `IntegrationManifest::check` refuse them
+/// alike.
+#[test]
+fn input_files_are_a_clis_boolean_and_its_blocked_names() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("allow_input_files {on}"), template(), |m| m["runtime"]["allow_input_files"] = json!(on));
+        cases.refused(&format!("a remote MCP with allow_input_files {on}"), remote(), |m| m["runtime"]["allow_input_files"] = json!(on), "/runtime/allow_input_files", "false");
+        cases.refused(
+            &format!("a stdio MCP server with allow_input_files {on}"),
+            template(),
+            |m| {
+                m["runtime"]["mode"] = json!("stdio_mcp");
+                m.as_object_mut().unwrap().remove("triggers");
+                m["runtime"]["allow_input_files"] = json!(on);
+            },
+            "/runtime/allow_input_files",
+            "false",
+        );
+    }
+    cases.refused("allow_input_files as text", template(), |m| m["runtime"]["allow_input_files"] = json!("true"), "/runtime/allow_input_files", "type");
+    cases.refused(
+        "an opt-in where only read_only is offered",
+        template(),
+        |m| {
+            m["runtime"]["capability_tiers"] = json!(["read_only"]);
+            m["runtime"]["allow_input_files"] = json!(true);
+        },
+        "/runtime/capability_tiers",
+        "contains",
+    );
+    let blocking = |entries: Value| {
+        move |m: &mut Value| {
+            m["runtime"]["allow_input_files"] = json!(true);
+            m["runtime"]["blocked_input_files"] = entries.clone();
+        }
+    };
+    cases.valid("names and paths from the top", template(), blocking(json!(["cloudflare.config.ts", ".a", "with space.txt", "/package.json", "/conf/a.toml"])));
+    for bad in ["/", "a/b", "a/", "//a", "*.ts", "a?", "{a,b}", "a\\b", "c:a", "a ", "a\nb"] {
+        cases.refused(&format!("blocked_input_files {bad:?}"), template(), blocking(json!([bad])), "/runtime/blocked_input_files/0", "pattern");
+    }
+    for bad in [".", "..", "/..", "/a/../b", "~", "~a"] {
+        cases.refused(&format!("blocked_input_files {bad:?}"), template(), blocking(json!([bad])), "/runtime/blocked_input_files/0", "not");
+    }
+    cases.refused("an entry twice", template(), blocking(json!(["a", "a"])), "/runtime/blocked_input_files", "uniqueItems");
+    cases.refused("blocked_input_files with no opt-in", template(), |m| m["runtime"]["blocked_input_files"] = json!(["a"]), "/runtime", "required");
+    let cloudflare = read_json(&pill_dir().join("plugins/integrations/cloudflare/pill-plugin.json"));
+    assert_eq!(cloudflare["runtime"]["allow_input_files"], json!(true));
+    cases.valid("Cloudflare", cloudflare, |_| {});
 }
 
 /// `#20329`: `runtime.proxy_max_tier` is a level, only on a cli with a
@@ -1600,7 +1699,7 @@ fn a_proxy_max_tier_comes_only_with_an_allowlist() {
 fn the_environment_cannot_be_hijacked() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
-    for name in ["PATH", "IFS", "BASH_ENV", "ENV", "HOME", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "do_not_track"] {
+    for name in ["PATH", "PSMODULEPATH", "IFS", "BASH_ENV", "ENV", "HOME", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "do_not_track"] {
         cases.refused(&format!("an override of {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("x"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
     }
     cases.refused("a pager that runs something", template(), |m| m["runtime"]["env_overrides"]["AWS_PAGER"] = json!("less"), "/runtime/env_overrides/AWS_PAGER", "const");
@@ -2552,6 +2651,19 @@ fn buns_escape_hatches_cannot_be_set() {
     cases.refused("a variable that only starts like Bun's debugger", template(), |m| m["auth"]["secrets"][0]["env"] = json!("BUN_INSPECTOR_TOKEN"), "/auth/secrets/0/env", "not");
 }
 
+/// Where Lua loads code from, under its plain names and those of one version
+/// (`LUA_PATH_5_4`), is never set nor named by a secret.
+#[test]
+fn where_lua_loads_code_from_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for name in ["LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4"] {
+        cases.refused(&format!("an override {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("1"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+    }
+    cases.valid("a variable that only starts like Lua's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("LUA_PATHS_TOKEN"));
+}
+
 /// Platform Enabler E2 Review 1 P2-1 / M4: a JVM's escape hatches (its
 /// class path, IBM's and OpenJ9's options, the `java` macOS's stub runs and
 /// its native library path) are never set, nor named by a secret or a
@@ -2925,9 +3037,27 @@ fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
     }, at, "false");
 }
 
-/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s
-/// alone and never beside what macOS finds from the person's own `HOME`, as
-/// the schema and `IntegrationManifest::check` both read it.
+/// `itm_01MAXR18ZPA5CN0MSC5XQDS0MB`: `profiles.session_scope_env`, a `cli`'s
+/// alone, as the schema and `IntegrationManifest::check` both read it.
+#[test]
+fn a_session_scope_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let at = "/profiles/session_scope_env";
+    cases.valid("a cli that names one", template(), |m| m["profiles"]["session_scope_env"] = json!("EXAMPLE_SCOPE"));
+    cases.refused("a name that is no variable's", template(), |m| m["profiles"]["session_scope_env"] = json!("example scope"), at, "pattern");
+    cases.refused("more than a name", template(), |m| m["profiles"]["session_scope_env"] = json!({ "env": "EXAMPLE_SCOPE" }), at, "type");
+    cases.refused("a stdio MCP server", template(), |m| {
+        m["profiles"]["session_scope_env"] = json!("EXAMPLE_SCOPE");
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m.as_object_mut().unwrap().remove("triggers");
+    }, "/runtime/mode", "const");
+}
+
+/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s or
+/// a built-in's `stdio_mcp` server's and never beside what macOS finds from
+/// the person's own `HOME`, as the schema and `IntegrationManifest::check`
+/// both read it.
 #[test]
 fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
     let schema = schema();
@@ -2947,26 +3077,44 @@ fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
         m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
     });
     cases.refused("a word for it", template(), |m| m["profiles"]["isolate_home"] = json!("yes"), at, "type");
-    cases.refused("a stdio MCP server", on(), |m| {
-        m["runtime"]["mode"] = json!("stdio_mcp");
-        m.as_object_mut().unwrap().remove("triggers");
+    let server = |built_in: bool| {
+        let mut manifest = on();
+        manifest["runtime"]["mode"] = json!("stdio_mcp");
+        manifest.as_object_mut().unwrap().remove("triggers");
+        if built_in {
+            manifest["built_in"] = json!(true);
+            manifest["tier"] = json!("open_source_mcp");
+            manifest["summary"] = json!("Deploys and their status");
+        }
+        manifest
+    };
+    cases.valid("a built-in's stdio MCP server", server(true), |_| {});
+    cases.refused("a plugin's own stdio MCP server", server(false), |_| {}, at, "const");
+    cases.refused("a built-in's in a plugin's tier", server(true), |m| m["tier"] = json!("custom"), at, "const");
+    cases.refused("one that says it is not built in", server(false), |m| m["built_in"] = json!(false), at, "const");
+    cases.refused("a built-in's remote MCP server", remote(), |m| {
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Deploys and their status");
+        m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true });
     }, at, "const");
     cases.refused("a remote MCP server", remote(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }), at, "const");
-    cases.refused("a Keychain namespace", on(), |m| {
-        m["profiles"]["isolation"] = json!("keychain_namespace");
-        m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
-    }, "/profiles/isolation", "not");
-    cases.refused("a folder the machine's profiles share", on(), |m| {
-        m["profiles"]["config_dir_scope"] = json!("per_machine");
-        m["runtime"]["per_machine"] = json!(true);
-        m["runtime"]["execution_locality"] = json!("local_host_only");
-    }, "/profiles/config_dir_scope", "not");
-    cases.refused("a macOS-only tool", on(), |m| {
-        m["runtime"]["execution_locality"] = json!("macos_node_only");
-        m["runtime"]["os_support"] = json!(["macos"]);
-    }, "/runtime/execution_locality", "not");
-    cases.refused("an OS permission", on(), |m| m["permissions"]["os_permissions"] = json!(["automation"]), "/permissions/os_permissions", "maxItems");
-    cases.refused("a way in's OS permission", on(), |m| m["auth"]["os_permissions"] = json!(["contacts"]), "/auth/os_permissions", "false");
+    for (who, asks) in [("a cli", on()), ("a built-in's server", server(true))] {
+        cases.refused(&format!("{who} with a Keychain namespace"), asks.clone(), |m| {
+            m["profiles"]["isolation"] = json!("keychain_namespace");
+            m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
+        }, "/profiles/isolation", "not");
+        cases.refused(&format!("{who} in a folder the machine's profiles share"), asks.clone(), |m| {
+            m["profiles"]["config_dir_scope"] = json!("per_machine");
+            m["runtime"]["per_machine"] = json!(true);
+            m["runtime"]["execution_locality"] = json!("local_host_only");
+        }, "/profiles/config_dir_scope", "not");
+        cases.refused(&format!("{who} for macOS only"), asks.clone(), |m| {
+            m["runtime"]["execution_locality"] = json!("macos_node_only");
+            m["runtime"]["os_support"] = json!(["macos"]);
+        }, "/runtime/execution_locality", "not");
+        cases.refused(&format!("{who} with an OS permission"), asks.clone(), |m| m["permissions"]["os_permissions"] = json!(["automation"]), "/permissions/os_permissions", "maxItems");
+        cases.refused(&format!("{who} with a way in's OS permission"), asks, |m| m["auth"]["os_permissions"] = json!(["contacts"]), "/auth/os_permissions", "false");
+    }
     let ways = |asks: bool| {
         let mut manifest = on();
         let mut plain = manifest["auth"].take();

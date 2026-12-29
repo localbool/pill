@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use pill_plugin::integration::{writes_by_name, IntegrationManifest, RuntimeMode, TriggerKind, TriggerOrder, TriggerParamKind, TriggerSpec};
-use pill_proto::integrations_exec::{check_polled_tool, fill_tool_args};
+use pill_proto::integrations_exec::{check_polled_tool, fill_tool_args, ToolTextFormat};
 use pill_proto::{dedupe_id, json_path, CapabilityTier};
 use serde_json::{json, Value};
 
@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 /// often at most, and parameters it runs with.
 fn polled() -> Vec<(&'static str, &'static str, &'static str, u64, Value)> {
     vec![
-        ("linear", "issues.created", "list_issues", 60, json!({ "team": "ENG", "assignee": "me" })),
-        ("linear", "issues.updated", "list_issues", 60, json!({})),
-        ("linear", "issue.changed", "get_issue", 30, json!({ "issue": "ENG-123" })),
-        ("linear", "issue.comment_added", "list_comments", 30, json!({ "issue": "0cac8e62-5422-47a1-ac4d-cf3705e72136" })),
+        ("linear", "issues.created", "ListIssues", 60, json!({ "team": "0cac8e62-5422-47a1-ac4d-cf3705e72136", "assignee": "current" })),
+        ("linear", "issues.updated", "ListIssues", 60, json!({})),
+        ("linear", "issue.changed", "RetrieveEntities", 30, json!({ "issue": "ENG-123" })),
+        ("linear", "issue.comment_added", "QueryIssueActivity", 30, json!({ "issue": "0cac8e62-5422-47a1-ac4d-cf3705e72136" })),
         ("sentry", "errors.new", "search_issues", 60, json!({ "org": "example-org", "project": "web.app", "region": "https://de.sentry.io" })),
         ("sentry", "issue.status_changed", "get_issue_details", 120, json!({ "org": "example-org", "issue": "WEB-APP-1Z43" })),
         ("jira", "issues.created", "searchJiraIssuesUsingJql", 60, json!({ "site": "example.atlassian.net" })),
@@ -46,9 +46,9 @@ fn polled() -> Vec<(&'static str, &'static str, &'static str, u64, Value)> {
 /// One answer of each tool, in the shape its `AUDIT.md` records, made up.
 fn answer(folder: &str, tool: &str) -> Value {
     let linear = json!({
-        "id": "ENG-1", "uuid": "0cac8e62-5422-47a1-ac4d-cf3705e72136", "title": "T", "url": "https://linear.app/example/issue/ENG-1", "status": "Todo", "statusType": "unstarted",
-        "priority": { "value": 2, "name": "High" }, "createdBy": "A", "createdById": "u-1", "assignee": "B", "assigneeId": "u-2", "project": "P", "projectId": "p-1", "dueDate": null,
-        "team": "Eng", "teamId": "t-1", "createdAt": "2026-12-26T10:00:00.000Z", "updatedAt": "2026-12-26T10:00:00.000Z"
+        "id": "0cac8e62-5422-47a1-ac4d-cf3705e72136", "identifier": "ENG-1", "title": "T", "url": "https://linear.app/example/issue/ENG-1", "status": "Todo", "statusType": "unstarted", "priority": "High",
+        "team": { "id": "t-1", "name": "Eng", "key": "ENG" }, "assignee": { "id": "u-2", "name": "B" }, "creator": { "id": "u-1", "name": "A" }, "project": { "id": "p-1", "name": "P", "identifier": "P-ENG-1" }, "dueDate": null,
+        "createdAt": "2026-12-26T10:00:00.000Z", "updatedAt": "2026-12-26T10:00:00.000Z"
     });
     let sentry = json!({
         "shortId": "WEB-1", "title": "T", "url": "https://example.sentry.io/issues/WEB-1", "status": "unresolved", "substatus": "new", "issueCategory": "error", "occurrences": 1, "usersImpacted": 1,
@@ -64,9 +64,10 @@ fn answer(folder: &str, tool: &str) -> Value {
         json!({ "records": [record], "next_token": null })
     };
     match (folder, tool) {
-        ("linear", "list_issues") => json!({ "issues": [linear], "hasNextPage": false }),
-        ("linear", "get_issue") => linear,
-        ("linear", "list_comments") => json!({ "comments": [{ "id": "c-1", "body": "Hi", "attachments": [], "createdAt": "2026-12-26T10:00:00.000Z", "updatedAt": "2026-12-26T10:00:00.000Z" }], "hasNextPage": false }),
+        ("linear", "ListIssues") => json!({ "page": { "offset": 0, "count": 1, "hasMore": false }, "issues": [linear] }),
+        ("linear", "RetrieveEntities") => json!({ "entities": [linear] }),
+        ("linear", "QueryIssueActivity") => json!({ "issue": { "identifier": "ENG-1" }, "pagination": { "total": 1, "skip": 0, "limit": 100, "hasMore": false },
+            "timeline": [{ "at": "2026-12-26T10:00:00.000Z", "type": "comment", "actor": "<user id=\"u-1\" label=\"A\" />", "description": "Hi" }] }),
         ("sentry", "search_issues") => json!({ "query": "q", "notes": [], "issues": [sentry], "suggestedActions": [] }),
         ("sentry", "get_issue_details") => json!({ "issue": sentry, "event": { "id": "e" } }),
         ("jira", _) => json!({ "issues": { "nodes": [{ "key": "PROJ-1", "fields": {
@@ -243,10 +244,15 @@ fn each_reads_an_answer_of_the_shape_its_audit_records() {
 #[test]
 fn each_tool_is_called_with_its_own_arguments() {
     // The last day alone: an old issue that comes into the page is never told as new.
-    assert_eq!(args("linear", "issues.created", &json!({ "team": "ENG" })), json!({ "orderBy": "createdAt", "createdAt": "-P1D", "limit": 50, "team": "ENG" }));
-    assert_eq!(args("linear", "issues.updated", &json!({})), json!({ "orderBy": "updatedAt", "updatedAt": "-P1D", "limit": 50 }));
-    assert_eq!(args("linear", "issue.changed", &json!({ "issue": "ENG-1" })), json!({ "id": "ENG-1" }));
-    assert_eq!(args("linear", "issue.comment_added", &json!({ "issue": "ENG-1" })), json!({ "issueId": "ENG-1", "orderBy": "createdAt", "limit": 100 }));
+    // Linear refuses an empty filter, so one not set is left out whole.
+    let select = json!({ "identifier": true, "title": true, "url": true, "status": true, "statusType": true, "priority": true, "team": true, "assignee": true, "creator": true, "project": true, "dueDate": true, "createdAt": true, "updatedAt": true });
+    let issues = |by: &str, filter: Value| json!({ "view": { "type": "All" }, "filter": filter, "select": select, "orderBy": by, "orderDirection": "DESC", "limit": 50 });
+    let team = "0cac8e62-5422-47a1-ac4d-cf3705e72136";
+    assert_eq!(args("linear", "issues.created", &json!({})), issues("createdAt", json!({ "createdAt": { "$after": "-P1D" } })));
+    assert_eq!(args("linear", "issues.created", &json!({ "team": team, "assignee": "current" })), issues("createdAt", json!({ "createdAt": { "$after": "-P1D" }, "team": { "$is": team }, "assignee": { "$is": "current" } })));
+    assert_eq!(args("linear", "issues.updated", &json!({ "team": "myTeams" })), issues("updatedAt", json!({ "updatedAt": { "$after": "-P1D" }, "team": { "$is": "myTeams" } })));
+    assert_eq!(args("linear", "issue.changed", &json!({ "issue": "ENG-1" })), json!({ "entities": [{ "type": "Issue", "id": "ENG-1" }], "selectByType": { "Issue": select } }));
+    assert_eq!(args("linear", "issue.comment_added", &json!({ "issue": "ENG-1" })), json!({ "issues": [{ "id": "ENG-1" }], "include": ["comments"], "limit": 100 }));
     assert_eq!(args("sentry", "errors.new", &json!({ "org": "o" })), json!({ "organizationSlug": "o", "query": "is:unresolved firstSeen:-24h", "sort": "new", "period": "24h", "limit": 50 }));
     assert_eq!(args("sentry", "issue.status_changed", &json!({ "org": "o", "issue": "WEB-1" })), json!({ "organizationSlug": "o", "issueId": "WEB-1" }));
     let jira = args("jira", "issues.updated", &json!({ "site": "example.atlassian.net", "project": "PROJ" }));
@@ -264,6 +270,31 @@ fn each_tool_is_called_with_its_own_arguments() {
     // The first message's own `message_ts`, not the `thread_ts` of Slack's Web API.
     assert_eq!(args("slack", "thread.changed", &json!({ "channel": "C0ABC12345", "thread": "1767225600.123456" })), json!({ "channel_id": "C0ABC12345", "message_ts": "1767225600.123456", "limit": 1000 }));
     assert_eq!(args("nextcloud-talk", "messages.new", &json!({ "room": "abc", "thread": "42" })), json!({ "token": "abc", "thread_id": 42, "limit": 100 }));
+}
+
+/// Linear answers in indented text, not JSON, and names a team by its id and
+/// the member as `current`: what its tools took until December 2026 is refused
+/// here rather than there. Its text itself goes through the engine in the
+/// trigger engine's `integration_shipped_triggers.rs`.
+#[test]
+fn linear_is_asked_and_read_as_its_live_server_answers() {
+    let manifest = manifest("linear");
+    for trigger in &manifest.triggers {
+        let with = if trigger.params.contains_key("issue") { json!({ "issue": "ENG-1" }) } else { json!({}) };
+        let call = manifest.trigger_tool(trigger, &params(&with), None, CapabilityTier::ReadOnly).unwrap().unwrap();
+        assert_eq!(call.text_format, ToolTextFormat::Indented, "{}", trigger.id);
+        assert!(trigger.cursor_field.is_none(), "{}", trigger.id);
+    }
+    for id in ["issues.created", "issues.updated"] {
+        for old in [json!({ "team": "ENG" }), json!({ "assignee": "me" })] {
+            assert!(manifest.trigger_tool(trigger(&manifest, id), &params(&old), None, CapabilityTier::ReadOnly).is_err(), "{id}: {old}");
+        }
+    }
+    // A UUID in capitals is one all the same.
+    let capitals = json!({ "team": "0CAC8E62-5422-47A1-AC4D-CF3705E72136", "assignee": "0CAC8E62-5422-47A1-AC4D-CF3705E72136" });
+    manifest.trigger_tool(trigger(&manifest, "issues.created"), &params(&capitals), None, CapabilityTier::ReadOnly).unwrap();
+    // An issue Linear can't find is no entity: a failure, never a change.
+    assert!(json!({ "entities": [] }).pointer("/entities/0").is_none() && trigger(&manifest, "issue.changed").items_path.as_deref() == Some("entities.0"));
 }
 
 /// A simulator is billed until it is let go: no poll names one, which might

@@ -279,16 +279,20 @@ impl WayIn {
     }
 
     /// Has the record keep the policy a new secret starts with, in place of
-    /// any under its name; with `clear`, none.
+    /// any under its name; with `clear`, none. The command's id is kept in
+    /// the record's history, and never says the name, which the Vault
+    /// password may lock.
     async fn first_policy(&self, policy: VaultPolicy) -> Result<(), Rejected> {
-        let id = format!("vault-first:{}:{}", policy.secret, self.fresh_ulid());
+        let id = format!("vault-first:{}", self.fresh_ulid());
         self.record.hub(id, Command::HubVaultPolicyFirst(policy)).await.map(drop)
     }
 
     /// Lets go of a policy left under `name` by a secret gone before it (one
     /// deleted as the hub stopped), for one about to be kept there: nobody
     /// is granted a new secret by an old one's word. Under
-    /// [`WayIn::one_secret`], before it is written.
+    /// [`WayIn::one_secret`], before it is written. Never a synced item's
+    /// name, which only a sync keeps anew: it lets go of those itself
+    /// (`crate::vault_sync`).
     pub(crate) async fn stale_policy_dropped(&self, name: &str) -> Result<(), Rejected> {
         if v::synced_name(name) || self.keys.secret_kept(name) || self.vault_policy(name).await?.is_none() {
             return Ok(());

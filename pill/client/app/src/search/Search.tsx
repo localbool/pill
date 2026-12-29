@@ -18,6 +18,10 @@ import { useModel } from "../model";
 import { type Place, type Screen, asJump, back, canGoBack, canGoForwardHistory, go, goForward, openThread, phone, place, settingsAt, taskPlace } from "../route";
 import { lineReady, status, the, useListLoaded, usePage, usePicks, useRow, useRows, useRowsLoaded, workingSetActive } from "../sync";
 import { hasFeature } from "../features";
+import "../i18n/catalogs/en/panels";
+import { localeNow } from "../i18n/current";
+import { t, tIn } from "../i18n/t";
+import type { Key } from "../i18n/types";
 import { toast } from "../kit/Toast";
 import { announce } from "../shell/Announcer";
 import { composing } from "../shell/inlineRename";
@@ -63,24 +67,26 @@ import { openedFrom, searching as open, setSearching as setOpen } from "./state"
 
 export { open as searching, setOpen as setSearching };
 
+/** What a screen is called: its name's key, said as it is drawn. */
+type ScreenName = Extract<Key, "panels.search.inboxHistory" | `common.${"inbox" | "routines" | "queue" | "files" | "terminal" | "wiki" | "deliverables" | "roles" | "agentActivity" | "views" | "settings"}`>;
 /** The screens search goes to by name (16a's `goto` part). */
-const SCREENS: Array<[string, Screen]> = [
+const SCREENS: Array<[ScreenName, Screen]> = [
   // The view is the Inbox (ruling 45); "Needs you" stays only as a thread's state word.
-  ["Inbox", { kind: "needs" }],
+  ["common.inbox", { kind: "needs" }],
   // Every ask and notice, past ones too (Inbox History), Home's or the project's.
-  ["Inbox history", { kind: "needs", history: true }],
-  ["Routines", { kind: "runs" }],
-  ["Queue", { kind: "queue" }],
-  ["Files", { kind: "files" }],
-  ["Terminal", { kind: "terminal" }],
-  ["Wiki", { kind: "wiki" }],
-  ["Deliverables", { kind: "deliverables" }],
-  ["Roles", { kind: "roles" }],
-  ["Agent Activity", { kind: "agent-discussions" }],
+  ["panels.search.inboxHistory", { kind: "needs", history: true }],
+  ["common.routines", { kind: "runs" }],
+  ["common.queue", { kind: "queue" }],
+  ["common.files", { kind: "files" }],
+  ["common.terminal", { kind: "terminal" }],
+  ["common.wiki", { kind: "wiki" }],
+  ["common.deliverables", { kind: "deliverables" }],
+  ["common.roles", { kind: "roles" }],
+  ["common.agentActivity", { kind: "agent-discussions" }],
   // All views, a project's and Home's: every View and pinned Deliverable, hidden and suggested ones among them (the
   // project's `…` menu has no Views, owner 19 Dec 2026).
-  ["Views", { kind: "views" }],
-  ["Settings", { kind: "settings-page" }],
+  ["common.views", { kind: "views" }],
+  ["common.settings", { kind: "settings-page" }],
 ];
 
 /** What tells a screen "Go to" names from the others: its kind, Inbox History apart from the Inbox. */
@@ -89,8 +95,11 @@ const screenKey = (screen: Screen): string => (screen.kind === "needs" && screen
 /** Whether a screen is named here: Inbox History and the Terminal only on a hub that offers them, every other always. */
 const screenOffered = (screen: Screen): boolean => !terminalAway(screen) && (!(screen.kind === "needs" && screen.history) || hasFeature("inbox_history"));
 
+/** A screen's English name, where the app speaks another language: the words typed find it by either. */
+const englishName = (name: ScreenName): string | undefined => (localeNow() === "en" ? undefined : tIn("en", name));
+
 /** A screen's name by its key, for Recent. */
-const SCREEN_NAME = new Map<string, string>(SCREENS.map(([name, screen]) => [screenKey(screen), name]));
+const SCREEN_NAME = new Map<string, ScreenName>(SCREENS.map(([name, screen]) => [screenKey(screen), name]));
 
 /**
  * What a place is to the palette's Recent (`frecency.ts`): a thread, an outcome, a View, or a screen "Go to" names;
@@ -113,13 +122,13 @@ const besideWas = new Map<string, Beside>();
 /** The palette's commands' effects on the app (`commands.ts`). */
 const EFFECTS: Omit<PaletteEffects, "moveThread"> = {
   addToVault: () => openVaultAdd(openedFrom()),
-  setTheme: (t) => {
-    setTheme(t);
-    toast(`${t === "dark" ? "Dark" : t === "light" ? "Light" : "System"} theme`);
+  setTheme: (to) => {
+    setTheme(to);
+    toast(t(to === "dark" ? "panels.search.done.dark" : to === "light" ? "panels.search.done.light" : "panels.search.done.system"));
   },
   pin: (thread, on) => {
-    const id = toast(on ? "Pinned" : "Unpinned");
-    sendSaid("thread.pin", { thread, on }, on ? "Couldn't pin" : "Couldn't unpin", id);
+    const id = toast(t(on ? "panels.search.done.pinned" : "panels.search.done.unpinned"));
+    sendSaid("thread.pin", { thread, on }, t(on ? "panels.search.failed.pin" : "panels.search.failed.unpin"), id);
   },
   openAsk: (project, ask) => go({ project, screen: ask ? { kind: "needs", ask } : { kind: "needs" } }, { via: "jump" }),
   openDeliverablePanel: (thread) => {
@@ -134,10 +143,10 @@ const EFFECTS: Omit<PaletteEffects, "moveThread"> = {
       (l) => {
         if (!still()) return;
         const d = l.deliverables[0];
-        if (!d) return void toast("No Deliverables yet");
+        if (!d) return void toast(t("panels.search.noDeliverables"));
         openDeliverable(thread, d.id);
       },
-      () => void (still() && toast({ text: "Couldn't open the Deliverable panel", tone: "fault" })),
+      () => void (still() && toast({ text: t("panels.search.failed.panel"), tone: "fault" })),
     );
   },
   closeDeliverablePanel: (thread) => {
@@ -217,7 +226,7 @@ function usePrefs() {
       void the()
         .setMemberUiPrefs(patch)
         .answer.then(
-          (a) => a.ok || (setOrder(null), setFolded(null), toast("Not saved")),
+          (a) => a.ok || (setOrder(null), setFolded(null), toast(t("common.notSaved"))),
           () => (setOrder(null), setFolded(null)),
         );
     } catch {
@@ -312,7 +321,7 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
   // desktop, #38479).
   const close = (f: () => void) => () => (done(), asJump(f));
   // The place, while "All projects" is chosen: Home or the project.
-  const placeOf = (project: string | null) => (choice().kind === "all" ? (project ? str(projects().get(project)?.name) : "Home") : undefined);
+  const placeOf = (project: string | null) => (choice().kind === "all" ? (project ? str(projects().get(project)?.name) : t("common.home")) : undefined);
   const q = () => query().trim().toLowerCase();
   const has = (...s: string[]) => s.some((x) => x.toLowerCase().includes(q()));
   const within = (project: string | null) => inChoice(choice(), project);
@@ -323,7 +332,7 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
   const goTo = createMemo<Hit[]>(() => {
     if (!q()) return [];
     return goToMatches(q(), {
-      screens: SCREENS.filter(([, screen]) => screenOffered(screen)).map(([name, screen]) => ({ key: screenKey(screen), name, screen })),
+      screens: SCREENS.filter(([, screen]) => screenOffered(screen)).map(([name, screen]) => ({ key: screenKey(screen), name: t(name), english: englishName(name), screen })),
       here: place().project,
       projects: m.projects().map((p) => ({ id: str(p.id), name: str(p.name), archived: p.state === "archived" })),
       within,
@@ -335,16 +344,16 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
     !q()
       ? []
       : (terminalOffered() ? terminalSessions() : [])
-          .filter((t) => !t.exited && has(sessionLabel(t), "terminal"))
+          .filter((s) => !s.exited && has(sessionLabel(s), "terminal", t("common.terminal")))
           .slice(0, 6)
-          .map((t) => ({
+          .map((s) => ({
             kind: "terminal",
-            id: `terminal:${t.node}:${t.id}`,
-            name: sessionLabel(t),
-            second: "Terminal",
+            id: `terminal:${s.node}:${s.id}`,
+            name: sessionLabel(s),
+            second: t("common.terminal"),
             project: null,
             screen: true,
-            go: close(() => go({ project: null, screen: { kind: "terminal", node: t.node, session: t.id } })),
+            go: close(() => go({ project: null, screen: { kind: "terminal", node: s.node, session: s.id } })),
           })),
   );
 
@@ -365,12 +374,13 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
   // still differ for a moment: this device may know a reply the hub has not said yet (`joinedHere`), and a row from
   // before the hub kept `joined_at` may be a discussion to the hub by its last turn alone. The dedupe keeps such a
   // thread to one group.
+  const untitled = () => t("panels.search.untitledThread");
   const withText = (k: ThreadSearchKind, titled: Hit[], seen: Iterable<string>): Cat => {
     const t = text.got()[k];
     const more = textHitsAfter(
       [...titled.map((h) => h.id), ...seen],
       t.hits,
-    ).map((h) => ({ kind: "text", id: h.thread_id, name: h.title || "New thread", second: placeOf(h.project ?? null), snippet: h.snippet || h.excerpt, at: h.at, project: h.project ?? null, go: close(() => openThread(h.thread_id, h.project ?? null)) }));
+    ).map((h) => ({ kind: "text", id: h.thread_id, name: h.title || untitled(), second: placeOf(h.project ?? null), snippet: h.snippet || h.excerpt, at: h.at, project: h.project ?? null, go: close(() => openThread(h.thread_id, h.project ?? null)) }));
     return { cat: k, hits: [...titled, ...more], text: t.state, titled: titled.length };
   };
 
@@ -411,11 +421,11 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
     };
   });
 
-  const fixed = createMemo<Array<[string, Hit[]]>>(() => {
+  const fixed = createMemo<Array<["panels.search.group.rules" | "common.routines", Hit[]]>>(() => {
     if (!q()) return [];
     return [
       [
-        "Rules",
+        "panels.search.group.rules",
         rules().flatMap((r): Hit[] => {
           // A remote command's standing approval: by its machine's name and where it holds, opening that machine's
           // Remote commands; one revoked or a sealed thread's is never listed (its words name the key).
@@ -430,7 +440,7 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
         }),
       ],
       [
-        "Routines",
+        "common.routines",
         routines()
           .filter((r) => has(str(r.name)) && within(scopeOf(r)))
           .map((r) => ({ kind: "routine", id: str(r.id), name: str(r.name), project: scopeOf(r), go: close(() => go({ project: scopeOf(r), screen: { kind: "runs", id: str(r.id) } })) })),
@@ -445,7 +455,7 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
     return views()
       .map((v) => ({ v, name: viewName(v.title) }))
       .filter(({ v, name }) => v.status !== "archived" && has(name) && within(v.project))
-      .map(({ v, name }) => ({ kind: "view", id: v.id, name: name || "View", second: placeOf(v.project), project: v.project, go: close(() => openView(v)) }));
+      .map(({ v, name }) => ({ kind: "view", id: v.id, name: name || t("common.view"), second: placeOf(v.project), project: v.project, go: close(() => openView(v)) }));
   });
 
   /**
@@ -475,7 +485,7 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
       const screen = SCREENS.find(([, sc]) => screenKey(sc) === e.id)?.[1];
       if (!baseName || !screen || !screenOffered(screen)) return null;
       const projectName = e.project ? str(projects().get(e.project)?.name) : "";
-      return { ...base, name: screenDisplayName(baseName, projectName), lead: projectName.trim() || undefined, second: undefined, project: e.project, screen: true, go: openScreen(screen, e.project) };
+      return { ...base, name: screenDisplayName(t(baseName), projectName), lead: projectName.trim() || undefined, second: undefined, project: e.project, screen: true, go: openScreen(screen, e.project) };
     }
     return null;
   };
@@ -513,7 +523,7 @@ function HitRow(props: { h: Hit; projects: Map<string, Row> }): JSX.Element {
         </Show>
         {/* A Start row names its project in its own words ("Message Hive in X"): never "in X" twice. */}
         <Show when={h().project && !h().screen && h().kind !== "start"}>
-          <span class="sr">, in {str(props.projects.get(h().project!)?.name)}</span>
+          <span class="sr">{t("panels.search.row.inProject", { project: str(props.projects.get(h().project!)?.name) })}</span>
         </Show>
       </span>
       <Show when={h().at}>
@@ -527,7 +537,7 @@ function HitRow(props: { h: Hit; projects: Map<string, Row> }): JSX.Element {
         </Show>
       }>
         <span class="rw one srs">
-          <span class="sr">, said: </span>
+          <span class="sr">{t("panels.search.row.said")}</span>
           <For each={snippetParts(h().snippet!)}>{(p) => (p.mark ? <mark>{p.text}</mark> : <>{p.text}</>)}</For>
         </span>
       </Show>
@@ -542,9 +552,11 @@ function ProjectPick(props: { value: ProjectChoice; onChange: (c: ProjectChoice)
   let button: HTMLButtonElement | undefined;
   let box: HTMLDivElement | undefined;
   const live = () => m.projects().filter((p) => p.state !== "archived");
-  const all = (): Array<{ c: ProjectChoice; name: string; row?: Row }> => [{ c: { kind: "all" }, name: "All projects" }, { c: { kind: "home" }, name: "Home" }, ...live().map((p) => ({ c: { kind: "project", id: str(p.id) } as ProjectChoice, name: str(p.name), row: p }))];
-  const shown = () => all().filter((o) => !q().trim() || o.c.kind === "all" || o.name.toLowerCase().includes(q().trim().toLowerCase()));
-  const nameOf = (c: ProjectChoice) => all().find((o) => same(o.c, c))?.name ?? "All projects";
+  const all = (): Array<{ c: ProjectChoice; name: string; row?: Row }> => [{ c: { kind: "all" }, name: t("panels.search.allProjects") }, { c: { kind: "home" }, name: t("common.home") }, ...live().map((p) => ({ c: { kind: "project", id: str(p.id) } as ProjectChoice, name: str(p.name), row: p }))];
+  /** Home is found by its English name in any language. */
+  const names = (o: { c: ProjectChoice; name: string }) => (o.c.kind === "home" ? `${o.name}\n${tIn("en", "common.home")}` : o.name).toLowerCase();
+  const shown = () => all().filter((o) => !q().trim() || o.c.kind === "all" || names(o).includes(q().trim().toLowerCase()));
+  const nameOf = (c: ProjectChoice) => all().find((o) => same(o.c, c))?.name ?? t("panels.search.allProjects");
   const same = (a: ProjectChoice, b: ProjectChoice) => a.kind === b.kind && (a.kind !== "project" || a.id === (b as { id: string }).id);
   const close = (back = true) => {
     props.setOpen(false);
@@ -573,7 +585,7 @@ function ProjectPick(props: { value: ProjectChoice; onChange: (c: ProjectChoice)
   };
   return (
     <div class="spj">
-      <button ref={(b: HTMLButtonElement) => (button = b)} type="button" class="spj-b" aria-haspopup="listbox" aria-expanded={props.open ? "true" : "false"} aria-label={`Project: ${nameOf(props.value)}`} onClick={() => (props.open ? close() : props.setOpen(true))}>
+      <button ref={(b: HTMLButtonElement) => (button = b)} type="button" class="spj-b" aria-haspopup="listbox" aria-expanded={props.open ? "true" : "false"} aria-label={t("panels.search.projectPick", { name: nameOf(props.value) })} onClick={() => (props.open ? close() : props.setOpen(true))}>
         <span class="one">{nameOf(props.value)}</span>
         <Ic i="i-chev" class="ic s chv" />
       </button>
@@ -582,10 +594,10 @@ function ProjectPick(props: { value: ProjectChoice; onChange: (c: ProjectChoice)
           <Show when={all().length - 2 > PROJECTS_FIELD_PAST}>
             <label class="spj-f">
               <Ic i="i-search" class="ic s" />
-              <input type="search" autocorrect="off" spellcheck="false" aria-label="Search projects" placeholder="Search projects" value={q()} onInput={(e) => setQ(e.currentTarget.value)} />
+              <input type="search" autocorrect="off" spellcheck="false" aria-label={t("panels.search.searchProjects")} placeholder={t("panels.search.searchProjects")} value={q()} onInput={(e) => setQ(e.currentTarget.value)} />
             </label>
           </Show>
-          <div role="listbox" aria-label="Projects">
+          <div role="listbox" aria-label={t("common.projects")}>
             <For each={shown()} keyed={(o) => (o.c.kind === "project" ? o.c.id : o.c.kind)}>
               {(o) => (
                 <button type="button" role="option" class="spj-o" aria-selected={same(o().c, props.value) ? "true" : "false"} onClick={() => (props.onChange(o().c), close())}>
@@ -609,7 +621,7 @@ function ProjectPick(props: { value: ProjectChoice; onChange: (c: ProjectChoice)
 /** The kinds, one at a time. */
 function KindPick(props: { value: SearchKind; onChange: (k: SearchKind) => void }): JSX.Element {
   return (
-    <div class="skd" role="radiogroup" aria-label="Kinds">
+    <div class="skd" role="radiogroup" aria-label={t("panels.search.kinds")}>
       <For each={KINDS}>
         {(k) => (
           <button type="button" role="radio" class="skd-k" aria-checked={props.value === k.value ? "true" : "false"} onClick={() => props.onChange(k.value)}>
@@ -779,7 +791,7 @@ export function Search(): JSX.Element {
     return {
       project: p.project,
       // Named for a command bound to the place shown (Settle idle threads' `2 in Cobalt`), whatever the scope pick reads.
-      placeName: p.project ? str(hits.projects().get(p.project)?.name) || null : "Home",
+      placeName: p.project ? str(hits.projects().get(p.project)?.name) || null : t("common.home"),
       screen: p.screen.kind,
       homeInbox: isHomeScope(inboxScopeOf(p)),
       thread: tid ? { id: tid, title: str(row?.title), project: row ? str(row.project) || null : p.project, pinned: row?.pinned === true, movable: !str(((row?.assistant ?? {}) as Row).contact_id) } : null,
@@ -1019,13 +1031,13 @@ export function Search(): JSX.Element {
   };
 
   const filterRow = () => (
-    <div class="sfr" role="group" aria-label="Filters">
+    <div class="sfr" role="group" aria-label={t("panels.search.filters")}>
       <Show when={phone()}>
         <ProjectPick value={choice()} onChange={setChoice} open={listOpen()} setOpen={setListOpen} />
       </Show>
       <KindPick value={kind()} onChange={setKind} />
       <Show when={!phone()}>
-        <Toggle class="stx" label="Search thread text" checked={textOn()} onChange={setTextOn} />
+        <Toggle class="stx" label={t("panels.search.threadText")} checked={textOn()} onChange={setTextOn} />
       </Show>
     </div>
   );
@@ -1055,14 +1067,14 @@ export function Search(): JSX.Element {
             </button>
           </Show>
           <Show when={waiting()}>
-            <Spin label="Searching thread text" />
+            <Spin label={t("panels.search.threadText.searching")} />
           </Show>
           <Show when={!alone()}>
             <button
               type="button"
               class="scg-g"
-              aria-label={`Move ${name()}`}
-              title={`Move ${name()}`}
+              aria-label={t("panels.search.move", { name: name() })}
+              title={t("panels.search.move", { name: name() })}
               onPointerDown={(e: PointerEvent) => lift(g().cat, e, true)}
               onKeyDown={(e: KeyboardEvent) => {
                 if (e.key === "ArrowUp" || e.key === "ArrowDown") (e.preventDefault(), e.stopPropagation(), moveBy(g().cat, e.key === "ArrowUp" ? -1 : 1));
@@ -1078,15 +1090,15 @@ export function Search(): JSX.Element {
           </For>
           <Show when={g().text === "fail"}>
             <p class="stf" role="alert">
-              <span>Couldn't search thread text.</span>
+              <span>{t("panels.search.threadText.failed")}</span>
               <button type="button" class="lk" onClick={() => text.retry()}>
-                Try again
+                {t("common.tryAgain")}
               </button>
             </p>
           </Show>
           <Show when={g().hits.length > limit() || hubMore(g().cat)}>
-            <CommandItem class="rr mo" value={`more:${g().cat}`} label={readsHub(g()) ? "Load more" : alone() ? "Show more" : `Show all ${name()}`}>
-              <span>{readsHub(g()) ? "Load more" : alone() ? "Show more" : "Show all"}</span>
+            <CommandItem class="rr mo" value={`more:${g().cat}`} label={readsHub(g()) ? t("panels.search.loadMore") : alone() ? t("panels.search.showMore") : t("panels.search.showAllOf", { name: name() })}>
+              <span>{readsHub(g()) ? t("panels.search.loadMore") : alone() ? t("panels.search.showMore") : t("panels.search.showAll")}</span>
             </CommandItem>
           </Show>
         </Show>
@@ -1121,7 +1133,7 @@ export function Search(): JSX.Element {
 
   const Actions = (p: { list: PaletteCommand[] }) => (
     <CommandGroup class="rg">
-      <CommandGroupLabel class="rgl">Actions</CommandGroupLabel>
+      <CommandGroupLabel class="rgl">{t("panels.search.group.actions")}</CommandGroupLabel>
       <For each={p.list} keyed={(c) => c.id}>
         {(c) => <ActionRow c={c()} />}
       </For>
@@ -1131,7 +1143,7 @@ export function Search(): JSX.Element {
   /** "Move thread to…": Home and every open project, the thread's own place a line that reads "Here now". */
   const MoveList = () => (
     <CommandGroup class="rg">
-      <CommandGroupLabel class="rgl">Projects</CommandGroupLabel>
+      <CommandGroupLabel class="rgl">{t("common.projects")}</CommandGroupLabel>
       <For each={moveShown()} keyed={(r) => r.id ?? "home"}>
         {(r) => (
           <Show
@@ -1140,7 +1152,7 @@ export function Search(): JSX.Element {
               <div class="rr pmh" role="option" aria-disabled="true" aria-selected="false">
                 <MovePlaceMark r={r()} />
                 <span class="rn one">{r().name}</span>
-                <span class="ra">Here now</span>
+                <span class="ra">{t("panels.search.meta.hereNow")}</span>
               </div>
             }
           >
@@ -1156,8 +1168,8 @@ export function Search(): JSX.Element {
 
   /** The sub-mode named in the field's row: pressed, back to the palette. */
   const SubChip = () => (
-    <button type="button" class="psub" aria-label="Move thread to, back to Search" title="Back to Search" onClick={() => leaveSub()}>
-      <span class="one">Move thread to</span>
+    <button type="button" class="psub" aria-label={t("panels.search.sub.moveBack")} title={t("panels.search.sub.back")} onClick={() => leaveSub()}>
+      <span class="one">{t("panels.search.sub.move")}</span>
       <Ic i="i-x" class="ic s" />
     </button>
   );
@@ -1166,9 +1178,9 @@ export function Search(): JSX.Element {
   // made at once, outside it, and halts the app as it starts ("<CommandInput> must be used inside <Command>").
   const SearchField = () => (
     <>
-      <CommandInput aria-label="Search" placeholder={sub() ? "Find a project" : "Search"} autocomplete="off" autocorrect="off" spellcheck="false" />
+      <CommandInput aria-label={t("common.search")} placeholder={t(sub() ? "panels.search.field.project" : "common.search")} autocomplete="off" autocorrect="off" spellcheck="false" />
       <Show when={query().length > 0}>
-        <button type="button" class="ib clr" aria-label="Clear search" onClick={() => setQuery("")}>
+        <button type="button" class="ib clr" aria-label={t("panels.search.field.clear")} onClick={() => setQuery("")}>
           <Ic i="i-x" class="ic s" />
         </button>
       </Show>
@@ -1180,7 +1192,7 @@ export function Search(): JSX.Element {
       <div class="s10h srw">
         <DialogBackdrop class="veil" />
         <DialogContent class={phone() ? "srp" : "pal"}>
-          <DialogTitle class="sr">Search</DialogTitle>
+          <DialogTitle class="sr">{t("common.search")}</DialogTitle>
           <Command
             class="pcm"
             query={query()}
@@ -1206,7 +1218,7 @@ export function Search(): JSX.Element {
               {/* On a phone the search is the screen (board 10h): back, and the field in the header. */}
               <header class="pgh">
                 {/* Back leaves "Move thread to…" first, then Search. */}
-                <button type="button" class="ib" aria-label="Back" onClick={() => (sub() ? leaveSub() : setOpen(false))}>
+                <button type="button" class="ib" aria-label={t("common.back")} onClick={() => (sub() ? leaveSub() : setOpen(false))}>
                   <Ic i="i-back" />
                 </button>
                 <div class="pf">
@@ -1224,39 +1236,39 @@ export function Search(): JSX.Element {
               {filterRow()}
               {/* The phone: the switch is a row of its own once there are words. */}
               <Show when={phone() && query().trim()}>
-                <Toggle class="stx stx-row" label="Search thread text" checked={textOn()} onChange={setTextOn} />
+                <Toggle class="stx stx-row" label={t("panels.search.threadText")} checked={textOn()} onChange={setTextOn} />
               </Show>
             </Show>
-            <CommandList class="res" aria-label="Results">
+            <CommandList class="res" aria-label={t("panels.search.results")}>
               <Show when={sub() === "move" && moveShown().length > 0}>
                 <MoveList />
               </Show>
               {/* An empty open: where the member was lately, then what can be done here. */}
               <Show when={recent().length}>
-                <Fixed name="Recent" hits={recent()} />
+                <Fixed name={t("panels.search.group.recent")} hits={recent()} />
               </Show>
               <Show when={actions().length}>
                 <Actions list={actions()} />
               </Show>
               <Show when={goTo().length}>
-                <Fixed name="Go to" hits={goTo()} />
+                <Fixed name={t("panels.search.group.goTo")} hits={goTo()} />
               </Show>
               <For each={shownCats()} keyed={(g) => g.cat}>
                 {(g) => <Category g={g()} />}
               </For>
               <Show when={views().length}>
-                <Fixed name="Views" hits={views()} />
+                <Fixed name={t("common.views")} hits={views()} />
               </Show>
               <For each={fixed()} keyed={([name]) => name}>
-                {(f) => <Fixed name={f()[0]} hits={f()[1]} />}
+                {(f) => <Fixed name={t(f()[0])} hits={f()[1]} />}
               </For>
               <Show when={starts().length}>
-                <Fixed name="Start" hits={starts()} />
+                <Fixed name={t("common.start")} hits={starts()} />
               </Show>
             </CommandList>
             <Show when={sub() === "move" && !moveShown().length}>
               <div class="nil snil" role="status">
-                <span>No match</span>
+                <span>{t("panels.search.noMatch")}</span>
               </div>
             </Show>
             {/* Under the Start offers nothing is said to be missing: only the ways to search wider stay, and with none
@@ -1264,16 +1276,16 @@ export function Search(): JSX.Element {
             <Show when={nothing() && (starts().length === 0 || widerText() || widerProjects())}>
               <div class="nil snil" role={starts().length === 0 ? "status" : undefined}>
                 <Show when={starts().length === 0}>
-                  <span>Nothing found</span>
+                  <span>{t("panels.search.nothing")}</span>
                 </Show>
                 <Show when={widerText()}>
                   <button type="button" class="lk" onClick={() => setTextOn(true)}>
-                    Search thread text
+                    {t("panels.search.threadText")}
                   </button>
                 </Show>
                 <Show when={widerProjects()}>
                   <button type="button" class="lk" onClick={() => setChoice({ kind: "all" })}>
-                    Search all projects
+                    {t("panels.search.everyProject")}
                   </button>
                 </Show>
               </div>

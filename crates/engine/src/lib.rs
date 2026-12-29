@@ -178,6 +178,13 @@ pub struct EngineConfig {
     /// Which CLI is behind a launcher the host starts a harness by (pill.dev's,
     /// for Isolated VMs), for whoever updates it. `None`: the host has none.
     pub behind_launcher: Option<registry::BehindLauncher>,
+    /// No local previews (pill.dev): the preview proxy never listens, and no
+    /// port an agent or terminal opened is ever looked for or sent a request.
+    /// The unasked `HEAD /` breaks servers that speak something else (a Kafka
+    /// broker reads it as a 1.2 GB frame). Direct connections to the account's
+    /// other devices start with previews, so they are off too. For a host
+    /// that shows no previews and pairs no devices.
+    pub disable_previews: bool,
 }
 
 /// The assembled engine core — also constructible without the IPC server for tests
@@ -1446,66 +1453,68 @@ impl Engine {
             }
             core.set_cloud(runner::CloudRunner::new(broker, activity, heartbeat));
         }
-        // The chats as last published (the list every view watches), not a
-        // fresh parse of every chat row on each scan.
-        let preview_chats = core.workspace.watch_chats();
-        let preview_device = core.device_id.clone();
-        let preview_terminals = core.terminals.clone();
-        let preview_sessions = core.sessions.clone();
-        let projects = Arc::new(move || zeron_preview::Scope {
-            chats: preview_chats
-                .borrow()
-                .iter()
-                .filter(|chat| chat.device_id == preview_device)
-                .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
-                .collect(),
-            terminals: preview_terminals.chats(),
-            reserved_ports: zeron_harness::agent_ports::reserved(),
-            live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
-        });
-        // Discovery parks while nothing Zeron started is alive. A run
-        // changing state (a turn starting) or a terminal opening is what can
-        // start a server: wake it then. It keeps its cadence from there for
-        // as long as the run, the terminal, or anything they started lives.
-        // The chats it serves changing (one arriving here with its folder,
-        // as the registry loads after a restart) also wakes it: a server
-        // one of them left running belongs to it from then on.
-        {
-            let previews = core.previews.clone();
-            let mut sessions = core.sessions.watch_sessions();
-            let mut terminals = core.terminals.watch_opened();
-            let mut chats = core.workspace.watch_chats();
-            let device = core.device_id.clone();
-            let folders = move |chats: &[Arc<zeron_proto::Chat>]| -> Vec<(String, Option<String>)> {
-                chats
+        if !config.disable_previews {
+            // The chats as last published (the list every view watches), not a
+            // fresh parse of every chat row on each scan.
+            let preview_chats = core.workspace.watch_chats();
+            let preview_device = core.device_id.clone();
+            let preview_terminals = core.terminals.clone();
+            let preview_sessions = core.sessions.clone();
+            let projects = Arc::new(move || zeron_preview::Scope {
+                chats: preview_chats
+                    .borrow()
                     .iter()
-                    .filter(|chat| chat.device_id == device)
-                    .map(|chat| (chat.id.clone(), chat.cwd.clone()))
-                    .collect()
-            };
-            let mut served = folders(&chats.borrow_and_update());
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        changed = sessions.changed() => if changed.is_err() { break },
-                        changed = terminals.changed() => if changed.is_err() { break },
-                        changed = chats.changed() => {
-                            if changed.is_err() { break }
-                            let now = folders(&chats.borrow_and_update());
-                            if now == served { continue }
-                            served = now;
-                        }
-                    }
-                    previews.rescan();
-                }
+                    .filter(|chat| chat.device_id == preview_device)
+                    .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
+                    .collect(),
+                terminals: preview_terminals.chats(),
+                reserved_ports: zeron_harness::agent_ports::reserved(),
+                live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
             });
+            // Discovery parks while nothing Zeron started is alive. A run
+            // changing state (a turn starting) or a terminal opening is what can
+            // start a server: wake it then. It keeps its cadence from there for
+            // as long as the run, the terminal, or anything they started lives.
+            // The chats it serves changing (one arriving here with its folder,
+            // as the registry loads after a restart) also wakes it: a server
+            // one of them left running belongs to it from then on.
+            {
+                let previews = core.previews.clone();
+                let mut sessions = core.sessions.watch_sessions();
+                let mut terminals = core.terminals.watch_opened();
+                let mut chats = core.workspace.watch_chats();
+                let device = core.device_id.clone();
+                let folders = move |chats: &[Arc<zeron_proto::Chat>]| -> Vec<(String, Option<String>)> {
+                    chats
+                        .iter()
+                        .filter(|chat| chat.device_id == device)
+                        .map(|chat| (chat.id.clone(), chat.cwd.clone()))
+                        .collect()
+                };
+                let mut served = folders(&chats.borrow_and_update());
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            changed = sessions.changed() => if changed.is_err() { break },
+                            changed = terminals.changed() => if changed.is_err() { break },
+                            changed = chats.changed() => {
+                                if changed.is_err() { break }
+                                let now = folders(&chats.borrow_and_update());
+                                if now == served { continue }
+                                served = now;
+                            }
+                        }
+                        previews.rescan();
+                    }
+                });
+            }
+            let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
+                edge_url: config.edge_url.clone(),
+                org_id: preview_org,
+                tokens: Arc::new(auth.clone()),
+            });
+            core.previews.start(projects, preview_signaling).await;
         }
-        let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
-            org_id: preview_org,
-            tokens: Arc::new(auth.clone()),
-        });
-        core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless
         // installs with ZERON_AUTO_UPDATE=1 apply + restart themselves — gated
         // on quiescence so a restart never lands under a live run or open PTY.
@@ -2279,7 +2288,7 @@ impl DeviceIdentityLock {
                     Err(err) => return Err(err.into()),
                 }
             };
-            return Ok(Self { _file: file });
+            Ok(Self { _file: file })
         }
 
         #[cfg(not(windows))]

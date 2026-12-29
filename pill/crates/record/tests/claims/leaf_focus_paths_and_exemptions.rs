@@ -641,6 +641,363 @@ fn a_dispatch_weighs_paths_by_the_role_it_hands_the_item_to() {
     assert_eq!(w.item(&to_docs).holder, Holder::Agent { role: Some(docs.clone()) });
 }
 
+/// An item held for Hive, whose role the policy exempts, is Hive's to hand
+/// to a worker: the digest weighs its paths as that dispatch would, so one
+/// it would refuse is never counted placeable. One held for another exempt
+/// role is that role's to do, and one that touches nothing under way stays
+/// placeable. Nothing Hive's own threads touch holds work back all the same.
+#[test]
+fn an_item_held_for_an_exempt_hive_is_weighed_as_its_workers() {
+    let (mut w, project, outcome, workhorse, docs) = with_docs();
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    set_policy(
+        &mut w,
+        &project,
+        json!({ "path_conflict_exempt_roles": [docs, hive_role] }),
+    )
+    .unwrap();
+    let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+    focus(&mut w, &writer, &[RUNNER, HANDBOOK]);
+    start(&mut w, &writer);
+    let met = probe(
+        &mut w,
+        &outcome,
+        &hive_role,
+        "Meets the runner",
+        touching(&[RUNNER]),
+    );
+    let by_path = probe(
+        &mut w,
+        &outcome,
+        &hive_role,
+        "Its paths meet the handbook",
+        pathed(&[HANDBOOK]),
+    );
+    let clear = probe(
+        &mut w,
+        &outcome,
+        &hive_role,
+        "Meets nothing",
+        touching(&[GATEWAY]),
+    );
+    let bare = probe(
+        &mut w,
+        &outcome,
+        &hive_role,
+        "Says no paths",
+        Probe::default(),
+    );
+    let for_docs = probe(
+        &mut w,
+        &outcome,
+        &docs,
+        "Docs beside the runner",
+        touching(&[RUNNER]),
+    );
+    for (item, path) in [(&met, RUNNER), (&by_path, HANDBOOK)] {
+        assert_eq!(
+            conflict(&w, &project, item).as_deref(),
+            Some(under_way(path).as_str()),
+            "{}",
+            w.item(item).title
+        );
+    }
+    for item in [&clear, &bare, &for_docs] {
+        assert_eq!(conflict(&w, &project, item), None, "{}", w.item(item).title);
+    }
+    let (digest, text) = w
+        .store
+        .check_in_digest(
+            &project,
+            w.now + EVENT_COALESCE_MS,
+            None,
+            Some(&pill_record::ReadGate::open()),
+        )
+        .unwrap();
+    assert_eq!(
+        (digest.ready_count, digest.ready_actionable_count),
+        (5, 3),
+        "{text}"
+    );
+    assert!(
+        digest.ready[3..]
+            .iter()
+            .all(|r| r.item == met || r.item == by_path),
+        "after the placeable: {text}"
+    );
+    assert!(
+        digest.roles.iter().all(|r| r.role != hive_role),
+        "Hive's own role has no room to fill: {text}"
+    );
+    let room = digest.roles.iter().find(|r| r.role == docs).unwrap();
+    assert_eq!(
+        (room.ready, room.actionable),
+        (1, 1),
+        "another exempt role's item stays its own to place: {text}"
+    );
+
+    // As the dispatch says.
+    let results = dispatch(&mut w, &project, &[&met, &by_path, &clear], &workhorse);
+    let codes: Vec<Option<&str>> = results.iter().map(|r| r.code.as_deref()).collect();
+    assert_eq!(
+        codes,
+        [Some("path_overlap"), Some("path_overlap"), None],
+        "{results:?}"
+    );
+
+    // Hive's own claim and paths still hold nothing back.
+    let hive = w.hive(&project);
+    let hives = probe(
+        &mut w,
+        &outcome,
+        &hive_role,
+        "Merge the tools",
+        touching(&["crates/hub/src/tools.rs"]),
+    );
+    claim(&mut w, &hive, &hives);
+    let beside = probe(
+        &mut w,
+        &outcome,
+        &workhorse,
+        "Beside Hive's claim",
+        touching(&["crates/hub/src/tools.rs"]),
+    );
+    assert_eq!(conflict(&w, &project, &beside), None);
+}
+
+/// What a worker hands back to Hive with a note ("needs a review") stays
+/// placeable beside work on the same file, whether paths hold Hive's own
+/// role back or not: a role they never hold back starts on it. The digest
+/// still says what a writer would wait for. What is Hive's to hand to a
+/// writer waits, whoever else noted it, and a full lane holds back a
+/// hand-back too.
+#[test]
+fn a_workers_hand_back_to_hive_stays_placeable_beside_work_on_its_file() {
+    for hive_exempt in [true, false] {
+        let (mut w, project, outcome, workhorse, docs) = with_docs();
+        let hive_role = w.project_role(&project, ProjectRole::Hive);
+        let exempt = if hive_exempt {
+            vec![&docs, &hive_role]
+        } else {
+            vec![&docs]
+        };
+        set_policy(
+            &mut w,
+            &project,
+            json!({ "path_conflict_exempt_roles": exempt, "lane_limits": { "hot": 1 } }),
+        )
+        .unwrap();
+        let hive = w.hive(&project);
+        let built = probe(&mut w, &outcome, &workhorse, "Built", touching(&[RUNNER]));
+        let in_lane = probe(
+            &mut w,
+            &outcome,
+            &workhorse,
+            "Built in a lane",
+            Probe {
+                lanes: &["hot"],
+                ..touching(&[RUNNER])
+            },
+        );
+        let to_hive = |item: &ItemId, note: &str| {
+            command(
+                "item.hold",
+                json!({ "item": item, "holder": { "kind": "agent", "role": hive_role }, "note": note }),
+            )
+        };
+        for item in [&built, &in_lane] {
+            let worker = w.thread_in(&project, &workhorse, "Its worker");
+            claim(&mut w, &worker, item);
+            w.ok(
+                World::agent(&worker),
+                to_hive(item, "Step 1 done, needs a review"),
+            );
+        }
+        let to_write = probe(
+            &mut w,
+            &outcome,
+            &hive_role,
+            "To write",
+            touching(&[RUNNER]),
+        );
+        let noted = probe(
+            &mut w,
+            &outcome,
+            &hive_role,
+            "Noted by Hive",
+            touching(&[RUNNER]),
+        );
+        w.ok(World::agent(&hive), to_hive(&noted, "after the release"));
+        let lane = probe(
+            &mut w,
+            &outcome,
+            &workhorse,
+            "Fills the lane",
+            Probe {
+                lanes: &["hot"],
+                ..Probe::default()
+            },
+        );
+        let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+        claim(&mut w, &writer, &lane);
+        focus(&mut w, &writer, &[RUNNER]);
+        start(&mut w, &writer);
+
+        let asked = pill_proto::reads::CheckInStateArgs {
+            actionable_only: true,
+            ..Default::default()
+        };
+        let read = |w: &World, asked: &pill_proto::reads::CheckInStateArgs| {
+            w.store
+                .check_in_digest_filtered(
+                    &project,
+                    w.now + EVENT_COALESCE_MS,
+                    None,
+                    Some(&pill_record::ReadGate::open()),
+                    None,
+                    None,
+                    asked,
+                    true,
+                )
+                .unwrap()
+        };
+        let (digest, text) = read(&w, &Default::default());
+        let row = |item: &ItemId| {
+            digest
+                .ready
+                .iter()
+                .find(|r| r.item == *item)
+                .unwrap_or_else(|| panic!("{item} not ready in {text}"))
+        };
+        let runner = under_way(RUNNER);
+        let says = |item: &ItemId| {
+            (
+                row(item).actionable(),
+                row(item).conflict.as_deref(),
+                row(item).worker_conflict.as_deref(),
+            )
+        };
+        assert_eq!(says(&built), (true, None, Some(runner.as_str())), "{text}");
+        assert_eq!(
+            says(&to_write),
+            (false, Some(runner.as_str()), None),
+            "{text}"
+        );
+        assert_eq!(says(&noted), (false, Some(runner.as_str()), None), "{text}");
+        assert_eq!(
+            says(&in_lane),
+            (false, Some("lane `hot` full 1/1"), None),
+            "{text}"
+        );
+        assert_eq!(digest.ready[0].item, built, "ahead of what waits: {text}");
+        assert_eq!(
+            (digest.ready_actionable_count, digest.ready_conflicted_count),
+            (1, 3),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("; a writer waits: {runner}")),
+            "{text}"
+        );
+        let (placeable, _) = read(&w, &asked);
+        assert_eq!(
+            placeable.ready.iter().map(|r| &r.item).collect::<Vec<_>>(),
+            [&built]
+        );
+
+        let results = dispatch(&mut w, &project, &[&built], &docs);
+        assert!(results[0].ok, "as the digest says: {results:?}");
+    }
+}
+
+/// Only the project's own work handed back stays placeable beside work on
+/// its file. A note from a thread of Home's did none of it: what comes next
+/// is a writer's, so the conflict is said as Hive's own item's is, and as a
+/// dispatch to a writer is refused. A reviewer's hand-back counts as a
+/// worker's: an approval goes on to an audit or the merge.
+#[test]
+fn an_outsiders_note_on_an_item_for_hive_never_hides_its_conflict() {
+    let (mut w, project, outcome, workhorse, docs) = with_docs();
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    set_policy(&mut w, &project, json!({ "path_conflict_exempt_roles": [docs, hive_role] })).unwrap();
+    let to_hive = |item: &ItemId, note: &str| {
+        command("item.hold", json!({ "item": item, "holder": { "kind": "agent", "role": hive_role }, "note": note }))
+    };
+    let home: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "At Home"))));
+    let homes = probe(&mut w, &outcome, &hive_role, "Noted from Home", touching(&[RUNNER]));
+    w.ok(World::agent(&home), to_hive(&homes, "the member wants it by Friday"));
+    let approved = probe(&mut w, &outcome, &docs, "Reviewed", touching(&[RUNNER]));
+    let reviewer = w.thread_in(&project, &docs, "Its reviewer");
+    claim(&mut w, &reviewer, &approved);
+    w.ok(World::agent(&reviewer), to_hive(&approved, "Approved: ready to merge"));
+    let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+    focus(&mut w, &writer, &[RUNNER]);
+    start(&mut w, &writer);
+
+    let (digest, text) = w.store.check_in_digest(&project, w.now + EVENT_COALESCE_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
+    let says = |item: &ItemId| {
+        let row = digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}"));
+        (row.actionable(), row.conflict.clone(), row.worker_conflict.clone())
+    };
+    let runner = under_way(RUNNER);
+    assert_eq!(says(&homes), (false, Some(runner.clone()), None), "{text}");
+    assert_eq!(says(&approved), (true, None, Some(runner)), "{text}");
+    assert_eq!((digest.ready_actionable_count, digest.ready_conflicted_count), (1, 1), "a writer's wait is no conflict: {text}");
+
+    let results = dispatch(&mut w, &project, &[&homes], &workhorse);
+    assert_eq!(results[0].code.as_deref(), Some("path_overlap"), "as the digest says: {results:?}");
+}
+
+/// Whoever did the work hands it back as the project's own, wherever its
+/// thread is: one of Home's that picked the item up and hands on the claim
+/// it held, and a helper outside projects at work under a thread in this
+/// one. The same thread of Home's noting an item it held no claim on is an
+/// outsider still.
+#[test]
+fn work_done_from_outside_the_project_is_handed_back_as_its_own() {
+    let (mut w, project, outcome, workhorse, docs) = with_docs();
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    set_policy(&mut w, &project, json!({ "path_conflict_exempt_roles": [docs, hive_role] })).unwrap();
+    let to_hive = |item: &ItemId, note: &str| {
+        command("item.hold", json!({ "item": item, "holder": { "kind": "agent", "role": hive_role }, "note": note }))
+    };
+    let anyones = |w: &mut World, title: &str| {
+        let mut file = item_under(&outcome, title);
+        file.holder = Some(Holder::Agent { role: None });
+        file.auto_dispatch = Some(false);
+        file.touches = vec![RUNNER.to_owned()];
+        w.file(w.member(), file).0
+    };
+    let done = "Step 1 done, needs a review";
+    let home: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "At Home"))));
+    let picked_up = anyones(&mut w, "Done from Home");
+    claim(&mut w, &home, &picked_up);
+    w.ok(World::agent(&home), to_hive(&picked_up, done));
+    let noted = anyones(&mut w, "Noted from Home");
+    w.ok(World::agent(&home), to_hive(&noted, "the member wants it by Friday"));
+
+    let lead = w.thread_in(&project, &workhorse, "The lead");
+    let mut create = new_thread(None, "A helper outside projects");
+    create.parent = Some(ThreadParent { thread: lead, parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    assert_eq!(thread_row(&w, &helper).project, None, "the premise");
+    let helped = anyones(&mut w, "Done by a helper");
+    w.ok(World::agent(&helper), to_hive(&helped, done));
+
+    let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+    focus(&mut w, &writer, &[RUNNER]);
+    start(&mut w, &writer);
+    let (digest, text) = w.store.check_in_digest(&project, w.now + EVENT_COALESCE_MS, None, Some(&pill_record::ReadGate::open())).unwrap();
+    let says = |item: &ItemId| {
+        let row = digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}"));
+        (row.actionable(), row.conflict.clone(), row.worker_conflict.clone())
+    };
+    let runner = under_way(RUNNER);
+    assert_eq!(says(&picked_up), (true, None, Some(runner.clone())), "the claim it handed on was its own: {text}");
+    assert_eq!(says(&helped), (true, None, Some(runner.clone())), "its work is the project's: {text}");
+    assert_eq!(says(&noted), (false, Some(runner), None), "it did none of it: {text}");
+}
+
 /// P2-2: read-only holds down a helper chain; a policy exemption is the
 /// thread's own role's, never taken by a helper it starts.
 #[test]
@@ -857,7 +1214,7 @@ fn heavy_provider(w: &mut World) {
 
 /// `thread` starts a job in a sandbox, its end told to it: queued.
 fn job_of(w: &mut World, thread: &ThreadId) -> JobId {
-    let start = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
     let job: JobId = made(&w.ok(World::agent(thread), start));
     let state = w.store.find::<Job>(job.as_str()).unwrap().unwrap().state;
     assert!(matches!(state, JobState::Queued | JobState::Running), "the premise: the job under way, {state:?}");
@@ -991,8 +1348,10 @@ fn a_policy_exempt_leads_claims_hold_nothing_back_once_its_helpers_write_nothing
 
     // An exempt helper.
     let (mut w, project, outcome, workhorse, docs, lead) = exempt_lead_claiming_the_runner();
-    helper_under(&mut w, &project, &lead, Some(&docs), "An exempt helper");
+    let helper = helper_under(&mut w, &project, &lead, Some(&docs), "An exempt helper");
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
+    // At work: an idle one would hold nothing back whatever its role.
+    start(&mut w, &helper);
     assert_eq!(conflict(&w, &project, &beside), None, "an exempt helper writes nothing");
 
     // Its lanes and named overlaps still hold, its writing helper idle.

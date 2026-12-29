@@ -196,18 +196,18 @@ test("Memory: a found harness folder imported with a tap, files checked before u
     const found = `document.querySelector('.mmy section.mmdt .us-rows')`;
     await app.until(`!!${found}`, 15_000);
     const rowText = await app.run(`${found}.textContent`);
-    assert.match(rowText, /Claude Code/);
+    assert.match(rowText, /Claude/);
     assert.match(rowText, new RegExp(`${node.name}, 1,204 sessions`));
-    assert.doesNotMatch(rowText, /Codex/, "a harness with no folder of sessions is not offered");
+    assert.doesNotMatch(rowText, /ChatGPT/, "a harness with no folder of sessions is not offered");
     assert.match(rowText, new RegExp(`${node.name}, usage only`), "a usage-only tool says so, not a count of its stores");
     assert.doesNotMatch(rowText, /2 sessions/);
 
     step("Import sends source.add with the harness's own format, and the row says how far it has read");
-    await app.run(`document.querySelector('.mmy .mmdt button[aria-label^="Import Claude Code"]').click()`);
+    await app.run(`document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]').click()`);
     // Imported, the folder leaves "On your machines" for "Imported", its row saying how far it has read.
-    const imported = `[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Claude Code')`;
+    const imported = `[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Claude')`;
     await app
-      .until(`!document.querySelector('.mmy .mmdt button[aria-label^="Import Claude Code"]') && /Reading|session|Imported|Offline/.test(${imported}?.querySelector('.us-row-v')?.textContent ?? '')`, 15_000)
+      .until(`!document.querySelector('.mmy .mmdt button[aria-label^="Import Claude"]') && /Reading|session|Imported|Offline/.test(${imported}?.querySelector('.us-row-v')?.textContent ?? '')`, 15_000)
       .catch(async (e) => assert.fail(`${e.message}: ${await app.run(`document.querySelector('.mmy').textContent`)}`));
     const src = rows(app.hub, "source").find((s) => s.path === "~/.claude/projects");
     assert.ok(src, "the folder is a source on the hub");
@@ -316,6 +316,83 @@ test("Memory: a found harness folder imported with a tap, files checked before u
   } finally {
     rmSync(files, { recursive: true, force: true });
     await app.close();
+  }
+});
+
+test("On your machines: each harness's own folder where the hub offers no more; with it, the setup guide's own rows, none offered twice", async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { CLAUDE, CODEX, NODE, folder, machine, reload, sessionsIn } = await import("./memory-layer.mjs");
+  const { shipped } = await import("./deliverables-seed.mjs");
+  const orca = { ...CODEX, sessions_extra: [folder("~/.codex/archived_sessions", 1200, { label: "archive" }), folder("~/.config/orca/x/sessions", 38, { via: "Orca" })] };
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  for (const offered of [false, true]) {
+    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "onboarding_memory_import" : "none" });
+    const app = await openApp({ bare: true, signal: t.signal });
+    try {
+      step(offered ? "offered" : "not offered");
+      shipped(app.hub);
+      // nothing here can run: the guide would open by itself over Settings
+      await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
+      await sessionsIn(app, { machines: [machine([orca, CLAUDE, { harness: "Devin", sessions: folder("~/.devin", 3) }])] });
+      await reload(app);
+      const source = (args) => JSON.parse(execFileSync(HUB, ["cmd", "source.add", J({ node: NODE.studio, format: { kind: "harness", harness: "claude-code" }, ...args }), "--data", app.hub]).toString());
+      await openSettings(app, "memory");
+      const list = () => app.run(`[...document.querySelectorAll('.mmy .mmdt li .us-row')].map((r) => [r.querySelector('.us-row-n').textContent.trim(), r.querySelector('.us-row-s')?.textContent.trim() ?? '', (r.querySelector('.us-row-v') ?? r.querySelector('button'))?.textContent.trim() ?? ''])`);
+      const shows = async (want) => {
+        await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === ${want.length}`, 15_000).catch(() => {});
+        assert.deepEqual((await list()).map(([n, l]) => [n, l]), want);
+      };
+      const devin = ["Devin", "Studio, 3 sessions"];
+      await shows(offered ? [["Claude", "Studio, 412 sessions"], ["ChatGPT", "Studio, 1,312 sessions"], ["ChatGPT", "Studio, Orca, 38 sessions"], devin] : [["ChatGPT", "Studio, 112 sessions"], ["Claude", "Studio, 412 sessions"], devin]);
+      assert.match(await app.run(`document.querySelector('.mmy .mmdt').textContent`), /Not installed/);
+      // In Memory already, with a slash at its end: offered again only as it always was, without the feature.
+      source({ path: "~/.claude/projects/", name: "Claude" });
+      if (offered) await shows([["ChatGPT", "Studio, 1,312 sessions"], ["ChatGPT", "Studio, Orca, 38 sessions"], devin]);
+      else {
+        await app.until(`/Claude/.test(document.querySelector('.mmy section[data-sec-name="Imported"]').textContent)`, 10_000);
+        await shows([["ChatGPT", "Studio, 112 sessions"], ["Claude", "Studio, 412 sessions"], devin]);
+      }
+      await app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]').click(), true)`);
+      const paths = offered ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : ["~/.codex/sessions"];
+      await app.until(`window.__mem.sent.length === ${paths.length} && !document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT from Studio"]')`, 10_000);
+      assert.deepEqual(await app.run("window.__mem.sent.map(([, a]) => [a.path, a.name])"), [["~/.codex/sessions", "ChatGPT"], ["~/.codex/archived_sessions", "ChatGPT archive"]].slice(0, paths.length));
+      assert.doesNotMatch(await app.run(`document.querySelector('.mmy').textContent`), /·/);
+      if (offered) assert.equal(await app.run(`!!document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT (Orca) from Studio"]')`), true);
+    } finally {
+      await app.close();
+      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+      else process.env.PILL_DEMO_HUB_ENV = had;
+    }
+  }
+});
+
+test("On your machines, on a phone: whose sessions they are is never broken at a hyphen, and one longer than its line wraps inside it", async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { CLAUDE, folder, machine, reload, sessionsIn } = await import("./memory-layer.mjs");
+  const { shipped } = await import("./deliverables-seed.mjs");
+  const LONG = "~/.claude-the-second-account-of-mine-at-work";
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "onboarding_memory_import" });
+  const app = await openApp({ bare: true, width: 390, height: 844, signal: t.signal });
+  try {
+    shipped(app.hub);
+    await app.run("(localStorage.setItem('pill.welcome-seen', '1'), true)");
+    await sessionsIn(app, { machines: [machine([{ ...CLAUDE, sessions_extra: ["~/.claude-work", LONG].map((via) => folder(`${via}/projects`, 57, { via })) }], { name: "MacBook Pro" })] });
+    await reload(app);
+    for (const width of [390, 360]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 2, mobile: true });
+      await openSettings(app, "memory");
+      await app.until(`document.querySelectorAll('.mmy .mmdt .mm-via').length === 2`, 15_000);
+      const seen = await app.run(`[...document.querySelectorAll('.mmy .mmdt .mm-via')].map((e) => { const line = e.closest('.us-row-s'); const [r, l] = [e, line].map((x) => x.getBoundingClientRect()); return { says: line.textContent, lines: Math.round(r.height / parseFloat(getComputedStyle(e).lineHeight)), inside: r.right <= l.right + .5 && e.scrollWidth <= e.clientWidth + 1 }; })`);
+      assert.deepEqual(seen[0], { says: "MacBook Pro, ~/.claude-work, 57 sessions", lines: 1, inside: true }, `at ${width}`);
+      assert.equal(seen[1].says, `MacBook Pro, ${LONG}, 57 sessions`);
+      assert.deepEqual([seen[1].lines > 1, seen[1].inside], [true, true], `at ${width}: ${J(seen[1])}`);
+      assert.ok(await app.run(`document.documentElement.scrollWidth <= innerWidth`), `at ${width}: nothing sideways`);
+    }
+  } finally {
+    await app.close();
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
   }
 });
 

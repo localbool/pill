@@ -159,10 +159,44 @@ export interface Ui {
   splitPane(el: Element, opts: SplitPaneOpts): Kit2Handle<SplitPaneOpts> & { show(which: "list" | "detail"): void };
   diffViewer(el: Element, opts: DiffViewerOpts): Kit2Handle<DiffViewerOpts> & { changes(): number };
   timeline(el: Element, opts: TimelineOpts): Kit2Handle<TimelineOpts>;
+  /** Kit 3's, named here and in both linters before they are drawn: each throws `pill.ui: not in this build`. */
+  groupedList(...args: unknown[]): never;
+  tabs(...args: unknown[]): never;
+  splitButton(...args: unknown[]): never;
+  checksLedger(...args: unknown[]): never;
+  agentActivity(...args: unknown[]): never;
+  patchViewer(...args: unknown[]): never;
+  ago(...args: unknown[]): never;
 }
 
-export function makeUi(): Ui {
+/** What the kit says itself, where a Page gives no words of its own. */
+export interface UiWords {
+  moveTo: string;
+  clear: string;
+  search: string;
+  /** Each with the Page's own `label` in it. */
+  searchIn: string;
+  resize: string;
+  empty: string;
+  back: string;
+  removed: string;
+  added: string;
+}
+
+/** `words`: the app's own, in its language (`frameWords.ts`); any left out is said in English. */
+export function makeUi(words?: Partial<UiWords> | null): Ui {
   const MINUS = "−";
+  const W: UiWords = { moveTo: "Move to", clear: "Clear", search: "Search", searchIn: "Search {label}", resize: "Resize {label}", empty: "Nothing here", back: "Back to list", removed: "Removed", added: "Added", ...words };
+  // A Page's label in the kit's words, a space where Chinese meets a Latin letter or a digit (as `i18n/spacing.ts` sets
+  // it): `搜索 Orders`, `搜索订单`.
+  const meets = (a: string, b: string) => {
+    const x = Array.from(a).pop() ?? "";
+    const y = Array.from(b)[0] ?? "";
+    const han = /\p{Script=Han}/u;
+    const latin = /[\p{Script=Latin}\p{Nd}]/u;
+    return (han.test(x) && latin.test(y)) || (latin.test(x) && han.test(y)) ? `${a} ${b}` : a + b;
+  };
+  const named = (said: string, label: string) => said.split("{label}").reduce((a, b) => meets(meets(a, label), b));
   const fail = (why: string): never => {
     throw new Error(`pill.ui: ${why}`);
   };
@@ -391,7 +425,7 @@ export function makeUi(): Ui {
         .filter((c) => c.getAttribute("data-col") && c.getAttribute("data-col") !== here)
         .map((c) => ({ id: c.getAttribute("data-col") || "", label: nameOf(c) }));
       if (!options.length) return Promise.resolve(null);
-      return pick({ title: "Move to", options }).then((v) => {
+      return pick({ title: W.moveTo, options }).then((v) => {
         const to = chosen(v);
         if (!to || !options.some((o) => o.id === to)) return null;
         if (opts.onMove) opts.onMove(cardId, to, null);
@@ -664,7 +698,7 @@ export function makeUi(): Ui {
     tabs.setAttribute("role", "tablist");
     const count = make(doc, "output", "u-filterbar-count");
     count.setAttribute("aria-live", "polite");
-    const clear = make(doc, "button", "u-btn quiet u-filterbar-clear", "Clear");
+    const clear = make(doc, "button", "u-btn quiet u-filterbar-clear", W.clear);
     clear.setAttribute("type", "button");
     host.append(field, tabs, count, clear);
     const tabEls = () => tabs.children ? (Array.from(tabs.children) as HTMLElement[]) : [];
@@ -672,8 +706,8 @@ export function makeUi(): Ui {
       if (o.onChange) o.onChange({ query, tab });
     };
     const draw = () => {
-      input.setAttribute("aria-label", `Search ${o.label}`);
-      input.setAttribute("placeholder", o.placeholder || "Search");
+      input.setAttribute("aria-label", named(W.searchIn, o.label));
+      input.setAttribute("placeholder", o.placeholder || W.search);
       cap.textContent = o.shortcut || "";
       if (o.shortcut) {
         cap.removeAttribute("hidden");
@@ -814,7 +848,7 @@ export function makeUi(): Ui {
       const rows = Array.isArray(o.rows) ? o.rows : [];
       if (!rows.length) {
         const tr = make(doc, "tr", "u-dgrid-empty");
-        const td = make(doc, "td", undefined, o.empty || "Nothing here");
+        const td = make(doc, "td", undefined, o.empty || W.empty);
         td.setAttribute("colspan", String(o.columns.length));
         tr.append(td);
         body.append(tr);
@@ -946,13 +980,13 @@ export function makeUi(): Ui {
       }
       if (o.fill) host.setAttribute("data-fill", "");
       else host.removeAttribute("data-fill");
-      sep.setAttribute("aria-label", `Resize ${o.label}`);
+      sep.setAttribute("aria-label", named(W.resize, o.label));
       if (list!.id) sep.setAttribute("aria-controls", list!.id);
       else sep.removeAttribute("aria-controls");
       sep.setAttribute("aria-valuemin", String(lo()));
       sep.setAttribute("aria-valuemax", String(hi()));
       sep.setAttribute("aria-valuenow", String(size));
-      back.textContent = o.back || "Back to list";
+      back.textContent = o.back || W.back;
     };
     const setSize = (v: number) => {
       size = clamp(v);
@@ -1088,7 +1122,7 @@ export function makeUi(): Ui {
       const g = make(doc, "span", "u-diff-g", kind === "del" ? "\u2212" : kind === "add" ? "+" : "\u00b7");
       g.setAttribute("aria-hidden", "true");
       c.append(g);
-      if (kind !== "same") c.append(make(doc, "span", "u-sr", kind === "del" ? "Removed" : "Added"));
+      if (kind !== "same") c.append(make(doc, "span", "u-sr", kind === "del" ? W.removed : W.added));
       c.append(make(doc, "span", "u-diff-line", text));
       return c;
     };
@@ -1193,5 +1227,10 @@ export function makeUi(): Ui {
     };
   };
 
-  return Object.freeze({ num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline });
+  const notYet = (): never => fail("not in this build");
+
+  return Object.freeze({
+    num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline,
+    groupedList: notYet, tabs: notYet, splitButton: notYet, checksLedger: notYet, agentActivity: notYet, patchViewer: notYet, ago: notYet,
+  });
 }

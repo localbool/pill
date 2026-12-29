@@ -21,7 +21,7 @@ const checks = [];
 const COARSE = [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value }));
 const TRIGGER = `document.querySelector('.col > .pj [data-slot=menu-trigger]')`;
 const MENU = `document.querySelector('.pj [data-slot=menu-content]:popover-open')`;
-const PROJECT = ["Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"];
+const PROJECT = ["Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Terminal", "Pause", "Stop"];
 
 for (const [device, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
   const phone = device === "phone";

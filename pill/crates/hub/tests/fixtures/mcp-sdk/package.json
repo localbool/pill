@@ -1,0 +1,13 @@
+{
+  "name": "pill-mcp-sdk-conformance",
+  "private": true,
+  "version": "0.0.0",
+  "description": "MCP's own SDK, pinned, for the hub's conformance test against its server (../mcp-sdk-server.mjs). Isolated from every other package.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0"
+  }
+}

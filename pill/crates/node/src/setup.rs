@@ -756,6 +756,31 @@ fn install_words(text: &str, env: &[(String, std::ffi::OsString)]) -> std::io::R
 /// Install a harness with its own published command, saying how it goes.
 /// Done when the harness's command is found and says its version.
 pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetup, plan: &InstallCommand) -> anyhow::Result<()> {
+    install_with_timeout(node, order, setup, plan, None).await
+}
+
+/// How long the installer of `plan` may take: as its settings say, else
+/// [`INSTALL_WAIT`], and never longer than `most`.
+fn install_wait(plan: &InstallCommand, most: Option<Duration>) -> Duration {
+    let wait = plan.timeout_s.map_or(INSTALL_WAIT, Duration::from_secs);
+    most.map_or(wait, |most| wait.min(most))
+}
+
+/// After Pill's own installer was killed or failed: what it left half-made
+/// where `env` had it install is removed
+/// ([`crate::harness_install::sweep_stale_tmps`]). Another command's is its
+/// own to clean up.
+async fn sweep_after(text: &str, env: &[(String, std::ffi::OsString)]) {
+    if !is_pills_own(text) {
+        return;
+    }
+    let Some(dir) = env.iter().find(|(name, _)| name == crate::harness_install::HARNESSES_DIR_VAR).map(|(_, dir)| PathBuf::from(dir)) else { return };
+    let _ = tokio::task::spawn_blocking(move || crate::harness_install::sweep_stale_tmps(&dir)).await;
+}
+
+/// [`install`], its installer ended after `most` where its settings give it
+/// longer: an update a turn waits for while a build that runs is there.
+pub async fn install_with_timeout(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetup, plan: &InstallCommand, most: Option<Duration>) -> anyhow::Result<()> {
     let say = |state: InstallState, lines: Vec<String>, version: Option<String>, path: Option<String>, error: Option<String>| {
         node.link.send(NodeFrame::Installing(InstallingFrame {
             id: order.id.clone(),
@@ -850,7 +875,7 @@ pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetu
         }
     };
 
-    let wait = plan.timeout_s.map_or(INSTALL_WAIT, Duration::from_secs);
+    let wait = install_wait(plan, most);
     let deadline = tokio::time::Instant::now() + wait;
     let mut last: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let mut batch = Vec::new();
@@ -887,6 +912,7 @@ pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetu
                 // holds up no order past its deadline and `REAP`.
                 let _ = tokio::time::timeout(crate::tasks::REAP, installer.wait()).await;
                 installer.release();
+                sweep_after(&text, &env).await;
                 return failed(format!("the installer did not finish in {} s; its last words:\n{}", wait.as_secs(), joined(&last)));
             }
         }
@@ -907,6 +933,8 @@ pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetu
         Err(err) => return failed(format!("could not wait for the installer: {err}")),
     };
     if !status.ok {
+        installer.end_rest().await;
+        sweep_after(&text, &env).await;
         let code = status.code.map_or_else(|| "a signal".to_owned(), |code| code.to_string());
         return failed(format!("the installer exited with {code}:\n{}", joined(&last)));
     }
@@ -1073,6 +1101,16 @@ impl Installer {
                 // process it started.
                 let _ = running.signal(9);
             }
+        }
+    }
+
+    /// The installer ended by itself: what it started and left running (an
+    /// npm still writing) is ended too, and the installer reaped. A shim's
+    /// is the shim's to reap.
+    async fn end_rest(self) {
+        if let Installer::Child(mut child) = self {
+            // Where this fails, dropping the tree still kills and reaps it.
+            let _ = child.finish(Duration::from_secs(2)).await;
         }
     }
 
@@ -1519,6 +1557,66 @@ mod tests {
         let plan: InstallCommand = serde_json::from_value(serde_json::json!({ "run": "x", "env": { "PILL_NODE": "/mine" } })).unwrap();
         let env = install_env(Path::new("/data"), &plan);
         assert_eq!(env.iter().filter(|(name, _)| name == "PILL_NODE").map(|(_, value)| value.clone()).collect::<Vec<_>>(), vec![std::ffi::OsString::from("/mine")]);
+    }
+
+    /// An installer has the time its settings give it, 15 minutes where they
+    /// say none, and never more than it is held to: a shorter one stays.
+    #[test]
+    fn an_installer_held_to_less_time_never_gets_more() {
+        let secs = Duration::from_secs;
+        let plan = |timeout_s| InstallCommand { timeout_s, ..InstallCommand::default() };
+        assert_eq!(install_wait(&plan(None), None), INSTALL_WAIT);
+        assert_eq!(install_wait(&plan(Some(1200)), None), secs(1200));
+        assert_eq!(install_wait(&plan(None), Some(secs(90))), secs(90));
+        assert_eq!(install_wait(&plan(Some(900)), Some(secs(90))), secs(90));
+        assert_eq!(install_wait(&plan(Some(30)), Some(secs(90))), secs(30));
+    }
+
+    /// Pill's own installer killed for taking too long (held to less than
+    /// its settings give it), or failing, leaves nothing half-made in the
+    /// harnesses folder, not even where what it started was still writing
+    /// there; what another install still running makes there stays.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pills_own_installer_killed_or_failed_leaves_nothing_half_made() {
+        let place = crate::node::test_node::Place::new("install-swept");
+        let node = place.node().await;
+        let (dir, slow, ran) = (place.work().join("harnesses"), place.work().join("slow"), place.work().join("ran"));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let uuid = "0123456789abcdef0123456789abcdef";
+        let program = place.work().join("pill-node");
+        crate::test_files::write_executable(
+            &program,
+            format!(
+                "#!/bin/sh\nmkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-1.0.0-$$-{uuid}/pkg\"\n: > \"$PILL_HARNESSES_DIR/bin/.verify-$$-{uuid}-codex\"\necho \"$*\" >> '{}'\n[ ! -f '{}' ] || exec sleep 600\n(while :; do mkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-1.0.0-$$-{uuid}/pkg\"; done) >/dev/null 2>&1 &\nexit 3\n",
+                ran.display(),
+                slow.display()
+            ),
+        );
+        let others = dir.join(format!(".tmp-pi-1.0.0-{}-{uuid}", std::process::id()));
+        std::fs::create_dir_all(&others).unwrap();
+        let env = [("PILL_NODE".to_owned(), program.display().to_string()), ("PILL_HARNESSES_DIR".to_owned(), dir.display().to_string())].into();
+        let plan = InstallCommand { run: "\"${PILL_NODE:-pill-node}\" install-harness codex".into(), timeout_s: Some(600), env, ..InstallCommand::default() };
+        let setup: HarnessSetup = serde_json::from_value(serde_json::json!({ "command": "codex", "version": ["--version"] })).unwrap();
+        let left = || {
+            let names = |dir: &Path| std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+            [names(&dir), names(&dir.join("bin"))].concat().into_iter().filter(|path| *path != dir.join("bin")).collect::<Vec<_>>()
+        };
+
+        std::fs::write(&slow, "").unwrap();
+        let order = HarnessOrder { id: "slow".into(), harness: "codex".into(), version: None, source: None };
+        let began = std::time::Instant::now();
+        let why = install_with_timeout(&node, &order, &setup, &plan, Some(Duration::from_secs(2))).await.unwrap_err().to_string();
+        assert!(why.contains("did not finish in 2 s"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(60), "held to 2 s, not its settings' 600: {:?}", began.elapsed());
+        assert_eq!(left(), std::slice::from_ref(&others), "killed");
+
+        std::fs::remove_file(&slow).unwrap();
+        let order = HarnessOrder { id: "failing".into(), ..order };
+        let why = install(&node, &order, &setup, &plan).await.unwrap_err().to_string();
+        assert!(why.contains("exited with 3"), "{why}");
+        assert_eq!(left(), [others], "failed");
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "install-harness codex\n".repeat(2));
     }
 
     /// Every shipped harness's own install command starts this very program

@@ -32,6 +32,9 @@ import { openIntegrations, openSetup } from "./launch";
 import { IntegrationIcon } from "./parts";
 import type { Entry, Place, ProfileRow } from "./types";
 import "../../design/integrations.css";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { nameComma } from "../commas";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -114,22 +117,22 @@ export function readSuggestion(entry: Row | null | undefined, detail: Row | null
 
 /** "Sentry", "Sentry or Better Stack", "Sentry, Better Stack or Datadog". Never a mid-dot. */
 export function either(names: readonly string[]): string {
-  return names.length < 3 ? names.join(" or ") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+  return names.length < 2 ? (names[0] ?? "") : t("settingsInline.threadSuggestCard.or", { names: names.slice(0, -1).join(nameComma()), names2: names.at(-1)! });
 }
 
 /** What a button does with an entry: sign in to it, or set up one with nothing to sign in to. */
-export const verb = (e: Pick<Entry, "auth">): string => (e.auth === "none" ? "Set up" : "Connect");
+export const verb = (e: Pick<Entry, "auth">): string => (e.auth === "none" ? t("settingsInline.setupSheet.setUp") : t("settingsInline.pillRouter.connect"));
 
 /** The card's question: "Connect Sentry or Better Stack?", or "Set up …?" where none has an account. */
-export const askOf = (all: ReadonlyArray<Pick<Entry, "auth" | "name">>): string => `${all.every((x) => x.auth === "none") ? "Set up" : "Connect"} ${either(all.map((x) => x.name))}?`;
+export const askOf = (all: ReadonlyArray<Pick<Entry, "auth" | "name">>): string => t(all.every((x) => x.auth === "none") ? "settingsInline.threadSuggestCard.connect.yes" : "settingsInline.threadSuggestCard.connect.no", { either: either(all.map((x) => x.name)) });
 
 /** What the card is, said once: under its title on a phone, and at the start of its body on a desktop. */
-export const WORD = "Suggested integration";
+export const WORD = () => t("settingsInline.threadSuggestCard.suggestedIntegration");
 
 /** The card's first line: "Suggested integration, for Atlas"; on a phone (the word is its second line) "For Atlas". */
 export function metaOf(project: string, onPhone: boolean): string {
-  if (onPhone) return project ? `For ${project}` : "";
-  return project ? `${WORD}, for ${project}` : WORD;
+  if (onPhone) return project ? t("settingsInline.threadSuggestCard.for", { project }) : "";
+  return project ? t("settingsInline.threadSuggestCard.for2", { word: WORD(), project }) : WORD();
 }
 
 /** Where a thread runs: the machine it is on, or a sandbox (an Isolated VM, a cloud sandbox), as its row says. */
@@ -219,7 +222,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
 
   // The thread's place: its project, or Personal & Home.
   const projectId = () => str(props.row?.project);
-  const projectName = () => (projectId() ? str(m.projects().find((p) => str(p.id) === projectId())?.name) || "this project" : "");
+  const projectName = () => (projectId() ? str(m.projects().find((p) => str(p.id) === projectId())?.name) || t("settingsInline.folderAccess.project") : "");
   const place = (): Place => (projectId() ? { kind: "project", project: projectId() } : { kind: "home" });
 
   // What the member did here, kept by the card's key.
@@ -265,7 +268,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   );
   const title = () => (state() === "connected" ? said(on().map((x) => x.name), "integrations") : state() === "pending" ? said(pending().map((x) => x.name), "integrations") : askOf(off().length ? off() : all()));
   /** The head's own word. Open, a card that waits says it on its row alone; folded, one integration's word stands here. */
-  const word = () => (state() === "connected" ? "Connected" : state() === "dismissed" ? "Not now" : state() === "pending" && !open() && pending().length === 1 ? waiting(pending()[0]!).word : "");
+  const word = () => (state() === "connected" ? t("settingsInline.devices.connected") : state() === "dismissed" ? t("settingsInline.threadSuggestCard.notNow") : state() === "pending" && !open() && pending().length === 1 ? waiting(pending()[0]!).word : "");
   const open = () => kept().open ?? (state() === "open" || state() === "pending");
 
   let head: HTMLElement | undefined;
@@ -300,7 +303,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
     keep({ ...kept(), state: "dismissed", open: false });
     toHead();
     void declineSuggestion(props.thread, either(off().map((x) => x.name))).then((a) => {
-      if (!a.ok) toast({ text: "Not sent to the agent", tone: "fault" });
+      if (!a.ok) toast({ text: t("settingsInline.threadSuggestCard.notSentAgent"), tone: "fault" });
     });
   };
 
@@ -312,7 +315,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
     const profiles = profilesOf(rows.profiles(), id);
     const usable = accessOf(policyFor(rows.policies(), place(), id), profiles).map((a) => a.p);
     const p = profileFor(profiles, mine?.profile, usable);
-    const name = p?.account_label ? `${x.name} as ${p.account_label}` : `${x.name} connected`;
+    const name = p?.account_label ? t("settingsInline.accessRequestCard.as", { name: x.name, accountLabel: p.account_label }) : t("settingsInline.sandboxes.connected", { name: x.name });
     const path = p ? [id, p.slug || p.id] : [x.id];
     return { key: x.id, name, level: levelWord(p?.capability_tier), href: hashOf(settingsAt("integrations", ...path)), go: () => openIntegrations(...path) };
   };
@@ -340,11 +343,11 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
         <summary class="ue-card-h" ref={(el: HTMLElement) => (head = el)}>
           <Ic i="i-plug" class="ic s ue-card-i" />
           <span class="ue-card-t">
-            <span class="u-sr">{WORD}: </span>
+            <span class="u-sr">{WORD()}: </span>
             {title()}
           </span>
           <span class="ue-card-2">
-            <span class="ue-card-k">{WORD}</span>
+            <span class="ue-card-k">{WORD()}</span>
           </span>
           <Show when={word()}>
             <span class="ue-card-s">{word()}</span>
@@ -425,7 +428,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
               </For>
               <Show when={state() === "open"}>
                 <Btn kind="quiet" onClick={later}>
-                  Not now
+                  {t("settingsInline.threadSuggestCard.notNow")}
                 </Btn>
               </Show>
             </div>

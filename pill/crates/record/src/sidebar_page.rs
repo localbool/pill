@@ -16,6 +16,17 @@
 //! A page the caller may not see is refused exactly as one that is not
 //! there, so no answer tells a sealed page from a missing one.
 //!
+//! One exception, for the few facts that name it: a message or a comment may
+//! name a View of another open project (a reference, `reduce::attach`), as it
+//! may that project's outcomes and tasks. Whoever receives it is told the
+//! View's id, title and project, and which tools read it only where they
+//! would take it; `entities.resolve` adds its slug, icon, status, version,
+//! what a pin points at, how many actions and datasets it has and when it
+//! changed, never what it shows. Reading it stays as above. Never across a
+//! sealed wall, never in a contact's conversation, and never a pin whose
+//! deliverable or doc the receiver may not see ([`named_to`],
+//! [`named_to_work`]).
+//!
 //! A pinned deliverable is seen as its sidebar is and, by any caller but
 //! the member or the hub, only while it also sees the deliverable itself
 //! (`reduce::deliverable::actor_sees`): an owner's Home pin never shows to
@@ -96,19 +107,19 @@ fn sees_page_as(conn: &Connection, caller: &Caller, who: &mut Option<Option<deli
     if !sees(conn, caller, page.project.as_ref())? {
         return Ok(false);
     }
+    match caller {
+        Caller::Member => Ok(true),
+        Caller::Project { row, .. } | Caller::Outside { row } => pin_seen(conn, row, who, page),
+    }
+}
+
+/// Whether `row` sees what a pin points at: its deliverable, or its
+/// project's wiki. A page that pins nothing holds nothing back.
+fn pin_seen(conn: &Connection, row: &Thread, who: &mut Option<Option<deliverable::Who>>, page: &SidebarPage) -> R<bool> {
     if page.is_wiki_doc() {
-        return match caller {
-            Caller::Member => Ok(true),
-            Caller::Project { row, .. } | Caller::Outside { row } => {
-                Ok(crate::wiki::scope_to_read(conn, &Actor::Thread { thread: row.id.clone() }, page.project.as_ref(), None).is_ok())
-            }
-        };
+        return Ok(crate::wiki::scope_to_read(conn, &Actor::Thread { thread: row.id.clone() }, page.project.as_ref(), None).is_ok());
     }
     let Some(pinned) = &page.deliverable else { return Ok(true) };
-    let row = match caller {
-        Caller::Member => return Ok(true),
-        Caller::Project { row, .. } | Caller::Outside { row } => row,
-    };
     let Some(found) = ctx::get::<Deliverable>(conn, pinned.as_str())? else { return Ok(false) };
     if who.is_none() {
         *who = Some(deliverable::who_of(conn, &Actor::Thread { thread: row.id.clone() })?);
@@ -116,6 +127,51 @@ fn sees_page_as(conn: &Connection, caller: &Caller, who: &mut Option<Option<deli
     match who.as_ref().and_then(Option::as_ref) {
         Some(who) => deliverable::who_sees(conn, who, &found),
         None => Ok(false),
+    }
+}
+
+/// Whether a reference may name a page to `thread`, past the sealed walls
+/// its caller weighs: never to a contact's conversation, which is told of no
+/// page, nor a pin to a thread that does not see what it pins (its title is
+/// the deliverable's or the doc's), as [`sees_page`] holds one.
+pub(crate) fn named_to(conn: &Connection, thread: &Thread, page: &SidebarPage) -> R<bool> {
+    if contacts(conn, thread)? {
+        return Ok(false);
+    }
+    pin_seen(conn, thread, &mut None, page)
+}
+
+/// [`named_to`], for work of `project` (none: outside projects) with no
+/// thread: a pinned deliverable of that same work alone, and outside
+/// projects never the owner's own; a pinned doc of that project's wiki alone.
+pub(crate) fn named_to_work(conn: &Connection, project: Option<&ProjectId>, page: &SidebarPage) -> R<bool> {
+    if page.is_wiki_doc() {
+        return Ok(page.project.as_ref() == project);
+    }
+    let Some(pinned) = &page.deliverable else { return Ok(true) };
+    let Some(found) = ctx::get::<Deliverable>(conn, pinned.as_str())? else { return Ok(false) };
+    Ok(found.project.as_ref() == project && (project.is_some() || found.scope == DeliverableScope::Work))
+}
+
+/// [`named_to`], for an actor: the member and the hub are told of every
+/// page, a thread as above, and nobody else of any.
+pub(crate) fn named_to_actor(conn: &Connection, actor: &Actor, page: &SidebarPage) -> R<bool> {
+    match actor {
+        Actor::Member { .. } | Actor::Hub => Ok(true),
+        Actor::Thread { thread } => match ctx::get::<Thread>(conn, thread.as_str())? {
+            Some(row) => named_to(conn, &row, page),
+            None => Ok(false),
+        },
+        Actor::Routine { .. } | Actor::Outside { .. } | Actor::Page { .. } => Ok(false),
+    }
+}
+
+/// Whether `thread` reads a page with its own tools (`sidebar_page.read`).
+pub(crate) fn read_by(conn: &Connection, thread: &ThreadId, page: &SidebarPage) -> R<bool> {
+    match caller_of(conn, &Actor::Thread { thread: thread.clone() }) {
+        Ok(caller) => sees_page(conn, &caller, page),
+        Err(Stop::No(_)) => Ok(false),
+        Err(other) => Err(other),
     }
 }
 
@@ -465,26 +521,22 @@ pub(crate) fn publisher_kept_off(ctx: &Ctx, thread: &ThreadId) -> R<Option<Shown
 /// stays on: never a machine, nor one revoked. For a helper its parent's
 /// harness runs, only while each thread it helps is there too, up to one the
 /// hub placed there itself ([`containment::placed_on_its_node`], walked as
-/// [`containment::kept_with_helped`] is): one not there, or more of them
-/// than [`HELPER_WALK_LIMIT`], and it is not.
+/// [`containment::kept_with_helped`] is, by [`containment::helped_line`]): one
+/// not there, or more of them than [`HELPER_WALK_LIMIT`], and it is not.
 fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
     if !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) || !stays_on(ctx, row, node)? {
         return Ok(false);
     }
-    let mut at = row.clone();
-    for _ in 0..HELPER_WALK_LIMIT {
-        let placed = containment::placed_on_its_node(&at);
-        let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(true) };
-        let Some(up) = ctx.get::<Thread>(helped.as_str())? else { return Ok(placed) };
-        if placed && !containment::runs_in_vm_of(&at, &up) {
-            return Ok(true);
-        }
-        if !stays_on(ctx, &up, node)? {
+    let (line, whole) = containment::helped_line(ctx, row, HELPER_WALK_LIMIT, containment::placed_on_its_node)?;
+    if !whole {
+        return Ok(false);
+    }
+    for up in &line[1..] {
+        if !stays_on(ctx, up, node)? {
             return Ok(false);
         }
-        at = up;
     }
-    Ok(helper_parent(at.parent.as_ref()).is_none())
+    Ok(true)
 }
 
 /// Whether `row` lives on `node` and stays there, by its own row. Not once

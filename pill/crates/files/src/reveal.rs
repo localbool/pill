@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use pill_git_confine::system_program;
+
 /// The longest a reveal waits for the program that shows it.
 pub const WAIT: Duration = Duration::from_secs(5);
 /// How often a program started is looked at to see whether it ended.
@@ -114,9 +117,15 @@ fn show(path: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn show(path: &Path) -> Result<(), String> {
+    show_by(path, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`show`], by the programs `search` (a `PATH`) has.
+#[cfg(target_os = "linux")]
+fn show_by(path: &Path, search: &std::ffi::OsStr) -> Result<(), String> {
     // The desktop's file manager, selected in its folder: Nautilus,
     // Dolphin, Nemo, Caja and Thunar answer FileManager1.
-    let mut gdbus = Command::new("gdbus");
+    let mut gdbus = system_program("gdbus", search);
     gdbus.args(show_items_args(path));
     let shown = match run_for(gdbus, WAIT) {
         Ok(Ran::Exited(status)) => status.success(),
@@ -132,7 +141,7 @@ fn show(path: &Path) -> Result<(), String> {
     }
     // None answers: its folder opened by the desktop's default.
     let folder = folder_of(path);
-    let mut xdg = Command::new("xdg-open");
+    let mut xdg = system_program("xdg-open", search);
     xdg.arg(folder);
     match run_for(xdg, WAIT).map_err(|err| format!("the folder could not be opened: {err}"))? {
         Ran::Exited(status) if status.success() => Ok(()),
@@ -345,6 +354,57 @@ mod tests {
         // One quote at each end of the one string, no other.
         assert_eq!(items.matches('\'').count(), 2);
         assert_eq!(args.last().unwrap(), "''");
+    }
+
+    /// Neither program, nor one `xdg-open` starts by its bare name, is taken
+    /// from the folder this process, or the program, stands in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_desktops_programs_are_never_ones_planted_in_the_current_folder() {
+        let dir = std::env::temp_dir().join(format!("pill-reveal-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (host, planted, ran, said) = (dir.join("host"), dir.join("planted"), dir.join("ran"), dir.join("said"));
+        // Written by a shell of its own: one this process has open to write
+        // (or a child another test starts just then) cannot be run.
+        let program = |at: &Path, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let wrote = Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" >\"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap();
+            assert!(wrote.success(), "{}", at.display());
+        };
+        program(&host.join("gdbus"), "exit 1");
+        program(&host.join("xdg-open"), &format!("pill-helper; {{ pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"; }} >'{}'", said.display()));
+        for name in ["gdbus", "xdg-open", "pill-helper"] {
+            program(&planted.join(name), &format!(": >'{}'", ran.display()));
+        }
+        let file = dir.join("a b.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let h = host.display();
+        for search in [format!(":{h}:/usr/bin:/bin"), format!(".:{h}:/usr/bin:/bin:"), format!("../planted:{h}:/usr/bin:/bin:./")] {
+            let search = OsStr::new(&search);
+            // Stood in the planted folder, with the list as it was: what this is for.
+            Command::new(host.join("xdg-open")).env("PATH", search).current_dir(&planted).stderr(Stdio::null()).status().unwrap();
+            assert!(ran.exists(), "{search:?}");
+            std::fs::remove_file(&ran).unwrap();
+            // The same folder, with the list it is given.
+            for name in ["gdbus", "xdg-open"] {
+                let mut command = system_program(name, search);
+                assert_eq!(command.get_program(), host.join(name));
+                command.current_dir(&planted).stderr(Stdio::null()).status().unwrap();
+                assert!(!ran.exists(), "{name} {search:?}");
+            }
+            std::fs::remove_file(&said).unwrap();
+            // The whole of it: no file manager answers, and the folder is opened.
+            show_by(&file, search).unwrap();
+            assert_eq!(std::fs::read_to_string(&said).unwrap(), format!("/\n{h}:/usr/bin:/bin\n{}\n", dir.display()));
+            assert!(!ran.exists(), "{search:?}");
+        }
+        // In no absolute entry, it is still no bare name.
+        for search in ["", ":", ".", "planted"] {
+            let command = system_program("gdbus", OsStr::new(search));
+            assert_eq!(command.get_program(), "/usr/bin/gdbus", "{search:?}");
+            assert!(command.get_envs().any(|(name, value)| name == "PATH" && value == Some(OsStr::new("/usr/bin:/bin"))), "{search:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

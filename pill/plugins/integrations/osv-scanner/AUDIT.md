@@ -50,7 +50,7 @@ Why: `fix` rewrites manifests and lockfiles, and for npm relocking shells out to
 
 OSV-Scanner parses its options with urfave/cli v3, which reads `-name` exactly like `--name` (it strips the dashes, then looks the name up). A blocked flag therefore has a second entry for its single-dash spelling: `-serve`, `-port`, `-call-analysis`, `-x-plugins` and `-experimental-plugins` are refused exactly as their double-dash twins are. Both spellings are matched without regard to case and with or without `=value`.
 
-Residual: urfave/cli v3 also trims leading spaces from a word before it decides whether it is a flag, so a word such as `" --serve"` (a space first) reaches OSV-Scanner as `--serve`, while pill reads only words that start with `-` as flags. Until pill reads such words as flags too, a caller can reach `--serve` (a local report server that runs until it is stopped) or, at read-only, `--call-analysis` and the plugin flags that way.
+urfave/cli v3 also trims the whitespace around a word (Go's `strings.TrimSpace`: spaces, tabs, line breaks and Unicode blanks such as `U+00A0`) before it decides whether it is a flag, so `" --serve"` reaches OSV-Scanner as `--serve`. Pill reads every word both as written and trimmed, so a blocked flag or subcommand with whitespace around it is refused exactly as its bare spelling is, and a padded `--` hides nothing after it. Read-only's `scan` is matched exactly, so a padded `" scan"` is refused there.
 
 `scan image <name>` exports a local image with `docker save` (`pkg/osvscanner/internal/imagehelpers`) when Docker is installed; `scan image --archive image.tar` needs no Docker.
 
@@ -64,7 +64,7 @@ From `cmd/osv-scanner` at `v2.8.0`, at every level:
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers; both listeners upstream has (`--serve` in either spelling, `experimental-mcp --sse`) are blocked, with the leading-space residual described under Levels.
+None. The manifest declares no triggers; both listeners upstream has (`--serve` in either spelling, `experimental-mcp --sse`) are blocked.
 
 ## Profiles
 

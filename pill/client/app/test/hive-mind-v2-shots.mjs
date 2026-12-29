@@ -181,7 +181,7 @@ for (const [view, width, height, finger] of VIEWS) {
     const threads = rows(app.hub, "thread");
     const tid = (project, title) => threads.find((t) => t.project === project && t.title === title)?.id;
     const p = (id) => `#/p/${encodeURIComponent(id)}`;
-    const back = `(() => { const b = document.querySelector('.main .pgh button[aria-label="Back"], .main .u-bar-back'); b?.click(); return true; })()`;
+    const back = `(() => { const b = document.querySelector('.main .u-cr .u-cr-it[data-parent]>.u-cr-a'); b?.click(); return true; })()`;
     // On a phone a project's address is its list: the sidebar's column, its head and its More menu, once back to it.
     const toList = width <= PHONE_MAX ? `${back};` : "";
     const head = `!!document.querySelector('.col .pj .ib')`;

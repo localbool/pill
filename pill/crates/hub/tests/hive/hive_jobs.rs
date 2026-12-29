@@ -351,6 +351,18 @@ async fn queue_run_next_and_cancel_reach_sandbox_jobs_waiting_for_a_slot() {
     wait("the run-next mark in its output", Duration::from_secs(10), || printed(&mut member, &newest).contains("sandbox: marked to run next").then_some(()));
     let stopped = member.done("queue.cancel", who(&cancelled));
     assert_eq!(stopped["output"]["kind"], "done", "{stopped}");
+    // Noted beside the databases by the time it is answered: a rollback to a
+    // copy that has it queued still never takes it for one it lost.
+    let journal = scratch.dir.join("hub/sandbox-job-journal.json");
+    let noted_stopped = |job: &str| {
+        let noted: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+        let end = noted["jobs"].as_array().unwrap().iter().find(|noted| noted["job"] == job).unwrap_or_else(|| panic!("{job}: {noted}"))["ended"].clone();
+        assert_eq!((end["state"].as_str(), end["reason"].as_str()), (Some("stopped"), Some("stopped before it started by the member")), "{noted}");
+    };
+    noted_stopped(&cancelled);
+    let dropped = start(&mut member, "echo dropped");
+    member.done("job.stop", json!({ "job": dropped }));
+    noted_stopped(&dropped);
     let row = ended(&mut member, &cancelled);
     assert_eq!(row["state"], "stopped", "{row}");
     // The cancel's `beside` took it out of the live line itself, while the

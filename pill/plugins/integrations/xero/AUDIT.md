@@ -207,3 +207,9 @@ that one on an app once granted writes is refused every tool.
 ## Triggers
 
 None yet. `list_invoices` and `list_payments` are in Xero's overview (above). Not published: their arguments and answers. Xero's open-source server (https://github.com/XeroAPI/xero-mcp-server) is another one, with other names, and answers in prose. A daily limit of 1,000 calls for an organization on a free plan also asks for a slow poll. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51122/`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Xero takes `https://`, and `http://localhost` but not `http://127.0.0.1`: the hub's own callback on this machine is sent as `http://localhost:<port>/oauth/remote-mcp/callback`. An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

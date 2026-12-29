@@ -155,7 +155,7 @@ const settle = async (app) => {
 
 /** Models, Claude Code, with a switch off right beside one that is on, both in view. */
 export async function openClaudeCode(app, mode) {
-  await goto(app, mode, "#/settings/models/claude-code", "Claude Code");
+  await goto(app, mode, "#/settings/models/claude-code", "Claude");
   const list = `[...${PAGE}.querySelectorAll('.u-list .u-toggle > .u-switch')]`;
   await app.until(`${list}.length >= 2`, 20_000);
   const on = (i) => `${list}[${i}].getAttribute('aria-checked')`;

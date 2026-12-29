@@ -3,9 +3,11 @@
 // `window.__PILL_DESKTOP__.workspace`, as constants: it makes the window again at each change, so they are never stale.
 // Anywhere else, and in a shell from before it, there is none and every rule here reads as it did before.
 //
-// Pure of the page's rows and signals: `link.ts` and the platform's rules read it as the app starts.
+// Pure of the page's rows: `link.ts` and the platform's rules read it as the app starts.
 
 import type { Config } from "../home/pair";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 
 /** Where the other device is and which it is, as the shell keeps it: never a token. */
 export type HubEntry = Omit<Config, "token">;
@@ -71,22 +73,23 @@ export async function changed(ask: Promise<Done> | undefined, why: "page" | "sta
 export const screensBundled = (g: unknown = globalThis): boolean => desktopMode(g) !== "local";
 
 /** What this device is called in a sentence: `this Mac`, `this PC`, `this computer`; a browser is `this browser`. */
-export function thisWord(shell: boolean = desktopWorkspace() !== null, nav: { userAgent?: string; platform?: string } = globalThis.navigator ?? {}): "this Mac" | "this PC" | "this computer" | "this browser" {
-  if (!shell) return "this browser";
+export function thisWord(shell: boolean = desktopWorkspace() !== null, nav: { userAgent?: string; platform?: string } = globalThis.navigator ?? {}): string {
+  if (!shell) return t("shell.device.thisBrowser");
   const says = `${nav.platform ?? ""} ${nav.userAgent ?? ""}`;
-  return /Mac/.test(says) ? "this Mac" : /Win/.test(says) ? "this PC" : "this computer";
+  return t(/Mac/.test(says) ? "shell.device.thisMac" : /Win/.test(says) ? "shell.device.thisPc" : "shell.device.thisComputer");
 }
 /** The same as it begins a sentence. */
 export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
 /** What letting go of `other` means, in one paragraph, so all of it is read aloud. `waiting`: changes not sent to it yet. */
 export function leaveWords(other: string, waiting: number, here: string = thisWord()): string {
-  const lost = waiting === 1 ? "1 change not sent yet is lost. " : waiting > 1 ? `${waiting} changes not sent yet are lost. ` : "";
-  return `${lost}Everything ${lost ? "else " : ""}stays on ${other}. ${capital(here)} has to be paired again to reconnect.`;
+  const said = { name: other, here: capital(here) };
+  if (waiting > 1) return t("shell.leave.wordsLostMany", { n: String(waiting), ...said });
+  return t(waiting === 1 ? "shell.leave.wordsLostOne" : "shell.leave.words", said);
 }
 
 /** The other computer as Settings names it: never blank, whatever was heard. */
-export const otherName = (w: Pick<DesktopWorkspace, "name"> | null): string => w?.name?.trim() || "Another device";
+export const otherName = (w: Pick<DesktopWorkspace, "name"> | null): string => w?.name?.trim() || t("shell.device.another");
 
 /**
  * Whether the Pill here is in use, so leaving it stops something: it can run something, or it holds a thread, a project

@@ -10,10 +10,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const PLUGINS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../plugins/integrations");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -73,10 +74,10 @@ test("Link's sign-in says phrase on every line it draws, never code: the guidanc
   // Each Link line, as the sheet draws it with `link` true.
   for (const w of [
     "`Pill asks ${who} for a verification phrase, which you approve on its sign-in page.`",
-    'const word = link ? "phrase" : page ? "sign-in link" : "code";',
+    'const word = () => (link ? "phrase" : page ? "sign-in link" : "code");',
     'const does = () => (link ? "approve" : page ? "open" : filled() ? "confirm" : "enter");',
-    "has not handed the ${word} over yet",
-    "${does()} it there",
+    "has not handed the {word()} over yet",
+    "{does()} it there",
     "aria-label={link ? `Phrase for ${x.entry.name}` : `Code for ${x.entry.name}`}",
     "${cap(does())} it on ${x.entry.name}'s sign-in page",
     'x.say(link ? "Phrase ready" : "Code ready")',
@@ -207,7 +208,7 @@ test("the wallet goes through api.ts alone, by the owner's calls, never an agent
   for (const f of ["settings/integrations/StripeLinkWallet.tsx", "settings/integrations/stripeLink.ts", "asks/SpendApprovalPart.tsx", "asks/spendApproval.ts", "design/stripe-link.css"]) {
     assert.ok(!code(f).includes("·"), `${f} draws no mid-dot`);
   }
-  const disk = readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8");
+  const disk = asEnglish(readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8"), {}, AS_MARKUP);
   assert.ok(disk.includes('"integration.wallet_update"') && disk.includes('"integration.spend_check"'), "never kept in the outbox");
 });
 
@@ -246,6 +247,40 @@ test("a Link spend is told apart from a plain one, and read with https alone", (
   assert.equal(S.amountWords(2500, "USD").replace(/\s/g, ""), new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(25).replace(/\s/g, ""));
 });
 
+test("a yes the hub holds is told apart, by the hub's own word for it", () => {
+  const rs = readFileSync(new URL("../../../crates/hub/src/integrations/stripe_link.rs", import.meta.url), "utf8");
+  const kinds = ["CURRENCY_UNREADABLE", "AMOUNT_UNREADABLE", "NOT_CANCELLED", "TERMS_CHANGED"].map((name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)[1]);
+  assert.deepEqual([...S.HELD_KINDS], kinds);
+  const spec = (status, k) => ({ ...SPEND, approval_status: status, next_action: { kind: k, display_message: "x" } });
+  const held = (status, k) => S.heldYes(S.readLinkSpend(spec(status, k)));
+  for (const kind of kinds) assert.ok(held("requires_action", kind) && !held("denied", kind), kind);
+  assert.ok(!held("requires_action", "ssn_verification"));
+  assert.ok(!S.heldYes(S.readLinkSpend(SPEND)));
+  assert.deepEqual(kinds.map(S.actionWord), ["Currency unreadable", "Amount unreadable", "Not cancelled", "Amount or currency changed"]);
+  assert.equal(S.HELD_WORD(), "Not confirmed");
+  // Its heading and its row in the Inbox send the member to look, never to approve again; a no leaves them so.
+  const part = { id: "p1", required: true, spec: spec("requires_action", kinds[0]) };
+  assert.deepEqual([S.spendHeading({ spec: SPEND }), S.spendHeading(part), S.spendHeading({ ...part, answer: { value: { kind: "no" } } })], ["Approve this spend in Link", "Check this spend in Link", "Check this spend in Link"]);
+  assert.equal(S.spendHeading({ spec: spec("requires_action", "ssn_verification") }), "Approve this spend in Link");
+  assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW() });
+  assert.equal(R.LINK_HELD_ROW(), "Check in Link");
+  const view = code("asks/SpendApprovalPart.tsx");
+  assert.ok(view.includes('held() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD()"), "never asks to approve again what Link approved");
+  assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !held\(\) &&/, "no clock runs hidden on it");
+  assert.match(view, /held = \(\) => !answer\(\) && heldYes\(\{ status: status\(\), next: x\(\)\.next \}\)/, "by what a check just said, before the row itself moves on");
+  assert.match(view, /answer\(\) \? heldYes\(x\(\)\) : !settled\(status\(\)\)/, "why it is held stays after a no");
+});
+
+test("a check says what it found, and never an ending the ask did not take", () => {
+  assert.equal(S.checkedWord("approved", true), "Approved");
+  assert.equal(S.checkedWord("pending_approval", false), "Waiting for approval");
+  // A held yes and a step-up come back alike: the card says which.
+  assert.equal(S.checkedWord("requires_action", false), "Checked");
+  assert.equal(S.checkedWord("approved", false), "Checked", "approved for another amount: the ask waits on");
+  assert.equal(S.checkedWord("", true), "Checked");
+  assert.match(code("asks/SpendApprovalPart.tsx"), /toast\(answer\(\) \? "Checked" : checkedWord\(st, a\.output\.settled !== false\)\)/, "after a no, never an ending as though it were the answer");
+});
+
 test("status chips, the clock and the step-up", () => {
   assert.deepEqual(S.statusWord("pending_approval"), { word: "Waiting for approval", fault: false });
   assert.deepEqual(S.statusWord("requires_action"), { word: "Verification needed", fault: false });
@@ -274,6 +309,11 @@ test("status chips, the clock and the step-up", () => {
   }
   assert.equal(S.answeredStatus({ answer: { value: { kind: "yes" } } }, S.readLinkSpend({ ...SPEND, approval_status: "pending_approval" })), "approved");
   assert.equal(S.answeredStatus({ answer: { value: { kind: "no" } } }, S.readLinkSpend({ ...SPEND, approval_status: "expired" })), "expired");
+  // What Link said last never speaks over the answer: a no is never "Approved", nor a yes "Expired".
+  const said = (kind, status) => S.answeredStatus({ answer: { value: { kind } } }, S.readLinkSpend({ ...SPEND, approval_status: status }));
+  for (const yes of ["approved", "completed", "settled"]) assert.deepEqual([said("no", yes), said("yes", yes)], ["denied", yes], yes);
+  for (const no of ["denied", "expired", "cancelled", "canceled", "failed"]) assert.deepEqual([said("no", no), said("yes", no)], [no, "approved"], no);
+  assert.deepEqual([said("no", "requires_action"), said("yes", "requires_action")], ["denied", "approved"]);
 });
 
 test("no yes in Pill approves a Link spend: the A key, a row's tick and the page's bar leave it to Link", () => {
@@ -282,11 +322,11 @@ test("no yes in Pill approves a Link spend: the A key, a row's tick and the page
   assert.equal(Q.approvablePart({ parts: [link] }), null);
   assert.equal(Q.quickPlan({ parts: [link] }), null);
   assert.equal(Q.approvablePart({ parts: [plain] })?.id, "p2", "a plain spend is still approved here");
-  assert.deepEqual(R.rowAnswer({ parts: [link] }, () => ({})), { ok: false, why: R.LINK_SPEND_ROW });
+  assert.deepEqual(R.rowAnswer({ parts: [link] }, () => ({})), { ok: false, why: R.LINK_SPEND_ROW() });
   const view = code("asks/AskView.tsx");
   assert.match(view, /openParts\(\)\.filter\(\(p\) => !isOwnPart\(p\) && !drawsCardApproval\(p\)\)\.map\(/);
   assert.match(code("asks/ownParts.ts"), /OWN\.has\(kind\)\) \|\| isLinkSpendPart\(part\)/);
-  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
+  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} checks=\{member\(\)\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
   assert.match(code("asks/AskCard.tsx"), /<SpendApprovalPart ask=\{props\.askRow \?\? \{ id: props\.ask \}\} part=\{props\.part\} inline heading=\{false\} live=\{props\.live\}/);
   const part = code("asks/SpendApprovalPart.tsx");
   for (const w of ["Approve in Link", "Check status", "Deny", "Complete verification in Link", '"Merchant"', '"Account"', '"Card"', '"Frequency"']) assert.ok(part.includes(w), w);

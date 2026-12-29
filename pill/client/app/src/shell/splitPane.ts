@@ -11,6 +11,9 @@
 // is folded kept on this device.
 
 import { createSignal, untrack } from "solid-js";
+import "../i18n/catalogs/en/shell";
+import { t, tIn } from "../i18n/t";
+import type { Key } from "../i18n/types";
 import { back, canGoBack, go, openThread, phone, place } from "../route";
 import { isApplePlatform } from "./newShortcut";
 import { isPopoutWindow } from "./popoutDesktop";
@@ -169,6 +172,10 @@ export const isCorner = (v: unknown): v is Corner => typeof v === "string" && (C
 /** The pill's state token: one plain word, never a dot. */
 export type MiniToken = "Live screen" | "Running" | "Waiting" | "Done" | "Failed" | "Paused";
 
+const TOKEN_WORDS = { "Live screen": "shell.mini.live", Running: "common.running", Waiting: "common.waiting", Done: "shell.mini.done", Failed: "common.failed", Paused: "common.paused" } as const satisfies Record<MiniToken, Key>;
+/** A state token as it is drawn, in the app's language. */
+export const miniTokenSaid = (token: MiniToken): string => t(TOKEN_WORDS[token]);
+
 export function miniToken(f: { cua: boolean; running: boolean; queued: boolean; stuck: boolean; snoozed: boolean; lastHow: string | null; waitingOnYou?: boolean }): MiniToken {
   if (f.cua) return "Live screen";
   if (f.running) return "Running";
@@ -180,11 +187,12 @@ export function miniToken(f: { cua: boolean; running: boolean; queued: boolean; 
 
 /**
  * The picker's threads: those matching what was typed (every word in the title or the project's name), the ones opened
- * here most lately first, then by their newest activity. Never the threads already in a pane.
+ * here most lately first, then by their newest activity. Never the threads already in a pane. A thread of Home's
+ * (`projectId` null) is found by "home" in any language.
  */
-export function rankThreads<T extends { id: string; title: string; project: string; at: number }>(rows: readonly T[], query: string, recent: readonly string[], exclude: readonly (string | null)[]): T[] {
+export function rankThreads<T extends { id: string; title: string; project: string; projectId?: string | null; at: number }>(rows: readonly T[], query: string, recent: readonly string[], exclude: readonly (string | null)[]): T[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const out = rows.filter((r) => !exclude.includes(r.id) && words.every((w) => `${r.title} ${r.project}`.toLowerCase().includes(w)));
+  const out = rows.filter((r) => !exclude.includes(r.id) && words.every((w) => `${r.title} ${r.project}${r.projectId === null ? ` ${tIn("en", "common.home")}` : ""}`.toLowerCase().includes(w)));
   const mru = (id: string) => {
     const i = recent.indexOf(id);
     return i < 0 ? Infinity : i;

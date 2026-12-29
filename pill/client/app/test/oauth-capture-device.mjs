@@ -31,6 +31,11 @@ export const DEVICE = `(() => {
     };
     window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'ios', registerPlugin: () => plugin };
   }
+  // No line straight to the hub, as through a relay: a client the member made comes back to its loopback address.
+  const listen = Worker.prototype.addEventListener;
+  Worker.prototype.addEventListener = function (type, fn, ...rest) {
+    return listen.call(this, type, type === 'message' && typeof fn === 'function' ? (e) => fn(e.data?.op === 'status' && e.data.status?.directHttpOrigin ? new MessageEvent('message', { data: { ...e.data, status: { ...e.data.status, directHttpOrigin: null } } }) : e) : fn, ...rest);
+  };
   window.open = (u) => (T.windows.push(u), null);
   const Real = globalThis.Worker;
   globalThis.Worker = class extends Real {

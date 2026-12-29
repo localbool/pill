@@ -15,12 +15,12 @@
 //    takes its press, and its own buttons keep a finger's 44px.
 //    Quick review, answered at its own pace: the toast each answer leaves stands clear of Previous, Next, Snooze and Exit
 //    (the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440 and on an iPad on
-//    its side; the phone's Snooze and Exit too. An iPad's Back is the sidebar's (`.sh-back`), the only one on screen
+//    its side; the phone's Snooze and Exit too. The way out is the trail's nearest screen, the only one on screen
 //    (#38479). On an iPad upright (834) there is room for Previous, and Next's centre in Quick review; it says so. On
 //    the phone the title and its actions are the bar and the stepper stands under it with where the ask came from, so an
 //    answer's toast stands over the stepper for its few seconds, and it says so: Back takes its press.
 // 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
-//    (Back, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
+//    (the trail, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
 //    from, its Delivered chip and when, whose link takes its tap (Review 1, M1).
 //
 // Runs on a real hub and a headless Chrome (CHROME=…). PILL_SHOTS=<folder> keeps a picture of each state in Ink and
@@ -353,7 +353,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           const at = await app.run(`(() => { ${R}
             const card = document.querySelector('.u-toast-item[data-toast=${J(t.id)}]:not([data-leaving]) .u-toast-card');
             const v = ${VIEW};
-            const heads = [...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-acts .akd-more, .akv-acts .cpi, .akv-acts .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
+            const heads = [...v.querySelectorAll('.u-cr-a, .akv-x, .akv-t, .akv-sp, .akv-acts .akd-more, .akv-acts .cpi, .akv-acts .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
               const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
               return { cls: String(e.className), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 20), ...r, hit: !!hit && e.contains(hit) };
             });
@@ -370,17 +370,17 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           if (phone) assert.ok(Math.abs(at.card.left - side) <= 1, `${tag} ${key}: the phone's whole width: ${J(at.card)}`);
           else assert.ok(at.card.w <= 356.5, `${tag} ${key}: a card in the corner, never a band: ${J(at.card)}`);
           assert.ok(at.card.top < at.headFoot, `${tag} ${key}: never dropped under the ask's head row (${at.headFoot}): ${J(at.card)}`);
-          // The rest of the head takes its press; on the phone, an answer's toast leaves Back its own. Opened by its address,
+          // The rest of the head takes its press; on the phone, an answer's toast leaves the trail its own. Opened by its address,
           // this ask has no stepper: one opened from the list has it on the line under the bar, under that toast (below).
           assert.ok(at.heads.some((h) => /akd-more/.test(h.cls)), `${tag}: More drawn: ${J(at.heads)}`);
           for (const h of at.heads.filter((x) => !meets(at.card, x))) assert.ok(h.hit, `${tag} ${key}: ${h.cls} (${h.label}) takes a tap with the toast up: ${J(h)}`);
-          // What it may stand over for its few seconds: the ask's own head, and on the phone Back under a toast with no
+          // What it may stand over for its few seconds: the ask's own head, and on the phone the trail under a toast with no
           // action. Anything else covered is a regression (Quick review's bar and the stepper: the tests below).
           const under = at.heads.filter((x) => meets(at.card, x) && !/\b(akv-t|cpi|ask-src|akd-more)\b/.test(x.cls));
-          assert.deepEqual(under.map((h) => h.cls).filter((c) => !(phone && !t.actions && /akv-bk/.test(c))), [], `${tag} ${key}: only the ask's own head under the toast: ${J({ card: at.card, under })}`);
+          assert.deepEqual(under.map((h) => h.cls).filter((c) => !(phone && !t.actions && /\bu-cr-a\b/.test(c))), [], `${tag} ${key}: only the ask's own head under the toast: ${J({ card: at.card, under })}`);
           if (phone && t.actions) {
-            const nav = at.heads.filter((h) => /\bakv-(bk|sp)\b/.test(h.cls));
-            assert.ok(nav.some((h) => /akv-bk/.test(h.cls)), `${tag}: Back drawn: ${J(at.heads)}`);
+            const nav = at.heads.filter((h) => /\b(u-cr-a|akv-sp)\b/.test(h.cls));
+            assert.ok(nav.some((h) => /\bu-cr-a\b/.test(h.cls)), `${tag}: the trail drawn: ${J(at.heads)}`);
             for (const h of nav) assert.ok(!meets(at.card, h) && h.hit, `${tag} ${key}: ${h.label || h.cls} clear of the toast: ${J({ card: at.card, h })}`);
           }
           const hits = await app.run(PROBE);
@@ -419,14 +419,14 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
 /**
  * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are;
  * `stepperUnder`: the stepper alone is not (a phone's, on the line under its bar).
- * `leave`: the way out of an ask opened from the list: Close beside the Inbox's list, the sidebar's Back on an iPad, the
- * phone's own Back. Quick review has no list beside it (`App.tsx`, `inboxSplit`): off the phone, the sidebar's Back.
+ * `leave`: the way out of an ask opened from the list: Close beside the Inbox's list, else its trail's Inbox. Quick review
+ * has no list beside it (`App.tsx`, `inboxSplit`): its trail's.
  */
 const QUEUE_VIEWS = [
   { name: "desktop", width: 1440, height: 900, clear: true, leave: "akv-x" },
-  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, clear: true, leave: "sh-back" },
-  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, clear: false, leave: "sh-back" },
-  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "akv-bk", stepperUnder: true },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, clear: true, leave: "u-cr-a" },
+  { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, clear: false, leave: "u-cr-a" },
+  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "u-cr-a", stepperUnder: true },
 ];
 /** A real press at a point: a mouse's click, or a finger's tap. */
 async function pressAt(app, touch, { x, y }) {
@@ -442,15 +442,13 @@ async function pressAt(app, touch, { x, y }) {
 const SHOWN_ASK = `([...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0)?.dataset.ask ?? null)`;
 /**
  * The answer's toast, every control of the ask's row and the way out of it: each one's box, and whether its centre is its
- * own. `outs`: every Back or Close on screen but the sidebar's own beside a Close, so two Backs never pass for one.
+ * own. `outs`: the trail's nearest screen, a Close and any Back on screen, so two ways out never pass for one.
  */
 const ROW = `(() => { ${R}
   const card = document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-card');
   const v = [...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0);
   const at = {};
-  const own = [...(v?.querySelectorAll(".akv-bk, .akv-x") ?? [])].filter((e) => e.getClientRects().length);
-  const side = [...document.querySelectorAll(".app.r27 > .sh > .sh-back")].filter((e) => e.getClientRects().length);
-  const outs = [...own, ...(own.some((e) => e.classList.contains("akv-x")) ? [] : side)];
+  const outs = [...(v?.querySelectorAll(".u-cr .u-cr-it[data-parent]>.u-cr-a, .akv-x") ?? []), ...document.querySelectorAll(".app.r27 > .sh [aria-label^=Back]")].filter((e) => e.getClientRects().length);
   for (const [key, el] of [["leave", outs[0]], ["prev", ".rq-prev, .akv-sp > .ib:first-child"], ["next", ".rq-next, .akv-sp > .ib:last-child"], ["snooze", ".rq-snz"], ["exit", ".rq-exit"]]) {
     const e = typeof el === "string" ? v?.querySelector(el) : el; if (!e || !e.getClientRects().length) continue;
     const r = R(e), x = r.left + r.w / 2, y = r.top + r.h / 2, hit = document.elementFromPoint(x, y);
@@ -462,7 +460,7 @@ const ROW = `(() => { ${R}
 const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
 for (const { name, width, height, touch = false, safe = 0, clear, leave, stepperUnder = false } of QUEUE_VIEWS) {
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${stepperUnder ? "leaves Quick review's controls and Back their presses, the stepper under it" : clear ? "leaves Quick review's controls and the stepper their presses" : "leaves Back and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${stepperUnder ? "leaves Quick review's controls and the trail their presses, the stepper under it" : clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -516,7 +514,7 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave, stepper
         const bar = phone ? ["leave", "snooze", "exit"] : clear ? ["leave", "prev", "next", "snooze", "exit"] : ["leave", "prev"];
         for (const n of [1, 2]) {
           await answer();
-          const row = await holds(`Quick review, answer ${n}`, bar, phone ? "akv-bk" : "sh-back");
+          const row = await holds(`Quick review, answer ${n}`, bar, "u-cr-a");
           if (!clear) assert.ok(row.at.next.hit, `${tag}: Next's centre takes its press on an iPad upright: ${J(row)}`);
           if (!clear) assert.ok(meets(row.card, row.at.exit) && !row.at.exit.hit, `${tag}: Exit under the toast on an iPad upright, as said: ${J(row)}`);
         }
@@ -614,7 +612,7 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
       const at = await app.run(`(() => { ${R}
         const card = document.querySelector('.u-toast-item[data-toast="tt-sent"]:not([data-leaving]) .u-toast-card');
         const v = ${VIEW};
-        const heads = [...v.querySelectorAll('.akv-bk, .akv-t, .akv-acts button, .akv-m > *, .akv-from a')].filter((e) => e.getClientRects().length).map((e) => {
+        const heads = [...v.querySelectorAll('.u-cr-a, .akv-t, .akv-acts button, .akv-m > *, .akv-from a')].filter((e) => e.getClientRects().length).map((e) => {
           const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
           return { cls: String(e.className), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 24), ...r, hit: !!hit && e.contains(hit) };
         });
@@ -623,7 +621,7 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
       const over = at.heads.filter((h) => meets(at.card, h)).map((h) => h.label || h.cls);
       console.log(`  notice ${J({ ...at, over })}`);
       assert.ok(at.card, `${tag}: the toast drawn`);
-      // The phone's top, over its bar (Back, the title, Open thread) for its few words, as on every page.
+      // The phone's top, over its bar (the trail, the title, Open thread) for its few words, as on every page.
       assert.ok(at.card.top < 40, `${tag}: the toast at the phone's top: ${J(at)}`);
       // The two lines under the bar stay wholly clear, and each takes a tap at its centre.
       const lines = at.heads.filter((x) => /akv-from|akv-fact|ask-from-l/.test(x.cls));

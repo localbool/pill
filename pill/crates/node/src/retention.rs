@@ -45,7 +45,15 @@
 //! git removes it, with nothing in it lost: never one holding work not
 //! committed, or a file git ignores that neither a build nor the node makes
 //! again, a `.env` or a local database); and anything reached through a
-//! link (links are removed as links, never followed).
+//! link (links are removed as links, never followed). The worktree of a thread
+//! its member removed is another matter: where it could not go with the thread
+//! (an Isolated VM wrote there, it could not be looked into, git failed), a
+//! sweep has git take it as any other, and one that git does not take goes
+//! whole, with no git run, once no VM writes in it ([`take_removed_worktree`]).
+//!
+//! No git is run where an Isolated VM writes ([`outside_vms`]). A thread's VM is
+//! ended as it is archived: one archived with nothing left to do writes no more
+//! ([`vm_is_over`]), though it is kept that its next turn runs in one.
 //!
 //! The sweep's checks and what it changes for a thread are made under one
 //! gate ([`gate`]) that a thread's follower takes as it starts
@@ -79,13 +87,15 @@
 //! Set by the node's environment ([`Config::from_env`]); off with
 //! `PILL_NODE_RETENTION_DISABLED=1`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use pill_proto::ThreadId;
+use zeron_engine::uploads::PurgedImages;
 
+use crate::checkpoints::{Reach, VmLooks};
 use crate::node::{Node, now_ms};
 use crate::store::{DocChatState, Store, ThreadLifecycle, ThreadRow, ThreadWorktree};
 
@@ -503,6 +513,17 @@ pub trait Host {
     /// Drop the engine's own copy of a chat's conversation, its row kept
     /// (`crate::engine::Engine::purge_chat_doc`).
     fn purge_chat_doc(&self, chat: &str);
+    /// Blank the start of the chat's last message on the row the engine
+    /// keeps of it (`crate::engine::Engine::forget_message_preview`).
+    fn forget_message_preview(&self, chat: &str);
+    /// Remove the pictures the engine stored for each of `chats`, and what
+    /// went by chat (`crate::engine::Engine::purge_chats_images`).
+    fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages>;
+    /// The files `doc` alone names, for [`Self::purge_chats_images`] to find
+    /// once it is dropped (`crate::engine::Engine::untagged_media_paths`).
+    fn doc_untagged_media(&self, _doc: &str) -> zeron_doc::ChatMediaPaths {
+        zeron_doc::ChatMediaPaths::default()
+    }
     /// Remove a chat from the engine for good.
     fn delete_chat(&self, chat: &str);
     /// The session the chat's next run would resume, as the engine keeps it.
@@ -532,6 +553,12 @@ pub trait Host {
     fn is_warm_chat(&self, chat: &str) -> bool;
     /// Whether no turn runs in the engine now.
     fn engine_idle(&self) -> bool;
+    /// The threads that have an Isolated VM now. With no node running none has:
+    /// those kept in one are told from the node's folder either way
+    /// ([`VmLooks::look_sync`]).
+    fn live_vm_keys(&self) -> HashSet<String> {
+        HashSet::new()
+    }
     /// No node runs on the folder (`pill-node gc` with the node stopped,
     /// or a look beside one that answers no requests): there is no engine
     /// to ask what a chat would resume or to take a journal or doc through,
@@ -570,6 +597,35 @@ impl Host for NodeHost {
     fn purge_chat_doc(&self, chat: &str) {
         self.0.engine.purge_chat_doc(chat);
     }
+    fn forget_message_preview(&self, chat: &str) {
+        self.0.engine.forget_message_preview(chat);
+    }
+    fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages> {
+        // With what the docs a sweep dropped named ([`prune_doc`]). Of a
+        // chat whose list cannot be read, the rest goes, and it is an error:
+        // the chat stays owed, and its list kept.
+        let (mut extra, mut unread) = (BTreeMap::new(), Vec::new());
+        for chat in chats {
+            match self.0.store().untagged_media(chat) {
+                Ok(media) if media.is_empty() => {}
+                Ok(media) => {
+                    extra.insert((*chat).to_owned(), media);
+                }
+                Err(err) => {
+                    tracing::warn!(%chat, error = %err, "the files a chat's dropped docs named could not be read: they are left for now");
+                    unread.push(*chat);
+                }
+            }
+        }
+        let mut purged = self.0.engine.purge_chats_images_with_extra(chats, &extra);
+        for chat in unread {
+            purged.entry(chat.to_owned()).or_default().errors += 1;
+        }
+        purged
+    }
+    fn doc_untagged_media(&self, doc: &str) -> zeron_doc::ChatMediaPaths {
+        self.0.engine.untagged_media_paths(doc)
+    }
     fn delete_chat(&self, chat: &str) {
         self.0.engine.delete_chat(chat);
     }
@@ -599,6 +655,9 @@ impl Host for NodeHost {
     }
     fn is_warm_chat(&self, chat: &str) -> bool {
         self.0.asks.warm.has_chat(chat)
+    }
+    fn live_vm_keys(&self) -> HashSet<String> {
+        self.0.shared.vm.live_keys()
     }
     fn engine_idle(&self) -> bool {
         !self.0.engine.any_active()
@@ -635,6 +694,12 @@ pub struct Swept {
     /// Harnesses' own logs removed ([`sweep_harness_logs`], and a purge's
     /// [`purge_harness_logs`]).
     pub logs: usize,
+    /// Pictures the engine stored for a purged or removed thread's chats
+    /// ([`purge_thread_images`]).
+    pub images: usize,
+    /// Chats whose pictures could not go yet, noted to be tried again
+    /// ([`retry_owed_images`]).
+    pub images_owed: usize,
     /// Each harness's log folder left past its cap, and what keeps it there
     /// ([`LogsOverCap`]).
     pub logs_over_cap: Vec<LogsOverCap>,
@@ -761,7 +826,7 @@ impl OverCapWarnings {
 
 impl Swept {
     fn took_anything(&self) -> bool {
-        self.journals + self.sessions + self.thread_dirs + self.worktrees + self.packs + self.logs + self.inbox_pruned + self.docs_pruned > 0 || self.bytes > 0 || self.pages_reclaimed > 0 || self.docs_pages_reclaimed > 0
+        self.journals + self.sessions + self.thread_dirs + self.worktrees + self.packs + self.logs + self.images + self.inbox_pruned + self.docs_pruned > 0 || self.bytes > 0 || self.pages_reclaimed > 0 || self.docs_pages_reclaimed > 0
     }
 }
 
@@ -780,6 +845,7 @@ pub fn run(node: &Arc<Node>) {
     // What this node sweeps by, kept for `pill-node gc` to sweep by while
     // it is stopped ([`gc_at`]); kept again whenever it changes.
     keep_config(node.store(), &config);
+    keep_threads_pictures(node);
     // The member's own `pill-node gc` is answered whether or not the sweep
     // runs on its schedule.
     #[cfg(unix)]
@@ -870,6 +936,8 @@ pub fn run(node: &Arc<Node>) {
                             worktrees = swept.worktrees,
                             packs = swept.packs,
                             logs = swept.logs,
+                            images = swept.images,
+                            images_owed = owed_if_any(&swept),
                             bytes = swept.bytes,
                             over_cap_bytes = swept.over_cap_bytes,
                             inbox_pruned = swept.inbox_pruned,
@@ -1317,6 +1385,11 @@ pub fn sweep_with_mode(host: &impl Host, config: &Config, now: SystemTime, mode:
     sweep_packs(host.data(), host.store(), config, now, mode, &mut swept);
     sweep_harness_logs(host.data(), config, now, mode, &mut swept);
     sweep_codex_scratch(host.data(), config, now, mode, resumable.as_ref(), &mut swept);
+    // What is owed of a chat before the docs, which name some of it: one
+    // owed still keeps its doc ([`prune_doc`]).
+    if !offline && mode.apply() {
+        retry_owed_images(host, None, &mut swept);
+    }
     if !offline {
         sweep_docs(host, config, now, mode, &mut swept);
     }
@@ -1601,7 +1674,11 @@ fn prune_docs(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMod
 /// still here, settled, draining no slot and with no turn newer than
 /// `fresh` (read again: one may have started since the sweep's scan); when
 /// it has none, still no thread or slot runs in it and no warm consult
-/// session keeps it. The engine drops it only if no handle of it is pinned.
+/// session keeps it. Nothing of `chat` may be owed ([`Store::chat_is_owed`]):
+/// its doc goes with that, or after. The engine drops it only if no handle
+/// of it is pinned. Of a chat that is or was a thread's here, the files the
+/// doc alone names are kept first ([`Store::remember_untagged_media`]), for
+/// the thread's purge or removal: it stays when they cannot be.
 #[allow(clippy::too_many_arguments)]
 fn prune_doc(host: &impl Host, fresh: Duration, now: SystemTime, mode: SweepMode, doc: &str, members: &[&str], include_subagents: bool, chat: &str, state: Option<&DocChatState>) -> bool {
     if state.is_some_and(|state| millis_age(now, state.last_active_at) < fresh) {
@@ -1622,7 +1699,7 @@ fn prune_doc(host: &impl Host, fresh: Duration, now: SystemTime, mode: SweepMode
         return false;
     }
     let _gate = gate();
-    if host.busy(chat) || host.busy(doc) {
+    if host.busy(chat) || host.busy(doc) || host.store().chat_is_owed(chat).unwrap_or(true) {
         return false;
     }
     match state {
@@ -1652,6 +1729,20 @@ fn prune_doc(host: &impl Host, fresh: Duration, now: SystemTime, mode: SweepMode
     // asked.
     if !mode.apply() {
         return true;
+    }
+    let owned = match state {
+        Some(_) => true,
+        None => match host.store().names_chat(chat) {
+            Ok(owned) => owned,
+            Err(err) => {
+                tracing::warn!(%chat, %doc, error = %err, "whether a chat was a thread's could not be read: its doc is left for now");
+                return false;
+            }
+        },
+    };
+    if owned && let Err(err) = host.store().remember_untagged_media(chat, &host.doc_untagged_media(doc)) {
+        tracing::warn!(%chat, %doc, error = %err, "the files a doc alone names could not be kept: the doc is left for now");
+        return false;
     }
     host.purge_chat_doc_if_idle(doc, include_subagents)
 }
@@ -1948,7 +2039,7 @@ fn session_id(name: &str) -> bool {
 /// The folder `rel` under `base` (each part `/`-separated), only when every
 /// part of the way below `base` is a folder and none is a link: nothing is
 /// reached out of the node's folder through one.
-fn real_dir(base: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn real_dir(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut at = base.to_path_buf();
     // The node's folder itself may be a link to where it is kept.
     if !at.metadata().ok()?.is_dir() {
@@ -2025,7 +2116,7 @@ fn units(data: &Path, store: &SessionStore) -> Vec<Unit> {
 fn measure_unit(session: String, project: Option<PathBuf>, paths: Vec<PathBuf>) -> Unit {
     let mut unit = Unit { session, paths: Vec::new(), bytes: 0, newest: SystemTime::UNIX_EPOCH, linked: false, project };
     for path in paths {
-        let measured = measure(&path);
+        let measured = measure_session(&path);
         unit.bytes += measured.bytes;
         unit.newest = unit.newest.max(measured.newest);
         unit.linked |= measured.linked;
@@ -2039,25 +2130,34 @@ fn measure_unit(session: String, project: Option<PathBuf>, paths: Vec<PathBuf>) 
 struct Measured {
     bytes: u64,
     newest: SystemTime,
+    /// A file in it has another name elsewhere (a hard link), or may have.
+    /// Looked for by [`measure_session`] alone: on Windows each file is
+    /// opened to tell.
     linked: bool,
     /// A git repository is in it, at any depth: an entry named `.git` (a
     /// folder, a worktree's file or a link) or a folder named `*.git` (a
-    /// bare clone). With [`measure_dir`] stopping at one, the rest is not
-    /// measured.
+    /// bare clone); or a folder that cannot be read, which may hold one. With
+    /// [`measure_dir`] stopping at one, the rest is not measured.
     git: bool,
 }
 
 fn measure(path: &Path) -> Measured {
-    measure_walk(path, false)
+    measure_walk(path, false, false)
+}
+
+/// [`measure`] for a session's file or folder, which says too whether a
+/// file in it has another name elsewhere ([`Measured::linked`]).
+fn measure_session(path: &Path) -> Measured {
+    measure_walk(path, false, true)
 }
 
 /// [`measure`] for a thread's folder, which is kept whole when a
 /// repository is found in it: the walk stops there.
 fn measure_dir(path: &Path) -> Measured {
-    measure_walk(path, true)
+    measure_walk(path, true, false)
 }
 
-fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
+fn measure_walk(path: &Path, stop_at_git: bool, links: bool) -> Measured {
     let mut measured = Measured { bytes: 0, newest: SystemTime::UNIX_EPOCH, linked: false, git: false };
     let mut stack = vec![(path.to_path_buf(), 0usize, false)];
     while let Some((at, depth, in_overlay)) = stack.pop() {
@@ -2080,13 +2180,22 @@ fn measure_walk(path: &Path, stop_at_git: bool) -> Measured {
             continue;
         }
         if meta.is_dir() {
-            let Ok(entries) = std::fs::read_dir(&at) else { continue };
-            for entry in entries.flatten() {
-                stack.push((entry.path(), depth + 1, in_overlay));
+            // One that cannot be read may hold a repository: never taken for
+            // empty.
+            let listed = std::fs::read_dir(&at).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+            match listed {
+                Ok(entries) => stack.extend(entries.iter().map(|entry| (entry.path(), depth + 1, in_overlay))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    measured.git = true;
+                    if stop_at_git {
+                        return measured;
+                    }
+                }
             }
         } else {
             measured.bytes += meta.len();
-            if hard_linked(&meta) {
+            if links && !measured.linked && hard_linked(&at, &meta) {
                 measured.linked = true;
             }
         }
@@ -2174,17 +2283,7 @@ fn nodes_own_time(at: &Path, meta: &std::fs::Metadata) -> bool {
     if meta.is_dir() {
         return at.join(crate::settings::LINK_NOTES).symlink_metadata().is_ok();
     }
-    let linked = || {
-        #[cfg(windows)]
-        {
-            std::fs::File::open(at).and_then(|file| pill_platform::sealed_root::FileIdentity::links(&file)).is_ok_and(|links| links > 1)
-        }
-        #[cfg(not(windows))]
-        {
-            hard_linked(meta)
-        }
-    };
-    at.file_name().is_some_and(|name| name == crate::settings::LINK_NOTES) || (meta.is_file() && linked())
+    at.file_name().is_some_and(|name| name == crate::settings::LINK_NOTES) || (meta.is_file() && names_of(at, meta).is_ok_and(|names| names > 1))
 }
 
 /// [`measure_at`] of a harness's home apart: its bytes, and the newest time
@@ -2215,15 +2314,32 @@ fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64
     found
 }
 
+/// How many names the file at `at` has (its hard links), `meta` being its own.
 #[cfg(unix)]
-fn hard_linked(meta: &std::fs::Metadata) -> bool {
+fn names_of(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    meta.nlink() > 1
+    Ok(meta.nlink())
 }
 
 #[cfg(not(unix))]
-fn hard_linked(_: &std::fs::Metadata) -> bool {
-    false
+fn names_of(at: &Path, _: &std::fs::Metadata) -> std::io::Result<u64> {
+    pill_platform::sealed_root::FileIdentity::links_at(at)
+}
+
+/// Whether the file at `at` has another name elsewhere. One that cannot be
+/// told is taken to have, so it is kept; one that is gone has none. Gone is
+/// asked twice: Windows says it too of a path too long for the call that
+/// counts names.
+fn hard_linked(at: &Path, meta: &std::fs::Metadata) -> bool {
+    let gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    match names_of(at, meta) {
+        Ok(names) => names > 1,
+        Err(err) if gone(&err) && at.symlink_metadata().is_err_and(|err| gone(&err)) => false,
+        Err(err) => {
+            tracing::warn!(file = %at.display(), error = %err, "whether a file has another name could not be told: it is kept");
+            true
+        }
+    }
 }
 
 /// Remove a file, a link or a folder (links in it removed as links), however deep
@@ -2891,6 +3007,13 @@ fn worked_in_by_other(users: &HashMap<String, Vec<ThreadId>>, name: &str, thread
     users.get(name).is_some_and(|threads| threads.iter().any(|other| other != thread))
 }
 
+/// [`worked_in_by_other`] of `thread`'s own folder (`<data>/threads/<thread>`),
+/// as the store has the threads now.
+pub(crate) fn others_work_in(store: &Store, data: &Path, thread: &ThreadId) -> anyhow::Result<bool> {
+    let threads = data.join(THREADS_DIR);
+    Ok(store.thread_folders()?.iter().any(|(other, folder)| other != thread && threads_dir_of(&threads, folder).as_deref() == Some(thread.as_str())))
+}
+
 /// Take a thread's own folder away: renamed aside under the [`gate`] (so
 /// a turn that opens the thread again finds none and makes it anew), then
 /// removed. `still` is asked under the gate first. In a dry run, what
@@ -3049,6 +3172,12 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
     let users = folder_users(&host.data().join(THREADS_DIR), &rows);
     let Ok(entries) = std::fs::read_dir(&threads) else { return };
     let mut tally = TreeTally::default();
+    let mut looks = VmLooks::default();
+    // Those removed whose worktrees could not go with them.
+    let removed = host.store().deferred_worktree_removals().unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "which removed threads' worktrees wait to go could not be read: they go only where nothing in them is lost");
+        Vec::new()
+    });
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(thread) = ThreadId::parse(&name) else { continue };
@@ -3066,7 +3195,7 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
             Some((None, _)) => {
                 if !worked_in_by_other(&users, &name, &thread) {
                     let idle_at = idle_at.get(&thread).copied().unwrap_or(0);
-                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut tally, swept);
+                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut tally, &mut looks, swept);
                 }
                 continue;
             }
@@ -3082,7 +3211,19 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
             Some((Some(at), _)) => TreeOwner::Archived(at),
             _ => TreeOwner::Gone,
         };
-        reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), &mut tally, swept);
+        let before = (swept.worktrees, tally.passed_over);
+        reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), &mut tally, &mut looks, swept);
+        if owner == TreeOwner::Gone && removed.contains(&thread) {
+            // (Not one a dry run just counted, nor one git was not asked of for
+            // want of room in this round: it may take that with its branch.)
+            if (swept.worktrees, tally.passed_over) == before {
+                take_removed_worktree(host, mode, &thread, &dir, &mut looks, swept);
+            }
+            // While it is there, its folder does not go from around it.
+            if !dir.join("tree").symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+                continue;
+            }
+        }
         // Archived for less than its keep for a folder with files: only one
         // holding nothing but what the node makes again can go yet, and one
         // look at the folder says, without walking it.
@@ -3122,6 +3263,72 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
         };
         take_dir(&threads, &dir, measured.bytes, mode, still, swept);
     }
+    if mode.apply() {
+        settle_removed_worktrees(host, &threads, &removed);
+    }
+}
+
+/// Of the `removed` threads whose worktrees waited to go, those whose worktree
+/// is gone by now, however it went, wait no more. One here again is not removed.
+fn settle_removed_worktrees(host: &impl Host, threads: &Path, removed: &[ThreadId]) {
+    let store = host.store();
+    for thread in removed {
+        let gone = threads.join(thread.as_str()).join("tree").symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+        if gone
+            && matches!(store.thread(thread), Ok(None))
+            && let Err(err) = store.settle_deferred_worktree_removal(thread)
+        {
+            tracing::warn!(%thread, error = %err, "that a removed thread's worktree is gone could not be noted: it is looked for again");
+        }
+    }
+}
+
+/// The worktree (`<dir>/tree`) of a thread its member removed, which could not
+/// go with it ([`Store::defer_worktree_removal`]) and which git does not take
+/// either ([`reap_worktree`]): taken away whatever is in it, as the member asked,
+/// and with no git, once no Isolated VM writes in it and no other thread works
+/// there. Its repository, and the thread's branch in it, stay as they are.
+fn take_removed_worktree(host: &impl Host, mode: SweepMode, thread: &ThreadId, dir: &Path, looks: &mut VmLooks, swept: &mut Swept) {
+    let tree = dir.join("tree");
+    if tree.symlink_metadata().is_err() {
+        return;
+    }
+    let mut walled = || !look_at_vms(host, looks, &tree) || looks.thread_in_a_vm(thread) || looks.overlaps_sync(host.data(), &tree) != Reach::Safe;
+    let stays = || tracing::debug!(%thread, tree = %tree.display(), "a removed thread's worktree stays for now: an Isolated VM writes in it, or may");
+    if walled() {
+        return stays();
+    }
+    let bytes = measure(&tree).bytes;
+    if !mode.apply() {
+        swept.worktrees += 1;
+        swept.bytes += bytes;
+        return;
+    }
+    let lock = worktree_lock(thread);
+    let _worktree = lock.blocking_lock();
+    // As it is now, under the lock.
+    let here = {
+        let _gate = gate();
+        !matches!(host.store().thread(thread), Ok(None))
+    };
+    if here || others_work_in(host.store(), host.data(), thread).unwrap_or(true) || real_dir(host.data(), &format!("{THREADS_DIR}/{thread}")).is_none() {
+        return;
+    }
+    if walled() {
+        return stays();
+    }
+    match crate::git::remove_path(&tree) {
+        Ok(()) => {
+            tracing::info!(%thread, tree = %tree.display(), bytes, "a removed thread's worktree was taken, with no git run: its branch stays");
+            kept_worktrees().remove(&tree);
+            swept.worktrees += 1;
+            swept.bytes += bytes;
+        }
+        Err(why) => {
+            tracing::warn!(%thread, %why, "a removed thread's worktree could not be taken: the next sweep tries again");
+            swept.errors += 1;
+        }
+    }
 }
 
 /// Whether the open thread is still idle for `keep`, looked at again under
@@ -3151,7 +3358,7 @@ fn open_still_idle(host: &impl Host, thread: &ThreadId, keep: Duration, now: Sys
 /// Each is looked at again under the [`gate`] ([`open_still_idle`]); the
 /// thread's next turn makes again what went (`crate::drive::reopen_in`).
 #[allow(clippy::too_many_arguments)]
-fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
+fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, tally: &mut TreeTally, looks: &mut VmLooks, swept: &mut Swept) {
     let idle = millis_age(now, idle_at);
     // A thread followed now (its follower's word, not yet the store's).
     if host.followed(thread) {
@@ -3159,7 +3366,7 @@ fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mod
     }
     let tree_keep = config.open_worktree_keep;
     if !tree_keep.is_zero() && idle >= tree_keep {
-        reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, tally, swept);
+        reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, tally, looks, swept);
     }
     let dir_keep = config.open_empty_dir_keep;
     if dir_keep.is_zero() || idle < dir_keep || !recreatable_only(dir) {
@@ -3188,6 +3395,9 @@ const DRY_RUN_ASKS: usize = 64;
 struct TreeTally {
     taken: usize,
     asked: usize,
+    /// Those git was not asked of because the round took, or asked of, as many
+    /// as it may.
+    passed_over: usize,
 }
 
 impl TreeTally {
@@ -3271,6 +3481,62 @@ enum TreeOwner {
     OpenIdle(Duration),
 }
 
+/// Whether the thread kept in an Isolated VM as `key` has none that writes, now
+/// or before its next turn: archived, which ended its VM, with nothing under way
+/// or waiting ([`settled`]) nor draining, and not among those with one now
+/// (`live`, asked before). A turn that opens it again says so under the [`gate`]
+/// before it is given a VM. Never said with no node running, nor of a thread
+/// gone, nor where any of it cannot be read.
+fn vm_is_over(host: &impl Host, live: &HashSet<String>, key: &str) -> bool {
+    if host.offline() || live.contains(key) {
+        return false;
+    }
+    let Ok(thread) = ThreadId::parse(key) else { return false };
+    let store = host.store();
+    let _gate = gate();
+    matches!(store.archived_at(&thread), Ok(Some(_)))
+        && store.thread(&thread).is_ok_and(|row| row.is_some_and(|row| settled(host, &row)))
+        && store.draining_slots(&thread).is_ok_and(|slots| slots.is_empty())
+}
+
+/// Looks at where Isolated VMs write, as the threads stand now, for `place`:
+/// whether that could be told. Not under the [`gate`], which it takes.
+fn look_at_vms(host: &impl Host, looks: &mut VmLooks, place: &Path) -> bool {
+    let live = host.live_vm_keys();
+    looks.look_sync(host.data(), host.store(), &live, |key| vm_is_over(host, &live, key), place)
+}
+
+/// An Isolated VM writes where git would run, or may ([`outside_vms`]).
+struct Walled;
+
+/// Whether git may run for `thread`'s worktree at `tree`. Not where the thread,
+/// here or gone, is in an Isolated VM or under one, nor where one writes the
+/// worktree, its repository, the one it was made from as `stored`, the folder
+/// there it was made from, or the one noted beside it
+/// ([`crate::git::pinned_common`]); nor where any of that cannot be told, or a
+/// repository is not there to be, while a VM is. If so, the folder it was made
+/// from, for git to look at too ([`crate::git::ReapClaim::reopen_source`]): none
+/// where that is not there, which holds nothing back, so that git is not run in
+/// what is made there since.
+fn outside_vms(host: &impl Host, looks: &mut VmLooks, thread: &ThreadId, tree: &Path, stored: Option<&ThreadWorktree>) -> Result<Option<PathBuf>, Walled> {
+    let data = host.data();
+    if !look_at_vms(host, looks, tree) || looks.thread_in_a_vm(thread) {
+        return Err(Walled);
+    }
+    let mut places = vec![tree.to_path_buf()];
+    places.extend(stored.map(|stored| crate::sessions::expand(&stored.repo_root)));
+    places.extend(crate::git::pinned_common(tree).map_err(|_| Walled)?);
+    if places.iter().any(|place| looks.reach_sync(data, place) != Reach::Safe) {
+        return Err(Walled);
+    }
+    let Some(source) = stored.map(|stored| crate::sessions::expand(&stored.source)) else { return Ok(None) };
+    match looks.reach_sync(data, &source) {
+        Reach::Safe => Ok(Some(source)),
+        Reach::Missing => Ok(None),
+        Reach::Protected => Err(Walled),
+    }
+}
+
 /// A thread's worktree (`<dir>/tree`) taken, when it is the thread's own
 /// and its thread was archived for [`Config::worktree_keep`] (no thread
 /// here: untouched as long; an open one: idle, and nothing in the worktree
@@ -3282,16 +3548,20 @@ enum TreeOwner {
 /// Where to make it again from is noted for a thread here first. Its files
 /// are looked at before it is walked or git is run, and one kept for what
 /// is in it is not looked at again for a while ([`KEPT_WORKTREE_BACKOFF`])
-/// unless it changes. One taken (in a dry run: that would be, by the same
-/// looks, git's too) is counted in the round's `tally`, which says how many
-/// more may be.
+/// unless it changes. No git runs where an Isolated VM writes
+/// ([`outside_vms`]): such a one stays, uncounted, and is looked at again
+/// by the next sweep, for the VM may be gone by then. One taken (in a dry run:
+/// that would be, by the same looks, git's too) is counted in the round's
+/// `tally`, which says how many more may be, and counts those passed over for
+/// that.
 #[allow(clippy::too_many_arguments)]
-fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
-    if !tally.may_take(config) {
-        return;
-    }
+fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, tally: &mut TreeTally, looks: &mut VmLooks, swept: &mut Swept) {
     let tree = dir.join("tree");
     if !tree.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || !tree.join(".git").symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    if !tally.may_take(config) {
+        tally.passed_over += 1;
         return;
     }
     if let TreeOwner::Archived(at) = owner
@@ -3312,16 +3582,25 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
             return;
         }
     };
-    let claim_of = |stored: &Option<ThreadWorktree>| crate::git::ReapClaim {
+    let claim_of = |stored: &Option<ThreadWorktree>, reopen_source: Option<PathBuf>| crate::git::ReapClaim {
         known_thread: known,
         folder_under_tree: subpath.is_some(),
         has_stored_worktree: stored.is_some(),
-        reopen_source: stored.as_ref().map(|stored| PathBuf::from(&stored.source)),
+        reopen_source,
     };
     // Its files first: no walk and no git for one that cannot be taken.
-    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored)) else { return };
-    if kept_lately(&tree, &admin, now, mode) || !tally.may_ask(host, config, mode) {
+    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored, None)) else { return };
+    if kept_lately(&tree, &admin, now, mode) {
         return;
+    }
+    if !tally.may_ask(host, config, mode) {
+        tally.passed_over += 1;
+        return;
+    }
+    let walled = || tracing::debug!(%thread, tree = %tree.display(), "a thread's worktree stays for now: an Isolated VM writes it or its repository, or may");
+    // Not walked for nothing (looked at in full before git is run).
+    if !look_at_vms(host, looks, &tree) || looks.thread_in_a_vm(thread) {
+        return walled();
     }
     let measured = measure_worktree(&tree);
     if measured.nested_git || measured.unremovable {
@@ -3354,9 +3633,10 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         if !still() {
             return;
         }
+        let Ok(source) = outside_vms(host, looks, thread, &tree, stored.as_ref()) else { return walled() };
         tally.asked += 1;
         let mark = kept_mark(&tree, &admin, now, mode);
-        match crate::git::would_reap_managed_worktree(&tree, &branch, &claim_of(&stored)) {
+        match crate::git::would_reap_managed_worktree(&tree, &branch, &claim_of(&stored, source)) {
             Ok(true) => {
                 tally.taken += 1;
                 swept.worktrees += 1;
@@ -3385,7 +3665,8 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
             return;
         }
     };
-    let claim = claim_of(&stored);
+    let Ok(source) = outside_vms(host, looks, thread, &tree, stored.as_ref()) else { return walled() };
+    let claim = claim_of(&stored, source);
     let mark = kept_mark(&tree, &admin, now, mode);
     let before_remove = |repo_root: &Path, branch: Option<String>| -> Result<(), String> {
         if !known {
@@ -3711,27 +3992,18 @@ fn take_scratch(path: &Path, bytes: u64, mode: SweepMode, swept: &mut Swept) {
 
 /// Whether a process holds the lock on the file at `path` (one that is not
 /// there is held by none; one that cannot be opened or asked is held).
-#[cfg(unix)]
+/// The lock is the one Codex takes, [`std::fs::File::try_lock`].
 fn lock_held(path: &Path) -> bool {
-    use std::os::unix::io::AsRawFd;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
         Err(_) => return true,
     };
-    // SAFETY: a lock asked of, and let go of at once on, a file this
-    // process has open.
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    if taken {
-        // SAFETY: as above.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    if file.try_lock().is_err() {
+        return true;
     }
-    !taken
-}
-
-#[cfg(not(unix))]
-fn lock_held(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
+    let _ = file.unlock();
+    false
 }
 
 /// Logs a purge ([`purge_harness_logs`]) found written within the grace by a
@@ -3932,7 +4204,7 @@ fn remove_packs(data: &Path, thread: &ThreadId, swept: &mut Swept) {
 
 /// Take at once what a removed thread leaves: its harness sessions no other
 /// thread shares (what they used read first), its chat in the engine with
-/// its journal, its own folder (only when `tree_gone`: its worktree went,
+/// its journal, the pictures stored for its chats, its own folder (only when `tree_gone`: its worktree went,
 /// or it had none; never one holding a repository or worked in by another
 /// thread), and its rows here. Its processes are ended before. Done again
 /// for a thread already removed, it takes whatever is left. One removal at
@@ -3981,30 +4253,385 @@ pub fn remove_thread(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow
     finish_removal(host, thread, row, tree_gone, swept)
 }
 
-/// The rest of [`remove_thread`]: its chat, its own folder, its rows.
-fn finish_removal(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, tree_gone: bool, mut swept: Swept) -> Swept {
+/// Remove the pictures (and visuals) the engine stored for `thread`'s chats:
+/// its own, each of its slots' (a draining slot, NH-3, runs in one of its
+/// own) and those it has left since ([`Store::chats_of_thread`]). Under
+/// [`gate`] (its caller's), before the thread's rows go, and before the doc
+/// of any of these chats does: a file stored before its name had its chat is
+/// found by the doc alone. The docs and journals of the chats go too, but
+/// for `row`'s own in a purge ([`BusyChat::Leave`]), its caller's to take,
+/// and for all of them in a removal ([`BusyChat::Take`]), whose caller
+/// deletes the chats this says no other thread uses. `busy` and the rest:
+/// see [`take_images`].
+fn purge_thread_images(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, busy: BusyChat, swept: &mut Swept) -> BTreeSet<String> {
     let store = host.store();
-    if let Some(row) = row {
-        let had_journal = host.journals().is_some_and(|dir| dir.join(format!("{}.jsonl", row.chat)).symlink_metadata().is_ok());
-        host.delete_chat(&row.chat);
-        if had_journal {
-            swept.journals += 1;
+    // What the caller takes the doc of whatever becomes of its pictures.
+    let own = row.map(|row| row.chat.as_str()).filter(|_| busy == BusyChat::Leave);
+    let mut chats: BTreeSet<String> = row.map(|row| row.chat.clone()).into_iter().collect();
+    match store.harness_sessions(thread) {
+        Ok(slots) => chats.extend(slots.into_iter().map(|slot| slot.chat_id)),
+        Err(err) => {
+            tracing::warn!(%thread, error = %err, "a thread's slots could not be read: their chats are looked for among those it has run in");
+            swept.errors += 1;
         }
     }
-    // Each of its slots' chats (a draining slot, NH-3, runs in one of its
-    // own) goes with it, before its slots' rows are forgotten below.
-    match store.harness_sessions(thread) {
-        Ok(slots) => {
-            let mut deleted: HashSet<String> = row.map(|row| row.chat.clone()).into_iter().collect();
-            for slot in slots {
-                if !slot.chat_id.is_empty() && deleted.insert(slot.chat_id.clone()) {
-                    host.delete_chat(&slot.chat_id);
-                }
+    match store.chats_of_thread(thread) {
+        Ok(ran_in) => chats.extend(ran_in),
+        Err(err) => {
+            // Which they are is not known: all are owed, but for those
+            // found all the same and taken below.
+            tracing::warn!(%thread, error = %err, "the chats a thread has run in could not be read: what is kept of them is tried again later");
+            swept.errors += 1;
+            if let Err(err) = store.owe_thread_purge(thread, own) {
+                tracing::warn!(%thread, error = %err, "what is still to go of a thread's chats could not be noted: it is left");
+                swept.errors += 1;
             }
         }
-        Err(err) => {
-            tracing::warn!(%thread, error = %err, "a removed thread's slots could not be read: their chats are left for the docs' sweep");
+    }
+    let wanted = chats
+        .into_iter()
+        .filter(|chat| !chat.is_empty())
+        .map(|chat| {
+            let what = if own == Some(chat.as_str()) { Store::OWED_IMAGES } else { Store::OWED_ALL };
+            (thread.clone(), chat, what)
+        })
+        .collect();
+    take_images(host, wanted, busy, swept)
+}
+
+/// What [`take_images`] does with a chat still at work. It is owed either
+/// way: it may store more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BusyChat {
+    /// Leaves all of it until it is done: its thread goes on.
+    Leave,
+    /// Takes the pictures there are now, and leaves the docs and journals to
+    /// its caller: its thread is removed, and its processes were to have
+    /// ended before.
+    Take,
+}
+
+/// Remove what is asked ([`Store::OWED_IMAGES`], [`Store::OWED_DOC`]) of
+/// each chat of `wanted`, for the thread beside it: its pictures first, with
+/// one look through the engine's folder, then its doc and journal
+/// ([`BusyChat`]). Never those of a chat another thread here runs or ran in:
+/// at work or not, `thread` owes nothing of it any more, and they go with
+/// the other's, which `thread` no longer holds back once it has left the
+/// chat ([`Store::leave_images_to_others`]). One that cannot be told apart
+/// from that, whose pictures could not all be removed, or that is still at
+/// work (`busy`) is noted as owed, for [`retry_owed_images`]. So is one
+/// asked for its doc that a follower still reads ([`held_for_follow`]), with
+/// nothing of it taken: its thread goes on in it, and each try would take
+/// what it stored since. Pictures that fail never hold the doc back: the
+/// files it alone names are kept for the retry first
+/// ([`Store::remember_untagged_media`]). One that no thread or slot runs in
+/// any more ([`none_runs_in`]) is deleted from the engine whole before its
+/// row here goes, though its pictures alone were asked: the thread's removal
+/// would no longer find it. The chats no other thread uses that were taken.
+/// Under [`gate`].
+fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: BusyChat, swept: &mut Swept) -> BTreeSet<String> {
+    let store = host.store();
+    let mut free: BTreeMap<String, Vec<(ThreadId, u8)>> = BTreeMap::new();
+    let mut at_work: BTreeSet<String> = BTreeSet::new();
+    let mut owed: Vec<(ThreadId, String, u8)> = Vec::new();
+    for (thread, chat, what) in wanted {
+        match store.other_thread_uses_chat(&thread, &chat) {
+            Ok(false) => {
+                // Asked once, before anything is taken, for all of it: one
+                // done by then stores no more, and one done only since keeps
+                // its doc for the files it alone names.
+                if host.busy(&chat) {
+                    match busy {
+                        BusyChat::Leave => {
+                            tracing::info!(%thread, %chat, "a thread's chat is at work: what is kept of it goes once it is not");
+                            owed.push((thread, chat, what));
+                            continue;
+                        }
+                        BusyChat::Take => {
+                            tracing::info!(%thread, %chat, "a removed thread's chat is at work: its pictures go now, and any it stores yet once it is not");
+                            at_work.insert(chat.clone());
+                        }
+                    }
+                }
+                free.entry(chat).or_default().push((thread, what));
+            }
+            Ok(true) => {
+                tracing::info!(%thread, %chat, "another thread runs in a thread's chat: what is kept of it is left");
+                if let Err(err) = store.leave_images_to_others(&thread, &chat) {
+                    tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
+                    swept.errors += 1;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%thread, %chat, error = %err, "whether another thread runs in a chat could not be read: what is kept of it is left for now");
+                swept.errors += 1;
+                owed.push((thread, chat, what));
+            }
+        }
+    }
+    if busy == BusyChat::Leave {
+        free.retain(|chat, threads| {
+            let doc_asked = threads.iter().any(|(_, what)| what & Store::OWED_DOC != 0);
+            let held = doc_asked && held_for_follow(host, chat, threads);
+            if held {
+                owed.extend(threads.drain(..).map(|(thread, what)| (thread, chat.clone(), what)));
+            }
+            !held
+        });
+    }
+    let taken: BTreeSet<String> = free.keys().cloned().collect();
+    let purged = if free.is_empty() { BTreeMap::new() } else { host.purge_chats_images(&free.keys().map(String::as_str).collect::<Vec<_>>()) };
+    for (chat, threads) in free {
+        let went = purged.get(&chat).copied().unwrap_or_default();
+        swept.images += went.files;
+        swept.bytes += went.bytes;
+        swept.errors += went.errors;
+        // Its doc may go though its pictures did not, here or by the caller,
+        // and though the look below fails: what it alone names is kept for
+        // the retry first.
+        if went.errors != 0
+            && let Err(err) = store.remember_untagged_media(&chat, &host.doc_untagged_media(&chat))
+        {
+            tracing::warn!(%chat, error = %err, "the files a chat's doc alone names could not be kept for the retry");
             swept.errors += 1;
+        }
+        // Looked at as late as can be. A removal's caller deletes it anyway.
+        let left = match busy {
+            BusyChat::Take => true,
+            BusyChat::Leave => match none_runs_in(store, &chat, &threads) {
+                Ok(left) => left,
+                Err(err) => {
+                    tracing::warn!(%chat, error = %err, "whether a thread still runs in a chat could not be read: the rest of it is left for now");
+                    swept.errors += 1;
+                    owed.extend(threads.into_iter().map(|(thread, what)| (thread, chat.clone(), what)));
+                    continue;
+                }
+            },
+        };
+        let doc_asked = threads.iter().any(|(_, what)| what & Store::OWED_DOC != 0);
+        if busy == BusyChat::Leave && (doc_asked || (left && went.errors == 0)) {
+            take_doc(host, &chat, left, swept);
+        }
+        // What its dropped docs named is gone with the rest.
+        if went.errors == 0
+            && !at_work.contains(&chat)
+            && let Err(err) = store.forget_untagged_media(&chat)
+        {
+            tracing::warn!(%chat, error = %err, "the list of a chat's files that went could not be let go of");
+            swept.errors += 1;
+        }
+        for (thread, what) in threads {
+            if at_work.contains(&chat) {
+                owed.push((thread, chat.clone(), what));
+                continue;
+            }
+            let noted = if went.errors == 0 && left {
+                store.images_purged(&thread, &chat)
+            } else if went.errors == 0 {
+                // Its row stays though the thread leaves the chat only now:
+                // the engine's is there still, for a later purge or removal.
+                store.clear_owed(&thread, &chat, Store::OWED_ALL)
+            } else {
+                // Its doc went, or goes next by the caller: never again for
+                // the pictures' sake, which would take what came since.
+                swept.images_owed += 1;
+                store.owe_images(&thread, &chat).and_then(|()| store.clear_owed_doc(&thread, &chat))
+            };
+            if let Err(err) = noted {
+                tracing::warn!(%thread, %chat, error = %err, "what went of a chat, and what is still to go, could not be noted");
+                swept.errors += 1;
+            }
+        }
+    }
+    for (thread, chat, what) in &owed {
+        let noted = if what & Store::OWED_DOC != 0 { store.owe_chat_purge(thread, chat) } else { store.owe_images(thread, chat) };
+        if let Err(err) = noted {
+            tracing::warn!(%thread, %chat, error = %err, "what is still to go of a chat could not be noted: it is left");
+            swept.errors += 1;
+        }
+    }
+    swept.images_owed += owed.len();
+    taken
+}
+
+/// Whether one of `threads` runs in `chat` now with a follower still reading
+/// its journal for the hub (it was taken up again since it was owed). Under
+/// [`gate`], which a follower takes as it starts: none does until it is let
+/// go.
+fn held_for_follow(host: &impl Host, chat: &str, threads: &[(ThreadId, u8)]) -> bool {
+    threads.iter().any(|(thread, _)| {
+        // One whose row cannot be read may run in it.
+        let may_run_in_it = match host.store().thread(thread) {
+            Ok(Some(row)) => row.chat == chat,
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        let held = may_run_in_it && host.followed(thread);
+        if held {
+            tracing::info!(%thread, %chat, "a chat's journal is still read for the hub: what is owed of it goes once it is not");
+        }
+        held
+    })
+}
+
+/// Whether `chat`, which `threads` and no other thread ran in, is done with:
+/// all of them are removed (a removal that could not tell whose it was left
+/// it), or none runs in it any more, in its own chat or a slot's. A thread
+/// never goes back to such a chat: it moves only to a new one, or to one a
+/// slot of its names.
+fn none_runs_in(store: &Store, chat: &str, threads: &[(ThreadId, u8)]) -> anyhow::Result<bool> {
+    Ok(threads.iter().all(|(thread, _)| matches!(store.thread(thread), Ok(None))) || !store.has_thread_or_slot_chat(chat)?)
+}
+
+/// Take the engine's doc and the journal of an idle chat no other thread
+/// ran in, held by no follower ([`held_for_follow`]). One `left` for good
+/// ([`none_runs_in`]) goes from the engine whole, its row too, which keeps
+/// its title, its session and the start of its last message. Of any other
+/// the row stays, that start of a message taken off it. Under [`gate`].
+fn take_doc(host: &impl Host, chat: &str, left: bool, swept: &mut Swept) {
+    let had_journal = host.journals().is_some_and(|dir| dir.join(format!("{chat}.jsonl")).symlink_metadata().is_ok());
+    if left {
+        host.delete_chat(chat);
+    } else {
+        host.purge_chat_doc(chat);
+        host.forget_message_preview(chat);
+        host.discard_journal(chat);
+    }
+    if had_journal {
+        swept.journals += 1;
+    }
+}
+
+/// Try again at what a purge or a removal could not take of a chat, its
+/// pictures or all of it ([`Store::owed_chats`]): `thread`'s, or every
+/// thread's. Those of a chat at work, or that fail again, stay owed; those
+/// of a chat another thread runs in are left to it, owed no longer. Takes
+/// the [`gate`], only when any are owed. How many chats it took from,
+/// pictures there or not.
+pub fn retry_owed_images(host: &impl Host, thread: Option<&ThreadId>, swept: &mut Swept) -> usize {
+    let owed = || host.store().owed_chats(thread);
+    let looked = match owed() {
+        Ok(owed) if owed.is_empty() => return 0,
+        Ok(_) => {
+            let _gate = gate();
+            // Again under it: a purge may have taken them meanwhile.
+            owed().map(|owed| take_images(host, owed, BusyChat::Leave, swept).len())
+        }
+        Err(err) => Err(err),
+    };
+    looked.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "what is still to go of threads' chats could not be read: tried again later");
+        swept.errors += 1;
+        0
+    })
+}
+
+/// [`retry_owed_images`] on this node, said in its log when it came to
+/// anything. It reads and removes files: never on the async runtime.
+pub fn retry_owed_images_on(node: &Arc<Node>, thread: Option<&ThreadId>) -> Swept {
+    let mut swept = Swept::default();
+    let chats = retry_owed_images(&NodeHost(node.clone()), thread, &mut swept);
+    // A chat with no picture left may still have lost its doc and journal.
+    if chats > 0 || swept.errors > 0 {
+        tracing::info!(thread = thread.map(ThreadId::as_str), chats, journals = swept.journals, images = swept.images, images_owed = owed_if_any(&swept), bytes = swept.bytes, errors = swept.errors, "what a purge had left of chats was tried again");
+    }
+    swept
+}
+
+/// The chats still owed their pictures' removal, for a log line: none said
+/// when there are none.
+pub(crate) fn owed_if_any(swept: &Swept) -> Option<usize> {
+    (swept.images_owed > 0).then_some(swept.images_owed)
+}
+
+/// The threads whose owed pictures a watcher tries again
+/// ([`defer_images`]); true once asked for again since its last try began.
+static IMAGES_DEFERRED: LazyLock<Mutex<HashMap<ThreadId, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn images_deferred() -> MutexGuard<'static, HashMap<ThreadId, bool>> {
+    IMAGES_DEFERRED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`defer_images`], when any of `thread`'s are owed (or that cannot be
+/// read).
+pub(crate) fn defer_owed_images(node: &Arc<Node>, thread: &ThreadId) {
+    if !node.store().images_owed(Some(thread)).is_ok_and(|owed| owed.is_empty()) {
+        defer_images(node, thread);
+    }
+}
+
+/// Tries again at `thread`'s owed pictures until none is left to try, every
+/// [`IMAGES_LOOK_EVERY`] while a chat of its is at work, after a [`Backoff`]
+/// when a try fails, for at most [`DEFER_FOR`]: one watcher a thread. What is
+/// left then (or by the node stopping) is each sweep's
+/// ([`sweep_with_mode`]).
+fn defer_images(node: &Arc<Node>, thread: &ThreadId) {
+    if let Some(again) = images_deferred().insert(thread.clone(), true) {
+        // Watched already: that watcher tries once more for this.
+        tracing::debug!(%thread, again, "a thread's pictures are tried again already");
+        return;
+    }
+    let (node, thread) = (node.clone(), thread.clone());
+    tokio::spawn(async move {
+        let until = tokio::time::Instant::now() + DEFER_FOR;
+        let mut backoff = Backoff::default();
+        let mut wait = IMAGES_LOOK_EVERY;
+        loop {
+            tokio::time::sleep(wait).await;
+            if let Some(again) = images_deferred().get_mut(&thread) {
+                *again = false;
+            }
+            let (on, of) = (node.clone(), thread.clone());
+            let tried = tokio::task::spawn_blocking(move || retry_owed_images_on(&on, Some(&of))).await;
+            let failed = !tried.as_ref().is_ok_and(|swept| swept.errors == 0);
+            let done = tried.is_ok_and(|swept| swept.errors == 0 && swept.images_owed == 0);
+            let late = tokio::time::Instant::now() >= until;
+            {
+                let mut deferred = images_deferred();
+                if late || (done && !deferred.get(&thread).copied().unwrap_or_default()) {
+                    deferred.remove(&thread);
+                    if !done {
+                        tracing::warn!(%thread, "a thread's pictures could not go for a day: left to the sweep");
+                    }
+                    return;
+                }
+            }
+            wait = if failed {
+                backoff.wait()
+            } else {
+                backoff.reset();
+                IMAGES_LOOK_EVERY
+            };
+        }
+    });
+}
+
+/// The engine leaves the pictures of a deleted chat to the node when a
+/// thread here runs or ran in it (or that cannot be read): they go by
+/// [`take_images`]'s rules, never as the engine sees the chat deleted.
+pub fn keep_threads_pictures(node: &Arc<Node>) {
+    let of = Arc::downgrade(node);
+    node.engine.keep_pictures(move |chat| of.upgrade().is_none_or(|node| node.store().names_chat(chat).unwrap_or(true)));
+}
+
+/// The rest of [`remove_thread`]: its chats, its own folder, its rows.
+fn finish_removal(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, tree_gone: bool, mut swept: Swept) -> Swept {
+    let store = host.store();
+    // Its pictures first, while the docs that name some of them are there.
+    // Whose chats they are is looked at, and they are taken, in one hold.
+    // One still at work (its stop failed) is owed what it stores yet.
+    let chats = {
+        let _gate = gate();
+        purge_thread_images(host, thread, row, BusyChat::Take, &mut swept)
+    };
+    // Then every chat it ran in that no other thread uses, its slots' (a
+    // draining slot, NH-3, runs in one of its own) and those it has left
+    // since too, before its rows are forgotten below.
+    for chat in &chats {
+        let had_journal = host.journals().is_some_and(|dir| dir.join(format!("{chat}.jsonl")).symlink_metadata().is_ok());
+        host.delete_chat(chat);
+        if had_journal {
+            swept.journals += 1;
         }
     }
     remove_packs(host.data(), thread, &mut swept);
@@ -4015,21 +4642,15 @@ fn finish_removal(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, 
         // threads cannot be read it is kept too: no row names it once this
         // removal ends, so the sweep takes it later if no thread does.
         let worked_in = is_dir
-            && match store.thread_folders() {
-                Ok(rows) => {
-                    let root = host.data().join(THREADS_DIR);
-                    rows.iter().any(|(other, folder)| other != thread && threads_dir_of(&root, folder).as_deref() == Some(thread.as_str()))
-                }
-                Err(err) => {
-                    tracing::warn!(%thread, error = %err, "the other threads could not be read: a removed thread's folder is left for the sweep");
-                    swept.errors += 1;
-                    true
-                }
-            };
+            && others_work_in(store, host.data(), thread).unwrap_or_else(|err| {
+                tracing::warn!(%thread, error = %err, "the other threads could not be read: a removed thread's folder is left for the sweep");
+                swept.errors += 1;
+                true
+            });
         if is_dir && !worked_in {
             let measured = measure_dir(&dir);
             if measured.git {
-                tracing::info!(%thread, folder = %dir.display(), "a removed thread's folder holds a repository: kept");
+                tracing::info!(%thread, folder = %dir.display(), "a removed thread's folder holds a repository, or a folder that cannot be read: kept");
             } else {
                 take_dir(&threads, &dir, measured.bytes, SweepMode::Apply, || true, &mut swept);
             }
@@ -4120,16 +4741,20 @@ pub fn purge_before_rotation(host: &impl Host, thread: &ThreadId, row: &ThreadRo
         host.discard_journal(&row.chat);
     }
     DEFERRED.lock().unwrap_or_else(PoisonError::into_inner).remove(thread);
-    tracing::info!(%thread, sessions = swept.sessions, logs = swept.logs, bytes = swept.bytes, pieces, journal_owed, "a deferred retention purge was done as its session rotated");
+    tracing::info!(%thread, sessions = swept.sessions, logs = swept.logs, images = swept.images, images_owed = owed_if_any(&swept), bytes = swept.bytes, errors = swept.errors, pieces, journal_owed, "a deferred retention purge was done as its session rotated");
     Some(RotationPurge::Done { journal_owed })
 }
 
 /// [`purge_before_rotation`] on this node: a journal still followed goes
-/// once it is not ([`defer_journal`]).
+/// once it is not ([`defer_journal`]), and pictures still owed are tried
+/// again ([`defer_images`]).
 pub(crate) fn purge_before_rotation_on(node: &Arc<Node>, row: &ThreadRow) -> Option<RotationPurge> {
     let done = purge_before_rotation(&NodeHost(node.clone()), &row.thread, row);
     if done == Some(RotationPurge::Done { journal_owed: true }) {
         defer_journal(node, row.thread.clone());
+    }
+    if matches!(done, Some(RotationPurge::Done { .. })) {
+        defer_owed_images(node, &row.thread);
     }
     done
 }
@@ -4173,6 +4798,9 @@ const DEFER_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often a deferred purge looks again whatever the engine says: a
 /// background shell's end, say, wakes no watcher of its state.
 const DEFER_LOOK_EVERY: Duration = Duration::from_secs(30);
+/// How often a thread's owed pictures are tried again ([`defer_images`]):
+/// [`DEFER_LOOK_EVERY`], but soon in this crate's tests, which wait for it.
+const IMAGES_LOOK_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { DEFER_LOOK_EVERY };
 /// How long a purge waits for its thread's line of orders
 /// ([`crate::drive::purge_on_line`]) before it is answered deferred: the
 /// hub waits a minute at most for the answer to the whole of
@@ -4212,14 +4840,20 @@ impl Backoff {
 /// other thread here would resume (what they used read first), its run
 /// journal, the engine's own copy of its conversation (each tool call's
 /// input and output summary in it, which the engine would otherwise replay
-/// into the fresh session), and the pieces the hub acknowledged that the
-/// node keeps to send again ([`Store::forget_retained`]). Its row, its
-/// folder and its worktree stay, and so does its chat's row in the engine:
+/// into the fresh session), the pictures stored for its chats
+/// ([`purge_thread_images`]), the same copy and journal of each other chat
+/// it ran in (a slot's; one it has left goes whole), and the pieces the hub
+/// acknowledged that the node keeps to send again
+/// ([`Store::forget_retained`]). Its row, its
+/// folder and its worktree stay, and so does its chat's row in the engine,
+/// without the start of its last message ([`Host::forget_message_preview`]):
 /// its next run starts a fresh session ([`purge_thread_sessions`] tells the
 /// engine). Never while a turn or live work runs, nor while a follower
 /// still reads its journal for the hub ([`Purge::Busy`]); under [`gate`],
 /// which a follower takes as it starts, so none starts between the look
-/// and the purge.
+/// and the purge. A slot of its still at work never holds it back: its
+/// pictures, doc and journal are owed, and go once it is done
+/// ([`retry_owed_images`]).
 pub fn purge_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> Purge {
     let _gate = gate();
     if host.busy(&row.chat) || host.followed(thread) {
@@ -4227,14 +4861,15 @@ pub fn purge_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> P
     }
     let (swept, pieces) = take_sessions(host, thread, row);
     host.discard_journal(&row.chat);
-    tracing::info!(%thread, sessions = swept.sessions, logs = swept.logs, bytes = swept.bytes, pieces, "a thread's harness sessions were purged for an integration's retention policy");
+    tracing::info!(%thread, sessions = swept.sessions, logs = swept.logs, images = swept.images, images_owed = owed_if_any(&swept), bytes = swept.bytes, errors = swept.errors, pieces, "a thread's harness sessions were purged for an integration's retention policy");
     Purge::Done
 }
 
-/// What a purge takes of `thread` beside its journal, under [`gate`] (its
-/// caller's): its harness sessions no other thread here would resume (what
-/// they used read first), the engine's own copy of its conversation, the
-/// harnesses' own logs that may hold its prompts ([`purge_harness_logs`]),
+/// What a purge takes of `thread` beside its own chat's journal, under
+/// [`gate`] (its caller's): its harness sessions no other thread here would
+/// resume (what they used read first), the pictures stored for its chats and
+/// all that is kept of the others it ran in ([`purge_thread_images`]), then
+/// the engine's own copy of its conversation, the harnesses' own logs that may hold its prompts ([`purge_harness_logs`]),
 /// and the pieces the hub acknowledged that the node keeps to send again. What
 /// it swept, and how many pieces.
 fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept, usize) {
@@ -4264,7 +4899,29 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
             remove_unit(unit, &mut swept);
         }
     }
+    // The pictures while the docs that name some of them are there.
+    let taken = purge_thread_images(host, thread, Some(row), BusyChat::Leave, &mut swept);
+    // Its own chat's left for now (another thread's too, not known not to be,
+    // or at work since the caller looked): the doc goes all the same, and what
+    // it alone names is kept for whoever takes them.
+    if !taken.contains(&row.chat)
+        && let Err(err) = store.remember_untagged_media(&row.chat, &host.doc_untagged_media(&row.chat))
+    {
+        tracing::warn!(%thread, chat = %row.chat, error = %err, "the files a purged chat's doc alone names could not be kept for later");
+        swept.errors += 1;
+    }
     host.purge_chat_doc(&row.chat);
+    // Its row stays: what it says of the last message goes too, unless that
+    // may be another thread's.
+    if taken.contains(&row.chat) {
+        host.forget_message_preview(&row.chat);
+    }
+    // Owed since an earlier purge, when a slot was at work in it: done now,
+    // so no later try takes what a fresh session says in it.
+    if let Err(err) = store.clear_owed_doc(thread, &row.chat) {
+        tracing::warn!(%thread, chat = %row.chat, error = %err, "that a chat's doc is gone could not be noted: it is taken again later");
+        swept.errors += 1;
+    }
     purge_harness_logs(host.data(), Config::from_env().active_grace, SystemTime::now(), &mut swept, &process_running);
     let pieces = store.forget_retained(thread).unwrap_or_else(|err| {
         tracing::warn!(%thread, error = %err, "the pieces kept to send again could not be let go of for a retention purge");
@@ -4332,6 +4989,7 @@ pub(crate) async fn purge_one(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Re
     }
     let done = purge_sessions(&NodeHost(node.clone()), thread, &row);
     if done == Purge::Done {
+        defer_owed_images(node, thread);
         node.engine.start_fresh(&row.chat, &row.folder, &row.harness)?;
     }
     Ok(done)
@@ -4723,6 +5381,10 @@ impl Host for OfflineHost {
     }
     fn discard_journal(&self, _chat: &str) {}
     fn purge_chat_doc(&self, _chat: &str) {}
+    fn forget_message_preview(&self, _chat: &str) {}
+    fn purge_chats_images(&self, _chats: &[&str]) -> BTreeMap<String, PurgedImages> {
+        BTreeMap::new()
+    }
     fn delete_chat(&self, _chat: &str) {}
     fn resume_session(&self, _chat: &str) -> Option<String> {
         None

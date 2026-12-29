@@ -7,12 +7,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** A file's source without its comments, so a comment's history ("// ---- Add node") is never taken for a word on screen. */
 const code = (rel) =>
@@ -110,7 +111,7 @@ test("the new words are where the old ones were", () => {
     'skip ? "Local threads" :',
     'away: "Another machine" }',
     "Turn it on again from Places.",
-    '"threads on this machine and "',
+    "Turning it off pauses threads on this machine and every other machine",
     "Turn off machine\n",
     '"Hub + machine"',
     '"Hub and machine"',
@@ -131,10 +132,12 @@ test("the new words are where the old ones were", () => {
   assert.doesNotMatch(code("asks/PageReview.tsx"), /pri: noting\(\)/);
   assert.ok(code("asks/AskAttached.tsx").includes('{str(page()?.title) || "Deliverable"}'));
   const hover = code("attach/EntityHover.tsx");
-  for (const w of ['{ label: "Inbox", value: n(x.asks_open) }', '["Open outcomes", "Running", "Inbox"]', 'cell.label === "Inbox" && cell.value > 0'])
+  for (const w of ['{ label: OPEN_WORK[2], value: n(x.asks_open) }', '["thread.entity.card.openOutcomes", "thread.entity.card.running", "thread.entity.card.inbox"]', 'cell.label === OPEN_WORK[2] && cell.value > 0'])
     assert.ok(hover.includes(w), `the project card's Inbox: ${w}`);
-  assert.ok(hover.includes('"Wiki doc"'));
+  assert.ok(hover.includes('|| "Wiki doc"'));
   assert.ok(code("attach/entityMeta.ts").includes('page: "Deliverable"'));
+  const thread = code("i18n/catalogs/en/thread.ts") + code("i18n/catalogs/en/threadBoot.ts");
+  for (const w of ['"entity.card.inbox": "Inbox"', '"entity.card.openOutcomes": "Open outcomes"', '"entity.card.running": "Running"', '"entity.wikiDoc": "Wiki doc"', '"entity.kind.deliverable": "Deliverable"']) assert.ok(thread.includes(w), w);
   assert.ok(code("asks/native.ts").includes('return "Task";'));
   // A screen reader hears what the mark shows (its title is "Needs your answer"), on the project row and a thread's mark.
   const side = code("shell/Sidebar.tsx");
@@ -170,5 +173,8 @@ test("what stays: a PDF's page numbers, the hub's literal messages, and node as 
 
 test("words modules: a rollout's reason and a routine's wiki event", () => {
   assert.match(source("fleet/words.ts"), /too_many_failed: "Too many machines failed"/);
-  assert.match(source("runs/words.ts"), /"page\.written": \["a wiki doc is written", "A wiki doc was written"\]/);
+  assert.match(source("runs/words.ts"), /"page\.written": \["jobs\.runs\.event\.docWritten", "jobs\.runs\.past\.docWritten"\]/);
+  const jobs = source("i18n/catalogs/en/jobs.ts");
+  assert.match(jobs, /"runs\.event\.docWritten": "a wiki doc is written"/);
+  assert.match(jobs, /"runs\.past\.docWritten": "A wiki doc was written"/);
 });

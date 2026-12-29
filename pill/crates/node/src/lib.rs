@@ -66,6 +66,7 @@ pub mod asks;
 pub mod brand;
 pub mod checkpoints;
 pub(crate) mod claude_state;
+pub mod clipboard;
 pub mod coalition;
 pub mod codex_security_scan;
 pub mod connections;

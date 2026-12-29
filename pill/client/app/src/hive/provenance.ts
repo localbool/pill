@@ -10,6 +10,9 @@
 // Pure: rows and text in, chips out.
 
 import { Corpus, like, wordsOf } from "./collisions";
+export { nameDir } from "./nameDir";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 type R = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -59,7 +62,7 @@ export function supersedingChips(thread: string, decisions: readonly R[]): Prove
     const old = byId.get(s(d.supersedes));
     const from = s(old?.thread);
     if (!old || !from || from === thread) continue;
-    out.push({ key: `sup:${s(d.id)}`, kind: "supersedes", thread: from, what: `Replaces '${s(old.title)}'`, at: num(old.at) || undefined, decision: s(d.id) });
+    out.push({ key: `sup:${s(d.id)}`, kind: "supersedes", thread: from, what: t("project.source.replaces", { title: s(old.title) }), at: num(old.at) || undefined, decision: s(d.id) });
   }
   return out;
 }
@@ -217,25 +220,7 @@ const plain = (words: string): string => {
 
 /** A source's name as every part of its chip says it (its words, their direction, its tooltip): trimmed, never blank. */
 export function sourceName(title: string | null | undefined): string {
-  return plain(title ?? "") || "another discussion";
-}
-
-/**
- * A letter of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, Adlam), or RLM or ALM.
- * By `Script_Extensions`, so a letter several of them share (the tatweel, U+0640) counts. No script newer than
- * Unicode 9: an older Safari refuses the whole expression over a name it does not know.
- */
-const RTL_FIRST = /[\u200F\u061C\p{Script_Extensions=Hebrew}\p{Script_Extensions=Arabic}\p{Script_Extensions=Syriac}\p{Script_Extensions=Thaana}\p{Script_Extensions=Nko}\p{Script_Extensions=Samaritan}\p{Script_Extensions=Mandaic}\p{Script_Extensions=Adlam}]/u;
-
-/**
- * Which way a name runs, by its first letter or direction mark (LRM, RLM, ALM), whichever comes first (HTML's
- * `dir="auto"`, worked out here): said as the name's own `dir`, so it is cut at its own end. Chrome keeps a `dir="auto"`
- * element's first reading when its words change in place (a Discussion renamed under a drawn chip or in the sidebar), so
- * the direction is never left to it.
- */
-export function nameDir(words: string): "ltr" | "rtl" {
-  const first = /[\p{L}\u200E\u200F\u061C]/u.exec(words);
-  return first && RTL_FIRST.test(first[0]) ? "rtl" : "ltr";
+  return plain(title ?? "") || t("project.source.another");
 }
 
 /**
@@ -244,8 +229,8 @@ export function nameDir(words: string): "ltr" | "rtl" {
  * the time's number across it, nor the words around it out of order.
  */
 export function chipWords(sourceTitle: string, ago: string): string {
-  const name = `'${isolate(sourceName(sourceTitle))}'`;
-  return ago ? `from ${name}, ${ago}` : `from ${name}`;
+  const name = isolate(sourceName(sourceTitle));
+  return ago ? t("project.source.fromWhen", { name, ago }) : t("project.source.from", { name });
 }
 
 /** A chip's tooltip: what it is, then where it came from; what it is isolated too (a decision's title may be RTL). */
@@ -258,7 +243,7 @@ export function chipTitle(what: string | undefined, sourceTitle: string, ago: st
 export function ageWords(age: string | undefined): string {
   const a = (age ?? "").trim();
   if (!a) return "";
-  return /\bago$|^just now$|^now$/i.test(a) ? a : `${a} ago`;
+  return /\bago$|^just now$|^now$/i.test(a) ? a : t("project.source.ago", { time: a });
 }
 
 /** The words a transcript entry holds: its `text`, or its parts' (`content[].text`). */

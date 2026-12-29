@@ -32,7 +32,7 @@ import {
   carriedFrom,
   clearNote,
   dropSent,
-  FAILED_FIRST,
+  failedFirst,
   failedNow,
   failedOf,
   goingNow,
@@ -42,6 +42,7 @@ import {
   heldFiles,
   heldRefs,
   noteSlot,
+  noteToSend,
   seedNote,
   sendWord,
   storedOf,
@@ -49,6 +50,9 @@ import {
 } from "./noteAttach";
 import { NoteChips, NoteClip, NotePicker, NoteSaved, useNoteZone } from "./NoteAttach";
 import { Refused, type Refusal } from "./Refused";
+import { bodyLang } from "../../viz/bodyLang";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./notes-rail.css";
 
 export interface NotesOverlayProps {
@@ -274,7 +278,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
   const uid = `dlv-notes-${(++made).toString(36)}`;
   const ids = { add: `${uid}-add`, reply: `${uid}-reply`, edit: `${uid}-edit` };
   type Field = keyof typeof ids;
-  const NAMES: Record<Field, string> = { add: "Add a note", reply: "Reply", edit: "Edit note" };
+  const NAMES: Record<Field, string> = { add: t("deliverables.note.addA"), reply: t("deliverables.note.reply"), edit: t("deliverables.note.editNote") };
   // Each field's own voice host: while its mic records or writes down, its bar has the field's row.
   const addVoice = useDeliverableVoice();
   const replyVoice = useDeliverableVoice();
@@ -355,11 +359,13 @@ export function NotesOverlay(props: NotesOverlayProps) {
    */
   const noFailed = (a: AttachKit, slot: string) => {
     if (!attachOn() || !failedNow(slot)) return true;
-    a.setSaid(FAILED_FIRST);
+    a.setSaid(failedFirst());
     return false;
   };
   /** What a field sends of its attachments now; none where none can go. */
-  const carriedNow = (slot: string): NoteCarried | undefined => (attachOn() ? carriedFrom(attachedNow(slot)) : undefined);
+  const carriedOn = (h: NoteHeld | null): NoteCarried | undefined => (h ? carriedFrom(h) : undefined);
+  /** A field's words and attachments as its note goes with them (`noteToSend`); as they are, where none can go. */
+  const goesAs = (body: string, h: NoteHeld | null): { body: string; held: NoteHeld | null } => (h ? noteToSend(body, h) : { body, held: null });
   /** A field's send is on: words or an attachment, no file still going up, its mic not recording. */
   const canSend = (words: string, a: AttachKit, host: DeliverableVoiceHost) =>
     !host.on() && canSendNote(words, attachOn() ? attachedOf(a.slot()) : null, attachOn() ? goingOf(a.slot()) : 0, attachOn() ? failedOf(a.slot()) : 0);
@@ -374,8 +380,8 @@ export function NotesOverlay(props: NotesOverlayProps) {
   const saidOf = (a: AttachKit) => {
     const failed = attachOn() && failedOf(a.slot()) > 0;
     const said = a.said();
-    if (failed) return said || FAILED_FIRST;
-    return said === FAILED_FIRST ? "" : said;
+    if (failed) return said || failedFirst();
+    return said === failedFirst() ? "" : said;
   };
   /** The field's chips, above its buttons. */
   const chips = (a: AttachKit, back: () => HTMLElement | undefined) => (
@@ -420,24 +426,25 @@ export function NotesOverlay(props: NotesOverlayProps) {
     // While the mic records or writes down, its bar has the keys: nothing is added from under it.
     const slot = slotOf("add");
     if (addVoice.on() || (attachOn() && goingNow(slot) > 0) || !noFailed(addAtt, slot)) return;
-    const carried = carriedNow(slot);
-    const err = noteBodyError(body(), carriesAny(carried));
+    const held = attachOn() ? attachedNow(slot) : null;
+    const said = goesAs(body(), held);
+    const carried = carriedOn(said.held);
+    const err = noteBodyError(said.body, carriesAny(carried));
     if (err) return void setError({ why: err });
     if (!props.onAdd) return;
     const spoken = addSpoken();
-    const held = attachOn() ? attachedNow(slot) : null;
     const sending = body();
     moved("add");
     setError(null);
-    const going = props.onAdd(sending, spoken, carried, shownOf(held));
-    // What went with it is taken off the field; the field is empty for the next note.
-    if (carried) dropSent(slot, carried);
+    const going = props.onAdd(said.body, spoken, carried, shownOf(said.held));
+    // What went with it, in its words or beside them, is taken off the field; the field is empty for the next note.
+    if (held && carried) dropSent(slot, { files: carried.files, refs: held.refs });
     addAtt.setSaid("");
     setBody("");
     setAddSpoken(false);
     void going.catch((e: unknown) => {
       if (gone) return;
-      setError({ what: "Note not added", why: words(e) });
+      setError({ what: t("deliverables.note.notAdded"), why: words(e) });
       if (holds(body(), slot)) return;
       setBody(sending);
       setAddSpoken(spoken);
@@ -482,23 +489,24 @@ export function NotesOverlay(props: NotesOverlayProps) {
   const save = (n: DeliverableNoteRecord) => {
     const slot = slotOf(`edit:${n.id}`);
     if (editVoice.on() || (attachOn() && goingNow(slot) > 0) || !noFailed(editAtt, slot)) return;
-    const carried = carriedNow(slot);
-    const err = noteBodyError(editBody(), carriesAny(carried ?? carriedOf(n)));
+    const held = attachOn() ? attachedNow(slot) : null;
+    const said = goesAs(editBody(), held);
+    const carried = carriedOn(said.held);
+    const err = noteBodyError(said.body, carriesAny(carried ?? carriedOf(n)));
     if (err) return void setError({ why: err });
     if (!props.onEdit) return;
     // Saved at once (Wave E2): the draft shows the new words, and the edit closes. Refused, the draft is as it was, why
     // is said, and its edit opens again on what the member wrote. An edit open by then stays as it is: this draft's own
     // was opened on those words, another's keeps its field (these wait for this draft's next Edit).
-    const held = attachOn() ? attachedNow(slot) : null;
     const spoken = editSpoken();
     const saving = editBody();
     moved("edit");
     setError(null);
-    const going = props.onEdit(n, saving, spoken, carried, shownOf(held));
+    const going = props.onEdit(n, said.body, spoken, carried, shownOf(said.held));
     closeEdit(n);
     void going.catch((e: unknown) => {
       if (gone) return;
-      setError({ what: "Edit not saved", why: words(e) });
+      setError({ what: t("deliverables.note.editNotSaved"), why: words(e) });
       const id = props.renamed?.get(n.id) ?? n.id;
       if (!drafts().some((d) => d.id === id)) return;
       const back: Edit = { body: saving, spoken, held: again(held) };
@@ -510,14 +518,14 @@ export function NotesOverlay(props: NotesOverlayProps) {
   const discardDraft = (n: DeliverableNoteRecord) => {
     if (!props.onDiscard) return;
     setError(null);
-    void props.onDiscard(n).catch((e: unknown) => void (!gone && setError({ what: "Note not discarded", why: words(e) })));
+    void props.onDiscard(n).catch((e: unknown) => void (!gone && setError({ what: t("deliverables.note.notDiscarded"), why: words(e) })));
   };
   /** Resolve or Reopen: in its other tab at once; refused, it is back and why is said here, beside it. */
   const toggleStatus = (n: DeliverableNoteRecord) => {
     if (!props.onStatus) return;
     const status = n.status === "resolved" ? "open" : "resolved";
     setError(null);
-    void props.onStatus(n, status).catch((e: unknown) => void (!gone && setError({ what: status === "resolved" ? "Note not resolved" : "Note not reopened", why: words(e) })));
+    void props.onStatus(n, status).catch((e: unknown) => void (!gone && setError({ what: status === "resolved" ? t("deliverables.note.notResolved") : t("deliverables.note.notReopened"), why: words(e) })));
   };
   // A draft's edit, or a reply on a note just sent, opened before the hub named the note follows it to its own id, with
   // what the field carries.
@@ -588,7 +596,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
             <Show when={row().placeParts.name}>
               <span class="dlv-place-n">{row().placeParts.name}</span>
             </Show>
-            <span class="dlv-place-t">{row().placeParts.name ? `, ${regionWord(row().placeParts.token).toLowerCase()}` : regionWord(row().placeParts.token)}</span>
+            <span class="dlv-place-t">{row().placeParts.name ? `${t("deliverables.list.join")}${regionWord(row().placeParts.token).toLowerCase()}` : regionWord(row().placeParts.token)}</span>
           </Show>
         </span>
         {/* A sent note's Resolved is its status token (`Resolved by you`), never a second badge beside it. */}
@@ -597,7 +605,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
         </Show>
         {/* Its revision only where it is not the one in view: said on every note, it said nothing. */}
         <Show when={n.batch_state === "sent" && n.revision !== props.viewingRevision && props.revisionSeq?.(n.revision)}>
-          {(seq) => <span class="dlv-tok dlv-note-rev">{`Rev ${seq()}`}</span>}
+          {(seq) => <span class="dlv-tok dlv-note-rev">{t("deliverables.rev.is", { n: String(seq()) })}</span>}
         </Show>
         <Show when={n.batch_state === "sent" && noteThreadStatus(n, props.authorName).words}>
           {(w) => (
@@ -635,9 +643,9 @@ export function NotesOverlay(props: NotesOverlayProps) {
         <textarea
           class="dlv-input"
           id={ids.reply}
-          aria-label={replyReopens() ? "Reply and reopen" : "Reply"}
+          aria-label={replyReopens() ? t("deliverables.note.replyAndReopen") : t("deliverables.note.reply")}
           aria-keyshortcuts={SUBMIT_KEYS}
-          placeholder={replyReopens() && n.status === "resolved" ? "Reply and reopen…" : "Write a reply…"}
+          placeholder={replyReopens() && n.status === "resolved" ? t("deliverables.note.replyReopenHint") : t("deliverables.note.writeAReply")}
           rows={2}
           value={replyBody()}
           ref={(el) => (replyField = el)}
@@ -650,10 +658,10 @@ export function NotesOverlay(props: NotesOverlayProps) {
           {mic("reply", () => replyField, setReplyBody, setReplySpoken)}
           <span class="dlv-compose-end">
             <button type="button" class="dlv-link" onClick={(e) => (moved("reply"), e.detail ? closeReply(n.id) : closeBack(e.currentTarget, () => closeReply(n.id)))}>
-              Cancel
+              {t("deliverables.cancel")}
             </button>
             <button type="submit" class="dlv-btn is-primary" disabled={!canSend(replyBody(), replyAtt, replyVoice)} onClick={(e) => sendBack(e, () => queueReply(n))}>
-              {sendLabel(replyReopens() && n.status === "resolved" ? "Reply & reopen" : "Reply", replyAtt)}
+              {sendLabel(replyReopens() && n.status === "resolved" ? t("deliverables.note.replyReopenShort") : t("deliverables.note.reply"), replyAtt)}
             </button>
           </span>
         </div>
@@ -665,14 +673,14 @@ export function NotesOverlay(props: NotesOverlayProps) {
   );
 
   return (
-    <section class="dlv-notes-list" aria-label="Notes">
+    <section class="dlv-notes-list" aria-label={t("deliverables.note.notes")}>
       <div class="dlv-notes-head">
-        <SegmentedControl class="seg dlv-seg" aria-label="Show notes" value={props.filter} onValueChange={(v: string | null) => v && props.onFilter(v as NotesFilter)}>
-          <SegmentedControlItem value="open">Open {props.openCount}</SegmentedControlItem>
-          <SegmentedControlItem value="resolved">Resolved {props.resolvedCount}</SegmentedControlItem>
+        <SegmentedControl class="seg dlv-seg" aria-label={t("deliverables.note.showNotes")} value={props.filter} onValueChange={(v: string | null) => v && props.onFilter(v as NotesFilter)}>
+          <SegmentedControlItem value="open">{t("deliverables.note.openCount", { n: String(props.openCount) })}</SegmentedControlItem>
+          <SegmentedControlItem value="resolved">{t("deliverables.note.resolvedCount", { n: String(props.resolvedCount) })}</SegmentedControlItem>
         </SegmentedControl>
         <Show when={props.onHide}>
-          <button type="button" class="dlv-icon-btn dlv-notes-hide" aria-label="Hide notes" title="Hide notes" onClick={() => props.onHide?.()}>
+          <button type="button" class="dlv-icon-btn dlv-notes-hide" aria-label={t("deliverables.note.hideNotes")} title={t("deliverables.note.hideNotes")} onClick={() => props.onHide?.()}>
             <Ic i="i-x" />
           </button>
         </Show>
@@ -680,17 +688,17 @@ export function NotesOverlay(props: NotesOverlayProps) {
 
       <div class="dlv-notes-scroll">
         <Show when={ready()}>
-          <section class="dlv-ready" aria-label="Ready to send">
-            <h3 class="dlv-sec">Ready to send</h3>
+          <section class="dlv-ready" aria-label={t("deliverables.note.readyToSend")}>
+            <h3 class="dlv-sec">{t("deliverables.note.readyToSend")}</h3>
             <ol class="dlv-note-rows">
               <Show when={props.edits}>
                 {(ed) => (
                   <li class="dlv-note is-edits" data-edits="">
                     <div class="dlv-edits-line">
                       <span class="dlv-edits-word">{ed().headline}</span>
-                      <span class="dlv-edits-count">{ed().editRevisionIds.length === 1 ? "1 save" : `${ed().editRevisionIds.length} saves`}</span>
+                      <span class="dlv-edits-count">{ed().editRevisionIds.length === 1 ? t("deliverables.note.oneSave") : t("deliverables.note.saves", { n: String(ed().editRevisionIds.length) })}</span>
                       <Show when={props.onDismissEdits}>
-                        <button type="button" class="dlv-chip-x dlv-edits-x" aria-label="Dismiss edits notice" title="Dismiss edits notice" onClick={() => props.onDismissEdits?.()}>
+                        <button type="button" class="dlv-chip-x dlv-edits-x" aria-label={t("deliverables.note.dismissEditsNotice")} title={t("deliverables.note.dismissEditsNotice")} onClick={() => props.onDismissEdits?.()}>
                           <Ic i="i-x" />
                         </button>
                       </Show>
@@ -709,20 +717,20 @@ export function NotesOverlay(props: NotesOverlayProps) {
                         fallback={
                           <>
                             <p class="dlv-note-by">
-                              You, not sent
+                              {t("deliverables.note.youNotSent")}
                               <Show when={n.voice}><DictatedMark /></Show>
                             </p>
                             <Show when={n.body}>
-                              <p class="dlv-note-body">{n.body}</p>
+                              <p class="dlv-note-body" lang={bodyLang(n.body)}>{n.body}</p>
                             </Show>
                             {saved(n)}
                             <Show when={props.writable}>
                               <div class="dlv-row-actions">
                                 <button type="button" class="dlv-link is-primary" onClick={(e) => openInto(e, () => openEdit(n), () => editField)}>
-                                  Edit
+                                  {t("deliverables.edit")}
                                 </button>
                                 <button type="button" class="dlv-link" onClick={() => discardDraft(n)}>
-                                  Discard
+                                  {t("deliverables.discard")}
                                 </button>
                               </div>
                             </Show>
@@ -743,9 +751,9 @@ export function NotesOverlay(props: NotesOverlayProps) {
                           <textarea
                             class="dlv-input"
                             id={ids.edit}
-                            aria-label="Edit note"
+                            aria-label={t("deliverables.note.editNote")}
                             aria-keyshortcuts={SUBMIT_KEYS}
-                            placeholder="Edit note"
+                            placeholder={t("deliverables.note.editNote")}
                             rows={3}
                             value={editBody()}
                             ref={(el) => (editField = el)}
@@ -759,10 +767,10 @@ export function NotesOverlay(props: NotesOverlayProps) {
                             {/* Cancel and Save, one pair at the end: wrapped together when a recording widens the mic. */}
                             <span class="dlv-compose-end">
                               <button type="button" class="dlv-link" onClick={(e) => (moved("edit"), e.detail ? closeEdit(n) : closeBack(e.currentTarget, () => closeEdit(n)))}>
-                                Cancel
+                                {t("deliverables.cancel")}
                               </button>
                               <button type="submit" class="dlv-btn is-primary" disabled={!canSend(editBody(), editAtt, editVoice)} onClick={(e) => sendBack(e, () => save(n))}>
-                                {sendLabel("Save", editAtt)}
+                                {sendLabel(t("deliverables.save"), editAtt)}
                               </button>
                             </span>
                           </div>
@@ -802,10 +810,10 @@ export function NotesOverlay(props: NotesOverlayProps) {
                                     class="dlv-link is-primary"
                                     onClick={(e) => openInto(e, () => startReply(note(), !!props.reopenReplies?.has(id()), props.replies?.get(id()) ?? "", !!props.spokenReplies?.has(id()), props.replyAttached?.get(id())), () => replyField)}
                                   >
-                                    Edit
+                                    {t("deliverables.edit")}
                                   </button>
                                   <button type="button" class="dlv-link" onClick={() => props.onReply?.(note(), null)}>
-                                    Remove
+                                    {t("deliverables.remove")}
                                   </button>
                                 </div>
                               </Show>
@@ -829,17 +837,17 @@ export function NotesOverlay(props: NotesOverlayProps) {
           fallback={
             <Show when={!ready()}>
               <div class="dlv-empty">
-                <Show when={props.filter === "resolved"} fallback={<p class="dlv-empty-t">No notes yet</p>}>
-                  <p class="dlv-empty-t">No resolved notes</p>
+                <Show when={props.filter === "resolved"} fallback={<p class="dlv-empty-t">{t("deliverables.note.noNotesYet")}</p>}>
+                  <p class="dlv-empty-t">{t("deliverables.note.noResolvedNotes")}</p>
                 </Show>
               </div>
             </Show>
           }
         >
-          <section aria-label={props.filter === "resolved" ? "Resolved" : "Open"}>
+          <section aria-label={props.filter === "resolved" ? t("deliverables.note.resolved") : t("deliverables.note.isOpen")}>
             {/* Alone, the list is what the tab above it says: no second "Open" under "Open 3". */}
             <Show when={ready()}>
-              <h3 class="dlv-sec">{props.filter === "resolved" ? "Resolved" : "Open"}</h3>
+              <h3 class="dlv-sec">{props.filter === "resolved" ? t("deliverables.note.resolved") : t("deliverables.note.isOpen")}</h3>
             </Show>
             <ol class="dlv-note-rows">
               <For each={sent()} keyed={(d) => rowKey(d.id)}>
@@ -856,7 +864,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
                         <p class="dlv-note-by">{lostLine(props.viewingSeq)}</p>
                       </Show>
                       <Show when={n.body}>
-                        <p class="dlv-note-body">{n.body}</p>
+                        <p class="dlv-note-body" lang={bodyLang(n.body)}>{n.body}</p>
                       </Show>
                       <DictatedNote when={!!n.voice} />
                       {saved(n)}
@@ -865,22 +873,22 @@ export function NotesOverlay(props: NotesOverlayProps) {
                         fallback={
                           // Reads of many notes leave the replies out and say how many there are.
                           <Show when={(n.reply_count ?? 0) > 0}>
-                            <p class="dlv-note-by">{n.reply_count === 1 ? "1 reply" : `${n.reply_count} replies`}</p>
+                            <p class="dlv-note-by">{n.reply_count === 1 ? t("deliverables.note.oneReply") : t("deliverables.note.replies", { n: String(n.reply_count) })}</p>
                           </Show>
                         }
                       >
-                        <ol class="dlv-replies dlv-thread" aria-label="Replies">
+                        <ol class="dlv-replies dlv-thread" aria-label={t("deliverables.note.replyList")}>
                           <For each={n.replies ?? []}>
                             {(r) => (
                               <li class="dlv-reply" data-by={r.author.kind === "thread" ? "agent" : "person"}>
                                 <span class="dlv-note-by dlv-reply-by">
-                                  <span class="dlv-tok dlv-who">{props.authorName ? props.authorName(r.author) : r.author.kind === "thread" ? "Agent" : "You"}</span>
+                                  <span class="dlv-tok dlv-who">{props.authorName ? props.authorName(r.author) : r.author.kind === "thread" ? t("deliverables.who.agent") : t("deliverables.who.you")}</span>
                                   <Show when={r.at}>
                                     <span class="dlv-tok-at">{ago(r.at, now())}</span>
                                   </Show>
                                 </span>
                                 <Show when={r.body}>
-                                  <span>{r.body}</span>
+                                  <span lang={bodyLang(r.body)}>{r.body}</span>
                                 </Show>
                                 <DictatedNote when={!!r.voice} />
                                 {saved(r)}
@@ -910,10 +918,10 @@ export function NotesOverlay(props: NotesOverlayProps) {
                               class="dlv-link is-primary"
                               onClick={(e) => openInto(e, () => startReply(n, !!props.reopenReplies?.has(n.id), props.replies?.get(n.id) ?? "", !!props.spokenReplies?.has(n.id), props.replyAttached?.get(n.id)), () => replyField)}
                             >
-                              Edit
+                              {t("deliverables.edit")}
                             </button>
                             <button type="button" class="dlv-link" onClick={() => props.onReply?.(n, null)}>
-                              Remove
+                              {t("deliverables.remove")}
                             </button>
                           </div>
                         </div>
@@ -964,7 +972,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
             <span class="dlv-chip dlv-target" data-anchor={props.selection?.kind ?? "whole"}>
               <span class="dlv-chip-text">{anchorWords(props.selection)}</span>
               <Show when={props.selection && props.selection.kind !== "whole" && props.onClearSelection}>
-                <button type="button" class="dlv-chip-x" aria-label="Note the whole file instead" title="Whole file" onClick={() => props.onClearSelection?.()}>
+                <button type="button" class="dlv-chip-x" aria-label={t("deliverables.note.noteTheWholeFileInstead")} title={t("deliverables.note.wholeFile")} onClick={() => props.onClearSelection?.()}>
                   <Ic i="i-x" />
                 </button>
               </Show>
@@ -979,9 +987,9 @@ export function NotesOverlay(props: NotesOverlayProps) {
             <textarea
               class="dlv-input"
               id={ids.add}
-              aria-label={`Add a note, on ${anchorWords(props.selection)}`}
+              aria-label={t("deliverables.note.addOn", { place: anchorWords(props.selection) })}
               aria-keyshortcuts={SUBMIT_KEYS}
-              placeholder="Add a note"
+              placeholder={t("deliverables.note.addA")}
               rows={props.compact ? 1 : 3}
               value={body()}
               ref={(el) => (addField = el)}
@@ -993,7 +1001,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
               {clip(addAtt)}
               {mic("add", () => addField, setBody, setAddSpoken)}
               <button type="submit" class="dlv-btn is-primary" disabled={!canSend(body(), addAtt, addVoice)}>
-                {sendLabel("Add note", addAtt)}
+                {sendLabel(t("deliverables.note.add"), addAtt)}
               </button>
             </div>
             <DeliverableVoiceBar host={addVoice} field={() => addField} />

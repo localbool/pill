@@ -353,6 +353,7 @@ impl JobApp {
                     ..JobSandbox::default()
                 };
                 let start = JobStart {
+                    secret_ask: None,
                     id: None,
                     thread: self.threads[t].clone(),
                     command: "cargo test".into(),
@@ -445,7 +446,7 @@ impl JobApp {
                 };
                 Some(self.rec.send(actor, Command::JobStop(OnJob { job: self.jobs[j].clone() })))
             }
-            JobAct::Observe { j, t } => Some(self.rec.hub(Command::HubJobObserved(JobObserved { job: self.jobs[j].clone(), thread: self.threads[t].clone() }))),
+            JobAct::Observe { j, t } => Some(self.rec.hub(Command::HubJobObserved(JobObserved { job: self.jobs[j].clone(), thread: self.threads[t].clone(), turn: None }))),
             JobAct::Reorder => {
                 let mut order: Vec<SandboxProviderId> = self.rec.providers().into_iter().map(|p| p.id).collect();
                 order.rotate_left(1);

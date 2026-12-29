@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { inEnglish } from "./said.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -19,9 +20,10 @@ const T = await load("runs/target");
 const S = await load("asks/sweepApprove");
 const ST = await load("runs/standing");
 
+const english = await inEnglish("jobs");
 // The screens in one text: the shell, a routine's page and the form, then the list, the ledger and the shared acts.
-const RUNS = ["Runs", "RoutineList", "RunLedger", "RoutineActs", "SchedulePicker"].map((f) => read(`runs/${f}.tsx`)).join("\n");
-const PARTS = read("runs/RoutineParts.tsx");
+const RUNS = ["Runs", "RoutineList", "RunLedger", "RoutineActs", "SchedulePicker"].map((f) => english(read(`runs/${f}.tsx`))).join("\n");
+const PARTS = english(read("runs/RoutineParts.tsx"));
 const CSS = read("runs/runs2.css");
 
 // ---------------------------------------------------------------------------------------------- samples
@@ -106,7 +108,7 @@ test("Routines 3: a row reads name, when, what it does, last run and next run, i
   assert.ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1])), `cells in order: ${order}`);
   assert.equal((row.match(/<a /g) ?? []).length, 0, "no link inside the link");
   assert.doesNotMatch(row, /<button|<Menu/, "nothing else to press in the row");
-  assert.match(RUNS, /<\/a>\s*<span class="rt-m">\s*<Menu label=\{`Actions for \$\{x\(\)\.name\}`\}/, "its menu is the row's sibling");
+  assert.match(RUNS, /<\/a>\s*<span class="rt-m">\s*<Menu label=\{t\("jobs\.screen\.actionsFor", \{ name: x\(\)\.name \}\)\}/, "its menu is the row's sibling");
 });
 
 test("Routines 3: the end word is the one that most needs saying, a fault in the fault colour", () => {
@@ -309,7 +311,7 @@ test("Routines 4: Test run (asks first, and puts it back), Remove routine (asks 
 
 test("Routines 5: ten rows at a time, '10 of 126 runs' and 'Show 10 more'", () => {
   assert.equal(W.LEDGER_PAGE, 10);
-  assert.equal(W.SHOW_MORE, "Show 10 more");
+  assert.equal(W.SHOW_MORE(), "Show 10 more");
   assert.equal(W.ledgerCount(10, W.ledgerTotal(shipped, 11)), "10 of 126 runs");
   assert.equal(W.ledgerTotal(routine({ runs: 3 }), 12), 12, "missed and test runs count once held");
   assert.equal(W.ledgerCount(0, 0), "Not run yet");
@@ -349,7 +351,7 @@ test("Routines 5 (#32564 alignment): the ledger, its run and the list keep the c
   // Said once: a run opened (or the phone's run screen) leaves its error to the Error block below it.
   assert.match(RUNS, /<Show when=\{o\(\)\.detail && !props\.within && !\(props\.open && runError\(x\(\)\)\)\}>\s*<span class="rt-q">/);
   // A run's Error is words: it wraps on the block's width, never scrolls sideways.
-  assert.match(RUNS, /<Block [^>]*wrap=\{x\(\)\.label === "Error"\} \/>/);
+  assert.match(RUNS, /<Block [^>]*wrap=\{x\(\)\.text === runError\(props\.run\)\} \/>/);
 });
 
 test("Routines 5: a run's detail: the next step, the facts, then the blocks", () => {
@@ -402,8 +404,11 @@ test("Routines 7: every refusal of the chapter, at its field, in its words", () 
   assert.equal(said(draft({ check: true, gate: prog({ canRead: Array.from({ length: 33 }, (_, i) => `K${i}`).join(" ") }) }), "check.canRead"), "A program can read 32 secrets at most");
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "9LIVES" }) }), "check.canRead"), "9LIVES is not a name: use letters, digits and _, not starting with a digit. Name a secret, never give its value");
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "PILL_ROUTINE_ID" }) }), "check.canRead"), "PILL_ROUTINE_ID: names starting with PILL_ are set by pill.dev itself");
-  for (const k of ["PATH", "LD_PRELOAD", "BASH_ENV", "DYLD_X", "PYTHONPATH"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), `${k} changes what a shell or loader runs, so a program is never given it`);
+  for (const k of ["PATH", "LD_PRELOAD", "BASH_ENV", "DYLD_X", "PYTHONPATH", "GCONV_PATH", "UID", "GIT_PAGER", "LUA_INIT_5_4", "BUN_INSPECT_PRELOAD", "BROWSER", "NPM_CONFIG_PREFIX", "Path", "PSModulePath", "ld_preload", "lua_path_5_4"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), `${k} changes what a shell or loader runs, so a program is never given it`);
+  assert.equal(said(draft({ check: true, gate: prog({ canRead: "pill_job" }) }), "check.canRead"), "pill_job: names starting with PILL_ are set by pill.dev itself");
+  for (const k of ["HTTPS_PROXY", "https_proxy", "SSL_CERT_FILE", "NPM_TOKEN", "BROWSER_USE_API_KEY"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), undefined, k);
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "A_TOKEN, A_TOKEN" }) }), "check.canRead"), "A_TOKEN is named twice");
+  assert.equal(said(draft({ check: true, gate: prog({ canRead: "GH_TOKEN, gh_token" }) }), "check.canRead"), "gh_token is named twice", "in any case, as Windows reads them");
   assert.equal(said(draft({ check: true, gate: prog({ stopAfter: "301" }) }), "check.stopAfter"), "Stop the check after 1 to 300 seconds");
   assert.equal(said(draft({ script: true, prog: prog({ stopAfter: "571" }) }), "script.stopAfter"), "Stop the script after 1 to 570 seconds");
   assert.equal(said(draft({ check: true, gate: prog({ stopAfter: "300" }), script: true, prog: prog({ stopAfter: "300" }) }), "foot"), "The check and the script together may take 570 seconds at most");
@@ -417,7 +422,7 @@ test("Routines 7: every refusal of the chapter, at its field, in its words", () 
   const form = RUNS.slice(RUNS.indexOf("function RoutineForm"));
   // The form and its field components (the program editor and the waits hold most of its hints).
   const fieldsAndForm = RUNS.slice(RUNS.indexOf("// ---- The form's fields"), RUNS.indexOf("function Review("));
-  const hints = [...(fieldsAndForm.match(/hint="[^"]*"/g) ?? []), ...(fieldsAndForm.match(/hint=\{`[^`]*`\}/g) ?? []), T.CHECK_HINT];
+  const hints = [...(fieldsAndForm.match(/hint="[^"]*"/g) ?? []), ...(fieldsAndForm.match(/hint=\{props\.what === "event" \? "[^"]*" : "[^"]*"\}/g) ?? []), T.CHECK_HINT()];
   assert.ok(hints.length >= 11, `the form's hints are read: ${hints.length}`);
   for (const hint of hints) assert.doesNotMatch(hint, /\b(16|32|64|300|570|1,?024|65,?536|3,?600|100,?000)\b/, hint);
 });
@@ -428,7 +433,7 @@ test("Routines 7: a refused save moves the focus to the first refused field and 
   assert.match(RUNS, /compareDocumentPosition/, "the first as the form draws them");
   assert.match(RUNS, /aria-invalid=\{invalid\(error\(\)\)\}/, "each refused field says so");
   assert.match(RUNS, /toFix\(shownRefusals\(\)\.length\)/, "the foot counts them");
-  assert.match(RUNS, /useAct\(r \? "Not saved" : "Not made", \(reason\) => hubText\(reason\)\)/, "an unforeseen refusal, word for word");
+  assert.match(RUNS, /useAct\(r \? "jobs\.screen\.notSaved" : "jobs\.screen\.notMade", \(reason\) => hubText\(reason\)\)/, "an unforeseen refusal, word for word");
   // Every field the refusals name is drawn with that key.
   for (const key of ["name", "times", "every", "wait", "labels", "says", "perDay", "does", "target"]) assert.ok(RUNS.includes(`"${key}"`), key);
   for (const key of ["content", "program", "args", "canRead", "stopAfter"]) assert.ok(RUNS.includes(`fid={f("${key}")}`), key);
@@ -488,7 +493,7 @@ test("N6: a new routine with programs is shown in the script approval card befor
   const programs = S.programsOf({ when: a.when, gate: a.gate, does: a.does });
   assert.deepEqual(programs.map((p) => p.slot), ["watcher", "check", "script"]);
   assert.ok(!("readingReason" in S), "no reading rule");
-  assert.equal(T.REVIEW_NEXT, "This routine runs programs on your machines. Next you review and approve it before anything runs.");
+  assert.equal(T.REVIEW_NEXT(), "This routine runs programs on your machines. Next you review and approve it before anything runs.");
 });
 
 // --------------------------------------------------------------------------------------------------- the scope
@@ -615,7 +620,7 @@ test("Minors: the page's actions, the pickers' words and the states", () => {
   // Turn off and on: on only once off was taken, said once both were.
   assert.match(RUNS, /if \(!\(await act\.act\("routine\.turn_off", \{ routine: id\(\) \}\)\)\) return;\s*if \(await act\.act\("routine\.turn_on", \{ routine: id\(\) \}\)\) setSaid\("Watcher restarted"\);/);
   // Remove asks first, with its own refusal, cleared as it closes.
-  assert.match(RUNS, /const rm = useAct\("Not removed"/);
+  assert.match(RUNS, /const rm = useAct\("jobs\.screen\.notRemoved"/);
   assert.match(RUNS, /rm\.setWhy\(""\);\s*props\.close\(\);/);
   // A value a picker no longer offers is named, never shown as its wire value.
   assert.match(RUNS, /missing=\{\(v\) => \{ const w = eventWords\(v\);/);

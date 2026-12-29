@@ -1,8 +1,8 @@
 // What keeps a Mermaid diagram on a wiki page from reaching anywhere but the app, beside the frame it is drawn in.
 // The boundary is the frame (`diagramFrame.ts`): Mermaid runs only in a sandboxed, opaque-origin page (not `srcdoc`) whose
-// own policy blocks every load but `data:` pictures, so whatever Mermaid tries to fetch for a diagram never leaves the
-// device. Mermaid does try, for some diagrams (a picture shape, a participant's icon, a stylesheet), and no list of
-// words can be shown to catch every way to ask it to; so the checks here are defence in depth, never the guard itself:
+// own policy blocks every load but `data:` pictures, so whatever a diagram might have fetched never leaves the device.
+// Mermaid 13 fetches nothing itself (12 did, for some diagrams), but no list of words can be shown to catch every way a
+// drawing might be made to; so the checks here are defence in depth, never the guard itself:
 // a diagram whose words plainly reach elsewhere (an address, a stylesheet's way to load, markup that loads, a picture
 // shape, a participant's properties, YAML anchors in a shape's data, an escape or URL-punctuation entity that could
 // spell one) is not drawn and shows its source (`refusal`, read before Mermaid is even loaded); tabs are spaces and
@@ -14,10 +14,14 @@
 // Pure: `refusal`, `plainSource` and `diagramTitle` read text only; `cleanSvg` works on a parsed drawing, with the
 // DOM's own calls.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+
 /**
- * The settings no diagram may change with its own `%%{init: …}%%` or front matter (Mermaid's `secure`): Mermaid's own
- * six, then every one that could bring back HTML labels, restyle the drawing with a stylesheet of its own, or change
- * how it looks and is laid out from what the app chose.
+ * The settings no diagram may change with its own `%%{init: …}%%` or front matter (Mermaid's `secure`): the ones Mermaid
+ * keeps for whoever runs it (said here too, so a later Mermaid cannot open one), pictures in labels and the schemes a link
+ * may have among them; then every one that could bring back HTML labels, restyle the drawing with a stylesheet of its
+ * own, or change how it looks and is laid out from what the app chose.
  */
 export const SECURE = [
   "secure",
@@ -26,6 +30,13 @@ export const SECURE = [
   "maxTextSize",
   "suppressErrorRendering",
   "maxEdges",
+  "limits",
+  "measurer",
+  "deterministic",
+  "idPrefix",
+  "output",
+  "linkSchemes",
+  "imageLabels",
   "htmlLabels",
   "flowchart",
   "sequence",
@@ -41,10 +52,17 @@ export const SECURE = [
   "darkMode",
   "look",
   "layout",
+  "groupTitlePosition",
 ] as const;
 
 /** The most a diagram's words may run to (Mermaid's own `maxTextSize`): a longer one is not drawn. */
 export const DIAGRAM_MOST = 50_000;
+
+/**
+ * The most lines between nodes a diagram may have: one with more is not drawn. It is Mermaid 12's own number, which that
+ * held flowcharts alone to; Mermaid 13 holds a class diagram's relationships and a sequence's messages to it too.
+ */
+export const EDGES_MOST = 500;
 
 /** Markup that loads, runs or embeds something, as a diagram's label could write it. */
 const TAGS = /<\/?(?:img|image|svg|use|foreignobject|script|iframe|frame|object|embed|link|style|video|audio|source|track|picture|feimage|meta|base|input|form|math|template)\b/;
@@ -268,7 +286,7 @@ const local = (v: string) => v.trim().startsWith("#");
  * A drawing Mermaid made, cleaned in place before it is shown: elements that load, run or embed anything taken out
  * (`<image>`, `<foreignObject>`, `<script>`, frames and the like), every `on…` handler, every link or `href` that is
  * not to the drawing's own `#id`, every `url(…)` in a stylesheet, a `style` or a presentation attribute that is not to
- * one. Under `reduced` motion its SVG animations are taken out, its stylesheet's animations too, and a rule holds the
+ * one. A link's words stay, as plain words: shown as a picture it opens nothing, so it is not underlined as if it did. Under `reduced` motion its SVG animations are taken out, its stylesheet's animations too, and a rule holds the
  * rest still.
  */
 export function cleanSvg(root: Element, reduced: boolean): void {
@@ -282,6 +300,9 @@ export function cleanSvg(root: Element, reduced: boolean): void {
       continue;
     }
     if (name === "style") el.textContent = cleanCss(el.textContent ?? "", reduced);
+    // A node that opens something has the pointer on itself, not on its link.
+    el.removeAttribute("cursor");
+    if (name === "a") for (const n of ["text-decoration", "target", "rel"]) el.removeAttribute(n);
     for (const a of Array.from(el.attributes)) {
       const n = a.name.toLowerCase();
       const v = a.value;
@@ -336,19 +357,19 @@ export function diagramTitle(source: string): string {
     kind = (cut < 0 ? bare : bare.slice(0, cut)).toLowerCase();
   }
   const KINDS: Record<string, string> = {
-    graph: "Flowchart",
-    flowchart: "Flowchart",
-    sequencediagram: "Sequence diagram",
-    classdiagram: "Class diagram",
-    statediagram: "State diagram",
-    "statediagram-v2": "State diagram",
-    erdiagram: "Entity relationship diagram",
-    gantt: "Gantt chart",
-    pie: "Pie chart",
-    journey: "User journey",
-    gitgraph: "Git graph",
-    mindmap: "Mind map",
-    timeline: "Timeline",
+    graph: t("wiki.dia.flowchart"),
+    flowchart: t("wiki.dia.flowchart"),
+    sequencediagram: t("wiki.dia.sequence"),
+    classdiagram: t("wiki.dia.class"),
+    statediagram: t("wiki.dia.state"),
+    "statediagram-v2": t("wiki.dia.state"),
+    erdiagram: t("wiki.dia.er"),
+    gantt: t("wiki.dia.gantt"),
+    pie: t("wiki.dia.pie"),
+    journey: t("wiki.dia.journey"),
+    gitgraph: t("wiki.dia.git"),
+    mindmap: t("wiki.dia.mind"),
+    timeline: t("wiki.dia.timeline"),
   };
-  return KINDS[kind] ?? "Diagram";
+  return KINDS[kind] ?? t("wiki.dia.name");
 }

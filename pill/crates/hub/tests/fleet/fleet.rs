@@ -186,6 +186,7 @@ fn hello(id: &str, key: &str, version: &str, capable: bool, update: Option<Updat
         update,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         jobs: Vec::new(),
         wire: WIRE_VERSION,
         min_version: None,

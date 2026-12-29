@@ -11,9 +11,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const J = JSON.stringify;
 
 /** `route.ts` with what it reads of the page stood in for (as `uux-wave1-nav.test.mjs` loads it). */
@@ -185,13 +186,13 @@ test("access: Contact wiki in both presets, Fine-tune's four choices, and a row 
   const L = await load("assistant/logic");
   assert.equal(L.PRESETS.trusted.wiki, "all_read_own_write");
   assert.equal(L.PRESETS.read_only.wiki, "own");
-  assert.deepEqual(L.WIKI_MODE_OPTIONS, [
+  assert.deepEqual(L.WIKI_MODE_OPTIONS(), [
     ["off", "Off"],
     ["own", "Own wiki"],
     ["all_read_own_write", "Read trusted, edit own"],
     ["all_read_write", "Read & edit trusted"],
   ]);
-  assert.ok(L.CAPS_META.some((m) => m.key === "wiki" && m.name === "Contact wiki"));
+  assert.ok(L.CAPS_META().some((m) => m.key === "wiki" && m.name === "Contact wiki"));
   // A Fine-tuned row with no wiki (kept before contact wikis) reads as Own, as the hub reads it; an unknown one too.
   assert.equal(L.capsFrom({ auto_reply: true, memory: "read" }).wiki, "own");
   assert.equal(L.capsFrom({ wiki: "everything" }).wiki, "own");
@@ -217,16 +218,16 @@ test("the comparison has a Contact wiki row: Own wiki for Read only, Trusted wik
   const block = parts.slice(parts.indexOf("// words:start"), parts.indexOf("// words:end"));
   const js = ts.transpileModule(block, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const W = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
-  const row = W.CMP_ROWS.find((r) => r.key === "wiki");
+  const row = W.CMP_ROWS().find((r) => r.key === "wiki");
   assert.equal(row?.name, "Contact wiki");
   assert.equal(W.cmpCell("wiki", L.PRESETS.read_only.wiki).text, "Own wiki");
   assert.equal(W.cmpCell("wiki", L.PRESETS.trusted.wiki).text, "Trusted wikis, edit own");
   assert.equal(W.cmpCell("wiki", "off").yes, false, "a word, never a check");
   // The comparison's words for each choice are Fine-tune's own, but Trusted's, said beside the presets' other cells
   // (AHM-S4: "Trusted wikis, edit own" is Fine-tune's "Read trusted, edit own").
-  for (const [mode, words] of L.WIKI_MODE_OPTIONS) if (mode !== "all_read_own_write") assert.equal(W.cmpCell("wiki", mode).text, words, mode);
+  for (const [mode, words] of L.WIKI_MODE_OPTIONS()) if (mode !== "all_read_own_write") assert.equal(W.cmpCell("wiki", mode).text, words, mode);
   // Fine-tune draws the choice as a select named for the contact.
-  assert.match(parts, /<Match when=\{m\.key === "wiki"\}>\s*<Sel value=\{props\.caps\.wiki\} options=\{WIKI_MODE_OPTIONS\} label=\{`Contact wiki for \$\{props\.who\}`\}/);
+  assert.match(parts, /<Match when=\{m\.key === "wiki"\}>\s*<Sel value=\{props\.caps\.wiki\} options=\{WIKI_MODE_OPTIONS\(\)\} label=\{`Contact wiki for \$\{props\.who\}`\}/);
 });
 
 // ------------------------------------------------------------------ a group's people's wikis
@@ -279,7 +280,7 @@ test("the words: a wiki's count, and what Remove deletes (Review 2, m4)", async 
   assert.equal(L.removeWords("Mara", false, 1), "Removes Mara and permanently deletes their 1 wiki doc.");
   assert.equal(L.removeWords("Mara", false, 0), "Removes Mara and permanently deletes their wiki.");
   assert.equal(L.removeWords("Weekend", true, 0), "Removes Weekend from your assistant.", "a group's people keep their wikis");
-  for (const w of [L.removeWords("Mara", false, 3), L.memberWikisLine("own"), L.docsWords(2), ...L.WIKI_MODE_OPTIONS.map(([, x]) => x)]) assert.deepEqual(L.hygiene(w), [], w);
+  for (const w of [L.removeWords("Mara", false, 3), L.memberWikisLine("own"), L.docsWords(2), ...L.WIKI_MODE_OPTIONS().map(([, x]) => x)]) assert.deepEqual(L.hygiene(w), [], w);
 });
 
 // ------------------------------------------------------------------ the dock and the sidebar
@@ -363,16 +364,16 @@ test("a group is one as the hub tells it: every address a group's id; one with a
   assert.deepEqual(L.memberWikis({ ...mixed, members: group.members }, [owner, mixed, group]), [], "a mixed contact is no group");
 });
 
-test("a contact's wiki: its full name in the bar, Back to the page it came from, and no wiki for a group, a blocked or an unknown contact (m3, m4, m6)", () => {
+test("a contact's wiki: its full name said, the page it came from above it, and no wiki for a group, a blocked or an unknown contact (m3, m4, m6)", () => {
   const wiki = source("wiki/Wiki.tsx");
   assert.match(wiki, /const wikiTitle = \(\) => \(owner\(\) \? "Your wiki" : `\$\{contactName\(\)\}’s wiki`\);/);
   assert.doesNotMatch(wiki, /contactName\(\)\.split\(/);
   // The page it was opened from is kept while the wiki is walked (Review 2, n2): theirs by id, or yours by `you-<n>`.
   assert.match(wiki, /if \(p && sel !== null && \(sel === id \|\| \(owner\(\) && \/\^you-\\d\+\$\/\.test\(sel\)\)\)\) return \{ key: id, place: p \};\s*return prev\?\.key === id \? prev : null;/);
   assert.match(wiki, /const contactPage = \(\) => origin\(\)\?\.place \?\? contactPagePlace\(contactId\(\) \?\? "", owner\(\)\);/);
-  // Back to the contact's page (#31374 Review 1 P2-2): the contact's docs walked through are stepped back over at once, or
-  // the page written over them, so the contact's Back and the doc's never send each other round.
-  assert.match(wiki, /closeTo\(to, \(p\) => p\.screen\.kind === "wiki" && sc\.kind === "contact" && p\.screen\.contact === sc\.contact\);/);
+  // That page stands above the wiki (#31374 Review 1 P2-2): going up steps back over the contact's docs walked through at
+  // once, or is written over them (`climb`), so the two never send each other round.
+  assert.match(wiki, /contactId\(\) \? \{ at: wikiPlace\(props\.scope\), up: contactPage\(\), name: contactName\(\) \} : null/);
   for (const why of ["No contact at this address", "Groups use their members’ wikis"]) assert.ok(wiki.includes(`"${why}"`), why);
   // A blocked contact's docs stay until Remove: unblocking opens them again (Review 2, n1).
   assert.ok(wiki.includes("return `Unblock ${contactName()} to open their wiki`;"), "blocked, with no period, as its siblings");
@@ -392,8 +393,4 @@ test("the bar reads the open doc's last row while it goes, and the Wiki row hold
   assert.match(wiki, /label=\{`More for \$\{str\(barPage\(\)\?\.title\)\}`\}/);
   assert.doesNotMatch(wiki, /page\(\)!\./);
   assert.match(source("design/r5a-assistant.css"), /\.ait\.awiki \.al2\{min-height:1lh\}/);
-});
-
-test("the back link's own props are not `bp`, the bar's page (S2 Polish nit)", () => {
-  assert.match(source("wiki/Wiki.tsx"), /const ContactBack = \(back: \{ icon\?: boolean \}\) =>/);
 });

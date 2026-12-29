@@ -35,7 +35,9 @@
 //!   start, then each of `steps` (`{"block": <name>, "open": …, "entry": …,
 //!   "detail": …, "wait_ms": …}`; the pieces of one named block share its
 //!   number, so an action is said running and then returned in one place),
-//!   its end `hold_ms` after the last. Answers at once.
+//!   its end `hold_ms` after the last. Answers at once. `turn` (`say` takes
+//!   it too): the hub's turn it tells, as `turn` answered it; one ended
+//!   since (stopped before it was told) is not told, `{"started": false}`.
 //! - `streamed`: waits until the stream into `thread` has ended and the hub
 //!   has acknowledged its last piece; that piece's number.
 //! - `last`: the last piece sent into `thread`, and the last acknowledged.
@@ -236,19 +238,34 @@ impl Node {
     /// Starts telling a turn in a thread (`run` is given the turn's number),
     /// kept so an interrupt can stop it. Turns told at once in one thread all
     /// run, as before; the thread streams until the last of them ends.
-    fn tell<F>(self: &Arc<Self>, thread: &ThreadId, run: impl FnOnce(u64) -> F) -> u64
+    ///
+    /// `of`: the hub's turn it tells, by its id. Nothing is told (`None`) once
+    /// that turn has ended: a stop can land between the hub starting it and
+    /// its telling, and its start, sent after its end, would open a turn of
+    /// its own in a thread the member had just stopped.
+    fn tell<F>(self: &Arc<Self>, thread: &ThreadId, of: Option<&str>, run: impl FnOnce(u64) -> F) -> Option<u64>
     where
         F: Future<Output = ()> + Send + 'static,
     {
         // Held while it is spawned and kept: the turn's own end takes this
-        // lock to find itself, so it never looks before it is kept.
+        // lock to find itself, so it never looks before it is kept. An
+        // interrupt takes it too: it ends the turn before this looks, or
+        // finds it kept here and stops it.
         let mut threads = self.threads.lock().unwrap();
+        if of.is_some_and(|of| !Node::taken_open(&threads, thread, of)) {
+            return None;
+        }
         threads.told += 1;
         let told = threads.told;
         threads.streaming.insert(thread.clone(), true);
         let task = tokio::spawn(run(told)).abort_handle();
         threads.telling.entry(thread.clone()).or_default().push((told, task));
-        told
+        Some(told)
+    }
+
+    /// Whether `turn` is the last the hub started in a thread, and no end has closed it yet.
+    fn taken_open(threads: &Threads, thread: &ThreadId, turn: &str) -> bool {
+        threads.taken.contains(thread) && threads.turns.get(thread).and_then(|turns| turns.last()).is_some_and(|(id, _)| id == turn)
     }
 
     /// Whether a turn is open in a thread here: one the hub started that no
@@ -281,7 +298,7 @@ impl Node {
         let open = self.threads.lock().unwrap().open.remove(&told).unwrap_or_default();
         if mine {
             self.close_open(&mut sink, thread, open, ActionState::Done).await;
-            let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let _ = self.entry_on(&mut sink, thread, |seq| EntryFrame { turn: Some(ended), ..piece(thread, seq, 0, false) }).await;
         }
         drop(sink);
@@ -315,7 +332,7 @@ impl Node {
             for blocks in open {
                 self.close_open(&mut sink, thread, blocks, ActionState::Failed).await;
             }
-            let ended = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+            let ended = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
             let _ = self.entry_on(&mut sink, thread, |seq| EntryFrame { turn: Some(ended), ..piece(thread, seq, 0, false) }).await;
         }
         drop(sink);
@@ -395,7 +412,7 @@ fn closed(entry: EntryBody, tool: Option<String>, state: ActionState) -> (EntryB
                 settle(run, state);
             }
             let detail = ActionDetail { tool: tool.unwrap_or_else(|| "stand_in".into()), closed_by_node: true, ..ActionDetail::default() };
-            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }, Some(detail))
+            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }, Some(detail))
         }
         entry => (entry, None),
     }
@@ -404,7 +421,7 @@ fn closed(entry: EntryBody, tool: Option<String>, state: ActionState) -> (EntryB
 /// A turn's pieces: `block` is the text's block, or with none the number of
 /// its first piece of text.
 async fn stream(node: Arc<Node>, thread: ThreadId, told: u64, count: u64, every: Duration, block: Option<u64>) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let first = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await.unwrap_or(0);
     let block = block.unwrap_or(first + 1);
     // An interval of nothing is no interval: one a millisecond at most.
@@ -424,7 +441,7 @@ async fn stream(node: Arc<Node>, thread: ThreadId, told: u64, count: u64, every:
 /// (the words of a text or a thought streamed a few characters at a time in
 /// one block), its end. For a client to draw something that reads like work.
 async fn say(node: Arc<Node>, thread: ThreadId, told: u64, entries: Vec<EntryBody>, every: Duration, chunk: usize) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await;
     if say_entries(&node, &thread, entries, every, chunk).await {
         node.told_end(&thread, told).await;
@@ -505,7 +522,7 @@ struct Step {
 
 /// A turn played piece by piece (`play`): what a node sends while a harness works.
 async fn play(node: Arc<Node>, thread: ThreadId, told: u64, steps: Vec<Step>, hold: Duration) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await;
     let mut blocks: HashMap<String, u64> = HashMap::new();
     let mut tools: HashMap<u64, String> = HashMap::new();
@@ -547,7 +564,7 @@ async fn play(node: Arc<Node>, thread: ThreadId, told: u64, steps: Vec<Step>, ho
 /// thread of thousands of entries.
 async fn history(node: Arc<Node>, thread: ThreadId, entries: Vec<EntryBody>, turns: u64) {
     for _ in 0..turns {
-        let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+        let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
         if node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await.is_err() {
             return;
         }
@@ -556,7 +573,7 @@ async fn history(node: Arc<Node>, thread: ThreadId, entries: Vec<EntryBody>, tur
                 return;
             }
         }
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(ended), ..piece(&thread, seq, 0, false) }).await;
     }
     node.threads.lock().unwrap().streaming.insert(thread, false);
@@ -588,7 +605,7 @@ fn take_turn(node: &Arc<Node>, turn: &pill_proto::wire::StartTurn) {
     };
     if let Some((count, every)) = auto {
         let thread = turn.thread.clone();
-        node.tell(&turn.thread, |told| stream(node.clone(), thread, told, count, every, None));
+        node.tell(&turn.thread, None, |told| stream(node.clone(), thread, told, count, every, None));
     }
 }
 
@@ -745,6 +762,11 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 });
                 continue;
             }
+            HubFrame::Integration(order) if plugins().is_some() => {
+                let result = plugin_answer(&order.op);
+                let _ = node.send(&NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id: order.id.clone(), result })).await;
+                continue;
+            }
             HubFrame::VaultSyncProbe(order) if logins().is_some() => {
                 use pill_proto::vault::{ProbeState, ProviderProbe};
                 let found = logins().unwrap_or_default().into_keys().filter(|p| order.provider.is_none_or(|only| only == *p)).map(|provider| ProviderProbe { provider, state: ProbeState::Ready, detail: None, supports_writeback: true, node: None }).collect();
@@ -850,6 +872,25 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
 /// Whether it keeps vaults (`PILL_STAND_IN_VAULTS=1`).
 fn vaults() -> bool {
     std::env::var("PILL_STAND_IN_VAULTS").is_ok_and(|v| v == "1")
+}
+
+/// Whether it reads plugin files (`PILL_STAND_IN_PLUGINS=1`), and holds a
+/// call from another machine in a sandbox (`=unconfined`: it reads them and
+/// holds none). None where it is unset.
+fn plugins() -> Option<bool> {
+    std::env::var("PILL_STAND_IN_PLUGINS").ok().filter(|v| !v.is_empty()).map(|v| v != "unconfined")
+}
+
+/// A plugin file read as a real machine reads it: as it is on this one, by
+/// its real path. Nothing else of an integration's is done here.
+fn plugin_answer(op: &pill_proto::integrations_exec::IntegrationOp) -> pill_proto::integrations_exec::IntegrationResult {
+    use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
+    let IntegrationOp::PluginCheck { file } = op else { return IntegrationResult::Refused { reason: "the stand-in only reads plugin files".into() } };
+    let read = std::fs::canonicalize(file).and_then(|path| std::fs::read_to_string(&path).map(|text| (path, text)));
+    match read {
+        Ok((path, manifest_json)) => IntegrationResult::PluginChecked { manifest_json, canonical_file: path.to_string_lossy().into_owned(), icon_svg: None },
+        Err(why) => IntegrationResult::Refused { reason: format!("no file at {file}: {why}") },
+    }
 }
 
 /// The made-up logins it syncs, by manager (`PILL_STAND_IN_LOGINS`): none
@@ -1002,7 +1043,7 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let thread = thread_arg(request)?;
             let every = Duration::from_millis(num("every_ms", 20));
             let (count, block) = (num("count", 100), num("block", 1));
-            node.tell(&thread, |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
+            node.tell(&thread, None, |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
             Ok(json!({ "started": true }))
         }
         "say" => {
@@ -1029,7 +1070,9 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
                 }
                 return Ok(json!({ "started": true, "joined": true }));
             }
-            let told = node.tell(&thread, |told| say(node.clone(), thread.clone(), told, entries, every, chunk));
+            let Some(told) = node.tell(&thread, request["turn"].as_str(), |told| say(node.clone(), thread.clone(), told, entries, every, chunk)) else {
+                return Ok(json!({ "started": false, "joined": false }));
+            };
             if wait {
                 node.wait_for(Duration::from_millis(num("within_ms", 60_000)), |t| (!t.telling.get(&thread).is_some_and(|left| left.iter().any(|(n, _)| *n == told))).then_some(())).await?;
             }
@@ -1039,8 +1082,8 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let thread = thread_arg(request)?;
             let steps: Vec<Step> = serde_json::from_value(request["steps"].clone()).map_err(|e| format!("`steps`: {e}"))?;
             let hold = Duration::from_millis(num("hold_ms", 0));
-            node.tell(&thread, |told| play(node.clone(), thread.clone(), told, steps, hold));
-            Ok(json!({ "started": true }))
+            let told = node.tell(&thread, request["turn"].as_str(), |told| play(node.clone(), thread.clone(), told, steps, hold));
+            Ok(json!({ "started": told.is_some() }))
         }
         "history" => {
             let thread = thread_arg(request)?;
@@ -1201,6 +1244,12 @@ async fn main() {
                     .into_iter()
                     .flatten(),
             )
+            .chain(plugins().into_iter().flat_map(|holds| {
+                use pill_proto::integrations_exec as exec;
+                let reads = [exec::INTEGRATION_EXEC_FEATURE, exec::INTEGRATION_PROFILES_V2_FEATURE, exec::INTEGRATION_CUSTOM_PLUGINS_FEATURE];
+                let confines = [exec::INTEGRATION_SANDBOX_FEATURE, exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE];
+                reads.into_iter().chain(confines.into_iter().filter(move |_| holds)).map(str::to_owned)
+            }))
             .chain(logins().is_some().then(|| pill_proto::vault::VAULT_SYNC_FEATURE.to_owned()))
             .chain(cua.then(|| [pill_proto::cua::CUA_FEATURE.to_owned(), pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned()]).into_iter().flatten())
             .collect(),
@@ -1233,6 +1282,7 @@ async fn main() {
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
     });
     socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.expect("the hello is sent");
     let welcome = loop {

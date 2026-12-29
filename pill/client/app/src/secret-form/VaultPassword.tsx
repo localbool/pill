@@ -12,7 +12,9 @@
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "./bits";
+import { say } from "./say";
 import { confirmProblem, keyGroups, newPasswordProblem } from "./vaultWords";
 
 export type Proof = { password: string } | { recovery_key: string };
@@ -82,13 +84,13 @@ export function CoveredLine(props: {
         onInput={read}
         onBlur={() => props.onLeave?.()}
         onKeyDown={(e) => {
-          if (e.key !== "Enter" || e.isComposing) return;
+          if (e.key !== "Enter" || isImeComposing(e)) return;
           e.preventDefault();
           props.onEnter?.();
         }}
       />
       <Show when={holds()}>
-        <button type="button" class="vpf-eye" aria-label={shown() ? `Hide ${props.name}` : `Show ${props.name}`} aria-pressed={shown() ? "true" : "false"} aria-controls={props.id} onClick={() => setShown((on) => !on)}>
+        <button type="button" class="vpf-eye" data-tip={say(shown() ? "hide" : "show")} aria-label={say(shown() ? "hideField" : "showField", { name: props.name })} aria-pressed={shown() ? "true" : "false"} aria-controls={props.id} onClick={() => setShown((on) => !on)}>
           <Ic i={shown() ? "i-eye-off" : "i-eye"} class="u-ic" />
         </button>
       </Show>
@@ -138,7 +140,7 @@ export function ProofField(props: ProofFieldProps): JSX.Element {
   const [recovery, setRecovery] = createSignal(false);
   // Beside the signal, whose new value is read only once its update has run.
   let byKey = false;
-  const name = () => (recovery() ? "Recovery key" : (props.label ?? "Vault password"));
+  const name = () => (recovery() ? say("vault.recoveryKey") : (props.label ?? say("vault.password")));
   const handle: ProofHandle = {
     read: () => (el?.value ? (byKey ? { recovery_key: el.value } : { password: el.value }) : null),
     wipe: () => wipeOf(el),
@@ -176,7 +178,7 @@ export function ProofField(props: ProofFieldProps): JSX.Element {
       </CoveredLine>
       <Why id={`${props.id}-h`} why={props.why} end={props.whyEnd} />
       <button type="button" class="vpf-alt" disabled={props.busy} onClick={swap}>
-        {recovery() ? "Use password" : "Use recovery key"}
+        {say(recovery() ? "vault.usePassword" : "vault.useRecoveryKey")}
       </button>
     </div>
   );
@@ -218,11 +220,11 @@ export function NewPasswordFields(props: { id: string; busy?: boolean; /** Both 
     <>
       <div class="vpf" data-key="new">
         <label class="vpf-l" for={`${props.id}-new`}>
-          New password
+          {say("vault.newPassword")}
         </label>
         <CoveredLine
           id={`${props.id}-new`}
-          name="new password"
+          name={say("vault.newPassword.named")}
           busy={props.busy}
           fault={!!firstWhy()}
           describedBy={`${props.id}-new-h`}
@@ -235,11 +237,11 @@ export function NewPasswordFields(props: { id: string; busy?: boolean; /** Both 
       </div>
       <div class="vpf" data-key="confirm">
         <label class="vpf-l" for={`${props.id}-again`}>
-          Confirm password
+          {say("vault.confirmPassword")}
         </label>
         <CoveredLine
           id={`${props.id}-again`}
-          name="password again"
+          name={say("vault.passwordAgain.named")}
           busy={props.busy}
           fault={!!againWhy()}
           describedBy={`${props.id}-again-h`}
@@ -293,20 +295,20 @@ export function RecoveryKey(props: { id: string; value: string; saved: boolean; 
         </code>
         <button type="button" class="u-btn vpf-copy" data-copied={copied() === "done" ? "" : undefined} onClick={() => void copy()}>
           <Ic i={copied() === "done" ? "i-check" : "i-copy"} class="u-ic" />
-          <span aria-live="polite">{copied() === "done" ? "Copied" : "Copy"}</span>
+          <span aria-live="polite">{say(copied() === "done" ? "vault.copied" : "vault.copy")}</span>
         </button>
       </div>
-      <p class="vpf-key-l">Opens your vault if you forget the password. It won't be shown again.</p>
+      <p class="vpf-key-l">{say("vault.recoveryWhat")}</p>
       <p class="vpf-why" role="alert" hidden={copied() !== "no"}>
         <Ic i="i-fault" class="u-ic" />
-        <span>Not copied. The key is selected</span>
+        <span>{say("vault.notCopied")}</span>
       </p>
       <label class="vpf-ck" for={`${props.id}-saved`}>
         <input id={`${props.id}-saved`} type="checkbox" checked={props.saved} onChange={(e) => props.onSaved(e.currentTarget.checked)} />
         <span class="vpf-ck-b" aria-hidden="true">
           <Ic i="i-check" class="u-ic" />
         </span>
-        <span>I saved this recovery key</span>
+        <span>{say("vault.saved")}</span>
       </label>
     </div>
   );

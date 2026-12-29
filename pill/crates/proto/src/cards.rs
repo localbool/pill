@@ -1,7 +1,8 @@
 //! `pill.link` cards and previews (`architecture/pill-link-cards` §3).
 //!
 //! A card is something an agent shares: a quick structured card (`price`,
-//! `stat`, `compare`, `list`, `timeline`, `breakdown`), an interactive HTML
+//! `stat`, `compare`, `list`, `timeline`, `breakdown`, or one composed of
+//! `blocks`), an interactive HTML
 //! mini-app, or a preview of a website, video, picture, report, deliverable
 //! or data. It shows in the app's In-App chat, and when it is a
 //! `public_link`, at `https://pill.link/c/{hub_id}/{token}`, served by the
@@ -59,6 +60,10 @@ pub const CARD_LIST_DEFAULT: u32 = 50;
 pub const CARD_LIST_MOST: u32 = 200;
 /// The random bytes of a card's token: 128 bits, 22 base64url characters.
 pub const CARD_TOKEN_BYTES: usize = 16;
+/// What a `blocks` card may hold and may not: one set of cases, read by the
+/// hub's check (`pill_hub::cards::blocks`) and by the app's own reader
+/// (`client/app/test/cards-v2-parity.test.mjs`), so the two never drift.
+pub const BLOCKS_CASES: &str = include_str!("card_blocks_cases.json");
 /// The longest accent colour (`#rrggbb`).
 pub const CARD_ACCENT_MOST: usize = 7;
 
@@ -87,7 +92,8 @@ pub enum PasswordBy {
     Agent,
 }
 
-/// A structured card's layout, ported from the `qcard` templates.
+/// A structured card's layout: the six ported from the `qcard` templates,
+/// and one an agent composes itself, of blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CardTemplate {
@@ -95,7 +101,8 @@ pub enum CardTemplate {
     /// `decimals`, `range`, `series` (`{"1D": {"points": [[ts, v]...], "prev"}}`), `rows`.
     Price,
     /// One figure with its trend: `value`, `unit`, `currency`, `decimals`,
-    /// `change`, `change_note`, `points`, `stats`, `rows`.
+    /// `change`, `change_note`, `points`, `stats`, `rows`; `good` (which way
+    /// is good news: `up`, `down`, `none`), `goal`, `chart` (`line`, `bars`).
     Stat,
     /// Two to six options side by side: `options[{name, values, note}]`,
     /// `fields`, `best` or `best_by` + `best_dir`, `best_label`, `verdict`.
@@ -107,16 +114,26 @@ pub enum CardTemplate {
     /// A total split up: `items[{label, value, colour}]`, `kind: bar|donut`,
     /// `currency`, `unit`, `total`, `total_label`.
     Breakdown,
+    /// One to twelve blocks, drawn in order: `blocks[{type, ...}]`, each a
+    /// `trend`, `metrics`, `facts`, `options`, `parts`, `steps`, `items`,
+    /// `route`, `choice` or `text`.
+    ///
+    /// What each takes is the hub's to check (`pill_hub::cards::blocks`), by
+    /// the cases the app's own reader is held to (`card_blocks_cases.json`).
+    /// Offered where the hub says `feat:cards_ux_v2`, and kept in Pill: it
+    /// has no `pill.link` page yet.
+    Blocks,
 }
 
 impl CardTemplate {
-    pub const ALL: [CardTemplate; 6] = [
+    pub const ALL: [CardTemplate; 7] = [
         CardTemplate::Price,
         CardTemplate::Stat,
         CardTemplate::Compare,
         CardTemplate::List,
         CardTemplate::Timeline,
         CardTemplate::Breakdown,
+        CardTemplate::Blocks,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -127,6 +144,7 @@ impl CardTemplate {
             CardTemplate::List => "list",
             CardTemplate::Timeline => "timeline",
             CardTemplate::Breakdown => "breakdown",
+            CardTemplate::Blocks => "blocks",
         }
     }
 }
@@ -242,6 +260,14 @@ pub enum CardPayload {
         /// The header colour, `#rrggbb`; left out, the house colour.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accent: Option<String>,
+        /// The JSON Schema its presses are held to, and the actions it
+        /// declares, both as an interactive card's below. Last, and left out
+        /// when it has none: a card kept before them keeps its bytes, which
+        /// approvals are bound to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_schema: Option<Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<String>,
     },
     InteractiveHtml {
         title: String,
@@ -294,6 +320,16 @@ impl CardPayload {
             CardPayload::Structured { .. } => "structured",
             CardPayload::InteractiveHtml { .. } => "interactive_html",
             CardPayload::Preview { .. } => "preview",
+        }
+    }
+
+    /// The actions it declares, and the schema they are held to: the one
+    /// place every way to send an action reads them. None for a preview,
+    /// which takes no action.
+    pub fn actions(&self) -> Option<(&[String], Option<&Value>)> {
+        match self {
+            CardPayload::Structured { actions, action_schema, .. } | CardPayload::InteractiveHtml { actions, action_schema, .. } => Some((actions, action_schema.as_ref())),
+            CardPayload::Preview { .. } => None,
         }
     }
 
@@ -551,12 +587,12 @@ pub struct CardCreate {
     pub caption: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcaption: Option<String>,
-    /// The JSON Schema an interactive card's actions are held to: it must
-    /// allow `action`, which each carries.
+    /// The JSON Schema an interactive or structured card's actions are held
+    /// to: it must allow `action`, which each carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_schema: Option<Value>,
-    /// The actions an interactive card declares, by name: what its public
-    /// page may send (each body's `action`). None: it sends nothing.
+    /// The actions an interactive or structured card declares, by name: what
+    /// its public link takes (each body's `action`). None: it takes nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
     /// A preview's kind; its bytes come from `source`.
@@ -611,7 +647,8 @@ pub struct CardUpdate {
     pub html_attachment: Option<AttachmentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<CardAsset>>,
-    /// An interactive card's declared actions, replaced; empty: none.
+    /// An interactive or structured card's declared actions, replaced;
+    /// empty: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
     /// The JSON Schema its actions are held to, replaced (`{}`: any JSON
@@ -694,7 +731,7 @@ mod tests {
             created_by: Actor::Hub,
             created_at: 10,
             updated_at: 10,
-            payload: CardPayload::Structured { template: CardTemplate::Stat, title: "Weight".into(), subtitle: None, summary: None, data: serde_json::json!({ "value": 81.4 }), accent: None },
+            payload: CardPayload::Structured { template: CardTemplate::Stat, title: "Weight".into(), subtitle: None, summary: None, data: serde_json::json!({ "value": 81.4 }), accent: None, action_schema: None, actions: Vec::new() },
             visibility: CardVisibility::PublicLink,
             og_mode: CardOgMode::Rich,
             password_hash: Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into()),
@@ -743,6 +780,44 @@ mod tests {
             let back: CardTemplate = serde_json::from_value(serde_json::json!(t.as_str())).unwrap();
             assert_eq!(back, t);
         }
+        // Kept as it was given: a card of blocks is as any other here.
+        let blocks = serde_json::json!({ "kind": "structured", "template": "blocks", "title": "Lunch", "data": { "blocks": [{ "text": "Friday", "type": "text" }] } });
+        let read: CardPayload = serde_json::from_value(blocks.clone()).unwrap();
+        assert_eq!((read.kind(), read.subkind()), ("structured", Some("blocks")));
+        assert_eq!(serde_json::to_value(&read).unwrap(), blocks);
+    }
+
+    /// Approvals bind to a digest of a card's whole payload, so one kept by a
+    /// hub before this one is written again to the very bytes it had: every
+    /// template there was before `blocks`, a page and a preview, with fields
+    /// of a `stat` that meant nothing then.
+    #[test]
+    fn a_card_kept_before_is_written_again_to_the_same_bytes() {
+        let kept: Vec<&str> = include_str!("card_payloads_kept.txt").lines().map(|line| line.splitn(3, ' ').nth(2).unwrap()).collect();
+        assert_eq!(kept.len(), 8);
+        for body in kept {
+            let read: CardPayload = serde_json::from_str(body).unwrap();
+            assert_eq!(serde_json::to_string(&read).unwrap(), body);
+        }
+    }
+
+    /// A structured card's actions are written after all it had before, and
+    /// not at all where it has none, however that was said.
+    #[test]
+    fn a_structured_cards_actions_are_written_only_where_it_has_some() {
+        let bare = r#"{"kind":"structured","template":"stat","title":"Weight","data":{"value":81.4}}"#;
+        let said = r#"{"kind":"structured","template":"stat","title":"Weight","data":{"value":81.4},"action_schema":null,"actions":[]}"#;
+        for body in [bare, said] {
+            let read: CardPayload = serde_json::from_str(body).unwrap();
+            assert_eq!(read.actions(), Some((&[][..], None)));
+            assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+        }
+        let some = r##"{"kind":"structured","template":"list","title":"Groceries","data":{"items":["Mint"]},"accent":"#2f6fdb","action_schema":{"type":"object"},"actions":["check"]}"##;
+        let read: CardPayload = serde_json::from_str(some).unwrap();
+        assert_eq!(read.actions(), Some((&["check".to_owned()][..], Some(&serde_json::json!({ "type": "object" })))));
+        assert_eq!(serde_json::to_string(&read).unwrap(), some);
+        let preview: CardPayload = serde_json::from_value(serde_json::json!({ "kind": "preview", "preview": "data", "title": "Q3", "source": { "kind": "inline", "data": {} } })).unwrap();
+        assert_eq!(preview.actions(), None);
     }
 
     /// PC-4's delivery rule: a native app card only where the line sends

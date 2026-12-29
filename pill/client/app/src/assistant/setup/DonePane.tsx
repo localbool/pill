@@ -33,7 +33,7 @@ export function DonePane(props: {
   let wordsEl: HTMLDivElement | undefined;
   const self = () => props.entry.audience === "self_only";
   const plan = () => planLines(props.checked ?? { ok: true });
-  const sub = () => NEW_SENDER_RULES.find((r) => r.mode === props.rule)?.sub ?? "";
+  const sub = () => NEW_SENDER_RULES().find((r) => r.mode === props.rule)?.sub ?? "";
   // With a plan shown, the plan says what is limited; without one, the catalog's tips do.
   const tips = () => (plan() ? [] : props.entry.tips.filter((t) => !(self() && /only you/i.test(t.title))));
   return (
@@ -75,7 +75,7 @@ export function DonePane(props: {
           <h3 class="uw-h3" id="uw-ns-h">
             {WORDS.newSenders}
           </h3>
-          <Seg label={WORDS.newSenders} class="uw-rule" value={props.rule} options={NEW_SENDER_RULES.map((r) => ({ value: r.mode, name: r.name }))} onChange={(v) => props.onRule(v)} />
+          <Seg label={WORDS.newSenders} class="uw-rule" value={props.rule} options={NEW_SENDER_RULES().map((r) => ({ value: r.mode, name: r.name }))} onChange={(v) => props.onRule(v)} />
           <p class="uw-rule-s">{sub()}</p>
         </section>
       </Show>

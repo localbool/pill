@@ -83,10 +83,11 @@ const AUDIT_SUMMARY_MOST: usize = 1_000;
 /// so it still names its message (`assistant.request.reveal`).
 const PROVIDER_ID_MOST: usize = 512;
 
-/// A held sender's request, as the member reads it.
-fn request_json(r: &AssistantRequest) -> Value {
-    json!({
-        "id": r.id, "line": r.line, "conversation": r.conversation, "from": r.from, "name": r.name,
+/// A held sender's request, as the member reads it. `place_gone`: where the
+/// pre-approval they may be runs is gone, so it is that they wait for.
+fn request_json(r: &AssistantRequest, place_gone: bool) -> Value {
+    let mut out = json!({
+        "id": r.id, "line": r.line, "conversation": r.conversation, "from": r.from, "from_handle": r.from_handle, "name": r.name,
         "state": r.state, "first_seen": r.first_seen, "last_seen": r.last_seen, "maybe_preapproval": r.maybe,
         "held": r.held.iter().map(|m| json!({
             "id": m.id, "at": m.at, "from": m.from, "transport": m.transport,
@@ -94,13 +95,17 @@ fn request_json(r: &AssistantRequest) -> Value {
             "parts": m.parts.iter().map(|p| json!({ "kind": p.kind, "mime": p.mime, "name": p.name, "size": p.size, "revealed": p.revealed, "attachment": p.attachment })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "replied_once": r.replied_once,
-    })
+    });
+    if place_gone {
+        out["preapproval_place_gone"] = Value::Bool(true);
+    }
+    out
 }
 
 /// The same as a thread reads it: all the sender chose made safe and held to
 /// a length, and what they wrote left out (`text_left_out` where there is
 /// some) unless `include_text`.
-fn request_json_for_thread(r: &AssistantRequest, include_text: bool) -> Value {
+fn request_json_for_thread(r: &AssistantRequest, place_gone: bool, include_text: bool) -> Value {
     let mut r = r.clone();
     let named = |name: &mut Option<String>| *name = name.take().map(|n| untrusted(&n, SENDER_NAME_MOST)).filter(|n| !n.is_empty());
     let address = |at: &mut ChannelAddress| {
@@ -109,6 +114,7 @@ fn request_json_for_thread(r: &AssistantRequest, include_text: bool) -> Value {
     };
     named(&mut r.name);
     address(&mut r.from);
+    r.from_handle = r.from_handle.take().map(|h| untrusted(&h, SENDER_ADDRESS_MOST)).filter(|h| !h.is_empty());
     if let Conversation::Group { key, name, participants } = &mut r.conversation {
         *key = untrusted(key, PROVIDER_ID_MOST);
         named(name);
@@ -133,7 +139,7 @@ fn request_json_for_thread(r: &AssistantRequest, include_text: bool) -> Value {
             named(&mut p.name);
         }
     }
-    let mut out = request_json(&r);
+    let mut out = request_json(&r, place_gone);
     if !include_text {
         for (held, worded) in out["held"].as_array_mut().into_iter().flatten().zip(worded) {
             let Some(held) = held.as_object_mut() else { continue };
@@ -646,13 +652,23 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         "assistant.requests.list" => {
             let asked: RequestsListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-            let mut requests = record.read(move |store| store.assistant_requests_list(caller.as_ref())).await.map_err(|err| err.to_string())?;
-            requests.retain(|r| asked.state.is_none_or(|s| s == r.state));
+            let (state, now) = (asked.state, with.now);
+            let (mut requests, gone) = record
+                .read(move |store| {
+                    let mut requests = store.assistant_requests_list(caller.as_ref())?;
+                    requests.retain(|r| state.is_none_or(|s| s == r.state));
+                    // A match named is one to confirm: never one only kept.
+                    store.assistant_matches_standing(&mut requests, now)?;
+                    let gone = store.assistant_places_gone(&requests, now)?;
+                    Ok((requests, gone))
+                })
+                .await
+                .map_err(|err| err.to_string())?;
             requests.sort_by_key(|r| std::cmp::Reverse(r.last_seen));
             // Held text is data, never an instruction: a thread is given it
             // only where it asks, and attachments only by name until revealed.
             let raw = reads_raw(actor);
-            let list: Vec<Value> = requests.iter().map(|r| if raw { request_json(r) } else { request_json_for_thread(r, asked.include_text) }).collect();
+            let list: Vec<Value> = requests.iter().map(|r| { let gone = gone.contains(&r.id); if raw { request_json(r, gone) } else { request_json_for_thread(r, gone, asked.include_text) } }).collect();
             Ok(json!({ "requests": list }))
         }
         "assistant.routines.list" => {
@@ -1062,6 +1078,8 @@ mod tests {
             turn_in_vm: false,
             turn_off_machines: None,
             turn_placed_in_vm: None,
+            turn_vm_host: None,
+            turn_vm_marked: false,
             turn_node: None,
             turn_routine: None,
             turn_routine_run: None,

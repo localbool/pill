@@ -142,7 +142,7 @@ test("The phone's answer bar meets the screen's foot on a short, a medium and a 
         assert.ok(Math.abs(m.bottom - m.paneBottom) <= 0.5, `${at}: and the pane's`);
         assert.ok(m.left >= -0.5 && m.left <= 0.5 && Math.abs(m.right - m.vw) <= 0.5, `${at}: edge to edge`);
         assert.ok(m.padB >= 12, `${at}: its safe-area padding at least 12px`);
-        assert.ok(m.clear >= 59.5, `${at}: the words at least 24px + 36px clear of the bar (${m.clear})`);
+        assert.ok(m.clear >= 23.5, `${at}: the words at least the ask's 24px clear of the bar (${m.clear})`);
         assert.ok(m.overTop && m.onBar, `${at}: the bar covers nothing above it`);
       };
 
@@ -376,7 +376,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
         {
           const m = await atEnd(askPane(script), ":scope > .akv-a > .akb.akv-scb");
           await keep("script-approval");
-          onFoot("script approval", m, { clear: 59.5 });
+          onFoot("script approval", m, { clear: 23.5 });
           await lintHolds("script approval");
         }
       });
@@ -399,14 +399,14 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           let m = await app.run(footOf(askPane(s.short), bar));
           assert.ok(m.bottom - m.top > before.bottom - before.top + 20, `${tag}: the bar grew with its comment (${before.bottom - before.top} -> ${m.bottom - m.top})`);
           await keep("short-comment");
-          onFoot("short, a long comment", m, { clear: 59.5 });
+          onFoot("short, a long comment", m, { clear: 23.5 });
           // A refusal's line (`.akq-er`), as the hub's refusal draws it at the bar's head.
           await app.run(`(() => { const b = document.querySelector(${J(`${askPane(s.short)} > .akv-a > .akb`)}); const p = document.createElement('p'); p.className = 'akq-er'; p.dataset.test = 'foot'; p.setAttribute('role', 'alert'); p.textContent = "Couldn't send: the books are closed for December. Reopen the month and try again."; b.prepend(p); return true; })()`);
           await sleep(150);
           // On a notched phone the refusal's line can take the ask past the screen: then it ends in its bar, scrolled to.
           m = await atEnd(askPane(s.short), bar);
           await keep("short-refused");
-          onFoot("short, refused", m, { clear: 59.5 });
+          onFoot("short, refused", m, { clear: 23.5 });
           await app.run(`(document.querySelector('[data-test="foot"]')?.remove(), true)`);
           await app.run(`(() => { const t = document.querySelector(${J(`${askPane(s.short)} .akb textarea`)}); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
           await sleep(150);
@@ -424,7 +424,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           const m = await atEnd(askPane(s.short), ":scope > .akv-a > .akb");
           await keep("short-keyboard");
           assert.ok(m.kb, `${tag}: the keyboard up`);
-          onFoot("short, the keyboard up", m, { foot: height - keys, clear: 59.5 });
+          onFoot("short, the keyboard up", m, { foot: height - keys, clear: 23.5 });
           assert.ok(Math.abs(m.padB - 12) <= 0.5, `${tag}: 12px under the bar on the keys (${m.padB})`);
           await keysDown(app);
           await sleep(200);
@@ -471,10 +471,10 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           assert.ok(m.left <= 0.5 && Math.abs(m.right - m.vw) <= 0.5, `${w}: edge to edge`);
           assert.ok(m.clear >= 23.5, `${w}: the words at least the ask's 24px clear of the foot`);
           assert.ok(m.overTop && m.onBar, `${w}: the foot covers nothing above it`);
-          // Back is the page bar's icon, as an ask's: named for the ask just left, a finger's 44px each way.
-          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh > .akv-bk`)}); const r = b?.getBoundingClientRect(); return b && { name: b.getAttribute('aria-label'), w: r.width, h: r.height }; })()`);
-          assert.equal(back?.name, `Back to Filed ${tag}`, `${tag} notice focus: Back names the ask: ${J(back)}`);
-          assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: Back a finger's 44px: ${J(back)}`);
+          // Its trail is the page bar's, as an ask's: the Inbox above it, whatever was open before, a finger's 44px each way.
+          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh nav.u-cr .u-cr-it[data-parent]>.u-cr-a`)}); const r = b?.getBoundingClientRect(); return b && { name: b.textContent.trim(), w: r.width, h: r.height }; })()`);
+          assert.equal(back?.name, "Inbox", `${tag} notice focus: up to the Inbox: ${J(back)}`);
+          assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: a finger's 44px: ${J(back)}`);
           await lintHolds("notice focus");
         }
       });

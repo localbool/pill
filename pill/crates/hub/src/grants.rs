@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use pill_proto::api::{api_only, harness_auth, harness_id, harness_kind, EffectiveAuth};
+use pill_proto::api::{api_only, harness_auth, harness_display_name, harness_id, harness_kind, EffectiveAuth};
 use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, HubFrame, TurnAuth, TurnGrant, LEASED_ACCOUNT_PREFIX};
 use pill_proto::{Account, AccountKind, AccountState, AccountView, Millis, NodeId, Routing};
 use serde_json::{json, Value};
@@ -1280,6 +1280,29 @@ impl Grants {
     /// broker, as the routing and the accounts stand.
     pub fn runs_on_lease(&self, harness: &str, routing: &Routing, accounts: &[Account]) -> bool {
         self.lease_source(&harness_id(harness), routing, accounts).is_some()
+    }
+
+    /// Whether `thread`'s Antigravity turn is known to run on an account of
+    /// the person's own: no lease is out for it, Antigravity is on its own
+    /// account (or nothing is set up: the machine's own sign-in), that
+    /// account is there and none a broker leases, and no broker of the
+    /// environment's could lease it one. Anything else is not known to be
+    /// theirs: on pill-router or an API provider, whose accounts may be a
+    /// pool's too, whether or not either is connected now (a hub started
+    /// again holds no lease it handed before, and the process it handed one
+    /// to may still run).
+    pub fn runs_on_own_account(&self, thread: &str, routing: &Routing, accounts: &[Account]) -> bool {
+        if lock(&self.leases).contains_key(thread) || lock(&self.slot).env_fallback.is_some() {
+            return false;
+        }
+        match harness_auth("antigravity", routing, accounts) {
+            EffectiveAuth::Account { account: Some(name) } => {
+                let named: Vec<&Account> = accounts.iter().filter(|account| account.name == name).collect();
+                !named.is_empty() && !named.iter().any(|account| account.leased)
+            }
+            EffectiveAuth::Account { account: None } | EffectiveAuth::NotSetUp => !accounts.iter().any(|account| account.leased),
+            EffectiveAuth::PillRouter | EffectiveAuth::Api { .. } => false,
+        }
     }
 
     /// Why a turn of `id` on its account is refused where that account is
@@ -2875,7 +2898,7 @@ impl Grants {
         // held. Never run on that key again, minted again for each turn, or
         // run on the node's own sign-in in its stead.
         if runs_on_minted_key(&id) && needs_sign_in(&name, &view, accounts) {
-            let why = format!("{}'s sign-in `{}` needs signing in again in Settings → Harnesses", harness_name(&id), view.name);
+            let why = format!("{}'s sign-in `{}` needs signing in again in Settings → Harnesses", harness_display_name(&id), view.name);
             return (Err(why), self.take_back_once(&key, Some(&name)));
         }
         // A key the hub mints, none of which is usable (the sign-in lapsed,
@@ -2889,7 +2912,7 @@ impl Grants {
                     return (Ok(TurnAuth::Account { grant: Some(grant) }), None);
                 }
                 None => {
-                    let why = format!("{}'s sign-in `{}` has no key to run on: sign in again in Settings → Harnesses", harness_name(&id), view.name);
+                    let why = format!("{}'s sign-in `{}` has no key to run on: sign in again in Settings → Harnesses", harness_display_name(&id), view.name);
                     return (Err(why), self.take_back_once(&key, Some(&name)));
                 }
             }
@@ -3413,25 +3436,12 @@ fn switched_off(id: &str, routing: &Routing, accounts: &[Account]) -> Option<Str
     let off = |name: &str| accounts.iter().any(|a| a.name == name && a.state == AccountState::Off);
     match harness_auth(id, routing, accounts) {
         EffectiveAuth::Account { account: Some(name) } if off(&name) => {
-            Some(format!("{}'s sign-in `{name}` is switched off: turn it on in Settings → Harnesses, or choose an API provider", harness_name(id)))
+            Some(format!("{}'s sign-in `{name}` is switched off: turn it on in Settings → Harnesses, or choose an API provider", harness_display_name(id)))
         }
         EffectiveAuth::Api { provider: Some(name) } if off(&name) => {
-            Some(format!("{}'s API provider `{name}` is switched off: turn it on in Settings → API Providers, or choose another in Settings → Harnesses", harness_name(id)))
+            Some(format!("{}'s API provider `{name}` is switched off: turn it on in Settings → API Providers, or choose another in Settings → Harnesses", harness_display_name(id)))
         }
         _ => None,
-    }
-}
-
-fn harness_name(harness: &str) -> &str {
-    match harness {
-        "antigravity" => "Antigravity",
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        pill_proto::api::CODEX_SECURITY => "Codex Security",
-        "opencode" => "OpenCode",
-        "pi" => "Pi",
-        "muse" => "Muse Code",
-        other => other,
     }
 }
 
@@ -3451,13 +3461,13 @@ pub(crate) fn stale_lease() -> LeaseError {
 /// Why a turn of `harness` (an id), which runs on API providers alone and
 /// has none, is refused.
 fn no_provider_at_all(harness: &str) -> String {
-    format!("{} runs on an API provider, and has none it can run on; choose one in Settings → Harnesses", harness_name(harness))
+    format!("{} runs on an API provider, and has none it can run on; choose one in Settings → Harnesses", harness_display_name(harness))
 }
 
 /// Why a turn of `harness` (an id), on API with no provider it can run on,
 /// is refused.
 fn no_provider(harness: &str) -> String {
-    format!("{} has no API provider it can run on; choose one or switch it to Account in Settings → Harnesses", harness_name(harness))
+    format!("{} has no API provider it can run on; choose one or switch it to Account in Settings → Harnesses", harness_display_name(harness))
 }
 
 /// The account's sign-in, renewed first where it lapses within
@@ -4200,7 +4210,7 @@ pub(crate) mod tests {
         // Taken back like any account harness's.
         let back = revoked("OpenCode", "OpenCode Go", 8);
         assert!(back.revoked && back.files.is_empty() && back.harness == "opencode");
-        assert_eq!(harness_name("opencode"), "OpenCode");
+        assert_eq!(harness_display_name("opencode"), "OpenCode");
         // Every node sleeping is told to take it back, with the other account harnesses.
         let plan = Grants::default().plan_revoke_node(&node());
         assert!(plan.frames.iter().any(|f| matches!(f, HubFrame::Grant(g) if g.harness == "opencode" && g.revoked)));
@@ -4228,7 +4238,7 @@ pub(crate) mod tests {
         // A key lapsing before the sign-in: the grant lapses with it.
         key_lapsed.key_expires_at = Some(NOW + 60_000);
         assert_eq!(grant_of("muse", "Muse", &key_lapsed, 3, NOW).unwrap().expires_at, Some(NOW + 60_000));
-        assert_eq!(harness_name("muse"), "Muse Code");
+        assert_eq!(harness_display_name("muse"), "Muse");
     }
 
     /// A Muse Code turn on the hub's account runs on its key; with no key
@@ -4381,7 +4391,7 @@ pub(crate) mod tests {
         }
         // Claude Code too, its provider removed.
         let (auth, _) = grants.for_turn(Some(&feed), &node(), "claude-code", &on_api("Gone"), &accounts, TurnOf::default(), NOW).await;
-        assert!(auth.expect_err("refused").starts_with("Claude Code has no API provider"));
+        assert!(auth.expect_err("refused").starts_with("Claude has no API provider"));
     }
 
     /// A token still good is granted as held: the dispatch never waits on
@@ -4434,7 +4444,7 @@ pub(crate) mod tests {
             let version = grants.version_out(&node(), "claude-code").expect("out");
             let (auth, back) = grants.for_turn(Some(&feed), &node(), "claude-code", &routing, &turned_off("Claude Max"), turn(THREAD, "m1"), NOW).await;
             let why = auth.expect_err("refused");
-            assert!(why.starts_with("Claude Code's sign-in `Claude Max` is switched off") && why.contains("Settings → Harnesses"), "{why}");
+            assert!(why.starts_with("Claude's sign-in `Claude Max` is switched off") && why.contains("Settings → Harnesses"), "{why}");
             let back = back.expect("taken back");
             assert!(back.revoked && back.harness == "claude-code" && back.account == "Claude Max" && back.version == version + 1, "{back:?}");
             assert_eq!(grants.version_out(&node(), "claude-code"), None);
@@ -4444,7 +4454,7 @@ pub(crate) mod tests {
         // On an API provider switched off: refused, never sent to the gateway, and the grant taken back.
         let (auth, back) = grants.for_turn(Some(&feed), &node(), "claude-code", &on_api("Router"), &turned_off("Router"), TurnOf::default(), NOW).await;
         let why = auth.expect_err("refused");
-        assert!(why.starts_with("Claude Code's API provider `Router` is switched off") && why.contains("Settings → API Providers"), "{why}");
+        assert!(why.starts_with("Claude's API provider `Router` is switched off") && why.contains("Settings → API Providers"), "{why}");
         assert!(back.is_some_and(|b| b.revoked && b.account == "Claude Max"));
         // Its sign-in off, on an API provider that is on: the sign-in is no matter.
         assert_eq!(grants.for_turn(Some(&feed), &node(), "claude-code", &on_api("Router"), &turned_off("Claude Max"), TurnOf::default(), NOW).await.0, Ok(TurnAuth::Api));
@@ -6599,6 +6609,58 @@ pub(crate) mod tests {
         routing
     }
 
+    /// Only an account known to be the person's own is theirs to verify:
+    /// never one on pill-router or an API provider, connected or not, nor
+    /// one a broker leases or may, though this hub holds no lease of it (it
+    /// was started again since, and the node's process was not).
+    #[tokio::test]
+    async fn only_an_account_known_to_be_the_persons_is_theirs_to_verify() {
+        let own = account("Antigravity", AccountKind::SignIn, "google-antigravity");
+        let mut leased = own.clone();
+        leased.leased = true;
+        let mut leased_off = leased.clone();
+        leased_off.state = AccountState::Off;
+        let key = account("Router", AccountKind::Key, "custom");
+        let on = |mode: AuthMode, provider: Option<&str>| {
+            let mut routing = Routing::default();
+            routing.harnesses.insert("antigravity".into(), HarnessAuth { mode, provider: provider.map(str::to_owned) });
+            routing
+        };
+        let accounts = [own.clone(), key.clone()];
+        let grants = Grants::default();
+        for (routing, accounts, theirs, case) in [
+            (Routing::default(), &accounts[..], true, "their sign-in the hub keeps"),
+            (on(AuthMode::Account, None), &accounts[..], true, "chosen"),
+            (Routing::default(), &[][..], true, "the machine's own"),
+            (on(AuthMode::Account, None), &[][..], true, "still to be signed in here"),
+            // Nothing of pill-router's is connected: still never theirs.
+            (on_pill_router(), &accounts[..], false, "on pill-router, not connected"),
+            (on(AuthMode::Api, Some("Router")), &accounts[..], false, "on an API provider"),
+            (on(AuthMode::Api, None), &accounts[..], false, "on one that is gone"),
+            (Routing::default(), std::slice::from_ref(&leased), false, "leased, its broker unknown here"),
+            (on(AuthMode::Account, None), std::slice::from_ref(&leased_off), false, "leased, switched off"),
+        ] {
+            assert_eq!(grants.runs_on_own_account(THREAD, &routing, accounts), theirs, "{case}");
+        }
+        // A pill-router beside an account of their own leases it nothing.
+        grants.reconfigure_pill_router(Some(&pill_router_at("http://127.0.0.1:1", true, false)), None);
+        assert!(grants.runs_on_own_account(THREAD, &Routing::default(), &accounts));
+        assert!(!grants.runs_on_own_account(THREAD, &on_pill_router(), &accounts));
+
+        // The environment's broker comes before the sign-in: whatever the
+        // accounts say, one may be out.
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        for accounts in [&accounts[..], &[]] {
+            assert!(!grants.runs_on_own_account(THREAD, &Routing::default(), accounts));
+        }
+        // A lease handed to the thread stands while its process may run on it.
+        granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+        lock(&grants.slot).env_fallback = None;
+        assert!(!grants.runs_on_own_account(THREAD, &Routing::default(), &accounts));
+        assert!(grants.runs_on_own_account(OTHER, &Routing::default(), &accounts));
+    }
+
     /// The workspace's pill-router, taken up with no restart: connected, it
     /// leases with the key the hub keeps; its key rotated or its address
     /// changed, the node's lease is taken back at once and the next turn
@@ -8070,7 +8132,7 @@ pub(crate) mod tests {
         assert_eq!(router.took().len(), before, "a report with no token is never sent");
 
         // What a node says of it carries a digest, never the token.
-        let frame = serde_json::to_string(&pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Failed, error: Some(LIMIT_A.into()), how: None, grant: Some(a.clone()), prompt_persisted: false }).unwrap();
+        let frame = serde_json::to_string(&pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Failed, error: Some(LIMIT_A.into()), how: None, grant: Some(a.clone()), prompt_persisted: false, turn_id: None }).unwrap();
         assert!(!frame.contains("tok-a-secret") && !format!("{a:?}").contains("tok-a-secret"), "{frame}");
         assert!(!format!("{:?}", lock(&grants.lease_ledger).values().collect::<Vec<_>>()).contains("tok-a-secret"));
     }

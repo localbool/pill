@@ -39,7 +39,7 @@ test("the source: one room for every floating popover, phone sheets never readin
   assert.match(app, /:where\(\[data-slot\]:is\(\[data-side="left"\],\[data-side="right"\]\)\)\{--u-pop-edge:calc\(max\(0px,var\(--u-safe-t,0px\) - var\(--u-pop-pad,8px\)\) \+ max\(0px,var\(--u-safe-b,0px\) - var\(--u-pop-pad,8px\)\)\)\}/, "beside its trigger: both, past the padding");
   // An entity's card is placed 12 from the window's edges (EntityHover.tsx), and measures the safe area past those 12.
   assert.match(readFileSync(join(SRC, "attach/EntityHover.tsx"), "utf8"), /collisionPadding=\{12\}/);
-  assert.match(read("design/entity-hover.css"), /\.ehc\{--u-pop-pad:12px;/);
+  assert.match(read("design/entity-card.css"), /\.ehc\{--u-pop-pad:12px;/);
   // The kit's sheet restyles nothing shipped (unified-tokens.test.mjs): the room is the app's, never the kit's file.
   assert.doesNotMatch(read("design/unified.css"), /--u-pop-room:|--u-pop-edge:|@property --u-pop/, "the room is defined in app.css only");
   const ROOM = "var\\(--u-pop-room, ?calc\\(var\\(--app-h, ?100dvh\\) - 16px\\)\\)";
@@ -54,7 +54,7 @@ test("the source: one room for every floating popover, phone sheets never readin
     ["design/in-app.css", /\.ntp\.ntp-pop \{[^}]*max-height: min\(472px, ROOM\);/],
     ["design/new-project.css", /\.np-ik:not\(\.np-ik-sheet, \[data-presentation="sheet"\]\) \{[^}]*max-height: ROOM;[^}]*overflow-y: auto;[^}]*scrollbar-width: thin;/],
     ["design/settings2.css", /\n\.tipp\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
-    ["design/entity-hover.css", /\.ehc\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
+    ["design/entity-card.css", /\.ehc\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
     ["design/r5a-settings.css", /\.bd \.spk-p\.upop\{[^}]*max-height:min\(320px,ROOM\)/],
     ["shell/session-chrome-pill.css", /\.scp-pop\.pop:not\(\.pksh,\[data-presentation=sheet\]\)\{max-height:ROOM;overflow:hidden\}/],
     ["deliverables/office/css/sheet-po2b.css", /\.pop\.upop\.dlv-filter-pop\{[^}]*max-block-size:min\(420px,ROOM\)/],

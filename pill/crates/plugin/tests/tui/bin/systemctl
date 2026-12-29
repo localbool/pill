@@ -1,0 +1,75 @@
+#!/bin/sh
+# Stands in for systemd in a test, a user's or root's: it runs the unit it is
+# given, as the unit's own user, with the unit's own environment and its
+# drop-ins', and nothing else of ours.
+state="$HOME/.systemd"
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+[ "$(id -u)" != 0 ] || units=/etc/systemd/system
+mkdir -p "$state"
+while :; do
+  case "$1" in
+    --user | --no-ask-password | --now) shift ;;
+    *) break ;;
+  esac
+done
+verb="$1"
+[ "$#" = 0 ] || shift
+[ "$1" != --now ] || shift
+unit="$1"
+
+running() { [ -f "$state/$unit.pid" ] && kill -0 "$(cat "$state/$unit.pid")" 2>/dev/null; }
+stop() {
+  running || return 0
+  kill "$(cat "$state/$unit.pid")"
+  n=0
+  while running && [ "$n" -lt 600 ]; do
+    n=$((n + 1))
+    sleep 0.1
+  done
+  rm -f "$state/$unit.pid"
+}
+# `home` is read by the eval at its end.
+# shellcheck disable=SC2034
+start() {
+  running && return 0
+  [ -f "$units/$unit" ] || { echo "Failed to start $unit: Unit $unit not found." >&2; exit 5; }
+  # A unit with these words in it does not start.
+  if [ -s "$state/refuse" ] && grep -qF -- "$(cat "$state/refuse")" "$units/$unit"; then
+    echo "Refused" >&2
+    exit 1
+  fi
+  program="" user=""
+  set --
+  for file in "$units/$unit" "$units/$unit.d"/*.conf; do
+    [ -f "$file" ] || continue
+    while IFS= read -r line; do
+      case "$line" in
+        Environment=\"*\") line="${line#Environment=\"}"; set -- "$@" "${line%\"}" ;;
+        User=*) user="${line#User=}" ;;
+        ExecStart=*) program="${line#ExecStart=}" ;;
+      esac
+    done <"$file"
+  done
+  home="$HOME"
+  [ -z "$user" ] || home="$(getent passwd "$user" | cut -d: -f6)"
+  eval "set -- env -i HOME=\"\$home\" \"\$@\" $program"
+  [ -z "$user" ] || set -- setpriv --reuid "$user" --regid "$(id -g "$user")" --init-groups "$@"
+  setsid "$@" >>"$state/$unit.log" 2>&1 </dev/null &
+  pid="$!"
+  echo "$pid" >"$state/$unit.pid"
+  # Not back before it has a session of its own, as a service has from its
+  # start: until then it goes with the terminal of whoever asked for it.
+  n=0
+  while [ "$n" -lt 200 ] && read -r _ _ _ _ _ session _ 2>/dev/null <"/proc/$pid/stat" && [ "$session" != "$pid" ]; do
+    n=$((n + 1))
+    sleep 0.05
+  done
+}
+case "$verb" in
+  show-environment | daemon-reload | enable | reset-failed) ;;
+  start) start ;;
+  restart) stop; start ;;
+  stop | disable) stop ;;
+  show) if running; then echo ActiveState=active; else echo ActiveState=inactive; fi; echo ActiveEnterTimestampMonotonic=0 ;;
+  *) echo "Unknown command verb $verb." >&2; exit 1 ;;
+esac

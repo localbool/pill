@@ -30,6 +30,7 @@ fn config(
         workos_client_id: workos_client_id.map(str::to_string),
         local_only: false,
         behind_launcher: None,
+        disable_previews: false,
     }
 }
 
@@ -798,4 +799,150 @@ async fn online_runtime_shutdown_stops_edge_workers_and_retires_the_graph() {
         "edge received requests after shutdown returned"
     );
     edge_task.abort();
+}
+
+/// What an agent of `chat` starts: a listener that is not an HTTP server, in
+/// a process of its own (discovery never looks at the engine's), and every
+/// line it says: its port first, then each connection it took.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct AgentsListener {
+    child: std::process::Child,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl AgentsListener {
+    async fn start(cwd: &std::path::Path, chat: &str) -> Self {
+        const SERVER: &str = "import socket
+s = socket.create_server(('127.0.0.1', 0))
+print(s.getsockname()[1], flush=True)
+while True:
+    c, _ = s.accept()
+    print('accepted', flush=True)
+    c.settimeout(1)
+    try:
+        print(c.recv(64), flush=True)
+    except OSError:
+        pass
+    c.close()";
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", SERVER])
+            .current_dir(cwd)
+            .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin(chat))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = said.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(stdout).map_while(Result::ok) {
+                heard.lock().unwrap().push(line);
+            }
+        });
+        let listener = Self { child, said };
+        wait_until(
+            || !listener.said.lock().unwrap().is_empty(),
+            "the listener never listened",
+        )
+        .await;
+        listener
+    }
+
+    fn connections(&self) -> Vec<String> {
+        self.said.lock().unwrap()[1..].to_vec()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Drop for AgentsListener {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// pill.dev: with previews off, a port a chat's agent opened is never
+// connected to. The same listener under an engine with them on is asked for
+// `HEAD /`, so it is one that would have been.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn with_previews_off_no_agents_port_is_ever_connected_to() {
+    async fn hosting(
+        data_dir: &std::path::Path,
+        chat: &str,
+        cwd: &std::path::Path,
+        disable_previews: bool,
+    ) -> zeron_engine::EngineRuntime {
+        let mut config = config(data_dir, "http://127.0.0.1:1".into(), None, None);
+        config.local_only = true;
+        config.disable_previews = disable_previews;
+        let auth = Engine::build_auth(&config).await;
+        let scope = Engine::initial_workspace_scope(&auth);
+        let profile = Engine::resolve_profile(&config, &auth, scope)
+            .unwrap()
+            .expect("a local profile");
+        let runtime = Engine::assemble_runtime(&config, auth, profile)
+            .await
+            .unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let core = runtime.core();
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, Some(cwd))
+            .unwrap();
+        runtime
+    }
+
+    let (off, on, project) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let chat = format!("previews-off-{}", std::process::id());
+    let listener = AgentsListener::start(project.path(), &chat).await;
+
+    let runtime = hosting(off.path(), &chat, project.path(), true).await;
+    // Longer than discovery's cadence (2 s).
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(listener.connections(), Vec::<String>::new());
+    let previews = &runtime.core().previews;
+    assert!(previews.catalog().snapshot().services.is_empty());
+    // Proxy, discovery and device links start as one: without the last,
+    // none of them runs.
+    let unavailable = previews
+        .open_peer_stream("peer", "service")
+        .await
+        .err()
+        .expect("no device links");
+    assert!(
+        unavailable.to_string().contains("aren't available"),
+        "{unavailable:#}"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        runtime.shutdown_within(std::time::Duration::from_secs(10)),
+    )
+    .await
+    .expect("an engine whose previews never started stops");
+    assert_eq!(listener.connections(), Vec::<String>::new());
+
+    let runtime = hosting(on.path(), &chat, project.path(), false).await;
+    let asked = || {
+        listener
+            .connections()
+            .iter()
+            .any(|said| said.contains("HEAD / "))
+    };
+    for _ in 0..200 {
+        if asked() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        asked(),
+        "with previews on, the same listener is found: {:?}",
+        listener.connections()
+    );
+    runtime.shutdown().await;
 }

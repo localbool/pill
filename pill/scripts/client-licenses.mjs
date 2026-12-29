@@ -36,8 +36,6 @@ const LICENSE_TEXT = /^(?:OFL|LICENSE)-.+\.txt$/;
 
 /** Texts kept in public/licenses alone, as their publishers have them, by sha256. */
 export const STANDARD_TEXTS = Object.freeze({
-  // https://www.eclipse.org/org/documents/epl-2.0/EPL-2.0.txt (elkjs, inside Mermaid's bundle)
-  "EPL-2.0.txt": "0becf16567beb77fa252b7664631dd177c8f9a1889e48995b45379c7130e5303",
   // https://www.apache.org/licenses/LICENSE-2.0.txt
   "LICENSE-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   // https://www.gnu.org/licenses/gpl-3.0.txt and lgpl-3.0.txt: LGPL-3.0 section 4(b) asks for both (libheif-js)

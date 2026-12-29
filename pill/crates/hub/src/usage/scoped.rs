@@ -60,19 +60,6 @@ pub(crate) const NEXT_THREAD_IN: &str = "SELECT MIN(thread) FROM usage_event WHE
 pub(crate) const COUNT_BY_PROJECT_THREAD: &str = "SELECT COUNT(*) FROM usage_event WHERE project = ?1 AND thread = ?2 AND at_ms >= ?3 AND at_ms < ?4";
 pub(crate) const BY_PROJECT_THREAD: &str = "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms, thread FROM usage_event WHERE project = ?1 AND thread = ?2 AND at_ms >= ?3 AND at_ms < ?4";
 
-/// Holds a test's reads to one way of reading the rhythm, and says which
-/// way the last one took.
-#[cfg(test)]
-pub(crate) mod rhythm_way {
-    use std::cell::Cell;
-    thread_local! {
-        /// From the days (`true`) wherever they can tell it, or from the
-        /// events alone; `None`, the cheaper as it is judged.
-        pub(crate) static HELD_TO: Cell<Option<bool>> = const { Cell::new(None) };
-        pub(crate) static FROM_DAYS: Cell<bool> = const { Cell::new(false) };
-    }
-}
-
 /// Which way a test holds the rhythm to; none otherwise.
 fn rhythm_held_to() -> Option<bool> {
     #[cfg(test)]
@@ -659,5 +646,18 @@ impl Reader {
             "totals": Json::Object(totals.json(total_by_model.values().map(|usd| cents(*usd)).sum())),
             "threads": told,
         }))
+    }
+}
+
+/// Holds a test's reads to one way of reading the rhythm, and says which
+/// way the last one took.
+#[cfg(test)]
+pub(crate) mod rhythm_way {
+    use std::cell::Cell;
+    thread_local! {
+        /// From the days (`true`) wherever they can tell it, or from the
+        /// events alone; `None`, the cheaper as it is judged.
+        pub(crate) static HELD_TO: Cell<Option<bool>> = const { Cell::new(None) };
+        pub(crate) static FROM_DAYS: Cell<bool> = const { Cell::new(false) };
     }
 }

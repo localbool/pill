@@ -26,6 +26,7 @@
 
 import { hapticDetent } from "../platform/haptics";
 import { lessMotion } from "../appearance/motion";
+import { inTerminal } from "./terminalRows";
 
 /** How far down, at most, a sheet let go is dismissed from: `min(DISMISS_PX, DISMISS_PART × height)`. */
 export const DISMISS_PX = 120;
@@ -675,6 +676,7 @@ export function wireSheetDrags(doc: Document): () => void {
   };
   const mo = new MutationObserver((records) => {
     for (const r of records) {
+      if (inTerminal(r)) continue;
       if (r.type === "attributes") {
         sheetIn(r.target);
         continue;

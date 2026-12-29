@@ -10,9 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
 import { MODEL_STUBS, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(HERE, "../src", path), "utf8"));
 
 globalThis.__features = { status: null };
 const SYNC = "const status = () => globalThis.__features.status;";
@@ -22,6 +23,21 @@ const { createEffect, createRoot, createSignal, flush } = await import(resolve(d
 
 /** What a hub that shares every feature of the frames says beside its product features. */
 const WIRE = ["catch_up_parts", "app_version", "working_set", "terminal_pty_v1"];
+
+test("a View is named in a message only where the hub both takes a reference to one and offers the part", async () => {
+  const [, V] = await loadMany(["features", "attach/viewRef"], { "./sync": SYNC });
+  const said = (features) => ((globalThis.__features.status = features && { features }), V.viewRefOffered());
+  try {
+    assert.equal(said(null), false, "before the first welcome");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill"), "view_ref"]), true, "a Redpill hub");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), false, "a Stable hub takes one and offers none");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a Redpill hub from before a View could be named");
+    assert.equal(said([...WIRE, "feat:view_references"]), false, "offered by name, on a hub that takes none");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref", "feat:view_references"]), true, "told to by name");
+  } finally {
+    globalThis.__features.status = null;
+  }
+});
 
 test("the ids are the hub's own, one for one and in its order", () => {
   const ids = hubTable().map((f) => f.id);
@@ -43,49 +59,58 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "macos_native_permissions", stage: "Stable" },
     { id: "sandbox_capacity_limits", stage: "Stable" },
     { id: "owner_sms_policy", stage: "Stable" },
+    { id: "preapproval_new_place", stage: "Stable" },
     { id: "folder_access_policy", stage: "Stable" },
     { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },
     { id: "views_ux_v2", stage: "Stable" },
     { id: "terminal", stage: "Redpill" },
-    { id: "vault_sync_ui", stage: "Redpill" },
+    { id: "vault_sync_ui", stage: "Stable" },
     { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Stable" },
     { id: "agent_vault_writes", stage: "Stable" },
-    { id: "disk_retention_ui", stage: "Redpill" },
-    { id: "spotlight_exclusions_ui", stage: "Redpill" },
-    { id: "token_efficiency_settings_ui", stage: "Redpill" },
+    { id: "vault_login_anywhere", stage: "Redpill" },
+    { id: "disk_retention_ui", stage: "Stable" },
+    { id: "spotlight_exclusions_ui", stage: "Stable" },
+    { id: "token_efficiency_settings_ui", stage: "Stable" },
+    { id: "provider_model_picker", stage: "Stable" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "integration_dev_clis_native_login", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
-    { id: "integration_profile_import", stage: "Redpill" },
-    { id: "integration_vdirsyncer", stage: "Redpill" },
+    { id: "integration_profile_import", stage: "Stable" },
+    { id: "integration_vdirsyncer", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Stable" },
-    { id: "synced_snippets", stage: "Redpill" },
-    { id: "synced_drafts", stage: "Redpill" },
+    { id: "integration_mcp_triggers", stage: "Redpill" },
+    { id: "synced_snippets", stage: "Stable" },
+    { id: "synced_drafts", stage: "Stable" },
     { id: "composer_superpowers", stage: "Stable" },
     { id: "sent_paste_chips", stage: "Stable" },
     { id: "routines_ux_v2", stage: "Stable" },
     { id: "composer_ux_v2", stage: "Stable" },
     { id: "onboarding_flow", stage: "Stable" },
     { id: "local_signin_adopt", stage: "Stable" },
-    { id: "oauth_loopback_capture", stage: "Redpill" },
+    { id: "oauth_loopback_capture", stage: "Stable" },
     { id: "settings_search_ask_agent", stage: "Stable" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Stable" },
-    { id: "deliverable_archive_browser", stage: "Redpill" },
-    { id: "appearance_customization", stage: "Redpill" },
+    { id: "deliverable_archive_browser", stage: "Stable" },
+    { id: "appearance_customization", stage: "Stable" },
     { id: "ask_dismiss_attachments", stage: "Stable" },
     { id: "update_controls_v2", stage: "Stable" },
     { id: "roles_ux_v2", stage: "Stable" },
-    { id: "linux_appimage_integration", stage: "Redpill" },
+    { id: "linux_appimage_integration", stage: "Stable" },
     { id: "deliverables_library_v2", stage: "Stable" },
-    { id: "discussions_answers_only", stage: "Redpill" },
+    { id: "discussions_answers_only", stage: "Stable" },
     { id: "docx_track_changes_ui", stage: "Stable" },
-    { id: "sidebar_view_badges", stage: "Redpill" },
+    { id: "sidebar_view_badges", stage: "Stable" },
+    { id: "integration_remote_browser_calls", stage: "Redpill" },
+    { id: "device_last_active", stage: "Redpill" },
+    { id: "cross_project_settings_propose", stage: "Stable" },
+    { id: "view_references", stage: "Redpill" },
+    { id: "antigravity_verification", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -120,7 +145,7 @@ test("the Terminal is the workspace's owner's alone, as the hub holds it: gone f
   globalThis.__me = { me, line, asked: [] };
   const [model, , { terminalAway, terminalOffered }, dock] = await loadMany(["model", "features", "terminal/offered", "shell/dock"], {
     ...MODEL_STUBS,
-    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsOf = () => () => [];",
+    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsIn = () => ({ rows: () => [], loaded: () => true }), useRowsOf = () => () => [];",
   });
   const at = { kind: "terminal" };
   const now = () => [terminalOffered(), !terminalAway(at), dock.morePlaces().some((p) => p.label === "Terminal")];
@@ -178,7 +203,7 @@ const twoModels = async () => {
   const [model, , { terminalOffered }, { vaultLockOn }] = await loadMany(["model", "features", "terminal/offered", "asks/vaultLocked"], {
     ...stubs,
     "solid-js": `import { createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from ${JSON.stringify(solid)};`,
-    "./sync": `${status} const useRow = () => globalThis.__two.rows.me, useRows = (kind) => (kind === "workspace" ? globalThis.__two.rows.ws : () => []), useRowsOf = () => () => [];`,
+    "./sync": `${status} const useRow = () => globalThis.__two.rows.me, useRows = () => () => [], useRowsIn = (kind) => ({ rows: kind === "workspace" ? globalThis.__two.rows.ws : () => [], loaded: () => true }), useRowsOf = () => () => [];`,
     "../sync": `${status} const send = () => ({ answer: Promise.resolve({ ok: true }) }), read = () => Promise.resolve({});`,
   });
   const workspace = (enabled) => (enabled === undefined ? [] : [{ vault_lock: { enabled } }]);
@@ -318,7 +343,7 @@ test("The composer's citations, a finger's button for them and its expanded draf
   // Measured only with it, and never while the box is opened.
   assert.match(src, /if \(!el \|\| !uxV2\(\) \|\| opened\(\) \|\| !text\(\)\) return;/);
   assert.equal((src.match(/\b(?:longDraft|opened)\(\)/g) ?? []).length, 3, "never read past it");
-  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 9, "its own line and eight readers");
+  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 10, "its own line and eight readers, the @ list's name asking once for each of its two pairs");
 });
 
 test("Inbox History's address is the Inbox until a welcome says otherwise, and what reads it follows each welcome", () => {
@@ -421,7 +446,7 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
 
 test("A machine's Storage and Disk cleanup wait for the hub's word: mounted in one place, and their commands sent from nowhere else", () => {
   const places = source("settings/Places.tsx");
-  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} hub=\{n\(\)\.id === localId\(\)\} \/>\s*<\/Show>\s*<Show when=\{hasFeature\("spotlight_exclusions_ui"\) &&/);
+  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} away=\{awayWord\(n\(\)\)\} hubUp=\{hubUp\(\)\} hub=\{n\(\)\.id === localId\(\)\} \/>\s*<\/Show>\s*<Show when=\{hasFeature\("spotlight_exclusions_ui"\) &&/);
   assert.equal((places.match(/<NodeStorage\b/g) ?? []).length, 1, "mounted once");
   assert.doesNotMatch(places, /node\.(?:retention_configure|storage_refresh|gc_run)/, "Places itself sends none of them");
 });

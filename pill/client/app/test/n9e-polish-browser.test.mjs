@@ -180,25 +180,25 @@ test("a full-screen picture follows a finger, springs back from a short pull and
 
     assert.ok(Math.abs((await cardTop()) - top) <= 2, `the card where it was: ${J({ top, now: await cardTop() })}`);
 
-    // An iPad's Back takes it into the same card; a phone's slides, as ever.
+    // Its thread's crumb on an iPad takes it into the same card; a phone's slides, as ever.
     if (placed === "fullpage") {
       await app.run(`${POSTER}.querySelector('img').click()`);
       await app.until(OPEN, 20_000);
       await sleep(700);
-      await app.run(`(() => { window.__landed = 0; new MutationObserver(() => { if (document.querySelector('.dlv-page[data-pull]')) window.__landed++; }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-pull'] }); [...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click(); })()`);
+      await app.run(`(() => { window.__landed = 0; new MutationObserver(() => { if (document.querySelector('.dlv-page[data-pull]')) window.__landed++; }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-pull'] }); [...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1).click(); })()`);
       await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv[data-placement=${placed}]')`, 5000);
       await sleep(900);
       assert.ok(await app.run(`window.__landed > 0`), "Back lands it in its card");
       assert.equal(await app.run(`document.querySelectorAll('.pull-under, .pull-cover, .pull-room, [data-pull]').length`), 0);
       assert.ok(Math.abs((await cardTop()) - top) <= 2, `the card where it was, after Back: ${J({ top, now: await cardTop() })}`);
 
-      // Back again while it is still on its way, by its own button and then by the browser's: one screen back, never two.
-      for (const again of [`[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? ''))?.click()`, `history.back()`]) {
+      // Back again while it is still on its way, by its trail and then by the browser's: one screen back, never two.
+      for (const again of [`[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1)?.click()`, `history.back()`]) {
         await app.run(`${POSTER}.querySelector('img').click()`);
         await app.until(OPEN, 20_000);
         await sleep(700);
         // Both in the page, the second on the very frame the first is seen going: a slow machine never comes too late.
-        const midway = await app.run(`(async () => { [...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click(); for (let i = 0; i < 120; i++) { if (document.querySelector('.dlv-page[data-pull]')) { ${again}; return true; } await new Promise((r) => requestAnimationFrame(r)); } return false; })()`);
+        const midway = await app.run(`(async () => { [...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1).click(); for (let i = 0; i < 120; i++) { if (document.querySelector('.dlv-page[data-pull]')) { ${again}; return true; } await new Promise((r) => requestAnimationFrame(r)); } return false; })()`);
         assert.equal(midway, true, "pressed again on its way");
         await sleep(1800);
         assert.equal(await app.run(`location.hash.includes(${J(app.seeded.poster)}) && !!document.querySelector('.app.r27 > .th')`), true, `one screen back, not two: ${await app.run(`location.hash`)}`);
@@ -225,7 +225,7 @@ test("a file goes between the Side Panel, Expanded and Compare as one mount, wit
         await app.run(`(document.querySelector('section.dlv[data-placement=panel]').__same = true)`);
         const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
         const step = async (re, to) => {
-          await app.run(`${button(re)}.click()`);
+          await app.run(`${re ? button(re) : `[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1)`}.click()`);
           await app.until(at(to), 10_000);
           // Over: its length is a moment's, but a machine with no graphics chip draws it slowly.
           await app.until(`!document.documentElement.hasAttribute('data-morph')`, 10_000);
@@ -236,7 +236,7 @@ test("a file goes between the Side Panel, Expanded and Compare as one mount, wit
         await step(/^Expand/, "fullpage");
         await step(/^Compare/, "compare");
         await step(/^Compare/, "fullpage");
-        await step(/^Back/, "panel");
+        await step(null, "panel"); // its thread's crumb
       } finally {
         await app.close();
       }
@@ -267,7 +267,7 @@ test("an Inbox emptied by its askers never says All clear; the last ask answered
     // A press of the member's, on nothing, just before the last one goes.
     await press(app, `document.querySelector('.main.akn h1')`);
     takenBack(app, asks[0]);
-    await app.until(`document.querySelector('.main.akn p.nil')?.textContent.trim() === 'Nothing in your Inbox'`, 10_000);
+    await app.until(`document.querySelector('.main.akn p.nil')?.textContent.trim() === 'Nothing here'`, 10_000);
     await sleep(1200);
     assert.equal(await app.run(`window.__cleared`), 0, "nothing was cleared here");
     assert.equal(await app.run(`!!document.querySelector('.rq-go')`), false);
@@ -716,7 +716,7 @@ test("caught as it springs back it goes on from there; left another way part way
     // Landing, slowed; the browser's Back meanwhile: its moves end with it, whatever holds the file next.
     await open();
     await rate(0.02);
-    await app.run(`[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => /^Back/.test(b.getAttribute('aria-label') ?? b.title ?? '')).click()`);
+    await app.run(`[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1).click()`);
     await app.until(`${RUNS} > 0`, 3000);
     await app.run(`history.back()`);
     await app.until(`!!document.querySelector('.app.r27 > .th') && !document.querySelector('.dlv-page')`, 5000);

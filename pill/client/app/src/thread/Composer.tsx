@@ -37,8 +37,11 @@ import { authOn } from "./modelHarnesses";
 import { routingRead, sourcesOn } from "../settings/sourcesOn";
 import type { CarriedFile } from "./turnInput";
 import { hasFeature } from "../features";
+import { chineseOffered } from "../i18n/offered";
 import { useModel } from "../model";
 import { plainNoticeChips } from "../attach/noticeRef";
+import { plainViewChips, viewRefOffered } from "../attach/viewRef";
+import { RefIcon } from "../attach/RefMark";
 import { briefHead, dropKeptTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
 import { keptRows, peek } from "./keptRows";
 import { queuedParts, resigned } from "./spoken";
@@ -49,8 +52,10 @@ import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { StaticAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
-import { NoModel, noModelWords } from "./NoModel";
+import { NoModel, connectWords, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
+import { handOff, handingOff, headedTo, onceHandedOff } from "./handingOff";
+import { givenBefore, waitingWords } from "./waitingWords";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
@@ -77,7 +82,7 @@ import { flushNoteEdits, persistNoteEdits } from "./NoteEditCard";
 import { AttachedChips, carriesChips } from "../attach/Chips";
 import { FileInput, FileInputTrigger, createFileInputController } from "@ui-sdk/solid/file-input";
 import { clearAttached, dropSent, notesFor, refsFor, restoreAttached } from "../attach/batch";
-import { attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeOf, plainReason, previewAttached, readAttached, sendArgs } from "../attach/format";
+import { attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeShown, plainReason, previewAttached, readAttached, sendArgs } from "../attach/format";
 import { mayCarryDictated, mayCarryInline } from "../attach/format";
 import type { InlineCarried, PendingNote, PendingRef } from "../attach/format";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef, refDropTarget } from "../attach/drag";
@@ -139,11 +144,10 @@ import { Kbd } from "../kit/Button";
 import { TOAST_HOST, toast } from "../kit/Toast";
 import { IDLE, browsing, draftAfterMove, historyBlocked, historyKey, historyMoved, mayEnter, movesCaret, prependOlder } from "./composerHistory";
 import type { HistoryState, Step } from "./composerHistory";
-import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/registry";
+import { onSlashRegistryChange, scoreSlash, slashCommands, slashSaid } from "./slash/registry";
 import type { SlashCommand, SlashContext, SlashEffects } from "./slash/registry";
 import { linesWord, snippetScope, snippetsOf } from "./slash/snippets";
 import type { Snippet } from "./slash/snippets";
-import { SnippetModal } from "./slash/SnippetModal";
 import type { SnippetStart } from "./slash/SnippetModal";
 import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, holdSentPastes, isSmartPaste, makePaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
@@ -151,6 +155,9 @@ import { pastesToSend } from "./pasteSend";
 import { sentPastesAsTokens } from "./sentPaste";
 import type { PasteWords } from "./sentPaste";
 import { PasteModal } from "./PasteModal";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+import type { Key } from "../i18n/types";
 import "../design/composer-superpowers.css";
 
 /** The member's past messages as the thread gives them (`HistoryPage`), and the long pastes their chips name. */
@@ -172,9 +179,17 @@ type SlashData = { type: "group"; label: string; items: SlashItem[] }[];
 
 /** The `/vault` list: fetched after the first screen (`App.tsx`), its marks and the vault's with it. */
 export const VaultPicker = later(() => import("./slash/VaultPicker"), "VaultPicker", nothing);
+/** The Snippets sheet, fetched as that list is. */
+export const SnippetModal = later(() => import("./slash/SnippetModal"), "SnippetModal", nothing);
 
 // A deliverable's notes that did not go to the thread Start made: they stay on the file, as drafts and queued replies.
-const NOTES_NOT_SENT = "Notes not sent. They're still on the file.";
+const notesNotSent = () => t("composer.box.notesLost");
+/** What a send says of itself, as it is drawn: the two a slow one is known by keep their English (`slowSend.ts`). */
+const sentSaid = (words: string): string => (words === UNREACHED ? t("composer.pending.noHub") : words === STILL_SENDING ? t("composer.pending.slow") : words);
+/** What the @ list's groups are called, by the English `citable.ts` tells them by. */
+const CITE_SAYS = { Threads: "composer.picker.threads", Outcomes: "composer.picker.outcomes", Tasks: "composer.picker.tasks", Views: "composer.picker.views" } as const satisfies Record<string, Key>;
+const citeSaid = (label: string): string => (Object.hasOwn(CITE_SAYS, label) ? t(CITE_SAYS[label as keyof typeof CITE_SAYS]) : label);
+const runOn = (target: Target): string => t("composer.box.runOn", { target: targetLabel(target) });
 
 /** Words with each chip's token said as its name (a queued message on one line). */
 function chipWords(text: string): string {
@@ -215,9 +230,9 @@ function plain(full: string, allowBrief = true, allowAttached = true, allowInlin
   const a = allowAttached ? readAttached(text) : null;
   const words = (s: string) => (allowInline ? chipWords(s) : s.replace(/\s+/g, " "));
   const own = (s: string) => (allowDictated ? unsigned(s) : s);
-  if (a) return [words(own(a.words)).trim(), ...a.notes.map((n) => placeOf(n.anchor)), ...a.refs.map((r) => r.title), ...(a.events.length ? [choicesOf(a.events.length)] : [])].filter(Boolean).join(", ");
+  if (a) return [words(own(a.words)).trim(), ...a.notes.map((n) => placeShown(n.anchor)), ...a.refs.map((r) => r.title), ...(a.events.length ? [choicesOf(a.events.length)] : [])].filter(Boolean).reduce((x, b) => (x ? t("composer.box.and", { a: x, b }) : b), "");
   return readInterleavedCitations(own(text))
-    .map((p) => (p.kind === "cite" ? `\u201C${p.excerpt}\u201D${p.comment ? ` ${p.comment}` : ""}` : words(p.text).trim()))
+    .map((p) => (p.kind === "cite" ? `${t("composer.box.quoted", { q: p.excerpt })}${p.comment ? ` ${p.comment}` : ""}` : words(p.text).trim()))
     .filter(Boolean)
     .join(" ");
 }
@@ -308,7 +323,7 @@ function Queued(props: {
     if (!steer) return;
     const a = await send(steer.name, steer.args).answer.catch(() => null);
     if (!a?.ok) return;
-    sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m.id) }, "Couldn't take it off the queue");
+    sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m.id) }, t("composer.box.notUnqueued"));
     props.onSent?.();
   };
   const canSteer = (m: Row) => props.running && !!steerOf(props.thread, m, props.runningTarget);
@@ -345,7 +360,7 @@ function Queued(props: {
     latest.set(id, token);
     const a = await send("thread.queued_edit", { thread: props.thread, message: id, text: str(m.text), execution_target: (asked ?? null) as unknown as Json }).answer.catch(() => null);
     if (latest.get(id) !== token) return;
-    if (!a?.ok) return void toast(plainReason((a as { reason?: unknown } | null)?.reason, "Switch not saved"));
+    if (!a?.ok) return void toast(plainReason((a as { reason?: unknown } | null)?.reason, t("composer.box.switchLost")));
     setChecking((was) => new Map(was).set(id, { token, asked, rev: Number((a as { rev?: unknown }).rev) || 0 }));
   };
   createEffect(
@@ -361,7 +376,7 @@ function Queued(props: {
         if (rev < c.rev) continue;
         done.push(id);
         const kept = all.find((q) => str(q.id) === id);
-        if (kept && !targetTook(targetOf(kept), c.asked)) toast("Switch not saved, hub update needed");
+        if (kept && !targetTook(targetOf(kept), c.asked)) toast(t("composer.box.switchOld"));
       }
       if (done.length) setChecking((was) => {
         const next = new Map(was);
@@ -388,7 +403,7 @@ function Queued(props: {
     const all = expect?.shown.join(" ") === shown.join(" ") ? expect.all : allIds();
     const place = hubPlace(all, shown, id, to);
     if (place === null) return false;
-    sendSaid("thread.queued_move", { thread: props.thread, message: id, to: place }, "Couldn't move it in the queue");
+    sendSaid("thread.queued_move", { thread: props.thread, message: id, to: place }, t("composer.box.notMoved"));
     const next = reorder(shown, id, to);
     const rest = all.filter((x) => x !== id);
     rest.splice(Math.min(place, rest.length), 0, id);
@@ -396,7 +411,7 @@ function Queued(props: {
     clearTimeout(settleTimer);
     setSettled(next);
     settleTimer = window.setTimeout(letGo, SETTLE_MS);
-    say(`Moved to ${next.indexOf(id) + 1} of ${next.length}`);
+    say(t("composer.box.movedTo", { n: String(next.indexOf(id) + 1), total: String(next.length) }));
     return true;
   };
   /** The rows as the strip should take them now: as the last move will draw them, else as they are drawn. */
@@ -601,13 +616,13 @@ function Queued(props: {
     clearTimeout(settleTimer);
   });
   return (
-    <section class="qs" aria-label="Queued messages">
+    <section class="qs" aria-label={t("composer.box.queuedList")}>
       <button type="button" class="qh num" aria-expanded={open() ? "true" : "false"} onClick={() => (cancel(), letGo(), setOpen(!open()))}>
         <span class="qi">
           <Ic i="i-chev" class="ic s chv" />
         </span>
         <span class="qhl">
-          Queued <span class="qn">{props.items.length}</span>
+          {t("composer.box.queued")} <span class="qn">{props.items.length}</span>
         </span>
         {/* Folded, the line says what goes next: the first message's own words, cut to the line. */}
         <Show when={!open() && props.items[0]}>
@@ -654,10 +669,10 @@ function Queued(props: {
                     type="button"
                     class="qg"
                     data-id={id()}
-                    aria-label={`Move in the queue: ${plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}`}
+                    aria-label={t("composer.box.moveIn", { what: plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m())) })}
                     aria-keyshortcuts="ArrowUp ArrowDown"
                     aria-disabled={canMove(m()) ? undefined : "true"}
-                    title={canMove(m()) ? "Drag, or press Up or Down, to move" : undefined}
+                    title={canMove(m()) ? t("composer.box.moveHow") : undefined}
                     onKeyDown={(e) => onKey(e, m())}
                   >
                     <Ic i="i-grip" class="ic s" />
@@ -707,19 +722,19 @@ function Queued(props: {
                                 if (v === "clear") void retarget(m(), null);
                               }}
                             >
-                              <MenuTrigger class="qx" aria-label={`${full()}: change`} title={full()}>
+                              <MenuTrigger class="qx" aria-label={t("composer.box.change", { what: full() })} title={full()}>
                                 {chip()}
                               </MenuTrigger>
                               <MenuContent class="pop upop qmenu" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={full()}>
                                 <Show when={((t) => (t && !sameTarget(t, step().prev) ? t : null))(pickFor(m()))}>
                                   {(t) => (
                                     <MenuItem class="mi" value="pick">
-                                      Run on {targetLabel(t())}
+                                      {runOn(t())}
                                     </MenuItem>
                                   )}
                                 </Show>
                                 <MenuItem class="mi" value="clear">
-                                  Run on {targetLabel(step().prev)}
+                                  {runOn(step().prev)}
                                 </MenuItem>
                               </MenuContent>
                             </Menu>
@@ -737,10 +752,10 @@ function Queued(props: {
                           if (v === "edit") props.onEdit(m());
                           if (v === "now") void now(m());
                           if (v === "pick") pickInto(m());
-                          if (v === "remove") (droppedHere(str(m().id)), sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m().id) }, "Couldn't take it off the queue"));
+                          if (v === "remove") (droppedHere(str(m().id)), sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m().id) }, t("composer.box.notUnqueued")));
                         }}
                       >
-                        <MenuTrigger class="qb qm" aria-label={`More: ${plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}`} title="More">
+                        <MenuTrigger class="qb qm" aria-label={t("composer.box.moreOf", { what: plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m())) })} title={t("composer.box.more")}>
                           <Ic i="i-more" class="ic s" />
                         </MenuTrigger>
                         <MenuContent class="pop upop qmenu" side="top" align="end" sideOffset={4} collisionPadding={8} aria-label={plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}>
@@ -749,23 +764,23 @@ function Queued(props: {
                           </p>
                           <Show when={editable(m())}>
                             <MenuItem class="mi" value="edit">
-                              Edit in the composer
+                              {t("composer.box.editHere")}
                             </MenuItem>
                           </Show>
                           <Show when={canSteer(m())}>
                             <MenuItem class="mi" value="now">
-                              Send now
+                              {t("composer.box.sendNow")}
                             </MenuItem>
                           </Show>
                           <Show when={pickFor(m())}>
                             {(t) => (
                               <MenuItem class="mi" value="pick">
-                                Run on {targetLabel(t())}
+                                {runOn(t())}
                               </MenuItem>
                             )}
                           </Show>
                           <MenuItem class="mi" value="remove">
-                            Remove from queue
+                            {t("composer.box.unqueue")}
                           </MenuItem>
                         </MenuContent>
                       </Menu>
@@ -775,14 +790,14 @@ function Queued(props: {
                   <span class="qa">
                     {/* A message carrying comments or references is sent as it is: its words alone would drop them. */}
                     <Show when={editable(m())}>
-                      <button type="button" class="qb" aria-label="Edit in the composer" title="Edit in the composer" onClick={() => props.onEdit(m())}>
+                      <button type="button" class="qb" aria-label={t("composer.box.editHere")} title={t("composer.box.editHere")} onClick={() => props.onEdit(m())}>
                         <Ic i="i-edit" class="ic s" />
                       </button>
                     </Show>
                     {/* A row the line does not switch at, onto the picker's target: as the phone's More menu has it. */}
                     <Show when={!props.plan.get(id())?.switches && pickFor(m())}>
                       {(t) => (
-                        <button type="button" class="qb" aria-label={`Run on ${targetLabel(t())}`} title={`Run on ${targetLabel(t())}`} onClick={() => void retarget(m(), t())}>
+                        <button type="button" class="qb" aria-label={runOn(t())} title={runOn(t())} onClick={() => void retarget(m(), t())}>
                           <Ic i="i-swap" class="ic s" />
                         </button>
                       )}
@@ -793,10 +808,10 @@ function Queued(props: {
                     <Show when={canSteer(m())}>
                       <button type="button" class="qb" onClick={() => void now(m())}>
                         <Ic i="i-steer" class="ic s" />
-                        <span class="qw">Send now</span>
+                        <span class="qw">{t("composer.box.sendNow")}</span>
                       </button>
                     </Show>
-                    <button type="button" class="qb" aria-label="Remove from queue" title="Remove from queue" onClick={() => (droppedHere(str(m().id)), sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m().id) }, "Couldn't take it off the queue"))}>
+                    <button type="button" class="qb" aria-label={t("composer.box.unqueue")} title={t("composer.box.unqueue")} onClick={() => (droppedHere(str(m().id)), sendSaid("thread.queued_cancel", { thread: props.thread, message: str(m().id) }, t("composer.box.notUnqueued")))}>
                       <Ic i="i-x" class="ic s" />
                     </button>
                   </span>
@@ -849,8 +864,10 @@ function SuggestionMark(props: { c: Candidate; project: string | null }): JSX.El
   );
 }
 
-/** What a suggestion is also found by: a role's model, a model's harness and name, a project's state. */
-const keywordsOf = (c: Candidate): string[] => [c.hint, ...(c.mention.kind === "model" ? [str(c.mention.model)] : [])].filter(Boolean);
+/** A suggestion's second line as it is drawn: a project's state in the app's language. */
+const hintOf = (c: Candidate): string => (c.mention.kind === "project" && c.hint ? t(c.hint === "Paused" ? "composer.picker.paused" : "composer.picker.stopped") : c.hint);
+/** What a suggestion is also found by: a role's model, a model's harness (by its name and its id) and name, a project's state (in English too). */
+const keywordsOf = (c: Candidate): string[] => [...new Set([hintOf(c), c.hint, ...(c.mention.kind === "model" ? [str(c.mention.model), str(c.mention.harness)] : [])])].filter(Boolean);
 
 /** What takes keys of its own: a field, a dialog, or a widget moved through with the arrow keys (the thread's own list). */
 export const TAKES_KEYS =
@@ -900,7 +917,7 @@ function pinOnReply(thread: string, row: Row | null | undefined): <A extends { o
     if (a.ok) noteJoined(thread);
     if (a.ok && pin) {
       pin = false;
-      sendSaid("thread.pin", { thread, on: true }, "Couldn't pin");
+      sendSaid("thread.pin", { thread, on: true }, t("composer.box.notPinned"));
     }
     return a;
   };
@@ -1351,6 +1368,8 @@ export function Composer(props: {
   // no model to offer and runs it on a harness of its own), any other once Send found nothing to run it on.
   const noModel = (): boolean => {
     if (!inProject()) return false;
+    // A project's setup starts by itself on what new work runs on: once there is some, nothing is missing.
+    if (unpicked() === null && props.row?.project_setup === true && start.model()) return false;
     const as = runsAs();
     return unpicked() !== null || (!!as && str(as.project_role) === "hive" && !str(as.model) && !(start.bare() && !start.model()));
   };
@@ -1362,11 +1381,13 @@ export function Composer(props: {
     if (props.thread && !props.row) return true;
     if (inProject() && !runsAs() && !rolesRead.loaded()) return true;
     const as = runsAs();
+    // Picked, and on its way there: what is sent waits for it (`handingOff.ts`), and runs there.
+    const at = (props.thread && headedTo(props.thread)) || threadTarget();
     return sendRuns(how, {
       running: steers(),
       staged: staged(),
-      thread: threadTarget(),
-      tail: queueTail(),
+      thread: at,
+      tail: tailTarget(at, allQueued()),
       by: {
         role: as ? { model: str(as.model) || null, harness: str(as.harness) || null } : null,
         assistant: props.row?.follows_assistant === true ? start.assistant(str(props.row.model)) : null,
@@ -1438,8 +1459,8 @@ export function Composer(props: {
   // words typed filter empty is hidden by the menu.
   const tagGroups = createMemo(() =>
     [
-      { label: inProject() ? "Roles" : "Models", items: firstCandidates() },
-      { label: "Projects", items: projectTags() },
+      { label: t(inProject() ? "composer.picker.roles" : "composer.picker.models"), items: firstCandidates() },
+      { label: t("composer.picker.projects"), items: projectTags() },
     ].filter((g) => g.items.length > 0),
   );
   const [tagPicks, setTagPicks] = createSignal<string[]>([], { ownedWrite: true });
@@ -1465,9 +1486,9 @@ export function Composer(props: {
   const listing = () => menu.isOpen() || listingSig();
   const draftKey = () => props.thread ?? newDraftKey(props.project ?? null);
   // Whether this hub offers what the redesigned composer is lived with first (`feat:composer_ux_v2`): the @ list's
-  // threads, outcomes and tasks with a finger's button for it, and a long draft expanded. Followed as each welcome says it.
+  // threads, outcomes, tasks and Views with a finger's button for it, and a long draft expanded. Followed as each welcome says it.
   const uxV2 = createMemo(() => hasFeature("composer_ux_v2"));
-  // What the @ list can put in the words beside a tag: a thread, an outcome or a task, as the chip a drag makes. Read
+  // What the @ list can put in the words beside a tag: a thread, an outcome, a task or a View, as the chip a drag makes. Read
   // only while the list is up, and offered only where the hub lets this thread carry it (`refScope`), as
   // Attach reference is (`attach/Chips.tsx`).
   // For the @ list alone: a `/` list cites nothing. Which list it is, the menu says (read again as words are typed: one
@@ -1480,13 +1501,21 @@ export function Composer(props: {
   // may all be older than sixty of the others'. `citeGroupsOf` keeps the most offered, once it knows which may be.
   const citeItems = usePicksLoaded(() => (citing() ? { kind: "item", where: { state: "open" }, order: [{ field: "created_rev", desc: true }] } : null), ["title", "project", "state"]);
   usePage("items", () => (citing() ? {} : null));
+  // The Views, on a hub that takes a reference to one: never offered to another, and never waited for there.
+  const citeViews = useRowsLoaded("sidebar_page", () => (citing() && viewRefOffered() ? { kind: "sidebar_page" } : null));
   // Nothing before the sealed compartments, the threads and the thread written to are known (one offered across a seal,
   // then taken back); then ready until the list shuts, so a row that comes in meanwhile never empties it.
   let citeLatched = false;
   const citeReady = createMemo(() => (citeLatched = citing() && (citeLatched || (compartmentsLoaded() && citeThreads.loaded() && (!props.thread || !!props.row)))));
   // Every kind read, and from then on until the list shuts: what matches nothing by now matches nothing.
+  // Taken with the Views or without them: a hub that starts to offer them (or stops) while the list is up is read anew.
   let readLatched = false;
-  const citeRead = createMemo(() => (readLatched = citeReady() && (readLatched || (citeOutcomes.loaded() && citeItems.loaded()))));
+  let readWithViews = false;
+  const citeRead = createMemo(() => {
+    const views = viewRefOffered();
+    if (views !== readWithViews) [readWithViews, readLatched] = [views, false];
+    return (readLatched = citeReady() && (readLatched || (citeOutcomes.loaded() && citeItems.loaded() && (!views || citeViews.loaded()))));
+  });
   // Those last offered, for the one chosen (`onSelect`, as the list shuts).
   let citeShown: Cite[] = [];
   const citeGroups = createMemo((was?: CiteGroup[]): CiteGroup[] => {
@@ -1495,7 +1524,7 @@ export function Composer(props: {
     if (!citeReady()) return (citeShown = []);
     const groups = citeGroupsOf(
       { project: projectId(), row: props.row ?? null, self: props.thread },
-      { threads: citeThreads.rows(), outcomes: whole("Outcomes", citeOutcomes), items: whole("Tasks", citeItems), projects: m.projects(), compartments: compartments(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
+      { threads: citeThreads.rows(), outcomes: whole("Outcomes", citeOutcomes), items: whole("Tasks", citeItems), views: viewRefOffered() ? whole("Views", citeViews) : [], projects: m.projects(), compartments: compartments(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
     );
     // In the order the list opened with.
     const held = heldOrder(was ?? [], groups);
@@ -1510,7 +1539,7 @@ export function Composer(props: {
     if (!read) return;
     const f = requestAnimationFrame(() => {
       const n = rowsShown();
-      if (n) announce(`${n} ${n === 1 ? "suggestion" : "suggestions"}. Up and Down to choose, Enter to insert`);
+      if (n) announce(n === 1 ? t("composer.picker.found.one") : t("composer.picker.found.many", { n: String(n) }));
       else if (menu.isOpen()) menu.close();
     });
     return () => cancelAnimationFrame(f);
@@ -1570,6 +1599,27 @@ export function Composer(props: {
   // store saying anything else since was told so elsewhere: Discard, another tab, an older copy put right (`drafts.ts`).
   let lastStored = "";
   const noteStored = () => void (lastStored = untrack(() => draftOf(shownKey)));
+  // Words given back to the shown draft while the member was in the middle of theirs (`waitingWords.ts`), and whether they
+  // were spoken: kept in the store before what the field holds, whatever is typed there, and drawn once they pause.
+  let returned = "";
+  let returnedSpoken = false;
+  /** The draft whole, the field holding `words`. */
+  const withReturned = (words: string) => [returned, words].filter((w) => w.trim()).join("\n\n");
+  /** Takes in what was given back to the shown draft since this composer last kept it. */
+  const takeReturned = () => {
+    const stored = untrack(() => draftOf(shownKey));
+    if (stored === lastStored) return;
+    const more = givenBefore(shownKey, lastStored, stored);
+    if (more) {
+      returned = withReturned("") ? `${more}\n\n${returned}` : more;
+      returnedSpoken ||= !dictated() && untrack(() => dictatedOf(shownKey));
+      lastStored = stored;
+    } else if (!stored.trim()) letGoReturned();
+  };
+  const letGoReturned = () => {
+    returned = "";
+    returnedSpoken = false;
+  };
   // How many times the shown draft had been moved away when it was given back (`draftMoves`): moved since (a new
   // thread's place switched), the field's words are never written back to where it was (m5).
   let movesAt = draftMoves(shownKey);
@@ -1584,7 +1634,9 @@ export function Composer(props: {
   const secretLooking = (words: string) => !!props.thread && !!openSecretAsk() && looksSecret(withoutVaultChips(wordsExpanded(words, shownKey)));
   /** Words with each long paste's in place of its chip, as they would go (a snippet saved from them, a command's draft). */
   const wordsExpanded = (words: string, key = draftKey()) => (words.includes("[[pill:paste:") ? expandInlinePastes(words, pastesIn(key, words)).text : words);
-  const keepTyped = (words: string) => {
+  const keepTyped = (typed: string) => {
+    takeReturned();
+    const words = returned ? withReturned(typed) : typed;
     const held = secretLooking(words);
     const wasHeld = heldDraft(shownKey);
     const spoken = wasHeld?.dictated ?? untrack(() => dictatedOf(shownKey));
@@ -1600,14 +1652,15 @@ export function Composer(props: {
     holdDraft(shownKey, held ? words : "", spoken);
     if (!held && wasHeld?.dictated && words.trim()) keepDictated(shownKey, true);
     noteStored();
-    lastKept = words;
+    lastKept = typed;
     // Emptied: the words are gone, and the mark that they were spoken with them (`keepDraft` drops it as kept).
-    if (!words.trim()) setDictatedSig(false);
+    if (!typed.trim()) setDictatedSig(false);
   };
   /** The words are marked as spoken, or the mark taken off: kept with the draft unless a queued message is edited. */
-  const setDictated = (on: boolean) => {
-    setDictatedSig(on);
+  const setDictated = (spoken: boolean) => {
+    setDictatedSig(spoken);
     if (editing()) return;
+    const on = spoken || returnedSpoken;
     // A held draft's mark is held with its words: on the device it would say one was there, and outlive a reload.
     const held = heldDraft(shownKey);
     if (held) holdDraft(shownKey, held.words, on);
@@ -1624,6 +1677,7 @@ export function Composer(props: {
   const givenDictated = (key: string) => !!heldDraft(key)?.dictated || dictatedOf(key);
   /** Notes the shown draft as given back with `words`; held words joined with the store's are kept as one again. */
   const noteGiven = (words: string) => {
+    letGoReturned();
     lastKept = words;
     noteStored();
     if (heldDraft(shownKey) && lastStored.trim()) untrack(() => keepTyped(words));
@@ -1651,20 +1705,20 @@ export function Composer(props: {
   const snippetsScope = () => snippetScope(projectId());
   const snippets = () => snippetsOf(snippetsScope());
   // Words in the composer besides the `/query` being typed: the snippet row reads Save draft as snippet.
-  const hasDraftWords = () => !!text().trim().replace(/(^|\s)\/[a-z0-9-]*$/i, "").trim();
+  const hasDraftWords = () => !!text().trim().replace(chineseOffered() ? /(^|\s)\/[a-z0-9\u3400-\u9fff-]*$/i : /(^|\s)\/[a-z0-9-]*$/i, "").trim();
   // The `/` list as data: the menu filters and counts it as typed, before a row is drawn (rows drawn only for the
   // open trigger would be counted too late, and the list would close on its first letter).
   const slashData = createMemo((): SlashData => [
-    { type: "group", label: "Commands", items: slashList().map((c) => ({ value: `cmd:${c.id}`, label: c.slug, keywords: [c.title, ...(c.keywords ?? [])] })) },
+    { type: "group", label: t("composer.slash.commands"), items: slashList().map((c) => ({ value: `cmd:${c.id}`, label: c.slug, keywords: [slashSaid(c.title), c.title, ...(c.keywords ?? [])] })) },
     {
       type: "group",
-      label: "Snippets",
+      label: t("composer.snippet.names"),
       items: [
         ...snippets().map((sn) => ({ value: `snip:${sn.id}`, label: sn.slug || sn.title.toLowerCase(), keywords: [sn.title, "snippet"] })),
         // Always a row (the menu takes its rows as the `/` is typed, before the words beside it may be read): drawn as
         // Save draft as snippet while the composer holds words, else New snippet.
-        { value: SLASH_SAVE_DRAFT, label: "snippet", keywords: ["Save draft as snippet", "save", "draft", "new"] },
-        { value: SLASH_SNIPPETS, label: "snippet", keywords: ["Manage snippets", "snippets", "manage", "edit"] },
+        { value: SLASH_SAVE_DRAFT, label: "snippet", keywords: [t("composer.snippet.saveDraftAs"), t("composer.snippet.new"), "Save draft as snippet", "save", "draft", "new"] },
+        { value: SLASH_SNIPPETS, label: "snippet", keywords: [t("composer.snippet.manage"), "Manage snippets", "snippets", "manage", "edit"] },
       ],
     },
   ]);
@@ -1683,17 +1737,22 @@ export function Composer(props: {
   };
   /** What a `/` row draws: its icon, its name and its tokens. */
   const slashRow = (value: string): { icon: string; title: string; meta?: string; slug?: string } => {
-    if (value === SLASH_SAVE_DRAFT) return hasDraftWords() ? { icon: "i-save", title: "Save draft as snippet" } : { icon: "i-plus", title: "New snippet" };
-    if (value === SLASH_SNIPPETS) return { icon: "i-list", title: "Manage snippets", meta: snippets().length ? String(snippets().length) : undefined, slug: "snippet" };
+    if (value === SLASH_SAVE_DRAFT) return hasDraftWords() ? { icon: "i-save", title: t("composer.snippet.saveDraftAs") } : { icon: "i-plus", title: t("composer.snippet.new") };
+    if (value === SLASH_SNIPPETS) return { icon: "i-list", title: t("composer.snippet.manage"), meta: snippets().length ? String(snippets().length) : undefined, slug: "snippet" };
     if (value.startsWith("snip:")) {
       const sn = snippets().find((x) => `snip:${x.id}` === value);
-      return { icon: "i-words", title: sn?.title ?? "Snippet", meta: sn ? linesWord(sn.body) : undefined, slug: sn?.slug || undefined };
+      return { icon: "i-words", title: sn?.title ?? t("composer.snippet.name"), meta: sn ? linesWord(sn.body) : undefined, slug: sn?.slug || undefined };
     }
     const c = slashList().find((x) => `cmd:${x.id}` === value);
-    return { icon: c?.icon ?? "i-cmd", title: c?.title ?? value, meta: c?.meta, slug: c?.slug };
+    return { icon: c?.icon ?? "i-cmd", title: c ? slashSaid(c.title) : value, meta: c?.meta && slashSaid(c.meta), slug: c?.slug };
   };
   // The snippets' modal: shut, or open on the list or on the draft saved as a new one.
   const [snippetsOpen, setSnippetsOpen] = createSignal<SnippetStart | null>(null, { ownedWrite: true });
+  /** Asked for on every press: a load that failed is tried again, though it stands open already. */
+  const showSnippets = (start: SnippetStart) => {
+    void SnippetModal.preload().catch(() => undefined);
+    setSnippetsOpen(start);
+  };
   // The vault's picker (`/vault`), over the composer.
   const [vaultOpen, setVaultOpen] = createSignal(false, { ownedWrite: true });
   // This composer, for what is opened over it and puts a chip back (`composerHold.ts`).
@@ -1730,13 +1789,13 @@ export function Composer(props: {
     restore: (thread) =>
       void import("../shell/settle").then((s) =>
         s.restore(thread).answer.then(
-          (a) => void (a.ok ? toast("Restored thread") : toast({ text: "Couldn't restore thread", subtitle: plainReason((a as { reason?: unknown }).reason, "Try again."), tone: "fault" })),
-          () => toast({ text: "Couldn't restore thread", subtitle: "Try again.", tone: "fault" }),
+          (a) => void (a.ok ? toast(t("composer.box.restored")) : toast({ text: t("composer.box.notRestored"), subtitle: plainReason((a as { reason?: unknown }).reason, t("composer.box.tryAgain")), tone: "fault" })),
+          () => toast({ text: t("composer.box.notRestored"), subtitle: t("composer.box.tryAgain"), tone: "fault" }),
         ),
       ),
     // Never the thread shown, nor one with a draft waiting (as Search's Settle idle threads).
     settleIdle: (project) => void import("../shell/settle").then((s) => s.settleIdleSaid(project, [...(props.thread ? [props.thread] : []), ...draftedThreads()])),
-    openSnippets: (o) => setSnippetsOpen(o?.saveDraft ? "save-draft" : "list"),
+    openSnippets: (o) => showSnippets(o?.saveDraft ? "save-draft" : "list"),
     openVaultPicker: () => void (!editing() && setVaultOpen(true)),
     toast: (words) => void toast(words),
     focus: () => field?.focus(true),
@@ -1745,7 +1804,7 @@ export function Composer(props: {
   const runSlash = (key: string) => {
     // No stray space left where the `/query` was (what a command puts in spaces itself).
     field?.dropSpaceBeforeCaret();
-    if (key === SLASH_SNIPPETS || key === SLASH_SAVE_DRAFT) return setSnippetsOpen(key === SLASH_SAVE_DRAFT ? "save-draft" : "list");
+    if (key === SLASH_SNIPPETS || key === SLASH_SAVE_DRAFT) return showSnippets(key === SLASH_SAVE_DRAFT ? "save-draft" : "list");
     if (key.startsWith("snip:")) {
       const sn = snippets().find((x) => `snip:${x.id}` === key);
       if (sn) field?.insertBlock(sn.body);
@@ -1758,7 +1817,7 @@ export function Composer(props: {
       cmd.run(slashContext(draft), slashEffects);
     } catch (err) {
       console.error("composer: a / command", err);
-      toast({ text: "Command failed", subtitle: `/${cmd.slug}`, tone: "fault" });
+      toast({ text: t("composer.slash.failed"), subtitle: `/${cmd.slug}`, tone: "fault" });
     }
   };
   // No longer offered (a welcome from a hub that does not say it): a `/` list or the snippets left open go with it. The
@@ -1796,7 +1855,7 @@ export function Composer(props: {
     field.insertPaste(pasteChipFor(p));
     unmark?.();
     calmSecretGuard(props.thread ?? null);
-    announce(`Paste kept, ${pasteMetrics(words)}`);
+    announce(t("composer.paste.kept", { what: pasteMetrics(words) }));
     return true;
   };
   // The paste open in its editor (`PasteModal`): its id, and its chip's own (one paste may have two chips).
@@ -1817,7 +1876,7 @@ export function Composer(props: {
     const at = pasteOpen();
     closePaste();
     if (!at || unsaved === null) return;
-    toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved), actions: [{ label: "Undo", run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
+    toast({ text: t("composer.paste.discarded"), subtitle: pasteMetrics(unsaved), actions: [{ label: t("composer.box.undo"), run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
   };
   /** The words, where they take the focus back as the paste's editor closes; null where that would raise the keyboard. */
   const pasteBack = () => ((!touchOnly() || pasteByKey) && field?.element()) || null;
@@ -1838,7 +1897,7 @@ export function Composer(props: {
    */
   const undoPaste = (undo: () => boolean) => () => {
     if (undo()) sync();
-    else toast("Edited since, undo unavailable");
+    else toast(t("composer.paste.noUndo"));
     if ((!touchOnly() || openedByKey()) && (focusLost() || document.activeElement?.closest(TOAST_HOST))) field?.focus(true);
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
@@ -1890,7 +1949,7 @@ export function Composer(props: {
       closePaste();
       const undo = field.replacePasteChip(at.id, words, at.tokenId);
       sync();
-      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
+      toast({ text: t("composer.paste.expanded"), subtitle: pasteMetrics(words), actions: [{ label: t("composer.box.undo"), run: undoPaste(undo) }], undoShortcut: true });
     },
     remove: () => removeOpenPaste(),
   };
@@ -1902,7 +1961,7 @@ export function Composer(props: {
     closePaste();
     const undo = field.removePasteChip(at.id, at.tokenId);
     sync();
-    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
+    toast({ text: t("composer.paste.removed"), subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: t("composer.box.undo"), run: undoPaste(undo) }], undoShortcut: true });
   }
   // Stepping through the member's past messages (Up and Down, `composerHistory.ts`): read as keys come, never drawn.
   // While a past message is shown, the draft is the one stashed as the history was entered, not what the field holds.
@@ -2012,17 +2071,47 @@ export function Composer(props: {
     followTimer = setTimeout(() => setFollowTick((n) => n + 1), TYPING_MS / 3);
   };
   onCleanup(() => clearTimeout(followTimer));
+  // The words the secret guard holds as they stood when it did: nothing is drawn beside them while it asks what becomes of
+  // them, or moving them would take that too.
+  let guarded: string | null = null;
+  const guardedNow = () => guarded !== null && field?.value === guarded;
+  /** The words given back put before what the field holds (or the draft stashed under a past message shown), and the whole
+   *  of it the draft from here on. */
+  const drawReturned = () => {
+    if (!field) return;
+    // Spoken by the draft's own mark too, where it came after the words.
+    const [words, spoken] = [returned, returnedSpoken || untrack(() => dictatedOf(shownKey))];
+    pastesFor(shownKey);
+    if (browsing(hist)) {
+      const text = withReturned(hist.stash?.text ?? "");
+      letGoReturned();
+      setHist({ ...hist, stash: { text, tagPicks: hist.stash?.tagPicks ?? [] } });
+      keepTyped(text);
+    } else {
+      letGoReturned();
+      histGen++;
+      field.prepend(words);
+      keepTyped(field.value);
+      setText(field.value);
+    }
+    if (spoken) setDictated(true);
+  };
   // The draft on screen changed elsewhere: the field follows, so words thrown away are not kept again from here. Never
   // over what the member has here that the store does not hold (typed since, held as a secret, a file still uploading), nor
   // under a queued message being edited (its draft is read again after, `clear`) or a paste open in its editor (read
-  // again as it closes), nor for a draft moved away.
+  // again as it closes), nor for a draft moved away. Words given back to it (`waitingWords.ts`) go before what the member
+  // has here instead, once they pause: neither is lost.
   createEffect(
     () => ({ key: draftKey(), words: draftOf(draftKey()), paste: pasteOpen(), again: followTick() }),
     ({ key, words, paste }) => {
-      if (key !== shownKey || words === lastStored || editing() || paste || draftMoves(key) !== movesAt) return;
+      if (key !== shownKey || (words === lastStored && !returned) || editing() || paste || draftMoves(key) !== movesAt) return;
+      takeReturned();
+      if (returned && lastStored === untrack(() => draftOf(key))) return inTheWords() || guardedNow() ? followSoon() : drawReturned();
       // Another device's words (taken in by another tab, say) wait for the word being composed, and for a pause.
       if (hasFeature("synced_drafts") && inTheWords()) return followSoon();
-      if (draftNow() !== lastKept || (lastKept.trim() && lastKept !== lastStored) || field?.serialized().pending) return;
+      const kept = returned ? withReturned(lastKept) : lastKept;
+      if (draftNow() !== lastKept || (kept.trim() && kept !== lastStored) || field?.serialized().pending) return;
+      letGoReturned();
       lastKept = lastStored = words;
       // Its pastes read before its words are drawn, as a draft opened. One these words name and the draft no longer holds
       // (let go with an older copy's words, `pruneOrphanPastes`, before the journal gave these back) is held again.
@@ -2134,7 +2223,7 @@ export function Composer(props: {
   );
   // A refusal that stands until the next try is not cleared first (an upload still on its way, the hub out of reach):
   // the same words again draw nothing new, so they are said again here (`sayNote` says each new appearance).
-  const refuseAgain = (words: string) => (untrack(whySent) === words ? announce(words, { urgent: true }) : setWhySent(words));
+  const refuseAgain = (words: string) => (untrack(whySent) === words ? announce(sentSaid(words), { urgent: true }) : setWhySent(words));
   // Why a new thread's first message was not taken, said where its draft is once the screen is back on it.
   createEffect(
     () => sendErrorFor(draftKey()),
@@ -2186,9 +2275,11 @@ export function Composer(props: {
     clearAttached(draftKey());
     // Let go first, or its own words would keep this page's copy of the pastes sent with them (`forget`).
     holdDraft(draftKey(), "");
+    // Given back and not drawn yet, words were no part of it: they stay, and the pastes they name.
+    takeReturned();
     // A send waiting on its files keeps this page's copy of its pastes: an Edit back brings their chips back with them.
-    clearPastes(draftKey(), { forget: !keepPasteCopies });
-    if (!keepPasteCopies) forgetPastes(was);
+    pruneOrphanPastes(draftKey(), returned, { forget: !keepPasteCopies });
+    if (!keepPasteCopies) forgetPastes(was, returned);
     keepPasteCopies = false;
     keepTyped("");
     setText("");
@@ -2311,10 +2402,10 @@ export function Composer(props: {
         return new Promise<string | null>((done) => {
           // Still running as it goes: given to that turn (a turn that ended meanwhile takes it as a message).
           if (steerIntent && str(the().row("thread", thread)?.state) === "running")
-            return void steerAttached((steer) => (go(steer).answer as unknown as Promise<SteerAnswer>).then(pinOnOk), null, (a) => done(a ? reason(a) : "Not sent")).then(() => done(null));
+            return void steerAttached((steer) => (go(steer).answer as unknown as Promise<SteerAnswer>).then(pinOnOk), null, (a) => done(a ? reason(a) : t("composer.box.notSent"))).then(() => done(null));
           go(false).answer.then(
             (a) => done(pinOnOk(a).ok ? null : reason(a)),
-            () => done("Not sent"),
+            () => done(t("composer.box.notSent")),
           );
         });
       };
@@ -2359,14 +2450,14 @@ export function Composer(props: {
           // Thrown by the page: nothing waits on a row it may never get, so Retry starts clean.
           if (!a) {
             forgetPendingCreate(id);
-            return "Not sent";
+            return t("composer.box.notSent");
           }
           if (!a.ok) {
             forgetPendingCreate(id);
             const r = (a as { rejected?: { why?: unknown; needs?: unknown; reason?: unknown } }).rejected;
             if (str(r?.why) === "not_set_up") {
               hub.refresh();
-              const why = str(r?.reason) || "Connect a harness and a provider or account to run this";
+              const why = str(r?.reason) || t("composer.box.connectWhy");
               // What to connect, shown where it was sent from, as any new discussion refused for it shows it.
               if (here()) {
                 setWhySent("");
@@ -2374,7 +2465,7 @@ export function Composer(props: {
               }
               return why;
             }
-            return plainReason((a as { reason?: unknown }).reason, "Not sent");
+            return plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent"));
           }
           lane.setMade(true);
         } else sentHere(id);
@@ -2400,8 +2491,8 @@ export function Composer(props: {
         if (carry)
           void import("../deliverables/carry")
             .then((m) => m.flushDeliverableCarry(carry, id))
-            .then((r) => void (r.failed && toast(NOTES_NOT_SENT)))
-            .catch((err) => (console.error("new thread: the notes that waited on the deliverable", err), toast(NOTES_NOT_SENT)));
+            .then((r) => void (r.failed && toast(notesNotSent())))
+            .catch((err) => (console.error("new thread: the notes that waited on the deliverable", err), toast(notesNotSent())));
         // Opened once, by the first message it took, and only while the member is still where it was sent from with
         // nothing typed since: never taken from under them elsewhere, nor from words they started.
         const now = place();
@@ -2410,6 +2501,20 @@ export function Composer(props: {
       };
     }
     const { value, handles, caret } = field.detachForSend();
+    // A handoff picked before it, not answered yet: sent once the thread moved, never on what it ran before. Refused, it is
+    // not sent: its bubble says why, with Retry and Edit. Until then its words are on the device, unless they look like a
+    // secret asked for here.
+    const words = thread ? waitingWords(thread) : null;
+    const behind = words && {
+      waitsFor: () => onceHandedOff(thread!),
+      kept: {
+        put: (text: string, dictated: boolean) =>
+          looksSecret(withoutVaultChips(expandInlinePastes(text, pasted).text)) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))
+            ? words.drop()
+            : words.put({ words: text, dictated, cites: citedNow, notes: x.notes, refs: x.refs, pastes: pasted }),
+        drop: words.drop,
+      },
+    };
     // Told where the member may no longer be: a dictation that failed, or came back as spoken, after they went on.
     const here = () => draftShown(key);
     sendWhenUploaded({
@@ -2423,7 +2528,7 @@ export function Composer(props: {
       dictation: dictation ? { handle: dictation, caret } : null,
       tell: (words, failed) => {
         if (failed && here()) return;
-        toast(failed ? { text: `Not sent. ${words}`, tone: "neutral" } : { text: words, tone: "neutral" });
+        toast(failed ? { text: t("composer.box.notSentWhy", { why: words }), tone: "neutral" } : { text: words, tone: "neutral" });
       },
       cites: citedNow,
       notes: x.notes,
@@ -2433,6 +2538,7 @@ export function Composer(props: {
       brief: b,
       carriesMore: citedNow.length + x.notes.length + x.refs.length > 0 || !!b,
       dispatch,
+      ...behind,
     });
     if (placement === "bubble") props.onSent?.();
     if (b && brief() === b) setBrief(null);
@@ -2440,8 +2546,8 @@ export function Composer(props: {
     setSetup(null);
     keepPasteCopies = true;
     clear();
-    if (dictation) announce(handles.length ? "Sending once transcribed and uploaded" : "Sending once transcribed");
-    else if (handles.length) announce(handles.length > 1 ? `Sending once ${handles.length} files upload` : "Sending once the upload finishes");
+    if (dictation) announce(t(handles.length ? "composer.upload.onceBoth" : "composer.upload.onceWritten"));
+    else if (handles.length) announce(handles.length > 1 ? t("composer.upload.onceMany", { n: String(handles.length) }) : t("composer.upload.once"));
   };
   // Edit on a message waiting on its files: back in this composer, after what it holds, its uploads going on.
   createEffect(
@@ -2471,12 +2577,14 @@ export function Composer(props: {
   // "Send as words" pressed: the next send goes past the guard once.
   let pastGuard = false;
   /** What is missing outside a project, in words: the model its picker shows cannot run, or none is picked. */
-  const unpickedWords = () => (current().model ? "Model unavailable" : "No model picked");
+  const unpickedWords = () => t(current().model ? "composer.model.gone" : "composer.model.none");
   /** Nothing to run on: what to do about it, in reach of the words, which stay. Nothing is sent. */
   const askForModel = (how: SendHow) => {
     setWhySent("");
+    // Said over the composer already, with what to connect: said again for whoever cannot see it.
+    if (!m.models().length && noModel()) return void announce(noModelWords(runsAs()));
     // No model to pick from yet: what to connect first.
-    if (!m.models().length) return void setSetup({ reason: "Connect a harness and a provider or account to run this", needs: hub.setup().needs });
+    if (!m.models().length) return void setSetup({ reason: t("composer.box.connectWhy"), needs: hub.setup().needs });
     setUnpicked(how);
     // In a project the composer's own picker chooses where it runs alone: the model is picked in the row (`NoModel`).
     if (inProject()) return void announce(noModelWords(runsAs()));
@@ -2523,15 +2631,18 @@ export function Composer(props: {
     const marked = editing() && !editPastes ? typed : pastesToSend(editing() ? typed : vaultsAsLinks(typed), pastesIn(draftKey(), typed)).text;
     const sure = pastGuard;
     pastGuard = false;
+    // Read before the guard empties the store: words given back and not drawn yet are held with the rest.
+    if (!sure && !editing()) takeReturned();
     if (!sure && !editing() && guardSecretWords(props.thread, going, !!openSecretAsk())) {
       // Held: whatever was kept of it as a draft goes (from before the secret was asked for, say); its chips stay whole here.
       keepDraft(shownKey, "");
       clearPastes(shownKey);
+      guarded = field?.value ?? null;
       noteStored();
       // A past message shown was never the draft: the draft stashed under it is kept as it was (`keepTyped` holds back
       // one that looks like a secret itself), so Escape or Down, a reload or a close, give it back.
       if (browsing(hist)) keepTyped(hist.stash?.text ?? "");
-      else holdDraft(shownKey, field?.value ?? text(), dictated());
+      else holdDraft(shownKey, withReturned(field?.value ?? text()), dictated() || returnedSpoken);
       return;
     }
     // What the words carry in place (entities, uploads, files on a node): sent beside them, each once.
@@ -2549,8 +2660,9 @@ export function Composer(props: {
     const b = carried();
     const x = extras();
     const citedNow = editing() ? [] : cites();
-    // A file still on its way, or a message sent before this one still waiting on its own: the composer empties at once
-    // and the message waits, drawn where it will land, until every file it carries is kept (`uploadSend.ts`).
+    // A file still on its way, a message sent before this one still waiting on its own, or the thread's handoff to what
+    // was just picked not answered yet (`handingOff.ts`): the composer empties at once and the message waits, drawn where
+    // it will land, until every file it carries is kept and the thread has moved (`uploadSend.ts`).
     const uploading = !editing() && !!field?.serialized().pending;
     // A new discussion's send already on its way to the hub: one at a time, deferred or not.
     if (!props.thread && inFlight) return;
@@ -2572,7 +2684,7 @@ export function Composer(props: {
       sendLater(how, { spoken, citedNow, x, b, pasted, dictation });
       return true;
     }
-    if (!editing() && field && (uploading || (lane !== null && waitsBehind(lane)))) {
+    if (!editing() && field && (uploading || (lane !== null && (waitsBehind(lane) || handingOff(lane))))) {
       if (!said0 && !b && !hasExtras() && !uploading) return;
       return void sendLater(how, { spoken, citedNow, x, b, pasted });
     }
@@ -2626,7 +2738,7 @@ export function Composer(props: {
       const withAttached = x.notes.length + x.refs.length + inPlace > 0;
       const notSetUp = (a: unknown) => {
         const r = (a as { rejected?: { why?: unknown; needs?: unknown; reason?: unknown } }).rejected;
-        return str(r?.why) === "not_set_up" ? { reason: str(r?.reason) || "Connect a harness and a provider or account to run this", needs: ((r?.needs as string[] | undefined) ?? []).map(str) } : null;
+        return str(r?.why) === "not_set_up" ? { reason: str(r?.reason) || t("composer.box.connectWhy"), needs: ((r?.needs as string[] | undefined) ?? []).map(str) } : null;
       };
       // Said by the composer of the draft, wherever it is now: here at once, or once the draft shows again.
       const say = (why: string) => {
@@ -2642,8 +2754,8 @@ export function Composer(props: {
         carriedOver = true;
         void import("../deliverables/carry")
           .then((m) => m.flushDeliverableCarry(carry, id))
-          .then((r) => void (r.failed && toast(NOTES_NOT_SENT)))
-          .catch((err) => (console.error("new thread: the notes that waited on the deliverable", err), toast(NOTES_NOT_SENT)));
+          .then((r) => void (r.failed && toast(notesNotSent())))
+          .catch((err) => (console.error("new thread: the notes that waited on the deliverable", err), toast(notesNotSent())));
       };
       // The hub refused the new thread's first message: it goes while it holds nothing else (`removeEmptyThread`).
       const removeEmpty = (refused: { pending?: string; cmd?: string } = {}) => void removeEmptyThread(id, refused);
@@ -2722,8 +2834,7 @@ export function Composer(props: {
         if (citedNow.length) restoreCites(id, citedNow);
         // Kept once the draft holds the words, so its own loading never lets them go (`dropKeptTail`).
         if (empty && b) keepBriefTail(id, briefHead(b), tail);
-        const lost = empty ? "" : b ? "Brief not restored" : "";
-        const told = [why, lost].filter(Boolean).join(". ");
+        const told = empty || !b ? why : why ? t("composer.box.briefLostWhy", { why }) : t("composer.box.briefLost");
         if (mounted && draftKey() === id) setWhySent(told);
         else noteSendError(id, told);
       };
@@ -2746,7 +2857,7 @@ export function Composer(props: {
           // Only the hub's own no takes the thread back: a send's answer never fails on a dropped line (the outbox sends
           // it again), so anything thrown here is the page's, and the hub may well have the message.
           sent.answer
-            .then((a) => (a.ok ? void created.answer.then((c) => void (c.ok && flushCarry()), () => {}) : refused(plainReason((a as { reason?: unknown }).reason, "Not sent"))))
+            .then((a) => (a.ok ? void created.answer.then((c) => void (c.ok && flushCarry()), () => {}) : refused(plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent")))))
             .catch((err) => console.error("new thread: its first message", err));
         }
         // Only the brief it carried: one opened since for another discussion stays.
@@ -2816,7 +2927,7 @@ export function Composer(props: {
             hub.refresh();
             return rollBack("", false);
           }
-          rollBack(plainReason((a as { reason?: unknown }).reason, "Not sent"), false);
+          rollBack(plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent")), false);
         }, () => {});
         return;
       }
@@ -2842,7 +2953,7 @@ export function Composer(props: {
                 setWhySent("");
                 return void setSetup(needs);
               }
-              return say(plainReason((a as { reason?: unknown }).reason, "Not sent"));
+              return say(plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent")));
             }
             made = true;
             const sent = p.send("thread.send_attached", { ...sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline), ...sentIn });
@@ -2863,7 +2974,7 @@ export function Composer(props: {
             // Thrown by the page, not refused by the hub (an answer never fails on a dropped line): the thread may hold
             // the message, so it is never removed here. Said only while nothing was made.
             console.error("new thread: its first message", err);
-            if (!made) say("Not sent");
+            if (!made) say(t("composer.box.notSent"));
           })
           .finally(() => (slow.done(), slowSend === slow && (slowSend = null), (inFlight = false), setSending(false)));
         return;
@@ -2878,7 +2989,7 @@ export function Composer(props: {
             hub.refresh();
             return rollBack("", false);
           }
-          rollBack(plainReason((a as { reason?: unknown }).reason, "Not sent"), false);
+          rollBack(plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent")), false);
         }, () => {});
         return;
       }
@@ -2899,7 +3010,7 @@ export function Composer(props: {
             setWhySent("");
             return void setSetup(needs);
           }
-          setWhySent(plainReason((a as { reason?: unknown }).reason, "Not sent"));
+          setWhySent(plainReason((a as { reason?: unknown }).reason, t("composer.box.notSent")));
         })
         .catch(() => (slow.done(), setWhySent(UNREACHED)))
         .finally(() => (slow.done(), slowSend === slow && (slowSend = null), (inFlight = false), setSending(false)));
@@ -2926,13 +3037,13 @@ export function Composer(props: {
       // One that may carry no brief (`mayCarryBrief`) was edited whole: nothing went unseen.
       const q = ((props.row?.queued as Row[] | undefined) ?? []).find((q) => str(q.id) === was);
       const tail = q && mayCarryBrief(q) ? stripBriefContext(str(q.text)).tail : "";
-      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: plainNoticeChips(`${words}${tail}`), ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, "Edit not saved");
+      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: plainViewChips(plainNoticeChips(`${words}${tail}`)), ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, t("composer.box.editLost"));
     }
     else if (x.notes.length + x.refs.length + inPlace) {
       const key = draftKey();
       const picks = tagPicks();
       setWhySent("");
-      const fallback = "Not sent";
+      const fallback = t("composer.box.notSent");
       const back = (why: string) => {
         // Refused: the words, the tags and what they carried come back, with why.
         restoreAttached(key, x.notes, x.refs);
@@ -3064,7 +3175,7 @@ export function Composer(props: {
         const sent = send("thread.send", queuedArgs);
         predictedHere(sent.id);
         const refused = (why: string) => (droppedHere(sent.id), shown && unsent(shown), back(why));
-        sent.answer.then((a) => (pinOnOk(a).ok ? undefined : refused(reason(a, "Not sent")))).catch(() => refused(UNREACHED));
+        sent.answer.then((a) => (pinOnOk(a).ok ? undefined : refused(reason(a, t("composer.box.notSent"))))).catch(() => refused(UNREACHED));
       };
       // Send while a turn runs gives the words to it, drawn as sent at once; Queue holds them for the next turn. A pick
       // staged for another target queues them for it instead.
@@ -3077,7 +3188,7 @@ export function Composer(props: {
             // The turn ended or went back to wait while the page showed it running: sent as a message instead.
             if (steerFallsBack(a as { ok: boolean; rejected?: { why?: string } })) return message(shown);
             unsent(shown);
-            back(reason(a, "Not sent"));
+            back(reason(a, t("composer.box.notSent")));
           })
           .catch(() => (unsent(shown), back(UNREACHED)));
       } else message();
@@ -3088,8 +3199,37 @@ export function Composer(props: {
   const [whyTarget, setWhyTarget] = createSignal("");
   // Why its model, harness or effort did not change (a thread that has run keeps its harness), until the next change.
   // Only the latest handoff's answer is said.
-  const [whyHandoff, setWhyHandoff] = createSignal("");
+  const [whyHandoff, setWhyHandoff] = createSignal("", { ownedWrite: true });
   let handoffs = 0;
+  // Counts the handoffs refused: an open picker goes back to what the thread runs on.
+  const [handoffsRefused, setHandoffsRefused] = createSignal(0);
+  // Another thread shown: what was said of the last one's goes with it, and no answer still to come is said here.
+  createEffect(
+    () => props.thread,
+    () => (handoffs++, void setWhyHandoff("")),
+  );
+  /** Says why the handoff `sent` of `thread` did not happen, while that thread shows and no later one was picked. */
+  const sayHandoff = (thread: string, sent: number, why: string): boolean => {
+    if (!mounted || props.thread !== thread || sent !== handoffs) return false;
+    setWhyHandoff(why);
+    return true;
+  };
+  /** Where a pick takes the thread. */
+  const targetPicked = (c: Choice): Target => ({ harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) });
+  /**
+   * The handoff `c` asks of a thread that runs at `from`. With one on its way (`headedTo`), it is a change of where that
+   * takes the thread: picked back to where it runs, it is sent back. Whether that one is taken is not known yet, so what
+   * differs from either is said.
+   */
+  const handoffNow = (thread: string, c: Choice, from: Choice): ReturnType<typeof handoffOf> => {
+    const kept = handoffOf(thread, c, from, inProject());
+    const going = inProject() ? null : headedTo(thread);
+    if (!going) return kept;
+    const moved = handoffOf(thread, c, { ...from, ...going, source: going.source ?? null }, false);
+    if (!moved) return null;
+    // None picked where that one names an effort: said, or the hub would carry it over to the model picked.
+    return { ...kept, ...moved, ...(!c.effort && going.effort ? { effort: "" } : {}) };
+  };
   const change = (c: Choice) => {
     if (!props.thread) {
       // The default's speed shown until a model is picked is never carried onto the new thread unasked: a pick that
@@ -3107,10 +3247,10 @@ export function Composer(props: {
     // new model, harness or effort is staged for what is sent next, never handed off under the turn: picked back to
     // where the thread and its queue run, nothing is staged.
     if (props.running && !inProject()) {
-      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) };
+      const pick = targetPicked(c);
       if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null, source: was.source ?? null })) {
         // A queued message names no source (`ExecutionTarget`): the pick's takes hold after them, and is said to.
-        setWhyHandoff(sourceWaits(pick, threadTarget()) ? "Source changes after this turn and its queue" : "");
+        setWhyHandoff(sourceWaits(pick, threadTarget()) ? t("composer.model.sourceLater") : "");
         setStaged(sameTarget(pick, threadTarget()) && sameTarget(pick, queueTail()) ? null : pick);
       }
       // Its place and where it runs still go as they always do.
@@ -3121,20 +3261,26 @@ export function Composer(props: {
     const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null, source: own.source ?? null };
     setStaged(null);
     // An effort alone is a handoff too; none goes back to the model's own default.
-    const handoff = handoffOf(props.thread, c, from, inProject());
+    const handoff = handoffNow(props.thread, c, from);
     if (handoff) {
-      if (!inProject()) rememberModel(c);
+      const remembers = !inProject();
+      const thread = props.thread;
       const sent = ++handoffs;
       setWhyHandoff("");
-      const fallback = "Model did not change";
-      const said = (why: string) => {
-        if (sent === handoffs) setWhyHandoff(why);
-      };
-      send("thread.handoff", handoff)
-        .answer.then((a) => {
-          if (!a.ok) said(cap(str((a as { reason?: unknown }).reason)) || fallback);
-        })
-        .catch(() => said(fallback));
+      const fallback = t("composer.model.unchanged");
+      const answer = send("thread.handoff", handoff).answer.then(
+        (a) => {
+          if (!a.ok) return cap(str((a as { reason?: unknown }).reason)) || fallback;
+          // What new work starts on (`startModel.ts`): only a model the hub took.
+          if (remembers) rememberModel(c);
+          return null;
+        },
+        () => fallback,
+      );
+      const same = (a: Target, b: Target) => handoff.place === undefined && sameTarget(a, b);
+      void handOff(thread, answer, remembers ? { from: own, to: targetPicked(c), same } : null).then((why) => {
+        if (why !== null && sayHandoff(thread, sent, why)) setHandoffsRefused((n) => n + 1);
+      });
     }
     setTarget(c, was);
   };
@@ -3143,14 +3289,15 @@ export function Composer(props: {
     if (!props.thread) return;
     const moved = (c.place ?? null) !== (was.place ?? null) ? handoffOf(props.thread, { ...was, place: c.place }, was, inProject()) : null;
     if (moved) {
+      const thread = props.thread;
       const sent = ++handoffs;
       setWhyHandoff("");
-      const fallback = "Place did not change";
+      const fallback = t("composer.model.placeSame");
       send("thread.handoff", moved)
         .answer.then((a) => {
-          if (!a.ok && sent === handoffs) setWhyHandoff(cap(str((a as { reason?: unknown }).reason)) || fallback);
+          if (!a.ok) sayHandoff(thread, sent, cap(str((a as { reason?: unknown }).reason)) || fallback);
         })
-        .catch(() => sent === handoffs && setWhyHandoff(fallback));
+        .catch(() => void sayHandoff(thread, sent, fallback));
     }
     setTarget(c, was);
   };
@@ -3159,7 +3306,7 @@ export function Composer(props: {
     if (!props.thread) return;
     if ((c.target ?? null) !== (was.target ?? null)) {
       setWhyTarget("");
-      const fallback = "Where it runs did not change";
+      const fallback = t("composer.model.whereSame");
       send("thread.set_target", { thread: props.thread, target: c.target ?? null })
         .answer.then((a) => {
           if (!a.ok) setWhyTarget(cap(str((a as { reason?: unknown }).reason)) || fallback);
@@ -3184,7 +3331,7 @@ export function Composer(props: {
       }
     },
   );
-  // A reference dragged onto the box (a thread, a project, an outcome, a task): a chip in the words. Never this thread
+  // A reference dragged onto the box (a thread, a project, an outcome, a task, a View): a chip in the words. Never this thread
   // itself, and never while a queued message is edited (its edit carries words only).
   const takesRef = (r: PendingRef) => r.id !== props.thread && !editing();
   const takeRef = (r: PendingRef) => {
@@ -3212,7 +3359,7 @@ export function Composer(props: {
   // again when refused again, and one that is not (the hub out of reach, `UNREACHED`) by `refuseAgain`.
   const sayNote = (words: () => string, urgent: (w: string) => boolean = () => false) =>
     createEffect(words, (w, was) => {
-      if (w && w !== was) announce(w, urgent(w) ? { urgent: true } : undefined);
+      if (w && w !== was) announce(sentSaid(w), urgent(w) ? { urgent: true } : undefined);
     });
   sayNote(whyHandoff);
   sayNote(whyTarget);
@@ -3263,24 +3410,24 @@ export function Composer(props: {
           }}
         />
       </Show>
-      <Show when={setup()}>
+      <Show when={!noModel() && setup()}>
         {(n) => (
           <div class="sub-setup">
             <span>{n().reason}</span>
             <button type="button" class="btn pri" onClick={() => openSystem("Harnesses", null, true)}>
-              {n().needs[0] === "account" ? "Connect" : "Set up a harness"}
+              {connectWords(n().needs) || t("composer.box.connectHarness")}
             </button>
           </div>
         )}
       </Show>
-      <Show when={noModel() && !setup()}>
-        <NoModel role={runsAs()} thread={props.thread ?? null} start={start.model()} />
+      <Show when={noModel()}>
+        <NoModel role={runsAs()} thread={props.thread ?? null} start={start.model()} setup={hub.setup()} />
       </Show>
       <Show when={unpicked() !== null && !inProject() && !setup()}>
-        <div class="cmp-model u-kit u-on-panel" role="group" aria-label="Model">
+        <div class="cmp-model u-kit u-on-panel" role="group" aria-label={t("composer.model.model")}>
           <span class="cmp-model-w">{unpickedWords()}</span>
           <button type="button" class="u-btn pri" onClick={() => openPicker?.()}>
-            Pick a model
+            {t("composer.model.pick")}
           </button>
         </div>
       </Show>
@@ -3304,8 +3451,8 @@ export function Composer(props: {
             setTagPicks(back.tagPicks);
             keepTyped(back.text);
             // The long pastes were moved with the words (the guard read them as one message): those no chip names go.
-            pruneOrphanPastes(draftKey(), back.text, { forget: true });
-            forgetPastes(was, back.text);
+            pruneOrphanPastes(draftKey(), withReturned(back.text), { forget: true });
+            forgetPastes(was, withReturned(back.text));
           };
           if (props.thread && fillSecretInThread(props.thread, words)) return empty();
           const a = openSecretAsk();
@@ -3325,14 +3472,14 @@ export function Composer(props: {
       <Show when={editing()}>
         <div class="cmp-ed">
           <Ic i="i-edit" class="ic s" />
-          <span class="cmp-edt">Editing queued message</span>
+          <span class="cmp-edt">{t("composer.box.editing")}</span>
           <Show when={queued().length > 1 && editingAt() > 0}>
             <span class="cmp-edn num">
-              {editingAt()} of {queued().length}
+              {t("composer.box.of", { n: String(editingAt()), total: String(queued().length) })}
             </span>
           </Show>
-          <button type="button" class="btn cmp-edx" title="Cancel (Esc)" onClick={() => (clear(), field?.focus(true))}>
-            Cancel
+          <button type="button" class="btn cmp-edx" title={t("composer.box.cancelEsc")} onClick={() => (clear(), field?.focus(true))}>
+            {t("composer.box.cancel")}
           </button>
         </div>
       </Show>
@@ -3434,13 +3581,13 @@ export function Composer(props: {
         <div class="comp-w">
           {/* Offered once the words are past what the box shows, and while it is open. */}
           <Show when={(tall() || expanded()) && !voiceOn()}>
-            <button type="button" class="ib comp-full" aria-label="Expanded" aria-pressed={expanded() ? "true" : "false"} title={expanded() ? "Smaller (Esc)" : "Expanded"} onClick={toggleTall}>
+            <button type="button" class="ib comp-full" aria-label={t("composer.box.expanded")} aria-pressed={expanded() ? "true" : "false"} title={t(expanded() ? "composer.box.smaller" : "composer.box.expanded")} onClick={toggleTall}>
               <Ic i={expanded() ? "i-small" : "i-full"} class="ic s" />
             </button>
           </Show>
           <RichEditor
             id="msg"
-            label={`Message ${props.name}`}
+            label={t("composer.box.message", { name: props.name })}
             draft={draftKey()}
             // What a chip opens is shown for this thread, its notes on its draft; a new discussion's, only shown.
             thread={props.thread ?? null}
@@ -3448,7 +3595,7 @@ export function Composer(props: {
             /* Kept for a reload (`drafts.ts`), unless it is a queued message being edited. */
             kept={!editing()}
             initial={untrack(() => givenWords(draftKey()))}
-            placeholder={carried() ? "Add extra instructions, or press Start" : `Message ${props.name}`}
+            placeholder={carried() ? t("composer.box.extra") : t("composer.box.message", { name: props.name })}
             api={(a) => {
               field = a;
               // Quotes waiting go in once the field is on the page (its editor made).
@@ -3465,6 +3612,7 @@ export function Composer(props: {
               setHist(IDLE);
               histGen++;
               typedAt = performance.now();
+              guarded = null;
               setText(words);
               clearSaid(mic);
               if (!words.trim() && dictated()) setDictated(false);
@@ -3479,7 +3627,7 @@ export function Composer(props: {
             onRefDrop={takesRef}
             onTextPaste={takePaste}
             onOpenPaste={openPaste}
-            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true })}
+            onPasteRemoved={(undo) => void toast({ text: t("composer.paste.removed"), actions: [{ label: t("composer.box.undo"), run: undoPaste(undo) }], undoShortcut: true })}
             touchOnly={touchOnly()}
             enterkeyhint={touchOnly() ? "enter" : undefined}
             onKeyDown={(e) => {
@@ -3545,7 +3693,7 @@ export function Composer(props: {
                 // `/` at the start or after a space (never inside a word, a path or an address), one word long: a
                 // command, a snippet or the snippets' actions. What it does takes the `/query` out (`insert`), never a token.
                 // Last, and only where the hub offers it: without it a `/` is a character like any other.
-                ...(superpowers() ? [{ char: "/", boundary: "word" as const, maxLength: 32, pattern: /[a-z0-9-]/i, items: slashData(), filter: slashOffered, insert: () => "" }] : []),
+                ...(superpowers() ? [{ char: "/", boundary: "word" as const, maxLength: 32, pattern: chineseOffered() ? /[a-z0-9\u3400-\u9fff-]/i : /[a-z0-9-]/i, items: slashData(), filter: slashOffered, insert: () => "" }] : []),
               ]}
               controller={menu}
               // Until every kind is read once, a name nothing matches yet keeps the list up rather than shut.
@@ -3580,7 +3728,7 @@ export function Composer(props: {
                 sideOffset={8}
                 collisionPadding={8}
               >
-                <TriggerMenuList class="mnli" aria-label={slashListing() ? "Commands and snippets" : `${inProject() ? "Roles" : "Models"}${uxV2() ? ", projects, threads, outcomes and tasks" : " and projects"}`}>
+                <TriggerMenuList class="mnli" aria-label={t(slashListing() ? "composer.slash.list" : inProject() ? (uxV2() ? (viewRefOffered() ? "composer.picker.rolesAllViews" : "composer.picker.rolesAll") : "composer.picker.rolesList") : uxV2() ? (viewRefOffered() ? "composer.picker.modelsAllViews" : "composer.picker.modelsAll") : "composer.picker.modelsList")}>
                   {(st: { trigger: string | null; query: string; items: unknown }) => {
                     // Which list is open, for the list's name: the menu's own state, followed.
                     createEffect(
@@ -3600,7 +3748,7 @@ export function Composer(props: {
                               <SuggestionMark c={c()} project={projectId()} />
                               <span class="pkn">{c().label}</span>
                               <Show when={c().hint}>
-                                <span class="pka">{c().hint}</span>
+                                <span class="pka">{hintOf(c())}</span>
                               </Show>
                             </TriggerMenuItem>
                           )}
@@ -3611,15 +3759,18 @@ export function Composer(props: {
                   <For each={citeGroups()} keyed={(g) => g.label}>
                     {(g) => (
                       <TriggerMenuGroup class="mng">
-                        <TriggerMenuGroupLabel class="mng-lbl">{g().label}</TriggerMenuGroupLabel>
+                        <TriggerMenuGroupLabel class="mng-lbl">{citeSaid(g().label)}</TriggerMenuGroupLabel>
                         <For each={g().items} keyed={(c) => c.key}>
                           {(c, at) => (
                             <TriggerMenuItem class={citeWaits(at(), st.query) ? "mni mni-ref mni-more" : "mni mni-ref"} value={c().key} label={c().ref.title} disabled={citeWaits(at(), st.query)}>
                               <span class="mnm" aria-hidden="true">
-                                <Ic i={c().icon} class="ic s" />
+                                <RefIcon symbol={c().icon} own={c().own} />
                               </span>
                               <span class="pkn">{c().ref.title}</span>
                               <span class="pka">{c().where}</span>
+                              <Show when={c().mark}>
+                                <span class="pkm">{c().mark}</span>
+                              </Show>
                             </TriggerMenuItem>
                           )}
                         </For>
@@ -3674,12 +3825,12 @@ export function Composer(props: {
         </Show>
         <Show when={whySent() === STILL_SENDING}>
           <p class="why cmpw cmpi">
-            {whySent()}
+            {sentSaid(whySent())}
           </p>
         </Show>
         <Show when={whySent() && whySent() !== STILL_SENDING}>
           <p class="why cmpw" data-refused="">
-            {whySent()}
+            {sentSaid(whySent())}
           </p>
         </Show>
         <Show when={!voiceOn() && dictationSaid()?.owner === mic}>
@@ -3701,13 +3852,13 @@ export function Composer(props: {
                 d.cancel();
               }}
             >
-              <FileInputTrigger class="ib" aria-label="Attach" title="Upload files">
+              <FileInputTrigger class="ib" aria-label={t("composer.box.attach")} title={t("composer.box.uploadFiles")}>
                 <Ic i="i-plus" />
               </FileInputTrigger>
             </FileInput>
             {/* A finger's way to the @ list, whose key is two layers down a phone's keyboard. */}
             <Show when={uxV2() && touchOnly() && !editing()}>
-              <button type="button" class="ib comp-at" aria-label="Tag or cite" title="Tag or cite" onClick={() => (field?.focus(true), void menu.open({ trigger: "@" }))}>
+              <button type="button" class="ib comp-at" aria-label={t("composer.box.tagOrCite")} title={t("composer.box.tagOrCite")} onClick={() => (field?.focus(true), void menu.open({ trigger: "@" }))}>
                 <Ic i="i-at" />
               </button>
             </Show>
@@ -3716,6 +3867,8 @@ export function Composer(props: {
             <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
               <Picker
                 value={current()}
+                heading={props.thread && !props.running ? headedTo(props.thread) : null}
+                revert={handoffsRefused()}
                 onChange={change}
                 allowSource={sourcesOn()}
                 modelless={inProject()}
@@ -3738,8 +3891,8 @@ export function Composer(props: {
           {/* Up brought a past message back: said, with how far back it is and the key that gives the draft back. */}
           <Show when={browsingNow() && !voiceOn()}>
             <span class="comp-hst num">
-              <span>Past message</span>
-              <span class="comp-hsn">{histBack()} back</span>
+              <span>{t("composer.box.past")}</span>
+              <span class="comp-hsn">{t("composer.box.back", { n: String(histBack()) })}</span>
               <Kbd keys={["esc"]} />
             </span>
           </Show>
@@ -3761,7 +3914,7 @@ export function Composer(props: {
               phase={voicePhase()}
               // Send while it is written down, or the tick swiped up while it records: the message goes once the words
               // are written down, the composer free at once (`sendLater`). Queue where Send queues, Start on a brief.
-              sendLabel={carried() ? "Start" : queuesInstead() ? "Queue" : "Send"}
+              sendLabel={t(carried() ? "composer.box.start" : queuesInstead() ? "composer.box.queue" : "composer.box.send")}
               sendDisabled={hubUpdating() || !!editing() || !!openSecretAsk()}
               onSend={() => submit("send", () => detachDictation(mic))}
               // Felt as sent only once it is: any guard that held it back answers false.
@@ -3778,8 +3931,8 @@ export function Composer(props: {
               <button
                 type="button"
                 class="ib tn stp"
-                title="Stop"
-                aria-label={stopping() ? "Stopping" : "Stop"}
+                title={t("composer.box.stop")}
+                aria-label={t(stopping() ? "composer.box.stopping" : "composer.box.stop")}
                 disabled={stopping()}
                 aria-busy={stopping() ? "true" : undefined}
                 onPointerDown={(e) => (stopDownAt = e.timeStamp)}
@@ -3794,8 +3947,8 @@ export function Composer(props: {
               </button>
             </Show>
             <Show when={steers() && !queuesInstead() && !editing()}>
-              <button type="button" class="btn snd-w" disabled={hubUpdating()} title={`Queue for the next turn (${QUEUE_KEYS})`} aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter" onClick={() => submit("queue")}>
-                Queue
+              <button type="button" class="btn snd-w" disabled={hubUpdating()} title={t("composer.box.queueNext", { keys: QUEUE_KEYS })} aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter" onClick={() => submit("queue")}>
+                {t("composer.box.queue")}
               </button>
             </Show>
             <Show
@@ -3804,8 +3957,8 @@ export function Composer(props: {
                 <Show
                   when={!editing()}
                   fallback={
-                    <button type="submit" class="btn pri snd-sv" disabled={hubUpdating()} title="Save (Enter)">
-                      Save
+                    <button type="submit" class="btn pri snd-sv" disabled={hubUpdating()} title={t("composer.box.saveEnter")}>
+                      {t("composer.box.save")}
                     </button>
                   }
                 >
@@ -3815,29 +3968,29 @@ export function Composer(props: {
                     <Show
                       when={steers()}
                       fallback={
-                        <button type="submit" class="ib tn snd" aria-label="Send" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
+                        <button type="submit" class="ib tn snd" aria-label={t("composer.box.send")} data-tip={t("composer.box.send")} data-tip-keys={touchOnly() ? undefined : "Enter"} disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
                           <Ic i="i-up" />
                         </button>
                       }
                     >
                       {/* Into the turn that runs: said by its name, so Queue beside it is the other choice and not a riddle. */}
-                      <button type="submit" class="ib tn snd snd-w snd-st" aria-label="Steer" title="Send into this turn (Enter)" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
+                      <button type="submit" class="ib tn snd snd-w snd-st" aria-label={t("composer.box.steer")} title={t("composer.box.steerWhat")} disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
                         <Ic i="i-up" />
-                        <span class="snd-l">Steer</span>
+                        <span class="snd-l">{t("composer.box.steer")}</span>
                       </button>
                     </Show>
                   }
                 >
                   {/* A pick staged for another target: what is sent waits for its own turn there, never steered. */}
-                  <button type="submit" class="btn pri snd-q snd-w" disabled={hubUpdating()} aria-label={`Queue for ${targetLabel(staged() ?? threadTarget())}`} title={`Queue for ${targetLabel(staged() ?? threadTarget())}`}>
-                    Queue
+                  <button type="submit" class="btn pri snd-q snd-w" disabled={hubUpdating()} aria-label={t("composer.box.queueFor", { target: targetLabel(staged() ?? threadTarget()) })} title={t("composer.box.queueFor", { target: targetLabel(staged() ?? threadTarget()) })}>
+                    {t("composer.box.queue")}
                   </button>
                 </Show>
                 </Show>
               }
             >
               <button type="submit" class="btn pri snd-start" disabled={hubUpdating()}>
-                Start
+                {t("composer.box.start")}
               </button>
             </Show>
           </span>
@@ -3873,15 +4026,18 @@ export function Composer(props: {
           }}
         />
       </Show>
-      <SnippetModal
-        open={snippetsOpen() !== null}
-        scope={snippetsScope()}
-        scopeLabel={projectId() ? "Project" : "Home"}
-        draft={wordsExpanded(text())}
-        start={snippetsOpen() ?? "list"}
-        onInsert={insertSnippet}
-        onClose={() => setSnippetsOpen(null)}
-      />
+      {/* Mounted once it is asked for or in, so a composer drawn on the first screen fetches nothing for it. */}
+      <Show when={snippetsOpen() !== null || SnippetModal.here()}>
+        <SnippetModal
+          open={snippetsOpen() !== null}
+          scope={snippetsScope()}
+          scopeLabel={t(projectId() ? "composer.box.kind.project" : "composer.box.home")}
+          draft={wordsExpanded(text())}
+          start={snippetsOpen() ?? "list"}
+          onInsert={insertSnippet}
+          onClose={() => setSnippetsOpen(null)}
+        />
+      </Show>
     </div>
   );
 }

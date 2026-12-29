@@ -63,17 +63,23 @@ async function flick(f, el) {
   assert.equal(f.stuck, false, "the flick let go of the end");
 }
 
-/** Thread.tsx's Desk `onJump`, step for step (the band's flush aside); `hold`: with the fix. */
-function jump(f, hold) {
+/** Thread.tsx's Desk `onJump`, step for step (the band's flush aside), once it got there; `hold`: with the fix. */
+async function jump(f, el, hold, during = () => {}) {
   f.stuck = true;
   f.upAt = -Infinity;
   f.intent = -Infinity;
-  f.endNow();
-  if (hold) {
-    f.reopen();
-    f.opened(250);
-  }
+  f.glide({
+    now: true,
+    to: () => el.scrollHeight - el.clientHeight,
+    done: () => {
+      if (!hold) return;
+      f.reopen();
+      f.opened(250);
+    },
+  });
   f.watchEnd();
+  during();
+  while (f.gliding()) await tick();
 }
 
 test("without the hold: the flick's last step, landing after the tap, lets go of the end (the race the fix closes)", async () => {
@@ -81,7 +87,7 @@ test("without the hold: the flick's last step, landing after the tap, lets go of
   const el = scroller();
   const f = followOn(el);
   await flick(f, el);
-  jump(f, false);
+  await jump(f, el, false);
   assert.ok(gap(el) <= 1, "at the end once tapped");
   el.scrollTop -= 600;
   f.onScroll();
@@ -94,7 +100,7 @@ test("with the hold: the late step, no input of the reader's behind it, is put b
   const el = scroller();
   const f = followOn(el);
   await flick(f, el);
-  jump(f, true);
+  await jump(f, el, true);
   assert.equal(f.opening(), true, "held as a thread opening");
   el.scrollTop -= 600;
   f.onScroll();
@@ -102,12 +108,26 @@ test("with the hold: the late step, no input of the reader's behind it, is put b
   assert.ok(gap(el) <= 1, `back at the end: ${gap(el)} short`);
 });
 
+test("the late step landing while the thread still glides to its end: it goes on, and the end stays held", async () => {
+  await tick();
+  const el = scroller();
+  const f = followOn(el);
+  await flick(f, el);
+  await jump(f, el, true, () => {
+    assert.ok(f.gliding() && gap(el) > 1, "on its way");
+    el.scrollTop -= 600;
+    f.onScroll();
+    assert.equal(f.gliding(), true, "no input of the reader's behind it");
+  });
+  assert.deepEqual([f.stuck, gap(el) <= 1], [true, true]);
+});
+
 test("with the hold: the reader's own wheel up lets go at once, with no wait", async () => {
   await tick();
   const el = scroller();
   const f = followOn(el);
   await flick(f, el);
-  jump(f, true);
+  await jump(f, el, true);
   f.reader(wheel(-120));
   assert.equal(f.opening(), false, "their input ends the hold");
   el.scrollTop -= 120;
@@ -121,7 +141,7 @@ test("the hold is brief: 250ms on, a scroll up with no input behind it lets go a
   const el = scroller();
   const f = followOn(el);
   await flick(f, el);
-  jump(f, true);
+  await jump(f, el, true);
   await sleep(300);
   assert.equal(f.opening(), false);
   el.scrollTop -= 600;
@@ -132,5 +152,5 @@ test("the hold is brief: 250ms on, a scroll up with no input behind it lets go a
 test("Thread.tsx's onJump holds the end so, after reading it", () => {
   const th = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");
   const body = th.match(/\n( *)onJump=\{\(\) => \{([\s\S]*?)\n\1\}\}/)?.[2] ?? "";
-  assert.match(body, /^\s*endNow\(\);\s*\n(?:\s*\/\/.*\n)*\s*follow\.reopen\(\);\s*\n\s*follow\.opened\(250\);\s*\n\s*follow\.watchEnd\(\);/m, body);
+  assert.match(body, /^\s*glideToEnd\(\{\s*now: true,\s*(?:\/\/.*\s*)*done: \(\) => \{\s*follow\.reopen\(\);\s*follow\.opened\(250\);\s*\},\s*\}\);\s*follow\.watchEnd\(\);/m, body);
 });

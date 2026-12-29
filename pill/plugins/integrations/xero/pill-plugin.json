@@ -27,11 +27,11 @@
   "setup_url": "https://developer.xero.com/documentation/guides/remote-mcp/overview",
   "setup_note": "Create an app in Xero with Pill's redirect URI, paste its Client ID, then sign in.",
   "setup_steps": [
+    { "text": "In Xero's developer portal, create a new \"Mobile or desktop apps, or AI assistants\" app for this profile alone." },
     {
-      "text": "In Xero's developer portal, create a \"Mobile or desktop apps, or AI assistants\" app for this profile alone (\"Just my organisation\", or \"Multiple organisations\" with PKCE), with this redirect URI: http://localhost:51122/",
+      "text": "Choose \"Just my organisation\" (or \"Multiple organisations\" with PKCE), with this redirect URI:",
       "copy": "{redirect_uri}"
     },
-    { "text": "For a Read-only profile, use a new app or one never granted write access." },
     { "text": "Paste the app's Client ID below, click Continue to Xero, and pick the organisation to share." }
   ],
   "tips": [
@@ -97,13 +97,13 @@
         "code": true,
         "create_url": "https://developer.xero.com/app/manage",
         "create_label": "Create an app in Xero",
-        "create_note": "One app per profile. Choose \"Mobile or desktop apps, or AI assistants\", add http://localhost:51122/ as the redirect URI, then copy the Client ID."
+        "create_note": "One app per profile. Choose \"Mobile or desktop apps, or AI assistants\", add the redirect URI Pill shows, then copy the Client ID."
       }
     ],
     "remote_mcp_oauth": {
       "registration": "byo_client",
       "client_id": "{client_id}",
-      "redirect_uri": "http://localhost:51122/",
+      "fallback_redirect_uri": "http://localhost:51122/",
       "token_endpoint_auth_method": "none",
       "scopes": {
         "read_only": [
@@ -159,7 +159,7 @@
       "Each call runs against one organisation: call get_connected_tenants first and name the organisation before any change.",
       "create_, update_, authorise_ and void_ tools change the member's books, and Xero asks for no confirmation of its own: show the amounts, the contact and the organisation and confirm first. authorise_invoice and void_invoice change a financial record's status and follow Xero's own status rules.",
       "Xero allows 1,000 calls per organisation a day on free plans and 5,000 on paid plans: filter and page list_ calls instead of reading whole ledgers.",
-      "Pill holds create_, update_, authorise_ and void_ calls that are not drafts (and every payment, bank transaction, authorise and void) until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"xero\"`, `line_items` and `totals` with a `currency`, a manual journal's `debit`/`credit` lines balanced, plus `action`, `target` and `undo`), wait for the yes, then call once. Each yes covers one call. Reads and `status: \"DRAFT\"` need none."
+      "Pill holds create_, update_, authorise_ and void_ calls that are not drafts (and every payment, bank transaction, authorise and void) until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"xero\"`, `line_items` and `totals` with a `currency`, a manual journal's `debit`/`credit` lines balanced, plus `action`, `target` and `undo`), wait for the yes, then call once. Name in `action`, `target` or `facts` the id of every existing record the call acts on (its number or code where the call gives no id), any id, number or code given to a record it makes, and the `Name` of every contact the call gives, on any tool, since Xero changes a contact that already has it. Where a contact comes with `BankAccountDetails`, name its `ContactID` or `ContactNumber` too if the call gives one. An approval that leaves one out does not fit. Where a document's lines leave tax out (`LineAmountTypes: \"Exclusive\"`, the default on invoices, bills, credit notes, quotes and purchase orders), give each priced line its `TaxAmount` (`0` for none) or `TaxType: \"NONE\"`, or set `LineAmountTypes` to `\"Inclusive\"` or `\"NoTax\"`. Each yes covers one call. Reads and `status: \"DRAFT\"` need none, but a draft with `BankAccountDetails` does."
     ]
   },
   "permissions": {

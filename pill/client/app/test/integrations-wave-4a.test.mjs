@@ -13,10 +13,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const HOUR = 3_600_000;
 
 // ------------------------------------------------------------------ a page that is only its tree
@@ -288,7 +289,7 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const page = { setupUrl: "https://example.com", setupStepItems: [] };
   assert.equal(S.guided(page), false);
   assert.equal(S.guided({ ...page, plugin: true }), true);
-  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "microsoft-365"], "every other built-in has guidance");
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "heroku", "microsoft-365", "netlify", "railway", "sanity"], "every other built-in has guidance");
 });
 
 test("a plugin whose page is all it says gets no empty guide where its form links to that page", () => {
@@ -322,7 +323,7 @@ test("a plugin whose page is all it says gets no empty guide where its form link
 test("built-ins whose ways each say their own setup have no line over them all (#75467)", () => {
   // Read from the manifest: vdirsyncer is held back from the catalog until its hub offers it (`STAGED_BUILT_INS`).
   const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
-  for (const id of ["aws", "cloudflare", "gitlab", "microsoft-365"]) {
+  for (const id of ["aws", "cloudflare", "gitlab", "heroku", "microsoft-365", "netlify", "railway"]) {
     const e = shipped(id);
     assert.equal(e.setupNote, undefined, id);
     assert.equal(S.guided(e), false, `${id}: no Setup section on its page`);
@@ -341,6 +342,24 @@ test("built-ins whose ways each say their own setup have no line over them all (
   assert.match(key.create_note, /IAM user scoped/);
   assert.equal(key.hint, undefined);
   assert.match(waysOf(byId("gitlab"))[0].fields[0].hint, /own GitLab/);
+  // Whose access a token has is said at the token.
+  for (const [id, says] of [["netlify", /^Acts as your Netlify user/], ["railway", /^Acts as your Railway account/]]) assert.match(waysOf(shipped(id)).find((w) => w.id === "api_token").secrets[0].hint, says);
+  // These two keep their line: each way reaches different organizations, which is what the choice is about.
+  for (const [id, one] of [["flyctl", /org-scoped deploy token works in one/], ["planetscale", /service token works in one/]]) {
+    assert.match(shipped(id).setupNote, /^Browser sign-in works in all your organizations\./, id);
+    assert.match(shipped(id).setupNote, one);
+  }
+});
+
+test("Sanity says where its token is made once: beside the link, not over the form or again under the field", () => {
+  const e = byId("sanity");
+  assert.equal(e.setupNote, undefined);
+  assert.equal(S.guided(e), false, "no Setup section on its page");
+  const [token] = waysOf(e)[0].secrets;
+  assert.match(token.create_note, /under API, Tokens, choose Add API token/);
+  assert.equal(token.hint, undefined);
+  // The role to give it is said for each level, so no line has to name one.
+  assert.deepEqual(token.permissions, { read_only: ["Viewer"], standard: ["Editor"], admin: ["Editor"] });
 });
 
 test("Email's ways guide themselves, and a recommendation never stands over a guide: one panel at most (#57499)", () => {
@@ -501,7 +520,7 @@ test("a profile's Sign-in: status, the machine under it, then when it was last c
     ["Account", "octo-work"],
     ["Status", "Connected"],
     ["Machine", "Studio"],
-    ["Last checked", "4 minutes ago"],
+    ["Last checked", "4 min ago"],
     ...(C.autoReauthEligible(byId("github")) ? [["Assistant auto re-sign-in", "Off"]] : []),
   ]);
   assert.equal(s.props.action, "Test connection");
@@ -513,10 +532,20 @@ test("Machine: the hub for a hosted server, the machine for any other, and never
   assert.deepEqual(facts4(byId("notion"), conn("notion", { default_node_id: undefined }), prof("notion"), named), [["Sign-in kept on", "Home server"]], "by the name the integration's page gives it");
   assert.deepEqual(facts4(byId("notion"), conn("notion"), prof("notion"), []), [["Sign-in kept on", "This hub"]]);
   assert.deepEqual(facts4({ tier: "plugin", raw: { runtime: { mode: "remote_mcp" } } }, conn("x"), prof("x"), named), [["Sign-in kept on", "Home server"]], "a member's own hosted plugin too");
+  for (const id of ["coingecko", "kiwi"]) assert.deepEqual(facts4(byId(id), conn(id), prof(id), named), [], `${id} signs in to nothing: no sign-in is said to be kept`);
+  const mixed = { tier: "remote", auth: "providers", setup: { providers: [{ id: "open", flow: "none" }, { id: "key", flow: "api_key" }] } };
+  assert.deepEqual(facts4(mixed, conn("x"), prof("x", { provider: "open" }), named), [], "by the profile's own way");
+  assert.deepEqual(facts4(mixed, conn("x"), prof("x", { provider: "key" }), named), [["Sign-in kept on", "Home server"]]);
   assert.deepEqual(facts4(byId("docker"), conn("docker", { default_node_id: "other" }), prof("docker", { node_id: "n1" })), [["Machine", "Studio"]], "its own machine over the connection's");
   assert.deepEqual(facts4(byId("github"), conn("github", { default_node_id: undefined }), prof("github")), [["Machine", "No machine yet"]]);
   assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], false), [], "the machines have not come: nothing is said of it");
-  assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], true), [["Machine", C.GONE]]);
+  assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], true), [["Machine", C.GONE()]]);
+  // Away: when it was last seen too, from a week on by its date; no row where that is no moment.
+  const now = new Date(2026, 11, 27, 12).getTime();
+  const gone = (seen) => P.machineFacts(byId("github"), conn("github"), prof("github"), [mac({ connected: false, seen })], true, now).map((f) => [f.name, f.value]);
+  assert.deepEqual(gone(now - 5_000), [["Machine", "Studio"], ["Last seen", "Just now"]]);
+  assert.deepEqual(gone(now - 14 * 24 * HOUR), [["Machine", "Studio"], ["Last seen", "13 Dec"]]);
+  for (const seen of [undefined, 0, Number.NaN]) assert.deepEqual(gone(seen), [["Machine", "Studio"]], String(seen));
   // Every runtime a machine runs has the row, not a paired browser alone.
   for (const id of ["github", "docker", "imessage", "your-browser", "bitwarden"]) {
     set({ connections: [conn(id)], profiles: [prof(id)] });
@@ -548,7 +577,7 @@ test("Your Browser's page, Dia among its browsers: the same rows, naming the bro
   set({ ...both, machines: [mac({ connected: false, seen: Date.now() - 12 * 60_000 })] });
   const away = section(detailOf("your-browser"), "Health");
   assert.deepEqual(status(away), ["Needs attention", "Not answering"]);
-  assert.deepEqual(facts(away).slice(1, 3), [["Machine", "Studio"], ["Last seen", "12 minutes ago"]], "once, with both browsers on it");
+  assert.deepEqual(facts(away).slice(1, 3), [["Machine", "Studio"], ["Last seen", "12 min ago"]], "once, with both browsers on it");
 });
 
 test("a machine that is away: its rows, never a sentence under Status", () => {
@@ -558,7 +587,7 @@ test("a machine that is away: its rows, never a sentence under Status", () => {
     const s = section(page, name);
     assert.deepEqual(status(s), ["Needs attention", "Not answering"], name);
     assert.equal(fact(s, "Machine"), "Studio", name);
-    assert.equal(fact(s, "Last seen"), "12 minutes ago", name);
+    assert.equal(fact(s, "Last seen"), "12 min ago", name);
     const names = facts(s).map(([n]) => n);
     assert.deepEqual(names.slice(names.indexOf("Status"), names.indexOf("Status") + 4), ["Status", "Machine", "Last seen", "Last checked"], `${name}: the machine right under it`);
   }

@@ -11,4 +11,29 @@
     <!-- A widget's settings (WidgetConfigActivity). -->
     <string name="widget_config_project">Project</string>
     <string name="widget_config_done">Done</string>
+
+    <!-- What the widgets draw (`WidgetWords`): the word beside a count, a value's label, a group's head, a button. -->
+    <string name="widget_waiting">waiting</string>
+    <string name="widget_running">running</string>
+    <string name="widget_notices">Notices</string>
+    <string name="widget_queued">Queued</string>
+    <string name="widget_blocking">Blocking</string>
+    <string name="widget_non_blocking">Non-blocking</string>
+    <string name="widget_home">Home</string>
+    <string name="widget_project">Project</string>
+    <string name="widget_new_thread">New thread</string>
+    <string name="widget_new_discussion">New discussion</string>
+    <!-- A thread with no title yet. -->
+    <string name="widget_untitled_thread">New thread</string>
+    <string name="widget_dictate">Dictate</string>
+    <string name="widget_type">Type</string>
+
+    <!-- How long ago an Ask came, or how long a thread has run: `12m`. -->
+    <string name="widget_ago_now">now</string>
+    <string name="widget_ago_minutes">%1$sm</string>
+    <string name="widget_ago_hours">%1$sh</string>
+    <string name="widget_ago_days">%1$sd</string>
+    <string name="widget_ago_weeks">%1$sw</string>
+    <string name="widget_ago_months">%1$smo</string>
+    <string name="widget_ago_years">%1$sy</string>
 </resources>

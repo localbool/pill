@@ -259,7 +259,7 @@ async function wired() {
     otaRollbackToBundled: async () => (g.calls.push("reset"), { rolledBack: true }),
   };
   const [U, O, M] = await loadMany(["thread/uploadSend", "shell/mobileOta", "thread/composerModel"], {
-    "../sync": "const g = globalThis.__otaTest, status = () => ({ waiting: g.waiting }), lineTakesBytes = () => false, mayCrossRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
+    "../sync": "const g = globalThis.__otaTest, status = () => ({ waiting: g.waiting }), lineTakesBytes = () => false, mayCrossRelay = () => false, isSlowRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
     "../files/stream": "const directUpload = () => ({ origin: null, ticket: async () => null }), hubPipelinesUploads = () => false, relayFragment = () => 0;",
     "../attach/format": "const plainReason = (r, f) => (typeof r === 'string' && r ? r : f);",
     "../attach/transfer":

@@ -5,7 +5,9 @@
 //! `git.verify` from a thread sends a kept secret only for a Git account
 //! already bound to it that the thread reaches, on that account's own
 //! forge, address and login: never an unbound `git:` secret, never to an
-//! address the thread names, and refused before anything goes out.
+//! address the thread names, and refused before anything goes out. A
+//! machine a thread is told of is told without its home folder, which names
+//! its user: the member alone reads that.
 //!
 //! Run with `cargo test -p pill-hub --test walls thread_machine_reads::`.
 
@@ -116,4 +118,63 @@ async fn a_threads_machine_reads_and_git_checks_stay_within_what_it_reaches() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(reached.load(Ordering::SeqCst), 0, "nothing went out for a thread's refused check");
     listening.abort();
+}
+
+/// A machine's home folder names its user: the member reads it, on its row
+/// and in `memory.detect`, and a thread that reaches the machine is told of
+/// the machine by both and of its home by neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_home_is_the_members_to_read_and_no_threads() {
+    const HOME: &str = "/Users/ana-the-owner";
+    let scratch = Scratch::new("thread-machine-home");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": "the studio", "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let as_hub = |id: &str, command: pill_proto::Command| hub.record.apply(pill_proto::Envelope::new(id, pill_proto::Actor::Hub, command));
+    let said = pill_proto::command::NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None, home: Some(HOME.into()) };
+    as_hub("home-said", pill_proto::Command::HubNodeReported(said)).await.unwrap();
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Errands" })).unwrap();
+    create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a Home thread's errands".into(), hidden: false, scope: None });
+    let home_thread = match as_hub("home-thread", pill_proto::Command::ThreadCreate(create)).await.unwrap().output {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let mut thread = connect_thread(&hub, &ThreadId::parse(&home_thread).unwrap(), t0);
+    // Its place, by which the thread reaches it.
+    tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().any(|place| place["row"]["node"].as_str() == Some(node.as_str())).then_some(())
+        })
+    });
+
+    let row_told = |client: &mut Client, more: Value| {
+        let mut args = json!({ "collection": "nodes" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let answer = read_off(client, "record.rows", args).expect("record.rows");
+        let rows = answer["rows"].as_array().unwrap_or_else(|| panic!("no rows: {answer}")).clone();
+        rows.into_iter().find(|row| row["id"] == json!(node)).unwrap_or_else(|| panic!("the machine is not told of: {answer}"))
+    };
+    let detected = |client: &mut Client| {
+        let answer = read_off(client, "memory.detect", json!({})).expect("memory.detect");
+        assert_eq!(machines(&answer), 1, "{answer}");
+        answer["machines"][0].clone()
+    };
+    assert_eq!(row_told(&mut member, json!({ "view": "full" }))["home"], HOME);
+    assert_eq!(detected(&mut member)["home"], HOME);
+    for more in [json!({}), json!({ "view": "full" }), json!({ "id": node }), json!({ "id": node, "view": "full" }), json!({ "fields": ["id", "home"] })] {
+        let row = row_told(&mut thread, more.clone());
+        assert!(row.get("home").is_none() && !row.to_string().contains("ana-the-owner"), "{more}: {row}");
+    }
+    let machine = detected(&mut thread);
+    assert_eq!(machine["node"], json!(node), "{machine}");
+    assert!(machine.get("home").is_none() && !machine.to_string().contains("ana-the-owner"), "{machine}");
 }

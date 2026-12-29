@@ -14,9 +14,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src", rel), "utf8"), { tr: "" });
 const J = JSON.stringify;
 const live = !!process.env.CHROME;
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -95,7 +96,7 @@ test("every screen reads its own part of the address from the screen shown, neve
   assert.match(files, /const fileView = \(\) => \{\s*const sc = shownScreen\(\);/);
   assert.match(files, /note=\{\(shownScreen\(\) as \{ note\?: string \}\)\.note \?\? null\}/);
   assert.match(files, /notesOpen=\{!!\(shownScreen\(\) as \{ note\?: string \}\)\.note\}/);
-  assert.match(files, /\(\) => \(\{ up: upPlace\(\), at: shownPlace\(\) \}\),/);
+  assert.match(files, /const steps = createMemo\(\s*\(\) => \{\s*const at = shownPlace\(\);/, "what stands above is said for the folder shown");
   assert.match(files, /if \(untrack\(place\)\.screen\.kind !== "files"\) return;[\s\S]{0,500}?return closeTo\(from, gone\);\s*\}\s*replacePlace\(/, "neither the way back nor the swap once the live place has left Files");
   assert.match(files, /const now = untrack\(place\)\.screen;\s*if \(closed \|\| now\.kind !== "files"/);
   assert.match(files, /const setFileView = \(v: "expanded" \| "compare" \| null\) => \{\s*const sc = place\(\)\.screen;\s*if \(sc\.kind !== "files"\) return;/);
@@ -104,28 +105,18 @@ test("every screen reads its own part of the address from the screen shown, neve
   assert.match(body("settings/Settings.tsx", "export function SettingsPlace()"), /const path = \(\) => settingsPath\(shownScreen\(\)\);/);
   assert.match(body("settings/Settings.tsx", "export function SettingsSide()"), /settingsPath\(place\(\)\.screen\)/);
   assert.match(settings, /createEffect\(adding, \(add\) => \{\s*(?:\/\/[^\n]*\s*)*if \(!add \|\| untrack\(place\)\.screen\.kind !== "settings-page"\) return;\s*replacePlace\(settingsAt\(\)\);/);
-  // The Back of a desktop or an iPad: from the frame shown.
-  assert.match(source("shell/wideBack.ts"), /const behind = \(\): boolean => !!shownPreviousPlace\(\);[\s\S]*const somewhere = \(\): boolean => behind\(\) \|\| !!shownUpOf\(\);/);
+  // A header's trail: from the frame shown, with what that was opened under.
+  assert.match(source("shell/useTrail.ts"), /const at = createMemo\(\(\) => screenOf\(other\(\) \?\? shownPlace\(\)\)/);
+  assert.match(source("shell/useTrail.ts"), /const under = \(\) => \(other\(\) \? null : shownUnder\(\)\);/);
 });
 
-test("a Back's words, a list's Back and the Inbox's open row are read from the screen shown (#53621 M3, #54540 M2)", () => {
+test("a trail and the Inbox's open row are read from the screen shown (#53621 M3, #54540 M2)", () => {
   const label = source("shell/backLabel.ts");
-  assert.match(label, /export function backTarget\(\): Place \| null \{\s*return shownPreviousPlace\(\) \?\? shownUpOf\(\);\s*\}/);
   assert.match(label, /^import type \{ Place \} from "\.\.\/route";$/m, "nothing live read for a label");
-  assert.match(source("shell/wideBack.ts"), /export function listBack\(\): boolean \{\s*return !phone\(\) && \(sidebarOff\(\) \|\| wentOn\(\)\) && !!backTarget\(\);\s*\}/);
-  const says = (rel, ...words) => {
-    const s = source(rel);
-    for (const w of words) assert.ok(s.includes(w), `${rel}: ${w}`);
-  };
-  says("runs/Runs.tsx", "placeLabel(shownPreviousPlace() ?? listPlace(), liveNames)");
-  says("runs/RoutineList.tsx", "placeLabel(shownPreviousPlace() ?? props.home, liveNames)");
-  says("outcome/Outcome.tsx", "backLabelFor(shownPreviousPlace() ?? upPlace(), liveNames)", "backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames)");
-  says("assistant/Assistant.tsx", "backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames)");
-  says("agents/AgentDiscussions.tsx", "placeLabel(shownPreviousPlace() ?? up(), liveNames)");
-  says("wiki/Wiki.tsx", "const prev = shownPreviousPlace();", "placeLabel(shownPreviousPlace() ?? projectHome(shownPlace()), liveNames)");
-  says("files/Files.tsx", "const prev = shownPreviousPlace();");
-  says("settings/Settings.tsx", "const prev = props.routed ? shownPreviousPlace() : null;", "const backWhere = () => placeLabel(shownPreviousPlace() ?? settingsAt(), liveNames);");
-  for (const rel of ["runs/Runs.tsx", "outcome/Outcome.tsx", "assistant/Assistant.tsx", "agents/AgentDiscussions.tsx", "settings/Settings.tsx"]) assert.doesNotMatch(source(rel), /\bpreviousPlace\(\)/, `${rel}: no live entry behind`);
+  for (const rel of ["runs/Runs.tsx", "runs/RoutineList.tsx", "runs/RunLedger.tsx", "outcome/Outcome.tsx", "assistant/Assistant.tsx", "agents/AgentDiscussions.tsx", "settings/Settings.tsx"]) {
+    assert.match(source(rel), /<ScreenTrail\b/, `${rel}: its trail`);
+    assert.doesNotMatch(source(rel), /\bpreviousPlace\(\)/, `${rel}: no live entry behind`);
+  }
   // What moves still reads the live one: a file closed to its folder, the contact's page a wiki was opened from.
   assert.match(source("files/Files.tsx"), /const back = previousPlace\(\);/);
   assert.match(source("wiki/Wiki.tsx"), /const p = previousPlace\(\);/);
@@ -140,8 +131,7 @@ test("the phone's Lineage steps back for a row only while the address is still i
 
 test("a thread's run and lineage are read from the screen shown; what its pane writes checks the live address", () => {
   const th = source("thread/Thread.tsx");
-  assert.match(th, /const ownScreen = \(\) => \{\s*const s = shownScreen\(\);\s*return s\.kind === "thread" && s\.id === props\.thread && s\.run === props\.address \? s : null;/);
-  assert.match(th, /return s \? \{ project: shownPlace\(\)\.project, lineage: !!s\.lineage, run: parentRun\(\), name: parentName\(\) \} : null;/);
+  assert.match(th, /return \{ project: shownPlace\(\)\.project, run, task: at\.run\.task \|\| "Sub-agent", up: /, "what stands above a run is said for the screen shown");
   assert.match(th, /const here = \(\) => \{\s*const s = shownScreen\(\);\s*return s\.kind === "thread" && s\.id === props\.id \? s : null;\s*\};/);
   assert.match(th, /const addressed = \(\) => \{\s*const s = place\(\)\.screen;\s*return s\.kind === "thread" && s\.id === props\.id;\s*\};/);
   // Its two writes over the address (the panel closed by hand, a run the thread does not hold): never over a move.
@@ -153,7 +143,7 @@ test("a thread's run and lineage are read from the screen shown; what its pane w
 test("a Deliverable's page says what is above it for the screen shown, never for the thread being moved to", () => {
   const page = source("deliverables/DeliverablePage.tsx");
   assert.match(page, /return t \? \{ project: shownPlace\(\)\.project, screen: \{ kind: "thread", id: t \} \} : parentOf\(shownPlace\(\)\);/);
-  assert.match(page, /\(\) => \(\{ up: up\(\), at: shownPlace\(\) \}\),/);
+  assert.match(page, /\(\) => \(\{ thread: pop \? null : thread\(\), at: shownPlace\(\) \}\),/);
 });
 
 test("a View's route.set writes the address only while it is still the View's own", () => {
@@ -329,14 +319,14 @@ test("the Assistant's tab stays while a thread not held yet loads", skip, async 
   });
 });
 
-test("a list's desktop Back never flashes on while a thread not held yet loads (wideBack)", skip, async (t) => {
+test("a list's trail never flashes on while a thread not held yet loads", skip, async (t) => {
   await withApp(t, async (app, pid) => {
-    // Picked in the sidebar from the project's own page: no Back beside the sidebar. A thread after it is another kind
-    // of screen: read from the live place, the list still drawn once showed its Back until the thread came.
+    // Picked in the sidebar from the project's own page: no trail beside the sidebar. A thread after it is another kind
+    // of screen: read from the live place, the list still drawn would show the thread's until it came.
     await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "none" } })`);
     await new Promise((r) => setTimeout(r, 300));
-    const read = `(() => { const r = document.querySelector('.main.s10e.ocl'); if (!r) return "none"; return r.querySelector('.omh .bk') ? "back" : "no-back"; })()`;
-    await heldAsItWas(app, { to: { project: pid, screen: { kind: "outcome", id: "other" } }, read, ok: `((v) => v === "no-back")`, project: pid });
+    const read = `(() => { const r = document.querySelector('.main.s10e.ocl'); if (!r) return "none"; return r.querySelector('nav.u-cr') ? "trail" : "none-drawn"; })()`;
+    await heldAsItWas(app, { to: { project: pid, screen: { kind: "outcome", id: "other" } }, read, ok: `((v) => v === "none-drawn")`, project: pid });
   });
 });
 
@@ -548,32 +538,31 @@ test("the phone's Lineage goes with the move to another thread not held yet: no 
   );
 });
 
-const label = (kind, root, sel = `button[aria-label^="Back to"]`) => `(() => { if (__pillShown.shownPlace().screen.kind !== ${J(kind)}) return "none"; const r = document.querySelector(${J(root)}); return r?.querySelector(${J(sel)})?.getAttribute("aria-label") ?? "-"; })()`;
+const label = (kind, root) => `(() => { if (__pillShown.shownPlace().screen.kind !== ${J(kind)}) return "none"; const r = document.querySelector(${J(root)}); return [...(r?.querySelectorAll("nav.u-cr .u-cr-l") ?? [])].map((e) => e.textContent).join(" > ") || "-"; })()`;
 
-test("with the sidebar folded, a list's Back neither flashes on nor changes its words while a thread not held yet loads (listBack)", skip, async (t) => {
+test("with the sidebar folded, a list's trail neither flashes on nor changes its words while a thread not held yet loads", skip, async (t) => {
   await withApp(t, async (app, pid) => {
     await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), sessionStorage.removeItem("pill.nav.stack.v1"), location.hash = "#/", window.__before = true, setTimeout(() => location.reload(), 0), true)`);
     await app.until(`!window.__before && typeof __pill !== 'undefined' && typeof __pillShown !== 'undefined' && !!document.querySelector('.app.sb-off')`, 30_000);
-    // Home's All views as the first screen of the session: nowhere to go back to, so no Back.
-    await app.run(`__pill.go({ project: null, screen: { kind: "views" } }, { replace: true })`);
-    await app.until(`!!document.querySelector('.main.vw-host .vw-index') && __pillRoute.previousPlace() === null`, 15_000);
-    await heldAsItWas(app, { to: { project: null, screen: { kind: "views" } }, read: label("views", ".main.vw-host", ".u-bar-back"), ok: `((v) => v === "-")`, project: pid });
-    // Agent Activity opened from the Queue: its Back says so until the thread is drawn.
+    const name = rows(app.hub, "project").find((p) => p.id === pid).name;
+    // Usage is a root of its own: no trail, the sidebar folded or not.
+    await heldAsItWas(app, { to: { project: null, screen: { kind: "usage" } }, read: label("usage", ".main.uu-host"), ok: `((v) => v === "-")`, project: pid });
+    // Agent Activity, opened from the Queue: its project's list stands above it, whatever it was opened from.
     await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "queue" } })`);
-    await heldAsItWas(app, { to: { project: pid, screen: { kind: "agent-discussions" } }, read: label("agent-discussions", ".main.ags", ".u-bar-back"), ok: `((v) => v === "Back to Queue")`, project: pid });
+    await heldAsItWas(app, { to: { project: pid, screen: { kind: "agent-discussions" } }, read: label("agent-discussions", ".main.ags"), ok: `((v) => v === ${J(name)})`, project: pid });
   });
 });
 
-for (const phone of [false, true]) test(`a Back keeps its words while a thread not held yet loads: a routine, an outcome's list and task, a wiki doc${phone ? ", Settings, the Assistant, Files (a phone)" : " (a desktop, its sidebar folded)"}`, skip, async (t) => {
+for (const phone of [false, true]) test(`a trail keeps its words while a thread not held yet loads: a routine, an outcome's list and task, a wiki doc${phone ? ", Settings, the Assistant, Files (a phone)" : " (a desktop, its sidebar folded)"}`, skip, async (t) => {
   await withApp(t,
     async (app, pid) => {
       if (!phone) {
         await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), window.__before = true, setTimeout(() => location.reload(), 0), true)`);
         await app.until(`!window.__before && typeof __pill !== 'undefined' && typeof __pillShown !== 'undefined' && !!document.querySelector('.app.sb-off')`, 30_000);
       }
-      const filed = cmd(app.hub, "item.file", { project: pid, title: "Keep Back's words", closes_on: { kind: "manual" } });
-      const item = filed?.result?.output?.item ?? rows(app.hub, "item").find((i) => i.title === "Keep Back's words")?.id;
-      cmd(app.hub, "wiki.write", { project: pid, slug: "back-doc", title: "Back doc", summary: "Its Back", body: "# Back doc\n\nIts Back.\n", expected_version: 0, change_summary: "New doc" });
+      const filed = cmd(app.hub, "item.file", { project: pid, title: "Keep its words", closes_on: { kind: "manual" } });
+      const item = filed?.result?.output?.item ?? rows(app.hub, "item").find((i) => i.title === "Keep its words")?.id;
+      cmd(app.hub, "wiki.write", { project: pid, slug: "back-doc", title: "Trail doc", summary: "Its trail", body: "# Trail doc\n\nIts trail.\n", expected_version: 0, change_summary: "New doc" });
       const routine = rows(app.hub, "routine").find((r) => r.scope?.project === pid)?.id;
       const contact = rows(app.hub, "contact").find((c) => c.access?.tier && c.access.tier !== "owner" && c.access.tier !== "blocked")?.id;
       const node = rows(app.hub, "node")[0]?.id;
@@ -583,12 +572,11 @@ for (const phone of [false, true]) test(`a Back keeps its words while a thread n
         [pid, { kind: "outcome", id: "other" }, ".main.s10e"],
         [pid, { kind: "outcome", id: "other", item }, ".main.s10e"],
         [pid, { kind: "wiki", slug: "back-doc" }, ".main.wk"],
-        // These three draw a Back of their own on a phone alone.
+        // These three have their list beside them off a phone, or a path of their own.
         ...(phone
           ? [
               [null, { kind: "settings-page", area: "notifications" }, ".main.us-main"],
               [null, { kind: "assistant", tab: "approved", sel: contact }, ".main.asx"],
-              // A folder: a machine's top level is a root of its own, with no Back.
               [null, { kind: "files", node, path: "/srv/app" }, ".main.fx"],
             ]
           : []),
@@ -596,10 +584,10 @@ for (const phone of [false, true]) test(`a Back keeps its words while a thread n
       // Each screen on its own, so one that moves never hides another.
       const moved = [];
       for (const [project, screen, root] of screens) {
-        // Each opened from the Queue, which its Back names.
+        // Each opened from the Queue, which is above none of them.
         await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "queue" } })`);
         await app.until(`__pillShown.shownPlace().screen.kind === "queue"`, 10_000);
-        await heldAsItWas(app, { to: { project, screen }, read: label(screen.kind, root), ok: `((v) => v === "Back to Queue")`, project: pid, gone: phone }).catch((e) => moved.push(`${screen.kind}${screen.item ? " task" : ""}: ${e.message}`));
+        await heldAsItWas(app, { to: { project, screen }, read: label(screen.kind, root), ok: `((v) => v !== "-" && v !== "none" && !/Queue|Thread/.test(v))`, project: pid, gone: phone }).catch((e) => moved.push(`${screen.kind}${screen.item ? " task" : ""}: ${e.message}`));
       }
       assert.deepEqual(moved, []);
     },
@@ -667,9 +655,6 @@ test("an ask or a notice beside the Inbox's list keeps its place and its row's m
 test("an ask beside the list, two Settings pages, then Settings closed: the ask is made once, beside the list at once (#54540 M1)", skip, async (t) => {
   await withApp(t,
     async (app) => {
-      // One Back at a time: Settings' own list draws the one that closes it only while the sidebar header's is off
-      // screen (`headerBackShown`). Put off screen here, so the close is pressed as drawn, whatever width hides it.
-      await app.run(`(document.head.append(Object.assign(document.createElement("style"), { textContent: "header.sh > .sh-back { display: none !important }" })), true)`);
       const s = await askBeside(app);
       await app.run(`document.querySelector('.main.akn li[data-ask-id="${s.ask}"] > .ar').click()`);
       const beside = `list/${s.ask}/${s.ask}`;
@@ -678,8 +663,6 @@ test("an ask beside the list, two Settings pages, then Settings closed: the ask 
         await app.run(`__pill.go(${J({ project: null, screen: { kind: "settings-page", area } })})`);
         await app.until(`location.hash.includes(${J(area)}) && !!document.querySelector('.main.us-main') && !document.querySelector('.main.akv')`, 15_000);
       }
-      const close = `document.querySelector('.us-side .us-side-name button.u-ib')`;
-      await app.until(`${close}?.getAttribute("aria-label") === "Back to Book the van"`, 10_000);
       await new Promise((r) => setTimeout(r, 400));
       // Every ask and list made from here on, and every state the pane is left in by a change of the page.
       await app.run(`(() => {
@@ -694,7 +677,8 @@ test("an ask beside the list, two Settings pages, then Settings closed: the ask 
         new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true });
         return true;
       })()`);
-      await app.run(`${close}.click()`);
+      // Both pages stepped over at once, as the browser's own history menu does.
+      await app.run(`(history.go(-2), true)`);
       await app.until(`${BESIDE} === ${J(beside)}`, 10_000);
       await new Promise((r) => setTimeout(r, 800));
       const made = await app.run(`__made`);

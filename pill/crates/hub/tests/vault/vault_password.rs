@@ -10,6 +10,8 @@
 //!
 //! Run with `cargo test -p pill-hub --test vault vault_password::`.
 
+mod anywhere;
+
 use crate::common;
 
 use std::sync::Arc;
@@ -44,14 +46,19 @@ struct Hubbed {
 }
 
 async fn start_hub_with(name: &str, offered: bool) -> Hubbed {
+    // Every hub offers it unless told to leave it out.
+    start_hub_saying(name, (!offered).then_some("-vault_password")).await
+}
+
+/// A hub on Stable, its features what `features` makes of them.
+async fn start_hub_saying(name: &str, features: Option<&str>) -> Hubbed {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
-    // Every hub offers it unless told to leave it out.
-    config.features_override = (!offered).then(|| "-vault_password".to_owned());
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
     Hubbed { hub, config, owner, clock, data, _scratch: scratch }
@@ -208,12 +215,17 @@ async fn machine(h: &Hubbed) -> StandIn {
 
 /// A machine of the owner's, connected (again), whose node says just these.
 async fn machine_saying(h: &Hubbed, id: &str, features: &[&str]) -> StandIn {
+    machine_running(h, id, features, &[]).await
+}
+
+/// [`machine_saying`], its node running `jobs` still.
+async fn machine_running(h: &Hubbed, id: &str, features: &[&str], jobs: &[pill_proto::JobId]) -> StandIn {
     let mut member = h.client();
     if member.get("row", json!({ "kind": "node", "id": id }))["row"].is_null() {
         member.done("node.pair", json!({ "id": id, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
     }
     let address = format!("ws://{}", h.hub.node_address());
-    let node = match StandIn::hello_full(&address, id, &format!("key-of-{id}"), None, false, features).await {
+    let node = match StandIn::hello_running(&address, id, &format!("key-of-{id}"), features, jobs).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
@@ -1995,8 +2007,17 @@ fn code_asked(h: &Hubbed, thread: &str, name: &str, ask: &str) -> tokio::task::J
 
 /// The machine's answer to the one live fetch it is asked for.
 async fn fetched_live(mac: &mut StandIn, item: ExternalItem) {
+    let id = fetch_asked(mac).await;
+    fetch_answered(mac, id, item).await;
+}
+
+/// The one live fetch the machine is asked for, not yet answered.
+async fn fetch_asked(mac: &mut StandIn) -> String {
+    mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await
+}
+
+async fn fetch_answered(mac: &mut StandIn, id: String, item: ExternalItem) {
     use pill_proto::wire::VaultSyncJitFetched;
-    let id = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
     mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id, ok: true, item: Some(item), error: None, detail: None })).await;
 }
 
@@ -2231,6 +2252,40 @@ async fn a_locked_logins_change_keeps_its_notes_and_totp_key() {
     h.unlock(&ask, "u").await;
     given_a_code(code_asked(&h, &thread, "BANK", &ask).await.unwrap().expect("its TOTP key is kept"));
     h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("BANK").unwrap().0).unwrap();
+    assert_eq!((kept["password"].as_str(), kept["totp_uri"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some(totp.as_str()), Some("PIN hint: the old house")));
+    h.hub.stop().await;
+}
+
+/// A login written over while what is noted of it cannot be read is
+/// refused as failed, never taken for one with nothing to carry over: its
+/// value, notes and TOTP key stay as they were, and the same save sent
+/// again once it reads keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_whose_kind_cannot_be_read_is_never_written_over() {
+    let h = start_hub("vp-save-unread").await;
+    let totp = format!("otpauth://totp/Bank:me?secret={SEED}&issuer=Bank");
+    let save = |password: &str, extra: Value| {
+        let mut value = json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": value.to_string(), "replace": true })
+    };
+    h.send("secret.save", save("first-0123", json!({ "totp_uri": totp, "notes": "PIN hint: the old house" }))).await.expect("kept");
+    let first = h.hub.keys.test_secret("BANK").unwrap();
+
+    // Its value still reads; what is noted of it does not.
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let noted: String = db.query_row("SELECT meta_json FROM secret_meta WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = x'00' WHERE name = 'BANK'", []).unwrap(), 1);
+    let second = save("second-0123", json!({ "totp_uri": "", "notes": "" }));
+    let refused = h.send("secret.save", second.clone()).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("keys.db")), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), first, "nothing was written, its version included");
+
+    // Read again, the same save is taken, with what it was never shown.
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]).unwrap(), 1);
+    h.output("secret.save", second).await;
     let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("BANK").unwrap().0).unwrap();
     assert_eq!((kept["password"].as_str(), kept["totp_uri"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some(totp.as_str()), Some("PIN hint: the old house")));
     h.hub.stop().await;

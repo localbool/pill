@@ -6,10 +6,13 @@
 
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { announce } from "../shell/Announcer";
 import { paint, rangesIn, revealRange, unpaint } from "../thread/search/highlight";
 import { findKeyLabel, formatFindCount, isPlatformFindKey, ownsFindKey, stepFindIndex } from "../kit/findInDoc";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /** The most matches painted at once: past it the rest are still stepped onto one by one. */
 const PAINT_MOST = 2000;
@@ -91,7 +94,7 @@ export function useWikiFind(host: WikiFindHost): WikiFind {
     paint(key, all.slice(0, PAINT_MOST), cur);
     if (!reveal) return;
     // A step said aloud through the app's one announcer: "Match 3 of 18".
-    announce(all.length ? `Match ${i + 1} of ${all.length}` : "No matches");
+    announce(all.length ? t("wiki.find.match", { i: i + 1, n: all.length }) : t("wiki.find.none"));
     const pane = host.pane();
     if (cur && pane) revealRange(cur, pane, clearTop(), CLEAR);
   };
@@ -203,12 +206,12 @@ export function useWikiFind(host: WikiFindHost): WikiFind {
 
 /** The bar's search icon: a finger's way in, and the mouse's, where ⌘F is not pressed. */
 export function WikiFindOpen(props: { find: WikiFind }): JSX.Element {
-  const label = () => `Find in doc (${findKeyLabel()})`;
+  const label = () => t("wiki.find.inDocKey", { key: findKeyLabel() });
   return (
     <button
       type="button"
       class="wk-ib wk-find-open"
-      aria-label="Find in doc"
+      aria-label={t("wiki.find.inDoc")}
       title={label()}
       aria-pressed={props.find.open() ? "true" : "false"}
       onClick={() => (props.find.open() ? props.find.close() : props.find.show())}
@@ -247,7 +250,7 @@ export function WikiFindBar(props: { find: WikiFind }): JSX.Element {
   // On the whole bar: Escape closes from any of its controls; Enter steps only from the field (on Previous, Next or ✕
   // it is the button's own click, never a second step).
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       if (e.target !== field) return;
       e.preventDefault();
@@ -261,7 +264,7 @@ export function WikiFindBar(props: { find: WikiFind }): JSX.Element {
   return (
     <div class="wk-find-dock" data-find-skip="">
       <div class="wk-find-float">
-        <div class="wk-find u-on-float" role="search" aria-label="Find in doc" ref={(el) => (bar = el)} onKeyDown={onKey}>
+        <div class="wk-find u-on-float" role="search" aria-label={t("wiki.find.inDoc")} ref={(el) => (bar = el)} onKeyDown={onKey}>
           <Ic i="i-search" class="ic wk-find-ic" />
           <input
             ref={(el) => {
@@ -271,8 +274,8 @@ export function WikiFindBar(props: { find: WikiFind }): JSX.Element {
             class="wk-find-in"
             type="search"
             enterkeyhint="search"
-            aria-label="Find in doc"
-            placeholder="Find"
+            aria-label={t("wiki.find.inDoc")}
+            placeholder={t("wiki.find.name")}
             autocomplete="off"
             autocorrect="off"
             spellcheck="false"
@@ -284,13 +287,13 @@ export function WikiFindBar(props: { find: WikiFind }): JSX.Element {
           <span class="wk-find-n num">
             {f.count()}
           </span>
-          <button type="button" class="u-ib wk-find-b" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!f.total()} onClick={() => f.step(-1)}>
+          <button type="button" class="u-ib wk-find-b" aria-label={t("wiki.find.previous")} title={t("wiki.find.previousKey")} disabled={!f.total()} onClick={() => f.step(-1)}>
             <Ic i="i-upc" class="ic" />
           </button>
-          <button type="button" class="u-ib wk-find-b" aria-label="Next match" title="Next match (Enter)" disabled={!f.total()} onClick={() => f.step(1)}>
+          <button type="button" class="u-ib wk-find-b" aria-label={t("wiki.find.next")} title={t("wiki.find.nextKey")} disabled={!f.total()} onClick={() => f.step(1)}>
             <Ic i="i-down" class="ic" />
           </button>
-          <button type="button" class="u-ib wk-find-b" aria-label="Close find" title="Close (Esc)" onClick={() => f.close()}>
+          <button type="button" class="u-ib wk-find-b" aria-label={t("wiki.find.close")} title={t("wiki.find.closeKey")} onClick={() => f.close()}>
             <Ic i="i-x" class="ic" />
           </button>
         </div>

@@ -132,6 +132,9 @@ test("the agent board: tree, threads, handles, card, filters, layouts, live fram
     await app.until(`(() => { const a = document.querySelector('.s10m .ab-log a.ab-who'); if (!a) return false; a.click(); return true; })()`);
     const handle = await app.until(`document.querySelector('.ab-card[data-open] .ab-chd')?.textContent`);
     assert.match(handle, /^[a-z0-9]+-[0-9a-z]{2,}$/);
+    // Its harness by its name, not as the record keeps it.
+    const on = await app.until(`[...document.querySelectorAll('.ab-card[data-open] .ab-kv dt')].find((d) => d.textContent === 'Harness')?.nextElementSibling.textContent`);
+    assert.ok(["Claude", "ChatGPT", "Antigravity", "OpenCode", "Pi", "Muse"].includes(on), on);
     const acts = await app.run(text(".ab-card[data-open] .ab-acts > *"));
     assert.deepEqual(acts, ["Open thread", `Only ${handle}`]);
     assert.match(await app.run(`document.querySelector('.ab-card[data-open] .ab-acts a').getAttribute('href')`), /\/t\/thr_/);
@@ -512,7 +515,7 @@ test("the agent board on a phone: IRC lines, the tree as a sheet, nothing wider 
       const short = await app.run(`[...document.querySelectorAll('.s10m :is(.ab-bar button, .ab-li, .ab-search input, .ab-pick)')].filter(e => e.getClientRects().length).map(e => [e.className, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44)`);
       assert.deepEqual(short, [], `${mode}: ${JSON.stringify(short)}`);
     }
-    assert.ok(await app.run(`!!document.querySelector('.s10m .ab-bar .ab-ib[aria-label^="Back to"]')`));
+    assert.ok(await app.run(`!!document.querySelector('.s10m .ab-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`));
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.s10m :is(textarea, [contenteditable=true]):not([aria-hidden=true])')].map(e => e.outerHTML.slice(0, 200))`), []);
     assert.ok(!(await app.run(`document.body.innerText.includes('\\u00b7')`)), "no middle dot");
   } finally {

@@ -15,6 +15,9 @@ import { moveView, slugIn } from "./commands";
 import { the } from "../sync";
 import { useViews, viewPlace } from "./data";
 import { isPin, isWikiPin, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import "../i18n/catalogs/en/viewRows";
+import { t as tr } from "../i18n/t";
 
 /** Its slug once moved: as the hub answered, else as the device has it now, else as it was. */
 export function movedSlug(view: Pick<ViewRow, "id" | "slug">, output: unknown): string {
@@ -52,11 +55,11 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
     },
   );
   const targets = createMemo(() => [
-    { id: null as string | null, name: "Home", icon: undefined as unknown },
+    { id: null as string | null, name: tr("viewRows.home"), icon: undefined as unknown },
     ...m
       .projects()
       .filter((p) => str(p.state) !== "archived")
-      .map((p) => ({ id: str(p.id) as string | null, name: str(p.name) || "Untitled project", icon: p.icon as unknown })),
+      .map((p) => ({ id: str(p.id) as string | null, name: str(p.name) || tr("views.move.untitledProject"), icon: p.icon as unknown })),
   ]);
   const found = createMemo(() => targets().filter((t) => t.name.toLowerCase().includes(typed().trim().toLowerCase())));
   const move = async (to: string | null, name: string) => {
@@ -65,7 +68,7 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
     const view = props.view;
     if (to === here()) return props.onClose();
     // A pinned Wiki doc stays on its own project's sidebar (the hub refuses a move): nothing is sent.
-    if (isWikiPin(view)) return void setWhy("A wiki doc stays pinned on its own project's sidebar.");
+    if (isWikiPin(view)) return void setWhy(tr("views.move.aWikiDocStaysPinnedOn"));
     setWhy("");
     // A View keeps its address where it goes: moved at once (OPT-1), drawn on its new sidebar before the hub answers,
     // and followed there now. A refusal turns the toast to a fault, in plain words, as it goes back, and a screen that
@@ -77,7 +80,7 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
       const dest = viewPlace({ project: to, slug: view.slug });
       const sent = moveView(view.id, to);
       props.onClose();
-      const id = toast(`Moved to ${name}`);
+      const id = toast(tr("views.move.movedToName", { name }));
       if (props.follow) go(dest, { replace: true });
       void sent.then((d) => {
         if (d.ok) return;
@@ -90,22 +93,22 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
     const done = await moveView(view.id, to);
     setBusy(null);
     if (!done.ok) return void setWhy(done.why);
-    toast(`Moved to ${name}`);
+    toast(tr("views.move.movedToName", { name }));
     props.onClose();
     if (props.follow) go(viewPlace({ project: to, slug: movedSlug(view, done.output) }), { replace: true });
   };
   return (
-    <Sheet open={props.open} title="Move to" onClose={props.onClose} class="vw-sheet vw-move">
+    <Sheet open={props.open} title={tr("views.move.moveTo")} onClose={props.onClose} class="vw-sheet vw-move">
       <Show when={why()}>
         <p class="vw-why" role="alert">
           {why()}
         </p>
       </Show>
       <Show when={targets().length - 1 > FIND_PAST}>
-        <Search class="vw-move-find" value={typed()} onInput={setTyped} label="Find a project" controls="vw-move-to" />
+        <Search class="vw-move-find" value={typed()} onInput={setTyped} label={tr("views.move.findAProject")} controls="vw-move-to" />
       </Show>
-      <ul class="u-list vw-ledger" id="vw-move-to" aria-label="Sidebars">
-        <For each={found()} fallback={<li class="vw-lrow vw-quiet">No projects found</li>}>
+      <ul class="u-list vw-ledger" id="vw-move-to" aria-label={tr("views.move.sidebars")}>
+        <For each={found()} fallback={<li class="vw-lrow vw-quiet">{tr("views.move.noProjectsFound")}</li>}>
           {(t) => (
             <li>
               <button type="button" class="vw-lrow vw-pick" aria-current={t.id === here() ? "true" : undefined} disabled={busy() !== null} aria-busy={busy() === (t.id ?? "home") ? "true" : undefined} onClick={() => void move(t.id, t.name)}>
@@ -117,7 +120,7 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
                 </span>
                 <Show when={t.id === here()}>
                   <span class="vw-le">
-                    <span class="vw-tag">Here now</span>
+                    <span class="vw-tag">{tr("views.move.hereNow")}</span>
                   </span>
                 </Show>
               </button>

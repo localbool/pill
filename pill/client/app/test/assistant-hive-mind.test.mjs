@@ -14,9 +14,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const asId = (prefix, n) => `${prefix}_01JDAS${String(n).padStart(20, "0")}`;
@@ -42,25 +43,25 @@ test("presets: Read only shares no hive mind, Trusted the Trusted circle, neithe
   assert.equal(L.capsOf("owner").hive_mind, "trusted_circle");
   assert.equal(L.capsOf("blocked").hive_mind, "off");
   assert.equal(L.capsOf("blocked").private_from_contacts, false);
-  assert.deepEqual(L.HIVE_MIND_OPTIONS, [
+  assert.deepEqual(L.HIVE_MIND_OPTIONS(), [
     ["off", "Off"],
     ["with_owner", "With you"],
     ["trusted_circle", "Trusted circle"],
   ]);
-  assert.deepEqual(L.WIKI_MODE_OPTIONS, [
+  assert.deepEqual(L.WIKI_MODE_OPTIONS(), [
     ["off", "Off"],
     ["own", "Own wiki"],
     ["all_read_own_write", "Read trusted, edit own"],
     ["all_read_write", "Read & edit trusted"],
   ]);
-  const keys = L.CAPS_META.map((m) => m.key);
+  const keys = L.CAPS_META().map((m) => m.key);
   assert.deepEqual(keys.slice(-3), ["wiki", "hive_mind", "private_from_contacts"], "Fine-tune keeps the comparison's order, privacy last");
-  assert.equal(L.CAPS_META.find((m) => m.key === "hive_mind").name, "Hive mind");
-  assert.equal(L.CAPS_META.find((m) => m.key === "private_from_contacts").name, "Keep private from other contacts");
+  assert.equal(L.CAPS_META().find((m) => m.key === "hive_mind").name, "Hive mind");
+  assert.equal(L.CAPS_META().find((m) => m.key === "private_from_contacts").name, "Keep private from other contacts");
   // What Keep private says: outbound alone (S1 Review M6), and what they still see while the hive mind shares.
-  assert.equal(L.CAPS_META.find((m) => m.key === "private_from_contacts").sub, "Chats, memory, wiki and notes stay between you and them");
-  assert.equal(L.PRIVATE_STILL_SEES, "They still see what is shared with them");
-  for (const w of [...L.HIVE_MIND_OPTIONS.map(([, x]) => x), ...L.WIKI_MODE_OPTIONS.map(([, x]) => x), ...L.CAPS_META.flatMap((m) => [m.name, m.sub ?? ""]), L.PRIVATE_STILL_SEES]) assert.deepEqual(L.hygiene(w), [], w);
+  assert.equal(L.CAPS_META().find((m) => m.key === "private_from_contacts").sub, "Chats, memory, wiki and notes stay between you and them");
+  assert.equal(L.PRIVATE_STILL_SEES(), "They still see what is shared with them");
+  for (const w of [...L.HIVE_MIND_OPTIONS().map(([, x]) => x), ...L.WIKI_MODE_OPTIONS().map(([, x]) => x), ...L.CAPS_META().flatMap((m) => [m.name, m.sub ?? ""]), L.PRIVATE_STILL_SEES()]) assert.deepEqual(L.hygiene(w), [], w);
 });
 
 test("a row's capabilities: a hive mind kept before it is Off, an unknown one too; privacy only when said", () => {
@@ -417,8 +418,8 @@ test("m5: a preset picked for someone kept private says what became of it", () =
   assert.equal(L.privacyNote("custom", true), undefined);
   for (const t of ["trusted", "read_only"]) assert.deepEqual(L.hygiene(L.privacyNote(t, true)), []);
   // Read before the change is sent, and said with its Undo, on a contact's page and on a pre-approval's.
-  assert.match(source("assistant/Approved.tsx"), /\[nameOf\(props\.c\), caps\(\)\.private_from_contacts\];\s*const out = await act\("assistant\.contact\.set_tier"[\s\S]*?say\(`\$\{name\} set to \$\{TIER_NAME\[t\]\}`, auditOf\(out\), privacyNote\(t, wasPrivate\)\);/);
-  assert.match(source("assistant/Requests.tsx"), /\[named\(\), caps\(\)\.private_from_contacts\];\s*const out = await act\("assistant\.contact\.update_preapproval"[\s\S]*?const note = privacyNote\(t, wasPrivate\);\s*if \(out\.ok && note\) say\(/);
+  assert.match(source("assistant/Approved.tsx"), /\[nameOf\(props\.c\), caps\(\)\.private_from_contacts\];\s*const out = await act\("assistant\.contact\.set_tier"[\s\S]*?say\(`\$\{name\} set to \$\{TIER_NAME\[x\]\}`, auditOf\(out\), privacyNote\(x, wasPrivate\)\);/);
+  assert.match(source("assistant/Requests.tsx"), /\[named\(\), caps\(\)\.private_from_contacts\];\s*const out = await act\("assistant\.contact\.update_preapproval"[\s\S]*?const note = privacyNote\(x, wasPrivate\);\s*if \(out\.ok && note\) say\(/);
 });
 
 test("m3: badges are flat fills, never outlines", () => {
@@ -432,7 +433,7 @@ test("m3: badges are flat fills, never outlines", () => {
 test("the comparison: a Hive mind row, and the tightened Contact wiki words", async () => {
   const W = await words();
   assert.deepEqual(
-    W.CMP_ROWS.map((r) => r.name),
+    W.CMP_ROWS().map((r) => r.name),
     ["Auto-reply", "Public lookups", "Memory", "Run tools and tasks", "Agent-to-agent communication", "Contact wiki", "Hive mind"],
   );
   assert.equal(W.cmpCell("hive_mind", L.PRESETS.read_only.hive_mind).text, "Off");
@@ -441,12 +442,12 @@ test("the comparison: a Hive mind row, and the tightened Contact wiki words", as
   assert.equal(W.cmpCell("wiki", L.PRESETS.read_only.wiki).text, "Own wiki");
   assert.equal(W.cmpCell("wiki", L.PRESETS.trusted.wiki).text, "Trusted wikis, edit own");
   // The quiet cells are those that say no.
-  assert.deepEqual(W.CMP_ROWS.filter((r) => W.cmpNone(W.cmpCell(r.key, L.PRESETS.read_only[r.key]))).map((r) => r.key), ["memory", "run_tools", "a2a_enabled", "hive_mind"]);
-  assert.deepEqual(W.CMP_ROWS.filter((r) => W.cmpNone(W.cmpCell(r.key, L.PRESETS.trusted[r.key]))), []);
+  assert.deepEqual(W.CMP_ROWS().filter((r) => W.cmpNone(W.cmpCell(r.key, L.PRESETS.read_only[r.key]))).map((r) => r.key), ["memory", "run_tools", "a2a_enabled", "hive_mind"]);
+  assert.deepEqual(W.CMP_ROWS().filter((r) => W.cmpNone(W.cmpCell(r.key, L.PRESETS.trusted[r.key]))), []);
   // Fine-tune's words for each hive mind are the comparison's.
-  for (const [mode, w] of L.HIVE_MIND_OPTIONS) assert.equal(W.cmpCell("hive_mind", mode).text, w, mode);
+  for (const [mode, w] of L.HIVE_MIND_OPTIONS()) assert.equal(W.cmpCell("hive_mind", mode).text, w, mode);
   // The comparison reads one key of the presets for each row: every row's key is one.
-  for (const r of W.CMP_ROWS) assert.ok(Object.hasOwn(L.PRESETS.trusted, r.key), r.key);
+  for (const r of W.CMP_ROWS()) assert.ok(Object.hasOwn(L.PRESETS.trusted, r.key), r.key);
 });
 
 test("the wiring: Fine-tune's Hive mind is a live segmented control; the page says Hive mind and Private", () => {

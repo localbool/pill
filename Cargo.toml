@@ -53,7 +53,7 @@ zeron-visual = { path = "crates/visual" }
 zeron-plugin-guard = { path = "crates/plugin-guard" }
 
 # CRDT
-loro = "1.17"
+loro = "1.21.3"
 # Wire protocol for the SessionRoom DO rooms — official Rust twin of the npm
 # `loro-protocol` package the TS edge speaks (same monorepo, byte-identical
 # frames, cross-checked by its js_snapshots tests).
@@ -94,7 +94,7 @@ clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-notify = "7"
+notify = "9.0.1"
 portable-pty = "0.8"
 alacritty_terminal = "0.26"
 pulldown-cmark = "0.12"
@@ -103,8 +103,8 @@ pulldown-cmark = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
 ignore = "0.4"
 # Workspace file/content search index (@ mentions, file tree, cmd+K).
-# Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
-fff-search = "=0.11.0"
+# Pinned exactly: crates.io also carries `0.12.2-nightly.*` prereleases.
+fff-search = "=0.12.1"
 
 [profile.release]
 # Upstream's release settings: thin LTO, debug symbols stripped.

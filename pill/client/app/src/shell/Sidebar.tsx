@@ -10,18 +10,20 @@ import type { Json, ListSpec, MemberUiPrefsPatch, Row } from "@pill/sync";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
-import { useWaiting } from "../assistant/data";
+import { useWaiting } from "../assistant/act";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { type GoOpts, type Place, OTHER_OUTCOME, canGoBackHistory, discussBrief, drawer, go as goTo, goBack, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, previousPlace, settingsAt } from "../route";
-import { backLabelFor, liveNames } from "./backLabel";
+import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
 import { armedDragProps, clearOwnDrag, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
-import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
+import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
+import { askReuse, projectTerminalPlace, resolveProjectTerminalTarget } from "../terminal/projectTarget";
+import { sessionsSure } from "../terminal/sessions";
+import { nodeOnline } from "../files/online";
 import { useMoreKept } from "./moreKept";
 import { foldCount } from "../paging";
 import { sendSaid } from "./sendSaid";
@@ -36,7 +38,7 @@ import { setSearching } from "../search/state";
 import { useSettings } from "../settings/state";
 import { arrived, arriving, openNewProject } from "../project/newProjectState";
 import { failing, runsOf } from "../runs/model";
-import { listedRoutine } from "../runs/scheduleWords";
+import { listedRoutine } from "../runs/listed";
 import { OUTCOME_PAGE, OUTCOME_STEP, heldFolds } from "./outcomeFolds";
 import { ASSISTANT_NAME, Ic, Pg, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
 import { REMOVED, chatsOf } from "../chat/chat";
@@ -55,9 +57,10 @@ import { foldOpening } from "./foldOpen";
 import type { RenameEnd } from "./inlineRename";
 import { PendingRow, Windowed } from "./window";
 import { keepScroll } from "./sidebarScroll";
-import { HALF_NAMES, headAlone, hiddenSettled, halvesShown, jobWaiters, moveHalf, movedWords, outcomesShown, settledFoldHidden, sidebarSections, splitSidebarThreads, threadMark } from "./grouping";
+import { halfName, headAlone, hiddenSettled, halvesShown, jobWaiters, moveHalf, movedWords, outcomesShown, settledFoldHidden, sidebarSections, splitSidebarThreads, threadMark } from "./grouping";
 import type { Half, HiddenSettled, SidebarSections, SidebarSplit } from "./grouping";
 import { lastTurnAt, lastTurnTitle, reorderWithinGroup, shortAgo, splitPinned, stepWithinGroup, threadTitle, visibleThreadKeys } from "./threadOrder";
+import { swipePeeking } from "./swipePeek";
 import type { Mark } from "./grouping";
 import type { RowAt } from "./window";
 import { StopsDialog } from "./Stops";
@@ -72,16 +75,23 @@ import { leaveOther } from "./leave";
 import { desktopMode } from "./workspace";
 import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
+import { newKeys, searchKeys } from "./keyHints";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
 import type { SyncProgress } from "./link";
 import { SyncChromeStatus, SyncOfflineBar } from "./InitialSync";
 import { SessionChromeSlot } from "./SessionChromePill";
+import { linkWordSaid } from "./link";
 import type { LinkWord } from "./link";
 import { plainWords } from "./refusals";
+import "../i18n/catalogs/en/shell";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 import { announce } from "./Announcer";
 import { useProjectRoles, useRoleLoads } from "../roles/load";
 import { lagWords, memoryWords } from "./lag";
 import { checkFacts, checkName, checkRef, checkWord } from "./checks";
+import { diagnosisOf, fixBrief, forAgent } from "./fix";
+import type { Diagnosis } from "./fix";
 import { inboxCountAt, inboxCounts } from "./inbox";
 import { integrationRows } from "../settings/integrations/rows";
 import type { InboxCounts } from "./inbox";
@@ -92,7 +102,7 @@ import { hubListsDiscussion } from "../thread/messageable";
 import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
-import { nameDir } from "../hive/provenance";
+import { nameDir } from "../hive/nameDir";
 import { lessMotion } from "../appearance/motion";
 import { later, nothing } from "../kit/later";
 
@@ -113,62 +123,16 @@ export function useInbox(): () => InboxCounts {
   return createMemo(() => inboxCounts(m.asks(), m.askThreads(), m.projectOf, integrations.requests() as unknown as Row[]));
 }
 
-/** The keyboard's Back, as the sidebar's Back says it: Cmd+[ on a Mac or an iPad, Alt+Left elsewhere. */
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const BACK_KEY = APPLE ? "\u2318[" : "Alt+\u2190";
-
-/**
- * Back through this session's screens, taken out when there is nowhere left to go back to (most often by its own
- * press). A focus it held then goes to `focusTo` (Search beside it), never dropped to the page, so a keyboard or a screen
- * reader keeps its place in the header. Checked once the button is out of the page: some browsers blur a removed
- * button, others only drop its focus, and the owner may be let go before or after the button leaves.
- */
-function SidebarBack(props: { focusTo: () => HTMLElement | undefined }): JSX.Element {
-  let el: HTMLButtonElement | undefined;
-  let held = false;
-  // Three frames on: a screen that puts the focus on what it went back to (the Assistant's row, two frames on) goes first.
-  const handOff = () => {
-    let frames = 3;
-    const look = (): void => {
-      if (--frames > 0) return void requestAnimationFrame(look);
-      const at = document.activeElement;
-      if (el && !el.isConnected && (!at || at === document.body)) props.focusTo()?.focus();
-    };
-    requestAnimationFrame(look);
-  };
-  onCleanup(() => {
-    if (held) handOff();
-  });
-  const to = () => previousPlace();
-  return (
-    <button ref={el} type="button" class="ib tn sh-back" aria-label={backLabelFor(to(), liveNames)} title={`${backLabelFor(to(), liveNames)} (${BACK_KEY})`} onFocus={() => (held = true)} onBlur={() => ((held = false), handOff())} onClick={() => void goBack()}>
-      <Ic i="i-back" />
-    </button>
-  );
-}
-
 export function Header(): JSX.Element {
-  let search: HTMLButtonElement | undefined;
-  let home: HTMLAnchorElement | undefined;
-  // Where a focus the Back held goes once it is out: Search beside it, or where the phone's dock hides Search
-  // (`.phn.dock>.sh>.tn`), the lockup, the next thing drawn in the head.
-  const focusTo = () => (search && search.getClientRects().length > 0 ? search : home);
-  // The header says whether it holds Back (`data-sh-back`) for the lockup's width steps (sidebar-ux.css): a
-  // `:has(>.sh-back)` left of the lockup's `svg` re-ran for every node a streaming reply appended (css-has-perf.test.mjs).
   return (
-    <header class="sh" data-sh-back={!phone() && canGoBackHistory() ? "" : undefined}>
-      <a ref={home} class="wmk" href="#/" aria-label="Home" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
+    <header class="sh">
+      <a class="wmk" href="#/" aria-label={t("common.home")} data-tips="off" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
       {/* The phone's drawer says the sync across from the lockup; offline, a row of its own under it (#19262). */}
       <SyncChromeStatus at="side" />
-      {/* Back through this session's screens, on a desktop and an iPad: drawn only with somewhere to go, and saying where.
-          Forward is the keyboard's and the browser's. Never on a phone (#53300): its list is a root (`route.ts`). */}
-      <Show when={!phone() && canGoBackHistory()}>
-        <SidebarBack focusTo={focusTo} />
-      </Show>
-      <button ref={search} type="button" class="ib tn" aria-label="Search" aria-haspopup="dialog" onClick={() => setSearching(true)}>
+      <button type="button" class="ib tn" aria-label={t("common.search")} data-tip={t("common.search")} data-tip-keys={searchKeys()} aria-haspopup="dialog" onClick={() => setSearching(true)}>
         <Ic i="i-search" />
       </button>
-      <button type="button" class="ib tn" aria-label={place().project ? "New discussion" : "New thread"} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: place().project, screen: { kind: "new" } })}>
+      <button type="button" class="ib tn" aria-label={place().project ? t("common.newDiscussion") : t("common.newThread")} data-tip={place().project ? t("common.newDiscussion") : t("common.newThread")} data-tip-keys={newKeys()} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: place().project, screen: { kind: "new" } })}>
         <Ic i="i-compose" />
       </button>
       {/* The metered sessions, a row of their own under the drawer's header on a phone (NI-P4). */}
@@ -223,6 +187,10 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
   const [over, setOver] = createSignal<string | null>(null);
   const mark = (key: string) => (on: boolean) => setOver((o) => (on ? key : o === key ? null : o));
   const target = (key: string, project: string | null) => dropProps((r) => startWith(project, r), mark(key));
+  // A drag called off over the rail (Escape, a lift let go) may end with no `dragleave`: no button stays marked for it.
+  const unmark = () => setOver(null);
+  window.addEventListener("dragend", unmark);
+  onCleanup(() => window.removeEventListener("dragend", unmark));
   // The same, for a reference dragged on the pointer (`pointerRefDrag`). A project is never dropped on a project: along
   // the rail a project's drag puts it in order (on the desktop's own drag), never starts a discussion in its neighbour.
   // Home still takes one, as on the desktop.
@@ -251,7 +219,7 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
     const to = rest.indexOf(target) + (after ? 1 : 0);
     if (order.indexOf(from) === to) return;
     const rankOf = (id: string) => str(open().find((p) => str(p.id) === id)?.rank) || null;
-    void sendSaid("project.rank", { project: from, rank: rankAt(order, from, to, rankOf) }, "Couldn't move the project");
+    void sendSaid("project.rank", { project: from, rank: rankAt(order, from, to, rankOf) }, t("shell.side.project.notMoved"));
   };
   // A phone's rail runs across (`.phn > .rail`): a project lands before or after another by the pointer's side of it,
   // left or right, and its line stands upright.
@@ -304,10 +272,9 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
     if (at < 0 || to < 0 || to >= order.length) return;
     const rankOf = (x: string) => str(open().find((p) => str(p.id) === x)?.rank) || null;
     keep.hold(id);
-    void sendSaid("project.rank", { project: id, rank: rankAt(order, id, to, rankOf) }, "Couldn't move the project");
-    announce(`${str(open()[at]?.name) || "Project"} moved to ${to + 1} of ${order.length}`);
+    void sendSaid("project.rank", { project: id, rank: rankAt(order, id, to, rankOf) }, t("shell.side.project.notMoved"));
+    announce(t("shell.side.moved", { name: str(open()[at]?.name) || t("common.project"), n: String(to + 1), of: String(order.length) }));
   };
-  const tip = railTip(() => !phone() && (props.visible?.() ?? true));
   // A project just made here is added at the rail's end, which scrolls: once its button is drawn, it is brought into
   // view (in place under reduced motion), whichever way New project was opened.
   let railEl: HTMLElement | undefined;
@@ -323,215 +290,129 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
     },
   );
   return (
-    <>
-      <nav
-        ref={(el: HTMLElement) => {
-          railEl = el;
-          tip.rail(el);
-          kept(el);
-        }}
-        class="rail"
-        aria-label="Projects and tools"
-        // A phone's rail scrolls sideways on purpose (layout-lint's data-scroll-x); desktop/tablet rails stay unmarked
-        // (vertical only — shell-fits-window.test.mjs guards their scrollWidth <= clientWidth).
-        data-scroll-x={phone() ? "" : undefined}
-        onScroll={tip.hide}
+    <nav
+      ref={(el: HTMLElement) => {
+        railEl = el;
+        kept(el);
+      }}
+      class="rail"
+      aria-label={t("shell.side.rail")}
+      // A phone's rail scrolls sideways on purpose (layout-lint's data-scroll-x); desktop/tablet rails stay unmarked
+      // (vertical only — shell-fits-window.test.mjs guards their scrollWidth <= clientWidth).
+      data-scroll-x={phone() ? "" : undefined}
+      // Each button's tip (kit/tooltip.ts): at once, and beside it, over the sidebar.
+      data-tips="now"
+      data-tip-side="end"
+    >
+      <button
+        type="button"
+        ref={pointerTarget("home", null)}
+        class={{ hmi: true, dpo: over() === "home" }}
+        aria-label={homeUnread() ? t(inAppUnread() === 1 ? "shell.side.homeUnread.one" : "shell.side.homeUnread.many", { n: String(inAppUnread()) }) : t("common.home")}
+        data-tip={t("common.home")}
+        aria-current={homeHere() ? "page" : undefined}
+        onClick={() => go({ project: null, screen: { kind: "none" } })}
+        {...target("home", null)}
       >
-        <button
-          type="button"
-          ref={pointerTarget("home", null)}
-          class={{ hmi: true, dpo: over() === "home" }}
-          aria-label={homeUnread() ? `Home, ${inAppUnread()} unread ${inAppUnread() === 1 ? "message" : "messages"}` : "Home"}
-          data-tip="Home"
-          aria-current={homeHere() ? "page" : undefined}
-          onClick={() => (tip.hide(), go({ project: null, screen: { kind: "none" } }))}
-          {...tip.on}
-          {...target("home", null)}
-        >
-          <Ic i="i-home" />
-          <Show when={homeUnread()}>
-            {(n) => (
-              <b class="rail-n num" aria-hidden="true">
-                {n()}
-              </b>
-            )}
-          </Show>
-        </button>
-        {/* Files belong to no project: every paired node's, from anywhere. */}
-        <button type="button" class="hmi fxr" aria-label="Files" data-tip="Files" aria-current={place().screen.kind === "files" ? "page" : undefined} onClick={() => (tip.hide(), go({ project: null, screen: { kind: "files" } }))} {...tip.on}>
-          <Ic i="i-folder" />
-        </button>
-        <For each={open()} keyed={(p) => str(p.id)}>
-          {(p) => {
-            const id = () => str(p().id);
-            const needs = () => inboxCountAt(inbox(), id()) > 0;
-            const drop = target(id(), id());
-            return (
-              <button
-                type="button"
-                ref={(el: HTMLButtonElement) => {
-                  pointerTarget(id(), id())(el);
-                  // iPadOS: a press dragged with no drag of the browser's own puts the project in order along the rail, and
-                  // carries it as a reference off it.
-                  pointerRefDrag(el, { ref: () => ({ kind: "project", id: id(), title: str(p().name) }), reorder: () => railOrder(id()) });
-                }}
-                class={{ dpo: over() === id() && !moving(), drg: moving() === id(), dpb: slot()?.id === id() && !slot()!.after, dpa: slot()?.id === id() && slot()!.after }}
-                draggable="true"
-                onDragStart={(e: DragEvent) => {
-                  if (!e.dataTransfer) return;
-                  e.dataTransfer.effectAllowed = "all";
-                  putRef(e, { kind: "project", id: id(), title: str(p().name) });
-                  e.dataTransfer.setData(PROJECT_DRAG, id());
-                  document.documentElement.dataset.dragging = "ref";
-                  setMoving(id());
-                }}
-                onDragEnd={() => {
-                  delete document.documentElement.dataset.dragging;
-                  clearOwnDrag();
-                  setMoving(null);
-                  setSlot(null);
-                }}
-                onDragOver={(e: DragEvent) => {
-                  // A project of the rail's own being dragged: `moving()`, which only this rail's drag sets, and the drag
-                  // under the event is that project's (`isDragOf`). WebKit may leave `PROJECT_DRAG` out of `types`: read
-                  // from them, the drag would fall through to the reference's drop below and start a discussion in the
-                  // neighbour.
-                  if (isDragOf(e, "project", moving())) {
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                    if (moving() === id()) return setSlot(null);
-                    setSlot({ id: id(), after: sideOf((e.currentTarget as HTMLElement).getBoundingClientRect(), e.clientX, e.clientY) });
-                    return;
-                  }
-                  drop.onDragOver(e);
-                }}
-                onDragLeave={() => {
-                  setSlot((s) => (s?.id === id() ? null : s));
-                  drop.onDragLeave();
-                }}
-                onDrop={(e: DragEvent) => {
-                  if (isDragOf(e, "project", moving())) {
-                    e.preventDefault();
-                    const s = slot();
-                    moveTo(id(), s?.id === id() ? s.after : false);
-                    return;
-                  }
-                  drop.onDrop(e);
-                }}
-                aria-label={needs() ? `${str(p().name)}, needs your answer` : str(p().name)}
-                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                data-project={id()}
-                title={str(p().name)}
-                aria-current={place().project === id() ? "page" : undefined}
-                onClick={() => go({ project: id(), screen: { kind: "none" } })}
-                onKeyDown={(e: KeyboardEvent) => {
-                  if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-                  e.preventDefault();
-                  keyMove(id(), e.key === "ArrowUp" ? -1 : 1);
-                }}
-              >
-                <RailPlace project={id()}>
-                  <ProjectIcon name={str(p().name)} icon={p().icon} />
-                </RailPlace>
-              </button>
-            );
-          }}
-        </For>
-        <Show when={canCreate()}>
-          <button type="button" class="npr" aria-label="New project" title="New project" onClick={() => (tip.hide(), openNewProject())}>
-            <Ic i="i-plus" />
-          </button>
+        <Ic i="i-home" />
+        <Show when={homeUnread()}>
+          {(n) => (
+            <b class="rail-n num" aria-hidden="true">
+              {n()}
+            </b>
+          )}
         </Show>
-      </nav>
-      {/* Home's and Files' tip, in the top layer: the rail scrolls, and would clip one drawn beside the button. Said by
-          the button's own label, so hidden from a screen reader. */}
-      <div ref={tip.el} class="rail-tip" popover="manual" aria-hidden="true" />
-    </>
+      </button>
+      {/* Files belong to no project: every paired node's, from anywhere. */}
+      <button type="button" class="hmi fxr" aria-label={t("common.files")} data-tip={t("common.files")} aria-current={place().screen.kind === "files" ? "page" : undefined} onClick={() => go({ project: null, screen: { kind: "files" } })}>
+        <Ic i="i-folder" />
+      </button>
+      <For each={open()} keyed={(p) => str(p.id)}>
+        {(p) => {
+          const id = () => str(p().id);
+          const needs = () => inboxCountAt(inbox(), id()) > 0;
+          const drop = target(id(), id());
+          return (
+            <button
+              type="button"
+              ref={(el: HTMLButtonElement) => {
+                pointerTarget(id(), id())(el);
+                // iPadOS: a press dragged with no drag of the browser's own puts the project in order along the rail, and
+                // carries it as a reference off it.
+                pointerRefDrag(el, { ref: () => ({ kind: "project", id: id(), title: str(p().name) }), reorder: () => railOrder(id()) });
+              }}
+              class={{ dpo: over() === id() && !moving(), drg: moving() === id(), dpb: slot()?.id === id() && !slot()!.after, dpa: slot()?.id === id() && slot()!.after }}
+              draggable="true"
+              onDragStart={(e: DragEvent) => {
+                if (!e.dataTransfer) return;
+                e.dataTransfer.effectAllowed = "all";
+                putRef(e, { kind: "project", id: id(), title: str(p().name) });
+                e.dataTransfer.setData(PROJECT_DRAG, id());
+                document.documentElement.dataset.dragging = "ref";
+                setMoving(id());
+              }}
+              onDragEnd={() => {
+                delete document.documentElement.dataset.dragging;
+                clearOwnDrag();
+                setMoving(null);
+                setSlot(null);
+              }}
+              onDragOver={(e: DragEvent) => {
+                // A project of the rail's own being dragged: `moving()`, which only this rail's drag sets, and the drag
+                // under the event is that project's (`isDragOf`). WebKit may leave `PROJECT_DRAG` out of `types`: read
+                // from them, the drag would fall through to the reference's drop below and start a discussion in the
+                // neighbour.
+                if (isDragOf(e, "project", moving())) {
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                  if (moving() === id()) return setSlot(null);
+                  setSlot({ id: id(), after: sideOf((e.currentTarget as HTMLElement).getBoundingClientRect(), e.clientX, e.clientY) });
+                  return;
+                }
+                drop.onDragOver(e);
+              }}
+              onDragLeave={() => {
+                setSlot((s) => (s?.id === id() ? null : s));
+                drop.onDragLeave();
+              }}
+              onDrop={(e: DragEvent) => {
+                if (isDragOf(e, "project", moving())) {
+                  e.preventDefault();
+                  const s = slot();
+                  moveTo(id(), s?.id === id() ? s.after : false);
+                  return;
+                }
+                drop.onDrop(e);
+              }}
+              aria-label={needs() ? t("shell.side.project.needs", { name: str(p().name) }) : str(p().name)}
+              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              data-project={id()}
+              title={str(p().name)}
+              data-tip={needs() ? `${str(p().name)} · ${t("common.needsYourAnswer")}` : str(p().name)}
+              // A name's own brackets are its own, never a shortcut.
+              data-tip-keys=""
+              aria-current={place().project === id() ? "page" : undefined}
+              onClick={() => go({ project: id(), screen: { kind: "none" } })}
+              onKeyDown={(e: KeyboardEvent) => {
+                if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                e.preventDefault();
+                keyMove(id(), e.key === "ArrowUp" ? -1 : 1);
+              }}
+            >
+              <RailPlace project={id()}>
+                <ProjectIcon name={str(p().name)} icon={p().icon} />
+              </RailPlace>
+            </button>
+          );
+        }}
+      </For>
+      <Show when={canCreate()}>
+        <button type="button" class="npr" aria-label={t("shell.side.project.new")} title={t("shell.side.project.new")} onClick={() => openNewProject()}>
+          <Ic i="i-plus" />
+        </button>
+      </Show>
+    </nav>
   );
-}
-
-/**
- * The rail's tip (Home, Files): shown beside the button under a pointer that hovers or keyboard focus, in the top
- * layer (`popover="manual"`), where neither the rail's scroll nor the frame's clip cuts it. Only while the button's
- * middle is on the rail's visible part, and never on a phone, nor while the rail is inert (a dialog over it). Gone on
- * leaving, blur, a press, the rail scrolling, the window resizing, Escape (WCAG 1.4.13; the key goes on to whoever
- * else wants it), and when `allowed` turns false.
- */
-function railTip(allowed: () => boolean) {
-  let railEl: HTMLElement | undefined;
-  let tipEl: HTMLDivElement | undefined;
-  let shownFor: HTMLElement | null = null;
-  const popover = (t: HTMLElement) => typeof t.showPopover === "function";
-  const hide = () => {
-    shownFor = null;
-    const t = tipEl;
-    if (!t || !("open" in t.dataset)) return;
-    delete t.dataset.open;
-    if (popover(t) && t.matches(":popover-open")) t.hidePopover();
-  };
-  const show = (btn: HTMLElement) => {
-    const t = tipEl;
-    const rail = railEl;
-    const words = btn.dataset.tip;
-    if (!t || !rail || !words || !allowed() || rail.closest("[inert]")) return hide();
-    const r = btn.getBoundingClientRect();
-    const box = rail.getBoundingClientRect();
-    const mid = r.top + r.height / 2;
-    if (r.width === 0 || mid < box.top || mid > box.bottom) return hide();
-    t.textContent = words;
-    t.style.left = `${Math.round(r.right + 8)}px`;
-    t.style.top = `${Math.round(mid)}px`;
-    shownFor = btn;
-    t.dataset.open = "";
-    if (popover(t) && !t.matches(":popover-open")) t.showPopover();
-  };
-  const away = (btn: HTMLElement) => {
-    if (shownFor === btn) hide();
-  };
-  // Escape is heard in the capture phase, before a handler that stops it (a menu, a dialog) can keep it from the tip;
-  // it is never stopped here.
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && shownFor) hide();
-  };
-  // Focus going anywhere else (a dialog a shortcut opened, the next field) takes a hovered tip down with it, rather
-  // than leaving it standing behind a scrim.
-  const onFocusIn = (e: FocusEvent) => {
-    if (shownFor && e.target !== shownFor) hide();
-  };
-  window.addEventListener("keydown", onKey, true);
-  document.addEventListener("focusin", onFocusIn, true);
-  window.addEventListener("resize", hide);
-  onCleanup(() => {
-    window.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("focusin", onFocusIn, true);
-    window.removeEventListener("resize", hide);
-    hide();
-  });
-  createEffect(allowed, (ok) => {
-    if (!ok) hide();
-  });
-  return {
-    rail: (el: HTMLElement) => void (railEl = el),
-    el: (el: HTMLDivElement) => void (tipEl = el),
-    hide,
-    /** What Home and Files carry. */
-    on: {
-      onPointerEnter: (e: PointerEvent) => {
-        if (e.pointerType === "touch" || matchMedia("(any-hover: none)").matches) return;
-        show(e.currentTarget as HTMLElement);
-      },
-      onPointerLeave: (e: PointerEvent) => {
-        const btn = e.currentTarget as HTMLElement;
-        if (!btn.matches(":focus-visible")) away(btn);
-      },
-      onFocus: (e: FocusEvent) => {
-        const btn = e.currentTarget as HTMLElement;
-        if (btn.matches(":focus-visible")) show(btn);
-      },
-      onBlur: (e: FocusEvent) => away(e.currentTarget as HTMLElement),
-      onPointerDown: hide,
-    },
-  };
 }
 
 /** An outline mark before a row's words (a draft's files): its icon, and how many it stands for (drawn past one). */
@@ -539,6 +420,10 @@ interface RowLead {
   icon: string;
   count: number;
 }
+
+/** What a row's mark says on hover, where the row itself has to: the mark makes way for the row's actions. */
+const MARK_TIPS = { needs: "common.needsYourAnswer", stuck: "common.stuck", failed: "common.failed", queued: "shell.side.slot", running: "common.running" } as const;
+const markTip = (m: Mark | undefined): string | null => (m && m in MARK_TIPS ? t(MARK_TIPS[m as keyof typeof MARK_TIPS]) : null);
 
 /**
  * One row of the column: the name, then a count, then at most one mark. `starved` (the Roles row) names the roles
@@ -554,6 +439,11 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
       aria-current={props.current ? "true" : undefined}
       // Its mark is hidden under the pointer, so the row says what an updating one waits for.
       title={(props.mark === "updating" ? sandboxStatusLine("updating") : props.when || props.tip) || undefined}
+      // The same of any other mark hidden there: its words, then the time. Never in the title, which a screen reader would
+      // say after the row's own ", stuck".
+      data-tip={markTip(props.mark) ? [markTip(props.mark), props.when || props.tip].filter(Boolean).join(" · ") : undefined}
+      // Beside the sidebar: over the row it would hide the one above. The Roles row's stand on its words and its count.
+      data-tip-side={props.starved ? undefined : "end"}
       onClick={(e) => props.onClick?.(e)}
       // A pointer passing over only means to open it once it rests (`warmIntent`); a press and focus warm at once.
       onPointerEnter={() => (props.onIntent ? props.onIntent() : props.onHover?.())}
@@ -577,10 +467,10 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
         {props.name}
       </span>
       <Show when={props.draft}>
-        <span class="dft">Draft</span>
+        <span class="dft">{t("common.draft")}</span>
       </Show>
       <Show when={props.pinned}>
-        <span class="sr">, pinned</span>
+        <span class="sr">{t("shell.side.said.pinned")}</span>
       </Show>
       <Show when={props.when}>
         <span class="sr">, {props.when}</span>
@@ -594,28 +484,28 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
         </span>
       </Show>
       <Show when={props.mark === "needs"}>
-        <span class="mk ny" aria-hidden="true" title="Needs your answer">
+        <span class="mk ny" aria-hidden="true" title={t("common.needsYourAnswer")}>
           <Ic i="i-ask" />
         </span>
-        <span class="sr">, needs your answer</span>
+        <span class="sr">{t("shell.side.said.needs")}</span>
       </Show>
       <Show when={props.mark === "stuck"}>
-        <span class="mk" title="Stuck">
+        <span class="mk" title={t("common.stuck")}>
           <Ic i="i-fail" />
         </span>
-        <span class="sr">, stuck</span>
+        <span class="sr">{t("shell.side.said.stuck")}</span>
       </Show>
       <Show when={props.mark === "failed"}>
-        <span class="mk" title="Failed">
+        <span class="mk" title={t("common.failed")}>
           <Ic i="i-fault" />
         </span>
-        <span class="sr">, failed</span>
+        <span class="sr">{t("shell.side.said.failed")}</span>
       </Show>
       <Show when={props.mark === "queued"}>
-        <span class="mk mk-wait" aria-hidden="true" title="Waiting for a slot">
+        <span class="mk mk-wait" aria-hidden="true" title={t("shell.side.slot")}>
           <Ic i="i-clock" />
         </span>
-        <span class="sr">, waiting for a slot</span>
+        <span class="sr">{t("shell.side.said.slot")}</span>
       </Show>
       <Show when={props.starved}>
         <span class="mk lyr" aria-hidden="true" title={props.starved!}>
@@ -623,18 +513,18 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
         </span>
       </Show>
       <Show when={props.mark === "running"}>
-        <span class="mk" title="Running">
+        <span class="mk" title={t("common.running")}>
           <span class="run mv">
             <i />
           </span>
         </span>
-        <span class="sr">, running</span>
+        <span class="sr">{t("shell.side.said.running")}</span>
       </Show>
       <Show when={props.mark === "updating"}>
         <span class="mk mk-upd" aria-hidden="true">
           <Ic i="i-dl" />
         </span>
-        <span class="sr">, updating cloud sandbox</span>
+        <span class="sr">{t("shell.side.said.sandbox")}</span>
       </Show>
       <Show when={props.said}>
         <span class="sr">{props.said}</span>
@@ -658,7 +548,7 @@ function MoreRow(props: { name: string; icon: "i-arrow-d" | "i-up"; toggle?: "ex
           <>
             <span class="sr">, </span>
             <span class="sb-unread num">
-              <bdi>{n()} unread</bdi>
+              <bdi>{t("shell.side.unread", { n: String(n()) })}</bdi>
             </span>
           </>
         )}
@@ -680,7 +570,7 @@ function MoreRow(props: { name: string; icon: "i-arrow-d" | "i-up"; toggle?: "ex
 /** A hub page's label ("Load more · 1,234") as a more row's words and its end token: never a mid-dot in the column. */
 function pageWords(label: string): { name: string; meta: string | null } {
   const at = label.indexOf(" · ");
-  return at < 0 ? { name: label, meta: null } : { name: label.slice(0, at), meta: `${label.slice(at + 3)} left` };
+  return at < 0 ? { name: label, meta: null } : { name: label.slice(0, at), meta: t("shell.side.left", { n: label.slice(at + 3) }) };
 }
 
 /**
@@ -728,7 +618,7 @@ export function useChats(): () => ChatRow[] {
     const known = new Set(channels().map((c) => str(c.name)));
     const out: Array<Omit<ChatRow, "key" | "label">> = [];
     const seen = new Set<string>();
-    const name = (id: string) => str(contacts().find((c) => c.id === id)?.name) || REMOVED;
+    const name = (id: string) => str(contacts().find((c) => c.id === id)?.name) || REMOVED();
     for (const c of chats) {
       seen.add(`${c.channel}\u0001${c.contact}`);
       out.push({ channel: c.channel, contact: c.contact, name: name(c.contact), threads: c.threads });
@@ -1184,14 +1074,14 @@ function ThreadRow(props: {
     >
       <Show
         when={!editing()}
-        fallback={<RowRename id={props.id} title={str(props.row.title)} label={props.project ? "Rename discussion" : "Rename thread"} placeholder={props.project ? "New discussion" : "New thread"} onEnd={endRename} />}
+        fallback={<RowRename id={props.id} title={str(props.row.title)} label={props.project ? t("shell.rename.discussion") : t("shell.rename.thread")} placeholder={props.project ? t("common.untitledDiscussion") : t("common.untitledThread")} onEnd={endRename} />}
       >
       <SideRow
         name={name()}
         // A turn running shows its mark where the time would be; the name's weight (`data-reading`) says what is unread.
         mark={props.mark ?? null}
         // The running mark says ", running" itself (an updating one what it does): the reading adds only what is new.
-        said={props.reading ? (props.mark === "running" || props.mark === "updating" ? READING_SAID_RUNNING : READING_SAID)[props.reading] : undefined}
+        said={props.reading ? readingSaid(props.reading, props.mark === "running" || props.mark === "updating") : undefined}
         // Words or attachments left unsent in a thread not on screen.
         draft={current() !== props.id && hasDraft(props.id)}
         pinned={props.pinned && !props.settled}
@@ -1265,12 +1155,22 @@ const current = (): string | null => {
 };
 
 /** What a thread's reading says to a screen reader, after its name: the weight says it on screen. */
-const READING_SAID: Record<Reading, string> = { read: "", running: ", running", "running-new": ", running, new messages", new: ", new messages" };
+const READING_SAID = { read: null, running: "shell.side.said.running", "running-new": "shell.side.said.runningNew", new: "shell.side.said.new" } as const;
 /** The same, beside the running mark, which says ", running" already. */
-const READING_SAID_RUNNING: Record<Reading, string> = { read: "", running: "", "running-new": ", new messages", new: ", new messages" };
+const READING_SAID_RUNNING = { read: null, running: null, "running-new": "shell.side.said.new", new: "shell.side.said.new" } as const;
+const readingSaid = (reading: Reading, marked: boolean): string => {
+  const key = (marked ? READING_SAID_RUNNING : READING_SAID)[reading];
+  return key ? t(key) : "";
+};
 
 /** The thread is in front of the member: the screen's, and on a phone not under the drawer. */
 const onScreen = (id: string): boolean => current() === id && !(phone() && drawer());
+
+/**
+ * The thread whose row a list keeps drawn for being on screen, in a closed fold or past "Show more" too. None while the
+ * list shows under a swipe back: it is drawn as it lands, when that thread is no longer on screen (`swipePeek.ts`).
+ */
+const keptRow = (): string | null => (swipePeeking() ? null : current());
 
 /**
  * The thread on screen is read as it goes: each line and each turn's end it shows is marked read on this device, and
@@ -1388,15 +1288,15 @@ function FoldHead(props: { name: string; count: number; open: boolean; controls?
 const rowTall = (): number => (phone() || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches) ? 44 : 32);
 
 /**
- * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time. `page`:
- * on a working set the fold's rows are read a page at a time from the hub (Settled): the fold stays while it may hold
- * some the device has not read, reads its first page as it opens, then "Load more"; it goes once the hub says none.
- * `peek`: the thread on screen. While the fold is closed and holds it, its row alone stays drawn under the head, so the
- * list always shows where the member is; the rest stay folded.
+ * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time,
+ * and only while it counts some. `page`: on a working set the fold's rows are read a page at a time from the hub
+ * (Settled): its first page as its list is shown, which says how many there are, then "Load more".
+ * `peek`: the thread on screen (`keptRow`). While the fold is closed and holds it, its row alone stays drawn under the
+ * head, so the list always shows where the member is; the rest stay folded.
  */
-function Fold(props: { name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
+function Fold(props: { id: "working" | "waiting" | "snoozed" | "settled"; name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
   const [open, setOpen] = createSignal(false);
-  const id = `fold-${props.name.toLowerCase()}`;
+  const id = `fold-${props.id}`;
   const paged = () => !!props.page?.active();
   const pageState = () => props.page?.state();
   const more = useMoreKept(() => props.page, { scope: () => props.scope, has: (id) => props.keys.includes(id) });
@@ -1404,18 +1304,19 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
   // Settled goes from the count at once and stays gone, the fold drawn anew or not: `foldCount`); never fewer than the
   // device holds. `held`: the rows the device's copy holds for this list (`groups().picked`), read with its rows.
   const count = createMemo(() => (paged() ? foldCount(pageState(), props.keys, props.held ?? (() => false)) : props.count));
-  // The hub said none (its first page read), or every row it said has left since and it has no more to read: the fold
-  // goes, but never from under the keyboard. While its head has the focus it stays, closed, and goes once the focus leaves.
+  // Drawn only while it counts some: never an empty head while its first page is read, gone under the press that opens
+  // it. Emptied, it goes, but never from under the keyboard: while its head has the focus it stays, and goes once the
+  // focus leaves. `none`: the hub said none (its first page read), or every row it said has left since and it has no
+  // more to read; a row settled since the hub said none counts, so the fold empties anew as that one leaves.
   const [focused, setFocused] = createSignal(false);
   let section: HTMLElement | undefined;
   const none = () => {
     const s = pageState();
     if (!paged() || !s?.started || s.loading || s.error !== null || s.total === null) return false;
-    return s.total === 0 || (count() === 0 && !s.hasMore);
+    return count() === 0 && (s.total === 0 || !s.hasMore);
   };
-  const shown = () => props.count > 0 || (paged() && !none()) || focused();
-  // Opened: its first page as it opens (a working set's fold is read on demand); opened again after a read failed, read
-  // again.
+  const shown = () => count() > 0 || focused();
+  // Opened: its first page, if nothing asked for it yet; opened again after a read failed, read again.
   const openFold = () => {
     setOpen(true);
     if (paged() && (!pageState()?.started || pageState()?.error !== null)) props.page!.more();
@@ -1445,12 +1346,21 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
       if (drew) opening.drew();
     },
   );
-  createEffect(none, (n) => {
-    if (!n) return;
-    // The focus went with the row that held it (its own Restore): not every engine says so (`focusout`).
-    if (focused() && !(section?.isConnected && section.contains(document.activeElement))) setFocused(false);
-    if (opening.none(untrack(open), props.count)) setOpen(false);
-  });
+  // Emptied, paged or not: the focus went with the row that held it (its own Restore), and not every engine says so
+  // (`focusout`).
+  createEffect(
+    () => count() === 0,
+    (empty) => {
+      if (empty && focused() && !(section?.isConnected && section.contains(document.activeElement))) setFocused(false);
+    },
+  );
+  // By the list too: one with none after another with none is closed as well.
+  createEffect(
+    () => (none() ? `1:${props.scope ?? ""}` : null),
+    (n) => {
+      if (n !== null && opening.none(untrack(open), props.count)) setOpen(false);
+    },
+  );
   createEffect(
     () => props.count > 0,
     (rows) => {
@@ -1469,6 +1379,7 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
       <section
         class="tfl"
         aria-label={props.name}
+        data-fold={props.id}
         ref={(el: HTMLElement) => {
           section = el;
         }}
@@ -1495,7 +1406,7 @@ function Fold(props: { name: string; count: number; keys: string[]; peek?: strin
               {(key, at) => props.children(key, at)}
             </Windowed>
             <Show when={paged() && pageState()?.loading && props.keys.length === 0}>
-              <p class="pgw">Loading</p>
+              <p class="pgw">{t("common.loading")}</p>
             </Show>
             <Show when={more.shown()}>
               <ul>
@@ -1565,7 +1476,7 @@ function saveSidebarPrefs(patch: MemberUiPrefsPatch): void {
       if (a.ok) return;
       // Refused: the layout goes back to what the hub keeps, and the member is told.
       setDrawnAhead(null);
-      toast({ text: "Not saved", tone: "fault" });
+      toast({ text: t("common.notSaved"), tone: "fault" });
     },
     () => {
       prefsInFlight--;
@@ -1603,8 +1514,8 @@ interface HalfCtl {
  * and its own tools. The tools end the row, so they stay flush right: on the desktop the grip takes no room until
  * hover or keyboard focus opens it (24px) to their left; on the phone it is always there, a 44px target.
  */
-function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCtl; controls: string; lead?: JSX.Element; tools?: JSX.Element; less?: (() => void) | null }): JSX.Element {
-  const name = () => props.name ?? HALF_NAMES[props.half];
+function HalfHead(props: { half: Half; name?: string; home?: boolean; /** What Less does, said after it. */ fewer: string; count: number; ctl: HalfCtl; controls: string; lead?: JSX.Element; tools?: JSX.Element; less?: (() => void) | null }): JSX.Element {
+  const name = () => props.name ?? halfName(props.half);
   return (
     <div
       class={{ "cl-h": true, hh: true, lift: props.ctl.lifted(), "hh-sh": props.ctl.shift() !== 0, "hh-put": props.ctl.put(), dpb: props.ctl.drop() === "before", dpa: props.ctl.drop() === "after" }}
@@ -1614,7 +1525,7 @@ function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCt
       <div class="cl-hl">
         <h3 class="cl">
           <button type="button" class="hf" aria-expanded={props.ctl.folded() ? "false" : "true"} aria-controls={props.ctl.alone() ? undefined : props.controls} onClick={() => props.ctl.fold()}>
-            <Ic i={props.half === "outcomes" ? "h-outcome" : props.name === "Threads" ? "i-bubble" : "h-hive"} class="ic nvi" />
+            <Ic i={props.half === "outcomes" ? "h-outcome" : props.home ? "i-bubble" : "h-hive"} class="ic nvi" />
             <span class="one">{name()}</span>
             <Show when={props.count > 0}>
               <span class="cl-count num">{props.count}</span>
@@ -1630,8 +1541,8 @@ function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCt
         <Show when={props.less && !props.ctl.alone()}>
           <button type="button" class="hh-less" data-more-toggle="collapse" onClick={(e) => lessThenFocus((e.currentTarget as HTMLElement).closest("section"), () => props.less?.())}>
             <Ic i="i-up" class="ic s" />
-            <span>Less</span>
-            <span class="sr">, show fewer {name().toLowerCase()}</span>
+            <span>{t("common.less")}</span>
+            <span class="sr">{props.fewer}</span>
           </button>
         </Show>
         <Show when={props.ctl.grip()}>
@@ -1639,8 +1550,8 @@ function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCt
             type="button"
             class="hgr"
             data-half-grip={props.half}
-            aria-label={`Move ${name()}`}
-            title={`Move ${name()}`}
+            aria-label={t("shell.side.move", { name: name() })}
+            title={t("shell.side.move", { name: name() })}
             aria-keyshortcuts="ArrowUp ArrowDown"
             aria-pressed={props.ctl.lifted() ? "true" : undefined}
             onKeyDown={(e: KeyboardEvent) => props.ctl.onGripKey(e)}
@@ -1721,7 +1632,7 @@ function NewDraftRow(props: { project: string | null }): JSX.Element {
   };
   const shown = () => !onScreen() && hasDraft(key());
   // Read only while the row is drawn: its composer on screen, a keystroke reads nothing here.
-  const summary = createMemo(() => (shown() ? draftSummary(key(), props.project ? "New discussion" : "New thread") : NO_SUMMARY));
+  const summary = createMemo(() => (shown() ? draftSummary(key(), props.project ? t("common.untitledDiscussion") : t("common.untitledThread")) : NO_SUMMARY));
   // The files it carries: a picture's or a file's outline mark before its words (and how many, beside words of its
   // own), their names on hover, and how many to a screen reader. Never an id.
   const files = createMemo(() => {
@@ -1730,8 +1641,8 @@ function NewDraftRow(props: { project: string | null }): JSX.Element {
     const images = all.every((a) => a.image);
     const n = all.length;
     const mixed = !images && all.some((a) => a.image);
-    const said = n === 1 ? `, 1 ${images ? "image" : "file"} attached` : mixed ? `, ${n} attachments` : `, ${carriedLabel(all)} attached`;
-    return { tip: all.map((a) => a.name || (a.image ? "Image" : "Attachment")).join("\n"), said };
+    const said = n === 1 ? t(images ? "shell.side.said.oneImage" : "shell.side.said.oneFile") : mixed ? t("shell.side.said.attachments", { n: String(n) }) : t("shell.side.said.attached", { files: carriedLabel(all) });
+    return { tip: all.map((a) => a.name || (a.image ? t("common.image") : t("common.attachment"))).join("\n"), said };
   });
   const lead = (): RowLead | null => {
     const all = summary().attachments;
@@ -1745,7 +1656,7 @@ function NewDraftRow(props: { project: string | null }): JSX.Element {
         <li class="ndr">
           <SideRow name={summary().text} lead={lead()} tip={files().tip || undefined} said={files().said || undefined} draft onClick={() => go({ project: props.project, screen: { kind: "new" } })} />
           <span class="ndx">
-            <button type="button" class="ib" aria-label="Discard draft" title="Discard draft" onClick={() => clearDraft(key())}>
+            <button type="button" class="ib" aria-label={t("shell.side.discard")} title={t("shell.side.discard")} onClick={() => clearDraft(key())}>
               <Ic i="i-x" class="ic s" />
             </button>
           </span>
@@ -1775,7 +1686,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   const helpers = useHelperIds(() => props.project);
   const groups = useThreadGroups(spec, () => (props.project ? helpers() : away()));
   // On a working set (Wave S3b) a project shown here reads its whole list of discussions from its first page: a project
-  // away from the screen at the start came with its first few alone. Settled is read as its fold opens.
+  // away from the screen at the start came with its first few alone. Settled's first page is read with it, so its fold
+  // is drawn only once it is known to hold some (`Fold`); hidden in General, nothing of it is read.
   const scope = () => (props.project ? { project: props.project } : { homeOnly: true });
   // Counted against the threads held here that the hub's `listed` bucket surely holds (a listed discussion, not settled):
   // those in play and those snoozed. In a project the hub lists only the member's own and the hub's open discussions
@@ -1788,7 +1700,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
     return g.active.filter(listedByHub).length + g.snoozed.filter((s) => listedByHub(s.key)).length;
   });
   const listedPage = usePage("threads", () => ({ ...scope(), bucket: "listed" as const }), { held: placeHeld });
-  const settledPage = usePage("threads", () => (settledHidden() ? null : { ...scope(), bucket: "settled" as const }), { eager: false, held: () => groups().settled.length });
+  const settledPage = usePage("threads", () => (settledHidden() ? null : { ...scope(), bucket: "settled" as const }), { held: () => groups().settled.length });
   // Working threads fold away under the list, unless pinned: the list keeps what waits on the member. A working thread
   // that needs the member or is judged stuck stays (`splitWorking`), and so does one holding a draft while another is
   // on screen (its Draft mark shows), and the row being renamed where its rename began: one renamed in the list never
@@ -1827,7 +1739,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   const pinned = () => groups().pinned;
   const wakes = createMemo(() => new Map(groups().snoozed.map((s) => [s.key, s.until])));
   const readingOf = useThreadReading();
-  const reading = (id: string, row: Row): Reading => readingOf(id, row, onScreen(id));
+  // Under a swipe back a row reads as it lands too: a running one keeps its running weight.
+  const reading = (id: string, row: Row): Reading => readingOf(id, row, onScreen(id) && !swipePeeking());
   const [all, setAll] = createSignal(false);
   // Threads holding a draft: a string, so a keystroke that leaves the set as it was redraws nothing.
   const drafted = createMemo(() => keys().filter((k) => hasDraft(k)).join("\u0001"));
@@ -1835,7 +1748,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   // even when further down.
   // The row being renamed stays in the list too, however many come in above it (the list keeps it drawn while its field
   // holds the focus, `Windowed`).
-  const shown = createMemo(() => visibleThreadKeys(keys(), pinned(), SHOWN, current(), new Set([...drafted().split("\u0001"), editingId() ?? ""].filter(Boolean)), all()));
+  const shown = createMemo(() => visibleThreadKeys(keys(), pinned(), SHOWN, keptRow(), new Set([...drafted().split("\u0001"), editingId() ?? ""].filter(Boolean)), all()));
   const unpinnedCount = () => keys().length - splitPinned(keys(), pinned()).pinned.length;
   // Rows the last page read may land in Working, Waiting or Snoozed rather than this list: there, they are come too.
   const listedMore = useMoreKept(() => listedPage, { scope: () => props.project, has: (id) => id in groups().picked });
@@ -1920,8 +1833,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   /** A list's header band: where its sweep's count stands, its own controls giving way under it (#20442 F4). */
   const headOf = (key: string) => (): Element | null =>
     key === "main"
-      ? document.querySelector(`.app > .col > section[aria-label="${props.project ? "Discussions" : "Threads"}"] > :is(.cl-h, h3.cl)`)
-      : document.querySelector(`.app > .col > section.tfl[aria-label="${key === "working" ? "Working" : "Snoozed"}"] > h3.cl`);
+      ? document.querySelector(`.app > .col > section[data-list="threads"] > :is(.cl-h, h3.cl)`)
+      : document.querySelector(`.app > .col > section.tfl[data-fold="${key}"] > h3.cl`);
   const sweepOf = (key: string, order: () => readonly string[], one: (id: string, from: Element | null) => void) =>
     createSweep({
       key,
@@ -1996,7 +1909,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
     setSlot(null);
     if (!s) return;
     const order = reorderWithinGroup(keys(), pinned(), moving, s.id, s.after);
-    if (order) void sendSaid("thread.reorder", { project: props.project, order }, "Couldn't reorder");
+    if (order) void sendSaid("thread.reorder", { project: props.project, order }, t("shell.side.notReordered"));
   };
   const overRow = (e: DragEvent) => {
     if (!ordering(e)) return;
@@ -2064,9 +1977,9 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
     const step = stepWithinGroup(keys(), pinned(), id, e.key === "ArrowUp" ? -1 : 1);
     if (!step) return;
     keep.hold(id);
-    void sendSaid("thread.reorder", { project: props.project, order: step.order }, "Couldn't reorder");
-    const what = li!.querySelector(".row .one")?.textContent?.trim() || (props.project ? "Discussion" : "Thread");
-    announce(`${what} moved to ${step.at + 1} of ${step.of}${pinned().has(id) ? " pinned" : ""}`);
+    void sendSaid("thread.reorder", { project: props.project, order: step.order }, t("shell.side.notReordered"));
+    const what = li!.querySelector(".row .one")?.textContent?.trim() || (props.project ? t("common.discussion") : t("common.thread"));
+    announce(t(pinned().has(id) ? "shell.side.movedPinned" : "shell.side.moved", { name: what, n: String(step.at + 1), of: String(step.of) }));
   };
 
   window.addEventListener("keydown", onWindowKeyDown);
@@ -2168,16 +2081,16 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
 
   return (
     <>
-      <section ref={(el: HTMLElement) => (listEl = el)} aria-label={props.project ? "Discussions" : "Threads"} onKeyDown={keyMove} onDragOver={overRow} onDrop={dropRow} onDragLeave={(e: DragEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null) && setSlot(null)}>
+      <section ref={(el: HTMLElement) => (listEl = el)} data-list="threads" aria-label={props.project ? t("common.discussions") : t("common.threads")} onKeyDown={keyMove} onDragOver={overRow} onDrop={dropRow} onDragLeave={(e: DragEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null) && setSlot(null)}>
         <HalfHead
           half="discussions"
-          name={props.project ? "Discussions" : "Threads"}
+          home={!props.project} name={props.project ? t("common.discussions") : t("common.threads")} fewer={props.project ? t("shell.side.fewer.discussions") : t("shell.side.fewer.threads")}
           count={keys().length}
           ctl={half()}
           controls={listId}
           less={all() && canFold() ? () => setAll(false) : null}
           tools={
-            <button type="button" class="add" aria-label={props.project ? "New discussion" : "New thread"} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: props.project, screen: { kind: "new" } })}>
+            <button type="button" class="add" aria-label={props.project ? t("common.newDiscussion") : t("common.newThread")} data-tip={props.project ? t("common.newDiscussion") : t("common.newThread")} data-tip-keys={newKeys()} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: props.project, screen: { kind: "new" } })}>
               <Ic i="i-plus" class="ic s" />
             </button>
           }
@@ -2202,11 +2115,11 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
               {/* One button that changes its words, so the focus stays on it as the list opens and folds. While the hub
                   holds more than the device has read, it says how many are drawn, never "all" above Load more. */}
               <MoreRow
-                name={all() ? "Show less" : `Show ${Math.max(1, keys().length - shown().length)} more`}
+                name={all() ? t("common.showLess") : t("common.showMore", { n: String(Math.max(1, keys().length - shown().length)) })}
                 icon={all() ? "i-up" : "i-arrow-d"}
                 toggle={all() ? "collapse" : "expand"}
                 unread={all() ? 0 : hiddenUnread()}
-                meta={all() ? (listedPage.hasMore() || listedMore.shown() ? `Showing ${keys().length}` : `Showing all ${keys().length}`) : null}
+                meta={all() ? (listedPage.hasMore() || listedMore.shown() ? t("shell.side.showing", { n: String(keys().length) }) : t("shell.side.showingAll", { n: String(keys().length) })) : null}
                 onClick={() => setAll(!all())}
               />
             </li>
@@ -2226,7 +2139,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           "Waiting" once turned on, "Snoozed" unless hidden (Search still finds them), "Settled" unless hidden. */}
       <Show when={!half().alone()}>
         <Show when={sections().working}>
-          <Fold name="Working" count={working().length} keys={working()} peek={current()}>
+          <Fold id="working" name={t("common.working")} count={working().length} keys={working()} peek={keptRow()}>
             {(key, at) => (
               <HeldRow
                 id={key}
@@ -2245,7 +2158,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           </Fold>
         </Show>
         <Show when={sections().waiting}>
-          <Fold name="Waiting" count={waiting().length} keys={waiting()} peek={current()}>
+          <Fold id="waiting" name={t("common.waiting")} count={waiting().length} keys={waiting()} peek={keptRow()}>
             {(key, at) => (
               <HeldRow
                 id={key}
@@ -2264,7 +2177,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           </Fold>
         </Show>
         <Show when={!sections().hideSnoozed}>
-          <Fold name="Snoozed" count={groups().snoozed.length} keys={snoozedKeys()}>
+          <Fold id="snoozed" name={t("common.snoozed")} count={groups().snoozed.length} keys={snoozedKeys()}>
             {(key, at) => (
               <HeldRow
                 id={key}
@@ -2282,7 +2195,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           </Fold>
         </Show>
         <Show when={!settledHidden()}>
-          <Fold name="Settled" count={groups().settled.length} keys={groups().settled} page={settledPage} held={(id) => Object.hasOwn(groups().picked, id)} scope={props.project}>
+          <Fold id="settled" name={t("common.settled")} count={groups().settled.length} keys={groups().settled} page={settledPage} held={(id) => Object.hasOwn(groups().picked, id)} scope={props.project}>
             {(key, at) => <HeldRow id={key} project={props.project} settled at={at} reading={reading} />}
           </Fold>
         </Show>
@@ -2347,7 +2260,7 @@ function SettleZone(): JSX.Element {
         }}
       >
         <Ic i="i-check" class="ic s" />
-        Settle
+        {t("common.settle")}
       </div>
     </Show>
   );
@@ -2398,11 +2311,14 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
   const open = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "open" }, order: [{ field: "rank" }, { field: "created_rev" }] }));
   // Put off for later: in the same list, after the ranked ones, in their own order; never ranked or reordered here.
   const later = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "later" }, order: [{ field: "rank" }, { field: "created_rev" }] }));
-  // "Other": the project's owed tasks in no outcome, as the device's copy holds them (never a page read here: the
-  // sidebar is always drawn, so it counts what is held, and the "Other" page reads the rest).
-  const otherOpen = useList(() => ({ kind: "item", where: { project: props.project, outcome: null, state: "open" } }));
-  const otherLater = useList(() => ({ kind: "item", where: { project: props.project, outcome: null, state: "later" } }));
-  const otherCount = () => otherOpen().length + otherLater().length;
+  // "Other": the project's owed tasks in no outcome, as the hub counts them, held here or not (never a page read here:
+  // the sidebar is always drawn, and the "Other" page reads the tasks). A hub that does not say (an older one) leaves
+  // it to what the device's copy holds; the lists are watched for that alone.
+  const hubOtherCount = useOtherItemCount(() => props.project);
+  const otherHeld = (state: "open" | "later") => (hubOtherCount() === null ? { kind: "item", where: { project: props.project, outcome: null, state } } : null);
+  const otherOpen = useList(() => otherHeld("open"));
+  const otherLater = useList(() => otherHeld("later"));
+  const otherCount = () => hubOtherCount() ?? otherOpen().length + otherLater().length;
   const done = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "done" }, order: [{ field: "created_rev", desc: true }] }));
   const { limit, setLimit, doneLimit, setDoneLimit, showDone, setShowDone } = heldFolds(() => props.project);
   // Reset pagination when switching projects: only then, never when the same project's place is read again (nor when
@@ -2442,7 +2358,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
     setPreview(null);
     setLifted(null);
     if (order.join() === ids().join()) return;
-    void sendSaid("outcome.reorder", { project: props.project, order }, "Couldn't reorder");
+    void sendSaid("outcome.reorder", { project: props.project, order }, t("shell.side.notReordered"));
   };
   // One of this list's outcomes being dragged: `lifted()`, which only its own drag sets, and the drag under the event is
   // that outcome's. WebKit may leave `OUTCOME_DRAG` out of the drag's `types`: read from them, its order would never be put.
@@ -2522,8 +2438,8 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
   onCleanup(() => props.onShown?.(false));
   return (
     <Show when={here()}>
-      <section aria-label="Outcomes">
-        <HalfHead half="outcomes" count={open().length + later().length} ctl={half()} controls="half-outcomes" lead={<PriorityInfo />} less={limit() > OUTCOME_PAGE && shown().length + later().length > OUTCOME_PAGE ? () => setLimit(OUTCOME_PAGE) : null} />
+      <section aria-label={t("common.outcomes")}>
+        <HalfHead half="outcomes" count={open().length + later().length} ctl={half()} controls="half-outcomes" fewer={t("shell.side.fewer.outcomes")} lead={<PriorityInfo />} less={limit() > OUTCOME_PAGE && shown().length + later().length > OUTCOME_PAGE ? () => setLimit(OUTCOME_PAGE) : null} />
         <Show when={!half().alone()}>
         <ol
           ref={(el: HTMLOListElement) => (listEl = el)}
@@ -2572,6 +2488,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
               return (
                 <li
                   class={{ og: true, cpw: true, lift: lifted() === id() }}
+                  data-row-id={id()}
                   draggable="true"
                   ref={(li: HTMLLIElement) => {
                     li.addEventListener("pointerdown", (e) => (fromActions = onAction(e.target) && !(e.target as Element).closest(".ogh, .row")), true);
@@ -2608,9 +2525,9 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
                     type="button"
                     class="ogh"
                     data-id={id()}
-                    aria-label={`Priority ${rank()}: ${str(o().title)}. Use Up or Down arrow to reprioritize`}
+                    aria-label={t("shell.side.priorityOf", { rank: String(rank()), title: str(o().title) })}
                     aria-keyshortcuts="ArrowUp ArrowDown"
-                    title="Priority"
+                    title={t("shell.side.priority")}
                     onKeyDown={(e) => {
                       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                       e.preventDefault();
@@ -2627,7 +2544,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
                     current={place().screen.kind === "outcome" && (place().screen as { id: string }).id === o().id}
                     onClick={() => go({ project: props.project, screen: { kind: "outcome", id: str(o().id) } })}
                   />
-                  <CopyIdButton id={id()} kind="outcome" class="ib cpr" small label={`Copy ID for ${str(o().title)}`} />
+                  <CopyIdButton id={id()} kind="outcome" class="ib cpr" small label={t("shell.side.copyIdFor", { title: str(o().title) })} />
                 </li>
               );
             }}
@@ -2642,6 +2559,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
               return (
                 <li
                   class="og og-later cpw"
+                  data-row-id={id()}
                   draggable="true"
                   ref={(li: HTMLLIElement) => {
                     li.addEventListener("pointerdown", (e) => (fromActions = onAction(e.target) && !(e.target as Element).closest(".row")), true);
@@ -2667,24 +2585,24 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
                 >
                   <SideRow
                     name={str(o().title)}
-                    said=", Later"
+                    said={t("shell.side.said.later")}
                     current={place().screen.kind === "outcome" && (place().screen as { id: string }).id === o().id}
                     onClick={() => go({ project: props.project, screen: { kind: "outcome", id: id() } })}
                   />
                   <span class="og-tag" aria-hidden="true">
-                    Later
+                    {t("common.later")}
                   </span>
-                  <CopyIdButton id={id()} kind="outcome" class="ib cpr" small label={`Copy ID for ${str(o().title)}`} />
+                  <CopyIdButton id={id()} kind="outcome" class="ib cpr" small label={t("shell.side.copyIdFor", { title: str(o().title) })} />
                 </li>
               );
             }}
           </For>
-          <OutcomePager left={remaining()} limit={limit()} total={shown().length + later().length} noun="outcomes" more={() => setLimit((n) => n + OUTCOME_STEP)} less={() => setLimit(OUTCOME_PAGE)} />
+          <OutcomePager left={remaining()} limit={limit()} total={shown().length + later().length} fewer={t("shell.side.fewer.outcomes")} more={() => setLimit((n) => n + OUTCOME_STEP)} less={() => setLimit(OUTCOME_PAGE)} />
           {/* The tasks in no outcome, on a page of their own: never ranked, dragged or copied as an outcome is. */}
           <Show when={otherCount() > 0}>
-            <li class="og-oth">
+            <li class="og-oth" data-row-id={OTHER_OUTCOME}>
               <SideRow
-                name={`Other ${otherCount()}`}
+                name={t("shell.side.other", { n: String(otherCount()) })}
                 more
                 current={place().screen.kind === "outcome" && isOtherOutcome((place().screen as { id: string }).id)}
                 onClick={() => go({ project: props.project, screen: { kind: "outcome", id: OTHER_OUTCOME } })}
@@ -2695,24 +2613,24 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
         <Show when={done().length > 0 && !hideSettled()}>
           <div class="tfl">
             <h4 class="cl">
-              <FoldHead name="Settled" count={done().length} open={showDone()} onClick={() => setShowDone((v) => !v)} />
+              <FoldHead name={t("common.settled")} count={done().length} open={showDone()} onClick={() => setShowDone((v) => !v)} />
             </h4>
             <Show when={showDone()}>
               <div class="tfl-body">
               <ul>
                 <For each={visibleDone()} keyed={(o) => str(o.id)}>
                   {(o) => (
-                    <li class="cpw">
+                    <li class="cpw" data-row-id={str(o().id)}>
                       <SideRow
                         name={str(o().title)}
                         current={place().screen.kind === "outcome" && (place().screen as { id: string }).id === o().id}
                         onClick={() => go({ project: props.project, screen: { kind: "outcome", id: str(o().id) } })}
                       />
-                      <CopyIdButton id={str(o().id)} kind="outcome" class="ib cpr" small label={`Copy ID for ${str(o().title)}`} />
+                      <CopyIdButton id={str(o().id)} kind="outcome" class="ib cpr" small label={t("shell.side.copyIdFor", { title: str(o().title) })} />
                     </li>
                   )}
                 </For>
-                <OutcomePager left={remainingDone()} limit={doneLimit()} total={done().length} noun="settled outcomes" more={() => setDoneLimit((n) => n + OUTCOME_STEP)} less={() => setDoneLimit(OUTCOME_PAGE)} />
+                <OutcomePager left={remainingDone()} limit={doneLimit()} total={done().length} fewer={t("shell.side.fewer.settledOutcomes")} more={() => setDoneLimit((n) => n + OUTCOME_STEP)} less={() => setDoneLimit(OUTCOME_PAGE)} />
               </ul>
               </div>
             </Show>
@@ -2728,7 +2646,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
  * Under a page of outcomes, open or settled: Show K more while some are left (and, folded to the first page with more
  * than a step left, how many on the end edge); once more were shown, a compact Less beside it; all shown, Show less.
  */
-function OutcomePager(props: { left: number; limit: number; total: number; noun: string; more: () => void; less: () => void }): JSX.Element {
+function OutcomePager(props: { left: number; limit: number; total: number; fewer: string; more: () => void; less: () => void }): JSX.Element {
   // Expanded past the first page while there are more than a page to fold: Less beside or in place of Show K more.
   const opened = () => props.limit > OUTCOME_PAGE && props.total > OUTCOME_PAGE;
   return (
@@ -2736,17 +2654,17 @@ function OutcomePager(props: { left: number; limit: number; total: number; noun:
       <li class="og-pg">
         {/* One button that changes its words (Show K more, then Show less), so the focus stays on it. */}
         <MoreRow
-          name={props.left > 0 ? `Show ${Math.min(OUTCOME_STEP, props.left)} more` : "Show less"}
+          name={props.left > 0 ? t("common.showMore", { n: String(Math.min(OUTCOME_STEP, props.left)) }) : t("common.showLess")}
           icon={props.left > 0 ? "i-arrow-d" : "i-up"}
           toggle={props.left > 0 ? "expand" : "collapse"}
-          meta={props.left > 0 ? (props.limit <= OUTCOME_PAGE && props.left > OUTCOME_STEP ? `${props.left} left` : null) : `Showing all ${props.total}`}
+          meta={props.left > 0 ? (props.limit <= OUTCOME_PAGE && props.left > OUTCOME_STEP ? t("shell.side.left", { n: String(props.left) }) : null) : t("shell.side.showingAll", { n: String(props.total) })}
           onClick={() => (props.left > 0 ? props.more() : props.less())}
         />
         <Show when={props.left > 0 && opened()}>
           <button type="button" class="og-less" data-more-toggle="collapse" onClick={(e) => lessThenFocus((e.currentTarget as HTMLElement).closest("li.og-pg"), props.less)}>
             <Ic i="i-up" class="ic s" />
-            <span>Less</span>
-            <span class="sr">, show fewer {props.noun}</span>
+            <span>{t("common.less")}</span>
+            <span class="sr">{props.fewer}</span>
           </button>
         </Show>
       </li>
@@ -2756,6 +2674,14 @@ function OutcomePager(props: { left: number; limit: number; total: number; noun:
 
 function ProjectHead(props: { project: Row }): JSX.Element {
   const id = () => str(props.project.id);
+  const health = useHealth();
+  /** On the machine and in the folder the project's work runs in, in the terminal already open there if there is one. */
+  const terminal = () => {
+    const places = health()?.places as Row[] | undefined;
+    const to = resolveProjectTerminalTarget(props.project, (node) => nodeOnline({ id: node }, places), place().screen.kind === "terminal" ? sessionsSure() : []);
+    askReuse(to);
+    go(projectTerminalPlace(to));
+  };
   const act = (value: string) => {
     if (value === "overview") go({ project: id(), screen: { kind: "none" } });
     if (value === "deliverables") go({ project: id(), screen: { kind: "deliverables" } });
@@ -2763,6 +2689,7 @@ function ProjectHead(props: { project: Row }): JSX.Element {
     if (value === "board") go({ project: id(), screen: { kind: "board" } });
     if (value === "agent-discussions") go({ project: id(), screen: { kind: "agent-discussions" } });
     if (value === "settings") go(settingsAt("projects", id()));
+    if (value === "terminal") terminal();
     if (value === "pause" || value === "stop") setStopping(value);
   };
   const [stopping, setStopping] = createSignal<"pause" | "stop" | null>(null);
@@ -2772,38 +2699,44 @@ function ProjectHead(props: { project: Row }): JSX.Element {
         {str(props.project.name)}
       </h2>
       <Menu onAction={act}>
-        <MenuTrigger class="ib" aria-label={`${str(props.project.name)} menu`}>
+        <MenuTrigger class="ib" data-tip={t("common.more")} aria-label={t("shell.side.menuOf", { name: str(props.project.name) })}>
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           {/* The project's own page, as its rail button opens it. A phone has it as the first row of the list. */}
           <Show when={!phone()}>
             <MenuItem class="mi" value="overview">
-              Overview
+              {t("common.overview")}
             </MenuItem>
           </Show>
           {/* What agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
           <MenuItem class="mi" value="agent-discussions">
-            Agent Activity
+            {t("common.agentActivity")}
           </MenuItem>
           {/* What they delivered: here and in Home's menu on every frame, never a row of the list. */}
           <MenuItem class="mi" value="deliverables">
-            Deliverables
+            {t("common.deliverables")}
           </MenuItem>
           <MenuItem class="mi" value="queue">
-            Queue
+            {t("common.queue")}
           </MenuItem>
           <MenuItem class="mi" value="settings">
-            Settings
+            {t("common.settings")}
           </MenuItem>
           <MenuItem class="mi" value="board">
-            Message board
+            {t("common.messageBoard")}
           </MenuItem>
+          {/* A shell where the project's work runs: on every frame, a phone's too. */}
+          <Show when={terminalOffered()}>
+            <MenuItem class="mi" value="terminal">
+              {t("common.terminal")}
+            </MenuItem>
+          </Show>
           <MenuItem class="mi sep" value="pause">
-            Pause
+            {t("common.pause")}
           </MenuItem>
           <MenuItem class="mi" value="stop">
-            Stop
+            {t("common.stop")}
           </MenuItem>
         </MenuContent>
       </Menu>
@@ -2812,8 +2745,8 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <StopsDialog
             action={action()}
             target={{ kind: "project", project: id() }}
-            title={`${action() === "pause" ? "Pause" : "Stop"} ${str(props.project.name)}?`}
-            choices={[{ label: action() === "pause" ? "Pause" : "Stop", run: () => void sendSaid(`project.${action()}`, { project: id(), reason: "" }, action() === "pause" ? "Couldn't pause" : "Couldn't stop") }]}
+            title={t(action() === "pause" ? "shell.side.pauseAsk" : "shell.side.stopAsk", { name: str(props.project.name) })}
+            choices={[{ label: action() === "pause" ? t("common.pause") : t("common.stop"), run: () => void sendSaid(`project.${action()}`, { project: id(), reason: "" }, action() === "pause" ? t("shell.side.notPaused") : t("shell.side.notStopped")) }]}
             onClose={() => setStopping(null)}
           />
         )}
@@ -2848,7 +2781,7 @@ function InAppEntry(): JSX.Element {
         <Show when={unread() > 0}>
           <span class="np num">
             {badgeText(unread())}
-            <span class="sr">{unread() === 1 ? " unread message" : " unread messages"}</span>
+            <span class="sr">{unread() === 1 ? t("shell.side.said.unread.one") : t("shell.side.said.unread.many")}</span>
           </span>
         </Show>
         <Ic i="i-chev" class="ic s ia-chev" />
@@ -3057,30 +2990,30 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         </div>
       }
     >
-    <nav ref={kept} class="col" aria-label={project() ? str(project()!.name) : "Home"}>
+    <nav ref={kept} class="col" aria-label={project() ? str(project()!.name) : t("common.home")}>
       <Show
         when={project()}
         fallback={
           <div class="pj">
-            <h2 class="pjn">Home</h2>
+            <h2 class="pjn">{t("common.home")}</h2>
             <Menu onAction={homeAct}>
-              <MenuTrigger class="ib" aria-label="Home menu">
+              <MenuTrigger class="ib" data-tip={t("common.more")} aria-label={t("shell.side.homeMenu")}>
                 <Ic i="i-more" />
               </MenuTrigger>
               <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
                 {/* Home's own page, as the rail's Home opens it. A phone has it in More. */}
                 <Show when={!phone()}>
                   <MenuItem class="mi" value="overview">
-                    Overview
+                    {t("common.overview")}
                   </MenuItem>
                 </Show>
                 <MenuItem class="mi" value="deliverables">
-                  Deliverables
+                  {t("common.deliverables")}
                 </MenuItem>
                 {/* Here and not in the list or the rail (owner, 23 Dec 2026); a phone has it in More. */}
                 <Show when={terminalOffered() && !phone()}>
                   <MenuItem class="mi" value="terminal">
-                    Terminal
+                    {t("common.terminal")}
                   </MenuItem>
                 </Show>
               </MenuContent>
@@ -3099,38 +3032,38 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         <ul>
           <Show when={nav().overview}>
             <li>
-              <SideRow name="Overview" icon="i-overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
+              <SideRow name={t("common.overview")} icon="i-overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
             </li>
           </Show>
           <Show when={nav().inbox}>
             <li>
-              <SideRow name="Inbox" icon="h-inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
+              <SideRow name={t("common.inbox")} icon="h-inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
             </li>
           </Show>
           <Show when={nav().assistant}>
             <li>
-              <SideRow name="Assistant" icon="i-bubble" count={some(waiting())} countSr=" waiting for approval" yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
+              <SideRow name={t("common.assistant")} icon="i-bubble" count={some(waiting())} countSr={t("shell.side.said.approval")} yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
             </li>
           </Show>
           <Show when={nav().routines}>
             <li>
-              <SideRow name="Routines" icon="i-rout" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
+              <SideRow name={t("common.routines")} icon="i-rout" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
             </li>
           </Show>
           <Show when={nav().wiki}>
             <li>
-              <SideRow name="Wiki" icon="h-wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
+              <SideRow name={t("common.wiki")} icon="h-wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
             </li>
           </Show>
           <Show when={nav().roles ? shownId() : null}>{(id) => <RolesRow project={id()} />}</Show>
           <Show when={nav().files}>
             <li>
-              <SideRow name="Files" icon="i-folder" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
+              <SideRow name={t("common.files")} icon="i-folder" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
             </li>
           </Show>
           <Show when={nav().usage}>
             <li>
-              <SideRow name="Usage" icon="i-chart" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
+              <SideRow name={t("common.usage")} icon="i-chart" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
             </li>
           </Show>
           <SidebarSlot project={projectId()} views={views} />
@@ -3162,10 +3095,10 @@ function RolesRow(props: { project: string }): JSX.Element {
   return (
     <li>
       <SideRow
-        name="Roles"
+        name={t("common.roles")}
         icon="i-users"
         count={starved().waiting > 0 ? starved().waiting : null}
-        countSr={` waiting: ${starved().said}`}
+        countSr={t("shell.side.said.starved", { said: starved().said })}
         starved={starved().waiting > 0 ? starved().title : null}
         current={place().screen.kind === "roles"}
         onClick={() => go({ project: props.project, screen: { kind: "roles" } })}
@@ -3180,15 +3113,17 @@ const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2
  * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
  * fault; an older hub says neither, so a machine that is not up is offline.
  */
-function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
+export function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
   return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
 }
 
-/** A machine's state in the panel, in a word or two. */
-function placeWords(x: Row): string {
+const PLACE_WORDS = { up: "shell.health.up", updating: "shell.health.updating", reconnecting: "shell.health.reconnecting" } as const;
+
+/** A machine's state in a word or two, as Health and Settings' Places both say it. */
+export function placeWords(x: Row): string {
   const state = placeState(x);
-  if (state !== "offline") return { up: "Up", updating: "Updating", reconnecting: "Reconnecting" }[state];
-  return x.away_since ? `Offline since ${hhmm(Number(x.away_since))}` : "Offline";
+  if (state !== "offline") return t(PLACE_WORDS[state]);
+  return x.away_since ? t("shell.health.offlineSince", { time: hhmm(Number(x.away_since)) }) : t("common.offline");
 }
 
 /** What is wrong, in a few words beside the mark: the first harness not working, else the first place away. The panel says why. */
@@ -3198,50 +3133,29 @@ export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): 
   if (down !== null) return down;
   if (!h || h.well !== false) return "";
   const harness = ((h.harnesses as Row[] | undefined) ?? []).find((x) => !x.working);
-  if (harness) return `${harnessName(str(harness.name))} not working`;
+  if (harness) return t("shell.health.notWorkingNamed", { name: harnessName(str(harness.name)) });
   const away = ((h.places as Row[] | undefined) ?? []).find((x) => placeState(x) === "offline");
-  if (away) return `${str(away.name)} offline`;
+  if (away) return t("shell.health.offlineNamed", { name: str(away.name) });
   const recall = (h.recall ?? {}) as Row;
-  if (str(recall.state) === "error") return recall.answering === false ? "Memory not answering" : `Memory ${lagWords(Number(recall.behind_s ?? 0))} behind`;
+  if (str(recall.state) === "error") return recall.answering === false ? t("shell.health.memory.silent") : t("shell.health.memory.behind", { time: lagWords(Number(recall.behind_s ?? 0)) });
   return "";
 }
 
-/** What a Fix opens with: the hub's own diagnostic when it gives one, else one made from the row. */
-export interface Diagnosis {
-  title: string;
-  summary: string;
-  facts: Array<[string, string]>;
-  prompt: string;
+/** How a fault's words end where they start with a name (" offline", " not working"), else "": where room is short, the name is cut and this is not. */
+export function faultEnd(said: string): string {
+  return NAMED_FAULTS.map((key) => t(key, { name: "" })).find((end) => end !== "" && said.endsWith(end)) ?? "";
 }
-
-export function diagnosisOf(raw: unknown, fallback: { title: string; facts: Array<[string, string]>; look: string }): Diagnosis {
-  const d = (raw ?? {}) as Row;
-  const facts = ((d.facts as Row[] | undefined) ?? []).map((f) => [str(f.label), str(f.value)] as [string, string]).filter(([k, v]) => k && v);
-  const title = str(d.title) || fallback.title;
-  const summary = str(d.summary);
-  const prompt =
-    str(d.prompt) ||
-    [
-      `Investigate and fix: ${title}.`,
-      "",
-      "What the hub sees now:",
-      ...fallback.facts.filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`),
-      "Look first at:",
-      `- ${fallback.look}`,
-      "",
-      "Find the cause before changing anything, say what you found, fix it, and confirm the Status item is well again.",
-    ].join("\n");
-  return { title, summary, facts: facts.length ? facts : fallback.facts.filter(([, v]) => v), prompt };
-}
+/** The faults that start with a name, in every language: what follows it is the end. */
+const NAMED_FAULTS = ["shell.health.offlineNamed", "shell.health.notWorkingNamed"] as const;
 
 /** Opens a new Home thread whose brief is the fix: its title on the chip, the full prompt folded under it. */
 export function openFix(d: Diagnosis): void {
-  discussBrief({ project: null, kind: "Fix", subject: d.title, title: d.title, facts: d.facts, instruction: d.prompt, prompt: "Anything to add?" });
+  discussBrief(fixBrief(d));
 }
 
 function FixButton(props: { subject: string; diagnosis: () => Diagnosis; onFix: (d: Diagnosis) => void }): JSX.Element {
   return (
-    <button type="button" class="ib hfx" aria-label={`Fix ${props.subject}`} title={`Fix ${props.subject}`} onClick={() => props.onFix(props.diagnosis())}>
+    <button type="button" class="ib hfx" aria-label={t("shell.fix.named", { name: props.subject })} title={t("shell.fix.named", { name: props.subject })} onClick={() => props.onFix(forAgent(props.diagnosis))}>
       <Ic i="i-wrench" />
     </button>
   );
@@ -3265,12 +3179,12 @@ function CheckItem(props: { c: Row; onFix: (d: Diagnosis) => void }): JSX.Elemen
         onFix={props.onFix}
         diagnosis={() => {
           const d = diagnosisOf(props.c.diagnostic, {
-            title: `${name()} is ${word().toLowerCase()}`,
-            facts: [["Since", props.c.since ? hhmm(Number(props.c.since)) : ""]],
-            look: `${name()}'s settings and the hub's log`,
+            title: t("shell.fix.title.state", { name: name(), state: localeNow() === "en" ? word().toLowerCase() : word() }),
+            facts: [[t("shell.fix.since"), props.c.since ? hhmm(Number(props.c.since)) : ""]],
+            look: t("shell.fix.look.check", { name: name() }),
           });
           const facts = checkFacts(d.facts);
-          return { ...d, title: `${name()} is ${word().toLowerCase()}`, facts: facts.length ? facts : [["State", word()]] };
+          return { ...d, title: t("shell.fix.title.state", { name: name(), state: localeNow() === "en" ? word().toLowerCase() : word() }), facts: facts.length ? facts : [[t("shell.fix.state"), word()]] };
         }}
       />
     </li>
@@ -3297,30 +3211,30 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   };
   return (
     <>
-      <section class="hs" aria-label="Hub">
+      <section class="hs" aria-label={t("common.hub")}>
         <ul>
           <li class={props.line === "Offline" || props.line === "Signed out" ? "hl bad" : "hl"} data-line={props.line}>
-            <span class="n">Hub</span>
-            <span class="v">{props.line}</span>
+            <span class="n">{t("common.hub")}</span>
+            <span class="v">{linkWordSaid(props.line)}</span>
             <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
             <Show when={showSignInAgain(props.line, hubIsThisComputer())}>
               <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
-                {leaving() ? "Disconnecting" : "Sign in again"}
+                {leaving() ? t("shell.health.disconnecting") : t("shell.health.signInAgain")}
               </button>
             </Show>
           </li>
           <Show when={via()}>
             <li class="hl">
-              <span class="n">Connection</span>
+              <span class="n">{t("shell.health.connection")}</span>
               <span class="v">{via()}</span>
             </li>
           </Show>
           <Show when={status()?.hubKeyChanged}>
             <li class="hl bad">
-              <span class="n">Hub key</span>
-              <span class="v">Changed</span>
+              <span class="n">{t("shell.health.hubKey")}</span>
+              <span class="v">{t("shell.health.changed")}</span>
               <button type="button" class="btn hsi" onClick={() => (props.onReview?.(), go(settingsAt("devices", "connections")))}>
-                Review
+                {t("common.review")}
               </button>
             </li>
           </Show>
@@ -3328,9 +3242,9 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
             {(r) => (
               <li class="hl hfl" data-updating="">
                 <span class="n">Pill</span>
-                <span class="v num">{plainVersion(r().target_version) ? `Updating to ${plainVersion(r().target_version)}` : "Updating"}</span>
-                <button type="button" class="btn hup" aria-label="View update" onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
-                  View
+                <span class="v num">{plainVersion(r().target_version) ? t("shell.health.updatingTo", { version: plainVersion(r().target_version) }) : t("shell.health.updating")}</span>
+                <button type="button" class="btn hup" aria-label={t("shell.health.viewUpdate")} onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
+                  {t("common.view.verb")}
                 </button>
               </li>
             )}
@@ -3338,8 +3252,8 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
         </ul>
       </section>
       <Show when={places().length}>
-        <section class="hs" aria-label="Machines">
-          <h3>Machines</h3>
+        <section class="hs" aria-label={t("common.machines")}>
+          <h3>{t("common.machines")}</h3>
           <ul>
             <For each={places()}>
               {(x) => (
@@ -3348,13 +3262,13 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
                   <span class="v">{placeWords(x)}</span>
                   <Show when={placeState(x) === "offline"}>
                     <FixButton
-                      subject={str(x.name) || "this machine"}
+                      subject={str(x.name) || t("shell.fix.thisMachine")}
                       onFix={props.onFix}
                       diagnosis={() =>
                         diagnosisOf(x.diagnostic, {
-                          title: `${str(x.name) || "A machine"} is offline`,
-                          facts: [["Offline since", x.away_since ? hhmm(Number(x.away_since)) : ""]],
-                          look: `the node on ${str(x.name) || "that machine"}, its log, and its link to the hub`,
+                          title: t("shell.fix.title.offline", { name: str(x.name) || t("shell.fix.aMachine") }),
+                          facts: [[t("shell.fix.offlineSince"), x.away_since ? hhmm(Number(x.away_since)) : ""]],
+                          look: t("shell.fix.look.machine", { name: str(x.name) || t("shell.fix.thatMachine") }),
                         })
                       }
                     />
@@ -3366,8 +3280,8 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
         </section>
       </Show>
       <Show when={harnesses().length}>
-        <section class="hs" aria-label="Harnesses">
-          <h3>Harnesses</h3>
+        <section class="hs" aria-label={t("common.harnesses")}>
+          <h3>{t("common.harnesses")}</h3>
           <ul>
             <For each={harnesses()}>
               {(x) => (
@@ -3376,16 +3290,16 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
                     <Pg harness={str(x.name)} />
                     {harnessName(str(x.name))}
                   </span>
-                  <span class="v">{x.working ? "Working" : "Not working"}</span>
+                  <span class="v">{x.working ? t("shell.health.working") : t("shell.health.notWorking")}</span>
                   <Show when={!x.working}>
                     <FixButton
                       subject={harnessName(str(x.name))}
                       onFix={props.onFix}
                       diagnosis={() =>
                         diagnosisOf(x.diagnostic, {
-                          title: `${harnessName(str(x.name))} is not working`,
-                          facts: [["Why", plainWords(x.why, "")]],
-                          look: `the ${harnessName(str(x.name))} install and its sign-in on each node`,
+                          title: t("shell.fix.title.notWorking", { name: harnessName(str(x.name)) }),
+                          facts: [[t("shell.fix.why"), plainWords(x.why, "")]],
+                          look: t("shell.fix.look.harness", { name: harnessName(str(x.name)) }),
                         })
                       }
                     />
@@ -3398,33 +3312,33 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
         </section>
       </Show>
       <Show when={checks().length}>
-        <section class="hs" aria-label="Checks">
-          <h3>Checks</h3>
+        <section class="hs" aria-label={t("shell.health.checks")}>
+          <h3>{t("shell.health.checks")}</h3>
           <ul>
             <For each={checks()}>{(c) => <CheckItem c={c} onFix={props.onFix} />}</For>
           </ul>
         </section>
       </Show>
       <Show when={recall().known}>
-        <section class="hs" aria-label="Memory">
+        <section class="hs" aria-label={t("common.memory")}>
           <ul>
             <li class={mem().bad ? "hl bad hfl" : "hl"} data-recall={str(recall().state) || undefined}>
-              <span class="n">Memory</span>
+              <span class="n">{t("common.memory")}</span>
               <span class="v num">{mem().word}</span>
               <Show when={mem().bad}>
                 <FixButton
-                  subject="Memory"
+                  subject={t("common.memory")}
                   onFix={props.onFix}
                   diagnosis={() =>
                     diagnosisOf(recall().diagnostic, {
-                      title: recall().answering === false ? "Memory is not answering" : `Memory is ${lagWords(Number(recall().behind_s ?? 0))} behind`,
+                      title: recall().answering === false ? t("shell.fix.title.memorySilent") : t("shell.fix.title.memoryBehind", { time: lagWords(Number(recall().behind_s ?? 0)) }),
                       facts: [
-                        ["Behind", lagWords(Number(recall().behind_s ?? 0))],
-                        ["Waiting", String(Number(recall().pending ?? 0))],
-                        ["Not read", String(Number(recall().failed ?? 0))],
-                        ["Error", plainWords(recall().error, "")],
+                        [t("shell.fix.behind"), lagWords(Number(recall().behind_s ?? 0))],
+                        [t("common.waiting"), String(Number(recall().pending ?? 0))],
+                        [t("shell.fix.notRead"), String(Number(recall().failed ?? 0))],
+                        [t("shell.fix.error"), plainWords(recall().error, "")],
                       ],
-                      look: "the hub's sessions.db (Memory's index) and the hub's log",
+                      look: t("shell.fix.look.memory"),
                     })
                   }
                 />
@@ -3447,7 +3361,7 @@ const rollingOut = (ws: Row | undefined): FleetRollout | null => {
 const updatingNote = (r: FleetRollout | null): string | null => {
   if (!r) return null;
   const to = plainVersion(r.target_version);
-  return to ? `Updating Pill to ${to}` : "Updating Pill";
+  return to ? t("shell.health.updatingPillTo", { version: to }) : t("shell.health.updatingPill");
 };
 
 /**
@@ -3461,7 +3375,7 @@ export function useHealthSummary() {
   const line = () => sync().word;
   // The member's own row, never the first of the workspace's: every member's row syncs (P2-5).
   const me = useRow("member", () => status()?.member ?? null);
-  const memberName = () => str(me()?.name) || "You";
+  const memberName = () => str(me()?.name) || t("common.you");
   // The hub now says another key: nothing goes until the person decides, whatever else the line says.
   const keyChanged = () => !!status()?.hubKeyChanged;
   const well = () => {
@@ -3471,7 +3385,7 @@ export function useHealthSummary() {
     const h = health();
     return !h || h.well !== false;
   };
-  const faultText = () => (keyChanged() ? "Hub key changed" : fault(health(), line()));
+  const faultText = () => (keyChanged() ? t("shell.health.hubKeyChanged") : fault(health(), line()));
   // Calm words while the line is not settled (connecting, syncing, reconnecting): never a fault's. A returning
   // device's quick reconnect and catch-up say nothing (`lingering` waits a moment before they are said).
   const model = useModel();
@@ -3506,7 +3420,7 @@ export function Foot(): JSX.Element {
     <div class="sft">
       {/* The metered sessions, a row of their own right above the member and the health mark (NI-P4). */}
       <SessionChromeSlot at="side" />
-      <button type="button" class="wsb" aria-label={`${name()}, settings`} aria-current={place().screen.kind === "settings-page" ? "page" : undefined} onClick={() => go(settingsAt())}>
+      <button type="button" class="wsb" aria-label={t("shell.side.whoSettings", { name: name() })} aria-current={place().screen.kind === "settings-page" ? "page" : undefined} onClick={() => go(settingsAt())}>
         <span class="pic ltr" aria-hidden="true">
           {name()[0]?.toUpperCase()}
         </span>
@@ -3515,10 +3429,10 @@ export function Foot(): JSX.Element {
       <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
         {/* Icon-only, inline beside the member: never a row of words above it. A fault turns the pulse red; its words,
             and the sync's calm ones, are in the title and the label (the active header says the sync, once). */}
-        <PopoverTrigger class={!well() ? "hm bad" : note() ? "hm sync" : "hm"} aria-label={!well() ? `Health: ${faultText()}` : note() ? `Health: ${note()}` : "Health: all well"} title={!well() ? faultText() : note() ? note()! : "All well"}>
+        <PopoverTrigger class={!well() ? "hm bad" : note() ? "hm sync" : "hm"} aria-label={!well() ? t("shell.health.said", { what: faultText() }) : note() ? t("shell.health.said", { what: note()! }) : t("shell.health.saidWell")} title={!well() ? faultText() : note() ? note()! : t("shell.health.allWell")}>
           <Ic i={updating() ? "i-dl" : "i-pulse"} class={!well() ? "ic fi" : undefined} />
         </PopoverTrigger>
-        <PopoverContent class={phone() ? "hp upop pksh" : "hp upop"} aria-label="Health" anchor=".sft" side="top" align="start" sideOffset={4} alignOffset={8} collisionPadding={8}>
+        <PopoverContent class={phone() ? "hp upop pksh" : "hp upop"} aria-label={t("shell.health.health")} anchor=".sft" side="top" align="start" sideOffset={4} alignOffset={8} collisionPadding={8}>
           <HealthPanel h={health()} line={line()} sync={sync().progress} onFix={(d) => (setOpen(false), openFix(d))} onReview={() => setOpen(false)} />
         </PopoverContent>
       </Popover>

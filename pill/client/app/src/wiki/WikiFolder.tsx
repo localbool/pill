@@ -1,30 +1,54 @@
-// Where a page or a sub-wiki sits (`Trail`), a row's ending marks (`Marks`), and a sub-wiki's own screen
-// (`SubWiki`), drawn to UNIFIED_SPEC 7.9 (slice Wiki 7; A5, A8, A19). A sub-wiki is a folder in a page's address and no
+// A row's ending marks (`Marks`) and a sub-wiki's own screen (`SubWiki`), drawn to UNIFIED_SPEC 7.9 (slice Wiki 7; A5, A8, A19). A sub-wiki is a folder in a page's address and no
 // record of its own: the client builds its name ("Reports and findings" for `reports-and-findings`) and counts (pages
 // at any depth, the overview page left out) from the slugs it holds.
 //
-// The trail: one link for each sub-wiki from the top down, a 16px chevron between them, each part 24px high; it wraps,
-// cuts a part only where it alone is wider than the column (its full name under the pointer), and past four parts
-// folds the middle ones into one "…" button that opens them as a menu. A page at the top has none; the phone draws
-// none (Back says it).
-//
-// The sub-wiki's screen: the trail, the name as the title, the overview page's summary, then "Sub-wikis" (rows 48px:
-// the name over what it holds and a chevron) and "Docs" (rows 48px: the title over the summary, the marks at the
-// end), then, under a 1px rule, the overview page's words. On the phone the bar names it, so the body starts with the
-// summary and no rule stands over the overview's words; rows are 56px.
+// The sub-wiki's screen (its trail over it is the wiki's, `Wiki.tsx`): the name as the title, the overview page's summary
+// and what it holds ("2 docs, 1 sub-wiki"), then "Sub-wikis" (rows 48px: the name over what it holds and a chevron) and
+// "Docs" (rows 48px: the title over the summary, the marks at the end), then, under a 1px rule, the overview page's
+// words. On the phone the bar names it, so the body starts with the summary and no rule stands over the overview's
+// words; rows are 56px.
 
-import { For, Show } from "solid-js";
+import { For, Show, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { Menu } from "../kit/Menu";
 import { go, hashOf } from "../route";
 import { projectOnly, wikiPlace } from "./scope";
 import type { WikiScope } from "./scope";
 import { Ic, now, str } from "../ui";
 import { WikiBody } from "./WikiBody";
 import { land } from "./WikiMove";
-import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, trailOf, withoutTitle } from "./words";
+import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, withoutTitle } from "./words";
 import type { Folder, FolderFacts, Freshness } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+
+/** Hears of the pane's own heading: `drawn` as it is drawn, then false as it goes. */
+export type OnHead = (el: HTMLElement, drawn: boolean) => void;
+
+/**
+ * A pane's own heading, told to the bar, which names the doc only while this is out of sight. A component of its own, so
+ * its going is heard as the heading itself goes (a ref registers no cleanup: ref-scope.test.mjs). `id`: a doc's or a
+ * sub-wiki's name, which takes the focus as it opens; the editor's has none.
+ */
+export function PaneHead(props: { id?: string; class?: string; onHead: OnHead; children: JSX.Element }): JSX.Element {
+  let mine: HTMLElement | undefined;
+  onCleanup(() => {
+    if (mine) props.onHead(mine, false);
+  });
+  return (
+    <h2
+      id={props.id}
+      class={props.class}
+      tabindex={props.id ? "-1" : undefined}
+      ref={(el) => {
+        mine = el;
+        props.onHead(el, true);
+      }}
+    >
+      {props.children}
+    </h2>
+  );
+}
 
 /** A link that opens a sub-wiki's screen: an address (so a new tab opens it too), and in place. */
 export function FolderLink(props: { scope: WikiScope; folder: string; class?: string; children: JSX.Element; current?: boolean; title?: string; label?: string; onOpen?: () => void; id?: string }): JSX.Element {
@@ -64,14 +88,14 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
         when={!props.page.archived}
         fallback={
           <span class="wk-fr" data-f="archived">
-            Archived
+            {t("wiki.archived")}
           </span>
         }
       >
         {/* A pinned page that is not fresh shows both: its pin never hides its freshness (Review 1 M9). */}
         <Show when={pinned() && !props.word}>
           <Ic i="i-pin" class="ic wk-pi" />
-          <span class="sr">, pinned</span>
+          <span class="sr">{t("wiki.folder.pinned")}</span>
         </Show>
         <Show when={f() !== "fresh"}>
           <span class="wk-fr" data-f={f()}>
@@ -80,43 +104,6 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
         </Show>
       </Show>
     </span>
-  );
-}
-
-/** The trail above a page (`path` its slug) or a sub-wiki (its path): the sub-wikis it sits in, from the top down. */
-export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
-  const t = () => trailOf(props.path);
-  const Part = (p: { name: string; folder: string; first?: boolean }) => (
-    <li class="wk-tp">
-      <Show when={!p.first}>
-        <Ic i="i-chev" class="ic wk-tc" />
-      </Show>
-      <FolderLink scope={props.scope} folder={p.folder} class="wk-tl" title={p.name}>
-        <span class="wk-tt">{p.name}</span>
-      </FolderLink>
-    </li>
-  );
-  return (
-    <Show when={t().head.length}>
-      <nav class="wk-trail" aria-label="Sub-wikis above">
-        <ol>
-          <For each={t().head}>{(p, i) => <Part name={p.name} folder={p.folder} first={i() === 0} />}</For>
-          <Show when={t().folded.length}>
-            <li class="wk-tp">
-              <Ic i="i-chev" class="ic wk-tc" />
-              <Menu
-                label={`${t().folded.length} more sub-wikis`}
-                trigger={<span aria-hidden="true">…</span>}
-                triggerClass="wk-tl wk-tf"
-                items={t().folded.map((p) => ({ value: p.folder, label: p.name }))}
-                onSelect={(f) => go(wikiPlace(props.scope, { folder: f }))}
-              />
-            </li>
-          </Show>
-          <For each={t().tail}>{(p) => <Part name={p.name} folder={p.folder} />}</For>
-        </ol>
-      </nav>
-    </Show>
   );
 }
 
@@ -159,12 +146,13 @@ export function SubWiki(props: {
   phone: boolean;
   /** The overview page's own state (its note, its history or About), drawn under the header. */
   status?: JSX.Element;
+  onHead: OnHead;
   onNew: (folder: string) => void;
   onCreate: (slug: string) => void;
   onPick: (slug: string) => void;
   onSearch: () => void;
 }): JSX.Element {
-  const name = () => (props.path ? subName(props.path) : "All docs");
+  const name = () => (props.path ? subName(props.path) : t("wiki.allDocs"));
   const index = () => folderIndex(props.pages(), props.path);
   const subs = () => props.folder?.folders ?? [];
   const listed = () => (props.folder ? listedPages(props.folder) : []);
@@ -174,48 +162,61 @@ export function SubWiki(props: {
   const known = () =>
     !!props.folder || (projectOnly(props.scope) && props.path === PLAYBOOKS) || !props.path || !props.loaded() || props.pages().some((p) => p.slug === `${props.path}/${FOLDER_INDEX}`);
   const empty = () => !subs().length && !listed().length;
+  const summary = () => str(index()?.summary);
+  /** What it holds, as its rows are counted; empty at the top, and where it holds nothing (the empty state says so). */
+  const holds = () => {
+    const f = props.path ? props.facts.get(props.path) : undefined;
+    return f && (f.pages || f.folders) ? holdsWords(f) : "";
+  };
 
   return (
     <Show
       when={known()}
       fallback={
         <div class="wk-gone" role="status">
-          <p>No sub-wiki at this address</p>
+          <p>{t("wiki.folder.none")}</p>
           <button type="button" class="wk-btn sec" onClick={() => props.onSearch()}>
-            {props.phone ? "All docs" : "Search docs"}
+            {props.phone ? t("wiki.allDocs") : t("wiki.searchDocs")}
           </button>
         </div>
       }
     >
       <article class="wk-doc wk-ov" aria-labelledby="wk-ovt">
-        <Show when={!props.phone}>
+        {/* The phone's bar holds the name and the trail, so there the summary is the whole header. */}
+        <Show when={!props.phone || summary()}>
           <header class="wk-dh">
-            <Trail scope={props.scope} path={props.path} />
-            <h2 id="wk-ovt" tabindex="-1">
-              {name()}
-            </h2>
+            <Show when={!props.phone}>
+              <PaneHead id="wk-ovt" onHead={props.onHead}>
+                {name()}
+              </PaneHead>
+            </Show>
+            <Show when={summary()}>
+              <p class="wk-sum">
+                <bdi>{str(index()?.summary)}</bdi>
+              </p>
+            </Show>
+            <Show when={!props.phone && holds()}>
+              <p class="wk-dm num" data-find-skip="">
+                {holds()}
+              </p>
+            </Show>
           </header>
         </Show>
         {props.status}
-        <Show when={str(index()?.summary)}>
-          <p class="wk-sum">
-            <bdi>{str(index()!.summary)}</bdi>
-          </p>
-        </Show>
         {/* Only once the copy has caught up: a deep link never flashes "No docs here yet" while it loads (Review 2, M-c). */}
         <Show when={props.loaded() && empty() && props.path}>
           <div class="wk-empty wk-sempty">
-            <p>No docs here yet</p>
-            <p class="wk-eh">Add a doc, or move one here.</p>
+            <p>{t("wiki.folder.empty")}</p>
+            <p class="wk-eh">{t("wiki.folder.emptyHow")}</p>
             <button type="button" class="wk-btn pri wk-fnew" onClick={() => props.onNew(props.path)}>
               <Ic i="i-plus" class="ic" />
-              New doc
+              {t("wiki.newDoc")}
             </button>
           </div>
         </Show>
         <Show when={subs().length}>
           <section class="wk-ovs" aria-labelledby="wk-ovf">
-            <h3 id="wk-ovf">Sub-wikis</h3>
+            <h3 id="wk-ovf">{t("wiki.folder.subs")}</h3>
             <ul class="wk-list">
               <For each={subs()} keyed={(f) => f.path}>
                 {(f) => (
@@ -235,7 +236,7 @@ export function SubWiki(props: {
         </Show>
         <Show when={listed().length || (!props.path && props.folder)}>
           <section class="wk-ovs" aria-labelledby="wk-ovp">
-            <h3 id="wk-ovp">Docs</h3>
+            <h3 id="wk-ovp">{t("wiki.docs")}</h3>
             <ul class="wk-list">
               <For each={listed()} keyed={(p) => str(p.id)}>
                 {(p) => (
@@ -249,7 +250,7 @@ export function SubWiki(props: {
         </Show>
         <Show when={index()}>
           {(ix) => (
-            <section class="wk-ovi" aria-label="Overview">
+            <section class="wk-ovi" aria-label={t("wiki.folder.overview")}>
               <WikiBody scope={props.scope} slug={str(ix().slug)} body={withoutTitle(str(ix().body), str(ix().title))} pages={props.pages} onCreate={props.onCreate} id="wk-ovb" backlinks={false} />
             </section>
           )}

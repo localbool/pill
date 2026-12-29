@@ -12,11 +12,12 @@
 // the blue send. Enter sends with a keyboard and a mouse; on a phone Enter is a new line and the send button sends.
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
-import { go, goBack, openThread, phone, previousPlace } from "../route";
-import { backLabelFor, liveNames } from "../shell/backLabel";
-import { send } from "../sync";
+import { go, openThread, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { isSlowRelay, mayCrossRelay, send } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
@@ -40,12 +41,19 @@ import { cardsOnHub, drawsCardApproval } from "./cardsData";
 import type { ChatLine, ChatShare } from "./approvals";
 import { LINES_SEL } from "../settings/channelPlugins";
 import { act } from "../assistant/data";
+import { contentLang } from "../i18n/contentLang";
 import { TAPBACKS, TAPBACK_NAMES, layout, mineOn, quoteOf, withoutCards, wordsOf } from "./inApp";
 import type { Bubble, FeedFile, FeedMessage, Line, Run, Tapback } from "./inApp";
 import { cancelInAppTranscribing, dropInApp, reactInApp, retryInApp, sendInApp, sendInAppWhenTranscribed, settingOn, useInAppChannel, useInAppFeed, useSeenWhileShown, usingStandIn } from "./inAppData";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 import type { Sending } from "./inAppData";
 import { lessMotion } from "../appearance/motion";
+import { joinList } from "../i18n/join";
+
+/** The channel's own name in the address, before its row is here: never drawn. */
+const IN_APP = "In-app";
 
 /** Each message's words get an id of their own, so the message names them as its description (P2-1). */
 let wordsSeq = 0;
@@ -128,7 +136,7 @@ function Picture(props: { id?: string; thread: string | null; file: FeedFile & {
   );
   return (
     <Show when={!gone()} fallback={<FileChip id={props.id} file={props.file} thread={props.thread} />}>
-      <button type="button" class="iac-photo" id={props.id} aria-label={`Photo${props.file.name ? `, ${props.file.name}` : ""}`} onClick={() => props.onOpen()}>
+      <button type="button" class="iac-photo" id={props.id} data-tips="off" aria-label={props.file.name ? t("assistant.chat.photoNamed", { name: props.file.name }) : t("assistant.photo")} onClick={() => props.onOpen()}>
         <Show when={url()} fallback={<span class="iac-photo-wait" aria-hidden="true"><Ic i="i-img" class="ic s" /></span>}>
           {(u) => <img src={u()} alt="" draggable="false" onLoad={() => props.onLoad?.()} />}
         </Show>
@@ -139,11 +147,11 @@ function Picture(props: { id?: string; thread: string | null; file: FeedFile & {
 
 /** A file that is no picture (or a picture not read): a chip that opens it, as a thread's attachment opens. */
 function FileChip(props: { id?: string; file: FeedFile; thread: string | null }): JSX.Element {
-  const open = () => void import("../files/threadFile").then((f) => f.openKeptFile(props.thread, props.file.id, props.file.name || "File", false)).catch(() => toast("Couldn't open the file"));
+  const open = () => void import("../files/threadFile").then((f) => f.openKeptFile(props.thread, props.file.id, props.file.name || t("assistant.file"), false)).catch(() => toast(t("assistant.chat.couldntFile")));
   return (
     <button type="button" class="iac-file" id={props.id} onClick={(e) => (e.stopPropagation(), open())} disabled={!props.file.id || props.file.id.startsWith("att_stand_in")}>
       <Ic i={props.file.image ? "i-img" : "i-doc"} class="ic s" />
-      <span class="iac-file-n">{props.file.name || (props.file.image ? "Photo" : "File")}</span>
+      <span class="iac-file-n">{props.file.name || (props.file.image ? t("assistant.photo") : t("assistant.file"))}</span>
     </button>
   );
 }
@@ -271,17 +279,21 @@ export function InAppChat(): JSX.Element {
       const key = `f${++made}`;
       const image = file.type.startsWith("image/");
       const local = image && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
-      setFiles((fs) => [...fs, { key, id: "", name: file.name || "File", media_type: file.type || "application/octet-stream", image, local, up: true }]);
+      setFiles((fs) => [...fs, { key, id: "", name: file.name || t("assistant.file"), media_type: file.type || "application/octet-stream", image, local, up: true }]);
       if (usingStandIn()) {
         setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, id: `att_stand_in_${key}`, up: false } : f)));
         continue;
       }
-      void uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name || "File", file.type || "application/octet-stream")
+      void uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, file.name || t("assistant.file"), file.type || "application/octet-stream", {
+        // Relay pieces on a slow line alone: on any other it goes as it always has here.
+        relay: () => isSlowRelay() && mayCrossRelay(),
+        slow: isSlowRelay,
+      })
         .then((kept) => setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, id: kept.id, name: kept.name, media_type: kept.mime, up: false } : f))))
         .catch((e: unknown) => {
           setFiles((fs) => fs.filter((f) => f.key !== key));
           if (local) URL.revokeObjectURL(local);
-          toast(e instanceof Error ? e.message : `Couldn't upload ${file.name}`);
+          toast(e instanceof Error ? e.message : t("assistant.chat.couldntUpload", { name: file.name }));
         });
     }
   };
@@ -293,7 +305,7 @@ export function InAppChat(): JSX.Element {
     if (!got) return;
     if (got.text) setText((t) => appendDraft(t, got.text));
     // Paused, the chat takes no files (its attach is off): said, never silently dropped.
-    if (got.files.length && paused()) toast({ text: "In-app chat is paused. Attachments weren't added.", tone: "neutral" });
+    if (got.files.length && paused()) toast({ text: t("assistant.chat.pausedFiles"), tone: "neutral" });
     else if (got.files.length) attach(got.files);
     requestAnimationFrame(() => field?.focus());
   };
@@ -321,7 +333,7 @@ export function InAppChat(): JSX.Element {
     toFoot(true);
     field?.focus();
     const why = await sendInApp(chName(), words, sending, reply);
-    if (why) announce(`Not sent. ${why}`);
+    if (why) announce(t("assistant.chat.notSentWhy", { why }));
   };
   // The chat's own mic: while it records or writes down, its bar takes the field's row (the words kept, hidden).
   const voice = useVoiceHost();
@@ -345,11 +357,11 @@ export function InAppChat(): JSX.Element {
     stuck = true;
     toFoot(true);
     sendInAppWhenTranscribed(chName(), words, sending, reply, handle);
-    announce("Sending once transcribed");
+    announce(t("assistant.chat.sendingOnce"));
     return true;
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || isImeComposing(e)) return;
     if (phone() || !finePointer()) return;
     e.preventDefault();
     void submit();
@@ -428,9 +440,9 @@ export function InAppChat(): JSX.Element {
     setSheetFor(null);
     try {
       await navigator.clipboard.writeText(wordsOf(x));
-      toast("Copied");
+      toast(t("assistant.copied"));
     } catch {
-      toast("Couldn't copy");
+      toast(t("assistant.couldntCopy"));
     }
   };
   // A press outside the bar puts it away; so does Escape.
@@ -450,8 +462,8 @@ export function InAppChat(): JSX.Element {
   onCleanup(() => document.removeEventListener("pointerdown", away, true));
 
   const openPicture = (file: FeedFile) => {
-    const t = feed().thread;
-    void import("../files/threadFile").then((f) => f.openKeptFile(t, file.id, file.name || "Photo", false)).catch(() => toast("Couldn't open the photo"));
+    const x = feed().thread;
+    void import("../files/threadFile").then((f) => f.openKeptFile(x, file.id, file.name || t("assistant.photo"), false)).catch(() => toast(t("assistant.chat.couldntPhoto")));
   };
 
   // ---- the parts
@@ -490,7 +502,7 @@ export function InAppChat(): JSX.Element {
     };
     // The message's name as the keyboard lands on it: who said it, and whether it was edited; never its words (P2-1).
     // The words stay in the tree as text (read by line, word or character, and in braille) and describe the message.
-    const said = () => `${p.side === "out" ? "You" : name()}${x().edited_text !== undefined && !x().unsent ? ", edited" : ""}`;
+    const said = () => x().edited_text !== undefined && !x().unsent ? t("assistant.chat.edited", { who: p.side === "out" ? t("assistant.w.you") : name() }) : p.side === "out" ? t("assistant.w.you") : name();
     const wordsId = `iac-w-${++wordsSeq}`;
     // Its attachments, photos then files, as drawn; a message with no words is described by its first (m-a).
     const fileId = (i: number) => `${wordsId}-f${i}`;
@@ -520,16 +532,16 @@ export function InAppChat(): JSX.Element {
       >
         <Show when={p.b.quote}>
           {(q) => (
-            <button type="button" class="iac-q" onClick={() => flash(q().id)} aria-label={`Replying to: ${q().text}`}>
+            <button type="button" class="iac-q" onClick={() => flash(q().id)} aria-label={t("assistant.chat.replyingTo", { text: q().text })}>
               <Ic i="i-undo" class="ic xs" />
-              <span>{q().text}</span>
+              <span lang={contentLang(q().text)}>{q().text}</span>
             </button>
           )}
         </Show>
         <div class="iac-bw" tabindex={live() ? 0 : -1} role="group" aria-label={said()} aria-describedby={described()} onKeyDown={onKeys}>
           <Show when={p.b.badges[0]}>
             {(first) => (
-              <span class={{ "iac-tap": true, mine: first().mine, [first().tapback]: true }} role="img" aria-label={p.b.badges.map((d) => `${TAPBACK_NAMES[d.tapback]}${d.mine ? " from you" : ""}`).join(", ")}>
+              <span class={{ "iac-tap": true, mine: first().mine, [first().tapback]: true }} role="img" aria-label={joinList(p.b.badges.map((d) => (d.mine ? t("assistant.chat.fromYou", { tapback: TAPBACK_NAMES[d.tapback] }) : TAPBACK_NAMES[d.tapback])))}>
                 <TapMark t={first().tapback} />
                 <Show when={p.b.badges.length > 1}>
                   <span class="iac-tap-n num" aria-hidden="true">
@@ -548,14 +560,14 @@ export function InAppChat(): JSX.Element {
                 when={x().unsent}
                 fallback={
                   <Show when={words().trim() || !x().transcribing}>
-                    <span class="iac-w" id={wordsId}>
+                    <span class="iac-w" id={wordsId} lang={contentLang(words())}>
                       {words()}
                     </span>
                   </Show>
                 }
               >
                 <span class="iac-w iac-un" id={wordsId}>
-                  Unsent
+                  {t("assistant.chat.unsent")}
                 </span>
               </Show>
               <For each={docs()}>{(f, i) => <FileChip id={fileId(pics().length + i())} file={f} thread={feed().thread} />}</For>
@@ -563,12 +575,12 @@ export function InAppChat(): JSX.Element {
               <Show when={x().transcribing}>
                 <span class="iac-tx">
                   <WaveMark class="wvm wvm-live" />
-                  <span class="iac-tx-l">Transcribing…</span>
+                  <span class="iac-tx-l">{t("assistant.chat.transcribing")}</span>
                 </span>
               </Show>
               <Show when={x().edited_text !== undefined && !x().unsent}>
                 <span class="iac-ed" aria-hidden="true">
-                  Edited
+                  {t("assistant.chat.editedMark")}
                 </span>
               </Show>
               <Show when={p.b.tail}>
@@ -577,13 +589,13 @@ export function InAppChat(): JSX.Element {
             </div>
           </Show>
           <Show when={live() && !x().unsent}>
-            <span class="iac-acts" role="group" aria-label="Message actions">
+            <span class="iac-acts" role="group" aria-label={t("assistant.chat.actions")}>
               <Show when={reactions()}>
-                <button type="button" class="iac-act" aria-label="React" title="React" aria-expanded={barFor() === x().message_id ? "true" : "false"} onClick={(e) => openBar(x().message_id, e.detail === 0)}>
+                <button type="button" class="iac-act" aria-label={t("assistant.chat.react")} title={t("assistant.chat.react")} aria-expanded={barFor() === x().message_id ? "true" : "false"} onClick={(e) => openBar(x().message_id, e.detail === 0)}>
                   <Ic i="i-heart" class="ic s" />
                 </button>
               </Show>
-              <button type="button" class="iac-act" aria-label="Reply" title="Reply" onClick={() => reply(x().message_id)}>
+              <button type="button" class="iac-act" aria-label={t("assistant.chat.reply")} title={t("assistant.chat.reply")} onClick={() => reply(x().message_id)}>
                 <Ic i="i-undo" class="ic s" />
               </button>
             </span>
@@ -591,7 +603,7 @@ export function InAppChat(): JSX.Element {
         </div>
         {/* After the message in the keyboard's order (Tab from it, React and Reply reach it), drawn over it (m3). */}
         <Show when={barFor() === x().message_id}>
-          <div class="iac-bar" role="toolbar" aria-label="Tapback" ref={barDrawn} onKeyDown={barKeys} onFocusIn={barFocus}>
+          <div class="iac-bar" role="toolbar" aria-label={t("assistant.chat.tapback")} ref={barDrawn} onKeyDown={barKeys} onFocusIn={barFocus}>
             <For each={TAPBACKS}>
               {(t) => (
                 <button
@@ -611,7 +623,7 @@ export function InAppChat(): JSX.Element {
         <Show when={x().transcribing}>
           <span class="iac-fail">
             <button type="button" class="iac-lk" onClick={() => cancelInAppTranscribing(x().client_msg_id ?? "")}>
-              Cancel
+              {t("assistant.w.cancel")}
             </button>
           </span>
         </Show>
@@ -621,15 +633,15 @@ export function InAppChat(): JSX.Element {
               {/* Its spoken words failed: why, in a word (Nothing heard); a refusal at the hub says Not sent. */}
               <span class="iac-fail-w">
                 <Ic i="i-fail" class="ic s" />
-                {x().spokenFailed ? why() : "Not sent"}
+                {x().spokenFailed ? why() : t("assistant.card.notSent")}
               </span>
               <Show when={!x().spokenFailed || x().spokenFailed!.retryable}>
                 <button type="button" class="iac-lk" onClick={() => void retryInApp(chName(), x().client_msg_id ?? "")} title={why()}>
-                  Try again
+                  {t("assistant.w.tryAgain")}
                 </button>
               </Show>
               <button type="button" class="iac-lk" onClick={() => dropInApp(x().client_msg_id ?? "")}>
-                Delete
+                {t("assistant.w.delete")}
               </button>
             </span>
           )}
@@ -642,12 +654,7 @@ export function InAppChat(): JSX.Element {
     const t = feed().thread;
     if (t) openThread(t, null);
   };
-  const settings = () => go({ project: null, screen: { kind: "assistant", tab: "lines", sel: LINES_SEL.channel(chName() || "In-app") } });
-  // The app's one Back (#31374): to the screen the chat was opened from, else Home written over it, never Home pushed
-  // on top (Back from Home would come back here, a loop). Its words say where it lands.
-  const homePlace = { project: null, screen: { kind: "none" as const } };
-  const home = () => void goBack(homePlace);
-  const backSays = () => backLabelFor(previousPlace() ?? homePlace, liveNames);
+  const settings = () => go({ project: null, screen: { kind: "assistant", tab: "lines", sel: LINES_SEL.channel(chName() || IN_APP) } });
   const turnOn = async () => {
     const out = await act("assistant.line.update", { line: chName(), paused: false });
     if (!out.ok) toast(out.reason);
@@ -682,26 +689,26 @@ export function InAppChat(): JSX.Element {
               <Avatar />
               <div class="iac-who">
                 <h1 id="iac-t">{name()}</h1>
-                <span class="iac-sub">In-app</span>
+                <span class="iac-sub">{t("assistant.chat.inApp")}</span>
               </div>
               <SyncChromeStatus />
               <div class="iac-tools">
-                <IconBtn icon="i-search" label="Search messages" pressed={finding()} onClick={() => (finding() ? closeFind() : openFind())} />
+                <IconBtn icon="i-search" label={t("assistant.chat.search")} pressed={finding()} onClick={() => (finding() ? closeFind() : openFind())} />
                 <Show when={feed().thread}>
-                  <IconBtn icon="i-open" label="Open full thread" onClick={fullThread} />
+                  <IconBtn icon="i-open" label={t("assistant.chat.openFull")} onClick={fullThread} />
                 </Show>
-                <IconBtn icon="i-gear" label="Channel settings" onClick={settings} />
+                <IconBtn icon="i-gear" label={t("assistant.chat.settings")} onClick={settings} />
               </div>
             </>
           }
         >
-          <IconBtn icon="i-back" label={backSays()} class="iac-back" onClick={home} />
+          <ScreenTrail />
           <div class="iac-who mid">
             <Avatar />
             <h1 id="iac-t">{name()}</h1>
           </div>
-          <Show when={feed().thread} fallback={<span class="iac-pad" aria-hidden="true" />}>
-            <IconBtn icon="i-open" label="Open full thread" onClick={fullThread} />
+          <Show when={feed().thread}>
+            <IconBtn icon="i-open" label={t("assistant.chat.openFull")} onClick={fullThread} />
           </Show>
         </Show>
       </header>
@@ -714,11 +721,12 @@ export function InAppChat(): JSX.Element {
             type="search"
             autocorrect="off"
             spellcheck="false"
-            placeholder="Search messages"
-            aria-label="Search messages"
+            placeholder={t("assistant.chat.search")}
+            aria-label={t("assistant.chat.search")}
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") (e.preventDefault(), step(e.shiftKey ? -1 : 1));
               if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), closeFind());
             }}
@@ -728,20 +736,20 @@ export function InAppChat(): JSX.Element {
               {hits().length ? `${hitAt() + 1}/${hits().length}` : "0/0"}
             </span>
           </Show>
-          <IconBtn icon="i-upc" label="Previous" disabled={!hits().length} onClick={() => step(-1)} />
-          <IconBtn icon="i-down" label="Next" disabled={!hits().length} onClick={() => step(1)} />
-          <IconBtn icon="i-x" label="Close search" onClick={closeFind} />
+          <IconBtn icon="i-upc" label={t("assistant.chat.previous")} disabled={!hits().length} onClick={() => step(-1)} />
+          <IconBtn icon="i-down" label={t("assistant.chat.next")} disabled={!hits().length} onClick={() => step(1)} />
+          <IconBtn icon="i-x" label={t("assistant.chat.closeSearch")} onClick={closeFind} />
         </div>
       </Show>
       <Switch>
         <Match when={!channel()}>
           <div class="iac-none">
-            <Empty icon="i-bubble" title="In-app is off" actions={<Btn onClick={() => go({ project: null, screen: { kind: "assistant", tab: "lines", add: true } })}>Add In-app</Btn>} />
+            <Empty icon="i-bubble" title={t("assistant.chat.isOff")} actions={<Btn onClick={() => go({ project: null, screen: { kind: "assistant", tab: "lines", add: true } })}>{t("assistant.chat.addInApp")}</Btn>} />
           </div>
         </Match>
         <Match when={failed() && !feed().messages.length}>
           <div class="iac-none">
-            <Fail text="Couldn't load the conversation." onRetry={reload} />
+            <Fail text={t("assistant.chat.couldntLoad")} onRetry={reload} />
           </div>
         </Match>
         <Match when={!loaded()}>
@@ -753,7 +761,7 @@ export function InAppChat(): JSX.Element {
           <div
             class="iac-log"
             role="log"
-            aria-label="Messages"
+            aria-label={t("assistant.messages")}
             aria-live="polite"
             tabindex={0}
             ref={(el: HTMLDivElement) => (scroller = el)}
@@ -787,7 +795,7 @@ export function InAppChat(): JSX.Element {
                     </Match>
                     <Match when={l().kind === "typing"}>
                       <div class="iac-run in">
-                        <div class="iac-typing" role="status" aria-label={`${name()} is writing`}>
+                        <div class="iac-typing" role="status" aria-label={t("assistant.chat.isWriting", { name: name() })}>
                           <i />
                           <i />
                           <i />
@@ -806,8 +814,8 @@ export function InAppChat(): JSX.Element {
         <div class="iac-foot">
           <Show when={paused()}>
             <div class="iac-paused">
-              <span>Paused</span>
-              <Btn onClick={() => void turnOn()}>Turn on</Btn>
+              <span>{t("assistant.w.paused")}</span>
+              <Btn onClick={() => void turnOn()}>{t("assistant.chat.turnOn")}</Btn>
             </div>
           </Show>
           <Show when={replyTo()}>
@@ -815,15 +823,15 @@ export function InAppChat(): JSX.Element {
               <div class="iac-replying">
                 <Ic i="i-undo" class="ic s" />
                 <span class="iac-replying-w">
-                  <span class="iac-replying-k">Replying to</span>
+                  <span class="iac-replying-k">{t("assistant.chat.replying")}</span>
                   <span class="iac-replying-q">{quoteOf(byId().get(id()))}</span>
                 </span>
-                <IconBtn icon="i-x" label="Cancel reply" onClick={() => setReplyTo(null)} />
+                <IconBtn icon="i-x" label={t("assistant.chat.cancelReply")} onClick={() => setReplyTo(null)} />
               </div>
             )}
           </Show>
           <Show when={files().length}>
-            <ul class="iac-chips" aria-label="Attached">
+            <ul class="iac-chips" aria-label={t("assistant.chat.attached")}>
               <For each={files()} keyed={(f) => f.key}>
                 {(f) => (
                   <li class={{ "iac-chip": true, up: f().up }}>
@@ -832,9 +840,9 @@ export function InAppChat(): JSX.Element {
                     </Show>
                     <span class="iac-chip-n">{f().name}</span>
                     <Show when={f().up}>
-                      <span class="iac-chip-s">Uploading</span>
+                      <span class="iac-chip-s">{t("assistant.chat.uploading")}</span>
                     </Show>
-                    <IconBtn icon="i-x" label={`Remove ${f().name}`} onClick={() => unattach(f().key)} />
+                    <IconBtn icon="i-x" label={t("assistant.chat.removeFile", { name: f().name })} tip={t("assistant.w.remove")} onClick={() => unattach(f().key)} />
                   </li>
                 )}
               </For>
@@ -847,7 +855,7 @@ export function InAppChat(): JSX.Element {
               void submit();
             }}
           >
-            <button type="button" class="iac-plus" aria-label="Attach a photo or file" title="Attach a photo or file" disabled={paused()} onClick={() => picker?.click()}>
+            <button type="button" class="iac-plus" aria-label={t("assistant.chat.attach")} title={t("assistant.chat.attach")} disabled={paused()} onClick={() => picker?.click()}>
               <Ic i="i-plus" />
             </button>
             <input ref={(el: HTMLInputElement) => (picker = el)} type="file" multiple hidden onChange={(e) => (attach(e.currentTarget.files), (e.currentTarget.value = ""))} />
@@ -856,8 +864,8 @@ export function InAppChat(): JSX.Element {
                 ref={(el: HTMLTextAreaElement) => (field = el)}
                 id="iac-msg"
                 rows={1}
-                placeholder={`Message ${name()}`}
-                aria-label={`Message ${name()}`}
+                placeholder={t("assistant.chat.messageTo", { name: name() })}
+                aria-label={t("assistant.chat.messageTo", { name: name() })}
                 disabled={paused()}
                 value={text()}
                 onInput={(e) => setText(e.currentTarget.value)}
@@ -870,13 +878,13 @@ export function InAppChat(): JSX.Element {
                 }}
               />
               <VoiceButton id={voice.mic} class="iac-mic" quiet handoff="in-app" onText={(w) => setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")} ${w}` : w))} />
-              <button type="submit" class="iac-send" aria-label="Send" title="Send" disabled={!canSend()}>
+              <button type="submit" class="iac-send" aria-label={t("assistant.w.send")} title={t("assistant.w.send")} disabled={!canSend()}>
                 <Ic i="i-up" class="ic s" />
               </button>
               <Show when={voice.on()}>
                 <VoiceComposerBar
                   phase={voice.phase()}
-                  sendLabel="Send"
+                  sendLabel={t("assistant.w.send")}
                   sendDisabled={!mayGo()}
                   onSend={() => void sendSpoken(false)}
                   onInstantSend={() => sendSpoken(true)}
@@ -888,13 +896,13 @@ export function InAppChat(): JSX.Element {
           </form>
         </div>
       </Show>
-      <Sheet open={!!sheetFor()} title="Message" onClose={() => setSheetFor(null)} class="iac-sheet">
+      <Sheet open={!!sheetFor()} title={t("assistant.chat.message")} onClose={() => setSheetFor(null)} class="iac-sheet">
         <Show when={sheetFor()}>
           {(x) => (
             <div class="iac-sh">
               <p class="iac-sh-q">{quoteOf(x())}</p>
               <Show when={reactions()}>
-                <div class="iac-sh-taps" role="toolbar" aria-label="Tapback" onKeyDown={sheetKeys} onFocusIn={sheetFocus}>
+                <div class="iac-sh-taps" role="toolbar" aria-label={t("assistant.chat.tapback")} onKeyDown={sheetKeys} onFocusIn={sheetFocus}>
                   <For each={TAPBACKS}>
                     {(t) => (
                       <button
@@ -913,11 +921,11 @@ export function InAppChat(): JSX.Element {
               </Show>
               <div class="iac-sh-acts">
                 <Btn icon="i-undo" onClick={() => reply(x().message_id)}>
-                  Reply
+                  {t("assistant.chat.reply")}
                 </Btn>
                 <Show when={wordsOf(x()).trim()}>
                   <Btn icon="i-copy" onClick={() => void copy(x())}>
-                    Copy
+                    {t("assistant.w.copy")}
                   </Btn>
                 </Show>
               </div>

@@ -288,10 +288,10 @@ for (const v of VIEWS) test(`right to left and left to right, every surface of t
         }, back);
         await both("notice-whole", async () => (await openFiled(), await whole(".akn-focus .akv-t")), async (tag) => {
           const got = await app.run(SAID(".akn-focus .akv-t"));
-          need(got.read === 1 && (!phone || got.lines > 1), `${tag}: title read`, got);
+          need(got.read === 1 && got.lines >= 1, `${tag}: title read`, got);
           return got;
         }, back);
-        // An ask's title is one line, a phone's in its bar: cut at its own end, whole once pressed.
+        // An ask's title is one line, a phone's under its trail: cut at its own end, whole once pressed.
         const openAsk = async () => {
           await go({ project: null, screen: { kind: "needs", ask } });
           await app.until(`[...document.querySelectorAll('.main.akv .akv-t')].some((e) => e.getClientRects().length && e.textContent.trim().startsWith('Move the nightly'))`, 20_000);

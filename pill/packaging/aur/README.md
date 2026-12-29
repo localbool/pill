@@ -19,8 +19,9 @@ Change the two templates together: `.SRCINFO` must be what `makepkg --printsrcin
 makepkg holds each `.deb` it downloads to the SHA-256 written in the `PKGBUILD`, and checks nothing else, so
 the check is made before the package is written. The renderer writes nothing unless the manifest's signature,
 each `.deb`'s size and SHA-256, their version and their provenance, from the commit the signed manifest
-names, all verify. It needs `gh` and `pill-release` on `PATH` (or `--pill-release <bin>`). Only stable
-releases go to the AUR; a pre-release is refused.
+names, all verify. It needs `gh` on `PATH`, and a `pill-release` no older than the checkout's version:
+`--pill-release <bin>`, else the checkout's own (`pill/target/release/pill-release`), else the one on `PATH`.
+Only stable releases go to the AUR; a pre-release is refused.
 
 From a checkout of this repository, once the release is published:
 

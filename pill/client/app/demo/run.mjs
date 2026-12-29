@@ -124,6 +124,8 @@ process.on("SIGTERM", stop);
 const hubSettings = (given, from) => {
   if (!given || typeof given !== "object" || Array.isArray(given)) throw new Error(`${from} is a JSON object`);
   for (const [k, v] of Object.entries(given)) {
+    // models.dev's stand-in, on this machine alone: a test's hub never reads the real one.
+    if (k === "PILL_MODELS_DEV_URL" && typeof v === "string" && /^http:\/\/127\.0\.0\.1:\d+\//.test(v)) continue;
     if (!(k.startsWith("PILL_HUB_") || k === "PILL_KEYCHAIN") || typeof v !== "string") throw new Error(`${from}: ${k} is no hub setting of text`);
   }
   return given;
@@ -307,13 +309,15 @@ let hubStarts = 0;
 // watch would wake them after 2 minutes and release their claims after 7. A day for both, so a demo left open keeps
 // them as seeded; set before the hub settings given (PILL_DEMO_HUB_ENV, a restart's), which still win.
 const ORPHAN_CLAIMS = { PILL_ORPHAN_CLAIM_GRACE_MS: "86400000", PILL_ORPHAN_CLAIM_RELEASE_MS: "86400000" };
+/** models.dev is not read by a demo's hub on this machine, which the tests run on, unless given a stand-in: nothing answers here. */
+const NO_MODELS_DEV = CONTAINER ? {} : { PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json" };
 async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, more = {}) {
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(DATA, f))) writeFileSync(join(DATA, f), "");
   hubLog?.close();
   let said = "";
   const log = (hubLog = stderrFile("hub.log", "[hub]", (d) => (said = (said + d).slice(-4000))));
   hub = spawn(HUB, ["run"], {
-    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
+    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
     stdio: ["ignore", "ignore", log.fd],
   });
   hub.on("exit", (code) => {
@@ -680,7 +684,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // Every turn the hub starts is told entry by entry. Two discussions are
 // told slowly and asked again a little after each turn ends, so the
 // project always has work running while someone looks.
-const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
+const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, codeModeWork, CODE_MODE_ASK, codeModeLive, CODE_MODE_LIVE_ASK, CODE_MODE_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 const { TOUR, TOUR_HELPERS, tourWork } = await import("./discussionTour.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
@@ -732,7 +736,8 @@ async function helpersOf(t, mentions, entries, all, roles) {
 /**
  * Tells one thread's new turn, entry by entry. Each runs on its own (turns() does not wait for it): waiting up to 3s
  * for the node's turn, or a slow turn told over minutes, holds up no other thread's. On a failure the turn is left
- * untold, so the next pass tries it again.
+ * untold, so the next pass tries it again. Each names the turn it tells (`turn`): one stopped before this got to it is
+ * never told, or its start would open a new turn in the thread just stopped.
  */
 async function tell(t, roles) {
   const busy = BUSY.includes(t.title);
@@ -761,89 +766,98 @@ async function tell(t, roles) {
       const from = t.parent?.thread ? { kind: "thread", thread: t.parent.thread } : null;
       const steps = asked.includes(LIVE_AGENT_ASK) ? liveAgent(turn.text, OWNER, from) : liveWork(turn.text, OWNER);
       // Each holds itself open, its subagent's call closed by its last step just before its turn ends (`liveAgent`).
-      await ask("play", { thread: t.id, steps, hold_ms: 0 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps, hold_ms: 0 });
       return;
     }
     // The review's own threads, about its own work (demo/polish-review.mjs).
     const review = t.origin?.kind === "channel" ? null : reviewSaid(turn.text, OWNER);
     if (review) {
-      await ask("play", { thread: t.id, steps: review, hold_ms: 0 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: review, hold_ms: 0 });
       return;
     }
     // One long discussion as real work reads (discussionTour.mjs, discussions-ux-browser.test.mjs): its last turn is held at work.
     const tour = t.origin?.kind !== "channel" ? tourWork(turn.text, OWNER, lookup) : null;
     if (tour) {
-      await ask("play", { thread: t.id, steps: tour, hold_ms: [TOUR.at(-1), ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
       return;
     }
     // A turn that waits on its background group, then runs on beside it, then ends with it still alive.
     if (t.origin?.kind !== "channel" && asked.includes(BACKGROUND_WAIT_ASK)) {
       const from = t.parent?.thread ? { kind: "thread", thread: t.parent.thread } : null;
-      await ask("play", { thread: t.id, steps: backgroundWait(turn.text, OWNER, from), hold_ms: BACKGROUND_WAIT_RUN_MS });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: backgroundWait(turn.text, OWNER, from), hold_ms: BACKGROUND_WAIT_RUN_MS });
       return;
     }
     // A turn told in the action language (AN-3): played piece by piece, ended soon after.
     if (t.origin?.kind !== "channel" && asked.includes(ACTION_LANGUAGE_ASK)) {
-      await ask("play", { thread: t.id, steps: actionLanguageWork(turn.text, OWNER, t.id), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: actionLanguageWork(turn.text, OWNER, t.id), hold_ms: 300 });
       return;
     }
     // A turn whose actions used integrations, each said with the one it used (integration-icons shots); and the same
     // held open on one that still runs.
     if (t.origin?.kind !== "channel" && asked.includes(INTEGRATION_ICONS_LIVE_ASK)) {
-      await ask("play", { thread: t.id, steps: integrationIconsLive(turn.text, OWNER), hold_ms: INTEGRATION_ICONS_HOLD_MS });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationIconsLive(turn.text, OWNER), hold_ms: INTEGRATION_ICONS_HOLD_MS });
       return;
     }
     if (t.origin?.kind !== "channel" && asked.includes(INTEGRATION_ICONS_ASK)) {
-      await ask("play", { thread: t.id, steps: integrationIconsWork(turn.text, OWNER), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationIconsWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).
+    if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_ASK)) {
+      await ask("play", { thread: t.id, turn: turn.turn, steps: codeModeWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_LIVE_ASK)) {
+      await ask("play", { thread: t.id, turn: turn.turn, steps: codeModeLive(turn.text, OWNER), hold_ms: CODE_MODE_HOLD_MS });
       return;
     }
     // A turn of file actions whose files are real, on the thread's machine (action-file-open shots).
     if (t.origin?.kind !== "channel" && asked.includes(FILE_OPEN_ASK)) {
-      await ask("play", { thread: t.id, steps: fileOpenWork(turn.text, OWNER), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: fileOpenWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A turn that opened a discussion with Hive (Wave S3c's shots: its line, paired once the device reads what it started).
     if (t.origin?.kind !== "channel" && asked.includes(DISCUSSION_LINE_ASK)) {
-      await ask("play", { thread: t.id, steps: discussionLineWork(turn.text, OWNER), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: discussionLineWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // Words that end in code around a sub-agent whose trace keeps some times (timestamps.test.mjs).
     if (t.origin?.kind !== "channel" && asked.includes(RUN_TIMES_ASK)) {
-      await ask("play", { thread: t.id, steps: runTimesWork(turn.text, OWNER), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: runTimesWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // Plumbing running at the live end, held open; and a run that grows from one action into a fold.
     if (t.origin?.kind !== "channel" && asked.includes(PLUMBING_ASK)) {
-      await ask("play", { thread: t.id, steps: plumbingAtWork(turn.text, OWNER), hold_ms: LIVE_HOLD_MS });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: plumbingAtWork(turn.text, OWNER), hold_ms: LIVE_HOLD_MS });
       return;
     }
     if (t.origin?.kind !== "channel" && asked.includes(GROWING_ASK)) {
-      await ask("play", { thread: t.id, steps: growingRun(turn.text, OWNER), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: growingRun(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A long reply streamed as a model streams it: about a minute at the default 48 parts (a number in the ask names more).
     if (t.origin?.kind !== "channel" && asked.startsWith(STREAM_ASK)) {
-      await ask("say", { thread: t.id, entries: longStream(turn.text, OWNER), every_ms: 60, chunk: 12 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: longStream(turn.text, OWNER), every_ms: 60, chunk: 12 });
       return;
     }
     // A reply that ends in one long code block, at the same pace.
     if (t.origin?.kind !== "channel" && CODE_ASK.test(asked)) {
-      await ask("say", { thread: t.id, entries: codeReply(turn.text, OWNER), every_ms: 60, chunk: 12 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: codeReply(turn.text, OWNER), every_ms: 60, chunk: 12 });
       return;
     }
     // A turn whose context is compacted on the way (compaction-row-shots).
     if (t.origin?.kind !== "channel" && asked.startsWith(COMPACTION_ASK)) {
-      await ask("say", { thread: t.id, entries: compactionWork(turn.text, OWNER), every_ms: 40, chunk: 5 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: compactionWork(turn.text, OWNER), every_ms: 40, chunk: 5 });
       return;
     }
     // A long run of work, told quickly: each action is otherwise a tenth of a second or more.
     if (t.origin?.kind !== "channel" && asked.startsWith(LONG_RUN_ASK)) {
-      await ask("say", { thread: t.id, entries: longRun(turn.text, OWNER), every_ms: 1, chunk: 200 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: longRun(turn.text, OWNER), every_ms: 1, chunk: 200 });
       return;
     }
     // One turn of many steps, told quickly (style-recalc-bench.mjs).
     if (t.origin?.kind !== "channel" && asked.startsWith(MANY_STEPS_ASK)) {
-      await ask("say", { thread: t.id, entries: manySteps(turn.text, OWNER), every_ms: 1, chunk: 400 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: manySteps(turn.text, OWNER), every_ms: 1, chunk: 400 });
       return;
     }
     // Integrations (Wave B; INTEGRATIONS_UNIFIED_SPEC 8.1, 8.2): the thread calls the hub's own tools as an agent does,
@@ -851,19 +865,23 @@ async function tell(t, roles) {
     // each call under the hub's label, where the thread draws that call's card. Played once and not held open.
     if (t.origin?.kind !== "channel" && asked.startsWith(INTEGRATIONS_ASK)) {
       writeFileSync(join(DIR, "integration-turn.json"), JSON.stringify({ thread: t.id, at: Date.now() }));
-      // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise.
-      const named = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().split(/\s+/)[0]?.toLowerCase();
-      await ask("play", { thread: t.id, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github")), hold_ms: 0 });
+      // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise. A second, one
+      // profile of it ("show me integrations github personal"); the whole integration otherwise.
+      const [named, profile] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().toLowerCase().split(/\s+/);
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile)), hold_ms: 0 });
       return;
     }
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
     // greets the member and asks what it needs.
     if (/^Project setup started for /.test(String(turn.text ?? ""))) {
-      await ask("say", { thread: t.id, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
+      // `PILL_DEMO_SETUP_HOLD_MS`: said whole, its turn held open that long after, for a picture of the setup running.
+      const hold = Number(process.env.PILL_DEMO_SETUP_HOLD_MS) || 0;
+      if (hold) await ask("play", { thread: t.id, turn: turn.turn, steps: setupReply(turn.text).map((entry, i) => ({ block: `s${i}`, entry })), hold_ms: hold });
+      else await ask("say", { thread: t.id, turn: turn.turn, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
       return;
     }
     if (/^What happened:[\s\S]*so the project .+ was made/.test(String(turn.text ?? ""))) {
-      await ask("say", { thread: t.id, entries: madeReply(turn.text), every_ms: 70, chunk: 6 });
+      await ask("say", { thread: t.id, turn: turn.turn, entries: madeReply(turn.text), every_ms: 70, chunk: 6 });
       return;
     }
     const asksFiles = String(turn.text ?? "").trim().toLowerCase() === FILES_ASK;
@@ -873,8 +891,8 @@ async function tell(t, roles) {
     const said = Array.isArray(turn.mentions) && turn.mentions.length ? entries.find((e) => e.kind === "message" && e.from?.kind === "member") : null;
     if (said) said.mentions = turn.mentions;
     if (t.origin?.kind !== "channel") await helpersOf(t, turn.mentions, entries, rows("thread"), roles);
-    await ask("say", { thread: t.id, entries, every_ms: busy ? 1500 : 40, chunk: 5 });
-    if (answers) void answerOnChannel(t.id);
+    const { started } = await ask("say", { thread: t.id, turn: turn.turn, entries, every_ms: busy ? 1500 : 40, chunk: 5 });
+    if (answers && started) void answerOnChannel(t.id);
   } catch (e) {
     // Not said after all: the next pass tries it again.
     if (claimed) saidTurns.delete(claimed);
@@ -915,9 +933,10 @@ const INTEGRATIONS_ASK = "show me integrations";
 
 /**
  * The two integration tools, called from the thread's seat as its agent would: a suggestion for a job nothing
- * connected does (Better Stack), and a request for GitHub (or the integration `asked` names) at Standard. What each answered is kept as the hub said it.
+ * connected does (Better Stack), and a request for GitHub (or the integration `asked` names, or its `profile` alone) at
+ * Standard. What each answered is kept as the hub said it.
  */
-async function integrationCalls(thread, asked = "github") {
+async function integrationCalls(thread, asked = "github", profile = "") {
   const call = async (tool, args) => {
     try {
       return { args, output: (await ask("tool", { thread, tool, arguments: args })).content };
@@ -927,7 +946,7 @@ async function integrationCalls(thread, asked = "github") {
   };
   const calls = {
     suggest: await call("integration_suggest", { task: "Watch the checkout service's errors in Better Stack" }),
-    access: await call("integration_request_access", { integration: asked, reason: "Open a pull request with the fix", tier: "standard" }),
+    access: await call("integration_request_access", { integration: asked, reason: "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
   };
   // What the hub answered, for a reader of the demo's folder (a screenshot run says it): nothing secret is in it.
   writeFileSync(join(DIR, "integration-calls.json"), JSON.stringify(calls));

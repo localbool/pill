@@ -36,6 +36,7 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::at::{Kind, OpenFile, Stat};
 use super::{check_windows_name, link_refused, windows_absolute, FileIdentity};
+use crate::storage::windows::long_path;
 
 /// Every open shares as Unix does: another may read, write, rename or
 /// take away what this one holds.
@@ -193,7 +194,19 @@ pub(super) fn identity(file: &File) -> io::Result<FileIdentity> {
 
 /// How many names `file` has.
 pub(super) fn links(file: &File) -> io::Result<u64> {
-    Ok(u64::from(info::<FILE_STANDARD_INFO>(file.as_raw_handle(), FileStandardInfo)?.NumberOfLinks))
+    links_of(file.as_raw_handle())
+}
+
+fn links_of(held: RawHandle) -> io::Result<u64> {
+    Ok(u64::from(info::<FILE_STANDARD_INFO>(held, FileStandardInfo)?.NumberOfLinks))
+}
+
+/// How many names what `path` names has, a reparse point as itself. One past
+/// `MAX_PATH` is reached as std reaches it: `CreateFileW` says of the bare
+/// path that it is not there.
+pub(super) fn links_at(path: &Path) -> io::Result<u64> {
+    let held = create_file(&long_path(path), FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)?;
+    links_of(held.as_raw_handle())
 }
 
 /// What `path` names (where it leads when `follow`), and whether it is

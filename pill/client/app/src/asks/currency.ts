@@ -1,5 +1,5 @@
 // How many of a currency's digits are its minor unit's (ISO 4217): the hub's own table
-// (`crates/hub/src/integrations/preflight/hosted/bind.rs` `minor_digits`), which an approval's amounts are compared by.
+// (`crates/proto/src/currency.rs` `minor_digits`), which an approval's amounts are compared by.
 // `Intl` has another count for some (it draws IQD, HUF and IDR with none), so a card drawn by it would show another amount
 // than the one approved. `test/ask-currency.test.mjs` holds the two tables together. Pure.
 
@@ -10,6 +10,16 @@ const FOUR = ["CLF", "UYW"];
 export function minorDigits(currency: string): number {
   const code = currency.trim().toUpperCase();
   return NONE.includes(code) ? 0 : THREE.includes(code) ? 3 : FOUR.includes(code) ? 4 : 2;
+}
+
+/** The longest currency the hub keeps, the spaces round its code too (`SPEND_CURRENCY_MOST`). */
+const CODE_MOST = 8;
+
+/** A currency's code in capitals, taken as the hub takes one (`SpendLink::currency_ok`): 3 to 5 letters, a few plain spaces
+ *  round them, 8 characters in all; "" for anything else (a tab, a line break, words), so an ask kept from before that check,
+ *  or by an older hub, never has it drawn as part of its amount. */
+export function currencyCode(v: unknown): string {
+  return typeof v === "string" && v.length <= CODE_MOST && /^ *[A-Za-z]{3,5} *$/.test(v) ? v.trim().toUpperCase() : "";
 }
 
 /** An amount in minor units, in its currency: `$25.00`. With no currency, the figure alone. */

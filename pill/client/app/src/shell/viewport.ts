@@ -176,6 +176,9 @@ const FOOT = [
   ".dlv[data-placement=mobile] > .dlv-foot",
   // A workbook's filter list, a sheet from the foot on the phone: on the keys while its search is typed in.
   ".dlv-filter-pop.pksh",
+  // The Terminal's keys and what stands under them: they ride the keyboard up and down. Swapped for the Controls deck,
+  // which takes the keyboard's own room, their top does not move, so nothing is slid.
+  ".app.r27 > .tm-host .tm-foot",
   // A selection's cite box, its comment being written (dictation.css: on the keys).
   ".slm.cit",
   // Review's note box, its notes and its foot.
@@ -212,6 +215,21 @@ const AT_FOOT = ".th > .cmp, .u-mp";
 let fullH = 0;
 let fullW = 0;
 const restAt = new Map<number, number>();
+/** The shell's height with no keyboard up, the way the device is held now. */
+export const restHeight = (): number => fullH;
+
+/** The keyboard as last written on the root: whether it is up, and how much of the shell at rest it covers. */
+export interface Keys {
+  up: boolean;
+  covers: number;
+}
+const keysHeard = new Set<(k: Keys) => void>();
+/** Told each time the keyboard comes, goes or changes its height (the Controls deck stands in its place). Its undo. */
+export function onKeys(fn: (k: Keys) => void): () => void {
+  keysHeard.add(fn);
+  return () => void keysHeard.delete(fn);
+}
+
 /** What the native app says its keyboard covers (0 on the web, on Android 8-10's resized window, or when it is down). */
 let nativeKb = 0;
 /** The native app said what covers the foot is a bar of the keys' (`KeyboardInsetMeta.bar`), however tall: an iPadOS
@@ -685,6 +703,7 @@ function write(h: Heights | null, field: Element | null): void {
   put("--vv-top", top);
   keyboard(fullKb, nativeKbUp);
   accessoryBar(bar, nativeBarUp);
+  for (const fn of keysHeard) fn({ up: fullKb, covers: fullKb && h ? Math.max(0, fullH - h.appH) : 0 });
   // 4. The thread read to its end stays at its end.
   if (msgs && atEnd) {
     const to = Math.max(0, msgs.scrollHeight - msgs.clientHeight - Math.max(0, gap));
@@ -901,8 +920,12 @@ function changed(): void {
   later();
 }
 
+/** No keyboard here to follow the focus: a desktop's, its viewport as last measured, nothing of a keyboard's nor of a clamp's on the root. */
+const noKeys = () => !touch() && !kbShown() && !nativeKb && !clamped && !root.style.getPropertyValue("--app-h") && (window.visualViewport?.height ?? 0) === lastVvH;
+
 /** A field took the focus: measured now, and again as the keyboard settles; a field already up is kept in sight. */
 function focused(): void {
+  if (noKeys()) return;
   const f = activeField();
   later();
   // Only a field keeps the keys: the focus handed back to a button (a sheet closing) is still a field let go, its
@@ -920,6 +943,7 @@ function focused(): void {
 
 /** A field let go: kept while the keyboard may still be up, checked as it goes. */
 function blurred(): void {
+  if (noKeys()) return;
   // The focus moving to another field says so in its own focusin, right after.
   const at = (blurAt = now());
   blurDrawn = false;
@@ -1257,7 +1281,7 @@ export { paneWidth };
  * pane (`.main.akn`) and its list (`.akn-l`) are read the same way beside a sidebar (`ge600`, `ge900`, `le639.98`,
  * `le899.98`, `ge640`).
  */
-export const PANE_TOKENS = ["le460", "le520", "ge640", "lt212", "lt236", "lt252", "lt288", "ge600", "ge900", "le639.98", "le899.98"] as const;
+export const PANE_TOKENS = ["le460", "le520", "ge640", "lt212", "lt236", "ge600", "ge900", "le639.98", "le899.98", "le359.98"] as const;
 
 /** The tokens that hold at a content box `w` px wide, in `PANE_TOKENS` order, space separated. */
 export function paneTokens(w: number): string {

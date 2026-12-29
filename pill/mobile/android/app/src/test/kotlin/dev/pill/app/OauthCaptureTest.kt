@@ -371,7 +371,7 @@ class OauthCaptureTest {
             "X-Content-Type-Options: nosniff",
             "Connection: close",
             "Content-Length: ${body.toByteArray().size}",
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )) {
             assertTrue(header, header in headers)
         }
@@ -433,7 +433,7 @@ class OauthCaptureTest {
             assertTrue(body.endsWith(SCRUBBED))
         }
         for (header in listOf(
-            "Content-Security-Policy: default-src 'none'; script-src 'sha256-GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: ${body.toByteArray().size}",
         )) assertTrue(header, header in headers)
         for (sent in listOf(STATE, "a%2Fb", "code=", "state=", "x+y", "unsafe-inline")) assertFalse(sent, sent in response)
@@ -462,11 +462,48 @@ class OauthCaptureTest {
         for (link in listOf("pill://inbox", "pill://oauth", "pill://oauth-done2", "pill://thread/oauth-done", "pill://oauth-callbac\u212A")) assertFalse(link, OauthLink.isReturn(link))
     }
 
+    @Test
+    fun theAppsOwnPageIsAReturnAtItsExactAddress() {
+        val page = OauthLink.APP_CALLBACK
+        assertEquals("https://app.pill.link/oauth/callback", page)
+        // As it came: nothing decoded, `iss` with it.
+        val query = "code=a%2Fb&state=s&iss=https%3A%2F%2Fauth.example.com"
+        assertEquals(query, OauthLink.returned("$page?$query", "s"))
+        assertEquals("error=access_denied&state=s", OauthLink.returned("HTTPS://App.Pill.Link/oauth/callback?error=access_denied&state=s#_=_", "s"))
+        for (link in listOf(
+            "$page?code=1&state=t", "$page?code=1", "$page?code=1&state=s&state=s", page, "$page/?code=1&state=s", "https://app.pill.link/OAuth/callback?code=1&state=s",
+            "https://app.pill.link:8443/oauth/callback?code=1&state=s", "https://u@app.pill.link/oauth/callback?code=1&state=s", "http://app.pill.link/oauth/callback?code=1&state=s",
+            "https://app.pill.link.evil.example/oauth/callback?code=1&state=s", "https://pill.link/oauth/callback?code=1&state=s", "https://app.pill.link/x/oauth/callback?code=1&state=s",
+        )) assertNull(link, OauthLink.returned(link, "s"))
+        // That very address alone is a return, never the page's link: no other host, port or path.
+        for (link in listOf(page, "$page?code=1&state=s", "$page#x", "HTTPS://APP.PILL.LINK/oauth/callback?code=1")) assertTrue(link, OauthLink.isReturn(link))
+        for (link in listOf(
+            "https://pill.link/pair/x", "https://app.pill.link/threads/1", "https://app.pill.link/oauth", "$page/?code=1", "https://app.pill.link:8443/oauth/callback?code=1",
+            "https://app.pill.link.evil.example/oauth/callback?code=1", "https://app.pill.link/x/oauth/callback?code=1", "https://app.pill.link/OAUTH/CALLBACK?code=1", "http://app.pill.link/oauth/callback?code=1",
+        )) assertFalse(link, OauthLink.isReturn(link))
+        // One begun in the browser goes back there whole; a scheme's never does.
+        assertEquals("$page?$query", OauthLink.browsers("$page?$query"))
+        for (link in listOf(page, "$page?", "$page/?code=1", "pill://oauth-callback?code=1&state=s", "https://evil.example/oauth/callback?code=1")) assertNull(link, OauthLink.browsers(link))
+    }
+
+    @Test
+    fun `a return goes back to a browser alone, whoever says it started the app`() {
+        val browsers = setOf("com.android.chrome", "org.mozilla.firefox")
+        val back = { cameFrom: String?, default: String? -> OauthLink.handBackTo(cameFrom, default, browsers, "dev.pill.app") }
+        assertEquals(listOf("org.mozilla.firefox", "com.android.chrome"), back("org.mozilla.firefox", "com.android.chrome"))
+        assertEquals(listOf("com.android.chrome"), back("com.android.chrome", "com.android.chrome"))
+        // Any app may say it is the one (EXTRA_REFERRER): one that is no browser is never given the code.
+        for (forged in listOf("com.evil.app", "dev.pill.app", "", null)) assertEquals("$forged", listOf("com.android.chrome"), back(forged, "com.android.chrome"))
+        assertEquals(emptyList<String>(), back("com.evil.app", null))
+        assertEquals("a default that is no browser", emptyList<String>(), back(null, "com.evil.app"))
+        assertEquals("none known", emptyList<String>(), OauthLink.handBackTo("com.android.chrome", "com.android.chrome", emptySet(), "dev.pill.app"))
+    }
+
     private companion object {
         const val STATE = "Zt3-xY_9.abcDEF0123456789~stateSTATEstate123"
         const val PATH = "/oauth/callback"
         const val GOOD = "$PATH?code=a%2Fb&state=$STATE&scope=x+y"
         /** How each page a browser may be left on ends: the one script it runs. */
-        const val SCRUBBED = """</main><script>try{history.replaceState(null,"",location.pathname)}catch(e){}</script></body></html>"""
+        const val SCRUBBED = """</main><script>try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}</script></body></html>"""
     }
 }

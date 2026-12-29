@@ -280,9 +280,9 @@ fn a_sealed_thread_is_reached_from_inside_its_compartment_and_by_the_member_and_
     for (who, by) in [("member", w.member()), ("hub", Actor::Hub), ("itself", World::agent(&sealed)), ("own Hive", World::agent(&client_hive)), ("same compartment", World::agent(&neighbour))] {
         let queued = row(&w, &sealed).queued.len();
         let sent = w.send(by.clone(), says(&sealed)).unwrap_or_else(|r| panic!("{who}, thread.send: {r}"));
-        assert!(matches!(sent.output, Output::Done), "{who}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{who}: {:?}", sent.output);
         let sent = w.send(by.clone(), attached(&sealed, false)).unwrap_or_else(|r| panic!("{who}, thread.send_attached: {r}"));
-        assert!(matches!(sent.output, Output::Done), "{who}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{who}: {:?}", sent.output);
         assert_eq!(row(&w, &sealed).queued.len(), queued + 2, "{who}: both messages are queued");
         // A worker of another project steers and stops only its own line
         // (itm_01M9FBT71B51DMVZ7Q2BDF7PQ3, #6794 P2-1): refused as not its,
@@ -367,7 +367,7 @@ fn open_threads_still_write_to_one_another() {
             }
             for (what, make) in [("thread.send", says as Make), ("thread.send_attached", |t: &ThreadId| attached(t, false))] {
                 let sent = w.send(World::agent(by), make(target)).unwrap_or_else(|r| panic!("{from} -> {to}, {what}: {r}"));
-                assert!(matches!(sent.output, Output::Done), "{from} -> {to}, {what}: {:?}", sent.output);
+                assert!(matches!(sent.output, Output::MessageQueued { .. }), "{from} -> {to}, {what}: {:?}", sent.output);
             }
             let what = format!("{from} -> {to}, thread.interrupt");
             if by == &sibling || (by == &open_hive && target == &home) {
@@ -402,7 +402,7 @@ fn a_helper_or_straddler_under_a_sealed_thread_is_sealed_work() {
     // Parent and helper, and the compartment's other work, reach the helper.
     for (who, by, to) in [("parent -> helper", &parent, &helper), ("helper -> parent", &helper, &parent), ("same compartment -> helper", &neighbour, &helper)] {
         let sent = w.send(World::agent(by), says(to)).unwrap_or_else(|r| panic!("{who}: {r}"));
-        assert!(matches!(sent.output, Output::Done), "{who}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{who}: {:?}", sent.output);
     }
 
     // Outsiders see neither the helper nor the straddler.
@@ -425,10 +425,10 @@ fn a_helper_or_straddler_under_a_sealed_thread_is_sealed_work() {
     let gone = w.refused(World::agent(&neighbour), says(&ghost()));
     read_alike(&kept, &straddler, &gone, "same compartment -> straddler");
     let sent = w.ok(w.member(), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
     // And it writes to itself.
     let sent = w.ok(World::agent(&straddler), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
 }
 
 /// A caller whose own row is gone sees no sealed thread: it fails closed,
@@ -547,9 +547,9 @@ fn a_straddler_writes_to_no_open_thread() {
     no_leaks(leaks);
     assert_eq!(row(&w, &open_running).state, ThreadState::Running, "the open thread's turn runs on, untouched");
     let sent = w.ok(w.member(), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
     let sent = w.ok(World::agent(&straddler), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
 }
 
 /// A thread with sides in two sealed compartments (Client A's thread handed
@@ -585,9 +585,9 @@ fn a_straddler_of_two_sealed_compartments_writes_to_no_thread_but_itself() {
     no_leaks(leaks);
     assert_eq!(row(&w, &open_running).state, ThreadState::Running, "the open thread's turn runs on, untouched");
     let sent = w.ok(w.member(), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
     let sent = w.ok(World::agent(&straddler), says(&straddler));
-    assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
 }
 
 /// What the two-way rule leaves alone: open threads of different open
@@ -616,7 +616,7 @@ fn the_two_way_rule_keeps_open_inside_self_member_and_routine_messages() {
     ] {
         for (what, make) in [("thread.send", says as Make), ("thread.send_attached", |t: &ThreadId| attached(t, false))] {
             let sent = w.send(World::agent(by), make(target)).unwrap_or_else(|r| panic!("{from} -> {to}, {what}: {r}"));
-            assert!(matches!(sent.output, Output::Done), "{from} -> {to}, {what}: {:?}", sent.output);
+            assert!(matches!(sent.output, Output::MessageQueued { .. }), "{from} -> {to}, {what}: {:?}", sent.output);
         }
         for (what, make) in sweep() {
             not_hidden(w.send(World::agent(by), make(target)), target, &format!("{from} -> {to}, {what}"));
@@ -626,7 +626,7 @@ fn the_two_way_rule_keeps_open_inside_self_member_and_routine_messages() {
     // Sealed to the same compartment, both ways, and to itself.
     for (from, by, target) in [("Client A -> Client B", &sealed, &neighbour), ("Client B -> Client A", &neighbour, &sealed)] {
         let sent = w.send(World::agent(by), says(target)).unwrap_or_else(|r| panic!("{from}: {r}"));
-        assert!(matches!(sent.output, Output::Done), "{from}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{from}: {:?}", sent.output);
         for (what, make) in sweep() {
             not_hidden(w.send(World::agent(by), make(target)), target, &format!("{from}, {what}"));
         }
@@ -658,8 +658,8 @@ fn the_two_way_rule_keeps_open_inside_self_member_and_routine_messages() {
     let as_routine = Actor::Routine { routine };
     for (to, target) in [("sealed thread", &sealed), ("open worker", &open_worker), ("thread outside projects", &home)] {
         let sent = w.send(w.member(), says(target)).unwrap_or_else(|r| panic!("member -> {to}: {r}"));
-        assert!(matches!(sent.output, Output::Done), "member -> {to}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "member -> {to}: {:?}", sent.output);
         let sent = w.send(as_routine.clone(), says(target)).unwrap_or_else(|r| panic!("routine -> {to}: {r}"));
-        assert!(matches!(sent.output, Output::Done), "routine -> {to}: {:?}", sent.output);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "routine -> {to}: {:?}", sent.output);
     }
 }

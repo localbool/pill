@@ -389,7 +389,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 /* A column's name on the head's middle line, as its button has it (`--u-tap` tall: 32px, 44px under a finger). */
 .dla-grid-h-edit>.dla-grid-in{padding-block:calc((var(--u-tap) - 20px)/2)}
 /* A number is typed where it stands: against its column's end edge, its header's name with it. */
-:is(.dla-grid-c,.dla-grid-h)[data-num]>.dla-grid-in{text-align:right}
+:is(.dla-grid-c,.dla-grid-h)[data-num]>.dla-grid-in{text-align:end}
 /* The row numbers stay over a cell being typed, and a column scrolled almost out of view leaves no sliver beside them. */
 .dla-grid-row>.dla-grid-num{z-index:2}
 .dla-grid[data-scrolled-x] .dla-grid-row>.dla-grid-num,.dla-grid[data-scrolled-x] .dla-grid-head>.dla-grid-num{box-shadow:4px 0 0 var(--u-panel)}
@@ -751,7 +751,7 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
     .dla-pdf .dla-tools .dla-pageno>.dla-readout{padding:0 4px 0 2px}
     .dla-pdf .dla-tools>.dla-stepper+.dla-stepper{margin-inline-start:4px}
     .dla-pdf .dla-tools>.dla-stepper+.dla-tool{margin-inline-start:0}
-    .dla-pdf .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="true"]{display:none}
+    .dla-pdf .dla-tools>.dla-tool[data-does="fit-width"][aria-pressed="true"]{display:none}
   }
   /* A phone's pin: a picture's size is left to Expanded, as a PDF's zoom figure is. */
   @container dlv (max-width:367px){.dla-image .dla-tools-end{display:none}}
@@ -759,9 +759,9 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
      or Fit width's while the page is zoomed and nothing is being looked for. */
   @container dlv (max-width:383px){
     .dla-pdf .dla-tools{padding-inline-end:4px}
-    .dla-pdf[data-finding] .dla-tools>.dla-tool[aria-label="Fit width"]{display:none}
-    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="false"]{margin-inline-start:auto}
-    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="false"]~.dla-tools-end{display:none}
+    .dla-pdf[data-finding] .dla-tools>.dla-tool[data-does="fit-width"]{display:none}
+    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[data-does="fit-width"][aria-pressed="false"]{margin-inline-start:auto}
+    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[data-does="fit-width"][aria-pressed="false"]~.dla-tools-end{display:none}
   }
 }
 /* Under a finger: the cell bar and a cell being typed are a finger's size, a press shows at once with no flash of the

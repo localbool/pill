@@ -891,6 +891,11 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
     let moving = ws.hub_move.clone().ok_or("no move is under way: start one first (workspace.move_hub)")?;
     let dest = if moving.to.is_empty() { "a new machine".to_owned() } else { moving.to.clone() };
 
+    // One before it left the hub frozen for its next start to look at.
+    if record.is_unsettled() {
+        return Err(crate::record::UNSETTLED.to_owned());
+    }
+
     // No new turn starts; the running ones are given a while to finish.
     let paused_here = ws.hub_state == HubState::Running;
     if paused_here {
@@ -959,11 +964,14 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
         }
     };
     record.freeze(true).await;
-    // A change of the Vault password is written to `keys.db` alone, under
-    // this lock, which it takes before it looks at the freeze: one under way
-    // is done before the copy, and any later one is refused.
-    drop(keys.vault_rekey.write().await);
+    // `keys.db` is written apart from the record. A change of the Vault
+    // password, and whatever may have to put back what it wrote there, holds
+    // a lock it takes before it looks at the freeze: one under way is done
+    // before the copy, and any later one is refused. From here on nothing at
+    // all is written there, whoever would.
+    keys.closed_for_copy().await;
     let resume = || async {
+        keys.opened_after_copy();
         record.freeze(false).await;
         resume().await;
     };
@@ -1028,6 +1036,12 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
         // demoted: a failed commit (`SQLITE_IOERR_FSYNC`) can leave its
         // frame in the log, and only a later commit proves recovery will
         // not replay the demotion (TEAR-W8-FU2 m2).
+        //
+        // The record stays frozen and `keys.db` closed all the while (the
+        // resume is taken frozen): they are let go only once it is known this
+        // is the hub still. Demoted, the record is told so. Not known, both
+        // stay as they are until the hub is started again, so nothing single
+        // use is spent here for a copy that may be the hub.
         Err(pill_proto::Rejected::Failed { error }) => {
             let read_moved = || async { record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map(|ws| ws.map(|ws| ws.moved_to.is_some())).map_err(|err| err.to_string()) };
             let unknown = || {
@@ -1036,15 +1050,24 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
                     to.display()
                 )
             };
+            let mut moved = read_moved().await;
+            let mut undone = !keep_after_failed_demotion(&moved);
+            if !matches!(moved, Ok(Some(true))) {
+                let resumed = resume_hub().await;
+                moved = read_moved().await;
+                undone = undone && undo_after_failed_demotion(resumed, &moved);
+            }
+            if matches!(moved, Ok(Some(true))) {
+                record.found_demoted();
+                record.freeze(false).await;
+                return Err(format!("the hub is demoted, though that was not answered ({error}): start it again, and its start puts the snapshot at {}", to.display()));
+            }
+            if !undone {
+                record.left_unsettled();
+                return Err(unknown());
+            }
+            keys.opened_after_copy();
             record.freeze(false).await;
-            if keep_after_failed_demotion(&read_moved().await) {
-                resume_hub().await;
-                return Err(unknown());
-            }
-            let resumed = resume_hub().await;
-            if !undo_after_failed_demotion(resumed, &read_moved().await) {
-                return Err(unknown());
-            }
             let _ = remove_pending(data);
             let _ = std::fs::remove_dir_all(&staging);
             made_again(removed);
@@ -1087,7 +1110,8 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
         Err(err) => eprintln!("pill-hub: the relay key left on this machine was not removed: {err}"),
     }
     crate::relay::remove_legacy(data);
-    // Demoted: the copy here takes no more commands anyway.
+    // Demoted: the copy here takes no more commands anyway, and nothing is
+    // written to its `keys.db` again.
     record.freeze(false).await;
     if let Some(why) = placed_err {
         return Err(format!(
@@ -2346,5 +2370,132 @@ mod tests {
         assert!(make_snapshot(&from, &staging, &to, "a new machine", "e3").is_err());
         assert!(to.join("theirs").exists(), "what was there is left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub with a move under way, and its owner.
+    async fn moving_hub(name: &str) -> (PathBuf, crate::Hub, Actor) {
+        let dir = scratch(name);
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member };
+        hub.way.send(owner.clone(), None, "workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        (dir, hub, owner)
+    }
+
+    async fn exported(dir: &Path, hub: &crate::Hub, owner: &Actor) -> Result<Value, String> {
+        export(&hub.record, &hub.keys, None, &dir.join("hub"), &dir.join("snapshot"), owner, Duration::from_secs(5)).await
+    }
+
+    async fn state_of(hub: &crate::Hub) -> HubState {
+        hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().hub_state
+    }
+
+    /// An export that fails once `keys.db` is closed for its copy opens it
+    /// again: the hub is as it was, and keeps what it is given.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_export_that_fails_lets_the_vault_be_written_again() {
+        let (dir, hub, owner) = moving_hub("reopened").await;
+        // Its marker cannot be put in place: a folder is there, not empty.
+        let marker = dir.join("hub").join(PENDING_EXPORT_FILE);
+        std::fs::create_dir_all(marker.join("in-the-way")).unwrap();
+        let why = exported(&dir, &hub, &owner).await.unwrap_err();
+        assert!(why.contains("the hub is as it was") && why.contains(PENDING_EXPORT_FILE), "past the close: {why}");
+        std::fs::remove_dir_all(&marker).unwrap();
+        assert!(!hub.record.is_frozen() && !dir.join("snapshot").exists());
+        assert_eq!(state_of(&hub).await, HubState::Running);
+        hub.keys.stays().expect("written again");
+        hub.keys.put_secret("after", "kept", 1).expect("written again");
+        // And then moves.
+        exported(&dir, &hub, &owner).await.unwrap();
+        assert!(hub.record.is_demoted());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A demotion that failed (its commit, in SQLite) is undone only where a
+    /// later commit proves it did not land; `keys.db` is written again then
+    /// alone. Not proven, the hub stays frozen until it is started again, and
+    /// spends nothing that is good once; and one a later commit brings back is
+    /// the demotion it was (#86089 P1-1).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_whose_demotion_failed_writes_its_vault_again_only_once_it_is_known_to_be_the_hub() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum After {
+            /// Paused by the move, and resumed after the failure.
+            Resumed,
+            /// Paused by its owner before the move: nothing is committed after.
+            NoCommit,
+            /// The resume brings the failed demotion back.
+            Replayed,
+        }
+        for after in [After::Resumed, After::NoCommit, After::Replayed] {
+            let (dir, hub, owner) = moving_hub(&format!("demotion-failed-{after:?}")).await;
+            if after == After::NoCommit {
+                hub.way.send(owner.clone(), None, "workspace.pause_hub", json!({}), vec![]).await.unwrap();
+            }
+            let db = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            db.execute_batch(
+                "CREATE TABLE test_fails (n INTEGER); INSERT INTO test_fails VALUES (1);
+                 CREATE TRIGGER test_demotion_fails BEFORE UPDATE ON r_workspace
+                 WHEN json_extract(NEW.body, '$.moved_to') IS NOT NULL AND EXISTS (SELECT 1 FROM test_fails)
+                 BEGIN SELECT RAISE(ABORT, 'the disk failed'); END;",
+            )
+            .unwrap();
+            if after == After::Replayed {
+                db.execute_batch(
+                    "CREATE TRIGGER test_demotion_back AFTER UPDATE ON r_workspace
+                     WHEN json_extract(OLD.body, '$.hub_state') = 'paused' AND COALESCE(json_extract(NEW.body, '$.hub_state'), 'running') = 'running'
+                     BEGIN DELETE FROM test_fails; UPDATE r_workspace SET body = json_set(body, '$.moved_to', 'a new machine'); END;",
+                )
+                .unwrap();
+            }
+            drop(db);
+
+            let why = exported(&dir, &hub, &owner).await.unwrap_err();
+            assert!(why.contains("the disk failed"), "{after:?}: the premise: {why}");
+            assert!(!dir.join("snapshot").exists(), "{after:?}: nothing is put there now");
+            let marked = dir.join("hub").join(PENDING_EXPORT_FILE).exists();
+            let put = hub.keys.put_secret("after", "kept", 1);
+            match after {
+                After::Resumed => {
+                    assert!(why.contains("was not demoted"), "{why}");
+                    assert!(!hub.record.is_frozen() && !marked);
+                    assert_eq!(state_of(&hub).await, HubState::Running);
+                    hub.keys.stays().expect("the hub still");
+                    put.expect("written again");
+                }
+                After::NoCommit => {
+                    assert!(why.contains("it is not known"), "{why}");
+                    assert!(hub.record.is_frozen() && !hub.record.is_demoted() && marked);
+                    assert_eq!(hub.keys.stays().unwrap_err(), crate::record::UNSETTLED);
+                    assert_eq!(put.unwrap_err(), crate::record::UNSETTLED);
+                    let refused = hub.way.send(owner.clone(), None, "secret.save", json!({ "name": "mine", "kind": "api_key", "value": "a-value" }), vec![]).await.unwrap_err();
+                    assert_eq!(refused, pill_proto::Rejected::not_allowed(crate::record::UNSETTLED));
+                    assert_eq!(exported(&dir, &hub, &owner).await.unwrap_err(), crate::record::UNSETTLED, "no second move over the first");
+                }
+                After::Replayed => {
+                    assert!(why.contains("the hub is demoted"), "{why}");
+                    assert!(hub.record.is_demoted() && !hub.record.thawed().await && marked);
+                    assert_eq!(hub.keys.stays().unwrap_err(), crate::keys::MOVED);
+                    assert_eq!(put.unwrap_err(), crate::keys::MOVED);
+                }
+            }
+            let (config, clock) = (hub.config.clone(), std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000)));
+            tokio::time::timeout(Duration::from_secs(60), hub.stop()).await.expect("it stops, frozen or not");
+            if after != After::Resumed {
+                // Its next start looks, and settles it.
+                let again = crate::Hub::start((*config).clone(), clock).await.unwrap();
+                assert!(!again.record.is_frozen() && !dir.join("hub").join(PENDING_EXPORT_FILE).exists(), "{after:?}");
+                assert_eq!(again.record.is_demoted(), after == After::Replayed);
+                assert_eq!(dir.join("snapshot").exists(), after == After::Replayed);
+                assert_eq!(again.keys.put_secret("after", "kept", 1).is_ok(), after == After::NoCommit);
+                again.stop().await;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

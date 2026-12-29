@@ -107,7 +107,7 @@ impl World {
     fn approve(&mut self, group: Option<&str>, number: &str, tier: Tier, name: &str) {
         let waiting = |r: &AssistantRequest| r.state == RequestState::Waiting && r.group_key() == group && (group.is_some() || r.from.address == number);
         let request = self.store.all::<AssistantRequest>().unwrap().into_iter().find(waiting).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         self.apply(&self.me.clone(), Command::AssistantContactApprove(approve));
     }
 
@@ -167,7 +167,7 @@ impl World {
 
     async fn begins(&mut self, thread: &ThreadId, member: bool) {
         self.open.insert(thread.clone());
-        self.piece(thread, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None })).await;
+        self.piece(thread, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None })).await;
     }
 
     /// `who` writes in conversation `at`: the owner in the app or on his
@@ -198,7 +198,7 @@ impl World {
 
     async fn ends(&mut self, thread: &ThreadId) {
         self.open.remove(thread);
-        self.piece(thread, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        self.piece(thread, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
     }
 
     fn went_out(&mut self, thread: &ThreadId, to: ChannelAddress, text: &str) {
@@ -463,7 +463,7 @@ async fn what_a_retention_policy_bounds_is_never_told() {
     w.answers("Wren", "canary-wren").await;
     has(&w.told("Tara"), &["canary-wren"]);
     let wren = w.talk("Wren").id;
-    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() };
+    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
     w.piece(&wren, Some(gone), None).await;
     lacks(&w.told("Tara"), &["canary-wren", "Redacted per"]);
 }
@@ -921,7 +921,7 @@ async fn a_cleared_or_purged_taint_keeps_the_assistants_words_back() {
     // history let go of. What is left is the marker.
     let mut w = World::new("purged");
     let rae = w.talk("Rae").id;
-    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() };
+    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
     w.says("Rae", "Rae", "look it up").await;
     w.piece(&rae, Some(gone), None).await;
     w.ends(&rae).await;

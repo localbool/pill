@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { splitList } from "./css-selectors.mjs";
+import { balanced, splitList } from "./css-selectors.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const strip = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -63,8 +63,20 @@ const GENERATED = /^\/\* Pulled from the boards by tools\/boards\.py\. Do not ed
 /** A rule draws words for a screen reader alone: placed absolutely, one pixel each way, clipped away. */
 const hidden = (d) => d.includes("position:absolute") && d.includes("width:1px") && d.includes("height:1px") && d.some((x) => x === "clip-path:inset(50%)" || x.startsWith("clip:rect(0"));
 
-/** A selector's last compound, without `:where(...)`/`:is(...)`, e.g. `.sr` for `:where(.s10h) .sr`. */
-const subject = (sel) => (sel.trim().split(/[\s>+~]+(?![^(]*\))/).at(-1) ?? "").replace(/:(?:where|is)\((?:[^()]|\([^()]*\))*\)/g, "");
+/** A selector's last compound, without `:where(...)`/`:is(...)` however deep they nest, e.g. `.sr` for `:where(.s10h) .sr`. */
+function subject(sel) {
+  let one = sel.trim().replace(/\s+/g, " ");
+  for (const combinator of [" ", ">", "+", "~"]) one = splitList(one, combinator).at(-1) ?? "";
+  for (let at; (at = one.search(/:(?:where|is)\(/)) >= 0; ) {
+    let end = at;
+    do {
+      end = one.indexOf(")", end) + 1;
+      assert.ok(end > 0, `${sel}: every parenthesis is closed`);
+    } while (!balanced(one.slice(at, end)));
+    one = one.slice(0, at) + one.slice(end);
+  }
+  return one;
+}
 /** Selector specificity [ids, classes, elements]: `:where()` weighs nothing, `:is/:not/:has` their heaviest argument. */
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -112,6 +124,8 @@ test("the selector readers weigh and split as the cascade does", () => {
   assert.equal(subject(":where(.s10h) .sr"), ".sr");
   assert.equal(subject(".sr:where(.th .ask)"), ".sr");
   assert.equal(subject(".onb .onb-vh"), ".onb-vh");
+  assert.equal(subject(".a > .b:is(.c, .d)~.sr"), ".sr");
+  assert.equal(subject(".sr:where(.bd :is(input,textarea)):where(:is(.s10h,.th .ask) *,:not(:is(.th,.s10h) *),:not(:is(.sh,.ask) *))"), ".sr", "a field's own: lists in lists, spaces in them");
   assert.deepEqual(spec(".bd .sr"), [0, 2, 0]);
   assert.deepEqual(spec(":where(.th .ask) .sr"), [0, 1, 0]);
   assert.ok(hidden(decls("position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)")));

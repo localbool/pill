@@ -10,7 +10,9 @@
 //   3. Stripe Link's Access sheet for a project: its accounts and levels alone.
 //   4. The sign-in sheet for another Link account: the two scope switches (payments alone, then both on).
 //   5. Inbox and the thread: a spend waiting for approval in Link, one that needs a browser step-up and one an
-//      identity (SSN) step-up (`requires_action`).
+//      identity (SSN) step-up (`requires_action`), one Link approved in a currency that could not be read, held, and one
+//      denied here that Link let through all the same, and one Link approved for another amount. The pending, held, changed
+//      and denied ones carry the hub's own title and Why.
 //
 //   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
 //   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
@@ -19,15 +21,16 @@
 //
 // Needs what every real-hub picture needs (demo/run.mjs): `pill/target/release/pill-hub` and the stand-in node
 // (`npm -C ../sync run stand-in`), and the built app (`npm run build`). What the record holds is seeded through the
-// hub's own commands (the connection, two profiles, a project's access, and three spend asks raised as the
+// hub's own commands (the connection, two profiles, a project's access, and six spend asks raised as the
 // hub raises them from an agent's request: its seat, `--as-hub`, under PILL_HUB_DEMO_SEATS=1);
 // the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
 // `integration.wallet_list` answer by a stand-in on the sync worker's line (no Link account is ever reached), as
 // integrations-wave-b-shots.mjs gives the member's own plugin.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
@@ -138,7 +141,23 @@ const WALLET_STUB = (wallet) => `(() => {
   };
 })();`;
 
-/** Seeds the record as a member makes it, and three spend asks as the hub raises them from an agent's call. */
+/** The held ask's title: seeded, opened and looked for in the list by it. */
+const HELD_TITLE = "Pay 86.00 USD to Lakeside Print";
+
+/** What the hub says on a spend ask, in its own words (`stripe_link.rs`), so the pictures are of them: its Why, why a yes is
+ *  held, and why one it denied is not over. */
+const [WHY, HELD, NOT_CANCELLED, CHANGED] = (() => {
+  const rs = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/src/integrations/stripe_link.rs"), "utf8");
+  const said = (name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)?.[1] ?? `no ${name}`;
+  return [
+    /"context": "([^"]+)",/.exec(rs)?.[1] ?? "no context",
+    { kind: said("CURRENCY_UNREADABLE"), display_message: said("UNREADABLE_SAID"), resolution: said("UNREADABLE_RESOLUTION") },
+    { kind: said("NOT_CANCELLED"), display_message: said("NOT_CANCELLED_SAID") },
+    { kind: said("TERMS_CHANGED"), display_message: (/format!\("(Link approved [^"]+)"\)/.exec(rs)?.[1] ?? "no words").replace("{amount}", "270.00 USD").replace("{UNREADABLE_SAID}", said("UNREADABLE_SAID")), resolution: said("UNREADABLE_RESOLUTION") },
+  ];
+})();
+
+/** Seeds the record as a member makes it, and six spend asks as the hub raises them from an agent's call. */
 function seed(app) {
   const hub = app.hub;
   const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
@@ -156,15 +175,15 @@ function seed(app) {
     tryCmd(hub, "project access", "integration.set_access", { place: { kind: "project", project }, integration_id: "stripe-link", all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: business, max_capability_tier: "standard" }, { profile: personal, max_capability_tier: "standard" }] });
   }
   tryCmd(hub, "home access", "integration.set_access", { place: { kind: "home" }, integration_id: "stripe-link", all_profiles: true, max_capability_tier: "standard", profiles: [] });
-  // A thread that pays, and the two asks the hub raises from its spend requests.
+  // A thread that pays, and the asks the hub raises from its spend requests.
   const thread = idIn(tryCmd(hub, "thread", "thread.create", { project: project ?? null, title: "Book Build Week tickets" }), "thr");
   const asks = {};
   if (thread) {
     const base = { kind: "spend", currency: "usd", how_often: "once", integration_id: "stripe-link", profile: "Personal", profile_id: personal, payment_method: "Visa •••• 4242" };
     tryCmd(hub, "ask pending", "ask.raise", {
       thread,
-      title: "Pay Example Events $480.00",
-      context: "Two tickets to Build Week, the dates the team agreed on.",
+      title: "Pay 480.00 USD to Example Events",
+      context: WHY,
       parts: [{ ...base, vendor: "Example Events", item: "Two Build Week tickets", amount: 48000, approval_url: "https://app.link.com/spend-requests/lsrq_1NqP7Example", spend_request_id: "lsrq_1NqP7Example", expires_at: Date.now() + 14 * 60_000, approval_status: "pending_approval" }],
     }, thread, true);
     tryCmd(hub, "ask step-up", "ask.raise", {
@@ -203,11 +222,35 @@ function seed(app) {
         },
       ],
     }, thread, true);
+    tryCmd(hub, "ask held", "ask.raise", {
+      thread,
+      title: HELD_TITLE,
+      context: WHY,
+      parts: [{ ...base, vendor: "Lakeside Print", item: "Forty badges", amount: 8600, approval_url: "https://app.link.com/spend-requests/lsrq_4Tt6Example", spend_request_id: "lsrq_4Tt6Example", expires_at: Date.now() + 18 * 60_000, approval_status: "requires_action", next_action: HELD }],
+    }, thread, true);
+    tryCmd(hub, "ask denied", "ask.raise", {
+      thread,
+      title: "Pay 140.00 USD to Corner Catering",
+      context: WHY,
+      parts: [{ ...base, id: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, approval_url: "https://app.link.com/spend-requests/lsrq_5Uu7Example", spend_request_id: "lsrq_5Uu7Example", approval_status: "requires_action", next_action: NOT_CANCELLED }],
+    }, thread, true);
+    tryCmd(hub, "ask changed", "ask.raise", {
+      thread,
+      title: "Pay 210.00 USD to Quayside Signs",
+      context: WHY,
+      parts: [{ ...base, vendor: "Quayside Signs", item: "Two booth signs", amount: 21000, approval_url: "https://app.link.com/spend-requests/lsrq_6Vv8Example", spend_request_id: "lsrq_6Vv8Example", expires_at: Date.now() + 16 * 60_000, approval_status: "requires_action", next_action: CHANGED }],
+    }, thread, true);
     for (const a of rows(hub, "ask")) {
-      if (a.title === "Pay Example Events $480.00") asks.pending = a.id;
+      if (a.title === "Pay 210.00 USD to Quayside Signs") asks.changed = a.id;
+      if (a.title === HELD_TITLE) asks.held = a.id;
+      if (a.title === "Pay 480.00 USD to Example Events") asks.pending = a.id;
+      if (a.title === "Pay 140.00 USD to Corner Catering") asks.denied = a.id;
       if (a.title === "Pay Harbor Hotels $612.40") asks.stepUp = a.id;
       if (a.title === "Pay Northwind Rentals $1,250.00") asks.identity = a.id;
     }
+    // Denied here, and Link did not cancel it. The hub writes those words after the no; its demo seat raises an ask and says
+    // no more of it, so this one is raised with them, and the no leaves them as they are.
+    if (asks.denied) tryCmd(hub, "deny", "ask.answer", { ask: asks.denied, part: "spend", value: { kind: "no" }, through: "the app" });
   }
   return { studio, project, personal, business, thread, threadProject: project ?? null, asks };
 }
@@ -308,8 +351,8 @@ async function walk(app, tag, w) {
     await closeSheets(app);
   } else missed.push(`4-setup-scope-${tag}: no Add another Link account`);
 
-  // 5. Inbox: the two spend asks on their own pages, then the thread's cards.
-  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity]]) {
+  // 5. Inbox: the spend asks on their own pages, then the thread's cards.
+  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity], ["5-inbox-spend-held", w.asks.held], ["5-inbox-spend-denied", w.asks.denied], ["5-inbox-spend-changed", w.asks.changed]]) {
     if (!id) {
       missed.push(`${name}-${tag}: the ask was not raised`);
       continue;
@@ -318,11 +361,27 @@ async function walk(app, tag, w) {
     await shot(app, name, `!!document.querySelector('.main.akv .spa')`, tag);
   }
   await go(app, { kind: "needs" });
-  await shot(app, "5-inbox-list", `!!document.querySelector('.main.akn')`, tag);
+  // The held ask's row is what this picture is for: its group is opened where it starts folded (a tablet), and the picture
+  // is taken only once the row's title, and its "Check in Link" where a row draws its answer, are on screen.
+  const list = `document.querySelector('.main.akn')`;
+  await app.until(`!!${list}`, 15_000).catch(() => {});
+  await app.run(`(() => { const b = [...(${list}?.querySelectorAll('button[aria-expanded="false"]') ?? [])].find((b) => b.textContent.trim().startsWith('Non-blocking')); b?.click(); return !!b; })()`);
+  const onScreen = (words) => `[...(${list}?.querySelectorAll('*') ?? [])].some((e) => { if (e.children.length || e.textContent.trim() !== ${J(words)}) return false; const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })`;
+  await shot(app, "5-inbox-list", [HELD_TITLE, ...(tag.startsWith("desktop") ? [] : ["Check in Link"])].map(onScreen).join(" && "), tag);
   if (w.thread) {
     await go(app, { kind: "thread", id: w.thread }, w.threadProject);
-    await app.run(`(() => { const c = document.querySelector('.spa'); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
-    await shot(app, "5-thread-docked-spend", `!!document.querySelector('.spa')`, tag);
+    // Each picture waits for its card to be there and still, in the middle of the view.
+    const card = async (name, selector) => {
+      await app.until(`!!document.querySelector(${J(selector)})`, 15_000).catch(() => {});
+      for (let i = 0; i < 3; i++) {
+        await app.run(`(() => { const c = document.querySelector(${J(selector)}); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
+        await wait(300);
+      }
+      await shot(app, name, `(() => { const r = document.querySelector(${J(selector)})?.getBoundingClientRect(); return !!r && r.height > 0 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; })()`, tag);
+    };
+    await card("5-thread-docked-spend", ".spa");
+    await card("5-thread-spend-pending", '.spa[data-request-id="lsrq_1NqP7Example"]');
+    await card("5-thread-spend-held", '.spa[data-request-id="lsrq_4Tt6Example"]');
   }
 }
 

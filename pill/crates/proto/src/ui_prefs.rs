@@ -3,8 +3,9 @@
 //! categories and of the sidebar's sections, the models he starred in
 //! the model picker, which Settled sections the sidebar hides, which of the
 //! sidebar's thread sections (Working, Waiting, Snoozed) it shows, whether
-//! his threads are read as their answers only, and how the app looks to him
-//! ([`AppearancePrefs`]: theme, accent, fonts, code and his own themes).
+//! his threads are read as their answers only, how the app looks to him
+//! ([`AppearancePrefs`]: theme, accent, fonts, code and his own themes), and
+//! the language it speaks to him ([`UiLocale`]).
 //!
 //! Changed with `member.set_ui_prefs` ([`MemberSetUiPrefs`]), a patch: a
 //! field left out is kept as it was.
@@ -61,6 +62,40 @@ pub const FAVORITE_MODEL_MAX: usize = 200;
 /// ([`crate::features`]). The hub takes and keeps them whatever it offers;
 /// the app sends them, and a thread's tool names them, only where it is said.
 pub const APPEARANCE_FEATURE: &str = "appearance_customization";
+
+/// The product feature the app's language is part of ([`crate::features`]).
+/// The hub takes and keeps `locale` whatever it offers; the app sends it, and
+/// a thread's tool names it, only where it is said.
+pub const I18N_CHINESE_FEATURE: &str = "i18n_chinese";
+
+/// A language the app is written in, as its BCP 47 tag. None chosen is
+/// System: each device follows its own, so it is never kept.
+///
+/// What the app's own words are in, and nothing else: an agent answers in the
+/// language it is written to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum UiLocale {
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+}
+
+/// A language as a patch says it: one the app is written in, or `auto`, the
+/// name of following each device's own.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+enum UiLocaleSaid {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+}
 
 /// The theme that is no choice at all: Pill's own.
 pub const DEFAULT_THEME: &str = "pill";
@@ -289,6 +324,10 @@ pub struct MemberUiPrefs {
     /// themes. Left out, as Pill comes.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_appearance")]
     pub appearance: Option<AppearancePrefs>,
+    /// The language of the app's own words. Left out, System: each device's
+    /// own. Drawn only where the hub says `feat:i18n_chinese`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_locale")]
+    pub locale: Option<UiLocale>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -366,6 +405,29 @@ where
 {
     let kept = AppearancePrefs::deserialize(deserializer)?;
     Ok((!kept.is_empty()).then_some(kept))
+}
+
+/// A kept language: one this build is written in; any other a later release
+/// wrote reads as none, never failing the row.
+fn tolerant_locale<'de, D>(deserializer: D) -> Result<Option<UiLocale>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<Tolerant<UiLocale>>::deserialize(deserializer)? {
+        Some(Tolerant::Known(locale)) => Some(locale),
+        _ => None,
+    })
+}
+
+/// A patch's `locale`: `null` and `auto` both go back to System; a language
+/// the app is not written in is refused.
+fn locale_or_auto<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<UiLocale>>, D::Error> {
+    Ok(Some(match Option::<UiLocaleSaid>::deserialize(deserializer)? {
+        None | Some(UiLocaleSaid::Auto) => None,
+        Some(UiLocaleSaid::En) => Some(UiLocale::En),
+        Some(UiLocaleSaid::ZhCn) => Some(UiLocale::ZhCn),
+        Some(UiLocaleSaid::ZhTw) => Some(UiLocale::ZhTw),
+    }))
 }
 
 /// A field of a patch that is left out (`None`, no change), `null`
@@ -483,6 +545,7 @@ impl MemberUiPrefs {
             && !self.hide_snoozed_threads
             && self.answers_only.is_none()
             && self.appearance.as_ref().is_none_or(AppearancePrefs::is_empty)
+            && self.locale.is_none()
     }
 }
 
@@ -588,6 +651,11 @@ pub struct MemberSetUiPrefs {
     /// themes. A patch too: `null` in it goes back to the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<AppearancePrefsPatch>,
+    /// The language of the app's own words. `null` or `auto` follows each
+    /// device's own.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "locale_or_auto")]
+    #[schemars(with = "Option<UiLocaleSaid>")]
+    pub locale: Option<Option<UiLocale>>,
 }
 
 impl MemberSetUiPrefs {
@@ -606,6 +674,7 @@ impl MemberSetUiPrefs {
             && self.hide_snoozed_threads.is_none()
             && self.answers_only.is_none()
             && self.appearance.as_ref().is_none_or(AppearancePrefsPatch::is_empty)
+            && self.locale.is_none()
     }
 }
 
@@ -851,6 +920,9 @@ pub fn apply_patch(held: Option<&MemberUiPrefs>, patch: &MemberSetUiPrefs) -> Re
     }
     if let Some(appearance) = patch.appearance.as_ref().filter(|patch| !patch.is_empty()) {
         out.appearance = apply_appearance_patch(out.appearance.as_ref(), appearance)?;
+    }
+    if let Some(locale) = patch.locale {
+        out.locale = locale;
     }
     Ok((!out.is_empty()).then_some(out))
 }
@@ -1169,6 +1241,53 @@ mod tests {
         }
         assert!(MemberUiPrefs { appearance: Some(AppearancePrefs::default()), ..Default::default() }.is_empty());
         assert_eq!(apply_patch(Some(&MemberUiPrefs { hide_settled_threads: true, ..Default::default() }), &none).unwrap().unwrap().appearance, None);
+    }
+
+    /// Every case the app's own copy of the language's rules is held to too
+    /// (`client/sync/test/predict.test.ts`), read as a member sends it.
+    #[test]
+    fn a_locale_is_kept_cleared_and_refused_as_the_shared_cases_say() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            held: Option<serde_json::Value>,
+            patch: serde_json::Value,
+            kept: serde_json::Value,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("ui_locale_cases.json")).unwrap();
+        assert!(cases.len() > 20, "{}", cases.len());
+        for case in cases {
+            let name = case.name;
+            let held: Option<MemberUiPrefs> = case.held.map(|held| serde_json::from_value(held).unwrap_or_else(|e| panic!("{name}: a kept row always reads: {e}")));
+            let kept = serde_json::from_value::<MemberSetUiPrefs>(case.patch).map_err(|e| e.to_string()).and_then(|patch| apply_patch(held.as_ref(), &patch));
+            if case.kept == "refused" {
+                assert!(kept.is_err(), "{name}: {kept:?}");
+                continue;
+            }
+            let kept = kept.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(serde_json::to_string(&kept).unwrap(), case.kept.to_string(), "{name}");
+            let back: Option<MemberUiPrefs> = serde_json::from_value(case.kept).unwrap();
+            assert_eq!(back, kept, "{name}");
+        }
+    }
+
+    /// `null` and `auto` are a change (back to System), a field left out is
+    /// none; what is sent on says `null`; and the schema names every word.
+    #[test]
+    fn a_locale_patch_tells_system_from_left_out() {
+        for system in [json!(null), json!("auto")] {
+            let patch: MemberSetUiPrefs = serde_json::from_value(json!({ "locale": system })).unwrap();
+            assert_eq!(patch.locale, Some(None));
+            assert!(!patch.is_empty());
+            assert_eq!(serde_json::to_value(&patch).unwrap(), json!({ "locale": null }));
+        }
+        assert!(serde_json::from_value::<MemberSetUiPrefs>(json!({})).unwrap().is_empty());
+        assert!(!MemberUiPrefs { locale: Some(UiLocale::En), ..Default::default() }.is_empty(), "English chosen is a choice: it is not System");
+        assert_eq!(serde_json::to_value([UiLocale::En, UiLocale::ZhCn, UiLocale::ZhTw]).unwrap(), json!(["en", "zh-CN", "zh-TW"]));
+        let schema = serde_json::to_string(&schemars::schema_for!(MemberSetUiPrefs)).unwrap();
+        for word in ["\"auto\"", "\"en\"", "\"zh-CN\"", "\"zh-TW\""] {
+            assert!(schema.contains(word), "{word}");
+        }
     }
 
     /// Every word of a font is one the app knows by the same name, the

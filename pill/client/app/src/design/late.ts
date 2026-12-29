@@ -6,6 +6,8 @@
 import "./memory.css";
 import "./accounts.css";
 import "./places2.css";
+import "./r5a-settings.css";
+import "./r5a-assistant.css";
 import "./r5b-accounts-usage.css";
 import "./oauth-capture.css";
 import "./asks-fixes.css";
@@ -14,6 +16,7 @@ import "./asks-blocks.css";
 import "./roles.css";
 import "./roles-ux.css";
 import "./stepper.css";
+import "./entity-card.css";
 import "./vault.css";
 import "./vault-password.css";
 import "./card-share.css";

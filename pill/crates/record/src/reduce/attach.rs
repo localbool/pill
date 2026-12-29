@@ -21,6 +21,7 @@ const WORK_READS: &[&str] = &["record_rows"];
 const PAGE_READS: &[&str] = &["page_read"];
 const WIKI_READS: &[&str] = &["wiki_read", "wiki_index"];
 const BOARD_READS: &[&str] = &["board_read"];
+const VIEW_READS: &[&str] = &["sidebar_page_read", "sidebar_page_diagnostics"];
 
 /// The most characters of a notice's words after its title a reference
 /// tells: the rest is `record_rows`' (`collection: notices`, by its id).
@@ -139,10 +140,25 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             None => Ok(true),
         }
     };
+    // The project of a hidden check-in the hub has swept, whose asks, pages
+    // and notices outlive it: only where the receiver, and a sending thread
+    // too, may each read what it left, by its own reach
+    // (`swept::sees_swept_hidden_worker`), so none names to another what it
+    // does not see itself. Never asked for a thread or a task named.
+    let swept = |thread: &ThreadId| -> R<Option<ProjectId>> {
+        let Some(project) = super::swept::sees_swept_hidden_worker(ctx.conn, to_id, &receiver, thread)? else { return Ok(None) };
+        if let Some(from) = sender_thread {
+            let Some(reach) = &sender else { return Ok(None) };
+            if super::swept::sees_swept_hidden_worker(ctx.conn, Some(from), reach, thread)?.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(project))
+    };
     // What a thread, a task or a project owns (a page, an ask, a task) is
     // seen only when everything that owns it is: the thread, which must
     // still be there (one removed leaves what it owned to the member
-    // alone), the task with whatever owns it, and the project. With none
+    // alone, but for a hidden check-in the hub has swept), the task with whatever owns it, and the project. With none
     // of them it is the workspace's own. As `page.read` and
     // `entities.resolve` judge it, so nothing crosses a sealed compartment
     // by naming an owner on the open side, and nothing of a conversation
@@ -151,6 +167,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
         if let Some(thread) = thread {
             match ctx.get::<Thread>(thread.as_str())? {
                 Some(owner) if thread_seen(&owner)? => {}
+                None if swept(thread)?.is_some() => {}
                 _ => return Ok(false),
             }
         }
@@ -188,6 +205,13 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             return Ok(seen(&super::reach::of_work(ctx, None)?));
         }
         Ok(true)
+    };
+    // Its project, where the thread that owns a row is a swept check-in.
+    let of_swept = |thread: Option<&ThreadId>| -> R<Option<ProjectId>> {
+        match thread {
+            Some(thread) => swept(thread),
+            None => Ok(None),
+        }
     };
     match kind {
         RefKind::Thread => {
@@ -285,11 +309,15 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             let Ok(ask) = AskId::parse(id) else { return not_found(RowKind::Ask, id) };
             let Some(row) = ctx.get::<Ask>(ask.as_str())? else { return not_found(RowKind::Ask, id) };
             // An ask is seen only as both the thread that raised it (still
-            // there) and its task are; with neither, as the workspace's own.
+            // there, or a swept check-in) and its task are; with neither, as
+            // the workspace's own.
             if !owned_seen(row.thread.as_ref(), row.item.as_ref(), None)? {
                 return not_found(RowKind::Ask, id);
             }
-            let project = project_of_owner(ctx, row.thread.as_ref(), row.item.as_ref())?;
+            let project = match of_swept(row.thread.as_ref())? {
+                Some(project) => Some(project),
+                None => project_of_owner(ctx, row.thread.as_ref(), row.item.as_ref())?,
+            };
             Ok(Resolved {
                 kind: "ask".into(),
                 id: row.id.to_string(),
@@ -304,14 +332,18 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
         RefKind::Page => {
             let Ok(page) = PageId::parse(id) else { return not_found(RowKind::Page, id) };
             let Some(row) = ctx.get::<Page>(page.as_str())? else { return not_found(RowKind::Page, id) };
-            // Seen as its thread (still there) and its project both are,
+            // Seen as its thread (still there, or a swept check-in) and its
+            // project both are,
             // as `page.read` keeps it; a page of neither is the workspace's.
             if !owned_seen(row.thread.as_ref(), None, row.project.as_ref())? {
                 return not_found(RowKind::Page, id);
             }
             let project = match &row.project {
                 Some(p) => Some(p.clone()),
-                None => project_of_owner(ctx, row.thread.as_ref(), None)?,
+                None => match of_swept(row.thread.as_ref())? {
+                    Some(project) => Some(project),
+                    None => project_of_owner(ctx, row.thread.as_ref(), None)?,
+                },
             };
             Ok(Resolved {
                 kind: "page".into(),
@@ -431,7 +463,9 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             }
             // Nor told of a conversation the assistant holds, as
             // `record.rows` keeps it: by the thread it is about, and by the
-            // one that posted it when it is about nothing.
+            // one that posted it when it is about nothing. A swept check-in
+            // holds nothing back, but is never the thread it names: that is
+            // one still there.
             let poster = match &row.from {
                 Actor::Thread { thread } => Some(thread),
                 _ => None,
@@ -444,7 +478,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             };
             let held_by = row.thread.as_ref().or(if row.project.is_none() { poster } else { None });
             if let Some(thread) = held_by {
-                if !told(thread)? {
+                if !told(thread)? && swept(thread)?.is_none() {
                     return not_found(RowKind::Notice, id);
                 }
             }
@@ -462,7 +496,10 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
             };
             let project = match &row.project {
                 Some(p) => Some(p.clone()),
-                None => project_of_owner(ctx, filed_by, None)?,
+                None => match of_swept(poster.or(row.thread.as_ref()))? {
+                    Some(project) => Some(project),
+                    None => project_of_owner(ctx, filed_by, None)?,
+                },
             };
             let (title, rest) = pill_proto::plain_markdown::notice_parts(&row.text);
             Ok(Resolved {
@@ -474,6 +511,49 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 read_with: reads(WORK_READS),
                 inline: false,
                 notice: Some(NoticeSaid { state: if row.past { "dismissed" } else { "active" }.into(), thread: about, preview: cut_short(&rest, NOTICE_PREVIEW_MOST), links: row.links.clone() }),
+            })
+        }
+        RefKind::View => {
+            let Ok(page) = SidebarPageId::parse(id) else { return not_found(RowKind::SidebarPage, id) };
+            let Some(row) = ctx.get::<SidebarPage>(page.as_str())? else { return not_found(RowKind::SidebarPage, id) };
+            // Across no sealed wall, either way: its project's, or (one on
+            // Home's sidebar) the workspace's own.
+            if !seen(&super::reach::of_work(ctx, row.project.as_ref())?) {
+                return not_found(RowKind::SidebarPage, id);
+            }
+            // Nor told to a contact's conversation, nor a pin's name to who
+            // may not see what it pins (`sidebar_page::named_to`): the
+            // receiver, and a sending thread.
+            let told = match to {
+                Receiver::Thread(to) => crate::sidebar_page::named_to(ctx.conn, to, &row)?,
+                Receiver::Work(project) => crate::sidebar_page::named_to_work(ctx.conn, project, &row)?,
+            };
+            if !told {
+                return not_found(RowKind::SidebarPage, id);
+            }
+            if let Some(from) = sender_thread {
+                let Some(from) = ctx.get::<Thread>(from.as_str())? else { return not_found(RowKind::SidebarPage, id) };
+                if !crate::sidebar_page::named_to(ctx.conn, &from, &row)? {
+                    return not_found(RowKind::SidebarPage, id);
+                }
+            }
+            // A thread reads the Views of its own project and Home alone: of
+            // another project's it is told what it is, never to read it with
+            // a tool that would refuse it.
+            let readable = match to {
+                Receiver::Thread(to) => crate::sidebar_page::read_by(ctx.conn, &to.id, &row)?,
+                // Work outside projects reads every open project's.
+                Receiver::Work(project) => row.project.is_none() || project.is_none() || row.project.as_ref() == project,
+            };
+            Ok(Resolved {
+                kind: "view".into(),
+                id: row.id.to_string(),
+                title: row.shown_title().to_owned(),
+                project_name: project_name(ctx, row.project.as_ref())?,
+                project: row.project.clone(),
+                read_with: if readable { reads(VIEW_READS) } else { Vec::new() },
+                inline: false,
+                notice: None,
             })
         }
     }

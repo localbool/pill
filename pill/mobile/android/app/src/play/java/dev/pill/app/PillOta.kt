@@ -37,7 +37,8 @@ internal object PillOta : OtaBridge {
             File(context.filesDir, "pill-ota"),
             OtaHttpFetcher("pill-mobile/${BuildConfig.VERSION_NAME}"),
         )
-        manager.onChange = { PillNativePlugin.onOtaChanged(it.writeTo(JSObject())) }
+        // Told from whichever thread changed it, and the web view is the main thread's.
+        manager.onChange = { state -> main.post { PillNativePlugin.onOtaChanged(state.writeTo(JSObject())) } }
         manager.onRollback = { folder -> main.post { load(folder) } }
         return manager
     }

@@ -22,8 +22,9 @@ registerHooks({
     if (name.startsWith("@pill/sync/")) return next(pathToFileURL(resolve(APP, `../sync/src/${name.slice(11)}.ts`)).href, at);
     if (at.parentURL.includes("/sync/src/")) return next(name.replace(/^(\..*)\.js$/, "$1.ts"), at);
     if (name === "solid-js") return next(browserSolid(), at);
-    if (name === "./platform") return { url: PLATFORM, format: "module", shortCircuit: true };
-    return next(/^\.\.?\/[\w./-]*[\w-]$/.test(name) && !/\.\w+$/.test(name) ? `${name}.ts` : name, at);
+    // The catalogs have a namespace of that name, which is only words.
+    if (name === "./platform" && !at.parentURL.includes("/i18n/catalogs/")) return { url: PLATFORM, format: "module", shortCircuit: true };
+    return next(/^\.\.?\/[\w./-]*[\w-]$/.test(name) && !/\.(?:[cm]?[jt]sx?|json|css|svg)$/.test(name) ? `${name}.ts` : name, at);
   },
 });
 

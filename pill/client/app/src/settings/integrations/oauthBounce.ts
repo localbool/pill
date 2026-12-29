@@ -4,6 +4,7 @@
 // nobody else; the one whose sign-in it is finishes it on the hub, which checks it as it does a pasted address.
 
 import { hasFeature } from "../../features";
+import { hubConnectsRedirects } from "../../sync";
 import { directOrigin } from "../../files/stream";
 import { detectPlatform } from "../../platform/index";
 import type { PlatformGlobals } from "../../platform/index";
@@ -28,6 +29,21 @@ export function bounceCallbackOrigin(g: BounceGlobals = globalThis as unknown as
   if (!hasFeature("oauth_loopback_capture") || directOrigin()) return undefined;
   if (detectPlatform(g) !== "web" || g.navigator?.standalone === true) return undefined;
   return g.location?.protocol === "https:" ? g.location.origin : undefined;
+}
+
+/** Where the app's own static page is: the one origin a client the member made is sent back to (`remote_mcp_oauth::APP_ORIGIN`). */
+export const APP_ORIGIN = "https://app.pill.link";
+
+/**
+ * The origin whose static page a client the member made, or a program's own sign-in, may come back to: `APP_ORIGIN`,
+ * while the hub offers it and this screen can have the return. The page tells its own origin's tabs alone, so that is a
+ * browser's tab there, or a phone's app that takes the page's link itself (`linked`, `PlatformBridge.oauthLink`). Any
+ * other screen (a tab at https://hub.tail, the desktop app) comes back to loopback, which this device catches.
+ */
+export function connectedBounceOrigin(linked: boolean, g: BounceGlobals = globalThis as unknown as BounceGlobals): string | undefined {
+  if (!hasFeature("oauth_loopback_capture") || !hubConnectsRedirects()) return undefined;
+  if (detectPlatform(g) !== "web") return linked ? APP_ORIGIN : undefined;
+  return g.location?.origin === APP_ORIGIN && g.navigator?.standalone !== true ? APP_ORIGIN : undefined;
 }
 
 /** The `state` an address names, by which a tab knows its own sign-in's return. */

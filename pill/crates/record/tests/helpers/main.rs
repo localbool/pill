@@ -13,6 +13,7 @@ mod agent_thread_lifecycle;
 mod helper_wait;
 mod helpers;
 mod peer;
+mod peer_queue;
 mod sent_attached_marker;
 mod sent_with;
 mod subagent_model_choice;

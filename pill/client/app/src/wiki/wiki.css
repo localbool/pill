@@ -28,25 +28,22 @@
 
 /* ---- the bar (slice Wiki 4): it stands on the body's edges. Its first part is as wide as the list's rows ("Wiki",
    Hive Review, the "New doc" icon button ending where the rows end); the page's part starts on the reading column's
-   first letter and ends on its last (--wk-edge each side, the lab's more/wiki.css:28-47) ---- */
+   first letter and ends on its last (--wk-edge each side, the lab's more/wiki.css:28-47). Its name is the one part that
+   gives way: hidden (`data-off`) while the pane's own heading is on screen, its room kept, so no action moves ---- */
 .wk .wk-bar{display:grid;grid-template-columns:var(--wk-nav) minmax(0,1fr);align-items:center;min-width:0;min-height:56px;padding:0}
 .wk .wk-barl{display:flex;align-items:center;gap:8px;min-width:0;padding-block:8px;padding-inline:16px 8px}
-.wk .wk-barl h1{min-width:0;overflow:hidden;font:var(--t-title);letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap}
-/* A contact's wiki: "← You", "← Mara Lind", the way back to the contact's page, before "Wiki"; a long name is cut */
-.wk .wk-cback{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;height:var(--u-tap);margin-inline-start:-8px;padding:0 10px 0 6px;border-radius:999px;color:var(--text-2);font:var(--t-name);text-decoration:none}
-.wk .wk-cback:hover{background:var(--wk-hover);color:var(--text)}
-.wk .wk-cbn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wk .wk-cback.wk-ib{display:inline-grid;place-items:center;width:var(--u-tap);max-width:none;margin-inline-start:0;padding:0}
-/* A desktop's or an iPad's Back on a wiki doc (the sidebar folded away): its arrow's ink on the
-   bar's edge, as the contact's way back sits (#31374). */
-.wk:not(.wk-ph) .wk-barl>.wk-back:first-child{margin-inline-start:-8px}
-/* the name takes what the bar's first part leaves, never a fixed share of it: "Wiki" beside it stays whole (tablet:
-   "Jordan Lee", not "Jorda…"). The desktop/tablet bar's own "Wiki" only: never the phone's pushed name or the narrow
-   bar's hidden title */
-.wk .wk-barl>.wk-cback+h1:not(.wk-pushn):not(.sr){flex:none}
+.wk .wk-barl h1{flex:none;font:var(--t-title);letter-spacing:-.01em;white-space:nowrap}
+/* The trail (kit/Crumbs.tsx): over "Wiki" while no doc is open, a row of its own, so the name is always whole; else over
+   the doc's own title, on the reading column. */
+.wk .wk-bar[data-trail=stacked]{align-items:end}
+.wk .wk-bar[data-trail=stacked]>.wk-barl{flex-wrap:wrap;row-gap:0}
+.wk .wk-bar[data-trail=stacked]>.wk-barl>.u-cr{flex:1 0 100%}
+@media (pointer:coarse){.wk .wk-bar[data-trail=stacked]>.wk-barl{padding-block-start:0}}
+.wk .wk-barl>.u-cr[data-shape=inline]{margin-inline-end:-8px}
+.wk .wk-read>.u-cr{margin-block-end:2px}
 .wk .wk-bp{display:flex;align-items:center;gap:8px;min-width:0;padding:8px var(--wk-edge)}
-.wk .wk-bn{flex:0 1 auto;min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
-.wk .wk-bc{flex:0 1 auto;min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-bn{flex:1 1 0;min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap;transition:opacity var(--u-fast) linear,transform var(--u-move) var(--u-ease)}
+.wk .wk-bn[data-off]{visibility:hidden;opacity:0;transform:translateY(4px);transition:opacity var(--u-fast) linear,transform var(--u-fast) var(--u-ease-out),visibility 0s var(--u-fast)}
 /* Hive Review: the grey pill at the end of the list's part; a loop before its words while a schedule is on */
 .wk .wk-hive .wk-loop{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
@@ -172,16 +169,6 @@
   }
 }
 
-/* ---- the trail (UNIFIED_SPEC 7.9, "Trail"): a link a sub-wiki from the top down, a 16px chevron between them, small
-   and quiet, each part 24px high; it wraps where it must, and a part alone wider than the column is cut ---- */
-.wk .wk-trail ol{display:flex;flex-wrap:wrap;align-items:center;gap:0;min-width:0;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
-.wk .wk-tp{display:inline-flex;align-items:center;min-width:0;max-width:100%}
-.wk .wk-tc{flex:none;width:14px;height:14px;margin-inline:1px;stroke-width:var(--ic-w-s,2.25)}
-.wk .wk-tl{display:inline-flex;align-items:center;min-width:0;max-width:100%;height:24px;padding:0 2px;border:0;border-radius:4px;background:none;color:var(--u-text-2);font:var(--u-t-small);text-decoration:none;cursor:pointer}
-.wk .wk-tt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wk a.wk-tl:hover,.wk .wk-tf:hover{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
-.wk .wk-tl:focus-visible{outline:2px solid var(--text);outline-offset:1px}
-
 /* ---- the page ---- */
 /* The pane keeps the gutter; the column centres itself in what is left (`margin-inline:auto`), so a scrollbar the
    pane draws is never taken from the column's 760px, and the column fills the pane when that is narrower */
@@ -197,6 +184,10 @@
    the column does not move when it comes or goes (slice Wiki 5; the lab's more/wiki.css:107-123) */
 .wk .wk-read{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(100%,var(--u-read-col))) minmax(0,1fr);align-items:start;min-width:0}
 .wk .wk-read>:not(.wk-toc){grid-column:2}
+/* wide: the column starts where the bar's name does. The bar reckons its edge from the whole pane (--wk-edge), so a
+   scrollbar the pane draws comes off the end margin alone: centred in what the scrollbar leaves, the words stood 5px
+   short of the name over them, and moved as a doc grew long enough to scroll. "Full" has no margins to share out */
+html:not([data-u-width="full"]) .wk:not(.wk-ph):not(.wk-narrow)>.wk-app>.wk-pane>.wk-read{grid-template-columns:calc(var(--wk-edge) - var(--u-gutter)) minmax(0,min(100%,var(--u-read-col))) minmax(0,1fr)}
 .wk .wk-toc{display:none}
 @container wiki (min-width:1520px){
   .wk .wk-toc{display:grid;grid-column:3;align-content:start;gap:4px;position:sticky;top:0;width:200px;margin-inline-start:32px;padding-top:4px}
@@ -210,12 +201,22 @@
 /* the reading column, and the editor in the same one, so Read and Edit never move sideways */
 .wk .wk-doc,.wk .wk-ed{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;width:100%;max-width:var(--u-read-col);min-width:0;margin-inline:auto}
 .wk .wk-dh{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding-top:4px}
+/* 24px from the header to what follows (the doc's 16 and these 8): more than between two paragraphs, so its last line
+   never reads as the body's first. The phone's header is the summary alone */
+.wk:not(.wk-ph) .wk-doc>.wk-dh{margin-bottom:8px}
 .wk .wk-dh h2{font:var(--t-title);letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
 /* a page's own title: the page size, balanced; its summary 8px under it in the reading size */
 .wk .wk-doc>.wk-dh h2{font:var(--u-t-page);letter-spacing:-.01em}
 .wk .wk-dh h2:focus,.wkm .wkm-st:focus{outline:none}
 .wk .wk-dh h2:focus-visible,.wkm .wkm-st:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
 .wk .wk-sum{color:var(--u-text-2);font:var(--u-t-read);text-wrap:pretty}
+/* under the summary, one quiet line: a doc's "Updated 12 d ago" and who by, or what a sub-wiki holds. The time never
+   gives way; the name is cut with an ellipsis (whole under the pointer). The dot is the time's, not the name's, so a
+   right-to-left name never moves it */
+.wk .wk-dm{display:flex;align-items:baseline;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-dma{flex:none;white-space:nowrap}
+.wk .wk-dma:not(:last-child)::after{content:"\00B7";margin-inline:6px}
+.wk .wk-dmw{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The overview's own state, under the sub-wiki's header (Review 2, M-b): its note a quiet line in the second colour,
    its history or About under it at the column's edge, apart from the pages below by the section's space. */
 .wk .wk-ovst{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0 0 8px}
@@ -252,6 +253,8 @@
    link in a callout's title) still outrank it */
 .wk .wk-md a.wk-lnk:where(:not(.ech)),.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)){color:var(--u-text);text-decoration:underline 1px;text-decoration-color:var(--u-text-2);text-underline-offset:3px}
 .wk .wk-md a.wk-lnk:where(:not(.ech)):hover,.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)):hover{text-decoration-color:var(--u-text)}
+/* A link the hub offers no reference by (inline-composer.css): words here too, as strong as the rule above and after it */
+.wk .wk-md.pz-w [data-ref-off]{color:inherit;text-decoration:none}
 .wk .wk-md a.wk-lnk[data-missing]{color:var(--text-2);text-decoration-style:dashed;text-decoration-color:var(--text-2)}
 .wk .wk-md a.wk-lnk[data-missing]::after{content:"+";display:inline-block;margin-left:2px;font:var(--t-name);color:var(--text-2)}
 .wk .wk-md a.wk-lnk[data-missing]:hover{color:var(--text)}
@@ -584,12 +587,8 @@
 .wk .wk-empty .wk-acts{justify-content:center}
 
 /* ---- the pane's own breakpoints (slices Wiki 4 and 5; the lab's more/wiki.css:124-156) ----
-   under 840px of the Wiki's pane the "Changed" line leaves the bar; under 720px the list, tree and all, goes behind a
-   "Docs" icon button (`.wk-narrow`, the same width measured), so the page has the whole pane and the bar's first part
-   is that button alone */
-@container wiki (max-width:839.98px){
-  .wk .wk-bc{display:none}
-}
+   under 720px of the Wiki's pane the list, tree and all, goes behind a "Docs" icon button (`.wk-narrow`, the same width
+   measured), so the page has the whole pane and the bar's first part is that button alone */
 @container wiki (max-width:719.98px){
   .wk>*{--wk-nav:0px}
   .wk>.wk-bar{grid-template-columns:auto minmax(0,1fr)}
@@ -597,6 +596,10 @@
   .wk>.wk-bar>.wk-barl{padding-inline:8px 0}
 }
 .wk.wk-narrow>*{--wk-nav:0px}
+/* What stands above the wiki, before "Docs": half the bar at most, on the page's edge, and a gap before the button. */
+.wk.wk-narrow>.wk-bar[data-trail]{grid-template-columns:fit-content(50%) minmax(0,1fr)}
+.wk.wk-narrow>.wk-bar[data-trail]>.wk-barl{padding-inline-start:16px}
+.wk.wk-narrow>.wk-bar[data-trail]>.wk-barl>.u-cr{max-width:none;margin-inline-end:0}
 /* "Docs": the list in the kit's sheet, Hive Review at its foot */
 .wk-pagesheet .wk-insheet{display:block;min-width:0;font:var(--t-ui);color:var(--text)}
 /* clip, not hidden: hidden would make the list a scroll container and the sticky search would stick to it, not to the
@@ -612,18 +615,18 @@
 /* ---- a phone (slice Wiki 6; rulings 9 and 51): the bar is the screen's one name ---- */
 .wk.wk-ph{--wk-nav:0px}
 .wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding-block:4px;padding-inline:var(--u-gutter) 0}
-/* a root's name starts on the page's edge in the title voice; a pushed screen's sits between Back and its tools in
+/* a root's name starts on the page's edge in the title voice; a pushed screen's follows its trail in
    the bar's voice, cut with an ellipsis */
 .wk.wk-ph .wk-rootn{min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap}
-/* Back as every other pushed screen's (unified.css, `.u-bar-back`): a 44px box from the screen's edge, its chevron's ink on
-   the 16px edge in the bar's own colour and size */
-.wk.wk-ph .wk-bar:has(.wk-back){padding-inline-start:0}
-.wk.wk-ph .wk-bar>.wk-back{box-sizing:border-box;place-items:center start;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3);color:var(--text)}
-/* its tools' glyphs that size too, the last one's box ending on the screen's edge (`.u-bar-tools`): a plus's ink on the
+/* its tools' glyphs are every bar's size, the last one's box ending on the screen's edge (`.u-bar-tools`): a plus's ink on the
    16px one, over the search field's end. With no tool a long name keeps the gutter itself */
 .wk.wk-ph .wk-bar .wk-ib .ic{width:var(--u-ic);height:var(--u-ic)}
 .wk.wk-ph .wk-bar>.wk-pushn:has(+.wk-grow:last-child){padding-inline-end:var(--u-gutter)}
 .wk.wk-ph .wk-pushn{flex:1 1 auto;min-width:0;overflow:hidden;font:var(--u-t-bar);text-overflow:ellipsis;white-space:nowrap}
+/* As in a kit page's bar (unified.css): the name stands where the last crumb's own box ends, and the parent has what a short
+   name leaves, giving way before it. */
+.wk.wk-ph .wk-bar>.u-cr[data-shape=inline]{margin-inline-end:-4px}
+.wk.wk-ph .wk-bar>.u-cr[data-shape=inline]:not([data-firm]){flex-shrink:1000;max-width:none}
 .wk.wk-ph .wk-pushn:focus{outline:none}
 .wk.wk-ph .wk-pushn:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
 .wk.wk-ph .wk-pushn+.wk-grow{display:none}
@@ -673,8 +676,11 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
 .wk .wk-about h3{font:var(--u-t-head)}
 .wk .wk-about dl{display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin:0}
 .wk .wk-about dl>div{display:flex;justify-content:space-between;gap:16px;min-height:44px;align-items:center;border-bottom:1px solid var(--u-rule)}
-.wk .wk-about dt{color:var(--u-text-2);font:var(--u-t-ui)}
+.wk .wk-about dt{flex:none;color:var(--u-text-2);font:var(--u-t-ui)}
 .wk .wk-about dd{min-width:0;margin:0;overflow:hidden;font:var(--u-t-ui);text-align:end;text-overflow:ellipsis;white-space:nowrap}
+/* who wrote it is said whole, on as many lines as it takes: a finger has no pointer to read a cut name under */
+.wk .wk-about .wk-abr{padding-block:12px}
+.wk .wk-about dd.wk-abw{white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
 
 /* ---- "Move to" (UNIFIED_SPEC 7.9, "Moving a page"): the kit's sheet; the page's title, one radio group named
    "Place", "New sub-wiki", "Name in the address", the picker's one line right over Move ---- */
@@ -787,18 +793,8 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
    the same as the parts' own sizes (`.wk .wk-tb`, `.wk .wk-sg`), so written before them they lost, and an iPad's finger
    met the editor's Insert buttons at 32 and Write and Preview at 28. */
 @media (pointer:coarse){
-  /* a trail part keeps its 24px line and gains a press area of the tap height (Review 1 P2-1), and the tap's width too
-     on a short name ("Ops", the folded "…"): the part at least the tap less the 16px chevron, its press area reaching
-     half a chevron each way, so two parts' areas meet over the chevron and never cross. A wrapped trail's lines sit a
-     tap apart, so one line's press areas never reach into the next's. A part stands over the chevron after it (a mask,
-     its own layer, painted later), so its reach over that chevron is its own. */
-  .wk .wk-trail ol{row-gap:calc(var(--u-tap) - 24px)}
-  .wk .wk-tl{position:relative;z-index:1;min-width:calc(var(--u-tap) - 16px)}
-  .wk .wk-tf{justify-content:center}
-  .wk .wk-tl::before{content:"";position:absolute;inset:calc((24px - var(--u-tap)) / 2) -8px}
-  /* the first part has no chevron before it, and the column's edge clips past it: its own box takes those 8 */
-  .wk .wk-tp:first-child>.wk-tl{min-width:calc(var(--u-tap) - 8px)}
-  .wk .wk-tp:first-child>.wk-tl::before{left:0}
+  /* "Docs", first in a narrow bar: its icon's ink on the words' edge under it, as a trail's is where a trail is first */
+  .wk .wk-barl>.sr:first-child+.wk-pages{margin-inline-start:-8px}
   .wk :is(.wk-blh,.wk-cp){min-height:44px}
   .wk .wk-cp{min-width:44px;justify-content:center}
   .wk .wk-blr{min-height:44px;padding-block:10px}

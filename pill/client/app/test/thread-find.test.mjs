@@ -474,7 +474,7 @@ describe("Find in the thread's More menu (IMG_0658: the key ran into the word, a
     const at = src.indexOf('<MenuItem class="mi" value="find">');
     assert.ok(at > 0, "Find's row in More");
     const row = src.slice(at, src.indexOf("</MenuItem>", at));
-    assert.match(row, /<span>Find<\/span>/);
+    assert.match(row, /<span>\{t\("thread\.menu\.find"\)\}<\/span>/);
     assert.match(row, /<Show when=\{!mobile\(\)\}>\s*<span class="mt num">\{findKeyLabel\(\)\}<\/span>\s*<\/Show>/);
     assert.doesNotMatch(row, /coarse\(\)|finger\(\)/);
     assert.match(src, /const mobile = \(\) => isMobileViewport\(\{ phone: phone\(\), coarse: finger\(\), screenW: screenAt\(\)\.w, screenH: screenAt\(\)\.h \}\)/);
@@ -587,7 +587,7 @@ describe("the wiring, read from source", () => {
   });
   test("a window jumped to never follows its foot", () => {
     const thread = code(read("thread/Thread.tsx"));
-    assert.match(code(read("thread/follow.ts")), /const follows = \(\) => stuck && !pressed && !goingUp\(\) && !detached\(\) && !held\(\);/);
+    assert.match(code(read("thread/follow.ts")), /const follows = \(\) => stuck && !pressed && !goingUp\(\) && !detached\(\) && !held\(\) && !gliding;/);
     assert.match(thread, /detached: \(\) => !!\(untrack\(window\) as Window \| undefined\)\?\.detached,/);
     assert.match(thread, /away=\{away\(\) && !detached\(\)\}/);
   });

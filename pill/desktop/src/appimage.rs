@@ -49,8 +49,9 @@ use pill_release::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
 
+use crate::i18n::{self, DesktopLocale, T};
 use crate::notify::MAIN;
-use crate::update::{self, Held, UpdaterService, BUSY};
+use crate::update::{self, Held, ThisProcess, UpdaterService, BUSY};
 
 /// The menu entry's name: the bundle's identifier (`tauri.conf.json`).
 const ENTRY: &str = "dev.pill.app.desktop";
@@ -316,6 +317,17 @@ fn quoted(path: &str) -> String {
     format!("\"{}\"", escaped(&argument))
 }
 
+/// What the menu says of Pill. The desktop picks the line in its own
+/// language, so the Chinese ones are there only when the person has Pill in
+/// Chinese.
+fn comments(locale: DesktopLocale) -> String {
+    let english = format!("Comment={}\n", T::AppComment.of(DesktopLocale::En));
+    if locale == DesktopLocale::En {
+        return english;
+    }
+    format!("{english}Comment[zh_CN]={}\nComment[zh_TW]={}\n", T::AppComment.of(DesktopLocale::ZhCn), T::AppComment.of(DesktopLocale::ZhTw))
+}
+
 /// The menu entry of `version` at `places`, saying none where it is not
 /// known. A path with a line's end or another control character in it can be
 /// in none.
@@ -326,8 +338,9 @@ fn entry_text(places: &Places, version: Option<&str>) -> Result<String, Failure>
         return Err(Failure::new(Code::Other, "the home folder's name cannot be written in a menu entry"));
     };
     let version = version.map(|version| format!("{VERSION_KEY}={version}\n")).unwrap_or_default();
+    let comment = comments(i18n::current());
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Pill\nComment=Self-hosted AI workspace\nExec={} %U\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=pill-desktop\n{version}",
+        "[Desktop Entry]\nType=Application\nName=Pill\n{comment}Exec={} %U\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=pill-desktop\n{version}",
         quoted(&program),
         escaped(&icon)
     ))
@@ -614,9 +627,12 @@ impl Pending {
         running == self.original_path && running.symlink_metadata().is_ok_and(|meta| (meta.len(), meta.mtime(), meta.mtime_nsec()) == (self.size, self.mtime_sec, self.mtime_nsec))
     }
 
-    /// Whether `meta` is the very file that was copied, unchanged.
+    /// Whether `meta` is the very file that was copied, unchanged. Its disk's
+    /// number is left out, as in [`Identity`]: after a reboot it may be another
+    /// one. What is asked of a file to delete besides is where it is and its
+    /// SHA-256 ([`AppImageService::unlink_original`]).
     fn is_same(&self, meta: &std::fs::Metadata) -> bool {
-        meta.file_type().is_file() && (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.uid()) == (self.dev, self.ino, self.size, self.mtime_sec, self.mtime_nsec, self.uid)
+        meta.file_type().is_file() && (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.uid()) == (self.ino, self.size, self.mtime_sec, self.mtime_nsec, self.uid)
     }
 }
 
@@ -890,6 +906,8 @@ impl AppImageService {
         inner.prompt = read_json(&service.dir.join(PROMPT_FILE)).unwrap_or_default();
         if failed.exists() {
             let _ = std::fs::remove_file(&failed);
+            // The helper took the copy back, and could not say so where the versions are kept.
+            service.forget_gone();
             let failure = Failure::new(Code::StartFailed, "Pill did not open from the copy; the one it was copied from is back");
             service.log(&failure.said);
             inner.work = Work::Failed(failure);
@@ -927,16 +945,41 @@ impl AppImageService {
         }
         let Ok(meta) = self.places.canonical.metadata() else { return };
         let file = Identity::of(&meta);
-        let path = self.dir.join(INSTALLED_FILE);
-        let mut known: Vec<Known> = read_json(&path).unwrap_or_default();
+        let mut known: Vec<Known> = read_json(&self.dir.join(INSTALLED_FILE)).unwrap_or_default();
         known.retain(|known| known.file != file);
         known.insert(0, Known { version: self.current.clone(), file });
         known.truncate(KNOWN_MOST);
+        self.keep_known(&known);
+    }
+
+    /// Drops the versions of files that are gone, once an add was taken back:
+    /// each try is another file, and enough of them would push out the version
+    /// of the copy that stays. Kept are the one there and those it may be put
+    /// back to; where one cannot be asked about, all of them.
+    fn forget_gone(&self) {
+        let Some(mut known) = read_json::<Vec<Known>>(&self.dir.join(INSTALLED_FILE)) else { return };
+        let canonical = &self.places.canonical;
+        let mut there = Vec::new();
+        for path in [canonical, &self.places.previous(), &update::old_of(canonical)] {
+            match path.metadata() {
+                Ok(meta) => there.push(Identity::of(&meta)),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(_) => return,
+            }
+        }
+        let all = known.len();
+        known.retain(|known| there.contains(&known.file));
+        if known.len() != all {
+            self.keep_known(&known);
+        }
+    }
+
+    fn keep_known(&self, known: &[Known]) {
         let kept = crate::files_native::ensure_private_dir(&self.dir)
-            .and_then(|()| serde_json::to_vec(&known).map_err(|err| err.to_string()))
-            .and_then(|said| update::keep_private(&path, &said).map_err(|err| err.to_string()));
+            .and_then(|()| serde_json::to_vec(known).map_err(|err| err.to_string()))
+            .and_then(|said| update::keep_private(&self.dir.join(INSTALLED_FILE), &said).map_err(|err| err.to_string()));
         if let Err(err) = kept {
-            self.log(&format!("the version there was not kept: {err}"));
+            self.log(&format!("the versions there were not kept: {err}"));
         }
     }
 
@@ -1178,7 +1221,8 @@ impl AppImageService {
         };
         std::io::Seek::rewind(&mut reader).map_err(read)?;
         let again = sha256_of(&reader).map_err(read)?;
-        let same = pending.is_same(&reader.metadata().map_err(read)?) && pending.is_same(&self.source()?);
+        let read_from = reader.metadata().map_err(read)?;
+        let same = read_from.dev() == pending.dev && pending.is_same(&read_from) && pending.is_same(&self.source()?);
         if done != source.len() || !same || again != pending.sha256 {
             return Err(Failure::new(Code::CopyFailed, format!("{} and its copy differ", from.display())));
         }
@@ -1273,6 +1317,7 @@ impl AppImageService {
         for line in failed {
             self.log(&format!("not put back: {line}"));
         }
+        self.forget_gone();
     }
 
     /// At the start: what an add cut off in the middle left is taken back. Not
@@ -1310,10 +1355,13 @@ impl AppImageService {
     /// Has the desktop read its menu again, where it has the program for it:
     /// most see the new entry by themselves.
     fn refresh_menu(&self) {
-        let mut command = Command::new("update-desktop-database");
-        command.arg(self.places.applications()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        update::leave_mount(&mut command, &self.places.canonical, std::env::vars_os());
-        let _ = command.status();
+        self.refresh_menu_as(&ThisProcess::now());
+    }
+
+    /// [`Self::refresh_menu`], by the program the `PATH` of `this` has.
+    fn refresh_menu_as(&self, this: &ThisProcess) {
+        let Some(mut command) = crate::files_native::desktop_program("update-desktop-database", this) else { return };
+        let _ = command.arg(self.places.applications()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 
     // ------------------------------------------------------------ restart
@@ -1375,7 +1423,7 @@ impl AppImageService {
         });
         command.arg(swap_tries.to_string());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        update::leave_mount(&mut command, &self.places.canonical, std::env::vars_os());
+        update::leave_mount(&mut command, &ThisProcess::now());
         // Not ended with this one, by a Ctrl-C where Pill was started from a terminal.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command

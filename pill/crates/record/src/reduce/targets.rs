@@ -387,10 +387,10 @@ pub(crate) fn discussion_target(ctx: &Ctx, project: &Project, thread: &Thread, s
     // this discussion's to say.
     if let Some(starter) = starter {
         if super::assistant::is_contact_thread(starter) {
-            if !isolating(target) && isolated_target(ctx, starter)?.is_some() {
+            if !isolating(target) && caller_isolated(ctx, starter)? {
                 return Ok(None);
             }
-        } else if !is_vm_target(target) && in_isolated_vm(ctx, starter)? {
+        } else if !is_vm_target(target) && caller_in_vm(ctx, starter)? {
             return Ok(None);
         }
     }
@@ -658,21 +658,74 @@ pub(crate) fn placed_in_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
     Ok(placed_target(ctx, thread)?.is_some_and(|t| is_vm_target(&t)))
 }
 
-/// Whether the caller is a thread inside an Isolated VM. A calling thread
-/// the record does not have is refused as not there, never taken for one
-/// outside a VM.
+/// Whether `by` is held to an Isolated VM in where it puts work, as the
+/// thread calling: in one now ([`in_isolated_vm`]), or left in one by its last
+/// turn (`containment::left_in_vm`), whatever it was set to run on since. What
+/// may be left of that turn still calls the hub as it, and would get out of
+/// the VM by a thread or a task it starts outside one. So too a helper whose
+/// parent's harness runs it in that parent's VM, whatever machine its own row
+/// names (`containment::helps_in_vm`).
+///
+/// Of the caller alone, never of a thread it moves: one left in a VM is moved
+/// out by the member, or by a thread outside, so that its next turn is placed
+/// there and lets go of it.
+pub(crate) fn caller_in_vm(ctx: &Ctx, by: &Thread) -> R<bool> {
+    Ok(super::containment::left_in_vm(by) || in_isolated_vm(ctx, by)? || helps_in_vm(ctx, by)?)
+}
+
+/// Whether a thread `row` helps holds it in an Isolated VM, or may
+/// (`containment::helps_in_vm`), whatever its own row says.
+pub(crate) fn helps_in_vm(ctx: &Ctx, row: &Thread) -> R<bool> {
+    Ok(super::containment::helps_in_vm_by(ctx, row)? != super::containment::HelpsInVm::No)
+}
+
+/// The Isolated VM [`caller_in_vm`] says of, as the target that names it: the
+/// one its turn, or its last, is in, on its own machine or the one its row says
+/// it is (`Thread::placed_vm_host`); else that of the thread it helps; else the
+/// one it is set to run in. In step with it: in one on no machine known, it is
+/// refused, never read as outside one. One in a VM, left in one or helping in
+/// one is in that one, whatever it is set to run in since, as
+/// `integrations::runtime_of` has it.
+pub(crate) fn caller_vm_of(ctx: &Ctx, by: &Thread) -> R<Option<ExecTarget>> {
+    use super::containment::HelpsInVm;
+    let set = super::integrations::vm_host(ctx, by)?;
+    let on = if by.turn_in_vm || super::containment::left_in_vm(by) {
+        by.placed_vm_host(set)
+    } else {
+        match super::containment::helps_in_vm_by(ctx, by)? {
+            HelpsInVm::No if set.is_none() => return Ok(None),
+            HelpsInVm::No => set,
+            HelpsInVm::On(node) => Some(node),
+            HelpsInVm::Unknown => None,
+        }
+    };
+    match on {
+        Some(node) => Ok(Some(ExecTarget::Vm { node })),
+        None => not_allowed(VM_CONFINED),
+    }
+}
+
+/// Whether `by`, starting a thread, is kept isolated: where it runs
+/// ([`isolated_target`]), or held to an Isolated VM ([`caller_in_vm`]).
+pub(crate) fn caller_isolated(ctx: &Ctx, by: &Thread) -> R<bool> {
+    Ok(caller_in_vm(ctx, by)? || isolated_target(ctx, by)?.is_some())
+}
+
+/// Whether the caller is a thread held to an Isolated VM ([`caller_in_vm`]).
+/// A calling thread the record does not have is refused as not there, never
+/// taken for one outside a VM.
 pub(crate) fn actor_in_isolated_vm(ctx: &Ctx) -> R<bool> {
     Ok(actor_vm(ctx)?.is_some())
 }
 
-/// The Isolated VM the caller runs in ([`vm_of`]), when it is a thread inside one: the
-/// work it files, hands on, dispatches or moves is held to an Isolated VM
-/// ([`confine_work`], [`work_held_to_vm`]). A calling thread the record does
-/// not have is refused as not there.
+/// The Isolated VM the caller is held to ([`caller_vm_of`]), when it is a
+/// thread in one, or left in one: the work it files, hands on, dispatches or
+/// moves is held to an Isolated VM ([`confine_work`], [`work_held_to_vm`]). A
+/// calling thread the record does not have is refused as not there.
 pub(crate) fn actor_vm(ctx: &Ctx) -> R<Option<ExecTarget>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
     let by: Thread = ctx.need(thread.as_str())?;
-    vm_of(ctx, &by)
+    caller_vm_of(ctx, &by)
 }
 
 /// Whether a task's one-off `target`, moved with it into `project`, still
@@ -936,7 +989,7 @@ pub(crate) fn check_task_target(ctx: &Ctx, project: Option<&ProjectId>, target: 
             if super::assistant::is_contact_thread(&by) {
                 return not_allowed("a contact's conversation names no target for a task: it runs where the contact is set to run");
             }
-            if !is_vm_target(target) && in_isolated_vm(ctx, &by)? {
+            if !is_vm_target(target) && caller_in_vm(ctx, &by)? {
                 return not_allowed(VM_CONFINED);
             }
             if let ExecTarget::Node { node } = target {
@@ -950,23 +1003,24 @@ pub(crate) fn check_task_target(ctx: &Ctx, project: Option<&ProjectId>, target: 
     check(ctx, target, Some(&work))
 }
 
-/// A task a thread hands on to be started: the machine its target names, and
-/// each place it must run at, held to where that thread may put work, as one
-/// it names itself is (`remote::check_task_machine`,
+/// A task a thread hands on to be started by a worker in `role`: the machine
+/// its target names, and each place it must run at, held to where that thread
+/// may put work, as one it names itself is (`remote::check_task_machine`,
 /// `remote::check_task_place`).
-pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, target: Option<&ExecTarget>) -> R<()> {
+pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, role: Option<&RoleId>, target: Option<&ExecTarget>) -> R<()> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(()) };
     let Some(by) = ctx.get::<Thread>(thread.as_str())? else { return Ok(()) };
     if let Some(ExecTarget::Node { node }) = target {
         super::remote::check_task_machine(ctx, &by, node)?;
     }
-    for wait in &item.waits_on {
-        super::item::needed_place_ok(ctx, &wait.on, target)?;
+    let needed = item.waits_on.iter().filter_map(|wait| match &wait.on {
+        WaitOn::Needs { of: Needs::Place { place } } => Some(place),
+        _ => None,
+    });
+    for place in needed.chain(&item.place) {
+        super::remote::check_task_place(ctx, item, role, place, target)?;
     }
-    match &item.place {
-        Some(place) => super::remote::check_task_place(ctx, place, target),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// Where a thread a thread starts runs.
@@ -974,12 +1028,15 @@ pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, target: Option<&ExecTarget>
 /// - A contact's conversation never starts one that runs less isolated than
 ///   it does: a target it names must keep the run off the machine too, and
 ///   with none named the new thread runs where the starter does, unless its
-///   role, its own project or the workspace already isolates it.
+///   role, its own project or the workspace already isolates it. Where it
+///   does is the VM its last turn was left in, though its contact is pinned
+///   to a sandbox since.
 /// - A thread inside an Isolated VM starts threads only in an Isolated VM
 ///   ([`VM_CONFINED`]): one it names must be `vm:<node>` (checked against
 ///   the reach by the caller), and with none named the new thread runs in
 ///   the starter's VM unless its role, its project or the workspace already
-///   puts it in one.
+///   puts it in one. One its last turn left in a VM is held the same
+///   ([`caller_in_vm`]), a contact's conversation too.
 /// - Any other thread (the owner's own, on a machine or in a cloud
 ///   sandbox) starts one wherever it names that reaches the work, or, with
 ///   none named, where the new thread's role, project or the workspace says.
@@ -988,7 +1045,11 @@ pub(crate) fn task_places_ok(ctx: &Ctx, item: &Item, target: Option<&ExecTarget>
 /// cannot start there fails with the reason, never runs elsewhere instead.
 pub(crate) fn for_started(ctx: &Ctx, starter: &Thread, project: Option<&ProjectId>, role: Option<&Role>, named: Option<&ExecTarget>) -> R<Option<ExecTarget>> {
     if super::assistant::is_contact_thread(starter) {
-        let Some(theirs) = isolated_target(ctx, starter)? else {
+        let theirs = match caller_vm_of(ctx, starter)? {
+            Some(vm) => Some(vm),
+            None => isolated_target(ctx, starter)?,
+        };
+        let Some(theirs) = theirs else {
             return Ok(named.cloned());
         };
         return match named {
@@ -1004,7 +1065,7 @@ pub(crate) fn for_started(ctx: &Ctx, starter: &Thread, project: Option<&ProjectI
             },
         };
     }
-    let Some(theirs) = vm_of(ctx, starter)? else {
+    let Some(theirs) = caller_vm_of(ctx, starter)? else {
         return Ok(named.cloned());
     };
     match named {
@@ -1042,13 +1103,14 @@ pub(crate) fn thread_set_target(ctx: &mut Ctx, a: &ThreadSetTarget) -> R<Output>
     // A thread inside an Isolated VM never takes itself, or a thread under
     // it, out of one (to a machine or a cloud sandbox, or by clearing its
     // own target to one that is not a VM): that is the member's to do. Nor
-    // does a thread inside one move a thread under it out of one.
+    // does a thread inside one, or left in one by its last turn, move a thread
+    // under it out of one.
     let now = effective_target(ctx, &thread)?;
     let then = effective_with(ctx, thread.project.as_ref(), thread.role.as_ref(), a.target.as_ref(), Some(&thread))?;
     let vm_now = now.as_ref().is_some_and(is_vm_target);
     if let Actor::Thread { thread: by } = &ctx.actor {
         let by_in_vm = match ctx.get::<Thread>(by.as_str())? {
-            Some(row) => in_isolated_vm(ctx, &row)?,
+            Some(row) => caller_in_vm(ctx, &row)?,
             None => false,
         };
         if (vm_now || by_in_vm) && !then.as_ref().is_some_and(is_vm_target) {
@@ -1228,4 +1290,87 @@ pub(crate) fn thread_set_vm_network(ctx: &mut Ctx, a: &ThreadSetVmNetwork) -> R<
     ctx.put(&mut thread)?;
     ctx.emit(EventKind::ThreadVmNetworkSet, ctx::row_ref(&thread), json!({ "network": a.network }));
     Ok(Output::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RecordStore, SqliteStore};
+
+    /// A contact's conversation whose last turn was left in its machine's
+    /// Isolated VM, its contact pinned elsewhere since. What it starts naming
+    /// no target runs in that VM, though its pin is a sandbox now
+    /// ([`for_started`]); one it names must keep it off the machine still; and
+    /// it never takes a project's discussion target on a machine
+    /// ([`discussion_target`]). On its own row alone, with nothing left there,
+    /// each is as its pin has it. No conversation of a contact's opens a
+    /// discussion by a command (`run::thread_create`), so both are asked here.
+    #[test]
+    fn a_contacts_conversation_left_in_a_vm_starts_nothing_less_isolated() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut n = 0;
+        let mut send = |by: &Actor, name: &str, args: serde_json::Value| -> Option<String> {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+            match store.apply(&Envelope::new(format!("t{n}"), by.clone(), command), 1_000).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => Some(row.id),
+                _ => None,
+            }
+        };
+        let mac: NodeId = send(&member, "node.pair", json!({ "name": "MacBook Pro", "public_key": format!("sha256:{}", "01".repeat(32)) })).unwrap().parse().unwrap();
+        let report = pill_proto::vm::VmReport { available: true, ..Default::default() };
+        send(&Actor::Hub, "hub.node_vm_reported", json!({ "node": mac, "report": report }));
+        let web: ProjectId = send(&member, "project.create", json!({ "name": "Web" })).unwrap().parse().unwrap();
+        send(&member, "project.set_discussion_target", json!({ "project": web, "target": format!("node:{mac}") }));
+        let talks: ThreadId = send(&member, "thread.create", json!({ "title": "Vera" })).unwrap().parse().unwrap();
+
+        let provider: SandboxProviderId = "sbx_01JD0000000000000000000001".parse().unwrap();
+        let (vm, boxed, on) = (ExecTarget::Vm { node: mac.clone() }, ExecTarget::Sandbox { provider: provider.clone() }, ExecTarget::Node { node: mac.clone() });
+        store
+            .with_ctx(Actor::Hub, 2_000, |ctx| {
+                let project: Project = ctx.need(web.as_str())?;
+                let row: Thread = ctx.need(talks.as_str())?;
+                let tag = AssistantSession {
+                    session_context: SessionContext::MessageAssistant,
+                    contact_id: "ctc_01JD0000000000000000000001".parse().unwrap(),
+                    contact_name: "Vera".into(),
+                    contact_tier: Tier::Trusted,
+                    line: "iMessage".into(),
+                    agent: false,
+                    stored: false,
+                    reads: false,
+                };
+                let conversation = |left: bool, runs_at: RunsAt| Thread {
+                    assistant: Some(tag.clone()),
+                    runs_at: Some(runs_at),
+                    node: Some(mac.clone()),
+                    turn_placed_in_vm: left.then(|| TurnId::from_ulid(Default::default())),
+                    ..row.clone()
+                };
+                let pins = [(RunsAt::Sandbox(provider.clone()), Some(&boxed)), (RunsAt::Node(mac.clone()), None)];
+                for (pin, else_in) in pins {
+                    for left in [true, false] {
+                        let by = conversation(left, pin.clone());
+                        let theirs = if left { Some(&vm) } else { else_in };
+                        assert_eq!(for_started(ctx, &by, None, None, None)?.as_ref(), theirs, "named none, left {left}, {pin:?}");
+                        assert_eq!(for_started(ctx, &by, None, None, Some(&boxed))?.as_ref(), Some(&boxed), "a sandbox, left {left}, {pin:?}");
+                        let named = for_started(ctx, &by, None, None, Some(&on));
+                        assert_eq!(named.is_err(), theirs.is_some(), "the machine, left {left}, {pin:?}: {:?}", named.is_ok());
+                        let discussion = discussion_target(ctx, &project, &row, Some(&by))?;
+                        assert_eq!(discussion.is_none(), theirs.is_some(), "a discussion, left {left}, {pin:?}: {discussion:?}");
+                        assert_eq!(caller_in_vm(ctx, &by)?, left, "{pin:?}");
+                    }
+                }
+                // Left in one on no machine known: refused, never read as out.
+                let nowhere = Thread { node: None, ..conversation(true, RunsAt::Sandbox(provider.clone())) };
+                assert!(for_started(ctx, &nowhere, None, None, None).is_err());
+                // The owner's own thread left there takes none either.
+                let owners = Thread { node: Some(mac.clone()), turn_placed_in_vm: Some(TurnId::from_ulid(Default::default())), ..row.clone() };
+                assert_eq!(discussion_target(ctx, &project, &row, Some(&owners))?, None);
+                assert_eq!(for_started(ctx, &owners, None, None, None)?, Some(vm.clone()));
+                Ok(())
+            })
+            .unwrap();
+    }
 }

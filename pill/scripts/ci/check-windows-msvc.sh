@@ -10,6 +10,8 @@
 #   bash pill/scripts/ci/check-windows-msvc.sh --with-node   the same: accepted for older callers, as
 #                                                            pill-node is in the ratchet now
 #   bash pill/scripts/ci/check-windows-msvc.sh --clippy      also lint the clippy-clean crates (below)
+#   bash pill/scripts/ci/check-windows-msvc.sh --setup-only  set up, and check nothing: build-release.sh's
+#                                                            Windows build uses the same tools and pins
 #
 # Green crates (libraries and binaries): pill-proto, pill-platform,
 # pill-release, pill-files, pill-shim, pill-plugin, pill-gateway,
@@ -25,9 +27,9 @@
 #
 # --clippy, optional, runs `cargo xwin clippy --no-deps -- -D warnings` too,
 # over the crates with no Windows warning left (PILL_CLIPPY_CRATES,
-# NODE_CLIPPY_CRATES, and pill-desktop), tests included: a ratchet of its
-# own. zeron-harness and zeron-engine are green to compile but still warn
-# there; each joins once clean.
+# ROOT_CLIPPY_CRATES, NODE_CLIPPY_CRATES, and pill-desktop), tests included: a
+# ratchet of its own. zeron-harness is green to compile but still warns there;
+# it joins once clean.
 #
 # Pinned, so unchanged code stays green: cargo-xwin CARGO_XWIN_VERSION
 # (checked exactly; reinstalled when another is there), and the MSVC CRT and
@@ -45,8 +47,9 @@
 # Clang 19.0.0 or newer"; Ubuntu 24.04 has it, Debian 12 needs
 # apt.llvm.org), and cargo-xwin. /usr/lib/llvm-19/bin, or PILL_LLVM_BIN, goes
 # on PATH ahead of the box's own clang either way. Built for a job_start
-# sandbox (Home Sandbox Heavy or boat.dev, size large, which a whole --clippy
-# run fits, or xlarge) or any Ubuntu build box; never a Mac.
+# sandbox (Home Sandbox Heavy or boat.dev) of size xlarge, or any Ubuntu build
+# box; never a Mac. Not size large: its 16 GB can run out in the check of the
+# pill workspace's tests (pill-hub's), which every run does, --clippy or not.
 # CI runs it with --clippy (.github/workflows/windows-msvc.yml).
 #
 # Setup or not, a rustup that is here (on PATH, or put in ~/.cargo or
@@ -75,21 +78,25 @@ PILL_TEST_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pil
 ROOT_CRATES=(zeron-harness zeron-engine)
 NODE_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 PILL_CLIPPY_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-trigger-engine pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+ROOT_CLIPPY_CRATES=(zeron-engine)
 NODE_CLIPPY_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 APT_PACKAGES=(clang-19 lld-19 llvm-19 cmake nasm ninja-build)
 
 setup=1
+setup_only=0
 clippy=0
 for arg in "$@"; do
   case "$arg" in
     --no-setup) setup=0 ;;
     --clippy) clippy=1 ;;
+    --setup-only) setup_only=1 ;;
     --with-node) ;;
     # The comment block above, without its #s.
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-    *) echo "check-windows-msvc.sh: unknown argument $arg (--no-setup, --clippy, --with-node)" >&2; exit 2 ;;
+    *) echo "check-windows-msvc.sh: unknown argument $arg (--no-setup, --setup-only, --clippy, --with-node)" >&2; exit 2 ;;
   esac
 done
+if [ "$setup_only" = 1 ] && [ "$setup" = 0 ]; then echo "check-windows-msvc.sh: --setup-only or --no-setup, not both" >&2; exit 2; fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pill="$(cd "$here/../.." && pwd)"
@@ -234,6 +241,11 @@ esac
 found="$(xwin_version || true)"
 [ "$found" = "$CARGO_XWIN_VERSION" ] || { echo "check-windows-msvc.sh: cargo-xwin ${found:-missing}, not the pinned $CARGO_XWIN_VERSION (run without --no-setup)" >&2; exit 2; }
 
+if [ "$setup_only" = 1 ]; then
+  echo "check-windows-msvc.sh: set up for $TARGET (cargo-xwin $found, clang $clang_major)" >&2
+  exit 0
+fi
+
 tracked_state() {
   if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git -C "$root" status --porcelain --untracked-files=no
@@ -285,8 +297,10 @@ check "desktop workspace (pill-desktop)" "$pill/desktop" --all-targets
 
 if [ "$clippy" = 1 ]; then
   mapfile -t pill_clippy_args < <(pkgs "${PILL_CLIPPY_CRATES[@]}")
+  mapfile -t root_clippy_args < <(pkgs "${ROOT_CLIPPY_CRATES[@]}")
   mapfile -t node_clippy_args < <(pkgs "${NODE_CLIPPY_CRATES[@]}")
   lint "pill workspace clippy (${PILL_CLIPPY_CRATES[*]})" "$pill" "${pill_clippy_args[@]}" --lib --bins --tests
+  lint "root workspace clippy (${ROOT_CLIPPY_CRATES[*]})" "$root" "${root_clippy_args[@]}" --lib --bins --tests
   lint "node workspace clippy (${NODE_CLIPPY_CRATES[*]})" "$pill/crates/node" "${node_clippy_args[@]}" --lib --bins --tests
   lint "desktop workspace clippy (pill-desktop)" "$pill/desktop" --all-targets
 fi

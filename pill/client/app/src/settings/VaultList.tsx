@@ -40,7 +40,7 @@ import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { EntryMark, ManagerGlyph, ManagerMark } from "./vaultMarks";
 import { CopyBtn, FromMark, VaultItem, sourceLabel } from "./vaultItem";
-import { AuthorChip, HubAway, NO_LINE, agentMade, agentWritesOn, lineUp, makerOf, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { AuthorChip, HubAway, noLine, agentMade, agentWritesOn, lineUp, makerOf, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultLockOn, vaultSend, vaultShut } from "./vaultLock";
 import { CredentialSheet, MoveSheet, useOwnerMachines, whereWords } from "./VaultSources";
 import { AddSheet } from "./VaultAdd";
@@ -58,25 +58,29 @@ import {
   vaultAlways as always, vaultFilter as filter, vaultGroup, vaultQuery as query, vaultSort as sort, vaultTab,
 } from "./vaultPlace";
 import type { GroupBy, SortBy, TabId } from "./vaultPlace";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 const TABS: ReadonlyArray<{ id: TabId; name: string }> = [
-  { id: "all", name: "All" },
-  { id: "passwords", name: "Passwords" },
-  { id: "keys", name: "Keys" },
-  { id: "cards", name: "Cards" },
-  { id: "sources", name: "Sources" },
+  { id: "all", get name() { return t("settingsInline.advancedWords.all"); } },
+  { id: "passwords", get name() { return t("settings.vaultList.passwords"); } },
+  { id: "keys", get name() { return t("settingsInline.vaultList.keys"); } },
+  { id: "cards", get name() { return t("settings.vaultList.cards"); } },
+  { id: "sources", get name() { return t("settings.multiSource.sources"); } },
 ];
 const GROUPS: ReadonlyArray<{ value: GroupBy; name: string }> = [
-  { value: "kind", name: "Kind" },
-  { value: "source", name: "Source" },
-  { value: "access", name: "Access" },
-  { value: "none", name: "None" },
+  { value: "kind", get name() { return t("settings.places.kind"); } },
+  { value: "source", get name() { return t("settingsInline.harnesses.source"); } },
+  { value: "access", get name() { return t("settingsInline.detailParts.access"); } },
+  { value: "none", get name() { return t("settingsInline.projectPage.none"); } },
 ];
 const SORTS: ReadonlyArray<{ value: SortBy; name: string }> = [
-  { value: "name", name: "Name" },
-  { value: "account", name: "Account" },
-  { value: "access", name: "Access" },
-  { value: "source", name: "Source" },
+  { value: "name", get name() { return t("settingsInline.devices.name"); } },
+  { value: "account", get name() { return t("settingsInline.harnesses.account"); } },
+  { value: "access", get name() { return t("settingsInline.detailParts.access"); } },
+  { value: "source", get name() { return t("settingsInline.harnesses.source"); } },
 ];
 
 /** The tabs drawn, and the one they stand on: Sources, remembered from a hub that had it, is All for one that has not. */
@@ -133,7 +137,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
     if (vaultSyncEnabled() && e.source_id) return sourceLabel(e, sources());
     if (agentMade(e)) return makerOf(e, m.projects());
     // A synced one with sync off says nothing of its manager, nor that it was typed here.
-    return !agentWritesOn() ? "Pill" : e.source_id ? "" : "Manual";
+    return !agentWritesOn() ? t("settings.vaultList.pill") : e.source_id ? "" : t("settings.vaultSources.manual");
   };
   // Worked out once per read of the vault, in title order; each key typed walks it.
   const all = createMemo((): Line[] => vaultIndex(vaultEntries() ?? []).map((x) => ({ ...x, facts: entryFacts(x.e), from: fromOf(x.e) })));
@@ -183,10 +187,10 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   /** Something to tell apart: two sources, or what agents made beside what they did not. */
   const filtered = () => holders().length > 1 || (agents() > 0 && agents() < all().length);
   const filterName = () => {
-    if (narrowed() === "agent") return "Agent-created";
+    if (narrowed() === "agent") return t("settingsInline.vaultList.agentCreated");
     const [what, id] = narrowed().split(":");
     const label = sources().find((s) => s.id === id)?.label;
-    return what === "conflicts" ? (label ? `${label} conflicts` : "Conflicts") : (label ?? "Source");
+    return what === "conflicts" ? (label ? t("settings.vaultList.conflicts", { label }) : t("settings.vaultSources.conflicts")) : (label ?? t("settingsInline.harnesses.source"));
   };
 
   const groups = createMemo((): Group[] => {
@@ -199,9 +203,9 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
       g.lines.push(x);
     };
     for (const x of found()) {
-      if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, `Agent ${x.from}`, x) : put((vaultSyncEnabled() && x.e.source_id) || "pill", x.from, x);
-      else if (by === "access") isAlways(x.e) ? put("always", "Always allowed", x) : mayUse(x.e).hidden ? put("hidden", "Hidden from projects", x) : put("ask", ACCESS_WORDS.ask_each_time, x);
-      else entryInTab(x.e, "passwords") ? put("passwords", "Passwords", x) : entryInTab(x.e, "cards") ? put("cards", "Cards", x) : put("keys", "Keys", x);
+      if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, t("settings.vaultList.agent", { from: x.from }), x) : put((vaultSyncEnabled() && x.e.source_id) || "pill", x.from, x);
+      else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : put("ask", ACCESS_WORDS.ask_each_time, x);
+      else entryInTab(x.e, "passwords") ? put("passwords", t("settings.vaultList.passwords"), x) : entryInTab(x.e, "cards") ? put("cards", t("settings.vaultList.cards"), x) : put("keys", t("settingsInline.vaultList.keys"), x);
     }
     const order = by === "kind" ? ["passwords", "keys", "cards"] : ["always", "ask", "hidden"];
     return [...at.values()].sort((a, b) => (by === "source" ? (a.id === "pill" ? -1 : b.id === "pill" ? 1 : compareWords(a.name, b.name)) : order.indexOf(a.id) - order.indexOf(b.id)));
@@ -248,7 +252,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
       // said only by a read that was one: locked, refused or cut off, nothing is known to be gone, and the address stays.
       void refreshVault(true).then((read) => {
         if (left || !read.ok || untrack(() => props.open) !== name || read.entries.some((e) => e.name === name)) return;
-        toast({ text: `${name} not found`, tone: "fault" });
+        toast({ text: t("settings.vaultList.notFound", { name }), tone: "fault" });
         shut();
       });
       requestAnimationFrame(() => root?.querySelector(".vt-r[aria-current=true]")?.scrollIntoView({ block: "nearest" }));
@@ -290,22 +294,22 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
 
   // ---- The tools at the end of the tabs' line ----
   const sourceItems = (): MenuLine[] => [
-    { value: "from:all", label: "All sources", checked: narrowed() === "all" },
+    { value: "from:all", label: t("settings.vaultList.allSources"), checked: narrowed() === "all" },
     ...holders().map((s) => ({ value: `from:source:${s.id}`, label: s.label, hint: String(all().filter((x) => x.e.source_id === s.id).length), checked: narrowed() === `source:${s.id}` })),
-    ...(agents() ? [{ value: "from:agent", label: "Agent-created", hint: String(agents()), checked: narrowed() === "agent" }] : []),
+    ...(agents() ? [{ value: "from:agent", label: t("settingsInline.vaultList.agentCreated"), hint: String(agents()), checked: narrowed() === "agent" }] : []),
   ];
   const offersSources = () => filtered() || narrowed() !== "all";
   const offersAlways = () => always() || counts().always > 0;
-  const groupItems = (lead = ""): MenuLine[] => GROUPS.filter((g) => g.value !== "source" || columns()).map((g) => ({ value: `group:${g.value}`, label: lead ? (g.value === "none" ? "No groups" : `${lead} ${g.name.toLowerCase()}`) : g.name, checked: groupBy() === g.value }));
+  const groupItems = (lead = ""): MenuLine[] => GROUPS.filter((g) => g.value !== "source" || columns()).map((g) => ({ value: `group:${g.value}`, label: lead ? (g.value === "none" ? t("settings.vaultList.noGroups") : t("settings.vaultList.groupBy", { name: g.name.toLowerCase() })) : g.name, checked: groupBy() === g.value }));
   /** Every tool in one menu, where they have no room of their own: what is shown, how it is grouped, how it is sorted. */
   const viewItems = (): MenuLine[] => [
-    ...(phone() && found().length ? ([{ value: "pick", label: "Select items" }, "-"] as const) : []),
-    ...(offersAlways() ? [{ value: "always", label: "Always allowed", hint: String(counts().always), checked: always() }] : []),
+    ...(phone() && found().length ? ([{ value: "pick", label: t("settings.vaultList.selectItems") }, "-"] as const) : []),
+    ...(offersAlways() ? [{ value: "always", label: t("settings.vaultList.alwaysAllowed"), hint: String(counts().always), checked: always() }] : []),
     ...(offersSources() ? sourceItems() : []),
     ...(offersAlways() || offersSources() ? (["-"] as const) : []),
-    ...groupItems("Group by"),
+    ...groupItems(t("settings.vaultList.group")),
     "-",
-    ...SORTS.filter((s) => s.value !== "source" || columns()).map((s) => ({ value: `sort:${s.value}`, label: `Sort by ${s.name.toLowerCase()}`, checked: sort().by === s.value })),
+    ...SORTS.filter((s) => s.value !== "source" || columns()).map((s) => ({ value: `sort:${s.value}`, label: t("settings.vaultList.sort", { name: s.name.toLowerCase() }), checked: sort().by === s.value })),
   ];
   const view = (v: string) => {
     if (v === "pick") return void setPicking(true);
@@ -320,28 +324,28 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   const everything = () => (setTab("all"), setFilter("all"), setAlways(false));
 
   return (
-    <LPage label="Vault" wide>
+    <LPage label={t("settingsInline.detail.vault")} wide>
       <div class="vt-led" ref={(el) => (root = el)} data-open={beside() ? "" : undefined} data-pick={picking() ? "" : undefined} data-bulk={!onSources() && (chosen().length || picking()) ? "" : undefined} data-src={columns() ? (agents() ? "agent" : "") : undefined} onKeyDown={(e) => e.key === "Escape" && !e.defaultPrevented && beside() && shut()}>
         <div class="vt-root" data-scroll="">
           <div class="vt-bars">
             <div class="vt-top" data-vault="find">
-              <Search value={query()} onInput={(t) => setQuery(t)} label="Search vault" placeholder="Search vault" class="vt-search" id="vt-q" controls="vt-results" />
+              <Search value={query()} onInput={(t) => setQuery(t)} label={t("settings.vaultList.searchVault")} placeholder={t("settings.vaultList.searchVault")} class="vt-search" id="vt-q" controls="vt-results" />
               {props.tools}
               <Menu
-                label="Add to vault"
+                label={t("settings.vaultList.addVault")}
                 triggerClass="u-btn pri vt-add-b"
                 trigger={
                   <>
                     <Ic i="i-plus" class="u-ic" />
-                    <span>Add</span>
+                    <span>{t("settingsInline.form.add")}</span>
                   </>
                 }
                 items={[
-                  { value: "password", label: "Password", icon: "i-key" },
-                  { value: "card", label: "Card", icon: "i-card" },
-                  { value: "api_key", label: "API key", icon: "i-code" },
-                  { value: "totp", label: "One-time code", icon: "i-clock" },
-                  ...(vaultSyncEnabled() ? (["-", { value: "source", label: "Password manager", icon: "i-loop" }] as const) : []),
+                  { value: "password", label: t("settings.vaultList.password"), icon: "i-key" },
+                  { value: "card", label: t("settingsInline.vaultList.card"), icon: "i-card" },
+                  { value: "api_key", label: t("settings.sandboxes.apiKey"), icon: "i-code" },
+                  { value: "totp", label: t("settings.vaultList.oneTimeCode"), icon: "i-clock" },
+                  ...(vaultSyncEnabled() ? (["-", { value: "source", label: t("settings.vaultList.passwordManager"), icon: "i-loop" }] as const) : []),
                 ]}
                 onSelect={add}
                 align="end"
@@ -350,20 +354,20 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
             <div class="vt-bar">
               <Tabs active={typed() ? under() : tab()} count={count} onPick={(id) => setTab(id)} />
               <Show when={!onSources()}>
-                <div class="vt-tools" role="group" aria-label="View">
+                <div class="vt-tools" role="group" aria-label={t("settings.vaultList.view")}>
                   <Show when={offersAlways()}>
                     <button type="button" class="vt-tool" data-tool="always" aria-pressed={always() ? "true" : "false"} onClick={() => setAlways(!always())}>
-                      <span>Always allowed</span>
+                      <span>{t("settings.vaultList.alwaysAllowed")}</span>
                       <span class="num">{counts().always}</span>
                     </button>
                   </Show>
                   <Show when={offersSources()}>
                     <Menu
-                      label="Filter by source"
+                      label={t("settings.vaultList.filterSource")}
                       triggerClass={narrowed() === "all" ? "vt-tool vt-filter-d" : "vt-tool vt-filter-d vt-on"}
                       trigger={
                         <>
-                          <span class="vt-tool-t">{narrowed() === "all" ? "All sources" : filterName()}</span>
+                          <span class="vt-tool-t">{narrowed() === "all" ? t("settings.vaultList.allSources") : filterName()}</span>
                           <Ic i="i-down" class="u-ic" />
                         </>
                       }
@@ -373,11 +377,11 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
                     />
                   </Show>
                   <Menu
-                    label="Group by"
+                    label={t("settings.vaultList.group")}
                     triggerClass="vt-tool vt-group"
                     trigger={
                       <>
-                        <span class="vt-tool-k">Group</span>
+                        <span class="vt-tool-k">{t("settings.vaultList.group2")}</span>
                         <span>{GROUPS.find((g) => g.value === groupBy())!.name}</span>
                         <Ic i="i-down" class="u-ic" />
                       </>
@@ -388,12 +392,12 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
                   />
                 </div>
                 <Menu
-                  label={isNarrow() ? `View: ${always() ? "always allowed" : filterName()}` : "View"}
+                  label={isNarrow() ? t("settings.vaultList.view2", { v: always() ? t("settings.vaultList.alwaysAllowed2") : filterName() }) : t("settings.vaultList.view")}
                   triggerClass={isNarrow() ? "vt-tool vt-view vt-on" : "vt-tool vt-view"}
                   trigger={
                     <>
                       <Ic i="i-filter" class="u-ic" />
-                      <span class="vt-tool-t">{narrowed() !== "all" ? filterName() : always() ? "Always allowed" : "View"}</span>
+                      <span class="vt-tool-t">{narrowed() !== "all" ? filterName() : always() ? t("settings.vaultList.alwaysAllowed") : t("settings.vaultList.view")}</span>
                     </>
                   }
                   items={viewItems()}
@@ -411,7 +415,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
 
           {/* The count alone is said as it changes, never the whole list (a screen reader would read every row again). */}
           <p class="sr" role="status" aria-live="polite">
-            {typed() && loaded() ? `${found().length} ${found().length === 1 ? "result" : "results"}` : ""}
+            {typed() && loaded() ? t(found().length === 1 ? "settingsInline.catalog.results.one" : "settingsInline.catalog.results.many", { n: String(found().length) }) : ""}
           </p>
           <div id="vt-results" class="vt-results" role="tabpanel" aria-labelledby={`vt-tab-${typed() ? under() : tab()}`} aria-busy={!unread() && !away() && !(onSources() ? sources().length || sourcesIn() : loaded()) ? "true" : undefined}>
             <Show
@@ -421,14 +425,14 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
                   when={!unread()}
                   fallback={
                     <div class="vt-none" data-vault="fault" role="alert">
-                      <p>Couldn't read your vault</p>
-                      <Btn onClick={() => void refreshVault(true)}>Retry</Btn>
+                      <p>{t("settings.vaultList.couldntReadVault")}</p>
+                      <Btn onClick={() => void refreshVault(true)}>{t("settings.updates.retry")}</Btn>
                     </div>
                   }
                 >
                   <Show when={loaded()} fallback={<Show when={away()}>{<HubAway />}</Show>}>
                     <Show when={found().length} fallback={<Nothing typed={typed()} tab={under()} within={isNarrow() || (!!typed() && under() !== "all")} onAll={everything} onAdd={add} />}>
-                      <table class="us-table vt-table" role="table" aria-label="Vault" aria-rowcount={found().length}>
+                      <table class="us-table vt-table" role="table" aria-label={t("settingsInline.detail.vault")} aria-rowcount={found().length}>
                         <Show when={!phone()}>
                           <Heads all={flat().length} chosen={chosen().length} onAll={markAll} from={columns()} />
                         </Show>
@@ -507,9 +511,9 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
                       go={props.go}
                       tools={
                         <>
-                          <IconBtn icon="i-up" class="vt-step" label="Previous item" disabled={!step(-1)} onClick={() => step(-1)?.()} />
-                          <IconBtn icon="i-arrow-d" class="vt-step" label="Next item" disabled={!step(1)} onClick={() => step(1)?.()} />
-                          <IconBtn icon="i-x" class="vt-shut" label="Close" onClick={shut} />
+                          <IconBtn icon="i-up" class="vt-step" label={t("settings.vaultList.previousItem")} disabled={!step(-1)} onClick={() => step(-1)?.()} />
+                          <IconBtn icon="i-arrow-d" class="vt-step" label={t("settings.vaultList.nextItem")} disabled={!step(1)} onClick={() => step(1)?.()} />
+                          <IconBtn icon="i-x" class="vt-shut" label={t("settingsInline.setupSheet.close")} onClick={shut} />
                         </>
                       }
                     />
@@ -569,7 +573,7 @@ function Tabs(props: { active: TabId; count: (id: TabId) => number; onPick: (id:
     el?.scrollIntoView({ inline: "nearest", block: "nearest" });
   };
   return (
-    <div class="um-int-tabs vt-tabs" role="tablist" aria-label="Vault" data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
+    <div class="um-int-tabs vt-tabs" role="tablist" aria-label={t("settingsInline.detail.vault")} data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
       <For each={tabsNow()}>
         {(t) => (
           <button type="button" class="um-int-tab vt-tab" role="tab" id={`vt-tab-${t.id}`} data-tab={t.id} aria-controls="vt-results" aria-selected={props.active === t.id ? "true" : "false"} tabindex={props.active === t.id ? 0 : -1} onClick={() => props.onPick(t.id)}>
@@ -586,13 +590,13 @@ function Tabs(props: { active: TabId; count: (id: TabId) => number; onPick: (id:
 
 // ---- The strip over the ledger ----
 
-const FIX: Readonly<Record<SourceNeed["act"], string>> = { credential: "Update credential", conflicts: "Resolve", move: "Move", review: "Review" };
+const FIX: Readonly<Record<SourceNeed["act"], string>> = { get credential() { return t("settings.vaultSources.updateCredential"); }, get conflicts() { return t("settings.vaultSources.resolve2"); }, get move() { return t("settingsInline.detail.move2"); }, get review() { return t("settings.vaultSources.review"); } };
 
 /** What needs the owner: one source and its fix, or how many do and the way to them. */
 function NeedStrip(props: { needs: SourceNeed[]; onFix: (n: SourceNeed) => void; onAll: () => void }): JSX.Element {
   const one = () => (props.needs.length === 1 ? props.needs[0]! : null);
   return (
-    <section class="vt-strip" data-vault="attention" aria-label="Needs attention">
+    <section class="vt-strip" data-vault="attention" aria-label={t("settings.vaultList.needsAttention")}>
       <Show
         when={one()}
         fallback={
@@ -601,11 +605,11 @@ function NeedStrip(props: { needs: SourceNeed[]; onFix: (n: SourceNeed) => void;
               <For each={props.needs.slice(0, 3)}>{(n) => <ManagerMark provider={n.source.provider} size={28} />}</For>
             </span>
             <span class="vt-strip-t">
-              <span class="vt-strip-n">{`${props.needs.length} sources`}</span>
-              <span class="vt-strip-s fault">Need attention</span>
+              <span class="vt-strip-n">{t("settings.vaultList.sources", { n: props.needs.length })}</span>
+              <span class="vt-strip-s fault">{t("settings.vaultList.needAttention")}</span>
             </span>
             <Btn class="vt-strip-b" onClick={props.onAll}>
-              Review
+              {t("settings.vaultSources.review")}
             </Btn>
           </>
         }
@@ -630,35 +634,35 @@ function NeedStrip(props: { needs: SourceNeed[]; onFix: (n: SourceNeed) => void;
 /** No password manager connected: what connecting one brings, and the one press that starts it. */
 function ConnectStrip(props: { onConnect: () => void }): JSX.Element {
   return (
-    <section class="vt-strip" data-vault="connect" aria-label="Connect a password manager">
+    <section class="vt-strip" data-vault="connect" aria-label={t("settings.vaultList.connectPasswordManager")}>
       <span class="vt-strip-m">
         <For each={["onepassword", "bitwarden", "proton_pass"] as const}>{(p) => <ManagerMark provider={p} size={28} />}</For>
       </span>
       <span class="vt-strip-t">
-        <span class="vt-strip-n">Bring your passwords</span>
-        <span class="vt-strip-s">Sync from the manager you use</span>
+        <span class="vt-strip-n">{t("settings.vaultList.bringPasswords")}</span>
+        <span class="vt-strip-s">{t("settings.vaultList.syncManagerUse")}</span>
       </span>
       <Btn class="vt-strip-b" onClick={props.onConnect}>
-        Connect
+        {t("settingsInline.pillRouter.connect")}
       </Btn>
     </section>
   );
 }
 
 const EMPTY: Readonly<Record<VaultTab, { words: string; add?: { kind: SecretKind; label: string } }>> = {
-  all: { words: "Nothing here yet" },
-  passwords: { words: "No passwords", add: { kind: "password", label: "Add password" } },
-  cards: { words: "No cards", add: { kind: "card", label: "Add card" } },
-  keys: { words: "No keys", add: { kind: "api_key", label: "Add API key" } },
+  all: { get words() { return t("settings.vaultList.nothingHereYet"); } },
+  passwords: { get words() { return t("settings.vaultList.noPasswords"); }, add: { kind: "password", get label() { return t("settings.vaultList.addPassword"); } } },
+  cards: { get words() { return t("settings.vaultList.noCards"); }, add: { kind: "card", get label() { return t("settings.vaultList.addCard"); } } },
+  keys: { get words() { return t("settings.vaultList.noKeys"); }, add: { kind: "api_key", get label() { return t("settings.vaultList.addApiKey"); } } },
 };
 /** Nothing to list: why, and the press that helps. `within`: a tab or a filter holds something back, so all of it is offered. */
 function Nothing(props: { typed: string; tab: VaultTab; within: boolean; onAll: () => void; onAdd: (kind: string) => void }): JSX.Element {
   const at = () => EMPTY[props.tab] ?? EMPTY.all;
   return (
     <div class="vt-none" data-vault="none">
-      <p>{props.typed ? `No matches for "${props.typed}"` : at().words}</p>
+      <p>{props.typed ? t("settings.vaultList.noMatches", { typed: props.typed }) : at().words}</p>
       <Show when={props.within} fallback={<Show when={!props.typed && at().add}>{(a) => <Btn onClick={() => props.onAdd(a().kind)}>{a().label}</Btn>}</Show>}>
-        <Btn onClick={props.onAll}>{props.typed ? "Search everything" : "Show everything"}</Btn>
+        <Btn onClick={props.onAll}>{props.typed ? t("settings.vaultList.searchEverything") : t("settings.vaultList.showEverything")}</Btn>
       </Show>
     </div>
   );
@@ -699,23 +703,23 @@ function Heads(props: { all: number; chosen: number; onAll: () => void; from: bo
     <thead role="rowgroup">
       <tr class="vt-h" role="row">
         <td role="cell" class="vt-c-ck">
-          <Check on={props.all > 0 && props.chosen === props.all} some={props.chosen > 0} label="Select all" onChange={props.onAll} />
+          <Check on={props.all > 0 && props.chosen === props.all} some={props.chosen > 0} label={t("settings.vaultList.selectAll")} onChange={props.onAll} />
         </td>
         <Head by="name" class="vt-c-name">
-          Name
+          {t("settingsInline.devices.name")}
         </Head>
         <Head by="account" class="vt-c-acc">
-          Account
+          {t("settingsInline.harnesses.account")}
         </Head>
         <th role="columnheader" scope="col" class="vt-c-key">
-          Agents ask for
+          {t("settings.vaultList.agentsAsk")}
         </th>
         <Head by="access" class="vt-c-alw">
-          Access
+          {t("settingsInline.detailParts.access")}
         </Head>
         <Show when={props.from}>
           <Head by="source" class="vt-c-src">
-            Source
+            {t("settingsInline.harnesses.source")}
           </Head>
         </Show>
       </tr>
@@ -757,14 +761,14 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
       <td role="cell" class="vt-c-key">
         <code>{e().name}</code>
         <Show when={near()}>
-          <CopyBtn text={e().name} label={`Copy ${e().name}`} icon />
+          <CopyBtn text={e().name} label={t("settings.licenses.copy", { name: e().name })} icon />
         </Show>
       </td>
       <td role="cell" class="vt-c-alw">
-        <Show when={props.a.who} fallback={props.a.hidden ? <Fits words="Hidden from projects" short="Hidden" /> : props.a.has ? ACCESS_WORDS.ask_each_time : ""}>
+        <Show when={props.a.who} fallback={props.a.hidden ? <Fits words={t("settings.vaultList.hiddenProjects")} short={t("settings.vaultList.hidden")} /> : props.a.has ? ACCESS_WORDS.ask_each_time : ""}>
           <span class="vt-who">
             <Show when={vaultLockOn()}>
-              <span class="u-sr">Paused, </span>
+              <span class="u-sr">{t("settings.vaultList.paused")}{" "}</span>
             </Show>
             <span class="vt-who-t">
               <Fits words={props.a.who} short={props.a.brief} />
@@ -792,7 +796,7 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
     <tr class="vt-r" role="row" data-secret={e().name} data-sync={vaultSyncEnabled() ? e().sync_state : undefined} data-on={props.on ? "" : undefined} aria-current={props.current ? "true" : undefined} onPointerEnter={(p) => p.pointerType === "mouse" && setNear(true)} onFocusIn={() => setNear(true)}>
       <Show when={!phone() || props.picking}>
         <td role="cell" class="vt-c-ck">
-          <Check on={props.on} label={`Select ${title()}`} onChange={props.onMark} />
+          <Check on={props.on} label={t("settings.vaultList.select", { title: title() })} onChange={props.onMark} />
         </td>
       </Show>
       <th role="rowheader" scope="row" class="vt-c-name">
@@ -806,13 +810,13 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
               </>
             }
           >
-            <VaultItem e={e()} size={36} tag={agentMade(e()) ? `Agent ${props.x.from}` : undefined} />
+            <VaultItem e={e()} size={36} tag={agentMade(e()) ? t("settings.vaultList.agent", { from: props.x.from }) : undefined} />
           </Show>
           <State e={e()} />
           <Show when={phone()}>
             <span class="vt-r-e">
               <Show when={props.a.who || props.a.hidden}>
-                <span class="vt-r-a">{props.a.who ? (vaultLockOn() ? "Paused" : "Always") : "Hidden"}</span>
+                <span class="vt-r-a">{props.a.who ? (vaultLockOn() ? t("settingsInline.projectPage.paused") : t("settings.vaultList.always")) : t("settings.vaultList.hidden")}</span>
               </Show>
               <Show when={props.from}>
                 <span class="vt-r-src">
@@ -878,12 +882,12 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
     left = true;
     stop("stopped");
   });
-  onCleanup(onHubSwitch(() => stop("hub changed")));
+  onCleanup(onHubSwitch(() => stop(t("settings.vaultList.hubChanged"))));
   // One that is out as the line drops is sent again on the next, and answered: nothing after it is, once it is back.
   createEffect(
     () => status()?.line === "open",
     (up) => {
-      if (!up) stop("connection lost");
+      if (!up) stop(t("settings.vaultList.connectionLost"));
     },
   );
   /** Does `one` to each of `list`, `lanes` at once, each as the vault has it when its turn comes. `not`: why the run stops at it. */
@@ -895,7 +899,7 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
     let next = 0;
     const lane = async () => {
       while (next < list.length) {
-        if (!mine.over && !lineUp()) mine.over = "connection lost";
+        if (!mine.over && !lineUp()) mine.over = t("settings.vaultList.connectionLost");
         if (mine.over) return;
         const was = list[next]!;
         const e = untrack(vaultEntries)?.find((x) => x.name === was.name) ?? was;
@@ -910,30 +914,30 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
     await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, lane));
     run = null;
     // Left because the vault locked under it: that is why.
-    return { took, why: no, over: mine.over === "stopped" && untrack(vaultShut) ? "vault locked" : mine.over };
+    return { took, why: no, over: mine.over === "stopped" && untrack(vaultShut) ? t("settings.vaultList.vaultLocked") : mine.over };
   };
   /** Fewer than all: how many, and why no more. */
-  const short = (ran: Ran, of: number, done: string) => toast({ text: [`${ran.took.length} of ${of} ${done}`, ran.over].filter(Boolean).join(", "), tone: "fault" });
+  const short = (ran: Ran, of: number, done: string) => toast({ text: [t("settings.vaultList.of", { n: ran.took.length, of, done }), ran.over].filter(Boolean).join(factComma()), tone: "fault" });
 
   const grantable = () => props.chosen.filter((e) => props.allowed(e).assistant);
   const grant = async (mode: PolicyMode) => {
     if (busy() || run) return;
-    if (!lineUp()) return void toast({ text: NO_LINE, tone: "fault" });
+    if (!lineUp()) return void toast({ text: noLine(), tone: "fault" });
     const list = grantable();
     // Each made to the policy as it stands when its turn comes, as a change on its own page is (`vaultWrites.ts`).
     const ran = await each(list, GRANTS_AT_ONCE, (e) =>
       editPolicy(e.name, () => (m.workspace() ? policyStanding(m.workspace(), e.name, e.kind === "card" ? null : (e.source_id ?? null)) : null), (p) => ({ ...p, assistant: { ...p.assistant, mode } })),
     );
     setBusy(false);
-    const set = `set to ${ACCESS_WORDS[mode]}`;
+    const words = ACCESS_WORDS[mode];
     if (ran.took.length === list.length) {
-      toast({ text: `${list.length} ${set}${mode === "blanket" && untrack(vaultLockOn) ? ", paused" : ""}` });
+      toast({ text: t(mode === "blanket" && untrack(vaultLockOn) ? "settings.vaultList.setPaused" : "settings.vaultList.setTo", { n: list.length, words }) });
       if (!left) props.onDone();
       return;
     }
     if (!left) props.onTook(ran.took);
     if (!ran.took.length && !ran.over && ran.why) return void toast({ text: ran.why, tone: "fault" });
-    short(ran, list.length, set);
+    short(ran, list.length, t("settings.vaultList.set", { words }));
   };
 
   /** The owner's own among them: one that came to be synced while it was picked is deleted in its manager. */
@@ -951,7 +955,7 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
   };
   const del = async () => {
     if (busy() || run) return;
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const list = own();
     if (!list.length) return void setAsking(false);
     setWhy("");
@@ -962,12 +966,12 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
       async (e) => {
         try {
           const a = await vaultSend("secret.delete", { name: e.name }).answer;
-          return a.ok || plainWords(String((a as { reason?: unknown }).reason ?? ""), "Not deleted") || "Not deleted";
+          return a.ok || plainWords(String((a as { reason?: unknown }).reason ?? ""), t("settings.skills.notDeleted")) || t("settings.skills.notDeleted");
         } catch {
-          return "Not deleted";
+          return t("settings.skills.notDeleted");
         }
       },
-      (e) => (e.source_id ? `${entryTitle(e)} is synced now` : ""),
+      (e) => (e.source_id ? t("settings.vaultList.syncedNow", { entryTitle: entryTitle(e) }) : ""),
     );
     // Gone from the list only once that is read again (with the line down, as one opens). The address goes first, so it is
     // never one that is not found.
@@ -984,50 +988,50 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
       if (!left) props.onTook(ran.took);
       return void short(ran, list.length, "deleted");
     }
-    toast({ text: `${list.length} deleted` });
+    toast({ text: t("settings.skills.deleted", { n: list.length }) });
     if (!left) props.onDone();
   };
   const many = () => (busy() && deleting()) || own().length;
   return (
     <>
       <div class="vt-bulk-at">
-        <div class="vt-bulk" role="toolbar" aria-label="Selected items" aria-busy={busy() ? "true" : undefined}>
-          <bdi class="vt-bulk-n num">{`${props.chosen.length} selected`}</bdi>
+        <div class="vt-bulk" role="toolbar" aria-label={t("settings.vaultList.selectedItems")} aria-busy={busy() ? "true" : undefined}>
+          <bdi class="vt-bulk-n num">{t("settings.vaultList.selected", { n: props.chosen.length })}</bdi>
           <Show when={phone()}>
             <Btn kind="quiet" class="vt-bulk-all" onClick={props.onAll}>
-              {props.all > 0 && props.chosen.length === props.all ? "Select none" : "Select all"}
+              {props.all > 0 && props.chosen.length === props.all ? t("settings.vaultList.selectNone") : t("settings.vaultList.selectAll")}
             </Btn>
           </Show>
           <Show when={grantable().length}>
-            <span class="vt-bulk-g" role="group" aria-label="Personal Assistant">
+            <span class="vt-bulk-g" role="group" aria-label={t("settings.vaultList.personalAssistant")}>
               <span class="vt-bulk-k">
-                <span>Personal Assistant</span>
+                <span>{t("settings.vaultList.personalAssistant")}</span>
                 <Show when={grantable().length < props.chosen.length}>
-                  <span class="num">{`${grantable().length} of ${props.chosen.length}`}</span>
+                  <span class="num">{t("settings.updates.of", { n: grantable().length, n2: props.chosen.length })}</span>
                 </Show>
               </span>
               <Btn aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("ask_each_time")}>
                 {ACCESS_WORDS.ask_each_time}
               </Btn>
               {/* While a Vault password is on it is kept and does nothing, as on an item's own page (`PausedRow`). */}
-              <Btn icon={vaultLockOn() ? "i-pause" : undefined} class="vt-bulk-free" aria-label={vaultLockOn() ? `${ACCESS_WORDS.blanket}, paused` : undefined} title={vaultLockOn() ? "Vault password on" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("blanket")}>
+              <Btn icon={vaultLockOn() ? "i-pause" : undefined} class="vt-bulk-free" aria-label={vaultLockOn() ? t("settings.vaultList.paused2", { blanket: ACCESS_WORDS.blanket }) : undefined} title={vaultLockOn() ? t("settings.vaultList.vaultPassword") : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void grant("blanket")}>
                 {ACCESS_WORDS.blanket}
               </Btn>
             </span>
           </Show>
           <Show when={props.chosen.length && props.chosen.every((e) => !e.source_id)}>
             <Btn kind="danger" class="vt-bulk-d" aria-disabled={busy() ? "true" : undefined} onClick={() => !busy() && setAsking(true)}>
-              Delete
+              {t("settings.skills.delete3")}
             </Btn>
           </Show>
-          <IconBtn icon="i-x" class="vt-bulk-x" label="Clear selection" onClick={props.onDone} />
+          <IconBtn icon="i-x" class="vt-bulk-x" label={t("settings.vaultList.clearSelection")} onClick={props.onDone} />
         </div>
       </div>
       <Confirm
         open={asking()}
-        title={`Delete ${many()} ${many() === 1 ? "item" : "items"}?`}
-        lead="They leave the vault with their permissions. Nothing can bring them back."
-        ok="Delete"
+        title={t(many() === 1 ? "settings.vaultList.deleteItems.one" : "settings.vaultList.deleteItems.many", { many: many() })}
+        lead={t("settings.vaultList.theyLeaveVaultTheirPermissions")}
+        ok={t("settings.skills.delete3")}
         danger
         busy={busy()}
         why={why()}
@@ -1055,9 +1059,9 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
           <span class="vt-strip-m">
             <For each={["onepassword", "bitwarden", "proton_pass", "keepassxc"] as const}>{(p) => <ManagerMark provider={p} size={36} />}</For>
           </span>
-          <p>No password manager connected</p>
+          <p>{t("settings.vaultList.noPasswordManagerConnected")}</p>
           <Btn kind="pri" onClick={props.onAdd}>
-            Connect
+            {t("settingsInline.pillRouter.connect")}
           </Btn>
         </div>
       }
@@ -1065,7 +1069,7 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
       <Show
         when={!phone()}
         fallback={
-          <LRows label="Sources" class="vt-rows">
+          <LRows label={t("settings.multiSource.sources")} class="vt-rows">
             <For each={props.sources} keyed={(s) => s.id}>
               {(s) => (
                 <LRow
@@ -1073,7 +1077,7 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
                   name={s().label}
                   line={
                     <span class="vt-pl">
-                      <span>{`${s().status.item_count} ${s().status.item_count === 1 ? "item" : "items"}`}</span>
+                      <span>{t(s().status.item_count === 1 ? "settings.vaultList.items.one" : "settings.vaultList.items.many", { itemCount: String(s().status.item_count) })}</span>
                       <span>{s().status.last_pull_at ? last(s()) : ""}</span>
                     </span>
                   }
@@ -1088,21 +1092,21 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
           </LRows>
         }
       >
-        <table class="us-table vt-table-src" aria-label="Sources">
+        <table class="us-table vt-table-src" aria-label={t("settings.multiSource.sources")}>
           <thead>
             <tr>
-              <th scope="col">Name</th>
+              <th scope="col">{t("settingsInline.devices.name")}</th>
               <th scope="col" class="vt-c-from">
-                Syncs from
+                {t("settings.vaultList.syncs")}
               </th>
               <th scope="col" class="vt-c-n num">
-                Items
+                {t("settings.vaultSources.items")}
               </th>
               <th scope="col" class="vt-c-last">
-                Last sync
+                {t("settings.vaultSources.lastSync")}
               </th>
               <th scope="col" class="vt-c-st">
-                Status
+                {t("settingsInline.updates.status")}
               </th>
               <td class="end" />
             </tr>
@@ -1138,7 +1142,7 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
       </Show>
       <LActs>
         <Btn icon="i-plus" class="vt-src-add" onClick={props.onAdd}>
-          Connect a password manager
+          {t("settings.vaultList.connectPasswordManager")}
         </Btn>
       </LActs>
     </Show>

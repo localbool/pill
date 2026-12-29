@@ -6,9 +6,15 @@
 //!
 //! Windows links libkrun 2.0's import library (`krun.lib`, which
 //! build-windows.sh puts in `LIBKRUN_LIB_DIR`) and delay-loads `krun.dll`,
-//! which Windows finds beside the helper the first time it is called.
+//! which Windows finds beside the helper the first time it is called. The
+//! helper carries its name, maker and version there
+//! (`pill/crates/win_versioninfo.rs`).
+
+include!("../../../build_version.rs");
+include!("../../../win_versioninfo.rs");
 
 fn main() {
+    embed_windows_version(&["pill-vm-krun"]);
     println!("cargo:rerun-if-env-changed=LIBKRUN_LIB_DIR");
     if let Some(dir) = std::env::var_os("LIBKRUN_LIB_DIR") {
         println!("cargo:rustc-link-search=native={}", std::path::Path::new(&dir).display());

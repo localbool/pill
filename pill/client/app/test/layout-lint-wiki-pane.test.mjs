@@ -61,7 +61,7 @@ test("a measured wide pane is inline with three rows, and still waiting with few
 });
 
 test("what the gate stands on: an unmeasured pane reads as wide, and data-pane is set only once measured", () => {
-  assert.deepEqual(W.wikiLayout(0), { changed: true, list: true, tocColumn: true });
+  assert.deepEqual(W.wikiLayout(0), { edit: true, list: true, tocColumn: true });
   assert.equal(W.wikiLayout(640).list, false);
   assert.match(wikiSrc, /createSignal\(0, \{ ownedWrite: true \}\);[\s\S]{0,400}new ResizeObserver\(\(\[e\]\) => e && setPaneW\(/);
   assert.match(wikiSrc, /class=\{\{ main: true, wk: true,[^\n]*data-pane=\{paneW\(\) \|\| undefined\}/);

@@ -9,6 +9,9 @@ import "../design/new-start.css";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import { isImeComposing } from "../kit/ime";
 import { go, phone } from "../route";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, str } from "../ui";
@@ -36,10 +39,10 @@ const FRAME = ".ntp.ntp-pop, .ntp-sheet";
  * Moves to a new thread in `to`, taking the draft along when `to` holds none of its own. Where `to` already has one,
  * the words stay where they were typed, and a toast says where (Minor 15).
  */
-export function switchStart(from: string | null, to: string | null, fromName = "Home"): void {
+export function switchStart(from: string | null, to: string | null, fromName = t("common.home")): void {
   if (from === to) return;
   const moved = transferDraft(newDraftKey(from), newDraftKey(to));
-  if (!moved && hasDraft(newDraftKey(from)) && hasDraft(newDraftKey(to))) toast(`Draft kept in ${fromName}`);
+  if (!moved && hasDraft(newDraftKey(from)) && hasDraft(newDraftKey(to))) toast(t("shell.pick.draftKept", { place: fromName }));
   go({ project: to, screen: { kind: "new" } }, { replace: true });
 }
 
@@ -69,7 +72,7 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
   const [at, setAt] = createSignal(0, { ownedWrite: true });
   const here = createMemo<StartPlace>(() => {
     const p = m.projects().find((x) => str(x.id) === props.project);
-    return p ? { id: str(p.id), name: str(p.name) || "Project", icon: p.icon } : { id: null, name: "Home" };
+    return p ? { id: str(p.id), name: str(p.name) || t("common.project"), icon: p.icon } : { id: null, name: t("common.home") };
   });
   const options = createMemo(() => startPlaces(m.projects(), query()));
   /** An option brought into sight, no further than it takes; the first with its group's name over it. */
@@ -116,6 +119,7 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
     requestAnimationFrame(() => reveal(at()));
   };
   const onKey = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown") (e.preventDefault(), step(1));
     else if (e.key === "ArrowUp") (e.preventDefault(), step(-1));
     else if (e.key === "Enter") (e.preventDefault(), pick(options()[at()]));
@@ -162,11 +166,11 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
         {p.name}
       </span>
       <Show when={!p.id}>
-        <span class="ntp-m">New thread</span>
+        <span class="ntp-m">{t("common.newThread")}</span>
       </Show>
       <Show when={p.id === props.project}>
         <Ic i="i-check" class="ic s ntp-c" />
-        <span class="sr">, current</span>
+        <span class="sr">{t("shell.pick.current")}</span>
       </Show>
     </button>
   );
@@ -184,8 +188,8 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
           aria-autocomplete="list"
           aria-controls="ntp-l"
           aria-activedescendant={options().length ? `ntp-o-${at()}` : undefined}
-          placeholder={"Switch project\u2026"}
-          aria-label="Search projects"
+          placeholder={t("shell.pick.switch")}
+          aria-label={t("shell.pick.search")}
           value={query()}
           onInput={(e) => search(e.currentTarget.value)}
           onKeyDown={onKey}
@@ -197,13 +201,13 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
           <Kbd keys={[modKey(), "J"]} />
         </Show>
       </div>
-      <div class="ntp-l" id="ntp-l" role="listbox" aria-label="Start in">
-        <Show when={options().length} fallback={<p class="ntp-none">No match</p>}>
+      <div class="ntp-l" id="ntp-l" role="listbox" aria-label={t("shell.pick.startIn")}>
+        <Show when={options().length} fallback={<p class="ntp-none">{t("shell.pick.none")}</p>}>
           <For each={home()}>{(p) => optionOf(p, 0)}</For>
           <Show when={projects().length}>
-            <div class="ntp-g" role="group" aria-label="Projects">
+            <div class="ntp-g" role="group" aria-label={t("common.projects")}>
               <span class="ntp-lbl" aria-hidden="true">
-                Projects
+                {t("common.projects")}
               </span>
               <For each={projects()}>{(p, i) => optionOf(p, i() + home().length)}</For>
             </div>
@@ -228,20 +232,20 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
       when={!phone()}
       fallback={
         <>
-          <button type="button" class={{ "ntp-pill": true, open: open() }} aria-haspopup="dialog" aria-expanded={open() ? "true" : "false"} aria-label={`Start in: ${here().name}`} onClick={() => setOpen(true)}>
+          <button type="button" class={{ "ntp-pill": true, open: open() }} aria-haspopup="dialog" aria-expanded={open() ? "true" : "false"} aria-label={t("shell.pick.startInNamed", { place: here().name })} onClick={() => setOpen(true)}>
             {pill()}
           </button>
-          <Sheet open={open()} title="Start in" onClose={() => setOpen(false)} class="ntp-sheet" initialFocus={toField() ? FIELD : "content"}>
+          <Sheet open={open()} title={t("shell.pick.startIn")} onClose={() => setOpen(false)} class="ntp-sheet" initialFocus={toField() ? FIELD : "content"}>
             <div class="ntp">{list()}</div>
           </Sheet>
         </>
       }
     >
       <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
-        <PopoverTrigger class={open() ? "ntp-pill open" : "ntp-pill"} aria-label={`Start in: ${here().name}`} title={`Switch project (${modKey()}J)`}>
+        <PopoverTrigger class={open() ? "ntp-pill open" : "ntp-pill"} aria-label={t("shell.pick.startInNamed", { place: here().name })} title={t("shell.pick.switchKey", { key: `${modKey()}J` })}>
           {pill()}
         </PopoverTrigger>
-        <PopoverContent class="ntp ntp-pop upop" side="bottom" align="start" sideOffset={6} collisionPadding={8} initialFocus={toField() ? FIELD : "content"} aria-label="Start in">
+        <PopoverContent class="ntp ntp-pop upop" side="bottom" align="start" sideOffset={6} collisionPadding={8} initialFocus={toField() ? FIELD : "content"} aria-label={t("shell.pick.startIn")}>
           {list()}
         </PopoverContent>
       </Popover>

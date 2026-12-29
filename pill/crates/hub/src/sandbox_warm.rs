@@ -30,6 +30,9 @@
 //!   sandbox that would not run, is not tried again for a while, longer
 //!   each time it fails ([`WarmConfig::backoff_first`]), and each failure
 //!   is said.
+//! - **Never hollow.** A base whose staging installed too few harnesses
+//!   ([`hollow`]: a provider whose network is failing) is not saved: it
+//!   counts as one that failed, and the bases there before stay.
 //! - **Never left behind.** Each staging sandbox is noted on the hub's
 //!   disk as soon as it is made, and made to expire by itself where the
 //!   provider can; one a hub that stopped left is destroyed when it starts
@@ -374,6 +377,26 @@ const STATUS_EVERY: Duration = Duration::from_millis(500);
 
 /// The harnesses staging installs, in order.
 const STAGED_HARNESSES: [&str; 7] = ["antigravity", "claude-code", "codex", "codex-security", "opencode", "pi", "muse"];
+
+/// The harnesses most turns run on: a base with neither is not saved
+/// ([`hollow`]).
+const CORE_HARNESSES: [&str; 2] = ["claude-code", "codex"];
+
+/// Why a base staged without `missing` (of [`STAGED_HARNESSES`]) is not worth
+/// saving: under half of them are in it, or neither of [`CORE_HARNESSES`] is.
+/// Each sandbox from such a base would install its harness before its first
+/// turn, over the very network that failed here. None: it is saved, and a
+/// sandbox installs the few missing as it needs them.
+fn hollow(missing: &[&str]) -> Option<String> {
+    let all = STAGED_HARNESSES.len();
+    let installed = all - missing.len();
+    let coreless = CORE_HARNESSES.iter().all(|core| missing.contains(core));
+    if installed * 2 >= all && !coreless {
+        return None;
+    }
+    let why = if coreless { format!("neither {} was", CORE_HARNESSES.join(" nor ")) } else { "under half".to_owned() };
+    Some(format!("only {installed} of {all} harnesses were installed in its staging sandbox ({why}), so it was not saved; missing: {}", missing.join(", ")))
+}
 
 /// How long staging's first step may take.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -969,7 +992,7 @@ impl Warm {
             return Err(format!("its staging command failed: {}", crate::sandbox_bin::exec_failed(code, &out, &err)));
         }
         if self.config.staging.is_none() {
-            self.stage_harnesses(sandboxes, provider, staging, target, INSTALL_WITHIN, INSTALLS_BUDGET).await;
+            self.stage_harnesses(sandboxes, provider, staging, target, INSTALL_WITHIN, INSTALLS_BUDGET).await?;
         }
         let saved = sandboxes.warm_save(provider, &target.base, staging).await?;
         if let Some(made) = &self.made {
@@ -979,18 +1002,21 @@ impl Warm {
     }
 
     /// Installs the shipped harnesses in a staging sandbox, one command
-    /// each, `each` at most and within `budget` for them all. At best: one
-    /// that fails, or whose command never ends, is said, what it left
-    /// half-made let go, and the rest go on; a sandbox from the base
-    /// installs it before its first turn that needs it.
-    async fn stage_harnesses(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str, target: &Target, each: Duration, budget: Duration) {
+    /// each, `each` at most and within `budget` for them all. One that
+    /// fails, or whose command never ends, is said, what it left half-made
+    /// let go, and the rest go on; a sandbox from the base installs it
+    /// before its first turn that needs it. An error where so few were
+    /// installed that the base is not to be saved ([`hollow`]).
+    async fn stage_harnesses(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str, target: &Target, each: Duration, budget: Duration) -> Result<(), String> {
         let port = self.config.port.to_string();
         let until = tokio::time::Instant::now() + budget;
+        let mut missing = Vec::new();
         for harness in STAGED_HARNESSES {
             let left = until.saturating_duration_since(tokio::time::Instant::now());
             let skipped = |why: &str| eprintln!("pill-hub: {}'s warm base {} is made without {harness} (a sandbox installs it before its first turn that needs it): {why}", provider.name, target.base);
             if left < INSTALL_LEAST {
                 skipped("staging ran out of time");
+                missing.push(harness);
                 continue;
             }
             let within = each.min(left);
@@ -1002,8 +1028,10 @@ impl Warm {
                 Err(why) => why,
             };
             skipped(&why);
+            missing.push(harness);
             let _ = sandboxes.exec_in(provider, staging, &run(STAGING_CLEAN), None, INSTALL_LEAST).await;
         }
+        hollow(&missing).map_or(Ok(()), Err)
     }
 }
 
@@ -1034,7 +1062,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn staging_looks_for_the_pill_node_put_in_first_and_says_why_it_needs_one() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::sandbox_git::tests::exec_ready_script;
         let dir = std::env::temp_dir().join(format!("pill-staging-{}-{}", std::process::id(), crate::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat"]);
@@ -1042,8 +1070,7 @@ mod tests {
         std::fs::create_dir_all(&image).unwrap();
         let node = |path: std::path::PathBuf, version: &str| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, format!("#!{}\necho \"pill-node {version}\"\n", dir.join("tools/sh").display())).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exec_ready_script(&path, &format!("#!{}\necho \"pill-node {version}\"\n", dir.join("tools/sh").display()));
         };
         let (code, said) = staging_here(&dir, &home, &image, "0.1.1-redpill.8");
         assert_eq!(code, Some(127), "{said}");
@@ -1265,13 +1292,72 @@ esac
         // A command that never answers: the rest go on after it.
         std::fs::remove_file(dir.join("steps")).unwrap();
         std::fs::write(dir.join("hangs"), "").unwrap();
-        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, Duration::from_secs(2), INSTALLS_BUDGET).await;
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, Duration::from_secs(2), INSTALLS_BUDGET).await.expect("two of seven missing, Claude Code there: still worth saving");
         assert_eq!(steps().iter().filter(|s| s.starts_with("install")).count(), STAGED_HARNESSES.len());
         assert!(steps().contains(&"clean opencode 30 1".to_owned()), "{:?}", steps());
-        // Out of time: none begun.
+        // Out of time: none begun, and nothing worth saving.
         std::fs::remove_file(dir.join("steps")).unwrap();
-        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, INSTALL_WITHIN, INSTALL_LEAST / 2).await;
+        let why = warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, INSTALL_WITHIN, INSTALL_LEAST / 2).await.unwrap_err();
+        assert!(why.contains("only 0 of 7 harnesses"), "{why}");
         assert!(steps().is_empty(), "{:?}", steps());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A base is worth saving with at least half of the harnesses staged and
+    /// one of the core two; anything less is refused, saying how many were
+    /// installed and which were not.
+    #[test]
+    fn a_base_is_hollow_under_half_its_harnesses_or_with_neither_core_one() {
+        assert!(CORE_HARNESSES.iter().all(|core| STAGED_HARNESSES.contains(core)));
+        for missing in [&[][..], &["codex"], &["claude-code"], &["codex", "opencode"], &["codex", "opencode", "pi"], &["claude-code", "pi", "muse"]] {
+            assert_eq!(hollow(missing), None, "{missing:?}");
+        }
+        let why = hollow(&["claude-code", "codex"]).expect("neither core harness");
+        assert!(why.contains("only 5 of 7") && why.contains("neither claude-code nor codex") && why.ends_with("missing: claude-code, codex"), "{why}");
+        let why = hollow(&["antigravity", "opencode", "pi", "muse"]).expect("three of seven");
+        assert!(why.contains("only 3 of 7") && why.contains("under half") && why.ends_with("missing: antigravity, opencode, pi, muse"), "{why}");
+        assert!(hollow(&STAGED_HARNESSES).expect("none").contains("only 0 of 7"));
+    }
+
+    /// A staging that installed too little (every install ended for taking
+    /// too long, or both core harnesses') never reaches the save, and its
+    /// failure cools the provider; a few others missing are no failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hollow_staging_is_never_saved_and_waits_out_its_failure() {
+        use crate::sandbox_git::tests::{exec_ready_script, mock_provider, scratch};
+        let dir = scratch("staging-hollow");
+        let sandboxes = Sandboxes::new(Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()));
+        let program = dir.join("pill-sandbox-hollow");
+        // An install of a harness named in `fails` is ended as `timeout` ends one.
+        exec_ready_script(
+            &program,
+            r#"#!/bin/sh
+here="$(dirname "$0")"
+case "$1" in
+status) echo '{"state":"running"}' ;;
+exec) case "$6" in *install-harness*) if grep -qx "${10}" "$here/fails"; then exit 124; fi ;; esac ;;
+warm) echo saved >> "$here/saves"; echo '{"name":"a-base","state":"ready"}' ;;
+esac
+"#,
+        );
+        let provider = mock_provider(&program);
+        for (fails, saved) in [(&STAGED_HARNESSES[..], false), (&["claude-code", "codex"][..], false), (&["codex"][..], true), (&["codex", "opencode"][..], true)] {
+            let warm = Warm::new(follow_config());
+            let target = warm.target(&provider.id);
+            let _ = std::fs::remove_file(dir.join("saves"));
+            std::fs::write(dir.join("fails"), fails.join("\n") + "\n").unwrap();
+            let made = warm.ready_and_save(&sandboxes, None, &provider, "sb-1", &target).await;
+            assert_eq!(dir.join("saves").exists(), saved, "{fails:?}: {made:?}");
+            if saved {
+                assert_eq!(made.as_deref(), Ok("a-base"), "{fails:?}");
+                continue;
+            }
+            let why = made.clone().unwrap_err();
+            assert!(why.contains(&format!("only {} of 7", 7 - fails.len())) && why.ends_with(&fails.join(", ")), "{why}");
+            assert!(matches!(warm.settle_made(&provider.id, &target, made), MakeEnd::Failed(wait, _) if wait == Duration::from_secs(60)));
+            assert!(warm.cooling(&provider.id) && !warm.state().ready.contains_key(&provider.id), "{fails:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1282,16 +1368,16 @@ esac
     #[cfg(unix)]
     #[test]
     fn stagings_steps_install_where_the_whole_script_does() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::sandbox_git::tests::exec_ready_script;
         let dir = std::env::temp_dir().join(format!("pill-staging-steps-{}-{}", std::process::id(), crate::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat", "rm"]);
         let node = dir.join("home/bin/pill-node");
         std::fs::create_dir_all(node.parent().unwrap()).unwrap();
         // Installs `--dir`'s `<harness>`, leaving a mess and failing for `pi`.
-        std::fs::write(
+        exec_ready_script(
             &node,
-            format!(
+            &format!(
                 r##"#!{}
 case "$1" in --version) echo 'pill-node 0.1.0'; exit 0 ;; esac
 mkdir -p "$4/$2/1.0.0"
@@ -1300,9 +1386,7 @@ if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1" "$4/bin/.verify-pi"
 "##,
                 dir.join("tools/sh").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let run = |script: &str, harness: &str| {
             let out = std::process::Command::new(dir.join("tools/sh"))
                 .args(["-c", script, "pill", "41932", "0.1.0", harness, "90"])

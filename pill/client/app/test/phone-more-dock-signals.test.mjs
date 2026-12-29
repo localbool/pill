@@ -14,9 +14,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A stylesheet with its comments out, so a rule is matched only where it is in force. */
 const css = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "");
 /** The body of the one rule written with exactly this selector. */
@@ -105,7 +106,7 @@ test("Home's failing routines: one predicate for the column's Routines mark and 
   assert.match(hook, /useRows\("run", \(\) => \(\{ kind: "run" \}\)\)/);
   assert.match(hook, /failingRoutines\(all\(\)\.filter\(\(r\) => listedRoutine\(r, null\)\), runs\(\)\)\.length/, "Home's own (listedRoutine at null), as More's Routines opens Home's screen");
   // The waiting count is the Assistant's own, the sidebar's.
-  assert.match(source("assistant/data.ts"), /export function useWaiting\(\): Accessor<number>/);
+  assert.match(source("assistant/act.ts"), /export function useWaiting\(\): Accessor<number>/);
 });
 
 test("the dock reads both once, while it is shown, sums them on More and hands them to its sheet", () => {

@@ -1,7 +1,8 @@
 //! A turn's marks and life: ends, requeues, resumes, stale and quiet turns, reconcile.
 
 use super::*;
-use crate::transcripts::PendingRecovery;
+use pill_proto::TurnId;
+use crate::transcripts::{AdoptedTurn, HandoffLook, HandoffLooked, PendingRecovery};
 
 /// How a turn ended, as the record says it.
 pub(crate) fn how_of(outcome: TurnOutcome) -> HowEnded {
@@ -70,9 +71,9 @@ pub(crate) fn harness_output_read(transcripts: &Transcripts, thread: &ThreadId, 
 /// provider error: <its words>`.
 pub(super) const STREAMED_ERROR: &str = " ended the turn on a provider error: ";
 
-/// Why a run again after a passing provider fault is let go, its worker's
+/// Why a run again after a passing fault is let go, its worker's
 /// claims settled while it waited ([`Runner::fence_resumed`]).
-pub(super) const RESUME_FENCED: &str = "its item's claim was settled or taken back while it waited to run again after a passing provider error, so it is not run again";
+pub(super) const RESUME_FENCED: &str = "its item's claim was settled or taken back while it waited to run again after a passing fault, so it is not run again";
 
 /// Why a pickup kept for its node or the hub to come back is let go, its
 /// worker's claims settled while it waited ([`Runner::fence_pickup`]).
@@ -201,6 +202,96 @@ pub(super) fn words_all_its_senders(folded: &Folded, message: &QueuedMessage) ->
 /// its own end, never told, still ends it.
 pub(super) fn ends_untold(view: &ThreadView, resumed_from: bool, unhanded: bool) -> bool {
     !resumed_from && !unhanded && !view.turn_open && view.ended_seq > view.told_seq
+}
+
+/// Whether a mark of `mark_turn` is of `current_turn`, the turn the record
+/// runs: one that names none (an older node's, or of a turn the node began
+/// by itself) may be of any; one that names its own is of that turn alone.
+/// A node whose hub was put back to an older copy sends the marks of turns
+/// long over again, while another runs.
+pub(super) fn mark_matches_turn(mark_turn: Option<&TurnId>, current_turn: Option<&TurnId>) -> bool {
+    match mark_turn {
+        None => true,
+        Some(mark_turn) => current_turn == Some(mark_turn),
+    }
+}
+
+/// Whether the late end of a turn the hub cut, or of a compaction of its own
+/// lost with its node (`compaction`), may let go of the refusal that stands
+/// in its thread ([`Runner::lift_late_ends_refusal`]). `of`: the record's
+/// turn it names, if it names one. `began`: the turn `row` runs is known to
+/// have begun on its node before that end.
+///
+/// A refusal of a turn let in and stopped before its node began it still
+/// counts from the start of the one before, so its number alone never tells
+/// the two apart. While the record runs a turn, the refusal is that turn's:
+/// the one before's was let go of as it was let in. So only that turn's own
+/// end lets go of it, which a compaction's never is, though it may name the
+/// turn it was handed ahead of. The record may well run the cut turn itself
+/// still: it is marked cut before the record ends it.
+///
+/// An end that names no turn (an older node's, or of a turn the node began by
+/// itself) is not taken for the running turn's as any other mark would be
+/// ([`mark_matches_turn`]), only where that turn began: then nothing else is
+/// cut there. Kept wrongly, a refusal still goes with its node's word that it
+/// rests, or the next turn let in; let go of wrongly, a stopped turn is
+/// served again.
+///
+/// With none running, one that names a turn lets go of the last turn's
+/// alone, and one that names none of any begun before it: a turn the node
+/// began by itself and the hub kept out names none at its end.
+pub(super) fn late_end_lifts(row: &Thread, of: Option<&TurnId>, began: bool, compaction: bool) -> bool {
+    if row.state == ThreadState::Running {
+        return !compaction && of.map_or(began, |of| row.turn.as_ref() == Some(of));
+    }
+    of.is_none_or(|of| row.last_turn.as_ref().is_some_and(|last| last.turn == *of))
+}
+
+/// Whose a mark of a thread's node is, against the turn the record runs in
+/// it ([`Runner::mark_stands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkStands {
+    /// The running turn's, or one that names no turn.
+    Running,
+    /// The start of the record's last turn, which it has ended already (an
+    /// unnamed end met it first, say), and which runs on its node now: let
+    /// in again, so no turn runs that the hub does not hold open.
+    Late,
+    /// Another turn's: over, or lost to the record, and sent again.
+    Astray,
+    /// Not known: the thread could not be read.
+    Unread,
+}
+
+/// Tests only: how the next mark of a thread that names its turn is read,
+/// once, in place of its row ([`Runner::mark_stands`]).
+#[cfg(test)]
+pub(super) mod stands_for_test {
+    use super::{MarkStands, ThreadId};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    static NEXT: LazyLock<Mutex<HashMap<ThreadId, MarkStands>>> = LazyLock::new(Default::default);
+
+    pub(in crate::runner) fn unread(thread: &ThreadId) {
+        NEXT.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.clone(), MarkStands::Unread);
+    }
+
+    pub(in crate::runner) fn astray(thread: &ThreadId) {
+        NEXT.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.clone(), MarkStands::Astray);
+    }
+
+    pub(super) fn take(thread: &ThreadId) -> Option<MarkStands> {
+        NEXT.lock().unwrap_or_else(PoisonError::into_inner).remove(thread)
+    }
+}
+
+/// The turn a mark names, if it names one, as its node says it: the record's
+/// may be another ([`ThreadView::record_turn`]).
+pub(super) fn mark_turn(mark: &TurnMark) -> Option<&TurnId> {
+    match mark {
+        TurnMark::Started { turn_id, .. } | TurnMark::Ended { turn_id, .. } => turn_id.as_ref(),
+    }
 }
 
 /// Whether a turn's end at `seq` told to `on_mark` is accounted for
@@ -883,12 +974,13 @@ impl Runner {
     /// the record's turn ends failed with why, and it is stopped on the link.
     async fn refused_on_link(&mut self, thread: &ThreadId, seq: u64, why: String) {
         self.end_turn(thread, format!("turn-ended:{thread}:refused:{seq}"), HowEnded::Failed, Some(why)).await;
-        self.stop_unadmitted(thread, seq);
+        self.stop_unadmitted(thread, seq).await;
     }
 
     /// Stops the turn `thread`'s node began at `seq`, which the record does
-    /// not run, on that node.
-    fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
+    /// not run, on that node: never on an Agent-Managed server that does not
+    /// take its work.
+    async fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
         // Paused, off, out of reach, blocked or refused: the turn is
         // stopped, and ran for nothing (its wake is not noted). Nor
         // is what its node said it runs kept open, nor opened again
@@ -901,7 +993,8 @@ impl Runner {
         if self.refused_begun.get(thread).is_none_or(|refused| refused.started < seq) {
             self.refused_begun.insert(thread.clone(), RefusedBegun::at(seq));
         }
-        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) {
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
+        if !server_refuses(&self.record, thread, &node).await {
             let id = format!("interrupt:{thread}:unadmitted:{seq}");
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
@@ -922,18 +1015,22 @@ impl Runner {
     }
 
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
+        // The record's turn it is of, and whether that is the one it runs: one
+        // of another, sent again after a rollback, say, says nothing of it.
+        let of = self.marked_turn(&thread, &mark);
+        let stands = Box::pin(self.mark_stands(&thread, seq, &mark, of.as_ref())).await;
         // Its node took the turn it was handed, whatever comes of its answer.
-        if matches!(mark, TurnMark::Started { .. }) {
+        if matches!(stands, MarkStands::Running | MarkStands::Late) && matches!(mark, TurnMark::Started { .. }) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.begun();
             }
         }
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
-        if self.lost_compaction_mark(&thread, seq, &mark) {
+        if Box::pin(self.lost_compaction_mark(&thread, seq, &mark)).await {
             return;
         }
-        Box::pin(self.adopt_compaction_for_mark(&thread, seq)).await;
+        Box::pin(self.adopt_compaction_for_mark(&thread, seq, &mark)).await;
         if self.compacting.contains_key(&thread) && Box::pin(self.compaction_mark(&thread, seq, &mark)).await {
             return;
         }
@@ -944,7 +1041,15 @@ impl Runner {
             return;
         }
         match mark {
-            TurnMark::Started { harness: started_on, .. } => {
+            // The start of a named turn the record does not run is one of two
+            // things. Its last turn, ended there before it began and running
+            // on its node now, is let in again below ([`MarkStands::Late`]):
+            // dropped, it would run with nobody able to stop it. Any other is
+            // sent again of a turn long over, or lost to the record: never
+            // let in, as a turn the node began by itself would be. Unread, a
+            // reconcile finds it open.
+            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {}
+            TurnMark::Started { harness: started_on, turn_id: named, .. } => {
                 // The record has been told this turn's end already, or the
                 // start is below an end accounted for already
                 // ([`ThreadView::told_seq`]): that run is over, as an end
@@ -1057,8 +1162,12 @@ impl Runner {
                 // Isolated VM if that one was.
                 let in_vm = node.as_ref().is_some_and(|node| self.sent_to_vm_of(&thread, node));
                 let begun = Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting, node, sandbox_provider, sandbox_workspace, in_vm });
+                let mut let_in = false;
                 let running = match self.record.hub(id, begun).await {
-                    Ok(applied) if !applied.replayed => matches!(applied.output, Output::Started | Output::Skipped { .. }),
+                    Ok(applied) if !applied.replayed => {
+                        let_in = matches!(applied.output, Output::Started);
+                        let_in || matches!(applied.output, Output::Skipped { .. })
+                    }
                     Ok(_) | Err(Rejected::IdReused { .. }) => self.thread(&thread).await.is_some_and(|row| row.state == ThreadState::Running),
                     // An ask of its own blocks it, or it may take no turn,
                     // or none in that sandbox.
@@ -1086,6 +1195,10 @@ impl Runner {
                             // requests name it: noted by its id. This start
                             // is the record's running turn's (#26999).
                             let turn = self.thread(&thread).await.and_then(|row| row.turn);
+                            // Its marks go on naming the turn it was handed as.
+                            if let (true, Some(turn), Some(named)) = (let_in, turn.clone(), named) {
+                                self.transcripts.set(&thread, Meta::Adopted(AdoptedTurn { turn, named }));
+                            }
                             if let Some(turn) = turn.clone() {
                                 let sent = self.transcripts.view(&thread).map(|view| view.sent).unwrap_or_default();
                                 self.started_turn.insert(thread.clone(), (turn, seq, sent));
@@ -1102,9 +1215,9 @@ impl Runner {
                         }
                     }
                 }
-                self.stop_unadmitted(&thread, seq);
+                self.stop_unadmitted(&thread, seq).await;
             }
-            TurnMark::Ended { outcome, error, how, grant, prompt_persisted } => {
+            TurnMark::Ended { outcome, error, how, grant, prompt_persisted, .. } => {
                 #[cfg(debug_assertions)]
                 if end_mark_dropped_for_test(&self.outbox, &thread) {
                     return;
@@ -1118,7 +1231,11 @@ impl Runner {
                 // runner's own to say ([`Runner::refused_turn_ended`]),
                 // never this latch's: a node's word that it is at rest lets
                 // go of it off the wire, before its end is read here.
-                self.tokens.lift_refusal(&thread, seq);
+                // Another turn's end lifts none here, but for the last turn's
+                // own ([`Runner::lift_last_turns_refusal`]).
+                if stands == MarkStands::Running {
+                    self.tokens.lift_refusal(&thread, seq);
+                }
                 // An end accounted for already ([`ThreadView::told_seq`]): a
                 // reconcile read it first (a cut its node sent as it was
                 // welcomed, taken up there) and the turn running now is
@@ -1133,7 +1250,20 @@ impl Runner {
                     if self.settled.get(&thread).is_some_and(|ended| *ended <= seq) {
                         self.settled.remove(&thread);
                     }
+                    // Ending nothing, it still lets go of its own refusal.
+                    if stands != MarkStands::Running {
+                        if let Some(row) = self.thread(&thread).await {
+                            self.lift_last_turns_refusal(&row, seq, of.as_ref());
+                        }
+                    }
                     return;
+                }
+                match stands {
+                    // It may be the running turn's: left untold, so the stale
+                    // sweep settles it once the thread can be read.
+                    MarkStands::Unread => return,
+                    MarkStands::Astray => return Box::pin(self.astray_end(&thread, seq, of.as_ref())).await,
+                    MarkStands::Running | MarkStands::Late => {}
                 }
                 self.busy.remove(&thread);
                 self.handed_over.remove(&thread);
@@ -1555,7 +1685,7 @@ impl Runner {
                 }
                 #[cfg(debug_assertions)]
                 paused_for_test("PILL_HUB_TEST_PAUSE_TURN_END").await;
-                self.end_turn_upto(&thread, format!("turn-ended:{thread}:{seq}"), how_of(outcome), error, seq).await;
+                self.end_turn_of_upto(&thread, of, format!("turn-ended:{thread}:{seq}"), how_of(outcome), error, Some(seq)).await;
                 // The thread at rest, before its next turn is asked for.
                 #[cfg(debug_assertions)]
                 paused_for_test("PILL_HUB_TEST_PAUSE_TURN_ENDED").await;
@@ -1567,6 +1697,108 @@ impl Runner {
                 }
             }
         }
+    }
+
+    /// The record's turn `mark` of `thread` is of, if it names one: the one it
+    /// names, or the one that was let in as ([`ThreadView::record_turn`]).
+    pub(super) fn marked_turn(&self, thread: &ThreadId, mark: &TurnMark) -> Option<TurnId> {
+        let named = mark_turn(mark)?;
+        match self.transcripts.view(thread) {
+            Some(view) => view.record_turn(Some(named)).cloned(),
+            None => Some(named.clone()),
+        }
+    }
+
+    /// Whose `mark`, at `seq`, of the record's turn `of` is
+    /// ([`Runner::marked_turn`]), read from `thread`'s row once. The last
+    /// turn's start is late, not astray, only where no end came after it on
+    /// its node, and no compaction of the hub's own is there: what shows open
+    /// may then be that one's.
+    async fn mark_stands(&self, thread: &ThreadId, seq: u64, mark: &TurnMark, of: Option<&TurnId>) -> MarkStands {
+        if of.is_none() {
+            return MarkStands::Running;
+        }
+        #[cfg(test)]
+        if let Some(stands) = stands_for_test::take(thread) {
+            return stands;
+        }
+        let Some(row) = self.thread(thread).await else { return MarkStands::Unread };
+        if row.state == ThreadState::Running {
+            return if mark_matches_turn(of, row.turn.as_ref()) { MarkStands::Running } else { MarkStands::Astray };
+        }
+        let late = matches!(mark, TurnMark::Started { .. })
+            && row.state != ThreadState::Archived
+            && row.last_turn.as_ref().map(|last| &last.turn) == of
+            && !self.compacting.contains_key(thread)
+            && self.transcripts.view(thread).is_some_and(|view| view.ended_seq < seq && standalone_message(&view.sent).is_none());
+        if late { MarkStands::Late } else { MarkStands::Astray }
+    }
+
+    /// The end at `seq` of `of`, a turn the record does not run, is the last
+    /// turn's own, which the hub stopped or refused before its node ended it:
+    /// that refusal ends with it. Any other's lifts none, nor does it one of
+    /// a turn begun since ([`crate::tokens::Tokens::lift_refusal`]): the run
+    /// again of a turn cut there keeps its own. Nor any while the record runs
+    /// a turn: the last one's was let go of as that turn was let in, so one
+    /// that stands is that turn's, though its node has not begun it and the
+    /// refusal still counts from the last turn's start.
+    fn lift_last_turns_refusal(&self, row: &Thread, seq: u64, of: Option<&TurnId>) {
+        if row.state != ThreadState::Running && of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
+            self.tokens.lift_refusal(&row.id, seq);
+        }
+    }
+
+    /// The late end at `seq`, which names `named`, of a turn of `thread` the
+    /// hub cut (`Msg::CutEnded`), or of a compaction of its own lost with its
+    /// node (`compaction`): a refusal of what it ends is let go of
+    /// ([`late_end_lifts`]). None where the thread cannot be read.
+    pub(super) async fn lift_late_ends_refusal(&self, thread: &ThreadId, seq: u64, named: Option<&TurnId>, compaction: bool) {
+        let Some(row) = self.thread(thread).await else { return };
+        let view = self.transcripts.view(thread);
+        let of = view.as_ref().map_or(named, |view| view.record_turn(named));
+        let began = self.started_turn.get(thread).is_some_and(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        if late_end_lifts(&row, of, began, compaction) {
+            self.tokens.lift_refusal(thread, seq);
+        }
+    }
+
+    /// The end at `seq` of `of`, a turn of `thread` the record does not run
+    /// ([`MarkStands::Astray`]): accounted for, so nothing looks at it again,
+    /// and it ends, holds and reports nothing. A turn of the record's held
+    /// back while that one showed open there waits for no other word: looked
+    /// at again now. With none running, nothing of the thread's is on a node.
+    async fn astray_end(&mut self, thread: &ThreadId, seq: u64, of: Option<&TurnId>) {
+        // Read again, as what it accounts for is never settled after: unread,
+        // or the running turn's by now, it is left untold for the sweep.
+        let Some(row) = self.thread(thread).await else { return };
+        let running = row.state == ThreadState::Running;
+        if running && mark_matches_turn(of, row.turn.as_ref()) {
+            return;
+        }
+        self.transcripts.set(thread, Meta::Told(seq));
+        self.lift_last_turns_refusal(&row, seq, of);
+        // A compaction there holds the thread until its own end.
+        if self.compacting.contains_key(thread) {
+            return;
+        }
+        if !running {
+            self.busy.remove(thread);
+            return;
+        }
+        if self.transcripts.view(thread).is_some_and(|view| !view.turn_open && !sent_for_turn(&view.sent, row.turn.as_ref())) {
+            Box::pin(self.dispatch(thread, None, false)).await;
+        }
+    }
+
+    /// The record's turn the start its node wrote at `seq` names, read from
+    /// the stored piece: a view keeps no such word. None when unread.
+    async fn started_turn_id(&self, thread: &ThreadId, seq: u64) -> Option<TurnId> {
+        let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+        let pieces = tokio::task::spawn_blocking(move || transcripts.read(&id, seq.checked_sub(1)?, 1, false).ok()).await.ok().flatten()?;
+        pieces.into_iter().find(|piece| piece.seq == seq).and_then(|piece| match piece.turn? {
+            TurnMark::Started { turn_id, .. } => turn_id,
+            TurnMark::Ended { .. } => None,
+        })
     }
 
     /// A handoff's first turn its target refused as too long, its harness
@@ -1743,23 +1975,153 @@ impl Runner {
     }
 
     /// The handoff entries an earlier run of the hub left running for the
-    /// idle threads `node` holds, closed as soon as it is back (NH-2 R1
-    /// minor #13), each thread once per run of the hub: never one with a
-    /// handoff of this run pending, or a turn running.
-    pub(super) async fn sweep_idle_orphan_handoffs(&mut self, node: &NodeId) {
-        let idle: Vec<ThreadId> = self
-            .transcripts
-            .threads_on(node)
+    /// idle threads `node` holds, closed soon after it is back on `conn`
+    /// (NH-2 R1 minor #13), each thread once per run of the hub: never one
+    /// with a handoff of this run pending, or a turn running.
+    ///
+    /// Only which threads is worked out here. They are read off the loop, a
+    /// slice at a time and one slice at once whichever nodes are back (a
+    /// node may hold thousands, each read a wait on the disk), and what is
+    /// found is taken a slice at a time too
+    /// ([`Runner::on_orphan_handoffs_swept`]). One sweep a node: this one
+    /// takes over from any still under way, which stops.
+    pub(super) fn sweep_idle_orphan_handoffs(&mut self, node: &NodeId, conn: u64) {
+        self.chunked.orphan_sweeps.remove(node);
+        if self.outbox.connection(node) != Some(conn) {
+            return;
+        }
+        let held = self.transcripts.threads_on(node);
+        self.read_for_orphan_handoffs(node, conn, held, 0);
+    }
+
+    /// Reads those of `held` that are idle and written to since they were
+    /// last swept, off the loop, for a sweep of `node` on `conn`: its first
+    /// read (`again` 0), or its `again`th more of those that moved while
+    /// they were read, which waits a little for what they write to be kept.
+    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32) {
+        let mut idle: Vec<_> = held
             .into_iter()
             // Idle as the node and the transcript say too (Review 1 P2-10):
             // after a restart of the hub nothing is busy here yet, and a
             // handoff's turn still running there is never settled failed.
             .filter(|(thread, view)| sweeps_as_idle(view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)))
-            .map(|(thread, _)| thread)
+            // Read only where what is found could be said now.
+            .filter(|(_, view)| self.orphans_said_on(view).is_some())
+            // Nothing written since a sweep found none open: never read.
+            .filter_map(|(thread, view)| HandoffLook::of(&thread, &view).map(|look| (view.last_at, look)))
             .collect();
-        for thread in idle {
-            Box::pin(self.sweep_orphan_handoffs(&thread, None)).await;
+        if idle.is_empty() {
+            return;
         }
+        // What was used last is what someone is likeliest to look at.
+        idle.sort_by_key(|(last_at, _)| std::cmp::Reverse(*last_at));
+        let looks: Vec<HandoffLook> = idle.into_iter().map(|(_, look)| look).collect();
+        let generation = self.next_generation();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (transcripts, tx, reader, stopped, on) = (self.transcripts.clone(), self.tx.clone(), self.chunked.orphan_reader.clone(), stop.clone(), node.clone());
+        let task = tokio::spawn(async move {
+            if again > 0 {
+                tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
+            }
+            let slices = looks.len().div_ceil(ORPHAN_SLICE);
+            for (n, slice) in looks.chunks(ORPHAN_SLICE).enumerate() {
+                let turn = reader.clone().lock_owned().await;
+                let (transcripts, stopped, slice) = (transcripts.clone(), stopped.clone(), slice.to_vec());
+                #[cfg(test)]
+                let gated = on.clone();
+                // Its turn at reading goes with the read, not with this
+                // task: a sweep stopped mid-read has the next one wait for
+                // that read to end, never read beside it.
+                let looked = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    let looked = transcripts.orphan_handoffs(&slice, || stopped.load(std::sync::atomic::Ordering::Relaxed));
+                    #[cfg(test)]
+                    super::dispatch::prep_gate::pass_orphans(&gated);
+                    looked
+                })
+                .await
+                .unwrap_or_default();
+                if tx.send(Msg::OrphanHandoffsSwept { node: on.clone(), conn, generation, looked, last: n + 1 == slices }).is_err() {
+                    return;
+                }
+            }
+        });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: Vec::new(), again, stop, task: task.abort_handle() });
+    }
+
+    /// Where what a sweep finds left running in a thread is said: the
+    /// sandbox link it runs over now, else its node, while that is
+    /// connected and takes the hub's handoffs.
+    fn orphans_said_on(&self, view: &ThreadView) -> Option<(NodeId, Link)> {
+        let on = view.link.clone().or_else(|| view.node.clone())?;
+        let link = self.outbox.link(&on).filter(|(_, speaks)| speaks.cross_harness)?;
+        Some((on, link))
+    }
+
+    /// A slice of `node`'s idle threads was read
+    /// ([`Runner::sweep_idle_orphan_handoffs`]): what each left running is
+    /// closed, if the sweep is still the node's own on its present
+    /// connection, and the thread is still idle and as it was read. One
+    /// that began a turn since is its turn's to sweep. One only written to
+    /// since, or whose pieces still wait to be written where something was
+    /// found, is read again after this sweep, and it alone: what was found
+    /// may say failed of a handoff that has got somewhere by now. So is one
+    /// whose node said it wrote more than has come ([`Runner::holds_all`]),
+    /// whatever was found: the handoff itself may be still to come. At most
+    /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
+    /// nothing: it is left to its turn's end, or its node's next connection.
+    pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
+        if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
+            return;
+        }
+        if self.outbox.connection(node) != Some(conn) {
+            self.chunked.orphan_sweeps.remove(node);
+            return;
+        }
+        let mut moved = Vec::new();
+        for HandoffLooked { thread, through, open } in looked {
+            let Some(view) = self.transcripts.view(&thread).filter(|view| view.held_by(node)) else { continue };
+            if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
+                continue;
+            }
+            if view.last_seq != through || !self.holds_all(&thread, &view) || (!open.is_empty() && self.transcripts.unwritten(&thread)) {
+                moved.push(thread);
+                continue;
+            }
+            let Some((on, link)) = self.orphans_said_on(&view) else { continue };
+            if open.is_empty() {
+                self.transcripts.set(&thread, Meta::HandoffSwept(through));
+            }
+            self.put_back_orphaned(&thread, &open);
+            self.settle_orphan_handoffs(&thread, &on, link, false, open);
+        }
+        let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) else { return };
+        sweep.moved.append(&mut moved);
+        if !last {
+            return;
+        }
+        let (moved, again) = (std::mem::take(&mut sweep.moved), sweep.again + 1);
+        self.chunked.orphan_sweeps.remove(node);
+        if again <= ORPHAN_AGAIN_MOST {
+            let held = moved.into_iter().filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view))).collect();
+            self.read_for_orphan_handoffs(node, conn, held, again);
+        }
+    }
+
+    /// Stops each sweep for handoffs left running whose node is no longer
+    /// on the connection it was asked for: a hub that drains to stop closes
+    /// them all with no word of each ([`Msg::NodeDown`]).
+    pub(super) fn stop_orphan_sweeps_cut_off(&mut self) {
+        let outbox = &self.outbox;
+        self.chunked.orphan_sweeps.retain(|node, sweep| outbox.connection(node) == Some(sweep.conn));
+    }
+
+    /// Whether handoffs left running are being looked for in the threads of
+    /// a node still on the connection it was asked for: `hub.settle()`
+    /// waits for it. Never for a node gone since, as each is while a hub
+    /// drains to stop.
+    pub(super) fn orphan_sweep_in_flight(&self) -> bool {
+        self.chunked.orphan_sweeps.iter().any(|(node, sweep)| self.outbox.connection(node) == Some(sweep.conn))
     }
 
     /// A turn cut to run again (a refused sign-in, a passing fault) settles
@@ -1969,6 +2331,9 @@ impl Runner {
             local_key: message.local_key,
             attached: message.attached,
             opened_file: message.opened_file,
+            coalesced_ids: message.coalesced_ids.clone(),
+            coalesced_from: message.coalesced_from.clone(),
+            sent_at: Some(message.at),
         });
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
@@ -2120,7 +2485,7 @@ impl Runner {
         self.resume_epochs.remove(thread);
     }
 
-    /// A turn run again after a passing provider fault, still waiting to be
+    /// A turn run again after a passing fault, still waiting to be
     /// handed to its node, whose worker's claims all settled or were taken
     /// back meanwhile: nothing runs on its node, so its turn ends here, and
     /// what it would have been run again with goes too. The message its
@@ -2360,12 +2725,13 @@ impl Runner {
             (kept.map_or(0, |kept| kept.total_rotations), super::retry::rotated_step(kept, seq, wrote))
         } else {
             let count = kept.map_or(0, |kept| kept.count);
-            (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq)))
+            (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq, kind)))
         };
         let said: String = error.chars().take(300).collect();
         // Pill's own relay to the hub's gateway away for a moment (a hub
         // disconnect or restart) is said as that, never blamed on the
-        // provider; so is a sign-in through the gateway refused meanwhile.
+        // provider; so are a sign-in through the gateway refused meanwhile,
+        // a lease its node lost and an MCP server that failed to start.
         let fault = match kind {
             ResumeKind::GatewayRelay => "a local gateway relay fault",
             ResumeKind::GatewayAuth => "a sign-in through Pill's gateway refused while it was away",
@@ -2373,6 +2739,8 @@ impl Runner {
             ResumeKind::FileDecode => "a file or image its model's provider could not decode",
             ResumeKind::ContentBlocked => "a reply its model's content safety filters blocked",
             ResumeKind::LeaseRotated => "its node's Antigravity lease moved to another account",
+            ResumeKind::LeaseExpired => "its node's Antigravity lease lapsing before renewal",
+            ResumeKind::McpInit => "an MCP server failing to start",
             ResumeKind::Silence => "its harness never answering",
             ResumeKind::Provider => "a passing provider error",
         };
@@ -2397,6 +2765,8 @@ impl Runner {
             ResumeKind::FileDecode => format!("its model's provider could not decode a file or image it opened ({said}); it runs again on a fresh session without that file ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::ContentBlocked => format!("its model's content safety filters blocked the reply ({said}); it runs again once on a fresh process"),
             ResumeKind::LeaseRotated => format!("its node's Antigravity lease moved to another account ({said}); it runs again at once on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::LeaseExpired => format!("its node's Antigravity lease lapsed before renewal ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::McpInit => format!("an MCP server failed to start ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Silence => format!("its harness never answered ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
@@ -2409,7 +2779,10 @@ impl Runner {
                 // A file its provider could not decode is told as that: the
                 // fresh session never saw it, and should not reopen it as
                 // it is. So is a blocked reply, to be worded differently. One
-                // never answered blames no provider.
+                // never answered blames no provider, nor does Pill's own
+                // gateway relay or its sign-in away, a lease its node was
+                // moved off or that lapsed there, or an MCP server that
+                // failed to start: each is told as what it was.
                 let text = run_again_words(kind, &self.config).to_owned();
                 self.cut_as(thread, seq, Some(reason), text).await
             }
@@ -2441,7 +2814,7 @@ impl Runner {
                 // A rotated-out lease too: the node holds the new one
                 // already, and a fresh process reads it.
                 ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
-                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence => resume_wait(attempt, least, most, thread.as_str()),
+                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence | ResumeKind::LeaseExpired | ResumeKind::McpInit => resume_wait(attempt, least, most, thread.as_str()),
             };
             if !wait.is_zero() {
                 // Bound to this end and the claims the thread holds now:
@@ -2457,6 +2830,8 @@ impl Runner {
                 ResumeKind::FileDecode => "had a file or image refused by the provider",
                 ResumeKind::ContentBlocked => "had its reply blocked by the model's content safety filters",
                 ResumeKind::LeaseRotated => "ran on an Antigravity lease its node was moved off",
+                ResumeKind::LeaseExpired => "ran on an Antigravity lease that lapsed before renewal",
+                ResumeKind::McpInit => "could not start an MCP server",
                 ResumeKind::Silence => "was never answered by its harness",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
@@ -2611,6 +2986,9 @@ impl Runner {
             local_key: carry.local_key,
             attached: carry.attached,
             opened_file: carry.opened_file,
+            coalesced_ids: carry.coalesced_ids.clone(),
+            coalesced_from: carry.coalesced_from.clone(),
+            sent_at: Some(carry.at),
         });
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
@@ -2921,8 +3299,14 @@ impl Runner {
     /// revision whose events the runner took in (`seen_rev`) is left to
     /// those events ([`classify_idle_queued`]). One thread of the sweep's
     /// second part, its row read fresh for it.
+    ///
+    /// A setup discussion held with nothing to run on is looked at again by
+    /// every sweep, never counted as asked for: whatever may give it a model
+    /// wakes it at once ([`Runner::wake_setups_held`]), and this is behind
+    /// that.
     pub(super) async fn sweep_idle_thread(&mut self, row: Thread) {
         let now = self.clock.now();
+        let setup_held = self.setups_held.contains_key(&row.id);
         let holds = IdleHolds {
             rested: self.sweep_rested.contains_key(&row.id),
             want_held: self.want_held.contains_key(&row.id),
@@ -2933,9 +3317,10 @@ impl Runner {
             sandbox_parked: self.sandbox_parked.get(&row.id).map(String::as_str),
             fenced_refused: self.fenced_refused.get(&row.id).map(String::as_str),
             sandbox_start_refused: self.sandbox_start_refused.get(&row.id).map(String::as_str),
+            runs_refused: self.runs_refused.get(&row.id).map(|runs| runs.head.as_str()),
             cut_recovery: self.awaits_cut_recovery(&row),
             limit_parked: self.limit_watch.is_watching(&row.id) || self.limit_watch.is_outage_parked(&row.id),
-            swept: self.swept_idle.get(&row.id).map(String::as_str),
+            swept: self.swept_idle.get(&row.id).filter(|_| !setup_held).map(String::as_str),
             gathering: self.gathering.get(&row.id),
         };
         let verdict = classify_idle_queued(&row, self.seen_rev, &holds, now, self.config.gather_ms);
@@ -2945,6 +3330,10 @@ impl Runner {
         // Nor one whose project is archived, or stopped and does not keep
         // it, as a reconcile leaves it ([`Runner::project_shut`]).
         if self.project_shut(&row).await {
+            return;
+        }
+        if setup_held {
+            Box::pin(self.want_as_read(&row.id, Some(row.rev))).await;
             return;
         }
         // The head this sweep counts as asked for, if it rescues one.
@@ -3240,10 +3629,13 @@ impl Runner {
         self.refuse_node_turn(&thread, None);
         // The node is told the turn is over before anything else of the
         // thread's reaches it: a run of it the node still held never begins
-        // after the next turn's.
+        // after the next turn's. Never an Agent-Managed server that does not
+        // take its work.
         if let (Some(node), Some(turn)) = (&node, &turn) {
-            let id = format!("interrupt:{thread}:over:{turn}");
-            self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+            if !server_refuses(&self.record, &thread, node).await {
+                let id = format!("interrupt:{thread}:over:{turn}");
+                self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+            }
         }
         self.busy.remove(&thread);
         self.handed.remove(&thread);
@@ -3453,7 +3845,7 @@ impl Runner {
                 attachments: Vec::new(),
                 // Told as the system's, summed up from its words: a nudge
                 // set to other words is said as what they read as.
-                mentions: Vec::new(), context: sender_message_context(&Actor::Hub, &thread, &self.config.nudge, None, None, &SenderNames::default()),
+                mentions: Vec::new(), context: sender_message_context(&Actor::Hub, &thread, &self.config.nudge, None, None, &SenderNames::default(), SentWhen::default()),
                 attachment_notes: None,
                 files: Vec::new(),
                 staged: Vec::new(),
@@ -3656,11 +4048,14 @@ impl Runner {
             self.busy.remove(&thread);
             self.handed.remove(&thread);
             // What the stuck turn's node still says it runs opens nothing:
-            // closed before the node is told, as every refusal is.
+            // closed before the node is told, as every refusal is. Never an
+            // Agent-Managed server that does not take its work.
             self.refuse_node_turn(&thread, Some(turn));
             if let Some(node) = view.runner().as_ref() {
-                let id = format!("interrupt:{thread}:stuck:{turn}");
-                self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+                if !server_refuses(&self.record, &thread, node).await {
+                    let id = format!("interrupt:{thread}:stuck:{turn}");
+                    self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+                }
             }
         }
         let label = thread_label(self.thread(&thread).await.as_ref());
@@ -3714,11 +4109,12 @@ impl Runner {
     /// Whether the running thread's node shows an end the record was never
     /// told of that is the running turn's to settle: not open, past what
     /// was accounted for (`told_seq`), under none of [`Runner::untold_flags`],
-    /// and not the end a turn held at a limit runs again from.
+    /// not the end a turn held at a limit runs again from, and not named as
+    /// another turn's ([`mark_matches_turn`]).
     pub(super) fn untold_end(&self, row: &Thread, view: &ThreadView) -> bool {
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
         let held_from = self.retrying.get(&row.id).is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq);
-        !cut_from && !held_from && ends_untold(view, resumed_from, unhanded)
+        !cut_from && !held_from && ends_untold(view, resumed_from, unhanded) && mark_matches_turn(view.record_turn(view.ended_turn_id.as_ref()), row.turn.as_ref())
     }
 
     /// An untold end ([`Runner::untold_end`]) the record could not be told
@@ -3759,6 +4155,11 @@ impl Runner {
     /// welcomed (`reconcile` for that node), so a cut's carry-on is handed
     /// at once. `true` once the thread is handled.
     pub(super) async fn settle_untold_end(&mut self, row: &Thread, view: &ThreadView, node_back: bool) -> bool {
+        // The end of an earlier turn, sent again: nothing of this one's.
+        let of = view.record_turn(view.ended_turn_id.as_ref());
+        if !mark_matches_turn(of, row.turn.as_ref()) {
+            return false;
+        }
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
         let retried = self.retrying.get(&row.id).cloned();
         // The end a turn held at a limit is run again from: its run again
@@ -3801,13 +4202,6 @@ impl Runner {
             // out: the message is kept for the watch.
             let watched = self.keeps_watched(&row.id, view.error.as_deref()).await;
             self.give_back_unread(&row.id, &format!("{}:reconciled", view.ended_seq), watched).await;
-            // Failed on a passing provider fault, and the record
-            // never told (B69): run again as it would have been,
-            // from the count kept on disk, so a restart gives it
-            // no fresh budget. Only an end of the turn running
-            // now: its message was the last one handed, and the
-            // record does not hold this very failure as its last
-            // turn's end already.
             // A sign-in's run once more run again so (or picked
             // up again after a crash, or cut, below) stays that,
             // with its count, read before the run again
@@ -3816,7 +4210,34 @@ impl Runner {
             // wrote first (B110, Review 1 P2-2).
             let was_again = signed_in_again_runs(self.signed_in_again.get(&row.id), row.turn.as_ref(), row.last_turn.as_ref());
             let runs = signin_runs_known(was_again, self.signin_runs.get(&row.id).copied(), row.last_turn.as_ref());
-            if let Some(error) = unhandled_transient_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            // Refused a sign-in through Pill's own gateway while
+            // the hub was away (its restart, most often): run
+            // again from the same count kept on disk, as when
+            // its end is told, never failed at once. First, as
+            // there ([`Runner::take_mark`]): whatever passing words
+            // come with it, it is the gateway's, and one past its
+            // count is taken up as nothing else below.
+            let gateway_auth = match unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+                Some(error) if self.thread_uses_gateway(&row.id, Some(row)).await => Some(error),
+                _ => None,
+            };
+            if let Some(error) = gateway_auth {
+                if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::GatewayAuth).await {
+                    if was_again {
+                        self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
+                    }
+                    return true;
+                }
+            }
+            let other_fault = gateway_auth.is_none() && !probe_failed;
+            // Failed on a passing provider fault, and the record
+            // never told (B69): run again as it would have been,
+            // from the count kept on disk, so a restart gives it
+            // no fresh budget. Only an end of the turn running
+            // now: its message was the last one handed, and the
+            // record does not hold this very failure as its last
+            // turn's end already.
+            if let Some(error) = unhandled_transient_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::of(error)).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
@@ -3829,7 +4250,7 @@ impl Runner {
             // again at once on the fresh session its engine
             // started, from the same count kept on disk, as when
             // its end is told. Never on any other harness.
-            if let Some(error) = unhandled_file_decode_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_file_decode_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if file_decode_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) && self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::FileDecode).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
@@ -3840,7 +4261,7 @@ impl Runner {
             // A reply its model's content safety filters blocked,
             // on Antigravity, while the hub was away: run again
             // once, as when its end is told.
-            if let Some(error) = unhandled_content_blocked_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_content_blocked_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if let Some(kind) = antigravity_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) {
                     if self.resume_transient(&row.id, view.ended_seq, error, None, kind).await {
                         if was_again {
@@ -3853,20 +4274,8 @@ impl Runner {
             // Its harness crashed under it while the hub was
             // away (HC-R2 C4): picked up again as it would have
             // been, from the crash count kept on disk.
-            if let Some(error) = unhandled_crash_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_crash_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if self.resume_crash(&row.id, view.ended_seq, error, None).await {
-                    if was_again {
-                        self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
-                    }
-                    return true;
-                }
-            }
-            // Refused a sign-in through Pill's own gateway while
-            // the hub was away (its restart, most often): run
-            // again from the same count kept on disk, as when
-            // its end is told, never failed at once.
-            if let Some(error) = unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
-                if self.thread_uses_gateway(&row.id, Some(row)).await && self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::GatewayAuth).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
@@ -3934,7 +4343,7 @@ impl Runner {
             if !sent_for_turn(&view.sent, row.turn.as_ref()) {
                 Box::pin(self.overtaking_turn_ended(&row.id, row.turn.as_ref(), view.started_seq, view.ended_seq, how == HowEnded::Completed)).await;
             }
-            if self.end_turn_upto(&row.id, id, how, view.error.clone(), view.ended_seq).await {
+            if self.end_turn_of_upto(&row.id, of.cloned(), id, how, view.error.clone(), Some(view.ended_seq)).await {
                 self.settled.insert(row.id.clone(), view.ended_seq);
                 // Failed for good at a limit or by an outage (its
                 // hold over while the hub was away, say): its
@@ -4020,7 +4429,7 @@ impl Runner {
     /// Whether `row`'s project keeps a turn from being asked for it
     /// (`SqliteStore::project_shut`). A record that does not answer keeps
     /// nothing back: what is asked for is still the record's to refuse.
-    async fn project_shut(&self, row: &Thread) -> bool {
+    pub(super) async fn project_shut(&self, row: &Thread) -> bool {
         if row.project.is_none() {
             return false;
         }
@@ -4055,6 +4464,7 @@ impl Runner {
             self.watch_forget(&thread, "its project was archived");
             self.want_held.remove(&thread);
             self.unrefuse(&thread);
+            self.setups_held.remove(&thread);
             self.gathering.remove(&thread);
             self.swept_idle.remove(&thread);
             if !running {
@@ -4128,7 +4538,10 @@ impl Runner {
             if standalone_compaction_sent(&view.sent, &row).is_some() && !self.adopt_compaction(&row.id, &row) {
                 return None;
             }
-            self.on_mark(row.id.clone(), view.started_seq, TurnMark::Started { harness: None, model: None, member: false, grant: None }).await;
+            // As its node wrote it: one that names a turn is let in, or not,
+            // here as when it is told.
+            let turn_id = self.started_turn_id(&row.id, view.started_seq).await;
+            self.on_mark(row.id.clone(), view.started_seq, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id }).await;
             return None;
         }
         match row.state {
@@ -4194,15 +4607,11 @@ impl Runner {
                     self.clear_steered(&row.id, &format!("{AGAIN}{}", view.ended_seq));
                     // Taken up after a crash or a cut (HC-R2), it is
                     // told to pick up as it was.
-                    let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error));
-                    let kind = match view.error.as_deref() {
-                        Some(error) if transient_resume(error) => ResumeKind::of(error),
-                        Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
-                        Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
-                        _ => ResumeKind::Provider,
-                    };
+                    let kept_kind = view.resumed.and_then(|kept| kept.kind);
+                    let crashed = reconcile_carry_on_is_crash(view.outcome, kept_kind, view.error.as_deref());
+                    let kind = reconcile_resume_kind(kept_kind, view.error.as_deref());
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told
@@ -4591,6 +5000,42 @@ pub(crate) struct StaleSweepWork {
     pub step_queued: bool,
 }
 
+/// How many threads are read at once, with one reader, for handoff entries
+/// left running ([`Runner::sweep_idle_orphan_handoffs`]).
+pub(super) const ORPHAN_SLICE: usize = 64;
+
+/// How many times more a sweep reads the threads that moved while it read
+/// them ([`Runner::on_orphan_handoffs_swept`]).
+pub(super) const ORPHAN_AGAIN_MOST: u32 = 2;
+
+/// How long it waits before the first of those, and as much longer before
+/// each after it: past what a write waits to be kept with others
+/// ([`crate::Config::group_ms`]).
+const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
+/// A node's idle threads being read, off the loop, for handoff entries left
+/// running ([`Runner::sweep_idle_orphan_handoffs`]). Dropped, it stops:
+/// before its next thread, where it is reading.
+#[derive(Debug)]
+pub(crate) struct OrphanSweep {
+    pub generation: u64,
+    pub conn: u64,
+    /// The threads it read that were written to since, or are still to be:
+    /// read again after.
+    pub moved: Vec<ThreadId>,
+    /// How many times such threads were read again before this read.
+    pub again: u32,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for OrphanSweep {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.task.abort();
+    }
+}
+
 /// What the loop has under way a slice at a time, between its messages.
 #[derive(Debug, Default)]
 pub(crate) struct Chunked {
@@ -4598,6 +5043,10 @@ pub(crate) struct Chunked {
     pub generation: u64,
     pub reconcile: Option<ReconcileWork>,
     pub sweep: Option<StaleSweepWork>,
+    /// Each node's sweep for handoffs left running, and whose turn it is to
+    /// read among them: one slice at once.
+    pub orphan_sweeps: HashMap<NodeId, OrphanSweep>,
+    pub orphan_reader: Arc<tokio::sync::Mutex<()>>,
     /// Threads looked at by reconciles taken a slice at a time, and by
     /// stale sweeps, since the hub started: what tests and diagnostics count.
     pub reconciled: u64,
@@ -4647,8 +5096,16 @@ pub struct ChunkedProbe {
     pub sweep_skipped: u64,
     pub tails_ran: Vec<(NodeId, u64, u64)>,
     pub tails_skipped: u64,
+    /// The nodes whose handoffs left running are being looked for, and the
+    /// threads swept for them.
+    pub orphan_sweeps: Vec<(NodeId, u64)>,
+    pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// The threads watched as handed over (`STALE` among them).
     pub handed_over: Vec<ThreadId>,
+    /// The setup discussions held with nothing to run on.
+    pub setups_held: std::collections::HashSet<ThreadId>,
+    /// The threads with a compaction lost with its node, its end to come.
+    pub lost_compactions: Vec<ThreadId>,
     pub seen_rev: pill_proto::Revision,
 }
 
@@ -4901,11 +5358,11 @@ impl Runner {
         sub.switch("msg:node_up:sources");
         Box::pin(self.sources_of(&node)).await;
         // A handoff entry an earlier run of the hub left running for an
-        // idle thread of it is closed now, not at that thread's next
-        // turn's end (NH-2 R1 minor #13).
+        // idle thread of it is closed soon, not at that thread's next
+        // turn's end (NH-2 R1 minor #13): looked for off this loop.
         if tail.cross_harness {
             sub.switch("msg:node_up:orphan_handoffs");
-            Box::pin(self.sweep_idle_orphan_handoffs(&node)).await;
+            self.sweep_idle_orphan_handoffs(&node, tail.conn);
         }
         drop(sub);
         let took = began.elapsed();
@@ -5119,7 +5576,11 @@ impl Runner {
             sweep_skipped: self.chunked.sweep_skipped,
             tails_ran: self.chunked.tails_ran.clone(),
             tails_skipped: self.chunked.tails_skipped,
+            orphan_sweeps: self.chunked.orphan_sweeps.iter().map(|(node, sweep)| (node.clone(), sweep.conn)).collect(),
+            handoffs_swept: self.handoffs_swept.clone(),
             handed_over: self.handed_over.keys().cloned().collect(),
+            setups_held: self.setups_held.keys().cloned().collect(),
+            lost_compactions: self.lost_compactions.keys().cloned().collect(),
             seen_rev: self.seen_rev,
         }
     }
@@ -5661,13 +6122,45 @@ pub(super) fn carry_on_takes_turn_end_wake(stale_work: &mut crate::stale_work::R
     true
 }
 
+/// What a thread's turn was run again for from the end its node shows, once
+/// a restart lost the carry-on that said so: as it was kept with that end
+/// (`kept_kind`, [`KeptResume::kind`]), never read again from its words. One
+/// an earlier hub kept says none, and is read from that end's `error`, in
+/// the order its end was as it was told ([`Runner::take_mark`]): a
+/// refused sign-in is run again on this count only when Pill's gateway was
+/// away, whatever passing words come with it.
+pub(super) fn reconcile_resume_kind(kept_kind: Option<ResumeKind>, error: Option<&str>) -> ResumeKind {
+    if let Some(kind) = kept_kind {
+        return kind;
+    }
+    match error {
+        Some(error) if gateway_transient_auth_refusal(error) => ResumeKind::GatewayAuth,
+        Some(error) if transient_resume(error) => ResumeKind::of(error),
+        Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
+        Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
+        _ => ResumeKind::Provider,
+    }
+}
+
+/// Whether a thread's turn, its carry-on lost with a restart, was taken up
+/// after a cut or a crash ([`Runner::resume_crash`]), and so is told to pick
+/// up ([`Config::carry_on`]), not what it was run again for
+/// ([`reconcile_resume_kind`]). A cut always was. A crash keeps no kind with
+/// its end ([`crash_step`]): one kept with a kind (`kept_kind`) was run again
+/// for that, whatever its `error` says; with none, its error is read, as its
+/// end was when it was told.
+pub(super) fn reconcile_carry_on_is_crash(outcome: Option<TurnOutcome>, kept_kind: Option<ResumeKind>, error: Option<&str>) -> bool {
+    outcome == Some(TurnOutcome::Interrupted)
+        || (kept_kind.is_none() && error.is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error)))
+}
+
 /// What is kept on disk for a run again after a passing fault, the
-/// `attempt`th in a row, from the end at `seq`: the count and end of runs
-/// again, and whatever else `kept` held (HC-R2's crash counters: crashes
-/// with no progress, the progress mark, the last crash and the total), so
-/// a passing fault never resets a crash budget.
-pub(super) fn transient_resume_kept(kept: Option<KeptResume>, attempt: u8, seq: u64) -> KeptResume {
-    KeptResume { count: attempt, seq, ..kept.unwrap_or_default() }
+/// `attempt`th in a row, from the end at `seq`, for `kind`: the count, end
+/// and kind of runs again, and whatever else `kept` held (HC-R2's crash
+/// counters: crashes with no progress, the progress mark, the last crash and
+/// the total), so a passing fault never resets a crash budget.
+pub(super) fn transient_resume_kept(kept: Option<KeptResume>, attempt: u8, seq: u64, kind: ResumeKind) -> KeptResume {
+    KeptResume { count: attempt, seq, kind: Some(kind), ..kept.unwrap_or_default() }
 }
 
 /// Whether a handoff's first turn failed for its native resume (NH-3,
@@ -5837,6 +6330,10 @@ pub(super) struct IdleHolds<'a> {
     /// The message refused as its cloud sandbox could not be started
     /// (`sandbox_start_refused`): never lifted for a wedged check-in either.
     pub sandbox_start_refused: Option<&'a str>,
+    /// The message refused for what its thread runs on (`runs_refused`):
+    /// never lifted for a wedged check-in either, as the next would fail the
+    /// same.
+    pub runs_refused: Option<&'a str>,
     /// Its cut turn is still to be taken up
     /// ([`Runner::awaits_cut_recovery`]), ahead of the message refused for
     /// it: never lifted for a wedged check-in either.
@@ -5877,7 +6374,7 @@ pub(super) fn classify_idle_queued(row: &Thread, seen_rev: pill_proto::Revision,
     let Some(first) = holds.again.or(row.queued.first()) else {
         return IdleSweep::Skip;
     };
-    let lasting = [holds.placement_refused, holds.sandbox_parked, holds.fenced_refused, holds.sandbox_start_refused].contains(&Some(first.id.as_str())) || holds.cut_recovery;
+    let lasting = [holds.placement_refused, holds.sandbox_parked, holds.fenced_refused, holds.sandbox_start_refused, holds.runs_refused].contains(&Some(first.id.as_str())) || holds.cut_recovery;
     if holds.refused == Some(first.id.as_str()) && !wedged_lift(row, holds.limit_parked, lasting) {
         return IdleSweep::Skip;
     }

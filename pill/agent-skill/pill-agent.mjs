@@ -541,6 +541,7 @@ var BINARY_FILES = "binary_files";
 var THREADS_PAGE_FILTERS = "threads_page_filters";
 var THREADS_PAGE_SCOPES = "threads_page_scopes";
 var TERMINAL_PTY = "terminal_pty";
+var TERMINAL_CLIPBOARD = "terminal_clipboard";
 var PROJECT_PROPOSE_TEAM = "project_propose_team";
 var SIGN_IN_CODES = "integration_owner_step_input";
 var REMOTE_COMMANDS_THREADS = "remote_commands_threads";
@@ -548,7 +549,16 @@ var INTEGRATION_PR_CARD = "integration_pr_card";
 var WEB_DEPLOY_ACTIONS = "web_deploy_actions";
 var DELIVERABLES_PAGED = "deliverables_paged";
 var NOTICE_REF = "notice_ref";
-var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF];
+var EXTENSION_PAIR_NODE = "extension_pair_node";
+var INTEGRATION_CONNECTED_REDIRECT = "integration_connected_redirect";
+var OTHER_ITEM_COUNTS = "other_item_counts";
+var ITEMS_PAGE_NO_OUTCOME = "items_page_no_outcome";
+var DELIVERABLES_WATCH = "deliverables_watch";
+var SLOW_LINK_TUNING = "slow_link_tuning";
+var VIEW_REF = "view_ref";
+var CUA_FRAME_DEFERRAL = "cua_frame_deferral";
+var DEVICE_NODE_LINK = "device_node_link";
+var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK];
 var WORKING_SET_FEATURE = "working_set";
 var WORKING_SET_JOBS_FEATURE = "working_set_jobs";
 var FLAG_DEFLATE = 1;
@@ -1985,7 +1995,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
   }
   static async connectOnce(url, hubKey, options, v2) {
     const WS = options.WebSocket ?? globalThis.WebSocket;
-    const timeoutMs = options.handshakeTimeoutMs ?? 15e3;
+    const timeoutMs = options.handshakeTimeoutMs ?? 3e4;
     const initiator = await Initiator.create(hubKey, void 0, v2 ? { maxFragment: MAX_FRAGMENT_V2 } : {});
     try {
       return await _PillLinkTunnel.handshake(url, initiator, options, v2, WS, timeoutMs);
@@ -2203,7 +2213,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
 // ../client/sync/src/relay.ts
 var RELAY_MAX_MESSAGE = 36 * 1024 * 1024;
 var RELAY_MAX_QUEUED = 48 * 1024 * 1024;
-var RELAY_DIAL_MOST = 35e3;
+var RELAY_DIAL_MOST = 65e3;
 function isLoopback(host) {
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
   return h === "localhost" || h === "::1" || /^127\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)$/.test(h);

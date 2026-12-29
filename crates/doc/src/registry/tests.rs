@@ -617,6 +617,27 @@ fn field_mutators_round_trip() {
     assert_eq!(dev.last_seen_at, Some(ts(6_000)));
 }
 
+/// Forgetting what the last message said leaves the rest of the row, when
+/// it was said too, and makes no row for a chat that has none.
+#[test]
+fn clearing_a_last_message_preview_keeps_the_rest_of_the_row() {
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    ws.set_chat_last_message("chat-1", "preview text", ts(5_000)).unwrap();
+    let before = ws.chat("chat-1").unwrap().unwrap();
+
+    assert!(ws.clear_chat_last_message_preview("chat-1").unwrap());
+    let after = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(after.last_message_preview, None);
+    assert_eq!(after, Chat { last_message_preview: None, ..before });
+
+    let queued = ws.pending_len();
+    assert!(ws.clear_chat_last_message_preview("chat-1").unwrap());
+    assert_eq!(ws.pending_len(), queued, "nothing to clear: nothing written");
+    assert!(!ws.clear_chat_last_message_preview("nope").unwrap());
+    assert!(ws.chat("nope").unwrap().is_none());
+}
+
 /// Host stamps repeat on every turn; one that says nothing new pushes
 /// nothing (each push is a stored row in the room and a broadcast).
 #[test]

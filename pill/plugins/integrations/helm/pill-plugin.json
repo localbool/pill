@@ -26,13 +26,15 @@
       "darwin_arm64": "https://get.helm.sh/helm-v4.3.3-darwin-arm64.tar.gz",
       "darwin_x86_64": "https://get.helm.sh/helm-v4.3.3-darwin-amd64.tar.gz",
       "linux_x86_64": "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz",
-      "linux_arm64": "https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz"
+      "linux_arm64": "https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz",
+      "windows_x86_64": "https://get.helm.sh/helm-v4.3.3-windows-amd64.zip"
     },
     "sha256": {
       "darwin_arm64": "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462",
       "darwin_x86_64": "5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe",
       "linux_x86_64": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
-      "linux_arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+      "linux_arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637",
+      "windows_x86_64": "ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18"
     },
     "no_auto_update": true
   },
@@ -45,11 +47,55 @@
       { "flag": "--post-renderer-args" },
       { "flag": "--kubeconfig" },
       { "flag": "--repository-config" },
-      { "flag": "--registry-config" }
+      { "flag": "--registry-config" },
+      { "flag": "--kube-apiserver" },
+      { "flag": "--kube-token" },
+      { "flag": "--kube-ca-file" },
+      { "flag": "--kube-tls-server-name" },
+      { "flag": "--kube-insecure-skip-tls-verify" },
+      { "flag": "--kube-as-user" },
+      { "flag": "--kube-as-group" },
+      { "flag": "-v", "tier": "read_only" },
+      { "flag": "--v", "tier": "read_only" },
+      { "flag": "--vmodule", "tier": "read_only" },
+      { "flag": "--debug", "tier": "read_only" },
+      { "flag": "--log-file", "tier": "read_only" },
+      { "flag": "--log-dir", "tier": "read_only" },
+      { "flag": "--repository-cache", "tier": "read_only" },
+      { "flag": "--content-cache", "tier": "read_only" },
+      { "flag": "--insecure-skip-tls-verify", "tier": "read_only" },
+      { "flag": "--plain-http", "tier": "read_only" },
+      { "flag": "--ca-file", "tier": "read_only" },
+      { "flag": "--pass-credentials-all", "tier": "read_only" },
+      { "flag": "--pass-credentials", "tier": "read_only" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["list"],
+        ["ls"],
+        ["history"],
+        ["hist"],
+        ["search", "repo"],
+        ["search", "hub"],
+        ["show", "chart"],
+        ["show", "readme"],
+        ["show", "crds"],
+        ["inspect", "chart"],
+        ["inspect", "readme"],
+        ["inspect", "crds"],
+        ["verify"],
+        ["dependency", "list"],
+        ["dependency", "ls"],
+        ["dep", "list"],
+        ["dep", "ls"],
+        ["plugin", "list"],
+        ["plugin", "ls"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": false,
@@ -79,7 +125,9 @@
     "capability_tags": ["kubernetes", "packages", "deploy", "releases"],
     "quick_examples": ["helm list -A -o json", "helm template my-release ./chart", "helm upgrade --install my-release ./chart --dry-run=server"],
     "safety_notes": [
+      "Read-only lists releases and their history, searches charts and shows a chart's own files. `status`, `get`, `template`, `lint`, `env` and `repo list` need Standard: they can print a release's values, a file or a repository's password.",
       "install, upgrade, rollback and uninstall change the cluster: run with --dry-run first and confirm.",
+      "The machine's kubeconfig decides the cluster: pick one of its contexts with `--kube-context`. `--kube-apiserver`, `--kube-token`, `--kube-as-user` and the other `--kube-` flags are blocked.",
       "plugin install and plugin update (which run plugin hooks) are blocked."
     ]
   }

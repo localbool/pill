@@ -65,13 +65,15 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod at;
 mod folder;
+mod loader;
 mod program;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 
 pub use folder::Folder;
 use folder::Kind;
-pub use program::{absolute_only, command, program, resolved, resolved_in, search_path};
+pub use loader::{clean_loader_vars, loader_vars};
+pub use program::{absolute_only, command, program, resolved, resolved_in, search_path, system_program};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -1177,10 +1179,11 @@ pub const AMBIENT_VARS: &[&str] = &[
     "GIT_GRAFT_FILE",
 ];
 
-/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away, and a `PATH` with
-/// no empty or relative entry ([`search_path`]).
+/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away, and a `PATH` and
+/// loader variables with no empty or relative entry ([`search_path`],
+/// [`loader_vars`]).
 fn scrubbed() -> Vec<(&'static str, Option<OsString>)> {
-    AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).chain([("PATH", Some(search_path()))]).collect()
+    AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).chain([("PATH", Some(search_path()))]).chain(loader_vars()).collect()
 }
 
 /// Sets each of `env` for `command`, or takes it away where it has no value.

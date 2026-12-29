@@ -2,6 +2,9 @@
 // runs go, and with them every role's model or fallback, the model new work starts on, the Assistant's model,
 // Dictation's cleanup and any thread that names one of them or the harness itself. Pure, so the tests import it.
 
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
+
 type Row = Record<string, unknown>;
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -49,17 +52,17 @@ export function harnessCascade(
   };
   const cleared: string[] = [];
   for (const r of of.roles) {
-    const role = str(r.name) || "A role";
+    const role = str(r.name) || t("settings.auth.role");
     const scope = (r.scope ?? {}) as Row;
-    const named = scope.kind === "project" && str(scope.project) ? `${role} in ${of.project(str(scope.project))}` : role;
-    if (hit(r.model, false)) cleared.push(`${named}'s model`);
-    else if (((r.fallbacks as Row[] | undefined) ?? []).some((f) => hit(f, true))) cleared.push(`${named}'s fallback`);
+    const named = scope.kind === "project" && str(scope.project) ? t("settings.auth.in", { role, project: of.project(str(scope.project)) }) : role;
+    if (hit(r.model, false)) cleared.push(t("settings.harnessCascade.sModel", { named }));
+    else if (((r.fallbacks as Row[] | undefined) ?? []).some((f) => hit(f, true))) cleared.push(t("settings.harnessCascade.sFallback", { named }));
   }
   const ws = of.workspace;
-  if (ws && hit(ws.default_model, true)) cleared.push("The model new work starts on");
-  if (ws && hit(ws.assistant_model, true)) cleared.push("The Assistant's model");
+  if (ws && hit(ws.default_model, true)) cleared.push(t("settings.harnessCascade.modelNewWorkStarts"));
+  if (ws && hit(ws.assistant_model, true)) cleared.push(t("settings.harnessCascade.assistantsModel"));
   const cleanup = (of.dictation?.cleanup ?? {}) as Row;
-  if (cleanup.enabled && (gone.has(str(cleanup.model)) || same(str(cleanup.harness), harness))) cleared.push("Dictation cleanup");
+  if (cleanup.enabled && (gone.has(str(cleanup.model)) || same(str(cleanup.harness), harness))) cleared.push(t("settings.harnessCascade.dictationCleanup"));
   const running = of.threads.filter(
     (t) =>
       t.state === "running" &&

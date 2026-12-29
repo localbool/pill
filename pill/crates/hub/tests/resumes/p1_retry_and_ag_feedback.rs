@@ -36,7 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const QUICK: Duration = Duration::from_secs(20);
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn, within: Duration) -> StartTurn {
@@ -387,6 +387,64 @@ async fn a_report_the_router_did_not_take_is_sent_again() {
     not_running(&mut client, &thread, QUICK);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(router.feedback().len(), 2, "sent again once taken");
+}
+
+/// Antigravity gone mid-prompt as Google wants its leased account verified,
+/// as the harness says it: the account's fault and no crash, though it says
+/// the process exited. The account is set aside and the turn runs again at
+/// once on another, never taken up again on the same one, wherever Google
+/// sends its person (here to a page whose link no one is offered).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leased_account_to_verify_is_rotated_off_though_its_process_exited() {
+    let router = Router::start(vec![leased("ag-1", "ya29.one"), leased("ag-2", "ya29.two")], vec![(200, json!({ "ok": true, "locked": true }))]).await;
+    let World { _scratch, _hub, mut client, mut node } = on_a_lease("p1-ag-verify", &router).await;
+    let thread = client.created("thread.create", json!({ "title": "To verify", "harness": "antigravity" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+    let first = a_turn(&mut node, QUICK).await;
+    let said = "Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/identifier\n\nReason: Your current account is not eligible for Antigravity.\n\nAntigravity exited unexpectedly (exit status: 1): google3.ccpa_connection.onboard.IneligibleUserError: no. Verification URL: https://accounts.google.com/v3/signin/identifier";
+    run(&mut node, &tid, &first, 1, failed(said)).await;
+    let second = a_turn(&mut node, QUICK).await;
+    assert_eq!(token_of(&second), ("pill-router:ag-2".to_owned(), "ya29.two".to_owned()));
+    let told = wait("the report", QUICK, || Some(router.feedback()).filter(|told| !told.is_empty()));
+    assert_eq!((told[0].body["account_id"].as_str(), told[0].body["outcome"].as_str()), (Some("ag-1"), Some("validation_required")));
+    assert_eq!(router.leases().last().unwrap().body["exclude_accounts"], json!(["ag-1"]));
+    run(&mut node, &tid, &second, 3, ended(TurnOutcome::Completed)).await;
+    let row = not_running(&mut client, &thread, QUICK);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert_eq!(router.feedback().len(), 1, "reported once");
+}
+
+/// The same refusal on an account of the person's own: the turn fails with
+/// it at once, and its message waits for the account, never run again as
+/// after a crash; once an account may serve, the hub runs it by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_own_account_to_verify_fails_the_turn_though_its_process_exited() {
+    let World { _scratch, _hub, mut client, mut node } = world("p1-ag-verify-own", &[("PILL_HUB_RETRY_LEAST_MS", "100")]).await;
+    let thread = client.created("thread.create", json!({ "title": "To verify", "harness": "antigravity" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+    let first = a_turn(&mut node, QUICK).await;
+    let said = "Antigravity isn't signed in.; Antigravity exited unexpectedly (exit status: 1): google3.ccpa_connection.onboard.IneligibleUserError: no. Verification URL: https://accounts.google.com/v3/signin/continue";
+    run(&mut node, &tid, &first, 1, failed(said)).await;
+    assert!(no_turn(&mut node, Duration::from_secs(4)).await, "taken up again");
+    let row = not_running(&mut client, &thread, QUICK);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    let waits = row["queued"].as_array().expect("its message waits");
+    assert_eq!(waits.len(), 1, "{row}");
+    assert!(waits[0]["id"].as_str().is_some_and(|id| id.starts_with("failed-")), "{row}");
+
+    // An account may serve now: read as one signed in again is
+    // (`account_usable_again`). The message runs by itself, and once, so the
+    // card over the composer offers no Retry while it waits (`heldFailed`).
+    client.done("account.add", json!({ "name": "Antigravity", "kind": "sign_in", "provider": "google-antigravity", "format": "", "address": "", "models": { "gemini-x": "" } }));
+    let again = a_turn(&mut node, QUICK).await;
+    assert_eq!((again.thread.clone(), again.message.text.as_str()), (tid.clone(), "Do the thing"));
+    run(&mut node, &tid, &again, 3, ended(TurnOutcome::Completed)).await;
+    assert!(no_turn(&mut node, Duration::from_secs(4)).await, "run twice");
+    let row = not_running(&mut client, &thread, QUICK);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "{row}");
 }
 
 /// What Antigravity's turn ends with when Google refuses its request with

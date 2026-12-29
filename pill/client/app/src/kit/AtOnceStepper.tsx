@@ -11,6 +11,8 @@ import { createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup, NumberInputIncrement } from "@ui-sdk/solid/number-input";
 import { Ic } from "../ui";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { keyStepsUp, stepUpFromNoLimit } from "../roles/capacity";
 import { AtOnceEcho, StepPress } from "../settings/atOnce";
 
@@ -61,7 +63,7 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
   // above the most elsewhere is shown as it is, not cut to 999 beside "N of 1500 active".
   const [shown, setShown] = createSignal<number | null>(asSet(props.value), { ownedWrite: true });
   // What the empty box says, and what a finger reads over it at rest (the number as the box writes it, or that).
-  const empty = () => (props.floor ? String(props.floor) : "No limit");
+  const empty = () => (props.floor ? String(props.floor) : t("panels.kit.atOnceNone"));
   const atRest = () => {
     const n = shown();
     return n === null ? empty() : countText(n);
@@ -137,20 +139,20 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
       }}
     >
       <NumberInputGroup class="nst-g">
-        <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || shown() === null || (!!props.floor && (shown() ?? 0) <= props.floor)} aria-label={`Fewer ${props.label} threads at once`}>
+        <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || shown() === null || (!!props.floor && (shown() ?? 0) <= props.floor)} aria-label={t("panels.kit.atOnceFewer", { label: props.label })}>
           <Ic i="i-minus" class="ic s" />
         </NumberInputDecrement>
-        <NumberInputControl class="num" aria-label={`${props.label}: threads at once`} placeholder={empty()} />
+        <NumberInputControl class="num" aria-label={t("panels.kit.atOnceOf", { label: props.label })} placeholder={empty()} />
         {/* Under a finger, at rest, what it holds is drawn here, centred between the buttons. */}
         <span class="nst-v" aria-hidden="true" data-empty={shown() === null ? "" : undefined}>
           {atRest()}
         </span>
-        <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || (shown() ?? 0) >= AT_ONCE_MOST} aria-label={`More ${props.label} threads at once`}>
+        <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || (shown() ?? 0) >= AT_ONCE_MOST} aria-label={t("panels.kit.atOnceMore", { label: props.label })}>
           <Ic i="i-plus" class="ic s" />
         </NumberInputIncrement>
       </NumberInputGroup>
       <span class="q" aria-hidden="true">
-        at once
+        {t("panels.kit.atOnce")}
       </span>
     </NumberInput>
   );

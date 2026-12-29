@@ -20,10 +20,14 @@ import { Confirm } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
 import { LActs, LSection } from "./DetailParts";
-import { AuthorChip, Fact, NO_LINE, agentMade, lineUp, makerOf, refreshVault, useNow } from "./vaultParts";
+import { AuthorChip, Fact, noLine, agentMade, lineUp, makerOf, refreshVault, useNow } from "./vaultParts";
 import { uid } from "./Form";
 import { SetRow } from "./vaultForm";
 import { vaultReadOne, vaultSend } from "./vaultLock";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { nameComma } from "./commas";
 
 /** When something was, short, its whole time on hover. */
 function When(props: { at: number | undefined; now: number }): JSX.Element {
@@ -44,7 +48,7 @@ export function AuthorFacts(props: { entry: VaultEntry }): JSX.Element {
   const now = useNow();
   return (
     <Show when={agentMade(props.entry)}>
-      <Fact name="Origin" tall={!!props.entry.created_by_thread}>
+      <Fact name={t("settings.vaultAuthor.origin")} tall={!!props.entry.created_by_thread}>
         <span class="vt-by" data-vault="origin">
           <span class="vt-by-l">
             <AuthorChip by="agent" />
@@ -56,7 +60,7 @@ export function AuthorFacts(props: { entry: VaultEntry }): JSX.Element {
       </Fact>
       <Show when={props.entry.updated_by_kind}>
         {(by) => (
-          <Fact name="Updated" tall={!!props.entry.updated_by_thread}>
+          <Fact name={t("settings.vaultAuthor.updated")} tall={!!props.entry.updated_by_thread}>
             <span class="vt-by" data-vault="updated">
               <span class="vt-by-l">
                 <AuthorChip by={by() as SecretAuthor} />
@@ -79,12 +83,12 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
   const [why, setWhy] = createSignal("");
   const shown = () => ahead() ?? props.owner;
   const open = createMemo(() => m.projects().filter((p) => str(p.state) !== "archived"));
-  const groups = () => [{ label: "Projects", options: open().map((p) => ({ value: `project:${str(p.id)}`, name: str(p.name) })) }];
+  const groups = () => [{ label: t("settingsInline.settings.projects"), options: open().map((p) => ({ value: `project:${str(p.id)}`, name: str(p.name) })) }];
   // One kept for a project no longer offered still says which.
   const missing = () => {
     const at = shown();
     if (!at.startsWith("project:") || open().some((p) => `project:${str(p.id)}` === at)) return undefined;
-    return { value: at, name: str(m.projects().find((p) => `project:${str(p.id)}` === at)?.name) || "Removed project" };
+    return { value: at, name: str(m.projects().find((p) => `project:${str(p.id)}` === at)?.name) || t("settingsInline.places.removedProject") };
   };
   // Picks go out one at a time, in the order they were made; the last one's answer settles what is shown.
   let turn = 0;
@@ -108,7 +112,7 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
     if (!lineUp()) {
       // Nothing changed for the select to follow, so it is put back by hand.
       el.value = shown();
-      return void setWhy(NO_LINE);
+      return void setWhy(noLine());
     }
     const name = props.entry.name;
     const mine = ++turn;
@@ -119,9 +123,9 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
       let no = "";
       try {
         const a = await setSecretOwner({ send: vaultSend }, { name, owner: to }).answer;
-        if (!a.ok) no = plainWords(str((a as { reason?: unknown }).reason), "Not changed") || "Not changed";
+        if (!a.ok) no = plainWords(str((a as { reason?: unknown }).reason), t("settingsInline.form.notChanged")) || t("settingsInline.form.notChanged");
       } catch {
-        no = "Couldn't reach your hub. Try again.";
+        no = t("settingsInline.settings.couldntReachHubTryAgain");
       }
       const newest = mine === turn && !left;
       // Left as its entry went, there is none to read: only what became of the pick is said.
@@ -129,24 +133,24 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
       const reading = refreshVault(true);
       if (newest && !no) taken = true;
       const read = await reading;
-      if (left) return void (no && toast({ text: `Scope of ${name} not changed`, tone: "fault" }));
+      if (left) return void (no && toast({ text: t("settings.vaultAuthor.scopeNotChanged", { name }), tone: "fault" }));
       if (mine !== turn) return;
       if (no) return setAhead(null), void setWhy(no);
       // A read that failed gives back what was read before: the very entry this page has.
-      if (read.entries.find((e) => e.name === name) === was) setWhy("Changed. Couldn't refresh this page");
+      if (read.entries.find((e) => e.name === name) === was) setWhy(t("settings.vaultAuthor.changedCouldntRefreshPage"));
     });
   };
   return (
-    <LSection name="Access" class="vt-sec" data={{ "data-vault": "scope" }}>
+    <LSection find="Access" name={t("settingsInline.detailParts.access")} class="vt-sec" data={{ "data-vault": "scope" }}>
       <ul class="us-rows vt-set">
-        <SetRow name="Scope" id="vt-scope-n" fault={why()}>
+        <SetRow name={t("settingsInline.vaultAuthor.scope")} id="vt-scope-n" fault={why()}>
           <Select
             class="vt-scope"
             aria-labelledby="vt-scope-n"
             value={shown()}
             options={[
-              { value: "workspace", name: "Workspace" },
-              { value: "home", name: "Home" },
+              { value: "workspace", name: t("settings.settings.workspace") },
+              { value: "home", name: t("settingsInline.vaultAccess.home") },
             ]}
             groups={open().length ? groups() : []}
             missing={missing()}
@@ -227,39 +231,39 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
   const restore = async () => {
     const at = asking();
     if (!at || busy()) return;
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     setBusy(true);
     setWhy("");
-    let no = "Not restored";
+    let no = t("settings.vaultAuthor.notRestored");
     try {
       const a = await restoreSecretVersion({ send: vaultSend }, { name: props.entry.name, version: at.version }).answer;
       if (a.ok) {
         const made = Number(((a as { output?: { version?: unknown } }).output ?? {}).version);
         await refreshVault(true);
-        toast({ text: made ? `v${at.version} restored as v${made}` : `v${at.version} restored` });
+        toast({ text: made ? t("settings.vaultAuthor.vRestoredV", { version: at.version, made }) : t("settings.vaultAuthor.vRestored", { version: at.version }) });
         if (mine === session) shut();
         return;
       }
       no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
     } catch {
-      no = "Couldn't reach your hub. Try again.";
+      no = t("settingsInline.settings.couldntReachHubTryAgain");
     }
-    if (left || mine !== session) return void toast({ text: `v${at.version} not restored`, tone: "fault" });
+    if (left || mine !== session) return void toast({ text: t("settings.vaultAuthor.vNotRestored", { version: at.version }), tone: "fault" });
     setBusy(false);
     setWhy(no);
   };
   return (
-    <LSection name="Version history" class="vt-sec" data={{ "data-vault": "history" }}>
+    <LSection find="Version history" name={t("settings.vaultAuthor.versionHistory")} class="vt-sec" data={{ "data-vault": "history" }}>
       {/* Said over the versions read before too: those may have changed since. */}
       <Show when={fault()}>
         <div class="vt-none" role="alert">
-          <p>{list() ? "Couldn't refresh its versions" : "Couldn't read its versions"}</p>
-          <Btn onClick={() => void load(false)}>Retry</Btn>
+          <p>{list() ? t("settings.vaultAuthor.couldntRefreshVersions") : t("settings.vaultAuthor.couldntReadVersions")}</p>
+          <Btn onClick={() => void load(false)}>{t("settings.updates.retry")}</Btn>
         </div>
       </Show>
       <Show when={list()}>
-        <ul class="us-rows vt-set" aria-label="Earlier versions">
+        <ul class="us-rows vt-set" aria-label={t("settings.vaultAuthor.earlierVersions")}>
           <For each={rows()} keyed={(v) => v.version}>
             {(v) => {
               const was = createMemo(() => versionDiffers(v(), props.entry));
@@ -275,8 +279,8 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
                   line={was().length ? <Was facts={was()} /> : undefined}
                   data={{ "data-version": String(v().version) }}
                 >
-                  <Btn class="vt-restore" aria-label={`Restore v${v().version}`} onClick={() => setAsking(v())}>
-                    Restore
+                  <Btn class="vt-restore" aria-label={t("settings.vaultAuthor.restoreV", { version: v().version })} onClick={() => setAsking(v())}>
+                    {t("settings.vaultAuthor.restore")}
                   </Btn>
                 </SetRow>
               );
@@ -286,17 +290,17 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
         <Show when={!all() && list()!.length > SHOWN}>
           <LActs>
             <Btn class="vt-more" onClick={() => setAll(true)}>
-              {`Show all ${list()!.length}`}
+              {t("settings.vaultAuthor.showAll", { n: list()!.length })}
             </Btn>
           </LActs>
         </Show>
       </Show>
       <Confirm
         open={!!asking()}
-        title={`Restore v${asking()?.version ?? ""}?`}
+        title={t("settings.vaultAuthor.restoreV2", { version: asking()?.version ?? "" })}
         lead=""
         describedBy={rid}
-        ok="Restore"
+        ok={t("settings.vaultAuthor.restore")}
         busy={busy()}
         why={why()}
         onOk={() => void restore()}
@@ -305,7 +309,7 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
         <Show when={asking()}>
           {(at) => (
             <dl class="vt-facts vt-re" id={rid}>
-              <Fact name="Restores">
+              <Fact name={t("settings.vaultAuthor.restores")}>
                 <span class="vt-by">
                   <span class="num">{`v${at().version}`}</span>
                   <AuthorChip by={at().by_kind} />
@@ -314,7 +318,7 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
               </Fact>
               <Show when={props.entry.version}>
                 {(v) => (
-                  <Fact name="Replaces">
+                  <Fact name={t("settings.vaultAuthor.replaces")}>
                     <span class="vt-by">
                       <span class="num">{`v${v()}`}</span>
                       <Show when={props.entry.updated_by_kind}>{(by) => <AuthorChip by={by() as SecretAuthor} />}</Show>
@@ -325,7 +329,7 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
               </Show>
               <For each={versionDiffers(at(), props.entry)}>{(f) => <Fact name={f.name}>{f.words}</Fact>}</For>
               <Show when={versionRemoves(at(), props.entry).length}>
-                <Fact name="Removes">{versionRemoves(at(), props.entry).join(", ")}</Fact>
+                <Fact name={t("settings.vaultAuthor.removes")}>{versionRemoves(at(), props.entry).join(nameComma())}</Fact>
               </Show>
             </dl>
           )}

@@ -3,19 +3,12 @@
 // keeps them. Drawn small from pictures made once (`art/`), never on the GPU.
 
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/platform";
+import { t } from "../i18n/t";
 import { crafted } from "./which";
 
 /** In the order they stand in the ring. */
-export const CAPSULES = [
-  ["moss", "Moss capsule"],
-  ["porcelain", "Porcelain capsule"],
-  ["cobalt", "Cobalt capsule"],
-  ["butter", "Butter capsule"],
-  ["ink", "Ink capsule"],
-  ["lilac", "Lilac capsule"],
-  ["plum", "Plum capsule"],
-  ["celadon", "Celadon capsule"],
-] as const;
+export const CAPSULES = [["moss"], ["porcelain"], ["cobalt"], ["butter"], ["ink"], ["lilac"], ["plum"], ["celadon"]] as const;
 export type CapsuleId = (typeof CAPSULES)[number][0];
 const PRE = "capsule_";
 const known = (id: string): id is CapsuleId => CAPSULES.some(([k]) => k === id);
@@ -36,7 +29,8 @@ export const shownIcon = <T,>(icon: T): T | null => {
   const g = icon as { kind?: unknown; glyph?: unknown } | null | undefined;
   return !crafted() && g?.kind === "glyph" && String(g.glyph).startsWith(PRE) ? null : icon;
 };
-export const capsuleLabel = (id: CapsuleId): string => CAPSULES.find(([k]) => k === id)![1];
+/** What a capsule is called, read aloud. */
+export const capsuleLabel = (id: CapsuleId): string => t(`platform.capsule.${id}`);
 
 /** Its two pictures, for a dark page and a light one: the page's style takes the one it needs (`.pic.cap`, craft.css). */
 export const capsuleArt = (id: CapsuleId): Record<string, string> => ({

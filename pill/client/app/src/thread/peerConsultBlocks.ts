@@ -5,6 +5,11 @@
 // `id`, `thread` or `title`, which an entry or a row carries for something else (an entry's `thread` is its own).
 
 import type { Row } from "@pill/sync";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import { localeNow } from "../i18n/current";
+import type { Key } from "../i18n/types";
+import { dayClock } from "../times";
 
 export type PeerAskState = "waiting" | "answered" | "timed_out" | "sent" | "ended";
 export type PeerArrival = "late" | "async" | "woke";
@@ -257,7 +262,7 @@ export function settledBase(b: Pick<ConsultBlock, "settledAt" | "at" | "duration
 export function warmLeft(base: number, now: number): { expired: boolean; left: string; ms: number } {
   const ms = WARM_IDLE_TTL_MS - Math.max(0, now - base);
   if (ms <= 0) return { expired: true, left: "", ms: 0 };
-  return { expired: false, left: ms < 60_000 ? "<1 min left" : `${Math.ceil(ms / 60_000)} min left`, ms };
+  return { expired: false, left: ms < 60_000 ? say("thread.consult.warmUnderAMinute") : say("thread.consult.warmLeft", { n: String(Math.ceil(ms / 60_000)) }), ms };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -266,6 +271,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /** The time of day something happened, as a thread shows it (`14:47`); with its day when that was not today (`8 Dec 14:47`). */
 export function formatClock(at: number | null | undefined, now: number = Date.now()): string {
   if (!at || !Number.isFinite(at)) return "";
+  if (localeNow() !== "en") return dayClock(at, now);
   const d = new Date(at);
   const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const today = new Date(now);
@@ -277,12 +283,12 @@ export function formatClock(at: number | null | undefined, now: number = Date.no
 /** How long something took or has run, to the second: `12 s`, `1 min 12 s`, `5 min`, `1 h 4 min`. */
 export function formatElapsed(ms: number | null | undefined): string {
   const total = Math.max(0, Math.floor((Number.isFinite(ms as number) ? (ms as number) : 0) / 1000));
-  if (total < 60) return `${total} s`;
+  if (total < 60) return say("thread.note.length.s", { s: String(total) });
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h) return m ? `${h} h ${m} min` : `${h} h`;
-  return s ? `${m} min ${s} s` : `${m} min`;
+  if (h) return m ? say("thread.note.length.hm", { h: String(h), m: String(m) }) : say("thread.note.length.h", { h: String(h) });
+  return s ? say("thread.note.length.ms", { m: String(m), s: String(s) }) : say("thread.note.length.m", { m: String(m) });
 }
 
 /** How long a question was given before the asker went on (`No answer in 5 min`): as `formatElapsed`, rounded to the second. */
@@ -294,7 +300,7 @@ export function formatWait(ms: number | null | undefined): string {
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
   // 9.95 s and over would round to "10.0 s": said as whole seconds, as 10 s itself is.
-  if (ms < 9_950) return `${(Math.round(ms / 100) / 10).toFixed(1)} s`;
+  if (ms < 9_950) return say("thread.note.length.s", { s: (Math.round(ms / 100) / 10).toFixed(1) });
   return formatElapsed(Math.round(ms / 1000) * 1000);
 }
 
@@ -317,15 +323,16 @@ export function modelLabel(raw: string | null | undefined): string {
 }
 
 /** The causes a model gives for not answering that a person can act on, each in the app's own words. */
-const KNOWN_CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
+const KNOWN_CAUSES = [
   // The hub's words for a read-only consult it could not run (`consult.rs`): what to do lives in the agent's answer.
-  [/cannot use this machine's own codex sign-in/i, "Codex can't use this machine's own sign-in to read the folder"],
-  [/folder cannot be read on its machine/i, "This thread's folder can't be read on its machine"],
-  [/read-only workspace inspection is supported on claude code and codex only/i, "Only Claude Code and Codex can read the folder"],
-  [/rate.?limit|\b429\b|quota|usage limit|limit reached|too many requests/i, "Usage limit reached"],
-  [/overload|\b529\b|capacity|\bbusy\b|unavailable|\b503\b/i, "The model is busy right now"],
-  [/timed? ?out|timeout|deadline exceeded/i, "Timed out before answering"],
-];
+  // A hub or machine from before the harnesses were renamed says Claude Code and Codex.
+  [/cannot use this machine's own (?:chatgpt|codex) sign-in/i, "thread.consult.why.codexSignIn"],
+  [/folder cannot be read on its machine/i, "thread.consult.why.folder"],
+  [/read-only workspace inspection is supported on claude(?: code)? and (?:chatgpt|codex) only/i, "thread.consult.why.harness"],
+  [/rate.?limit|\b429\b|quota|usage limit|limit reached|too many requests/i, "thread.consult.why.limit"],
+  [/overload|\b529\b|capacity|\bbusy\b|unavailable|\b503\b/i, "thread.consult.why.busy"],
+  [/timed? ?out|timeout|deadline exceeded/i, "thread.consult.why.timedOut"],
+] as const satisfies ReadonlyArray<readonly [RegExp, Key]>;
 
 // The pause is on its way: the machine has not stopped the turn yet (`PAUSE_STILL_SETTLING`). Its press keeps resting.
 const PAUSE_STILL_SETTLING_RE = /has not stopped its turn yet/i;
@@ -334,19 +341,19 @@ const PAUSE_STILL_SETTLING_RE = /has not stopped its turn yet/i;
  * Why the hub would not pause a consult (`consult.pause`'s refusals, `consult.rs`), each in the app's own words. Nothing
  * was paused or stopped by any of them: the consult keeps running.
  */
-const PAUSE_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/not started on its machine yet/i, "Still starting. Try pausing again in a moment."],
-  [/keeps no session/i, "Can't pause this second opinion. Stop it instead."],
-  [PAUSE_STILL_SETTLING_RE, "Still pausing on its machine."],
-  [/machine is away/i, "Machine is offline. Try again once it reconnects."],
-  [/finished before its machine/i, "Already finished."],
-  [/another turn of it runs now/i, "Another turn is running. Pause from its card."],
-];
+const PAUSE_REFUSALS = [
+  [/not started on its machine yet/i, "thread.consult.refused.starting"],
+  [/keeps no session/i, "thread.consult.refused.noSession"],
+  [PAUSE_STILL_SETTLING_RE, "thread.consult.refused.settling"],
+  [/machine is away/i, "thread.consult.refused.offline"],
+  [/finished before its machine/i, "thread.consult.refused.finished"],
+  [/another turn of it runs now/i, "thread.consult.refused.otherTurn"],
+] as const satisfies ReadonlyArray<readonly [RegExp, Key]>;
 
 /** A refused pause, said plainly: a known refusal in the app's words; else (an older hub, no reason, an error) `fallback`. */
-export function pauseRefusal(reason: unknown, fallback = "Could not pause the second opinion"): string {
+export function pauseRefusal(reason: unknown, fallback = say("thread.consult.notPaused")): string {
   if (typeof reason !== "string" || !reason.trim()) return fallback;
-  for (const [cause, said] of PAUSE_REFUSALS) if (cause.test(reason)) return said;
+  for (const [cause, said] of PAUSE_REFUSALS) if (cause.test(reason)) return say(said);
   return fallback;
 }
 
@@ -367,7 +374,7 @@ const CODE = /\b[A-Z][A-Z0-9]{3,}\b/;
 export function plainError(error: string | null | undefined): string | null {
   const t = text(error);
   if (!t) return null;
-  for (const [cause, said] of KNOWN_CAUSES) if (cause.test(t)) return said;
+  for (const [cause, said] of KNOWN_CAUSES) if (cause.test(t)) return say(said);
   if (t.length > 120 || MACHINE.test(t) || CODE.test(t)) return null;
   const s = t.charAt(0).toUpperCase() + t.slice(1);
   return s.replace(/[.!]+$/, "");

@@ -147,10 +147,11 @@ const PLACES = [
     path: "attach/EntityHover.tsx",
     from: "const card = createHoverCardController",
     to: 'window.removeEventListener("blur", close);\n  });',
-    given: () => ({ createHoverCardController: () => ({ isOpen: () => false, open: never, close: never }) }),
+    // Its eight listeners, and what it hears of the tooltips (`onTip`, kit/tooltip.ts).
+    given: (given, held) => ({ createHoverCardController: () => ({ isOpen: () => false, open: never, close: never }), closeTip: never, tipInside: never, onTip: (f) => (held.add(f), () => held.delete(f)) }),
     back: "undefined",
     start: () => {},
-    holds: 8,
+    holds: 9,
   },
 ];
 
@@ -159,7 +160,7 @@ for (const p of PLACES) {
     for (const settles of [false, true]) {
       const { held, given } = pageOf();
       const dispose = createRoot((d) => {
-        p.start(linesOf(p.path, p.from, p.to, { ...given, ...p.given?.(given) }, p.back));
+        p.start(linesOf(p.path, p.from, p.to, { ...given, ...p.given?.(given, held) }, p.back));
         return d;
       });
       assert.equal(held.size, p.holds, "started as it is drawn");

@@ -13,12 +13,12 @@
 mod common;
 mod synth;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use common::*;
 use synth::*;
-use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, PageGot, Part, ThreadPageBucket, Wanted, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE};
+use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, Pace, PageGot, Part, ThreadPageBucket, Wanted, ITEMS_PAGE_NO_OUTCOME_FEATURE, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE};
 use pill_proto::client::ThreadPageSearchKind as ThreadSearchKind;
 use pill_proto::*;
 use pill_sync::Config;
@@ -653,7 +653,7 @@ async fn threads_and_notices_are_read_a_page_at_a_time() {
     let mut req = 950;
     loop {
         req += 1;
-        let got = page_of(get(&mut client, req, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, after: after.clone(), limit: Some(1) }).await);
+        let got = page_of(get(&mut client, req, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, no_outcome: false, after: after.clone(), limit: Some(1) }).await);
         assert_eq!(got.total, 4);
         for row in &got.rows {
             match row {
@@ -672,11 +672,11 @@ async fn threads_and_notices_are_read_a_page_at_a_time() {
     }
     assert_eq!(paged, [1, 2, 4, 5].into_iter().map(item_id).collect());
     assert_eq!(links, 1, "the link comes with its item");
-    let every = page_of(get(&mut client, 960, Wanted::ItemsPage { project: None, home_only: false, outcome: None, after: None, limit: None }).await);
+    let every = page_of(get(&mut client, 960, Wanted::ItemsPage { project: None, home_only: false, outcome: None, no_outcome: false, after: None, limit: None }).await);
     assert_eq!(every.total, 5, "every project's");
-    let home_items = page_of(get(&mut client, 961, Wanted::ItemsPage { project: None, home_only: true, outcome: None, after: None, limit: None }).await);
+    let home_items = page_of(get(&mut client, 961, Wanted::ItemsPage { project: None, home_only: true, outcome: None, no_outcome: false, after: None, limit: None }).await);
     assert_eq!(home_items.total, 0, "Home's alone");
-    let bad = get(&mut client, 962, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, after: all.next_cursor.clone(), limit: None }).await;
+    let bad = get(&mut client, 962, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, no_outcome: false, after: all.next_cursor.clone(), limit: None }).await;
     assert!(matches!(bad, FeedFrame::Failed(_)), "a cursor of threads is no cursor of items");
 
     // Items by id: the open ones the hub holds, with their links; 200 at most, as threads by id.
@@ -1490,4 +1490,259 @@ async fn a_working_set_holds_every_draft_whatever_its_thread() {
         world.synth.gone(RowRef::new(RowKind::ComposerDraft, format!("{member}:{}", left[1])));
         world.synth.put(draft("new:home", "A new one"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Items in no outcome (`other_item_counts`, `items_page_no_outcome`)
+// ---------------------------------------------------------------------------
+
+/// An open item of project `place`: in the templates' outcome, or in none.
+fn item_in(t: &Templates, n: u64, place: &ProjectId, outcome: bool) -> serde_json::Value {
+    let mut item = t.item(n, place, None);
+    if !outcome {
+        item["outcome"] = serde_json::Value::Null;
+    }
+    item
+}
+
+fn item_ref(n: u64) -> RowRef {
+    RowRef::new(RowKind::Item, item_id(n).to_string())
+}
+
+fn counting(hello: Hello) -> Hello {
+    let mut hello = hello;
+    hello.features.push(OTHER_ITEM_COUNTS_FEATURE.into());
+    hello
+}
+
+fn counts(of: &[(&ProjectId, u32)]) -> BTreeMap<ProjectId, u32> {
+    of.iter().map(|(project, count)| ((*project).clone(), *count)).collect()
+}
+
+/// Two projects: `a` with 60 items in an outcome and two in none (one put
+/// off for later), `b` with none in no outcome.
+fn with_items() -> (Synth, MemberId, ProjectId, ProjectId, Templates) {
+    let t = templates();
+    let synth = Synth::new();
+    let (a, b) = (project_id(1), project_id(2));
+    synth.put_all(vec![project_row(1, "active"), project_row(2, "active")]);
+    synth.put_all((100..160).map(|n| item_in(&t, n, &a, true)).collect());
+    let mut later = item_in(&t, 2, &a, false);
+    later["state"] = json!("later");
+    synth.put_all(vec![item_in(&t, 1, &a, false), later, item_in(&t, 3, &b, true)]);
+    (synth, MemberId::from_ulid(ulid(4_000_000)), a, b, t)
+}
+
+/// A catch-up says every project's count once, on its first `caught_up`:
+/// core's when it is taken in parts, the only one when it is not, and again
+/// when a client comes back with a copy. A client that did not say the
+/// feature is told none, though the working set leaves the items out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catch_up_says_how_many_items_are_in_no_outcome_once_and_first() {
+    let (synth, member, a, b, t) = with_items();
+    let hub = SynthHub::start(synth.clone(), &member, quick(), None).await;
+    hub.level().await;
+    let whole = |have: Have| Hello { parts: false, ..counting(ws_hello(have, None)) };
+
+    let mut parted = Client::dial(hub.addr, counting(ws_hello(Have::default(), None))).await;
+    parted.catch_up().await;
+    assert!(parted.welcomed.as_ref().unwrap().features.iter().any(|f| f == OTHER_ITEM_COUNTS_FEATURE));
+    assert_eq!(parted.rows[1].values().filter(|r| r.kind() == RowKind::Item).count(), 0, "the premise: at Home it holds no item");
+    assert_eq!(parted.other_said, vec![(OtherOn::CaughtUp(Some(Part::Core)), counts(&[(&a, 2)]))]);
+
+    let mut at_once = Client::dial(hub.addr, whole(Have::default())).await;
+    at_once.catch_up().await;
+    assert_eq!(at_once.other_said, vec![(OtherOn::CaughtUp(None), counts(&[(&a, 2)]))]);
+
+    let mut plain = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+    plain.catch_up().await;
+    assert!(!plain.welcomed.as_ref().unwrap().features.iter().any(|f| f == OTHER_ITEM_COUNTS_FEATURE));
+
+    // Away: one filed in `b`, and one of `a` closed. Both come back told the counts as they are now.
+    let (have, rows) = (parted.have, parted.rows.clone());
+    drop((parted, at_once));
+    synth.put(item_in(&t, 4, &b, false));
+    synth.gone(item_ref(2));
+    hub.level().await;
+    for (hello, part) in [(counting(ws_hello(have, None)), Some(Part::Core)), (whole(have), None)] {
+        let mut back = Client::dial(hub.addr, hello).await;
+        back.rows = rows.clone();
+        back.catch_up().await;
+        assert!(back.broken.is_empty() && back.resets.is_empty(), "the premise: as changes: {:?} {:?}", back.broken, back.resets);
+        assert_eq!(back.other_said, vec![(OtherOn::CaughtUp(part), counts(&[(&a, 1), (&b, 1)]))]);
+    }
+    plain.reach(synth.rev()).await;
+    assert!(plain.other_said.is_empty() && plain.broken.is_empty(), "{:?} {:?}", plain.other_said, plain.broken);
+    hub.stop();
+}
+
+/// On a slow line batches go gathered, as one frame: the counts any of them
+/// changed go with it, each as the last left it, and what the client makes
+/// of them is what any other line's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_line_is_told_the_counts_of_the_batches_gathered() {
+    let (synth, member, a, b, t) = with_items();
+    let hub = SynthHub::start(synth.clone(), &member, Config { slow_batch: Duration::from_millis(300), ..quick() }, None).await;
+    hub.level().await;
+    let hello = || {
+        let mut hello = counting(ws_hello(Have::default(), None));
+        hello.features.push(SLOW_LINK_TUNING_FEATURE.into());
+        hello
+    };
+    let mut slow = Client::dial(hub.addr, hello()).await;
+    let mut plain = Client::dial(hub.addr, hello()).await;
+    for client in [&mut slow, &mut plain] {
+        client.catch_up().await;
+        client.settle().await;
+    }
+    slow.send(ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() })).await;
+    slow.settle().await;
+    slow.other_said.clear();
+    plain.other_said.clear();
+
+    // Three filed in `b` one by one, over and over; the last round's stay.
+    for round in 0..10 {
+        for n in 20..23 {
+            synth.put(item_in(&t, n, &b, false));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        if round < 9 {
+            for n in 20..23 {
+                synth.gone(item_ref(n));
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    }
+    // One put off for later goes, so `a`'s changes once among `b`'s.
+    synth.gone(item_ref(2));
+    let rev = synth.rev();
+    for client in [&mut slow, &mut plain] {
+        client.reach(rev).await;
+        assert!(client.broken.is_empty(), "{:?}", client.broken);
+        assert_eq!(client.behind, 0, "told by batches, not by a catch-up");
+        assert_eq!(client.other_items, Some(counts(&[(&a, 1), (&b, 3)])));
+        assert!(client.other_said.iter().all(|(on, _)| *on == OtherOn::Batch), "{:?}", client.other_said);
+    }
+    let said = (slow.other_said.len(), plain.other_said.len());
+    assert!(said.0 > 0 && said.0 * 2 < said.1, "gathered: {said:?}");
+    hub.stop();
+}
+
+/// Live, a batch says the counts it changed and no other: an item filed,
+/// closed, moved into an outcome, out of one, and to another project; zero
+/// when the last leaves. A batch that changes none says nothing, and a
+/// client from before the feature is sent none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_says_the_counts_it_changed_alone() {
+    let (synth, member, a, b, t) = with_items();
+    let hub = SynthHub::start(synth.clone(), &member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, counting(ws_hello(Have::default(), None))).await;
+    client.catch_up().await;
+    let mut plain = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+    plain.catch_up().await;
+    client.other_said.clear();
+
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, Option<BTreeMap<ProjectId, u32>>);
+    let steps: Vec<Step> = vec![
+        ("filed", Box::new(|| synth.put(item_in(&t, 5, &a, false))), Some(counts(&[(&a, 3)]))),
+        ("a title changed", Box::new(|| { let mut row = item_in(&t, 5, &a, false); row["title"] = json!("Renamed"); synth.put(row) }), None),
+        ("one in an outcome filed", Box::new(|| synth.put(item_in(&t, 6, &a, true))), None),
+        ("one in an outcome closed", Box::new(|| synth.gone(item_ref(6))), None),
+        ("a project renamed", Box::new(|| synth.put(project_row(2, "active"))), None),
+        ("closed", Box::new(|| synth.gone(item_ref(5))), Some(counts(&[(&a, 2)]))),
+        ("moved into an outcome", Box::new(|| synth.put(item_in(&t, 1, &a, true))), Some(counts(&[(&a, 1)]))),
+        ("moved out of it", Box::new(|| synth.put(item_in(&t, 1, &a, false))), Some(counts(&[(&a, 2)]))),
+        ("moved to another project", Box::new(|| synth.put(item_in(&t, 1, &b, false))), Some(counts(&[(&a, 1), (&b, 1)]))),
+        ("the last of one closed", Box::new(|| synth.gone(item_ref(2))), Some(counts(&[(&a, 0)]))),
+        ("and of the other", Box::new(|| synth.gone(item_ref(1))), Some(counts(&[(&b, 0)]))),
+    ];
+    for (what, act, said) in &steps {
+        act();
+        client.reach(synth.rev()).await;
+        let told: Vec<_> = std::mem::take(&mut client.other_said);
+        assert_eq!(told, said.iter().map(|counts| (OtherOn::Batch, counts.clone())).collect::<Vec<_>>(), "{what}");
+    }
+    assert_eq!(client.other_items, Some(BTreeMap::new()));
+    plain.reach(synth.rev()).await;
+    assert!(plain.other_said.is_empty(), "{:?}", plain.other_said);
+    assert!(client.broken.is_empty() && plain.broken.is_empty(), "{:?} {:?}", client.broken, plain.broken);
+    hub.stop();
+}
+
+/// A client that fell behind lost the batches that said the counts moved:
+/// the catch-up that follows says them all again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_counts_are_right_again_after_falling_behind() {
+    let (synth, member, a, b, t) = with_items();
+    let config = Config { stall: Duration::from_millis(100), dead: Duration::from_secs(20), queue_frames: 64, queue_bytes: 256 * 1024, ..quick() };
+    let hub = SynthHub::start(synth.clone(), &member, config, Some(8 * 1024)).await;
+    hub.level().await;
+    let mut client = Client::dial_with(hub.addr, counting(ws_hello(Have::default(), None)), Some(8 * 1024)).await;
+    client.catch_up().await;
+    // It reads nothing while large items come and go, in no outcome and in one.
+    for round in 0..60u64 {
+        let rows = (0..5)
+            .map(|k| {
+                let n = 1_000 + round * 10 + k;
+                let mut row = item_in(&t, n, if k % 2 == 0 { &a } else { &b }, k == 0);
+                row["body"] = json!(noise(n, 4_000));
+                row
+            })
+            .collect();
+        synth.put_all(rows);
+        synth.gone(item_ref(1_000 + round * 10 + 2));
+        tokio::time::sleep(Duration::from_millis(12)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    client.reach(synth.rev()).await;
+    assert!(client.behind >= 1, "the premise: the line fell behind");
+    // Of each five, 0, 2 and 4 are of `a`: 0 is in an outcome and 2 went; 1 and 3 are of `b`.
+    assert_eq!(client.other_items, Some(counts(&[(&a, 2 + 60), (&b, 2 * 60)])));
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    hub.stop();
+}
+
+/// A page of the items in no outcome holds those alone, in their order, with
+/// how many there are in all, however many the project has in outcomes; one
+/// that names an outcome too is refused, and the line stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_of_items_in_no_outcome_holds_those_alone() {
+    let (synth, member, a, b, t) = with_items();
+    // 70 more in none: two pages of fifty, after every item of an outcome in the project's own order.
+    synth.put_all((300..370).map(|n| item_in(&t, n, &a, false)).collect());
+    let hub = SynthHub::start(synth.clone(), &member, quick(), None).await;
+    hub.level().await;
+    let mut hello = ws_hello(Have::default(), None);
+    hello.features.push(ITEMS_PAGE_NO_OUTCOME_FEATURE.into());
+    let mut client = Client::dial(hub.addr, hello).await;
+    client.catch_up().await;
+    assert!(client.welcomed.as_ref().unwrap().features.iter().any(|f| f == ITEMS_PAGE_NO_OUTCOME_FEATURE));
+    let ask = |project: Option<&ProjectId>, outcome: Option<OutcomeId>, no_outcome: bool, after: Option<String>| Wanted::ItemsPage {
+        project: project.cloned(),
+        home_only: false,
+        outcome,
+        no_outcome,
+        after,
+        limit: None,
+    };
+    let items = |page: &PageGot| -> Vec<Item> { page.rows.iter().filter_map(|r| if let AnyRow::Item(i) = r { Some(i.clone()) } else { None }).collect() };
+
+    let first = page_of(get(&mut client, 1, ask(Some(&a), None, true, None)).await);
+    assert_eq!((first.total, first.has_more, items(&first).len()), (72, true, 50));
+    let last = page_of(get(&mut client, 2, ask(Some(&a), None, true, first.next_cursor.clone())).await);
+    assert_eq!((last.total, last.has_more, items(&last).len()), (72, false, 22));
+    let every: Vec<Item> = items(&first).into_iter().chain(items(&last)).collect();
+    assert!(every.iter().all(|i| i.outcome.is_none() && i.project.as_ref() == Some(&a)));
+    assert_eq!(every.iter().map(|i| i.id.clone()).collect::<HashSet<_>>().len(), 72, "each once");
+
+    assert_eq!(page_of(get(&mut client, 3, ask(Some(&a), None, false, None)).await).total, 132, "without it, the project's");
+    assert_eq!(page_of(get(&mut client, 4, ask(Some(&b), None, true, None)).await).total, 0);
+    assert_eq!(page_of(get(&mut client, 5, ask(None, None, true, None)).await).total, 72, "every project's");
+    let outcome = OutcomeId::from_ulid(ulid(1));
+    let FeedFrame::Failed(why) = get(&mut client, 6, ask(Some(&a), Some(outcome), true, None)).await else { panic!("not refused") };
+    assert_eq!(why.reason, "name either an outcome or no_outcome, not both");
+    assert_eq!(page_of(get(&mut client, 7, ask(Some(&a), None, true, None)).await).total, 72, "the line is open still");
+    assert!(client.broken.is_empty() && !client.closed);
+    hub.stop();
 }

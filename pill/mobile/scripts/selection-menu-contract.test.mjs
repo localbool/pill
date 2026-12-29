@@ -62,7 +62,7 @@ test("both say the same words", () => {
   const strings = read("android/app/src/main/res/values/strings.xml");
   for (const [name, words] of [["cite", "Cite"], ["vocab", "Add to vocabulary"]]) {
     assert.match(strings, new RegExp(`<string name="selection_${name}">${words}</string>`));
-    assert.match(CONTROLLER, new RegExp(`UICommand\\(title: "${words}"`));
+    assert.match(CONTROLLER, new RegExp(`UICommand\\(title: NSLocalizedString\\("${words}", comment: "[^"]*"\\)`));
   }
 });
 

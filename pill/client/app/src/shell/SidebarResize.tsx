@@ -11,6 +11,8 @@
 
 import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { getPlatform } from "../platform";
 import { phone } from "../route";
 import { Ic } from "../ui";
@@ -41,6 +43,7 @@ import {
   touchPullOpens,
 } from "./sidebarResize";
 import { DragShield, shieldHolder } from "./dragShield";
+import { sidebarKeys } from "./keyHints";
 import { isTypingActive } from "./typing";
 import { glidePanes } from "../kit/motion";
 import { installHoldToggle } from "./shortcuts";
@@ -440,7 +443,7 @@ function Splitter(): JSX.Element {
       class="sb-split"
       role="separator"
       aria-orientation="vertical"
-      aria-label="Resize sidebar"
+      aria-label={t("shell.resize.sidebar")}
       aria-valuenow={sidebarWidth()}
       aria-valuemin={MIN_COL_W}
       aria-valuemax={maxSidebarWidth(vw(), sides())}
@@ -665,7 +668,9 @@ function Pull(): JSX.Element {
     <button
       type="button"
       class="sb-pull"
-      aria-label="Show sidebar"
+      aria-label={t("shell.resize.show")}
+      data-tip={t("shell.resize.show")}
+      data-tip-keys={sidebarKeys()}
       aria-keyshortcuts={"Meta+\\ Control+\\"}
       data-no-swipe-back=""
       onPointerDown={down}

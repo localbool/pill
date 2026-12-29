@@ -15,13 +15,15 @@ import type { CardApprovalSpec, CardShareChoice, SecretIntakeKept, SecretIntakeS
 import { assistantNameOf } from "./assistant";
 import { Ic } from "./bits";
 import { CoveredLine, Why, wipeOf } from "./VaultPassword";
-import { CARD_PASSWORD_LEAST, isYes, optionNote, passwordTrouble, shareAnswered, shareDoneRows, shareDoneWord, shareHandled, shareOptions, shareRefusal, shareRows } from "./cardShareWords";
+import { CARD_PASSWORD_LEAST, isYes, optionNote, optionWord, passwordRefused, passwordTrouble, shareAnswered, shareDoneRows, shareDoneWord, shareHandled, shareOptions, shareRefusal, shareRows } from "./cardShareWords";
+import { say } from "./say";
 import { vaultRefusal } from "./vaultWords";
 import { expiresWords } from "./words";
+import type { LinkEnd } from "./words";
 
 /** The card's title as one line of what is seen: nothing hidden in it turns the page's words around it. Who asked is said
  *  so too: a thread's title, which its agent may word. */
-const titleOf = (card: Pick<CardApprovalSpec, "title">): string => assistantNameOf(card.title) ?? "Untitled card";
+const titleOf = (card: Pick<CardApprovalSpec, "title">): string => assistantNameOf(card.title) ?? say("share.untitled");
 
 export function CardApproveForm(props: {
   spec: SecretIntakeSpec;
@@ -30,8 +32,8 @@ export function CardApproveForm(props: {
   send: (answer: CardShareAnswer) => Promise<SecretIntakeKept>;
   /** What was kept, and the terms it was answered on: as the hub last said them. */
   onDone: (kept: SecretIntakeKept, card: CardApprovalSpec) => void;
-  /** The link is good no more: why, in a title's words. */
-  onOver: (word: string) => void;
+  /** The link is good no more: why. */
+  onOver: (end: LinkEnd) => void;
 }): JSX.Element {
   let field: HTMLInputElement | undefined;
   let gone = false;
@@ -70,7 +72,7 @@ export function CardApproveForm(props: {
     }
     if (yes && !password && lost) {
       lost = false;
-      setWhy("Type it again, or press again for no password");
+      setWhy(say("share.typeAgain"));
       return void field?.focus();
     }
     // Out of the field as the press is taken, a no's too: a refusal asks for it again, never keeps it.
@@ -89,18 +91,18 @@ export function CardApproveForm(props: {
       lost = guarded;
       if (!(e instanceof SecretIntakeError) || !e.refused) {
         // It may have gone, its answer alone lost: said as neither.
-        return void fail("No answer from your hub. Check Pill, or try again");
+        return void fail(say("noAnswer"));
       }
       const wait = vaultRefusal(e.message);
       if (wait.why === "wait") return void fail(wait.words);
       if (!e.spec?.card) {
         // Good no more with time left on it: the share was answered or withdrawn elsewhere, which spends its link.
         const spent = /expired/i.test(e.message);
-        return props.onOver(shareHandled(e.message) || (spent && Date.now() < props.spec.expires_at) ? "Already handled" : spent ? "Link expired" : "Link refused");
+        return props.onOver(shareHandled(e.message) || (spent && Date.now() < props.spec.expires_at) ? { over: "handled" } : spent ? { over: "expired" } : { word: say("fault.refused") });
       }
       setCard(e.spec.card);
       const said = shareRefusal(e.message);
-      if (guarded && /character|spaces/.test(said)) {
+      if (guarded && passwordRefused(e.message)) {
         setWhy(said);
         field?.focus();
       } else fail(said);
@@ -110,9 +112,9 @@ export function CardApproveForm(props: {
   return (
     <section class="vf-card cs u-on-panel" data-state="form" data-mode="card_approve" aria-labelledby="vf-h">
       <h1 class="vf-t" id="vf-h">
-        <span>{card().already_public ? `Change the public link of \u201c${titleOf(card())}\u201d?` : `Share \u201c${titleOf(card())}\u201d as a public link?`}</span>
+        <span>{say(card().already_public ? "share.changeTitle" : "share.title", { title: titleOf(card()) })}</span>
       </h1>
-      <dl class="cs-kv" aria-label="The link">
+      <dl class="cs-kv" aria-label={say("share.theLink")}>
         <For each={shareRows(card(), typed())} keyed={(r) => r[0]}>
           {(r) => (
             <div>
@@ -123,12 +125,12 @@ export function CardApproveForm(props: {
         </For>
         <Show when={assistantNameOf(props.spec.requester)}>
           <div>
-            <dt>Asked by</dt>
+            <dt>{say("row.askedBy")}</dt>
             <dd>{assistantNameOf(props.spec.requester)}</dd>
           </div>
         </Show>
         <div>
-          <dt>This page</dt>
+          <dt>{say("share.thisPage")}</dt>
           <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
         </div>
       </dl>
@@ -143,12 +145,12 @@ export function CardApproveForm(props: {
       >
         <div class="vpf cs-pw">
           <label class="vpf-l" for="cs-password">
-            {card().password ? "Replace password" : "Set a password"}
+            {say(card().password ? "share.replacePassword" : "share.passwordNew")}
           </label>
-          <span class="cs-opt">Optional · {CARD_PASSWORD_LEAST}+ characters</span>
+          <span class="cs-opt">{say("share.passwordRule", { n: String(CARD_PASSWORD_LEAST) })}</span>
           <CoveredLine
             id="cs-password"
-            name="password"
+            name={say("share.password.named")}
             busy={!!busy()}
             fault={!!why()}
             describedBy="cs-password-h"
@@ -167,14 +169,14 @@ export function CardApproveForm(props: {
           <Show when={first()}>
             {(o) => (
               <button type="submit" class="u-btn pri wide vpf-pri" data-choice="allow_once" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() === "allow_once" ? "true" : undefined}>
-                <span>{busy() === "allow_once" ? "Allowing" : o().label}</span>
+                <span>{busy() === "allow_once" ? say("share.allowing") : optionWord(o().label)}</span>
               </button>
             )}
           </Show>
           <For each={rest()} keyed={(o) => o.id}>
             {(o) => (
               <button type="button" class="u-btn wide cs-act" data-choice={o().id} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() === o().id ? "true" : undefined} onClick={() => void answer(o().id)}>
-                <span>{busy() === o().id ? "Sending" : o().label}</span>
+                <span>{busy() === o().id ? say("sending") : optionWord(o().label)}</span>
                 <span class="cs-act-n">{optionNote(o().id, card().already_public)}</span>
               </button>
             )}
@@ -203,7 +205,7 @@ export function CardApproveDone(props: { kept: SecretIntakeKept; alreadyPublic?:
       </h1>
       <dl class="cs-kv">
         <div>
-          <dt>Card</dt>
+          <dt>{say("share.card")}</dt>
           <dd>{titleOf({ title: props.kept.label ?? "" })}</dd>
         </div>
         <For each={shareDoneRows(got().choice, got().password, !!props.alreadyPublic)} keyed={(r) => r[0]}>

@@ -9,6 +9,8 @@ import { NotText, TEXT_WINDOW, firstWindow, moreToShow, nextWindow } from "../..
 import type { RangeRead, TextView } from "../../files/stream";
 import type { OnProgress } from "../../files/progress";
 import { readRanOut } from "./remint";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export { NotText, TEXT_WINDOW, firstWindow, moreToShow, nextWindow };
 export type { RangeRead, TextView };
@@ -114,14 +116,14 @@ export function rangeReadOf(url: string, signal: AbortSignal, onProgress?: OnPro
 
 /** What the reader is told when a window could not be read. */
 export function whyNot(e: unknown): string {
-  if (e instanceof NotText) return "This file isn’t text";
-  if (e instanceof AddressGone) return "The file’s address ran out";
-  return "This file couldn’t be read";
+  if (e instanceof NotText) return t("deliverables.load.thisFileIsntText");
+  if (e instanceof AddressGone) return t("deliverables.load.theFilesAddressRanOut");
+  return t("deliverables.load.thisFileCouldntBeRead");
 }
 
 /** What the reader is told when a further window could not be read: the reason only when it says more than that. */
 export function whyNotMore(e: unknown): string {
-  return e instanceof NotText || e instanceof AddressGone ? `More of this file couldn’t be read: ${whyNot(e)}` : "More of this file couldn’t be read";
+  return e instanceof NotText || e instanceof AddressGone ? t("deliverables.load.moreNot", { why: whyNot(e) }) : t("deliverables.load.moreOfThisFileCouldntBe");
 }
 
 /**

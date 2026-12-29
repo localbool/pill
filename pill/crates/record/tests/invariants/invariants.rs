@@ -7548,6 +7548,7 @@ mod one_contact_per_handle {
                             name: Some("Someone".into()),
                             contact,
                             confirm_preapproval: confirm,
+                            preapproval: None,
                             messages: Vec::new(),
                             change_access: change,
                         }),

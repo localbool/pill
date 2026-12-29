@@ -34,6 +34,8 @@ import {
   type WebDeployReleaseV1,
 } from "./releaseTypes";
 import { faultOf, hubSupportsWebDeployActions, promoteWebDeploy, raisedAskId, rollbackWebDeploy, type Fault } from "./webDeployApi";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** How long "Copied" stands in a button's place. */
 const COPIED_MS = 1600;
@@ -96,7 +98,7 @@ function CopyButton(props: { text: string; label: string; class?: string }): JSX
   return (
     <button type="button" class={["u-btn wdc-btn", props.class ?? ""]} data-copy={props.text} onClick={() => void copy()}>
       <Ic i={said() === "ok" ? "i-check" : "i-copy"} class="u-ic" />
-      <span aria-live="polite">{said() === "ok" ? "Copied" : said() === "no" ? "Copy failed" : props.label}</span>
+      <span aria-live="polite">{said() === "ok" ? t("deliverables.copied") : said() === "no" ? t("deliverables.build.copyFailed") : props.label}</span>
     </button>
   );
 }
@@ -150,7 +152,7 @@ function qrOrNone(url: string, label: string): string {
 
 /** The address as a QR code on its light plate (the code's own light ground, Dark and Light alike). */
 function QrPlate(props: { url: string; name: string }): JSX.Element {
-  return <div class="wdc-qr" innerHTML={qrOrNone(props.url, `QR code for ${props.name}`)} />;
+  return <div class="wdc-qr" innerHTML={qrOrNone(props.url, t("deliverables.build.qrFor", { name: props.name }))} />;
 }
 
 /** The account it ran as, when it is not the default one. */
@@ -170,7 +172,7 @@ function Identity(props: WebDeployCardProps): JSX.Element {
         <div class="wdc-top">
           <div class="wdc-who">
             <p class="wdc-name">{r().name}</p>
-            <ul class="wdc-tags" aria-label="State">
+            <ul class="wdc-tags" aria-label={t("deliverables.deploy.state")}>
               <li class="wdc-pill is-env" data-env={r().environment}>
                 {webDeployEnvLabel(r().environment)}
               </li>
@@ -178,14 +180,14 @@ function Identity(props: WebDeployCardProps): JSX.Element {
                 {webDeployStatusLabel(r().status)}
               </li>
               <Show when={props.superseded}>
-                <li class="wdc-pill is-old">Superseded</li>
+                <li class="wdc-pill is-old">{t("deliverables.deploy.superseded")}</li>
               </Show>
             </ul>
           </div>
           <span class="wdc-pill is-badge num">{deployBadgeLabel(r().revision)}</span>
         </div>
         <Show when={!isWhole(props.placement)}>
-          <ul class="wdc-meta" aria-label="Deploy">
+          <ul class="wdc-meta" aria-label={t("deliverables.deploy.deploy")}>
             <li class="wdc-tok is-provider">
               <span>{r().provider_name}</span>
             </li>
@@ -226,14 +228,14 @@ function Identity(props: WebDeployCardProps): JSX.Element {
 function Live(props: WebDeployCardProps & { leads: boolean }): JSX.Element {
   const r = () => props.release;
   const live = () => r().status === "ready" || r().status === "rolled_back";
-  const open = () => (r().environment === "production" ? "Open live" : r().environment === "staging" ? "Open staging" : "Open preview");
+  const open = () => (r().environment === "production" ? t("deliverables.deploy.openLive") : r().environment === "staging" ? t("deliverables.deploy.openStaging") : t("deliverables.deploy.openPreview"));
   const [qrOpen, setQrOpen] = createSignal(false, { ownedWrite: true });
   // Compare is read, not scanned: no code there, so nothing outweighs the ledger.
   const scans = () => live() && props.placement !== "compare";
   const qrAtOnce = () => scans() && props.surface === "desk";
   const qrToggle = () => scans() && props.surface === "tablet";
   return (
-    <section class="wdc-get" data-surface={props.surface} data-qr={qrAtOnce() ? "true" : undefined} aria-label="Address">
+    <section class="wdc-get" data-surface={props.surface} data-qr={qrAtOnce() ? "true" : undefined} aria-label={t("deliverables.deploy.address")}>
       <Show when={qrAtOnce()}>
         <QrPlate url={r().url} name={r().name} />
       </Show>
@@ -247,11 +249,11 @@ function Live(props: WebDeployCardProps & { leads: boolean }): JSX.Element {
             <Show when={live()}>
               <LinkButton href={r().url} label={open()} icon="i-open" pri={props.leads} />
             </Show>
-            <CopyButton text={r().url} label="Copy URL" />
+            <CopyButton text={r().url} label={t("deliverables.deploy.copyUrl")} />
             <Show when={qrToggle()}>
               <button type="button" class="u-btn wdc-btn wdc-qr-t" aria-expanded={qrOpen() ? "true" : "false"} onClick={() => setQrOpen((v) => !v)}>
                 <Ic i="i-qr" class="u-ic" />
-                <span>{qrOpen() ? "Hide QR code" : "Show QR code"}</span>
+                <span>{qrOpen() ? t("deliverables.build.hideQrCode") : t("deliverables.build.showQrCode")}</span>
               </button>
             </Show>
           </div>
@@ -298,7 +300,7 @@ function Ops(props: WebDeployCardProps & { rollback: RollbackState; onRollback: 
     setPromote({ s: "busy" });
     const said = await promoteWebDeploy({ deliverable: props.deliverable, revision: props.revision ?? null });
     if (deployOf(props) !== on) return;
-    if (!said.ok) return setPromote({ s: "no", fault: faultOf(said.reason, r().provider_name, "Not raised") });
+    if (!said.ok) return setPromote({ s: "no", fault: faultOf(said.reason, r().provider_name, t("deliverables.deploy.notRaised")) });
     setPromote({ s: "raised", ask: raisedAskId(said.output), project: said.output.ask?.project ?? props.project ?? null });
   };
   const roll = async () => {
@@ -306,11 +308,11 @@ function Ops(props: WebDeployCardProps & { rollback: RollbackState; onRollback: 
     setRollback({ s: "busy" });
     const said = await rollbackWebDeploy({ deliverable: props.deliverable, revision: props.revision ?? null });
     if (deployOf(props) !== on) return;
-    setRollback(said.ok ? { s: "done" } : { s: "no", fault: faultOf(said.reason, r().provider_name, "Rollback failed") });
+    setRollback(said.ok ? { s: "done" } : { s: "no", fault: faultOf(said.reason, r().provider_name, t("deliverables.deploy.rollbackFailed")) });
   };
   return (
     <Show when={canPromote() || canRollback()}>
-      <section class="wdc-ops" aria-label="Release">
+      <section class="wdc-ops" aria-label={t("deliverables.deploy.release")}>
         <Show when={canPromote()}>
           <div class="wdc-op" data-op="promote" data-state={promote().s}>
             <Show
@@ -319,7 +321,7 @@ function Ops(props: WebDeployCardProps & { rollback: RollbackState; onRollback: 
                 <>
                   <button type="button" class="u-btn pri wdc-btn" disabled={promote().s === "busy"} onClick={() => void ask()}>
                     <Ic i="i-up" class="u-ic" />
-                    <span>{promote().s === "busy" ? "Raising…" : "Promote to Prod"}</span>
+                    <span>{promote().s === "busy" ? t("deliverables.deploy.raising") : t("deliverables.deploy.promoteToProd")}</span>
                   </button>
                   <Show when={promote().s === "no" ? (promote() as { fault: Fault }).fault : null}>{(fault) => <FaultChip fault={fault()} />}</Show>
                 </>
@@ -328,13 +330,13 @@ function Ops(props: WebDeployCardProps & { rollback: RollbackState; onRollback: 
               {(raised) => (
                 <>
                   <span class="wdc-pill is-raised" role="status">
-                    Pre-flight in Inbox
+                    {t("deliverables.deploy.preFlightInInbox")}
                   </span>
                   <Show when={raised().ask}>
                     {(id) => (
                       <button type="button" class="u-btn pri wdc-btn" onClick={() => openInInbox(id(), raised().project)}>
                         <Ic i="i-ask" class="u-ic" />
-                        <span>Open in Inbox</span>
+                        <span>{t("deliverables.deploy.openInInbox")}</span>
                       </button>
                     )}
                   </Show>
@@ -348,29 +350,29 @@ function Ops(props: WebDeployCardProps & { rollback: RollbackState; onRollback: 
             <Show when={rollback().s === "idle"}>
               <button type="button" class="u-btn wdc-btn" onClick={() => setRollback({ s: "confirm" })}>
                 <Ic i="i-undo" class="u-ic" />
-                <span>Roll back</span>
+                <span>{t("deliverables.deploy.rollBack")}</span>
               </button>
             </Show>
             <Show when={confirming(rollback())}>
-              <div class="wdc-confirm" role="group" aria-label="Confirm rollback">
+              <div class="wdc-confirm" role="group" aria-label={t("deliverables.deploy.confirmRollback")}>
                 <p class="wdc-target">
-                  <span class="wdc-k">Revert to</span>
+                  <span class="wdc-k">{t("deliverables.deploy.revertTo")}</span>
                   <span class="wdc-v num">{rollbackTargetLabel(r())}</span>
                 </p>
                 <Show when={rollback().s === "no" ? (rollback() as { fault: Fault }).fault : null}>{(fault) => <FaultChip fault={fault()} />}</Show>
                 <div class="wdc-confirm-btns">
                   <button type="button" class="u-btn pri wdc-btn" disabled={rollback().s === "busy"} onClick={() => void roll()}>
-                    <span>{rollback().s === "busy" ? "Rolling back…" : "Confirm rollback"}</span>
+                    <span>{rollback().s === "busy" ? t("deliverables.deploy.rollingBack") : t("deliverables.deploy.confirmRollback")}</span>
                   </button>
                   <button type="button" class="u-btn wdc-btn" disabled={rollback().s === "busy"} onClick={() => setRollback({ s: "idle" })}>
-                    <span>Cancel</span>
+                    <span>{t("deliverables.cancel")}</span>
                   </button>
                 </div>
               </div>
             </Show>
             <Show when={rollback().s === "done"}>
               <span class="wdc-pill is-raised" role="status">
-                Rolled back
+                {t("deliverables.deploy.rolledBack")}
               </span>
             </Show>
           </div>
@@ -389,23 +391,23 @@ function SpecSheet(props: { release: WebDeployReleaseV1 }): JSX.Element {
   const known = (facts: Fact[]) => facts.filter((f) => !!f.value);
   const ran = () =>
     known([
-      { key: "provider", label: "Provider", value: r().provider_name },
-      { key: "account", label: "Account", value: accountOf(r()) },
-      { key: "environment", label: "Environment", value: webDeployEnvLabel(r().environment) },
-      { key: "status", label: "Status", value: webDeployStatusLabel(r().status) },
-      { key: "revision", label: "Revision", value: deployBadgeLabel(r().revision) },
-      { key: "time", label: "Build time", value: formatDeployDuration(r().build_duration_ms) },
+      { key: "provider", label: t("deliverables.deploy.provider"), value: r().provider_name },
+      { key: "account", label: t("deliverables.deploy.account"), value: accountOf(r()) },
+      { key: "environment", label: t("deliverables.deploy.environment"), value: webDeployEnvLabel(r().environment) },
+      { key: "status", label: t("deliverables.deploy.status"), value: webDeployStatusLabel(r().status) },
+      { key: "revision", label: t("deliverables.deploy.revision"), value: deployBadgeLabel(r().revision) },
+      { key: "time", label: t("deliverables.deploy.buildTime"), value: formatDeployDuration(r().build_duration_ms) },
     ]);
   const from = () =>
     known([
-      { key: "domain", label: "Domain", value: r().target_domain },
-      { key: "url", label: "URL", value: r().url, code: true },
-      { key: "branch", label: "Branch", value: r().branch },
-      { key: "commit", label: "Commit", value: shortCommit(r().commit), code: true },
-      { key: "deploy", label: "Deploy ID", value: r().deploy_id, code: true },
+      { key: "domain", label: t("deliverables.deploy.domain"), value: r().target_domain },
+      { key: "url", label: t("deliverables.deploy.url"), value: r().url, code: true },
+      { key: "branch", label: t("deliverables.deploy.branch"), value: r().branch },
+      { key: "commit", label: t("deliverables.deploy.commit"), value: shortCommit(r().commit), code: true },
+      { key: "deploy", label: t("deliverables.deploy.deployId"), value: r().deploy_id, code: true },
     ]);
   return (
-    <section class="wdc-sheet" aria-label="Deploy details">
+    <section class="wdc-sheet" aria-label={t("deliverables.deploy.deployDetails")}>
       <div class="wdc-sheet-in">
         <For each={[ran(), from()]}>
           {(facts) => (
@@ -447,8 +449,8 @@ export function WebDeployCard(props: WebDeployCardProps): JSX.Element {
         <Live {...props} leads={openLeads()} />
         <Ops {...props} rollback={rollback()} onRollback={setRollback} />
         <Show when={r().warnings.length > 0}>
-          <section class="wdc-warn" aria-label="Warnings">
-            <p class="wdc-warn-h">Warnings</p>
+          <section class="wdc-warn" aria-label={t("deliverables.build.warnings")}>
+            <p class="wdc-warn-h">{t("deliverables.build.warnings")}</p>
             <ul>
               <For each={r().warnings}>
                 {(w) => (
@@ -477,11 +479,11 @@ export function WebDeployDeltaLedger(props: { before: WebDeployReleaseV1; after:
   const warned = () => props.before.warnings.length + props.after.warnings.length > 0;
   const rows = () => webDeployDeltas(props.before, props.after).filter((d) => d.key !== "warnings" || warned());
   return (
-    <section class="wdc-delta" data-kind="web_deploy" aria-label="What changed">
-      <div class="wdc-delta-in" role="table" aria-label="What changed">
+    <section class="wdc-delta" data-kind="web_deploy" aria-label={t("deliverables.pr.whatChanged")}>
+      <div class="wdc-delta-in" role="table" aria-label={t("deliverables.pr.whatChanged")}>
         <div class="wdc-dr wdc-dh" role="row">
           <span role="columnheader">
-            <span class="wdc-sr">Field</span>
+            <span class="wdc-sr">{t("deliverables.build.field")}</span>
           </span>
           <span role="columnheader">{deployBadgeLabel(props.before.revision)}</span>
           <span role="columnheader">{deployBadgeLabel(props.after.revision)}</span>

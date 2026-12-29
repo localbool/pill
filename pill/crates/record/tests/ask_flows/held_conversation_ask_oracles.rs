@@ -74,7 +74,7 @@ fn at(kind: &str, address: &str) -> ChannelAddress {
 }
 
 /// The iMessage line, with the owner's own conversation on it opened.
-fn imessage(w: &mut World) -> ThreadId {
+pub(crate) fn imessage(w: &mut World) -> ThreadId {
     w.hub(Command::HubPluginBuiltIn(PluginInstall {
         id: SENDBLUE.into(),
         name: "iMessage".into(),
@@ -107,7 +107,7 @@ fn imessage(w: &mut World) -> ThreadId {
 
 /// A contact on the iMessage line and their own conversation, opened by
 /// their first message.
-fn contact(w: &mut World, name: &str, phone: &str, seq: Millis) -> (ContactId, ThreadId) {
+pub(crate) fn contact(w: &mut World, name: &str, phone: &str, seq: Millis) -> (ContactId, ThreadId) {
     let contact: ContactId = made(&w.ok(
         w.member(),
         Command::ContactAdd(ContactAdd {
@@ -125,7 +125,7 @@ fn contact(w: &mut World, name: &str, phone: &str, seq: Millis) -> (ContactId, T
 }
 
 /// A helper of `root`, started by the member, outside any project.
-fn helper_of(w: &mut World, root: &ThreadId, title: &str) -> ThreadId {
+pub(crate) fn helper_of(w: &mut World, root: &ThreadId, title: &str) -> ThreadId {
     let mut create = new_thread(None, title);
     create.parent = Some(ThreadParent { thread: root.clone(), parent_as: ParentAs::Helper });
     made(&w.ok(w.member(), Command::ThreadCreate(create)))

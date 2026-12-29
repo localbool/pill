@@ -10,15 +10,24 @@ import { read, the } from "../sync";
 import { itemOrFetched, latestGen, readLocalRow, threadOrFetched } from "../paging";
 import { noticeSheetParts, noticeThreadOf } from "../asks/mobileInbox";
 import { noticeRefOffered } from "./noticeRef";
-import { createResolver, inBatches, kindOfId, nextAsk } from "./entityIds";
+import { viewRefOffered } from "./viewRef";
+import { createResolver, inBatches, kindOfId, nextAsk, rowKindOf } from "./entityIds";
 import { setTitles } from "./userText";
 import type { Entity, EntityKind, Resolver } from "./entityIds";
+import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
+import { iconOf, ownIconOf, titleOf, viewOf, type ViewOwnIcon } from "../views/model";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** A row of the device's copy as an entity: its title, name or slug, as each kind keeps it; a notice's first line. */
 export function entityOfRow(kind: EntityKind, row: Row): Entity {
-  if (kind === "notice") return { kind, id: s(row.id), title: noticeSheetParts(s(row.text)).title || "Notice", project: s(row.project) || null, state: row.past ? "dismissed" : "active" };
+  if (kind === "notice") return { kind, id: s(row.id), title: noticeSheetParts(s(row.text)).title || t("threadBoot.entity.kind.notice"), project: s(row.project) || null, state: row.past ? "dismissed" : "active" };
+  if (kind === "view") {
+    const v = viewOf(row);
+    if (v) return { kind, id: v.id, title: titleOf(v), project: v.project, state: v.status, slug: v.slug || null, icon: iconOf(v, ICON_NAMES), icon_custom: v.own, deliverable: v.deliverable, wiki_page: v.wiki_page };
+  }
   const title = s(row.title) || s(row.name) || s(row.slug);
   return {
     kind,
@@ -30,17 +39,23 @@ export function entityOfRow(kind: EntityKind, row: Row): Entity {
   };
 }
 
+/**
+ * Whether the device's row of an entity says what a chip may: a contact's wiki doc (in no project) is never a chip, as
+ * the hub has it, though the copy holds its row.
+ */
+export const namedByRow = (kind: string, row: Row): boolean => kind !== "wiki" || !!s(row.project);
+
 function local(kind: EntityKind, id: string): Entity | null | undefined {
   // Never a chip on a hub that takes no message naming one: its ID stays the words it is, nothing asked of the hub and
   // nothing kept from another hub drawn.
-  if (kind === "notice" && !noticeRefOffered()) return null;
+  if ((kind === "notice" && !noticeRefOffered()) || (kind === "view" && !viewRefOffered())) return null;
   let row: Row | null | undefined;
   try {
-    row = the().row(kind, id);
+    row = the().row(rowKindOf(kind), id);
   } catch {
     return undefined;
   }
-  if (!row) return undefined;
+  if (!row || !namedByRow(kind, row)) return undefined;
   // A thread kept out of sight (a hub check-in) is no chip.
   if (kind === "thread" && (row.origin as Row | undefined)?.hidden) return undefined;
   return entityOfRow(kind, row);
@@ -134,6 +149,8 @@ function keep(id: string, entry: Detail): void {
  * asked again after `DETAIL_FAIL_TTL`; an answer that lands after one asked later is never kept over it.
  */
 export function resolveEntityDetail(id: string, nowMs = Date.now(), again = false): Promise<Entity | null> {
+  // Nothing is asked about a View on a hub that takes no reference to one, whatever still names it (`local`).
+  if (kindOfId(id) === "view" && !viewRefOffered()) return Promise.resolve(null);
   const asking = detailAsking.get(id);
   if (asking && !again) return asking;
   const kept = details.get(id);
@@ -261,10 +278,21 @@ export function entityIcon(kind: string): string {
       return "i-list";
     case "notice":
       return "i-tip";
+    case "view":
+      return "i-layers";
     default:
       return "i-bubble";
   }
 }
+
+/** The sprite's symbol for a View's icon, by its name in the kit; the Views' own for one not known. */
+export const viewSymbol = (icon: string | null | undefined): string => (icon && Object.hasOwn(ICON_SYMBOLS, icon) ? ICON_SYMBOLS[icon]! : entityIcon("view"));
+
+/** The icon this one reference is drawn with: a View's own once it is known, else its kind's (and where none is offered). */
+export const refSymbol = (kind: string, id: string): string => (kind === "view" && viewRefOffered() ? viewSymbol(chipEntity(id)?.icon) : entityIcon(kind));
+
+/** A View's own icon (a brand's mark, a picture, an SVG), once it is known; none for one that has none, or anything else. */
+export const refOwn = (kind: string, id: string): ViewOwnIcon | null => (kind === "view" && viewRefOffered() ? ownIconOf(chipEntity(id)?.icon_custom) : null);
 
 /**
  * The last of each entity a chip drew from the device's copy, newest last. Once its row leaves the copy (an ask
@@ -320,6 +348,8 @@ const jump = (to: Place): void => go(to, { via: "jump", under: null });
 
 /** Opens what an entity names, where the app shows it. */
 export async function openEntity(kind: string, id: string): Promise<void> {
+  // A View named on a hub that offers no reference to one is words: a press on them goes nowhere.
+  if (kind === "view" && !viewRefOffered()) return;
   // What the hub said, else (not said yet) the last the copy held, else asked now. One that does not resolve opens
   // by what the device has of it.
   const said = resolver.peek(id);
@@ -409,13 +439,35 @@ export async function openEntity(kind: string, id: string): Promise<void> {
       return jump({ project, screen: { kind: "runs", id } });
     case "wiki":
       return jump({ project, screen: e?.slug ? { kind: "wiki", slug: e.slug } : { kind: "wiki" } });
+    case "view": {
+      // At its own address on its sidebar; one whose slug is not known, on that sidebar's All views. A pinned Wiki doc
+      // opens the doc in the Wiki at its live slug, as its sidebar row does: the copy's row of the doc, else the hub's;
+      // its own address leads on to the doc while neither says. A press made since, or a screen moved to meanwhile, wins.
+      const doc = e?.wiki_page && project ? e.wiki_page : null;
+      let slug = "";
+      if (doc) {
+        const n = opens.next();
+        let left = false;
+        const off = onLeave(() => void (left = true));
+        try {
+          slug = s((await readLocalRow(the(), rowKindOf("wiki"), doc))?.slug) || s((await resolveIds([doc])).get(doc)?.slug);
+        } catch {
+          // Not started: at its own address.
+        } finally {
+          off();
+        }
+        if (!opens.isLatest(n) || left) return;
+      }
+      if (slug) return jump({ project, screen: { kind: "wiki", slug } });
+      return jump({ project, screen: e?.slug ? { kind: "view", slug: e.slug } : { kind: "views" } });
+    }
     case "board_post":
       return jump({ project, screen: e?.channel ? { kind: "board", channel: e.channel, ...(e.seq ? { post: String(e.seq) } : {}) } : { kind: "board" } });
     case "page": {
       // A page an agent made before the terms were locked: opened as the Markdown deliverable it is, in the Deliverable
       // Overlay over the screen it was named on (it reads the page itself, and says so when it is gone).
       const { openDeliverableOverlay } = await import("../deliverables/overlayStore");
-      openDeliverableOverlay({ target: { kind: "page", page: id }, context: "page", backLabel: "Back", ...(e?.title ? { title: e.title } : {}) });
+      openDeliverableOverlay({ target: { kind: "page", page: id }, context: "page", ...(e?.title ? { title: e.title } : {}) });
       return;
     }
     default:

@@ -87,8 +87,8 @@ html[data-u-at="phone"] .u-bar-tools>.sy-st:last-child{margin-inline-end:var(--u
    board9c.css, which the strip takes back), its words on the bar's gutter. */
 .app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:-12px;padding-inline:var(--u-gutter,16px)}
 /* A kit page: a row of its own between its bar and its body. */
-.u-page:has(>.sy-off:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
-.u-page:has(>.sy-off:not([hidden])):has(>.u-pfoot){grid-template-rows:auto auto minmax(0,1fr) auto}
+.u-page:not(:where(.tm-page)):has(>.sy-off:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
+.u-page:not(:where(.tm-page)):has(>.sy-off:not([hidden])):has(>.u-pfoot){grid-template-rows:auto auto minmax(0,1fr) auto}
 .u-page>.sy-off{padding-inline:var(--u-edge,var(--u-gutter,16px))}
 /* Every page on the desktop frame: its bar holds the pane's edges (unified.css), and so does the strip under it. */
 html[data-u-at="desk"] .u-page>.sy-off{padding-inline:var(--u-gutter,16px)}
@@ -119,8 +119,8 @@ html[data-u-at="desk"] .u-page>.sy-off{padding-inline:var(--u-gutter,16px)}
    toasts now, at the top (`kit/Toast.tsx`). The dock steps aside for the keys and for the native app's bar alike
    (`dock.css`), and the card goes back to the top with it, never left behind a 55px bar at the foot. */
 html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn>.uphr[data-at="dock"] .uphc{top:auto;bottom:calc(var(--u-dock,0px) + 12px)}
-html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock:has(>.uphr[data-at="dock"] .uph),
-html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock:not(.side):has(>.uphr[data-at="dock"] .uph){padding-bottom:calc(var(--u-dock,0px) + 76px)}
+html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock.uph-on,
+html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock:not(.side).uph-on{padding-bottom:calc(var(--u-dock,0px) + 76px)}
 
 /* ---------- What's new: the kit's sheet after an update (slice S10) ----------
    The release's title or "Highlights", its summary, its first four highlights; by hand, the rest folded under them. */

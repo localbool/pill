@@ -28,11 +28,12 @@ pub const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc
 /// What a page a sign-in came back to runs first: it takes the query, the
 /// code and the `state` in it, off the address bar and the tab's current
 /// history entry. The browser's own history on disk may still have the address
-/// as it first came. It reads and sends nothing.
-pub const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname)}catch(e){}";
+/// as it first came. A path that begins `//` keeps one: as it is, the browser
+/// would read a host in it and refuse. It reads and sends nothing.
+pub const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))}catch(e){}";
 
 /// [`SCRUB_URL_SCRIPT`]'s SHA-256, in base64, as a policy pins it.
-pub const SCRUB_URL_SCRIPT_SHA256: &str = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+pub const SCRUB_URL_SCRIPT_SHA256: &str = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk=";
 
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
@@ -180,7 +181,7 @@ mod tests {
     /// never reads what was sent, nor keeps, says or sends it.
     #[test]
     fn the_scrub_takes_the_query_off_the_address_and_nothing_else() {
-        assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname)"));
+        assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))"));
         for banned in ["console.", "localStorage", "sessionStorage", "fetch(", "XMLHttpRequest", "sendBeacon", "postMessage", "BroadcastChannel", "innerHTML", "document.", "location.search", "location.href", "window.close", "</"] {
             assert!(!SCRUB_URL_SCRIPT.contains(banned), "{banned}");
         }

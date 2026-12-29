@@ -90,6 +90,10 @@ const INPUT_WAIT: Duration = Duration::from_secs(5);
 const PENDING_MOST: usize = 16 * 1024;
 /// Said of a sign-in whose profile was removed while it ran.
 pub(super) const PROFILE_REMOVED: &str = "this profile was removed before the sign-in finished";
+/// Why a run of a removed profile was refused, nothing started.
+pub(super) const REMOVED_BEFORE: &str = "this profile was removed before this ran";
+/// Why a run under way ended with its profile.
+pub(super) const REMOVED_WHILE: &str = "its profile was removed while it ran";
 
 /// How long a new session may go unpolled before a code is shown
 /// ([`OWNER_STEP_IDLE_EXPIRE_MS`]); a test sets its own, on its own thread.
@@ -763,18 +767,23 @@ pub(super) async fn cancel(session_id: &str) -> IntegrationResult {
     IntegrationResult::OwnerStepCancelled { session_id: session_id.to_owned(), cancelled }
 }
 
-/// A one-shot step of the owner's under way ([`Runner::owner_step`]), kept
-/// where its profile's removal finds it ([`end_removed`]) from before its
-/// folder is made until its program has ended, when this is dropped. No
-/// screen reads it, so it is no [`Session`].
-pub(super) struct OneShot {
+/// A run of a profile's program under way (an agent's, a check's, a one-shot
+/// step's, a trigger's), kept where its profile's removal finds it
+/// ([`end_removed`]) from before its folder is made until its program has
+/// ended, when the last of this is dropped. No screen reads it, so it is no
+/// [`Session`].
+#[derive(Clone)]
+pub(super) struct UnderWay(Arc<Known>);
+
+/// What every clone of an [`UnderWay`] shares.
+struct Known {
     step: Arc<Step>,
     /// Dropped after `step` is let go of: with every other it gave out
-    /// gone, the step is over ([`watch::Sender::closed`]).
+    /// gone, the run is over ([`watch::Sender::closed`]).
     told: watch::Receiver<bool>,
 }
 
-/// What a removal knows of a [`OneShot`].
+/// What a removal knows of an [`UnderWay`].
 struct Step {
     data: PathBuf,
     integration: String,
@@ -783,52 +792,101 @@ struct Step {
     off: watch::Sender<bool>,
 }
 
-/// Every one-shot step under way on this node.
+/// Every run under way on this node.
 static STEPS: Mutex<Vec<Arc<Step>>> = Mutex::new(Vec::new());
 
-impl OneShot {
-    /// Known from here on. The profile's lock is held.
-    pub(super) fn new(runner: &Runner, run: &IntegrationRunSpec) -> OneShot {
-        let (off, told) = watch::channel(false);
-        let step = Arc::new(Step { data: runner.data.clone(), integration: run.integration_id.clone(), profile: run.profile.clone(), off });
-        STEPS.lock().unwrap_or_else(PoisonError::into_inner).push(step.clone());
-        OneShot { step, told }
+/// Those of one profile.
+fn steps_of(data: &Path, integration: &str, profile: &str) -> Vec<Arc<Step>> {
+    STEPS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|step| step.data == data && step.integration == integration && step.profile == profile).cloned().collect()
+}
+
+impl UnderWay {
+    /// Known from here on. Not yet that it may run: its profile may be
+    /// being removed already ([`Runner::let_on`],
+    /// [`super::local_import::being_removed`]).
+    pub(super) fn new(runner: &Runner, run: &IntegrationRunSpec) -> UnderWay {
+        UnderWay::of(&runner.data, &run.integration_id, &run.profile)
     }
 
-    /// Set once its profile is removed.
-    pub(super) fn told(&self) -> watch::Receiver<bool> {
-        self.told.clone()
+    fn of(data: &Path, integration: &str, profile: &str) -> UnderWay {
+        let (off, told) = watch::channel(false);
+        let step = Arc::new(Step { data: data.to_owned(), integration: integration.to_owned(), profile: profile.to_owned(), off });
+        STEPS.lock().unwrap_or_else(PoisonError::into_inner).push(step.clone());
+        UnderWay(Arc::new(Known { step, told }))
     }
 
     /// Whether its profile has been removed by now.
     pub(super) fn called_off(&self) -> bool {
-        *self.told.borrow()
+        *self.0.told.borrow()
+    }
+
+    /// Done once its profile is removed; never, where it is not.
+    pub(super) async fn until_called_off(&self) {
+        let mut told = self.0.told.clone();
+        if told.wait_for(|off| *off).await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
-impl Drop for OneShot {
+impl Drop for Known {
     fn drop(&mut self) {
         STEPS.lock().unwrap_or_else(PoisonError::into_inner).retain(|step| !Arc::ptr_eq(step, &self.step));
     }
 }
 
-/// Every live session and one-shot step ([`OneShot`]) of a profile being
+/// A killed program that was not seen to end in time (stuck in the kernel):
+/// waited for in a task of its own, and under way until it is reaped, so its
+/// profile's removal says what may still write there ([`end_removed`]).
+pub(super) fn reaped_later(mut child: tokio::process::Child, under_way: UnderWay) {
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        drop(under_way);
+    });
+}
+
+impl Runner {
+    /// Lets on a run that takes no turn of its profile's (an agent's, a
+    /// check's: many may run at once, each for minutes). `wipes`: how many of
+    /// its profile's wipes were over as its order came
+    /// ([`super::local_import::wipes_over`]).
+    /// Waits for nothing.
+    ///
+    /// A removal counts itself first and only then looks for what is under
+    /// way, and this is known first and only then looks at the count: one of
+    /// the two always sees the other. (No fence is needed for it: a removal that
+    /// did not find this in [`STEPS`] had that lock before this did, its count
+    /// made before that, so this reads that count.) So a run whose profile's
+    /// removal was under way as its order came, or began since, never starts,
+    /// and one let on is ended by a later removal before the folder goes.
+    pub(super) fn let_on(&self, run: &IntegrationRunSpec, wipes: u64) -> Result<UnderWay, &'static str> {
+        let under_way = UnderWay::new(self, run);
+        if wipes_of(self, &run.integration_id, &run.profile) != wipes {
+            return Err(REMOVED_BEFORE);
+        }
+        Ok(under_way)
+    }
+}
+
+/// Every live session and run under way ([`UnderWay`]) of a profile being
 /// removed ([`pill_proto::integrations_exec::IntegrationOp::ProfileWipe`])
 /// called off, under the profile's lock and before its folder goes: a
-/// program still signing in would write its login back into the removed
+/// program still running would write its login back into the removed
 /// profile. Each program is waited for, all at once, at most
-/// [`CANCEL_WAIT`]: it has been reaped by then, and whatever else ran in its
-/// group sent `SIGKILL`. The node's own sign-in ([`NativeSession`]) is only
-/// told, as it takes that same lock before it keeps anything. The sessions
-/// stay for their screens to read why they ended.
-pub(super) async fn end_removed(runner: &Runner, integration: &str, profile: &str) {
+/// [`CANCEL_WAIT`]: until it is reaped, whatever else ran in its group sent
+/// `SIGKILL`. One not reaped by then (stuck in the kernel), and a run whose
+/// folder is still being made (behind a privacy prompt of macOS's), is let
+/// be and said in the log: how many is given. The node's own sign-in
+/// ([`NativeSession`]) is only told, as it takes that same lock before it
+/// keeps anything. The sessions stay for their screens to read why they
+/// ended.
+pub(super) async fn end_removed(runner: &Runner, integration: &str, profile: &str) -> usize {
     let live = sessions().live_of(&runner.data, integration, profile);
-    let steps: Vec<Arc<Step>> = STEPS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|step| step.data == runner.data && step.integration == integration && step.profile == profile).cloned().collect();
     for session in &live {
         session.removed.store(true, Ordering::SeqCst);
         session.cancel.send_replace(true);
     }
-    for step in &steps {
+    for step in steps_of(&runner.data, integration, profile) {
         step.off.send_replace(true);
     }
     let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
@@ -837,12 +895,16 @@ pub(super) async fn end_removed(runner: &Runner, integration: &str, profile: &st
         session.ended_by(deadline).await;
         left += usize::from(!session.state().is_terminal());
     }
-    for step in &steps {
+    // Read again: a session's program that outlasted its kill is one now
+    // ([`reaped_later`]).
+    for step in steps_of(&runner.data, integration, profile) {
+        step.off.send_replace(true);
         left += usize::from(tokio::time::timeout_at(deadline, step.off.closed()).await.is_err());
     }
     if left > 0 {
-        tracing::warn!(integration, profile, left, "a removed profile's sign-in has not ended in time: its folder goes while it may still write there");
+        tracing::warn!(integration, profile, left, "what ran of a removed profile has not ended in time: its folder goes while it may still write there");
     }
+    left
 }
 
 /// The owner's answer to what a session asks for now
@@ -1014,10 +1076,12 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
     // cancel or expiry that lands once its leader has exited already (in
     // [`EXIT_DRAIN`], where `end_group` signals nothing), the drop ends
     // what it left.
-    if !matches!(ending, Ending::Exited) {
-        end_group(&mut child, &mut group).await;
-    }
+    let reaped = matches!(ending, Ending::Exited) || end_group(&mut child, &mut group).await;
     drop(group);
+    // Known before the session has ended, which a removal waits for.
+    if !reaped {
+        reaped_later(child, UnderWay::of(&session.data, &session.integration, &session.profile));
+    }
     if let Some(change) = change {
         change.finish().await;
     }
@@ -1031,8 +1095,8 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
         tokio::select! {
             biased;
             _ = cancel.changed() => {}
-            _turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
-                super::local_signin::signed_in_anew(&runner, &session.integration, &session.profile, &shared);
+            turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
+                super::local_signin::settle_signed_in_anew(&runner, &session.integration, &session.profile, shared, turn).await;
             }
         }
     }
@@ -1062,20 +1126,19 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
 /// yet (its group id can be no one else's): `SIGTERM`, then `SIGKILL` once
 /// the leader has ended or after [`TERM_GRACE`] (with [`Ends::fire`], so
 /// the guard never signals the id again once the leader is reaped), then
-/// the leader reaped, waited on [`crate::tasks::REAP`] at most. One that
-/// ended already is reaped, and what it left goes with [`Ends`].
-pub(super) async fn end_group(child: &mut tokio::process::Child, group: &mut Ends) {
+/// the leader reaped, waited on [`crate::tasks::REAP`] at most: whether it
+/// was. One that ended already is reaped, and what it left goes with
+/// [`Ends`].
+pub(super) async fn end_group(child: &mut tokio::process::Child, group: &mut Ends) -> bool {
     if !matches!(child.try_wait(), Ok(None)) {
-        return;
+        return true;
     }
     // No process groups to signal: the program itself is ended.
     if cfg!(not(unix)) {
-        crate::tasks::kill_within(child, crate::tasks::REAP).await;
-        return;
+        return crate::tasks::kill_within(child, crate::tasks::REAP).await;
     }
     let Some(id) = group.pid().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0) else {
-        crate::tasks::kill_within(child, crate::tasks::REAP).await;
-        return;
+        return crate::tasks::kill_within(child, crate::tasks::REAP).await;
     };
     signal_group(id, Signal::Term);
     let deadline = Instant::now() + TERM_GRACE;
@@ -1083,7 +1146,7 @@ pub(super) async fn end_group(child: &mut tokio::process::Child, group: &mut End
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     group.fire();
-    crate::tasks::kill_within(child, crate::tasks::REAP).await;
+    crate::tasks::kill_within(child, crate::tasks::REAP).await
 }
 
 /// Turns what a session reads into scrubbed pieces and what is found in
@@ -2098,21 +2161,64 @@ mod tests {
         (said.id, said.reason)
     }
 
+    /// The next request made of a program that listens, and its line.
+    ///
+    /// But for a look by the Pill this test may itself run under: a node finds
+    /// the previews its threads' programs serve by asking each new port of
+    /// theirs for its `HEAD /` (`crates/preview/src/discovery.rs`), which is
+    /// passed over. A sign-in's return is a `GET`.
+    #[cfg(unix)]
+    async fn next_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+        loop {
+            let (mut line, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_ne!(line.read_buf(&mut head).await.unwrap(), 0, "{head:?}");
+            }
+            if !head.starts_with(b"HEAD / HTTP/1.1\r\n") {
+                return (line, head);
+            }
+        }
+    }
+
     /// The program's one request, and the answer it gives.
     #[cfg(unix)]
     async fn takes_one(listener: &tokio::net::TcpListener) -> String {
-        let (mut line, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.expect("it is handed its return").unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            assert_ne!(line.read_buf(&mut head).await.unwrap(), 0, "{head:?}");
-        }
+        let (mut line, head) = tokio::time::timeout(Duration::from_secs(10), next_request(listener)).await.expect("it is handed its return");
         line.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap();
         String::from_utf8(head).unwrap()
     }
 
     #[cfg(unix)]
     async fn handed_nothing(listener: &tokio::net::TcpListener) {
-        assert!(tokio::time::timeout(Duration::from_millis(300), listener.accept()).await.is_err(), "something reached it");
+        let until = tokio::time::Instant::now() + Duration::from_millis(300);
+        while let Ok(accepted) = tokio::time::timeout_at(until, listener.accept()).await {
+            let (mut line, _) = accepted.unwrap();
+            // One that says nothing reached it too.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") && tokio::time::timeout(Duration::from_secs(2), line.read_buf(&mut head)).await.is_ok_and(|read| read.is_ok_and(|read| read > 0)) {}
+            assert!(head.starts_with(b"HEAD / HTTP/1.1\r\n"), "something reached it: {}", String::from_utf8_lossy(&head));
+        }
+    }
+
+    /// A look by a Pill this runs under is no sign-in's return, before one or
+    /// after it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_for_previews_is_never_taken_for_a_return() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let asks = async |head: String| {
+            let mut line = tokio::net::TcpStream::connect(at).await.unwrap();
+            line.write_all(head.as_bytes()).await.unwrap();
+            line
+        };
+        let look = format!("HEAD / HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n", at.port());
+        let _looks = asks(look.clone()).await;
+        handed_nothing(&listener).await;
+        let _looks = asks(look).await;
+        let _returns = asks("GET /callback?code=c HTTP/1.1\r\n\r\n".into()).await;
+        assert!(takes_one(&listener).await.starts_with("GET /callback?code=c "));
     }
 
     /// Its true return is handed to it once, as one plain `GET`; another
@@ -2195,11 +2301,7 @@ mod tests {
             let (runner, session) = waits_at(&dir, name, "127.0.0.1", port).await;
             let program = answer.map(|answer| {
                 tokio::spawn(async move {
-                    let (mut line, _) = listener.accept().await.unwrap();
-                    let mut head = Vec::new();
-                    while !head.ends_with(b"\r\n\r\n") {
-                        assert_ne!(line.read_buf(&mut head).await.unwrap(), 0);
-                    }
+                    let (mut line, _) = next_request(&listener).await;
                     line.write_all(answer.as_bytes()).await.unwrap();
                 })
             });
@@ -2531,12 +2633,12 @@ sleep "${WAIT:-30}"
     #[tokio::test(start_paused = true)]
     async fn a_removal_waits_for_its_own_one_shot_step_and_no_longer_than_it_may() {
         let runner = Runner { data: std::env::temp_dir().join(id("waits")), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
-        let other = OneShot::new(&runner, &IntegrationRunSpec { profile: "home".into(), ..spec("ex-tool") });
+        let other = UnderWay::new(&runner, &IntegrationRunSpec { profile: "home".into(), ..spec("ex-tool") });
         for (takes, waits) in [(1, 1), (60, CANCEL_WAIT.as_secs())] {
-            let step = OneShot::new(&runner, &spec("ex-tool"));
+            let step = UnderWay::new(&runner, &spec("ex-tool"));
             let removing = tokio::time::Instant::now();
             let over = tokio::spawn(async move {
-                assert!(step.told().wait_for(|off| *off).await.is_ok());
+                step.until_called_off().await;
                 tokio::time::sleep(Duration::from_secs(takes)).await;
                 drop(step);
             });
@@ -2546,6 +2648,27 @@ sleep "${WAIT:-30}"
             over.await.unwrap();
         }
         assert!(!other.called_off(), "another profile's step runs on");
+    }
+
+    /// A program not reaped in time after its kill is under way until it is:
+    /// its profile's removal says that it may still write, and one later finds
+    /// nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_outlasts_its_kill_is_said_by_its_profiles_removal() {
+        let runner = Runner { data: std::env::temp_dir().join(id("stuck")), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
+        let child = crate::process::with_spawn_lock(|| tokio::process::Command::new("/bin/sleep").arg("60").kill_on_drop(true).spawn()).unwrap();
+        let pid = i32::try_from(child.id().unwrap()).unwrap();
+        reaped_later(child, UnderWay::new(&runner, &spec("ex-tool")));
+        let removing = Instant::now();
+        assert_eq!(end_removed(&runner, "example", "work").await, 1);
+        assert!(removing.elapsed() >= CANCEL_WAIT, "waited for as long as it may be");
+        // SAFETY: the child started above, not reaped yet: only its own task
+        // does, and it still runs.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        assert!(gone(pid).await);
+        assert_eq!(end_removed(&runner, "example", "work").await, 0);
+        assert!(steps_of(&runner.data, "example", "work").is_empty());
     }
 
     /// A sign-in asked for before its profile's removal, its turn after it:
@@ -2919,7 +3042,7 @@ sleep "${WAIT:-30}"
             other => panic!("{other:?}"),
         }
         // An agent's run never gets one, whatever the spec says.
-        match runner.answer(IntegrationOp::Exec { run: at, timeout_ms: 30_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+        match runner.answer(IntegrationOp::Exec { run: at, timeout_ms: 30_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => {
                 assert_eq!(out.exit_code, Some(1), "{out:?}");
                 assert!(out.stderr.contains("Pass --phone"), "{out:?}");
@@ -3146,8 +3269,10 @@ sleep "${WAIT:-30}"
             egress: None,
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
+            under_way: None,
         };
         let session = Session::new(std::env::temp_dir(), "example", "work", true, false);
         let mut emitter = Emitter::new(&session, &prepared);

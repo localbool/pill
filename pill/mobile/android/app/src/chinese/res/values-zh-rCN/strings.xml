@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simplified Chinese. The words are the glossary's (wiki `architecture/i18n-chinese-localization/glossary`),
+     held to it and to the English table by `scripts/native-i18n.test.mjs`. No space beside a placeholder: `Say.fill` adds
+     the one it needs. -->
+<resources>
+    <!-- What a notification shows when it cannot be opened or read, and on the lock screen. -->
+    <string name="notification_fallback">Pill 有新通知</string>
+    <string name="notification_open_to_answer">打开 Pill，发送你的回答</string>
+    <string name="notification_open_to_answer_unsaved">打开 Pill 回答</string>
+    <string name="notification_open_to_reply">打开 Pill 回复</string>
+    <string name="notification_open_to_send_reply">打开 Pill，发送你的回复</string>
+    <string name="notification_reply_not_sent">回复未发送</string>
+    <string name="notification_reply_sent">已发送回复</string>
+    <string name="notification_unlock_to_reply">解锁后回复</string>
+
+    <!-- A notification's actions, where the hub sent its own defaults. -->
+    <string name="action_approve">批准</string>
+    <string name="action_decline">拒绝</string>
+    <string name="action_reply">回复</string>
+    <string name="reply_placeholder">消息</string>
+
+    <!-- Notification channels, as listed in system settings. -->
+    <string name="channel_asks_blocking">影响进度的请求</string>
+    <string name="channel_asks_nonblocking">其他请求</string>
+    <string name="channel_notices">通知</string>
+    <string name="channel_completions">已完成的工作</string>
+    <string name="channel_agent_pings">智能体提醒</string>
+    <string name="channel_assistant">助手消息</string>
+    <string name="channel_assistant_quiet">助手消息（安静）</string>
+
+    <!-- Added to the system's toolbar over words selected in the page. -->
+    <string name="selection_cite">引用</string>
+    <string name="selection_vocab">加入词汇表</string>
+
+    <string name="biometric_title">解锁 Pill</string>
+    <string name="biometric_cancel">取消</string>
+
+    <string name="qr_cancel">取消</string>
+    <string name="qr_preview_description">扫描配对码的相机画面</string>
+
+    <!-- What the Assistant is called until it has a name of its own; between names on one line. -->
+    <string name="assistant">助手</string>
+    <string name="name_separator">、</string>
+
+    <!-- "Share to Pill" from another app (ShareTargetActivity). -->
+    <string name="share_title">分享到 Pill</string>
+    <string name="share_items">%1$s项</string>
+    <string name="share_close">关闭</string>
+    <string name="share_not_paired">请先配对 Pill</string>
+    <string name="share_not_paired_line">登录 Pill 后再分享。</string>
+    <string name="share_nothing">没有可分享的内容</string>
+    <string name="share_nothing_line">Pill 可接收照片、文件、音频、链接和文本。</string>
+    <string name="share_files_unavailable">无法使用文件</string>
+    <string name="share_files_unavailable_line">请改为分享链接或文本。</string>
+    <string name="share_skipped">已跳过</string>
+    <string name="share_not_saved">未保存</string>
+    <string name="share_add_note">添加备注</string>
+    <string name="share_note">备注</string>
+    <string name="share_where">保存位置</string>
+    <string name="share_project">项目</string>
+    <string name="share_selected">已选择</string>
+    <string name="share_all_projects">所有项目</string>
+    <string name="share_search_count">搜索%1$s个项目</string>
+    <string name="share_search">搜索项目</string>
+    <string name="share_no_matches">没有匹配的项目</string>
+    <string name="share_one_match">1 个项目</string>
+    <string name="share_matches">%1$s个项目</string>
+    <string name="share_back">返回</string>
+    <string name="share_clear">清除</string>
+
+    <!-- Save's two halves, drawn in two colors. -->
+    <string name="share_save">保存草稿</string>
+    <string name="share_save_place">到%1$s</string>
+    <string name="share_saving">保存中</string>
+    <string name="share_kind_photo">照片</string>
+    <string name="share_kind_file">文件</string>
+    <string name="share_kind_audio">音频</string>
+    <string name="share_kind_link">链接</string>
+    <string name="share_kind_text">文本</string>
+
+    <!-- The page a browser is left on after a sign-in (OauthCapture), and its language. -->
+    <string name="html_lang">zh-Hans</string>
+    <string name="sign_in_received">已收到登录信息</string>
+    <string name="sign_in_cancelled">已取消登录</string>
+    <string name="sign_in_failed">登录失败</string>
+    <string name="sign_in_return">可以关闭此标签页，返回 Pill。</string>
+    <string name="sign_in_failed_line">可以关闭此标签页，在 Pill 中重试。</string>
+</resources>

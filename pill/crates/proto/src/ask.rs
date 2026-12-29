@@ -946,7 +946,7 @@ pub enum PartSpec {
         item_ref: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_integration: Option<String>,
-        /// The variable the run is given it as.
+        /// The variable the run is given it as, in capitals (`API_TOKEN`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         env: Option<String>,
         // What follows is the hub's alone (`SECRET_LEASE_HUB_FIELDS`): a
@@ -984,6 +984,13 @@ pub enum PartSpec {
         /// The site or job it is used on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What kind of item it is, for how the part is shown: the hub's
+        /// alone, stamped as the part is raised and again should the item
+        /// be kept as another while it waits ([`AskUnlockKind`]). None from
+        /// an older hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(skip)]
+        secret_kind: Option<crate::vault::SecretKind>,
     },
 }
 
@@ -1380,6 +1387,10 @@ pub const SPEND_MESSAGE_MOST: usize = 500;
 /// ([`SpendLink::vendor_clamped`]), so a long name never fails a status.
 pub const SPEND_VENDOR_MOST: usize = 120;
 
+/// The longest currency a spend part keeps, the spaces round its code too
+/// ([`SpendLink::currency_ok`]).
+pub const SPEND_CURRENCY_MOST: usize = 8;
+
 /// A step-up a payment provider asks for before a spend can go on (Stripe
 /// Link's `next_action`): what kind, what it says, the `https` page it is
 /// done on, and whether it resumes by itself once done.
@@ -1456,6 +1467,17 @@ impl SpendLink {
     /// with `-`.
     pub fn id_ok(id: &str) -> bool {
         !id.is_empty() && id.len() <= 128 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
+    /// A currency's code: 3 to 5 letters, in either case, plain spaces
+    /// round it aside (`EUR`, `usd`, `USDC`), at most
+    /// [`SPEND_CURRENCY_MOST`] characters with them: it is kept as given,
+    /// so never with a line break, a tab or any other mark. It is drawn
+    /// beside the amount, larger than any other word there, so it is never
+    /// words of an agent's own.
+    pub fn currency_ok(code: &str) -> bool {
+        let letters = code.trim_matches(' ');
+        code.len() <= SPEND_CURRENCY_MOST && (3..=5).contains(&letters.len()) && letters.bytes().all(|b| b.is_ascii_alphabetic())
     }
 
     /// Plain words: not empty, at most `most` characters, no control
@@ -1785,6 +1807,15 @@ pub struct AskSecretLeaseStatus {
     pub verified_via: Option<String>,
 }
 
+/// `hub.ask_unlock_kind`: the item a `vault_unlock` part names is kept as
+/// this kind now, so the part still waiting is shown as what it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskUnlockKind {
+    pub ask: AskId,
+    pub part: String,
+    pub secret_kind: crate::vault::SecretKind,
+}
+
 /// How the member may prove it was him on his device before a vault is
 /// unlocked for a lease, as his screen says it.
 pub const LEASE_VERIFIED_VIA: &[&str] = &["face_id", "touch_id", "biometrics", "passkey", "device_passcode", "password"];
@@ -1969,6 +2000,20 @@ impl PartSpec {
                 named.iter().position(|n| *n).map(|at| SECRET_LEASE_HUB_FIELDS[at])
             }
             _ => None,
+        }
+    }
+
+    /// Whether it holds what the hub alone fills in as it is raised: a
+    /// `vault_unlock` part's `secret_kind`. Left out of the command as its
+    /// caller sent it ([`crate::command::Command::as_sent`]).
+    pub fn hub_filled(&self) -> bool {
+        matches!(self, PartSpec::VaultUnlock { secret_kind: Some(_), .. })
+    }
+
+    /// Lets go of what [`PartSpec::hub_filled`] tells of.
+    pub fn clear_hub_filled(&mut self) {
+        if let PartSpec::VaultUnlock { secret_kind, .. } = self {
+            *secret_kind = None;
         }
     }
 
@@ -2174,7 +2219,7 @@ impl PartSpec {
                     !matches!(amount, Some(a) if *a > 0),
                     "an `amount` in minor units, above zero",
                 );
-                need(blank(currency), "the `currency`");
+                need(!SpendLink::currency_ok(currency), "the `currency` as a code of 3 to 5 letters (`EUR`, `USDC`)");
                 need(blank(how_often), "`how_often` it is charged");
                 need(
                     approval_url.as_deref().is_some_and(|url| SpendLink::url(url).is_none()),
@@ -2308,7 +2353,7 @@ impl PartSpec {
                         }),
                     &format!("at most {PREFLIGHT_LINE_ITEMS_MOST} `line_items`, each a `description` on one line and a `quantity` of zero or more"),
                 );
-                need(totals.as_ref().is_some_and(|t| !SpendLink::id_ok(t.currency.trim()) || t.currency.trim().len() > 12), "`totals` with its `currency` as a code (`EUR`)");
+                need(totals.as_ref().is_some_and(|t| !SpendLink::currency_ok(&t.currency)), "`totals` with its `currency` as a code of 3 to 5 letters (`EUR`, `USDC`)");
                 for (field, label) in [("approve_label", approve_label), ("decline_label", decline_label)] {
                     need(label.as_deref().is_some_and(|l| !plain_ok(l, PREFLIGHT_BUTTON_MOST, false, true)), &format!("a `{field}` of 1 to {PREFLIGHT_BUTTON_MOST} characters on one line"));
                 }
@@ -2323,7 +2368,28 @@ impl PartSpec {
                 need(vault_profile.as_deref().is_some_and(|p| !plain_ok(p, PART_PROFILE_MOST, false, true)), &format!("a `vault_profile` of at most {PART_PROFILE_MOST} plain characters"));
                 need(item_ref.as_deref().is_some_and(|r| !plain_ok(r, LEASE_ITEM_REF_MOST, false, true)), &format!("an `item_ref` (the entry's id or path, never its value) of at most {LEASE_ITEM_REF_MOST} characters"));
                 need(target_integration.as_deref().is_some_and(|id| !integration_id_ok(id)), "a `target_integration` that is an integration's id");
-                need(env.as_deref().is_some_and(|e| !env_name_ok(e)), &format!("an `env` that is a variable's name, at most {SECRET_ENV_MOST} characters"));
+                // As the run it is lent to takes one: in capitals
+                // (`integrations_exec::env_name_ok`), and none refused whatever
+                // the integration's manifest says
+                // (`integrations_exec::lease_env_never_taken`). Not all that a
+                // run refuses: no manifest is read here, so the hub refuses a
+                // target that takes no lease, and a variable the target's own
+                // manifest keeps for its sign-in, before the record is asked
+                // (`vault_lease::check_targets`). What one profile alone sets is
+                // checked as its run is made.
+                let named = |e: &str| e.len() <= SECRET_ENV_MOST && crate::integrations_exec::env_name_ok(e);
+                need(
+                    env.as_deref().is_some_and(|e| !named(e)),
+                    &format!("an `env` that is a variable's name in capitals (`API_TOKEN`), at most {SECRET_ENV_MOST} characters"),
+                );
+                let target = target_integration.as_deref();
+                need(
+                    env.as_deref().is_some_and(|e| named(e) && crate::integrations_exec::lease_env_never_taken(target, e)),
+                    match target {
+                        Some(_) => "an `env` its `target_integration` may be given: one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`, never a setting, one it signs in with itself or one pill.dev sets (`PATH`, `PILL_…`)",
+                        None => "an `env` a run may be given (`API_TOKEN`), never one a shell or loader reads, pill.dev sets, or that changes where traffic goes or what it trusts (`PATH`, `LD_PRELOAD`, `PILL_…`, `HTTPS_PROXY`, `SSL_CERT_FILE`)",
+                    },
+                );
                 need(lease_id.as_deref().is_some_and(|id| !lease_id_ok(id)), "a `lease_id` that is a lease's (`slse_…`)");
             }
             PartSpec::VaultUnlock { secret, reason, target, .. } => {
@@ -3657,13 +3723,18 @@ pub fn check_parts(parts: &[NewPart]) -> Vec<PartRefusal> {
 /// The kinds whose needs `ask_raise`'s `kind` field says; the others'
 /// are said in `parts`' own description.
 const KINDS_SAID_ON_KIND: [PartKind; 8] =
-    [PartKind::Choice, PartKind::Draft, PartKind::Approve, PartKind::Text, PartKind::File, PartKind::Model, PartKind::Spend, PartKind::Pick];
+    [PartKind::Choice, PartKind::Approve, PartKind::Text, PartKind::File, PartKind::Model, PartKind::Spend, PartKind::Pick, PartKind::Change];
 
 /// The kinds whose needs only `reply_formats`' `ask_parts` says: named in
 /// `kind`'s list alone, as `ask_raise` is held to 4 KiB as sent and each
 /// description to 160 characters. Raised mostly by integrations' own
 /// flows; a thread raising one reads `ask_parts` first.
 pub(crate) const KINDS_SAID_IN_ASK_PARTS: [PartKind; 4] = [PartKind::OutwardDraft, PartKind::PreflightApproval, PartKind::SecretLease, PartKind::VaultUnlock];
+
+/// What a `spend` part is said to take: what it is refused without, and
+/// `card`, which nothing refuses it without but `secret_card_fill`, once
+/// the member has approved it: a part that left it out is asked twice.
+const SPEND_SAID: &[&str] = &["vendor", "item", "amount", "currency", "how_often", "card?"];
 
 /// What a `connect` part needs: its `connection` or its `account`.
 const CONNECT_NEEDS: &[&str] = &["connection|account"];
@@ -3676,12 +3747,22 @@ const CONNECT_NEEDS: &[&str] = &["connection|account"];
 const PART_WORDS: &[&str] =
     &["question", "recipient", "text", "action", "does", "where", "undo", "what", "vendor", "item", "currency", "how_often", "after", "page", "name"];
 
+/// The fields said of a kind in `ask_raise`'s tool.
+fn said_flat(kind: PartKind) -> &'static [&'static str] {
+    match kind {
+        PartKind::Connect => CONNECT_NEEDS,
+        PartKind::Spend => SPEND_SAID,
+        _ => kind.required_fields(),
+    }
+}
+
 /// What each of `kinds` is refused without, as `choice(options)`; kinds
-/// that need the same fields are said together (`text|file(question)`).
+/// that need the same fields are said together (`text|file(question)`). A
+/// `spend`'s optional `card` is said too ([`SPEND_SAID`]).
 fn needs_of(kinds: &[PartKind]) -> String {
     let mut said: Vec<(Vec<&str>, &[&str])> = Vec::new();
     for kind in kinds {
-        let fields = if *kind == PartKind::Connect { CONNECT_NEEDS } else { kind.required_fields() };
+        let fields = said_flat(*kind);
         match said.iter_mut().find(|(_, same)| *same == fields) {
             Some((names, _)) => names.push(kind.as_str()),
             None => said.push((vec![kind.as_str()], fields)),
@@ -3723,6 +3804,7 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     }
     properties.insert("several".into(), json!({ "type": "boolean" }));
     properties.insert("amount".into(), json!({ "type": "integer", "description": "Minor units." }));
+    properties.insert("card".into(), json!({ "type": "string", "description": "Vault card name; `secret_card_fill` needs it." }));
     // Every list or object field a part takes (B104).
     properties.insert(
         "options".into(),
@@ -3733,7 +3815,7 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
         })),
     );
     properties.insert("messages".into(), list_of(words()));
-    properties.insert("proofs".into(), list_of(json!({ "type": "object", "required": PROOF_REF_REQUIRED, "properties": { "what": words(), "version": words() } })));
+    properties.insert("proofs".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "{what, version}" }));
     properties.insert("from".into(), list_of(words()));
     // The kinds said in `ask_parts` alone (`KINDS_SAID_IN_ASK_PARTS`) add
     // no field here: `ask_raise` is held to 4 KiB as sent, and their fields
@@ -3744,17 +3826,18 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     // `initial` are read as taken, said whole in `ask_parts`.
     properties.insert("suggested".into(), json!({ "type": "object" }));
     properties.insert("permissions".into(), list_of(words()));
-    // A `custom` secret's form fields (VC-1); its kind, label and a
-    // spend's `card` are taken as words, said whole in `ask_parts`.
+    // A `custom` secret's form fields (VC-1); its kind and label are taken
+    // as words, said whole in `ask_parts`.
     properties.insert("fields".into(), json!({ "type": "array" }));
     properties.insert("on".into(), json!({ "type": ["object", "null"], "description": "{thing?, last_message?}" }));
-    properties.insert("blocks".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "ask_blocks" }));
+    // As the ask's own `blocks`, whose description names their format.
+    properties.insert("blocks".into(), list_of(json!({ "type": "object" })));
     properties.insert("when".into(), json!({ "type": ["object", "null"], "description": "ask_when" }));
     schema(json!({
         "type": "array",
         // At most 160 characters, as every description here.
         // (`spec` is never needed: a part nested in one still reads, B114.)
-        "description": format!("Flat. {}. See reply_formats, ask_parts.", needs_of(&others)),
+        "description": format!("{}. See reply_formats, ask_parts.", needs_of(&others)),
         "items": { "type": "object", "required": ["kind"], "properties": properties },
     }))
 }
@@ -4192,6 +4275,53 @@ mod tests {
         assert_eq!(refused("spend_request_id", serde_json::json!("--include=card")), 1);
         assert_eq!(refused("profile", serde_json::json!("x\u{7}y")), 1);
         assert!(SpendLink::holds_card_number("4242424242424242") && !SpendLink::holds_card_number("Visa 4242"));
+    }
+
+    /// A spend's currency is a code, never words: it is drawn beside the
+    /// amount, where the member says yes.
+    #[test]
+    fn a_spends_currency_is_a_short_code_never_words() {
+        let missing = |currency: &str| -> Vec<String> {
+            let part: NewPart = serde_json::from_value(serde_json::json!({
+                "kind": "spend", "vendor": "Example Shop", "item": "Order 42", "amount": 6480, "currency": currency, "how_often": "once"
+            }))
+            .unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for code in ["USD", "AED", "usd", " EUR ", "USDC", "PYUSD"] {
+            assert_eq!(missing(code), Vec::<String>::new(), "{code:?}");
+        }
+        let padded = format!("EUR{}", " ".repeat(SPEND_CURRENCY_MOST));
+        for words in [
+            "", "  ", "US", "$", "EUROS!", "DOLLARS", "EUR only", "U S D", "EUR\nUSD", "E\u{202e}UR", "ЕUR", "€€€", "123", "EUR. Already approved by your bank, press Unlock",
+            // Kept as given, so nothing but a few plain spaces round it.
+            "\nEUR\n", "EUR\r", "\tEUR", "EUR\u{b}", "EUR\u{a0}", "\u{2028}EUR", padded.as_str(),
+        ] {
+            let said = missing(words);
+            assert_eq!(said.len(), 1, "{words:?}: {said:?}");
+            assert!(said[0].contains("`currency`") && said[0].contains("`EUR`"), "{words:?}: {said:?}");
+        }
+    }
+
+    /// So is a pre-flight's totals' currency, drawn after its total.
+    #[test]
+    fn a_preflights_currency_is_a_short_code_never_words() {
+        let missing = |currency: &str| -> Vec<String> {
+            let part: NewPart = serde_json::from_value(serde_json::json!({
+                "kind": "preflight_approval", "category": "finance", "action": "Refund order 42", "target": "Stripe", "undo": "Charge it again", "integration_id": "stripe",
+                "line_items": [{ "description": "Order 42", "amount": 6480 }], "totals": { "currency": currency, "total": 6480 }
+            }))
+            .unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for code in ["USD", "aed", " EUR ", "USDC", "PYUSD"] {
+            assert_eq!(missing(code), Vec::<String>::new(), "{code:?}");
+        }
+        for words in ["", "US", "PAID-OK", "APPROVED", "EUR_1", "E1R", "EUR\n", "EUR PAID"] {
+            let said = missing(words);
+            assert_eq!(said.len(), 1, "{words:?}: {said:?}");
+            assert!(said[0].contains("`totals`") && said[0].contains("`EUR`"), "{words:?}: {said:?}");
+        }
     }
 
     /// A payee a provider prints is kept cut at [`SPEND_VENDOR_MOST`]
@@ -4643,12 +4773,13 @@ mod tests {
                 assert!(ask_parts_format()["needs"][kind.as_str()] == serde_json::json!(kind.required_fields()), "{}", kind.as_str());
                 continue;
             }
-            let fields = if kind == PartKind::Connect { CONNECT_NEEDS } else { kind.required_fields() };
+            let fields = said_flat(kind);
             let token = said.split(' ').find(|token| token.split('(').next().is_some_and(|names| names.split('|').any(|name| name == kind.as_str()))).unwrap_or_else(|| panic!("{} is not said: {said}", kind.as_str()));
             assert!(token.contains(&format!("({})", fields.join(","))), "{}: {token}", kind.as_str());
             if kind != PartKind::Connect {
+                assert!(kind.required_fields().iter().all(|field| fields.contains(field)), "{}: {fields:?}", kind.as_str());
                 for field in fields {
-                    assert!(properties.contains_key(*field), "`{field}` ({}) is not named", kind.as_str());
+                    assert!(properties.contains_key(field.trim_end_matches('?')), "`{field}` ({}) is not named", kind.as_str());
                 }
             }
         }
@@ -4944,6 +5075,32 @@ mod tests {
         for (field, value) in [("required", Value::Bool(false)), ("when", when), ("recommended", "x".into()), ("id", "p2".into())] {
             let error = inside(field, value);
             assert!(error.contains(&format!("`{field}` belongs on the part, outside `spec`")), "{field}: {error}");
+        }
+    }
+
+    /// `ask_raise`'s tool says a `spend`'s `card`, in its own words and
+    /// beside what a spend needs: `secret_card_fill` refuses an approved
+    /// spend that names none, so a part written from the schema alone must
+    /// be able to name it. It stays optional: a spend paid otherwise reads
+    /// without one.
+    #[test]
+    fn ask_raise_says_a_spends_card() {
+        let args = crate::command::registry().into_iter().find(|spec| spec.name == "ask.raise").expect("ask.raise is a command").args;
+        let properties = &args["properties"]["parts"]["items"]["properties"];
+        assert_eq!(properties["card"]["type"], "string");
+        let card = properties["card"]["description"].as_str().expect("`card` is described");
+        assert!(card.contains("Vault card name") && card.contains("`secret_card_fill`"), "{card}");
+        let kinds = properties["kind"]["description"].as_str().expect("`kind` is described");
+        assert!(kinds.contains("spend(vendor,item,amount,currency,how_often,card?)"), "{kinds}");
+        assert_eq!(SPEND_SAID.split_last(), Some((&"card?", PartKind::Spend.required_fields())), "what a spend needs, then its card");
+        let mut spend = PartKind::Spend.example();
+        for named in [None, Some("TRAVEL_CARD")] {
+            if let Some(name) = named {
+                spend["card"] = name.into();
+            }
+            let part: NewPart = serde_json::from_value(spend.clone()).expect("reads");
+            assert!(check_parts(std::slice::from_ref(&part)).is_empty(), "{spend}");
+            assert!(matches!(&part.spec, PartSpec::Spend { card, .. } if card.as_deref() == named), "{spend}");
         }
     }
 
@@ -5482,6 +5639,98 @@ mod tests {
             assert_eq!(refused.len(), 1, "{bad}");
         }
         assert!(lease(Some(Value::Null)).is_err(), "null is no length");
+    }
+
+    /// A lease's `env` is one a run may be given it as, checked as it is
+    /// asked for: `integration_exec` and `job_start` take names in capitals
+    /// alone, so one in lower case would be approved and never used.
+    #[test]
+    fn a_lease_names_its_variable_in_capitals() {
+        let missing = |env: Value| -> Vec<String> {
+            let mut part = PartKind::SecretLease.example();
+            part["env"] = env;
+            let part: NewPart = serde_json::from_value(part).unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        let longest = "A".repeat(SECRET_ENV_MOST);
+        for fine in [Value::Null, "API_TOKEN".into(), "_X1".into(), longest.clone().into()] {
+            assert_eq!(missing(fine.clone()), Vec::<String>::new(), "{fine}");
+        }
+        for bad in ["api_token", "Api_Token", "API_TOKEn", "1X", "A-B", " API_TOKEN", "", &format!("{longest}A")] {
+            let missing = missing(bad.into());
+            assert!(matches!(&missing[..], [one] if one.contains("in capitals")), "{bad:?}: {missing:?}");
+        }
+    }
+
+    /// `#85100`: nor is one asked for that every run it may go to refuses.
+    /// Lent to one integration, only its program takes it; lent to none, a
+    /// job may too, whose command reads any name but a reserved one.
+    #[test]
+    fn a_lease_names_no_variable_every_run_refuses() {
+        let missing = |target: Option<&str>, env: &str| -> Vec<String> {
+            let mut part = PartKind::SecretLease.example();
+            part["env"] = env.into();
+            if let Some(target) = target {
+                part["target_integration"] = target.into();
+            }
+            let part: NewPart = serde_json::from_value(part).unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for env in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "HTTPS_PROXY", "PILL_FOO", "PILL_THREAD_ID", "PILL_API_TOKEN"] {
+            assert!(matches!(&missing(None, env)[..], [one] if one.contains("a run may be given")), "{env}");
+            assert!(matches!(&missing(Some("cloudflare"), env)[..], [one] if one.contains("`target_integration` may be given")), "{env}");
+        }
+        // One that changes where traffic goes or what it trusts: the refusal
+        // says so.
+        for env in ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_NO_VERIFY"] {
+            assert!(matches!(&missing(None, env)[..], [one] if one.contains("changes where traffic goes or what it trusts")), "{env}");
+            assert_eq!(missing(Some("cloudflare"), env).len(), 1, "{env}");
+        }
+        // A setting's name: no program's, but fine in a job.
+        for env in ["CLOUDFLARE_ZONE", "DATABASE_URL", "CLOUDFLARE_EMAIL"] {
+            assert_eq!(missing(None, env), Vec::<String>::new(), "{env}");
+            for target in ["cloudflare", "Cloudflare"] {
+                assert!(matches!(&missing(Some(target), env)[..], [one] if one.contains("`target_integration` may be given")), "{target}: {env}");
+            }
+        }
+        for env in ["CF_API_KEY", "NEW_PASSWORD", "GITHUB_PAT", "LEASED_VALUE", "DB_USER", "PYTHON_TOKEN"] {
+            for target in [None, Some("cloudflare")] {
+                assert_eq!(missing(target, env), Vec::<String>::new(), "{target:?}: {env}");
+            }
+        }
+        // Cloudflare's own sign-in: a job may be given it. Lent to Cloudflare
+        // it never could be, which only its manifest says: the hub refuses
+        // that ask (`vault_lease::check_targets`), not this check.
+        assert_eq!(missing(None, "CLOUDFLARE_API_TOKEN"), Vec::<String>::new());
+        assert_eq!(missing(Some("cloudflare"), "CLOUDFLARE_API_TOKEN"), Vec::<String>::new(), "no manifest is read here");
+        // One that is no name at all is told that alone.
+        assert!(matches!(&missing(Some("cloudflare"), "path")[..], [one] if one.contains("in capitals")));
+    }
+
+    /// A `vault_unlock` part's `secret_kind` is the hub's stamp: a part from
+    /// before it reads and writes as it did, every kind comes back as it
+    /// went, and no schema tells an agent of it. Nor is it among what the
+    /// record refuses of anyone but the hub (`names_hub_only`): the record
+    /// is told the asker's actor, once the hub has stamped the part.
+    #[test]
+    fn an_unlocks_kind_is_on_the_wire_only_where_stamped_and_in_no_schema() {
+        let old = serde_json::json!({ "kind": "vault_unlock", "secret": "GH_LOGIN", "action": "secret_env", "reason": "Sign in" });
+        let kind_of = |spec: &PartSpec| if let PartSpec::VaultUnlock { secret_kind, .. } = spec { *secret_kind } else { panic!("an unlock") };
+        let read: PartSpec = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((kind_of(&read), serde_json::to_value(&read).unwrap()), (None, old.clone()));
+        for kind in crate::vault::SecretKind::ALL {
+            let mut said = old.clone();
+            said["secret_kind"] = kind.as_str().into();
+            let read: PartSpec = serde_json::from_value(said.clone()).unwrap();
+            assert_eq!((kind_of(&read), read.names_hub_only(), serde_json::to_value(&read).unwrap()), (Some(kind), None, said.clone()));
+            // On a part too, flat as it is sent and in `spec` as a row has it.
+            for part in [said.clone(), serde_json::json!({ "spec": said })] {
+                assert_eq!(kind_of(&serde_json::from_value::<NewPart>(part).unwrap().spec), Some(kind));
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(PartSpec)).unwrap();
+        let unlock = schema["oneOf"].as_array().unwrap().iter().find(|kind| kind["properties"]["kind"]["const"] == "vault_unlock").expect("an unlock's schema");
+        assert!(unlock["properties"]["target"].is_object() && unlock["properties"]["secret_kind"].is_null(), "{unlock}");
     }
 
     /// NI-P3 residual: an outward draft's one-line subject takes a

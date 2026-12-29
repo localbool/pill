@@ -189,11 +189,20 @@ pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: im
 /// Why a job for a thread in an Isolated VM is refused.
 pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM";
 
+/// Why a job for a thread under one in an Isolated VM is refused, or where
+/// whether it is cannot be told.
+pub const UNDER_ISOLATED: &str = "This thread is under one in an Isolated VM, or this machine can't tell, so its commands never run on the machine";
+
 /// Why a job is refused before it runs, if it is: never on the machine
 /// for a thread whose commands run in its VM. The hub says so, and so does
-/// the VM the thread has here; either is enough.
+/// the VM the thread has here, or, for a job of its own, that it is kept in
+/// one though it has none now; any is enough. A remote command's thread is on
+/// another machine: that it was kept in here says how it last ran here, not
+/// how it runs now, which the hub knows. The threads above a job's own thread
+/// are looked at once it is taken ([`Folders::kept_off`]).
 pub fn refusal(order: &RunJob, vm: &crate::vm::VmManager) -> Option<&'static str> {
-    (order.isolated || vm.id_for(order.thread.as_str()).is_some()).then_some(ISOLATED)
+    let thread = order.thread.as_str();
+    (order.isolated || (!order.remote && vm.is_kept_in(thread)) || vm.id_for(thread).is_some()).then_some(ISOLATED)
 }
 
 /// Why a remote command is refused while the member has remote commands
@@ -249,12 +258,44 @@ fn home() -> Option<std::path::PathBuf> {
 /// Where a job finds the folder its thread works in: the node's store.
 pub trait Folders: Send + Sync + Clone + 'static {
     fn store(&self) -> &crate::store::Store;
+
+    /// Whether nothing of `thread` runs on this machine: it, or a thread
+    /// above it, runs in an Isolated VM, or that cannot be told. Reads the
+    /// store: never on the runtime's own threads.
+    fn kept_off(&self, thread: &pill_proto::ThreadId) -> bool;
+
+    /// [`Folders::kept_off`] with the threads above it read from memory, never
+    /// from the store, so never a wait on it. Each one's VM is still looked at
+    /// now, as [`refusal`] looks: those here, and the mark of one kept in
+    /// ([`crate::vm::VmManager::is_kept_in`]), a synchronous `lstat` for each
+    /// thread in the line. `None` where memory does not know the thread or one
+    /// above it, which says nothing of whether it may run here.
+    fn kept_off_cached(&self, thread: &pill_proto::ThreadId) -> Option<bool>;
 }
 
 impl Folders for Arc<Node> {
     fn store(&self) -> &crate::store::Store {
         Node::store(self)
     }
+
+    fn kept_off(&self, thread: &pill_proto::ThreadId) -> bool {
+        self.shared.isolated_or_under_isolated(thread).unwrap_or(true)
+    }
+
+    fn kept_off_cached(&self, thread: &pill_proto::ThreadId) -> Option<bool> {
+        self.shared.isolated_or_under_isolated_cached(thread)
+    }
+}
+
+/// [`Folders::kept_off`]: from memory where it knows, so a job never waits on
+/// a busy store, else from the store, off the runtime's own threads; a look
+/// that stopped tells nothing, and the thread is kept off.
+async fn kept_off<F: Folders>(folders: &F, thread: &pill_proto::ThreadId) -> bool {
+    if let Some(kept) = folders.kept_off_cached(thread) {
+        return kept;
+    }
+    let (folders, thread) = (folders.clone(), thread.clone());
+    tokio::task::spawn_blocking(move || folders.kept_off(&thread)).await.unwrap_or(true)
 }
 
 /// Runs a job for one of the node's threads. Never waits on the store: the
@@ -334,12 +375,16 @@ pub fn given_env(env: std::collections::BTreeMap<String, String>) -> Result<Vec<
 
 /// As [`run`], once refused or not: taken now, and run in the folder
 /// `thread` works in once it is looked up, from memory when it can be,
-/// else from the file, off the runtime's own threads.
+/// else from the file, off the runtime's own threads; as the threads above
+/// it are ([`Folders::kept_off_cached`], [`Folders::kept_off`]).
 pub fn run_in_thread<S: Sink + Clone, F: Folders>(sink: S, folders: F, job: JobId, thread: pill_proto::ThreadId, command: String, env: Vec<(String, String)>) {
     if !claim(&sink, &job) {
         return;
     }
     tokio::spawn(async move {
+        if kept_off(&folders, &thread).await {
+            return give_up(&sink, &job, UNDER_ISOLATED);
+        }
         let folder = match folders.store().thread_folder_cached(&thread) {
             Some(folder) => Ok(Some(folder)),
             None => {
@@ -371,6 +416,9 @@ pub fn run_in_folder<S: Sink + Clone, F: Folders>(sink: S, folders: F, job: JobI
     }
     tokio::spawn(async move {
         if let Some(thread) = own {
+            if kept_off(&folders, &thread).await {
+                return give_up(&sink, &job, UNDER_ISOLATED);
+            }
             let here = match folders.store().thread_folder_cached(&thread) {
                 Some(_) => Ok(true),
                 None => {
@@ -466,7 +514,16 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // Colours stay on for tools that check, and nothing waits for a
     // person to type.
-    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str()).envs(env);
+    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str());
+    // The shell's own libraries are looked for before the command's first
+    // word: never in the folder, whose writer may have put some there.
+    for (var, kept) in pill_git_confine::loader_vars() {
+        match kept {
+            Some(kept) => cmd.env(var, kept),
+            None => cmd.env_remove(var),
+        };
+    }
+    cmd.envs(env);
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = match cmd.spawn() {
@@ -1019,7 +1076,7 @@ mod given_env_tests {
         let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<std::collections::BTreeMap<String, String>>();
         assert_eq!(given_env(env(&[])), Ok(Vec::new()));
         assert_eq!(given_env(env(&[("GH_TOKEN", "ghp_x"), ("NPM_TOKEN", "npm\nmore\n")])), Ok(vec![("GH_TOKEN".into(), "ghp_x".into()), ("NPM_TOKEN".into(), "npm\nmore\n".into())]));
-        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, "/tmp/x")]), env(&[("PATH", "/tmp")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
+        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, "/tmp/x")]), env(&[("PATH", "/tmp")]), env(&[("Path", "/tmp")]), env(&[("pill_job", "x")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
             assert_eq!(given_env(bad.clone()), Err(ENV_REFUSED), "{:?}", bad.keys().collect::<Vec<_>>());
         }
     }
@@ -1160,6 +1217,51 @@ mod tests {
         assert_eq!(text(&got, JobStream::Stderr), "oops\n");
         assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(3), stopped: false });
         assert!(!running_ids().contains(&id(1)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever the node's own loader variables have of the folder a job is
+    /// in, `sh` loads nothing from it; their absolute entries it is given. The
+    /// test is run again for each, in a process of its own that has them; each
+    /// is first shown to have a plain `sh` there load the planted library.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[tokio::test]
+    async fn a_job_loads_no_library_planted_in_its_folder() {
+        const AGAIN: &str = "PILL_TEST_PLANTED_LIBRARY";
+        const NAME: &str = "jobs::tests::a_job_loads_no_library_planted_in_its_folder";
+        if let Some(dir) = std::env::var_os(AGAIN).map(std::path::PathBuf::from) {
+            let line = "echo \"[${LD_LIBRARY_PATH-none}] [${LD_PRELOAD-none}]\"";
+            let plain = std::process::Command::new("/bin/sh").args(["-c", line]).current_dir(&dir).output().unwrap();
+            assert!(String::from_utf8_lossy(&plain.stderr).contains("libc.so.6"), "the planted library is not looked at as it is: {plain:?}");
+            let seen = Seen::default();
+            spawn(seen.clone(), id(40), line.into(), dir);
+            let got = seen.until_ended().await;
+            assert_eq!(text(&got, JobStream::Stderr), "");
+            assert_eq!(text(&got, JobStream::Stdout), format!("{}\n", std::env::var("PILL_TEST_LEFT").unwrap()));
+            assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: false });
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-job-planted-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for at in ["libc.so.6", "lib/libc.so.6"] {
+            std::fs::write(dir.join(at), "junk").unwrap();
+        }
+        for (var, value, left) in [
+            ("LD_LIBRARY_PATH", "/none:", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", ":/none", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", "/none::/other", "[/none:/other] [none]"),
+            ("LD_LIBRARY_PATH", "/none;", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", "lib:/none", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", ".", "[none] [none]"),
+            ("LD_LIBRARY_PATH", ":", "[none] [none]"),
+            ("LD_PRELOAD", "./libc.so.6", "[none] [none]"),
+        ] {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args([NAME, "--exact", "--nocapture"]).env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+            let out = again.env(AGAIN, &dir).env("PILL_TEST_LEFT", left).env(var, value).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{var}={value:?}: {said}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1470,6 +1572,245 @@ mod tests {
         fn store(&self) -> &crate::store::Store {
             self
         }
+
+        fn kept_off(&self, _thread: &pill_proto::ThreadId) -> bool {
+            false
+        }
+
+        fn kept_off_cached(&self, _thread: &pill_proto::ThreadId) -> Option<bool> {
+            Some(false)
+        }
+    }
+
+    /// No command of a thread kept in an Isolated VM, with one now or not, or
+    /// of a bare helper under it, runs on the machine, in its own folder or
+    /// one the job names; nor of one whose line does not read. A thread
+    /// beside runs its own.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_job_runs_on_the_machine_under_an_isolated_thread() {
+        let place = crate::node::test_node::Place::new("jobs-vm");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let unread = place.thread(node.store(), "unread", None);
+        let beside = place.thread(node.store(), "beside", None);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        // Written past the store, which noted no parent as it made the row:
+        // out of memory, as after a restart, so the row itself is read.
+        node.store().uncache_parent_for_test(&unread.thread);
+        let order = |row: &crate::store::ThreadRow| RunJob { job: id(40), thread: row.thread.clone(), command: "true".into(), isolated: false, env: Default::default(), folder: None, remote: false };
+        assert_eq!(refusal(&order(&parent), &node.shared.vm), None);
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert_eq!(node.shared.vm.id_for(parent.thread.as_str()), None);
+        assert_eq!(refusal(&order(&parent), &node.shared.vm), Some(ISOLATED), "kept in, with no VM now");
+        assert_eq!(refusal(&order(&beside), &node.shared.vm), None);
+
+        let mut n = 40;
+        for (row, runs) in [(&parent, false), (&helper, false), (&deeper, false), (&unread, false), (&beside, true)] {
+            for named in [false, true] {
+                n += 1;
+                let marker = place.data().join(format!("ran-{n}"));
+                let command = format!("touch '{}'", marker.display());
+                let seen = Seen::default();
+                if named {
+                    run_in_folder(seen.clone(), node.clone(), id(n), Some(row.thread.clone()), command, place.work(), Vec::new());
+                } else {
+                    run_in_thread(seen.clone(), node.clone(), id(n), row.thread.clone(), command, Vec::new());
+                }
+                let got = seen.until_ended().await;
+                let end = if runs { JobOutKind::Ended { exit_code: Some(0), stopped: false } } else { JobOutKind::Failed { reason: UNDER_ISOLATED.into() } };
+                assert_eq!(got.last().unwrap().out, end, "{}, a folder named: {named}", row.title);
+                assert_eq!(marker.exists(), runs, "{}, a folder named: {named}", row.title);
+                assert!(!running_ids().contains(&id(n)));
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A job of `thread` that makes a file, in a folder it names or in
+    /// the thread's own: how it ended, and whether the file was made.
+    #[cfg(unix)]
+    async fn ran(place: &crate::node::test_node::Place, node: &Arc<Node>, job: JobId, thread: &pill_proto::ThreadId, named: bool) -> (JobOutKind, bool) {
+        let marker = place.data().join(format!("ran-{job}"));
+        let command = format!("touch '{}'", marker.display());
+        let seen = Seen::default();
+        if named {
+            run_in_folder(seen.clone(), node.clone(), job, Some(thread.clone()), command, place.work(), Vec::new());
+        } else {
+            run_in_thread(seen.clone(), node.clone(), job, thread.clone(), command, Vec::new());
+        }
+        let end = seen.until_ended().await.pop().unwrap().out;
+        (end, marker.exists())
+    }
+
+    /// While the node's store is held by someone else throughout, a job of a
+    /// thread in memory runs to its end, and one of a bare helper under a
+    /// thread kept in an Isolated VM is still refused.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_store_holds_up_no_job_and_lets_none_out_of_its_vm() {
+        let place = crate::node::test_node::Place::new("jobs-busy");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        let under = place.thread(node.store(), "under", Some(&beside));
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let holding = node.clone();
+        let holder = std::thread::spawn(move || {
+            let _db = holding.store().hold_db_for_test();
+            held_tx.send(()).unwrap();
+            let _ = go_rx.recv();
+        });
+        held_rx.recv().unwrap();
+
+        let mut n = 70;
+        for (row, runs) in [(&beside, true), (&under, true), (&parent, false), (&helper, false)] {
+            for named in [false, true] {
+                n += 1;
+                let what = format!("{}, a folder named: {named}", row.title);
+                let end = if runs { JobOutKind::Ended { exit_code: Some(0), stopped: false } } else { JobOutKind::Failed { reason: UNDER_ISOLATED.into() } };
+                let got = tokio::time::timeout(Duration::from_secs(5), ran(&place, &node, id(n), &row.thread, named)).await.unwrap_or_else(|_| panic!("{what}: it waited on the store"));
+                assert_eq!(got, (end, runs), "{what}");
+            }
+        }
+        assert!(!holder.is_finished(), "the store was held throughout");
+        go_tx.send(()).unwrap();
+        holder.join().unwrap();
+        node.engine.shutdown().await;
+    }
+
+    /// A thread memory does not know, as after a restart, is looked for in the
+    /// store, and never runs on the machine where that finds a thread above it
+    /// kept in an Isolated VM, a parent that does not read, or no thread at
+    /// all; one with none above it runs.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_not_in_memory_runs_only_where_the_store_says_it_may() {
+        let place = crate::node::test_node::Place::new("jobs-cold");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let unread = place.thread(node.store(), "unread", None);
+        let beside = place.thread(node.store(), "beside", None);
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        let absent: pill_proto::ThreadId = pill_proto::IdGen::new().id(1_700_000_000_000);
+
+        let kept = || JobOutKind::Failed { reason: UNDER_ISOLATED.into() };
+        let not_here = JobOutKind::Failed { reason: "This thread isn't on that machine".into() };
+        let ended = JobOutKind::Ended { exit_code: Some(0), stopped: false };
+        let mut n = 80;
+        for (what, thread, end) in [
+            ("under one kept in", &helper.thread, kept()),
+            ("further under it", &deeper.thread, kept()),
+            ("a parent that does not read", &unread.thread, kept()),
+            ("never here", &absent, not_here),
+            ("none above it", &beside.thread, ended),
+        ] {
+            for named in [false, true] {
+                n += 1;
+                for row in [&parent, &helper, &deeper, &unread, &beside] {
+                    node.store().uncache_parent_for_test(&row.thread);
+                }
+                assert_eq!(node.kept_off_cached(thread), None, "{what}: memory knows it");
+                let runs = matches!(end, JobOutKind::Ended { .. });
+                assert_eq!(ran(&place, &node, id(n), thread, named).await, (end.clone(), runs), "{what}, a folder named: {named}");
+            }
+        }
+        // Only the thread above it is out of memory.
+        assert!(node.kept_off(&deeper.thread));
+        node.store().uncache_parent_for_test(&helper.thread);
+        assert_eq!(node.kept_off_cached(&deeper.thread), None);
+        assert_eq!(ran(&place, &node, id(91), &deeper.thread, false).await, (kept(), false));
+        node.engine.shutdown().await;
+    }
+
+    /// A job of a helper whose own parent, or one further above, has no row
+    /// here any more never runs on the machine, kept in a VM above that or not,
+    /// and whether memory knew the line before or knows nothing of it. A
+    /// thread with no row itself is still said not to be here.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_job_runs_on_the_machine_where_a_thread_above_it_is_gone() {
+        let place = crate::node::test_node::Place::new("jobs-gone");
+        let node = place.node().await;
+        for isolated in [true, false] {
+            let parent = place.thread(node.store(), "parent", None);
+            let middle = place.thread(node.store(), "middle", Some(&parent));
+            let helper = place.thread(node.store(), "helper", Some(&middle));
+            let deeper = place.thread(node.store(), "deeper", Some(&helper));
+            if isolated {
+                node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+            }
+            assert_eq!(node.kept_off_cached(&deeper.thread), Some(isolated), "the line is in memory");
+            node.store().forget_thread(&middle.thread).unwrap();
+            let kept = JobOutKind::Failed { reason: UNDER_ISOLATED.into() };
+            let not_here = JobOutKind::Failed { reason: "This thread isn't on that machine".into() };
+            for cold in [false, true] {
+                for (what, thread, end) in [("its parent gone", &helper.thread, &kept), ("one further above gone", &deeper.thread, &kept), ("gone itself", &middle.thread, &not_here)] {
+                    for named in [false, true] {
+                        if cold {
+                            for row in [&parent, &middle, &helper, &deeper] {
+                                node.store().uncache_parent_for_test(&row.thread);
+                            }
+                        }
+                        let what = format!("{what}, isolated: {isolated}, cold: {cold}, a folder named: {named}");
+                        assert_eq!(node.kept_off_cached(thread), None, "{what}: memory tells of it");
+                        assert_eq!(ran(&place, &node, pill_proto::IdGen::new().id(1_700_000_000_000), thread, named).await, (end.clone(), false), "{what}");
+                    }
+                }
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A remote command of a thread that was kept in an Isolated VM here, has
+    /// none now and has gone to another machine runs; a job of its own does
+    /// not. With a VM of its still here, or where the hub says it is isolated,
+    /// neither does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_command_runs_though_its_thread_was_once_kept_in_a_vm_here() {
+        let place = crate::node::test_node::Place::new("jobs-remote-vm");
+        let with_vm: pill_proto::ThreadId = pill_proto::IdGen::new().id(1_700_000_000_000);
+        place.vm_left_for(&with_vm, "vm-1");
+        let node = place.node().await;
+        node.shared.settings.write().unwrap().remote_commands = true;
+        let gone = place.thread(node.store(), "gone", None).thread;
+        node.shared.vm.keep_in(gone.as_str()).unwrap();
+        assert!(node.shared.vm.is_kept_in(gone.as_str()) && node.shared.vm.id_for(gone.as_str()).is_none());
+        // The VM alone is enough: its thread is not marked as kept in.
+        node.shared.vm.let_out(with_vm.as_str()).unwrap();
+        assert!(!node.shared.vm.is_kept_in(with_vm.as_str()) && node.shared.vm.id_for(with_vm.as_str()).is_some());
+
+        let mut n = 60;
+        for (thread, remote, isolated, runs) in [(&gone, true, false, true), (&gone, false, false, false), (&gone, true, true, false), (&with_vm, true, false, false), (&with_vm, false, false, false)] {
+            n += 1;
+            let what = format!("{thread}, remote: {remote}, isolated: {isolated}");
+            let marker = place.data().join(format!("ran-{n}"));
+            let folder = Some(place.work().to_string_lossy().into_owned());
+            let order = RunJob { job: id(n), thread: thread.clone(), command: format!("touch '{}'", marker.display()), isolated, env: Default::default(), folder, remote };
+            assert_eq!(refusal(&order, &node.shared.vm), (!runs).then_some(ISOLATED), "{what}");
+            run(&node, order);
+            if !runs {
+                assert!(!running_ids().contains(&id(n)), "{what}: it was taken");
+            }
+            for _ in 0..400 {
+                if !running_ids().contains(&id(n)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(marker.exists(), runs, "{what}");
+        }
+        node.engine.shutdown().await;
     }
 
     fn a_store_with(folder: &std::path::Path) -> (Arc<crate::store::Store>, pill_proto::ThreadId, std::path::PathBuf) {

@@ -7,9 +7,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (f) => readFileSync(resolve(SRC, f), "utf8");
+const source = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const { asideBy, inOrder, keyStep, moveId, slotOver } = await load("settings/sandboxOrder");
 const caps = await load("settings/sandboxCaps");
 const { entryIn, groupRunning, jobEntries, jobRoom, placeInQueue, queueOrder, sandboxRoom, slotWords, waitsFor, waitsKey } = await load("queue/waits");
@@ -196,7 +197,7 @@ test("the screens: the grip beside the row's press, both lists put in order alik
   const order = source("settings/SandboxOrder.tsx");
   assert.match(order, /aria-keyshortcuts="ArrowUp ArrowDown Alt\+ArrowUp Alt\+ArrowDown"/);
   assert.match(order, /aria-label=\{`Reorder \$\{name\(\)\}`\}/);
-  assert.match(source("settings/DetailParts.tsx"), /<li \{\.\.\.\(props\.data \?\? \{\}\)\} class=\{cls\(\)\}>\s*\{props\.grip\}/, "never inside the row's button");
+  assert.match(source("settings/DetailParts.tsx"), /<li \{\.\.\.\(props\.data \?\? \{\}\)\} class=\{cls\(\)\}[^>]*>\s*\{props\.grip\}/, "never inside the row's button");
   const S = source("settings/Sandboxes.tsx");
   assert.equal((S.match(/const grip = order\.grip\(id, \(\) => str\(p\(\)\.name\)\);/g) ?? []).length, 2, "made once, with the row");
   assert.equal((S.match(/grip=\{grip\}/g) ?? []).length, 2);

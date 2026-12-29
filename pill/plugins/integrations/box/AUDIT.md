@@ -71,3 +71,9 @@ No sign-in was made and no credentials were created during the audit, so the ann
 ## Re-audit
 
 Re-read the protected resource and authorization server metadata when Box changes its MCP docs, and switch to dynamic registration or Client ID Metadata Documents if Box starts offering either.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51135/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Box takes `https://` anywhere and plain `http` only for this machine, compared exactly. An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

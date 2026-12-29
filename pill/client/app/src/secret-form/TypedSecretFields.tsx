@@ -12,7 +12,10 @@ import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, cardBrand, cardLeast, cardMost, cardNumberProblem, cvvProblem, digitsOf, expiryProblem, formatCardNumber, formatExpiry, luhnOk, parseOtpauth, totpProblem } from "@pill/sync/vault";
 import type { CardBrand, SecretFieldInput, SecretFieldSpec, SecretKind } from "@pill/sync/vault";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "./bits";
+import { say, saySync } from "./say";
+import type { Word } from "./say";
 
 /** What the caller does with the fields. */
 export interface TypedSecretHandle {
@@ -41,34 +44,37 @@ export interface TypedSecretFieldsProps {
   onEnter?: () => void;
 }
 
-type F = { key: string; label: string; input: SecretFieldInput | "cardholder" | "username" | "url" | "issuer" | "account"; required: boolean; half?: boolean };
+/** `label`: a custom field's own words; any other's is `word`, said as it is drawn, so the list is the same in any language. */
+type F = { key: string; label?: string; word?: Word; input: SecretFieldInput | "cardholder" | "username" | "url" | "issuer" | "account"; required: boolean; half?: boolean };
+
+const labelOf = (f: F): string => (f.word ? say(f.word) : (f.label ?? ""));
 
 /** The fields each kind draws, in order. */
 export function fieldsOf(kind: SecretKind, custom: readonly SecretFieldSpec[] = []): F[] {
   switch (kind) {
     case "card":
       return [
-        { key: "cardholder", label: "Cardholder", input: "cardholder", required: true },
-        { key: "number", label: "Card number", input: "card_number", required: true },
-        { key: "expiry", label: "Expiry", input: "expiry", required: true, half: true },
-        { key: "cvv", label: "CVV", input: "cvv", required: true, half: true },
+        { key: "cardholder", word: "field.cardholder", input: "cardholder", required: true },
+        { key: "number", word: "field.cardNumber", input: "card_number", required: true },
+        { key: "expiry", word: "field.expiry", input: "expiry", required: true, half: true },
+        { key: "cvv", word: "field.cvv", input: "cvv", required: true, half: true },
       ];
     case "password":
       return [
-        { key: "username", label: "Username", input: "username", required: false },
-        { key: "password", label: "Password", input: "secret", required: true },
-        { key: "url", label: "Website", input: "url", required: false },
+        { key: "username", word: "field.username", input: "username", required: false },
+        { key: "password", word: "field.password", input: "secret", required: true },
+        { key: "url", word: "field.website", input: "url", required: false },
       ];
     case "totp":
       return [
-        { key: "secret", label: "Setup key or otpauth link", input: "totp", required: true },
-        { key: "issuer", label: "Issuer", input: "issuer", required: false, half: true },
-        { key: "account", label: "Account", input: "account", required: false, half: true },
+        { key: "secret", word: "field.setupKey", input: "totp", required: true },
+        { key: "issuer", word: "field.issuer", input: "issuer", required: false, half: true },
+        { key: "account", word: "field.account", input: "account", required: false, half: true },
       ];
     case "custom":
       return custom.map((f) => ({ key: f.key, label: f.label, input: f.input, required: f.required !== false }));
     default:
-      return [{ key: "value", label: kind === "api_key" ? "API key" : "Value", input: "secret", required: true }];
+      return [{ key: "value", word: kind === "api_key" ? "field.apiKey" : "field.value", input: "secret", required: true }];
   }
 }
 
@@ -96,7 +102,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
   const [shown, setShown] = createSignal<Record<string, boolean>>({});
   const [otp, setOtp] = createSignal<{ digits: number; period: number } | null>(null);
 
-  const say = (key: string, words: string) => setProblems((p) => (p[key] === words ? p : { ...p, [key]: words }));
+  const tell = (key: string, words: string) => setProblems((p) => (p[key] === words ? p : { ...p, [key]: words }));
   // Which fields hold something, now: a signal's write is read only once its update has run, so the count of the
   // required ones is kept beside it, never read back from it in the same turn.
   let full: Record<string, boolean> = {};
@@ -108,18 +114,18 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
 
   /** What is wrong with a field's value, `done` once the member left it. */
   const problemOf = (f: F, value: string, done: boolean): string => {
-    if (!value.trim()) return done && f.required ? "Required" : "";
+    if (!value.trim()) return done && f.required ? say("problem.required") : "";
     switch (f.input) {
       case "card_number":
-        return cardNumberProblem(value, done);
+        return saySync(cardNumberProblem(value, done));
       case "expiry":
-        return expiryProblem(value, Date.now(), done);
+        return saySync(expiryProblem(value, Date.now(), done));
       case "cvv":
-        return cvvProblem(value, props.kind === "card" ? (brand().number ?? "card") : "card", done);
+        return saySync(cvvProblem(value, props.kind === "card" ? (brand().number ?? "card") : "card", done));
       case "totp":
-        return totpProblem(value, done);
+        return saySync(totpProblem(value, done));
       case "url":
-        return done && !/^(https?:\/\/)?[^\s/]+\.[^\s]{2,}$/i.test(value.trim()) ? "Check the address" : "";
+        return done && !/^(https?:\/\/)?[^\s/]+\.[^\s]{2,}$/i.test(value.trim()) ? say("problem.address") : "";
       default:
         return "";
     }
@@ -164,7 +170,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
       }
     }
     fill(f.key, el.value.trim() !== "");
-    say(f.key, problemOf(f, el.value, false));
+    tell(f.key, problemOf(f, el.value, false));
   };
 
   const startOf = (key: string): string => props.start?.[key] ?? "";
@@ -189,7 +195,8 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
       props.onFilled?.(list().every((x) => !x.required));
     },
     show(p) {
-      setProblems(p);
+      // Said by the caller, or by what it checked the values with (`buildPayload`).
+      setProblems(Object.fromEntries(Object.entries(p).map(([key, words]) => [key, saySync(words)])));
       const first = list().find((f) => p[f.key]);
       if (first) els.get(first.key)?.focus();
     },
@@ -234,14 +241,14 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
     });
     const inputMode = () => (f.input === "card_number" || f.input === "cvv" || f.input === "expiry" ? "numeric" : f.input === "url" ? "url" : "text");
     const placeholder = () =>
-      ({ card_number: "1234 1234 1234 1234", expiry: "MM/YY", cvv: props.kind === "card" && brand().number === "amex" ? "4 digits" : "3 digits", url: "example.com", totp: "JBSW Y3DP or otpauth://", cardholder: "Name on card" })[f.input as string] ?? "";
+      ({ card_number: "1234 1234 1234 1234", expiry: "MM/YY", cvv: props.kind === "card" && brand().number === "amex" ? say("problem.digits4") : say("problem.digits3"), url: "example.com", totp: say("hint.setupKey"), cardholder: say("hint.nameOnCard") })[f.input as string] ?? "";
     const maxLength = () => (f.input === "card_number" ? cardMost(brand()[f.key] ?? "card") + 4 : f.input === "expiry" ? 7 : f.input === "cvv" ? 4 : undefined);
     return (
       <div class={{ "u-field": true, "vf-f": true, "vf-half": !!f.half }} data-state={p() ? "error" : undefined} data-key={f.key}>
         <label for={id}>
-          {f.label}
+          {labelOf(f)}
           <Show when={!f.required}>
-            <span class="vf-opt">Optional</span>
+            <span class="vf-opt">{say("optional")}</span>
           </Show>
         </label>
         <div class="vf-box">
@@ -259,9 +266,9 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
                 placeholder={placeholder()}
                 maxlength={maxLength()}
                 onInput={(e) => onInput(f, e.currentTarget, e as InputEvent)}
-                onBlur={(e) => say(f.key, problemOf(f, e.currentTarget.value, e.currentTarget.value !== ""))}
+                onBlur={(e) => tell(f.key, problemOf(f, e.currentTarget.value, e.currentTarget.value !== ""))}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.isComposing) {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
                     e.preventDefault();
                     props.onEnter?.();
                   }
@@ -274,7 +281,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
           <Show when={f.input === "card_number" && (filled()[f.key] ?? false)}>
             <span class="vf-tail">
               <span class="u-chip vf-brand" data-brand={brand()[f.key] ?? "card"}>
-                {BRAND_NAMES[brand()[f.key] ?? "card"]}
+                {(brand()[f.key] ?? "card") === "card" ? say("kind.card") : BRAND_NAMES[brand()[f.key]!]}
               </span>
               <Show when={luhn()[f.key] === "ok"}>
                 <Ic i="i-check" class="u-ic vf-ok" />
@@ -285,7 +292,8 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
             <button
               type="button"
               class="u-ib vf-eye"
-              aria-label={shown()[f.key] ? `Hide ${f.label}` : `Show ${f.label}`}
+              data-tip={say(shown()[f.key] ? "hide" : "show")}
+              aria-label={say(shown()[f.key] ? "hideField" : "showField", { name: labelOf(f) })}
               aria-pressed={shown()[f.key] ? "true" : "false"}
               onClick={() => setShown((s) => ({ ...s, [f.key]: !s[f.key] }))}
             >
@@ -301,8 +309,8 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
           <Show when={!p() && f.input === "totp" && otp()}>
             {(o) => (
               <span class="vf-chips">
-                <span class="u-chip">{o().digits} digits</span>
-                <span class="u-chip">{o().period}s</span>
+                <span class="u-chip">{say("otp.digits", { n: String(o().digits) })}</span>
+                <span class="u-chip">{say("otp.period", { n: String(o().period) })}</span>
               </span>
             )}
           </Show>

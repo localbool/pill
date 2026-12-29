@@ -17,6 +17,7 @@
 //! the one there is now, whatever it was signed in with before (a device
 //! the owner has since reset).
 
+use crate::i18n::{DesktopLocale, T};
 use crate::workspace::{Mode, Page};
 
 /// The hub's origin as the page sees it.
@@ -45,17 +46,18 @@ pub fn init_script(page: &Page, here_machine: Option<&str>) -> String {
 
 /// As `init_script`, for the main window alone: with `appimage`, the bridge has `appimage` too, the applications
 /// menu's (`appimage.rs`). It is offered only while Pill runs from its own AppImage, and is not there at all otherwise.
+/// This page alone tells the shell which language it is in (`LANG`), as it alone may (`i18n::set_app_locale`).
 pub fn init_script_main(page: &Page, here_machine: Option<&str>, appimage: bool) -> String {
-    script(page, here_machine, false, appimage)
+    script(page, here_machine, false, appimage, true)
 }
 
 /// As `init_script`, for the main window (`tray` false) or the Menu Bar popover's (`tray` true): the bridge's
 /// `companion.isTray` says which, so the app draws the popover in its own window alone (`main.tsx`).
 pub fn init_script_in(page: &Page, here_machine: Option<&str>, tray: bool) -> String {
-    script(page, here_machine, tray, false)
+    script(page, here_machine, tray, false, false)
 }
 
-fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool) -> String {
+fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool, main: bool) -> String {
     // Every value goes in as a JSON literal: nothing in one can end a string
     // or the script.
     let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
@@ -72,7 +74,17 @@ fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool) -
     // Only the hub here has this machine's node (Ruling 44).
     let here_machine = here_machine.filter(|_| page.facts.mode == Mode::Local);
     let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| filled(HERE, &[("__PILL_HERE_ID__", &literal(id))])).unwrap_or_default();
-    format!("(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n{hub}{here}{bridge}}})();\n")
+    format!("(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n{hub}{here}{bridge}{}{OUTSIDE}}})();\n", if main { LANG } else { "" })
+}
+
+/// The words of the page saying Pill could not start (`ui/again.js` puts them
+/// in), run before it: none in English, which the page is written in.
+pub fn failure_words(locale: DesktopLocale) -> Option<String> {
+    if locale == DesktopLocale::En {
+        return None;
+    }
+    let words = serde_json::json!({ "lang": locale.lang(), "title": T::CouldNotStart.of(locale), "again": T::TryAgain.of(locale) });
+    Some(format!("Object.defineProperty(window, \"__pillFailureWords\", {{ value: Object.freeze({words}) }});"))
 }
 
 /// `text` with each placeholder of `with` written as its value, in one pass:
@@ -204,6 +216,8 @@ const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
 /// popover's are refused by the shell.
 /// `updater` (frozen too) says how the app's own update stands and takes it
 /// (`update`): the main window's alone, as `workspace` is.
+/// `setAppLocale` says which language the page is in (`i18n`): `en`, `zh-CN`,
+/// `zh-TW`, or `auto` for the system's. The main window's alone.
 /// `appimage` (frozen too) adds Pill's AppImage to a Linux desktop's menu
 /// (`appimage`): there only where `init_script_main` was told so.
 const BRIDGE: &str = r##"  var tauri = function () {
@@ -460,6 +474,7 @@ const BRIDGE: &str = r##"  var tauri = function () {
         if (p && typeof p.id === "string" && typeof p.kind === "string") cb(p);
       });
     },
+    setAppLocale: function (locale) { return call("set_app_locale", { locale: typeof locale === "string" ? locale.slice(0, 16) : null }); },
     companion: companion,
     workspace: workspace,
     updater: updater
@@ -470,6 +485,83 @@ const BRIDGE: &str = r##"  var tauri = function () {
     Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
   } catch (e) {}
 "##;
+
+/// Tells the shell which language the page is in, and each it comes to: its
+/// `<html lang>`, by script, as the app sets it (`htmlLangFor`). First once the
+/// page is read, by when its boot guard has put the language kept from last
+/// time over the English the page is written in: a page in Chinese never says
+/// English first. One at a time, so the last one said is the last one taken.
+/// A language the shell has no words for is not said.
+const LANG: &str = r#"  var LANGS = { en: "en", "zh-Hans": "zh-CN", "zh-Hant": "zh-TW" };
+  var langSaid = null, langGoing = false;
+  var sayLang = function () {
+    var lang = window.document.documentElement.getAttribute("lang");
+    if (langGoing || lang === langSaid || !Object.prototype.hasOwnProperty.call(LANGS, lang)) return;
+    langGoing = true;
+    langSaid = lang;
+    var done = function () { langGoing = false; sayLang(); };
+    api.setAppLocale(LANGS[lang]).then(done, done);
+  };
+  var watchLang = function () {
+    try {
+      new window.MutationObserver(sayLang).observe(window.document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+      sayLang();
+    } catch (e) {}
+  };
+  if (window.document) {
+    if (window.document.readyState === "loading") window.document.addEventListener("DOMContentLoaded", watchLang, { once: true });
+    else watchLang();
+  }
+"#;
+
+/// The page's own links that open outside, `window.open` and a press on a link, sent by the shell's command
+/// (`outside`) rather than the web view: `http`, `https` and `mailto`, off the hub's origin. After `BRIDGE`, whose
+/// `call` it uses. What names a frame, what is saved (`download`) and what a handler of the page's has taken stay the
+/// web view's, and so does an address the shell refused, or could not be asked about: it holds each to the same rules,
+/// a press among them. `window.open` gives null, as the shell opens no window for the page.
+const OUTSIDE: &str = r#"  try {
+    var viewOpen = window.open;
+    var outward = function (address) {
+      try {
+        var u = new URL(String(address), window.location.href);
+        if (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "mailto:") return null;
+        return u.origin === window.location.origin ? null : u.href;
+      } catch (e) {
+        return null;
+      }
+    };
+    var sendOut = function (to) {
+      call("pill_open_outside", { url: to }).then(noop, function () {
+        try { viewOpen.call(window, to, "_blank", "noopener,noreferrer"); } catch (e) {}
+      });
+    };
+    if (typeof viewOpen === "function") {
+      window.open = function (address, target) {
+        var to = address && (!target || /^_blank$/i.test(target)) ? outward(address) : null;
+        if (to === null) return viewOpen.apply(window, arguments);
+        sendOut(to);
+        return null;
+      };
+      // On the window, heard after the page's own handlers on what was pressed and on the document.
+      window.addEventListener("click", function (e) {
+        if (e.defaultPrevented || e.button !== 0) return;
+        var path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        for (var i = 0; i < path.length; i++) {
+          var a = path[i];
+          if (!a || a.localName !== "a" || typeof a.href !== "string" || !a.href) continue;
+          // A link in text being written: the press puts the caret there, and is the web view's.
+          if (a.isContentEditable) return;
+          var to = a.hasAttribute("download") || !/^(_blank|_self|_top|_parent)?$/i.test(a.target || "") ? null : outward(a.href);
+          if (to !== null) {
+            e.preventDefault();
+            sendOut(to);
+          }
+          return;
+        }
+      });
+    }
+  } catch (e) {}
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -582,6 +674,7 @@ mod tests {
             "oauthCaptureStart",
             "oauthCaptureCancel",
             "onOauthCapture",
+            "setAppLocale",
         ];
         for method in methods {
             assert_eq!(s.matches(&format!("    {method}: function (")).count(), 1, "{method}");
@@ -610,6 +703,10 @@ mod tests {
         assert!(BRIDGE.contains(r#"var STAGE_FIELDS = ["filename", "stream_url", "bytes_b64"];"#));
         assert!(BRIDGE.contains("call(\"pill_files_stage_drag\", { request: staged(req) })"));
         assert!(BRIDGE.contains("for (var i = 0; i < paths.length && i < 16; i++) out.push(String(paths[i]));"));
+        // The language the page is in.
+        for command in crate::i18n::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
         // `notify` resolves true or false and never rejects; `onDeepLink` hands on a link alone.
         assert!(s.contains(".then(function () { return true; }, function () { return false; })"));
         assert!(s.contains("if (p && typeof p.deep_link === \"string\" && p.deep_link.length > 0) cb(p.deep_link);"));
@@ -724,6 +821,40 @@ mod tests {
     }
 
     #[test]
+    fn the_main_windows_page_alone_says_its_language_and_each_one_is_the_shells() {
+        let page = page(7420, None, local());
+        for (at, appimage) in [("main", false), ("main, from the AppImage", true)] {
+            let s = super::init_script_main(&page, None, appimage);
+            assert_eq!(s.matches(LANG).count(), 1, "{at}");
+            assert!(s.find("var api = Object.freeze(methods);").unwrap() < s.find(LANG).unwrap() && s.trim_end().ends_with("})();"), "{at}: after the bridge it calls, in the one function");
+        }
+        for (at, s) in [("a pop-out", super::init_script(&page, None)), ("the popover", super::init_script_in(&page, None, true))] {
+            assert!(!s.contains("MutationObserver"), "{at}");
+        }
+        for locale in DesktopLocale::ALL {
+            let (lang, tag) = (locale.lang(), locale.tag());
+            assert!(LANG.contains(&format!("\"{lang}\": \"{tag}\"")) || LANG.contains(&format!("{lang}: \"{tag}\"")), "{lang}");
+            assert_eq!(crate::i18n::Choice::parse(Some(tag)), Some(crate::i18n::Choice::Of(locale)));
+        }
+    }
+
+    #[test]
+    fn the_failure_page_is_given_words_only_in_chinese() {
+        assert_eq!(failure_words(DesktopLocale::En), None);
+        for (locale, lang, title, again) in [(DesktopLocale::ZhCn, "zh-Hans", "Pill 未能启动", "重试"), (DesktopLocale::ZhTw, "zh-Hant", "Pill 未能啟動", "再試一次")] {
+            let script = failure_words(locale).unwrap();
+            let json = &script[script.find("Object.freeze(").unwrap() + "Object.freeze(".len()..script.find(") });").unwrap()];
+            assert_eq!(serde_json::from_str::<serde_json::Value>(json).unwrap(), serde_json::json!({ "lang": lang, "title": title, "again": again }));
+        }
+        // The page puts in each of them, and is in English itself.
+        let (page, puts) = (include_str!("../ui/index.html"), include_str!("../ui/again.js"));
+        assert!(page.contains(T::CouldNotStart.of(DesktopLocale::En)) && page.contains(T::TryAgain.of(DesktopLocale::En)));
+        for name in ["window.__pillFailureWords", "words.lang", "words.title", "words.again"] {
+            assert!(puts.contains(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_token_cannot_break_out_of_the_script() {
         let token = "\"); alert(1); (\"\\";
         let s = init_script(7421, Some(token), None);
@@ -818,6 +949,7 @@ mod tests {
             "some": init_script(7420, Some("abc123"), Some(ID)),
             "none": init_script(7420, Some("abc123"), None),
             "appimage": super::init_script_main(&page(7420, Some("abc123"), local()), None, true),
+            "main": super::init_script_main(&page(7420, Some("abc123"), local()), None, false),
             "popover": init_script_in(7420, Some("abc123"), None, true),
             "signedOut": init_script(7420, None, Some(ID)),
             "entry": hub_entry(7420),
@@ -1163,6 +1295,67 @@ const resolvesTo = async (w, want, what) => {
     ["pill_appimage_get_state", {}], ["pill_appimage_add", {}], ["pill_appimage_restart", {}], ["pill_appimage_remove", {}], ["pill_appimage_undo_remove", {}],
     ["pill_appimage_dismiss", { mode: "never" }], ["pill_appimage_dismiss", { mode: "later" }], ["pill_appimage_ack_notice", {}],
   ]), "the applications menu's commands: " + JSON.stringify(w.calls));
+  // The language: said once the page is read and at each change, one at a time, by the main window's page alone.
+  const doc = (lang, readyState) => {
+    const o = { lang: lang, readyState: readyState || "complete", ready: null, watch: null, opts: null };
+    o.documentElement = { getAttribute: (k) => (k === "lang" ? o.lang : null) };
+    o.addEventListener = (e, fn) => { if (e === "DOMContentLoaded") o.ready = fn; };
+    o.to = (next) => { o.lang = next; if (o.watch) o.watch(); };
+    return o;
+  };
+  const speaking = (src, d, answer) => {
+    const p = page({ answer: answer || (() => Promise.resolve("en")) });
+    p.document = d;
+    p.MutationObserver = function (fn) { this.observe = (el, opts) => { check(el === d.documentElement, "watches the page itself"); d.watch = fn; d.opts = opts; }; };
+    return run(src, p);
+  };
+  const saidLang = (w) => JSON.stringify(w.calls.filter((c) => c.cmd === "set_app_locale").map((c) => c.args.locale));
+  // Read as it loads: the boot guard's language is the first said, never the English it is written in.
+  let dl = doc("en", "loading");
+  w = speaking(s.main, dl);
+  check(w.calls.length === 0 && dl.watch === null, "nothing before the page is read");
+  dl.lang = "zh-Hans";
+  dl.ready();
+  check(saidLang(w) === '["zh-CN"]', "as it is once read: " + saidLang(w));
+  check(JSON.stringify(dl.opts) === JSON.stringify({ attributes: true, attributeFilter: ["lang"] }), "its language alone is watched");
+  await tick();
+  dl.to("zh-Hant");
+  await tick();
+  dl.to("zh-Hant");
+  await tick();
+  dl.to("en");
+  await tick();
+  check(saidLang(w) === '["zh-CN","zh-TW","en"]', "each change, once: " + saidLang(w));
+  for (const no of ["fr", "zh-CN", "", null, "constructor", "__proto__"]) { dl.to(no); await tick(); }
+  check(w.calls.length === 3, "no other language is said: " + saidLang(w));
+  // One not answered yet: the changes meanwhile wait, and only the last is said.
+  dl = doc("zh-Hans");
+  let answered = null;
+  w = speaking(s.main, dl, () => new Promise((r) => { answered = r; }));
+  dl.to("en");
+  dl.to("zh-Hant");
+  check(saidLang(w) === '["zh-CN"]', "one at a time: " + saidLang(w));
+  answered("zh-CN");
+  await tick();
+  check(saidLang(w) === '["zh-CN","zh-TW"]', "then where it is now: " + saidLang(w));
+  // Refused, or no Tauri at all: not said over and over, and the next change is said.
+  dl = doc("zh-Hans");
+  w = speaking(s.main, dl, () => Promise.reject(new Error("not allowed")));
+  await tick();
+  await tick();
+  check(saidLang(w) === '["zh-CN"]', "refused: once");
+  dl.to("en");
+  await tick();
+  check(saidLang(w) === '["zh-CN","en"]', "the next is said after a refusal");
+  for (const other of [s.some, s.none, s.popover]) {
+    dl = doc("zh-Hans");
+    check(speaking(other, dl).calls.length === 0 && dl.watch === null, "no other window says its language");
+  }
+  dl = doc("zh-Hans", "loading");
+  const framedLang = page({ framed: true });
+  framedLang.document = dl;
+  run(s.main, framedLang);
+  check(dl.ready === null, "nor a frame");
   // Placeholders in what the other device says of itself: the script runs, and the way back is there.
   w = run(s.hostile, page());
   ws = w.__PILL_DESKTOP__.workspace;
@@ -1184,6 +1377,65 @@ const resolvesTo = async (w, want, what) => {
   check(w.__PILL_DESKTOP__.launchUrl() === "pill://t/thr_1", "the tapped link");
   check(JSON.stringify(replaced) === JSON.stringify(["/"]), "taken off the address: " + JSON.stringify(replaced));
   check(Object.isFrozen(dw), "the bridge is frozen");
+  // What opens outside goes by the shell's command, with no press to show for it, and the rest stays the web view's.
+  {
+    const opener = (o) => {
+      const p = page(o);
+      p.location.href = ORIGIN + "/#/t/a";
+      p.opened = [];
+      p.heard = [];
+      p.open = function () { p.opened.push([...arguments]); return "a window"; };
+      p.addEventListener = (type, fn) => { if (type === "click") p.heard.push(fn); };
+      return run(s.none, p);
+    };
+    const sent = (p) => JSON.stringify(p.calls.map((c) => [c.cmd, c.args]));
+    const out = (...urls) => JSON.stringify(urls.map((url) => ["pill_open_outside", { url: url }]));
+    w = opener();
+    for (const url of ["https://accounts.example.com/auth?a=1#b", "http://example.com/", "mailto:someone@example.com"]) check(w.open(url, "_blank", "noopener,noreferrer") === null, "no window is given: " + url);
+    check(w.open(new URL("https://example.com/x")) === null, "an address as an object");
+    check(w.open("https://example.com/y", "_BLANK") === null, "a new window however it is written");
+    check(sent(w) === out("https://accounts.example.com/auth?a=1#b", "http://example.com/", "mailto:someone@example.com", "https://example.com/x", "https://example.com/y") && w.opened.length === 0, "window.open goes outside: " + sent(w));
+    w = opener();
+    const stay = [[ORIGIN + "/?popout=1#/t/a", "_blank"], ["/files/x"], ["#/inbox"], [], [""], ["about:blank"], ["javascript:1"], ["ssh://example.com"], ["blob:" + ORIGIN + "/a"], ["https://example.com/", "aframe"], ["https://example.com/", "a_blank"], ["https://"]];
+    for (const args of stay) check(w.open(...args) === "a window", "the web view's: " + args);
+    check(w.calls.length === 0 && JSON.stringify(w.opened) === JSON.stringify(stay), "each as it was asked for: " + JSON.stringify(w.opened));
+    // Refused by the shell, or no shell to ask: the web view is asked, once.
+    for (const o of [{ answer: () => Promise.reject(new Error("not allowed")) }, { tauri: false }]) {
+      w = opener(o);
+      check(w.open("https://example.com/") === null, "still no window");
+      await tick();
+      check(JSON.stringify(w.opened) === JSON.stringify([["https://example.com/", "_blank", "noopener,noreferrer"]]), "asked of the web view: " + JSON.stringify(w.opened));
+    }
+    // A press on a link: the page's own handlers first, then this.
+    const link = (href, more) => Object.assign({ localName: "a", href: href, target: "", hasAttribute(n) { return n === "download" && this.download !== undefined; } }, more);
+    const press = (p, a, more) => {
+      const e = Object.assign({ button: 0, defaultPrevented: false, composedPath: () => [{ localName: "span" }, a, {}, p], preventDefault() { this.defaultPrevented = true; } }, more);
+      for (const fn of p.heard) fn(e);
+      return e.defaultPrevented;
+    };
+    w = opener();
+    check(w.heard.length === 1, "one listener");
+    check(press(w, link("https://example.com/a", { target: "_blank" })) && press(w, link("mailto:someone@example.com")) && press(w, link("https://example.com/b#c", { target: "_top", isContentEditable: false })), "links off the hub are taken");
+    check(sent(w) === out("https://example.com/a", "mailto:someone@example.com", "https://example.com/b#c"), "and go outside: " + sent(w));
+    w = opener();
+    for (const [what, a, more] of [
+      ["the app's own", link(ORIGIN + "/#/inbox")],
+      ["a file saved", link("https://example.com/a", { download: "" })],
+      ["one for a frame", link("https://example.com/a", { target: "aframe" })],
+      ["a drawing's link", link({ baseVal: "https://example.com/a" })],
+      ["no address", link("")],
+      ["one in text being written", link("https://example.com/a", { isContentEditable: true })],
+      ["a script", link("javascript:1")],
+      ["another button", link("https://example.com/a"), { button: 1 }],
+      ["no link", { localName: "button" }],
+    ]) check(press(w, a, more) === false, what + " is left alone");
+    press(w, link("https://example.com/a"), { defaultPrevented: true });
+    check(w.calls.length === 0 && w.opened.length === 0, "none is sent: " + sent(w));
+    for (const o of [{ framed: true }, { origin: "https://evil.example" }]) {
+      w = opener(o);
+      check(w.heard.length === 0 && w.open("https://example.com/") === "a window" && w.calls.length === 0, "never in a frame, nor elsewhere");
+    }
+  }
   console.log(failed === 0 ? "all passed (" + passed + " checks)" : failed + " failed, " + passed + " passed");
   process.exitCode = failed === 0 ? 0 : 1;
 })().catch((e) => { console.log("FAIL " + (e && e.stack)); process.exitCode = 1; });

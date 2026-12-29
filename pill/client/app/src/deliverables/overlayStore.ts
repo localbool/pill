@@ -11,7 +11,7 @@ import { captureOrigin, collapseGhost, dropOrigin, peekOriginElement, shrinkTarg
 /** Where a file is among several shown together (a gallery's), and how to open another of them in its place. */
 export type OverlayNav = { at: number; of: number; go: (at: number) => void };
 
-/** The surfaces the overlay opens over: what Back says and what the file's More offers follow it. */
+/** The surfaces the overlay opens over: what the file's More offers follows it. */
 export type OverlayContext = "ask" | "thread" | "files" | "page";
 
 export interface OverlayRequest {
@@ -25,8 +25,6 @@ export interface OverlayRequest {
   /** Its type, when its name has no ending that says (an untyped file whose asker said). */
   mime?: string | null;
   context?: OverlayContext;
-  /** Back's words: "Back to the ask". */
-  backLabel?: string;
   /** Run once it closes however (or another is opened in its place): its opener lets go of what it made for it. */
   onClosed?: () => void;
   /** Run by Done, after notes went on a draft that is not on screen (a new discussion's). */

@@ -7,17 +7,25 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { exhale } from "../kit/lockIn";
 import { POP_MS, phoneTransitionRunning } from "../shell/spatialTransition";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export function AllClear(props: {
   /** What was done, as counts; none for one ask answered by itself. */
   tokens?: readonly string[];
-  /** Whether it stands alone in the Inbox: in the middle of it; else at its head, over what is left. */
+  /** Whether it stands alone in the Inbox: in the middle of it; else where the asks were, among what is left. */
   alone: boolean;
   /** Its heading, for the focus. */
   heading?: (el: HTMLHeadingElement) => void;
   children?: JSX.Element;
 }): JSX.Element {
   let el: HTMLElement | undefined;
+  // In, once a frame has been painted with it: its room may ease from then on (design/polish.css), never as the pane it
+  // came with is told its width.
+  onSettled(() => {
+    let f = requestAnimationFrame(() => (f = requestAnimationFrame(() => el?.setAttribute("data-in", ""))));
+    return () => cancelAnimationFrame(f);
+  });
   onSettled(() => {
     if (!el) return;
     if (!phoneTransitionRunning()) return exhale(el);
@@ -36,10 +44,10 @@ export function AllClear(props: {
         </span>
       </span>
       <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={(e: HTMLHeadingElement) => props.heading?.(e)}>
-        All clear
+        {t("asks.allClear")}
       </h2>
       <Show when={(props.tokens?.length ?? 0) > 0}>
-        <ul class="rq-done-t" aria-label="Summary">
+        <ul class="rq-done-t" aria-label={t("asks.summary")}>
           <For each={props.tokens ?? []}>{(t) => <li class="num">{t}</li>}</For>
         </ul>
       </Show>

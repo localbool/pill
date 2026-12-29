@@ -35,6 +35,10 @@ import {
 } from "../types";
 import type { DeliverableSurfaceNote } from "../adapterContract";
 import { openKind } from "../../asks/noteWords";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
+import { inEnglish, type Say } from "../inEnglish";
+import "../../i18n/catalogs/en/files";
 
 export type NotesFilter = "open" | "resolved";
 
@@ -140,18 +144,27 @@ export function withNumbers(notes: readonly DeliverableNoteRecord[], numbers: Ma
   return notes.map((n) => ({ ...n, number: numbers.get(n.id) ?? 0 }));
 }
 
-const plural =(n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** A count of what waits: `1 note`, `2 replies`, `3 cell edits`. */
+const counted = (n: number, what: "note" | "reply" | EditNoun): string => {
+  const at = { n: String(n) };
+  const one = n === 1;
+  if (what === "note") return t(one ? "deliverables.note.one" : "deliverables.note.many", at);
+  if (what === "reply") return t(one ? "deliverables.note.replyOne" : "deliverables.note.replies", at);
+  if (what === "cellEdit") return t(one ? "deliverables.note.cellEditOne" : "deliverables.note.cellEditMany", at);
+  if (what === "slideEdit") return t(one ? "deliverables.note.slideEditOne" : "deliverables.note.slideEditMany", at);
+  return t(one ? "deliverables.note.editOne" : "deliverables.note.editMany", at);
+};
 
 /**
  * What waits to be sent, in one line (7.1): `2 notes, 1 reply, 1 cell edit`; "" when nothing waits. Replies that wait
  * (8.3) are counted after the notes.
  */
-export function traySummary(draftCount: number, pendingEdits = 0, editNoun = "edit", replyCount = 0): string {
+export function traySummary(draftCount: number, pendingEdits = 0, editNoun: EditNoun = "edit", replyCount = 0): string {
   const parts: string[] = [];
-  if (draftCount > 0) parts.push(plural(draftCount, "note", "notes"));
-  if (replyCount > 0) parts.push(plural(replyCount, "reply", "replies"));
-  if (pendingEdits > 0) parts.push(plural(pendingEdits, editNoun, `${editNoun}s`));
-  return parts.join(", ");
+  if (draftCount > 0) parts.push(counted(draftCount, "note"));
+  if (replyCount > 0) parts.push(counted(replyCount, "reply"));
+  if (pendingEdits > 0) parts.push(counted(pendingEdits, editNoun));
+  return parts.join(t("deliverables.list.join"));
 }
 
 /**
@@ -179,6 +192,8 @@ export interface UnreturnedEditsSummary {
   editRevisionIds: DeliverableRevisionId[];
   /** Scannable words: `Your edits (rev 4 → 6)`, `3 cells edited (rev 4 → 5)`, `Revised file (rev 4 → 5)`. */
   headline: string;
+  /** The same words as an agent reads them, in English (a new thread's brief). */
+  headlineSent: string;
 }
 
 /** The summary the member's revision upload commits with (`Upload revised file`). */
@@ -199,10 +214,15 @@ export function heldEditsSummary(
   // A save after the dismissed one at the same number (the hub replaced the held head with a newer autosave in its
   // slot) is a later save: only one numbered higher, or the very revision dismissed, stays dismissed.
   if (dismissed && (dismissed.revision === held.to || dismissed.seq > held.to_seq)) return null;
-  const range = `(rev ${held.from_seq} → ${held.to_seq})`;
+  const range = { from: String(held.from_seq), to: String(held.to_seq) };
   const only = held.revisions.length === 1 ? revisions.find((r) => r.id === held.revisions[0]) : undefined;
-  const headline = only?.summary === UPLOADED_REVISION_SUMMARY ? `Revised file ${range}` : only?.change_set_summary?.headline ? `${only.change_set_summary.headline} ${range}` : `Your edits ${range}`;
-  return { fromRevision: held.from, fromSeq: held.from_seq, toRevision: held.to, toSeq: held.to_seq, editRevisionIds: [...held.revisions], headline };
+  const headline = (say: Say) =>
+    only?.summary === UPLOADED_REVISION_SUMMARY
+      ? say("deliverables.note.revisedRange", range)
+      : only?.change_set_summary?.headline
+        ? say("deliverables.note.headRange", { headline: only.change_set_summary.headline, ...range })
+        : say("deliverables.note.editsRange", range);
+  return { fromRevision: held.from, fromSeq: held.from_seq, toRevision: held.to, toSeq: held.to_seq, editRevisionIds: [...held.revisions], headline: headline(t), headlineSent: headline(inEnglish) };
 }
 
 /** The tray's tokens: the edits first, then the notes and replies (`Your edits (rev 4 → 6) · 2 notes, 1 reply`). */
@@ -224,14 +244,14 @@ function chipClock(us: number): string {
  * any other anchor as its place reads.
  */
 export function anchorWords(sel: DeliverableSelector | null | undefined): string {
-  if (!sel || sel.kind === "whole") return "Whole file";
-  if (sel.kind === "time") return sel.end_us !== undefined && sel.end_us !== sel.start_us ? `${chipClock(sel.start_us)} – ${chipClock(sel.end_us)}` : `at ${chipClock(sel.start_us)}`;
+  if (!sel || sel.kind === "whole") return t("deliverables.note.wholeFile");
+  if (sel.kind === "time") return sel.end_us !== undefined && sel.end_us !== sel.start_us ? `${chipClock(sel.start_us)} – ${chipClock(sel.end_us)}` : t("deliverables.note.atTime", { time: chipClock(sel.start_us) });
   return describeSelector(sel);
 }
 
 /** The one send's words (`#19158` 2.4): to the file's thread, or a new one when it has none. */
-export function sendUpdatesWord(standalone: boolean): "Send updates to thread" | "Start thread" {
-  return standalone ? "Start thread" : "Send updates to thread";
+export function sendUpdatesWord(standalone: boolean): string {
+  return standalone ? t("deliverables.startThread") : t("deliverables.send.updatesToThread");
 }
 
 /**
@@ -243,32 +263,32 @@ export function sendUpdatesWord(standalone: boolean): "Send updates to thread" |
 export function notesHint(kind: string | null | undefined, coarse = false): string {
   switch (kind) {
     case "pdf":
-      return coarse ? "Highlight text, tap a page to pin, drag to box" : "Highlight text, click a page to pin, drag to box";
+      return coarse ? t("deliverables.hint.pdfTouch") : t("deliverables.hint.pdf");
     case "image":
       // A finger has no Space key: two fingers pan and zoom.
-      return coarse ? "Tap to pin, drag to box" : "Click to pin, drag to box, Space-drag to pan";
+      return coarse ? t("deliverables.hint.imageTouch") : t("deliverables.hint.image");
     case "video":
     case "audio":
       // A finger has no I or O key.
-      return coarse ? "Anchored at the playhead, drag the timeline for a range" : "Anchored at the playhead, drag the timeline for a range, I / O";
+      return coarse ? t("deliverables.hint.mediaTouch") : t("deliverables.hint.media");
     case "office":
-      return "Select cells, text or a slide to anchor";
+      return t("deliverables.hint.office");
     case "document":
-      return "Select text to anchor";
+      return t("deliverables.hint.text");
     case "spreadsheet":
-      return "Select cells to anchor";
+      return t("deliverables.hint.cells");
     case "presentation":
-      return coarse ? "Tap a slide or select text to anchor" : "Select a slide or text to anchor";
+      return coarse ? t("deliverables.hint.slideTouch") : t("deliverables.hint.slide");
     case "code":
     case "diff":
-      return "Select lines to anchor";
+      return t("deliverables.hint.lines");
     case "data":
-      return "Select cells to anchor";
+      return t("deliverables.hint.cells");
     case "model3d":
-      return coarse ? "Tap the model to anchor" : "Click the model to anchor";
+      return coarse ? t("deliverables.hint.modelTouch") : t("deliverables.hint.model");
     case "markdown":
     case "html":
-      return "Select text to anchor";
+      return t("deliverables.hint.text");
     default:
       return "";
   }
@@ -282,9 +302,10 @@ export function notesHintKind(adapterKind: string | null | undefined, officeKind
   return adapterKind === "office" ? (officeKind ?? "office") : adapterKind;
 }
 
-/** The noun pending edits are counted in for a kind of file. */
-export function editNounFor(kind: "spreadsheet" | "document" | "presentation" | "other"): string {
-  return kind === "spreadsheet" ? "cell edit" : kind === "presentation" ? "slide edit" : "edit";
+/** What pending edits are counted as, for a kind of file. */
+export type EditNoun = "edit" | "cellEdit" | "slideEdit";
+export function editNounFor(kind: "spreadsheet" | "document" | "presentation" | "other"): EditNoun {
+  return kind === "spreadsheet" ? "cellEdit" : kind === "presentation" ? "slideEdit" : "edit";
 }
 
 export type CommandPlan<A> = { ok: true; command: string; args: A } | { ok: false; error: string };
@@ -307,7 +328,7 @@ export function planSendUpdates(
   const mine = drafts.filter((d) => d.batch_state === "draft" && d.deliverable === deliverable && sameActor(d.author, me));
   // A reply that carries a file or a reference may have no words (#38963).
   const answers = (replies ?? []).filter((r) => !noteBodyError(r.body, !!(r.files?.length || r.refs?.length)));
-  if (mine.length === 0 && !edits && answers.length === 0) return { ok: false, error: "No drafts to send" };
+  if (mine.length === 0 && !edits && answers.length === 0) return { ok: false, error: t("deliverables.note.noDrafts") };
   const args: NoteSendBatchArgs = { deliverable, notes: mine.map((d) => d.id) };
   if (thread) args.thread = thread;
   if (edits) args.edits_from = edits.fromRevision;
@@ -375,8 +396,8 @@ export function carriedOf(n: { files?: readonly string[]; refs?: readonly { kind
  * are. A draft that keeps a file or a reference may have no words.
  */
 export function planDraftEdit(note: DeliverableNoteRecord, body: string, me: Actor | null | undefined, voice = false, carried?: Partial<NoteCarried> | null): CommandPlan<NoteUpdateArgs> {
-  if (note.batch_state !== "draft") return { ok: false, error: "Sent notes can't be edited here" };
-  if (!sameActor(note.author, me)) return { ok: false, error: "Only the author can edit a draft" };
+  if (note.batch_state !== "draft") return { ok: false, error: t("deliverables.note.sentNoEdit") };
+  if (!sameActor(note.author, me)) return { ok: false, error: t("deliverables.note.authorEdits") };
   const had = carriedOf(note);
   const change = carried ? draftCarried(had, carried) : {};
   const keeps = carriesAny({ files: change.files ?? had.files, refs: change.refs ?? had.refs });
@@ -389,8 +410,8 @@ export function planDraftEdit(note: DeliverableNoteRecord, body: string, me: Act
 
 /** `deliverable.note_discard`: the author's own draft only; a sent note stays. */
 export function planDiscard(note: DeliverableNoteRecord, me: Actor | null | undefined): CommandPlan<NoteDiscardArgs> {
-  if (note.batch_state !== "draft") return { ok: false, error: "Sent notes can't be discarded" };
-  if (!sameActor(note.author, me)) return { ok: false, error: "Only the author can discard a draft" };
+  if (note.batch_state !== "draft") return { ok: false, error: t("deliverables.note.sentNoDiscard") };
+  if (!sameActor(note.author, me)) return { ok: false, error: t("deliverables.note.authorDiscards") };
   return { ok: true, command: DELIVERABLE_COMMANDS.noteDiscard, args: { note: note.id } };
 }
 
@@ -400,7 +421,7 @@ export function planDiscard(note: DeliverableNoteRecord, me: Actor | null | unde
  */
 export function planSendBatch(deliverable: DeliverableId, drafts: readonly DeliverableNoteRecord[], me: Actor | null | undefined, thread?: ThreadId): CommandPlan<NoteSendBatchArgs> {
   const mine = drafts.filter((d) => d.batch_state === "draft" && d.deliverable === deliverable && sameActor(d.author, me));
-  if (mine.length === 0) return { ok: false, error: "No drafts to send" };
+  if (mine.length === 0) return { ok: false, error: t("deliverables.note.noDrafts") };
   const args: NoteSendBatchArgs = { deliverable, notes: mine.map((d) => d.id) };
   if (thread) args.thread = thread;
   return { ok: true, command: DELIVERABLE_COMMANDS.noteSendBatch, args };
@@ -425,7 +446,7 @@ export function noteRow(note: DeliverableNoteRecord, numbers: Map<string, number
     placeParts: describeSelectorParts(noteSelectorFor(note, viewing)),
     badge,
     /** "Was 'P&L'!B10:F10": where a relocated note's place was. */
-    was: moved ? `Was ${describeSelector(note.selector)}` : "",
+    was: moved ? t("deliverables.note.was", { place: describeSelector(note.selector) }) : "",
     /** The place is not in the revision in view: its words are struck through and no marker is drawn. */
     lost: badge === "unresolved",
     replies: note.replies?.length ?? note.reply_count ?? 0,
@@ -437,7 +458,7 @@ export function noteRow(note: DeliverableNoteRecord, numbers: Map<string, number
  * coordinates (`Box (40%, 30% · 16%×42%)`, what the thread is told) are the row's tip, never its words.
  */
 export function regionWord(token: string): string {
-  return token.startsWith("Box") ? "Area" : token.startsWith("Pin") ? "Point" : token;
+  return token === t("files.anchor.wholeImage") ? token : /[×]/.test(token) ? t("deliverables.note.area") : /%/.test(token) ? t("deliverables.note.point") : token;
 }
 
 /** A sent note's thread status token (Google Docs–style cards): who spoke last, or who resolved it. */
@@ -454,29 +475,29 @@ export interface NoteThreadStatus {
  * A sent note's status token: resolved by whom (`resolved_by`, said as the host names actors: You, Agent), else whether
  * the newest reply on an open note is an agent's (`Agent replied`). Compact tokens only, never a sentence.
  */
-export function noteThreadStatus(note: Pick<DeliverableNoteRecord, "status" | "replies" | "resolved_by" | "resolved_at">, name: (a: Actor) => string = (a) => (a.kind === "thread" ? "Agent" : "You")): NoteThreadStatus {
+export function noteThreadStatus(note: Pick<DeliverableNoteRecord, "status" | "replies" | "resolved_by" | "resolved_at">, name: (a: Actor) => string = (a) => (a.kind === "thread" ? t("deliverables.who.agent") : t("deliverables.who.you"))): NoteThreadStatus {
   if (note.status === "resolved") {
     const by = note.resolved_by ? name(note.resolved_by) : "";
-    return { kind: "resolved", words: by ? `Resolved by ${by === "You" ? "you" : by}` : "Resolved", at: note.resolved_at ?? null };
+    return { kind: "resolved", words: by ? (by === t("deliverables.who.you") ? t("deliverables.note.byYou") : t("deliverables.note.byWho", { who: by })) : t("deliverables.note.resolved"), at: note.resolved_at ?? null };
   }
   const last = note.replies?.at(-1);
-  if (last && last.author.kind === "thread") return { kind: "agent-replied", words: "Agent replied", at: last.at ?? null };
+  if (last && last.author.kind === "thread") return { kind: "agent-replied", words: t("deliverables.note.agentReplied"), at: last.at ?? null };
   return { kind: "open", words: "", at: null };
 }
 
 /** A queued reply's own line inside its card: `You, not sent`, `You, reopening, not sent`. */
 export function queuedReplyWords(reopen: boolean): string {
-  return reopen ? "You, reopening, not sent" : "You, not sent";
+  return reopen ? t("deliverables.note.youReopening") : t("deliverables.note.youNotSent");
 }
 
 /** The card's foot: Reply and Resolve on an open thread; Reply & reopen and Reopen on a resolved one. */
 export function threadActions(status: "open" | "resolved"): { reply: string; toggle: string; reopens: boolean } {
-  return status === "resolved" ? { reply: "Reply & reopen", toggle: "Reopen", reopens: true } : { reply: "Reply", toggle: "Resolve", reopens: false };
+  return status === "resolved" ? { reply: t("deliverables.note.replyReopenShort"), toggle: t("deliverables.note.reopen"), reopens: true } : { reply: t("deliverables.note.reply"), toggle: t("deliverables.note.resolve"), reopens: false };
 }
 
 /** The line under a note whose place is not in the revision in view: "Its place is not in rev 4." */
 export function lostLine(seq: number | undefined): string {
-  return seq ? `Its place is not in rev ${seq}.` : "Its place is not in this revision.";
+  return seq ? t("deliverables.note.lostIn", { n: String(seq) }) : t("deliverables.note.lost");
 }
 
 // ------------------------------------------------------------------------------------------------ queued replies
@@ -551,24 +572,24 @@ export function proposalBanner(opts: {
     stale = true;
     movedByMe = false;
     blocksAccept = true;
-    if (!staleWords || !pinFor || pinFor.pinned_state !== "proposed") staleWords = "The file changed since this was proposed";
+    if (!staleWords || !pinFor || pinFor.pinned_state !== "proposed") staleWords = t("files.stale.proposed");
   }
   let words: string;
   let head: string;
   if (viewing) {
-    head = `Rev ${viewing.seq} is proposed`;
+    head = t("deliverables.rev.isProposal", { n: String(viewing.seq) });
     const cs = viewing.change_set_summary;
     words = cs?.headline ? cs.headline : viewing.summary;
-    if (cs && cs.conflict_count > 0) words += `. ${plural(cs.conflict_count, "cell is one you edited", "cells are ones you edited")}.`;
+    if (cs && cs.conflict_count > 0) words = t("deliverables.list.then", { a: `${words}${t("deliverables.list.stop")}`, b: `${t(cs.conflict_count === 1 ? "deliverables.note.conflictOne" : "deliverables.note.conflictMany", { n: String(cs.conflict_count) })}${t("deliverables.list.stop")}` });
   } else {
-    head = count === 1 ? "A proposal waits" : `${count} proposals wait`;
+    head = count === 1 ? t("deliverables.rev.oneWaits") : t("deliverables.rev.manyWait", { n: String(count) });
     words = "";
   }
   const own = viewing ? sameActor(viewing.actor, opts.me) : false;
   const refused = stale && (blocksAccept || !!viewing);
   const headSeq = opts.headSeq;
-  const keepWords = viewing && refused ? (mine || headSeq === undefined ? "Keep mine" : `Keep rev ${headSeq}`) : "";
-  const askAgain = viewing && refused ? (headSeq !== undefined ? `Propose rev ${viewing.seq}'s changes again on rev ${headSeq}.` : `Propose rev ${viewing.seq}'s changes again on the latest revision.`) : "";
+  const keepWords = viewing && refused ? (mine || headSeq === undefined ? t("deliverables.rev.keepMine") : t("deliverables.rev.keepRev", { n: String(headSeq) })) : "";
+  const askAgain = viewing && refused ? (headSeq !== undefined ? t("deliverables.rev.proposeOn", { n: String(viewing.seq), head: String(headSeq) }) : t("deliverables.rev.proposeOnLatest", { n: String(viewing.seq) })) : "";
   return { show: true, head, words, revision: viewing, stale, movedByMe, staleWords, canAccept: !!viewing && !own && !blocksAccept && !refused, keepWords, askAgain };
 }
 
@@ -592,7 +613,7 @@ export interface CompareChange {
 }
 
 /** The one line for two revisions whose bytes differ when nothing said where: never "No differences" over them. */
-export const WHOLE_FILE_CHANGE: CompareChange = { selector: null, where: "Whole file", how: "changed" };
+export const WHOLE_FILE_CHANGE: CompareChange = { selector: null, get where() { return t("files.anchor.wholeFile"); }, how: "changed" };
 
 /**
  * The changes of a proposal or a revision, from its change set (`change_set_summary.selectors`), real ones first; a
@@ -627,12 +648,12 @@ export function reconcileCompareChanges(
 
 /** The stepper's words: "1 of 3", or "No differences". */
 export function stepperWords(at: number, total: number): string {
-  return total === 0 ? "No differences" : `${Math.min(Math.max(at, 0), total - 1) + 1} of ${total}`;
+  return total === 0 ? t("deliverables.compare.noDifferences") : t("deliverables.place", { at: String(Math.min(Math.max(at, 0), total - 1) + 1), of: String(total) });
 }
 
 export function planResolveProposal(revision: DeliverableRevisionRecord, decision: ProposalDecision, supersededBy?: string): CommandPlan<ResolveProposalArgs> {
-  if (revision.state !== "proposed") return { ok: false, error: "This revision isn't a proposal" };
-  if (decision === "supersede" && !supersededBy) return { ok: false, error: "Supersede needs the revision that replaces it" };
+  if (revision.state !== "proposed") return { ok: false, error: t("deliverables.rev.notProposal") };
+  if (decision === "supersede" && !supersededBy) return { ok: false, error: t("deliverables.rev.needsReplacement") };
   const args: ResolveProposalArgs = { revision: revision.id, decision };
   // `superseded_by` goes with `supersede` alone: the hub refuses it on accept or reject.
   if (decision === "supersede" && supersededBy) args.superseded_by = supersededBy;
@@ -676,7 +697,7 @@ export const isOptimisticNote = (id: string | null | undefined): boolean => !!id
  * A draft whose add the hub took without naming it (a sink that answers no id): no change made on it before a read
  * names it can reach it, so that change is refused here in these words, never sent with its `opt:dnt:` id.
  */
-export const NOTE_UNNAMED = "That note is still being saved. Try again in a moment.";
+export const noteUnnamed = (): string => t("deliverables.note.unnamed");
 
 /**
  * The note id the hub gave a `deliverable.note_add`, or null when it said none: the hub's own answer

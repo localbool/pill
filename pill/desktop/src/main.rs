@@ -37,29 +37,44 @@ mod console_peers;
 mod device_token;
 mod downloads;
 mod files_native;
+#[cfg(any(target_os = "macos", test))]
+mod frames;
 mod host_proof;
 mod hotkey;
 mod hub;
+mod i18n;
 mod media_proxy;
+// The Mac alone has them; made everywhere, so every build checks them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu_bar;
 mod notify;
 mod oauth_capture;
+mod outside;
 mod page_server;
 mod permissions;
 mod port;
 mod script;
+#[cfg(any(windows, test))]
+mod shipped;
 mod single_instance;
+#[cfg(any(windows, test))]
+mod swap_dir;
 #[cfg(all(unix, test))]
 mod test_programs;
 mod tray;
 mod update;
+mod window_bounds;
 mod windows;
 mod workspace;
 #[cfg(windows)]
 mod win_os;
+#[cfg(windows)]
+mod win_swap;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -317,17 +332,33 @@ fn came_up(shell: &Shell) {
     shell.updater.start();
 }
 
-/// As Pill ends, with its hub stopped and the single-instance lock let go: a
+/// As Pill ends, with its hub stopped: lets the single-instance lock go, and a
 /// staged update goes in, and Pill opens again when the quit was for that. Added
 /// to the applications menu and not opened from there yet, it opens from there,
-/// once the update is in: one restart does both.
+/// once the update is in: one restart does both. On Windows the lock goes over
+/// to the helper that puts the update in, and is never free between.
 fn hand_over(shell: &Shell) {
+    #[cfg(windows)]
+    {
+        let instance = take_instance(shell);
+        if let Some(helper) = shell.updater.quitting(true) {
+            if let Err(err) = win_swap::lend(helper, instance.as_ref()) {
+                hub::say(&shell.data, &format!("shell update: not put in: its helper was not told to go on: {err}"));
+                if let Some(target) = update::swap_target().filter(|_| shell.updater.reopens()) {
+                    let _ = update::relaunch(&target);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    drop(take_instance(shell));
     #[cfg(target_os = "linux")]
     if let Some(appimage) = &shell.appimage {
         let reopens = appimage.reopens(shell.updater.reopens());
         let swap = shell.updater.quitting(!reopens);
         return appimage.quitting(reopens, swap.map(|helper| helper.id()));
     }
+    #[cfg(not(windows))]
     drop(shell.updater.quitting(true));
 }
 
@@ -463,8 +494,9 @@ fn settle_after_probation(app: AppHandle, target: PathBuf) {
 }
 
 /// Puts the old shell back and starts it in place of this one. This copy
-/// stops its hub and lets the single-instance lock go first, so the old
-/// shell (whatever its version) starts as the one copy and its own hub.
+/// stops its hub and lets the single-instance lock go first (on Windows to the
+/// helper that puts the old one back), so the old shell (whatever its version)
+/// starts as the one copy and its own hub.
 /// `finish`, from a start that failed, ends that start once the page saying
 /// Pill could not start is shown (or this copy exits).
 fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot>) {
@@ -472,7 +504,12 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
     if shell.quitting.load(Ordering::SeqCst) {
         return;
     }
-    let relaunched = update::settle(target, false).and_then(|()| {
+    // Asked once: the helper that opened this copy could not.
+    #[cfg(windows)]
+    let asked = if win_swap::gave_up() { Err("it could not be put back a moment ago".to_owned()) } else { update::settle(target, false) };
+    #[cfg(not(windows))]
+    let asked = update::settle(target, false);
+    let relaunched = asked.and_then(|()| {
         // The version before keeps its token with the page, and writes it
         // there only when nothing is: this one's entry has none to give it.
         // Only at the hub's own address: the app's own page is at another.
@@ -485,14 +522,14 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
         shell.updater.stand_down();
         begin_shutdown(&shell);
         stop_hub(&shell);
-        release_instance(&shell);
-        update::relaunch(target)
+        update::reopen(&shell.data, target, take_instance(&shell))
     });
     match relaunched {
         Ok(()) => {
             tray::quitting(app);
             shell.quitting.store(true, Ordering::SeqCst);
-            hub::say(&shell.data, "the previous version is back");
+            // On Windows it is back once this copy has ended, and its helper says so.
+            hub::say(&shell.data, if cfg!(windows) { "the previous version is being put back" } else { "the previous version is back" });
             app.exit(0);
         }
         Err(err) => {
@@ -543,7 +580,7 @@ fn begin_shutdown(shell: &Shell) {
 
 /// Stops the hub, holding `shell.hub` while it drains (up to `hub::DRAIN_FOR`):
 /// a `put_back` and a quit at the same time are serialized here, so neither
-/// lets the single-instance lock go (`release_instance`, after this) before
+/// lets the single-instance lock go (`take_instance`, after this) before
 /// the hub has finished draining.
 fn stop_hub(shell: &Shell) {
     let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
@@ -553,12 +590,10 @@ fn stop_hub(shell: &Shell) {
     drop(hub);
 }
 
-/// Lets the single-instance lock go: `desktop-instance.json` removed, then the lock.
-fn release_instance(shell: &Shell) {
-    let guard = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(guard) = guard {
-        guard.release();
-    }
+/// The single-instance lock, no longer this copy's to hold: once it is dropped
+/// `desktop-instance.json` is removed, then the lock let go.
+fn take_instance(shell: &Shell) -> Option<single_instance::Guard> {
+    shell.instance.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// What another copy of Pill being opened brings forward.
@@ -622,6 +657,8 @@ fn close_failure(app: &AppHandle) {
 /// Where a window stood, and how large: the one made in its place is the same.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
+    /// The monitor it was on.
+    on: Option<window_bounds::Screen>,
     at: Option<tauri::PhysicalPosition<i32>>,
     size: Option<tauri::PhysicalSize<u32>>,
     maximized: bool,
@@ -631,20 +668,16 @@ struct Placed {
 impl Placed {
     fn of(window: &tauri::WebviewWindow) -> Option<Placed> {
         let (maximized, fullscreen) = (window.is_maximized().unwrap_or(false), window.is_fullscreen().unwrap_or(false));
-        Some(Placed { at: window.outer_position().ok(), size: window.inner_size().ok(), maximized, fullscreen })
+        Some(Placed { on: window_bounds::Screen::of(window), at: window.outer_position().ok(), size: window.inner_size().ok(), maximized, fullscreen })
     }
 
     /// A maximized or full window's own size is the screen's: made so again, at the size it opens at otherwise.
     fn put(self, window: &tauri::WebviewWindow) {
-        if let Some(at) = self.at {
-            let _ = window.set_position(at);
-        }
+        window_bounds::settle(window, window_bounds::MAIN, self.on, self.at, self.size.filter(|_| !(self.maximized || self.fullscreen)));
         if self.fullscreen {
             let _ = window.set_fullscreen(true);
         } else if self.maximized {
             let _ = window.maximize();
-        } else if let Some(size) = self.size {
-            let _ = window.set_size(size);
         }
     }
 }
@@ -704,6 +737,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         // The app still runs; nothing opens in a window of its own.
         hub::say(&shell.data, &err);
     }
+    if let Err(err) = outside::allow_ipc(app, port) {
+        // The app still runs; its links are the web view's to ask for, as a framed site's are.
+        hub::say(&shell.data, &err);
+    }
     if let Err(err) = oauth_capture::allow_ipc(app, port) {
         // The app still runs; a sign-in's address is pasted instead.
         hub::say(&shell.data, &err);
@@ -714,6 +751,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
     }
     if let Err(err) = update::allow_ipc(app, port) {
         // The app still runs, and updates at the next quit; its page cannot say how that goes.
+        hub::say(&shell.data, &err);
+    }
+    if let Err(err) = i18n::allow_ipc(app, port) {
+        // The app still runs; the Menu Bar and the menus stay in the language they are in.
         hub::say(&shell.data, &err);
     }
     let in_appimage = offer_appimage(app, &shell, port);
@@ -728,14 +769,16 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             false
         }
     });
+    let (size, smallest) = window_bounds::opening(window_bounds::Screen::first(app), window_bounds::MAIN);
     let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
         .title("Pill")
-        .inner_size(1280.0, 840.0)
-        .min_inner_size(390.0, 600.0)
+        .inner_size(size.0, size.1)
+        .min_inner_size(smallest.0, smallest.1)
         // The page's own drag and drop (references, putting rows in order): on Windows the webview would take every
         // drop for itself otherwise.
         .disable_drag_drop_handler()
-        .visible(place.is_none())
+        // Shown once it is fitted to its monitor.
+        .visible(place.is_none() && !window_bounds::MEASURED)
         .initialization_script(script::init_script_main(&page, here_machine, in_appimage))
         .on_page_load(|window, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -752,7 +795,11 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
                 place.put(&window);
                 let _ = window.show();
                 let _ = window.set_focus();
+            } else {
+                window_bounds::settle(&window, window_bounds::MAIN, None, None, None);
+                let _ = window.show();
             }
+            window_bounds::follow(&window, window_bounds::MAIN);
             notify::watch_focus(&window);
             tray::watch_main_close(&window);
             oauth_capture::watch_main_gone(&window);
@@ -805,13 +852,32 @@ fn allow_navigation(url: &Url, port: u16) -> NavAction {
     }
 }
 
-/// `allow_navigation`, with what goes outside opened there: the one place a navigation opens anything.
-fn follow(url: &Url, port: u16) -> NavAction {
+/// `allow_navigation`, with what goes outside handed to `open`: the one place a navigation opens anything.
+fn follow(url: &Url, port: u16, open: impl FnOnce(&str)) -> NavAction {
     let action = allow_navigation(url, port);
     if action == NavAction::OpenOutside {
-        open_outside(url.as_str());
+        open(url.as_str());
     }
     action
+}
+
+/// Whether a frame inside the hub's page loads this in place (a live view, a document): an `https` page, the hub's own,
+/// or the empty and the written-out page a frame's own page makes. Never another's `http`: every site the hub's page
+/// frames is `https`, and a framed site has no business with what else listens on this computer or its network. Which
+/// sites the hub's page may frame is its policy's to say (`front.rs`, `frame-src`), and WebKit holds a frame to that
+/// before it asks here; what a framed page frames in turn, this alone holds. Anything else a frame goes to is held to
+/// `allow_navigation`, as the window is, and opens nothing outside unless the person pressed for it.
+///
+/// wry asks `on_navigation` of a frame too on macOS and Linux, never saying it is one, so a live view would open in the
+/// browser and leave its frame empty: `frames` (macOS) and `downloads::hold` (Linux) answer for frames instead.
+/// Windows' WebView2 asks of the window alone.
+#[cfg_attr(windows, allow(dead_code))]
+fn loads_in_frame(url: &Url, port: u16) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        _ => is_hub_page(url, port),
+    }
 }
 
 /// What the window does with a page's ask for a window of its own (`window.open`, `<a target="_blank">`). Neither
@@ -844,13 +910,16 @@ fn answer_new_window<R: Runtime>(url: &Url, port: u16, open: impl FnOnce(&str)) 
 /// Holds where a window on the hub's page may go, and the new windows it asks for, to the rules above. With no
 /// new-window handler wry drops every ask, and the link with it.
 ///
-/// A link opens outside once, whichever handler hears of it. `window.open` reaches the new-window handler alone, on
-/// every system. So does a click on `<a target="_blank">`, but on macOS: WKWebView asks `on_navigation` first, and
-/// asks for the window only when that said yes (the hub's own page, refused here). On Linux `downloads::hold` answers
-/// navigations in place of this handler once the window is made, by the same `follow`.
+/// The page's own links do not come this way (`outside`): what does is a framed site's, or the page's with no script or
+/// no command to take it. A link opens outside once, whichever handler hears of it. `window.open` reaches the
+/// new-window handler alone, on every system. So does a click on `<a target="_blank">`, but on macOS: WKWebView asks
+/// `on_navigation` first, and asks for the window only when that said yes (the hub's own page, refused here). On Linux
+/// `downloads::hold` answers navigations in place of this handler once the window is made, by the same `follow`; a load
+/// it let go on and refused later opens outside from there, and one it had answered already does not again. What a
+/// frame inside the page goes to is `loads_in_frame`'s to say first.
 fn attach_navigation<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
     builder
-        .on_navigation(move |url| follow(url, port) == NavAction::Allow)
+        .on_navigation(move |url| follow(url, port, open_outside) == NavAction::Allow)
         .on_new_window(move |url, _| answer_new_window(&url, port, open_outside))
 }
 
@@ -871,6 +940,10 @@ fn show_failure(app: &AppHandle) {
         return;
     }
     let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = match script::failure_words(i18n::current()) {
+        Some(words) => failure.initialization_script(words),
+        None => failure,
+    };
     let failure = refuse_new_windows(failure);
     let failure = permissions::refuse_all(failure);
     match downloads::refuse_all(failure).build() {
@@ -879,18 +952,92 @@ fn show_failure(app: &AppHandle) {
     }
 }
 
-/// A link off the hub's origin opens in the person's own browser.
+/// How many links the hub's page, and how many the web views, may open outside at once; and how long until each may one
+/// more.
+const PAGE_OPENS_AT_ONCE: u32 = 10;
+const VIEW_OPENS_AT_ONCE: u32 = 3;
+const OPEN_EVERY: Duration = Duration::from_secs(1);
+
+/// The links that may still open outside. The sites framed in the hub's page ask the web view for windows of their own.
+/// On macOS and Linux it takes a press, which is good for more than one, and on Windows none: a page that never stops
+/// asking gets no browser tab for each. What the hub's page asks for itself (`outside`) is counted apart, so a framed
+/// site that has used up the web views' leaves the person's own links as they were.
+struct Opens {
+    /// The most at once.
+    most: u32,
+    left: u32,
+    /// Since when the next one is on its way back; None before the first.
+    since: Option<Instant>,
+    /// That one was not opened has been said, and none has opened since.
+    said: bool,
+}
+
+static PAGE_OPENS: Mutex<Opens> = Mutex::new(Opens::new(PAGE_OPENS_AT_ONCE));
+static VIEW_OPENS: Mutex<Opens> = Mutex::new(Opens::new(VIEW_OPENS_AT_ONCE));
+
+impl Opens {
+    const fn new(most: u32) -> Opens {
+        Opens { most, left: most, since: None, said: false }
+    }
+
+    /// Whether one more may open at `now`, which then counts.
+    fn take(&mut self, now: Instant) -> bool {
+        let since = *self.since.get_or_insert(now);
+        let back = u32::try_from(now.saturating_duration_since(since).as_secs() / OPEN_EVERY.as_secs()).unwrap_or(u32::MAX);
+        if self.left.saturating_add(back) >= self.most {
+            (self.left, self.since) = (self.most, Some(now));
+        } else {
+            (self.left, self.since) = (self.left + back, Some(since + OPEN_EVERY * back));
+        }
+        let may = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        may
+    }
+}
+
+/// A link a web view was asked for opens in the person's own browser, unless too many just have (`Opens`).
 fn open_outside(url: &str) {
-    let mut cmd = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(windows) {
-        let mut c = std::process::Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler");
-        c
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    let _ = cmd.arg(url).spawn();
+    if may_open(&VIEW_OPENS) {
+        launch_outside(url);
+    }
+}
+
+/// As `open_outside`, for the hub's page's own ask (`outside`).
+fn open_for_page(url: &str) {
+    if may_open(&PAGE_OPENS) {
+        launch_outside(url);
+    }
+}
+
+fn may_open(opens: &Mutex<Opens>) -> bool {
+    let mut opens = opens.lock().unwrap_or_else(|e| e.into_inner());
+    let may = opens.take(Instant::now());
+    if !std::mem::replace(&mut opens.said, !may) && !may {
+        eprintln!("pill-desktop: too many links at once: some were not opened");
+    }
+    may
+}
+
+/// Hands an address (`http`, `https` or `mailto`) to the system.
+fn launch_outside(url: &str) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    files_native::open_address(url);
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut c = std::process::Command::new("/usr/bin/open");
+            c.arg("--");
+            c
+        } else {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        };
+        // Waited for on a thread of its own: one nobody waits for stays in the process table until Pill quits.
+        if let Ok(mut child) = cmd.arg(url).spawn() {
+            std::thread::spawn(move || child.wait());
+        }
+    }
 }
 
 /// Whether an `ExitRequested` begins the shutdown (R2-N1): only when the exit
@@ -900,6 +1047,11 @@ fn should_begin_shutdown_on_exit_requested(prevented: bool) -> bool {
 }
 
 fn main() {
+    // The copy of this program that puts an update in: no app, no lock, no hub.
+    #[cfg(windows)]
+    if let Some(code) = win_swap::run_helper() {
+        std::process::exit(code);
+    }
     // Filled once the single-instance lock is taken, between `build` and
     // `run`: Tauri runs `setup` inside `run` (on the event loop's `Ready`).
     let instance: Arc<Mutex<Option<single_instance::Guard>>> = Arc::default();
@@ -936,6 +1088,7 @@ fn main() {
             windows::pill_window_close,
             windows::pill_window_set_theme,
             windows::pill_window_list,
+            outside::pill_open_outside,
             oauth_capture::oauth_capture_start,
             oauth_capture::oauth_capture_cancel,
             workspace::pill_workspace_connect,
@@ -949,6 +1102,7 @@ fn main() {
             update::pill_updater_cancel,
             update::pill_updater_restart,
             update::pill_updater_set_channel,
+            i18n::set_app_locale,
             #[cfg(target_os = "linux")]
             appimage::pill_appimage_get_state,
             #[cfg(target_os = "linux")]
@@ -972,7 +1126,8 @@ fn main() {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
             let resources = app.path().resource_dir().ok();
-            // Off by default: the tray goes up and the shortcut in only when the person turned them on.
+            // Off by default: the tray goes up and the shortcut in only when the person turned them on. The language
+            // the app was left in is taken up here too.
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
             let updater = update::UpdaterService::new(&data);
@@ -1036,7 +1191,18 @@ fn main() {
             }
             return;
         }
-        single_instance::Outcome::Primary(guard) => *instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard),
+        single_instance::Outcome::Primary(guard) => {
+            // An update that was cut short is undone before anything of this copy starts, by a helper that opens Pill again.
+            #[cfg(windows)]
+            let guard = match &data {
+                Ok(data) => match win_swap::at_start(data, guard) {
+                    Some(guard) => guard,
+                    None => return,
+                },
+                Err(_) => guard,
+            };
+            *instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
+        }
         single_instance::Outcome::Unavailable => {}
     }
     app.run(move |app, event| match event {
@@ -1074,7 +1240,6 @@ fn main() {
                 stop_hub(&shell);
                 // What came on disk while the hub drained.
                 downloads::finish_quitting();
-                release_instance(&shell);
                 hand_over(&shell);
             }
             // Setup never ran: the lock taken before it is let go here.
@@ -1276,7 +1441,8 @@ mod bundled_page_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{allow_navigation, allow_new_window, answer_new_window, NavAction, NewWindowAction};
+    use super::{allow_navigation, allow_new_window, answer_new_window, loads_in_frame, NavAction, NewWindowAction, Opens, OPEN_EVERY, PAGE_OPENS_AT_ONCE, VIEW_OPENS_AT_ONCE};
+    use std::time::{Duration, Instant};
     use tauri::webview::NewWindowResponse;
     use tauri::Url;
 
@@ -1298,7 +1464,7 @@ mod tests {
     fn a_blob_the_hubs_page_made_is_only_ever_saved() {
         assert_eq!(go(OWN_BLOB), NavAction::Download);
         // What cannot save it from a navigation (wry's handler) says no to it: only `Allow` is a yes there.
-        assert!(include_str!("main.rs").contains(concat!(".on_", "navigation(move |url| follow(url, port) == NavAction::Allow)")));
+        assert!(include_str!("main.rs").contains(concat!(".on_", "navigation(move |url| follow(url, port, open_outside) == NavAction::Allow)")));
     }
 
     #[test]
@@ -1337,6 +1503,21 @@ mod tests {
         assert_eq!(go("https://pill.dev/docs"), NavAction::OpenOutside);
         assert_eq!(go("http://example.com/"), NavAction::OpenOutside);
         assert_eq!(go("mailto:someone@example.com"), NavAction::OpenOutside);
+    }
+
+    /// On Linux a link goes the way a file does (`files_native::open_address`, tested there): `main.rs` starts no
+    /// `xdg-open` of its own, by a bare name and with the AppImage's variables.
+    #[test]
+    fn a_link_is_opened_by_no_bare_xdg_open() {
+        let this = include_str!("main.rs");
+        let code = &this[..this.find("#[cfg(test)]\nmod boot_tests").unwrap()];
+        let body = &code[code.find("fn launch_outside(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("files_native::open_address(url);"));
+        assert!(!code.contains("Command::new(\"xdg-open\")"));
+        // Nor on macOS by a bare name, an address read as an option, or a process nobody waits for.
+        assert!(body.contains("Command::new(\"/usr/bin/open\");\n            c.arg(\"--\");") && body.contains("child.wait()"));
+        assert!(!code.contains("Command::new(\"open\")"));
     }
 
     #[test]
@@ -1398,6 +1579,101 @@ mod tests {
         ] {
             assert!(new_window(url).is_empty(), "{url}");
         }
+    }
+
+    #[test]
+    fn a_frame_loads_a_web_page_and_nothing_else_in_place() {
+        for url in ["https://live.browser-use.com/?wss=x", "https://docs.google.com/document/d/a/edit", "http://127.0.0.1:47821/sandbox/frame.html", "about:blank", "about:srcdoc"] {
+            assert!(loads_in_frame(&Url::parse(url).unwrap(), PORT), "{url}");
+        }
+        // Held to the window's own rules: a `blob:` is never a page, a `mailto:` opens outside, the rest goes nowhere.
+        // So is another's `http`: no framed site reaches what else listens here.
+        for url in ["http://example.com/", "http://127.0.0.1:47822/", "http://localhost:47821/", "http://192.168.1.1/", "http://user@127.0.0.1:47821/", OWN_BLOB, "blob:null/0f6a1c2e-1111-4a3b-9c2d-123456789abc", "mailto:someone@example.com", "about:config", "javascript:alert(1)", "data:text/html,<p>x</p>", "file:///etc/passwd", "ssh://example.com"] {
+            assert!(!loads_in_frame(&Url::parse(url).unwrap(), PORT), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_never_stops_asking_opens_few_links() {
+        let start = Instant::now();
+        let opened = |opens: &mut Opens, at: Duration, asked: u32| (0..asked).filter(|_| opens.take(start + at)).count() as u32;
+        for most in [PAGE_OPENS_AT_ONCE, VIEW_OPENS_AT_ONCE] {
+            let mut opens = Opens::new(most);
+            assert_eq!(opened(&mut opens, Duration::ZERO, 500), most);
+            assert_eq!(opened(&mut opens, OPEN_EVERY / 2, 500), 0);
+            assert_eq!(opened(&mut opens, OPEN_EVERY, 500), 1, "one more each time");
+            assert_eq!(opened(&mut opens, OPEN_EVERY * 7 / 2, 500), 2, "whole ones alone");
+            assert_eq!(opened(&mut opens, OPEN_EVERY * 4, 500), 1, "and the half is not lost");
+            assert_eq!(opened(&mut opens, OPEN_EVERY * 4000, 500), most, "never more at once, however long it was");
+            // A person's own pace is never held up.
+            let mut opens = Opens::new(most);
+            assert!((0..100).all(|n| opens.take(start + OPEN_EVERY * n)));
+        }
+    }
+
+    /// What the web views are asked for (a framed site's asks among them) and what the hub's page asks for itself are
+    /// counted apart, each where it is said to be.
+    #[test]
+    fn a_framed_site_cannot_use_up_the_pages_own_links() {
+        let this = include_str!("main.rs");
+        let body = |name: &str| {
+            let from = &this[this.find(name).unwrap()..];
+            &from[..from.find("\n}\n").unwrap()]
+        };
+        assert!(body(concat!("fn open_", "outside(")).contains("may_open(&VIEW_OPENS)"));
+        assert!(body(concat!("fn open_for_", "page(")).contains("may_open(&PAGE_OPENS)"));
+        assert!(include_str!("outside.rs").contains("crate::open_for_page("));
+        for src in [include_str!("downloads.rs"), include_str!("downloads/linux.rs"), include_str!("frames.rs")] {
+            assert!(!src.contains(concat!("open_for_", "page")));
+        }
+    }
+
+    /// Every file that makes a window, and how many: what `every_window_has_…` here, in `permissions` and in
+    /// `downloads` read. One made anywhere else fails here until those read it too.
+    #[test]
+    fn no_other_file_makes_a_window() {
+        /// The code alone: each `#[cfg(test)] mod` written out in the file is left out, wherever it stands, up to the
+        /// first `}` at a line's start. (One in a test's own text ends it early, and what follows is read as code.)
+        fn code_of(text: &str) -> String {
+            let (mut code, mut rest) = (String::new(), text);
+            while let Some(at) = rest.match_indices("\n#[cfg(test)]\nmod ").find(|(at, what)| rest[at + what.len()..].lines().next().is_some_and(|line| line.ends_with('{'))).map(|(at, _)| at) {
+                code.push_str(&rest[..at]);
+                rest = rest[at..].find("\n}\n").map_or("", |end| &rest[at + end + 2..]);
+            }
+            code + rest
+        }
+        /// `Window::builder(` is `WebviewWindow`'s too, and `WindowBuilder::` `WebviewWindowBuilder`'s.
+        fn makes(code: &str) -> usize {
+            [concat!("WindowBuilder", "::"), concat!("WebviewBuilder", "::"), concat!("Window", "::builder("), concat!("Webview", "::builder(")].iter().map(|what| code.matches(what).count()).sum()
+        }
+        fn read(dir: &std::path::Path, under: &str, made: &mut Vec<(String, usize)>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let (path, name) = (entry.path(), format!("{under}{}", entry.file_name().to_string_lossy()));
+                if path.is_dir() {
+                    read(&path, &format!("{name}/"), made);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                    let count = makes(&code_of(&text));
+                    if count > 0 {
+                        made.push((name, count));
+                    }
+                }
+            }
+        }
+        for made in [concat!("WebviewWindow", "Builder::new("), concat!("Window", "Builder::new("), concat!("Webview", "Builder::new("), concat!("WebviewWindow", "::builder("), concat!("Window", "::builder("), concat!("Webview", "::builder(")] {
+            assert_eq!(makes(made), 1, "{made}");
+            let text = format!("a\n#[cfg(test)]\nmod tests {{\n    {made}\n}}\n\nfn late() {{\n    {made}\n}}\n#[cfg(test)]\nmod more {{\n    {made}\n}}\n");
+            assert_eq!(makes(&code_of(&text)), 1, "{made}: after a file's tests too, and never in them");
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // A test binary run on another machine has no source beside it.
+        if !src.is_dir() {
+            return;
+        }
+        let mut made = Vec::new();
+        read(&src, "", &mut made);
+        made.sort();
+        assert_eq!(made, [("main.rs".to_owned(), 2), ("tray.rs".to_owned(), 1), ("windows.rs".to_owned(), 1)]);
     }
 
     /// The needles are put together here: other modules' tests count some of them in this whole file.
@@ -1476,14 +1752,14 @@ mod windows_bundle_tests {
         assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
         // Every program the base bundle carries (the 23 sidecars and Cua
-        // Driver's two), and the Isolated VM's two.
+        // Driver), and the Isolated VM's two.
         let mut want = strings(&base["bundle"]["externalBin"]);
         want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
         let mut have = strings(&win["bundle"]["externalBin"]);
         want.sort();
         have.sort();
         assert_eq!(have, want);
-        assert_eq!(have.len(), 27);
+        assert_eq!(have.len(), 26);
         // The placeholders script makes each one for a Windows triple.
         let script = include_str!("../scripts/placeholders.sh");
         for bin in &have {

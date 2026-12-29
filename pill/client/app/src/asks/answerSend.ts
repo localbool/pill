@@ -8,10 +8,10 @@ import { str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
-import { isRewrittenRefusal, refusalWords } from "./refusal";
+import { THIS_STOPPED, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusalWords";
 import { heldNow, hold, refusedAsRewritten, release } from "./held";
 import { signAnswer } from "./dictatedAnswer";
-import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
+import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";
 import { expectRev } from "./expect";
 import { joinWords, noteWith } from "./lead";
 import { LEFT_NOTES } from "./askReviewNotes";
@@ -39,7 +39,11 @@ export type NoteCarried = ReturnType<typeof noteCarried>;
  */
 export function joinNotes(ask: string, part: string, value: Record<string, unknown>, note?: string): { value: Record<string, unknown>; note: string | undefined } & NoteCarried {
   // As last written: a comment put back a moment ago (`ensureActive`) is not in the signal yet.
-  note = note ?? noteWith(value, heldNow(ask, part).note);
+  const kept = heldNow(ask, part);
+  note = note ?? noteWith(value, kept.note);
+  // A View attached to it that this hub takes no reference to: by its ID in the words that go, never dropped unsaid.
+  if (value.kind === "text") value = { ...value, text: noteSaid(String(value.text ?? ""), kept) };
+  else note = noteSaid(note, kept) || undefined;
   const bound = askNotesText(askNotesFor(ask, part));
   if (bound) {
     if (value.kind === "text") value = { ...value, text: joinWords(String(value.text ?? ""), bound) };
@@ -102,9 +106,9 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
   otherAnswer(ask);
   // A file of the comment still on its way up: nothing is sent until it is (the buttons say Uploading…).
   if (noteGoing(heldNow(ask, part))) {
-    hold(ask, part, { why: NOTE_UPLOADING });
+    hold(ask, part, { why: NOTE_UPLOADING() });
     warn();
-    return { sent: false, settle: Promise.resolve(NOTE_UPLOADING) };
+    return { sent: false, settle: Promise.resolve(NOTE_UPLOADING()) };
   }
   let carried: NoteCarried;
   ({ value, note, ...carried } = joinNotes(ask, part, value, note));
@@ -136,7 +140,8 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
       return why;
     };
     return sent.answer.then(
-      (a) => refused(finish(a.ok ? null : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
+      // Itself what stopped its ask's others: said as that, never as one of the rest.
+      (a) => refused(finish(a.ok ? null : stoppedPart(a.rejected) === part ? THIS_STOPPED() : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
       (e: unknown) => refused(finish(refusalWords(e instanceof Error ? e.message : "connection"), false)),
     );
   };

@@ -734,6 +734,42 @@ fn read_synonyms(tool: &str, fields: &mut Map<String, Value>) {
     }
 }
 
+/// Every field `thread_register` reads (`ThreadRegister`'s own: a test
+/// holds this to it).
+const THREAD_REGISTER_FIELDS: &[&str] = &["thread", "title", "short_desc", "focus_paths", "lineage_note", "reason", "expect_revision"];
+
+/// A `thread_register` with no `short_desc` (or a blank one) and something
+/// sent under a name it does not read: one of the field's other names left
+/// unread by [`read_synonyms`] (two of them, one beside a blank
+/// `short_desc`, or a `focus` that is a path), or any other (`desc`,
+/// `paths`). Refused, naming each, never read as an update that keeps the
+/// registered words and drops what was sent. One that says its
+/// `short_desc` is read as it always was, whatever is beside it. The hub's
+/// own `idempotency_key`, still there as this reads (`tools::take_idempotency_key`
+/// strips it later), is never one of them.
+fn words_not_read(fields: &Map<String, Value>) -> Result<(), String> {
+    let said = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
+    let blank = fields.get("short_desc").and_then(Value::as_str).is_some_and(|text| text.trim().is_empty());
+    if said("short_desc") && !blank {
+        return Ok(());
+    }
+    // Its other names first, in their own order, then any other name.
+    let others = SYNONYMS.iter().filter(|(tool, field, _)| *tool == "thread_register" && *field == "short_desc").map(|(_, _, alias)| *alias);
+    let mut unread: Vec<&str> = others.filter(|alias| said(alias)).collect();
+    for key in fields.keys().map(String::as_str) {
+        if said(key) && key != crate::tools::IDEMPOTENCY_KEY && !THREAD_REGISTER_FIELDS.contains(&key) && !unread.contains(&key) {
+            unread.push(key);
+        }
+    }
+    if unread.is_empty() {
+        return Ok(());
+    }
+    // At most a few, each cut: a name is the caller's own text.
+    let named: Vec<String> = unread.iter().take(6).map(|key| format!("`{}`", key.chars().take(40).collect::<String>())).collect();
+    let are = if unread.len() == 1 { "is" } else { "are" };
+    Err(format!("the arguments of `thread_register`: missing field `short_desc`: {} {are} not read: say what the thread is doing as `short_desc`, and its files as `focus_paths`", named.join(", ")))
+}
+
 /// Whether `value`, sent as `alias`, is what `field` takes: a string (a
 /// board `thread` a number too). Not a `focus` that reads as a path (it
 /// meant `focus_paths`: as `short_desc` its path would be lost), nor a
@@ -782,6 +818,9 @@ pub(crate) fn normalized(tool: &str, arguments: &mut Value) -> Result<(), String
         named_sandbox_not_kept(fields);
     }
     read_synonyms(tool, fields);
+    if tool == "thread_register" {
+        words_not_read(fields)?;
+    }
     if tool == "job_output" {
         if fields.contains_key("wait") {
             return Err(JOB_OUTPUT_WAIT_SAID.to_owned());
@@ -947,7 +986,7 @@ fn named_sandbox_not_kept(fields: &mut Map<String, Value>) {
 /// `node` and `folder` are RC-1's remote command's (a machine of the
 /// workspace, and the folder there): `folder` at the top is that, never a
 /// misplaced `sandbox.folder`.
-const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "notify_on_end", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
+const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "secret_ask", "notify_on_end", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// The keys of [`JOB_START_KEYS`] read but not offered, so never named in
 /// a refusal: `id` (the record mints a job's, [`crate::tools::CHOSEN_ID_COMMANDS`])
 /// and `idempotency_key` (not in `job_start`'s schema).
@@ -957,7 +996,7 @@ const JOB_START_UNOFFERED: &[&str] = &["id", crate::tools::IDEMPOTENCY_KEY];
 const JOB_START_HUB_KEYS: &[&str] = &["wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// `sandbox`'s keys: [`pill_proto::sandbox_jobs::JobSandbox`]'s.
 const JOB_SANDBOX_KEYS: &[&str] = &[
-    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
+    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
 ];
 /// `sandbox.pull`'s keys: [`pill_proto::sandbox_jobs::JobPull`]'s.
 const JOB_PULL_KEYS: &[&str] = &["paths", "to"];
@@ -1262,17 +1301,17 @@ mod tests {
     }
 
     /// Review 1 P2-1: a `focus` that reads as a path meant `focus_paths`:
-    /// never read as `short_desc` (a register with no paths would clear
-    /// them), so `short_desc` is still missing; a `focus` in words is.
+    /// never read as `short_desc`, so the call is refused, not read as an
+    /// update that names nothing; a `focus` in words is.
     #[test]
     fn a_focus_that_reads_as_a_path_is_never_a_short_desc() {
         for path in ["pill/crates/hub/src/tool_args.rs", "tool_args.rs", "crates\\hub\\src", "src/"] {
             let sent = json!({ "title": "Wave 14A", "focus": path });
             let mut args = sent.clone();
-            normalized("thread_register", &mut args).unwrap();
+            let why = normalized("thread_register", &mut args).expect_err(path);
             assert_eq!(args, sent, "{path}: left as sent");
-            let why = command("thread.register", args).expect_err(path).to_string();
-            assert!(why.contains("missing field `short_desc`"), "{path}: {why}");
+            // Never an update that keeps the words and drops the path.
+            assert!(why.contains("missing field `short_desc`") && why.contains("`focus`") && why.contains("`focus_paths`"), "{path}: {why}");
         }
         for words in ["Fixing the synonyms", "synonyms", "Wave 14A: tool_args.rs fixes"] {
             let mut args = json!({ "title": "Wave 14A", "focus": words });
@@ -1396,9 +1435,6 @@ mod tests {
             ("record_rows", json!({ "table": "items", "kind": "asks" })),
             ("record_rows", json!({ "table": "items", "kind": "items" })),
             ("thread_register", json!({ "title": "t", "short_desc": "a", "summary": "b" })),
-            ("thread_register", json!({ "title": "t", "description": "a", "summary": "b" })),
-            ("thread_register", json!({ "title": "t", "description": "a", "summary": "b", "focus": "c" })),
-            ("thread_register", json!({ "title": "t", "focus": ["pill/crates/hub/src"] })),
             ("board_reply", json!({ "thread": 7, "post": 8, "body": "Hi" })),
             ("board_reply", json!({ "post": 7, "parent": 8, "body": "Hi" })),
             ("board_reply", json!({ "re": 7, "seq": 7, "body": "Hi" })),
@@ -1411,11 +1447,83 @@ mod tests {
             normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
             assert_eq!(args, sent, "{tool}: left as sent");
         }
-        // Left so, the record still refuses it for the field it wants.
-        let mut args = json!({ "title": "t", "description": "a", "summary": "b" });
+        // A question sent both ways is still asked, as its `question`: a
+        // serde alias for `query` would refuse it as sent twice (Hill-Climb
+        // 8C).
+        let both: pill_proto::reads::RecallAskArgs = from_args(json!({ "question": "a", "query": "b" })).expect("a recall question");
+        assert_eq!(both.question, "a");
+        // A registration whose words are left so is refused for the field it
+        // wants, naming what was sent: never kept as it was, unsaid.
+        for sent in [json!({ "title": "t", "description": "a", "summary": "b" }), json!({ "title": "t", "description": "a", "summary": "b", "focus": "c" }), json!({ "title": "t", "focus": ["pill/crates/hub/src"] })] {
+            let mut args = sent.clone();
+            let why = normalized("thread_register", &mut args).expect_err("no short_desc");
+            assert_eq!(args, sent, "left as sent");
+            assert!(why.contains("missing field `short_desc`"), "{why}");
+        }
+        // So too a name that is no field's, alone or beside a blank
+        // `short_desc`, and each of them is named.
+        for (sent, unread) in [
+            (json!({ "title": "t", "desc": "a" }), vec!["`desc` is not read"]),
+            (json!({ "title": "t", "short_description": "a" }), vec!["`short_description` is not read"]),
+            (json!({ "title": "t", "paths": ["pill/crates/hub/src/tool_args.rs"] }), vec!["`paths` is not read", "`focus_paths`"]),
+            (json!({ "title": "t", "short_desc": "", "summary": "a" }), vec!["`summary` is not read"]),
+            (json!({ "title": "t", "short_desc": " \n", "focus": "src/a.rs" }), vec!["`focus` is not read"]),
+            (json!({ "short_desc": "", "desc": "a", "paths": ["src/a.rs"], "description": "b" }), vec!["`description`", "`desc`", "`paths`", "are not read"]),
+        ] {
+            let mut args = sent.clone();
+            let why = normalized("thread_register", &mut args).expect_err("something is not read");
+            assert_eq!(args, sent, "left as sent");
+            assert!(why.contains("missing field `short_desc`") && unread.iter().all(|says| why.contains(says)), "{sent}: {why}");
+        }
+        // A `null` says nothing, and one that says its `short_desc` is read
+        // as ever.
+        for sent in [
+            json!({ "title": "t", "desc": null, "summary": null, "focus_paths": [] }),
+            json!({ "title": "t", "short_desc": "", "thread": null, "reason": "hourly_refresh", "lineage_note": "n", "expect_revision": 1 }),
+            json!({ "title": "t", "short_desc": "a", "paths": ["src/a.rs"] }),
+        ] {
+            let mut args = sent.clone();
+            normalized("thread_register", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, sent, "left as sent");
+        }
+        // With none of them sent, it is an update that keeps its words.
+        let mut args = json!({ "focus_paths": ["pill/crates/hub/src/tool_args.rs"] });
         normalized("thread_register", &mut args).unwrap();
-        let why = command("thread.register", args).expect_err("no short_desc").to_string();
-        assert!(why.contains("missing field `short_desc`"), "{why}");
+        let Ok(Command::ThreadRegister(register)) = command("thread.register", args) else { panic!("an update") };
+        assert_eq!((register.title.as_str(), register.short_desc.as_str()), ("", ""));
+    }
+
+    /// Hill-Climb 5B: an update of a registration's paths alone may carry the
+    /// hub's `idempotency_key`, not yet stripped: it is no word left unread,
+    /// and is never named beside one that is.
+    #[test]
+    fn a_registration_may_carry_an_idempotency_key() {
+        for sent in [
+            json!({ "focus_paths": ["pill/crates/hub/src/tool_args.rs"], "idempotency_key": "k-1" }),
+            json!({ "short_desc": "", "focus_paths": [], "idempotency_key": "k-1" }),
+        ] {
+            let mut args = sent.clone();
+            normalized("thread_register", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, sent, "left as sent, its key for the hub to take");
+        }
+        let mut args = json!({ "paths": ["src/a.rs"], "idempotency_key": "k-1" });
+        let why = normalized("thread_register", &mut args).expect_err("`paths` is not read");
+        assert!(why.contains("`paths` is not read") && !why.contains(crate::tools::IDEMPOTENCY_KEY), "{why}");
+    }
+
+    /// [`THREAD_REGISTER_FIELDS`] is every field `ThreadRegister` reads: a
+    /// field added to it is read here too, never refused as no field.
+    #[test]
+    fn every_field_of_a_registration_is_known() {
+        let commands = pill_proto::registry();
+        let read = commands.iter().find(|spec| spec.name == "thread.register").expect("it is a command");
+        let mut fields: Vec<&str> = read.args["properties"].as_object().expect("its fields").keys().map(String::as_str).collect();
+        // The hub's own, which no schema shows.
+        fields.push("expect_revision");
+        fields.sort_unstable();
+        let mut known = THREAD_REGISTER_FIELDS.to_vec();
+        known.sort_unstable();
+        assert_eq!(known, fields);
     }
 
     /// Hill-Climb Wave 14A: a reply sent `to` something with no `thread`
@@ -1951,7 +2059,9 @@ mod tests {
     }
 
     /// M8: every top-level field a tool's offered schema says is a string
-    /// keeps JSON-looking text as it was sent, in every offered tool.
+    /// keeps JSON-looking text as it was sent, in every offered tool. One
+    /// said to be an object too (`item_file`'s `holder`, which words also
+    /// say) is no such field: the JSON text of an object is that object.
     #[test]
     fn no_tools_string_field_is_ever_unwrapped() {
         let schemas = schemas();
@@ -1961,6 +2071,9 @@ mod tests {
                 Some(Value::Array(names)) => names.iter().any(|name| name == "string"),
                 _ => false,
             };
+            if field.get("type").and_then(Value::as_array).is_some_and(|names| names.iter().any(|name| name == "object")) {
+                return false;
+            }
             names_string(field) || ["anyOf", "oneOf"].iter().any(|key| field.get(*key).and_then(Value::as_array).is_some_and(|branches| branches.iter().any(names_string)))
         };
         let mut tools: Vec<pill_proto::wire::ToolSpec> = crate::tools::offered(None).into_iter().map(|(tool, _)| tool).collect();
@@ -2243,6 +2356,7 @@ mod tests {
             ("ttl_s", json!(14400)),
             ("size", json!("xlarge")),
             ("keep", json!(true)),
+            ("snapshots", json!(false)),
             ("pull", json!({ "paths": ["out"] })),
             ("from", json!("warm")),
             ("image", json!("ubuntu")),
@@ -2288,7 +2402,7 @@ mod tests {
         let why = job_refused(json!({ "command": "make", "sandbox": {}, "ttl": 600 }));
         assert!(why.contains("`ttl` (for `sandbox.ttl_s`, in seconds, send `sandbox: { ttl_s: ... }`) is no argument"), "{why}");
         let why = job_refused(json!({ "command": "make", "cwd": null }));
-        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
+        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
         assert!(!why.contains("did you mean"), "{why}");
 
         let why = job_refused(json!({ "command": "make", "sandbox": { "size": "xlarge", "timeout": 7200 } }));
@@ -2297,6 +2411,10 @@ mod tests {
         assert!(why.contains("`sandbox` has no key `ttl` (did you mean `ttl_s`, in seconds?)"), "{why}");
         let why = job_refused(json!({ "command": "make", "sandbox": { "unknown": 1, "also": 2 } }));
         assert!(why.contains("`sandbox` has no keys `also`, `unknown`; its keys are "), "both, in order: {why}");
+        let why = job_refused(json!({ "command": "make", "sandbox": { "keep": true, "snapshot": false } }));
+        assert!(why.contains("`sandbox` has no key `snapshot` (did you mean `snapshots`?)"), "{why}");
+        let why = job_refused(json!({ "command": "make", "snapshot": false }));
+        assert!(why.contains("`snapshot` (for `sandbox.snapshots`, send `sandbox: { snapshots: ... }`) is no argument of `job_start`"), "{why}");
 
         let why = job_refused(json!({ "command": "make", "sandbox": { "pull": { "path": "out" } } }));
         assert!(why.ends_with("`sandbox.pull` has no key `path` (did you mean `paths`?); its keys are `paths`, `to`"), "{why}");
@@ -2341,7 +2459,7 @@ mod tests {
     fn a_refusal_names_only_the_arguments_job_start_is_offered() {
         let why = job_refused(json!({ "command": "make", "cwd": "/w" }));
         let listed = why.split("its arguments are ").nth(1).expect("its arguments listed");
-        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`", "{why}");
+        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`", "{why}");
         assert!(!why.contains("`id`") && !why.contains("idempotency_key"), "{why}");
         let mut args = json!({ "command": "make", "id": null, "idempotency_key": "retry-1" });
         normalized("job_start", &mut args).expect("the keys read are unchanged");
@@ -2355,7 +2473,7 @@ mod tests {
         assert_eq!(
             why,
             "the arguments of `job_start`: `timeout_s` belongs inside `sandbox` (`sandbox: { timeout_s: ... }`), not at the top level of `job_start`; \
-             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"
+             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"
         );
         let why = job_refused(json!({ "command": "make", "sandbox": { "ttl": 600, "timeout": 7200 } }));
         assert!(
@@ -2377,7 +2495,7 @@ mod tests {
             [
                 "`size` belongs inside `sandbox` (`sandbox: { size: ... }`), not at the top level of `job_start`",
                 "`cwd` is no argument of `job_start`",
-                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`",
+                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`",
                 "`wait_ms` belongs at the top level of `job_start`, beside `sandbox`, not inside it",
                 "`paths` belongs inside `sandbox.pull` (`sandbox: { pull: { paths: ... } }`), not directly inside `sandbox`",
                 "`sandbox` has no key `bogus`",
@@ -2434,6 +2552,8 @@ mod tests {
             json!({ "command": "make", "thread": thread }),
             json!({ "command": "make", "thread": thread, "sandbox": {} }),
             json!({ "command": "make", "thread": thread, "sandbox": { "timeout_s": null, "pull": null } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "keep": true, "ttl_s": 7200, "snapshots": false } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "snapshots": null } }),
             json!({ "command": "make", "thread": thread, "node": "nod_01JD0000000000000000000001", "folder": "~/work/app" }),
         ];
         for call in calls {

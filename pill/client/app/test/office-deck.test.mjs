@@ -9,11 +9,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [D, O] = await loadMany(["deliverables/office/deckModel", "deliverables/office/officeOps"]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = (p) => readFileSync(resolve(HERE, "../src/deliverables/office", p), "utf8");
+const SRC = (p) => asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office", p), "utf8"), { tr: "" });
 
 const shape = (over = {}) => ({ shape_index: 0, shape_id: 2, name: "Title 1", kind: "shape", placeholder: "title", bounds: { x: 0, y: 0, cx: 6096000, cy: 3429000 }, has_text_frame: true, text: "Hello", ...over });
 const slide = (over = {}) => ({ slide_id: 256, slide_index: 0, hidden: false, title: "Welcome", shapes: [shape()], notes: null, ...over });
@@ -111,7 +112,7 @@ test("a slide's filmstrip key is its place and its own part's hash under the fil
 });
 
 test("the deck's tool row says each slide tool once, as an icon; the filmstrip holds none", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/PresentationEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/PresentationEditor.tsx"), "utf8"), { tr: "" });
   // One Duplicate slide and one Delete slide in the whole editor: the tool row's (the owner's 2026-12-18 screenshot
   // showed a second pair wrapped under the picked slide).
   for (const label of ["Duplicate slide", "Delete slide"]) assert.equal(src.split(`label="${label}"`).length - 1, 1, `${label} is said once`);

@@ -4,8 +4,10 @@
 // field and leaves the caret in it. For the Wiki's list, Settings and the Files filter.
 
 import { Show } from "solid-js";
+import { isImeComposing } from "./ime";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import "./frame";
 
 export interface SearchProps {
@@ -48,6 +50,8 @@ export function Search(props: SearchProps): JSX.Element {
         enterkeyhint="search"
         onInput={(e) => props.onInput(e.currentTarget.value)}
         onKeyDown={(e) => {
+          // A word still being picked: its Enter, its arrows and its Escape are the input method's.
+          if (isImeComposing(e)) return;
           props.onKeyDown?.(e);
           if (e.defaultPrevented) return;
           if (e.key === "Enter" && props.onEnter) {
@@ -65,8 +69,8 @@ export function Search(props: SearchProps): JSX.Element {
         <button
           type="button"
           class="u-search-x"
-          aria-label="Clear search"
-          title="Clear search"
+          aria-label={t("common.kit.clearSearch")}
+          title={t("common.kit.clearSearch")}
           onClick={() => {
             props.onInput("");
             input?.focus();

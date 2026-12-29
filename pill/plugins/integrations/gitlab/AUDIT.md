@@ -32,7 +32,7 @@ Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). All four
 ## Install strategy
 
 `github_release` (the schema's name for "pinned https download + SHA-256"; the files are on gitlab.com, not GitHub).
-Plain `.tar.gz` archives only; the `.deb`/`.rpm`/`.apk` packages and the Windows installer are not used.
+Plain `.tar.gz` archives only; the `.deb`/`.rpm`/`.apk` packages and the Windows installer are not used (Windows: the `.zip`, below).
 
 `asset_pattern: "bin/glab"` is uniform across platforms: every build sets `binary: bin/glab`
 (.goreleaser.yml#L15-L17), and the `nix` archive for macOS, Linux and FreeBSD is not wrapped in a folder
@@ -304,3 +304,9 @@ Verdict: **PROMOTED** (`proxy_allowed: true`, `proxy_max_tier: "read_only"`), co
 - **Triggers on a read-only profile** plan again (above); hub test `gitlabs_own_machine_keeps_its_grant_and_its_triggers`.
 - **`agent_hints`**: the two `glab api` quick examples are replaced by `mr diff` and `ci trace`, and a safety note says `glab api` and every write run only from a thread on the machine that keeps GitLab.
 - **macOS Seatbelt smoke** (`glab` 1.138.0 `darwin_arm64`): `CONNECT gitlab.com:443`, `mr list -R gitlab-org/cli` 401.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [glab_1.138.0_windows_amd64.zip](https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_windows_amd64.zip), SHA-256 `71861d71896de594bc20cc0dec21067fdd981187b85dafaa32096ab2436dc7af`, computed over the download and equal to the one its publisher gives. The program is `bin/glab.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `glab --version` was run (started by hand from Pill's install, with the environment Pill gives a run); no account was signed in.

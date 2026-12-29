@@ -10,8 +10,8 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
-import { BINARY_BYTES, COLLECTIONS, FEATURES, HEALTH_KEY, KINDS, MIN_VERSION, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
-import type { AnyRow, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
 import { NARROW_FRAGMENT, Pacer, RECEIPT_FROM, TOO_LARGE_FOR_RELAY, relayCost } from "./pace.js";
@@ -24,7 +24,7 @@ import type { LastRoute, Route } from "./routes.js";
 import { List, pick, specKey } from "./lists.js";
 import { PREDICT } from "./predict.js";
 import type { Edit } from "./predict.js";
-import type { Answer, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
+import type { Answer, LowBandwidth, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
 import { BOUNDS, Threads, liveLast } from "./threads.js";
 import type { Bounds, Run } from "./threads.js";
 
@@ -114,6 +114,8 @@ export interface EngineOptions {
    * `https://localhost`, yet its web view lets plain ways to this machine, the local network and the tailnet through).
    */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link (`Engine.setLowBandwidth`): `auto`, as measured, by default. */
+  lowBandwidth?: LowBandwidth;
   /** How the ways are raced and moved between, for tests: `MultiLineOptions` past the ways and the keys. */
   multi?: Omit<MultiLineOptions, "primary" | "routes" | "hubKey" | "e2eKey" | "idle" | "learned" | "keyChanged" | "changed" | "lastRoute" | "won">;
 }
@@ -155,6 +157,35 @@ async function healthy(url: string): Promise<HubHealth> {
   }
 }
 
+/** The project whose tasks in no outcome a row is one of (the sidebar's "Other"): an open item, or one put off for later. Null: none. */
+function otherProjectOf(row: Row | null | undefined): string | null {
+  if (!row || row.outcome || (row.state !== "open" && row.state !== "later")) return null;
+  return typeof row.project === "string" && row.project ? row.project : null;
+}
+
+/** An item in no outcome drawn elsewhere: the project whose "Other" it leaves, and the one it comes to. */
+interface OtherMove {
+  was: string | null;
+  is: string | null;
+}
+
+/** Whether what a frame, or the device's copy, says is counts by project at all: an object, never a list. */
+function saysCounts(said: unknown): said is Record<string, number> {
+  return typeof said === "object" && said !== null && !Array.isArray(said);
+}
+
+/** Counts by project as they are kept: only those above zero (one left out has none). */
+function otherCountsOf(said: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(said).filter(([, n]) => Number.isInteger(n) && n > 0));
+}
+
+function sameCounts(a: Record<string, number> | null, b: Record<string, number> | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+}
+
 /**
  * A page of threads' filters as the `get` says them (snake_case), each only when defined: a hub that said
  * `threads_page_filters` narrows the page by them, another reads none; its scopes (`outcome`, `search_kind`) are read by
@@ -192,6 +223,28 @@ export function healthzOf(feed: string): string {
   const u = new URL(feed);
   u.protocol = u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
   return new URL("/healthz", u).href;
+}
+
+/** The smoothed round trip from which a line through a relay is on a slow link, and up to which it no longer is; and the sample that counts toward one. */
+const SLOW_RTT = 500;
+const NEAR_SLOW_RTT = 450;
+const FAST_RTT = 300;
+/** How often a line through a relay is measured, at least, while the page is shown. */
+const MEASURE_EVERY = 15_000;
+
+/** What a hub takes a line for until it is told otherwise. */
+const NOT_PACED: Pace = { t: "pace", low_bandwidth: false };
+/** The most live screens of one thread kept as held back, as many as the hub keeps of a line. */
+const HELD_SCREENS_MOST = 32;
+
+/** What a `pace` asks for: that of what the client has changes with every picture, and is no reason to say one. */
+function askedIn({ live_screens_received: _, ...asks }: Pace): string {
+  return JSON.stringify(asks);
+}
+
+/** The mode given, or `auto` for anything that is none. */
+function lowBandwidthOf(mode: unknown): LowBandwidth {
+  return mode === "on" || mode === "off" ? mode : "auto";
 }
 
 interface Pending extends Waiting {
@@ -512,6 +565,27 @@ export class Engine {
    * then, and the hub may have gone back to a version that knows no such read.
    */
   private jobsLine = false;
+  /** Whether the line is taken as on a slow link: as measured, or as the person says. */
+  private lowBandwidth: LowBandwidth;
+  /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
+  private slowMeasured = false;
+  private slowSamples = 0;
+  private fastSamples = 0;
+  /** The hub said `slow_link_tuning` in its last welcome; and on this line, once welcomed. */
+  private paces = false;
+  private paceLine = false;
+  /** What the hub was last asked of this line, as the `pace` that asks it (or the hello's `low_bandwidth`): `askedIn`. */
+  private paceSaid = askedIn(NOT_PACED);
+  /** The page wants live pictures of screens held back while the line is on a slow link (`setDeferLiveScreens`). */
+  private deferScreens = false;
+  /** The threads on screen whose live pictures it wants all the same, the latest asked for last (`allowLiveScreen`). */
+  private readonly screensAllowed = new Set<string>();
+  /** The live screens the hub holds back, by thread on screen: each until its picture comes. */
+  private readonly screensHeld = new Map<string, LiveScreenHeld[]>();
+  /** The newest live picture that came of each screen of a thread on screen, by thread and session, the latest last. */
+  private readonly screensReceived = new Map<string, LiveScreenReceived>();
+  /** The round trip the last status said. */
+  private rttSaid: number | null = null;
   /**
    * The collections whose rows past a first screen's (`FIRST`) are on the device, not read at the start: a copy too
    * large to (`start`), or one whose second read failed (`readRest`). Not written over, nor counted, until the hub
@@ -529,6 +603,11 @@ export class Engine {
    * hub begins to send it: kept until all of it came, a line cut short would leave it for a later start to read.
    */
   private bloated = false;
+  /**
+   * The device's copy held all of `core` when it was read (its revision was past nothing), and nothing has emptied it
+   * since: what `coreWhole` goes by for a copy whose revisions were let go at the start so the hub sends it afresh.
+   */
+  private savedCore = false;
   /** When the line was first gone with a rest owed, and the wait since (`readOwedSoon`). */
   private owedSince: number | null = null;
   private owedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -653,7 +732,7 @@ export class Engine {
   private toldRev = 0;
   private owesRev = false;
   /** What the last status said of the copy: values go before a status that says more (`status`). */
-  private said = { caughtUp: false, first: false };
+  private said = { caughtUp: false, first: false, core: false };
   /** The device held no copy it could build on when this session started (`SyncProgress.initial`). */
   private startedEmpty = false;
   /** The hub sends catch-ups in parts (its welcome said `catch_up_parts`, and this side asked for them). */
@@ -676,6 +755,13 @@ export class Engine {
   private boardAfter: number | undefined = undefined;
   /** The revision the screen's own read was at, then of the newest frame or gap: the hub pushes what changed after it. */
   private boardRev = 0;
+  /** The deliverables on screen (`project` null: the whole workspace's), or none: said again on every line, as `board`. */
+  private deliverables: { project: string | null } | null = null;
+  /**
+   * This line's welcome said `deliverables_watch`, so what is watched may be said on it: false from a new line's hello
+   * until its welcome, as `jobsLine`. An older hub is never sent the frame.
+   */
+  private deliverablesLine = false;
   /** The page is shown. Hidden, the line stays open and is read as ever (the app may be back in a moment); only saves come sooner. */
   private visible = true;
   /** When the page was last hidden (`saveWait`). */
@@ -694,6 +780,36 @@ export class Engine {
   private madeN = 0;
   /** The rows as the page should draw them where a waiting command touches them. `null`: not there. */
   private overlay = new Map<Place, Row | null>();
+  /**
+   * How many open items each project has in no outcome, as the hub said (`other_item_counts`): only projects with any.
+   * Null: it does not say, or has not yet. Of the copy's own revision: moved with the batch that moves the rows.
+   */
+  private hubOtherItemCounts: Record<string, number> | null = null;
+  /**
+   * The counts a catch-up going said, kept until it ends: they came before the items it brings, and an item a waiting
+   * command moves (closed here offline, and by the hub as it was sent again) may be out of them already, which would be
+   * taken off twice (`tookOtherCounts`).
+   */
+  private otherCountsNext: Record<string, number> | null = null;
+  /**
+   * While they wait: the items the waiting commands moved, by place, each from where the counts held have it. The
+   * catch-up may bring a moved item's going before its end; what the command drew stands against those counts till then,
+   * or the count would go back up. One drawn back where they have it (its command refused) is moved no longer.
+   */
+  private otherMovesHeld = new Map<Place, OtherMove>();
+  /**
+   * While they wait: the project whose "Other" counts each item the catch-up brought or took, by place, as the counts
+   * held have it (null: none's). The copy is past those counts there: a task filed since is in none of them, so one
+   * closed here before the catch-up ends takes nothing off (`keepOtherWas`). Kept over a line cut short, as they are.
+   */
+  private otherWas = new Map<Place, string | null>();
+  /** The revision the counts held are of, as the last catch-up began or they were said. Zero: not known. */
+  private otherCountsAt = 0;
+  /** The counts moved since the last save. */
+  private otherCountsDirty = false;
+  /** What the page is to be told of the counts may have moved; and what it was last told. */
+  private otherCountsOwed = false;
+  private otherCountsTold: Record<string, number> | null = null;
   /** The waiting commands that draw a task gone ahead of the hub (closed or dropped here): by id, the task's project (`rebuildOverlay`). */
   private taking = new Map<string, string>();
   /** Reads of a project's closed tasks not sent yet (`askClosedItems`): the page's number, and the commands each waits on. */
@@ -777,6 +893,7 @@ export class Engine {
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
+    this.lowBandwidth = lowBandwidthOf(opts.lowBandwidth);
     // Said in every hello, which the hub reads strictly: a project id it cannot read is Home (as `view` takes it).
     this.project = opts.project != null && isProjectId(opts.project) ? opts.project : null;
     this.appVersion = opts.appVersion || null;
@@ -796,6 +913,7 @@ export class Engine {
       frame: (frame, size) => this.frame(frame, size),
       state: (state, why) => this.lineState(state, why),
       signedOut: (reason) => this.signOut(reason),
+      rtt: (sample) => this.sawRtt(sample),
     });
     this.hubKey = isHubKey(opts.hubKey) ? opts.hubKey : null;
     const relayKey = opts.relay?.hubKey;
@@ -835,6 +953,9 @@ export class Engine {
     multi.attach(this.line);
     // Made while the line is open on a socket of its own: that socket is the paired way's, and better ways are tried soon.
     if (this.line.open) multi.adopt();
+    // What was measured of the line before is said to it, as it is from now on.
+    if (this.line.rttMs !== null) multi.sawRtt(this.line.rttMs);
+    multi.setSlow(this.throughRelay() && this.slowLink);
     if (this.signedOut !== null) multi.stop();
     this.fitDial();
     // Its ways said at once: what it said while being made came before `this.multi` was set, so said none.
@@ -912,10 +1033,12 @@ export class Engine {
         if (regrown) this.counts.modeReset++;
         this.rest = regrown ? "owed" : bloated ? "left" : null;
         this.bloated = bloated;
+        this.savedCore = saved.have.core > 0;
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
         this.wsSeedJobs = saved.wsSeedJobs;
+        if (saysCounts(saved.otherItemCounts)) this.hubOtherItemCounts = otherCountsOf(saved.otherItemCounts);
         // The rest not read: the collections it is in are at nothing, so any hub sends them whole, and the save after
         // that takes what the device held of them off it. Until then the device keeps it all, revisions too.
         const { threads: at } = saved.have;
@@ -940,7 +1063,9 @@ export class Engine {
       // nothing kept or dropped in it by number until it is (`tryAdopt`; the commands the last page left are sent then).
       this.outboxRead = false;
       this.outboxPending = true;
+      this.savedCore = false;
       this.copy.clear();
+      this.hubOtherItemCounts = null;
     }
     this.launched.done();
     // The last page's commands, left on the device when its copy could not be read: read again at once (and taken).
@@ -957,6 +1082,7 @@ export class Engine {
     // Whatever was subscribed before the copy was read is answered now.
     this.refreshAll();
     this.touched.clear();
+    this.tellOtherCounts();
     this.status();
     if (first) this.sinceStart = { places: new Set(), reset: new Set(), cleared: false };
     this.wholeRead = first ? this.readRest(t0) : this.isWhole(t0);
@@ -1177,6 +1303,7 @@ export class Engine {
         // catch-up that ended meanwhile was built on the rest, so it is caught up no more, and no part of one that came
         // whole is (`status.first`).
         Object.assign(this.copy.have, { core: 0, open: 0, threads: 0 });
+        this.savedCore = false;
         this.copy.whole.clear();
         this.unread = new Set((["core", "open"] as const).filter((c) => !since.reset.has(c)));
         this.emptied();
@@ -1413,7 +1540,18 @@ export class Engine {
     this.quietCatchUp = false;
     this.binaryLine = false;
     this.jobsLine = false;
+    this.deliverablesLine = false;
     this.line.takesBytes = false;
+    this.paceLine = false;
+    // The hub says anew what it holds back from this line, as its threads are opened on it: one before it said may not.
+    this.noneHeld();
+    // Off the relay: what was measured of it says nothing of this way.
+    if (!this.throughRelay()) this.measuredFast();
+    // The catch-up begins at the hello: a hub known to pace a line is told in it, any other after its welcome.
+    // Ahead of the threads it opens, so no picture of theirs comes that is to be held back.
+    const pace = this.paceFrame();
+    const slow: Pace = { ...NOT_PACED, low_bandwidth: this.paces && this.slowLink };
+    this.paceSaid = askedIn(slow);
     // A new line: nothing of it is in flight. Reads waiting their turn on the line before (moved off it while open)
     // are offered again below; commands are, as every command not yet answered is.
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
@@ -1430,8 +1568,13 @@ export class Engine {
         min_version: MIN_VERSION,
         max_version: VERSION,
         features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
+        ...(slow.low_bandwidth ? { low_bandwidth: true } : {}),
       },
     ];
+    if (pace.defer_live_screens) {
+      out.push(pace);
+      this.paceSaid = askedIn(pace);
+    }
     // Thread rows asked for whole on the line before are asked for again.
     this.filling.clear();
     this.asked.clear();
@@ -1497,6 +1640,8 @@ export class Engine {
     if (state !== "open") {
       // A new line is connecting until its own welcome. `caughtUp` stays: the copy is still drawn from offline.
       this.welcomed = false;
+      // What was held back from the line is not to be had with none.
+      this.noneHeld();
       // A catch-up cut short: what it brought is saved now (its revisions say what it lacks), not left to the next one.
       const wasCatching = this.copy.catching;
       // What was in flight went with the line; what waited its turn goes again on the next (commands) or fails (reads).
@@ -1605,7 +1750,7 @@ export class Engine {
         this.line.welcomed();
         this.welcomes++;
         // A catch-up follows: said so before anything below posts a status, so none says `ready` in between.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // Moved to another way without closing, the copy caught up: what it missed is a moment's, and `caughtUp` stays
         // true while it comes, as on `behind`. After a drop, or on a first line, it is not caught up until it says so.
@@ -1632,17 +1777,32 @@ export class Engine {
         this.binaryLine = this.features.includes(BINARY_BYTES);
         this.jobsLine = this.workingSetActive && this.features.includes(WORKING_SET_JOBS_FEATURE);
         this.forgetJobsAsked();
+        // A hub that says no counts keeps none current: those kept go. What a catch-up cut short said waits for the
+        // next one's (`tookOtherCounts`).
+        if (!this.features.includes(OTHER_ITEM_COUNTS)) {
+          this.standOtherCounts(null);
+        }
         this.line.takesBytes = this.binaryLine;
+        this.deliverablesLine = this.features.includes(DELIVERABLES_WATCH);
         if (this.board !== null && isProjectId(this.board)) this.line.send({ t: "board", project: this.board, ...this.boardSub() });
+        if (this.deliverables) {
+          this.sayDeliverables();
+          // What changed between the last line and this watch was told to nobody: anything may have. Said after the
+          // watch, so what is read for it is read once the hub tells of whatever comes later. On the first line nothing
+          // was missed: the list is read as it opens.
+          if (this.deliverablesLine && this.welcomes > 1) this.post({ op: "deliverables", project: null, rev: frame.rev, deliverables: [] });
+        }
         // A new line knows nothing of this device's focus or push registration: both said again.
         this.sayFocus();
         this.sayPushReg();
+        this.paces = this.paceLine = this.features.includes(SLOW_LINK_TUNING);
+        this.linkChanged();
         this.status();
         break;
       case "behind":
         // A catch-up again on a line already caught up: `caughtUp` stays true (the copy is whole as of before) while
         // `copy.catching` is, so the phase says `history`, as for the rest of a first catch-up.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // The catch-up says nothing of jobs that came and went in threads the working set does not hold.
         this.forgetJobsAsked();
@@ -1650,6 +1810,7 @@ export class Engine {
         this.status();
         break;
       case "rows": {
+        this.keepOtherWas(frame);
         const applied = this.copy.applyRows(frame, undefined, !this.bloated);
         let nowWhole = false;
         if (frame.to === undefined && frame.reset) {
@@ -1673,9 +1834,13 @@ export class Engine {
           break;
         }
         this.noteSinceStart(frame);
+        if (saysCounts(frame.other_items) && this.hubOtherItemCounts) this.setOtherCounts(otherCountsOf({ ...this.hubOtherItemCounts, ...frame.other_items }));
         // A collection sent whole after a move, or on a line that fell behind: no moment's catch-up, so it is said as
         // any other. One after a drop is said too: the lists it empties are drawn before it ends.
-        if (frame.to === undefined && frame.reset?.length) this.emptied();
+        if (frame.to === undefined && frame.reset?.length) {
+          if (frame.reset.includes("core")) this.savedCore = false;
+          this.emptied();
+        }
         // A catch-up's rows are held back from the page until a part of it the page draws ends (`releaseHeld`).
         heldBack = frame.to === undefined && this.copy.catching;
         this.changed(applied, heldBack);
@@ -1696,6 +1861,7 @@ export class Engine {
       case "caught_up":
         // The rows kept from before that it did not send go with what it brought.
         this.changed(this.copy.caughtUp(frame.rev, frame.part), frame.part !== undefined);
+        this.tookOtherCounts(frame);
         this.prog.wireBytes += size.wire;
         this.prog.partsDone++;
         this.prog.partRows = 0;
@@ -1836,6 +2002,11 @@ export class Engine {
         // Only what changed, and where: the screen reads what it wants again.
         if (frame.project === this.board) this.post({ op: "board", project: frame.project, rev: frame.rev, channels: frame.channels, ...(frame.schedules ? { schedules: true } : {}), ...(frame.tasks ? { tasks: true } : {}) });
         break;
+      case "deliverables":
+        // Only what changed, and where: the screen reads what it wants again. One late from a watch let go is dropped.
+        if (!this.deliverables) break;
+        this.post({ op: "deliverables", project: frame.project ?? null, rev: frame.rev, deliverables: frame.deliverables ?? [], ...(frame.pages ? { pages: true } : {}) });
+        break;
       case "since_seen": {
         const req = this.requests.get(frame.req);
         this.requests.delete(frame.req);
@@ -1907,6 +2078,13 @@ export class Engine {
         // it came and never kept (the preview draws the newest, by `seq`).
         const { t: _t, ...pip } = frame;
         this.post({ op: "cua_pip", frame: pip });
+        this.screenReceived(frame.thread_id, undefined, frame);
+        break;
+      }
+      case "live_screen_held": {
+        const { t: _t, ended, ...held } = frame;
+        if (ended) this.screenReceived(held.thread_id, held.session_id, null);
+        else this.screenHeld(held);
         break;
       }
       case "integration_pip": {
@@ -1914,6 +2092,7 @@ export class Engine {
         // client has open, handed on as it came and never kept (the viewer draws the newest, by `seq`).
         const { t: _t, ...pip } = frame;
         this.post({ op: "integration_pip", frame: pip });
+        if (frame.thread_id !== undefined) this.screenReceived(frame.thread_id, frame.session_id, frame);
         break;
       }
       case "terminal_opened":
@@ -1922,6 +2101,13 @@ export class Engine {
         const req = this.requests.get(frame.req);
         this.requests.delete(frame.req);
         if (req !== undefined) this.post({ op: "reply", req, value: frame.session as unknown as Json });
+        break;
+      }
+      case "terminal_clipboard": {
+        // Handed to whoever asked, never kept.
+        const req = this.requests.get(frame.req);
+        this.requests.delete(frame.req);
+        if (req !== undefined) this.post({ op: "reply", req, value: frame.text });
         break;
       }
       case "terminal_listed": {
@@ -2107,6 +2293,15 @@ export class Engine {
         // It can carry a secret: to the screen as it came, not into the copy.
         this.post({ op: "sign_in_link", account: frame.account, link: frame.link, ...(frame.code ? { code: frame.code } : {}) });
         break;
+      case "verification_required": {
+        // Its address is a one-time sign-in: to the screen as it came, not into the copy.
+        const { t: _t, ...required } = frame;
+        this.post({ op: "verification_required", frame: required });
+        break;
+      }
+      case "verification_cleared":
+        this.post({ op: "verification_cleared", thread: frame.thread });
+        break;
       case "oauth_capture": {
         // How a sign-in under way stands now: to the screen as it came, not into the copy.
         const { t: _t, ...said } = frame;
@@ -2238,6 +2433,173 @@ export class Engine {
     if (n !== null) this.line.send({ t: "ping", n });
   }
 
+  /** The line is taken as on a slow link: as the person says, else as measured. */
+  get slowLink(): boolean {
+    return this.lowBandwidth === "auto" ? this.slowMeasured : this.lowBandwidth === "on";
+  }
+
+  /** Whether the line is taken as on a slow link: as measured (`auto`), or always, or never. Kept for the session. */
+  setLowBandwidth(mode: LowBandwidth): void {
+    const next = lowBandwidthOf(mode);
+    if (next === this.lowBandwidth) return;
+    this.lowBandwidth = next;
+    this.linkChanged();
+    this.status();
+  }
+
+  private measuredFast() {
+    this.slowMeasured = false;
+    this.slowSamples = this.fastSamples = 0;
+  }
+
+  /**
+   * A round trip was measured on the line. A line through a relay is on a slow link once its smoothed round trip is
+   * `SLOW_RTT`, or two samples in a row are near it (the smoothed one takes a while to climb); and no more once the
+   * smoothed one was `FAST_RTT` or less for two in a row. Between the two it stays as it was.
+   */
+  private sawRtt(sample: number) {
+    const srtt = this.line.srttMs ?? sample;
+    this.multi?.sawRtt(srtt);
+    const was = this.slowLink;
+    if (!this.throughRelay()) this.measuredFast();
+    else if (this.slowMeasured) {
+      this.fastSamples = srtt <= FAST_RTT ? this.fastSamples + 1 : 0;
+      if (this.fastSamples >= 2) this.measuredFast();
+    } else {
+      this.slowSamples = sample >= NEAR_SLOW_RTT ? this.slowSamples + 1 : 0;
+      if (srtt >= SLOW_RTT || this.slowSamples >= 2) {
+        this.slowMeasured = true;
+        this.slowSamples = this.fastSamples = 0;
+      }
+    }
+    if (was !== this.slowLink) this.linkChanged();
+    // The welcome's own is said with it.
+    if (this.welcomed && (was !== this.slowLink || this.rttSaid === null || Math.abs(srtt - this.rttSaid) >= Math.max(20, this.rttSaid / 10))) this.status();
+  }
+
+  /** The link, or what is taken of it, changed: the hub, the ways and the line's own measuring go by it. */
+  private linkChanged() {
+    const relay = this.throughRelay();
+    this.multi?.setSlow(relay && this.slowLink);
+    // A busy line sends no pings of its own: one through a relay is measured all the same while the page is shown.
+    this.line.measureEvery = relay && this.visible && this.lowBandwidth === "auto" ? MEASURE_EVERY : 0;
+    this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
+  }
+
+  /** Tells the hub how this line is to be paced, if it was told otherwise. */
+  private sayPace() {
+    if (!this.paceLine || !this.line.open) return;
+    const pace = this.paceFrame();
+    const said = askedIn(pace);
+    if (said !== this.paceSaid && this.line.send(pace)) this.paceSaid = said;
+  }
+
+  /** How the line is to be paced: of live screens nothing is said unless they are to be held back. */
+  private paceFrame(): Pace {
+    if (!this.screensDeferred()) return { t: "pace", low_bandwidth: this.slowLink };
+    const received = [...this.screensReceived.values()].filter((of) => this.screensAllowed.has(of.thread_id));
+    return {
+      t: "pace",
+      low_bandwidth: true,
+      defer_live_screens: true,
+      ...(this.screensAllowed.size ? { live_screen_threads: [...this.screensAllowed] } : {}),
+      ...(received.length ? { live_screens_received: received } : {}),
+    };
+  }
+
+  /** Whether live pictures are held back: the page asked, the line is slow, and the hub said (in its last welcome) that it can. */
+  private screensDeferred(): boolean {
+    return this.deferScreens && this.slowLink && this.paces && this.features?.includes(CUA_FRAME_DEFERRAL) === true;
+  }
+
+  /**
+   * Whether live pictures of the screens threads drive (`cua_pip`, `integration_pip`) are held back while the line is on
+   * a slow link, on a hub that can: off until a page says so, which it does only if it can ask for one
+   * (`allowLiveScreen`). Kept for the session.
+   */
+  setDeferLiveScreens(defer: boolean): void {
+    if (this.deferScreens === (defer === true)) return;
+    this.deferScreens = defer === true;
+    this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
+    this.status();
+  }
+
+  /**
+   * Whether a thread's live pictures come even so: the hub sends its newest at once, then each as it is taken. Only of a
+   * thread on screen, and until it is no more; at most `LIVE_SCREEN_THREADS_MOST`, the one asked for first let go for
+   * another. Said again on every new line.
+   */
+  allowLiveScreen(thread: string, allow: boolean): void {
+    if (this.screensAllowed.has(thread) === (allow === true)) return;
+    if (allow !== true) this.screensAllowed.delete(thread);
+    else {
+      if (!isThreadId(thread) || !this.threadSubs.has(thread)) return;
+      const oldest = this.screensAllowed.size >= LIVE_SCREEN_THREADS_MOST ? [...this.screensAllowed][0] : undefined;
+      if (oldest !== undefined) {
+        this.screensAllowed.delete(oldest);
+        this.tellScreen(oldest);
+      }
+      this.screensAllowed.add(thread);
+      // Asked for anew, it is sent though it came before: the page may draw it no more.
+      this.forgetReceived(thread);
+    }
+    this.sayPace();
+    this.tellScreen(thread);
+  }
+
+  /** The hub held a live screen's picture back: what it shows is kept in place of what was said of that screen before. */
+  private screenHeld(held: LiveScreenHeld) {
+    // Closed here, or no longer held back, while it was on its way.
+    if (!this.threadSubs.has(held.thread_id) || !this.screensDeferred()) return;
+    const others = (this.screensHeld.get(held.thread_id) ?? []).filter((other) => other.session_id !== held.session_id);
+    this.screensHeld.set(held.thread_id, [...others, held].slice(-HELD_SCREENS_MOST));
+    this.tellScreen(held.thread_id);
+  }
+
+  /** Nothing is held back: no line, a new one, or one whose pictures all come. */
+  private noneHeld() {
+    const threads = [...this.screensHeld.keys()];
+    this.screensHeld.clear();
+    for (const thread of threads) this.tellScreen(thread);
+  }
+
+  /** A live picture of a screen came, or (null) the screen is no more: it is not held back any more. */
+  private screenReceived(thread: string, session: string | undefined, picture: { seq: number; timestamp_ms: number } | null) {
+    const key = `${thread} ${session ?? ""}`;
+    this.screensReceived.delete(key);
+    if (picture && this.threadSubs.has(thread)) {
+      this.screensReceived.set(key, { thread_id: thread, ...(session === undefined ? {} : { session_id: session }), seq: picture.seq, timestamp_ms: picture.timestamp_ms });
+      const oldest = this.screensReceived.size > LIVE_SCREENS_RECEIVED_MOST ? [...this.screensReceived.keys()][0] : undefined;
+      if (oldest !== undefined) this.screensReceived.delete(oldest);
+    }
+    const held = this.screensHeld.get(thread);
+    if (!held) return;
+    const rest = held.filter((other) => other.session_id !== session);
+    if (rest.length === held.length) return;
+    if (rest.length) this.screensHeld.set(thread, rest);
+    else this.screensHeld.delete(thread);
+    this.tellScreen(thread);
+  }
+
+  private forgetReceived(thread: string) {
+    for (const [key, of] of this.screensReceived) if (of.thread_id === thread) this.screensReceived.delete(key);
+  }
+
+  private tellScreen(thread: string) {
+    this.post({ op: "live_screen", thread, allowed: this.screensAllowed.has(thread), held: this.screensHeld.get(thread) ?? [] });
+  }
+
+  /** A thread is on screen no more: asking for its live pictures ends with it, as the hub ends it too. */
+  private forgetScreens(thread: string) {
+    this.forgetReceived(thread);
+    const allowed = this.screensAllowed.delete(thread);
+    const held = this.screensHeld.delete(thread);
+    if (allowed) this.sayPace();
+    if (allowed || held) this.tellScreen(thread);
+  }
+
   /** Whether the line is on a pill.link relay now: the way it won the race by, else the way the device was paired by. */
   private throughRelay(): boolean {
     return this.lineRoute()?.kind === "relay";
@@ -2346,8 +2708,127 @@ export class Engine {
     }
     this.overlay = next;
     this.taking = taking;
+    this.otherCountsOwed = true;
     for (const place of old.keys()) if (!next.has(place) || next.get(place) !== old.get(place)) this.touched.add(place);
     for (const place of next.keys()) if (!old.has(place)) this.touched.add(place);
+  }
+
+  /** The counts of items in no outcome are these now: kept at the next save, and told at the next flush. */
+  private setOtherCounts(counts: Record<string, number> | null) {
+    if (sameCounts(this.hubOtherItemCounts, counts)) return;
+    this.hubOtherItemCounts = counts;
+    this.otherCountsDirty = this.otherCountsOwed = true;
+    this.schedule();
+  }
+
+  /** The counts are these from now on, of revision `at`, and none wait for a catch-up's end: nor does what was held against those before. */
+  private standOtherCounts(counts: Record<string, number> | null, at = 0) {
+    if (this.otherCountsNext) this.otherCountsOwed = true;
+    this.otherCountsNext = null;
+    this.otherMovesHeld.clear();
+    this.otherWas.clear();
+    this.otherCountsAt = at;
+    this.setOtherCounts(counts);
+  }
+
+  /** A catch-up follows. The counts held are of the copy's revision, unless one before it was cut short: then as they were. */
+  private beginCatchUp() {
+    const { core, open, threads } = this.copy.have;
+    if (core === open && open === threads) this.otherCountsAt = open;
+    this.copy.beginCatchUp();
+  }
+
+  /**
+   * Before a catch-up's rows are taken, while its counts wait for its end: where the counts held have each item they
+   * bring or take (`otherWas`), the first time alone, as a second catch-up finds the copy moved by one cut short. An item
+   * the copy does not hold is in none of them when it was made since; one made before was only not held here (a working
+   * set), and is counted where its row has it. So is one last changed no later than those counts, whatever was held or
+   * kept of it: counts that stood before a line was cut are past the items that line never brought.
+   */
+  private keepOtherWas(frame: Rows) {
+    if (!this.otherCountsNext || frame.to !== undefined) return;
+    const keep = (key: string, held: Row | undefined, came?: Row, rev: unknown = came?.rev) => {
+      const place = placeOf("item", key);
+      if (Number(rev ?? Infinity) <= this.otherCountsAt) {
+        const was = otherProjectOf(came);
+        this.otherWas.set(place, was);
+        // Moved here before its row came, from where the device held it: from where the counts have it now.
+        const moved = this.otherMovesHeld.get(place);
+        if (moved && moved.was !== was) {
+          this.otherMovesHeld.set(place, { ...moved, was });
+          this.otherCountsOwed = true;
+        }
+        return;
+      }
+      if (this.otherWas.has(place)) return;
+      const since = !held && this.otherCountsAt > 0 && Number(came?.created_rev ?? 0) > this.otherCountsAt;
+      this.otherWas.set(place, since ? null : otherProjectOf(held ?? came));
+    };
+    const items = this.copy.kind("item");
+    // Sent whole: those held may go at once (`applyRows`).
+    if (frame.reset?.includes("open")) for (const [key, row] of items) keep(key, row);
+    for (const change of frame.changes) {
+      if (heldKind(change.row.kind) !== "item") continue;
+      if (change.change === "put") {
+        const key = keyOf("item", change.row.row);
+        keep(key, items.get(key), change.row.row);
+      } else if (change.change === "gone") keep(change.row.id, items.get(change.row.id), undefined, change.rev);
+    }
+  }
+
+  /**
+   * A `caught_up`: the counts it says stand in place of those held. Said on the first part, before the items of the
+   * catch-up: with a command on an item waiting they stand only at its end (`otherCountsNext`), when the copy's items
+   * are of the same revision and what the command draws is counted once. With none held to show till then (a copy from
+   * before the counts were kept) they stand at once.
+   */
+  private tookOtherCounts(frame: CaughtUp) {
+    if (saysCounts(frame.other_items)) {
+      const said = otherCountsOf(frame.other_items);
+      if (frame.part && this.hubOtherItemCounts && this.waiting.some((w) => w.name.startsWith("item."))) {
+        // One cut short may have taken a moved item's row already: what was held of it stands on.
+        this.otherCountsNext = said;
+        // Those of now, before any row of the catch-up.
+        this.otherMoves();
+      } else this.standOtherCounts(said, frame.rev);
+    }
+    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext, frame.rev);
+  }
+
+  /**
+   * The items in no outcome that the waiting commands draw elsewhere than the counts held have them: the project each
+   * leaves, and comes to. That is where the copy holds the item, or, while a catch-up's counts wait for its end, where
+   * it was held as they began to (`otherMovesHeld`, `otherWas`): the copy may be past the counts held by then.
+   */
+  private otherMoves(): OtherMove[] {
+    const out = this.otherCountsNext ? this.otherMovesHeld : new Map<Place, OtherMove>();
+    for (const place of new Set([...out.keys(), ...this.overlay.keys()])) {
+      const [kind, key] = splitPlace(place);
+      if (kind !== "item") continue;
+      const held = out.get(place);
+      const kept = this.otherWas.get(place);
+      const was = held ? held.was : kept !== undefined ? kept : otherProjectOf(this.copy.get(kind, key));
+      const is = otherProjectOf(this.read(kind, key));
+      if (was !== is) out.set(place, { was, is });
+      else out.delete(place);
+    }
+    return [...out.values()];
+  }
+
+  /** The counts as the page should draw them: the hub's, with what the waiting commands move. Null when the hub says none. */
+  private otherItemCounts(): Record<string, number> | null {
+    if (!this.hubOtherItemCounts) return null;
+    const moves = this.otherMoves();
+    if (!moves.length) return this.hubOtherItemCounts;
+    const counts = { ...this.hubOtherItemCounts };
+    const add = (project: string, n: number) => {
+      counts[project] = (Object.hasOwn(counts, project) ? counts[project]! : 0) + n;
+    };
+    for (const { was, is } of moves) {
+      if (was) add(was, -1);
+      if (is) add(is, 1);
+    }
+    return otherCountsOf(counts);
   }
 
   /** The row as the page should draw it. */
@@ -2388,6 +2869,13 @@ export class Engine {
   private sayFocus() {
     if (!this.focus || !this.notificationsV1 || !this.line.open) return;
     this.line.send({ t: "focus", focused: this.focus.focused, ...(this.focus.surface ? { surface: this.focus.surface } : {}) });
+  }
+
+  /** Says which deliverables are on screen, or that none are: only on a line whose hub takes it. */
+  private sayDeliverables() {
+    if (!this.deliverablesLine || !this.line.open) return;
+    const project = this.deliverables?.project;
+    this.line.send({ t: "deliverables", watch: this.deliverables !== null, ...(project ? { project } : {}) });
   }
 
   /** Says the kept push registration on the line, as `sayFocus`. */
@@ -2495,6 +2983,11 @@ export class Engine {
       }
       case "items_page": {
         const q = message.query;
+        // Never sent to a hub that reads no such field: it would answer the whole project's items as if they were these.
+        if (q.noOutcome && this.features && !this.features.includes(ITEMS_PAGE_NO_OUTCOME)) {
+          this.post({ op: "reply", req: message.req, failed: "this hub does not page the items in no outcome alone" });
+          break;
+        }
         this.ask(message.req, (req) => ({
           t: "get",
           req,
@@ -2502,6 +2995,7 @@ export class Engine {
           ...(q.project ? { project: q.project } : {}),
           ...(q.homeOnly ? { home_only: true } : {}),
           ...(q.outcome ? { outcome: q.outcome } : {}),
+          ...(q.noOutcome ? { no_outcome: true } : {}),
           ...(q.after ? { after: q.after } : {}),
           ...(q.limit !== undefined ? { limit: q.limit } : {}),
         }));
@@ -2548,10 +3042,16 @@ export class Engine {
         this.boardRev = message.rev ?? 0;
         this.line.send({ t: "board", project: message.project, ...this.boardSub() });
         break;
+      case "deliverables":
+        // As a board: none are watched under an id the hub cannot read.
+        this.deliverables = message.watch && (message.project === null || isProjectId(message.project)) ? { project: message.project } : null;
+        this.sayDeliverables();
+        break;
       case "shown":
         if (!message.visible && this.visible) this.hiddenAt = now();
         this.visible = message.visible;
         this.multi?.setVisible(message.visible);
+        this.linkChanged();
         // Before the device's copy is read the engine has not dialled, and dials by itself once it has (`start`): a
         // wake then would dial with nothing held, and a save would have nothing to save.
         if (!this.ready) break;
@@ -2563,6 +3063,15 @@ export class Engine {
       case "nudge":
         // The page was never put away: its ways and their pace stay as they are, only the line is asked.
         if (this.ready) this.line.nudge("gentle");
+        break;
+      case "low_bandwidth":
+        this.setLowBandwidth(message.mode);
+        break;
+      case "defer_live_screens":
+        this.setDeferLiveScreens(message.defer);
+        break;
+      case "live_screen":
+        this.allowLiveScreen(message.thread, message.allow);
         break;
       case "trust_hub_key":
         this.trustHubKey();
@@ -2921,6 +3430,7 @@ export class Engine {
     this.counts.modeReset++;
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.copy.clear();
+    this.savedCore = false;
     this.emptied();
     this.held.clear();
     this.forgetJobsAsked();
@@ -2928,6 +3438,7 @@ export class Engine {
     this.wsSeedThreads = this.wsSeedJobs = null;
     this.unread.clear();
     this.bloated = false;
+    this.standOtherCounts(null);
     this.saveWhole = true;
     for (const held of this.lists.values()) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     this.rebuildOverlay();
@@ -2938,11 +3449,15 @@ export class Engine {
 
   /**
    * The copy, or a collection of it, was just emptied and is sent again: not caught up until that ends. Said before any
-   * list is sent emptied, so the page never reads an empty list as the hub's own word.
+   * list is sent emptied, so the page never reads an empty list as the hub's own word. Before a first catch-up ended, or
+   * while one emptied is still being sent, only `core` may have been said: that it no longer holds is said at once too.
    */
   private emptied() {
     this.quietCatchUp = this.movedWarm = false;
-    if (this.resent || !this.everCaughtUp) return;
+    if (this.resent || !this.everCaughtUp) {
+      if (this.said.core && !this.coreWhole()) this.status();
+      return;
+    }
     this.resent = true;
     this.caughtUp = false;
     this.status();
@@ -2986,6 +3501,7 @@ export class Engine {
         this.pageFailed.delete(sub.thread);
         this.forgetJumps(sub.thread);
         if (isThreadId(sub.thread)) this.line.send({ t: "close", thread: sub.thread });
+        this.forgetScreens(sub.thread);
       }
     }
   }
@@ -3644,6 +4160,18 @@ export class Engine {
       this.touchedThreads.clear();
     }
     this.send(out);
+    // After the rows they go with, in the same turn.
+    this.tellOtherCounts();
+  }
+
+  /** Tells the page the counts of items in no outcome, when they are not what it was last told. */
+  private tellOtherCounts(): void {
+    if (!this.otherCountsOwed) return;
+    this.otherCountsOwed = false;
+    const counts = this.otherItemCounts();
+    if (sameCounts(this.otherCountsTold, counts)) return;
+    this.otherCountsTold = counts;
+    this.post({ op: "other_item_counts", counts });
   }
 
   private send(values: Value[]) {
@@ -3853,26 +4381,49 @@ export class Engine {
   }
 
   /**
-   * Tells the page how the line and the copy stand. `caughtUp` and `first` are said only once the rest of the device's
-   * copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not because
-   * the hub holds none. A status that begins to say either goes after every value it speaks for.
+   * The copy holds all of the hub's `core` (`Status.core`): nothing of it is left unread on the device, and it is caught
+   * up, or came whole in the catch-up going, or is held from a revision, or was whole on the device (`savedCore`).
+   * While the rest left at the start is read (`readOwed`, which `whole` waits for) it holds as it did, unless `core` is
+   * itself among what is read (`unread`): the hub sent it, and that read takes nothing into it.
+   */
+  private coreWhole(): boolean {
+    return (
+      this.signedOut === null &&
+      (this.whole || this.rest === "left") &&
+      !this.unread.has("core") &&
+      (this.caughtUp || this.copy.whole.has("core") || this.copy.have.core > 0 || this.savedCore)
+    );
+  }
+
+  /**
+   * Tells the page how the line and the copy stand. `caughtUp`, `first` and `core` are said only once the rest of the
+   * device's copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not
+   * because the hub holds none. A status that begins to say any of them goes after every value it speaks for.
    */
   private status(why?: string) {
     const caughtUp = this.whole && this.caughtUp;
     const first = caughtUp || (this.whole && this.copy.whole.has("first"));
-    const more = (caughtUp && !this.said.caughtUp) || (first && !this.said.first);
-    this.said = { caughtUp, first };
+    const core = this.coreWhole();
+    const more = (caughtUp && !this.said.caughtUp) || (first && !this.said.first) || (core && !this.said.core);
+    this.said = { caughtUp, first, core };
     if (more) this.flush();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     this.lastStatusAt = now();
+    const rtt = this.line.rttMs;
+    this.rttSaid = rtt;
     const status: Status = {
       line: this.line.state,
+      rttMs: rtt === null ? null : Math.round(rtt),
+      slowLink: this.slowLink,
+      lowBandwidth: this.lowBandwidth,
+      ...(this.screensDeferred() ? { liveScreensDeferred: true as const } : {}),
       sync: this.syncProgress(),
       ready: this.ready,
       whole: this.whole && !this.short(),
       caughtUp,
       first,
+      core,
       ...(this.resent ? { resent: true as const } : {}),
       writer: this.writer,
       rev: this.copy.rev,
@@ -3882,6 +4433,7 @@ export class Engine {
       workingSetActive: this.workingSetActive,
       threadsPageFilters: this.features?.includes(THREADS_PAGE_FILTERS) === true,
       threadsPageScopes: this.features?.includes(THREADS_PAGE_SCOPES) === true,
+      itemsPageNoOutcome: this.features?.includes(ITEMS_PAGE_NO_OUTCOME) === true,
       waiting: this.waiting.filter((w) => w.doneAt === undefined).length,
       updateAvailable: this.updateAvailable,
       updating: this.updating,
@@ -3930,7 +4482,7 @@ export class Engine {
   /** A way to the hub answered (`MultiLine`): kept on the device, to be dialled first and at once next time. */
   private wonRoute(route: LastRoute) {
     const last = this.lastRoute;
-    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey) return;
+    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined)) return;
     this.lastRoute = route;
     if (!this.disk.saveRoute) return;
     void this.decided
@@ -3974,12 +4526,13 @@ export class Engine {
         this.threads.dirty.clear();
         this.threads.dropped.clear();
         this.memberDirty = false;
+        this.otherCountsDirty = false;
         this.saveWhole = false;
         return;
       }
       // An outbox not read yet (its read at the start or by a takeover failed) is read now, before anything is written.
       await this.tryAdopt();
-      if (!this.saveWhole && !this.copy.unsaved && this.threads.dirty.size === 0 && this.threads.dropped.size === 0 && !this.memberDirty && this.retiredKinds.size === 0) return;
+      if (!this.saveWhole && !this.copy.unsaved && this.threads.dirty.size === 0 && this.threads.dropped.size === 0 && !this.memberDirty && !this.otherCountsDirty && this.retiredKinds.size === 0) return;
       const t0 = now();
       // A run about to be written over one on the device not read yet: the device's is read first, and joined to it.
       const unread = [...this.threads.dirty].filter((t) => t in this.savedTails);
@@ -4076,6 +4629,9 @@ export class Engine {
     if (this.wsJobsBounded || this.features) delta.wsJobsBounded = this.wsJobsBounded;
     if (this.wsSeedJobs !== undefined) delta.wsSeedJobs = this.wsSeedJobs;
     if (!this.unread.has("open")) delta.jobsKept = this.copy.kind("job").size;
+    // As the hub said them: what a waiting command moves is worked out again from the outbox.
+    if (this.otherCountsDirty || all) delta.otherItemCounts = this.hubOtherItemCounts;
+    this.otherCountsDirty = false;
     // A whole save writes the outbox too: after a database made afresh under the page (deleted, evicted), the commands
     // waiting are on the device again, so a relaunch still sends them. Only an outbox read whole is written over: one
     // never read (its read failed) may hold commands memory does not.
@@ -4100,6 +4656,7 @@ export class Engine {
     this.overlay.clear();
     this.taking.clear();
     this.copy.clear();
+    this.standOtherCounts(null);
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.held.clear();
     this.cancelCheckpoint();
@@ -4123,6 +4680,7 @@ export class Engine {
     this.heard.clear();
     this.forgetJobsAsked();
     this.unread.clear();
+    this.savedCore = false;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     // The tab that writes forgets what the device held; a tab that reads

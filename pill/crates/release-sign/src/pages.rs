@@ -1,7 +1,7 @@
 //! The pages. Each is whole without its script but for the buttons, which
 //! need a security key and so the script anyway.
 
-use pill_release::root::ReleaseKey;
+use pill_release::root::{ReleaseKey, Root};
 
 use crate::App;
 
@@ -64,6 +64,19 @@ fn step(id: &str, number: u8, name: &str, state: &str, actions: &str, body: &str
     )
 }
 
+/// How far a step is, while it runs: the script fills it (`track`). Only
+/// its phase is read out as it changes.
+fn progress(id: &str) -> String {
+    format!(
+        r#"<div class="body progress" id="{id}" hidden>
+<p class="phase"><b role="status" id="{id}-phase"></b><span class="amount"></span></p>
+<progress class="meter" max="100" aria-labelledby="{id}-phase"></progress>
+<p class="metrics"><span class="much"></span><span class="pace"></span><span class="chip stalled" hidden><span role="status"></span><span class="amount"></span></span></p>
+<p class="file"><code></code></p>
+</div>"#
+    )
+}
+
 fn fault() -> String {
     format!(r#"<p class="fault" id="fault" role="alert" hidden>{}<span></span></p>"#, icon("fault"))
 }
@@ -121,7 +134,19 @@ pub fn home(app: &App) -> String {
     page("Pill releases", "home", "", &body)
 }
 
-pub fn enroll(_app: &App) -> String {
+/// A key's name no key of `root` has: one that has is refused, and only after
+/// the YubiKey is touched.
+fn free_id(root: &Root) -> String {
+    let mut id = "yubikey-web-primary".to_owned();
+    let mut n = 1;
+    while root.keys.iter().any(|key| key.id == id) {
+        n += 1;
+        id = format!("yubikey-web-primary-{n}");
+    }
+    id
+}
+
+pub fn enroll(app: &App) -> String {
     let steps = [
         step(
             "new",
@@ -129,8 +154,14 @@ pub fn enroll(_app: &App) -> String {
             "Register",
             r#"<span class="chip" hidden></span>"#,
             "",
-            r#"<div class="body ask"><label for="id">Name</label>
-<div class="field"><input id="id" value="yubikey-web-primary" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"><button class="pri" id="register" disabled>Register</button></div></div>"#,
+            &format!(
+                r#"<div class="body ask"><label for="device">YubiKey name</label>
+<div class="field"><input id="device" placeholder="stick-2" pattern="\s*[A-Za-z0-9._\-]+\s*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="device-hint" required></div>
+<p id="device-hint">Same name for every key on this YubiKey</p>
+<label for="id">Key name</label>
+<div class="field"><input id="id" value="{}" pattern="\s*[A-Za-z0-9._\-]+\s*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required><button class="pri" id="register" disabled>Register</button></div></div>"#,
+                free_id(&app.config.root)
+            ),
         ),
         step("try", 2, "Test", "", r#"<button class="pri" id="test" disabled>Test YubiKey</button>"#, ""),
         step(
@@ -178,21 +209,21 @@ pub fn release(app: &App, version: &str) -> String {
         down = icon("down"),
     );
     let steps = [
-        step("check", 1, "Check", r#"<p id="step" role="status" hidden></p>"#, r#"<button class="pri" id="prepare">Check release</button>"#, &facts),
+        step("check", 1, "Check", r#"<span class="count" id="checking-count" hidden></span>"#, r#"<button class="pri" id="prepare">Check release</button>"#, &format!("{}\n{facts}", progress("checking"))),
         step("manifest", 2, "Manifest", signed, r#"<button class="pri" id="sign-manifest" disabled>Sign with YubiKey</button>"#, ""),
         step("whats-new", 3, "What's New", signed, r#"<button class="pri" id="sign-whats-new" disabled>Sign with YubiKey</button>"#, ""),
         step(
             "publish",
             4,
             "Publish",
-            "",
+            r#"<span class="count" id="publishing-count" hidden></span>"#,
             &format!(r#"<button id="dry" disabled>Dry run</button><button class="pri" id="go" disabled>Publish v{version}</button>"#),
-            r#"<pre class="body" id="plan" tabindex="0" hidden></pre>"#,
+            &format!("{}\n<pre class=\"body\" id=\"plan\" tabindex=\"0\" hidden></pre>", progress("publishing")),
         ),
     ]
     .concat();
     let body = format!(
-        r#"<div class="title"><h1>v{version}</h1><span class="chip" id="stage" role="status">Not checked</span></div>
+        r#"<div class="title"><h1>v{version}</h1><span class="chip" id="stage"><span role="status">Not checked</span><span class="amount"></span></span></div>
 <ol class="steps" role="list">
 {steps}
 </ol>
@@ -216,12 +247,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_key_is_offered_a_name_that_is_free() {
+        let mut root = pill_release::keys::pinned_root();
+        for _ in 0..3 {
+            let id = super::free_id(&root);
+            assert!(crate::enroll::valid_id(&id) && root.keys.iter().all(|key| key.id != id), "{id}");
+            let taken = pill_release::root::RootKey { id, ..root.keys[0].clone() };
+            root.keys.push(taken);
+        }
+        root.keys.clear();
+        assert_eq!(super::free_id(&root), "yubikey-web-primary");
+    }
+
+    #[test]
     fn the_pages_hold_no_script_or_style_of_their_own() {
         let source = include_str!("pages.rs");
         for inline in [concat!("<scr", "ipt>"), concat!("<sty", "le>"), concat!(" sty", "le="), concat!(" oncl", "ick=")] {
             assert!(!source.contains(inline), "{inline}");
         }
-        for never in [".innerHTML", "eval(", "insertAdjacentHTML", "document.write"] {
+        // Nor a style set by the script, which the page's policy refuses in an
+        // attribute.
+        for never in [".innerHTML", "eval(", "insertAdjacentHTML", "document.write", ".style", "\"style\"", "setProperty", "cssText"] {
             assert!(!super::JS.contains(never), "{never}");
         }
     }

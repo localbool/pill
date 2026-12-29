@@ -254,6 +254,9 @@ pub struct Config {
     /// How long after its first limit a turn is still run again; past this
     /// it fails with the error it last stopped at.
     pub retry_for_most_ms: u64,
+    /// How long a turn of Codex Security waits for its API provider to
+    /// answer before the hub posts its one notice of the wait.
+    pub provider_notice_after_ms: u64,
     /// What a thread is told when its turn is run again after a limit.
     pub retry_text: String,
     /// How often each harness's usage-limit watch looks whether the
@@ -303,7 +306,7 @@ pub struct Config {
     /// to the hub on `/e2e`, may say nothing before it is closed
     /// (`PILL_HUB_RELAY_UNAUTH_MS`): the WebSocket upgrade (on `/e2e`), the
     /// end-to-end handshake and the first `pair` or `hello`, together, by
-    /// one deadline from when its slot is taken. Left out: 15 seconds.
+    /// one deadline from when its slot is taken. Left out: 30 seconds.
     pub relay_unauth_ms: Option<u64>,
     /// How many screens may be proving themselves through the relay at
     /// once (`PILL_HUB_RELAY_UNAUTH_LIMIT`); more are turned away at once.
@@ -385,7 +388,9 @@ pub struct Config {
     /// no harness is given a row.
     pub harnesses: Option<HarnessDefaults>,
     /// Where the gateway takes model requests. Port 0 takes a free port
-    /// once, and keeps it for the hub's later starts.
+    /// once, and keeps it for the hub's later starts, until it is found
+    /// taken by another program, as the hub starts or before it starts the
+    /// gateway again, and a new one is taken.
     pub models_listen: String,
     /// More of the gateway's own settings, as a JSON object in a file: its
     /// waits, its picker's set times.
@@ -730,6 +735,7 @@ impl Config {
             retry_least_ms: 1_000,
             retry_tries_most: 40,
             retry_for_most_ms: 6 * 3_600_000,
+            provider_notice_after_ms: 180_000,
             limit_watch_ms: 30_000,
             limit_drain_step_ms: 1_500,
             limit_drain_jitter_ms: 750,
@@ -746,7 +752,9 @@ impl Config {
             relay_unauth_ms: None,
             relay_unauth_limit: None,
             nodes_url: None,
-            install: "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash".into(),
+            // `--cli-only`: the bare line asks at a terminal what to
+            // install, and the command pasted after it would be its answer.
+            install: "curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --cli-only".into(),
             idle_ms: None,
             helper_wait_ms: None,
             tool_wait_ms: None,
@@ -1791,6 +1799,8 @@ mod tests {
     /// https only, pipes into `bash` (install.sh is a bash script), and every
     /// flag it passes after `-s --` is one the repo's own install.sh takes,
     /// checked by running that script with them and `--help` (no network).
+    /// It says what to install, so install.sh never asks: the app gives it
+    /// with the join (or move-in) command on the next line, pasted together.
     #[test]
     fn the_default_install_line_runs_the_real_install_script_as_written() {
         let install = Config::at("/nowhere").install;
@@ -1809,6 +1819,7 @@ mod tests {
                 Vec::new()
             }
         };
+        assert!(flags.contains(&"--cli-only"), "{install} would ask at a terminal what to install");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh");
         let out = std::process::Command::new(words[0]).arg(&script).args(&flags).arg("--help").env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).output().unwrap();
         assert!(out.status.success(), "{install}: {}", String::from_utf8_lossy(&out.stderr));

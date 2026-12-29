@@ -8,7 +8,8 @@
    name takes part in baseline alignment, so the chip's baseline is the name's and it lines up with the words around it;
    the icon stays centred on the name. */
 .bd .akp{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;vertical-align:baseline;color:var(--u-text);font:var(--u-t-ui)}
-.bd .akp>.akp-i{flex:none;width:16px;height:16px;border-radius:4px;font-size:10px;line-height:16px}
+/* Named twice, to outweigh a letter's own 20px line (`.pd .pic.ltr`, board9a.css), which set it low in the 16px tile. */
+.bd .akp>.akp-i.akp-i{flex:none;width:16px;height:16px;border-radius:4px;font-size:10px;line-height:16px}
 .bd .akp>.akp-n{align-self:baseline;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---- Rows (N3): one grid a row, the same columns in every row of every group ----
@@ -356,10 +357,10 @@
 :root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar{outline:2px solid var(--u-text);outline-offset:-2px}
 
 /* ---- The open ask: header, stepper, where it comes from ---- */
-/* From its start: Back or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
+/* From its start: the trail or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
    desktop and an iPad on its side. The sessions' pill, the sync's words and the keys push themselves to its end. */
 .bd .akv-nav{gap:8px;justify-content:flex-start}
-/* Back gone beside the sidebar's own (#38479), the stepper or the queue's bar starts the row. A nav with nothing in it (one
+/* With no trail (a pop-out's first screen), the stepper or the queue's bar starts the row. A nav with nothing in it (one
    ask, no stepper, no sync words) takes no row above the ask. A sync slot, shown or not, keeps the row: its words are
    only picked into a drawn header (InitialSync.tsx). So does the offline bar's slot after it, which is put in the page's
    flow only under a drawn row. ask-view.css reads the same condition (`--akv-lead`). */
@@ -501,7 +502,7 @@
 /* A long action label (a choice read back, a verdict's own words) wraps inside its button and is read whole: never
    cut at either side, never past the bar. 22px corners stay a full pill at one line and hold a wrapped label's. */
 .bd .akb-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;margin:0}
-.bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;overflow-wrap:anywhere;overflow:visible}
+.bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;overflow:visible}
 .bd .akb-acts>.ask-err{flex-basis:100%;margin:0;text-align:center}
 /* Several questions' answers read back on one line of chips, whatever their number or length: the docked bar never grows
    over the questions it answers. A line that fits stands in the middle (auto margins, which are 0 once it overflows,
@@ -565,14 +566,15 @@
    The safe area under it is the open ask's alone (a thread's script card keeps its own foot, asks-fixes.css): one
    `--u-safe-b`, which is 0 while the keyboard is up (unified.css), so the bar then stands on the keys. */
 .bd .phn .akb{margin-inline:calc(-1 * var(--phx,16px));padding-inline:16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
-.bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}
+.bd .phn .akv .akb{position:static;margin-top:0;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}
 /* ...and on the pane's foot whatever the ask's length (owner's Film 2 capture, 17 Dec 2026): a short ask's bar stopped
    mid-screen over 171px of bare ground, a medium one 3px shy of the edge. The pane takes the phone frame's whole height
    (the frame is a flex column there, and a pane only as tall as its words stopped short of the foot); the open ask
    fills the pane, a flex column (the pane's 16px gap and the ask's 24px kept), and a spacer before the bar takes what
    room is left, so the bar meets the pane's foot and its safe area. A tall ask leaves the spacer nothing and ends in
    its bar, as before, never covered by it. The spacer's negative margin gives back the gap it adds (`--_akv-gap`, the
-   ask's own gap, ask-view.css), so the bar keeps its 24px + 36px clear of the words above it.
+   ask's own gap, ask-view.css), so the bar keeps that 24px clear of the words above it, and none of
+   a docked bar's 36px: a long ask would only be longer by it.
    The same foot, three ways: the page's answer bar (`.akb`, a script approval's too), a secret part's own bar when it
    is the page's one bar and ends the ask (`.um-secret-stick`, deep in the ask's body: each box down to it grows, and the
    bar takes the room left with its top margin), and Notice Focus's foot (`.akn-foot`, sticky over a tall file, here a short one's).
@@ -613,12 +615,11 @@
 .bd .phn .akv .akb-acts>.lk{margin-block:-4px}
 .bd .phn .app ul.al.akrl>li.akr>.apr,.bd .app.phn ul.al.akrl>li.akr>.apr{min-width:44px;min-height:44px}
 /* A finger beyond the phone (no `.phn`: a primary coarse pointer, as on a tablet; a touch laptop's mouse keeps the
-   desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Back, stepper,
+   desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Close, stepper,
    Open thread, Copy ID and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
-   read-back chips. A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
-   own `min-width:0` (ask-view.css, loaded after this): a short name ("Ask") left it 42px wide. */
+   read-back chips. A phone's buttons keep their own 64px floor (board9c.css). */
 @media (any-hover:none),(pointer:coarse){
-  .bd .akv-nav>:is(.akv-bk.akv-bk,.akv-x),.bd .akv-acts>:is(.btn,.ib){min-width:44px;min-height:44px}
+  .bd .akv-nav>.akv-x,.bd .akv-acts>:is(.btn,.ib){min-width:44px;min-height:44px}
   .bd .akv-sp>.ib{min-width:44px;min-height:44px}
   .bd .akv-up>.btn{min-height:44px}
   .bd .akb-acts>:is(.btn,.lk){min-height:44px}

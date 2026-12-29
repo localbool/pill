@@ -18,6 +18,7 @@ import type { OnboardingStep } from "./data";
 import { WELCOME_SEEN, navIndex, navStepOf, resumeStep, shouldAutoOpenOnboarding } from "./state";
 import { progress, useSetup } from "./live";
 import { SetupContext } from "./context";
+import { GuidePick } from "./ApiSources";
 import { closeOnboarding, forgetVisit, isOnboardingOpen, markSeen, setGuideDecided } from "./host";
 import { Go, I, Lanes, Seg, narrow, openOnboarding, upTo } from "./parts";
 import { AssistantStep, BeatStep, ReadyStep, Welcome } from "./steps";
@@ -32,6 +33,8 @@ import { flowOn } from "./flow/on";
 import { ReviewFlow, flowRun } from "./flow/ReviewFlow";
 import { hasFeature } from "../features";
 import { REVIEW } from "../kit/pieces";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 import "./onboarding.css";
 import "./flow/flow.css";
 
@@ -99,8 +102,8 @@ function Guide(): JSX.Element {
   const s = useSetup();
   const at = () => {
     const sc = place().screen;
-    // The rebuilt guide's Permissions is no step of this one: its address is Devices here. Nor is its connect screen.
-    return sc.kind === "onboarding" ? { step: sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step === "join" ? "welcome" : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
+    // The rebuilt guide's Memory and Permissions are no steps of this one: their address is Devices here. Nor is its connect screen.
+    return sc.kind === "onboarding" ? { step: sc.step === "memory" || sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step === "join" ? "welcome" : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
   };
   const step = () => at().step;
   const cur = () => navStepOf(step(), s.done());
@@ -134,15 +137,15 @@ function Guide(): JSX.Element {
   });
   const title = () => {
     const st = step();
-    return st === "welcome" ? "Welcome to Pill" : st === "how" ? "How it works" : st === "agent" ? "Hand it to your agent" : (STEPS.find((x) => x.id === st)?.label ?? "Set up Pill");
+    return st === "welcome" ? t("onboarding.welcome") : st === "how" ? t("onboarding.step.how") : st === "agent" ? t("onboarding.agent.title") : (STEPS.find((x) => x.id === st)?.label ?? t("onboarding.setUp"));
   };
-  createEffect(title, (t) => {
-    document.title = `${t} - Set up Pill`;
+  createEffect(() => t("onboarding.title", { screen: title() }), (words) => {
+    document.title = words;
     return () => (document.title = "pill.dev");
   });
   const later = () => void closeOnboarding();
   const progressWords = () =>
-    step() === "welcome" ? "How it works" : step() === "how" ? `How it works, idea ${at().beat} of 5` : step() === "agent" ? "With your agent" : `${STEPS.find((x) => x.id === cur())?.label ?? ""}, step ${navIndex(cur()) + 1} of ${STEPS.length}`;
+    step() === "welcome" ? t("onboarding.step.how") : step() === "how" ? t("onboarding.ideaOf", { n: at().beat, of: 5 }) : step() === "agent" ? t("onboarding.withAgent") : t("onboarding.stepOf", { step: STEPS.find((x) => x.id === cur())?.label ?? "", n: navIndex(cur()) + 1, of: STEPS.length });
   // The phone's Menu is a modal sheet: the keyboard goes into it, Tab stays in it, and Escape closes the sheet alone
   // (never the guide under it), the keyboard back on Menu. Caught on the window before the guide's own dialog hears it.
   let menuButton: HTMLButtonElement | undefined;
@@ -207,7 +210,7 @@ function Guide(): JSX.Element {
             </Show>
             {x.label}
             <Show when={done()}>
-              <span class="onb-vh">, done</span>
+              <span class="onb-vh">{t("onboarding.done")}</span>
             </Show>
           </Go>
         );
@@ -217,23 +220,24 @@ function Guide(): JSX.Element {
   const laneStates = () => STEPS.map((x, i) => (i === navIndex(cur()) ? "c" : s.done()[x.id] ? "d" : ""));
   return (
     <SetupContext value={s}>
+      <GuidePick s={s} />
       <div ref={(el: HTMLDivElement) => (frame = el)} class="onb-frame" style={{ display: "contents" }}>
         <header class="onb-bar">
-          <button type="button" class="onb-logo" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
+          <button type="button" class="onb-logo" data-tips="off" aria-label={t("onboarding.toStart")} onClick={() => openOnboarding("welcome")}>
             <span class="wmk" innerHTML={ONB_LOCKUP} />
           </button>
-          <nav class="onb-steps" aria-label="Setup steps">
+          <nav class="onb-steps" aria-label={t("onboarding.steps")}>
             <StepLinks />
           </nav>
           <div class="onb-bar-r">
-            <Seg label="Theme" value={shownTheme()} options={THEMES} onPick={(v) => setTheme(v as "dark" | "light" | "system")} />
+            <Seg label={t("onboarding.theme")} value={shownTheme()} options={THEMES} onPick={(v) => setTheme(v as "dark" | "light" | "system")} />
             <Show when={step() !== "ready"}>
               <button type="button" class="onb-lk onb-later" onClick={later}>
-                Later
+                {t("onboarding.later")}
               </button>
             </Show>
           </div>
-          <button ref={(el: HTMLButtonElement) => (menuButton = el)} type="button" class="onb-ib onb-menu-b" aria-label="Menu" aria-haspopup="dialog" aria-expanded={menu() ? "true" : "false"} onClick={() => setMenu(true)}>
+          <button ref={(el: HTMLButtonElement) => (menuButton = el)} type="button" class="onb-ib onb-menu-b" aria-label={t("onboarding.menu")} aria-haspopup="dialog" aria-expanded={menu() ? "true" : "false"} onClick={() => setMenu(true)}>
             <I i="i-more" />
           </button>
         </header>
@@ -242,14 +246,14 @@ function Guide(): JSX.Element {
             when={step() === "welcome" || step() === "how"}
             fallback={
               <>
-                <span>{step() === "agent" ? "With your agent" : (STEPS.find((x) => x.id === cur())?.label ?? "")}</span>
-                <Lanes states={laneStates()} label={`Step ${navIndex(cur()) + 1} of ${STEPS.length}`} />
+                <span>{step() === "agent" ? t("onboarding.withAgent") : (STEPS.find((x) => x.id === cur())?.label ?? "")}</span>
+                <Lanes states={laneStates()} label={t("onboarding.stepN", { n: navIndex(cur()) + 1, of: STEPS.length })} />
               </>
             }
           >
-            <span>How it works</span>
+            <span>{t("onboarding.step.how")}</span>
             <Show when={step() === "how"}>
-              <Lanes states={upTo(at().beat)} label={`Idea ${at().beat} of 5`} />
+              <Lanes states={upTo(at().beat)} label={t("onboarding.ideaN", { n: at().beat, of: 5 })} />
             </Show>
           </Show>
         </div>
@@ -288,19 +292,19 @@ function Guide(): JSX.Element {
           >
             <div ref={(el: HTMLDivElement) => (sheet = el)} class="onb-sheet-in" role="dialog" aria-modal="true" aria-labelledby="onb-sheet-t">
               <div class="onb-sheet-h">
-                <h2 id="onb-sheet-t">Set up Pill</h2>
-                <button type="button" class="onb-ib" aria-label="Close" title="Close" onClick={closeMenu}>
+                <h2 id="onb-sheet-t">{t("onboarding.setUp")}</h2>
+                <button type="button" class="onb-ib" aria-label={t("common.close")} title={t("common.close")} onClick={closeMenu}>
                   <I i="i-x" />
                 </button>
               </div>
               <StepLinks />
               <div class="row">
-                <span>Theme</span>
-                <Seg label="Theme" value={shownTheme()} options={THEMES} onPick={(v) => setTheme(v as "dark" | "light" | "system")} />
+                <span>{t("onboarding.theme")}</span>
+                <Seg label={t("onboarding.theme")} value={shownTheme()} options={THEMES} onPick={(v) => setTheme(v as "dark" | "light" | "system")} />
               </div>
               <Show when={step() !== "ready"}>
                 <button type="button" class="onb-btn onb-later" onClick={later}>
-                  Finish later
+                  {t("onboarding.finishLater")}
                 </button>
               </Show>
             </div>

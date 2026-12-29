@@ -499,6 +499,7 @@ fn assistant_with_tara(w: &mut World) -> (ThreadId, ContactId) {
             name: Some("Tara".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),

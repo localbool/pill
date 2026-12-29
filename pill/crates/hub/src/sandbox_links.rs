@@ -858,6 +858,8 @@ pub struct SandboxLinks {
     /// and changed as the gateway says where it listens
     /// ([`SandboxLinks::set_tunnel`]).
     tunnel: Arc<std::sync::RwLock<Result<String, String>>>,
+    /// The hub's own gateway, where it keeps one. Set once as the hub starts.
+    kept_gateway: std::sync::OnceLock<std::sync::Weak<crate::gateway::Kept>>,
     /// Threads' sandboxes let go whose destroy failed: destroyed again by
     /// the reaper, never forgotten while billed.
     doomed: crate::sandboxes::Ledger,
@@ -1337,6 +1339,9 @@ const PROVIDER_PASSING: &[&str] = &[
     "answered 429",
     "too busy",
     "unavailable",
+    // An `exec` its plugin stopped past its time ([`crate::sandbox_bin`]).
+    "the command ran past",
+    "it exited 124",
 ];
 
 /// Whether a provider's call failed for now (slow, busy, or not reached),
@@ -1687,6 +1692,17 @@ fn bootstrap_said(code: Option<i32>, out: &str, err: &str, secret: &str) -> Stri
     }
 }
 
+/// [`bootstrap_said`], cut to be shown: a server that stopped as it started
+/// by what it said last, any other by what it said first, with its exit
+/// where it was cut off ([`crate::sandbox_git::with_cut_exit`]).
+fn bootstrap_failed(code: Option<i32>, out: &str, err: &str, secret: &str) -> String {
+    let said = bootstrap_said(code, out, err, secret);
+    if code == Some(3) && said.contains(SERVER_STOPPED) {
+        return last_chars(&said, 600);
+    }
+    crate::sandbox_git::with_cut_exit(said.chars().take(300).collect(), code, out)
+}
+
 /// Which sandboxes' links a reader of [`SandboxLinks::node_versions_for`]
 /// is told of. Each link names its thread, so only the workspace's member
 /// (and the hub's own status) sees every one.
@@ -1854,6 +1870,7 @@ impl SandboxLinks {
             warm,
             warm_swept: AtomicBool::new(false),
             tunnel: Arc::new(std::sync::RwLock::new(tunnel)),
+            kept_gateway: std::sync::OnceLock::new(),
             doomed: crate::sandboxes::Ledger::new(data.join("sandbox-threads-doomed.json")),
             creating,
             creates_looked: Default::default(),
@@ -1916,6 +1933,25 @@ impl SandboxLinks {
     /// its model requests too (`crate::agent_managed_nodes`).
     pub fn gateway_base(&self) -> Result<String, String> {
         self.tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Set once, as the hub starts: the gateway it keeps.
+    pub fn set_kept_gateway(&self, kept: &Arc<crate::gateway::Kept>) {
+        let _ = self.kept_gateway.set(Arc::downgrade(kept));
+    }
+
+    /// Whether the hub's own gateway is to be had on loopback
+    /// ([`crate::gateway::Kept::tunnel_expected`]): an error of
+    /// [`SandboxLinks::gateway_base`] is then only for now.
+    pub fn gateway_expected(&self) -> bool {
+        self.kept_gateway.get().and_then(std::sync::Weak::upgrade).is_some_and(|kept| kept.tunnel_expected())
+    }
+
+    /// Where on loopback the hub's own gateway takes requests, or is to
+    /// once it is up, as `127.0.0.1:<port>`
+    /// ([`crate::gateway::Kept::tunnel_address`]).
+    pub fn gateway_at(&self) -> Option<String> {
+        self.kept_gateway.get().and_then(std::sync::Weak::upgrade).and_then(|kept| kept.tunnel_address()).map(|at| at.to_string())
     }
 
     /// Where sandboxes' model requests go from now on, or why they cannot:
@@ -2133,7 +2169,7 @@ impl SandboxLinks {
     /// [`SandboxLinks::put_binding_for_tests`], its link up and welcomed, so
     /// the thread's turns are handed over it; whoever takes its frames is the
     /// test's to put on it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn put_live_for_tests(&self, b: &Binding) {
         self.store.put(b).unwrap();
         self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
@@ -5210,9 +5246,7 @@ impl SandboxLinks {
             }
             if code != Some(0) {
                 tried.sandbox_failed = crate::sandbox_bin::plugin_error(&out).is_none();
-                let said = bootstrap_said(code, &out, &err, secret);
-                // A server that stopped as it started: what it said last.
-                let said: String = if code == Some(3) && said.contains(SERVER_STOPPED) { last_chars(&said, 600) } else { said.chars().take(300).collect() };
+                let said = bootstrap_failed(code, &out, &err, secret);
                 return Err(format!("the sandbox server could not be started in {}'s sandbox: {said}", provider.name));
             }
             return Ok((release, deferred));
@@ -8018,10 +8052,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     fn program(path: &Path, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::sandbox_git::tests::exec_ready_script(path, text);
     }
 
     /// The bootstrap, run here with `path` its whole `PATH`: its exit code
@@ -8347,6 +8379,38 @@ pub(crate) mod tests {
         assert_eq!(bootstrap_said(Some(1), "", "plain", ""), "plain", "an empty secret hides nothing");
     }
 
+    /// A bootstrap its plugin stopped past its time, or a signal cut, reads
+    /// as one that may pass however much it said before that. A server that
+    /// itself stopped as it started never does, whatever ended it, nor does
+    /// a plugin's own refusal.
+    #[test]
+    fn a_bootstrap_cut_off_reads_as_one_that_may_pass_however_much_it_said() {
+        let passes = |said: &str| crate::runner::sandbox_says_transient(&said.to_lowercase());
+        let ran_past = "pill-sandbox-mock: the command ran past 57 s and was stopped";
+        let long = format!("{}\n{ran_past}", "s3cr3t-value starting ".repeat(40));
+        for (code, err, ends) in [
+            (Some(124), ran_past, "the command ran past 57 s and was stopped (it exited 124)"),
+            (Some(124), long.as_str(), " (it exited 124)"),
+            (Some(124), "", "it exited 124"),
+            (Some(137), "Killed", "Killed (it exited 137)"),
+            (Some(137), "", "it exited 137"),
+            (None, "starting", "starting (it was ended by a signal)"),
+        ] {
+            let said = bootstrap_failed(code, "", err, "s3cr3t-value");
+            assert!(said.ends_with(ends) && passes(&said), "{said}");
+            assert!(said.chars().count() < 340 && !said.contains("s3cr3t"), "{said}");
+            assert_eq!(said.matches("it exited").count() + said.matches("it was ended").count(), 1, "said once: {said}");
+        }
+        for (code, out, err) in [
+            (Some(3), "", format!("{SERVER_STOPPED} (exit 137)")),
+            (Some(1), "", "no space left on device ".repeat(40)),
+            (Some(124), r#"{"error":{"code":"unauthorized","message":"no such key"}}"#, String::new()),
+        ] {
+            let said = bootstrap_failed(code, out, &err, "s3cr3t-value");
+            assert!(!passes(&said) && !said.contains("it exited"), "{said}");
+        }
+    }
+
     /// An upgrade the hub's `pill-node` never got through to (its
     /// provider's plugin failed on the way) says the plugin's own words,
     /// redacted, and never that the sandbox's release is older nor how a
@@ -8374,10 +8438,14 @@ pub(crate) mod tests {
             "status: read tcp: ECONNRESET",
             "status: the API answered 503",
             "Mock Cloud's sandbox did not run within 300 s (last status error: status: connection refused)",
+            "part 2 of 26 could not be sent: pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)",
+            // Each of its two words alone.
+            "pill-sandbox-home: the command ran past 57 s and was stopped",
+            "it exited 124",
         ] {
             assert!(is_transient_provider_error(why), "{why}");
         }
-        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
+        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "unauthorized: the command ran past 57 s and was stopped (it exited 124)", "it exited 1", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
             assert!(!is_transient_provider_error(why), "{why}");
         }
         assert!(may_serve_meanwhile("pill-node 1.0.1-redpill.3 (engine x)") && may_serve_meanwhile("0.0.1"));
@@ -8857,7 +8925,8 @@ pub(crate) mod tests {
         /// none. A push's parts are noted in `parts` (each held while
         /// `parts-held` is there), and what it puts in place, the hub's, in
         /// `pushes`; `in-place` is the release already there, whatever still
-        /// runs. A server the bootstrap started is noted in `started`.
+        /// runs. A server the bootstrap started is noted in `started`; with
+        /// `bootstrap-late`, it is stopped past its time, that on its stderr.
         /// `glitches`:
         /// how many more `status` calls fail for now (`always`: each).
         /// `base`: the warm base it lists as ready; a sandbox made from it
@@ -8902,6 +8971,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs";
   *'WantedBy=multi-user.target'*) if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi; exit 0 ;;
   *'.pill-node.sent'*) echo "$id" >> "$here/pushes"; rm -f "$here/version" "$here/wire" "$here/no-bases" "$here/node-missing"; exit 0 ;;
   *'cat > "$d/sandbox-secret"'*)
+    if [ -f "$here/bootstrap-late" ]; then cat "$here/bootstrap-late" >&2; exit 124; fi
     if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi
     if [ -f "$here/in-place" ] && [ "$7" = "$(cat "$here/in-place")" ]; then rm -f "$here/version"; fi
     if [ -f "$here/version" ] && [ -n "$7" ] && [ "$7" != "$(cat "$here/version")" ]; then echo "this sandbox's pill-node is \"pill-node $(cat "$here/version")\", not release $7" >&2; exit 2; fi
@@ -8974,6 +9044,7 @@ esac
                             update: None,
                             tool_catalogs: Vec::new(),
                             threads_dir: None,
+                            home: None,
                             wire: std::fs::read_to_string(here.join("wire")).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(WIRE_VERSION),
                             min_version: None,
                             max_version: None,
@@ -9063,6 +9134,7 @@ esac
                 exit_code: exited.then_some(0),
                 created_at: 1,
                 host_replies: true,
+                clipboard_read: false,
             }
         }
 
@@ -9157,9 +9229,7 @@ esac
                 let here = dir.join("plugin");
                 std::fs::create_dir_all(&here).unwrap();
                 let program = here.join("pill-sandbox-mock");
-                std::fs::write(&program, PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, PLUGIN);
                 let welcomed = sandboxd(&here).await;
                 let data = dir.join("hub");
                 std::fs::create_dir_all(&data).unwrap();
@@ -9452,9 +9522,7 @@ esac
                 std::fs::write(at.join("base"), PLUGIN).unwrap();
                 std::fs::copy(self.here.join("port"), at.join("port")).unwrap();
                 let program = at.join("pill-sandbox-listing");
-                std::fs::write(&program, LISTING_PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, LISTING_PLUGIN);
                 let provider = self.listing_at(name, &program).await;
                 Listing { provider, at }
             }
@@ -9633,7 +9701,7 @@ esac
             crate::sandboxes::Ledger::new(w.hub.config.data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: first.provider.id.to_string(), sandbox: "sb-job".into(), job: job.into(), doomed: false, kept: false });
 
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.past_settling();
             w.links().reconcile_creates().await;
@@ -9748,7 +9816,7 @@ esac
 
             first.unset("list-fails");
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.links().reconcile_creates().await;
             assert_eq!((first.destroyed().len(), w.left_creating().len()), (0, 1), "it may be a job's: never given up on the first look since");
@@ -10187,6 +10255,8 @@ esac
             let held = w.rollout(&at[0]).await;
             let thread = w.thread("Build").await;
             let link = w.ready(&thread, &at).await.expect("served as it is");
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.serves(&thread), "0.0.1", "what it is, so it is upgraded later");
             assert!(w.links().older_live(&thread).is_some());
             assert_eq!(w.links().use_live(&thread, &at, &EnsureOpts::default()).as_ref(), Some(&link), "handed to the turn that waits, not asked for again");
@@ -10319,10 +10389,12 @@ esac
                 let mut w = World::start(&format!("must-replace-{name}")).await;
                 let at = [w.provider.clone()];
                 let (thread, link) = w.made("Ran before").await;
+                // Counted as the server reads it, just after the link is up.
+                until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
                 // Its sandbox lost once it ran: the next goes on with it.
                 let turns = [
-                    TurnMark::Started { harness: None, model: None, member: false, grant: None },
-                    TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false },
+                    TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None },
+                    TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None },
                 ];
                 for (seq, turn) in (1..).zip(turns) {
                     let piece = EntryFrame { thread: thread.clone(), seq, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(turn), ask: None, retract: false };
@@ -10510,6 +10582,22 @@ esac
             assert_eq!(w.links().binding(&alone).unwrap().sandbox_id, kept);
             assert_eq!(w.noted("created").len(), 3, "never made again");
             assert_eq!(w.links().start_of(&w.links().binding(&alone).unwrap()), Start::Running, "welcomed since");
+        }
+
+        /// A bootstrap its plugin stopped past its time says so to the turn
+        /// that waits on it, however much came before on its stderr: the turn
+        /// is tried again, and reached once the sandbox is quick enough.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_bootstrap_out_of_time_is_said_so_past_a_long_stderr() {
+            let mut w = World::start("bootstrap-late").await;
+            let at = [w.provider.clone()];
+            let thread = w.thread("Slow to start").await;
+            w.tell("bootstrap-late", &format!("{}\npill-sandbox-mock: the command ran past 57 s and was stopped\n", "still starting ".repeat(40)));
+            let why = w.ready(&thread, &at).await.unwrap_err();
+            assert!(why.contains("the sandbox server could not be started in ") && why.contains("(it exited 124)") && !why.contains("ran past"), "{why}");
+            assert!(crate::runner::sandbox_says_transient(&why.to_lowercase()), "{why}");
+            std::fs::remove_file(w.here.join("bootstrap-late")).unwrap();
+            w.ready(&thread, &at).await.expect("reached at the next try");
         }
 
         /// A warm base's staging sandbox is given its `pill-node` at once with
@@ -10894,7 +10982,7 @@ esac
             let mut w = World::start("recovering-away-woken").await;
             let (thread, link) = w.made("Build").await;
             assert_eq!(w.reaped().await, 1);
-            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
             let piece = EntryFrame { thread: thread.clone(), seq: 1, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(begun), ask: None, retract: false };
             assert!(matches!(w.hub.transcripts.take_from(&link, &piece, true), crate::transcripts::Taken::Next));
             w.hub.transcripts.write(&link, piece).await;
@@ -11003,6 +11091,8 @@ esac
         async fn a_transfer_never_makes_a_sandbox_gone_at_its_provider_again() {
             let mut w = World::start("gone").await;
             let (thread, _) = w.made("Build").await;
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.reaped().await, 1);
             std::fs::write(w.here.join("expire"), "").unwrap();
             let why = w.links().ensure_connected_for_thread(&thread, None).await.unwrap_err();
@@ -12079,6 +12169,8 @@ esac
                 new: "a".repeat(40),
                 at: 1_000,
                 any_branch: Some(false),
+                pusher_seen: false,
+                item_seen: false,
             })
             .unwrap();
         noted.put_checkpoint(&checkpoint(&t, "sb-new", "", "gho_named", 10)).unwrap();

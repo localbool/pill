@@ -251,6 +251,15 @@ pub struct IntegrationPipFrameEvent {
     pub url: Option<String>,
 }
 
+impl IntegrationPipFrameEvent {
+    /// What the frame shows, in words, for a line its picture is held back
+    /// from. None for a session of no thread, whose frames go to no line.
+    pub fn held(&self) -> Option<crate::client::LiveScreenHeld> {
+        let held = crate::client::LiveScreenHeld::of(self.thread_id.clone()?, Some(self.session_id.clone()), self.seq, self.timestamp_ms);
+        Some(held.saying(None, self.last_action_label.as_deref(), self.url.as_deref()))
+    }
+}
+
 /// The answer to `Wanted::IntegrationSessionFrames`: a session's last
 /// frames, oldest first. Its `Debug` never prints the live view.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

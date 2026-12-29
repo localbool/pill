@@ -21,8 +21,9 @@
 //!   another member's ([`crate::clients::HARNESS_SIGN_IN_OWNER_ONLY`]).
 //! - **Never connected here.** A View's sign-in is connected by the member
 //!   alone, in the View: no tool takes a bundle or a secret's value.
-//! - **Walls.** The owner's assistant and Home's threads alone
-//!   (`tools::allowed`), never a contact's conversation, never a thread with
+//! - **Walls.** The owner's assistant, Home's threads and, lazily since
+//!   TP-4 (`hive_full_lazy`), a project's Hive (`tools::allowed`), never a
+//!   project's worker, never a contact's conversation, never a thread with
 //!   a side in a sealed compartment, and a change never from a thread that
 //!   only reads ([`caller`]); a harness's sign-in and updates, read or
 //!   changed, never from a thread in an Isolated VM, since each has a
@@ -91,7 +92,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: HARNESS_SIGN_IN.to_owned(),
-            description: "A harness's own account on the member's machines (Muse Code). `status` reads how it stands on each, never a waiting sign-in's code. `start`, `cancel` or `logout` on one `node` is asked of the member first, unless he asked for it this turn: then a start answers with its address and code, for the member alone, never a contact or a channel.".to_owned(),
+            description: "A harness's own account on the member's machines (Muse). `status` reads how it stands on each, never a waiting sign-in's code. `start`, `cancel` or `logout` on one `node` is asked of the member first, unless he asked for it this turn: then a start answers with its address and code, for the member alone, never a contact or a channel.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
@@ -653,15 +654,17 @@ mod tests {
         assert_ne!(once, crate::tools::command_id(&thread, "call-8", "harness.sign_in", None));
     }
 
-    /// Never a project's worker's, a reader's or its Hive's: the owner's
-    /// assistant's and Home's alone.
+    /// Never a project's worker's or a reader's: the owner's assistant's,
+    /// Home's and, lazily since TP-4 (`hive_full_lazy`), a project's Hive's
+    /// (in no core list).
     #[test]
-    fn a_worker_and_a_hive_are_never_offered_them() {
+    fn a_worker_is_never_offered_them_and_a_hive_finds_them() {
         use crate::tools::AssistantCaller;
         for name in TOOLS {
-            for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive] {
+            for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
                 assert!(!crate::tools::allowed(name, &caller), "{name}: {caller:?}");
             }
+            assert!(crate::tools::allowed(name, &AssistantCaller::Hive) && !crate::tools::listed(name, &AssistantCaller::Hive), "{name}");
             for caller in [AssistantCaller::Owner, AssistantCaller::Work] {
                 assert!(crate::tools::allowed(name, &caller), "{name}: {caller:?}");
             }

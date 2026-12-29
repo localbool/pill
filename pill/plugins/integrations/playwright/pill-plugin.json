@@ -33,6 +33,7 @@
       ["launch-server"],
       ["show-report"],
       ["show-trace"],
+      ["trace", "snapshot"],
       ["install-deps"],
       ["mcp"],
       ["run-test-mcp-server"],
@@ -47,7 +48,7 @@
     ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard"]
+    "capability_tiers": ["standard"]
   },
   "profiles": {
     "multi_profile": false,
@@ -67,7 +68,8 @@
     "safety_notes": [
       "Tests run the project's own code with the node's network access.",
       "Never pass test --ui, --ui-host or --ui-port (starts a UI server), or install --with-deps (runs the system package manager with sudo).",
-      "Servers (run-server, launch-server, show-report, show-trace, mcp, run-test-mcp-server, test-server), the cli passthrough and install-deps are blocked."
+      "Servers (run-server, launch-server, show-report, show-trace, trace snapshot, mcp, run-test-mcp-server, test-server), the cli passthrough and install-deps are blocked.",
+      "There is no Read-only level: even `test --list` runs the project's own config and test files."
     ]
   },
   "permissions": {

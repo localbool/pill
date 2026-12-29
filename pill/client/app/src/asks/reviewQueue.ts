@@ -12,7 +12,10 @@ import type { Row } from "@pill/sync";
 import { fromChannel, groupsOf, nextAfter, queueIds } from "./focusQueue";
 import { inboxScopeOf, isHomeScope, matchesInboxScope, type InboxScopeId } from "./inboxScope";
 import { onAskOpenedFromList, openAsk } from "./openAsk";
+import { collapseExpandedAsk } from "./askExpand";
 import { place } from "../route";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -78,6 +81,8 @@ export function startReviewQueue(project?: string | null, ids?: readonly string[
   const at = project !== undefined ? project : inboxScopeOf(place());
   const list = [...(ids ?? source?.(at) ?? [])].filter(Boolean);
   if (!list.length) return false;
+  // An ask expanded on its own is the queue's now, should it be the one it opens.
+  collapseExpandedAsk();
   setSession({ id: nextSessionId++, project: at, status: "active", answered: [], snoozed: [], dismissed: [], unlanded: [] });
   openAsk(list[0]!, { fromList: true, ...(isHomeScope(at) ? { project: null, home: true } : { project: at }) });
   return true;
@@ -265,7 +270,7 @@ export type ReviewQueueKeyInput = {
   alt?: boolean;
   shift?: boolean;
   defaultPrevented?: boolean;
-  /** Focus in a field: an input, a textarea, a select, anything contenteditable. */
+  /** Focus in a field: an input (never an ask's option, but for Answer in words), a textarea, a select, anything contenteditable. */
   editable?: boolean;
   /** Focus in a menu, a dialog, a listbox or a combobox. */
   popup?: boolean;
@@ -283,6 +288,8 @@ export type ReviewQueueKeyInput = {
   answerable: boolean;
   /** The ask has a thread to snooze. */
   snoozable: boolean;
+  /** One ask expanded (`askExpand.ts`), no queue around it: nothing to step to, so the arrows, J and K are not taken. */
+  single?: boolean;
 };
 
 export type ReviewQueueKey =
@@ -295,8 +302,12 @@ export type ReviewQueueKey =
 
 /** ARIA composite widgets and their parts: each has its own Enter and its own arrows (a grid's cells, a tree's rows). */
 export const RQ_COMPOSITES = '[role="grid"], [role="gridcell"], [role="treegrid"], [role="tree"], [role="treeitem"], [role="listbox"], [role="option"], [role="checkbox"], [role="switch"], [role="radio"], [role="spinbutton"], [role="toolbar"], [role="menubar"], [role="application"]';
-/** The controls Enter is never taken from: their own Enter presses them. Anything focusable by Tab counts as one. */
-export const RQ_CONTROLS = `button, a[href], summary, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], ${RQ_COMPOSITES}, [tabindex]:not([tabindex="-1"])`;
+/**
+ * The controls Enter is never taken from: their own Enter presses them. Anything focusable by Tab counts as one. Never an
+ * ask's option (`Options.tsx`): its radio or checkbox has no Enter or digit of its own, and clicked it keeps the focus
+ * (it covers the row), so the keys stay the ask's there. Any other radio or checkbox (a pinned file's) is its own.
+ */
+export const RQ_CONTROLS = `button, a[href], summary, input:not(.aop-o > input), textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], ${RQ_COMPOSITES}, [tabindex]:not([tabindex="-1"])`;
 /** Where the arrows are the browser's own, or a widget's. */
 export const RQ_ARROWS = `[role="radiogroup"], [role="slider"], [role="tablist"], input[type="radio"], input[type="range"], ${RQ_COMPOSITES}, [tabindex]:not([tabindex="-1"])`;
 /** An in-column pinned file (`AskPin`): every key pressed in it is the file's own, never the queue's. */
@@ -314,12 +325,12 @@ export function classifyReviewQueueKey(i: ReviewQueueKeyInput): ReviewQueueKey |
   const key = i.key;
   if (key === "Escape") return { do: "exit" };
   if (key === "ArrowLeft" || key === "ArrowRight") {
-    if (i.arrows || i.shift) return null;
+    if (i.single || i.arrows || i.shift) return null;
     const forward = key === "ArrowRight" ? 1 : -1;
     return { do: "step", by: (i.rtl ? -forward : forward) as 1 | -1 };
   }
   const k = key.length === 1 ? key.toLowerCase() : key;
-  if (k === "j" || k === "k") return { do: "step", by: k === "j" ? 1 : -1 };
+  if (k === "j" || k === "k") return i.single ? null : { do: "step", by: k === "j" ? 1 : -1 };
   if (i.repeat) return null;
   // Never on a control of its own (a tab, a composite widget, anything Tab reaches): its digits are its own. A question's
   // heading (`tabindex="-1"`) is no control, so 1 to 9 pick on the question it heads.
@@ -362,6 +373,11 @@ export function rqMatters(m: Pick<MutationRecord, "target">, root?: Node | null)
  */
 export const RQ_PRIMARY = ":is(.akb:not(.is-req), .akp-answers:not(.is-req)) .btn.pri";
 
+/** The options 1 to 9 pick from in a question's `set`, in order: those drawn and not held. */
+export function rqOptionInputs(set: ParentNode | null | undefined): HTMLInputElement[] {
+  return [...(set?.querySelectorAll<HTMLInputElement>("label.aop-o > input") ?? [])].filter((i) => !i.disabled && (i.closest("label")?.getClientRects().length ?? 0) > 0);
+}
+
 /** What changes?, open in `root` and in view (drawn, never under `inert`): Enter puts the caret in it, never a send. */
 export function openRequestField(root: ParentNode | null | undefined): HTMLTextAreaElement | null {
   return [...(root?.querySelectorAll<HTMLTextAreaElement>(".akp-req textarea, .akb.is-req textarea") ?? [])].find((el) => el.getClientRects().length > 0 && !el.closest("[inert]")) ?? null;
@@ -370,13 +386,18 @@ export function openRequestField(root: ParentNode | null | undefined): HTMLTextA
 /**
  * What the queue's Enter hint says on `root` (the ask as drawn), as the view's Enter decides it: nothing while What
  * changes? is open (Enter puts the caret there) or with no filled button Enter can press now (a held one, a file still
- * going up), Compare while a pinned file has changed, else Answer.
+ * going up), Compare while a pinned file has changed, a bundle's own words while it approves every change ("Approve all
+ * 14"), else Answer.
  */
-export function rqEnterHint(root: ParentNode): "Answer" | "Compare" | null {
+export function rqEnterHint(root: ParentNode): string | null {
   if (openRequestField(root)) return null;
   const pri = root.querySelector<HTMLButtonElement>(RQ_PRIMARY);
   if (!pri || pri.disabled) return null;
-  return /^Compare\b/.test((pri.textContent ?? "").trim()) ? "Compare" : "Answer";
+  const says = (pri.textContent ?? "").trim();
+  // The buttons' own words, in the language they are drawn in.
+  const n = /\d[\d,]*/.exec(says)?.[0];
+  if (says.startsWith(t("inbox.queue.compare"))) return t("inbox.queue.compare");
+  return n && says === t("inbox.queue.approveAll", { n }) ? says : t("inbox.answer");
 }
 
 // For the tests only.

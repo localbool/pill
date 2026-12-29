@@ -10,23 +10,30 @@ import { DAY_MS } from "@pill/sync";
 import type { UsageView } from "@pill/sync";
 import { List, Row } from "../kit";
 import { iso } from "../ui";
-import { count, money, stepDay } from "./price";
+import { count, money, stepDay, dateLocale } from "./price";
 import type { Stat } from "./price";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
+import { colon, factComma } from "../settings/commas";
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** A day's parts as the member's language writes them, from a date read in UTC. */
+const said = (d: Date, o: Intl.DateTimeFormatOptions): string => d.toLocaleDateString(dateLocale(), { ...o, timeZone: "UTC" }).replace("Sept", "Sep");
+const monthName = (m: number): string => said(new Date(Date.UTC(2026, m, 1)), { month: "short" });
+/** A weekday by its number, Sunday 0 (4 January 2026 was one). */
+const weekdayName = (d: number): string => said(new Date(Date.UTC(2026, 0, 4 + d)), { weekday: "short" });
 /** A local day number as the hub counts it, said: "Thu 10 Dec". */
 export function dayName(day: number): string {
   const d = new Date(day * DAY_MS);
-  return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+  return said(d, { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
 }
-const turns = (n: number) => (n ? `${count(n)} ${n === 1 ? "turn" : "turns"}` : "no turns");
-const TITLE = "API value by day, last 13 weeks";
+const turns = (n: number) => (n ? t(n === 1 ? "usage.usageRhythm.turns.one" : "usage.usageRhythm.turns.many", { n: count(n) }) : t("usage.usageRhythm.noTurns"));
+const TITLE = () => t("usage.usageRhythm.apiValueDayLast13");
 const TOP = 18;
-const ROWS: Array<[number, string]> = [
-  [0, "Mon"],
-  [2, "Wed"],
-  [4, "Fri"],
+/** The rows named at the side, Monday's the first: the row, and its weekday. */
+const ROWS: Array<[number, number]> = [
+  [0, 1],
+  [2, 3],
+  [4, 5],
 ];
 
 /**
@@ -61,9 +68,9 @@ export function rhythmFacts(view: UsageView, buckets: { usd: number[]; tokens: n
   const p = peak as [string, number] | null;
   const speed = view.totals.genMs > 0 ? view.totals.output / (view.totals.genMs / 1000) : 0;
   return [
-    { name: grain === "hour" ? "Peak hour" : "Peak day", value: p ? money(p[1]) : money(0), second: p ? p[0] : "no value yet" },
-    { name: "Streak", value: `${r.streak} ${r.streak === 1 ? "day" : "days"}`, second: `${busy} of ${of} ${unit} active` },
-    { name: "Output speed", value: speed > 0 ? `${count(Math.round(speed))} tokens a second` : "None yet", second: words },
+    { name: grain === "hour" ? t("usage.usageRhythm.peakHour") : t("usage.usageRhythm.peakDay"), value: p ? money(p[1]) : money(0), second: p ? p[0] : t("usage.usageRhythm.noValueYet") },
+    { name: t("usage.usageRhythm.streak"), value: t(r.streak === 1 ? "usage.usageRhythm.days.one" : "usage.usageRhythm.days.many", { streak: r.streak }), second: t(unit === "hours" ? "usage.usageRhythm.hoursActive" : "usage.usageRhythm.daysActive", { busy, of }) },
+    { name: t("usage.usageRhythm.outputSpeed"), value: speed > 0 ? t("usage.usageRhythm.tokensSecond", { n: count(Math.round(speed)) }) : t("usage.usageRhythm.noneYet"), second: words },
   ];
 }
 
@@ -94,7 +101,7 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
     days().forEach((d, i) => {
       if (i % 7) return;
       const m = new Date(d.day * DAY_MS).getUTCMonth();
-      if (m !== month) out.push({ col: Math.floor(i / 7), name: MONTHS[m]! });
+      if (m !== month) out.push({ col: Math.floor(i / 7), name: monthName(m) });
       month = m;
     });
     // A month whose first week is too near the next one's name to be read (the range began at its end) goes unsaid.
@@ -103,7 +110,7 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
   const said = () => {
     const i = pick();
     const d = i === null ? null : days()[i];
-    return d ? `${dayName(d.day)}: ${money(d.usd)}, ${turns(d.n)}` : TITLE;
+    return d ? `${dayName(d.day)}${colon()}${money(d.usd)}${factComma()}${turns(d.n)}` : TITLE();
   };
   const at = (e: PointerEvent, el: Element) => {
     const b = el.getBoundingClientRect();
@@ -136,7 +143,7 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
           class="uu-rh-grid"
           tabindex="0"
           role="group"
-          aria-label={`${TITLE}. The arrow keys read each day.`}
+          aria-label={t("usage.usageRhythm.arrowKeysReadEachDay", { title: TITLE() })}
           ref={measure}
           onKeyDown={keys}
           onBlur={() => setPick(null)}
@@ -186,9 +193,9 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
             {said()}
           </p>
           <p class="uu-rh-scale" aria-hidden="true">
-            Less
+            {t("usage.usageRhythm.less")}
             <For each={[0, 1, 2, 3, 4]}>{(l) => <i data-l={l} />}</For>
-            More
+            {t("usage.usageRhythm.more")}
           </p>
         </div>
       </div>
@@ -208,7 +215,7 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
           </dl>
         }
       >
-        <List label="Rhythm">
+        <List label={t("usage.usage.rhythm")}>
           <For each={props.facts}>
             {(f) => (
               <li>
@@ -219,12 +226,12 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
         </List>
       </Show>
       <div class="u-sr">
-        <table aria-label={TITLE}>
+        <table aria-label={TITLE()}>
           <thead>
             <tr>
-              <th scope="col">Day</th>
-              <th scope="col">API value</th>
-              <th scope="col">Turns</th>
+              <th scope="col">{t("usage.usageRhythm.day")}</th>
+              <th scope="col">{t("usage.usage.apiValue")}</th>
+              <th scope="col">{t("usage.usageRhythm.turns2")}</th>
             </tr>
           </thead>
           <tbody>

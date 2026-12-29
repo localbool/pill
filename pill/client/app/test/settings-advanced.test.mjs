@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(HERE, "../src", path), "utf8"));
 const proto = (path) => readFileSync(resolve(HERE, "../../../crates/proto/src", path), "utf8");
 const [A, F] = await loadMany(["settings/advancedWords", "settings/findSettings"]);
 const C = await load("thread/promptCache", { "../kit/Toast": "const toast = () => 'said';", "../shell/sendSaid": "const sendSaid = (...a) => (globalThis.__sent = a);" });
@@ -172,7 +173,7 @@ test("a find opens its Advanced part and looks for its row only as the move is m
   const settings = source("settings/Settings.tsx");
   const find = settings.slice(settings.indexOf("const openFind ="), settings.indexOf("const search = ("));
   const taken = find.slice(find.indexOf("open(area, f.path, () => {"), find.indexOf("    });\n"));
-  for (const w of ["openAdvanced(f.adv ?? null);", "f.run?.();", "reveal(f.name, "]) {
+  for (const w of ["openAdvanced(f.adv ?? null);", "f.run?.();", "reveal(key, "]) {
     assert.ok(taken.includes(w), w);
     assert.equal(find.split(w).length, 2, `${w} once`);
   }

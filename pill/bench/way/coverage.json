@@ -818,7 +818,7 @@
     },
     "board_task_move": {
       "kind": "command",
-      "core": "worker",
+      "core": null,
       "flat": false,
       "scenarios": [
         "A1.board.eval-W17",
@@ -1500,6 +1500,12 @@
       "flat": false,
       "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
     },
+    "device_set_node": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
+    },
     "device_set_push_meta": {
       "kind": "command",
       "core": null,
@@ -2140,6 +2146,24 @@
         "A1.integration.profiles"
       ]
     },
+    "integration_remote_mcp_oauth_cancel": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
+    "integration_remote_mcp_oauth_poll": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
+    "integration_remote_mcp_oauth_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
     "integration_request_access": {
       "kind": "hub",
       "core": null,
@@ -2297,7 +2321,7 @@
     },
     "item_hold": {
       "kind": "command",
-      "core": null,
+      "core": "worker",
       "flat": false,
       "scenarios": [
         "A1.item.eval-H08",
@@ -2575,6 +2599,12 @@
         "A1.model.models",
         "A2.CH16.remaining-home"
       ]
+    },
+    "models_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Searches the hub's copy of models.dev's public catalog, fetched over the network at the first search; the isolated bench reaches no network, so a call there measures only that models.dev is out of reach."
     },
     "node_capacity": {
       "kind": "read",
@@ -3812,7 +3842,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, only where the page's HTTPS origin is one of the login's own and only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser on its node and approves no ask."
+      "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, or through computer use into an app or a system prompt there, only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser or desktop on its node and approves no ask."
     },
     "secret_store": {
       "kind": "command",
@@ -3898,7 +3928,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Offered only where the hub draws Views' badges (`sidebar_view_badges` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
+      "exempt": "Sets the badge on a View's sidebar row; no scenario has a View whose row says something yet: a probe for the bench's next version."
     },
     "sidebar_page_call": {
       "kind": "read",
@@ -4095,13 +4125,13 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+      "exempt": "Keeps or removes one of the composer's prompt snippets; no scenario asks a thread for one yet: a probe for the bench's next version."
     },
     "snippet_save": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+      "exempt": "Keeps or removes one of the composer's prompt snippets; no scenario asks a thread for one yet: a probe for the bench's next version."
     },
     "source_add": {
       "kind": "command",
@@ -4320,6 +4350,12 @@
         "A1.thread.queued-edit"
       ]
     },
+    "thread_queued_clear": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Cancels several queued messages at once, by id or by when they were queued; the frozen v1.1 scenarios cover the same queue through `thread_queued_cancel`."
+    },
     "thread_queued_edit": {
       "kind": "command",
       "core": null,
@@ -4327,6 +4363,12 @@
       "scenarios": [
         "A1.thread.queued-edit"
       ]
+    },
+    "thread_queued_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Pages through what waits in a thread's queue; the frozen v1.1 scenarios read a queue through `record_rows`, and a probe comes with the next scenario set."
     },
     "thread_queued_move": {
       "kind": "command",

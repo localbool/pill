@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use pill_proto::client::{
-    join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
+    join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DeliverablesChanged, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
-    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, WORKING_SET_FEATURE,
+    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, CUA_FRAME_DEFERRAL_FEATURE, FEED_VERSION, LiveScreenHeld, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, WORKING_SET_FEATURE,
 };
 use pill_proto::vault::{guarded_command, told_once_command, wipe_bytes, wipe_json, WipedIntake};
 use pill_proto::version::{intersect_features, negotiate, Range};
@@ -29,13 +29,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
-use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Released, ScreenPicture, ScreenWords, Slow};
 use crate::gate::{Gate, Metered};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
 };
 use crate::needs::{Needs, Read, Since};
+use crate::screens::KeptScreens;
 use crate::tails::{Keeping, Tails};
 use crate::warm::{choose, Opened, Times, Warmth};
 
@@ -55,6 +56,13 @@ pub struct Config {
     /// that keeps its own copy): fewer, larger frames, each well within
     /// what a client inflates (16 MiB).
     pub parts_chunk_bytes: usize,
+    /// For a client that says its line is on a slow link
+    /// ([`SLOW_LINK_TUNING_FEATURE`]): how long live changes are gathered
+    /// into one frame, the most JSON in one frame of its catch-up (never
+    /// more than any other client's), and how hard its frames are deflated.
+    pub slow_batch: Duration,
+    pub slow_chunk_bytes: usize,
+    pub slow_level: u32,
     /// A collection in which more rows than this changed or left since
     /// what a client has is sent whole instead of as changes. Each row
     /// counts once however often it changed: never how far the revision
@@ -82,16 +90,21 @@ pub struct Config {
     pub held_most: usize,
     /// A client whose socket takes nothing for this long is behind: what
     /// waits for it live is dropped. Longer than a phone's radio takes to
-    /// change its state, or an app to come back from under Notification
-    /// Center, so such a pause costs no catch-up.
+    /// change its state, an app to come back from under Notification
+    /// Center, or a satellite link to pick up again, so such a pause costs no
+    /// catch-up.
     pub stall: Duration,
     /// And after this much longer its connection is closed.
     pub dead: Duration,
-    /// How long a connection may take to say hello.
+    /// How long a connection may take to say hello: a few round trips of a
+    /// satellite link, some of them lost.
     pub hello_within: Duration,
     /// How often the feed asks a quiet client whether it is there, and how
     /// long it may say nothing at all.
     pub ping_every: Duration,
+    /// The least time between two words to the hub that a line's device is in
+    /// use ([`crate::needs::Devices::seen`]), however much the line says.
+    pub seen_every: Duration,
     pub silent_most: Duration,
     /// The largest message taken from a client once its token is a paired
     /// device's, and what it may inflate to.
@@ -161,6 +174,9 @@ impl Default for Config {
             packing: Packing::default(),
             chunk_bytes: 256 * 1024,
             parts_chunk_bytes: 768 * 1024,
+            slow_batch: Duration::from_millis(600),
+            slow_chunk_bytes: 128 * 1024,
+            slow_level: 6,
             whole_over: 20_000,
             markers_kept: 1_000_000,
             snapshot_bytes: 64 << 20,
@@ -168,10 +184,11 @@ impl Default for Config {
             queue_frames: 1_024,
             queue_bytes: 8 * 1024 * 1024,
             held_most: 4_096,
-            stall: Duration::from_secs(6),
+            stall: Duration::from_secs(12),
             dead: Duration::from_secs(60),
-            hello_within: Duration::from_secs(10),
+            hello_within: Duration::from_secs(20),
             ping_every: Duration::from_secs(20),
+            seen_every: Duration::from_secs(60),
             silent_most: Duration::from_secs(75),
             // A dictation carries up to 25 MiB of audio, base64.
             inbound_most: 36 << 20,
@@ -383,6 +400,23 @@ async fn lapse_answers(inner: Arc<Inner>, mut stopping: watch::Receiver<bool>) {
     }
 }
 
+/// How often live pictures kept past their time are looked for.
+const LAPSE_SCREENS_EVERY: Duration = Duration::from_secs(15);
+
+/// Lets go of each live picture kept past its time ([`KeptScreens::lapse`]),
+/// and of all of them as the feed stops.
+async fn lapse_screens(inner: Arc<Inner>, mut stopping: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(LAPSE_SCREENS_EVERY) => {
+                let wanted: Vec<ThreadId> = inner.screens.threads().into_iter().filter(|thread| inner.open_conns(thread).iter().any(|conn| conn.defers_screens())).collect();
+                inner.screens.lapse(&wanted, Instant::now());
+            }
+            _ = stopping.changed() => return inner.screens.clear(),
+        }
+    }
+}
+
 /// What a repeat of a command is told once its answer was wiped.
 const ANSWER_GONE: &str = "this was answered already, and its answer is no longer kept: see how the Vault stands now, and ask anew if it is still needed";
 
@@ -392,11 +426,16 @@ struct Inner {
     mirror: Mutex<Mirror>,
     /// The revision of the copy, for those who wait for it to move.
     mirror_rev: watch::Sender<Revision>,
-    conns: Mutex<HashMap<u64, Arc<Conn>>>,
+    /// The lines open now, and what a line saying hello must not miss.
+    conns: Mutex<Conns>,
     /// Collections sent whole, as their frames. Locked inside the copy's
     /// lock, never the other way round.
     snapshots: Mutex<Snapshots>,
     tails: Tails,
+    /// The newest live picture of each screen some line has held back, for a
+    /// line that opens its thread next. Only a line's own state is locked
+    /// inside it.
+    screens: KeptScreens,
     answers: Mutex<Answers>,
     opened: Mutex<Opened>,
     times: Mutex<Times>,
@@ -412,6 +451,216 @@ struct Inner {
     /// The `secrets.pill.link` form lines served now, at most
     /// [`SECRET_INTAKE_LINES`] at once.
     intake_lines: Arc<Semaphore>,
+}
+
+/// The lines open now, and the devices revoked while a line says hello.
+///
+/// Who a device is takes a read to tell ([`crate::needs::Devices::who`]),
+/// and its line is among the open ones only after it. A device revoked in
+/// between has no line here to cut, so the revoke is noted while any hello
+/// is under way, and each hello is held against what was noted since it
+/// began as its line is let in ([`Handshake::admit`]). All of it is under the
+/// one lock: a revoke either finds the line open or is found by it.
+///
+/// Reads as the map of open lines.
+#[derive(Default)]
+struct Conns {
+    active: HashMap<u64, Arc<Conn>>,
+    /// The hellos under way, each with `revoke_seq` as it began.
+    handshakes: HashMap<u64, u64>,
+    next_handshake: u64,
+    /// Counts the revokes noted.
+    revoke_seq: u64,
+    /// The devices revoked since the oldest hello under way began: which
+    /// revoke was the last, and its reason. Empty while there is none.
+    recent_revokes: HashMap<String, (u64, String)>,
+}
+
+impl std::ops::Deref for Conns {
+    type Target = HashMap<u64, Arc<Conn>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+
+impl Conns {
+    fn begin_handshake(&mut self) -> u64 {
+        self.next_handshake += 1;
+        self.handshakes.insert(self.next_handshake, self.revoke_seq);
+        self.next_handshake
+    }
+
+    /// Notes a revoke for the hellos under way, if there are any.
+    fn note_revoke(&mut self, device: &str, reason: &str) {
+        if self.handshakes.is_empty() {
+            return;
+        }
+        self.revoke_seq += 1;
+        self.recent_revokes.insert(device.to_owned(), (self.revoke_seq, reason.to_owned()));
+    }
+
+    /// The hello `id` is over: why `device` was revoked since it began, if
+    /// it was. What no hello still under way could need is let go.
+    fn end_handshake(&mut self, id: u64, device: Option<&str>) -> Option<String> {
+        let began = self.handshakes.remove(&id)?;
+        let revoked = device.and_then(|device| self.recent_revokes.get(device)).filter(|(seq, _)| *seq > began).map(|(_, reason)| reason.clone());
+        match self.handshakes.values().min().copied() {
+            Some(oldest) => self.recent_revokes.retain(|_, (seq, _)| *seq > oldest),
+            None => self.recent_revokes.clear(),
+        }
+        revoked
+    }
+}
+
+/// A hello under way, from before its device is looked up until its line is
+/// let in or refused. Dropped, however that ends (its task aborted too), it
+/// is over.
+struct Handshake<'a> {
+    inner: &'a Arc<Inner>,
+    /// None once it is over.
+    id: Option<u64>,
+}
+
+impl<'a> Handshake<'a> {
+    fn begin(inner: &'a Arc<Inner>) -> Handshake<'a> {
+        let id = locked(&inner.conns).begin_handshake();
+        Handshake { inner, id: Some(id) }
+    }
+
+    /// Lets `conn` in among the open lines, or says why not: its device was
+    /// revoked since the hello began, or the feed is stopping. One not let in
+    /// is counted nowhere and was sent nothing.
+    fn admit(mut self, conn: &Arc<Conn>) -> Result<ConnGuard, (ByeWhy, String)> {
+        let inner = self.inner;
+        let mut conns = locked(&inner.conns);
+        if let Some(reason) = self.id.take().and_then(|id| conns.end_handshake(id, conn.device.as_deref())) {
+            return Err((ByeWhy::Token, reason));
+        }
+        if inner.stopped() {
+            drop(conns);
+            return Err(goodbye(inner));
+        }
+        conns.active.insert(conn.id, conn.clone());
+        Counts::add(&inner.counts.clients, 1);
+        Counts::add(&inner.counts.connected, 1);
+        // Made with the lock held, the last thing here: it takes that lock
+        // itself as it is dropped.
+        Ok(ConnGuard {
+            inner: inner.clone(),
+            conn: conn.clone(),
+            removed: false,
+            unfocused: false,
+            released: false,
+            line_closed: false,
+            disconnected: false,
+        })
+    }
+}
+
+impl Drop for Handshake<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            locked(&self.inner.conns).end_handshake(id, None);
+        }
+    }
+}
+
+/// An open line, from being let in until everything kept for it is let go:
+/// each step is taken once, by [`ConnGuard::finish`] as the line ends or,
+/// whichever of them are left, as this is dropped (the line's task aborted
+/// at any wait of it, or a panic in it).
+struct ConnGuard {
+    inner: Arc<Inner>,
+    conn: Arc<Conn>,
+    removed: bool,
+    unfocused: bool,
+    released: bool,
+    line_closed: bool,
+    disconnected: bool,
+}
+
+impl ConnGuard {
+    /// Off the open lines: nothing is broadcast to it any more.
+    fn remove(&mut self) {
+        if !std::mem::replace(&mut self.removed, true) {
+            locked(&self.inner.conns).active.remove(&self.conn.id);
+        }
+    }
+
+    /// A line that closes is no longer a device in use: tells the hub so,
+    /// if the line negotiated notifications and it was not told yet.
+    fn unfocus(&self) -> Option<crate::needs::Fut<'static, ()>> {
+        if self.unfocused || !self.conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) {
+            return None;
+        }
+        let (inner, conn) = (self.inner.clone(), self.conn.clone());
+        Some(Box::pin(async move {
+            let unfocus = crate::needs::DeviceNotice::Focus(pill_proto::notifications::Focus { focused: false, surface: None });
+            inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, unfocus).await;
+        }))
+    }
+
+    /// Lets go of the tails it holds, and ends its queue.
+    fn release(&mut self) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        let (inner, conn) = (&self.inner, &self.conn);
+        let held: Vec<ThreadId> = {
+            let mut state = conn.lock();
+            Counts::add(&inner.counts.lagged, state.lagged);
+            state.threads.drain().map(|(thread, _)| thread).collect()
+        };
+        for thread in held {
+            if let Some(tail) = inner.tails.get(&thread) {
+                tail.detach(conn);
+            }
+            inner.tails.release(&thread);
+        }
+        conn.close();
+    }
+
+    /// The rows are told the line closed, its tasks ended, and it is no
+    /// longer counted.
+    fn end(&mut self) {
+        if !std::mem::replace(&mut self.line_closed, true) {
+            self.inner.needs.rows.line_closed(self.conn.id);
+        }
+        if !std::mem::replace(&mut self.disconnected, true) {
+            self.inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
+            let_go_idle_snapshots(&self.inner);
+        }
+    }
+
+    /// The line has ended: every step, in order. Aborted at a wait, the step
+    /// waited on and those after it are the drop's. Borrowed, never taken: the
+    /// guard stays where the line's tasks are dropped before it.
+    async fn finish(&mut self, tasks: &mut JoinSet<()>) {
+        self.remove();
+        if let Some(unfocus) = self.unfocus() {
+            unfocus.await;
+        }
+        self.unfocused = true;
+        self.release();
+        tasks.shutdown().await;
+        // Every read of the line has ended: nothing kept for it alone is
+        // made again after this.
+        self.end();
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.remove();
+        // Best effort: with no runtime left, nobody is there to be told.
+        if let (Some(unfocus), Ok(runtime)) = (self.unfocus(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(unfocus);
+        }
+        self.unfocused = true;
+        self.release();
+        self.end();
+    }
 }
 
 /// How a frame for one line went ([`Feed::to_lines`]).
@@ -458,6 +707,7 @@ impl Feed {
     pub async fn start(config: Config, needs: Needs) -> Result<Feed, String> {
         let whole = needs.rows.whole(SyncCollection::ALL.to_vec()).await?;
         let mut mirror = Mirror::new(config.packing, config.markers_kept);
+        mirror.set_rev_gaps(needs.rows.rev_gaps().await?);
         mirror.load(whole.rows, whole.rev);
         let counts = Arc::new(Counts::default());
         let keeping = Keeping {
@@ -475,7 +725,8 @@ impl Feed {
             mirror: Mutex::new(mirror),
             snapshots: Mutex::new(Snapshots::new(config.snapshot_bytes)),
             mirror_rev: watch::channel(whole.rev).0,
-            conns: Mutex::new(HashMap::new()),
+            conns: Mutex::new(Conns::default()),
+            screens: KeptScreens::default(),
             answers: Mutex::new(Answers::default()),
             opened: Mutex::new(Opened::default()),
             times: Mutex::new(times),
@@ -493,6 +744,7 @@ impl Feed {
         tokio::spawn(board_frames(inner.clone()));
         tokio::spawn(send_health(inner.clone()));
         tokio::spawn(lapse_answers(inner.clone(), inner.stopping.subscribe()));
+        tokio::spawn(lapse_screens(inner.clone(), inner.stopping.subscribe()));
         Ok(Feed { inner })
     }
 
@@ -589,28 +841,123 @@ impl Feed {
         conns.iter().filter(|conn| conn.push_kept(bytes.clone())).count()
     }
 
-    /// One live picture of the desktop an open thread drives with computer
-    /// use, for the lines that have that thread on screen
-    /// ([`ClientFrame::Open`](pill_proto::client::ClientFrame::Open)) and
-    /// no other. Kept nowhere: a line that opens the thread later waits for
-    /// the next. A line with no room for it is passed over. Returns how
-    /// many lines it went to.
     /// Whether a client has `thread` open now: a computer-use node takes
     /// live frames only of threads someone watches.
     pub fn watching(&self, thread: &ThreadId) -> bool {
         self.inner.tails.get(thread).is_some_and(|tail| !tail.open_conns().is_empty())
     }
 
+    /// One live picture of the desktop an open thread drives with computer
+    /// use, for the lines that have that thread on screen
+    /// ([`ClientFrame::Open`](pill_proto::client::ClientFrame::Open)) and
+    /// no other. A line that opens the thread later waits for the next. A
+    /// line with no room for it is passed over. One on a slow link that
+    /// asked for it ([`CUA_FRAME_DEFERRAL_FEATURE`]) is told in words what
+    /// it shows, and the newest is held in memory until it asks for it, it
+    /// closes the thread or the hold ends ([`Feed::cua_ended`]); and a while
+    /// past the line itself, for the one its client dials next. It is kept
+    /// nowhere else. Returns how many lines the picture went to.
     pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
-        let Some(tail) = self.inner.tails.get(&frame.thread_id) else {
+        self.screen("", LiveScreenHeld::from(frame), frame.data_base64.len(), || FeedFrame::CuaPip(frame.clone()))
+    }
+
+    /// A thread drives a desktop with computer use no more: what was held
+    /// back of its picture goes, on every line, and a client told of it is
+    /// told it is no more.
+    pub fn cua_ended(&self, thread: &ThreadId) {
+        self.screen_ended(Some(thread), "");
+    }
+
+    /// An integration session ended, as [`Feed::cua_ended`].
+    pub fn integration_screen_ended(&self, session: &pill_proto::IntegrationSessionId) {
+        self.screen_ended(None, session.as_str());
+    }
+
+    fn screen_ended(&self, thread: Option<&ThreadId>, slot: &str) {
+        self.inner.screens.ended(thread, slot);
+        let conns: Vec<Arc<Conn>> = match thread {
+            Some(thread) => self.inner.open_conns(thread),
+            None => locked(&self.inner.conns).values().cloned().collect(),
+        };
+        for conn in conns {
+            for thread in conn.end_screen(thread, slot) {
+                let session = (!slot.is_empty()).then(|| slot.parse().ok()).flatten();
+                conn.push_screen_ended(&thread, slot, self.inner.frame(&FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread.clone(), session))));
+            }
+        }
+    }
+
+    /// A live picture of `slot` (empty for computer use, an integration
+    /// session's id) that shows what `words` say, to the lines that have
+    /// its thread open and may see it ([`owners_alone`]); or the words, to
+    /// one it is held back from.
+    fn screen(&self, slot: &str, words: LiveScreenHeld, size: usize, frame: impl FnOnce() -> FeedFrame) -> usize {
+        let thread = words.thread_id.clone();
+        let open = self.screen_conns(&thread, slot);
+        if open.is_empty() && !self.inner.screens.has(&thread, slot) {
+            return 0;
+        }
+        let picture = ScreenPicture { frame: Arc::new(frame()), size, seq: words.seq };
+        let words = Arc::new(ScreenWords { bytes: self.inner.frame(&FeedFrame::LiveScreenHeld(words.clone())), words });
+        let wanted = open.iter().any(|conn| conn.defers_screens());
+        self.inner.screens.put(&thread, slot, &words, &picture, wanted, Instant::now());
+        // Looked at again once it is kept: a line that opened the thread
+        // meanwhile is among these, or finds this one kept, not the last.
+        let conns = self.screen_conns(&thread, slot);
+        // Packed once, and only if a line takes it.
+        let mut packed: Option<Bytes> = None;
+        let mut went = 0;
+        for conn in &conns {
+            if conn.hold_screen(&thread, slot, &picture, &words) {
+                continue;
+            }
+            let bytes = packed.get_or_insert_with(|| self.inner.frame(&picture.frame)).clone();
+            if conn.push_screen(&thread, slot, &picture, &words, bytes) {
+                went += 1;
+            } else {
+                // Held back since it was looked at, if it is now.
+                conn.hold_screen(&thread, slot, &picture, &words);
+            }
+        }
+        went
+    }
+
+    /// The members whose lines have `thread` on screen now, each once.
+    pub fn viewers(&self, thread: &ThreadId) -> Vec<MemberId> {
+        let mut members: Vec<MemberId> = Vec::new();
+        for conn in self.inner.tails.get(thread).map(|tail| tail.open_conns()).unwrap_or_default() {
+            if !members.contains(&conn.member) {
+                members.push(conn.member.clone());
+            }
+        }
+        members
+    }
+
+    /// A frame of `thread`'s for the lines of `members` that have it on
+    /// screen and no other: kept nowhere, never dropped for want of room. A
+    /// line that opens the thread later is told through
+    /// [`crate::needs::Devices::opened`]. Returns how many lines it went to.
+    pub fn to_viewers(&self, thread: &ThreadId, members: &[MemberId], frame: &FeedFrame) -> usize {
+        let Some(tail) = self.inner.tails.get(thread) else {
             return 0;
         };
-        let conns = tail.open_conns();
+        let conns: Vec<Arc<Conn>> = tail.open_conns().into_iter().filter(|conn| members.contains(&conn.member)).collect();
         if conns.is_empty() {
             return 0;
         }
-        let bytes = self.inner.frame(&FeedFrame::CuaPip(frame.clone()));
-        conns.iter().filter(|conn| conn.push_pip(&frame.thread_id, bytes.clone())).count()
+        let bytes = self.inner.frame(frame);
+        conns.iter().filter(|conn| conn.push_open(thread, bytes.clone())).count()
+    }
+
+    /// The lines that have `thread` open and may be sent a live picture of
+    /// `slot`, or told of it.
+    fn screen_conns(&self, thread: &ThreadId, slot: &str) -> Vec<Arc<Conn>> {
+        let conns = self.inner.open_conns(thread);
+        if owners_alone(slot) {
+            self.owners_of(conns)
+        } else {
+            conns
+        }
     }
 
     /// Those of `conns` that are an owner's: a metered integration session
@@ -627,23 +974,15 @@ impl Feed {
 
     /// One live frame of a metered integration session (NI-P4), for the
     /// owner's lines that have its thread on screen and no other, as
-    /// [`Feed::cua_pip`]: kept nowhere, passed over by a line with no room.
+    /// [`Feed::cua_pip`]: passed over by a line with no room, and held back
+    /// from one that asked for that.
     /// A session of no thread goes to none. Returns how many lines it went
     /// to.
     pub fn integration_pip(&self, frame: &pill_proto::IntegrationPipFrameEvent) -> usize {
-        let Some(thread) = frame.thread_id.as_ref() else {
+        let Some(words) = frame.held() else {
             return 0;
         };
-        let Some(tail) = self.inner.tails.get(thread) else {
-            return 0;
-        };
-        let conns = self.owners_of(tail.open_conns());
-        if conns.is_empty() {
-            return 0;
-        }
-        let bytes = self.inner.frame(&FeedFrame::IntegrationPip(frame.clone()));
-        let slot = frame.session_id.as_str();
-        conns.iter().filter(|conn| conn.push_pip_slot(thread, slot, bytes.clone())).count()
+        self.screen(frame.session_id.as_str(), words, frame.data_base64.len(), || FeedFrame::IntegrationPip(frame.clone()))
     }
 
     /// A running cloud browser's whole live view, as it arrives or changes
@@ -742,14 +1081,16 @@ impl Feed {
     /// else waiting for it, and no command of it still waiting its turn is
     /// applied. The hub calls this when it revokes a device (or its
     /// member: once for each of the member's devices). Its next dial is
-    /// refused by [`Devices::who`](crate::needs::Devices::who) as before.
-    /// Returns how many lines were cut.
+    /// refused by [`Devices::who`](crate::needs::Devices::who) as before. A
+    /// line of it still saying hello is not among the open ones yet: it is
+    /// refused with the same `bye` instead of let in, and not counted here.
+    /// Returns how many open lines were cut.
     pub fn revoke(&self, device: &str, reason: &str) -> usize {
-        let conns: Vec<Arc<Conn>> = locked(&self.inner.conns)
-            .values()
-            .filter(|conn| conn.device.as_deref() == Some(device))
-            .cloned()
-            .collect();
+        let conns: Vec<Arc<Conn>> = {
+            let mut conns = locked(&self.inner.conns);
+            conns.note_revoke(device, reason);
+            conns.values().filter(|conn| conn.device.as_deref() == Some(device)).cloned().collect()
+        };
         for conn in &conns {
             conn.cut(reason);
         }
@@ -829,6 +1170,16 @@ impl Inner {
         encode(frame, self.config.packing)
     }
 
+    /// The lines that have `thread` on screen now.
+    fn open_conns(&self, thread: &ThreadId) -> Vec<Arc<Conn>> {
+        self.tails.get(thread).map(|tail| tail.open_conns()).unwrap_or_default()
+    }
+
+    /// How a line on a slow link is paced.
+    fn slow(&self) -> Slow {
+        Slow { every: self.config.slow_batch, packing: Packing { level: self.config.slow_level, ..self.config.packing } }
+    }
+
     fn limits(&self) -> Limits {
         Limits {
             frames: self.config.queue_frames.max(1),
@@ -852,14 +1203,21 @@ async fn pump(inner: Arc<Inner>) {
     let mut stopping = inner.stopping.subscribe();
     let every = inner.config.batch;
     let mut last = Instant::now().checked_sub(every).unwrap_or_else(Instant::now);
+    let mut unread = DeliverablesUnread::default();
     loop {
         let at = locked(&inner.mirror).rev;
         if *follow.borrow_and_update() <= at {
+            let due = unread.due();
             tokio::select! {
                 changed = follow.changed() => {
                     if changed.is_err() {
                         return;
                     }
+                }
+                // Nothing moved since: what was not told while the read
+                // failed is told now.
+                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => {
+                    tell_deliverables(&inner, at, &mut unread).await;
                 }
                 _ = stopping.changed() => return,
             }
@@ -904,6 +1262,9 @@ async fn pump(inner: Arc<Inner>) {
                     }
                     drop(mirror);
                     inner.mirror_rev.send_replace(whole.rev);
+                    // What changed is not known one by one any more.
+                    tell_deliverables_any(&inner);
+                    unread.told();
                 }
                 Err(why) => {
                     eprintln!("pill-sync: the record could not be read whole: {why}");
@@ -917,10 +1278,16 @@ async fn pump(inner: Arc<Inner>) {
         }
         if moved {
             tell_boards(&inner, at).await;
+            tell_deliverables(&inner, at, &mut unread).await;
         }
         last = Instant::now();
     }
 }
+
+// What `tell_boards` and `tell_deliverables` ask for (`board_touched`,
+// `board_schedules_touched`, `deliverables_touched`) is asked from the
+// copy's own revision before a batch, never from one a client kept: the copy
+// starts past every revision a rollback left dead, so theirs never is one.
 
 /// Tells each client watching a message board that it changed after `at`,
 /// which of its channels, and whether its schedules moved: the board's rows
@@ -975,6 +1342,141 @@ async fn tell_boards(inner: &Inner, at: Revision) {
     }
 }
 
+/// The most places (projects, and outside them) a client watching the whole
+/// workspace's deliverables is told of one by one; past it, one frame says
+/// that anything may have changed.
+pub const DELIVERABLES_PLACES_MOST: usize = 8;
+
+/// How long after clients are told that anything may have changed, as what
+/// did could not be read, they are told so again while it still cannot: each
+/// reads its whole list then. Twice as long each time, up to the most.
+const DELIVERABLES_UNREAD_FIRST: Duration = Duration::from_secs(2);
+const DELIVERABLES_UNREAD_MOST: Duration = Duration::from_secs(30);
+
+/// What the pump keeps while what changed among the deliverables cannot be
+/// read. The default: it can.
+#[derive(Debug, Default)]
+struct DeliverablesUnread {
+    /// How long the wait since clients were last told is, and when it ends.
+    /// None: no read failed since the last that did not.
+    wait: Option<(Duration, Instant)>,
+    /// The revision before the first change nobody was told of yet.
+    since: Option<Revision>,
+}
+
+impl DeliverablesUnread {
+    /// Where a read for what changed after `at` begins: at the first change
+    /// not told yet.
+    fn from(&self, at: Revision) -> Revision {
+        self.since.map_or(at, |since| since.min(at))
+    }
+
+    /// The read from `from` failed. Whether clients are told now that
+    /// anything may have changed: at the first failure, then as each wait
+    /// ends. Until then the changes are kept as not told.
+    fn failed(&mut self, from: Revision, now: Instant) -> bool {
+        let wait = match self.wait {
+            None => DELIVERABLES_UNREAD_FIRST,
+            Some((wait, until)) if now >= until => (wait * 2).min(DELIVERABLES_UNREAD_MOST),
+            Some(_) => {
+                self.since = Some(from);
+                return false;
+            }
+        };
+        self.wait = Some((wait, now + wait));
+        self.since = None;
+        true
+    }
+
+    /// Clients were told that anything may have changed.
+    fn told(&mut self) {
+        self.since = None;
+    }
+
+    /// When changes not told yet are to be, if there are any.
+    fn due(&self) -> Option<Instant> {
+        self.since.and(self.wait).map(|(_, until)| until)
+    }
+}
+
+/// Tells each client that has a list of deliverables on screen what changed
+/// in it after `at`: they are in no collection, so no batch carries them.
+/// Nothing is read when nobody watches one, and what one place changed is
+/// told to no client watching another.
+///
+/// When the read fails, each is told that anything may have changed, at once
+/// and then ever more rarely while it keeps failing ([`DeliverablesUnread`]).
+/// The next read that does not fail begins where the last telling left off.
+async fn tell_deliverables(inner: &Inner, at: Revision, unread: &mut DeliverablesUnread) {
+    let watching = watching_deliverables(inner);
+    if watching.is_empty() {
+        // Nobody is owed anything: a list opened later is read as it opens.
+        *unread = DeliverablesUnread::default();
+        return;
+    }
+    let from = unread.from(at);
+    let touched = match inner.needs.rows.deliverables_touched(from).await {
+        Ok(touched) => touched,
+        Err(why) => {
+            if unread.failed(from, Instant::now()) {
+                eprintln!("pill-sync: what changed among the deliverables could not be read: {why}");
+                tell_deliverables_any(inner);
+            }
+            return;
+        }
+    };
+    *unread = DeliverablesUnread::default();
+    if touched.is_empty() {
+        return;
+    }
+    let rev = locked(&inner.mirror).rev;
+    let any = |project: &Option<ProjectId>| any_deliverable(inner, rev, project);
+    let many = touched.len() > DELIVERABLES_PLACES_MOST;
+    let frames: Vec<(Option<ProjectId>, Bytes)> = touched
+        .into_iter()
+        .map(|place| {
+            let frame = if place.more {
+                any(&place.project)
+            } else {
+                inner.frame(&FeedFrame::Deliverables(DeliverablesChanged { rev, project: place.project.clone(), deliverables: place.deliverables, pages: place.pages }))
+            };
+            (place.project, frame)
+        })
+        .collect();
+    for (conn, sub) in &watching {
+        if sub.project.is_none() && many {
+            conn.push_deliverables(any(&None), || any(&None));
+            continue;
+        }
+        for (project, frame) in &frames {
+            if sub.project.is_none() || sub.project == *project {
+                conn.push_deliverables(frame.clone(), || any(&sub.project));
+            }
+        }
+    }
+}
+
+/// The clients that have a list of deliverables on screen, and of where.
+fn watching_deliverables(inner: &Inner) -> Vec<(Arc<Conn>, DeliverablesSub)> {
+    locked(&inner.conns).values().filter_map(|conn| locked(&conn.deliverables).clone().map(|sub| (conn.clone(), sub))).collect()
+}
+
+/// The frame that says anything there may have changed: it names nothing.
+fn any_deliverable(inner: &Inner, rev: Revision, project: &Option<ProjectId>) -> Bytes {
+    inner.frame(&FeedFrame::Deliverables(DeliverablesChanged { rev, project: project.clone(), deliverables: Vec::new(), pages: false }))
+}
+
+/// Tells each client that has a list of deliverables on screen that anything
+/// in it may have changed: something did, and what cannot be read.
+fn tell_deliverables_any(inner: &Inner) {
+    let watching = watching_deliverables(inner);
+    let rev = locked(&inner.mirror).rev;
+    for (conn, sub) in &watching {
+        let any = || any_deliverable(inner, rev, &sub.project);
+        conn.push_deliverables(any(), any);
+    }
+}
+
 /// The most messages one board frame carries; past it the client is told
 /// of a gap and reads it.
 pub const BOARD_FRAME_MOST: usize = 256;
@@ -984,8 +1486,23 @@ pub const BOARD_FRAME_MOST: usize = 256;
 /// not. With `after` alone: the messages after it. Either way past
 /// [`BOARD_FRAME_MOST`] it is a gap. With neither: from now on, from the
 /// board's head as it is now.
+///
+/// A `rev` of a record that is gone ([`rev_is_gone`]) says nothing of what
+/// the client holds: messages the record no longer has, and none of what
+/// their revisions were to say. It is told a gap from past the board's head,
+/// and reads its newest page afresh in place of what it holds: a gap of the
+/// board's own messages it may only fill, and keep the lost ones beside them.
 async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Option<u64>, rev: Option<Revision>, n: u64) {
+    let gone = match rev {
+        Some(rev) => rev_is_gone(inner, rev).await,
+        None => false,
+    };
     let read = match (rev, after) {
+        (Some(_), _) if gone => inner.needs.rows.board_after(project.clone(), i64::MAX as u64, 1).await.map(|mut read| {
+            read.msgs.clear();
+            read.more = true;
+            read
+        }),
         (Some(rev), _) => inner.needs.rows.board_changed(project.clone(), rev, BOARD_FRAME_MOST + 1).await,
         (None, Some(after)) => inner.needs.rows.board_after(project.clone(), after, BOARD_FRAME_MOST + 1).await,
         // Nothing past the head: the read gives the head and the revision
@@ -1007,10 +1524,14 @@ async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Opt
         let mut board = locked(&conn.board);
         let Some(sub) = board.as_mut().filter(|sub| sub.n == n) else { return };
         sub.rev = Some(read.rev);
-        if after.is_none() && rev.is_none() {
+        if gone || (after.is_none() && rev.is_none()) {
             sub.after = read.head;
         }
-        board_frame_for(inner, sub, &read)
+        let mut pushed = board_frame_for(inner, sub, &read);
+        if let Some(push) = &mut pushed.push {
+            push.afresh = gone;
+        }
+        pushed
     };
     push_board_changes(inner, conn, pushed);
 }
@@ -1020,14 +1541,31 @@ async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Opt
 struct BoardPush {
     bytes: Bytes,
     gap: BoardGap,
+    /// What the client holds is of a record that is gone: whatever this is
+    /// collapsed with, the client is to read the board afresh.
+    afresh: bool,
+}
+
+impl BoardPush {
+    /// Where the queue is told this starts. One to be read afresh is told as
+    /// from before every message, so that it is the oldest of any.
+    fn queued_from(&self) -> u64 {
+        if self.afresh { 0 } else { self.gap.from }
+    }
+
+    /// The one gap for this and the queued frames it is collapsed with, the
+    /// oldest of which starts at `oldest` ([`Self::queued_from`]).
+    fn collapsed(&self, oldest: u64) -> BoardGap {
+        let from = if oldest == 0 { self.gap.to + 1 } else { oldest.min(self.gap.from) };
+        BoardGap { from, ..self.gap.clone() }
+    }
 }
 
 /// Queues a board frame, within the client's bound: past it the board's
 /// queued frames are dropped for one gap that spans them.
 fn push_board(inner: &Inner, conn: &Conn, push: BoardPush) {
-    let BoardPush { bytes, gap } = push;
-    let collapsed = |from: u64| inner.frame(&FeedFrame::BoardGap(BoardGap { from: from.min(gap.from), ..gap.clone() }));
-    conn.push_board(bytes, gap.from, collapsed);
+    let collapsed = |oldest: u64| inner.frame(&FeedFrame::BoardGap(push.collapsed(oldest)));
+    conn.push_board(push.bytes.clone(), push.queued_from(), collapsed);
 }
 
 /// What one client is pushed of a board's changes: a frame of those in its
@@ -1072,7 +1610,7 @@ fn board_frame_for(inner: &Inner, sub: &mut BoardSub, read: &crate::needs::Board
         let gap = BoardGap { project: project.clone(), rev: read.rev, from: sub.after + 1, to: newest };
         sub.after = sub.after.max(newest);
         let bytes = inner.frame(&FeedFrame::BoardGap(gap.clone()));
-        return BoardChanges { push: Some(BoardPush { bytes, gap }), tasks: tasks_at(!matches!(sub.scope, BoardScope::All)) };
+        return BoardChanges { push: Some(BoardPush { bytes, gap, afresh: false }), tasks: tasks_at(!matches!(sub.scope, BoardScope::All)) };
     }
     let (inside, outside): (Vec<&BoardPost>, Vec<&BoardPost>) = read.msgs.iter().partition(|m| sub.scope.covers(&m.path));
     let tasks = tasks_at(outside.iter().any(|m| m.task.is_some() || matches!(m.kind, BoardPostKind::Notice)));
@@ -1086,7 +1624,7 @@ fn board_frame_for(inner: &Inner, sub: &mut BoardSub, read: &crate::needs::Board
     let (from, to) = (msgs.iter().map(|m| m.seq).min().unwrap_or(0), msgs.iter().map(|m| m.seq).max().unwrap_or(0));
     let gap = BoardGap { project: project.clone(), rev: read.rev, from: was + 1, to: sub.after };
     let bytes = inner.frame(&FeedFrame::BoardFrame(BoardFrame { project, rev: read.rev, from, to, msgs }));
-    BoardChanges { push: Some(BoardPush { bytes, gap }), tasks }
+    BoardChanges { push: Some(BoardPush { bytes, gap, afresh: false }), tasks }
 }
 
 /// Pushes each board on screen what changed on it, gathered for
@@ -1150,7 +1688,12 @@ async fn board_frames(inner: Arc<Inner>) {
 /// Waits until the feed's copy is at `rev` or later. False if it is not
 /// within `within`.
 async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
-    let mut at = inner.mirror_rev.subscribe();
+    reaches(inner.mirror_rev.subscribe(), rev, within).await
+}
+
+/// Waits until what `at` follows is at `rev` or later. False if it is not
+/// within `within`.
+async fn reaches(mut at: watch::Receiver<Revision>, rev: Revision, within: Duration) -> bool {
     let reached = async {
         loop {
             if *at.borrow_and_update() >= rev {
@@ -1162,6 +1705,24 @@ async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
         }
     };
     tokio::time::timeout(within, reached).await.unwrap_or(false)
+}
+
+/// How long a client ahead of the feed's copy, or of the record as it is
+/// followed, waits for it to get there: the copy may be a batch behind the
+/// record.
+const AHEAD_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether a revision a client kept is of a record that is gone: a rollback
+/// left it dead, or the record is not there. The record is asked, never the
+/// feed's copy alone: a client may have read the record itself a moment ago,
+/// and the copy may be any time behind it. So may the revision followed be,
+/// but by no more than a commit being told.
+async fn rev_is_gone(inner: &Inner, rev: Revision) -> bool {
+    let (invalid, dead) = {
+        let mirror = locked(&inner.mirror);
+        (mirror.rev_invalid(rev), mirror.rev_is_dead(rev))
+    };
+    invalid && (dead || !reaches(inner.needs.rows.follow(), rev, AHEAD_WAIT).await)
 }
 
 /// Changes as they are sent, in JSON.
@@ -1322,14 +1883,20 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         conn.push_kept(inner.frame(&FeedFrame::Behind(Behind { from })));
     }
 
-    let mut plan = locked(&inner.mirror).plan(&have);
+    let (mut plan, copy_rev) = {
+        let mirror = locked(&inner.mirror);
+        (mirror.plan(&have), mirror.rev)
+    };
     // A client ahead of the copy: the copy may be a batch behind the
     // record. If it stays behind, the client holds rows of a record that
-    // is gone, and takes everything afresh.
+    // is gone, and takes everything afresh; so does one at a revision a
+    // rollback left dead, which nothing is waited for.
     if plan.contains(&Tier::Ahead) {
         let most = have.core.max(have.open).max(have.threads);
-        copy_reaches(&inner, most, Duration::from_secs(1)).await;
-        plan = locked(&inner.mirror).plan(&have);
+        if most > copy_rev {
+            copy_reaches(&inner, most, AHEAD_WAIT).await;
+            plan = locked(&inner.mirror).plan(&have);
+        }
         for collection in SyncCollection::ALL {
             if plan[index(collection)] == Tier::Ahead {
                 have.set(collection, Revision::ZERO);
@@ -1384,7 +1951,12 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
     // naming it: core; what a first screen draws (the asks, and the threads
     // of the project on screen); the rest of the threads; the rest.
     let chunk = if parts.is_some() { config.parts_chunk_bytes } else { config.chunk_bytes }.max(1);
-    let (at, steps) = {
+    // On a slow link its frames are smaller and deflated harder.
+    let (chunk, packing) = match conn.slow_packing() {
+        Some(packing) => (chunk.min(config.slow_chunk_bytes.max(1)), packing),
+        None => (chunk, config.packing),
+    };
+    let (at, steps, mut other_items) = {
         let mirror = locked(&inner.mirror);
         let mut snapshots = locked(&inner.snapshots);
         let on_screen = parts.clone().flatten();
@@ -1456,7 +2028,7 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
             // What the member's own screens alone are given is in open: with
             // any, theirs are sent a snapshot no other member's is.
             let own = (collection == SyncCollection::Open && mirror.keeps_for(&conn.member)).then(|| conn.member.clone());
-            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, cut, member: own.clone() };
+            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, level: packing.level, cut, member: own.clone() };
             let keys = match (ws_cut, split) {
                 (Some(cut), true) => vec![key(Cut::WsFirst(cut.clone())), key(Cut::WsRest(cut.clone()))],
                 (Some(cut), false) => vec![key(Cut::WsAll(cut.clone()))],
@@ -1536,13 +2108,15 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         }
         drop(snapshots);
         conn.begin_catching(mirror.rev);
-        (mirror.rev, steps)
+        // How many items each project has in no outcome, of the same state of the copy: the batches held from here on
+        // say what changes after it.
+        let other_items = conn.lock().other_item_counts.then(|| mirror.other_item_counts());
+        (mirror.rev, steps, other_items)
     };
 
     // How many rows follow, said on the first frame of the catch-up and of
     // each part, so a screen can say how far along it is.
     let count = |lots: &[Lot]| lots.iter().map(Lot::count).sum::<usize>();
-    let packing = config.packing;
     let mut catch_up_total = Some(u32::try_from(steps.iter().map(|step| count(&step.parts)).sum::<usize>()).unwrap_or(u32::MAX));
     for step in steps {
         let mut part_total = Some(u32::try_from(count(&step.parts)).unwrap_or(u32::MAX));
@@ -1597,7 +2171,8 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
                 }
             }
         }
-        let caught_up = inner.frame(&FeedFrame::CaughtUp(CaughtUp { rev: at, part: step.part }));
+        // The counts go with the first alone, so a screen has them before any item.
+        let caught_up = inner.frame(&FeedFrame::CaughtUp(CaughtUp { rev: at, part: step.part, other_items: other_items.take() }));
         let queued = if step.part.is_none() { conn.push_caught_up(caught_up).await } else { conn.push_wait(caught_up).await };
         if !queued {
             return;
@@ -1786,7 +2361,7 @@ async fn write<S>(
                     Counts::add(&counts.piece_frames, 1);
                     Counts::add(&counts.piece_bytes, size);
                 }
-                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Pip { .. } | Kind::Last { .. } | Kind::Terminal => {
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Pip { .. } | Kind::ScreenHeld { .. } | Kind::Last { .. } | Kind::Terminal => {
                     Counts::add(&counts.other_frames, 1);
                     Counts::add(&counts.other_bytes, size);
                 }
@@ -1864,6 +2439,9 @@ struct Session {
     /// catch-up it is sent, the first and each after it fell behind, is
     /// cut to it.
     working_set: bool,
+    /// What a slow line gathers is seen to by a task of its own, started
+    /// the first time the line is said to be slow.
+    gathering: bool,
     chosen_at: Option<Instant>,
     /// The reads going at once ([`Config::reads_at_once`]).
     reads: Arc<Semaphore>,
@@ -2103,20 +2681,23 @@ where
         Ok(version) => version,
         Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &format!("no version of the frames in common: {why}")).await,
     };
+    // From before the device is looked up: revoked from here on, it is not
+    // let in, whatever the look-up says.
+    let handshake = Handshake::begin(&inner);
     let who = match inner.needs.devices.who(hello.token.clone()).await {
         Ok(Some(who)) => who,
-        Ok(None) => return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await,
+        Ok(None) => {
+            drop(handshake);
+            return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await;
+        }
         // The hub could not tell just now: that is no word on the token, so
         // the device is not told to drop it, only to dial again in a while.
         Err(why) => {
+            drop(handshake);
             eprintln!("pill-sync: a device could not be checked: {why}");
             return refuse(&inner, &mut socket, ByeWhy::Stopping, &format!("the hub could not check this device just now: {why}")).await;
         }
     };
-    if inner.stopped() {
-        let (why, reason) = goodbye(&inner);
-        return refuse(&inner, &mut socket, why, &reason).await;
-    }
     // Nor does it take a place among those not known yet.
     if !let_in(&mut held) {
         return;
@@ -2132,8 +2713,6 @@ where
         who.device.clone(),
         inner.limits(),
     ));
-    Counts::add(&inner.counts.clients, 1);
-    Counts::add(&inner.counts.connected, 1);
     let mut features = intersect_features(CLIENT_FEATURES, &hello.features);
     let working_set = features.iter().any(|feature| feature == WORKING_SET_FEATURE);
     // Both said so: a command may carry a file's bytes after its frame, as they are.
@@ -2147,6 +2726,7 @@ where
         }
     }
     *conn.features.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = features.clone();
+    conn.lock().other_item_counts = conn.has_feature(OTHER_ITEM_COUNTS_FEATURE);
     conn.push_kept(inner.frame(&FeedFrame::Welcome(Welcome {
         member: who.member.clone(),
         rev: locked(&inner.mirror).rev,
@@ -2160,17 +2740,39 @@ where
         hub_key: config.hub_key.clone(),
         hub_e2e_key: config.hub_e2e_key.clone(),
     })));
-    locked(&inner.conns).insert(conn.id, conn.clone());
+    // Followed from before it is let in, so a stop is either seen there or
+    // heard in the loop below.
+    let mut stopping = inner.stopping.subscribe();
+    let mut guard = match handshake.admit(&conn) {
+        Ok(guard) => guard,
+        Err((why, reason)) => {
+            // It took a line's number, which put off letting the snapshots
+            // go for a line that left before it.
+            let_go_idle_snapshots(&inner);
+            return refuse(&inner, &mut socket, why, &reason).await;
+        }
+    };
+    // After the guard, so dropped before it: this task aborted, the line's
+    // own are told to end before the rows hear the line closed.
+    let mut tasks: JoinSet<()> = JoinSet::new();
     let mut health = inner.health_out.subscribe();
-    if let Some(frame) = health.borrow_and_update().clone() {
-        conn.push_kept(frame);
+    if !conn.is_cut() {
+        if let Some(frame) = health.borrow_and_update().clone() {
+            conn.push_kept(frame);
+        }
+        inner.needs.devices.greet(&who.member, &mut |frame| {
+            conn.push_kept(inner.frame(frame));
+        });
     }
-    inner.needs.devices.greet(&who.member, &mut |frame| {
-        conn.push_kept(inner.frame(frame));
-    });
+    // Revoked since it was let in, with nothing written to it yet: it is
+    // refused as one never let in is, no more than a second spent on a client
+    // that reads nothing.
+    if let Some(reason) = conn.take_cut() {
+        let _ = tokio::time::timeout(BYE_WITHIN, refuse(&inner, &mut socket, ByeWhy::Token, &reason)).await;
+        return guard.finish(&mut tasks).await;
+    }
 
     let (sink, mut stream) = socket.split();
-    let mut tasks: JoinSet<()> = JoinSet::new();
     tasks.spawn(write(inner.clone(), conn.clone(), sink));
     let (ordered, waiting) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
     tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting));
@@ -2179,6 +2781,11 @@ where
     let commands = Lanes { ordered, held, setup: Arc::new(Semaphore::new(SETUP_AT_ONCE)), setup_queued: Arc::new(Semaphore::new(SETUP_QUEUED_MOST)) };
     let parts = hello.parts.then(|| hello.project.clone());
     let ws = working_set.then(|| hello.project.clone());
+    // Said before the catch-up is cut into frames, so it is cut for the link.
+    let slow = hello.low_bandwidth && conn.has_feature(SLOW_LINK_TUNING_FEATURE);
+    if slow {
+        conn.pace(Some(inner.slow()));
+    }
     start_catch_up(&inner, &conn, hello.have, false, parts, ws, &mut tasks);
 
     let mut session = Session {
@@ -2187,18 +2794,29 @@ where
         warm: Vec::new(),
         parts: hello.parts,
         working_set,
+        gathering: false,
         chosen_at: None,
         reads: Arc::new(Semaphore::new(config.reads_at_once.max(1))),
         queued: Arc::new(Semaphore::new(READS_QUEUED_MOST.max(config.reads_at_once.max(1)))),
     };
-    let mut stopping = inner.stopping.subscribe();
+    if slow {
+        pace(&inner, &conn, &mut session, &mut tasks, true);
+    }
     let mut tick = tokio::time::interval(config.warm_every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut heard = Instant::now();
     let mut asked = Instant::now();
+    // Its hello said it is in use: the next word of that is a while off.
+    let mut seen = Instant::now();
     let mut bye: Option<(ByeWhy, String)> = None;
 
     loop {
+        // Looked at ahead of whatever else is ready: nothing more is read
+        // from a device whose access was taken away.
+        if let Some(reason) = conn.take_cut() {
+            bye = Some((ByeWhy::Token, reason));
+            break;
+        }
         tokio::select! {
             message = stream.next() => {
                 heard = Instant::now();
@@ -2210,6 +2828,11 @@ where
                         }
                         match read {
                             Ok(frame) => {
+                                // Only a frame that reads says its device is in use.
+                                if let Some(device) = conn.device.as_deref().filter(|_| heard.duration_since(seen) >= config.seen_every) {
+                                    seen = heard;
+                                    inner.needs.devices.seen(device);
+                                }
                                 if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
                                     break;
                                 }
@@ -2293,31 +2916,14 @@ where
         let (code, words) = (close_code(why), close_words(&reason));
         let to = if why == ByeWhy::Updating { locked(&inner.updating).clone() } else { None };
         if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words) {
-            let _ = tokio::time::timeout(Duration::from_secs(1), conn.ended()).await;
+            let _ = tokio::time::timeout(BYE_WITHIN, conn.ended()).await;
         }
     }
-    locked(&inner.conns).remove(&conn.id);
-    // A line that closes is no longer a device in use.
-    if conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) {
-        let unfocus = crate::needs::DeviceNotice::Focus(pill_proto::notifications::Focus { focused: false, surface: None });
-        inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, unfocus).await;
-    }
-    Counts::add(&inner.counts.lagged, conn.lock().lagged);
-    let held: Vec<ThreadId> = conn.lock().threads.drain().map(|(thread, _)| thread).collect();
-    for thread in held {
-        if let Some(tail) = inner.tails.get(&thread) {
-            tail.detach(&conn);
-        }
-        inner.tails.release(&thread);
-    }
-    conn.close();
-    tasks.shutdown().await;
-    // Every read of the line has ended: nothing kept for it alone is made
-    // again after this.
-    inner.needs.rows.line_closed(conn.id);
-    inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
-    let_go_idle_snapshots(&inner);
+    guard.finish(&mut tasks).await;
 }
+
+/// How long a goodbye may take to leave for a client that reads nothing.
+const BYE_WITHIN: Duration = Duration::from_secs(1);
 
 /// Where no client is left, lets the snapshots go once none has come for
 /// [`Config::snapshots_idle`]: called as each leaves, its catch-up ended, so
@@ -2326,9 +2932,11 @@ fn let_go_idle_snapshots(inner: &Arc<Inner>) {
     if !locked(&inner.conns).is_empty() {
         return;
     }
+    // Called as a line's task is dropped too, maybe with the runtime.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
     let (idle, last) = (inner.config.snapshots_idle, inner.next_conn.load(Ordering::Relaxed));
     let inner = Arc::downgrade(inner);
-    tokio::spawn(async move {
+    runtime.spawn(async move {
         tokio::time::sleep(idle).await;
         let Some(inner) = inner.upgrade() else { return };
         // One that came since lets them go itself when it leaves.
@@ -2362,6 +2970,63 @@ fn answer_unread(inner: &Inner, conn: &Conn, unread: Unread) {
     conn.push_kept(inner.frame(&frame));
 }
 
+/// Whether a live picture of `slot`, and the words of what it shows, are for
+/// an owner's lines alone: an integration session's are ([`Feed::owners_of`]),
+/// a desktop's (the empty slot) go to every line that has its thread open.
+fn owners_alone(slot: &str) -> bool {
+    !slot.is_empty()
+}
+
+/// Holds back from a line the live pictures kept of a thread it has open
+/// ([`KeptScreens`]) that it may see ([`owners_alone`]), as from the lines
+/// that held them back before it. Returns those its client asks for, to be
+/// sent ([`send_released`]).
+fn resume_screens(inner: &Inner, conn: &Conn, thread: &ThreadId) -> Vec<Released> {
+    let owner = locked(&inner.mirror).owners.contains(&conn.member);
+    let mut released = Vec::new();
+    inner.screens.each(thread, |kept| {
+        if owners_alone(&kept.slot) && !owner {
+            return;
+        }
+        released.extend(conn.resume_screen(thread, &kept.slot, &kept.picture, &kept.words));
+    });
+    released.reverse();
+    released
+}
+
+/// Packs the live pictures a line is owed, the first of them first, off the
+/// async threads when large, and sends them.
+async fn send_released(inner: &Inner, conn: &Conn, released: Vec<Released>) {
+    for released in released {
+        // A frame is plain data: it always has a JSON form.
+        let json = serde_json::to_vec(&*released.picture.frame).unwrap_or_else(|_| b"{}".to_vec());
+        if let Some(bytes) = pack_frame(json, inner.config.packing).await {
+            conn.push_released(&released, bytes);
+        }
+    }
+}
+
+/// Paces a client's line for a slow link, or as any other again. What a
+/// slow line gathers is sent from a task of its own, so it goes on time
+/// whatever the client's line waits on.
+fn pace(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, tasks: &mut JoinSet<()>, slow: bool) {
+    if conn.pace(slow.then(|| inner.slow())) {
+        top_up(inner, conn, true);
+    }
+    if !slow || std::mem::replace(&mut session.gathering, true) {
+        return;
+    }
+    let (inner, conn) = (inner.clone(), conn.clone());
+    tasks.spawn(async move {
+        while !conn.is_closed() {
+            conn.gathered().await;
+            if conn.flush_gathered() {
+                top_up(&inner, &conn, true);
+            }
+        }
+    });
+}
+
 /// Acts on one frame from a client. False ends the connection.
 async fn handle(
     inner: &Arc<Inner>,
@@ -2388,6 +3053,24 @@ async fn handle(
         }
         ClientFrame::UnregisterPush => {
             inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, crate::needs::DeviceNotice::UnregisterPush).await;
+        }
+        // Only from a line that agreed it: never answered.
+        ClientFrame::Pace(_) if !conn.has_feature(SLOW_LINK_TUNING_FEATURE) => {}
+        ClientFrame::Pace(said) => {
+            // Live pictures are held back only on a slow line whose client
+            // asked for it: any other is sent them as ever.
+            let deferring = said.low_bandwidth && said.defer_live_screens && conn.has_feature(CUA_FRAME_DEFERRAL_FEATURE);
+            let begins = deferring && !conn.defers_screens();
+            conn.screens_received(said.live_screens_received);
+            let mut released = conn.set_screens(deferring, said.live_screen_threads);
+            pace(inner, conn, session, tasks, said.low_bandwidth);
+            // A page loaded again says it after the threads it opened.
+            if begins {
+                for thread in conn.open_threads() {
+                    released.extend(resume_screens(inner, conn, &thread));
+                }
+            }
+            send_released(inner, conn, released).await;
         }
         ClientFrame::Ping(ping) => {
             conn.push_kept(inner.frame(&FeedFrame::Pong(ping)));
@@ -2432,6 +3115,12 @@ async fn handle(
                     Ok(()) => {
                         if inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail)) {
                             tail.attach(&conn, open.have, opening);
+                            let released = resume_screens(&inner, &conn, &open.thread);
+                            send_released(&inner, &conn, released).await;
+                            // After its pieces, which name the turn it is of.
+                            for frame in inner.needs.devices.opened(conn.member.clone(), open.thread.clone()).await {
+                                conn.push_open(&open.thread, inner.frame(&frame));
+                            }
                         }
                     }
                     Err(reason) => {
@@ -2468,6 +3157,7 @@ async fn handle(
         ClientFrame::Close(close) => {
             let let_go = {
                 let mut state = conn.lock();
+                state.forget_screens(&close.thread);
                 match state.threads.get_mut(&close.thread) {
                     Some(cursor) => {
                         cursor.wanted = false;
@@ -2488,6 +3178,9 @@ async fn handle(
                 if let_go {
                     inner.tails.release(&close.thread);
                 }
+                if inner.open_conns(&close.thread).is_empty() {
+                    inner.screens.forget(&close.thread);
+                }
             }
         }
         ClientFrame::Page(page) => {
@@ -2496,7 +3189,7 @@ async fn handle(
             };
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                let bytes = read_page(&inner, page).await;
+                let bytes = read_page(&inner, page, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
             });
@@ -2507,7 +3200,7 @@ async fn handle(
             };
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                let bytes = read_detail(&inner, detail).await;
+                let bytes = read_detail(&inner, detail, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
             });
@@ -2524,13 +3217,16 @@ async fn handle(
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move { resume_board(&inner, &conn, project, watch.after, watch.rev, n).await });
         }
+        ClientFrame::Deliverables(watch) => {
+            *locked(&conn.deliverables) = watch.watch.then_some(DeliverablesSub { project: watch.project });
+        }
         ClientFrame::Get(get) => {
             // A live dashboard is sent ticks from the ask on; an ask without
             // `live` stops them.
             if let Wanted::UsageDashboard { live, .. } = &get.what {
                 conn.usage_live.store(*live, std::sync::atomic::Ordering::Relaxed);
             }
-            if from_copy(inner, conn, &get) {
+            if from_copy(inner, conn, &get, tasks) {
                 return true;
             }
             // A terminal's typing, resize and unsubscribe: answered here, in
@@ -2568,7 +3264,7 @@ async fn handle(
                     bytes: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE),
                     files: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE) && conn.has_feature(pill_proto::client::BINARY_FILES_FEATURE),
                 };
-                let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary).await;
+                let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
                 drop(queued);
@@ -2708,7 +3404,19 @@ fn choose_warm(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, now:
     }
 }
 
-async fn read_page(inner: &Inner, page: PageRequest) -> Bytes {
+/// An answer to a read, for a line that may be on a slow link (`slow`: how
+/// its frames are written). Deflated harder there, and off the async threads
+/// when large.
+async fn answer_packed(inner: &Inner, slow: Option<Packing>, frame: &FeedFrame) -> Bytes {
+    if let Some(packing) = slow {
+        if let Some(bytes) = pack_frame(serde_json::to_vec(frame).unwrap_or_else(|_| b"{}".to_vec()), packing).await {
+            return bytes;
+        }
+    }
+    encode(frame, inner.config.packing)
+}
+
+async fn read_page(inner: &Inner, page: PageRequest, slow: Option<Packing>) -> Bytes {
     let limit = (page.limit.unwrap_or(inner.config.screen_pieces as u32) as usize).clamp(1, inner.config.page_most.max(1));
     let read = if let Some(seq) = page.around {
         read_window(inner, &page.thread, seq, limit).await
@@ -2730,7 +3438,7 @@ async fn read_page(inner: &Inner, page: PageRequest) -> Bytes {
         }),
         Err(reason) => FeedFrame::Failed(Failed { req: page.req, thread: None, reason }),
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 /// The highest piece number a store can hold: numbers are kept as `i64`.
@@ -2862,19 +3570,19 @@ async fn read_window(inner: &Inner, thread: &ThreadId, seq: u64, limit: usize) -
     Ok(Paged { after, pieces, has_older, has_newer })
 }
 
-async fn read_detail(inner: &Inner, detail: DetailRequest) -> Bytes {
+async fn read_detail(inner: &Inner, detail: DetailRequest, slow: Option<Packing>) -> Bytes {
     let frame = match inner.needs.pieces.detail(detail.thread.clone(), detail.seq).await {
         Ok(found) => {
             FeedFrame::Detail(DetailReply { req: detail.req, thread: detail.thread, seq: detail.seq, detail: found })
         }
         Err(reason) => FeedFrame::Failed(Failed { req: detail.req, thread: None, reason }),
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 #[cfg(test)]
 async fn read_rows(inner: &Inner, line: u64, member: &MemberId, get: GetRequest) -> Bytes {
-    read_rows_on(inner, line, member, get, Binary::default()).await
+    read_rows_on(inner, line, member, get, Binary::default(), None).await
 }
 
 /// What a line takes as bytes after a frame ([`pill_proto::client::FLAG_BINARY`]):
@@ -2899,15 +3607,21 @@ impl Binary {
 /// (`binary`: it said [`pill_proto::client::BINARY_BYTES_FEATURE`]): a read
 /// in [`BINARY_READS`] whose answer offers its bytes ([`crate::raw::offer`])
 /// is sent with them after its frame ([`encode_binary`]), never as base64.
-async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary) -> Bytes {
+/// `slow`: how the line's frames are written, on a slow link; what goes
+/// plain (bytes already packed) goes plain there too.
+async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary, slow: Option<Packing>) -> Bytes {
     let frame = match get.what {
-        Wanted::ClosedItems { project, since } => match inner.needs.rows.closed_items(project, since).await {
-            Ok(whole) => {
-                let rows: Vec<AnyRow> = whole.rows;
-                FeedFrame::Got(Got { req: get.req, rev: whole.rev, rows })
+        Wanted::ClosedItems { project, since } => {
+            // From a revision of a record that is gone: every one of them.
+            let since = if rev_is_gone(inner, since).await { Revision::ZERO } else { since };
+            match inner.needs.rows.closed_items(project, since).await {
+                Ok(whole) => {
+                    let rows: Vec<AnyRow> = whole.rows;
+                    FeedFrame::Got(Got { req: get.req, rev: whole.rev, rows })
+                }
+                Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
             }
-            Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
-        },
+        }
         Wanted::Unknown => FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "this hub does not know what was asked for".into() }),
         Wanted::Settings => {
             let mut list = pill_proto::settings_json();
@@ -2935,7 +3649,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
             });
             match read {
                 // Packed off the copy's lock, and off the async threads when large.
-                Ok(json) => return pack_frame(json.into_bytes(), inner.config.packing).await.unwrap_or_else(|| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "the answer could not be packed".into() }), inner.config.packing)),
+                Ok(json) => return pack_frame(json.into_bytes(), slow.unwrap_or(inner.config.packing)).await.unwrap_or_else(|| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "the answer could not be packed".into() }), inner.config.packing)),
                 Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
             }
         }
@@ -2972,7 +3686,8 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
         | Wanted::TerminalInput { .. }
         | Wanted::TerminalResize { .. }
         | Wanted::TerminalClose { .. }
-        | Wanted::TerminalStatus { .. }) => {
+        | Wanted::TerminalStatus { .. }
+        | Wanted::TerminalClipboardRead { .. }) => {
             // A session's frames are base64 pictures already packed: written
             // plain, never deflated on the feed's async task (as a picture).
             let plain = matches!(&wanted, Wanted::Read { name, .. } if PLAIN_READS.contains(&name.as_str())) || matches!(&wanted, Wanted::IntegrationSessionFrames { .. });
@@ -2996,7 +3711,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
             Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
         },
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 /// A folder's page or a file's piece ([`Wanted::Folder`], [`Wanted::File`]),
@@ -3059,8 +3774,8 @@ fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after:
                 .map(|page| ("threads_page", page))
         }
         Wanted::NoticesPage { project, home_only, limit, .. } => mirror.notices_page(project.as_ref(), *home_only, after, *limit).map(|page| ("notices_page", page)),
-        Wanted::ItemsPage { project, home_only, outcome, limit, .. } => {
-            mirror.items_page(project.as_ref(), *home_only, outcome.as_ref(), after, *limit).map(|page| ("items_page", page))
+        Wanted::ItemsPage { project, home_only, outcome, no_outcome, limit, .. } => {
+            mirror.items_page(project.as_ref(), *home_only, outcome.as_ref(), *no_outcome, after, *limit).map(|page| ("items_page", page))
         }
         _ => Err("that is not read from the copy".into()),
     };
@@ -3070,6 +3785,15 @@ fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after:
 /// The most bytes of an answer read from the copy that are deflated while
 /// the copy is locked ([`from_copy`]); a larger one goes plain.
 const DEFLATE_LOCKED_MOST: usize = 64 * 1024;
+
+/// On a slow link an answer read from the copy is always deflated, and
+/// harder: past this many bytes, off the copy's lock ([`from_copy`]).
+const DEFLATE_HARD_LOCKED_MOST: usize = 8 * 1024;
+
+/// How many answers read from the copy one slow line has packed off its
+/// lock at once: past it one goes as on any other line, so a client that
+/// asks for many holds no more than its queue's bound and these.
+const PACKED_APART_MOST: u32 = 8;
 
 /// The most threads by id answered on the line itself ([`from_copy`]): a
 /// thread opened, a deep link. A larger batch (a client filling its rows
@@ -3085,8 +3809,9 @@ const THREADS_IN_ORDER_MOST: usize = 8;
 /// its turn off the line. The cursor is read before the lock; an answer
 /// over [`DEFLATE_LOCKED_MOST`] goes plain, never deflated under the lock;
 /// and a client whose queue is full is told so rather than queued past
-/// its bound.
-fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
+/// its bound. On a slow link a large answer is worth deflating: it is packed
+/// off the lock, and the batches after it wait for it ([`Conn::hold_rows`]).
+fn from_copy(inner: &Inner, conn: &Arc<Conn>, get: &GetRequest, tasks: &mut JoinSet<()>) -> bool {
     let failed = |reason: String| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason }), inner.config.packing);
     // A client with a working set asks for threads by id 200 at a time at
     // most; one without is answered as it always was, whatever it asks.
@@ -3112,14 +3837,44 @@ fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
             return true;
         }
     };
+    let slow = conn.slow_packing();
+    let full = failed("this connection's queue is full: read what waits, then ask again".into());
+    // The batches gathered are from before it, and go first: packed before
+    // the copy is locked, but for any that came just then.
+    let turn = conn.flush_first();
     let mirror = locked(&inner.mirror);
-    let bytes = match copy_json(&mirror, &conn.member, get.req, &get.what, after.as_ref()) {
-        Ok(json) if json.len() > DEFLATE_LOCKED_MOST => pack(json.as_bytes(), PLAIN),
-        Ok(json) => pack(json.as_bytes(), inner.config.packing),
-        Err(reason) => failed(reason),
+    let read = copy_json(&mirror, &conn.member, get.req, &get.what, after.as_ref());
+    conn.flush_rest(&turn, DEFLATE_HARD_LOCKED_MOST, DEFLATE_LOCKED_MOST);
+    let bytes = match (read, slow) {
+        (Ok(json), Some(packing)) if json.len() <= DEFLATE_HARD_LOCKED_MOST => pack(json.as_bytes(), packing),
+        (Ok(json), slow) => {
+            if let Some((packing, held)) = slow.and_then(|packing| Some((packing, conn.hold_rows(PACKED_APART_MOST)?))) {
+                drop(mirror);
+                // `held` keeps the batches back from here on.
+                drop(turn);
+                let unpacked = failed("the answer could not be packed".into());
+                let conn = conn.clone();
+                tasks.spawn(async move {
+                    match pack_frame(json.into_bytes(), packing).await {
+                        Some(bytes) => {
+                            if !conn.try_push_kept(bytes) {
+                                conn.push_kept(full);
+                            }
+                        }
+                        None => {
+                            conn.push_kept(unpacked);
+                        }
+                    }
+                    drop(held);
+                });
+                return true;
+            }
+            pack(json.as_bytes(), if json.len() > DEFLATE_LOCKED_MOST { PLAIN } else { inner.config.packing })
+        }
+        (Err(reason), _) => failed(reason),
     };
     if !conn.try_push_kept(bytes) {
-        conn.push_kept(failed("this connection's queue is full: read what waits, then ask again".into()));
+        conn.push_kept(full);
     }
     drop(mirror);
     true
@@ -3833,9 +4588,9 @@ mod picture_tests {
     }
 
     /// Rows with nothing in them but one picture.
-    struct OnePicture {
-        rev: watch::Sender<Revision>,
-        data: String,
+    pub(super) struct OnePicture {
+        pub(super) rev: watch::Sender<Revision>,
+        pub(super) data: String,
     }
 
     impl crate::needs::Rows for OnePicture {
@@ -3892,7 +4647,7 @@ mod picture_tests {
         }
     }
 
-    struct Nothing;
+    pub(super) struct Nothing;
     impl crate::needs::Pieces for Nothing {
         fn after(&self, _: ThreadId, _: u64, _: usize) -> crate::needs::Fut<'_, Result<Vec<pill_proto::wire::EntryFrame>, String>> {
             Box::pin(async { Ok(Vec::new()) })
@@ -4297,7 +5052,7 @@ mod picture_tests {
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let read = |req, name: &str| GetRequest { req, what: Wanted::Read { name: name.into(), args: serde_json::json!({}) } };
 
-        let binary = read_rows_on(&feed.inner, 0, &member, read(21, "attachment.file"), Binary::ALL).await;
+        let binary = read_rows_on(&feed.inner, 0, &member, read(21, "attachment.file"), Binary::ALL, None).await;
         assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
         let parts = split_binary(&binary).unwrap();
         assert_eq!(parts.raw, Some(data.as_bytes()));
@@ -4310,14 +5065,14 @@ mod picture_tests {
             other => panic!("not a read: {other:?}"),
         }
         // A line that did not say `binary_bytes` is answered in base64, plain, as before.
-        let plain = read_rows_on(&feed.inner, 0, &member, read(22, "attachment.file"), Binary::default()).await;
+        let plain = read_rows_on(&feed.inner, 0, &member, read(22, "attachment.file"), Binary::default(), None).await;
         assert_eq!(plain[1], 0);
         match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
             FeedFrame::ReadGot(got) => assert_eq!(got.answer["bytes_b64"].as_str(), Some(data.as_str())),
             other => panic!("not a read: {other:?}"),
         }
         // Only a kept file's piece goes so: a wiki picture's read stays as it was, even on such a line.
-        let wiki = read_rows_on(&feed.inner, 0, &member, read(23, "wiki.asset_read"), Binary::ALL).await;
+        let wiki = read_rows_on(&feed.inner, 0, &member, read(23, "wiki.asset_read"), Binary::ALL, None).await;
         assert_eq!(wiki[1], 0);
         feed.stop();
     }
@@ -4338,7 +5093,7 @@ mod picture_tests {
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let file = |req, path: &str| GetRequest { req, what: Wanted::File { node: None, place: None, project: None, path: path.into(), offset: 0, length: Some(522_240), thread: None } };
 
-        let binary = read_rows_on(&feed.inner, 0, &member, file(31, "~/movie.raw"), Binary::ALL).await;
+        let binary = read_rows_on(&feed.inner, 0, &member, file(31, "~/movie.raw"), Binary::ALL, None).await;
         assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
         let parts = split_binary(&binary).unwrap();
         assert_eq!(parts.raw, Some(data.as_bytes()));
@@ -4352,35 +5107,35 @@ mod picture_tests {
         }
         // A line that said `binary_bytes` alone (an app from before `binary_files`, which refuses a binary `files`
         // frame) gets the piece in base64, plain, never FLAG_BINARY; an `attachment.file` read still goes binary there.
-        let older = read_rows_on(&feed.inner, 0, &member, file(36, "~/movie.raw"), Binary { bytes: true, files: false }).await;
+        let older = read_rows_on(&feed.inner, 0, &member, file(36, "~/movie.raw"), Binary { bytes: true, files: false }, None).await;
         assert_eq!(older[1], 0, "plain, never binary nor deflated");
         match decode::<FeedFrame>(&older, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (36, Some(data.clone()))),
             other => panic!("not a piece: {other:?}"),
         }
-        let kept = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 37, what: Wanted::Read { name: "attachment.file".into(), args: serde_json::json!({}) } }, Binary { bytes: true, files: false }).await;
+        let kept = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 37, what: Wanted::Read { name: "attachment.file".into(), args: serde_json::json!({}) } }, Binary { bytes: true, files: false }, None).await;
         assert_eq!(kept[1], FLAG_BINARY, "a kept file's read answer is binary as before");
         // A line that did not say `binary_bytes` gets the piece in base64, plain, as before.
-        let plain = read_rows_on(&feed.inner, 0, &member, file(32, "~/movie.raw"), Binary::default()).await;
+        let plain = read_rows_on(&feed.inner, 0, &member, file(32, "~/movie.raw"), Binary::default(), None).await;
         assert_eq!(plain[1], 0, "plain, never binary nor deflated");
         match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (32, Some(data.clone()))),
             other => panic!("not a piece: {other:?}"),
         }
         // A piece that failed, a text piece and a folder's page stay as they were on such a line.
-        let gone = read_rows_on(&feed.inner, 0, &member, file(33, "~/movie.gone"), Binary::ALL).await;
+        let gone = read_rows_on(&feed.inner, 0, &member, file(33, "~/movie.gone"), Binary::ALL, None).await;
         assert_ne!(gone[1], FLAG_BINARY);
         match decode::<FeedFrame>(&gone, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.error).as_deref(), Some("no such file")),
             other => panic!("not a piece: {other:?}"),
         }
-        let text = read_rows_on(&feed.inner, 0, &member, file(34, "~/notes.txt"), Binary::ALL).await;
+        let text = read_rows_on(&feed.inner, 0, &member, file(34, "~/notes.txt"), Binary::ALL, None).await;
         assert_ne!(text[1], FLAG_BINARY);
         match decode::<FeedFrame>(&text, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.text), Some(data.clone())),
             other => panic!("not a piece: {other:?}"),
         }
-        let folder = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 35, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }, Binary::ALL).await;
+        let folder = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 35, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }, Binary::ALL, None).await;
         assert_ne!(folder[1], FLAG_BINARY);
         feed.stop();
     }
@@ -4472,5 +5227,167 @@ mod store_split_tests {
         let split = split_since(changes, &[SyncCollection::Open], &have);
         assert!(split[index(SyncCollection::Core)].is_empty() && split[index(SyncCollection::Threads)].is_empty());
         assert_eq!(split[index(SyncCollection::Open)].len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod deliverables_unread_tests {
+    use super::*;
+
+    const FIRST: Duration = DELIVERABLES_UNREAD_FIRST;
+
+    #[test]
+    fn told_at_the_first_failure_then_ever_more_rarely_up_to_the_most() {
+        let mut unread = DeliverablesUnread::default();
+        let mut now = Instant::now();
+        assert!(unread.failed(Revision(1), now), "the first at once");
+        let mut waits = Vec::new();
+        for n in 2..8 {
+            let (wait, until) = unread.wait.unwrap();
+            waits.push(wait.as_secs());
+            assert!(!unread.failed(Revision(n), until - Duration::from_millis(1)), "not before the wait ends");
+            now = until;
+            assert!(unread.failed(Revision(n), now), "as it ends");
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn what_was_not_told_is_kept_from_its_first_change_and_due_as_the_wait_ends() {
+        let mut unread = DeliverablesUnread::default();
+        let now = Instant::now();
+        assert!(unread.failed(Revision(4), now));
+        assert_eq!((unread.from(Revision(5)), unread.due()), (Revision(5), None), "told: nothing waits");
+        assert!(!unread.failed(unread.from(Revision(5)), now));
+        assert!(!unread.failed(unread.from(Revision(9)), now));
+        assert_eq!((unread.from(Revision(12)), unread.due()), (Revision(5), Some(now + FIRST)));
+        assert!(unread.failed(unread.from(Revision(12)), now + FIRST));
+        assert_eq!((unread.from(Revision(13)), unread.due()), (Revision(13), None));
+        // Told another way (the record read whole): nothing waits, the wait goes on.
+        assert!(!unread.failed(Revision(13), now + FIRST));
+        unread.told();
+        assert_eq!(unread.due(), None);
+        assert!(!unread.failed(Revision(14), now + FIRST));
+    }
+
+    #[test]
+    fn a_read_that_does_not_fail_starts_it_over() {
+        let mut unread = DeliverablesUnread::default();
+        let now = Instant::now();
+        assert!(unread.failed(Revision(1), now));
+        assert!(!unread.failed(Revision(2), now));
+        unread = DeliverablesUnread::default();
+        assert!(unread.failed(Revision(3), now), "at once again");
+        assert_eq!(unread.wait, Some((FIRST, now + FIRST)));
+    }
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::picture_tests::{Nothing, OnePicture};
+    use super::*;
+
+    #[test]
+    fn a_revoke_is_noted_only_for_the_hellos_under_way_and_let_go_with_them() {
+        let mut conns = Conns::default();
+        conns.note_revoke("dev_a", "early");
+        assert!(conns.recent_revokes.is_empty(), "no hello to note it for");
+
+        let first = conns.begin_handshake();
+        conns.note_revoke("dev_a", "one");
+        let second = conns.begin_handshake();
+        conns.note_revoke("dev_b", "two");
+        let third = conns.begin_handshake();
+        assert_eq!(conns.end_handshake(third, Some("dev_b")), None, "revoked before it began");
+        assert_eq!(conns.recent_revokes.len(), 2, "the first may still need both");
+        assert_eq!(conns.end_handshake(first, Some("dev_a")), Some("one".into()));
+        assert_eq!(conns.recent_revokes.keys().collect::<Vec<_>>(), ["dev_b"], "the second began after the other");
+        // The last word of several is the one told.
+        conns.note_revoke("dev_b", "three");
+        assert_eq!(conns.end_handshake(second, Some("dev_b")), Some("three".into()));
+        assert!(conns.handshakes.is_empty() && conns.recent_revokes.is_empty());
+        assert_eq!(conns.end_handshake(second, Some("dev_b")), None, "over once");
+    }
+
+    #[tokio::test]
+    async fn a_hello_whose_task_is_aborted_is_over_and_one_that_is_told_no_device_too() {
+        /// A look-up that never ends for one token; any other is nobody's.
+        struct Slow(tokio::sync::Notify);
+        impl crate::needs::Devices for Slow {
+            fn who(&self, token: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+                Box::pin(async move {
+                    if token == "slow" {
+                        self.0.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(None)
+                })
+            }
+        }
+        let (slow, nothing) = (Arc::new(Slow(tokio::sync::Notify::new())), Arc::new(Nothing));
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+        let feed = Feed::start(Config::default(), Needs { rows, pieces: nothing.clone(), devices: slow.clone(), commands: nothing }).await.unwrap();
+        let dial = |token: &str| {
+            let hello = encode(&ClientFrame::Hello(Hello { token: token.into(), ..Hello::default() }), Packing::default());
+            let (near, far) = tokio::io::duplex(64 << 10);
+            let serving = feed.clone();
+            let task = tokio::spawn(async move { serving.serve(far).await });
+            async move {
+                let (mut socket, _) = tokio_tungstenite::client_async("ws://hub/", near).await.unwrap();
+                socket.send(Message::Binary(hello.to_vec())).await.unwrap();
+                (socket, task)
+            }
+        };
+        let noted = || {
+            let conns = locked(&feed.inner.conns);
+            (conns.handshakes.len(), conns.recent_revokes.len())
+        };
+
+        let (_socket, task) = dial("slow").await;
+        slow.0.notified().await;
+        assert_eq!(feed.revoke("dev_slow", "signed out"), 0);
+        assert_eq!(noted(), (1, 1));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(noted(), (0, 0));
+
+        let (mut socket, task) = dial("nobody").await;
+        while let Some(Ok(_)) = socket.next().await {}
+        task.await.unwrap();
+        assert_eq!(noted(), (0, 0));
+        feed.stop();
+    }
+}
+
+#[cfg(test)]
+mod board_afresh {
+    use super::*;
+
+    /// A client told to read a board afresh is told so still where its queue
+    /// is full and the board's frames are collapsed into one gap: those that
+    /// came before, those that come after, and each time again.
+    #[test]
+    fn a_board_to_be_read_afresh_is_so_whatever_it_is_collapsed_with() {
+        let project = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
+        let push = |from: u64, to: u64, afresh: bool| BoardPush { bytes: Bytes::new(), gap: BoardGap { project: project.clone(), rev: Revision(to), from, to }, afresh };
+        let told = |pushes: &[BoardPush]| {
+            let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 1, bytes: 1 << 20, held: 16, low: 0 });
+            let mut last = None;
+            for push in pushes {
+                conn.push_board(push.bytes.clone(), push.queued_from(), |oldest| {
+                    let gap = push.collapsed(oldest);
+                    last = Some((gap.from, gap.to));
+                    Bytes::new()
+                });
+            }
+            last
+        };
+        // Alone it is sent as it is, and frames of no lost record collapse
+        // as ever: from the oldest.
+        assert_eq!(told(&[push(6, 5, true)]), None);
+        assert_eq!(told(&[push(3, 4, false), push(5, 9, false)]), Some((3, 9)));
+        assert_eq!(told(&[push(6, 5, true), push(6, 8, false)]), Some((9, 8)));
+        assert_eq!(told(&[push(3, 4, false), push(6, 5, true)]), Some((6, 5)));
+        assert_eq!(told(&[push(6, 5, true), push(6, 8, false), push(9, 12, false)]), Some((13, 12)));
     }
 }

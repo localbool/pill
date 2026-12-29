@@ -248,6 +248,21 @@ pub fn wire_fingerprint(settings: &Settings, harness: &HarnessSettings, thread_m
     format!("pill-gateway-format:{}", canonical_format(format_of(settings, model.as_deref())))
 }
 
+/// What a run of `harness` through the gateway for a thread on
+/// `thread_model` is told of it at its start, and holds to until it ends:
+/// the gateway's address, as runs here reach it (`settings` as
+/// [`crate::node::Shared::settings`] gives them), and for Pi its model's
+/// wire ([`wire_fingerprint`]). Another once the gateway is at another
+/// address: a process parked with the old one would send every request
+/// where no gateway is.
+pub fn gateway_fingerprint(settings: &Settings, harness: &HarnessSettings, thread_model: Option<&str>) -> String {
+    let address = settings.address.as_deref().unwrap_or_default();
+    match pill_proto::api::harness_id(&harness.harness).as_str() {
+        "pi" => format!("pill-gateway:{address} {}", wire_fingerprint(settings, harness, thread_model)),
+        _ => format!("pill-gateway:{address}"),
+    }
+}
+
 /// A gateway format by one name for each wire, however the hub writes it
 /// (as Pi's extension takes them, `apiFor()`): `anthropic` is `messages`,
 /// `openai` is `responses`, `chat_completions` is `chat` and `google` is
@@ -961,6 +976,10 @@ const OPENCODE_MODE_CONFIG: &str = "xdg/config/opencode/opencode.json";
 /// Codex's scratch folder for each process (`tmp/arg0`): each mode home
 /// keeps its own.
 const CODEX_TMP: &str = "tmp";
+/// Codex's folder of the pictures it makes: each home keeps its own, a real folder.
+/// The engine takes a run's from there alone, and through no link, which its agent
+/// may have put there (`zeron_engine`'s `import_own_generated_image`).
+pub(crate) const CODEX_PICTURES: &str = "generated_images";
 /// What Codex keeps in its shared home that every mode home links: made
 /// there first, so the links lead somewhere from a mode's first run. A
 /// folder Codex made in each mode home at once (both modes' first runs
@@ -1268,14 +1287,15 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
         .chain([CODEX_CONFIG.to_owned()])
         .collect();
     // Never linked, never moved: what is written (`.*`), the mode's own
-    // files, the databases and their journals, each process's scratch.
-    let apart = |name: &str| name.starts_with('.') || own.contains(name) || codex_sqlite(name) || name == CODEX_TMP;
+    // files, the databases and their journals, each process's scratch, the
+    // pictures.
+    let apart = |name: &str| name.starts_with('.') || own.contains(name) || codex_sqlite(name) || name == CODEX_TMP || name == CODEX_PICTURES;
     let sign_in = |name: &str| CODEX_SIGN_IN.contains(&name);
     made.retain(|name| !apart(name.as_str()) && !sign_in(name.as_str()));
     for name in &made {
         private_dir(&home.join(name))?;
     }
-    let known: Vec<&str> = CODEX_SIGN_IN.into_iter().chain([CODEX_TMP]).chain(own.iter().map(String::as_str)).chain(made.iter().map(String::as_str)).collect();
+    let known: Vec<&str> = CODEX_SIGN_IN.into_iter().chain([CODEX_TMP, CODEX_PICTURES]).chain(own.iter().map(String::as_str)).chain(made.iter().map(String::as_str)).collect();
     let known = |name: String| as_known(name, known.iter().copied(), cfg!(windows));
     let mut wanted: std::collections::BTreeSet<String> = names_in(home)?.into_iter().map(known).filter(|name| !apart(name.as_str()) && !sign_in(name.as_str())).collect();
     wanted.extend(made.iter().cloned());
@@ -1285,6 +1305,15 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
     for name in names_in(root)?.into_iter().map(known) {
         let at = root.join(&name);
         if name.starts_with('.') || codex_sqlite(&name) || name == CODEX_TMP {
+            continue;
+        }
+        if name == CODEX_PICTURES {
+            // An older node linked it to the shared home's, where the pictures
+            // made till then stay.
+            if std::fs::symlink_metadata(&at).is_ok_and(|meta| pill_platform::sealed_root::is_link(&meta)) {
+                remove_entry(&at)?;
+                private_dir(&at)?;
+            }
             continue;
         }
         if own.contains(&name) {
@@ -2928,11 +2957,17 @@ mod tests {
 
     /// Every shipped harness's defaults, as the hub sends them.
     fn shipped() -> Vec<HarnessSettings> {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
         let mut tables = Vec::new();
-        for name in ["claude-code", "codex", "opencode", "antigravity", "muse", "codex-security"] {
-            let text = std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();
-            let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
+        // Kept in the program: it may be tried on a machine without the sources.
+        for (name, text) in [
+            ("claude-code", include_str!("../../../harnesses/claude-code.json")),
+            ("codex", include_str!("../../../harnesses/codex.json")),
+            ("opencode", include_str!("../../../harnesses/opencode.json")),
+            ("antigravity", include_str!("../../../harnesses/antigravity.json")),
+            ("muse", include_str!("../../../harnesses/muse.json")),
+            ("codex-security", include_str!("../../../harnesses/codex-security.json")),
+        ] {
+            let mut table: HarnessSettings = serde_json::from_str(text).unwrap();
             // The hub's row names the default model; the files ask for it.
             table.models.insert("default".into(), "a-model".into());
             assert!(table.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).is_some(), "{name} says where it reads MCP servers and skills");
@@ -5029,6 +5064,42 @@ mod tests {
         assert!(std::fs::symlink_metadata(home.join("out")).is_err());
         assert!(!paths.harness_home("codex").unwrap().join("out").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The pictures of one run after another, in either mode, are each taken by the
+    /// engine from the run's own home: its folder of them is never made a link, and
+    /// one an older node made is a folder again, the pictures in the shared home left.
+    #[test]
+    fn a_codex_homes_pictures_are_taken_from_every_run_not_the_first_alone() {
+        for name in ["codex", "codex-security"] {
+            let dir = scratch(&format!("{name}-pictures"));
+            let (paths, settings, codex) = codex_settings(&dir, name);
+            prepare_home(&codex, &paths).unwrap();
+            let shared = paths.harness_home(name).unwrap().join(CODEX_PICTURES);
+            std::fs::create_dir_all(&shared).unwrap();
+            std::fs::write(shared.join("before.png"), "made before").unwrap();
+            let uploads = zeron_engine::uploads::Uploads::from_root(&dir.join("uploads"));
+            for mode in [RunAuth::Account, RunAuth::Api] {
+                let own = mode_home(&paths, name, mode).unwrap().join(CODEX_PICTURES);
+                if mode == RunAuth::Account {
+                    // As an older node left it.
+                    write_files(&settings, Some((name, mode)), &paths).unwrap();
+                    symlink(&shared, &own).unwrap();
+                }
+                for run in ["one", "two", "three"] {
+                    write_files(&settings, Some((name, mode)), &paths).unwrap();
+                    // Codex makes its folder where there is none.
+                    let made = own.join(run).join("p.png");
+                    std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+                    std::fs::write(&made, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+                    let taken = uploads.import_own_generated_image("a-chat", &made, &own, &format!("{mode:?} {run}"));
+                    assert!(taken.is_ok(), "{name}, {mode:?}, run {run}: {:?}", taken.err());
+                }
+                assert!(own.join("one").join("p.png").is_file(), "those of the runs before are left");
+            }
+            assert_eq!(names_in(&shared).unwrap(), ["before.png"]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// B126-FU: each Codex mode's home holds its own `config.toml` alone and

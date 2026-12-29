@@ -6,14 +6,15 @@
 // one page (`Questions.tsx`) with the answer bar docked at its foot. Answered from the list's order, the next ask opens
 // by itself; after the last, the list. Answered or withdrawn, it is read here as it ended.
 
-import { inboxBeside } from "../shell/inboxSplit";
+import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { canGoBackHistory, go, goBack, phone, place, previousPlace } from "../route";
-import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
+import { go, goBack, hashOf, phone, place } from "../route";
 import { useCrumbName } from "../shell/crumbNames";
-import { wideDetailBack } from "../shell/wideBack";
+import { climb, type Crumb } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { trailThread } from "../shell/useTrail";
 import { Words } from "../md/Words";
 import { send } from "../sync";
 import { asksMember, useModel } from "../model";
@@ -28,7 +29,7 @@ import { Decided, PartControls, RewriteWatch, answerEach, answerStart, answered,
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
-import { SPEND_PART_HEADING, SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } from "./ConnectPart";
@@ -43,8 +44,8 @@ import { PageReview, PageView } from "./PageReview";
 import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
-import { categoryOf } from "./native";
-import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords } from "./refusal";
+import { categoryOf, pluginPart } from "./native";
+import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { answering, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
@@ -66,9 +67,13 @@ import { askNotesFor, clearAskNotes } from "./askNotes";
 import { openNotesOf, revalidatePages } from "./pageCache";
 import { askPageIds, firstOpenPart, reviewNotes } from "./askReviewNotes";
 import { notesGoing, notesLanded } from "./pageNotes";
-import { optionLabel, stagedValue } from "./rowAnswer";
+import { WORDS, optionLabel, stagedValue } from "./rowAnswer";
 import { dictatingIn } from "../dictation/voiceHost";
 import { cardKind } from "./proposalFacts";
+import type { Placing } from "./proposalFacts";
+import { BundleActs, BundleStrip, ScopeHead, stageAll, useBulk, useBundle } from "./BundleReview";
+import { pickedAny } from "./bundleScope";
+import { stopAt, stopSeen, stoppedIn } from "./stopped";
 import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
 import type { Missing, QState } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
@@ -78,27 +83,31 @@ import { AskPin, type CarryEnd } from "./AskPin";
 import { pinsExpected } from "./askPin";
 import { KEEP_LIVE } from "./PinFrame";
 import { CopyIdButton } from "../CopyId";
-import { AskMoreMenu, Dismissed, isDismissingAsk, stateWord } from "./DismissAsk";
+import { AskMoreMenu, Dismissed, isDismissal, isDismissingAsk, stateWord } from "./DismissAsk";
 import { askPopoutTarget, isPopoutWindow, offersPopout, openInNewWindow } from "../shell/popout";
 import { SnoozeMenu, snoozedUntil } from "../shell/settle";
 import { arriveFrom, handOff, handingOver } from "../kit/handoff";
 import { byHand } from "./byHand";
 import { leftAsk } from "./cleared";
-import { backToList, openAsk } from "./openAsk";
+import { backToList, listPlace, openAsk } from "./openAsk";
 import { inboxPlace, inboxScopeOf, matchesInboxScope } from "./inboxScope";
 import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
 import { createMenuController } from "@ui-sdk/solid/menu";
-import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, unrecordQueueAction } from "./reviewQueue";
+import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "./reviewQueue";
 import { titleOf } from "./askTitle";
 import type { QueueAction } from "./reviewQueue";
-import { ReviewQueueBar, ReviewQueueKeys } from "./ReviewQueueBar";
+import { QueueSnooze, ReviewQueueBar, ReviewQueueKeys, SingleAskFocusBar } from "./ReviewQueueBar";
+import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "./askExpand";
 import type { About } from "./askToast";
 import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/AccessRequestCard";
 import "./ask-view.css";
+import "./ask-expand.css";
 import "../design/asks-focus.css";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { lessMotion } from "../appearance/motion";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { spendAmount };
 
@@ -122,8 +131,8 @@ const JUDGED = new Set(["approve", "change", "draft", "page", "sign_off", "spend
 
 /** Why an open ask is only read here (`asksMember` says it is not the member's to answer), in a few words. */
 export function readOnlyWhy(a: Row): string {
-  if (a.for_hive) return "Hive answers this one";
-  if (a.held) return "On hold until its project resumes";
+  if (a.for_hive) return t("asks.view.hive");
+  if (a.held) return t("asks.view.onHold");
   return "";
 }
 
@@ -134,7 +143,7 @@ export function chosenOf(p: Row): string[] {
 }
 
 /** A part read as it stands, not answered here: what it showed and asked, then its answer, or Not answered. */
-function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; thread: string | null; watch: () => unknown }): JSX.Element {
+function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; thread: string | null; watch: () => unknown; placing?: Placing; under?: string }): JSX.Element {
   const s = () => spec(props.part);
   const k = () => str(s().kind);
   const pid = () => str(props.part.id);
@@ -142,20 +151,20 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
   const opts = () => options(props.part);
   const chosen = createMemo(() => chosenOf(props.part));
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-card": carded(props.part) }} data-part={pid()} aria-labelledby={`${props.id}-h`}>
-      <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1">
+    <section class={{ "akv-pt": true, akq: true, "akq-card": carded(props.part) }} data-part={pid()} aria-labelledby={props.under ? `${props.under} ${props.id}-h` : `${props.id}-h`}>
+      <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1" aria-level={props.under ? 3 : undefined}>
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
         </Show>
         <span class="akv-q">{headingOf(props.part)}</span>
       </h2>
       <div class="akq-b">
-        <PartLead ask={props.ask} part={props.part} id={props.id} live={false} />
+        <PartLead ask={props.ask} part={props.part} id={props.id} live={false} placing={props.placing} />
         <Show when={!cardKind(props.ask, props.part)}>
-          <ReviewBlocks blocks={props.part.blocks} ask={str(props.ask.id)} part={null} thread={props.thread} id={`${props.id}-bk`} live={false} watch={props.watch} />
+          <ReviewBlocks blocks={props.part.blocks} ask={str(props.ask.id)} part={null} thread={props.thread} id={`${props.id}-bk`} live={false} watch={props.watch} plugin={pluginPart(props.ask, props.part)} />
         </Show>
         <Show when={opts().length > 0}>
-          <ol class="lgo akv-os" aria-label="Options">
+          <ol class="lgo akv-os" aria-label={t("asks.view.options")}>
             <For each={opts()}>
               {(o) => {
                 const on = () => chosen().includes(str(o.id));
@@ -167,10 +176,10 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
                       </Show>
                       <b>{optionLabel(str(o.label), props.part.recommended === o.id) || str(o.id)}</b>
                       <Show when={on()}>
-                        <span class="sr">, chosen</span>
+                        <span class="sr">{t("asks.view.chosen")}</span>
                       </Show>
                       <Show when={props.part.recommended === o.id}>
-                        <span class="rt">Recommended</span>
+                        <span class="rt">{t("asks.recommended")}</span>
                       </Show>
                     </p>
                     <Show when={str(o.consequence)}>
@@ -189,12 +198,12 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
             </blockquote>
           </Show>
           <section class="rs" aria-labelledby={`${props.id}-to`}>
-            <h3 id={`${props.id}-to`}>To {str(s().recipient)}</h3>
+            <h3 id={`${props.id}-to`}>{t("asks.to", { who: str(s().recipient) })}</h3>
             <Words text={str(s().text)} id={`${props.id}-dr`} class="rp-p drf akm" />
           </section>
         </Show>
         <Show when={k() === "connect" && str(s().account)}>
-          <p class="q">Sign in to {str(s().account)}</p>
+          <p class="q">{t("asks.view.signIn", { account: str(s().account) })}</p>
         </Show>
         <Show when={k() === "page" && str(s().page)}>
           <PageReview page={str(s().page)} id={`${props.id}-pg`} live={false} full watch={props.watch} />
@@ -206,7 +215,7 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
             </div>
           </Match>
           <Match when={str(props.ask.state) === "answered"}>
-            <p class="q akv-na">Not answered</p>
+            <p class="q akv-na">{t("asks.notAnswered")}</p>
           </Match>
         </Switch>
       </div>
@@ -370,7 +379,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    *  (`answeredTold`: while those terms are to be had). */
   const [answeredTold, setAnsweredTold] = createSignal(true, { ownedWrite: true });
   const shareAnswered = createMemo(() => member() && !open() && shown().length === 1 && !!shareChoiceOf(shown()[0]!) && drawsCardApproval(shown()[0]!));
-  const numbers = createMemo(() => new Map(shown().length > 1 ? shown().map((p, i) => [str(p.id), i + 1] as const) : []));
+  // ---- A bundle of proposed settings (`BundleReview.tsx`): its changes under the place each is in, answered together ----
+  const bundled = useBundle(ask, shown, project);
+  /** The parts as the page lays them out: a bundle's by place. What is sent stays in the order asked (`qs`). */
+  const laidOut = createMemo((): readonly Row[] => bundled.bundle()?.laidOut ?? shown());
+  /** Each question's number, down the page. */
+  const numbers = createMemo(() => new Map(laidOut().length > 1 ? laidOut().map((p, i) => [str(p.id), i + 1] as const) : []));
+  const asRead = <T,>(list: readonly T[], id: (x: T) => string): T[] => [...list].sort((a, b) => (numbers().get(id(a)) ?? 0) - (numbers().get(id(b)) ?? 0));
+  /** The place a part stands under, and whether it is the first there. */
+  const groupOf = (p: Row) => (bundled.grouped() ? bundled.bundle()!.groups.find((g) => g.parts.some((x) => str(x.part.id) === str(p.id))) : undefined);
+  const groupHead = (p: Row) => ((g) => (g && str(g.parts[0]!.part.id) === str(p.id) ? g : undefined))(groupOf(p));
+  const groupId = (key: string) => `akv-${props.id}-in-${key.replace(/\W+/g, "-")}`;
+  const under = (p: Row) => ((g) => (g ? groupId(g.key) : undefined))(groupOf(p));
+  /** Under a place's name its cards do not say it again; under none known, each says what the hub calls it. */
+  const placing = (p: Row): Placing | undefined => ((s) => (!s ? undefined : s.kind === "unknown" ? "always" : bundled.grouped() ? "headed" : undefined))(bundled.bundle()?.scopes.get(str(p.id)));
   const openParts = createMemo(() => shown().filter((p) => !p.answer));
   // Asked when the ask was first drawn: any other arrived by an answer picked since.
   let firstAsked: Set<string> | null = null;
@@ -386,6 +408,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     // The same answers are the same list: a page read again that counts the same notes never redraws the bar's read-back.
     equals: (a, b) => a.length === b.length && a.every((q, i) => sameQ(q, b[i]!)),
   });
+  /** The same, as they are read down the page. */
+  const qsRead = createMemo(() => (bundled.grouped() ? asRead(qs(), (q) => str(q.part.id)) : qs()));
+  const bulk = useBulk(() => props.id, qs);
 
   // ---- A script approval (N4): every program can be read word for word; "Approve and turn on" is on from the start ----
   // The same proposal is the same card: a new row of the ask (any revision) keeps every block as it was (a block shown
@@ -425,6 +450,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const queued = () => openedFromList() === props.id;
   /** Opened in a Review queue session (`reviewQueue.ts`): its bar, its keys and its moving on. Otherwise nothing changes. */
   const rqOn = () => isReviewQueueActive() && queued();
+  /** Expanded on its own (`askExpand.ts`): a Quick review's keys over this ask alone, with no queue to move on in. */
+  const singleExpanded = () => isAskExpanded(props.id) && !rqOn() && !isPopoutWindow();
+  /** Expanded, it goes back beside the Inbox's list: it came from there, and the window still has room for both. */
+  const besideAgain = () => singleExpanded() && expandedFromSplit() && inboxWide();
+  /** The thread Snooze puts to sleep from the expanded ask, none while an answer settles: its button, S and the hint read this one. */
+  const snoozeThread = () => (open() && !got.settling() ? threadId() : null);
   /** The Review queue's Snooze, open (by its button, or S), and the menu itself, which S opens with the focus in it. */
   const [rqSnooze, setRqSnooze] = createSignal(false, { ownedWrite: true });
   /** In a Quick review, the question the focus is in (its heading too): its options take 1 to 9 and show the keycaps. */
@@ -478,13 +509,45 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const s = untrack(place).screen;
     return s.kind === "needs" && s.ask === props.id;
   };
+  /** Where Escape goes from the expanded ask: the list for one opened from it, else the screen it was opened from. */
   const back = () => (queued() ? backToList() : goBack(needs()));
-  /** Where Back lands: the list for an ask opened from it, else the screen it was opened from, else its Inbox. */
-  const backTo = () => (queued() ? needs() : (previousPlace() ?? needs()));
-  /** The words beside Back on a desktop: the place it lands, as the sidebar names it ("Inbox", a thread's title). */
-  const backLabel = () => placeLabel(backTo(), liveNames);
-  /** Back's name for a screen reader and its tooltip: "Back to Inbox". */
-  const backName = () => backLabelFor(backTo(), liveNames);
+  /** After Expand or its way back took the button pressed with it: the focus on `sel`, else the title, never lost. */
+  // The last press has it: one still waiting for its frame is dropped, and so is the title's own wait as the ask opened.
+  let focusFrame = 0;
+  let titleWaits = true;
+  const keepFocus = (sel?: string) => {
+    titleWaits = false;
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (gone || (at && at !== document.body)) return;
+      ((sel ? rootEl?.querySelector<HTMLElement>(sel) : null) ?? document.getElementById(hid))?.focus({ preventScroll: true });
+    });
+  };
+  const expand = () => {
+    expandAsk(props.id, { fromSplit: true });
+    keepFocus();
+  };
+  const showBeside = () => {
+    collapseExpandedAsk();
+    keepFocus(".akv-exp");
+  };
+  /**
+   * Out of the expanded ask: beside the list again, else where it was opened from. Left, it stays expanded until the
+   * screen has changed (`App.tsx` ends it then), so its row never drops while the next screen is on its way; a second
+   * press meanwhile goes no further back.
+   */
+  const leaveExpanded = () => {
+    if (besideAgain()) return showBeside();
+    if (onThisAsk()) back();
+  };
+  /** A crumb pressed. The Inbox an ask was opened from is gone back to as the ask's own ways out do (its row takes the keyboard). */
+  const goUp = (c: Crumb) => {
+    if (queued() && c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
+    climb(c);
+  };
+  /** The thread that raised it stands right above it: the line under the title need not say it again. */
+  const underThread = createMemo(() => !!threadId() && trailThread() === threadId());
 
   onSettled(() => {
     // A modal over this view (an HtmlView full screen, a sheet, a dialog) has the keys: J, K, A and Escape are its,
@@ -508,8 +571,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (!set || set.disabled) return false;
       e.preventDefault();
       // Its rows wherever Options lays them out (a column of their own, `.aop-list`, inside the fieldset).
-      const rows = [...set.querySelectorAll<HTMLInputElement>("label.aop-o > input")].filter((i) => !i.disabled && (i.closest("label")?.getClientRects().length ?? 0) > 0);
-      const input = rows[n - 1];
+      const input = rqOptionInputs(set)[n - 1];
       // A radio already picked stays picked; a checkbox turns over.
       if (input && !(input.type === "radio" && input.checked)) input.click();
       return true;
@@ -577,9 +639,15 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         arrows: pressedIn(e, RQ_ARROWS),
         rtl: getComputedStyle(root).direction === "rtl",
         answerable: answerable(),
-        snoozable: open() && !!threadId(),
+        snoozable: singleExpanded() ? !!snoozeThread() : open() && !!threadId(),
+        single: singleExpanded(),
       });
       if (!act) return false;
+      if (act.do === "exit" && singleExpanded()) {
+        e.preventDefault();
+        leaveExpanded();
+        return true;
+      }
       switch (act.do) {
         case "exit":
           e.preventDefault();
@@ -609,7 +677,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           // Folded to its icon on a narrow bar (`commentFold.ts`): the icon opens it, the caret in it. Only while the field
           // is away: an opened one is focused as it is, never folded shut by its own icon.
           const row = field?.closest<HTMLElement>(".akb-row[data-fold]");
-          const cm = row?.querySelector<HTMLButtonElement>(":scope > .akb-acts > .akb-cm");
+          const cm = row?.querySelector<HTMLButtonElement>(":scope > .akb-acts > .akb-cm") ?? field?.closest(".akq")?.querySelector<HTMLButtonElement>(".abn-cm");
           if (field && cm && cm.getClientRects().length > 0 && field.getClientRects().length === 0) cm.click();
           field?.scrollIntoView({ block: "nearest" });
           field?.focus({ preventScroll: true });
@@ -620,20 +688,29 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       const t = (e.composedPath?.()[0] ?? e.target) as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      // A field has its keys. An option clicked keeps the focus on its radio or checkbox, which is no field: but for Answer
+      // in words, after which what is typed is meant for the answer, never a key of the ask's.
+      if (t && (t.isContentEditable || t.matches?.("textarea, select, input:not(.aop-o > input)") || (t instanceof HTMLInputElement && t.value === WORDS))) return;
       // A menu, a dialog, a listbox or a combobox has its keys, anywhere on the key's way, through any shadow root.
       if (inPath(e, RQ_POPUPS)) return;
       // What a selection offers stands outside this view: A or Enter on its Attach is never this ask's answer.
       if (inPath(e, ".slm")) return;
       // A toast or the announcer has its own Escape (as PinFrame and full screen leave it), whatever is under it.
       if (inPath(e, KEEP_LIVE)) return;
-      if (!queued()) return;
+      // Expanded, an ask opened from its thread has the keys too.
+      const single = singleExpanded();
+      if (!queued() && !single) return;
       if (modalOver()) return;
       // A pinned file in the column has its own keys (a sheet's grid, a document's text): in a Quick review none of the
       // queue's, J, K or A is taken from it, and nothing is prevented. An Escape it left alone (nothing open in it to
       // close) leaves the session, as the bar's Esc says.
       if (rqOn() && e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;
       if (rqOn() && queueKey(e, t)) return;
+      if (single) {
+        if (e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;
+        // J and K step nowhere: the ask stands alone.
+        if (queueKey(e, t) || /^[jk]$/i.test(e.key)) return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         backToList();
@@ -675,7 +752,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // goes from under a recording. The cite box's mic too, drawn outside this view: the answer would step on to the next
   // ask, and the comment being spoken go with this one.
   const dictating = () => dictatingIn(rootEl) || dictatingIn(document.querySelector(".slm"));
-  // The question the focus moves into (a heading focused by the Ledger's jump, an option, its comment), in a Quick review:
+  // The question the focus moves into (a heading focused by the Ledger's jump, an option, its comment), in a Quick review
+  // or on an ask expanded:
   // the keycaps and 1 to 9 follow it. Focus gone from the view's questions: back to the first.
   onSettled(() => {
     const root = rootEl;
@@ -685,10 +763,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return sec && root.contains(sec) ? (sec.dataset.part ?? "") : "";
     };
     const into = (e: FocusEvent) => {
-      if (untrack(rqOn)) setRqFocusPart(partOf(e.target));
+      if (untrack(rqOn) || untrack(singleExpanded)) setRqFocusPart(partOf(e.target));
     };
     const out = (e: FocusEvent) => {
-      if (untrack(rqOn) && !(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
+      if ((untrack(rqOn) || untrack(singleExpanded)) && !(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
     };
     root.addEventListener("focusin", into);
     root.addEventListener("focusout", out);
@@ -738,7 +816,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       let until = start + 1500;
       let first = true;
       const place = () => {
-        if (gone) return;
+        if (gone || !titleWaits) return;
         const at = document.activeElement;
         const h = document.getElementById(hid);
         if (first) {
@@ -813,6 +891,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // ---- Sending ----
   const [busy, setBusy] = createSignal(false);
   const [faults, setFaults] = createSignal<Readonly<Record<string, Missing>>>({});
+  // The one change that kept the others from being made (`stopped.ts`): gone to once it is drawn to be answered again,
+  // whichever screen the answers were sent from.
+  createEffect(
+    () => ((pid) => (pid && answerable() && !busy() && openParts().some((p) => str(p.id) === pid) ? pid : null))(stoppedIn(props.id)),
+    (pid) => {
+      if (!pid) return;
+      stopSeen(props.id);
+      requestAnimationFrame(() => requestAnimationFrame(() => !gone && jump(pid, "pointer")));
+    },
+  );
   /** A file is still on its way up for a question answered by its files: Send waits for it (`rowAnswer.ts` alike). A
    * question answered in words instead, or skipped, sends no file, so one still going there holds nothing back. */
   // Nor while a comment's file is going up: it goes with its answer, whatever answers the question.
@@ -831,7 +919,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const sent = new Set(taken.map((x) => x.part));
     const pid = (p: Row) => str(p.id);
     const projectId = a ? m.projectOf(a) || null : null;
-    const projectName = projectId ? str(m.projects().find((x) => str(x.id) === projectId)?.name) || undefined : "Home";
+    const projectName = projectId ? str(m.projects().find((x) => str(x.id) === projectId)?.name) || undefined : t("asks.home");
     const spec0 = taken.length === 1 ? spec(parts().find((p) => pid(p) === taken[0]!.part) ?? {}) : {};
     return aboutAsk(
       { ...(a ?? {}), id: props.id, title: title(), project: projectId },
@@ -843,9 +931,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         approve,
         threadTitle: str(src.thread()?.title) || undefined,
         projectName,
-        parts: shown().map((p) => ({ label: headingOf(p), done: !!p.answer || sent.has(pid(p)), required: p.required !== false })),
+        parts: laidOut().map((p) => ({ label: bundled.labelOf(p)?.text ?? headingOf(p), done: !!p.answer || sent.has(pid(p)), required: p.required !== false })),
         noteCount: taken.reduce((n, x) => n + (notesSent.get(x.part) ?? 0), 0),
-        secretScope: str(spec0.scope) === "workspace" ? "Workspace" : projectName,
+        secretScope: str(spec0.scope) === "workspace" ? t("asks.workspace") : projectName,
       },
     );
   };
@@ -904,6 +992,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     }
     // In a Review queue: counted, then the next that waits (one stepped past too), or Queue cleared.
     if (isReviewQueueActive()) return { ...said, went: rqMoveOn("answered") };
+    // Expanded on its own: back to the list, never on into another ask.
+    if (singleExpanded()) {
+      leaveLast("answered");
+      return { ...said, went: null };
+    }
     const next = nextAfter(lastOrder, props.id, new Set(order()));
     if (next) {
       // The ask that opens by itself waits before a press counts: it came under the pointer, not by the member's hand.
@@ -988,6 +1081,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     rqMoveOn("snoozed", new Set(th ? m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id)) : []));
   };
 
+  /** Snoozed from the expanded ask's title row: back to the list it was opened from, else to where it was opened. */
+  const singleSnoozed = () => {
+    if (!onThisAsk()) return;
+    const th = threadId();
+    if (!queued()) return void goBack(needs());
+    leaveLast("snoozed", new Set(m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id))));
+  };
+
   /**
    * Snoozed from its own button beside the Inbox's list: every ask of its thread leaves the list with it, so the next one
    * after them opens, or the list alone after the last, as after an answer. One not opened from the list (by its address)
@@ -1019,7 +1120,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       // An answer of this view's on its way: `after` moves the queue on, and counts it, once it lands.
       if (!on || mine || rqAdvanced || !lastOrder.includes(props.id)) return;
       if (isOpen && listed) return;
-      const kind: QueueAction | null = st === "answered" ? "answered" : stateWord(untrack(ask)) === "Dismissed" ? "dismissed" : null;
+      const kind: QueueAction | null = st === "answered" ? "answered" : isDismissal((untrack(ask)?.withdrawn ?? null) as Row | null) ? "dismissed" : null;
       queueMicrotask(() => {
         if (untrack(rqOn) && onThisAsk()) rqMoveOn(kind, undefined, byHand([props.id, untrack(threadId)]) ? kind : null);
       });
@@ -1030,6 +1131,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const dismissed = () => {
     if (!queued()) return void goBack(needs());
     if (isReviewQueueActive()) return void rqMoveOn("dismissed");
+    if (singleExpanded()) return void leaveLast("dismissed");
     const next = nextAfter(lastOrder, props.id, new Set(order()));
     if (next) {
       moved([`ask:${next}`]);
@@ -1069,7 +1171,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (end !== "prompted") hapticNotify("warning");
     setBusy(false);
   };
-  const submit = async (e: MouseEvent, verdict?: "yes" | "no" | "always") => {
+  /** `verdict` "rest": a yes to every question not answered yet, sent with the others (a bundle's Approve all). */
+  const submit = async (e: MouseEvent, verdict?: "yes" | "no" | "always" | "rest") => {
     const letGo = keepOwn();
     try {
       await submitNow(e, verdict);
@@ -1077,7 +1180,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       letGo();
     }
   };
-  const submitNow = async (e: MouseEvent, verdict?: "yes" | "no" | "always") => {
+  const submitNow = async (e: MouseEvent, pressed?: "yes" | "no" | "always" | "rest") => {
     if (busy() || !answerable() || dictating()) return;
     // The Quick review this answer is sent in, read before any wait: one that lands after a step still counts there.
     const rqSessionId = rqOn() ? (reviewQueue()?.id ?? null) : null;
@@ -1085,6 +1188,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (waiting()) return showChanges();
     // An ask that opened by itself after an answer takes a press only once it had been in place a while.
     if (!pressCounts(`ask:${props.id}`, clickStart(e))) return;
+    if (pressed === "rest") {
+      if (uploading()) return;
+      stageAll(
+        props.id,
+        qs().flatMap((q) => (pickedAny(q) ? [] : [q.part])),
+        "yes",
+      );
+      flush();
+    }
+    const verdict = pressed === "rest" ? undefined : pressed;
     const list = qs();
     if (!list.length) return;
     notesSent = new Map(list.map((q) => [str(q.part.id), notesFor(q.part)]));
@@ -1142,7 +1255,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const what = missingOf(q);
       return what ? [[str(q.part.id), what] as [string, Missing]] : [];
     });
-    if (missing.length) return showMissing(missing);
+    // The one nearest the top first, as they are read.
+    if (missing.length) return showMissing(asRead(missing, ([pid]) => pid));
     setFaults({});
     const sending = list.filter((q) => q.value && !q.skipped);
     if (!sending.length) return;
@@ -1204,7 +1318,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return { ask: props.id, part: pid, value, ...(note ? { note } : {}), ...carried, ...expectRev(props.id, pid) };
     });
     let why = "";
+    let stopped: string | null = null;
     let left = false;
+    stopSeen(props.id);
     // Felt once under the finger for the whole step: `success` as the first answer goes out (in the call that sends it,
     // never after the hub's round trip), a `warning` if any is refused. Each part inside answers quietly.
     let feltYes = false;
@@ -1232,6 +1348,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         const res = await going;
         if (!res.ok) {
           why = refusalWords(res.reason);
+          stopped = stoppedPart(res.rejected);
           if (isRewrittenRefusal(res.reason)) for (const a of answers) refusedAsRewritten(props.id, a.part, why);
         } else {
           const out = (res.output ?? {}) as Row;
@@ -1244,7 +1361,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (why) {
       hapticNotify("warning");
       setBusy(false);
-      setRefused(why);
+      // One change stopped the rest: why is said on it, and the page goes to it.
+      if (stopped && answers.some((a) => a.part === stopped)) stopAt(props.id, stopped);
+      else setRefused(why);
       return;
     }
     if (left) {
@@ -1328,7 +1447,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   /** A part as it is named to the member: the number it has on the page. */
   const answerFirst = (pid: string) => {
     const n = numbers().get(pid);
-    return n ? `Answer question ${n} first.` : ANSWER_EARLIER;
+    return n ? t("asks.view.first", { n }) : ANSWER_EARLIER();
   };
   const qOf = (p: Row): QState => stateOf(props.id, p, notesFor(p));
   const sendable = (q: QState) => canSend(ask() ?? {}, q);
@@ -1336,12 +1455,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const pageNow = (): PlanPage<Row, QState> => ({ asked: asked(), staged, qOf, sendable, touched: (q) => touched(props.id, q), own: isOwnPart });
   /** Brings the question that holds a part back into view, and says what it needs. */
   const sayStuck = (q: QState | null): string => {
-    if (!q) return ANSWER_EARLIER;
+    if (!q) return ANSWER_EARLIER();
     const id = str(q.part.id);
     const kind = str(spec(q.part).kind);
     if (goingUp(q)) {
       jump(id, "pointer");
-      return "Wait for uploads to finish first.";
+      return t("asks.waitUploads");
     }
     // Nothing missing in it: its answer, sent along, would be refused or cleared (`lostIn`). Its own Send takes it.
     if (byItself(ask() ?? {}, q) || isOwnPart(q.part) || sendable(q)) {
@@ -1370,14 +1489,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const ensureActive = async (pid: string, value: Value): Promise<string | null> => {
     const id = props.id;
     // An earlier answer still on its way (the bar's, a moment ago) is what it may be waiting on.
-    if (!untrack(idle) && !(await until(idle, 15_000))) return "Your earlier answer is still on its way. Try again in a moment.";
+    if (!untrack(idle) && !(await until(idle, 15_000))) return t("asks.view.earlier");
     // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
     if (hubAsked().has(pid) && (!open() || openParts().every(isOwnPart) || !closesWith(parts(), new Map([[pid, value]])))) return null;
     const refuse = (why: string) => {
       hapticNotify("warning");
       return why;
     };
-    if (dictating()) return refuse("Finish dictating first.");
+    if (dictating()) return refuse(t("asks.finishDictating"));
     const plan = planBefore(parts(), pid, pageNow(), value);
     if ("stuck" in plan) return refuse(sayStuck(plan.stuck));
     const first = plan.go;
@@ -1396,8 +1515,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const verdict = first.length === 1 ? first[0]!.value?.kind : null;
       const end = await carried(verdict === "yes" || verdict === "no" ? verdict : null);
       // What changes? opened: that question is still to answer, so nothing goes, and nothing was refused.
-      if (end === "prompted") return ANSWER_EARLIER;
-      if (!end) return refuse("Your notes on the file were not sent. Try again.");
+      if (end === "prompted") return ANSWER_EARLIER();
+      if (!end) return refuse(t("asks.view.notesNot"));
       const why = await answerEach(id, first);
       if (why) return refuse(why);
       // Taken. The part goes once the ask is read as it is now, so its own answer is what is read last; the hub decides
@@ -1426,10 +1545,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     <Show when={queued() && pos() >= 0 && !phone() && !rqOn()}>
       <p class="kh q akv-kh">
         <span>
-          <kbd>J</kbd> <kbd>K</kbd> Move
+          <kbd>J</kbd> <kbd>K</kbd>{" "}{t("asks.view.move")}
         </span>
         <span>
-          <kbd>A</kbd> Answer
+          <kbd>A</kbd> {t("asks.answer")}
         </span>
       </p>
     </Show>
@@ -1437,16 +1556,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   const stepper = () => (
     <Show when={queued() && pos() >= 0 && !rqOn()}>
-      <span class="akv-sp" role="group" aria-label="Asks">
-        <button type="button" class="ib" aria-label="Previous ask" title="Previous (K)" disabled={pos() <= 0} onClick={() => step(-1)}>
+      <span class="akv-sp" role="group" aria-label={t("asks.view.asks")}>
+        <button type="button" class="ib" aria-label={t("asks.view.previous")} title={t("asks.view.previousKey")} disabled={pos() <= 0} onClick={() => step(-1)}>
           <Ic i="i-upc" class="ic s" />
         </button>
         <span class="num akv-pos">
           <bdi>
-            {pos() + 1} of {order().length}
+            {t("asks.view.of", { i: pos() + 1, n: order().length })}
           </bdi>
         </span>
-        <button type="button" class="ib" aria-label="Next ask" title="Next (J)" disabled={pos() >= order().length - 1} onClick={() => step(1)}>
+        <button type="button" class="ib" aria-label={t("asks.view.next")} title={t("asks.view.nextKey")} disabled={pos() >= order().length - 1} onClick={() => step(1)}>
           <Ic i="i-down" class="ic s" />
         </button>
       </span>
@@ -1476,6 +1595,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       />
     </Show>
   );
+  /** Expanded from beside the list, with room for both: the way back beside it, in the same place. The trail is the way out. */
+  const singleBar = () => (
+    <Show when={besideAgain()}>
+      <SingleAskFocusBar onBeside={showBeside} />
+    </Show>
+  );
   /**
    * The question the queue's 1 to 9 pick on: the one focused (its heading, or anything in it) when it offers options to
    * choose from, else the first that does. A choice or a pick, or a yes or no among several questions (drawn as options
@@ -1486,7 +1611,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return k === "choice" || k === "pick" || (VERDICTS.has(k) && numbers().has(str(q.part.id)));
   };
   const optTarget = createMemo(() => {
-    const list = qs().filter(optEligible);
+    const list = qsRead().filter(optEligible);
     const focused = rqFocusPart();
     return str((focused ? list.find((q) => str(q.part.id) === focused) : undefined)?.part.id ?? list[0]?.part.id);
   });
@@ -1514,7 +1639,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           here?.querySelector<HTMLElement>(".od-words :is(input, textarea)")?.focus();
         }}
       >
-        Answer in words
+        {t("asks.inWords")}
       </button>
     </Show>
   );
@@ -1522,24 +1647,27 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /**
    * What is done with the ask besides answering it, in its title's row at every width: Open thread (else its task,
-   * else its routine; Back returns here), Snooze beside the Inbox's list, Copy ID (open or closed: named in a message, it
-   * becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is closed, its
-   * own window. Their words show where the row has the room
-   * (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
+   * else its routine; Back returns here), Snooze beside the Inbox's list or expanded, Copy ID (open or closed: named in a
+   * message, it becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is
+   * closed, its own window. Their words show where the row has the room (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
    */
   const actions = () => (
-    <span class="akv-acts" role="group" aria-label="This ask">
+    <span class="akv-acts" role="group" aria-label={t("asks.view.this")}>
       <OpenSource ask={ask()!} class="btn ask-src" />
       {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
       <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
-        {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
+        {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label={t("asks.snooze")} name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
+      </Show>
+      {/* Expanded, in the same place: its menu is the one S opens. */}
+      <Show when={singleExpanded() && snoozeThread()}>
+        {(id) => <QueueSnooze class="btn akv-sz" thread={id()} name={str(src.thread()?.title)} menu={snoozeMenu} onOpen={(o) => setRqSnooze(o)} onSnoozed={singleSnoozed} phone={phone()} />}
       </Show>
       <CopyIdButton id={props.id} kind="ask" class="ib" />
       <Show when={open() && !got.settling()}>
         <AskMoreMenu ask={ask()!} thread={src.thread()} role={src.role()} onDone={dismissed} focuses={queued} sheet />
       </Show>
       <Show when={!open() && offersPopout(`ask:${props.id}`)}>
-        <button type="button" class="ib akv-pop" aria-label="Open in new window" title="Open in new window" onClick={() => void openInNewWindow(askPopoutTarget(props.id, project(), str(ask()?.title)))}>
+        <button type="button" class="ib akv-pop" aria-label={t("asks.openWindow")} title={t("asks.openWindow")} onClick={() => void openInNewWindow(askPopoutTarget(props.id, project(), str(ask()?.title)))}>
           <Ic i="i-open-app" class="ic s" />
         </button>
       </Show>
@@ -1551,7 +1679,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     () => props.id,
     () => void setWhole(false),
   );
-  const headed = () => (ask() && titleOf(ask()!)) || "Ask";
+  const headed = () => (ask() && titleOf(ask()!)) || t("asks.ask");
 
   const body = () => (
     <Show
@@ -1566,7 +1694,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Dismissed ask={ask()!} id={`akv-${props.id}-wd`} class="akv-wd">
         {(note) => <Words text={note} id={`akv-${props.id}-wn`} class="akm" />}
       </Dismissed>
-      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
+      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 && !bundled.bundle() ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
       {/* A revision the ask pins (DELIVERABLES_UNIFIED_SPEC 11.4): the file itself, between the facts and the question. */}
       <AskPin ask={props.id}
         askRev={ask()?.rev as number | string | undefined}
@@ -1596,9 +1724,26 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       {/* An ask that asks reads its story, what it rests on, then its questions; one that shows something to judge (a
           page, a draft, a change, an approval) reads its story, the thing itself, then what it rests on. */}
       <Show when={!judge()}>{backing()}</Show>
-      <div class="akv-parts">
-        <For each={shown()} keyed={(p) => str(p.id)}>
+      <Show when={bundled.bundle()}>
+        {(b) => (
+          <BundleStrip
+            bundle={b()}
+            ask={{ state: state(), together: !!ask()?.together }}
+            index={b().laidOut.map((p) => ((l) => ({ part: str(p.id), n: numbers().get(str(p.id)) ?? 1, ...(l?.scope ? { heading: l.scope, about: [l.name, l.model].filter(Boolean).join(" ") } : { heading: l?.name ?? headingOf(p), about: l?.model ?? "" }) }))(bundled.labelOf(p)))}
+            onJump={jump}
+          >
+            {/* A phone's answer bar stands after the last change: the same actions, where the ask opens. */}
+            <Show when={phone() && answerable() && qs().length > 3}>
+              <BundleActs bulk={bulk} held={busy() || uploading() || dictating()} onApproveAll={(e) => void submit(e, "rest")} onSend={(e) => void submit(e)} class="abn-acts" />
+            </Show>
+          </BundleStrip>
+        )}
+      </Show>
+      <div class="akv-parts" data-bundle={bundled.bundle() ? "" : undefined}>
+        <For each={laidOut()} keyed={(p) => str(p.id)}>
           {(p) => (
+            <>
+            <Show when={groupHead(p())}>{(g) => <ScopeHead group={g()} id={groupId(g().key)} />}</Show>
             <Show
               when={!(script() && str(p().id) === scriptPid())}
               fallback={
@@ -1636,10 +1781,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
-                    <span class="akv-q">{SPEND_PART_HEADING}</span>
+                    <span class="akv-q">{spendHeading(p())}</span>
                   </h2>
                   <div class="akq-b">
-                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} checks={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
                   </div>
                 </section>
               }
@@ -1650,7 +1795,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
-                    <span class="akv-q">{CUA_PART_HEADING}</span>
+                    <span class="akv-q">{CUA_PART_HEADING()}</span>
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
@@ -1667,7 +1812,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
                     {/* A profile's part names its own action as its heading (Allow again, Pair again); the asker's own question wins. */}
                     <span class="akv-q">
-                      <Show when={headingOf(p()) === CONNECT_PART_HEADING} fallback={headingOf(p())}>
+                      <Show when={headingOf(p()) === CONNECT_PART_HEADING()} fallback={headingOf(p())}>
                         <ConnectHeading part={p()} />
                       </Show>
                     </span>
@@ -1851,7 +1996,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             >
             <Show
               when={partLive(p())}
-              fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
+              fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} placing={placing(p())} under={under(p())} />}
             >
               <Question
                 ask={ask()!}
@@ -1866,7 +2011,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 ensureActive={(value) => ensureActive(str(p().id), value)}
                 disabled={busy()}
                 notes={notesFor(p())}
-                rqOptTarget={rqOn() && optTarget() === str(p().id)}
+                label={bundled.labelOf(p())?.text}
+                placing={placing(p())}
+                under={under(p())}
+                quiet={!!bundled.bundle()}
+                rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
               />
             </Show>
             </Show>
@@ -1881,6 +2030,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             </Show>
             </Show>
             </Show>
+            </>
           )}
         </For>
       </div>
@@ -1888,95 +2038,69 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     </Show>
   );
 
-  /** Back in a narrow window's title row, and on a wide one's strip. */
-  const backIcon = () => (
-    <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-      <Ic i="i-back" />
-    </button>
-  );
-  const backWords = () => (
-    <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-      <Ic i="i-back" class="ic s" />
-      <span class="akv-bkw">{backLabel()}</span>
-    </button>
-  );
   /** Words of the ask, or of a page it brings, cited in its thread's next message (`target`). */
   const cite = (excerpt: string, comment: string) => {
     const to = target();
     if (!to) return;
     addCite(to, excerpt, comment);
-    toast("Cited in thread");
+    toast(t("asks.view.cited"));
   };
 
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
-      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue, and no
-          Back but to the screen it was opened from there (its thread's window, Read it all). Its sync's words stay;
-          narrow, its title stays too. */}
-      <Show
-        when={!isPopoutWindow()}
-        fallback={
-          <Show
-            when={phone()}
-            fallback={
-              <Show when={canGoBackHistory()} fallback={<SyncChromeStatus />}>
-                <nav class="akv-nav" aria-label="Back">
-                  {backWords()}
-                  <SyncChromeStatus />
-                </nav>
-              </Show>
-            }
-          >
-            <header class="pgh">
-              <Show when={canGoBackHistory()}>{backIcon()}</Show>
-              <h1 class="tt who one akv-t" id={ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
-                <bdi>{headed()}</bdi>
-              </h1>
-              <SyncChromeStatus />
-              <Show when={ask()}>{actions()}</Show>
-            </header>
-          </Show>
-        }
-      >
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
+      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue. Its
+          sync's words stay; narrow, its title stays too. Its trail starts at the screen it was opened on. */}
       <Show
         when={phone()}
         fallback={
-          <nav class="akv-nav" aria-label="Back">
-            {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
+          <div class="akv-nav" data-trail-host data-steps={queued() && (rqOn() || pos() >= 0) && !singleExpanded() && !isPopoutWindow() ? "" : undefined}>
+            {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
             <Show
               when={!inboxBeside()}
               fallback={
-                <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={backToList}>
-                  <Ic i="i-x" />
-                </button>
+                <>
+                  <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={() => backToList()}>
+                    <Ic i="i-x" />
+                  </button>
+                  <button type="button" class="ib akv-exp" aria-label={t("asks.expand")} title={t("asks.expand")} onClick={expand}>
+                    <Ic i="i-full" class="ic s" />
+                  </button>
+                </>
               }
             >
-              {/* Beside the sidebar's own Back (`.sh-back`) a second one is the same button twice: drawn only with the
-                  sidebar folded away or nothing of this session behind the ask (#38479). */}
-              <Show when={wideDetailBack()}>
-                {backWords()}
-              </Show>
+              <ScreenTrail shape="stacked" onGo={goUp} />
             </Show>
-            {/* Beside Back, never at the row's end: a toast stands top right over that end for as long as answers come. */}
-            {stepper()}
-            {queueBar()}
+            {/* Beside the trail, never at the row's end: a toast stands top right over that end for as long as answers come. */}
+            <Show when={!isPopoutWindow()}>
+              <Show when={!singleExpanded()} fallback={singleBar()}>
+                {stepper()}
+              </Show>
+              {queueBar()}
+            </Show>
             <SyncChromeStatus />
-            <span class="akv-end">{keys()}</span>
-          </nav>
+            <Show when={!isPopoutWindow()}>
+              <span class="akv-end">
+                {/* Expanded, its keys stand where J, K and A do beside the list: the title never moves. */}
+                <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
+                  {keys()}
+                </Show>
+              </span>
+            </Show>
+          </div>
         }
       >
-        <header class="pgh">
-          {backIcon()}
-          <h1 class="tt who one akv-t" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
+        <header class="pgh u-trail-h">
+          <ScreenTrail shape="stacked" onGo={goUp} />
+          <h1 class="tt who one akv-t u-trail-who" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
             <bdi>{headed()}</bdi>
           </h1>
           <SyncChromeStatus />
-          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under it. */}
-          <Show when={rqOn()} fallback={<Show when={ask()}>{actions()}</Show>}>
+          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
+              it. Expanded, the row is as ever: the trail is the way out. */}
+          <Show when={rqOn() && !isPopoutWindow()} fallback={<Show when={ask()}>{actions()}</Show>}>
             {queueBar()}
           </Show>
         </header>
-      </Show>
       </Show>
       <Show when={rqOn() && !phone() && !isPopoutWindow()}>
         <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={open() && !!threadId()} />
@@ -2000,10 +2124,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {badge()}
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
-                    <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs). */}
+                    <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
+                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs).
+                        Expanded, neither. */}
                     <Show when={phone()}>
-                      <Show when={rqOn()} fallback={stepper()}>
+                      <Show when={rqOn()} fallback={<Show when={!singleExpanded()}>{stepper()}</Show>}>
                         {actions()}
                       </Show>
                     </Show>
@@ -2011,16 +2136,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
                   <Show when={waiting()}>
                     <p class="akv-up" role="status">
-                      <span>{updater()} updated this ask</span>
+                      <span>{t("asks.view.updatedBy", { who: updater() })}</span>
                       <button type="button" class="btn" onClick={showChanges}>
-                        Show changes
+                        {t("asks.showChanges")}
                       </button>
                     </p>
                   </Show>
                   {/* An answer on its way to the hub, or why an open ask is only read here: one quiet line. */}
                   <Show when={got.settling() && got.sent() && !got.error()}>
                     <p class="q akv-note" role="status">
-                      {isDismissingAsk(props.id) ? "Dismissing this ask" : "Sending your answer"}
+                      {isDismissingAsk(props.id) ? t("asks.view.dismissing") : t("asks.view.sending")}
                     </p>
                   </Show>
                   <Show when={why()}>
@@ -2030,9 +2155,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 {/* Settling, and the hub's record of it could not be read yet: what shows is not yet confirmed. */}
                 <Show when={got.settling() && got.error()}>
                   <div class="akv-err" role="alert">
-                    <p>{got.sent() ? "Couldn't confirm your answer yet" : "Couldn't refresh this ask"}</p>
+                    <p>{got.sent() ? t("asks.view.unconfirmed") : t("asks.view.couldntRefresh")}</p>
                     <button type="button" class="btn" onClick={() => got.retry()}>
-                      Try again
+                      {t("asks.w.tryAgain")}
                     </button>
                   </div>
                 </Show>
@@ -2041,14 +2166,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   {body()}
                 </div>
                 <Show when={answerable() && !page() && script() && qs().length === 1}>
-                  <div class="akb akv-scb" role="group" aria-label="Your answer">
+                  <div class="akb akv-scb" role="group" aria-label={t("asks.yourAnswer")}>
                     <Show when={scriptWhy()}>
                       <p class="akq-er" role="alert">
                         {scriptWhy()}
                       </p>
                     </Show>
                     <div class="akb-row" data-fold={scriptFold.folded() ? "" : undefined}>
-                      <CommentField ask={props.id} part={scriptPid()} label="Add a comment" class="akb-f" id={`akb-${props.id}-sf`} fold={scriptFold} />
+                      <CommentField ask={props.id} part={scriptPid()} label={t("asks.view.addComment")} class="akb-f" id={`akb-${props.id}-sf`} fold={scriptFold} />
                       <div class="acts akb-acts">
                         <CommentIcon fold={scriptFold} field={`akb-${props.id}-sf`} />
                         <button
@@ -2058,20 +2183,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                           disabled={busy() || dictating()}
                           onClick={(e) => void submit(e, "yes")}
                         >
-                          Approve and turn on
+                          {t("asks.approveOn")}
                         </button>
                         <button type="button" class="btn" data-hold="" disabled={busy() || dictating()} onClick={(e) => void submit(e, "no")}>
-                          Decline
+                          {t("asks.w.decline")}
                         </button>
                       </div>
                     </div>
-                    <p class="q akv-scx">Approve makes the routine and turns it on. Decline tells {updater()} no, and it is not offered in that thread again.</p>
+                    <p class="q akv-scx">{t("asks.routineHow", { who: updater() })}</p>
                   </div>
                 </Show>
                 <Show when={answerable() && !page() && qs().length > 0 && !(script() && qs().length === 1) && !(pinned() && pinVerdict())}>
                   <AnswerBar
                     ask={a()}
-                    qs={qs()}
+                    qs={qsRead()}
                     numbers={numbers()}
                     busy={busy()}
                     uploading={uploading()}
@@ -2080,6 +2205,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     always={qs().length === 1 && canAlways(a(), qs()[0]!.part)}
                     onSend={(e, v) => void submit(e, v)}
                     onJump={jump}
+                    bundle={bundled.bundle() ? { scopeOf: (p) => bundled.labelOf(p)?.scope ?? "", bulk, onApproveAll: (e) => void submit(e, "rest") } : undefined}
                   />
                 </Show>
               </article>
@@ -2088,24 +2214,24 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         </Match>
         <Match when={got.loading()}>
           <p class="nil akv-ld" role="status">
-            Loading
+            {t("asks.w.loading")}
           </p>
         </Match>
         <Match when={got.error()}>
           <div class="akv-nf">
             <p class="nil" role="alert">
-              Couldn't load this ask
+              {t("asks.view.couldntLoad")}
             </p>
             <button type="button" class="btn" onClick={() => got.retry()}>
-              Try again
+              {t("asks.w.tryAgain")}
             </button>
           </div>
         </Match>
         <Match when={got.missing()}>
           <div class="akv-nf">
-            <p class="nil">Ask not found</p>
+            <p class="nil">{t("asks.view.notFound")}</p>
             <button type="button" class="btn" onClick={() => go(needs())}>
-              Back to Inbox
+              {t("asks.view.backInbox")}
             </button>
           </div>
         </Match>

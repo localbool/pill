@@ -19,27 +19,31 @@ import { palSeedOf } from "../board/pillPal/traits";
 import { runsNow } from "../shell/grouping";
 import { modelWords } from "./modelWords";
 import { Inline } from "../md/inline";
-import { OPEN_THREAD, helperMode } from "./blocks";
+import { STATE, helperMode } from "./blocks";
 import type { HelperBlock } from "./crew";
 import { ChildThreadList, Status, activityOf, cardStateOf, statusTitle, threadTimes } from "./SubagentCard";
 import type { CardState, Folds } from "./SubagentCard";
 import { isStopping, requestStop } from "./stopping";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
-const STATE_WORD: Record<CardState, string> = { running: "Running", queued: "Queued", stuck: "Stuck", failed: "Failed", done: "Done" };
+const TALLY = { running: "thread.crew.tally.running", queued: "thread.crew.tally.queued", stuck: "thread.crew.tally.stuck", failed: "thread.crew.tally.failed", done: "thread.crew.tally.done" } as const satisfies Record<CardState, Key>;
 /** What a crew's head says, what wants the reader first. */
 const HEAD_ORDER: readonly CardState[] = ["failed", "stuck", "running", "queued", "done"];
 
 /** A helper's state in a word, with how long it has run while it runs. `short` (a phone's row): the time alone, beside the orbit that says it runs. */
 export function crewStateWords(state: CardState, from: number, clock: number, short = false): string {
-  if (state !== "running" || !from) return STATE_WORD[state];
-  return short ? ran(clock - from) : `Running ${ran(clock - from)}`;
+  if (state !== "running" || !from) return STATE[state]!;
+  return short ? ran(clock - from) : say("thread.crew.runningFor", { time: ran(clock - from) });
 }
 
 /** How a crew stands, a token a state: "1 running", "2 done". Nothing while every one stands alike: each row says it. */
 export function crewTally(states: readonly CardState[]): { state: CardState; words: string }[] {
   const tally = HEAD_ORDER.flatMap((s) => {
     const n = states.filter((x) => x === s).length;
-    return n ? [{ state: s, words: `${n} ${STATE_WORD[s].toLowerCase()}` }] : [];
+    return n ? [{ state: s, words: say(TALLY[s], { n: String(n) }) }] : [];
   });
   return tally.length > 1 ? tally : [];
 }
@@ -50,7 +54,7 @@ function CrewRow(props: { block: HelperBlock; folds: Folds; parent: Row | null |
   const t = useRow("thread", id);
   const role = useRow("role", () => str(t()?.role) || null);
   const who = () => cap(str(role()?.name));
-  const name = () => str(t()?.title).trim() || who() || "Helper";
+  const name = () => str(t()?.title).trim() || who() || say("thread.crew.helper");
   const model = () => modelWords(str(t()?.model), m.models());
   const palRole = () => str(role()?.name) || str(t()?.handle).replace(/-[0-9a-z]+$/, "") || "workhorse";
   const state = () => cardStateOf(t(), props.block.state);
@@ -84,7 +88,7 @@ function CrewRow(props: { block: HelperBlock; folds: Folds; parent: Row | null |
         <button
           type="button"
           class="crw-hit"
-          aria-label={`${OPEN_THREAD}: ${name()}. ${[who(), model(), words()].filter(Boolean).join(", ")}`}
+          aria-label={say("thread.note.openThreadAbout", { name: name(), about: [who(), model(), words()].filter(Boolean).join(say("thread.note.comma")) })}
           title={title()}
           onClick={() => openThread(id(), t() ? str(t()!.project) || null : place().project)}
         />
@@ -109,18 +113,18 @@ function CrewRow(props: { block: HelperBlock; folds: Folds; parent: Row | null |
         </span>
         <span class="crw-e">
           <span class="crw-cp">
-            <CopyIdButton id={id()} kind="thread" label={`Copy ID for ${name()}`} />
+            <CopyIdButton id={id()} kind="thread" label={say("thread.crew.copyId", { name: name() })} />
           </span>
           <Show when={mode() === "holds" && state() === "running" && !phone()}>
-            <button type="button" class="btn crw-stop" aria-label={`Stop ${name()}`} disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={() => void requestStop(id(), str(t()?.turn) || null, send)}>
-              {stopping() ? "Stopping" : "Stop"}
+            <button type="button" class="btn crw-stop" aria-label={say("thread.crew.stopNamed", { name: name() })} disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={() => void requestStop(id(), str(t()?.turn) || null, send)}>
+              {stopping() ? say("threadBoot.note.state.stopping") : say("thread.note.stop")}
             </button>
           </Show>
           <Status class="crw-s" state={state()} words={crewStateWords(state(), times().from, now(), phone())} from={times().from} to={times().to} />
         </span>
       </div>
       <Show when={!phone()}>
-        <ChildThreadList parent={id()} ancestors={skip()} label={`Started by ${name()}`} from={name()} class="crw-kids" folds={props.folds} scope={props.block.key} byWork />
+        <ChildThreadList parent={id()} ancestors={skip()} label={say("thread.crew.startedBy", { name: name() })} from={name()} class="crw-kids" folds={props.folds} scope={props.block.key} byWork />
       </Show>
     </li>
   );
@@ -135,10 +139,10 @@ export function CrewCard(props: { members: readonly HelperBlock[]; folds: Folds;
     return crewTally(props.members.map((b) => cardStateOf(by.get(b.thread), b.state)));
   });
   return (
-    <section class="crw" aria-label={props.members.length > 1 ? "Helpers" : "Helper"} data-many={props.members.length > 1 ? "" : undefined} data-marks={crafted() ? "" : undefined}>
+    <section class="crw" aria-label={props.members.length > 1 ? say("thread.crew.helpers") : say("thread.crew.helper")} data-many={props.members.length > 1 ? "" : undefined} data-marks={crafted() ? "" : undefined}>
       <Show when={props.members.length > 1}>
         <p class="crw-h num">
-          <b>Helpers</b>
+          <b>{say("thread.crew.helpers")}</b>
           <span>{props.members.length}</span>
           <span class="crw-ty">
             <For each={tally()} keyed={(x) => x.state}>

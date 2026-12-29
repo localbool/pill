@@ -16,6 +16,8 @@ import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
 import { useTouchOnlyPointer } from "./composerKeys";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 /** The tallest the words grow before they scroll in their field (`.nec-t`'s `max-height`). */
 export const NOTE_FIELD_MOST = 160;
@@ -191,7 +193,7 @@ export function NoteEditCard(props: NoteEditProps): JSX.Element {
           class="nec-t"
           rows="2"
           aria-label={props.label}
-          placeholder="Comment"
+          placeholder={t("threadBoot.message.comment")}
           autocomplete="off"
           ref={(el) => {
             field = el;
@@ -234,14 +236,14 @@ export function NoteEditCard(props: NoteEditProps): JSX.Element {
             }}
           >
             <Ic i="i-trash" class="ic s" />
-            <span>Remove</span>
+            <span>{t("threadBoot.message.remove")}</span>
           </button>
           <span class="nec-sp" />
           <button type="button" class="btn ghost nec-no" onClick={() => cancel()}>
-            Cancel
+            {t("threadBoot.message.cancel")}
           </button>
           <button type="button" class="btn pri nec-ok" disabled={!keepable(typed())} onClick={() => save()}>
-            Save
+            {t("threadBoot.message.save")}
           </button>
         </div>
         <VoiceBar host={voice} field={() => field} />

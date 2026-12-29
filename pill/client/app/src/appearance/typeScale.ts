@@ -33,14 +33,20 @@ export function floorOf(size: number): number {
   if (size < 26) return 15;
   return size === 26 ? 22 : 0;
 }
+/**
+ * The smallest a small size is drawn in Chinese, px: a character has strokes a letter does not, so none is under 11 at any
+ * text size. Only the sizes whose own floor is lower are here, and code, which is Latin, keeps its own.
+ */
+export const CHINESE_FLOOR = 11;
+const CHINESE_SIZES: readonly number[] = SIZES.filter((n) => n >= CHINESE_FLOOR && floorOf(n) > 0 && floorOf(n) < CHINESE_FLOOR);
 /** A dock label's line keeps 13px under its 10px words. */
 export const lineFloorOf = (line: number): number => (line === 14 ? 13 : 0);
 
 /** To the nearest `step`, a half rounded up, as CSS `round(nearest, …)`. The nudge takes 0.92 * 12.5's last bit out. */
 const near = (v: number, step: number): number => Math.floor(v / step + 0.5 + 1e-9) * step;
 
-/** A size of type at `scale` (1 is 100%), px: to the half pixel, never under its floor. */
-export const fontPx = (size: number, scale: number): number => Math.max(floorOf(size), near(size * scale, 0.5));
+/** A size of type at `scale` (1 is 100%), px: to the half pixel, never under its floor, nor in Chinese under that one's. */
+export const fontPx = (size: number, scale: number, chinese = false): number => Math.max(chinese && size >= CHINESE_FLOOR ? CHINESE_FLOOR : 0, floorOf(size), near(size * scale, 0.5));
 /** A line's height at `scale`, px: whole. */
 export const linePx = (line: number, scale: number): number => Math.max(lineFloorOf(line), near(line * scale, 1));
 
@@ -60,4 +66,11 @@ export function typeScaleDecls(channel: Channel, rounded: boolean): Array<[name:
     ...SIZES.map((n): [string, string] => [c.size + nameOf(n), sum(n, c.scale, floorOf(n), rounded ? 0.5 : null)]),
     ...LINES.map((n): [string, string] => [c.line + nameOf(n), sum(n, c.scale, lineFloorOf(n), rounded ? 1 : null)]),
   ];
+}
+
+/** What of a channel's tokens Chinese says anew, over the ones above: the small sizes, by its own floor. */
+export function chineseScaleDecls(channel: Channel, rounded: boolean): Array<[name: string, value: string]> {
+  if (channel === "mono") return [];
+  const c = CHANNELS[channel];
+  return CHINESE_SIZES.map((n): [string, string] => [c.size + nameOf(n), sum(n, c.scale, CHINESE_FLOOR, rounded ? 0.5 : null)]);
 }

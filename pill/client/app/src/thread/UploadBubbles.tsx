@@ -10,6 +10,8 @@ import { SentText } from "../attach/Sent";
 import { arriveSent, relaySent } from "../kit/motion";
 import { Foot, UpChip, filesOf, wordsOf } from "./UploadSend";
 import { outgoingBubbles, spokenValue } from "./uploadSend";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /** The thread's messages waiting on their files, as the bubbles they will be, after those drawn as sent. */
 export function UploadBubbles(props: { thread: string; messageable: boolean }): JSX.Element {
@@ -28,9 +30,9 @@ export function UploadBubbles(props: { thread: string; messageable: boolean }): 
         onCleanup(() => relaySent());
         return (
           <article class={{ me: true, "me-snt": true, "me-up": true, "me-up-dic": !!item().dictation, "me-up-only": bare() }} data-up={item().id} data-phase={item().phase()} data-dictation={item().dictation?.handle.state()} ref={(el: HTMLElement) => (bubble = el)}>
-            <h3 class="sr">You</h3>
+            <h3 class="sr">{t("thread.upload.you")}</h3>
             <Show when={files().length > 0}>
-              <ul class="acs sent me-up-files" aria-label="Files">
+              <ul class="acs sent me-up-files" aria-label={t("thread.upload.files")}>
                 <For each={files()} keyed={(f) => f.key}>
                   {(f) => (
                     <li>
@@ -41,7 +43,7 @@ export function UploadBubbles(props: { thread: string; messageable: boolean }): 
               </ul>
             </Show>
             <Show when={item().refs.length > 0 || item().notes.length > 0}>
-              <ul class="acs sent me-up-refs" aria-label="References">
+              <ul class="acs sent me-up-refs" aria-label={t("thread.upload.refs")}>
                 <For each={item().refs}>
                   {(r) => (
                     <li>

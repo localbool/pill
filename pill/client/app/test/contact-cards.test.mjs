@@ -3,6 +3,7 @@
 // until the hub has them (`pressSaver`); then its switch, first on the stand-in (a person, a group, Read only,
 // Fine-tuned, blocked, the owner, a refusal), then on real hubs: one that says `feat:pill_link_cards` (a press kept,
 // two at once, one left behind and come back to, the line down), and one that does not, where nothing of it is drawn.
+// Each turn is in the contact's Changes, whose Undo moves the switch back.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { NOOR, contactWikis } from "../demo/seed.mjs";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -42,7 +44,7 @@ test("on until it is turned off, and a press sends that field alone", () => {
   assert.deepEqual(L.publicCardsArgs("ctc_1", true), { contact: "ctc_1", cards_public_links: true });
   assert.equal(L.publicCardsNote(false), "Without asking you");
   assert.equal(L.publicCardsNote(true), "For anyone in the group, without asking you");
-  for (const words of [L.PUBLIC_CARDS_NAME, L.publicCardsNote(false), L.publicCardsNote(true)]) assert.deepEqual(L.hygiene(words), [], words);
+  for (const words of [L.PUBLIC_CARDS_NAME(), L.publicCardsNote(false), L.publicCardsNote(true)]) assert.deepEqual(L.hygiene(words), [], words);
 });
 
 /** A saver whose sends the test answers by hand: what was sent, what was said of a refusal, and what `ctc_1` shows. */
@@ -146,13 +148,18 @@ test("a hub switch or restore lets go of the row a press waited for, and one sti
   await p.answer(4, { ok: true, rev: 520 });
   assert.equal(p.shows(true, 515), false);
   stop();
-  assert.match(readFileSync(resolve(HERE, "../src/assistant/Approved.tsx"), "utf8"), /onHubSwitch\(\(\) => cardPresses\.forget\(\)\);/);
+  assert.match(asEnglish(readFileSync(resolve(HERE, "../src/assistant/Approved.tsx"), "utf8")), /onHubSwitch\(\(\) => cardPresses\.forget\(\)\);/);
 });
 
 const ROW = `document.querySelector('.asx .adp [data-cap=public_cards]')`;
 const SAID = `(() => { const li = ${ROW}; if (!li) return null; const s = li.querySelector('[role=switch]'), n = s.getAttribute('aria-describedby'); return { on: s.getAttribute('aria-checked'), label: s.getAttribute('aria-label'), note: li.querySelector('.aq')?.textContent ?? null, tied: n ? document.getElementById(n)?.textContent ?? null : null }; })()`;
 const press = (app) => app.run(`(${ROW}.querySelector('[role=switch]').click(), true)`);
 const is = (app, on) => app.until(`${ROW}?.querySelector('[role=switch]').getAttribute('aria-checked') === ${J(String(on))}`, 15_000);
+/** The contact's Changes, newest first: what each says, and whether it is undone or can be. */
+const CHANGES = `[...document.querySelectorAll('.asx .adp .aaud > li')].map((li) => [li.querySelector('.aw').textContent, li.classList.contains('aundone') ? 'undone' : li.querySelector('.btn') ? 'undo' : null])`;
+const turned = (name, on) => `${name}: sharing public pill.link cards turned ${on ? "on" : "off"}`;
+/** Presses Undo beside the newest change that says `words`. */
+const undoes = (app, words) => app.run(`([...document.querySelectorAll('.asx .adp .aaud > li')].find((li) => li.querySelector('.aw').textContent === ${J(words)} && li.querySelector('.btn')).querySelector('.btn').click(), true)`);
 const open = async (app, sel) => {
   await app.run(`__pill.go(${J({ project: null, screen: { kind: "assistant", tab: "approved", sel } })})`);
   await app.until(`location.hash.endsWith(${J(`/${sel}`)}) && !!document.querySelector('.asx .adp .adh')`, 20_000);
@@ -173,7 +180,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     // Cards come on while the page is open, as a hub's next welcome brings them.
     await app.run(`__pill.inApp.cards({ cards: [] })`);
     await app.until(`!!${ROW}`, 15_000);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Sam`, note: ALONE, tied: ALONE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Sam`, note: ALONE, tied: ALONE });
     const card = await app.run(CARD);
     assert.deepEqual([card.list, card.after], ["Cards", null], "Trusted: a card of its own");
 
@@ -185,7 +192,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
 
     // Another contact's page says that contact's own; a group says who can ask, while it is on.
     await open(app, WEEKEND);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Weekend plans`, note: NOTE, tied: NOTE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Weekend plans`, note: NOTE, tied: NOTE });
     await press(app);
     await is(app, false);
     assert.equal((await app.run(SAID)).note, null);
@@ -196,9 +203,18 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     await is(app, true);
     assert.deepEqual(await app.run(`__pill.assistant.sent().at(-1)`), { name: "contact.update", args: { contact: SAM, cards_public_links: true } });
 
+    // Both turns are in Sam's Changes, newest first; undone one by one, the switch goes back with each.
+    assert.deepEqual((await app.run(CHANGES)).slice(0, 2), [[turned("Sam", true), "undo"], [turned("Sam", false), "undo"]]);
+    assert.deepEqual(L.hygiene(turned("Sam", false)), []);
+    await undoes(app, turned("Sam", true));
+    await is(app, false);
+    await undoes(app, turned("Sam", false));
+    await is(app, true);
+    assert.deepEqual((await app.run(CHANGES)).slice(0, 2), [[turned("Sam", true), "undone"], [turned("Sam", false), "undone"]]);
+
     // Fine-tuned: in its capabilities, right after what it goes with, and gone as that is turned off.
     await open(app, ALI);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Ali`, note: ALONE, tied: ALONE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Ali`, note: ALONE, tied: ALONE });
     const fine = await app.run(CARD);
     assert.deepEqual([fine.list, fine.after], ["Capabilities", "run_tools"]);
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp .acapl').length`), 1, "no second card");
@@ -342,6 +358,17 @@ for (const [name, env, said] of [
         await is(app, true);
       }
       if (said) await presses(app, ids, kept, cmd);
+      if (said) {
+        // The hub's own entry, there as the press is kept: undone from the page, the switch and the row go back.
+        const off = turned(NOOR.name, false);
+        await press(app);
+        await keeps(kept, ids.trusted, false);
+        await app.until(`${CHANGES}[0]?.join() === ${J(`${off},undo`)}`, 15_000);
+        await undoes(app, off);
+        await is(app, true);
+        await keeps(kept, ids.trusted, null);
+        await app.until(`${CHANGES}.slice(0, 2).map((c) => c.join()).join('|') === ${J(`Undid: ${off},|${off},undone`)}`, 15_000);
+      }
       await open(app, ids.readOnly);
       assert.equal(await app.run(SAID), null, "Read only");
     } finally {

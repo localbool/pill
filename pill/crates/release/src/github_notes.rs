@@ -97,11 +97,11 @@ pub fn render_install_markdown(repo: &str, version: &str, names: &[&str]) -> Res
         out.push('\n');
     }
 
-    // The CLI, the node and an always-on hub: stable's installer.
+    // Anything, by one line: stable's installer.
     if !redpill {
-        out.push_str("### CLI & Always-On Hub\n\n");
+        out.push_str("### One Line, macOS & Linux\n\n");
         out.push_str(&format!(
-            "Linux & macOS. Checks the release's signature and checksums before anything runs.\n\n```bash\n# The pill CLI, hub, and node\n{INSTALL_SH}\n\n# Also run an always-on hub as a service (systemd on Linux, launchd on macOS)\n{INSTALL_SH} -s -- --hub\n```\n\n"
+            "Asks what to install: the desktop app, an always-on hub for a server, or this machine as a node of a hub you already run. Checks the release's signature and checksums before anything runs.\n\n```bash\n{INSTALL_SH}\n```\n\nWith no questions, for scripts and servers:\n\n```bash\n# The desktop app\n{INSTALL_SH} -s -- --desktop\n\n# An always-on hub as a service (systemd on Linux, launchd on macOS)\n{INSTALL_SH} -s -- --hub\n\n# The pill CLI, hub, and node programs alone\n{INSTALL_SH} -s -- --cli-only\n```\n\n"
         ));
     }
 
@@ -190,19 +190,33 @@ mod tests {
             );
             assert!(md.contains(&row), "no row {row:?} in\n{md}");
         }
-        assert!(md.contains("### CLI & Always-On Hub\n\n"), "{md}");
-        assert!(md.contains("\n# The pill CLI, hub, and node\n"), "{md}");
+        assert!(md.contains("### One Line, macOS & Linux\n\n"), "{md}");
         assert!(md.contains("\ncurl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash\n"), "{md}");
-        assert!(md.contains("\ncurl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --hub\n"), "{md}");
+        for option in ["--desktop", "--hub", "--cli-only"] {
+            assert!(md.contains(&format!("\ncurl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- {option}\n")), "{md}");
+        }
         assert!(md.contains(&format!("[`SHA256SUMS`]({})", dl("1.0.0", "SHA256SUMS"))), "{md}");
         assert!(md.contains(&format!("[`manifest.json.sig`]({})", dl("1.0.0", "manifest.json.sig"))), "{md}");
         // The order a visitor reads in: macOS, Linux, the CLI, verifying.
         let at = |s: &str| md.find(s).unwrap_or_else(|| panic!("{s} missing"));
-        assert!(at("### macOS") < at("### Linux") && at("### Linux") < at("### CLI & Always-On Hub") && at("### CLI") < at("**Verify:**"));
+        assert!(at("### macOS") < at("### Linux") && at("### Linux") < at("### One Line") && at("### One Line") < at("**Verify:**"));
         // Code fences close, and the table's rows all have four cells.
         assert_eq!(md.matches("```").count() % 2, 0);
         for line in md.lines().filter(|l| l.starts_with('|')) {
             assert_eq!(line.matches(" | ").count(), 3, "{line}");
+        }
+    }
+
+    /// Each option on the release page is one the repository's own
+    /// `install.sh` says it takes.
+    #[test]
+    fn every_option_given_is_one_install_sh_takes() {
+        let script = include_str!("../../../scripts/install.sh");
+        let md = render("1.0.0", &full("1.0.0"));
+        let options: Vec<&str> = md.lines().filter_map(|l| l.split_once("| bash -s -- ").map(|(_, option)| option)).collect();
+        assert_eq!(options.len(), 3, "{md}");
+        for option in options {
+            assert!(script.contains(&format!("\n  {option} ")) && script.contains(&format!("\n    {option}) ")), "install.sh does not take {option}");
         }
     }
 
@@ -244,7 +258,7 @@ mod tests {
         assert!(md.contains(&dl(v, "Pill-v1.0.0-redpill.7-linux-aarch64.deb")), "{md}");
         assert!(!md.contains("brew install"), "{md}");
         assert!(!md.contains("install.sh |"), "{md}");
-        assert!(!md.contains("### CLI & Always-On Hub"), "{md}");
+        assert!(!md.contains("### One Line"), "{md}");
         // With no disk image, a Redpill build has no macOS heading at all.
         let names: Vec<String> = full(v).into_iter().filter(|n| !n.ends_with(".dmg")).collect();
         assert!(!render(v, &names).contains("### macOS"));

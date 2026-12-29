@@ -13,10 +13,22 @@
 // window and the popover. The `pill_workspace_*` commands (which device Pill
 // is connected to) are the main window's alone (`workspace::capability`), and
 // so are the `pill_updater_*` ones, the app's own update
-// (`update::capability`), and the `pill_appimage_*` ones, which add Pill's
+// (`update::capability`), `set_app_locale`, the language the page is in
+// (`i18n::capability`), and the `pill_appimage_*` ones, which add Pill's
 // AppImage to a Linux desktop's menu (`appimage::capability`, granted only
-// while Pill runs from one). No other page gets IPC.
+// while Pill runs from one). `pill_open_outside` (a link opened in the person's
+// own browser) is for the main window, its pop-outs and the popover
+// (`outside::capability`). No other page gets IPC.
 fn main() {
+    // An app that looks elsewhere for its updates is for a test of them, and
+    // is said to be: no other build is made with it set by mistake.
+    for name in ["PILL_DESKTOP_RELEASES_BASE", "PILL_DESKTOP_TEST_BUILD"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(base) = set("PILL_DESKTOP_RELEASES_BASE").filter(|_| set("PILL_DESKTOP_TEST_BUILD").as_deref() != Some("1")) {
+        panic!("PILL_DESKTOP_RELEASES_BASE is {base}: an app that looks for its updates there is for a test alone, never a release. PILL_DESKTOP_TEST_BUILD=1 says this is one");
+    }
     // A build with Rust's static C runtime (`-C target-feature=+crt-static`)
     // links the whole of it, UCRT included: tauri-build's own static
     // vcruntime (which keeps the UCRT a DLL) would leave neither UCRT linked.
@@ -52,6 +64,7 @@ fn main() {
         "pill_window_close",
         "pill_window_set_theme",
         "pill_window_list",
+        "pill_open_outside",
         "oauth_capture_start",
         "oauth_capture_cancel",
         "pill_workspace_connect",
@@ -65,6 +78,7 @@ fn main() {
         "pill_updater_cancel",
         "pill_updater_restart",
         "pill_updater_set_channel",
+        "set_app_locale",
         "pill_appimage_get_state",
         "pill_appimage_add",
         "pill_appimage_restart",

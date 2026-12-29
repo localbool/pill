@@ -17,6 +17,8 @@ import { render } from "@solidjs/web";
 import { bindPersistentLayer } from "@ui-sdk/core";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+// `say` here: a card is `t` throughout this file.
+import { t as say } from "../i18n/t";
 import { StreamProgressBar } from "./StreamProgressBar";
 import type { StreamProgress } from "../files/progress";
 import { copyText } from "../clipboard";
@@ -670,14 +672,14 @@ function Parts(props: { parts: ToastPart[] }): JSX.Element {
               </Show>
             </span>
             <span class="u-toast-part-l">
-              <span class="u-sr">{p.done ? "Answered: " : "Still asked: "}</span>
+              <span class="u-sr">{p.done ? say("common.kit.toast.answered") : say("common.kit.toast.stillAsked")}</span>
               {p.label}
             </span>
           </li>
         )}
       </For>
       <Show when={view().more > 0}>
-        <li class="u-toast-part u-toast-part-more">and {view().more} more</li>
+        <li class="u-toast-part u-toast-part-more">{say("common.kit.toast.more", { n: String(view().more) })}</li>
       </Show>
     </ul>
   );
@@ -714,7 +716,7 @@ function DetailRows(props: { t: Accessor<ToastItem>; items: ToastDetailItem[] })
         )}
       </For>
       <Show when={view().more > 0}>
-        <li class="u-toast-det-row u-toast-det-more">and {view().more} more</li>
+        <li class="u-toast-det-row u-toast-det-more">{say("common.kit.toast.more", { n: String(view().more) })}</li>
       </Show>
     </ul>
   );
@@ -740,7 +742,7 @@ function DetailsCode(props: { code: string }): JSX.Element {
           });
         }}
       >
-        {copied() ? "Copied" : "Copy"}
+        {copied() ? say("common.copied") : say("common.copy")}
       </button>
     </div>
   );
@@ -858,7 +860,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
                 {(r) => (
                   <span class="u-toast-t-row">
                     <span class="u-toast-t">{t().text}</span>
-                    <span class="u-toast-frac" aria-label={`${r().done} of ${r().total} answered`}>
+                    <span class="u-toast-frac" aria-label={say("common.kit.toast.answeredOf", { done: String(r().done), total: String(r().total) })}>
                       {r().done}/{r().total}
                     </span>
                   </span>
@@ -882,8 +884,8 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
               <button
                 type="button"
                 class="u-toast-x"
-                aria-label="Dismiss"
-                title="Dismiss"
+                aria-label={say("common.kit.toast.close")}
+                title={say("common.kit.toast.close")}
                 onClick={(e: MouseEvent) => {
                   e.stopPropagation();
                   model.dismiss(t().id, true);
@@ -921,7 +923,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
                     model.toggleDetails(t().id);
                   }}
                 >
-                  {t().open ? "Hide details" : "Details"}
+                  {t().open ? say("common.kit.toast.hideDetails") : say("common.kit.toast.details")}
                   <Ic i="i-down" class="u-toast-chev" />
                 </button>
               </Show>
@@ -971,7 +973,7 @@ function ToastHost(): JSX.Element {
         ref={(el: HTMLDivElement) => (stack = el)}
         class="u-kit u-toast-stack"
         role="region"
-        aria-label="Notifications"
+        aria-label={say("common.kit.toast.region")}
         onPointerEnter={(e: PointerEvent) => {
           if (e.pointerType === "touch") return;
           setHover(true);
@@ -997,7 +999,7 @@ function ToastHost(): JSX.Element {
         <Show when={expanded() && live().length >= 2}>
           <div class="u-toast-clear">
             <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true)}>
-              Clear all ({live().length})
+              {say("common.kit.toast.clearAll", { n: String(live().length) })}
             </button>
           </div>
         </Show>

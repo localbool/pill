@@ -230,7 +230,7 @@ final class ShareViewController: UIViewController {
         host.didMove(toParent: self)
         outcomeCard = host
 
-        UIAccessibility.post(notification: .announcement, argument: [message, outcome.detail].compactMap { $0 }.joined(separator: ". "))
+        UIAccessibility.post(notification: .announcement, argument: [message, outcome.detail].compactMap { $0 }.joined(separator: NSLocalizedString("sentence.separator", value: ". ", comment: "Between a title and its line, read out")))
         let haptic = UINotificationFeedbackGenerator()
         haptic.notificationOccurred(outcome == .saved ? .success : .warning)
 

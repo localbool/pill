@@ -37,6 +37,41 @@ pub const TERMINAL_PTY_FEATURE: &str = "terminal_pty";
 /// frames. In [`crate::client::CLIENT_FEATURES`].
 pub const TERMINAL_PTY_CLIENT_FEATURE: &str = "terminal_pty";
 
+/// The feature a node says when it reads its machine's clipboard for the
+/// owner ([`HubTerminalFrame::ClipboardRead`]), a hub when it asks a node
+/// for it ([`crate::client::Wanted::TerminalClipboardRead`]), and a client
+/// when it reads the answer. In [`crate::wire::WIRE_FEATURES`] and
+/// [`crate::client::CLIENT_FEATURES`]. Only ever read because the owner
+/// asked, by a control of theirs: nothing a terminal prints asks for it.
+pub const TERMINAL_CLIPBOARD_FEATURE: &str = "terminal_clipboard";
+
+/// The most bytes of text a machine's clipboard is read for (1 MiB): more
+/// is refused whole ([`TERMINAL_CLIPBOARD_TOO_LARGE`]), never cut.
+pub const TERMINAL_CLIPBOARD_MOST: usize = 1024 * 1024;
+
+/// How long a node gives the machine's clipboard tool: past it the tool is
+/// killed ([`TERMINAL_CLIPBOARD_DID_NOT_ANSWER`]).
+pub const TERMINAL_CLIPBOARD_WAIT_MS: u64 = 3_000;
+
+/// Why no clipboard was read: it holds no text.
+pub const TERMINAL_CLIPBOARD_EMPTY: &str = "This machine's clipboard is empty";
+
+/// Why no clipboard was read: the machine has none to read (no desktop, no
+/// tool for it, a cloud sandbox).
+pub const TERMINAL_CLIPBOARD_UNAVAILABLE: &str = "This machine's clipboard is unavailable";
+
+/// Why no clipboard was read: it holds more than [`TERMINAL_CLIPBOARD_MOST`].
+pub const TERMINAL_CLIPBOARD_TOO_LARGE: &str = "This machine's clipboard holds more than 1 MB";
+
+/// Why no clipboard was read: its tool took longer than
+/// [`TERMINAL_CLIPBOARD_WAIT_MS`].
+pub const TERMINAL_CLIPBOARD_DID_NOT_ANSWER: &str = "This machine's clipboard did not answer in time";
+
+/// Why no clipboard was read: the machine's node has terminals, and is from
+/// before [`TERMINAL_CLIPBOARD_FEATURE`]. It begins as
+/// [`TERMINAL_NODE_TOO_OLD`] does, which clients know it by.
+pub const TERMINAL_CLIPBOARD_NODE_TOO_OLD: &str = "Update this machine's Pill Node to get its clipboard";
+
 /// Why a terminal can't be opened on a machine whose node is from before
 /// [`TERMINAL_PTY_FEATURE`].
 pub const TERMINAL_NODE_TOO_OLD: &str = "Update this machine's Pill Node to use the interactive terminal";
@@ -191,6 +226,11 @@ pub struct TerminalSessionInfo {
     /// too.
     #[serde(default)]
     pub host_replies: bool,
+    /// Its node reads its machine's clipboard when the owner asks
+    /// ([`TERMINAL_CLIPBOARD_FEATURE`]): false from a node before that, and
+    /// in a cloud sandbox, which has none.
+    #[serde(default)]
+    pub clipboard_read: bool,
 }
 
 /// What happened in a terminal, pushed live to its viewers.
@@ -314,6 +354,21 @@ pub struct TerminalAck {
     pub req: u64,
 }
 
+/// The text on a machine's clipboard, for `Wanted::TerminalClipboardRead`:
+/// only to the line that asked, kept nowhere, and in no log (its `Debug`
+/// says its length alone: it may be a password).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalClipboardGot {
+    pub req: u64,
+    pub text: String,
+}
+
+impl std::fmt::Debug for TerminalClipboardGot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalClipboardGot").field("req", &self.req).field("bytes", &self.text.len()).finish()
+    }
+}
+
 /// One terminal's event, to a line that subscribed to it. Kept nowhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalEventFrame {
@@ -368,6 +423,9 @@ pub enum HubTerminalFrame {
     /// End the shell and let go of its output.
     Close { req: u64, terminal_id: String },
     Status { req: u64, terminal_id: String },
+    /// The text on the machine's clipboard, for the owner who asked for it.
+    /// Sent only to a node that says [`TERMINAL_CLIPBOARD_FEATURE`].
+    ClipboardRead { req: u64 },
     /// An order from a newer hub: passed over.
     #[serde(other)]
     Unknown,
@@ -391,6 +449,18 @@ pub enum NodeTerminalFrame {
     Unknown,
 }
 
+/// Text read off a machine's clipboard, on its way to the owner who asked:
+/// its `Debug` says its length alone (it may be a password).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipboardText(pub String);
+
+impl std::fmt::Debug for ClipboardText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClipboardText({} bytes)", self.0.len())
+    }
+}
+
 /// A node's answer to one of the hub's terminal orders.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -412,6 +482,8 @@ pub enum TerminalReply {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         gap: bool,
     },
+    /// `ClipboardRead`: the text on the machine's clipboard.
+    Clipboard { text: ClipboardText },
     /// Refused, or failed, in words for the member.
     Failed { error: String },
     /// An answer from a newer node.
@@ -443,6 +515,7 @@ mod tests {
             exit_code: None,
             created_at: 1_794_873_600_000,
             host_replies: true,
+            clipboard_read: true,
         }
     }
 
@@ -478,6 +551,7 @@ mod tests {
             HubTerminalFrame::Resize { terminal_id: "t1".into(), cols: 100, rows: 30 },
             HubTerminalFrame::Close { req: 5, terminal_id: "t1".into() },
             HubTerminalFrame::Status { req: 6, terminal_id: "t1".into() },
+            HubTerminalFrame::ClipboardRead { req: 7 },
         ];
         for order in orders {
             let text = serde_json::to_string(&order).unwrap();
@@ -491,6 +565,7 @@ mod tests {
                 reply: TerminalReply::Subscribed { session: session(), replay: vec![TerminalEventKind::Data { seq: 10, data_b64: "aGk=".into() }], gap: true },
             },
             NodeTerminalFrame::Reply { req: 4, reply: TerminalReply::Failed { error: TERMINAL_REMOTE_OFF.into() } },
+            NodeTerminalFrame::Reply { req: 7, reply: TerminalReply::Clipboard { text: ClipboardText("a\nb".into()) } },
             NodeTerminalFrame::Event { terminal_id: "t1".into(), event: TerminalEventKind::Exit { seq: 11, exit_code: 130, signal: Some("SIGINT".into()) } },
             NodeTerminalFrame::Event { terminal_id: "t1".into(), event: TerminalEventKind::InputRefused { viewer_id: "tab".into(), seq: 4, reason: TERMINAL_INPUT_FULL.into() } },
             NodeTerminalFrame::Replay { req: 3, terminal_id: "t1".into(), event: TerminalEventKind::Data { seq: 9, data_b64: "aGk=".into() } },
@@ -507,6 +582,25 @@ mod tests {
         assert_eq!(serde_json::from_value::<NodeTerminalFrame>(json!({"op": "bell", "terminal_id": "t"})).unwrap(), NodeTerminalFrame::Unknown);
         assert_eq!(serde_json::from_value::<TerminalReply>(json!({"kind": "moved", "to": "x"})).unwrap(), TerminalReply::Unknown);
         assert_eq!(serde_json::from_value::<TerminalEventKind>(json!({"kind": "bell"})).unwrap(), TerminalEventKind::Unknown);
+    }
+
+    /// What was on a clipboard is in no log, whatever prints a frame of it;
+    /// a terminal from a node before it says it can't be read there.
+    #[test]
+    fn a_clipboards_text_is_never_printed_and_an_older_node_reads_none() {
+        let secret = "hunter2-\u{e9}";
+        let reply = NodeTerminalFrame::Reply { req: 7, reply: TerminalReply::Clipboard { text: ClipboardText(secret.into()) } };
+        assert_eq!(serde_json::to_value(&reply).unwrap(), json!({"op": "reply", "req": 7, "reply": {"kind": "clipboard", "text": secret}}));
+        let got = TerminalClipboardGot { req: 7, text: secret.into() };
+        for said in [format!("{reply:?}"), format!("{got:?}"), format!("{:#?}", crate::client::FeedFrame::TerminalClipboard(got.clone()))] {
+            assert!(!said.contains("hunter2"), "{said}");
+            assert!(said.contains(&secret.len().to_string()), "{said}");
+        }
+        let mut older = serde_json::to_value(session()).unwrap();
+        older.as_object_mut().unwrap().remove("clipboard_read");
+        assert!(!serde_json::from_value::<TerminalSessionInfo>(older).unwrap().clipboard_read);
+        assert!(crate::wire::WIRE_FEATURES.contains(&TERMINAL_CLIPBOARD_FEATURE));
+        assert!(crate::client::CLIENT_FEATURES.contains(&TERMINAL_CLIPBOARD_FEATURE));
     }
 
     #[test]

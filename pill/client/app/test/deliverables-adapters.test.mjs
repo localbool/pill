@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [R, S, T, SAFE, D, IR, FX, FT, DRAW, VIEW] = await loadMany([
   "deliverables/adapters/routing",
@@ -28,7 +29,7 @@ const [R, S, T, SAFE, D, IR, FX, FT, DRAW, VIEW] = await loadMany([
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADAPTERS = resolve(HERE, "../src/deliverables/adapters");
-const src = (name) => readFileSync(resolve(ADAPTERS, name), "utf8");
+const src = (name) => asEnglish(readFileSync(resolve(ADAPTERS, name), "utf8"), { tr: "" });
 /** Source with comments taken out, so a rule is checked against code, not against the words explaining it. */
 const code = (name) =>
   src(name)
@@ -838,7 +839,7 @@ test("HTML previews: the app's one interactive frame, scripts alone, under a pol
   // No frame of the adapters' own: a file's page goes to `viz/HtmlView`, whose frame gives scripts and nothing else.
   assert.equal((c.match(/<iframe/g) ?? []).length, 0);
   assert.doesNotMatch(c, /srcdoc|innerHTML|createObjectURL/, "never drawn on the app's origin");
-  const frame = readFileSync(resolve(ADAPTERS, "../../viz/HtmlView.tsx"), "utf8").match(/<iframe[\s\S]*?\/>/g);
+  const frame = asEnglish(readFileSync(resolve(ADAPTERS, "../../viz/HtmlView.tsx"), "utf8"), { tr: "" }).match(/<iframe[\s\S]*?\/>/g);
   assert.equal(frame.length, 1);
   assert.match(frame[0], /sandbox="allow-scripts"\s/);
   assert.doesNotMatch(frame[0], /allow-(?!scripts)|srcdoc/);
@@ -1225,16 +1226,17 @@ test("an .svgz is un-gzipped within svgzMost before it is looked at, never shown
   assert.match(c, /if \(!isSvgBytes\(bytes\)\) return setSvg/);
 });
 
-test("Mermaid is strict and drawn by the app's sandboxed diagram frame", () => {
-  assert.equal(SAFE.MERMAID_CONFIG.securityLevel, "strict");
-  assert.equal(SAFE.MERMAID_CONFIG.htmlLabels, false);
+test("Mermaid is at its strictest and drawn by the app's sandboxed diagram frame", () => {
+  assert.equal(SAFE.MERMAID_CONFIG.securityLevel, "stricter");
+  assert.equal(SAFE.MERMAID_CONFIG.imageLabels, false);
   const c = code("CodeAndDocsAdapter.tsx");
   assert.match(c, /import \{ MermaidBlock \} from "\.\.\/\.\.\/wiki\/Mermaid";/);
   assert.doesNotMatch(c, /from "mermaid"/, "no direct, unsandboxed Mermaid in the page");
   // The frame the adapters draw by keeps its own strict setting.
   const frame = readFileSync(resolve(HERE, "../src/wiki/Mermaid.tsx"), "utf8");
-  assert.match(frame, /securityLevel: "strict"/);
-  assert.doesNotMatch(frame, /securityLevel: "(loose|antiscript|sandbox)"/);
+  assert.match(frame, /securityLevel: "stricter"/);
+  assert.match(frame, /imageLabels: false/);
+  assert.doesNotMatch(frame, /securityLevel: "(strict|loose|antiscript|sandbox)"|imageLabels: true/);
   for (const f of readdirSync(ADAPTERS)) assert.doesNotMatch(code(f), /securityLevel:\s*["']loose/, f);
 });
 
@@ -1303,7 +1305,7 @@ test("the PDF worker is pdf.js's own build, bundled locally; nothing is fetched 
   assert.equal(pkg.dependencies["pdfjs-dist"], "6.5.438");
   assert.equal(pkg.dependencies.three, "0.187.0");
   assert.equal(pkg.devDependencies["@types/three"], "0.187.0");
-  assert.equal(pkg.dependencies.mermaid, "12.3.0");
+  assert.equal(pkg.dependencies.mermaid, "13.0.0");
   assert.equal(pkg.dependencies["@pierre/highlights"], "0.5.1");
   assert.equal(pkg.dependencies["@pierre/diffs"], "1.6.4");
 });
@@ -1541,6 +1543,8 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // A Markdown document marks its notes on its own words (`../textMarks`, the layer's own: the drawn text in, ranges
       // and numbers out, no hub), as Find tints its matches.
       const noted = f === "CodeAndDocsAdapter.tsx" && m[1] === "../textMarks";
+      // The words, and the language spoken (`../../i18n`); what was written says its own (`../../viz/bodyLang`).
+      const written = (f === "CodeAndDocsAdapter.tsx" && m[1] === "../../viz/bodyLang") || m[1].startsWith("../../i18n/");
       // A squeezed drawing is unpacked by the layer's one bounded inflater (`../library/inflate`: bytes in, bytes out, in
       // small pieces with the page let in between), which says it is past its bound with `../library/bounds`' error; no hub.
       const inflating = f === "safety.ts" && /^\.\.\/library\/(inflate|bounds)$/.test(m[1]);
@@ -1548,7 +1552,7 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || inflating || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || written || inflating || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");
@@ -1726,7 +1730,7 @@ test("#19703: video plays in Video.js 10 (read lazily, interactive placements on
   const video = c.slice(c.indexOf("function VideoView("), c.indexOf("export const audioAdapter"));
   const audio = c.slice(c.indexOf("function AudioView("), c.indexOf("function defineVideoJs("));
   assert.ok(video.length > 0 && audio.length > 0);
-  assert.match(video, /<video-player class="dla-vjs">\s*<video-skin ref=\{\(el\) => setSkinEl\(el\)\} class="dla-vjs-skin">\s*\{media\(\)\}\s*<\/video-skin>\s*<\/video-player>/);
+  assert.match(video, /<video-player class="dla-vjs" lang=\{playerLang\(\)\}>\s*<video-skin ref=\{\(el\) => setSkinEl\(el\)\} class="dla-vjs-skin">\s*\{media\(\)\}\s*<\/video-skin>\s*<\/video-player>/);
   // The drawn skin is dressed once (#20062 M4/M6): its container's ring inside its edge, no Video.js link in its menu.
   assert.match(video, /createEffect\(\s*\(\) => \(skin\(\) === "ok" \? skinEl\(\) : null\),/);
   assert.match(c, /const SKIN_CSS = "\.media-container:focus-visible:not\(:fullscreen\)\{outline:2px solid var\(--media-focus-ring-color,#fff\);outline-offset:-2px\}";/);
@@ -1895,5 +1899,7 @@ test("Minor (#29492): the table's readout says 1 row and 1 column, never 1 rows"
   assert.equal(columnsWord(7), "7 columns");
   const c = code("DataGridAdapter.tsx");
   assert.match(c, /<span>\{rowsWord\(order\(\)\.length, t\(\)\.table\.rows\.length, t\(\)\.table\.truncated\)\}<\/span>\s*<span>\{columnsWord\(t\(\)\.table\.columns\.length\)\}<\/span>/);
-  assert.doesNotMatch(c, /\} rows`|\} columns`/, "no count written beside a fixed plural");
+  assert.match(c, /const rows = total === 1 \? `[^`]* row` : `[^`]* rows`;/);
+  assert.match(c, /return n === 1 \? `[^`]* column` : `[^`]* columns`;/);
+  assert.doesNotMatch(c.slice(c.indexOf("const coarse = ")), /\} rows`|\} columns`/, "no count written beside a fixed plural");
 });

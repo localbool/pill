@@ -7,7 +7,9 @@
 // WAV (a local model, chat audio), what the mic hears is streamed to the hub
 // as it is heard, through an audio worklet (`pcm.ts`):
 // nothing is left to decode or send whole once the member stops, and a
-// recording of any length crosses a pill.link relay. Anywhere else, the
+// recording of any length crosses a pill.link relay. On a slow line through
+// one (`isSlowRelay`), 256 kb/s of PCM would never keep up: there, where the
+// hub reads what a browser records (`hubConverts`), and anywhere else, the
 // browser's recorder records, and the recording goes once they stop: whole
 // where it is short, else in pieces (`send.ts`).
 
@@ -15,29 +17,115 @@ import { createSignal, untrack } from "solid-js";
 import type { Pill, Row } from "@pill/sync";
 import type { DictationResult } from "@pill/sync";
 import { relayFragment } from "../files/stream";
-import { hubSaidFeatures, hubTakesRecordings, link, mayCrossRelay, status, the } from "../sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
+import type { Key } from "../i18n/types";
+import { hubSaidFeatures, hubTakesRecordings, isSlowRelay, link, mayCrossRelay, status, the } from "../sync";
 import { WORKLET, startCapture } from "./capture";
 import type { AudioContextLike, CaptureDeps, WorkletNodeLike } from "./capture";
 import { DICTATION_STREAM_SECONDS_OLDER } from "../../../sync/src/dictation.js";
-import { PCM_MOST, PCM_RATE, hubTakesStreams, mayStream, streamId, toBase64 } from "./pcm";
+import { PCM_MOST, PCM_RATE, hubConverts, hubTakesStreams, mayStream, streamId, toBase64 } from "./pcm";
 import type { PieceHub } from "./pcm";
 import workletUrl from "./pcm-worklet.ts?worker&url";
 import { demoLevel, openMeter } from "./meter";
 import type { Meter, MeterContextLike } from "./meter";
 import { fileOf, knownTakes, sendRecorded, takesOf } from "./send";
 import type { HubTakes } from "./send";
-import { createSession, dictationHandle } from "./session";
+import { createSession, dictationHandle, plainError as whyOf } from "./session";
 import type { Cell, DictationContext, DictationHandle, Heard, Phase, RecorderLike } from "./session";
 import { audioMost, browserDecode, checkSize, wantsWav, wavOfPcm } from "./wav";
 
 export type { DictationContext, DictationHandle, Phase };
-export { plainError } from "./session";
 
 const [phase, setPhase] = createSignal<Phase>("idle", { ownedWrite: true });
 const [owner, setOwner] = createSignal<string | null>(null, { ownedWrite: true });
 const [since, setSince] = createSignal(0, { ownedWrite: true });
-const [said, setSaid] = createSignal<{ owner: string; why: string } | null>(null, { ownedWrite: true });
-export { phase, owner, since, said };
+// Kept as `session.ts` says it, in English, and read out in the app's language (`said`).
+const [saidNow, setSaid] = createSignal<{ owner: string; why: string } | null>(null, { ownedWrite: true });
+export { phase, owner, since };
+
+/**
+ * What `session.ts` says of a recording or a refused change, by its words there: that one is pure, and tells its own
+ * sentences apart. One missing here is shown in English.
+ */
+const WHY = {
+  "Add an API key in Settings": "voice.dictation.why.addKey",
+  "Add the API key again in Settings": "voice.dictation.why.addKeyAgain",
+  "Download the model in Settings first": "voice.dictation.why.downloadFirst",
+  "The provider turned the key down": "voice.dictation.why.keyRefused",
+  "The provider is busy": "voice.dictation.why.providerBusy",
+  "The provider is busy. Try again.": "voice.dictation.why.providerBusyAgain",
+  "Connection lost during a long recording": "voice.dictation.why.lost",
+  "Not connected to the hub": "voice.dictation.why.notConnected",
+  "Not connected to the hub. Try again.": "voice.dictation.why.notConnectedAgain",
+  "The hub is busy": "voice.dictation.why.hubBusy",
+  "The hub is busy. Try again.": "voice.dictation.why.hubBusyAgain",
+  "It took too long": "voice.dictation.why.tookLong",
+  "It took too long. Try again.": "voice.dictation.why.tookLongAgain",
+  "Still setting up the model on the hub": "voice.dictation.why.settingUp",
+  "The hub needs a Parakeet runner": "voice.dictation.why.needsParakeet",
+  "The hub needs a Whisper runner": "voice.dictation.why.needsWhisper",
+  "The hub needs ffmpeg to read this recording": "voice.dictation.why.needsFfmpeg",
+  "The model failed on the hub": "voice.dictation.why.modelFailed",
+  "The model failed on the hub. Try again.": "voice.dictation.why.modelFailedAgain",
+  "The hub could not read this recording": "voice.dictation.why.unreadable",
+  "That recording is too long": "voice.dictation.why.tooLong",
+  "The hub cannot run this model yet": "voice.dictation.why.cannotRun",
+  "Nothing heard": "voice.dictation.why.nothingHeard",
+  "Only a member can change this": "voice.dictation.why.memberOnly",
+  "Use an https:// address": "voice.dictation.why.useHttps",
+  "Enter the model as the provider names it": "voice.dictation.why.modelName",
+  "Use a language code such as en": "voice.dictation.why.languageCode",
+  "Paste the API key again": "voice.dictation.why.pasteKeyAgain",
+  "Choose another model first": "voice.dictation.why.anotherModel",
+  "That model is not offered": "voice.dictation.why.notOffered",
+  "Choose a provider": "voice.dictation.why.chooseProvider",
+  "Enter the provider's address": "voice.dictation.why.enterAddress",
+  "Enter a model": "voice.dictation.why.enterModel",
+  "Choose a model an API provider serves": "voice.dictation.why.apiModel",
+  "Choose a harness": "voice.dictation.why.chooseHarness",
+  "The prompt is too long": "voice.dictation.why.promptLong",
+  "The file holds no terms": "voice.dictation.why.noTerms",
+  "The file is too large": "voice.dictation.why.fileLarge",
+  "A quote in the file is never closed": "voice.dictation.why.openQuote",
+  "Already in vocabulary": "voice.dictation.why.inVocabulary",
+  "The vocabulary is full": "voice.dictation.why.vocabularyFull",
+  "Use a shorter, one-line term": "voice.dictation.why.shorterTerm",
+  "Too many heard-as forms": "voice.dictation.why.tooManyForms",
+  "Not written down": "voice.dictation.why.notWritten",
+  "Not written down. Try again.": "voice.dictation.why.notWrittenAgain",
+  "Choose a transcription model first": "voice.dictation.why.chooseModel",
+  "Kept as spoken": "voice.dictation.why.keptAsSpoken",
+  "This browser cannot record": "voice.dictation.why.cannotRecord",
+  "No microphone access": "voice.dictation.why.noMicrophone",
+} as const satisfies Record<string, Key>;
+/** `stoppedAt`'s, whose number changes. */
+const LIMIT = /^Stopped at the (\d+)-(hour|minute) limit$/;
+
+/** One of those sentences in the language the app speaks; any other as it is. */
+function inWords(why: string): string {
+  if (Object.hasOwn(WHY, why)) return t(WHY[why as keyof typeof WHY]);
+  const limit = LIMIT.exec(why);
+  return limit ? t(limit[2] === "hour" ? "voice.dictation.why.hourLimit" : "voice.dictation.why.minuteLimit", { n: limit[1]! }) : why;
+}
+
+/** What a mic said last, and whose it was. */
+export const said = (): { owner: string; why: string } | null => {
+  const s = saidNow();
+  return s && { owner: s.owner, why: inWords(s.why) };
+};
+
+/** A hub's reason as the member reads it (`session.ts`), in the language the app speaks. */
+export const plainError = (error: unknown): string => inWords(whyOf(error));
+
+/** A detached recording whose error is said in the language the app speaks. */
+const spoken = (h: DictationHandle): DictationHandle => ({
+  ...h,
+  error: () => {
+    const why = h.error();
+    return why === null ? null : inWords(why);
+  },
+});
 
 /** The level meter of the recording now: read by the waveform as it draws a frame, never watched (`meter.ts`). */
 let live: Meter | null = null;
@@ -109,6 +197,22 @@ export function pickType(can: (t: string) => boolean): string {
   return TYPES.find((t) => can(t)) ?? "";
 }
 
+/** What speech is recorded at on a slow line through a relay, in bits a second: clear to a speech model, 180 KB a minute. */
+export const SLOW_SPEECH_BITS = 24_000;
+
+/** A recorder of `stream` as `type` ("": the browser's own), at `SLOW_SPEECH_BITS` when `slow`, where the browser takes a rate. */
+export function openRecorder(Recorder: new (stream: MediaStream, options?: MediaRecorderOptions) => MediaRecorder, stream: MediaStream, type: string, slow: boolean): MediaRecorder {
+  const as = type ? { mimeType: type } : undefined;
+  if (slow) {
+    try {
+      return new Recorder(stream, { ...as, audioBitsPerSecond: SLOW_SPEECH_BITS });
+    } catch {
+      // Not at that rate: at the browser's own.
+    }
+  }
+  return new Recorder(stream, as);
+}
+
 /** Whether the dictation row says speech can be written down. */
 export function configured(row: Row | null | undefined): boolean {
   const t = (row?.transcription as Row | undefined) ?? {};
@@ -129,11 +233,16 @@ const STATUS_WAIT_MS = 1_000;
 /** How long a recording made waits for the line, and for the same, before it is said not to have gone: it is kept. */
 const SEND_STATUS_WAIT_MS = 20_000;
 
-/** Whether an older hub on the line now takes streamed recordings, as it said; a read that failed is asked again next time. */
-let streamsAt: { pill: Pill; link: number; streams: Promise<boolean | null> } | null = null;
+/** What the hub on the line now said of how it takes speech: whether an older one takes streamed recordings, and whether it converts them. */
+interface HubSaid {
+  streams: boolean;
+  converts: boolean;
+}
+/** Asked once a line; a read that failed is asked again next time. `now`: what it said, once it has. */
+let saidAt: { pill: Pill; link: number; said: Promise<HubSaid | null>; now?: HubSaid | null } | null = null;
 
 /** Null where none answered. */
-function hubStreams(): Promise<boolean | null> {
+function hubStatus(): Promise<HubSaid | null> {
   let pill: Pill;
   try {
     pill = the();
@@ -141,22 +250,38 @@ function hubStreams(): Promise<boolean | null> {
     return Promise.resolve(null);
   }
   const at = untrack(link);
-  if (!streamsAt || streamsAt.pill !== pill || streamsAt.link !== at) {
-    const streams = pill.dictationStatus().then(hubTakesStreams, () => null);
-    const asked = { pill, link: at, streams };
-    streamsAt = asked;
-    void streams.then((said) => {
-      if (said === null && streamsAt === asked) streamsAt = null;
+  if (!saidAt || saidAt.pill !== pill || saidAt.link !== at) {
+    const said = pill.dictationStatus().then(
+      (s): HubSaid => ({ streams: hubTakesStreams(s), converts: hubConverts(s) }),
+      () => null,
+    );
+    const asked: NonNullable<typeof saidAt> = { pill, link: at, said };
+    saidAt = asked;
+    void said.then((now) => {
+      asked.now = now;
+      if (now === null && saidAt === asked) saidAt = null;
     });
   }
-  return streamsAt.streams;
+  return saidAt.said;
+}
+
+/**
+ * Whether the hub makes a WAV of what a browser records, as it said within `most` ms: false where it did not say. What
+ * `dictation_chunked_audio` takes, it may still have no `ffmpeg` to read.
+ */
+async function converts(most: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), most)));
+  const said = await Promise.race([hubStatus(), late]);
+  clearTimeout(timer);
+  return said?.converts === true;
 }
 
 /** How the hub takes a recording: known from its welcome, or asked of an older one; `unknown` where neither came. */
 function hubTakes(): Promise<HubTakes> {
   if (hubTakesRecordings()) return Promise.resolve("recorded");
   // Read once it answered: welcomed meanwhile (the line was coming back), it may have said it after all.
-  return hubStreams().then((streams) => takesOf({ welcomed: untrack(hubSaidFeatures), recordings: hubTakesRecordings(), streams }));
+  return hubStatus().then((said) => takesOf({ welcomed: untrack(hubSaidFeatures), recordings: hubTakesRecordings(), streams: said && said.streams }));
 }
 
 /** `hubTakes` for a recording about to go, once the line is there to take it: waited for a while. */
@@ -223,7 +348,7 @@ const session = createSession(
     can: () => typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
     getStream: () => navigator.mediaDevices.getUserMedia({ audio: true }),
     type: () => pickType((t) => MediaRecorder.isTypeSupported(t)),
-    recorder: (stream, type) => new MediaRecorder(stream as MediaStream, type ? { mimeType: type } : undefined) as unknown as RecorderLike,
+    recorder: (stream, type) => openRecorder(MediaRecorder, stream as MediaStream, type, isSlowRelay()) as unknown as RecorderLike,
     // Whole where it is short, else in pieces, however long and whatever the line (`send.ts`).
     send: async (chunks, type, ctx, signal) => {
       const recorded = type || "audio/webm";
@@ -233,6 +358,10 @@ const session = createSession(
         get most() {
           return messageMost();
         },
+        get lowBandwidth() {
+          return isSlowRelay();
+        },
+        converts: () => converts(SEND_STATUS_WAIT_MS),
         takes: () => takesNow(signal ? () => signal.aborted : undefined),
         hub: pieceHub(ctx),
         whole: (bytes, mime) => sendWhole(bytes, mime, ctx),
@@ -242,7 +371,8 @@ const session = createSession(
     },
     // Streamed as it is heard: only for a WAV (a cloud transcriptions endpoint takes the recording as recorded), where
     // the hub says it takes it and the browser has an audio worklet. Anything else records as before, and so does a hub
-    // that has said nothing yet: a recording is never held to an older hub's ten minutes on a guess.
+    // that has said nothing yet: a recording is never held to an older hub's ten minutes on a guess. A slow line through a
+    // relay records too, a tenth of the bytes, but only where the hub said it can read that.
     capture: async (stream, ctx) => {
       const g = globalThis as unknown as Record<string, unknown>;
       const Context = (g.AudioContext ?? g.webkitAudioContext) as AudioContextClass | undefined;
@@ -250,6 +380,7 @@ const session = createSession(
       if (!mayStream({ wav: asWav, worklet, hub: true })) return null;
       const takes = await knownTakes(hubTakes, STATUS_WAIT_MS);
       if (!mayStream({ wav: asWav, worklet, hub: takes === "recorded" || takes === "pcm" })) return null;
+      if (takes === "recorded" && isSlowRelay() && (await converts(STATUS_WAIT_MS))) return null;
       return startCapture(stream, captureDeps(Context!, ctx, takes));
     },
     // Never awaited: an older hub, or none, is passed over.
@@ -286,7 +417,14 @@ export function toggle(who: string, row: Row | null | undefined, onText: (text: 
   if (phase() === "idle") {
     asWav = wantsWav(row);
     // Asked while the browser asks for the microphone, so the press waits on neither.
-    if (configured(row)) void hubTakes();
+    if (configured(row)) {
+      void hubTakes();
+      if (asWav && isSlowRelay()) {
+        // A hub that had no converter may have installed one since.
+        if (saidAt?.now?.converts === false) saidAt = null;
+        void hubStatus();
+      }
+    }
   }
   return session.toggle(who, configured(row), onText, onSetup, ctx);
 }
@@ -302,7 +440,7 @@ function stagedHandle(): DictationHandle {
   staged = false;
   setPhase("idle");
   setOwner(null);
-  return dictationHandle({ run: attempt, retry: attempt, release: () => void stagedJobs.delete(id) }, signalCell, id);
+  return spoken(dictationHandle({ run: attempt, retry: attempt, release: () => void stagedJobs.delete(id) }, signalCell, id));
 }
 
 /**
@@ -311,13 +449,15 @@ function stagedHandle(): DictationHandle {
  */
 export function detach(who: string): DictationHandle | null {
   if (staged) return phase() === "working" && owner() === who ? stagedHandle() : null;
-  return session.detach(who);
+  const h = session.detach(who);
+  return h && spoken(h);
 }
 
 /** `who`'s recording, still recording, stopped and taken from its mic as `detach` takes one. */
 export function stopAndDetach(who: string): DictationHandle | null {
   if (staged) return phase() === "recording" && owner() === who ? stagedHandle() : null;
-  return session.stopAndDetach(who);
+  const h = session.stopAndDetach(who);
+  return h && spoken(h);
 }
 
 /** A staged handle's attempt answered as the hub would (`id` left out: the newest waiting). Tests only. */
@@ -349,7 +489,7 @@ export function cancel(): void {
 
 /** What a mic said last is put away (a typed edit since, or a send), if it was `who`'s. */
 export function clearSaid(who: string): void {
-  if (said()?.owner === who) setSaid(null);
+  if (saidNow()?.owner === who) setSaid(null);
 }
 
 /** Puts words at a field's cursor (`insert.ts`, kept free of the recorder for screens that only write words in). */

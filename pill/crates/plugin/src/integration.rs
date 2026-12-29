@@ -1107,6 +1107,10 @@ pub struct TriggerSpec {
     /// it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+    /// An `mcp_poll`'s: what the tool's text answers are written in, where
+    /// that is not JSON (Linear's indented text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_format: Option<pill_proto::integrations_exec::ToolTextFormat>,
     /// A poll's: the codes other than 0 its program may end with and still
     /// have printed its answer, one whole JSON object or array (`bao status`:
     /// 2 for a sealed vault). Every other is a failure.
@@ -1323,7 +1327,7 @@ pub const REMOTE_MCP_SERVERS_REFUSED: &str = "runtime.remote_mcp_servers is only
 pub struct RemoteMcpServer {
     /// Its id within the bundle, which names it to a harness after the
     /// integration's (`google-workspace_gmail`): a lowercase letter, then
-    /// lowercase letters, digits and `-`, at most 24.
+    /// lowercase letters and digits, at most 24 ([`is_remote_mcp_server_id`]).
     pub id: String,
     /// Its name as the owner reads it (`Gmail`); left out: its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1489,9 +1493,12 @@ pub fn check_remote_mcp_headers(headers: &BTreeMap<String, String>) -> Result<()
 }
 
 /// Whether `id` is a `runtime.remote_mcp_servers` id: a lowercase letter,
-/// then lowercase letters, digits and `-`, at most 24, not ending in `-`.
+/// then lowercase letters and digits, at most 24. Never a `-` or `_`: its
+/// server is named `<integration>_<profile>_<id>`, and a harness may say `_`
+/// for a `-`, so `work`'s `log-drain` would be `work-log`'s `drain`. An
+/// integration of one server has no such id: its own may have a `-`.
 pub fn is_remote_mcp_server_id(id: &str) -> bool {
-    id.len() <= 24 && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.ends_with('-')
+    id.len() <= 24 && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// The host of an `https://` address, lowercase, without its port: what
@@ -1733,6 +1740,37 @@ pub struct IntegrationRuntime {
     /// its own, removed as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolderRule>,
+    /// A call from another machine or a sandbox drives a browser on the
+    /// hosting node, in a sandbox made for one: it reaches the whole public
+    /// web and keeps its service between calls, where every other such call
+    /// reaches the hosts its manifest names and ends with its program. For a
+    /// `cli` alone, an audited built-in Pill ships
+    /// ([`REMOTE_BROWSER_BUILT_IN_ONLY`]); a node holds the ones it knows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote_browser: bool,
+    /// A call may give its run files (`integration_exec`'s `input_files`),
+    /// put in the folder it starts in: for a `cli` alone, offering a level
+    /// above `read_only` when it names its levels (none is given any at
+    /// read-only). Left out: `false`, and any call given some is refused on
+    /// the hub and again on the hosting node. Never with `run_folder`: the
+    /// run starts where its files are put. Only for a CLI whose work is
+    /// files (a build deployed), once what it reads from its working folder
+    /// by itself was looked at: a configuration it runs, or an argument it
+    /// expands (`@file`), undoes what the lists above block. Never with
+    /// [`Self::remote_browser`]. See
+    /// [`Self::allow_input_files`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_input_files: Option<bool>,
+    /// Files no call may give its run, beside those no run is ever given
+    /// (`.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `.env`,
+    /// `.env.*`, `.envrc`), only with `allow_input_files`: at most
+    /// [`pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST`], each a
+    /// bare name, blocked at any depth (`cloudflare.config.ts`), or a path
+    /// from the top of the run's folder, blocked there alone
+    /// (`/package.json`), any case, never a wildcard
+    /// ([`pill_proto::integrations_exec::blocked_input_file_check`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_input_files: Vec<String>,
     /// Per level, the flags and variables pill pins on a run at that level
     /// (`{"read_only": {"env": {"WACLI_READONLY": "1"}}}` for wacli,
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
@@ -2045,6 +2083,12 @@ impl IntegrationRuntime {
         self.allow_read_only_stdin.unwrap_or(false)
     }
 
+    /// Whether a call above `read_only` may give its run files
+    /// (`allow_input_files`).
+    pub fn allow_input_files(&self) -> bool {
+        self.allow_input_files.unwrap_or(false)
+    }
+
     /// Whether a caller's dotted flags are refused (`block_dotted_flags`).
     pub fn block_dotted_flags(&self) -> bool {
         self.block_dotted_flags.unwrap_or(false)
@@ -2120,6 +2164,14 @@ pub struct ProfileSpec {
     /// its fixed port, each paired browser addressed by `{browser_id}`).
     #[serde(default, skip_serializing_if = "is_per_profile")]
     pub config_dir_scope: ConfigDirScope,
+    /// A variable set to a name no other profile has
+    /// (`pill.<integration id>.<profile>`, and on an agent's call its thread
+    /// after it), for a tool whose one service keeps a caller's session
+    /// under the name it gives (Your Browser's `BSK_SCOPE`): a call that
+    /// names no session finds its own, never another profile's. Only a
+    /// `cli`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_scope_env: Option<String>,
     /// More variables pointed at folders of the profile's own, by a
     /// relative path under it (`"EDGAR_CACHE_DIR": "cache/edgar"`): made
     /// `0700` before every run, never `..`, never a path from `/`.
@@ -2157,8 +2209,9 @@ pub struct ProfileSpec {
     /// Linux (left out, `false`: macOS keeps the person's own). For a CLI
     /// that keeps state under `~` whatever its XDG folders say (Contabo's
     /// `cntb`: `~/.cache/cntb/token`), so profiles never share it with each
-    /// other or with the person. Only a `cli` that needs neither the login
-    /// Keychain nor `~/Library`: macOS finds both from `HOME`.
+    /// other or with the person. Only a `cli` or a built-in's `stdio_mcp`
+    /// server that needs neither the login Keychain nor `~/Library`: macOS
+    /// finds both from `HOME`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub isolate_home: bool,
 }
@@ -2190,7 +2243,7 @@ pub enum SecretConfigSource {
 }
 
 /// The most `arg_bindings` a profile names.
-pub const ARG_BINDINGS_MOST: usize = 8;
+pub const ARG_BINDINGS_MOST: usize = 16;
 /// What an `extension_pair` profile keeps of the browser it is paired with,
 /// besides its manifest's fields: the helper's id for it, and its
 /// application and name, as the helper said them.
@@ -2206,8 +2259,9 @@ pub struct ProfileArgBinding {
     pub flag: String,
     /// The profile's value it takes (`browser_id`).
     pub field: String,
-    /// Not bound when the caller passes this flag (`--session`: a session
-    /// it names already has its browser).
+    /// Not bound when the caller gives this flag a value (`--session s-1`: a
+    /// session it names already has its browser). An empty one names none,
+    /// so the argument is still bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_flag: Option<String>,
 }
@@ -2648,6 +2702,14 @@ pub struct IntegrationOauth {
     /// that takes nothing else (Google's Desktop app clients).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<OauthRedirect>,
+    /// `oauth_pkce` only: the loopback address pasted back, where neither
+    /// the hub's own callback nor the app's page can take the return, for a
+    /// vendor held to one of its own ([`check_fallback_redirect_uri`]:
+    /// WHOOP's `http://localhost:3000/callback`). Its host is the name the
+    /// vendor takes this machine by, so the hub's own callback on this
+    /// machine is sent under it too. Left out: `http://127.0.0.1:<port>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_redirect_uri: Option<String>,
     /// A way the hub signs in ([`AuthWay::hub_pkce`]) only: what
     /// `token_env` carries. Left out (`access_token`): the short-lived
     /// access token itself.
@@ -2724,6 +2786,24 @@ pub enum OauthTokenFormat {
     /// token itself. A built-in's alone. A file secret: a private `0600` file made for the run
     /// alone ([`IntegrationManifest::file_secret_envs`]).
     GoogleAuthorizedUserFile,
+    /// The tokens file `whoop-ai-mcp` reads, at a fixed place under the
+    /// profile's own `HOME` ([`Self::home_file`]): the access token and when
+    /// it runs out. Its refresh token is a word of Pill's that renews
+    /// nothing: the vendor ends the old tokens at each renewal, so the hub
+    /// alone renews them. A built-in's alone.
+    WhoopTokensFile,
+}
+
+impl OauthTokenFormat {
+    /// The file under the profile's own `HOME` that `token_env`'s value is
+    /// written to, where the program reads it there and nowhere else; none
+    /// for one it is handed in its environment.
+    pub fn home_file(self) -> Option<&'static str> {
+        match self {
+            Self::AccessToken | Self::GoogleAuthorizedUserFile => None,
+            Self::WhoopTokensFile => Some(".whoop-mcp/tokens.json"),
+        }
+    }
 }
 
 /// Where an `oauth_pkce` sign-in's browser comes back (`auth.oauth.redirect`).
@@ -2977,6 +3057,15 @@ pub struct RemoteMcpOauthSpec {
     /// machine, `http://127.0.0.1:<port>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// For a client the member makes (`client_id`) and lets send them back to
+    /// any address they register: the loopback address pasted back, where
+    /// neither the hub's own callback nor the app's page can take the return
+    /// ([`check_fallback_redirect_uri`]). Its host is the name the vendor
+    /// takes this machine by (Xero: `localhost`, never `127.0.0.1`), so the
+    /// hub's own callback on this machine is sent under it too. Never beside
+    /// `redirect_uri`, the only address used where it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_redirect_uri: Option<String>,
     /// Left out: agreed with the server (a secret goes in HTTP Basic where
     /// it takes it, else in the form; no secret is `none`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3267,6 +3356,19 @@ pub fn check_cimd_url(field: &str, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The loopback address a sign-in's return is pasted back from
+/// (`fallback_redirect_uri`): written out, `http://127.0.0.1` or
+/// `http://localhost` with a port a program may listen on (1024 and up) and
+/// a path, no query and no fragment.
+pub fn check_fallback_redirect_uri(field: &str, uri: &str) -> Result<(), String> {
+    let plain = uri.strip_prefix("http://").and_then(|rest| rest.split_once('/')).and_then(|(authority, _)| authority.split_once(':'));
+    let ours = plain.is_some_and(|(host, port)| matches!(host, "127.0.0.1" | "localhost") && port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0') && port.parse::<u16>().is_ok_and(|port| port >= 1024));
+    if !ours || uri.contains(['{', '}']) {
+        return Err(format!("{field} is a loopback address with a port of 1024 or more and a path: http://localhost:<port>/callback or http://127.0.0.1:<port>/callback"));
+    }
+    check_remote_mcp_redirect_uri(field, uri)
+}
+
 /// Where a remote MCP's authorization server sends the browser back: a
 /// loopback address on this machine over plain HTTP
 /// (`http://127.0.0.1[:port][/path]`, `http://localhost[...]`,
@@ -3484,9 +3586,13 @@ pub struct ExtensionPairSpec {
     /// (`["daemon", "start"]`); left out, `pair_args` starts it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub daemon_args: Vec<String>,
-    /// Stops the helper's local service, for a cancelled setup
-    /// (`["daemon", "stop"]`); left out, only a service this machine
-    /// started is ended.
+    /// Stops the helper's local service (`["daemon", "stop"]`): for a
+    /// cancelled setup, and after Pill updates the program, so that
+    /// `verify_args` starts it from the new version. The second only for a
+    /// `per_machine` config folder with no `daemon_args`, and once every
+    /// browser `browsers_args` lists says `"session_count": 0`. Left out,
+    /// a cancelled setup ends only a service this machine started, and an
+    /// update stops none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_args: Vec<String>,
     /// Prints a one-time pairing link (`["daemon", "pair"]`). The link is
@@ -3516,7 +3622,9 @@ pub struct ExtensionPairSpec {
     /// How often `verify_args` runs: 500 to 60000 ms, 2000 left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_poll_ms: Option<u64>,
-    /// Lists the connected browsers.
+    /// Lists the connected browsers, as JSON. Each one's `session_count`,
+    /// the sessions open in it, is what lets `stop_args` run after an
+    /// update: a count left out is taken for one open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
     /// Lists the pairings kept, each with its browser's id and whether it is
@@ -4344,6 +4452,10 @@ pub struct AgentManagedNodeHint {
 
 /// Why a manifest that is no audited built-in may not name where it starts.
 pub const RUN_FOLDER_BUILT_IN_ONLY: &str = "runtime.run_folder is only for audited built-in packages Pill ships: a custom manifest's program starts in an empty folder, and is given full paths";
+
+/// Why a manifest that is no audited built-in may not say
+/// `runtime.remote_browser`.
+pub const REMOTE_BROWSER_BUILT_IN_ONLY: &str = "runtime.remote_browser is only for audited built-in packages Pill ships: a custom manifest's program, called from another machine or a sandbox, reaches only the hosts it names";
 
 /// Why a manifest that is no audited built-in may not name address ranges.
 pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
@@ -5618,6 +5730,7 @@ impl IntegrationManifest {
             empty_text_match: trigger.empty_text_match.clone(),
             error_text_match: trigger.error_text_match.clone(),
             error_field: trigger.error_field.clone(),
+            text_format: trigger.text_format.unwrap_or_default(),
             named_read_only,
             tier,
             profile: None,
@@ -5673,6 +5786,13 @@ impl IntegrationManifest {
                 way.secrets.iter().filter(|secret| secret.kind == SecretKind::File).map(|secret| secret.env.clone()).chain(signed_in)
             })
             .collect()
+    }
+
+    /// The secrets the hosting machine writes to a file under the profile's
+    /// own `HOME`, by variable ([`OauthTokenFormat::home_file`]): kept out of
+    /// the program's environment, and gone once the secret is.
+    pub fn home_secret_files(&self) -> BTreeMap<String, String> {
+        self.auth.ways().iter().filter_map(|way| way.oauth).filter_map(|oauth| Some((oauth.token_env.clone()?, oauth.token_format?.home_file()?.to_owned()))).collect()
     }
 
     /// The variables of the secrets a profile's secret config file holds
@@ -5782,7 +5902,7 @@ impl IntegrationManifest {
 
     /// The variables profile isolation, secrets and inputs own, which no
     /// override may name: `config_dir_env`, `profile_env_var`,
-    /// [`Self::secret_envs`], [`Self::field_envs`],
+    /// `profiles.session_scope_env`, [`Self::secret_envs`], [`Self::field_envs`],
     /// `profiles.extra_dir_envs`, `profiles.file_envs` and each
     /// `profiles.seed_files[].env`. (`HOME`, `XDG_*` and
     /// `GIT_CONFIG_GLOBAL` are refused for every override already.)
@@ -5793,6 +5913,7 @@ impl IntegrationManifest {
             .chain(self.field_envs())
             .chain(profiles.config_dir_env)
             .chain(profiles.profile_env_var)
+            .chain(profiles.session_scope_env)
             .chain(profiles.extra_dir_envs.into_keys())
             .chain(profiles.file_envs.into_keys())
             .chain(profiles.seed_files.into_iter().filter_map(|seed| seed.env))
@@ -5867,7 +5988,7 @@ impl IntegrationManifest {
         if !allow_built_in && !self.runtime.remote_mcp_servers.is_empty() {
             wrong.push(REMOTE_MCP_SERVERS_REFUSED.to_owned());
         }
-        self.check_profiles(&mut wrong);
+        self.check_profiles(allow_built_in, &mut wrong);
         self.check_auth(&mut wrong);
         self.check_triggers(&mut wrong);
         // A trigger runs its program unattended on words a service sends
@@ -5934,6 +6055,9 @@ impl IntegrationManifest {
         // audited starts among a thread's own files.
         if self.runtime.run_folder.is_some() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
             wrong.push(RUN_FOLDER_BUILT_IN_ONLY.into());
+        }
+        if self.runtime.remote_browser {
+            self.check_remote_browser(allow_built_in, &mut wrong);
         }
         check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
@@ -6121,6 +6245,7 @@ impl IntegrationManifest {
                     ("block_coder_paths", runtime.block_coder_paths.is_some()),
                     ("output_redaction", runtime.output_redaction.is_some()),
                     ("run_folder", runtime.run_folder.is_some()),
+                    ("remote_browser", runtime.remote_browser),
                 ] {
                     if present {
                         wrong.push(format!("runtime.{field} is for a local program: a remote_mcp integration runs none"));
@@ -6220,6 +6345,32 @@ impl IntegrationManifest {
         // Refused for a remote server above, with its other program fields.
         if runtime.run_folder.is_some() && runtime.mode == RuntimeMode::StdioMcp {
             wrong.push("runtime.run_folder is for runtime.mode cli alone: an MCP server is no thread's own, and starts in no thread's folder".into());
+        }
+        // Files given to a run: a CLI's own word, at a level above read-only,
+        // and what is blocked of them only where some are taken.
+        if let Some(allowed) = runtime.allow_input_files {
+            if runtime.mode != RuntimeMode::Cli {
+                wrong.push("runtime.allow_input_files is for runtime.mode cli alone: an MCP server is never given a call's files".into());
+            } else if allowed && !runtime.capability_tiers.is_empty() && runtime.capability_tiers.iter().all(|tier| *tier == CapabilityTier::ReadOnly) {
+                wrong.push("runtime.allow_input_files gives no read_only call any file, and runtime.capability_tiers offers nothing else: leave it out".into());
+            }
+            if allowed && runtime.run_folder.is_some() {
+                wrong.push("runtime.allow_input_files is never with runtime.run_folder: a run given files starts in the folder they are put in, never a thread's or a profile's".into());
+            }
+        }
+        if !runtime.blocked_input_files.is_empty() {
+            if !runtime.allow_input_files() {
+                wrong.push("runtime.blocked_input_files is only with runtime.allow_input_files true: without it no call gives its run any file".into());
+            }
+            if runtime.blocked_input_files.len() > pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST {
+                wrong.push(format!("runtime.blocked_input_files names {} files: at most {}", runtime.blocked_input_files.len(), pill_proto::integrations_exec::BLOCKED_INPUT_FILES_MOST));
+            }
+            for (i, entry) in runtime.blocked_input_files.iter().enumerate() {
+                if let Err(why) = pill_proto::integrations_exec::blocked_input_file_check(entry) {
+                    wrong.push(format!("runtime.blocked_input_files[{i}]: {why}"));
+                }
+            }
+            unique("runtime.blocked_input_files", &runtime.blocked_input_files, wrong);
         }
         if !runtime.exec_helpers.is_empty() {
             if runtime.mode != RuntimeMode::Cli {
@@ -6519,7 +6670,7 @@ impl IntegrationManifest {
         }
     }
 
-    fn check_profiles(&self, wrong: &mut Vec<String>) {
+    fn check_profiles(&self, allow_built_in: bool, wrong: &mut Vec<String>) {
         let Some(profiles) = &self.profiles else { return };
         if profiles.config_dir_scope == ConfigDirScope::PerMachine && !self.runtime.per_machine() {
             wrong.push("profiles.config_dir_scope per_machine shares one folder per machine, and runtime.per_machine is false".into());
@@ -6554,6 +6705,9 @@ impl IntegrationManifest {
                 wrong.push(format!("profiles.default_profile {name:?} is not 1 to 64 letters, digits, spaces, . _ or -, starting with a letter or digit"));
             }
         }
+        if let Some(var) = &profiles.session_scope_env {
+            self.check_session_scope_env(profiles, var, wrong);
+        }
         self.check_extra_dir_envs(profiles, wrong);
         self.check_file_envs(profiles, wrong);
         self.check_seed_files(profiles, wrong);
@@ -6562,20 +6716,62 @@ impl IntegrationManifest {
             self.check_secret_config_file(profiles, config, wrong);
         }
         if profiles.isolate_home {
-            self.check_isolate_home(profiles, wrong);
+            self.check_isolate_home(profiles, allow_built_in, wrong);
         }
     }
 
-    /// `profiles.isolate_home`: a `cli`'s runs alone, each held to a node
-    /// that knows to move `HOME` (the hub hands a `stdio_mcp` server to its
-    /// machine with no such check, and a remote one runs no program), and
-    /// nothing macOS finds from the person's own `HOME`: no Keychain
-    /// namespace, no folder shared by a machine's profiles, no macOS-only
-    /// integration, no OS permission, the package's or a way in's.
-    fn check_isolate_home(&self, profiles: &ProfileSpec, wrong: &mut Vec<String>) {
-        let here = "profiles.isolate_home";
+    /// `runtime.remote_browser`: an audited built-in `cli`'s alone, and beside
+    /// nothing its sandbox would have to be opened further for. It runs no
+    /// trigger (none of its calls is a watcher's), shares no folder with the
+    /// machine's own profiles, needs nothing of the person's Keychain or of
+    /// macOS's permissions, starts in no thread's folder, is given none of a
+    /// call's files, and reaches no range of addresses: only names of the
+    /// public web.
+    fn check_remote_browser(&self, allow_built_in: bool, wrong: &mut Vec<String>) {
+        let here = "runtime.remote_browser";
+        if !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(REMOTE_BROWSER_BUILT_IN_ONLY.into());
+        }
         if self.runtime.mode != RuntimeMode::Cli {
-            wrong.push(format!("{here} is for a cli: no MCP server's machine is checked to know it before it is sent one"));
+            wrong.push(format!("{here} is for runtime.mode cli alone: an MCP server drives no browser held for a call"));
+        }
+        if self.triggers_policy != Some(TriggersPolicy::NoTriggers) {
+            wrong.push(format!("{here} and triggers_policy: a trigger never drives a browser held for a call from elsewhere"));
+        }
+        let profiles = self.profile_spec();
+        if profiles.config_dir_scope == ConfigDirScope::PerMachine {
+            wrong.push(format!("{here} and profiles.config_dir_scope per_machine: a held browser shares no folder with the machine's own"));
+        }
+        if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
+            wrong.push(format!("{here} and profiles.isolation keychain_namespace: a held browser never reads the Keychain"));
+        }
+        if !self.permissions.os_permissions.is_empty() || self.auth.ways().iter().any(|way| !way.os_permissions.is_empty()) {
+            wrong.push(format!("{here} and os_permissions: a held browser is given none of what macOS permits"));
+        }
+        if self.runtime.run_folder.is_some() {
+            wrong.push(format!("{here} and runtime.run_folder: a held browser starts in no thread's folder"));
+        }
+        if self.runtime.allow_input_files() {
+            wrong.push(format!("{here} and runtime.allow_input_files: a call that drives a held browser is given no files"));
+        }
+        if !self.permissions.network_cidrs.is_empty() {
+            wrong.push(format!("{here} and permissions.network_cidrs: a held browser reaches names of the public web, never an address"));
+        }
+    }
+
+    /// `profiles.isolate_home`: a `cli`'s runs, or a built-in's `stdio_mcp`
+    /// server, each held to a node that knows to move `HOME`; never a plugin's
+    /// own server, nor a remote one, which runs no program. And nothing macOS
+    /// finds from the person's own `HOME`: no Keychain namespace, no folder
+    /// shared by a machine's profiles, no macOS-only integration, no OS
+    /// permission, the package's or a way in's.
+    fn check_isolate_home(&self, profiles: &ProfileSpec, allow_built_in: bool, wrong: &mut Vec<String>) {
+        let here = "profiles.isolate_home";
+        match self.runtime.mode {
+            RuntimeMode::Cli => {}
+            RuntimeMode::StdioMcp if allow_built_in && self.built_in && self.tier != IntegrationTier::Custom => {}
+            RuntimeMode::StdioMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a plugin's own server keeps the person's HOME on macOS")),
+            RuntimeMode::RemoteMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a remote MCP server runs no program")),
         }
         if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
             wrong.push(format!("{here} and profiles.isolation keychain_namespace: macOS finds the login Keychain from the person's own HOME"));
@@ -6779,6 +6975,32 @@ impl IntegrationManifest {
             } else if secrets.contains(&binding.field) {
                 wrong.push(format!("{here}.field {} is a secret: a secret never goes into an argument", binding.field));
             }
+        }
+    }
+
+    /// `profiles.session_scope_env`: a `cli`'s alone (an MCP server's calls
+    /// are not each a run with an environment of their own), a variable no
+    /// one else owns. What may override it is held off by
+    /// [`Self::reserved_envs`].
+    fn check_session_scope_env(&self, profiles: &ProfileSpec, var: &str, wrong: &mut Vec<String>) {
+        let here = format!("profiles.session_scope_env {var}");
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{here} is for a cli: only each of its calls runs with its own environment"));
+        }
+        let owned = self
+            .secret_envs()
+            .into_iter()
+            .chain(self.field_envs())
+            .chain(profiles.config_dir_env.clone())
+            .chain(profiles.profile_env_var.clone())
+            .chain(profiles.extra_dir_envs.keys().cloned())
+            .chain(profiles.file_envs.keys().cloned())
+            .chain(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()))
+            .collect::<BTreeSet<String>>();
+        if let Err(why) = extra_dir_env_ok(var) {
+            wrong.push(format!("{here}: {why}"));
+        } else if owned.contains(var) {
+            wrong.push(format!("{here} is already a profile, secret, input, folder or file variable"));
         }
     }
 
@@ -7179,7 +7401,7 @@ impl IntegrationManifest {
             }
         }
         let spec = self.profile_spec();
-        let owned: BTreeSet<String> = self.secret_envs().into_iter().chain(spec.config_dir_env).chain(spec.profile_env_var).chain(spec.extra_dir_envs.into_keys()).chain(spec.file_envs.into_keys()).chain(spec.seed_files.into_iter().filter_map(|seed| seed.env)).collect();
+        let owned: BTreeSet<String> = self.secret_envs().into_iter().chain(spec.config_dir_env).chain(spec.profile_env_var).chain(spec.session_scope_env).chain(spec.extra_dir_envs.into_keys()).chain(spec.file_envs.into_keys()).chain(spec.seed_files.into_iter().filter_map(|seed| seed.env)).collect();
         let mut out = BTreeMap::new();
         for (name, value) in &values {
             let Some(env) = envs.get(name.as_str()) else { continue };
@@ -7557,6 +7779,49 @@ impl IntegrationManifest {
         url.map(|_| self.permissions.network.iter().filter(|host| !host.starts_with("*.")).map(|host| host.to_ascii_lowercase()).collect())
     }
 
+    /// The hosts a hosted server's `remote_mcp_oauth` sign-in may use besides
+    /// the server's own, as the owner is shown them: just what the hub holds
+    /// it to. At a company's typed subdomain, [`Self::tenant_sign_in_hosts`];
+    /// at any other address, what `permissions.network` names, a `*.` as it
+    /// is written, less each host the address itself leads to.
+    pub fn sign_in_hosts(&self) -> Vec<String> {
+        self.tenant_sign_in_hosts().unwrap_or_else(|| {
+            let own = self.server_hosts();
+            self.permissions.network.iter().map(|host| host.to_ascii_lowercase()).filter(|host| !own.contains(host)).collect()
+        })
+    }
+
+    /// Every host the manifest's own words put a hosted server at: its
+    /// address's, read once for each option of each `select` it names. Parts
+    /// of one select are one option's, never mixed: a host no choice leads to
+    /// is not the server's.
+    fn server_hosts(&self) -> BTreeSet<String> {
+        let runtime = &self.runtime;
+        let mut hosts = BTreeSet::new();
+        for url in runtime.remote_mcp_url.iter().chain(runtime.remote_mcp_servers.iter().map(|server| &server.url)) {
+            let found = &placeholders(url);
+            let inputs: BTreeSet<&str> = found.iter().map(|(input, _)| input.as_str()).collect();
+            let ways = self.auth.ways();
+            let mut read = vec![url.clone()];
+            for input in inputs {
+                let options: &Vec<&FieldOption> = &ways.iter().flat_map(|way| way.fields).filter(|field| field.name == input && field.field_type == FieldType::Select).flat_map(|field| &field.options).collect();
+                read = read
+                    .iter()
+                    .flat_map(|url| {
+                        options.iter().filter_map(move |option| {
+                            found.iter().filter(|(name, _)| name == input).try_fold(url.clone(), |url, (_, part)| match part {
+                                Some(part) => option.vars.get(part).map(|value| url.replace(&format!("{{{input}.{part}}}"), value)),
+                                None => Some(url.replace(&format!("{{{input}}}"), &option.value)),
+                            })
+                        })
+                    })
+                    .collect();
+            }
+            hosts.extend(read.iter().map(|url| url_host(url)));
+        }
+        hosts
+    }
+
     /// Whether the hosted server is the member's own
     /// ([`RemoteMcpApiKeySpec::allow_custom_host`]): a `remote_mcp`
     /// integration one of whose ways in says so. The check holds every way
@@ -7610,8 +7875,8 @@ impl IntegrationManifest {
     /// One profile's remote-MCP OAuth client: `auth.remote_mcp_oauth` with
     /// its `{field}`s filled from the profile's values and its
     /// `{secret}` from the profile's sealed `secrets` (never from a field),
-    /// the redirect address checked ([`check_remote_mcp_redirect_uri`]) and
-    /// left out, `http://127.0.0.1:<port>/`. No error ever repeats a
+    /// the redirect address checked ([`check_remote_mcp_redirect_uri`]) and,
+    /// left out, its `fallback_redirect_uri`, else `http://127.0.0.1:<port>/`. No error ever repeats a
     /// secret's value.
     pub fn resolve_remote_mcp_oauth_client(&self, provider: Option<&str>, fields: &BTreeMap<String, String>, secrets: &BTreeMap<String, String>, port: u16) -> Result<RemoteMcpOauthClient, String> {
         let way = self.way(provider)?;
@@ -7639,6 +7904,7 @@ impl IntegrationManifest {
         let client_id = spec.client_id.as_deref().map(|written| field_value(written, "auth.remote_mcp_oauth.client_id")).transpose()?;
         let redirect_uri = match spec.redirect_uri.as_deref() {
             Some(written) => field_value(written, "auth.remote_mcp_oauth.redirect_uri")?,
+            None if spec.fallback_redirect_uri.is_some() => spec.fallback_redirect_uri.clone().unwrap_or_default(),
             None if port == 0 => return Err("a loopback redirect address needs a port from 1 to 65535".into()),
             None => format!("http://127.0.0.1:{port}/"),
         };
@@ -7730,7 +7996,7 @@ impl IntegrationManifest {
         let mut urls: Vec<&str> = Vec::new();
         for (at, server) in servers.iter().enumerate() {
             if !is_remote_mcp_server_id(&server.id) {
-                wrong.push(format!("{FIELD}[{at}].id {:?} is a lowercase letter, then lowercase letters, digits and `-`, at most 24", server.id));
+                wrong.push(format!("{FIELD}[{at}].id {:?} is not a lowercase letter, then lowercase letters and digits (no `-` or `_`), at most 24", server.id));
             } else if ids.contains(&server.id.as_str()) {
                 wrong.push(format!("{FIELD}[{at}].id {:?} is named twice", server.id));
             }
@@ -8118,6 +8384,20 @@ impl IntegrationManifest {
                 }
             }
         }
+        if let Some(uri) = &spec.fallback_redirect_uri {
+            if let Err(why) = check_fallback_redirect_uri(&format!("{here}.fallback_redirect_uri"), uri) {
+                wrong.push(why);
+            }
+            if spec.redirect_uri.is_some() {
+                wrong.push(format!("{here}.fallback_redirect_uri stands in for the hub's own callback, and {here}.redirect_uri is the only address used: name one"));
+            }
+            if !self.built_in || self.tier == IntegrationTier::Custom {
+                wrong.push(format!("{here}.fallback_redirect_uri is a built-in's alone: leave it out, and http://127.0.0.1:51180/ stands in"));
+            }
+            if spec.client_id.is_none() {
+                wrong.push(format!("{here}.fallback_redirect_uri is for a client the member registers it with: give client_id too"));
+            }
+        }
         match spec.token_endpoint_auth_method {
             Some(TokenEndpointAuthMethod::None) if spec.client_secret.is_some() => wrong.push(format!("{here}.token_endpoint_auth_method none sends no secret: leave client_secret out, or name how it is sent")),
             Some(method) if method.uses_secret() && spec.client_secret.is_none() => wrong.push(format!("{here}.token_endpoint_auth_method {} sends a client secret, and client_secret is not given", method.as_str())),
@@ -8286,7 +8566,7 @@ impl IntegrationManifest {
     fn check_auth(&self, wrong: &mut Vec<String>) {
         let auth = &self.auth;
         let profiles = self.profile_spec();
-        let profile_vars: BTreeSet<String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).cloned().collect();
+        let profile_vars: BTreeSet<String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).chain(profiles.session_scope_env.iter()).cloned().collect();
         match (auth.providers.is_empty(), auth.flow.is_some()) {
             (true, false) => wrong.push("auth names no flow: give auth.flow, or two or more auth.providers".into()),
             (false, _) if auth.says_a_way() => wrong.push("auth gives both a way in (flow and its keys) and auth.providers: with providers, flow and its keys move into each provider".into()),
@@ -8845,9 +9125,20 @@ impl IntegrationManifest {
             if oauth.redirect.is_some() && way.flow != AuthFlow::OauthPkce {
                 wrong.push(format!("{at}.oauth.redirect is for flow oauth_pkce"));
             }
+            if let Some(uri) = &oauth.fallback_redirect_uri {
+                if let Err(why) = check_fallback_redirect_uri(&format!("{at}.oauth.fallback_redirect_uri"), uri) {
+                    wrong.push(why);
+                }
+                if !way.hub_pkce() || oauth.broker_url.is_some() || oauth.redirect == Some(OauthRedirect::Loopback) {
+                    wrong.push(format!("{at}.oauth.fallback_redirect_uri is for a way Pill signs in itself with the member's own client: flow oauth_pkce with an authorize_url and a token_env, no login_args, no broker_url and no redirect loopback"));
+                }
+            }
             if let Some(format) = oauth.token_format {
                 if !way.hub_pkce() {
                     wrong.push(format!("{at}.oauth.token_format is for a way Pill signs in itself: flow oauth_pkce with an authorize_url and a token_env, and no login_args"));
+                }
+                if format == OauthTokenFormat::WhoopTokensFile && oauth.client_id.is_none() {
+                    wrong.push(format!("{at}.oauth.token_format whoop_tokens_file needs oauth.client_id"));
                 }
                 if format == OauthTokenFormat::GoogleAuthorizedUserFile {
                     if oauth.client_id.is_none() {
@@ -8912,6 +9203,12 @@ impl IntegrationManifest {
                 // renews the sign-in, and the client's secret, to keep.
                 if oauth.token_format == Some(OauthTokenFormat::GoogleAuthorizedUserFile) {
                     wrong.push(format!("{at}.oauth.token_format google_authorized_user_file is a built-in's alone: a plugin of your own is given the access token alone"));
+                }
+                if oauth.fallback_redirect_uri.is_some() {
+                    wrong.push(format!("{at}.oauth.fallback_redirect_uri is a built-in's alone: leave it out, and http://127.0.0.1:51180/ stands in"));
+                }
+                if oauth.token_format == Some(OauthTokenFormat::WhoopTokensFile) {
+                    wrong.push(format!("{at}.oauth.token_format whoop_tokens_file is a built-in's alone: a plugin of your own is given the access token alone"));
                 }
             }
         }
@@ -9339,6 +9636,7 @@ fn check_trigger_runtime(at: &str, mode: RuntimeMode, trigger: &TriggerSpec, wro
         ("empty_text_match", !trigger.empty_text_match.is_empty()),
         ("error_text_match", !trigger.error_text_match.is_empty()),
         ("error_field", trigger.error_field.is_some()),
+        ("text_format", trigger.text_format.is_some()),
     ] {
         if present {
             wrong.push(format!("{at}: {field} is an mcp_poll trigger's alone"));
@@ -9394,6 +9692,11 @@ impl IntegrationManifest {
         }
         if trigger.error_field.as_deref().is_some_and(|field| !exec::trigger_items_path_ok(field)) {
             wrong.push(format!("{at}: error_field is not a dotted path of letters, digits, `_` and `-`"));
+        }
+        // A machine on an older Pill would read its answers as JSON alone, and
+        // no wire feature tells the two apart: only what the hub itself calls.
+        if self.runtime.mode == RuntimeMode::StdioMcp && trigger.text_format.is_some_and(|format| !format.is_json()) {
+            wrong.push(format!("{at}: text_format is json on a stdio_mcp: a machine on an older Pill reads no other"));
         }
     }
 }

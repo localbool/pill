@@ -35,13 +35,28 @@ import kotlin.concurrent.thread
  * Plain Java sockets and threads, no `android.*`: the JVM tests run it as is.
  *
  * @param clock milliseconds that count while the device sleeps (`SystemClock.elapsedRealtime`)
+ * @param words what the page the browser is left on says, in the phone's language, read as a browser comes back
  * @param tell how a capture ended, once, on a thread of its own
  */
-class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> Unit) {
+class OauthCapture(private val clock: () -> Long, private val words: () -> PageWords = { PageWords.ENGLISH }, private val tell: (Event) -> Unit) {
     enum class Kind(val word: String) { CAUGHT("caught"), TIMEOUT("timeout"), CANCELLED("cancelled"), ERROR("error") }
 
     /** `query` only when caught: the browser's, undecoded, with no `?`. No `toString`: it holds the code. */
     class Event(val id: String, val kind: Kind, val query: String? = null, val detail: String? = null)
+
+    /** What the page says: a title and a line for each way a sign-in comes back, and the language they are in. */
+    class PageWords(val lang: String, val received: Pair<String, String>, val cancelled: Pair<String, String>, val failed: Pair<String, String>) {
+        companion object {
+            /** The desktop's, word for word (and the English table's). */
+            val ENGLISH = PageWords(
+                lang = "en",
+                received = "Sign-in received" to "You can close this tab and return to Pill.",
+                cancelled = "Sign-in cancelled" to "You can close this tab and return to Pill.",
+                // How a sign-in the page can't finish reads, whatever was wrong.
+                failed = "Sign-in failed" to "You can close this tab and try again in Pill.",
+            )
+        }
+    }
 
     sealed interface Started {
         data class Listening(val id: String, val port: Int) : Started
@@ -199,27 +214,28 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
     }
 
     private fun connection(capture: Capture, socket: Socket) {
+        val said = words()
         val head = try {
             readHead(socket) ?: return
         } catch (_: HeadTooLarge) {
-            return answer(socket, refusal(431))
+            return answer(socket, refusal(431, said))
         }
         val query = when (val read = read(head, capture.ask, capture.port)) {
-            is Read.Refused -> return answer(socket, refusal(read.status))
+            is Read.Refused -> return answer(socket, refusal(read.status, said))
             is Read.Return -> read.query
         }
         // Ended meanwhile (another return, a cancel, its page gone), or out of time: never told it was received.
-        if (clock() >= capture.deadline) return answer(socket, refusal(400))
-        val taken = take(capture.id) ?: return answer(socket, refusal(400))
+        if (clock() >= capture.deadline) return answer(socket, refusal(400, said))
+        val taken = take(capture.id) ?: return answer(socket, refusal(400, said))
         letGo(taken)
         onTaken()
         // Nobody left to give it to: the sign-in is started again in Pill.
-        if (!hasPage(taken)) return answer(socket, refusal(400))
+        if (!hasPage(taken)) return answer(socket, refusal(400, said))
         // The return is here whether or not the browser reads its page. The answer fits the socket's own buffer, so this
         // never waits on the browser.
         runCatching {
             socket.getOutputStream().run {
-                write(completion(query))
+                write(completion(query, said))
                 flush()
             }
         }
@@ -321,12 +337,12 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
         internal const val PAGE_STYLE_SHA256 = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc="
         /**
          * What the page runs, and all it runs: it takes the query, the code and the `state` in it, off the address bar and
-         * the tab's current history entry. The browser's own history on disk may still have the address as it first came. It
-         * reads and sends nothing.
+         * the tab's current history entry. The browser's own history on disk may still have the address as it first came. A
+         * path that begins `//` keeps one: as it is, the browser would read a host in it and refuse. It reads and sends nothing.
          */
-        internal const val SCRUB_URL_SCRIPT = """try{history.replaceState(null,"",location.pathname)}catch(e){}"""
+        internal const val SCRUB_URL_SCRIPT = """try{history.replaceState(null,"",location.pathname.replace(/^\/+/,"/"))}catch(e){}"""
         /** `SCRUB_URL_SCRIPT`'s SHA-256, in base64: the one script the policy lets the page run, held to it as the style's is. */
-        internal const val SCRUB_URL_SCRIPT_SHA256 = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw="
+        internal const val SCRUB_URL_SCRIPT_SHA256 = "JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk="
         internal const val WORDMARK = """<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
         /** Reads what the page sent: a checked request, or which part was wrong (never what it held). */
         fun check(host: String?, port: Double?, path: String?, state: String?, ttlMs: Double?): Pair<Ask?, String> {
@@ -406,29 +422,25 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
          * The failed page and not why: a browser may be left on it with a code in its address. What is no `GET` brings none,
          * and gets a bare status.
          */
-        internal fun refusal(status: Int): ByteArray =
-            if (status == 405) response(status, "text/plain", "Allow: GET\r\n", reason(status)) else response(status, "text/html", "", page(FAILED))
-
-        /** How a sign-in the page can't finish reads, whatever was wrong. */
-        private val FAILED = "Sign-in failed" to "You can close this tab and try again in Pill."
+        internal fun refusal(status: Int, words: PageWords = PageWords.ENGLISH): ByteArray =
+            if (status == 405) response(status, "text/plain", "Allow: GET\r\n", reason(status)) else response(status, "text/html", "", page(words.failed, words.lang))
 
         /**
          * The page the browser is left on: the code is only received here, the hub has yet to exchange it. It says
          * nothing the request sent.
          */
-        internal fun completion(query: String): ByteArray {
+        internal fun completion(query: String, words: PageWords = PageWords.ENGLISH): ByteArray {
             val said = when {
-                DeepLink.formUrlDecode(query).any { it.first == "error" && it.second == "access_denied" } ->
-                    "Sign-in cancelled" to "You can close this tab and return to Pill."
-                hasValue(query, "error") || !hasValue(query, "code") -> FAILED
-                else -> "Sign-in received" to "You can close this tab and return to Pill."
+                DeepLink.formUrlDecode(query).any { it.first == "error" && it.second == "access_denied" } -> words.cancelled
+                hasValue(query, "error") || !hasValue(query, "code") -> words.failed
+                else -> words.received
             }
-            return response(200, "text/html", "", page(said))
+            return response(200, "text/html", "", page(said, words.lang))
         }
 
-        private fun page(said: Pair<String, String>): String {
+        private fun page(said: Pair<String, String>, lang: String): String {
             val (title, line) = said
-            return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$title</title>" +
+            return "<!doctype html><html lang=\"$lang\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$title</title>" +
                 "<style>$PAGE_STYLE</style></head><body><main>$WORDMARK<h1>$title</h1><p>$line</p></main><script>$SCRUB_URL_SCRIPT</script></body></html>"
         }
 
@@ -450,6 +462,11 @@ object OauthLink {
     const val SCHEME = "pill"
     const val CALLBACK = "pill://oauth-callback"
     const val DONE = "pill://oauth-done"
+    /** The app's own page a sign-in may come back to, whose verified link this app takes: a host in any case, a path in this one alone. */
+    private const val APP_ORIGIN = "https://app.pill.link"
+    private const val APP_PATH = "/oauth/callback"
+    /** It whole, as the page asks for it and a provider is given it. */
+    const val APP_CALLBACK = APP_ORIGIN + APP_PATH
     private const val MAX = 16 * 1024
 
     /** A provider's sign-in page, when it is one: https, with a host and no user or password. */
@@ -463,14 +480,48 @@ object OauthLink {
     fun stateOf(authorizeUrl: String): String? =
         OauthCapture.stateOf(authorizeUrl.substringBefore('#').substringAfter('?', ""))?.takeIf { it.isNotEmpty() }
 
-    /** The query of `pill://oauth-callback?…` when it is that sign-in's return, as it came; null for anything else. */
+    /**
+     * The query of `pill://oauth-callback?…` or `https://app.pill.link/oauth/callback?…` when it is that sign-in's return,
+     * as it came; null for anything else.
+     */
     fun returned(link: String, state: String): String? {
         if (link.length > MAX || !OauthCapture.isPrintable(link)) return null
-        return queryAfter(link, CALLBACK)?.takeIf { OauthCapture.isReturn(it, state) }
+        return (queryAfter(link, CALLBACK) ?: appQuery(link))?.takeIf { OauthCapture.isReturn(it, state) }
     }
 
-    /** A sign-in's return, for this native side alone: never handed to the page as a link. */
-    fun isReturn(link: String): Boolean = queryAfter(link, CALLBACK) != null || queryAfter(link, DONE) != null
+    /**
+     * A sign-in's return, for this native side alone: never handed to the page as a link. One to the app's own page is that
+     * very address, the only one the system brings here: no other host, port or path.
+     */
+    fun isReturn(link: String): Boolean =
+        queryAfter(link, CALLBACK) != null || queryAfter(link, DONE) != null || isAppPage(link.substringBefore('#').substringBefore('?'))
+
+    /** Whether [address], its query and fragment aside, is the app's own page: the host in any case, the path in this one alone. */
+    private fun isAppPage(address: String): Boolean =
+        address.endsWith(APP_PATH) && DeepLink.asciiLower(address.removeSuffix(APP_PATH)) == APP_ORIGIN
+
+    /**
+     * The apps a return begun in this device's browser may be opened in, best first: the one it came from, else the default
+     * one. Each only where it is one of [browsers], the apps that open any web page: whoever starts this app names the one it
+     * came from as it likes, and the return holds a code.
+     */
+    fun handBackTo(cameFrom: String?, default: String?, browsers: Set<String>, own: String): List<String> =
+        listOfNotNull(cameFrom, default).distinct().filter { it != own && it in browsers }
+
+    /**
+     * A return to the app's own page that no sign-in here waits for: one begun in this device's browser, whose tab hears it
+     * from that page. The link to open there, as it came; null for any other.
+     */
+    fun browsers(link: String): String? =
+        link.takeIf { it.length <= MAX && OauthCapture.isPrintable(it) && !appQuery(it).isNullOrEmpty() }
+
+    /** The query of a link to the app's own page, and to it exactly. */
+    private fun appQuery(link: String): String? {
+        val whole = link.substringBefore('#')
+        val address = whole.substringBefore('?')
+        if (address.length == whole.length || !isAppPage(address)) return null
+        return whole.substringAfter('?')
+    }
 
     /** The query after [head], a slash and the fragment aside; null when the link is not [head]. */
     private fun queryAfter(link: String, head: String): String? {

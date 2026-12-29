@@ -55,6 +55,27 @@ pub(super) fn account_usable_again(event: &Event) -> bool {
     }
 }
 
+/// Whether an account's event changes how it is set up, so a turn refused
+/// for what its thread runs on (`runs_refused`) may run now: the account
+/// added, removed, signed in to, switched on or off (off, one fewer may
+/// leave the only harness that runs a model), or its API, address, format,
+/// models or harnesses changed. Each is someone's own change. Never a limit
+/// of its over, which [`account_usable_again`] takes too: that comes and
+/// goes by itself, and names no harness or model.
+pub(super) fn account_config_changed(event: &Event) -> bool {
+    if event.row.kind != RowKind::Account {
+        return false;
+    }
+    match event.kind {
+        EventKind::AccountAdded | EventKind::AccountRemoved => true,
+        EventKind::AccountUpdated => {
+            account_usable_again(event) || event.detail["state"] == "off" || ["models", "harnesses", "api", "address", "format"].iter().any(|said| event.detail.get(said).is_some())
+        }
+        EventKind::AccountStateSet => event.detail["why"] == "signed in" && account_usable_again(event),
+        _ => false,
+    }
+}
+
 /// Whether a turn's limit is the workspace's pill-router's: the thread is
 /// bound to one of its views, or runs in a harness put on it. Then no
 /// account is locked and no model held limited for it: the gateway keeps
@@ -81,6 +102,24 @@ pub(super) fn pill_router_recovered(event: &Event) -> bool {
     event.kind == EventKind::PillRouterSynced && event.detail["recovered"] == true
 }
 
+/// Whether `event` says pill-router serves something it did not at its
+/// last look: it answers again ([`pill_router_recovered`]), serves a model
+/// again or anew (`available_again`), says what it serves where it did not
+/// (`capabilities_gained`), or routes a model otherwise
+/// ([`pill_router_routes_otherwise`]). Never an answer like the last.
+pub(super) fn pill_router_serves_again(event: &Event) -> bool {
+    pill_router_recovered(event)
+        || pill_router_routes_otherwise(event)
+        || (event.kind == EventKind::PillRouterSynced && (event.detail["capabilities_gained"] == true || event.detail["available_again"].as_array().is_some_and(|models| !models.is_empty())))
+}
+
+/// Whether `event` says pill-router serves a model it served at its last
+/// look to other harnesses, by other aliases or in other wires
+/// (`routing_changed`), which may name a harness for a thread that had none.
+pub(super) fn pill_router_routes_otherwise(event: &Event) -> bool {
+    event.kind == EventKind::PillRouterSynced && event.detail["routing_changed"].as_array().is_some_and(|models| !models.is_empty())
+}
+
 /// Whether `event` may change what the gateway is told of the accounts
 /// beside an account's row or the routing: a model added, removed or its
 /// names changed (what each harness on a provider may run, `withheld`), or
@@ -95,18 +134,88 @@ pub(super) fn gateway_views_changed(event: &Event) -> bool {
 
 /// Whether an event may change what a refused thread's turn runs on: its
 /// role updated, the workspace's default model or the Assistant's model
-/// set, a model added or changed, or a harness added. A turn refused for
-/// naming no harness or model may start once one of these names one.
-/// Never a harness's icon, version or settings: none of those can name a
-/// harness for a thread that names none.
+/// set, a model added or changed, a harness added or removed (one fewer may
+/// leave the only one that runs its model), a model or harness it named
+/// gone (its role's, or the default, is its own again), a model turned on
+/// at pill-router, or a model up again (its role's, where it fell back on
+/// another). A turn refused for naming no harness or model may start once
+/// one of these names one. Never a harness's icon, version or settings:
+/// none of those can name a harness for a thread that names none; nor a
+/// model turned off, or in any state but up.
 pub(super) fn runs_on_changed(event: &Event) -> bool {
-    matches!(
-        (event.kind, event.row.kind),
+    match (event.kind, event.row.kind) {
         (EventKind::RoleUpdated, RowKind::Role)
-            | (EventKind::WorkspaceDefaultModelSet | EventKind::WorkspaceAssistantModelSet, RowKind::Workspace)
-            | (EventKind::ModelAdded | EventKind::ModelUpdated, RowKind::Model)
-            | (EventKind::HarnessAdded, RowKind::Harness)
-    )
+        | (EventKind::WorkspaceDefaultModelSet | EventKind::WorkspaceAssistantModelSet, RowKind::Workspace)
+        | (EventKind::ModelAdded | EventKind::ModelUpdated, RowKind::Model)
+        | (EventKind::HarnessAdded | EventKind::HarnessRemoved, RowKind::Harness)
+        | (EventKind::ThreadModelCleared, RowKind::Thread) => true,
+        (EventKind::PillRouterModelSet, RowKind::Workspace) => event.detail["enabled"] == true,
+        (EventKind::ModelStateSet, RowKind::Model) => event.detail["to"]["state"] == "up",
+        _ => false,
+    }
+}
+
+/// The models `role` runs its threads on before `running`, the one a thread
+/// of its fell back on: its own model, then each fallback ahead of that one.
+/// None where the thread is on the role's own; the role's own alone where
+/// it is on one the role does not name.
+fn preferred_to<'a>(role: &'a Role, running: Option<&str>) -> Vec<&'a str> {
+    let in_order: Vec<&str> = role.model.as_deref().into_iter().chain(role.fallbacks.iter().map(|fallback| fallback.model.as_str())).collect();
+    match in_order.iter().position(|model| Some(*model) == running) {
+        Some(at) => in_order[..at].to_vec(),
+        None => role.model.as_deref().into_iter().collect(),
+    }
+}
+
+/// Whether a change of what threads run on ([`runs_on_changed`]) may repair
+/// what `row`'s message was refused for (`runs_refused`), so it is tried
+/// again: one of what the thread itself runs on. Its role's counts only
+/// while the thread runs on it: one put on a model of its own (`chosen`)
+/// takes nothing from its role, nor from the workspace's default. A model
+/// it does not name counts only where it names none, and a harness where it
+/// names none (`default_harness` else), as either may then be what decides
+/// it. A model up again counts only for one refused on what its `role` fell
+/// back on, and only a model the role puts first ([`preferred_to`]): the
+/// very model it was refused on coming back up changes nothing.
+pub(super) fn runs_on_lifts_refusal(event: &Event, row: &Thread, role: Option<&Role>, default_harness: Option<&str>) -> bool {
+    if !runs_on_changed(event) {
+        return false;
+    }
+    let on_default = !row.chosen && row.model.is_none();
+    match (event.kind, event.row.kind) {
+        (EventKind::ThreadModelCleared, RowKind::Thread) => row.id.as_str() == event.row.id,
+        (EventKind::RoleUpdated, RowKind::Role) => !row.chosen && row.role.as_ref().is_some_and(|role| role.as_str() == event.row.id),
+        (EventKind::WorkspaceDefaultModelSet, RowKind::Workspace) => on_default,
+        (EventKind::WorkspaceAssistantModelSet, RowKind::Workspace) => (row.follows_assistant == Some(true) && row.project.is_none()) || on_default,
+        (EventKind::ModelAdded | EventKind::ModelUpdated, RowKind::Model) => row.model.as_deref().is_none_or(|model| model == event.row.id),
+        (EventKind::HarnessAdded | EventKind::HarnessRemoved, RowKind::Harness) => {
+            let same = |harness: &str| crate::limit_watch::harness_key(harness) == crate::limit_watch::harness_key(&event.row.id);
+            row.harness.as_deref().or(default_harness).is_none_or(same)
+        }
+        (EventKind::PillRouterModelSet, RowKind::Workspace) => row.model.as_deref().is_none_or(|model| event.detail["model"] == model),
+        (EventKind::ModelStateSet, RowKind::Model) => !row.chosen && role.is_some_and(|role| preferred_to(role, row.model.as_deref()).contains(&event.row.id.as_str())),
+        _ => false,
+    }
+}
+
+/// Whether an event may give a new project's setup discussion, held with
+/// nothing to run on ([`super::Runner::wake_setups_held`]), something to:
+/// all that lifts a refusal for that, and what a refused turn is not tried
+/// again for each time, but the hub's own pick of a model reads (a model up
+/// again, a harness's default model) or a thread is handed. One held is
+/// only looked at, never failed, so looking too often costs a read.
+pub(super) fn may_end_a_setups_wait(event: &Event) -> bool {
+    runs_on_changed(event)
+        || account_usable_again(event)
+        || account_config_changed(event)
+        || pill_router_serves_again(event)
+        || matches!(
+            (event.kind, event.row.kind),
+            (EventKind::WorkspaceRoutingSet | EventKind::PillRouterSet, _)
+                | (EventKind::ModelStateSet, RowKind::Model)
+                | (EventKind::HarnessSettingsSet, RowKind::Harness)
+                | (EventKind::ThreadHandedOff, RowKind::Thread)
+        )
 }
 
 /// Whether a change of what threads run on ([`runs_on_changed`]) is of what
@@ -2837,7 +2946,7 @@ impl Runner {
         if self.again.contains_key(thread) || !row.queued.is_empty() {
             eprintln!("pill-hub: resuming thread {thread} after its limit with what waits in its queue (resume {attempt})");
         } else {
-            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false };
+            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
             let seq = self.transcripts.view(thread).map_or(0, |view| view.ended_seq);
             if self.requeue(thread, format!("{WATCH_RESUME}{thread}:{seq}:{attempt}"), &carry_on, true, false).await.is_none() {
                 return;
@@ -2849,6 +2958,47 @@ impl Runner {
         self.let_limited_back(thread, "resumed");
         self.unrefuse(thread);
         self.want(thread).await;
+    }
+
+    /// The threads whose message, refused for what they run on
+    /// (`runs_refused`), one of `runs_on` may repair
+    /// ([`runs_on_lifts_refusal`]), or, of all its `events`, one of
+    /// pill-router's: serving again ([`pill_router_serves_again`]), or any
+    /// model turned on there, where its word may have refused it (whatever
+    /// the model: a thread may name it by an alias, and the event by its
+    /// id); or a model routed otherwise ([`pill_router_routes_otherwise`]),
+    /// where no harness was named for it either.
+    pub(super) async fn runs_refused_lifted_by(&self, runs_on: &[&Event], events: &[Event]) -> std::collections::HashSet<ThreadId> {
+        let mut lifted = std::collections::HashSet::new();
+        let router_back = events.iter().any(pill_router_serves_again) || runs_on.iter().any(|event| event.kind == EventKind::PillRouterModelSet);
+        let routed_otherwise = events.iter().any(pill_router_routes_otherwise);
+        if runs_on.is_empty() && !router_back {
+            return lifted;
+        }
+        // Only a model up again is weighed by the role's order.
+        let by_role = runs_on.iter().any(|event| event.kind == EventKind::ModelStateSet);
+        for (thread, runs) in self.runs_refused.iter().filter(|(thread, _)| self.runs_refusal_holds(thread)) {
+            let by_router = match runs.kind {
+                RunsRefusalKind::PolicyOrRouter => router_back,
+                RunsRefusalKind::NoHarness => routed_otherwise,
+            };
+            if by_router {
+                lifted.insert(thread.clone());
+                continue;
+            }
+            if runs_on.is_empty() {
+                continue;
+            }
+            let Some(row) = self.thread(thread).await else { continue };
+            let role = match row.role.clone().filter(|_| by_role && !row.chosen) {
+                Some(role) => self.record.read_fast(move |store| store.find::<Role>(role.as_str())).await.ok().flatten(),
+                None => None,
+            };
+            if runs_on.iter().any(|event| runs_on_lifts_refusal(event, &row, role.as_ref(), self.config.harness.as_deref())) {
+                lifted.insert(thread.clone());
+            }
+        }
+        lifted
     }
 
     /// Lets go of what `events` change where threads may run
@@ -2889,8 +3039,10 @@ impl Runner {
             let contact = row.as_ref().and_then(|row| row.assistant.as_ref()).map(|tag| tag.contact_id.as_str().to_owned());
             // A failed message its fence left queued is let go only by what
             // is done to its own thread, never by a change for many.
-            let fenced = refused_head.is_some() && self.fence_holds(&thread);
-            let lifts_it = |lift: &PlacementLift| (!fenced || matches!(lift, PlacementLift::Thread(_) | PlacementLift::Edited(..))) && placement_lifts(lift, &thread, head.as_deref(), lasting, project.as_deref(), role.as_deref(), contact.as_deref());
+            // Nor is one refused for what the thread runs on: where many may
+            // run says nothing of that.
+            let own_only = refused_head.is_some() && (self.fence_holds(&thread) || self.runs_refusal_holds(&thread));
+            let lifts_it = |lift: &PlacementLift| (!own_only || matches!(lift, PlacementLift::Thread(_) | PlacementLift::Edited(..))) && placement_lifts(lift, &thread, head.as_deref(), lasting, project.as_deref(), role.as_deref(), contact.as_deref());
             if !lifts.iter().any(lifts_it) {
                 continue;
             }
@@ -2900,6 +3052,7 @@ impl Runner {
                     self.placement_refused.remove(&thread);
                     self.sandbox_parked.remove(&thread);
                     self.sandbox_start_refused.remove(&thread);
+                    self.runs_refused.remove(&thread);
                 }
                 LiftAction::Want => {
                     // Its cut turn is taken up where it runs now, ahead of

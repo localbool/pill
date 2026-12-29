@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const writes = [];
 let listeners = {};
@@ -731,64 +732,53 @@ test("a desktop and an iPad: every move is an entry of its own, roots too, and B
   assert.deepEqual([R.place(), R.previousPlace()], [ROOTS.Settings, TA]);
 });
 
-test("the roots draw no Back on a phone, and the sidebar's stays a desktop's and an iPad's", () => {
-  const sidebar = source("shell/Sidebar.tsx");
-  assert.equal(sidebar.match(/<SidebarBack /g).length, 1);
-  assert.match(sidebar, /<Show when=\{!phone\(\) && canGoBackHistory\(\)\}>\s*<SidebarBack focusTo=\{focusTo\} \/>/);
-  // But for a pop-out as narrow as a phone, with no dock under them (`rootBack`): every root draws that one, and only it.
-  const wide = source("shell/wideBack.ts");
-  assert.match(wide, /const wentOn = \(\): boolean => isPopoutWindow\(\) && behind\(\);/);
-  assert.match(wide, /export function rootBack\(\): \(\(\) => void\) \| undefined \{\s*return phone\(\) && wentOn\(\) \? goBackNow : undefined;/);
-  assert.match(source("asks/MobileInbox.tsx"), /<Page title="Inbox" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\} titleEnd=/);
-  assert.match(source("settings/Settings.tsx"), /<Page title="Settings" layout="reading" class="us-page us-root" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\}>/);
-  assert.match(source("usage/Usage.tsx"), /title="Usage"\s+layout="wide"\s+class="uu"\s+root=\{!!rootBack\(\)\}\s+back=\{rootBack\(\)\}/);
-  assert.match(source("runs/RoutineList.tsx"), /root=\{props\.project == null && !!rootBack\(\)\}\s+back=\{props\.project != null && phone\(\) \? \(\) => void goBack\(props\.home\) : rootBack\(\)\}/);
-  assert.match(source("glance/HomeOverview.tsx"), /<Show when=\{rootBack\(\)\}>\s*<button type="button" class="ib"/);
-  assert.match(source("files/Files.tsx"), /<Show when=\{rootBack\(\)\}>\s*<button type="button" class="u-ib u-bar-back"/);
-  assert.match(source("assistant/Assistant.tsx"), /<Show when=\{ctx\.detail\(\) \? detailBack\(\) : rootBack\(\)\}>/);
-  const views = source("views/ViewsIndex.tsx");
-  assert.match(views, /root=\{!props\.project && !!rootBack\(\)\}\s+back=\{phone\(\) && !props\.project \? rootBack\(\) : \(\) => back\(\)\}/, "Home's Views none, a project's its own");
-  assert.match(views, /deskBack=\{listBack\(\)\}/);
+test("no head draws a Back, on a phone or beside a sidebar: a page's trail alone says what is above it", () => {
+  assert.doesNotMatch(source("shell/Sidebar.tsx"), /SidebarBack|sh-back|i-back/);
+  for (const f of ["runs/Runs.tsx", "deliverables/DeliverablesIndex.tsx", "views/ViewsIndex.tsx"]) {
+    const page = source(f);
+    assert.match(page, /trail=\{<ScreenTrail \/>\}/, f);
+    assert.doesNotMatch(page, /deskBack|backLabel=/, f);
+  }
+  // A root has its name alone, but in a pop-out as narrow as a phone, with no dock under it: there its trail leads to the
+  // screen the window was opened on (`trailIn`).
+  assert.match(source("settings/Settings.tsx"), /<Page title="Settings" layout="reading" class="us-page us-root" trail=\{<ScreenTrail \/>\}>/);
+  for (const f of ["asks/MobileInbox.tsx", "usage/Usage.tsx", "runs/RoutineList.tsx", "files/Files.tsx", "assistant/Assistant.tsx", "glance/HomeOverview.tsx", "project/Project.tsx"]) assert.match(source(f), /<ScreenTrail/, f);
+  assert.match(source("shell/useTrail.ts"), /phone\(\) && !isPopoutWindow\(\) && !at\(\)\.project && docked\(at\(\)\)/);
+  assert.doesNotMatch(source("glance/HomeOverview.tsx"), /i-back|goBack/);
 });
 
-test("a root with a Back keeps a root's title at the start; a pop-out says its project's name once (#71974)", () => {
-  // Said to the bar by what draws it, never guessed from a Back being there: a pushed screen's title stays centred.
-  assert.match(source("kit/Page.tsx"), /<header class="u-bar" data-under=\{under\(\) \? "1" : undefined\} data-root=\{props\.root \? "1" : undefined\}>/);
-  assert.match(source("files/Files.tsx"), /<header class="u-bar" data-root=\{rootBack\(\) \? "1" : undefined\}>/);
-  const kit = source("design/unified.css");
-  assert.match(kit, /\.u-bar\[data-root="1"\]:has\(> \.u-bar-back\) > \.u-bar-who \{\s*justify-items: start;\s*margin-inline-start: 4px;\s*text-align: start;/);
-  assert.match(kit, /\.u-bar\[data-root="1"\]:has\(> \.u-bar-back\) \.u-bar-t \{\s*font: var\(--u-t-title\);/);
+test("a pop-out says its project's name once (#71974), and as narrow as a phone its overview's bar is Home's", () => {
   // The window's bar names the project a thread or an ask is in, not on the project's own page.
-  assert.match(source("shell/PopoutBar.tsx"), /if \(screen\.kind === "overview" \|\| screen\.kind === "none" \|\| screen\.kind === "onboarding"\) return null;/);
+  assert.match(source("shell/PopoutBar.tsx"), /return s\.kind === "none" \|\| s\.kind === "overview" \|\| s\.kind === "onboarding" \|\|/);
   // That page's bar there is Home's overview's: its line only with something under it.
   assert.match(source("project/Project.tsx"), /<header class=\{\{ pgh: true, wrh: true, "ho-bar": pop \}\} data-under=\{pop && scrolled\(\) \? "1" : undefined\}>/);
 });
 
-test("the Terminal, whose keys take the dock's place, keeps its Back and what is behind it: never a screen with no way out", async () => {
+test("the Terminal, whose keys take the dock's place, keeps what is behind it: never a screen with no way out", async () => {
   const TERM = P(null, { kind: "terminal" });
   const SHELL = P(null, { kind: "terminal", node: "nod_1", session: "tty_1" });
   const { R, D, T } = await opened("#/");
   T.terminalOfferedBy(() => true);
   assert.deepEqual([D.isRoot(TERM), D.docked(TERM), D.docked(SHELL)], [true, false, false]);
   for (const root of Object.values(ROOTS)) assert.equal(D.docked(root), true, R.hashOf(root));
-  // From More over Usage: a session named in place as it opens, then its Back.
+  // From More over Usage: a session named in place as it opens, then Back.
   const USAGE = P(null, { kind: "usage" });
   go(R, USAGE, TERM);
   R.replacePlace(SHELL);
   flush();
   assert.deepEqual(urls(), [USAGE, SHELL].map(R.hashOf));
   assert.deepEqual([R.canGoBack(), R.backTarget()], [true, USAGE]);
-  assert.equal(R.goBack(HOME), true, "its bar's Back");
+  assert.equal(R.goBack(HOME), true, "Back");
   flush();
   assert.deepEqual([R.place(), R.canGoBack()], [USAGE, false], "and stop at the root it was opened from");
-  // Opened cold, the one Back (Android's, an edge swipe) goes to Home, as its bar's does, and Home stops.
+  // Opened cold, the one Back (Android's, an edge swipe) goes to Home, as its trail does, and Home stops.
   const alone = await opened(R.hashOf(SHELL));
   alone.T.terminalOfferedBy(() => true);
   assert.deepEqual([alone.R.canGoBack(), alone.R.backTarget()], [true, HOME]);
   assert.equal(back(alone.R), true, "never out of the app");
   assert.deepEqual([alone.R.place(), urls()], [HOME, ["#/"]], "written over the Terminal's own entry");
   assert.deepEqual([alone.R.canGoBack(), alone.R.backTarget(), back(alone.R)], [false, null, false]);
-  // Opened cold, its bar's Back goes to Home.
+  // Opened cold, Back goes to Home.
   const cold = await opened(R.hashOf(SHELL));
   cold.T.terminalOfferedBy(() => true);
   assert.equal(cold.R.goBack(HOME), true);

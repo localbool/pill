@@ -20,7 +20,7 @@ const hub = (file) => readFileSync(resolve(APP, "../../crates/hub/src", file), "
 
 const [api, bounce] = await loadMany(["settings/integrations/api", "settings/integrations/oauthBounce"], {
   "../../features": "const hasFeature = (id) => (globalThis.__obFeatures ?? []).includes(id);",
-  "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__obHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
+  "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__obHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const hubConnectsRedirects = () => globalThis.__obConnects === true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => true;",
   "../areaPage": "const shared = (f) => f;",
   "../../files/stream": "const directOrigin = () => globalThis.__obDirect ?? null;",
@@ -36,11 +36,11 @@ async function until(pred, label) {
 }
 
 /** The page's script on `search`: what it showed, said and did, in order. */
-function opened(search, { opener = true, channel = true } = {}) {
+function opened(search, { opener = true, channel = true, pathname = "/oauth/callback", replaceState } = {}) {
   const did = [];
   const el = {};
   const document = { title: "Sign-in failed", querySelector: (q) => (el[q] ??= { textContent: "" }) };
-  const location = { search, pathname: "/oauth/callback", origin: ORIGIN };
+  const location = { search, pathname, origin: ORIGIN };
   const timers = [];
   const window = { location, close: () => did.push(["close"]), opener: opener ? { postMessage: (data, to) => did.push(["opener", { ...data }, to]) } : null };
   class BroadcastChannel {
@@ -55,7 +55,7 @@ function opened(search, { opener = true, channel = true } = {}) {
       did.push(["channel closed"]);
     }
   }
-  const history = { replaceState: (state, title, to) => did.push(["address", state, title, to]) };
+  const history = { replaceState: replaceState ?? ((state, title, to) => did.push(["address", state, title, to])) };
   vm.runInNewContext(SCRIPT, { window, document, location, history, BroadcastChannel, setTimeout: (fn, ms) => timers.push([fn, ms]) }, { timeout: 1000 });
   return { did, title: document.title, h1: el.h1?.textContent, p: el.p?.textContent, timers };
 }
@@ -102,6 +102,22 @@ test("the code leaves the address first, then goes to this origin alone, and the
   }
 });
 
+test("an address that begins with more than one slash is scrubbed too, and one that cannot be never stops the return", () => {
+  const query = "code=c&state=s";
+  const message = { type: "pill-oauth-callback", query };
+  const handed = [["channel", "pill:oauth-callback", message], ["channel closed"], ["opener", message, ORIGIN]];
+  // As it is, `//oauth/callback` names a host: a browser refuses to put another origin in the address, and throws.
+  for (const pathname of ["//oauth/callback", "///oauth/callback"]) {
+    const page = opened(`?${query}`, { pathname });
+    assert.deepEqual(page.did, [["address", null, "", "/oauth/callback"], ...handed], pathname);
+    page.timers[0][0]();
+    assert.deepEqual([page.title, page.did.at(-1)], ["Sign-in received", ["close"]], pathname);
+  }
+  const refused = opened(`?${query}`, { replaceState: () => { throw new Error("SecurityError"); } });
+  assert.deepEqual([refused.title, refused.did], ["Sign-in received", handed]);
+  assert.equal(refused.timers.length, 1, "and it still closes itself");
+});
+
 test("the page, its policy, the module and the hub name one address, channel, message and limit", () => {
   const csp = `script-src 'sha256-${createHash("sha256").update(SCRIPT).digest("base64")}'`;
   assert.equal(readFileSync(resolve(APP, "public/_headers"), "utf8").split(csp).length, 3, "both rules pin the script there is");
@@ -133,6 +149,49 @@ test("the static page is offered only to a browser on https, with the feature on
     assert.equal(bounce.bounceCallbackOrigin(at(ORIGIN)), undefined, "a hub that does not offer it");
   } finally {
     globalThis.__obFeatures = globalThis.__obDirect = undefined;
+  }
+});
+
+test("a client the member made comes back to the app's page only where this screen has the return, on a hub that sends it there", () => {
+  const at = (origin, more = {}) => ({ location: { origin, protocol: new URL(origin).protocol }, ...more });
+  const phone = at("capacitor://localhost", { Capacitor: { isNativePlatform: () => true, getPlatform: () => "ios" } });
+  const said = (linked, g) => bounce.connectedBounceOrigin(linked, g);
+  globalThis.__obFeatures = ["oauth_loopback_capture"];
+  globalThis.__obConnects = true;
+  try {
+    assert.equal(said(false, at(ORIGIN)), ORIGIN);
+    // Straight to a hub on a name no vendor takes, the page still is: the hub's own callback comes first where it can.
+    globalThis.__obDirect = "https://hub.tail";
+    assert.equal(said(false, at(ORIGIN)), ORIGIN);
+    assert.deepEqual([said(true, phone), said(false, phone)], [ORIGIN, undefined], "a phone's app, once the system gives it the page's link");
+    for (const [what, g] of [
+      ["a tab on the hub's own name: the page tells its own origin alone", at("https://hub.tail")],
+      ["another host's copy of the app", at("https://app.example.com")],
+      ["the desktop app", at(ORIGIN, { __PILL_DESKTOP__: {} })],
+      ["an iPhone's Home Screen", at(ORIGIN, { navigator: { standalone: true } })],
+      ["no page", {}],
+    ]) assert.equal(said(false, g), undefined, what);
+    globalThis.__obConnects = false;
+    assert.deepEqual([said(false, at(ORIGIN)), said(true, phone)], [undefined, undefined], "a hub from before would send its loopback address");
+    globalThis.__obConnects = true;
+    globalThis.__obFeatures = [];
+    assert.deepEqual([said(false, at(ORIGIN)), said(true, phone)], [undefined, undefined], "a hub that does not offer it");
+  } finally {
+    globalThis.__obFeatures = globalThis.__obConnects = globalThis.__obDirect = undefined;
+  }
+  assert.ok(hub("remote_mcp_oauth.rs").includes(`APP_ORIGIN: &str = "${bounce.APP_ORIGIN}";`), "the hub takes no other");
+});
+
+test("a start names the page for a client the member made beside the hub's own address, and the hub picks", async () => {
+  globalThis.__obFeatures = ["oauth_loopback_capture"];
+  try {
+    const hubs = answering("bounce");
+    await api.remoteMcpOauthStart({ integration: "front", origin: "https://hub.tail", own: { bounce: ORIGIN } });
+    await api.remoteMcpOauthStart({ integration: "front", origin: "https://hub.tail", own: {} });
+    assert.deepEqual(hubs.of("start"), [{ integration_id: "front", callback_origin: "https://hub.tail", bounce_origin: ORIGIN, connected_redirect: true }, { integration_id: "front", callback_origin: "https://hub.tail", connected_redirect: true }], "said to be the one it shows");
+    await api.remoteMcpOauthCancel("rmo_1");
+  } finally {
+    globalThis.__obFeatures = undefined;
   }
 });
 

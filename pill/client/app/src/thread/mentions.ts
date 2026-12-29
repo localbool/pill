@@ -5,7 +5,7 @@
 
 import type { Row } from "@pill/sync";
 import { cap, str } from "../ui";
-import { couldRun } from "./modelHarnesses";
+import { couldRun, harnessLabel } from "./modelHarnesses";
 import type { Auth } from "../settings/harnessAuth";
 
 export type Mention =
@@ -77,7 +77,7 @@ export function modelCandidates(models: Row[], harnesses: Row[], accounts: reado
         key: `model:${h}\u0001${name}`,
         label: name,
         mention: { kind: "model", model: name, harness: h },
-        hint: h,
+        hint: harnessLabel(h),
         harness: h,
         hue: 0,
         group: h,

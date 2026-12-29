@@ -333,10 +333,17 @@ input.aki-in {
 /* On Inbox's page the question is the head: they stand on its line (a title's 26px), at the words' end edge. That is its
    last column, of the two a wide page has or the one of a narrow page (asks-focus.css): never a column of their own,
    which would take its width from the card under them. */
+/* The head says its column too: left to be placed, it took the one after Edit's, a second made for it, so the question
+   stood at the far end behind its own Edit and the card under it lost that width. Its words end clear of what stands
+   there, which is over it and takes its own press. */
 .bd .akq:has(> .akq-act) > .akq-h {
   grid-row: 1;
+  grid-column: 1 / -1;
+  padding-inline-end: 104px;
 }
 .bd .akq > .akq-act {
+  position: relative;
+  z-index: 1;
   grid-row: 1;
   grid-column: -2 / -1;
   justify-self: end;

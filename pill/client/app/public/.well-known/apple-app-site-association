@@ -1,0 +1,22 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "3GZZD2DPDP.dev.pill.app"
+        ],
+        "components": [
+          {
+            "/": "/oauth/callback",
+            "comment": "A sign-in's return, that one address alone"
+          }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "3GZZD2DPDP.dev.pill.app"
+    ]
+  }
+}

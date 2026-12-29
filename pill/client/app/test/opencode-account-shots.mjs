@@ -273,13 +273,13 @@ try {
       await go("/settings/models", `!!document.querySelector('.us-page ul[aria-label=Harnesses]')`);
       await state("Settings > Models", "models-list", (f) => [
         ["OpenCode signed in", f.rows.some(([n, w]) => n === "OpenCode" && w === "Signed in")],
-        ["Muse Code not set up", f.rows.some(([n, w]) => n === "Muse Code" && w === "Not set up")],
+        ["Muse not set up", f.rows.some(([n, w]) => n === "Muse" && w === "Not set up")],
       ]);
 
       // ---------------------------------------------------------------- Muse Code
-      await go("/settings/models/muse", harnessPage("Muse Code"));
+      await go("/settings/models/muse", harnessPage("Muse"));
       await toAccount();
-      await state("Settings > Models > Muse Code", "muse-unsigned", (f) => [
+      await state("Settings > Models > Muse", "muse-unsigned", (f) => [
         ["Account | API Provider", f.seg[0] === "Account" && f.seg[1] === "API Provider"],
         ["Not signed in", f.status === "Not signed in" && f.signIn],
         ["no Models, no Sign out", !f.models && !f.signOut],
@@ -287,7 +287,7 @@ try {
       ]);
       await app.run(`${btn(acct, "Sign in")}.click()`);
       await app.until(`!!document.querySelector('.us-page .acx-code')`, 10_000);
-      await state("Settings > Models > Muse Code", "muse-waiting", (f) => [
+      await state("Settings > Models > Muse", "muse-waiting", (f) => [
         ["the code shown", f.code === DEVICE_CODE],
         ["never underlined", f.goDecoration === "none"],
         ["no Models, no Sign out", !f.models && !f.signOut],
@@ -295,7 +295,7 @@ try {
       ]);
       await app.run(`window.__shot.signIn("muse", "failed", "Meta turned the sign-in down")`);
       await app.until(`!document.querySelector('.us-page .acx-code')`, 5_000);
-      await state("Settings > Models > Muse Code", "muse-failed", (f) => [
+      await state("Settings > Models > Muse", "muse-failed", (f) => [
         ["the failure said", f.statusBad],
         ["no Models, no Sign out", !f.models && !f.addModel && !f.signOut],
         ["Remove for a first sign-in that ended", f.remove],
@@ -303,7 +303,7 @@ try {
       ]);
       await app.run(`(window.__shot.clearSignIns("muse"), window.__shot.account("muse", ${J(signedMuse)}))`);
       await app.until(`!!${btn(acct, "Manage account")}`, 5_000).catch(() => null);
-      await state("Settings > Models > Muse Code", "muse-signed-in", (f) => [
+      await state("Settings > Models > Muse", "muse-signed-in", (f) => [
         ["Signed in", f.status === "Signed in"],
         ["one Models section, none in Source", f.sections === 1 && !f.models],
         ["Manage account, Sign in again, Sign out", f.manage && f.signInAgain && f.signOut],
@@ -311,7 +311,7 @@ try {
       ]);
       await app.run(`${btn(acct, "Manage account")}.click()`);
       await app.until(`location.hash.startsWith('#/settings/models/provider/') && !!document.querySelector('.us-page .acx-models-sec .acx-models')`, 10_000).catch(() => null);
-      await state("Settings > Models > Muse Code > Account", "muse-account-page", (f) => [
+      await state("Settings > Models > Muse > Account", "muse-account-page", (f) => [
         ["the account's own page", f.hash.startsWith("#/settings/models/provider/")],
         ["Account, then Models in a section of its own", f.acctSec && f.acctModels && f.modelsAfterAccount && f.sections === 1],
         ["its models", /muse-spark|Muse Spark/i.test(f.text)],
@@ -326,8 +326,8 @@ try {
           { name: "fable-week", kind: { kind: "scoped", models: ["claude-fable-5-2"] }, used: 0.12, resets_at: Date.now() + 3 * 24 * H },
         ] };
         await app.run(`(window.__shot.patch.set("Claude Max", ${J(claude)}), window.__shot.tell())`);
-        await go("/settings/models/claude-code", harnessPage("Claude Code"));
-        await state("Settings > Models > Claude Code", "claude-signed-in", (f) => [
+        await go("/settings/models/claude-code", harnessPage("Claude"));
+        await state("Settings > Models > Claude", "claude-signed-in", (f) => [
           ["Signed in, plan Max", f.status === "Signed in" && f.plan === "Max"],
           ["windows by their names", f.usage.join("|") === "5-hour|Weekly|Weekly (Fable)"],
           ["Sign out", f.signOut],
@@ -335,12 +335,12 @@ try {
         ]);
         await app.run(`${btn(acct, "Sign out")}.click()`);
         await app.until(`!!document.querySelector('.pcf')`, 5_000);
-        await state("Settings > Models > Claude Code", "claude-sign-out-confirm", (f) => [["Sign out of Claude Code?", /Sign out of Claude Code\?/.test(f.confirm)]]);
+        await state("Settings > Models > Claude", "claude-sign-out-confirm", (f) => [["Sign out of Claude?", /Sign out of Claude\?/.test(f.confirm)]]);
         await app.run(`${btn("document.querySelector('.pcf')", "Cancel")}?.click()`);
         await wait(300);
         await app.run(`(window.__shot.patch.set("Claude Max", { ...${J(claude)}, state: "sign_in", cause: "The sign-in expired" }), window.__shot.tell())`);
         await wait(400);
-        await state("Settings > Models > Claude Code", "claude-lapsed", (f) => [
+        await state("Settings > Models > Claude", "claude-lapsed", (f) => [
           ["Sign in again said, in the fault colour", f.statusBad],
           ["a lapsed sign-in keeps Sign out", f.signOut],
           ["no Models while lapsed", !f.models],
@@ -381,7 +381,7 @@ try {
           await go("/onboarding/harnesses", `!!document.querySelector('.onb .onb-hr[data-harness=${h}]')`);
           await app.run(`(() => { const b = document.querySelector('.onb .onb-hr[data-harness=${h}] .onb-hb'); if (b.getAttribute('aria-expanded') !== 'true') b.click(); b.closest('.onb-hr').scrollIntoView({ block: 'start' }); return true; })()`);
           await app.until(`!!document.querySelector('.onb .onb-hr[data-harness=${h}] .acx-acct')`, 8_000).catch(() => null);
-          const label = h === "opencode" ? "OpenCode" : "Muse Code";
+          const label = h === "opencode" ? "OpenCode" : "Muse";
           await state("Onboarding > Harnesses", `onboarding-${h}`, (f) => [
             ["its account panel", !!f.status],
             ["one sign-in at the hub", !f.nodePanel],

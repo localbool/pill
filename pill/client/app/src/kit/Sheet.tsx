@@ -23,6 +23,7 @@ import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from 
 import { refocus } from "../settings/Overlay";
 import { focusLost, focusNow, holdUndo, raisesKeyboard } from "../shell/focusBack";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { Btn } from "./Button";
 import { fieldId } from "./Field";
 import { addressMoved, addressNow, onAddressChange, phone } from "./frame";
@@ -120,6 +121,9 @@ function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90):
  * gives it back the same way, unless the address moved under it: a sheet unmade by a move to another screen leaves the
  * focus to that screen. Checked again a frame on, as a step back through the history lands after its press.
  *
+ * What `instead` names has it even with no opener to go back to: a sheet opened by an answer, once the button pressed for
+ * it has gone (the setup guide's Add), has none.
+ *
  * A field that opened it (a composer's words, a chip in them pressed) is left alone where its focus would raise the
  * software keyboard (`raisesKeyboard`).
  */
@@ -127,8 +131,10 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
   let opener: HTMLElement | null = null;
   let openedAt = "";
   let quiet = false;
+  let up = false;
   const giveBack = () => {
-    if (!opener) return;
+    if (!up) return;
+    up = false;
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
@@ -137,19 +143,22 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
   };
   createEffect(open, (o) => {
     if (o) {
+      up = true;
       opener = openerNow();
       quiet = !!opener && raisesKeyboard(opener);
       openedAt = addressNow();
     } else giveBack();
   });
   onCleanup(() => {
-    if (!opener || addressMoved(openedAt)) return void (opener = null);
+    if (!up || addressMoved(openedAt)) return void (opener = null);
     const at = openedAt;
     // The opener is read before the frame: what `instead` names may be unmade with the sheet's own owner.
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
-    const letGo = named || !quiet ? holdUndo(() => named ?? to) : () => {};
+    const back = named ?? (quiet ? null : to);
+    if (!back) return;
+    const letGo = holdUndo(() => back);
     requestAnimationFrame(() => {
       letGo();
       if (addressMoved(at)) return;
@@ -196,10 +205,10 @@ export interface SheetProps {
    * leaving (a write waiting on Inbox, kept for the next visit) says so here.
    */
   onAway?: () => void;
+  /** What stands before the title: the trail of a step inside the sheet (More, then Health), no part of its name. */
+  lead?: JSX.Element;
   /** Its name, where the title alone does not say it. */
   label?: string;
-  /** A step inside it: the way back to the one before, an arrow before the title and no part of the sheet's name. */
-  back?: { label: string; run: () => void };
   /** 720 wide on the desktop, not 480. */
   wide?: boolean;
   /** The buttons at its foot: the safe one first. */
@@ -247,16 +256,10 @@ export function Sheet(props: SheetProps): JSX.Element {
             <SheetGrab onDismiss={() => props.onClose()} canDismiss={() => props.canDrag?.() ?? true} />
           </Show>
           <div class="u-sheet-h">
-            <Show when={props.back}>
-              {(b) => (
-                <button type="button" class="u-ib u-sheet-bk" aria-label={b().label} title={b().label} onClick={() => b().run()}>
-                  <Ic i="i-back" class="u-ic" />
-                </button>
-              )}
-            </Show>
+            {props.lead}
             <DialogTitle id={tid}>{props.title}</DialogTitle>
             <Show when={props.canClose?.() ?? true}>
-              <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close">
+              <DialogClose class="u-ib u-sheet-x" aria-label={t("common.close")} title={t("common.close")} data-tip-keys="Esc">
                 <Ic i="i-x" class="u-ic" />
               </DialogClose>
             </Show>
@@ -351,7 +354,7 @@ export function Confirm(props: ConfirmProps): JSX.Element {
           </div>
           <div class="u-sheet-f">
             <Btn ref={(el) => (safe = el)} onClick={() => props.onCancel()}>
-              {props.safe ?? "Cancel"}
+              {props.safe ?? t("common.cancel")}
             </Btn>
             <Show when={props.ok}>
               <Btn kind={props.danger ? "danger" : "pri"} aria-disabled={props.busy ? "true" : undefined} aria-busy={props.busy ? "true" : undefined} onClick={() => !props.busy && props.onOk()}>

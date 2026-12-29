@@ -10,6 +10,8 @@ import { PREVIEW_ENTRY_MOST, SAVE_ENTRY_MOST, archiveFormatOf } from "./formats"
 import type { ArchiveEntry, ArchiveTrouble } from "./formats";
 import { nameOf } from "./paths";
 import type { ArchiveTree, TreeNode } from "./tree";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** Files of words that go by a name with no ending, or start with a dot. */
 const TEXT_NAME =
@@ -26,7 +28,7 @@ export function entryMime(path: string): string {
 /** What an entry is called in a card's tokens: `PDF`, `BIN`; `File` where its name says nothing. */
 export function entryLabel(path: string): string {
   const ext = extensionOf(nameOf(path));
-  return ext && ext.length <= 10 ? ext.toUpperCase() : "File";
+  return ext && ext.length <= 10 ? ext.toUpperCase() : t("deliverables.file");
 }
 
 export const isNested = (path: string): boolean => {

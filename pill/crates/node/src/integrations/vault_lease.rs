@@ -961,6 +961,7 @@ esac
 
     const FAKE_BAO: &str = r#"#!/bin/sh
 printf '%s|%s\n' "$*" "${BAO_TOKEN:+token}" >> '@LOG@'
+printf '%s\n' "$HOME" >> '@LOG@.homes'
 [ -z "$BAO_SKIP_VERIFY$VAULT_SKIP_VERIFY" ] || exit 6
 case "$1" in
   token)
@@ -977,6 +978,7 @@ case "$1" in
       kv/num) echo '{"data":{"port":5432}}' ;;
       *) echo "No value found at $5" >&2; exit 2 ;;
     esac ;;
+  home) echo "home=$HOME token=${BAO_TOKEN:-none} kept=$(cat "$HOME/.vault-token" 2>/dev/null || echo none)" ;;
   *) exit 3 ;;
 esac
 "#;
@@ -998,8 +1000,10 @@ esac
         (runner, log)
     }
 
+    /// As the hub plans it: OpenBao's manifest asks for a `HOME` of the
+    /// profile's own (`profiles.isolate_home`).
     fn spec(integration: &str, program: &str) -> IntegrationRunSpec {
-        IntegrationRunSpec { integration_id: integration.into(), profile: "work".into(), program: program.into(), ..IntegrationRunSpec::default() }
+        IntegrationRunSpec { integration_id: integration.into(), profile: "work".into(), program: program.into(), isolate_home: integration == "openbao", ..IntegrationRunSpec::default() }
     }
 
     fn calls(log: &Path) -> Vec<String> {
@@ -1406,7 +1410,7 @@ esac
         unlocked(unlock_bw(&runner, PASSWORD, None, 60).await);
         let mut run = spec("bitwarden", "bw");
         run.argv = vec!["envcheck".into()];
-        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new() }).await {
+        match runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 4096, stdin: None, raw_stdout: false, ephemeral_secrets: BTreeMap::new(), input_files: Vec::new(), input_spool: None }).await {
             IntegrationResult::Ran(out) => assert_eq!(out.stdout, "session=none\n"),
             other => panic!("{other:?}"),
         }
@@ -1443,6 +1447,41 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: `bao` given no token uses the one in
+    /// `~/.vault-token`. An unlock, a read and an ordinary run all have the
+    /// profile's own `HOME`, on macOS too, so none finds the person's; an
+    /// ordinary run is given none while the vault is open, and none is left
+    /// there for the next.
+    #[tokio::test]
+    async fn openbao_never_runs_in_the_persons_home() {
+        let dir = scratch("bao-home");
+        let (runner, log) = runner(&dir, "bao", FAKE_BAO);
+        let profile = runner.profile_dir("openbao", "work").unwrap();
+        let home = profile.join(super::super::ISOLATED_HOME.1);
+        // Only macOS leaves `HOME` the person's, so its answer (`false`) is
+        // asked for by name: elsewhere the runs below pass without the flag.
+        let own = own_run(&spec("openbao", "bao"));
+        assert!(own.isolate_home, "a vault's own step keeps what its run asked for");
+        let on_macos = super::super::home_of(false, &own, &profile, Some("/Users/ada".to_owned()));
+        assert_eq!(on_macos.as_deref(), home.to_str(), "macOS: the profile's, never the person's");
+        let nothing = format!("home={} token=none kept=none\n", home.display());
+        let ordinary = || async {
+            match exec(&runner, IntegrationRunSpec { argv: vec!["home".into()], secret_envs: vec!["BAO_TOKEN".into()], ..spec("openbao", "bao") }, BTreeMap::new()).await {
+                IntegrationResult::Ran(out) => out.stdout,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(ordinary().await, nothing, "before any unlock");
+        unlocked(unlock_bao(&runner, TOKEN).await);
+        assert_eq!(ordinary().await, nothing, "while its vault is open");
+        assert_eq!(item(fetch_of(&runner, "openbao", "bao", VaultKind::OpenBao, "secret/v2").await), "v2-value-xyz");
+        assert_eq!(ordinary().await, nothing, "after a secret is read");
+        let homes = calls(&log.with_extension("log.homes"));
+        assert_eq!(homes.len(), calls(&log).len());
+        assert!(homes.iter().all(|one| Path::new(one) == home), "{homes:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     const LEASED: &str = "lease-secret-value-1";
 
     fn leased(name: &str, value: &str) -> BTreeMap<String, SecretString> {
@@ -1450,7 +1489,7 @@ esac
     }
 
     async fn exec(runner: &Runner, run: IntegrationRunSpec, leased: BTreeMap<String, SecretString>) -> IntegrationResult {
-        runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: leased }).await
+        runner.answer(IntegrationOp::Exec { run, timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: leased, input_files: Vec::new(), input_spool: None }).await
     }
 
     #[tokio::test]

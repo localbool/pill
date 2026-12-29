@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadMany } from "./ts.mjs";
 
-const [{ textHeight, turnHeight, turnEstimator }, { setMetrics }, { DEVICE_DEFAULTS }] = await loadMany(["thread/turnHeight", "appearance/metrics", "appearance/device"]);
+const [{ columns, textHeight, turnHeight, turnEstimator }, { setMetrics }, { DEVICE_DEFAULTS }, { chineseOfferedBy }] = await loadMany(["thread/turnHeight", "appearance/metrics", "appearance/device", "i18n/offered"]);
 
 const ag = (key, blocks) => ({ kind: "ag", key, head: key, harness: null, model: null, at: 0, end: 0, blocks, live: false, how: null, error: null, ended: null });
 const text = (t) => ({ kind: "text", key: "x", text: t, open: true, at: 0, end: 0 });
@@ -85,4 +85,34 @@ test("worked out for widths in 16px steps: a pane resized a pixel at a time give
   assert.equal(est(a, 830), turnHeight(a, 832));
   // Not laid out yet (no width): as before, a usual pane.
   assert.equal(est(ag("b", [text("hi")]), 0), turnHeight(ag("b", [text("hi")]), 0));
+});
+
+test("a Chinese character is as wide as two Latin ones, and Chinese is read on a taller line where it is offered", () => {
+  assert.equal(columns("hello"), 5);
+  assert.equal(columns("中文 ok"), 7);
+  assert.equal(columns("，。「」"), 8, "full-width marks too");
+  assert.equal(columns("𠮷"), 2, "one written as two units is still one character");
+  assert.equal(columns("😀"), 2);
+  assert.equal(columns("—“”…"), 4, "marks Latin text has too are not");
+  // 30 characters a line of 480px and more: 300 of them take ten lines or so, where they were taken for five.
+  const zh = "天地玄黄宇宙洪荒日月盈昃".repeat(25);
+  // Where the hub does not offer the app's languages, it stands on the line every text does.
+  const line = textHeight("a", 480);
+  assert.equal(textHeight("中", 480), line);
+  const plain = textHeight(zh, 480) / line;
+  chineseOfferedBy(() => true);
+  assert.equal(textHeight("a", 480), line);
+  assert.ok(Math.abs(textHeight("中", 480) - (line * 26) / 24) < 0.01);
+  assert.ok(Math.abs(textHeight(zh, 480) / textHeight("中", 480) - plain) < 0.01, "as many lines either way");
+  const lines = textHeight(zh, 480) / 26;
+  assert.ok(lines >= 9 && lines <= 11, `${lines} lines`);
+  assert.ok(textHeight(zh, 480) > 1.8 * textHeight("a".repeat(zh.length), 480));
+  // An English text with a Chinese name in it keeps its line, and one with none is guessed as it was.
+  assert.equal(textHeight("The file 发布说明 is ready for review now", 900), textHeight("The file xx is ready for review now", 900));
+  // Code holds it two columns wide as well, where long lines wrap.
+  setMetrics(DEVICE_DEFAULTS, false, true);
+  const code = (line) => textHeight("```\n" + line + "\n```", 400);
+  assert.equal(code("中".repeat(48)), code("x".repeat(96)));
+  setMetrics(DEVICE_DEFAULTS);
+  chineseOfferedBy(() => null);
 });

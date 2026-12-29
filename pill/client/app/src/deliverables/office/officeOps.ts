@@ -4,6 +4,8 @@
 // engine counts), converted from the UTF-16 offsets the DOM gives.
 
 import type { Capability, CapabilityMap, CellStyle, OfficePatch, ParagraphAlignment, RunFormat, ShapePreset, ShapeSelector, ShapeStyle, SheetSelector, ZOrder } from "./officeTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 // ------------------------------------------------------------------------------------------------- text offsets
 
@@ -87,10 +89,10 @@ export function colOps(kind: "insert" | "delete", sheet: string, col: string, co
 /** Excel's rules for a sheet's name: 1 to 31 characters, none of `\ / ? * [ ] :`, not starting or ending with `'`. */
 export function sheetNameProblem(name: string, taken: readonly string[]): string | null {
   const n = name.trim();
-  if (!n) return "Give the sheet a name.";
-  if (n.length > 31) return "A sheet's name has 31 characters at most.";
-  if (/[\\/?*[\]:]/.test(n) || n.startsWith("'") || n.endsWith("'")) return "A sheet's name can't use \\ / ? * [ ] : or start or end with '.";
-  if (taken.some((t) => t.toLowerCase() === n.toLowerCase())) return "Another sheet has that name.";
+  if (!n) return t("deliverables.sheet.nameEmpty");
+  if (n.length > 31) return t("deliverables.sheet.nameLong");
+  if (/[\\/?*[\]:]/.test(n) || n.startsWith("'") || n.endsWith("'")) return t("deliverables.sheet.nameChars");
+  if (taken.some((t) => t.toLowerCase() === n.toLowerCase())) return t("deliverables.sheet.nameTaken");
   return null;
 }
 
@@ -130,11 +132,11 @@ export function runFormatOps(blockIndex: number, text: string, from16: number, t
 
 /** The paragraph styles offered, by their built-in ids. */
 export const PARAGRAPH_STYLES: readonly { id: string; label: string }[] = [
-  { id: "Normal", label: "Text" },
-  { id: "Title", label: "Title" },
-  { id: "Heading1", label: "Heading 1" },
-  { id: "Heading2", label: "Heading 2" },
-  { id: "Heading3", label: "Heading 3" },
+  { id: "Normal", get label() { return t("deliverables.ed.text"); } },
+  { id: "Title", get label() { return t("deliverables.ed.title"); } },
+  { id: "Heading1", get label() { return t("deliverables.ed.heading1"); } },
+  { id: "Heading2", get label() { return t("deliverables.ed.heading2"); } },
+  { id: "Heading3", get label() { return t("deliverables.ed.heading3"); } },
 ];
 
 export function paragraphStyleOps(blockIndex: number, styleId: string): OfficePatch[] {
@@ -483,34 +485,34 @@ export function lockedTargets(map: CapabilityMap | null | undefined): Set<string
 
 /** The plain words for a feature the map names. */
 const FEATURE_WORDS: Readonly<Record<string, string>> = {
-  charts: "Charts",
-  pivot_tables: "Pivot tables",
-  pivots: "Pivot tables",
-  macros: "Macros",
-  vba: "Macros",
-  protected_sheets: "Protected sheets",
-  sheet_protection: "Protected sheets",
-  comments: "Comments",
-  tracked_changes: "Tracked changes",
-  content_controls: "Content controls",
-  fields: "Fields",
-  media: "Video and audio",
-  animations: "Animations",
-  masters_and_layouts: "Masters and layouts",
-  smartart: "SmartArt",
-  equations: "Equations",
-  drawings: "Drawings",
-  images: "Pictures",
-  pictures: "Pictures",
-  tables: "Tables",
-  encrypted: "Encryption",
-  signed: "Digital signature",
+  get charts() { return t("deliverables.feature.charts"); },
+  get pivot_tables() { return t("deliverables.feature.pivots"); },
+  get pivots() { return t("deliverables.feature.pivots"); },
+  get macros() { return t("deliverables.feature.macros"); },
+  get vba() { return t("deliverables.feature.macros"); },
+  get protected_sheets() { return t("deliverables.feature.protected"); },
+  get sheet_protection() { return t("deliverables.feature.protected"); },
+  get comments() { return t("deliverables.feature.comments"); },
+  get tracked_changes() { return t("deliverables.diff.trackedChanges"); },
+  get content_controls() { return t("deliverables.feature.controls"); },
+  get fields() { return t("deliverables.feature.fields"); },
+  get media() { return t("deliverables.feature.media"); },
+  get animations() { return t("deliverables.feature.animations"); },
+  get masters_and_layouts() { return t("deliverables.feature.masters"); },
+  get smartart() { return t("deliverables.feature.smartart"); },
+  get equations() { return t("deliverables.feature.equations"); },
+  get drawings() { return t("deliverables.feature.drawings"); },
+  get images() { return t("deliverables.feature.pictures"); },
+  get pictures() { return t("deliverables.feature.pictures"); },
+  get tables() { return t("deliverables.feature.tables"); },
+  get encrypted() { return t("deliverables.feature.encryption"); },
+  get signed() { return t("deliverables.feature.signature"); },
 };
 
 export function featureWords(feature: string): string {
   if (Object.hasOwn(FEATURE_WORDS, feature)) return FEATURE_WORDS[feature]!;
   const w = feature.replace(/_/g, " ").trim();
-  return w ? w[0]!.toUpperCase() + w.slice(1) : "Other content";
+  return w ? w[0]!.toUpperCase() + w.slice(1) : t("deliverables.feature.other");
 }
 
 export interface DisclosureItem {
@@ -526,8 +528,8 @@ export interface DisclosureItem {
  * hub offers the review of both in `DocumentEditor` (`docx_track_changes_ui`; `disclosureItems`' `redline`).
  */
 const NOT_HERE_YET: Readonly<Record<string, string>> = {
-  tracked_changes: "Tracked changes are kept; accept or reject them in Word.",
-  comments: "Comments are shown and kept.",
+  get tracked_changes() { return t("deliverables.feature.keptChanges"); },
+  get comments() { return t("deliverables.feature.keptComments"); },
 };
 
 /**

@@ -1386,8 +1386,9 @@ pub struct AssistantRequest {
     pub notified_at: Option<Millis>,
     /// A pre-approval this sender may be: by its name alone, by a plain
     /// `handle` written as their address where the line's people have
-    /// several kinds, or by the number an SMS came from. Waits for the
-    /// owner's one-tap confirmation, never granted by any of them.
+    /// several kinds, by the number an SMS came from, or by their own handle
+    /// where the place it runs at is gone. Waits for the owner's one-tap
+    /// confirmation, never granted by any of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maybe: Option<PreapprovalId>,
     /// Once approved: the contact, kept while more from there waits.
@@ -1395,10 +1396,19 @@ pub struct AssistantRequest {
     pub contact: Option<ContactId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replied_once: Vec<ReplyOnce>,
-    /// Pre-approvals the owner said this sender is not (Not them): never
-    /// suggested for them again.
+    /// Pre-approvals the owner said this sender is not (Not them): not
+    /// suggested for them, and they never let them in by themselves. One said
+    /// of an SMS alone holds for SMS alone. One whose handle is changed goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_them: Vec<PreapprovalId>,
+    /// Of those, the ones said of someone who had written by more than SMS,
+    /// which anyone can send: they never let them in by themselves either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_them_proven: Vec<PreapprovalId>,
+    /// The `@username` the line vouched for with their last message, where
+    /// it writes from an id: what a pre-approval by username is told by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_handle: Option<String>,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -2678,22 +2688,22 @@ pub fn attachment_descriptor(att: &AttachmentMeta, route: &AttachmentRoute) -> S
 pub struct ContactApprove {
     pub request: RequestId,
     pub access: AccessChoice,
-    /// Where it runs. Left out: the safest isolated target in Places.
+    /// Where it runs. Left out: Places' safest isolated target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_at: Option<RunsAt>,
-    /// Their name. Left out: the name the line gave, else the handle.
+    /// Their name. Left out: the line's, else the handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Add them to an existing contact (another line of the same person)
-    /// instead of making a new one.
+    /// Add them to this contact (another line of the same person).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<ContactId>,
-    /// For a request a pre-approval may be (`maybe`): confirm the handle
-    /// is theirs, approving with the pre-approval's settings.
+    /// Confirm they are `maybe`, with that pre-approval's settings.
     #[serde(default)]
     pub confirm_preapproval: bool,
-    /// Added to an existing contact: also give them this access and place.
-    /// Left false, they keep the access and place they had.
+    /// The `maybe` shown (refused if another now), run at `runs_at` if given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preapproval: Option<PreapprovalId>,
+    /// With `contact`: give them this access and place, not keep theirs.
     #[serde(default)]
     pub change_access: bool,
     /// Held messages to release, by id (left out: all); the rest wait.
@@ -2863,6 +2873,9 @@ pub struct AssistantFlush {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RequestDismissMatch {
     pub request: RequestId,
+    /// The `maybe` shown: refused if it is another now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preapproval: Option<PreapprovalId>,
 }
 
 /// The default for unknown senders.
@@ -3309,6 +3322,20 @@ mod tests {
             created_rev: Revision::ZERO,
             cards_public_links: None,
         }
+    }
+
+    /// An older app's Not them names no pre-approval, and one that names none
+    /// is sent as it was before there was one to name.
+    #[test]
+    fn not_them_names_the_match_shown_where_it_is_said() {
+        let request = "arq_01JDAS00000000000000000004";
+        let old = serde_json::json!({ "request": request });
+        let read: RequestDismissMatch = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.preapproval, None);
+        assert_eq!(serde_json::to_value(&read).unwrap(), old);
+        let named = serde_json::json!({ "request": request, "preapproval": "apv_01JDAS00000000000000000001" });
+        let read: RequestDismissMatch = serde_json::from_value(named.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), named);
     }
 
     fn family() -> Contact {

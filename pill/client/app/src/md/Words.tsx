@@ -23,7 +23,7 @@ import type { PictureMode } from "./imageRef";
 import { markLists } from "./lists";
 import { caretIn, cellHook, todoHook } from "./ownWay";
 import { hubWikiReader, imageCacheState, inlineImages, resetImageCache, setAttachmentReader, setWikiAssetReader } from "./LocalImage";
-import { hashRefLinks, markEntities, refreshChip } from "../attach/entityMarks";
+import { hashRefLinks, markEntities, refreshChip, resayChips } from "../attach/entityMarks";
 import { entityLeft } from "../attach/entities";
 import { the } from "../sync";
 import { CopyButton, WrapButton } from "../kit/Code";
@@ -34,6 +34,10 @@ import { activePalette, activePaletteKey, onPalette } from "../appearance/active
 import { keptFormatter, resetWordsCache, wordsCacheState } from "./wordsCache";
 import { prefsInForce } from "../appearance/store";
 import { heldEnd } from "../thread/heldEnd";
+import { activeLocale } from "../i18n/store";
+import { bodyLangs } from "./bodyLang";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
 /** The renderer that draws on the page, and the formatter it draws from (`keptFormatter` stands before it). */
@@ -79,6 +83,16 @@ const inThread = (el: HTMLElement) => !!el.closest(".th");
  * the end and its long code cut with Show all. Never the wiki, a notice, an ask's screen or a page beside the thread. */
 export const inReply = (el: HTMLElement): boolean => !!el.closest(".th .msgs");
 
+/** The links hinted "Open in Files", to say it again in another language (`resayFiles`). */
+const hinted = new WeakSet<HTMLAnchorElement>();
+const hint = (a: HTMLAnchorElement): void => {
+  a.title = t("threadBoot.md.openInFiles");
+  hinted.add(a);
+};
+function resayFiles(root: HTMLElement): void {
+  for (const a of root.querySelectorAll<HTMLAnchorElement>("a[title]")) if (hinted.has(a)) hint(a);
+}
+
 /**
  * A link to a file its writer made goes to Files (DELIVERABLES_UNIFIED_SPEC 2.5): a real link to the file's Files
  * address (`#/files/<machine>/<path>`, its folder with the file in the reader), so it opens in a new tab like any
@@ -90,12 +104,12 @@ export const inReply = (el: HTMLElement): boolean => !!el.closest(".th .msgs");
 function linkFiles(root: HTMLElement, thread: string | undefined): void {
   const threaded = inThread(root);
   for (const a of root.querySelectorAll<HTMLAnchorElement>(`a[href^="${FILE_HASH}"]`)) {
-    const t = parseFileHash(a.getAttribute("href") ?? "");
-    const at = t ? filesPlaceOf(thread ?? null, t.path, t.node) : null;
+    const to = parseFileHash(a.getAttribute("href") ?? "");
+    const at = to ? filesPlaceOf(thread ?? null, to.path, to.node) : null;
     if (at) {
-      a.title = "Open in Files";
+      hint(a);
       a.setAttribute("href", filesHashOf(at.node, at.path));
-    } else if (threaded) a.title = "Open in Files";
+    } else if (threaded) hint(a);
     // Outside a thread (an ask, a notice) nothing can make the path whole later: the link is its words, as text (an
     // anchor with no address is no link: no role, no tab stop; the renderer still owns the node it drew).
     else {
@@ -192,7 +206,7 @@ export function markFigures(root: HTMLElement): void {
  * layout; a markdown table's box (`.pz-tw`), a reply's table block (`.vts`) and a wiki diagram's frame alike. `name`:
  * what it is read as, "Scrollable table" unless said.
  */
-export function focusScroller(box: HTMLElement, name = "Scrollable table"): void {
+export function focusScroller(box: HTMLElement, name = t("threadBoot.md.scrollableTable")): void {
   const wide = box.scrollWidth > box.clientWidth + 1;
   if (wide && box.getAttribute("aria-label") !== name && box.getAttribute("tabindex") === "0") box.setAttribute("aria-label", name);
   if (wide === (box.getAttribute("tabindex") === "0")) return;
@@ -286,7 +300,7 @@ function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; 
   return (
     <>
       <WrapButton wrapped={on} onToggle={toggle} />
-      <CopyButton text={() => props.block.querySelector("pre code")?.textContent ?? ""} label="Copy code" say={props.say} />
+      <CopyButton text={() => props.block.querySelector("pre code")?.textContent ?? ""} label={t("threadBoot.md.copyCode")} say={props.say} />
     </>
   );
 }
@@ -317,7 +331,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
     if (block.hasAttribute("data-wrap") !== wrapped) block.toggleAttribute("data-wrap", wrapped);
     const lang = langOf(block);
     const pre = block.querySelector<HTMLElement>(":scope > pre");
-    const name = lang ? `Code, ${lang}` : "Code";
+    const name = lang ? t("threadBoot.md.codeIn", { lang }) : t("threadBoot.md.code");
     if (pre) {
       codeStop(pre, wrapped);
       if (pre.getAttribute("role") !== "group") pre.setAttribute("role", "group");
@@ -325,7 +339,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
     }
     const head = block.querySelector<HTMLElement>(':scope > [data-markdown="code-header"]');
     const said = head?.firstElementChild as HTMLElement | null | undefined;
-    if (!lang && said && said !== head?.lastElementChild && said.textContent !== "Code") said.textContent = "Code";
+    if (!lang && said && said !== head?.lastElementChild && said.textContent !== name) said.textContent = name;
     // The header's second part holds the controls: empty, as the renderer draws none here.
     const host = head?.lastElementChild as HTMLElement | null | undefined;
     if (!host || host === head?.firstElementChild || mounted.has(host)) continue;
@@ -343,6 +357,10 @@ const CODE_BLOCK = '[data-markdown="code-block"]';
 
 /** A block hiding fewer lines than this is shown whole: a button to reveal four lines is worth less than the lines. */
 const HIDDEN_LEAST = 8;
+/** How much of a cut block's foot fades out (px; design/thread-reading.css, the mask on `[data-cut]>pre`): no line in it is read. */
+const CUT_FADE = 56;
+/** Said by a block as Show less cuts it again: the thread it stands in keeps its top on screen (thread/follow.ts, by this name). */
+const FOLDED = "pill:folded";
 /** Within this of its end a pane no follow holds is at it (as `thread/follow.ts` `NEAR_END`): nobody reads back up in it. */
 const AT_END = 8;
 
@@ -405,7 +423,8 @@ interface Folding {
  * block not laid out (its pane hidden) is left as it is until it is shown.
  *
  * `reading`: what a reader scrolled up has on screen as the words come to their end (`readBlocks`). A block whose lines
- * past the cut are among it stays whole, with Show less: the lines being read are never taken away.
+ * past the cut, or in the fade above it, are among it stays whole, with Show less: the lines being read are never taken
+ * away, nor dimmed.
  */
 export function foldCode(root: HTMLElement, whole: Set<number>, live = false, reading?: ReadonlyMap<number, number>): void {
   const growing: HTMLElement[] = [];
@@ -439,7 +458,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>, live = false, re
     if (b.open) continue;
     const view = b.pre.clientHeight;
     b.hidden = Math.round((b.pre.scrollHeight - view) / (parseFloat(getComputedStyle(b.pre).lineHeight) || 18));
-    if (b.hidden < HIDDEN_LEAST || (reading?.get(b.n) ?? 0) <= view) continue;
+    if (b.hidden < HIDDEN_LEAST || (reading?.get(b.n) ?? 0) <= Math.max(0, view - CUT_FADE)) continue;
     whole.add(b.n);
     b.open = true;
   }
@@ -463,14 +482,16 @@ export function foldCode(root: HTMLElement, whole: Set<number>, live = false, re
       more.addEventListener("click", () => {
         const now = [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].indexOf(block);
         if (now < 0) return;
-        if (whole.has(now)) whole.delete(now);
-        else whole.add(now);
+        const less = whole.delete(now);
+        if (!less) whole.add(now);
         foldCode(root, whole);
+        // Never for one left whole: its lines no longer reach past the cut (Wrap turned off since it was opened).
+        if (less && block.hasAttribute("data-cut")) block.dispatchEvent(new CustomEvent(FOLDED, { bubbles: true }));
       });
       block.append(more);
     }
     const lines = () => (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
-    const says = open ? "Show less" : `Show all ${lines()} lines`;
+    const says = open ? t("threadBoot.md.showLess") : t("threadBoot.md.showAllLines", { n: String(lines()) });
     if (more.textContent !== says) more.textContent = says;
     more.setAttribute("aria-expanded", open ? "true" : "false");
   }
@@ -542,6 +563,8 @@ export function Words(props: {
    */
   noteTo?: PictureNotesTo;
   onPaint?: (root: HTMLElement) => void;
+  /** The language of the text these words are a part of (a reply, cut at the blocks in it): `bodyLang` of it whole. Left out, their own. */
+  lang?: () => string | undefined;
   /** What stands in the words' place until the renderer is here: their plain words (a title's), never raw markdown. */
   plain?: string;
 }): JSX.Element {
@@ -796,6 +819,13 @@ export function Words(props: {
     () => [props.text, props.live] as const,
     () => paint(),
   );
+  // The app's own words among these (a chip's state, a code block's name and its button) are written as they are painted:
+  // said again where they stand as the app changes its language.
+  const again = () => void (!gone && root && (resayFiles(root), resayChips(root), code(), fold(), focusTables(root)));
+  createEffect(activeLocale, again, { defer: true });
+  // As the text streams in, it is looked at again only while its first characters still change (`bodyLangs`).
+  const langNow = bodyLangs();
+  const lang = createMemo(() => (props.lang ? props.lang() : langNow(props.text)));
   return (
     <div
       ref={(el) => {
@@ -804,6 +834,7 @@ export function Words(props: {
       }}
       class={`pz-w${make() ? "" : " plain"}${props.hubImages && !props.wiki ? " pz-hi" : ""}${props.class ? ` ${props.class}` : ""}`}
       data-markdown="root"
+      lang={lang()}
     />
   );
 }

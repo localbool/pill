@@ -17,21 +17,24 @@ import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Listbox, ListboxItem } from "@ui-sdk/solid/listbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../kit/ime";
 import { phone } from "../route";
 import { Ic } from "../ui";
 import { DEFAULT_PRESET, PRESETS, presetName } from "./chat";
 import type { Preset, Style } from "./chat";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 const AS = "as_channel";
 
 /** Custom chosen with no words yet: said under "Instructions". */
-export const NOT_IN_USE = "Not in use until it has words.";
+export const NOT_IN_USE = (): string => t("assistant.style.notInUse");
 
 /** A preset's sample, the second line under its name in the menu (K15). */
 export const sampleOf = (p: string | null | undefined): string => (PRESETS.find((x) => x.value === p) ?? PRESETS.find((x) => x.value === DEFAULT_PRESET))!.example;
 
 /** The first choice of a contact's row: "As channel, Casual". */
-export const asChannel = (inherits: Style | null | undefined): string => `As channel, ${presetName(inherits?.preset)}`;
+export const asChannel = (inherits: Style | null | undefined): string => t("assistant.style.asChannel", { style: presetName(inherits?.preset) });
 
 let made = 0;
 
@@ -80,17 +83,17 @@ export function StyleField(props: {
   return (
     <div class="styf">
       <span class="styk" aria-hidden="true">
-        {props.label ?? "Style"}
+        {props.label ?? t("assistant.style.name")}
       </span>
       <div class="styv">
         <Popover>
-          <PopoverTrigger class="chip styc" aria-label={`Style for ${props.of}: ${label()}`}>
+          <PopoverTrigger class="chip styc" aria-label={t("assistant.style.forIs", { who: props.of, style: label() })}>
             {label()}
             <Ic i="i-down" class="ic s" />
           </PopoverTrigger>
-          <PopoverContent class={phone() ? "pkp styp upop pksh" : "pkp styp upop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={`Style for ${props.of}`}>
+          <PopoverContent class={phone() ? "pkp styp upop pksh" : "pkp styp upop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("assistant.style.for", { who: props.of })}>
             <div class="pkr styr">
-              <Listbox class="pkl stylb" aria-label="Style" value={shown()} onValueChange={pick}>
+              <Listbox class="pkl stylb" aria-label={t("assistant.style.name")} value={shown()} onValueChange={pick}>
                 <Show when={props.inherits}>
                   <ListboxItem value={AS}>
                     <span class="styn">
@@ -120,35 +123,35 @@ export function StyleField(props: {
       </div>
       <Show when={shown() === "custom"}>
         <span class="styk" aria-hidden="true">
-          Instructions
+          {t("assistant.style.instructions")}
         </span>
         <div class="styv">
           <textarea
             class="stya"
-            aria-label={`Instructions for ${props.of}`}
+            aria-label={t("assistant.style.instructionsFor", { who: props.of })}
             aria-describedby={words() ? undefined : `${hintId}`}
-            placeholder="Your own instructions"
+            placeholder={t("assistant.style.own")}
             value={words()}
             onBlur={(e) => saveWords(e.currentTarget)}
           />
           <Show when={!words()}>
             <p class="styh" id={hintId}>
-              {NOT_IN_USE}
+              {NOT_IN_USE()}
             </p>
           </Show>
         </div>
       </Show>
       <Show when={props.voice}>
         <span class="styk" aria-hidden="true">
-          Voice
+          {t("assistant.style.voice")}
         </span>
         <div class="styv">
           <label class="fld">
-            <span class="sr">Voice for {props.of}</span>
+            <span class="sr">{t("assistant.style.voiceFor", { who: props.of })}</span>
             <input
               type="text"
               value={props.voice!.value}
-              placeholder="The plugin’s own"
+              placeholder={t("assistant.style.pluginOwn")}
               autocomplete="off"
               autocorrect="off"
               spellcheck="false"
@@ -156,7 +159,7 @@ export function StyleField(props: {
                 const v = e.currentTarget.value.trim();
                 if (v !== props.voice!.value) props.voice!.onChange(v || null);
               }}
-              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && e.currentTarget.blur()}
             />
           </label>
         </div>

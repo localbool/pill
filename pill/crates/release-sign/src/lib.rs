@@ -19,6 +19,7 @@
 pub mod cbor;
 pub mod enroll;
 pub mod pages;
+pub mod progress;
 pub mod release;
 pub mod tools;
 
@@ -62,6 +63,9 @@ pub struct Config {
     pub pill_release: PathBuf,
     /// Whether there is somewhere to publish to (R2_ENDPOINT).
     pub can_publish: bool,
+    /// How long a download that was cut short waits to go on: longer, up to
+    /// 30 times this, while it gets nowhere.
+    pub retry_pause: Duration,
 }
 
 pub struct App {
@@ -74,6 +78,8 @@ pub struct App {
 struct Enroll {
     begun: Instant,
     id: String,
+    /// The YubiKey it is on ([`RootKey::device`]).
+    device: String,
     stage: EnrollStage,
 }
 
@@ -383,7 +389,7 @@ struct EnrollBegin {}
 async fn enroll_begin(State(app): State<Arc<App>>, Json(EnrollBegin {}): Json<EnrollBegin>) -> Result<Json<Value>, Refusal> {
     let challenge = URL_SAFE_NO_PAD.encode(random::<32>()?);
     let user = URL_SAFE_NO_PAD.encode(random::<16>()?);
-    let session = app.put_enroll(Enroll { begun: Instant::now(), id: String::new(), stage: EnrollStage::New { challenge: challenge.clone() } })?;
+    let session = app.put_enroll(Enroll { begun: Instant::now(), id: String::new(), device: String::new(), stage: EnrollStage::New { challenge: challenge.clone() } })?;
     Ok(Json(json!({ "session": session, "challenge": challenge, "user": user, "rp_id": app.config.rp_id, "known": app.credentials() })))
 }
 
@@ -392,6 +398,7 @@ async fn enroll_begin(State(app): State<Arc<App>>, Json(EnrollBegin {}): Json<En
 struct EnrollFinish {
     session: String,
     id: String,
+    device: String,
     attestation_object: String,
     client_data: String,
 }
@@ -402,6 +409,9 @@ async fn enroll_finish(State(app): State<Arc<App>>, Json(body): Json<EnrollFinis
     if !enroll::valid_id(&body.id) {
         return Err(Refusal::bad("a key's name is letters, digits, `.`, `_` and `-`"));
     }
+    if !enroll::valid_id(&body.device) {
+        return Err(Refusal::bad("say which YubiKey it is, in letters, digits, `.`, `_` and `-`: the same name for every key on it"));
+    }
     if app.config.root.keys.iter().any(|k| k.id == body.id) {
         return Err(Refusal::conflict(format!("a release key is named {} already", body.id)));
     }
@@ -411,7 +421,7 @@ async fn enroll_finish(State(app): State<Arc<App>>, Json(body): Json<EnrollFinis
     let nonce = random::<32>()?;
     let credential = key.credential_id.as_ref().map(|id| URL_SAFE_NO_PAD.encode(id));
     let ask = json!({ "challenge": challenge_of(SELFTEST_NAMESPACE, &nonce), "credentials": [credential] });
-    let session = app.put_enroll(Enroll { begun: Instant::now(), id: body.id, stage: EnrollStage::Try { key: Box::new(key), nonce } })?;
+    let session = app.put_enroll(Enroll { begun: Instant::now(), id: body.id, device: body.device, stage: EnrollStage::Try { key: Box::new(key), nonce } })?;
     Ok(Json(json!({ "session": session, "ask": ask })))
 }
 
@@ -427,7 +437,7 @@ struct Signed {
 async fn enroll_try(State(app): State<Arc<App>>, Json(body): Json<Signed>) -> Result<Json<Value>, Refusal> {
     let begun = app.take_enroll(&body.session)?;
     let EnrollStage::Try { key, nonce } = begun.stage else { return Err(Refusal::gone()) };
-    let entry = RootKey { id: begun.id.clone(), key: key.to_line(), require_uv: true };
+    let entry = RootKey { id: begun.id.clone(), key: key.to_line(), require_uv: true, device: Some(begun.device) };
     let fingerprint = key.fingerprint();
     sign_with(&[(begun.id, *key)], &app.config.rp_id, SELFTEST_NAMESPACE, &nonce, &body.assertion, |_| Ok(())).map_err(Refusal::bad)?;
     // As a root would hold it, beside the keys there are.

@@ -119,6 +119,9 @@ async fn a_wiki_review_is_held_to_maintaining_the_wiki_itself_on_every_surface()
         for held in WIKI_REVIEW_HELD {
             assert!(!listed.iter().any(|name| name == held), "{surface}: the review is listed {held}: {listed:?}");
         }
+        for write in AGENT_WRITE_TOOLS {
+            assert!(!listed.iter().any(|name| name == write), "{surface}: the review is listed {write}: {listed:?}");
+        }
         assert!(listed.iter().any(|name| name == "wiki_split") && listed.iter().any(|name| name == "wiki_write"), "{surface}: {listed:?}");
         let theirs = names(&w.hub, &talk).await;
         for wanted in ["item_file", "outcome_propose", "thread_create"] {
@@ -164,6 +167,13 @@ async fn a_wiki_review_is_held_to_maintaining_the_wiki_itself_on_every_surface()
             assert_eq!(call(&w.hub, &review, &format!("write-{k}"), tool, on_node.clone()).await.unwrap_err(), WIKI_REVIEW_FILES_REFUSED, "{surface}: {tool}");
             let theirs = call(&w.hub, &talk, &format!("hive-write-{k}"), tool, on_node.clone()).await.unwrap_err();
             assert!(!theirs.contains(WIKI_REVIEW_FILES_REFUSED), "{surface}: the Hive's {tool}: {theirs}");
+            // A name near a write's is never answered with one, as the
+            // Hive's own discussion is.
+            let near = tool.trim_end_matches("_on_node");
+            let said = call(&w.hub, &review, &format!("near-write-{k}"), near, on_node.clone()).await.unwrap_err();
+            assert!(said.contains("is not one of") && !AGENT_WRITE_TOOLS.iter().any(|write| said.contains(write)), "{surface}: {near}: {said}");
+            let theirs = call(&w.hub, &talk, &format!("hive-near-write-{k}"), near, on_node.clone()).await.unwrap_err();
+            assert!(theirs.contains(tool), "{surface}: the Hive's {near}: {theirs}");
             if surface == "tiered" {
                 let run = json!({ "name": tool, "args": on_node });
                 assert_eq!(call(&w.hub, &review, &format!("run-write-{k}"), TOOL_RUN, run.clone()).await.unwrap_err(), WIKI_REVIEW_FILES_REFUSED, "{tool}");

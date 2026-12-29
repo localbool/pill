@@ -8,6 +8,7 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import "virtual:aki-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
+import { LabTrail } from "../labTrail";
 import { ModelChoice } from "../../../src/asks/ModelPart";
 import { ProposalEditor, ProposalText } from "../../../src/asks/ProposalEditor";
 import { rowAnswer } from "../../../src/asks/rowAnswer";
@@ -113,20 +114,15 @@ const PartBody = (p: { part: Rec; id: string }) => {
 const InboxPage = () => (
   <div class="main nar akv" data-ask={askId} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
     <Show when={phone}>
-      <header class="pgh">
-        <button type="button" class="ib akv-bk" aria-label="Back">
-          <Ic i="i-back" />
-        </button>
-        <h1 class="tt who one akv-t">{String(ask.title)}</h1>
+      <header class="pgh u-trail-h" data-trail="stacked">
+        <LabTrail />
+        <h1 class="tt who one akv-t u-trail-who">{String(ask.title)}</h1>
       </header>
     </Show>
     <Show when={!phone}>
-      <nav class="akv-nav" aria-label="Back">
-        <button type="button" class="lk akv-bk">
-          <Ic i="i-back" class="ic s" />
-          Inbox
-        </button>
-      </nav>
+      <div class="akv-nav" data-trail="stacked">
+        <LabTrail />
+      </div>
     </Show>
     <article class="akv-a" aria-labelledby="lab-h">
       <header class="akv-h">

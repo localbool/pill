@@ -649,6 +649,8 @@ struct Inner {
     /// Auto-titler for untitled chats (wired at engine assembly; absent in bare tests).
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    /// See [`SessionsEngine::set_pictures_kept`].
+    pictures_kept: OnceLock<PicturesKept>,
     /// [`crate::Repos::scratch_root`]; bare tests fall back to
     /// `~/.zeron/scratch`.
     scratch_root: OnceLock<std::path::PathBuf>,
@@ -1499,6 +1501,9 @@ impl Drop for IdleParkGuard {
 /// Turn-start hook: called with `(chat_id, cwd)`.
 pub type TurnListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// Whether the host keeps a chat's pictures. See [`SessionsEngine::set_pictures_kept`].
+type PicturesKept = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1719,6 +1724,7 @@ impl SessionsEngine {
                 drain_cut: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
+                pictures_kept: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
@@ -1870,6 +1876,45 @@ impl SessionsEngine {
         let _ = self.inner.generated_images.set((uploads, allowed_root));
     }
 
+    /// Which deleted chats' pictures are left to the host this engine is
+    /// embedded in, which purges them by rules of its own (called once).
+    /// Asked off the async runtime, as a deleted chat's would be removed.
+    pub fn set_pictures_kept(&self, kept: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.inner.pictures_kept.set(Box::new(kept));
+    }
+
+    /// Remove the pictures and visuals stored for those of `chats` that were
+    /// deleted, those only their messages name too while their docs are here
+    /// ([`DocHost::chat_media_paths`]). One merely gone from the list (its
+    /// row does not read) keeps them: unlike a run ended, a picture removed
+    /// never comes back.
+    async fn purge_deleted_chats_images(&self, mut chats: Vec<String>) {
+        let Some(workspace) = self.inner.workspace() else {
+            return;
+        };
+        chats.retain(|chat| workspace.chat_deleted(chat));
+        if chats.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let purge = tokio::task::spawn_blocking(move || {
+            let Some((uploads, _)) = inner.generated_images.get() else {
+                return;
+            };
+            let doc_host = inner.doc_host();
+            let chats: Vec<(&str, zeron_doc::ChatMediaPaths)> = chats
+                .iter()
+                .map(String::as_str)
+                .filter(|chat| !inner.pictures_kept.get().is_some_and(|kept| kept(chat)))
+                .map(|chat| (chat, doc_host.as_ref().map(|docs| docs.chat_media_paths(chat)).unwrap_or_default()))
+                .collect();
+            uploads.purge_chats_media(&chats.iter().map(|(chat, media)| (*chat, media)).collect::<Vec<_>>());
+        });
+        if let Err(err) = purge.await {
+            tracing::warn!(error = %err, "removing deleted chats' pictures failed");
+        }
+    }
+
     /// Wire the chat auto-titler (called once at engine assembly). After each
     /// completed exchange the run task fires it for still-untitled chats.
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
@@ -1892,6 +1937,9 @@ impl SessionsEngine {
     /// created and deleted between two publishes is in neither list, and its
     /// run went on until the idle reaper. Archiving keeps the row, so an
     /// archived chat's run goes on (a send revives an archived chat).
+    ///
+    /// A deleted chat's pictures go too, whoever deleted it: once its run has
+    /// ended, as that may store one until then.
     pub fn follow_chat_deletions(&self, workspace: &crate::workspace_host::WorkspaceHost) {
         let weak = Arc::downgrade(&self.inner);
         let mut chats = workspace.watch_chats();
@@ -1943,6 +1991,15 @@ impl SessionsEngine {
                     sessions.set_skip_history_replay(chat_id, false);
                     sessions.set_draining(chat_id, false);
                 }
+                let idle: Vec<String> = gone
+                    .iter()
+                    .filter(|chat| !runs.iter().any(|(running, _)| running == *chat))
+                    .cloned()
+                    .collect();
+                if !idle.is_empty() {
+                    let sessions = sessions.clone();
+                    tokio::spawn(async move { sessions.purge_deleted_chats_images(idle).await });
+                }
                 ending.retain(|ended| runs.iter().any(|(_, run_id)| run_id == ended));
                 for (chat_id, run_id) in runs {
                     if !gone.contains(&chat_id) || !ending.insert(run_id) {
@@ -1954,6 +2011,7 @@ impl SessionsEngine {
                         if let Err(err) = sessions.terminate(&chat_id).await {
                             tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
                         }
+                        sessions.purge_deleted_chats_images(vec![chat_id]).await;
                     });
                 }
             }
@@ -4944,13 +5002,11 @@ impl SessionsEngine {
     }
 }
 
-/// The uploads id of a picture a tool result carried: `tool-<chat>-<bytes>`,
-/// each a SHA-256 in hex, the chat's cut to 16 digits. The same bytes in a
-/// chat name one file; a chat's pictures all start `tool-<chat>-`.
-fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let chat = format!("{:x}", Sha256::digest(chat_id.as_bytes()));
-    format!("tool-{}-{:x}", &chat[..16], Sha256::digest(bytes))
+/// Where a run whose host gave it a Codex home of its own (`CODEX_HOME` in
+/// [`RunRequest::env`], which only the host sets) keeps the pictures it makes. None:
+/// it has this process's.
+fn own_generated_images(env: &std::collections::BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    env.get("CODEX_HOME").filter(|home| !home.trim().is_empty()).map(|home| std::path::Path::new(home).join("generated_images"))
 }
 
 impl Inner {
@@ -5180,7 +5236,7 @@ impl Inner {
     /// fail the turn. Each file is named by its chat (a subagent's results
     /// are its chat's too) and its bytes: the same picture again in a chat is one file,
     /// not a copy per read, and a chat's files can be found by its prefix
-    /// when it goes (`tool_image_id`).
+    /// when it goes (`Uploads::purge_chat_images`).
     async fn store_tool_result_images(
         &self,
         chat_id: &str,
@@ -5219,7 +5275,7 @@ impl Inner {
                         continue;
                     }
                 };
-                let id = tool_image_id(&chat_id, &bytes);
+                let id = crate::uploads::tool_image_id(&chat_id, &bytes);
                 match uploads.store_shown_image(&id, &payload.name, &bytes) {
                     Ok(image) => paths.push(image.path),
                     Err(err) => {
@@ -5249,10 +5305,13 @@ impl Inner {
 
     /// Journal + broadcast one event (the two unconditional legs of the pipeline).
     /// Sanitize before ANY journal/publish path, including nested subagent events.
+    /// `own_root`: where the run's own Codex home keeps its pictures, when its
+    /// host gave it one ([`own_generated_images`]); else this engine's.
     async fn prepare_generated_image(
         &self,
         chat_id: &str,
         event: AgentEvent,
+        own_root: Option<&std::path::Path>,
         seen: &mut std::collections::HashSet<String>,
     ) -> Vec<AgentEvent> {
         let mut parents = Vec::new();
@@ -5277,14 +5336,16 @@ impl Inner {
                 }
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
-                    let root = allowed_root.clone();
+                    let own = own_root.map(std::path::Path::to_owned);
+                    let engines = allowed_root.clone();
                     let stable_key = key.clone();
+                    let chat = chat_id.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        uploads.import_generated_image(
-                            std::path::Path::new(&path),
-                            &root,
-                            &stable_key,
-                        )
+                        let path = std::path::Path::new(&path);
+                        match own {
+                            Some(own) => uploads.import_own_generated_image(&chat, path, &own, &stable_key),
+                            None => uploads.import_chat_generated_image(&chat, path, &engines, &stable_key),
+                        }
                     })
                     .await
                     .unwrap_or_else(|err| Err(EngineError::Other(err.to_string())))
@@ -5386,6 +5447,15 @@ impl Inner {
     }
 
     fn publish(&self, chat_id: &str, event: &AgentEvent) -> u64 {
+        // Never journaled nor heard by whoever follows the run: its address
+        // is a one-time sign-in, for the host alone (the run's loop hands it
+        // over before it gets here).
+        if event.is_verification() {
+            if let AgentEvent::VerificationAction(action) = event {
+                self.registry.verification_action(chat_id, action);
+            }
+            return 0;
+        }
         let seq = match self.journal.append(chat_id, event) {
             Ok(seq) => seq,
             Err(err) => {
@@ -10048,6 +10118,8 @@ async fn drive_run(
     // The pending-update marker still orders new subprocesses after installation.
     // Share the lease with the adapter so child cleanup outlives this event loop.
     let mut _execution_lease = None;
+    // Where the pictures this run makes are, in a home of its own.
+    let mut own_images: Option<std::path::PathBuf> = None;
     // The MCP servers this run gave Antigravity: its own (`mcp`) and its
     // optional ones (`extra_mcp`), read if a turn fails on one
     // ([`crate::mcp_skip`]).
@@ -10101,6 +10173,7 @@ async fn drive_run(
                     .registry
                     .prepare_run_with_report(harness_id, Some(&chat_id), &mut wire_request)
                     .await;
+                own_images = own_generated_images(&wire_request.env);
                 // A host's bare system job journals in memory alone, whoever
                 // made its chat: its input and output never reach disk, and
                 // boot recovery never revives it.
@@ -11341,12 +11414,19 @@ async fn drive_run(
                 }
             };
 
+            // An account its person must verify: to the host at once, ahead
+            // of the errored `Done` it explains, and nowhere else. It holds
+            // back or lets go of nothing below.
+            if let AgentEvent::VerificationAction(action) = &raw_event {
+                inner.registry.verification_action(&chat_id, action);
+                continue;
+            }
             // Before the journal, the document or a watcher has any of it.
             let mut raw_event = raw_event;
             sealer.event(&mut raw_event);
             prepared_events.extend(
                 inner
-                    .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
+                    .prepare_generated_image(&chat_id, raw_event, own_images.as_deref(), &mut seen_images)
                     .await,
             );
             let Some(event) = prepared_events.pop_front() else {
@@ -14416,7 +14496,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", event, None, &mut std::collections::HashSet::new())
             .await;
         assert_eq!(events.len(), 2);
         let mut parts = vec![];
@@ -14457,19 +14537,63 @@ mod tests {
         assert!(!journal.contains("secret"));
     }
 
+    /// A run whose host gave it a Codex home of its own has its pictures taken from
+    /// there, and from nowhere else; one with none, from this engine's.
+    #[tokio::test]
+    async fn a_generated_picture_is_taken_from_the_runs_own_codex_home() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new("host".into(), Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()), Arc::new(HarnessRegistry::new()));
+        let (engines, own) = (dir.path().join("engine").join("generated_images"), dir.path().join("own"));
+        sessions.set_generated_images(crate::uploads::Uploads::from_root(&dir.path().join("uploads")), engines.clone());
+        let env = |home: &std::path::Path| std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), home.display().to_string())]);
+        let root = own_generated_images(&env(&own)).unwrap();
+        assert_eq!(root, own.join("generated_images"));
+        assert_eq!((own_generated_images(&Default::default()), own_generated_images(&env(std::path::Path::new("")))), (None, None));
+        for at in [&engines, &root] {
+            std::fs::create_dir_all(at.join("run")).unwrap();
+            std::fs::write(at.join("run").join("p.png"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        }
+        for (own_root, from, taken) in [(Some(&root), &root, true), (Some(&root), &engines, false), (None, &engines, true), (None, &root, false)] {
+            let event = AgentEvent::GeneratedImage { id: "i:image".into(), path: from.join("run").join("p.png").display().to_string(), name: "p.png".into(), mime_type: String::new() };
+            let events = sessions.inner.prepare_generated_image("chat", event, own_root.map(|root| root.as_path()), &mut std::collections::HashSet::new()).await;
+            assert_eq!(matches!(&events[..], [AgentEvent::GeneratedImage { mime_type, .. }] if mime_type == "image/png"), taken, "{own_root:?} {from:?}: {events:?}");
+        }
+        // Another session's home, a way out by `..`, and links: a picture's, a
+        // folder's, and the whole folder's.
+        let others = dir.path().join("other").join("generated_images");
+        std::fs::create_dir_all(&others).unwrap();
+        std::fs::copy(root.join("run").join("p.png"), others.join("p.png")).unwrap();
+        #[allow(unused_mut)]
+        let mut refused = vec![("generated_images".into(), root.join("run").join("p.png")), (root.clone(), others.join("p.png")), (root.clone(), root.join("..").join("..").join("other").join("generated_images").join("p.png")), (dir.path().join("none"), others.join("p.png"))];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(others.join("p.png"), root.join("link.png")).unwrap();
+            symlink(&others, root.join("folder")).unwrap();
+            symlink(&others, dir.path().join("linked")).unwrap();
+            refused.extend([(root.clone(), root.join("link.png")), (root.clone(), root.join("folder").join("p.png")), (dir.path().join("linked"), dir.path().join("linked").join("p.png"))]);
+        }
+        for (own_root, path) in refused {
+            let event = AgentEvent::GeneratedImage { id: "i:image".into(), path: path.display().to_string(), name: "p.png".into(), mime_type: String::new() };
+            let events = sessions.inner.prepare_generated_image("chat", event, Some(&own_root), &mut std::collections::HashSet::new()).await;
+            assert!(matches!(&events[..], [AgentEvent::ToolResult { is_error: true, .. }, AgentEvent::Error { .. }]), "{own_root:?} {path:?}: {events:?}");
+        }
+    }
+
     /// A picture read again in a chat (another call, another subagent) is
     /// the same file, not a copy per read; another chat's is its own; and a
     /// chat's files share its prefix, for whatever clears a chat's away.
     #[test]
     fn a_chats_tool_pictures_are_one_file_each_under_its_prefix() {
         let png = b"\x89PNG one";
-        let id = super::tool_image_id("chat-a", png);
-        assert_eq!(id, super::tool_image_id("chat-a", png));
-        assert_ne!(id, super::tool_image_id("chat-a", b"\x89PNG two"));
-        assert_ne!(id, super::tool_image_id("chat-b", png));
+        let id = crate::uploads::tool_image_id("chat-a", png);
+        assert_eq!(id, crate::uploads::tool_image_id("chat-a", png));
+        assert_ne!(id, crate::uploads::tool_image_id("chat-a", b"\x89PNG two"));
+        assert_ne!(id, crate::uploads::tool_image_id("chat-b", png));
         let prefix = &id[..id.rfind('-').unwrap() + 1];
-        assert!(super::tool_image_id("chat-a", b"\x89PNG two").starts_with(prefix));
-        assert!(!super::tool_image_id("chat-b", png).starts_with(prefix));
+        assert!(crate::uploads::tool_image_id("chat-a", b"\x89PNG two").starts_with(prefix));
+        assert!(!crate::uploads::tool_image_id("chat-b", png).starts_with(prefix));
         assert!(
             id.bytes()
                 .all(|b| b.is_ascii_hexdigit() || b == b'-' || b.is_ascii_lowercase()),
@@ -14508,7 +14632,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         assert_eq!(events.len(), 1);
         let AgentEvent::Subagent {
@@ -14536,6 +14660,17 @@ mod tests {
             "{}",
             preview_paths[0]
         );
+        // Stored under its whole id: the chat's prefix is on disk too.
+        let stored_as = std::path::Path::new(&preview_paths[0])
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let prefix = format!("tool-{}-", crate::uploads::chat_image_tag("chat"));
+        assert!(
+            stored_as.starts_with(&prefix) && stored_as.ends_with("-image.png"),
+            "{stored_as}"
+        );
         let chunk = uploads.read_chunk(&preview_paths[0], 0, &[]).unwrap();
         assert!(chunk.done);
         assert_eq!(
@@ -14548,7 +14683,7 @@ mod tests {
         );
         let again = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         let AgentEvent::Subagent {
             event: again_event, ..
@@ -14587,7 +14722,7 @@ mod tests {
         };
         let rejected = sessions
             .inner
-            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", bad, None, &mut std::collections::HashSet::new())
             .await;
         assert!(matches!(
             &rejected[..],
@@ -14620,7 +14755,7 @@ mod tests {
             };
             let out = sessions
                 .inner
-                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new())
+                .prepare_generated_image("chat", named, None, &mut std::collections::HashSet::new())
                 .await;
             let [AgentEvent::ToolResult { preview_paths, .. }] = &out[..] else {
                 panic!("expected one tool result, got {out:?}");
@@ -14645,7 +14780,7 @@ mod tests {
         );
         let dropped = bare
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         let AgentEvent::Subagent { event, .. } = &dropped[0] else {
             panic!("lost owner");
@@ -15433,9 +15568,22 @@ mod tests {
     /// them), oldest first, and the doc's assistant entries with no parts,
     /// read after the engine shut down (its last segment settled).
     async fn journaled_after(chat: &str, events: Vec<AgentEvent>, dones: usize) -> (Vec<AgentEvent>, usize) {
+        journaled_with(chat, events, dones, None).await
+    }
+
+    /// [`journaled_after`] with a host's run environment installed.
+    async fn journaled_with(
+        chat: &str,
+        events: Vec<AgentEvent>,
+        dones: usize,
+        host: Option<Arc<dyn crate::registry::RunEnvironment>>,
+    ) -> (Vec<AgentEvent>, usize) {
         use super::*;
         let (feed, rx) = mpsc::unbounded_channel();
         let registry = HarnessRegistry::new();
+        if let Some(host) = host {
+            registry.set_run_environment(host);
+        }
         registry.register(Arc::new(FeedHarness {
             feed: Mutex::new(Some(rx)),
         }));
@@ -15512,6 +15660,42 @@ mod tests {
             "the mark right ahead of its Done: {journaled:?}"
         );
         assert_eq!(empty_replies, 0, "no empty assistant stub for the mark");
+    }
+
+    /// An account its person must verify: its host is told once, the address
+    /// whole, and the address is in no journal, no file of the engine's and
+    /// nothing a follower of the run hears.
+    #[tokio::test]
+    async fn an_account_verification_reaches_the_host_and_nothing_else() {
+        #[derive(Default)]
+        struct Host(Mutex<Vec<(String, zeron_proto::VerificationAction)>>);
+        #[async_trait::async_trait]
+        impl crate::registry::RunEnvironment for Host {
+            async fn prepare(&self, _: HarnessId, _: Option<&str>, _: &mut RunRequest) -> Result<(), String> {
+                Ok(())
+            }
+            fn verification_action(&self, chat_id: &str, action: &zeron_proto::VerificationAction) {
+                self.0.lock().unwrap().push((chat_id.to_owned(), action.clone()));
+            }
+        }
+        let asked = zeron_proto::VerificationAction {
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        };
+        let host = Arc::new(Host::default());
+        let (journaled, _) = journaled_with(
+            "chat-verification",
+            vec![started(), AgentEvent::VerificationAction(asked.clone()), errored("Verify your account to continue.")],
+            1,
+            Some(host.clone()),
+        )
+        .await;
+        assert_eq!(*host.0.lock().unwrap(), vec![("chat-verification".to_owned(), asked)]);
+        let kept = serde_json::to_string(&journaled).unwrap();
+        assert!(!kept.contains("SECRET") && !kept.contains("verificationAction"), "{kept}");
+        assert!(matches!(journaled.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, .. })), "{journaled:?}");
     }
 
     /// The mark never outlives the attempt it was said in: a `Done` that is
@@ -18671,6 +18855,55 @@ mod tests {
             assert!(ledger_ids(&core, &chat).is_empty(), "{route}: {:?}", ledger_ids(&core, &chat));
             core.sessions.shutdown().await;
         }
+    }
+
+    /// A chat gone from the list as its row no longer reads was not deleted:
+    /// it keeps its pictures, with a run here (ended all the same) or none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_whose_row_does_not_read_keeps_its_pictures() {
+        let (core, _runs, _run_id, _dir) = held_rig("chat-runs").await;
+        let here = core.workspace.device_id().to_string();
+        let chats = ["chat-runs", "chat-idle"];
+        for chat in chats {
+            core.workspace
+                .create_chat_hosted(chat, None, Some(&here), Some(&here), None, Some("/tmp".into()), None, None)
+                .unwrap();
+        }
+        let picture = |chat: &str| {
+            core.uploads.dir().join(format!(
+                "{}-image.png",
+                crate::uploads::tool_image_id(chat, b"picture")
+            ))
+        };
+        std::fs::create_dir_all(core.uploads.dir()).unwrap();
+        for chat in chats {
+            std::fs::write(picture(chat), b"picture").unwrap();
+        }
+        let listed = || {
+            let list = core.workspace.watch_chats();
+            let list = list.borrow();
+            chats.iter().filter(|chat| list.iter().any(|c| c.id == **chat)).count()
+        };
+        eventually("both on the list", || listed() == 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let unreadable = |id: &str| zeron_doc::RegistryRow {
+            kind: zeron_doc::KIND_CHATS.into(),
+            id: id.into(),
+            seq: 1,
+            deleted: false,
+            del_hlc: None,
+            fields: serde_json::from_value(serde_json::json!({"id": id, "archived": "?"})).unwrap(),
+            clocks: serde_json::from_value(serde_json::json!({"archived": "9999999999999:0:z"})).unwrap(),
+        };
+        core.workspace.receive_rows(chats.map(unreadable).to_vec());
+        eventually("both off the list", || listed() == 0).await;
+        eventually("the run ended", || !core.sessions.has_run("chat-runs")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        for chat in chats {
+            assert!(!core.workspace.chat_deleted(chat));
+            assert!(picture(chat).exists(), "{chat} lost its picture");
+        }
+        core.sessions.shutdown().await;
     }
 
     /// A message handed to an agent parked between turns is the agent's to

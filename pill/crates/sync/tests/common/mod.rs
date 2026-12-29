@@ -21,7 +21,7 @@ use pill_proto::transcript::EntryBody;
 use pill_proto::wire::{ActionDetail, EntryFrame, TurnMark, TurnOutcome};
 use pill_proto::*;
 use pill_record::{RecordStore, SqliteStore};
-use pill_sync::codec::{decode, encode, Packing};
+use pill_sync::codec::{encode, unpack, CodecError, Packing};
 use pill_sync::{Commands, Config, DeviceNotice, Devices, Feed, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -54,6 +54,10 @@ struct RecordInner {
     /// a subscribe as it arrived and as it was answered, and each ask taken
     /// at once.
     terminal_log: Mutex<Vec<String>>,
+    /// How often what changed among the deliverables was asked for.
+    deliverables_reads: AtomicU64,
+    /// Whether those reads fail.
+    deliverables_fail: std::sync::atomic::AtomicBool,
 }
 
 /// The real record behind the traits the feed names.
@@ -76,6 +80,16 @@ impl Record {
         self.inner.terminal_log.lock().unwrap().clone()
     }
 
+    /// How often the feed asked what changed among the deliverables.
+    pub fn deliverables_reads(&self) -> u64 {
+        self.inner.deliverables_reads.load(Ordering::Relaxed)
+    }
+
+    /// Makes those reads fail, or answer again.
+    pub fn deliverables_fail(&self, fail: bool) {
+        self.inner.deliverables_fail.store(fail, Ordering::Relaxed);
+    }
+
     /// Makes each of the hub's reads take `delay`.
     pub fn asks_take(&self, delay: Duration) {
         *self.inner.asks_take.lock().unwrap() = delay;
@@ -83,19 +97,34 @@ impl Record {
 
     pub fn new(mut store: SqliteStore) -> Record {
         let owner = store.init("A workspace", "The owner", START).expect("an empty store takes a workspace");
+        Record::on(store, owner, START, 0)
+    }
+
+    /// The record put back to `copy`, an earlier copy of it, by a rollback,
+    /// and put right as the hub's start does it: every revision it reached
+    /// since the copy is dead, and it goes on past them.
+    pub fn put_back(&self, mut copy: SqliteStore) -> Record {
+        let floor = Revision(self.rev().0 + 1);
+        copy.record_rollback_rev_gap("r1", copy.revision(), floor, START).expect("the gap is noted");
+        Record::on(copy, self.owner.clone(), self.inner.now.load(Ordering::Relaxed), self.inner.sent.load(Ordering::Relaxed))
+    }
+
+    fn on(store: SqliteStore, owner: MemberId, now: Millis, sent: u64) -> Record {
         let rev = store.revision();
         Record {
             inner: Arc::new(RecordInner {
                 store: Mutex::new(store),
                 rev: watch::channel(rev).0,
-                now: AtomicI64::new(START),
-                sent: AtomicU64::new(0),
+                now: AtomicI64::new(now),
+                sent: AtomicU64::new(sent),
                 keeps: Mutex::new(None),
                 wholes: AtomicU64::new(0),
                 sinces: AtomicU64::new(0),
                 asks_take: Mutex::new(Duration::ZERO),
                 page_auth: Mutex::new(std::collections::BTreeMap::new()),
                 terminal_log: Mutex::new(Vec::new()),
+                deliverables_reads: AtomicU64::new(0),
+                deliverables_fail: std::sync::atomic::AtomicBool::new(false),
             }),
             owner,
         }
@@ -343,6 +372,11 @@ impl Rows for Record {
         self.inner.rev.subscribe()
     }
 
+    fn rev_gaps(&self) -> Fut<'_, Result<Vec<pill_sync::needs::RevGap>, String>> {
+        let gaps = self.inner.store.lock().unwrap().rollback_rev_gaps().map_err(|e| e.to_string());
+        Box::pin(async move { Ok(gaps?.into_iter().map(|(restored, floor)| pill_sync::needs::RevGap { restored, floor }).collect()) })
+    }
+
     fn closed_items(&self, project: ProjectId, since: Revision) -> Fut<'_, Result<Whole, String>> {
         let inner = self.inner.clone();
         Box::pin(async move {
@@ -479,6 +513,7 @@ impl Rows for Record {
                         exit_code: None,
                         created_at: 1,
                         host_replies: true,
+                        clipboard_read: false,
                     };
                     Ok(FeedFrame::TerminalSubscribed(pill_proto::terminal::TerminalSubscribed { req, session }))
                 }
@@ -515,6 +550,17 @@ impl Rows for Record {
     fn board_schedules_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<ProjectId>, String>> {
         let inner = self.inner.clone();
         Box::pin(async move { inner.store.lock().unwrap().board_schedules_touched(&projects, since).map_err(|e| e.to_string()) })
+    }
+
+    fn deliverables_touched(&self, since: Revision) -> Fut<'_, Result<Vec<pill_proto::deliverable::DeliverablesTouched>, String>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            inner.deliverables_reads.fetch_add(1, Ordering::Relaxed);
+            if inner.deliverables_fail.load(Ordering::Relaxed) {
+                return Err("the record cannot be read now".into());
+            }
+            inner.store.lock().unwrap().deliverables_touched(since).map_err(|e| e.to_string())
+        })
     }
 
     fn board_changed(&self, project: ProjectId, since: Revision, most: usize) -> Fut<'_, Result<pill_sync::BoardChangedRead, String>> {
@@ -685,6 +731,8 @@ pub struct Tokens {
     unreadable: Arc<Mutex<Option<String>>>,
     /// What lines said of their notifications ([`Told`]).
     notices: Arc<Mutex<Vec<Told>>>,
+    /// The devices said to be in use, each time one was.
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 /// What one line said of its notifications, as the feed passed it on: the
@@ -695,6 +743,12 @@ impl Tokens {
     /// What lines said of their notifications so far, in order.
     pub fn notices(&self) -> Vec<Told> {
         self.notices.lock().unwrap().clone()
+    }
+
+    /// How many times a token's device was said to be in use.
+    pub fn seen(&self, token: &str) -> usize {
+        let device = Tokens::device(token);
+        self.seen.lock().unwrap().iter().filter(|seen| **seen == device).count()
     }
 
     /// Makes a paired token's check fail as a record that cannot be read
@@ -733,6 +787,10 @@ impl Devices for Tokens {
             }
             Ok(Some(Who { member, device: Some(Tokens::device(&token)) }))
         })
+    }
+
+    fn seen(&self, device: &str) {
+        self.seen.lock().unwrap().push(device.to_owned());
     }
 
     fn notifications(&self, member: MemberId, device: Option<String>, line: u64, frame: DeviceNotice) -> Fut<'_, ()> {
@@ -904,7 +962,7 @@ impl Store {
                 integration: None,
                 inner_tools: Vec::new(),
                 inner_calls: Vec::new(),
-                created_entities: Vec::new(),
+                created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
             }),
             detail: Some(detail),
             turn: None,
@@ -956,8 +1014,8 @@ impl Store {
     pub fn mark(&self, thread: &ThreadId, block: u64, ended: bool) -> u64 {
         let seq = self.last(thread) + 1;
         let turn = match ended {
-            false => TurnMark::Started { harness: Some("a harness".into()), model: Some("a model".into()), member: false, grant: None },
-            true => TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false },
+            false => TurnMark::Started { harness: Some("a harness".into()), model: Some("a model".into()), member: false, grant: None, turn_id: None },
+            true => TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None },
         };
         self.arrive(EntryFrame {
             thread: thread.clone(),
@@ -1243,6 +1301,8 @@ pub struct Client {
     pub pongs: Vec<u64>,
     /// Each time a watched message board changed.
     pub boards: Vec<pill_proto::client::BoardChanged>,
+    /// Each time the deliverables it watches changed.
+    pub deliverables: Vec<pill_proto::client::DeliverablesChanged>,
     /// The board messages pushed, frame by frame, and the gaps told.
     pub board_frames: Vec<pill_proto::client::BoardFrame>,
     pub board_gaps: Vec<pill_proto::client::BoardGap>,
@@ -1255,6 +1315,8 @@ pub struct Client {
     pub frames: u64,
     pub bytes: u64,
     pub by_kind: BTreeMap<&'static str, (u64, u64)>,
+    /// The JSON of the last frame read, as the hub made it: how long.
+    pub last_json: usize,
     /// Every rule of the frames it saw broken.
     pub broken: Vec<String>,
     pub keep_changes: bool,
@@ -1266,6 +1328,11 @@ pub struct Client {
     /// The parts of a catch-up it was told were whole, in order, each with
     /// how many changes had come by then.
     pub parts_seen: Vec<(Option<pill_proto::client::Part>, usize, u64)>,
+    /// Each count of items in no outcome it was sent, in order: on a
+    /// `caught_up` (which part it ended) or on a batch.
+    pub other_said: Vec<(OtherOn, BTreeMap<ProjectId, u32>)>,
+    /// What those make: how many each project has now, none at zero.
+    pub other_items: Option<BTreeMap<ProjectId, u32>>,
     /// The frame count when the first `warm` and the first `pieces` came.
     pub first_warm: Option<u64>,
     /// Each health row it was sent, with when it came.
@@ -1274,6 +1341,13 @@ pub struct Client {
     /// Threads whose row it holds cut to what a list draws.
     pub slim: HashSet<RowRef>,
     pings: u64,
+}
+
+/// The frame a client was told counts of items in no outcome on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherOn {
+    CaughtUp(Option<pill_proto::client::Part>),
+    Batch,
 }
 
 /// A row as a catch-up in parts sends it: a thread cut to what a list
@@ -1333,6 +1407,7 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::HarnessSignIn(_) => "harness_sign_in",
         FeedFrame::HarnessUpdates(_) => "harness_updates",
         FeedFrame::Board(_) => "board",
+        FeedFrame::Deliverables(_) => "deliverables",
         FeedFrame::Providers(_) => "providers",
         FeedFrame::Paired(_) => "paired",
         FeedFrame::PairWaiting(_) => "pair_waiting",
@@ -1341,6 +1416,9 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::UsageTick(_) => "usage_tick",
         FeedFrame::UsageSettings(_) => "usage_settings",
         FeedFrame::CuaPip(_) => "cua_pip",
+        FeedFrame::LiveScreenHeld(_) => "live_screen_held",
+        FeedFrame::VerificationRequired(_) => "verification_required",
+        FeedFrame::VerificationCleared(_) => "verification_cleared",
         FeedFrame::IntegrationPip(_) => "integration_pip",
         FeedFrame::IntegrationSessionFrames(_) => "integration_session_frames",
         FeedFrame::IntegrationSessionLiveUrl(_) => "integration_session_live_url",
@@ -1352,6 +1430,7 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::TerminalStatus(_) => "terminal_status",
         FeedFrame::TerminalAck(_) => "terminal_ack",
         FeedFrame::TerminalEvent(_) => "terminal_event",
+        FeedFrame::TerminalClipboard(_) => "terminal_clipboard",
         FeedFrame::Unknown => "unknown",
     }
 }
@@ -1392,6 +1471,7 @@ impl Client {
             terminal_events: Vec::new(),
             pongs: Vec::new(),
             boards: Vec::new(),
+            deliverables: Vec::new(),
             board_frames: Vec::new(),
             board_gaps: Vec::new(),
             bye: None,
@@ -1400,12 +1480,15 @@ impl Client {
             frames: 0,
             bytes: 0,
             by_kind: BTreeMap::new(),
+            last_json: 0,
             broken: Vec::new(),
             keep_changes: true,
             closed: false,
             close: None,
             parts,
             parts_seen: Vec::new(),
+            other_said: Vec::new(),
+            other_items: None,
             first_warm: None,
             health: Vec::new(),
             first_pieces: None,
@@ -1483,7 +1566,11 @@ impl Client {
                 }
                 _ => continue,
             };
-            let frame: FeedFrame = match decode(&bytes, 256 << 20) {
+            let read = unpack(&bytes, 256 << 20).and_then(|json| {
+                self.last_json = json.len();
+                Ok::<FeedFrame, CodecError>(serde_json::from_slice(&json)?)
+            });
+            let frame = match read {
                 Ok(frame) => frame,
                 Err(why) => {
                     self.broken.push(format!("a message did not read: {why}"));
@@ -1548,7 +1635,22 @@ impl Client {
                 self.member = Some(welcome.member.clone());
                 self.welcomed = Some(welcome.clone());
             }
-            FeedFrame::Rows(rows) => self.take_rows(rows),
+            FeedFrame::Rows(rows) => {
+                if let Some(counts) = &rows.other_items {
+                    self.other_said.push((OtherOn::Batch, counts.clone()));
+                    match &mut self.other_items {
+                        Some(held) => {
+                            held.extend(counts.clone());
+                            held.retain(|_, count| *count > 0);
+                        }
+                        None => self.broken.push("counts came on a batch before any catch-up said them all".into()),
+                    }
+                    if rows.to.is_none() {
+                        self.broken.push("counts came on a catch-up's rows".into());
+                    }
+                }
+                self.take_rows(rows)
+            }
             FeedFrame::CaughtUp(caught_up) => {
                 // A collection taken afresh counts as held from nothing: a
                 // client that had rows of another record goes back.
@@ -1557,6 +1659,10 @@ impl Client {
                     self.broken.push(format!("caught up at {} with the copy at {had}", caught_up.rev));
                 }
                 self.parts_seen.push((caught_up.part, self.changes.len(), self.frames));
+                if let Some(counts) = &caught_up.other_items {
+                    self.other_said.push((OtherOn::CaughtUp(caught_up.part), counts.clone()));
+                    self.other_items = Some(counts.clone());
+                }
                 if !self.parts && caught_up.part.is_some() {
                     self.broken.push("a part of a catch-up came to a client that asked for it whole".into());
                 }
@@ -1645,12 +1751,14 @@ impl Client {
             | FeedFrame::TerminalListed(pill_proto::terminal::TerminalListed { req, .. })
             | FeedFrame::TerminalSubscribed(pill_proto::terminal::TerminalSubscribed { req, .. })
             | FeedFrame::TerminalStatus(pill_proto::terminal::TerminalStatusGot { req, .. })
+            | FeedFrame::TerminalClipboard(pill_proto::terminal::TerminalClipboardGot { req, .. })
             | FeedFrame::TerminalAck(pill_proto::terminal::TerminalAck { req }) => {
                 self.replies.insert(*req, frame.clone());
             }
             FeedFrame::TerminalEvent(event) => self.terminal_events.push(event.clone()),
-            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) => {}
+            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::LiveScreenHeld(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) | FeedFrame::VerificationRequired(_) | FeedFrame::VerificationCleared(_) => {}
             FeedFrame::Board(changed) => self.boards.push(changed.clone()),
+            FeedFrame::Deliverables(changed) => self.deliverables.push(changed.clone()),
             FeedFrame::BoardFrame(pushed) => self.board_frames.push(pushed.clone()),
             FeedFrame::BoardGap(gap) => self.board_gaps.push(gap.clone()),
             FeedFrame::Failed(failed) => {

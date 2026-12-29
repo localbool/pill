@@ -1,6 +1,8 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { hasFeature } from "../features";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { status, useRow, useRowsLoaded } from "../sync";
 import { useModel } from "../model";
 import { live, updateFields } from "../fleet/data";
@@ -8,7 +10,7 @@ import { prefsOf } from "../settings/notificationsModel";
 import { plainVersion } from "../fleet/words";
 import { go, phone, place, settingsAt } from "../route";
 import { phase as dictation } from "../dictation/record";
-import { dismissToast, toast } from "../kit/Toast";
+import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import { MODAL, stampReload } from "./whatsNewState";
 import { releaseNotes } from "./releaseNotes";
 import { dockSettled } from "./dockOn";
@@ -24,6 +26,7 @@ import { readUpdater, restartRefused, underWay, updaterApi } from "./desktopUpda
 import type { UpdaterApi, UpdaterState } from "./desktopUpdater";
 import { appImage, restartSoon } from "./appImage";
 import { appImageMoving } from "./appImageMoving";
+import { hubIsThisComputer } from "./link";
 import { desktopMode } from "./workspace";
 
 // ------------------------------------------------------------------ the desktop app's own update
@@ -150,9 +153,10 @@ const shownNow = (el: Element): boolean => (el instanceof HTMLElement ? (el.chec
  * Why the page may not reload by itself into `target` now, or null (`autoReloadHold`), read from the page: unsaved
  * words and holds, a recording, a window open, the line and its commands; and, with `focus`, a field with the focus.
  * `guard: false` leaves the tab's loop guard out (the hub's own update, `Updating.tsx`). `network: false` asks for the
- * line alone, for what needs no network: WebKitGTK says "offline" of a computer whose hub is its own and answers.
+ * line alone, for what needs no network: a page whose hub is on this computer (`hubIsThisComputer`) never does, and
+ * WebKitGTK says "offline" of such a computer while its hub answers.
  */
-export function holdNow(target: string, { guard, focus, network = true }: { guard: boolean; focus: boolean; network?: boolean }): Hold | null {
+export function holdNow(target: string, { guard, focus, network = !hubIsThisComputer() }: { guard: boolean; focus: boolean; network?: boolean }): Hold | null {
   const s = status();
   return autoReloadHold(
     {
@@ -227,10 +231,10 @@ export function offerChunkReload(): void {
 }
 
 /** A release found, as its toast and the announcer say it: "0.3.0 is available". */
-const availableText = (version: string): string => `${plainVersion(version) || "An update"} is available`;
+const availableText = (version: string): string => (plainVersion(version) ? t("shell.update.available", { version: plainVersion(version) }) : t("shell.update.anAvailable"));
 
 /** The desktop app's own update staged, as its toast and the announcer say it. */
-const installText = (version: string): string => `${plainVersion(version)} ready to install`;
+const installText = (version: string): string => t("shell.update.readyToInstall", { version: plainVersion(version) });
 
 /** The desktop app's update that did not go, said once: its swap failed, or a download begun by the person did. */
 export const FAILED_TOAST = "app-update-failed";
@@ -313,10 +317,10 @@ export function UpdateBanner(): JSX.Element {
     return local() && !appImageMoving(appImage()) && !restartSoon() && d.phase === "available" && d.install_mode === "self_update" && d.channel === (d.channel_pinned ? d.channel : track()) && d.version !== stopped && (f.autoUpdate !== "off" || f.autoDownload);
   };
   /** What did not go of the app's own update, where a toast says so: its swap, or a download the person began. */
-  const failed = (): string => {
+  const failed = (): "" | "install" | "download" => {
     const d = desktop();
     if (d?.phase !== "error" || !d.version) return "";
-    return d.error_code === "swap_failed" ? "not installed" : d.version === began ? "not downloaded" : "";
+    return d.error_code === "swap_failed" ? "install" : d.version === began ? "download" : "";
   };
   /**
    * The desktop app downloads this version, holds it staged, or is about to: only where the hub is its own. One that
@@ -402,13 +406,14 @@ export function UpdateBanner(): JSX.Element {
   createEffect(
     () => {
       const what = failed();
-      return { said: what ? `${plainVersion(desktop()!.version)} ${what}` : null, open: onUpdates() };
+      return { what, version: what ? plainVersion(desktop()!.version) : "", open: onUpdates() };
     },
-    ({ said, open }) => {
+    ({ what, version, open }) => {
+      const said = what ? `${version} ${what}` : null;
       if (said === failedSaid && !open) return;
       failedSaid = said;
       if (!said || open) return dismissToast(FAILED_TOAST);
-      toast({ id: FAILED_TOAST, text: said, icon: "i-dl", tone: "fault", data: { update: "failed" }, action: { label: "View", primary: true, run: () => go(settingsAt("updates")) } });
+      toast({ id: FAILED_TOAST, text: t(what === "install" ? "shell.update.notInstalledVersion" : "shell.update.notDownloadedVersion", { version }), icon: "i-dl", tone: "fault", data: { update: "failed" }, action: { label: t("common.view.verb"), primary: true, run: () => go(settingsAt("updates")) } });
     },
   );
   // Pressed once per offer: the same release offered again (gone in between), or another one, is drawn again.
@@ -431,7 +436,7 @@ export function UpdateBanner(): JSX.Element {
     if (!o || o === lastSaid) return;
     lastSaid = o;
     const v = o.slice(o.indexOf(" ") + 1);
-    announce(o.startsWith("ready") ? "Update ready" : o.startsWith("install") ? installText(v) : availableText(v));
+    announce(o.startsWith("ready") ? t("shell.update.ready") : o.startsWith("install") ? installText(v) : availableText(v));
   });
   // Drawn once per offer too: the same offer on every round trip changes nothing, and one put away by its own action
   // (View update, `viewed`) stays away until the offer changes.
@@ -440,8 +445,9 @@ export function UpdateBanner(): JSX.Element {
   /** What the staged update's toast was last drawn with: its Restart waits while Pill is added to Applications. */
   let waited = false;
   createEffect(() => ({ o: card(), wait: held() }), ({ o, wait }) => {
-    // Drawn again only while it stands: one that has left by itself is not put up again for it.
-    const redraw = wait !== waited && !!o?.startsWith("install") && Date.now() - since < TOAST_ACTION_MS;
+    // Drawn again only while it stands, past its time too where the pointer or the focus holds it: one that has left by
+    // itself is not put up again for it.
+    const redraw = wait !== waited && !!o?.startsWith("install") && isToastOpen(UPDATE_TOAST);
     waited = wait;
     if (o === drawn && !redraw) return;
     // It stood its time, and left by itself or with the page: seen.
@@ -455,14 +461,14 @@ export function UpdateBanner(): JSX.Element {
       const version = v.startsWith("chunk-") ? "" : plainVersion(v);
       toast({
         id: UPDATE_TOAST,
-        text: "Update ready",
-        subtitle: version ? `Version ${version}` : undefined,
+        text: t("shell.update.ready"),
+        subtitle: version ? t("shell.update.version", { version }) : undefined,
         icon: "i-dl",
         duration: 0,
         silent: true,
         data: { update: "ready" },
         action: {
-          label: "Reload",
+          label: t("common.reload"),
           primary: true,
           keepOpen: true,
           run: () => {
@@ -484,7 +490,7 @@ export function UpdateBanner(): JSX.Element {
         silent: true,
         data: { update: "install" },
         // Kept open while the shell reads the build once more: it goes as Pill quits, or as Updates opens.
-        action: { label: "Restart", primary: true, keepOpen: true, disabled: wait, run: () => void restart() },
+        action: { label: t("shell.update.restart"), primary: true, keepOpen: true, disabled: wait, run: () => void restart() },
         onDismiss: () => setPutOff(v),
       });
     } else {
@@ -500,7 +506,7 @@ export function UpdateBanner(): JSX.Element {
         silent: true,
         data: { update: "available" },
         action: {
-          label: "View update",
+          label: t("shell.health.viewUpdate"),
           primary: true,
           run: () => {
             setViewed(v);

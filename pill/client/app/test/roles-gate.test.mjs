@@ -153,7 +153,7 @@ test("on a phone, a role's address on a hub that does not offer it: the list, an
     const role = rows(app.hub, "role").find((r) => r.scope?.project === project);
     await app.run(`location.hash = ${J(`${list}/${role.id}`)}`);
     await app.until(`location.hash === ${J(list)} && document.querySelectorAll('.rlp .rlc').length > 1`, 20_000);
-    await app.run(`document.querySelector('.rlp .pgh .ib').click()`);
+    await app.run(`document.querySelector('.rlp .pgh .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!/\\/roles/.test(location.hash) && !document.querySelector('.rlp')`, 20_000);
   } finally {
     await app.close();

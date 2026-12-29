@@ -23,6 +23,7 @@ import { loadMany } from "./ts.mjs";
 import { samplePdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -236,7 +237,7 @@ describe("live objects (pdfObjects)", () => {
     assert.equal(M.toolTip("text"), "Text box (T)");
     assert.deepEqual(M.rgbOfHex("#ff8000"), [1, 0.502, 0]);
     assert.equal(M.hexOfRgb([1, 0.5, 0]), "#ff8000");
-    const bar = readFileSync(resolve(PDFDIR, "PdfEditToolbar.tsx"), "utf8");
+    const bar = asEnglish(readFileSync(resolve(PDFDIR, "PdfEditToolbar.tsx"), "utf8"), { tr: "" });
     for (const label of ["Delete selected", "Turn page left", "Turn page right", "Add a blank page", "Smaller text", "Larger text", "Custom colour"]) assert.ok(bar.includes(label), label);
     assert.match(bar, /c\.groupTool\(g\.id\)/, "a group's button chooses the tool last used in it");
     // Undo, Redo and Save stay the surface's own tools (one copy each, beside Edit): the bar never draws them again.
@@ -512,7 +513,7 @@ describe("Iter 3A: smooth ink, nibs, the form's sheet, the rail's outline (no pa
     assert.match(css, /\n\.dla \.pdfe-overlay\[data-tool="form"\] \.pdfe-field:not\(\.pdfe-check > \*\)\{z-index:1\}/);
     // P2-2: room under the page for the sheet while it is up.
     assert.match(css, /\.dla-pdf:has\(\.pdfe-fsheet\) \.dla-pdf-view\{padding-bottom:calc\(16px \+ var\(--pdfe-fsheet-h,0px\)\);scroll-padding-bottom:calc\(var\(--pdfe-fsheet-h,0px\) \+ 16px\)\}/);
-    const overlay = readFileSync(resolve(PDFDIR, "PdfPageOverlay.tsx"), "utf8");
+    const overlay = asEnglish(readFileSync(resolve(PDFDIR, "PdfPageOverlay.tsx"), "utf8"), { tr: "" });
     // The one polyline left is an arrow's head: every stroke (live, placed, a drawn signature) is a smooth path.
     assert.equal(overlay.match(/<polyline/g)?.length, 1);
     assert.equal(overlay.match(/d=\{inkPath\(/g)?.length, 3);
@@ -520,11 +521,11 @@ describe("Iter 3A: smooth ink, nibs, the form's sheet, the rail's outline (no pa
     assert.match(overlay, /\.\.\.\(opacity < 1 \? \{ opacity \} : \{\}\)/);
     // M1: an IME's Enter (a conversion confirmed) never leaves a field typed in place.
     assert.match(overlay, /e\.key === "Enter" && !e\.isComposing && e\.keyCode !== 229 && e\.currentTarget\.blur\(\)/);
-    const bar = readFileSync(resolve(PDFDIR, "PdfEditToolbar.tsx"), "utf8");
+    const bar = asEnglish(readFileSync(resolve(PDFDIR, "PdfEditToolbar.tsx"), "utf8"), { tr: "" });
     assert.match(bar, /aria-label=\{PDF_EDIT_WORDS\.redactPreview\}/);
     assert.match(bar, /role="radiogroup" aria-label="Nib"/);
     for (const f of ["PdfFormFieldSheet.tsx", "PdfViewTools.tsx", "PdfEditToolbar.tsx", "PdfPageOverlay.tsx"]) {
-      const src = readFileSync(resolve(PDFDIR, f), "utf8");
+      const src = asEnglish(readFileSync(resolve(PDFDIR, f), "utf8"), { tr: "" });
       assert.doesNotMatch(src, /draggable=\{|spellcheck=\{/, f);
     }
   });

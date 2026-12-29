@@ -54,8 +54,9 @@ class QuickCaptureGlanceWidget(private val preview: WidgetInput? = null) : Glanc
 fun CaptureContent(input: WidgetInput) {
     val context = LocalContext.current
     val size = LocalSize.current
-    val target = CaptureTarget.resolve(input.snapshot, input.project)
-    val plan = WidgetPlan.plan(WidgetKind.CAPTURE, size.width.value, size.height.value, input.snapshot, fontScale())
+    val words = widgetWords(context)
+    val target = CaptureTarget.resolve(input.snapshot, input.project, words)
+    val plan = WidgetPlan.plan(WidgetKind.CAPTURE, size.width.value, size.height.value, input.snapshot, fontScale(), words)
     val colors = widgetColors()
     val type = openLink(context, DeepLink.newThreadLink(target.projectId))
     WidgetFrame(colors, type) {
@@ -114,17 +115,18 @@ fun CaptureContent(input: WidgetInput) {
 @Composable
 private fun Capsule(target: CaptureTarget, modifier: GlanceModifier, glyph: Int, words: Boolean, nudge: Int, seam: Float, colors: WidgetColors) {
     val context = LocalContext.current
+    val says = widgetWords(context)
     Row(modifier = modifier) {
         Half(
             GlanceModifier.defaultWeight().fillMaxHeight().fill(R.drawable.pill_wshape_half_left, colors.dictateFill)
                 .clickable(openDictate(context, target.projectId)).padding(start = (2 * nudge).dp),
-            R.drawable.widget_glyph_mic, "Dictate", glyph, words, colors.dictateInk,
+            R.drawable.widget_glyph_mic, says.dictate, glyph, words, colors.dictateInk,
         )
         if (seam > 0f) Spacer(GlanceModifier.width(seam.dp))
         Half(
             GlanceModifier.defaultWeight().fillMaxHeight().fill(R.drawable.pill_wshape_half_right, colors.typeFill)
                 .clickable(openLink(context, DeepLink.newThreadLink(target.projectId))).padding(end = (2 * nudge).dp),
-            R.drawable.widget_glyph_compose, "Type", glyph, words, colors.typeInk,
+            R.drawable.widget_glyph_compose, says.type, glyph, words, colors.typeInk,
         )
     }
 }

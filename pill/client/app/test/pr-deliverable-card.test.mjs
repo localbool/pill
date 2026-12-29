@@ -14,10 +14,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { FORGEJO_MERGED, GITHUB_R1, GITHUB_R2, GITLAB_DRAFT, nameOf } from "./fixtures/pr-deliverable-lab/snapshots.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 /** A stylesheet without its comments. */
@@ -471,7 +472,7 @@ describe("the actions", () => {
     assert.match(inbox, /if \(!said && r\.ok && r\.output\?\.settled === false\) \{\s*const done = prDoneWord\(a\.action, shown\?\.forge_name \?\? "the forge", false\);\s*setLeft\(done\);\s*return \{ done \};/);
     assert.match(inbox, /<div class="fpp-wait">\s*<Show when=\{left\(\)\}>\s*<PrDone text=\{left\(\)\} \/>/, "still said once the merged pull request takes the bar off the page");
     const bar = code("deliverables/pullRequest/PullRequestCard.tsx");
-    assert.match(bar, /if \(typeof said === "string" && said\) return void setWhy\(said\);\s*setDone\(typeof said === "string" \? PR_DONE\[action\] : said\.done\);/);
+    assert.match(bar, /if \(typeof said === "string" && said\) return void setWhy\(said\);\s*setDone\(typeof said === "string" \? prDone\(action\) : said\.done\);/);
     assert.match(code("deliverables/pullRequest/PullRequestAdapter.tsx"), /Promise<Answer<PrActionOutput>>/, "the action's own answer, its `settled` read");
   });
 
@@ -763,8 +764,8 @@ describe("the wiring", () => {
     assert.match(card, /<Show when=\{!pr\(\)\} fallback=\{<span class="dlc-name">\{prCardWord\(props\.deliverable\)\}<\/span>\}>/);
     assert.match(card, /aria-label=\{pr\(\) \? prCardWord\(props\.deliverable\) : undefined\}/, "its name to a reader, drawn or not");
     assert.match(code("deliverables/pullRequest/PrLiveCard.tsx"), /<article [^>]*aria-label=\{props\.word\}/);
-    assert.match(card, /aria-label=\{pr\(\) \? action\(\) : undefined\}/, "its one control an icon with its name");
-    assert.match(card, /<Show when=\{pr\(\)\} fallback=\{action\(\)\}>\s*<Ic i=\{action\(\) === "Beside" \? "i-beside" : "i-full"\} class="u-ic" \/>/, "every other card's its word, as before");
+    assert.match(card, /aria-label=\{pr\(\) \? actionSaid\(\) : undefined\}/, "its one control an icon with its name");
+    assert.match(card, /<Show when=\{pr\(\)\} fallback=\{actionSaid\(\)\}>\s*<Ic i=\{action\(\) === "Beside" \? "i-beside" : "i-full"\} class="u-ic" \/>/, "every other card's its word, as before");
   });
 
   test("a notice's card in Inbox draws it live in its own card; every other file as before", () => {

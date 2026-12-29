@@ -5,6 +5,8 @@
 // said, cleaned of its terminal escapes and anything secret-shaped, under a "Details" disclosure.
 
 import { EXEC_TOOL_LEAD, plainWords, toolFailureWords } from "../../shell/refusals";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** How much of a reason is read: a sign-in step's comes whole (up to 64 KB), and what says why is at its start. */
 export const REASON_MOST = 16 * 1024;
@@ -316,7 +318,7 @@ const API_OFF = /(?:^|[\s:"'(])((?:[A-Z][\w&-]{0,30} ){1,6}API(?: v\d+(?:\.\d+)?
 /** What to do about an API that is off, whatever stands around Google's words; "" for any other failure. */
 export const apiOff = (reason: unknown): string => {
   const api = API_OFF.exec(redact(reason).replace(/\s+/g, " "))?.[1];
-  return api ? `${api} is off in its Google Cloud project. Turn it on, wait a few minutes, then try again.` : "";
+  return api ? t("settingsInline.failureCopy.offGoogleCloudProjectTurn", { api }) : "";
 };
 
 /**

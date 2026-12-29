@@ -2,8 +2,8 @@
 // gate's Layer 3, at desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in Ink
 // (dark) and Paper (light): the real app on a real hub and a real `pill-node`.
 //
-//   raise-prompt      opened from the profile's own page: Read-only is no longer offered, Can do from Read-only to
-//                     Standard with what that lets it do, Cancel and Raise to Standard
+//   raise-prompt      opened from the profile's own page: agents cannot use it until it is raised, Can do from Read-only
+//                     to Standard with what that lets it do, Cancel and Raise to Standard
 //   raise-confirmed   Raise to Standard pressed: Rippling's sign-in in its place, Can do now Standard alone
 //
 // The profile is a legacy one the way a real one is: the hub first runs on a copy of the built-in plugins whose Rippling
@@ -11,13 +11,13 @@
 // they are shipped, which offer Standard alone. The hub itself refuses to add one at Read-only now.
 //
 // Each picture is held to its words, to no word of the other, to its buttons, to no sideways scroll, to one sheet with
-// the focus in it, to finger-sized pill buttons, to no outlined box, and to nothing sent; and the two to each other: the
-// sheet, its Can do row and its primary button stay where they were. Beside the pictures, on each screen: Cancel and
-// Escape send nothing and leave the hub's row at Read-only; a double press on Raise stops at the sign-in; Tab and Enter
-// alone raise it, the focus then on the sign-in's button; and once the sign-in has answered (its four
-// `integration.remote_mcp_oauth_*` calls are answered in the page: nothing reaches Rippling, and no tab opens), the hub's
-// own row is at Standard, by the sheet's own write (a real sign-in's end raises it at the hub first). Exits 1 where one
-// is not as asked, or the page said an error.
+// the focus in it, to finger-sized pill buttons, to no outlined box, and to nothing sent; and the two to each other:
+// the sheet, its Can do row and its primary button stay where they were (on a phone the sheet's top edge alone rises).
+// Beside the pictures, on each screen: Cancel and Escape send nothing and leave the hub's row at Read-only; a double
+// press on Raise stops at the sign-in; Tab and Enter alone raise it, the focus then on the sign-in's button; and once
+// the sign-in has answered (its four `integration.remote_mcp_oauth_*` calls are answered in the page: nothing reaches
+// Rippling, and no tab opens), the hub's own row is at Standard, by the sheet's own write (a real sign-in's end raises
+// it at the hub first). Exits 1 where one is not as asked, or the page said an error.
 //
 //   CHROME=… node test/integrations-raise-prompt-shots.mjs [folder]   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper
 //   SHOTS_NAME=…   another name for the profile, such as a long one: it is never cut short, so on a phone it may take a line
@@ -47,7 +47,7 @@ let taken = 0;
 const TITLE = "Sign in to Rippling again";
 /** The profile's name, as the sheet says whose level it asks about. */
 const NAME = process.env.SHOTS_NAME ?? "Work";
-const WHY = `Read-only is no longer offered. Agents cannot use ${NAME} until you raise it.`;
+const WHY = `Agents cannot use ${NAME} until you raise it.`;
 const GRANTS = "Read people, the org chart and time off";
 const ACCOUNT = "sam@northfield.example";
 /** What the hub keeps of a hosted sign-in that was let go (`remote_mcp_oauth.rs`): the page says it once, as its state. */
@@ -103,7 +103,7 @@ const SEEN = `(() => {
   if (!s) return null;
   const shown = (e) => e.getClientRects().length > 0;
   const foot = [...s.querySelectorAll('.u-sheet-f button')].filter(shown);
-  const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height), start: Math.round(r.left), end: Math.round(r.right) }; };
+  const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height), start: Math.round(r.left), end: Math.round(r.right) }; };
   // A box drawn as an outline: a line on all four sides, or a ring. A rule between two rows is one side alone.
   const outlined = [...s.querySelectorAll('.u-sheet-b, .u-sheet-b *')].filter(shown).filter((e) => {
     const c = getComputedStyle(e);
@@ -137,7 +137,7 @@ const SEEN = `(() => {
   };
 })()`;
 
-async function shot(app, name, tag, { must, never, foot, on, said, finger, from }) {
+async function shot(app, name, tag, { must, never, foot, on, said, finger, phone, from }) {
   if (on) await focusOn(app, on);
   await sleep(500);
   const words = String(await sheetText(app));
@@ -162,15 +162,18 @@ async function shot(app, name, tag, { must, never, foot, on, said, finger, from 
         ...(seen.lined ? [`outlined: ${seen.lined}`] : []),
         ...(seen.said === said ? [] : [`a screen reader hears ${J(seen.said)}`]),
         ...(went.length ? [`sent ${J(went)}`] : []),
-        ...(from ? moved(from, seen.at) : []),
+        ...(from ? moved(from, seen.at, phone) : []),
       ];
   notes.push(`${name}-${tag}: ${bad.length ? `NOT AS ASKED ${bad.join("; ")} | ${words.replace(/\s+/g, " ").slice(0, 400)}` : `ok, the sheet ${seen.at.sheet.height}px tall`}`);
   if (bad.length) missed.push(`${name}-${tag}: ${bad.join("; ")}`);
   return seen?.at;
 }
-/** What is not where it was a press ago, in pixels: the sheet (but with a name of its own), its Can do row and its primary. */
-const moved = (was, is) =>
-  Object.entries({ sheet: process.env.SHOTS_NAME ? [] : ["top", "height"], can: ["top", "height"], level: ["top", is.inline ? "end" : "start"], primary: ["top"] }).flatMap(([part, sides]) =>
+/**
+ * What is not where it was a press ago, in pixels: the sheet (its foot alone on a phone, where it rises from its top edge;
+ * not with a name of its own elsewhere), its Can do row and its primary.
+ */
+const moved = (was, is, phone) =>
+  Object.entries({ sheet: phone ? ["bottom"] : process.env.SHOTS_NAME ? [] : ["top", "height"], can: ["top", "height"], level: ["top", is.inline ? "end" : "start"], primary: ["top"] }).flatMap(([part, sides]) =>
     sides.filter((k) => !(Math.abs((is[part]?.[k] ?? NaN) - (was?.[part]?.[k] ?? NaN)) <= 1)).map((k) => `the ${part}'s ${k} went from ${was?.[part]?.[k]} to ${is[part]?.[k]}`),
   );
 
@@ -181,8 +184,8 @@ async function again(app, mode) {
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
   await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
   await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: ["rippling", "work"] })} }), true)`);
-  // The hub's own catalog has come: the page says the level is no longer offered.
-  await app.until("(document.querySelector('.us-page')?.innerText ?? '').includes('Read-only is no longer offered')", 20_000);
+  // The hub's own catalog has come: the page says the profile waits to be raised.
+  await app.until("(document.querySelector('.us-page')?.innerText ?? '').includes('Agents cannot use this profile until you raise it.')", 20_000);
   await open(app);
 }
 async function open(app) {
@@ -283,7 +286,7 @@ for (const [view, width, height, finger] of VIEWS) {
         }
         const from = await shot(app, "raise-prompt", tag, {
           must: [WHY, "Can do", GRANTS, "Read-only", "Standard"],
-          never: ["Sign-in kept on", "This server runs outside Pill", "Continue to", GUIDE],
+          never: ["no longer offered", "Sign-in kept on", "This server runs outside Pill", "Continue to", GUIDE],
           foot: ["Cancel", "Raise to Standard"],
           on: "Close",
           said: WHY,
@@ -293,11 +296,12 @@ for (const [view, width, height, finger] of VIEWS) {
         await until(async () => (await sheetText(app)).includes("Continue to Rippling"), 5000);
         await shot(app, "raise-confirmed", tag, {
           must: ["This server runs outside Pill", "Can do", GRANTS, "Standard"],
-          never: ["no longer offered", "Raise to", "Read-only", GUIDE],
+          never: ["Agents cannot use", "Raise to", "Read-only", GUIDE],
           foot: ["Cancel", "Continue to Rippling"],
           on: "Continue to Rippling",
           said: "Can do: Standard",
           finger,
+          phone: view === "phone",
           from,
         });
         if (levelNow(app, profile) !== "read_only") missed.push(`${tag}: raised to ${levelNow(app, profile)} before the sign-in answered`);

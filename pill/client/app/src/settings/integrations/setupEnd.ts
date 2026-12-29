@@ -1,7 +1,10 @@
 // How a setup sheet ends (SetupSheet.tsx), kept apart from the sheet so it is driven in a test with no page: whether
 // closing it (Cancel, ×) or taking it down with its screen hands on what it made (`onDone`) or calls it off and takes
-// back what it made (`callOff`, then `rollBack`), and the owner's "Other machines and sandboxes" off, written as the
-// last step of a sign-in (`finishOthers`).
+// back what it made (`callOff`, then `rollBack`), and the owner's "Other machines and sandboxes" off, the first thing
+// written once a sign-in answers (`saveOthers`).
+//
+// Finished means every write after the sign-in has answered (the off, the account's name, the project's access): closed
+// before the last, it takes back what it made, never leaving a connection behind that nobody was told of (#61423).
 //
 // An off still on its way, or one that did not save, leaves the sheet not finished (P2-B, Review 2 #27571; Review 2b
 // #28351): Cancel, or the screen going away, then takes back the connection and profile it made, never leaving them
@@ -9,13 +12,16 @@
 // ("Stop waiting", "Back") is the same: its late answer never finishes the sheet (#54904).
 
 /** A write's answer, as the hub's: done, or refused with its reason. */
+
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 export type Wrote = { ok: true } | { ok: false; reason: string };
 
 /** Where a sheet stands at its end: closed (by any way), and finished (its sign-in answered and every write held). */
 export interface SheetEnd<M> {
   readonly closed: boolean;
   readonly finished: boolean;
-  /** The sign-in answered and the owner's word held (`finishOthers`). Nothing once closed: what was called off stays so. */
+  /** The sign-in answered and its last write did too. Nothing once closed: what was called off stays so. */
   finishing(): void;
   /** The sheet went back to a stage before its last (a stop, a new try): what is made from here on is taken back again. */
   reopen(): void;
@@ -74,17 +80,6 @@ export async function saveOthers(o: {
   return w.ok ? { ok: true } : { ok: false, reason: w.reason ?? "" };
 }
 
-/**
- * `finish`'s first step: finished only once the owner's word is saved. A close while it is on its way, or after it did
- * not save, takes it all back; the caller goes no further where its try is over (`live`: the sheet closed, or the try
- * was stopped and its rows taken back), and that try finishes nothing.
- */
-export async function finishOthers<M>(end: SheetEnd<M>, o: Parameters<typeof saveOthers>[0], live: () => boolean): Promise<Wrote> {
-  const w = await saveOthers(o);
-  if (w.ok && live()) end.finishing();
-  return w;
-}
-
 /** Takes back what a sheet made: its profile, then its connection where no other profile is on it. */
 export async function rollBack(o: { profile: string; connection: string; others: () => boolean; removeProfile: (profile: string) => Promise<unknown>; disconnect: (connection: string) => Promise<unknown> }): Promise<void> {
   if (o.profile) await o.removeProfile(o.profile);
@@ -101,7 +96,7 @@ export function testFailWords(o: { step?: "login" | "probe"; name: string; fail:
 }
 
 /** A sign-in that finished, then its first check failed: said as such, by any way it signed in (a device code, the hub's). */
-export const checkFailedAfterSignIn = (name: string): string => `Signed in, but ${name}'s check did not pass. Try again.`;
+export const checkFailedAfterSignIn = (name: string): string => t("settingsInline.setupEnd.signedButSCheckDid", { name });
 
 // ------------------------------------------------------------------ a check that never reached its server
 
@@ -179,13 +174,13 @@ function unreached(reason: unknown): { why: "tls" | "connect" | ""; said: string
 export function testReachFailure(o: { reason: unknown; name: string; step?: string; hasServer?: boolean }): string {
   const { why, said } = unreached(o.reason);
   if (why === "tls") {
-    if (o.step === "login") return `Signed in, but Pill could not verify ${o.name}'s TLS certificate.`;
-    return `Could not verify ${o.name}'s TLS certificate.${o.hasServer ? "" : " Check your network's TLS settings."}`;
+    if (o.step === "login") return t("settingsInline.setupEnd.signedButPillCouldNot", { name: o.name });
+    return t(o.hasServer ? "settingsInline.setupEnd.couldNotVerifySTls.yes" : "settingsInline.setupEnd.couldNotVerifySTls.no", { name: o.name });
   }
   if (why === "connect") {
-    if (o.step === "login") return `Signed in, but Pill could not reach ${o.name}. Try again.`;
-    if (!o.hasServer) return `Could not reach ${o.name}. Check your network connection.`;
-    return SECURE.test(said) ? `Could not reach ${o.name}. Check the address, network, and TLS certificate.` : `Could not reach ${o.name}. Check the address and network.`;
+    if (o.step === "login") return t("settingsInline.setupEnd.signedButPillCouldNot2", { name: o.name });
+    if (!o.hasServer) return t("settingsInline.setupEnd.couldNotReachCheckNetwork", { name: o.name });
+    return SECURE.test(said) ? t("settingsInline.setupEnd.couldNotReachCheckAddress", { name: o.name }) : t("settingsInline.setupEnd.couldNotReachCheckAddress2", { name: o.name });
   }
   return "";
 }
@@ -193,7 +188,7 @@ export function testReachFailure(o: { reason: unknown; name: string; step?: stri
 /** "Last error" for a check that never reached its server and said so only in a traceback or code; else "". */
 export function healthReachFallback(reason: unknown): string {
   const { why } = unreached(reason);
-  return why === "tls" ? "Could not verify the server's TLS certificate." : why === "connect" ? "Could not reach the server." : "";
+  return why === "tls" ? t("settingsInline.setupEnd.couldNotVerifyServersTls") : why === "connect" ? t("settingsInline.setupEnd.couldNotReachServer") : "";
 }
 
 /** An exception's class in brackets (`(ConnectError)`): the tool's word, never the member's. */
@@ -201,7 +196,10 @@ const ERROR_CLASS = /\s*\((?:\w+\.)*[A-Z]\w*(?:Error|Exception|Timeout)\)/g;
 /** An environment variable or an error's constant (`DEFECTDOJO_URL`): nothing Pill shows goes by that name. */
 const ENV_NAME = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 
-/** `said` as "Last error" says a server not reached: what and where. The tool's own fix is Details'. */
+/**
+ * `said` as "Last error" says a server not reached: what and where. The tool's own fix is Details'. Where the words left
+ * out were the ones that said it was not reached, the fallback says so instead.
+ */
 export function reachLine(raw: unknown, said: string): string {
   const fallback = healthReachFallback(raw);
   if (!fallback) return said;
@@ -209,5 +207,7 @@ export function reachLine(raw: unknown, said: string): string {
     .replace(ERROR_CLASS, "")
     .split(/(?<=[.!?])\s+(?=[A-Z])/)
     .filter((x) => !ENV_NAME.test(x));
-  return kept.length > 1 ? kept.join(" ") : (kept[0] || fallback).replace(/\.$/, "");
+  const left = kept.join(" ");
+  const line = !left || (healthReachFallback(said) && !healthReachFallback(left)) ? fallback : left;
+  return kept.length > 1 && line === left ? line : line.replace(/\.$/, "");
 }

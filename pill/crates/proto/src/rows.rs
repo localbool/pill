@@ -732,8 +732,24 @@ pub struct Device {
     /// What it runs in, such as `Safari` or `pill.dev app`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
+    /// When it was last connected to the hub: kept as it connects, as it
+    /// leaves, and every few minutes while it is in use. None: never since
+    /// the hub began to keep it.
     #[serde(default)]
     pub last_seen: Option<Millis>,
+    /// Whether it is connected: it has a line to the hub open, or its last
+    /// one closed less than 4 seconds ago, so a page loaded again never
+    /// shows as gone. Not once it is revoked, and a hub that is stopping
+    /// waits for none. The hub lays it over the row as the row is read:
+    /// never kept true in the record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
+    /// The machine it runs on, where that is a node of the workspace's: said
+    /// as it was paired, or since (`device.set_node`), never guessed from a
+    /// name. While it is linked the hub tells the device as connected when
+    /// either is, and last seen when the later of the two was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
     #[serde(default)]
     pub revoked: bool,
     /// Its push registration, as the record shows it: never its token nor
@@ -892,6 +908,11 @@ pub struct Node {
     /// node that said none, or whose data lies under a home's `.pill`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// The person's home folder on its machine, as it said when it last
+    /// connected and [`crate::home_folder::home_ok`] took it: what `~/` is
+    /// there. None for a node that said none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -2634,20 +2655,23 @@ pub struct Counts {
 
 // --------------------------------------------------------------------- item
 
-/// Who holds an item. Exactly one at any revision.
+/// Who holds an item.
+//
+// Exactly one at any revision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Holder {
-    /// Silent (On you), never notified: ask them with `ask_raise` instead.
+    /// On you, never notified: `ask_raise` instead.
     Member {
         member: MemberId,
     },
-    /// A person or body outside the workspace.
+    /// A person or body outside Pill.
     Outside {
         who: String,
     },
-    /// An agent. The role the item is for, or none for any. The thread
-    /// that takes it is in the item's `claim`.
+    /// An agent: its role (none: any).
+    //
+    // The thread that takes it is in the item's `claim`.
     Agent {
         #[serde(default)]
         role: Option<RoleId>,
@@ -2661,6 +2685,36 @@ pub enum Holder {
         until: Millis,
     },
     None,
+}
+
+/// How a [`Holder`] is said in words, for an error.
+pub const HOLDER_WORDS: &str = "`agent` (any role), `rol_...` (an agent of that role), `mem_...`, `none`, `outside:<who>`, `system:<name>` or `time:<ms>`";
+
+/// A holder said in words ([`HOLDER_WORDS`]), as `item_file` and `item_hold`
+/// take it beside the object it is stored and answered as.
+impl std::str::FromStr for Holder {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let named = |rest: &str| match rest.trim() {
+            "" => Err(format!("`{text}` names nobody: a holder is {HOLDER_WORDS}")),
+            name => Ok(name.to_owned()),
+        };
+        match text.split_once(':') {
+            Some(("outside", who)) => return Ok(Holder::Outside { who: named(who)? }),
+            Some(("system", name)) => return Ok(Holder::System { name: named(name)? }),
+            Some(("time", until)) => return until.trim().parse::<Millis>().map(|until| Holder::Time { until }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            _ => {}
+        }
+        match text {
+            "agent" => Ok(Holder::Agent { role: None }),
+            "none" => Ok(Holder::None),
+            _ if text.starts_with(RoleId::PREFIX) => RoleId::parse(text).map(|role| Holder::Agent { role: Some(role) }).map_err(|e| e.to_string()),
+            _ if text.starts_with(MemberId::PREFIX) => MemberId::parse(text).map(|member| Holder::Member { member }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` is no holder: say {HOLDER_WORDS}")),
+        }
+    }
 }
 
 impl Holder {
@@ -2695,6 +2749,30 @@ pub enum ClosesOn {
     },
     /// The holder says so, with a note.
     Manual,
+}
+
+/// How a [`ClosesOn`] is said in words, for an error.
+pub const CLOSES_ON_WORDS: &str = "`manual`, `answer`, `ask_...` (that ask's answer), `event:<pattern>` or `check:<name>`";
+
+/// What proves an item done said in words ([`CLOSES_ON_WORDS`]), as
+/// `item_file` takes it beside the object it is stored and answered as.
+impl std::str::FromStr for ClosesOn {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        match text.split_once(':') {
+            Some(("event", pattern)) if !pattern.trim().is_empty() => return Ok(ClosesOn::Event { pattern: pattern.trim().to_owned() }),
+            Some(("check", name)) if !name.trim().is_empty() => return Ok(ClosesOn::Check { name: name.trim().to_owned(), version: None }),
+            _ => {}
+        }
+        match text {
+            "manual" => Ok(ClosesOn::Manual),
+            "answer" => Ok(ClosesOn::Answer { ask: None }),
+            _ if text.starts_with(AskId::PREFIX) => AskId::parse(text).map(|ask| ClosesOn::Answer { ask: Some(ask) }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` proves nothing done: say {CLOSES_ON_WORDS}")),
+        }
+    }
 }
 
 /// The kinds of proof an item can close on.
@@ -2844,6 +2922,30 @@ pub enum WaitOn {
     Needs {
         of: Needs,
     },
+}
+
+/// How a [`WaitOn`] is said in words, for an error.
+pub const WAIT_ON_WORDS: &str = "`itm_...` (that item's close), `hld_...`, `event:<pattern>` or `time:<ms>`";
+
+/// What a wait is on said in words ([`WAIT_ON_WORDS`]), as `item_file`'s
+/// `waits_on` takes one beside the object; capacity and health are said as
+/// objects alone.
+impl std::str::FromStr for WaitOn {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        match text.split_once(':') {
+            Some(("event", pattern)) if !pattern.trim().is_empty() => return Ok(WaitOn::Event { pattern: pattern.trim().to_owned() }),
+            Some(("time", at)) => return at.trim().parse::<Millis>().map(|at| WaitOn::Time { at }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            _ => {}
+        }
+        match text {
+            _ if text.starts_with(ItemId::PREFIX) => ItemId::parse(text).map(|item| WaitOn::Item { item }).map_err(|e| e.to_string()),
+            _ if text.starts_with(HoldId::PREFIX) => HoldId::parse(text).map(|hold| WaitOn::Hold { hold }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` is nothing to wait on: say {WAIT_ON_WORDS}, or `{{\"on\": ...}}` as `item_wait` takes it")),
+        }
+    }
 }
 
 /// A place, an account or a connection of any kind; the hub checks its health.
@@ -3184,14 +3286,17 @@ pub struct Claim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudged_at: Option<Millis>,
     /// Periodic check-ins it stayed stalled through; reset to 0 on the
-    /// thread's next turn before a nudge, and on the claim's own word on
-    /// its item.
+    /// thread's next turn before a nudge, on the claim's own word on its
+    /// item, and as the last wait of its item resolves (with `active_at`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub idle_check_ins: u32,
     /// When the claim was last active: its turn's ends before a nudge, its
     /// own word on its item at any time. Frozen at the last activity
     /// before a nudge, so the nudge's own turn never restarts the idle
-    /// clock. Left out (a claim from before this was kept): its claim's
+    /// clock. Set by the hub too, to when the last wait of its item
+    /// resolved: the time it waited on purpose never counts as idle. Not
+    /// after a nudge, nor where its thread's last turn failed or that thread
+    /// resolved the wait itself. Left out (a claim from before this was kept): its claim's
     /// time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<Millis>,
@@ -3457,8 +3562,11 @@ pub struct Item {
     /// The note it was last handed on with (`item.hold`, trimmed; none when
     /// that hold gave none): what the next run is told, and what the
     /// check-in says of an item held back from the hub. Cleared once it is
-    /// claimed, released, closed or dropped. Left out (a row from before
-    /// it was kept, or none): the hub reads the newest hold's event.
+    /// claimed, released, closed or dropped, and, where it says the item
+    /// was placed (Hive's or the member's word on one that is Hive's to
+    /// place), once the last thing it waits on, or its hold until a time,
+    /// is over. Left out (a row from before it was kept, or none): the hub
+    /// reads the newest hold's event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_note: Option<String>,
     /// The routine whose run filed it or handed it on last (invariant 9):
@@ -5926,6 +6034,17 @@ pub struct QueuedMessage {
     /// record ([`QueuedMessage::tells_opened_file`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opened_file: bool,
+    /// The messages of other threads a turn took with this one as it
+    /// started, by id, oldest first: each was queued on its own until then,
+    /// and its words are in `text` under its sender and when it was sent.
+    /// Empty for a message on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_ids: Vec<String>,
+    /// Who sent the messages it holds, each once, the first to write first:
+    /// two or more say it is no one sender's (`by` is the first's alone).
+    /// Empty for a message on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_from: Vec<Actor>,
 }
 
 /// How the id of the word that a released message's file has been opened
@@ -6181,6 +6300,17 @@ pub struct ContextUse {
     pub compacts_at: Option<u64>,
 }
 
+/// The machine of the Isolated VM a helper runs in, where its row's `node` is
+/// another ([`Thread::turn_vm_host`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacedVmHost {
+    /// This one.
+    On(NodeId),
+    /// Not known: never taken for the one its row or its target names.
+    Unknown,
+}
+
 /// The index row of a thread. Its transcript is stored separately.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
@@ -6430,10 +6560,12 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnOver>,
     /// When its wait for a turn was last taken out of the queue
-    /// (`queue.cancel`), while a message queued by then still waits and no
-    /// turn has run since: what is left in `queued` from before it rests
-    /// there until someone acts, so a device draws it as queued rather than
-    /// as about to start.
+    /// (`queue.cancel`), or its turn stopped as it waited there with a
+    /// notice of the hub's to take, which is kept (`thread.interrupt`),
+    /// while a message queued by then still waits and no turn has run since:
+    /// what is left in `queued` from before it rests there until someone
+    /// acts, so a device draws it as queued rather than as about to start,
+    /// and the hub counts no turn of it as coming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_cancelled_at: Option<Millis>,
     /// The turn running now went quiet: when it was nudged, and when it was
@@ -6681,9 +6813,35 @@ pub struct Thread {
     /// `turn_off_machines` is to a cloud sandbox: kept past that turn, though
     /// `turn_in_vm` goes with it, until the next is placed, for what may be
     /// left of it in the VM, or until its parent on a machine gives it, idle,
-    /// a task there. A row written before it was kept says none.
+    /// a task there. A row written before it was kept says none, but for a
+    /// turn still in the VM then: named as it ends. On a helper started, or
+    /// given a task, by a parent held to an Isolated VM too, whose harness runs
+    /// it there, and the hub places it nowhere: its own turn, once it is given
+    /// one by a later task or its harness begins one, for what it starts in
+    /// that turn, and any other as it ends; its parent's (or none known, all
+    /// zeros) as it is made, until its first run is over, and while it has none
+    /// of its own. And on one the hub placed on that VM's host, as the parent's
+    /// turn that held it there says so no more: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
+    /// The machine whose Isolated VM `turn_placed_in_vm` says it is in, where
+    /// `node` does not say it: a helper its parent's harness runs in that
+    /// parent's VM, on another machine than the one its own row names, or on
+    /// none known. None where `node` is that machine, and on a row written before
+    /// it was kept. Read before `node`, whatever `turn_in_vm` says: one in a VM by
+    /// a turn before, or by work it holds there yet (`holds_work`), that is given a
+    /// task from another machine's may be in either, so on none known, until the
+    /// hub places its next turn. Gone with that mark ([`Thread::placed_vm_host`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_vm_host: Option<PlacedVmHost>,
+    /// Whether `turn_placed_in_vm` was written of a helper known to run in an
+    /// Isolated VM, as the thread it helps stopped saying so for it: a word of
+    /// the hub's that it placed that very turn on a machine, come only since,
+    /// does not take it out. Or of one a turn before left in one, given a task by
+    /// a parent in one. Never of one marked as it was given its task alone, whose
+    /// parent may only be set to run in a VM next. Gone with that mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_vm_marked: bool,
     /// The node the hub said it placed the turn running now, or the last
     /// one, on (`hub.turn_started` naming it, of a turn it sent). None for a
     /// turn it placed on none, or has not said of yet, and for one its
@@ -6893,6 +7051,20 @@ impl ThreadVersion {
 }
 
 impl Thread {
+    /// The machine of the Isolated VM it is in, of one whose running turn, or
+    /// its last, was placed in one (`turn_in_vm`, `turn_placed_in_vm`): what
+    /// `turn_vm_host` says, none where that is not known; else the one it is on,
+    /// or `set`, the one it is set to run in. Each turn the hub places writes
+    /// `turn_vm_host` anew, so one said beside `turn_in_vm` is of what came since,
+    /// or of a VM it may be in besides.
+    pub fn placed_vm_host(&self, set: Option<NodeId>) -> Option<NodeId> {
+        match &self.turn_vm_host {
+            Some(PlacedVmHost::On(host)) => Some(host.clone()),
+            Some(PlacedVmHost::Unknown) => None,
+            None => self.node.clone().or(set),
+        }
+    }
+
     /// A contact's own conversation: the Assistant talking with someone not
     /// of the owner's tier. The owner's own assistant thread is tagged too,
     /// with the owner's tier, and is not one.
@@ -7578,8 +7750,9 @@ pub enum RoutineWhen {
     // sets the routine off. Nothing calls in: the node runs it and reports.
     Watch(crate::routine_script::RoutineWatch),
     // One of an integration's `triggers[]` (an outbound `stream` or a cursor
-    // `poll`, never a webhook), run on the node that keeps its profile:
-    // each event sets the routine off as a watcher's line does. In the
+    // `poll`, never a webhook), run on the node that keeps its profile, or
+    // by the hub for a hosted server's (`remote_mcp`): each event sets the
+    // routine off as a watcher's line does. In the
     // routine tools' schemas; each field's default and rules are documented
     // in `docs/plugins/integration.md` ("Routines: the trigger and gate JSON
     // shapes").
@@ -7975,7 +8148,10 @@ pub struct Routine {
     /// `failures`: kept so a day of them tells the member once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infra_failing: Option<RoutineInfraFailing>,
-    /// Runs since it was last turned on, for its checkpoint.
+    /// Live runs ended since it was last turned on or put in test (either
+    /// starts it over; a test run never counts): for its checkpoint, and,
+    /// once it is turned off, for whether placing what its run lets go of
+    /// may still be left to the project's own check-in.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub since_on: u32,
     /// When it last reached its wakes for the day, so the run log says so
@@ -9465,6 +9641,10 @@ pub struct Job {
     /// variable's name to the secret's name, never a value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
+    /// The approved ask its vaulted logins are given on, as its caller named
+    /// it. None: a blanket grant, or it is given none. Never told a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ask: Option<AskId>,
     pub state: JobState,
     #[serde(default)]
     pub exit_code: Option<i32>,

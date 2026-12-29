@@ -6,4 +6,6 @@
 .cmp-model-w{flex:1 1 160px;min-width:0;padding-block:4px;font:var(--t-ui)}
 .cmp-model-a{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 .cmp-model :is(.u-btn,.u-mp-chip){border-radius:var(--u-r-pill,999px)}
-@media (pointer:coarse){.cmp-model :is(.u-btn,.u-mp-chip){min-height:44px}}
+@media (pointer:coarse){.cmp-model :is(.u-btn,.u-mp-chip){min-height:44px}
+  /* On a tablet the composer's words and its Send stand further in (composer-next.css): so do these. */
+  .app:not(.phn) .cmp-model{padding-inline:20px 12px}}

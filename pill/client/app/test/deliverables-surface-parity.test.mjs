@@ -15,10 +15,11 @@ import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
 import { seedShowcase } from "../demo/deliverables-showcase.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const J = JSON.stringify;
 
@@ -137,9 +138,9 @@ describe("the wiring, read from the source", () => {
   const css = read("deliverables/deliverables.css");
 
   test("the bar's revision pill is a menu trigger with a chevron and a label, falling back to words alone", () => {
-    assert.match(surf, /<MenuTrigger class="dlv-rev dlv-rev-btn" aria-label=\{`Version history, \$\{words\(\)\}`\} title=\{words\(\)\}>/);
+    assert.match(surf, /<MenuTrigger class="dlv-rev dlv-rev-btn" data-more=\{revisionPlain\(props\.revision, props\.deliverable\) \? undefined : ""\} aria-label=\{`Version history, \$\{words\(\)\}\$\{waitingWords\(\)\}`\} title=\{words\(\)\}>/);
     assert.match(surf, /<Ic i="i-down" \/>\s*<\/MenuTrigger>/);
-    assert.match(surf, /fallback=\{<span class="dlv-rev" title=\{words\(\)\}>\{words\(\)\}<\/span>\}/);
+    assert.match(surf, /fallback=\{<span class="dlv-rev" data-more=\{revisionPlain\(props\.revision, props\.deliverable\) \? undefined : ""\} title=\{words\(\)\}>\{words\(\)\}<\/span>\}/);
     assert.match(surf, /<MenuContent class="pop upop dlv-menu dlv-rev-menu"[^>]*aria-label="Version history">/);
     assert.match(surf, /<MenuRadioGroup value=\{props\.revision\?\.id \?\? ""\} onValueChange=\{\(id: string\) => pickRevision\(id\)\}>/);
     assert.match(surf, /value="latest"[\s\S]{0,200}Back to latest/);

@@ -26,15 +26,18 @@
       "darwin_arm64": "https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz",
       "darwin_x86_64": "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz",
       "linux_x86_64": "https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz",
-      "linux_arm64": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz"
+      "linux_arm64": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz",
+      "windows_x86_64": "https://download.docker.com/win/static/stable/x86_64/docker-29.10.2.zip"
     },
     "sha256": {
       "darwin_arm64": "d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6",
       "darwin_x86_64": "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d",
       "linux_x86_64": "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9",
-      "linux_arm64": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f"
+      "linux_arm64": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f",
+      "windows_x86_64": "3438bfa948dbdc580c02d2f8679589a3ff18876192ee5ec999275b27a67b54bf"
     },
     "asset_pattern": "docker/docker",
+    "asset_patterns": { "windows_x86_64": "docker/docker.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -72,13 +75,66 @@
       { "flag": "-H" },
       { "flag": "--host" },
       { "flag": "--context" },
-      { "flag": "--config" }
+      { "flag": "--config" },
+      { "subcommand": ["container", "ls"], "flag": "--no-trunc", "tier": "read_only" },
+      { "subcommand": ["container", "list"], "flag": "--no-trunc", "tier": "read_only" },
+      { "subcommand": ["container", "ps"], "flag": "--no-trunc", "tier": "read_only" },
+      { "subcommand": ["ps"], "flag": "--no-trunc", "tier": "read_only" },
+      { "flag": "--details", "tier": "read_only" },
+      { "subcommand": ["system", "df"], "flag": "-v", "tier": "read_only" },
+      { "subcommand": ["system", "df"], "flag": "--verbose", "tier": "read_only" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "local_host_only",
     "requires_socket_gate": true,
     "proxy_allowed": false,
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["ps"],
+        ["container", "ls"],
+        ["container", "list"],
+        ["container", "ps"],
+        ["images"],
+        ["image", "ls"],
+        ["image", "list"],
+        ["logs"],
+        ["container", "logs"],
+        ["stats"],
+        ["container", "stats"],
+        ["port"],
+        ["container", "port"],
+        ["diff"],
+        ["container", "diff"],
+        ["system", "df"],
+        ["search"],
+        ["network", "ls"],
+        ["network", "list"],
+        ["volume", "ls"],
+        ["volume", "list"],
+        ["context", "ls"],
+        ["context", "list"],
+        ["context", "show"],
+        ["plugin", "ls"],
+        ["plugin", "list"],
+        ["node", "ls"],
+        ["node", "list"],
+        ["node", "ps"],
+        ["service", "ls"],
+        ["service", "list"],
+        ["service", "ps"],
+        ["service", "logs"],
+        ["stack", "ls"],
+        ["stack", "list"],
+        ["stack", "ps"],
+        ["stack", "services"],
+        ["secret", "ls"],
+        ["secret", "list"],
+        ["config", "ls"],
+        ["config", "list"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": true,
@@ -112,6 +168,7 @@
     "capability_tags": ["containers", "images", "volumes", "networks", "logs", "build"],
     "quick_examples": ["docker ps --all --format json", "docker images --format json", "docker logs --tail 200 CONTAINER", "docker inspect CONTAINER", "docker system df"],
     "safety_notes": [
+      "Read-only lists containers, images, networks and volumes and reads logs. `inspect`, `top`, `history`, `events` and `info` need Standard, as do `ps --no-trunc`, `logs --details` and `system df -v`: they can print passwords from a container's variables or command line, or start Docker's own plugins.",
       "Destructive: docker rm -f, docker rmi, docker volume rm, docker volume prune, docker network rm, docker image prune -a and docker system prune -a --volumes delete containers, images and data for good.",
       "docker stop, kill and restart interrupt running services on this node.",
       "docker run with --privileged, --pid host, --network host, -v /:/host or the Docker socket mounted gives the container control of the host.",

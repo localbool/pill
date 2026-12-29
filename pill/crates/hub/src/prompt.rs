@@ -66,6 +66,11 @@ pub(crate) trait Offers {
     fn vault_in_use(&self) -> bool {
         false
     }
+    /// Whether a vaulted login goes anywhere its owner allows it
+    /// (`vault::LOGIN_ANYWHERE`).
+    fn login_anywhere(&self) -> bool {
+        false
+    }
 }
 
 /// A set of names alone is offered whole to every caller: as a hub that
@@ -89,6 +94,8 @@ pub(crate) struct Offered {
     pub(crate) vault_password: bool,
     /// [`Offers::vault_in_use`].
     pub(crate) vault_in_use: bool,
+    /// [`Offers::login_anywhere`].
+    pub(crate) login_anywhere: bool,
 }
 
 impl Offers for Offered {
@@ -106,6 +113,9 @@ impl Offers for Offered {
     }
     fn vault_in_use(&self) -> bool {
         self.vault_in_use
+    }
+    fn login_anywhere(&self) -> bool {
+        self.login_anywhere
     }
 }
 
@@ -125,6 +135,9 @@ impl<T: Offers> Offers for Arc<T> {
     fn vault_in_use(&self) -> bool {
         self.as_ref().vault_in_use()
     }
+    fn login_anywhere(&self) -> bool {
+        self.as_ref().login_anywhere()
+    }
 }
 
 /// The names of the tools this hub offers threads, as configured
@@ -133,13 +146,13 @@ impl<T: Offers> Offers for Arc<T> {
 /// digest), not for every turn.
 pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
     static KEPT: Mutex<Option<(String, Arc<Offered>)>> = Mutex::new(None);
-    let (cards_enabled, vault_password, vault_in_use) = (tools.way().cards_enabled(), tools.vault_password(), tools.vault_in_use());
+    let (cards_enabled, vault_password, vault_in_use, login_anywhere) = (tools.way().cards_enabled(), tools.vault_password(), tools.vault_in_use(), tools.way().offers_feature(crate::vault::LOGIN_ANYWHERE));
     // Read before the lock is taken: a hub's first look makes its whole list
     // ([`Tools::lazy`]), and every hub of this process would wait for it.
     let now = tools.digest();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((digest, offered)) = kept.as_ref() {
-        if digest == now && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use {
+        if digest == now && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use && offered.login_anywhere == login_anywhere {
             return offered.clone();
         }
     }
@@ -148,7 +161,7 @@ pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
         HubFrame::Tools(order) => order.tools.into_iter().map(|tool| tool.name).collect(),
         _ => HashSet::new(),
     };
-    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password, vault_in_use });
+    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password, vault_in_use, login_anywhere });
     *kept = Some((now.to_owned(), offered.clone()));
     offered
 }
@@ -168,6 +181,8 @@ pub(crate) struct Exposed {
     vault_password: bool,
     /// Whether the vault holds anything ([`Offers::vault_in_use`]).
     vault_in_use: bool,
+    /// [`Offers::login_anywhere`].
+    login_anywhere: bool,
     /// On the one machine there is ([`Exposed::on_its_only_machine`]).
     only_machine: bool,
 }
@@ -187,19 +202,19 @@ impl Exposed {
         };
         let reachable: HashSet<String> = names.iter().filter(|name| !META_TOOLS.contains(&name.as_str()) && allowed(name, caller)).cloned().collect();
         if offered.surface_for(caller) == ToolSurface::Full || crate::tools::tier_of(caller).is_none() {
-            return Exposed { listed: reachable.clone(), reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), only_machine: false };
+            return Exposed { listed: reachable.clone(), reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), login_anywhere: offered.login_anywhere(), only_machine: false };
         }
         let mut listed: HashSet<String> = reachable.iter().filter(|name| crate::tools::listed(name, caller)).cloned().collect();
         if listed.len() < reachable.len() {
             listed.extend(META_TOOLS.iter().map(|name| (*name).to_owned()));
         }
-        Exposed { listed, reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), only_machine: false }
+        Exposed { listed, reachable, in_vm: false, vault_password: offered.vault_password(), vault_in_use: offered.vault_in_use(), login_anywhere: offered.login_anywhere(), only_machine: false }
     }
 
     /// Exposed the same, listed and reached: `names`.
     #[cfg(test)]
     pub(crate) fn of(names: HashSet<String>) -> Exposed {
-        Exposed { listed: names.clone(), reachable: names, in_vm: false, vault_password: false, vault_in_use: false, only_machine: false }
+        Exposed { listed: names.clone(), reachable: names, in_vm: false, vault_password: false, vault_in_use: false, login_anywhere: false, only_machine: false }
     }
 
     /// Whether the thread is listed a tool of this name.
@@ -462,9 +477,16 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
     // schemas, and the record holds an Isolated VM's work to a VM whatever
     // it is told.
     let places = if seat == Seat::Hive { fit_reachable(PLACES_RULE, tools) } else { String::new() };
+    // What waits on something outside, to those that hold work: a reader
+    // hands its findings over and holds none.
+    let waits = match seat {
+        Seat::Hive => fit_reachable(OUTSIDE_WAITS_RULE, tools),
+        Seat::Worker => fit_reachable(WORKER_OUTSIDE_WAITS_RULE, tools),
+        Seat::Reader | Seat::WikiReview => String::new(),
+    };
     // The vault, to those that may do work with it: how to use what it
     // holds only once it holds something, how to ask for a secret always.
-    let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(if tools.vault_in_use { VAULT_RULE } else { VAULT_ASK_RULE }, tools) };
+    let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(vault_rule_of(tools), tools) };
     let vault_store = if seat == Seat::Worker { fit_reachable(VAULT_STORE_RULE, tools) } else { String::new() };
     let vault_password = if seat == Seat::Reader || !tools.vault_password() { String::new() } else { fit_reachable(VAULT_PASSWORD_RULE, tools) };
     let rest = [
@@ -481,6 +503,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
         fit_reachable(&autonomy_rule_of(seat), tools),
         fit(PROACTIVE_SUGGESTIONS_RULE, tools),
         fit_reachable(routines, tools),
+        waits,
         node_files_rule(tools),
         vault,
         vault_store,
@@ -581,16 +604,16 @@ pub(crate) const COMPACT_HANDOFF_RULE: &str = compact_handoff!();
 /// proposed with `role_update` itself, which the record raises as an ask
 /// whose yes applies it (`setting::always_asked`). Never a prose ask the
 /// owner's yes changes nothing by.
-pub(crate) const ROLES_GROW_RULE: &str = "Roles are not personas: each pairs a frontier model, harness and effort with what it does best, and its `text` says only when to route work to it. Add a missing pairing or fix an off when-to-use (`role_create` with only `name` and `text`; `role_update`). Never set a role read-only (`reads_only`) unless the owner explicitly asks. Model, harness, effort, fallbacks, limits (no limit for Hive by default) and permissions are the owner's. Propose them with `role_update`, which asks the owner.";
+pub(crate) const ROLES_GROW_RULE: &str = "Roles are not personas: each pairs a frontier model, harness and effort with what it does best; its `text` says only when to route work to it. Add a missing pairing or fix an off when-to-use (`role_create` with only `name` and `text`; `role_update`). Never set a role read-only (`reads_only`) unless the owner explicitly asks. Model, harness, effort, fallbacks, limits (no limit for Hive by default) and permissions are the owner's. Propose them with `role_update`, which asks the owner.";
 
 /// When each of pill's parts is used, in one line: grounded in the
-/// product's model (outcomes, roles as model strengths, a living wiki with
+/// product's model (outcomes, a living wiki with
 /// its playbooks in `playbooks/`, Memory and Inbox; the agent board is
 /// said in every seat's board rule, whatever its tools).
 /// Names no tool, so `fit` keeps it under any tool list: every project
 /// seat knows where a playbook goes, whether the wiki holds one yet or not
 /// ([`PLAYBOOKS_RULE`] is said only once it does).
-pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items under outcomes; roles by model; settled choices are decision records; lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`; past context is Memory; owner decisions and actions are asks in Inbox.";
+pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items under outcomes; settled choices are decision records; lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`; past context is Memory; owner decisions and actions are asks in Inbox.";
 
 /// The Hive's Outcome discipline: every piece of project work is tracked
 /// as an item under an outcome before anyone starts it. A quick answer,
@@ -617,7 +640,7 @@ pub(crate) const RULES_PAGE_INLINED_RULE: &str = "Rules: follow the project's fi
 
 /// The playbooks, before starting: said only when the project's wiki
 /// holds a page under `playbooks/`, followed by their slugs.
-pub(crate) const PLAYBOOKS_RULE: &str = "Playbooks: read the relevant ones in `playbooks/` before you start; each names the roles a workflow passes through and their handovers.";
+pub(crate) const PLAYBOOKS_RULE: &str = "Playbooks: read the relevant ones in `playbooks/` before you start; each names a workflow's roles and handovers.";
 
 /// What a project's Hive (a Discussion) is told of its part. A question
 /// the relevance block ([`RELEVANCE_HEAD`]) flags as repeated (PB-4C's
@@ -632,7 +655,7 @@ pub(crate) const HIVE_LEDGER_RULE: &str = "Holds, commitments, asks: `project_se
 
 /// What a thread doing focused work in a role is told of its part: an
 /// owner fork it meets is a `choice` ask (AB-3A).
-pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your focused work in your role directly; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`; `choice` for forks) or board post.";
+pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your role's focused work; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`; `choice` for forks) or board post.";
 
 /// What the Hive running a wiki review the hub opened is told of its part
 /// ([`Seat::WikiReview`]), first in its brief: it maintains the wiki itself,
@@ -648,7 +671,7 @@ pub(crate) const WIKI_REVIEW_SEAT_RULE: &str = "Your part: this project's Hive, 
 pub(crate) const READER_SEAT_RULE: &str = "Your part: your role only reads. Never change files or run anything that changes them; report findings and hand changes to a role that writes. Bring the Hive's work to it as an ask (`ask_raise`) or a board post.";
 
 /// What every thread of a project is told of the hive it is part of.
-pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: shared memory, wiki and board. Auto-registered; call `thread_register` when your focus shifts or to name the paths you touch. `threads_index` shows the others' work. Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`) rather than guess or redo its work; a question for your project's Hive is an ask (`ask_raise`), never a peer question.";
+pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: memory, wiki, board. Registered; call `thread_register` when your focus shifts or to name the paths you touch. `threads_index` shows the others' work. `thread_send` queues; `thread_steer` enters a live turn. Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`), never guess or redo; a question for your project's Hive is an ask (`ask_raise`), never a peer question.";
 
 /// What a project's Hive is told of the workspace's other projects, the
 /// ones its opening lists (`other_projects_text`): internal work, never an
@@ -658,11 +681,11 @@ pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: shared memory, wiki and boar
 /// refuses a sealed compartment either way), and its own project's
 /// description is kept to what it is for, not live status. Its first and
 /// last sentences name no tool, so no tool list leaves them out.
-pub(crate) const HIVE_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work through the owner's assistant. If work materially affects another, proactively inform its Hive (`threads_index`, `thread_send`, `thread_ask_peer`, `discussion_create`; no dupes). Keep `project_set_description` to purpose. Each project's own rules still decide what may cross.";
+pub(crate) const HIVE_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work via the owner's assistant. If work materially affects another, proactively inform its Hive (`threads_index`, `thread_send`, `thread_ask_peer`, `discussion_create`; no dupes). Keep `project_set_description` to purpose. Each project's rules still decide what may cross.";
 
 /// What a project's worker is told of them: the same, from its seat,
 /// without the project's description (its Hive's to keep).
-pub(crate) const WORKER_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate. If your work materially affects another listed project, proactively inform its Hive: check its threads (`threads_index` with `project`), then reply, ask (`thread_send`, `thread_ask_peer`) or open a discussion (`discussion_create`); skip duplicates and trivial echoes. Each project's own rules still decide what may cross.";
+pub(crate) const WORKER_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate. If your work materially affects another listed project, proactively inform its Hive: check its threads (`threads_index` with `project`), then reply, ask (`thread_send`, `thread_ask_peer`) or open a discussion (`discussion_create`); skip duplicates and echoes. Each project's rules still decide what may cross.";
 
 /// What a thread that only reads is told of them: it flags what it found
 /// to its own Hive, which informs the other project.
@@ -704,7 +727,7 @@ pub(crate) const WIKI_RULE: &str = "Wiki: the project's living knowledge, indexe
 pub(crate) const SPECS_RULE: &str = "Specs: as an area's substantive work starts, give its canonical spec its own subwiki (`wiki_write`): architecture, APIs, brand and design guides, other disciplines' policies and ledgers. Add visuals (`wiki_asset_upload`). As disciplines join, regroup root pages into subwikis (`wiki_move`).";
 
 /// What a project's threads that write are told of its agent board.
-pub(crate) const BOARD_RULE: &str = "Board: agents coordinate there; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on (`board_task_move`); `board_watch` wakes you, `board_schedule` sets a follow-up.";
+pub(crate) const BOARD_RULE: &str = "Board: agents coordinate; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on; `board_watch` wakes you, `board_schedule` sets a follow-up.";
 
 /// What a project's thread that only reads is told of its agent board: it
 /// reads and posts what it finds, and takes no task that needs a change.
@@ -717,6 +740,32 @@ pub(crate) const HIVE_ROUTINES_RULE: &str = "Routines: check (`record_rows`, `co
 /// What a project's other threads are told of routines: the Hive's to
 /// propose.
 pub(crate) const WORKER_ROUTINES_RULE: &str = "Routines are the Hive's to propose: suggest one there (`ask_raise` or a board post).";
+
+/// What every seat that answers for asks and items is told of work an
+/// answer, a discussion or a blocker leaves waiting on something outside
+/// Pill: it is never left with nothing to bring it back (the check-in names
+/// what was, `pill_record::UNSCHEDULED_OUTSIDE_LABEL`). This is the Hive's,
+/// which proposes the watcher itself, as the routines rule just above it says
+/// how; a worker's is [`WORKER_OUTSIDE_WAITS_RULE`], and Home's and the
+/// owner's assistant's [`HOME_OUTSIDE_WAITS_RULE`]. Its first sentence names
+/// no tool, so a thread that may not call what the second names is still told
+/// it (`fit_reachable`); what date to give is said by each tool (`item_park`'s
+/// `until`, `wake_set`'s `due_at`). Never a reader's or a contact's, who hold
+/// no such work, nor a wiki review's.
+pub(crate) const OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Propose a watcher if checkable, else recheck by date (`item_park`, `wake_set`) until it clears.";
+
+/// [`OUTSIDE_WAITS_RULE`] for a project's other threads, whose routines are
+/// the Hive's to propose ([`WORKER_ROUTINES_RULE`]). It names no `item_park`,
+/// which a worker may not call (`tools::WORKER_TOOLS`): it wakes itself or its
+/// item.
+pub(crate) const WORKER_OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Ask the Hive for a watcher if checkable, else recheck by date (`wake_set`) until it clears.";
+
+/// [`OUTSIDE_WAITS_RULE`] for a thread outside every project (Home, the
+/// owner's assistant). It names a wake of its own alone: an item in no
+/// project has no Hive to tell and no check-in to name it, so a date on one
+/// nobody has claimed (`item_park`, or `wake_set` on the item) comes and
+/// tells no one (`hub::item_woken`).
+pub(crate) const HOME_OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Propose a watcher if checkable, else wake yourself by date (`wake_set`) until it clears.";
 
 /// Where a project's threads that write keep a repeatable multi-role
 /// workflow: a wiki page in `playbooks/`, naming each step's role and so
@@ -1277,7 +1326,7 @@ pub(crate) fn sandbox_git_text(no_push: bool, tools: &Exposed) -> Option<String>
 /// preferences on a bare "hi" (itm_01MAJJ3MBWSEHFH47ZNJZHJK7V). Held to
 /// what it may reach (`fit_reachable`), so the helper sentence stays under
 /// the tiered surface too, where `threads_index` is run through `tool_run`.
-pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or a one-off request. Ask (`ask_raise`) only when truly unclear. Never write a standing approval unless directly told to. Helpers: start (`thread_create` with `parent: {thread, as: \"helper\"}`), steer (`thread_send`), list (`threads_index`); omit `model` unless the owner named one.";
+pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or one-off request. Ask (`ask_raise`) only if unclear. Never write a standing approval unless directly told. Helpers: start (`thread_create`, `parent: {thread, as: \"helper\"}`), queue (`thread_send`), steer (`thread_steer`), list (`threads_index`); omit `model` unless the owner named one.";
 
 /// What a thread of the owner's outside every project (Home, his assistant)
 /// is told Pill is and what a person can do in it, so "What is Pill?" is
@@ -1290,12 +1339,12 @@ pub(crate) const PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (p
 
 /// [`PILL_IDENTITY_RULE`]'s place in a project's thread, in one sentence
 /// (B2-C): its brief already says what the project's threads share.
-pub(crate) const PROJECT_PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, with no telemetry; asked what it is, answer from this and your brief, not a web search.";
+pub(crate) const PROJECT_PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, no telemetry; asked what it is, answer from this, not a web search.";
 
 /// What a thread outside every project that works for the owner is told
 /// of routines: it proposes the workspace's own (`scope: workspace`); a
 /// project's, its Hive's, go unsaid since PB-4A.
-pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check what runs (`record_rows` with `collection: routines`). Propose one (`routine_propose` with `scope: workspace`).";
+pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check (`record_rows`, `collection: routines`). Propose (`routine_propose`, `scope: workspace`).";
 
 /// What a thread outside every project that works for the owner is told
 /// of offering a project, in plain words, when the work outgrows a chat. A
@@ -1303,7 +1352,7 @@ pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check what runs (`r
 /// makes the project: Home calls it and raises no ask of its own first, which
 /// would ask them twice (itm_01MAKJ45MT3J5XSQA13XBRD1DP). An open request to
 /// build something is never that yes.
-pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, then name its `setup_thread` id; open no other discussion.";
+pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion.";
 
 /// What every thread of the owner's is told, whatever its harness: what
 /// the app draws, how a file it makes or names reaches the person, and how
@@ -1441,7 +1490,7 @@ pub(crate) const OWNER_CROSS_PROJECT_RULE: &str = "Cross-project context: before
 /// outward action a reply may follow, recorded with the ids that reply
 /// may carry, so whoever reads the record next (the owner's assistant, a
 /// routine, Memory) ties the reply to its work at once.
-pub(crate) const OUTWARD_ACTION_RULE: &str = "Outward actions: log external charges, bookings, emails or tickets with correlation IDs via `outward_record`.";
+pub(crate) const OUTWARD_ACTION_RULE: &str = "Log external charges, bookings, emails, tickets with correlation IDs (`outward_record`).";
 
 /// What a workspace routine's run (or a helper or handoff under one) is
 /// told in place of the owner's assistant's rule and any channel rule: it
@@ -1508,6 +1557,19 @@ pub(crate) fn node_files_read_rule() -> String {
 /// chat. Each sentence names its tools, so `fit_reachable` leaves out one
 /// a thread cannot call.
 pub(crate) const VAULT_RULE: &str = "Vault: `secrets_list` shows cards and typed secrets by metadata alone. Pay by card only on its grant or an approved spend ask naming it, then `secret_card_fill`; TOTP codes via `secret_totp_code`. Ask for a secret with `secret_intake_link`, never in chat.";
+
+/// [`VAULT_RULE`] where the hub fills a login on any page and types one by
+/// computer use (`vault::LOGIN_ANYWHERE`): how that is asked for besides.
+pub(crate) const VAULT_ANYWHERE_RULE: &str = "Vault: `secrets_list` shows cards and typed secrets by metadata alone. Pay by card only on its grant or an approved spend ask naming it, then `secret_card_fill`; logins, into a page, app or prompt, via `secret_login_fill`; TOTP codes via `secret_totp_code`. Ask for a secret with `secret_intake_link`, never in chat.";
+
+/// What a thread that may use the vault is told of it.
+fn vault_rule_of(tools: &Exposed) -> &'static str {
+    match (tools.vault_in_use, tools.login_anywhere) {
+        (false, _) => VAULT_ASK_RULE,
+        (true, false) => VAULT_RULE,
+        (true, true) => VAULT_ANYWHERE_RULE,
+    }
+}
 
 /// Beside [`VAULT_RULE`], told to workers alone, which do the work that
 /// makes credentials, and only where they hold `secret_store` (AVW-1). The
@@ -2607,6 +2669,29 @@ fn owner_asks_text(channel: &str) -> String {
 /// Hive's, told 33 more within the room it had, and a contact's stay. What
 /// comes back once it applies is held over it ([`applies_room`]).
 /// [`CARDS_RULE`] is 201 (-48), so [`cards_room`] falls with it.
+///
+/// Peer queue visibility (itm_01MAA62WJAZYTZZ1E2JRMYNNTA, waves/active
+/// #37614): [`HIVE_MIND_RULE`] tells `thread_send`, which waits for a
+/// thread's next turn, from `thread_steer`, which enters a running one, in a
+/// sentence said only where both are reached, most of it paid for in its own
+/// words; [`HOME_AUTONOMY_RULE`] no longer calls `thread_send` steering, in
+/// the same four sentences. No ceiling moves.
+///
+/// Upstream waits (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y): the Hive is told
+/// [`OUTSIDE_WAITS_RULE`] (131 characters and its line), a workhorse
+/// [`WORKER_OUTSIDE_WAITS_RULE`] (127), Home and the owner's assistant
+/// [`HOME_OUTSIDE_WAITS_RULE`] (124); a reader and a contact none. Paid for in
+/// words that said something twice or nothing: [`PLAYBOOKS_RULE`] 135 -> 112,
+/// [`OUTWARD_ACTION_RULE`] 109 -> 88, [`WHERE_THINGS_GO_RULE`] 248 -> 232
+/// ("roles by model", as [`ROLES_GROW_RULE`] says, 491 -> 487),
+/// [`PROJECT_PILL_IDENTITY_RULE`] 185 -> 165, [`WORKER_SEAT_RULE`] 217 -> 202,
+/// [`BOARD_RULE`] 326 -> 320, [`HIVE_CROSS_PROJECT_RULE`] 376 -> 368,
+/// [`WORKER_CROSS_PROJECT_RULE`] 398 -> 386; and, for threads outside
+/// projects, [`HOME_ROUTINES_RULE`] 133 -> 111, [`HOME_PROJECTS_RULE`] 379 ->
+/// 374 and [`HOME_AUTONOMY_RULE`] 558 -> 511, which still tells queueing a
+/// message from steering a turn. Measured at its worst surface, its playbooks
+/// rule counted: Hive 9847, workhorse 7267, Home 4819, the owner's assistant
+/// 8276. No ceiling moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
 
@@ -2618,7 +2703,7 @@ pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 727
 /// Rules page once that is too long to be told whole.
 #[cfg(test)]
 pub(crate) fn applies_room(kind: &str) -> usize {
-    let vault = VAULT_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
+    let vault = VAULT_ANYWHERE_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
     let others = |rule: &str| rule.chars().count() + 1;
     // How an integration is chosen, once there is one it may use.
     let choosing = INTEGRATIONS_RULE.chars().count() - INTEGRATIONS_NONE_RULE.chars().count();
@@ -2722,6 +2807,9 @@ pub(crate) mod tests {
         ("READER_BOARD_RULE", READER_BOARD_RULE),
         ("HIVE_ROUTINES_RULE", HIVE_ROUTINES_RULE),
         ("WORKER_ROUTINES_RULE", WORKER_ROUTINES_RULE),
+        ("OUTSIDE_WAITS_RULE", OUTSIDE_WAITS_RULE),
+        ("WORKER_OUTSIDE_WAITS_RULE", WORKER_OUTSIDE_WAITS_RULE),
+        ("HOME_OUTSIDE_WAITS_RULE", HOME_OUTSIDE_WAITS_RULE),
         ("PROJECT_AUTONOMY_RULE", PROJECT_AUTONOMY_RULE),
         ("PROACTIVE_SUGGESTIONS_RULE", PROACTIVE_SUGGESTIONS_RULE),
         ("PILL_IDENTITY_RULE", PILL_IDENTITY_RULE),
@@ -2745,6 +2833,7 @@ pub(crate) mod tests {
         ("ASK_CONTEXT_RULE", ASK_CONTEXT_RULE),
         ("TOOL_SURFACE_RULE", TOOL_SURFACE_RULE),
         ("VAULT_RULE", VAULT_RULE),
+        ("VAULT_ANYWHERE_RULE", VAULT_ANYWHERE_RULE),
         ("VAULT_STORE_RULE", VAULT_STORE_RULE),
         ("VAULT_ASK_RULE", VAULT_ASK_RULE),
         ("VAULT_PASSWORD_RULE", VAULT_PASSWORD_RULE),
@@ -2780,7 +2869,7 @@ pub(crate) mod tests {
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Work), (Seat::Reader, AssistantCaller::Work)] {
                 let told = |vault_password: bool| {
-                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password, vault_in_use: true };
+                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password, vault_in_use: true, login_anywhere: false };
                     project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller))
                 };
                 let (off, on) = (told(false), told(true));
@@ -2796,26 +2885,63 @@ pub(crate) mod tests {
         assert!(!OWNER_ASSISTANT_RULE.contains("password"));
     }
 
+    /// An upstream or external wait is never left unscheduled
+    /// (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y): the Hive proposes the watcher, a
+    /// worker asks it for one and wakes itself, a reader is told neither. A
+    /// thread that may not call what the second sentence names is told the
+    /// first alone, never the tool.
+    #[test]
+    fn outside_waits_are_told_by_seat_and_only_with_tools_it_reaches() {
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+            for (seat, caller, told) in [
+                (Seat::Hive, AssistantCaller::Hive, Some(OUTSIDE_WAITS_RULE)),
+                (Seat::Worker, AssistantCaller::Worker { drafts_outward: false }, Some(WORKER_OUTSIDE_WAITS_RULE)),
+                (Seat::Reader, AssistantCaller::Worker { drafts_outward: false }, None),
+                (Seat::WikiReview, AssistantCaller::Hive, None),
+            ] {
+                let brief = project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller));
+                for rule in [OUTSIDE_WAITS_RULE, WORKER_OUTSIDE_WAITS_RULE, HOME_OUTSIDE_WAITS_RULE] {
+                    assert_eq!(brief.lines().filter(|line| *line == rule).count(), usize::from(told == Some(rule)), "{surface:?} {seat:?}: {brief}");
+                }
+                assert_eq!(brief.contains("external wait"), told.is_some(), "{surface:?} {seat:?}: {brief}");
+            }
+        }
+        let first = "Leave no external wait unscheduled.";
+        for (rule, named) in [(OUTSIDE_WAITS_RULE, &["item_park", "wake_set"][..]), (WORKER_OUTSIDE_WAITS_RULE, &["wake_set"][..]), (HOME_OUTSIDE_WAITS_RULE, &["wake_set"][..])] {
+            assert_eq!(tools_named(rule).collect::<Vec<_>>(), named, "{rule}");
+            for missing in named {
+                let mut tools = every_tool();
+                tools.remove(missing);
+                assert_eq!(fit_reachable(rule, &tools), first, "without {missing}");
+            }
+        }
+    }
+
     /// B2-B: while the vault holds nothing, a seat that may use it is told
     /// only how to ask for a secret, never in chat; once it holds something,
     /// the whole rule, that sentence last in it. A reader is told neither,
     /// and nothing else moves.
     #[test]
     fn how_a_card_is_paid_by_is_told_only_once_the_vault_holds_something() {
-        assert!(VAULT_RULE.ends_with(&format!(". {VAULT_ASK_RULE}")), "{VAULT_RULE}");
+        for rule in [VAULT_RULE, VAULT_ANYWHERE_RULE] {
+            assert!(rule.ends_with(&format!(". {VAULT_ASK_RULE}")), "{rule}");
+        }
+        assert!(!VAULT_RULE.contains("secret_login_fill"), "said only where it goes anywhere");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Work), (Seat::Reader, AssistantCaller::Work)] {
-                let told = |vault_in_use: bool| {
-                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use };
+                let told = |vault_in_use: bool, login_anywhere: bool| {
+                    let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use, login_anywhere };
                     project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller))
                 };
-                let (empty, holds) = (told(false), told(true));
+                let (empty, holds) = (told(false, false), told(true, false));
+                assert_eq!((told(false, true), told(true, true)), (empty.clone(), holds.replace(VAULT_RULE, VAULT_ANYWHERE_RULE)), "{surface:?} {seat:?}");
                 if seat == Seat::Reader {
                     assert!(empty == holds && !empty.contains("secret_intake_link"), "{surface:?}: {empty}");
                     continue;
                 }
                 assert_eq!(empty.lines().filter(|line| *line == VAULT_ASK_RULE).count(), 1, "{surface:?} {seat:?}: {empty}");
-                for word in ["Vault:", "`secrets_list`", "`secret_card_fill`", "`secret_totp_code`"] {
+                for word in ["Vault:", "`secrets_list`", "`secret_card_fill`", "`secret_login_fill`", "`secret_totp_code`"] {
                     assert!(!empty.contains(word), "{surface:?} {seat:?} is told {word}: {empty}");
                 }
                 assert_eq!(empty.replace(VAULT_ASK_RULE, VAULT_RULE), holds, "{surface:?} {seat:?}: nothing else moves");
@@ -2864,7 +2990,7 @@ pub(crate) mod tests {
         }
         // Under the tiered surface it is told as listed its own core: the
         // Hive's other core tools are run through `tool_run`, never lost.
-        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let tiered = Exposed::held(&offered, &AssistantCaller::Hive).held_to_wiki_review();
         for name in crate::tools::WIKI_REVIEW_CORE {
             assert!(tiered.offers(name), "{name} is listed");
@@ -2898,9 +3024,9 @@ pub(crate) mod tests {
         }
         let none = Exposed::of(Default::default());
         let bare = fit_reachable(HIVE_CROSS_PROJECT_RULE, &none);
-        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work through the owner's assistant. Each project's own rules still decide what may cross.");
+        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work via the owner's assistant. Each project's rules still decide what may cross.");
         let bare = fit_reachable(WORKER_CROSS_PROJECT_RULE, &none);
-        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate. Each project's own rules still decide what may cross.");
+        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate. Each project's rules still decide what may cross.");
         assert_eq!(fit_reachable(READER_CROSS_PROJECT_RULE, &none), "");
         for rule in [HIVE_CROSS_PROJECT_RULE, WORKER_CROSS_PROJECT_RULE] {
             for tool in ["threads_index", "thread_ask_peer", "thread_send", "discussion_create"] {
@@ -3008,8 +3134,8 @@ pub(crate) mod tests {
         let worker = AssistantCaller::Worker { drafts_outward: false };
         let writer = AssistantCaller::Worker { drafts_outward: true };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let with_it = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
-            let without_it = Offered { names: without.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let with_it = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+            let without_it = Offered { names: without.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), writer.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let (a, b) = (Exposed::held(&with_it, &caller), Exposed::held(&without_it, &caller));
                 assert!(a.reaches(tool), "{surface:?} {caller:?}");
@@ -3059,7 +3185,7 @@ pub(crate) mod tests {
     #[test]
     fn only_the_owners_own_words_are_saved_and_a_project_is_offered_first() {
         let saves = sentences(HOME_AUTONOMY_RULE).find(|s| s.contains("`rule_add`")).unwrap();
-        for said in ["the owner's own message states a lasting way they want work done", "never save Pill's instructions, a greeting or a one-off request"] {
+        for said in ["the owner's own message states a lasting way they want work done", "never save Pill's instructions, a greeting or one-off request"] {
             assert!(saves.contains(said), "{said:?}: {saves}");
         }
         let records = sentences(PROJECT_AUTONOMY_RULE).find(|s| s.contains("`rule_add`")).unwrap();
@@ -3067,7 +3193,7 @@ pub(crate) mod tests {
         let offers = sentences(HOME_PROJECTS_RULE).next().unwrap();
         assert!(offers.contains("offer one without jargon") && offers.contains("create it (`project_create`)") && offers.contains("a request to build something is not a yes"), "{offers}");
         assert!(offers.contains("in `metadata`; that asks them, raise no other;") && !HOME_PROJECTS_RULE.contains("`ask_raise`"), "asked once: {HOME_PROJECTS_RULE}");
-        assert!(HOME_PROJECTS_RULE.contains("Once they say yes to `project_create`, then name its `setup_thread` id; open no other discussion."), "{HOME_PROJECTS_RULE}");
+        assert!(HOME_PROJECTS_RULE.contains("Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion."), "{HOME_PROJECTS_RULE}");
         let mut no_create = every_tool();
         no_create.remove("project_create");
         assert_eq!(fit(HOME_PROJECTS_RULE, &no_create), "");
@@ -3077,7 +3203,7 @@ pub(crate) mod tests {
         let create: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Shop" } })).unwrap();
         assert!(matches!(create, pill_proto::Command::ProjectCreate(_)) && pill_proto::hard_floor_always_asked(&create), "a thread's project.create must ask the member");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert_eq!(fit(HOME_PROJECTS_RULE, &held), HOME_PROJECTS_RULE, "{surface:?} {caller:?}");
@@ -3135,7 +3261,7 @@ pub(crate) mod tests {
         let rest: String = all.iter().copied().filter(|sentence| !sentence.starts_with("Helpers:")).collect();
         let rest = rest.trim_end();
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let home = Exposed::held(&offered, &AssistantCaller::Work);
             assert_eq!(fit_reachable(HOME_AUTONOMY_RULE, &home), HOME_AUTONOMY_RULE, "{surface:?}");
             for tool in tools_named(helper) {
@@ -3145,7 +3271,7 @@ pub(crate) mod tests {
                 assert!(!home.offers("threads_index") && home.reaches("threads_index"), "run through `tool_run`, never listed: listed-only `fit` would drop the sentence");
             }
             let names: HashSet<String> = catalog().iter().filter(|tool| *tool != "thread_create").cloned().collect();
-            let without = Exposed::held(&Offered { names, surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false }, &AssistantCaller::Work);
+            let without = Exposed::held(&Offered { names, surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false }, &AssistantCaller::Work);
             let fitted = fit_reachable(HOME_AUTONOMY_RULE, &without);
             assert_eq!(fitted, rest, "{surface:?}: only the helper sentence goes");
             assert_eq!(sentences(&fitted).count(), 3, "{surface:?}: {fitted}");
@@ -3209,7 +3335,7 @@ pub(crate) mod tests {
         // Every seat that writes is told it whole, under the full surface
         // and the tiered; a reader the reads alone, never the writes.
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false })] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(project_brief_text(&[], &[], seat, &held).contains(NODE_FILES_RULE), "{surface:?} {seat:?}");
@@ -3230,7 +3356,7 @@ pub(crate) mod tests {
             assert!(ONLY_MACHINE_FILES_RULE.contains(said) && VM_FILES_RULE.contains(said), "{said}");
         }
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let worker = AssistantCaller::Worker { drafts_outward: false };
             for (seat, held) in [
                 (Seat::Hive, Exposed::held(&offered, &AssistantCaller::Hive)),
@@ -3258,7 +3384,7 @@ pub(crate) mod tests {
     fn a_vm_threads_brief_names_no_tool_that_reaches_a_machine() {
         assert!(VM_FILES_RULE.chars().count() < NODE_FILES_RULE.chars().count());
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false }), (Seat::Reader, AssistantCaller::Worker { drafts_outward: false })] {
                 let held = Exposed::held(&offered, &caller).held_to_vm();
                 assert!(held.reaches("files_read_from_node") && held.reaches("files_list_on_node"));
@@ -3310,7 +3436,7 @@ pub(crate) mod tests {
         assert_eq!(sandbox_git_text(false, &every).as_deref(), Some(both.as_str()));
         assert_eq!(sandbox_git_text(true, &every).as_deref(), Some(SANDBOX_GIT_FETCH_RULE), "a thread never to push is never told to");
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }] {
                 let held = Exposed::held(&offered, &caller);
                 assert_eq!(sandbox_git_text(false, &held).as_deref(), Some(both.as_str()), "{surface:?} {caller:?}");
@@ -3507,7 +3633,7 @@ pub(crate) mod tests {
         assert!(HOME_PROJECTS_RULE.contains("work that will last or take many steps") && HOME_PROJECTS_RULE.contains("goals"), "{HOME_PROJECTS_RULE}");
         // What Home learned goes with the new project, and the member is
         // handed to its setup discussion.
-        assert!(HOME_PROJECTS_RULE.contains("(no secrets) in `metadata`") && HOME_PROJECTS_RULE.contains("then name its `setup_thread` id") && HOME_PROJECTS_RULE.contains("open no other discussion"), "{HOME_PROJECTS_RULE}");
+        assert!(HOME_PROJECTS_RULE.contains("(no secrets) in `metadata`") && HOME_PROJECTS_RULE.contains("name its `setup_thread` id") && HOME_PROJECTS_RULE.contains("open no other discussion"), "{HOME_PROJECTS_RULE}");
         assert_eq!(sentences(HOME_PROJECTS_RULE).count(), 2, "{HOME_PROJECTS_RULE}");
         // The removed examples and vendors, whole: never a short word a
         // general one holds (`prevent`, `drafts`).
@@ -3524,7 +3650,7 @@ pub(crate) mod tests {
         assert!(ROLES_GROW_RULE.contains(frontier), "{ROLES_GROW_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(ROLES_GROW_RULE, &held).contains(frontier), "{surface:?} {seat:?}");
@@ -3560,7 +3686,7 @@ pub(crate) mod tests {
         assert!(!PROACTIVE_SUGGESTIONS_RULE.contains("`integration_request_access`"), "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(pointer) && fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(listed), "{surface:?} {caller:?}");
@@ -3604,7 +3730,7 @@ pub(crate) mod tests {
         assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &Exposed::held(&offered, &caller)).contains("MCP servers as Integrations says"), "{surface:?} {caller:?}");
             }
@@ -3612,7 +3738,7 @@ pub(crate) mod tests {
         // A worker seat is never told the `channels_catalog` sentence nor
         // the reply rule's delivery and withdrawal: 681 + 743 before S6,
         // 1451 with PB-4A's safety words.
-        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Full), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let held = Exposed::held(&offered, &worker);
         let (told, reply) = (fit(PROACTIVE_SUGGESTIONS_RULE, &held), fit_reachable(REPLY_FORMATS_RULE, &held));
         assert!(!told.contains("`channels_catalog`") && both(&told, &reply) <= 1451, "{} characters: {told} {reply}", both(&told, &reply));
@@ -3641,7 +3767,7 @@ pub(crate) mod tests {
         assert_eq!(sentences(PROACTIVE_SUGGESTIONS_RULE).count(), 4, "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains("nor destroy data, even told not to ask"), "{surface:?} {caller:?}");
@@ -3696,7 +3822,7 @@ pub(crate) mod tests {
         // tiered Hive keeps the delegation sentence; one that cannot reach
         // `outcome_create` drops it alone.
         let delegate = "Told to make all the decisions, decide, say what you chose, and propose;";
-        let tiered = Exposed::held(&Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false }, &AssistantCaller::Hive);
+        let tiered = Exposed::held(&Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false }, &AssistantCaller::Hive);
         assert!(tiered.reaches("outcome_create"), "the premise");
         assert!(fit_reachable(DISCUSSION_OUTCOME_RULE, &tiered).contains(delegate), "{DISCUSSION_OUTCOME_RULE}");
         let mut unreached = every_tool();
@@ -3768,7 +3894,7 @@ pub(crate) mod tests {
         assert_eq!(fit(HIVE_SEAT_RULE, &Exposed::default()), HIVE_SEAT_RULE);
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let brief = project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller));
                 for words in [filed, defer, record] {
@@ -3797,7 +3923,7 @@ pub(crate) mod tests {
         assert_eq!(sentences(PROACTIVE_SUGGESTIONS_RULE).count(), 4, "{PROACTIVE_SUGGESTIONS_RULE}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, worker.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(fit(PROACTIVE_SUGGESTIONS_RULE, &held).contains(view), "{surface:?} {caller:?}");
@@ -3814,7 +3940,7 @@ pub(crate) mod tests {
     fn a_contract_rule_is_held_to_what_a_thread_may_reach() {
         use crate::config::{ToolSurface, ToolSurfaces};
         let worker = AssistantCaller::Worker { drafts_outward: false };
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let held = Exposed::held(&tiered, &worker);
         assert!(held.offers("tool_run") && held.offers("item_claim") && !held.offers("wiki_write") && held.reaches("wiki_write"));
         // A worker reaches `thread_create` (its helpers) through `tool_run`;
@@ -3878,7 +4004,7 @@ pub(crate) mod tests {
         }
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for caller in [AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
                 assert_eq!(fit_reachable(REPLY_FORMATS_RULE, &Exposed::held(&offered, &caller)), REPLY_FORMATS_RULE, "{surface:?} {caller:?}");
             }
@@ -3939,7 +4065,7 @@ pub(crate) mod tests {
         let settle = "Settle what is yours to decide (`ask_answer`, `ask_answer_many`, `ask_withdraw`, `ask_edit`, `ask_take_back`, `ask_split`, `notice_dismiss`), and raise the rest with them on Telegram with `channel_send`.";
         let does = ChannelDoes { choices: true, ..ChannelDoes::default() };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             let mine = Exposed::held(&offered, &AssistantCaller::Owner);
             if surface == ToolSurface::Tiered {
                 assert!(!mine.offers("ask_answer_many") && mine.reaches("ask_answer_many") && mine.reaches("notice_dismiss"), "reached through `tool_run`");
@@ -4007,7 +4133,7 @@ pub(crate) mod tests {
         assert!(tools_named(asks).eq(["ask_raise"]), "names `ask_raise` alone, so `fit` keeps it exactly where an ask can be raised: {asks}");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 assert!(project_brief_text(&[], &[], seat, &held).contains(asks), "{surface:?} {seat:?}");
@@ -4068,7 +4194,7 @@ pub(crate) mod tests {
             "(3) recover stuck work",
             "(4) fill free role capacity (`at_once`)",
             "(5) failed routines: fix and re-enable, turn off, or ask",
-            "(6) close outcomes once verified done, else file what's missing",
+            "(6) close outcomes verified done, else file what's missing",
             "(7) prune stale or duplicate items",
             "(8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck",
         ];
@@ -4076,18 +4202,17 @@ pub(crate) mod tests {
         assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "in order: {at:?}");
         for words in [
             "as this project's manager, move work; don't audit it.",
-            "Read further only to settle a specific decision.",
             "raising an ask for every owner decision or action, never parked on them",
             "within the rules, else hand it to its role",
             "whatever the rules' cadences make due",
             "nudge or reclaim stalled and warm claims",
-            "unblock items whose blocker cleared",
+            "unblock items whose blocker cleared, give waits nothing wakes a recheck date (`item_park`, `wake_set`) or watcher (`routine_propose`), stop",
             "stop or redirect off-course threads",
             "by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds",
             "route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed)",
-            "Never do deep work here (specs, audits, code review): dispatch it.",
-            "Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one.",
-            "End by recording what you did, held (why, until what) and asked.",
+            "Never do deep work here (specs, audits, reviews): dispatch it.",
+            "Idle capacity beside ready work needs a named reason and recheck condition, never just caution.",
+            "End by recording what you did, held (why, until what), asked.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
         }
@@ -4112,8 +4237,8 @@ pub(crate) mod tests {
         // captured (step 2); a Horizon check sweeps for obligations nothing
         // tracks (step 9, after step 8, before the closing sentences).
         for words in [
-            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running);",
-            "(9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking.",
+            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for running work);",
+            "(9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked upstream waits, overdue or unprepared obligations, filing or asking.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
         }
@@ -4139,7 +4264,11 @@ pub(crate) mod tests {
         // names as 12 hours old left, withdrawn or changed; 2865 with a
         // withdrawn one's thread told only if it waits on it; no longer with
         // a settled discussion's `last_reply` trusted, paid for in the words
-        // around it: check-ins on finished projects read Git logs and reports).
+        // around it: check-ins on finished projects read Git logs and reports;
+        // still 2865 with a wait nothing wakes given a recheck date or a
+        // watcher, and upstream waits swept for, paid for in the words
+        // around them: to read further only for a decision is the digest's
+        // own head's to say, `DIGEST_HEAD`).
         assert!(!pill_record::CHECK_IN_LINE.contains('\n') && pill_record::CHECK_IN_LINE.chars().count() <= 2865, "{}", pill_record::CHECK_IN_LINE.chars().count());
         // Owner asks in plain words, with options, tradeoffs and a
         // recommendation; members' messages read only where a settled
@@ -4151,10 +4280,10 @@ pub(crate) mod tests {
         for words in [
             "never parked on them, in plain words with options, tradeoffs and a recommendation; (2)",
             "read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3)",
-            "leave healthy claims within their timer, never nudging one twice;",
-            "when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4)",
+            "leave healthy claims within their timer, never nudging twice;",
+            "when coordination stalls or splits, settle one moving keeper (`outcome_hand_over`); (4)",
             "start nothing new in a full lane; (5)",
-            "unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6)",
+            "unhealthy connections: repair, disable, or ask for a sign-in; (6)",
             "record every missing workflow step or process gap via `rule_add` now, even while asking; (9)",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
@@ -4478,7 +4607,7 @@ pub(crate) mod tests {
         let shown = said.lines().filter(|line| line.starts_with("- n")).count();
         assert!(shown > 0 && said.ends_with(&format!("\n- and {} more: call `integration_catalog`", INTEGRATIONS_SHOWN - shown)), "{said}");
         // Under the tiered surface, where a tier's core does not list it.
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let worker = Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false });
         assert!(!worker.offers(crate::integrations::CATALOG_TOOL) && cli_integrations_text(&rows, &worker, INTEGRATIONS_CHARS).unwrap().ends_with("call `integration_catalog`"));
         let mut without = every_tool();
@@ -4546,7 +4675,7 @@ pub(crate) mod tests {
         // keeps it too.
         let mut no_jobs = every_tool();
         no_jobs.remove("job_start");
-        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         for held in [no_jobs, Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false }), Exposed::held(&tiered, &AssistantCaller::Hive), Exposed::held(&tiered, &AssistantCaller::Work)] {
             assert!(fit_reachable(INTEGRATIONS_RULE, &held).contains("Run `integration_catalog`'s CLIs with `integration_exec`"));
         }
@@ -4665,7 +4794,7 @@ pub(crate) mod tests {
         assert!(PROJECT_AUTONOMY_RULE.contains(WRITE_PLAYBOOKS) && !PROJECT_AUTONOMY_RULE.contains("e.g. ") && !PROJECT_AUTONOMY_RULE.contains("i.e. "));
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
             for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, worker.clone()), (Seat::Reader, worker.clone())] {
                 let held = Exposed::held(&offered, &caller);
                 for playbooks in [vec![], vec!["playbooks/release".to_owned()]] {
@@ -4742,7 +4871,7 @@ pub(crate) mod tests {
     /// words: no vendor, person or project of anyone's.
     #[test]
     fn project_threads_record_outward_actions_and_the_owners_assistant_checks_them() {
-        assert_eq!(OUTWARD_ACTION_RULE.chars().count(), 109);
+        assert_eq!(OUTWARD_ACTION_RULE.chars().count(), 88);
         for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false })] {
             let tools = Exposed::held(catalog(), &caller);
             let brief = project_brief_text(&[], &[], seat, &tools);

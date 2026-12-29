@@ -16,8 +16,10 @@ async function projectMenu(app, count) {
   await app.until(`document.querySelector('.pjn')?.textContent === 'Cobalt'`, 15_000);
   await app.run(`document.querySelector('.pj [data-slot=menu-trigger], .pj .ib').click()`);
   // Eight items (Decisions and Group discussions by outcome left, 18 Dec 2026; Views left, 19 Dec 2026; Deliverables
-  // came, 22 Dec 2026; Overview, 25 Dec 2026), seven on a phone, whose list has Overview: each a row.
-  await app.until(`document.querySelectorAll('[role=menu] .mi').length === ${count}`, 10_000);
+  // came, 22 Dec 2026; Overview, 25 Dec 2026), seven on a phone, whose list has Overview: each a row. Terminal is one more
+  // where the hub offers it (28 Dec 2026).
+  const terminal = await app.run(`(__pill.the().status.features ?? []).includes('feat:terminal')`);
+  await app.until(`document.querySelectorAll('[role=menu] .mi').length === ${count + (terminal ? 1 : 0)}`, 10_000);
   return app.run(`(() => {
     const menu = document.querySelector('[role=menu]').getBoundingClientRect();
     return {

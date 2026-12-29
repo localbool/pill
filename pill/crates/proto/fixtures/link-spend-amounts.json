@@ -1,0 +1,10 @@
+[
+  { "currency": "ISK", "wire": 490000, "minor": 4900, "said": "4900" },
+  { "currency": "UGX", "wire": 490000, "minor": 4900, "said": "4900" },
+  { "currency": "MGA", "wire": 5000, "minor": 500000, "said": "5000.00" },
+  { "currency": "JPY", "wire": 5000, "minor": 5000, "said": "5000" },
+  { "currency": "KWD", "wire": 1250, "minor": 1250, "said": "1.250" },
+  { "currency": "IQD", "wire": 1000, "minor": 1000, "said": "1.000" },
+  { "currency": "HUF", "wire": 490000, "minor": 490000, "said": "4900.00" },
+  { "currency": "USD", "wire": 2505, "minor": 2505, "said": "25.05" }
+]

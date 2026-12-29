@@ -10,14 +10,15 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const LAB = resolve(HERE, "fixtures/web-deploy-release-lab");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
-const fixture = (name) => JSON.parse(readFileSync(resolve(LAB, `${name}.json`), "utf8"));
+const fixture = (name) => JSON.parse(asEnglish(readFileSync(resolve(LAB, `${name}.json`), "utf8"), { tr: "" }));
 
 const R = await load("deliverables/release/releaseTypes");
 const P = await load("thread/deliverablePlacement");
@@ -190,11 +191,11 @@ describe("the card's words", () => {
   test("no mid-dot, status dot or orange anywhere in the release files or the lab's snapshots", () => {
     const dir = resolve(SRC, "deliverables/release");
     for (const f of readdirSync(dir)) {
-      const t = readFileSync(resolve(dir, f), "utf8");
+      const t = asEnglish(readFileSync(resolve(dir, f), "utf8"), { tr: "" });
       assert.ok(!t.includes("\u00b7"), `${f}: a mid-dot`);
       assert.ok(!/orange|#(?:ff8c00|ffa500|ff7a00|f97316|fb923c|ea580c|f38020|faae40)\b/i.test(t), `${f}: orange`);
     }
-    for (const f of readdirSync(LAB).filter((f) => f.endsWith(".json"))) assert.ok(!readFileSync(resolve(LAB, f), "utf8").includes("\u00b7"), f);
+    for (const f of readdirSync(LAB).filter((f) => f.endsWith(".json"))) assert.ok(!asEnglish(readFileSync(resolve(LAB, f), "utf8"), { tr: "" }).includes("\u00b7"), f);
   });
 
   test("the card's sheet: pill controls, tone steps, no box outline, ring or shadow at rest, a light QR plate", () => {
@@ -224,7 +225,7 @@ describe("the wiring", () => {
   test("the card head says Web deploy for the five hosts, App build for AppDrop; the old word stays exported", () => {
     const card = code("thread/DeliverableCard.tsx");
     assert.match(card, /export const RELEASE_CARD_WORD = "App build";/);
-    assert.match(card, /export function releaseCardWord\(d: \{ source\?: \{ kind\?: string; provider\?: string \} \| null \}\): string \{\s*return isWebDeploySource\(d\.source\) \? WEB_DEPLOY_CARD_WORD : RELEASE_CARD_WORD;/);
+    assert.match(card, /export function releaseCardWord\(d: \{ source\?: \{ kind\?: string; provider\?: string \} \| null \}\): string \{\s*return isWebDeploySource\(d\.source\) \? "Web deploy" : "App build";/);
     assert.match(card, /fallback=\{<span class="dlc-name">\{releaseCardWord\(props\.deliverable\)\}<\/span>\}/);
     assert.equal(R.WEB_DEPLOY_CARD_WORD, "Web deploy");
     for (const provider of ["vercel", "cloudflare", "netlify", "railway", "flyctl"]) assert.ok(R.isWebDeploySource({ kind: "provider", provider }), provider);
@@ -304,12 +305,12 @@ describe("the wiring", () => {
 
   test("each of the hub's refusals is still written as the card reads it, and a provider's words never pass for one", () => {
     const HUB = resolve(HERE, "../../../crates/hub/src/integrations");
-    const rust = `${readFileSync(resolve(HUB, "web_deploy.rs"), "utf8")}\n${readFileSync(`${HUB}.rs`, "utf8")}`;
+    const rust = `${readFileSync(resolve(HUB, "web_deploy.rs"), "utf8")}\n${asEnglish(readFileSync(`${HUB}.rs`, "utf8"), { tr: "" })}`;
     assert.ok(A.HUB_FAULTS.length > 10);
     for (const { hub, word } of A.HUB_FAULTS) {
       assert.ok(rust.includes(`"${hub}`), `the hub no longer says: ${hub}`);
       const said = hub.replace(/\{[^}]*\}/g, "studio-mac");
-      const want = word.replace("{provider}", "Vercel");
+      const want = word("Vercel");
       // As it comes: on its own, as `Rejected::Failed` is sent, and as a rollback not run.
       for (const reason of [said, `the store failed: ${said}`, `the store failed: the rollback did not go through: ${said}`]) assert.equal(A.faultOf(reason, "Vercel", "Rollback failed").word, want, reason);
       // The same words, said by the provider.

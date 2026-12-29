@@ -11,9 +11,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { SYNC_FRAMES, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 /** Code alone: no comment says what the screen says. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -238,8 +239,9 @@ test("Surface D's words: Inbox never Needs you, no mid-dot, no raw password fiel
     if (f.endsWith(".tsx")) assert.ok(!/\bNode\b/.test(code(f)), `${f}: Machine, never Node`);
   }
   const card = code("settings/integrations/AccessRequestCard.tsx");
-  // Back returns to where the request was opened from (its thread's card), else to Inbox, and says which.
-  assert.ok(card.includes("backToList()") && card.includes("goBack(listPlace())") && card.includes("backLabelFor(backTo(), liveNames)"), "the page goes back where it came from, else Inbox, named");
+  // Its trail says where the request stands: the thread it was opened from, else Inbox.
+  assert.ok(card.includes('<ScreenTrail shape="stacked" onGo={goUp} />') && card.includes("return backToList();"), "its trail, and the Inbox its own way back to the list");
+  assert.ok(!card.includes("backLabelFor"), "no Back of its own");
   // Inbox and the ask's page carry the requests.
   const needs = source("asks/NeedsYou.tsx");
   assert.ok(needs.includes("<AccessRequestGroup") && needs.includes("requests().length"), "listed and counted in Inbox");

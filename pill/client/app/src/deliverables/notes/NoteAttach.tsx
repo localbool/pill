@@ -13,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { refIcon } from "../../attach/format";
 import { filesOf, pastedFiles } from "../../attach/pastedFiles";
+import { viewRefOffered } from "../../attach/viewRef";
 import { captureGhostFilePaste, settledFiles } from "../../attach/webkitImagePaste";
 import { sizeWords } from "../../asks/fileWords";
 import { openKind } from "../../asks/noteWords";
@@ -29,25 +30,34 @@ import {
   uploadsOf,
   type NoteRef,
 } from "./noteAttach";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** Words a kind of reference reads as when it has no title yet. */
 const KIND_WORDS: Record<string, string> = {
-  thread: "A thread",
-  discussion: "A discussion",
-  project: "A project",
-  outcome: "An outcome",
-  item: "A task",
-  task: "A task",
-  ask: "An ask",
-  page: "A deliverable",
-  routine: "A routine",
-  wiki: "A wiki doc",
-  board_post: "A board post",
-  notice: "A notice",
+  get thread() { return t("deliverables.attach.aThread"); },
+  get discussion() { return t("deliverables.attach.aDiscussion"); },
+  get project() { return t("deliverables.attach.aProject"); },
+  get outcome() { return t("deliverables.attach.anOutcome"); },
+  get item() { return t("deliverables.attach.aTask"); },
+  get task() { return t("deliverables.attach.aTask"); },
+  get ask() { return t("deliverables.attach.anAsk"); },
+  get page() { return t("deliverables.attach.aDeliverable"); },
+  get routine() { return t("deliverables.who.routine"); },
+  get wiki() { return t("deliverables.attach.aWikiDoc"); },
+  get board_post() { return t("deliverables.attach.aPost"); },
+  get notice() { return t("deliverables.attach.aNotice"); },
+  get view() { return t("deliverables.attach.aView"); },
 };
 
 /** A reference's title: its own, the app's, else its kind's words. */
-export const refTitle = (r: { kind: string; id: string; title?: string }) => r.title || noteAttachHost()?.title(r.id) || KIND_WORDS[r.kind] || "A reference";
+export const refTitle = (r: { kind: string; id: string; title?: string }) => r.title || noteAttachHost()?.title(r.id) || KIND_WORDS[r.kind] || t("deliverables.attach.aReference");
+
+/** Its icon: the app's own drawing of it where the app hands one, else its kind's. */
+function RefMark(props: { kind: string; id: string }): JSX.Element {
+  const Mark = noteAttachHost()?.Mark;
+  return Mark ? <Mark kind={props.kind} id={props.id} class="ic dlv-att-k" /> : <Ic i={refIcon(props.kind)} class="ic dlv-att-k" />;
+}
 
 
 /**
@@ -144,7 +154,7 @@ export function useNoteZone(o: { slot: () => string; on: () => boolean; thread?:
 /** Attach on a field: the paperclip. It opens the Attach window (`NotePicker`, drawn outside the field's form). */
 export function NoteClip(props: { disabled?: boolean; onOpen: () => void }): JSX.Element {
   return (
-    <button type="button" class="dlv-att-clip" aria-label="Attach files or references" title="Attach" aria-haspopup="dialog" disabled={props.disabled} onClick={() => props.onOpen()}>
+    <button type="button" class="dlv-att-clip" aria-label={t("deliverables.attach.attachFilesOrReferences")} title={t("deliverables.attach.attach")} aria-haspopup="dialog" disabled={props.disabled} onClick={() => props.onOpen()}>
       <Ic i="i-clip" class="ic" />
     </button>
   );
@@ -207,21 +217,22 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
           </p>
         </Show>
         <Show when={any()}>
-          <ul class="dlv-att-l" aria-label="Attached">
+          <ul class="dlv-att-l" aria-label={t("deliverables.attach.attached")}>
             <For each={held().files} keyed={(f) => f.id}>
               {(f) => (
                 <li class="dlv-att-f" data-state="done" data-file={f().id}>
                   <span class="dlv-att-o" title={f().name}>
                     <FileMark id={f().id} thumb={f().thumbUrl} mime={f().media_type} size={f().size} />
                     <span class="dlv-att-n">
-                      <span class="dlv-att-nm">{f().name || "File"}</span>
+                      <span class="dlv-att-nm">{f().name || t("deliverables.file")}</span>
                       <span class="dlv-att-s">{sizeWords(f().size)}</span>
                     </span>
                   </span>
                   <button
                     type="button"
                     class="dlv-att-x"
-                    aria-label={`Remove ${f().name || "file"}`}
+                    data-tip={t("deliverables.remove")}
+                    aria-label={t("deliverables.attach.removeNamed", { name: f().name || t("deliverables.attach.fileWord") })}
                     disabled={props.disabled}
                     onClick={() => {
                       removeNoteFile(props.slot, f().id);
@@ -247,16 +258,16 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
                           fallback={
                             <>
                               <span class="dlv-att-s">
-                                {sizeWords(u().loaded)} of {sizeWords(u().size)}
+                                {t("deliverables.attach.sizeOf", { done: sizeWords(u().loaded), all: sizeWords(u().size) })}
                               </span>
                               <span
                                 class="dlv-att-p"
                                 role="progressbar"
-                                aria-label={`Uploading ${u().name}`}
+                                aria-label={t("deliverables.attach.uploadingName", { name: u().name })}
                                 aria-valuemin="0"
                                 aria-valuemax={String(u().size)}
                                 aria-valuenow={String(u().loaded)}
-                                aria-valuetext={`${sizeWords(u().loaded)} of ${sizeWords(u().size)}`}
+                                aria-valuetext={t("deliverables.attach.sizeOf", { done: sizeWords(u().loaded), all: sizeWords(u().size) })}
                                 style={{ "--dlv-att-p": String(share()) }}
                               >
                                 <span />
@@ -271,14 +282,15 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
                       </span>
                     </span>
                     <Show when={u().state === "failed"}>
-                      <button type="button" class="dlv-att-r" aria-label={`Try again: ${u().name}`} onClick={() => retryNoteUpload(u().key)}>
-                        Try again
+                      <button type="button" class="dlv-att-r" aria-label={t("deliverables.attach.tryAgainName", { name: u().name })} onClick={() => retryNoteUpload(u().key)}>
+                        {t("deliverables.tryAgain")}
                       </button>
                     </Show>
                     <button
                       type="button"
                       class="dlv-att-x"
-                      aria-label={u().state === "failed" ? `Remove ${u().name}` : `Stop uploading ${u().name}`}
+                      data-tip={u().state === "failed" ? t("deliverables.remove") : t("deliverables.attach.stopUpload")}
+                      aria-label={u().state === "failed" ? t("deliverables.attach.removeNamed", { name: u().name }) : t("deliverables.attach.stopUploadingName", { name: u().name })}
                       onClick={() => {
                         cancelNoteUpload(u().key);
                         back();
@@ -294,13 +306,14 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
               {(r) => (
                 <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
                   <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
-                    <Ic i={refIcon(r().kind)} class="ic dlv-att-k" />
+                    <RefMark kind={r().kind} id={r().id} />
                     <span class="dlv-att-nm">{refTitle(r())}</span>
                   </button>
                   <button
                     type="button"
                     class="dlv-att-x"
-                    aria-label={`Remove ${refTitle(r())}`}
+                    data-tip={t("deliverables.remove")}
+                    aria-label={t("deliverables.attach.removeNamed", { name: refTitle(r()) })}
                     disabled={props.disabled}
                     onClick={() => {
                       removeNoteRef(props.slot, r());
@@ -351,7 +364,7 @@ export function NoteSaved(props: { files?: readonly string[]; stored?: readonly 
     try {
       await h.download(f.id, f.name || label);
     } catch {
-      if (!gone) setWhy(`Couldn't download ${f.name || label}. Try again.`);
+      if (!gone) setWhy(t("deliverables.attach.notDownloaded", { name: f.name || label }));
     } finally {
       if (!gone) setBusy(null);
     }
@@ -359,13 +372,13 @@ export function NoteSaved(props: { files?: readonly string[]; stored?: readonly 
   return (
     <Show when={files().length || refs().length}>
       <div class="dlv-att dlv-att-saved">
-        <ul class="dlv-att-l" aria-label="Attached">
+        <ul class="dlv-att-l" aria-label={t("deliverables.attach.attached")}>
           <For each={files()} keyed={(f) => f.id}>
             {(f, i) => {
-              const label = () => f().name || `File ${i() + 1}`;
+              const label = () => f().name || t("deliverables.attach.fileN", { n: String(i() + 1) });
               return (
                 <li class="dlv-att-f" data-state="sent" data-file={f().id}>
-                  <button type="button" class="dlv-att-o" title={label()} aria-label={`Download ${label()}`} aria-busy={busy() === f().id ? "true" : undefined} onClick={() => void download(f(), label())}>
+                  <button type="button" class="dlv-att-o" title={label()} aria-label={t("deliverables.attach.downloadName", { name: label() })} aria-busy={busy() === f().id ? "true" : undefined} onClick={() => void download(f(), label())}>
                     <FileMark id={f().id} mime={f().mime} size={f().size} />
                     <span class="dlv-att-n">
                       <span class="dlv-att-nm">{label()}</span>
@@ -380,12 +393,15 @@ export function NoteSaved(props: { files?: readonly string[]; stored?: readonly 
           </For>
           <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
             {(r) => (
-              <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
-                <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
-                  <Ic i={refIcon(r().kind)} class="ic dlv-att-k" />
-                  <span class="dlv-att-nm">{refTitle(r())}</span>
-                </button>
-              </li>
+              // A View on a hub that offers no reference to one: its name, as words.
+              <Show when={r().kind !== "view" || viewRefOffered()} fallback={<li class="dlv-att-said">{refTitle(r())}</li>}>
+                <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
+                  <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
+                    <RefMark kind={r().kind} id={r().id} />
+                    <span class="dlv-att-nm">{refTitle(r())}</span>
+                  </button>
+                </li>
+              </Show>
             )}
           </For>
         </ul>

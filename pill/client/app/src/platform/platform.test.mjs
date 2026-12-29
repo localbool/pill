@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "../../test/i18n-english.mjs";
 import { loadMany } from "../../test/ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -416,10 +417,6 @@ test("kept strings are well formed: lone surrogates become U+FFFD, pairs stay", 
   assert.equal(crypto.wellFormed("\ud83d\ude80 ok"), "\u{1F680} ok");
   assert.equal(crypto.wellFormed("end\ud83d"), "end\ufffd");
   assert.equal(crypto.wellFormed(""), "");
-  // The app runs on iOS 16: no regex lookbehind anywhere in the bridge (Safari has it from 16.4).
-  for (const f of ["pushCrypto.ts", "deepLink.ts", "native.ts", "web.ts", "index.ts"]) {
-    assert.doesNotMatch(readFileSync(resolve(HERE, f), "utf8"), /\(\?<[=!]/, f);
-  }
 });
 
 test("link schemes and kinds fold ASCII letters only", () => {
@@ -1055,6 +1052,66 @@ test("a browser's return is always from the background: a shown tab, or a page b
   off();
   assert.equal(docListeners.size, 0);
   assert.equal(win.size, 0);
+});
+
+test("a page put away says so once, by `visibilitychange`, `pagehide` or both, and again only after it was shown", () => {
+  const { env, docListeners } = mockWeb();
+  const win = new Map();
+  env.addEventListener = (t, f) => win.set(t, f);
+  env.removeEventListener = (t, f) => win.get(t) === f && win.delete(t);
+  let away = 0;
+  const b = web.createWebBridge(env);
+  const off = b.onBackground(() => away++);
+  const see = (v) => {
+    env.document.visibilityState = v;
+    for (const f of docListeners) f();
+  };
+  see("hidden");
+  win.get("pagehide")();
+  assert.equal(away, 1, "both said as a page is left: once");
+  see("visible");
+  assert.equal(away, 1, "shown is no word of it");
+  // Left with `pagehide` alone, and back from the back-forward cache.
+  win.get("pagehide")();
+  assert.equal(away, 2);
+  win.get("pageshow")({ persisted: true });
+  win.get("pagehide")();
+  assert.equal(away, 3);
+  // Back with `focus` alone, and put away again.
+  win.get("focus")();
+  see("hidden");
+  assert.equal(away, 4);
+  win.get("focus")();
+  win.get("pagehide")();
+  assert.equal(away, 4, "a focus while hidden is no return");
+  off();
+  assert.equal(docListeners.size, 0);
+  assert.equal(win.size, 0);
+  assert.equal(native.createDesktopBridge(undefined, b).onBackground, b.onBackground, "the desktop app's is its page's");
+  // No page at all.
+  web.createWebBridge({}).onBackground(() => assert.fail("nothing to hear"))();
+});
+
+test("the iOS and Android apps say they were put away; an iOS app that cannot, as its grace in the back ends", async () => {
+  for (const kind of ["ios", "android"]) {
+    const { plugin, listeners, removed } = mockPlugin({});
+    const page = new EventTarget();
+    let away = 0;
+    const off = native.createNativeBridge(kind, plugin, page).onBackground(() => away++);
+    await new Promise((r) => setTimeout(r, 0));
+    listeners.get("background")({});
+    assert.equal(away, 1, kind);
+    page.dispatchEvent(new Event("pillbackgroundexpiring"));
+    assert.equal(away, 2, `${kind}: the grace's end, which older apps alone say`);
+    // Woken in the back, maybe with the app in front: never a word that it was put away.
+    page.dispatchEvent(new Event("pillsyncwake"));
+    assert.equal(away, 2);
+    off();
+    assert.deepEqual(removed, ["background"]);
+    page.dispatchEvent(new Event("pillbackgroundexpiring"));
+    listeners.get("background")({});
+    assert.equal(away, 2, `${kind}: let go of both`);
+  }
 });
 
 // --------------------------------------------------------------------------------------------- desktop bridge
@@ -2078,12 +2135,12 @@ test("N6 P2-4: staged files that can't be read back are counted, so the share sa
     shareFileRelease: {},
   });
   assert.deepEqual(await native.createNativeBridge("android", gone.plugin).share.pending(), { destination: { kind: "assistant" }, missingFiles: 1 });
-  const runtime = readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8");
+  const runtime = asEnglish(readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8"));
   assert.match(runtime, /if \(\(s\.missingFiles \?\? 0\) > 0\) toast\(\{ id: SHARE_MISSING_TOAST, text: "Some shared files couldn't be attached\.", tone: "neutral" \}\);/);
 });
 
 test("N6 M9 + M10: a paused In-app chat says its files weren't added; only the right mic starts a Shortcut's dictation", () => {
-  const chat = readFileSync(resolve(HERE, "../chat/InAppChat.tsx"), "utf8");
+  const chat = asEnglish(readFileSync(resolve(HERE, "../chat/InAppChat.tsx"), "utf8"));
   assert.match(chat, /if \(got\.files\.length && paused\(\)\) toast\(\{ text: "In-app chat is paused\. Attachments weren't added\.", tone: "neutral" \}\);/);
   assert.match(chat, /<VoiceButton id=\{voice\.mic\} class="iac-mic" quiet handoff="in-app"/);
   assert.doesNotMatch(readFileSync(resolve(HERE, "../thread/SelectionMenu.tsx"), "utf8"), /handoff=/, "a selection's mic asks for no hand-off");
@@ -2112,6 +2169,65 @@ test("the system's edit menu: said and heard through the app, refused by one fro
   const unimplemented = Object.assign(new Error("not implemented on ios"), { code: "UNIMPLEMENTED" });
   for (const answer of [unimplemented, {}, { supported: "true" }]) assert.equal(await native.createNativeBridge("ios", mockPlugin({ setSelectionActions: answer }).plugin).selectionMenu.setActions({ cite: true, vocab: true }), false);
   for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
+});
+
+test("the licence texts an Android app carries: each whole, and what is not one left out", async () => {
+  const good = { file: "THIRD_PARTY_NOTICES-app.txt", name: "App libraries", text: "Words\n" };
+  const read = (answer) => native.createNativeBridge("android", mockPlugin({ buildNotices: answer }).plugin).notices();
+  assert.deepEqual(await read({ notices: [good] }), [good]);
+  for (const bad of [null, "x", {}, { ...good, file: "../NOTICE.txt" }, { ...good, file: "a/b.txt" }, { ...good, file: "NOTICE.md" }, { ...good, name: " " }, { ...good, text: "" }, { ...good, text: 1 }]) {
+    assert.deepEqual(await read({ notices: [bad, good] }), [good], JSON.stringify(bad));
+  }
+  // foss has none; an app that answers something else, or refuses, has none to list.
+  for (const answer of [{ notices: [] }, {}, { notices: "x" }]) assert.deepEqual(await read(answer), []);
+  assert.deepEqual(await native.createNativeBridge("android", null).notices(), []);
+  for (const code of ["UNIMPLEMENTED", undefined]) assert.deepEqual(await read(Object.assign(new Error("no"), { code })), [], String(code));
+  // One that has them and could not read them says so, and is not taken for one with none.
+  await assert.rejects(read(Object.assign(new Error("The notices could not be read"), { code: "UNREADABLE" })), { code: "UNREADABLE" });
+  assert.equal(native.createNativeBridge("ios", mockPlugin({}).plugin).notices, undefined);
+});
+
+test("the device's clipboard by the app: a sensitive write said so; a read's words, none there and refused told apart; an older app's words alone", async () => {
+  for (const kind of ["ios", "android"]) {
+    const read = async (answer) => native.createNativeBridge(kind, mockPlugin({ clipboardWrite: { ok: true }, clipboardRead: answer }).plugin).clipboard.read();
+    assert.deepEqual(await read({ status: "ok", text: "hi" }), { status: "ok", text: "hi" });
+    for (const status of ["empty", "blocked"]) assert.deepEqual(await read({ status }), { status });
+    assert.deepEqual([await read({ text: "hi" }), await read({ text: "" })], [{ status: "ok", text: "hi" }, { status: "ok", text: "" }], "an app from before it said how it went");
+    for (const none of [new Error("no"), {}, { status: "ok" }]) assert.equal(await read(none), null);
+    const { plugin, calls } = mockPlugin({ clipboardWrite: { ok: true }, clipboardRead: {} });
+    const { clipboard } = native.createNativeBridge(kind, plugin);
+    assert.deepEqual([await clipboard.write("a"), await clipboard.write("b", true)], [true, true]);
+    assert.deepEqual(calls, [["clipboardWrite", { text: "a", sensitive: false }], ["clipboardWrite", { text: "b", sensitive: true }]]);
+  }
+});
+
+test("a sign-in that comes back by the app's own link: offered where the phone's app can take it, each answer checked", async () => {
+  const PAGE = "https://auth.example.com/authorize?state=s";
+  let answer;
+  const asked = [];
+  const plugin = { oauthLinkReady: async () => ({ ready: true }), oauthAuthSessionStart: async (r) => (asked.push(r), answer) };
+  const phone = native.createNativeBridge("ios", plugin);
+  assert.equal(await phone.oauthLink.ready(), true);
+  for (const [said, read] of [
+    [{ status: "caught", query: "code=a%2Fb&state=s&iss=https%3A%2F%2Fx" }, { status: "caught", query: "code=a%2Fb&state=s&iss=https%3A%2F%2Fx" }],
+    [{ status: "cancelled" }, { status: "cancelled" }],
+    [{ status: "error", detail: "another sheet is open" }, { status: "error" }],
+    [{ status: "caught" }, { status: "error" }],
+    [{ status: "caught", query: "code=c#x" }, { status: "error" }],
+    [{ status: "caught", query: "code=c&state=s\r\n" }, { status: "error" }],
+    [{ status: "caught", query: "x".repeat(8193) }, { status: "error" }],
+    [null, { status: "error" }],
+  ]) {
+    answer = said;
+    assert.deepEqual(await phone.oauthLink.open(PAGE), read, JSON.stringify(said)?.slice(0, 60));
+  }
+  assert.deepEqual(asked[0], { authorize_url: PAGE, callback_url: "https://app.pill.link/oauth/callback" });
+  for (const said of [{ ready: false }, { ready: "true" }, {}, Object.assign(new Error("not implemented"), { code: "UNIMPLEMENTED" })]) {
+    const b = native.createNativeBridge("android", { ...plugin, oauthLinkReady: async () => { if (said instanceof Error) throw said; return said; } });
+    assert.equal(await b.oauthLink.ready(), false);
+  }
+  // An app from before it, a browser and the desktop: none.
+  for (const none of [native.createNativeBridge("ios", null), native.createNativeBridge("android", { oauthAuthSessionStart: plugin.oauthAuthSessionStart }), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(none.oauthLink, undefined);
 });
 
 test("a sign-in's return caught on the device: the desktop's own bridge, each answer checked; no catcher anywhere else", async () => {

@@ -2,8 +2,8 @@
 // frame: it asks for what it draws, and the worker sends it, and sends it
 // again whenever it changes.
 
-import type { OauthCaptureSaid, TerminalEventFrame, TerminalGet } from "./frames.js";
-import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
+import type { OauthCaptureSaid, TerminalEventFrame, TerminalGet, VerificationRequiredFrame } from "./frames.js";
+import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { LineState } from "./line.js";
 import type { ListSpec } from "./lists.js";
 import type { ThreadSearchKind } from "./uiPrefs.js";
@@ -184,6 +184,11 @@ export interface ItemsPageQuery {
   project?: string;
   homeOnly?: boolean;
   outcome?: string;
+  /**
+   * Those in no outcome alone; never with `outcome`. Asked only of a hub that said `items_page_no_outcome`
+   * (`Status.itemsPageNoOutcome`): on another the read fails here, as that hub would answer the whole project's.
+   */
+  noOutcome?: boolean;
   after?: string;
   limit?: number;
 }
@@ -238,6 +243,8 @@ export type ToWorker =
   | { op: "get"; req: number; ask: { what: "page"; page: string; version?: number } | { what: "settings" } | { what: "picture"; at: string } | { what: "changes"; thread: string; scope?: "turn" | "branch" | "working" } | { what: "since_seen"; project: string } | { what: "channel_sent"; thread: string } | { what: "providers" } | { what: "read"; name: string; args?: Json } | { what: "integration_session_frames"; session_id: string; limit?: number; refresh_live_url?: boolean } | BoardAsk | UsageAsk | DictationAsk | HarnessSignInAsk | HarnessUpdatesAsk | PageAuthAsk | TerminalAsk }
   /** The board on screen (`board.sub`) and its scope, resuming after `after` and what changed after `rev` (the screen's read); or none. */
   | { op: "board"; project: string | null; scope?: string; after?: number; rev?: number }
+  /** The deliverables a list on screen is of (`project` null: the whole workspace's), or, with `watch` false, none any more. */
+  | { op: "deliverables"; watch: boolean; project: string | null }
   | { op: "view"; project: string | null }
   | { op: "shown"; visible: boolean }
   /** The app is in front again after something lay over it a moment (Notification Center): the line is asked, never dropped unasked. */
@@ -252,6 +259,12 @@ export type ToWorker =
   | { op: "probe_routes"; req?: number }
   /** The person trusts the key the paired hub says now (`Status.hubKeyChanged`): it is pinned, and the line dials again. */
   | { op: "trust_hub_key" }
+  /** Whether the line is taken as on a slow link (`Status.lowBandwidth`): kept for the session. */
+  | { op: "low_bandwidth"; mode: LowBandwidth }
+  /** Whether live pictures of screens are held back while the line is on a slow link (`Status.liveScreensDeferred`): kept for the session. */
+  | { op: "defer_live_screens"; defer: boolean }
+  /** Whether a thread's live pictures come all the same: kept until this client has the thread on screen no more. */
+  | { op: "live_screen"; thread: string; allow: boolean }
   /** Whether this device is in use now (`notifications_v1`): kept, and said again on every welcome. */
   | { op: "focus"; focused: boolean; surface?: string }
   /** This device takes pushes (`notifications_v1`): kept for the session, and said again on every welcome. */
@@ -344,8 +357,24 @@ export interface SyncProgress {
   viaRelay: boolean;
 }
 
+/** Whether the line is taken as on a slow link: as measured (`auto`), or as the person says. */
+export type LowBandwidth = "auto" | "on" | "off";
+
 export interface Status {
   line: LineState;
+  /** The round trip to the hub on the line open now, smoothed, in milliseconds; null while none is open, or before one was measured on it. */
+  rttMs: number | null;
+  /**
+   * The line is taken as on a slow link: as `lowBandwidth` says, else (`auto`) when it goes through a relay and its round
+   * trips are slow. It holds through a moment's better or worse, so a screen may draw from it.
+   */
+  slowLink: boolean;
+  lowBandwidth: LowBandwidth;
+  /**
+   * The hub holds back the live pictures of screens on this line, but those of the threads asked for
+   * (`Pill.allowLiveScreen`): the page asked for that, the line is taken as slow, and the hub can.
+   */
+  liveScreensDeferred?: true;
   /** How far the line and the catch-up are: for a screen that shows it. */
   sync?: SyncProgress;
   why?: string;
@@ -356,7 +385,10 @@ export interface Status {
    * grown too large is left on the device but for its first screen, until it is read or the hub sends it afresh: a list
    * of any other kind is then empty for want of reading. False again should the line go before the hub has sent all of
    * it, until the device's rows are read in (soon after, unless a line is back first): a line cut short never leaves the
-   * tasks, jobs and notices the device held out, nor takes them off it.
+   * tasks, jobs and notices the device held out, nor takes them off it. But for a copy kept from before its jobs were
+   * bounded and grown too large to read: what the device held of those is let go, there too, by the time the hub begins
+   * to send them. A line cut then leaves their lists with only what came, and this true all the same (`caughtUp` is
+   * not), until a later line has sent them all.
    */
   whole: boolean;
   /** The hub said this device's token is no paired device's (revoked, or never paired), and why. Everything it held is forgotten and it dials no more. */
@@ -368,6 +400,13 @@ export interface Status {
   caughtUp: boolean;
   /** What a first screen draws is whole: caught up, or the catch-up's `first` part came (core, the asks, the threads of the project on screen), and everything the device held is read. */
   first: boolean;
+  /**
+   * The copy holds every row of the hub's `core` collection (the workspace, the accounts, the harnesses, the models, the
+   * projects, the roles and the rest of `KINDS.core`), read from the device or sent by the hub, and every value of them was
+   * sent before it: a list of a core kind is all there is, with no network too. It may be true while the tasks or the
+   * threads are still on their way, and is false from the moment the hub begins to send `core` again until all of it came.
+   */
+  core: boolean;
   /** The copy, or a collection of it, was emptied after it had caught up and is being sent again: lists may be short of what they were until `caughtUp`. */
   resent?: true;
   /** This tab writes the device's database; another tab may, and this one takes over when it goes. */
@@ -393,6 +432,11 @@ export interface Status {
    * `threads_page_scopes`. False until welcomed with it.
    */
   threadsPageScopes?: boolean;
+  /**
+   * The hub narrows a page of items to those in no outcome (`ItemsPageQuery` `noOutcome`): its welcome said
+   * `items_page_no_outcome`. False until welcomed with it.
+   */
+  itemsPageNoOutcome?: boolean;
   /**
    * The line is through a relay that agreed fragments past 16 KiB (`PLK2`): a new pill.link, which holds 4 MiB a
    * stream, so more may be in flight on it (`pace.ts` `RELAY_IN_FLIGHT_WIDE`, the app's reads ahead).
@@ -448,13 +492,23 @@ export type ToPage =
   | { op: "status"; status: Status }
   /** The copy caught up again after the line moved to another way, `Status.caughtUp` true all along: told as any catch-up's end. */
   | { op: "caught_up" }
+  /**
+   * How many open items each project has in no outcome (one left out: none), as the hub counts them, with what this
+   * device's waiting commands change of it. Null: the hub does not say, and a screen counts what the device holds. Said
+   * when any changes, after the values it goes with.
+   */
+  | { op: "other_item_counts"; counts: Record<string, number> | null }
   | { op: "reply"; req: number; value?: unknown; failed?: string }
   /** A watched board changed: which of its channels, at which revision. */
   | { op: "board"; project: string; rev: number; channels: string[]; schedules?: boolean; tasks?: boolean }
+  /** Watched deliverables or pages changed in one place, at which revision; with none named and no `pages`, anything watched may have. */
+  | { op: "deliverables"; project: string | null; rev: number; deliverables: string[]; pages?: boolean }
   /** What the record wrote since a usage view was read: applied by `usage.ts`. */
   | { op: "usage_tick"; tick: Omit<UsageTickFrame, "t"> }
   /** A live computer-use frame of a thread this client has open (`CuaPipFrameEvent`): handed on, never kept. */
   | { op: "cua_pip"; frame: Omit<CuaPipFrame, "t"> }
+  /** A thread's live screens as they stand now, whole (`Pill.liveScreen`): whether its pictures are asked for, and what is held back. */
+  | { op: "live_screen"; thread: string; allowed: boolean; held: LiveScreenHeld[] }
   /** One event of a terminal this line watches (`terminal_event`): handed on, never kept. */
   | { op: "terminal_event"; frame: Omit<TerminalEventFrame, "t"> }
   /** A live frame of a metered integration session of a thread this client has open (`IntegrationPipFrameEvent`): handed on, never kept. */
@@ -471,6 +525,10 @@ export type ToPage =
   | { op: "board_gap"; project: string; rev: number; from: number; to: number }
   /** A sign-in address from the hub (`sign_in_link`): passed on as it came, kept nowhere. */
   | { op: "sign_in_link"; account: string; link: string; code?: string }
+  /** An account an open thread's person must verify (`verification_required`): passed on as it came, kept nowhere. */
+  | { op: "verification_required"; frame: Omit<VerificationRequiredFrame, "t"> }
+  /** An open thread's verification is over (`verification_cleared`). */
+  | { op: "verification_cleared"; thread: string }
   /** How a sign-in's catchers stand (`oauth_capture`): passed on as it came, kept nowhere. */
   | { op: "oauth_capture"; said: OauthCaptureSaid }
   /** One key of a View's store changed (`sidebar_page_store_changed`): passed on as it came, kept nowhere. */

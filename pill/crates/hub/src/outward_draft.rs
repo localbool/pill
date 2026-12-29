@@ -36,8 +36,10 @@ pub struct ApprovedOutwardDraft {
 }
 
 /// The approved draft of `ask`'s `part`: refused unless it is an outward
-/// draft the member said yes to (not in words, not lapsed), on an ask not
-/// withdrawn, whose yes recorded its outward action.
+/// draft the member said yes to himself (not in words, not lapsed, never a
+/// Hive's yes nor the owner's assistant's for him, which the record refuses
+/// now but may have kept from before), on an ask not withdrawn, whose yes
+/// recorded its outward action.
 pub fn approved_outward_draft(ask: &Ask, part: &str) -> Result<ApprovedOutwardDraft, String> {
     if ask.state == AskState::Withdrawn {
         return Err("the ask was withdrawn".into());
@@ -50,8 +52,8 @@ pub fn approved_outward_draft(ask: &Ask, part: &str) -> Result<ApprovedOutwardDr
     if !matches!(given.value, AnswerValue::Yes) || given.lapsed.is_some() {
         return Err("the draft was not approved".into());
     }
-    if given.by.is_none() {
-        return Err("the draft was not approved by the member".into());
+    if pill_record::ask_answer_members_own(given).is_none() {
+        return Err("the draft was not approved by the member: only a yes the member gives in Inbox sends it, never one given for them. Ask again".into());
     }
     if given.used.is_some() {
         return Err("the draft was used already: its yes is good once".into());

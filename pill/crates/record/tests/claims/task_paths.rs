@@ -173,7 +173,7 @@ fn heavy_provider(w: &mut World) {
 fn sends(w: &mut World, thread: &ThreadId, folder: &str) -> &'static str {
     let (asks, jobs) = (w.store.all::<Ask>().unwrap().len(), w.store.all::<Job>().unwrap().len());
     let sandbox = JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() };
-    match w.send(World::agent(thread), Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })) {
+    match w.send(World::agent(thread), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })) {
         Ok(applied) => match applied.output {
             Output::Created { .. } => "ran",
             Output::Raised { .. } => "asked",
@@ -229,6 +229,28 @@ fn a_sandbox_job_sends_a_volume_or_login_folder_unasked_only_when_given() {
     assert_eq!(sends(&mut w, &worker, "~/.codex"), "asked");
     w.claim(&worker, &item, 600_000).unwrap();
     assert_eq!(sends(&mut w, &worker, "~/.codex"), "ran");
+}
+
+/// Hill-Climb Wave 24C: a relative path an item names is refused by the
+/// name of its argument, with the path as given, and never made absolute;
+/// so is any other the rules refuse. Nothing is filed.
+#[test]
+fn a_refused_item_path_names_its_argument() {
+    let mut w = World::new();
+    let p = w.project("Film");
+    let hive: ThreadId = made(&w.ok(w.member(), started(&p, "Cut the trailer", &["/srv/footage"])));
+    for given in ["repo", "./repo", "pill/crates/hub", "."] {
+        for by in [World::agent(&hive), w.member()] {
+            let refused = w.refused(by, filed(&p, "Grade", &["/srv/footage", given]));
+            let Rejected::Invalid { reason } = &refused else { panic!("{given}: {refused:?}") };
+            assert_eq!(*reason, format!("paths: a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+        }
+    }
+    for given in ["/", "~/.ssh", "/srv/../etc"] {
+        let refused = w.refused(World::agent(&hive), filed(&p, "Grade", &[given])).to_string();
+        assert!(refused.contains("paths: a task ") || refused.contains("paths: a task's path "), "{given}: {refused}");
+    }
+    assert!(w.store.all::<Item>().unwrap().is_empty(), "a refused item was filed");
 }
 
 /// M4: a folder of logins the member has the project send with its work
@@ -653,7 +675,7 @@ fn a_threads_folder_on_no_machine_of_the_workspaces_is_refused_before_anything_i
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = paired(&mut w, "bt-9a9a", "aa");
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None, home: None }));
     let gone = paired(&mut w, "Old laptop", "bb");
     w.ok(w.member(), Command::NodeRevoke(OnNode { node: gone.clone() }));
     let stranger: NodeId = pill_proto::IdGen::new().id(77);

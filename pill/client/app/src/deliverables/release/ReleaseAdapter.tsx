@@ -26,6 +26,8 @@ import {
   type WebDeployReleaseV1,
 } from "./releaseTypes";
 import { useTailscaleConnected } from "./tailscaleDetect";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./release-card.css";
 import "./web-deploy-card.css";
 
@@ -77,10 +79,10 @@ function useRelease(url: () => string): () => Read {
     const b = bytes();
     if (b.s === "wait") return { s: "wait" };
     // A build's details are a page of words: anything this long was never made as one.
-    if (b.s === "big" || b.s === "stopped") return { s: "no", why: "This build's details couldn't be read" };
+    if (b.s === "big" || b.s === "stopped") return { s: "no", why: t("deliverables.build.unreadable") };
     if (b.s === "no") return { s: "no", why: b.why };
     const release = parseReleasePayload(b.bytes);
-    return release ? { s: "ok", release } : { s: "no", why: "This build's details couldn't be read" };
+    return release ? { s: "ok", release } : { s: "no", why: t("deliverables.build.unreadable") };
   });
 }
 
@@ -161,7 +163,7 @@ function ReleaseView(props: DeliverableAdapterProps): JSX.Element {
 /** The card's stand-in while its snapshot is read: the bars the surface shows while a file opens. */
 function ReleaseWait(): JSX.Element {
   return (
-    <div class="dlv-state rla-wait" role="status" aria-label="Opening">
+    <div class="dlv-state rla-wait" role="status" aria-label={t("deliverables.pr.opening")}>
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />

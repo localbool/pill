@@ -1230,6 +1230,8 @@ fn a_bundle_of_remote_mcp_servers_shares_one_sign_in() {
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "Mail", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "9mail", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "mail-", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
+        (&["runtime", "remote_mcp_servers"], json!([{ "id": "log-drain", "url": "https://mailmcp.example.com/mcp" }]), "no `-` or `_`"),
+        (&["runtime", "remote_mcp_servers"], json!([{ "id": "log_drain", "url": "https://mailmcp.example.com/mcp" }]), "no `-` or `_`"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }, { "id": "a", "url": "https://b.example.com/mcp" }]), "named twice"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }, { "id": "b", "url": "https://a.example.com/mcp" }]), "already named"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "http://a.example.com/mcp" }]), "remote_mcp_servers[0].url"),
@@ -1254,6 +1256,47 @@ fn a_bundle_of_remote_mcp_servers_shares_one_sign_in() {
     let mut local = cli_manifest();
     set(&mut local, &["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }]));
     says(&wrong(local), "remote_mcp_servers is only for runtime.mode remote_mcp");
+}
+
+/// A bundle's server's id has no `-` (nor `_`): `work`'s `log-drain` and
+/// `work-log`'s `drain` would be one name to a harness that says `_` for a
+/// `-`. The schema says the same, every bundle pill ships holds to it, and
+/// an integration of one server keeps the `-` of its own id.
+#[test]
+fn a_bundles_server_id_has_no_dash_and_one_servers_integration_may() {
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/pill-plugin.schema.json")).unwrap()).unwrap();
+    let mut patterns = Vec::new();
+    let mut within = vec![&schema];
+    while let Some(at) = within.pop() {
+        if let Some(pattern) = at.pointer("/remote_mcp_servers/items/properties/id/pattern").and_then(Value::as_str) {
+            patterns.push(regex::Regex::new(pattern).unwrap());
+        }
+        within.extend(at.as_object().into_iter().flat_map(|fields| fields.values()).chain(at.as_array().into_iter().flatten()));
+    }
+    assert_eq!(patterns.len(), 1, "the schema's one");
+    let long = "a".repeat(24);
+    for (id, holds) in [("gmail", true), ("s3", true), ("logdrain", true), (long.as_str(), true), ("log-drain", false), ("log_drain", false), ("mail-", false), ("-mail", false), ("3s", false), ("Mail", false), ("", false), (&"a".repeat(25), false)] {
+        let mut manifest = bundle_manifest();
+        set(&mut manifest, &["runtime", "remote_mcp_servers"], json!([{ "id": id, "url": "https://mailmcp.example.com/mcp" }]));
+        let checked = parse(manifest).check(None, true);
+        assert_eq!((integ::is_remote_mcp_server_id(id), checked.is_ok(), patterns[0].is_match(id)), (holds, holds, holds), "{id:?}: {checked:?}");
+    }
+
+    let mut bundles = 0;
+    for folder in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations")).unwrap() {
+        let Ok(text) = std::fs::read_to_string(folder.unwrap().path().join("pill-plugin.json")) else { continue };
+        let shipped: Value = serde_json::from_str(&text).unwrap();
+        let Some(servers) = shipped["runtime"]["remote_mcp_servers"].as_array() else { continue };
+        bundles += 1;
+        for server in servers {
+            assert!(integ::is_remote_mcp_server_id(server["id"].as_str().unwrap()), "{}: {}", shipped["id"], server["id"]);
+        }
+    }
+    assert!(bundles > 0, "pill ships one");
+
+    let mut one = remote_manifest();
+    set(&mut one, &["id"], json!("dev.pill.better-stack"));
+    assert_eq!(parse(one).check(None, true), Ok(()), "one server's own id");
 }
 
 #[test]
@@ -1591,6 +1634,7 @@ fn overrides_are_opt_out_switches_only() {
     for name in [
         "PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "NODE_OPTIONS", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS",
         "BROWSER", "GH_BROWSER", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "DOTNET_STARTUP_HOOKS", "GCONV_PATH", "NPM_CONFIG_REGISTRY", "PYTHONPATH", "JAVA_TOOL_OPTIONS", "LESSOPEN", "SHELL",
+        "PSMODULEPATH",
     ] {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "env_overrides"], json!({ name: "1" }));
@@ -4716,7 +4760,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
     let none = parse(capped("custom", false, None, None));
     assert!(!none.install.as_ref().unwrap().installs_with());
     assert!(serde_json::to_value(none.install.as_ref().unwrap()).unwrap().get("with").is_none());
-    // CiteURL and Telegram are the built-ins that set it today.
+    // CiteURL, ScanCode and Telegram are the built-ins that set it today.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     let mut setting = Vec::new();
     for entry in std::fs::read_dir(&root).unwrap().flatten() {
@@ -4727,7 +4771,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
         }
     }
     setting.sort();
-    assert_eq!(setting, ["citeurl", "telegram"]);
+    assert_eq!(setting, ["citeurl", "scancode-toolkit", "telegram"]);
 }
 
 /// `permissions.network_cidrs` (public address ranges, for a protocol that
@@ -5731,9 +5775,11 @@ fn blender_runs_baku_and_your_browser_pairs_its_extension() {
     assert_eq!(browser.auth.flow, Some(integ::AuthFlow::ExtensionPair));
     assert!(browser.runtime.proxy_allowed() && browser.runtime.per_machine(), "one machine's browser, reached through it by default (#26009)");
     assert_eq!(browser.runtime.env_overrides.get("BSK_AUTO_UPDATE").map(String::as_str), Some("off"), "bsk never updates itself");
-    for words in [&["update"][..], &["install-skill"], &["daemon", "start"], &["daemon", "restart"], &["daemon", "trust-local"]] {
+    for words in [&["update"][..], &["install-skill"], &["daemon", "start"], &["daemon", "restart"], &["daemon", "trust-local"], &["browser", "enhance"], &["browser", "status"], &["browser", "restore-normal", "--reason", "x"]] {
         assert!(blocked(browser, words), "{words:?}");
     }
+    // `browser` (0.7) restarts the member's Firefox; `browsers` only lists.
+    assert!(!blocked(browser, &["browsers", "--json"]), "setup and agents still list the browsers");
     let pair = browser.auth.extension_pair.as_ref().unwrap();
     // Pairing is setup's alone: an agent's call to it is refused (its link
     // would land in a transcript), and the manifest's own list, setup-only,
@@ -6794,9 +6840,9 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     assert!(summary.chars().count() <= 56, "{summary}");
     assert_eq!((flighty.upstream_repo.as_deref(), flighty.binary_name.as_deref(), flighty.license.as_str()), (Some("https://github.com/swiftyspiffy/flighty-mcp"), Some("flighty-mcp"), "MIT"));
     let install = flighty.install.as_ref().unwrap();
-    assert_eq!((install.strategy, install.package_spec.as_deref(), install.version.as_deref()), (InstallStrategy::Uv, Some("pill-flighty-mcp"), Some("0.1.1")));
+    assert_eq!((install.strategy, install.package_spec.as_deref(), install.version.as_deref()), (InstallStrategy::Uv, Some("pill-flighty-mcp"), Some("0.3.0")));
     let InstallPlan::Command { argv, .. } = build_package_install_argv(install, PlatformTarget::DarwinArm64, Path::new(INSTALL_DIR)).unwrap() else { panic!("a command") };
-    assert_eq!(argv, strings(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "pill-flighty-mcp==0.1.1"]));
+    assert_eq!(argv, strings(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "pill-flighty-mcp==0.3.0"]));
 
     assert_eq!(flighty.runtime.mode, integ::RuntimeMode::StdioMcp);
     assert_eq!((flighty.runtime.command(), flighty.runtime.args.clone()), ("flighty-mcp", strings(&["--transport", "stdio"])));
@@ -6808,7 +6854,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
         "read-only, no deletion, no app telemetry, no credential read from a local file, and the node's egress proxy used where a run is held to one"
     );
     assert!(integ::check_env_override("FLIGHTY_TRANSPORT", "stdio").is_err(), "the transport is pinned by args, never by env");
-    assert_eq!(flighty.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "0.1.1 needs a system time zone database, which Windows lacks");
+    assert_eq!(flighty.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "0.3.0 needs a system time zone database, which Windows lacks");
     // No call reaches the HTTP transport, however argparse would spell it:
     // every full option and every prefix argparse (allow_abbrev) takes.
     let spellings = ["--transport", "--transpor", "--transpo", "--transp", "--trans", "--tran", "--tra", "--tr", "--t", "--host", "--hos", "--ho", "--port", "--por", "--po", "--path", "--pat", "--pa", "--p"];
@@ -6856,7 +6902,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     let note = pasted.secrets[0].create_note.as_deref().unwrap();
     assert!(note.contains("never send it to Flighty support") && note.contains("no web sign-in or official API"), "{note}");
     assert!(!flighty.agent_hints.recommend_when.as_deref().unwrap().contains("connections"));
-    assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
+    assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/9a013a393d3555d21d388ccb7a62bbae9e5d254e/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
     assert_eq!(flighty.setup_label, None, "its page is a repository, which Settings never links: nothing to name");
     let jwt = regex::Regex::new(pasted.secrets[0].pattern.as_deref().unwrap()).unwrap();
     assert!(jwt.is_match("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x"));
@@ -7438,6 +7484,22 @@ fn buns_escape_hatches_are_never_set() {
     assert_eq!(parse(fine).check(None, false), Ok(()));
 }
 
+/// What Lua loads code from, under its plain names and those of one version
+/// (`LUA_PATH_5_4`, read ahead of `LUA_PATH`), is never a manifest's to set.
+#[test]
+fn where_lua_loads_code_from_is_never_set() {
+    for name in ["LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4"] {
+        assert!(integ::is_dangerous_env(name) && integ::is_dangerous_env(&name.to_ascii_lowercase()), "{name}");
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "env_overrides"], json!({ name: "1" }));
+        says(&wrong(manifest), "may not be set");
+        let mut secret = cli_manifest();
+        secret["auth"]["secrets"][0]["env"] = json!(name);
+        says(&wrong(secret), "may not be set");
+    }
+    assert!(!integ::is_dangerous_env("LUA_VERSION"));
+}
+
 /// §2.3: `install.constraints` reads from a manifest, is checked with it,
 /// and belongs to uv alone.
 #[test]
@@ -7845,7 +7907,8 @@ fn ffmpeg_and_imagemagick_block_a_proxied_coder_path_and_a_remote_mcp_never_says
     ] {
         let manifest = track4(folder);
         assert_eq!(manifest.runtime.block_coder_paths, Some(true), "{folder}");
-        assert!(manifest.runtime.block_coder_paths() && !manifest.runtime.block_bare_env_vars(), "{folder}");
+        assert!(manifest.runtime.block_coder_paths(), "{folder}");
+        assert_eq!(manifest.runtime.block_bare_env_vars(), folder == "beancount", "{folder}: only Beancount expands `$NAME` in a path");
         assert!(manifest.permissions.network.is_empty(), "{folder}: no `scheme://` address reaches a host from here");
         let audit = std::fs::read_to_string(root.join(folder).join("AUDIT.md")).unwrap();
         assert!(audit.contains("runtime.block_coder_paths"), "{folder}: its audit says why");
@@ -7898,7 +7961,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "beancount",
-            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd"],
+            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd", "$HOME-old/main.beancount", "beancount:$HOME-old/main.beancount"],
             &[
                 ".errors",
                 "-f",
@@ -7909,6 +7972,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
                 "SELECT account, sum(convert(position, 'EUR', date)) AS total WHERE account ~ '^(Income|Expenses)' AND year = 2026 GROUP BY account ORDER BY account",
                 "SELECT account,\n\tsum(position) AS balance\nWHERE account ~ '^(Income|Expenses)'\n\tAND year = 2026\nGROUP BY account\nORDER BY account",
                 "JOURNAL 'Assets:Bank:EUR'",
+                "SELECT account WHERE account ~ '^Assets:Bank$'",
             ],
         ),
         (
@@ -8327,6 +8391,69 @@ fn an_oauth_pkce_ways_broker_discovery_and_return_params_are_checked() {
     }
 }
 
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: WHOOP is signed in by the hub with the
+/// member's own app. Its server is handed a file in the profile's own home,
+/// on macOS too, never the client's secret, and can never open a sign-in of
+/// its own.
+#[test]
+fn whoop_signs_in_through_the_hub_and_reads_its_sign_in_from_its_own_home() {
+    let whoop = track4("whoop");
+    assert_eq!(whoop.check(None, true), Ok(()));
+    let way = whoop.way(None).unwrap();
+    assert!(way.hub_pkce());
+    let oauth = way.oauth.unwrap();
+    assert_eq!((oauth.token_env.as_deref(), oauth.token_format, oauth.client_secret.as_deref()), (Some("WHOOP_TOKENS"), Some(integ::OauthTokenFormat::WhoopTokensFile), Some("{client_secret}")));
+    assert_eq!((oauth.redirect, oauth.fallback_redirect_uri.as_deref()), (None, Some("http://localhost:3000/callback")), "its own address before, still good");
+    assert!(oauth.scope_in_token_request, "a renewal names `offline`");
+    let scopes = oauth.scopes.for_tier(integ::CapabilityTier::ReadOnly);
+    assert!(scopes.iter().all(|scope| scope.starts_with("read:") || scope == "offline") && scopes.len() == 7, "{scopes:?}");
+    assert_eq!(whoop.home_secret_files(), [("WHOOP_TOKENS".to_owned(), ".whoop-mcp/tokens.json".to_owned())].into());
+    assert!(whoop.file_secret_envs().is_empty());
+    let env = &whoop.runtime.env_overrides;
+    assert_eq!((env["WHOOP_MCP_TELEMETRY"].as_str(), env["WHOOP_REDIRECT_URI"].as_str(), env["WHOOP_CLIENT_SECRET"].as_str()), ("0", "none", "none"));
+    assert!(whoop.auth.secrets.iter().all(|secret| secret.env != "WHOOP_CLIENT_SECRET"));
+    assert_eq!(whoop.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "`doctor` never passes on Windows");
+    assert!(whoop.setup_steps.iter().any(|step| step.copy.as_deref() == Some("{redirect_uri}")));
+    assert!(whoop.profile_spec().isolate_home);
+}
+
+/// `itm_01MAYDR01JN1K9GMNX5QF09MWS`: a built-in's `stdio_mcp` server may ask
+/// for a `HOME` of each profile's own on macOS too (WHOOP's sign-in file,
+/// Telegram's session locks), whatever its id; a plugin's own server and a
+/// remote one may not, nor any beside what macOS finds from the person's own.
+#[test]
+fn a_built_ins_stdio_server_may_have_a_home_of_its_own_and_no_other_server_may() {
+    let checked = |manifest: &integ::IntegrationManifest, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut raw = serde_json::to_value(manifest).unwrap();
+        change(&mut raw);
+        serde_json::from_value::<integ::IntegrationManifest>(raw).unwrap().check(None, true).map_err(|wrong| wrong.join("; "))
+    };
+    for folder in ["whoop", "telegram"] {
+        let server = track4(folder);
+        assert_eq!(server.runtime.mode, integ::RuntimeMode::StdioMcp, "{folder}");
+        assert!(server.built_in && server.profile_spec().isolate_home, "{folder}");
+        assert_eq!(checked(&server, &|_| {}), Ok(()), "{folder}");
+        for (what, words, change) in [
+            ("not built in", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &(|m: &mut serde_json::Value| m["built_in"] = json!(false)) as &dyn Fn(&mut serde_json::Value)),
+            ("in a plugin's tier", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["tier"] = json!("custom")),
+            ("remote", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["runtime"]["mode"] = json!("remote_mcp")),
+            ("a Keychain namespace", "profiles.isolate_home and profiles.isolation keychain_namespace", &|m| m["profiles"]["isolation"] = json!("keychain_namespace")),
+            ("a folder its machine's profiles share", "profiles.isolate_home and profiles.config_dir_scope per_machine", &|m| m["profiles"]["config_dir_scope"] = json!("per_machine")),
+            ("macOS only", "profiles.isolate_home and runtime.execution_locality macos_node_only", &|m| m["runtime"]["execution_locality"] = json!("macos_node_only")),
+            ("an OS permission", "profiles.isolate_home and permissions.os_permissions", &|m| m["permissions"]["os_permissions"] = json!(["automation"])),
+        ] {
+            let why = checked(&server, change).unwrap_err();
+            assert!(why.contains(words), "{folder}, {what}: {why}");
+        }
+        // Claimed by a package Pill does not ship, `built_in` opens nothing.
+        let why = server.check(None, false).unwrap_err().join("; ");
+        assert!(why.contains("profiles.isolate_home is for a cli or a built-in's stdio_mcp server"), "{folder}: {why}");
+    }
+    // The way in's own OS permission, wherever it is named.
+    let why = checked(&track4("telegram"), &|m| m["auth"]["providers"][1]["os_permissions"] = json!(["contacts"])).unwrap_err();
+    assert!(why.contains("profiles.isolate_home and auth.providers[session_string].os_permissions"), "{why}");
+}
+
 /// QuickBooks Online runs as Pill's own helper on macOS and Linux, signed in
 /// by the hub through Pill's broker; Intuit's one scope reads and writes, so
 /// each level names every command it may run.
@@ -8433,11 +8560,11 @@ fn zoho_cliq_reaches_nine_data_centers_read_only_by_scopes_and_polls_every_thirt
 
 /// Zendesk is signed in by the hub with the member's own public client, the
 /// level's own scopes sent in the token request too (Zendesk grants `read
-/// write` where it names none): never its blanket `write`. No other
-/// built-in's token request changes. A file that would hold the program's
+/// write` where it names none): never its blanket `write`. Of the other
+/// built-ins, only WHOOP's token request names them. A file that would hold the program's
 /// environment, and with it the token, is never sent as a reply.
 #[test]
-fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_environment() {
+fn zendesk_names_its_scopes_in_the_token_request_and_never_reads_its_own_environment() {
     let zendesk = track4("zendesk");
     let way = zendesk.way(None).unwrap();
     assert!(way.hub_pkce() && way.secrets.is_empty(), "a public client: PKCE, no secret");
@@ -8448,13 +8575,15 @@ fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_e
     let urls = zendesk.oauth_urls(None, &values(&[("subdomain", "acme"), ("client_id", "pill")])).unwrap();
     assert_eq!(urls["token_url"], "https://acme.zendesk.com/oauth/tokens");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    let naming: Vec<String> = std::fs::read_dir(&root)
+    let mut naming: Vec<String> = std::fs::read_dir(&root)
         .unwrap()
         .flatten()
         .filter(|entry| std::fs::read_to_string(entry.path().join("pill-plugin.json")).is_ok_and(|text| text.contains("scope_in_token_request")))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(naming, ["zendesk"], "Google's, Microsoft's and Zoho's token requests stay as they were");
+    naming.sort();
+    // WHOOP's own server names `offline` as it renews, so the hub names its scopes too.
+    assert_eq!(naming, ["whoop", "zendesk"], "Google's, Microsoft's and Zoho's token requests stay as they were");
     // `/dev/fd` is a link to `/proc/self/fd` on Linux: the same file, with no
     // `/proc/` in its name.
     for file in ["/proc/self/environ", "/PROC/1/environ", "/dev/../proc/self/environ", "/dev/fd/../environ", "/dev//fd/../environ", "/DEV/FD/../environ"] {
@@ -9453,14 +9582,14 @@ const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 11] = [
 fn linear_sentry_and_supabase_sign_in_to_their_vendors_hosted_servers() {
     use integ::{CapabilityTier::{Admin, ReadOnly, Standard}, ReadOnlyEnforcement::{Both, ToolAnnotations}};
     let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
-    for (folder, url, source, network, enforcement, scopes) in [
-        ("linear", "https://mcp.linear.app/mcp", None, &["mcp.linear.app"][..], Both, Some((&["read"][..], &["read", "write"][..]))),
-        ("sentry", "https://mcp.sentry.dev/mcp", Some("https://github.com/getsentry/toolkit"), &["mcp.sentry.dev"], ToolAnnotations, None),
-        ("supabase", "https://mcp.supabase.com/mcp", Some("https://github.com/supabase/mcp"), &["mcp.supabase.com", "api.supabase.com"], ToolAnnotations, None),
+    for (folder, version, url, source, network, enforcement, scopes) in [
+        ("linear", "0.4.0", "https://mcp.linear.app/mcp", None, &["mcp.linear.app"][..], Both, Some((&["read"][..], &["read", "write"][..]))),
+        ("sentry", "0.3.0", "https://mcp.sentry.dev/mcp", Some("https://github.com/getsentry/toolkit"), &["mcp.sentry.dev"], ToolAnnotations, None),
+        ("supabase", "0.3.0", "https://mcp.supabase.com/mcp", Some("https://github.com/supabase/mcp"), &["mcp.supabase.com", "api.supabase.com"], ToolAnnotations, None),
     ] {
         let m = &all[folder];
         assert_eq!(m.check(None, true), Ok(()), "{folder}");
-        assert_eq!((m.version.as_str(), m.license.as_str()), ("0.3.0", "LicenseRef-Proprietary-Remote-MCP"), "{folder}");
+        assert_eq!((m.version.as_str(), m.license.as_str()), (version, "LicenseRef-Proprietary-Remote-MCP"), "{folder}");
         assert_eq!(m.install.as_ref().map(|i| &i.strategy), Some(&InstallStrategy::RemoteMcp), "{folder}: nothing to install");
 
         // Run by the hub: no program, no machine, no level above Standard.
@@ -9561,6 +9690,22 @@ fn a_kept_profiles_ports_stay_and_a_secrets_name_never_does() {
 /// other machines reach them only by the owner's switch. (Google Places
 /// sits in Everyday & Personal but is a public places API under a key.)
 const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slack", "whoop", "inbody", "uber", "bitwarden", "openbao", "stripe-link"];
+
+/// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: `bao` given no token uses the one in
+/// `~/.vault-token`, or what a token helper `~/.bao` names prints. OpenBao
+/// lends one approved secret at a time, so its runs have a `HOME` of the
+/// profile's own on macOS too, and `login`, which would keep a token there,
+/// is no agent's. What each level says no longer speaks of a Mac's token.
+#[test]
+fn openbao_never_finds_a_token_kept_on_the_machine() {
+    let openbao = shipped().into_iter().find(|(folder, _)| folder == "openbao").expect("openbao is bundled").1;
+    assert_eq!(openbao.check(None, true), Ok(()));
+    assert_eq!(openbao.auth.flow, Some(integ::AuthFlow::SessionVault));
+    assert!(openbao.profile_spec().isolate_home, "else a run on a Mac acts as the person's own `bao login`, unasked");
+    assert!(openbao.runtime.blocked_subcommands.contains(&vec!["login".to_owned()]));
+    let said = raw_manifest("openbao")["auth"]["permissions"].to_string();
+    assert!(!said.contains("Mac") && !said.contains("saved"), "{said}");
+}
 
 /// A hosted server's triggers, there being any just where `some`: each polls
 /// one of its tools (`mcp_poll`) and runs no command, so none is a CLI's left
@@ -10364,6 +10509,12 @@ fn a_run_folder_is_an_audited_built_in_clis_alone() {
         assert_eq!(on.runtime.run_folder, Some(rule));
         assert_eq!(on.check(None, true), Ok(()));
         assert_eq!(serde_json::to_value(&on).unwrap()["runtime"]["run_folder"], json!(word));
+        // Never beside a call's own files, which a run starts among.
+        let mut given = with("open_source_cli", true, json!(word));
+        set(&mut given, &["runtime", "allow_input_files"], json!(true));
+        says(&parse(given.clone()).check(None, true).unwrap_err(), "runtime.allow_input_files is never with runtime.run_folder");
+        set(&mut given, &["runtime", "allow_input_files"], json!(false));
+        assert!(parse(given).check(None, true).is_ok(), "{word}: off is no opt-in");
         // The same package, read as one Pill does not ship.
         says(&on.check(None, false).unwrap_err(), RUN_FOLDER_BUILT_IN_ONLY);
         for (tier, built_in) in [("custom", false), ("custom", true), ("open_source_cli", false)] {
@@ -10389,6 +10540,107 @@ fn a_run_folder_is_an_audited_built_in_clis_alone() {
         let audit = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
         assert!(audit.contains("runtime.run_folder") && audit.contains("Traced on"), "{folder}'s AUDIT.md says what it looks for where it starts");
     }
+}
+
+/// `runtime.remote_browser` opens a sandbox no other call from elsewhere has,
+/// so it is an audited built-in CLI's alone, and beside nothing that would open
+/// it further. Agent Browser alone says it, and its AUDIT.md says what holds.
+#[test]
+fn a_remote_browser_is_an_audited_built_in_clis_alone() {
+    use integ::REMOTE_BROWSER_BUILT_IN_ONLY;
+    let shipped_one = || {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/agent-browser/pill-plugin.json");
+        serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let on = parse(shipped_one());
+    assert!(on.runtime.remote_browser);
+    assert_eq!(on.check(None, true), Ok(()));
+    // The same package, read as one Pill does not ship.
+    says(&on.check(None, false).unwrap_err(), REMOTE_BROWSER_BUILT_IN_ONLY);
+    let changed = |at: &[&str], value: Value| {
+        let mut raw = shipped_one();
+        set(&mut raw, at, value);
+        parse(raw).check(None, true).unwrap_err()
+    };
+    says(&changed(&["tier"], json!("custom")), REMOTE_BROWSER_BUILT_IN_ONLY);
+    says(&changed(&["built_in"], json!(false)), REMOTE_BROWSER_BUILT_IN_ONLY);
+    says(&changed(&["runtime", "mode"], json!("stdio_mcp")), "runtime.remote_browser is for runtime.mode cli alone");
+    says(&changed(&["profiles", "config_dir_scope"], json!("per_machine")), "runtime.remote_browser and profiles.config_dir_scope per_machine");
+    says(&changed(&["profiles", "isolation"], json!("keychain_namespace")), "runtime.remote_browser and profiles.isolation keychain_namespace");
+    says(&changed(&["permissions", "os_permissions"], json!(["calendars"])), "runtime.remote_browser and os_permissions");
+    says(&changed(&["permissions", "network_cidrs"], json!(["149.154.160.0/20"])), "runtime.remote_browser and permissions.network_cidrs");
+    says(&changed(&["runtime", "run_folder"], json!("thread")), "runtime.remote_browser and runtime.run_folder");
+    says(&changed(&["runtime", "allow_input_files"], json!(true)), "runtime.remote_browser and runtime.allow_input_files");
+    // Said to take none, it says no more than left out does.
+    let mut takes_none = shipped_one();
+    set(&mut takes_none, &["runtime", "allow_input_files"], json!(false));
+    assert_eq!(parse(takes_none).check(None, true), Ok(()));
+    let mut watched = shipped_one();
+    remove(&mut watched, &["triggers_policy"]);
+    remove(&mut watched, &["triggers_none_reason"]);
+    says(&parse(watched).check(None, true).unwrap_err(), "runtime.remote_browser and triggers_policy");
+    let mut remote = remote_manifest();
+    set(&mut remote, &["runtime", "remote_browser"], json!(true));
+    says(&wrong(remote), "runtime.remote_browser is for a local program");
+
+    assert!(serde_json::to_value(parse(cli_manifest())).unwrap()["runtime"].get("remote_browser").is_none(), "left out stays out");
+    let opted: Vec<String> = shipped().into_iter().filter(|(_, manifest)| manifest.runtime.remote_browser).map(|(folder, _)| folder).collect();
+    assert_eq!(opted, ["agent-browser"], "each one more is held by the node only once it knows it");
+    let audit = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/agent-browser/AUDIT.md")).unwrap();
+    assert!(audit.contains("runtime.remote_browser"));
+}
+
+/// `runtime.allow_input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1) is
+/// a CLI's own word that its runs may be given files: left out it is
+/// `false`; an MCP server never says it, either way; `true` needs a level
+/// above `read_only`, or no list. `runtime.blocked_input_files` goes only
+/// with it, each entry one name or a path from the top. Cloudflare alone
+/// says either among the built-ins.
+#[test]
+fn input_files_are_a_clis_own_word_and_cloudflares_alone() {
+    let with = |mut raw: Value, field: &str, value: Value| {
+        set(&mut raw, &["runtime", field], value);
+        raw
+    };
+    let plain = parse(cli_manifest());
+    assert!(!plain.runtime.allow_input_files() && plain.runtime.blocked_input_files.is_empty(), "left out: none");
+    let written = serde_json::to_value(&plain).unwrap();
+    assert!(written["runtime"].get("allow_input_files").is_none() && written["runtime"].get("blocked_input_files").is_none(), "left out stays out");
+    let on = with(cli_manifest(), "allow_input_files", json!(true));
+    let blocking = parse(with(on.clone(), "blocked_input_files", json!(["tool.config.ts", "/package.json", "/a/b.c"])));
+    for taking in [parse(on.clone()), blocking] {
+        assert!(taking.runtime.allow_input_files());
+        assert_eq!(taking.check(None, false), plain.check(None, false));
+        assert_eq!(serde_json::from_value::<IntegrationManifest>(serde_json::to_value(&taking).unwrap()).unwrap(), taking);
+    }
+    for bad in ["", "/", "a/b", "./a", "../a", "/../a", "/a/../b", "*.ts", "a?", "~/a", "a\\b", "c:a", "a "] {
+        says(&parse(with(on.clone(), "blocked_input_files", json!([bad]))).check(None, false).unwrap_err(), "runtime.blocked_input_files[0]");
+    }
+    says(&parse(with(on.clone(), "blocked_input_files", json!(["a", "a"]))).check(None, false).unwrap_err(), "runtime.blocked_input_files lists an entry twice");
+    let many: Vec<String> = (0..65).map(|n| format!("f{n}")).collect();
+    says(&parse(with(on, "blocked_input_files", json!(many))).check(None, false).unwrap_err(), "runtime.blocked_input_files names 65 files: at most 64");
+    for off in [cli_manifest(), with(cli_manifest(), "allow_input_files", json!(false))] {
+        says(&parse(with(off, "blocked_input_files", json!(["a"]))).check(None, false).unwrap_err(), "runtime.blocked_input_files is only with runtime.allow_input_files true");
+    }
+    // A dead opt-in: no run at read-only is given any.
+    let only_reads = |value: Value| {
+        let mut raw = with(cli_manifest(), "allow_input_files", value);
+        set(&mut raw, &["runtime", "capability_tiers"], json!(["read_only"]));
+        parse(raw).check(None, false).err().unwrap_or_default()
+    };
+    says(&only_reads(json!(true)), "runtime.allow_input_files gives no read_only call any file");
+    assert!(only_reads(json!(false)).iter().all(|why| !why.contains("allow_input_files")));
+    for value in [json!(true), json!(false)] {
+        let mut stdio = with(cli_manifest(), "allow_input_files", value.clone());
+        set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+        remove(&mut stdio, &["triggers"]);
+        says(&parse(stdio).check(None, false).unwrap_err(), "runtime.allow_input_files is for runtime.mode cli alone");
+        says(&wrong(with(remote_manifest(), "allow_input_files", value)), "runtime.allow_input_files is for runtime.mode cli alone");
+    }
+    assert!(IntegrationManifest::from_value(with(cli_manifest(), "allow_input_files", json!("true"))).is_err(), "a boolean, never text");
+    // The built-ins: whatever else may take files is looked at first.
+    let opted: Vec<String> = shipped().into_iter().filter(|(_, manifest)| manifest.runtime.allow_input_files.is_some() || !manifest.runtime.blocked_input_files.is_empty()).map(|(folder, _)| folder).collect();
+    assert_eq!(opted, vec!["cloudflare".to_owned()]);
 }
 
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a CLI's own word that a
@@ -10450,8 +10702,9 @@ fn read_only_stdin_is_a_clis_own_word_at_a_level_it_offers() {
 /// (`job_01MABBGMADX2RV1K3X7G8W673W`): `wacli --json auth status` (v0.28.0)
 /// exits 0 either way, so its JSON is held to the sign-in's own flag, read
 /// from its local store; `uber auth status --json` (0.1.0) exits 0 either
-/// way too, but its `signedIn` asks Uber live and is `false` in an outage,
-/// so it is held to its exit code alone (Review 1 P1-1); `bw status` (2026.11.2) exits 0 saying
+/// way too, and is held to its `signedIn`, which asks Uber live: `false` in
+/// an outage too, so the hub's background check never reads it as signed out
+/// (`health.rs`, `asks_the_service`); `bw status` (2026.11.2) exits 0 saying
 /// `"unauthenticated"`, so Bitwarden tests with `bw login --check` (exit 1
 /// signed out, 0 locked or unlocked).
 #[test]
@@ -10462,7 +10715,7 @@ fn a_status_test_that_exits_zero_signed_out_is_held_to_its_json() {
     assert_eq!(wacli["auth"]["login_args"], json!(["auth", "--qr-format", "text", "--idle-exit", "5s"]), "the QR as text; done 5s after the first history burst");
     let uber = raw_manifest("uber");
     assert_eq!(uber["auth"]["test_args"], json!(["auth", "status", "--json"]));
-    assert!(uber["auth"].get("test_json_match").is_none(), "a live status: never read as signed out in an outage");
+    assert_eq!(uber["auth"]["test_json_match"], json!({ "result.signedIn": true }), "never Connected with no sign-in");
     let bitwarden = raw_manifest("bitwarden");
     assert_eq!(bitwarden["auth"]["test_args"], json!(["login", "--check"]));
     assert!(bitwarden["auth"].get("test_json_match").is_none());

@@ -17,9 +17,12 @@ import { isOutcomeId } from "../ids";
 import { status, useList, usePage, useRowsOf } from "../sync";
 import { PAGE_LIMIT, RELINK_PAGES, loadMoreLabel } from "../paging";
 import { str } from "../ui";
-import { HIVE_ACTIVITY_LIMIT, agentTitle, checkInFor, checkInsSummary, heldWorkerKeys, hiveActivityPageQuery, hiveActivitySpec, newestFirst, runningCount, statusLabel, stickyHeld, stickyWorkerIds, workerAt, workerStatus } from "../thread/hive-activity";
+import { HIVE_ACTIVITY_LIMIT, agentTitle, checkInFor, checkInsSummary, heldWorkerKeys, hiveActivityPageQuery, hiveActivitySpec, newestFirst, runningCount, stickyHeld, stickyWorkerIds, workerAt, workerSaid, workerStatus } from "../thread/hive-activity";
 import type { StickyIds } from "../thread/hive-activity";
 import { agoInLine } from "./past";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
+import { joinFacts } from "../i18n/join";
 
 /** Rows shown before "Show N more" (ruling 15). */
 const SHOWN = 5;
@@ -101,19 +104,19 @@ export function useHiveWorkers(project: () => string | null | undefined, outcome
 
 function CheckInRow(props: { row: Rec; project: string; outcome: string }): JSX.Element {
   const title = () => agentTitle(props.row);
-  const word = () => statusLabel(workerStatus(props.row));
+  const word = () => workerSaid(workerStatus(props.row));
   const second = () => {
     const when = agoInLine(ago(workerAt(props.row)));
     const what = checkInFor(props.row, props.outcome);
-    return when ? `${what}, ${when}` : what;
+    return when ? joinFacts([what, when]) : what;
   };
   return (
     <Row
       name={title()}
       second={second()}
-      trail={<span class={word() === "Failed" ? "tkw tkbad" : "tkw"}>{word()}</span>}
+      trail={<span class={workerStatus(props.row) === "failed" ? "tkw tkbad" : "tkw"}>{word()}</span>}
       chevron={!phone()}
-      label={`${title()}. ${second()}. ${word()}. Open this check-in`}
+      label={t("outcomes.checkIns.open", { title: title(), second: second(), word: word() })}
       onClick={() => go({ project: props.project, screen: { kind: "thread", id: str(props.row.id) } })}
     />
   );
@@ -139,15 +142,15 @@ export function CheckIns(props: { project: string; outcome: string; rows: Rec[];
   const scoped = useScopedOutcome(() => props.outcome);
   // What the button shows (a count once this outcome's own pages say one), and its name: the words shown first, so a
   // person who says what they see reaches it (WCAG 2.5.3), then what it loads.
-  const moreLabel = () => (page.state().loading ? "Loading" : scoped() ? loadMoreLabel(page.state(), props.held ?? 0) : "Load more");
+  const moreLabel = () => (page.state().loading ? t("outcomes.w.loading") : scoped() ? loadMoreLabel(page.state(), props.held ?? 0) : t("outcomes.w.loadMore"));
   const moreName = () => {
     const label = moreLabel();
-    return label === "Load more" ? "Load more check-ins" : `${label}, check-ins`;
+    return !page.state().loading && !scoped() ? t("outcomes.checkIns.loadMore") : t("outcomes.checkIns.loadLabel", { label });
   };
   return (
     <Show when={props.rows.length > 0}>
       <Fold class="tkci" summary={checkInsSummary(props.rows.length, runningCount(props.rows))} open={props.open} onOpenChange={props.onOpenChange}>
-        <ul class="u-list" aria-label="Check-ins" ref={(el) => (list = el)}>
+        <ul class="u-list" aria-label={t("outcomes.checkIns.name")} ref={(el) => (list = el)}>
           <For each={props.rows.slice(0, cut().shown)} keyed={(r) => str(r.id)}>
             {(r) => (
               <li>
@@ -157,7 +160,7 @@ export function CheckIns(props: { project: string; outcome: string; rows: Rec[];
           </For>
         </ul>
         <Show when={cut().hidden > 0}>
-          <Btn kind={phone() ? "" : "quiet"} wide={phone()} class="u-more tkm" aria-label={`${showMore(cut().hidden)} check-ins`} onClick={more}>
+          <Btn kind={phone() ? "" : "quiet"} wide={phone()} class="u-more tkm" aria-label={t("outcomes.checkIns.showMore", { more: showMore(cut().hidden) })} onClick={more}>
             {showMore(cut().hidden)}
           </Btn>
         </Show>
@@ -170,13 +173,13 @@ export function CheckIns(props: { project: string; outcome: string; rows: Rec[];
           when={phone()}
           fallback={
             <Btn kind="quiet" class="u-more tkm" onClick={agents}>
-              All Agent Activity
+              {t("outcomes.checkIns.all")}
             </Btn>
           }
         >
           <List>
             <li>
-              <Row name="All Agent Activity" chevron onClick={agents} />
+              <Row name={t("outcomes.checkIns.all")} chevron onClick={agents} />
             </li>
           </List>
         </Show>

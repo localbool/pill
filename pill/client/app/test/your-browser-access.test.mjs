@@ -11,10 +11,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 const stub = new Proxy(function () {}, {
   get: (_, k) => (k === Symbol.iterator ? function* () { yield stub; yield stub; } : k === Symbol.toPrimitive ? () => "" : stub),
@@ -182,6 +183,6 @@ test("the sheet writes Every profile through writeAcross, and reads each row thr
   assert.match(sheet, /value=\{bareLevel\(policyOf\(b\(\)\), b\(\)\)\}/);
   assert.match(sheet, /wroteOf\(await setAccess\(bareWrite\(props\.place\.place, b, v\)\)\)/);
   // Your Browser with none paired yet is the browsers paired later, never itself inside its own sheet; Dia keeps its name.
-  assert.match(sheet, /isUnifiedChild\(b\.integration\) \? \{ name: b\.name \} : \{ name: OTHER_BROWSERS, line: "None paired yet" \}/);
+  assert.match(sheet, /isUnifiedChild\(b\.integration\) \? \{ name: b\.name \} : \{ name: OTHER_BROWSERS\(\), line: "None paired yet" \}/);
   assert.match(sheet, /<LChoice name=\{bareSays\(b\(\)\)\.name\} line=\{bareSays\(b\(\)\)\.line\}/);
 });

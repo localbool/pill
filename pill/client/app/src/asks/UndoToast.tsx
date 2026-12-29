@@ -17,7 +17,7 @@ import { send } from "../sync";
 import { go, place } from "../route";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction } from "../kit/Toast";
-import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusal";
+import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusalWords";
 import { currentToast, dropToast, movedAll, showToast, toastText, watchToastHold } from "./focusQueue";
 import type { Taken, Toast } from "./focusQueue";
 import { planAskToast, recallableTaken } from "./askToast";
@@ -161,10 +161,10 @@ export function UndoToast(): JSX.Element {
     dropToast(t);
     movedAll();
     // Any send that never reached the hub: said as no connection, whatever else was refused, and Retry sends those alone.
-    if (unreached.length) refused = NO_CONNECTION;
+    if (unreached.length) refused = NO_CONNECTION();
     if (refused) {
       // Offline by the path alone (nothing reached the hub); a refusal the hub gave is said as one, with no Retry.
-      const fault = unreached.length || refused === NO_CONNECTION ? "offline" : faultKindOf(refused);
+      const fault = unreached.length || refused === NO_CONNECTION() ? "offline" : faultKindOf(refused);
       // The asks the failure is about, so View and Open thread know where to go.
       const about = (t.about ?? []).filter((a) => !a.ask || failed.some((f) => f.ask === a.ask));
       showToast({ text: refused, taken: [], asks: [], reopen: t.reopen, ticks: false, tone: "fault", fault, retry: fault === "offline" ? (unreached.length ? unreached : failed) : undefined, about: about.length === 1 ? about : [] }, about.length === 1 ? about : []);

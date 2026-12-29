@@ -98,6 +98,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use pill_proto::ThreadId;
+use pill_proto::tool_run::reads_from_folder;
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
@@ -155,11 +156,39 @@ const GIT_REMOTE_REFS_WAIT: Duration = Duration::from_secs(60);
 /// With [`LONG_POLL_GRACE`] past it, a thread is never told a send it
 /// approved is late while the hub is still making it.
 const OUTWARD_SEND_WAIT: Duration = Duration::from_secs(105);
+/// How long the hub may take over a sign-in it runs for the owner, as a
+/// thread starts one (the vendor found, a client registered there) or its
+/// poll finishes one (the code traded, the server tried): the hub's
+/// `remote_mcp_oauth::FINISH_WITHIN`. With [`LONG_POLL_GRACE`] past it, a
+/// thread is never told one is late while the hub is still at it.
+const REMOTE_MCP_SIGN_IN_WAIT: Duration = Duration::from_secs(120);
 /// The saves into a thread's own folder (the hub's `file_save`): waited
 /// for at least [`SAVE_TO_FOLDER_WAIT`], for up to 64 MiB goes through the
 /// hub a chunk at a time.
 const SAVES_TO_FOLDER: &[&str] = &["deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"];
 const SAVE_TO_FOLDER_WAIT: Duration = Duration::from_secs(600);
+/// How long the hub may take over a call whose file it reads where the
+/// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: it
+/// gives each piece 20 s (its `files::ANSWER`), so 320 s for the 16 MiB a
+/// `deliverable_commit` may hold (its `deliverables::COMMIT_BYTES_MOST`; a
+/// wiki picture holds 8 MiB, a View 2 MiB), and 40 s to keep and record it.
+/// The hub sets no deadline on the whole call: a commit onto a machine's own
+/// file may also read the file as it is now, stage the new one back a chunk
+/// at a time (up to 60 s each) and commit it there (up to 300 s; the hub's
+/// `deliverables` and `file_write`). Waiting this plus [`LONG_POLL_GRACE`]
+/// is a practical bound, not a guarantee the hub answers first: a call that
+/// takes longer is told where to look for what it made ([`late`]).
+const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(360);
+/// As [`UPLOAD_FROM_FOLDER_WAIT`], for a call that may name many files
+/// ([`UPLOADS_MANY`]): up to 25 MiB each and 128 MiB together (the hub's
+/// `attachments::UPLOAD_MOST`, `way_in::PROMOTED_BYTES_MOST` and
+/// `ASK_BYTES_MOST`). It covers one file of the largest size with every
+/// piece at its limit (26 pieces, 520 s), and 128 MiB at some 4 s a piece: a
+/// practical bound too.
+const UPLOAD_MANY_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
+/// The tools waited for [`UPLOAD_MANY_FROM_FOLDER_WAIT`] when they name a
+/// file to be read.
+const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise", "ask_update"];
 /// The git tools the hub long-polls (its `long_poll`): each may run git for
 /// up to [`GIT_HANDOFF_WAIT`] in the hub. `git_remote_refs` has a wait of
 /// its own ([`GIT_REMOTE_REFS_WAIT`]); `branch_list`, a read of the hub's
@@ -1536,8 +1565,9 @@ pub(crate) enum CallKind {
 /// `branch_list` and `git_remote_refs` only read ([`GIT_READS`]). A save
 /// into the thread's folder (`deliverable_save`, `attachment_save`,
 /// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
-/// may have landed.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"];
+/// may have landed. `deliverable_commit` is the hub's own tool, no command
+/// of the record's: a retry may make a second deliverable.
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", "deliverable_commit"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -1779,7 +1809,11 @@ async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind
 /// at least [`GIT_HANDOFF_WAIT`] (the hub's limit on each git command, not
 /// on the whole call) plus `LONG_POLL_GRACE`; `git_remote_refs`, which the
 /// hub bounds as a whole, at least [`GIT_REMOTE_REFS_WAIT`] plus the grace;
-/// `branch_list` keeps the settings' time.
+/// `branch_list` keeps the settings' time. A call whose file the hub reads
+/// where the thread runs ([`reads_from_folder`]) at least
+/// [`UPLOAD_FROM_FOLDER_WAIT`] (one that may name many,
+/// [`UPLOAD_MANY_FROM_FOLDER_WAIT`]) plus the grace; the same tool given its
+/// content inline keeps the settings' time.
 ///
 /// A [`TOOL_RUN`] call is waited for as the call of the tool it runs.
 pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
@@ -1824,6 +1858,8 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         "integration_exec" => wait.max(integration_within(arguments) + LONG_POLL_GRACE),
         // An approved draft sent by the hub: as long as it gives the send.
         "integration_outward_send" => wait.max(OUTWARD_SEND_WAIT + LONG_POLL_GRACE),
+        // A sign-in the hub runs, started or finished with its vendor.
+        "integration_remote_mcp_oauth_start" | "integration_remote_mcp_oauth_poll" => wait.max(REMOTE_MCP_SIGN_IN_WAIT + LONG_POLL_GRACE),
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
@@ -1835,6 +1871,11 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // A file of up to 64 MiB saved into the thread's folder a chunk at
         // a time, through the hub.
         _ if SAVES_TO_FOLDER.contains(&tool) => wait.max(SAVE_TO_FOLDER_WAIT + LONG_POLL_GRACE),
+        // A file the hub reads where the thread runs, a piece at a time.
+        _ if reads_from_folder(tool, arguments) => {
+            let within = if UPLOADS_MANY.contains(&tool) { UPLOAD_MANY_FROM_FOLDER_WAIT } else { UPLOAD_FROM_FOLDER_WAIT };
+            wait.max(within + LONG_POLL_GRACE)
+        }
         _ => match long_poll(tool, arguments) {
             Some(asked) => wait.max(asked + LONG_POLL_GRACE),
             None => wait,
@@ -1847,12 +1888,18 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
 /// the hub's own wait for the machine that runs it past that. Its output
 /// written to a file (`output_file`, up to 64 MiB) goes through the hub a
 /// piece at a time once the program has ended: [`SAVE_TO_FOLDER_WAIT`] more.
+/// So do the files it is given (`input_files`, up to 64 MiB) before it
+/// starts: as long again, which the hub holds them to
+/// ([`pill_proto::integrations_exec::EXEC_INPUT_STAGE_MOST_MS`]).
 fn integration_within(arguments: &Value) -> Duration {
-    use pill_proto::integrations_exec::{EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS};
+    use pill_proto::integrations_exec::{EXEC_INPUT_STAGE_MOST_MS, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS};
     let ms = arguments.get("timeout_s").and_then(Value::as_u64).map_or(EXEC_TIMEOUT_DEFAULT_MS, |secs| secs.saturating_mul(1_000).clamp(1_000, EXEC_TIMEOUT_MOST_MS));
     // Absent or `null` is none, as the hub reads it.
     let saves = if arguments.get("output_file").is_some_and(|path| !path.is_null()) { SAVE_TO_FOLDER_WAIT } else { Duration::ZERO };
-    Duration::from_millis(ms) + Duration::from_secs(15) + saves
+    // An empty list is none too.
+    let given = arguments.get("input_files").and_then(Value::as_array).is_some_and(|files| !files.is_empty());
+    let stages = if given { Duration::from_millis(EXEC_INPUT_STAGE_MOST_MS) } else { Duration::ZERO };
+    Duration::from_millis(ms) + Duration::from_secs(15) + saves + stages
 }
 
 /// The least a `channel_send` is waited for: [`CHANNEL_SEND_WAIT`], and
@@ -2030,6 +2077,14 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         ("branch_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`ref_name`, default `refs/pill/handoffs/<branch>`) in the fetched folder before retrying"),
         ("git_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>` or `refs/tags/<tag>`) in the fetched folder before retrying"),
         (_, CallKind::Command) if attempt.keyed => format!("the hub did not answer within {seconds} seconds {stalled}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
+        // An upload that went out may have landed: where to look for it
+        // before sending it again.
+        ("wiki_asset_upload", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
+        ("deliverable_register", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
+        ("deliverable_commit_revision", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the revision may still have been added. Check with `deliverables_revisions` before retrying"),
+        ("deliverable_commit", CallKind::MayRun) => format!(
+            "the hub did not answer within {seconds} seconds {stalled}: the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate"
+        ),
         // Through `tool_run` the hub reads a key only inside `args`.
         (_, CallKind::Command) if attempt.via_tool_run => format!(
             "the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key inside `args` from the first attempt when retries must be once-only)"
@@ -2706,6 +2761,14 @@ mod tests {
         assert_eq!(wait_for("integration_outward_send", &json!({ "ask": "a", "part": "p1" }), settings), Duration::from_secs(135));
         assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "integration_outward_send", "args": {} }), settings), Duration::from_secs(135));
         assert_eq!(wait_for("integration_outward_send", &none, Duration::from_secs(600)), Duration::from_secs(600), "a longer setting still wins");
+        // A sign-in the hub runs, started or polled: past the 120 s it gives
+        // the vendor. One called off is answered at once.
+        for tool in ["integration_remote_mcp_oauth_start", "integration_remote_mcp_oauth_poll"] {
+            assert_eq!(wait_for(tool, &json!({ "flow_id": "rmo_1" }), settings), Duration::from_secs(150), "{tool}");
+            assert_eq!(wait_for(TOOL_RUN, &json!({ "name": tool, "args": {} }), settings), Duration::from_secs(150), "{tool} through tool_run");
+            assert_eq!(wait_for(tool, &none, Duration::from_secs(600)), Duration::from_secs(600), "{tool}: a longer setting still wins");
+        }
+        assert_eq!(wait_for("integration_remote_mcp_oauth_cancel", &json!({ "flow_id": "rmo_1" }), settings), settings);
         let recall = late("recall_ask", RECALL_ASK_WAIT, LinkPhase::Connected, 1, CallKind::Reads, Attempt::default());
         assert!(recall.contains("within 3720 seconds") && recall.contains("recall_search"), "{recall}");
         assert_eq!(late("board_read", settings, LinkPhase::Connected, 2, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=2)");
@@ -3109,9 +3172,108 @@ mod tests {
         }
     }
 
+    /// A few calls whose file the hub reads where the thread runs, and calls
+    /// of the same tools that name none: the whole table is beside
+    /// `pill_proto::tool_run::reads_from_folder`, which judges them.
+    fn folder_reads() -> Vec<(&'static str, Value, bool)> {
+        let media = |src: &str| json!({ "kind": "media", "src": src });
+        vec![
+            ("wiki_asset_upload", json!({ "path": "shots/a.png" }), true),
+            ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png", "path": null }), false),
+            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": "/w/a.png" }] }), true),
+            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [] }), false),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("/w/a.png")] }), true),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00")] }), false),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("/w/a.png")] }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "add_parts": json!([{ "kind": "choice", "options": [{ "id": "a", "blocks": [media("/w/a.png")] }] }]).to_string() }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
+            ("deliverable_commit_revision", json!({}), true),
+            ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+        ]
+    }
+
+    /// A call whose file the hub reads where the thread runs is waited for
+    /// past all the hub may spend reading the largest one, called by its own
+    /// name or through `tool_run` in any shape, a longer setting still
+    /// winning; the same tool given its content inline, or a field that is
+    /// blank, `null` or empty, keeps the settings' time.
+    #[test]
+    fn an_upload_from_the_folder_is_waited_for_as_long_as_the_hub_reads_it() {
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        let secs = Duration::from_secs;
+        let (one, many) = (UPLOAD_FROM_FOLDER_WAIT + LONG_POLL_GRACE, UPLOAD_MANY_FROM_FOLDER_WAIT + LONG_POLL_GRACE);
+        assert_eq!((one, many), (secs(390), secs(630)));
+        // The largest file in pieces, 20 s for each: 16 MiB (the hub's
+        // `COMMIT_BYTES_MOST`), and 25 MiB of a message's or an ask's, whose
+        // first piece is a small one.
+        let pieces = |bytes: u64| bytes.div_ceil(pill_proto::wire::ATTACHMENT_PIECE_MOST);
+        assert!(UPLOAD_FROM_FOLDER_WAIT > secs(20 * pieces(16 << 20)), "past the hub's reads of the largest file");
+        assert!(UPLOAD_MANY_FROM_FOLDER_WAIT > secs(20 * (pieces(pill_proto::attach::UPLOAD_MOST) + 1)), "past the hub's reads of the largest file");
+        for (tool, args, reads) in folder_reads() {
+            let floor = if ["thread_send_attached", "ask_raise", "ask_update"].contains(&tool) { many } else { one };
+            let held = if reads { floor } else { settings };
+            assert_eq!(wait_for(tool, &args, settings), held, "{tool} {args}");
+            assert_eq!(wait_for(tool, &args, secs(900)), secs(900), "{tool} {args}: a longer setting still wins");
+            for run in [
+                json!({ "name": tool, "args": args }),
+                json!({ "name": tool, "arguments": args }),
+                json!({ "name": tool, "args": args.to_string() }),
+                json!({ "name": format!("mcp__pill__{tool}"), "args": args }),
+                json!({ "name": tool.replacen('_', ".", 1), "args": args }),
+                json!({ "name": TOOL_RUN, "args": { "name": tool, "args": args } }),
+            ] {
+                assert_eq!(wait_for(TOOL_RUN, &run, settings), held, "{run}");
+                assert_eq!(wait_for(TOOL_RUN, &run, secs(900)), secs(900), "{run}: a longer setting still wins");
+            }
+        }
+    }
+
+    /// A late upload that went out is told where to look for what it made,
+    /// on every surface; one that never left is safe to retry, and a keyed
+    /// command safe to retry with its key. `deliverable_commit` takes no
+    /// key: one given promises nothing.
+    #[test]
+    fn a_late_upload_from_the_folder_says_where_to_look_for_it() {
+        let spec = |name: &str| ToolSpec { name: name.into(), ..ToolSpec::default() };
+        let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", TOOL_RUN].map(spec);
+        let tiered = [spec(TOOL_RUN)];
+        let head = "the hub did not answer within 390 seconds (phase=hub_unresponsive, node_waiting=1): ";
+        for (tool, kind, hint) in [
+            ("wiki_asset_upload", CallKind::Command, "the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
+            ("deliverable_register", CallKind::Command, "the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
+            ("deliverable_commit_revision", CallKind::Command, "the revision may still have been added. Check with `deliverables_revisions` before retrying"),
+            (
+                "deliverable_commit",
+                CallKind::MayRun,
+                "the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate",
+            ),
+        ] {
+            let through = json!({ "name": tool, "args": {} });
+            for tools in [&full[..], &tiered[..]] {
+                assert_eq!(call_kind(tools, tool, &json!({})), kind, "{tool} by its own name");
+                assert_eq!(call_kind(tools, TOOL_RUN, &through), kind, "{tool} through tool_run");
+            }
+            let wait = UPLOAD_FROM_FOLDER_WAIT + LONG_POLL_GRACE;
+            for via_tool_run in [false, true] {
+                let said = |transmitted: bool, keyed: bool| late(tool, wait, LinkPhase::Connected, 1, kind, Attempt { transmitted, keyed, via_tool_run });
+                for keyed in [false, true] {
+                    assert_eq!(said(false, keyed), format!("{head}the call never left this node (nothing was changed; safe to retry)"), "{tool} never sent");
+                }
+                assert_eq!(said(true, false), format!("{head}{hint}"), "{tool} sent");
+                let with_key = if kind == CallKind::Command { "the change may still be made; retrying with the same idempotency_key is safe (made once)" } else { hint };
+                assert_eq!(said(true, true), format!("{head}{with_key}"), "{tool} sent with a key");
+            }
+        }
+    }
+
     /// An integration's run whose output goes to a file is waited for as
-    /// long as the file may take to land once it has ended, by its own name
-    /// or through `tool_run`; any other as long as it always was.
+    /// long as the file may take to land once it has ended, one given files
+    /// as long as they may take to be staged before it starts, by its own
+    /// name or through `tool_run`; any other as long as it always was.
     #[test]
     fn an_integrations_output_file_is_waited_for_past_its_run() {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
@@ -3123,6 +3285,10 @@ mod tests {
             (json!({ "output_file": "out/guide.json" }), 120 + 15 + 600),
             (json!({ "output_file": "out/guide.json", "timeout_s": 600 }), 600 + 15 + 600),
             (json!({ "output_file": "out/guide.json", "timeout_s": 9_999 }), 600 + 15 + 600),
+            (json!({ "input_files": null }), 120 + 15),
+            (json!({ "input_files": [] }), 120 + 15),
+            (json!({ "input_files": ["dist"] }), 120 + 15 + 600),
+            (json!({ "input_files": [{ "from": "a/dist", "to": "dist" }], "output_file": "out/x", "timeout_s": 600 }), 600 + 15 + 600 + 600),
         ] {
             assert_eq!(integration_within(&args), secs(held), "{args}");
             let within = secs(held) + LONG_POLL_GRACE;
@@ -3131,7 +3297,7 @@ mod tests {
         }
         assert_eq!(wait_for("integration_exec", &json!({ "output_file": "x" }), secs(3_000)), secs(3_000), "a longer setting still wins");
         // Under what the engine gives any tool ([`RECALL_ASK_WAIT`]).
-        assert!(integration_within(&json!({ "output_file": "x", "timeout_s": 600 })) + LONG_POLL_GRACE < RECALL_ASK_WAIT);
+        assert!(integration_within(&json!({ "output_file": "x", "input_files": ["a"], "timeout_s": 600 })) + LONG_POLL_GRACE < RECALL_ASK_WAIT);
     }
 
     /// Native MCP pictures: a hub's answer with `images` reaches the

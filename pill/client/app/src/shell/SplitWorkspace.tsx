@@ -5,6 +5,9 @@
 // sizes them. `.sp-ws` is the host they share, measured for the divider and the ratio's floor.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
+import { isImeComposing } from "../kit/ime";
 import { phone } from "../route";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
@@ -76,7 +79,7 @@ export function PrimaryThreadPane(props: { id: string }): JSX.Element {
 /** A thread's project, in words: its project's name, or Home. */
 function useProjectName(): (project: string | null | undefined) => string {
   const m = useModel();
-  return (project) => (project ? str(m.projects().find((p) => p.id === project)?.name) || "Project" : "Home");
+  return (project) => (project ? str(m.projects().find((p) => p.id === project)?.name) || t("common.project") : t("common.home"));
 }
 
 /** One pane's bar: the pane's place, the focus cue, and its tools (the second pane's switch, swap, detach and close). */
@@ -101,7 +104,7 @@ function SplitBar(props: { role: PaneRole }): JSX.Element {
     },
   );
   return (
-    <div class="sp-bar" data-role={props.role} data-active={active() ? "" : undefined} role="group" aria-label={secondary() ? "Second pane" : "First pane"}>
+    <div class="sp-bar" data-role={props.role} data-active={active() ? "" : undefined} role="group" aria-label={secondary() ? t("panels.split.second") : t("panels.split.first")}>
       <Show when={secondary()}>
         <button
           type="button"
@@ -112,25 +115,25 @@ function SplitBar(props: { role: PaneRole }): JSX.Element {
           aria-controls={pickerOpen() ? "sp-pick-list" : undefined}
           onClick={() => (pickerOpen() ? closeSplitPicker() : openPicker())}
         >
-          <span>Switch thread</span>
+          <span>{t("panels.split.switch")}</span>
           <Ic i="i-down" class="ic s sp-sw-c" />
         </button>
       </Show>
       <span class="sp-lbl one">{name(thread()?.project)}</span>
       <Show when={active()}>
-        <span class="sp-tok">Active</span>
+        <span class="sp-tok">{t("panels.split.active")}</span>
       </Show>
       <span class="sp-tools">
         <Show when={secondary()}>
-          <button type="button" class="ib sp-ib" aria-label="Swap panes" title="Swap panes" onClick={() => swapSplitPanes()}>
+          <button type="button" class="ib sp-ib" aria-label={t("panels.split.swap")} title={t("panels.split.swap")} onClick={() => swapSplitPanes()}>
             <Ic i="i-swap" class="ic s" />
           </button>
         </Show>
-        <button type="button" class="ib sp-ib" aria-label="Detach to mini pill" title="Detach to mini pill" onClick={() => thread() && detachMiniPill(thread()!.id, thread()!.project)}>
+        <button type="button" class="ib sp-ib" aria-label={t("panels.split.detach")} title={t("panels.split.detach")} onClick={() => thread() && detachMiniPill(thread()!.id, thread()!.project)}>
           <Ic i="i-small" class="ic s" />
         </button>
         <Show when={secondary()}>
-          <button type="button" class="ib sp-ib" aria-label="Close split pane" title="Close split pane" onClick={(e) => closeSplitPane(e.shiftKey)}>
+          <button type="button" class="ib sp-ib" aria-label={t("panels.split.close")} title={t("panels.split.close")} onClick={(e) => closeSplitPane(e.shiftKey)}>
             <Ic i="i-x" class="ic s" />
           </button>
         </Show>
@@ -167,7 +170,7 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
   const items = createMemo(() => {
     const open = rows()
       .filter((r: Row) => str(r.state) !== "archived" && !r.parent && !r.assistant && searchableThread(r))
-      .map((r: Row) => ({ id: str(r.id), title: str(r.title) || "New thread", project: name(str(r.project) || null), projectId: str(r.project) || null, at: lastTurnAt(r) }));
+      .map((r: Row) => ({ id: str(r.id), title: str(r.title) || t("common.untitledThread"), project: name(str(r.project) || null), projectId: str(r.project) || null, at: lastTurnAt(r) }));
     return rankThreads(open, q(), recent(), [primary()?.id ?? null, shownSecondary()?.id ?? null]).slice(0, 40);
   });
   createEffect(q, (_, was) => void (was !== undefined && setSel(null)));
@@ -194,7 +197,7 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
       const next = (untrack(at) + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
       setAt(next);
       list?.querySelector(`#sp-opt-${next}`)?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && !isImeComposing(e)) {
       e.preventDefault();
       pick(untrack(at));
     } else if (e.key === "Escape") {
@@ -211,8 +214,8 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
           ref={(el: HTMLInputElement) => (input = el)}
           class="sp-pick-q"
           type="search"
-          placeholder="Find a thread"
-          aria-label="Find a thread"
+          placeholder={t("panels.split.find")}
+          aria-label={t("panels.split.find")}
           role="combobox"
           aria-autocomplete="list"
           aria-controls="sp-pick-list"
@@ -227,7 +230,7 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
           onKeyDown={onKey}
         />
       </div>
-      <ul class="sp-pick-l" id="sp-pick-list" role="listbox" aria-label="Threads" ref={(el: HTMLUListElement) => (list = el)}>
+      <ul class="sp-pick-l" id="sp-pick-list" role="listbox" aria-label={t("common.threads")} ref={(el: HTMLUListElement) => (list = el)}>
         <For each={items()} keyed={(it) => it.id}>
           {(it, i) => (
             <li
@@ -246,7 +249,7 @@ function SplitPicker(props: { onClose: () => void; slot?: boolean }): JSX.Elemen
         </For>
       </ul>
       <Show when={!items().length}>
-        <p class="sp-pick-none">No threads</p>
+        <p class="sp-pick-none">{t("panels.split.none")}</p>
       </Show>
     </div>
   );
@@ -283,7 +286,7 @@ function SplitDivider(): JSX.Element {
       role="separator"
       tabindex="0"
       aria-orientation="vertical"
-      aria-label="Resize panes"
+      aria-label={t("panels.split.resize")}
       aria-valuemin={bounds().min}
       aria-valuemax={bounds().max}
       aria-valuenow={Math.round(effectiveRatio() * 100)}
@@ -355,17 +358,17 @@ function PickSlot(): JSX.Element {
       style={splitStyle()}
       data-split-role="secondary"
       data-split-active={activePane() === "secondary" ? "" : undefined}
-      aria-label="Open a thread beside"
+      aria-label={t("panels.split.openBeside")}
       onPointerDown={() => setActiveSplitPane("secondary")}
       onFocusIn={() => setActiveSplitPane("secondary")}
     >
-      <div class="sp-bar" data-role="secondary" data-active={activePane() === "secondary" ? "" : undefined} role="group" aria-label="Second pane">
-        <span class="sp-lbl one">Open beside</span>
+      <div class="sp-bar" data-role="secondary" data-active={activePane() === "secondary" ? "" : undefined} role="group" aria-label={t("panels.split.second")}>
+        <span class="sp-lbl one">{t("panels.split.beside")}</span>
         <Show when={activePane() === "secondary"}>
-          <span class="sp-tok">Active</span>
+          <span class="sp-tok">{t("panels.split.active")}</span>
         </Show>
         <span class="sp-tools">
-          <button type="button" class="ib sp-ib" aria-label="Close split pane" title="Close split pane" onClick={() => closeSplitPane()}>
+          <button type="button" class="ib sp-ib" aria-label={t("panels.split.close")} title={t("panels.split.close")} onClick={() => closeSplitPane()}>
             <Ic i="i-x" class="ic s" />
           </button>
         </span>

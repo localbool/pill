@@ -62,6 +62,7 @@ code, pre { font: 400 13px/20px var(--mono); font-variant-ligatures: none; }
 
 .panel { background: var(--panel); border-radius: 16px; padding: 20px; }
 .ask { gap: 8px; }
+.ask > * + label { margin-top: 8px; }
 
 /* A field and what it opens, in one capsule. */
 .field { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--control); }
@@ -113,7 +114,7 @@ button, .button {
 button:not(.pri, :disabled):active, .button:active { background: var(--press); }
 .pri:not(:disabled):active { opacity: 0.76; }
 button:disabled { background: var(--control); color: var(--text-2); cursor: default; }
-[aria-busy="true"]::before, #step::before {
+[aria-busy="true"]::before {
   content: "";
   width: 16px;
   height: 16px;
@@ -122,9 +123,8 @@ button:disabled { background: var(--control); color: var(--text-2); cursor: defa
   border-radius: 999px;
   animation: turn 900ms linear infinite;
 }
-#step { display: flex; align-items: center; gap: 8px; }
 @keyframes turn { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { [aria-busy="true"]::before, #step::before { animation-duration: 6s; } }
+@media (prefers-reduced-motion: reduce) { [aria-busy="true"]::before { animation-duration: 6s; } }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .chip { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; background: var(--control); color: var(--text-2); padding: 4px 12px; font: 600 13px/20px var(--sans); }
@@ -143,6 +143,42 @@ button:disabled { background: var(--control); color: var(--text-2); cursor: defa
 .step:not(.done, [aria-current]) h2 { color: var(--text-2); }
 .actions { display: flex; grid-area: 1 / 3; gap: 8px; }
 .body, .step > .fault { grid-column: 2 / -1; min-width: 0; margin: 8px 0; }
+
+/* How far a step is: its phase, a bar, what it is made of, the file at hand. */
+.progress { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.phase { display: flex; align-items: baseline; gap: 8px; }
+.phase b { color: var(--text); font-weight: 600; }
+.phase .amount { margin-left: auto; color: var(--text); font-weight: 600; }
+/* Beside the step's name, on its baseline: which phase of how many. */
+.count { padding-top: 2px; color: var(--text-2); font-size: 14px; line-height: 20px; }
+/* As tall in every phase, so that the steps below stay where they are. */
+#checking { min-height: 90px; align-content: start; }
+/* How much is done, and how fast: apart, so that neither moves the other. */
+.metrics { display: flex; justify-content: space-between; gap: 12px; min-height: 20px; }
+.metrics, .file { font-size: 13px; }
+.much, .pace { display: flex; white-space: nowrap; }
+.much > * + *::before, .pace > * + *::before { content: "·"; margin: 0 6px; }
+/* In the place of the speed, and no taller than its line. */
+.metrics .chip { align-self: center; margin: -4px 0 -4px auto; }
+.file { display: flex; }
+.file code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stalled { color: var(--fault); }
+.meter { display: block; width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--control); -webkit-appearance: none; appearance: none; }
+.meter::-webkit-progress-bar { background: none; }
+.meter::-webkit-progress-value { border-radius: 999px; background: var(--button); transition: width 500ms linear, inline-size 500ms linear; }
+.meter::-moz-progress-bar { border-radius: 999px; background: var(--button); transition: width 500ms linear; }
+/* Not known how far: a part of the bar that crosses it. Drawn on the bar
+   itself, the one part of it every browser animates. */
+.meter:indeterminate { background: linear-gradient(90deg, transparent, var(--button) 40% 60%, transparent) 0 0 / 40% 100% no-repeat var(--control); animation: cross 1400ms ease-in-out infinite; }
+.meter:indeterminate::-webkit-progress-value { background: none; }
+.meter:indeterminate::-moz-progress-bar { background: none; }
+@keyframes cross { from { background-position-x: -66.7%; } to { background-position-x: 166.7%; } }
+@media (prefers-reduced-motion: reduce) {
+  .meter:indeterminate { background-position-x: 50%; animation: fade 2400ms ease-in-out infinite; }
+  .meter::-webkit-progress-value { transition: none; }
+  .meter::-moz-progress-bar { transition: none; }
+}
+@keyframes fade { 50% { opacity: 0.4; } }
 
 dl > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; min-height: 36px; }
 dd { display: flex; align-items: center; min-width: 0; font-size: 15px; line-height: 20px; }
@@ -190,6 +226,10 @@ pre { max-height: 320px; overflow: auto; white-space: pre-wrap; }
   .step:not(.done) > .actions { grid-area: auto / 1 / auto / -1; margin: 8px 0 4px; }
   .step:not(.done) > .actions > .pri { flex: 1; }
   .body, .step > .fault { grid-column: 1 / -1; }
+  #checking { min-height: 110px; }
+  .much, .pace { display: grid; }
+  .pace { justify-items: end; }
+  .much > * + *::before, .pace > * + *::before { content: none; }
   dl > div { grid-template-columns: 96px minmax(0, 1fr); }
   summary { grid-template-columns: 96px minmax(0, 1fr) 20px; }
 }

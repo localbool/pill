@@ -6,6 +6,10 @@
 
 import { plainWords } from "../shell/refusals";
 import { machineWords } from "./nodeStorageModel";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
@@ -59,7 +63,7 @@ const CATEGORIES: readonly Category[] = ["pill", "project", "ai", "code", "custo
 const STATES: readonly EntryState[] = ["excluded_by_pill", "already_excluded", "kept_indexed", "covered", "skipped", "error", "still_excluded"];
 /** Those macOS refused, either way: what `1 failed` counts. */
 const refused = (state: EntryState): boolean => state === "error" || state === "still_excluded";
-const UNAVAILABLE: Record<string, string> = { needs_update: "Needs a newer Pill", not_supported: "Not supported on this macOS" };
+const UNAVAILABLE: Record<string, string> = { get needs_update() { return t("settings.harnesses.needsNewerPill"); }, get not_supported() { return t("settings.nodeSpotlightModel.notSupportedMacos"); } };
 
 /** `Node.spotlight_status` as this page reads it; null until the Mac, or the hub for it, has said anything. */
 export function reportOf(v: unknown): Report | null {
@@ -108,11 +112,11 @@ export const pending = (s: Settings, r: Report | null): boolean => (r?.rev ?? 0)
 
 /** The groups, in the order they are drawn, whatever state their folders are in. */
 export const GROUPS: ReadonlyArray<{ id: Category; name: string; fact: (n: number) => string }> = [
-  { id: "project", name: "Projects", fact: (n) => `${n} project${n === 1 ? "" : "s"}` },
-  { id: "code", name: "Code", fact: (n) => `${n} code` },
-  { id: "ai", name: "AI tools", fact: (n) => `${n} AI` },
-  { id: "custom", name: "Added", fact: (n) => `${n} added` },
-  { id: "pill", name: "Pill", fact: (n) => `${n} Pill` },
+  { id: "project", get name() { return t("settingsInline.settings.projects"); }, fact: (n) => t(n === 1 ? "settings.nodeSpotlightModel.projects.one" : "settings.nodeSpotlightModel.projects.many", { n }) },
+  { id: "code", get name() { return t("settingsInline.nodeSpotlightModel.code"); }, fact: (n) => t("settings.nodeSpotlightModel.code2", { n }) },
+  { id: "ai", get name() { return t("settings.nodeSpotlightModel.aiTools"); }, fact: (n) => t("settings.nodeSpotlightModel.ai", { n }) },
+  { id: "custom", get name() { return t("settingsInline.nodeSpotlightModel.added"); }, fact: (n) => t("settings.nodeSpotlightModel.added2", { n }) },
+  { id: "pill", name: "Pill", fact: (n) => t("settings.nodeSpotlightModel.pill", { n }) },
 ];
 
 export interface FolderRow {
@@ -136,11 +140,11 @@ export interface FolderRow {
   dim: boolean;
 }
 
-const SKIPPED: Record<string, string> = { missing: "Not found", link: "Symlink", protected: "Too broad" };
-export const KEPT = "Kept indexed";
-const NOT_EXCLUDED = "Not excluded";
+const SKIPPED: Record<string, string> = { get missing() { return notFound(); }, get link() { return t("settings.nodeSpotlightModel.symlink"); }, get protected() { return t("settings.nodeSpotlightModel.tooBroad"); } };
+export const KEPT = () => t("settings.nodeSpotlightModel.keptIndexed");
+const NOT_EXCLUDED = () => t("settings.nodeSpotlightModel.notExcluded");
 /** One macOS would not put back into Spotlight: it is excluded, so never said to be "Not excluded". */
-const STILL_EXCLUDED = "Still excluded";
+const STILL_EXCLUDED = () => t("settings.nodeSpotlightModel.stillExcluded");
 
 const inside = (path: string, folder: string) => path !== folder && path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
 /** A path as the Mac says it: from the home where it is under it. */
@@ -159,7 +163,7 @@ export function rowsOf(s: Settings, r: Report | null, again: ReadonlySet<string>
   const rows: FolderRow[] = [];
   const row = (path: string, group: Category, more: Partial<FolderRow>): void => {
     const words = more.words ?? "";
-    rows.push({ path, group, excluded: false, mark: "false", fault: false, line: "", quiet: false, ...more, words, dim: words === KEPT || Object.values(SKIPPED).includes(words) });
+    rows.push({ path, group, excluded: false, mark: "false", fault: false, line: "", quiet: false, ...more, words, dim: words === KEPT() || Object.values(SKIPPED).includes(words) });
   };
   // What was said with it off names only what could not be given back.
   const entries = r?.enabled ? r.entries : [];
@@ -169,7 +173,7 @@ export function rowsOf(s: Settings, r: Report | null, again: ReadonlySet<string>
       const stuck = e.state === "still_excluded";
       // Removed: gone at once, unless macOS would not give it back.
       if (own === undefined) {
-        if (stuck) row(e.path, "custom", { mark: "mixed", words: STILL_EXCLUDED, fault: true, line: e.reason });
+        if (stuck) row(e.path, "custom", { mark: "mixed", words: STILL_EXCLUDED(), fault: true, line: e.reason });
         continue;
       }
       const failed = e.state === "error";
@@ -177,24 +181,24 @@ export function rowsOf(s: Settings, r: Report | null, again: ReadonlySet<string>
         excluded: stuck || e.state === "excluded_by_pill" || e.state === "already_excluded",
         mark: failed ? "mixed" : e.state === "skipped" ? "false" : "true",
         remove: { remove_extra_paths: [own] },
-        words: failed ? NOT_EXCLUDED : e.state === "skipped" ? (SKIPPED[e.reason] ?? NOT_EXCLUDED) : "",
+        words: failed ? NOT_EXCLUDED() : e.state === "skipped" ? (SKIPPED[e.reason] ?? NOT_EXCLUDED()) : "",
         fault: failed,
-        line: failed ? e.reason : e.state === "covered" && e.reason ? `In ${e.reason}` : "",
+        line: failed ? e.reason : e.state === "covered" && e.reason ? t("settings.nodeSpotlightModel.in", { reason: e.reason }) : "",
       });
-    } else if (e.state === "already_excluded") row(e.path, e.category, { excluded: true, mark: "true", words: "Already excluded", quiet: true });
-    else if (e.state === "skipped") row(e.path, e.category, { words: SKIPPED[e.reason] ?? NOT_EXCLUDED });
+    } else if (e.state === "already_excluded") row(e.path, e.category, { excluded: true, mark: "true", words: t("settings.nodeSpotlightModel.alreadyExcluded"), quiet: true });
+    else if (e.state === "skipped") row(e.path, e.category, { words: SKIPPED[e.reason] ?? NOT_EXCLUDED() });
     else if (keep.has(e.path)) {
       const stuck = e.state === "still_excluded";
-      row(e.path, e.category, { press: { remove_keep_indexed: [e.path] }, mark: stuck ? "mixed" : "false", words: stuck ? STILL_EXCLUDED : KEPT, fault: stuck, line: stuck ? e.reason : "" });
-    } else if (e.state === "still_excluded" && !again.has(e.path)) row(e.path, e.category, { mark: "mixed", words: STILL_EXCLUDED, fault: true, line: e.reason });
-    else if (e.state === "error") row(e.path, e.category, { press: { add_keep_indexed: [e.path] }, mark: "mixed", words: NOT_EXCLUDED, fault: true, line: e.reason });
+      row(e.path, e.category, { press: { remove_keep_indexed: [e.path] }, mark: stuck ? "mixed" : "false", words: stuck ? STILL_EXCLUDED() : KEPT(), fault: stuck, line: stuck ? e.reason : "" });
+    } else if (e.state === "still_excluded" && !again.has(e.path)) row(e.path, e.category, { mark: "mixed", words: STILL_EXCLUDED(), fault: true, line: e.reason });
+    else if (e.state === "error") row(e.path, e.category, { press: { add_keep_indexed: [e.path] }, mark: "mixed", words: NOT_EXCLUDED(), fault: true, line: e.reason });
     else row(e.path, e.category, { press: { add_keep_indexed: [e.path] }, excluded: true, mark: "true" });
   }
   // One added since the report, or on its way: excluded with the folder around it, else to be excluded.
   for (const [path, own] of extra) {
     if (rows.some((x) => x.path === path)) continue;
     const around = rows.find((x) => x.excluded && inside(path, x.path));
-    row(path, "custom", { excluded: !around, mark: "true", remove: { remove_extra_paths: [own] }, line: around ? `In ${around.path}` : "" });
+    row(path, "custom", { excluded: !around, mark: "true", remove: { remove_extra_paths: [own] }, line: around ? t("settings.nodeSpotlightModel.in2", { path: around.path }) : "" });
   }
   const at = (group: Category) => GROUPS.findIndex((g) => g.id === group);
   // By path as a person reads down it, capitals and small letters together; one spelled two ways, as written.
@@ -205,11 +209,11 @@ export function rowsOf(s: Settings, r: Report | null, again: ReadonlySet<string>
 /** The folded row in short: how many are excluded, how many failed, and the facts under its name, none of them 0. */
 export function summed(rows: readonly FolderRow[]): { excluded: number; failed: number; facts: string[] } {
   const of = (group: Category) => rows.filter((x) => x.group === group && x.excluded).length;
-  const kept = rows.filter((x) => x.words === KEPT).length;
+  const kept = rows.filter((x) => x.words === KEPT()).length;
   return {
     excluded: rows.filter((x) => x.excluded).length,
-    failed: rows.filter((x) => x.words === NOT_EXCLUDED || x.words === STILL_EXCLUDED).length,
-    facts: [...GROUPS.filter((g) => of(g.id)).map((g) => g.fact(of(g.id))), ...(kept ? [`${kept} kept indexed`] : [])],
+    failed: rows.filter((x) => x.words === NOT_EXCLUDED() || x.words === STILL_EXCLUDED()).length,
+    facts: [...GROUPS.filter((g) => of(g.id)).map((g) => g.fact(of(g.id))), ...(kept ? [t("settings.nodeSpotlightModel.keptIndexed2", { kept })] : [])],
   };
 }
 
@@ -217,8 +221,8 @@ export function summed(rows: readonly FolderRow[]): { excluded: number; failed: 
 export function foldOf(s: Settings, r: Report | null, rows: readonly FolderRow[], online: boolean): { value: string; opens: boolean } {
   const opens = rows.length > 0;
   // Not looked at since it was turned on: any row is one added here, and how many the Mac finds is not known.
-  if (!r?.enabled || (r.error && !opens)) return { value: online && pending(s, r) ? "Checking" : "Not checked yet", opens };
-  return { value: opens ? `${summed(rows).excluded} excluded` : "None found", opens };
+  if (!r?.enabled || (r.error && !opens)) return { value: online && pending(s, r) ? t("settingsInline.updates.checking") : t("settingsInline.harnesses.notCheckedYet"), opens };
+  return { value: opens ? t("settings.nodeSpotlightModel.excluded", { excluded: summed(rows).excluded }) : t("settings.nodeSpotlightModel.noneFound"), opens };
 }
 
 // --------------------------------------------------------------------- a folder as it is typed
@@ -243,18 +247,18 @@ export function tooBroad(path: string): boolean {
 export function typed(text: string, s: Settings, rows: readonly FolderRow[], home: string): { path: string; fault: string } {
   const given = text.trim();
   const no = (fault: string) => ({ path: "", fault });
-  if (!given) return no("Enter a folder.");
-  if (new TextEncoder().encode(given).length > MOST_PATH_BYTES) return no("That path is too long.");
+  if (!given) return no(t("settingsInline.projectPage.enterFolder"));
+  if (new TextEncoder().encode(given).length > MOST_PATH_BYTES) return no(t("settings.nodeSpotlightModel.pathTooLong"));
   // eslint-disable-next-line no-control-regex -- the hub's own `char::is_control`, the C1 controls with it.
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(given)) return no("No hidden characters in the path.");
-  if (!given.startsWith("/") && given !== "~" && !given.startsWith("~/")) return no("Start with / or ~/.");
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(given)) return no(t("settings.nodeSpotlightModel.noHiddenCharactersPath"));
+  if (!given.startsWith("/") && given !== "~" && !given.startsWith("~/")) return no(t("settingsInline.projectPage.start"));
   const parts = given.replace(/^~/, "").split("/").filter((p) => p && p !== ".");
-  if (parts.includes("..")) return no("No .. in the path.");
+  if (parts.includes("..")) return no(t("settingsInline.projectPage.noPath"));
   const path = underHome(`${given.startsWith("~") ? "~" : ""}/${parts.join("/")}`, home);
-  if (tooBroad(path.replace(/^~\/$/, "~"))) return no("Too broad. Pick a folder inside it.");
+  if (tooBroad(path.replace(/^~\/$/, "~"))) return no(t("settings.nodeSpotlightModel.tooBroadPickFolderInside"));
   // One that is kept indexed is excluded again by adding it, not refused.
-  const listed = rows.some((x) => x.path === path && x.words !== KEPT && x.words !== STILL_EXCLUDED);
-  if (listed || s.extra.some((p) => underHome(p, home) === path)) return no("Already in the list.");
-  if (s.extra.length >= MOST_FOLDERS) return no(`At most ${MOST_FOLDERS} folders.`);
+  const listed = rows.some((x) => x.path === path && x.words !== KEPT() && x.words !== STILL_EXCLUDED());
+  if (listed || s.extra.some((p) => underHome(p, home) === path)) return no(t("settingsInline.projectPage.alreadyList"));
+  if (s.extra.length >= MOST_FOLDERS) return no(t("settings.nodeSpotlightModel.mostFolders", { mostFolders: MOST_FOLDERS }));
   return { path, fault: "" };
 }

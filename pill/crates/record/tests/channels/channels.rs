@@ -5713,6 +5713,31 @@ fn a_thread_raises_asks_only_for_itself_or_threads_it_answers_for() {
     assert!(matches!(w.refused(World::agent(&helper), asking(&assistant, vec![text_part()])), Rejected::NotAllowed { .. }));
 }
 
+/// One change to roles of one name in several projects, proposed by a helper
+/// outside them, is told to the assistant a line each that says which role
+/// and whose: never the same line over and over.
+#[test]
+fn the_assistant_is_told_which_change_of_a_bundle_each_part_is() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Move the auditors");
+    let changes: Vec<serde_json::Value> = ["Launch", "Books"]
+        .into_iter()
+        .map(|name| {
+            let project = w.project(name);
+            let role = w.role("gate-auditor", |r| r.scope = Scope::Project { project: project.clone() });
+            serde_json::json!({ "change": { "name": "role.update", "args": { "role": role, "at_once": 2 } }, "why": "" })
+        })
+        .collect();
+    let propose: Command = serde_json::from_value(serde_json::json!({ "name": "settings.propose", "args": { "title": "Two audits at once", "context": "Audits queue behind each other in both projects, so each would run two.", "changes": changes } })).unwrap();
+    let ask = raised_ask(&w.ok(World::agent(&helper), propose));
+    let told = told_to(&w, &assistant);
+    let line = |part: &str| told.lines().find(|line| line.contains(&format!("part `{part}`"))).unwrap_or_else(|| panic!("no line for {part}: {told}")).to_owned();
+    assert!(told.contains(ask.id.as_str()));
+    assert!(line("c1").contains("Change the role gate-auditor in Launch: threads at once: "), "{told}");
+    assert!(line("c2").contains("Change the role gate-auditor in Books: threads at once: "), "{told}");
+}
+
 /// An ask that makes a one-time secret is told to the assistant as the
 /// owner's to confirm in the app: it is never invited to answer it, while
 /// any other ask of its family is.
@@ -5774,7 +5799,7 @@ fn the_assistant_is_told_of_a_command_with_no_links_key() {
     // Whole in the quote, and across where it is cut short.
     for lead in [0, 125] {
         let command = format!("{}curl 'https://h/?_token={key}&x=1'", "x".repeat(lead));
-        let start = JobStart { secrets: Default::default(), id: None, thread: helper.clone(), command: command.clone(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: helper.clone(), command: command.clone(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None };
         let asked = raised_ask(&w.ok(World::agent(&helper), Command::JobStart(start)));
         assert!(serde_json::to_string(&w.ask(&asked.id)).unwrap().contains(&key), "the ask keeps it whole");
         let all = told_to(&w, &assistant);
@@ -6451,7 +6476,7 @@ fn an_open_hive_ask_is_the_members_once_its_item_goes_behind_a_wall() {
     });
     let careful = w.thread_in(&launch, &careful, "Careful");
     let place = w.place("Office", 2);
-    let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: careful.clone(), command: "make".into(), place: Some(place), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: careful.clone(), command: "make".into(), place: Some(place), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
     let asks = w.store.all::<Ask>().unwrap().len();
     let refused = w.refused(World::agent(&careful), job);
     assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("`place` can't be set on a sandbox job")), "{refused:?}");

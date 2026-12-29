@@ -255,6 +255,52 @@ fn secrets_checked(id: &McpServerId, transport: &McpTransport, secrets: &[Secret
     Ok(secrets.iter().map(|secret| SecretName { name: secret.name.trim().to_owned(), secret_ref: secret.secret_ref.clone(), value: None }).collect())
 }
 
+/// Whether `new` lets in nothing `old` does not. Everywhere is not all
+/// there is: `AudienceScope::All` leaves out sealed projects, and every node
+/// leaves out Agent-Managed servers, so naming one of those is wider.
+fn access_within(ctx: &Ctx, new: &AccessPolicy, old: &AccessPolicy) -> R<bool> {
+    let audience = match (&new.audience, &old.audience) {
+        (AudienceScope::All, AudienceScope::All) => true,
+        (AudienceScope::All, AudienceScope::Scoped { .. }) => false,
+        (AudienceScope::Scoped { projects, .. }, AudienceScope::All) => {
+            // Each one is there (`access_checked`): none was named before.
+            let mut open = true;
+            for project in projects {
+                open &= super::assistant::open_work_on(ctx.conn, Some(project))?;
+            }
+            open
+        }
+        (AudienceScope::Scoped { projects, assistant }, AudienceScope::Scoped { projects: before, assistant: assistant_before }) => {
+            projects.iter().all(|p| before.contains(p)) && (!assistant || *assistant_before)
+        }
+    };
+    let (nodes, sandboxes, vms) = runtime_parts(&new.runtime);
+    let (nodes_before, sandboxes_before, vms_before) = runtime_parts(&old.runtime);
+    let nodes = match (nodes, nodes_before) {
+        (NodeScope::None, _) | (NodeScope::All, NodeScope::All) => true,
+        (NodeScope::All, NodeScope::None | NodeScope::Specific { .. }) => false,
+        (NodeScope::Specific { nodes }, NodeScope::None) => nodes.is_empty(),
+        (NodeScope::Specific { nodes }, NodeScope::Specific { nodes: before }) => nodes.iter().all(|n| before.contains(n)),
+        (NodeScope::Specific { nodes }, NodeScope::All) => {
+            let mut own = true;
+            for node in nodes {
+                own &= ctx.get::<Node>(node.as_str())?.is_some_and(|row| row.agent_managed.is_none());
+            }
+            own
+        }
+    };
+    Ok(audience && nodes && (!sandboxes || sandboxes_before) && (!vms || vms_before))
+}
+
+/// Its nodes, sandboxes and VMs: everywhere is every one of them, as
+/// `AccessPolicy::runtime_allows` reads it.
+fn runtime_parts(runtime: &RuntimeScope) -> (&NodeScope, bool, bool) {
+    match runtime {
+        RuntimeScope::All => (&NodeScope::All, true, true),
+        RuntimeScope::Scoped { nodes, sandboxes, vms } => (nodes, *sandboxes, *vms),
+    }
+}
+
 fn secret_names(secrets: &[SecretName]) -> Vec<&str> {
     secrets.iter().map(|secret| secret.name.as_str()).collect()
 }
@@ -306,6 +352,7 @@ pub(crate) fn mcp_server_add(ctx: &mut Ctx, a: &McpServerAdd) -> R<Output> {
 pub(crate) fn mcp_server_update(ctx: &mut Ctx, a: &McpServerUpdate) -> R<Output> {
     ctx.owner("mcp_server.update", "changes an MCP server")?;
     let mut row = need_server(ctx, &a.id)?;
+    let was_on = row.on;
     let mut changed = Vec::new();
     if let Some(name) = &a.name {
         let name = mcp_server_name_check(name).or_else(invalid)?;
@@ -334,21 +381,33 @@ pub(crate) fn mcp_server_update(ctx: &mut Ctx, a: &McpServerUpdate) -> R<Output>
     }
     // Checked against the transport as it is now, given or not: a secret
     // named as a variable is no header's.
-    let secrets = secrets_checked(&row.id, &row.transport, a.secrets.as_deref().unwrap_or(&row.secrets))?;
-    if secrets != row.secrets {
-        row.secrets = secrets;
-        changed.push("secrets");
+    if a.transport.is_some() || a.secrets.is_some() {
+        let secrets = secrets_checked(&row.id, &row.transport, a.secrets.as_deref().unwrap_or(&row.secrets))?;
+        if secrets != row.secrets {
+            row.secrets = secrets;
+            changed.push("secrets");
+        }
     }
     if let Some(on) = a.on.filter(|on| *on != row.on) {
         row.on = on;
         changed.push("on");
     }
+    let mut widened = false;
     if let Some(access) = &a.access {
         let access = access_checked(ctx, access.clone(), Some(&row.access))?;
         if access != row.access {
+            widened = !access_within(ctx, &access, &row.access)?;
             row.access = access;
             changed.push("access");
         }
+    }
+    // One kept from before a check was made stricter is still turned off,
+    // renamed or narrowed. It is checked whole, as it is now, before it is
+    // edited, turned on, moved, or on for more than it was.
+    let turned_on = row.on && !was_on;
+    if a.transport.is_some() || a.secrets.is_some() || turned_on || changed.contains(&"host_node") || (row.on && widened) {
+        mcp_transport_check(&row.transport).or_else(invalid)?;
+        secrets_checked(&row.id, &row.transport, &row.secrets)?;
     }
     if changed.is_empty() {
         return skipped("the MCP server is that already");

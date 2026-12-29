@@ -9,20 +9,20 @@ import { APPROVABLE, choicesOf, optionLabel, recommendationOf } from "./quick";
 import type { QuickStep } from "./quick";
 import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
-import { isLinkSpendPart } from "./spendApproval";
-import { OUTWARD_ROW } from "./outwardDraft";
-import { preflightRowWords } from "./preflightApproval";
-import { LEASE_ROW } from "./secretLease";
+import { heldYes, isLinkSpendPart, readLinkSpend } from "./spendApproval";
+import { preflightRowWords } from "./preflightRow";
 import { UNLOCK_ROW, takesVaultPassword } from "./vaultLocked";
-import { isCardApprovalPart } from "./cardApproval";
+import { isCardApprovalPart } from "./cardApprovalKind";
 import type { Value } from "./when";
 import type { Held } from "./held";
-import { primaryLabel } from "./native";
+import { pluginAsked, primaryLabel } from "./native";
 import { filesLabel } from "./fileWords";
 import { noticePreviewParts } from "./mobileInbox";
 import { askPageIds, firstOpenPart, notesAnswer, notesText, sendNotesLabel } from "./askReviewNotes";
 import { createProjectLabel, editDirty, initialOf, isProjectSetup, modelAnswer, modelAnswerWords, setupName, setupTicks } from "./askEdits";
 import type { Program, RunsOn } from "./sweepApprove";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
@@ -39,34 +39,45 @@ export { optionLabel };
  * What a row prints where its answer would be when its asker rewrote a part since the member read it (`held.ts`:
  * `changed`): no tick, so nothing made before the rewrite goes unseen; it is looked at on the ask.
  */
-export const REWRITTEN_ROW = "Check your answer";
+export const REWRITTEN_ROW = (): string => t("inbox.row.rewritten");
+
+/** What a row prints for an outward draft: no tick, it is read and sent from its ask. */
+export const OUTWARD_ROW = (): string => t("inbox.out.review");
+
+/** What a row prints for a secret lease: no tick, it is unlocked and approved on its ask. */
+export const LEASE_ROW = (): string => t("inbox.lease.row");
 
 /** What a row with a secret part to answer prints where its answer would be, after a key icon: it has no tick. */
-export const SECRET_ROW = "Secret";
+export const SECRET_ROW = (): string => t("inbox.secret.kind");
 
 /**
  * What a row with computer use to set up prints where its answer would be, after a laptop icon: it has no tick, as it
  * is set up on the machine and answered by itself once the machine is ready.
  */
-export const CUA_ROW = "Computer use";
+export const CUA_ROW = (): string => t("inbox.row.cua");
 
 /**
  * What a row with a sign-in part prints where its answer would be, after a lock: it has no tick, as it is signed in,
  * allowed or paired again on the ask (or answered by itself once a check passes). One word for every kind of sign-in,
  * the one `native.ts` names the part by.
  */
-export const CONNECT_ROW = "Account";
+export const CONNECT_ROW = (): string => t("inbox.cat.account");
 
 /** What a row with a spend approved in Link prints where its answer would be: no tick, it is approved in Link. */
-export const LINK_SPEND_ROW = "Approve in Link";
+export const LINK_SPEND_ROW = (): string => t("inbox.row.link");
+/** The same, once Link approved it and Pill could not take that as a yes: only to look at there. */
+export const LINK_HELD_ROW = (): string => t("inbox.row.linkHeld");
 
 /** What a row says of a share to approve: never ticked in passing. */
-export const SHARE_ROW = "Public link";
+export const SHARE_ROW = (): string => t("inbox.row.share");
+
+/** What a row says of a plugin of the member's own to approve: never ticked, its ask is opened first. */
+export const PLUGIN_ROW = (): string => t("inbox.row.plugin");
 
 /** What that row prints: computer use and the machine it is on, as its words say a machine ("on Mac Studio"). */
 export function cuaRowWords(machine: string): string {
   const m = machine.trim();
-  return m ? `${CUA_ROW} on ${m}` : CUA_ROW;
+  return m ? t("inbox.row.cuaOn", { what: CUA_ROW(), machine: m }) : CUA_ROW();
 }
 
 /** The most characters a text answer prints on a row: the row is scanned, the whole answer read on the ask. */
@@ -81,7 +92,7 @@ export function rowWords(text: string): string {
 }
 
 /** What a yes reads as on a part that acts, as its main button names it. */
-const YES: Record<string, string> = { approve: "Approve", spend: "Approve", draft: "Send", sign_off: "Sign off", change: "Make it", page: "Approve" };
+const YES: Record<string, string> = { get approve() { return t("inbox.w.approve"); }, get spend() { return t("inbox.w.approve"); }, get draft() { return t("inbox.w.send"); }, get sign_off() { return t("inbox.signOff"); }, get change() { return t("inbox.makeIt"); }, get page() { return t("inbox.w.approve"); } };
 
 /** One part's answer as a row sends it, and how it reads. */
 export type Planned = {
@@ -192,55 +203,57 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     const all = askPageIds(ask, p, p === firstOpen).reduce((n, pg) => n + Math.max(0, pageNotes(pg) || 0), 0) + notes;
     const optional = p.required === false;
     // A secret has no answer to read on a row: never a tick, and the row says what it asks for (Secret ask, the row).
-    if (k === "secret") return SECRET_ROW;
-    if (k === "computer_use") return CUA_ROW;
+    if (k === "secret") return SECRET_ROW();
+    if (k === "computer_use") return CUA_ROW();
     // An outward draft, a pre-flight approval and a secret lease are read on their own ask: never a tick (NI-P3).
-    if (k === "outward_draft") return OUTWARD_ROW;
+    if (k === "outward_draft") return OUTWARD_ROW();
     if (k === "preflight_approval") return preflightRowWords(p.spec);
-    if (k === "secret_lease") return LEASE_ROW;
+    if (k === "secret_lease") return LEASE_ROW();
     // Nor what the Vault password answers: an item unlocked, or a purchase on a vault card while one is on (VP-2).
-    if (takesVaultPassword(p)) return UNLOCK_ROW;
+    if (takesVaultPassword(p)) return UNLOCK_ROW();
     // Nor a share's approval: its link's terms, and the password it may get, are on its ask alone.
-    if (isCardApprovalPart(p)) return SHARE_ROW;
+    if (isCardApprovalPart(p)) return SHARE_ROW();
+    // Nor a plugin of the member's own to approve: what it may do is on its ask.
+    if (pluginAsked(p) === "approve") return PLUGIN_ROW();
     // Rewritten since the member read it, and not looked at since: nothing on it is ticked unseen.
-    if (h.changed) return REWRITTEN_ROW;
-    if (k === "spend" && isLinkSpendPart(p)) return LINK_SPEND_ROW;
-    if (k === "connect") return CONNECT_ROW;
-    if (k === "private") return "No recommendation";
+    if (h.changed) return REWRITTEN_ROW();
+    if (k === "spend" && isLinkSpendPart(p)) return heldYes(readLinkSpend(p.spec)) ? LINK_HELD_ROW() : LINK_SPEND_ROW();
+    if (k === "connect") return CONNECT_ROW();
+    if (k === "private") return t("inbox.row.noRec");
     const st = stagedValue(p, h, all);
     if (st.skipped) return null;
     // A file of the comment still on its way up: never sent before it is.
-    if ((h.noteUploading ?? 0) > 0) return "Uploading…";
+    if ((h.noteUploading ?? 0) > 0) return t("inbox.uploading");
     // A file is never recommended, nor sent before it is up: a row ticks only the member's own uploaded files.
-    if (k === "file" && !st.words && (h.uploading ?? 0) > 0) return "Uploading…";
+    if (k === "file" && !st.words && (h.uploading ?? 0) > 0) return t("inbox.uploading");
     // Notes of the member's and no answer picked by them: they are sent back (a no), or a choice sends them in words;
     // the row never ticks the recommendation over them.
     if (st.sendsNotes && st.value) return { part: p, says: [sendNotesLabel(all)], step: { part: p, how: "answer", value: st.value as Row }, mine: null, note, notes, sendsNotes: true };
     if (st.words) {
-      if (!st.value) return optional ? null : "Words not written yet";
+      if (!st.value) return optional ? null : t("inbox.row.noWords");
       return { part: p, says: [rowWords(str(st.value.text))], step: { part: p, how: "answer", value: st.value as Row }, mine: "words", note, notes };
     }
     const own = h.picked !== undefined;
     if (k === "choice" || k === "pick") {
       const ids = pickedOf(p, h);
-      if (!ids.length) return optional ? null : own ? "Nothing picked" : "No recommendation";
+      if (!ids.length) return optional ? null : own ? t("inbox.row.nothing") : t("inbox.row.noRec");
       const choices = choicesOf(p);
       const rec = str(p.recommended);
       const says = ids.map((i) => choices.find((c) => c.id === i)?.label ?? i);
       return { part: p, says, step: { part: p, how: "answer", value: { kind: "chosen", options: ids } }, mine: own && !(ids.length === 1 && ids[0] === rec) ? "pick" : null, note, notes };
     }
     if (k === "file") {
-      if (!st.value) return optional ? null : "Needs a file";
+      if (!st.value) return optional ? null : t("inbox.row.needsFile");
       const files = h.files ?? [];
       return { part: p, says: [filesLabel(files.map((f) => f.name))], step: { part: p, how: "answer", value: st.value as Row }, mine: "file", note, notes };
     }
     if (k === "text") {
-      if (!st.value) return optional ? null : "Words not written yet";
+      if (!st.value) return optional ? null : t("inbox.row.noWords");
       return { part: p, says: [rowWords(str(st.value.text))], step: { part: p, how: "answer", value: st.value as Row }, mine: st.words ? "words" : null, note, notes };
     }
     // A model: the one picked or suggested, by its name and effort; with neither, nothing to tick.
     if (k === "model") {
-      if (!st.value) return optional ? null : "No recommendation";
+      if (!st.value) return optional ? null : t("inbox.row.noRec");
       return { part: p, says: [modelAnswerWords(st.value as Row)], step: { part: p, how: "answer", value: st.value as Row }, mine: h.model !== undefined ? "pick" : null, note, notes };
     }
     // A whole project's setup: its row names it, and never ticks one asked from a sealed side or
@@ -250,21 +263,21 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
       const says = name ? `${createProjectLabel(false)} ${name}` : createProjectLabel(false);
       if (!setupTicks(p)) return says;
       const v = st.value?.kind ?? "yes";
-      if (v === "no") return { part: p, says: ["Not now"], step: { part: p, how: "answer", value: { kind: "no" } }, mine: "pick", note, notes };
+      if (v === "no") return { part: p, says: [t("inbox.w.notNow")], step: { part: p, how: "answer", value: { kind: "no" } }, mine: "pick", note, notes };
       return { part: p, says: [says], step: { part: p, how: "answer", value: { kind: "yes" } }, mine: editDirty(p, h.edit) ? "edit" : null, note, notes };
     }
     if (APPROVABLE.includes(k) || k === "page") {
       const v = st.value?.kind ?? (recommendationOf(p)?.value.kind as string | undefined) ?? "yes";
       const rec = recommendationOf(p);
       const mine = own && v !== (rec?.value.kind ?? "yes") ? "pick" : null;
-      if (k === "draft" && v === "yes") return { part: p, says: ["Send"], step: { part: p, how: "draft" }, mine, note, notes };
-      const yes = primaryLabel(p, YES[k] ?? "Approve");
-      const label = v === "no" ? (rec && rec.value.kind === "no" ? rec.label : "Not now") : rec && rec.value.kind === "yes" ? rec.label : yes;
+      if (k === "draft" && v === "yes") return { part: p, says: [t("inbox.w.send")], step: { part: p, how: "draft" }, mine, note, notes };
+      const yes = primaryLabel(p, YES[k] ?? t("inbox.w.approve"));
+      const label = v === "no" ? (rec && rec.value.kind === "no" ? rec.label : t("inbox.w.notNow")) : rec && rec.value.kind === "yes" ? rec.label : yes;
       // A proposal the member edited goes as they left it: the row says so, so the tick never sends an edit unseen.
       const edited = k === "change" && v !== "no" && editDirty(p, h.edit) ? "edit" : null;
-      return { part: p, says: [k === "approve" && v === "no" ? "Decline" : label], step: { part: p, how: "answer", value: { kind: v } }, mine: edited ?? mine, note, notes };
+      return { part: p, says: [k === "approve" && v === "no" ? t("inbox.w.decline") : label], step: { part: p, how: "answer", value: { kind: v } }, mine: edited ?? mine, note, notes };
     }
-    return optional ? null : "No recommendation";
+    return optional ? null : t("inbox.row.noRec");
   };
   // The parts asked now, each planned in order.
   const askedNow = activePartIds(parts);
@@ -283,7 +296,7 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
   const after = activePartIds(parts, staged);
   const opens = parts.some((p) => !p.answer && after.has(str(p.id)) && !askedNow.has(str(p.id)));
   const closes = [...askedNow].some((id) => !after.has(id));
-  if (opens || closes) return { ok: false, why: "Follow-up inside" };
+  if (opens || closes) return { ok: false, why: t("inbox.row.followUp") };
   const list = [...planned.values()];
   if (!list.length) {
     // Only optional files asked, none uploaded (nor skipped): said as what is missing, not as a pick.
@@ -294,7 +307,7 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
         const st = stagedValue(p, held(str(p.id)));
         return kindOf(p) === "file" && p.required === false && !st.skipped && !st.words && !st.value;
       });
-    return { ok: false, why: noFile ? "No file uploaded" : parts.some((p) => !p.answer) ? "Nothing picked" : "No recommendation" };
+    return { ok: false, why: noFile ? t("inbox.row.noFile") : parts.some((p) => !p.answer) ? t("inbox.row.nothing") : t("inbox.row.noRec") };
   }
   const says = list.flatMap((p) => p.says);
   const own = ownWords(list.some((p) => p.mine === "edit"), list.some((p) => p.note), list.some((p) => p.notes > 0));
@@ -306,28 +319,28 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
  * ask brings. Whose the answer is goes unsaid: the row prints the pick, the words or the file it sends (owner, 26 Dec 2026).
  */
 export function ownWords(edited: boolean, comment: boolean, notes: boolean): string {
-  const extra = comment && notes ? "comment and notes" : comment ? "comment" : notes ? "notes" : "";
-  if (edited) return extra ? `Your edits and ${extra}` : "Your edits";
-  return extra ? `With your ${extra}` : "";
+  const extra = comment && notes ? t("inbox.own.both") : comment ? t("inbox.own.comment") : notes ? t("inbox.own.notes") : "";
+  if (edited) return extra ? t("inbox.own.editsAnd", { extra }) : t("inbox.own.edits");
+  return extra ? t("inbox.own.with", { extra }) : "";
 }
 
 /** The main button's name for what a row sends: the one verdict, the one pick, "Send notes (2)", or "Send 3 answers". */
 export function mainLabel(list: Planned[]): string {
-  if (list.length > 1) return `Send ${list.length} answers`;
+  if (list.length > 1) return t("inbox.send.answers", { n: list.length });
   const one = list[0];
-  if (!one) return "Send";
+  if (!one) return t("inbox.w.send");
   const k = kindOf(one.part);
-  if (one.sendsNotes) return one.says[0] ?? "Send notes";
-  if (k === "text" || one.mine === "words") return "Send answer";
+  if (one.sendsNotes) return one.says[0] ?? t("inbox.notes.send");
+  if (k === "text" || one.mine === "words") return t("inbox.send.answer");
   if (k === "file") return fileSendLabel(((one.step as { value?: Row }).value?.files as unknown[] | undefined)?.length ?? 0);
-  if (k === "choice" || k === "pick") return one.says.length > 1 ? `Choose ${one.says.length}` : one.says[0] ?? "Choose";
-  if (k === "model") return "Choose";
-  return one.says[0] ?? "Send";
+  if (k === "choice" || k === "pick") return one.says.length > 1 ? t("inbox.send.chooseN", { n: one.says.length }) : one.says[0] ?? t("inbox.send.choose");
+  if (k === "model") return t("inbox.send.choose");
+  return one.says[0] ?? t("inbox.w.send");
 }
 
 /** The button that sends a part's uploaded files: `Send file`, `Send 3 files`. */
 export function fileSendLabel(n: number): string {
-  return n > 1 ? `Send ${n} files` : "Send file";
+  return n > 1 ? t("inbox.send.files", { n }) : t("inbox.send.file");
 }
 
 /** Whether every answer a row sends is a yes to a part that acts: its toast then says Approved. */
@@ -361,7 +374,7 @@ export interface Places {
   project?: string | null;
 }
 
-const NODE_KINDS: Record<string, string> = { mac: "Any Mac", macos: "Any Mac", darwin: "Any Mac", linux: "Any Linux machine", windows: "Any Windows machine" };
+const NODE_KINDS: Record<string, string> = { get mac() { return t("inbox.on.mac"); }, get macos() { return t("inbox.on.mac"); }, get darwin() { return t("inbox.on.mac"); }, get linux() { return t("inbox.on.linux"); }, get windows() { return t("inbox.on.windows"); } };
 
 /**
  * Where a program runs, in words: "Sam’s Mac Studio", "Any Mac", "Any machine at Home", "Any machine that serves
@@ -371,17 +384,17 @@ export function runsOnWords(on: RunsOn | null | undefined, at: Places = {}): { w
   const k = str(on?.kind) || "project_default";
   if (k === "node") {
     const n = at.node?.(str(on?.node));
-    return n ? { words: n, name: true } : { words: "A machine that is no longer here", name: false };
+    return n ? { words: n, name: true } : { words: t("inbox.on.gone"), name: false };
   }
   if (k === "kind") {
     const kind = str(on?.node_kind).toLowerCase();
-    return { words: NODE_KINDS[kind] ?? `Any ${str(on?.node_kind)} machine`, name: false };
+    return { words: NODE_KINDS[kind] ?? t("inbox.on.kind", { kind: str(on?.node_kind) }), name: false };
   }
   if (k === "place") {
     const n = at.place?.(str(on?.place));
-    return { words: n ? `Any machine at ${n}` : "Any machine at a place that is no longer here", name: false };
+    return { words: n ? t("inbox.on.place", { place: n }) : t("inbox.on.placeGone"), name: false };
   }
-  return { words: at.project ? `Any machine that serves ${at.project}` : "Any machine that serves the workspace", name: false };
+  return { words: at.project ? t("inbox.on.serves", { project: at.project }) : t("inbox.on.workspace"), name: false };
 }
 
 /** The words in the middle of a sentence: a machine's name as written, anything else from a small letter. */
@@ -390,13 +403,13 @@ export const midSentence = (w: { words: string; name: boolean }): string => (w.n
 /** "3 programs on Sam’s Mac Studio", "2 programs on 2 machines", "1 program on any Mac". */
 export function programsWhere(programs: readonly Program[], at: Places = {}): string {
   const n = programs.length;
-  const count = `${n} ${n === 1 ? "program" : "programs"}`;
+  const count = n === 1 ? t("inbox.on.program") : t("inbox.on.programs", { n });
   const where = [...new Map(programs.map((p) => {
     const w = runsOnWords(p.runsOn, at);
     return [w.words, w] as const;
   })).values()];
-  if (where.length === 1) return `${count} on ${midSentence(where[0]!)}`;
-  return `${count} on ${where.length} machines`;
+  if (where.length === 1) return t("inbox.on.one", { count, where: midSentence(where[0]!) });
+  return t("inbox.on.many", { count, n: where.length });
 }
 
 // ---- Notices (section 7.4): what an agent or a project tells the member and does not ask ----
@@ -450,7 +463,7 @@ const graphemes: (text: string) => string[] =
 export function noticeLead(n: Row): string {
   const w = plainWords(str(n.text)).split(" ").filter(Boolean);
   const lead = w.length > 6 ? `${w.slice(0, 6).join(" ")}…` : w.join(" ");
-  if (!lead) return "Notice";
+  if (!lead) return t("inbox.notice");
   // Few enough UTF-16 code units are few enough graphemes: most leads are never segmented.
   if (lead.length <= LEAD_MAX) return lead;
   const chars = graphemes(lead);

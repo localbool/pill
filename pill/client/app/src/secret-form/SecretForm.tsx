@@ -21,7 +21,7 @@
 
 import { Show, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, buildPayload, cardLabel, cardMetaOf, expiryText, fieldSpecsOf, kindOf } from "@pill/sync/vault";
+import { buildPayload, cardMetaOf, expiryText, fieldSpecsOf, kindOf } from "@pill/sync/vault";
 import type { SecretKind, SecretPayload } from "@pill/sync/vault";
 import { SecretIntakeError, SecretLinkError, getSecretSpec, secretRelayToConfirm, submitCardShare, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "@pill/sync/secretIntake";
 import type { CardShareAnswer, SecretLink, VaultUnlockWith } from "@pill/sync/secretIntake";
@@ -31,14 +31,16 @@ import { shortHub } from "../home/relayLink";
 import type { SecretLinkParts } from "../home/relayLink";
 import { TypedSecretFields } from "./TypedSecretFields";
 import type { TypedSecretHandle } from "./TypedSecretFields";
-import { assistantOf } from "./assistant";
+import { assistantNameOf, assistantOf } from "./assistant";
 import type { FormAssistant } from "./assistant";
 import { CardApproveDone, CardApproveForm } from "./CardApproveForm";
 import { shareHandled } from "./cardShareWords";
 import { VaultPasswordSetupForm } from "./VaultPasswordSetupForm";
 import { VaultUnlockDone, VaultUnlockForm } from "./VaultUnlockForm";
+import { say, saySync } from "./say";
 import { vaultRefusal } from "./vaultWords";
-import { addWord, expiresWords, sendWord } from "./words";
+import { OVER, addWord, cardWords, expiresWords, kindWord, sendWord } from "./words";
+import type { LinkEnd, Over } from "./words";
 
 /** How the form reaches the hub: the real line, or a stand-in (the lab). */
 export interface Intake {
@@ -56,34 +58,34 @@ type State =
   | { at: "form"; spec: SecretIntakeSpec }
   /** `to`: the assistant it went to, where the form starts as sent (the lab); else the form's own, kept from its spec. */
   | { at: "done"; kept: SecretIntakeKept; mode?: "vault_unlock" | "card_approve"; alreadyPublic?: boolean; always?: string; to?: Pick<SecretIntakeSpec, "assistant_name" | "assistant_picture"> }
-  | { at: "fault"; word: string; retry: boolean };
+  | Fault;
+/** What a link came to: over with nothing gone wrong (`OVER`, its words and its quiet mark), or what went wrong, in words. */
+type Fault = { at: "fault"; retry: boolean } & LinkEnd;
 
-/** A link that is over with nothing gone wrong, by its word: its quiet mark. Any other word keeps the fault's own. "Already
- *  handled" is never a check: the page is not told how it was answered. */
-const OVER: Readonly<Record<string, string>> = { "Already handled": "i-tip", "Link already used": "i-tip", "Link expired": "i-clock", "Link expired or used": "i-clock", Cancelled: "i-x" };
-
-/** The words a fault is said in: short, a title's. */
-function faultWord(e: unknown): { word: string; retry: boolean } {
-  if (e instanceof SecretLinkError) return { word: e.message, retry: false };
+/** What a failure is said as: short, a title's. */
+function faultOf(e: unknown): Fault {
+  const wrong = (word: string, retry = false): Fault => ({ at: "fault", word, retry });
+  const over = (end: Over): Fault => ({ at: "fault", over: end, retry: false });
+  if (e instanceof SecretLinkError) return wrong(saySync(e.message));
   if (e instanceof SecretIntakeError) {
-    if (!e.refused) return { word: "Hub unreachable", retry: true };
+    if (!e.refused) return wrong(say("fault.unreachable"), true);
     const m = e.message.toLowerCase();
     // A card's share, answered or withdrawn since its link was sent.
-    if (shareHandled(m)) return { word: "Already handled", retry: false };
+    if (shareHandled(m)) return over("handled");
     // Told to unlock in the app alone since the link was sent.
     const no = vaultRefusal(m);
-    if (no.why === "app") return { word: no.words, retry: false };
+    if (no.why === "app") return wrong(no.words);
     // Too many tries from here, none of them this link's: it is as good as it was.
-    if (no.why === "wait") return { word: no.words, retry: true };
+    if (no.why === "wait") return wrong(no.words, true);
     // The hub says one thing of both (`secret_intake.rs`, `EXPIRED`): a link pressed again once answered never reads as late.
-    if (/expired or was used/.test(m)) return { word: "Link expired or used", retry: false };
-    if (m.includes("expired")) return { word: "Link expired", retry: false };
-    if (m.includes("used") || m.includes("burn")) return { word: "Link already used", retry: false };
-    if (m.includes("another hub") || m.includes("key")) return { word: "Link not for this hub", retry: false };
+    if (/expired or was used/.test(m)) return over("expiredOrUsed");
+    if (m.includes("expired")) return over("expired");
+    if (m.includes("used") || m.includes("burn")) return over("used");
+    if (m.includes("another hub") || m.includes("key")) return wrong(say("fault.otherHub"));
     // The hub's own words are never a title: a refusal is said in the form's.
-    return { word: "Link refused", retry: false };
+    return wrong(say("fault.refused"));
   }
-  return { word: "Hub unreachable", retry: true };
+  return wrong(say("fault.unreachable"), true);
 }
 
 export interface SecretFormProps {
@@ -139,7 +141,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       setShare(ofShare(spec));
       setState({ at: "form", spec });
     } catch (e) {
-      if (!gone) setState({ at: "fault", ...faultWord(e) });
+      if (!gone) setState(faultOf(e));
     }
   };
 
@@ -159,7 +161,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       return;
     }
     if (!props.parts) {
-      setState({ at: "fault", word: "No link", retry: false });
+      setState({ at: "fault", word: say("fault.none"), retry: false });
       return;
     }
     const parts = props.parts;
@@ -168,7 +170,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         // Read, then the hub the address names bound to the key the fragment holds: never shown or dialled before.
         link = await verifiedSecretLink(parts);
       } catch (e) {
-        if (!gone) setState({ at: "fault", ...faultWord(e) });
+        if (!gone) setState(faultOf(e));
         return;
       }
       if (gone) return;
@@ -211,9 +213,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       setState({ at: "done", kept });
     } catch (e) {
       if (gone) return;
-      const f = faultWord(e);
-      if (f.retry) setErr("Not sent. Enter it again.");
-      else setState({ at: "fault", ...f });
+      const f = faultOf(e);
+      if (f.retry) setErr(say("notSentAgain"));
+      else setState(f);
     } finally {
       if (!gone) setBusy(false);
     }
@@ -229,13 +231,15 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   /** The hub by name: `Hub abcdefgh`, its whole id on hover. */
   const HubName = () => (
     <span class="vf-hub" title={hub()?.id || undefined}>
-      Hub<Show when={hub()?.id}>{(id) => <> <code>{shortHub(id())}</code></>}</Show>
+      {say("hub")}
+      <Show when={hub()?.id}>{(id) => <> <code>{shortHub(id())}</code></>}</Show>
     </span>
   );
 
   /** The assistant by name, where the secret goes to it or went: a link that is no good, or not asked yet, is a hub's. A
-   *  share answered elsewhere while its form was open is still the assistant's: who asks never changes under the reader. */
-  const to = () => (state().at === "form" || state().at === "done" || (share() && state().at === "fault") ? assistant().name : null);
+   *  share or an unlock that ended while its form was open is still the assistant's: who asks never changes under the
+   *  reader. */
+  const to = () => (state().at === "form" || state().at === "done" || ((share() || vault()) && state().at === "fault") ? assistant().name : null);
 
   /**
    * The card's head: where the secret goes, and the hub it is sealed to. The page's own, over whatever card stands under
@@ -274,20 +278,31 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             when={sent()}
             fallback={
               <>
-                {/* A link that is no good sends nothing: whose it was is all there is to say. */}
-                <span class="vf-band-k">{state().at === "fault" || share() ? "Request from" : "Send to"}</span>
+                {/* A link that is no good sends nothing: whose it was is all there is to say. Nor does an unlock send anything
+                    to the assistant: the Vault password goes to the hub, and to nobody else. */}
+                <span class="vf-band-k">{say(state().at === "fault" || share() || vault() ? "band.from" : "band.to")}</span>
                 <span class="vf-band-t">{to() ?? <HubName />}</span>
               </>
             }
           >
             <h1 class="vf-band-t" id="vf-h">
-              Sent to {to() ?? <HubName />}
+              <Show
+                when={to()}
+                fallback={
+                  <>
+                    {say("band.sentToHub")}
+                    <HubName />
+                  </>
+                }
+              >
+                {(name) => say("band.sentTo", { name: name() })}
+              </Show>
             </h1>
           </Show>
         </div>
         <span class="vf-band-c">
           <span class="u-chip vf-self">
-            <Show when={to() && hub()?.id} fallback="Self-hosted">
+            <Show when={to() && hub()?.id} fallback={say("band.selfHosted")}>
               <HubName />
             </Show>
           </span>
@@ -296,7 +311,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             <span class="u-chip">
               <Ic i="i-shield" class="u-ic" />
               {/* A share's page says whom it is sealed to: said bare over a public link, it would read as the link's own. */}
-              {share() ? "Encrypted to this hub" : "End-to-end encrypted"}
+              {say(share() ? "band.toThisHub" : "band.endToEnd")}
             </span>
           </Show>
         </span>
@@ -311,19 +326,19 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         return (
           <section class="vf-card u-on-panel" aria-labelledby="vf-h" data-state="confirm">
             <h1 class="vf-t" id="vf-h">
-              Confirm relay
+              {say("confirm.title")}
             </h1>
             <dl class="vf-kv">
-              <Row k="Relay">
+              <Row k={say("confirm.relay")}>
                 <code class="vf-code">{s.relay}</code>
               </Row>
             </dl>
             <div class="vf-acts">
               <button type="button" class="u-btn pri" onClick={() => void load()}>
-                <span>Connect via this relay</span>
+                <span>{say("confirm.connect")}</span>
               </button>
-              <button type="button" class="u-btn" onClick={() => ((link = null), setState({ at: "fault", word: "Cancelled", retry: false }))}>
-                <span>Cancel</span>
+              <button type="button" class="u-btn" onClick={() => ((link = null), setState({ at: "fault", over: "cancelled", retry: false }))}>
+                <span>{say("cancel")}</span>
               </button>
             </div>
           </section>
@@ -331,7 +346,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       case "loading":
         return (
           <section class="vf-card u-on-panel" aria-busy="true" data-state="loading">
-            <h1 class="vf-t">Connecting</h1>
+            <h1 class="vf-t">{say("connecting")}</h1>
             <div class="vf-skel" aria-hidden="true">
               <i />
               <i />
@@ -339,22 +354,24 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             </div>
           </section>
         );
-      case "fault":
+      case "fault": {
+        const over = "over" in s ? OVER[s.over] : null;
         return (
           <section class="vf-card u-on-panel" data-state="fault" aria-labelledby="vf-h">
-            <h1 class="vf-t vf-fault" id="vf-h" data-tone={OVER[s.word] ? "quiet" : undefined}>
-              <Ic i={OVER[s.word] ?? "i-fault"} class="u-ic" />
-              {s.word}
+            <h1 class="vf-t vf-fault" id="vf-h" data-tone={over ? "quiet" : undefined}>
+              <Ic i={over?.icon ?? "i-fault"} class="u-ic" />
+              {"over" in s ? say(OVER[s.over].word) : s.word}
             </h1>
             <Show when={s.retry}>
               <div class="vf-acts">
                 <button type="button" class="u-btn pri" onClick={() => void load()}>
-                  <span>Retry</span>
+                  <span>{say("retry")}</span>
                 </button>
               </div>
             </Show>
           </section>
         );
+      }
       case "done": {
         if (s.mode === "vault_unlock") return <VaultUnlockDone kept={s.kept} />;
         if (s.mode === "card_approve") return <CardApproveDone kept={s.kept} alreadyPublic={s.alreadyPublic} always={s.always} />;
@@ -362,29 +379,29 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         return (
           <section class="vf-card vf-facts u-on-panel" data-state="done" aria-labelledby="vf-h" tabindex="-1" ref={(el) => requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }))}>
             <dl class="vf-kv">
-              <Row k="Name">
+              <Row k={say("row.name")}>
                 <code class="vf-code">{s.kept.name}</code>
               </Row>
               {/* A card's row says its kind already. */}
               <Show
                 when={card}
                 fallback={
-                  <Row k="Kind">
-                    <span class="u-chip">{KIND_NAMES[kindOf(s.kept.kind)]}</span>
+                  <Row k={say("row.kind")}>
+                    <span class="u-chip">{kindWord(kindOf(s.kept.kind))}</span>
                   </Row>
                 }
               >
                 {(c) => (
                   <>
-                    <Row k="Card">{cardLabel(c())}</Row>
+                    <Row k={say("row.card")}>{cardWords(c())}</Row>
                     <Show when={expiryText(c())}>
-                      <Row k="Expires">{expiryText(c())}</Row>
+                      <Row k={say("row.expires")}>{expiryText(c())}</Row>
                     </Show>
                   </>
                 )}
               </Show>
               <Show when={s.kept.label}>
-                <Row k="Label">{s.kept.label}</Row>
+                <Row k={say("row.label")}>{s.kept.label}</Row>
               </Show>
             </dl>
           </section>
@@ -392,9 +409,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       }
       case "form": {
         const spec = s.spec;
-        const over = (word: string) => {
+        const over = (end: LinkEnd) => {
           link = null;
-          setState({ at: "fault", word, retry: false });
+          setState({ at: "fault", retry: false, ...end });
         };
         if (spec.mode === "vault_unlock")
           return (
@@ -418,7 +435,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <section class="vf-card u-on-panel" data-state="fault" aria-labelledby="vf-h">
                 <h1 class="vf-t vf-fault" id="vf-h">
                   <Ic i="i-fault" class="u-ic" />
-                  Link refused
+                  {say("fault.refused")}
                 </h1>
               </section>
             );
@@ -446,24 +463,22 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <p class="vf-what">{spec.what}</p>
             </Show>
             <dl class="vf-kv">
-              {/* Its own word for who asks: marked as the hub's, whoever it says it is. */}
-              <Row k="Requested by">
-                <Show when={spec.requester}>
-                  <span>{spec.requester}</span>
-                </Show>
+              {/* Its own word for who asks: one line of what is seen, marked as the hub's, whoever it says it is. */}
+              <Row k={say("row.requestedBy")}>
+                <Show when={assistantNameOf(spec.requester)}>{(who) => <span>{who()}</span>}</Show>
                 <span class="u-chip">
                   <Ic i="i-server" class="u-ic" />
-                  Hub
+                  {say("hub")}
                 </span>
               </Row>
-              <Row k="Name">
+              <Row k={say("row.name")}>
                 <code class="vf-code">{spec.name}</code>
               </Row>
-              <Row k="Link">
+              <Row k={say("row.link")}>
                 <Show when={spec.expires_at}>
                   <span class="vf-num">{expiresWords(spec.expires_at, now())}</span>
                 </Show>
-                <span class="u-chip">Single use</span>
+                <span class="u-chip">{say("singleUse")}</span>
               </Row>
             </dl>
             <form
@@ -478,8 +493,8 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             >
               <div class="u-field vf-f">
                 <label for="vf-label">
-                  Label
-                  <span class="vf-opt">Optional</span>
+                  {say("row.label")}
+                  <span class="vf-opt">{say("optional")}</span>
                 </label>
                 <div class="vf-box">
                   <input id="vf-label" class="u-input vf-in" data-u-plain="" value={label()} maxlength={80} autocomplete="off" readonly={busy()} onInput={(e) => setLabel(e.currentTarget.value)} />
@@ -493,7 +508,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <div class="vf-acts vf-send">
                 <button type="submit" class="u-btn pri wide" aria-disabled={busy() || !filled() ? "true" : undefined} aria-busy={busy() ? "true" : undefined}>
                   <Ic i="i-lock" class="u-ic" />
-                  <span>{busy() ? "Sending" : sendWord(kind, assistant().name)}</span>
+                  <span>{busy() ? say("sending") : sendWord(kind, assistant().name)}</span>
                 </button>
               </div>
             </form>
@@ -514,7 +529,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         {/* Said where something is typed, or was: a page that asks for nothing has nothing to keep. Not under a share's
             answer, where "Kept in-app" would stand over it. */}
         <Show when={state().at === "form" || (state().at === "done" && !share())}>
-          <span class="u-chip">Not kept by this page</span>
+          <span class="u-chip">{say("foot.notKept")}</span>
         </Show>
       </footer>
     </div>

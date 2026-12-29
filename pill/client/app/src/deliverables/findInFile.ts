@@ -4,6 +4,9 @@
 // PDF's text layer are all words on the canvas. Matches take the selection tint, the current one the outline (the CSS
 // Custom Highlight API where the browser has it; the current one is also brought into view either way).
 
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
+
 /** One match: which text piece it is in, and where in it (UTF-16 offsets). */
 export interface FindMatch {
   piece: number;
@@ -42,8 +45,8 @@ export function findMatches(pieces: readonly string[], query: string, most = FIN
 /** "3 of 12", "1000+" past the most, "No matches" for none, "" before anything is typed. */
 export function findCount(at: number, total: number, query: string): string {
   if (!query.trim()) return "";
-  if (total === 0) return "No matches";
-  return `${at + 1} of ${total >= FIND_MOST ? `${FIND_MOST}+` : total}`;
+  if (total === 0) return t("deliverables.find.noMatches");
+  return t("deliverables.find.at", { at: String(at + 1), of: total >= FIND_MOST ? `${FIND_MOST}+` : String(total) });
 }
 
 /** The next match's index going one way, round the ends. */
@@ -117,6 +120,13 @@ export function textPieces(root: Element, shadows?: Set<ShadowRoot>): Text[] {
 export const FIND_SHADOW_CSS =
   "::highlight(dlv-find){background-color:var(--u-find-bg)}::highlight(dlv-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}";
 
+/**
+ * What the page's stylesheet says of the matches in Windows' High Contrast (`deliverables.css`), for the same roots: the
+ * system's selection, and its mark for the one stepped onto, whose element (`CURRENT`) opts out of the forced colours.
+ */
+export const FIND_SHADOW_HC_CSS =
+  "@media (forced-colors:active){[data-dlv-find-current]{forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important;text-decoration-color:currentColor!important}a[data-dlv-find-current]{color:LinkText!important}[data-dlv-find-current]>:not([data-dlv-find-current]){forced-color-adjust:auto}::highlight(dlv-find){background-color:Highlight;color:HighlightText}::highlight(dlv-find-current){background-color:Mark;color:MarkText;text-decoration:underline 2px MarkText}}";
+
 /** The shadow roots taught the tint already: each once. */
 const taught = new WeakSet<ShadowRoot>();
 let findSheet: CSSStyleSheet | null = null;
@@ -130,7 +140,7 @@ export function adoptFindStyles(shadows: Iterable<ShadowRoot>): void {
       if ("adoptedStyleSheets" in shadow && typeof CSSStyleSheet === "function" && "replaceSync" in CSSStyleSheet.prototype) {
         findSheet ??= (() => {
           const sheet = new CSSStyleSheet();
-          sheet.replaceSync(FIND_SHADOW_CSS);
+          sheet.replaceSync(FIND_SHADOW_CSS + FIND_SHADOW_HC_CSS);
           return sheet;
         })();
         if (!shadow.adoptedStyleSheets.includes(findSheet)) shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, findSheet];
@@ -141,7 +151,7 @@ export function adoptFindStyles(shadows: Iterable<ShadowRoot>): void {
     }
     const style = (shadow.ownerDocument ?? document).createElement("style");
     style.dataset.dlvFind = "";
-    style.textContent = FIND_SHADOW_CSS;
+    style.textContent = FIND_SHADOW_CSS + FIND_SHADOW_HC_CSS;
     shadow.appendChild(style);
   }
 }
@@ -153,6 +163,22 @@ export function adoptFindStyles(shadows: Iterable<ShadowRoot>): void {
  */
 const painted = new Map<string, { all: Range[]; current: Range | null }>();
 
+/**
+ * On the element whose own words the match stepped onto is in, while it is painted, for Windows' High Contrast alone
+ * (`deliverables.css`), as a thread's Find marks its own by another name (thread/search/highlight.ts), so neither ever
+ * clears the other's. Nothing else reads it.
+ */
+const CURRENT = "data-dlv-find-current";
+let marked = new Set<Element>();
+
+function markCurrent(current: readonly Range[]): void {
+  // A match is always inside one text node (`paintFind`).
+  const now = new Set(current.map((r) => r.startContainer.parentElement).filter((el): el is HTMLElement => !!el));
+  for (const el of marked) if (!now.has(el as HTMLElement)) el.removeAttribute(CURRENT);
+  for (const el of now) if (!el.hasAttribute(CURRENT)) el.setAttribute(CURRENT, "");
+  marked = now;
+}
+
 function repaint(): void {
   const reg = highlights();
   const H = HighlightCtor();
@@ -163,6 +189,7 @@ function repaint(): void {
   else reg.delete("dlv-find");
   if (current.length) reg.set("dlv-find-current", new H(...current));
   else reg.delete("dlv-find-current");
+  markCurrent(current);
 }
 
 /**

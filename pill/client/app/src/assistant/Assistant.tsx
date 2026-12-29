@@ -17,10 +17,10 @@ import type { JSX } from "@solidjs/web";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import type { Row } from "@pill/sync";
 import { ASSISTANT_TABS, go, goBack, phone } from "../route";
-import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { backLabelFor, liveNames } from "../shell/backLabel";
+import { shownScreen } from "../shell/shownPlace";
 import type { AssistantTab } from "../route";
-import { detailBack, rootBack } from "../shell/wideBack";
+import { climb, isCrumbOf, type Crumb } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { useAssistantData } from "./data";
 import type { AssistantData } from "./data";
@@ -38,6 +38,8 @@ import { linesTarget } from "../settings/channelPlugins";
 import { useRows } from "../sync";
 import { PalStage } from "../board/pillPal/Stage";
 import { AssistantAvatar } from "./AssistantAvatar";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 export interface Ctx {
   d: AssistantData;
@@ -93,7 +95,7 @@ export function Assistant(): JSX.Element {
   const screen = () => shownScreen() as { kind: string; tab?: AssistantTab; sel?: string; add?: boolean };
   const tab = () => (ASSISTANT_TABS.includes(screen().tab as AssistantTab) ? (screen().tab as AssistantTab) : "approved");
   const localNode = () => str(d.workspace()?.local_node) || null;
-  const groups = createMemo(() => targetGroups(((d.workspace()?.sandbox_providers as Row[] | undefined) ?? []) as Row[], d.nodes(), localNode()));
+  const groups = createMemo(() => targetGroups(((d.workspace()?.sandbox_providers as Row[] | undefined) ?? []) as Row[], d.nodes(), localNode(), d.places()));
   const safe = createMemo(() => defaultTarget(groups(), localNode()));
   const owner = createMemo(() => d.contacts().find((c) => tierOf(c) === "owner"));
   const channelNames = createMemo(() => d.channels().map((c) => str(c.name)));
@@ -125,17 +127,17 @@ export function Assistant(): JSX.Element {
       const r = d.requests().find((x) => str(x.id) === sel);
       if (r) return requestName(r);
       const p = d.preapprovals().find((x) => str(x.id) === sel);
-      return p ? preName(p) : "New senders";
+      return p ? preName(p) : t("assistant.newSenders");
     }
     // A contact or a group by name; the owner's own lines are "You".
-    if (tab() === "approved") return /^you-\d+$/.test(sel) ? "You" : contactShown(d.contacts().find((x) => str(x.id) === sel));
+    if (tab() === "approved") return /^you-\d+$/.test(sel) ? t("assistant.w.you") : contactShown(d.contacts().find((x) => str(x.id) === sel));
     if (tab() !== "lines") return "";
-    const t = linesTarget(screen().sel);
-    if (t.kind === "channel") return lineLabelAmong(t.name, channelNames());
-    if (t.kind === "plugin") return str(plugins().find((p) => str(p.id) === t.id)?.name) || "Plugin";
-    if (t.kind === "attach") return "Attach a plugin";
-    if (t.kind === "create") return "Create a plugin with an agent";
-    if (t.kind === "routine") return str(d.routines().find((r) => str(r.id) === t.id)?.name);
+    const it = linesTarget(screen().sel);
+    if (it.kind === "channel") return lineLabelAmong(it.name, channelNames());
+    if (it.kind === "plugin") return str(plugins().find((p) => str(p.id) === it.id)?.name) || t("assistant.plugin");
+    if (it.kind === "attach") return t("assistant.attachPlugin");
+    if (it.kind === "create") return t("assistant.createPlugin");
+    if (it.kind === "routine") return str(d.routines().find((r) => str(r.id) === it.id)?.name);
     return "";
   });
   // Where focus goes once the move just asked for is drawn: the place changes in the press's own turn (Back's too, its
@@ -202,11 +204,17 @@ export function Assistant(): JSX.Element {
     if (p.kind === "back" && !detail) refocus(p.row);
     else if (p.kind === "detail" && detail) refocus();
   });
-  const backName = () => backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames);
-  // Closed off a phone by the sidebar's one Back, the keys or the browser's (the bar has none beside the sidebar's,
-  // #38479): focus to the row it was opened from, as the bar's Back does. Never for a close of the Assistant's own (an
-  // approve, a block, a revoke, the bar's Back), which says where focus goes itself, and only where focus is still on
-  // that Back or on nothing once the list is drawn (`refocus`): an Undo that took it meanwhile keeps it.
+  /** A crumb pressed: the list takes the keyboard back on the row this one was opened from. */
+  const goUp = (c: Crumb) => {
+    if (isCrumbOf(c, listPlace())) {
+      pendingFocus = { kind: "back", row: sel() };
+      ownClose = true;
+      return climb(c, { focus: false });
+    }
+    climb(c);
+  };
+  // Closed off a phone by the keys or the browser's Back: focus to the row it was opened from, as its trail does. Never for a close of the Assistant's own (an
+  // approve, a block, a revoke, a crumb), which says where focus goes itself, and only where focus is on nothing once the list is drawn (`refocus`): an Undo that took it meanwhile keeps it.
   let was: { tab: AssistantTab; sel: string | null } | null = null;
   createEffect(
     () => (ctx.stack() && !phone() ? { tab: tab(), sel: screen().sel ?? null } : null),
@@ -220,24 +228,18 @@ export function Assistant(): JSX.Element {
   );
   // Only Requests carries a count, read out as part of its name ("Requests, 3 waiting"); Approved's goes (R2).
   const waiting = createMemo(() => d.requests().length);
-  const label: Record<AssistantTab, string> = { approved: "Approved", lines: "Channels and routines", requests: "Requests" };
-  const listName: Record<AssistantTab, string> = { approved: "Approved contacts", lines: "Channels and routines", requests: "Requests" };
+  const label: Record<AssistantTab, string> = { approved: t("assistant.approvedTab"), lines: t("assistant.channelsAndRoutines"), requests: t("assistant.requests") };
+  const listName: Record<AssistantTab, string> = { approved: t("assistant.approvedContacts"), lines: t("assistant.channelsAndRoutines"), requests: t("assistant.requests") };
   // No channel yet: nothing can arrive, so there is nothing to approve. The walkthrough, until the first one is added.
   // Until the channels are read, neither the walkthrough nor the tabs: a workspace with channels never flashes it.
   const firstTime = () => !d.channelsRead() || d.channels().length === 0;
-  // The bar: Back (from what is open), the screen's one name, then (8px on) the tabs, and at its end the Assistant's
+  // The bar: the trail (over what is open), the screen's one name, then (8px on) the tabs, and at its end the Assistant's
   // model right before Pre-approve (R2). Under 520px, and on the phone, the tabs take their own row under it.
   const bar = (tabs?: JSX.Element) => (
           <header class="amh">
-            {/* Back: from what is open to its list. The phone's root is a root screen with the dock under it: no Back
-                (but in a pop-out: `rootBack`).
-                Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479). */}
-            <Show when={ctx.detail() ? detailBack() : rootBack()}>
-              <button type="button" class="ib" aria-label={backName()} title={backName()} onClick={() => back()}>
-                <Ic i="i-back" />
-              </button>
-            </Show>
-            <h1 id="as-h" class={{ amt: true }}>{phone() && ctx.detail() && shown() ? shown() : "Assistant"}</h1>
+            {/* What is open on its own stands under the Assistant's list; beside it, the list is there to press. */}
+            <ScreenTrail frame={() => ({ assistant: !ctx.detail() })} onGo={goUp} />
+            <h1 id="as-h" class={{ amt: true }}>{ctx.detail() && shown() ? shown() : t("assistant.assistant")}</h1>
             {tabs}
             {/* The Assistant's model: its one home, in the bar right before Pre-approve, on both frames (R2). */}
             <Show when={(listed() ?? []).some((x) => x.name === "Assistant model")}>
@@ -251,11 +253,11 @@ export function Assistant(): JSX.Element {
                 fallback={
                   <button type="button" class="btn apreb" onClick={() => openPreapprove()}>
                     <Ic i="i-plus" class="ic" />
-                    Pre-approve
+                    {t("assistant.preapprove")}
                   </button>
                 }
               >
-                <button type="button" class="ib apreb" aria-label="Pre-approve" onClick={() => openPreapprove()}>
+                <button type="button" class="ib apreb" aria-label={t("assistant.preapprove")} onClick={() => openPreapprove()}>
                   <Ic i="i-plus" />
                 </button>
               </Show>
@@ -264,7 +266,7 @@ export function Assistant(): JSX.Element {
   );
   return (
     <AssistantContext value={ctx}>
-      <main ref={measure} class={{ main: true, asx: true, astk: stack(), aphn: phone(), adet: ctx.detail(), asetup: !!setup() }} aria-labelledby={setup() ? undefined : "as-h"} aria-label={setup() ? "Add a channel" : undefined}>
+      <main ref={measure} class={{ main: true, asx: true, astk: stack(), aphn: phone(), adet: ctx.detail(), asetup: !!setup() }} aria-labelledby={setup() ? undefined : "as-h"} aria-label={setup() ? t("assistant.addAChannel") : undefined}>
         <Show
           when={setup()}
           keyed
@@ -281,50 +283,50 @@ export function Assistant(): JSX.Element {
         >
         <Tabs value={tab()} onValueChange={(v: string | null) => v && v !== tab() && ctx.pick(v as AssistantTab, null, { replace: true })}>
           {bar(
-          <TabsList class="atabs" aria-label="Assistant">
-            {ASSISTANT_TABS.map((t) => (
-              <TabsTab value={t}>
+          <TabsList class="atabs" aria-label={t("assistant.assistant")}>
+            {ASSISTANT_TABS.map((x) => (
+              <TabsTab value={x}>
                 <Switch>
-                  <Match when={t === "requests"}>
-                    {label[t]}
+                  <Match when={x === "requests"}>
+                    {label[x]}
                     <Show when={waiting() > 0}>
                       <span class="rc num">
                         <span class="sr">, </span>
                         {waiting()}
-                        <span class="sr"> waiting</span>
+                        <span class="sr">{" "}{t("assistant.nWaitingWord")}</span>
                       </span>
                     </Show>
                   </Match>
-                  <Match when={t === "lines"}>
-                    <span class="atl-l">{label[t]}</span>
+                  <Match when={x === "lines"}>
+                    <span class="atl-l">{label[x]}</span>
                     <span class="atl-s" aria-hidden="true">
-                      Channels
+                      {t("assistant.channels")}
                     </span>
                   </Match>
-                  <Match when={true}>{label[t]}</Match>
+                  <Match when={true}>{label[x]}</Match>
                 </Switch>
               </TabsTab>
             ))}
           </TabsList>,
           )}
-          {ASSISTANT_TABS.map((t) => (
-            <TabsPanel value={t} class="asplit">
-              <Show when={tab() === t}>
-                <WithCatalog on={t === "lines"}>
-                <section class="alp" aria-label={listName[t]}>
+          {ASSISTANT_TABS.map((x) => (
+            <TabsPanel value={x} class="asplit">
+              <Show when={tab() === x}>
+                <WithCatalog on={x === "lines"}>
+                <section class="alp" aria-label={listName[x]}>
                   <Switch>
-                    <Match when={t === "requests"}>
+                    <Match when={x === "requests"}>
                       <RequestsList />
                     </Match>
-                    <Match when={t === "approved"}>
+                    <Match when={x === "approved"}>
                       <ApprovedList />
                     </Match>
-                    <Match when={t === "lines"}>
+                    <Match when={x === "lines"}>
                       <LinesList />
                     </Match>
                   </Switch>
                 </section>
-                <section class="adp" aria-label="Details">
+                <section class="adp" aria-label={t("assistant.w.details")}>
                   {/* Keyed on what is open; all your channels' pages (`you-N`) are one page, so a switch between them
                       keeps the page, its view and its focus (UX-15). */}
                   <Show
@@ -344,13 +346,13 @@ export function Assistant(): JSX.Element {
                   >
                     {(s) => (
                       <Switch>
-                        <Match when={t === "requests"}>
+                        <Match when={x === "requests"}>
                           <RequestsDetail sel={s} />
                         </Match>
-                        <Match when={t === "approved"}>
+                        <Match when={x === "approved"}>
                           <ApprovedDetail sel={s} />
                         </Match>
-                        <Match when={t === "lines"}>
+                        <Match when={x === "lines"}>
                           <LinesDetail sel={s} />
                         </Match>
                       </Switch>
@@ -391,20 +393,20 @@ function Welcome(): JSX.Element {
         />
       </div>
       <div class="awel-tx">
-        <h2 id="awel-h">Meet {name()}</h2>
-        <p class="awel-lead">{name()} answers the people who message you, on the channels you connect.</p>
+        <h2 id="awel-h">{t("assistant.welcome.meet", { name: name() })}</h2>
+        <p class="awel-lead">{t("assistant.welcome.lead", { name: name() })}</p>
         <ol class="awel-steps">
           <li>
-            <b>Connect a channel</b>
-            <span>iMessage, Telegram or email, through its plugin.</span>
+            <b>{t("assistant.welcome.connect")}</b>
+            <span>{t("assistant.welcome.connectHow")}</span>
           </li>
           <li>
-            <b>Add your contact</b>
-            <span>So {name()} knows when it's you.</span>
+            <b>{t("assistant.approved.addContact")}</b>
+            <span>{t("assistant.welcome.knows", { name: name() })}</span>
           </li>
           <li>
-            <b>Approve who it answers</b>
-            <span>Anyone new waits for your OK.</span>
+            <b>{t("assistant.welcome.approve")}</b>
+            <span>{t("assistant.welcome.approveHow")}</span>
           </li>
         </ol>
         <div class="awel-go">
@@ -413,7 +415,7 @@ function Welcome(): JSX.Element {
             class="btn pri"
             onClick={() => addChannel()}
           >
-            Set up a channel
+            {t("assistant.welcome.setUp")}
           </button>
         </div>
       </div>
@@ -425,8 +427,8 @@ let refocusGen = 0;
 /**
  * After a pick, Back, or an approve, block or revoke changes what is open: focus goes to what is shown, never to the
  * page. One at a time (`stack`) with the list shown, to its row `row` (the one Back came from) or its first; otherwise
- * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing, or on
- * the sidebar's Back that was pressed, once the frames have passed.
+ * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing once
+ * the frames have passed.
  */
 export function refocus(row?: string | null, ifLost = false): void {
   // Only the newest call moves focus: an older one's frames, landing after it, never take focus back.
@@ -435,7 +437,7 @@ export function refocus(row?: string | null, ifLost = false): void {
     requestAnimationFrame(() => {
       if (gen !== refocusGen) return;
       const at = document.activeElement;
-      if (ifLost && at && at !== document.body && !at.matches(".sh-back")) return;
+      if (ifLost && at && at !== document.body) return;
       const rows = () => [...document.querySelectorAll<HTMLElement>(".asx .alp :is(.ait, .chrow)")];
       // Your channels share one row (UX-15): a `you-<n>` page goes back to that row, whichever channel it showed.
       const you = (id?: string) => !!id && /^you-\d+$/.test(id);

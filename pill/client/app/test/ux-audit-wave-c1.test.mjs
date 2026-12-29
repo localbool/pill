@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
+
+const said = await inEnglish("thread");
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (f) => readFileSync(resolve(SRC, f), "utf8");
@@ -38,8 +41,8 @@ test("UX-46: a thread's and a sub-agent's title hold to two lines; the full name
   const css = read("design/inline-rename.css");
   assert.match(css, /\.bd \.thh :is\(#th-title,#th-run-title\)>\.th-title-btn>\.th-title-tx\{display:-webkit-box;[^}]*-webkit-line-clamp:2;line-clamp:2\}/);
   assert.match(css, /\.bd \.thh #th-run-title>\.th-title-btn\{display:block;/);
-  const tsx = read("thread/Thread.tsx");
-  assert.match(tsx, /class="th-title-btn"\s+title=\{threadTitle\(row\(\)\?\.title\)\}\s+aria-description=\{row\(\)\?\.project \? "Rename discussion" : "Rename thread"\}/);
+  const tsx = said(read("thread/Thread.tsx"));
+  assert.match(tsx, /class="th-title-btn"\s+title=\{threadTitle\(row\(\)\?\.title\)\}\s+aria-description=\{t\(row\(\)\?\.project \? "thread\.pane\.renameDiscussion" : "thread\.pane\.renameThread"\)\}/);
   assert.match(tsx, /<span class="th-title-tx">\{threadTitle\(row\(\)\?\.title\)\}<\/span>/);
   assert.match(tsx, /<span class="th-title-btn" title=\{run\(\)\.task \|\| "Sub-agent"\}>\s*<span class="th-title-tx">\{run\(\)\.task \|\| "Sub-agent"\}<\/span>/);
 });

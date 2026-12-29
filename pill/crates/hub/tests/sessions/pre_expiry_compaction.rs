@@ -92,7 +92,7 @@ async fn begun(node: &mut StandIn, thread: &ThreadId, turn: &StartTurn, seq: u64
 }
 
 async fn ended_at(node: &mut StandIn, thread: &ThreadId, seq: u64, outcome: TurnOutcome) {
-    let mark = TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false };
+    let mark = TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(thread, seq, mark))).await;
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq)).await;
 }
@@ -102,7 +102,7 @@ async fn ended_at(node: &mut StandIn, thread: &ThreadId, seq: u64, outcome: Turn
 /// acknowledgement and the turn comes first, neither is passed over.
 async fn turn_of_past_a_late_end(node: &mut StandIn, thread: &ThreadId, seq: u64) -> StartTurn {
     node.send(&NodeFrame::Entry(piece(thread, seq, compaction(900_000, 40_000)))).await;
-    let mark = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+    let mark = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(thread, seq + 1, mark))).await;
     let (mut held, mut turn) = (false, None);
     let both = node.until("the late end acknowledged, and a turn", |frame| {
@@ -891,7 +891,7 @@ async fn an_idle_compaction_never_seen_begun_is_let_go_once_its_node_is_back() {
         let (before, started) = (w.row(), turns_started(&mut w));
         let mut w = w.away(None, Duration::ZERO).await;
         if ran_away {
-            w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }))).await;
+            w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }))).await;
             w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, compaction(900_000, 40_000)))).await;
             ended_at(&mut w.node, &thread, seq + 2, TurnOutcome::Completed).await;
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -902,7 +902,7 @@ async fn an_idle_compaction_never_seen_begun_is_let_go_once_its_node_is_back() {
         wait("the compaction, let go", Duration::from_secs(15), || (client.thread(thread.as_str()).1["sent"].as_str().unwrap_or_default().is_empty()).then_some(()));
         no_record_turn(&mut w, &before, started);
         // Its harness wakes by itself: a turn of the record's.
-        w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }))).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }))).await;
         let client = &mut w.client;
         wait("a turn its node began", SOON, || (client.thread(thread.as_str()).0["state"] == "running").then_some(()));
     }

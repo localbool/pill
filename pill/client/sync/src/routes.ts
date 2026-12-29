@@ -69,7 +69,12 @@ export interface LastRoute {
   hubKey: string | null;
   /** When it answered (milliseconds since 1970). */
   at: number;
+  /** A way through a relay whose round trips were slow (`SLOW_ROUTE_RTT`): how long one took, in milliseconds. Left out of any other. */
+  rttMs?: number;
 }
+
+/** The round trip past which a way through a relay is slow, in milliseconds: it is given longer alone in the next race (`multiline.ts`). */
+export const SLOW_ROUTE_RTT = 300;
 
 /** Whether a value read from the device is a `LastRoute`. */
 export function isLastRoute(v: unknown): v is LastRoute {

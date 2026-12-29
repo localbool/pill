@@ -6,7 +6,8 @@
 //! for `redpill`), the image for this machine's architecture
 //! (`pill-vm-image-v<ver>-linux-<arch>.tar.gz`, kind `vm-image`) is fetched,
 //! checked whole against the manifest's SHA-256 and size before a byte of it
-//! is unpacked, and installed: its files are checked again against the
+//! is unpacked (a `stable` one held to its provenance first,
+//! [`pill_release::slsa`]), and installed: its files are checked again against the
 //! image's own manifest.
 //!
 //! A packed image on disk installs the same way with its sum named
@@ -20,19 +21,23 @@ use std::path::{Path, PathBuf};
 
 use pill_release::manifest::Manifest;
 use pill_release::root::Root;
+use pill_release::slsa::{self, Verdict};
 use pill_release::trust::{Check, TrustState};
 use pill_release::version::Version;
 
 use super::image::{self, Image};
+
+/// How long one file of a release's provenance may take to come.
+pub(crate) const PROVENANCE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What a release names a guest image's artifact.
 pub const KIND: &str = "vm-image";
 
 pub const DEFAULT_BASE: &str = "https://releases.pill.dev";
 
-/// What the node says it is when it fetches a release: the release server
+/// What the node says it is when it fetches a release itself: the release server
 /// counts its own nodes' fetches apart from people's downloads.
-const USER_AGENT: &str = concat!("pill-node/", env!("PILL_STAMPED_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("pill-node/", env!("PILL_STAMPED_VERSION"));
 
 /// Where releases are fetched from: `PILL_RELEASE_BASE_URL`, else
 /// `PILL_RELEASE_URL` (the hub's own setting), else [`DEFAULT_BASE`].
@@ -54,12 +59,27 @@ pub fn artifact_for<'a>(manifest: &'a Manifest, arch: &str) -> Option<&'a pill_r
     manifest.artifacts.iter().find(|a| a.kind == KIND && a.os == "linux" && a.arch == arch)
 }
 
-async fn get(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let response = client.get(url).send().await.map_err(|err| format!("{url}: {err}"))?;
+/// The most a manifest, a signature or a release's provenance may be.
+const SMALL_MOST: usize = slsa::MOST as usize;
+
+/// A small file, whole: no more than [`SMALL_MOST`] bytes of it are read.
+pub(crate) async fn small(request: reqwest::RequestBuilder, url: &str) -> Result<Vec<u8>, String> {
+    let mut response = request.send().await.map_err(|err| format!("{url}: {err}"))?;
     if !response.status().is_success() {
         return Err(format!("{url}: {}", response.status()));
     }
-    response.bytes().await.map(|b| b.to_vec()).map_err(|err| format!("{url}: {err}"))
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| format!("{url}: {err}"))? {
+        out.extend_from_slice(&chunk);
+        if out.len() > SMALL_MOST {
+            return Err(format!("{url}: larger than {SMALL_MOST} bytes"));
+        }
+    }
+    Ok(out)
+}
+
+async fn get(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    small(client.get(url), url).await
 }
 
 /// Fetches, checks and installs the guest image of a release: `version`, or
@@ -77,10 +97,17 @@ pub async fn from_release(data: &Path, base: &str, channel: &str, version: Optio
 /// [`from_release`] with `pinned` standing in for `channel`'s pinned root:
 /// what the tests sign for.
 pub async fn from_release_trusting(data: &Path, base: &str, channel: &str, version: Option<&str>, allow_downgrade: bool, pinned: &Root) -> Result<Image, String> {
+    from_release_held(data, base, channel, version, allow_downgrade, pinned, slsa::mode()).await
+}
+
+/// [`from_release_trusting`], an image whose provenance does not check
+/// treated as `mode` says.
+async fn from_release_held(data: &Path, base: &str, channel: &str, version: Option<&str>, allow_downgrade: bool, pinned: &Root, mode: slsa::Mode) -> Result<Image, String> {
     let client = client()?;
     let installed_now = image::find(data).ok().map(|image| image.manifest.version.trim_start_matches('v').to_owned());
-    let manifest = checked_manifest(&client, data, base, channel, version, installed_now.as_deref(), allow_downgrade, pinned).await?;
+    let (manifest, trust) = checked_manifest(&client, data, base, channel, version, installed_now.as_deref(), allow_downgrade, pinned).await?;
     let artifact = artifact_for(&manifest, image::this_arch()).ok_or_else(|| format!("release {} has no guest image for {}", manifest.version, image::this_arch()))?;
+    provenance(&client, &trust, base, &manifest, artifact, mode).await?;
     let put = if allow_downgrade && version.is_some() { Put::Pinned } else { Put::Plain };
     install_artifact(&client, data, &manifest.version, artifact, put).await
 }
@@ -131,6 +158,12 @@ pub enum Refreshed {
 /// leaves it as it was. `pinned`: as [`from_release_trusting`]'s (None: the
 /// root this build pins).
 pub async fn refresh(data: &Path, base: &str, channel: &str, pinned: Option<&Root>) -> Result<Refreshed, String> {
+    refresh_held(data, base, channel, pinned, slsa::mode()).await
+}
+
+/// [`refresh`], an image whose provenance does not check treated as `mode`
+/// says.
+async fn refresh_held(data: &Path, base: &str, channel: &str, pinned: Option<&Root>, mode: slsa::Mode) -> Result<Refreshed, String> {
     let own;
     let pinned = match pinned {
         Some(pinned) => pinned,
@@ -142,11 +175,12 @@ pub async fn refresh(data: &Path, base: &str, channel: &str, pinned: Option<&Roo
     let client = client()?;
     // An older release than the image is no error here (the node may well be
     // ahead of its channel's image), so the two are compared below instead.
-    let manifest = checked_manifest(&client, data, base, channel, None, None, false, pinned).await?;
+    let (manifest, trust) = checked_manifest(&client, data, base, channel, None, None, false, pinned).await?;
     if !newer_than_installed(data, &manifest.version)? {
         return Ok(Refreshed::NotNewer(manifest.version));
     }
     let Some(artifact) = artifact_for(&manifest, image::this_arch()) else { return Ok(Refreshed::NoImage(manifest.version)) };
+    provenance(&client, &trust, base, &manifest, artifact, mode).await?;
     install_artifact(&client, data, &manifest.version, artifact, Put::Replacing).await.map(Refreshed::Installed)
 }
 
@@ -162,9 +196,9 @@ fn client() -> Result<reqwest::Client, String> {
 
 /// The manifest of release `version`, or of the channel's current one, once
 /// its signature and what it says of itself check: never one older than
-/// `current`, unless `allow_downgrade`.
+/// `current`, unless `allow_downgrade`. With the trust it was checked by.
 #[allow(clippy::too_many_arguments)]
-async fn checked_manifest(client: &reqwest::Client, data: &Path, base: &str, channel: &str, version: Option<&str>, current: Option<&str>, allow_downgrade: bool, pinned: &Root) -> Result<Manifest, String> {
+async fn checked_manifest(client: &reqwest::Client, data: &Path, base: &str, channel: &str, version: Option<&str>, current: Option<&str>, allow_downgrade: bool, pinned: &Root) -> Result<(Manifest, TrustState), String> {
     let base = base.trim_end_matches('/');
     let at = match version {
         Some(v) => format!("{base}/v{}/manifest.json", v.trim_start_matches('v')),
@@ -178,7 +212,21 @@ async fn checked_manifest(client: &reqwest::Client, data: &Path, base: &str, cha
     // self-update's is.
     let trust = TrustState::load_channel_with(&data.join(crate::update::TRUST_FILE), channel, pinned).map_err(|err| err.to_string())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    trust.verify(&bytes, &sigs, &Check { channel, now, current, allow_downgrade }).map_err(|err| format!("the release's manifest: {err}"))
+    let manifest = trust.verify(&bytes, &sigs, &Check { channel, now, current, allow_downgrade }).map_err(|err| format!("the release's manifest: {err}"))?;
+    Ok((manifest, trust))
+}
+
+/// Holds the guest image to its provenance, before it is downloaded: that the
+/// release workflow built it ([`slsa::attest`]). A newer Sigstore root found
+/// beside it is used for this image alone, as the trust state is the
+/// self-update's to move on.
+async fn provenance(client: &reqwest::Client, trust: &TrustState, base: &str, manifest: &Manifest, artifact: &pill_release::Artifact, mode: slsa::Mode) -> Result<(), String> {
+    let folders = slsa::folders([format!("{}/v{}", base.trim_end_matches('/'), manifest.version.trim_start_matches('v'))], artifact);
+    let fetch = |url: String| async move { small(client.get(&url).timeout(PROVENANCE_WAIT), &url).await };
+    if let Verdict::Unproven(err) = slsa::attest(trust, manifest, artifact, &folders, mode, fetch).await.map_err(|err| err.to_string())? {
+        tracing::warn!(error = %err, "the guest image is taken on its release's signature alone");
+    }
+    Ok(())
 }
 
 /// Downloads release `version`'s guest image, checks it against its manifest
@@ -280,8 +328,7 @@ fn sweep_staging_at(data: &Path, now: std::time::SystemTime, alive: impl Fn(u32)
     }
 }
 
-/// Whether process `pid` is running (on a system where that cannot be
-/// asked, it is taken to be).
+/// Whether process `pid` is running.
 fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -294,8 +341,7 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        true
+        pill_platform::process::os::exists(pid)
     }
 }
 
@@ -621,7 +667,7 @@ pub(crate) mod testing {
             published_at: now,
             expires_at: now + 86_400,
             root_version: pill_release::keys::pinned_root_for(channel).unwrap().root_version,
-            commit: "test".into(),
+            commit: "0".repeat(40),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
             min_native_version: None,
@@ -656,7 +702,7 @@ mod tests {
         let at = scratch();
         let mut root = test::root();
         root.test = false;
-        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true }];
+        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true, device: None }];
         let sign = |flags: u8, high_s: bool| move |manifest: &[u8]| sign_webauthn_for_tests(&test::webauthn_primary(), SITE, flags, manifest, pill_release::MANIFEST_NAMESPACE, high_s).to_armored();
         type Sign = Box<dyn FnOnce(&[u8]) -> String>;
         let cases: Vec<(&str, Sign, bool)> = vec![
@@ -777,6 +823,58 @@ mod tests {
         let image = from_release_trusting(&data, &server.base, "redpill", Some("v0.2.0-redpill.1"), false, &redpill).await.unwrap();
         assert_eq!(image.manifest.version, "0.2.0-redpill.1");
         assert!(server.asked().contains(&"/v0.2.0-redpill.1/manifest.json".to_owned()));
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// A `stable` guest image is held to its provenance before it is
+    /// downloaded, installed by hand or put in an older one's place.
+    #[tokio::test]
+    async fn a_stable_image_is_held_to_its_provenance() {
+        use pill_release::slsa::Mode;
+        use pill_release::slsa::test::{Provenance, ROTATED, STRANGER, require_provenance, signed_root};
+        let at = scratch();
+        let data = at.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut trust = pill_release::keys::test::seeded_trust();
+        require_provenance(&mut trust);
+        let trust_path = data.join(crate::update::TRUST_FILE);
+        trust.save(&trust_path).unwrap();
+        let kept = std::fs::read(&trust_path).unwrap();
+        let root = pill_release::keys::test::fixture_root();
+        let server = Server::start().await;
+        publish(&server, &at.join("a"), "stable", "0.2.0", "primary");
+        let attest = |version: &str, change: &dyn Fn(&mut Provenance)| {
+            let manifest = Manifest::parse(&server.files_at(&format!("/v{version}/manifest.json"))).unwrap();
+            let mut provenance = Provenance::of(&manifest, 1_800_000_000);
+            change(&mut provenance);
+            server.put(&format!("/v{version}/{}", slsa::BUNDLE), provenance.bundle());
+        };
+        let take = |mode| from_release_held(&data, &server.base, "stable", None, false, &root, mode);
+        let err = take(Mode::Enforce).await.unwrap_err();
+        assert!(err.contains("nothing says where it was built"), "{err}");
+        attest("0.2.0", &|p| { p.signed_by(STRANGER); });
+        let err = take(Mode::Enforce).await.unwrap_err();
+        assert!(err.contains("its provenance does not verify"), "{err}");
+        assert!(!server.asked().iter().any(|path| path.ends_with(".tar.gz")), "nothing of it was downloaded");
+        assert!(image::find_for(&data, false).is_err());
+        attest("0.2.0", &|_| ());
+        assert_eq!(take(Mode::Enforce).await.unwrap().manifest.version, "0.2.0");
+
+        // A newer one, of a Sigstore whose keys changed since.
+        publish(&server, &at.join("b"), "stable", "0.3.0", "primary");
+        let refresh = |mode| refresh_held(&data, &server.base, "stable", Some(&root), mode);
+        assert!(refresh(Mode::Enforce).await.is_err());
+        attest("0.3.0", &|p| { p.signed_by(ROTATED); });
+        assert!(refresh(Mode::Enforce).await.is_err());
+        let next = ROTATED.root(2);
+        server.put(&format!("/v0.3.0/{}", slsa::ROOT_UPDATE), next.clone().into_bytes());
+        server.put(&format!("/v0.3.0/{}.sig", slsa::ROOT_UPDATE), signed_root(&next).into_bytes());
+        assert!(matches!(refresh(Mode::Enforce).await, Ok(Refreshed::Installed(_) | Refreshed::NotNewer(_))));
+        assert_eq!(std::fs::read(&trust_path).unwrap(), kept, "the trust state is the self-update's to move on");
+
+        // With none, it is only said.
+        publish(&server, &at.join("c"), "stable", "0.4.0", "primary");
+        assert!(from_release_held(&at.join("other"), &server.base, "stable", None, false, &root, Mode::Warn).await.is_ok());
         let _ = std::fs::remove_dir_all(&at);
     }
 
@@ -1063,8 +1161,8 @@ mod tests {
             let pid = child.id();
             child.wait().unwrap();
             assert!(!process_alive(pid));
-            assert!(!process_alive(0));
-            assert!(!process_alive(u32::MAX));
         }
+        assert!(!process_alive(0));
+        assert!(!process_alive(u32::MAX));
     }
 }

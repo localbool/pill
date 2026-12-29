@@ -18,7 +18,7 @@ use crate::file::{DefaultDecider, FileDecider};
 use crate::migrate::{self, MigrateError, CURRENT_SCHEMA_VERSION, MIGRATIONS};
 use crate::said::{NoTranscripts, Transcripts};
 use crate::schema::SchemaError;
-use crate::hub::{whole_ms, HubTickTiming, SettleSpans, SettleTiming};
+use crate::hub::{whole_ms, HubTickTiming, PeerAnswerWaits, SettleSpans, SettleTiming};
 use crate::{feed, hub, reduce, schema};
 
 /// The notes on one page, by the page their body names.
@@ -674,7 +674,9 @@ fn may_expect_row(actor: &Actor, row: &RowRef) -> bool {
     row.kind != RowKind::ComposerDraft || matches!(actor, Actor::Member { member } if composer_draft_is_of(&row.id, member))
 }
 
-/// The last revision and the last event's number in the history.
+/// The last revision and the last event's number in the history. The
+/// revision is never below the floor a rollback of the record left
+/// ([`SqliteStore::record_rollback_rev_gap`]), though no event is at it yet.
 fn last(conn: &Connection) -> Result<(Revision, u64), StoreError> {
     // Two lookups, each from the end of an index. Asked for together they
     // would read the whole history.
@@ -684,7 +686,23 @@ fn last(conn: &Connection) -> Result<(Revision, u64), StoreError> {
     let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
         row.get(0)
     })?;
-    Ok((Revision(rev as u64), seq as u64))
+    let floor: i64 = with_rollback_gaps(conn.prepare_cached("SELECT COALESCE(MAX(floor_rev), 0) FROM rollback_rev_gaps").and_then(|mut stmt| stmt.query_row([], |row| row.get(0))))?.unwrap_or(0);
+    Ok((Revision(rev.max(floor) as u64), seq as u64))
+}
+
+/// A row of `rollback_rev_gaps`, its `restored_rev` and `floor_rev` read.
+fn rev_gap(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Revision, Revision)> {
+    Ok((Revision(row.get::<_, i64>(0)? as u64), Revision(row.get::<_, i64>(1)? as u64)))
+}
+
+/// What a read of `rollback_rev_gaps` found; none where the record has no
+/// such table: a reader's connection makes none, and the build that wrote
+/// the record may be one before it.
+fn with_rollback_gaps<T>(read: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match read {
+        Err(err) if err.to_string().contains("no such table: rollback_rev_gaps") => Ok(None),
+        read => read.map(Some),
+    }
 }
 
 /// The causes a stale-work wake's message is queued under (HM-16): a
@@ -1621,6 +1639,27 @@ impl SqliteStore {
         Ok(crate::reduce::registry::any_thread(&self.conn, id)?)
     }
 
+    /// The project of `thread`, a hidden hub worker the hub has swept, where
+    /// `caller` (its reach `mine`) may read the asks, pages, notices and
+    /// decisions it left (`reduce::swept::sees_swept_hidden_worker`). None
+    /// for every other thread: a live one, one never there, one a member
+    /// removed, and one the caller may not see, all alike.
+    pub fn swept_hidden_worker_project(&self, caller: &Thread, mine: &Reaching, thread: &ThreadId) -> Result<Option<ProjectId>, StoreError> {
+        Ok(reduce::swept::sees_swept_hidden_worker(&self.conn, Some(&caller.id), mine, thread)?)
+    }
+
+    /// [`SqliteStore::swept_hidden_worker_project`] for many threads of one
+    /// read, each looked up once.
+    pub fn swept_workers(&self, caller: &Thread, mine: &Reaching) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of(&self.conn, caller.id.clone(), mine.clone())
+    }
+
+    /// The hidden hub workers the hub has swept as the member, who sees
+    /// every one, is told their projects: none of a project that is gone.
+    pub fn swept_workers_for_member(&self) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of_member(&self.conn)
+    }
+
     /// Every row of a known type.
     pub fn all<T: Stored>(&self) -> Result<Vec<T>, StoreError> {
         Ok(ctx::list::<T>(&self.conn, "1", &[])?)
@@ -2138,6 +2177,13 @@ impl SqliteStore {
     /// A thread's asks, open, answered or withdrawn.
     pub fn all_asks_of_thread(&self, thread: &ThreadId) -> Result<Vec<Ask>, StoreError> {
         Ok(ctx::list::<Ask>(&self.conn, "thread = ?", &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The hub's asks for a payment provider's request, open or answered, on
+    /// whichever thread each is, the first raised first: more than one only
+    /// from before the record refused a second.
+    pub fn spend_request_asks(&self, request: &str) -> Result<Vec<Ask>, StoreError> {
+        Ok(reduce::ask::of_spend_request(&self.conn, request)?)
     }
 
     /// The thread that asked `ask` and when it was last told an answer to
@@ -2749,6 +2795,14 @@ impl SqliteStore {
         Ok(hub::job_end_waits(&self.conn, job, thread)?)
     }
 
+    /// Whether what came back for question `question` still waits in
+    /// `asker`'s queue to tell it, no turn having taken it (`op_wait`'s
+    /// `already_delivered` for a `pa_` handle), and whether a call made in
+    /// `turn` may read it as it stands ([`PeerAnswerWaits`]).
+    pub fn peer_answer_waits(&self, asker: &ThreadId, question: &str, turn: Option<&TurnId>) -> Result<PeerAnswerWaits, StoreError> {
+        Ok(hub::peer_answer_waits(&self.conn, asker, question, turn)?)
+    }
+
     /// The jobs that made and kept the sandbox `sandbox` and say so
     /// (`Job::sandbox_id`), destroyed since or not: whose it is, for
     /// `sandbox_preview` and `sandbox_destroy` (`Job::keeps_sandbox`).
@@ -3177,6 +3231,28 @@ impl SqliteStore {
         crate::reduce::assistant::targets_in(conn).map_err(Stop::into_rejected)
     }
 
+    /// Takes from these requests, as they were read, each pre-approval that is
+    /// not one to confirm for their sender now: only a waiting request may have
+    /// one, live and still theirs, while they are reached as no one yet.
+    pub fn assistant_matches_standing(&self, requests: &mut [AssistantRequest], now: Millis) -> Result<(), StoreError> {
+        for request in requests.iter_mut().filter(|r| r.maybe.is_some()) {
+            request.maybe = reduce::assistant::standing_match(&self.conn, request, now)?.map(|pre| pre.id);
+        }
+        Ok(())
+    }
+
+    /// Of these requests, the waiting ones whose pre-approval runs at a place
+    /// that is gone: held until the owner chooses another.
+    pub fn assistant_places_gone(&self, requests: &[AssistantRequest], now: Millis) -> Result<Vec<RequestId>, StoreError> {
+        let mut out = Vec::new();
+        for request in requests.iter().filter(|r| r.state == RequestState::Waiting) {
+            if reduce::assistant::match_place_gone(&self.conn, request, now)? {
+                out.push(request.id.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// A thread's work history as Memory gives it to `actor`.
     pub fn work_history(
         &self,
@@ -3260,7 +3336,8 @@ impl SqliteStore {
 
     /// Words in a board's messages and labels, newest first, each word
     /// matched as the start of a word (`queued` finds `queued.`, `boat`
-    /// finds `boat.dev`): Memory's search of a board. As
+    /// finds `boat.dev`), a short one or a number whole
+    /// ([`board_prefix_query`]): Memory's search of a board. As
     /// [`Self::board_search`] otherwise: the scope is part of the query and
     /// `before` pages on. Gives at most `limit` messages and the `before` to
     /// read on from (none: no more rows). Read-only; what the caller may
@@ -3274,37 +3351,9 @@ impl SqliteStore {
         before: Option<u64>,
         limit: u32,
     ) -> Result<(Vec<BoardPost>, Option<u64>), StoreError> {
-        let terms: Vec<String> = words
-            .split_whitespace()
-            .map(|w| w.replace('"', ""))
-            .filter(|w| w.chars().any(char::is_alphanumeric))
-            .map(|w| format!("\"{}\"*", w.to_lowercase()))
-            .collect();
-        if terms.is_empty() {
-            return Ok((Vec::new(), None));
-        }
-        let mut cond = String::from("board_post_fts MATCH ? AND m.project = ?");
-        let mut values = vec![Sql::Text(terms.join(" ")), Sql::Text(project.to_string())];
-        match within {
-            BoardScope::All => {}
-            BoardScope::Channel(path) => {
-                cond.push_str(" AND m.path = ?");
-                values.push(Sql::Text(path.clone()));
-            }
-            BoardScope::Subtree(base) => {
-                let under = format!("{base}/");
-                cond.push_str(" AND (m.path = ? OR substr(m.path, 1, ?) = ?)");
-                values.push(Sql::Text(base.clone()));
-                values.push(Sql::Integer(under.chars().count() as i64));
-                values.push(Sql::Text(under));
-            }
-        }
-        if let Some(before) = before {
-            cond.push_str(" AND m.seq < ?");
-            values.push(Sql::Integer(before as i64));
-        }
+        let Some(query) = board_prefix_query(words) else { return Ok((Vec::new(), None)) };
         let limit = crate::board::read_limit(Some(limit));
-        let sql = format!("SELECT m.post, m.seq FROM board_post_fts f JOIN board_fts m ON m.fts = f.rowid WHERE {cond} ORDER BY m.seq DESC LIMIT {limit}");
+        let (sql, values) = crate::board::matched_read(query, project, within, before, limit);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows: Vec<(String, i64)> = stmt.query_map(params_from_iter(values.iter()), |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         let next = if rows.len() as u32 == limit { rows.last().map(|(_, seq)| *seq as u64) } else { None };
@@ -3466,9 +3515,89 @@ impl SqliteStore {
         refusable(crate::board::read_threads(&self.conn, project, seqs, matcher, after, before, gate))
     }
 
-    /// The newest seq on a project's board.
+    /// The newest seq on a project's board, one lost to a rollback included
+    /// ([`SqliteStore::advance_board_seq_floors`]).
     pub fn board_head(&self, project: &ProjectId) -> Result<u64, StoreError> {
         refusable(crate::board::head(&self.conn, project))
+    }
+
+    /// Never gives a message of these projects' boards a seq at or below the
+    /// one named: what each board had reached before the record was put back
+    /// to an earlier copy. A floor only rises, and is at least the board's
+    /// newest message. All in one transaction, moving no revision and
+    /// telling no event.
+    pub fn advance_board_seq_floors(&self, floors: &[(ProjectId, u64)]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (project, seq) in floors {
+            let seq = crate::board::head(&tx, project).map_err(StoreError::from)?.max(*seq);
+            tx.execute(
+                "INSERT INTO board_seq_floor (project, seq) VALUES (?1, ?2) ON CONFLICT(project) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+                params![project.as_str(), cursor(seq)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether what the rollback `rollback_id` undid was put right already
+    /// ([`SqliteStore::mark_rollback_reconciled`]).
+    pub fn rollback_reconciled(&self, rollback_id: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.prepare_cached("SELECT 1 FROM rollback_reconciled WHERE rollback_id = ?1")?.exists([rollback_id])?)
+    }
+
+    /// Notes that what the rollback `rollback_id` undid was put right at
+    /// `at`: no later start does it again. The first time noted is kept.
+    pub fn mark_rollback_reconciled(&self, rollback_id: &str, at: Millis) -> Result<(), StoreError> {
+        self.conn.execute("INSERT OR IGNORE INTO rollback_reconciled (rollback_id, at) VALUES (?1, ?2)", params![rollback_id, at])?;
+        Ok(())
+    }
+
+    /// Notes that the revisions after `restored_rev` and before `floor_rev`
+    /// are dead: given to changes the rollback `rollback_id` undid (or that
+    /// cannot be told from those), so a client that has one holds rows of a
+    /// record that is gone. The record goes on past `floor_rev`: no revision
+    /// up to it is given to a change from here on. Noted again for the same
+    /// rollback, the two only widen. Appends no event. Nothing where no
+    /// revision is dead. Answers the revision the record is at.
+    pub fn record_rollback_rev_gap(&mut self, rollback_id: &str, restored_rev: Revision, floor_rev: Revision, at: Millis) -> Result<Revision, StoreError> {
+        // As they are kept, so that the record is where it will be found when
+        // it is opened again.
+        let kept = |rev: Revision| Revision(cursor(rev.0) as u64);
+        let (restored_rev, floor_rev) = (kept(restored_rev), kept(floor_rev));
+        if floor_rev <= restored_rev {
+            return Ok(self.rev);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO rollback_rev_gaps (rollback_id, restored_rev, floor_rev, at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(rollback_id) DO UPDATE SET restored_rev = MIN(restored_rev, excluded.restored_rev), floor_rev = MAX(floor_rev, excluded.floor_rev)",
+            params![rollback_id, cursor(restored_rev.0), cursor(floor_rev.0), at],
+        )?;
+        tx.commit()?;
+        self.rev = self.rev.max(floor_rev);
+        Ok(self.rev)
+    }
+
+    /// The dead revisions noted for the rollback `rollback_id`, as
+    /// [`SqliteStore::rollback_rev_gaps`] gives them; none where none were.
+    pub fn rollback_rev_gap(&self, rollback_id: &str) -> Result<Option<(Revision, Revision)>, StoreError> {
+        let read = || {
+            let mut stmt = self.conn.prepare_cached("SELECT restored_rev, floor_rev FROM rollback_rev_gaps WHERE rollback_id = ?1")?;
+            stmt.query_row([rollback_id], rev_gap).optional()
+        };
+        Ok(with_rollback_gaps(read())?.flatten())
+    }
+
+    /// The dead revisions of every rollback of the record
+    /// ([`SqliteStore::record_rollback_rev_gap`]), each as the revision
+    /// before the first and the one after the last, lowest first.
+    pub fn rollback_rev_gaps(&self) -> Result<Vec<(Revision, Revision)>, StoreError> {
+        let read = || -> rusqlite::Result<Vec<(Revision, Revision)>> {
+            let mut stmt = self.conn.prepare_cached("SELECT restored_rev, floor_rev FROM rollback_rev_gaps WHERE floor_rev > restored_rev ORDER BY restored_rev ASC")?;
+            let gaps = stmt.query_map([], rev_gap)?;
+            gaps.collect()
+        };
+        Ok(with_rollback_gaps(read())?.unwrap_or_default())
     }
 
     /// One message, by its seq.
@@ -4172,6 +4301,12 @@ impl SqliteStore {
         Ok(crate::board::schedules_touched(&self.conn, projects, rev)?)
     }
 
+    /// What changed among deliverables (their revisions and notes with them)
+    /// and pages after `rev`, by project; nothing when nothing did.
+    pub fn deliverables_touched(&self, rev: Revision) -> Result<Vec<pill_proto::deliverable::DeliverablesTouched>, StoreError> {
+        Ok(crate::deliverables_touched::touched(&self.conn, rev)?)
+    }
+
     /// A Discussion's live project pulse, as its first turn is told it: its
     /// project as it stands now, read as that thread reads it
     /// (`Actor::Thread`), so nothing of another project, past its sealed
@@ -4329,6 +4464,15 @@ impl SqliteStore {
     /// is only down, or at its limit, resolves, and is waited for.
     pub fn no_model_resolves(&self, thread: &ThreadId) -> Result<bool, StoreError> {
         self.reading(wall_clock(), |ctx| hub::no_model_resolves(ctx, thread))
+    }
+
+    /// Whether `thread`'s next turn would have neither a model nor a harness
+    /// to start in: its own, its role's, the workspace's default and the
+    /// hub's pick all name none. Narrower than
+    /// [`SqliteStore::no_model_resolves`], which a model that is named and
+    /// cannot run counts for too.
+    pub fn nothing_to_run_on(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| hub::nothing_to_run_on(ctx, thread))
     }
 
     /// A reducer's view of the record as it is, for reads only: nothing
@@ -4496,6 +4640,19 @@ impl SqliteStore {
         let live = if active_only { "state IN ('open', 'answered') AND " } else { "" };
         let params = [vault_integration.map_or(rusqlite::types::Value::Null, |v| rusqlite::types::Value::Text(v.trim().to_owned())), rusqlite::types::Value::Integer(i64::from(active_only))];
         Ok(crate::ctx::list::<Ask>(&self.conn, &format!("{live}{NAMING}"), &params)?)
+    }
+
+    /// The asks, open or answered, with a `vault_unlock` part not answered
+    /// yet: what the hub looks over when a vault item is saved as another
+    /// kind. Every ask not withdrawn is looked through (the `state` index
+    /// rules out no more), a body naming no unlock by its text alone; only
+    /// those with one still waiting are read whole.
+    pub fn vault_unlock_asks(&self) -> Result<Vec<Ask>, StoreError> {
+        const NAMING: &str = "state IN ('open', 'answered') AND instr(body, '\"vault_unlock\"') > 0 \
+             AND EXISTS (SELECT 1 FROM json_each(body, '$.parts') AS part \
+             WHERE json_extract(part.value, '$.spec.kind') = 'vault_unlock' \
+             AND json_extract(part.value, '$.answer') IS NULL)";
+        Ok(crate::ctx::list::<Ask>(&self.conn, NAMING, &[])?)
     }
 
     /// The asks, open or answered, with a sign-in part (`connect`) naming
@@ -4694,6 +4851,13 @@ impl SqliteStore {
     /// which version that is. A page it may not see is refused as not there.
     pub fn sidebar_page_read(&self, actor: &Actor, args: &SidebarPageReadArgs, now: Millis) -> Result<(serde_json::Value, String, u32), StoreError> {
         refusable(crate::sidebar_page::read(&self.conn, actor, args, now))
+    }
+
+    /// Whether a chip may name a sidebar page to `actor`, past the projects
+    /// and walls its caller weighs: as a message's reference to it is held
+    /// (`reduce::attach`).
+    pub fn sidebar_page_named_to(&self, actor: &Actor, page: &SidebarPage) -> Result<bool, StoreError> {
+        refusable(crate::sidebar_page::named_to_actor(&self.conn, actor, page))
     }
 
     /// What went wrong when a sidebar page ran (`sidebar_page.diagnostics`).
@@ -5324,6 +5488,34 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
     })
 }
 
+/// Words as [`SqliteStore::board_search_prefix`] asks the board's index for
+/// them, all of them wanted: each as the start of a word, but for one under
+/// three characters or a bare number (`1`, `go`, `2026`), whose `*` would
+/// read every timestamp, version and address on the board. Such a one is
+/// matched whole, or with the full stop of a sentence's end.
+///
+/// That index keeps `-`, `.`, `/`, `_` and `=` in a word, so `check-in`,
+/// `1.0.3` and `2026-12-28` are one each, and the start of `check-ins`,
+/// `1.0.3-redpill.2` and `2026-12-28T16:00:00Z` ([`crate::wiki::prefixes`]
+/// goes by a word's last part instead, for an index that splits there). At
+/// any other mark it splits a word: one around the word (`(a)`, `467,`) is
+/// dropped, and one inside it (`store.rs:3237`) makes a phrase, whose `*`
+/// is its last part's alone, so that part must be three characters long.
+fn board_prefix_query(words: &str) -> Option<String> {
+    let splits = |c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '='));
+    let starts = |word: &str| {
+        let last = word.rsplit(splits).next().unwrap_or(word);
+        last.chars().count() >= 3 && !word.chars().all(|c| c.is_ascii_digit())
+    };
+    let terms: Vec<String> = words
+        .split_whitespace()
+        .map(|w| w.replace('"', "").trim_matches(splits).to_lowercase())
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| if starts(&w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") })
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" AND "))
+}
+
 /// A question's words as rules and roles are searched for them: lower
 /// case, split at anything but a letter or digit, never one of
 /// `wiki::RECALL_STOPWORDS` (how a question is put), a plural as its
@@ -5596,6 +5788,227 @@ fn is_rev_range(cond: &str) -> bool {
         let rest = cond[at + 3..].trim_start();
         word_start && (rest.starts_with('>') || rest.starts_with('<') || rest.starts_with("between"))
     })
+}
+
+/// A search of a board and of the curated tier on a record of the size that
+/// ran past the hub's 27 seconds, by the words that did.
+#[cfg(test)]
+mod recall_scale_tests {
+    use std::time::{Duration, Instant};
+
+    use pill_proto::*;
+    use rusqlite::params;
+
+    use super::{board_prefix_query, SqliteStore};
+    use crate::board::{matched_read, search_read};
+    use crate::curated::CuratedReach;
+
+    const NUMBERED: &str = "1 check-in left edge-api";
+    const COMMON: &str = "read-only audit handoff discipline";
+    /// Said by one message in ten thousand, and by as few asks and outcomes.
+    const RARE: &str = "plover";
+    const KINDS: &[&str] = &["ask", "outcome"];
+
+    fn project(n: usize) -> ProjectId {
+        ProjectId::parse(&format!("prj_01M9KZ000000000000000000{n:02}")).unwrap()
+    }
+
+    /// A record with `posts` board messages over `projects` boards, each
+    /// message `n` said at `n`, and an answered ask or an outcome for every
+    /// fiftieth: most say the common words, all of them timestamps,
+    /// versions and addresses that start with a 1, and next to none
+    /// [`RARE`]. No statistics, as in every live record.
+    fn busy(posts: usize, projects: usize) -> SqliteStore {
+        let store = SqliteStore::in_memory().unwrap();
+        let common = ["read", "read-only", "audit", "handoff", "discipline", "audited", "handoffs", "reader", "left", "edge", "api", "edge-api", "check-in", "merge"];
+        let mut seed = 77_197u64;
+        let mut draw = move |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        let mut said = move || {
+            let words = (0..40 + draw(80)).map(|_| match draw(10) {
+                0 | 1 => common[draw(common.len())].to_owned(),
+                2 => format!("{}", 1_798_000_000_000u64 + draw(1_000_000_000) as u64),
+                3 => format!("1.0.{}-r.{}", draw(9), draw(99)),
+                4 => ["1".to_owned(), format!("100.127.{}.{}", draw(255), draw(255)), format!("{}", draw(20_000))][draw(3)].clone(),
+                _ => format!("word{}", draw(3_000)),
+            });
+            words.collect::<Vec<_>>().join(" ")
+        };
+        let conn = store.test_conn();
+        conn.execute_batch("BEGIN").unwrap();
+        for n in 1..=posts {
+            let mut said = || if n % 10_000 < 2 { format!("{} {RARE}", said()) } else { said() };
+            let (id, project, body, at) = (format!("bpo_01MA{n:022}"), project(n % projects).to_string(), said(), n as i64);
+            let post = serde_json::json!({
+                "id": id, "seq": n, "channel": "bch_01M97JDN156SG6Y6BCW7BDJDYG", "project": project, "path": "waves/active",
+                "by": { "kind": "hub" }, "body": body, "at": at, "rev": 1, "created_rev": 1,
+            });
+            conn.prepare_cached("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) VALUES (?1, 1, 1, 0, ?2, ?3, ?4)").unwrap().execute(params![id, post.to_string(), project, at]).unwrap();
+            conn.prepare_cached("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)").unwrap().execute(params![at, id, project]).unwrap();
+            conn.prepare_cached("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')").unwrap().execute(params![at, body]).unwrap();
+            let curate = |kind: &str, row: &str, body: &str| {
+                conn.prepare_cached("INSERT INTO curated_fts (title, heading, body, alias) VALUES (?1, '', ?2, '')").unwrap().execute(params![&body[..40], body]).unwrap();
+                conn.prepare_cached("INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, audience, path, at, title) VALUES (last_insert_rowid(), ?1 || ':' || ?2, ?1, ?2, ?3, 'project', 'waves/active', ?4, ?5)")
+                    .unwrap()
+                    .execute(params![kind, row, project, at, &body[..40]])
+                    .unwrap();
+            };
+            curate("board", &id, &body);
+            if n % 50 < 2 {
+                curate(KINDS[n % 50], &format!("row_{n}"), &said());
+            }
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        store
+    }
+
+    fn reach_of(projects: usize) -> CuratedReach {
+        CuratedReach { workspace: true, projects: (0..projects).map(|n| (project(n), 0)).collect(), ..CuratedReach::default() }
+    }
+
+    /// The quickest of a few runs: what a read takes, not what else the
+    /// machine is doing.
+    fn quickest<T>(mut read: impl FnMut() -> T) -> (Duration, T) {
+        (0..5)
+            .map(|_| {
+                let began = Instant::now();
+                let found = read();
+                (began.elapsed(), found)
+            })
+            .min_by_key(|(took, _)| *took)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_word_is_the_start_of_one_unless_it_is_short_or_a_number() {
+        let query = |words: &str| board_prefix_query(words);
+        for whole in ["1", "a", "go", "rs", "467", "2026"] {
+            let lower = whole.to_lowercase();
+            assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
+        }
+        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "store.rs:3237"] {
+            assert_eq!(query(start), Some(format!("\"{start}\"*")));
+        }
+        // A mark the index drops never lengthens a word, or parts it from
+        // its full stop; nor does a phrase end in the start of a short one.
+        assert_eq!(query("(a)"), query("a"));
+        assert_eq!(query("467,"), query("467"));
+        assert_eq!(query("`Queued`,"), query("queued"));
+        assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
+        assert_eq!(query("store.rs:3"), Some("(\"store.rs:3\" OR \"store.rs:3.\")".into()));
+        assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
+        assert_eq!(query(" -- \" "), None);
+    }
+
+    #[test]
+    fn a_board_search_finds_a_number_whole_and_a_word_by_its_start() {
+        let store = busy(1, 1);
+        let conn = store.test_conn();
+        let mut at = 1i64;
+        let mut say = |body: &str| {
+            at += 1;
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) SELECT ?1, 1, 1, 0, json_set(body, '$.id', ?1, '$.seq', ?2, '$.body', ?3), project, ?2 FROM r_board_post WHERE seq = 1", params![format!("bpo_01MA{at:022}"), at, body]).unwrap();
+            conn.execute("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)", params![at, format!("bpo_01MA{at:022}"), project(0).to_string()]).unwrap();
+            conn.execute("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')", params![at, body]).unwrap();
+        };
+        say("The merge is Queued. It runs on boat.dev");
+        say("Landed as PR 467.");
+        say("PR 467 is next, then 4671");
+        say("Only 4671 here");
+        // The first message's words are drawn: never looked at.
+        let found = |words: &str| -> Vec<u64> { store.board_search_prefix(&project(0), words, &BoardScope::All, None, 20).unwrap().0.iter().map(|p| p.seq).filter(|seq| *seq > 1).collect() };
+        assert_eq!(found("queued boat"), [2]);
+        assert_eq!(found("467"), [4, 3], "whole, at a sentence's end too, newest first");
+        assert_eq!(found("467,"), [4, 3], "a mark around it is no part of it");
+        assert_eq!(found("pr 46"), Vec::<u64>::new());
+        say("Cut 1.0.3-redpill.2 at 2026-12-28T16:00:00Z");
+        say("See store.rs:3237-3286 (rs)");
+        say("Nothing from rsync");
+        for (words, seqs) in [("1.0.3", vec![6]), ("2026-12-28", vec![6]), ("store.rs:3237", vec![7]), ("(rs)", vec![7]), ("1", vec![])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+    }
+
+    /// The words once, then each match's row by its key, never the whole
+    /// `MATCH` again for each message of the project (`0:=M`), by the start
+    /// of a word or whole ([`SqliteStore::board_search`]), on the newest page
+    /// or a later one: before statistics (as every live record is) and after
+    /// `ANALYZE`.
+    #[test]
+    fn a_board_searchs_words_are_matched_once() {
+        let store = busy(300, 1);
+        let conn = store.test_conn();
+        for when in ["before ANALYZE", "after ANALYZE"] {
+            let scopes = [BoardScope::All, BoardScope::Channel("waves/active".into()), BoardScope::Subtree("waves".into())];
+            for (within, before) in scopes.iter().flat_map(|within| [(within, None), (within, Some(200))]) {
+                let by_start = matched_read(board_prefix_query(COMMON).unwrap(), &project(0), within, before, 20);
+                let whole = search_read(&project(0), COMMON, within, before, 20).unwrap();
+                for (how, (sql, values)) in [("by its start", by_start), ("whole", whole)] {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                    let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+                    assert!(steps[0].starts_with("SCAN f VIRTUAL TABLE INDEX 0:M"), "{when}, {how}, {before:?}: the words first: {steps:?}");
+                    assert!(steps[1].starts_with("SEARCH m USING INTEGER PRIMARY KEY"), "{when}, {how}, {before:?}: then each row by its key: {steps:?}");
+                }
+            }
+            conn.execute_batch("ANALYZE").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_busy_record_is_searched_newest_first_and_read_on() {
+        const POSTS: usize = 2_000;
+        let store = busy(POSTS, 2);
+        let reach = reach_of(2);
+        for (words, after, before, limit) in [(NUMBERED, Some(POSTS as i64 / 2), None, 10), (COMMON, None, Some(POSTS as i64), 4)] {
+            // The newest page, and one read on from it.
+            for older in [None, Some(POSTS as u64 / 2)] {
+                let newest_first = |posts: &[BoardPost]| posts.iter().all(|p| older.is_none_or(|older| p.seq < older)) && posts.is_sorted_by(|a, b| a.seq > b.seq);
+                let (posts, next) = store.board_search_prefix(&project(0), words, &BoardScope::All, older, 20).unwrap();
+                assert!(posts.len() == 20 && next.is_some() && newest_first(&posts), "{words}: {} found", posts.len());
+                let whole = store.board_search(&project(0), words, &BoardScope::All, older, 20).unwrap();
+                assert!(whole.len() == 20 && newest_first(&whole), "{words}, whole: {} found", whole.len());
+            }
+            let hits = store.curated_search(&reach, words, KINDS, after, before, limit).unwrap();
+            assert!(hits.len() == limit as usize && hits.iter().all(|h| KINDS.contains(&h.kind.as_str())), "{words}: {hits:?}");
+        }
+    }
+
+    /// What a board's search took before its join was pinned and its short
+    /// words matched whole, and the curated tier's before it read its hits
+    /// first, beside what they take now, by common words and by a rare one.
+    /// Minutes, so only when asked for:
+    /// `cargo test -p pill-record --lib recall_scale -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_a_search_took_and_takes() {
+        const POSTS: usize = 50_000;
+        let store = busy(POSTS, 9);
+        let conn = store.test_conn();
+        let reach = reach_of(9);
+        for (words, after, before, limit) in [(NUMBERED, Some(POSTS as i64 / 2), None, 10), (COMMON, None, Some(POSTS as i64), 4), (RARE, None, None, 10), ("1.0.3", None, None, 10)] {
+            let every_start = words.split(' ').map(|w| format!("\"{w}\"*")).collect::<Vec<_>>().join(" ");
+            for (page, older) in [("the newest page", None), ("the page after", Some(POSTS as u64 - 1_000))] {
+                let run = |pinned: bool, (sql, values): (String, Vec<super::Sql>)| {
+                    let read = |sql: &str| conn.prepare(sql).unwrap().query_map(rusqlite::params_from_iter(values.iter()), |row| row.get::<_, i64>(1)).unwrap().map(Result::unwrap).count();
+                    if pinned {
+                        return quickest(|| read(&sql));
+                    }
+                    // Seconds: once is enough.
+                    let began = Instant::now();
+                    let found = read(&sql.replace("CROSS JOIN", "JOIN").replace('+', ""));
+                    (began.elapsed(), found)
+                };
+                let by_start = |query: &str| matched_read(query.to_owned(), &project(0), &BoardScope::All, older, 20);
+                let whole = || search_read(&project(0), words, &BoardScope::All, older, 20).unwrap();
+                println!("TOOK board by start `{words}`, {page}: {:?} -> {:?}", run(false, by_start(&every_start)), run(true, by_start(&board_prefix_query(words).unwrap())));
+                println!("TOOK board whole `{words}`, {page}: {:?} -> {:?}", run(false, whole()), run(true, whole()));
+            }
+            let was = quickest(|| crate::curated::found_in_place(conn, &reach, &super::recall_terms(words), KINDS, after, before, limit));
+            println!("TOOK curated `{words}`: {was:?} -> {:?}", quickest(|| store.curated_search(&reach, words, KINDS, after, before, limit).unwrap().len()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -8869,6 +9282,8 @@ mod open_threads_tests {
         assert_eq!((of(10).summary.has_non_hub_revision, of(10).summary.latest_reason), (false, Some(RegReason::Initial)));
         assert_eq!((of(11).summary.has_non_hub_revision, of(11).summary.latest_reason), (true, Some(RegReason::Update)));
         assert_eq!(of(12).summary.latest_reason, Some(RegReason::Finish));
+        // Every revision says the same here: a description is its first's.
+        assert_eq!([10, 11, 12, 20, 21].map(|n| of(n).summary.has_non_hub_desc), [false, false, false, true, false]);
         assert_eq!((of(13).registration.clone(), of(13).summary), (None, Default::default()), "never registered");
         assert_eq!((of(19).registration.is_some(), of(19).summary), (true, Default::default()), "registered, no revision kept");
         assert_eq!(of(11).registration.as_ref().unwrap().focus_paths, ["src/b.rs", "src/c.rs"]);
@@ -8890,6 +9305,92 @@ mod open_threads_tests {
         }
         assert_eq!(store.thread_with_registration(&id(16)).unwrap(), None, "gone");
         assert_eq!(store.thread_with_registration(&id(40)).unwrap(), None, "never held");
+    }
+}
+
+#[cfg(test)]
+mod rollback_rev_gap_tests {
+    use pill_proto::command::ProjectCreate;
+    use pill_proto::{Actor, Command, Envelope, MemberId, Revision};
+    use rusqlite::Connection;
+
+    use super::{RecordStore, SqliteStore, CURRENT_SCHEMA_VERSION};
+
+    fn made(store: &mut SqliteStore, owner: &MemberId, id: &str) -> Revision {
+        let project = ProjectCreate { id: None, name: id.into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None };
+        store.apply(&Envelope::new(id, Actor::Member { member: owner.clone() }, Command::ProjectCreate(project)), 2_000).unwrap().revision
+    }
+
+    /// itm_01MAWPZNZX29RED78E7YS85MGV: the record goes on past the revisions
+    /// a rollback lost, on the connection that writes, on every reader and
+    /// when it is opened again, before any event is written there; noted
+    /// again, the dead ones only widen.
+    #[test]
+    fn the_record_goes_on_past_the_revisions_a_rollback_lost() {
+        let dir = std::env::temp_dir().join(format!("pill-record-rev-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "Its owner", 1_000).unwrap();
+        let restored = made(&mut store, &owner, "before");
+        let reader = SqliteStore::open_reader(&path).unwrap();
+        assert_eq!((store.rollback_rev_gaps().unwrap(), store.rollback_rev_gap("r1").unwrap()), (Vec::new(), None));
+
+        // None is dead: nothing is noted.
+        assert_eq!(store.record_rollback_rev_gap("r0", restored, restored, 5).unwrap(), restored);
+        assert!(store.rollback_rev_gaps().unwrap().is_empty());
+
+        let floor = Revision(restored.0 + 51);
+        for _ in 0..2 {
+            assert_eq!(store.record_rollback_rev_gap("r1", restored, floor, 5).unwrap(), floor);
+            for at in [&store, &reader, &SqliteStore::open(&path).unwrap(), &SqliteStore::open_reader(&path).unwrap()] {
+                assert_eq!((at.revision(), at.rollback_rev_gaps().unwrap()), (floor, vec![(restored, floor)]));
+            }
+        }
+        // Said narrower, it is as it was; wider, it is that.
+        store.record_rollback_rev_gap("r1", Revision(restored.0 + 5), Revision(restored.0 + 9), 6).unwrap();
+        assert_eq!((store.revision(), store.rollback_rev_gap("r1").unwrap()), (floor, Some((restored, floor))));
+        assert_eq!(made(&mut store, &owner, "after"), Revision(floor.0 + 1));
+        assert_eq!(reader.revision(), Revision(floor.0 + 1));
+        assert_eq!(store.record_rollback_rev_gap("r1", Revision(1), Revision(floor.0 + 10), 7).unwrap(), Revision(floor.0 + 10));
+        // Another's floor below where the record is moves it nowhere.
+        assert_eq!(store.record_rollback_rev_gap("r2", Revision(2), Revision(4), 8).unwrap(), Revision(floor.0 + 10));
+        assert_eq!(store.rollback_rev_gaps().unwrap(), [(Revision(1), Revision(floor.0 + 10)), (Revision(2), Revision(4))]);
+        assert_eq!(made(&mut store, &owner, "last"), Revision(floor.0 + 11));
+        // One past what the record can keep is the last it can, and the
+        // record is there now as it is when opened again.
+        let last = Revision(i64::MAX as u64);
+        assert_eq!(store.record_rollback_rev_gap("r3", last, Revision(u64::MAX), 9).unwrap(), Revision(floor.0 + 11));
+        assert_eq!(store.record_rollback_rev_gap("r3", floor, Revision(u64::MAX), 9).unwrap(), last);
+        assert_eq!((store.revision(), reader.revision()), (last, last));
+        drop((store, reader));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record from before the table is read as one never rolled back, and
+    /// gains it as it is opened to write, its schema version as it was.
+    #[test]
+    fn a_record_from_before_the_gaps_is_read_and_gains_them() {
+        let dir = std::env::temp_dir().join(format!("pill-record-rev-gap-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "Its owner", 1_000).unwrap();
+        let at = made(&mut store, &owner, "before");
+        drop(store);
+        Connection::open(&path).unwrap().execute_batch("DROP TABLE rollback_rev_gaps;").unwrap();
+        let reader = SqliteStore::open_reader(&path).unwrap();
+        assert_eq!((reader.revision(), reader.rollback_rev_gaps().unwrap(), reader.rollback_rev_gap("r1").unwrap()), (at, Vec::new(), None));
+
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!((store.schema_version().unwrap(), store.revision()), (CURRENT_SCHEMA_VERSION, at));
+        crate::schema::verify(&store.conn).unwrap();
+        store.record_rollback_rev_gap("r1", at, Revision(at.0 + 7), 5).unwrap();
+        assert_eq!(reader.revision(), Revision(at.0 + 7));
+        drop((store, reader));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

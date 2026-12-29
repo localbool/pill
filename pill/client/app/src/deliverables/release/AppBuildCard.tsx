@@ -18,15 +18,11 @@ import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
 import type { DeliverablePlacement } from "../adapterContract";
 import {
-  IOS_SETUP_STEPS,
-  IOS_SETUP_TITLE,
+  iosSetupSteps,
   RELAY_COMMAND,
-  RELAY_REASON,
-  RELAY_RELINK_AFTER,
-  RELAY_RELINK_BEFORE,
+  relayRelink,
   RELAY_RELINK_COMMAND,
-  RELAY_STEPS,
-  RELAY_TITLE,
+  relaySteps,
   artifactLabel,
   formatBuildSize,
   installsHere,
@@ -38,6 +34,8 @@ import {
   versionSummary,
   type AppBuildReleaseV1,
 } from "./releaseTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** How long "Copied" stands in a button's place. */
 const COPIED_MS = 1600;
@@ -77,14 +75,14 @@ function CopyButton(props: { text: string; label: string; class?: string; icon?:
       <Show when={props.icon !== false}>
         <Ic i={said() === "ok" ? "i-check" : "i-copy"} class="u-ic" />
       </Show>
-      <span aria-live="polite">{said() === "ok" ? "Copied" : said() === "no" ? "Copy failed" : props.label}</span>
+      <span aria-live="polite">{said() === "ok" ? t("deliverables.copied") : said() === "no" ? t("deliverables.build.copyFailed") : props.label}</span>
     </button>
   );
 }
 
 /** The link as a QR code on its light plate. */
 function QrPlate(props: { url: string; name: string }): JSX.Element {
-  return <div class="rlc-qr" innerHTML={qrSvg(props.url, { ecc: "M", quiet: 3, label: `QR code for ${props.name}` })} />;
+  return <div class="rlc-qr" innerHTML={qrSvg(props.url, { ecc: "M", quiet: 3, label: t("deliverables.build.qrFor", { name: props.name }) })} />;
 }
 
 /** The app's icon (its PNG, checked by the parser) or the card's own glyph. */
@@ -115,7 +113,7 @@ function Identity(props: { release: AppBuildReleaseV1; placement: DeliverablePla
           <p class="rlc-name" dir="auto">{r().name}</p>
           <span class="rlc-chip is-badge">{updateBadgeLabel(r().revision)}</span>
         </div>
-        <ul class="rlc-chips" aria-label="Build">
+        <ul class="rlc-chips" aria-label={t("deliverables.build.build")}>
           <li class="rlc-chip is-platform">{releasePlatformLabel(r())}</li>
           <li class="rlc-chip num">
             <bdi>{versionSummary(r())}</bdi>
@@ -177,7 +175,7 @@ function Install(props: AppBuildCardProps): JSX.Element {
   const qrToggle = () => !qrAtOnce() && !props.phone && !vision();
   const hint = () => releaseHint(r());
   return (
-    <section class="rlc-get" data-surface={props.surface} aria-label="Install">
+    <section class="rlc-get" data-surface={props.surface} aria-label={t("deliverables.build.install")}>
       <Show when={qrAtOnce()}>
         <QrPlate url={url()} name={r().name} />
       </Show>
@@ -185,7 +183,7 @@ function Install(props: AppBuildCardProps): JSX.Element {
         <Show when={qrAtOnce() || hint() || props.supersededByHead}>
           <div class="rlc-say">
             <Show when={qrAtOnce()}>
-              <p class="rlc-cue">Scan with phone camera</p>
+              <p class="rlc-cue">{t("deliverables.build.scanWithPhoneCamera")}</p>
             </Show>
             <Show when={hint()}>
               <p class="rlc-hint">{hint()}</p>
@@ -195,10 +193,10 @@ function Install(props: AppBuildCardProps): JSX.Element {
               <ul
                 class="rlc-chips"
                 data-superseded="true"
-                aria-label={`Live link installs ${props.latestRevision ? updateBadgeLabel(props.latestRevision) : "a newer build"}`}
+                aria-label={t("deliverables.build.liveInstalls", { build: props.latestRevision ? updateBadgeLabel(props.latestRevision) : t("deliverables.build.aNewerBuild") })}
               >
-                <li class="rlc-chip">Live link</li>
-                <li class="rlc-chip">{props.latestRevision ? updateBadgeLabel(props.latestRevision) : "Newer build"}</li>
+                <li class="rlc-chip">{t("deliverables.build.liveLink")}</li>
+                <li class="rlc-chip">{props.latestRevision ? updateBadgeLabel(props.latestRevision) : t("deliverables.build.newerBuild")}</li>
               </ul>
             </Show>
           </div>
@@ -216,25 +214,25 @@ function Install(props: AppBuildCardProps): JSX.Element {
                   when={mac() && props.surface === "desktop"}
                   fallback={
                     <>
-                      <CopyButton text={url()} label="Copy share link" class="pri" />
-                      <LinkButton href={url()} label="Open link" icon="i-open" pri={false} />
+                      <CopyButton text={url()} label={t("deliverables.build.copyShareLink")} class="pri" />
+                      <LinkButton href={url()} label={t("deliverables.build.openLink")} icon="i-open" pri={false} />
                     </>
                   }
                 >
-                  <LinkButton href={url()} label="Download for Mac" icon="i-dl" pri />
-                  <CopyButton text={url()} label="Copy share link" />
+                  <LinkButton href={url()} label={t("deliverables.build.downloadForMac")} icon="i-dl" pri />
+                  <CopyButton text={url()} label={t("deliverables.build.copyShareLink")} />
                 </Show>
               }
             >
-              <LinkButton href={url()} label="Install on this device" icon="i-dl" pri class="rlc-install" />
-              <CopyButton text={url()} label="Copy share link" />
+              <LinkButton href={url()} label={t("deliverables.build.installOnThisDevice")} icon="i-dl" pri class="rlc-install" />
+              <CopyButton text={url()} label={t("deliverables.build.copyShareLink")} />
             </Show>
           </div>
         </div>
         <Show when={qrToggle()}>
           <button type="button" class="u-btn quiet rlc-qr-t" aria-expanded={qrOpen() ? "true" : "false"} onClick={() => setQrOpen((v) => !v)}>
             <Ic i="i-qr" class="u-ic" />
-            <span>{qrOpen() ? "Hide QR code" : "Show QR code"}</span>
+            <span>{qrOpen() ? t("deliverables.build.hideQrCode") : t("deliverables.build.showQrCode")}</span>
           </button>
         </Show>
       </div>
@@ -265,9 +263,9 @@ function More(props: { title: string; kind: string; open?: boolean; children: JS
 /** iPhone's one-time setup: three steps, collapsed until asked for. */
 function IosSetup(): JSX.Element {
   return (
-    <More title={IOS_SETUP_TITLE} kind="ios-setup">
+    <More title={t("deliverables.build.iosTitle")} kind="ios-setup">
       <ol class="rlc-steps">
-        <For each={IOS_SETUP_STEPS}>
+        <For each={iosSetupSteps()}>
           {(s) => (
             <li>
               <span dir="auto">
@@ -293,22 +291,22 @@ function IosSetup(): JSX.Element {
 /** The Tailscale relay: why, the command to copy, and three steps. Never run from here. */
 function Relay(): JSX.Element {
   return (
-    <More title={RELAY_TITLE} kind="relay">
+    <More title={t("deliverables.build.relayTitle")} kind="relay">
       <p class="rlc-why">
-        <bdi>{RELAY_REASON}</bdi>
+        <bdi>{t("deliverables.build.relayWhy")}</bdi>
       </p>
       <div class="rlc-cmd">
         <code>{RELAY_COMMAND}</code>
-        <CopyButton text={RELAY_COMMAND} label="Copy" name="Copy command" />
+        <CopyButton text={RELAY_COMMAND} label={t("deliverables.build.copy")} name={t("deliverables.build.copyCommand")} />
       </div>
       <ol class="rlc-steps">
-        <For each={RELAY_STEPS}>{(s) => <li><bdi>{s}</bdi></li>}</For>
+        <For each={relaySteps()}>{(s) => <li><bdi>{s}</bdi></li>}</For>
       </ol>
       <p class="rlc-note">
         <bdi>
-          {RELAY_RELINK_BEFORE}
+          {relayRelink().before}
           <code>{RELAY_RELINK_COMMAND}</code>
-          {RELAY_RELINK_AFTER}
+          {relayRelink().after}
         </bdi>
       </p>
     </More>
@@ -329,8 +327,8 @@ export function AppBuildCard(props: AppBuildCardProps): JSX.Element {
           </Show>
         </Show>
         <Show when={r().warnings.length > 0}>
-          <section class="rlc-warn" aria-label="Warnings">
-            <p class="rlc-warn-h">Warnings</p>
+          <section class="rlc-warn" aria-label={t("deliverables.build.warnings")}>
+            <p class="rlc-warn-h">{t("deliverables.build.warnings")}</p>
             <ul>
               <For each={r().warnings}>
                 {(w) => (
@@ -354,11 +352,11 @@ export function AppBuildCard(props: AppBuildCardProps): JSX.Element {
 export function ReleaseDeltaLedger(props: { before: AppBuildReleaseV1; after: AppBuildReleaseV1 }): JSX.Element {
   const rows = () => releaseDeltas(props.before, props.after);
   return (
-    <section class="rlc-delta" data-kind="release" aria-label="What changed">
-      <div class="rlc-delta-in" role="table" aria-label="What changed">
+    <section class="rlc-delta" data-kind="release" aria-label={t("deliverables.pr.whatChanged")}>
+      <div class="rlc-delta-in" role="table" aria-label={t("deliverables.pr.whatChanged")}>
         <div class="rlc-dr rlc-dh" role="row">
           <span role="columnheader">
-            <span class="rlc-sr">Field</span>
+            <span class="rlc-sr">{t("deliverables.build.field")}</span>
           </span>
           <span role="columnheader">{updateBadgeLabel(props.before.revision)}</span>
           <span role="columnheader">{updateBadgeLabel(props.after.revision)}</span>

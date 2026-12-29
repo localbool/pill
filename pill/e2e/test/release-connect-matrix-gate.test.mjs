@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
-import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, openingAt, optionsIn, optionsNeverCame, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -419,8 +419,38 @@ test("gate-verdict CLI: waived → exit 0, new → exit 1, gate.json escaped and
   }
 });
 
+test("gate: every new Tier 1 breach is said with its reason, on one line; Tier 2's are cut at 20", () => {
+  const moved = "https://mcp.example.com/mcp redirects (308 → https://mcp.example.com/v2/mcp); the hub's check follows no redirect";
+  const dir = mkdtempSync(join(tmpdir(), "gate-why-"));
+  try {
+    // A vendor's own words, with a line break a CI log would read as a command of its own.
+    const breaches = [
+      { id: "exa", kind: "remote_redirect", severity: "P1", note: moved },
+      { id: "aws", kind: "install_failed", severity: "P1", note: "npm said\n::error::no\u001b[31m\r\nmore" },
+      { id: "aws", kind: "install_failed", severity: "P1", note: "x".repeat(1000) },
+      { id: "github", kind: "remote_redirect", severity: "P1", note: "known" },
+    ];
+    writeFileSync(join(dir, "tier1.json"), JSON.stringify(t1Report(breaches)));
+    writeFileSync(join(dir, "waivers.txt"), "github:remote_redirect\n");
+    const r = spawnSync(process.execPath, [VERDICT, "--out", dir, "--decision", JSON.stringify({ run: true, reason: "forced" }), "--tier1", "1", "--known-waivers", join(dir, "waivers.txt")], { encoding: "utf8" });
+    assert.equal(r.status, 1, r.stderr);
+    const said = r.stderr.split("\n").filter((l) => l.startsWith("[connect-gate] new:"));
+    assert.deepEqual(said, [`[connect-gate] new: tier1 aws:install_failed: npm said ::error::no [31m more; ${"x".repeat(400)}…`, `[connect-gate] new: tier1 exa:remote_redirect: ${moved}`]);
+    assert.doesNotMatch(r.stderr, /^::/m);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "gate.json"), "utf8")).new_breaches.map((b) => b.count), [2, 1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const many = (tier) => Array.from({ length: 25 }, (_, i) => ({ tier, key: `m${i}:k`, ...(tier === "tier1" ? { notes: ["why"] } : { cells: ["ipad-dark"] }) }));
+  const lines = newBreachLines([...many("tier1"), ...many("tier2")]);
+  assert.equal(lines.filter((l) => /^new: tier1 m\d+:k: why$/.test(l)).length, 25);
+  assert.equal(lines.filter((l) => /^new: tier2 m\d+:k \(ipad-dark\)$/.test(l)).length, 20);
+  assert.equal(lines.at(-1), "new: tier2 … 5 more in gate.json");
+  assert.deepEqual(newBreachLines([{ tier: "tier1", key: "a:harness_crash" }]), ["new: tier1 a:harness_crash"], "one with no reason is still said");
+});
+
 test("a check that did not run is never waived: the file is refused (exit 2) and judgeTier never subtracts it", () => {
-  assert.deepEqual([...UNWAIVABLE].sort(), ["harness", "harness_crash", "profile_row_unreadable", "rows-unreadable"]);
+  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
   for (const k of UNWAIVABLE) {
     assert.equal(isUnwaivable(k), true);
     assert.throws(() => parseWaivers(`# known\nok:install_asset_404\nx:${k}\n`), new RegExp(`line 3: "${k}" says a check did not run`));
@@ -597,6 +627,79 @@ test("Tier 2 STUB --real: a command the hub took whose machine said no (output.o
   assert.equal(um.sent[4].refused, undefined);
   assert.equal(um.sent[5].refused, undefined, "settled though the patch threw");
   assert.deepEqual(blockedSince({ gen: um.gen, sent: um.sent }, { gen: um.gen, n: 0 }), ["profile_test:probe(refused)", "install:probe(refused)", "owner_step:probe(refused)"]);
+});
+
+test("Tier 2 STUB here: while the page is at its machine the workspace's row names it the hub's own, and is the hub's again after", () => {
+  const { um, w, sent, got, raw } = stubPage();
+  const HERE = "nod_studio";
+  const row = () => ({ name: "Lab", hub_state: "running" });
+  w.postMessage({ op: "subs", subs: [{ sub: 1, what: { row: { kind: "workspace", key: "wsp" } } }, { sub: 2, what: { row: { kind: "node", key: HERE } } }], unsubs: [] });
+  assert.equal(sent.length, 1, "the worker is still asked");
+  // The row comes once, as the page loads, before any sweep says where the page is; it says no kind of its own.
+  raw({ op: "values", rev: 3, values: [{ sub: 1, value: row() }, { sub: 2, value: { id: HERE } }] });
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: row() }, { sub: 2, value: { id: HERE } }], "a page at no machine reads it as the hub sent it");
+  assert.equal(um.here, "");
+  um.here = HERE;
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: { ...row(), local_node: HERE } }], "told again, the workspace's row alone");
+  assert.equal("rev" in got.at(-1), false, "and no revision the hub never said");
+  const n = got.length;
+  um.here = HERE;
+  assert.equal(got.length, n, "said once");
+  // One the hub sends meanwhile, and one asked for only now, are read so too.
+  raw({ op: "values", rev: 4, values: [{ sub: 1, value: { ...row(), name: "Lab 2" } }] });
+  assert.deepEqual(got.at(-1).values[0].value, { ...row(), name: "Lab 2", local_node: HERE });
+  w.postMessage({ op: "sub", sub: 3, what: { row: { kind: "workspace", key: "wsp" } } });
+  raw({ op: "values", rev: 5, values: [{ sub: 3, value: null }] });
+  assert.equal(got.at(-1).values[0].value, null, "no row is no row");
+  um.here = "";
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: { ...row(), name: "Lab 2" } }, { sub: 3, value: null }], "as the hub last sent it");
+  w.postMessage({ op: "unsub", sub: 1 });
+  um.here = HERE;
+  assert.deepEqual(got.at(-1).values.map((v) => v.sub), [3], "one let go is told nothing more");
+});
+
+test("Tier 2 STUB failAt pair: an extension's own steps are refused, never the install before them", () => {
+  const { um, w, sent } = stubPage();
+  Object.assign(um, { mode: "fail", reason: "nope", failAt: "pair" });
+  w.postMessage({ op: "cmd", id: 1, name: "integration.install", args: {} });
+  w.postMessage({ op: "cmd", id: 2, name: "integration.extension_pair", args: { step: "open_store" } });
+  assert.deepEqual([sent.length, um.sent.map((s) => s.refused)], [0, [undefined, "nope"]]);
+});
+
+test("Tier 2 pairSteps: the store page, then the link, then the wait for it; else what never came", async () => {
+  /** Pairing rows as ExtensionPairSetup draws them: "Copy link" once the store page was opened, the clock once copied. */
+  const rowsApp = ({ store = true, link = true, clock = true, busy = 0 } = {}) => {
+    const log = [];
+    const button = (label) => ({ textContent: ` ${label} `, disabled: false, getAttribute: () => (busy-- > 0 ? "true" : null), click: () => log.push(label) });
+    const document = {
+      querySelectorAll: () => [...(store ? [button("Open Chrome Web Store")] : []), ...(link && log.length ? [button("Copy link")] : [])],
+      querySelector: () => (clock && log.includes("Copy link") ? {} : null),
+    };
+    const until = async (expression) => {
+      for (let i = 0; i < 5; i++) if (new Function("document", `return ${expression}`)(document)) return true;
+      throw new Error("not in time");
+    };
+    return { until, log };
+  };
+  const drive = async (o) => {
+    const app = rowsApp(o);
+    return { missing: await pairSteps(app, 1), log: app.log };
+  };
+  assert.deepEqual(await drive(), { missing: "", log: ["Open Chrome Web Store", "Copy link"] });
+  assert.deepEqual((await drive({ busy: 2 })).log, ["Open Chrome Web Store", "Copy link"], "one that says it waits is not pressed yet");
+  assert.match((await drive({ store: false })).missing, /store page is never offered/);
+  assert.match((await drive({ link: false })).missing, /no "Copy link"/);
+  assert.match((await drive({ clock: false })).missing, /no wait for the browser/);
+});
+
+test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it offers to, or says nothing", () => {
+  const away = (o = {}) => pairsAway({ primary: o.primary ?? null, widgets: { pair: !!o.pair, notes: o.notes ?? ["Open Pill on Studio server to connect its Chrome."] } });
+  assert.equal(away(), "");
+  assert.match(away({ primary: { label: "Continue" } }), /offers to pair from here \("Continue"\)/);
+  assert.match(away({ pair: true }), /offers to pair from here/);
+  for (const notes of [[], ["Something else."]]) assert.match(away({ notes }), /does not say where/);
+  // The words are the app's own: changed there alone, every phone would be a breach.
+  assert.match(readFileSync(join(PILL, "client/app/src/settings/integrations/ExtensionPairSetup.tsx"), "utf8"), /awaySays = [^\n]*`Open Pill on \$\{machine\} to connect its \$\{browser\}\.`/);
 });
 
 test("Tier 2 markSent/machineBlocked: a failed or missing read counts as blocked, a failed mark reads from 0", async () => {
@@ -942,6 +1045,8 @@ test("scope: a changed built-in brings those that sign in with it, and that it s
   assert.deepEqual(of("agent-browser"), ["agent-browser", "uber"], "Uber signs in with Web Browser");
   assert.deepEqual(of("uber"), ["agent-browser", "uber"], "Web Browser's own page names what signs in with it");
   assert.deepEqual(main(["--files", `${MANIFEST}/agent-browser/pill-plugin.json`]).slugs, ["agent-browser", "uber"]);
+  // Dia's page and sheet are Your Browser's: a change to either manifest is tried from both.
+  for (const id of ["dia", "your-browser"]) assert.deepEqual(of(id), ["dia", "your-browser"], id);
   // Every edge the manifests declare, whichever way in names it.
   const uber = JSON.parse(readFileSync(join(PILL, "plugins/integrations/uber/pill-plugin.json"), "utf8"));
   assert.deepEqual(uber.auth.requires_integrations, ["dev.pill.agent-browser"], "moved: is the edge still read?");
@@ -966,6 +1071,12 @@ test("scope: a changed built-in brings those that sign in with it, and that it s
     }
     put("github", {}, 7);
     assert.throws(cat, /it has no id/);
+    // One shown under another's entry is that one's neighbour, both ways; a pair with only one of them here says nothing.
+    put("github");
+    const under = (pairs) => builtInCatalog(dir, new Set(), pairs);
+    assert.deepEqual([of("exa", under({ aws: "exa" })), of("aws", under({ aws: "exa" }))], [["aws", "exa", "linear", "uber"], ["aws", "exa", "linear", "uber"]]);
+    assert.throws(() => under({ gone: "exa" }), /gone is shown under exa, and gone is not here/);
+    assert.throws(() => under({ aws: "gone" }), /aws is shown under gone, and gone is not here/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1249,6 +1360,133 @@ test("Tier 2: a sheet, or the end of a refused call's spinner, drawn late on a c
   assert.equal(await refusalSettled(real, 120_000), true);
 });
 
+test("Tier 2: a page that says no machine is connected before its machines are in is not read until its Connect is drawn", async (t) => {
+  // The page as it is drawn, `[ms, class]` each: what stands at `ms` is the last one due.
+  const page = (...drawn) => clockPage(t, (ms, x) => {
+    const now = drawn.filter(([at]) => ms >= at).at(-1)?.[1] ?? "";
+    return new Function("document", `return ${x}`)({ querySelector: (q) => (q === `.us-page .${now}` ? {} : null) });
+  });
+  const took = async (app, owes) => {
+    const { drawn, ms, noted } = await offerDrawn(app, owes);
+    return [drawn, ms, noted];
+  };
+  const [note, connect] = ["um-int-stuck", "um-int-connect"];
+  // As traced on a crowded machine: the note at 1042 ms, Connect in its place at 3243 ms.
+  assert.deepEqual(await took(page([1_050, note], [3_250, connect]), "connect"), [true, 3_250, true], "never the note before it");
+  assert.deepEqual(await took(page([1_050, note], [15_000, connect]), "connect"), [true, 15_000, true], "past the 4 s it was given");
+  assert.deepEqual(await took(page([0, connect]), "connect"), [true, 0, false], "on time: nothing waited");
+  // A note that stands is the page's answer: given up on in bounded time, for the P1 to say so.
+  const stands = page([0, note]);
+  assert.deepEqual(await took(stands, "connect"), [false, DRAWN_MS + 50, true]);
+  assert.deepEqual(stands.waited, [DRAWN_MS, DRAWN_MS], "the note seen at once, then Connect waited for");
+  // The note late too: both waits share the one bound.
+  assert.deepEqual((await took(page([15_000, note]), "connect")).slice(1), [DRAWN_MS + 50, true]);
+  assert.deepEqual(await took(page(), "connect"), [false, DRAWN_MS + 50, false], "neither ever drawn");
+  // Where no machine can keep it the note is what is owed, and a Connect it should not offer is read too.
+  assert.deepEqual(await took(page([500, note]), "note"), [true, 500, false]);
+  assert.deepEqual(await took(page([500, connect]), "note"), [true, 500, false]);
+  // Connected already: neither is ever drawn, and neither is waited for.
+  const connected = page();
+  assert.deepEqual(await took(connected, ""), [true, 0, false]);
+  assert.deepEqual(connected.waited, []);
+});
+
+test("Tier 2: a slow first setup's panel is a wait, as the line beside a spinner is", async () => {
+  // A refused call's sheet, with one thing on it: settled once nothing in it is still going.
+  const settled = (cls, shown = true) => {
+    const all = (q) => (cls && q.split(",").some((x) => x.trim() === `.u-sheet .${cls}`) ? [{ getClientRects: () => (shown ? [1] : []) }] : []);
+    const document = { querySelector: (q) => all(q)[0] ?? null, querySelectorAll: all };
+    return refusalSettled({ until: async (x) => new Function("document", `return ${x}`)(document) || Promise.reject(new Error("not in time")) }, 1);
+  };
+  for (const going of ["um-int-wait", "u-setup", "u-spin"]) assert.deepEqual([await settled(going), await settled(going, false)], [false, true], going);
+  assert.deepEqual([await settled("u-note.fault"), await settled("")], [true, true]);
+  // The classes are the app's own: renamed there alone, a wait would be read as nothing showing (`no-progress`).
+  assert.deepEqual(WAITS, [".um-int-wait", ".u-setup"]);
+  const src = (f) => readFileSync(resolve(PILL, "client/app/src", f), "utf8");
+  assert.match(src("kit/States.tsx"), /<div class="u-setup[ "]/);
+  assert.match(src("settings/integrations/SetupFields.tsx"), /<p class="um-int-wait[ "]/);
+});
+
+test("Tier 2: what a box in the sheet cuts off does not stick out of it; what can be seen past its edge does", () => {
+  const sheet = { left: 0, right: 390 };
+  // A chain of boxes from the sheet's body in, each `[left, right, style]`; the last is looked at.
+  const out = (...boxes) => {
+    const body = { parentElement: null, style: { overflowX: "auto" }, getBoundingClientRect: () => ({ left: 0, right: 390 }) };
+    let e = body;
+    for (const [left, right, { is, ...style } = {}] of boxes) e = { parentElement: e, style, matches: (q) => q.split(", ").includes(is), getBoundingClientRect: () => ({ left, right }) };
+    return sticksOut(e, sheet, body, CUTS, (n) => ({ position: "static", overflowX: "visible", display: "block", transform: "none", ...n.style }));
+  };
+  const hides = { overflowX: "hidden", is: ".u-setup-bar" };
+  // SetupWait's bar: its run goes from -100% to 278% of itself, inside a track that cuts it off.
+  for (const [l, r] of [[-110, 16], [150, 276], [366, 492], [500, 626]]) assert.equal(out([16, 374, hides], [l, r]), false, `the run at ${l}`);
+  assert.equal(out([16, 374, { ...hides, overflowX: "clip" }], [366, 492]), false);
+  assert.equal(out([16, 374, hides], [16, 374], [366, 492]), false, "cut off by a box further out");
+  // Real overflow, still said.
+  assert.equal(out([16, 374], [16, 492]), true, "nothing cuts it off");
+  assert.equal(out([16, 374], [-40, 100]), true, "past the start edge");
+  assert.equal(out([16, 492, hides]), true, "a box that cuts its own content off, itself too wide");
+  assert.equal(out([16, 492, hides], [16, 480]), true, "seen past the edge, inside a box that is too wide itself");
+  assert.equal(out([16, 492]), true, "cut off by the sheet's own body alone: lost to the member");
+  assert.equal(out([16, 374, { overflowX: "auto" }], [16, 492]), true, "a box that scrolls sideways hides no fault");
+  assert.equal(out([16, 374, { ...hides, display: "inline" }], [16, 492]), true, "an inline box cuts nothing off");
+  // Laid out against something further out, so not that box's to cut off.
+  assert.equal(out([16, 374, hides], [366, 492, { position: "absolute" }]), true);
+  assert.equal(out([16, 374, { ...hides, position: "relative" }], [366, 492, { position: "absolute" }]), false);
+  assert.equal(out([16, 374, { ...hides, position: "relative" }], [366, 492, { position: "fixed" }]), true);
+  assert.equal(out([16, 374], [16, 392]), false, "2px is no fault");
+  assert.equal(out([400, 400]), false, "nothing drawn");
+});
+
+test("Tier 2: options that never came in a refusal check are pictured as that check's, and the checks left are named", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "refusal-"));
+  try {
+    // The fault up from the start, and up again after every press: each look costs 8 s of the page's own clock.
+    const page = clockPage(t, () => true);
+    const app = {
+      ...page,
+      run: async (x) => {
+        if (x.includes(OPTIONS_LOST) && !x.includes("click()")) t.mock.method(Date, "now", ((n) => () => n)(Date.now() + 8_000));
+        return true;
+      },
+      send: async () => ({ data: "" }),
+    };
+    const record = () => ({ id: "telegram", phase: "linux", checks: {}, findings: [], ux: [], shots: [] });
+    const lost = async (opening) => {
+      const rec = record();
+      assert.equal(await openConnect({ app, shotsDir: dir, opts: {} }, rec, opening), false);
+      return rec;
+    };
+    const refusal = await lost({ attempt: 1, of: 1, method: "", refusal: "json" });
+    assert.deepEqual(refusal.findings.map((f) => f.code), ["options-not-loaded"]);
+    assert.deepEqual(refusal.shots, [join(dir, "linux-telegram-options-not-loaded-refusal-json.png")]);
+    const opening = await lost({ attempt: 3, of: 5, method: "esc" });
+    assert.deepEqual(opening.shots, [join(dir, "linux-telegram-options-not-loaded-3-esc.png")], "an opening's own, never over the refusal's");
+    assert.ok([...refusal.shots, ...opening.shots].every((f) => existsSync(f)));
+
+    // Given up on in the first check: the rest are not run, and are named.
+    const passes = [{ tag: "json" }, { tag: "html" }, "real"];
+    const ran = [];
+    const rec = record();
+    await refusalChecks(rec, passes, async (raw) => {
+      ran.push(raw);
+      rec.findings.push(...refusal.findings);
+    });
+    assert.deepEqual(ran, [passes[0]]);
+    assert.deepEqual(rec.checks.refusalsSkipped, ["html", "real"]);
+    assert.deepEqual(rec.ux, [{ code: "refusals-skipped", what: "refusal checks not run (html, real): its sign-in options never loaded" }]);
+    // Given up on before any, all are; and none is where the options came.
+    const before = { ...record(), findings: [...opening.findings] };
+    await refusalChecks(before, passes, async () => assert.fail("not run"));
+    assert.deepEqual(before.checks.refusalsSkipped, ["json", "html", "real"]);
+    const fine = record();
+    let n = 0;
+    await refusalChecks(fine, passes, async () => n++);
+    assert.deepEqual([n, fine.checks, fine.ux], [3, {}, []]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Tier 2: one shown under another's entry is tried in that one's sheet, in both phases still", () => {
   const all = manifests();
   assert.deepEqual(Object.fromEntries(all.filter((m) => m.under).map((m) => [m.id, m.under.id])), unifiedUnder());
@@ -1262,12 +1500,15 @@ test("Tier 2: a child no machine can run is a breach where its parent's page or 
   const [dia] = pick("dia");
   const runs = ["Tool By browserskill bsk", "Extension BrowserSkill Updated by the browser", "Source MIT"];
   const choice = ["chrome", "edge", "arc"];
-  const codes = (o) => childOffers(dia, { runs, choice, ...o }).map((f) => `${f.sev} ${f.code}`);
+  const codes = (o) => childOffers(dia, { runs, choice, all: true, ...o }).map((f) => `${f.sev} ${f.code}`);
   assert.deepEqual(codes({}), [], "the parent's own Connect is no breach");
   assert.deepEqual(codes({ runs: [...runs, "Tool for Dia By pill.dev Pill"] }), ["P1 offers-unrunnable"]);
   assert.deepEqual(codes({ runs: [...runs, "Tool pill-dia-mcp"] }), ["P1 offers-unrunnable"]);
   assert.deepEqual(codes({ choice: [...choice, "dia"] }), ["P1 offers-unrunnable"]);
   for (const none of [[], null, undefined]) assert.deepEqual(codes({ runs: none, choice: none }), ["P1 what-runs-missing", "P1 browser-choice-missing"]);
+  // "Other browsers" never opened: what was read is only part of the choice, which passes for nothing.
+  assert.deepEqual(codes({ all: false }), ["P1 browser-choice-missing"]);
+  assert.deepEqual(codes({ all: undefined, choice: ["dia"] }), ["P1 offers-unrunnable"], "a leak read in part is still a leak");
 });
 
 /** Your Browser's sheet as `chooseChild` reads it: Runs on, the chips its machine offers, and the body of the one chosen. */
@@ -1393,6 +1634,28 @@ test("Tier 2: the report tells a refusal check from an opening, and gives each r
   const cut = markdown({ cells: [], records: many, all: [] });
   assert.equal(cut.match(/^  - `m/gm).length, 80);
   assert.match(cut, /^  - … 1 more in the JSON$/m);
+});
+
+test("Tier 2: a layout fault measured another way in every cell is one line a manifest; any other reason keeps its own", () => {
+  const cells = CELLS.map((cell, i) => [cell, i]);
+  const fault = (code, what, state = "idle") => ({ sev: "P2", code, what, state });
+  const wide = (i) => ({ ...fault("content-overflow", `${i + 1} element(s) stick out of the sheet, first: um-int-f 'Region ${i}'`), first: "um-int-f" });
+  const records = Array.from({ length: 40 }, (_, k) => cells.map(([cell, i]) => ({ id: `m${String(k).padStart(2, "0")}`, kind: "keys", cell, phase: "linux", findings: [wide(i)], ux: [] }))).flat();
+  const lines = (md) => md.split("\n").filter((l) => l.startsWith("  - `m"));
+  const each = lines(markdown({ cells: [], records, all: [] }));
+  assert.equal(each.length, 40, "not one a cell: 240");
+  assert.equal(each[0], `  - \`m00\` (keys) [idle] 1 element(s) stick out of the sheet, first: um-int-f 'Region 0' (${CELLS[0]}; measured 6 ways, all in the JSON) — ${CELLS.join(", ")}`);
+  // Measured the same everywhere, nothing is added; in two states, a line each.
+  const same = markdown({ cells: [], records: cells.map(([cell]) => ({ id: "m", kind: "keys", cell, phase: "linux", findings: [wide(0), fault("content-overflow", "3 element(s)", "challenge")], ux: [] })), all: [] });
+  assert.equal(lines(same).length, 2);
+  assert.doesNotMatch(same, /measured/);
+  // Numbers in a reason that is no measurement of the layout tell two reasons apart.
+  const why = markdown({ cells: [], records: cells.slice(0, 2).map(([cell, i]) => ({ id: "m", kind: "keys", cell, phase: "linux", findings: [fault("raw-error", `HTTP ${500 + i}`)], ux: [] })), all: [] });
+  assert.equal(lines(why).length, 2);
+  // Every layout fault the page is measured for is one of them; what the sheet says is not.
+  const src = readFileSync(resolve(here, "../integration-connect-ui-matrix.mjs"), "utf8");
+  const measured = [...src.matchAll(/out\.faults\.push\(\{ sev: "P2", code: "([a-z-]+)", what: .*(?:px|Math\.round|\.length)/g)].map((m) => m[1]);
+  assert.deepEqual(new Set(measured), MEASURED);
 });
 
 test("a missing Telegram challenge is never a known waiver", () => {

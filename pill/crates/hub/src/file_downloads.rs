@@ -343,7 +343,9 @@ pub fn url_filename(name: &str) -> String {
     if segment.len() <= SEGMENT_MOST && segment_ok(&segment) { segment } else { "file".to_owned() }
 }
 
-fn percent_encode(text: &str) -> String {
+/// `text` with everything but RFC 3986's unreserved characters
+/// percent-encoded, as a part of an address holds it.
+pub(crate) fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

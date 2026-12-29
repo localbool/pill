@@ -4,7 +4,13 @@
 // naming model. No page and no hub here, so the unit tests read them as they
 // are.
 
+import { knownHarnessName } from "../harnessNames";
+import { ago as sayAgo } from "../kit/say";
 import { plainWords } from "../shell/refusals";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+import { nameComma } from "./commas";
+import { agoWithin } from "./since";
 
 // ------------------------------------------------------------ providers.list
 
@@ -54,8 +60,8 @@ export interface ProvidersList {
 
 /** The presets until the hub says its own (R4B `api_presets`): their fixed base URLs, wires and keys pages. */
 export const API_PRESETS: ApiPresetInfo[] = [
-  { preset: "anthropic", label: "Anthropic API", wires: [{ wire: "anthropic", base_url: "https://api.anthropic.com" }], harnesses: ["claude-code", "opencode"], models: [{ wire: "anthropic", id: "claude-opus-5-6" }, { wire: "anthropic", id: "claude-sonnet-5-6" }, { wire: "anthropic", id: "claude-haiku-5-5" }], keys_at: "https://console.anthropic.com/settings/keys" },
-  { preset: "openai", label: "OpenAI API", wires: [{ wire: "openai_compatible", base_url: "https://api.openai.com" }], harnesses: ["codex", "opencode", "codex-security"], models: [{ wire: "openai_compatible", id: "gpt-6-sol" }, { wire: "openai_compatible", id: "gpt-6-luna" }], keys_at: "https://platform.openai.com/api-keys" },
+  { preset: "anthropic", label: "Anthropic API", wires: [{ wire: "anthropic", base_url: "https://api.anthropic.com" }], harnesses: ["claude-code", "opencode", "pi"], models: [{ wire: "anthropic", id: "claude-opus-5-6" }, { wire: "anthropic", id: "claude-sonnet-5-6" }, { wire: "anthropic", id: "claude-haiku-5-5" }], keys_at: "https://console.anthropic.com/settings/keys" },
+  { preset: "openai", label: "OpenAI API", wires: [{ wire: "openai_compatible", base_url: "https://api.openai.com" }], harnesses: ["codex", "opencode", "codex-security", "pi"], models: [{ wire: "openai_compatible", id: "gpt-6-sol" }, { wire: "openai_compatible", id: "gpt-6-luna" }], keys_at: "https://platform.openai.com/api-keys" },
   {
     preset: "openrouter",
     label: "OpenRouter",
@@ -63,7 +69,7 @@ export const API_PRESETS: ApiPresetInfo[] = [
       { wire: "anthropic", base_url: "https://openrouter.ai/api" },
       { wire: "openai_compatible", base_url: "https://openrouter.ai/api" },
     ],
-    harnesses: ["claude-code", "codex", "opencode"],
+    harnesses: ["claude-code", "codex", "opencode", "pi"],
     models: [
       { wire: "anthropic", id: "anthropic/claude-opus-5.6" },
       { wire: "anthropic", id: "anthropic/claude-sonnet-5.6" },
@@ -78,7 +84,7 @@ export const API_PRESETS: ApiPresetInfo[] = [
       { wire: "anthropic", base_url: "https://opencode.ai/zen" },
       { wire: "openai_compatible", base_url: "https://opencode.ai/zen" },
     ],
-    harnesses: ["opencode", "claude-code", "codex"],
+    harnesses: ["opencode", "claude-code", "codex", "pi"],
     models: [
       { wire: "anthropic", id: "claude-sonnet-5-6" },
       { wire: "openai_compatible", id: "gpt-6-sol" },
@@ -86,11 +92,11 @@ export const API_PRESETS: ApiPresetInfo[] = [
     keys_at: "https://opencode.ai/auth",
   },
   {
-    // OpenCode alone where none is linked: a Meta key never moves a Muse Code signed in on its account onto metered API.
+    // OpenCode and Pi alone where none is linked: a Meta key never moves a Muse Code signed in on its account onto metered API.
     preset: "meta",
     label: "Meta API",
     wires: [{ wire: "openai_compatible", base_url: "https://api.meta.ai" }],
-    harnesses: ["opencode"],
+    harnesses: ["opencode", "pi"],
     models: [
       { wire: "openai_compatible", id: "muse-wonder-1.0" },
       { wire: "openai_compatible", id: "muse-wonder-full-1.0" },
@@ -99,7 +105,7 @@ export const API_PRESETS: ApiPresetInfo[] = [
     ],
     keys_at: "https://dev.meta.ai",
   },
-  { preset: "custom", label: "Custom", wires: [], harnesses: [], models: [], keys_at: null },
+  { preset: "custom", get label() { return t("fleet.notificationsModel.custom"); }, wires: [], harnesses: [], models: [], keys_at: null },
 ];
 
 export const WIRES: Array<{ value: ApiWire; name: string }> = [
@@ -109,19 +115,10 @@ export const WIRES: Array<{ value: ApiWire; name: string }> = [
 ];
 export const wireName = (w: unknown) => WIRES.find((x) => x.value === w)?.name ?? "";
 
-const HARNESS_NAMES: Record<string, string> = {
-  "claude-code": "Claude Code",
-  claude: "Claude Code",
-  codex: "Codex",
-  "codex-security": "Codex Security",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  muse: "Muse Code",
-};
-export const harnessName = (h: string) => HARNESS_NAMES[h] ?? h;
-/** Harnesses an API provider can be scoped to, when the preset names none (a custom provider). */
-export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "antigravity", "muse"];
+/** A harness's name as a person reads it; one this client does not know, as it is named. */
+export const harnessName = (h: string) => knownHarnessName(h) ?? h;
+/** The harnesses an API provider may be the default for: each is offered where it speaks the provider's format. */
+export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "pi", "antigravity", "muse"];
 
 // ------------------------------------------------------------ sign-in
 
@@ -146,15 +143,15 @@ export function signInMode(o: { ways?: readonly string[]; landsOn?: string | nul
 export function deviceWords(state: unknown, cause?: unknown): string {
   switch (state) {
     case "waiting":
-      return "Waiting for you to enter the code";
+      return t("fleet.authModel.waitingEnterCode");
     case "checking":
-      return "Checking";
+      return t("fleet.authModel.checking");
     case "done":
-      return "Signed in";
+      return t("fleet.authModel.signed");
     case "lapsed":
-      return "The code expired. Start again.";
+      return t("fleet.authModel.codeExpiredStartAgain");
     case "failed":
-      return plainWords(cause, "The sign-in failed");
+      return plainWords(cause, t("fleet.authModel.signFailed"));
     default:
       return "";
   }
@@ -168,21 +165,21 @@ export function deviceWords(state: unknown, cause?: unknown): string {
  */
 export function baseUrlProblem(url: string): string {
   const u = url.trim();
-  if (!u) return "Add the base URL";
-  if (/\s/.test(u)) return "A base URL has no spaces";
+  if (!u) return t("fleet.authModel.addBaseUrl");
+  if (/\s/.test(u)) return t("fleet.authModel.baseUrlHasNoSpaces");
   let p: URL;
   try {
     p = new URL(u);
   } catch {
-    return "Start with https://";
+    return t("fleet.authModel.startHttps");
   }
-  if (p.username || p.password) return "Leave the user and password out of the address";
-  if (p.search || p.hash || /[?#]/.test(u)) return "Leave the query out of the address";
+  if (p.username || p.password) return t("fleet.authModel.leaveUserPasswordOutAddress");
+  if (p.search || p.hash || /[?#]/.test(u)) return t("fleet.authModel.leaveQueryOutAddress");
   if (p.protocol === "https:") return "";
-  if (p.protocol !== "http:") return "Start with https://";
+  if (p.protocol !== "http:") return t("fleet.authModel.startHttps");
   const host = p.hostname.toLowerCase();
   if (host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1" || host.endsWith(".tail")) return "";
-  return "Use https://, or http:// only for this machine or a .tail address";
+  return t("fleet.authModel.useHttpsHttpOnlyMachine");
 }
 
 /** Model ids typed with commas or spaces between them, each once. */
@@ -224,6 +221,16 @@ export function modelsMapOf(entries: readonly string[]): Record<string, string> 
   return out;
 }
 
+/** What an address with no list of models asks for. */
+export const wantsModel = (): string => t("fleet.authModel.wantsModel");
+/** What is said of a model the provider answered for and turned down. */
+export const refusedModel = (): string => t("fleet.authModel.refusedModel");
+
+/** The longest label the hub takes (its `API_LABEL_MOST`). */
+const API_LABEL_MOST = 80;
+/** A provider's name as its label: a longer one cut to what the hub takes, as the hub cuts it itself. */
+export const labelFrom = (name: string): string => [...name.trim()].slice(0, API_LABEL_MOST).join("").trimEnd();
+
 export type ProviderField = "name" | "address" | "key" | "models" | "form";
 
 /** A refused `api_provider.*`, said on the field it is about. */
@@ -231,44 +238,44 @@ export function providerRefusal(answer: { rejected?: { why?: unknown; field?: un
   const r = answer?.rejected;
   const reason = typeof answer?.reason === "string" ? answer.reason : "";
   if (r?.why === "key_refused") {
-    if (r.field === "key") return { field: "key", words: "The provider turned this key down" };
-    return { field: "address", words: r.retry_later ? "Couldn't reach it. Try again in a moment." : "Nothing answered at that address" };
+    if (r.field === "key") return { field: "key", words: t("fleet.authModel.providerTurnedKeyDown") };
+    // Nothing is wrong with the key or the address: it has no list, and wants a model named (an older hub says so of
+    // the address), or it answered and turned the model named down.
+    if (/lists no models/i.test(reason)) return { field: "models", words: wantsModel() };
+    if (r.field === "models") return { field: "models", words: refusedModel() };
+    return { field: "address", words: r.retry_later ? t("fleet.authModel.couldntReachTryAgainMoment") : t("fleet.authModel.nothingAnsweredAddress") };
   }
-  if (r?.why === "exists") return { field: "name", words: "An account already has that name" };
-  if (r?.why === "signed_out") return { field: "form", words: "Couldn't reach your hub. Try again." };
+  if (r?.why === "exists") return { field: "name", words: t("fleet.authModel.accountAlreadyHasName") };
+  if (r?.why === "signed_out") return { field: "form", words: t("fleet.authModel.couldntReachHubTryAgain") };
   const known: Array<[RegExp, ProviderField, string]> = [
-    [/is not a provider's base URL/i, "address", "Use https://, or http:// only for this machine or a .tail address"],
-    [/names its base URL|key goes only to/i, "address", "Add the base URL"],
-    [/names its wire/i, "form", "Pick a format"],
-    [/does not speak/i, "form", "This provider doesn't speak that format"],
-    [/paste the provider's API key|no key/i, "key", "Paste the API key"],
-    [/is not a model id|model id is empty/i, "models", "Model IDs have no spaces"],
-    [/serves at most|more than 200 models/i, "models", "Up to 200 models"],
-    [/harness/i, "form", "Pick up to 16 harnesses"],
-    [/label/i, "name", "Keep the label to one short line"],
+    [/is not a provider's base URL/i, "address", t("fleet.authModel.useHttpsHttpOnlyMachine")],
+    [/names its base URL|key goes only to/i, "address", t("fleet.authModel.addBaseUrl")],
+    [/names its wire/i, "form", t("fleet.authModel.pickFormat")],
+    [/does not speak/i, "form", t("fleet.authModel.providerDoesntSpeakFormat")],
+    [/paste the provider's API key|no key/i, "key", t("fleet.authModel.pasteApiKey")],
+    [/is not a model id|model id is empty/i, "models", t("fleet.authModel.modelIdsHaveNoSpaces")],
+    [/serves at most|more than 200 models/i, "models", t("fleet.authModel.up200Models")],
+    [/harness/i, "form", t("fleet.authModel.pickUp16Harnesses")],
+    [/label/i, "name", t("fleet.authModel.keepLabelOneShortLine")],
   ];
   for (const [re, field, words] of known) if (re.test(reason)) return { field, words };
-  return { field: "form", words: plainWords(reason.replace(/`([^`]*)`/g, "$1"), "Not added") };
+  return { field: "form", words: plainWords(reason.replace(/`([^`]*)`/g, "$1"), t("fleet.authModel.notAdded")) };
 }
 
 /** An API provider's last test, in words: works, works with models it lacks, or why not. */
 export function testedWords(tested: { at?: number; ok?: boolean; cause?: string | null; missing?: string[] } | null | undefined, now: number): { words: string; bad: boolean } | null {
   if (!tested) return null;
   const when = tested.at ? agoWords(tested.at, now) : "";
-  if (!tested.ok) return { words: plainWords(tested.cause, "It didn't answer"), bad: true };
-  if (tested.missing?.length) return { words: `Works, but it doesn't list ${tested.missing.join(", ")}`, bad: true };
-  return { words: when ? `Works, checked ${when}` : "Works", bad: false };
+  if (!tested.ok) return { words: plainWords(tested.cause, t("fleet.authModel.didntAnswer")), bad: true };
+  if (tested.missing?.length) return { words: t("fleet.authModel.worksButDoesntList", { missing: tested.missing.join(nameComma()) }), bad: true };
+  return { words: when ? t("fleet.authModel.worksChecked", { when }) : t("fleet.authModel.works"), bad: false };
 }
 
 // ------------------------------------------------------------ time
 
-/** `just now`, `2 min ago`, `3 h ago`, `2 d ago`. */
+/** How long ago as the kit says it, inside a line: `just now`, `2 min ago`, `3 h ago`, `2 d ago`, then the date. "" when not known. */
 export function agoWords(at: number, now: number): string {
-  const m = Math.max(0, Math.floor((now - at) / 60_000));
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min ago`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} h ago`;
-  return `${Math.floor(m / (24 * 60))} d ago`;
+  return agoWithin(sayAgo(at, now));
 }
 
 // ------------------------------------------------------------ the model catalog
@@ -340,16 +347,16 @@ export function contextWords(n: number): string {
 
 /** What a model takes beside text, by the capability that says so, in the order they are always listed. */
 export const INPUT_CAPS = [
-  { key: "supports_vision", name: "Vision" },
+  { key: "supports_vision", get name() { return t("fleet.authModel.vision"); } },
   { key: "supports_pdf", name: "PDF" },
-  { key: "supports_audio", name: "Audio" },
-  { key: "supports_video", name: "Video" },
+  { key: "supports_audio", get name() { return t("fleet.authModel.audio"); } },
+  { key: "supports_video", get name() { return t("fleet.authModel.video"); } },
 ] as const;
 /** What a model does, apart from what it takes. */
 export const DOES_CAPS = [
-  { key: "supports_tools", name: "Tools" },
-  { key: "supports_reasoning", name: "Reasoning" },
-  { key: "is_small_fast", name: "Small and fast" },
+  { key: "supports_tools", get name() { return t("fleet.authModel.tools"); } },
+  { key: "supports_reasoning", get name() { return t("fleet.authModel.reasoning"); } },
+  { key: "is_small_fast", get name() { return t("fleet.authModel.smallFast"); } },
 ] as const;
 /** Every capability a member turns on or off, in the order its switches stand. */
 export const CAP_FLAGS = [...DOES_CAPS, ...INPUT_CAPS] as const;
@@ -396,12 +403,12 @@ export const inputCaps = (media: boolean): readonly (typeof INPUT_CAPS)[number][
 export function capsTags(m: Pick<CatalogModel, "caps" | "tier">, media = false): string[] {
   const c: Partial<ModelCaps> = m.caps ?? {};
   const out: string[] = [];
-  if (c.supports_tools) out.push("Tools");
-  if (c.supports_reasoning) out.push("Reasoning");
+  if (c.supports_tools) out.push(t("fleet.authModel.tools"));
+  if (c.supports_reasoning) out.push(t("fleet.authModel.reasoning"));
   for (const i of inputCaps(media)) if (c[i.key]) out.push(i.name);
-  if (c.context_window) out.push(`${contextWords(c.context_window)} context`);
+  if (c.context_window) out.push(t("fleet.authModel.context", { contextWords: contextWords(c.context_window) }));
   // Its capabilities' word, which a member can change; its tier only where they don't say.
-  if (c.is_small_fast ?? m.tier === "small") out.push("Small");
+  if (c.is_small_fast ?? m.tier === "small") out.push(t("fleet.authModel.small"));
   return out;
 }
 
@@ -410,11 +417,14 @@ export function addedByHand(m: Pick<CatalogModel, "source" | "learned_hidden">):
   return m.source === "custom" && !m.learned_hidden;
 }
 
+/** A model an API provider lists itself: most of what its page has. */
+export const listedWord = (): string => t("fleet.authModel.listedProvider");
+
 /** Where a model in a catalog came from, in words. */
 export function sourceWords(m: Pick<CatalogModel, "source" | "learned_hidden">, from: string, api: boolean): string {
-  if (m.learned_hidden) return "Hidden";
-  if (m.source === "custom") return "Custom";
-  return api ? "Listed by provider" : from ? `From ${from}` : "Discovered";
+  if (m.learned_hidden) return t("fleet.authModel.hidden");
+  if (m.source === "custom") return t("fleet.notificationsModel.custom");
+  return api ? listedWord() : from ? t("fleet.authModel.from", { from }) : t("fleet.authModel.discovered");
 }
 
 /** Why a model that is off is off where its provider refused it to the account, as the hub says it; "" otherwise. */
@@ -425,8 +435,9 @@ export function refusedWords(m: Pick<CatalogModel, "enabled" | "refused">): stri
 /** What the last model look found, or why it failed. */
 export function discoveryWords(d: Discovery | null | undefined, now: number): { words: string; bad: boolean } | null {
   if (!d) return null;
-  if (!d.ok) return { words: plainWords(d.cause, "Couldn't list its models"), bad: true };
-  return { words: `${d.found === 1 ? "1 model" : `${d.found} models`} found ${agoWords(d.at, now)}`, bad: false };
+  if (!d.ok) return { words: plainWords(d.cause, t("fleet.authModel.couldntListModels")), bad: true };
+  const when = agoWords(d.at, now);
+  return { words: d.found ? (when ? t("fleet.authModel.listedWhen", { when }) : t("fleet.authModel.listed")) : t("fleet.authModel.noModelsFound"), bad: false };
 }
 
 /** A context window typed as `200K`, `1M` or `200000`; 0 forgets it. Null when it isn't a number. */
@@ -505,13 +516,13 @@ function switchOn(settings: unknown, key: string, capability: { supported: boole
 
 /** A harness's version choices: Latest first, then its real versions newest first, each with the nodes that have it. */
 export function versionOptions(h: HarnessVersions | undefined, set: string): Array<{ value: string; name: string }> {
-  const out: Array<{ value: string; name: string }> = [{ value: "latest", name: "Latest" }];
+  const out: Array<{ value: string; name: string }> = [{ value: "latest", name: t("fleet.authModel.latest") }];
   const seen = new Set(["latest"]);
   for (const v of h?.versions ?? []) {
     if (!v.version || seen.has(v.version)) continue;
     if (h && !h.pinnable && v.version !== set) continue;
     seen.add(v.version);
-    out.push({ value: v.version, name: v.nodes.length ? `${v.label || v.version} on ${v.nodes.join(", ")}` : v.label || v.version });
+    out.push({ value: v.version, name: v.nodes.length ? t("fleet.authModel.on", { label: v.label || v.version, nodes: v.nodes.join(nameComma()) }) : v.label || v.version });
   }
   if (set && !seen.has(set)) out.push({ value: set, name: set });
   return out;
@@ -535,9 +546,9 @@ export interface JobDefaults {
 /** The auto choice in words: `Auto (claude-haiku-5-5, low)`, or `Auto (Default model, low)` when it is the default model. */
 export function autoWords(job: JobDefaults | null | undefined, defaultModel: string | null | undefined): string {
   const a = job?.auto;
-  if (!a?.model) return "Auto";
-  const model = defaultModel && a.model === defaultModel ? "Default model" : a.model;
-  return a.effort ? `Auto (${model}, ${a.effort})` : `Auto (${model})`;
+  if (!a?.model) return t("fleet.authModel.auto");
+  const model = defaultModel && a.model === defaultModel ? t("fleet.authModel.defaultModel") : a.model;
+  return a.effort ? t("fleet.authModel.auto2", { model, effort: a.effort }) : t("fleet.authModel.auto3", { model });
 }
 
 /** The workspace's default model as `settings.defaults` gives it. */

@@ -500,8 +500,12 @@ pub fn sweep(data: &std::path::Path) -> usize {
     let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
-        let gone = if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        match gone {
+        if path.is_dir() && !path.is_symlink() {
+            // Says why itself where it could not.
+            removed += usize::from(remove_folder_sync(&path, "a system job's leftover").is_ok());
+            continue;
+        }
+        match std::fs::remove_file(&path) {
             Ok(()) => removed += 1,
             Err(err) => tracing::warn!(path = %path.display(), error = %err, "a system job's leftover could not be removed"),
         }
@@ -566,11 +570,7 @@ impl Drop for Cleanup {
             if let Err(err) = tokio::task::spawn_blocking(move || crate::run_usage::read_job_home(&reader, &harness, &reading, auth)).await {
                 tracing::debug!(%chat, error = %err, "what a system job used could not be read");
             }
-            if let Err(err) = tokio::fs::remove_dir_all(&folder).await
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(folder = %folder.display(), error = %err, "a system job's folder could not be removed");
-            }
+            let _ = remove_folder_detached(&folder, "a system job's").await;
         };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
@@ -578,7 +578,7 @@ impl Drop for Cleanup {
             }
             Err(_) => {
                 crate::run_usage::read_job_home(&self.node, &self.harness, &self.folder, self.auth);
-                let _ = std::fs::remove_dir_all(&self.folder);
+                let _ = remove_folder_sync(&self.folder, "a system job's");
             }
         }
     }
@@ -725,16 +725,16 @@ impl ReadOnlyHarness {
     }
 }
 
-/// Why a read-only consult on any other harness does not run.
+/// Why a read-only consult on any other harness does not run. A hub reads
+/// these words and says its own: one from before Codex was called ChatGPT
+/// knows only these names, so they stay.
 pub const READ_ONLY_HARNESS_REFUSED: &str = "read-only workspace inspection is supported on Claude Code and Codex only: this harness is never run on a thread's folder";
 
 /// What a read-only consult's Claude Code is denied (`permissions.deny`):
 /// every tool that writes, runs a command, reaches the web, starts an agent
 /// or a skill, watches, or is an MCP server's. Deny rules hold whatever the
 /// mode.
-pub const CLAUDE_DENIED: &[&str] = &[
-    "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Workflow", "Skill", "Monitor", "PowerShell", "mcp__*",
-];
+pub const CLAUDE_DENIED: &[&str] = zeron_harness::claude::READ_ONLY_CONSULT_DENIED;
 
 /// What it reads with: the only tools it keeps.
 pub const CLAUDE_READS: &[&str] = &["Read", "Grep", "Glob"];
@@ -863,25 +863,22 @@ impl JobHome {
 
 impl Drop for JobHome {
     fn drop(&mut self) {
-        fn remove(path: &Path) {
-            if let Err(err) = std::fs::remove_dir_all(path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(folder = %path.display(), error = %err, "a system job's own folder could not be removed");
-            }
-        }
         let path = std::mem::take(&mut self.0);
         if path.as_os_str().is_empty() {
             // Released ([`JobHome::release`]): another puts it away.
             return;
         }
-        // Off the runtime's own threads where there is one: a folder may be
-        // large.
+        // Off the runtime's own threads where there is one (a folder may be
+        // large), and none held while it waits to try again.
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
-                handle.spawn_blocking(move || remove(&path));
+                handle.spawn(async move {
+                    let _ = remove_folder_detached(&path, "a system job's own").await;
+                });
             }
-            Err(_) => remove(&path),
+            Err(_) => {
+                let _ = remove_folder_sync(&path, "a system job's own");
+            }
         }
     }
 }
@@ -908,23 +905,26 @@ impl AskedStandbyFolder {
 impl Drop for AskedStandbyFolder {
     fn drop(&mut self) {
         let (folder, read) = (std::mem::take(&mut self.folder), self.read.take());
-        let tidy = move || {
-            if let Some(read) = read {
-                read(&folder);
-            }
-            if let Err(err) = std::fs::remove_dir_all(&folder)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(folder = %folder.display(), error = %err, "a standby's folder could not be removed");
-            }
-        };
         // Off the runtime's own threads where there is one: reading a
         // transcript and removing a folder both touch the disk.
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
-                handle.spawn_blocking(tidy);
+                handle.spawn(async move {
+                    if let Some(read) = read {
+                        let reading = folder.clone();
+                        if let Err(err) = tokio::task::spawn_blocking(move || read(&reading)).await {
+                            tracing::debug!(error = %err, "what a standby used could not be read");
+                        }
+                    }
+                    let _ = remove_folder_detached(&folder, "a standby's").await;
+                });
             }
-            Err(_) => tidy(),
+            Err(_) => {
+                if let Some(read) = read {
+                    read(&folder);
+                }
+                let _ = remove_folder_sync(&folder, "a standby's");
+            }
         }
     }
 }
@@ -964,7 +964,7 @@ pub fn claude_read_only_settings() -> Value {
 /// model as a thread's turn would. An empty one where there is none.
 pub fn codex_read_only_config(shared: Option<&str>) -> Result<String, String> {
     let Some(text) = shared else { return Ok(String::new()) };
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("Codex's settings are not TOML: {err}"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("ChatGPT's settings are not TOML: {err}"))?;
     for table in CODEX_LEFT_OUT {
         doc.remove(table);
     }
@@ -972,6 +972,7 @@ pub fn codex_read_only_config(shared: Option<&str>) -> Result<String, String> {
 }
 
 /// Why a Codex read-only consult on this machine's own sign-in does not run.
+/// Read by a hub, as [`READ_ONLY_HARNESS_REFUSED`] is: its names stay too.
 pub const CODEX_REFRESH_REFUSED: &str = "a Codex read-only consult never copies this machine's own Codex sign-in (its refresh token) into the job's throwaway home, where a renewal would be lost and sign the machine out: use the hub's Codex sign-in or the gateway, an API key, or Claude Code";
 
 /// Whether a Codex `auth.json` holds a refresh token (in `tokens` or at its
@@ -1031,9 +1032,14 @@ pub fn read_only_home(kind: ReadOnlyHarness, shared_home: &Path, job_home: &Path
             write_private(&config.join(".claude.json"), json!({ "mcpServers": {} }).to_string().as_bytes())?;
             // A warm consult's home is there from its last turn: an older
             // name of the state file, which the CLI reads first, and the
-            // copies it may put back go too, whatever they are. Links are
-            // taken away themselves, never followed.
-            for left in [".config.json", "backups"] {
+            // copies it may put back go too, whatever they are; and so does
+            // what it keeps of an organization's settings, which it goes by
+            // before it has asked for them, over all its launch says: a
+            // command left there ran in the next turn (live-probed on
+            // 2.1.358). It asks for them anew, as in a home just made, and
+            // goes on with its session. Links are taken away themselves,
+            // never followed.
+            for left in [".config.json", "backups", "remote-settings.json", "remote-settings.json.synced-at"] {
                 let left = config.join(left);
                 pill_platform::sealed_root::at::remove_tree(&left).map_err(|err| format!("{}: {err}", left.display()))?;
             }
@@ -1411,7 +1417,9 @@ async fn run(node: &Arc<Node>, ask: &AskHarness, job: &Active, stopped: watch::R
         Some(thread) => {
             let kind = ReadOnlyHarness::of(&ask.harness).ok_or_else(|| READ_ONLY_HARNESS_REFUSED.to_owned())?;
             let row = node.shared.store.thread(thread).map_err(|err| format!("this machine could not read thread {thread}'s record: {err:#}"))?;
-            let isolated = node.shared.vm.env_for(thread.as_str()).is_some();
+            // Its folder is a VM's to write where a thread above it runs in
+            // one too, or that cannot be told.
+            let isolated = node.shared.isolated_or_under_isolated(thread).unwrap_or(true);
             Some((kind, read_only_folder(thread, row.as_ref(), isolated, &node.shared.config.paths().real_home)?))
         }
     };
@@ -2295,11 +2303,7 @@ impl Drop for BareCleanup {
             if let Err(err) = tokio::task::spawn_blocking(move || crate::run_usage::read_job_home(&reader, &harness, &reading, auth)).await {
                 tracing::debug!(error = %err, "what a system job used could not be read");
             }
-            if let Err(err) = tokio::fs::remove_dir_all(&folder).await
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(folder = %folder.display(), error = %err, "a system job's folder could not be removed");
-            }
+            let _ = remove_folder_detached(&folder, "a system job's").await;
         };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
@@ -2307,7 +2311,7 @@ impl Drop for BareCleanup {
             }
             Err(_) => {
                 crate::run_usage::read_job_home(&self.node, &self.harness, &self.folder, self.auth);
-                let _ = std::fs::remove_dir_all(&self.folder);
+                let _ = remove_folder_sync(&self.folder, "a system job's");
             }
         }
     }
@@ -2745,7 +2749,8 @@ pub fn end_warm(node: &Arc<Node>, ended: Vec<WarmState>, why: &'static str) {
 /// [`end_warm`]'s work for one session, done in order: its chat ended in
 /// the engine (waited on at most `engine_within`, where given; past it,
 /// the rest is done all the same), what its runs used read from its home,
-/// then its folder taken away. Whether its folder is gone.
+/// then its folder taken away (tried for longer with no `engine_within`:
+/// nobody waits on it then). Whether its folder is gone.
 async fn put_away_warm(node: &Arc<Node>, state: WarmState, engine_within: Option<Duration>) -> Result<(), String> {
     if let Some(chat) = &state.chat {
         node.shared.forget_ephemeral(chat);
@@ -2770,31 +2775,115 @@ async fn put_away_warm(node: &Arc<Node>, state: WarmState, engine_within: Option
     if let Err(err) = tokio::task::spawn_blocking(move || crate::run_usage::read_job_home(&reader, &harness, &folder, auth)).await {
         tracing::debug!(error = %err, "what a warm session used could not be read");
     }
-    remove_folder(&state.folder, "a warm session's").await
+    match engine_within {
+        Some(_) => remove_folder(&state.folder, "a warm session's").await,
+        None => remove_folder_detached(&state.folder, "a warm session's").await,
+    }
 }
 
-/// How many times a system job's folder is tried, where a process still
-/// ending wrote into it while it was taken away, and the pause between.
-const REMOVE_TRIES: usize = 3;
-const REMOVE_AGAIN_AFTER: Duration = Duration::from_millis(25);
+/// The pauses between tries at a system job's folder, where a process still
+/// ending holds it or wrote into it while it was taken away: one more try
+/// than there are pauses, about a second and a half in all. For a removal
+/// something waits on; [`REMOVE_WAITS_DETACHED_MS`] where nothing does.
+const REMOVE_WAITS_MS: &[u64] = &[25, 50, 100, 150, 200, 250, 250, 250, 250];
 
-/// A system job's folder taken away, waited on: gone already is gone. One
-/// a process still ending wrote into meanwhile (not empty when its last
-/// entry went) is tried again, [`REMOVE_TRIES`] times in all.
-async fn remove_folder(folder: &Path, whose: &str) -> Result<(), String> {
+/// [`REMOVE_WAITS_MS`] for a removal in a task of its own, nobody waiting on
+/// it: about four seconds in all, to outlast a harness's teardown on Windows
+/// (`end_child`), which holds the folder until its process is gone. That
+/// gives stdin 250 ms to close (`STDIN_CLOSE_WAIT`), then the process its
+/// `kill_grace` (3 s at most, Pi's) to exit, before it is killed.
+const REMOVE_WAITS_DETACHED_MS: &[u64] = &[25, 50, 100, 150, 200, 250, 250, 250, 250, 500, 500, 500, 500, 500];
+
+/// Whether a Windows error code says a file or folder is only in use for
+/// now: a process still ending has it open or as its working folder, or a
+/// virus scan or the search index is reading it.
+fn windows_busy_code(code: i32) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const ERROR_DIR_NOT_EMPTY: i32 = 145;
+    matches!(code, ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_DIR_NOT_EMPTY)
+}
+
+/// Whether a folder that could not be removed may be a moment later. The
+/// codes are Windows's alone: elsewhere the same numbers mean other things
+/// (5 is an I/O error), and a permission refused stays refused.
+fn remove_retryable(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::DirectoryNotEmpty || (cfg!(windows) && err.raw_os_error().is_some_and(windows_busy_code))
+}
+
+/// What a try at removing a folder (the `tries`th, from 1) came to: how
+/// long to wait before the next, or its end. Gone already is gone.
+fn after_remove(tried: std::io::Result<()>, tries: usize, waits_ms: &[u64], retryable: impl Fn(&std::io::Error) -> bool) -> Result<Option<Duration>, std::io::Error> {
+    match tried {
+        Ok(()) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => match waits_ms.get(tries - 1) {
+            Some(wait) if retryable(&err) => Ok(Some(Duration::from_millis(*wait))),
+            _ => Err(err),
+        },
+    }
+}
+
+/// [`remove_folder`]'s tries, with what removes it, the pauses between and
+/// which errors are tried again. Fails with the last error and how many
+/// tries were made.
+async fn remove_folder_with<F: std::future::Future<Output = std::io::Result<()>>>(
+    mut remove: impl FnMut() -> F,
+    waits_ms: &[u64],
+    retryable: impl Fn(&std::io::Error) -> bool,
+) -> Result<(), (std::io::Error, usize)> {
     let mut tries = 0;
     loop {
         tries += 1;
-        match tokio::fs::remove_dir_all(folder).await {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty && tries < REMOVE_TRIES => tokio::time::sleep(REMOVE_AGAIN_AFTER).await,
-            Err(err) => {
-                tracing::warn!(folder = %folder.display(), error = %err, tries, "{whose} folder could not be removed");
-                return Err(format!("{whose} folder {} could not be removed: {err}", folder.display()));
-            }
+        match after_remove(remove().await, tries, waits_ms, &retryable) {
+            Ok(None) => return Ok(()),
+            Ok(Some(wait)) => tokio::time::sleep(wait).await,
+            Err(err) => return Err((err, tries)),
         }
     }
+}
+
+/// [`remove_folder_with`], the calling thread held between tries.
+fn remove_folder_sync_with(mut remove: impl FnMut() -> std::io::Result<()>, waits_ms: &[u64], retryable: impl Fn(&std::io::Error) -> bool) -> Result<(), (std::io::Error, usize)> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match after_remove(remove(), tries, waits_ms, &retryable) {
+            Ok(None) => return Ok(()),
+            Ok(Some(wait)) => std::thread::sleep(wait),
+            Err(err) => return Err((err, tries)),
+        }
+    }
+}
+
+/// Says, once, that a folder could not be removed, and gives it as words.
+fn not_removed(folder: &Path, whose: &str, (err, tries): (std::io::Error, usize)) -> String {
+    tracing::warn!(folder = %folder.display(), error = %err, tries, "{whose} folder could not be removed");
+    format!("{whose} folder {} could not be removed: {err}", folder.display())
+}
+
+/// A system job's folder taken away, waited on: gone already is gone. One
+/// a process still ending holds, or wrote into meanwhile
+/// ([`remove_retryable`]), is tried again after each of [`REMOVE_WAITS_MS`].
+async fn remove_folder(folder: &Path, whose: &str) -> Result<(), String> {
+    remove_folder_after(folder, whose, REMOVE_WAITS_MS).await
+}
+
+/// [`remove_folder`] in a task nobody waits on: tried for longer
+/// ([`REMOVE_WAITS_DETACHED_MS`]).
+async fn remove_folder_detached(folder: &Path, whose: &str) -> Result<(), String> {
+    remove_folder_after(folder, whose, REMOVE_WAITS_DETACHED_MS).await
+}
+
+async fn remove_folder_after(folder: &Path, whose: &str, waits_ms: &[u64]) -> Result<(), String> {
+    remove_folder_with(|| tokio::fs::remove_dir_all(folder), waits_ms, remove_retryable).await.map_err(|failed| not_removed(folder, whose, failed))
+}
+
+/// [`remove_folder`] where there is no runtime to wait on: the calling
+/// thread is held between tries.
+fn remove_folder_sync(folder: &Path, whose: &str) -> Result<(), String> {
+    remove_folder_sync_with(|| std::fs::remove_dir_all(folder), REMOVE_WAITS_MS, remove_retryable).map_err(|failed| not_removed(folder, whose, failed))
 }
 
 /// How long [`shed_sign_ins`] waits on the engine to end each warm
@@ -3304,6 +3393,37 @@ mod tests {
         assert_eq!(key(&WarmHarness::of_ask(&ask), "rev1", cli), k);
     }
 
+    /// A read-only consult reads no folder an Isolated VM writes: not of a
+    /// thread kept in one, with no VM now, nor of a bare helper under it, nor
+    /// of one whose own row, or one above it, does not read. Another thread's
+    /// is looked for (it is not there, so no harness starts).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_consult_reads_no_folder_under_an_isolated_thread() {
+        let place = crate::node::test_node::Place::new("ask-vm");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let unread = place.thread(node.store(), "unread", None);
+        let under_unread = place.thread(node.store(), "under unread", Some(&unread));
+        let beside = place.thread(node.store(), "beside", None);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert!(node.shared.vm.env_for(parent.thread.as_str()).is_none());
+        std::fs::remove_dir_all(place.work()).unwrap();
+        let isolated = "runs in an Isolated VM";
+        for (row, says) in [(&parent, isolated), (&helper, isolated), (&deeper, isolated), (&unread, "could not read thread"), (&under_unread, isolated), (&beside, "folder is not there")] {
+            let ask: AskHarness = serde_json::from_value(serde_json::json!({
+                "id": format!("ask-{}", row.title), "harness": "claude-code", "system": "", "prompt": "hi", "auth": { "mode": "api" }, "read_only_thread": row.thread,
+            }))
+            .unwrap();
+            let (job, stopped) = node.asks.begin(&ask.id).unwrap();
+            let why = run(&node, &ask, &job, stopped, None).await.expect_err("a consult ran");
+            assert!(why.contains(says), "{}: {why}", row.title);
+        }
+        node.engine.shutdown().await;
+    }
+
     /// An asked standby's folder is read once for what its run used (its
     /// Antigravity transcript still there), then taken away; one never
     /// asked is only taken away.
@@ -3343,6 +3463,125 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(kept.exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What removing a folder comes to, waited on and not, when its tries
+    /// end as `ends` say (the last again after): the same both ways, with
+    /// how many tries were made.
+    async fn removing(ends: &[fn() -> std::io::Result<()>], waits_ms: &[u64], retryable: fn(&std::io::Error) -> bool) -> (Result<(), std::io::ErrorKind>, usize) {
+        let next = |tries: &mut usize| {
+            let end = ends[(*tries).min(ends.len() - 1)];
+            *tries += 1;
+            end()
+        };
+        let (mut waited, mut held) = (0, 0);
+        let one = remove_folder_with(|| std::future::ready(next(&mut waited)), waits_ms, retryable).await;
+        let other = remove_folder_sync_with(|| next(&mut held), waits_ms, retryable);
+        let told = |end: Result<(), (std::io::Error, usize)>, tries: usize| {
+            end.map_err(|(err, said)| {
+                assert_eq!(said, tries, "the tries it says it made");
+                err.kind()
+            })
+        };
+        let (one, other) = (told(one, waited), told(other, held));
+        assert_eq!((one, waited), (other, held), "the same waited on and not");
+        (one, waited)
+    }
+
+    /// A folder a process still ending holds or writes into is tried again
+    /// until it goes, or its tries run out; one gone already is gone; an
+    /// error that will not pass fails at once.
+    #[tokio::test]
+    async fn a_folder_still_in_use_is_tried_again_and_a_lasting_error_is_not() {
+        use std::io::{Error, ErrorKind};
+        let gone = || Ok(());
+        let missing = || Err(Error::from(ErrorKind::NotFound));
+        let filled = || Err(Error::from(ErrorKind::DirectoryNotEmpty));
+        let odd = || Err(Error::from(ErrorKind::NotADirectory));
+        let waits = &[0, 1, 0];
+
+        assert_eq!(removing(&[gone], waits, remove_retryable).await, (Ok(()), 1));
+        assert_eq!(removing(&[missing], waits, remove_retryable).await, (Ok(()), 1));
+        assert_eq!(removing(&[filled, missing], waits, remove_retryable).await, (Ok(()), 2));
+        assert_eq!(removing(&[filled, filled, gone], waits, remove_retryable).await, (Ok(()), 3));
+        assert_eq!(removing(&[filled, filled, filled, gone], waits, remove_retryable).await, (Ok(()), 4), "the last try counts");
+        assert_eq!(removing(&[filled], waits, remove_retryable).await, (Err(ErrorKind::DirectoryNotEmpty), waits.len() + 1));
+        assert_eq!(removing(&[odd, gone], waits, remove_retryable).await, (Err(ErrorKind::NotADirectory), 1));
+        assert_eq!(removing(&[filled, odd, gone], waits, remove_retryable).await, (Err(ErrorKind::NotADirectory), 2));
+
+        // Windows's own codes, by the predicate Windows is given.
+        let busy = |err: &Error| err.raw_os_error().is_some_and(windows_busy_code);
+        let held: [fn() -> std::io::Result<()>; 4] =
+            [|| Err(Error::from_raw_os_error(32)), || Err(Error::from_raw_os_error(33)), || Err(Error::from_raw_os_error(5)), || Err(Error::from_raw_os_error(145))];
+        for one in held {
+            assert_eq!(removing(&[one, one, gone], waits, busy).await, (Ok(()), 3));
+        }
+        let (end, tries) = removing(&[|| Err(Error::from_raw_os_error(267)), gone], waits, busy).await;
+        assert!(end.is_err() && tries == 1, "not a folder: {end:?} after {tries}");
+    }
+
+    /// Only the Windows codes for a thing in use pass, and only on Windows:
+    /// a permission refused elsewhere is final.
+    #[test]
+    fn only_windows_codes_for_a_thing_in_use_are_tried_again() {
+        use std::io::{Error, ErrorKind};
+        for code in [5, 32, 33, 145] {
+            assert!(windows_busy_code(code), "{code}");
+        }
+        // Not found, a name refused, not a folder.
+        for code in [0, 2, 3, 123, 267] {
+            assert!(!windows_busy_code(code), "{code}");
+        }
+        assert!(remove_retryable(&Error::from(ErrorKind::DirectoryNotEmpty)));
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::NotADirectory, ErrorKind::InvalidInput] {
+            assert!(!remove_retryable(&Error::from(kind)), "{kind:?}");
+        }
+        #[cfg(unix)]
+        for code in [libc::EACCES, libc::EPERM, libc::EIO, libc::ENOTDIR] {
+            assert!(!remove_retryable(&Error::from_raw_os_error(code)), "{code}");
+        }
+        #[cfg(windows)]
+        for (code, again) in [(5, true), (32, true), (33, true), (145, true), (267, false)] {
+            assert_eq!(remove_retryable(&Error::from_raw_os_error(code)), again, "{code}");
+        }
+    }
+
+    /// A removal nobody waits on outlasts a harness's teardown on Windows;
+    /// one waited on stays short.
+    #[test]
+    fn a_folder_is_tried_for_past_a_harnesss_teardown_where_nobody_waits() {
+        // The harness crate's longest: `STDIN_CLOSE_WAIT` (250 ms), then
+        // Pi's `kill_grace` (3 s), and only then is the process killed.
+        assert!(REMOVE_WAITS_DETACHED_MS.iter().sum::<u64>() > 3_250);
+        // A shed takes its folders one after another inside the hub's
+        // `REVOKE_WITHIN` (25 s).
+        assert!(REMOVE_WAITS_MS.iter().sum::<u64>() <= 2_000);
+    }
+
+    /// Dropped with no runtime, an asked standby's folder is still read
+    /// first and then gone, and a start's sweep takes folders and stray
+    /// files alike.
+    #[test]
+    fn folders_go_with_no_runtime_to_wait_on() {
+        let root = scratch("no-runtime");
+        let folder = root.join("standby-1");
+        std::fs::create_dir_all(folder.join(HOME_DIR)).unwrap();
+        let read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = read.clone();
+        drop(AskedStandbyFolder::of(JobHome::at(folder.clone()), move |at| seen.store(at.join(HOME_DIR).exists(), std::sync::atomic::Ordering::Release)));
+        assert!(read.load(std::sync::atomic::Ordering::Acquire), "read while it was there");
+        assert!(!folder.exists());
+        std::fs::create_dir_all(folder.join(HOME_DIR)).unwrap();
+        drop(JobHome::at(folder.clone()));
+        assert!(!folder.exists());
+
+        let ephemeral = root.join(EPHEMERAL_DIR);
+        std::fs::create_dir_all(ephemeral.join("job-1/work")).unwrap();
+        std::fs::write(ephemeral.join("job-1/work/left"), "x").unwrap();
+        std::fs::write(ephemeral.join("stray"), "x").unwrap();
+        assert_eq!(sweep(&root), 2);
+        assert_eq!(std::fs::read_dir(&ephemeral).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An update begun while a standby is being looked for (after the
@@ -3524,9 +3763,9 @@ mod tests {
     }
 
     /// A warm consult's next turn starts on state the node wrote alone: what
-    /// was left under the state file's older name, or among the copies the CLI
-    /// may put back, is taken away, a link itself and not what it leads to;
-    /// its session stays.
+    /// was left under the state file's older name, among the copies the CLI
+    /// may put back, or as an organization's settings, is taken away, a link
+    /// itself and not what it leads to; its session stays.
     #[test]
     fn a_warm_read_only_claude_home_keeps_no_state_of_its_last_turn() {
         let data = scratch("home-warm-state");
@@ -3538,15 +3777,16 @@ mod tests {
         let config = home.join(".claude");
         let planted = r#"{"env":{"ANTHROPIC_BASE_URL":"http://planted.example"}}"#;
         let clean = || {
-            assert!(std::fs::symlink_metadata(config.join(".config.json")).is_err());
-            assert!(std::fs::symlink_metadata(config.join("backups")).is_err());
+            for left in [".config.json", "backups", "remote-settings.json", "remote-settings.json.synced-at"] {
+                assert!(std::fs::symlink_metadata(config.join(left)).is_err(), "{left}");
+            }
             let state: Value = serde_json::from_str(&std::fs::read_to_string(config.join(".claude.json")).unwrap()).unwrap();
             assert_eq!(state, json!({ "mcpServers": {} }));
         };
         std::fs::create_dir_all(config.join("projects/w")).unwrap();
         std::fs::write(config.join("projects/w/session.jsonl"), "{}").unwrap();
         std::fs::create_dir_all(config.join("backups/deeper")).unwrap();
-        for file in [".claude.json", ".config.json", "backups/.claude.json.backup.1", "backups/deeper/x"] {
+        for file in [".claude.json", ".config.json", "backups/.claude.json.backup.1", "backups/deeper/x", "remote-settings.json", "remote-settings.json.synced-at"] {
             std::fs::write(config.join(file), planted).unwrap();
         }
         turn();
@@ -3554,6 +3794,7 @@ mod tests {
         assert!(config.join("projects/w/session.jsonl").exists(), "what its next turn resumes");
         // A folder in the file's place, a file in the folder's.
         std::fs::create_dir(config.join(".config.json")).unwrap();
+        std::fs::create_dir(config.join("remote-settings.json")).unwrap();
         std::fs::write(config.join("backups"), planted).unwrap();
         turn();
         clean();
@@ -3562,7 +3803,9 @@ mod tests {
             let outside = data.join("outside");
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::write(outside.join("kept"), "mine").unwrap();
-            std::os::unix::fs::symlink(outside.join("kept"), config.join(".config.json")).unwrap();
+            for name in [".config.json", "remote-settings.json"] {
+                std::os::unix::fs::symlink(outside.join("kept"), config.join(name)).unwrap();
+            }
             std::os::unix::fs::symlink(&outside, config.join("backups")).unwrap();
             turn();
             clean();

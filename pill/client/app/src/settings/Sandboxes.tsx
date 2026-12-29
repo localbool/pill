@@ -23,7 +23,8 @@ import { sandboxRunsThreads } from "../thread/execLocation";
 import { RUNS_FAIL } from "./placesWords";
 import { isInternalName, sandboxDisplayName } from "./sandboxNames";
 import { Select } from "../Select";
-import { Ic, ago, cap as roleCap, str } from "../ui";
+import { Ic, cap as roleCap, str } from "../ui";
+import { ago } from "../kit/say";
 import { toast } from "../kit/Toast";
 import { Chip } from "../kit/Button";
 import { Toggle as KitToggle } from "../kit/Field";
@@ -54,6 +55,11 @@ import { ManagedPage, ManagedRows, hasManaged, managedIndex, managedTitle } from
 import "../design/r5b-ops.css";
 import { saveFileData } from "../files/download";
 import spec from "../../../../docs/pill-sandbox-plugin-spec.md?raw";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { colon, factComma, nameComma, sentences } from "./commas";
 
 export const SPEC_FILE = "pill-sandbox-plugin-spec.md";
 const PER = 10;
@@ -67,7 +73,7 @@ export const providersOf = (ws: Row | undefined) => ((ws?.sandbox_providers as R
 /** Up time as the boards write it: `42 m`, `3 h 5 m`. */
 const up = (s: number) => {
   const m = Math.max(0, Math.round(s / 60));
-  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${m} m`;
+  return m >= 60 ? t("settings.sandboxes.hM", { m: Math.floor(m / 60), m2: m % 60 }) : t("settings.sandboxes.m", { m });
 };
 
 /** A finite number a plugin gave, else nothing: `null`, words and blanks are never drawn as 0. */
@@ -91,9 +97,9 @@ const ramCell = (s: Row) => {
 };
 
 /** How a sandbox stands, in the words its badge says. */
-export const STATE_WORDS: Record<string, string> = { running: "Running", sleeping: "Sleeping", starting: "Starting" };
+export const STATE_WORDS: Record<string, string> = { get running() { return t("settingsInline.projectPage.running"); }, get sleeping() { return t("settings.sandboxes.sleeping"); }, get starting() { return t("settings.sandboxes.starting"); } };
 /** What a sandbox runs, in words: a thread's own, or a job's. */
-export const KIND_WORDS: Record<string, string> = { thread: "Thread", job: "Job" };
+export const KIND_WORDS: Record<string, string> = { get thread() { return t("settingsInline.sandboxes.thread"); }, get job() { return t("settings.sandboxes.job"); } };
 
 /** A count the hub sent (a provider's running jobs or threads, a list's running sandboxes): never negative, never NaN. */
 const runningOf = (running: unknown): number => Math.max(0, Number(running ?? 0) || 0);
@@ -108,7 +114,7 @@ export function activeNote(running: number, other: number, starting = 0): string
   const n = runningOf(running);
   const o = Math.min(runningOf(other), n);
   const s = runningOf(starting);
-  return [...(n > 0 ? [`${n} running`] : []), ...(s > 0 ? [`${s} starting`] : []), ...(o > 0 ? [`${o} outside Pill`] : [])];
+  return [...(n > 0 ? [t("settings.sandboxes.running", { n })] : []), ...(s > 0 ? [t("settings.sandboxes.starting2", { s })] : []), ...(o > 0 ? [t("settings.sandboxes.outsidePill", { o })] : [])];
 }
 
 /**
@@ -120,12 +126,11 @@ export function startingOf(live: unknown, running: number | null, other: number,
   return Math.max(0, runningOf(live) - Math.max(0, runningOf(running) - runningOf(other)));
 }
 
-/** How long ago, in words: "Just now" under a minute (never "now ago"), else "5 min ago"; nothing for no time. */
+/** How long ago, as the kit says it: "Just now", "5 min ago", and the date from a week on; nothing for no time. */
 export const agoWords = (at: unknown, now?: number): string => {
-  const t = num(at);
-  if (t === undefined || t <= 0) return "";
-  const a = ago(t, now);
-  return !a ? "" : a === "now" ? "Just now" : `${a} ago`;
+  const one = num(at);
+  if (one === undefined || one <= 0) return "";
+  return ago(one, now);
 };
 
 export { isInternalName, sandboxDisplayName };
@@ -136,7 +141,7 @@ export async function wrote(name: string, args: Row, fallback: string): Promise<
     const a = await send(name, args).answer;
     return a.ok ? true : hubWords((a as { reason?: unknown }).reason, fallback) || fallback;
   } catch {
-    return "Couldn't reach your hub. Try again.";
+    return t("settingsInline.settings.couldntReachHubTryAgain");
   }
 }
 
@@ -213,7 +218,7 @@ function SandboxList(props: {
       const at = Number(a.page ?? page());
       if (at !== page()) setPage(at);
     } catch {
-      if (mine === n) setReadWhy("Couldn't load the list. It tries again in a moment.");
+      if (mine === n) setReadWhy(t("settings.sandboxes.couldntLoadListTriesAgain"));
     }
   };
   // Read again when the page, the search or the count changes; never for a change elsewhere on the workspace row.
@@ -229,10 +234,10 @@ function SandboxList(props: {
   const items = () => ((got()?.items as Row[] | undefined) ?? []);
   const total = () => Number(got()?.total ?? 0);
   const projects = () => ((got()?.projects as string[] | undefined) ?? []).filter(Boolean);
-  const projectName = (id: string) => str(m.projects().find((x) => x.id === id)?.name) || "A project";
+  const projectName = (id: string) => str(m.projects().find((x) => x.id === id)?.name) || t("settingsInline.sandboxes.project");
   const threads = () => F().owning_thread || items().some((s) => s.kind === "thread");
   const filters = () => props.list === "live" && threads() && projects().length > 1;
-  const label = (s: Row, i: number) => sandboxDisplayName(s, `Sandbox ${(page() - 1) * PER + i + 1}`);
+  const label = (s: Row, i: number) => sandboxDisplayName(s, t("settings.sandboxes.sandbox", { page: (page() - 1) * PER + i + 1 }));
   const stable = stableRows();
   // A live sandbox's Wake and Stop from its row on the phone, behind a quiet More (#19458), as its page has them: a
   // Stop that costs something asks first (`stopAsks`), and the list is read again once the hub has answered.
@@ -248,8 +253,8 @@ function SandboxList(props: {
     if (!alive) return;
     setRowBusy(false);
     setStopping(null);
-    if (!a?.ok) return void toast(hubWords((a as { reason?: unknown } | null)?.reason, what === "wake" ? "Not woken" : "Not stopped"));
-    if (what === "stop") toast(`${name} stopped`);
+    if (!a?.ok) return void toast(hubWords((a as { reason?: unknown } | null)?.reason, what === "wake" ? t("settings.sandboxes.notWoken") : t("settings.places.notStopped")));
+    if (what === "stop") toast(t("settings.sandboxes.stopped", { name }));
     void load();
   };
   const moreOf = (s: Row, name: string): LMoreProps | undefined => {
@@ -259,13 +264,13 @@ function SandboxList(props: {
     const node = terminalOf(s, new Map())?.node;
     const items = [
       // Its value is the link itself: a row whose link changed is another row to `stable`, never an old press.
-      ...(node ? [{ value: `terminal:${node}`, label: "Open in Terminal" }] : []),
-      ...(s.can_wake === true && state === "sleeping" ? [{ value: "wake", label: "Wake" }] : []),
-      ...(F().stop_action && state !== "sleeping" ? [{ value: "stop", label: "Stop", danger: true }] : []),
+      ...(node ? [{ value: `terminal:${node}`, label: t("settings.sandboxes.openTerminal") }] : []),
+      ...(s.can_wake === true && state === "sleeping" ? [{ value: "wake", label: t("settings.sandboxes.wake") }] : []),
+      ...(F().stop_action && state !== "sleeping" ? [{ value: "stop", label: t("settingsInline.projectPage.stop2"), danger: true }] : []),
     ];
     if (!items.length) return undefined;
     return {
-      label: `More for ${name}`,
+      label: t("settings.sandboxes.more", { name }),
       items,
       disabled: rowBusy(),
       onSelect: (v) => {
@@ -278,7 +283,7 @@ function SandboxList(props: {
   };
   // The live list (7.12): what each is, by name, what it runs and how it stands, and its size where the provider
   // gives one. Its project, image, age and last use are on its own page, a press away.
-  const liveCols = () => [{ name: "Name" }, { name: "Type" }, { name: "State" }, ...(F().resources ? [{ name: "CPU", num: true }, { name: "RAM", num: true }] : [])];
+  const liveCols = () => [{ name: t("settingsInline.devices.name") }, { name: t("settings.settings.type") }, { name: t("settings.updates.state") }, ...(F().resources ? [{ name: "CPU", num: true }, { name: "RAM", num: true }] : [])];
   const liveRows = createMemo(() =>
     stable(
       items().map((s, i) => {
@@ -317,37 +322,37 @@ function SandboxList(props: {
         <div class="sbxf">
           <label class="fld srch">
             <Ic i="i-search" class="ic s" />
-            <span class="sr">{props.list === "live" ? "Search sandboxes" : "Search warm bases"}</span>
-            <input type="search" placeholder={props.list === "live" ? "Search sandboxes" : "Search warm bases"} value={typed()} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => search(e.currentTarget.value)} />
+            <span class="sr">{props.list === "live" ? t("settings.sandboxes.searchSandboxes") : t("settings.sandboxes.searchWarmBases")}</span>
+            <input type="search" placeholder={props.list === "live" ? t("settings.sandboxes.searchSandboxes") : t("settings.sandboxes.searchWarmBases")} value={typed()} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => search(e.currentTarget.value)} />
           </label>
           <Show when={filters()}>
-            <Select aria-label="Project" value={project()} none="Every project" options={projects().map((x) => ({ value: x, name: projectName(x) }))} onChange={(v) => (setProject(v), setPage(1))} />
+            <Select aria-label={t("settings.sandboxes.project2")} value={project()} none={t("settings.sandboxes.everyProject")} options={projects().map((x) => ({ value: x, name: projectName(x) }))} onChange={(v) => (setProject(v), setPage(1))} />
           </Show>
         </div>
       </Show>
       <Show
         when={items().length || onlyStarting()}
         fallback={
-          <Show when={got()} fallback={<Show when={!readWhy()}><LEmpty text={props.list === "live" ? "Loading sandboxes" : "Loading warm bases"} /></Show>}>
-            <LEmpty text={q() || project() ? "Nothing matches" : props.list === "live" ? "No sandboxes running" : "No warm bases"} />
+          <Show when={got()} fallback={<Show when={!readWhy()}><LEmpty text={props.list === "live" ? t("settings.sandboxes.loadingSandboxes") : t("settings.sandboxes.loadingWarmBases")} /></Show>}>
+            <LEmpty text={q() || project() ? t("settings.sandboxes.nothingMatches") : props.list === "live" ? t("settings.sandboxes.noSandboxesRunning") : t("settings.sandboxes.noWarmBases")} />
           </Show>
         }
       >
         <Show
           when={props.list === "live"}
-          fallback={<LTable label={`${str(p().name)} warm bases`} cols={[{ name: "Base" }, ...(sized() ? [{ name: "Size", num: true }] : []), ...(dated() ? [{ name: "Saved", num: true }] : [])]} rows={warmRows()} />}
+          fallback={<LTable label={t("settings.sandboxes.warmBases", { name: str(p().name) })} cols={[{ name: t("settings.sandboxes.base") }, ...(sized() ? [{ name: t("settings.updates.size"), num: true }] : []), ...(dated() ? [{ name: t("settingsInline.form.saved"), num: true }] : [])]} rows={warmRows()} />}
         >
           <Show when={items().length}>
-            <LTable label={`${str(p().name)} sandboxes`} class="sbxa" cols={liveCols()} rows={liveRows()} />
+            <LTable label={t("settings.sandboxes.sandboxes", { name: str(p().name) })} class="sbxa" cols={liveCols()} rows={liveRows()} />
           </Show>
         </Show>
       </Show>
-      <Pager label={`${str(p().name)} pages`} total={total()} page={page()} per={PER} onPage={setPage} />
+      <Pager label={t("settings.sandboxes.pages", { name: str(p().name) })} total={total()} page={page()} per={PER} onPage={setPage} />
       <Confirm
         open={!!stopping()}
-        title={`Stop ${stopping()?.name ?? ""}?`}
+        title={t("settings.sandboxes.stop", { name: stopping()?.name ?? "" })}
         lead={stopping() ? stopLead(stopping()!.s, resumes()) : ""}
-        ok="Stop"
+        ok={t("settingsInline.projectPage.stop2")}
         busy={rowBusy()}
         onOk={() => {
           const x = stopping();
@@ -356,7 +361,7 @@ function SandboxList(props: {
         onCancel={() => setStopping(null)}
       />
       <Show when={got()?.capped}>
-        <p class="q">First {LIST_MOST.toLocaleString()} shown</p>
+        <p class="q">{t("settings.sandboxes.firstShown", { listMost: LIST_MOST.toLocaleString() })}</p>
       </Show>
       <Show when={readWhy()}>
         <p class="q why" role="status">
@@ -368,7 +373,7 @@ function SandboxList(props: {
 }
 
 /** Where a provider stands in the order new sandboxes try them in, in words: the first is primary, the rest fail over. */
-export const rankWords = (at: number) => (at === 0 ? "#1 Primary" : `#${at + 1} Failover`);
+export const rankWords = (at: number) => (at === 0 ? t("settings.sandboxes.rankPrimary") : t("settings.sandboxes.rankFailover", { n: String(at + 1) }));
 
 /**
  * What `places.list` says of sandbox jobs now: running and waiting, in all and on each provider (`sandbox_jobs`).
@@ -401,7 +406,7 @@ export const jobsAtOnceOff = (hubMax: unknown) => (isUnlimited(hubMax) ? WORKSPA
 /** What Unlimited on sends for the workspace: the default again (0) when the default is unlimited already, so it keeps following its providers; else the word. */
 export const jobsAtOnceOn = (hubMax: unknown) => (isUnlimited(hubMax) ? 0 : UNLIMITED);
 /** Under the Jobs section's name: "3 of 8", or "3 running, unlimited" (never "jobs" twice). */
-const jobsOfCap = (running: number, cap: unknown) => (isUnlimited(cap) ? `${running} running, unlimited` : `${running} of ${Number(cap ?? 0)}`);
+const jobsOfCap = (running: number, cap: unknown) => (isUnlimited(cap) ? t("settings.sandboxes.runningUnlimited", { running }) : t("settings.sandboxes.of", { running, cap: Number(cap ?? 0) }));
 
 /** The largest minute budget a provider takes (`MINUTE_BUDGET_MOST`: a month of 64 machines at once). */
 const MINUTES_MOST = 31 * 24 * 60 * 64;
@@ -544,7 +549,7 @@ function useJobsNow(enabled: () => boolean = () => true) {
 
 /** How a provider takes jobs the ones ahead of it are too full for, in words. */
 export const overflowWords = (policy: string, wait: number) =>
-  policy === "never" ? "no overflow" : policy === "when_full" ? "overflow when full" : `overflow after ${wait < 60 || wait % 60 ? `${wait}s` : `${wait / 60} min`}`;
+  policy === "never" ? t("settings.sandboxes.noOverflow") : policy === "when_full" ? t("settings.sandboxes.overflowWhenFull") : t("settings.sandboxes.overflowAfter", { v: wait < 60 || wait % 60 ? t("settings.sandboxes.secs", { wait: `${wait}` }) : t("settings.sandboxes.min", { wait: wait / 60 }) });
 
 /**
  * A provider's jobs now, in a line of plain words: running of its cap, waiting, its overflow (only behind a provider
@@ -556,15 +561,15 @@ export const jobsLine = (j: Row, overflows: boolean) => {
   const parts = [jobsOfCap(Number(j.running ?? 0), j.max)];
   const queued = Number(j.queued ?? 0);
   const held = Number(j.cap_blocked ?? 0);
-  if (queued) parts.push(`${queued} waiting`);
-  if (held > 0) parts.push(held < queued ? `${held} held by Max at once` : "held by Max at once");
+  if (queued) parts.push(t("settings.sandboxes.waiting", { queued }));
+  if (held > 0) parts.push(held < queued ? t("settings.sandboxes.heldMaxOnce", { held }) : t("settings.sandboxes.heldMaxOnce2"));
   if (overflows) parts.push(overflowWords(str(j.overflow), Number(j.overflow_wait_s ?? 90)));
-  if (j.daily_minutes) parts.push(`${Math.floor(Number(j.minutes_today ?? 0))} of ${Number(j.daily_minutes)} min today`);
-  if (j.monthly_minutes) parts.push(`${Math.floor(Number(j.minutes_month ?? 0))} of ${Number(j.monthly_minutes)} min this month`);
-  if (j.over_budget) parts.push("budget used");
-  if (j.skipped_after_failures) parts.push("skipped after failures");
-  else if (j.cooling_s) parts.push("out of capacity");
-  return parts.join(", ");
+  if (j.daily_minutes) parts.push(t("settings.sandboxes.minToday", { minutesToday: String(Math.floor(Number(j.minutes_today ?? 0))), dailyMinutes: String(Number(j.daily_minutes)) }));
+  if (j.monthly_minutes) parts.push(t("settings.sandboxes.minMonth", { minutesMonth: String(Math.floor(Number(j.minutes_month ?? 0))), monthlyMinutes: String(Number(j.monthly_minutes)) }));
+  if (j.over_budget) parts.push(t("settings.sandboxes.budgetUsed"));
+  if (j.skipped_after_failures) parts.push(t("settings.sandboxes.skippedAfterFailures"));
+  else if (j.cooling_s) parts.push(t("settings.sandboxes.outCapacity"));
+  return parts.join(factComma());
 };
 
 /**
@@ -620,7 +625,7 @@ const integratedNames = (): Row[] => {
 /** The name a built-in provider's setup page (`add/<slug>`) is titled by, or "Not found". */
 export function sandboxStepTitle(slug: string, integrated: Row[] = integratedNames()): string {
   const hit = integrated.find((e) => integratedSlug(str(e.id)) === slug);
-  return hit ? str(hit.name) || str(hit.id) : "Not found";
+  return hit ? str(hit.name) || str(hit.id) : notFound();
 }
 
 /** The provider set up from built-in `id`, when the workspace has it. */
@@ -764,7 +769,7 @@ export function gpuWords(p: Row, integrated: Row[]): string {
 export const supportsMacos = (p: Row, integrated: Row[]): boolean => effectiveResources(p, integrated).macos !== undefined;
 
 /** Its Macs' least lease as a chip part: `24h min`; "" when it says none. */
-const leaseWords = (mac: MacosSpec): string => (mac.min_lease_hours ? `${mac.min_lease_hours}h min` : "");
+const leaseWords = (mac: MacosSpec): string => (mac.min_lease_hours ? t("settings.sandboxes.hMin", { minLeaseHours: mac.min_lease_hours }) : "");
 
 /** A provider's macOS as a chip's parts: `Xcode` where it comes with it, then its least lease (`24h min`). */
 export function macosParts(mac: MacosSpec): string[] {
@@ -777,7 +782,7 @@ export function macosParts(mac: MacosSpec): string[] {
  */
 export function macosHelp(mac: MacosSpec): string {
   const size = mac.vcpu && mac.ram_gb ? `${mac.vcpu}c/${mac.ram_gb}G` : mac.vcpu ? `${mac.vcpu}c` : mac.ram_gb ? `${mac.ram_gb}G` : "";
-  const lease = mac.min_lease_hours ? `${mac.min_lease_hours}h min lease` : "";
+  const lease = mac.min_lease_hours ? t("settings.sandboxes.hMinLease", { minLeaseHours: mac.min_lease_hours }) : "";
   return ["Apple Silicon", size, lease, mac.xcode_preinstalled ? "Xcode + iOS Simulator" : "Xcode CLT"].filter(Boolean).join(" \u00b7 ");
 }
 
@@ -794,7 +799,7 @@ export function sizeChips(p: Row, integrated: Row[]): MetaChipWords[] {
   // A plugin that says only its Macs has no Linux max job size to show.
   if (!hasResources(linux)) return mac;
   const gpus = gpuWords(p, integrated);
-  return [{ k: "Max", parts: maxJobParts(p, integrated) }, ...(gpus ? [{ k: "GPUs", parts: [gpus] }] : []), ...mac];
+  return [{ k: t("settings.sandboxes.max"), parts: maxJobParts(p, integrated) }, ...(gpus ? [{ k: "GPUs", parts: [gpus] }] : []), ...mac];
 }
 
 /** A size as a choice says it: `small, 2 vCPU, 4 GiB`. */
@@ -807,7 +812,7 @@ const sizeName = (z: SandboxSize) => `${z.name}, ${z.vcpu} vCPU, ${z.ram_gb} GiB
 export function sizeChoices(r: Resources, saved?: string): Array<{ value: string; name: string }> {
   const sizes = r.sizes ?? [];
   const std = standardSize(r);
-  const out = [{ value: "", name: std ? `${sizeName(std)}${std.name === "default" ? "" : " (default)"}` : "Default" }, ...sizes.filter((z) => z !== std).map((z) => ({ value: z.name, name: sizeName(z) }))];
+  const out = [{ value: "", name: std ? t(std.name === "default" ? "settings.sandboxes.default.yes" : "settings.sandboxes.default.no", { sizeName: sizeName(std) }) : t("settings.sandboxes.defaultSize") }, ...sizes.filter((z) => z !== std).map((z) => ({ value: z.name, name: sizeName(z) }))];
   if (saved && saved !== std?.name && !sizes.some((z) => z.name === saved)) out.push({ value: saved, name: saved });
   return out;
 }
@@ -818,7 +823,7 @@ export const sizeValue = (r: Resources, s: Sizing): string => (s.max_size && s.m
 /** "Max GPU"'s choices: Any, then each GPU in the provider's order, and a saved one it no longer names. */
 export function gpuChoices(r: Resources, saved?: string): Array<{ value: string; name: string }> {
   const gpus = r.gpus ?? [];
-  return [{ value: "", name: "Any" }, ...gpus.map((g) => ({ value: g, name: g })), ...(saved && gpuAt(gpus, saved) < 0 ? [{ value: saved, name: saved }] : [])];
+  return [{ value: "", name: t("settings.sandboxes.any") }, ...gpus.map((g) => ({ value: g, name: g })), ...(saved && gpuAt(gpus, saved) < 0 ? [{ value: saved, name: saved }] : [])];
 }
 
 /** "Max GPU"'s value: the provider's own spelling of the member's GPU, or `""` for any. */
@@ -835,7 +840,7 @@ const templateAs = (templates: string[], saved: string): string => templates.fin
 export function templateChoices(r: Resources, saved?: string): Array<{ value: string; name: string }> {
   const templates = r.templates ?? [];
   const kept = saved ? templateAs(templates, saved) : "";
-  return [{ value: "", name: "Provider default" }, ...templates.map((t) => ({ value: t, name: t })), ...(kept && !templates.includes(kept) ? [{ value: kept, name: kept }] : [])];
+  return [{ value: "", name: t("settings.sandboxes.providerDefault") }, ...templates.map((t) => ({ value: t, name: t })), ...(kept && !templates.includes(kept) ? [{ value: kept, name: kept }] : [])];
 }
 
 /** "Default template"'s value: the provider's own spelling of the saved one, or `""` for its default. */
@@ -843,7 +848,7 @@ export const templateValue = (r: Resources, saved?: string): string => (saved ? 
 
 /** A ceiling typed in a text: blank (or 0) clears it; else whole, up to what the provider gives. "" when nothing is wrong. */
 export function ceilingProblem(v: string, label: string, most: number): string {
-  return "bad" in wholeIn(v, 0, most, 0) ? `${label} is 1 to ${most}, or blank for the default` : "";
+  return "bad" in wholeIn(v, 0, most, 0) ? t("settings.sandboxes.n1BlankDefault", { label, most: String(most) }) : "";
 }
 /** A ceiling typed in a text, as sent: 0 clears it. */
 const ceilingOf = (v: string, most: number): number => {
@@ -861,20 +866,20 @@ export function setupOf(entry: Row | undefined): SetupField[] {
     const kind = str(f.kind);
     return {
       name: str(f.name),
-      label: str(f.label) || "API key",
+      label: str(f.label) || t("settings.sandboxes.apiKey"),
       kind: kind === "text" || kind === "url" ? kind : "secret",
       required: f.required === true,
       where: str(f.where),
       placeholder: str(f.placeholder),
     };
   });
-  return out.length ? out : [{ name: "api_key", label: "API key", kind: "secret", required: true, where: "", placeholder: "" }];
+  return out.length ? out : [{ name: "api_key", label: t("settings.sandboxes.apiKey"), kind: "secret", required: true, where: "", placeholder: "" }];
 }
 
 /** What is wrong with a field's value, or "": an address is an https one. An empty field is never wrong here. */
 export function fieldProblem(f: SetupField, v: string): string {
-  const t = v.trim();
-  return f.kind === "url" && !!t && !/^https:\/\/[^\s/]+/i.test(t) ? `${f.label} starts with https://` : "";
+  const one = v.trim();
+  return f.kind === "url" && !!one && !/^https:\/\/[^\s/]+/i.test(one) ? t("settings.sandboxes.startsHttps", { label: f.label }) : "";
 }
 
 /** Whether every field it needs is filled and none is wrong. */
@@ -934,7 +939,7 @@ function SetupFieldInput(props: { f: SetupField; id: string; value: string; onIn
         </label>
         <Show when={!f().required}>
           <span class="bwf-o" id={`${props.id}-o`}>
-            Optional
+            {t("settings.places.optional")}
           </span>
         </Show>
       </span>
@@ -981,7 +986,7 @@ function SetupFieldInput(props: { f: SetupField; id: string; value: string; onIn
 function IntegratedProviderSheet(props: { have: Row | undefined; entry: Row; done: () => void; onSend?: () => void }): JSX.Element {
   const [values, setValues] = createSignal<Record<string, string>>({});
   const [heavy, setHeavy] = createSignal(props.have?.use_for_heavy_jobs === true);
-  const { why, busy, act } = useAct("Not saved", (r) => hubWords(r, "Not saved"));
+  const { why, busy, act } = useAct(() => t("settingsInline.settings.notSaved"), (r) => hubWords(r, t("settingsInline.settings.notSaved")));
   const id = uid("bt");
   const fields = createMemo(() => setupOf(props.entry));
   const name = () => str(props.entry.name) || str(props.entry.id);
@@ -1015,9 +1020,9 @@ function IntegratedProviderSheet(props: { have: Row | undefined; entry: Row; don
     >
       {/* What it sets up, and where its keys come from: the provider's own dashboard, one tap away, at the strip's end. */}
       <div class="bwz-head">
-        <h2 class="bwz-t">Set up {name()}</h2>
+        <h2 class="bwz-t">{t("settingsInline.sandboxes.setUp", { name: name() })}</h2>
         <OutLink class="u-btn bwz-dash" href={str(props.entry.setup_url)}>
-          Open {name()} dashboard
+          {t("settings.sandboxes.openDashboard", { name: name() })}
         </OutLink>
       </div>
       <div class="stfb bwz-fields">
@@ -1028,24 +1033,24 @@ function IntegratedProviderSheet(props: { have: Row | undefined; entry: Row; don
               id={`${id}-${i()}`}
               value={values()[f.name] ?? ""}
               onInput={(v) => setValues({ ...values(), [f.name]: v })}
-              placeholder={props.have && f.kind === "secret" ? "Saved. Paste to replace" : f.placeholder}
+              placeholder={props.have && f.kind === "secret" ? t("settingsInline.sandboxes.savedPasteReplace") : f.placeholder}
               required={!props.have && f.required}
             />
           )}
         </For>
       </div>
-      <KitToggle class="bwz-heavy" label="Use for heavy jobs" hint="Builds, test suites, installs and containers run here instead of on your machines." checked={heavy()} onChange={(v) => setHeavy(v)} />
+      <KitToggle class="bwz-heavy" label={t("settings.sandboxes.useHeavyJobs")} hint={t("settings.sandboxes.buildsTestSuitesInstallsContainers")} checked={heavy()} onChange={(v) => setHeavy(v)} />
       <Show when={why()}>
         <Said class="q why" role="alert" text={why()} />
       </Show>
       <div class="set stfa bwz-foot">
         <span class="bwv">
           <Ic i={live() ? "i-shield" : "i-tip"} class="u-ic" />
-          {live() ? "Live check" : "Format check"}
+          {live() ? t("settings.sandboxes.liveCheck") : t("settings.sandboxes.formatCheck")}
         </span>
         <span class="sp" />
         <button type="submit" class="u-btn pri" disabled={busy() || !can()}>
-          {busy() ? (live() ? "Checking" : "Saving") : props.have ? "Save" : `Connect ${name()}`}
+          {busy() ? (live() ? t("settingsInline.updates.checking") : t("settingsInline.sandboxes.saving")) : props.have ? t("settingsInline.settings.save") : t("settingsInline.sandboxes.connect", { name: name() })}
         </button>
       </div>
     </form>
@@ -1074,9 +1079,9 @@ function CredentialsRow(props: { setup: SetupField[]; save: (key: string) => Pro
     try {
       const w = await props.save(packCredential(props.setup, values()));
       if (w === true) setOpen(false);
-      else setWrong(typeof w === "string" && w ? w : "Not saved. Try again.");
+      else setWrong(typeof w === "string" && w ? w : t("settingsInline.settings.notSavedTryAgain"));
     } catch {
-      setWrong("Couldn't reach your hub. Try again.");
+      setWrong(t("settingsInline.settings.couldntReachHubTryAgain"));
     } finally {
       setBusy(false);
     }
@@ -1085,21 +1090,21 @@ function CredentialsRow(props: { setup: SetupField[]; save: (key: string) => Pro
     <li>
       <button type="button" class="us-row" aria-haspopup="dialog" onClick={start}>
         <span class="us-row-t">
-          <span class="us-row-n">Credentials</span>
+          <span class="us-row-n">{t("settings.sandboxes.credentials")}</span>
         </span>
         <span class="us-row-e">
-          <span class="us-row-v">Saved</span>
+          <span class="us-row-v">{t("settingsInline.form.saved")}</span>
           <Ic i="i-chev" class="ic s" />
         </span>
       </button>
       <KitSheet
         open={open()}
-        title="Credentials"
+        title={t("settings.sandboxes.credentials")}
         class="bwcs"
         onClose={() => setOpen(false)}
         foot={
           <button type="button" class="u-btn pri" disabled={!ready()} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void submit()}>
-            Save
+            {t("settingsInline.settings.save")}
           </button>
         }
       >
@@ -1177,8 +1182,8 @@ export function providerUses(p: Row, defaultTarget: unknown, projects: Row[], ro
     const of = str((r.scope as Row | undefined)?.project);
     const project = of ? byId.get(of) : undefined;
     if (project?.state === "archived") continue;
-    const name = `${roleCap(str(r.name))} role`;
-    const where = !of ? "" : str(project?.name) ? ` in ${str(project?.name)}` : " in a project";
+    const name = t("settings.sandboxes.role", { roleCap: roleCap(str(r.name)) });
+    const where = !of ? "" : str(project?.name) ? t("settings.sandboxes.in", { name: str(project?.name) }) : t("settings.sandboxes.project3");
     roleUses.push({ name: `${name}${where}`, alone: how === "alone" });
   }
   const live = projects.filter((x) => x.state !== "archived");
@@ -1192,9 +1197,9 @@ export function providerUses(p: Row, defaultTarget: unknown, projects: Row[], ro
 
 /** Who uses a provider, as one list: "New runs" first, then its projects, their discussions, then its roles. */
 export const usersList = (u: ProviderUses): string[] => [
-  ...(u.newRuns ? ["New runs"] : []),
+  ...(u.newRuns ? [t("settings.sandboxes.newRuns")] : []),
   ...u.projects.map((x) => x.name),
-  ...u.discussions.map((x) => `${x.name} discussions`),
+  ...u.discussions.map((x) => t("settings.sandboxes.discussions", { name: x.name })),
   ...u.roles.map((r) => r.name),
 ];
 
@@ -1215,7 +1220,7 @@ const isAuto = (t: unknown): boolean => str(t).trim() === "sandbox:auto";
  */
 export function providerDisplayUsers(p: Row, defaultTarget: unknown, projects: Row[], roles: Row[] = []): string[] {
   const named = usersList(providerUses(p, defaultTarget, projects, roles));
-  const heavy = p.use_for_heavy_jobs === true ? ["Heavy jobs"] : [];
+  const heavy = p.use_for_heavy_jobs === true ? [t("settings.sandboxes.heavyJobs")] : [];
   const byId = new Map(projects.map((x) => [str(x.id), x]));
   const live = projects.filter((x) => x.state !== "archived");
   const autoProjects = live.filter((x) => isAuto(x.target)).map((x) => str(x.name));
@@ -1226,20 +1231,20 @@ export function providerDisplayUsers(p: Row, defaultTarget: unknown, projects: R
     const of = str((r.scope as Row | undefined)?.project);
     const project = of ? byId.get(of) : undefined;
     if (project?.state === "archived") continue;
-    const where = !of ? "" : str(project?.name) ? ` in ${str(project?.name)}` : " in a project";
-    autoRoles.push(`${roleCap(str(r.name))} role${where}`);
+    const where = !of ? "" : str(project?.name) ? t("settings.sandboxes.in", { name: str(project?.name) }) : t("settings.sandboxes.project3");
+    autoRoles.push(t("settings.sandboxes.role2", { roleCap: roleCap(str(r.name)), where }));
   }
-  const some = (list: string[], one: (x: string) => string, many: string): string[] =>
-    list.length === 1 ? [one(list[0] ?? "")] : list.length > 1 ? [`${list.length} ${many}`] : [];
+  const some = (list: string[], one: (x: string) => string, many: (n: number) => string): string[] =>
+    list.length === 1 ? [one(list[0] ?? "")] : list.length > 1 ? [many(list.length)] : [];
   // `sandbox:auto` tries only providers that run threads (crates/proto/src/targets.rs `SandboxAuto`): one that runs
   // only jobs is never started on by it.
   const autoParts = !sandboxRunsThreads(p) ? [] : [
-    ...(isAuto(defaultTarget) ? ["New runs"] : []),
-    ...some(autoProjects, (x) => x, "projects"),
-    ...some(autoDiscussions, (x) => `${x} discussions`, "discussions"),
-    ...some(autoRoles, (x) => x, "roles"),
+    ...(isAuto(defaultTarget) ? [t("settings.sandboxes.newRuns")] : []),
+    ...some(autoProjects, (x) => x, (n) => t("settings.sandboxes.nProjects", { n })),
+    ...some(autoDiscussions, (x) => t("settings.sandboxes.discussions2", { x }), (n) => t("settings.sandboxes.nDiscussions", { n })),
+    ...some(autoRoles, (x) => x, (n) => t("settings.sandboxes.nRoles", { n })),
   ];
-  return [...named, ...heavy, ...(autoParts.length ? [`${autoParts.join(", ")} (auto)`] : [])];
+  return [...named, ...heavy, ...(autoParts.length ? [t("settings.sandboxes.auto", { autoParts: autoParts.join(nameComma()) })] : [])];
 }
 
 /**
@@ -1250,8 +1255,8 @@ export function providerDisplayUsers(p: Row, defaultTarget: unknown, projects: R
 export function goneNote(uses: TargetUse[]): string {
   const alone = uses.some((u) => u.alone);
   const listed = uses.some((u) => !u.alone);
-  if (alone && listed) return "Lists try the rest; others fail until you choose another place";
-  return alone ? "Fail until you choose another place" : listed ? "Try the rest of their list" : "";
+  if (alone && listed) return t("settings.sandboxes.listsTryRestOthersFail");
+  return alone ? t("settings.sandboxes.failUntilChooseAnotherPlace") : listed ? t("settings.sandboxes.tryRestTheirList") : "";
 }
 
 /**
@@ -1266,9 +1271,9 @@ export const activeCount = (count: number, running?: unknown): number => Math.ma
  * active there stops; else, with nothing running, those that use it are listed below, and none stop.
  */
 export function removeLead(u: ProviderUses, active: number): string {
-  if (u.newRuns) return u.newRuns === "alone" ? RUNS_FAIL : "New runs try the rest of the list.";
-  if (active > 0) return "These stop.";
-  return usersList(u).length ? "Nothing runs there now, but these use it." : "Nothing runs there now.";
+  if (u.newRuns) return u.newRuns === "alone" ? RUNS_FAIL() : t("settings.sandboxes.newRunsTryRestList");
+  if (active > 0) return t("settings.sandboxes.theseStop");
+  return usersList(u).length ? t("settings.sandboxes.nothingRunsThereNowBut") : t("settings.places.nothingRunsThereNow");
 }
 
 /** A provider skipped for now, as its row and page say it (spec 7.12): failing (a fault) or cooling down. */
@@ -1276,9 +1281,9 @@ export function providerTrouble(j: Row | undefined): { word: string; line: strin
   if (!j) return null;
   if (j.skipped_after_failures) {
     const n = Number(j.failures ?? 0);
-    return { word: "Failing", fault: true, line: `${n > 1 ? `${n} errors` : "Errors"} in a row. New jobs skip it for now.` };
+    return { word: t("settings.sandboxes.failing"), fault: true, line: t("settings.sandboxes.rowNewJobsSkipNow", { v: n > 1 ? t("settings.sandboxes.errors", { n }) : t("settings.sandboxes.errors2") }) };
   }
-  if (Number(j.cooling_s ?? 0) > 0) return { word: "Cooling down", line: "Ran out of capacity. New jobs skip it for a few seconds." };
+  if (Number(j.cooling_s ?? 0) > 0) return { word: t("settings.sandboxes.coolingDown"), line: t("settings.sandboxes.ranOutCapacityNewJobs") };
   return null;
 }
 
@@ -1325,7 +1330,7 @@ function MetaChip(props: { chip: MetaChipWords }): JSX.Element {
 export function accessChips(p: Row, name: { project: (id: string) => string; compartment: (id: string) => string }): MetaChipWords[] {
   const own = p.reach ? reachOf(p) : null;
   // A reach of its own that is everywhere narrows nothing: no chip, as with none.
-  return own && !isEverywhere(own) ? [{ k: "Access", parts: [usedByWords(own, name)] }] : [];
+  return own && !isEverywhere(own) ? [{ k: t("settingsInline.detailParts.access"), parts: [usedByWords(own, name)] }] : [];
 }
 
 /** A provider's line on the Providers page: its parts (or its one line), then its sizing as chips ([`sizeChips`]). */
@@ -1343,12 +1348,12 @@ function ProviderLine(props: { parts: string[]; text: string; chips: MetaChipWor
  * running" for neither. Never projects, users or "active".
  */
 export function providerStatusLine(threads: number, jobs: number): string {
-  const t = `${threads} ${threads === 1 ? "thread" : "threads"}`;
-  const j = `${jobs} ${jobs === 1 ? "job" : "jobs"}`;
-  if (threads > 0 && jobs > 0) return `${t} and ${j} running`;
-  if (threads > 0) return `${t} running`;
-  if (jobs > 0) return `${j} running`;
-  return "Nothing running";
+  const one = t(threads === 1 ? "settings.sandboxes.threads.one" : "settings.sandboxes.threads.many", { threads });
+  const j = t(jobs === 1 ? "settings.sandboxes.jobs.one" : "settings.sandboxes.jobs.many", { jobs });
+  if (threads > 0 && jobs > 0) return t("settings.sandboxes.running2", { t: one, j });
+  if (threads > 0) return t("settings.sandboxes.running3", { t: one });
+  if (jobs > 0) return t("settings.sandboxes.running4", { j });
+  return t("settings.sandboxes.nothingRunning");
 }
 
 /**
@@ -1356,8 +1361,11 @@ export function providerStatusLine(threads: number, jobs: number): string {
  * are those whose sandbox is awake or being made (`thread_vms`), as "Capacity" counts them.
  */
 export function statusParts(threads: number, jobs: number, queued: number): string[] {
-  const n = (count: number, one: string, many: string) => (count > 0 ? [`${count.toLocaleString("en-US")} ${count === 1 ? one : many}`] : []);
-  return [...n(threads, "thread", "threads"), ...n(jobs, "job", "jobs"), ...n(queued, "queued", "queued")];
+  return [
+    ...(threads > 0 ? [t(threads === 1 ? "settingsInline.places.threads3.one" : "settingsInline.places.threads3.many", { n: threads })] : []),
+    ...(jobs > 0 ? [t(jobs === 1 ? "settings.sandboxes.jobs.one" : "settings.sandboxes.jobs.many", { jobs })] : []),
+    ...(queued > 0 ? [t("settings.sandboxCaps.queued", { queued })] : []),
+  ];
 }
 
 /**
@@ -1392,15 +1400,15 @@ export const capNote = (now: JobsNow): string => {
   const total = unlimitedTotal ? Infinity : Number(now.providers_max ?? 0);
   const said = unlimitedTotal ? "unlimited" : String(total);
   const below = now.max_set && !isUnlimited(now.max) && total > 0 && Number(now.max) < total;
-  if (held > 0 && below) return `${held} waiting with provider room, below provider total (${said})`;
-  if (held > 0) return `${held} waiting with provider room`;
-  if (below) return `Below provider total (${said})`;
+  if (held > 0 && below) return t("settings.sandboxes.waitingProviderRoomBelowProvider", { held, said });
+  if (held > 0) return t("settings.sandboxes.waitingProviderRoom", { held });
+  if (below) return t("settings.sandboxes.belowProviderTotal", { said });
   return "";
 };
 
 /** The note beside "Jobs": running of the most at once, and those waiting. */
 export const jobsNote = (now: { running: number; max: JobCap; queued: number }) =>
-  isUnlimited(now.max) ? `${now.running} jobs running, unlimited, ${now.queued} queued` : `${now.running} of ${now.max} jobs running, ${now.queued} queued`;
+  isUnlimited(now.max) ? t("settings.sandboxes.jobsRunningUnlimitedQueued", { running: now.running, queued: now.queued }) : t("settings.sandboxes.jobsRunningQueued", { running: now.running, max: now.max, queued: now.queued });
 
 /** A budget's use (spec 7.12): "{used} of {budget} minutes", and a word from half on. Empty without a budget. */
 export function budgetWords(used: unknown, budget: unknown): { line: string; word: string; fault: boolean } {
@@ -1408,8 +1416,8 @@ export function budgetWords(used: unknown, budget: unknown): { line: string; wor
   if (!b) return { line: "", word: "", fault: false };
   const u = Math.floor(Number(used ?? 0));
   const share = u / b;
-  const word = share >= 1 ? "Used up" : share >= 0.8 ? "Nearly used up" : share >= 0.5 ? "Over half used" : "";
-  return { line: `${u} of ${b} minutes`, word, fault: share >= 1 };
+  const word = share >= 1 ? t("settings.sandboxes.usedUp") : share >= 0.8 ? t("settings.sandboxes.nearlyUsedUp") : share >= 0.5 ? t("settings.sandboxes.overHalfUsed") : "";
+  return { line: t("settings.sandboxes.minutes", { u: String(u), b: String(b) }), word, fault: share >= 1 };
 }
 
 /**
@@ -1429,13 +1437,13 @@ export function providerResumes(p: Row | null | undefined): boolean {
  * What stopping a sandbox costs (spec 7.12): a job's ends; a thread's on a provider that resumes sleeps until its
  * thread needs it (and is stopped unasked); one on a provider that does not is gone for good.
  */
-export const stopLead = (s: Row, resumes: boolean): string => (str(s.kind) === "job" ? "The job in it ends." : resumes ? "It sleeps until its thread needs it." : "It can't be woken again.");
+export const stopLead = (s: Row, resumes: boolean): string => (str(s.kind) === "job" ? t("settings.sandboxes.jobEnds") : resumes ? t("settings.sandboxes.sleepsUntilThreadNeeds") : t("settings.sandboxes.cantWokenAgain"));
 
 /** Whether Stop asks first: only a thread's sandbox on a provider that resumes it goes to sleep unasked. */
 export const stopAsks = (s: Row, resumes: boolean): boolean => !(str(s.kind) === "thread" && resumes);
 
 /** What destroying a sandbox costs (spec 7.12). */
-export const destroyLead = (s: Row): string => (str(s.kind) === "job" ? "The job in it ends. Unsynced work is lost." : "Unsynced work is lost.");
+export const destroyLead = (s: Row): string => (str(s.kind) === "job" ? t("settings.sandboxes.jobEndsUnsyncedWorkLost") : t("settings.sandboxes.unsyncedWorkLost"));
 
 // ---------------------------------------------------------------------------------------------- the area's names
 
@@ -1507,7 +1515,7 @@ const displayUsersOf = (m: ReturnType<typeof useModel>, p: Row) => providerDispl
 /** Sends the providers' order, shown at once on every page of the area (`sandbox_provider.reorder`). */
 const putOrder = (ids: string[]): Promise<Wrote> =>
   holdOrder(ids, () => {
-    return wrote("sandbox_provider.reorder", { providers: ids }, "Not moved");
+    return wrote("sandbox_provider.reorder", { providers: ids }, t("settingsInline.sandboxes.notMoved"));
   });
 
 /** Whether the hub holds sandboxes to limits on them all, on threads' and on jobs' (else jobs' alone, as before). */
@@ -1527,7 +1535,7 @@ function useWaiting(now: () => JobsNow | null) {
 }
 
 /** What the area's own page holds, as Places leads to it: jobs' limits alone on a hub with no others. */
-const areaWords = () => (capacity() ? "Providers and capacity" : "Providers and jobs");
+const areaWords = () => (capacity() ? t("settings.sandboxes.providersCapacity") : t("settings.sandboxes.providersJobs"));
 
 /** The queue, every project's: what waits here waits whatever its project. */
 const openQueue = () => {
@@ -1542,19 +1550,19 @@ export const isManagedPath = (path: string[]): boolean => path[0] === "managed" 
 export function sandboxesTitle(path: string[]): string {
   providerRows();
   const [a, b, c, ...rest] = path;
-  if (!a) return "Cloud sandboxes";
+  if (!a) return t("settings.sandboxes.cloudSandboxes");
   // An integration's Agent-Managed servers (`managed/<integration>`).
-  if (a === "managed") return isManagedPath(path) ? managedTitle(b!) : "Not found";
+  if (a === "managed") return isManagedPath(path) ? managedTitle(b!) : notFound();
   if (a === "add") {
-    if (!b) return "Add cloud sandboxes";
-    if (b === "attach") return rest.length ? "Not found" : "Attach a plugin";
-    return c ? "Not found" : sandboxStepTitle(b);
+    if (!b) return t("settings.sandboxes.addCloudSandboxes");
+    if (b === "attach") return rest.length ? notFound() : t("settings.sandboxes.attachPlugin");
+    return c ? notFound() : sandboxStepTitle(b);
   }
-  if (c) return "Not found";
+  if (c) return notFound();
   const book = providerBook();
-  const name = book.names.get(a) ?? (book.loaded ? "Not found" : "Provider");
-  if (!b || name === "Not found") return name;
-  return sandboxBook().get(`${a}/${b}`) || "Sandbox";
+  const name = book.names.get(a) ?? (book.loaded ? notFound() : t("settingsInline.places.provider"));
+  if (!b || name === notFound()) return name;
+  return sandboxBook().get(`${a}/${b}`) || t("settings.sandboxes.sandbox2");
 }
 
 /** A list or a table: the list of providers and a provider's page (its Active table) take the wide measure (ruling 25). */
@@ -1595,9 +1603,9 @@ export function SandboxesSection(props: { go: GoTo }): JSX.Element {
   const waiting = useWaiting(now);
   const order = useRowOrder(() => list().map((p) => str(p.id)), putOrder, rankWords);
   return (
-    <LSection name="Cloud sandboxes" class="sbxs" action={capacity() && waiting.all() > 0 ? { label: "View queue", onPress: openQueue } : undefined}>
+    <LSection find="Cloud sandboxes" name={t("settings.sandboxes.cloudSandboxes")} class="sbxs" action={capacity() && waiting.all() > 0 ? { label: t("settings.sandboxes.viewQueue"), onPress: openQueue } : undefined}>
       <Show when={list().length || hasManaged()}>
-        <LRows label="Cloud sandboxes" class={order.list()}>
+        <LRows label={t("settings.sandboxes.cloudSandboxes")} class={order.list()}>
           <For each={list()} keyed={(p) => str(p.id)}>
             {(p, i) => {
               const id = str(untrack(p).id);
@@ -1623,8 +1631,8 @@ export function SandboxesSection(props: { go: GoTo }): JSX.Element {
         </LRows>
       </Show>
       {/* A way into a page, no provider: a list of its own, on the section's edge. */}
-      <LRows label="All cloud sandboxes">
-        <LRow name={areaWords()} line={list().length ? undefined : "None yet"} onOpen={() => toSandboxes(props.go)} />
+      <LRows label={t("settings.sandboxes.allCloudSandboxes")}>
+        <LRow name={areaWords()} line={list().length ? undefined : t("settings.places.noneYet")} onOpen={() => toSandboxes(props.go)} />
       </LRows>
     </LSection>
   );
@@ -1639,7 +1647,7 @@ export function SandboxesArea(props: AreaProps): JSX.Element {
   const draw = (key: string): JSX.Element => {
     const [a, b, c] = key ? key.split("\u0001") : [];
     if (!a) return <SandboxesPage go={props.go} />;
-    if (a === "managed") return b && !c ? <ManagedPage integration={b} go={props.go} /> : <LEmpty text="This page is no longer here." />;
+    if (a === "managed") return b && !c ? <ManagedPage integration={b} go={props.go} /> : <LEmpty text={t("settings.sandboxes.pageNoLongerHere")} />;
     if (a === "add") {
       if (!b) return <AddPage go={props.go} />;
       // "Attach a plugin" and what it opens under it (a plugin the hub found, another folder): the app's one form,
@@ -1649,7 +1657,7 @@ export function SandboxesArea(props: AreaProps): JSX.Element {
       return <IntegratedPage go={props.go} slug={b} />;
     }
     return (
-      <Show when={list().find((p) => str(p.id) === a)} fallback={<LEmpty text="This provider is no longer here." />}>
+      <Show when={list().find((p) => str(p.id) === a)} fallback={<LEmpty text={t("settings.sandboxes.providerNoLongerHere")} />}>
         {(p) => (b ? <SandboxPage provider={p()} id={b} go={props.go} /> : <ProviderPage provider={p()} go={props.go} />)}
       </Show>
     );
@@ -1683,15 +1691,15 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
     return { sandboxes: capOf(set.sandboxes_at_once), jobs: capOf(set.at_once), threads: capOf(set.threads_at_once) };
   };
   const setCaps = async (to: Caps): Promise<Wrote> => {
-    const w = await wrote("sandbox_provider.reorder", capArgs(to, { sandboxes: "sandboxes_at_once", jobs: "jobs_at_once", threads: "threads_at_once" }), "Not saved");
+    const w = await wrote("sandbox_provider.reorder", capArgs(to, { sandboxes: "sandboxes_at_once", jobs: "jobs_at_once", threads: "threads_at_once" }), t("settingsInline.settings.notSaved"));
     if (w === true) await live.load();
     return w;
   };
   return (
-    <LPage label="Cloud sandboxes">
-        <LSection name="Providers" action={{ label: "Add cloud sandboxes", onPress: () => toSandboxes(props.go, "add") }}>
-          <Show when={list().length || hasManaged()} fallback={<LEmpty text="None yet" />}>
-            <LRows label="Providers" class={order.list()}>
+    <LPage label={t("settings.sandboxes.cloudSandboxes")}>
+        <LSection find="Providers" name={t("settings.sandboxes.providers")} action={{ label: t("settings.sandboxes.addCloudSandboxes"), add: true, onPress: () => toSandboxes(props.go, "add") }}>
+          <Show when={list().length || hasManaged()} fallback={<LEmpty text={t("settings.places.noneYet")} />}>
+            <LRows label={t("settings.sandboxes.providers")} class={order.list()}>
               <For each={list()} keyed={(p) => str(p.id)}>
                 {(p, i) => {
                   const id = str(untrack(p).id);
@@ -1723,7 +1731,7 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
               own={own()}
               jobsDefault={j().hub_max}
               live={{ sandboxes: runningOf(j().live_sandboxes), jobs: runningOf(j().running), threads: runningOf(j().thread_vms) }}
-              scope={list().length > 1 ? "All providers" : undefined}
+              scope={list().length > 1 ? t("settings.sandboxes.allProviders") : undefined}
               note={<Parts parts={capacityParts(runningOf(j().live_sandboxes), own().sandboxes ?? UNLIMITED, waiting.all())} />}
               onQueue={waiting.all() > 0 ? openQueue : undefined}
               write={setCaps}
@@ -1733,16 +1741,16 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
         {/* With none, no "Jobs" (spec 7.12). On a hub that limits sandboxes, "Capacity" above holds jobs' limit too. */}
         <Show when={list().length && !capacity() ? now() : null}>
           {(j) => (
-            <LSection name="Jobs" note={jobsNote(j())} class="sbxj">
-              <LRows label="Jobs">
+            <LSection find="Jobs" name={t("settings.sandboxes.jobs2")} note={jobsNote(j())} class="sbxj">
+              <LRows label={t("settings.sandboxes.jobs2")}>
                 {/* Off again is the default again (0), never a number of its own; the floor when the default is unlimited too. */}
                 <LSwitch
-                  name="Unlimited"
-                  line={!j().max_set && isUnlimited(j().max) ? "Unlimited provider" : list().length > 1 ? "All providers" : undefined}
+                  find="Unlimited" name={t("settings.sandboxes.unlimited")}
+                  line={!j().max_set && isUnlimited(j().max) ? t("settings.sandboxes.unlimitedProvider") : list().length > 1 ? t("settings.sandboxes.allProviders") : undefined}
                   checked={isUnlimited(j().max)}
-                  refused="Not saved"
+                  refused={t("settingsInline.settings.notSaved")}
                   onChange={async (on) => {
-                    const w = await wrote("sandbox_provider.reorder", { jobs_at_once: on ? jobsAtOnceOn(j().hub_max) : jobsAtOnceOff(j().hub_max) }, "Not saved");
+                    const w = await wrote("sandbox_provider.reorder", { jobs_at_once: on ? jobsAtOnceOn(j().hub_max) : jobsAtOnceOff(j().hub_max) }, t("settingsInline.settings.notSaved"));
                     // The switch reads the polled count: read it again before it lets go, so it never shows the old one.
                     if (w === true) await live.load();
                     return w;
@@ -1750,18 +1758,18 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
                 />
                 <Show when={!isUnlimited(j().max)}>
                   <HeldCount
-                    name="Max at once"
+                    name={t("settings.sandboxes.maxOnce")}
                     saved={Number(j().max)}
                     min={1}
                     max={JOBS_MOST}
-                    refused="Not saved"
+                    refused={t("settingsInline.settings.notSaved")}
                     // Its scope is said once, by Unlimited above ("All providers"). An unlimited default is said once,
                     // by the cap note ("Below provider total (unlimited)"). Tokens, never prose; no mid-dot (the copy floor);
                     // a part after the first starts lower case ("Default 16, below provider total (11)").
-                    line={[j().max_set && j().max !== j().hub_max && !isUnlimited(j().hub_max) ? `Default ${j().hub_max}` : "", capNote(j())].filter(Boolean).map((s, i) => (i ? s.charAt(0).toLowerCase() + s.slice(1) : s)).join(", ") || undefined}
+                    line={[j().max_set && j().max !== j().hub_max && !isUnlimited(j().hub_max) ? t("settings.sandboxes.default2", { hubMax: j().hub_max }) : "", capNote(j())].filter(Boolean).map((s, i) => (i ? s.charAt(0).toLowerCase() + s.slice(1) : s)).join(nameComma()) || undefined}
                     // The default again is no number of its own: sent as 0, as main's blank box did.
                     write={async (n) => {
-                      const w = await wrote("sandbox_provider.reorder", { jobs_at_once: n === j().hub_max ? 0 : n }, "Not saved");
+                      const w = await wrote("sandbox_provider.reorder", { jobs_at_once: n === j().hub_max ? 0 : n }, t("settingsInline.settings.notSaved"));
                       if (w === true) await live.load();
                       return w;
                     }}
@@ -1808,10 +1816,10 @@ function AddPage(props: { go: GoTo }): JSX.Element {
   const m = useModel();
   const integrated = useIntegrated();
   return (
-    <LPage label="Add cloud sandboxes">
-      <LSection name="Providers">
-        <Show when={integrated().length} fallback={<LEmpty text={integratedBook().loaded ? "None" : "Loading providers"} />}>
-          <LRows label="Providers">
+    <LPage label={t("settings.sandboxes.addCloudSandboxes")}>
+      <LSection find="Providers" name={t("settings.sandboxes.providers")}>
+        <Show when={integrated().length} fallback={<LEmpty text={integratedBook().loaded ? t("settingsInline.projectPage.none") : t("settings.sandboxes.loadingProviders")} />}>
+          <LRows label={t("settings.sandboxes.providers")}>
             <For each={integrated()} keyed={(e) => str(e.id)}>
               {(e) => {
                 const id = () => str(e().id);
@@ -1827,7 +1835,7 @@ function AddPage(props: { go: GoTo }): JSX.Element {
                   <LRow
                     name={str(e().name) || id()}
                     line={chips().length ? <ProviderLine parts={[]} text="" chips={chips()} /> : undefined}
-                    value={have() ? "Connected" : undefined}
+                    value={have() ? t("settingsInline.devices.connected") : undefined}
                     onOpen={() => {
                       const kept = have();
                       if (kept) toSandboxes(props.go, str(kept.id));
@@ -1840,26 +1848,26 @@ function AddPage(props: { go: GoTo }): JSX.Element {
           </LRows>
         </Show>
       </LSection>
-      <LSection name="Plugins">
-        <LRows label="Plugins">
+      <LSection find="Plugins" name={t("settings.sandboxes.plugins")}>
+        <LRows label={t("settings.sandboxes.plugins")}>
           <li class="sbwa">
-            <BuildWithAgent label="Create a plugin with an agent" sub="An agent builds and checks it with you" class="us-row asr" brief={() => newSandboxPlugin(spec)} close={leaveSettings} />
+            <BuildWithAgent label={t("settings.sandboxes.createPluginAgent")} sub={t("settings.sandboxes.agentBuildsChecks")} class="us-row asr" brief={() => newSandboxPlugin(spec)} close={leaveSettings} />
           </li>
-          <LRow name="Attach a plugin" line="One you built, checked before it is added" onOpen={() => toSandboxes(props.go, "add", "attach")} />
+          <LRow find="Attach a plugin" name={t("settings.sandboxes.attachPlugin")} line={t("settings.sandboxes.oneBuiltCheckedBeforeAdded")} onOpen={() => toSandboxes(props.go, "add", "attach")} />
           <LRow
-            name="Plugin spec"
+            find="Plugin spec" name={t("settings.sandboxes.pluginSpec")}
             end={
               <button type="button" class="u-btn" onClick={downloadSpec}>
                 <Ic i="i-dl" class="ic s" />
-                Download
+                {t("settings.updates.download")}
               </button>
             }
           />
         </LRows>
       </LSection>
-      <LSection name="Machines">
-        <LRows label="Machines">
-          <LRow name="Add a machine instead" onOpen={() => props.go("places", ["add"])} />
+      <LSection find="Machines" name={t("settingsInline.updates.machines3")}>
+        <LRows label={t("settingsInline.updates.machines3")}>
+          <LRow find="Add a machine instead" name={t("settings.sandboxes.addMachineInstead")} onOpen={() => props.go("places", ["add"])} />
         </LRows>
       </LSection>
     </LPage>
@@ -1929,7 +1937,7 @@ function IntegratedPage(props: { go: GoTo; slug: string }): JSX.Element {
     const e = entry();
     return e ? addedOf(m.workspace(), str(e.id)) : undefined;
   };
-  const added = useNewProvider({ go: props.go, said: (name) => `${name || "The provider"} connected` });
+  const added = useNewProvider({ go: props.go, said: (name) => t("settingsInline.sandboxes.connected", { name: name || t("settings.sandboxes.provider") }) });
   // Whether it was kept already when the form was sent: then the save ends on its page, and nothing was connected.
   let had: Row | undefined;
   const done = () => {
@@ -1939,7 +1947,7 @@ function IntegratedPage(props: { go: GoTo; slug: string }): JSX.Element {
   };
   return (
     <LPage label={sandboxStepTitle(props.slug)}>
-      <Show when={entry()} fallback={<LEmpty text={integratedBook().loaded ? "Not found" : "Loading"} />}>
+      <Show when={entry()} fallback={<LEmpty text={integratedBook().loaded ? notFound() : t("settings.updates.loading")} />}>
         {(e) => <IntegratedProviderSheet have={have()} entry={e()} done={done} onSend={() => ((had = have()), added.mark())} />}
       </Show>
     </LPage>
@@ -1960,7 +1968,7 @@ export function attachPick(path: string[]): { plugin: string } | { folder: true 
  * cloud sandboxes".
  */
 function AttachPage(props: { go: GoTo; pick: { plugin: string } | { folder: true } | null }): JSX.Element {
-  const added = useNewProvider({ go: props.go, said: (name) => `${name || "The plugin"} attached` });
+  const added = useNewProvider({ go: props.go, said: (name) => t("settings.sandboxes.attached", { name: name || t("settings.sandboxes.plugin") }) });
   let marker: HTMLSpanElement | undefined;
   let cancelled = false;
   onSettled(() => {
@@ -1968,7 +1976,7 @@ function AttachPage(props: { go: GoTo; pick: { plugin: string } | { folder: true
     if (!scope) return;
     // Sending is the form's own: its submit, seen first here, is when the snapshot is taken.
     const sent = () => added.mark();
-    const pressed = (e: Event) => void ((e.target as Element | null)?.closest("button")?.textContent?.trim() === "Cancel" && (cancelled = true));
+    const pressed = (e: Event) => void ((e.target as Element | null)?.closest("button")?.textContent?.trim() === t("settingsInline.form.cancel") && (cancelled = true));
     scope.addEventListener("submit", sent, true);
     scope.addEventListener("click", pressed, true);
     let watch: MutationObserver | undefined;
@@ -2004,7 +2012,7 @@ function AttachPage(props: { go: GoTo; pick: { plugin: string } | { folder: true
     added.wait();
   };
   return (
-    <LPage label="Attach a plugin">
+    <LPage label={t("settings.sandboxes.attachPlugin")}>
       <AttachPlugin kind="sandbox" done={done} />
       {/* Last, so it parts nothing: the form's column, where its choices are picked and its send is seen. */}
       <span hidden ref={(el) => (marker = el)} />
@@ -2013,8 +2021,8 @@ function AttachPage(props: { go: GoTo; pick: { plugin: string } | { folder: true
 }
 
 /** A budget typed in a text: blank (or 0) is none; else whole minutes up to the most. "" when nothing is wrong. */
-export function budgetProblem(v: string, label: "Daily" | "Monthly"): string {
-  return "bad" in wholeIn(v, 0, MINUTES_MOST, 0) ? `${label} minutes is 0 to ${MINUTES_MOST}, or blank for no budget` : "";
+export function budgetProblem(v: string, label: string): string {
+  return "bad" in wholeIn(v, 0, MINUTES_MOST, 0) ? t("settings.sandboxes.minutes0BlankNoBudget", { label, minutesMost: String(MINUTES_MOST) }) : "";
 }
 
 /** A provider's page: "Provider", "Active", "Warm bases", "Jobs", "Budget", and "Remove {name}" last. */
@@ -2042,14 +2050,14 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
   const setup = () => (str(p().kind) === "integrated" ? setupOf(integrated().find((e) => str(e.id) === str(p().plugin))) : []);
   // Behind a provider that takes heavy jobs: only then may it take their overflow, said and set here.
   const behind = () => behindHeavy(list(), at());
-  const removing = useAct("Not removed", (r) => hubWords(r, "Not removed"));
+  const removing = useAct(() => t("settingsInline.places.notRemoved"), (r) => hubWords(r, t("settingsInline.places.notRemoved")));
   const [asking, setAsking] = createSignal(false);
   let alive = true;
   onCleanup(() => void (alive = false));
-  const update = (args: Row, fallback = "Not changed") => wrote("sandbox_provider.update", { provider: id(), ...args }, fallback);
+  const update = (args: Row, fallback = t("settingsInline.form.notChanged")) => wrote("sandbox_provider.update", { provider: id(), ...args }, fallback);
   // Its jobs at once, then its jobs line read again, so the note under "Jobs" says what was just saved.
   const setJobs = async (to: JobCap): Promise<Wrote> => {
-    const w = await update({ max_jobs: to }, "Not saved");
+    const w = await update({ max_jobs: to }, t("settingsInline.settings.notSaved"));
     if (w === true) await live.load();
     return w;
   };
@@ -2066,7 +2074,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
   const waiting = useWaiting(() => (standIn() ? standInNow(list().map((x) => str(x.id))) : live.now()));
   const own = (): Caps => ({ sandboxes: capOf(limits().max_sandboxes), jobs: capOf(limits().max_jobs), threads: capOf(limits().max_threads) });
   const setCaps = async (to: Caps): Promise<Wrote> => {
-    const w = await update(capArgs(to, { sandboxes: "max_sandboxes", jobs: "max_jobs", threads: "max_threads" }), "Not saved");
+    const w = await update(capArgs(to, { sandboxes: "max_sandboxes", jobs: "max_jobs", threads: "max_threads" }), t("settingsInline.settings.notSaved"));
     if (w === true) await live.load();
     return w;
   };
@@ -2095,11 +2103,11 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
     const { projects, discussions, roles } = uses();
     return {
       groups: [
-        { name: "Threads", n: running.threads },
-        { name: "Jobs", n: running.jobs },
-        { name: "Projects", items: projects.map((x) => x.name), n: projects.length, note: goneNote(projects) },
-        { name: "Discussions", items: discussions.map((x) => x.name), n: discussions.length, note: goneNote(discussions) },
-        { name: "Roles", items: roles.map((r) => r.name), n: roles.length, note: goneNote(roles) },
+        { name: t("settingsInline.places.threads"), n: running.threads },
+        { name: t("settings.sandboxes.jobs2"), n: running.jobs },
+        { name: t("settingsInline.settings.projects"), items: projects.map((x) => x.name), n: projects.length, note: goneNote(projects) },
+        { name: t("settings.sandboxes.discussions3"), items: discussions.map((x) => x.name), n: discussions.length, note: goneNote(discussions) },
+        { name: t("settings.sandboxes.roles"), items: roles.map((r) => r.name), n: roles.length, note: goneNote(roles) },
       ],
     };
   };
@@ -2107,7 +2115,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
     const name = str(p().name);
     if (!(await removing.act("sandbox_provider.remove", { provider: id() }))) return;
     setAsking(false);
-    toast(`${name} removed`);
+    toast(t("settings.sandboxes.removed", { name }));
     if (alive) toSandboxes(props.go);
   };
   const minutes = (v: string) => {
@@ -2116,32 +2124,35 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
   };
   const today = () => budgetWords(jobs()?.minutes_today, limits().daily_minutes);
   const month = () => budgetWords(jobs()?.minutes_month, limits().monthly_minutes);
-  const said = (label: string, b: { line: string; word: string }) => (b.line ? `${label}: ${b.line}${b.word ? `. ${b.word}` : ""}` : undefined);
+  const said = (label: string, b: { line: string; word: string }) => {
+    const line = `${label}${colon()}${b.line}`;
+    return !b.line ? undefined : b.word ? sentences(line, b.word) : line;
+  };
   return (
     <LPage label={str(p().name)}>
-        <LSection name="Provider">
-          <LRows label="Provider">
-            <LText name="Name" value={str(p().name)} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => update({ name: v })} />
-            <Show when={trouble()}>{(t) => <LRow name="State" line={t().line} value={t().word} fault={t().fault} />}</Show>
-            <Show when={setup().length > 1} fallback={<LText name="API key" kind="key" value="saved" onSave={(v) => update({ key: v })} />}>
-              <CredentialsRow setup={setup()} save={(key) => update({ key }, "Not saved")} />
+        <LSection find="Provider" name={t("settingsInline.places.provider")}>
+          <LRows label={t("settingsInline.places.provider")}>
+            <LText find="Name" name={t("settingsInline.devices.name")} value={str(p().name)} check={(v) => (v ? "" : t("settingsInline.projectPage.enterName"))} onSave={(v) => update({ name: v })} />
+            <Show when={trouble()}>{(one) => <LRow find="State" name={t("settings.updates.state")} line={one().line} value={one().word} fault={one().fault} />}</Show>
+            <Show when={setup().length > 1} fallback={<LText find="API key" name={t("settings.sandboxes.apiKey")} kind="key" value="saved" onSave={(v) => update({ key: v })} />}>
+              <CredentialsRow setup={setup()} save={(key) => update({ key }, t("settingsInline.settings.notSaved"))} />
             </Show>
             <LSwitch
-              name="Use for heavy jobs"
-              line="Builds, test suites, installs and containers run here instead of on your machines."
+              find="Use for heavy jobs" name={t("settings.sandboxes.useHeavyJobs")}
+              line={t("settings.sandboxes.buildsTestSuitesInstallsContainers")}
               checked={p().use_for_heavy_jobs === true}
-              refused="Not changed"
+              refused={t("settingsInline.form.notChanged")}
               onChange={(v) => update({ use_for_heavy_jobs: v })}
             />
             <Show when={list().length > 1}>
-              <LChoice name="Priority" value={String(at())} refused="Not moved" options={list().map((_, i) => ({ value: String(i), name: rankWords(i) }))} onChange={(v) => rankTo(Number(v))} />
+              <LChoice find="Priority" name={t("settings.sandboxes.priority")} value={String(at())} refused={t("settingsInline.sandboxes.notMoved")} options={list().map((_, i) => ({ value: String(i), name: rankWords(i) }))} onChange={(v) => rankTo(Number(v))} />
             </Show>
             {/* What its Linux sandboxes start from, threads' and heavy jobs' alike, when none is asked for. One saved is
                 always shown, so it can be cleared, whatever the provider lists now. */}
             <Show when={(res().templates ?? []).length > 0 || !!str(p().default_image)}>
-              <LChoice name="Default template" value={templateValue(res(), str(p().default_image))} refused="Not saved" options={templateChoices(res(), str(p().default_image))} onChange={(v) => update({ default_image: v }, "Not saved")} />
+              <LChoice find="Default template" name={t("settings.sandboxes.defaultTemplate")} value={templateValue(res(), str(p().default_image))} refused={t("settingsInline.settings.notSaved")} options={templateChoices(res(), str(p().default_image))} onChange={(v) => update({ default_image: v }, t("settingsInline.settings.notSaved"))} />
             </Show>
-            <LRow name="Used by" value={displayUsers().length ? <Parts parts={displayUsers()} /> : activeNow() ? `${activeNow()} active` : "None"} />
+            <LRow find="Used by" name={t("settingsInline.detailParts.used")} value={displayUsers().length ? <Parts parts={displayUsers()} /> : activeNow() ? t("settings.sandboxes.active", { activeNow: activeNow() }) : t("settingsInline.projectPage.none")} />
           </LRows>
         </LSection>
         {/* Whose threads and tasks it runs (`reach.set` on `sandbox_provider`): every work while it sets none of its
@@ -2150,11 +2161,11 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
           target={{ kind: "sandbox_provider", provider: id() }}
           row={{ reach: (p().reach ?? null) as Row | null, rev: m.workspace()?.rev ?? 0 } as Row}
           name={str(p().name)}
-          inherit={{ inheriting: !p().reach, from: reachOf(undefined), same: "Everywhere" }}
+          inherit={{ inheriting: !p().reach, from: reachOf(undefined), same: t("settingsInline.sandboxes.everywhere") }}
           data={{ "data-provider-reach": id() }}
         />
         <Show when={listed()}>
-          <LSection name="Active" note={runningNow() || starting() ? <Parts parts={activeNote(runningNow(), listOther(), starting())} /> : undefined}>
+          <LSection find="Active" name={t("settings.sandboxes.active2")} note={runningNow() || starting() ? <Parts parts={activeNote(runningNow(), listOther(), starting())} /> : undefined}>
             <SandboxList
               provider={p()}
               list="live"
@@ -2167,7 +2178,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
             />
           </LSection>
           <Show when={F().warm_bases}>
-            <LSection name="Warm bases">
+            <LSection find="Warm bases" name={t("settings.sandboxes.warmBases2")}>
               <SandboxList provider={p()} list="warm" />
             </LSection>
           </Show>
@@ -2184,107 +2195,107 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
         </Show>
         {/* Main's fields (board #5651), each written from its row: refused, the row says what is saved again. */}
         <Show when={!capacity() || jobRows()}>
-        <LSection name="Jobs" note={jobs() ? jobsLine(jobs()!, behind() && p().use_for_heavy_jobs === true) : undefined}>
-          <LRows label="Jobs">
+        <LSection find="Jobs" name={t("settings.sandboxes.jobs2")} note={jobs() ? jobsLine(jobs()!, behind() && p().use_for_heavy_jobs === true) : undefined}>
+          <LRows label={t("settings.sandboxes.jobs2")}>
             {/* Read from the workspace row alone: a provider's default is never unlimited (8), so the polled count, a read
                 behind, never holds the switch on once it is turned off. On a hub that limits sandboxes, "Capacity" has it. */}
             <Show when={!capacity()}>
               <LSwitch
-                name="Unlimited"
-                line="No Pill limit. Jobs skip it when the provider reports out of capacity."
+                find="Unlimited" name={t("settings.sandboxes.unlimited")}
+                line={t("settings.sandboxes.noPillLimitJobsSkip")}
                 checked={isUnlimited(limits().max_jobs)}
-                refused="Not saved"
+                refused={t("settingsInline.settings.notSaved")}
                 onChange={(on) => setJobs(on ? UNLIMITED : 0)}
               />
               <Show when={!isUnlimited(limits().max_jobs)}>
-                <HeldCount name="Max jobs at once" saved={Number(limits().max_jobs ?? jobs()?.max ?? 8) || 8} min={1} max={JOBS_MOST} refused="Not saved" write={(n) => setJobs(n)} />
+                <HeldCount name={t("settings.sandboxes.maxJobsOnce")} saved={Number(limits().max_jobs ?? jobs()?.max ?? 8) || 8} min={1} max={JOBS_MOST} refused={t("settingsInline.settings.notSaved")} write={(n) => setJobs(n)} />
               </Show>
             </Show>
             <Show when={behind()}>
               <LChoice
-                name="Overflow"
-                help="Takes heavy jobs when the providers above it are full."
+                find="Overflow" name={t("settings.sandboxes.overflow")}
+                help={t("settings.sandboxes.takesHeavyJobsWhenProviders")}
                 value={str(limits().overflow) || "after_wait"}
-                refused="Not saved"
+                refused={t("settingsInline.settings.notSaved")}
                 options={[
-                  { value: "never", name: "Never" },
-                  { value: "when_full", name: "When full" },
-                  { value: "after_wait", name: "After a wait" },
+                  { value: "never", name: t("settingsInline.advancedWords.never") },
+                  { value: "when_full", name: t("settings.sandboxes.whenFull") },
+                  { value: "after_wait", name: t("settings.sandboxes.afterWait") },
                 ]}
-                onChange={(v) => update({ overflow: v }, "Not saved")}
+                onChange={(v) => update({ overflow: v }, t("settingsInline.settings.notSaved"))}
               />
               <Show when={(str(limits().overflow) || "after_wait") === "after_wait"}>
-                <HeldCount name="Wait, seconds" saved={Number(limits().overflow_wait_s ?? 90)} min={0} max={3600} refused="Not saved" write={(n) => update({ overflow_wait_s: n }, "Not saved")} />
+                <HeldCount name={t("settings.sandboxes.waitSeconds")} saved={Number(limits().overflow_wait_s ?? 90)} min={0} max={3600} refused={t("settingsInline.settings.notSaved")} write={(n) => update({ overflow_wait_s: n }, t("settingsInline.settings.notSaved"))} />
               </Show>
             </Show>
             {/* One job's ceiling, each part sent alone: a size it names, numbers where it takes them, GPUs where it has
                 them (on, a heavy job may ask for one up to Max GPU), and macOS where it has Macs. */}
             <Show when={(res().sizes ?? []).length}>
-              <LChoice name="Max job size" value={sizeValue(res(), sizing())} refused="Not saved" options={sizeChoices(res(), sizing().max_size)} onChange={(v) => update({ max_size: v }, "Not saved")} />
+              <LChoice find="Max job size" name={t("settings.sandboxes.maxJobSize")} value={sizeValue(res(), sizing())} refused={t("settingsInline.settings.notSaved")} options={sizeChoices(res(), sizing().max_size)} onChange={(v) => update({ max_size: v }, t("settingsInline.settings.notSaved"))} />
             </Show>
             <Show when={res().max_vcpu}>
               {(most) => (
                 <LText
-                  name="Max vCPU"
+                  find="Max vCPU" name={t("settings.sandboxes.maxVcpu")}
                   value={sizing().max_vcpu ? String(sizing().max_vcpu) : ""}
-                  none="Default"
-                  check={(v) => ceilingProblem(v, "Max vCPU", most())}
-                  onSave={(v) => update({ max_vcpu: ceilingOf(v, most()) }, "Not saved")}
+                  none={t("settings.sandboxes.default3")}
+                  check={(v) => ceilingProblem(v, t("settings.sandboxes.maxVcpu"), most())}
+                  onSave={(v) => update({ max_vcpu: ceilingOf(v, most()) }, t("settingsInline.settings.notSaved"))}
                 />
               )}
             </Show>
             <Show when={res().max_ram_gb}>
               {(most) => (
                 <LText
-                  name="Max RAM, GiB"
+                  find="Max RAM, GiB" name={t("settings.sandboxes.maxRamGib")}
                   value={sizing().max_ram_gb ? String(sizing().max_ram_gb) : ""}
-                  none="Default"
-                  check={(v) => ceilingProblem(v, "Max RAM", most())}
-                  onSave={(v) => update({ max_ram_gb: ceilingOf(v, most()) }, "Not saved")}
+                  none={t("settings.sandboxes.default3")}
+                  check={(v) => ceilingProblem(v, t("settings.sandboxes.maxRam"), most())}
+                  onSave={(v) => update({ max_ram_gb: ceilingOf(v, most()) }, t("settingsInline.settings.notSaved"))}
                 />
               )}
             </Show>
             <Show when={gpus()}>
-              <LSwitch name="Allow GPUs" checked={sizing().allow_gpu} refused="Not changed" onChange={(v) => update({ allow_gpu: v })} />
+              <LSwitch find="Allow GPUs" name={t("settings.sandboxes.allowGpus")} checked={sizing().allow_gpu} refused={t("settingsInline.form.notChanged")} onChange={(v) => update({ allow_gpu: v })} />
               <Show when={sizing().allow_gpu}>
-                <LChoice name="Max GPU" value={gpuValue(res(), sizing())} refused="Not saved" options={gpuChoices(res(), sizing().max_gpu)} onChange={(v) => update({ max_gpu: v }, "Not saved")} />
+                <LChoice find="Max GPU" name={t("settings.sandboxes.maxGpu")} value={gpuValue(res(), sizing())} refused={t("settingsInline.settings.notSaved")} options={gpuChoices(res(), sizing().max_gpu)} onChange={(v) => update({ max_gpu: v }, t("settingsInline.settings.notSaved"))} />
               </Show>
             </Show>
             {/* macOS where it has Macs (on, a heavy job may ask for one: a whole Mac, leased for its minimum). What a Mac
                 is and its least lease on the row's own line, seen before it is turned on. */}
             <Show when={mac()}>
-              {(m) => <LSwitch name="Allow macOS" line={macosHelp(m())} checked={!!sizing().allow_macos} refused="Not changed" onChange={(v) => update({ allow_macos: v })} />}
+              {(m) => <LSwitch find="Allow macOS" name={t("settings.sandboxes.allowMacos")} line={macosHelp(m())} checked={!!sizing().allow_macos} refused={t("settingsInline.form.notChanged")} onChange={(v) => update({ allow_macos: v })} />}
             </Show>
           </LRows>
         </LSection>
         </Show>
-        <LSection name="Budget">
-          <LRows label="Budget">
+        <LSection find="Budget" name={t("settings.sandboxes.budget")}>
+          <LRows label={t("settings.sandboxes.budget")}>
             <LText
-              name="Daily minutes"
-              help="At this many sandbox job minutes a day it stops taking overflow or failover jobs. You're told at 50% and 80%."
+              find="Daily minutes" name={t("settings.sandboxes.dailyMinutes")}
+              help={t("settings.sandboxes.manySandboxJobMinutesDay")}
               value={limits().daily_minutes ? String(limits().daily_minutes) : ""}
-              none="None"
-              line={said("Used today", today())}
-              check={(v) => budgetProblem(v, "Daily")}
-              onSave={(v) => update({ daily_minutes: minutes(v) }, "Not saved")}
+              none={t("settingsInline.projectPage.none")}
+              line={said(t("settings.sandboxes.usedToday"), today())}
+              check={(v) => budgetProblem(v, t("settings.sandboxes.daily"))}
+              onSave={(v) => update({ daily_minutes: minutes(v) }, t("settingsInline.settings.notSaved"))}
             />
             <LText
-              name="Monthly minutes"
+              find="Monthly minutes" name={t("settings.sandboxes.monthlyMinutes")}
               value={limits().monthly_minutes ? String(limits().monthly_minutes) : ""}
-              none="None"
-              line={said("Used this month", month())}
-              check={(v) => budgetProblem(v, "Monthly")}
-              onSave={(v) => update({ monthly_minutes: minutes(v) }, "Not saved")}
+              none={t("settingsInline.projectPage.none")}
+              line={said(t("settings.sandboxes.usedMonth"), month())}
+              check={(v) => budgetProblem(v, t("settings.sandboxes.monthly"))}
+              onSave={(v) => update({ monthly_minutes: minutes(v) }, t("settingsInline.settings.notSaved"))}
             />
           </LRows>
         </LSection>
-        <LDanger label={`Remove ${str(p().name)}`} disabled={removing.busy()} why={asking() ? "" : removing.why()} onPress={() => setAsking(true)} />
+        <LDanger label={t("settingsInline.form.remove", { name: str(p().name) })} disabled={removing.busy()} why={asking() ? "" : removing.why()} onPress={() => setAsking(true)} />
       <Confirm
         open={asking()}
-        title={`Remove ${str(p().name)}?`}
+        title={t("settingsInline.detailParts.remove", { name: str(p().name) })}
         lead={removeLead(uses(), removingNow())}
-        ok="Remove"
+        ok={t("settingsInline.settings.remove3")}
         strong
         busy={removing.busy()}
         why={removing.why()}
@@ -2332,7 +2343,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
   });
   onCleanup(() => void ((alive = false), n++));
   const s = () => row() ?? {};
-  const name = () => sandboxDisplayName(s(), str(s().label) || "This sandbox");
+  const name = () => sandboxDisplayName(s(), str(s().label) || t("settings.sandboxes.sandbox3"));
   const state = () => str(s().state);
   const F = () => fieldsOf(p());
   const thread = () => str(s().thread);
@@ -2351,48 +2362,48 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
     const a = await send(what === "wake" ? "sandbox.wake" : "sandbox.stop", { provider: str(p().id), sandbox: props.id, ...(what === "destroy" ? { kill: true } : {}) }).answer.catch(() => null);
     if (!alive) return;
     setPending("");
-    if (!a?.ok) return void setWhy(hubWords((a as { reason?: unknown } | null)?.reason, what === "wake" ? "Not woken" : what === "stop" ? "Not stopped" : "Not destroyed"));
+    if (!a?.ok) return void setWhy(hubWords((a as { reason?: unknown } | null)?.reason, what === "wake" ? t("settings.sandboxes.notWoken") : what === "stop" ? t("settings.places.notStopped") : t("settings.sandboxes.notDestroyed")));
     if (what === "destroy") {
-      toast(`${was} destroyed`);
+      toast(t("settings.sandboxes.destroyed", { was }));
       return toSandboxes(props.go, str(p().id));
     }
-    if (what === "stop") toast(`${was} stopped`);
+    if (what === "stop") toast(t("settings.sandboxes.stopped2", { was }));
     void load();
   };
   // A thread's sandbox on a provider that resumes it sleeps unasked; any other Stop asks first (spec 7.12).
   const stop = () => (stopAsks(s(), resumes()) ? setAsking("stop") : void act("stop"));
-  const stateWord = () => (pending() === "wake" ? "Waking" : pending() === "stop" || pending() === "destroy" ? "Stopping" : (STATE_WORDS[state()] ?? ""));
+  const stateWord = () => (pending() === "wake" ? t("settings.sandboxes.waking") : pending() === "stop" || pending() === "destroy" ? t("settings.places.stopping") : (STATE_WORDS[state()] ?? ""));
   const facts = (): Array<[string, string]> =>
     (
       [
-        ["Image", F().image ? str(s().image) : ""],
-        ["Up", num(s().up_s) === undefined ? "" : up(Number(s().up_s))],
-        ["Last active", agoWords(s().last_active_at)],
-        ["CPU", F().resources ? cpuCell(s()) : ""],
-        ["RAM", F().resources ? ramCell(s()) : ""],
+        [t("settings.sandboxes.image"), F().image ? str(s().image) : ""],
+        [t("settings.sandboxes.up"), num(s().up_s) === undefined ? "" : up(Number(s().up_s))],
+        [t("settings.devices.lastActive"), agoWords(s().last_active_at)],
+        [t("settings.sandboxes.cpu"), F().resources ? cpuCell(s()) : ""],
+        [t("settings.sandboxes.ram"), F().resources ? ramCell(s()) : ""],
       ] as Array<[string, string]>
     ).filter(([, v]) => !!v);
   return (
-    <Show when={!gone() || row()} fallback={<LEmpty text="This sandbox is no longer here." />}>
+    <Show when={!gone() || row()} fallback={<LEmpty text={t("settings.sandboxes.sandboxNoLongerHere")} />}>
       <LPage label={name()}>
         <Show when={gone()}>
-          <LEmpty text="This sandbox is no longer here." />
+          <LEmpty text={t("settings.sandboxes.sandboxNoLongerHere")} />
         </Show>
-        <LSection name="Sandbox">
-          <LRows label="Sandbox">
+        <LSection find="Sandbox" name={t("settings.sandboxes.sandbox2")}>
+          <LRows label={t("settings.sandboxes.sandbox2")}>
             <LRow
-              name="State"
+              find="State" name={t("settings.updates.state")}
               value={stateWord()}
               end={
                 <Show when={!gone() && !pending()}>
                   <Show when={s().can_wake === true && state() === "sleeping"}>
-                    <button type="button" class="u-btn" aria-label={`Wake ${name()}`} onClick={() => void act("wake")}>
-                      Wake
+                    <button type="button" class="u-btn" aria-label={t("settings.sandboxes.wake2", { name: name() })} onClick={() => void act("wake")}>
+                      {t("settings.sandboxes.wake")}
                     </button>
                   </Show>
                   <Show when={F().stop_action && state() !== "sleeping"}>
-                    <button type="button" class="u-btn" aria-label={`Stop ${name()}`} onClick={stop}>
-                      Stop
+                    <button type="button" class="u-btn" aria-label={t("settings.sandboxes.stop2", { name: name() })} onClick={stop}>
+                      {t("settingsInline.projectPage.stop2")}
                     </button>
                   </Show>
                 </Show>
@@ -2400,23 +2411,23 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
             />
             {/* It leads to the Terminal as a machine's own row does (Places); with nothing to open, a word for why. */}
             <Show when={term()}>
-              {(t) => (
-                <Show when={t().node} fallback={<LRow name="Terminal" value={t().word} />}>
-                  {(node) => <LRow name="Terminal" value="Ready" onOpen={() => openTerminal(node(), name())} />}
+              {(one) => (
+                <Show when={one().node} fallback={<LRow find="Terminal" name={t("settings.places.terminal")} value={one().word} />}>
+                  {(node) => <LRow find="Terminal" name={t("settings.places.terminal")} value={t("settings.deviceConnections.ready")} onOpen={() => openTerminal(node(), name())} />}
                 </Show>
               )}
             </Show>
             <Show when={kind()}>
-              <LRow name="Type" value={kind()} />
+              <LRow find="Type" name={t("settings.settings.type")} value={kind()} />
             </Show>
             <Show when={thread().startsWith("thr_")}>
-              <LRow name="Thread" end={<ThreadName id={thread()} project={str(s().project)} title={str(s().thread_title)} class="sbxt" />} />
+              <LRow find="Thread" name={t("settingsInline.sandboxes.thread")} end={<ThreadName id={thread()} project={str(s().project)} title={str(s().thread_title)} class="sbxt" />} />
             </Show>
             <Show when={job()}>
-              <LRow name="Job" value={job()} />
+              <LRow find="Job" name={t("settings.sandboxes.job")} value={job()} />
             </Show>
             <Show when={project()}>
-              <LRow name="Project" value={project()} />
+              <LRow find="Project" name={t("settings.sandboxes.project2")} value={project()} />
             </Show>
             <For each={facts()}>{([k, v]) => <LRow name={k} value={v} />}</For>
           </LRows>
@@ -2425,10 +2436,10 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
           </Show>
         </LSection>
         <Show when={F().stop_action && !gone()}>
-          <LDanger label="Destroy sandbox" disabled={!!pending()} onPress={() => setAsking("destroy")} />
+          <LDanger label={t("settings.sandboxes.destroySandbox")} disabled={!!pending()} onPress={() => setAsking("destroy")} />
         </Show>
-        <Confirm open={asking() === "stop"} title={`Stop ${name()}?`} lead={stopLead(s(), resumes())} ok="Stop" busy={!!pending()} onOk={() => void act("stop")} onCancel={() => setAsking("")} />
-        <Confirm open={asking() === "destroy"} title={`Destroy ${name()}?`} lead={destroyLead(s())} ok="Destroy" strong busy={!!pending()} onOk={() => void act("destroy")} onCancel={() => setAsking("")} />
+        <Confirm open={asking() === "stop"} title={t("settings.sandboxes.stop", { name: name() })} lead={stopLead(s(), resumes())} ok={t("settingsInline.projectPage.stop2")} busy={!!pending()} onOk={() => void act("stop")} onCancel={() => setAsking("")} />
+        <Confirm open={asking() === "destroy"} title={t("settings.sandboxes.destroy", { name: name() })} lead={destroyLead(s())} ok={t("settings.sandboxes.destroy2")} strong busy={!!pending()} onOk={() => void act("destroy")} onCancel={() => setAsking("")} />
       </LPage>
     </Show>
   );

@@ -17,6 +17,23 @@ const block = (words, body) => `${words}${words ? "\n\n" : ""}Attached:\n- somet
 const last = (rawText, more = {}) => ({ rawText, preview: "", files: [], fileCount: 0, mentions: [], ...more });
 const resend = (m) => R.buildResendCommand("thr_1", m, null, () => null);
 
+test("the message a turn failed on is the one right before it, and only the member's own", () => {
+  const me = (text, more = {}) => ({ kind: "me", key: text, text, at: 1, from: { kind: "member", member: "mem" }, mentions: [], ...more });
+  const ag = (head, key = head) => ({ kind: "ag", head, key });
+  const by = (turns, turn) => R.messageThatOpened(turns, turn)?.rawText ?? null;
+  const [first, failed] = [ag("t1"), ag("t2")];
+  assert.equal(by([me("Old"), first, me("New"), failed], failed), "New");
+  assert.equal(by([me("Old"), first, me("New"), { kind: "divider", key: "d" }, failed], failed), "New", "a seam is no message");
+  // Steered since: what opened it, not what came after.
+  assert.equal(by([me("New"), failed, me("And this"), ag("t2", "s5")], ag("t2", "s5")), "New");
+  // Another agent's, the hub's, or none on this device: never one from further back.
+  for (const opener of [{ kind: "agent", key: "a", text: "Go on" }, { kind: "sys", key: "y", text: "Check in" }]) assert.equal(by([me("Old"), first, opener, failed], failed), null, opener.kind);
+  assert.equal(by([me("Old"), first, failed], failed), null);
+  assert.equal(by([failed], failed), null);
+  assert.equal(by([me("Old")], failed), null, "the turn is not there");
+  assert.equal(by([me("From a line", { via: "WhatsApp", from: { kind: "contact" } }), failed], failed), R.lastMessageOf([me("From a line", { via: "WhatsApp", from: { kind: "contact" } })])?.rawText ?? null, "read as Move reads one");
+});
+
 test("comments, references and view choices go again through send_attached, each in its own field", () => {
   const body = {
     notes: [{ anchor, text: "rename", voice: true }],

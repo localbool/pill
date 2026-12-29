@@ -386,8 +386,10 @@ fn is_projects_hive(store: &pill_record::SqliteStore, thread: &Thread, project: 
 }
 
 /// Where `row` runs away from the owner's machines, if it does: the Isolated
-/// VM its running turn was placed in (`Thread::turn_in_vm`), whatever its
-/// target became since; else by its own target, else its role's, else its project's, else the workspace's, an
+/// VM its running turn was placed in (`Thread::turn_in_vm`), or its last one
+/// was, until the next is placed ([`pill_record::left_in_vm`]), whatever its
+/// target became since; or that of a thread it helps, whose harness runs it
+/// there ([`pill_record::helps_in_vm`]); else by its own target, else its role's, else its project's, else the workspace's, an
 /// Isolated VM ([`TargetKind::Vm`]) or a cloud sandbox
 /// ([`TargetKind::Sandbox`], [`crate::targets::effective_of`]), whatever
 /// machine or place its row still names from before; else the cloud sandbox
@@ -397,12 +399,16 @@ fn is_projects_hive(store: &pill_record::SqliteStore, thread: &Thread, project: 
 /// thread that lives on a machine and names no target of its own runs there
 /// when what it inherits is a sandbox it cannot run in (`None`). One reading for what
 /// it saves here ([`runs_isolated`]) and where a deliverable's `file_path`
-/// is read for it (`deliverables::file_at`).
+/// is read for it (`deliverables::file_at`). For what calls the hub now, never
+/// for the turn a thread is about to be opened with ([`opens_in_vm`]).
 pub(crate) fn isolated_kind(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<TargetKind>, pill_record::StoreError> {
-    if row.turn_in_vm {
+    if row.turn_in_vm || pill_record::left_in_vm(row) {
         return Ok(Some(TargetKind::Vm));
     }
     let set = placed_at(store, row)?.map(|target| target.kind()).filter(|kind| matches!(kind, TargetKind::Vm | TargetKind::Sandbox));
+    if set == Some(TargetKind::Vm) || pill_record::helps_in_vm(store, row)? != pill_record::HelpsInVm::No {
+        return Ok(Some(TargetKind::Vm));
+    }
     Ok(set.or_else(|| (row.turn_in_sandbox || pill_record::runs_off_machines(row)).then_some(TargetKind::Sandbox)))
 }
 
@@ -422,15 +428,23 @@ pub(crate) fn placed_at(store: &pill_record::SqliteStore, row: &Thread) -> Resul
 }
 
 /// The machine whose Isolated VM `row` is in, if it is in one: the one its
-/// running turn is on, for a turn placed in a VM; else the one it is set to
-/// run in.
+/// running turn, or its last, is on, for a turn placed in a VM; else that of the
+/// thread it helps; else the one it is set to run in, which is its next turn's.
+/// A helper its parent's harness runs in another machine's VM is in that one
+/// (`Thread::turn_vm_host`). None too where it is in one on no machine known.
+/// In step with [`crate::access_policy::runtime_of`].
 pub(crate) fn vm_host(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<NodeId>, pill_record::StoreError> {
-    if let (true, Some(node)) = (row.turn_in_vm, &row.node) {
-        return Ok(Some(node.clone()));
-    }
-    Ok(match placed_at(store, row)? {
+    let set = match placed_at(store, row)? {
         Some(pill_proto::targets::ExecTarget::Vm { node }) => Some(node),
         _ => None,
+    };
+    if row.turn_in_vm || pill_record::left_in_vm(row) {
+        return Ok(row.placed_vm_host(set));
+    }
+    Ok(match pill_record::helps_in_vm(store, row)? {
+        pill_record::HelpsInVm::On(node) => Some(node),
+        pill_record::HelpsInVm::Unknown => None,
+        pill_record::HelpsInVm::No => set,
     })
 }
 
@@ -441,11 +455,33 @@ pub(crate) fn runs_isolated(store: &pill_record::SqliteStore, row: &Thread) -> R
 }
 
 /// Whether `row` runs in an Isolated VM: the turn running now was placed in
-/// one, or it is placed in one next ([`isolated_kind`]), or as the record resolves its run
+/// one, or its last was, or it is placed in one next, or helps a thread in one
+/// ([`isolated_kind`]), or as the record resolves its run
 /// ([`crate::access_policy::runtime_of`]). The one reading every read,
 /// write and program on a machine outside the VM is held to.
 pub(crate) fn runs_in_vm(store: &pill_record::SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
     Ok(isolated_kind(store, row)? == Some(TargetKind::Vm) || matches!(crate::access_policy::runtime_of(store, row)?, Some(pill_proto::EffectiveRuntime::Vm { .. })))
+}
+
+/// Whether the turn `row` is told its opening for runs in an Isolated VM. A
+/// turn placed already is where it is ([`runs_in_vm`]). One not placed yet
+/// (`Thread::turn_unsaid`, or none running) runs where the hub is about to
+/// place it: by its target alone, never by where its last one was left, which
+/// `hub.turn_started` lets go of only after the opening is made
+/// (`runner::context::ready`). Held to the VM by that, a turn on the bare
+/// machine would be told to its end of fewer tools and machines than it has.
+/// For what a thread is told alone: what it calls is held by [`runs_in_vm`].
+pub(crate) fn opens_in_vm(store: &pill_record::SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
+    if placed_yet(row) {
+        return runs_in_vm(store, row);
+    }
+    Ok(matches!(placed_at(store, row)?, Some(pill_proto::targets::ExecTarget::Vm { .. })))
+}
+
+/// Whether the hub has said where the turn `row` runs now is
+/// (`hub.turn_started`): not between turns, nor before then.
+pub(crate) fn placed_yet(row: &Thread) -> bool {
+    row.state == ThreadState::Running && !row.turn_unsaid
 }
 
 /// [`runs_in_vm`] for whoever calls: never the member or the hub; a thread
@@ -2525,6 +2561,54 @@ mod tests {
         let reach = output_reach(&store, &moved).unwrap().unwrap();
         let output = route_output(&moved.id, reach, false, None, |_| Ok(()));
         assert!(output.as_ref().is_err_and(|why| why.contains("isolated VM")), "{output:?}");
+        // And past its end, for what may be left of it there, until the next is
+        // placed: held by each, idle or its next turn wanted. But the opening
+        // of that next one is of where the hub places it, not of the VM.
+        let last: pill_proto::TurnId = pill_proto::IdGen::new().id(21);
+        let left = Thread { turn_placed_in_vm: Some(last), state: ThreadState::Warm, ..direct.clone() };
+        let wanted = Thread { state: ThreadState::Running, turn: Some(pill_proto::IdGen::new().id(22)), turn_unsaid: true, ..left.clone() };
+        for (what, row) in [("idle", &left), ("its next turn wanted", &wanted)] {
+            assert_eq!(writes_nothing(&store, row, false).unwrap(), Some("a thread that runs isolated saves no files on the owner's machines"), "{what}");
+            assert!(runs_isolated(&store, row).unwrap() && runs_in_vm(&store, row).unwrap(), "{what}");
+            assert_eq!((isolated_kind(&store, row).unwrap(), vm_host(&store, row).unwrap()), (Some(TargetKind::Vm), direct.node.clone()), "{what}");
+            let output = route_output(&row.id, output_reach(&store, row).unwrap().unwrap(), false, None, |_| Ok(()));
+            assert!(output.as_ref().is_err_and(|why| why.contains("isolated VM")), "{what}: {output:?}");
+            assert!(run_folder(&store, row).unwrap().is_err(), "{what}: no run of an integration's in its folder");
+            assert!(crate::targets::machines_reached(&store, row).unwrap().is_empty(), "{what}");
+            assert!(!opens_in_vm(&store, row).unwrap(), "{what}: opened on the machine");
+            assert!(opens_in_vm(&store, &Thread { target: isolated.target.clone(), ..row.clone() }).unwrap(), "{what}: set to the VM again");
+            let elsewhere = Thread { node: None, ..row.clone() };
+            assert_eq!((runs_in_vm(&store, &elsewhere).unwrap(), vm_host(&store, &elsewhere).unwrap()), (true, None), "{what}: in one on no machine known");
+            // A helper run in the VM of another machine than its row names is in
+            // that one, whatever it is set to run in; on one not known, in none
+            // it names.
+            let other = NodeId::parse("nod_01JD0000000000000000000077").unwrap();
+            for target in [None, isolated.target.clone()] {
+                let across = Thread { turn_vm_host: Some(pill_proto::PlacedVmHost::On(other.clone())), target: target.clone(), ..row.clone() };
+                assert_eq!((isolated_kind(&store, &across).unwrap(), vm_host(&store, &across).unwrap()), (Some(TargetKind::Vm), Some(other.clone())), "{what}, set to {target:?}: in another machine's");
+                let unknown = Thread { turn_vm_host: Some(pill_proto::PlacedVmHost::Unknown), ..across.clone() };
+                assert_eq!((isolated_kind(&store, &unknown).unwrap(), vm_host(&store, &unknown).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known");
+                let nowhere = Thread { node: None, ..unknown.clone() };
+                assert_eq!((isolated_kind(&store, &nowhere).unwrap(), vm_host(&store, &nowhere).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known, its row naming none");
+                // So too where work of its own keeps it in its node's: the task it
+                // was given since runs in the one its row says.
+                for (row, host) in [(across, Some(other.clone())), (unknown, None)] {
+                    let own = Thread { turn_in_vm: true, holds_work: true, ..row };
+                    assert_eq!(vm_host(&store, &own).unwrap(), host, "{what}, set to {target:?}: work of its own in one");
+                }
+            }
+        }
+        assert!(opens_in_vm(&store, &Thread { state: ThreadState::Running, turn_in_vm: true, ..direct.clone() }).unwrap(), "a turn placed there already");
+        // A helper whose own row says the machine is where whoever runs it is:
+        // held where that is not known, not where it helps one on a machine,
+        // nor where the hub placed it itself. A turn of its own is opened by
+        // its own row.
+        let helps = |parent: &str| Some(pill_proto::ThreadParent { thread: parent.parse().unwrap(), parent_as: pill_proto::ParentAs::Helper });
+        let beside = Thread { parent: helps(&inside), ..direct.clone() };
+        assert!(!runs_in_vm(&store, &beside).unwrap(), "beside one on the machine");
+        let nobody = Thread { parent: helps("thr_01JD0000000000000000000001"), ..direct.clone() };
+        assert_eq!((isolated_kind(&store, &nobody).unwrap(), vm_host(&store, &nobody).unwrap(), opens_in_vm(&store, &nobody).unwrap()), (Some(TargetKind::Vm), None, false));
+        assert!(!runs_in_vm(&store, &Thread { turn_node: nobody.node.clone(), ..nobody }).unwrap(), "placed there by the hub");
         // A turn in a cloud sandbox, its thread set to run on the machine
         // since: in the sandbox while that turn, or what it left at work
         // there, goes on; never outside a VM it was set to meanwhile.

@@ -15,7 +15,7 @@
   "setup_steps": [
     { "text": "In PagerDuty, open Integrations → App Registration and click New App." },
     {
-      "text": "Under Functionality, add OAuth 2.0 with Scoped OAuth and this redirect URI: http://localhost:51130/callback",
+      "text": "Under Functionality, add OAuth 2.0 with Scoped OAuth and this redirect URI:",
       "copy": "{redirect_uri}"
     },
     { "text": "Select the read scopes (plus write scopes for Standard), then save." },
@@ -79,7 +79,7 @@
         "pattern": "^[A-Za-z0-9_-]{8,128}$",
         "create_url": "https://{region.app}",
         "create_label": "Open PagerDuty (Integrations → App Registration)",
-        "create_note": "Create a new app with Scoped OAuth, add http://localhost:51130/callback as its redirect URI, then copy the Client ID and secret."
+        "create_note": "Create a new app with Scoped OAuth, add the redirect URI Pill shows, then copy the Client ID and secret."
       }
     ],
     "secrets": [
@@ -94,7 +94,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost:51130/callback",
+      "fallback_redirect_uri": "http://localhost:51130/callback",
       "token_endpoint_auth_method": "client_secret_post",
       "scopes": {
         "read_only": [

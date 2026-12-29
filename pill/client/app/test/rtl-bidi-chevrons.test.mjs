@@ -16,10 +16,11 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const raw = (p) => readFileSync(resolve(SRC, p), "utf8");
+const raw = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const flat = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
 const css = (p) => flat(raw(p));
 /** Every rule (selector, body) of a flattened sheet whose selector matches `sel`. */
@@ -34,7 +35,7 @@ const SHEETS = readdirSync(SRC, { recursive: true })
 // ------------------------------------------------------------------------------------------------- B, the sources
 
 test("B: right to left, every sprite chevron, Back and Forward turns by `scale: -1 1`, deliverables aside, by the dir attribute", () => {
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = asEnglish(readFileSync(resolve(SRC, "main.tsx"), "utf8"));
   const at = main.indexOf('import "./design/rtl-chevrons.css";');
   assert.ok(at > 0 && at < main.indexOf('import "./design/no-focus-outline.css";'), "imported, after the component sheets");
   const t = css("design/rtl-chevrons.css");
@@ -75,12 +76,12 @@ test("B: a pair that points apart left to right does right to left, on a page an
   assert.deepEqual([turns("i-list"), turns("i-bullets")], [undefined, "all"]);
   // Slides' three pairs: Previous and Next in a show, Move slide left and right, and Position, which moves to a side of
   // the slide, so its rail is laid left to right on any page and its arrows are held as drawn.
-  const deck = raw("deliverables/office/PresentationEditor.tsx");
+  const deck = asEnglish(raw("deliverables/office/PresentationEditor.tsx"), { tr: "" });
   assert.match(deck, /aria-label="Previous slide"[^\n]*>\n\s*<Ic i="i-arrow-l" \/>[\s\S]{0,500}?aria-label="Next slide"[^\n]*>\n\s*<Ic i="i-go" \/>/);
   assert.match(deck, /icon: "i-arrow-l", label: "Move slide left" \} : \{ icon: "i-go", label: "Move slide right"/);
   assert.match(deck, /<div class="dlv-od-seg" dir="ltr" role="group" aria-label="Position">\s*<IconTool icon="i-arrow-l" label="Move shape left"[^\n]*\n\s*<IconTool icon="i-go" label="Move shape right"/);
   // A file's foot, over an ask: Previous and Next among its files.
-  assert.match(raw("deliverables/DeliverableOverlay.tsx"), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
+  assert.match(asEnglish(raw("deliverables/DeliverableOverlay.tsx"), { tr: "" }), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
   assert.deepEqual(rules(css("design/rtl-chevrons.css"), /^\.dlv-od-seg/), [[".dlv-od-seg[dir=ltr] svg[data-turns]", "scale: none;"]]);
 });
 
@@ -159,9 +160,9 @@ test("B: a row whose chevron's ink a <use> translate draws onto the end edge tur
     for (const [s, b] of rules(text, /:is\(\[dir=rtl\],\[dir=rtl\] \*\)/)) if (/>\s*use$/.test(s) && /translate\s*:/.test(b)) seen.push(`${f}: ${s}`);
   assert.ok(seen.length >= 4, `the rows' translates: ${seen.join(" | ")}`);
   for (const s of seen) assert.ok(/\.us-row-e ?> ?\.ic|\.us-row-go|li\.ndr-p \.an/.test(s), `${s} is one of the rows`);
-  // The translates themselves, as css-dir-rtl-live.test.mjs probes them, unchanged.
-  assert.ok(css("design/settings2.css").includes(".us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use { translate: -8px; }"));
-  assert.ok(raw("design/places2.css").includes(".an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4px}"));
+  // The translates themselves, as css-dir-rtl-live.test.mjs probes them.
+  assert.ok(css("design/settings2.css").includes(".us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use { translate: calc(2.4px - var(--u-tap) / 2); }"));
+  assert.ok(raw("design/places2.css").includes(".an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4.6px}"));
 });
 
 test("B: a kit fold's drawn mark points the words' way closed and down open, right to left", () => {
@@ -302,19 +303,19 @@ test("A: Places, the Inbox, the Assistant and a change's counts isolate their mi
   for (const s of ['<span class="anm" dir="auto">{who(r())}</span>', '<span class="al2" dir="auto">{snippet(r())}</span>']) assert.ok(raw("assistant/Requests.tsx").includes(s), `Requests: ${s}`);
   assert.ok(raw("assistant/parts.tsx").includes("<bdi>{props.shown}</bdi>"), "a contact's name in place");
   // One isolate inside the span that is styled by its place (`.l1>.akr-wt`, `.sb-more>.sb-unread`), round all it says.
-  assert.match(needs, /<span class="akr-wt num">\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<bdi>\s*<Show when=\{updated\(\)\}>[\s\S]*?\{behind\(a\(\)\)\} behind<\/Show>\s*<\/bdi>\s*<\/span>/, "Updated, 3 behind");
+  assert.match(needs, /<span class="akr-wt num">\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<bdi>\s*<Show when=\{updated\(\)\}>[\s\S]*?\{`\$\{behind\(a\(\)\)\} behind`\}<\/Show>\s*<\/bdi>\s*<\/span>/, "Updated, 3 behind");
   assert.match(needs, /<span class="akr-g">\s*<bdi>/, "an ask's one-line summary");
   assert.match(phone, /<span class="mbi-gist">\s*<bdi>/, "and on the phone");
-  assert.match(phone, /<span class="mbi-wt num">\s*<bdi>\s*<Show when=\{updated\(\)\}>[\s\S]*?\{behind\(a\(\)\)\} behind<\/Show>\s*<\/bdi>\s*<\/span>/, "and on the phone");
+  assert.match(phone, /<span class="mbi-wt num">\s*<bdi>\s*<Show when=\{updated\(\)\}>[\s\S]*?\{`\$\{behind\(a\(\)\)\} behind`\}<\/Show>\s*<\/bdi>\s*<\/span>/, "and on the phone");
   // An ask's title and an access request's, in every head that draws one (the bar's, the phone's, the page's own).
   for (const f of ["asks/AskView.tsx", "settings/integrations/AccessRequestCard.tsx", "asks/NoticeView.tsx"]) {
     const heads = [...raw(f).matchAll(/<h1[^>]*\bakv-t\b[^>]*>([\s\S]*?)<\/h1>/g)].map((m) => m[1]);
     assert.ok(heads.length >= 1 && heads.every((h) => h.includes("<bdi>")), `${f}: a title with no isolate: ${heads.find((h) => !h.includes("<bdi>"))}`);
   }
   const side = raw("shell/Sidebar.tsx");
-  assert.ok(side.includes("<bdi>{n()} unread</bdi>") && side.includes("<bdi>{m()}</bdi>"), "the sidebar's counts");
-  assert.match(raw("asks/AskView.tsx"), /akv-pos">\s*<bdi>\s*\{pos\(\) \+ 1\} of \{order\(\)\.length\}\s*<\/bdi>/, "1 of 27");
-  for (const f of ["asks/FileUpload.tsx", "asks/NoteAttach.tsx"]) assert.match(raw(f), /akfu-s num">\s*<bdi>\s*\{sizeWords\(u\(\)\.loaded\)\} of \{sizeWords\(u\(\)\.size\)\}\s*<\/bdi>/, `${f}: 1 MB of 4 MB`);
+  assert.ok(side.includes("<bdi>{`${n()} unread`}</bdi>") && side.includes("<bdi>{m()}</bdi>"), "the sidebar's counts");
+  assert.match(raw("asks/AskView.tsx"), /akv-pos">\s*<bdi>\s*\{`\$\{pos\(\) \+ 1\} of \$\{order\(\)\.length\}`\}\s*<\/bdi>/, "1 of 27");
+  for (const f of ["asks/FileUpload.tsx", "asks/NoteAttach.tsx"]) assert.match(raw(f), /akfu-s num">\s*<bdi>\s*\{`\$\{sizeWords\(u\(\)\.loaded\)\} of \$\{sizeWords\(u\(\)\.size\)\}`\}\s*<\/bdi>/, `${f}: 1 MB of 4 MB`);
   // A sentence of the Assistant's, and a wiki doc's one-line summary wherever it is drawn: its full stop at its end.
   assert.match(approved, /<bdi>Other agents ask yours [^<]*<\/bdi>/);
   for (const f of ["Approved", "Requests", "Lines", "parts"]) assert.doesNotMatch(raw(`assistant/${f}.tsx`), /<(?:p|li|span) class="(?:aempty|aq)">\s*[A-Z][^<{]*\.\s*<\//, `${f}: a bare sentence`);
@@ -337,10 +338,10 @@ test("A: words that may be cut are written their own way on the page's edge: Hom
   assert.ok(glance.includes('<span class="one" dir="auto">{r().says[0]}</span>'), "what the answer's button sends");
   assert.match(glance, /<span class="gl-x num">\s*<bdi>\+\{r\(\)\.says\.length - 1\}<\/bdi>/, "+1, never 1+");
   assert.equal(glance.match(/<span class="gl-a num">\s*<bdi>\{shortAgo\(/g)?.length, 2, "how long ago");
-  assert.ok(glance.includes("<bdi>{props.n} behind</bdi>"), "3 behind");
+  assert.ok(glance.includes("<bdi>{`${props.n} behind`}</bdi>"), "3 behind");
   assert.ok(css("glance/glance.css").includes(":is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
   const history = raw("asks/InboxHistory.tsx");
-  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS : w()}</bdi>"])
+  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS() : w()}</bdi>"])
     assert.ok(history.includes(s), `InboxHistory: ${s}`);
   assert.ok(css("asks/inbox-history.css").includes(":is(.ih .ih-title, .ih .ih-prw, .ih .ih-who, .ih .ih-nl) { text-align: -webkit-match-parent; text-align: match-parent; }"));
   // The box that draws a hairline before the words is the row's, never the words': turned with them it would jump to
@@ -355,10 +356,10 @@ test("A: words that may be cut are written their own way on the page's edge: Hom
 
 test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity isolate their mixed labels (Wave 2)", () => {
   for (const [f, all] of [
-    ["assistant/Preapprove.tsx", ['dir="ltr"', "<bdi>Anyone can say they're {name().trim()}. Their first message waits for your OK.</bdi>", "<bdi>{why()}</bdi>", "<bdi>{o[1]}</bdi>", "<bdi>{ctx.label(l)}</bdi>"]],
+    ["assistant/Preapprove.tsx", ['dir="ltr"', "<bdi>{`Anyone can say they're ${name().trim()}. Their first message waits for your OK.`}</bdi>", "<bdi>{why()}</bdi>", "<bdi>{o[1]}</bdi>", "<bdi>{ctx.label(l)}</bdi>"]],
     ["board/Tree.tsx", ['<span class="ab-nm" dir="auto">{it().name}</span>']],
     ["board/Board.tsx", ['<h1 id="ab-title" dir="auto">{title()}</h1>', '<p class="ab-topic" dir="auto">{topic()}</p>']],
-    ["board/Inspector.tsx", ["<bdi>#{str(root().path)}</bdi>", '<bdi>{n() === 1 ? "1 reply" : `${num(n())} replies`}</bdi>']],
+    ["board/Inspector.tsx", ["<bdi>#{str(root().path)}</bdi>", '<bdi>{n() === 1 ? "1 reply" : `${n()} replies`}</bdi>']],
     ["usage/Usage.tsx", ["<Note>\n          <bdi>", "{iso(s.value)}", "{iso(s.second)}"]],
     ["usage/UsageRhythm.tsx", ["{iso(f.value)}</dd>", "{iso(f.second)}", "trail={iso(f.value)}"]],
     ["settings/DetailParts.tsx", ['<p class="us-lead">{iso(props.lead)}</p>']],
@@ -381,7 +382,7 @@ test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity
   const row = raw("board/Row.tsx");
   assert.equal(row.match(/<bdi>#\{str\(m\(\)\.path\)\}<\/bdi>/g)?.length, 2, "#dev/hub, a link and as words");
   assert.ok(row.includes('<span class={task() ? "ab-task-title" : undefined} dir="auto">'), "a message's words");
-  assert.match(raw("board/Board.tsx"), /<bdi>\s*<b>\{num\(messages\(\)\)\}<\/b> \{[^}]*\}\s*<\/bdi>[\s\S]*?<bdi>\s*<b>\{num\(agents\(\)\)\}<\/b>/, "38 messages, 10 agents");
+  assert.match(raw("board/Board.tsx"), /<bdi>\s*<b>\{num\(messages\(\)\)\}<\/b> \{messages\(\) === 1 \? "message" : "messages"\}\s*<\/bdi>[\s\S]*?<bdi>\s*<b>\{num\(agents\(\)\)\}<\/b>/, "38 messages, 10 agents");
   // The gap after a channel's name, a reply's mark and before a message's labels follows the words' direction.
   for (const [s, b] of rules(css("design/app.css"), /\.ab-(?:chn|rei|lbls|data)$/)) assert.doesNotMatch(b, /margin-(?:left|right)/, `${s}: a physical side in ${b}`);
   assert.match(raw("files/MidPath.tsx"), /dir="ltr"\s*style=\{WRAP\}/, "a path reads left to right on any page");

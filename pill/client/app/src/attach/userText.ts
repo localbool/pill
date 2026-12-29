@@ -8,8 +8,11 @@
 
 import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
 import type { EntityKind } from "./entityIds";
-import { KIND_WORDS, baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
+import { baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
 import { hidePastes, pasteParts, pastesAsLabels, sentPastes } from "../thread/sentPaste";
+import { kindWord } from "./kindWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
 
@@ -223,44 +226,68 @@ export function idsToResolve(text: string): string[] {
 }
 
 /**
- * A message's words as one plain line reads them (the Queued strip): each chip, token or link by its title or its name,
- * a file carried by its name too; never a token, nor an id it did not write bare. The composer's tokens are read first
+ * A message's blocks as plain words read them, in their order: each chip, token or link by its title or its name, a file
+ * carried by its name too; never a token, nor an id it did not write bare. The composer's tokens are read first
  * (`markTokens`), so one in code or with a backtick in its name reads as anywhere else. A long paste by its name too
- * (`Log, 84 lines`), never its words.
+ * (`Log, 84 lines`), never its words. `code`: a fenced block's, without its fences.
  */
-export function plainOf(full: string): string {
+function plainBlocks(full: string, title: (id: string) => string): { code: boolean; s: string }[] {
   const text = pastesAsLabels(full);
+  const named = (kind: string, id: string) => title(id) || kindWord(kind) || t("threadBoot.entity.reference");
+  // What a chip is called is one line, whatever its name holds: the lines are the message's own.
+  const line = (s: string) => s.replace(/\s+/g, " ");
   const { marked, restore } = markTokens(text, (tok) =>
-    tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? titleOf(tok.id) || KIND_WORDS[tok.kind] || "Reference" : tok.t === "paste" ? pasteName(tok.id) : tok.t === "vault" ? tok.label : baseName(tok.path),
+    line(tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? named(tok.kind, tok.id) : tok.t === "paste" ? pasteName(tok.id) : tok.t === "vault" ? tok.label : baseName(tok.path)),
   );
-  let out = "";
-  for (const b of blocksOf(marked)) {
-    // A fenced block's code, apart from the words on either side of it.
-    if (b.t === "code") {
-      out += ` ${restore(b.s)} `;
-      continue;
-    }
+  return blocksOf(marked).map((b) => {
+    if (b.t === "code") return { code: true, s: restore(b.s) };
     // Each token by its words where it stands, piece by piece, as `gistOf` reads them: a title or an id is added as it
     // is, never read again for marks.
+    let out = "";
     for (const p of piecesOf(b.s)) {
       if (p.t === "text" || p.t === "code") out += restore(p.s);
-      else if (p.t === "ref") out += (p.label ? restore(p.label) : "") || titleOf(p.id) || KIND_WORDS[p.kind] || "Reference";
-      else if (p.t === "id") out += titleOf(p.id) || p.id;
-      else if (p.t === "file") out += (p.name ? restore(p.name) : "") || baseName(p.path);
-      else if (p.t === "vault") out += restore(p.label);
+      else if (p.t === "ref") out += line((p.label ? restore(p.label) : "") || named(p.kind, p.id));
+      else if (p.t === "id") out += line(title(p.id) || p.id);
+      else if (p.t === "file") out += line((p.name ? restore(p.name) : "") || baseName(p.path));
+      else if (p.t === "vault") out += line(restore(p.label));
       else if (p.t === "paste") continue;
-      else out += fileName(restore(p.name), p.image);
+      else out += line(fileName(restore(p.name), p.image));
     }
-    out += " ";
-  }
+    return { code: false, s: out };
+  });
+}
+
+/** A message's words as one plain line reads them (the Queued strip): its blocks (`plainBlocks`), its lines run together. */
+export function plainOf(full: string): string {
+  let out = "";
+  // A fenced block's code, apart from the words on either side of it.
+  for (const b of plainBlocks(full, titleOf)) out += b.code ? ` ${b.s} ` : `${b.s} `;
   // A mark read nowhere (a fence's first line, a link's address) never reaches these words; one that came back inside
   // a title, a name or a path (a token's own words) is dropped, so it never reads as a token.
   return out.replace(MARKS, "").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * A message's words as `plainOf` reads them, its own lines kept: a list, a heading or a quote still starts its line, each
+ * fenced block's code is on lines of its own. What a landmark's label is read from (`firstWords`). `title`: what an id is
+ * called, asked only for one the message does not name itself.
+ */
+export function plainLinesOf(full: string, title: (id: string) => string = titleOf): string {
+  return plainBlocks(full, title)
+    .map((b) => b.s)
+    .join("\n")
+    .replace(MARKS, "")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .trim();
+}
+
+/** What a carried file with no name is. */
+const unnamed = (image: boolean): string => (image ? t("threadBoot.attach.file.image") : t("threadBoot.attach.file.attachment"));
+
 /** A carried file as one line names it: its name, else what it is; never its id. */
 function fileName(name: string, image: boolean): string {
-  return carriedName(name) || (image ? "Image" : "Attachment");
+  return carriedName(name) || unnamed(image);
 }
 
 /** What a long paste's chip is called (`thread/smartPaste.ts` registers it): `Log, 84 lines`, else `Pasted text`. */
@@ -268,7 +295,7 @@ let pasteLabelOf: (id: string) => string = () => "";
 export function setPasteLabel(of: (id: string) => string): void {
   pasteLabelOf = of;
 }
-const pasteName = (id: string): string => pasteLabelOf(id) || "Pasted text";
+const pasteName = (id: string): string => pasteLabelOf(id) || t("threadBoot.attach.pastedText");
 
 /** What an id is called, when the caller knows (`setTitles`); pure until then. */
 let titleOf: (id: string) => string = () => "";
@@ -312,7 +339,7 @@ export function gistOf(full: string, title: (id: string) => string = (id) => tit
   // A token's words where it stands (a file carried: where it stood).
   const { marked, toks, read, restore } = markTokens(text, (tok) => {
     if (tok.t === "att") return (carry(tok.start, tok.id, tok.name, looksLikeImage(tok.name)), GONE);
-    if (tok.t === "ref") return title(tok.id) || KIND_WORDS[tok.kind] || "Reference";
+    if (tok.t === "ref") return title(tok.id) || kindWord(tok.kind) || t("threadBoot.entity.reference");
     if (tok.t === "paste") return pasteName(tok.id);
     if (tok.t === "vault") return tok.label;
     return baseName(tok.path);
@@ -331,7 +358,7 @@ export function gistOf(full: string, title: (id: string) => string = (id) => tit
     let out = "";
     for (const p of piecesOf(b.s)) {
       if (p.t === "text" || p.t === "code") out += restore(p.s);
-      else if (p.t === "ref") out += said(p.label) || title(p.id) || KIND_WORDS[p.kind] || "Reference";
+      else if (p.t === "ref") out += said(p.label) || title(p.id) || kindWord(p.kind) || t("threadBoot.entity.reference");
       else if (p.t === "id") out += title(p.id) || p.id;
       else if (p.t === "file") out += said(p.name) || baseName(p.path);
       else if (p.t === "vault") out += said(p.label) || p.name;
@@ -367,7 +394,7 @@ type Token = ReturnType<typeof tokensIn>[number];
  * each stands as a mark of its own while the rest is read as markdown, so code, a fence or a backtick in a name never
  * cuts one or keeps it as words. `restore` puts each mark in words back as `word` says, once per place it is read;
  * `read` holds the tokens it put back, by their place in `toks`. Marks typed in the message are dropped first, so none
- * reads as a token it does not stand for. Shared by `gistOf` and `plainOf`.
+ * reads as a token it does not stand for. Shared by `gistOf` and `plainBlocks`.
  */
 function markTokens(text: string, word: (tok: Token) => string) {
   const toks = tokensIn(text);
@@ -419,7 +446,7 @@ const ATT_IN_NAME = /att_[0-9A-HJKMNP-TV-Z]{26}/;
 /** What a list of carried files is called on one line: one by its name; more by how many, and of what. */
 export function carriedLabel(files: readonly Carried[]): string {
   if (!files.length) return "";
-  if (files.length === 1) return files[0]!.name || (files[0]!.image ? "Image" : "Attachment");
-  const n = files.length;
-  return files.every((f) => f.image) ? `${n} images` : files.every((f) => !f.image) ? `${n} files` : `${n} attachments`;
+  if (files.length === 1) return files[0]!.name || unnamed(files[0]!.image);
+  const n = String(files.length);
+  return files.every((f) => f.image) ? t("threadBoot.attach.file.images", { n }) : files.every((f) => !f.image) ? t("threadBoot.attach.file.files", { n }) : t("threadBoot.attach.file.attachments", { n });
 }

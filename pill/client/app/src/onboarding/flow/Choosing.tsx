@@ -22,6 +22,8 @@ import { ReviewFlow } from "./ReviewFlow";
 import { Bar, Room } from "./Room";
 import type { JoinHost } from "./here";
 import { Take } from "./take";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 import "../onboarding.css";
 import "./flow.css";
 
@@ -49,7 +51,7 @@ export function Choosing(props: { shell: DesktopWorkspace }): JSX.Element {
       <div class="scr pd app r27" data-mode={mode()} data-choosing={step()}>
         <div class="onbw oflw">
           <main class="onb ofl" aria-labelledby="onb-h">
-            <Room take={take} step={step() === "join" ? "join" : "welcome"} shown={step} title={(st) => (st === "join" ? "Connect to another device" : st === "locked" ? "Couldn't sign in" : "Welcome to Pill")}>
+            <Room take={take} step={step() === "join" ? "join" : "welcome"} shown={step} title={(st) => (st === "join" ? t("onboarding.join.title") : st === "locked" ? t("onboarding.locked.title") : t("onboarding.welcome"))}>
               <Switch>
                 <Match when={step() === "welcome"}>
                   <Meet take={take} first={false} again={<Again shell={shell} />} />
@@ -83,10 +85,10 @@ function Again(props: { shell: DesktopWorkspace }): JSX.Element {
   return (
     <>
       <button type="button" class="onb-btn pri" aria-disabled={now() === "starting" ? "true" : undefined} aria-busy={now() === "starting" ? "true" : undefined} onClick={() => void start()}>
-        {now() === "starting" ? "Starting Pill" : now() === "failed" ? "Try again" : props.shell.local === "unused" ? "Set up Pill" : `Use ${thisWord()}`}
+        {now() === "starting" ? t("onboarding.choose.starting") : now() === "failed" ? t("common.tryAgain") : props.shell.local === "unused" ? t("onboarding.setUp") : t("onboarding.choose.use", { here: thisWord() })}
       </button>
       <button type="button" class="onb-btn q" aria-disabled={now() === "starting" ? "true" : undefined} onClick={() => now() !== "starting" && openOnboarding("join")}>
-        Connect to another device
+        {t("onboarding.join.title")}
       </button>
       <div class="ofl-under">
         <Show when={now() === "starting"}>
@@ -94,7 +96,7 @@ function Again(props: { shell: DesktopWorkspace }): JSX.Element {
         </Show>
         <Show when={now() === "failed"}>
           <p class="onb-fault" role="alert">
-            {`Pill couldn't start on ${thisWord()}.`}
+            {t("onboarding.choose.failed", { here: thisWord() })}
           </p>
         </Show>
       </div>
@@ -115,15 +117,15 @@ function Locked(props: { shell: DesktopWorkspace; take: Take }): JSX.Element {
   return (
     <Pane
       big
-      h="Couldn't sign in"
-      lede={`The sign-in saved on ${thisWord()} couldn't be read.`}
+      h={t("onboarding.locked.title")}
+      lede={t("onboarding.locked.lede", { here: thisWord() })}
       acts={
         <>
           <button type="button" class="onb-btn pri" aria-busy={now() === "asking" ? "true" : undefined} aria-disabled={now() ? "true" : undefined} onClick={() => void again()}>
-            Try again
+            {t("common.tryAgain")}
           </button>
           <button type="button" class="onb-btn q" aria-disabled={now() ? "true" : undefined} onClick={() => !now() && setLeaving(true)}>
-            Choose again
+            {t("onboarding.choose.again")}
           </button>
           <div class="ofl-under">
             <Show when={now()}>

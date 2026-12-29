@@ -251,13 +251,13 @@ try {
     setup.push(["api_provider.add", "Acme", cmd(app.hub, "api_provider.add", { ...both, name: "Acme", preset: "custom", label: "OpenRouter", base_url: provider.url, key: "demo-acme" })]);
     setup.push(["harness.set_auth", "codex", cmd(app.hub, "harness.set_auth", { harness: "codex", mode: "api", provider: "Acme" })]);
     setup.push(["account.turn_off", "Acme", cmd(app.hub, "account.turn_off", { account: "Acme" })]);
-    check(`Codex never settled on Acme, off: ${J({ acme: acct("Acme")?.state, codex: routeOf("codex") })}`, await settle(() => acct("Acme")?.state === "off" && routeOf("codex")?.provider === "Acme"));
+    check(`ChatGPT never settled on Acme, off: ${J({ acme: acct("Acme")?.state, codex: routeOf("codex") })}`, await settle(() => acct("Acme")?.state === "off" && routeOf("codex")?.provider === "Acme"));
   };
   // The Agent step draws the panel only while a harness waits, so not with Acme on again: on its own account, not
   // signed in, it still waits, and API provider pressed shows the picker with nothing between.
   const toAccount = async () => {
     setup.push(["harness.set_auth", "codex", cmd(app.hub, "harness.set_auth", { harness: "codex", mode: "account" })]);
-    check(`Codex never went back to its account: ${J(routeOf("codex"))}`, await settle(() => routeOf("codex")?.mode === "account"));
+    check(`ChatGPT never went back to its account: ${J(routeOf("codex"))}`, await settle(() => routeOf("codex")?.mode === "account"));
   };
   const toOn = async () => {
     setup.push(["account.turn_on", "Acme", cmd(app.hub, "account.turn_on", { account: "Acme" })]);
@@ -275,7 +275,7 @@ try {
     setup.push(["api_provider.add", "OpenRouter work", cmd(app.hub, "api_provider.add", { name: "OpenRouter work", preset: "openrouter", wire: "openai_compatible", models: { "GPT-6 Sol": "openai/gpt-6-sol" }, harnesses: ["codex"], verify: false, key: "demo-openrouter-work" })]);
     setup.push(["harness.set_auth", "codex", cmd(app.hub, "harness.set_auth", { harness: "codex", mode: "api", provider: "OpenRouter work" })]);
     setup.push(["account.turn_off", "OpenRouter work", cmd(app.hub, "account.turn_off", { account: "OpenRouter work" })]);
-    check(`Codex never settled on OpenRouter work, off: ${J({ state: acct("OpenRouter work")?.state, codex: routeOf("codex") })}`, await settle(() => acct("OpenRouter work")?.state === "off" && routeOf("codex")?.provider === "OpenRouter work"));
+    check(`ChatGPT never settled on OpenRouter work, off: ${J({ state: acct("OpenRouter work")?.state, codex: routeOf("codex") })}`, await settle(() => acct("OpenRouter work")?.state === "off" && routeOf("codex")?.provider === "OpenRouter work"));
   };
 
   /** One state: its picture, its numbers now and before, its checks on the numbers now. */
@@ -391,7 +391,7 @@ try {
     [`the cue 12 over the picker (${a?.cueToSel}, was ${b?.cueToSel})`, near(a?.cueToSel, 12)],
     [`Add a provider 12 under the picker (${a?.selToAdd}, was ${b?.selToAdd})`, near(a?.selToAdd, 12)],
     [`the picker names it ${NAMED} (${J(a?.picked)})`, a?.picked === NAMED],
-    [`the cue names it so (${J(a?.cue)})`, a?.cue === `${NAMED} is off, so Codex can't run. Turn it on, or choose another provider or switch to Account.`],
+    [`the cue names it so (${J(a?.cue)})`, a?.cue === `${NAMED} is off, so ChatGPT can't run. Turn it on, or choose another provider or switch to Account.`],
     [`the harness's row names it so (${J(a?.row)}; the Agent step has none)`, a?.row === null || a?.row === `${NAMED}: Off`],
   ]);
   await each(async (vp, mode, tag) => {
@@ -402,12 +402,12 @@ try {
       [`its lines centred on Connect (${a?.wordsToConnect}, was ${b?.wordsToConnect})`, near(a?.wordsToConnect, 0)],
       ...(vp.finger ? [[`Connect a finger's 44 (${a?.connectH})`, a?.connectH >= 44]] : []),
     ], `document.querySelector('.onb .onb-pr')`);
-    await settings(vp, mode, tag, "#/settings/models", "settings-models-off", `${title} === 'Models' && /: Off$/.test(${SAYS}.row ?? '')`, (a) => [[`Codex's row names it (${J(a?.row)})`, a?.row === `${NAMED}: Off`]]);
-    await settings(vp, mode, tag, "#/settings/models/codex", "settings-codex-off", `${title} === 'Codex' && !!document.querySelector('.us-page .hx-off') && !!document.querySelector('.us-page .hx-api select')`, (a) => [
-      [`its cue names it (${J(a?.cue)})`, (a?.cue ?? "").startsWith(`${NAMED} is off, so Codex can't run.`)],
+    await settings(vp, mode, tag, "#/settings/models", "settings-models-off", `${title} === 'Models' && /: Off$/.test(${SAYS}.row ?? '')`, (a) => [[`ChatGPT's row names it (${J(a?.row)})`, a?.row === `${NAMED}: Off`]]);
+    await settings(vp, mode, tag, "#/settings/models/codex", "settings-codex-off", `${title} === 'ChatGPT' && !!document.querySelector('.us-page .hx-off') && !!document.querySelector('.us-page .hx-api select')`, (a) => [
+      [`its cue names it (${J(a?.cue)})`, (a?.cue ?? "").startsWith(`${NAMED} is off, so ChatGPT can't run.`)],
       [`its picker names it (${J(a?.picked)})`, a?.picked === NAMED],
     ]);
-    await settings(vp, mode, tag, "#/settings/models/provider/add/router", "settings-router-connect-off", `!!document.querySelector('.us-page .pr-connect') && !!${SAYS}.row`, (a) => [[`Codex's row names it (${J(a?.row)})`, a?.row === `${NAMED}: Off`]]);
+    await settings(vp, mode, tag, "#/settings/models/provider/add/router", "settings-router-connect-off", `!!document.querySelector('.us-page .pr-connect') && !!${SAYS}.row`, (a) => [[`ChatGPT's row names it (${J(a?.row)})`, a?.row === `${NAMED}: Off`]]);
   });
 
   // On its own account, not signed in: the picker with no cue over it.
@@ -432,26 +432,26 @@ try {
       [`the Connection row's words inside it (${a?.connRowH} high)`, a?.connWordsIn === true],
       ...targets(vp, a),
     ], `${hReal}?.querySelector('.hx-api')`);
-    await settings(vp, mode, tag, "#/settings/models", "settings-models-on", `${title} === 'Models' && /^API: /.test(${SAYS}.row ?? '')`, (a) => [[`Codex's row names it (${J(a?.row)})`, a?.row === `API: ${NAMED}`]]);
+    await settings(vp, mode, tag, "#/settings/models", "settings-models-on", `${title} === 'Models' && /^API: /.test(${SAYS}.row ?? '')`, (a) => [[`ChatGPT's row names it (${J(a?.row)})`, a?.row === `API: ${NAMED}`]]);
   });
 
   // pill-router connected: its own page says how each harness not on it runs.
   await toRouter();
-  await each((vp, mode, tag) => settings(vp, mode, tag, "#/settings/models/provider/router", "settings-router-on", `!!document.querySelector('.us-page .pr-harnesses') && !!${SAYS}.row`, (a) => [[`Codex's row names it (${J(a?.row)})`, a?.row === `API: ${NAMED}`]]));
+  await each((vp, mode, tag) => settings(vp, mode, tag, "#/settings/models/provider/router", "settings-router-on", `!!document.querySelector('.us-page .pr-harnesses') && !!${SAYS}.row`, (a) => [[`ChatGPT's row names it (${J(a?.row)})`, a?.row === `API: ${NAMED}`]]));
 
   // A longer name, off: said whole on Models, where a phone's row end would cut its "Off"; pill-router's page says Off too.
   await toLong();
   const LONG = "OpenRouter (OpenRouter work): Off";
   await each(async (vp, mode, tag) => {
     await settings(vp, mode, tag, "#/settings/models", "settings-models-long", `${title} === 'Models' && /: Off$/.test(${SAYS}.row ?? '')`, (a, b) => [
-      [`Codex's row says it whole (${J(a?.row)}, ${a?.lines} lines)`, a?.row === LONG && a?.cut === false],
+      [`ChatGPT's row says it whole (${J(a?.row)}, ${a?.lines} lines)`, a?.row === LONG && a?.cut === false],
       [`clear of its chevron (${a?.toChevron})`, a?.toChevron >= 4],
       [`clear of both hairlines (${J(a?.toRules)})`, a?.toRules?.every((n) => n >= 4) === true],
       [`cut without its rule on a phone alone (${b?.cut})`, b?.cut === (vp.width < 600)],
       ...(b?.cut === false ? [[`the same without its rule where it fits (${J(b)})`, J(a) === J(b)]] : []),
     ], ".u-set-models li[data-harness] .u-set-v");
     await settings(vp, mode, tag, "#/settings/models/provider/router", "settings-router-off", `!!document.querySelector('.us-page .pr-harnesses') && /: Off$/.test(${SAYS}.row ?? '')`, (a) => [
-      [`Codex's row says it whole (${J(a?.row)})`, a?.row === LONG && a?.cut === false],
+      [`ChatGPT's row says it whole (${J(a?.row)})`, a?.row === LONG && a?.cut === false],
       [`clear of both hairlines (${J(a?.toRules)})`, a?.toRules?.every((n) => n >= 4) === true],
     ]);
   });

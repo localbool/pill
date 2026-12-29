@@ -10,6 +10,8 @@ import { Ic, str } from "../ui";
 import { bare, runs } from "./ansi";
 import type { Run } from "./ansi";
 import { createOutputFollow } from "./outputFollow";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 /** How often a running job's output is read. */
 const EVERY = 400;
@@ -128,11 +130,11 @@ export function trim(all: Run[], most = SHOWN_MOST): Run[] {
 /** How a job stands, in a word or two. */
 export function standing(row: Row | null | undefined): string {
   const state = str(row?.state);
-  if (state === "queued") return "Starting";
-  if (state === "running") return "Running";
-  if (state === "done") return "Exit 0";
-  if (state === "stopped") return "Stopped";
-  if (state === "failed") return row?.exit_code === null || row?.exit_code === undefined ? "Failed" : `Exit ${Number(row.exit_code)}`;
+  if (state === "queued") return t("jobs.job.starting");
+  if (state === "running") return t("jobs.job.running");
+  if (state === "done") return t("jobs.job.exitOk");
+  if (state === "stopped") return t("jobs.job.stopped");
+  if (state === "failed") return row?.exit_code === null || row?.exit_code === undefined ? t("jobs.job.failed") : t("jobs.job.exit", { code: String(Number(row.exit_code)) });
   return "";
 }
 
@@ -163,7 +165,7 @@ export function Output(props: { job: string; compact?: boolean; stop?: boolean; 
   return (
     <div class={`jo${props.compact ? " cpt" : ""}`} data-state={state()}>
       <Show when={out.text().length > 0 || out.dropped()}>
-        <pre class="jop" ref={(el) => follow.attach(el)} tabindex="0" aria-label={props.label ?? "Output"}>
+        <pre class="jop" ref={(el) => follow.attach(el)} tabindex="0" aria-label={props.label ?? t("jobs.job.output")}>
           <Show when={out.dropped()}>
             <span class="di">…{"\n"}</span>
           </Show>
@@ -185,15 +187,15 @@ export function Output(props: { job: string; compact?: boolean; stop?: boolean; 
         <span class="joa">
           <Show when={props.stop !== false && (state() === "running" || state() === "queued")}>
             <button type="button" class="btn" onClick={() => send("job.stop", { job: props.job })}>
-              Stop
+              {t("jobs.job.stop")}
             </button>
           </Show>
           <Show when={out.plain()}>
             <button
               type="button"
               class="ib"
-              aria-label={copied() ? "Copied" : "Copy output"}
-              title={copied() ? "Copied" : "Copy"}
+              aria-label={copied() ? t("jobs.job.copied") : t("jobs.job.copyOutput")}
+              title={copied() ? t("jobs.job.copied") : t("jobs.job.copy")}
               onClick={() => navigator.clipboard?.writeText(out.plain()).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1200)))}
             >
               <Ic i={copied() ? "i-check" : "i-copy"} class="ic s" />

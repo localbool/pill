@@ -15,6 +15,8 @@ import { HarnessAuth } from "../HarnessesStep";
 import { PairRequests } from "../DevicesStep";
 import { Go, I, narrow, openOnboarding } from "../parts";
 import { Pane } from "./parts";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 const COPIED_MS = 1800;
 
@@ -25,17 +27,17 @@ export const agentRows = (s: Setup) =>
     name: s.name(),
     ready: s.ready().map((h) => harnessName(str(h.name))),
     signInWaiting: s.signInHarnesses().length > 0,
-    unready: s.unready().length,
+    unready: s.unready().map(harnessName),
     named: s.named(),
     relayOn: s.conn().relayOn,
     relayReady: s.conn().relayReady,
-    paired: s.others().map((d) => str(d.name) || "A device"),
+    paired: s.others().map((d) => str(d.name) || t("onboarding.aDevice")),
     pairWaiting: s.waiting().length > 0,
   });
 
 export function Agent(props: { s: Setup }): JSX.Element {
   const s = props.s;
-  const prompt = createMemo(() => agentPrompt(s.name(), s.cli()));
+  const prompt = createMemo(() => agentPrompt(s.name(), s.cli(), { memory: s.memory.offered() }));
   const remote = () => narrow() || !onHubsComputer();
   const [copied, setCopied] = createSignal<"" | "yes" | "no">("", { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,35 +56,35 @@ export function Agent(props: { s: Setup }): JSX.Element {
   const all = () => rows().every((r) => r.done);
   let said = false;
   createEffect(all, (done) => {
-    if (done && !said) announce("Your agent is done");
+    if (done && !said) announce(t("onboarding.agent.done"));
     said = done;
   });
   const waits = () => s.signInHarnesses()[0] ?? s.unready()[0] ?? "";
   return (
     <Pane
-      h="Hand it to your agent"
-      lede={`Paste this into Claude Code, Codex or Cursor${remote() ? ` on ${s.machine() || "the computer Pill runs on"}` : ""}.`}
+      h={t("onboarding.agent.title")}
+      lede={remote() ? (s.machine() ? t("onboarding.agent.ledeOn", { machine: s.machine() }) : t("onboarding.agent.ledeLong")) : t("onboarding.agent.lede")}
       acts={
         <>
           <button type="button" class={{ "onb-btn onb-copy": true, pri: !all() }} onClick={() => void copy()}>
             <I i={copied() === "yes" ? "i-check" : "i-copy"} s />
-            {copied() === "yes" ? "Copied" : "Copy prompt"}
+            {copied() === "yes" ? t("common.copied") : t("onboarding.agent.copy")}
           </button>
           <button type="button" class={{ "onb-btn": true, pri: all(), q: !all() }} onClick={() => openOnboarding("ready")}>
-            Continue
+            {t("common.continue")}
           </button>
           <span class="onb-why" role="status">
-            {copied() === "no" ? "Copying is not allowed here. The prompt is selected." : ""}
+            {copied() === "no" ? t("onboarding.agent.notCopied") : ""}
           </span>
         </>
       }
     >
       <div class="onb-prompt ofl-prompt">
-        <pre ref={(el: HTMLPreElement) => (pre = el)} tabindex="0" aria-label="The prompt to paste">
+        <pre ref={(el: HTMLPreElement) => (pre = el)} tabindex="0" aria-label={t("onboarding.agent.promptLabel")}>
           {prompt()}
         </pre>
       </div>
-      <ul class="onb-ck ofl-ck" aria-label="What your agent has done">
+      <ul class="onb-ck ofl-ck" aria-label={t("onboarding.agent.didLabel")}>
         <For each={rows()} keyed={(r) => r.id}>
           {(r) => (
             <li class={r().done ? "on" : undefined} data-check={r().id} data-done={r().done ? "" : undefined}>
@@ -92,7 +94,7 @@ export function Agent(props: { s: Setup }): JSX.Element {
                 </Show>
               </span>
               <b>{r().title}</b>
-              <Show when={r().done || r().need} fallback={<Go step={r().id === "name" ? "assistant" : r().id === "harness" ? "harnesses" : "devices"} class="onb-lk">Do it here</Go>}>
+              <Show when={r().done || r().need} fallback={<Go step={r().id === "name" ? "assistant" : r().id === "harness" ? "harnesses" : "devices"} class="onb-lk">{t("onboarding.agent.here")}</Go>}>
                 <small>{r().state}</small>
               </Show>
               <Show when={r().need === "sign-in" && waits()}>

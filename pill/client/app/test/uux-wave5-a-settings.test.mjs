@@ -7,13 +7,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), {}, AS_MARKUP);
 const settings = read("settings/Settings.tsx");
 const form = read("settings/Form.tsx");
 const parts = read("settings/DetailParts.tsx");
@@ -35,6 +36,14 @@ const fn = (src, name) => {
 
 const F = await load("settings/findSettings");
 const { LEGAL_LINKS } = await load("home/legal");
+
+test("Settings' search finds a harness by its name and by the one it had before, each once", () => {
+  const found = (q) => F.findSettings(q, false).filter((f) => f.tab === "Harnesses").map((f) => f.words);
+  for (const [name, before] of [["Claude", "Claude Code"], ["ChatGPT", "Codex"], ["Muse", "Muse Code"]]) {
+    assert.deepEqual(found(name), [name], name);
+    assert.deepEqual(found(before), [name], before);
+  }
+});
 
 test("Settings 3: a typed word is found where a word starts, every word typed must be found", () => {
   assert.equal(F.wordsFound("Brand voice", "voice"), true);
@@ -76,7 +85,7 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
   const list = fn(settings, "SettingsAreaList");
   assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\), inView\(\)\) : \[\]\)\);/);
   assert.match(list, /onEnter=\{\(\) => finds\(\)\[0\] && openFind\(finds\(\)\[0\]!\.area, finds\(\)\[0\]!\.finds\[0\]!\)\}/, "Enter opens the first find");
-  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| f\.name === AREA_NAME\.get\(area\)\) return;\s*reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/, "the part a row is in opened, and the row brought into view and marked, as the move is made: never for one held back");
+  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*(?:\/\/[^\n]*\s*)?const key = f\.key \?\? f\.name;\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| key === AREA_NAME\.get\(area\)\) return;\s*reveal\(key, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/, "the part a row is in opened, and the row brought into view and marked, as the move is made: never for one held back");
   assert.match(list, /Nothing found/);
 });
 
@@ -110,7 +119,7 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   assert.match(ledger, /\.us-row-e \{[^}]*max-width: var\(--u-row-e-cap\);/, "a row's end by the kit's one 62% (unified.css)");
   assert.doesNotMatch(css, /--u-row-e-cap\s*:/, "the token never said again in settings2.css");
   // The token is said on unified.css's :root, which main.tsx loads before settings2.css.
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = asEnglish(readFileSync(resolve(SRC, "main.tsx"), "utf8"), {}, AS_MARKUP);
   const at = (f) => main.indexOf(`import "./design/${f}";`);
   assert.ok(at("unified.css") >= 0 && at("unified.css") < at("settings2.css"), "unified.css loads before settings2.css");
   assert.match(ledger, /\.us-rows > li \+ li \{\s*border-top: 1px solid var\(--u-rule\);/);
@@ -146,7 +155,7 @@ test("Settings 2: the controls: a text in a sheet, a choice on the native select
   assert.match(text, /if \(no\) setWrong\(no\);\s*else setOpen\(false\);/, "refused: the sheet stays open and says it");
   // A choice is the app's native select (ruling 41); a row's refused write goes back and says it in a toast.
   assert.match(fn(form, "LChoice"), /<Select class=\{busy\(\) \? "us-wait" : undefined\} aria-labelledby=\{id\} value=\{value\(\)\} options=\{props\.options\} placeholder=\{props\.none\} fault=\{props\.fault\}/);
-  assert.match(form, /function rowWrite\(fallback: string\) \{[\s\S]*?if \(no\) toast\(\{ text: no, tone: "fault" \}\);[\s\S]*?toast\(\{ text: "Couldn't reach your hub\. Try again\.", tone: "fault" \}\);/);
+  assert.match(form, /function rowWrite\(fallback: \(\) => string\) \{[\s\S]*?if \(no\) toast\(\{ text: no, tone: "fault" \}\);[\s\S]*?toast\(\{ text: "Couldn't reach your hub\. Try again\.", tone: "fault" \}\);/);
   const long = fn(form, "LLongChoice");
   assert.match(long, /<KitSearch label=\{props\.search\}/);
   assert.match(long, /No match/);
@@ -250,7 +259,7 @@ test("Settings 4: Auto-settle: Off, the presets, a saved amount in its place by 
   assert.equal(words(45 * 60_000), "45 minutes");
   assert.equal(words(2 * 3_600_000), "2 hours");
   assert.equal(words(10 * 86_400_000), "10 days");
-  assert.match(fn(settings, "settleWords"), /const word = u === "days" \? "day" : u === "hours" \? "hour" : "minute";/);
+  assert.match(fn(settings, "settleWords"), /return amountWords\(n, u\);/);
   const opts = fn(settings, "settleOptions");
   assert.match(opts, /presets\.findIndex\(\(o\) => o\.value !== "" && Number\(o\.value\) > saved\)/, "in its place by length");
   assert.match(opts, /\{ value: "custom", name: "Custom" \}/);
@@ -266,7 +275,7 @@ test("Settings 4: Auto-settle: Off, the presets, a saved amount in its place by 
 
 test("Settings 4: Snooze intervals are a list and a page each; Reset and Remove ask first; the last one stays", () => {
   const list = fn(settings, "SnoozeList");
-  assert.match(list, /<LSection name="Intervals" action=\{\{ label: "Add interval", onPress: add \}\}>/);
+  assert.match(list, /<LSection name="Intervals" action=\{\{ label: "Add interval", add: true, onPress: add \}\}>/);
   assert.match(list, /label: "3 hours", kind: "relative", amount: 3, unit: "hours"/);
   assert.match(list, /disabled=\{isDefault\(snoozePresets\(\)\)\}/, "Reset dimmed while the list is the defaults");
   assert.match(list, /title="Reset to defaults\?"/);
@@ -279,7 +288,7 @@ test("Settings 4: Snooze intervals are a list and a page each; Reset and Remove 
   assert.match(page, /lead="What is already snoozed keeps its time\."/);
   assert.match(page, /toast\(`\$\{label\} removed`\)/);
   // When an interval wakes, compiled from the source and run.
-  const wakes = new Function("pad2", `const WEEKDAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]; return ${fn(settings, "wakesWords").replace(/^export /, "").replace(/\(p: SnoozePresetSpec\): string/, "(p)")}`)((n) => String(n).padStart(2, "0"));
+  const wakes = new Function("pad2", `const WEEKDAY_NAMES = () => ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]; ${fn(settings, "amountWords").replace(/\(n: number, unit: string\): string/, "(n, unit)")} return ${fn(settings, "wakesWords").replace(/^export /, "").replace(/\(p: SnoozePresetSpec\): string/, "(p)")}`)((n) => String(n).padStart(2, "0"));
   assert.equal(wakes({ kind: "relative", amount: 1, unit: "hours" }), "In 1 hour");
   assert.equal(wakes({ kind: "relative", amount: 3, unit: "days" }), "In 3 days");
   assert.equal(wakes({ kind: "today", hour: 18, minute: 0 }), "Today at 18:00");
@@ -389,7 +398,8 @@ test("Settings 1, U5-A's half: the list of areas, the page at an address on one 
   assert.match(list, /<Page title="Settings" layout="reading"/, "the phone's root: Settings in its bar, once");
   const at = fn(settings, "SettingsAt");
   assert.match(at, /layout=\{def\(\)\?\.wide\?\.\(rest\(\)\) \? "wide" : "reading"\}/, "760 to read, 1200 for a list (ruling 25)");
-  assert.match(at, /deskBack=\{!!up\(\) && \(!props\.routed \|\| wideDetailBack\(\)\)\}/, "Back on the desktop only on a page inside an area, and at an address only with no sidebar Back beside it (#38479)");
+  assert.match(at, /trail=\{props\.routed \? <ScreenTrail at=\{page\} crowded=\{crowded\(\)\} \/> : <Crumbs trail=\{hosted\(\)\} crowded=\{crowded\(\)\} \/>\}/, "its trail; hosted in a window, the window's own way up");
+  assert.match(at, /const crowded = \(\) => !!def\(\)\?\.tools && rest\(\)\.length > 0;/, "a narrow bar with tools of its own: `…` alone");
   assert.match(at, /This page did not open\./);
   assert.match(at, /<SettingsNotFound go=\{props\.go\} \/>/);
   assert.match(fn(settings, "SettingsNotFound"), /title="Nothing at this address" text="The setting may have moved\."[\s\S]*Open Settings/);
@@ -512,7 +522,7 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   assert.match(settings, /index: \(\) => generalIndex\(settings\(\)\)/);
 });
 
-test("P1-3: Back from every Memory page lands on a page, never on Nothing at this address", () => {
+test("P1-3: up from every Memory page lands on a page, never on Nothing at this address", () => {
   const titleSrc = fn(memory, "memoryTitle").replace(/^export /, "").replace("(path: string[]): string", "(path)").replace(/!\]/g, "]");
   const upSrc = fn(memory, "memoryUp").replace(/^export /, "").replace("(path: string[]): string[]", "(path)");
   const { memoryTitle, memoryUp } = new Function("sourceTitle", `${titleSrc}\n${upSrc}\nreturn { memoryTitle, memoryUp };`)((id) => ({ src_1: "Claude Code" })[id] ?? "Not found");
@@ -528,10 +538,12 @@ test("P1-3: Back from every Memory page lands on a page, never on Nothing at thi
   assert.equal(memoryTitle(["nope"]), "Not found");
   assert.match(memory, /<Show when=\{page\(\) === "" \|\| \(page\(\) === "source" && props\.path\.length === 1\)\}>\s*<MemoryPage/);
   assert.match(settings, /memory: \{ Area: [^\n]*up: memoryUp \}/);
-  // SettingsAt asks the area where Back goes, and guards an area it does not know.
+  // SettingsAt asks the area what stands above a page inside it.
   const at = fn(settings, "SettingsAt");
   assert.match(at, /def\(\) && rest\(\)\.length && !def\(\)!\.within\?\.\(rest\(\)\) \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
-  assert.match(at, /if \(!u \|\| !def\(\)\) return "Settings";/);
+  assert.match(at, /createEffect\(said, \(x\) => \(x \? sayAbove\(x\.at, x\.steps\) : undefined\)\);/);
+  // What is shown within an area's own page (a Vault entry beside its list) is no page of its own: the trail is the area's.
+  assert.match(at, /return a && rest\(\)\.length && def\(\)\?\.within\?\.\(rest\(\)\) \? settingsAt\(a\) : null;/);
 });
 
 test("P2-3: SettingsAt makes its areas once and keys the page on the area's id", () => {
@@ -577,7 +589,7 @@ test("P2-4 to P2-8: wide pages, toasts over the window, the phone's whole-row ch
   assert.match(memory, /export const memorySays = \(\): string => \(notSent\(\) > 0 \? `\$\{notSent\(\)\} not sent` : indexWord\(recallNow\(\)\)\);/);
   assert.match(memory, /export const memoryWaits = \(\): number => \(notSent\(\) > 0 \? 1 : 0\);/);
   assert.match(memory, /^const \[told, setTold\] = createSignal<Told \| null>\(null, \{ ownedWrite: true \}\);/m, "module state, not the page's");
-  assert.match(memory, /value=\{notSent\(\) \? `\$\{notSent\(\)\} not sent` : count\(uploaded\(\), "session"\)\} fault=\{notSent\(\) > 0\}/);
+  assert.match(memory, /value=\{notSent\(\) \? `\$\{notSent\(\)\} not sent` : uploaded\(\) === 1 \? `\$\{uploaded\(\)\} session` : `\$\{uploaded\(\)\} sessions`\} fault=\{notSent\(\) > 0\}/);
   assert.match(settings, /says: memorySays, waits: memoryWaits/);
   const word = new Function("str", "lagWords", `${fn(memory, "indexWord").replace(/^export /, "").replace("(r: Row): string", "(r)")}; return indexWord;`)((v) => (v == null ? "" : String(v)), (s) => `${Math.round(s / 60)} min`);
   assert.equal(word({}), "Checking");
@@ -607,12 +619,15 @@ test("Minors: LRow's help and its page, the refusal words, the stops' words, the
   assert.ok(!/from "\.\/Form"/.test(overlay), "Overlay no longer imports Form: no Form -> kit/Sheet -> Overlay -> Form cycle");
 });
 
-test("M4: a section's phone row leads with a plus only when its action adds (Add …, New …), unless it says otherwise", () => {
+test("M4: a section's phone row leads with a plus only when its action says it adds, never by the words on it", () => {
   assert.match(parts, /\n  add\?: boolean;\n/);
-  const said = parts.match(/const showPlus = \(a: LAction\) => a\.add \?\? (\/\^\(Add\|New\)\\b\/i)\.test\(a\.label\);/);
-  assert.ok(said, "showPlus");
+  assert.match(parts, /const showPlus = \(a: LAction\) => a\.add === true;/);
   assert.match(fn(parts, "LSection"), /<button type="button" class="us-row us-add"[^\n]*onClick=\{\(\) => press\(a\(\)\)\}>\s*<Show when=\{showPlus\(a\(\)\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<\/Show>/);
-  const adds = new Function(`return ${said[1]}`)();
-  for (const l of ["Add account", "Add server", "Add skill", "Add interval", "New project", "add a key"]) assert.ok(adds.test(l), l);
-  for (const l of ["Look again", "Upload sessions", "Edit", "Who uses it", "Update", "Replace files", "Choose another", "Test", "Collapse all", "Expand all", "Address", "Newsletter"]) assert.ok(!adds.test(l), l);
+  // So every section's own "Add …" and "New …" says it.
+  const missed = [];
+  for (const f of readdirSync(SRC, { recursive: true }).filter((n) => n.endsWith(".tsx"))) {
+    const text = asEnglish(readFileSync(join(SRC, f), "utf8"), {}, AS_MARKUP);
+    for (const m of text.matchAll(/<LSection\b[^\n]*?action=\{[^\n]*?label: "((?:Add|New)\b[^"]*)"([^\n]*)/g)) if (!/\badd: true/.test(m[2])) missed.push(`${f}: ${m[1]}`);
+  }
+  assert.deepEqual(missed, []);
 });

@@ -1,12 +1,13 @@
-// What Back and Forward say: the screen they go to, by the name the app gives it (the locked glossary), so a button
-// never says "Back" while it lands somewhere the member did not expect. "Back to Inbox", "Back to Home", "Back to
-// <thread title>", "Back to Models", "Forward to <place>". Pure over a resolver of names (`Names`); `liveNames` reads
-// them from the device's copy, kept current while a screen reads them. Every Back's `aria-label` and `title` (and its
-// words where it shows them) reads here.
+// The name the app gives a screen (the locked glossary): what a swipe's pill says of where Back lands, and what a crumb is
+// called (`breadcrumbs.ts`). "Inbox", "Home", a thread's title, "Models". Pure over a resolver of names (`Names`);
+// `liveNames` reads them from the device's copy, kept current while a screen reads them.
 
 import { createSignal, getObserver, onCleanup, runWithOwner } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 import type { Place } from "../route";
 import { the } from "../sync";
 import { inboxHistoryActive } from "../asks/historyOffered";
@@ -15,9 +16,8 @@ import { chatTitle } from "../chat/names";
 import { titleOf as askTitle } from "../asks/askTitle";
 import { noticeSheetParts } from "../asks/mobileInbox";
 import { parseTaskTitle } from "../outcome/title";
-import { nameCrumb, saidName } from "./crumbNames";
+import { saidName } from "./crumbNames";
 import { settingsPageName } from "./settingsPageNames";
-import { shownPreviousPlace, shownUpOf } from "./shownPlace";
 import { viewName } from "../views/model";
 
 /** Settings names its pages here as it loads (the leaf `settingsPageNames.ts`, which imports nothing of the app). */
@@ -60,24 +60,28 @@ const isYou = (id: string | null | undefined): boolean => /^you-\d+$/.test(id ??
 const isId = (part: string): boolean => /^[a-z]{2,5}_[0-9A-Za-z]{6,}$/.test(part);
 
 /** Settings' areas by their address part, as the list of areas names them. */
-const AREA_NAMES: Readonly<Record<string, string>> = {
-  general: "General",
-  notifications: "Notifications",
-  agents: "Agents",
-  models: "Models",
-  skills: "Skills",
-  integrations: "Integrations",
-  memory: "Memory",
-  voice: "Voice",
-  places: "Places",
-  "isolated-vms": "Isolated VMs",
-  devices: "Devices",
-  updates: "Updates",
-  projects: "Projects",
-};
+const AREA_NAMES = {
+  general: "shell.area.general",
+  appearance: "shell.area.appearance",
+  notifications: "shell.area.notifications",
+  agents: "shell.area.agents",
+  models: "common.models",
+  skills: "shell.area.skills",
+  integrations: "shell.area.integrations",
+  memory: "common.memory",
+  vault: "shell.area.vault",
+  voice: "shell.area.voice",
+  places: "shell.area.places",
+  "isolated-vms": "shell.area.vms",
+  devices: "shell.area.devices",
+  updates: "shell.area.updates",
+  projects: "common.projects",
+} as const satisfies Record<string, Key>;
+const areaName = (area: string): string => (Object.hasOwn(AREA_NAMES, area) ? t(AREA_NAMES[area as keyof typeof AREA_NAMES]) : "");
 
 /** The Assistant's tabs as drawn. */
-const TAB_NAMES: Readonly<Record<string, string>> = { approved: "Approved", lines: "Channels", requests: "Requests" };
+const TAB_NAMES = { approved: "shell.crumb.approved", lines: "shell.crumb.channels", requests: "shell.crumb.requests" } as const satisfies Record<string, Key>;
+const tabName = (tab: string): string => (Object.hasOwn(TAB_NAMES, tab) ? t(TAB_NAMES[tab as keyof typeof TAB_NAMES]) : t("common.assistant"));
 
 /** A word of an address read as a name ("prices" → "Prices"); none for an id (`int_01…`). */
 const wordName = (part: string): string => (isId(part) ? "" : part.charAt(0).toUpperCase() + part.slice(1).replace(/[-_]+/g, " "));
@@ -94,98 +98,88 @@ const slugName = (slug: string): string => wordName(slug.split("/").pop() || slu
  */
 export function placeLabel(p: Place, names: Names = {}): string {
   const s = p.screen;
-  const projectName = () => (p.project ? names.project?.(p.project) || "Project" : "Home");
+  const projectName = () => (p.project ? names.project?.(p.project) || t("common.project") : t("common.home"));
   switch (s.kind) {
     case "none":
       return projectName();
     case "thread":
-      if (s.lineage) return "Lineage";
-      return (s.run && names.run?.(s.id, s.run)) || names.thread?.(s.id) || "Thread";
+      if (s.lineage) return t("common.lineage");
+      return (s.run && names.run?.(s.id, s.run)) || names.thread?.(s.id) || t("common.thread");
     case "new":
-      return p.project ? "New discussion" : "New thread";
+      return p.project ? t("common.newDiscussion") : t("common.newThread");
     case "needs":
-      if (s.ask) return names.ask?.(s.ask) || "Ask";
-      if (s.notice) return names.notice?.(s.notice) || "Notice";
-      if (inboxHistoryActive(s)) return "Inbox history";
-      return "Inbox";
+      if (s.ask) return names.ask?.(s.ask) || t("common.ask");
+      if (s.notice) return names.notice?.(s.notice) || t("common.notice");
+      if (inboxHistoryActive(s)) return s.home ? t("shell.crumb.homeInboxHistory") : t("shell.crumb.inboxHistory");
+      return t("common.inbox");
     case "runs":
-      if (s.id) return names.routine?.(s.id) || "Routine";
-      return "Routines";
+      if (s.id) return names.routine?.(s.id) || t("common.routine");
+      return t("common.routines");
     case "outcome":
-      if (s.item) return names.item?.(s.item) || "Task";
-      if (s.id === "other") return "Other";
-      return names.outcome?.(s.id) || "Outcome";
+      if (s.item) return names.item?.(s.item) || t("common.task");
+      if (s.id === "other") return t("common.other");
+      return names.outcome?.(s.id) || t("common.outcome");
     case "board":
-      if (s.post) return "Post";
+      if (s.post) return t("common.post");
       // A channel by its name; one addressed by its id with no name held yet is the Board, never the id.
-      if (s.channel) return names.channel?.(s.channel) || (isId(s.channel) ? "Board" : s.channel);
-      return "Board";
+      if (s.channel) return names.channel?.(s.channel) || (isId(s.channel) ? t("common.board") : s.channel);
+      return t("common.board");
     case "wiki":
-      if (s.slug) return names.wiki?.(s.slug, s.contact ? { contact: s.contact } : { project: p.project ?? "" }) || slugName(s.slug) || "Wiki doc";
-      if (s.folder) return slugName(s.folder) || "Wiki";
-      if (isYou(s.contact)) return "Your wiki";
-      if (s.contact) return `${names.contact?.(s.contact) || "Contact"}'s wiki`;
-      return "Wiki";
+      if (s.slug) return names.wiki?.(s.slug, s.contact ? { contact: s.contact } : { project: p.project ?? "" }) || slugName(s.slug) || t("common.wikiDoc");
+      if (s.folder) return slugName(s.folder) || t("common.wiki");
+      if (isYou(s.contact)) return t("shell.crumb.yourWiki");
+      if (s.contact) return t("shell.crumb.wikiOf", { name: names.contact?.(s.contact) || t("common.contact") });
+      return t("common.wiki");
     case "files":
-      if (s.path) return lastName(s.path) || "Files";
-      return "Files";
+      if (s.path) return lastName(s.path) || t("common.files");
+      return t("common.files");
     case "terminal":
-      return terminalAway(s) ? "Home" : "Terminal";
+      return terminalAway(s) ? t("common.home") : t("common.terminal");
     case "deliverable":
-      return names.deliverable?.(s.id) || "Deliverable";
+      return names.deliverable?.(s.id) || t("common.deliverable");
     case "settings-page": {
-      if (s.unknown || !s.area) return "Settings";
-      if (s.area === "projects" && s.path?.length) return names.project?.(s.path[0]!) || "Project settings";
+      if (s.unknown || !s.area) return t("common.settings");
+      if (s.area === "projects" && s.path?.length) return names.project?.(s.path[0]!) || t("shell.crumb.projectSettings");
       // A page under an area by the name its own bar draws; the address's last word only while that name is not known.
       const named = s.path?.length ? names.settings?.(s.area, s.path) : "";
       if (named) return named;
       const last = s.path?.at(-1);
-      return (last && wordName(last)) || AREA_NAMES[s.area] || "Settings";
+      return (last && wordName(last)) || areaName(s.area) || t("common.settings");
     }
     case "settings":
-      return "Settings";
+      return t("common.settings");
     case "assistant":
-      if (isYou(s.sel) && s.tab === "approved") return "You";
-      if (s.sel && s.tab === "approved") return names.contact?.(s.sel) || "Contact";
-      if (s.tab) return TAB_NAMES[s.tab] ?? "Assistant";
-      return "Assistant";
+      if (isYou(s.sel) && s.tab === "approved") return t("common.you");
+      if (s.sel && s.tab === "approved") return names.contact?.(s.sel) || t("common.contact");
+      if (s.tab) return tabName(s.tab);
+      return t("common.assistant");
     case "chat":
-      return isYou(s.contact) ? "You" : names.contact?.(s.contact) || "Chat";
+      return isYou(s.contact) ? t("common.you") : names.contact?.(s.contact) || t("shell.crumb.chat");
     case "usage":
-      return "Usage";
+      return t("common.usage");
     case "roles":
-      return s.role ? names.role?.(s.role) || "Role" : "Roles";
+      return s.role ? names.role?.(s.role) || t("common.role") : t("common.roles");
     case "queue":
-      return "Queue";
+      return t("common.queue");
     case "overview":
-      return "Overview";
+      return t("common.overview");
     case "agent-discussions":
-      return "Agent Activity";
+      return t("common.agentActivity");
     case "deliverables":
-      return "Deliverables";
+      return t("common.deliverables");
     case "views":
-      return "Views";
+      return t("common.views");
     case "view":
-      return names.view?.(s.slug, p.project) || "View";
+      return names.view?.(s.slug, p.project) || t("common.view");
     case "onboarding":
-      return "Setup";
+      return t("shell.crumb.setup");
     case "in-app":
       // The In-app chat is named as its sidebar row names it: the assistant's own name (`ui.tsx` ASSISTANT_NAME else).
       return names.assistant?.() || ASSISTANT_FALLBACK;
   }
 }
 
-/** "Back to <place>", or plain "Back" when there is nowhere named to go. */
-export function backLabelFor(to: Place | null, names: Names = {}): string {
-  return to ? `Back to ${placeLabel(to, names)}` : "Back";
-}
-
-/** "Forward to <place>", or plain "Forward". */
-export function forwardLabelFor(to: Place | null, names: Names = {}): string {
-  return to ? `Forward to ${placeLabel(to, names)}` : "Forward";
-}
-
-/** A row a Back's name reads, kept current while a screen reads it: watched for as long as one reader holds it. */
+/** A row a name reads, kept current while a screen reads it: watched for as long as one reader holds it. */
 interface HeldRow {
   /** The copy it is watched in: a copy started since (another hub, signed in again) watches its own. */
   pill: object;
@@ -299,14 +293,6 @@ const listedTitle = (kind: string, where: Record<string, string> | undefined, ma
   return row ? titled(row) : "";
 };
 
-/**
- * Names a run by its task while the screen that knows it is shown (`nameCrumb`); the function returned takes the name
- * back, unless a screen shown since has named it again (a sibling run opened from this one, whose parent is the same).
- */
-export function nameRun(thread: string, run: string, task: string): () => void {
-  return nameCrumb({ project: null, screen: { kind: "thread", id: thread, run } }, task);
-}
-
 const placed = (screen: Place["screen"]): string => saidName({ project: null, screen });
 /** A row's name in the device's copy, else the one its own screen said this session (`nameCrumb`). */
 const nameOr = (row: (id: string) => string, screen: (id: string) => Place["screen"]) => (id: string): string => row(id) || placed(screen(id));
@@ -356,16 +342,3 @@ export const liveNames: Names = {
     }
   },
 };
-
-/**
- * Where the app's one Back goes from the screen shown: the screen behind it in this session, else the one above. Read
- * from the frame shown (`shownPlace`), so a Back drawn while a move waits on its thread keeps its words and its place.
- */
-export function backTarget(): Place | null {
-  return shownPreviousPlace() ?? shownUpOf();
-}
-
-/** What the app's one Back says from the screen shown, reactive: "Back to Inbox". */
-export function backLabel(): string {
-  return backLabelFor(backTarget(), liveNames);
-}

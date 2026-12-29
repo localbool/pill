@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ask::{AnswerValue, AskSecretLeaseStatus, AskSpendStatus, Attachment, NewPart};
+use crate::ask::{AnswerValue, AskSecretLeaseStatus, AskSpendStatus, AskUnlockKind, Attachment, NewPart};
 use crate::event::CommandId;
 use crate::ids::*;
 use crate::rank::Rank;
@@ -61,7 +61,6 @@ fn null_as_discarded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Er
 }
 
 null_as! {
-    null_as_manual: ClosesOn = manual;
     null_as_default_lease: Millis = default_lease;
     null_as_plain_rule: RuleKind = plain_rule;
     null_as_on: bool = on;
@@ -155,7 +154,12 @@ pub struct ProposedRoleModel {
 }
 
 /// The most changes one `settings.propose` bundles.
-pub const BUNDLED_CHANGES_MOST: usize = 12;
+pub const BUNDLED_CHANGES_MOST: usize = 32;
+
+/// The feature (`crate::features`) under which agents are told a bundle may
+/// span projects and the workspace, and its review groups them. The record
+/// takes such a bundle either way.
+pub const CROSS_PROJECT_SETTINGS_FEATURE: &str = "cross_project_settings_propose";
 
 /// Several settings proposed to the member as one ask, a part each
 /// (`settings.propose`): together (default), none is made until all are
@@ -169,7 +173,7 @@ pub struct SettingsPropose {
     /// True (default): the changes go together.
     #[serde(default = "yes", deserialize_with = "null_as_yes")]
     pub together: bool,
-    /// 1 to 12 changes, all in one project or all outside projects.
+    /// 1 to 32 changes, in one or more projects, the workspace, or both.
     pub changes: Vec<BundledChange>,
 }
 
@@ -1108,20 +1112,92 @@ fn manual() -> ClosesOn {
     ClosesOn::Manual
 }
 
-/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
-/// or a bare role ID (`"rol_..."`), read as an agent of that role. Its
-/// schema stays `Holder`'s (a string the hub reads as a JSON object is
-/// still unwrapped first), and `Holder` itself is written as ever.
-fn holder_or_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
-    use serde::de::Error;
-    match Option::<Value>::deserialize(d)? {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => match RoleId::parse(text.trim()) {
-            Ok(role) => Ok(Some(Holder::Agent { role: Some(role) })),
-            Err(e) => Err(D::Error::custom(format!("`holder` is an object such as {{\"kind\":\"agent\",\"role\":\"rol_...\"}}, or a bare role ID: {e}"))),
-        },
-        Some(other) => Holder::deserialize(other).map(Some).map_err(D::Error::custom),
+/// A value sent as the object it is stored as, or said in words its type
+/// reads (`FromStr`).
+struct Said<T>(T);
+
+impl<'de, T> Deserialize<'de> for Said<T>
+where
+    T: Deserialize<'de> + std::str::FromStr<Err = String>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match Value::deserialize(d)? {
+            Value::String(text) => text.parse().map(Said).map_err(D::Error::custom),
+            other => T::deserialize(other).map(Said).map_err(D::Error::custom),
+        }
     }
+}
+
+/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
+/// or in words (`agent`, a bare role ID, `none`...,
+/// [`HOLDER_WORDS`](crate::rows::HOLDER_WORDS)). Its schema stays
+/// `Holder`'s (a string the hub reads as a JSON object is still unwrapped
+/// first), and `Holder` itself is written as ever.
+fn holder_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
+    Ok(Option::<Said<Holder>>::deserialize(d)?.map(|said| said.0))
+}
+
+/// [`holder_said`], for `item_hold`, which must name one.
+fn holder_named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Holder, D::Error> {
+    Ok(Said::<Holder>::deserialize(d)?.0)
+}
+
+/// What closes an item as `item_file` reads it: a `ClosesOn` object, in
+/// words ([`CLOSES_ON_WORDS`](crate::rows::CLOSES_ON_WORDS)), or `null` for
+/// the default, by hand.
+fn null_as_manual<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClosesOn, D::Error> {
+    Ok(Option::<Said<ClosesOn>>::deserialize(d)?.map_or_else(manual, |said| said.0))
+}
+
+impl ClosesOn {
+    /// `closes_on` as `item_file` reads it ([`null_as_manual`]): for a guard
+    /// that must hold what a call means, whichever way it is sent.
+    pub fn said(value: &Value) -> Result<ClosesOn, String> {
+        null_as_manual(value).map_err(|why| why.to_string())
+    }
+}
+
+/// One of `item_file`'s waits: a [`NewWait`] object, or what it is on in
+/// words ([`WAIT_ON_WORDS`](crate::rows::WAIT_ON_WORDS)).
+struct WaitSaid(NewWait);
+
+impl<'de> Deserialize<'de> for WaitSaid {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Reads;
+        impl<'de> serde::de::Visitor<'de> for Reads {
+            type Value = NewWait;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "a wait: {}, or an object with `on`", crate::rows::WAIT_ON_WORDS)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<NewWait, E> {
+                let on = text.parse().map_err(E::custom)?;
+                Ok(NewWait { on, stuck_after: None, when: None, on_skip: OnSkip::default() })
+            }
+
+            // Read in place, so an error in one still names its field.
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<NewWait, A::Error> {
+                NewWait::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_any(Reads).map(WaitSaid)
+    }
+}
+
+/// `item_file`'s `waits_on`: each wait ([`WaitSaid`]), a `null` among them
+/// left out; `null` for the list, none.
+fn null_as_no_waits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NewWait>, D::Error> {
+    let said = Option::<Vec<Option<WaitSaid>>>::deserialize(d)?;
+    Ok(said.unwrap_or_default().into_iter().flatten().map(|wait| wait.0).collect())
+}
+
+/// `item_file`'s `things`: each named, a `null` among them left out; `null`
+/// for the list, none.
+fn null_as_no_things<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ThingName>, D::Error> {
+    let said = Option::<Vec<Option<ThingName>>>::deserialize(d)?;
+    Ok(said.unwrap_or_default().into_iter().flatten().collect())
 }
 
 /// The lease an item claim (or renewal, or a thread made with
@@ -1169,12 +1245,12 @@ pub struct ItemFile {
     pub rank: Option<Rank>,
     /// Who holds it; left out, nobody. Agent: its role (or a bare `rol_` ID),
     /// or none for any; taken by `claim`.
-    #[serde(default, deserialize_with = "holder_or_role")]
+    #[serde(default, deserialize_with = "holder_said")]
     pub holder: Option<Holder>,
     #[serde(default = "manual", deserialize_with = "null_as_manual")]
     #[schemars(with = "Option<ClosesOn>")]
     pub closes_on: ClosesOn,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_no_waits")]
     pub waits_on: Vec<NewWait>,
     /// The kinds of action it will take, from the project's gates.
     ///
@@ -1184,7 +1260,7 @@ pub struct ItemFile {
     #[serde(default, deserialize_with = "null_as_default")]
     pub gate: Vec<String>,
     /// The things it is about.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_no_things")]
     pub things: Vec<ThingName>,
     /// Who or what reports it. Left out, it is the caller.
     #[serde(default)]
@@ -1258,19 +1334,25 @@ pub struct ItemHold {
     ///
     /// For an agent, the role it is for, or none for any; a thread takes
     /// it by `item.claim`.
+    #[serde(deserialize_with = "holder_named")]
     pub holder: Holder,
     #[serde(default)]
     pub note: Option<String>,
-    /// The run's `claim.epoch`; an older claim's is refused.
+    /// Its `claim.epoch`.
     ///
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
     pub epoch: Option<u64>,
-    /// False: Hive places it, not the hub. True (Hive or the member) lets the hub start it again.
+    /// False: only Hive starts it.
+    ///
+    /// True lets the hub start it again, which is Hive's or the member's to
+    /// say: a worker's is ignored, and its answer says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_dispatch: Option<bool>,
-    /// Where its next thread runs, this task alone (`places_targets`).
+    /// Next run's place (`places_targets`).
+    ///
+    /// Where its next thread runs, for this task alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
     /// Drop its own target (its role's applies). Not with `target`.
@@ -1284,7 +1366,7 @@ pub struct ItemHold {
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
     // An inline `handoff@1` (<=6 KiB) told to its next worker; left out,
     // any earlier one is cleared. Said in the tool's own words: the field
-    // is shown bare, to keep `item_hold` within its 2 KB.
+    // is shown bare, to keep `item_hold` within its 800 B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::handoff::bare_object_schema")]
     pub handoff: Option<serde_json::Value>,
@@ -3804,17 +3886,25 @@ pub struct ThreadCreate {
 /// What a thread says it is doing, for the work registry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadRegister {
+    /// Left out: itself. Or one it started; a Hive: its project's.
+    ///
     /// Left out by a thread: itself. It may register a thread it started
     /// (any depth); a project's Hive, any of its project's; the member, any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
-    /// A short title, one line, 1..=80 characters. Needed the first time;
-    /// left out (or blank) after, the registered title stays.
+    /// One line, ≤80; needed the first time.
+    ///
+    /// Left out (or blank) after, the registered title stays.
     #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
-    /// What it is doing, one line, ≤180 chars; longer is cut at a word, and
-    /// the answer says so.
-    #[schemars(length(max = 180))]
+    /// What it is doing: one line, ≤180; needed the first time.
+    ///
+    /// Longer is cut at a word, and the answer says so. Left out (or blank)
+    /// after, the registered one stays.
+    // Its most is said in its words alone, never as `maxLength`: a harness
+    // that checks a call against the schema first (Pi's) would refuse what
+    // the record cuts.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub short_desc: String,
     /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
     /// out, kept; `[]` clears (read-only work); a list replaces.
@@ -3835,8 +3925,7 @@ pub struct ThreadRegister {
     /// lineage itself is the record's: worked out from the threads' rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage_note: Option<String>,
-    /// `hourly_refresh` confirms it is current (an hourly check-in);
-    /// `finish`: its work is done; else left out.
+    /// `finish`: its work is done; `hourly_refresh`: still current.
     ///
     /// Left out, it is `initial` for a first registration, else `update`.
     // `finish` persists (R1.2): the first `finish` over a registration
@@ -4484,6 +4573,23 @@ pub struct QueuedOne {
     pub message: String,
 }
 
+/// Several queued messages cancelled at once: those `messages` names, those
+/// queued by `before_at`, or, given both, those that are both. One of the two
+/// is needed, so a queue is never emptied by a call that names nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QueuedClear {
+    pub thread: ThreadId,
+    /// Their ids (`thread_queued_list`). One no longer queued is passed over.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
+    /// Those queued at or before this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_at: Option<Millis>,
+    /// Why, in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A thread's integration setup step the hub ran at once, as the member,
 /// on his direct instruction its turn carried (`way_in`): the record keeps
 /// its `setting.changed` line, as for any setting applied so.
@@ -4582,6 +4688,18 @@ pub struct SteerFolded {
     /// ([`crate::QueuedMessage::opened_file`]): put back, it still does.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub opened_file: bool,
+    /// The messages a turn took with it as it started
+    /// ([`crate::QueuedMessage::coalesced_ids`]), for one put back.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_ids: Vec<String>,
+    /// Who sent those it holds ([`crate::QueuedMessage::coalesced_from`]),
+    /// for one put back: several senders' words stay said as several's.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_from: Vec<Actor>,
+    /// When another thread sent it (the first of several), which its turn is
+    /// told whenever it is taken. None from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Millis>,
 }
 
 impl SteerFolded {
@@ -4611,6 +4729,9 @@ impl SteerFolded {
             local_key: false,
             attached: None,
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
+            sent_at: None,
         }
     }
 }
@@ -5284,20 +5405,23 @@ pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
     pub thread: ThreadId,
-    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. At most 8,000 characters; longer scripts go in a file.
+    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
-    /// Thread's own place; never reroutes to another machine, disallowed with `sandbox`.
+    /// The thread's own place, never another machine. Not with `sandbox`.
     #[serde(default)]
     pub place: Option<PlaceId>,
     // Run it in a sandbox, not on the thread's machine (`JobSandbox` says
     // so itself, all a model reads of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox_jobs::JobSandbox>,
-    /// Env var to a kept secret's name (e.g. `{"KEY": "name"}`): the hub sets each, never shown.
+    /// Env var to a kept secret's name (`{"KEY": "name"}`), never shown.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
-    /// Wake the thread once when it ends. Default: true for a thread's job; false opts out.
+    /// The approved ask that gives a login in `secrets` its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ask: Option<AskId>,
+    /// Wake the thread once it ends. Default: true for a thread's job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
     /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
@@ -5417,6 +5541,12 @@ pub struct SandboxDestroying {
 pub struct JobObserved {
     pub job: JobId,
     pub thread: ThreadId,
+    /// The turn whose call answered it (an `op_wait`, `op_cancel` or
+    /// `job_start` that waited), when one did: skipped once that turn no
+    /// longer runs, so a wait its node let go never takes the end from a
+    /// later turn. Left out (`job_output`, or an older hub): unchecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
 }
 
 /// `hub.peer_observed`: a thread's `op_wait` (or `op_cancel`) answered it
@@ -5429,6 +5559,13 @@ pub struct PeerObserved {
     pub asker: ThreadId,
     /// The question's bare id, as the record keeps it.
     pub question: String,
+    /// The turn whose call answered it, when one did: skipped once that
+    /// turn no longer runs (it ended, held work between turns, or a later
+    /// turn took its place), so the message stays to wake the thread. Left
+    /// out (an older hub, or a call made between turns): the asker need
+    /// only run or hold work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
 }
 
 /// `hub.cancel_peer`: the thread that asked a peer a question withdrew it
@@ -6242,12 +6379,23 @@ pub struct DevicePair {
     pub id: Option<DeviceId>,
     pub name: String,
     pub public_key: String,
+    /// The machine it runs on, where that is a node of the workspace's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceRename {
     pub device: DeviceId,
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceSetNode {
+    pub device: DeviceId,
+    /// The machine it runs on. Left out: none.
+    #[serde(default)]
+    pub node: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -6839,7 +6987,31 @@ pub struct PairingEnded {
     pub why: String,
 }
 
-/// What the hub found of its machine and how screens reach it, at start.
+/// `hub.device_seen`: a paired device was connected to the hub at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceSeen {
+    pub device: DeviceId,
+    pub at: Millis,
+    /// It connected or left just now: its row is written even where its time
+    /// does not move, so every screen is told how it stands.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub force: bool,
+}
+
+/// `hub.node_seen`: a paired machine was connected to the hub at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSeen {
+    pub node: NodeId,
+    pub at: Millis,
+    /// It connected or left just now: its row, and that of every device
+    /// linked to it, is written even where its time does not move, so every
+    /// screen is told how they stand.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub force: bool,
+}
+
+/// What the hub found of its machine and how screens reach it, at start or
+/// when it was asked to look again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionFound {
     #[serde(default)]
@@ -6873,6 +7045,11 @@ pub struct ConnectionFound {
     /// The hub's Ed25519 public key (43 characters of base64url).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_hub_key: Option<String>,
+    /// Looked for again while the hub runs, not as it starts: what a start
+    /// puts right in the record is left to the next one, and a hub turned
+    /// off stays off.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 /// What a node said of its machine.
@@ -6891,6 +7068,9 @@ pub struct NodeReported {
     /// The folder it keeps its threads' own folders in, if it said one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// The person's home folder on its machine, if it said one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 // ------------------------------------------------- a node's Isolated VM
@@ -7367,8 +7547,11 @@ impl Command {
             Command::AskWithdraw(a) if !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             // The files an ask names by their paths, as the hub kept them:
             // its own, kept afresh (another `att_`) each time it is tried.
-            Command::AskRaise(a) if !a.kept_media.is_empty() => self.clone(),
-            Command::AskUpdate(a) if !a.kept_media.is_empty() => self.clone(),
+            // And the kind of the item a part unlocks, as the vault has it
+            // then: an older hub said none, and the item may be saved again
+            // as another.
+            Command::AskRaise(a) if !a.kept_media.is_empty() || a.parts.iter().any(|part| part.spec.hub_filled()) => self.clone(),
+            Command::AskUpdate(a) if !a.kept_media.is_empty() || a.add_parts.iter().chain(&a.replace_parts).any(|part| part.spec.hub_filled()) => self.clone(),
             // What the hub kept of the files a deliverable's note or reply
             // carries: its own.
             Command::DeliverableNoteAdd(a) if !a.stored.is_empty() => self.clone(),
@@ -7394,6 +7577,10 @@ impl Command {
             // plugin changes. The hash a caller checked before an add stays.
             Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
             Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
+            // The kit a View's bundle needs, as the hub read it: with no
+            // bundle sent, the one the View had then, which a replay may
+            // find another of.
+            Command::SidebarPageUpsert(a) if a.kit.is_some() => self.clone(),
             _ => return Cow::Borrowed(self),
         };
         match &mut sent {
@@ -7421,6 +7608,7 @@ impl Command {
                 a.id = None;
                 a.copied = None;
             }
+            Command::SidebarPageUpsert(a) => a.kit = None,
             Command::ChannelInAppSend(a) => a.stored.clear(),
             Command::AskAnswer(a) => {
                 a.value.clear_hub_filled();
@@ -7439,8 +7627,14 @@ impl Command {
                 a.note_stored.clear();
                 a.kept_files.clear();
             }
-            Command::AskRaise(a) => a.kept_media.clear(),
-            Command::AskUpdate(a) => a.kept_media.clear(),
+            Command::AskRaise(a) => {
+                a.kept_media.clear();
+                a.parts.iter_mut().for_each(|part| part.spec.clear_hub_filled());
+            }
+            Command::AskUpdate(a) => {
+                a.kept_media.clear();
+                a.add_parts.iter_mut().chain(&mut a.replace_parts).for_each(|part| part.spec.clear_hub_filled());
+            }
             Command::DeliverableNoteAdd(a) => a.stored.clear(),
             Command::DeliverableNoteUpdate(a) => a.stored.clear(),
             Command::DeliverableNoteSendBatch(a) => a.replies.iter_mut().for_each(|reply| reply.stored.clear()),
@@ -7832,18 +8026,17 @@ pub enum Core {
 /// (`hub/tests/tool_budgets.rs`). Gated outward commands are [`FLAT_ONLY`]
 /// instead, advertised to every caller allowed them.
 pub const COMMAND_CORE: &[(&str, Core)] = &[
-    // A worker's everyday work: its items claimed, kept, closed or said
-    // blocked; the board posted and answered on; a peer asked and answered.
+    // A worker's everyday work: its items claimed, kept, handed on, closed
+    // or said blocked; the board posted and answered on; a peer asked and
+    // answered. (`item.hold` took the place of `board.task_move` in
+    // Hill-Climb 5B: some 485 calls of it in 84 hours against none.)
     ("item.claim", Core::Worker),
     ("item.renew", Core::Worker),
     ("item.close", Core::Worker),
     ("item.stuck", Core::Worker),
+    ("item.hold", Core::Worker),
     ("board.post", Core::Worker),
     ("board.reply", Core::Worker),
-    // A claimed board task moved on, every way in one flat call; the
-    // single-transition `board.task_*` commands it runs stay, found and
-    // called by name.
-    ("board.task_move", Core::Worker),
     ("thread.ask_peer", Core::Worker),
     ("thread.answer_peer", Core::Worker),
     // The Hive's orchestration: work filed under its outcome, threads
@@ -7917,7 +8110,7 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// - what only the full surface lists (registering, a second opinion, the
 ///   threads' index, the wiki's, the board's tasks and search, an item let
 ///   go), so the tiered list's packing never sees them;
-/// - the small tail of its core (stuck, a board task moved, an outcome
+/// - the small tail of its core (stuck, an item handed on, an outcome
 ///   proposed, the outward edits), ahead of every large schema;
 /// - `item.file`, said slim;
 /// - the rest the full surface lists, then the large ones by how often a
@@ -7929,8 +8122,8 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// handoffs, tasks and owner asks a Hive coordinates by
 /// (`hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`).
 ///
-/// Pi's bare tools are ranked by the whole of it; a lazy harness's opening
-/// passes over those in [`HIVE_NOTE_LAZY`].
+/// Pi's bare tools are ranked by the whole of it after [`PI_FIRST_REACHED`];
+/// a lazy harness's opening passes over those in [`HIVE_NOTE_LAZY`].
 ///
 /// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
 /// tests: the tools a Hive's opening says, on both surfaces, `item.file`
@@ -7956,7 +8149,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "item.release",
     "board.search",
     "item.stuck",
-    "board.task_move",
+    "item.hold",
     "outcome.propose",
     "channel.react",
     "channel.edit",
@@ -7965,7 +8158,6 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "job.output",
     "recall.ask",
     "wiki.check_watch_paths",
-    "item.hold",
     "board.list_channels",
     "wiki.search",
     "job.start",
@@ -7982,8 +8174,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
 /// (`hub::tools::CHECK_IN_LISTED`), so no other thread's opening changes.
 ///
 /// A list of its own, and never part of [`HIVE_FIRST_REACHED`]: that one
-/// ranks Pi's bare tools too, and the full surface's opening, where every
-/// Hive is listed these.
+/// ranks the full surface's opening too, where every Hive is listed these.
 pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state", "outcome.hand_over"];
 
 /// The tool of [`HIVE_FIRST_REACHED`] that [`HIVE_CHECK_IN_FIRST_REACHED`]
@@ -7997,12 +8188,11 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 ///
 /// - the outward edits (`channel.*`), which a Hive did not call in 14 hours
 ///   of sessions while it read `job.start`'s schema file 32 times;
-/// - `board.task_move`, not called in 70 hours of them;
 /// - `ask.raise`, whose slim schema (2.7 KB) would take the room
 ///   `job.start` is given, and which a Hive reads whole before it asks;
 /// - `board.task_create` and `channel.send`, so the room left stays spare
 ///   for the schemas said to grow in.
-pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "board.task_move", "ask.raise", "board.task_create", "channel.send"];
+pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send"];
 
 /// What a lazy opening of a thread of this tier never says
 /// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.
@@ -8012,6 +8202,32 @@ pub fn note_lazy(tier: Core) -> &'static [&'static str] {
         Core::Worker | Core::Home => &[],
     }
 }
+
+/// What a Pi thread in a project (a worker or a Hive) is given bare first
+/// (`node::lazy_tools::pi_eager_tools`), in this order while each fits: the
+/// tools such threads called most over Pi's two meta-tools (Hill-Climb 5B).
+/// One its list does not hold is passed over; its tier's
+/// [`first_reached`] follow in the room left. `item.file` stays behind the
+/// meta-tools whatever its size. Pi's bare tools alone: no lazy harness's
+/// opening reads it, and Home, with no project, never does.
+pub const PI_FIRST_REACHED: &[&str] = &[
+    "thread.send",
+    "item.claim",
+    "item.close",
+    "board.post",
+    "record.rows",
+    "job.output",
+    "project.set_check_in_ledger",
+    "thread.register",
+    "project.check_in_state",
+    "threads.index",
+    "board.read",
+    "wiki.read",
+    "item.hold",
+    "wiki.index",
+    "wiki.search",
+    "items.closed",
+];
 
 /// What a thread outside every project (Home, the owner's own assistant)
 /// reaches for first: helpers started, told and found, a second opinion,
@@ -8266,11 +8482,11 @@ commands! {
     "item.claim" => ItemClaim(ItemClaim), Anyone, None, "Claim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`.\n\nClaim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`. An item whose `gate` is not empty is refused until its gate ask is approved or active standing approvals cover every gate on it, which lifts them as it is claimed; its live holder claims it again all the same.";
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
-    "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item, clearing any claim. Held for a member, it notifies nobody: `ask_raise` what they must do. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq) goes to its next worker.";
+    "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
-    "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
+    "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms; an outside wait's recheck date), `event` or both, whichever comes first: at least one required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set`. To freeze several: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
     "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its `proof`, an object of its `closes_on` kind (`{kind:\"manual\",note}`).";
     "item.reopen" => ItemReopen(ItemNote), Anyone, None, "Reopen a closed or dropped item as a new round.";
@@ -8337,7 +8553,7 @@ commands! {
     "account.remove" => AccountRemove(OnAccount), Member, None, "Remove an account.";
     "account.update" => AccountUpdate(AccountUpdate), Member, None, "Change an account's plan, address, format, credential or billing. To add, map, edit or toggle a single model on an account, use `account_set_model`.";
     "account.cancel_sign_in" => AccountCancelSignIn(OnAccount), Member, None, "Call off a sign-in under way: what the hub kept for it (its PKCE verifier, its device code) is let go, and polling for it stops. A sign-in already with the provider is not called off.";
-    "account.discover_models" => AccountDiscoverModels(OnAccount), Member, None, "Ask an account's subscription (Claude Code, Codex, Antigravity, the Gemini CLI) or API provider for its models now. A subscription's are indexed and on; a provider's are offered, off. The hub also asks on sign-in, every 6 hours, and when a harness is added or upgraded.";
+    "account.discover_models" => AccountDiscoverModels(OnAccount), Member, None, "Ask an account's subscription (Claude, ChatGPT, Antigravity, the Gemini CLI) or API provider for its models now. A subscription's are indexed and on; a provider's are offered, off. The hub also asks on sign-in, every 6 hours, and when a harness is added or upgraded.";
     "account.set_model" => AccountSetModel(AccountSetModel), Member, None, "Turn one of an account's models on or off, set what it can do (tools, reasoning, vision, context window, small and fast), or add one by hand (never to an AI lab's sign-in).";
     "account.remove_model" => AccountRemoveModel(AccountRemoveModel), Member, None, "Remove a model added to an account by hand. One its subscription lists is turned off instead.";
     "api_provider.add" => ApiProviderAdd(ApiProviderAdd), Member, None, "Add an API provider: a preset (Anthropic API, OpenAI API, OpenRouter, OpenCode Zen) or a custom base URL and wire (`anthropic`, `openai_compatible` or `gemini`), model ids and harnesses. Key kept by hub (`secret_ref`, or member pastes). Call directly; hub raises the approval ask.";
@@ -8356,15 +8572,15 @@ commands! {
     "harness.set_icon" => HarnessSetIcon(HarnessSetIcon), Member, None, "Set or clear a harness's picture.";
     "harness.set_version" => HarnessSetVersion(HarnessSetVersion), Member, None, "Set the version of a harness every node should have.";
     "harness.remove" => HarnessRemove(OnHarness), Member, None, "Remove a harness.";
-    "harness.set_auth" => HarnessSetAuth(HarnessSetAuth), Member, None, "Choose how a harness signs in: its own account (Claude Code, Codex, Antigravity, Muse Code, OpenCode; signed in once at the hub, which hands each turn a grant), one API provider whose key the hub holds (the harness reaches the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected. One auth per harness: no pool, no routing between accounts.\n\nChoose how a harness is signed in: its own account (Claude Code, Codex, Antigravity; signed in once at the hub, which renews it and hands the turn's node or cloud sandbox a grant before each turn: Claude Code and Codex get the access token alone, never the refresh token; Antigravity gets its own token file, refresh token included, as its server renews mid-turn) or one API provider the hub holds the key of (the harness is pointed at the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected (no provider). One auth per harness: there is no pool and nothing routes between accounts. A harness whose API provider is removed stays on API with none chosen, its turns refused, until another provider or its account is chosen. Muse Code is an account harness too: signed in once at the hub, each turn gets a key the hub mints, or the sign-in its node keeps until the hub holds one. OpenCode is an account harness too: signed in once at the hub with its console's device code (and the org it acts for), each turn gets the access token alone, never the refresh token, or the sign-in its node keeps until the hub holds one; it may also take an Anthropic or OpenAI-compatible API provider or pill-router. Only Pi runs on API providers alone and never takes `account`. A harness a member added (not Pi) takes `account` too: back on the sign-in its node keeps. Muse Code may also take an OpenAI-compatible API provider or pill-router (it sends OpenAI's Responses API through the gateway).";
+    "harness.set_auth" => HarnessSetAuth(HarnessSetAuth), Member, None, "Choose how a harness signs in: its own account (Claude, ChatGPT, Antigravity, Muse, OpenCode; signed in once at the hub, which hands each turn a grant), one API provider whose key the hub holds (the harness reaches the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected. One auth per harness: no pool, no routing between accounts.\n\nChoose how a harness is signed in: its own account (Claude, ChatGPT, Antigravity; signed in once at the hub, which renews it and hands the turn's node or cloud sandbox a grant before each turn: Claude and ChatGPT get the access token alone, never the refresh token; Antigravity gets its own token file, refresh token included, as its server renews mid-turn) or one API provider the hub holds the key of (the harness is pointed at the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected (no provider). One auth per harness: there is no pool and nothing routes between accounts. A harness whose API provider is removed stays on API with none chosen, its turns refused, until another provider or its account is chosen. Muse is an account harness too: signed in once at the hub, each turn gets a key the hub mints, or the sign-in its node keeps until the hub holds one. OpenCode is an account harness too: signed in once at the hub with its console's device code (and the org it acts for), each turn gets the access token alone, never the refresh token, or the sign-in its node keeps until the hub holds one; it may also take an Anthropic or OpenAI-compatible API provider or pill-router. Only Pi runs on API providers alone and never takes `account`. A harness a member added (not Pi) takes `account` too: back on the sign-in its node keeps. Muse may also take an OpenAI-compatible API provider or pill-router (it sends OpenAI's Responses API through the gateway).";
     "harness.set_sources" => HarnessSetSources(HarnessSetSources), Member, None, "Put OpenCode or Pi on several sources at once (its `account`, `pill_router`, `providers`), each with its own models. A thread picks one by `source`; else the first serving its model. AI lab harnesses take one source (`harness.set_auth`).";
     "harness.set_model" => HarnessSetModel(HarnessSetModel), Member, None, "Turn one model on or off for one harness alone, on one source (`account`, `pill_router` or `api:<provider>`; left out, the one it runs on now), or `enabled: null` to follow the source's switch again. Harnesses sharing a provider each keep their own subset; the provider's own switch, credentials and catalog stay shared and untouched.";
     "harness.set_models" => HarnessSetModels(HarnessSetModels), Member, None, "Turn several models on or off for one harness alone, on one source (as `harness.set_model`), all or none: 1 to 500 at once, each checked before any is set.";
-    "harness.sign_in" => HarnessSignIn(HarnessSignInChange), Member, None, "Start, call off or sign out a harness's own sign-in (Muse Code) on one machine. A thread sends it through `harness_sign_in`, which reads how it stands too.";
+    "harness.sign_in" => HarnessSignIn(HarnessSignInChange), Member, None, "Start, call off or sign out a harness's own sign-in (Muse) on one machine. A thread sends it through `harness_sign_in`, which reads how it stands too.";
     "harness.update" => HarnessUpdate(HarnessUpdateChange), Member, None, "Update a harness's CLI on one machine to its newest release, or call its update off: the workspace's owner alone. A thread sends it through `harness_updates`, which reads how it stands and checks for a release too.";
 
     "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
-    "thread.send" => ThreadSend(ThreadText), Anyone, None, "Send a message to a thread; it waits in the thread's pending list until delivered. `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until it is delivered. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
+    "thread.send" => ThreadSend(ThreadText), Anyone, None, "Queue a message for a thread's next turn (`thread_steer` enters a running one). `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until the thread's next turn takes it, never put into one that runs (`thread.steer` does that): consecutive messages other threads sent, alike in where they run and whose word they carry, are taken together by one turn, oldest first, each under its sender and when it was sent. The answer says how the thread stands and how many wait. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
     "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record `refs` (`[{kind,id}]`, never files), view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
     "thread.steer" => ThreadSteer(ThreadText), Anyone, None, "Send a message into the turn that is running, without stopping what it does. Refused when no turn runs: send it instead. Its `mentions`, and a kept file named in its words, are those of `thread.send`.";
     "thread.interrupt" => ThreadInterrupt(OnThread), Anyone, None, "Stop a thread's turn and everything it started; the thread stays warm. A turn only wanted or waiting for room is dropped at once.";
@@ -8382,7 +8598,7 @@ commands! {
     "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) needs this only where folder access there is fine-grained, or on a node too old to read past a task's folders. A thread's call is always asked of the member.";
     "thread.pin" => ThreadPin(ThreadPin), Anyone, None, "Pin a thread, or unpin it.";
     "thread.set_auto_settle" => ThreadSetAutoSettle(ThreadSetAutoSettle), Anyone, None, "Keep a thread from being auto settled, or let it settle by itself again. `auto_settle: false` is the member's Don't auto settle; `true` lets it settle when quiet, from a fresh window. Settling it by hand still works.";
-    "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude Code prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
+    "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
     "thread.reorder" => ThreadReorder(ThreadReorder), Member, None, "Put discussions of one project, or with no project the Home threads, in a new order, first first: the member's own order. Ones left out keep their places among them; ones never placed show above, newest first.";
     "thread.snooze" => ThreadSnooze(ThreadSnooze), Anyone, None, "Snooze a thread until a time, or end the snooze.";
     "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you), never your own commands: `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
@@ -8392,12 +8608,13 @@ commands! {
     "thread.queued_edit" => ThreadQueuedEdit(QueuedEdit), Anyone, None, "Edit a message that is queued to be sent.";
     "thread.queued_move" => ThreadQueuedMove(QueuedMove), Anyone, None, "Move a queued message to another place in line.";
     "thread.queued_cancel" => ThreadQueuedCancel(QueuedOne), Anyone, None, "Cancel a message that is queued to be sent.";
+    "thread.queued_clear" => ThreadQueuedClear(QueuedClear), Anyone, None, "Cancel several queued messages at once: those `messages` names, those queued by `before_at`, or both together (one is needed). Never the one a running turn is taking. A thread clears its own queue or one it manages; elsewhere, only messages it sent. Read them first with `thread_queued_list`.";
     "thread.archive" => ThreadArchive(OnThread), Anyone, None, "Archive a thread: kept, back with `thread_unarchive` (`thread_remove` is for good). Its claims, board schedules, watches and open asks end; unarchiving does not bring those back.";
     "thread.unarchive" => ThreadUnarchive(OnThread), Member, None, "Bring an archived thread back, asleep: it takes messages again. Refused while its project is archived.";
     "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread for good, with what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. To keep it: `thread_archive`. Ask the owner first (`ask_raise`) unless just confirmed.";
     "thread.seen" => ThreadSeen(ThreadSeen), Member, None, "Record the revision a member has seen a thread at.";
     "thread.integration_choose" => ThreadIntegrationChoose(IntegrationChoose), Member, None, "Say which integration of a kind a thread uses, among the equally matched ones of that kind that cover it: no ask need come first, and a later choice changes an earlier one.";
-    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts): a `title` (one line, ≤80 characters; optional on updates), a `short_desc` (one line, ≤180; longer is cut at a word) and `focus_paths` (≤12; left out, kept; `[]` clears). Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
+    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts). A field left out is kept. Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; needed only the first time; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
     "thread.set_target" => ThreadSetTarget(ThreadSetTarget), Anyone, None, "Set where a thread runs from its next turn: `node:<node>`, `vm:<node>`, `sandbox:<provider>`, `sandbox:auto` or `sandbox:<p1>,<p2>`; none for its role's, project's or workspace's. A thread moves itself and threads under it to any machine or sandbox that reaches it (`places_targets`), conversation carried; one in an Isolated VM stays in one. `continue_with` goes on there once this turn ends.";
     "thread.set_vm_network" => ThreadSetVmNetwork(ThreadSetVmNetwork), Anyone, None, "Set how a thread's Isolated VM reaches the network from its next turn (`on`, `lan`, `tailnet`), or none for its project's, else the node's default. It only narrows the node's default. A thread sets it only for itself and the threads under it, and only narrower: widening it is the member's.";
     "thread.cua_stop" => ThreadCuaStop(ThreadCuaStop), Member, None, "Stop a thread's computer use now: its call in flight is refused, its desktop hold or queue place let go.";
@@ -8416,7 +8633,7 @@ commands! {
     "routine.run_now" => RoutineRunNow(OnRoutine), Anyone, None, "Run a routine now, once. The member or its project's Hive; never a routine.";
     "routine.reset_position" => RoutineResetPosition(OnRoutine), Member, None, "Forget where a routine stopped reading.";
     "routine.remove" => RoutineRemove(OnRoutine), Member, None, "Remove a routine. Its runs stay in the log.";
-    "settings.propose" => SettingsPropose(SettingsPropose), Anyone, None, "Propose several settings to the member as one ask, a part each with why: roles made or changed, rules, a project's name, icon, gates, places, repositories, shared work, targets, memory, check-ins, quiet timeout, and new routines or outcomes. All in one project, or all outside projects. Together (default), the yeses are made at once or not at all.";
+    "settings.propose" => SettingsPropose(SettingsPropose), Anyone, None, "Propose several settings to the member as one ask, a part each with why: roles made or changed, rules, a project's name, icon, gates, places, repositories, shared work, targets, memory, check-ins, quiet timeout, and new routines or outcomes. 1 to 32 changes, in one or more projects, the workspace, or both. Together (default), the yeses are made at once or not at all.";
 
     "connection.make" => ConnectionMake(ConnectionMake), Anyone, None, "Make an integration: requires `name`, `kind`, `runs_on`, `summary`, and one backend (`reader` `#!` script, `cli`, or `mcp`), plus `use_when`. Audit open source before building one. It runs in test first.";
     "connection.update" => ConnectionUpdate(ConnectionUpdate), Anyone, None, "A new version of an integration: its reader, backend, summary, `use_when` (empty clears it) or declarations. It runs in test again unless only words change while ok.";
@@ -8608,10 +8825,11 @@ commands! {
     "member.seen" => MemberSeen(MemberSeen), Member, None, "Mark a list (the Inbox, `needs_you`) read up to a revision, for every device of the member's. `what_changed` is a legacy wire key no screen writes.";
     "member.whats_new_seen" => MemberWhatsNewSeen(MemberWhatsNewSeen), Member, None, "Mark the What's New of a release dismissed, for every device of the member's: the member's own mark, never another's. A release version (semver); the mark only moves forward, an older release is skipped.";
     "member.mark_in_app_read" => MemberMarkInAppRead(MemberMarkInAppRead), Member, None, "Mark the member's In-app chat with his assistant read up to a time, for every device of his: his unread count and badge clear everywhere and the chat's notifications leave his other devices. His own mark, never another's; it only moves forward.";
-    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), which sidebar sections show (Waiting, Working, Snoozed), and answers only in threads. A patch: a field left out stays.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default.";
+    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), which sidebar sections show (Waiting, Working, Snoozed), and answers only in threads. A patch: a field left out stays.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default. `locale` is the language of the app's own words (`en`, `zh-CN`, `zh-TW`; `null` or `auto` follows each device's own), never the one agents answer in.";
     "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours.";
     "device.pair" => DevicePair(DevicePair), Member, None, "Pair a device as the member's own: its name and `public_key` (`sha256:` and the digest of its token, in hex).";
     "device.rename" => DeviceRename(DeviceRename), Member, None, "Rename a device.";
+    "device.set_node" => DeviceSetNode(DeviceSetNode), Member, None, "Say which machine (`node`) a device runs on, or none (left out). While linked, the device is active when either is, and last active when the later of the two was. A member links only their own devices; the owner, any.";
     "device.revoke" => DeviceRevoke(OnDevice), Member, None, "Remove a device's access. Its row stays, revoked. A member revokes only their own devices.";
     "device.pair_link" => DevicePairLink(DevicePairLink), Member, None, "Make a link another screen pairs with, once, within 15 minutes: the hub's address (the tailnet's when on and preferred) with the hub's key and a one-time token after the `#`; with `via: \"relay\"`, through the relay. With `replaces`, the member's earlier link is revoked unless it was used or a screen waits on it. Answered with the link and the token, once.\n\nMake a link another screen pairs with, once, within 15 minutes: the hub's address (the tailnet's when it is on and preferred), with the hub's key and a one-time token after the `#`; with `via: \"relay\"`, `<relay>/pair/<hub_id>#k=<hub's Ed25519 key>&t=<token>`. With `replaces`, the member's link it takes the place of is revoked, unless it was used or a screen waits on it. Answered with the link and the token, once.";
     "device.approve_pairing" => DeviceApprovePairing(OnPairing), Member, None, "Let in a screen that showed a pairing link and waits: it is paired as a device of the member who made the link, and the link is spent. Only that member approves it.";
@@ -8626,11 +8844,11 @@ commands! {
     "secret.intake_link" => SecretIntakeLink(crate::vault::SecretIntakeLink), Anyone, None, "Make a one-use end-to-end encrypted form link (15 minutes, at most 60) for the owner to type a secret into: for an ask's `secret` part (`ask`, `part`) or a new one by `name`. Send the link, never ask for a secret in chat.";
     "secret.totp_code" => SecretTotpCode(crate::vault::SecretTotpCode), Anyone, None, "The current 6-digit code of a vaulted TOTP key the thread reaches, and how long it stays good. Never the key.";
     "secret.card_fill" => SecretCardFill(crate::vault::SecretCardFill), Anyone, None, "Type one field of a vaulted card (number, expiry, code, holder) into a browser page on a machine, as a blanket grant or an approved `spend` naming the card allows. Answers the card's last four, never a value.";
-    "secret.login_fill" => SecretLoginFill(crate::vault::SecretLoginFill), Anyone, None, "Type one field of a vaulted login (username, password, or its current TOTP code) into a browser page on the owner's machine, only where the page's HTTPS origin is one of the login's own, as a blanket grant or an approved ask naming the login allows. Answers the login's name and field, never a value.";
+    "secret.login_fill" => SecretLoginFill(crate::vault::SecretLoginFill), Anyone, None, "Type one field of a vaulted login (username, password, or its current TOTP code) on the owner's machine: into a secure browser page (`target`), or a native app or system prompt (`via: \"cua\"`), on a blanket grant or an approved ask naming the login; only on the sites its owner keeps it to, if any. Never answers a value.";
     "vault.source_probe" => VaultSourceProbe(crate::vault::VaultSourceProbe), Member, None, "Find which password managers the hub and the owner's machines online have, and whether each is ready to sync. The owner's alone.";
     "vault.source_add" => VaultSourceAdd(crate::vault::VaultSourceAdd), Member, None, "Connect a password manager as a vault source: its provider, label, sync mode, direction, schedule, where it syncs (the hub, or a pool of the owner's machines), scope and default access (`ask_each_time`). Its credential goes to the hub's key store alone. The owner's alone.";
     "vault.source_update" => VaultSourceUpdate(crate::vault::VaultSourceUpdate), Member, None, "Change a vault source: each field given replaces the one kept, a new credential written over the one kept. The owner's alone.";
-    "vault.source_delete" => VaultSourceDelete(crate::vault::VaultSourceDelete), Member, None, "Disconnect a vault source: its credential goes, and every item it synced unless `keep_items`. The owner's alone.";
+    "vault.source_delete" => VaultSourceDelete(crate::vault::VaultSourceDelete), Member, None, "Disconnect a vault source: its credential goes, and every item it synced. With `keep_items` they stay as the owner's own, except those deleted already (here or upstream) or fetched live. The owner's alone.";
     "vault.source_sync" => VaultSourceSync(crate::vault::VaultSourceSync), Member, None, "Sync a vault source now: pull, push its pending write-backs, or both. The owner's alone.";
     "vault.conflict_resolve" => VaultConflictResolve(crate::vault::VaultConflictResolve), Member, None, "Settle a synced item changed both here and upstream: keep upstream's version, or push this one over it. The owner's alone.";
     "vault.lock_status" => VaultLockStatus(crate::vault::VaultLockStatus), Member, None, "Whether a Vault password locks the vault, whether a channel link may unlock it, and whether Settings is unlocked now. The owner's alone.";
@@ -8688,7 +8906,7 @@ commands! {
     "integration.update" => IntegrationUpdate(IntegrationUpdate), Member, None, "Change a connected integration's machine, way in, vault lock or switch; only the owner sets whether threads elsewhere may reach it (`proxy_allowed`).";
     "integration.disconnect" => IntegrationDisconnect(IntegrationDisconnect), Member, None, "Disconnect an integration: its profiles, every place's access to it and every Allow once grant of it go with it, and its open access requests are answered no.";
     "integration.profile_add" => IntegrationProfileAdd(IntegrationProfileAdd), Member, None, "Add a named profile to a connected integration: account, machine keeping its sign-in (one per machine for a local tool like Docker), tier and, for a forge, clone mode. Slug is unique per integration. Signed-in profiles start unchecked and unused until `integration.profile_test` (Test connection in Settings) passes.";
-    "integration.profile_update" => IntegrationProfileUpdate(IntegrationProfileUpdate), Member, None, "Change a profile's name, slug, account, server, machine, tier or Git settings.";
+    "integration.profile_update" => IntegrationProfileUpdate(IntegrationProfileUpdate), Member, None, "Change a profile's name, slug, account, server, machine, tier or Git settings. A new slug signs it out on its machines, unless Pill keeps its sign-in.";
     "integration.profile_remove" => IntegrationProfileRemove(IntegrationProfileRemove), Member, None, "Remove a profile: every place's grant of it and every Allow once grant of it go with it.";
     "integration.set_access" => IntegrationSetAccess(IntegrationSetAccess), Member, None, "Set what one place (a project, or Personal & Home) may use of one integration, whole: named profiles, each at a tier never past its own, or with `all_profiles` every profile, those added later too, at one tier. Nothing given takes its access away.";
     "integration.revoke_once" => IntegrationRevokeOnce(IntegrationRevokeOnce), Member, None, "End an Allow once grant now.";
@@ -8718,7 +8936,9 @@ commands! {
     "hub.pairing_requested" => HubPairingRequested(PairingRequested), Hub, None, "A screen showed a pairing link the hub checked: it waits, for three minutes at most, for a member to approve or deny it, and the link is held for it so no other screen uses it.";
     "hub.review_pairing" => HubReviewPairing(ReviewPairing), Hub, None, "A hub started in review mode says its reviewer pairing link: up to `max_uses` screens over `days` days, each paired at once as `member` (no owner), with nobody asked. A link said before with another token is revoked. With no `digest` (a hub not in review mode), every reviewer link is revoked.";
     "hub.pairing_ended" => HubPairingEnded(PairingEnded), Hub, None, "A pairing request nobody answered in time, or whose screen went away: it is not let in, and its link is revoked.";
-    "hub.connection_found" => HubConnectionFound(ConnectionFound), Hub, None, "What the hub found at start: its machine's name and system, its loopback address and its address on the tailnet. A hub that was turned off runs again.";
+    "hub.device_seen" => HubDeviceSeen(DeviceSeen), Hub, None, "A paired device connected to the hub, left it, or is still in use there: when it was last seen moves on, never back.";
+    "hub.node_seen" => HubNodeSeen(NodeSeen), Hub, None, "A paired machine connected to the hub, left it, or is still connected there: when it was last seen moves on, never back.";
+    "hub.connection_found" => HubConnectionFound(ConnectionFound), Hub, None, "What the hub found at start, or when it was asked to look again (`refresh`): its machine's name and system, its loopback address and its address on the tailnet. A hub that was turned off runs again at its start.";
     "hub.node_reported" => HubNodeReported(NodeReported), Hub, None, "What a node said of its machine when it connected: its system.";
     "hub.node_vm_reported" => HubNodeVmReported(NodeVmReported), Hub, None, "What a node said of its Isolated VM: whether its machine can run one (and if not, why), what runs it, and the VMs it has now, running or asleep.";
     "hub.node_cua_reported" => HubNodeCuaReported(NodeCuaReported), Hub, None, "What a node said of its computer use: whether its machine has the bundled driver and it runs, who the OS charges its permissions to, how they stand, and who holds the desktop.";
@@ -8769,7 +8989,7 @@ commands! {
     "hub.api_provider_tested" => HubApiProviderTested(ApiProviderTested), Hub, None, "How an API provider's key fared when the hub tried it at its base URL.";
     "hub.pill_router_synced" => HubPillRouterSynced(HubPillRouterSynced), Hub, None, "How pill-router answered when the hub looked, and the models it routes: merged, a member's choice of each kept.";
     "hub.models_discovered" => HubModelsDiscovered(ModelsDiscovered), Hub, None, "The models an account's subscription or provider listed, merged into its catalog, or why they could not be read.";
-    "hub.harness_models_discovered" => HubHarnessModelsDiscovered(HarnessModelsDiscovered), Hub, None, "The models a harness signed in on a node's own machine listed (Muse Code, Codex or Claude Code): added, their efforts and limits kept, and those it no longer lists removed. A model a member, an account or pill-router keeps is never taken over.";
+    "hub.harness_models_discovered" => HubHarnessModelsDiscovered(HarnessModelsDiscovered), Hub, None, "The models a harness signed in on a node's own machine listed (Muse, ChatGPT or Claude): added, their efforts and limits kept, and those it no longer lists removed. A model a member, an account or pill-router keeps is never taken over.";
     "hub.thread_bound" => HubThreadBound(ThreadBound), Hub, None, "A thread was put on an account, or moved to another.";
     "hub.recalled" => HubRecalled(Recalled), Hub, None, "Memory answered a question the member or a thread asked: the question, who asked, the answer and what it came from, kept and listed newest first.";
     "hub.source_read" => HubSourceRead(SourceRead), Hub, None, "What the hub found when it read a folder of past sessions: how many it holds, how many are indexed, how many the hub holds whole (`ingested`), how many its node could not read whole (`unreadable`) and how many of its folders it could not open (`unreadable_folders`), and whether it is indexing, ready, offline or failed, with the reason.";
@@ -8782,29 +9002,29 @@ commands! {
     "hub.routine_gate_finished" => HubRoutineGateFinished(RoutineGateFinished), Hub, None, "A run's gate ended: triggered, the routine goes ahead with what the gate printed; skipped, the run ends `skipped`, wakes nobody and uses no wake; an error fails the run. One flagged `infra` (its node or the hub failed it) is kept `failed` but never counts toward failures in a row, its runs or its limits, and wakes nobody, unless already past its stage's cut.";
     "hub.routine_script_finished" => HubRoutineScriptFinished(RoutineScriptFinished), Hub, None, "A run's script ended: exit 0 ends it `ok`; anything else fails it, and wakes whom its `on_error` names, outside its quiet hours. One flagged `infra` (its node or the hub failed it) is kept `failed` but never counts toward failures in a row, its runs or its limits, and wakes nobody, unless already past its stage's cut.";
     "hub.routine_watch_state_changed" => HubRoutineWatchStateChanged(RoutineWatchStateChanged), Hub, None, "How a routine's watcher stands: starting, running, failed or stopped. Failures back off; five within five minutes of the first and it has crashed: the routine turns off and asks.";
-    "assistant.contact.approve" => AssistantContactApprove(crate::assistant::ContactApprove), Anyone, None, "Approve a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs. Held messages go to its new conversation. The owner, or his own assistant thread (an SMS: the owner).\n\nApprove a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs (a target from Places; left out, the safest isolated one). Its held messages are released to its new conversation, which runs only where it runs. A request a pre-approval may be is approved by it only with `confirm_preapproval`. The owner, or his own assistant thread; one that lets an SMS in as someone's who does more than chat, the owner alone.";
-    "assistant.contact.set_tier" => AssistantContactSetTier(crate::assistant::ContactSetTier), Anyone, None, "Change a contact's access: Read only, Trusted (each a fixed preset), Fine-tune with explicit capabilities (auto-reply, public lookups, memory off/read/store/read and store, run tools, agent-to-agent), or Blocked. A preset with different capabilities is refused: there are no hidden overrides. The owner, or his own assistant thread.";
-    "assistant.contact.update" => AssistantContactUpdate(crate::assistant::ContactAssistantUpdate), Anyone, None, "Change a contact's name, where it runs (a Places target), linked agent or addresses, name a group's people (`member_names`), or let in SMS in their name (`sms`; on: the owner alone). The owner, or his own assistant thread.";
-    "assistant.contact.block" => AssistantContactBlock(crate::assistant::ContactBlock), Anyone, None, "Block a contact or a waiting request: what they send is dropped quietly, nothing answered or stored. The owner, or his own assistant thread.";
+    "assistant.contact.approve" => AssistantContactApprove(crate::assistant::ContactApprove), Anyone, None, "Approve a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs. Held messages go to its new conversation. The owner or their assistant (an SMS: the owner).\n\nApprove a waiting request (a new 1:1 sender or a group) as a contact on its line: Read only, Trusted, or Fine-tune with explicit capabilities, and where it runs (a target from Places; left out, the safest isolated one). Its held messages are released to its new conversation, which runs only where it runs. A request a pre-approval may be is approved by it only with `confirm_preapproval` (`preapproval`: which), and where it runs being gone, only with another `runs_at` beside `preapproval`. The owner or their assistant; one that lets an SMS in as someone's who does more than chat, the owner alone.";
+    "assistant.contact.set_tier" => AssistantContactSetTier(crate::assistant::ContactSetTier), Anyone, None, "Change a contact's access: Read only, Trusted (each a fixed preset), Fine-tune with explicit capabilities (auto-reply, public lookups, memory off/read/store/read and store, run tools, agent-to-agent), or Blocked. A preset with other capabilities is refused. The owner or their assistant.";
+    "assistant.contact.update" => AssistantContactUpdate(crate::assistant::ContactAssistantUpdate), Anyone, None, "Change a contact's name, where it runs (a Places target), linked agent or addresses, name a group's people (`member_names`), or let in SMS in their name (`sms`; on: the owner alone). The owner or their assistant.";
+    "assistant.contact.block" => AssistantContactBlock(crate::assistant::ContactBlock), Anyone, None, "Block a contact or a waiting request: what they send is dropped quietly, nothing answered or stored. The owner or their assistant.";
     "assistant.contact.add_owner_line" => AssistantContactAddOwnerLine(crate::assistant::OwnerLineAdd), Anyone, None, "Add one of the owner's own handles (You) on a line: what he sends from it reaches his assistant. He may be You on any number of lines. The owner alone.";
     "assistant.contact.remove_owner_line" => AssistantContactRemoveOwnerLine(crate::assistant::OwnerLineRemove), Anyone, None, "Remove one of the owner's own handles (You) on a line. The owner alone.";
-    "assistant.contact.preapprove" => AssistantContactPreapprove(crate::assistant::PreapprovalCreate), Anyone, None, "Pre-approve someone on one line (never all lines) before they write: their handle as that line takes it and/or a name hint, a note, an expiry, and the access and where-it-runs of an approved contact. A name-only pre-approval grants nothing by itself: their first message waits for the owner to confirm the handle. The owner, or his own assistant thread.\n\nPre-approve someone on one line (never all lines) before they write: their handle as that line takes it (iMessage: phone or Apple ID; WhatsApp: phone; Telegram: @username; Email: address) and/or a name hint, a note, an expiry, and the same access and where-it-runs as an approved contact. A name-only pre-approval never grants anything by itself: their first message waits for the owner to confirm the handle. The owner, or his own assistant thread.";
-    "assistant.contact.update_preapproval" => AssistantContactUpdatePreapproval(crate::assistant::PreapprovalUpdate), Anyone, None, "Change a waiting pre-approval: handle, name hint, note, expiry, access or where it runs; null clears the first four. The owner, or his own assistant thread.";
-    "assistant.contact.revoke_preapproval" => AssistantContactRevokePreapproval(crate::assistant::OnPreapproval), Anyone, None, "Revoke a waiting pre-approval. The owner, or his own assistant thread.";
-    "assistant.request.reply_once" => AssistantRequestReplyOnce(crate::assistant::RequestReplyOnce), Anyone, None, "Send one reply to a waiting sender without approving them: they stay waiting. The owner, or his own assistant thread.";
-    "assistant.request.dismiss_match" => AssistantRequestDismissMatch(crate::assistant::RequestDismissMatch), Member, None, "Say a waiting sender is not the person a pre-approval names (Not them): the match is no longer shown, and that pre-approval is never suggested for them again. It stays waiting for them.";
+    "assistant.contact.preapprove" => AssistantContactPreapprove(crate::assistant::PreapprovalCreate), Anyone, None, "Pre-approve someone on one line (never all lines) before they write: their handle as that line takes it and/or a name hint, a note, an expiry, access and where it runs. By name only it grants nothing: their first message waits for the owner to confirm the handle. The owner or their assistant.\n\nPre-approve someone on one line (never all lines) before they write: their handle as that line takes it (iMessage: phone or Apple ID; WhatsApp: phone; Telegram: @username; Email: address) and/or a name hint, a note, an expiry, and the same access and where-it-runs as an approved contact. A name-only pre-approval never grants anything by itself: their first message waits for the owner to confirm the handle. The owner or their assistant.";
+    "assistant.contact.update_preapproval" => AssistantContactUpdatePreapproval(crate::assistant::PreapprovalUpdate), Anyone, None, "Change a waiting pre-approval: handle (a new one lifts Not them), name, note, expiry, access or place; null clears first 4. The owner or their assistant.";
+    "assistant.contact.revoke_preapproval" => AssistantContactRevokePreapproval(crate::assistant::OnPreapproval), Anyone, None, "Revoke a waiting pre-approval. The owner or their assistant.";
+    "assistant.request.reply_once" => AssistantRequestReplyOnce(crate::assistant::RequestReplyOnce), Anyone, None, "Send one reply to a waiting sender without approving them: they stay waiting. The owner or their assistant.";
+    "assistant.request.dismiss_match" => AssistantRequestDismissMatch(crate::assistant::RequestDismissMatch), Member, None, "Say a waiting sender is not the person a pre-approval names (Not them): the match goes, and that pre-approval, until given a new handle, never lets them in by itself. Said of an SMS alone, it holds for SMS alone. The pre-approval stays waiting.";
     "assistant.request.reveal" => AssistantRequestReveal(crate::assistant::RequestReveal), Member, None, "Show one held attachment from a waiting sender: the owner's explicit choice. Until then it is never fetched or shown; once chosen the hub fetches it through the line's plugin into quarantine.";
-    "assistant.policy.set_unknown" => AssistantPolicySetUnknown(crate::assistant::PolicySetUnknown), Anyone, None, "Set what happens to messages from unknown senders, 1:1 and groups alike: hold them and text the owner a fixed notice (quiet hours, bundling; no agent is told), hold in Requests (optional daily digest), or ignore. Never answered. `owner_sms`: SMS from the owner's own number counts as theirs, else is held; left out, unchanged. The owner, or their assistant thread; `owner_sms` on: the owner alone.";
-    "assistant.line.update" => AssistantLineUpdate(crate::assistant::LineUpdate), Anyone, None, "Change a line's own unknown-sender policy over the default, or pause it. A line a channel plugin runs waits as its plugin's manifest says (`channels_catalog`), so `debounce` is refused for it; `debounce` (none, 1.5s, 2s waiting while typing, 5s) is kept only for a line with no plugin. The owner, or his own assistant thread.";
-    "assistant.routine.upsert" => AssistantRoutineUpsert(crate::assistant::RoutineUpsert), Anyone, None, "Make or change an Assistant routine owned by one person: You, or one approved contact (their agent included). Any other routine: `routine_propose`. It runs where its owner runs, with its owner's tier and memory. The owner, or his own assistant thread.";
-    "assistant.routine.toggle" => AssistantRoutineToggle(crate::assistant::RoutineToggle), Anyone, None, "Turn an Assistant routine on or off. The owner, or his own assistant thread.";
+    "assistant.policy.set_unknown" => AssistantPolicySetUnknown(crate::assistant::PolicySetUnknown), Anyone, None, "Set what happens to messages from unknown senders, 1:1 and groups alike: hold them and text the owner a fixed notice (quiet hours, bundling; no agent is told), hold in Requests (optional daily digest), or ignore. Never answered. `owner_sms`: SMS from the owner's own number counts as theirs, else is held; left out, unchanged. The owner or their assistant; `owner_sms` on: the owner alone.";
+    "assistant.line.update" => AssistantLineUpdate(crate::assistant::LineUpdate), Anyone, None, "Change a line's own unknown-sender policy over the default, or pause it. `debounce` (none, 1.5s, 2s waiting while typing, 5s): only for a line with no plugin, others wait as their plugin's manifest says (`channels_catalog`). The owner or their assistant.";
+    "assistant.routine.upsert" => AssistantRoutineUpsert(crate::assistant::RoutineUpsert), Anyone, None, "Make or change an Assistant routine owned by one person: You, or one approved contact (their agent included). Any other routine: `routine_propose`. It runs where its owner runs, with its owner's tier and memory. The owner or their assistant.";
+    "assistant.routine.toggle" => AssistantRoutineToggle(crate::assistant::RoutineToggle), Anyone, None, "Turn an Assistant routine on or off. The owner or their assistant.";
     "assistant.a2a.send" => AssistantA2aSend(crate::assistant::A2aSend), Anyone, None, "Send an agent-to-agent message to the owner's assistant: a request you cannot do yourself (reading his messages or email, his Mac, spending), a spend or approval (always routed here), a handoff you were asked for, or an urgent alert. Not for other projects: Hives coordinate directly, and a project's thread asks its own Hive. The assistant decides what to do.\n\nSend an agent-to-agent message to the owner's assistant: a request for something you cannot do yourself (reading his messages or email, his Mac, spending), a spend or approval (always routed here, never per contact), a handoff you were asked for, or an urgent alert you raise yourself. The owner's assistant decides whether to handle it, answer you, or tell the owner; it is never passed straight to him. It is not for coordinating with another project of the workspace, which is internal: a project's Hive coordinates with another project's Hive directly (`thread_ask_peer`, `thread_send`, `discussion_create`), and a project's own thread asks its own Hive (`ask_raise`). Any task, job, discussion or thread may send; a contact's agent only where agent-to-agent is on for them. The owner's assistant may also send to them.";
-    "assistant.a2a.reply" => AssistantA2aReply(crate::assistant::A2aReply), Anyone, None, "The owner's assistant records its decision on an agent-to-agent message: `handled` (silently), `replied` (answered to its sender), or `escalated` (a record only, never sent to the owner: tell him with `channel_send`). Only the owner's assistant thread, or the owner.";
-    "assistant.subscription.upsert" => AssistantSubscriptionUpsert(crate::assistant::SubscriptionUpsert), Anyone, None, "Have the owner's assistant watch a task, a project's tasks, a thread, a discussion, a job, or the Inbox, with what to watch for. Only what its reach sees. The owner's assistant thread, or the owner.";
-    "assistant.subscription.remove" => AssistantSubscriptionRemove(crate::assistant::OnSubscription), Anyone, None, "Stop the owner's assistant watching something. The owner's assistant thread, or the owner.";
-    "assistant.audit.undo" => AssistantAuditUndo(crate::assistant::AuditUndo), Anyone, None, "Undo one change to the assistant's people, lines or rules, as one change of its own. Refused when what it changed has changed again since. The owner, or his own assistant thread.";
-    "assistant.note.write" => AssistantNoteWrite(crate::assistant::AssistantNoteWrite), Anyone, None, "Keep a short note for the conversations sharing the assistant's hive mind: `owner_only`, `trusted_circle` or `with_owner` (one contact). `supersedes` replaces an active note of the same scope (a contact's: one it wrote or kept with it). The owner, his assistant, or a contact's conversation within its hive mind.";
-    "assistant.note.resolve" => AssistantNoteResolve(crate::assistant::AssistantNoteResolve), Anyone, None, "Settle an active shared assistant note: done with, it is told no more. The owner, his own assistant thread, or a contact's conversation for a note it wrote or one kept with its own contact.";
+    "assistant.a2a.reply" => AssistantA2aReply(crate::assistant::A2aReply), Anyone, None, "The owner's assistant records its decision on an agent-to-agent message: `handled` (silently), `replied` (answered to its sender), or `escalated` (a record only, never sent to the owner: tell him with `channel_send`). The owner or their assistant.";
+    "assistant.subscription.upsert" => AssistantSubscriptionUpsert(crate::assistant::SubscriptionUpsert), Anyone, None, "Have the owner's assistant watch a task, a project's tasks, a thread, a discussion, a job, or the Inbox, with what to watch for. Only what its reach sees. The owner or their assistant.";
+    "assistant.subscription.remove" => AssistantSubscriptionRemove(crate::assistant::OnSubscription), Anyone, None, "Stop the owner's assistant watching something. The owner or their assistant.";
+    "assistant.audit.undo" => AssistantAuditUndo(crate::assistant::AuditUndo), Anyone, None, "Undo one change to the assistant's people, lines or rules, as one change of its own. Refused when what it changed has changed again since. The owner or their assistant.";
+    "assistant.note.write" => AssistantNoteWrite(crate::assistant::AssistantNoteWrite), Anyone, None, "Keep a short note for the conversations sharing the assistant's hive mind: `owner_only`, `trusted_circle` or `with_owner` (one contact). `supersedes` replaces an active note of the same scope (a contact's: one it wrote or kept with it). The owner, their assistant, or a contact's conversation within its hive mind.";
+    "assistant.note.resolve" => AssistantNoteResolve(crate::assistant::AssistantNoteResolve), Anyone, None, "Settle an active shared assistant note: done with, it is told no more. The owner, their assistant, or a contact's conversation for a note it wrote or one kept with its own contact.";
     "hub.assistant_revealed" => HubAssistantRevealed(crate::assistant::RequestRevealed), Hub, None, "A held attachment the owner chose to see was fetched by its line's plugin into quarantine: its stored attachment.";
     "hub.line_counted" => HubLineCounted(crate::assistant::LineCounted), Hub, None, "Messages that went out on a line, counted in its traffic.";
     "hub.assistant_attached" => HubAssistantAttached(crate::assistant::AssistantAttached), Hub, None, "A file a released sender's held message carried was fetched where their assistant runs: it is put on their conversation, beside the message it came with.";
@@ -8815,6 +9035,7 @@ commands! {
     "hub.integration_ask" => HubIntegrationAsk(IntegrationAsk), Hub, None, "Several integrations of one kind could serve a thread, none scoped closer than another: the record asks the member once, on the thread, which it uses. A new one of the kind is asked about again.";
     "hub.integration_request_access" => HubIntegrationRequestAccess(IntegrationRequestAccess), Hub, None, "A thread asks for an integration, or one profile of it, its place cannot use: the record keeps the request with the thread's own place and a tier never past the profile's own, for the member to answer.";
     "hub.ask_secret_lease_status" => HubAskSecretLeaseStatus(AskSecretLeaseStatus), Hub, None, "A `secret_lease` part's vault lock or lease moved on (unlocked, locked, minted, used, expired, revoked): kept on the part, never a secret's value.";
+    "hub.ask_unlock_kind" => HubAskUnlockKind(AskUnlockKind), Hub, None, "The vault item a waiting `vault_unlock` part names was saved as another kind: the part says that one from now on.";
     "hub.ask_spend_status" => HubAskSpendStatus(AskSpendStatus), Hub, None, "A payment provider's request an ask's spend part names moved on (Stripe Link's spend request): its status and step-up kept on the part; approved, it is answered yes, denied, expired or cancelled, no, through the provider, and the asker is woken.";
     "hub.integration_profile_checked" => HubIntegrationProfileChecked(IntegrationProfileChecked), Hub, None, "How a profile's sign-in was found: signed in, signed out, locked, or a machine's permission taken back.";
     "hub.integration_grants_expire" => HubIntegrationGrantsExpire(IntegrationGrantsExpire), Hub, None, "End every Allow once grant past its time, or whose thread is archived or gone.";
@@ -9226,7 +9447,7 @@ mod tests {
         assert!(words.contains(&format!("{thousands},{rest} characters")), "{words}");
     }
 
-    /// B100: `item.file` reads `closes_on` left out, `null` and
+    /// B100: `item.file` reads `closes_on` left out, `null`, `"manual"` and
     /// `{"kind": "manual"}` all as `Manual`; a value it cannot read is
     /// still refused.
     #[test]
@@ -9242,10 +9463,11 @@ mod tests {
         assert_eq!(left_out.closes_on, ClosesOn::Manual);
         assert_eq!(left_out, null);
         assert_eq!(left_out, manual);
+        assert_eq!(left_out, read(serde_json::json!({ "title": "t", "closes_on": "manual" })).expect("in words"));
         let check = read(serde_json::json!({ "title": "t", "closes_on": { "kind": "check", "name": "ci" } })).expect("check");
         assert_eq!(check.closes_on, ClosesOn::Check { name: "ci".into(), version: None });
 
-        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("manual"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
+        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("done"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
             let error = read(serde_json::json!({ "title": "t", "closes_on": bad })).expect_err("refused");
             assert!(!error.to_string().contains("invalid type: null"), "{bad}: {error}");
         }
@@ -9276,8 +9498,8 @@ mod tests {
     }
 
     /// `item.file` takes a bare role ID for `holder` (an agent of that
-    /// role), as well as a `Holder` object or `null`; any other string is
-    /// refused, naming both forms. `Holder` is written as ever, and the
+    /// role), as well as a `Holder` object or `null`; a string that says no
+    /// holder is refused, naming the words that do. `Holder` is written as ever, and the
     /// schema offers no string, so the hub still unwraps a `Holder` sent as
     /// a JSON string.
     #[test]
@@ -9299,10 +9521,10 @@ mod tests {
         let left_out: ItemFile = serde_json::from_value(serde_json::json!({ "title": "t" })).expect("left out");
         assert_eq!(left_out.holder, None);
 
-        for bad in [serde_json::json!("hive"), serde_json::json!("mem_01M97EWDP5QCEZDEZM20FGYDE1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
+        for bad in [serde_json::json!("hive"), serde_json::json!("rol_1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
             let error = read(bad.clone()).expect_err("refused").to_string();
-            if bad.is_string() {
-                assert!(error.contains("bare role ID"), "{bad}: {error}");
+            if bad == "hive" {
+                assert!(error.contains(crate::rows::HOLDER_WORDS), "{bad}: {error}");
             }
         }
 
@@ -9454,6 +9676,28 @@ mod tests {
         let plugin = same("plugin.install", plugin, &["kind", "permissions", "offers"]);
         let Command::PluginInstall(plugin) = plugin else { unreachable!() };
         assert_eq!(plugin.kind, "channel");
+    }
+
+    /// Hill-Climb 8C: a `null` among `item.file`'s `things` is left out, as
+    /// one among its `waits_on` is; a thing it cannot read is still refused.
+    #[test]
+    fn item_file_leaves_out_nulls_among_things() {
+        let keys = |things: Value| match command("item.file", serde_json::json!({ "title": "t", "things": things })) {
+            Ok(Command::ItemFile(file)) => Ok(file.things.into_iter().map(|thing| thing.key).collect::<Vec<_>>()),
+            Ok(other) => panic!("item.file: {other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        for none in [serde_json::json!(null), serde_json::json!([]), serde_json::json!([null]), serde_json::json!([null, null])] {
+            assert_eq!(keys(none.clone()), Ok(Vec::new()), "{none}");
+        }
+        assert_eq!(keys(serde_json::json!([null, { "key": "pr:1", "kind": null }, null, { "key": "pr:2" }])), Ok(vec!["pr:1".into(), "pr:2".into()]));
+        for bad in [serde_json::json!([null, {}]), serde_json::json!([null, "pr:1"]), serde_json::json!([7]), serde_json::json!("pr:1")] {
+            assert!(keys(bad.clone()).is_err(), "{bad}");
+        }
+
+        // The schema offers the list of things it did, with no `null` in it.
+        let spec = registry().into_iter().find(|spec| spec.name == "item.file").expect("item.file");
+        assert_eq!(spec.args["properties"]["things"]["items"], serde_json::json!({ "$ref": "#/$defs/ThingName" }), "{}", spec.args["properties"]["things"]);
     }
 
     /// The fields `scan` reads: each field line with the attributes above it.
@@ -10215,6 +10459,7 @@ mod tests {
                     "queued_edit",
                     "queued_move",
                     "queued_cancel",
+                    "queued_clear",
                     "archive",
                     "unarchive",
                     "remove",
@@ -10365,7 +10610,7 @@ mod tests {
             ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel"]),
             ("usage", vec!["set_settings"]),
             ("member", vec!["rename", "seen", "whats_new_seen", "mark_in_app_read", "set_ui_prefs", "set_notification_prefs"]),
-            ("device", vec!["pair", "rename", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
+            ("device", vec!["pair", "rename", "set_node", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
             // The vault (VC-1): typed secrets, card grants, safe use and
             // one-use secret forms.
             ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
@@ -10555,7 +10800,9 @@ mod tests {
         // `sidebar_page.badge_set` (+1, a View's status badge).
         // `node.spotlight_configure` and `node.spotlight_refresh` (+2, a
         // Mac's Spotlight exclusions).
-        assert_eq!(wanted.len(), 483);
+        // `thread.queued_clear` (+1, several queued messages cancelled at once).
+        // `device.set_node` (+1, a device linked to the machine it runs on).
+        assert_eq!(wanted.len(), 485);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))
@@ -10584,8 +10831,11 @@ mod tests {
         let Ok(Command::ThreadRegister(a)) = command("thread.register", serde_json::json!({ "short_desc": "d", "title": "T" })) else { panic!() };
         assert_eq!(a.title, "T");
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
-        assert_eq!(spec.args["properties"]["short_desc"]["maxLength"], 180, "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
+        // Hill-Climb 7D: the record cuts a long `short_desc`, so the schema
+        // says no `maxLength` to refuse it by.
+        assert_eq!(spec.args["properties"]["short_desc"]["type"], "string", "{}", spec.args);
+        assert!(spec.args["properties"]["short_desc"].get("maxLength").is_none(), "{}", spec.args);
     }
 
     /// HM-11b follow-up: `thread.register`'s `focus_paths` left out (or
@@ -10603,9 +10853,9 @@ mod tests {
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": [] })), Some(Vec::new()));
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": ["src/a.rs"] })), Some(vec!["src/a.rs".to_owned()]));
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
         assert!(spec.args["properties"]["focus_paths"].is_object(), "{}", spec.args);
-        assert!(spec.description.contains("`focus_paths` (≤12; left out, kept; `[]` clears)"), "{}", spec.description);
+        assert!(spec.description.contains("A field left out is kept."), "{}", spec.description);
         let said = spec.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default();
         let first = said.split("\n\n").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(first.contains("Left out, kept; `[]` clears (read-only work); a list replaces."), "{first}");
@@ -10830,6 +11080,7 @@ mod tests {
             "workspace.set_default_model",
             "device.pair",
             "device.rename",
+            "device.set_node",
             "device.revoke",
             "device.approve_pairing",
             "device.deny_pairing",
@@ -11004,7 +11255,7 @@ mod tests {
     fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
         use crate::{IntegrationPluginAdd, IntegrationPluginApprove, PluginAskPreview, PluginExecution};
         let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
-        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: PluginExecution::default() }));
+        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution: PluginExecution::default() }));
         let bare = IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() };
         for filled in [
             IntegrationPluginApprove { manifest_sha256: Some("sha256:00".into()), ..bare.clone() },
@@ -11715,6 +11966,47 @@ mod kept_ask_media {
         assert_eq!(two.src, "s/2.png");
         let schema = serde_json::to_string(&schemars::schema_for!(AskRaise)).unwrap() + &serde_json::to_string(&schemars::schema_for!(AskUpdate)).unwrap();
         assert!(!schema.contains("kept_media"), "the hub's alone: never offered to a caller");
+    }
+
+    /// The kind the hub stamps on a `vault_unlock` part is its own: as sent,
+    /// an ask raised or updated is its caller's, stamped or not, whichever
+    /// kind it was, with files kept of it or none; and nothing else of the
+    /// part is left out.
+    #[test]
+    fn an_unlocks_stamped_kind_is_left_out_of_an_ask_as_sent() {
+        use crate::vault::SecretKind;
+        let unlock = |secret: &str| json!({ "id": secret, "kind": "vault_unlock", "secret": secret, "action": "secret_env", "reason": "Sign in", "target": "a-job" });
+        let stamp = |part: &mut NewPart, kind: SecretKind| {
+            if let crate::ask::PartSpec::VaultUnlock { secret_kind, .. } = &mut part.spec {
+                *secret_kind = Some(kind);
+            }
+        };
+        let text = json!({ "id": "why", "kind": "text", "question": "Why?" });
+        let raise: AskRaise = serde_json::from_value(json!({ "title": "The vault", "parts": [text, unlock("GH_LOGIN"), unlock("DEPLOY_KEY")] })).unwrap();
+        let update: AskUpdate = serde_json::from_value(json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "reason": "The key too", "add_parts": [unlock("DEPLOY_KEY")], "replace_parts": [unlock("GH_LOGIN")] })).unwrap();
+        for command in [Command::AskRaise(raise.clone()), Command::AskUpdate(update.clone())] {
+            assert!(matches!(command.as_sent(), std::borrow::Cow::Borrowed(_)), "nothing filled in: {command:?}");
+        }
+        let media = vec![kept("s/1.png", false, "att_01ARZ3NDEKTSV4RRFFQ69G5FA1", "1.png", "image/png")];
+        for kind in SecretKind::ALL {
+            for kept_media in [vec![], media.clone()] {
+                // One part stamped is enough, whichever it is.
+                for at in [1, 2] {
+                    let mut stamped = AskRaise { kept_media: kept_media.clone(), ..raise.clone() };
+                    stamp(&mut stamped.parts[at], kind);
+                    assert_ne!(stamped, raise);
+                    assert_eq!(*Command::AskRaise(stamped).as_sent(), Command::AskRaise(raise.clone()), "{kind:?} {at}");
+                }
+                for (add, replace) in [(true, false), (false, true), (true, true)] {
+                    let mut stamped = AskUpdate { kept_media: kept_media.clone(), ..update.clone() };
+                    for part in stamped.add_parts.iter_mut().filter(|_| add).chain(stamped.replace_parts.iter_mut().filter(|_| replace)) {
+                        stamp(part, kind);
+                    }
+                    assert_ne!(stamped, update);
+                    assert_eq!(*Command::AskUpdate(stamped).as_sent(), Command::AskUpdate(update.clone()), "{kind:?} {add} {replace}");
+                }
+            }
+        }
     }
 
     /// An ask raised and a notice posted take the deliverables they arrive

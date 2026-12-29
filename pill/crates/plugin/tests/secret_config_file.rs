@@ -310,15 +310,24 @@ fn the_validator_refuses_each_bad_file_for_its_own_reason() {
     assert!(said.contains("a remote MCP server runs no program to give a file to"), "{said}");
 }
 
-/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` is a `cli`'s
-/// alone, and never beside what macOS finds from the person's own `HOME`;
-/// left out, it is off and never written back.
+/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` is a `cli`'s or
+/// a built-in's `stdio_mcp` server's, and never beside what macOS finds from
+/// the person's own `HOME`; left out, it is off and never written back.
 #[test]
 fn isolate_home_is_refused_beside_what_needs_the_persons_own_home() {
     let said = "profiles.isolate_home";
     assert_eq!(verdict(|_| {}), Ok(()), "Contabo as shipped");
-    refused(|m| m["runtime"]["mode"] = json!("stdio_mcp"), "profiles.isolate_home is for a cli");
-    refused(|m| m["runtime"]["mode"] = json!("remote_mcp"), "profiles.isolate_home is for a cli");
+    refused(
+        |m| {
+            m["runtime"]["mode"] = json!("stdio_mcp");
+            m["built_in"] = json!(false);
+        },
+        "profiles.isolate_home is for a cli or a built-in's stdio_mcp server",
+    );
+    refused(|m| m["runtime"]["mode"] = json!("remote_mcp"), "profiles.isolate_home is for a cli or a built-in's stdio_mcp server");
+    // Contabo as a server is refused for its config file, not for its `HOME`.
+    let server = verdict(|m| m["runtime"]["mode"] = json!("stdio_mcp")).unwrap_err();
+    assert!(server.contains("profiles.secret_config_file is for a cli") && !server.contains(said), "{server}");
     refused(
         |m| {
             m["profiles"]["isolation"] = json!("keychain_namespace");

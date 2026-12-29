@@ -19,7 +19,34 @@
 .bd .aclr>.rq-done-t{justify-content:center;gap:0 16px;margin-top:4px}
 .bd .aclr>.rq-done-t>li{padding:0;border:0;border-radius:0;color:var(--u-text-2);font:var(--u-t-ui)}
 .bd .aclr>.rq-done-acts{justify-content:center;margin:20px 0 0}
-.bd .phn .rq-done.aclr{margin:0;padding:40px 16px 32px}
+/* In the list (asks/NeedsYou.tsx) it stands where the asks were: under the notices past a rule, 12px over it as over any
+   group's (8 of them the notices' own), or at the list's head, where the list's own 8px is no more room over it. A queue's
+   panel is a surface of its own: the same 24px over it as under it, and no rule. */
+.bd .akn .ng>.gp+.rq-done{margin-top:16px}
+.bd .akn .ng>.gp+.rq-done.aclr{margin-top:4px;border-top:1px solid var(--u-rule)}
+.bd .akn .ng>.rq-done:first-child{margin-top:-8px}
+.bd .akn .ng>.rq-done.aclr[data-alone]{margin-bottom:-8px}
+/* The answer's toast stands in the window's top right corner. In a pane too narrow to be clear of it sideways, the tick
+   stands below it, there whether the toast is up or not, so nothing moves as it goes: at the list's head by its own room,
+   under the notices by a little more than it has elsewhere, for when they are folded away. Beside an open ask the list is
+   at the far side from the toast, but for a page read right to left. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr,
+html[dir="rtl"] .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr{--_aclr-t:64px;padding-top:var(--_aclr-t)}
+/* One that stays moves the whole list under it (toast-clear.css), so at the head it needs no room of its own then. */
+html:not([data-u-toast-persistent="1"]) .bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr:first-child,
+html[dir="rtl"]:not([data-u-toast-persistent="1"]) .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr:first-child{--_aclr-t:112px}
+/* Alone it is in the middle, below the toast already but in a short window: as much more room under it as over it, so it
+   stays in the middle, and never goes higher than that. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr[data-alone],
+html[dir="rtl"] .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr[data-alone]{padding-bottom:calc(var(--_aclr-t) - 8px)}
+/* That room eases as the list does, once it is in (`data-in`, asks/AllClear.tsx): never as it comes. */
+.bd .rq-done.aclr[data-in]{transition:padding var(--u-move) var(--u-ease)}
+.bd .phn .rq-done.aclr{margin:0;padding:40px 16px 32px;transition:padding var(--u-move) var(--u-ease)}
+/* The phone's hangs below the bar, over the tabs (45px): the tick stands under it while it is up, then goes back. One
+   that stays (`data-u-toast-persistent`) has a room of its own. Alone, the middle again. */
+html[data-u-at="phone"][data-u-toast-phone-act="1"]:not([data-u-toast-persistent="1"]) .bd .phn .rq-done.aclr{--_aclr-t:max(40px,calc(max(0px,12px - var(--u-safe-t)) + var(--u-toast-persistent-h,104px) - 22px));padding-top:var(--_aclr-t)}
+html[data-u-at="phone"][data-u-toast-phone-act="1"]:not([data-u-toast-persistent="1"]) .bd .phn .rq-done.aclr[data-alone]{padding-bottom:calc(var(--_aclr-t) - 8px)}
+@media (prefers-reduced-motion:reduce){.bd .phn .rq-done.aclr,.bd .rq-done.aclr[data-in]{transition:none}}
 .bd .phn .aclr>.rq-done-acts{width:auto}
 .bd .phn .aclr>.rq-done-acts .btn{flex:none;padding-inline:20px}
 

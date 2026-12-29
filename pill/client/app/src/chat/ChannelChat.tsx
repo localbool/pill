@@ -19,12 +19,14 @@
 // G44: read when the hub sends them, and left out cleanly when it does not.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import type { Row, SentOnChannel } from "@pill/sync";
-import { goBack, openThread, phone, previousPlace } from "../route";
+import { openThread, phone } from "../route";
 import type { Place } from "../route";
-import { detailBack } from "../shell/wideBack";
-import { liveNames, placeLabel } from "../shell/backLabel";
+import { climb, sayAbove } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownPlace } from "../shell/shownPlace";
 import { link, status, the, usePage, useRow, useRows, useThread, warm } from "../sync";
 import { hubExhaustion } from "../paging";
 import { FOOT_PX, PAGE_SETTLE_MS, handScroll, keepScroll, rowsLanded, scrollKey } from "./chatScroll";
@@ -40,6 +42,8 @@ import type { Acted } from "../assistant/data";
 import { toast } from "../kit/Toast";
 import { CHAT_WORDS, MAX_AUTO_PAGES, autoPaging, chatSub, chatTitle, effectiveRunning, emptyLine, feedReady, isConversationThread, isGroup, memberNamesOf, memberShown, membersOf, namesMembers, namesSender, noChatText, partsOf, startedRev, stitch } from "./parts";
 import type { ChatOf, Member, Naming, Part, Side } from "./parts";
+import { localeNow } from "../i18n/current";
+import { contentLang } from "../i18n/contentLang";
 import { REMOVED, addressOn, channelMark, isContactId, originOf, ownOn, presetName, styleFor } from "./chat";
 import { SelectionMenu } from "../thread/SelectionMenu";
 import { shownAddress } from "../settings/channelPlugins";
@@ -50,6 +54,8 @@ import type { SenderNaming } from "./SenderName";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { FindBar, FindButton } from "../thread/search/FindBar";
 import { useThreadSearch } from "../thread/search/useThreadSearch";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 import { matchesIn, searchableThread } from "../thread/search/model";
 import type { FindHit } from "../thread/search/model";
 
@@ -61,8 +67,8 @@ function done(out: Acted, words: string): Acted {
     words,
     entry
       ? {
-          label: "Undo",
-          run: () => void act("assistant.audit.undo", { entry }).then((r) => toast(r.ok ? "Undone" : r.reason)),
+          label: t("assistant.w.undo"),
+          run: () => void act("assistant.audit.undo", { entry }).then((r) => toast(r.ok ? t("assistant.undone") : r.reason)),
         }
       : undefined,
   );
@@ -72,24 +78,26 @@ function done(out: Acted, words: string): Acted {
 /** Threads shown at first, and how many more each load of older ones adds. */
 const SHOWN = 3;
 
+/** What a date is written in: the app's language, English as Europe writes it. */
+const datesIn = () => (localeNow() === "en" ? "en-GB" : localeNow());
 const day = (at: number) => {
   const d = new Date(at);
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86_400_000);
   const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
-  if (same(d, today)) return "Today";
-  if (same(d, yesterday)) return "Yesterday";
-  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  if (same(d, today)) return t("assistant.today");
+  if (same(d, yesterday)) return t("assistant.yesterday");
+  return d.toLocaleDateString(datesIn(), { weekday: "short", day: "numeric", month: "short" });
 };
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 /** A thread in the contact column: today's by the word, this week's by its day, older by its date. */
 const when = (at: number) => {
   if (!at) return "";
   const d = day(at);
-  if (d === "Today" || d === "Yesterday") return d;
-  return Date.now() - at < 6 * 86_400_000 ? new Date(at).toLocaleDateString("en-GB", { weekday: "short" }) : new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  if (d === t("assistant.today") || d === t("assistant.yesterday")) return d;
+  return Date.now() - at < 6 * 86_400_000 ? new Date(at).toLocaleDateString(datesIn(), { weekday: "short" }) : new Date(at).toLocaleDateString(datesIn(), { day: "numeric", month: "short" });
 };
-const titleOf = (t: Row | null | undefined) => str(t?.title) || "Thread";
+const titleOf = (x: Row | null | undefined) => str(x?.title) || t("assistant.w.thread");
 /** Whether two parts are one speaker's, back to back: both said, by the same one, on the same side (in a group, the same member). */
 const sameSpeaker = (a: Part, b: Part): boolean =>
   a.kind === "msg" && b.kind === "msg" && a.who === b.who && a.side === b.side && (a.sender ?? a.from ?? "") === (b.sender ?? b.from ?? "");
@@ -374,7 +382,7 @@ function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; b
       {/* Each message says when it came on hover; under the cluster, its last one's time, quietly. */}
       <For each={props.part.texts}>
         {(t, i) => (
-          <p class="bu" data-at={props.part.ats[i()]} data-pos={pos(i())} title={fullTime(props.part.ats[i()])}>
+          <p class="bu" lang={contentLang(t)} data-at={props.part.ats[i()]} data-pos={pos(i())} title={fullTime(props.part.ats[i()])}>
             {t}
             <Show when={pos(i()) === "solo" || pos(i()) === "last"}>
               <Tail />
@@ -410,14 +418,14 @@ function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; b
 /** The assistant writing, on its side for the reader (`part.side`): the start side on the owner's own conversation. */
 function Writing(props: { side: Side }): JSX.Element {
   return (
-    <div class="rn" data-from="assistant" data-side={props.side} role="group" aria-label="Your assistant, writing">
+    <div class="rn" data-from="assistant" data-side={props.side} role="group" aria-label={t("assistant.chat.writingLabel")}>
       <p class="bu wt" data-pos="solo">
         <span class="ty" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-        <span class="sr">Writing</span>
+        <span class="sr">{t("assistant.chat.writing")}</span>
         <Tail />
       </p>
     </div>
@@ -426,15 +434,15 @@ function Writing(props: { side: Side }): JSX.Element {
 
 /** A line's reply rule, as a person reads it: the known ones in words, a plain sentence as it is, anything else not at all. */
 const REPLY: Record<string, string> = {
-  auto: "Replies by itself",
-  auto_reply: "Replies by itself",
-  draft: "Drafts replies for you",
-  drafts: "Drafts replies for you",
-  ask: "Asks you before replying",
-  ask_first: "Asks you before replying",
-  never: "Doesn't reply",
-  off: "Doesn't reply",
-  silent: "Doesn't reply",
+  get auto() { return t("assistant.reply.auto"); },
+  get auto_reply() { return t("assistant.reply.auto"); },
+  get draft() { return t("assistant.reply.draft"); },
+  get drafts() { return t("assistant.reply.draft"); },
+  get ask() { return t("assistant.reply.ask"); },
+  get ask_first() { return t("assistant.reply.ask"); },
+  get never() { return t("assistant.reply.never"); },
+  get off() { return t("assistant.reply.never"); },
+  get silent() { return t("assistant.reply.never"); },
 };
 function replyWords(raw: string): string {
   const v = raw.trim();
@@ -477,6 +485,7 @@ function Renamer(props: { label: string; value: string; hold?: string; why: stri
         autocorrect="off"
         spellcheck="false"
         onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
           if (e.key === "Enter") (e.preventDefault(), props.onSave(e.currentTarget.value));
           else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), props.onCancel());
         }}
@@ -576,10 +585,10 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     return threads().filter((t, i) => i >= from || t === mine);
   });
   /** The name shown: the contact's own; a group with none is "Group chat", never one member's number. */
-  const name = () => (contact() ? chatTitle(contact(), props.channel) || REMOVED : REMOVED);
+  const name = () => (contact() ? chatTitle(contact(), props.channel) || REMOVED() : REMOVED());
   const style = createMemo(() => styleFor(contact(), channel()));
   const mark = () => channelMark(channel());
-  const channelName = () => str(channel()?.name) || props.channel || "Channel";
+  const channelName = () => str(channel()?.name) || props.channel || t("assistant.channel");
   const address = () => addressOn(contact(), props.channel);
   /** Their address on this line as it may be shown: never a provider's opaque id (Telegram's numeric ids, WhatsApp's `user:…`). */
   const shownAt = () => shownAddress(((contact()?.addresses as Row[] | undefined) ?? []).find((a) => str(a.channel) === props.channel));
@@ -592,8 +601,8 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
   };
   const open = (t: Row | undefined) => t && openThread(str(t.id), str(t.project) || null);
 
-  // Back, on both frames: the app's one Back, to the screen the chat was opened from (Home, a thread, the contact's
-  // page), else up to the contact's page in Approved (the owner's own by the line this chat is on), written over it.
+  // The chat stands under the contact's page in Approved: the owner's own by the line this chat is on, the list for a
+  // contact removed. Its address alone does not say which.
   const contactPlace = (): Place => {
     const c = contact();
     if (!c) return { project: null, screen: { kind: "assistant", tab: "approved" } };
@@ -603,10 +612,8 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     }
     return { project: null, screen: { kind: "assistant", tab: "approved", sel: str(c.id) } };
   };
-  const back = () => void goBack(contactPlace());
-  // Says where Back lands: the screen behind, else the contact's page it goes up to ("You" for the owner's own line, the
-  // Approved list for a contact removed). The copy's names are kept current, so one drawn before its row says it once in.
-  const backWhere = () => placeLabel(previousPlace() ?? contactPlace(), liveNames);
+  const above = createMemo(() => ({ at: shownPlace(), up: contactPlace() }), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  createEffect(above, ({ at, up }) => (at.screen.kind === "chat" ? sayAbove(at, [{ to: up }]) : undefined));
 
   // Each thread's parts, as its feed hands them up, stitched into one conversation, oldest first.
   const chat = createMemo((): ChatOf => ({ channel: props.channel, contact: props.contact, owner: owner(), group: group() }));
@@ -660,7 +667,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     }),
   );
   const members = createMemo(() => (group() ? membersOf(contact(), parts()) : []));
-  const labelOf = (p: Extract<Part, { kind: "msg" }>) => (p.who === "assistant" ? "Your assistant" : owner() ? "You" : name());
+  const labelOf = (p: Extract<Part, { kind: "msg" }>) => (p.who === "assistant" ? t("assistant.yourAssistant") : owner() ? t("assistant.w.you") : name());
   // In a group, each run under who wrote it, resolved now from the group's people, the line and every contact.
   const byOf = (p: Extract<Part, { kind: "msg" }>): SenderLabel | null =>
     group() && p.who === "person" && p.via_from ? senderLabel(contact(), contacts(), channel(), props.channel, { via_from: p.via_from, ...(p.sender_name ? { sender_name: p.sender_name } : {}) }) : null;
@@ -696,7 +703,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     const was = str(contact()?.name).trim();
     const args = renameArgs(props.contact, text, was);
     if (!args) return stopRename();
-    const out = done(await act("assistant.contact.update", args), `Renamed to ${args.name}`);
+    const out = done(await act("assistant.contact.update", args), t("assistant.chat.renamedTo", { name: args.name }));
     if (out.ok) stopRename();
     else setWhy(out.reason || CHAT_WORDS.nameRefused);
   };
@@ -710,7 +717,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     if (text === m.name) return (setNaming1(null), setMemberWhy(""));
     const next = memberNameArgs(props.contact, { channel: m.channel || props.channel, address: m.handle, ...(m.kind ? { kind: m.kind } : {}), ...(m.name ? { name: m.name } : {}) }, text)?.member_names;
     if (!next) return (setNaming1(null), setMemberWhy(""));
-    const out = done(await act("assistant.contact.update", { contact: props.contact, member_names: next }), text ? "Name saved" : "Name cleared");
+    const out = done(await act("assistant.contact.update", { contact: props.contact, member_names: next }), text ? t("assistant.chat.nameSaved") : t("assistant.chat.nameCleared"));
     if (out.ok) (setNaming1(null), setMemberWhy(""));
     else setMemberWhy(out.reason || CHAT_WORDS.nameRefused);
   };
@@ -720,7 +727,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     async (who, name) => {
       const args = memberNameArgs(props.contact, who.target, name);
       if (!args) return null;
-      const out = done(await act("assistant.contact.update", args), "Name saved");
+      const out = done(await act("assistant.contact.update", args), t("assistant.chat.nameSaved"));
       return out.ok ? null : out.reason || CHAT_WORDS.nameRefused;
     },
     (why) => toast(why),
@@ -1026,7 +1033,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                 const shownAs = () => who().name;
                 const known = () => who().known;
                 const handle = () => who().handle;
-                const can = () => namesMembers(contact()) && shownAs() !== "You";
+                const can = () => namesMembers(contact()) && shownAs() !== t("assistant.w.you");
                 return (
                   <li class="ccmem">
                     <Show
@@ -1043,7 +1050,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                     >
                       <div class="ccmemf">
                         <Renamer
-                          label={`Name for ${shownAs()}`}
+                          label={t("assistant.name.for", { who: shownAs() })}
                           value={m().name}
                           hold={who().hold}
                           why={memberWhy()}
@@ -1070,14 +1077,14 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
       </Show>
       <Show when={!blocked()}>
         <Facts
-          label={group() ? "This chat" : name()}
+          label={group() ? t("assistant.chat.this") : name()}
           facts={
             [
-              !group() && shownAt() ? { k: `${channelName()} address`, v: shownAt() } : null,
-              contact() ? { k: "Access", v: TIER_NAME[tierOf(contact())] } : null,
-              { k: "Style", v: presetName(style().preset) },
-              voice() ? { k: "Voice", v: voice() } : null,
-              replies() ? { k: "Replies", v: replies() } : null,
+              !group() && shownAt() ? { k: t("assistant.chat.address", { channel: channelName() }), v: shownAt() } : null,
+              contact() ? { k: t("assistant.access"), v: TIER_NAME[tierOf(contact())] } : null,
+              { k: t("assistant.style.name"), v: presetName(style().preset) },
+              voice() ? { k: t("assistant.style.voice"), v: voice() } : null,
+              replies() ? { k: t("assistant.replies"), v: replies() } : null,
             ].filter(Boolean) as Fact[]
           }
         />
@@ -1110,10 +1117,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
       {/* `data-renaming` while the name is a field: the bar's rule reads it, never a `:has(.ccrn)` left of the tools
           (css-has-perf.test.mjs). */}
       <header class="ccbar" data-renaming={renaming() ? "" : undefined}>
-        {/* Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479). */}
-        <Show when={detailBack()}>
-          <IconBtn icon="i-back" label={`Back to ${backWhere()}`} class="ccback" onClick={back} />
-        </Show>
+        <ScreenTrail />
         <Show when={group()}>
           <Ic i="i-users" class="u-ic ccg" />
         </Show>
@@ -1126,7 +1130,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
               </h1>
             }
           >
-            <Renamer label="Name" value={str(contact()?.name)} hold={group() ? "Group chat" : ""} why={why()} onSave={(t) => void saveName(t)} onCancel={() => stopRename()} />
+            <Renamer label={t("assistant.w.name")} value={str(contact()?.name)} hold={group() ? t("assistant.chat.groupChat") : ""} why={why()} onSave={(t) => void saveName(t)} onCancel={() => stopRename()} />
           </Show>
           <p class="sub">
             <Show when={mark()}>
@@ -1154,7 +1158,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                 />
               }
             >
-              <IconBtn icon="i-x" label={CHAT_WORDS.cancel} onClick={() => stopRename()} />
+              <IconBtn icon="i-x" class="ccno" label={CHAT_WORDS.cancel} onClick={() => stopRename()} />
             </Show>
           </Show>
           <Show when={!beside() && contact() && !blocked()}>
@@ -1179,7 +1183,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                 icon="i-bubble"
                 title={CHAT_WORDS.noChat}
                 text={noChatText(name(), true)}
-                actions={<Btn onClick={back}>{CHAT_WORDS.goApproved}</Btn>}
+                actions={<Btn onClick={() => climb(contactPlace())}>{CHAT_WORDS.goApproved}</Btn>}
               />
             </Show>
           </div>
@@ -1198,7 +1202,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
             <div class="cc-hud" role="status" aria-live="polite" data-find-skip="">
               <Show when={earlierActive() && loadingEarlier() && !showErr()}>
                 <p class="cc-more">
-                  Loading earlier…
+                  {t("assistant.chat.loadingEarlier")}
                 </p>
               </Show>
               <Show when={showErr()}>
@@ -1212,9 +1216,9 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                     })
                   }
                 >
-                  <span>Couldn’t load earlier messages</span>
+                  <span>{t("assistant.chat.couldntEarlier")}</span>
                   <button type="button" class="lk" aria-busy={loadingEarlier() ? "true" : undefined} onClick={retryEarlier}>
-                    Try again
+                    {t("assistant.w.tryAgain")}
                   </button>
                 </p>
               </Show>
@@ -1222,7 +1226,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
             <div
               class="trx"
               role="log"
-              aria-label="Messages"
+              aria-label={t("assistant.messages")}
               tabindex={0}
               ref={(el) => (hold(el), (talk = el))}
               onScroll={() => keeper?.onScroll()}
@@ -1278,7 +1282,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
               <Ic i="i-lock" class="u-ic" />
               <p>{CHAT_WORDS.readOnly}</p>
               <Show when={current()}>
-                <Btn aria-label={`Full thread, ${name()}`} onClick={() => open(current())}>
+                <Btn aria-label={t("assistant.chat.fullThreadOf", { name: name() })} onClick={() => open(current())}>
                   {CHAT_WORDS.fullThread}
                 </Btn>
               </Show>

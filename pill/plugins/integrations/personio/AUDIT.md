@@ -69,3 +69,7 @@ None, on purpose: `triggers_policy: "none"`, `triggers_none_reason: "no_upstream
 ## Re-audit
 
 Re-check the endpoints and metadata, the allowed callback list (the pinned address must stay on it), the tool list and, in a signed-in `tools/list`, whether tools carry `readOnlyHint` annotations.
+
+## Connected-route redirect (2026-12-27)
+
+Left pinned to `http://localhost:5000/callback`: Personio hands each person its client and keeps a fixed list of callback addresses, which nobody can add a hub's or `https://app.pill.link/oauth/callback` to.

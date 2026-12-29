@@ -4,6 +4,7 @@
 // and edit forms from these, so they read and behave as one.
 
 import { For, Show, createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import { Switch } from "@ui-sdk/solid/switch";
 import {
   Combobox,
@@ -28,7 +29,7 @@ import { Ic, iso, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { createPressModel } from "../kit/pressModel";
 import type { PressState } from "../kit/pressModel";
-import { optionsFound, wordsFound } from "./find";
+import { findOf, optionsFound, wordsFound } from "./find";
 // The kit's frame on the root (html[data-u-at]): the phone's measures of the switch and the rows hang on it.
 import "../kit/frame";
 import { Sheet as KitSheet } from "../kit/Sheet";
@@ -38,6 +39,9 @@ import { toast } from "../kit/Toast";
 import { Seg } from "../kit/Field";
 import { heldSteps } from "./writeLane";
 import { Help, uid } from "./Tip";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { andNames, manyOf } from "./listWords";
 
 export { Help, uid };
 
@@ -60,8 +64,9 @@ export function Titled(props: { title: string; help?: string; level?: 2 | 3; id?
  * Commands a form or a row sends, each awaited: a refusal is said in place, in the hub's words, until the next
  * one goes. Done is shown by the record itself (the row changes, comes or goes).
  */
-/** `say`: the hub's reason as this screen says it, or "" for the fallback. */
-export function useAct(fallback: string, say?: (reason: string) => string) {
+/** `fallback`: a function where its words follow the app's language. `say`: the hub's reason as this screen says it, or "" for the fallback. */
+export function useAct(fallback: string | (() => string), say?: (reason: string) => string) {
+  const orElse = () => (typeof fallback === "function" ? fallback() : fallback);
   const [why, setWhy] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   /** How the last refusal was said, as the record names it (`why`): a client keys off it, never off the words. */
@@ -87,13 +92,13 @@ export function useAct(fallback: string, say?: (reason: string) => string) {
       }
       setRejected(str(a.rejected?.why));
       const reason = str((a as { reason?: unknown }).reason);
-      const said = a.rejected?.why === "expect" ? "Changed elsewhere. Try again." : (say ? say(reason) : plainWords(reason, fallback)) || fallback;
+      const said = a.rejected?.why === "expect" ? t("settingsInline.settings.changedElsewhereTryAgain") : (say ? say(reason) : plainWords(reason, orElse())) || orElse();
       setWhy(said);
       return { ok: false, why: said, rev: 0 };
     } catch {
       // Never reached the hub, or its answer was lost: said, not left busy.
-      setWhy(fallback);
-      return { ok: false, why: fallback, rev: 0 };
+      setWhy(orElse());
+      return { ok: false, why: orElse(), rev: 0 };
     } finally {
       setBusy(false);
     }
@@ -116,7 +121,7 @@ export function Why(props: { why: string }): JSX.Element {
  * A form that adds or changes one thing: its rows, a refusal, Cancel and its own button. `class`: its own, after `stf`.
  * `holdCancel`: Cancel waits too, while what was sent must finish where it was started (Connect pill-router's moves).
  */
-export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; holdCancel?: boolean; noOk?: boolean; children: JSX.Element }): JSX.Element {
+export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; /** What leaving it is called, where it is a step back. */ cancel?: string; holdCancel?: boolean; noOk?: boolean; children: JSX.Element }): JSX.Element {
   return (
     <form
       class={props.class ? `stf ${props.class}` : "stf"}
@@ -134,11 +139,11 @@ export function Sheet(props: { title?: string; label: string; ok: string; why: s
       <div class="set stfa">
         <Show when={props.onCancel}>
           <button type="button" class="btn ton" disabled={props.holdCancel} onClick={() => props.onCancel!()}>
-            Cancel
+            {props.cancel ?? t("settingsInline.form.cancel")}
           </button>
         </Show>
         <Show when={!props.noOk}>
-          <button type="submit" class="btn pri" disabled={props.busy || props.can === false}>
+          <button type="submit" class="btn pri" aria-busy={props.busy ? "true" : undefined} disabled={props.busy || props.can === false}>
             {props.ok}
           </button>
         </Show>
@@ -181,8 +186,11 @@ export function FormRow(props: { label: string; help?: string; hint?: string; wh
   );
 }
 
-/** `why` names the element that says what is wrong with the value: the field is then invalid and described by it. */
-export function TextIn(props: { id: string; value: string; onInput: (v: string) => void; placeholder?: string; type?: string; inputMode?: "url" | "text" | "numeric"; list?: string; required?: boolean; code?: boolean; why?: string }): JSX.Element {
+/**
+ * `why` names the element that says what is wrong with the value: the field is then invalid and described by it. `hint`:
+ * the element of a line that describes it whatever is wrong.
+ */
+export function TextIn(props: { id: string; hint?: string; value: string; onInput: (v: string) => void; placeholder?: string; type?: string; inputMode?: "url" | "text" | "numeric"; list?: string; required?: boolean; code?: boolean; why?: string }): JSX.Element {
   return (
     <label class={props.code ? "fld cd" : "fld"}>
       <input
@@ -193,7 +201,7 @@ export function TextIn(props: { id: string; value: string; onInput: (v: string) 
         list={props.list}
         aria-labelledby={props.id}
         aria-invalid={props.why ? "true" : undefined}
-        aria-describedby={props.why}
+        aria-describedby={[props.hint, props.why].filter(Boolean).join(" ") || undefined}
         // A token or a key is the hub's to keep, not the browser's: no offer to save it, no password manager fill.
         autocomplete={props.type === "password" ? "new-password" : "off"}
         data-1p-ignore={props.type === "password" ? "true" : undefined}
@@ -340,7 +348,7 @@ export function AddBar(props: { what: string; help?: string; onAdd: () => void }
         </Show>
       </span>
       <button type="button" class="btn" aria-describedby={id} onClick={() => props.onAdd()}>
-        Add
+        {t("settingsInline.form.add")}
       </button>
     </div>
   );
@@ -363,14 +371,14 @@ export function Pairs(props: { id: string; value: Array<{ name: string; secret_r
               <span class="sr">{props.right}</span>
               <input type="text" value={p().secret_ref} placeholder={props.right} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => put(i, "secret_ref", e.currentTarget.value)} />
             </label>
-            <button type="button" class="ib" aria-label={`Remove ${p().name || props.left}`} onClick={() => props.onChange(props.value.filter((_, j) => j !== i))}>
+            <button type="button" class="ib" data-tip={t("settingsInline.settings.remove3")} aria-label={t("settingsInline.form.remove", { name: p().name || props.left })} onClick={() => props.onChange(props.value.filter((_, j) => j !== i))}>
               <Ic i="i-x" class="ic s" />
             </button>
           </div>
         )}
       </For>
       <button type="button" class="lk" onClick={() => props.onChange([...props.value, { name: "", secret_ref: "" }])}>
-        Add a secret
+        {t("settingsInline.form.addSecret")}
       </button>
     </div>
   );
@@ -445,7 +453,7 @@ export function SearchPicks(props: { id: string; what: string; placeholder: stri
                 {(v, i) => (
                   <ComboboxChip class="spk-c" value={v}>
                     <span class="one">{state.labels[i()] ?? nameOf(v)}</span>
-                    <ComboboxChipRemove class="spk-x" aria-label={`Remove ${state.labels[i()] ?? nameOf(v)}`}>
+                    <ComboboxChipRemove class="spk-x" aria-label={t("settingsInline.form.remove2", { labels: state.labels[i()] ?? nameOf(v) })}>
                       <Ic i="i-x" class="ic s" />
                     </ComboboxChipRemove>
                   </ComboboxChip>
@@ -455,12 +463,12 @@ export function SearchPicks(props: { id: string; what: string; placeholder: stri
           </ComboboxValue>
           <ComboboxInput class="spk-i" aria-labelledby={props.id} placeholder={props.placeholder} autocorrect="off" spellcheck="false" />
         </ComboboxChips>
-        <ComboboxTrigger class="ib spk-t" aria-label={`Show ${props.what}`}>
+        <ComboboxTrigger class="ib spk-t" data-tip={t("settingsInline.form.showList")} aria-label={t("settingsInline.form.show", { what: props.what })}>
           <Ic i="i-down" class="ic s" />
         </ComboboxTrigger>
       </div>
       <ComboboxContent class="spk-p upop" style={{ "--spk-lift": `${at().lift}px` }} side={at().side} align="start" sideOffset={8} collisionPadding={8} anchor={wrap() ?? null}>
-        <ComboboxEmpty class="spk-e">No match</ComboboxEmpty>
+        <ComboboxEmpty class="spk-e">{t("settingsInline.form.noMatch")}</ComboboxEmpty>
         <ComboboxList class="spk-l">
           <For each={props.options}>
             {(o) => (
@@ -498,7 +506,7 @@ export function LWords(props: { name: JSX.Element | string; /** A chip beside th
           <span class="u-chip us-row-tag">{props.tag}</span>
         </Show>
         <Show when={props.help}>
-          <Help id={uid("us-h")} label={typeof props.name === "string" ? props.name : "Setting"} class={["us-help", "us-tip"]}>
+          <Help id={uid("us-h")} label={typeof props.name === "string" ? props.name : t("settingsInline.form.setting")} class={["us-help", "us-tip"]}>
             {props.help}
           </Help>
         </Show>
@@ -525,6 +533,8 @@ const said = (w: Wrote, fallback: string) => (w === true ? "" : typeof w === "st
  */
 export function LText(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
   value: string;
   onSave: (v: string) => Promise<Wrote> | Wrote;
   kind?: "text" | "key" | "sentence";
@@ -546,15 +556,15 @@ export function LText(props: {
   const [busy, setBusy] = createSignal(false);
   const key = () => props.kind === "key";
   const area = () => props.kind === "sentence";
-  const none = () => props.none ?? "Not set";
-  const shown = () => (key() ? (props.value ? "Saved" : none()) : props.value || none());
+  const none = () => props.none ?? t("settingsInline.form.notSet");
+  const shown = () => (key() ? (props.value ? t("settingsInline.form.saved") : none()) : props.value || none());
   const fid = uid("us-t");
   const start = () => {
     setTyped(key() ? "" : props.value);
     setWrong("");
     setOpen(true);
   };
-  const count = () => (props.most && typed().length >= props.most * 0.8 ? `${typed().length} of ${props.most}` : "");
+  const count = () => (props.most && typed().length >= props.most * 0.8 ? t("settingsInline.form.of", { n: typed().length, most: props.most }) : "");
   const save = async () => {
     if (busy()) return;
     const v = typed().trim();
@@ -565,17 +575,17 @@ export function LText(props: {
     setBusy(true);
     try {
       const w = await props.onSave(v);
-      const no = said(w, "Not saved. Try again.");
+      const no = said(w, t("settingsInline.settings.notSavedTryAgain"));
       if (no) setWrong(no);
       else setOpen(false);
     } catch {
-      setWrong("Couldn't reach your hub. Try again.");
+      setWrong(t("settingsInline.settings.couldntReachHubTryAgain"));
     } finally {
       setBusy(false);
     }
   };
   const keyed = (e: KeyboardEvent) => {
-    if (e.key !== "Enter" || e.isComposing) return;
+    if (e.key !== "Enter" || isImeComposing(e)) return;
     if (area() && !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
     void save();
@@ -599,7 +609,7 @@ export function LText(props: {
     "data-bwignore": key() ? "true" : undefined,
   });
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <Show
         when={props.help}
         fallback={
@@ -628,7 +638,7 @@ export function LText(props: {
               <span class="us-row-v">{iso(shown())}</span>
             </Show>
           </span>
-          <button type="button" class="u-ib us-row-go" aria-label={props.name} aria-haspopup="dialog" disabled={props.disabled} onClick={start}>
+          <button type="button" class="u-ib us-row-go" aria-label={props.name} aria-haspopup="dialog" data-tip={t("settingsInline.detailParts.open")} disabled={props.disabled} onClick={start}>
             <Ic i="i-chev" class="ic s" />
           </button>
         </div>
@@ -640,7 +650,7 @@ export function LText(props: {
         initialFocus={`#${fid}`}
         foot={
           <button type="button" class="u-btn pri" disabled={key() && !typed().trim()} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void save()}>
-            Save
+            {t("settingsInline.settings.save")}
           </button>
         }
       >
@@ -664,6 +674,8 @@ export function LText(props: {
 export interface LOption {
   value: string;
   name: string;
+  /** The language its name is in, where that is not the page's: a language named in its own script. */
+  lang?: string;
   hint?: string;
   /** What else a long choice's search finds it by, never drawn. */
   keywords?: string;
@@ -677,15 +689,15 @@ export interface LOption {
 }
 
 /** A write from a row: sent at once; refused, the row goes back to what is saved and a toast says so. */
-function rowWrite(fallback: string) {
+function rowWrite(fallback: () => string) {
   const [busy, setBusy] = createSignal(false);
   const run = async (w: () => Promise<Wrote> | Wrote) => {
     setBusy(true);
     try {
-      const no = said(await w(), fallback);
+      const no = said(await w(), fallback());
       if (no) toast({ text: no, tone: "fault" });
     } catch {
-      toast({ text: "Couldn't reach your hub. Try again.", tone: "fault" });
+      toast({ text: t("settingsInline.settings.couldntReachHubTryAgain"), tone: "fault" });
     } finally {
       setBusy(false);
     }
@@ -701,6 +713,12 @@ function rowWrite(fallback: string) {
  */
 export function LChoice(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
+  /** Its `li`, for one that keeps its place while the page changes round it. */
+  ref?: (el: HTMLLIElement) => void;
+  /** A pointer, a finger or the keyboard has come to it: what a choice needs is fetched ahead. */
+  onNear?: () => void;
   value: string;
   options: readonly LOption[];
   onChange: (v: string) => Promise<Wrote> | Wrote;
@@ -715,7 +733,7 @@ export function LChoice(props: {
   seg?: boolean;
 }): JSX.Element {
   const id = uid("us-c");
-  const { busy, run } = rowWrite(props.refused ?? "Not saved");
+  const { busy, run } = rowWrite(() => props.refused ?? t("settingsInline.settings.notSaved"));
   // The value shown: the saved one, unless a write is out (it is then what was chosen, until the answer).
   const [chosen, setChosen] = createSignal<string | null>(null);
   const value = () => chosen() ?? props.value;
@@ -726,10 +744,11 @@ export function LChoice(props: {
     setChosen(v);
     void run(() => props.onChange(v)).finally(() => setChosen(null));
   };
-  const shown = () => props.options.find((o) => o.value === value())?.name ?? props.none ?? "";
+  const at = () => props.options.find((o) => o.value === value());
+  const shown = () => at()?.name ?? props.none ?? "";
   if (props.seg)
     return (
-      <li>
+      <li data-find={findOf(props)}>
         <div class="us-row us-segrow" aria-busy={busy() ? "true" : undefined}>
           <LWords name={props.name} nameId={id} line={props.line} help={props.help} />
           <span class="us-row-e" data-disabled={props.disabled ? "" : undefined}>
@@ -739,13 +758,13 @@ export function LChoice(props: {
       </li>
     );
   return (
-    <li>
+    <li ref={(el) => props.ref?.(el)} data-find={findOf(props)} onPointerOver={() => props.onNear?.()} onFocusIn={() => props.onNear?.()}>
       <div class="us-row us-pick" aria-busy={busy() ? "true" : undefined}>
         <LWords name={props.name} nameId={id} line={props.line} help={props.help} />
         {/* Dimmed while the choice cannot be changed (#19458): said so, as its select says it by `:disabled`. */}
         <span class="us-row-e" data-disabled={props.disabled ? "" : undefined}>
           {/* On the phone the whole row is the control: the choice in words, and the native select over the row. */}
-          <span class={props.fault && !props.options.some((o) => o.value === value()) ? "us-row-v us-pick-v fault" : "us-row-v us-pick-v"} aria-hidden="true">
+          <span class={props.fault && !props.options.some((o) => o.value === value()) ? "us-row-v us-pick-v fault" : "us-row-v us-pick-v"} lang={at()?.lang} aria-hidden="true">
             {iso(shown())}
           </span>
           <Ic i="i-down" class="ic s us-pick-c" />
@@ -765,6 +784,7 @@ export function LChoice(props: {
  */
 export function LLongChoice(props: {
   name: string;
+  find?: string;
   value: string;
   options: readonly LOption[];
   onChange: (v: string) => Promise<Wrote> | Wrote;
@@ -782,7 +802,7 @@ export function LLongChoice(props: {
 }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [q, setQ] = createSignal("");
-  const { busy, run } = rowWrite(props.refused ?? "Not saved");
+  const { busy, run } = rowWrite(() => props.refused ?? t("settingsInline.settings.notSaved"));
   const [chosen, setChosen] = createSignal<string | null>(null);
   const value = () => chosen() ?? props.value;
   const at = () => props.options.find((o) => o.value === value());
@@ -804,7 +824,7 @@ export function LLongChoice(props: {
     if (!props.pinTop) requestAnimationFrame(() => list?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: "center" }));
   };
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <button type="button" class="us-row us-long" aria-haspopup="dialog" disabled={props.disabled} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={opened}>
         <LWords name={props.name} line={props.line} lineFault={props.lineFault} />
         <span class="us-row-e">
@@ -819,7 +839,7 @@ export function LLongChoice(props: {
         <KitSearch label={props.search} value={q()} onInput={setQ} controls={listId} onEnter={() => q().trim() && hits()[0] && pick(hits()[0]!.value)} />
         <Show when={!hits().length}>
           <p class="us-none" role="status">
-            No match
+            {t("settingsInline.form.noMatch")}
           </p>
         </Show>
         <ul class="us-rows us-checks" id={listId} role="radiogroup" aria-label={props.name} ref={(el) => (list = el)}>
@@ -847,9 +867,9 @@ export function LLongChoice(props: {
  * A switch: on or off, applied at once. The switch is named by the row's name and described by its second line; a
  * press anywhere on the row but its help mark is the switch's, and the mark never moves it.
  */
-export function LSwitch(props: { name: string; checked: boolean; onChange: (on: boolean) => Promise<Wrote> | Wrote; line?: string; help?: string; label?: string; disabled?: boolean; refused?: string; /** What else describes it (a section's note). */ describedBy?: string }): JSX.Element {
+export function LSwitch(props: { name: string; find?: string; checked: boolean; onChange: (on: boolean) => Promise<Wrote> | Wrote; line?: string; help?: string; label?: string; disabled?: boolean; refused?: string; /** What else describes it (a section's note). */ describedBy?: string }): JSX.Element {
   const id = uid("us-w");
-  const { busy, run } = rowWrite(props.refused ?? "Not saved");
+  const { busy, run } = rowWrite(() => props.refused ?? t("settingsInline.settings.notSaved"));
   const [chosen, setChosen] = createSignal<boolean | null>(null);
   const on = () => chosen() ?? props.checked;
   const flip = (v: boolean) => {
@@ -857,7 +877,7 @@ export function LSwitch(props: { name: string; checked: boolean; onChange: (on: 
     void run(() => props.onChange(v)).finally(() => setChosen(null));
   };
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row us-tog" onClick={(e) => !(e.target as Element).closest("button, a, .inf, [role=switch]") && !props.disabled && !busy() && flip(!on())}>
         <LWords name={props.name} nameId={id} line={props.line} lineId={props.line ? `${id}-s` : undefined} help={props.help} />
         <span class="us-row-e">
@@ -873,14 +893,14 @@ export function LSwitch(props: { name: string; checked: boolean; onChange: (on: 
  * stepper alone, for a row of another kit's end, named by `name` as its label; `unit`: its unit beside it, quiet, for
  * the number shown ("1 word", "40 words"), never read aloud twice.
  */
-export function LCount(props: { name: string; value: number; min: number; max: number; onChange: (n: number) => void; line?: string; disabled?: boolean; bare?: boolean; unit?: (n: number) => string }): JSX.Element {
+export function LCount(props: { name: string; find?: string; value: number; min: number; max: number; onChange: (n: number) => void; line?: string; disabled?: boolean; bare?: boolean; unit?: (n: number) => string }): JSX.Element {
   const id = uid("us-n");
   // At a bound its button cannot be pressed; nothing here waits, so the native `disabled` is right for it.
   const atMin = () => !!props.disabled || props.value <= props.min;
   const atMax = () => !!props.disabled || props.value >= props.max;
   const step = (
     <span class="us-step" role="group" aria-labelledby={props.bare ? undefined : id} aria-label={props.bare ? props.name : undefined}>
-      <button type="button" class="u-ib" aria-label="One fewer" disabled={atMin()} onClick={() => set(props.value - 1)}>
+      <button type="button" class="u-ib" aria-label={t("settingsInline.form.oneFewer")} disabled={atMin()} onClick={() => set(props.value - 1)}>
         <Ic i="i-minus" class="u-ic" />
       </button>
       <input
@@ -902,7 +922,7 @@ export function LCount(props: { name: string; value: number; min: number; max: n
       <span class="us-step-v" aria-hidden="true">
         {String(props.value)}
       </span>
-      <button type="button" class="u-ib" aria-label="One more" disabled={atMax()} onClick={() => set(props.value + 1)}>
+      <button type="button" class="u-ib" aria-label={t("settingsInline.form.oneMore")} disabled={atMax()} onClick={() => set(props.value + 1)}>
         <Ic i="i-plus" class="u-ic" />
       </button>
     </span>
@@ -921,7 +941,7 @@ export function LCount(props: { name: string; value: number; min: number; max: n
   };
   if (props.bare) return unit ? [step, unit] : step;
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row">
         <LWords name={props.name} nameId={id} line={props.line} />
         <span class="us-row-e">{step}</span>
@@ -959,7 +979,7 @@ export function HeldCount(props: { name: string; saved: number; min: number; max
     const w = await props.write(n).finally(() => steps.answered());
     if (w === true) return;
     setShown(null);
-    toast({ text: typeof w === "string" && w ? w : (props.refused ?? "Not changed"), tone: "fault" });
+    toast({ text: typeof w === "string" && w ? w : (props.refused ?? t("settingsInline.form.notChanged")), tone: "fault" });
   };
   return <LCount name={props.name} value={shown() ?? props.saved} min={props.min} max={countCeiling(props.max, props.saved)} line={props.line} disabled={props.disabled} bare={props.bare} unit={props.unit} onChange={(n) => void change(n)} />;
 }
@@ -1004,8 +1024,8 @@ export function LSubset(props: {
   const words = () => {
     const n = names();
     if (!n.length) return props.none;
-    if (n.length < 3) return n.join(" and ");
-    return props.many ? `${n.length} ${props.many}` : `${n[0]}, ${n[1]} and ${n.length - 2} more`;
+    if (n.length < 3) return andNames(n);
+    return props.many ? manyOf(n.length, props.many) : t("settingsInline.form.more", { n: n[0]!, n2: n[1]!, n3: n.length - 2 });
   };
   const hits = () => (q().trim() ? props.options.filter((o) => wordsFound(`${o.name} ${o.hint ?? ""}`, q().trim().toLowerCase())) : props.options);
   const flip = (v: string) => setPicked(picked().includes(v) ? picked().filter((x) => x !== v) : [...picked(), v]);
@@ -1032,16 +1052,16 @@ export function LSubset(props: {
         onClose={dismiss}
         foot={
           <button type="button" class="u-btn pri" disabled={picked().length < (props.least ?? 0)} onClick={done}>
-            Done
+            {t("settingsInline.form.done")}
           </button>
         }
       >
         <Show when={props.options.length > 8}>
-          <KitSearch label={props.search ?? "Search"} value={q()} onInput={setQ} />
+          <KitSearch label={props.search ?? t("settingsInline.form.search")} value={q()} onInput={setQ} />
         </Show>
         <Show when={!hits().length}>
           <p class="us-none" role="status">
-            No match
+            {t("settingsInline.form.noMatch")}
           </p>
         </Show>
         <ul class="us-rows us-checks" role="group" aria-label={props.name}>
@@ -1076,7 +1096,7 @@ export function LCode(props: { text: string; label: string }): JSX.Element {
   return (
     <div class="us-code" role="group" aria-label={props.label}>
       <code>{props.text}</code>
-      <CopyButton text={() => props.text} label="Copy" />
+      <CopyButton text={() => props.text} label={t("settingsInline.form.copy")} />
     </div>
   );
 }

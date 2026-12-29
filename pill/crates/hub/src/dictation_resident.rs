@@ -220,7 +220,7 @@ impl Worker {
     fn sock(&self) -> Option<&Path> {
         match self {
             Worker::Parakeet(_) => None,
-            Worker::Whisper(server) => Some(&server.sock),
+            Worker::Whisper(server) => Some(&server.place.sock),
         }
     }
 }
@@ -249,7 +249,7 @@ impl ParakeetWorker {
         }
         crate::keys::kek::scrub(command.as_std_mut());
         command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-        let mut child = command.spawn().map_err(|err| format!("the dictation worker did not start: {err}"))?;
+        let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the dictation worker did not start: {err}"))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the dictation worker has no pipes".into()) };
         let said = drain(child.stderr.take());
         let mut me = ParakeetWorker { child, stdin, stdout: tokio::io::BufReader::new(stdout), said, next_id: 1 };
@@ -318,10 +318,18 @@ impl ParakeetWorker {
     }
 }
 
-/// `whisper-server` on its Unix socket: killed, its socket, its pid file
-/// and any folder made for it removed, once dropped.
-struct WhisperServer {
-    child: tokio::process::Child,
+/// Held while a socket's folder is made and claimed, and while one is let
+/// go of: the folder outside the hub's is shared by all of this process's
+/// (and no other's), so an old server's reaping never removes it between a
+/// new one's making it and claiming it.
+static SOCK_FOLDER: Mutex<()> = Mutex::new(());
+
+/// Where one `whisper-server` has its socket, claimed before it is started
+/// by its pid file (empty until there is a pid): a folder with a claim in it
+/// is not empty, so no other server's end removes it, however long this one
+/// takes to start. Dropped, the socket, the pid file and, once empty, any
+/// folder made for it are removed.
+struct SockPlace {
     sock: PathBuf,
     /// `w-<n>.pid` beside the socket: how a hub killed before it could reap
     /// it finds it again as it starts ([`crate::dictation_runners::sweep`]).
@@ -329,40 +337,64 @@ struct WhisperServer {
     /// The folder made for the socket outside the hub's, when its own path
     /// was too long.
     own_dir: Option<PathBuf>,
+}
+
+impl SockPlace {
+    fn claim(data: &Path, generation: u64) -> Result<SockPlace, String> {
+        let _folder = SOCK_FOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (sock, own_dir) = sock_path(data, generation)?;
+        let pid_file = sock.with_extension("pid");
+        let _ = std::fs::remove_file(&sock);
+        let claimed = std::fs::write(&pid_file, b"").map_err(|err| format!("{}: {err}", pid_file.display()));
+        if let (Err(_), Some(dir)) = (&claimed, &own_dir) {
+            let _ = std::fs::remove_dir(dir);
+        }
+        claimed.map(|()| SockPlace { sock, pid_file, own_dir })
+    }
+}
+
+impl Drop for SockPlace {
+    fn drop(&mut self) {
+        let _folder = SOCK_FOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = std::fs::remove_file(&self.sock);
+        let _ = std::fs::remove_file(&self.pid_file);
+        if let Some(dir) = &self.own_dir {
+            // Only once empty: another resident runner of this hub's may
+            // have its socket there, or be starting.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// `whisper-server` on its Unix socket: killed, then its place let go of,
+/// once dropped.
+struct WhisperServer {
+    child: tokio::process::Child,
+    place: SockPlace,
     said: Said,
 }
 
 impl WhisperServer {
     async fn start(server: &Path, model: &Path, threads: usize, data: &Path, generation: u64) -> Result<WhisperServer, String> {
-        let (sock, own_dir) = sock_path(data, generation)?;
-        let pid_file = sock.with_extension("pid");
-        let _ = std::fs::remove_file(&sock);
+        let place = SockPlace::claim(data, generation)?;
         let mut command = tokio::process::Command::new(server);
-        command.arg("-m").arg(model).arg("-t").arg(threads.to_string()).arg("--host").arg(&sock).arg("-nt");
+        command.arg("-m").arg(model).arg("-t").arg(threads.to_string()).arg("--host").arg(&place.sock).arg("-nt");
         crate::keys::kek::scrub(command.as_std_mut());
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         die_with_the_hub(&mut command);
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(err) => {
-                if let Some(dir) = &own_dir {
-                    let _ = std::fs::remove_dir(dir);
-                }
-                return Err(format!("whisper-server did not start: {err}"));
-            }
-        };
+        let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("whisper-server did not start: {err}"))?;
         let said = drain(child.stderr.take());
         if let Some(pid) = child.id() {
-            let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+            let _ = std::fs::write(&place.pid_file, format!("{pid}\n"));
         }
-        let mut me = WhisperServer { child, sock, pid_file, own_dir, said };
+        let mut me = WhisperServer { child, place, said };
         loop {
             if let Ok(Some(status)) = me.child.try_wait() {
                 return Err(format!("whisper-server ended as it started ({status}): {}", last_said(&me.said)));
             }
-            if me.sock.exists() {
+            if me.place.sock.exists() {
                 let health = hyper::Request::get("/health").header("host", "localhost").body(Full::new(Bytes::new())).map_err(|err| err.to_string())?;
-                if let Ok((status, _)) = over_socket(&me.sock, health).await {
+                if let Ok((status, _)) = over_socket(&me.place.sock, health).await {
                     if status == hyper::StatusCode::OK {
                         return Ok(me);
                     }
@@ -392,7 +424,7 @@ impl WhisperServer {
             .header("content-type", format!("multipart/form-data; boundary={boundary}"))
             .body(Full::new(Bytes::from(body)))
             .map_err(|err| err.to_string())?;
-        let (status, answer) = over_socket(&self.sock, request).await.map_err(|why| format!("whisper-server: {why}: {}", last_said(&self.said)))?;
+        let (status, answer) = over_socket(&self.place.sock, request).await.map_err(|why| format!("whisper-server: {why}: {}", last_said(&self.said)))?;
         if !status.is_success() {
             return Err(format!("whisper-server answered {status}: {}", String::from_utf8_lossy(&answer).chars().take(300).collect::<String>()));
         }
@@ -408,13 +440,6 @@ impl WhisperServer {
 impl Drop for WhisperServer {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
-        let _ = std::fs::remove_file(&self.sock);
-        let _ = std::fs::remove_file(&self.pid_file);
-        if let Some(dir) = &self.own_dir {
-            // Only once empty: another resident runner of this hub's may
-            // have its socket there.
-            let _ = std::fs::remove_dir(dir);
-        }
     }
 }
 
@@ -907,6 +932,11 @@ fn reap_when_idle(inner: Weak<Inner>, generation: u64, ttl: Duration) {
 mod tests {
     use super::*;
 
+    /// One at a time in the folder this process's sockets share when their
+    /// own path is too long (`cargo test` runs tests side by side).
+    #[cfg(unix)]
+    static SHARED_FOLDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[test]
     fn models_are_kept_loaded_unless_told_not_to() {
         assert!(resident_on_of(None) && resident_on_of(Some("1")) && resident_on_of(Some("")));
@@ -930,6 +960,7 @@ mod tests {
         std::fs::set_permissions(runners::run_dir(&short), std::fs::Permissions::from_mode(0o755)).unwrap();
         sock_path(&short, 8).unwrap();
         assert_eq!(std::fs::metadata(runners::run_dir(&short)).unwrap().permissions().mode() & 0o777, 0o700);
+        let _shared = SHARED_FOLDER.blocking_lock();
         let long = short.join("a".repeat(100));
         let (sock, own) = sock_path(&long, 9).unwrap();
         assert!(sock.to_str().unwrap().len() <= SOCK_PATH_MOST, "{}", sock.display());
@@ -943,5 +974,46 @@ mod tests {
         std::os::unix::fs::symlink("/tmp", linked.join("dictation/run")).unwrap();
         assert!(sock_path(&linked, 1).unwrap_err().contains("not a folder of this user's"));
         let _ = std::fs::remove_dir_all(&short);
+    }
+
+    /// A `whisper-server` busy as it is first run (`ETXTBSY`) finds the
+    /// folder for its socket still there once it runs, though an older one
+    /// sharing that folder was reaped meanwhile. Whether it then ends or is
+    /// given up on while still busy, nothing of it is left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reaped_server_leaves_the_shared_folder_to_one_still_starting() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _shared = SHARED_FOLDER.lock().await;
+        let scratch = std::env::temp_dir().join(format!("pill-res-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Says whether its socket's folder is there, in the file it is given
+        // as its model: `-m <model> -t <threads> --host <sock>`.
+        let server = scratch.join("whisper-server");
+        std::fs::write(&server, "#!/bin/sh\nif [ -d \"${6%/*}\" ]; then echo kept; else echo gone; fi > \"$2\"\nexit 3\n").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let busy = std::fs::OpenOptions::new().append(true).open(&server).unwrap();
+        let said = scratch.join("said");
+        let long = scratch.join("a".repeat(100));
+
+        let older = SockPlace::claim(&long, 1).unwrap();
+        let shared = older.own_dir.clone().unwrap();
+        // Given up on while busy: its claim goes with it, the older's stays.
+        let given_up = tokio::time::timeout(Duration::from_millis(50), WhisperServer::start(&server, &said, 1, &long, 2)).await;
+        assert!(given_up.is_err() && !shared.join("w-2.pid").exists() && older.pid_file.exists());
+
+        let reaped_then_let_go = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(older);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(busy);
+        };
+        let (started, ()) = tokio::join!(WhisperServer::start(&server, &said, 1, &long, 3), reaped_then_let_go);
+        let why = started.err().unwrap();
+        assert!(why.starts_with("whisper-server ended as it started"), "{why}");
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), "kept\n");
+        assert!(!shared.exists(), "the last one out removes the folder");
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

@@ -19,7 +19,7 @@ use serde_json::json;
 const QUICK: Duration = Duration::from_secs(15);
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// Runs one turn on the stand-in to its end: started at `seq`, ended at
@@ -1954,7 +1954,7 @@ async fn a_held_turn_parked_after_a_restart_keeps_its_message_from_disk() {
     // says so (nothing written).
     client.done("project.stop", json!({ "project": project, "reason": "for the night" }));
     stopped_and_ended(&mut node, &tid).await;
-    let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+    let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 4, stop))).await;
     node.until("the stopped end, acknowledged", |frame| acked(frame, &tid, 4)).await;
     let row = parked_with(&mut client, &worker, &["Count the links", "Skip the docs"]);
@@ -3128,7 +3128,7 @@ fn quota(reset: &str) -> String {
 
 /// [`failed`], its harness having written the prompt into its session.
 fn failed_persisted(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true, turn_id: None }
 }
 
 /// Makes `thread` one the hub opened hidden, behind the hub's back: for

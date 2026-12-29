@@ -19,7 +19,8 @@
 //!
 //! A node takes whichever settings reach it last, so the ones it is sent are
 //! read and put in its queue as one step ([`NodeSettings::send_as`]): the
-//! only way to send them, whoever does.
+//! only way to send them, whoever does. So are the orders to install a
+//! harness ([`NodeSettings::send_orders`]).
 //!
 //! [`table_of`] is the one place that reads a harness's row. Until the row
 //! holds its settings in the shape a node is sent them, it is a flat list of
@@ -47,7 +48,8 @@
 //! A harness's row also says which harnesses a node should have. A node
 //! says which harnesses it knows and whether each is installed; one the
 //! record names that a node knows and has not installed is ordered
-//! installed ([`NodeSettings::orders`]), from where its row says it comes.
+//! installed ([`NodeSettings::send_orders`]), from where its row says it
+//! comes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -382,6 +384,29 @@ impl Held {
         std::borrow::Cow::Owned(NodeTools { spotlight: Default::default(), spotlight_project_folders: Vec::new(), ..tools.clone() })
     }
 
+    /// What one node is sent: the settings, with its own skills and MCP
+    /// servers.
+    fn read_for(&self, node: &NodeId) -> Option<Settings> {
+        // One that does not speak of Spotlight is sent nothing of it. Left
+        // out before the settings' id is made, so they come under another
+        // once it does.
+        let tools = self.tools.get(node).map(|tools| self.sent(node, tools));
+        let tools = tools.as_deref();
+        let settings = match &self.built {
+            Some(built) => Some(with_tools(built, tools)),
+            // No harness and no address yet: the tools are sent on their own.
+            None => tools.map(|tools| with_tools(&bare(&self.base), Some(tools))),
+        };
+        settings.map(|mut settings| {
+            // A node that reaches the gateway by an address of its own is
+            // told that one, wherever the others reach it.
+            if let (Some(own), Some(_)) = (self.addresses.get(node), settings.address.as_ref()) {
+                settings.address = Some(own.clone());
+            }
+            self.stamped(settings, Some(node))
+        })
+    }
+
     /// `settings` under an id that also says the change that made them for
     /// `node` (none: every node's, with no node's tools): the same id until
     /// what that node is sent changes, and a new one whenever it does, even
@@ -425,8 +450,9 @@ fn with_tools(built: &Settings, tools: Option<&NodeTools>) -> Settings {
 #[derive(Clone, Default)]
 pub struct NodeSettings {
     held: Arc<Mutex<Held>>,
-    /// Held from reading a node's settings until they are in its queue
-    /// ([`NodeSettings::send_as`]). Taken before `held`, never after it.
+    /// Held from reading a node's settings, or its orders to install a
+    /// harness, until they are in its queue ([`NodeSettings::send_read`]).
+    /// Taken before `held`, never after it.
     sending: Arc<Mutex<()>>,
 }
 
@@ -473,19 +499,57 @@ impl NodeSettings {
     }
 
     /// Sends a node what `made` makes of its settings as they are now, on
-    /// connection `only` alone where one is given.
+    /// connection `only` alone where one is given. Read and queued as one
+    /// step, one sender at a time.
+    ///
+    /// `made` runs while every other sender waits: it never blocks, and
+    /// never calls a `send*` of these settings (it would wait for itself)
+    /// nor anything of `outbox`.
+    pub fn send_as(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>, made: impl FnOnce(Option<Settings>) -> Option<Settings>) -> bool {
+        self.send_read(outbox, node, only, || made(self.read_for(node)).map(HubFrame::Settings).into_iter().collect())
+    }
+
+    /// [`NodeSettings::send_as`], on connection `conn` alone: where there is
+    /// nothing for the node, `made` is given the hub's address and its waits
+    /// alone, with no harness and no node's tools.
+    pub(crate) fn send_or_base(&self, outbox: &Outbox, node: &NodeId, conn: u64, made: impl FnOnce(Settings) -> Settings) -> bool {
+        self.send_read(outbox, node, Some(conn), || {
+            let settings = {
+                let held = self.lock();
+                held.read_for(node).unwrap_or_else(|| bare(&held.base))
+            };
+            vec![HubFrame::Settings(made(settings))]
+        })
+    }
+
+    /// Orders a node to install the harnesses it lacks, by what it last said
+    /// it carries, on connection `only` alone where one is given. Read and
+    /// queued as one step, one sender at a time.
+    pub fn send_orders(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>) {
+        self.send_orders_as(outbox, node, only, |orders| orders);
+    }
+
+    /// [`NodeSettings::send_orders`], of what `made` makes of them, which
+    /// keeps to what [`NodeSettings::send_as`]'s does.
+    fn send_orders_as(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>, made: impl FnOnce(Vec<HarnessOrder>) -> Vec<HarnessOrder>) {
+        self.send_read(outbox, node, only, || made(self.read_orders(node)).into_iter().map(HubFrame::Harness).collect());
+    }
+
+    /// Sends a node the frames `read` gives, in their order. `false` when
+    /// there are none, or one could not be queued.
     ///
     /// Read and queued as one step, one sender at a time: a welcome's, read
-    /// before a change, never goes behind the runner's, read after it, which
-    /// would leave the node on the older ones until the next change.
-    pub fn send_as(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>, made: impl FnOnce(Option<Settings>) -> Option<Settings>) -> bool {
+    /// before a change, never go behind the runner's, read after it, which
+    /// would leave the node on the older settings until the next change, or
+    /// have it install the older version of a harness last.
+    fn send_read(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>, read: impl FnOnce() -> Vec<HubFrame>) -> bool {
         let _sending = self.sending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(settings) = made(self.read_for(node)) else { return false };
-        let frame = HubFrame::Settings(settings);
-        match only {
-            Some(conn) => outbox.send_on(node, conn, &frame),
-            None => outbox.send(node, &frame),
-        }
+        let frames = read();
+        !frames.is_empty()
+            && frames.iter().all(|frame| match only {
+                Some(conn) => outbox.send_on(node, conn, frame),
+                None => outbox.send(node, frame),
+            })
     }
 
     /// Tests only: what a node would be sent now. The hub sends them with
@@ -495,28 +559,9 @@ impl NodeSettings {
         self.read_for(node)
     }
 
-    /// What one node is sent: the settings, with its own skills and MCP
-    /// servers.
+    /// What one node is sent now ([`Held::read_for`]).
     fn read_for(&self, node: &NodeId) -> Option<Settings> {
-        let held = self.lock();
-        // One that does not speak of Spotlight is sent nothing of it. Left
-        // out before the settings' id is made, so they come under another
-        // once it does.
-        let tools = held.tools.get(node).map(|tools| held.sent(node, tools));
-        let tools = tools.as_deref();
-        let settings = match &held.built {
-            Some(built) => Some(with_tools(built, tools)),
-            // No harness and no address yet: the tools are sent on their own.
-            None => tools.map(|tools| with_tools(&bare(&held.base), Some(tools))),
-        };
-        settings.map(|mut settings| {
-            // A node that reaches the gateway by an address of its own is
-            // told that one, wherever the others reach it.
-            if let (Some(own), Some(_)) = (held.addresses.get(node), settings.address.as_ref()) {
-                settings.address = Some(own.clone());
-            }
-            held.stamped(settings, Some(node))
-        })
+        self.lock().read_for(node)
     }
 
     /// Sets (or, with none, takes back) the address one node reaches the
@@ -534,13 +579,6 @@ impl NodeSettings {
         let at = held.next_generation();
         held.tools_at.insert(node.clone(), at);
         true
-    }
-
-    /// The settings with no harness and no node's tools: the hub's address
-    /// and its waits alone. What a sandbox is sent where there is nothing
-    /// for its link ([`NodeSettings::send_as`]).
-    pub fn base_settings(&self) -> Settings {
-        bare(&self.lock().base)
     }
 
     /// Takes every node's skills and MCP servers as the record has them.
@@ -618,17 +656,22 @@ impl NodeSettings {
         Self::rebuilt(&mut held)
     }
 
-    /// Takes what a node says it carries. Gives the harnesses it is to
-    /// install.
-    pub fn carried(&self, node: &NodeId, carries: Carries) -> Vec<HarnessOrder> {
-        let mut held = self.lock();
-        let orders = orders_of(&held.harnesses, &carries);
-        held.carried.insert(node.clone(), carries);
-        orders
+    /// Takes what a node says it carries: what it is ordered to install is
+    /// made from it ([`NodeSettings::send_orders`]).
+    pub fn carried(&self, node: &NodeId, carries: Carries) {
+        self.lock().carried.insert(node.clone(), carries);
+    }
+
+    /// Tests only: what a node would be ordered to install now. The hub
+    /// orders it with [`NodeSettings::send_orders`], never read here and
+    /// queued after.
+    #[cfg(test)]
+    pub(crate) fn orders(&self, node: &NodeId) -> Vec<HarnessOrder> {
+        self.read_orders(node)
     }
 
     /// The harnesses a node is to install, by what it last said it carries.
-    pub fn orders(&self, node: &NodeId) -> Vec<HarnessOrder> {
+    fn read_orders(&self, node: &NodeId) -> Vec<HarnessOrder> {
         let held = self.lock();
         held.carried.get(node).map(|carries| orders_of(&held.harnesses, carries)).unwrap_or_default()
     }
@@ -935,13 +978,14 @@ mod tests {
         let node = NodeId::parse("nod_00000000000000000000000001").expect("a node's id");
         let state = |name: &str, installed: bool| HarnessState { name: name.into(), installed, version: None };
         let carries = Carries { harnesses: vec![state("here", true), state("to-come", false), state("not-in-the-record", false)], ..Carries::default() };
-        let orders = shared.carried(&node, carries);
+        shared.carried(&node, carries);
+        let orders = shared.orders(&node);
         assert_eq!(orders.len(), 1, "{orders:?}");
         assert_eq!((orders[0].harness.as_str(), orders[0].id.as_str()), ("to-come", "harness:to-come:1"));
         assert_eq!((orders[0].version.as_deref(), orders[0].source.as_deref()), (Some("1"), None));
         assert_eq!(shared.orders(&node), orders, "the same order until the node says it is installed");
         let now = Carries { harnesses: vec![state("here", true), state("to-come", true)], ..Carries::default() };
-        assert!(shared.carried(&node, now).is_empty());
+        shared.carried(&node, now);
         assert!(shared.orders(&node).is_empty());
     }
 
@@ -955,14 +999,18 @@ mod tests {
         let shared = NodeSettings::new(Base::default());
         shared.harnesses(vec![harness("antigravity", &[])]);
         let node = NodeId::parse("nod_00000000000000000000000002").expect("a node's id");
-        let first = shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: None }], ..Carries::default() });
-        let old = shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: Some("1.2.1".into()) }], ..Carries::default() });
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: None }], ..Carries::default() });
+        let first = shared.orders(&node);
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: Some("1.2.1".into()) }], ..Carries::default() });
+        let old = shared.orders(&node);
         assert_eq!(old.len(), 1);
         assert_ne!(old[0].id, first[0].id, "the inbox's done order does not stand for this one");
         assert!(old[0].id.contains("1.2.1"), "{}", old[0].id);
-        let newer = shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: Some("1.3.0".into()) }], ..Carries::default() });
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: false, version: Some("1.3.0".into()) }], ..Carries::default() });
+        let newer = shared.orders(&node);
         assert_ne!(newer[0].id, old[0].id, "a later pin moves it again");
-        assert!(shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: true, version: Some("1.3.0".into()) }], ..Carries::default() }).is_empty());
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "antigravity".into(), installed: true, version: Some("1.3.0".into()) }], ..Carries::default() });
+        assert!(shared.orders(&node).is_empty());
     }
 
     #[test]
@@ -1172,6 +1220,100 @@ mod tests {
         assert_eq!(got.iter().map(|settings| settings.harnesses[0].env["X"].as_str()).collect::<Vec<_>>(), ["older", "newer"]);
         assert!(generation_of(&got[0]) < generation_of(&got[1]));
         assert_eq!(got.last(), shared.for_node(&node).as_ref(), "it ends on the settings as they are");
+    }
+
+    /// `itm_01MATTQX7TDE2BF9QD68GKPEQZ`: a node's welcome reads what it is to
+    /// install, and the harness's row names another version before that is
+    /// queued. What the runner sends then, its settings and its orders, waits
+    /// for the welcome's: the node is never ordered the older version last.
+    #[test]
+    fn orders_read_before_a_change_never_go_behind_those_read_after_it() {
+        use pill_proto::wire::HarnessState;
+        let shared = NodeSettings::new(Base::default());
+        let row = |version: &str| vec![Harness { version: version.into(), ..harness("a", &[("env.X", version)]) }];
+        shared.harnesses(row("1"));
+        let node = NodeId::parse("nod_00000000000000000000000001").unwrap();
+        shared.carried(&node, Carries { harnesses: vec![HarnessState { name: "a".into(), installed: false, version: None }], ..Carries::default() });
+        let outbox = Outbox::default();
+        let (line, mut queued) = outbox.line();
+        outbox.put(&node, 1, line);
+
+        let (read, was_read) = std::sync::mpsc::channel();
+        let (sent, was_sent) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let (shared, outbox, node) = (&shared, &outbox, &node);
+            scope.spawn(move || {
+                shared.send_orders_as(outbox, node, Some(1), |orders| {
+                    read.send(()).unwrap();
+                    // As for the settings above: waited for in vain.
+                    let _ = was_sent.recv_timeout(std::time::Duration::from_millis(500));
+                    orders
+                });
+            });
+            was_read.recv().unwrap();
+            assert!(shared.harnesses(row("2")).is_some(), "a change waits for no send");
+            assert!(shared.send(outbox, node));
+            shared.send_orders(outbox, node, None);
+            let _ = sent.send(());
+        });
+
+        let mut got = Vec::new();
+        while let Ok(out) = queued.try_recv() {
+            let crate::outbox::Out::Frame(text) = out else { panic!("only frames were queued") };
+            got.push(match serde_json::from_str(&text) {
+                Ok(HubFrame::Harness(order)) => order.id,
+                Ok(HubFrame::Settings(settings)) => format!("settings:{}", settings.harnesses[0].env["X"]),
+                _ => panic!("only settings and orders were sent: {text}"),
+            });
+        }
+        assert_eq!(got, ["harness:a:1", "settings:2", "harness:a:2"]);
+    }
+
+    /// Orders go on the connection they are for alone, and one with nothing
+    /// to install is sent none.
+    #[test]
+    fn orders_go_on_their_own_connection_alone() {
+        use pill_proto::wire::HarnessState;
+        let shared = NodeSettings::new(Base::default());
+        shared.harnesses(vec![harness("a", &[])]);
+        let node = NodeId::parse("nod_00000000000000000000000001").unwrap();
+        let carries = |installed: bool| Carries { harnesses: vec![HarnessState { name: "a".into(), installed, version: None }], ..Carries::default() };
+        let outbox = Outbox::default();
+        let (line, mut queued) = outbox.line();
+        outbox.put(&node, 2, line);
+        shared.send_orders(&outbox, &node, Some(2));
+        assert!(queued.try_recv().is_err(), "it has said nothing of what it carries");
+        shared.carried(&node, carries(false));
+        shared.send_orders(&outbox, &node, Some(1));
+        assert!(queued.try_recv().is_err(), "a connection before this one");
+        shared.send_orders(&outbox, &node, Some(2));
+        assert!(queued.try_recv().is_ok());
+        shared.carried(&node, carries(true));
+        shared.send_orders(&outbox, &node, Some(2));
+        assert!(queued.try_recv().is_err(), "it is installed");
+    }
+
+    /// A link there is nothing for is still sent an order it answers: the
+    /// hub's waits, and no harness. One there is something for is sent that.
+    #[test]
+    fn a_link_with_nothing_of_its_own_is_sent_the_base() {
+        let shared = NodeSettings::new(Base { idle_ms: Some(7), ..Base::default() });
+        let link = NodeId::parse("nod_00000000000000000000000001").unwrap();
+        let outbox = Outbox::default();
+        let (line, mut queued) = outbox.line();
+        outbox.put(&link, 1, line);
+        let mut sent = || {
+            assert!(shared.send_or_base(&outbox, &link, 1, |settings| Settings { id: "barrier".into(), ..settings }));
+            let Ok(crate::outbox::Out::Frame(text)) = queued.try_recv() else { panic!("one frame is queued") };
+            let Ok(HubFrame::Settings(settings)) = serde_json::from_str(&text) else { panic!("settings: {text}") };
+            settings
+        };
+        assert_eq!(shared.for_node(&link), None);
+        let base = sent();
+        assert_eq!((base.id.as_str(), base.idle_ms, base.harnesses.len()), ("barrier", Some(7), 0));
+        shared.harnesses(vec![harness("a", &[("env.X", "1")])]);
+        assert_eq!(sent().harnesses.len(), 1);
+        assert!(!shared.send_or_base(&outbox, &link, 2, |settings| settings), "another connection");
     }
 
     /// A hub that starts again takes its generations up from the wall
@@ -1437,7 +1579,7 @@ pub fn codex_gates_unread(name: &str, settings: &BTreeMap<String, String>, shipp
     let Some(switch) = gates_switch(now) else { return Vec::new() };
     let unread = |(key, called): (&str, &str)| {
         let why = codex_setting_gates_off(key, settings.get(key)?, now).err()?;
-        Some(format!("harness codex's {called} could not be checked for its remote feature gates ({why}): Codex has them on unless it says `{switch} = false` under `[features]`"))
+        Some(format!("harness codex's {called} could not be checked for its remote feature gates ({why}): ChatGPT has them on unless it says `{switch} = false` under `[features]`"))
     };
     CODEX_CONFIGS.into_iter().filter_map(unread).collect()
 }

@@ -112,7 +112,7 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     assert.ok(todo, "a line still to do");
     await app.run(click(".gs button.gr"));
     await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
-    await app.run(click(`header.sh .sh-back`));
+    await app.run(`(__pillRoute.back(), true)`);
     await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
 
     step("sent before setup: the draft stays, the banner says what to connect, no thread is made");
@@ -139,7 +139,7 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     // Its button opens where the missing part is connected: Models' page in Settings, and Back home to the draft.
     await app.run(`document.querySelector('.sub-setup .btn').click()`);
     await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
-    await app.run(click(`header.sh .sh-back`));
+    await app.run(`(__pillRoute.back(), true)`);
     await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
     assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week", "the draft outlives the setup window");
 

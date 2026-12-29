@@ -308,6 +308,30 @@ export function createWebBridge(env: WebEnv = globalThis as unknown as WebEnv): 
         env.removeEventListener?.("pageshow", shown);
       };
     },
+    onBackground(listener): Unlisten {
+      const doc = env.document;
+      if (!doc) return () => {};
+      // A page left for another says both `visibilitychange` and `pagehide`: put away once, until it is shown again.
+      let told = doc.visibilityState === "hidden";
+      const away = () => {
+        if (told) return;
+        told = true;
+        listener();
+      };
+      const look = () => (doc.visibilityState === "hidden" ? away() : void (told = false));
+      const shown = () => void (told = doc.visibilityState === "hidden");
+      doc.addEventListener("visibilitychange", look);
+      env.addEventListener?.("pagehide", away);
+      env.addEventListener?.("pageshow", shown);
+      // iOS Safari and a home-screen app may say they are back with this alone.
+      env.addEventListener?.("focus", shown);
+      return () => {
+        doc.removeEventListener("visibilitychange", look);
+        env.removeEventListener?.("pagehide", away);
+        env.removeEventListener?.("pageshow", shown);
+        env.removeEventListener?.("focus", shown);
+      };
+    },
     async otaGetState() {
       return otaOff();
     },

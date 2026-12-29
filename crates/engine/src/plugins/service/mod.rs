@@ -818,8 +818,8 @@ impl Ops for PluginOps {
             if !folder.is_dir() {
                 return Err(format!("zeron.watch: there's no folder at \"{}\"", folder.display()));
             }
-            // (Events name the folder as the system knows it: /private/tmp
-            // for /tmp.)
+            // (The hub watches the folder's real path, and events name it so:
+            // /private/tmp for /tmp.)
             let root = std::fs::canonicalize(&folder).unwrap_or(folder.clone());
             let heard = heard.clone();
             handles.push(crate::fs_watch::FsWatchHub::global().watch(

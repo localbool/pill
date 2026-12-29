@@ -9,9 +9,9 @@ const [W] = await loadMany(["deliverables/hubWords"]);
 
 test("a note on a file with no first version yet is said plainly; other refusals are kept", () => {
   const record = "invalid: the deliverable has no revision yet: commit one first, or name `revision`";
-  assert.equal(W.deliverableRefusalWords(record), W.NOT_READY_FOR_NOTES);
-  assert.equal(W.NOT_READY_FOR_NOTES, "This file can't take notes until it has a first version.", "no promise of a wait it may not keep");
-  assert.ok(!/revision|commit|`/.test(W.NOT_READY_FOR_NOTES), "no agent words");
+  const said = W.deliverableRefusalWords(record);
+  assert.equal(said, "This file can't take notes until it has a first version.", "no promise of a wait it may not keep");
+  assert.ok(!/revision|commit|`/.test(said), "no agent words");
   assert.equal(W.deliverableRefusalWords("a deliverable keeps at most 500 notes"), "a deliverable keeps at most 500 notes");
   assert.equal(W.deliverableRefusalWords(""), "");
 });
@@ -73,7 +73,7 @@ test("Wave E2 Step 4 (P2-1): a negation before an id is kept; never turned into 
 test("Wave E2 Step 4 (M7): the hub's conflict refusals, in plain words, are still told as a conflict", async () => {
   // As deliverables-dl2c-followup.test.mjs loads it: stand-ins for what needs a page or a line.
   const [B] = await loadMany(["deliverables/hubBridge"], {
-    "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true;",
+    "../sync": "const read = () => Promise.reject(new Error('no line')); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({ activeRouteKind: 'relay', activeRouteId: 'r', routes: [] }); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false;",
     "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload'));",
     "../md/imageRef": "const SVG_MOST = 4 << 20;",
     "../files/threadFile": "const readKept = async () => { throw new Error('no file'); }; const readWholeBlob = async () => { throw new Error('no file'); };",

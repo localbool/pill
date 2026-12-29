@@ -208,24 +208,28 @@ test("2: each role's model and limit reach the hub after the sheet has closed; C
   assert.match(chip ?? "", /^Model, Hive: /, "the model's chip named by its role");
 
   const from = proxy.commands.length;
-  proxy.hold("project.create", { delayMs: 2000 });
+  // Held until the hub has been read without it, however long this machine takes to sample the page and read the hub.
+  proxy.hold("project.create", {});
   // What the hub makes reaches the page late: its answer comes, its rows (the project's two roles among them) wait.
   proxy.holdRows();
   try {
   await app.run(`${CREATE}.click()`);
   const cmd = await sentSince("project.create", from);
   const id = cmd.args.id;
-  // While the hub has it (held 2s): sampled every 50ms for the first 1.2s of the hold.
+  // While it is on its way: sampled every 50ms for 2s.
   const samples = [];
-  const end = cmd.heldAt + 1200;
-  while (Date.now() < end) {
+  const end = cmd.heldAt + 2000;
+  while (Date.now() < end || samples.length < 5) {
     samples.push(await app.run(`(() => ({ open: !!${SHEET}, say: ${CREATE}?.textContent.trim(), busy: ${CREATE}?.getAttribute('aria-busy'), focus: document.activeElement === ${CREATE}, name: ${NAME}?.value, off: ${NAME}?.disabled, hive: ${STEP("Hive")}?.value, wh: ${STEP("Workhorse")}?.value, hash: location.hash }))()`));
     await sleep(50);
   }
   for (const s of samples) {
     assert.deepEqual({ ...s, hash: s.hash.includes(id) }, { open: true, say: "Creating", busy: "true", focus: true, name: "Harbor launch two", off: true, hive: "1", wh: "5", hash: false }, J(samples));
   }
-  assert.ok(!(await hubRows(app.hub, "project")).some((p) => p.id === id), "the hub has not had it yet");
+  const had = await hubRows(app.hub, "project");
+  assert.ok(had.length > 0, "the hub was read");
+  assert.ok(!had.some((p) => p.id === id), "the hub has not had it yet");
+  assert.equal(proxy.release("project.create"), 1, "it was held until now");
   // Taken: the sheet closes and lands in its Project setup discussion before the project's roles (and that discussion's
   // row) reach this device (itm_01M9VSCT0PYTG3KTRR6NGMK1Y0).
   await app.until(`!${SHEET} && location.hash === ${J(`#/p/${id}/t/${cmd.args.setup_thread}`)}`, 15_000);
@@ -249,6 +253,7 @@ test("2: each role's model and limit reach the hub after the sheet has closed; C
     assert.equal((await roleOf(id, "hive"))?.model, dm.model);
   }
   } finally {
+    proxy.release("project.create");
     proxy.releaseRows();
   }
 });
@@ -377,28 +382,42 @@ test("8: closed while it creates and opened again, the sheet is a new one: never
 
 test("9: Escape closes the top layer alone: the icon picker (a popover on the desktop, a sheet on the phone), then the sheet", async () => {
   const PICKER = `document.querySelector('.np-ik .ikc')`;
-  /** How the picker is presented, who places it, and whether layout-lint's scroll walk passes over its sheet's host. */
+  /**
+   * How the picker is presented, who places it, and what of it layout-lint's scroll walk would scroll: `walked` from the
+   * picker out to its sheet's host, `outside` past that. The New project sheet's own body is outside and may be walked:
+   * on a phone it scrolls where the capsules' ring is drawn (WebGL), and has nothing to scroll where it is not.
+   */
   const SHOWN = `(() => {
     const ik = document.querySelector('.np-ik');
     if (!ik) return null;
     let host = ik.parentElement;
     while (host && getComputedStyle(host).scrollSnapType.indexOf('y mandatory') !== 0) host = host.parentElement;
     ${"const marked = " + SCROLLERS_EXPR + ";"}
-    const walked = [...document.querySelectorAll('[data-lint-scroll]')].filter((e) => e.contains(ik)).map((e) => e === document.scrollingElement ? 'document' : e.className || e.tagName);
+    const own = ${SHEET}?.querySelector('.u-sheet-b');
+    const over = [...document.querySelectorAll('[data-lint-scroll]')].filter((e) => e.contains(ik));
+    const called = (e) => e === document.scrollingElement ? 'document' : e.className || e.tagName;
+    const walked = over.filter((e) => host?.contains(e)).map(called);
+    const outside = over.filter((e) => !host?.contains(e) && e !== own && e !== document.scrollingElement).map(called);
     for (const e of document.querySelectorAll('[data-lint-scroll]')) e.removeAttribute('data-lint-scroll');
-    return { presentation: ik.getAttribute('data-presentation'), driver: ik.getAttribute('data-driver'), host: !!host, walked };
+    return { presentation: ik.getAttribute('data-presentation'), driver: ik.getAttribute('data-driver'), focus: ik.contains(document.activeElement), host: !!host, scrolls: host ? host.scrollHeight - host.clientHeight : 0, walked, outside };
   })()`;
+  /** Up: its layer has the focus and, as a sheet, the library has taken its placing (it is in the page before either). */
+  const UP = (sheet) => `(() => { const ik = document.querySelector('.np-ik'); return !!ik && ik.contains(document.activeElement)${sheet ? " && ik.hasAttribute('data-driver')" : ""}; })()`;
   const esc = () => press("Escape", "Escape", 27);
   const pickThenEscape = async (where, sheet) => {
     await app.run(`${SHEET}.querySelector('.np-tile').click()`);
     await app.until(`document.querySelectorAll('.np-ik .ikc').length > 2`, 15_000);
-    await sleep(350);
+    // Not up in time is said by what is read next, with all of it.
+    await app.until(UP(sheet), 15_000).catch(() => {});
     const shown = await app.run(SHOWN);
+    assert.equal(shown?.focus, true, `${where}: the picker has the focus (${J(shown)})`);
     if (sheet) {
       assert.equal(shown?.presentation, "sheet", `${where}: the picker is a sheet (${J(shown)})`);
       assert.equal(shown.driver, "scroll-snap", `${where}: the library's scroll-snap driver places it (${J(shown)})`);
       assert.equal(shown.host, true, `${where}: the sheet sits in a host snapping mandatory on y (${J(shown)})`);
-      assert.deepEqual(shown.walked.filter((w) => w !== "document"), [], `${where}: layout-lint's scroll walk passes over the sheet's host (${J(shown)})`);
+      assert.ok(shown.scrolls >= 8, `${where}: the host scrolls, so the walk would take it for a view (${J(shown)})`);
+      assert.deepEqual(shown.walked, [], `${where}: layout-lint's scroll walk passes over the sheet's host (${J(shown)})`);
+      assert.deepEqual(shown.outside, [], `${where}: nothing else under the picker's sheet scrolls but the New project sheet's body (${J(shown)})`);
     } else {
       assert.ok(shown && shown.presentation !== "sheet", `${where}: the picker is a popover, not a sheet (${J(shown)})`);
       assert.notEqual(shown.driver, "scroll-snap", `${where}: no scroll-snap sheet driver (${J(shown)})`);

@@ -5,7 +5,8 @@
 //!
 //! - a client's sync since a revision a few revisions behind
 //!   (`Rows::since`, at most `FAST_SINCE_MAX_REV_GAP`), and the boards it
-//!   follows (`board_touched`, `board_schedules_touched`); a catch-up from
+//!   follows (`board_touched`, `board_schedules_touched`), and the
+//!   deliverables it watches (`deliverables_touched`); a catch-up from
 //!   revision zero, or across a wider gap, is a long read itself and stays
 //!   on the shared queue;
 //! - a member's `thread.create` at Home, whose setup check reads a few
@@ -158,6 +159,8 @@ async fn a_clients_catch_up_never_waits_behind_the_shared_readers() {
     let before = h.hub.record.revision();
     let (project, _) = h.member.project_with("Launch", json!({}));
     let project: pill_proto::ProjectId = project.parse().unwrap();
+    let registered = h.member.done("deliverable.register", json!({ "project": project, "name": "Poster.png", "media_type": "image/png", "source": { "kind": "provider", "provider": "drive", "external_id": "poster" } }));
+    let deliverable: pill_proto::DeliverableId = registered["output"]["deliverable"]["deliverable"].as_str().unwrap_or_else(|| panic!("{registered}")).parse().unwrap();
     let rows = h.hub.needs().rows;
 
     let held = Held::every_shared_reader(&h.hub.record).await;
@@ -166,6 +169,7 @@ async fn a_clients_catch_up_never_waits_behind_the_shared_readers() {
     let since_took = began.elapsed();
     let touched = tokio::time::timeout(PROMPTLY, rows.board_touched(vec![project.clone()], before)).await;
     let schedules = tokio::time::timeout(PROMPTLY, rows.board_schedules_touched(vec![project.clone()], before)).await;
+    let deliverables = tokio::time::timeout(PROMPTLY, rows.deliverables_touched(before)).await;
     let whole = tokio::time::timeout(Duration::from_millis(300), rows.whole(SyncCollection::ALL.to_vec())).await;
     held.release().await;
 
@@ -180,6 +184,8 @@ async fn a_clients_catch_up_never_waits_behind_the_shared_readers() {
     }
     touched.unwrap_or_else(|_| panic!("`board_touched` waited behind the shared readers")).unwrap();
     schedules.unwrap_or_else(|_| panic!("`board_schedules_touched` waited behind the shared readers")).unwrap();
+    let deliverables = deliverables.unwrap_or_else(|_| panic!("`deliverables_touched` waited behind the shared readers")).unwrap();
+    assert!(deliverables.iter().any(|place| place.project.as_ref() == Some(&project) && place.deliverables == [deliverable.clone()]), "{deliverables:?}");
     assert!(whole.is_err(), "a whole snapshot is a long read: it stays on the shared queue");
     drop(h.member);
     h.hub.stop().await;
@@ -205,12 +211,14 @@ async fn a_catch_up_from_zero_or_across_a_wide_gap_waits_on_the_shared_readers()
     let held = Held::every_shared_reader(&h.hub.record).await;
     let from_zero = tokio::time::timeout(Duration::from_millis(300), rows.since(SyncCollection::ALL.to_vec(), Revision::ZERO)).await;
     let touched_from_zero = tokio::time::timeout(Duration::from_millis(300), rows.board_touched(vec![project.clone()], Revision::ZERO)).await;
+    let deliverables_from_zero = tokio::time::timeout(Duration::from_millis(300), rows.deliverables_touched(Revision::ZERO)).await;
     let fast_queue_idle = h.hub.record.fast_read_queue_depth() == 0;
     let short = tokio::time::timeout(PROMPTLY, rows.since(SyncCollection::ALL.to_vec(), before)).await;
     held.release().await;
 
     assert!(from_zero.is_err(), "a catch-up from zero is a long read: it waits on the shared queue");
     assert!(touched_from_zero.is_err(), "so are the boards touched since zero");
+    assert!(deliverables_from_zero.is_err(), "and the deliverables");
     assert!(fast_queue_idle, "neither queued on the short-read readers");
     match short.unwrap_or_else(|_| panic!("a short `since` waited behind the shared readers")).unwrap() {
         Since::Changes { changes, .. } => assert!(changes.iter().any(|change| change.rev() > before), "{changes:?}"),

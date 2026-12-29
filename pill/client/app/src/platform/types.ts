@@ -8,6 +8,13 @@ import type { PlainWay } from "../../../sync/src/plainWay";
 /** Where the screens run. */
 export type PlatformKind = "web" | "ios" | "android" | "desktop";
 
+/** A licence text of the app's own: its file's name, what it is listed as, and all its words. */
+export interface AppNotice {
+  file: string;
+  name: string;
+  text: string;
+}
+
 /** A permission as the device reports it: `prompt` when it has not been asked yet (or may be asked again). */
 export type PermissionState = "granted" | "denied" | "prompt";
 
@@ -339,6 +346,9 @@ export interface OtaState {
   rolledBackFrom: string | null;
 }
 
+/** How a sign-in the app opened by its page's link ended (`PlatformBridge.oauthLink`). `query`: as the browser sent it, with no `?`. */
+export type OauthLinkEnd = { status: "caught"; query: string } | { status: "cancelled" } | { status: "error" };
+
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
   readonly kind: PlatformKind;
@@ -350,6 +360,13 @@ export interface PlatformBridge {
    * when it could not start; left out where the page asks a hub itself.
    */
   plainWay?(): Promise<PlainWay | null>;
+
+  /**
+   * The licence texts the app carries beside the web client's own (Android: Google Play's app has those inside Google's
+   * libraries). None from an app that has none, or is too old to say; refused by one that could not read its own just then;
+   * left out where there is no such app.
+   */
+  notices?(): Promise<AppNotice[]>;
 
   /** Small secrets (keys, tokens) kept by the device: the Keychain / Keystore on mobile, local storage on the web. */
   vault: {
@@ -490,6 +507,15 @@ export interface PlatformBridge {
   /** Stops it; its port is free once this resolves. False for one that ended already. */
   oauthCaptureCancel(id: string): Promise<{ cancelled: boolean }>;
   onOauthCapture(listener: (event: OauthCaptureEvent) => void): Unlisten;
+  /**
+   * A sign-in that comes back to the app's own page, `https://app.pill.link/oauth/callback`, whose link this app takes
+   * itself (the iOS and Android apps that can): its page opened over the app, its return never a page in the browser.
+   * `ready`: whether the system gives this app that link (iOS 17.4; Android, once it has verified it). `open` ends once.
+   */
+  oauthLink?: {
+    ready(): Promise<boolean>;
+    open(authorizeUrl: string): Promise<OauthLinkEnd>;
+  };
 
   /**
    * The Home Screen and Lock Screen widgets (iOS and Android): the snapshot they draw (`platform/widgetSnapshot.ts`),
@@ -511,10 +537,29 @@ export interface PlatformBridge {
   };
 
   /**
+   * The device's clipboard, by the app itself (iOS and Android): the web view's own is refused after a wait, or asks each
+   * time. Left out in a browser and the desktop app, whose page has its own (`clipboard.ts`).
+   */
+  clipboard?: {
+    /** Whether the text is on it now; null where the app is too old to say. `sensitive`: never shown by the system. */
+    write(text: string, sensitive?: boolean): Promise<boolean | null>;
+    /** The text on it, or why there is none: no text there, or the device (or the member, asked by it) refused. Null where
+     *  the app is too old to have one. */
+    read(): Promise<{ status: "ok"; text: string } | { status: "empty" } | { status: "blocked" } | null>;
+  };
+
+  /**
    * The app came back to the foreground (a tab shown again, on the web), and how (`ResumeInfo`): a listener that takes
    * nothing hears every one.
    */
   onResume(listener: (info?: ResumeInfo) => void): Unlisten;
+
+  /**
+   * The app was put away (a tab hidden, on the web). May be said again before it is back. An Android app before 1.0.4
+   * never says it, and an iOS one that old only as its grace in the back ends: the page's own `visibilitychange` is heard
+   * beside this (`foreground.ts`, which screens ask).
+   */
+  onBackground(listener: () => void): Unlisten;
 
   /**
    * The app's own chrome (status and navigation bars, the window behind the web view) to match the page's theme,

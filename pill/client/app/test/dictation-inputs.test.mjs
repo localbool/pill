@@ -15,9 +15,10 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const SRC = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
 const canDrive =
   !!process.env.CHROME &&
@@ -97,7 +98,7 @@ test("source: one shared takeover, the bar's own Escape, no mic on a secret", ()
   // A notice's comment: its window Escape is never the recording's; a spoken comment goes signed, and an emptied draft
   // (sent, another notice, the sheet closed) is no longer spoken.
   const nc = SRC("asks/NoticeCommentBox.tsx");
-  assert.match(nc, /if \(e\.key !== "Escape" \|\| e\.isComposing \|\| voice\.on\(\)/);
+  assert.match(nc, /if \(e\.key !== "Escape" \|\| isImeComposing\(e\) \|\| voice\.on\(\)/);
   // Sent at once (main's optimistic send): signed as it was when sent, and refused words come back still spoken.
   assert.match(nc, /const spoken = c\.dictated\(\);/);
   assert.match(nc, /signedIf\(formatNoticeComment\([^]*?\), spoken\)/);

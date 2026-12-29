@@ -94,6 +94,26 @@ impl FileIdentity {
         }
     }
 
+    /// [`FileIdentity::links`] of what `path` names itself, never where a
+    /// link leads. On Windows it is opened for its attributes alone, so one
+    /// another program has open, however it shares it, is still told.
+    pub fn links_at(path: &Path) -> io::Result<u64> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(std::fs::symlink_metadata(path)?.nlink())
+        }
+        #[cfg(windows)]
+        {
+            windows::links_at(path)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            Err(unsupported())
+        }
+    }
+
     /// The identity of what `path` names, links followed (as
     /// [`std::fs::metadata`] does).
     pub fn of_path(path: &Path) -> io::Result<FileIdentity> {

@@ -200,7 +200,7 @@ test("Start in (and the Inbox's scope): one rule in both modes, on --control, it
   assert.ok(css.some((r) => r.sel === ".ntp-o.on" && /background\s*:\s*var\(--ntp-on\)/.test(r.body)), "the highlighted row");
 });
 
-test("the board's menu and card, and Settings' Help tips, float on --control", () => {
+test("the board's menu and card float on --control, and Settings' Help tips a step off it, in both modes", () => {
   const app = rules(read(join(DESIGN, "app.css"))).filter((r) => !forced(r));
   const ab = app.find((r) => r.sel === ".bd .upop:is(.ab-menu,.ab-card)");
   assert.ok(ab, "the board's float rule");
@@ -209,7 +209,16 @@ test("the board's menu and card, and Settings' Help tips, float on --control", (
   assert.match(ab.body, /border-radius\s*:\s*var\(--u-r-panel\)/);
   assert.ok(app.some((r) => r.sel === ".bd .upop.ab-menu .ab-mi" && /border-radius\s*:\s*var\(--u-r-pill\)/.test(r.body)), "its rows are pills");
   const tip = rules(read(join(DESIGN, "settings2.css"))).find((r) => r.sel === ".us-tip.tipp");
-  assert.match(tip.body, /(^|;)\s*background\s*:\s*var\(--control,\s*var\(--u-panel\)\)/, "a Help tip on the frame's --control");
+  const mix = tip.body.match(/(?:^|;)\s*background\s*:\s*color-mix\(in srgb,\s*var\(--u-text\) (\d+)%,\s*var\(--control,\s*var\(--u-panel\)\)\)/);
+  assert.ok(mix, "a Help tip: the text's tone mixed into the frame's --control");
+  // --control, --panel, --text (board9c.css; Light's --control, app.css), as Settings' search-pick is held to above.
+  for (const [mode, control, panel, text] of [["Dark", "#2A2B27", "#1D1E1B", "#F4F4F1"], ["Light", "#DEDED9", "#E7E7E2", "#121311"]]) {
+    const k = Number(mix[1]) / 100, part = (h, i) => parseInt(h.slice(i, i + 2), 16);
+    const on = "#" + [1, 3, 5].map((i) => Math.round(part(control, i) * (1 - k) + part(text, i) * k).toString(16).padStart(2, "0")).join("");
+    assert.ok(ratio(on, control) >= 1.08, `${mode}: ${ratio(on, control).toFixed(3)}:1 over a control`);
+    assert.ok(ratio(on, panel) >= 1.08, `${mode}: ${ratio(on, panel).toFixed(3)}:1 over a panel`);
+    assert.ok(ratio(on, text) >= 4.5, `${mode}: its words ${ratio(on, text).toFixed(2)}:1`);
+  }
 });
 
 test("forced colors: every floating surface keeps a CanvasText frame (shadows are dropped there); a sheet stays open at its foot", () => {

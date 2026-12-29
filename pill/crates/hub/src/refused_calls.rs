@@ -323,6 +323,47 @@ mod tests {
         assert_eq!(Asked::RunNext(on).stands(&w.store, &outside, &unqueued).unwrap(), None, "it waits: never said not to");
     }
 
+    /// A thread the caller sees, queued for a resource kept from the caller,
+    /// is refused by the record itself as no entry, and stays refused so,
+    /// byte for byte: neither that it waits nor what for is told. One that
+    /// sees the resource runs it next.
+    #[test]
+    fn a_seen_thread_queued_for_hidden_room_stays_refused_as_no_entry() {
+        let mut w = World::new();
+        let me = w.me.clone();
+        let (launch, other) = (w.project("Launch", false), w.project("Another", false));
+        let role = made(w.ok(&me, "role.create", json!({ "scope": { "kind": "project", "project": launch }, "name": "Printer", "at_once": 1 })));
+        // A member names no role: the project's Hive starts its threads in one.
+        let hive = agent(&w.thread(&launch, "Hive"));
+        let printer = |w: &mut World, title: &str| -> ThreadId { made(w.ok(&hive, "thread.create", json!({ "project": launch, "title": title, "role": role }))).parse().unwrap() };
+        let (busy, waiter) = (printer(&mut w, "Busy"), printer(&mut w, "Waiter"));
+        for thread in [&busy, &waiter] {
+            w.ok(&Actor::Hub, "hub.turn_wanted", json!({ "thread": thread }));
+        }
+        // Its turn waits for its role's room, then for the project's plotter.
+        let plotter = made(w.ok(&me, "resource.add", json!({ "name": "The launch plotter", "at_once": 1, "reach": { "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "none" } } })));
+        w.ok(&agent(&busy), "resource.take", json!({ "resource": plotter }));
+        w.ok(&me, "queue.move", json!({ "who": { "kind": "thread", "thread": waiter }, "to": { "kind": "resource", "resource": plotter } }));
+        assert_eq!(w.store.find::<Thread>(waiter.as_str()).unwrap().unwrap().state, ThreadState::Queued, "the premise: it waits");
+
+        let no_entry = Rejected::not_found(RowRef::new(RowKind::QueueEntry, Runner::Thread { thread: waiter.clone() }.key()));
+        let outside: ThreadId = made(w.ok(&me, "thread.create", json!({ "title": "Outside projects" }))).parse().unwrap();
+        for caller in [outside, w.thread(&other, "Elsewhere")] {
+            let row = w.store.find::<Thread>(caller.as_str()).unwrap().unwrap();
+            let sight = crate::reads::sight_among_bounded(&w.store, &row, [waiter.clone()]).unwrap();
+            assert!(sight.sees_thread(&w.store.find::<Thread>(waiter.as_str()).unwrap().unwrap()), "the premise: it sees the thread");
+            let revision = w.store.revision();
+            let (refused, told) = w.call(&caller, "queue.run_next", by_thread(waiter.as_str()));
+            assert_eq!(told, None, "nothing better is said");
+            assert_eq!(crate::tools::refusal(&refused), crate::tools::refusal(&no_entry));
+            assert_eq!(w.store.revision(), revision, "nothing moved");
+        }
+
+        // The resource alone kept it from them.
+        let sibling = w.thread(&launch, "Sibling");
+        assert_eq!(w.ok(&agent(&sibling), "queue.run_next", by_thread(waiter.as_str())).output, Output::Done);
+    }
+
     /// Through the tool call itself: the answers are the call's whole
     /// content, a refusal its error, and a ghost's error is the record's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

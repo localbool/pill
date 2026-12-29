@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { Pill } from "../src/client.js";
 import type { Port, TerminalEvent } from "../src/client.js";
 import type { ToPage, ToWorker } from "../src/protocol.js";
-import { FEATURES, TERMINAL_PTY } from "../src/frames.js";
+import { FEATURES, TERMINAL_CLIPBOARD, TERMINAL_PTY } from "../src/frames.js";
 import type { TerminalEventKind } from "../src/frames.js";
 
 const NODE = "nod_01JD0000000000000000000008";
@@ -404,4 +404,38 @@ test("M12: an event of a kind this client does not know reads as unknown", async
     seen.map((e) => e.event.kind),
     ["unknown", "unknown", "unknown", "input_refused"],
   );
+});
+
+test("a machine's clipboard is asked for by its node alone, and offered only where the hub and the node both read one", async () => {
+  const { pill, sent, deliver } = recorded();
+  assert.ok(FEATURES.includes(TERMINAL_CLIPBOARD));
+  const reads = { ...session, clipboard_read: true };
+  assert.equal(pill.terminalClipboardOffered(reads), false, "before a hub said anything");
+  deliver({ op: "status", status: { ...pill.status, features: [TERMINAL_PTY] } });
+  assert.equal(pill.terminalClipboardOffered(reads), false, "a hub from before it");
+  deliver({ op: "status", status: { ...pill.status, features: [TERMINAL_PTY, TERMINAL_CLIPBOARD] } });
+  assert.equal(pill.terminalClipboardOffered(session), false, "a node from before it");
+  assert.equal(pill.terminalClipboardOffered(reads), true);
+
+  const got = pill.terminalClipboardRead({ node: NODE });
+  assert.deepEqual(gets(sent).at(-1)!.ask, { what: "terminal_clipboard_read", node: NODE });
+  deliver({ op: "reply", req: gets(sent).at(-1)!.req, value: "one\ntwo" });
+  assert.equal(await got, "one\ntwo");
+  const refused = pill.terminalClipboardRead({ node: NODE });
+  deliver({ op: "reply", req: gets(sent).at(-1)!.req, failed: "Remote commands are off on this machine" });
+  await assert.rejects(refused, /Remote commands are off/);
+});
+
+test("a terminal whose machine is away is asked for again at once when the member says so", async () => {
+  const { pill, sent, deliver } = recorded();
+  deliver(open(pill));
+  void pill.terminalSubscribe({ node: NODE, terminalId: "pty-1" });
+  deliver({ op: "reply", req: lastAsk(sent).req, value: session });
+  await tick();
+  deliver(event("pty-1", { kind: "data", seq: 5, data_b64: "aGk=" }));
+  const before = gets(sent).length;
+  pill.terminalRetry({ node: NODE, terminalId: "pty-9" });
+  assert.equal(gets(sent).length, before, "one this client does not watch");
+  pill.terminalRetry({ node: NODE, terminalId: "pty-1" });
+  assert.deepEqual(lastAsk(sent).ask, { what: "terminal_subscribe", node: NODE, terminal_id: "pty-1", after_seq: 5 });
 });

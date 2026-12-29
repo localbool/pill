@@ -32,6 +32,7 @@ import { REWRITTEN, isRewrittenRefusal, secretRefusal } from "./refusal";
 import { looksSecret } from "./secretGuard";
 import { NONE_REFUSED, askReach, askerChain, heldFor, offeredSaved, partKeyOf, partSecretsNow, reachAtOf, reconcileMissing, refreshPartSecrets, savedHas, watchPartSecrets } from "./secretNames";
 import type { AskReach, HeldPartSecrets, PartSecrets, Refused } from "./secretNames";
+import { SaidWith, marked } from "./saidWith";
 import { DONE, SAY, aliasHelp, blockedLine, deniedLine, howKeptOf, isTypedSecret, looksLine, onMac, reachDone, secretQuestion, secretSpec, sendingWords, trustLine, whoCanUse, whoGains, whyNot } from "./secretWords";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import { saveWord } from "../secret-form/words";
@@ -44,6 +45,8 @@ import { vaultLockOn, vaultShut } from "../settings/vaultLock";
 import { suggest } from "../settings/vaultFind";
 import { blockedAsks, moved, registerFill } from "./secretFill";
 import type { Fill } from "./secretFill";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
@@ -376,8 +379,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   // The primary's words: "Save secret", "Replace NAME" (a name in the code face), "Use" what the picked one is called, "Choose".
   const label = (): JSX.Element => {
     if (busy()) return sendingWords(answerMode(), exists());
-    if (answerMode() === "saved") return picked() ? <span class="um-secret-use">{`Use ${titleOf(picked())}`}</span> : SAY.choose;
-    return exists() ? <>Replace {code(s().name)}</> : typed() ? saveWord(s().kind) : SAY.save;
+    if (answerMode() === "saved") return picked() ? <span class="um-secret-use">{t("asks.sec.use", { name: titleOf(picked()) })}</span> : SAY.choose;
+    return exists() ? <SaidWith said={t("asks.sec.replace", { name: marked(0, s().name) })} draw={[code]} /> : typed() ? saveWord(s().kind) : SAY.save;
   };
   createEffect(
     () => [answerMode(), exists()] as const,
@@ -434,7 +437,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       field?.clear(false);
       if (got.ok) release(ask, part);
       // Refused as rewritten: the part pressed for counts as looked at, wherever it is drawn next.
-      else if (isRewrittenRefusal(got.reason)) refusedAsRewritten(ask, part, REWRITTEN);
+      else if (isRewrittenRefusal(got.reason)) refusedAsRewritten(ask, part, REWRITTEN());
       return;
     }
     if (got.ok) {
@@ -625,7 +628,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       );
     };
     return (
-      <a class="um-secret-url" href={at.href} target="_blank" rel="noopener noreferrer" aria-label={`${at.host}${at.path}, opens in a new tab`}>
+      <a class="um-secret-url" href={at.href} target="_blank" rel="noopener noreferrer" aria-label={t("asks.sec.newTab", { address: `${at.host}${at.path}` })}>
         <Show when={at.path} fallback={end("um-secret-host", at.host)}>
           <span class="um-secret-host">{at.host}</span>
           {/* Too long for its line, it goes on at its path, never in the middle of a word. */}
@@ -640,15 +643,15 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     const sp = s();
     const kept = sealed() && !inWords() ? str(value().kept) || sp.name : sp.name;
     const open = !sealed();
-    const out: F[] = [{ k: "Name", v: code(kept), help: open && exists() && !blocked() ? SAY.exists : undefined }];
-    if (sp.kind !== "generic") out.push({ k: "Kind", v: <KindChip kind={sp.kind} /> });
-    if (sp.label) out.push({ k: "Label", v: sp.label });
-    if (sp.service) out.push({ k: "Service", v: sp.service });
-    if (sp.env && sp.env !== kept) out.push({ k: "Used as", v: <code>{sp.env}</code>, help: inWords() || (open && mode() === "saved") ? undefined : aliasHelp(who()) });
+    const out: F[] = [{ k: t("asks.w.name"), v: code(kept), help: open && exists() && !blocked() ? SAY.exists : undefined }];
+    if (sp.kind !== "generic") out.push({ k: t("asks.fact.kind"), v: <KindChip kind={sp.kind} /> });
+    if (sp.label) out.push({ k: t("asks.sec.label"), v: sp.label });
+    if (sp.service) out.push({ k: t("asks.sec.service"), v: sp.service });
+    if (sp.env && sp.env !== kept) out.push({ k: t("asks.sec.usedAs"), v: <code>{sp.env}</code>, help: inWords() || (open && mode() === "saved") ? undefined : aliasHelp(who()) });
     // Never a sentence about a save the hub will refuse: a name this ask cannot reach says so below instead.
     const gains = mode() === "saved" ? whoGains(at()) : whoCanUse(at(), exists());
-    if (open && mode() !== "words" && !blocked() && gains) out.push({ k: "Who can use it", v: gains });
-    if (open && sp.setup) out.push({ k: "Get one at", v: link() });
+    if (open && mode() !== "words" && !blocked() && gains) out.push({ k: t("asks.sec.whoCan"), v: gains });
+    if (open && sp.setup) out.push({ k: t("asks.sec.getAt"), v: link() });
     return out;
   });
 
@@ -743,7 +746,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         />
       </label>
       <p class="um-secret-alw" id={`${id}-pv`} hidden={guard()}>
-        {"Words are kept with the ask, so leave the value itself out."}
+        {t("asks.privateHint")}
       </p>
       <div class="um-secret-acts" hidden={guard()}>
         <button type="button" class="u-btn pri" data-hold="" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void sendWords(false, e)}>
@@ -789,7 +792,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
           <Show when={!props.inline && (str(props.ask.state) === "open" || str(props.ask.state) === "answered")}>
             <div class="um-secret-acts">
               <button type="button" class="u-btn" onClick={() => void undo()}>
-                <span>Undo</span>
+                <span>{t("asks.w.undo")}</span>
               </button>
             </div>
           </Show>
@@ -799,9 +802,9 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       {(() => {
         const how = () => howKeptOf(value()) ?? "used_saved";
         return (
-          <Show when={str(value().kind) === "given"} fallback={doneLine("Answered")}>
+          <Show when={str(value().kind) === "given"} fallback={doneLine(t("asks.answered"))}>
             <Show when={props.inline}>
-              <p class="um-secret-ya">You answered</p>
+              <p class="um-secret-ya">{t("asks.sec.youAnswered")}</p>
             </Show>
             {doneLine(
               <>
@@ -949,7 +952,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         open={replacing()}
         title={
           <>
-            Replace {code(s().name)}?
+            <SaidWith said={t("asks.sec.replaceAsk", { name: marked(0, s().name) })} draw={[code]} />
           </>
         }
         class="um-secret-rs"

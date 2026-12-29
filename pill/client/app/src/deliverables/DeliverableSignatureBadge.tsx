@@ -33,6 +33,9 @@ import {
   type SignatureStatus,
   type SignatureStore,
 } from "./deliverableSignature";
+import "../i18n/catalogs/en/deliverables";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 
 let shared: SignatureStore | null = null;
 /** Bumped after every read that changed what the store keeps: what the hooks below read on. */
@@ -133,7 +136,7 @@ export function DeliverableSignatureBadge(props: DeliverableSignatureBadgeProps)
     try {
       await (props.onRefresh ? props.onRefresh() : signatureStore().refresh(st().deliverable));
     } catch {
-      setWhy("Not refreshed");
+      setWhy(t("deliverables.sign.notRefreshed"));
     } finally {
       setBusy(false);
     }
@@ -158,7 +161,7 @@ export function DeliverableSignatureBadge(props: DeliverableSignatureBadgeProps)
           </Show>
         </span>
       </PopoverTrigger>
-      <PopoverContent class="pop upop dlv-sig-pop" aria-label="Signature" side="bottom" align="start" sideOffset={4} collisionPadding={8}>
+      <PopoverContent class="pop upop dlv-sig-pop" aria-label={t("deliverables.sign.signature")} side="bottom" align="start" sideOffset={4} collisionPadding={8}>
         <header class="dlv-sig-hd">
           <span class="dlv-sig-prov">{providerWord(st().provider)}</span>
           <span class={`dlv-sig-chip is-${tone()}`}>{signatureWord(st().status)}</span>
@@ -167,14 +170,14 @@ export function DeliverableSignatureBadge(props: DeliverableSignatureBadgeProps)
           <dl class="dlv-sig-kv">
             <Show when={signedOfAll(st())}>
               <div>
-                <dt>Signed</dt>
+                <dt>{t("deliverables.sign.signed")}</dt>
                 <dd class="num">{signedOfAll(st())}</dd>
               </div>
             </Show>
             <Show when={st().updatedAt > 0}>
               <div>
-                <dt>Updated</dt>
-                <dd class="num" title={new Date(st().updatedAt).toLocaleString()}>
+                <dt>{t("deliverables.sign.updated")}</dt>
+                <dd class="num" title={new Date(st().updatedAt).toLocaleString(localeNow() === "en" ? undefined : localeNow())}>
                   {ago(st().updatedAt, now())}
                 </dd>
               </div>
@@ -182,7 +185,7 @@ export function DeliverableSignatureBadge(props: DeliverableSignatureBadgeProps)
           </dl>
         </Show>
         <Show when={st().signers.length}>
-          <ol class="dlv-sig-list" aria-label="Signing order">
+          <ol class="dlv-sig-list" aria-label={t("deliverables.sign.signingOrder")}>
             <For each={st().signers}>
               {(sg) => {
                 const w = () => signerStateWord(sg.status);
@@ -225,13 +228,13 @@ export function DeliverableSignatureBadge(props: DeliverableSignatureBadgeProps)
             <Show when={!st().terminal}>
               <button type="button" class="dlv-sig-act" disabled={busy() || !refreshable()} aria-busy={busy() ? "true" : undefined} onClick={() => void refresh()}>
                 <Ic i="i-loop" class="ic s" />
-                <span>Refresh</span>
+                <span>{t("deliverables.pr.refresh")}</span>
               </button>
             </Show>
             <Show when={st().askId}>
               <button type="button" class="dlv-sig-act" onClick={viewApproval}>
                 <Ic i="i-ask" class="ic s" />
-                <span>View approval</span>
+                <span>{t("deliverables.sign.viewApproval")}</span>
               </button>
             </Show>
           </div>

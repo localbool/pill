@@ -14,10 +14,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
+const { thread: threadWords } = await load("i18n/catalogs/en/thread");
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const settle = async () => {
   for (let i = 0; i < 24; i++) await Promise.resolve();
@@ -192,7 +194,8 @@ describe("A1: the deliverable bus", () => {
     assert.match(card, /return p && \(!h \|\| p\.seq > h\.seq\) \? p : \(h \?\? p\);/);
     assert.match(card, /const r = shownRev\(\);\s*return r && r\.state === "proposed" \? r\.id : null;/, "the crop shows what the head names");
     assert.match(card, /for \(const moved of movedDeliverables\(untrack\(list\), fresh\)\) notifyDeliverableChanged\(moved\);/);
-    assert.match(card, /case "proposed":\s*return `Proposed rev \$\{r\.seq\}`;/);
+    assert.match(card, /const n = String\(r\.seq\);\s*switch \(r\.state\) \{\s*case "proposed":\s*return `Proposed rev \$\{n\}`;/);
+    assert.equal(threadWords["deliverable.revProposed"], "Proposed rev {n}");
     assert.match(card, /createEffect\(cardId, \(id\) => onDeliverableChanged\(id, \(\) => setChanged\(\(n\) => n \+ 1\)\)\);/);
   });
 });

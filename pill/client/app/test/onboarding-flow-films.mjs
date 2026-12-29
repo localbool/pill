@@ -166,6 +166,11 @@ async function film(device, theme, what = "") {
     await wait(120);
     await roll(1500);
     await hold(500);
+    // Past sessions: one turn, and their number on it.
+    await press(PRI, 1500);
+    mark("imported", 1600);
+    await press(PRI, 1900);
+    await hold(500);
     // What Pill may do on this Mac: a turn for each.
     await press(PRI, 1500);
     mark("allowed", 1400);

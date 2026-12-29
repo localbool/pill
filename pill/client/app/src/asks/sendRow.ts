@@ -18,7 +18,8 @@ import { expectRev } from "./expect";
 import { confirms, flushEdits } from "./askEditSend";
 import { heldNow, hold, refusedAsRewritten, release, rowRewrites, unseenSince } from "./held";
 import { clearAskNotes } from "./askNotes";
-import { isRewrittenRefusal, refusalWords } from "./refusal";
+import { isRewrittenRefusal, refusalWords, stoppedPart } from "./refusalWords";
+import { stopAt, stopSeen } from "./stopped";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
 import type { Planned } from "./rowAnswer";
@@ -178,7 +179,13 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[]): {
   });
   const taken = sent.map((a) => ({ ask, part: a.part }));
   undone.delete(ask);
-  const refuse = (why: string, rewritten: boolean, got: Taken[] = []): Settled => {
+  stopSeen(ask);
+  const refuse = (why: string, rewritten: boolean, got: Taken[] = [], stopped: string | null = null): Settled => {
+    // One change stopped the rest: why is that one's alone.
+    if (stopped && sent.some((a) => a.part === stopped)) {
+      stopAt(ask, stopped);
+      return { ok: false, taken: got, why };
+    }
     for (const a of sent) {
       if (got.some((t) => t.part === a.part)) continue;
       if (rewritten) refusedAsRewritten(ask, a.part, why);
@@ -196,7 +203,7 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[]): {
   hapticNotify("success");
   const settle = out.answer.then(
     async (res): Promise<Settled> => {
-      if (!res.ok) return refuse(refusalWords(res.reason), isRewrittenRefusal(res.reason));
+      if (!res.ok) return refuse(refusalWords(res.reason), isRewrittenRefusal(res.reason), [], stoppedPart(res.rejected));
       const left = Array.isArray((res.output as Row | undefined)?.left_asks) && ((res.output as Row).left_asks as unknown[]).map(str).includes(ask);
       if (!left) {
         for (const a of sent) {
@@ -280,7 +287,9 @@ async function sendRowPlan(ask: string, list: Planned[], yes: () => void): Promi
     });
     let why = "";
     let rewritten = false;
+    let stopped: string | null = null;
     let left = false;
+    stopSeen(ask);
     // A proposal the member edited on the open ask goes as they left it: its edit first, then the batch.
     const edited = await flushEdits(ask, sent.filter((a) => confirms(a.value as { kind?: unknown })).map((a) => a.part));
     if (edited) return { ok: false, taken };
@@ -291,12 +300,17 @@ async function sendRowPlan(ask: string, list: Planned[], yes: () => void): Promi
       if (!res.ok) {
         why = refusalWords(res.reason);
         rewritten = isRewrittenRefusal(res.reason);
+        stopped = stoppedPart(res.rejected);
       } else {
         const out = (res.output ?? {}) as Row;
         left = Array.isArray(out.left_asks) && (out.left_asks as unknown[]).map(str).includes(ask);
       }
     } catch (e) {
       why = refusalWords(e instanceof Error ? e.message : "connection");
+    }
+    if (why && stopped && sent.some((a) => a.part === stopped)) {
+      stopAt(ask, stopped);
+      return { ok: false, taken };
     }
     if (why) {
       // Said on each part, where the ask is answered once it opens.

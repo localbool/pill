@@ -21,6 +21,12 @@ pub enum IdError {
     Ulid(String),
 }
 
+/// Whether `id` is a ULID alone, with no prefix: how a message a thread was
+/// sent is named, where one the hub queued for a reason says it in its id.
+pub fn is_ulid(id: &str) -> bool {
+    Ulid::from_string(id).is_ok()
+}
+
 /// What every prefixed id can do.
 pub trait TypedId: Sized + fmt::Display {
     const PREFIX: &'static str;

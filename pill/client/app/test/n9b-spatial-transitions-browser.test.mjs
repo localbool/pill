@@ -227,18 +227,38 @@ test("deliverables: a card grows into the Side Panel, an attachment grows into t
     await app.until(`!!${CARD}?.querySelector('.dlc-act')`, 30_000);
     await sleep(500);
     await app.run(RECORD);
-    // Every frame for 600ms: each button's height in the file's surface (a scale would shrink them).
-    const frames = app.run(`new Promise((done) => { const out = []; const t0 = performance.now(); const look = () => { const bs = [...document.querySelectorAll('.dlv button')].filter((b) => b.getClientRects().length).slice(0, 12).map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10); if (bs.length) out.push(bs.join(',')); if (performance.now() - t0 < 600) requestAnimationFrame(look); else done(out); }; requestAnimationFrame(look); })`);
+    // Every frame as it grows, slowed so that a busy machine still draws some of them, to the first once it has: each
+    // button's height in the file's surface (a scale would shrink them).
+    await app.run(SLOW(0.1));
+    const frames = app.run(`new Promise((done) => {
+      const out = [], t0 = performance.now();
+      let grew = false;
+      const look = () => {
+        const grows = !!document.querySelector('[data-tx-grow]');
+        const bs = [...document.querySelectorAll('.dlv button')].filter((b) => b.getClientRects().length).slice(0, 12).map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10);
+        grew ||= grows;
+        if (bs.length) out.push({ grows, bs: bs.join(',') });
+        if ((grew && !grows && bs.length) || performance.now() - t0 > 15000) done(out);
+        else requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    })`);
     await app.run(`${CARD}.querySelector('.dlc-act').click()`);
-    const heights = await frames;
+    const drawn = await frames;
+    await app.run(SLOW(1));
     await app.until(`!!document.querySelector('.dlv') && ${CLEAN}.ok`, 5000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     let seen = await app.run(SEEN);
     const grow = seen.anims.find((a) => /inset\(/.test(a.kf));
     assert.ok(grow, `grows from the card: ${J(seen.anims)}`);
     assert.equal(grow.fill, "none");
     assert.doesNotMatch(grow.kf, /scale/);
-    const settled = heights.at(-1);
-    assert.ok(heights.length > 3 && heights.filter((h) => h.split(",").length === settled.split(",").length).every((h) => h === settled), `heights exact at every frame: ${J([...new Set(heights)])}`);
+    // How many were seen is the machine's to say, what each showed is the app's: told apart.
+    const growing = drawn.filter((f) => f.grows).length;
+    assert.ok(growing > 3 && !drawn.at(-1).grows, `seen on its way and once grown: ${growing} frames of ${drawn.length} on its way`);
+    const heights = drawn.map((f) => f.bs);
+    const rest = heights.at(-1);
+    const alike = heights.filter((h) => h.split(",").length === rest.split(",").length);
+    assert.deepEqual([...new Set(alike)], [rest], "heights exact at every frame");
 
     // The Overlay, from an ask's attachment: grows from the link; closed, a silhouette shrinks back and goes.
     const att = uploadKept(app.hub, "Hero.png", "image/png", Buffer.from(PNG, "base64"));
@@ -753,7 +773,7 @@ test("follow-up 2: the Side Panel moved without being resized (the window narrow
     // Back to the Side Panel: a silhouette of Expanded shrinks onto the panel's box.
     await sleep(300);
     await app.run(RECORD);
-    await app.run(`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-back')).click()`);
+    await app.run(`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
     await app.until(`${DLP}?.dataset.mode !== 'expanded' && !!${DLP}.querySelector('.dlv .dlv-expand')`, 10_000);
     await app.until(`${CLEAN}.ok`, 3000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     const back = await app.run(boxOf);
@@ -789,7 +809,7 @@ test("Wave N9e: with view transitions, the Side Panel Expanded in place and back
     await sleep(400);
     // The transition's own moves, seen as they run: the file's box among them.
     await app.run(`(() => { window.__carried = 0; const look = () => { if (document.getAnimations().some((a) => a.effect?.pseudoElement === '::view-transition-group(dlv-file)')) window.__carried++; requestAnimationFrame(look); }; look(); return true; })()`);
-    for (const [button, there] of [[`${DLP}.querySelector('.dlv .dlv-expand')`, `${DLP}?.dataset.mode === 'expanded'`], [`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-back'))`, `${DLP}?.dataset.mode !== 'expanded'`]]) {
+    for (const [button, there] of [[`${DLP}.querySelector('.dlv .dlv-expand')`, `${DLP}?.dataset.mode === 'expanded'`], [`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-bar .u-cr-it[data-parent]>.u-cr-a'))`, `${DLP}?.dataset.mode !== 'expanded'`]]) {
       await app.run(`(window.__carried = 0, true)`);
       await app.run(RECORD);
       await app.run(`${button}.click()`);
@@ -915,7 +935,7 @@ test("follow-up Step 4 (P2-1): file B opened from its card while file A is besid
     // B closed: its silhouette shrinks onto card B (its top and bottom), never card A.
     await app.run(RECORD);
     const from = await app.run(HOST);
-    await app.run(`document.querySelector('.th > .dlp .dlv :is(.dlv-back, [aria-label="Close"])').click()`);
+    await app.run(`document.querySelector('.th > .dlp .dlv :is(.dlv-bar .u-cr-it[data-parent]>.u-cr-a, [aria-label="Close"])').click()`);
     await app.until(`!document.querySelector('.th > .dlp .dlv')`, 10_000);
     await app.until(`${CLEAN}.ok`, 3000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     seen = await app.run(SEEN);
@@ -962,8 +982,8 @@ const FRAMES = (act, ms, rate = 1) => `(async () => {
       rows: seen(col) ? [...col.querySelectorAll('.row')].filter(seen).slice(0, 12).map((e) => Math.round(e.getBoundingClientRect().top)).join() : null,
       dock: [...document.querySelectorAll('.u-dock')].filter(seen).map((e) => Math.round(e.getBoundingClientRect().top)).join(),
       scroll: seen(col) ? Math.round(col.scrollTop) : null,
-      back: seen(app.querySelector(':scope > .sh > .sh-back')),
-      search: [...app.querySelectorAll(':scope > .sh > .tn:not(.sh-back)')].some(seen),
+      back: seen(app.querySelector(':scope > .sh [aria-label^=Back]')),
+      search: [...app.querySelectorAll(':scope > .sh > .tn')].some(seen),
       dim: dim ? Number(getComputedStyle(dim).opacity) : null,
       ghost: !!document.querySelector('.u-tx-ghost'),
       moved: location.hash !== from,
@@ -1244,7 +1264,7 @@ test("phone: under an edge swipe the list and its dock stand where the swipe lan
       rows: [...app.querySelectorAll(':scope > .col .row')].filter(seen).slice(0, 8).map((e) => Math.round(e.getBoundingClientRect().top)),
       head: Math.round(app.querySelector(':scope > .sh').getBoundingClientRect().top),
       foot: Math.round(app.querySelector(':scope > .col').getBoundingClientRect().bottom),
-      icons: [...app.querySelectorAll(':scope > .sh > .tn:not(.sh-back)')].filter(seen).length,
+      icons: [...app.querySelectorAll(':scope > .sh > .tn')].filter(seen).length,
       docks: dock.length, x, top, home: document.querySelector('.u-dock [data-tab=home]')?.getAttribute('aria-current') ?? null,
       z: { dock: z('.u-dock'), pane: z(':scope > [data-swb-pane]'), plate: z(':scope > .u-swb-plate'), scrim: z(':scope > .u-swb-scrim') },
       plate: (() => { const e = app.querySelector(':scope > .u-swb-plate'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.top, r.width, r.height].map(Math.round); })(),
@@ -1430,6 +1450,58 @@ test("phone: under the browser's own Forward the list, a root, shows no Back (Mi
 
 // ------------------------------------------------------------------------------------------------ the dock, and a bare sheet (#58817)
 
+test("phone: Back from an outcome lights the row it was opened from, ranked, later, settled or Other, a task of it open or not (#73527)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp);
+  const must = (name, args) => {
+    const r = cmd(app.hub, name, args);
+    assert.ok(r && r.ok !== false && !r.error, `${name}: ${J(r)}`);
+    return made(r) ?? r.result?.output?.item ?? null;
+  };
+  try {
+    const project = must("project.create", { name: "Lit outcomes" });
+    const [first, ranked, later, settledOne] = ["First", "Ranked", "Later", "Settled"].map((title) => must("outcome.create", { project, title }));
+    must("outcome.park", { outcome: later, wake: Date.now() + 7 * 24 * 3600_000 });
+    must("outcome.close", { outcome: settledOne });
+    const task = must("item.file", { project, outcome: ranked, title: "A task of it", closes_on: { kind: "manual" } });
+    must("item.file", { project, title: "A task in no outcome", closes_on: { kind: "manual" } });
+    assert.ok(first && ranked && later && settledOne && task, J({ first, ranked, later, settledOne, task }));
+    const list = { project, screen: { kind: "none" } };
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await sided(app);
+    const ROW = (id) => `document.querySelector('.app.r27.phn > .col section[aria-label=Outcomes] li[data-row-id=${J(id)}] > .row')`;
+    await app.until(`!!${ROW(ranked)} && !!${ROW(later)} && !!${ROW("other")}`, 15_000);
+    await app.run(`(document.querySelector('.app.r27.phn > .col section[aria-label=Outcomes] .tfl button').click(), true)`);
+    await app.until(`!!${ROW(settledOne)}`, 5000);
+    await settled(app);
+    await sleep(500);
+    await app.run(RECORD);
+    const bg = (id) => `getComputedStyle(${ROW(id)}).backgroundColor`;
+    const LIT = `[...document.querySelectorAll('[data-tx-left]')].map((e) => e.closest('li').dataset.rowId)`;
+    // The tint a finger's press gives a row: the one a Back leaves on it.
+    const rest = await app.run(bg(first));
+    const tint = await app.run(`(() => { const r = ${ROW(first)}; r.dataset.press = ''; const c = getComputedStyle(r).backgroundColor; delete r.dataset.press; return c; })()`);
+    assert.notEqual(tint, rest);
+    for (const [what, id, item] of [["ranked", ranked], ["a task of it open", ranked, task], ["later", later], ["settled", settledOne], ["Other", "other"]]) {
+      const to = { project, screen: { kind: "outcome", id, ...(item ? { item } : {}) } };
+      const was = await app.run(bg(id));
+      await app.run(`(__pill.go(${J(to)}), true)`);
+      await app.until(`document.querySelector('.app.r27.phn:not(.side)')?.dataset.screen === __pillRoute.hashOf(${J(to)}) && ${CLEAN}.ok`, 15_000);
+      await app.run(SLOW(0.05));
+      await app.run(`(__pill.nav.back(), true)`);
+      await app.until(`!!document.querySelector('.u-tx-ghost') && document.querySelector('.app.r27.phn').classList.contains('side')`, 5000);
+      assert.deepEqual([await app.run(LIT), await app.run(bg(id))], [[id], tint], `${what}: its row alone, in a press's own tint`);
+      await app.run(SLOW(1));
+      await settled(app);
+      assert.deepEqual(await app.run(LIT), [], `${what}: put out as the list lands`);
+      await app.until(`${bg(id)} === ${J(was)}`, 2000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The phone's docks as seen now: the pane in front (how far aside, whether it is sliding in), the sheet going, and every
  * dock drawn, the live one (`live`) and any copy on a layer (`copies`), each by how far aside it stands.
@@ -1501,7 +1573,10 @@ test("phone: a dock only the screen in front has rides with it on every frame, p
         await settled(app);
         assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).taps], [[HOME], "auto"], `${what}: home, and in reach`);
         const times = (await app.run(SEEN)).anims.filter((a) => /u-dock|u-tx-plate|\bmain\b/.test(a.on));
-        assert.equal(times.length, 3, J(times));
+        // One each, and the page's twice where its code came in part way: the empty one's that stood in, then its own.
+        const of = (on) => times.filter((a) => on.test(a.on)).length;
+        assert.deepEqual([of(/u-dock/), of(/u-tx-plate/)], [1, 1], J(times));
+        assert.ok(of(/\bmain\b/) === 1 || (of(/\bmain\b/) === 2 && times.some((a) => a.on === "main")), J(times));
         assert.equal(new Set(times.map((a) => `${a.kf} ${a.ms} ${a.fill}`)).size, 1, `${what}: one move, one time: ${J(times)}`);
 
         const back = await app.run(RIDE("__pill.nav.back()"));
@@ -1604,6 +1679,286 @@ test("phone: a dock back late, the keyboard closing as its screen slides in, is 
         }
       }
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone on its side, a 59px cutout at each end: Back takes the dock out on its sheet, clear of both cutouts, by the whole of the window, right to left too (#73527 Review 1 Minor 4, carried in #74556)", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp, { width: 844, height: 390 });
+  try {
+    const project = app.world.projects[0];
+    const thread = { project, screen: { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id } };
+    const wiki = { project, screen: { kind: "wiki", slug: "architecture" } };
+    const at = (to) => app.until(`document.querySelector('.app.r27.phn')?.dataset.screen === __pillRoute.hashOf(${J(to)})`, 15_000);
+    /** The live dock, or the sheet's copy, against the sheet it is on (the window, at rest). */
+    const BOX = (sel) => `(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); const on = document.querySelector('.u-tx-ghost.u-tx-pane')?.getBoundingClientRect().left ?? 0; return { left: r.left - on, right: r.right - on, top: r.top, bottom: r.bottom }; })()`;
+    const same = (a, b, what) => { for (const k of Object.keys(b)) assert.ok(Math.abs(a[k] - b[k]) <= 1, `${what}: ${k}: ${J([a, b])}`); };
+    await app.run(`(['--u-safe-l', '--u-safe-r'].forEach((k) => document.documentElement.style.setProperty(k, '59px')), true)`);
+    for (const dir of ["ltr", "rtl"]) {
+      const way = dir === "rtl" ? -1 : 1;
+      await app.run(`(document.documentElement.dir = ${J(dir)}, __pill.go(${J({ project, screen: { kind: "none" } })}), true)`);
+      await sided(app);
+      await settled(app);
+      await app.run(`(__pill.go(${J(thread)}), true)`);
+      await at(thread);
+      await settled(app);
+      await sleep(300);
+      await app.run(RECORD);
+      await app.run(`(__pill.go(${J(wiki)}), true)`);
+      await at(wiki);
+      await settled(app);
+      await sleep(300);
+      const home = await app.run(BOX(".app.r27.phn > .u-dock"));
+      assert.ok(home.left >= 59 && home.right <= 785, `${dir}: at rest clear of both cutouts: ${J(home)}`);
+
+      await app.run(SLOW(0.4));
+      const back = await app.run(RIDE("__pill.nav.back()"));
+      const going = back.filter((f) => f.sheet !== null);
+      // Past the width between the cutouts (726) too: the sheet leaves by the whole window.
+      assert.ok(going.filter((f) => way * f.sheet > 1 && way * f.sheet < 843).length > 3 && going.some((f) => way * f.sheet > 726), `${dir}: seen part way, and to its end: ${J(back)}`);
+      for (const f of going) {
+        assert.deepEqual([f.live.length, f.copies.length], [0, 1], `${dir}: one dock, the sheet's: ${J(f)}`);
+        assert.ok(Math.abs(f.copies[0] - home.left - f.sheet) <= 1, `${dir}: out on it: ${J(f)}`);
+      }
+      await at(thread);
+      await settled(app);
+      assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).copies], [[], []], `${dir}: none on the thread`);
+
+      // Part way: the copy's own box, on its sheet, is the dock's at rest.
+      await app.run(SLOW(1));
+      await app.run(`(__pill.go(${J(wiki)}), true)`);
+      await at(wiki);
+      await settled(app);
+      await sleep(300);
+      await app.run(SLOW(0.05));
+      await app.run(`(__pill.nav.back(), true)`);
+      await app.until(`(() => { const d = ${DOCKS}; return d.sheet !== null && ${way} * d.sheet > 40; })()`, 8000);
+      same(await app.run(BOX(".u-tx-ghost.u-tx-pane .u-dock")), home, `${dir}: the copy as the dock stood`);
+      await app.run(SLOW(1));
+      await at(thread);
+      await settled(app);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: a screen whose code comes in part way through its slide goes on with its sheet and its dock, on every frame, to its place: never home at once, right to left too (#79661, #79820)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const { bootGraph } = await import("../tools/boot-graph.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const graph = bootGraph(resolve(here, "../dist"));
+    const boot = new Set([...graph.js, ...graph.css].map((f) => f.file.split("/").pop()));
+    // What the first load does not ask for (a screen's code, its styles) waits while `held` is a list: all of it, or the
+    // scripts `only` names.
+    let held = null;
+    let only = null;
+    app.on("Fetch.requestPaused", ({ requestId, request }) => {
+      const file = request.url.split("/").pop();
+      const go = () => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+      if (held && /\.(?:js|css)$/.test(file) && !boot.has(file) && !/^(?:worker|html)-/.test(file) && (!only || only.test(file))) held.push(go);
+      else go();
+    });
+    await app.send("Network.enable");
+    await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/assets/*" }] });
+    const project = app.world.projects[0];
+    const thread = { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id };
+    const outcome = { kind: "outcome", id: rows(app.hub, "outcome").find((o) => o.project === project && !o.parent).id };
+    const wiki = { kind: "wiki", slug: "architecture" };
+    const list = { kind: "none" };
+    /** The pane, whether it is the empty one that stands in, its sheet and its dock, each from where it rests. */
+    const RIDES = `(() => {
+      const app = document.querySelector('.app.r27.phn');
+      const at = (e) => Math.round(e.getBoundingClientRect().left * 10) / 10;
+      const drawn = (e) => e.checkVisibility({ visibilityProperty: true });
+      const panes = [...app.querySelectorAll(':scope > :is(.main, .th)')].filter((e) => e.getClientRects().length);
+      const pane = panes.find(drawn), plate = document.querySelector('.u-tx-plate'), dock = [...app.querySelectorAll(':scope > .u-dock')].find(drawn);
+      return { empty: panes[0] ? !panes[0].childElementCount : null, pane: pane ? at(pane) : null, sheet: plate ? at(plate) : null, dock: dock ? at(dock) - 12 : null };
+    })()`;
+    // From the list, whose dock stands still; from a thread, which has none, the dock rides in. At 400px the code is let
+    // through as soon as the sheet is up: the earliest it can come in here. Whether the slide's clock runs by then is
+    // Chrome's to say: a pane in before it does (`startTime` null) is held to in `n9b-spatial-transitions.test.mjs`.
+    for (const [from, screen, dir, far] of [[list, thread, "ltr", 300], [list, wiki, "ltr", 300], [list, wiki, "rtl", 120], [thread, outcome, "ltr", 400], [thread, outcome, "ltr", 300], [thread, outcome, "ltr", 120], [thread, outcome, "rtl", 300]]) {
+      const rides = from === thread;
+      const what = `${from.kind} to ${screen.kind}, ${dir}, in at ${far}px`;
+      const to = { project, screen };
+      held = [];
+      only = rides ? /^Outcome-[^/]*\.js$/ : null;
+      await app.run(`(window.__old = true, location.hash = __pillRoute.hashOf(${J({ project, screen: from })}), setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+      await app.until(`!window.__old && typeof __pill !== 'undefined' && ${rides ? `!!document.querySelector('.app.r27.phn > .th')?.childElementCount` : `!!document.querySelector('.app.r27.phn.side')`}`, 40_000);
+      await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+      await sleep(500);
+      await app.run(RECORD);
+      await app.run(SLOW(0.25));
+      const riding = app.run(`(async () => {
+        const out = [];
+        __pill.go(${J(to)});
+        for (const t0 = performance.now(); performance.now() - t0 < 20000; ) {
+          await new Promise((done) => requestAnimationFrame(done));
+          out.push(${RIDES});
+          if (out.length > 5 && out.at(-1).sheet === null && !out.at(-1).empty) break;
+        }
+        return out;
+      })()`);
+      // Let through once its sheet is part way.
+      await app.until(`(() => { const p = document.querySelector('.u-tx-plate'); return !!p && Math.abs(p.getBoundingClientRect().left) < ${far}; })()`, 10_000);
+      const waited = held.splice(0);
+      held = null;
+      for (const go of waited) go();
+      const seen = await riding;
+      assert.ok(waited.length > 0, `${what}: its code was held`);
+      const swap = seen.findIndex((f, i) => i > 0 && seen[i - 1].empty && f.empty === false);
+      assert.ok(swap > 0 && seen[swap].sheet !== null && Math.abs(seen[swap].sheet) > 1, `${what}: in part way: ${J({ swap, seen })}`);
+      const after = seen.slice(swap).filter((f) => f.sheet !== null && Math.abs(f.sheet) > 1 && f.pane !== null);
+      assert.ok(after.length > 2, `${what}: and seen on its way after that: ${J(seen.slice(swap))}`);
+      for (const f of seen) {
+        if (f.sheet === null) continue;
+        if (f.pane !== null) assert.ok(Math.abs(f.pane - f.sheet) <= 1.5, `${what}: on its sheet: ${J(f)}`);
+        if (f.dock !== null) assert.ok(Math.abs(f.dock - (rides ? f.sheet : 0)) <= 1.5, `${what}: its dock ${rides ? "too" : "stands still"}: ${J(f)}`);
+      }
+      if (rides) assert.ok(after.some((f) => f.dock !== null), `${what}: the dock seen on its way`);
+      await settled(app);
+      const { sheet: _gone, ...rest } = await app.run(RIDES);
+      assert.deepEqual(rest, { empty: false, pane: 0, dock: screen.kind === "thread" ? null : 0 }, `${what}: home`);
+      await app.until(`__pill?.whole === true`, 60_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: a page of Settings, an area's or a project's, whose code comes in part way through its slide has its name given the keyboard once it is seen (#80428 Minor 1)", { skip, timeout: 360_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { bootGraph } = await import("../tools/boot-graph.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const graph = bootGraph(resolve(here, "../dist"));
+    const boot = new Set([...graph.js, ...graph.css].map((f) => f.file.split("/").pop()));
+    let held = null;
+    app.on("Fetch.requestPaused", ({ requestId, request }) => {
+      const file = request.url.split("/").pop();
+      const go = () => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+      if (held && /\.(?:js|css)$/.test(file) && !boot.has(file) && !/^(?:worker|html)-/.test(file)) held.push(go);
+      else go();
+    });
+    await app.send("Network.enable");
+    await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/assets/*" }] });
+    const list = { project: app.world.projects[0], screen: { kind: "none" } };
+    const area = { what: "an area's page", page: { project: null, screen: { kind: "settings-page", area: "notifications" } }, name: "document.getElementById('us-t')" };
+    const project = { what: "a project's settings", page: { project: null, screen: { kind: "settings-page", area: "projects", path: [app.world.projects[0]] } }, name: "document.querySelector('.app.r27.phn .pjp > .u-bar .u-bar-t')" };
+    for (const [{ what, page, name }, far] of [area, project].flatMap((p) => [300, 120].map((far) => [p, far]))) {
+      const said = `${what}, in at ${far}px`;
+      held = [];
+      await app.run(`(window.__old = true, location.hash = __pillRoute.hashOf(${J(list)}), setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+      await app.until(`!window.__old && typeof __pill !== 'undefined' && !!document.querySelector('.app.r27.phn.side')`, 40_000);
+      await sleep(500);
+      await app.run(RECORD);
+      await app.run(SLOW(0.25));
+      // Each frame: whether the page's name is there, whether its pane waits unseen, and what has the keyboard.
+      await app.run(`(() => {
+        const out = (window.__names = []);
+        const look = () => { out.push({ name: !!${name}, wait: !!document.querySelector('.app.r27.phn > [data-tx-in=wait]'), on: document.activeElement === ${name} ? 'its name' : document.activeElement?.id || document.activeElement?.tagName }); if (out.length < 2000) requestAnimationFrame(look); };
+        requestAnimationFrame(look);
+        __pill.go(${J(page)});
+        return true;
+      })()`);
+      await app.until(`(() => { const p = document.querySelector('.u-tx-plate'); return !!p && Math.abs(p.getBoundingClientRect().left) < ${far}; })()`, 10_000);
+      const waited = held.splice(0);
+      held = null;
+      for (const go of waited) go();
+      assert.ok(waited.length > 0, `${said}: its code was held`);
+      await app.until(`!!${name}`, 15_000);
+      await app.run(SLOW(1));
+      await settled(app);
+      await app.until(`document.activeElement === ${name}`, 3000).catch(() => {});
+      const seen = await app.run(`window.__names`);
+      const drawn = seen.filter((f) => f.name);
+      assert.ok(drawn.some((f) => f.wait), `${said}: drawn unseen at first, on its way in: ${J(drawn.slice(0, 5))}`);
+      assert.ok(drawn.filter((f) => f.wait).every((f) => f.on === "BODY"), `${said}: nothing can have the keyboard then`);
+      assert.equal(await app.run(`document.activeElement === ${name}`), true, `${said}: its name has it, not ${await app.run(`document.activeElement?.id || document.activeElement?.tagName`)}: ${J(drawn.slice(0, 5))}`);
+      await app.until(`__pill?.whole === true`, 60_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("desktop: a project's settings the browser's Back draws under an open Search leaves Search the keyboard, and has its name given it once Search closes, however late; opened from the project's own menu, its name has it; a control pressed on it, closing the sidebar's Health over it, keeps it (#81543 Minor 1)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const key = async (k, code, keyCode, more = {}) => {
+    await app.send("Input.dispatchKeyEvent", { type: more.text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: keyCode, ...more });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: keyCode });
+  };
+  try {
+    const id = app.world.projects[0];
+    const list = { project: id, screen: { kind: "none" } };
+    const page = { project: null, screen: { kind: "settings-page", area: "projects", path: [id] } };
+    const NAME = `document.querySelector('.app.r27 .pjp .u-bar-t')`;
+    const FIELD = `document.querySelector('.srw .pcm input')`;
+    const ON = `(document.activeElement === ${NAME} ? 'its name' : document.activeElement === ${FIELD} ? 'Search' : document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName)`;
+    const MENU = `document.querySelector('.col .pj button.ib[aria-label$=" menu"]')`;
+    await app.until(`typeof __pill !== 'undefined' && __pill.whole === true`, 60_000);
+    await app.run(`(__pill.go(${J(page)}), true)`);
+    await app.until(`!!${NAME}`, 15_000);
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 15_000);
+    await sleep(400);
+    await key("k", "KeyK", 75, { modifiers: 2 });
+    await app.until(`document.activeElement === ${FIELD}`, 10_000);
+    // Every element given the keyboard from here on: one taken from Search and given straight back is seen too.
+    await app.run(`(window.__took = [], document.addEventListener('focusin', (e) => window.__took.push(e.target === ${NAME} ? 'its name' : e.target === ${FIELD} ? 'Search' : e.target.id || e.target.className || e.target.tagName), true), true)`);
+    // The browser's own Back (a mouse's side button): the page is drawn under Search, which stays open.
+    await app.run(`(history.back(), true)`);
+    await app.until(`!!${NAME}`, 15_000);
+    // Left open for longer than the name is asked for on a page with nothing over it (1.5s): it is waited for all the same (#82859 Minor 1).
+    await sleep(2000);
+    assert.deepEqual([await app.run(ON), await app.run(`window.__took`)], ["Search", []], "Search keeps the keyboard as the page is drawn under it");
+    await key("Escape", "Escape", 27);
+    await app.until(`document.activeElement === ${NAME}`, 3000).catch(() => {});
+    assert.equal(await app.run(ON), "its name", `Search closed: its name has it: ${J(await app.run(`window.__took`))}`);
+
+    // From the project's own menu, which gives the keyboard back to its button as it closes.
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 10_000);
+    await sleep(400);
+    await app.run(`(${MENU}.focus(), true)`);
+    await key("Enter", "Enter", 13, { text: "\r" });
+    const ROW = `[...document.querySelectorAll('[data-slot=menu-content][data-open] .mi')].find((e) => /settings/i.test(e.textContent))`;
+    await app.until(`!!${ROW}`, 5000);
+    await app.run(`(${ROW}.click(), true)`);
+    await app.until(`!!${NAME}`, 10_000);
+    await app.until(`document.activeElement === ${NAME}`, 3000).catch(() => {});
+    await sleep(500);
+    assert.equal(await app.run(ON), "its name", "opened from its menu: its name has it, and keeps it");
+
+    // Drawn under the sidebar's Health, which a press on the page closes: what was pressed keeps the keyboard (#82859 Minor 2).
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 10_000);
+    await sleep(400);
+    const HEALTH = `document.querySelector('.hp[data-open]')`;
+    const SWITCH = `[...document.querySelectorAll('.app.r27 .pjp [role=switch]')].find((e) => !e.disabled && e.getClientRects().length)`;
+    const mouse = async (el) => {
+      const [x, y] = await app.run(`(() => { const e = ${el}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+      for (const [type, buttons] of [["mouseMoved", 0], ["mousePressed", 1], ["mouseReleased", 0]]) await app.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+    };
+    await mouse(`document.querySelector('.sft .hm')`);
+    await app.until(`!!${HEALTH}`, 5000);
+    await app.run(`(history.back(), true)`);
+    await app.until(`!!${NAME} && !!${SWITCH}`, 15_000);
+    await sleep(400);
+    assert.equal(await app.run(`!!${HEALTH}`), true, "Health is still open over the page");
+    await mouse(SWITCH);
+    await app.until(`!${HEALTH}`, 5000);
+    await sleep(700);
+    assert.equal(await app.run(`document.activeElement === ${SWITCH} ? 'the switch' : ${ON}`), "the switch", "pressed on the page: it keeps the keyboard");
   } finally {
     await app.close();
   }

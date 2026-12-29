@@ -56,8 +56,13 @@ pub const SIDEBAR_PAGE_SLOT_MOST: usize = 32;
 /// The longest stock template id or contract name, in characters.
 pub const SIDEBAR_PAGE_TEMPLATE_ID_MOST: usize = 96;
 /// The kit (`pill-kit.css`, `pill.charts`, `window.pill`) pages are built
-/// against.
-pub const SIDEBAR_PAGE_KIT_VERSION: u32 = 2;
+/// against, at its newest. What a page is stamped with is the kit it needs
+/// ([`SidebarPageUpsert::kit`]), never this by itself: an app one release
+/// behind opens every page that needs no newer kit than its own.
+pub const SIDEBAR_PAGE_KIT_VERSION: u32 = 3;
+/// The kit of a page that uses nothing newer, and of one whose kit nobody
+/// worked out.
+pub const SIDEBAR_PAGE_KIT_LEAST: u32 = 2;
 /// The most actions one page declares.
 pub const SIDEBAR_PAGE_ACTIONS_MOST: usize = 16;
 /// The most one action's script holds, in bytes.
@@ -95,7 +100,8 @@ pub const SIDEBAR_PAGE_REFRESHING_MOST: u64 = SIDEBAR_PAGE_TIMEOUT_MOST as u64 +
 pub const SIDEBAR_PAGE_CLOSURE_VERSION: u32 = 1;
 /// Environment names an action is never given beyond a routine's
 /// ([`crate::ROUTINE_ENV_DENIED`]): what changes where `uv` fetches from or
-/// installs to.
+/// installs to. Upper case, as they are compared: in any case, since Windows
+/// reads `uv_index_url` as `UV_INDEX_URL`.
 pub const SIDEBAR_PAGE_ENV_DENIED_PREFIXES: &[&str] = &["UV_", "PIP_"];
 /// The longest key of a page's store, in characters.
 pub const SIDEBAR_PAGE_KEY_MOST: usize = 128;
@@ -200,6 +206,66 @@ pub const SIDEBAR_PAGE_ICONS: &[&str] = &[
     "book-open",
     "shield",
     "message",
+];
+
+/// The icons `<pill-icon>` draws inside a page beside [`SIDEBAR_PAGE_ICONS`]
+/// (kit 3): signs, states and actions. None is a page's own icon or its
+/// badge's: a chevron is no page's identity, so the two lists stay apart.
+pub const SIDEBAR_PAGE_KIT_ICONS: &[&str] = &[
+    "git-merge",
+    "git-pr-draft",
+    "git-pr-closed",
+    "git-branch",
+    "git-commit",
+    "git-fork",
+    "diff",
+    "check",
+    "check-circle",
+    "alert-circle",
+    "alert-triangle",
+    "minus-circle",
+    "info",
+    "loader",
+    "skip",
+    "pause",
+    "stop",
+    "x",
+    "plus",
+    "minus",
+    "more",
+    "chevron-down",
+    "chevron-up",
+    "chevron-right",
+    "chevron-left",
+    "arrow-up",
+    "arrow-down",
+    "arrow-right",
+    "external-link",
+    "expand",
+    "collapse",
+    "refresh",
+    "filter",
+    "edit",
+    "copy",
+    "link",
+    "pin",
+    "trash",
+    "download",
+    "upload",
+    "send",
+    "reply",
+    "play",
+    "eye",
+    "lock",
+    "star",
+    "user",
+    "agent",
+    "bell",
+    "bolt",
+    "flag",
+    "code",
+    "server",
+    "box",
 ];
 
 /// The icon a page wears when it names none.
@@ -473,6 +539,9 @@ pub struct SidebarPageVersion {
     /// A stock View's state at this version; none for a custom View's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_state: Option<SidebarPageOriginState>,
+    /// The kit its bundle needs; none on a version from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit_version: Option<u32>,
 }
 
 /// A page: its manifest. Its bundle and datasets are the hub's, by hash.
@@ -523,6 +592,8 @@ pub struct SidebarPage {
     /// before pins reads a row only with it there.
     #[serde(default)]
     pub bundle_sha256: String,
+    /// The kit the live version needs: an app with an older one says so
+    /// rather than draw it broken.
     #[serde(default)]
     pub kit_version: u32,
     /// The live version's actions.
@@ -572,6 +643,14 @@ impl SidebarPage {
     /// store, datasets or versions of its own.
     pub fn is_pin(&self) -> bool {
         self.is_deliverable() || self.is_wiki_doc()
+    }
+
+    /// What it is called: its title, else (a row kept with none) its slug.
+    pub fn shown_title(&self) -> &str {
+        match self.title.trim() {
+            "" => &self.slug,
+            title => title,
+        }
     }
 
     /// Where it sits, as a column: its project's id, or `home`.
@@ -927,6 +1006,11 @@ pub struct SidebarPageUpsert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub expected_version: Option<u32>,
+    /// The kit its bundle needs, as the hub read it: the hub's alone to
+    /// fill, refused from anyone else. Never offered to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub kit: Option<u32>,
 }
 
 /// `sidebar_page.update_meta`: a page renamed, given another icon, layout
@@ -1757,10 +1841,17 @@ pub fn sidebar_page_actions(actions: &[SidebarPageAction]) -> Result<Vec<Sidebar
     Ok(kept)
 }
 
+/// Whether `name` is one of `uv`'s or pip's own
+/// ([`SIDEBAR_PAGE_ENV_DENIED_PREFIXES`]), whatever its case.
+fn moves_uv_or_pip(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+}
+
 /// An action's environment, checked: its plain values' and its secrets'
 /// names held as a routine's script's are (never `PATH`, `HOME`, a loader's
 /// or an interpreter's own, nor `PILL_`), nor `uv`'s or pip's; each name
-/// once across both; at most [`SIDEBAR_PAGE_SECRET_REFS_MOST`] secrets,
+/// once across both, whatever its case; at most [`SIDEBAR_PAGE_SECRET_REFS_MOST`] secrets,
 /// each `name`, `hub:name` or `node:name`; no value holding a NUL.
 pub fn sidebar_page_action_env(action: &SidebarPageAction) -> Result<(), String> {
     let keys: Vec<String> = action.env.keys().chain(action.secret_refs.keys()).chain(action.auth_refs.keys()).cloned().collect();
@@ -1778,18 +1869,18 @@ pub fn sidebar_page_action_env(action: &SidebarPageAction) -> Result<(), String>
                 return Err(format!("`{env}` is too long for a sign-in's name: its `{}` would pass {} characters", &derived[env.len()..], crate::ROUTINE_ENV_KEY_MAX));
             }
             crate::validate_env_keys(std::slice::from_ref(&derived)).map_err(|why| format!("the sign-in `{env}` would set `{derived}`: {why}"))?;
-            if SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| derived.starts_with(prefix)) {
+            if moves_uv_or_pip(&derived) {
                 return Err(format!("the sign-in `{env}` would set `{derived}`, which changes where `uv` or pip fetch from: name another"));
             }
-            if keys.contains(&derived) {
+            if keys.iter().any(|key| key.eq_ignore_ascii_case(&derived)) {
                 return Err(format!("`{derived}` is the name the sign-in `{env}` is given its other parts under: name another"));
             }
-            if action.auth_refs.keys().any(|other| other != env && page_auth_derived_env(other).contains(&derived)) {
+            if action.auth_refs.keys().any(|other| other != env && page_auth_derived_env(other).iter().any(|name| name.eq_ignore_ascii_case(&derived))) {
                 return Err(format!("`{derived}` would be named twice by two sign-ins"));
             }
         }
     }
-    if let Some(key) = keys.iter().find(|key| SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| key.starts_with(prefix))) {
+    if let Some(key) = keys.iter().find(|key| moves_uv_or_pip(key)) {
         return Err(format!("`{key}` changes where `uv` or pip fetch from: an action is never given it"));
     }
     if action.env.values().any(|value| value.contains('\0') || value.len() > crate::ROUTINE_ARG_MAX) {
@@ -2827,7 +2918,7 @@ mod tests {
     fn an_actions_environment_secrets_timeout_and_schedule_are_checked() {
         let action = py_action();
         assert!(sidebar_page_actions(std::slice::from_ref(&action)).is_ok());
-        for key in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PILL_PAGE", "UV_INDEX_URL", "PIP_INDEX_URL", "BASH_ENV", "1BAD", "A-B"] {
+        for key in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PILL_PAGE", "UV_INDEX_URL", "uv_index_url", "Uv_Index_Url", "PIP_INDEX_URL", "pip_index_url", "Pip_Index_Url", "PSModulePath", "BASH_ENV", "1BAD", "A-B"] {
             let env = SidebarPageAction { env: [(key.to_owned(), "x".to_owned())].into(), ..action.clone() };
             assert!(sidebar_page_actions(&[env]).is_err(), "env {key}");
             let secret = SidebarPageAction { secret_refs: [(key.to_owned(), "github".to_owned())].into(), env: BTreeMap::new(), ..action.clone() };
@@ -2836,6 +2927,12 @@ mod tests {
         // A name given both plainly and as a secret is named twice.
         let twice = SidebarPageAction { env: [("GITHUB_TOKEN".to_owned(), "x".to_owned())].into(), ..action.clone() };
         assert!(sidebar_page_actions(&[twice]).unwrap_err().contains("twice"));
+        // In another case too: Windows reads both as one.
+        let cased = SidebarPageAction { env: [("github_token".to_owned(), "x".to_owned())].into(), ..action.clone() };
+        assert!(sidebar_page_actions(&[cased]).unwrap_err().contains("twice"));
+        // One that only starts like `uv`'s or pip's.
+        let fine = SidebarPageAction { env: [("uvicorn_port".to_owned(), "1".to_owned()), ("PIPELINE".to_owned(), "x".to_owned())].into(), ..action.clone() };
+        assert!(sidebar_page_actions(&[fine]).is_ok());
         assert!(sidebar_page_actions(&[SidebarPageAction { env: [("A".to_owned(), "a\0b".to_owned())].into(), ..action.clone() }]).is_err());
         for bad in ["", "bad/name", " lead", "node:", "hub:"] {
             let refs = SidebarPageAction { secret_refs: [("TOKEN".to_owned(), bad.to_owned())].into(), ..action.clone() };
@@ -3217,12 +3314,15 @@ mod tests {
         for taken in ["GH_TOKEN_TYPE", "GH_REFRESH_TOKEN", "GH_EXPIRES_AT", "GH_COOKIE_JAR", "GH_HEADERS_FILE", "GH_WRITEBACK_FILE"] {
             let clash = SidebarPageAction { env: [(taken.to_owned(), "x".to_owned())].into(), ..signed(&[("GH", "github")]) };
             assert!(sidebar_page_actions(&[clash]).unwrap_err().contains(taken), "{taken}");
+            // In any case, as Windows reads them.
+            let cased = SidebarPageAction { env: [(taken.to_ascii_lowercase(), "x".to_owned())].into(), ..signed(&[("GH", "github")]) };
+            assert!(sidebar_page_actions(&[cased]).unwrap_err().contains(taken), "{taken} in lower case");
         }
         assert!(sidebar_page_actions(&[signed(&[("GH", "github"), ("GH_COOKIE_JAR", "other")])]).is_err());
         let long = "A".repeat(120);
         assert!(sidebar_page_actions(&[signed(&[(long.as_str(), "github")])]).unwrap_err().contains("too long"));
         // A name whose other parts land in a reserved or denied namespace.
-        for reserved in ["PILL", "LD", "DYLD", "UV", "PIP"] {
+        for reserved in ["PILL", "LD", "DYLD", "UV", "PIP", "uv", "Pip"] {
             let why = sidebar_page_actions(&[signed(&[(reserved, "github")])]).unwrap_err();
             assert!(why.contains(&format!("`{reserved}_")), "{reserved}: {why}");
         }
@@ -3459,9 +3559,12 @@ mod stock_lineage_tests {
             assert!(text.get(absent).is_none(), "{absent}: {text}");
         }
         assert!(text["versions"][0].get("origin_state").is_none() && text["versions"][0].get("contracts").is_none(), "{text}");
+        // Nor a version's kit: the page keeps its own, the version none.
+        assert_eq!((page.kit_version, page.versions[0].kit_version), (1, None));
+        assert!(text["versions"][0].get("kit_version").is_none(), "{text}");
         // A publish from before says nothing of either.
         let up: SidebarPageUpsert = serde_json::from_value(json!({ "slug": "board", "bundle_sha256": format!("sha256:{}", "a".repeat(64)) })).unwrap();
-        assert_eq!((up.contracts, up.origin), (None, None));
+        assert_eq!((up.contracts, up.origin, up.kit), (None, None, None));
         assert!(serde_json::to_value(SidebarPageUpsert::default()).unwrap().as_object().unwrap().is_empty());
     }
 
@@ -3562,6 +3665,7 @@ mod stock_lineage_tests {
             reverted_from: None,
             contracts,
             origin_state: state,
+            kit_version: None,
         };
         let (c1, c2) = (vec![slot("ledger", "finance.transactions@1")], vec![slot("ledger", "finance.transactions@2")]);
         let built_in = Some(SidebarPageOriginState::BuiltIn);
@@ -3599,5 +3703,38 @@ mod stock_lineage_tests {
         // Yet one sent is read, for the record to refuse.
         let up: SidebarPageUpsert = serde_json::from_value(json!({ "origin": origin() })).unwrap();
         assert_eq!(up.origin, Some(origin()));
+    }
+
+    /// The kit a publish needs is the hub's to say: no schema offers it, one
+    /// sent is read (for the hub to refuse), and a version writes it only
+    /// where it was kept.
+    #[test]
+    fn a_publishs_kit_is_never_offered_and_a_version_keeps_its_own() {
+        let schema = serde_json::to_value(schemars::schema_for!(SidebarPageUpsert)).unwrap();
+        assert!(schema["properties"].get("kit").is_none(), "the hub's alone: {schema}");
+        let up: SidebarPageUpsert = serde_json::from_value(json!({ "kit": 3 })).unwrap();
+        assert_eq!(up.kit, Some(3));
+        let version: SidebarPageVersion = serde_json::from_value(json!({ "version": 1, "bundle_sha256": "", "at": 1, "kit_version": 3 })).unwrap();
+        assert_eq!(version.kit_version, Some(3));
+        assert_eq!(serde_json::to_value(&version).unwrap()["kit_version"], 3);
+        assert_eq!((SIDEBAR_PAGE_KIT_LEAST, SIDEBAR_PAGE_KIT_VERSION), (2, 3));
+        // Told again, it is the same publish whatever kit the hub read then.
+        let publish = |kit| crate::Command::SidebarPageUpsert(SidebarPageUpsert { slug: Some("board".into()), kit, ..Default::default() });
+        assert_eq!(*publish(Some(3)).as_sent(), publish(None));
+        assert!(matches!(publish(None).as_sent(), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// The icons inside a page are a list of their own: none of the 54 is a
+    /// page's icon or a badge's, and the 27 stay as they were.
+    #[test]
+    fn the_kits_icons_are_no_pages_icon() {
+        assert_eq!((SIDEBAR_PAGE_ICONS.len(), SIDEBAR_PAGE_KIT_ICONS.len()), (27, 54));
+        let all: std::collections::HashSet<&str> = SIDEBAR_PAGE_ICONS.iter().chain(SIDEBAR_PAGE_KIT_ICONS).copied().collect();
+        assert_eq!(all.len(), 81, "each name once, over both");
+        for icon in SIDEBAR_PAGE_KIT_ICONS {
+            assert!(sidebar_page_icon(icon).is_err(), "{icon} is no page's icon");
+            let badge = SidebarPageBadge { icon: Some((*icon).to_owned()), ..Default::default() };
+            assert!(sidebar_page_badge(&badge).is_err(), "{icon} is no badge's icon");
+        }
     }
 }

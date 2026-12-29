@@ -14,6 +14,8 @@
 //!   Homebrew's OpenSSH on macOS).
 //! - [`trust`]: what a verifier remembers, and the check every install and
 //!   update runs before it executes a byte.
+//! - [`slsa`]: where a `stable` release was built: its SLSA provenance, a
+//!   Sigstore bundle ([`sigstore`]) checked with no network and no `gh`.
 //! - [`whats_new`]: the channel's What's New feed (`changelog/<channel>.json`),
 //!   checked for plain words and rendered into a manifest's notes.
 //! - [`github_notes`]: a GitHub Release's body, a Download & Install block
@@ -29,6 +31,8 @@ pub mod keygen;
 pub mod keys;
 pub mod manifest;
 pub mod root;
+pub mod sigstore;
+pub mod slsa;
 pub mod sshsig;
 pub mod trust;
 pub mod version;
@@ -40,7 +44,7 @@ pub use root::{Root, RootKey, ROOT_NAMESPACE};
 pub use trust::{verify_bytes, verify_file, Check, TrustState};
 pub use version::Version;
 pub use webauthn::{WebAuthnKey, WebAuthnSig};
-pub use whats_new::{WhatsNewFeed, WhatsNewItem, WhatsNewRelease, WhatsNewSection, WHATS_NEW_NAMESPACE, WHATS_NEW_SCHEMA};
+pub use whats_new::{check_feed_size, WhatsNewFeed, WhatsNewItem, WhatsNewRelease, WhatsNewSection, WHATS_NEW_MOST, WHATS_NEW_NAMESPACE, WHATS_NEW_SCHEMA, WHATS_NEW_WARN};
 
 /// The armored signatures in a `.sig` file, of either kind, each exactly as
 /// its bytes are there, its last line's ending with it: a WebAuthn signature
@@ -93,6 +97,12 @@ pub enum Error {
     HashMismatch { name: String, got: String, want: String },
     #[error("{name}: {got} bytes, the manifest says {want}")]
     SizeMismatch { name: String, got: u64, want: u64 },
+    /// The release's provenance could not be had.
+    #[error("{name}: nothing says where it was built: {why}")]
+    NoProvenance { name: String, why: String },
+    /// It was had, and does not say what it must.
+    #[error("{name}: its provenance does not verify: {why}")]
+    BadProvenance { name: String, why: String },
     #[error("{0}")]
     Io(String),
 }
@@ -113,6 +123,8 @@ impl Error {
             Error::NeedsNewerRoot { .. } => "needs_newer_root",
             Error::HashMismatch { .. } => "hash_mismatch",
             Error::SizeMismatch { .. } => "size_mismatch",
+            Error::NoProvenance { .. } => "no_provenance",
+            Error::BadProvenance { .. } => "bad_provenance",
             Error::Io(_) => "io",
         }
     }

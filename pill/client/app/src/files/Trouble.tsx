@@ -22,6 +22,8 @@ import { Ic } from "../ui";
 import { MidPath } from "./MidPath";
 import { driveSays } from "./explorer";
 import type { Trouble, Volume } from "./explorer";
+import "../i18n/catalogs/en/filesScreen";
+import { t as tr } from "../i18n/t";
 
 /** A drive as the shared permission row draws it: its id, its name, the words `placeSays` gives, its mount path. */
 export function driveItem(v: Volume, machine: Machine, onCheck?: () => unknown, busy = false): PermissionItem {
@@ -62,17 +64,17 @@ export function TroubleBlock(props: { trouble: Trouble; path?: string; phone?: b
         </p>
         <Show when={props.path}>{(p) => <MidPath path={p()} class="fx-block-p" />}</Show>
         <Show when={t().steps.length > 0}>
-          <Fold summary="How to allow it" open>
+          <Fold summary={tr("filesScreen.place.howToAllowIt")} open>
             <ol class="fx-steps">
               <For each={t().steps}>{(s) => <li>{s}</li>}</For>
             </ol>
           </Fold>
         </Show>
         <div class="fx-block-a">
-          <Show when={props.onCheck}>{(check) => <PressPill label="Check again" busy="Checking" onPress={() => check()()} />}</Show>
+          <Show when={props.onCheck}>{(check) => <PressPill label={tr("filesScreen.goTo.checkAgain")} busy={tr("filesScreen.goTo.checking")} onPress={() => check()()} />}</Show>
           <Show when={showLocations()}>
             <Btn kind={props.onCheck ? "quiet" : ""} onClick={() => props.onLocations?.()}>
-              Locations
+              {tr("filesScreen.locations")}
             </Btn>
           </Show>
         </div>

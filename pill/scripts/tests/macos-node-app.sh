@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests of PillNode.app, offline: pill/scripts/make-macos-node-app.sh lays it
 # out as the Slice 1 path contract says (Contents/MacOS/pill-node,
-# Contents/Helpers/{cua-driver,cua-cursor-theme}, Contents/Resources/ with Cua
+# Contents/Helpers/cua-driver, Contents/Resources/ with Cua
 # Driver's licence and notices, the node's helpers beside it) with its
 # Info.plist (dev.pill.node, "Pill Node", LSUIElement, Apple Events'
 # purpose); check-macos-app.sh passes it and fails each thing out of place;
@@ -22,6 +22,7 @@ pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-node-app-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
+unset PILL_I18N_CHINESE # the release's own: Pill.app's stand-in here is in English alone
 failed=0 passed=0
 ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
@@ -58,7 +59,6 @@ program "$bin/pill-vm-darwin"
 program "$bin/pill-vm-krun"
 program "$bin/pill-vm-net"
 program "$bin/cua/cua-driver"
-program "$bin/cua/cua-cursor-theme"
 program "$bin/lib/libkrun.1.dylib"
 printf 'licences of pill-vm-net' >"$bin/LICENSES-pill-vm-net.txt"
 printf 'Apache License' >"$bin/lib/LICENSE-libkrun"
@@ -69,13 +69,11 @@ printf 'x' >"$bin/pill-hub"
 exits "made" 0 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/out-dir" --version 0.1.1-redpill.3
 app="$tmp/out-dir/PillNode.app"
 c="$app/Contents"
-for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme; do
+for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net Helpers/cua-driver; do
   [ -f "$c/$f" ] && [ -x "$c/$f" ] && ok "  ... $f, executable" || bad "  ... no executable $f"
 done
 [ -f "$c/Frameworks/libkrun.1.dylib" ] && ok "  ... libkrun in Frameworks, as Pill.app has it" || bad "  ... no Frameworks/libkrun.1.dylib"
-for f in cua-driver cua-cursor-theme; do
-  [ ! -e "$c/MacOS/$f" ] && ok "  ... no $f in MacOS" || bad "  ... $f in MacOS"
-done
+[ ! -e "$c/MacOS/cua-driver" ] && ok "  ... no cua-driver in MacOS" || bad "  ... cua-driver in MacOS"
 [ ! -e "$c/MacOS/pill-hub" ] && ok "  ... only the node's own programs (no hub)" || bad "  ... pill-hub in the node's app"
 for f in LICENSES-pill-vm-net.txt LICENSE-libkrun NOTICE-libkrun; do
   [ -s "$c/Resources/$f" ] && ok "  ... $f in Resources" || bad "  ... no $f in Resources"
@@ -120,10 +118,10 @@ for f in "$tmp/out-dir"/.PillNode*; do [ -e "$f" ] && left="$f"; done
 exits "no version" 2 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/x"
 exits "not a version" 2 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/x" --version banana
 exits "a version that would break the plist" 2 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/x" --version '0.1.1</string>'
-rm "$bin/cua/cua-cursor-theme"
-exits "no cua-cursor-theme" 1 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/x" --version 0.1.1
-has "  ... says why" "$tmp/err" "has no cua/cua-cursor-theme"
-program "$bin/cua/cua-cursor-theme"
+rm "$bin/cua/cua-driver"
+exits "no cua-driver" 1 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/x" --version 0.1.1
+has "  ... says why" "$tmp/err" "has no cua/cua-driver"
+program "$bin/cua/cua-driver"
 [ ! -e "$tmp/x/PillNode.app" ] && ok "  ... and makes nothing" || bad "  ... made an app anyway"
 
 # ------------------------------------------------- check-macos-app's eye
@@ -171,6 +169,7 @@ exits "check: an Info.plist with CRLF line ends passes" 0 bash "$here/check-maco
 # A node runs in Pill.app too: the same twelve purposes, by its own Info.plist.
 pillapp="$tmp/pill/Pill.app"
 mkdir -p "$tmp/pill"; cp -R "$app" "$pillapp"
+rm -r "$pillapp/Contents/Resources/en.lproj" # PillNode.app's own
 cp "$pill/desktop/Info.plist" "$pillapp/Contents/Info.plist"
 exits "check: Pill.app passes with its own Info.plist" 0 bash "$here/check-macos-app.sh" "$pillapp"
 for key in $purposes; do
@@ -270,7 +269,7 @@ if [ "$mac" = 1 ] && command -v cc >/dev/null 2>&1 && command -v plutil >/dev/nu
   cp /usr/bin/true "$dh/.pill/bin/pill-shim"
   # Pill's own helpers, as a build leaves them beside the artifact.
   for f in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do cp /usr/bin/true "$tmp/$f"; done
-  cp /usr/bin/true "$tmp/cua/cua-driver"; cp /usr/bin/true "$tmp/cua/cua-cursor-theme"
+  cp /usr/bin/true "$tmp/cua/cua-driver"
   cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -418,7 +417,7 @@ if "$gtar" --version 2>/dev/null | grep -q 'GNU tar'; then
   mode_of() { # <path in the app>: its mode string in the tarball
     awk -v p="pill-v0.1.1-redpill.36-macos-aarch64/PillNode.app/Contents/$1" '$NF == p { print $1 }' "$tmp/pkg-list"
   }
-  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
+  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Frameworks/libkrun.1.dylib; do
     m="$(mode_of "$f")"
     [ "$m" = -rwxr-xr-x ] && ok "  ... $f packed 0755" || bad "  ... $f packed ${m:-not at all}, not -rwxr-xr-x"
   done

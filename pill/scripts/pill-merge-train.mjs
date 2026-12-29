@@ -1343,6 +1343,16 @@ function rosterGuardMain(opts, repo) {
 
 /** The mobile shell's package: its static checks run on any change under it (planVerification). */
 export const MOBILE_PKG = "pill/mobile";
+/** What holds the web app to the native bridge of the oldest mobile app it is offered to (planVerification). */
+export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
+
+/** The same web app run in an app older than it, over the bridge's registries. In src/, where no other step looks (planVerification). */
+export const MOBILE_OLD_APP = Object.freeze({
+  pkg: "pill/client/app",
+  test: "src/platform/otaCompat.test.mjs",
+  // The bridge, what the test loads with it (client/sync's too), the registries, and the guard with all it reads them by.
+  by: /^pill\/(?:client\/sync\/src\/(?:plainWay|tailnet|pill_link\/curve25519)\.ts$|client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|shell\/(?:mobileOta|workspace\.ts$))|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
+});
 
 /** The external agents' skill: its one built file is committed, so what it is built from plans its check (touchesAgentSkill). */
 export const AGENT_SKILL_PKG = "pill/agent-skill";
@@ -1360,7 +1370,7 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  *   exists(path), readJson(path), listDir(path), readText(path)
  * Returns [{ name, cwd, cmd, keys, pkg?, forceCi? }] (cwd repository-relative).
  * `keys` name what a step covers, to tell whether two changes need the same
- * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `brand-icons`, `integrations`, `scripts:*`,
+ * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `mobile-ota-compat`, `brand-icons`, `integrations`, `scripts:*`,
  * `e2e:pill-deploy`, `rust:<workspace>` (a whole workspace, since a crate is
  * checked against its dependencies). A JS step's install is the verifier's (prepareNodeModules);
  * `forceCi` asks for a fresh one. A crate is touched by any file inside it
@@ -1463,6 +1473,18 @@ export function planVerification(files, fs, plan = {}) {
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
     const forceCi = files.includes(`${MOBILE_PKG}/package.json`) || files.includes(`${MOBILE_PKG}/package-lock.json`);
     if (cmd) add({ name: `${MOBILE_PKG}: static checks`, cwd: MOBILE_PKG, cmd, pkg: MOBILE_PKG, forceCi, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
+  }
+
+  // The native bridge as both apps and the web app have it, and the web app in an app older than it: a change to the web
+  // app's side alone, or to what reads it, breaks them too, and plans no static check of pill/mobile's.
+  const oldApp = fs.exists(`${MOBILE_OLD_APP.pkg}/${MOBILE_OLD_APP.test}`) && files.some((f) => MOBILE_OLD_APP.by.test(f));
+  if (oldApp) {
+    const { pkg, test } = MOBILE_OLD_APP;
+    const forceCi = files.includes(`${pkg}/package.json`) || files.includes(`${pkg}/package-lock.json`);
+    add({ name: "mobile web UI: in an app older than it", cwd: pkg, cmd: `node --test ${sh(test)}`, pkg, forceCi, prepPkgs: [...siblingPackages(pkg, fs), pkg], keys: [`js:${pkg}`] });
+  }
+  if (fs.exists(MOBILE_OTA_COMPAT) && files.some((f) => MOBILE_OLD_APP.by.test(f) || /^pill\/client\/(?:app|sync)\/src\/.+(?<!\.test)\.[cm]?[jt]sx?$/.test(f))) {
+    add({ name: "mobile web UI: the bridge of the apps it is offered to", cwd: ".", cmd: `node ${sh(MOBILE_OTA_COMPAT)}`, keys: ["mobile-ota-compat"] });
   }
 
   // pill/agent-skill: `npm test` (typecheck, the committed pill-agent.mjs is what the sources build, its tests), as CI
@@ -1747,6 +1769,15 @@ export function planVerification(files, fs, plan = {}) {
   return steps;
 }
 
+/** The crates of the programs Pill ships for Windows: their build scripts share pill/crates/win_versioninfo.rs. */
+const WINDOWS_PROGRAM_CRATES = Object.freeze([
+  "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
+  "pill/crates/sandbox-blaxel", "pill/crates/sandbox-boat", "pill/crates/sandbox-boxd",
+  "pill/crates/sandbox-daytona", "pill/crates/sandbox-e2b", "pill/crates/sandbox-instabox",
+  "pill/crates/sandbox-modal", "pill/crates/sandbox-morph", "pill/crates/sandbox-sprites", "pill/crates/shim",
+  "pill/crates/watchdog",
+]);
+
 /**
  * Files a crate compiles in from outside its own folder (include_str!,
  * include_bytes!, include!, `#[path]` modules, its build.rs: the aws manifest
@@ -1797,7 +1828,10 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
   ["pill/scripts/install.ps1", ["pill/crates/release"]],
-  ["pill/crates/build_version.rs", ["pill/crates/hub", "pill/crates/node", "pill/crates/plugin"]],
+  // Every program shipped for Windows carries its version (win_versioninfo.rs), by its crate's build.rs.
+  ["pill/crates/build_version.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/crates/win_versioninfo.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/desktop/tauri.windows.conf.json", ["pill/crates/shim"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
   ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.
@@ -1814,7 +1848,10 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/hub/src/config.rs", ["pill/crates/watchdog"]],
   // The desktop shell's page server holds its content types to the hub's.
   ["pill/crates/hub/src/front.rs", ["pill/crates/watchdog", "pill/desktop"]],
+  // pill-tui's tests hold what it asks a hub, and what it reads back, to the hub's own words.
+  ["pill/crates/hub/src/places.rs", ["pill/crates/tui"]],
   ["pill/crates/hub/src/release.rs", ["pill/crates/release"]],
+  ["pill/crates/hub/src/socket.rs", ["pill/crates/tui"]],
   ["pill/crates/hub/src/tools.rs", ["pill/crates/node"]],
   ["pill/crates/hub/tests/common/ports.rs", ["pill/crates/node"]],
   ["pill/crates/node/src/cua/discover.rs", ["pill/crates/watchdog"]],
@@ -1909,6 +1946,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/jira/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
+  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/replicate/AUDIT.md", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
@@ -1932,9 +1970,9 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
-  ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs"]],
+  ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
   ["pill/scripts/maintainers_allowed_signers", ["pill/crates/release/tests/openssh.rs"]],
   ["pill/scripts/wip-common.sh", ["pill/crates/git-handoff/tests/wip_parity.rs"]],
 ]);
@@ -1952,7 +1990,7 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
   ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
   // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
-  ["pill/scripts", ["pill/crates/release/tests/cli.rs"], "the installers' folder"],
+  ["pill/scripts", ["pill/crates/release-sign/tests/console.rs", "pill/crates/release/tests/cli.rs"], "the installers' folder"],
   // A root joined with a computed path or walked whole: no one file to plan it for.
   ["", ["crates/harness/tests/harness_contracts.rs", "crates/harness/tests/harness_smoke_live.rs", "pill/crates/node/tests/brand_guard.rs"], "the repository, walked or joined with a computed path"],
   ["pill", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],

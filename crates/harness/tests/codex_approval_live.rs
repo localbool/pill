@@ -362,7 +362,7 @@ async fn asks_only_what_does_more_than_read(
                 assert_eq!(
                     *question,
                     format!(
-                        "Codex wants to modify {}, outside this thread's folder. Allow it?",
+                        "ChatGPT wants to modify {}, outside this thread's folder. Allow it?",
                         outside.display()
                     ),
                     "{said}: {arg}"

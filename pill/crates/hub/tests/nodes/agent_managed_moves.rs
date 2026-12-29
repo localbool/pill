@@ -188,6 +188,7 @@ async fn joins(address: &str, node: &NodeId) {
         machine: Some("ubuntu-4gb".into()),
         os: Some("Ubuntu 24.04".into()),
         threads_dir: None,
+        home: None,
     });
     let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
     socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.unwrap();
@@ -572,12 +573,15 @@ async fn a_piece_that_cannot_be_checked_is_not_acknowledged_and_is_kept_once_sen
         .until("the call's answer", |frame| {
             acknowledged |= acked(frame, &thread, last + 1).is_some();
             match frame {
-                HubFrame::ToolResult(result) if result.call == "unread" => Some(result.error.clone()),
+                HubFrame::ToolResult(result) if result.call == "unread" => Some(result.clone()),
                 _ => None,
             }
         })
         .await;
-    assert_eq!(refused.as_deref(), Some(NOT_THERE));
+    assert_eq!(refused.error.as_deref(), Some(NOT_THERE));
+    // Never the id its answer goes under: the node's word of this refusal is
+    // no word of an answer it was sent before.
+    assert!(refused.id.starts_with(&format!("tool-result:{thread}:unread:transient:")), "{}", refused.id);
     while let Ok(frame) = w.server.1.next(QUIET).await {
         acknowledged |= acked(&frame, &thread, last + 1).is_some();
     }

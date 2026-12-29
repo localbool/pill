@@ -151,18 +151,23 @@ function hand(room: HTMLElement, take: Take): () => void {
   return () => off.abort();
 }
 
+/** A strength's number, and what it counts. */
+const STRENGTH = /^(.*)\s(\S+)$/;
+
 /** One of them, flat: the logo's own drawing, in its two colours, where the drawn one would come to rest. */
 function Flat(props: { of: Body; turn: Accessor<number> }): JSX.Element {
   const b = props.of;
+  const strength = () => (props.turn(), b.strong ? STRENGTH.exec(b.says) : null);
   const at = () => {
-    props.turn();
+    const number = strength()?.[1];
     const len = b.len.to;
     const thick = len / LONG;
     return {
       width: `${len}px`,
       height: `${thick}px`,
-      // Its half, less where the words start (flow.css, `.ofl-flat>span`): a whole name is on it, never cut.
-      "font-size": `${Math.min(thick * 0.27, (len * 0.32) / Math.max(4, b.says.length * 0.54))}px`,
+      // Its half, less where the words start (flow.css, `.ofl-flat>span`): a whole name is on it, never cut. A strength's
+      // number is as near a short name's size as the drawn one's (craft/engine.ts, `NUMBER`), smaller where it is long.
+      "font-size": `${number ? len * Math.min(0.076, 0.38 / (number.length * 0.58)) : Math.min(thick * 0.27, (len * 0.32) / Math.max(4, b.says.length * 0.54))}px`,
       transform: `translate(${b.x.to - len / 2}px,${b.y.to - thick / 2}px) rotate(${(-b.tilt.to * 180) / Math.PI}deg)`,
       opacity: String(b.fade.to),
       "--ofl-cap": b.finish.id === "logo" ? "#ff4019" : b.finish.flat.cap,
@@ -173,7 +178,13 @@ function Flat(props: { of: Body; turn: Accessor<number> }): JSX.Element {
   };
   return (
     <div class="ofl-flat" style={at()}>
-      <span>{(props.turn(), b.says)}</span>
+      <Show when={strength()} fallback={<span>{(props.turn(), b.says)}</span>}>
+        {(s) => (
+          <span data-strength="">
+            <b>{s()[1]}</b> <small>{s()[2]}</small>
+          </span>
+        )}
+      </Show>
       <i />
     </div>
   );

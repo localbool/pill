@@ -1,0 +1,121 @@
+/* What the app, the share sheet, the widgets and the notification extension say (Say.swift).
+   English: the keys themselves, but where a key is a dotted name. */
+
+/* Notifications, their actions and what becomes of an answer. */
+"New Pill notification" = "New Pill notification";
+"Approve" = "Approve";
+"Decline" = "Decline";
+"Reply" = "Reply";
+"Send" = "Send";
+"Message" = "Message";
+"Open Pill to send your answer" = "Open Pill to send your answer";
+"Open Pill to reply" = "Open Pill to reply";
+"Open Pill to send your reply" = "Open Pill to send your reply";
+"Your reply wasn't sent" = "Your reply wasn't sent";
+
+/* The app: the menu over selected words, the lock, the QR scanner. */
+"Cite" = "Cite";
+"Add to vocabulary" = "Add to vocabulary";
+"Unlock Pill" = "Unlock Pill";
+"Cancel" = "Cancel";
+
+/* The shortcuts an iPad lists while Command is held. */
+"Back" = "Back";
+"Forward" = "Forward";
+"Home" = "Home";
+"Inbox" = "Inbox";
+"Files" = "Files";
+"Settings" = "Settings";
+"Project %@" = "Project %@";
+"Search & Commands" = "Search & Commands";
+"New Thread" = "New Thread";
+"Toggle Sidebar" = "Toggle Sidebar";
+
+/* Shortcuts and Siri (what is said to them: AppShortcuts.strings). */
+"Ask Pill" = "Ask Pill";
+"Opens a draft to your Assistant or a project." = "Opens a draft to your Assistant or a project.";
+"Prompt" = "Prompt";
+"Destination" = "Destination";
+"Dictate to Pill" = "Dictate to Pill";
+"Opens Pill ready to dictate to your Assistant or a project." = "Opens Pill ready to dictate to your Assistant or a project.";
+"Open Inbox" = "Open Inbox";
+"Opens Pill's Inbox." = "Opens Pill's Inbox.";
+
+/* Names: the Assistant until it has one of its own, a project with none, and what stands between two on one line. */
+"Assistant" = "Assistant";
+"Project" = "Project";
+"name.separator" = ", ";
+"sentence.separator" = ". ";
+
+/* Share to Pill. */
+"Share to Pill" = "Share to Pill";
+"%@ items" = "%@ items";
+"Close" = "Close";
+"Pair Pill first" = "Pair Pill first";
+"Sign in to Pill, then share again." = "Sign in to Pill, then share again.";
+"Nothing to share" = "Nothing to share";
+"Pill takes photos, files, audio, links and text." = "Pill takes photos, files, audio, links and text.";
+"Couldn't save" = "Couldn't save";
+"Share it again." = "Share it again.";
+"Files unavailable" = "Files unavailable";
+"Share a link or text instead." = "Share a link or text instead.";
+"Skipped" = "Skipped";
+"Add a note" = "Add a note";
+"Note" = "Note";
+"Where to save" = "Where to save";
+"All projects" = "All projects";
+"Search %@ projects" = "Search %@ projects";
+"Search projects" = "Search projects";
+"No matches" = "No matches";
+"1 project" = "1 project";
+"%@ projects" = "%@ projects";
+"Clear" = "Clear";
+"Save draft" = "Save draft";
+"Draft saved" = "Draft saved";
+" in %@" = " in %@";
+"Photo" = "Photo";
+"File" = "File";
+"Audio" = "Audio";
+"Link" = "Link";
+"Text" = "Text";
+
+/* The widgets. */
+"Asks waiting on you, and the one on top." = "Asks waiting on you, and the one on top.";
+"Running threads" = "Running threads";
+"Threads at work across your projects." = "Threads at work across your projects.";
+"Quick capture" = "Quick capture";
+"Speak or type a new thread in a project you choose." = "Speak or type a new thread in a project you choose.";
+"Choose where a new thread starts." = "Choose where a new thread starts.";
+"Open in Pill" = "Open in Pill";
+"Dictate in Pill" = "Dictate in Pill";
+"waiting" = "waiting";
+"running" = "running";
+"%@ waiting" = "%@ waiting";
+"%@ running" = "%@ running";
+"All clear" = "All clear";
+"All quiet" = "All quiet";
+"Notices" = "Notices";
+"Queued" = "Queued";
+"Blocking" = "Blocking";
+"Non-blocking" = "Non-blocking";
+"New thread" = "New thread";
+"New discussion" = "New discussion";
+"Dictate" = "Dictate";
+"Type" = "Type";
+
+/* How long ago an Ask came, or how long a thread has run: 12m. */
+"ago.now" = "now";
+"ago.minutes" = "%@m";
+"ago.hours" = "%@h";
+"ago.days" = "%@d";
+"ago.weeks" = "%@w";
+"ago.months" = "%@mo";
+"ago.years" = "%@y";
+
+/* The page a browser is left on after a sign-in, and its language as HTML names it. */
+"html.lang" = "en";
+"Sign-in received" = "Sign-in received";
+"Sign-in cancelled" = "Sign-in cancelled";
+"Sign-in failed" = "Sign-in failed";
+"You can close this tab and return to Pill." = "You can close this tab and return to Pill.";
+"You can close this tab and try again in Pill." = "You can close this tab and try again in Pill.";

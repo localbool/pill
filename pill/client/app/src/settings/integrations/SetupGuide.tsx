@@ -16,6 +16,8 @@ import { captureOffered } from "../accountCapture";
 import { caughtSteps, caughtWords } from "../oauthCapture";
 import { brokered, count, hubSignIn, linkLabel, pastesCode, setupHref } from "./catalog";
 import type { Entry, RawWay } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin" | "setupLabel">> & Branded;
 /** What says whose page a setup page is. Left out, nothing is known against it. */
@@ -61,7 +63,7 @@ export function guideOnSheet(e: Guided, way: RawWay, at: { working: boolean; bef
 
 /** Where a link goes: "docs.stripe.com". */
 const site = (href: string): string => linkLabel(href).host.replace(/^www\./, "");
-const openSays = (href: string): string => `Open ${site(href)}`;
+const openSays = (href: string): string => t("settingsInline.setupGuide.open", { site: site(href) });
 /**
  * The setup page's link, in the manifest's words where it has some. A member's own plugin says its site first, so a
  * label, however long, never hides where it goes.
@@ -114,7 +116,24 @@ export function guideLink(e: Pick<Entry, "setupUrl"> & Branded, formLinks: reado
  * step says where it is shown, never the placeholder.
  */
 export const stepSays = (s: { text: string; copy?: string }): { text: string; copy?: string } =>
-  s.copy && /\{[^{}]*\}/.test(s.copy) ? { text: s.text.replace(/:\s*$/, ", shown when you connect.") } : { text: s.text, copy: s.copy };
+  s.copy && /\{[^{}]*\}/.test(s.copy) ? { text: t("settingsInline.setupGuide.shownWhenConnect", { text: s.text.replace(/:\s*$/, "") }) } : { text: s.text, copy: s.copy };
+
+/** A value's words, each with the spaces before it: a command wraps between them. */
+export const wordsOf = (v: string): string[] => v.match(/\s*\S+|\s+$/g) ?? [];
+
+/** A value to copy, a name with a hyphen in it whole on its line: "tesseract-ocr" never parts at its hyphen. */
+function Value(props: { text: string }): JSX.Element {
+  return (
+    <For each={wordsOf(props.text)}>
+      {(w) => (
+        <Show when={/\S-\S/.test(w)} fallback={w}>
+          {/^\s*/.exec(w)![0]}
+          <span class="um-int-setup-guide-w">{w.trimStart()}</span>
+        </Show>
+      )}
+    </For>
+  );
+}
 
 /** The guide, or nothing where it has nothing to say. `formLinks`: the pages the form under it links to. `brief`: its line alone. */
 export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]; brief?: boolean }): JSX.Element {
@@ -138,7 +157,7 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
             <Show when={steps().length}>
               <details class="um-int-setup-guide-x">
                 <summary class="um-int-why-t">
-                  <span>{count(steps().length, "step")}</span>
+                  <span>{t(steps().length === 1 ? "settingsInline.setupGuide.steps.one" : "settingsInline.setupGuide.steps.many", { n: steps().length })}</span>
                   <Ic i="i-chev" class="ic s um-int-why-i" />
                 </summary>
                 <ol class="um-int-steps">
@@ -150,8 +169,10 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
                           <Show when={stepSays(s).copy}>
                             {(v) => (
                               <span class="um-int-setup-guide-v">
-                                <code dir="ltr">{v()}</code>
-                                <CopyButton text={v} label="Copy" />
+                                <code dir="ltr">
+                                  <Value text={v()} />
+                                </code>
+                                <CopyButton text={v} label={t("settingsInline.form.copy")} />
                               </span>
                             )}
                           </Show>

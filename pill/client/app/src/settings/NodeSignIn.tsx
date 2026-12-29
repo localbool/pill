@@ -44,6 +44,10 @@ import {
   usageMeters,
 } from "./nodeSignIn";
 import type { NodeSignInEntry } from "./nodeSignIn";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { Within, asPart } from "./Within";
 
 type SignInGot = { harness: string; nodes: NodeHarnessSignIn[] };
 
@@ -66,7 +70,7 @@ function change(id: string, step: (entry: NodeSignInEntry) => NodeSignInEntry): 
   if (was) put(id, step(was));
 }
 
-const errorWords = (err: unknown) => plainWords(err instanceof Error ? err.message : err, "Couldn't reach the hub");
+const errorWords = (err: unknown) => plainWords(err instanceof Error ? err.message : err, t("settings.nodeSignIn.couldntReachHub"));
 
 /** Asks the hub, a hub not started yet failing as the answer would. */
 function askHub(harness: string, action: HarnessSignInAction, node?: string): Promise<SignInGot> {
@@ -241,7 +245,7 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
       .then((got) => {
         const mine = got.nodes.find((n) => n.node === row.node);
         if (mine?.state !== "error") return true;
-        if (action === "logout" && !gone) setWhy(mine.error || "Couldn't sign out");
+        if (action === "logout" && !gone) setWhy(mine.error || t("settings.nodeSignIn.couldntSignOut"));
         return false;
       })
       .catch((err: unknown) => {
@@ -260,9 +264,9 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
   return (
     <div class="acx-panel hx-nsi" role="group" aria-labelledby={id} aria-busy={reading() ? "true" : "false"}>
       <h3 id={id} class="acx-sub hx-h">
-        {props.title ?? "Account"}
+        {props.title ?? t("settingsInline.harnesses.account")}
       </h3>
-      <Show when={rows()} fallback={<div class="u-set-none">{reading() ? "Checking each machine" : ""}</div>}>
+      <Show when={rows()} fallback={<div class="u-set-none">{reading() ? t("settings.nodeSignIn.checkingEachMachine") : ""}</div>}>
         {(all) => (
           <Show
             when={all().length}
@@ -270,9 +274,9 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
               <div class="u-set-none">
                 {/* One run of words: the line lays its children out, so the space before the command stays in the span. */}
                 <span>
-                  No machines yet.
+                  {t("settings.nodeSignIn.noMachinesYet")}
                   <Show when={!props.hubHolds}>
-                    {" "}On a machine: <code>{cliHint(props.harness)}</code>
+                    {" "}<Within words={t("settings.nodeSignIn.onMachine", { command: asPart(cliHint(props.harness)) })} draw={(v) => <code>{v}</code>} />
                   </Show>
                 </span>
               </div>
@@ -291,14 +295,14 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
       </Show>
       <div class="u-set-foot">
         <Btn disabled={reading() || !!busy()} onClick={refresh}>
-          Refresh
+          {t("settings.nodeStorage.refresh")}
         </Btn>
       </div>
       <Confirm
         open={!!leaving()}
-        title={`Sign out of ${props.label} on ${leaving()?.name ?? "this machine"}?`}
-        lead="Its turns there stop until it signs in again."
-        ok="Sign out"
+        title={t("settings.nodeSignIn.signOut", { label: props.label, name: leaving()?.name ?? t("settings.nodeSignIn.machine") })}
+        lead={t("settings.nodeSignIn.turnsThereStopUntilSigns")}
+        ok={t("settingsInline.devices.signOut")}
         strong
         busy={!!busy()}
         why={leaving() ? why() : ""}
@@ -344,17 +348,17 @@ function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string
             </span>
             <Show when={canSignIn(r()) && !props.hubHolds}>
               <Btn kind="pri" disabled={busy()} onClick={() => void props.onAct(r(), "start")}>
-                Sign in
+                {t("settingsInline.harnesses.sign2")}
               </Btn>
             </Show>
             <Show when={canSignOut(r()) && !props.hubHolds}>
               <Btn disabled={busy()} onClick={() => props.onSignOut(r())}>
-                Sign out
+                {t("settingsInline.devices.signOut")}
               </Btn>
             </Show>
             <Show when={canRetry(r())}>
               <Btn disabled={busy()} onClick={() => void props.onAct(r(), "status")}>
-                Retry
+                {t("settings.updates.retry")}
               </Btn>
             </Show>
           </span>
@@ -364,28 +368,28 @@ function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string
       <Show when={isWaiting(r()) && !props.hubHolds && r().user_code}>
         {(code) => (
           <li class="acx-li-block">
-            <div class="acx-dev" role="group" aria-label={`Finish signing in to ${props.label} on ${r().name}`}>
+            <div class="acx-dev" role="group" aria-label={t("settings.nodeSignIn.finishSigning", { label: props.label, name: r().name })}>
               <span class="kl" id={codeId}>
-                Enter this code on the sign-in page
+                {t("settings.auth.enterCodeSignPage")}
               </span>
               <div class="acx-code-row">
                 <output class="acx-code num" aria-labelledby={codeId}>
                   {code()}
                 </output>
-                <Btn icon="i-copy" aria-label={copied() ? "Code copied" : `Copy the code ${code()}`} onClick={() => copy(code())}>
-                  {copied() ? "Copied" : "Copy code"}
+                <Btn icon="i-copy" aria-label={copied() ? t("settingsInline.auth.codeCopied") : t("settings.auth.copyCode", { code: code() })} onClick={() => copy(code())}>
+                  {copied() ? t("settingsInline.auth.copied") : t("settingsInline.nodeSignIn.copyCode")}
                 </Btn>
               </div>
               <div class="u-set-acts acx-dev-acts">
                 <Show when={href()}>
                   {(url) => (
                     <a class="u-btn pri" href={url()} target="_blank" rel="noopener noreferrer">
-                      <span>Open sign-in page</span>
+                      <span>{t("settings.nodeSignIn.openSignPage")}</span>
                     </a>
                   )}
                 </Show>
                 <Btn disabled={busy()} onClick={() => void props.onAct(r(), "cancel")}>
-                  Cancel
+                  {t("settingsInline.form.cancel")}
                 </Btn>
               </div>
             </div>
@@ -393,16 +397,16 @@ function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string
         )}
       </Show>
       <Show when={canSignOut(r())}>
-        <Show when={tierWords(r().usage?.tier)}>{(tier) => <Fact class="hx-node-sub" name="Plan" value={tier()} />}</Show>
+        <Show when={tierWords(r().usage?.tier)}>{(tier) => <Fact class="hx-node-sub" name={t("settings.nodeSignIn.plan")} value={tier()} />}</Show>
         <For each={usageMeters(r().usage)}>
           {(m) => (
             <Fact
               class="hx-node-sub acx-uw"
               name={m.label}
-              second={m.resetsAt ? `Resets in ${until(m.resetsAt, now())}` : undefined}
+              second={m.resetsAt ? t("settings.auth.resets", { until: until(m.resetsAt, now()) }) : undefined}
               trail={
                 <span class="acx-meter">
-                  <span class="ub" role="meter" aria-label={`${m.label} used on ${r().name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.fill}>
+                  <span class="ub" role="meter" aria-label={t("settings.nodeSignIn.used", { label: m.label, name: r().name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.fill}>
                     <i style={{ width: `${m.fill}%` }} />
                   </span>
                   <span class={m.over ? "u-set-v num fault" : "u-set-v num"}>{m.percent}%</span>
@@ -416,7 +420,7 @@ function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string
         <li class="acx-li-block">
           <div class="u-set-lead">
             <span>
-              Or on that machine: <code>{cliHint(props.harness)}</code>
+              <Within words={t("settings.nodeSignIn.orOnMachine", { command: asPart(cliHint(props.harness)) })} draw={(v) => <code>{v}</code>} />
             </span>
           </div>
         </li>

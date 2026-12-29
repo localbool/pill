@@ -487,9 +487,79 @@ async fn a_trigger_waits_for_the_wipe_of_the_profile_that_had_its_name() {
         .await;
     eventually(&s.hub, "it says what it waits for", || waits(&mut s.member, "a removed profile's sign-in is still on its machine")).await;
     nothing_like(&mut studio, "sent before the machine answered", Duration::from_millis(500), |frame| matches!(frame, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
-    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true } })).await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
     let sync = sync_where(&mut studio, "the trigger, once it is wiped", |sync| names(sync, &id)).await;
     assert_eq!(spec_in(&sync, &id).integration.unwrap().run.profile, "work");
+}
+
+fn wipe_of(slug: &str) -> IntegrationOp {
+    IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: slug.into() }
+}
+
+async fn wipe_ordered(node: &mut StandIn, slug: &str) -> IntegrationOrder {
+    let wipe = wipe_of(slug);
+    node.until("the wipe", |frame| match frame {
+        HubFrame::Integration(order) if order.op == wipe => Some(order.clone()),
+        _ => None,
+    })
+    .await
+}
+
+async fn new_prs_routine(s: &mut Started) -> String {
+    s.member.created(
+        "routine.create",
+        json!({ "scope": { "kind": "workspace" }, "name": "New PRs", "when": trigger("prs.opened"), "does": { "kind": "turn", "text": "Review them.", "model": "test-model-x", "harness": "a-harness" } }),
+    )
+}
+
+/// A machine a profile was used on by a trigger alone, and moved off since, is
+/// wiped as that profile is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_only_a_trigger_ran_on_is_wiped_of_the_profile_that_left_it() {
+    let mut s = start("wavec-wipe-moved").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let (attic_id, _) = pair(&mut s, 2, "attic");
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    let profile = github_on(&mut s, &studio_id).await;
+    let id = new_prs_routine(&mut s).await;
+    sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
+    s.member.done("integration.profile_update", json!({ "profile": profile, "node": attic_id }));
+    sync_where(&mut studio, "the trigger gone from it", |sync| !names(sync, &id)).await;
+    s.member.done("integration.profile_remove", json!({ "profile": profile }));
+    wipe_ordered(&mut studio, "work").await;
+}
+
+/// A profile gone with no wipe reserved for it, which nothing knows is still to
+/// be done: a trigger of the next one of its name finds it so, has it wiped, and
+/// is sent only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trigger_has_what_an_unreserved_removal_left_wiped_first() {
+    let mut s = start("wavec-wipe-unreserved").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    let old = github_on(&mut s, &studio_id).await;
+    let id = new_prs_routine(&mut s).await;
+    sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
+    // Straight to the record, past the way in that reserves its wipe.
+    let owner = s.hub.record.read(|store| Ok(store.all::<pill_proto::Member>()?.remove(0).id)).await.unwrap();
+    let remove = serde_json::from_value(json!({ "name": "integration.profile_remove", "args": { "profile": old } })).unwrap();
+    s.hub.record.apply(pill_proto::Envelope::new("remove-unreserved", pill_proto::Actor::Member { member: owner }, remove)).await.unwrap();
+    sync_where(&mut studio, "the trigger gone from it", |sync| !names(sync, &id)).await;
+    let new = s.member.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "hex", "capability_tier": "admin" }));
+    common::signed_in(&s.hub, &new).await;
+    let wipe = wipe_of("work");
+    let ordered = studio
+        .until("the wipe", |frame| match frame {
+            HubFrame::RoutineWatchSync(sync) => {
+                assert!(!names(sync, &id), "sent before the wipe");
+                None
+            }
+            HubFrame::Integration(order) if order.op == wipe => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
+    sync_where(&mut studio, "the trigger, once it is wiped", |sync| names(sync, &id)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

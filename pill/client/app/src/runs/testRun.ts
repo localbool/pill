@@ -10,6 +10,8 @@
 // run is only ever asked of a routine that is on test, where nothing is woken and no program runs.
 
 import type { Answer, Expect, Json, Row } from "@pill/sync";
+import "../i18n/catalogs/en/jobs";
+import { t } from "../i18n/t";
 import { agent, cadence, moment } from "./standing";
 import { everyLength, hubText } from "./words";
 import type { Names } from "./words";
@@ -20,11 +22,11 @@ const NEAR = MIN + 10_000;
 /** How often a command is sent again for a routine that moved on and still stands as it needs. */
 const TRIES = 5;
 
-export const OFFLINE = "Not tested. Check the connection and try again.";
-export const CHANGED = "Changed elsewhere. Try again.";
-export const STARTING = "Its next run is about to start. Test it after that one.";
-export const GATHERING = "Events are waiting for its next run. Test it after that one.";
-const NOT = "Not tested";
+export const OFFLINE = (): string => t("jobs.runs.test.offline");
+export const CHANGED = (): string => t("jobs.runs.test.changed");
+export const STARTING = (): string => t("jobs.runs.test.starting");
+export const GATHERING = (): string => t("jobs.runs.test.gathering");
+const NOT = (): string => t("jobs.runs.test.not");
 
 export interface TestHost {
   send: (name: string, args: Record<string, Json>, opts: { expect: Expect[] }) => { answer: Promise<Answer> };
@@ -44,15 +46,15 @@ export function compared(r: Row, stay: boolean, n: Names = {}, now = Date.now())
   const programs = !!r.gate || s(does.kind) === "script" || s(rowOf(r.when).kind) === "watch";
   const every = s(rowOf(r.when).kind) === "every" ? everyLength(r.when) : 0;
   const next = typeof r.next_at === "number" && r.state === "on" ? moment(r.next_at, now) : "";
-  const wakes = s(does.kind) === "turn" ? agent(r, n) : does.on_error ? "Agent" : "";
+  const wakes = s(does.kind) === "turn" ? agent(r, n) : does.on_error ? t("jobs.runs.who.agent") : "";
   return [
-    ...(wakes ? [{ label: `Wakes ${wakes}`, run: s(does.kind) === "turn" ? "Yes" : "If it fails", test: "No" }] : []),
-    ...(programs ? [{ label: "Runs programs", run: "Yes", test: "No" }] : []),
-    { label: "Logged as", run: "Run", test: "Test" },
+    ...(wakes ? [{ label: t("jobs.runs.does.wakes", { who: wakes }), run: s(does.kind) === "turn" ? t("jobs.runs.test.yes") : t("jobs.runs.test.ifFails"), test: t("jobs.runs.test.no") }] : []),
+    ...(programs ? [{ label: t("jobs.runs.test.programs"), run: t("jobs.runs.test.yes"), test: t("jobs.runs.test.no") }] : []),
+    { label: t("jobs.runs.test.loggedAs"), run: t("jobs.runs.test.run"), test: t("jobs.runs.test.test") },
     // Going on test and back starts an interval over; a time of day is what it was. Said before the two times that come of
     // it, which are not the same.
-    ...(next && every ? [{ label: cadence(r), run: "Goes on", test: "Starts over" }] : []),
-    ...(next ? [{ label: "Next run", run: next, test: stay ? "Also a test" : every ? moment(now + every, now) : next }] : []),
+    ...(next && every ? [{ label: cadence(r), run: t("jobs.runs.test.goesOn"), test: t("jobs.runs.test.startsOver") }] : []),
+    ...(next ? [{ label: t("jobs.runs.test.next"), run: next, test: stay ? t("jobs.runs.test.alsoTest") : every ? moment(now + every, now) : next }] : []),
   ];
 }
 
@@ -63,10 +65,10 @@ export function compared(r: Row, stay: boolean, n: Names = {}, now = Date.now())
  */
 export function heldUp(r: Row, now = Date.now()): string {
   if (r.state !== "on") return "";
-  if (r.pending) return GATHERING;
+  if (r.pending) return GATHERING();
   if (typeof r.next_at !== "number" || r.next_at - now >= NEAR) return "";
   const when = rowOf(r.when);
-  return when.kind === "every" && Number(when.interval) <= 2 * MIN ? "" : STARTING;
+  return when.kind === "every" && Number(when.interval) <= 2 * MIN ? "" : STARTING();
 }
 
 /** How a command went: `moved` with the routine as it is now (null: gone), `lost` when no answer came. */
@@ -77,7 +79,7 @@ export async function testRun(r: Row, stay: boolean, host: TestHost): Promise<st
   const now = host.now ?? Date.now;
   const routine = s(r.id);
   const was = s(r.state);
-  if (!host.online()) return OFFLINE;
+  if (!host.online()) return OFFLINE();
   const held = heldUp(r, now());
   if (held) return held;
 
@@ -90,7 +92,7 @@ export async function testRun(r: Row, stay: boolean, host: TestHost): Promise<st
         return { got: "lost" };
       }
       if (a.ok) return { got: "done", rev: a.rev };
-      if (a.rejected?.why !== "expect") return { got: "refused", why: hubText(a.reason) || NOT };
+      if (a.rejected?.why !== "expect") return { got: "refused", why: hubText(a.reason) || NOT() };
       const seen = rowOf((Array.isArray(a.rejected.current) ? a.rejected.current : [])[0]);
       const row = seen.now ? rowOf(rowOf(seen.now).row) : null;
       if (!row || n >= TRIES || !still(row)) return { got: "moved", row };
@@ -106,16 +108,16 @@ export async function testRun(r: Row, stay: boolean, host: TestHost): Promise<st
     const on = await send("routine.test", rev, (row) => row.state === was && host.once(row) && !heldUp(row, now()));
     // The hub said no, or it is no longer the routine that was asked about: nothing of it was changed.
     if (on.got === "refused") return on.why;
-    if (on.got === "moved") return (on.row && on.row.state === was && heldUp(on.row, now())) || CHANGED;
+    if (on.got === "moved") return (on.row && on.row.state === was && heldUp(on.row, now())) || CHANGED();
     if (on.got === "done") rev = on.rev;
-    else why = NOT;
+    else why = NOT();
   }
   // The line may have been slow: its next run is looked at again, as the routine had it before.
   if (!why) why = heldUp(r, now());
   if (!why) {
     const ran = await send("routine.run_now", rev, testing);
     if (ran.got === "done") rev = ran.rev;
-    else why = ran.got === "refused" ? ran.why : ran.got === "moved" ? CHANGED : NOT;
+    else why = ran.got === "refused" ? ran.why : ran.got === "moved" ? CHANGED() : NOT();
   }
   if (stay || was === "test") return why;
 
@@ -124,5 +126,5 @@ export async function testRun(r: Row, stay: boolean, host: TestHost): Promise<st
   // off test meanwhile, or removed, is left as they have it.
   const back = await send(was === "off" ? "routine.turn_off" : "routine.turn_on", rev, testing);
   if (back.got === "done" || (back.got === "moved" && !(back.row && testing(back.row)))) return why;
-  return was === "off" ? "It may still be on test. Pause it to put it back." : "It may still be on test. Resume it to put it back on its schedule.";
+  return was === "off" ? t("jobs.runs.test.pauseBack") : t("jobs.runs.test.resumeBack");
 }

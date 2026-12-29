@@ -13,6 +13,10 @@ import { msOf, reducedMotion } from "../shell/spatialTransition";
 import { toast } from "../kit/Toast";
 import type { Wrote } from "./Form";
 import { asideBy, inOrder, keyStep, moveId, slotOver } from "./sandboxOrder";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 /** The order just asked for, shown at once on every page of the area until the workspace says it (or refuses). */
 const [held, setHeld] = createSignal<string[] | null>(null, { ownedWrite: true });
@@ -116,9 +120,9 @@ export function useRowOrder(ids: () => string[], put: (ids: string[]) => Promise
   const move = (id: string, name: string, to: number) => {
     const next = moveId(ids(), id, to);
     if (next.join() === ids().join()) return;
-    announce(`${name}, ${rank(next.indexOf(id))}`);
+    announce(`${name}${factComma()}${rank(next.indexOf(id))}`);
     void put(next).then((w) => {
-      if (w !== true) toast({ text: typeof w === "string" && w ? w : "Not moved", tone: "fault" });
+      if (w !== true) toast({ text: typeof w === "string" && w ? w : t("settingsInline.sandboxes.notMoved"), tone: "fault" });
     });
   };
   const down = (e: PointerEvent, id: string, name: string) => {
@@ -232,7 +236,8 @@ export function useRowOrder(ids: () => string[], put: (ids: string[]) => Promise
         <button
           type="button"
           class="us-grip"
-          aria-label={`Reorder ${name()}`}
+          data-tip={t("settings.sandboxOrder.dragReorder")}
+          aria-label={t("settings.sandboxOrder.reorder", { name: name() })}
           aria-keyshortcuts="ArrowUp ArrowDown Alt+ArrowUp Alt+ArrowDown"
           onPointerDown={(e: PointerEvent) => down(e, id, name())}
           onKeyDown={(e: KeyboardEvent) => key(e, id, name())}

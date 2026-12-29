@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::ask::{Ask, PartRefusal};
 use crate::ids::*;
-use crate::rows::{Actor, AnyRow, Capacity, ChannelAddress, ChannelStyle, ProjectState, Revision, RowRef, Runner};
+use crate::rows::{Actor, AnyRow, Capacity, ChannelAddress, ChannelStyle, ProjectState, Revision, RowRef, Runner, ThreadState};
 
 macro_rules! event_kinds {
     ($( $(#[$meta:meta])* $variant:ident => $name:tt ),* $(,)?) => {
@@ -218,6 +218,15 @@ event_kinds! {
     DeviceRenamed => "device.renamed",
     /// Its access is gone: the hub ends its lines.
     DeviceRevoked => "device.revoked",
+    /// It connected, left, or is still in use: the time on its row moved
+    /// on. Said so every screen is sent the row; nothing announces it, and
+    /// no routine runs on it.
+    DeviceSeen => "device.seen",
+    /// The machine it runs on was said, or taken away: `{node}`.
+    DeviceNodeSet => "device.node_set",
+    /// A machine connected, left, or is still connected: the time on its row
+    /// moved on. Said as `device.seen` is, for the same screens alone.
+    NodeSeen => "node.seen",
 
     ProjectCreated => "project.created",
     ProjectRenamed => "project.renamed",
@@ -1040,6 +1049,12 @@ pub struct PluginExecution {
     /// one server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<String>,
+    /// What the manifest gives each setup field a hosted server's address
+    /// names in braces: an address says no host of its own there. A field it
+    /// gives nothing is left out: the member's to type. Left out by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_mcp_values: Vec<PluginSetupValue>,
     /// The fixed headers sent to a hosted MCP server with every call
     /// (`runtime.remote_mcp_headers`), by name, their values as written: a
     /// manifest's own text, never a secret.
@@ -1203,10 +1218,17 @@ pub struct PluginSignIn {
     /// The audiences a token may name besides the server's own address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
+    /// The hosts a hosted server's sign-in may use besides the server's own,
+    /// from `permissions.network` (`IntegrationManifest::sign_in_hosts`): at
+    /// one company's typed subdomain those written out whole, else each, a
+    /// `*.` as it is written. Left out where there are none, and by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_in_hosts: Vec<String>,
 }
 
-/// What a manifest gives one setup field that a sign-in's address or client
-/// names in braces.
+/// What a manifest gives one setup field that a hosted server's address, or
+/// a sign-in's address or client, names in braces.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginSetupValue {
     /// As it is named in the braces: `host`, or `region.domain` for a part
@@ -1377,6 +1399,25 @@ pub enum Output {
     },
     /// It had room and started.
     Started,
+    /// A message was queued for a thread (`thread.send`,
+    /// `thread.send_attached`): how that thread stands, and how many
+    /// messages wait there with it, the one its running turn takes aside.
+    MessageQueued {
+        message: String,
+        thread_state: ThreadState,
+        waiting: usize,
+        /// What the sender does well to know: left out when the thread is at
+        /// rest with nothing else waiting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// What `thread.queued_clear` took off a thread's queue, and how many
+    /// messages wait there still.
+    QueuedCleared {
+        cleared: usize,
+        remaining: usize,
+        ids: Vec<String>,
+    },
     /// A node's computer use was asked to restart, let its desktop go, or
     /// stop a thread's use of it. `queued_offline`: the node is away, and
     /// the hub gives it the order when it is back.
@@ -2405,7 +2446,8 @@ pub enum Rejected {
     PinnedPush { reason: String },
     /// A model is run by a harness that has a name for it. More than one
     /// could run this model and none was named, or the one named cannot.
-    #[error("name the harness that runs `{model}`; the harnesses that could: {harnesses:?}")]
+    /// `harnesses` is empty where none could.
+    #[error("{}", harness_needed_words(model, harnesses))]
     HarnessNeeded {
         model: String,
         harnesses: Vec<String>,
@@ -2426,13 +2468,23 @@ pub enum Rejected {
     Invalid { reason: String },
     #[error("the ask cannot be answered as written")]
     AskRefused { parts: Vec<PartRefusal> },
+    /// One part's yes could not be made, in an ask whose changes are made
+    /// together or not at all: nothing was answered and nothing made.
+    /// `part` is that part's id in the ask, so a client says why on it and
+    /// on no other, by the kind (`ask_part`), never by the words. A hub
+    /// from before it said `conflict` with the same reason.
+    #[error("{reason}")]
+    AskPart { part: String, reason: String },
     #[error("{reason}")]
     Conflict { reason: String },
     /// An item another thread holds the live claim of (HM-3): final for
     /// this caller, never to be retried while the lease runs. `code` is
     /// always `claim_conflict`; `holder_state` is `running`, `idle` or
     /// `parked`; `dispatched` is `auto` (the hub started the holder for the
-    /// item) or `manual`; `retry` is always false.
+    /// item) or `manual`; `retry` is always false. Only to a caller that
+    /// sees the holder: one that does not (across a sealed wall, or held by
+    /// the assistant from it) is refused with a plain `conflict`, saying
+    /// only that another thread holds it, until when, and not to retry.
     #[error("{item} is claimed by {holder} ({holder_state}, dispatched {dispatched}) until {lease_until}. Do not retry; take another item or thread_ask_peer {holder}")]
     ClaimConflict {
         code: ClaimConflictCode,
@@ -2571,6 +2623,15 @@ fn members_only_words(command: &str) -> String {
     }
 }
 
+/// Which harnesses could run a model refused for want of one; where none
+/// could, naming one would not help, so what to check instead.
+fn harness_needed_words(model: &str, harnesses: &[String]) -> String {
+    if harnesses.is_empty() {
+        return format!("no harness runs `{model}` now (check that its account or provider is on and serves it)");
+    }
+    format!("name the harness that runs `{model}`; the harnesses that could: {harnesses:?}")
+}
+
 impl Rejected {
     pub fn invalid(reason: impl Into<String>) -> Rejected {
         Rejected::Invalid {
@@ -2593,6 +2654,10 @@ impl Rejected {
         Rejected::PinnedPush {
             reason: reason.into(),
         }
+    }
+    /// [`Rejected::AskPart`]: the part of an ask made whole that stopped it.
+    pub fn ask_part(part: impl Into<String>, reason: impl Into<String>) -> Rejected {
+        Rejected::AskPart { part: part.into(), reason: reason.into() }
     }
     pub fn not_found(row: RowRef) -> Rejected {
         Rejected::NotFound { row }
@@ -2671,6 +2736,33 @@ mod tests {
         assert_eq!(refused.to_string(), "open the ask in Inbox");
     }
 
+    /// The kind the web client reads (`refusal.ts`, `stoppedPart`): the part
+    /// by its id, and its reason alone in words.
+    #[test]
+    fn a_part_that_stopped_its_ask_is_named_by_its_id() {
+        let refused = Rejected::ask_part("c2", "The role changed.");
+        let said = serde_json::to_value(&refused).unwrap();
+        assert_eq!(said, serde_json::json!({ "why": "ask_part", "part": "c2", "reason": "The role changed." }));
+        assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
+        assert_eq!(refused.to_string(), "The role changed.");
+    }
+
+    /// With harnesses to choose from, one is to be named; with none, naming
+    /// one would not help and the words never ask for it. On the wire both
+    /// are the same shape.
+    #[test]
+    fn a_model_no_harness_runs_is_not_refused_by_asking_for_one() {
+        let some = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: vec!["codex".into(), "opencode".into()] };
+        assert_eq!(some.to_string(), r#"name the harness that runs `GPT-6 Sol`; the harnesses that could: ["codex", "opencode"]"#);
+        let none = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: Vec::new() };
+        assert_eq!(none.to_string(), "no harness runs `GPT-6 Sol` now (check that its account or provider is on and serves it)");
+        for (refused, harnesses) in [(some, serde_json::json!(["codex", "opencode"])), (none, serde_json::json!([]))] {
+            let said = serde_json::to_value(&refused).unwrap();
+            assert_eq!(said, serde_json::json!({ "why": "harness_needed", "model": "GPT-6 Sol", "harnesses": harnesses }));
+            assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
+        }
+    }
+
     #[test]
     fn a_claim_conflict_says_who_holds_it_and_not_to_retry() {
         let item = ItemId::parse("itm_01M9GPZBWX6NV6QXY0TV476KHK").unwrap();
@@ -2723,6 +2815,27 @@ mod tests {
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!(said["egress_ports"], serde_json::json!([{ "port": 993, "security": "tls" }, { "port_field": "smtp_port", "default_ports": [587, 2587], "security": "smtp_starttls" }]));
         assert_eq!(said["exec_helpers"], serde_json::json!(["printenv"]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
+    }
+
+    /// What fills a hosted server's address in, and the other hosts its
+    /// sign-in may use: left out where there are none, and read as none from
+    /// a hub that says neither.
+    #[test]
+    fn a_hosted_plugins_address_values_and_sign_in_hosts_are_left_out_when_none_and_read_back() {
+        let bare = PluginExecution { mode: "remote_mcp".into(), sign_ins: vec![PluginSignIn { hosted: true, ..PluginSignIn::default() }], ..PluginExecution::default() };
+        let said = serde_json::to_value(&bare).unwrap();
+        assert!(said.get("remote_mcp_values").is_none() && said["sign_ins"][0].get("sign_in_hosts").is_none(), "{said}");
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), bare);
+
+        let run = PluginExecution {
+            remote_mcp_values: vec![PluginSetupValue { name: "region.tld".into(), chosen: true, values: vec!["com".into(), "eu".into()] }],
+            sign_ins: vec![PluginSignIn { hosted: true, sign_in_hosts: vec!["login.example.com".into()], ..PluginSignIn::default() }],
+            ..bare
+        };
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["remote_mcp_values"], serde_json::json!([{ "name": "region.tld", "chosen": true, "values": ["com", "eu"] }]));
+        assert_eq!(said["sign_ins"][0]["sign_in_hosts"], serde_json::json!(["login.example.com"]));
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
     }
 

@@ -145,6 +145,35 @@ async function shot(app, name, tag, { ready, scope = ".u-sheet", must = [], neve
   }
 }
 
+/**
+ * The code's three lines, measured: the wait and the clock share one line right under the address, an edge each, with
+ * nothing of the wait at the foot; the lines never run into each other (words alone, not a finger's 44px round them);
+ * and a finger's address takes the press over its whole 44px.
+ */
+async function lines(app, name, tag) {
+  const m = await app.run(`(() => {
+    const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); };
+    const s = document.querySelector('.u-sheet'), a = s?.querySelector('.um-int-say .um-int-link'), row = s?.querySelector('.um-int-code-wait'), plate = s?.querySelector('.um-int-code');
+    const wait = row?.querySelector('.um-int-wait > span:last-child'), clock = row?.querySelector('.um-int-say');
+    if (!a || !wait || !clock || !plate) return null;
+    const [A, W, C, R, P] = [words(a), words(wait), words(clock), row.getBoundingClientRect(), plate.getBoundingClientRect()];
+    const t = a.getBoundingClientRect(), coarse = matchMedia('(pointer: coarse)').matches;
+    let reach = 0;
+    for (let y = t.top + 0.5; y < t.bottom; y++) if (a.contains(document.elementFromPoint(t.left + t.width / 2, y))) reach++;
+    return { above: Math.round(A.top - P.bottom), gap: Math.round(Math.min(W.top, C.top) - A.bottom), apart: Math.round(Math.abs((W.top + W.bottom) / 2 - (C.top + C.bottom) / 2)), between: Math.round(C.left - W.right), end: Math.round(R.right - C.right), sides: Math.round(Math.abs(R.left - P.left) + Math.abs(R.right - P.right)), foot: s.querySelector('.u-sheet-f')?.innerText.includes('Waiting') ?? false, said: (s.innerText.match(/Waiting for/g) ?? []).length, reach: coarse ? reach : 44 };
+  })()`);
+  const bad = !m ? ["no address, wait and clock under the code"] : [
+    ...(m.above >= 8 ? [] : [`${m.above}px between the code and its address`]),
+    ...(m.gap >= 8 ? [] : [`${m.gap}px between the address and the line under it`]),
+    ...(m.apart <= 2 && m.between >= 8 ? [] : [`the wait and the clock are not on one line (${m.apart}px apart, ${m.between}px between)`]),
+    ...(m.end <= 1 && m.sides <= 1 ? [] : [`the clock is ${m.end}px off the end edge, the line ${m.sides}px off the code's`]),
+    ...(m.foot || m.said !== 1 ? [`the wait is said ${m.said} times${m.foot ? ", at the foot too" : ""}`] : []),
+    ...(m.reach >= 44 ? [] : [`the address takes a press over ${m.reach}px of its height, not 44`]),
+  ];
+  notes.push(`${name}-${tag}: lines ${bad.length ? "FAIL" : "ok"} ${J(m)}`);
+  for (const b of bad) missed.push(`${name}-${tag}: ${b}`);
+}
+
 const closeSheets = async (app) => {
   await app.run(`(() => { for (const b of document.querySelectorAll('.u-sheet .u-sheet-x')) b.click(); return true; })()`);
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
@@ -191,9 +220,11 @@ async function walk(app, tag, mode) {
 
   await openSheet(app);
   if (!(await click(app, ".u-sheet", /^Get a code$/))) missed.push(`b-${tag}: no Get a code`);
-  await shot(app, "b-account-code", tag, { ready: `${text(".u-sheet")}.includes(${J(CODE)})`, must: [CODE, "Copy code", "dash.cloudflare.com", "Expires in", "Open Cloudflare", "Stop waiting"], never: ["Open Cloudflare again", "5:01"] });
+  await shot(app, "b-account-code", tag, { ready: `${text(".u-sheet")}.includes(${J(CODE)})`, must: [CODE, "Copy code", "dash.cloudflare.com/oauth2/device/verify", "Waiting for Cloudflare.", "Expires in", "Open Cloudflare", "Stop waiting"], never: ["Open Cloudflare again", "Waiting…", "Waiting for approval", "5:01"] });
+  await lines(app, "b-account-code", tag);
   await click(app, ".u-sheet", /^Open Cloudflare$/);
-  await shot(app, "b-account-code-opened", tag, { must: ["Open Cloudflare again"] });
+  await shot(app, "b-account-code-opened", tag, { must: ["Open Cloudflare again", "Waiting for Cloudflare."] });
+  await lines(app, "b-account-code-opened", tag);
   notes.push(`${tag}: opened ${J(await app.run(`globalThis.__cfOpened ?? []`))}`);
   await app.run(`(globalThis.__cfApproved = true)`);
   await app.until(`!${text(".u-sheet")}.includes(${J(CODE)})`, 15_000).catch(() => missed.push(`b-${tag}: the code stayed after approval`));
@@ -242,8 +273,8 @@ async function walk(app, tag, mode) {
 
 /** Another one-time-code sign-in on the same sheet, start to end: GitHub's code, Stripe Link's phrase. */
 const OTHERS = [
-  { id: "github", as: "github", name: "GitHub", get: "Get a code", open: "Open GitHub", code: "E2E7-C0DE", page: "https://github.com/login/device", secs: 900, intro: "Get a code" },
-  { id: "stripe-link", as: "link", name: "Stripe Link", get: "Get a phrase", open: "Open in Link", code: "fond-won-champ-praise", page: "https://app.link.com/device/setup?code=fond-won-champ-praise", secs: 300, intro: "verification phrase" },
+  { id: "github", as: "github", name: "GitHub", get: "Get a code", open: "Open GitHub", code: "E2E7-C0DE", page: "https://github.com/login/device", at: "github.com/login/device", secs: 900, intro: "Get a code" },
+  { id: "stripe-link", as: "link", name: "Stripe Link", get: "Get a phrase", open: "Open in Link", code: "fond-won-champ-praise", page: "https://app.link.com/device/setup?code=fond-won-champ-praise", at: "app.link.com", secs: 300, intro: "verification phrase" },
 ];
 async function walkOther(app, tag, mode, o) {
   unseed(app, o.id);
@@ -252,9 +283,11 @@ async function walkOther(app, tag, mode, o) {
   await app.run(`(globalThis.__cfCode = ${J(o.code)}, globalThis.__cfPage = ${J(o.page)}, globalThis.__cfSecs = ${o.secs}, true)`);
   await shot(app, `${o.as}-start`, tag, { ready: `${text(".u-sheet")}.includes(${J(o.get)})`, must: [o.get, o.intro], never: [o.open] });
   if (!(await click(app, ".u-sheet", new RegExp(`^${o.get}$`)))) missed.push(`${o.as}-${tag}: no ${o.get}`);
-  await shot(app, `${o.as}-code`, tag, { ready: `${text(".u-sheet")}.includes(${J(o.code)})`, must: [o.code, "Expires in", o.open, "Stop waiting"], never: [`${o.open} again`] });
+  await shot(app, `${o.as}-code`, tag, { ready: `${text(".u-sheet")}.includes(${J(o.code)})`, must: [o.code, o.at, `Waiting for ${o.name}.`, "Expires in", o.open, "Stop waiting"], never: [`${o.open} again`, "Waiting…", "Waiting for approval"] });
+  await lines(app, `${o.as}-code`, tag);
   await click(app, ".u-sheet", new RegExp(`^${o.open}$`));
   await shot(app, `${o.as}-opened`, tag, { must: [`${o.open} again`] });
+  await lines(app, `${o.as}-opened`, tag);
   notes.push(`${o.as}-${tag}: opened ${J(await app.run(`globalThis.__cfOpened ?? []`))}`);
   await app.run(`(globalThis.__cfApproved = true)`);
   await app.until(`!${text(".u-sheet")}.includes(${J(o.code)})`, 15_000).catch(() => missed.push(`${o.as}-${tag}: the code stayed after approval`));

@@ -8,7 +8,9 @@ import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import { toastText } from "./askToast";
 import type { About } from "./askToast";
-import type { FaultKind } from "./refusal";
+import type { FaultKind } from "./refusalWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 export { toastText };
 export type { About };
@@ -58,9 +60,9 @@ export type Group = { k: "blocking" | "open"; title: string; asks: Row[] };
 export function groupsOf(asks: Row[]): Group[] {
   const blocking = asks.filter(blocks);
   const out: Group[] = [];
-  if (blocking.length) out.push({ k: "blocking", title: "Blocking", asks: blocking });
+  if (blocking.length) out.push({ k: "blocking", title: t("inbox.blocking"), asks: blocking });
   const open = asks.filter((a) => !blocks(a));
-  if (open.length) out.push({ k: "open", title: "Non-blocking", asks: open });
+  if (open.length) out.push({ k: "open", title: t("inbox.nonBlocking"), asks: open });
   return out;
 }
 

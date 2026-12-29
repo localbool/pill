@@ -293,7 +293,7 @@ test("live work: every action stays on screen, a run's line never says a failure
     await app.until(`location.hash.includes('/in/') && document.querySelector('.th-run #th-run-title')?.textContent === 'Scan the repo for TODOs'`, 10_000);
     await app.until(`document.querySelector('.th-run-flow .run-asked .sys-body')?.textContent.trim() === 'Find every TODO in src and say which are stale.'`, 10_000);
     assert.equal(await app.run(`document.querySelector('.th-run-flow .run-asked').textContent.includes('Scan the repo for TODOs')`), false, "no line says its title again");
-    await app.run(`document.querySelector('.th-run .bk').click()`);
+    await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!location.hash.includes('/in/') && !!document.querySelector('#th-title')`, 10_000);
   } finally {
     await app.close();

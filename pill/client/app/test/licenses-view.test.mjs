@@ -9,11 +9,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { licenseIndex } from "../tools/license-index.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LICENSES = join(APP, "public/licenses");
-const source = (path) => readFileSync(join(APP, "src", path), "utf8");
-const text = (file) => readFileSync(join(LICENSES, file), "utf8");
+const source = (path) => asEnglish(readFileSync(join(APP, "src", path), "utf8"));
+const text = (file) => asEnglish(readFileSync(join(LICENSES, file), "utf8"));
 
 // As the build says it (vite.config.ts).
 globalThis.__PILL_LICENSES__ = licenseIndex(LICENSES);
@@ -23,7 +24,7 @@ const T = await load("settings/licenses/texts");
 const F = { ...(await load("settings/find")), ...(await load("settings/findSettings")) };
 
 test("the list is the folder: every file in public/licenses has one entry", () => {
-  assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /__PILL_LICENSES__: JSON\.stringify\(licenseIndex\(fileURLToPath\(new URL\("public\/licenses", import\.meta\.url\)\)\)\)/);
+  assert.match(asEnglish(readFileSync(join(APP, "vite.config.ts"), "utf8")), /__PILL_LICENSES__: JSON\.stringify\(licenseIndex\(fileURLToPath\(new URL\("public\/licenses", import\.meta\.url\)\)\)\)/);
   // NOTICE is NOTICE.txt under a name Capacitor does not serve (client-licenses.mjs): the same bytes.
   assert.equal(text("NOTICE"), text("NOTICE.txt"));
   assert.deepEqual(C.LICENSE_TEXTS.map((t) => t.file).sort(), readdirSync(LICENSES).filter((f) => f !== "NOTICE").sort());
@@ -46,7 +47,7 @@ test("a text added to the folder is listed with nothing else changed; one no pho
     const listed = C.licenseTexts(licenseIndex(dir));
     assert.deepEqual(listed.map((t) => t.file).sort(), readdirSync(dir).filter((f) => f !== "NOTICE" && f !== ".DS_Store").sort());
     const at = (file) => (({ name, group }) => [name, group])(listed.find((t) => t.file === file));
-    assert.deepEqual(at("EPL-2.0.txt"), ["Eclipse Public License 2.0", "texts"]);
+    assert.deepEqual(at("EPL-2.0.txt"), ["EPL-2.0", "texts"], "one the catalog has no name for, under no prefix");
     assert.deepEqual(at("LICENSE-Unicode-3.0.txt"), ["Unicode License 3.0", "texts"]);
     assert.deepEqual(at("LICENSE-MPL-2.0.txt"), ["MPL-2.0", "texts"], "one the catalog has no name for");
     assert.deepEqual(at("OFL-NewFaceMono.txt"), ["New Face Mono", "fonts"]);
@@ -58,7 +59,7 @@ test("a text added to the folder is listed with nothing else changed; one no pho
 });
 
 test("an entry says the licence its file is", () => {
-  const says = { "BSD-3-Clause": /Redistributions in binary form must reproduce/, "Apache-2.0": /Apache License\s+Version 2\.0/, "GPL-3.0": /GNU GENERAL PUBLIC LICENSE\s+Version 3/, "LGPL-3.0": /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3/, "EPL-2.0": /Eclipse Public License\s*-\s*v\s*2\.0/i, "Unicode-3.0": /UNICODE LICENSE V3/i };
+  const says = { "BSD-3-Clause": /Redistributions in binary form must reproduce/, "Apache-2.0": /Apache License\s+Version 2\.0/, "GPL-3.0": /GNU GENERAL PUBLIC LICENSE\s+Version 3/, "LGPL-3.0": /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3/, "Unicode-3.0": /UNICODE LICENSE V3/i };
   for (const t of C.LICENSE_TEXTS) {
     if (t.spdx === "OFL-1.1") assert.match(text(t.file), /SIL OPEN FONT LICENSE\s+Version 1\.1/i, t.file);
     else if (t.group !== "notices") assert.match(text(t.file), says[t.spdx], t.file);
@@ -92,6 +93,75 @@ test("the filter finds a text by its name, its licence and where it is used", ()
   assert.deepEqual(found("bsd"), ["license-cmaps", "license-standard-fonts"]);
   assert.deepEqual(found("carlito pdf"), ["license-carlito"]);
   assert.deepEqual(found("nothing like it"), []);
+});
+
+test("the app's own texts are listed after Pill's notices, found, titled and opened as the rest are; with none, nothing changes", () => {
+  const given = [{ file: "THIRD_PARTY_NOTICES-app-libraries.txt", name: "App libraries", text: "Words\n" }];
+  const own = C.ownTexts(given);
+  assert.deepEqual(own, [{ id: "third_party_notices-app-libraries", ...given[0], group: "notices" }]);
+  assert.equal(encodeURIComponent(own[0].id), own[0].id);
+  const names = (q, more) => C.licenseSections(q, more).flatMap((s) => s.texts.map((t) => t.name));
+  assert.deepEqual(C.licenseSections("", own)[0].texts.map((t) => t.name), ["Pill notice", "Third-party notices", "App libraries"]);
+  assert.equal(names("", own).length, C.LICENSE_TEXTS.length + 1);
+  assert.deepEqual([names("app libraries", own), names("app libraries", [])], [["App libraries"], []]);
+  assert.deepEqual(C.licenseSections("", []), C.licenseSections(""));
+  // Its page: titled once the app has said what it carries, and until then not said to be missing.
+  assert.deepEqual([own, null, []].map((o) => C.licensesTitle([own[0].id], o)), ["App libraries", "Open Source Licenses", "Not found"]);
+  assert.equal(C.licensesTitle(["ofl-inter"], null), "Inter");
+  assert.equal(C.licensesTitle([own[0].id, "more"], null), "Not found");
+  // A file of the web client's own name never stands in for it.
+  assert.deepEqual(C.ownTexts([{ file: "NOTICE.txt", name: "Another", text: "x" }]), []);
+});
+
+test("the app is asked for its own texts once, however often the pages open; again only when it could not read them", async () => {
+  const given = { file: "THIRD_PARTY_NOTICES-app-libraries.txt", name: "App libraries", text: "Words\n" };
+  const fresh = (platform) => load("settings/licenses/notices", {
+    "../../platform": `const getPlatform = () => globalThis.${platform};`,
+    "solid-js": "const createSignal = (v) => [() => v, (next) => (v = next)];",
+  });
+  const answered = () => new Promise((r) => setTimeout(r));
+  const names = (N) => N.appNotices()?.map((t) => t.name) ?? null;
+  let asked = 0;
+  let answer = async () => [given];
+  globalThis.__noticesApp = { notices: () => (asked++, answer()) };
+  try {
+    const N = await fresh("__noticesApp");
+    assert.equal(names(N), null, "read before it is asked: not said to be missing");
+    assert.equal(asked, 0, "reading them asks nothing");
+    N.askNotices();
+    N.askNotices();
+    await answered();
+    N.askNotices();
+    assert.deepEqual([asked, names(N)], [1, ["App libraries"]]);
+    // An app that has none has said so: not asked again.
+    asked = 0;
+    answer = async () => [];
+    const none = await fresh("__noticesApp");
+    none.askNotices();
+    await answered();
+    none.askNotices();
+    assert.deepEqual([asked, names(none)], [1, []]);
+    // One that could not read them: none for now, asked again when the pages next open, and by nothing before that.
+    asked = 0;
+    answer = async () => { throw Object.assign(new Error("no"), { code: "UNREADABLE" }); };
+    const failing = await fresh("__noticesApp");
+    failing.askNotices();
+    failing.askNotices();
+    await answered();
+    assert.deepEqual([asked, names(failing)], [1, []]);
+    answer = async () => [given];
+    failing.askNotices();
+    await answered();
+    failing.askNotices();
+    assert.deepEqual([asked, names(failing)], [2, ["App libraries"]]);
+    // A browser has no such app.
+    globalThis.__noticesApp = {};
+    const web = await fresh("__noticesApp");
+    web.askNotices();
+    assert.deepEqual(names(web), []);
+  } finally {
+    delete globalThis.__noticesApp;
+  }
 });
 
 test("a text drawn keeps every character of its file, in order", () => {
@@ -134,6 +204,10 @@ test("a text's titles are told from its words", () => {
   const heads = (s) => S.paragraphs(s).flatMap((p) => p.lines.filter((l) => l.head).map((l) => l.text.slice(0, l.head).trim()));
   assert.deepEqual(heads(text("OFL-Inter.txt")), ["SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007", "PREAMBLE", "DEFINITIONS", "PERMISSION & CONDITIONS", "TERMINATION", "DISCLAIMER"]);
   assert.deepEqual(heads(text("LICENSE-Apache-2.0.txt")).slice(0, 5), ["Apache License", "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", "1. Definitions.", "2. Grant of Copyright License.", "3. Grant of Patent License."]);
+  // One text under more names than one, a line each between two rules; words between rules are no names.
+  const rule = "=".repeat(80);
+  assert.deepEqual(heads(`Said first\n\n${rule}\nDagger\nJSR 250\ngsfclient\n${rule}\n\nWords\n`), ["Dagger", "JSR 250", "gsfclient"]);
+  assert.deepEqual(heads(`${rule}\nThis is what the text says of itself.\nAnd more of it.\n${rule}\n`), []);
   assert.deepEqual(heads("MIT License\n\nCopyright (c) 2026 Example\n\nThis is the MIT License\n"), ["MIT License"]);
   assert.equal(heads(text("LICENSE-GPL-3.0.txt")).filter((h) => /^\d/.test(h)).length, 18);
   for (const words of ["THIS SOFTWARE IS PROVIDED BY ERIC YOUNG ``AS IS'' AND\nANY EXPRESS OR IMPLIED WARRANTIES\n", "3. Redistributions must contain a verbatim copy of this document.\n", "OTHER DEALINGS IN THE FONT SOFTWARE.\n", "1) Neither the Font Software nor any of its individual components\n"]) assert.deepEqual(heads(words), [], words);
@@ -147,8 +221,10 @@ test("the third-party notices: each fenced text is told from the words, and ever
   // A fence of another kind inside one is its text (`~~~~` holding ```): @pierre's notices hold Markdown.
   const pierre = parts.find((p) => p.fenced && p.text.startsWith("# Bundled theme licenses"));
   assert.match(pierre.text, /```text[\s\S]*```/);
-  // Pierre's four are Markdown and read as it; a licence is not.
-  assert.equal(parts.filter((p) => p.fenced && S.isMarkdown(p.text)).length, 4);
+  // Pierre's four and Jakarta Inject's NOTICE.md are Markdown and read as it; a licence is not.
+  const markdown = parts.filter((p) => p.fenced && S.isMarkdown(p.text)).map((p) => p.text);
+  assert.equal(markdown.length, 5);
+  assert.equal(markdown.filter((s) => s.startsWith("# Notices for Eclipse Jakarta Dependency Injection\n")).length, 1);
   for (const t of C.LICENSE_TEXTS) if (t.file.endsWith(".txt")) assert.equal(S.isMarkdown(text(t.file)), false, t.file);
   // A licence given in full is fenced, so its copyright lines never run into one paragraph of Markdown.
   for (const p of parts) if (!p.fenced) for (const said of p.text.split(/\n\s*\n/)) assert.doesNotMatch(said, /^(?:copyright .*\n){2}|^permission is hereby granted|^\s+Apache License\n/im, "a licence text with no fence");

@@ -47,6 +47,12 @@
 .tm-who {
   align-items: center;
 }
+/* Each part laid out on its own: a row xterm.js draws, a key that lights, the deck coming up are never the page's
+   business, nor the page theirs. Nothing here is cut (that is `paint`, which `.tm-view` and `.tm-x` alone say): a menu
+   or a sheet opened from one is in the top layer, and the deck slides out of its slot. */
+:is(.tm-bar, .tm-tabs, .tm-panes, .tm-pane, .tm-foot, .tm-slot, .tm-deck) {
+  contain: layout style;
+}
 
 /* A row that scrolls sideways (the tabs, the touch keys) fades at an edge it can still scroll to, driven by its own
    scroll, as the phone's projects row does (sidebar-ux.css `rail-fade`): one that fits has no timeline and keeps both
@@ -77,15 +83,12 @@
   }
 }
 @supports (animation-timeline: scroll()) {
-  :is(.tm-tabs-l, .tm-keys) {
+  .tm-tabs-l {
     --tm-fade: 24px;
     -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tm-fade-s), #000 calc(100% - var(--tm-fade-e)), transparent);
     mask-image: linear-gradient(to right, transparent, #000 var(--tm-fade-s), #000 calc(100% - var(--tm-fade-e)), transparent);
     animation: tm-fade linear both;
     animation-timeline: scroll(self inline);
-  }
-  .tm-host[data-phone] .tm-keys {
-    --tm-fade: 14px;
   }
 }
 
@@ -281,7 +284,12 @@
   width: 18px;
   height: 18px;
 }
-/* A tool named by its word: nothing drawn says "clear the screen" that does not also say "delete". */
+.tm-tool[aria-busy="true"] {
+  opacity: var(--u-dim);
+  cursor: progress;
+}
+/* A tool named by its word: nothing drawn says "clear the screen" that does not also say "delete", and no mark of the
+   system's is a clipboard. */
 .tm-tool-w.tm-tool-w {
   width: auto;
   padding: 0 12px;
@@ -336,10 +344,19 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 .tm-pane {
+  /* Asked how wide it is by what stands in it (`.tm-strip`): a pane of Split is narrower than the page says. */
+  container: tm-pane / inline-size;
   position: relative;
   display: grid;
   min-width: 0;
   min-height: 0;
+}
+/* Kept for a tab gone back to (`panes.ts`): not on screen, and laid out by nothing. */
+:is(.tm-pane, .tm-panes)[hidden] {
+  display: none;
+}
+.tm-pane[data-slot="1"] {
+  order: 1;
 }
 .tm-view {
   position: relative;
@@ -348,18 +365,24 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: layout style paint;
   border-radius: var(--u-r-window);
   /* xterm.js paints its own ground; this is the same colour, from the same place (`TerminalView.tsx`). */
   background: var(--tm-ground, var(--u-panel));
 }
 .tm-x {
   position: relative;
+  /* A finger's way over it is the terminal's own (`touch.ts`): left to the browser, a pan of its own begins past the
+     first few pixels, and the finger is heard of a few times a second. */
+  touch-action: none;
   min-width: 0;
   min-height: 0;
   margin: 12px 6px 8px 14px;
   /* As its room shrinks (Restart and Close come under it), what it drew stands as tall as before until it is fitted
      again: cut here, or it lay over them and took their press. */
   overflow: clip;
+  /* Its room is its cell's, never what xterm.js drew in it. */
+  contain: strict;
 }
 .tm-x .xterm {
   height: 100%;
@@ -374,6 +397,31 @@
 .tm-x .xterm .xterm-viewport {
   overflow: hidden;
   background-color: transparent;
+}
+/* Its cursor blinks in two steps a second (`domRows.ts`), not by xterm.js's own animation, which styles it on every frame. */
+.tm-x .xterm-rows .xterm-cursor-blink {
+  animation: none !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-bar {
+  box-shadow: none !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-underline {
+  border-bottom-color: transparent !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-block {
+  background-color: transparent !important;
+  color: inherit !important;
+}
+/* The scrollback's slider: a pill, in the middle of its 14px on a desktop and nearer the edge under a finger, which never
+   drags it. xterm.js writes its box on the element itself. */
+.tm-x .xterm .xterm-scrollable-element > .scrollbar > .slider {
+  left: 5px !important;
+  width: 6px !important;
+  border-radius: var(--u-r-pill);
+}
+.tm-host:is([data-coarse], [data-phone]) .tm-x .xterm .xterm-scrollable-element > .scrollbar > .slider {
+  left: 8px !important;
+  width: 4px !important;
 }
 /* Two panes: the one with the keyboard stands on the panel's tone and the other halfway back to the page's, each with
    its tab in the same tone; never by dimming the other's text, which put its colours under 4.5:1. */
@@ -418,6 +466,36 @@
 }
 :is(.tm-strip, .tm-exit-w)[data-tone="fault"] > .u-ic {
   color: var(--u-fault);
+}
+/* A narrow pane's lines run its whole width, so there a pill that stays has a row of its own over them and covers none. One
+   that passes in a moment (Catching up, Reconnecting) stays over them: a row that came and went would have the shell fitted
+   twice for it, and lose lines doing so. */
+@container tm-pane (max-width: 600px) {
+  .tm-view {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .tm-view > .tm-strip:not([data-tone="busy"]) {
+    position: static;
+    grid-row: 1;
+    justify-self: stretch;
+    max-width: none;
+    margin: 8px 8px 0;
+  }
+  .tm-view > .tm-strip:not([data-tone="busy"]) > .tm-pill {
+    margin-inline-start: auto;
+  }
+  .tm-view > .tm-x {
+    grid-row: 2;
+  }
+  .tm-view > .tm-exit {
+    grid-row: 3;
+  }
+}
+/* Its words and what to do about it, whole: what more there is to say makes way. */
+@container tm-pane (max-width: 367px) {
+  .tm-strip-q {
+    display: none;
+  }
 }
 
 .tm-chip {
@@ -702,66 +780,459 @@
   line-height: 20px;
   text-align: center;
 }
-.tm-keys {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* What stands under the terminal by a finger: the key bar (or Find, or what is selected), and the Controls deck in the
+   keyboard's place. One surface on the page's ground: no panel, no rule, no shadow round it. Bar, deck, selection and
+   pane share one edge: 8px on a phone, the page's gutter elsewhere (a key paints 2px in from its target's end, so the
+   targets start 2px before it). A notch on a sideways phone is the frame's to clear (`sidebar-ux.css`), never counted
+   again here. */
+.tm-host {
+  --tm-edge: var(--u-gutter);
+}
+.tm-host[data-phone] {
+  --tm-edge: 8px;
+}
+.tm-foot {
+  --tm-l: calc(var(--tm-edge) - 2px);
+  --tm-r: calc(var(--tm-edge) - 2px);
+  position: relative;
+  z-index: 2;
   flex: none;
   min-width: 0;
-  padding: 6px var(--u-gutter) calc(8px + var(--u-safe-b, 0px));
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
   background: var(--u-ground);
 }
-html[data-u-kb] .tm-keys {
+/* The narrowest phones: 8 keys of 44px need every pixel but 8. */
+@container main (max-width: 363px) {
+  .tm-foot {
+    --tm-l: 4px;
+    --tm-r: 4px;
+  }
+}
+/* What the deck keeps clear at the screen's foot: the device's own strip, or 6px. Read by script, whatever the shell says
+   of it. */
+.tm-safe {
+  position: absolute;
+  width: 0;
+  height: max(6px, env(safe-area-inset-bottom, 0px));
+  visibility: hidden;
+}
+/* Its arrows are a keyboard's: Left points left on every page. */
+.tm-foot.tm-foot svg[data-turns] {
+  scale: none;
+}
+
+/* 8 keys that never scroll. Each fills its cell and paints all but 2px of either side, so no press falls between two. */
+.tm-keys {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(44px, 1fr));
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 6px var(--tm-r) calc(8px + var(--u-safe-b, 0px)) var(--tm-l);
+}
+.tm-keys[data-tier="tiny"] {
+  grid-template-columns: repeat(6, minmax(44px, 1fr));
+}
+.tm-keys:is([data-tier="wide"], [data-tier="full"]) {
+  display: flex;
+}
+/* On the keyboard, or on the deck in its place, the device's own strip is under those. */
+html[data-u-kb] .tm-keys,
+.tm-foot:is([data-panel="deck"], [data-panel="letters"]):not([data-moving]) > :is(.tm-keys, .tm-pick) {
   padding-bottom: 6px;
 }
-.tm-keys::-webkit-scrollbar {
-  display: none;
-}
 .tm-key {
+  position: relative;
   display: grid;
   place-items: center;
-  flex: none;
+  align-content: center;
+  box-sizing: border-box;
   min-width: 44px;
   height: 44px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--u-r-pill);
+  padding: 0;
+  border: 0 solid transparent;
+  border-inline-width: 2px;
+  border-radius: 24px / 22px;
   background: var(--u-control-g);
-  color: var(--u-text);
-  font: 500 14px/20px var(--u-mono);
-  touch-action: manipulation;
+  background-clip: padding-box;
+  white-space: nowrap;
+  /* Up, it fades back; down, it is there in the same frame. */
+  transition: background-color var(--u-release) ease;
+  touch-action: none;
+  -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
   cursor: pointer;
 }
-/* Keys of one kind (the arrows, the signs) share a track: one pill of them, each a target of its own. */
-.tm-key-g {
-  display: inline-flex;
-  flex: none;
-  border-radius: var(--u-r-pill);
-  background: var(--u-control-g);
-}
-.tm-key-g > .tm-key {
-  background: none;
-}
-.tm-key:active {
-  background: color-mix(in srgb, var(--u-control-g) 84%, var(--u-text));
-}
-.tm-key[aria-pressed="true"] {
-  background: var(--u-button);
-  color: var(--u-on-button);
-}
-.tm-key[data-k="paste"] {
-  padding: 0 14px;
+/* Words in the page's own face, what is typed as it is typed. Under the foot's name: the kit has a page's buttons inherit
+   their type by a rule that outweighs a key's class alone. */
+.tm-foot .tm-key {
+  color: var(--u-text);
   font: var(--u-t-ui);
 }
+.tm-foot .tm-key:is([data-soft], .tm-set-b) {
+  color: var(--u-text-2);
+}
+.tm-foot .tm-key[data-k^="ctrl-"] {
+  font: 500 13px/16px var(--u-mono);
+}
+.tm-foot .tm-key[data-k^="sign-"] {
+  font: 500 17px/20px var(--u-mono);
+}
+.tm-foot .tm-key[data-k="shift-tab"] {
+  line-height: 16px;
+}
+.tm-keys:is([data-tier="wide"], [data-tier="full"]) .tm-key {
+  flex: none;
+  width: 48px;
+}
+/* Keys of one kind (the arrows, the signs) share a track: one pill of them, each a target of its own. */
+.tm-key-g {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(44px, 1fr);
+  box-sizing: border-box;
+  min-width: 0;
+  border: 0 solid transparent;
+  border-inline-width: 2px;
+  border-radius: 24px / 22px;
+  background: var(--u-control-g);
+  background-clip: padding-box;
+}
+.tm-key-g > .tm-key {
+  border-inline-width: 0;
+  background-color: transparent;
+}
+/* On the bar a track's keys fill its cells to the edge, as every key does its own: 44 each at 360px. Only its paint
+   stands 2px in. */
+.tm-keys .tm-key-g {
+  position: relative;
+  isolation: isolate;
+  border: 0;
+  background: none;
+}
+.tm-keys .tm-key-g::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  z-index: -1;
+  border-radius: 22px;
+  background: var(--u-control-g);
+}
+.tm-keys > .tm-key-g {
+  grid-column: span 4;
+}
+.tm-keys[data-tier="tiny"] > .tm-key-g {
+  grid-column: span 2;
+}
+.tm-key .u-ic {
+  width: 18px;
+  height: 18px;
+}
+.tm-key > span {
+  min-width: 0;
+}
+.tm-key-q {
+  color: var(--u-text-2);
+  font: var(--u-t-dock);
+}
+.tm-key:is([data-down], .tm-act:active, .tm-trig:active, .tm-set-b:active, .tm-down:active, .tm-pick-x:active):not([aria-disabled]) {
+  background-color: color-mix(in srgb, var(--u-control-g) 84%, var(--u-text));
+  color: var(--u-text);
+  transition-duration: 0s;
+}
+.tm-key[data-down="again"] {
+  background-color: color-mix(in srgb, var(--u-control-g) 76%, var(--u-text));
+}
+.tm-key[data-down] .tm-key-q {
+  color: var(--u-text);
+}
+.tm-key[aria-disabled] {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+.tm-key[aria-busy] {
+  opacity: var(--u-dim);
+}
+/* A track dims as one, its ground with its keys. */
+.tm-key-g[data-dim] {
+  opacity: var(--u-dim);
+}
+.tm-key-g[data-dim] > .tm-key[aria-disabled] {
+  opacity: 1;
+}
+/* Held for the next key: a half tone. Locked: the full one, and a small pill under the word, so the two are never told
+   apart by tone alone. */
+.tm-key[data-mod="next"] {
+  background-color: color-mix(in srgb, var(--u-control-g) 68%, var(--u-text));
+  color: var(--u-text);
+}
+.tm-foot .tm-key[data-mod="locked"] {
+  background-color: var(--u-button);
+  color: var(--u-on-button);
+}
+.tm-key[data-mod="locked"]::after {
+  content: "";
+  position: absolute;
+  inset-block: calc(50% + 11px) auto;
+  inset-inline-start: calc(50% - 6px);
+  width: 12px;
+  height: 2px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-on-button);
+}
+.tm-key-g > .tm-key:is([data-mod], [data-down]) {
+  border-radius: 22px;
+}
+.tm-keys-x {
+  display: flex;
+  align-items: center;
+  transition: opacity var(--u-fast) ease;
+}
+.tm-keys-x > .tm-key-g {
+  grid-auto-columns: 44px;
+}
+.tm-keys-x .tm-key-g > .tm-key {
+  width: 44px;
+}
+.tm-keys:is([data-tier="wide"], [data-tier="full"]) .tm-keys-x > .tm-act {
+  width: 68px;
+}
+.tm-keys-x[data-stowed] {
+  opacity: 0;
+}
+.tm-keys:is([data-tier="wide"], [data-tier="full"]) > .tm-trig {
+  margin-inline-start: auto;
+}
 
-/* The phone: the panes run nearer the edges, a panel's corners. */
+/* What is selected, in the keys' place: how much, Copy, and the way out. */
+.tm-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 6px var(--tm-r) calc(8px + var(--u-safe-b, 0px)) calc(var(--tm-l) + 10px);
+}
+html[data-u-kb] .tm-pick {
+  padding-bottom: 6px;
+}
+.tm-pick-n {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-pick .tm-pill[data-pri] {
+  min-width: 96px;
+}
+.tm-pick .tm-pill[data-pri] .u-ic {
+  color: inherit;
+}
+.tm-pick .tm-pick-x {
+  width: 48px;
+}
+
+/* The deck's room: exactly what the keyboard is not covering of its own, in the same pass that moves the shell, so
+   letters and Controls swap with the terminal's height the same all the way. */
+/* Down, the deck is kept and put away with no room of its own (`data-stowed`, a name no other rule in the app has: under one
+   that has, `.cm[data-off] > span`, each of its spans was styled again as it was set). `content-visibility` keeps each key's style as it was, so
+   it comes up laid out and no more: not drawn, not read out, given no focus. Taken out by `display`, every key was matched
+   against all of the app's rules again at each opening, which took longer than the slide. */
+.tm-slot.tm-slot[data-stowed] {
+  position: absolute;
+  inset: 56px 0 auto;
+  height: 0;
+}
+.tm-slot[data-stowed][data-kept] {
+  content-visibility: hidden;
+}
+@supports not (content-visibility: hidden) {
+  .tm-slot[data-stowed][data-kept] {
+    display: none;
+  }
+}
+.tm-slot {
+  overflow: clip;
+  height: max(0px, var(--tm-k) - (var(--tm-full) - var(--app-h, var(--tm-full))));
+}
+/* Sliding up from rest, or back: laid over nothing, so the terminal is given its new size once. */
+.tm-foot[data-moving] .tm-slot {
+  position: absolute;
+  inset: 56px 0 auto;
+  height: var(--tm-k);
+  background: var(--u-ground);
+}
+/* Three groups: the top row, the set, the foot row. Room to spare goes to the rows and to the two gaps that part them, so
+   they read as three and not as one wall. `env()`, never `--u-safe-b`: that is 0 while the keyboard is up, and the keys
+   would shift half way through a swap. */
+.tm-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(48px, 56px) minmax(0, 8px) repeat(3, minmax(48px, 56px)) minmax(0, 8px) minmax(48px, 56px);
+  align-content: start;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--tm-k);
+  padding: 0 var(--tm-r) max(6px, env(safe-area-inset-bottom, 0px)) var(--tm-l);
+}
+.tm-set {
+  display: contents;
+}
+/* Each key's cell is its row's whole height; it paints all but 2px of either end, a true capsule however tall the row. In a
+   track it paints 3px in from the track's own edge, its round following it. */
+.tm-deck .tm-key {
+  width: 100%;
+  height: 100%;
+  min-height: 48px;
+  border-width: 2px;
+  border-radius: var(--u-r-pill);
+}
+.tm-deck .tm-key-g {
+  height: 100%;
+  border-width: 2px;
+  border-radius: var(--u-r-pill);
+}
+.tm-deck .tm-key-g > .tm-key {
+  min-height: 44px;
+  border-width: 3px;
+  border-radius: var(--u-r-pill);
+}
+.tm-row {
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(44px, 1fr));
+  height: 100%;
+}
+.tm-deck .tm-key[data-two] {
+  gap: 1px;
+}
+.tm-dk-top,
+.tm-dk-foot {
+  display: flex;
+  height: 100%;
+}
+.tm-dk-top {
+  grid-row: 1;
+}
+.tm-dk-foot {
+  grid-row: 7;
+}
+.tm-row:nth-child(1) {
+  grid-row: 3;
+}
+.tm-row:nth-child(2) {
+  grid-row: 4;
+}
+.tm-row:nth-child(3) {
+  grid-row: 5;
+}
+/* The top row on the sets' own columns. Where a machine has no clipboard to get, Paste takes its room, and Shift, Alt and
+   Meta stay where the thumb has them. */
+.tm-dk-lead {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(136px, 6fr) minmax(56px, 3fr) minmax(100px, 5fr);
+  min-width: 0;
+  height: 100%;
+}
+.tm-dk-lead[data-two] {
+  grid-template-columns: minmax(136px, 6fr) minmax(56px, 8fr);
+}
+.tm-sets {
+  flex: 1 1 auto;
+}
+.tm-foot .tm-set-b[aria-selected="true"] {
+  background-color: color-mix(in srgb, var(--u-control-g) 84%, var(--u-text));
+  color: var(--u-text);
+}
+.tm-deck .tm-down {
+  flex: none;
+  width: auto;
+  aspect-ratio: 1;
+}
+/* Tools: words, two to a row. */
+.tm-tools-g {
+  display: grid;
+  grid-row: 3 / span 3;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  height: 100%;
+}
+.tm-size {
+  display: grid;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+}
+.tm-size > .tm-seg {
+  display: grid;
+  grid-template-columns: 1fr minmax(52px, 1fr) 1fr;
+  height: auto;
+  background: var(--u-control-g);
+}
+.tm-size .tm-seg-b.tm-seg-b {
+  min-width: 44px;
+  height: 100%;
+  margin: 0;
+  font: var(--u-t-ui);
+}
+/* Every set at once: two by two, the top row on the same two columns. */
+.tm-deck[data-lay="all"] {
+  grid-template-rows: minmax(48px, 56px) 8px minmax(296px, 344px);
+}
+.tm-deck[data-lay="all"] .tm-dk-top {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 6fr);
+  column-gap: 12px;
+}
+.tm-deck[data-lay="all"] .tm-down {
+  justify-self: end;
+}
+.tm-dk-all {
+  display: grid;
+  grid-row: 3;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 7fr) minmax(0, 6fr);
+  gap: 8px 12px;
+  height: 100%;
+}
+.tm-dk-all > .tm-set {
+  display: grid;
+  grid-template-rows: repeat(3, minmax(48px, 1fr));
+}
+.tm-deck[data-lay="all"] .tm-row {
+  grid-row: auto;
+}
+.tm-deck[data-lay="all"] .tm-tools-g {
+  grid-row: 1 / span 3;
+}
+/* A phone on its side: the sets' switch on the top row, each set in two. */
+.tm-deck[data-lay="short"] {
+  grid-template-rows: minmax(48px, 56px) minmax(0, 8px) repeat(2, minmax(48px, 56px));
+}
+.tm-deck[data-lay="short"] .tm-dk-lead {
+  flex: 0 100 360px;
+  min-width: 292px;
+}
+.tm-deck[data-lay="short"] .tm-sets {
+  flex: 1 1 300px;
+}
+.tm-deck[data-lay="short"] .tm-tools-g {
+  grid-row: 3 / span 2;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tm-deck[data-lay="short"] .tm-key[data-two] {
+  line-height: 14px;
+}
+
+/* Under a finger the keys stand close under the pane. The phone: the panes run nearer the frame's edges, as its keys do, a
+   panel's corners. */
+.tm-host[data-coarse]:not([data-phone]) .tm-page > .tm-body {
+  padding-bottom: 4px;
+}
 .tm-host[data-phone] .tm-page > .tm-body {
-  padding: 4px 8px 4px;
+  padding: 4px var(--tm-edge);
 }
 .tm-host[data-phone] .tm-view {
   border-radius: var(--u-r-panel);
@@ -773,8 +1244,12 @@ html[data-u-kb] .tm-keys {
 .tm-host[data-phone] .tm-x {
   margin: 8px 4px 6px 10px;
 }
+/* How it ended starts where its lines do. */
+.tm-host[data-phone] .tm-exit {
+  padding-inline-start: 10px;
+}
 /* Under a finger: 44px to press. In the bar 36 of them are painted, centred, so its pills stand clear of its edges. */
-.tm-host:is([data-coarse], [data-phone]) .tm-bar :is(.tm-sess, .tm-seg, .tm-tool) {
+.tm-host:is([data-coarse], [data-phone]) .tm-bar :is(.tm-sess, .tm-tool) {
   box-sizing: border-box;
   height: 44px;
   border: 0 solid transparent;
@@ -789,21 +1264,15 @@ html[data-u-kb] .tm-keys {
 .tm-host[data-coarse] .tm-pill {
   min-height: 44px;
 }
-.tm-host:is([data-coarse], [data-phone]) .tm-seg,
-.tm-sheet .tm-seg {
+.tm-host:is([data-coarse], [data-phone]) .tm-seg {
   padding: 0;
 }
-.tm-host:is([data-coarse], [data-phone]) .tm-seg-b,
-.tm-sheet .tm-seg-b {
+.tm-host:is([data-coarse], [data-phone]) .tm-seg-b {
   min-width: 44px;
   height: 44px;
 }
-.tm-host:is([data-coarse], [data-phone]) .tm-seg-v,
-.tm-sheet .tm-seg-v {
+.tm-host:is([data-coarse], [data-phone]) .tm-seg-v {
   min-width: 52px;
-}
-.tm-host[data-coarse] .tm-bar .tm-seg-b {
-  margin-block: -4px;
 }
 /* On a pane, what to do about how it stands. */
 .tm-host[data-coarse] .tm-strip > .tm-pill {
@@ -814,14 +1283,6 @@ html[data-u-kb] .tm-keys {
   border-block-width: 8px;
   border-radius: 14px / 22px;
   background-clip: padding-box;
-}
-/* The phone's keys, closer: Esc to the last arrow stand whole on a 390px screen, with the signs' track begun after. */
-.tm-host[data-phone] .tm-keys {
-  gap: 4px;
-  padding-inline: 8px;
-}
-.tm-host[data-phone] .tm-key:not([data-k="paste"]) {
-  padding-inline: 5px;
 }
 /* Alone at a tablet's bar's end, a pressed tool's round ends where the terminal under it does. */
 .tm-host[data-coarse]:not([data-phone]) .tm-tools > .tm-tool:last-child {
@@ -913,8 +1374,7 @@ html[data-u-kb] .tm-find[data-foot] {
   border-radius: var(--u-r-pill);
 }
 /* On a sheet, whose own ground is the panel's: a step up from it is the control's tone, not the ground's. */
-.tm-sheet .tm-sheet-r[data-on],
-.tm-sheet .tm-seg {
+.tm-sheet .tm-sheet-r[data-on] {
   background: var(--u-control);
 }
 .tm-sheet-b {
@@ -955,15 +1415,18 @@ html[data-u-kb] .tm-find[data-foot] {
 .tm-sheet .tm-starts {
   justify-content: flex-start;
 }
-.tm-sheet-t {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 /* What a close would end: its facts, a name and a value to a row, close together. */
 .tm-facts.u-facts {
   --u-facts-k: 72px;
   gap: 6px;
+}
+
+/* A toast stands in the pane's top right corner while a terminal is shown, never on the bar or the tabs, whose controls it
+   would cover for as long as it can paste (`TerminalScreen.tsx` measures where the pane starts; a phone keeps the kit's
+   place), nor on the offline bar, under the page's own (`InitialSync.tsx`). */
+html[data-u-tm-pane] .u-toast-stack {
+  top: max(calc(var(--u-tm-pane) + 12px), calc(var(--u-sy-off-foot, 0px) + 14px));
+  right: calc(var(--u-gutter) + 12px + var(--u-safe-r, 0px));
 }
 
 /* A control's icon is never the press's target: the button is (a press on an icon's `<use>` was not taken as the

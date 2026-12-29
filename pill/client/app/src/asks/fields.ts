@@ -10,14 +10,17 @@ export type Field = { label: string; after: string; before: string };
 
 const LABELLED = /^([A-Z][A-Za-z0-9 '()]{0,39}): ([\s\S]*)$/;
 
-/** "Label: value; Label: value" as pairs, or null when the text does not start with a label. */
-export function splitFields(text: string): Array<[string, string]> | null {
+/**
+ * "Label: value; Label: value" as pairs, or null when the text does not start with a label. `asWritten`: each value with
+ * the spaces it starts with, where they say whose words it is (`PluginAsk.tsx`).
+ */
+export function splitFields(text: string, asWritten = false): Array<[string, string]> | null {
   const t = text.trim();
   if (!t) return null;
   const out: Array<[string, string]> = [];
   for (const seg of t.split("; ")) {
     const m = LABELLED.exec(seg);
-    if (m) out.push([m[1]!.trim(), m[2]!.trim()]);
+    if (m) out.push([m[1]!.trim(), asWritten ? m[2]! : m[2]!.trim()]);
     else if (out.length) out[out.length - 1]![1] += `; ${seg}`;
     else return null;
   }

@@ -1,5 +1,5 @@
-// Where the member had read to in a thread, and what came since: the seam drawn over it ("New") and the count in the
-// head. Pure, so it is tested with no page; `Thread.tsx` draws it, `seen.ts` says up to when it was read.
+// Where the member had read to in a thread, and what came since: the seam drawn over it ("New"). Pure, so it is tested
+// with no page; `Thread.tsx` draws it, `seen.ts` says up to when it was read.
 
 import { ownMessage } from "./blocks";
 import type { Turn } from "./blocks";

@@ -4,6 +4,8 @@
 
 import { PairError, PairLinkError, isLanHost, isLoopbackHost, isTailnetHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, relaySocket, signOutDevice, withScheme } from "@pill/sync";
 import { isConnectOnly } from "../platform";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/home";
 import { desktopWorkspace, thisWord } from "../shell/workspace";
 import { hubFeedAt } from "./hubFeed";
 import { pairingLinkIn, relayKey, relayToConfirm } from "./relayLink";
@@ -319,44 +321,45 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
 export function saidOf(fault: Fault): string {
   switch (fault) {
     case "unreachable":
-      return "No answer. Check that Pill is open on your other device.";
+      return t("home.fault.unreachable");
     case "invalid":
-      return "That isn't a pairing link.";
+      return t("home.fault.invalid");
     case "badLink":
-      return "Part of the link is missing. Copy it again.";
+      return t("home.fault.badLink");
     case "missing":
     case "wrong":
-      return "No Pill at this address.";
+      return t("home.fault.none");
     case "notPaired":
-      return "Found it. Now paste the pairing link from that device.";
+      return t("home.fault.notPaired");
     case "unpaired":
-      return "This link was used or has expired. Copy a new one.";
+      return t("home.fault.unpaired");
     case "elsewhere":
-      return "This link is for a different device. Copy a new one.";
+      return t("home.fault.elsewhere");
     case "denied":
-      return "Denied on your other device.";
+      return t("home.fault.denied");
     case "late":
-      return "Not approved in time. Copy a new link.";
+      return t("home.fault.late");
     case "throttled":
-      return "Too many tries. Wait a minute.";
+      return t("home.fault.throttled");
     case "nearOnly":
-      return "This link only works on the computer it came from. There, choose pill.link, then copy the new link.";
+      return t("home.fault.nearOnly");
     case "ownLink":
-      return `This link is from ${thisWord()}. Copy one from your other device.`;
+      return t("home.fault.ownLink", { here: thisWord() });
     case "notSaved":
-      return `Couldn't save the sign-in on ${thisWord()}. Your other device approved it, so no new link is needed.`;
+      return t("home.fault.notSaved", { here: thisWord() });
     case "notLeft":
-      return "Couldn't sign this browser out. It is still signed in to Pill on this computer.";
+      return t("home.fault.notLeft");
     case "mixedContent":
-      return "Your browser blocks plain http from this https page. Open the http address directly, use its https address, or use the Pill app.";
+      return t("home.fault.mixedContent");
   }
 }
 
 /** A fault as a heading (its first sentence, with no full stop) and the line under it, if there is more to say. */
 export function saidApart(fault: Fault): { head: string; rest: string } {
   const all = saidOf(fault);
-  const end = all.indexOf(". ");
-  return end < 0 ? { head: all.replace(/\.$/, ""), rest: "" } : { head: all.slice(0, end), rest: all.slice(end + 2) };
+  // Chinese ends one with a stop of its own, with no space after it.
+  const end = /\. |。(?=.)/.exec(all);
+  return end ? { head: all.slice(0, end.index), rest: all.slice(end.index + end[0].length) } : { head: all.replace(/[.。]$/, ""), rest: "" };
 }
 
 /** Whether what was pasted is done with once it failed so: spent, or never going to work. Else it stays to be tried again. */

@@ -12,7 +12,7 @@
 //   inclusive). Notes show as annotations under their last line; choosing one marks it in place, without drawing the
 //   file again.
 // - Markdown: drawn by the app's own Markdown renderer (`md/Words`, no raw HTML), its ```` ```mermaid ```` blocks drawn
-//   by the app's diagram frame (`wiki/Mermaid`: `securityLevel: "strict"`, in a sandboxed frame, shown back as an
+//   by the app's diagram frame (`wiki/Mermaid`: `securityLevel: "stricter"`, in a sandboxed frame, shown back as an
 //   `<img>`, never markup). Headings are its outline. Chosen words are a `text` selector: its UTF-16 offsets (spanning
 //   exactly the chosen text) only when the source holds the words once, or as many times as the page shows them (then
 //   the same copy); otherwise the quote alone, with the words around it as the reader saw them.
@@ -66,6 +66,9 @@ import { pressOf, textNotesOn, useTextMarks } from "../textMarks";
 import { lessMotion } from "../../appearance/motion";
 import { paletteKey } from "../../appearance/active";
 import { prefsInForce } from "../../appearance/store";
+import { bodyLang } from "../../viz/bodyLang";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 
 /** A text too large to read whole, as shown so far: none yet while its first window is read; a read that failed says why. */
 type Long = { view: TextView | null; busy: boolean; error: string | null };
@@ -358,13 +361,13 @@ type TextEdit = ReturnType<typeof useTextEdit>;
  * The bar's tools for a text that edits: the two modes (Preview or View, and Edit), then Undo, Redo and Save while
  * editing (or while edits wait), as Pill Office has them.
  */
-function EditTools(props: { e: TextEdit; label: string; viewWord: "Preview" | "View"; editing: boolean; onMode: (m: "view" | "edit") => void }): JSX.Element {
+function EditTools(props: { e: TextEdit; label: string; viewWord: string; editing: boolean; onMode: (m: "view" | "edit") => void }): JSX.Element {
   const e = () => props.e;
   return (
     <ChromeTools label={props.label}>
-      <ToolGroup label="Mode">
+      <ToolGroup label={tr("deliverables.doc.mode")}>
         <IconTool icon="i-eye" label={props.viewWord} pressed={!props.editing} onClick={() => props.onMode("view")} />
-        <IconTool icon="i-edit" label="Edit" pressed={props.editing} disabled={e().edit.conflict()} onClick={() => props.onMode("edit")} />
+        <IconTool icon="i-edit" label={tr("deliverables.edit")} pressed={props.editing} disabled={e().edit.conflict()} onClick={() => props.onMode("edit")} />
       </ToolGroup>
       <Show when={(props.editing || e().dirty()) && !e().edit.conflict()}>
         <ToolSep />
@@ -508,7 +511,7 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
       when={long()?.view}
       fallback={
         <Show when={long()?.error} fallback={<p class="dla-wait">{props.opening}</p>}>
-          {(why) => <Notice title={props.title} detail={why()} action={props.inline ? undefined : { label: "Try again", run: () => props.t.retry() }} />}
+          {(why) => <Notice title={props.title} detail={why()} action={props.inline ? undefined : { label: tr("deliverables.tryAgain"), run: () => props.t.retry() }} />}
         </Show>
       }
     >
@@ -521,23 +524,23 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
               </For>
             </pre>
           </div>
-          <div class="dla-more" role="group" aria-label="More of this file" aria-busy={long()?.busy ? "true" : undefined}>
+          <div class="dla-more" role="group" aria-label={tr("deliverables.doc.moreOfThisFile")} aria-busy={long()?.busy ? "true" : undefined}>
             <span class="dla-readout dla-facts dla-more-t" role="status">
               <span>
                 <bdi dir="ltr">{readout(v())}</bdi>
               </span>
-              <span>Plain text</span>
+              <span>{tr("deliverables.doc.plainText")}</span>
             </span>
             <Show when={long()?.error}>{(why) => <span class="dla-more-err" role="alert">{why()}</span>}</Show>
             <span class="dla-more-acts">
               <Show when={moreToShow(v())}>
                 <button type="button" class="dla-tool dla-more-b" data-more="" ref={(el) => (moreButton = el)} aria-disabled={long()?.busy ? "true" : undefined} onClick={() => void onMore()}>
-                  {`Load more (+${sizeWords(TEXT_WINDOW)})`}
+                  {tr("deliverables.doc.loadMore", { size: sizeWords(TEXT_WINDOW) })}
                 </button>
               </Show>
               <Show when={!!props.download}>
                 <button type="button" class="dla-tool dla-more-b" data-download="" ref={(el) => (downloadButton = el)} aria-disabled={props.downloading ? "true" : undefined} onClick={() => props.download?.()}>
-                  Download full file
+                  {tr("deliverables.load.downloadFull")}
                 </button>
               </Show>
             </span>
@@ -561,9 +564,9 @@ function Unread(props: { t: TextState; adapter: DeliverableAdapterProps; opening
       when={props.t.long()}
       fallback={
         <Show when={!props.t.waiting()} fallback={<Streaming name={props.adapter.deliverable.name} progress={props.t.progress()} onCancel={props.t.cancel} opening={props.opening} inline={inline()} />}>
-          <Show when={!props.t.stopped()} fallback={<FileTile kind={kindWord(props.adapter)} size={props.t.stoppedSize()} inline={inline()} action={{ label: "Load file", run: () => props.t.reread() }} />}>
+          <Show when={!props.t.stopped()} fallback={<FileTile kind={kindWord(props.adapter)} size={props.t.stoppedSize()} inline={inline()} action={{ label: tr("deliverables.open.loadFile"), run: () => props.t.reread() }} />}>
           <Show when={props.t.dropped()} fallback={<Notice title={props.title} detail={props.t.failure() ?? undefined} />}>
-            <Notice title={DROPPED.title} detail={DROPPED.detail} action={inline() ? undefined : { label: "Try again", run: () => props.t.reread() }} />
+            <Notice title={DROPPED.title} detail={DROPPED.detail} action={inline() ? undefined : { label: tr("deliverables.tryAgain"), run: () => props.t.reread() }} />
           </Show>
           </Show>
         </Show>
@@ -583,8 +586,8 @@ function DocTools(props: { label: string; preview: boolean; size: number | null;
   return (
     <div class="dla-tools" role="toolbar" aria-label={props.label}>
       <span class="dla-seg">
-        <Tool label="Preview" pressed={props.preview} onClick={() => props.onPick("preview")} />
-        <Tool label="Source" pressed={!props.preview} onClick={() => props.onPick("source")} />
+        <Tool label={tr("deliverables.deploy.preview")} pressed={props.preview} onClick={() => props.onPick("preview")} />
+        <Tool label={tr("deliverables.doc.source")} pressed={!props.preview} onClick={() => props.onPick("source")} />
       </span>
       <Show when={props.size}>
         {(n) => (
@@ -615,10 +618,10 @@ function PlainText(props: { text: string; label: string; facts?: boolean }): JSX
           <span>
             <bdi dir="ltr">{sizeWords(byteLength(props.text))}</bdi>
           </span>
-          <span>Plain text</span>
+          <span>{tr("deliverables.doc.plainText")}</span>
         </p>
       </Show>
-      <pre class="out dla-plain" data-wrap={plainWraps()} tabindex="0" role="group" aria-label={props.label}>
+      <pre class="out dla-plain" lang={bodyLang(props.text)} data-wrap={plainWraps()} tabindex="0" role="group" aria-label={props.label}>
         {props.text}
       </pre>
     </>
@@ -794,7 +797,7 @@ function CodeFile(props: { name: string; text: string; path: string; adapter: De
   return (
     <div class="dla-code">
       <Show when={picked()}>
-        {(p) => <p class="dla-hint">{p().start === p().end ? `Line ${p().start}` : `Lines ${p().start} to ${p().end}`}</p>}
+        {(p) => <p class="dla-hint">{p().start === p().end ? tr("deliverables.doc.line", { n: String(p().start) }) : tr("deliverables.doc.lines", { from: String(p().start), to: String(p().end) })}</p>}
       </Show>
       {/* The box the file scrolls in, reached by the keyboard; never in a card, whose crop is inert. */}
       <div class="pz-d pz-c dla-code-host" data-scroll-x="" ref={(el) => (host = el)} role="group" aria-label={props.name} tabindex={props.adapter.placement === "inline" ? undefined : 0} onKeyDown={sideways}>
@@ -834,9 +837,9 @@ function CodeView(props: DeliverableAdapterProps): JSX.Element {
   };
   return (
     <div class="dla dla-code-a" data-placement={props.placement} data-editing={editing() ? "" : undefined}>
-      <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the file" title="This file can’t be opened here" />}>
+      <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening={tr("deliverables.doc.openingTheFile")} title={tr("deliverables.doc.thisFileCantBeOpenedHere")} />}>
         <Show when={e.editable() || e.dirty()}>
-          <EditTools e={e} label="Edit" viewWord="View" editing={editing()} onMode={pick} />
+          <EditTools e={e} label={tr("deliverables.edit")} viewWord={tr("deliverables.view")} editing={editing()} onMode={pick} />
         </Show>
         <EditNotices edit={e.edit} />
         <Show when={editing()} fallback={<CodeOrPlain name={props.deliverable.name} text={e.text()!} path={path()} adapter={props} />}>
@@ -901,7 +904,7 @@ function WholeWait(props: { t: TextState; adapter: DeliverableAdapterProps; open
       when={props.t.whole()?.s === "stopped" || failed()}
       fallback={<Streaming name={props.adapter.deliverable.name} progress={props.t.wholeAt()} onCancel={props.onCancel} opening={props.opening} inline={inline()} />}
     >
-      <FileTile icon="i-code" kind={kindWord(props.adapter)} size={props.t.size()} said={failed() ? "The preview didn’t load" : null} inline={inline()} action={{ label: failed() ? "Try again" : props.load, run: () => (props.onLoad ?? props.t.loadWhole)() }} />
+      <FileTile icon="i-code" kind={kindWord(props.adapter)} size={props.t.size()} said={failed() ? tr("deliverables.doc.thePreviewDidntLoad") : null} inline={inline()} action={{ label: failed() ? tr("deliverables.tryAgain") : props.load, run: () => (props.onLoad ?? props.t.loadWhole)() }} />
     </Show>
   );
 }
@@ -1086,25 +1089,25 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
       <Show
         when={t.text() !== null || (huge() && mode() === "preview")}
         fallback={
-          <Unread t={t} adapter={props} opening="Opening the document" title="This document can’t be opened here" tools={<DocTools label="Document view" preview={false} size={null} onPick={pickView} />} />
+          <Unread t={t} adapter={props} opening={tr("deliverables.doc.openingTheDocument")} title={tr("deliverables.doc.thisDocumentCantBeOpenedHere")} tools={<DocTools label={tr("deliverables.doc.documentView")} preview={false} size={null} onPick={pickView} />} />
         }
       >
         <Show when={e.editable() || e.dirty()}>
-          <EditTools e={e} label="Edit" viewWord={large() ? "View" : "Preview"} editing={editing()} onMode={pickEdit} />
+          <EditTools e={e} label={tr("deliverables.edit")} viewWord={large() ? tr("deliverables.view") : tr("deliverables.deploy.preview")} editing={editing()} onMode={pickEdit} />
         </Show>
         <EditNotices edit={e.edit} />
         {/* A large document keeps its Preview or Source while it edits too: shown when not in Edit. */}
         <Show when={large() && !editing()}>
-          <DocTools label="Document view" preview={mode() === "preview"} size={huge() ? null : byteLength(e.text() ?? "")} onPick={pickView} />
+          <DocTools label={tr("deliverables.doc.documentView")} preview={mode() === "preview"} size={huge() ? null : byteLength(e.text() ?? "")} onPick={pickView} />
         </Show>
         <Show when={editing()}>
           <TextEditPane e={e} label={props.deliverable.name} code={false} onEscape={() => pickEdit("view")} />
         </Show>
         <Show when={!editing() && mode() === "preview"} fallback={<Show when={!editing()}><PlainText text={e.text() ?? ""} label={props.deliverable.name} facts={!large()} /></Show>}>
-          <Show when={doc() !== null} fallback={<WholeWait t={t} adapter={props} opening="Opening the document" load="Load preview" onCancel={() => { t.cancelWhole(); setAsked("source"); }} />}>
+          <Show when={doc() !== null} fallback={<WholeWait t={t} adapter={props} opening={tr("deliverables.doc.openingTheDocument")} load={tr("deliverables.doc.loadPreview")} onCancel={() => { t.cancelWhole(); setAsked("source"); }} />}>
           {/* Only the notes whose words are not drawn here: the rest are marked in the text itself. */}
           <Show when={lostNotes().length > 0}>
-            <div class="dla-quotes" role="list" aria-label="Notes on words not shown">
+            <div class="dla-quotes" role="list" aria-label={tr("deliverables.doc.notesOnWordsNotShown")}>
               <For each={lostNotes()}>
                 {(m) => (
                   <button
@@ -1123,7 +1126,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
             </div>
           </Show>
           <div class="dla-md-sheet" data-marked={marked.marks().length ? "" : undefined}>
-          <article class="dla-md-body" data-long={long() ? "" : undefined} data-paper={props.dimPaper ? "dim" : "true"} ref={(el) => {
+          <article class="dla-md-body" lang={bodyLang(doc())} data-long={long() ? "" : undefined} data-paper={props.dimPaper ? "dim" : "true"} ref={(el) => {
               root = el;
               setMdRoot(el);
             }}
@@ -1137,7 +1140,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
             </For>
           </article>
           <Show when={marked.marks().length > 0}>
-            <div class="dla-md-marks" role="group" aria-label="Notes on this document" data-find-skip="">
+            <div class="dla-md-marks" role="group" aria-label={tr("deliverables.doc.notesOnThisDocument")} data-find-skip="">
               <For each={marked.marks()} keyed={(m) => m.n}>
                 {(m) => (
                   <button
@@ -1146,7 +1149,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
                     style={{ top: `${m().top}px`, "--_above": `${pressOf(marked.marks(), m().n).above}px`, "--_below": `${pressOf(marked.marks(), m().n).below}px` }}
                     data-selected={props.selectedNoteId && m().ids.includes(props.selectedNoteId) ? "" : undefined}
                     data-resolved={m().resolved ? "" : undefined}
-                    aria-label={`Note ${m().n}`}
+                    aria-label={tr("deliverables.note.numbered", { n: String(m().n) })}
                     onClick={() => props.onNoteSelect(m().ids[0]!)}
                   >
                     {m().n}
@@ -1262,12 +1265,12 @@ function DiffView(props: DeliverableAdapterProps): JSX.Element {
   });
   return (
     <div class="dla dla-diff" data-placement={props.placement}>
-      <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the change" title="This change can’t be opened here" />}>
+      <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening={tr("deliverables.doc.openingTheChange")} title={tr("deliverables.doc.thisChangeCantBeOpenedHere")} />}>
         <Show when={highlightable(t.text()!)} fallback={<PlainText text={t.text()!} label={props.deliverable.name} />}>
-          <div class="dla-tools" role="toolbar" aria-label="Change view">
+          <div class="dla-tools" role="toolbar" aria-label={tr("deliverables.doc.changeView")}>
             <span class="dla-seg">
-              <Tool label="Unified" pressed={style() === "unified"} onClick={() => setStyle("unified")} />
-              <Tool label="Split" pressed={style() === "split"} onClick={() => setStyle("split")} />
+              <Tool label={tr("deliverables.doc.unified")} pressed={style() === "unified"} onClick={() => setStyle("unified")} />
+              <Tool label={tr("deliverables.doc.split")} pressed={style() === "split"} onClick={() => setStyle("split")} />
             </span>
             <Show when={files().ok && (files() as { files: unknown[] }).files.length > 0}>
               <span class="dla-readout">{`${(files() as { files: unknown[] }).files.length} ${(files() as { files: unknown[] }).files.length === 1 ? "file" : "files"}`}</span>
@@ -1277,7 +1280,7 @@ function DiffView(props: DeliverableAdapterProps): JSX.Element {
             when={diffs.get() && files().ok && (files() as { files: unknown[] }).files.length > 0}
             fallback={
               <Show when={diffs.get()} fallback={<pre class="out dla-raw">{t.text()}</pre>}>
-                <Notice title="This file isn’t a change Pill can read" detail="It shows as plain text below.">
+                <Notice title={tr("deliverables.doc.thisFileIsntAChangePill")} detail={tr("deliverables.doc.itShowsAsPlainTextBelow")}>
                   <pre class="out dla-raw">{t.text()}</pre>
                 </Notice>
               </Show>
@@ -1348,13 +1351,13 @@ function usePageZoom(): PageZoom {
 function ZoomTool(props: { zoom: PageZoom; class?: string; disabled?: boolean }): JSX.Element {
   const z = () => props.zoom.z();
   return (
-    <ToolGroup label="Zoom" class={`dla-zoomer${props.class ? ` ${props.class}` : ""}${props.zoom.keys() ? " has-keys" : ""}`}>
-      <IconTool icon="i-zoom-out" label="Zoom out" disabled={props.disabled || z() <= HTML_ZOOM_LEAST} onClick={() => props.zoom.to(htmlZoomStep(z(), -1))} />
-      <button type="button" class="dla-zoomer-n" title="Reset to fit" disabled={props.disabled} onClick={() => props.zoom.to(1)}>
+    <ToolGroup label={tr("deliverables.zoom.zoom")} class={`dla-zoomer${props.class ? ` ${props.class}` : ""}${props.zoom.keys() ? " has-keys" : ""}`}>
+      <IconTool icon="i-zoom-out" label={tr("deliverables.zoom.out")} disabled={props.disabled || z() <= HTML_ZOOM_LEAST} onClick={() => props.zoom.to(htmlZoomStep(z(), -1))} />
+      <button type="button" class="dla-zoomer-n" title={tr("deliverables.zoom.reset")} disabled={props.disabled} onClick={() => props.zoom.to(1)}>
         <bdi dir="ltr" aria-live="polite">{`${Math.round(z() * 100)}%`}</bdi>
-        <span class="dla-vh">, reset to fit</span>
+        <span class="dla-vh">{tr("deliverables.zoom.resetSaid")}</span>
       </button>
-      <IconTool icon="i-zoom-in" label="Zoom in" disabled={props.disabled || z() >= HTML_ZOOM_MOST} onClick={() => props.zoom.to(htmlZoomStep(z(), 1))} />
+      <IconTool icon="i-zoom-in" label={tr("deliverables.zoom.in")} disabled={props.disabled || z() >= HTML_ZOOM_MOST} onClick={() => props.zoom.to(htmlZoomStep(z(), 1))} />
     </ToolGroup>
   );
 }
@@ -1398,7 +1401,7 @@ function LivePage(props: { page: string; html: string; adapter: DeliverableAdapt
       data-pinch-iframe={whole() ? "" : undefined}
       tabindex={whole() ? "0" : undefined}
       role={whole() ? "group" : undefined}
-      aria-label={whole() ? "Page preview" : undefined}
+      aria-label={whole() ? tr("deliverables.doc.pagePreview") : undefined}
       onFocus={(e) => props.zoom.setKeys(e.currentTarget.matches(":focus-visible"))}
       onBlur={() => props.zoom.setKeys(false)}
       ref={(el) => (box = el)}
@@ -1436,8 +1439,8 @@ function LivePage(props: { page: string; html: string; adapter: DeliverableAdapt
 
 /** A web page's two views: named by their words where the bar has the room, by their glyphs where it has not. */
 const PAGE_VIEWS: readonly TrackChoice[] = [
-  { value: "preview", label: "Preview", icon: "i-eye" },
-  { value: "source", label: "Source", icon: "i-code" },
+  { value: "preview", get label() { return tr("deliverables.deploy.preview"); }, icon: "i-eye" },
+  { value: "source", get label() { return tr("deliverables.doc.source"); }, icon: "i-code" },
 ];
 
 /**
@@ -1465,15 +1468,15 @@ function PageTools(props: {
   onKey: (e: KeyboardEvent) => void;
 }): JSX.Element {
   return (
-    <ChromeTools label="Page view">
+    <ChromeTools label={tr("deliverables.doc.pageView")}>
       <span class="dla-page-tools" ref={props.toolsRef} onKeyDown={(e) => props.onKey(e)}>
-        <ViewTrack label="View" words value={props.source ? "source" : "preview"} choices={PAGE_VIEWS} onPick={(v) => props.onView(v === "source" ? "source" : "preview")} />
-        <span class="dla-page-seen" role="group" aria-label="Page">
+        <ViewTrack label={tr("deliverables.viewWord")} words value={props.source ? "source" : "preview"} choices={PAGE_VIEWS} onPick={(v) => props.onView(v === "source" ? "source" : "preview")} />
+        <span class="dla-page-seen" role="group" aria-label={tr("deliverables.page.one")}>
           <HtmlViewTracks narrow={props.narrow} dark={props.dark} disabled={props.off} onWidth={props.onWidth} onTheme={props.onTheme} />
         </span>
         <ZoomTool zoom={props.zoom} disabled={props.off} />
         <Show when={props.full}>
-          <IconTool icon="i-full" label="Full screen" class="dla-page-full" disabled={props.off} ref={props.fullRef} onClick={props.onFull} />
+          <IconTool icon="i-full" label={tr("deliverables.place.full")} class="dla-page-full" disabled={props.off} ref={props.fullRef} onClick={props.onFull} />
         </Show>
       </span>
     </ChromeTools>
@@ -1591,7 +1594,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
   const pageTools = () => props.placement !== "inline";
   return (
     <div class="dla dla-html" data-placement={props.placement} ref={wheels} onKeyDown={onKey}>
-      <Show when={t.text() !== null || t.size() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the page" title="This page can’t be opened here" />}>
+      <Show when={t.text() !== null || t.size() !== null} fallback={<Unread t={t} adapter={props} opening={tr("deliverables.doc.openingThePage")} title={tr("deliverables.doc.thisPageCantBeOpenedHere")} />}>
         <Show when={pageTools()}>
           <PageTools
             source={source()}
@@ -1615,7 +1618,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
         {/* Over the page, never among its tools: a phone's one line of them has no room for it. In a card too, whose
             crop of such a page would be blank with no word. */}
         <Show when={!source() && linked()}>
-          <p class="dla-hint dla-page-linked">Scripts linked from other files are off</p>
+          <p class="dla-hint dla-page-linked">{tr("deliverables.doc.scriptsLinkedFromOtherFilesAre")}</p>
         </Show>
         <Show
           when={source()}
@@ -1624,7 +1627,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
               when={html() !== null}
               fallback={
                 <Show when={props.placement !== "inline"} fallback={<FileTile icon="i-code" kind={kindWord(props)} size={t.size()} inline />}>
-                  <WholeWait t={t} adapter={props} opening="Opening the page" load="Load preview" onLoad={load} onCancel={t.cancelWhole} />
+                  <WholeWait t={t} adapter={props} opening={tr("deliverables.doc.openingThePage")} load={tr("deliverables.doc.loadPreview")} onLoad={load} onCancel={t.cancelWhole} />
                 </Show>
               }
             >
@@ -1633,7 +1636,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
           }
         >
           {/* Past TEXT_MOST a window at a time, whether or not its Preview was loaded: never all of it in the page as text. */}
-          <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the page" title="This page can’t be opened here" />}>
+          <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening={tr("deliverables.doc.openingThePage")} title={tr("deliverables.doc.thisPageCantBeOpenedHere")} />}>
             {/* Past PREVIEW_MOST, plain as a large Markdown document's Source is: never highlighted whole on the main thread. */}
             <Show when={!large()} fallback={<PlainText text={t.text()!} label={props.deliverable.name} />}>
               <CodeOrPlain name={props.deliverable.name} text={t.text()!} path={path()} adapter={props} />

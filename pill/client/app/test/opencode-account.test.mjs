@@ -11,11 +11,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const H = await load("settings/harnessAuth");
 const M = await load("thread/modelHarnesses");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const AUTH = read("settings/Auth.tsx");
 const CSS = read("design/accounts.css");
 /** A function's body in a source, from its `export function` to the closing brace at the line's start. */
@@ -133,7 +134,7 @@ test("a window reads by its name: 5-hour, Weekly and Monthly, each kept to a mod
     ["hasOwnProperty", "hasOwnProperty"],
   ];
   for (const [name, said] of cases) assert.equal(windowName(name), said, name);
-  assert.match(AUTH, /const WINDOW_NAMES: ReadonlyMap<string, string> = new Map\(/, "a Map: a prototype's key is no window");
+  assert.match(AUTH, /const WINDOW_NAMES = \(\): ReadonlyMap<string, string> => new Map\(/, "a Map: a prototype's key is no window");
   const uw = body(AUTH, "UsageWindows");
   assert.match(uw, /const named = \(\) => windowName\(str\(w\.name\)\);/);
   assert.match(uw, /name=\{named\(\)\}/);
@@ -267,8 +268,8 @@ test("an account named only as its provider is titled as people know it", () => 
   for (const n of ["opencode", "muse", "codex", "codex-2", "claude", "google-antigravity", "OpenCode"]) assert.ok(H.namedAsProvider(n), n);
   for (const n of ["Claude Max", "Antigravity Ultra", "my-work", ""]) assert.ok(!H.namedAsProvider(n), n);
   assert.equal(H.accountLabel({ name: "opencode", kind: "sign_in", provider: "opencode" }), "OpenCode");
-  assert.equal(H.accountLabel({ name: "muse", kind: "sign_in", provider: "muse" }), "Muse Code");
-  assert.match(read("settings/Harnesses.tsx"), /label: isApiProvider\(a\) \? str\(a\.name\) : isLeased\(a\) \? LEASED_PROVIDER_LABEL : namedAsProvider\(str\(a\.name\)\) \? accountLabel\(a\) : providerLabel\(a\)/);
+  assert.equal(H.accountLabel({ name: "muse", kind: "sign_in", provider: "muse" }), "Muse");
+  assert.match(read("settings/Harnesses.tsx"), /label: isApiProvider\(a\) \? str\(a\.name\) : isLeased\(a\) \? LEASED_PROVIDER_LABEL\(\) : namedAsProvider\(str\(a\.name\)\) \? accountLabel\(a\) : providerLabel\(a\)/);
 });
 
 test("one model list a page (#32222): the account panel lists none, Manage account opens the account's own page, whose Models is a section of its own", () => {
@@ -320,13 +321,14 @@ test("the account panel's buttons are named by the words they show first (WCAG 2
 });
 
 test("onboarding's provider picker is named by the label it shows (WCAG 2.5.3 Label in Name, #33290 residual)", () => {
-  // Onboarding draws Settings' own ApiPicker: its row reads "Provider" and its select's name carries that word.
+  // The guide's own rows and Settings' picker alike: the row reads "Provider" and its select's name carries that word.
   const step = read("onboarding/HarnessesStep.tsx");
-  assert.match(step, /<ApiPicker harness=\{name\(\)\} label=\{props\.label\}/);
+  assert.match(step, /<ApiSources harness=\{name\(\)\} label=\{props\.label\}/);
   assert.doesNotMatch(step, /Choose provider|Choose a provider for/, "no button of its own whose name hides its words");
-  const picker = body(AUTH, "ApiPicker");
-  assert.match(picker, /<Fact\s+class="u-set-choice"\s+name="Provider"/);
-  const named = picker.match(/<Select\s+class="hx-sel"\s+aria-label=\{`([^`]*)`\}/);
-  assert.ok(named, "the select is named");
-  assert.match(named[1], /\bprovider\b/i, "its name holds the visible label Provider");
+  for (const picker of [body(AUTH, "ApiPicker"), asEnglish(read("onboarding/ApiSources.tsx"))]) {
+    assert.match(picker, /<Fact\s+class="u-set-choice"\s+name="Provider"/);
+    const named = picker.match(/<Select\s+class="hx-sel"\s+aria-label=\{`([^`]*)`\}/);
+    assert.ok(named, "the select is named");
+    assert.match(named[1], /\bprovider\b/i, "its name holds the visible label Provider");
+  }
 });

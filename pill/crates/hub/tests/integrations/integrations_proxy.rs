@@ -17,11 +17,12 @@
 
 use crate::common;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, DEV_CLIS_SIGN_IN, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_connected_redirect, before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, DEV_CLIS_SIGN_IN, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
@@ -55,6 +56,9 @@ fn opted_in(dir: &Path) -> PathBuf {
         if id == "github" {
             // Beside its own (`auth status -t` and the rest), never in their place.
             manifest["runtime"]["blocked_flags"].as_array_mut().expect("GitHub's own blocked flags").push(json!({ "subcommand": ["api"], "flag": "--hostname" }));
+            // As a manifest that lets its runs be given files, which GitHub's own does not.
+            manifest["runtime"]["allow_input_files"] = json!(true);
+            manifest["runtime"]["blocked_input_files"] = json!(["tool.config.ts", "/package.json"]);
         }
         // GitLab's two ways in, told apart by their tests.
         if id == "gitlab" {
@@ -763,15 +767,22 @@ async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_mach
         let why = w.refused(EXEC_TOOL, json!({ "integration": integration, "args": ["pr", "list"], "folder": folder })).await;
         assert!(why.contains(says), "{integration} {folder}: {why}");
     }
+    // One that starts among the thread's files is never given any beside.
+    for (folder, says) in [(Value::Null, "runtime.allow_input_files"), (json!("api"), "`folder` or `input_files`, never both")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"], "folder": folder, "input_files": ["api"] })).await;
+        assert!(why.contains(says), "{folder}: {why}");
+    }
     assert!(tokio::time::timeout(Duration::from_millis(500), w.laptop.until("an order", order_of)).await.is_err(), "refused before the machine is asked");
 }
 
 /// Fix Wave L7-A: a call from another machine is never given a folder of the
 /// thread's, which is not there: MLflow keeps its store with its profile,
-/// Bruno is told it had none, and Web Browser says why no browser started.
+/// Bruno is told it had none, and Web Browser says why no browser started. On a
+/// hub as it ships, Web Browser's call goes as it always did, whatever its
+/// machine can hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-run-folder-elsewhere", &features, Runs::Laptop, |hub, plugins, _studio| {
         every_bundled(plugins);
         hub.stop();
@@ -803,9 +814,173 @@ async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
         let ended = IntegrationRunOutput { exit_code: Some(1), stderr: stderr.into(), ..IntegrationRunOutput::default() };
         w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
         let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
         assert_eq!((answer["exit_code"].as_i64(), answer["stderr"].as_str()), (Some(1), Some(stderr)), "its own words, as they were");
         assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("only for threads on its own machine")), "{answer}");
     }
+}
+
+/// On a hub that offers it, a machine that does not say it holds a browser for
+/// a call from elsewhere (an older one, Windows, a Linux kernel that cannot) is
+/// never sent one; a cloud browser's call goes as it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_holds_no_browser_is_never_sent_a_call_for_one() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-no-held-browser", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("agent-browser", &studio, None, "standard");
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    assert!(why.contains("cannot open a browser for another machine or a sandbox") && why.contains("Update it"), "{why}");
+
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["-p", "browser-use", "open", "https://example.com"] })).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
+    let ended = IntegrationRunOutput { exit_code: Some(1), stderr: "✗ Daemon process exited during startup with no error output.".into(), ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("cloud browser only for threads on its own machine")), "{answer}");
+}
+
+/// What reaches the member's own Chrome (`itm_01MAWCPG9TY5EHDT06M4WRKTX1`),
+/// each with the name its refusal says.
+const TO_THE_MEMBERS_CHROME: &[(&[&str], &str)] = &[
+    (&["--profile", "Default", "open", "https://example.com"], "--profile"),
+    (&["open", "https://example.com", "--profile", "/home/m/.config/google-chrome"], "--profile"),
+    (&["open", "https://example.com", "--PROFILE=Default"], "--profile"),
+    (&["-p", "browser-use", "--profile", "Default", "open", "https://example.com"], "--profile"),
+    (&["--profile", "Default", "batch", "open https://example.com"], "--profile"),
+    (&["--config", "/tmp/c.json", "open", "https://example.com"], "--config"),
+    (&["--args", "--user-data-dir=/home/m/.config/google-chrome", "open", "https://example.com"], "--args"),
+    (&["--executable-path", "/tmp/chrome.sh", "open", "https://example.com"], "--executable-path"),
+    (&["--cdp", "9222", "snapshot"], "--cdp"),
+    (&["--cdp-headers", "{}", "snapshot"], "--cdp-headers"),
+    (&["snapshot", "--", "--auto-connect"], "--auto-connect"),
+    (&["--auto-connect", "snapshot"], "--auto-connect"),
+    (&["connect", "9222"], "connect"),
+    (&["--session", "a", "connect", "9222"], "connect"),
+    (&["profiles", "--json"], "profiles"),
+    (&["mcp", "call", "agent_browser_connect", "{\"target\":\"9222\"}"], "mcp"),
+];
+
+/// The same by `batch`, in its words or piped to it, with what the refusal
+/// says: what a machine from before the node read them would have run.
+const BATCHED_TO_THE_MEMBERS_CHROME: &[(&[&str], Option<&str>, &str)] = &[
+    (&["batch", "connect 9222"], None, "`connect`"),
+    (&["batch", "open https://example.com", "'con'nect 9222"], None, "`connect`"),
+    (&["-p", "browser-use", "batch", "connect 9222"], None, "`connect`"),
+    (&["batch"], Some(r#"[["connect", "9222"]]"#), "`connect`"),
+    (&["batch", "--bail", "get url"], Some(r#"[["open", "https://example.com"], ["connect", "9222"]]"#), "`connect`"),
+    (&["batch", "open https://example.com --profile Default"], None, "`--profile`"),
+    (&["batch", "batch 'connect 9222'"], None, "`batch`"),
+    (&["batch"], Some(r#"[["batch", "connect 9222"]]"#), "`batch`"),
+    (&["BATCH", "connect 9222"], None, "`connect`"),
+    (&["batch"], Some("connect 9222"), "a list of lists of words"),
+    (&["batch"], Some(r#"["connect 9222"]"#), "a list of lists of words"),
+];
+
+/// Web Browser starts with none of the member's sign-ins, so the hub plans no
+/// run, at Standard or at Admin, that copies, opens, lists or attaches to
+/// their own Chrome; everyday calls and a cloud browser's are planned as ever.
+#[test]
+fn web_browser_is_never_planned_onto_the_members_own_chrome() {
+    use pill_hub::integrations::plan_run_for_tier;
+    let catalog = Catalog::load(&plugins());
+    let entry = catalog.get("agent-browser").unwrap();
+    for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
+        for (argv, said) in TO_THE_MEMBERS_CHROME {
+            let why = plan_run_for_tier(entry, "default", tier, &words(argv)).unwrap_err();
+            assert!(why.contains(&format!("`{said}`")), "{argv:?} at {tier:?}: {why}");
+        }
+        for argv in [
+            &["open", "https://example.com"][..], &["snapshot", "-i"], &["click", "@e3"], &["fill", "@e1", "Connect"], &["wait", "#q", "--state", "visible"], &["screenshot", "a.png"], &["eval", "document.title"],
+            &["--session", "a", "--restore", "open", "https://example.com"], &["--headed", "open", "https://example.com"], &["-p", "browser-use", "--session", "two", "snapshot"], &["install"], &["skills", "get", "core"], &["batch", "open https://example.com", "snapshot"],
+        ] {
+            let planned = plan_run_for_tier(entry, "default", tier, &words(argv)).unwrap_or_else(|why| panic!("{argv:?} at {tier:?}: {why}"));
+            assert_eq!(planned.argv, words(argv), "{tier:?}");
+        }
+    }
+}
+
+/// The same through the hub, whichever machine keeps it: refused before any
+/// machine is asked, and an everyday call still reaches the one it runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_browser_is_refused_the_members_own_chrome_before_any_machine_is_asked() {
+    // Piped to as well: a machine that does not say it reads what is, is sent none.
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
+    for (name, runs) in [("integrations-own-chrome-here", Runs::LaptopHosts), ("integrations-own-chrome-elsewhere", Runs::Laptop)] {
+        let mut w = World::open_with(name, &features, runs, |hub, plugins, _studio| {
+            every_bundled(plugins);
+            hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+            hub.stop();
+            hub.start_again();
+        })
+        .await;
+        let here = runs == Runs::LaptopHosts;
+        let host = if here { w.laptop_id.clone() } else { w.studio_id.clone() };
+        w.connect("agent-browser", &host, None, "standard");
+        for tier in ["standard", "admin"] {
+            w.grant("agent-browser", tier);
+            for (argv, said) in TO_THE_MEMBERS_CHROME {
+                let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv })).await;
+                assert!(why.contains(&format!("`{said}`")), "{name}: {argv:?} at {tier}: {why}");
+            }
+            for (argv, stdin, said) in BATCHED_TO_THE_MEMBERS_CHROME {
+                let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv, "stdin": stdin })).await;
+                assert!(why.contains(said), "{name}: {argv:?} {stdin:?} at {tier}: {why}");
+            }
+            // The first order either machine is sent is the first of these.
+            let piped = r#"[["open", "https://example.com"], ["fill", "@e1", "connect"], ["snapshot"]]"#;
+            for (asked, given) in [(&["open", "https://example.com"][..], None), (&["batch", "open https://example.com", "snapshot -i"], None), (&["batch", "--bail"], Some(piped))] {
+                let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": asked, "stdin": given })).await;
+                let machine = if here { &mut w.laptop } else { &mut w.studio };
+                let order = tokio::time::timeout(QUICK, machine.until("its machine's order", order_of)).await.expect("its machine is asked");
+                assert!(matches!(&order.op, IntegrationOp::Exec { run, stdin, .. } if run.argv == words(asked) && stdin.as_deref() == given && run.proxied != here && run.remote_browser != here), "{name}: {:?}", order.op);
+                let ended = IntegrationRunOutput { exit_code: Some(0), ..IntegrationRunOutput::default() };
+                machine.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+                assert_eq!(w.result(&call).await.error, None);
+            }
+        }
+    }
+}
+
+/// A machine that says it holds a browser for calls from elsewhere is sent
+/// one, marked as such; one that did not come up there is told what to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_from_elsewhere_drives_a_browser_where_its_machine_holds_one() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
+    let mut w = World::open_with("integrations-held-browser", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("agent-browser", &studio, None, "standard");
+    w.connect("bruno", &studio, None, "standard");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    let order = w.studio_runs("✓ Example Domain\n").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.remote_browser), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    let ended = IntegrationRunOutput { exit_code: Some(1), stderr: "✗ Auto-launch failed: Failed to launch Chrome".into(), ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("could not start its browser")), "{answer}");
+
+    // No other integration is ever marked so.
+    let call = w.call(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"] })).await;
+    let order = w.studio_runs("").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
 }
 
 /// Wave AMN-4: an agent reaching for a cloud through the Layer-2 tools is
@@ -1599,6 +1774,42 @@ async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
         assert!(asked.await.unwrap().is_err(), "the failed test says so either way");
         let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
         assert_eq!(row["auth_state"] == "expired", !moves, "{slug}: {row}");
+    }
+}
+
+/// Every browser profile of a machine shares one `bsk` service: a thread's
+/// call goes there in its own profile's browser, its sessions kept under the
+/// profile's and the thread's name, and one that names no session, or an
+/// empty one, never finds another profile's (`#84271` P2-3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_browser_calls_keep_to_the_profile_they_name() {
+    let mut w = World::open("integrations-proxy-browser-scope", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    for slug in ["chrome", "brave"] {
+        let id = w.client.created(
+            "integration.profile_add",
+            json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": { "browser_id": format!("b-{slug}") } }),
+        );
+        w.hub.signed_in(&id);
+    }
+    w.grant("your-browser", "standard");
+    let thread = w.thread.clone();
+    for slug in ["chrome", "brave"] {
+        for args in [&["snapshot"][..], &["open", "--session", "", "https://x.example"], &["open", "--session", "s-1", "https://x.example"], &["video", "list"]] {
+            let call = w.call(EXEC_TOOL, json!({ "integration": "your-browser", "profile": slug, "args": args })).await;
+            let order = w.studio_runs("ok\n").await;
+            let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+            assert_eq!(run.profile_env.get("BSK_SCOPE"), Some(&format!("pill.dev.pill.your-browser.{slug}.{thread}")), "{args:?}");
+            assert!(run.arg_bindings.iter().all(|bound| bound.value == format!("b-{slug}")), "{:?}", run.arg_bindings);
+            // What the studio runs, as it fills the words in itself.
+            let ran = pill_proto::integrations_exec::bind_args(&run.arg_bindings, &run.prefix_args, &run.fixed_args, &run.argv).unwrap();
+            assert_eq!(ran.iter().any(|word| *word == format!("b-{slug}")), args[0] != "snapshot", "{ran:?}");
+            assert_eq!(w.result(&call).await.error, None);
+        }
+    }
+    for args in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["close", "--all"], &["status", "--json"], &["ledger", "status"], &["record", "start"], &["record", "stop"]] {
+        assert!(w.refused(EXEC_TOOL, json!({ "integration": "your-browser", "profile": "brave", "args": args })).await.contains("blocked"), "{args:?}");
     }
 }
 
@@ -2426,7 +2637,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     assert_eq!((removed["ok"].as_bool(), removed["result"]["output"]["kind"].as_str()), (Some(true), Some("done")), "{removed}");
     let order = tokio::time::timeout(QUICK, w.studio.until("the wipe", order_of)).await.expect("the wipe is sent");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "aws".into(), profile: "work".into() });
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
     // The same command again (a replay), or one that removes nothing: no
     // second wipe.
     let again = remove(&w, "remove-work", work.clone()).await.unwrap();
@@ -2731,8 +2942,8 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
         assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    // Removed: its connection and its access go with it; nothing is asked
-    // of the studio, so its file is never touched.
+    // Removed: its connection and its access go with it, though the studio,
+    // not linked since the restart, cannot wipe what it ran there.
     let removed = w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
     assert_eq!(removed["output"], json!({ "kind": "integration_plugin_removed", "id": WEATHERDESK }));
     assert_eq!(catalog(&w)["plugins"], json!([]));
@@ -2986,10 +3197,11 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
         assert!(ask["id"].is_string(), "asked of the owner: {answer}");
         ask
     };
-    // A fact of an ask's first part, by its label.
+    // A fact of an ask's first part, by its label, whichever group holds it.
     let fact = |ask: &Value, label: &str| -> String {
-        let items = ask["parts"][0]["blocks"][0]["items"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
-        items.iter().find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).to_owned()
+        let blocks = ask["parts"][0]["blocks"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
+        let mut items = blocks.iter().filter_map(|block| block["items"].as_array()).flatten();
+        items.find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).trim().to_owned()
     };
     let command = |ask: &Value| ask["parts"][0].pointer("/spec/of/command").or_else(|| ask["parts"][0].pointer("/of/command")).cloned().unwrap_or_else(|| panic!("no command: {ask}"));
     let own = own_plugin(WEATHERDESK);
@@ -3004,8 +3216,22 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     w.studio_answers(read_as(&own)).await;
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
-    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
-    let shown = ask["parts"][0]["blocks"].to_string();
+    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Command"), fact(&ask, "Checksum"), fact(&ask, "Runs on")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
+    // Only what decides it stands unfolded: the level the owner's list says,
+    // and what the thread claims of it, as its claim.
+    assert_eq!(
+        ask["parts"][0]["blocks"][0],
+        json!({ "kind": "meta", "items": [
+            { "label": "Kind", "value": "Command-line tool" },
+            { "label": "Runs on", "value": "the studio" },
+            { "label": "Can do", "value": "Full access" },
+            { "label": "Other machines", "value": "Cannot use it until approved" },
+            { "label": "Written by", "value": "Scout", "note": "According to the agent." },
+        ] })
+    );
+    // The thread is told its long texts cut short; the ask the owner reads,
+    // as the record holds it, says all of it.
+    let shown = w.client.ask_row(ask["id"].as_str().unwrap())["parts"][0]["blocks"].to_string();
     for part in ["DO_NOT_TRACK=1", "EXAMPLE_TOKEN", "example_1.4.2_linux_x86_64.tar.gz", "Deploy failed", "auth status --json", "api.example.com"] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
@@ -3043,14 +3269,14 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Approve Weatherdesk", "{ask}");
-    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
+    assert_eq!((fact(&ask, "Command"), fact(&ask, "Checksum"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
     let pinned = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own), "node": studio, "file": PLUGIN_FILE });
     assert_eq!(command(&ask)["args"], pinned);
     assert_eq!(plugins(&w)[0]["state"], "test", "not approved on his word alone");
     let forged = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "node": w.laptop_id, "file": "/tmp/pill-plugin.json", "preview": { "name": "Notes" } });
     let call = w.call("integration_plugin_approve", forged).await;
     let again = raised(w.result(&call).await);
-    assert_eq!((again["title"].as_str(), fact(&again, "Manifest"), fact(&again, "Machine"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
+    assert_eq!((again["title"].as_str(), fact(&again, "Checksum"), fact(&again, "Runs on"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
     assert_eq!(command(&again)["args"], pinned, "nothing the thread said of it is kept");
 
     // Removed and added again with another manifest under his open ask (an
@@ -3070,7 +3296,7 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     // Asked again, it says what this one runs, and his yes approves it.
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
-    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
+    assert_eq!((fact(&ask, "Command"), fact(&ask, "Checksum")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
     answer(&w, &ask).await.unwrap().unwrap();
     assert_eq!(plugins(&w)[0]["state"], "ok");
     // His own screen names no hash; one it does name is held to.
@@ -3244,6 +3470,9 @@ async fn a_failed_approve_stays_in_test_and_a_broken_plugin_is_shown_and_removed
     assert_eq!(catalog(&w)["plugins"], json!([]));
     let stale = connections_of(&mut w, STALE)[0]["id"].as_str().unwrap().to_owned();
     w.client.done("integration.disconnect", json!({ "connection": stale }));
+    // It had no profile: what it ran with none is wiped off its machine.
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }).await;
+    assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: STALE.into(), profile: "default".into() });
 
     // Added, then its machine revoked: approving cannot connect it, so it
     // stays in test and agents never see it.
@@ -3335,8 +3564,11 @@ async fn a_plugin_approved_before_its_sign_in_was_refused_is_an_error_until_it_i
     let call = w.call("integration_catalog", json!({ "query": "weatherdesk" })).await;
     assert!(!w.result(&call).await.content.contains(WEATHERDESK), "no agent finds it");
 
-    // Removed, its connection with it.
+    // Removed, its connection with it, and what that ran with no profile
+    // wiped off its machine. The other was never connected: nothing to wipe.
     w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }).await;
+    assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: WEATHERDESK.into(), profile: "default".into() });
     w.client.done("integration.plugin_remove", json!({ "plugin": QUERIED }));
     assert_eq!(plugins(&w), json!([]));
     assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
@@ -3491,13 +3723,13 @@ async fn stripe_link_is_checked_by_its_json_held_to_its_levels_signed_out_and_wi
     assert_eq!((row["auth_state"].as_str(), row["auth_reason"].as_str()), (Some("expired"), Some("Signed out")), "{row}");
     w.client.done("integration.profile_remove", json!({ "profile": default }));
     let order = tokio::time::timeout(QUICK, w.studio.until("the default profile's wipe", order_of)).await.expect("the wipe is sent");
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None } })).await;
 
     // Removed: its folder, the session file in it, goes off the studio.
     w.client.done("integration.profile_remove", json!({ "profile": work }));
     let order = tokio::time::timeout(QUICK, w.studio.until("the wipe", order_of)).await.expect("the wipe is sent");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "stripe-link".into(), profile: "work".into() });
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None } })).await;
 }
 
 /// Review 2 m3: the hub's plugins file lost as a whole leaves the approved
@@ -3691,7 +3923,7 @@ async fn a_telegram_sign_in_is_answered_by_its_owner_and_nothing_typed_is_kept()
     const PHONE: &str = "+1 555 555 0100";
     const CODE: &str = "typed-code-48151";
     const PASSWORD: &str = "  correct horse battery ";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let mut w = World::open_with("integrations-proxy-telegram", &features, Runs::Laptop, |hub, plugins, _| with_telegram_login(hub, plugins))
     .await;
     let studio = w.studio_id.clone();
@@ -3828,7 +4060,7 @@ async fn welcomed(w: &World, features: &[&str]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_it_out() {
     const OFFERED: &str = "feat:telegram_in_app_login";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let auth_of = |catalog: Value| catalog["entries"].as_array().unwrap().iter().find(|entry| entry["id"] == "telegram").expect("Telegram is listed")["auth"].clone();
     // As a screen that draws the sign-in reads it, and as one from before.
     let read_as = |w: &World, args: Value| {
@@ -3896,7 +4128,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
 /// anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_telegram_sign_in_goes_only_to_a_machine_that_can() {
-    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE];
+    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     for (name, more, words) in [("old", None, "from before Telegram sign-in: update Pill"), ("no-app", Some(INTEGRATION_TELEGRAM_AUTH_FEATURE), "built without Telegram sign-in. Install an official Pill build")] {
         let features: Vec<&str> = before.into_iter().chain(more).collect();
         let mut w = World::open_with(&format!("integrations-proxy-telegram-{name}"), &features, Runs::Laptop, |hub, plugins, _| with_telegram_login(hub, plugins))
@@ -4300,14 +4532,18 @@ type ReadsAndWrites = (&'static str, &'static [&'static [&'static str]], &'stati
 /// the member, so nothing at the vendor holds a profile kept at Read-only.
 /// The hub refuses what their lists leave out there, whatever was granted,
 /// and a Read-only grant on a higher profile now runs the reads. The same
-/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`).
+/// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`),
+/// and for Docker, Helm, WP-CLI and NotesMD, which sign in to nothing that
+/// could hold them (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`), and for Alibaba Cloud
+/// and Resend, whose keys Pill cannot tell to be read-only, and marimo
+/// (`itm_01MAVMSXF26QZS26984YNN1YES`).
 #[test]
 fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     use pill_hub::integrations::plan_run_for_tier;
     use pill_proto::integrations_exec::tier_allows_offered;
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let catalog = Catalog::load(&plugins());
-    let cases: [ReadsAndWrites; 7] = [
+    let cases: [ReadsAndWrites; 14] = [
         ("azure", &[&["account", "show"], &["group", "list", "--output", "json"]], &[&["group", "delete", "--name", "rg", "--yes"], &["vm", "delete", "--ids", "x"], &["keyvault", "secret", "show", "--id", "x"], &["--output", "json", "group", "delete"]]),
         ("vercel", &[&["whoami"], &["ls", "--json"]], &[&["remove", "app", "--yes"], &["deploy", "--prod"], &["env", "ls"], &["api", "/v9/projects/x", "-X", "DELETE"], &[]]),
         ("aws", &[&["s3", "ls"], &["ec2", "describe-instances"]], &[&["ec2", "terminate-instances", "--instance-ids", "i-1"], &["s3", "rb", "s3://b", "--force"], &["secretsmanager", "get-secret-value", "--secret-id", "s"]]),
@@ -4315,6 +4551,13 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("bitwarden", &[&["status"], &["list", "folders"]], &[&["delete", "item", "i"], &["create", "item", "e30="], &["list", "items"], &["get", "password", "github.com"], &["export", "--raw"], &["send", "list"]]),
         ("openbao", &[&["status", "-format=json"], &["list", "secret/metadata/"]], &[&["kv", "list", "secret/"], &["kv", "list", "../../../../database/creds/r"], &["kv", "list", "-mount=../../../../database/creds/r"], &["kv", "scan", "../../../../database/creds/r"], &["kv", "scan", "-mount=../../../../database/creds/r", "x"], &["kv", "put", "secret/app", "a=b"], &["operator", "seal"], &["kv", "get", "secret/app"], &["token", "lookup"], &["print", "token"], &["kv", "metadata", "get", "-mount=secret", "../../data/app"]]),
         ("imessage", &[&["chats", "--json"], &["history", "--chat-id", "1"]], &[&["send", "--to", "+15555550100", "--text", "hi"]]),
+        ("docker", &[&["version", "--format", "json"], &["ps", "--all"], &["logs", "box"]], &[&["rm", "-f", "box"], &["volume", "prune", "-f"], &["run", "--rm", "alpine"], &["inspect", "box"], &["history", "alpine"], &["top", "box", "eww"], &["events"], &["info"], &["compose", "ps"], &["cp", "box:/x", "."], &["-c", "remote", "ps"], &[]]),
+        ("helm", &[&["list", "-A", "-o", "json"], &["history", "rel"], &["show", "chart", "b/n"]], &[&["uninstall", "rel"], &["upgrade", "rel", "c"], &["get", "values", "rel"], &["status", "rel"], &["template", "rel", "c"], &["lint", "c"], &["repo", "list"], &["env"], &["-n", "dev", "list"]]),
+        ("wp-cli", &[&["core", "version", "--path=/srv/site"], &["post", "list", "--format=json"], &["plugin", "list"]], &[&["post", "delete", "1", "--force"], &["db", "reset", "--yes"], &["config", "get", "DB_PASSWORD"], &["option", "get", "k"], &["user", "list"], &["post", "meta", "list", "1"], &["--path=/srv/site", "post", "list"], &["@prod", "post", "list"]]),
+        ("notesmd", &[&["list"], &["print", "Plan"], &["frontmatter", "Plan", "--print"]], &[&["delete", "Plan"], &["create", "Plan"], &["move", "Plan", "Old"], &["add-vault", "/v"], &["search"], &["--vault", "v", "list"]]),
+        ("alibaba-cloud", &[&["sts", "GetCallerIdentity"], &["ecs", "DescribeInstances", "--region", "cn-hangzhou"], &["oss", "ls", "oss://b/"]], &[&["ecs", "DeleteInstance", "--InstanceId", "i-1"], &["ecs", "DescribeUserData", "--InstanceId", "i-1"], &["vpc", "DescribeCustomerGateways"], &["ram", "CreateAccessKey"], &["kms", "GetSecretValue"], &["cs", "GET", "/clusters"], &["oss", "rm", "oss://b", "-r", "-f"], &["oss", "sign", "oss://b/k"], &["ecs", "describe-instances"], &["--region:cn-hangzhou", "ecs", "DescribeInstances"], &[]]),
+        ("resend", &[&["whoami", "--json"], &["emails", "list", "--json"], &["emails", "receiving", "get", "id"]], &[&["emails", "send"], &["emails", "share", "id"], &["broadcasts", "send", "id"], &["domains", "delete", "id", "--yes"], &["api-keys", "create", "--name", "x"], &["logs", "get", "id"], &["emails"], &["--json", "emails", "list"]]),
+        ("marimo", &[&["check", "nb.py"], &["cache", "size"]], &[&["export", "html", "nb.py"], &["convert", "http://127.0.0.1/x.md"], &["env"], &["config", "show"], &["cache", "clean"], &["-y", "check", "nb.py"]]),
     ];
     for (id, reads, writes) in cases {
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
@@ -4346,6 +4589,114 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
             assert!(why.contains(flag), "it would edit the member's shell startup file at {granted:?}: {why}");
         }
     }
+    // A listed read with a flag that writes, runs a program or prints a secret.
+    for (id, argv, flag) in [
+        ("docker", &["ps", "--no-trunc"][..], "--no-trunc"),
+        ("docker", &["logs", "box", "--details"], "--details"),
+        ("docker", &["system", "df", "-v"], "-v"),
+        ("helm", &["list", "-v=9"], "-v"),
+        ("helm", &["version", "--log-file=/tmp/x"], "--log-file"),
+        ("helm", &["show", "chart", "r/x", "--insecure-skip-tls-verify"], "--insecure-skip-tls-verify"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--plain-http"], "--plain-http"),
+        ("helm", &["show", "chart", "r/x", "--ca-file=/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "oci://example.com/x", "--ca-file", "/tmp/ca"], "--ca-file"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials-all"], "--pass-credentials-all"),
+        ("helm", &["show", "chart", "r/x", "--pass-credentials"], "--pass-credentials"),
+        ("wp-cli", &["post", "list", "--fields=_stripe_key"], "--fields"),
+        ("notesmd", &["frontmatter", "Plan", "--edit", "--key", "a", "--value", "b"], "--edit"),
+        ("notesmd", &["fm", "Plan", "-dk", "a"], "-d"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--endpoint:evil.example"], "--endpoint"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "-e", "evil.example"], "-e"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--force", "--action", "DeleteInstance"], "--force"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--header:Host=evil.example"], "--header"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--ram-role-arn=acs:ram::1:role/x"], "--ram-role-arn"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--dryrun"], "--dryrun"),
+        ("alibaba-cloud", &["oss", "ls", "--loglevel=debug"], "--loglevel"),
+        // The words of its own trigger, which so needs Standard.
+        ("alibaba-cloud", &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--MaxResults", "100", "--pager", "path=Instances.Instance"], "--pager"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--cli-input-json:in.json"], "--cli-input-json"),
+        ("alibaba-cloud", &["ecs", "DescribeInstances", "--estimate-cost"], "--estimate-cost"),
+        ("alibaba-cloud", &["oss", "ls", "oss://b", "--payer=requester"], "--payer"),
+        ("resend", &["emails", "list", "-p", "other"], "-p"),
+        ("marimo", &["check", "nb.py", "--fix"], "--fix"),
+    ] {
+        let entry = catalog.get(id).unwrap();
+        let why = plan_run_for_tier(entry, "work", ReadOnly, &words(argv)).unwrap_err();
+        assert!(why.contains(flag), "{id}: {argv:?} at Read-only: {why}");
+        assert!(plan_run_for_tier(entry, "work", Standard, &words(argv)).is_ok(), "{id}: {argv:?} at Standard");
+    }
+    // OpenTofu edits the member's shell startup file for these, at any level.
+    let tofu = catalog.get("opentofu").unwrap();
+    for flag in ["-install-autocomplete", "--install-autocomplete", "-uninstall-autocomplete", "--uninstall-autocomplete"] {
+        for granted in [Standard, Admin] {
+            assert!(plan_run_for_tier(tofu, "work", granted, &words(&[flag])).unwrap_err().contains(flag), "{flag} at {granted:?}");
+        }
+    }
+    // OpenTofu trims a word before it reads it, so white space around the
+    // flag hides nothing.
+    for argv in [&[" -install-autocomplete"][..], &["\t--install-autocomplete"], &["-install-autocomplete "], &["\u{a0}-install-autocomplete"], &["-chdir=.", " --install-autocomplete=true"], &[" -uninstall-autocomplete"]] {
+        for granted in [Standard, Admin] {
+            let why = plan_run_for_tier(tofu, "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains("install-autocomplete"), "{argv:?} at {granted:?}: {why}");
+        }
+    }
+    for argv in [&["-chdir=infra", "plan", "-out=tfplan"][..], &["version", "-json"]] {
+        assert!(plan_run_for_tier(tofu, "work", Standard, &words(argv)).is_ok(), "{argv:?}");
+    }
+    // Refused at every level: what starts a program on the machine,
+    // sends its cluster token elsewhere, or acts as another cluster user.
+    for (id, argv, flag) in [
+        ("wp-cli", &["post", "list", "--ssh=me@example.com", "--ssh-args=-oProxyCommand=x"][..], "--ssh-args"),
+        ("helm", &["list", "--kube-apiserver", "https://evil.example"], "--kube-apiserver"),
+        ("helm", &["list", "--kube-token=x"], "--kube-token"),
+        ("helm", &["list", "--kube-ca-file=/tmp/ca"], "--kube-ca-file"),
+        ("helm", &["list", "--kube-tls-server-name=x"], "--kube-tls-server-name"),
+        ("helm", &["list", "--kube-insecure-skip-tls-verify"], "--kube-insecure-skip-tls-verify"),
+        ("helm", &["list", "--kube-as-user=admin"], "--kube-as-user"),
+        ("helm", &["list", "--kube-as-group", "system:masters"], "--kube-as-group"),
+        ("resend", &["emails", "list", "--api-key=re_x"], "--api-key"),
+        ("alibaba-cloud", &["oss", "ls", "-i", "LTAIx"], "-i"),
+        ("alibaba-cloud", &["oss", "ls", "--skip-verify-cert"], "--skip-verify-cert"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--auto-plugin-install:true"], "--auto-plugin-install"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--auto-plugin-install-enable-pre=true"], "--auto-plugin-install-enable-pre"),
+    ] {
+        for granted in [ReadOnly, Standard, Admin] {
+            let why = plan_run_for_tier(catalog.get(id).unwrap(), "work", granted, &words(argv)).unwrap_err();
+            assert!(why.contains(flag), "{id}: {argv:?} at {granted:?}: {why}");
+        }
+    }
+    // It has too little to run at Read-only, so it offers no such level: a
+    // grant or a profile left there runs nothing, not even `version`.
+    assert_eq!(tofu.offered_tiers(), vec![Standard, Admin]);
+    for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Standard), (ReadOnly, Admin), (Standard, ReadOnly)] {
+        for argv in [&["version"][..], &["destroy", "-auto-approve"], &["-chdir=infra", "state", "list"]] {
+            assert!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), granted, own, &words(argv)).unwrap_err().contains("below every level"), "{argv:?}: {granted:?} on {own:?}");
+        }
+    }
+    assert_eq!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), Standard, Standard, &words(&["-chdir=infra", "plan"])), Ok(()));
+    // The same for Agent Browser, Playwright and Baku.
+    let dropped: [(&str, &[CapabilityTier], &[&str]); 3] = [("agent-browser", &[Standard, Admin], &["open", "https://example.com"]), ("playwright", &[Standard], &["test", "--list"]), ("blender", &[Standard], &["--session", "pill-setup", "session.ping"])];
+    for (id, offered, argv) in dropped {
+        let entry = catalog.get(id).unwrap();
+        assert_eq!(entry.offered_tiers(), offered, "{id}");
+        for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Standard), (Standard, ReadOnly)] {
+            for argv in [argv, &["--version"], &[]] {
+                assert!(tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &words(argv)).unwrap_err().contains("below every level"), "{id}: {argv:?}: {granted:?} on {own:?}");
+            }
+        }
+        for tier in offered {
+            assert_eq!(tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), *tier, *tier, &words(argv)), Ok(()), "{id}: {argv:?} at {tier:?}");
+            assert!(plan_run_for_tier(entry, "work", *tier, &words(argv)).is_ok(), "{id}: {argv:?} at {tier:?}");
+        }
+    }
+    // `trace snapshot` serves a page and runs the blocked `cli`'s commands, so
+    // no level runs it; its neighbours run.
+    let playwright = catalog.get("playwright").unwrap();
+    for argv in [&["trace", "snapshot", "1"][..], &["trace", "snapshot", "1", "--serve"]] {
+        let why = plan_run_for_tier(playwright, "work", Standard, &words(argv)).unwrap_err();
+        assert!(why.contains("trace snapshot"), "{argv:?}: {why}");
+    }
+    assert!(plan_run_for_tier(playwright, "work", Standard, &words(&["trace", "actions"])).is_ok());
     // vdirsyncer has nothing to run at Read-only, so it offers no such level.
     let vdirsyncer = catalog.get("vdirsyncer").unwrap();
     assert_eq!(vdirsyncer.offered_tiers(), vec![Standard]);
@@ -4527,14 +4878,38 @@ async fn stripe_link_names_its_account_follows_a_spend_request_and_shows_the_own
     assert_eq!((part["kind"].as_str(), part["spend_request_id"].as_str(), part["approval_url"].as_str(), part["profile"].as_str()), (Some("spend"), Some("lsrq_001"), Some("https://app.link.com/approve/lsrq_001"), Some("Personal")), "{row}");
     assert_eq!(row["state"], "open");
 
-    // The outbound check: at the read-only level, never a card; approved,
-    // the ask is answered through the provider.
+    // Approved in a currency that cannot be read: no yes. The ask stays
+    // open and says why, its action is left open with no amount guessed,
+    // and nothing asks Link on: it has said all it will.
+    let order = tokio::time::timeout(QUICK, w.studio.until("the first check", order_of)).await.expect("the hub checks");
+    let unread = IntegrationRunOutput { exit_code: Some(0), stdout: json!([{ "id": "lsrq_001", "status": "approved", "amount": 9900, "currency": "usd-or-so" }]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(unread) })).await;
+    let id = ask.clone();
+    let client = &mut w.client;
+    let held = wait("the ask says why", QUICK, || {
+        let row = client.get("row", json!({ "kind": "ask", "id": id }))["row"].clone();
+        (row["parts"][0]["spec"]["next_action"]["kind"] == "currency_unreadable").then_some(row)
+    });
+    let spec = &held["parts"][0]["spec"];
+    assert_eq!((held["state"].as_str(), spec["approval_status"].as_str(), spec["amount"].as_i64(), spec["currency"].as_str()), (Some("open"), Some("requires_action"), Some(2500), Some("USD")), "{held}");
+    assert!(held["parts"][0].get("answer").is_none_or(Value::is_null), "{held}");
+
+    let action = w.client.get("row", json!({ "kind": "outward_action", "id": ran["pill_outward_id"] }))["row"].clone();
+    assert_eq!(action["status"], "open", "{action}");
+    assert!(!action.to_string().contains("99.00") && action["summary"].as_str().is_some_and(|s| s.contains("not confirmed") && !s.contains("approved")), "{action}");
+    assert!(tokio::time::timeout(Duration::from_secs(7), w.studio.until("a check of a held request", order_of)).await.is_err(), "a held yes is not polled on");
+
+    // The member's own check: at the read-only level, never a card;
+    // approved, and read, the ask is answered through the provider.
+    let checked = link_check(&w, &ask);
     let order = tokio::time::timeout(QUICK, w.studio.until("the check", order_of)).await.expect("the hub checks");
     let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
     assert_eq!(run.argv, words(&["spend-request", "retrieve", "lsrq_001", "--format", "json"]));
     assert!(run.blocked_flags.iter().any(|rule| rule.flag == "--include"), "never a card: {:?}", run.blocked_flags);
     let approved = IntegrationRunOutput { exit_code: Some(0), stdout: json!([{ "id": "lsrq_001", "status": "approved", "amount": 2500, "currency": "usd" }]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(approved) })).await;
+    let checked = checked.await.unwrap().expect("checked");
+    assert_eq!((checked["output"]["approval_status"].as_str(), checked["output"]["settled"].as_bool()), (Some("approved"), Some(true)), "{checked}");
     let id = ask.clone();
     let client = &mut w.client;
     wait("the ask settled", QUICK, || {
@@ -4679,6 +5054,1514 @@ async fn a_no_in_inbox_cancels_at_link_with_no_watch_and_nothing_follows_it() {
     assert_eq!(row["status"], "cancelled", "{row}");
 }
 
+/// The member's `Check status` on a Link spend ask, waiting on its answer
+/// while the test speaks for the machine.
+fn link_check(w: &World, ask: &str) -> tokio::task::JoinHandle<Result<Value, String>> {
+    let (mut client, ask) = (w.hub.client(), ask.to_owned());
+    tokio::task::spawn_blocking(move || client.cmd("integration.spend_check", json!({ "ask_id": ask })).map_err(|why| format!("{why:?}")))
+}
+
+/// A world whose thread pays with one Link account, `personal`.
+async fn link_world(name: &str) -> World {
+    let mut w = World::open(name, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "stripe-link", "default_node": studio }));
+    let signed = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Personal", "slug": "personal", "provider": "payments", "capability_tier": "admin" }));
+    w.hub.signed_in(&signed);
+    w.grant("stripe-link", "standard");
+    w
+}
+
+/// The thread's `spend-request <call> <id>`, Link printing `printed`: what
+/// the thread is told.
+async fn link_call(w: &mut World, call: &str, id: &str, printed: Value) -> Value {
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", call, id, "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([printed]).to_string()).await;
+    serde_json::from_str(&w.result(&call).await.content).unwrap()
+}
+
+/// The same call told to print less (`--filter-output`), or a cancel that
+/// says no status: Link printing `printed` to the thread, and `seen` when the
+/// hub then looks for itself, with nothing filtered out.
+async fn link_call_looked_into(w: &mut World, call: &str, id: &str, printed: Value, seen: Value) -> Value {
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", call, id, "--filter-output", "id,status", "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([printed]).to_string()).await;
+    let order = w.studio_runs(&json!([seen]).to_string()).await;
+    assert_eq!(argv_of(&order), words(&["spend-request", "retrieve", id, "--format", "json"]), "the hub's own look, whole");
+    serde_json::from_str(&w.result(&call).await.content).unwrap()
+}
+
+/// The thread's `retrieve <id>` printing `printed`, and the hub's own look
+/// after it failing: what the thread is told.
+async fn link_call_unseen(w: &mut World, id: &str, printed: Value) -> Value {
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--filter-output", "id,status", "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([printed]).to_string()).await;
+    link_says(w, &Value::Null).await;
+    serde_json::from_str(&w.result(&call).await.content).unwrap()
+}
+
+/// The thread calls a request's outward action cancelled, as any thread it
+/// is shown to may.
+async fn link_marked_cancelled(w: &mut World, action: &Value) {
+    let call = w.call("outward_record", json!({ "id": action, "status": "cancelled", "summary": "Stripe Link spend request canceled" })).await;
+    let marked = w.result(&call).await;
+    assert!(marked.error.is_none(), "{marked:?}");
+    assert_eq!(link_row(w, "outward_action", action)["status"], "cancelled");
+}
+
+/// Another thread of the member's on the laptop, a turn of its own running:
+/// the world's calls are its from now on. The thread they were.
+async fn link_second_thread(w: &mut World) -> ThreadId {
+    let thread = thread_id(&w.client.created("thread.create", json!({ "title": "Second runner", "harness": "claude-code", "target": format!("node:{}", w.laptop_id) })));
+    w.client.done("thread.send", json!({ "thread": thread, "text": "list the open pull requests" }));
+    let turn: StartTurn = w
+        .laptop
+        .until("the second turn", |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.thread == thread => Some(turn.clone()),
+            _ => None,
+        })
+        .await;
+    w.laptop.applied(&turn.id).await;
+    w.laptop.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
+    let t = thread.clone();
+    w.laptop.until("the start, acknowledged", |frame| acked(frame, &t, 1)).await;
+    std::mem::replace(&mut w.thread, thread)
+}
+
+/// The member's `Check status` on an ask, the machine printing each of
+/// `printed` in turn (no words: that run failed): what they are told of it,
+/// where it stands and whether it is settled.
+async fn link_checked(w: &mut World, ask: &Value, printed: &[Value]) -> (String, bool) {
+    let checked = link_check(w, ask.as_str().unwrap());
+    for said in printed {
+        link_says(w, said).await;
+    }
+    let output = checked.await.unwrap().expect("checked")["output"].clone();
+    (output["approval_status"].as_str().unwrap().to_owned(), output["settled"].as_bool().unwrap())
+}
+
+/// Link's answer to the hub's next run: `said`, or a failure for null.
+async fn link_says(w: &mut World, said: &Value) -> IntegrationOrder {
+    if said.is_null() {
+        return studio_ran(w, "", "Error: this spend request can no longer be canceled\n", 1).await;
+    }
+    studio_ran(w, &json!([said]).to_string(), "", 0).await
+}
+
+/// The member's no in Inbox, Link printing each of `printed` in turn.
+async fn link_deny(w: &mut World, ask: &Value, id: &str, printed: &[Value]) {
+    w.client.done("ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }));
+    for (said, call) in printed.iter().zip(["cancel", "retrieve"]) {
+        let order = link_says(w, said).await;
+        assert_eq!(argv_of(&order), words(&["spend-request", call, id, "--format", "json"]));
+    }
+}
+
+/// An ask whose yes from Link is held for `why`: open, unanswered, and
+/// still for the 25.00 it asked.
+fn link_held(w: &mut World, ask: &Value, why: &str) {
+    let row = link_row(w, "ask", ask);
+    let spec = &row["parts"][0]["spec"];
+    assert_eq!((row["state"].as_str(), row["parts"][0]["answer"].is_null()), (Some("open"), true), "{row}");
+    assert_eq!((spec["approval_status"].as_str(), spec["next_action"]["kind"].as_str(), spec["amount"].as_i64(), spec["currency"].as_str()), (Some("requires_action"), Some(why), Some(2_500), Some("USD")), "{row}");
+}
+
+/// A denied ask, once what came of it says `kind` (none: nothing more than
+/// the no), and its action stands as `status`.
+fn link_denied(w: &mut World, ask: &Value, action: &Value, kind: Option<&str>, status: &str) {
+    let row = wait("what came of the no", QUICK, || Some(link_row(w, "ask", ask)).filter(|row| row["parts"][0]["spec"]["next_action"]["kind"].as_str() == kind));
+    assert_eq!((row["state"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some("answered"), Some("no")), "their no stands: {row}");
+    assert_ne!(row["parts"][0]["spec"]["approval_status"], "approved", "{row}");
+    wait("its action", QUICK, || Some(link_row(w, "outward_action", action)).filter(|row| row["status"] == status));
+}
+
+/// A Link request waiting on the member, as Link prints it. Its lapse is
+/// long past, so its watch ends at its first look and only the test says
+/// when Link is asked.
+fn link_pending(id: &str, amount: &Value, currency: &str) -> Value {
+    json!({ "id": id, "status": "pending_approval", "merchant_name": "Example Shop", "amount": amount, "currency": currency, "approval_url": format!("https://app.link.com/approve/{id}"), "expires_at": now_ms() - 60_000 })
+}
+
+fn link_row(w: &mut World, kind: &str, id: &Value) -> Value {
+    w.client.get("row", json!({ "kind": kind, "id": id }))["row"].clone()
+}
+
+/// No machine is asked anything for longer than a watch waits between looks.
+async fn link_left_alone(w: &mut World, why: &str) {
+    assert!(tokio::time::timeout(Duration::from_secs(7), w.studio.until("a check", order_of)).await.is_err(), "{why}");
+}
+
+/// While it is held, the record takes no write to an ask (or to an outward
+/// action), as one whose disk is busy would not.
+struct AskBusy(rusqlite::Connection);
+
+impl AskBusy {
+    fn of(w: &World, ask: &Value) -> Self {
+        Self::row(w, "r_ask", ask)
+    }
+
+    fn action(w: &World, action: &Value) -> Self {
+        Self::row(w, "r_outward_action", action)
+    }
+
+    fn row(w: &World, table: &str, id: &Value) -> Self {
+        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let id = id.as_str().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER link_ask_busy_u BEFORE UPDATE ON {table} WHEN NEW.id = '{id}' BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;
+             CREATE TRIGGER link_ask_busy_i BEFORE INSERT ON {table} WHEN NEW.id = '{id}' BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;"
+        ))
+        .unwrap();
+        AskBusy(db)
+    }
+
+    fn over(self) {
+        self.0.execute_batch("DROP TRIGGER link_ask_busy_u; DROP TRIGGER link_ask_busy_i;").unwrap();
+    }
+}
+
+/// Link writes an amount in Stripe's units, and the ask keeps it in the
+/// currency's own (ISO 4217): its title, its part and Link's yes are of the
+/// same amount, for the currencies Stripe counts another way too. An
+/// approval that leaves its currency out, there and in the hub's own look,
+/// is read in the ask's. One for another amount than the ask says is held:
+/// the ask keeps what was asked, says why, and no repeat of that yes settles
+/// it, the thread's or the member's check. Their no ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_spend_is_one_amount_from_its_request_to_its_answer() {
+    let mut w = link_world("integrations-proxy-link-amounts").await;
+    let rows: Vec<Value> = serde_json::from_str(include_str!("../../../proto/fixtures/link-spend-amounts.json")).unwrap();
+    for (n, row) in rows.iter().enumerate() {
+        let (id, code, said) = (format!("lsrq_1{n:02}"), row["currency"].as_str().unwrap(), row["said"].as_str().unwrap());
+        let ran = link_call(&mut w, "retrieve", &id, link_pending(&id, &row["wire"], &code.to_lowercase())).await;
+        let ask = link_row(&mut w, "ask", &ran["pill_ask_id"]);
+        let spec = &ask["parts"][0]["spec"];
+        assert_eq!((ask["title"].as_str(), ask["brief"]["context"].as_str()), (Some(format!("Pay {said} {code} to Example Shop").as_str()), Some("This thread asked to pay with Stripe Link.")), "{row}");
+        assert_eq!((&spec["amount"], spec["currency"].as_str()), (&row["minor"], Some(code)), "{row}");
+        // Every other one with its currency left out, as a check may.
+        let mut yes = json!({ "id": id, "status": "approved", "amount": row["wire"] });
+        if n % 2 == 1 {
+            yes["currency"] = json!(code.to_lowercase());
+        }
+        let ran = if n % 2 == 1 { link_call(&mut w, "retrieve", &id, yes).await } else { link_call_looked_into(&mut w, "retrieve", &id, yes.clone(), yes).await };
+        assert!(ran.get("pill_hold").is_none() && ran.get("pill_auto_resume").is_none(), "{row}: {ran}");
+        let ask = link_row(&mut w, "ask", &ran["pill_ask_id"]);
+        assert_eq!((ask["state"].as_str(), ask["parts"][0]["answer"]["value"]["kind"].as_str(), &ask["parts"][0]["spec"]["amount"]), (Some("answered"), Some("yes"), &row["minor"]), "{row}");
+        let action = link_row(&mut w, "outward_action", &ran["pill_outward_id"]);
+        assert_eq!((action["status"].as_str(), action["references"][1].as_str()), (Some("resolved"), Some(format!("{said} {code}").as_str())), "{action}");
+    }
+
+    // USD 25.00 on the ask, and Link approves 30.00: again and again, the
+    // thread's retrieves settle nothing, nor does the member's check.
+    let ran = link_call(&mut w, "retrieve", "lsrq_200", link_pending("lsrq_200", &json!(2_500), "usd")).await;
+    let ask = ran["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let yes = json!({ "id": "lsrq_200", "status": "approved", "amount": 3_000, "currency": "usd" });
+    for _ in 0..3 {
+        let ran = link_call(&mut w, "retrieve", "lsrq_200", yes.clone()).await;
+        assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume"), &ran["pill_ask_id"]), (Some("terms_changed"), None, &ask), "{ran}");
+        link_held(&mut w, &ask, "terms_changed");
+        let action = link_row(&mut w, "outward_action", &ran["pill_outward_id"]);
+        assert!(action["status"] == "open" && action["summary"].as_str().is_some_and(|s| s.contains("not confirmed")), "{action}");
+    }
+    let row = link_row(&mut w, "ask", &ask);
+    assert_eq!(row["parts"][0]["spec"]["next_action"]["display_message"], "Link approved 30.00 USD. Check the payment in Link before making a new request.", "{row}");
+    link_left_alone(&mut w, "a held yes is not polled on").await;
+    assert_eq!(link_checked(&mut w, &ask, std::slice::from_ref(&yes)).await, ("requires_action".to_owned(), false));
+    link_held(&mut w, &ask, "terms_changed");
+    // Link going back to what was asked is no word of the member's either.
+    let ran = link_call(&mut w, "retrieve", "lsrq_200", json!({ "id": "lsrq_200", "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    assert_eq!(ran["pill_hold"], "terms_changed", "{ran}");
+    link_held(&mut w, &ask, "terms_changed");
+    // No, and Link cancels it: nothing is left to say but the no.
+    link_deny(&mut w, &ask, "lsrq_200", &[json!({ "id": "lsrq_200", "status": "canceled" })]).await;
+    link_denied(&mut w, &ask, &ran["pill_outward_id"], None, "cancelled");
+
+    // Another currency is other terms too.
+    let ran = link_call(&mut w, "retrieve", "lsrq_201", link_pending("lsrq_201", &json!(2_500), "usd")).await;
+    let ask = ran["pill_ask_id"].clone();
+    let ran = link_call(&mut w, "retrieve", "lsrq_201", json!({ "id": "lsrq_201", "status": "approved", "amount": 2_500, "currency": "eur" })).await;
+    assert_eq!(ran["pill_hold"], "terms_changed", "{ran}");
+    link_held(&mut w, &ask, "terms_changed");
+}
+
+/// The same, found by the hub's own poll: a yes for another amount ends the
+/// watch with the ask held, and the thread's next retrieve does not settle
+/// it. The member's no stands with Link silent, and with Link refusing to
+/// cancel; once Link does end it, whoever finds out, both say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_request_approved_for_another_amount_waits_on_the_member() {
+    let mut w = link_world("integrations-proxy-link-terms").await;
+    let mut pending = link_pending("lsrq_300", &json!(2_500), "usd");
+    pending["expires_at"] = json!(now_ms() + 600_000);
+    let ran = link_call(&mut w, "retrieve", "lsrq_300", pending).await;
+    assert_eq!(ran["pill_auto_resume"], true, "{ran}");
+    w.studio_runs(&json!([{ "id": "lsrq_300", "status": "approved", "amount": 3_000, "currency": "usd" }]).to_string()).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    wait("the ask says why", QUICK, || (link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["next_action"]["kind"] == "terms_changed").then_some(()));
+    link_left_alone(&mut w, "Link has said all it will").await;
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
+    let yes = json!({ "id": "lsrq_300", "status": "approved", "amount": 3_000, "currency": "usd" });
+    let ran = link_call(&mut w, "retrieve", "lsrq_300", yes.clone()).await;
+    assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume")), (Some("terms_changed"), None), "{ran}");
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
+
+    // No, and Link says nothing of it: why it was held stays, and a check
+    // never calls it settled.
+    link_deny(&mut w, &ask, "lsrq_300", &[Value::Null, Value::Null]).await;
+    link_denied(&mut w, &ask, &action, Some("terms_changed"), "open");
+    assert_eq!(link_checked(&mut w, &ask, &[Value::Null, Value::Null]).await, ("requires_action".to_owned(), false));
+    // Then that it let it through.
+    assert_eq!(link_checked(&mut w, &ask, &[Value::Null, yes]).await, ("requires_action".to_owned(), false));
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    // The thread finds it cancelled there.
+    let ran = link_call(&mut w, "retrieve", "lsrq_300", json!({ "id": "lsrq_300", "status": "canceled" })).await;
+    assert!(ran.get("pill_ask_id").is_none() && ran.get("pill_auto_resume").is_none() && ran.get("pill_hold").is_none(), "{ran}");
+    assert_eq!(ran["pill_outward_id"], action, "{ran}");
+    link_denied(&mut w, &ask, &action, None, "cancelled");
+}
+
+/// A thread's own call may be told to print less: a yes with its amount or
+/// currency left out settles nothing and lifts no hold, whichever it is. The
+/// hub looks for itself, and goes by that alone: a whole yes for what was
+/// asked answers the ask, one for another amount is held, one Link leaves
+/// short itself lifts nothing, and one that could not be read is told to
+/// nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_that_leaves_its_terms_out_settles_nothing_and_lifts_no_hold() {
+    let mut w = link_world("integrations-proxy-link-filtered").await;
+    let short = |id: &str| json!({ "id": id, "status": "approved" });
+    let whole = |id: &str, amount: Value, currency: &str| json!({ "id": id, "status": "approved", "amount": amount, "currency": currency });
+    for (n, (amount, currency, why)) in [(json!(9_900), "usd-or-so", "currency_unreadable"), (json!("99.00"), "usd", "amount_unreadable"), (json!(3_000), "usd", "terms_changed")].into_iter().enumerate() {
+        let id = format!("lsrq_60{n}");
+        let ask = link_call(&mut w, "retrieve", &id, link_pending(&id, &json!(2_500), "usd")).await["pill_ask_id"].clone();
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        let held = whole(&id, amount, currency);
+        let ran = link_call(&mut w, "retrieve", &id, held.clone()).await;
+        assert_eq!(ran["pill_hold"], why, "{ran}");
+        // Short to the thread and whole to the hub; then short to both.
+        for seen in [held, short(&id)] {
+            let ran = link_call_looked_into(&mut w, "retrieve", &id, short(&id), seen).await;
+            assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume")), (Some(why), None), "{ran}");
+            link_held(&mut w, &ask, why);
+            assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "open");
+        }
+        // Nor does no status at all, or a cancel that says none.
+        let ran = link_call(&mut w, "retrieve", &id, json!({ "id": id })).await;
+        assert_eq!(ran["pill_hold"], why, "{ran}");
+        link_held(&mut w, &ask, why);
+        let ran = link_call_looked_into(&mut w, "cancel", &id, json!({ "id": id }), short(&id)).await;
+        assert_eq!(ran["pill_hold"], why, "{ran}");
+        link_held(&mut w, &ask, why);
+        // Read whole for what was asked: what could not be read is answered.
+        let ran = link_call_looked_into(&mut w, "retrieve", &id, short(&id), whole(&id, json!(2_500), "usd")).await;
+        if why == "terms_changed" {
+            assert_eq!(ran["pill_hold"], why, "{ran}");
+            link_held(&mut w, &ask, why);
+        } else {
+            assert!(ran.get("pill_hold").is_none(), "{ran}");
+            assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["answer"]["value"]["kind"], "yes");
+            assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "resolved");
+        }
+    }
+
+    // Nothing held yet, and Link approved another amount.
+    let ask = link_call(&mut w, "retrieve", "lsrq_610", link_pending("lsrq_610", &json!(2_500), "usd")).await["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let ran = link_call_looked_into(&mut w, "retrieve", "lsrq_610", short("lsrq_610"), whole("lsrq_610", json!(3_000), "usd")).await;
+    assert_eq!(ran["pill_hold"], "terms_changed", "{ran}");
+    link_held(&mut w, &ask, "terms_changed");
+
+    // The hub cannot look: told to nobody, and looked at again by itself.
+    let pending = link_call(&mut w, "retrieve", "lsrq_611", link_pending("lsrq_611", &json!(2_500), "usd")).await;
+    let ask = pending["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", "lsrq_611", "--filter-output", "id,status", "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([short("lsrq_611")]).to_string()).await;
+    link_says(&mut w, &Value::Null).await;
+    let ran: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert_eq!((ran["pill_auto_resume"].as_bool(), &ran["pill_ask_id"], &ran["pill_outward_id"]), (Some(true), &ask, &pending["pill_outward_id"]), "{ran}");
+    assert_eq!(ran["pill_hold"], "yes_unconfirmed", "the yes it printed is none yet: {ran}");
+    assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["approval_status"], "pending_approval");
+    assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "open");
+    // A yes found while an end is owed is asked about twice.
+    for _ in 0..2 {
+        link_says(&mut w, &whole("lsrq_611", json!(2_500), "usd")).await;
+    }
+    wait("the ask answered", QUICK, || (link_row(&mut w, "ask", &ask)["state"] == "answered").then_some(()));
+}
+
+/// A yes for a request nothing was asked about, its amount or its currency
+/// left out: the hub looks for itself, and one Link leaves short there too,
+/// or that could not be looked at, is held for the thread, its amount
+/// guessed nowhere, and its action left open. Read whole, it is resolved, and
+/// stays so when a later look fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_in_no_known_units_and_with_no_ask_leaves_its_action_open() {
+    let mut w = link_world("integrations-proxy-link-bare").await;
+    let mut n = 0;
+    for status in ["approved", "submitted"] {
+        for terms in [json!({ "amount": 9_900 }), json!({ "currency": "usd" }), json!({})] {
+            let id = format!("lsrq_70{n}");
+            n += 1;
+            let mut short = terms.clone();
+            short["id"] = json!(id);
+            short["status"] = json!(status);
+            for looks in [true, false] {
+                let ran = if looks { link_call_looked_into(&mut w, "retrieve", &id, short.clone(), short.clone()).await } else { link_call_unseen(&mut w, &id, short.clone()).await };
+                assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_ask_id"), ran.get("pill_auto_resume")), (Some("amount_unreadable"), None, None), "{ran}");
+                let action = link_row(&mut w, "outward_action", &ran["pill_outward_id"]);
+                assert_eq!((action["status"].as_str(), action["references"][0].as_str()), (Some("open"), Some(id.as_str())), "{action}");
+                assert!(!format!("{} {}", action["references"], action["summary"]).contains("99") && action["summary"].as_str().is_some_and(|s| s.contains("not confirmed")), "{action}");
+            }
+            let whole = json!({ "id": id, "status": status, "amount": 9_900, "currency": "usd" });
+            let ran = link_call_looked_into(&mut w, "retrieve", &id, short.clone(), whole).await;
+            assert!(ran.get("pill_hold").is_none(), "{ran}");
+            let resolved = link_row(&mut w, "outward_action", &ran["pill_outward_id"]);
+            assert_eq!((resolved["status"].as_str(), resolved["references"][1].as_str()), (Some("resolved"), Some("99.00 USD")), "{resolved}");
+            let ran = link_call_unseen(&mut w, &id, short).await;
+            assert_eq!((ran["pill_hold"].as_str(), &link_row(&mut w, "outward_action", &ran["pill_outward_id"])), (Some("amount_unreadable"), &resolved), "{ran}");
+        }
+    }
+    // Never seen before, and not to be looked at: its action waits.
+    let ran = link_call_unseen(&mut w, "lsrq_710", json!({ "id": "lsrq_710", "status": "approved" })).await;
+    assert_eq!(ran["pill_hold"], "amount_unreadable", "{ran}");
+    assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "open");
+}
+
+/// A request waiting on the member, printed to the thread without its amount
+/// (`--filter-output id,status,approval_url`): the hub looks for itself, and
+/// asks for what it says. With none said there either, the thread is told
+/// why nobody was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_request_printed_without_its_amount_is_asked_about_all_the_same() {
+    let mut w = link_world("integrations-proxy-link-short").await;
+    let short = |id: &str| json!({ "id": id, "status": "pending_approval", "approval_url": format!("https://app.link.com/approve/{id}"), "expires_at": now_ms() - 60_000 });
+    let ran = link_call_looked_into(&mut w, "request-approval", "lsrq_720", short("lsrq_720"), link_pending("lsrq_720", &json!(2_500), "usd")).await;
+    assert_eq!((ran["pill_auto_resume"].as_bool(), ran.get("pill_hold")), (Some(true), None), "{ran}");
+    let ask = link_row(&mut w, "ask", &ran["pill_ask_id"]);
+    assert_eq!((ask["title"].as_str(), ask["parts"][0]["spec"]["amount"].as_i64()), (Some("Pay 25.00 USD to Example Shop"), Some(2_500)), "{ask}");
+    // Asked already: nothing more is needed of it.
+    let again = link_call(&mut w, "retrieve", "lsrq_720", short("lsrq_720")).await;
+    assert_eq!(again["pill_ask_id"], ran["pill_ask_id"], "{again}");
+    let ran = link_call_looked_into(&mut w, "request-approval", "lsrq_721", short("lsrq_721"), short("lsrq_721")).await;
+    assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_ask_id"), ran.get("pill_auto_resume")), (Some("amount_unreadable"), None, None), "{ran}");
+}
+
+/// The member says no while their own check is still on its way: Link's yes,
+/// come after it, is written over neither the no nor its action, and is not
+/// said to have settled anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_said_while_link_is_asked_is_never_written_over() {
+    let mut w = link_world("integrations-proxy-link-race").await;
+    for (n, amount) in [2_500, 3_000].into_iter().enumerate() {
+        let id = format!("lsrq_80{n}");
+        let ran = link_call(&mut w, "retrieve", &id, link_pending(&id, &json!(2_500), "usd")).await;
+        let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        let checked = link_check(&w, ask.as_str().unwrap());
+        let asked = tokio::time::timeout(QUICK, w.studio.until("the check", order_of)).await.expect("the hub checks");
+        assert_eq!(argv_of(&asked)[1], "retrieve");
+        w.client.done("ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }));
+        let cancel = tokio::time::timeout(QUICK, w.studio.until("the cancel", order_of)).await.expect("the no is carried out");
+        assert_eq!(argv_of(&cancel)[1], "cancel");
+        for (order, printed) in [(&asked, json!([{ "id": id, "status": "approved", "amount": amount, "currency": "usd" }])), (&cancel, json!([{ "id": id, "status": "canceled" }]))] {
+            let ran = IntegrationRunOutput { exit_code: Some(0), stdout: printed.to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+            w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+            if order.id == asked.id {
+                // Before the cancel is answered, so only the check has spoken.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let row = link_row(&mut w, "ask", &ask);
+                assert_eq!((row["parts"][0]["spec"]["approval_status"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some("pending_approval"), Some("no")), "{row}");
+                assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
+            }
+        }
+        let checked = checked.await.unwrap().expect("checked");
+        assert_eq!((checked["output"]["approval_status"].as_str(), checked["output"]["settled"].as_bool()), (Some("requires_action"), Some(false)), "{checked}");
+        link_denied(&mut w, &ask, &action, None, "cancelled");
+    }
+}
+
+/// A yes held for an amount or a currency that cannot be read, with no watch
+/// on it: the thread is told, the ask waits, its action is open with no
+/// amount guessed, and a check settles nothing. The member's no then stands
+/// whatever Link does: one Link let through all the same is never called
+/// cancelled, on its action or its ask; once Link does cancel it, both say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_link_yes_waits_and_a_no_to_it_says_what_link_did() {
+    let mut w = link_world("integrations-proxy-link-held").await;
+    for (n, (amount, currency, why)) in [(json!("99.00"), json!("usd"), "amount_unreadable"), (json!(9_900), json!("\n"), "currency_unreadable")].into_iter().enumerate() {
+        let id = format!("lsrq_40{n}");
+        let ran = link_call(&mut w, "retrieve", &id, link_pending(&id, &json!(2_500), "usd")).await;
+        let ask_id = ran["pill_ask_id"].clone();
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+
+        let yes = json!([{ "id": id, "status": "approved", "amount": amount, "currency": currency }]).to_string();
+        let ran = link_call(&mut w, "retrieve", &id, json!({ "id": id, "status": "approved", "amount": amount, "currency": currency })).await;
+        assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume"), &ran["pill_ask_id"]), (Some(why), None, &ask_id), "{ran}");
+        let held = |ask: &Value| {
+            let spec = &ask["parts"][0]["spec"];
+            assert_eq!((ask["state"].as_str(), ask["parts"][0]["answer"].is_null()), (Some("open"), true), "{ask}");
+            assert_eq!((spec["approval_status"].as_str(), spec["next_action"]["kind"].as_str(), spec["amount"].as_i64()), (Some("requires_action"), Some(why), Some(2_500)), "{ask}");
+        };
+        held(&link_row(&mut w, "ask", &ask_id));
+        let action = link_row(&mut w, "outward_action", &ran["pill_outward_id"]);
+        assert!(action["status"] == "open" && !format!("{} {}", action["references"], action["summary"]).contains("99"), "no amount is guessed: {action}");
+        link_left_alone(&mut w, "nothing polls a held yes").await;
+
+        let checked = link_check(&w, ask_id.as_str().unwrap());
+        w.studio_runs(&yes).await;
+        let checked = checked.await.unwrap().expect("checked");
+        assert_eq!((checked["output"]["approval_status"].as_str(), checked["output"]["settled"].as_bool()), (Some("requires_action"), Some(false)), "{checked}");
+        held(&link_row(&mut w, "ask", &ask_id));
+
+        // No, and Link does not take the cancel: it had let it through.
+        let approved = json!({ "id": id, "status": "approved", "amount": amount, "currency": currency });
+        let action = ran["pill_outward_id"].clone();
+        link_deny(&mut w, &ask_id, &id, &[Value::Null, approved.clone()]).await;
+        link_denied(&mut w, &ask_id, &action, Some("not_cancelled"), "open");
+        let said = link_row(&mut w, "outward_action", &action);
+        assert!(said["summary"].as_str().is_some_and(|s| s.contains("did not cancel it")), "never called cancelled: {said}");
+
+        // Checked again: still not cancelled, and never said to be settled.
+        assert_eq!(link_checked(&mut w, &ask_id, &[Value::Null, approved]).await, ("requires_action".to_owned(), false));
+        link_denied(&mut w, &ask_id, &action, Some("not_cancelled"), "open");
+
+        // Cancelled there now, and said so: found by the member's check, or
+        // by the thread's own cancel.
+        let over = json!({ "id": id, "status": "canceled" });
+        if n == 0 {
+            assert_eq!(link_checked(&mut w, &ask_id, &[over]).await, ("canceled".to_owned(), true));
+        } else {
+            let ran = link_call(&mut w, "cancel", &id, over).await;
+            assert_eq!((&ran["pill_outward_id"], ran.get("pill_ask_id"), ran.get("pill_auto_resume")), (&action, None, None), "{ran}");
+        }
+        link_denied(&mut w, &ask_id, &action, None, "cancelled");
+        // Settled now, and checked with nobody asked.
+        assert_eq!(link_checked(&mut w, &ask_id, &[]).await, ("denied".to_owned(), true));
+    }
+
+    // An action called cancelled by a thread is no word of Link's: a check
+    // asks Link all the same, and says what it says.
+    let approved = |id: &str, amount: i64| json!({ "id": id, "status": "approved", "amount": amount, "currency": "usd" });
+    let ran = link_call(&mut w, "retrieve", "lsrq_410", link_pending("lsrq_410", &json!(2_500), "usd")).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_deny(&mut w, &ask, "lsrq_410", &[Value::Null, approved("lsrq_410", 2_500)]).await;
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    link_marked_cancelled(&mut w, &action).await;
+    assert_eq!(link_checked(&mut w, &ask, &[Value::Null, approved("lsrq_410", 2_500)]).await, ("requires_action".to_owned(), false));
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    link_marked_cancelled(&mut w, &action).await;
+    assert_eq!(link_checked(&mut w, &ask, &[json!({ "id": "lsrq_410", "status": "canceled" })]).await, ("canceled".to_owned(), true));
+    link_denied(&mut w, &ask, &action, None, "cancelled");
+
+    // Nor before the member's no, on an ask that is held or only waits: the
+    // no is carried out at Link, and one Link let through is said to be.
+    for (id, held) in [("lsrq_411", true), ("lsrq_412", false)] {
+        let ran = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+        if held {
+            assert_eq!(link_call(&mut w, "retrieve", id, approved(id, 3_000)).await["pill_hold"], "terms_changed");
+        } else {
+            link_left_alone(&mut w, "its watch ended at its first look").await;
+        }
+        link_marked_cancelled(&mut w, &action).await;
+        link_deny(&mut w, &ask, id, &[Value::Null, approved(id, 3_000)]).await;
+        link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+        assert_eq!(link_checked(&mut w, &ask, &[json!({ "id": id, "status": "canceled" })]).await, ("canceled".to_owned(), true));
+        link_denied(&mut w, &ask, &action, None, "cancelled");
+    }
+}
+
+/// Link let a request through and has not settled it (`submitted`,
+/// `settled`): for other terms than the ask's, or for terms that cannot be
+/// read, it is held as an approval is, whoever finds it. The ask keeps its
+/// amount, currency and payee, so the `succeeded` that comes after matches
+/// nothing it was not asked. For what was asked, it waits for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_on_its_way_is_held_to_what_the_ask_says() {
+    let mut w = link_world("integrations-proxy-link-submitted").await;
+    let mut n = 0;
+    for status in ["submitted", "settled"] {
+        for (amount, currency, why) in [(json!(3_000), "usd", "terms_changed"), (json!(2_500), "eur", "terms_changed"), (json!("25.00"), "usd", "amount_unreadable"), (json!(2_500), "dollars", "currency_unreadable")] {
+            // Printed whole to the thread, then short to it and whole to the
+            // hub.
+            for short in [false, true] {
+                let id = format!("lsrq_9{n:02}");
+                n += 1;
+                let ask = link_call(&mut w, "retrieve", &id, link_pending(&id, &json!(2_500), "usd")).await["pill_ask_id"].clone();
+                let through = json!({ "id": id, "status": status, "amount": amount, "currency": currency, "merchant_name": "Another Shop" });
+                let ran = if short { link_call_looked_into(&mut w, "retrieve", &id, json!({ "id": id, "status": status }), through).await } else { link_call(&mut w, "retrieve", &id, through).await };
+                assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume"), &ran["pill_ask_id"]), (Some(why), None, &ask), "{status} {amount} {currency}: {ran}");
+                link_held(&mut w, &ask, why);
+                assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["vendor"], "Example Shop", "the payee it asked for");
+                assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "open");
+                // Paid, for the terms the ask never said.
+                let ran = link_call(&mut w, "retrieve", &id, json!({ "id": id, "status": "succeeded", "amount": 3_000, "currency": "usd" })).await;
+                assert_eq!(ran["pill_hold"], "terms_changed", "{ran}");
+                link_held(&mut w, &ask, "terms_changed");
+                assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "open");
+            }
+        }
+        // For what was asked: no hold, and answered once it is paid.
+        let id = format!("lsrq_9{n:02}");
+        n += 1;
+        let ask = link_call(&mut w, "retrieve", &id, link_pending(&id, &json!(2_500), "usd")).await["pill_ask_id"].clone();
+        let ran = link_call(&mut w, "retrieve", &id, json!({ "id": id, "status": status, "amount": 2_500, "currency": "usd" })).await;
+        assert!(ran.get("pill_hold").is_none(), "{ran}");
+        assert_eq!(link_row(&mut w, "ask", &ask)["state"], "open");
+        link_call(&mut w, "retrieve", &id, json!({ "id": id, "status": "succeeded", "amount": 2_500, "currency": "usd" })).await;
+        assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["answer"]["value"]["kind"], "yes");
+    }
+
+    // Found by the hub's own poll.
+    let mut pending = link_pending("lsrq_990", &json!(2_500), "usd");
+    pending["expires_at"] = json!(now_ms() + 600_000);
+    let ran = link_call(&mut w, "retrieve", "lsrq_990", pending).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    w.studio_runs(&json!([{ "id": "lsrq_990", "status": "submitted", "amount": 3_000, "currency": "usd" }]).to_string()).await;
+    wait("the ask says why", QUICK, || (link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["next_action"]["kind"] == "terms_changed").then_some(()));
+    link_left_alone(&mut w, "it waits on the member").await;
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_checked(&mut w, &ask, &[json!({ "id": "lsrq_990", "status": "succeeded", "amount": 3_000, "currency": "usd" })]).await, ("requires_action".to_owned(), false));
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
+}
+
+/// One request, two threads: the second's call is weighed against the ask the
+/// first has open, and raises none of its own. A word of Link's from before
+/// it was held, come late, neither asks again nor lifts the hold; an ask that
+/// only waits is said to be there, and to wake the thread that asked alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_threads_link_call_never_splits_a_request_in_two_asks() {
+    let mut w = link_world("integrations-proxy-link-threads").await;
+    let ran = link_call(&mut w, "retrieve", "lsrq_420", link_pending("lsrq_420", &json!(2_500), "usd")).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    let other_terms = json!({ "id": "lsrq_420", "status": "approved", "amount": 3_000, "currency": "usd" });
+    assert_eq!(link_call(&mut w, "retrieve", "lsrq_420", other_terms).await["pill_hold"], "terms_changed");
+
+    let first = link_second_thread(&mut w).await;
+    let whole = |status: &str, amount: i64| json!({ "id": "lsrq_420", "status": status, "amount": amount, "currency": "usd" });
+    for late in [link_pending("lsrq_420", &json!(3_000), "usd"), link_pending("lsrq_420", &json!(2_500), "usd"), whole("approved", 3_000), whole("succeeded", 2_500)] {
+        let ran = link_call(&mut w, "retrieve", "lsrq_420", late).await;
+        assert_eq!((&ran["pill_ask_id"], ran["pill_hold"].as_str(), ran.get("pill_auto_resume"), &ran["pill_outward_id"]), (&ask, Some("terms_changed"), None, &action), "{ran}");
+        link_held(&mut w, &ask, "terms_changed");
+        assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
+        assert_eq!(link_asks(&mut w, "lsrq_420"), 1, "asked once");
+    }
+
+    // One that only waits.
+    let waits = link_pending("lsrq_421", &json!(2_500), "usd");
+    let second = std::mem::replace(&mut w.thread, first);
+    let ran = link_call(&mut w, "retrieve", "lsrq_421", waits.clone()).await;
+    assert_eq!(ran["pill_auto_resume"], true, "{ran}");
+    let ask = ran["pill_ask_id"].clone();
+    w.thread = second;
+    let ran = link_call(&mut w, "retrieve", "lsrq_421", waits).await;
+    assert_eq!((&ran["pill_ask_id"], ran["pill_auto_resume"].as_bool(), ran.get("pill_hold")), (&ask, Some(false), None), "{ran}");
+    assert_eq!(link_asks(&mut w, "lsrq_421"), 1, "asked once");
+    link_call(&mut w, "retrieve", "lsrq_421", json!({ "id": "lsrq_421", "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["answer"]["value"]["kind"], "yes");
+}
+
+/// A `spend-request retrieve <id>` on the world's thread, its result left for
+/// [`link_results`].
+async fn link_retrieve(w: &mut World, id: &str) -> String {
+    w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--format", "json"] })).await
+}
+
+/// What each of `calls` is told, in whichever order they end; `seen` keeps
+/// the others' that came meanwhile.
+async fn link_results(w: &mut World, seen: &mut HashMap<String, Value>, calls: &[&String]) -> Vec<Value> {
+    if !calls.iter().all(|call| seen.contains_key(*call)) {
+        let all = w.laptop.until("each call's result", |frame| {
+            let HubFrame::ToolResult(result) = frame else { return None };
+            assert_eq!(result.error, None, "{}", result.content);
+            seen.insert(result.call.clone(), serde_json::from_str(&result.content).unwrap());
+            calls.iter().all(|call| seen.contains_key(*call)).then_some(())
+        });
+        tokio::time::timeout(QUICK, all).await.expect("results in time");
+    }
+    calls.iter().map(|call| seen[*call].clone()).collect()
+}
+
+/// Every ask in the record that names `id`.
+fn link_asks(w: &mut World, id: &str) -> usize {
+    w.client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().iter().filter(|ask| ask.to_string().contains(id)).count()
+}
+
+/// Calls for one request that overlap: while the first waits on the hub's own
+/// look at Link, another thread's would ask and have Link's yes held. The
+/// request is asked about once all the same, and the hold is on that ask;
+/// another request's call waits on none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_calls_that_overlap_a_slow_look_raise_one_ask_and_keep_its_hold() {
+    let mut w = link_world("integrations-proxy-link-overlap").await;
+    let mut seen = HashMap::new();
+    let pending = link_pending("lsrq_430", &json!(2_500), "usd");
+    let mut short = pending.clone();
+    short.as_object_mut().unwrap().remove("amount");
+    let looking = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&looking, &json!([short]).to_string()).await;
+    let look = tokio::time::timeout(QUICK, w.studio.until("the hub's own look", order_of)).await.expect("the hub looks");
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", "lsrq_430", "--format", "json"]));
+
+    link_second_thread(&mut w).await;
+    let asking = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&asking, &json!([pending]).to_string()).await;
+    // Time for it to ask, were it not to wait its turn.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let approved = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&approved, &json!([{ "id": "lsrq_430", "status": "approved", "amount": 3_000, "currency": "usd" }]).to_string()).await;
+    let other = link_retrieve(&mut w, "lsrq_431").await;
+    w.studio_runs_for(&other, &json!([link_pending("lsrq_431", &json!(2_500), "usd")]).to_string()).await;
+    let others = link_results(&mut w, &mut seen, &[&other]).await;
+    assert!(others[0]["pill_ask_id"].is_string(), "asked while the look is on its way: {others:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([pending]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: look.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+    let ran = link_results(&mut w, &mut seen, &[&looking, &asking, &approved]).await;
+    assert_eq!(link_asks(&mut w, "lsrq_430"), 1, "asked once: {ran:?}");
+    let ask = ran[0]["pill_ask_id"].clone();
+    for told in &ran {
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ask, &ran[0]["pill_outward_id"]), "{told}");
+    }
+    assert_eq!((ran[0]["pill_auto_resume"].as_bool(), ran[1]["pill_auto_resume"].as_bool()), (Some(true), Some(false)), "it wakes the thread that asked: {ran:?}");
+    assert_eq!((ran[2]["pill_hold"].as_str(), ran[2].get("pill_auto_resume")), (Some("terms_changed"), None), "{ran:?}");
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &ran[0]["pill_outward_id"])["status"], "open");
+}
+
+/// First calls for one request that end together, with nothing for the hub to
+/// look at: one of them asks, and the rest are told of that ask. The record
+/// takes no write until all have ended, so not one finds another's ask there
+/// by coming late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_calls_that_end_together_raise_one_ask() {
+    let mut w = link_world("integrations-proxy-link-together").await;
+    let first = w.thread.clone();
+    link_second_thread(&mut w).await;
+    let second = w.thread.clone();
+    let (mut calls, mut orders) = (Vec::new(), Vec::new());
+    for (n, id) in ["lsrq_441"].into_iter().chain(["lsrq_440"; 6]).enumerate() {
+        w.thread = if n % 2 == 0 { first.clone() } else { second.clone() };
+        calls.push(link_retrieve(&mut w, id).await);
+        orders.push((id, tokio::time::timeout(QUICK, w.studio.until("the call's run", order_of)).await.expect("the studio is asked")));
+    }
+    let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (n, (id, order)) in orders.iter().enumerate() {
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([link_pending(id, &json!(2_500), "usd")]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        if n == 0 {
+            // The other request's ask is what the record is stuck on.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    // Well within the 5 s the record waits for its file.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    db.execute_batch("COMMIT").unwrap();
+    let ran = link_results(&mut w, &mut HashMap::new(), &calls.iter().collect::<Vec<_>>()).await;
+    let (other, ran) = ran.split_first().unwrap();
+    assert_eq!(link_asks(&mut w, "lsrq_440"), 1, "asked once: {ran:?}");
+    for told in ran {
+        assert!(told["pill_ask_id"].is_string() && told["pill_outward_id"].is_string(), "{told}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ran[0]["pill_ask_id"], &ran[0]["pill_outward_id"]), "{told}");
+    }
+    assert!(other["pill_ask_id"].is_string() && other["pill_ask_id"] != ran[0]["pill_ask_id"], "{other}");
+}
+
+/// Link's answer to a run of the hub's it was sent before.
+async fn link_ran(w: &mut World, order: &IntegrationOrder, printed: &Value) {
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([printed]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+}
+
+/// Two calls on the world's thread for a request that has an ask open: one
+/// prints a yes too short to go by, so the hub looks for itself, and the
+/// other, printing `printed` from before that yes, waits its turn meanwhile. The
+/// two calls, and the look.
+async fn link_late_behind_a_look(w: &mut World, id: &str, printed: &Value) -> (String, String, IntegrationOrder) {
+    let looking = link_retrieve(w, id).await;
+    w.studio_runs_for(&looking, &json!([{ "id": id, "status": "approved" }]).to_string()).await;
+    let look = tokio::time::timeout(QUICK, w.studio.until("the hub's own look", order_of)).await.expect("the hub looks");
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    let late = link_retrieve(w, id).await;
+    w.studio_runs_for(&late, &json!([printed]).to_string()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (looking, late, look)
+}
+
+/// Word that a request waits, come once Link's yes has settled its ask,
+/// having waited its turn behind the look that found that yes or simply
+/// late, on the thread that asked or another: it is of the one ask, asks
+/// nothing again, leaves the payment resolved, and nothing follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_word_that_a_settled_link_request_waits_asks_and_reopens_nothing() {
+    let mut w = link_world("integrations-proxy-link-late").await;
+    let id = "lsrq_450";
+    let pending = link_pending(id, &json!(2_500), "usd");
+    let ran = link_call(&mut w, "retrieve", id, pending.clone()).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    let settled = |w: &mut World, told: &Value| {
+        assert_eq!(link_asks(w, id), 1, "asked once: {told}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ask, &action), "{told}");
+        assert!(told.get("pill_auto_resume").is_none() && told.get("pill_hold").is_none(), "nothing to wait on: {told}");
+        let row = link_row(w, "ask", &ask);
+        assert_eq!((row["parts"][0]["answer"]["value"]["kind"].as_str(), row["parts"][0]["answer"]["through"].as_str()), (Some("yes"), Some("payment_provider")), "{row}");
+        assert_eq!(link_row(w, "outward_action", &action)["status"], "resolved");
+    };
+
+    let (looking, late, look) = link_late_behind_a_look(&mut w, id, &link_pending(id, &json!(2_500), "usd")).await;
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    for told in link_results(&mut w, &mut HashMap::new(), &[&looking, &late]).await {
+        settled(&mut w, &told);
+    }
+    // With no call to overlap, and then on another thread.
+    let told = link_call(&mut w, "retrieve", id, pending.clone()).await;
+    settled(&mut w, &told);
+    link_second_thread(&mut w).await;
+    let told = link_call(&mut w, "retrieve", id, pending).await;
+    settled(&mut w, &told);
+    link_left_alone(&mut w, "nothing follows an answered request").await;
+}
+
+/// What leaves out that it waits on the member (`--filter-output`), or its
+/// status whole, is as late a word once the request's ask is answered: it is
+/// of that ask, and its payment stays as it ended, whether the word waited
+/// its turn behind the look that found the end or came after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_late_word_leaves_a_settled_link_payment_as_it_ended() {
+    let mut w = link_world("integrations-proxy-link-short-late").await;
+    let approved = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let short = |id: &str, status: &str| json!({ "id": id, "status": status });
+    let stays = |w: &mut World, asked: &Value, told: &Value, ended: &str| {
+        let action = link_row(w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!(action["status"], ended, "{told}: {action}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &asked["pill_outward_id"]), "{told}");
+        assert!(told.get("pill_auto_resume").is_none() && told.get("pill_hold").is_none(), "nothing to wait on: {told}");
+    };
+
+    let id = "lsrq_452";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let (looking, late, look) = link_late_behind_a_look(&mut w, id, &short(id, "pending_approval")).await;
+    link_ran(&mut w, &look, &approved(id)).await;
+    let ran = link_results(&mut w, &mut HashMap::new(), &[&looking, &late]).await;
+    stays(&mut w, &asked, &ran[1], "resolved");
+
+    for (id, end, ended) in [("lsrq_453", approved("lsrq_453"), "resolved"), ("lsrq_454", short("lsrq_454", "expired"), "cancelled")] {
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        link_call(&mut w, "retrieve", id, end).await;
+        assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], ended);
+        for late in [short(id, "pending_approval"), json!({ "id": id }), short(id, "requires_action")] {
+            let told = link_call(&mut w, "retrieve", id, late).await;
+            stays(&mut w, &asked, &told, ended);
+        }
+        assert_eq!(link_asks(&mut w, id), 1, "asked once");
+    }
+    link_left_alone(&mut w, "nothing follows an answered request").await;
+}
+
+/// A cancel that ended well and printed no status, once the request's ask is
+/// answered: the hub looks at Link before the payment is called cancelled.
+/// One Link let through stays resolved, and so it does when Link cannot be
+/// asked; one Link did cancel is cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_that_says_nothing_never_cancels_a_settled_link_payment() {
+    let mut w = link_world("integrations-proxy-link-cancel-late").await;
+    let id = "lsrq_455";
+    let approved = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    link_call(&mut w, "retrieve", id, approved.clone()).await;
+    for (seen, stands) in [(approved, "resolved"), (Value::Null, "resolved"), (json!({ "id": id, "status": "canceled" }), "cancelled")] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "cancel", id, "--format", "json"] })).await;
+        w.studio_runs_for(&call, &json!([{ "id": id }]).to_string()).await;
+        let look = tokio::time::timeout(QUICK, link_says(&mut w, &seen)).await.expect("the hub looks");
+        assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]));
+        let told: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        let action = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!((action["status"].as_str(), &told["pill_outward_id"]), (Some(stands), &asked["pill_outward_id"]), "Link said {seen}: {told}");
+        assert!(told.get("pill_auto_resume").is_none(), "nothing to wait on: {told}");
+    }
+    assert_eq!(link_asks(&mut w, id), 1, "asked once");
+}
+
+/// A request whose lapse is not said, so its ask is followed for as long as
+/// a watch is: what the thread was told, and the hub's first look at Link,
+/// still out.
+async fn link_followed(w: &mut World, id: &str) -> (Value, IntegrationOrder) {
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending.as_object_mut().unwrap().remove("expires_at");
+    let asked = link_call(w, "retrieve", id, pending).await;
+    assert_eq!(asked["pill_auto_resume"], true, "{asked}");
+    let look = link_looks(w, id, "the follow's look").await;
+    (asked, look)
+}
+
+/// The thread's `retrieve <id>` told to print less, Link printing `short` to
+/// it, and `meanwhile` to any look of the hub's own that comes before it: what
+/// the thread is told.
+async fn link_short_word(w: &mut World, id: &str, short: &Value, meanwhile: &Value) -> Value {
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--filter-output", "id,status", "--format", "json"] })).await;
+    loop {
+        let order = tokio::time::timeout(QUICK, w.studio.until("the call's run", order_of)).await.expect("the studio is asked");
+        let calls = argv_of(&order).iter().any(|word| word == "--filter-output");
+        link_ran(w, &order, if calls { short } else { meanwhile }).await;
+        if calls {
+            break;
+        }
+    }
+    serde_json::from_str(&w.result(&call).await.content).unwrap()
+}
+
+/// The hub's own next look at request `id`, not answered yet.
+async fn link_looks(w: &mut World, id: &str, why: &str) -> IntegrationOrder {
+    let look = tokio::time::timeout(Duration::from_secs(20), w.studio.until("the hub's look", order_of)).await.unwrap_or_else(|_| panic!("the hub never looked: {why}"));
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]), "{why}");
+    look
+}
+
+/// A followed request printed short of what it waits on (`--filter-output
+/// id,status`), on the thread that asked or another, waits all the same: its
+/// ask is followed on and its thread told so, what the short word left out
+/// comes back on the ask with the next look, and Link's yes settles it by
+/// itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_word_that_a_followed_link_request_waits_leaves_it_followed() {
+    let mut w = link_world("integrations-proxy-link-short-followed").await;
+    let id = "lsrq_458";
+    let mut step_up = link_pending(id, &json!(2_500), "usd");
+    step_up.as_object_mut().unwrap().remove("expires_at");
+    step_up["status"] = json!("requires_action");
+    step_up["next_action"] = json!({ "type": "ssn_verification", "display_message": "Verify who you are." });
+    let (asked, mut look) = link_followed(&mut w, id).await;
+    let ask = asked["pill_ask_id"].clone();
+    let first = w.thread.clone();
+    let second = {
+        link_second_thread(&mut w).await;
+        std::mem::replace(&mut w.thread, first.clone())
+    };
+    let shorts = [(json!({ "id": id, "status": "pending_approval" }), &first), (json!({ "id": id }), &first), (json!({ "id": id, "status": "requires_action" }), &second)];
+    for (short, thread) in shorts {
+        link_ran(&mut w, &look, &step_up).await;
+        wait("the ask says what it waits on", QUICK, || (link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["next_action"]["kind"] == "ssn_verification").then_some(()));
+        w.thread = thread.clone();
+        let told = link_short_word(&mut w, id, &short, &step_up).await;
+        assert_eq!((&told["pill_ask_id"], told["pill_auto_resume"].as_bool(), told.get("pill_hold")), (&ask, Some(*thread == first), None), "{short}: {told}");
+        look = link_looks(&mut w, id, &format!("after {short}")).await;
+    }
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    let row = wait("the ask settled", QUICK, || Some(link_row(&mut w, "ask", &ask)).filter(|row| row["state"] == "answered"));
+    assert_eq!(row["parts"][0]["answer"]["value"]["kind"], "yes", "{row}");
+    wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &asked["pill_outward_id"])).filter(|row| row["status"] == "resolved"));
+    assert_eq!(link_asks(&mut w, id), 1, "asked once");
+    link_left_alone(&mut w, "nothing follows an answered request").await;
+}
+
+/// A final status the record did not take is owed to its ask still when a
+/// short word that the request waits comes late: it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_late_word_never_drops_a_final_link_status_owed_to_its_ask() {
+    let mut w = link_world("integrations-proxy-link-short-owed").await;
+    let id = "lsrq_459";
+    let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let ask = asked["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let busy = AskBusy::of(&w, &ask);
+    assert_eq!(link_call(&mut w, "retrieve", id, yes.clone()).await["pill_auto_resume"], true, "sent again");
+    let told = link_call(&mut w, "retrieve", id, json!({ "id": id, "status": "pending_approval" })).await;
+    assert_eq!((&told["pill_ask_id"], told["pill_auto_resume"].as_bool()), (&ask, Some(true)), "{told}");
+    busy.over();
+    // A yes found while an end is owed is asked about twice.
+    for _ in 0..2 {
+        let look = link_looks(&mut w, id, "a final status is owed").await;
+        link_ran(&mut w, &look, &yes).await;
+    }
+    let row = wait("the ask answered", QUICK, || Some(link_row(&mut w, "ask", &ask)).filter(|row| row["state"] == "answered"));
+    assert_eq!(row["parts"][0]["answer"]["value"]["kind"], "yes", "{row}");
+}
+
+/// Link's yes read before the request was cancelled, and told after it: the
+/// hub asks Link again before a payment called cancelled is called anything
+/// else, and leaves it so when Link says the same, or cannot be asked. It is
+/// so of the follow's look, of the member's check of an ask answered yes
+/// before the cancel, and of a call of another thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_from_before_a_cancel_never_resolves_the_cancelled_payment() {
+    let mut w = link_world("integrations-proxy-link-stale-yes").await;
+    let approved = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let canceled = |id: &str| json!({ "id": id, "status": "canceled" });
+    let stays = |w: &mut World, asked: &Value, answer: &str, why: &str| {
+        let action = link_row(w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!(action["status"], "cancelled", "{why}: {action}");
+        let row = link_row(w, "ask", &asked["pill_ask_id"]);
+        assert_eq!((row["state"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some("answered"), Some(answer)), "{why}: {row}");
+    };
+
+    for (id, again) in [("lsrq_480", canceled("lsrq_480")), ("lsrq_481", Value::Null)] {
+        let (asked, look) = link_followed(&mut w, id).await;
+        let told = link_call(&mut w, "cancel", id, canceled(id)).await;
+        assert_eq!(told["pill_outward_id"], asked["pill_outward_id"], "{told}");
+        stays(&mut w, &asked, "no", "cancelled");
+        link_ran(&mut w, &look, &approved(id)).await;
+        let order = tokio::time::timeout(Duration::from_secs(10), link_says(&mut w, &again)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        stays(&mut w, &asked, "no", "after the follow's look");
+        assert_eq!(argv_of(&order.expect("Link is asked again")), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    }
+
+    // Approved, and cancelled after: its ask keeps the yes.
+    let id = "lsrq_482";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let checked = link_check(&w, asked["pill_ask_id"].as_str().unwrap());
+    let look = link_looks(&mut w, id, "the member's check").await;
+    link_call(&mut w, "retrieve", id, approved(id)).await;
+    assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "resolved");
+    link_call(&mut w, "cancel", id, canceled(id)).await;
+    stays(&mut w, &asked, "yes", "cancelled");
+    link_ran(&mut w, &look, &approved(id)).await;
+    link_says(&mut w, &canceled(id)).await;
+    let output = checked.await.unwrap().expect("checked")["output"].clone();
+    assert_eq!((output["approval_status"].as_str(), output["settled"].as_bool()), (Some("canceled"), Some(true)), "{output}");
+    stays(&mut w, &asked, "yes", "after the member's check");
+
+    // Printed whole to another thread, and told late.
+    link_second_thread(&mut w).await;
+    for (again, hold) in [(canceled(id), "not_approved"), (Value::Null, "yes_unconfirmed")] {
+        let told = if again.is_null() { link_call_unseen(&mut w, id, approved(id)).await } else { link_call_looked_into(&mut w, "retrieve", id, approved(id), again).await };
+        assert_eq!((&told["pill_outward_id"], told.get("pill_auto_resume"), told["pill_hold"].as_str()), (&asked["pill_outward_id"], None, Some(hold)), "the yes it printed is none: {told}");
+        stays(&mut w, &asked, "yes", "after another thread's call");
+    }
+}
+
+/// A payment a thread called cancelled is no word of Link's: Link asked
+/// again, and saying yes, answers the ask and resolves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_told_twice_resolves_a_payment_only_a_thread_called_cancelled() {
+    let mut w = link_world("integrations-proxy-link-forged-cancel").await;
+    for (id, checks) in [("lsrq_483", false), ("lsrq_484", true)] {
+        let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        link_marked_cancelled(&mut w, &asked["pill_outward_id"]).await;
+        if checks {
+            assert_eq!(link_checked(&mut w, &asked["pill_ask_id"], &[yes.clone(), yes]).await, ("approved".to_owned(), true));
+        } else {
+            link_call_looked_into(&mut w, "retrieve", id, yes.clone(), yes).await;
+        }
+        assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+        assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "resolved");
+    }
+}
+
+/// A follow whose time is up while its look is still out is over, though its
+/// task has not woken to end it: a short word that the request waits starts
+/// none in its place, and tells the thread of none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_word_never_brings_back_a_link_follow_whose_time_is_up() {
+    let mut w = link_world("integrations-proxy-link-short-lapsed").await;
+    let id = "lsrq_485";
+    // Ten seconds left: one look comes, and is not answered by then.
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending["expires_at"] = json!(now_ms() - 20_000);
+    let asked = link_call(&mut w, "retrieve", id, pending.clone()).await;
+    let up = tokio::time::Instant::now() + Duration::from_secs(12);
+    let look = link_looks(&mut w, id, "the follow's look").await;
+    tokio::time::sleep_until(up).await;
+    let told = link_call(&mut w, "retrieve", id, json!({ "id": id, "status": "pending_approval" })).await;
+    assert_eq!((&told["pill_ask_id"], told.get("pill_auto_resume")), (&asked["pill_ask_id"], None), "followed no longer: {told}");
+    link_ran(&mut w, &look, &pending).await;
+    link_left_alone(&mut w, "its time is up").await;
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["state"], "open");
+}
+
+/// Link's yes that meets a payment called cancelled, its ask still open, and
+/// that Link then cannot be asked about again: it is asked after for a while
+/// yet, though the request's own time ends before the next look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_that_could_not_be_checked_again_is_asked_after_past_its_lapse() {
+    let mut w = link_world("integrations-proxy-link-recheck-owed").await;
+    let id = "lsrq_486";
+    let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    // Ten seconds left: one look, and a failed one puts the next off past it.
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending["expires_at"] = json!(now_ms() - 20_000);
+    let asked = link_call(&mut w, "retrieve", id, pending).await;
+    let look = link_looks(&mut w, id, "the follow's look").await;
+    link_marked_cancelled(&mut w, &asked["pill_outward_id"]).await;
+    link_ran(&mut w, &look, &yes).await;
+    let again = link_says(&mut w, &Value::Null).await;
+    assert_eq!(argv_of(&again), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    for why in ["the check is owed", "a yes found while an end is owed is asked about twice"] {
+        let look = link_looks(&mut w, id, why).await;
+        assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["state"], "open", "{why}");
+        assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "cancelled", "{why}");
+        link_ran(&mut w, &look, &yes).await;
+    }
+    wait("the ask answered", QUICK, || (link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"] == "yes").then_some(()));
+    wait("its payment", QUICK, || (link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"] == "resolved").then_some(()));
+}
+
+/// A followed request, the hub's look at it still out, and the thread's cancel
+/// of it that said nothing and that the hub could not look into: what the
+/// thread was first told, and that look.
+async fn link_cancel_unconfirmed(w: &mut World, id: &str) -> (Value, IntegrationOrder) {
+    let (asked, look) = link_followed(w, id).await;
+    let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "cancel", id, "--format", "json"] })).await;
+    w.studio_runs_for(&call, &json!([{ "id": id }]).to_string()).await;
+    link_says(w, &Value::Null).await;
+    let told: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert_eq!((&told["pill_ask_id"], told["pill_auto_resume"].as_bool()), (&asked["pill_ask_id"], Some(true)), "asked after still: {told}");
+    (asked, look)
+}
+
+/// A cancel that said nothing, and that the hub could not look into, may have
+/// been taken: a yes of Link's read before it, and told after, is asked about
+/// again before it answers anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_from_before_an_unconfirmed_cancel_answers_nothing() {
+    let mut w = link_world("integrations-proxy-link-cancel-owed").await;
+    let id = "lsrq_487";
+    let (asked, look) = link_cancel_unconfirmed(&mut w, id).await;
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    let again = tokio::time::timeout(Duration::from_secs(10), link_says(&mut w, &json!({ "id": id, "status": "canceled" }))).await;
+    let row = wait("the ask answered", QUICK, || Some(link_row(&mut w, "ask", &asked["pill_ask_id"])).filter(|row| row["state"] == "answered"));
+    assert_eq!(row["parts"][0]["answer"]["value"]["kind"], "no", "{row}");
+    assert_eq!(argv_of(&again.expect("Link is asked again")), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    wait("its payment", QUICK, || (link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"] == "cancelled").then_some(()));
+}
+
+/// The same yes, printed whole by a thread's own call: Link is asked again
+/// before it answers anything, and the thread is told that it is none. With
+/// Link not to be asked it is asked after still; once Link says the cancel was
+/// taken, that is what the ask and its payment say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_link_yes_from_before_an_unconfirmed_cancel_answers_nothing() {
+    let mut w = link_world("integrations-proxy-link-cancel-owed-call").await;
+    let id = "lsrq_488";
+    // The hub's own look stays out, so only the thread's call says anything.
+    let (asked, _look) = link_cancel_unconfirmed(&mut w, id).await;
+    let yes = json!([{ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" }]).to_string();
+    for (again, hold, resumes, state, answer, status) in [(Value::Null, "yes_unconfirmed", Some(true), "open", None, "open"), (json!({ "id": id, "status": "canceled" }), "not_approved", None, "answered", Some("no"), "cancelled")] {
+        let call = link_retrieve(&mut w, id).await;
+        w.studio_runs_for(&call, &yes).await;
+        let look = tokio::time::timeout(Duration::from_secs(10), link_says(&mut w, &again)).await;
+        let told: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        let row = link_row(&mut w, "ask", &asked["pill_ask_id"]);
+        assert_eq!((row["state"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some(state), answer), "Link said {again}: {row}");
+        assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], status, "Link said {again}");
+        assert_eq!((told["pill_hold"].as_str(), told["pill_auto_resume"].as_bool()), (Some(hold), resumes), "Link said {again}: {told}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &asked["pill_outward_id"]), "{told}");
+        assert_eq!(argv_of(&look.expect("Link is asked again")), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    }
+}
+
+/// A denied request that Link says is over, while the record does not take
+/// that on its action: the ask does not say it is over either, so the member's
+/// check cancels it again and puts its action right. Found by the no itself,
+/// or by the thread's own cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_request_is_over_only_once_its_payment_says_so() {
+    let mut w = link_world("integrations-proxy-link-denied-unkept").await;
+    for (id, by_thread) in [("lsrq_495", false), ("lsrq_496", true)] {
+        let canceled = json!({ "id": id, "status": "canceled" });
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        let (ask, action) = (asked["pill_ask_id"].clone(), asked["pill_outward_id"].clone());
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        let busy = if by_thread {
+            link_deny(&mut w, &ask, id, &[Value::Null, Value::Null]).await;
+            wait("what came of the no", QUICK, || link_row(&mut w, "outward_action", &action)["summary"].as_str().is_some_and(|s| s.contains("not confirmed")).then_some(()));
+            let busy = AskBusy::action(&w, &action);
+            link_call(&mut w, "cancel", id, canceled.clone()).await;
+            busy
+        } else {
+            let busy = AskBusy::action(&w, &action);
+            link_deny(&mut w, &ask, id, std::slice::from_ref(&canceled)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            busy
+        };
+        assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["approval_status"], "pending_approval", "{id}: not known to be over");
+        assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open", "{id}");
+        busy.over();
+        assert_eq!(link_checked(&mut w, &ask, &[canceled]).await, ("canceled".to_owned(), true), "{id}");
+        assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "cancelled", "{id}");
+        assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "{id}: over, and nobody is asked");
+    }
+}
+
+/// A request the member denied and Link then said was over is known to be:
+/// it is said on the ask, as their no still, so a check asks nobody, and
+/// neither a try Link does not answer nor a yes of Link's from before opens
+/// the payment again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_payment_known_to_be_over_is_never_opened_again() {
+    let mut w = link_world("integrations-proxy-link-denied-over").await;
+    let approved = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let canceled = |id: &str| json!({ "id": id, "status": "canceled" });
+    let over = |w: &mut World, asked: &Value, why: &str| {
+        let row = link_row(w, "ask", &asked["pill_ask_id"]);
+        let part = &row["parts"][0];
+        assert_eq!((part["answer"]["value"]["kind"].as_str(), part["spec"]["approval_status"].as_str(), part["spec"]["next_action"].is_null()), (Some("no"), Some("denied"), true), "{why}: {row}");
+        let action = link_row(w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!(action["status"], "cancelled", "{why}: {action}");
+        assert!(!action["summary"].as_str().unwrap().contains("not confirmed"), "{why}: {action}");
+    };
+    let known = |w: &mut World, asked: &Value| wait("the ask says it is over", QUICK, || (link_row(w, "ask", &asked["pill_ask_id"])["parts"][0]["spec"]["approval_status"] == "denied").then_some(()));
+
+    let id = "lsrq_490";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_deny(&mut w, &asked["pill_ask_id"], id, &[canceled(id)]).await;
+    known(&mut w, &asked);
+    over(&mut w, &asked, "denied");
+    assert_eq!(link_checked(&mut w, &asked["pill_ask_id"], &[]).await, ("denied".to_owned(), true), "nobody is asked");
+    // Late words of the thread's: cancelled there again, Link not answering,
+    // or saying yes from before and then what it says now.
+    let runs = |last: Vec<(&'static str, Value)>| [vec![("cancel", Value::Null)], last].concat();
+    for (late, hold, tries) in [
+        (link_pending(id, &json!(2_500), "usd"), None, runs(vec![("retrieve", Value::Null)])),
+        (approved(id), Some("denied_in_inbox"), runs(vec![("retrieve", Value::Null)])),
+        (approved(id), Some("denied_in_inbox"), runs(vec![("retrieve", approved(id)), ("retrieve", canceled(id))])),
+        (approved(id), Some("denied_in_inbox"), runs(vec![("retrieve", approved(id)), ("retrieve", Value::Null)])),
+    ] {
+        let told = link_call(&mut w, "retrieve", id, late).await;
+        assert_eq!((told["pill_hold"].as_str(), told.get("pill_ask_id"), told.get("pill_auto_resume")), (hold, None, None), "{told}");
+        for (call, said) in &tries {
+            assert_eq!(argv_of(&link_says(&mut w, said).await), words(&["spend-request", call, id, "--format", "json"]), "{tries:?}");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        over(&mut w, &asked, &format!("{tries:?}"));
+    }
+
+    // The no still being carried out, its look at Link out, when the thread's
+    // own cancel is taken.
+    for (id, seen, again) in [("lsrq_491", approved("lsrq_491"), Some(canceled("lsrq_491"))), ("lsrq_492", approved("lsrq_492"), Some(Value::Null)), ("lsrq_493", link_pending("lsrq_493", &json!(2_500), "usd"), None)] {
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        link_deny(&mut w, &asked["pill_ask_id"], id, &[Value::Null]).await;
+        let look = link_looks(&mut w, id, "whether Link let it through").await;
+        let told = link_call(&mut w, "cancel", id, canceled(id)).await;
+        assert_eq!(told["pill_outward_id"], asked["pill_outward_id"], "{told}");
+        over(&mut w, &asked, "cancelled by the thread");
+        link_ran(&mut w, &look, &seen).await;
+        if let Some(again) = again {
+            assert_eq!(argv_of(&link_says(&mut w, &again).await), words(&["spend-request", "retrieve", id, "--format", "json"]), "asked again");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        over(&mut w, &asked, "the no carried out after it");
+    }
+
+    // Only called cancelled, by a thread, and Link not answering: left as it
+    // is, never said to be confirmed, and Link is asked by the next check.
+    let id = "lsrq_494";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_marked_cancelled(&mut w, &asked["pill_outward_id"]).await;
+    link_deny(&mut w, &asked["pill_ask_id"], id, &[Value::Null, Value::Null]).await;
+    let row = wait("what came of the no", QUICK, || Some(link_row(&mut w, "outward_action", &asked["pill_outward_id"])).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains("not confirmed as cancelled"))));
+    assert_eq!(row["status"], "cancelled", "{row}");
+    assert_eq!(link_checked(&mut w, &asked["pill_ask_id"], &[canceled(id)]).await, ("canceled".to_owned(), true));
+    over(&mut w, &asked, "checked");
+}
+
+/// A request asked about, its ask withdrawn while the hub's follow of it asks
+/// Link (that run still out), and asked about again by a call printing
+/// `again`: the ask withdrawn, what the call was told, and the run.
+async fn link_asked_again_midway(w: &mut World, id: &str, again: Value) -> (Value, Value, IntegrationOrder) {
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending.as_object_mut().unwrap().remove("expires_at");
+    let first = link_call(w, "retrieve", id, pending).await;
+    assert_eq!(first["pill_auto_resume"], true, "{first}");
+    let look = tokio::time::timeout(QUICK, w.studio.until("the follow's look", order_of)).await.expect("the hub follows it");
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    w.client.done("ask.withdraw", json!({ "ask": first["pill_ask_id"] }));
+    let second = link_call(w, "retrieve", id, again).await;
+    assert!(second["pill_ask_id"].is_string() && second["pill_ask_id"] != first["pill_ask_id"], "asked again: {second}");
+    assert_eq!(second["pill_outward_id"], first["pill_outward_id"], "one payment: {second}");
+    (first["pill_ask_id"].clone(), second, look)
+}
+
+/// A look for an ask withdrawn meanwhile says nothing of the request once
+/// another ask has taken its place: Link's yes held on that one is held
+/// still, and its payment open. Nor does the member's check of the old ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_for_a_withdrawn_link_ask_never_lifts_the_next_ones_hold() {
+    let mut w = link_world("integrations-proxy-link-replaced-held").await;
+    let id = "lsrq_456";
+    let approved = |amount: i64| json!({ "id": id, "status": "approved", "amount": amount, "currency": "usd" });
+    let (old, asked, look) = link_asked_again_midway(&mut w, id, link_pending(id, &json!(2_500), "usd")).await;
+    let ask = asked["pill_ask_id"].clone();
+    assert_eq!(link_call(&mut w, "retrieve", id, approved(3_000)).await["pill_hold"], "terms_changed");
+    link_ran(&mut w, &look, &approved(2_500)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "open", "its yes is held");
+
+    assert_eq!(link_checked(&mut w, &old, &[approved(2_500)]).await, ("approved".to_owned(), false));
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "open", "its yes is held");
+}
+
+/// Nor does it end the follow of the ask that took its place, and nor does
+/// the member's check of the old one: that ask is settled by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_for_a_withdrawn_link_ask_leaves_the_next_one_followed() {
+    let mut w = link_world("integrations-proxy-link-replaced-followed").await;
+    let id = "lsrq_457";
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending.as_object_mut().unwrap().remove("expires_at");
+    let (old, asked, look) = link_asked_again_midway(&mut w, id, pending.clone()).await;
+    assert_eq!(asked["pill_auto_resume"], true, "{asked}");
+    link_ran(&mut w, &look, &pending).await;
+    let follows = |w: &mut World| {
+        let row = link_row(w, "ask", &asked["pill_ask_id"]);
+        assert_eq!((row["state"].as_str(), row["parts"][0]["answer"].is_null()), (Some("open"), true), "{row}");
+    };
+    let look = tokio::time::timeout(QUICK, w.studio.until("the next ask's look", order_of)).await.expect("it is followed still");
+    link_ran(&mut w, &look, &pending).await;
+    follows(&mut w);
+
+    // Whichever of the check's look and the follow's own comes first.
+    let checked = link_check(&w, old.as_str().unwrap());
+    while !checked.is_finished() {
+        if let Ok(look) = tokio::time::timeout(Duration::from_millis(200), w.studio.until("a look", order_of)).await {
+            link_ran(&mut w, &look, &pending).await;
+        }
+    }
+    let output = checked.await.unwrap().expect("checked")["output"].clone();
+    assert_eq!((output["ask_id"].as_str(), output["settled"].as_bool()), (old.as_str(), Some(false)), "{output}");
+    follows(&mut w);
+    let look = tokio::time::timeout(QUICK, w.studio.until("the next ask's look", order_of)).await.expect("it is followed still");
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    let row = wait("the ask settled", QUICK, || Some(link_row(&mut w, "ask", &asked["pill_ask_id"])).filter(|row| row["state"] == "answered"));
+    assert_eq!((row["parts"][0]["answer"]["value"]["kind"].as_str(), row["parts"][0]["answer"]["through"].as_str()), (Some("yes"), Some("payment_provider")), "{row}");
+    wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &asked["pill_outward_id"])).filter(|row| row["status"] == "resolved"));
+}
+
+/// The member's no holds on every thread. Said while another thread's calls
+/// overlap, one of them waiting its turn, and with Link not taking the
+/// cancel: nobody is asked again, and the payment is never called resolved,
+/// whatever that thread's calls then print. Each has the request cancelled
+/// at Link once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_in_inbox_holds_for_another_threads_overlapping_link_calls() {
+    let mut w = link_world("integrations-proxy-link-late-no").await;
+    let id = "lsrq_451";
+    let ran = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    let approved = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    link_second_thread(&mut w).await;
+    let (looking, late, look) = link_late_behind_a_look(&mut w, id, &link_pending(id, &json!(2_500), "usd")).await;
+    // Carried out at Link at once, whatever is being asked there: only what
+    // came of it waits its turn.
+    link_deny(&mut w, &ask, id, &[Value::Null, approved.clone()]).await;
+    link_ran(&mut w, &look, &approved).await;
+    let ran = link_results(&mut w, &mut HashMap::new(), &[&looking, &late]).await;
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    assert_eq!(link_asks(&mut w, id), 1, "asked once: {ran:?}");
+    assert_eq!((ran[0]["pill_hold"].as_str(), ran[1].get("pill_hold")), (Some("denied_in_inbox"), None), "only one printed a yes: {ran:?}");
+    // Then the yes itself, which no look is needed for.
+    for told in [ran[1].clone(), Value::Null] {
+        let hold = told.is_null().then_some("denied_in_inbox");
+        let told = if told.is_null() { link_call(&mut w, "retrieve", id, approved.clone()).await } else { told };
+        assert_eq!((&told["pill_outward_id"], told.get("pill_ask_id"), told.get("pill_auto_resume")), (&action, None, None), "{told}");
+        assert_eq!(told["pill_hold"].as_str(), hold, "{told}");
+        for (said, call) in [(&Value::Null, "cancel"), (&approved, "retrieve")] {
+            assert_eq!(argv_of(&link_says(&mut w, said).await), words(&["spend-request", call, id, "--format", "json"]));
+        }
+        link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    }
+    assert_eq!(link_asks(&mut w, id), 1, "asked once");
+}
+
+/// A hub in this process, with two threads of its owner's: a run of Link's
+/// that ended is handed to it as `integration_exec` does, and may be dropped
+/// midway.
+struct LinkHub {
+    hub: pill_hub::Hub,
+    threads: [ThreadId; 2],
+    record: PathBuf,
+    _scratch: Scratch,
+}
+
+impl LinkHub {
+    async fn start(name: &str) -> LinkHub {
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = std::sync::Arc::new(pill_hub::ManualClock::at(1_900_000_000_000));
+        let config = pill_hub::Config::at(&data);
+        let record = config.record_path();
+        let member = pill_proto::Actor::Member { member: pill_hub::record::init(&record, "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = pill_hub::Hub::start(config, clock).await.unwrap();
+        hub.way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let mut threads = Vec::new();
+        for title in ["Buy", "Buy again"] {
+            let made = hub.way.send(member.clone(), None, "thread.create", json!({ "title": title, "harness": "a-harness" }), vec![]).await.unwrap();
+            let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+            threads.push(ThreadId::parse(&row.id).unwrap());
+        }
+        LinkHub { hub, threads: threads.try_into().unwrap(), record, _scratch: scratch }
+    }
+
+    /// `thread`'s retrieve of request `id`, which printed it as `status`.
+    fn says(&self, thread: usize, id: &str, status: &str) -> tokio::task::JoinHandle<serde_json::Map<String, Value>> {
+        let (way, thread) = (self.hub.way.clone(), self.threads[thread].clone());
+        let mut printed = link_pending(id, &json!(2_500), "usd");
+        printed["status"] = json!(status);
+        let argv = words(&["spend-request", "retrieve", id, "--format", "json"]);
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([printed]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+        tokio::spawn(async move {
+            let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+            pill_hub::integrations::stripe_link::after_exec(&way, &thread, None, &pill_hub::integrations::Planned::Unconnected, &node, &argv, &ran).await
+        })
+    }
+
+    async fn asks(&self, id: &str) -> Vec<pill_proto::Ask> {
+        let id = id.to_owned();
+        self.hub.record.read(move |store| store.spend_request_asks(&id)).await.unwrap()
+    }
+
+    async fn payments(&self) -> Vec<pill_proto::OutwardAction> {
+        self.hub.record.read(|store| store.all()).await.unwrap()
+    }
+}
+
+/// A call dropped once its ask is with the record's writer, before it is
+/// kept: the next call for that request, on another thread, waits for that
+/// ask and is told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_a_dropped_link_call_left_with_the_record_is_the_next_calls() {
+    let h = LinkHub::start("integrations-link-dropped").await;
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut left = false;
+    // The writer may have been busy with something of its own as the file was
+    // taken, and the first call was then dropped with nothing sent: again.
+    for n in 0..5 {
+        let id = format!("lsrq_46{n}");
+        // Well within the 5 s the record waits for its file.
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let first = h.says(0, &id, "pending_approval");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled(), "its ask is not kept yet");
+        let next = h.says(1, &id, "pending_approval");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!next.is_finished(), "it waits for the record");
+        db.execute_batch("COMMIT").unwrap();
+        let told = tokio::time::timeout(QUICK, next).await.expect("told in time").unwrap();
+        let asks = h.asks(&id).await;
+        assert_eq!(asks.len(), 1, "asked once: {told:?}");
+        assert_eq!(told.get("pill_ask_id"), Some(&json!(asks[0].id)), "{told:?}");
+        assert!(told["pill_outward_id"].is_string(), "{told:?}");
+        left = asks[0].thread.as_ref() == Some(&h.threads[0]);
+        if left {
+            assert_eq!(told["pill_auto_resume"], false, "it wakes the thread that asked: {told:?}");
+            break;
+        }
+    }
+    assert!(left, "the dropped call's ask was never the one kept");
+}
+
+/// A request's asks that cannot be read are no word that nobody was asked:
+/// nothing is raised, no payment is written, and the thread is told not to
+/// go by Link's word. Read again, the request has the one ask it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_request_whose_asks_cannot_be_read_is_left_alone() {
+    let h = LinkHub::start("integrations-link-unread").await;
+    let id = "lsrq_470";
+    let asked = h.says(0, id, "pending_approval").await.unwrap();
+    assert_eq!(asked["pill_auto_resume"], true, "{asked:?}");
+    h.says(0, id, "approved").await.unwrap();
+    let (asks, payments) = (h.asks(id).await, h.payments().await);
+    assert_eq!((asks.len(), asks[0].state), (1, pill_proto::AskState::Answered));
+    assert_eq!((payments.len(), payments[0].status), (1, pill_proto::OutwardActionStatus::Resolved));
+
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let ask = asks[0].id.as_str();
+    let kept: String = db.query_row("SELECT body FROM r_ask WHERE id = ?1", [ask], |row| row.get(0)).unwrap();
+    db.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [ask]).unwrap();
+    for (thread, status) in [(0, "pending_approval"), (1, "pending_approval"), (0, "approved"), (0, "cancelled")] {
+        let told = h.says(thread, id, status).await.unwrap();
+        let hold = (status != "cancelled").then(|| json!("asks_unread"));
+        assert_eq!((told.get("pill_hold"), told.len()), (hold.as_ref(), usize::from(hold.is_some())), "{status}: {told:?}");
+    }
+    assert_eq!(h.payments().await, payments, "nothing is written of it");
+    db.execute("UPDATE r_ask SET body = ?2 WHERE id = ?1", [ask, &kept]).unwrap();
+    assert_eq!(h.asks(id).await, asks);
+
+    let told = h.says(1, id, "pending_approval").await.unwrap();
+    assert_eq!((told.get("pill_ask_id"), told.get("pill_hold"), told.get("pill_auto_resume")), (asked.get("pill_ask_id"), None, None), "{told:?}");
+    assert_eq!((h.asks(id).await, h.payments().await), (asks, payments));
+}
+
+/// A final status the record does not take is sent again until it does, on
+/// each way it is found: the thread's own call and the hub's poll, both with
+/// the request's lapse long past, and the member's check, which says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_final_link_status_the_record_did_not_take_is_sent_again() {
+    let mut w = link_world("integrations-proxy-link-owed").await;
+    let answered = |w: &mut World, ask: &Value, said: &str| {
+        let row = wait("the ask answered", QUICK, || Some(link_row(w, "ask", ask)).filter(|row| row["state"] == "answered"));
+        assert_eq!(row["parts"][0]["answer"]["value"]["kind"].as_str(), Some(said), "{row}");
+    };
+
+    // The thread's own call: expired, a minute ago.
+    let ran = link_call(&mut w, "retrieve", "lsrq_500", link_pending("lsrq_500", &json!(2_500), "usd")).await;
+    let ask = ran["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let expired = json!({ "id": "lsrq_500", "status": "expired", "amount": 2_500, "currency": "usd", "expires_at": now_ms() - 60_000 });
+    let busy = AskBusy::of(&w, &ask);
+    let ran = link_call(&mut w, "retrieve", "lsrq_500", expired.clone()).await;
+    assert_eq!((ran["pill_auto_resume"].as_bool(), &ran["pill_ask_id"]), (Some(true), &ask), "{ran}");
+    assert_eq!(link_row(&mut w, "ask", &ask)["state"], "open");
+    busy.over();
+    w.studio_runs(&json!([expired]).to_string()).await;
+    answered(&mut w, &ask, "no");
+
+    // The hub's own poll, whose watch had six seconds left.
+    let mut pending = link_pending("lsrq_501", &json!(2_500), "usd");
+    pending["expires_at"] = json!(now_ms() - 20_000);
+    let ran = link_call(&mut w, "retrieve", "lsrq_501", pending).await;
+    let ask = ran["pill_ask_id"].clone();
+    let yes = json!([{ "id": "lsrq_501", "status": "approved", "amount": 2_500, "currency": "usd" }]).to_string();
+    let busy = AskBusy::of(&w, &ask);
+    w.studio_runs(&yes).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the second look", order_of)).await.expect("asked again, past its lapse");
+    assert_eq!(link_row(&mut w, "ask", &ask)["state"], "open", "not taken yet");
+    busy.over();
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: yes, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+    // Found while an end is owed, it is asked about twice.
+    w.studio_runs(&json!([{ "id": "lsrq_501", "status": "approved", "amount": 2_500, "currency": "usd" }]).to_string()).await;
+    answered(&mut w, &ask, "yes");
+
+    // The member's check, with no watch: told it was not kept, and sent again.
+    let ran = link_call(&mut w, "retrieve", "lsrq_502", link_pending("lsrq_502", &json!(2_500), "usd")).await;
+    let ask = ran["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let yes = json!([{ "id": "lsrq_502", "status": "approved", "amount": 2_500, "currency": "usd" }]).to_string();
+    let busy = AskBusy::of(&w, &ask);
+    let checked = link_check(&w, ask.as_str().unwrap());
+    w.studio_runs(&yes).await;
+    let refused = checked.await.unwrap().expect_err("never said to be settled");
+    assert!(refused.contains("was not kept on its ask"), "{refused}");
+    busy.over();
+    for _ in 0..2 {
+        w.studio_runs(&yes).await;
+    }
+    answered(&mut w, &ask, "yes");
+}
+
 /// MCP tool parity Wave 1, Step 4 (P1-1): a thread's ask to keep a
 /// profile's secret never carries the value. Asked of the member, what he
 /// pastes is staged under a name unique to that ask that the hub keeps for
@@ -4807,6 +6690,9 @@ async fn a_moved_profile_past_a_threads_reach_is_no_profile_to_its_setup_tools()
             ("integration_profile_secrets_status", json!({ "integration_id": "github", "profile_id": profile })),
             ("integration_profile_secret_set", json!({ "integration_id": "github", "profile_id": profile, "field": "token" })),
             ("integration_profile_secret_clear", json!({ "integration_id": "github", "profile_id": profile, "keys": ["GH_TOKEN"] })),
+            // TP-4 Extra Round 1 (P2-B): a hosted server's sign-in started
+            // for the owner, the same answer word for word.
+            ("integration_remote_mcp_oauth_start", json!({ "integration_id": "github", "profile_id": profile, "callback_origin": "https://hub.tail" })),
         ]
     };
     for (tool, args) in calls("nobody-here") {
@@ -4943,15 +6829,10 @@ async fn a_setup_step_on_the_members_direct_word_runs_and_the_record_keeps_its_l
 
 // ------------------------------------------------------------ NI-W1 web deploys
 
-/// Whether a Stable hub told nothing offers `id` to no one: of the staged
-/// built-ins it offers the hosting CLIs alone.
+/// Whether a Stable hub told nothing offers `id` to no one: it offers every
+/// staged built-in, so the hidden ones alone.
 fn withheld_on_stable(id: &str) -> bool {
-    is_withheld_built_in(id, |feature| feature == DEV_CLIS_SIGN_IN)
-}
-
-/// How many staged built-ins such a hub withholds.
-fn staged_past_stable() -> usize {
-    STAGED_BUILT_IN_INTEGRATIONS.iter().filter(|(_, feature)| *feature != DEV_CLIS_SIGN_IN).count()
+    is_withheld_built_in(id, |_| true)
 }
 
 /// Vercel and Netlify beside the eight, as bundled.
@@ -5331,6 +7212,65 @@ async fn a_connected_built_in_is_installed_at_its_pin_once_on_each_connection_of
     assert!(tokio::time::timeout(Duration::from_secs(1), old.until("an install", install_of)).await.is_err());
 }
 
+/// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`, Review 1 P2-1: where each connected
+/// built-in's pinned install stands (`pinned_installs`: what is connected,
+/// and on which machines) is the member's to read, in the whole catalog and
+/// beside `node_capabilities` alone, and never a thread's: not one in an open
+/// project, nor one sealed in a compartment, which
+/// `record.rows` tells of no integration connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connected_built_ins_pinned_install_is_a_members_to_read_and_never_a_threads() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let reconciling = |hub: &mut HubProcess, _: &Path, _: &str| {
+        hub.stop();
+        hub.set_env("PILL_HUB_INTEGRATION_RECONCILE", "on");
+        hub.start_again();
+    };
+    let mut w = World::open_full("integrations-pinned-installs", &features, Runs::Laptop, reconciling, Some(false)).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's install", install_of)).await.expect("the studio is sent an install");
+    let IntegrationOp::Install { install } = &order.op else { unreachable!() };
+    let pinned = install.version.clone().expect("a pinned version");
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Installed { installed: true, version: Some("2.0.0 (as the studio says)".into()), reason: None } })).await;
+
+    // The member: installed against pinned, in both answers.
+    let only = json!({ "name": "integration.catalog", "args": { "only": "node_capabilities" } });
+    let client = &mut w.client;
+    let rows = wait("the studio's install to be said", QUICK, || {
+        let rows = client.get("read", only.clone())["pinned_installs"].clone();
+        (rows[0]["state"] == "current").then_some(rows)
+    });
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    let row = &rows[0];
+    assert_eq!((&row["node"], &row["integration_ids"], &row["pinned_version"], &row["installed_version"]), (&json!(studio), &json!(["github"]), &json!(pinned), &json!("2.0.0 (as the studio says)")), "{row}");
+    let whole = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    assert_eq!(whole["pinned_installs"], rows);
+
+    // A thread, in an open project and then sealed: none, asked either way.
+    let (project, _) = w.project.clone().unwrap();
+    for sealed in [false, true] {
+        if sealed {
+            // The laptop its turn runs on names the project, so it still
+            // reaches it past the wall and the turn goes on.
+            let places = w.client.get("rows", json!({ "kind": "place" }));
+            let place = places.as_array().unwrap().iter().map(|place| &place["row"]).find(|place| place["node"].as_str() == Some(w.laptop_id.as_str())).and_then(|place| place["id"].as_str()).expect("the laptop's place").to_owned();
+            w.client.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } }));
+            let compartment = w.client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+            w.client.done("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+            let connections = w.answered("record_rows", json!({ "collection": "integration_connections" })).await;
+            assert_eq!(connections["rows"], json!([]), "the wall is up: {connections}");
+        }
+        for args in [json!({ "setup": true, "only": "node_capabilities" }), json!({ "setup": true, "query": "github" }), json!({ "setup": true })] {
+            let told = w.answered("integration_catalog", args.clone()).await;
+            assert!(told["node_capabilities"].is_object(), "sealed={sealed} {args}: {told}");
+            assert!(told.get("pinned_installs").is_none() && !told.to_string().contains("as the studio says"), "sealed={sealed} {args}: {told}");
+        }
+    }
+    // The member still reads it.
+    assert_eq!(w.client.get("read", only)["pinned_installs"], rows);
+}
+
 /// The laptop answers the hub's read of an `output_file`'s version: where
 /// it resolves (`resolved`), absent, the thread's to write; or `refused`.
 async fn laptop_stats(w: &mut World, resolved: &str, refused: Option<&str>) -> pill_proto::wire::FileStatOrder {
@@ -5692,6 +7632,479 @@ async fn an_output_file_is_refused_before_anything_runs_where_it_cannot_land() {
 /// The studio is sent no order.
 async fn studio_never_asked(w: &mut World) {
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "the studio runs nothing");
+}
+
+fn inputs_features() -> [&'static str; 6] {
+    use pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+    [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE]
+}
+
+/// The laptop gives what a call's `input_files` name out of `own`, until the
+/// call is answered: its result, and how much was asked of the laptop.
+/// `unsized_listing`: its listings say every file is empty.
+async fn laptop_gives(laptop: &mut StandIn, thread: &ThreadId, own: &Path, call: &str, unsized_listing: bool) -> (ToolResult, usize) {
+    let mut asked = 0;
+    loop {
+        // Nothing more after some were given: the run was sent, not refused.
+        let waited = format!("a file asked for ({asked} given), or {call}'s result");
+        let (done, answer) = tokio::time::timeout(QUICK, laptop.until(&waited, |frame| match result_of(frame, call) {
+            Some(result) => Some((Some(result), None)),
+            None => common::reads_inputs(Some(own), thread, frame).map(|answer| (None, Some(answer))),
+        }))
+        .await
+        .expect("in time");
+        if let Some(result) = done {
+            return (result, asked);
+        }
+        asked += 1;
+        let mut answer = answer.unwrap();
+        if let (true, NodeFrame::FolderPage(page)) = (unsized_listing, &mut answer) {
+            page.entries.iter_mut().for_each(|entry| entry.size = 0);
+        }
+        laptop.send(&answer).await;
+    }
+}
+
+/// The studio takes a run's files, and runs it or lets go of them: what it
+/// was given, and the run, where one came.
+async fn studio_takes(studio: &mut StandIn) -> (common::InputsTaken, Option<IntegrationOp>) {
+    let mut taken = common::InputsTaken::default();
+    loop {
+        let order = tokio::time::timeout(QUICK, studio.until("a run's files, or the run", order_of)).await.expect("the studio is asked");
+        let staged = taken.take(&order.op);
+        let ran = staged.is_none();
+        let result = staged.unwrap_or_else(|| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "deployed\n".into(), duration_ms: 3, ..IntegrationRunOutput::default() }));
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        if ran || taken.released {
+            return (taken, ran.then_some(order.op));
+        }
+    }
+}
+
+/// `integration_exec`'s `input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`): a
+/// folder with its dot folders, one remapped, a file and an empty one, read
+/// out of the thread's own folder and given to the run on the studio in its
+/// order, byte for byte, and counted in the answer. A run given none is
+/// sent as before and says nothing of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runs_input_files_reach_the_machine_that_runs_it() {
+    let mut w = World::open("integrations-input-files", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-own");
+    let raw: Vec<u8> = (0..=255u8).cycle().take(3_000).collect();
+    common::made_under(&own.dir, &[(".cloudflare/output/v1/config.json", b"{}"), (".cloudflare/output/v1/static/index.html", "h\u{e9}".as_bytes()), (".cloudflare/output/empty", b""), ("apps/site/dist/build/app.bin", &raw), ("notes.txt", b"n")]);
+    let inputs = json!([".cloudflare/output", { "from": "apps/site/dist", "to": "." }, { "from": "./notes.txt", "to": "docs/notes.md" }]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1", "docs/notes.md"], "input_files": inputs })).await;
+    let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert_eq!(result.error, None, "{result:?}");
+    let want: Vec<(&str, &[u8])> = vec![(".cloudflare/output/empty", b""), (".cloudflare/output/v1/config.json", b"{}"), (".cloudflare/output/v1/static/index.html", "h\u{e9}".as_bytes()), ("build/app.bin", &raw), ("docs/notes.md", b"n")];
+    assert_eq!(taken.files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect::<Vec<_>>(), want);
+    assert_eq!(taken.pieces, 0, "small: in the order itself");
+    assert!(matches!(op, Some(IntegrationOp::Exec { run, .. }) if run.proxied && !run.disallow_input_files));
+    let answer: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64(), answer["stdout"].as_str()), (Some(5), Some(2 + 3 + 3_000 + 1), Some("deployed\n")), "{answer}");
+
+    for none in [json!([]), Value::Null] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": none })).await;
+        let ((result, asked), (taken, _)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(asked == 0 && taken.files.is_empty() && answer.get("staged_files").is_none() && answer.get("staged_bytes").is_none(), "{answer}");
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A call of the laptop's own on what the laptop keeps, until it is answered:
+/// its result, how many files were asked for, and the run, where one came.
+async fn laptop_runs_its_own(w: &mut World, own: &Path, args: Value) -> (ToolResult, usize, Option<IntegrationOp>) {
+    let call = w.call(EXEC_TOOL, args).await;
+    let (thread, mut taken, mut asked, mut ran) = (w.thread.clone(), common::InputsTaken::default(), 0, None);
+    loop {
+        let waited = format!("a file asked for ({asked} given), the run, or {call}'s result");
+        let (done, order, answer) = tokio::time::timeout(QUICK, w.laptop.until(&waited, |frame| match (result_of(frame, &call), order_of(frame)) {
+            (None, None) => common::reads_inputs(Some(own), &thread, frame).map(|answer| (None, None, Some(answer))),
+            (done, order) => Some((done, order, None)),
+        }))
+        .await
+        .expect("in time");
+        if let Some(result) = done {
+            return (result, asked, ran);
+        }
+        if let Some(answer) = answer {
+            asked += 1;
+            w.laptop.send(&answer).await;
+        }
+        if let Some(order) = order {
+            let result = taken.take(&order.op).unwrap_or_else(|| {
+                ran = Some(order.op.clone());
+                IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "done\n".into(), duration_ms: 3, ..IntegrationRunOutput::default() })
+            });
+            w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        }
+    }
+}
+
+/// `#80541` P1-1: a call given `input_files` is held in the OS's sandbox on
+/// its own machine too, its words with it, and nothing else about it is a
+/// call from elsewhere's: it runs with other machines turned off, and at its
+/// grant past the level those are held to. Given none, it runs as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_own_run_is_held_when_it_is_given_files() {
+    let mut w = World::open_with("integrations-input-files-local", &inputs_features(), Runs::LaptopHosts, |hub, root, _| {
+        let at = root.join("integrations/github/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        manifest["runtime"]["proxy_max_tier"] = json!("read_only");
+        std::fs::write(&at, manifest.to_string()).unwrap();
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let laptop = w.laptop_id.clone();
+    let connection = w.client.created("integration.connect", json!({ "integration_id": "github", "default_node": laptop }));
+    let profile = w.client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    w.hub.signed_in(&profile);
+    w.grant("github", "standard");
+    let own = Scratch::new("integrations-input-files-local-own");
+    common::made_under(&own.dir, &[("dist/app.js", b"x")]);
+    let upload = |last: &str, given: bool| {
+        let mut args = json!({ "integration": "github", "args": ["release", "upload", "v1", last] });
+        if given {
+            args["input_files"] = json!(["dist"]);
+        }
+        args
+    };
+    for reached in [true, false] {
+        w.client.done("integration.update", json!({ "connection": connection, "proxy_allowed": reached }));
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, upload("dist/app.js", true)).await;
+        assert_eq!(result.error, None, "{result:?}");
+        let Some(IntegrationOp::Exec { run, input_files, .. }) = op else { panic!("{op:?}") };
+        assert!(run.proxied && !run.disallow_input_files && !run.allowed_hosts.is_empty(), "held, and its own hosts reached: {run:?}");
+        assert_eq!(run.run_folder, None, "it starts where its files are put");
+        assert!(asked > 0 && input_files.iter().map(|file| file.path.as_str()).eq(["dist/app.js"]), "{input_files:?}");
+
+        // A path of the machine's: refused with no file read, saying why here.
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, upload("/etc/hosts", true)).await;
+        let why = result.error.unwrap_or_default();
+        assert!(asked == 0 && op.is_none() && why.contains("`/etc/hosts` names a path outside this run's own folder") && why.contains("A call given `input_files` is held"), "{why}");
+
+        // Nor does one start in another folder than its files': none is read.
+        let mut both = upload("dist/app.js", true);
+        both["folder"] = json!("dist");
+        let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, both).await;
+        let why = result.error.unwrap_or_default();
+        assert!(asked == 0 && op.is_none() && why.contains("`folder` or `input_files`, never both"), "{why}");
+
+        let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, upload("/etc/hosts", false)).await;
+        assert_eq!(result.error, None, "{result:?}");
+        assert!(matches!(&op, Some(IntegrationOp::Exec { run, .. }) if !run.proxied && run.argv.last().is_some_and(|word| word == "/etc/hosts")), "given none, as before: {op:?}");
+    }
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.studio_id);
+}
+
+/// A machine that can hold no run in its OS's sandbox is given no files by
+/// its own threads either, and none is read; without them it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_cannot_hold_a_run_is_given_no_files() {
+    use pill_proto::integrations_exec::INTEGRATION_EXEC_INPUT_FILES_FEATURE;
+    let mut w = World::open("integrations-input-files-unheld", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_INPUT_FILES_FEATURE], Runs::LaptopHosts).await;
+    let laptop = w.laptop_id.clone();
+    w.connect("github", &laptop, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-unheld-own");
+    common::made_under(&own.dir, &[("dist/app.js", b"x")]);
+    let (result, asked, op) = laptop_runs_its_own(&mut w, &own.dir, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let why = result.error.unwrap_or_default();
+    assert!(asked == 0 && op.is_none() && why.contains("in its own sandbox") && why.contains("A call given `input_files` is held"), "{why}");
+    let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    assert!(result.error.is_none() && matches!(&op, Some(IntegrationOp::Exec { run, .. }) if !run.proxied), "{result:?}: {op:?}");
+    let _ = (&w.hub, &w.studio_id);
+}
+
+/// More than an order carries is staged on the studio first, 1 MiB at a
+/// time, each file held to its SHA-256, then named by its token alone:
+/// known from the listing, or only found out as the files are read. The
+/// token is never said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_input_files_are_staged_a_piece_at_a_time_before_the_run() {
+    let mut w = World::open("integrations-input-files-large", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-large-own");
+    let bytes = |len: u32, by: u32| (0..len).map(|n| (n.wrapping_mul(by) >> 13) as u8).collect::<Vec<u8>>();
+    let (a, b) = (bytes(3 << 20, 2_654_435_761), bytes((5 << 20) / 2 + 77, 2_246_822_519));
+    common::made_under(&own.dir, &[("dist/a.bin", &a), ("dist/b.bin", &b), ("dist/c/empty", b""), ("dist/z.txt", b"z")]);
+    for unsized_listing in [false, true] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1"], "input_files": ["dist"] })).await;
+        let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, unsized_listing), studio_takes(&mut w.studio));
+        assert_eq!(result.error, None, "{result:?}");
+        assert!(taken.pieces >= 8 && !taken.released, "{} pieces", taken.pieces);
+        assert_eq!(taken.files.keys().collect::<Vec<_>>(), ["dist/a.bin", "dist/b.bin", "dist/c/empty", "dist/z.txt"]);
+        assert!(taken.files["dist/a.bin"] == a && taken.files["dist/b.bin"] == b && taken.files["dist/c/empty"].is_empty() && taken.files["dist/z.txt"] == b"z", "every byte");
+        assert!(matches!(op, Some(IntegrationOp::Exec { input_files, input_spool: Some(_), .. }) if input_files.is_empty()));
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((answer["staged_files"].as_u64(), answer["staged_bytes"].as_u64()), (Some(4), Some((a.len() + b.len() + 1) as u64)), "{answer}");
+        studio_never_asked(&mut w).await;
+    }
+    for said in [serde_json::to_string(&w.client.events()).unwrap(), w.hub.log_text()] {
+        assert!(!said.contains(common::INPUTS_TOKEN), "its token is never said");
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// What `input_files` may not name is refused with the studio never asked;
+/// what is wrong with how they are named, at read-only, or where the studio
+/// runs a pill.dev from before them, before the laptop is asked for a thing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_files_that_may_not_be_given_run_nothing() {
+    let mut w = World::open("integrations-input-files-refused", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-refused-own");
+    common::made_under(&own.dir, &[("dist/a", b"a"), ("other/A", b"A"), ("linked/a", b"a"), (".ssh/id_ed25519", b"key"), ("one.txt", b"1")]);
+    common::made_under(&own.dir, &[("app/a", b"a"), ("app/inner/.npmrc", b"//r/:_authToken=t"), ("app/inner/b", b"b"), ("repo/.git/config", b"[core]"), ("env/.env.local", b"A=1"), ("conf/src/Tool.Config.ts", b"x"), ("root/package.json", b"{}")]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(own.dir.join("one.txt"), own.dir.join("linked/link")).unwrap();
+    std::fs::create_dir_all(own.dir.join("empty/inner")).unwrap();
+    for n in 0..=512 {
+        common::made_under(&own.dir, &[(&format!("many/{n}"), b"")]);
+    }
+    common::made_under(&own.dir, &[(&format!("deep/{}/f", ["d"; 17].join("/")), b"")]);
+    std::fs::create_dir_all(own.dir.join("huge")).unwrap();
+    std::fs::File::create(own.dir.join("huge/sparse")).unwrap().set_len((64 << 20) + 1).unwrap();
+    let outside = Scratch::new("integrations-input-files-outside");
+    common::made_under(&outside.dir, &[("x", b"x")]);
+    let outside = outside.dir.to_str().unwrap().to_owned();
+    for (inputs, why) in [
+        #[cfg(unix)]
+        (json!(["linked"]), "holds a link, linked/link"),
+        (json!(["empty"]), "holds no files"),
+        (json!(["many"]), "at most 512 files"),
+        (json!(["deep"]), "deep"),
+        (json!(["huge"]), "more than 64 MiB"),
+        (json!(["missing"]), "could not be read"),
+        (json!([{ "from": outside, "to": "x" }]), "is not inside a place this request may read"),
+        (json!([{ "from": "one.txt", "to": "." }]), "is a file"),
+        (json!(["one.txt/"]), "is a file"),
+        (json!(["dist", { "from": "other", "to": "dist" }]), "would land"),
+        // A login in a folder: refused whole, naming the folder as the call
+        // does and never what is in it.
+        (json!(["app"]), "app/inner holds a key, a login"),
+        (json!([{ "from": "app", "to": "." }]), "app/inner holds a key, a login"),
+        (json!(["app/inner"]), "app/inner holds a key, a login"),
+        // What no run is given, and what this one's manifest blocks, found in
+        // a folder or by where it would go.
+        (json!(["repo"]), "\"repo/.git\" is never put in a run's folder"),
+        (json!(["env"]), "\"env/.env.local\" is never put in a run's folder"),
+        (json!(["conf"]), "\"conf/src/Tool.Config.ts\" is blocked for this integration"),
+        (json!([{ "from": "root", "to": "." }]), "\"package.json\" is blocked for this integration"),
+    ] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        let said = result.error.unwrap_or_else(|| panic!("not refused: {inputs}"));
+        assert!(said.contains(why) && asked > 0, "{inputs}: {said}");
+        assert!(!why.contains("a login") || !said.contains("npmrc"), "never which: {said}");
+    }
+    let unasked = async |w: &mut World, inputs: Value| {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert_eq!(asked, 0, "the laptop is asked for nothing: {inputs}");
+        result.error.unwrap_or_else(|| panic!("not refused: {inputs}"))
+    };
+    assert!(unasked(&mut w, json!(["../x"])).await.contains("`input_files`"));
+    // Keys and logins, by their name alone.
+    for keys in [json!([".ssh"]), json!([{ "from": ".ssh/id_ed25519", "to": "x" }])] {
+        assert!(unasked(&mut w, keys).await.contains("is never read"));
+    }
+    assert!(unasked(&mut w, json!("dist")).await.contains("is a list"));
+    // Named to go where none may, before one is read.
+    for (named, why) in [(json!(["repo/.git"]), "never put"), (json!([".env"]), "never put"), (json!([{ "from": "one.txt", "to": "x/BUNFIG.toml" }]), "never put"), (json!(["tool.config.ts"]), "blocked for this integration"), (json!([{ "from": "one.txt", "to": "package.json" }]), "blocked for this integration")] {
+        let said = unasked(&mut w, named).await;
+        assert!(said.contains(why), "{said}");
+    }
+    studio_never_asked(&mut w).await;
+
+    // Read-only, by the grant and by the profile alone.
+    w.grant("github", "read_only");
+    assert!(unasked(&mut w, json!(["dist"])).await.contains("takes no `input_files` at read-only"));
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.disallow_input_files), "the node is told to refuse any: {:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+    w.grant("github", "standard");
+    let viewer = w.client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Viewer", "slug": "viewer", "account_label": "octo", "capability_tier": "read_only" }));
+    w.hub.signed_in(&viewer);
+    w.grant("github", "standard");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "profile": "viewer", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert!(asked == 0 && result.error.as_deref().is_some_and(|why| why.contains("takes no `input_files` at read-only")), "{result:?}");
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A manifest that does not say its runs may be given files
+/// (`runtime.allow_input_files`) refuses any before one is read, and its
+/// machine is told to refuse them again; Cloudflare's own takes a build and
+/// blocks the project files `cf` would run as code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_files_are_for_integrations_whose_manifest_takes_them() {
+    let mut w = World::open_with("integrations-input-files-opt-in", &inputs_features(), Runs::Laptop, |hub, root, _| {
+        let to = root.join("integrations/cloudflare");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(plugins().join("integrations/cloudflare/pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    let own = Scratch::new("integrations-input-files-opt-in-own");
+    common::made_under(&own.dir, &[
+        (".cloudflare/output/v1/config.json", b"{}"),
+        (".cloudflare/output/v1/workers/default/bundle/package.json", b"{}"),
+        ("site/index.html", b"hi"),
+        ("wrangler.jsonc", b"{}"),
+        ("app/src/cloudflare.config.ts", b"x"),
+        ("root/package.json", b"{}"),
+    ]);
+
+    w.connect("aws", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, json!({ "integration": "aws", "args": ["s3", "ls"], "input_files": ["site"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert!(asked == 0 && result.error.as_deref().is_some_and(|why| why.contains("runtime.allow_input_files")), "{result:?}");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "aws", "args": ["s3", "ls"] })).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.disallow_input_files), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+
+    w.connect("cloudflare", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": [".cloudflare/output", "site", "wrangler.jsonc"] })).await;
+    let ((result, _), (taken, op)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert_eq!(result.error, None, "{result:?}");
+    assert_eq!(taken.files.keys().collect::<Vec<_>>(), [".cloudflare/output/v1/config.json", ".cloudflare/output/v1/workers/default/bundle/package.json", "site/index.html", "wrangler.jsonc"]);
+    let Some(IntegrationOp::Exec { run, .. }) = op else { panic!("{op:?}") };
+    assert!(!run.disallow_input_files && run.blocked_input_files.iter().any(|entry| entry == "cloudflare.config.ts"), "its machine holds them again: {:?}", run.blocked_input_files);
+    for (inputs, read) in [
+        (json!(["cloudflare.config.ts", "site"]), false),
+        (json!([{ "from": "site/index.html", "to": "a/cloudflare.config.mjs" }]), false),
+        (json!([{ "from": "site/index.html", "to": "package.json" }]), false),
+        (json!(["app"]), true),
+        (json!([{ "from": "root", "to": "." }]), true),
+    ] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "cloudflare", "args": ["zones", "list"], "input_files": inputs })).await;
+        let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert!((asked > 0) == read && result.error.as_deref().is_some_and(|why| why.contains("is blocked for this integration")), "{inputs}: {result:?}");
+    }
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// The machine a run goes to given to another, or its access taken away,
+/// while the run's files are read: nothing is sent to it. A profile moved is
+/// signed in to again where it went, so only its machine has changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_changed_while_input_files_are_read_runs_nothing() {
+    for (revoked, why) in [(false, "changed while `input_files` were read"), (true, "is no longer paired")] {
+        let mut w = World::open(if revoked { "integrations-input-files-revoked" } else { "integrations-input-files-moved" }, &inputs_features(), Runs::Laptop).await;
+        let studio = w.studio_id.clone();
+        let profile = w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+        let own = Scratch::new("integrations-input-files-moved-own");
+        common::made_under(&own.dir, &[("dist/a", b"a")]);
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+        let first = tokio::time::timeout(QUICK, w.laptop.until("the first file asked for", |frame| common::reads_inputs(Some(&own.dir), &w.thread, frame))).await.expect("in time");
+        if revoked {
+            w.client.done("node.revoke", json!({ "node": studio }));
+        } else {
+            let laptop = w.laptop_id.clone();
+            w.client.done("integration.profile_update", json!({ "profile": profile, "node": laptop }));
+            w.hub.signed_in(&profile);
+        }
+        w.laptop.send(&first).await;
+        let (result, _) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+        assert!(result.error.as_deref().is_some_and(|said| said.contains(why)), "{why}: {result:?}");
+        if !revoked {
+            studio_never_asked(&mut w).await;
+        }
+        let _ = &w.hub;
+    }
+}
+
+/// A run given files and writing an `output_file`: where that lands is
+/// looked at, and its lease minted, only once the files are ready, so the
+/// time they took is none of the lease's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_file_is_leased_once_the_input_files_are_ready() {
+    let features: Vec<&str> = inputs_features().into_iter().chain([pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE]).collect();
+    let mut w = World::open("integrations-input-files-lease", &features, Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-lease-own");
+    common::made_under(&own.dir, &[("dist/a", b"a"), ("dist/b", b"b")]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"], "output_file": "out.json" })).await;
+    let mut read = 0;
+    let stat = loop {
+        let (stat, answer) = tokio::time::timeout(QUICK, w.laptop.until("a file asked for, or where the output lands", |frame| match frame {
+            HubFrame::FileStat(order) => Some((Some(order.clone()), None)),
+            frame => common::reads_inputs(Some(&own.dir), &w.thread, frame).map(|answer| (None, Some(answer))),
+        }))
+        .await
+        .expect("in time");
+        match (stat, answer) {
+            (Some(stat), _) => break stat,
+            (_, Some(answer)) => {
+                read += 1;
+                w.laptop.send(&answer).await;
+            }
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(read, 3, "the folder and both its files first");
+    // Not the thread's to write: refused, nothing run.
+    let reply = pill_proto::node_files::FileStatReply { path: "/work/out.json".into(), version: pill_proto::node_files::FileVersion::absent(), writable: false, media_type: None, lease_epoch: None };
+    w.laptop.send(&NodeFrame::FileStatResult(pill_proto::wire::FileStatResult { id: stat.id, reply: Some(reply), error: None })).await;
+    let result = w.result(&call).await;
+    assert!(result.error.as_deref().is_some_and(|why| why.contains("is not this thread's to write")), "{result:?}");
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// The thread's access lowered while its files are read: the run planned on
+/// the access it had is not sent, and what was staged for it is let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_lowered_while_input_files_are_read_runs_nothing() {
+    let mut w = World::open("integrations-input-files-lowered", &inputs_features(), Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-lowered-own");
+    common::made_under(&own.dir, &[("dist/a.bin", &vec![1u8; (4 << 20) + 5])]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["release", "upload", "v1"], "input_files": ["dist"] })).await;
+    // Lowered once the hub asks for the first of them, so the run is planned
+    // on what it had, and before the laptop answers.
+    let first = tokio::time::timeout(QUICK, w.laptop.until("the first file asked for", |frame| common::reads_inputs(Some(&own.dir), &w.thread, frame))).await.expect("in time");
+    w.grant("github", "read_only");
+    w.laptop.send(&first).await;
+    let ((result, _), (taken, ran)) = tokio::join!(laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false), studio_takes(&mut w.studio));
+    assert!(result.error.as_deref().is_some_and(|why| why.contains("changed while `input_files` were read")), "{result:?}");
+    assert!(ran.is_none() && taken.released, "never run, and let go of");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A studio that says nothing of `input_files` is told to update before one
+/// file is read, and runs a call without them as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_from_before_input_files_is_sent_none() {
+    let older = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open("integrations-input-files-older", &older, Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let own = Scratch::new("integrations-input-files-older-own");
+    common::made_under(&own.dir, &[("dist/a", b"a")]);
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] })).await;
+    let (result, asked) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
+    assert_eq!((result.error.as_deref(), asked), (Some("the studio runs a pill.dev from before integration input files: update pill.dev on that machine, then retry"), 0));
+    studio_never_asked(&mut w).await;
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
+    w.studio_runs_for(&call, "").await;
+    assert_eq!(w.result(&call).await.error, None);
+    let _ = (&w.hub, &w.laptop_id);
 }
 
 /// Step 4 (Review 1 P2-1, P2-2): once the program ran, an `output_file`
@@ -6101,11 +8514,10 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     .await;
     let bundled = Catalog::load(&plugins());
     // The held-back built-ins are listed to no agent, nor a staged one where
-    // the hub does not offer it: this one, told nothing, offers the hosting
-    // CLIs and no other.
+    // the hub does not offer it: this one, told nothing, offers them all.
     let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !withheld_on_stable(id)).collect();
-    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len() - staged_past_stable());
-    assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|(id, feature)| ids.contains(id) == (*feature == DEV_CLIS_SIGN_IN)), "{ids:?}");
+    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|(id, _)| ids.contains(id)), "{ids:?}");
     let past_the_cut = |id: &str| ids.iter().position(|i| *i == id).is_some_and(|at| at >= CATALOG_MOST);
     assert!(["docker", "github", "vercel"].into_iter().all(past_the_cut), "each sorts past the first {CATALOG_MOST}: {ids:?}");
 
@@ -6175,9 +8587,16 @@ async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole()
     // the machines, and no other key.
     let served = Catalog::load(&w._scratch.dir.join("plugins"));
     let entries: Vec<Value> = served.iter().filter(|e| !withheld_on_stable(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    // An app that shows a member's own client the address it is sent says so;
+    // one that says nothing is served the address each pins instead.
+    let drawn = w.client.get("read", json!({ "name": "integration.catalog", "args": { "draws": ["connected_redirect"] } }));
+    assert_eq!(drawn.to_string(), json!({ "entries": entries, "plugins": [], "node_capabilities": drawn["node_capabilities"] }).to_string());
+    let older: Vec<Value> = served.iter().filter(|e| !withheld_on_stable(&e.id)).map(|e| catalog_entry(&before_connected_redirect(before_in_app_login(e)))).collect();
     let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
-    let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
+    let golden = json!({ "entries": older, "plugins": [], "node_capabilities": member["node_capabilities"] });
     assert_eq!(member.to_string(), golden.to_string());
+    let apart: Vec<&str> = entries.iter().zip(&older).filter(|(now, older)| now != older).filter_map(|(now, _)| now["id"].as_str()).collect();
+    assert_eq!(apart, ["asana", "bamboohr", "box", "front", "hubspot", "pagerduty", "slack", "xero", "zoom"], "no other entry is touched");
     assert!(member["node_capabilities"][&studio]["profiles_v2"] == true && bytes(&member) > 100_000, "{} B", bytes(&member));
     for args in [json!({ "query": "github" }), json!({ "query": "no such thing" }), json!({ "setup": true, "query": "github", "usable_only": true })] {
         assert_eq!(w.client.get("read", json!({ "name": "integration.catalog", "args": args })).to_string(), golden.to_string(), "{args}: nothing of a thread's is a member's");
@@ -6646,7 +9065,7 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let shipped = Catalog::load(&plugins()).len();
     let ids = ids_in(&read["entries"]);
-    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len() - staged_past_stable());
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
     assert!(!ids.iter().any(|id| withheld_on_stable(id)), "{ids:?}");
     assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
     let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
@@ -6757,17 +9176,18 @@ async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
     }
 }
 
-/// Calendar & Contacts is offered by a hub that says `integration_vdirsyncer`
-/// and by no other, whatever it says of the hosting CLIs (a Stable one told
-/// nothing offers those, and not it): elsewhere in neither catalog, never suggested, and refused a connection by either id;
-/// there listed, suggested and connected as any other.
+/// Calendar & Contacts is offered by a hub that says `integration_vdirsyncer`,
+/// as a Stable one told nothing does, and by no other, whatever it says of the
+/// hosting CLIs: elsewhere in neither catalog, never suggested, and refused a
+/// connection by either id; there listed, suggested and connected as any
+/// other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calendar_and_contacts_is_offered_only_by_a_hub_that_says_so() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
     let has = |listed: &Value, id: &str| ids_in(listed).iter().any(|i| i == id);
     for (name, told, clis, offered) in
-        [("stable", None, true, false), ("neither", Some("-integration_dev_clis_native_login"), false, false), ("own", Some("-integration_dev_clis_native_login,integration_vdirsyncer"), false, true), ("both", Some("integration_vdirsyncer"), true, true)]
+        [("stable", None, true, true), ("neither", Some("-integration_dev_clis_native_login,-integration_vdirsyncer"), false, false), ("own", Some("-integration_dev_clis_native_login"), false, true), ("clis", Some("-integration_vdirsyncer"), true, false)]
     {
         let mut w = World::open_with(&format!("integrations-proxy-calendar-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
             every_bundled(plugins);
@@ -6816,8 +9236,8 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
     const JOBS: [(&str, &str); 5] = [("flyctl", "deploy machines on fly.io"), ("heroku", "scale heroku dynos and check logs"), ("netlify", "netlify site deploy"), ("planetscale", "planetscale deploy request"), ("railway", "railway deploy logs")];
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
-    // Calendar & Contacts is staged by a feature of its own: offered here, it offers none of the five.
-    for (name, told, offered) in [("stable", None, true), ("off", Some("-integration_dev_clis_native_login,integration_vdirsyncer"), false), ("on", Some("none,integration_dev_clis_native_login"), true)] {
+    // Calendar & Contacts is staged by a feature of its own: offered or not, it says nothing of the five.
+    for (name, told, offered) in [("stable", None, true), ("off", Some("-integration_dev_clis_native_login"), false), ("on", Some("none,integration_dev_clis_native_login"), true)] {
         let mut w = World::open_with(&format!("integrations-proxy-hosting-clis-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
             every_bundled(plugins);
             hub.stop();
@@ -6832,7 +9252,7 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
         let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
         let ids = ids_in(&read["entries"]);
         for (id, feature) in STAGED_BUILT_IN_INTEGRATIONS {
-            let said = if *feature == DEV_CLIS_SIGN_IN { offered } else { name == "off" };
+            let said = if *feature == DEV_CLIS_SIGN_IN { offered } else { name != "on" };
             assert_eq!(ids.iter().any(|i| i == id), said, "{name}: {id}");
         }
         assert!(ids.iter().any(|i| i == "vercel") && !ids.iter().any(|i| is_hidden_built_in(i)), "{name}: {ids:?}");
@@ -7108,6 +9528,19 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
     studio.send(&odd(order.id)).await;
     assert!(asked.await.unwrap().is_err());
     assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "new@example.com"));
+    // Only checked while it waited, which says nothing of whose sign-in the
+    // check found: it names nobody, as with no check.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let tested = send("integration.profile_test", json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+    tested.await.unwrap().unwrap();
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "old@example.com"));
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("unchecked", ""));
     // Moved while it was asked: what is on the machine it left says nothing
     // of it.
     signed_in(&mut studio, "old@example.com").await;
@@ -7177,4 +9610,50 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
     assert!(said["error"].as_str().unwrap().contains("Check again") && !said["error"].as_str().unwrap().contains("Try again"), "{said}");
     assert_eq!((state(&tailscale).as_str(), row(&tailscale)["health_consecutive_failures"].as_u64()), ("ok", Some(1)));
     quiet(&mut studio, "nothing more was asked").await;
+}
+
+/// A payment that cannot be read is no word that there is none: a request
+/// whose ask is answered and that is still said to wait writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_link_payment_that_cannot_be_read_is_not_written_again() {
+    let h = LinkHub::start("integrations-link-payment-unread").await;
+    let id = "lsrq_471";
+    h.says(0, id, "pending_approval").await.unwrap();
+    h.says(0, id, "approved").await.unwrap();
+    let (asks, payments) = (h.asks(id).await, h.payments().await);
+    assert_eq!((payments.len(), payments[0].status), (1, pill_proto::OutwardActionStatus::Resolved));
+
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let action = payments[0].id.as_str();
+    let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [action], |row| row.get(0)).unwrap();
+    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action]).unwrap();
+    assert!(h.hub.record.read(|store| store.all::<pill_proto::OutwardAction>()).await.is_err(), "not to be read");
+    for status in ["pending_approval", "created"] {
+        let told = h.says(1, id, status).await.unwrap();
+        assert_eq!((told.get("pill_ask_id"), told.get("pill_outward_id")), (Some(&json!(asks[0].id)), None), "{status}: {told:?}");
+    }
+    db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [action, &kept]).unwrap();
+    assert_eq!((h.asks(id).await, h.payments().await), (asks, payments));
+}
+
+/// Nor is a yes of Link's for a request nothing was asked about, when no
+/// payment can be read and Link cannot be asked again: it may be one that was
+/// cancelled, so nothing is written of it, and its thread is told so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_that_can_be_held_against_nothing_writes_no_payment() {
+    let h = LinkHub::start("integrations-link-yes-unread").await;
+    h.says(0, "lsrq_472", "pending_approval").await.unwrap();
+    let payments = h.payments().await;
+    assert_eq!(payments.len(), 1);
+
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let action = payments[0].id.as_str();
+    let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [action], |row| row.get(0)).unwrap();
+    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action]).unwrap();
+    let told = h.says(1, "lsrq_473", "approved").await.unwrap();
+    db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [action, &kept]).unwrap();
+    assert_eq!(h.payments().await, payments, "nothing is written of it: {told:?}");
+    assert_eq!((told.get("pill_hold"), told.get("pill_outward_id")), (Some(&json!("yes_unconfirmed")), None), "{told:?}");
 }

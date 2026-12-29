@@ -8,13 +8,15 @@
 // (they land in `Held.noteFiles`, counted in `Held.noteUploading`), so neither ever takes the other's place.
 
 import { createSignal } from "solid-js";
-import { lineTakesBytes, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { plainReason } from "../attach/format";
 import { UploadStopped, inTurn, uploadFile } from "../attach/transfer";
 import { heldNow, hold, holdFrom, onLetGo, revokeThumb } from "./held";
 import type { HeldFile } from "./held";
 import { FILE_PART_MOST } from "./fileWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** Where an upload lands: a `file` part's answer, or the comment beside a part's answer. */
 export type Slot = "answer" | "note";
@@ -113,13 +115,14 @@ function run(key: number, several: boolean): void {
   const { ask, part, slot, file, name, mime, size } = u;
   void inTurn(() =>
     uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, name, mime, {
-      fail: (reason) => plainReason(reason, `Couldn't upload ${name}`),
+      fail: (reason) => plainReason(reason, t("inbox.files.couldnt", { name })),
       stopped: () => stop.signal.aborted,
       relay: mayCrossRelay,
       binary: lineTakesBytes,
       direct: directUpload(),
       pipelined: hubPipelinesUploads,
       fragment: relayFragment,
+      slow: isSlowRelay,
       onProgress: (sent) => {
         if (!stop.signal.aborted) change(key, { loaded: sent });
       },
@@ -152,7 +155,7 @@ function run(key: number, several: boolean): void {
       if (e instanceof UploadStopped || stop.signal.aborted) {
         drop(key);
       } else {
-        change(key, { state: "failed", why: e instanceof Error && e.message ? e.message : `Couldn't upload ${name}` });
+        change(key, { state: "failed", why: e instanceof Error && e.message ? e.message : t("inbox.files.couldnt", { name }) });
       }
       sayGoing(ask, part, slot);
     },
@@ -171,7 +174,7 @@ export function startUploads(ask: string, part: string, files: File[], several: 
   let note = "";
   let take = files;
   if (!several) {
-    if (files.length > 1) note = "Only one file is needed, so the first was taken.";
+    if (files.length > 1) note = t("inbox.files.onlyOne");
     take = files.slice(0, 1);
     for (const u of now.filter(ofSlot(ask, part, slot))) {
       u.stop.abort();
@@ -183,7 +186,7 @@ export function startUploads(ask: string, part: string, files: File[], several: 
     const room = Math.max(0, FILE_PART_MOST - have);
     if (files.length > room) {
       const over = files.length - room;
-      note = room === 0 ? `Up to ${FILE_PART_MOST} files. Remove one to add another.` : `Up to ${FILE_PART_MOST} files, so ${over === 1 ? "1 wasn't" : `${over} weren't`} added.`;
+      note = room === 0 ? t("inbox.files.upTo", { n: FILE_PART_MOST }) : over === 1 ? t("inbox.files.over1", { n: FILE_PART_MOST }) : t("inbox.files.over", { n: FILE_PART_MOST, over });
       take = files.slice(0, room);
     }
   }

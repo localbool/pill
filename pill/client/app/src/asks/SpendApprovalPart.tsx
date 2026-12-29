@@ -23,17 +23,18 @@ import { VaultAnswer } from "./VaultUnlockPart";
 import type { VaultUnlockPartProps } from "./VaultUnlockPart";
 import { clean } from "./preflightApproval";
 import { answerFelt } from "./answerFelt";
+import { askMoved } from "./askRow";
 import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
-import { actionWord, amountWords, answeredStatus, countdown, howOften, readLinkSpend, resumesChip, settled, statusWord } from "./spendApproval";
+import { HELD_WORD, actionWord, amountWords, answeredStatus, checkedWord, countdown, heldYes, howOften, readLinkSpend, resumesChip, settled, spendHeading, statusWord } from "./spendApproval";
 import "../design/stripe-link.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
 
-export { isLinkSpendPart } from "./spendApproval";
-
-/** The heading of a spend approved in Link, wherever it is drawn. */
-export const SPEND_PART_HEADING = "Approve this spend in Link";
+export { isLinkSpendPart, spendHeading } from "./spendApproval";
 
 let drawn = 0;
 
@@ -46,6 +47,9 @@ export interface SpendApprovalPartProps {
   heading?: "h3" | "h4" | false;
   /** Answerable here now: the member's, open, nothing settling. Not: its facts alone. */
   live: boolean;
+  /** The member's own, answered or not: one they said no to, that Link did not cancel, may still be looked at in Link and
+   *  checked. Not: its facts alone. */
+  checks?: boolean;
   /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending. */
@@ -63,19 +67,24 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** What a check said last, until the row itself moves on. */
   const [checked, setChecked] = createSignal("");
   const status = () => (answer() ? answeredStatus(props.part, x()) : checked() && !settled(x().status) ? checked() : x().status);
-  const word = () => statusWord(status());
+  /** Approved in Link and held here: its page is only looked at, and no clock runs on it. */
+  const held = () => !answer() && heldYes({ status: status(), next: x().next });
+  const word = () => (held() ? { word: HELD_WORD(), fault: false } : statusWord(status()));
+  /** The step above the actions: one Link waits on, or why its yes is held. A held one's stays after a no, till the hub hears
+   *  that Link cancelled it: the payment may still go through. */
+  const step = () => ((answer() ? heldYes(x()) : !settled(status())) ? x().next : null);
 
   // The clock: once a second, only while it is open, unsettled and has an end.
   // Written in the effect below as it starts ticking (as `AskCard`'s clock is), so its first second is never stale.
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
-  const ticking = createMemo(() => !answer() && !settled(status()) && x().expiresAt !== null);
+  const ticking = createMemo(() => !answer() && !settled(status()) && !held() && x().expiresAt !== null);
   createEffect(ticking, (on) => {
     if (!on) return;
     setNow(Date.now());
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   });
-  const left = () => (answer() || settled(status()) ? "" : countdown(x().expiresAt, now()));
+  const left = () => (answer() || settled(status()) || held() ? "" : countdown(x().expiresAt, now()));
   /** A step-up Link waits on, with its page: verification is then the one primary action. */
   const verifying = createMemo(() => (!answer() && status() === "requires_action" && x().next?.url ? x().next : null));
   /** Approve in Link beside it only where it opens a page of its own; then never the primary. */
@@ -94,10 +103,12 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     setWhy("");
     const a = await spendCheck({ ask: askId(), request: x().requestId || undefined });
     setBusy("");
-    if (!a.ok) return void setWhy(plainWords(a.reason, "Not checked") || "Not checked");
+    if (!a.ok) return void setWhy(plainWords(a.reason, t("asks.link.notChecked")) || t("asks.link.notChecked"));
     const st = str(a.output.approval_status).toLowerCase();
     if (st) setChecked(st);
-    toast(st ? statusWord(st).word : "Checked");
+    // Answered, the ask is read from the hub's record, which nothing else says has moved.
+    if (answer()) askMoved(askId());
+    toast(answer() ? t("asks.link.checked") : checkedWord(st, a.output.settled !== false));
   };
 
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
@@ -112,10 +123,10 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
       if (first) return void setWhy(first);
       const a = await answerFelt(ask, part, { kind: "no" }, expectRev(ask, part));
       if (a.ok) release(ask, part);
-      else if (isInactiveRefusal(str((a as { reason?: unknown }).reason))) setWhy(ANSWER_EARLIER);
-      else setWhy(plainWords(str((a as { reason?: unknown }).reason), "Not sent"));
+      else if (isInactiveRefusal(str((a as { reason?: unknown }).reason))) setWhy(ANSWER_EARLIER());
+      else setWhy(plainWords(str((a as { reason?: unknown }).reason), t("asks.notSent")));
     } catch {
-      setWhy("Not sent");
+      setWhy(t("asks.notSent"));
     } finally {
       setBusy("");
     }
@@ -126,19 +137,30 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     try {
       window.open(url, "_blank", "noopener,noreferrer");
     } catch {
-      setWhy("Not opened");
+      setWhy(t("asks.link.notOpened"));
     }
   };
+
+  /** Answered no, and Link not known to have cancelled it: what is left is to look at it there, and to check again. Never
+   *  another answer. */
+  const unsettled = () => !!answer() && !!props.checks && heldYes(x());
+  const CheckStatus = () => (
+    <Btn aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
+      <Show when={busy() === "check"} fallback={t("asks.link.check")}>
+        <Spin label={t("asks.link.checking")} />
+      </Show>
+    </Btn>
+  );
 
   // Its request's id is Link's own, for no person: kept on the section (`data-request-id`), never a row.
   const facts = createMemo((): Array<[string, string]> =>
     (
       [
-        ["Merchant", x().vendor],
-        ["For", x().item],
-        ["Account", x().profile],
-        ["Card", x().method],
-        ["Frequency", howOften(x().howOften)],
+        [t("asks.link.merchant"), x().vendor],
+        [t("asks.ques.for"), x().item],
+        [t("asks.con.account"), x().profile],
+        [t("asks.ques.card"), x().method],
+        [t("asks.link.often"), howOften(x().howOften)],
       ] as Array<[string, string]>
     ).filter(([, v]) => !!v),
   );
@@ -155,17 +177,17 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     );
 
   return (
-    <section class={{ spa: true, "spa-inl": !!props.inline }} id={id} data-part={pid()} data-kind="spend" data-status={status() || undefined} data-request-id={x().requestId || undefined} aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : SPEND_PART_HEADING}>
+    <section class={{ spa: true, "spa-inl": !!props.inline, "u-on-panel": !!props.inline }} id={id} data-part={pid()} data-kind="spend" data-status={status() || undefined} data-request-id={x().requestId || undefined} aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : spendHeading(props.part)}>
       <Show when={props.heading}>
-        <H>{SPEND_PART_HEADING}</H>
+        <H>{spendHeading(props.part)}</H>
       </Show>
       <div class="spa-amount">
         <strong class="num">{amountWords(x().amount, x().currency)}</strong>
         <Chip class={word().fault ? "slink-fault" : undefined}>{word().word}</Chip>
         <Show when={left()}>
-          <Chip class={left() === "Expired" ? "slink-fault" : undefined}>
+          <Chip class={left() === t("inbox.expired") ? "slink-fault" : undefined}>
             <Ic i="i-clock" class="u-ic" />
-            <span class="num">{left() === "Expired" ? "Expired" : `Expires ${left()}`}</span>
+            <span class="num">{left() === t("inbox.expired") ? left() : t("asks.link.expires", { time: left() })}</span>
           </Chip>
         </Show>
       </div>
@@ -179,13 +201,23 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
           )}
         </For>
       </dl>
-      <Show when={!answer() && !settled(status()) && x().next}>
+      <Show when={step()}>
         {(n) => (
-          <div class="spa-step" role="group" aria-label="Verification">
+          <div class="spa-step" role="group" aria-label={heldYes(x()) ? HELD_WORD() : t("asks.link.verification")}>
             <div class="spa-step-h">
-              <Ic i="i-shield" class="ic s" />
-              <Chip>{actionWord(n().kind)}</Chip>
-              <Chip>{resumesChip(n())}</Chip>
+              <Ic i={heldYes(x()) ? "i-warn" : "i-shield"} class="ic s" />
+              <Show
+                when={heldYes(x())}
+                fallback={
+                  <>
+                    <Chip>{actionWord(n().kind)}</Chip>
+                    <Chip>{resumesChip(n())}</Chip>
+                  </>
+                }
+              >
+                <Chip>{t("asks.link.approvedIn")}</Chip>
+                <Chip class={n().kind === "not_cancelled" ? "slink-fault" : undefined}>{actionWord(n().kind)}</Chip>
+              </Show>
             </div>
             <Show when={n().message}>
               <p class="spa-step-m">{n().message}</p>
@@ -193,7 +225,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
             <Show when={props.live && n().url}>
               <div class="spa-acts">
                 <Btn kind={verifying() ? "pri" : undefined} icon="i-open" onClick={() => open(n().url)}>
-                  Complete verification in Link
+                  {t("asks.link.verify")}
                 </Btn>
               </div>
             </Show>
@@ -203,10 +235,24 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
       <Show
         when={!answer()}
         fallback={
-          <p class="spa-done">
-            <Ic i={word().fault || str((answer()?.value as Row | undefined)?.kind) === "no" ? "i-minus" : "i-check"} class="ic s" />
-            <Chip class={word().fault ? "slink-fault" : undefined}>{word().word}</Chip>
-          </p>
+          <Show
+            when={unsettled()}
+            fallback={
+              <p class="spa-done">
+                <Ic i={word().fault || str((answer()?.value as Row | undefined)?.kind) === "no" ? "i-minus" : "i-check"} class="ic s" />
+                <Chip class={word().fault ? "slink-fault" : undefined}>{word().word}</Chip>
+              </p>
+            }
+          >
+            <div class="spa-acts">
+              <Show when={x().approvalUrl}>
+                <Btn kind="pri" icon="i-open" onClick={() => open(x().approvalUrl)}>
+                  {t("asks.link.open")}
+                </Btn>
+              </Show>
+              <CheckStatus />
+            </div>
+          </Show>
         }
       >
         <Show when={props.live || props.trail}>
@@ -214,26 +260,22 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
             <Show when={props.live}>
               <Show when={approveUrl()}>
                 <Btn kind={verifying() ? undefined : "pri"} icon="i-open" onClick={() => open(approveUrl())}>
-                  Approve in Link
+                  {held() ? t("asks.link.open") : t("asks.link.approve")}
                 </Btn>
               </Show>
-              <Btn aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
-                <Show when={busy() === "check"} fallback="Check status">
-                  <Spin label="Checking" />
-                </Show>
-              </Btn>
+              <CheckStatus />
               <Btn aria-busy={busy() === "deny" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void deny(e)}>
-                Deny
+                {t("asks.w.deny")}
               </Btn>
             </Show>
             {props.trail}
           </div>
         </Show>
-        <Show when={why()}>
-          <p class="spa-why" role="alert">
-            {why()}
-          </p>
-        </Show>
+      </Show>
+      <Show when={why()}>
+        <p class="spa-why" role="alert">
+          {why()}
+        </p>
       </Show>
     </section>
   );
@@ -245,14 +287,14 @@ export function VaultSpendPart(props: VaultUnlockPartProps): JSX.Element {
   const facts = createMemo((): Array<[string, string]> =>
     (
       [
-        ["Merchant", clean(x().vendor, 160)],
-        ["For", clean(x().item, 240)],
-        ["Frequency", howOften(str(x().how_often))],
+        [t("asks.link.merchant"), clean(x().vendor, 160)],
+        [t("asks.ques.for"), clean(x().item, 240)],
+        [t("asks.link.often"), howOften(str(x().how_often))],
       ] as Array<[string, string]>
     ).filter(([, v]) => !!v),
   );
   return (
-    <section class={{ spa: true, "spa-inl": !!props.inline, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="spend" data-vault-card="" aria-label="Approve this spend">
+    <section class={{ spa: true, "spa-inl": !!props.inline, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="spend" data-vault-card="" aria-label={t("asks.link.approveThis")}>
       <div class="spa-amount">
         <strong class="num">{moneyWords(x().amount, x().currency)}</strong>
       </div>
@@ -266,13 +308,13 @@ export function VaultSpendPart(props: VaultUnlockPartProps): JSX.Element {
           )}
         </For>
         <div class="vt-spend-r">
-          <dt>Card</dt>
+          <dt>{t("asks.ques.card")}</dt>
           <dd>
             <AskItem name={str(x().card)} kind="card" />
           </dd>
         </div>
       </dl>
-      <VaultAnswer ask={props.ask} part={props.part} yes="Unlock & Approve" live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
+      <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.link.unlock")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
     </section>
   );
 }

@@ -14,6 +14,8 @@ import { For, Show, createEffect, createSignal } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Ic } from "../../ui";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** A Find option the ⋯ menu checks on and off (Match case, Entire cell, Formulas). */
 export interface MobileFindCheck {
@@ -122,8 +124,8 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
         autocapitalize="off"
         spellcheck="false"
         enterkeyhint="done"
-        placeholder="Replace with"
-        aria-label="Replace with"
+        placeholder={t("deliverables.find.replaceWith")}
+        aria-label={t("deliverables.find.replaceWith")}
         readonly={props.replace!.readOnly}
         onFocus={() => setUnfolded(true)}
         value={props.replace!.value}
@@ -135,10 +137,10 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
       />
       {props.replace!.note}
       <button type="button" class="dlv-btn dlv-mfind-act" disabled={props.replace!.oneOff} aria-busy={props.replace!.busy ? "true" : undefined} title={props.replace!.oneTitle} onClick={() => props.replace!.onOne()}>
-        Replace
+        {t("deliverables.find.replace")}
       </button>
-      <button type="button" class="dlv-btn dlv-mfind-act" disabled={props.replace!.allOff} aria-busy={props.replace!.busy ? "true" : undefined} aria-label="Replace all" title="Replace all" onClick={() => props.replace!.onAll()}>
-        All
+      <button type="button" class="dlv-btn dlv-mfind-act" disabled={props.replace!.allOff} aria-busy={props.replace!.busy ? "true" : undefined} aria-label={t("deliverables.find.replaceAll")} title={t("deliverables.find.replaceAll")} onClick={() => props.replace!.onAll()}>
+        {t("deliverables.library.all")}
       </button>
     </>
   );
@@ -146,11 +148,11 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
     <>
       <Portal mount={props.barMount}>
         <div class={`dlv-mfind dlv-mfind-top ${props.findClass}`} role="search" aria-label={props.label} data-replace={inBar() ? (unfolded() ? "open" : "folded") : undefined} data-find-skip ref={(el) => props.barRef?.(el)} onKeyDown={(e: KeyboardEvent) => props.onKey(e)}>
-          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label="Close find" title="Close find" onClick={() => props.onClose()}>
+          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label={t("deliverables.bar.closeFind")} title={t("deliverables.bar.closeFind")} onClick={() => props.onClose()}>
             <Ic i="i-x" />
           </button>
           <Show when={inBar()}>
-            <button type="button" class="dlv-tool is-icon dlv-mfind-btn dlv-mfind-more" aria-label="Show replace" title="Show replace" aria-expanded={unfolded() ? "true" : "false"} onClick={fold}>
+            <button type="button" class="dlv-tool is-icon dlv-mfind-btn dlv-mfind-more" aria-label={t("deliverables.find.showReplace")} title={t("deliverables.find.showReplace")} aria-expanded={unfolded() ? "true" : "false"} onClick={fold}>
               <Ic i="i-chev" />
             </button>
           </Show>
@@ -168,8 +170,8 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
               autocapitalize="off"
               spellcheck="false"
               enterkeyhint="search"
-              placeholder="Find"
-              aria-label="Find"
+              placeholder={t("deliverables.bar.find")}
+              aria-label={t("deliverables.bar.find")}
               value={props.query}
               onInput={(e) => props.onQuery(e.currentTarget.value)}
               onKeyDown={(e) => props.onFindKey(e)}
@@ -178,17 +180,17 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
               {props.count}
             </span>
           </label>
-          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label="Previous match" title="Previous match" disabled={!props.canStep} onClick={() => props.onPrev()}>
+          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label={t("deliverables.bar.previousMatch")} title={t("deliverables.bar.previousMatch")} disabled={!props.canStep} onClick={() => props.onPrev()}>
             <Ic i="i-upc" />
           </button>
-          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label="Next match" title="Next match" disabled={!props.canStep} onClick={() => props.onNext()}>
+          <button type="button" class="dlv-tool is-icon dlv-mfind-btn" aria-label={t("deliverables.bar.nextMatch")} title={t("deliverables.bar.nextMatch")} disabled={!props.canStep} onClick={() => props.onNext()}>
             <Ic i="i-down" />
           </button>
           <Menu>
-            <MenuTrigger class="dlv-tool is-icon dlv-mfind-btn dlv-mfind-opts" aria-label="Find options" title="Find options" data-active={props.optionsSet ? "true" : undefined}>
+            <MenuTrigger class="dlv-tool is-icon dlv-mfind-btn dlv-mfind-opts" aria-label={t("deliverables.find.findOptions")} title={t("deliverables.find.findOptions")} data-active={props.optionsSet ? "true" : undefined}>
               <Ic i="i-more" />
             </MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-mfind-pop" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label="Find options">
+            <MenuContent class="pop upop dlv-menu dlv-mfind-pop" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.find.findOptions")}>
               <For each={props.checks}>
                 {(c) => (
                   <MenuCheckboxItem class="mi" value={c.id} checked={c.checked} onCheckedChange={(on: boolean) => c.set(on)}>
@@ -217,7 +219,7 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
             </MenuContent>
           </Menu>
           <Show when={inBar()}>
-            <div class="dlv-mfind-in" role="group" aria-label="Replace" ref={(el) => (replaceGroup = el)}>
+            <div class="dlv-mfind-in" role="group" aria-label={t("deliverables.find.replace")} ref={(el) => (replaceGroup = el)}>
               {replaceParts()}
             </div>
           </Show>
@@ -226,7 +228,7 @@ export default function MobileFind(props: MobileFindProps): JSX.Element {
       <Show when={props.replace && props.footMount}>
         {(mount) => (
           <Portal mount={mount()}>
-            <div class={`dlv-mfind dlv-mfind-foot ${props.findClass}`} role="group" aria-label="Replace" data-find-skip ref={(el) => props.footRef?.(el)} onKeyDown={(e: KeyboardEvent) => props.onKey(e)}>
+            <div class={`dlv-mfind dlv-mfind-foot ${props.findClass}`} role="group" aria-label={t("deliverables.find.replace")} data-find-skip ref={(el) => props.footRef?.(el)} onKeyDown={(e: KeyboardEvent) => props.onKey(e)}>
               {replaceParts()}
             </div>
           </Portal>

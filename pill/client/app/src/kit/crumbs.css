@@ -20,11 +20,17 @@
 }
 /* Beside a title the trail takes half the row at most; over it, all of it. */
 .u-cr[data-shape="inline"] {
+  min-width: min(var(--u-cr-least, 0px), 50%);
   max-width: 50%;
 }
 .u-cr[data-shape="stacked"] {
-  grid-area: trail;
   max-width: 100%;
+}
+/* One with nothing to give way (`…`, names never cut) is as wide as it is: squeezed, it would lie over the title. */
+.u-cr[data-shape="inline"][data-firm] {
+  flex: none;
+  min-width: 0;
+  max-width: none;
 }
 
 /* What gives way first as the row runs out: the root and those between, to 48px; then the parent; then the title. A name
@@ -34,8 +40,17 @@
   flex: 0 1000 auto;
   min-width: 48px;
 }
+/* The root's icon is over and above that: some of its name always stands beside it. */
+.u-cr-it[data-root] {
+  min-width: 72px;
+}
 .u-cr-it[data-parent] {
   flex-shrink: 10;
+}
+/* On a row of its own there is room for the root to be read: it keeps its name, to 160px, and those between give way. */
+.u-cr[data-shape="stacked"] .u-cr-it[data-root]:not([data-parent]) {
+  flex-shrink: 0;
+  max-width: 160px;
 }
 .u-cr-it[data-short],
 .u-cr-fold {
@@ -87,6 +102,23 @@
   background: transparent;
   pointer-events: none;
 }
+/* `…` has a round tone, not a tall one: its glyph is narrower than any name. */
+.u-cr-more > .u-cr-g::before {
+  inset-inline: -7px;
+}
+/* First in the row its target reaches back over the gutter (a finger's, `--u-cr-reach`): the glyph stands on the label line
+   and the name after it is as near its chevron as after any other. */
+.u-cr-fold:first-child .u-cr-more {
+  box-sizing: border-box;
+  max-width: none;
+  margin-inline-start: calc(var(--u-cr-reach, 0px) * -1);
+  padding-inline-start: var(--u-cr-reach, 0px);
+}
+/* Between two crumbs the room its target has over its glyph is shared out: midway from one chevron to the next. */
+.u-cr-fold:not(:first-child) .u-cr-more > .u-cr-g {
+  flex: 1 0 auto;
+  justify-content: center;
+}
 .u-cr-l {
   flex: 0 1 auto;
   min-width: 0;
@@ -124,6 +156,10 @@
 }
 
 /* A finger's: 44 by 44 at least, a short name starting where it did; the tone stays 32px high. */
+html[data-u-at="phone"] .u-cr {
+  --u-cr-m: 44px;
+  --u-cr-reach: 12px;
+}
 html[data-u-at="phone"] .u-cr-a {
   min-width: 44px;
   height: 44px;
@@ -131,7 +167,14 @@ html[data-u-at="phone"] .u-cr-a {
 html[data-u-at="phone"] .u-cr-g::before {
   inset-block: -6px;
 }
+html[data-u-at="phone"] .u-cr-more > .u-cr-g::before {
+  inset: -4px -8px;
+}
 @media (pointer: coarse) {
+  .u-cr {
+    --u-cr-m: 44px;
+    --u-cr-reach: 12px;
+  }
   .u-cr-a {
     min-width: 44px;
     height: 44px;
@@ -139,27 +182,51 @@ html[data-u-at="phone"] .u-cr-g::before {
   .u-cr-g::before {
     inset-block: -6px;
   }
+  .u-cr-more > .u-cr-g::before {
+    inset: -4px -8px;
+  }
 }
 
-/* A header with its trail over its title. With a mouse the trail has a row of its own; under a finger it shares the tools'
-   row, and the title has the next one whole. */
+/* A header (`.u-trail-h`) with its trail over its title (`.u-trail-who`), and whatever else it holds its tools. With a mouse
+   the trail has a row of its own; under a finger it shares the tools' row, and the title has the next one whole. The order
+   drawn alone changes: the keyboard goes trail, title, tools either way. With no trail nothing here applies. */
 .u-trail-h[data-trail="stacked"] {
-  display: grid;
-  grid-template-areas: "trail trail" "who tools";
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 2px;
 }
+.u-trail-h[data-trail="stacked"] > .u-cr {
+  flex: 1 0 100%;
+  margin-block: -2px;
+}
+/* (A pixel, never none: beside a whole row in a header with no gap it would find room on it.) */
 .u-trail-h[data-trail="stacked"] > .u-trail-who {
-  grid-area: who;
-}
-.u-trail-h[data-trail="stacked"] > .u-trail-tools {
-  grid-area: tools;
+  flex: 1 1 1px;
+  min-width: 0;
 }
 html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] {
-  grid-template-areas: "trail tools" "who who";
+  row-gap: 0;
+}
+html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] > .u-cr {
+  flex: 1 1 0;
+  margin-block: 0;
+}
+html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] > .u-trail-who {
+  order: 1;
+  flex: 1 0 100%;
 }
 @media (pointer: coarse) {
   .u-trail-h[data-trail="stacked"] {
-    grid-template-areas: "trail tools" "who who";
+    row-gap: 0;
+  }
+  .u-trail-h[data-trail="stacked"] > .u-cr {
+    flex: 1 1 0;
+    margin-block: 0;
+  }
+  .u-trail-h[data-trail="stacked"] > .u-trail-who {
+    order: 1;
+    flex: 1 0 100%;
   }
 }
 
@@ -191,7 +258,8 @@ html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] {
   --mark-turn: -1 1;
 }
 
-/* Windows' High Contrast paints a tone the page's own colour: the one under the pointer or a key is the system's selection. */
+/* Windows' High Contrast paints a tone the page's own colour: the one under the pointer or open is the system's selection.
+   The one the keyboard is on has a ring round its words, as every control there (design/no-focus-outline.css). */
 @media (forced-colors: active) {
   .u-cr-a {
     forced-color-adjust: none;
@@ -200,10 +268,16 @@ html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] {
   .u-cr .u-cr-c {
     color: CanvasText;
   }
-  .u-cr-a:is(:hover, :active, :focus-visible, [data-open], [aria-expanded="true"]) > .u-cr-g {
+  .u-cr-a:focus-visible {
+    color: LinkText;
+  }
+  .u-cr-a:focus-visible > .u-cr-g::before {
+    background: transparent;
+  }
+  .u-cr-a:is(:hover, :active, [data-open], [aria-expanded="true"]) > .u-cr-g {
     color: HighlightText;
   }
-  .u-cr-a:is(:hover, :active, :focus-visible, [data-open], [aria-expanded="true"]) > .u-cr-g::before {
+  .u-cr-a:is(:hover, :active, [data-open], [aria-expanded="true"]) > .u-cr-g::before {
     background: Highlight;
   }
 }

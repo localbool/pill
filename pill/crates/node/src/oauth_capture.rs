@@ -851,7 +851,7 @@ mod tests {
             assert!(head.lines().any(|line| line == header), "{header}: {head}");
         }
         assert!(body.contains(&format!("<title>{title}</title>")), "{body}");
-        assert!(body.contains("history.replaceState(null,\"\",location.pathname)") && body.matches("<script").count() == 1, "{body}");
+        assert!(body.contains("history.replaceState(null,\"\",location.pathname.replace(/^\\/+/,\"/\"))") && body.matches("<script").count() == 1, "{body}");
         for never in sent {
             assert!(!answer.contains(never), "{never}: {answer}");
         }
@@ -931,7 +931,11 @@ mod tests {
         for wrong in ["/callback?code=the-code", "/callback", "/callback?code=the-code&state=state-0123456789-abcdeX", "/callback?code=the-code&state=state", &format!("/callback?code=the-code&state={STATE}&state={STATE}")] {
             shown(&get(port, wrong).await, "400 Bad Request", "Sign-in failed", &sent);
         }
-        shown(&get(port, &format!("/favicon.ico?code=the-code&state={STATE}")).await, "404 Not Found", "Sign-in failed", &sent);
+        // `//callback` is no path of the order's, and its page still takes the
+        // code off the address (`shown`): as it is, that one would name a host.
+        for elsewhere in ["/favicon.ico", "//callback"] {
+            shown(&get(port, &format!("{elsewhere}?code=the-code&state={STATE}")).await, "404 Not Found", "Sign-in failed", &sent);
+        }
         shown(&get(port, &format!("/callback?code=the-code&state={STATE}&pad={}", "x".repeat(OAUTH_CAPTURE_QUERY_MOST))).await, "414 URI Too Long", "Sign-in failed", &sent);
         plain(&ask(Ipv4Addr::LOCALHOST.into(), port, format!("POST /callback?code=the-code&state={STATE} HTTP/1.1\r\n\r\n")).await, "405 Method Not Allowed", &sent);
         assert!(world.said.try_recv().is_err(), "none of them was the return");

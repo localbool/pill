@@ -28,9 +28,9 @@ test("Composer: one Attach (+) at every width, the file chooser itself", () => {
   assert.equal(tools.match(/<FileInputTrigger\b/g)?.length, 1, `one trigger in the tools: ${tools}`);
   // The one other button is a finger's way to the @ list, only where the hub offers what it lists.
   assert.equal(tools.match(/<button\b/g)?.length, 1, `one other button in the tools: ${tools}`);
-  assert.match(tools, /<Show when=\{uxV2\(\) && touchOnly\(\) && !editing\(\)\}>\s*<button type="button" class="ib comp-at" aria-label="Tag or cite"/);
+  assert.match(tools, /<Show when=\{uxV2\(\) && touchOnly\(\) && !editing\(\)\}>\s*<button type="button" class="ib comp-at" aria-label=\{t\("composer\.box\.tagOrCite"\)\}/);
   assert.match(tools, /<FileInput\s+class="atf"\s+controller=\{fileInput\}\s+multiple\s+disabled=\{!!editing\(\)\}/, "many files, disabled while a queued message is edited");
-  assert.match(tools, /<FileInputTrigger class="ib" aria-label="Attach" title="Upload files">\s*<Ic i="i-plus" \/>\s*<\/FileInputTrigger>/);
+  assert.match(tools, /<FileInputTrigger class="ib" aria-label=\{t\("composer\.box\.attach"\)\} title=\{t\("composer\.box\.uploadFiles"\)\}>\s*<Ic i="i-plus" \/>\s*<\/FileInputTrigger>/);
   assert.match(tools, /onValueChange=\{\(files: File\[\], d: \{ cancel: \(\) => void \}\) => \{[\s\S]*?for \(const f of files\) field\?\.upload\(f\);\s*d\.cancel\(\);/, "each file uploaded at the caret, then the input cleared");
   for (const gone of ["i-link", "i-clip", "Attach reference", "Attach file", "setPicking", "phone()"]) {
     assert.ok(!tools.includes(gone), `no ${gone} in the composer's tools: ${tools}`);

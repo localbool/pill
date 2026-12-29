@@ -434,8 +434,11 @@ test("S7: a short choice says which is taken in Dark and Light, and stands as hi
       if (frame === "phone") continue;
       const others = await app.run(`[${rowNamed("Merge drafts")}.querySelector('select'), ${rowNamed("Setup guide")}.querySelector('.u-btn'), ${rowNamed("Time zone")}.querySelector('.us-row-e'), ${rowNamed("Days begin in")}.querySelector('.us-row-e')].map((e) => ${PAINTED}(e).h)`);
       assert.deepEqual(others, [pill, pill, pill, pill], `${frame}: a list, a button and the two long choices`);
-      const ends = await app.run(`['Your name', 'Assistant name', 'Time zone', 'Days begin in'].map((n) => [...document.querySelectorAll('.us-page .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent.trim() === n).querySelector('.us-row-v').getBoundingClientRect().right).map(Math.round)`);
-      assert.equal(new Set(ends).size, 1, `${frame}: every value ends on one line ${J(ends)}`);
+      // The values beside a chevron end on one line, and every pill, a long choice's too, on the column's edge.
+      const rights = (names, sel) => app.run(`${J(names)}.map((n) => [...document.querySelectorAll('.us-page .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent.trim() === n).querySelector(${J(sel)}).getBoundingClientRect().right).map(Math.round)`);
+      const [values, pills, row] = [await rights(["Your name", "Assistant name"], ".us-row-v"), await rights(["Time zone", "Days begin in", "Merge drafts"], ".us-row-e"), await app.run(`Math.round(${rowNamed("Your name")}.getBoundingClientRect().right)`)];
+      assert.deepEqual(values, [row - 16, row - 16], `${frame}: the values end on one line`);
+      assert.deepEqual(pills, [row, row, row], `${frame}: the pills end on the edge`);
     }
   } finally {
     await frameAs("desktop");
@@ -559,7 +562,7 @@ test("S8: the folded row's arrow turns over where it stands, on a desktop, an iP
 });
 
 test("S8: on a phone a place's access stands on the sheet's own edges, in line with its title", opts, async () => {
-  const row = `document.querySelector('ul[aria-label="Access by place"] button[aria-label="GitHub in Cobalt"]')`;
+  const row = `document.querySelector('ul[aria-label="Access by place"] button[aria-label^="GitHub in Cobalt: "]')`;
   const sheet = `document.querySelector('.um-int-sheet')`;
   try {
     await frameAs("phone");
@@ -588,7 +591,7 @@ test("S8: a place's access changed gives the keyboard back to its row, or to the
     const a = cmd("integration.set_access", { place: { kind: "project", project: cobalt }, integration_id: "github", all_profiles: on, max_capability_tier: "standard", profiles });
     assert.notEqual(a.ok ?? a.result?.ok, false, J(a));
   };
-  const ROW = `document.querySelector('ul[aria-label="Access by place"] button[aria-label="GitHub in Cobalt"]')`;
+  const ROW = `document.querySelector('ul[aria-label="Access by place"] button[aria-label^="GitHub in Cobalt: "]')`;
   const REST = `document.querySelector('.um-int-acc-g')`;
   const SHEET = `document.querySelector('.um-int-sheet')`;
   const FLIP = `${SHEET}?.querySelector('[role=switch]')`;

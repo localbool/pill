@@ -23,6 +23,9 @@ import { iconMask, offeredServices, removableFolded, safeIcon } from "./setupMod
 import type { SetupEvent, SetupState } from "./setupModel";
 import { WORDS, cantRemove, foldedName, foldedNote, providerButton, providerHeading, serviceLine, who } from "./setupWords";
 import type { Entry, FoldedPlugin } from "./setupWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
+import { joinList } from "../../i18n/join";
 
 /**
  * An entry's mark: its package's own icon once made safe (plain shapes, a mask over the theme's ink, so it reads in
@@ -182,7 +185,7 @@ export function ChooseStep(props: {
                           trail={
                             <Btn
                               kind="danger"
-                              aria-label={`Remove ${foldedName(f().plugin, shownFolded())}`}
+                              aria-label={t("assistant.approved.removeWho", { name: foldedName(f().plugin, shownFolded()) })}
                               ref={(el) => el.setAttribute("data-uw-focus", `folded-${f().plugin.id}`)}
                               onClick={() => {
                                 setRemoveWhy("");
@@ -202,7 +205,7 @@ export function ChooseStep(props: {
             </div>
             <Confirm
               open={!!target()}
-              title={blockedFolded() ? cantRemove(target()?.name ?? "") : `Remove ${target()?.name ?? ""}?`}
+              title={blockedFolded() ? cantRemove(target()?.name ?? "") : t("assistant.approved.removeAsk", { name: target()?.name ?? "" })}
               lead={blockedFolded() ? "" : WORDS.removePluginLead}
               ok={blockedFolded() ? "" : WORDS.removePlugin}
               safe={blockedFolded() ? WORDS.close : undefined}
@@ -258,7 +261,7 @@ export function ChooseStep(props: {
                           <Show when={plansOf(e()).length || e().tips.length}>
                             <h5>{WORDS.plansAndLimits}</h5>
                             <Show when={plansOf(e()).length}>
-                              <p>{plansOf(e()).join(", ")}</p>
+                              <p>{joinList(plansOf(e()))}</p>
                             </Show>
                             <Show when={e().tips.length}>
                               <dl class="uw-stack">

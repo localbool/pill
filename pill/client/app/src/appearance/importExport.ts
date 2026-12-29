@@ -7,6 +7,8 @@ import { contrast, isHex, mix, oklch } from "./color";
 import { autoFixContrast, baseOf, movedColors, presetOf, PILL } from "./palettes";
 import { NAME_MOST, themeName } from "./prefs";
 import type { CustomSyntaxPalette, CustomTheme, CustomThemePalette, Hex, Shade } from "./types";
+import "../i18n/catalogs/en/appearance";
+import { t } from "../i18n/t";
 
 /** The most text a theme file may be. */
 export const IMPORT_MOST = 1024 * 1024;
@@ -20,7 +22,8 @@ const SYNTAX = ["key", "string", "number", "name", "added", "deleted", "modified
 export type ThemeDraft = Omit<CustomTheme, "id">;
 
 /** Why a file was not taken, as the import says it. */
-export type Refusal = "Not a theme file" | "Too large, 1 MB at most" | "Made by a newer Pill" | "Needs its base theme";
+/** In the language the app speaks: "Not a theme file", "Too large, 1 MB at most", "Made by a newer Pill", "Needs its base theme". */
+export type Refusal = string;
 
 export interface Imported {
   ok: true;
@@ -77,7 +80,7 @@ const own = (o: Record<string, unknown>, k: string): unknown => (Object.hasOwn(o
 
 /** `Nord copy`, then `Nord copy 2`: a name no theme of the member's has yet. */
 export function copyName(name: string, taken: readonly string[]): string {
-  const base = themeName(`${[...name].slice(0, NAME_MOST - 8).join("").trimEnd()} copy`);
+  const base = themeName(t("appearance.importExport.copy", { trimEnd: [...name].slice(0, NAME_MOST - 8).join("").trimEnd() }));
   if (!taken.includes(base)) return base;
   for (let i = 2; ; i++) if (!taken.includes(`${base} ${i}`)) return `${base} ${i}`;
 }
@@ -144,11 +147,11 @@ const countOf = (p: CustomThemePalette): number => [...CORE, ...MORE].filter((k)
 
 function readPill(v: Record<string, unknown>): ImportResult {
   const version = own(v, "version");
-  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return refuse("Not a theme file");
-  if (version > VERSION) return refuse("Made by a newer Pill");
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return refuse(t("appearance.importExport.notThemeFile"));
+  if (version > VERSION) return refuse(t("appearance.importExport.madeNewerPill"));
   const dark = pillHalf(own(v, "dark"));
   const light = pillHalf(own(v, "light"));
-  if (!dark || !light) return refuse("Not a theme file");
+  if (!dark || !light) return refuse(t("appearance.importExport.notThemeFile"));
   const base = own(v, "base");
   const original: ThemeDraft = { name: themeName(own(v, "name")), ...(typeof base === "string" && presetOf(base) ? { base } : {}), dark, light };
   const fixed: ThemeDraft = { ...original, dark: autoFixContrast(dark, "dark", baseOf(original)), light: autoFixContrast(light, "light", baseOf(original)) };
@@ -212,7 +215,7 @@ function readCode(v: Record<string, unknown>): ImportResult {
     return undefined;
   };
   const ground = first(["editor.background"], null);
-  if (!ground) return refuse(typeof own(v, "include") === "string" ? "Needs its base theme" : "Not a theme file");
+  if (!ground) return refuse(typeof own(v, "include") === "string" ? t("appearance.importExport.needsBaseTheme") : t("appearance.importExport.notThemeFile"));
   const type = own(v, "type");
   const shade: Shade = type === "light" || type === "hcLight" || type === "hc-light" ? "light" : type === "dark" || type === "hc" || type === "hcDark" || type === "hc-black" ? "dark" : oklch(ground)[0] < 0.6 ? "dark" : "light";
   const from = PILL[shade];
@@ -281,17 +284,17 @@ const pillAsCustom = (shade: Shade): CustomThemePalette => presetAsCustom("pill"
 
 /** Reads a theme file's text: Pill's own or a VS Code color theme. */
 export function importTheme(text: string): ImportResult {
-  if (typeof text !== "string" || text.length > IMPORT_MOST || new TextEncoder().encode(text).length > IMPORT_MOST) return refuse("Too large, 1 MB at most");
+  if (typeof text !== "string" || text.length > IMPORT_MOST || new TextEncoder().encode(text).length > IMPORT_MOST) return refuse(t("appearance.importExport.tooLarge1MbMost"));
   let v: unknown;
   try {
     v = JSON.parse(plainJson(text));
   } catch {
-    return refuse("Not a theme file");
+    return refuse(t("appearance.importExport.notThemeFile"));
   }
-  if (!record(v)) return refuse("Not a theme file");
+  if (!record(v)) return refuse(t("appearance.importExport.notThemeFile"));
   if (own(v, "format") === "pill-theme") return readPill(v);
   if (record(own(v, "colors")) || Array.isArray(own(v, "tokenColors")) || typeof own(v, "include") === "string") return readCode(v);
-  return refuse("Not a theme file");
+  return refuse(t("appearance.importExport.notThemeFile"));
 }
 
 /** A second VS Code file taken into a theme whose other mode was Pill Default's (`Add Light`, `Add Dark`). */

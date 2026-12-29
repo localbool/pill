@@ -22,7 +22,7 @@ use pill_proto::integrations_exec::{
     INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
-use pill_proto::wire::{FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
+use pill_proto::wire::{CAP_PAGE_ACTIONS, FilePiece, FoundFrame, HarnessSignInAction, HarnessSignInStateFrame, HarnessUpdatesAction, HarnessUpdatesState, HubFrame, NodeFrame, ReadFile, FILES_AGENT_READS_FEATURE, FILES_REVEAL_FEATURE, FILES_V2_FEATURE, HARNESS_SIGN_IN_FEATURE, HARNESS_UPDATES_FEATURE};
 use pill_proto::{Actor, Command, Envelope, IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 
@@ -68,6 +68,7 @@ async fn line_of(hub: &Hub, node_id: &NodeId) -> StandIn {
         INTEGRATION_OWNER_STEP_INPUT_FEATURE,
         HARNESS_SIGN_IN_FEATURE,
         HARNESS_UPDATES_FEATURE,
+        CAP_PAGE_ACTIONS,
     ];
     match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
@@ -399,9 +400,12 @@ async fn a_thread_in_a_vm_has_no_machine_run_anything_for_it() {
 /// kept (an Isolated VM, a cloud sandbox of its own or a provider's pool, an
 /// Agent-Managed server, or through the thread it helps), its target set to
 /// the machine since or not. A thread on the machine may, as may the member.
-/// What else is held from an Isolated VM alone is held from no sandbox.
+/// What else is held from an Isolated VM alone is held from no sandbox: the
+/// owner's integration setup is held from a VM's thread, an Agent-Managed
+/// server's and whoever helps either, never from a cloud sandbox's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_kept_thread_runs_or_checks_a_views_action() {
+    use pill_hub::integrations::{setup_thread_owner, SETUP_CONTAINED_REFUSED, SETUP_VM_REFUSED};
     use pill_hub::sidebar_page_actions::{CONTAINED_RUN, READS_ONLY_RUN, VM_RUN};
     let mut w = world("vm-view-actions").await;
     let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
@@ -444,40 +448,56 @@ async fn no_kept_thread_runs_or_checks_a_views_action() {
     let pooled = thread(&mut w, running(json!({ "node": pool })));
     let served = thread(&mut w, running(json!({ "node": server })));
     let to_server = thread(&mut w, json!({ "target": format!("node:{server}") }));
-    let mut kept = vec![("in a VM", vm.clone(), VM_RUN), ("a VM's turn, set to the machine since", vm_turn.clone(), VM_RUN)];
-    for (what, by) in [("a VM's", &vm), ("a moved VM turn's", &vm_turn), ("a sandbox's", &legacy), ("a server's", &served), ("a pool's", &pooled)] {
+    // Each with why it sets up no integration of the owner's either, if it
+    // does not: a cloud sandbox's thread does, by its own row or whom it helps.
+    let (in_vm, as_vm, in_cloud) = (Some(SETUP_VM_REFUSED), Some(SETUP_CONTAINED_REFUSED), None);
+    let mut kept = vec![("in a VM", vm.clone(), VM_RUN, in_vm), ("a VM's turn, set to the machine since", vm_turn.clone(), VM_RUN, in_vm)];
+    for (what, by, why, setup) in [
+        ("a VM's", &vm, VM_RUN, in_vm),
+        ("a moved VM turn's", &vm_turn, VM_RUN, in_vm),
+        ("a sandbox's", &legacy, CONTAINED_RUN, in_cloud),
+        ("a server's", &served, CONTAINED_RUN, as_vm),
+        ("a pool's", &pooled, CONTAINED_RUN, in_cloud),
+    ] {
         let helper = thread(&mut w, helps(by));
-        kept.push((what, thread(&mut w, helps(&helper)), CONTAINED_RUN));
-        kept.push((what, helper, CONTAINED_RUN));
+        kept.push((what, thread(&mut w, helps(&helper)), why, setup));
+        kept.push((what, helper, why, setup));
     }
     let gone = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-    kept.push(("whom it helps is not there", thread(&mut w, helps(&gone)), CONTAINED_RUN));
+    // Held as in a VM, where whoever runs it is not known.
+    kept.push(("whom it helps is not there", thread(&mut w, helps(&gone)), VM_RUN, in_vm));
     let ring = thread(&mut w, json!({}));
     patch("r_thread", ring.as_str(), helps(&ring));
-    for (what, id) in [
-        ("set to a sandbox", &boxed),
-        ("living in a sandbox", &lives_boxed),
-        ("in a sandbox, a row from before", &legacy),
-        ("in a sandbox, its provider alone said", &legacy_whose),
-        ("placed in a sandbox as it was moved", &raced),
-        ("in a provider's pool", &pooled),
-        ("on an Agent-Managed server", &served),
-        ("set to an Agent-Managed server", &to_server),
+    for (what, id, setup) in [
+        ("set to a sandbox", &boxed, in_cloud),
+        ("living in a sandbox", &lives_boxed, in_cloud),
+        ("in a sandbox, a row from before", &legacy, in_cloud),
+        ("in a sandbox, its provider alone said", &legacy_whose, in_cloud),
+        ("placed in a sandbox as it was moved", &raced, in_cloud),
+        ("in a provider's pool", &pooled, in_cloud),
+        ("on an Agent-Managed server", &served, as_vm),
+        ("set to an Agent-Managed server", &to_server, as_vm),
     ] {
-        kept.push((what, id.clone(), CONTAINED_RUN));
+        kept.push((what, id.clone(), CONTAINED_RUN, setup));
     }
     let page = "spg_01JD0000000000000000000001";
     let calls = [("sidebar_page.action_run", json!({ "page": page, "action": "prs" })), ("sidebar_page.action_preflight", json!({ "page": page }))];
-    for (what, id, why) in &kept {
+    for (what, id, why, setup) in &kept {
         for (name, args) in &calls {
             assert_eq!(read_past_tools(&w, id, name, args.clone()).await.expect_err(name), *why, "{what}: {name}");
+        }
+        let owner = setup_thread_owner(&w.hub.way, id).await;
+        match setup {
+            Some(refused) => assert_eq!(owner, Err((*refused).to_owned()), "{what}"),
+            None => assert!(matches!(owner, Ok(Actor::Member { .. })), "{what}: {owner:?}"),
         }
     }
     // One that helps itself reads as one that only reads, and so runs none
     // for that; it may have one checked no more than any kept thread.
-    for ((name, args), why) in calls.iter().zip([READS_ONLY_RUN, CONTAINED_RUN]) {
+    for ((name, args), why) in calls.iter().zip([READS_ONLY_RUN, VM_RUN]) {
         assert_eq!(read_past_tools(&w, &ring, name, args.clone()).await.expect_err(name), why, "helps itself: {name}");
     }
+    assert_eq!(setup_thread_owner(&w.hub.way, &ring).await, Err(SETUP_VM_REFUSED.to_owned()), "helps itself");
     for (name, args) in &calls {
         assert!(read_past_tools(&w, &gone, name, args.clone()).await.expect_err(name).contains("the record does not have"), "{name}");
     }
@@ -492,6 +512,8 @@ async fn no_kept_thread_runs_or_checks_a_views_action() {
             let why = read_past_tools(&w, id, name, args.clone()).await.expect_err(name);
             assert!(why != VM_RUN && why != CONTAINED_RUN && why.contains(page), "{id}: {name}: {why}");
         }
+        let setup = setup_thread_owner(&w.hub.way, id).await;
+        assert!(matches!(setup, Ok(Actor::Member { .. })), "{id}: {setup:?}");
     }
     for (name, args) in &calls {
         let answer = read(&mut w.member, name, args.clone());
@@ -520,25 +542,201 @@ async fn row_until(hub: &Hub, thread: &ThreadId, what: &str, wanted: impl Fn(&pi
     }
 }
 
-/// A thread whose turn ran in the VM, set to run on `then` since and at rest.
-async fn moved_out_of_the_vm(w: &mut World, then: &NodeId) -> ThreadId {
-    use pill_proto::wire::TurnMark;
-    use pill_proto::ThreadState;
+/// A thread of `project`'s, or of none, whose turn runs on the machine: in its
+/// VM (`vm`) or not (`node`).
+async fn running_at(w: &mut World, at: &str, project: Option<&str>) -> ThreadId {
     // Added by the first thread made so.
     let _ = w.member.cmd("harness.add", json!({ "name": "a-harness", "version": "1" }));
-    let thread = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Moves out", "harness": "a-harness", "target": format!("vm:{}", w.node_id) }))).unwrap();
+    let mut create = json!({ "title": "Moves out", "harness": "a-harness", "target": format!("{at}:{}", w.node_id) });
+    if let Some(project) = project {
+        create["project"] = json!(project);
+    }
+    let thread = ThreadId::parse(&w.member.created("thread.create", create)).unwrap();
     w.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
     let turn = w.node.until("its turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
-    assert!(turn.thread == thread && turn.isolated.is_some(), "the premise: sent to the VM");
+    assert_eq!((&turn.thread, turn.isolated.is_some()), (&thread, at == "vm"), "the premise: where it is sent");
     w.node.applied(&turn.id).await;
-    let mark = |seq, mark: TurnMark| NodeFrame::Entry(mark_piece(&thread, seq, mark));
-    w.node.send(&mark(1, started())).await;
-    row_until(&w.hub, &thread, "its turn in the VM", |row| row.state == ThreadState::Running && row.turn_in_vm).await;
-    w.node.send(&mark(2, ended(pill_proto::wire::TurnOutcome::Completed))).await;
-    row_until(&w.hub, &thread, "its turn over", |row| row.state != ThreadState::Running && !row.turn_in_vm).await;
+    w.node.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
+    row_until(&w.hub, &thread, "its turn there", |row| row.state == pill_proto::ThreadState::Running && !row.turn_unsaid && row.turn_in_vm == (at == "vm")).await;
+    thread
+}
+
+/// [`running_at`], its turn over.
+async fn ran_at(w: &mut World, at: &str, project: Option<&str>) -> ThreadId {
+    let thread = running_at(w, at, project).await;
+    w.node.send(&NodeFrame::Entry(mark_piece(&thread, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+    row_until(&w.hub, &thread, "its turn over", |row| row.state != pill_proto::ThreadState::Running && !row.turn_in_vm).await;
+    thread
+}
+
+/// A thread whose turn ran in the VM, set to run on `then` since and at rest.
+async fn moved_out_of_the_vm(w: &mut World, then: &NodeId) -> ThreadId {
+    moved_out_of_the_vm_in(w, then, None).await
+}
+
+/// [`moved_out_of_the_vm`], a thread of `project`'s.
+async fn moved_out_of_the_vm_in(w: &mut World, then: &NodeId, project: Option<&str>) -> ThreadId {
+    let thread = ran_at(w, "vm", project).await;
     w.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{then}") }));
     w.hub.settle().await;
     thread
+}
+
+/// `helper`'s row, as one `parent` started.
+async fn helps_from_now(w: &World, helper: &ThreadId, parent: &ThreadId) {
+    let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let under = json!({ "parent": { "thread": parent, "as": "helper" } });
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.to_string().as_str(), helper.as_str()]).unwrap(), 1);
+    drop(raw);
+    w.hub.settle().await;
+}
+
+/// `parent`'s harness asks to give `helper` a task: leave, no leave, or a wait
+/// (`None`).
+async fn asks_for(w: &mut World, parent: &ThreadId, helper: &ThreadId) -> Option<Result<(), String>> {
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+    w.node.send(&NodeFrame::Helper(asked)).await;
+    leave_of(w, helper).await
+}
+
+async fn leave_of(w: &mut World, helper: &ThreadId) -> Option<Result<(), String>> {
+    w.node
+        .until("its leave", |frame| match frame {
+            HubFrame::HelperGranted(given) if &given.helper == helper => Some(Some(Ok(()))),
+            HubFrame::HelperRefused(no) if &no.helper == helper => Some(Some(Err(no.reason.clone()))),
+            HubFrame::HelperQueued(waits) if &waits.helper == helper => Some(None),
+            _ => None,
+        })
+        .await
+}
+
+/// `thread` is held as one in a VM is, by its list, by every tool that acts on
+/// a machine, and where each is done past them: nothing is asked of one. In a
+/// project it is the Hive, made with no role: a tool that is no Hive's is not
+/// its to call, in a VM or not. Outside one, branch handoffs are not.
+async fn held_as_in_the_vm(w: &mut World, thread: &ThreadId, in_project: bool, what: &str) {
+    let (_, list) = w.hub.tools.list_for(thread).await;
+    for tool in pill_hub::tools::VM_HELD {
+        assert!(!list.iter().any(|listed| listed.name == *tool), "{what}: {tool} is listed");
+        let (content, error) = w.hub.tools.call_as_thread(thread, &format!("held-{what}-{tool}"), tool, json!({})).await;
+        let its_own = !in_project || pill_hub::tools::allowed(tool, &pill_hub::tools::AssistantCaller::Hive);
+        let why = if its_own { "isolated VM" } else { "is not one of this thread's tools" };
+        assert!(content.is_empty() && error.as_deref().unwrap_or_default().contains(why), "{what}: {tool}: {content} {error:?}");
+    }
+    let key = "/Users/me/.ssh/id_ed25519";
+    for node in ["studio", w.node_id.as_str()] {
+        for (name, args) in [("files.read_from_node", json!({ "node": node, "path": key })), ("files.grep", json!({ "node": node, "path": "/Users/me", "query": "PRIVATE KEY" })), ("files.volumes", json!({ "node": node }))] {
+            let past = read_past_tools(w, thread, name, args).await.expect_err(name);
+            assert!(past.contains(REFUSED), "{what}: {name} on {node}: {past}");
+        }
+    }
+    for tool in ["branch_publish", "branch_fetch", "git_fetch"].into_iter().filter(|_| in_project) {
+        let (_, error) = pill_hub::git_handoff::call(&w.hub.way, thread, tool, &json!({ "handoff": "gho_1", "branch": "main" })).await;
+        assert!(error.as_deref().unwrap_or_default().contains("git would run outside the VM"), "{what}: {tool}: {error:?}");
+    }
+    let fill = json!({ "login": "SHOP", "field": "password", "node": w.node_id, "target": "T1", "selector": "#pw" });
+    let refused = w.hub.way.send(Actor::Thread { thread: thread.clone() }, None, "secret.login_fill", fill, vec![]).await.expect_err("a fill");
+    assert!(refused.to_string().contains("in an isolated VM fills no card or login"), "{what}: {refused}");
+    assert!(pill_hub::integrations::setup_thread_owner(&w.hub.way, thread).await.is_err(), "{what}: sets an integration up");
+    nothing_asked(&mut w.node).await;
+}
+
+/// A thread left in the VM, set to run on the machine since, is held at rest as
+/// one in the VM by everything it calls. Its next turn, on the machine, is
+/// opened as one there, told of what the VM keeps from it, and once it is
+/// placed there it is held from none of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_left_in_the_vm_is_held_at_rest_and_opened_on_the_machine() {
+    for in_project in [false, true] {
+        let mut w = world(&format!("vm-left-at-rest-{in_project}")).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let thread = moved_out_of_the_vm_in(&mut w, &mac, in_project.then_some(project.as_str())).await;
+        held_as_in_the_vm(&mut w, &thread, in_project, "at rest").await;
+
+        w.member.done("thread.send", json!({ "thread": thread, "text": "And then" }));
+        let turn = w.node.until("its next turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
+        assert!(turn.thread == thread && turn.isolated.is_none(), "the premise: sent to the machine itself");
+        // A project's brief alone says where files are reached from.
+        if in_project {
+            let opening = turn.opening.expect("another opening than in the VM");
+            let said = opening.rules.join("\n");
+            assert!(said.contains("`files_read_from_node`") && !said.contains("You run in an Isolated VM"), "opened as in the VM: {said}");
+        }
+        w.node.applied(&turn.id).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&thread, 3, started()))).await;
+        row_until(&w.hub, &thread, "its turn on the machine", |row| !row.turn_unsaid && row.turn_placed_in_vm.is_none()).await;
+        // Refused for what they ask alone: found with `tool_find`, not listed.
+        for tool in ["files_grep", "files_volumes"] {
+            let (content, error) = w.hub.tools.call_as_thread(&thread, &format!("placed-{tool}"), tool, json!({ "node": "nowhere", "path": "/srv", "query": "x" })).await;
+            let why = error.unwrap_or_default();
+            assert!(!why.contains("isolated VM") && !why.contains("is not one of this thread's tools"), "{tool}, placed on the machine: {content} {why}");
+        }
+        let past = read_past_tools(&w, &thread, "files.read_from_node", json!({ "node": "nowhere", "path": "/srv/a.txt" })).await.expect_err("no such machine");
+        assert!(!past.contains(REFUSED), "{past}");
+    }
+}
+
+/// A helper that ran on the machine itself, given a task by a thread in the VM
+/// there: that one's harness runs it in the VM, so it is held as one in it by
+/// everything it calls, though its own row names the machine: by the mark that
+/// task left on it, and by whom it helps alone where a task from before that was
+/// marked left none. By a thread on the machine, it is held from none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_of_the_machines_given_a_task_from_the_vm_is_held_in_it() {
+    for (at, in_project) in [("vm", false), ("vm", true), ("node", true)] {
+        let mut w = world(&format!("vm-helper-of-the-machine-{at}-{in_project}")).await;
+        let project = w.project.clone();
+        let project = in_project.then_some(project.as_str());
+        let helper = ran_at(&mut w, "node", project).await;
+        let parent = running_at(&mut w, at, project).await;
+        helps_from_now(&w, &helper, &parent).await;
+        assert_eq!(asks_for(&mut w, &parent, &helper).await, Some(Ok(())), "{at}");
+        let row = row_until(&w.hub, &helper, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        assert!(!row.turn_in_vm && row.turn_node.is_none() && row.node.as_ref() == Some(&w.node_id), "{at}, the premise: its row names the machine: {row:?}");
+        assert_eq!(row.turn_placed_in_vm.is_some(), at == "vm", "{at}: {row:?}");
+        if at == "vm" {
+            held_as_in_the_vm(&mut w, &helper, in_project, "given a task from the VM").await;
+            let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_remove(body, '$.turn_placed_in_vm') WHERE id = ?1", [helper.as_str()]).unwrap(), 1);
+            drop(raw);
+            w.hub.settle().await;
+            row_until(&w.hub, &helper, "its mark gone", |row| row.turn_placed_in_vm.is_none()).await;
+            held_as_in_the_vm(&mut w, &helper, in_project, "by whom it helps alone").await;
+        } else {
+            let past = read_past_tools(&w, &helper, "files.read_from_node", json!({ "node": "nowhere", "path": "/srv/a.txt" })).await.expect_err("no such machine");
+            assert!(!past.contains(REFUSED), "{past}");
+        }
+    }
+}
+
+/// A helper left in the VM, given a task while its project is on hold, waits;
+/// let go of the queue, it is noted as sent to no VM where the thread it helps
+/// is on the machine, and still as sent there where that one is in the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_let_go_of_the_queue_is_out_of_the_vm_beside_a_parent_on_the_machine_alone() {
+    for at in ["node", "vm"] {
+        let mut w = world(&format!("vm-helper-queued-{at}")).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let sent_to_vm = |w: &World, thread: &ThreadId| w.hub.transcripts.view(thread).and_then(|view| view.sent_to_vm).map(|node| *node);
+        let helper = ran_at(&mut w, "vm", Some(&project)).await;
+        w.member.done("thread.set_target", json!({ "thread": helper, "target": format!("node:{mac}") }));
+        let parent = running_at(&mut w, at, Some(&project)).await;
+        helps_from_now(&w, &helper, &parent).await;
+        assert_eq!(sent_to_vm(&w, &helper), Some(mac.clone()), "{at}, the premise");
+
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_for(&mut w, &parent, &helper).await, None, "{at}: it waits");
+        assert_eq!(sent_to_vm(&w, &helper), Some(mac.clone()), "{at}: while it waits, as it was");
+        w.member.done("project.resume", json!({ "project": project }));
+        assert_eq!(leave_of(&mut w, &helper).await, Some(Ok(())), "{at}: let go of");
+        w.hub.settle().await;
+        let in_vm = at == "vm";
+        assert_eq!(sent_to_vm(&w, &helper), in_vm.then(|| mac.clone()), "{at}");
+        let row = row_until(&w.hub, &helper, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        assert_eq!(row.turn_placed_in_vm.is_some(), in_vm, "{at}: {row:?}");
+    }
 }
 
 /// The VM's harness begins a turn by itself while the record already runs one
@@ -619,6 +817,99 @@ async fn a_hub_started_again_knows_a_turn_the_vm_begins_from_one_elsewhere() {
     assert_eq!((row.node.as_ref(), row.turn_in_vm), (Some(&rack), false), "{row:?}");
 }
 
+/// An idle helper whose last turn ran in the VM, given a task by the thread it
+/// helps. By one on the machine, its run is on the machine: the hub notes it
+/// as sent to no VM, so its node begins the turn outside one, and the View it
+/// publishes there approves its own action on that machine. By one in the VM,
+/// it is there still, and so is what it publishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_left_in_the_vm_is_out_of_it_once_given_a_task_on_the_machine_alone() {
+    use pill_proto::wire::{HelperFrame, PageActionResult, ToolCallFrame};
+    const PAGE: &str = "<!doctype html><html><head><style>.u-page{padding:16px;color:var(--u-text)}</style></head>\
+<body><main class=\"u-page\"><h2>Release board</h2></main><script>pill.ready();</script></body></html>";
+    for parent_in_vm in [false, true] {
+        let what = format!("its parent in the VM: {parent_in_vm}");
+        let mut w = world(&format!("vm-helper-again-{parent_in_vm}")).await;
+        let mac = w.node_id.clone();
+        let sent_to_vm = |w: &World, thread: &ThreadId| w.hub.transcripts.view(thread).and_then(|view| view.sent_to_vm).map(|node| *node);
+        let helper = moved_out_of_the_vm(&mut w, &mac).await;
+
+        // The thread it helps, its turn running.
+        let at = if parent_in_vm { "vm" } else { "node" };
+        let parent = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Leads", "harness": "a-harness", "target": format!("{at}:{mac}") }))).unwrap();
+        w.member.done("thread.send", json!({ "thread": parent, "text": "Go on" }));
+        let turn = w.node.until("the parent's turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
+        assert_eq!((&turn.thread, turn.isolated.is_some()), (&parent, parent_in_vm), "{what}, the premise");
+        w.node.applied(&turn.id).await;
+        w.node.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+        row_until(&w.hub, &parent, "the parent's turn", |row| row.state == pill_proto::ThreadState::Running && !row.turn_unsaid).await;
+        let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let under = json!({ "parent": { "thread": parent, "as": "helper" } });
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.to_string().as_str(), helper.as_str()]).unwrap(), 1);
+        drop(raw);
+        w.hub.settle().await;
+        let before = row_until(&w.hub, &helper, "the helper", |_| true).await;
+        assert!(before.turn.is_none() && before.turn_placed_in_vm.is_some(), "{what}, the premise: idle, left in the VM: {before:?}");
+        assert_eq!(sent_to_vm(&w, &helper), Some(mac.clone()), "{what}, the premise");
+
+        let asked = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Moves out".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
+        w.node.send(&NodeFrame::Helper(asked)).await;
+        let leave = w
+            .node
+            .until("its leave", |frame| match frame {
+                HubFrame::HelperGranted(given) if given.helper == helper => Some(Ok(())),
+                HubFrame::HelperRefused(no) if no.helper == helper => Some(Err(no.reason.clone())),
+                HubFrame::HelperQueued(waits) if waits.helper == helper => Some(Err(waits.reason.clone())),
+                _ => None,
+            })
+            .await;
+        assert_eq!(leave, Ok(()), "{what}");
+        assert_eq!(sent_to_vm(&w, &helper), parent_in_vm.then(|| mac.clone()), "{what}");
+
+        // Its node begins the run.
+        w.node.send(&NodeFrame::Entry(mark_piece(&helper, 3, started()))).await;
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !w.hub.transcripts.view(&helper).is_some_and(|view| view.turn_open && view.started_seq == 3) {
+            assert!(tokio::time::Instant::now() < until, "{what}: its start is written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        w.hub.settle().await;
+        let row = row_until(&w.hub, &helper, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        assert_eq!((row.turn_in_vm, row.turn_placed_in_vm.is_some()), (parent_in_vm, parent_in_vm), "{what}: {row:?}");
+        let kept = w.hub.record.read(move |store| store.thread_kept_with_helped(&row)).await.unwrap();
+        assert_eq!(kept, parent_in_vm.then_some(pill_record::Kept::Vm), "{what}");
+
+        // The View it publishes, by its harness's call.
+        let args = json!({ "home": true, "slug": "board", "title": "Board", "html": PAGE, "actions": [{ "name": "prs", "script": "#!/bin/sh\ncat\n", "target_node": mac }] });
+        w.node.send(&NodeFrame::ToolCall(ToolCallFrame { call: "c-view".into(), thread: helper.clone(), tool: "sidebar_page_upsert".into(), arguments: args, at: now_ms() })).await;
+        let mut checked = false;
+        let result = loop {
+            let frame = w
+                .node
+                .until("the call's result", |frame| match frame {
+                    HubFrame::PageActionRun(_) | HubFrame::ToolResult(_) => Some(frame.clone()),
+                    _ => None,
+                })
+                .await;
+            match frame {
+                HubFrame::PageActionRun(order) => {
+                    assert!(order.preflight, "{what}: only checked");
+                    checked = true;
+                    let ran = PageActionResult { id: order.id, ok: true, exit_code: Some(0), timed_out: false, stdout: "{}".into(), stdout_over: false, stderr_tail: String::new(), error: None, ms: 1, checks: Vec::new(), auth_updates: Vec::new() };
+                    w.node.send(&NodeFrame::PageActionResult(ran)).await;
+                }
+                HubFrame::ToolResult(result) => break result,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!((result.call.as_str(), result.error.as_deref()), ("c-view", None), "{what}: {result:?}");
+        let page = w.hub.record.read(|store| store.all::<pill_proto::SidebarPage>()).await.unwrap().into_iter().find(|page| page.slug == "board").expect("published");
+        let approved = page.approves(&page.actions[0].closure_sha256, &mac);
+        assert_eq!((checked, approved), (!parent_in_vm, !parent_in_vm), "{what}: checked on the machine, and approved there: {:?}", page.approved);
+    }
+}
+
 /// A thread in a VM is listed no tool that reaches a machine, and the two
 /// reads it keeps name the hub alone; a call of a held one is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -675,6 +966,9 @@ fn setup_calls(node: &NodeId) -> Vec<(&'static str, Value)> {
         ("integration_owner_step_input", json!({ "session_id": "ostep_1", "kind": "code", "value": "12345" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "poll" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "open_store", "browser": "chrome" })),
+        ("integration_remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": "https://hub.tail" })),
+        ("integration_remote_mcp_oauth_poll", json!({ "flow_id": "rmo_1" })),
+        ("integration_remote_mcp_oauth_cancel", json!({ "flow_id": "rmo_1" })),
         ("integration_profile_secrets_status", aws.clone()),
         ("integration_profile_secrets_status", keyed(json!({}))),
         ("integration_install", json!({ "integration_id": "github", "node_id": node })),
@@ -736,7 +1030,7 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
 
     let calls = setup_calls(&w.node_id);
     let named: std::collections::BTreeSet<&str> = calls.iter().map(|(tool, _)| *tool).collect();
-    assert_eq!(named.len(), 15, "every setup tool is called: {named:?}");
+    assert_eq!(named.len(), 18, "every setup tool is called: {named:?}");
     let before = asks(&w.hub).await;
     let tools = &w.hub.tools;
     let found = |content: &str, tool: &str| -> bool {

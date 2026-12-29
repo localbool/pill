@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const g = await load("shell/grouping");
 const sb = source("shell/Sidebar.tsx");
 const css = source("shell/sidebar-reorder.css");
@@ -70,7 +71,7 @@ test("S8 wiring: each head folds from one press, a grip named Move {name} moves 
   // The Discussions half carries its folds: Working, Snoozed and Settled fold away with it.
   const threads = sb.slice(sb.indexOf("function Threads("), sb.indexOf("function SettleZone("));
   const alone = threads.lastIndexOf("<Show when={!half().alone()}>");
-  assert.ok(alone > 0 && alone < threads.indexOf('<Fold name="Working"'), "Working, Snoozed and Settled travel with their half");
+  assert.ok(alone > 0 && alone < threads.indexOf('<Fold id="working" name="Working"'), "Working, Snoozed and Settled travel with their half");
 });
 
 test("S8 CSS: a grip that takes no room at rest and opens to 24px on hover and focus on the desktop, an always-shown 44px target on the phone", () => {
@@ -152,8 +153,8 @@ test("S9: each switch hides its one Settled fold: a project's Discussions, Home'
 
 test("S9 wiring: Settled folds go, Snoozed stays, nothing else is touched", () => {
   const threads = sb.slice(sb.indexOf("function Threads("), sb.indexOf("function SettleZone("));
-  assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold name="Settled"/, "the list's Settled fold");
-  assert.doesNotMatch(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold name="Snoozed"/, "Snoozed stays");
+  assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold id="settled" name="Settled"/, "the list's Settled fold");
+  assert.doesNotMatch(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold id="snoozed" name="Snoozed"/, "Snoozed stays");
   const outcomes = sb.slice(sb.indexOf("function Outcomes("), sb.indexOf("function ProjectHead("));
   assert.match(outcomes, /<Show when=\{done\(\)\.length > 0 && !hideSettled\(\)\}>/, "the Outcomes' Settled fold");
   assert.match(outcomes, /outcomesShown\(\{ open: open\(\)\.length, later: later\(\)\.length, settled: done\(\)\.length, other: otherCount\(\) \}, hideSettled\(\)\)/);
@@ -176,7 +177,7 @@ test("Settings 1: the account button and a project's menu open their addresses, 
   assert.match(sb, /<button type="button" class="wsb" aria-label=\{`\$\{name\(\)\}, settings`\}[^>]*onClick=\{\(\) => go\(settingsAt\(\)\)\}>/, "the account button: #/settings");
   assert.doesNotMatch(sb.slice(sb.indexOf("export function Foot(")), /class="wsb" aria-haspopup/, "a place, not a dialog");
   // The rail's + opens New project's sheet over wherever the member is, behind the same gate (`canCreate`).
-  assert.match(sb, /<Show when=\{canCreate\(\)\}>\s*<button type="button" class="npr" aria-label="New project" title="New project" onClick=\{\(\) => \(tip\.hide\(\), openNewProject\(\)\)\}>/, "the rail: the sheet");
+  assert.match(sb, /<Show when=\{canCreate\(\)\}>\s*<button type="button" class="npr" aria-label="New project" title="New project" onClick=\{\(\) => openNewProject\(\)\}>/, "the rail: the sheet");
   assert.doesNotMatch(sb, /settingsAt\("projects", "add"\)/, "never the old page's address");
   assert.match(sb, /if \(value === "settings"\) go\(settingsAt\("projects", id\(\)\)\);/, "a project's menu: #/settings/projects/<project>");
   // On the desktop the list of areas is the sidebar's body while the member is in Settings.

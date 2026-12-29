@@ -12,11 +12,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const SRC = resolve(APP, "src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
 const [types, surface, notes, find, pins, side, links] = await loadMany([
@@ -171,7 +172,7 @@ describe("the locked glossary", () => {
       ...["asks/AskPin.tsx", "asks/NoticeView.tsx", "asks/askPin.ts", "thread/DeliverableCard.tsx", "thread/deliverablePlacement.ts", "thread/ThreadLayout.tsx", "thread/sidePanel.ts", "thread/besideStore.ts", "files/Files.tsx", "files/threadFile.ts", "md/Words.tsx"].map((f) => resolve(SRC, f)),
     ];
     for (const f of touched) {
-      const t = readFileSync(f, "utf8");
+      const t = asEnglish(readFileSync(f, "utf8"), { tr: "" });
       for (const word of ["Full page", "Needs You", "Place lost", "Sidebar page", "Wiki page", "Unresolved"]) assert.equal(t.includes(word), false, `${f}: "${word}"`);
     }
   });
@@ -186,7 +187,7 @@ describe("the locked glossary", () => {
     assert.equal(surface.stateWord({ state: "saving", pinned: true }), "", "a save landing on a pinned file says nothing either");
     // Only a save that failed (not a conflict) says so.
     assert.equal(surface.stateWord({ state: "unsaved", failed: true }), "Save failed");
-    assert.equal(surface.SAVE_FAILED_WORD, "Save failed");
+    assert.equal(surface.saveFailedWord(), "Save failed");
     assert.equal(surface.stateClass("unsaved", true), "is-error");
     assert.equal(surface.stateClass("unsaved", false), "is-unsaved");
     assert.equal(surface.stateClass("conflict"), "is-conflict");
@@ -202,7 +203,7 @@ describe("the locked glossary", () => {
   test("the bar's end slot in the order of 5.6; a card has no bar", () => {
     assert.equal(surface.barModel("inline").bar, false);
     assert.deepEqual(surface.barModel("panel").right, ["notes", "expand", "overflow", "close"]);
-    assert.deepEqual(surface.barModel("mobile").left, ["close", "title", "revision", "save"]);
+    assert.deepEqual(surface.barModel("mobile").left, ["trail", "title", "revision", "save"]);
   });
 });
 
@@ -248,7 +249,7 @@ describe("a delivered pin, a stale proposal, replies that wait", () => {
   });
 
   test("replies wait with the drafts and leave with the one send (7.3, 8.3; 18, gap 6)", () => {
-    assert.equal(notes.traySummary(2, 1, "cell edit", 1), "2 notes, 1 reply, 1 cell edit");
+    assert.equal(notes.traySummary(2, 1, "cellEdit", 1), "2 notes, 1 reply, 1 cell edit");
     // `#19158`: tokens, no prose; the tray names itself "Ready to send".
     assert.equal(notes.trayLine("2 notes, 1 reply"), "2 notes, 1 reply");
     const draft = note({ batch_state: "draft" });
@@ -392,6 +393,7 @@ describe("no popup shows a file; a name is text; a link goes to Files", () => {
   test("a link to a file is a real link to its Files address, hinted Open in Files", () => {
     const words = code(read("md/Words.tsx"));
     assert.match(words, /a\.title = "Open in Files"/);
+    assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.openInFiles": "Open in Files"/);
     assert.match(words, /a\.setAttribute\("href", filesHashOf\(at\.node, at\.path\)\)/);
     assert.equal(links.filesHashOf("nod_1", "/work/site/lamp.svg"), "#/files/nod_1/%2Fwork%2Fsite%2Flamp.svg");
     assert.equal(links.absoluteIn("/work/site", "out/../lamp.svg"), "/work/site/lamp.svg");
@@ -471,8 +473,8 @@ describe("an ask's pin and Notice Focus", () => {
     const view = code(read("asks/NoticeView.tsx"));
     assert.doesNotMatch(view, />\s*(Approve|Reject|Accept)\s*</, "zero Approve or Reject on a notice");
     assert.match(view, />\s*Dismiss\s*</);
-    // Back names where it lands: the screen the notice was opened from, else its Inbox ("Back to Inbox").
-    assert.match(view, /backLabelFor\(previousPlace\(\) \?\? inbox\(\), liveNames\)/);
+    // Its trail stands over its title, or in a phone's bar: the Inbox, or the thread it was opened under.
+    assert.equal(view.match(/<ScreenTrail shape="stacked" \/>/g)?.length, 2);
     // Beside the Inbox's list (a wide window) there is nothing to go back to: it closes.
     assert.match(view, /const toInbox = \(\) => void \(inboxBeside\(\) \? backToList\(\) : goBack\(inbox\(\)\)\);/);
     assert.match(view, /Notice not found/);
@@ -768,7 +770,7 @@ describe("Step 4 fix round", () => {
     assert.match(surf, /const replyKey = \(\) => props\.replyKey \?\? props\.deliverable\.id;/);
     // Let go in a `finally` (#36396 m-B), and what was drawn as sent taken back with them (Wave E2): a throw anywhere
     // after the take never leaves them on their way, nor drawn as sent.
-    assert.match(code(surf), /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(NOTE_UNNAMED\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
+    assert.match(code(surf), /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(noteUnnamed\(\)\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
   });
 
   test("P2-3: reply bodies and change places are read with short lists", () => {
@@ -876,7 +878,7 @@ describe("Step 4 fix round", () => {
     assert.match(editor, /const tabInView = createMemo\(\(\) => sheets\(\)\.find\(\(s\) => s\.index === active\(\)\)\?\.name \?\? null\);\s*createEffect\(\s*\(\) => \[tabsEl\(\), tabInView\(\)\] as const,/);
     assert.doesNotMatch(editor.slice(editor.indexOf("const tabInView"), editor.indexOf("const tabInView") + 700).replace(/\/\/.*/g, ""), /scrollIntoView/);
     // A PDF's copy that could not be made in a conflict: the line still says what is wrong with the file.
-    assert.match(read("deliverables/pdf/pdfEditController.ts"), /keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
+    assert.match(read("deliverables/pdf/pdfEditController.ts"), /get keepCopyFailedNewer\(\) \{ return "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
     assert.match(read("deliverables/pdf/pdfEditController.ts"), /inConflict \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
     // The name starts in one place on a phone at rest and with an edit: no gap of the slot's own comes or goes.
     assert.match(css, /\n {4}\.dlv-bar>\.dlv-bar-slot\[data-slot=left\],\.dlv-bar:has\(>\.dlv-bar-slot>\.dlv-head-btn\)\{gap:0\}/);
@@ -909,9 +911,13 @@ describe("Step 4 fix round", () => {
   test("P2-7: every move that unmounts the file runs the close steps; unsaved Office edits are saved first", () => {
     assert.match(surf, /if \(placementCloses\(props\.placement, p\) && !\(await closeSteps\(\)\)\) return;/);
     assert.match(surf, /props\.closeCheck\?\.\(closeSteps\);/);
-    // Back closes nothing where the host keeps the mount (#59658), and closes through the steps where it does not.
-    assert.match(surf, /const goBack = \(\) => \(props\.onBack \? props\.onBack\(\) : void requestClose\(\)\);/);
-    assert.match(surf, /class="dlv-icon-btn dlv-back"[^>]*onClick=\{goBack\}/);
+    // A crumb of the screen it is open over closes nothing where the host keeps the mount (#59658), and closes through the
+    // steps where it does not; one further up runs them before that screen is left (`leaveInPlace`).
+    for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) {
+      const s = code(read(host));
+      assert.match(s, /const escape = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && !\(await check\(\)\)\) return;\s*back\(\);/, host);
+      assert.match(s, /if \(isCrumbOf\(c, self\)\) return void escape\(\);\s*void leaveInPlace\(c, \{ check: \(\) => check,/, host);
+    }
     assert.match(office, /const unguard = host\?\.guardClose\?\.\(guard\);/);
   });
 
@@ -1012,7 +1018,7 @@ describe("a comment on a notice as a whole, back to the thread that posted it (#
   test("on both notices, only where a thread posted it", () => {
     const sheet = code(read("asks/NoticeDetailSheet.tsx"));
     assert.match(sheet, /<Show when=\{from\.opens\(\)\}>[\s\S]*?<CommentButton comment=\{comment\} class="u-btn" \/>/);
-    assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>\s*\{\(t\) => <NoticeCommentBox comment=\{comment\} thread=\{t\(\)\}/);
+    assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>\s*\{\(x\) => <NoticeCommentBox comment=\{comment\} thread=\{x\(\)\}/);
     const view = code(read("asks/NoticeView.tsx"));
     assert.match(view, /<Show when=\{here && fromThread\(\)\}>\s*<CommentButton comment=\{comment\} \/>/);
     assert.match(view, /<Show when=\{here && comment\.open\(\) && fromThread\(\)\}>/);

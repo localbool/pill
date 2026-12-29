@@ -5,6 +5,9 @@
  */
 
 /** The key a compartment's work outside projects is kept under. */
+
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
 export const COMPARTMENT_KEY = "compartment:";
 
 /** Whether a key is a project's own: never a compartment's work outside projects, never the workspace's. */
@@ -25,10 +28,10 @@ function isProjectId(key: string): boolean {
 export function projectWords(key: string, projects: ReadonlyArray<{ id: string; name: string }>, compartments: ReadonlyArray<{ id: string; name: string }>): string {
   if (key.startsWith(COMPARTMENT_KEY)) {
     const c = compartments.find((r) => `${COMPARTMENT_KEY}${r.id}` === key)?.name;
-    return c ? `${c}, Personal & Home` : "Personal & Home";
+    return c ? t("usage.projects.personalHome", { c }) : t("usage.projects.personalHome2");
   }
   const named = projects.find((p) => p.id === key)?.name;
   if (named) return named;
-  if (isProjectId(key)) return "Deleted project";
-  return key || "No project";
+  if (isProjectId(key)) return t("usage.projects.deletedProject");
+  return key || t("usage.projects.noProject");
 }

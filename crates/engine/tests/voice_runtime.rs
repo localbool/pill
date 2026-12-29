@@ -1,7 +1,11 @@
 //! Offline tests for the remote voice protocol against a fake native Codex package.
+#[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
 use zeron_engine::{EngineCore, EngineProfile, HarnessRegistry};
+#[cfg(unix)]
 use zeron_proto::HarnessId;
+#[cfg(unix)]
 use zeron_rpc::methods;
 
 #[cfg(unix)]

@@ -114,7 +114,7 @@ fn read_alike(w: &mut World, by: &Actor, to: &ThreadId, kind: RefKind, held: &st
 fn resolves(w: &mut World, by: &Actor, to: &ThreadId, kind: RefKind, id: &str, title: &str, what: &str) {
     let before = queued(w, to);
     let sent = w.send(by.clone(), carrying(to, kind, id)).unwrap_or_else(|why| panic!("{what}: {why}"));
-    assert!(matches!(sent.output, Output::Done), "{what}: {:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{what}: {:?}", sent.output);
     let row = w.store.find::<Thread>(to.as_str()).unwrap().expect("the thread is there");
     assert_eq!(row.queued.len(), before + 1, "{what}: nothing was queued");
     let said = serde_json::to_string(&row.queued.last()).unwrap();
@@ -206,6 +206,7 @@ fn setup(name: &str) -> Setup {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),
@@ -949,9 +950,11 @@ fn peer_takes(w: &mut World, by: &ThreadId, to: &ThreadId) -> (bool, String) {
 /// reads, the project's Hive and a peer Hive, another project's worker and
 /// Hive, threads outside projects (one granted Maya's conversation to
 /// read), the owner's assistant and its helper) over every thread its index
-/// lists (itself, an archived thread, the project's check-in, Hives of
-/// either project, a contact's conversation read by a grant alone or
-/// listed with none, …).
+/// lists (itself, an archived thread, a thread of an archived project, the
+/// project's check-in, Hives of either project, a contact's conversation
+/// read by a grant alone or listed with none, …). Each refusal is said in
+/// its own words, and the member, who asks no one, is offered what no one
+/// is refused for what it is.
 #[test]
 fn the_index_offers_ask_peer_exactly_where_the_reducer_takes_it() {
     let Setup { mut w, worker, peer, hive, home, home_two, owners, owners_helper, held, .. } = setup("ask-peer-parity");
@@ -983,18 +986,23 @@ fn the_index_offers_ask_peer_exactly_where_the_reducer_takes_it() {
     );
     let check_in = w.store.find::<Project>(launch.as_str()).unwrap().unwrap().check_in.expect("a check-in");
     assert!(w.store.find::<Thread>(check_in.as_str()).unwrap().unwrap().origin.is_hidden_hub(), "the premise: {check_in} is hidden");
-    let every = [&worker, &peer, &hive, &hive_two, &reader, &archived, &check_in, &eng_hive, &eng_worker, &home, &home_two, &owners, &owners_helper, &maya];
+    // Archived with its project, never by itself.
+    let closed = w.project("Winter launch");
+    let shut = w.thread(Some(&closed), "Winter flyers");
+    let every = [&worker, &peer, &hive, &hive_two, &reader, &archived, &shut, &check_in, &eng_hive, &eng_worker, &home, &home_two, &owners, &owners_helper, &maya];
     for thread in every {
         let _ = w.send(member.clone(), command("thread.register", json!({ "thread": thread, "title": "At work", "short_desc": "Doing its part." })));
     }
     w.ok(member.clone(), Command::ThreadArchive(OnThread { thread: archived.clone() }));
+    w.ok(member.clone(), Command::ProjectArchive(OnProject { project: closed.clone() }));
+    assert_ne!(w.store.find::<Thread>(shut.as_str()).unwrap().unwrap().state, ThreadState::Archived, "the premise: its project alone is archived");
     // Granted to read, never to ask.
     resolves(&mut w, &member, &home, RefKind::Thread, maya.as_str(), "Maya's private chat", "member -> Home: a contact's conversation");
 
     let args = pill_proto::reads::ThreadsIndexArgs { all_projects: true, include_self: true, limit: 200, ..Default::default() };
     let mut cells = 0;
     let mut offered = 0;
-    let mut seen: std::collections::HashSet<(ThreadId, ThreadId)> = std::collections::HashSet::new();
+    let mut seen: std::collections::HashMap<(ThreadId, ThreadId), String> = std::collections::HashMap::new();
     for by in [&worker, &peer, &reader, &hive, &hive_two, &eng_worker, &eng_hive, &home, &home_two, &owners, &owners_helper] {
         let index = w.store.threads_index(&World::agent(by), &args, w.now).unwrap_or_else(|e| panic!("{by}'s index: {e:?}"));
         for entry in index.threads {
@@ -1002,25 +1010,37 @@ fn the_index_offers_ask_peer_exactly_where_the_reducer_takes_it() {
             assert_eq!(entry.can_ask_peer, takes, "{by} asking {}: the index offers {} but the reducer said {said}", entry.thread, entry.can_ask_peer);
             cells += 1;
             offered += usize::from(takes);
-            seen.insert((by.clone(), entry.thread.clone()));
+            seen.insert((by.clone(), entry.thread.clone()), said);
         }
     }
-    // Every kind of cell was there to judge.
-    for (by, to, what) in [
-        (&worker, &worker, "itself"),
-        (&worker, &archived, "an archived thread"),
-        (&worker, &peer, "a peer"),
-        (&worker, &hive, "its own Hive"),
-        (&reader, &eng_hive, "another project's Hive, by a thread that only reads"),
-        (&hive, &hive_two, "a peer Hive"),
-        (&hive, &check_in, "its own check-in"),
-        (&eng_hive, &check_in, "another project's check-in"),
-        (&eng_worker, &hive, "another project's Hive"),
-        (&home, &maya, "a contact's conversation read by a grant alone"),
-        (&owners, &maya, "a contact's conversation listed without a grant"),
-        (&home, &hive, "a project's Hive, by a thread outside projects"),
+    // Every kind of cell was there to judge, and said so in its own words.
+    let own_hive = "a question for Hive is an ask: use ask.raise";
+    let hidden = "a check-in thread does not answer peer questions; ask a discussion thread or open one with discussion_create";
+    let reads = "only another project's thread that writes, or the owner's thread outside projects, asks a project's Hive directly; ask your own Hive with ask.raise";
+    for (by, to, what, says) in [
+        (&worker, &worker, "itself", "a thread does not ask itself"),
+        (&worker, &archived, "an archived thread", "the thread is archived"),
+        (&worker, &shut, "a thread of an archived project", "its project is archived"),
+        (&worker, &peer, "a peer", "taken"),
+        (&worker, &hive, "its own Hive", own_hive),
+        (&worker, &check_in, "its own project's check-in", own_hive),
+        (&reader, &eng_hive, "another project's Hive, by a thread that only reads", reads),
+        (&hive, &hive_two, "a peer Hive", "taken"),
+        (&hive, &check_in, "its own check-in", hidden),
+        (&eng_hive, &check_in, "another project's check-in", hidden),
+        (&eng_worker, &hive, "another project's Hive", "taken"),
+        (&home, &maya, "a contact's conversation read by a grant alone", ""),
+        (&owners, &maya, "a contact's conversation listed without a grant", ""),
+        (&home, &hive, "a project's Hive, by a thread outside projects", "taken"),
     ] {
-        assert!(seen.contains(&(by.clone(), to.clone())), "the premise: {by}'s index lists {what} ({to})");
+        let said = seen.get(&(by.clone(), to.clone())).unwrap_or_else(|| panic!("the premise: {by}'s index lists {what} ({to})"));
+        assert!(said.contains(says), "{by} asking {what} is told: {said}");
+    }
+    // The member asks no one: what any thread is refused for what it is.
+    let index = w.store.threads_index(&member, &args, w.now).unwrap();
+    for (to, offered) in [(&peer, true), (&hive, true), (&archived, false), (&shut, false), (&check_in, false), (&maya, false)] {
+        let entry = index.threads.iter().find(|e| &e.thread == to).unwrap_or_else(|| panic!("the premise: the member's index lists {to}"));
+        assert_eq!(entry.can_ask_peer, offered, "the member's index on {to}");
     }
     assert!(offered > 0 && offered < cells, "{offered} of {cells} offered: both kinds judged");
 }
